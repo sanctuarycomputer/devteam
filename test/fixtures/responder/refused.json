@@ -78,7 +78,7 @@
     "ticket": null,
     "op": "new"
    },
-   "why": "the responder sends handoff and info messages only",
+   "why": "the responder sends handoff, info and addressed messages only",
    "repaired": {
     "v": 1,
     "id": "m-20260110-130200001-responder",
@@ -111,7 +111,7 @@
     "ticket": null,
     "op": "new"
    },
-   "why": "the responder sends handoff and info messages only",
+   "why": "the responder sends handoff, info and addressed messages only",
    "repaired": {
     "v": 1,
     "id": "m-20260110-130210001-responder",
@@ -144,7 +144,7 @@
     "ticket": null,
     "op": "new"
    },
-   "why": "the responder sends handoff and info messages only",
+   "why": "the responder sends handoff, info and addressed messages only",
    "repaired": {
     "v": 1,
     "id": "m-20260110-130220001-responder",

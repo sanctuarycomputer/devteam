@@ -105,11 +105,14 @@ const add = (n, name, about, s, v, api) => CASES.push({ n, name, about, s, v, ap
 { const s = lines(38).open().hand(1, 'Plan_X'); add(38, 'r6-handed-to-not-a-session', 'a handed whose to is no session address: no hand-over', s, view()); }
 { const s = lines(39).open().ready(1, { noshot: 'other' }); add(39, 'r7-noshot-other', 'a ready whose noshot is no known value: to check, no noshot', s, view({ check: 'ready', ready: readyOf(39, 1) })); }
 { const s = lines(40).open().hand(1, 'plan-pricing').addressed('plan-pricing', 2, { draft: 5 }).set('supervisor', 3, { ready: null, unready: { at: at(40, 3), reason: 7 } }); add(40, 'r8-bad-draft-and-unready', 'a mark whose draft is not text, then a withdrawal whose reason is not text: the mark stands, with no draft', s, view({ handed: handedOf(40, 1, 'plan-pricing'), addressed: mark(40, 'plan-pricing', 2, { draft: null }), check: 'addressed' }), view({ handed: handedOf(40, 1, 'plan-pricing'), waiting: 'session', with: 'plan-pricing' })); }
-// task-3-2 F2-1, F2-2: a hand-over to the responder, and a frame's h and hash each of the wrong type
-{ const s = lines(41).open().hand(1, 'responder'); add(41, 'r9-handed-to-responder', 'a handed whose to is the responder: no hand-over', s, view()); }
+// task-3-2 F2-2: a frame's h and hash each of the wrong type. A hand-over to the responder (a main
+// copy's notes, which it marks from its chore-artifact draft) is a session's like any other
+{ const s = lines(41, { subject: { ...ART, at: 'main' } }).open().hand(1, 'responder'); add(41, 'c41-handed-to-responder', "a main note handed to the responder: with it, the responder's move", s, view({ handed: handedOf(41, 1, 'responder'), waiting: 'session', with: 'responder' })); }
+{ const s = lines(44, { subject: { ...ART, at: 'main' } }).open().hand(1, 'responder').addressed('responder', 2, { draft: 'chore-artifact-pricing-mock' }); add(44, 'c44-responder-marks-from-draft', 'the responder marks a main note handed to it, from its chore-artifact draft', s, view({ handed: handedOf(44, 1, 'responder'), addressed: mark(44, 'responder', 2, { draft: 'chore-artifact-pricing-mock' }), check: 'addressed' }), view({ handed: handedOf(44, 1, 'responder'), waiting: 'session', with: 'responder' })); }
+{ const s = lines(45, { subject: { ...ART, at: 'main' } }).open().hand(1, 'supervisor').addressed('responder', 2, { draft: 'chore-artifact-pricing-mock' }); add(45, 'c45-responder-marks-supervisor-note', "the responder's mark on a note handed to the supervisor counts for nothing", s, view({ handed: handedOf(45, 1, 'supervisor'), waiting: 'supervisor', with: 'supervisor' })); }
 { const s = lines(42, { frame: { w: 1400, h: 860.5, hash: '' } }).open(); add(42, 'r10-frame-h-not-integer', 'a frame whose h is no integer: no frame', s, view()); }
 { const s = lines(43, { frame: { w: 1400, h: 860, hash: 7 } }).open(); add(43, 'r11-frame-hash-not-text', 'a frame whose hash is not text: no frame', s, view()); }
-const READ_ONLY = ['r1-handed-to-owner', 'r2-addressed-text-not-string', 'r3-handed-without-to', 'r4-bad-handed-after-valid', 'r5-frame-wrong-shape', 'r6-handed-to-not-a-session', 'r7-noshot-other', 'r8-bad-draft-and-unready', 'r9-handed-to-responder', 'r10-frame-h-not-integer', 'r11-frame-hash-not-text'];
+const READ_ONLY = ['r1-handed-to-owner', 'r2-addressed-text-not-string', 'r3-handed-without-to', 'r4-bad-handed-after-valid', 'r5-frame-wrong-shape', 'r6-handed-to-not-a-session', 'r7-noshot-other', 'r8-bad-draft-and-unready', 'r10-frame-h-not-integer', 'r11-frame-hash-not-text'];
 // contract-1 F1: each handed.at bound on its own. A mark made before the current hand-over counts for
 // nothing (the owner took the note back, then handed it over again); a supervisor turn before a
 // hand-over to the supervisor is not its first turn after it.
@@ -163,7 +166,9 @@ no('handed to not a session address', 1, 'owner', setT(m, 'owner', { handed: { t
 no('handed null', 1, 'owner', setT(m, 'owner', { handed: null }), 'thread\\.handed must be object', false); m++;
 no('shot h over 2160', 1, 'supervisor', setT(m, 'supervisor', { ready: READY(m), shot: { ...SHOT, h: 2161 } }), 'thread\\.shot\\.h must be at most 2160', false); m++;
 no('shot stamp not an id time', 1, 'supervisor', setT(m, 'supervisor', { ready: READY(m), shot: { ...SHOT, stamp: '2026-11-20' } }), 'thread\\.shot\\.stamp "2026-11-20" does not match', false); m++;
-no('addressed by the responder', 1, 'responder', msg(m, 'responder', {}), 'the responder sends handoff and info messages only', true); m++;
+no('addressed by the responder with no draft', 1, 'responder', msg(m, 'responder', {}), 'the responder marks a note from its draft only', true); m++;
+no('addressed by the responder from another draft', 1, 'responder', msg(m, 'responder', { draft: 'plan-pricing' }), 'the responder marks a note from its draft only', true); m++;
+no('responder blocked message', 1, 'responder', msg(m, 'responder', { to: 'supervisor', kind: 'blocked', thread: undefined }), 'the responder sends handoff, info and addressed messages only', true); m++;
 no('unready without reason', 1, 'supervisor', setT(m, 'supervisor', { ready: null, unready: { at: rat(m) } }), 'thread\\.unready\\.reason is required', false); m++;
 no('addressed thread x-1', 1, 'plan-pricing', msg(m, 'plan-pricing', { thread: 'x-1' }), 'message\\.thread "x-1" does not match', false); m++;
 no('addressed draft main', 1, 'plan-pricing', msg(m, 'plan-pricing', { draft: 'main' }), 'message\\.draft "main" does not match', false); m++;
@@ -184,8 +189,7 @@ no('addressed with no thread', 2, 'plan-pricing', (({ thread, ...x }) => x)(msg(
 no('draft on an info', 2, 'plan-pricing', msg(m, 'plan-pricing', { to: 'supervisor', kind: 'info', thread: undefined, draft: 'plan-pricing' }), 'draft and shot are on an addressed message', true); m++;
 no('shot on an info', 2, 'kit-9-x', msg(m, 'kit-9-x', { to: 'supervisor', kind: 'info', thread: undefined, shot: SHOT }), 'draft and shot are on an addressed message', true); m++;
 // task 2: the byte and format rules (write and log-check only)
-no('handed to the owner', 2, 'owner', setT(m, 'owner', { handed: { to: 'owner', at: rat(m) } }), 'thread\\.handed\\.to is a session \\(supervisor, plan-<feature> or a ticket\\)', false); m++;
-no('handed to the responder', 2, 'owner', setT(m, 'owner', { handed: { to: 'responder', at: rat(m) } }), 'thread\\.handed\\.to is a session \\(supervisor, plan-<feature> or a ticket\\)', false); m++;
+no('handed to the owner', 2, 'owner', setT(m, 'owner', { handed: { to: 'owner', at: rat(m) } }), 'thread\\.handed\\.to is a session \\(supervisor, the responder, plan-<feature> or a ticket\\)', false); m++;
 no('handed at not ISO', 2, 'owner', setT(m, 'owner', { handed: { to: 'plan-pricing', at: 'yesterday' } }), 'thread\\.handed\\.at is an ISO timestamp', false); m++;
 no('unready at not ISO', 2, 'supervisor', setT(m, 'supervisor', { ready: null, unready: { at: '2026-11-20', reason: 'The mark no longer matches the page.' } }), 'thread\\.unready\\.at is an ISO timestamp', false); m++;
 no('unready reason 11 bytes', 2, 'supervisor', setT(m, 'supervisor', { ready: null, unready: { at: rat(m), reason: 'Not the page' .slice(0, 11) } }), 'thread\\.unready\\.reason is one line of 12 to 300 bytes', false); m++;
@@ -219,6 +223,8 @@ ok('unready with ready null', 'supervisor', vr(v, 'supervisor', { id: T1, type: 
 ok('ready with noshot', 'supervisor', vr(v, 'supervisor', { id: T1, type: 'thread', op: 'set', ready: { outcome: 'Done.', at: vat(v) }, noshot: 'no-change' })); v++;
 ok('ready with shot', 'supervisor', vr(v, 'supervisor', { id: T1, type: 'thread', op: 'set', ready: { outcome: 'Done.', at: vat(v) }, shot: SHOT_LIGHT })); v++;
 ok('owner handed to a ticket', 'owner', vr(v, 'owner', { id: T1, type: 'thread', op: 'set', handed: { to: 'kit-9-x', at: vat(v) } })); v++;
+ok('owner handed to the responder', 'owner', vr(v, 'owner', { id: T1, type: 'thread', op: 'set', handed: { to: 'responder', at: vat(v) } })); v++;
+ok('addressed by the responder from its draft', 'responder', vmsg(v++, 'responder', { draft: 'chore-artifact-pricing-mock' }));
 ok('unready reason 12 bytes', 'supervisor', vr(v, 'supervisor', { id: T1, type: 'thread', op: 'set', ready: null, unready: { at: vat(v), reason: 'Look again: ' } })); v++;
 ok('unready reason 300 bytes', 'supervisor', vr(v, 'supervisor', { id: T1, type: 'thread', op: 'set', ready: null, unready: { at: vat(v), reason: 'é'.repeat(150) } })); v++;
 ok('addressed text 300 bytes', 'plan-pricing', vmsg(v++, 'plan-pricing', { text: 'x'.repeat(300) }));
