@@ -23,7 +23,7 @@ wireThreadsCore({
   threadsPanelState,
   peeksState,
   autonomyState,
-  govBlockAt: (...a: Loose[]) => govBlockAt(...a),
+  govBlockAt: (...a: Loose[]) => (govBlockAt as Loose)(...a),
   who: (...a: Loose[]) => (who as Loose)(...a),
   tNoteState: (...a: Loose[]) => tNoteState(...a),
   avRecipient: (...a: Loose[]) => avRecipient(...a),
