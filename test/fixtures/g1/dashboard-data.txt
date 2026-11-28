@@ -368,6 +368,7 @@ exit 0
         "sev": 3
       }
     ],
+    "unattended": [],
     "acknowledged": []
   },
   "efficiency": {
@@ -2470,6 +2471,17 @@ exit 0
       "owner_only": null
     },
     {
+      "key": "ack_budget",
+      "group": "Questions and findings",
+      "name": "Set-asides before the owner",
+      "description": "times the supervisor may set one finding aside before it is high again and only the owner's ack sets it aside",
+      "shown": "value",
+      "value": 3,
+      "set": false,
+      "default": 3,
+      "owner_only": null
+    },
+    {
       "key": "next_move_owed_minutes",
       "group": "Questions and findings",
       "name": "A move owed after",
@@ -2539,11 +2551,22 @@ exit 0
       "key": "package_name",
       "group": "Upstream and releases",
       "name": "Kit package",
-      "description": "the npm package devteam releases are published as and installed from",
+      "description": "the package devteam releases are published as and installed from",
       "shown": "value",
       "value": "@sanctuarycomputer/devteam",
       "set": false,
       "default": "@sanctuarycomputer/devteam",
+      "owner_only": "governance-edit"
+    },
+    {
+      "key": "package_source",
+      "group": "Upstream and releases",
+      "name": "Kit package source",
+      "description": "where kit releases are installed from: npm, or GitHub's release files until npm is set up",
+      "shown": "value",
+      "value": "npm",
+      "set": false,
+      "default": "npm",
       "owner_only": "governance-edit"
     },
     {
