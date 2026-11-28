@@ -2063,6 +2063,10 @@ function integrity(o, file) {
       // a detector line is the kit's own (sensor, findings), which readers act on by detector alone
       if (o.type === 'observation' && o.detector !== undefined && o.detector !== null) return "the responder's observations name no detector";
     }
+    // planner-asks-1: a planner asks the owner only what it needs to know to plan its own feature, never
+    // a decision: a clarification with no class, no secrets and nothing it approves. Decisions, one-way
+    // doors and what the constitution reserves stay the supervisor's to ask.
+    if (cls === 'planner' && o.type === 'question' && (o.kind !== 'clarification' || o.class !== undefined || o.secrets !== undefined || o.approves !== undefined || o.change !== undefined || o.review !== undefined || (o.why_asked?.reasons ?? []).some((r) => ['one-way-door', 'owner-only'].includes(r)))) return "a planner's questions are clarifications, with no class, secrets or approvals";
     // responder-1, from anyone: the fields that decide who owes a reply, so no reader keeps a line that breaks them
     if (o.type === 'message' && o.kind === 'handoff' && typeof o.thread !== 'string') return 'a handoff names its thread';
     if (o.type === 'message' && o.kind === 'handoff' && o.to !== 'supervisor') return 'a handoff goes to the supervisor';
@@ -3154,6 +3158,8 @@ function questionView(q) {
   const agreedByOwner = !ans ? null : keyed ? agrees(choice) : matched;
   return {
     id: q.id, kind: q.kind, class: q.class ?? null, scope: q.scope ?? null, ticket: q.ticket ?? null, re: q.re ?? null, sensor: q.sensor ?? null, thread: q.thread ?? null, asked_at: q.created_at,
+    // planner-asks-1: a planner's own clarification names it (the card's Talk to the planner); the supervisor's names no one
+    ...(writerClass(q.created_by) === 'planner' ? { asked_by: q.created_by } : {}),
     question: q.question, context: q.context ?? '', options: q.options ?? [], choices: q.choices ?? [], links: q.links ?? [], goal: q.goal ?? null, change: isObj(q.change) && Array.isArray(q.change.order) ? null : q.change ?? null, ...(isObj(q.change) && Array.isArray(q.change.order) ? { order: q.change.order } : {}), met: q.met ?? null, rule_scope: q.rule_scope ?? null, recommendation: q.recommendation ?? '', confidence: q.confidence ?? null,
     default: q.default ?? null, deadline: q.deadline ?? null, blocks: q.blocks ?? [], stake: ratingOf(q.stake), urgency: ratingOf(q.urgency), settles: Array.isArray(q.settles) ? q.settles.filter((x) => typeof x === 'string') : [], settles_if: typeof q.settles_if === 'string' ? q.settles_if : null, settles_label: [...(q.choices ?? []).map((c) => c?.label), ...(q.options ?? [])].find((l) => sameAnswer(l, q.settles_if)) ?? null, rating_history: ratingHistory(q), approves: q.approves ?? [], evidence: q.evidence ?? [], note: q.note ?? null, new_because: q.new_because ?? null, no_default: q.no_default ?? null, why_asked: q.why_asked ?? null,
     secrets: (q.secrets ?? []).map((x) => ({ ...x, to: sinkWords(x.sink), sink_type: SINK_RE.exec(x.sink ?? '')?.[1] ?? null, warning: sinkWarning(x.sink) })), secrets_posted: q.updates.filter((u) => u.secrets_posted !== undefined && writerClass(u.by) === 'owner').pop()?.secrets_posted ?? [],
@@ -5213,8 +5219,8 @@ function plannersNow() {
       parked: lines.filter((l) => l.by === by && l.type === 'phase').sort((x, y) => x.at.localeCompare(y.at)).pop()?.to === 'parked',
       last_seen: last, minutes_silent: last ? Math.round((Date.now() - Date.parse(last)) / 60000) : null,
       waiting_on_supervisor: asking.map((m) => ({ id: m.id, kind: m.kind, text: m.text })),
-      // a planner whose design waits on the owner's answers is waiting, not stale
-      waiting_on_owner: [...new Set([...questions().filter((q) => q.status === 'open' && goals.includes(q.goal) && !otherWork(q)), ...refQs.filter((q) => q.status === 'open')].map((q) => q.id))],
+      // a planner whose design waits on the owner's answers is waiting, not stale; its own questions too (planner-asks-1)
+      waiting_on_owner: [...new Set([...questions().filter((q) => q.status === 'open' && ((goals.includes(q.goal) && !otherWork(q)) || q.asked_by === by)), ...refQs.filter((q) => q.status === 'open')].map((q) => q.id))],
     };
   }).filter(Boolean);
 }
@@ -11033,10 +11039,36 @@ function asksGoalApproval({ goal, kind, question, choices, options, recommendati
   const labels = Array.isArray(choices) ? choices.map((c) => c?.label) : [];
   return [...labels, ...[].concat(options ?? []), recommendation, def].some((a) => typeof a === 'string' && bare.test(a));
 }
+// Clarifications go to the owner together (planning.md §2, supervisor.md §6): a planner's, or the
+// supervisor's about a goal it is defining or planning, asked while another of the same asker's about
+// the same work is open belongs in that one, or waits for its answer if it depends on it. Said, never
+// refused: the open one may have been asked before this came up.
+function batchWarning({ kind, by, goal }) {
+  if (kind !== 'clarification' || (by === 'supervisor' && !goal)) return;
+  const open = questions().filter((x) => x.status === 'open' && x.kind === 'clarification' && logGet(x.id)?.created_by === by && (by !== 'supervisor' || x.goal === goal));
+  if (open.length) warn(`${plural(open.length, 'clarification')} of yours about this ${by === 'supervisor' ? 'goal' : 'plan'} ${open.length === 1 ? 'is' : 'are'} still open (${open.map((x) => x.id).join(', ')}): ask the owner your clarifications at once, as one question with a numbered list in --context, not one at a time; one that depends on another's answer waits until that answer is in, and says which it waits on`);
+}
+// planner-asks-1: who writes the question. A planner asks the owner a clarification about its own
+// feature or its goal's design itself (planning.md §2), so the answer is typed into its pane with no
+// relay through the supervisor's tick. Anything decision-shaped from a planner (another kind, a class,
+// so every owner-only and constitutional one, a one-way door or owner-only reason, secrets, an
+// approval, a change) is refused as it always was, and a question in a thread stays the supervisor's.
+const PLANNER_ASK_REFUSED = ['class', 'scope', 'secrets', 'approves', 'change', 'order', 'link-change', 'sensor', 'owner-said', 'remediations', 'deadline', 'evidence'];
+function askWriter(thread) {
+  const w = logWriter();
+  const f = planFeature(w);
+  const decision = flagStr('kind') !== 'clarification' || PLANNER_ASK_REFUSED.some((k) => flags[k] !== undefined) || asList(flags.reasons).some((r) => ['one-way-door', 'owner-only'].includes(r));
+  if (!f || thread || decision || process.env.DEVTEAM_ROLE === 'responder') return (supervisorOnly('ask'), 'supervisor');
+  // about its own work: a goal its feature serves, its feature's tickets
+  const goals = planners().find((p) => p.feature === f)?.goals ?? logGet(f)?.goals ?? [];
+  if (flagStr('goal') !== undefined && !goals.includes(flagStr('goal'))) die(`--goal ${flagStr('goal')}: you ask the owner only about your own feature's goals (${goals.join(', ') || 'none yet'}); send the supervisor what you need about other work`);
+  for (const id of [flagStr('ticket'), ...asList(flags.blocks)].filter(Boolean)) if (tickets().get(id)?.feature !== f) die(`${id} is no ticket of ${f}: you ask the owner only about your own feature; send the supervisor what you need about other work`);
+  return w;
+}
 // about (thread ask --turn): the owner's turn it asks about, the newest owner turn read, and a hold's
 // lift from a clause of that turn (owner_said as the raw slice), all checked by cmdThread first.
 function askLine({ thread, about } = {}) {
-  supervisorOnly('ask');
+  const by = askWriter(thread);
   if (!about) for (const k of ['turn', 'seen-turn', 'at']) if (flags[k] !== undefined) die(`ask --${k}: a question about the owner's turn is asked in its thread: thread ask <t-id> --turn <u-id>`);
   // a goal-met question's words are the kit's (below)
   let q = ownerText(flagStr('question') ?? (flagStr('class') === 'goal-met' ? null : die('ask needs --question')));
@@ -11487,6 +11519,7 @@ function askLine({ thread, about } = {}) {
   if (rating.stake === undefined || rating.urgency === undefined) warn('rate it: --stake 1-3 --urgency 1-3, so the Inbox can put the most valuable question first (supervisor.md §6)');
   ratingWarnings({ ...rating, blocks, def });
   askPlainChecks({ q, context, kind, cls, secrets, reasons, confidence: flagNum('confidence'), recommendation, L });
+  batchWarning({ kind, by, goal: flagStr('goal') ?? null });
   // what the owner may already have said about it: never in the way of asking
   // and a decision they already made is refused, unless something material changed (--new-because)
   let newBecause = flagStr('new-because');
@@ -11502,7 +11535,7 @@ function askLine({ thread, about } = {}) {
     approves: approves.length ? approves : undefined, evidence, note: flagStr('note'), secrets, review, thread,
     about_turn: about?.about_turn, seen: about?.seen, owner_said_turn: about?.owner_said_turn, owner_said_at: about?.owner_said_at,
     why_asked: { rung: onLadder ? rungFor(cls, scope) : undefined, ceiling: onLadder ? L.classes[cls].ceiling : undefined, reasons },
-  }, 'supervisor');
+  }, by);
 }
 
 /* turnClause start */
@@ -11804,7 +11837,11 @@ function cmdAnswer() {
   const settles = pickFlag ? !!picked && sameAnswer(picked, v.settles_if) : sameAnswer(answer, v.settles_if);
   const settled = settles ? v.settles.filter((s) => { const x = logGet(s); return x?.type === 'question' && questionView(x).status === 'open'; }) : [];
   const settledNote = settled.length ? `it settles ${plural(settled.length, 'open question')} (${settled.join(', ')}): withdraw each with withdraw <qid> --reason "settled by the owner's answer to ${id}"` : '';
-  if (!fromChat && !turn) nudgeSupervisor(`[devteam answer ${id} from owner] read it with: devteam.mjs questions --id ${id}${metNote ? `; ${metNote}` : ''}${settledNote ? `; ${settledNote}` : ''}${droppedWords(files)}`, droppedPaths(files));
+  // planner-asks-1: a planner's own clarification is answered into the planner's pane while it is at
+  // work, with no relay; the supervisor reads it in the log. A planner not live: the supervisor, as ever.
+  const asker = logGet(id)?.created_by;
+  const toPlanner = writerClass(asker) === 'planner' && sessionLive(asker) === null ? asker : null;
+  if (!fromChat && !turn) nudgeSupervisor(`[devteam answer ${id} from owner] read it with: devteam.mjs questions --id ${id}${metNote ? `; ${metNote}` : ''}${settledNote ? `; ${settledNote}` : ''}${droppedWords(files)}`, droppedPaths(files), toPlanner);
   out(`${decline ? 'sent back' : 'answered'} ${id}${fromChat ? ' (from chat; listed on the dashboard for the owner to check)' : turn ? ` (from ${turn.turn}; listed on the dashboard for the owner to check)` : reviewFields.result ? `: ${reviewFields.answer} (result sha256 ${reviewFields.result.sha256.slice(0, 12)})` : ''}`);
   if (metNote) out(metNote);
   if (settledNote && (fromChat || turn)) out(settledNote);
@@ -32060,14 +32097,15 @@ const heldWords = (why, whose) => `recorded and held: ${{
   'held-busy': 'another writer has been typing into that terminal for 10 s. It is typed, in order, at the next look',
 }[why]}`;
 // paste: the paths of files the owner dropped with it, pasted after the line (typeNow)
-function nudgeSupervisor(line, paste = null) {
-  if (REPLY_FD !== null) return void queuedNudges.push({ line, paste });
-  typeNudge(line, paste);
+// to: a session's window (planner-asks-1: a planner's own question answered) instead of the supervisor's pane
+function nudgeSupervisor(line, paste = null, to = null) {
+  if (REPLY_FD !== null) return void queuedNudges.push({ line, paste, to });
+  typeNudge(line, paste, to);
 }
-function deliverNudges() { for (const { line, paste } of queuedNudges.splice(0)) typeNudge(line, paste); }
-function typeNudge(line, paste = null) {
-  const { target, problem } = resolvePane(supervisorTarget());
-  if (problem) return void warn(`not delivered to the supervisor: ${problem}; the line stays unread until it acks it (unread)`);
+function deliverNudges() { for (const { line, paste, to } of queuedNudges.splice(0)) typeNudge(line, paste, to); }
+function typeNudge(line, paste = null, to = null) {
+  const { target, problem } = resolvePane(to ? tmuxTarget(to) : supervisorTarget());
+  if (problem) return void warn(`not delivered to ${to ?? 'the supervisor'}: ${problem}; ${to ? 'it reads the answer in the log (questions --id)' : 'the line stays unread until it acks it (unread)'}`);
   typeInto(target, line, paste);
 }
 // The words before a paste of dropped files, and the paths pasted: none for a line with no files.
@@ -43665,8 +43703,9 @@ const SESSION_OVERDUE_MS = 5 * 60000;
 const SESSION_PENDING_MS = 10 * 60000;
 const PLAN_WRITER = /^plan-[a-z0-9]+(-[a-z0-9]+)*$/;
 // The ticket or planner a subject binds to, or null: a ticket item that names a ticket in the log; a
-// planner item (its feature); an artifact drawn in a ticket's or planner's worktree (never a chore-*
-// one, main or a tree); a preview its current record says that session offered.
+// planner item (its feature), or a question a planner asked (planner-asks-1); an artifact drawn in a
+// ticket's or planner's worktree (never a chore-* one, main or a tree); a preview its current record
+// says that session offered.
 function boundWriter(subject, objects = readLog().objects) {
   if (!isObj(subject)) return null;
   const ticket = (id) => typeof id === 'string' && objects.get(id)?.type === 'ticket' && writerClass(id) === 'ticket';
@@ -43676,6 +43715,8 @@ function boundWriter(subject, objects = readLog().objects) {
     const [k, id] = [subject.ref.slice(0, i), subject.ref.slice(i + 1)];
     if (k === 'ticket') return ticket(id) ? id : null;
     if (k === 'planner') return session(`plan-${id}`);
+    // planner-asks-1: a planner's own question ("Ask about this" on its card) is its to talk over
+    if (k === 'question') { const q = objects.get(id); return q?.type === 'question' && writerClass(q.created_by) === 'planner' ? session(q.created_by) : null; }
     return null;
   }
   if (subject.kind === 'artifact') return typeof subject.at === 'string' && !subject.at.startsWith('chore-') ? session(subject.at) : null;
@@ -43756,7 +43797,11 @@ function responderRoute(t, objects = readLog().objects, s = loadSettings(), now 
   const rec = ref.includes(':') ? objects.get(ref.slice(ref.indexOf(':') + 1)) : null;
   const kind = ref.slice(0, ref.indexOf(':'));
   if (rec && rec.type === kind) {
-    if (kind === 'question' && threadQuestion(rec).status === 'open') return { to: 'supervisor', why: 'an open question' };
+    // a planner's own open question goes to it while it is live (planner-asks-1), else to the supervisor
+    if (kind === 'question' && threadQuestion(rec).status === 'open') {
+      const w = writerClass(rec.created_by) === 'planner' ? sessionRoute(t, objects, s, now) : null;
+      return w ? { to: 'session', session: w } : { to: 'supervisor', why: 'an open question' };
+    }
     if (kind === 'decision' && !ownerCorrected(rec)) return { to: 'supervisor', why: 'an uncorrected decision' };
     // the owner's own acts can't be corrected, so their threads take the ordinary rules; an act that
     // carried out a decision follows that decision (F8-4)
