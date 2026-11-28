@@ -172,6 +172,16 @@ const REL = '.github/workflows/release.yml';
 const DEP = '.github/workflows/box-deploy.yml';
 const step = (job, name) => job.steps.find((s) => s.name === name);
 const RELEASE_ONLY = "github.event_name == 'release' && github.repository == 'sanctuarycomputer/devteam' && !github.event.release.prerelease";
+// the tree's deploy (kit-1051): after assets, and after npm unless npm was skipped (NPM_PUBLISH unset)
+const DEPLOY_IF = `\${{ !cancelled() && needs.assets.result == 'success' && (needs.npm.result == 'success' || needs.npm.result == 'skipped') && ${RELEASE_ONLY} }}`;
+// main's box-deploy lines for a minor that fails its stamp check (kit-1051, ruling m-20261128-145147414):
+// a released tag is never moved, so it is fixed forward with the next minor
+const MAIN_STAMP_LINES = [
+  '# a released tag is never moved, so a minor cut before its release-prep PR is fixed',
+  '# forward: its patches can\'t land (it never deployed), so the next minor',
+  'echo "refusing $TAG: cloud/Dockerfile isn\'t stamped and pinned for it, and a released tag is never moved, so box-pins bump --release $TAG can\'t land for it; run box-pins bump --release v$mx.$((my + 1)).0 in a release-prep PR, merge it, and cut v$mx.$((my + 1)).0"',
+  'echo "refusing $TAG: cloud/Dockerfile isn\'t stamped and pinned for it, and a released tag is never moved; cut the next minor after a release-prep PR (box-pins bump --release <it>)"',
+];
 
 test('S1 the tree\'s package.json: layout 2, bin devteam -> docs/devteam/scripts/cli.mjs, dependencies {}, nothing else changed', { skip: driftSkip('package-json.patch') }, () => {
   applied('package-json.patch');
@@ -246,14 +256,39 @@ test('S3 release.yml\'s check and publish jobs stage the apps with --apps; deplo
   const dep = w.jobs.deploy;
   assert.ok(dep, 'S3 a deploy job');
   assert.equal(dep.uses, './.github/workflows/box-deploy.yml', 'S3 deploy calls box-deploy.yml from this commit');
-  assert.equal(dep.needs, 'publish', 'S3 deploy runs only after publish succeeds');
-  assert.equal(dep.if, RELEASE_ONLY, 'S3 deploy runs only on a full release in this repository');
+  assert.deepEqual(dep.needs, ['assets', 'npm'], 'S3 deploy runs after assets, and npm');
+  assert.equal(dep.if, DEPLOY_IF, 'S3 deploy runs after assets succeeds and npm succeeds or is skipped, on a full release in this repository');
   assert.deepEqual(dep.permissions, { contents: 'read', actions: 'read' }, 'S3 the called job gets what box-deploy needs, no more');
   assert.deepEqual(dep.secrets, { RENDER_DEPLOY_HOOK: '${{ secrets.RENDER_DEPLOY_HOOK }}' }, 'S3 the hook passed by name, nothing inherited');
   assert.equal(dep.steps, undefined, 'S3 deploy has no steps of its own');
   assert.equal(dep['runs-on'], undefined, 'S3 deploy has no runner of its own');
   assert.equal(w.jobs.publish.environment, 'npm-publish', 'S3 publish is still in npm-publish');
-  assert.deepEqual(Object.keys(w.jobs).sort(), ['build', 'check', 'deploy', 'publish'], 'S3 the jobs');
+  assert.deepEqual(Object.keys(w.jobs).sort(), ['assets', 'build', 'check', 'deploy', 'npm', 'publish'], 'S3 the jobs');
+  // the tree keeps main's three release jobs: assets and npm as they are, publish but for the apps
+  assert.deepEqual(w.jobs.assets, was.jobs.assets, 'S3 the tree keeps main\'s assets job');
+  assert.deepEqual(w.jobs.npm, was.jobs.npm, 'S3 the tree keeps main\'s npm job');
+  const noApps = (steps) => steps.filter((s) => s.with?.pattern !== 'apps').map((s) => (s.run ? { ...s, run: s.run.replace(' --apps "$RUNNER_TEMP/apps"', '') } : s));
+  const { steps: ps, ...pRest } = w.jobs.publish;
+  const { steps: ps0, ...pRest0 } = was.jobs.publish;
+  assert.deepEqual(pRest, pRest0, 'S3 publish\'s rights, environment and outputs are main\'s');
+  assert.deepEqual(noApps(ps), ps0, 'S3 publish\'s steps are main\'s, but for the apps');
+});
+
+test('S3b the tree\'s deploy if is true exactly when assets succeeded and npm succeeded or was skipped', { skip: driftSkip('release-yml.patch') }, () => {
+  applied('release-yml.patch');
+  const cond = yaml(head.read(REL)).jobs.deploy.if;
+  const evaluate = (assets, npm, cancelled) => {
+    const m = /^\$\{\{ (.*) \}\}$/.exec(cond);
+    assert.ok(m, `S3b the if is one expression: ${cond}`);
+    const js = m[1].replace(/!cancelled\(\)/g, String(!cancelled)).replace(/needs\.(assets|npm)\.result/g, (_, j) => JSON.stringify(j === 'assets' ? assets : npm))
+      .replace(/github\.event_name/g, '"release"').replace(/github\.repository/g, '"sanctuarycomputer/devteam"').replace(/github\.event\.release\.prerelease/g, 'false').replaceAll("'", '"').replace(/==/g, '===');
+    assert.doesNotMatch(js, /[a-z_]+\.[a-z_]/i, `S3b nothing left unread: ${js}`);
+    return Function(`return (${js});`)();
+  };
+  const R = ['success', 'skipped', 'failure', 'cancelled'];
+  for (const a of R) for (const n of R) for (const c of [false, true]) {
+    assert.equal(evaluate(a, n, c), !c && a === 'success' && (n === 'success' || n === 'skipped'), `S3b assets ${a}, npm ${n}${c ? ', the run cancelled' : ''}`);
+  }
 });
 
 test('S4 box-deploy.yml takes workflow_call only, and a patch\'s minor is read from box-deploy.yml\'s runs and release.yml\'s deploy jobs; its step otherwise keeps every line', { skip: driftSkip('box-deploy-yml.patch') }, () => {
@@ -275,7 +310,7 @@ test('S4 box-deploy.yml takes workflow_call only, and a patch\'s minor is read f
   assert.match(r.run, /select\(\.name == "deploy \/ deploy" and \.conclusion == "success"\)/, 'S4 counting only a successful deploy job, never a run that only published');
   const now = new Set(r.run.split('\n'));
   assert.deepEqual(r0.run.split('\n').filter((l) => !now.has(l)).map((l) => l.trim()), [
-    'echo "refusing $TAG: cloud/Dockerfile isn\'t stamped and pinned for it; run box-pins bump --release $TAG in a release-prep PR, merge it, and publish the release again"',
+    ...MAIN_STAMP_LINES,
     '# any box-deploy run at the minor\'s commit, for its release, that concluded success',
   ], 'S4 the step drops only the minor\'s old advice and a comment; every other line is kept');
   assert.deepEqual(job.steps.slice(0, -1), was.jobs.deploy.steps.slice(0, -1), 'S4 the steps before it are unchanged');
@@ -455,7 +490,7 @@ test('S7 with the whole overlay at HEAD, the conflict check is clean for this ar
 // on). node stands in for box-pins (verify exits $VERIFY, changed exits 0: nothing the image runs
 // changed); gh answers each run list from $RUNS_BOX or $RUNS_REL by --workflow, and run view from $JOBS;
 // curl notes a call and answers 200. ----
-function deployStep(env) {
+function deployStep(env, { file = head.read(DEP) } = {}) {
   const d = scratch('deploy');
   const repo = path.join(d, 'repo');
   fs.mkdirSync(repo);
@@ -469,13 +504,13 @@ function deployStep(env) {
   shim('node', '[ "$2 $3" = "box-pins verify" ] && exit "${VERIFY:-0}"\n[ "$2 $3" = "box-pins changed" ] && exit 0\nexit 9');
   shim('gh', 'echo "$*" >> "$CALLS"\ncase "$1 $2" in\n  "run list") case " $* " in *" --workflow box-deploy.yml "*) printf %s "$RUNS_BOX" ;; *" --workflow release.yml "*) printf %s "$RUNS_REL" ;; *) exit 1 ;; esac ;;\n  "run view") printf %s "$JOBS" ;;\n  *) exit 1 ;;\nesac');
   shim('curl', 'echo "$*" >> "$CURLS"\necho 200');
-  const w = yaml(head.read(DEP));
-  const file = path.join(d, 'step.sh');
-  fs.writeFileSync(file, step(w.jobs.deploy, 'Deploy the box at this release\'s commit').run);
+  const w = yaml(file);
+  const stepFile = path.join(d, 'step.sh');
+  fs.writeFileSync(stepFile, step(w.jobs.deploy, 'Deploy the box at this release\'s commit').run);
   const sha = g('rev-parse', 'HEAD').toString().trim();
   const e = { ...process.env, ...env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, SHA: sha, PUBLISHED: '2026-06-01T00:00:00Z', HOOK: 'https://hook.invalid/deploy', GH_TOKEN: 'fake', GH_REPO: 'sanctuarycomputer/devteam', CALLS: path.join(d, 'calls'), CURLS: path.join(d, 'curls'), RUNS_BOX: env.RUNS_BOX ?? '[]', RUNS_REL: env.RUNS_REL ?? '[]', JOBS: env.JOBS ?? '{"jobs":[]}' };
   for (const k of Object.keys(e)) if (/^(DEVTEAM_|GITHUB_|TMUX)/.test(k)) delete e[k];
-  const r = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', file], { cwd: repo, env: e, encoding: 'utf8', timeout: 60_000 });
+  const r = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', stepFile], { cwd: repo, env: e, encoding: 'utf8', timeout: 60_000 });
   const read = (n) => (fs.existsSync(path.join(d, n)) ? fs.readFileSync(path.join(d, n), 'utf8') : '');
   return { status: r.status, out: r.stdout + r.stderr, calls: read('calls'), curls: read('curls') };
 }
@@ -519,4 +554,48 @@ test('S11 the ledger entry accepts the area\'s package-check.mjs: its file and t
   const read = (rel) => { try { return { entry: JSON.parse(fs.readFileSync(path.join(root, rel), 'utf8')) }; } catch { return { none: true }; } };
   const verdict = judgeTest({ file: CHECK, treeText: head.read(CHECK), sourceText: show(CHECK), read, hist });
   assert.deepEqual(verdict, { accepted: true, ticket: 'kit-969-overlay-release' }, `S11 parity's judgeTest accepts the entry: ${verdict.why}`);
+});
+
+test('S12 main\'s box-deploy step tells a minor refused for its stamp to fix forward with the next minor, never to move its tag or publish it again', () => {
+  const m = deployStep({ TAG: 'v9.2.0', VERIFY: '1' }, { file: show(DEP) });
+  assert.equal(m.status, 1, `S12 a minor whose stamp fails: exit 1 (${m.out})`);
+  assert.match(m.out, /^refusing v9\.2\.0: cloud\/Dockerfile isn't stamped and pinned for it, and a released tag is never moved, so box-pins bump --release v9\.2\.0 can't land for it; run box-pins bump --release v9\.3\.0 in a release-prep PR, merge it, and cut v9\.3\.0$/m, 'S12 fix forward: the next minor');
+  assert.match(m.out, /^refusing v9\.2\.0: .*box-pins bump --release v9\.2\.0/m, 'S12 machine.box.test.mjs\'s match still holds');
+  assert.doesNotMatch(m.out, /publish the release again|move the tag/, 'S12 never "publish the release again" or a tag move');
+  assert.equal(m.curls, '', 'S12 a refused minor never calls the hook');
+});
+
+// tag-move advice (DW4): an imperative or gerund of move, re-create, re-point, force (and force-push) before
+// "tag", with or without a determiner or "release"; retagging; git's forced tag or push; deleting the tag;
+// publishing the release again. A past participle ("a moved tag", "never moved") is description, not advice.
+const TAG_ADVICE = [
+  /\b(mov(e|es|ing)|re-?creat(e|es|ing)|re-?point(s|ing)?|forc(e|es|ing)([ -]push(es|ing)?)?)\s+((the|its|a|this|that)\s+)?(release\s+)?(v\S+\s+)?tags?\b/i,
+  /\bre-?tag(s|ged|ging)?\b/i,
+  /\bgit\s+tag\b[^\n]*\s(-\w*[fd]\w*|--force|--delete)\b/,
+  /\bgit\s+push\b[^\n]*(\s(--force(-with-lease)?|--delete|-\w*[fd]\w*)\b|\s:refs\/tags\/|\s\+\S)/,
+  /\bdelet(e|es|ing)\s+((the|its|a)\s+)?(release\s+)?tags?\b/i,
+  /\bpublish (the release|it) again\b/i,
+  // a version as the object, pointing a tag, republishing (spec-5 F5-1)
+  /\b(mov(e|es|ing)|re-?creat(e|es|ing)|(re-?)?point(s|ing)?)\s+v\d/i,
+  /\bpoint(s|ing)?\s+((the|its|a)\s+)?(release\s+)?tags?\s+(at|to)\b/i,
+  /\b(re-?publish|re-?release)(es|ed|ing|s)?\s+(the|it|v\d)/i,
+  // deleting a versioned tag, gh's tag cleanup, updating or re-pushing a tag, a tag ref DELETE (spec-5 F5-2)
+  /\bdelet(e|es|ing)\s+((the|its|a)\s+)?(release\s+)?v\S+\s+tags?\b/i,
+  /--cleanup-tag\b/,
+  /\b(updat(e|es|ing)|re-?push(es|ing)?)\s+((the|its|a)\s+)?(release\s+)?(v\S+\s+)?tags?\b/i,
+  /\bpush(es|ing)?\s+((the|its|a)\s+)?(v\S+\s+)?tags?\s+again\b/i,
+  /\bthe release and its tag\b/i,
+  /-X\s*DELETE\b[^\n]*refs\/tags\//,
+];
+test('S13 no text in either workflow or the release script advises moving or re-creating a tag, on main or in the tree', () => {
+  // the regexes catch advice and pass the texts this ticket requires (spec-3 F3-1)
+  const advice = ['move the tag', 'moving the tag', 'Move tag v1.2.3', 're-create the tag', 'recreating the tag', 'repoint the release tag', 'force the tag', 'force-push the tag', 'retag v1.2.3', 'git tag -f v1.2.3', 'git tag --force v1.2.3', 'git push --force origin v1.2.3', 'git push -f origin v1.2.3', 'delete the tag', 'publish the release again', 'publish it again', 'move the v1.2.3 tag', 'force push the tag', 'git tag -d v1.2.3', 'git tag -a -f v1.2.3', 'git push --delete origin v1.2.3', 'git push origin :refs/tags/v1.2.3', 'git push origin +v1.2.3', 'move v1.2.3 to this commit', 're-create v1.2.3', 'recreate v1.2.3', 're-point v1.2.3', 'point the tag at the new commit', 'republish the release', 'delete the v1.2.3 tag', 'gh release delete v1.2.3 --cleanup-tag', 'update the tag', 're-push the tag', 'push the tag again', 'delete the release and its tag', 'gh api -X DELETE repos/r/git/refs/tags/v1.2.3'];
+  for (const a of advice) assert.ok(TAG_ADVICE.some((re) => re.test(a)), `S13 the regexes catch "${a}"`);
+  const fine = ['a released tag is never moved', 'a moved tag', 'its package is already published, so it can\'t be published again', 'refusing v9.2.0: cloud/Dockerfile isn\'t stamped and pinned for it, and a released tag is never moved, so box-pins bump --release v9.2.0 can\'t land for it; run box-pins bump --release v9.3.0 in a release-prep PR, merge it, and cut v9.3.0', 'recover: delete x.tgz and x.tgz.sigstore.json from the release and re-run the failed jobs, or delete the release and cut the next version (a minor needs its release-prep PR first, a patch none); a released tag is never moved', 'v1.2.3 now names bbbb, not this run\'s aaaa', 'recover: re-running this run can\'t help, since it keeps its old commit; delete the release and cut the next version (a minor needs its release-prep PR first, a patch none); a released tag is never moved', 'A released tag is never moved: a bad release is fixed with the next one', 'git push origin HEAD --follow-tags', 'git push -u origin x', 'git tag --list', 'gh api repos/r/git/ref/tags/v1.2.3', 'the tag\'s commit check', 'git tag -a v1 -m "x"', 'git push origin HEAD:ticket/x', 'if [[ $TAG =~ ^v([0-9]+)$ ]]; then'];
+  for (const f of fine) assert.ok(!TAG_ADVICE.some((re) => re.test(f)), `S13 the regexes pass "${f}"`);
+  const files = [['main', DEP, show(DEP)], ['main', REL, show(REL)], ['main', 'test/release/release-assets.mjs', show('test/release/release-assets.mjs')], ['the tree', DEP, head.read(DEP)], ['the tree', REL, head.read(REL)]];
+  for (const [where, f, text] of files) {
+    assert.ok(text.length > 0, `S13 ${where}'s ${f} exists`);
+    for (const re of TAG_ADVICE) assert.doesNotMatch(text, re, `S13 ${where}'s ${f} advises no tag move (${re})`);
+  }
 });
