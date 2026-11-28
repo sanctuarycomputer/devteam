@@ -547,6 +547,7 @@ test('R8: the responder gets the workers\' deny rules and no Stop hook; responde
     assert.match(p.hooks.PreToolUse[0].hooks[0].command, /devteam\.mjs' bash-ok$/, 'the inline-rm guard, as every session the kit starts');
     for (let i = 0; i < 50 && !/claude --settings/.test(fs.existsSync(keys) ? fs.readFileSync(keys, 'utf8') : ''); i++) sleep(100);
     assert.match(fs.readFileSync(keys, 'utf8'), new RegExp(`claude --settings '${policy.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}' --model probe`), 'started with that policy');
+    assert.equal(p.fastMode, undefined, "the owner's own responder_command is never put in fast mode");
 
     });
     await t.test('R8b: the same list a worker gets', () => {
@@ -578,6 +579,37 @@ test('R8: the responder gets the workers\' deny rules and no Stop hook; responde
     await t.test("R8e: settings set refuses responder_command; settings.responder defaults to true", () => {
     assert.match(F.run(F.old, ['settings', 'set', 'responder_command', 'x'], SUP).err, /responder_command is the owner's own setting/);
     assert.equal(F.ok(F.old, ['settings', '--get', 'responder'], SUP), 'true', 'settings.responder defaults to true');
+    });
+    // the launch line typed into the window: the keys typed after a start, once the command is there
+    const typed = (want) => { for (let i = 0; i < 50 && !(fs.existsSync(keys) && fs.readFileSync(keys, 'utf8').includes(want)); i++) sleep(100); return fs.existsSync(keys) ? fs.readFileSync(keys, 'utf8') : ''; };
+    const esc = (x) => x.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
+    // main_branch is trunk since R8d: each change lands on both
+    await t.test('R8g: responder_command unset and agent_command claude: the agent command in fast mode', () => {
+    stop();
+    fs.rmSync(keys, { force: true });
+    F.onMain({ responder_command: undefined, agent_command: 'claude --model worker' }, ['main', 'trunk']);
+    p = start();
+    assert.equal(p.fastMode, true, 'fastMode in the settings file it starts with');
+    assert.deepEqual(p.permissions.deny.length > 0, true, "still the workers' deny rules");
+    assert.match(typed('--model worker'), new RegExp(`claude --settings '${esc(policy)}' --model worker`), "the agent's command and model, with that file");
+    });
+    await t.test("R8h: an agent_command that isn't claude gets no fast-mode switch; an owner's claude responder_command none either", () => {
+    stop();
+    fs.rmSync(keys, { force: true });
+    F.onMain({ responder_command: undefined, agent_command: 'otheragent --model worker' }, ['main', 'trunk']);
+    F.ok(F.old, ['responder'], SUP);
+    const line = typed('otheragent --model worker');
+    assert.match(line, /otheragent --model worker/, 'the other harness as it is');
+    assert.doesNotMatch(line, /--settings|fastMode/, 'nothing added to it');
+    assert.ok(!fs.existsSync(policy), 'no Claude Code settings file written for it');
+    stop();
+    fs.rmSync(keys, { force: true });
+    F.onMain({ responder_command: 'claude --model probe', agent_command: 'claude --model worker' }, ['main', 'trunk']);
+    p = start();
+    assert.equal(p.fastMode, undefined, 'no fastMode for the owner\'s command');
+    const own = typed('--model probe');
+    assert.match(own, new RegExp(`claude --settings '${esc(policy)}' --model probe`), 'the owner\'s command, as given after the policy');
+    assert.doesNotMatch(own, /fastMode/);
     });
   }
 });

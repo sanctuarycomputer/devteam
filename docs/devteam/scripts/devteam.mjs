@@ -878,7 +878,7 @@ const SETTINGS_WORDS = Object.freeze({
   agent_command: ['Agents and sessions', 'Agent command', 'what starts each worker, planner and the supervisor', 'hidden'],
   responder: ['Agents and sessions', 'Thread responder', 'a quick session that answers your thread messages at once; off sends them all to the supervisor', 'value'],
   session_threads: ['Agents and sessions', 'Threads to sessions', "a thread about a live worker's or planner's work goes straight to it; off sends those to the responder", 'value'],
-  responder_command: ['Agents and sessions', 'Responder command', 'what starts the thread responder; unset means the agent command', 'hidden'],
+  responder_command: ['Agents and sessions', 'Responder command', 'what starts the thread responder; unset means the agent command, in Claude Code\'s fast mode', 'hidden'],
   resume_command: ['Agents and sessions', 'Resume command', 'what brings a stopped session back on its own conversation', 'hidden'],
   agent_trust_command: ['Agents and sessions', 'Folder-trust answer', 'a command run before each agent starts so it trusts its worktree; empty runs nothing', 'hidden'],
   worker_denied_commands: ['Agents and sessions', 'Commands workers may not run', 'patterns refused in every worker and planner', 'value'],
@@ -43342,11 +43342,11 @@ const bashOkHook = () => [{ matcher: 'Bash', hooks: [{ type: 'command', command:
 // A Claude Code policy file for one session, passed with --settings: the owner's worker deny rules,
 // naming the main branch of the repo it works in. A worker or planner also gets the Stop hook
 // (stop-ok); the responder doesn't. Its path.
-function claudePolicy(name, s, mb, { stopHook = false } = {}) {
+function claudePolicy(name, s, mb, { stopHook = false, fastMode = false } = {}) {
   const policy = path.join(runDir, 'agent', `${name}-claude.json`);
   fs.mkdirSync(path.dirname(policy), { recursive: true });
   const hooks = { PreToolUse: bashOkHook(), ...(stopHook ? { Stop: [{ hooks: [{ type: 'command', command: `node '${path.join(mainRoot, 'docs', 'devteam', 'scripts', 'devteam.mjs')}' stop-ok` }] }] } : {}) };
-  fs.writeFileSync(policy, `${JSON.stringify({ permissions: { deny: deniedFor(s.worker_denied_commands, mb).map((c) => `Bash(${c})`) }, hooks }, null, 2)}\n`);
+  fs.writeFileSync(policy, `${JSON.stringify({ permissions: { deny: deniedFor(s.worker_denied_commands, mb).map((c) => `Bash(${c})`) }, hooks, ...(fastMode ? { fastMode: true } : {}) }, null, 2)}\n`);
   return policy;
 }
 // The supervisor's: only the Stop hook (stop-ok), which sends an ask of the owner that names no Inbox
@@ -43749,7 +43749,8 @@ function cmdResponder() {
   // the owner's settings as origin's main has them: unset or blank responder_command means agent_command
   const { sha, settings: owned } = responderMain(s);
   const rc = owned.responder_command;
-  let cmd = typeof rc === 'string' && rc.trim() ? rc : owned.agent_command;
+  const ownCommand = typeof rc === 'string' && rc.trim();
+  let cmd = ownCommand ? rc : owned.agent_command;
   // its worktree, detached at that commit, moved there at each start. One that isn't its own is
   // refused before any git runs in it, and so is any local change (a refresh would keep what git
   // doesn't have to overwrite); ignored files, which git would keep too, are removed (final-1 F3).
@@ -43805,7 +43806,10 @@ function cmdResponder() {
       else if (!w.there && !tmux(['new-window', '-d', '-t', `=${session}`, '-n', RESPONDER_NAME, '-c', wt])) refuse(`could not open ${w.shown}`);
       const type = (line) => { if (!typeNow(w.target, line)) refuse(`could not type into ${w.shown}; responder --resume starts it`); };
       type(`export DEVTEAM_HOME=${shq(mainRoot)} DEVTEAM_RUN=${shq(runDir)} DEVTEAM_ROLE='responder'`);
-      if (/^claude(\s|$)/.test(cmd)) cmd = cmd.replace(/^claude/, `claude --settings '${claudePolicy(RESPONDER_NAME, owned, mb)}'`);
+      // the agent command runs in Claude Code's fast mode (fastMode in its settings file): replies to
+      // the owner are latency-bound, and fast mode is the same model at a higher speed, so the reply
+      // keeps the agent's quality. The owner's own responder_command is run as given, never sped up.
+      if (/^claude(\s|$)/.test(cmd)) cmd = cmd.replace(/^claude/, `claude --settings '${claudePolicy(RESPONDER_NAME, owned, mb, { fastMode: !ownCommand })}'`);
       // a ticket or feature from the tmux server's environment is never the responder's: env -u, which works in any shell
       type(`env -u DEVTEAM_TICKET -u DEVTEAM_FEATURE ${sessionMarkerPrefix(session)}${cmd} ${shq(promptPointer(promptFile))}`);
       writeJsonAtomic(RESPONDER_STATE_FILE, { started: nowIso() });
