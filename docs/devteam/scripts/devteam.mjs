@@ -21519,7 +21519,11 @@ function causeNow(ref, after = null) {
     const sinceHold = (x) => !after || x.created_at > after;
     const merged = logObjects('act').filter((x) => x.class === 'merge-chore' && String(x.what ?? '').startsWith(`merged ${name} at `) && sinceHold(x)).at(-1);
     if (merged) return end('resolved', 'merged', merged.created_at, name);
-    const drop = logObjects('decision').filter((d) => d.class === 'chore-drop' && !correctionOf(d) && ((d.refs ?? []).includes(name) || String(d.what ?? '').includes(name)) && sinceHold(d)).at(-1);
+    // chore drop names the branch in refs, exactly; a decision with no refs, by the whole token
+    // chore-<slug> in what, as choreDropHolding reads it (chore-tidy-up is not chore-tidy)
+    const tok = new RegExp(`(?<![A-Za-z0-9.-])${escapeRe(name)}(?=\\.?(?:[^A-Za-z0-9.-]|$))`);
+    const names = (d) => (Array.isArray(d.refs) && d.refs.length ? d.refs.includes(name) : tok.test(String(d.what ?? '')));
+    const drop = logObjects('decision').filter((d) => d.class === 'chore-drop' && !correctionOf(d) && names(d) && sinceHold(d)).at(-1);
     if (drop) return end('failed', 'dropped', drop.created_at, name);
   } else if (w.form === 'goal') {
     const g = logGet(w.id);

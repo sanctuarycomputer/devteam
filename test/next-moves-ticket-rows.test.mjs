@@ -180,6 +180,15 @@ function mergeChoreAct(P, slug, sha) {
   fs.appendFileSync(path.join(P.F.old, 'docs/devteam/run/log', `supervisor-${at.slice(0, 7)}.jsonl`), `${JSON.stringify(line)}\n`);
   return at;
 }
+// A chore-drop decision, hand-written (chore drop writes refs: [chore-<slug>]; an older one may name
+// it in what only). Returns its time.
+function choreDropDecision(P, what, refs) {
+  const at = new Date().toISOString();
+  const d = at.replace(/[-:TZ.]/g, '');
+  const line = { v: 1, op: 'new', type: 'decision', id: `d-${d.slice(0, 8)}-${d.slice(8, 17)}-supervisor`, class: 'chore-drop', what, rationale: 'not needed', ...(refs ? { refs } : {}), at, by: 'supervisor' };
+  fs.appendFileSync(path.join(P.F.old, 'docs/devteam/run/log', `supervisor-${at.slice(0, 7)}.jsonl`), `${JSON.stringify(line)}\n`);
+  return at;
+}
 // A hold line as an older or hand-written one left it: the text from, in the one run/log line that has it, made to.
 function rewriteLog(P, from, to) {
   const dir = path.join(P.F.old, 'docs/devteam/run/log');
@@ -499,6 +508,29 @@ test('next-moves: a hold ends when what it waits on does (release) or its date g
     assert.equal(m.words, 'Release it: what it waited on is done (chore-again merged)');
     assert.equal(m.since, at, 'since the merge');
     assert.equal(m.flag, 'owed');
+  });
+  await t.test('held for a chore: its drop ends the hold; a drop of a chore whose name holds this one\'s (chore-tidy-up) does not', () => {
+    const { g, old } = P.F;
+    addTicket(P, 'ch-85-tidy', 'holdends');
+    g(['branch', 'chore-tidy'], old);
+    g(['branch', 'chore-tidy-up'], old);
+    P.sup(['ticket', 'hold', 'ch-85-tidy', '--reason', 'after the tidy', '--for', 'chore:tidy']);
+    sleep(5);
+    // as chore drop writes it (refs names the branch), and an older decision that names it in what only
+    choreDropDecision(P, 'dropped chore-tidy-up at main', ['chore-tidy-up']);
+    sleep(5);
+    choreDropDecision(P, 'dropped chore-tidy-up: no longer wanted');
+    const m = P.raw('ticket:ch-85-tidy');
+    assert.equal(m.move, 'held', 'chore-tidy-up is another chore: chore-tidy is still open');
+    assert.deepEqual(m.wait?.causes.map((c) => c.state), ['open']);
+    sleep(5);
+    const at = choreDropDecision(P, 'dropped chore-tidy at main', ['chore-tidy']);
+    const r = P.raw('ticket:ch-85-tidy');
+    assert.equal(r.move, 'release');
+    assert.equal(r.words, 'What it waited on has ended (chore-tidy dropped): release it, or hold it again', 'a dropped chore is not done');
+    assert.equal(r.since, at, 'since the drop');
+    assert.deepEqual(r.wait?.causes.map((c) => c.state), ['failed']);
+    assert.equal(r.flag, 'owed');
   });
   await t.test('an old hold with no cause: held while it has no date, review-hold once its date has gone by', () => {
     addTicket(P, 'ch-80-old', 'holdends');
