@@ -2504,6 +2504,39 @@ exit 0
       "owner_only": null
     },
     {
+      "key": "reply_slow_seconds",
+      "group": "Questions and findings",
+      "name": "A reply slow after",
+      "description": "seconds to the first reply to your turn before it counts as slow",
+      "shown": "value",
+      "value": 30,
+      "set": false,
+      "default": 30,
+      "owner_only": null
+    },
+    {
+      "key": "reply_slow_turns",
+      "group": "Questions and findings",
+      "name": "Slow replies allowed",
+      "description": "slow first replies of the last 50 before replies are flagged slow",
+      "shown": "value",
+      "value": 1,
+      "set": false,
+      "default": 1,
+      "owner_only": null
+    },
+    {
+      "key": "handoff_slow_minutes",
+      "group": "Questions and findings",
+      "name": "A hand-off slow after",
+      "description": "minutes the supervisor may take, at the median, to pick up the responder's hand-off",
+      "shown": "value",
+      "value": 2,
+      "set": false,
+      "default": 2,
+      "owner_only": null
+    },
+    {
       "key": "upstream_repo",
       "group": "Upstream and releases",
       "name": "Kit source",
