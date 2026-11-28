@@ -2507,11 +2507,22 @@ exit 0
       "key": "reply_slow_seconds",
       "group": "Questions and findings",
       "name": "A reply slow after",
-      "description": "seconds to the first reply to your turn before it counts as slow",
+      "description": "seconds to the responder's (or a session's) first reply to your turn before it counts as slow",
       "shown": "value",
       "value": 30,
       "set": false,
       "default": 30,
+      "owner_only": null
+    },
+    {
+      "key": "supervisor_reply_slow_seconds",
+      "group": "Questions and findings",
+      "name": "The supervisor's reply slow after",
+      "description": "seconds to the supervisor's first reply to your turn (every turn, with the responder off) before it counts as slow",
+      "shown": "value",
+      "value": 300,
+      "set": false,
+      "default": 300,
       "owner_only": null
     },
     {
