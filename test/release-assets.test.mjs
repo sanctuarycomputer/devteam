@@ -1,7 +1,7 @@
 // kit-1051: test/release/release-assets.mjs, the script release.yml's assets job (and, with --npm, its npm
 // job) runs. It is driven against a fake gh on PATH whose attestation verify passes only when one line of
 // the bundle names the file's sha256 and every identity flag carries the bundle's own value. Checks are
-// numbered as in the ticket's spec (A1 to A10).
+// numbered as in the ticket's spec (A1 to A10; N1 to N6 for --npm, with a fake npm).
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -94,6 +94,31 @@ if (cmd === 'attestation verify') {
 done(1, '', 'fake gh: unknown command ' + argv.join(' ') + '\\n');
 `;
 
+// ---- the fake npm --------------------------------------------------------------------------------
+// --version prints FAKE_NPM_VERSION (default 11.6.0); view prints state/npm-view.out and exits with
+// state/npm-view.code; publish copies its file to state/published.tgz and exits with state/publish.code
+// (printing state/publish.err). Each call logs { argv, npm_config, configs } to npm-log.jsonl: every
+// npm_config_* it was given, and the contents of the user and global config files those name.
+const FAKE_NPM = `#!/usr/bin/env node
+const fs = require('fs'), path = require('path');
+const S = process.env.FAKE_GH_STATE;
+const argv = process.argv.slice(2);
+const at = (f) => path.join(S, f);
+const get = (f, d) => (fs.existsSync(at(f)) ? fs.readFileSync(at(f), 'utf8') : d);
+const npm_config = Object.fromEntries(Object.entries(process.env).filter(([k]) => /^npm_config_/i.test(k)));
+const content = (f) => (f && fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : null);
+fs.appendFileSync(at('npm-log.jsonl'), JSON.stringify({ argv, npm_config, configs: { user: content(process.env.npm_config_userconfig), global: content(process.env.npm_config_globalconfig) } }) + '\\n');
+if (argv[0] === '--version') { process.stdout.write((process.env.FAKE_NPM_VERSION || '11.6.0') + '\\n'); process.exit(0); }
+if (argv[0] === 'view') { process.stdout.write(get('npm-view.out', '')); process.exit(Number(get('npm-view.code', '0'))); }
+if (argv[0] === 'publish') {
+  fs.copyFileSync(argv[1], at('published.tgz'));
+  process.stderr.write(get('publish.err', ''));
+  process.exit(Number(get('publish.code', '0')));
+}
+process.stderr.write('fake npm: unknown ' + argv.join(' ') + '\\n');
+process.exit(1);
+`;
+
 // one bundle line: what a real bundle's verify would check, for the fake
 const bundleLine = (bytes, { commit = C, repo = R, tag = T } = {}) => JSON.stringify({ mediaType: MT, sha256: sha256(bytes), repo, workflow: `${repo}/.github/workflows/release.yml`, ref: `refs/tags/${tag}`, commit });
 // a pack and its bundle in a folder
@@ -112,6 +137,7 @@ function world({ release = true, name = '@sanctuarycomputer/devteam' } = {}) {
   const cwd = path.join(d, 'checkout');
   for (const x of [bin, state, cwd]) fs.mkdirSync(x, { recursive: true });
   fs.writeFileSync(path.join(bin, 'gh'), FAKE_GH, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, 'npm'), FAKE_NPM, { mode: 0o755 });
   fs.writeFileSync(path.join(cwd, 'package.json'), JSON.stringify({ name, version: '0.0.0' }));
   pairFor(path.join(d, 'signed'));
   if (release) {
@@ -139,6 +165,11 @@ function world({ release = true, name = '@sanctuarycomputer/devteam' } = {}) {
   w.calls = (sub) => w.log().filter((x) => x.argv.slice(0, sub.length).join(' ') === sub.join(' '));
   w.uploads = () => w.calls(['release', 'upload']).map((x) => path.basename(x.argv[3]));
   w.releaseCalls = () => w.calls(['release']);
+  w.npmLog = () => (fs.existsSync(path.join(state, 'npm-log.jsonl')) ? fs.readFileSync(path.join(state, 'npm-log.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+  w.npmCalls = (sub) => w.npmLog().filter((x) => x.argv[0] === sub);
+  // --npm, with this run's pair already on the release
+  w.npm = (env = {}) => w.run({ args: ['--npm', '--tag', T, '--repo', R, '--commit', C, '--min-npm', '11.5.1'] }, { npm_config_registry: 'https://example.invalid/', ...env });
+  w.released = () => { w.asset(PACK, 'run 1'); w.asset(BUNDLE, bundleLine('run 1')); };
   return w;
 }
 const lines = (s) => s.split('\n');
@@ -329,7 +360,101 @@ test('A10 an upload that exits 0 but stores nothing refuses at the end-state che
   has(r, RECOVER, 'A10 names the recovery');
 });
 
-test('A8 across every case above, no gh call carries --clobber and no upload met a name already there', () => {
+// ---- N1 to N6: --npm -----------------------------------------------------------------------------
+const INTEGRITY = `sha512-${crypto.createHash('sha512').update('run 1').digest('base64')}`;
+const PUBLISH_ARGV = (f) => ['publish', f, '--access', 'public', '--provenance', '--ignore-scripts', '--registry=https://registry.npmjs.org/'];
+
+test('N1 --npm with a good release pair and npm already at the pack\'s integrity: no npm publish, exit 0', () => {
+  const w = world();
+  w.released();
+  w.set('npm-view.out', `${JSON.stringify(INTEGRITY)}\n`);
+  const r = w.npm();
+  assert.equal(r.code, 0, `N1 exit 0: ${r.all}`);
+  assert.deepEqual(w.npmCalls('publish'), [], 'N1 no npm publish');
+  assert.match(r.out, /^ok: npm already has @sanctuarycomputer\/devteam@1\.2\.3 at the pack's integrity$/m, 'N1 says so');
+  const v = w.npmCalls('view');
+  assert.deepEqual(v.map((x) => x.argv), [['view', '@sanctuarycomputer/devteam@1.2.3', 'dist.integrity', '--json', '--registry=https://registry.npmjs.org/']], 'N1 the view argv');
+});
+
+test('N2 --npm, the version not on npm (empty view; E404): npm publish of the release\'s pack, exactly, under empty npm config', () => {
+  for (const [label, out, code] of [['empty view', '', '0'], ['E404', '{"error":{"code":"E404","summary":"Not Found"}}\n', '1']]) {
+    const w = world();
+    w.released();
+    w.set('npm-view.out', out);
+    w.set('npm-view.code', code);
+    const r = w.npm();
+    assert.equal(r.code, 0, `N2 ${label}: exit 0 (${r.all})`);
+    const p = w.npmCalls('publish');
+    assert.equal(p.length, 1, `N2 ${label}: one npm publish`);
+    assert.deepEqual(p[0].argv, PUBLISH_ARGV(p[0].argv[1]), `N2 ${label}: the publish argv`);
+    assert.equal(path.basename(p[0].argv[1]), PACK, `N2 ${label}: it publishes the pack by its name`);
+    assert.equal(fs.readFileSync(path.join(w.state, 'published.tgz'), 'utf8'), 'run 1', `N2 ${label}: the release's bytes`);
+    for (const x of w.npmLog()) {
+      assert.deepEqual(Object.keys(x.npm_config).sort(), ['npm_config_globalconfig', 'npm_config_userconfig'], `N2 ${label}: npm ${x.argv[0]} has no other npm_config_*`);
+      assert.deepEqual(x.configs, { user: '', global: '' }, `N2 ${label}: npm ${x.argv[0]} reads two empty config files`);
+    }
+    assert.match(r.out, /^ok: published @sanctuarycomputer\/devteam@1\.2\.3 to npm$/m, `N2 ${label}: says so`);
+  }
+});
+
+test('N3 --npm with a release pair from another commit, a planted pair, or the pack missing refuses before any npm view or publish', () => {
+  const cases = [
+    ['another commit', (w) => { w.asset(PACK, 'run 1'); w.asset(BUNDLE, bundleLine('run 1', { commit: 'c'.repeat(40) })); }, /the release's pair doesn't verify for a{40}/],
+    ['planted', (w) => { w.asset(PACK, 'planted'); w.asset(BUNDLE, bundleLine('run 1')); }, /the release's pair doesn't verify for a{40}/],
+    ['the pack missing', (w) => { w.asset(BUNDLE, bundleLine('run 1')); }, /the release lacks sanctuarycomputer-devteam-1\.2\.3\.tgz/],
+  ];
+  for (const [label, setup, why] of cases) {
+    const w = world();
+    setup(w);
+    const r = w.npm();
+    assert.equal(r.code, 1, `N3 ${label}: exit 1 (${r.all})`);
+    assert.match(r.err, why, `N3 ${label}: its reason`);
+    assert.deepEqual([...w.npmCalls('view'), ...w.npmCalls('publish')], [], `N3 ${label}: no view and no publish`);
+  }
+});
+
+test('N4 --npm refuses npm at another integrity, an npm older than --min-npm, a view error other than E404, and an answer that isn\'t one string', () => {
+  const cases = [
+    ['another integrity', { 'npm-view.out': `${JSON.stringify(`sha512-${'B'.repeat(86)}==`)}\n` }, {}, /npm has @sanctuarycomputer\/devteam@1\.2\.3 at another integrity/],
+    ['older than 11.5.1', {}, { FAKE_NPM_VERSION: '11.5.0' }, /npm 11\.5\.0 is older than 11\.5\.1/],
+    ['ETIMEDOUT refuses', { 'npm-view.out': '{"error":{"code":"ETIMEDOUT"}}\n', 'npm-view.code': '1' }, {}, /can't read npm/],
+    ['an array refuses', { 'npm-view.out': `${JSON.stringify([INTEGRITY, `sha512-${'B'.repeat(86)}==`])}\n` }, {}, /can't read npm/],
+  ];
+  for (const [label, files, env, why] of cases) {
+    const w = world();
+    w.released();
+    for (const [f, v] of Object.entries(files)) w.set(f, v);
+    const r = w.npm(env);
+    assert.equal(r.code, 1, `N4 ${label}: exit 1 (${r.all})`);
+    assert.match(r.err, why, `N4 ${label}: its reason`);
+    assert.deepEqual(w.npmCalls('publish'), [], `N4 ${label}: no publish`);
+  }
+});
+
+test('N5 --npm, the version not on npm, and npm publish exits 1: exit 1, npm publish failed, no ok line', () => {
+  const w = world();
+  w.released();
+  w.set('publish.code', '1');
+  w.set('publish.err', 'npm error code E403\nnpm error 403 Forbidden - PUT https://registry.npmjs.org/@sanctuarycomputer%2fdevteam\n');
+  const r = w.npm();
+  assert.equal(r.code, 1, `N5 exit 1: ${r.all}`);
+  assert.match(r.err, /^release-assets: refusing: npm publish failed \(exit 1\): npm error 403 Forbidden/m, 'N5 npm publish failed (exit 1)');
+  assert.doesNotMatch(r.out, /^ok:/m, 'N5 no ok line');
+});
+
+test('N6 --npm with the tag naming another commit refuses before any download, view or publish, with the tag\'s own recovery', () => {
+  const w = world();
+  w.released();
+  w.set('tag-sha', 'b'.repeat(40));
+  const r = w.npm();
+  assert.equal(r.code, 1, `N6 exit 1: ${r.all}`);
+  has(r, `release-assets: refusing: ${T} now names ${'b'.repeat(40)}, not this run's ${C}`, 'N6 says so');
+  has(r, RECOVER_TAG, 'N6 the tag\'s own recovery');
+  assert.deepEqual(w.calls(['release', 'download']), [], 'N6 no release download');
+  assert.deepEqual([...w.npmCalls('view'), ...w.npmCalls('publish')], [], 'N6 no view and no publish');
+});
+
+test('A8 across every case above (the N cases too), no gh call carries --clobber and no upload met a name already there', () => {
   const all = worlds.flatMap((s) => (fs.existsSync(path.join(s, 'log.jsonl')) ? fs.readFileSync(path.join(s, 'log.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []));
   assert.ok(all.length > 0, 'A8 the cases above left logs');
   assert.deepEqual(all.filter((x) => x.argv.includes('--clobber')), [], 'A8 no --clobber');
