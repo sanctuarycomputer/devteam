@@ -535,7 +535,7 @@ async function threads({ DASH, pane }) {
   await browser.enter(tab);
   const T = await until(() => JSON.parse(dt(['thread', 'list', '--json'])).find((x) => x.turns[0]?.text === 'Narrow this to the EU launch')?.id, 'the thread in the log');
   const typed = await until(() => pane.typed().includes(T) && pane.typed(), "the turn in the supervisor's pane");
-  assert.ok(typed.includes(`[devteam thread ${T} from owner on goal ${G}] Narrow this to the EU launch — devteam.mjs thread show ${T}`), typed);
+  assert.ok(typed.includes(`[devteam thread ${T} from owner on goal ${G}] Narrow this to the EU launch (whole) — devteam.mjs thread show ${T}`), typed);
   stepOk(`the turn reached the supervisor's pane as one line: ${typed.trim().split('\n').pop()}`);
   dt(['thread', 'reply', T, 'That drops the measure to EU orders; want me to propose the change?'], SUP);
   const t0 = Date.now();

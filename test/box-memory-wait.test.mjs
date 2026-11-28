@@ -363,3 +363,46 @@ test("wait's memory holds over 20 cycles", async (t) => {
     assert.ok(grew <= 30 * 1024 * 1024, `RSS grew ${Math.round(grew / 1048576)} MB from cycle 1 to cycle 20`);
   } finally { w.kill(); }
 });
+
+// Between snapshots wait looks at run/log every second (WAIT_PEEK_MS): an owner line written
+// mid-sleep ends it within 2 s, with no snapshot (so no metrics child) after the startup one. The
+// cycle is a minute here, so only the look can catch it.
+const PEEK_DEADLINE_MS = 2000;
+async function endsSoon(w, write) {
+  await untilLine(w, (l) => l.cycle === 0, 'the startup snapshot');
+  await new Promise((r) => setTimeout(r, 1500)); // mid-sleep
+  const id = await write();
+  const t0 = Date.now();
+  await until(() => w.child.exitCode !== null || Date.now() - t0 > 10000, 'wait to return');
+  const took = Date.now() - t0;
+  assert.ok(w.child.exitCode !== null && took <= PEEK_DEADLINE_MS, `wait returned ${took} ms after the owner line (or not at all): ${w.out()}${w.err()}`);
+  const { out } = await w.done;
+  assert.match(out, new RegExp(`^something needs you:\\n  1 new line\\(s\\) from the owner: ${id} `));
+  assert.deepEqual(w.lines().map((l) => l.cycle), [0], 'no snapshot after the startup one: no metrics child started');
+  return out;
+}
+
+test('an owner line written mid-sleep ends the wait within 2 s, with no metrics child', async (t) => {
+  const X = fixture('mw-peek');
+  t.after(() => X.F.done());
+  const w = startWait(X, { DEVTEAM_TEST_WAIT_CYCLE_MS: '60000' });
+  try {
+    await endsSoon(w, () => X.F.hand('owner', { type: 'observation', subject: 'web', kind: 'note', detail: 'the owner, mid-sleep', severity: 1, valence: 0 }, 0));
+  } finally { w.kill(); }
+});
+
+test("a look keeps the snapshot's rules: a turn routed to the responder doesn't end the wait, one routed to the supervisor does", async (t) => {
+  const X = fixture('mw-peek-turn');
+  t.after(() => X.F.done());
+  const T = X.F.owner(['thread', 'new', 'For the look', '--title', 'peek']).split('\n')[0];
+  const w = startWait(X, { DEVTEAM_TEST_WAIT_CYCLE_MS: '60000' });
+  try {
+    const out = await endsSoon(w, async () => {
+      X.F.hand('owner', { type: 'turn', thread: T, text: 'for the responder', routed_to: 'responder', delivered: 'typed' }, 0);
+      await new Promise((r) => setTimeout(r, 3000)); // three looks
+      assert.equal(w.child.exitCode, null, `the responder's turn ended the wait: ${w.out()}`);
+      return X.F.hand('owner', { type: 'turn', thread: T, text: 'for the supervisor', routed_to: 'supervisor' }, 0);
+    });
+    assert.match(out, /a thread: thread list --waiting/);
+  } finally { w.kill(); }
+});
