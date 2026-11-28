@@ -51,7 +51,7 @@ class Refusal extends Error {
 }
 const refuse = (why, recover) => { throw new Refusal(why, recover); };
 const TAIL = '(a minor needs its release-prep PR first, a patch none); a released tag is never moved';
-export const recoverPair = (pack) => `recover: delete ${pack} and ${pack}.sigstore.json from the release and re-run the failed jobs, or delete the release and cut the next version ${TAIL}`;
+export const recoverPair = (pack, rerun = 're-run the failed jobs') => `recover: delete ${pack} and ${pack}.sigstore.json from the release and ${rerun}, or delete the release and cut the next version ${TAIL}`;
 export const RECOVER_TAG = `recover: re-running this run can't help, since it keeps its old commit; delete the release and cut the next version ${TAIL}`;
 // a gh call that failed or timed out found nothing wrong, so nothing is to be deleted (ruling m-20261128-154146743)
 export const RECOVER_RERUN = 'recover: gh failed, so nothing is known to be wrong yet; re-run the failed jobs';
@@ -216,7 +216,8 @@ export function npmPublish(o, root = process.cwd(), print = (l) => console.log(l
   const { name, pack, bundle } = names(root, tag);
   const version = tag.slice(1);
   const id = { tag, repo, commit };
-  const recover = recoverPair(pack);
+  // the assets job passed, so a re-run of failed jobs wouldn't upload the pair again (task-3 T3-6)
+  const recover = recoverPair(pack, 're-run all jobs');
   const scratch = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP || os.tmpdir(), 'release-assets-'));
   try {
     // npm with no user or global config and no npm_config_* variable (package-check.mjs's rule)

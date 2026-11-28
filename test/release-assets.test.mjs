@@ -476,6 +476,7 @@ test('N3 --npm with a release pair from another commit, a planted pair, or the p
     assert.equal(r.code, 1, `N3 ${label}: exit 1 (${r.all})`);
     assert.match(r.err, why, `N3 ${label}: its reason`);
     assert.deepEqual([...w.npmCalls('view'), ...w.npmCalls('publish')], [], `N3 ${label}: no view and no publish`);
+    if (label !== 'the pack missing') has(r, RECOVER.replace('re-run the failed jobs', 're-run all jobs'), `N3 ${label}: re-run all jobs, since the assets job that passed isn't a failed one (task-3 T3-6)`);
   }
 });
 
