@@ -130,6 +130,9 @@ test('the stuck-work digest: asked once a move is stuck past twice the stall hou
   P.ticket('ch-22-build', 'building', 'Receipt email');
   P.builtAgo('ch-21-build', 50);
   P.builtAgo('ch-22-build', 47);
+  // a hold with a review date five days off: a known wait, however long it stays the same
+  P.ticket('ch-23-build', 'building', 'Refund flow');
+  P.sup(['ticket', 'hold', 'ch-23-build', '--reason', 'waits for the checkout to land', '--for', 'ch-21-build', '--until', new Date(Date.now() + 5 * 24 * H).toISOString().slice(0, 10)]);
   // a draft goal whose definition question waits on the owner: the owner's move, asked now
   const D = P.gappy('Undefined');
   P.sup(['ask', '--kind', 'goal-definition', '--goal', D, '--question', 'What does done look like?', '--stake', '1', '--urgency', '1']);
@@ -178,30 +181,36 @@ test('the stuck-work digest: asked once a move is stuck past twice the stall hou
     assert.match(q2.question, /: 2 items waiting more than 48 h$/);
     assert.ok(q2.context.includes('Checkout page') && q2.context.includes('Receipt email'), q2.context);
   });
-  await t.test("the owner's own stalled move is left out, and the open digest raises no owner-question-waiting", () => {
+  await t.test("the owner's own stalled move and a hold inside its date are left out; the open digest counts as no owner question", () => {
     const later = 50;
-    const r = P.raw(['moves', '--json'], { hours: later });
-    const mv = json(r.out).moves.find((m) => m.subject === `goal:${D}`);
+    const moves = json(P.raw(['moves', '--json'], { hours: later }).out).moves;
+    const mv = moves.find((m) => m.subject === `goal:${D}`);
     assert.equal(mv?.holder, 'owner', JSON.stringify(mv));
     assert.equal(mv.flag, 'stalled', 'the owner\'s move is past twice the stall hours too');
+    const held = moves.find((m) => m.subject === 'ticket:ch-23-build');
+    assert.deepEqual([held?.move, held?.flag], ['held', 'stalled'], JSON.stringify(held));
     const m = P.metrics(later);
     assert.deepEqual(P.open().map((q) => q.id), [q2.id], 'the same two items: nothing asked again');
-    assert.ok(!P.open()[0].context.includes('Answer:'), P.open()[0].context);
+    assert.doesNotMatch(P.open()[0].context, /Answer:|Refund flow/, P.open()[0].context);
     assert.ok(!m.findings.some((f) => f.kind === 'owner-question-waiting' && f.subject === q2.id), 'the digest blocks nothing');
     assert.ok(m.findings.some((f) => f.kind === 'owner-question-waiting'), 'the owner\'s definition question still does');
+    assert.equal(m.owner_questions.open, 1, 'only the definition question counts as open');
   });
-  await t.test("both moved on: withdrawn, and off the hub's alert", () => {
-    P.phase('ch-21-build', 'verify');
+  await t.test('acknowledged, then the list only shrinks: not asked again', () => {
+    P.F.ok(P.F.old, ['answer', q2.id, 'Seen']);
     P.phase('ch-22-build', 'verify');
     P.metrics();
-    const ds = P.digests();
-    assert.equal(ds.find((q) => q.id === q2.id)?.status, 'withdrawn');
-    assert.deepEqual(ds.filter((q) => q.status === 'open'), []);
+    assert.deepEqual(P.digests().map((q) => [q.id, q.status]), [[q1.id, 'withdrawn'], [q2.id, 'answered']]);
+  });
+  await t.test("all moved on: nothing open, and off the hub's alert", () => {
+    P.phase('ch-21-build', 'verify');
+    P.metrics();
+    assert.deepEqual(P.open(), []);
     assert.doesNotMatch(P.hello().alert ?? '', /Stuck work/);
   });
 });
 
-test('the stuck-work digest names ten items and counts the rest', () => {
+test('the stuck-work digest names ten items and counts the rest, and is withdrawn once they all move', () => {
   const P = project('cap');
   const G = P.ready('Many');
   P.feature('many', G);
@@ -217,4 +226,8 @@ test('the stuck-work digest names ten items and counts the rest', () => {
   const lines = q.context.split('\n\n')[0].split('\n');
   assert.equal(lines.length, 11, q.context);
   assert.equal(lines.at(-1), '- +2 more');
+  // an open digest whose list empties is withdrawn at once
+  for (let i = 1; i <= 12; i++) P.phase(`ch-${String(i).padStart(2, '0')}-many`, 'verify');
+  P.metrics();
+  assert.deepEqual(P.digests().map((x) => [x.id, x.status]), [[q.id, 'withdrawn']]);
 });
