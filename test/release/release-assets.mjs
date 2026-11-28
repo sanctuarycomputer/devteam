@@ -26,7 +26,8 @@
 // which must exit 0. Another integrity, or any other answer: refused. npm runs with no user or global
 // config and no npm_config_* variable, against registry.npmjs.org; its OIDC variables pass through.
 // It prints what it did and ends "ok: …"; exit 0. A refusal prints "release-assets: refusing: <why>" on
-// stderr, with the recovery after it for a refusal about the release; exit 1. Bad usage, 2.
+// stderr, with the recovery after it for a refusal about the release: for a gh call that failed, re-run;
+// for what was read and found wrong, delete the pair or the release; exit 1. Bad usage, 2.
 import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -52,18 +53,22 @@ const refuse = (why, recover) => { throw new Refusal(why, recover); };
 const TAIL = '(a minor needs its release-prep PR first, a patch none); a released tag is never moved';
 export const recoverPair = (pack) => `recover: delete ${pack} and ${pack}.sigstore.json from the release and re-run the failed jobs, or delete the release and cut the next version ${TAIL}`;
 export const RECOVER_TAG = `recover: re-running this run can't help, since it keeps its old commit; delete the release and cut the next version ${TAIL}`;
+// a gh call that failed or timed out found nothing wrong, so nothing is to be deleted (ruling m-20261128-154146743)
+export const RECOVER_RERUN = 'recover: gh failed, so nothing is known to be wrong yet; re-run the failed jobs';
 
 // npm pack's file name for a package name at a version
 export const packName = (name, version) => `${name.replace(/^@/, '').replace('/', '-')}-${version}.tgz`;
 // npm's integrity for a tarball's bytes
 export const integrityOf = (buf) => `sha512-${crypto.createHash('sha512').update(buf).digest('base64')}`;
 
+// how a spawned call ended, when it didn't exit 0
+const failure = (r) => (r.error?.code === 'ENOENT' ? 'not on PATH' : r.status === null ? 'it did not finish' : `exit ${r.status}`);
 const lastLine = (s) => (s ?? '').trim().split('\n').filter(Boolean).pop() ?? '';
 
 // gh, by argv only; judged by its exit status, never by what it prints on stderr
 export function gh(a, timeout = GH_TIMEOUT) {
   const r = spawnSync('gh', a, { encoding: 'utf8', timeout, maxBuffer: 1 << 26 });
-  return { code: r.status, out: r.stdout ?? '', err: r.error ? r.error.message : (r.stderr ?? '') };
+  return { code: r.status, out: r.stdout ?? '', err: r.error ? r.error.message : (r.stderr ?? ''), how: failure(r) };
 }
 
 const regular = (f) => { try { return fs.lstatSync(f).isFile(); } catch { return false; } };
@@ -82,7 +87,7 @@ export function goodPair(packPath, bundlePath, { tag, repo, commit }) {
     return { ok: false, why: `${bundle} isn't one bundle (one JSON object whose mediaType is a Sigstore bundle's)` };
   }
   const r = gh(['attestation', 'verify', packPath, '--bundle', bundlePath, '--repo', repo, '--signer-workflow', `${repo}/.github/workflows/release.yml`, '--source-ref', `refs/tags/${tag}`, '--source-digest', commit], VERIFY_TIMEOUT);
-  if (r.code !== 0) return { ok: false, why: `gh attestation verify failed (${r.code === null ? 'it did not finish' : `exit ${r.code}`}): ${lastLine(r.err) || lastLine(r.out)}` };
+  if (r.code !== 0) return { ok: false, why: `gh attestation verify failed (${r.how}): ${lastLine(r.err) || lastLine(r.out)}` };
   return { ok: true };
 }
 
@@ -90,7 +95,7 @@ export function goodPair(packPath, bundlePath, { tag, repo, commit }) {
 export function tagCommit({ tag, repo }) {
   const read = (p) => {
     const r = gh(['api', p]);
-    if (r.code !== 0) refuse(`can't read ${p} (${r.code === null ? 'gh did not finish' : `exit ${r.code}`}): ${lastLine(r.err)}`, RECOVER_TAG);
+    if (r.code !== 0) refuse(`can't read ${p} (${r.how}): ${lastLine(r.err)}`, RECOVER_RERUN);
     try { return JSON.parse(r.out).object; } catch { return refuse(`${p} isn't JSON`, RECOVER_TAG); }
   };
   let o = read(`repos/${repo}/git/ref/tags/${tag}`);
@@ -139,11 +144,11 @@ export function upload(o, root = process.cwd(), print = (l) => console.log(l)) {
   // 1b. the tag's commit check
   const now = tagCommit(id);
   if (now !== commit) refuse(`${tag} now names ${now}, not this run's ${commit}`, RECOVER_TAG);
-  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'release-assets-'));
+  const scratch = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP || os.tmpdir(), 'release-assets-'));
   try {
     const list = () => {
       const r = gh(['release', 'view', tag, '--repo', repo, '--json', 'assets']);
-      if (r.code !== 0) refuse(`can't read the release ${tag} in ${repo} (${r.code === null ? 'gh did not finish' : `exit ${r.code}`}): ${lastLine(r.err)}`, recover);
+      if (r.code !== 0) refuse(`can't read the release ${tag} in ${repo} (${r.how}): ${lastLine(r.err)}`, RECOVER_RERUN);
       let a;
       try { a = JSON.parse(r.out).assets; } catch { a = undefined; }
       if (!Array.isArray(a) || a.some((x) => typeof x?.name !== 'string')) refuse(`the release ${tag}'s asset list isn't JSON`, recover);
@@ -153,14 +158,14 @@ export function upload(o, root = process.cwd(), print = (l) => console.log(l)) {
     const download = (n) => {
       const d = fs.mkdtempSync(path.join(scratch, 'dl-'));
       const r = gh(['release', 'download', tag, '--repo', repo, '--pattern', n, '--dir', d]);
-      if (r.code !== 0) refuse(`can't download ${n} from the release ${tag} (${r.code === null ? 'gh did not finish' : `exit ${r.code}`}): ${lastLine(r.err)}`, recover);
+      if (r.code !== 0) refuse(`can't download ${n} from the release ${tag} (${r.how}): ${lastLine(r.err)}`, RECOVER_RERUN);
       const f = path.join(d, n);
       if (!regular(f) || fs.readdirSync(d).length !== 1) refuse(`downloading ${n} from the release ${tag} gave ${JSON.stringify(fs.readdirSync(d))}`, recover);
       return f;
     };
     const send = (f) => {
       const r = gh(['release', 'upload', tag, f, '--repo', repo]);
-      if (r.code !== 0) refuse(`can't upload ${path.basename(f)} to the release ${tag} (${r.code === null ? 'gh did not finish' : `exit ${r.code}`}): ${lastLine(r.err)}`, recover);
+      if (r.code !== 0) refuse(`can't upload ${path.basename(f)} to the release ${tag} (${r.how}): ${lastLine(r.err)}`, RECOVER_RERUN);
       print(`uploaded: ${path.basename(f)}`);
     };
     const same = (a, b) => fs.statSync(a).size === fs.statSync(b).size && fs.readFileSync(a).equals(fs.readFileSync(b));
@@ -209,7 +214,7 @@ export function npmPublish(o, root = process.cwd(), print = (l) => console.log(l
   const version = tag.slice(1);
   const id = { tag, repo, commit };
   const recover = recoverPair(pack);
-  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'release-assets-'));
+  const scratch = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP || os.tmpdir(), 'release-assets-'));
   try {
     // npm with no user or global config and no npm_config_* variable (package-check.mjs's rule)
     const user = path.join(scratch, 'npmrc-user');
@@ -221,18 +226,18 @@ export function npmPublish(o, root = process.cwd(), print = (l) => console.log(l
     env.npm_config_globalconfig = global;
     const npm = (a) => {
       const r = spawnSync('npm', a, { env, encoding: 'utf8', timeout: GH_TIMEOUT, maxBuffer: 1 << 26 });
-      return { code: r.status, out: r.stdout ?? '', err: r.error ? r.error.message : (r.stderr ?? '') };
+      return { code: r.status, out: r.stdout ?? '', err: r.error ? r.error.message : (r.stderr ?? ''), how: failure(r) };
     };
     // 1. npm's version
     const v = npm(['--version']);
     const have = v.out.trim();
-    if (v.code !== 0 || !VERSION.test(have)) refuse(`can't read npm's version (${v.code === null ? 'it did not finish' : `exit ${v.code}`}): ${lastLine(v.err) || have}`);
+    if (v.code !== 0 || !VERSION.test(have)) refuse(`can't read npm's version (${v.how}): ${lastLine(v.err) || have}`);
     if (!newer(have, o['min-npm'])) refuse(`npm ${have} is older than ${o['min-npm']}`);
     // 2. the tag's commit check, then the release's pair
     const now = tagCommit(id);
     if (now !== commit) refuse(`${tag} now names ${now}, not this run's ${commit}`, RECOVER_TAG);
     const r = gh(['release', 'view', tag, '--repo', repo, '--json', 'assets']);
-    if (r.code !== 0) refuse(`can't read the release ${tag} in ${repo} (${r.code === null ? 'gh did not finish' : `exit ${r.code}`}): ${lastLine(r.err)}`, recover);
+    if (r.code !== 0) refuse(`can't read the release ${tag} in ${repo} (${r.how}): ${lastLine(r.err)}`, RECOVER_RERUN);
     let a;
     try { a = JSON.parse(r.out).assets; } catch { a = undefined; }
     if (!Array.isArray(a) || a.some((x) => typeof x?.name !== 'string')) refuse(`the release ${tag}'s asset list isn't JSON`, recover);
@@ -241,7 +246,7 @@ export function npmPublish(o, root = process.cwd(), print = (l) => console.log(l
     for (const n of [pack, bundle]) {
       const d = fs.mkdtempSync(path.join(scratch, 'dl-'));
       const g = gh(['release', 'download', tag, '--repo', repo, '--pattern', n, '--dir', d]);
-      if (g.code !== 0) refuse(`can't download ${n} from the release ${tag} (${g.code === null ? 'gh did not finish' : `exit ${g.code}`}): ${lastLine(g.err)}`, recover);
+      if (g.code !== 0) refuse(`can't download ${n} from the release ${tag} (${g.how}): ${lastLine(g.err)}`, RECOVER_RERUN);
       got[n] = path.join(d, n);
       if (!regular(got[n]) || fs.readdirSync(d).length !== 1) refuse(`downloading ${n} from the release ${tag} gave ${JSON.stringify(fs.readdirSync(d))}`, recover);
     }
@@ -257,14 +262,14 @@ export function npmPublish(o, root = process.cwd(), print = (l) => console.log(l
     if (view.code === 0 && answer === undefined) published = false;
     else if (view.code !== 0 && answer?.error?.code === 'E404') published = false;
     else if (view.code === 0 && typeof answer === 'string') published = answer;
-    else refuse(`can't read npm (npm view ${view.code === null ? 'did not finish' : `exit ${view.code}`}: ${text.slice(0, 200) || lastLine(view.err)}); re-run the job`);
+    else refuse(`can't read npm (npm view ${view.how}: ${text.slice(0, 200) || lastLine(view.err)}); re-run the job`);
     if (published === integrity) {
       print(`ok: npm already has ${name}@${version} at the pack's integrity`);
       return;
     }
     if (published !== false) refuse(`npm has ${name}@${version} at another integrity (${published}, not the pack's ${integrity}); npm never takes a version twice, so the fix is the next release`);
     const p = npm(['publish', got[pack], '--access', 'public', '--provenance', '--ignore-scripts', REGISTRY]);
-    if (p.code !== 0) refuse(`npm publish failed (${p.code === null ? 'it did not finish' : `exit ${p.code}`}): ${lastLine(p.err) || lastLine(p.out)}`);
+    if (p.code !== 0) refuse(`npm publish failed (${p.how}): ${lastLine(p.err) || lastLine(p.out)}`);
     print(`ok: published ${name}@${version} to npm`);
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });

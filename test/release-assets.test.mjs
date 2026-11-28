@@ -27,19 +27,22 @@ const MT = 'application/vnd.dev.sigstore.bundle.v0.3+json';
 const TAIL = '(a minor needs its release-prep PR first, a patch none); a released tag is never moved';
 const RECOVER = `recover: delete ${PACK} and ${BUNDLE} from the release and re-run the failed jobs, or delete the release and cut the next version ${TAIL}`;
 const RECOVER_TAG = `recover: re-running this run can't help, since it keeps its old commit; delete the release and cut the next version ${TAIL}`;
+const RECOVER_RERUN = 'recover: gh failed, so nothing is known to be wrong yet; re-run the failed jobs';
 const sha256 = (b) => crypto.createHash('sha256').update(b).digest('hex');
 
 // ---- the fake gh ---------------------------------------------------------------------------------
 // State in FAKE_GH_STATE: release (a file: the release exists), assets/<name>, tag-type, tag-sha and
-// tag-commit, and log.jsonl, one { argv, code } per call. A success prints a warning on stderr.
+// tag-commit, api.fail and upload.fail (that call exits 1 with an HTTP 502), and log.jsonl, one
+// { argv, code, exists } per call (exists: an upload met a name already there). A success prints a warning
+// on stderr. Every release call must carry --repo FAKE_REPO, and an api path must name it.
 const FAKE_GH = `#!/usr/bin/env node
 const fs = require('fs'), path = require('path'), crypto = require('crypto');
 const S = process.env.FAKE_GH_STATE;
 const argv = process.argv.slice(2);
 const at = (f) => path.join(S, f);
 const get = (f, d) => (fs.existsSync(at(f)) ? fs.readFileSync(at(f), 'utf8').trim() : d);
-const done = (code, out, err) => {
-  fs.appendFileSync(at('log.jsonl'), JSON.stringify({ argv, code }) + '\\n');
+const done = (code, out, err, exists) => {
+  fs.appendFileSync(at('log.jsonl'), JSON.stringify({ argv, code, exists: !!exists }) + '\\n');
   if (out) process.stdout.write(out);
   process.stderr.write(err ?? (code === 0 ? 'warning: a notice gh prints on success\\n' : ''));
   process.exit(code);
@@ -53,9 +56,11 @@ const one = (f) => (flags[f]?.length === 1 ? flags[f][0] : undefined);
 const release = fs.existsSync(at('release'));
 const assets = () => (fs.existsSync(at('assets')) ? fs.readdirSync(at('assets')).sort() : []);
 const cmd = pos.slice(0, 2).join(' ');
+if (pos[0] === 'release' && one('--repo') !== process.env.FAKE_REPO) done(1, '', 'HTTP 404: Not Found (no --repo ' + process.env.FAKE_REPO + ')\\n');
 if (pos[0] === 'api') {
+  if (fs.existsSync(at('api.fail'))) done(1, '', 'gh: Bad Gateway (HTTP 502)\\n');
   const m = /^repos\\/([^/]+\\/[^/]+)\\/git\\/(ref\\/tags|tags)\\/(.+)$/.exec(pos[1] ?? '');
-  if (!m) done(1, '', 'gh: Not Found (HTTP 404)\\n');
+  if (!m || m[1] !== process.env.FAKE_REPO) done(1, '', 'gh: Not Found (HTTP 404)\\n');
   if (m[2] === 'ref/tags') done(0, JSON.stringify({ ref: 'refs/tags/' + m[3], object: { type: get('tag-type', 'commit'), sha: get('tag-sha', process.env.FAKE_COMMIT) } }));
   if (m[3] !== get('tag-sha', '')) done(1, '', 'gh: Not Found (HTTP 404)\\n');
   done(0, JSON.stringify({ object: { type: 'commit', sha: get('tag-commit', process.env.FAKE_COMMIT) } }));
@@ -76,7 +81,8 @@ if (cmd === 'release download') {
 if (cmd === 'release upload') {
   const file = pos[3], name = path.basename(file);
   if (!release) done(1, '', 'release not found\\n');
-  if (assets().includes(name) && !flags['--clobber']) done(1, '', 'HTTP 422: Validation Failed (https://api.github.com/repos/x/releases/1/assets)\\nReleaseAsset.name already_exists\\n');
+  if (assets().includes(name) && !flags['--clobber']) done(1, '', 'HTTP 422: Validation Failed (https://api.github.com/repos/x/releases/1/assets)\\nReleaseAsset.name already_exists\\n', true);
+  if (fs.existsSync(at('upload.fail'))) done(1, '', 'HTTP 502: Bad Gateway (https://uploads.github.com/repos/x/releases/1/assets)\\n');
   if (!process.env.FAKE_GH_UPLOAD_DROPS) { fs.mkdirSync(at('assets'), { recursive: true }); fs.copyFileSync(file, at('assets/' + name)); }
   done(0);
 }
@@ -158,7 +164,7 @@ function world({ release = true, name = '@sanctuarycomputer/devteam' } = {}) {
       fs.mkdirSync(home, { recursive: true });
       const base = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('DEVTEAM_') && k !== 'TMUX' && k !== 'GH_TOKEN'));
       const a = extra.args ?? ['--tag', T, '--repo', R, '--commit', C, '--dir', path.join(d, 'signed')];
-      const r = spawnSync(process.execPath, [SCRIPT, ...a], { cwd, encoding: 'utf8', env: { ...base, HOME: home, PATH: `${bin}${path.delimiter}${process.env.PATH}`, FAKE_GH_STATE: state, FAKE_COMMIT: C, ...env } });
+      const r = spawnSync(process.execPath, [SCRIPT, ...a], { cwd, encoding: 'utf8', env: { ...base, HOME: home, PATH: `${bin}${path.delimiter}${process.env.PATH}`, FAKE_GH_STATE: state, FAKE_COMMIT: C, FAKE_REPO: R, ...env } });
       return { code: r.status, out: r.stdout, err: r.stderr, all: `${r.stdout}${r.stderr}` };
     },
   };
@@ -206,6 +212,12 @@ test('A2 this run\'s pair that doesn\'t verify (a bundle for other bytes; for an
     assert.match(r.err, /^release-assets: refusing: this run's pair doesn't verify: gh attestation verify failed \(exit 1\): Error: verifying/m, `A2 ${label}: says so`);
     assert.deepEqual(w.releaseCalls(), [], `A2 ${label}: refused before any release call`);
   }
+  const w = world();
+  fs.writeFileSync(path.join(w.dir, BUNDLE), bundleLine('other bytes'));
+  w.set('tag-sha', 'b'.repeat(40));
+  const r = w.run();
+  assert.match(r.err, /^release-assets: refusing: this run's pair doesn't verify/m, 'A2 this run\'s pair is checked before the tag\'s commit');
+  assert.deepEqual(w.calls(['api']), [], 'A2 no tag read before this run\'s pair verifies');
 });
 
 test('A3 a good pair for this commit already there: nothing uploaded, kept, even when this run\'s bytes differ', () => {
@@ -256,10 +268,11 @@ test('A6 a planted pair (a bundle that fails verify for its pack) refuses with t
 });
 
 test('A7 anything else refuses: one asset that isn\'t this run\'s, a two-line or oversized bundle, no release, a bad --dir, a bad name, and bad usage (exit 2)', () => {
-  const refused = (label, w, r, why, recover = true) => {
+  const refused = (label, w, r, why, recover = RECOVER) => {
     assert.equal(r.code, 1, `A7 ${label}: exit 1 (${r.all})`);
     assert.match(r.err, why, `A7 ${label}: its reason`);
-    if (recover) has(r, RECOVER, `A7 ${label}: names the recovery`);
+    if (recover) has(r, recover, `A7 ${label}: names the recovery`);
+    if (recover === RECOVER_RERUN) assert.doesNotMatch(r.err, /delete/, `A7 ${label}: advises deleting nothing`);
     assert.deepEqual(w.uploads(), [], `A7 ${label}: no release upload`);
   };
   {
@@ -294,7 +307,16 @@ test('A7 anything else refuses: one asset that isn\'t this run\'s, a two-line or
   }
   {
     const w = world({ release: false });
-    refused('no release', w, w.run(), /can't read the release v1\.2\.3/);
+    refused('no release', w, w.run(), /can't read the release v1\.2\.3/, RECOVER_RERUN);
+  }
+  {
+    const w = world();
+    w.set('upload.fail', '');
+    const r = w.run();
+    assert.equal(r.code, 1, `A7 a failed upload: exit 1 (${r.all})`);
+    assert.match(r.err, /can't upload .* \(exit 1\): HTTP 502/, 'A7 a failed upload: its reason');
+    has(r, RECOVER_RERUN, 'A7 a failed upload: the gh-failed recovery');
+    assert.doesNotMatch(r.err, /delete/, 'A7 a failed upload: advises deleting nothing');
   }
   {
     const w = world();
@@ -349,6 +371,16 @@ test('A9 the tag naming another commit (lightweight; annotated) refuses before a
     const r = w.run();
     assert.equal(r.code, 0, `A9 annotated tag naming this commit passes (${r.all})`);
     assert.deepEqual(w.uploads(), [BUNDLE, PACK], 'A9 annotated tag naming this commit: the pair is uploaded');
+  }
+  {
+    const w = world();
+    w.set('api.fail', '');
+    const r = w.run();
+    assert.equal(r.code, 1, `A9 a failed tag read: exit 1 (${r.all})`);
+    assert.match(r.err, /^release-assets: refusing: can't read repos\/sanctuarycomputer\/devteam\/git\/ref\/tags\/v1\.2\.3 \(exit 1\): gh: Bad Gateway/m, 'A9 a failed tag read: says so');
+    has(r, RECOVER_RERUN, 'A9 a failed tag read: the gh-failed recovery, not the tag\'s');
+    assert.doesNotMatch(r.err, /delete/, 'A9 a failed tag read: advises deleting nothing');
+    assert.deepEqual(w.releaseCalls(), [], 'A9 a failed tag read: no release call');
   }
 });
 
@@ -458,5 +490,6 @@ test('A8 across every case above (the N cases too), no gh call carries --clobber
   const all = worlds.flatMap((s) => (fs.existsSync(path.join(s, 'log.jsonl')) ? fs.readFileSync(path.join(s, 'log.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []));
   assert.ok(all.length > 0, 'A8 the cases above left logs');
   assert.deepEqual(all.filter((x) => x.argv.includes('--clobber')), [], 'A8 no --clobber');
-  assert.deepEqual(all.filter((x) => x.argv[0] === 'release' && x.argv[1] === 'upload' && x.code !== 0), [], 'A8 no upload met a name already there');
+  assert.deepEqual(all.filter((x) => x.argv[0] === 'release' && x.argv[1] === 'upload' && x.exists), [], 'A8 no upload met a name already there');
+  assert.deepEqual(all.filter((x) => x.argv[0] === 'release' && !(x.argv.includes('--repo') && x.argv[x.argv.indexOf('--repo') + 1] === R)), [], 'A8 every release call names --repo');
 });
