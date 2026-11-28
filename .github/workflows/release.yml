@@ -12,8 +12,9 @@
 #   identity), and hands the pack and <pack>.sigstore.json on as the artifact signed. It no longer publishes
 #   to npm.
 # - assets attaches that pair to the release with test/release/release-assets.mjs, never replacing one: a
-#   pair already there is kept only when gh attestation verify passes for this tag and this commit, and
-#   anything else is refused with the recovery.
+#   pair already there is kept only when gh attestation verify passes for this tag and this commit, one
+#   asset already there must be this run's byte for byte (then the other is added), and anything else is
+#   refused with the recovery.
 # - npm, only when the repository variable NPM_PUBLISH is true, publishes the release's pair by OIDC in
 #   npm-publish (the same script's --npm): it verifies the pair, does nothing when npm already has the
 #   version at the pack's integrity, and otherwise publishes that pack. It reads no npm token: npm's trusted

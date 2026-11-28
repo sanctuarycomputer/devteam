@@ -93,7 +93,7 @@ const runs = (job) => job.steps.map((s) => s.run ?? '').join('\n');
 const uses = (job) => job.steps.map((s) => s.uses).filter(Boolean);
 
 // The check and publish jobs' steps, exactly: any added step, `if`, `continue-on-error` or `env` breaks
-// what R3 and R5 hold (a check that can't stop the publish, something run before it, a file swapped in).
+// what R3 and W1 hold (a check that can't stop the publish, something run before it, a file swapped in).
 const SETUP = [
   { uses: 'actions/setup-node@v5', with: { 'node-version': '24', 'check-latest': 'true', 'package-manager-cache': 'false' } },
   { uses: 'actions/download-artifact@v4', with: { pattern: 'alpha', 'merge-multiple': 'true', path: '${{ runner.temp }}/alpha' } },
