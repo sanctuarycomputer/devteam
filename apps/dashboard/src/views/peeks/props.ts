@@ -36,7 +36,7 @@ export const tipFor = (type: Loose, k: Loose) => SCHEMA_DOCS?.types?.[type]?.fie
 // none of the three: no tip (and the peek test's "every key has a tooltip" fails)
 export const keyTip = (label: Loose, tip?: Loose, field?: Loose) => tip || (peeksState.KEY_TIPS as Loose)[label] || (field ? `Stored on the record as ${field}.` : '');
 // A property row for props(): [label, value, tip], or null when there is no value to show.
-export const attrRow = (label: Loose, html: Loose, tip?: Loose, field?: Loose) => (html === '' || html == null || html === false ? null : [label, html, keyTip(label, tip, field)]);
+export const attrRow = (label: Loose, html: Loose, tip?: Loose, field?: Loose): Loose => (html === '' || html == null || html === false ? null : [label, html, keyTip(label, tip, field)]);
 export const ISO_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
 export const longList = (xs: Loose) => xs.length > 4 || xs.some((x: Loose) => String(x).length > 48);
 // Any value, plainly: text links the ids in it, lists become lists, objects their own key/value pairs.

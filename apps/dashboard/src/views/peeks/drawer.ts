@@ -142,7 +142,7 @@ export function closeDrawer() {
   if ((c as Loose).go) { dataState.TH_CARRY = history.state?.page ?? null; dataState.TH_CARRY_FROM = location.hash; history.go((c as Loose).go); } else goHead((c as Loose).replace, { replace: true });
 }
 // Each opener names the object (and how to draw it again), then draws it.
-export const drawerFor = (kind: Loose, id: Loose, arg: Loose) => {
+export const drawerFor = (kind: Loose, id: Loose, arg?: Loose) => {
   // another drawer: what failed to load (a peek, a lineage graph) is tried again
   if (peeksState.DRAWER.kind !== kind || peeksState.DRAWER.id !== id) { peeksState.LAST_HTML = ''; const k = peekKey(kind, id); for (const f of [...PEEK_FAIL.keys()]) if (f === k || f.startsWith(`${k}\0`)) PEEK_FAIL.delete(f); for (const [g, svg] of [...peekKindsState.LINEAGE_SVG]) if (svg === false) peekKindsState.LINEAGE_SVG.delete(g); }
   const same = peeksState.DRAWER.kind === kind && peeksState.DRAWER.id === id;
