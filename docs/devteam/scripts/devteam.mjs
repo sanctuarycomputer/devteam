@@ -28581,6 +28581,29 @@ function cmdAccountsTick() {
   // resume runs its repo's worktree_setup before its window exists, and that can take most of the
   // 100 s: a later relaunch whose repo has one starts only with the full 100 s left, so it is never
   // cut short into a spent attempt; it waits for the next tick instead.
+  // The responder, which the relaunches below don't bring back: launchOf and lastLaunches know
+  // workers and planners only, so after a restart its window stayed gone until the supervisor ran
+  // responder --resume (incident 5). Looked at first, so the owner's fast lane is back before the
+  // tick's 3 relaunches go to workers and planners; again after them only when it wasn't down at the
+  // first look, which may have been before a relaunch made the fleet's session. Never held at the
+  // memory ceiling: it is one small session per project, and the box's restarts come from far
+  // bigger causes (a whole fleet's workers coming back at once); held, the owner's turns go to a
+  // supervisor that is itself recovering. Still not onto an account with no room: it would stop at
+  // its limit on its first turn, stuck, and nothing restarts a stuck responder, where a down one
+  // comes back once the account has room. One of the tick's restarts, under the caps every
+  // relaunch shares. Since when it is down, kept while it stays down, so responder-down turns high
+  // after RESPONDER_DOWN_HIGH_MS (never for one stopped on purpose).
+  const responderBack = () => {
+    const down = responderDown();
+    if (!down) return false;
+    const did = !down.relaunch || state.active_no_room ? null : relaunchResponder(budget(3));
+    if (did === 'gave-up') state.restart_gave_up.push(RESPONDER_NAME);
+    else if (did) tries += 1;
+    if (did === 'relaunched') { state.relaunched.push(RESPONDER_NAME); out(`relaunched the responder: ${down.problem}`); }
+    else if (!down.stopped) state.responder_down_since = before?.responder_down_since || state.at;
+    return true;
+  };
+  const responderLooked = responderBack();
   state.memory_held = 0;
   if (!state.active_no_room) {
     const gone = sessionsToRelaunch(launchOf, held);
@@ -28599,20 +28622,7 @@ function cmdAccountsTick() {
     }
     if (state.memory_held && state.memory_held !== before?.memory_held) out(`${plural(state.memory_held, 'gone session')} wait${state.memory_held === 1 ? 's' : ''} for room to relaunch: ${said.words}`);
   }
-  // The responder, which nothing above brings back: launchOf and lastLaunches know workers and
-  // planners only, so after a restart its window stayed gone until the supervisor ran responder
-  // --resume (incident 5). Looked at after the relaunches, which may have made the fleet's session.
-  // Not onto an account with no room, nor at the memory ceiling; one of the tick's restarts, under
-  // the caps every relaunch shares. Since when it is down, kept while it stays down, so
-  // responder-down turns high after RESPONDER_DOWN_HIGH_MS (never for one stopped on purpose).
-  const down = responderDown();
-  if (down) {
-    const did = !down.relaunch || state.active_no_room || memoryFull(loadSettings()) ? null : relaunchResponder(budget(3));
-    if (did === 'gave-up') state.restart_gave_up.push(RESPONDER_NAME);
-    else if (did) tries += 1;
-    if (did === 'relaunched') { state.relaunched.push(RESPONDER_NAME); out(`relaunched the responder: ${down.problem}`); }
-    else if (!down.stopped) state.responder_down_since = before?.responder_down_since || state.at;
-  }
+  if (!responderLooked && state.relaunched.length) responderBack();
   // since when any has waited, kept while some still do, so the wait is a finding, never silent
   if (state.slot_held) state.slot_held_since = (before?.slot_held && before.slot_held_since) || state.at;
   if (state.slot_held && state.slot_held !== before?.slot_held) out(`${plural(state.slot_held, 'gone session')} wait${state.slot_held === 1 ? 's' : ''} for a setup slot`);
@@ -43583,8 +43593,9 @@ function cmdResponder() {
   const session = tmuxSession({ save: true });
   const early = responderWindowRefusal(responderWindow(session));
   if (early) die(early);
-  const mem = memoryFull(s);
-  if (mem && !flags.resume) die(`${mem.words}: start the responder when some sessions finish, or responder --resume`);
+  // never refused at the memory ceiling, which holds new workers and planners: the responder is one
+  // small session per project, and the box's restarts come from far bigger causes (the accounts
+  // tick's relaunch says why)
   // the owner's settings as origin's main has them: unset or blank responder_command means agent_command
   const { sha, settings: owned } = responderMain(s);
   const rc = owned.responder_command;
