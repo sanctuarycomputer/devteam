@@ -35136,6 +35136,18 @@ function npmRun(args, { cwd, timeout = 120000 } = {}) {
 // kit-957 set it true with pinCheck and the pair's exemptions in the sync checks). On, it runs
 // `package pin <tag>` as a command of its own in that worktree, so nothing the pin does (a die in its
 // log write included) ends the start, and returns { exit, line } from what that command printed.
+// kit-install@2 (kit-1053): main's package_source picks the source, github or npm (any other value exits
+// 1 before anything is asked). With github, npm is never run: the pack is githubAsset's fetch of
+// https://github.com/<main's upstream_repo, exactly <owner>/<repo>, else exit 1>/releases/download/
+// v<version>/<pack>, its manifest packManifest's, and the pair packagePinPair's GitHub form with the
+// fetched bytes' sha512. A pack packManifest refuses, or whose name or version isn't the pin's, whose
+// devteam.layout isn't 1 or 2, or that has a dependency of any kind (a kind set to anything but an
+// empty object or list), is refused: exit 1, nothing written or logged. Then the release must also hold
+// <pack>.sigstore.json, the pack's provenance bundle (fetched, not verified: merge and install verify
+// it), or it is half uploaded. For either asset a 404 is skipped as unpublished and no answer (a network
+// error, a 5xx, a 429, no answer in time) as unreachable, as npm's are; a fetch githubAsset refuses
+// (another status, a redirect off GitHub, a body over its cap) exits 1, logged as a skip named refused
+// so it shows; a bad DEVTEAM_GITHUB_DOWNLOAD exits 1 before any request.
 function packagePin(kitDir, tag, { sync = null } = {}) {
   const SYNC_PINS = true;
   if (sync !== null) {
@@ -35152,6 +35164,10 @@ function packagePin(kitDir, tag, { sync = null } = {}) {
   const s = main ? settingsAt(main) : null;
   const name = s?.package_name;
   if (typeof name !== 'string' || !name) return { exit: 1, line: `package pin ${tag}: can't read package_name from main's settings${main ? ` (${main})` : ' (no main branch)'}; ${files} left as they were` };
+  const source = s.package_source;
+  if (source !== 'github' && source !== 'npm') return { exit: 1, line: `package pin ${tag}: main's package_source is ${JSON.stringify(source ?? null).slice(0, 80)}, not github or npm; ${files} left as they were` };
+  const repo = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/.exec(typeof s.upstream_repo === 'string' ? s.upstream_repo : '');
+  if (source === 'github' && (!repo || /^\.+$/.test(repo[1]) || /^\.+$/.test(repo[2]))) return { exit: 1, line: `package pin ${tag}: main's upstream_repo is ${JSON.stringify(s.upstream_repo ?? null).slice(0, 80)}, not <owner>/<repo>, so there is no release to pin from; ${files} left as they were` };
   const by = logWriter();
   const note = (kind, detail, cause) => {
     try {
@@ -35174,6 +35190,54 @@ function packagePin(kitDir, tag, { sync = null } = {}) {
     return thrown(e);
   }
   try {
+    // both written beside their place, then each renamed over it: the lock first, so a stop between the
+    // two leaves a lock that names the new version beside the old package.json, which merge refuses
+    const write = (pair, layout, integrity, from) => {
+      const tmps = [];
+      try {
+        for (const f of ['package-lock.json', 'package.json']) {
+          const t = path.join(kitDir, `.${f}.${process.pid}-${crypto.randomBytes(4).toString('hex')}.tmp`);
+          tmps.push([t, path.join(kitDir, f)]);
+          fs.writeFileSync(t, pair[f], { flag: 'wx' });
+        }
+        for (const [t, f] of tmps) fs.renameSync(t, f);
+      } catch (e) {
+        for (const [t] of tmps) fs.rmSync(t, { force: true });
+        return { exit: 1, line: `package pin ${tag}: can't write ${files} (${e.code ?? e.message})` };
+      }
+      note('package-pinned', `package pin ${tag}: pinned ${name}@${version}, layout ${layout}${from}`, 'pinned');
+      return { exit: 0, line: `package pin ${tag}: pinned ${name}@${version} (layout ${layout}, ${integrity.slice(0, 19)}…)${from} in ${files}` };
+    };
+    if (source === 'github') {
+      const url = `https://github.com/${repo[0]}/releases/download/v${version}/${name.replace(/^@/, '').replace('/', '-')}-${version}.tgz`;
+      // githubAsset throws only for a DEVTEAM_GITHUB_DOWNLOAD that isn't a test's loopback origin
+      const fetched = (u, kind) => {
+        let a;
+        try { a = githubAsset(u, kind); } catch (e) { return thrown(e); }
+        if (a.unpublished) return skip('unpublished', a.why);
+        if (a.unreachable) return skip('unreachable', a.why);
+        if (!a.ok) return skip('refused', a.why, 1);
+        return { bytes: a.bytes };
+      };
+      const got = fetched(url, 'pack');
+      if (!got.bytes) return got;
+      const refuse = (why) => ({ exit: 1, line: `package pin ${tag}: refused: the release asset ${url} ${why}; ${files} left as they were` });
+      const pm = packManifest(got.bytes);
+      if (!pm.ok) return refuse(`isn't a pack npm would install (${pm.refused}: ${pm.why})`);
+      const man = pm.manifest;
+      if (man.name !== name || man.version !== version) return refuse(`names ${String(man.name).slice(0, 80)}@${String(man.version).slice(0, 40)}`);
+      if (man.layout !== 1 && man.layout !== 2) return refuse('has no devteam.layout of 1 or 2');
+      // pinCheck's rule, over every kind packManifest reads: a kind set to anything but an empty object or list
+      const deps = Object.keys(man.dependencies).filter((k) => man.dependencies[k] && (typeof man.dependencies[k] !== 'object' || Object.keys(man.dependencies[k]).length));
+      if (deps.length) return refuse(`has dependencies (${deps.join(', ')}), and the kit's has none`);
+      const integrity = `sha512-${crypto.createHash('sha512').update(got.bytes).digest('base64')}`;
+      let pair;
+      try { pair = packagePinPair({ name, version, integrity, resolved: url, layout: man.layout }); } catch (e) { return refuse(`isn't a pin (${e.message})`); }
+      // a release with its pack and not its bundle is half uploaded: unpublished until both are there
+      const bundle = fetched(`${url}.sigstore.json`, 'bundle');
+      if (!bundle.bytes) return bundle;
+      return write(pair, man.layout, integrity, ` from ${url}`);
+    }
     const npm = (args, timeout = 120000) => npmRun(args, { cwd: view, timeout });
     let v;
     // --version reads no registry: 30 s is long for it
@@ -35201,23 +35265,7 @@ function packagePin(kitDir, tag, { sync = null } = {}) {
     if (layout !== 1 && layout !== 2) return refuse('has no devteam.layout of 1 or 2');
     let pair;
     try { pair = packagePinPair({ name, version, integrity: man.dist?.integrity, resolved: `https://registry.npmjs.org/${name}/-/${name.slice(name.indexOf('/') + 1)}-${version}.tgz`, layout }); } catch (e) { return refuse(`isn't a pin (${e.message})`); }
-    // both written beside their place, then each renamed over it: the lock first, so a stop between the
-    // two leaves a lock that names the new version beside the old package.json, which merge refuses
-    const tmps = [];
-    try {
-      for (const f of ['package-lock.json', 'package.json']) {
-        const t = path.join(kitDir, `.${f}.${process.pid}-${crypto.randomBytes(4).toString('hex')}.tmp`);
-        tmps.push([t, path.join(kitDir, f)]);
-        fs.writeFileSync(t, pair[f], { flag: 'wx' });
-      }
-      for (const [t, f] of tmps) fs.renameSync(t, f);
-    } catch (e) {
-      for (const [t] of tmps) fs.rmSync(t, { force: true });
-      return { exit: 1, line: `package pin ${tag}: can't write ${files} (${e.code ?? e.message})` };
-    }
-    const integrity = man.dist.integrity;
-    note('package-pinned', `package pin ${tag}: pinned ${name}@${version}, layout ${layout}`, 'pinned');
-    return { exit: 0, line: `package pin ${tag}: pinned ${name}@${version} (layout ${layout}, ${integrity.slice(0, 19)}…) in ${files}` };
+    return write(pair, layout, man.dist.integrity, '');
   } finally { fs.rmSync(view, { recursive: true, force: true }); }
 }
 // Each tag whose latest package pin in the last 14 days was skipped is a medium finding naming the
