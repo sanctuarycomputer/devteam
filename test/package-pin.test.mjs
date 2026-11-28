@@ -522,6 +522,10 @@ test('G4 package_source and upstream_repo are read from main\'s settings, never 
     r = I.dt(['package', 'pin', 'v0.101.0'], env);
     assert.equal(r.status, 0, `G4 main npm: exit 0 (${r.stderr})`);
     assert.deepEqual(I.pair(), npmPair, 'G4 main\'s package_source npm: the npm form');
+    // the npm form's line and log are today's: no source named
+    assert.match(r.stdout, /package pin v0\.101\.0: pinned @sanctuarycomputer\/devteam@0\.101\.0 \(layout 1, sha512-[A-Za-z0-9+/]{12}…\) in docs\/devteam\/package\.json and package-lock\.json\n?$/, 'G4 the npm form\'s line is today\'s');
+    const o = I.observations().filter((x) => x.kind === 'package-pinned' && x.subject === 'package:v0.101.0').pop();
+    assert.equal(o?.detail, 'package pin v0.101.0: pinned @sanctuarycomputer/devteam@0.101.0, layout 1', 'G4 the npm form\'s package-pinned detail is today\'s');
   } finally { await reg.close(); }
 });
 

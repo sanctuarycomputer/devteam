@@ -35141,13 +35141,13 @@ function npmRun(args, { cwd, timeout = 120000 } = {}) {
 // https://github.com/<main's upstream_repo, exactly <owner>/<repo>, else exit 1>/releases/download/
 // v<version>/<pack>, its manifest packManifest's, and the pair packagePinPair's GitHub form with the
 // fetched bytes' sha512. A pack packManifest refuses, or whose name or version isn't the pin's, whose
-// devteam.layout isn't 1 or 2, or that has a dependency of any kind (a kind set to anything but an
-// empty object or list), is refused: exit 1, nothing written or logged. Then the release must also hold
-// <pack>.sigstore.json, the pack's provenance bundle (fetched, not verified: merge and install verify
-// it), or it is half uploaded. For either asset a 404 is skipped as unpublished and no answer (a network
-// error, a 5xx, a 429, no answer in time) as unreachable, as npm's are; a fetch githubAsset refuses
-// (another status, a redirect off GitHub, a body over its cap) exits 1, logged as a skip named refused
-// so it shows; a bad DEVTEAM_GITHUB_DOWNLOAD exits 1 before any request.
+// devteam.layout isn't 1 or 2, or that has a dependency of any kind (pinCheck's rule: a kind set to a
+// truthy value that isn't an empty object or list), is refused: exit 1, nothing written or logged.
+// Then the release must also hold <pack>.sigstore.json, the pack's provenance bundle (fetched, not
+// verified: merge and install verify it), or it is half uploaded. For either asset a 404 is skipped as
+// unpublished and no answer (a network error, a 5xx, a 429, no answer in time) as unreachable, as npm's
+// are; a fetch githubAsset refuses (another status, a redirect off GitHub, a body over its cap) exits 1,
+// logged as a skip named refused so it shows; a bad DEVTEAM_GITHUB_DOWNLOAD exits 1 before any request.
 function packagePin(kitDir, tag, { sync = null } = {}) {
   const SYNC_PINS = true;
   if (sync !== null) {
@@ -35227,7 +35227,7 @@ function packagePin(kitDir, tag, { sync = null } = {}) {
       const man = pm.manifest;
       if (man.name !== name || man.version !== version) return refuse(`names ${String(man.name).slice(0, 80)}@${String(man.version).slice(0, 40)}`);
       if (man.layout !== 1 && man.layout !== 2) return refuse('has no devteam.layout of 1 or 2');
-      // pinCheck's rule, over every kind packManifest reads: a kind set to anything but an empty object or list
+      // pinCheck's rule, over every kind packManifest reads: a kind set to a truthy value that isn't an empty object or list
       const deps = Object.keys(man.dependencies).filter((k) => man.dependencies[k] && (typeof man.dependencies[k] !== 'object' || Object.keys(man.dependencies[k]).length));
       if (deps.length) return refuse(`has dependencies (${deps.join(', ')}), and the kit's has none`);
       const integrity = `sha512-${crypto.createHash('sha512').update(got.bytes).digest('base64')}`;
