@@ -38896,8 +38896,10 @@ function cmdWait() {
   let lastObjects = null; // the last fold's objects, for the threads peek() reads turns of
   let cycle = 0;
   let reads = 0; // the trace's folds since its last line; cycle 0's from just before its snapshot
+  let lastSnapAt = Date.now();
   const snap = () => {
     const at = Date.now();
+    lastSnapAt = at;
     const key = logKey();
     let now;
     if (last && last.key === key) now = { owner: last.owner, msgs: last.msgs };
@@ -38982,7 +38984,7 @@ function cmdWait() {
   const base = { owner: first.owner.filter((x) => !late(first.owner).includes(x)).map((x) => x.k), msgs: first.msgs.filter((x) => !late(first.msgs).includes(x)).map((x) => x.k), high: first.high };
   // the owner's new lines, and a pointer to the threads when one of them is a thread or a turn
   const ownerSaid = (ks) => `${ks.length} new line(s) from the owner: ${ks.slice(-5).join(', ')} (questions --all, history --tail 20${ks.some((k) => /^[tu]-/.test(k)) ? '; a thread: thread list --waiting' : ''})`;
-  const report = (why, lines) => { fs.mkdirSync(runDir, { recursive: true }); fs.writeFileSync(sinceFile, `${Date.now()}\n`); out(why); for (const l of lines) out(`  ${l}`); out('then: the tick (supervisor.md §3), and wait again'); };
+  const report = (why, lines, sinceAt = Date.now()) => { fs.mkdirSync(runDir, { recursive: true }); fs.writeFileSync(sinceFile, `${sinceAt}\n`); out(why); for (const l of lines) out(`  ${l}`); out('then: the tick (supervisor.md §3), and wait again'); };
   // a new kind of failure, or one not reported this tick, is reported with what else the snapshot has
   const metricsFailed = (now, lines) => {
     const why = now.metricsFailed;
@@ -38999,14 +39001,17 @@ function cmdWait() {
   if (metricsFailed(first, [...lateMsgs, ...(lateOwner.length ? [ownerSaid(lateOwner)] : [])])) return;
   if (base.high.length) { markSpent(first, base.high); return report('high findings are open; act on each, or ack it with a reason (ack <kind> <subject> --reason "…"):', base.high); }
   if (lateMsgs.length || lateOwner.length) return report('something needs you:', [...lateMsgs, ...(lateOwner.length ? [ownerSaid(lateOwner)] : [])]);
-  // Between snapshots, every WAIT_PEEK_MS: a stat of each run/log file (where the owner's lines are
-  // written), and only the bytes past what the last snapshot's key (taken before its read) or the
-  // last look saw. An owner line the snapshot would wake on ends the wait with no metrics child;
-  // what a peek can't place (a thread line, whose turn follows it; a turn of a thread neither the
-  // fold nor the new bytes name) waits for the snapshot, as before. A file that shrank is read again
-  // from its start.
+  // Between snapshots, every WAIT_PEEK_MS: a stat of the owner's and the supervisor's run/log files
+  // (where the owner's lines, and the threads the supervisor starts, are written), and only the
+  // bytes past what the last snapshot's key (taken before its read) or the last look saw, parsed as
+  // readLog parses them (a line whose writer isn't its file's, or of a type this kit doesn't know,
+  // is no line). An owner line the snapshot would wake on ends the wait with no metrics child, with
+  // the owner's new thread a turn of it opens, as the snapshot names both; what a look can't place
+  // (a thread line with no turn yet; a turn of a thread neither the fold nor the new bytes name)
+  // waits for the snapshot, as before. A file that shrank is read again from its start.
   let seen = new Map();
   const threadsSeen = new Map(); // threads new since the fold, by id: a new thread's turn is placed at once
+  const peekable = (f) => /^(owner|supervisor)-\d{4}-\d{2}\.jsonl$/.test(f);
   const seenFrom = (key) => {
     seen = new Map();
     for (const p of key.split('\n')) {
@@ -39019,7 +39024,7 @@ function cmdWait() {
   const peek = () => {
     const d = liveLogDir();
     let names = [];
-    try { names = fs.readdirSync(d).filter((f) => f.endsWith('.jsonl')); } catch { return []; }
+    try { names = fs.readdirSync(d).filter(peekable); } catch { return []; }
     const got = [];
     for (const f of names) {
       let st;
@@ -39027,21 +39032,17 @@ function cmdWait() {
       const was = seen.get(f);
       if (was && was.size === st.size && was.mtime === st.mtimeMs) continue;
       const from = was && was.size <= st.size ? was.size : 0;
-      let text = '';
+      let b;
       try {
         const fd = fs.openSync(path.join(d, f), 'r');
-        try { const b = Buffer.alloc(st.size - from); fs.readSync(fd, b, 0, b.length, from); text = b.toString('utf8'); } finally { fs.closeSync(fd); }
+        try { b = Buffer.alloc(st.size - from); b = b.subarray(0, fs.readSync(fd, b, 0, b.length, from)); } finally { fs.closeSync(fd); }
       } catch { continue; }
       // a half-written last line is read whole on the next look
-      const whole = text.slice(0, text.lastIndexOf('\n') + 1);
-      seen.set(f, { size: from + Buffer.byteLength(whole), mtime: whole === text ? st.mtimeMs : -1 });
-      for (const raw of whole.split('\n')) {
-        if (!raw.includes('"owner"') && !raw.includes('"thread"')) continue;
-        try {
-          const l = JSON.parse(raw);
-          if (l?.type === 'thread' && l.op === 'new' && typeof l.id === 'string') threadsSeen.set(l.id, { subject: l.subject ?? null });
-          if (l?.by === 'owner' && typeof l.id === 'string') got.push(l);
-        } catch {}
+      const end = b.lastIndexOf(0x0a) + 1;
+      seen.set(f, { size: from + end, mtime: end === b.length && from + end === st.size ? st.mtimeMs : -1 });
+      for (const l of parseLines(b.subarray(0, end).toString('utf8'), f, { validate: false }).lines) {
+        if (l.type === 'thread' && l.op === 'new') threadsSeen.set(l.id, { subject: l.subject ?? null });
+        if (l.by === 'owner') got.push(l);
       }
     }
     // the snapshot's rules: not a turn routed to the responder or a session, nor an artifact note's
@@ -39052,7 +39053,14 @@ function cmdWait() {
       const th = threadsSeen.get(l.thread) ?? lastObjects?.get(l.thread);
       return !!th && th.subject?.kind !== 'artifact';
     };
-    return got.filter((l) => mine(l) && !base.owner.includes(l.id)).map((l) => l.id);
+    const ks = [];
+    for (const l of got.filter((x) => mine(x) && !base.owner.includes(x.id))) {
+      // the thread line the owner opened it with (new, or a reopen), as the snapshot names it
+      const opened = l.type === 'turn' && got.some((x) => x.type === 'thread' && x.id === l.thread && (x.op === 'new' || (x.op === 'set' && x.status === 'open')));
+      if (opened && !ks.includes(l.thread) && !base.owner.includes(l.thread)) ks.push(l.thread);
+      ks.push(l.id);
+    }
+    return ks;
   };
   const until = Date.now() + minutes * 60000;
   const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -39061,7 +39069,9 @@ function cmdWait() {
     while (Date.now() < cycleEnd) {
       sleep(Math.min(WAIT_PEEK_MS, Math.max(0, cycleEnd - Date.now())));
       const ks = peek();
-      if (ks.length) return report('something needs you:', [ownerSaid(ks)]);
+      // wait-since is the last snapshot's time: a message or a line a look can't place that came
+      // since is named by the next wait, which reads the log whole
+      if (ks.length) return report('something needs you:', [ownerSaid(ks)], lastSnapAt);
     }
     hostBeat();
     const alerts = poll();
