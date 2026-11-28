@@ -748,6 +748,9 @@ const SETTINGS_DEFAULTS = {
   next_move_stall_hours: 24,
   tick_minutes: 15,
   question_default_after_hours: 24,
+  // Days a question only the owner can answer (no default) may hold up work before hello's alert
+  // names it, so it reaches the owner's devices and not only the supervisor's reminders.
+  owner_absence_days: 2,
   // fix tickets that may run past max_active_tickets, so an incident never waits for a slot
   incident_slots: 1,
   autonomy_ceilings: {},
@@ -893,6 +896,7 @@ const SETTINGS_WORDS = Object.freeze({
   autonomy_ceilings: ['Merging and checks', 'Autonomy ceilings', "the highest level the supervisor may reach for a kind of decision, below the kit's", 'value'],
   hold_review_days: ['Merging and checks', 'Parked goal review', 'days a goal stays parked before the owner is asked about it again', 'value'],
   question_default_after_hours: ['Questions and findings', 'A default applies after', 'hours before a question with a default takes it', 'value'],
+  owner_absence_days: ['Questions and findings', 'Alert on a waiting question after', 'days a question with no default may hold up work before the hub alerts you', 'value'],
   finding_ack_hours: ['Questions and findings', 'A finding set aside for', 'hours a set-aside finding stays quiet, unless its subject changes; a merge on a main stays set aside for good', 'value'],
   next_move_owed_minutes: ['Questions and findings', 'A move owed after', "minutes a next move the supervisor holds may wait before it is owed", 'value'],
   next_move_stall_hours: ['Questions and findings', 'A move stalled after', 'hours any next move may stay the same before it is stalled, whoever holds it', 'value'],
@@ -921,7 +925,7 @@ const settingNum = (v) => v === null || Number.isFinite(v);
 const settingName = (v) => v === null || (typeof v === 'string' && /^[A-Za-z0-9._/-]{1,100}$/.test(v));
 const settingLines = (v) => Array.isArray(v) && v.every((s) => typeof s === 'string' && s.length <= 100 && !UNSAFE_TEXT.test(s));
 const SETTING_SHAPES = Object.freeze({
-  ...Object.fromEntries(['max_active_tickets', 'max_active_per_component', 'max_active_planners', 'machine_memory_ceiling', 'browser_idle_minutes', 'tick_minutes', 'stale_after_minutes', 'dashboard_port', 'slow_gate_minutes', 'hold_review_days', 'question_default_after_hours', 'finding_ack_hours', 'next_move_owed_minutes', 'next_move_stall_hours', 'upstream_check_hours', 'incident_slots', 'retro_every_days', 'research_every_days'].map((k) => [k, settingNum])),
+  ...Object.fromEntries(['max_active_tickets', 'max_active_per_component', 'max_active_planners', 'machine_memory_ceiling', 'browser_idle_minutes', 'tick_minutes', 'stale_after_minutes', 'dashboard_port', 'slow_gate_minutes', 'hold_review_days', 'question_default_after_hours', 'owner_absence_days', 'finding_ack_hours', 'next_move_owed_minutes', 'next_move_stall_hours', 'upstream_check_hours', 'incident_slots', 'retro_every_days', 'research_every_days'].map((k) => [k, settingNum])),
   merge_admin: (v) => typeof v === 'boolean',
   responder: (v) => typeof v === 'boolean',
   session_threads: (v) => typeof v === 'boolean',
@@ -21047,8 +21051,9 @@ function collectMetrics(since, reviewsSince = 0) {
     const { waiting } = idlePlanningGoals(ps);
     const cap = settings.max_active_planners;
     // while the fleet drains for a move, nothing new starts: no idle planning, no idle capacity
-    if (!drained && waiting.length && (cap == null || ps.length < cap)) idlePlanning = waiting.length;
-    if (idlePlanning && !memFull) add('medium', 'idle-planning', `${waiting.length} goal${waiting.length > 1 ? 's' : ''}`, `${ps.length}${cap == null ? '' : `/${cap}`} planner${ps.length === 1 ? '' : 's'} active; nobody is planning ${waiting.map((g) => `"${g.title}"`).join(', ')}`, `start a planner for each (goals plan in parallel), or record why one waits on another's design (goal set <id> --plan-after <g-id> --reason "…"): ${waiting.slice(0, cap == null ? waiting.length : Math.max(1, cap - ps.length)).map((g) => g.id).join(', ')}`);
+    const n = plannerSlots(ps);
+    if (!drained && waiting.length && (cap == null || n < cap)) idlePlanning = waiting.length;
+    if (idlePlanning && !memFull) add('medium', 'idle-planning', `${waiting.length} goal${waiting.length > 1 ? 's' : ''}`, `${n}${cap == null ? '' : `/${cap}`} planner${n === 1 ? '' : 's'} active; nobody is planning ${waiting.map((g) => `"${g.title}"`).join(', ')}`, `start a planner for each (goals plan in parallel), or record why one waits on another's design (goal set <id> --plan-after <g-id> --reason "…"): ${waiting.slice(0, cap == null ? waiting.length : Math.max(1, cap - n)).map((g) => g.id).join(', ')}`);
   }
   // what idle capacity offers: ready tickets that don't overlap a running one's touches (ready marks those)
   const activeIds = [...ts.values()].filter(countsAsWorker).map((t) => t.id);
@@ -21072,15 +21077,32 @@ function collectMetrics(since, reviewsSince = 0) {
   // (every ready ticket waits on the owner, everything is held, nothing is planned), so the
   // supervisor makes work instead of ticking over an empty fleet. The last sign of life is the
   // newest line any ticket's worker or any planner wrote (a planner's branch and files too), or the
-  // log's first line when no session has ever run. A planner counts as running only while its
-  // window is open and it waits on no owner answer: a plan branch left behind, or a design parked
-  // on the owner's approval, is the stuck fleet this finding is for, once its stamps go quiet.
+  // log's first line when no session has ever run. A worker or planner counts as running only
+  // while it is alive: its window open with an agent in it, and a sign of life within
+  // stale_after_minutes, or waiting on the supervisor (a worker at awaiting-word or with a message
+  // to it unanswered, a planner with one): that wait has its own finding (waiting-on-supervisor
+  // after an hour at awaiting-word, unanswered-message after 30 min), and a high fleet-idle beside
+  // it would wake every wait on a fleet that only waits on its reviews. A planner whose pane is at
+  // work (a long think) is running too, as the planner rows read it, and so is one stopped at a
+  // prompt or a limit banner, which blocked-prompt (high) speaks for. A worker or planner waiting on
+  // an owner answer doesn't count. A plan branch
+  // left behind, a design parked on the owner's approval, or a session idle at its prompt for hours
+  // is the stuck fleet this finding is for: a window alone kept it quiet however long nothing moved.
   // stale_after_minutes (30 by default, two quiet ticks at the default tick_minutes): the silence
   // after which a session reads as stuck reads the same for the fleet. A start takes a tick, so an
-  // idle tick between waves is normal; more is the fleet idling.
+  // idle tick between waves is normal; more is the fleet idling, and twice that is high, so wait
+  // wakes on it.
   const FLEET_IDLE_MS = (settings.stale_after_minutes ?? 30) * 60000;
   const spoken = f.some((x) => ['idle-capacity', 'idle-planning', 'memory-full'].includes(x.kind));
-  if (!drained && !fleetMode() && !active && !spoken && !planners().some((p) => !p.parked && p.window && !p.waiting_on_owner.length)) {
+  const freshly = (min) => min != null && min * 60000 <= FLEET_IDLE_MS;
+  const onOwner = (id) => openQs.some((q) => (q.blocks ?? []).includes(id) || q.ticket === id);
+  const onSupervisor = (id) => openMsgs.some((m) => m.created_by === id) || (workerState(id)?.phase === 'awaiting-word' && !onOwner(id));
+  // a worker's window asked of tmux itself: windowGone reads a missing session as unknown, not gone
+  const aliveWorker = (t) => countsAsWorker(t) && (freshly(workerState(t.id)?.minutes_silent) || onSupervisor(t.id)) && !!resolvePane(tmuxTarget(t.id)).target;
+  // a planner: plannerDown's alive (a window, and a sign of life within stale_after_minutes, a wait
+  // on the supervisor, its pane at work, or a prompt in it), less one waiting on the owner
+  const alivePlanner = (p) => !p.parked && p.window && !p.waiting_on_owner.length && !plannerDown(p);
+  if (!drained && !fleetMode() && !spoken && ![...ts.values()].some(aliveWorker) && !planners().some(alivePlanner)) {
     const lines = readLog().lines;
     const stamps = lines.filter((l) => l.at && (ts.has(l.by) || String(l.by).startsWith('plan-'))).map((l) => l.at);
     for (const p of planners()) if (p.last_seen) stamps.push(p.last_seen);
@@ -21100,7 +21122,7 @@ function collectMetrics(since, reviewsSince = 0) {
       const noDefault = questions().filter((q) => q.status === 'open' && !q.goal_hold && !q.default && !['one-way-door', 'review', 'owner-action'].includes(q.kind) && !(q.reasons ?? []).includes('one-way-door') && !(L.owner_only ?? []).includes(q.class));
       const chore = readyT.find((t) => t.kind === 'chore') ?? readyT[0];
       const ids = (xs) => xs.slice(0, 3).map((x) => x.id).join(', ');
-      add('medium', 'fleet-idle', 'fleet', `no worker or planner has run for ${(idleMs / 3600000).toFixed(1)}h (last sign of life ${lastAt}); ${readyT.length} ticket${readyT.length === 1 ? '' : 's'} ready, ${heldT.length} held, ${planned} planned`, `in order: 1. ${chore ? `start a ready chore (worker ${chore.id})` : 'add a chore from what the metrics or the code point at'}; 2. split a held ticket so the part that doesn't need the owner runs (${heldT.length ? ids(heldT) : 'none held'}); 3. give an open no-default question a default (${noDefault.length ? ids(noDefault) : 'none open'}); 4. propose the next goal from strategy.md (a proposal question naming the "How it wins" line it serves, supervisor.md §9)`);
+      add(idleMs > 2 * FLEET_IDLE_MS ? 'high' : 'medium', 'fleet-idle', 'fleet', `no worker or planner has run for ${(idleMs / 3600000).toFixed(1)}h (last sign of life ${lastAt}); ${readyT.length} ticket${readyT.length === 1 ? '' : 's'} ready, ${heldT.length} held, ${planned} planned`, `in order: 1. ${chore ? `start a ready chore (worker ${chore.id})` : 'add a chore from what the metrics or the code point at'}; 2. split a held ticket so the part that doesn't need the owner runs (${heldT.length ? ids(heldT) : 'none held'}); 3. give an open no-default question a default (${noDefault.length ? ids(noDefault) : 'none open'}); 4. propose the next goal from strategy.md (a proposal question naming the "How it wins" line it serves, supervisor.md §9)`);
     }
   }
   // the owner asked for one of the supervisor's settings and main doesn't have it yet
@@ -21459,8 +21481,8 @@ function cmdMetrics() {
 // or null for a string in no known form (until:<date> among them: the review date is held_until or
 // hold_until, never a cause). form is q | ticket | chore | goal | pr | run | external; id the question's,
 // ticket's or goal's id, the chore's slug, <link>#<n>, <link>:<run id>, or the external words. state is
-// open | resolved | failed and since when it became so (null while open); here every cause is open,
-// and kit-572 (the log's forms) and kit-573 (pr: and run:) read the rest. holder_subject is the
+// open | resolved | failed and since when it became so (null while open); here every cause is open:
+// causeNow() reads the log's forms (q, ticket, goal), and kit-573 is to read pr: and run:. holder_subject is the
 // next-move subject a hold's move is copied from, its via (ticket:, chore:, goal:), null for a question (its
 // move is the owner's answer) and for pr:, run: and external:. Whether the kit can follow a cause, and
 // so whether it needs a date, is read from form (q, ticket, chore, goal), never from holder_subject.
@@ -21491,6 +21513,74 @@ function waitCause(ref) {
   if (kind === null && TICKET.test(ref)) return cause('ticket', ref, `ticket:${ref}`);
   return null;
 }
+// A cause as it stands in the log now: waitCause's reading with its real state and since, how it
+// ended in words, and its title (what the owner reads, not its id). A question answered or defaulted
+// is resolved, withdrawn failed; a ticket merged is resolved, superseded failed; a chore merged by
+// merge --chore since the hold (its merge-chore act) is resolved, dropped since the hold failed (a
+// branch tip already in main says nothing: a fresh chore start, or an earlier run of it, is there
+// too); a goal met is resolved, abandoned failed, and running again resolved only when it was held (drained,
+// parked) at `after`, when the hold was set: a goal that was running then is still open, the hold
+// waits on its work, and a drain-then-run of it since (a fleet park and unpark among them) ends
+// nothing. pr:, run: and external: stay open (a hold on them carries a date). since is an ISO time,
+// or null when the log doesn't say when.
+function causeNow(ref, after = null) {
+  const w = waitCause(ref);
+  if (!w) return null;
+  const end = (state, how, at, title) => ({ ...w, state, since: at ? isoOf(at) : null, how, title: title ?? null });
+  if (w.form === 'q') {
+    const q = questions().find((x) => x.id === w.id);
+    const words = q ? `"${q.question.length > 60 ? `${q.question.slice(0, 59)}…` : q.question}"` : null;
+    if (q && ['answered', 'defaulted', 'withdrawn'].includes(q.status)) return end(q.status === 'withdrawn' ? 'failed' : 'resolved', q.status, q.answered_at, words);
+  } else if (w.form === 'ticket') {
+    const t = tickets().get(w.id);
+    const title = t?.title ? `"${t.title}"` : null;
+    if (mergeShaFor(w.id)) return end('resolved', 'merged', mergedAt(w.id), title);
+    if (t && !isActive(t)) return end('failed', 'superseded', (t.updates ?? []).filter((u) => u.superseded_by).map((u) => u.at).sort()[0] ?? null, title);
+  } else if (w.form === 'chore') {
+    const name = `chore-${w.id}`;
+    const sinceHold = (x) => !after || x.created_at > after;
+    const merged = logObjects('act').filter((x) => x.class === 'merge-chore' && String(x.what ?? '').startsWith(`merged ${name} at `) && sinceHold(x)).at(-1);
+    if (merged) return end('resolved', 'merged', merged.created_at, name);
+    // chore drop names the branch in refs, exactly; a decision with no refs, by the whole token
+    // chore-<slug> in what, as choreDropHolding reads it (chore-tidy-up is not chore-tidy)
+    const tok = new RegExp(`(?<![A-Za-z0-9.-])${escapeRe(name)}(?=\\.?(?:[^A-Za-z0-9.-]|$))`);
+    const names = (d) => (Array.isArray(d.refs) && d.refs.length ? d.refs.includes(name) : tok.test(String(d.what ?? '')));
+    const drop = logObjects('decision').filter((d) => d.class === 'chore-drop' && !correctionOf(d) && names(d) && sinceHold(d)).at(-1);
+    if (drop) return end('failed', 'dropped', drop.created_at, name);
+  } else if (w.form === 'goal') {
+    const g = logGet(w.id);
+    if (g?.type !== 'goal') return w;
+    const statusAt = (s) => (g.updates ?? []).filter((u) => u.status === s).at(-1)?.at ?? null;
+    const title = `"${g.title ?? g.id}"`;
+    if (g.status === 'met') return end('resolved', 'met', statusAt('met'), title);
+    if (g.status === 'abandoned') return end('failed', 'let go', statusAt('abandoned'), title);
+    const holds = (g.updates ?? []).filter((u) => u.hold !== undefined);
+    const modeAt = after ? (holds.filter((u) => u.at <= after).at(-1)?.hold?.mode ?? 'run') : 'run';
+    const ran = holds.find((u) => u.at > after && (u.hold?.mode ?? 'run') === 'run');
+    if (after && modeAt !== 'run' && goalMode(g) === 'run' && ran) return end('resolved', 'running again', ran.at, title);
+  }
+  return w;
+}
+// A hold's end, from its causes and its date: { move: 'release', done, words, since } once no cause
+// it names is still open, done when each was resolved (none failed), since the last of them ended
+// (the hold's own time for one the log doesn't date, so the move still ages into stalled); else
+// { move: 'review-hold', until, since } once its date has gone by (the day after it, UTC), else
+// null. A hold that names no cause (an old one) ends only by its date. at is when the hold was set.
+function holdEnd(causes, until, at) {
+  const now = (Array.isArray(causes) ? causes : []).map((c) => causeNow(c, at));
+  if (now.length && now.every((c) => c && c.state !== 'open')) {
+    const since = [at, ...now.map((c) => c.since)].filter(Boolean).sort().at(-1) ?? nowIso();
+    // an answer may say to wait longer, and a failed cause is not done: those leave the choice open
+    const done = now.every((c) => c.state === 'resolved' && c.form !== 'q');
+    return { move: 'release', done, words: now.map((c) => `${c.title ?? c.id} ${c.how}`).join(', '), since };
+  }
+  const due = typeof until === 'string' ? Date.parse(`${until}T00:00:00Z`) + 86400000 : NaN;
+  if (Number.isFinite(due) && Date.now() >= due) return { move: 'review-hold', until, since: isoOf(due) };
+  return null;
+}
+// The words of a hold's end (T2b, G3).
+const holdEndWords = (e) => (e.move === 'review-hold' ? `Its hold date passed on ${e.until}: release it or hold it again`
+  : e.done ? `Release it: what it waited on is done (${e.words})` : `What it waited on has ended (${e.words}): release it, or hold it again`);
 // One held_for cause in plain words, for a move's wait (next-move@1): what the hold waits on.
 function holdCauseWords(ref) {
   const w = waitCause(ref);
@@ -21534,7 +21624,9 @@ function holdCauseWords(ref) {
 //               dependency's); it shows its source's flag, and findings are raised only on the source
 //   flag        null | owed | stalled | none, set by age and holder alone (a covering finding never
 //               clears it): owed when the supervisor holds it past next_move_owed_minutes; a chore with
-//               no PR yet (C4) is never owed, it goes straight to stalled; stalled when unchanged past
+//               no PR yet (C4) is never owed, it goes straight to stalled; a hold whose causes are all
+//               done or whose date has gone by (T2b's release and review-hold, G3's) is owed at once;
+//               stalled when unchanged past
 //               next_move_stall_hours, whatever the holder; none for the rows with no next move (G20,
 //               T14), held by nobody; null otherwise, and always null when quiet
 //   rung        0 | 1 | 2 on the age ladder: 0 fresh, 1 owed, 2 stuck (stalled, or its finding or a
@@ -21593,7 +21685,9 @@ function moveFlag(m) {
 function newMove(subject, title, o) {
   const m = { subject, move: o.move, words: o.words, holder: o.holder, ref: o.ref ?? null, title, since: isoOf(o.since), command: o.command ?? null, covered_by: o.covered_by ?? [], quiet: o.quiet ?? null, via: null, flag: null, rung: 0 };
   const f = moveFlag(m);
-  // a row that is never owed (T2b) is only ever stalled
+  // a row that is never owed (T2b) is only ever stalled; one whose wait is over (a hold's end: its
+  // causes done or its date gone by) is owed at once, not after next_move_owed_minutes
+  if (o.owedNow && m.holder === 'supervisor' && !f.flag) return Object.assign(m, { flag: 'owed', rung: 1 });
   return Object.assign(m, o.neverOwed && f.flag === 'owed' ? { flag: null, rung: 0 } : f);
 }
 // A copied move: its source's holder, since, flag and rung (and what it is, unless the row says),
@@ -21618,7 +21712,12 @@ function needsFeatures(g, c = goalCheck(g)) {
 }
 // The goals that need planning with nobody planning them: a fully defined draft goal with no open
 // question, or a ready goal that needsFeatures, with no planner on it, running, and waiting on no
-// other goal's design; highest priority first. full: the planner slots are all taken.
+// other goal's design; highest priority first. full: the planner slots are all taken (plannerSlots):
+// a planner with a window, or one whose whole tmux session is missing (a reboot: every planner is
+// windowless until recovery relaunches it, so it still holds its slot). A plan branch whose window
+// alone is gone, in a session that is up, runs nothing: counted, it filled max_active_planners and
+// queued every unplanned goal quietly behind dead branches (planner-gone speaks for those).
+const plannerSlots = (ps) => ps.filter((p) => p.window || plannerDown(p)?.sessionUp === false).length;
 function idlePlanningGoals(ps = planners()) {
   const busy = new Set(ps.flatMap((p) => p.goals));
   const waiting = logObjects('goal').filter((g) => {
@@ -21628,7 +21727,7 @@ function idlePlanningGoals(ps = planners()) {
     return needsFeatures(g, c);
   }).sort((a, b) => (a.priority ?? 99) - (b.priority ?? 99));
   const cap = loadSettings().max_active_planners;
-  return { waiting, cap, full: cap != null && ps.length >= cap };
+  return { waiting, cap, full: cap != null && plannerSlots(ps) >= cap };
 }
 // The goal rows, G1 to G20, first match wins (designs/every-goal-always-has-a-next-move.md). G4b and
 // G4c are kit-298's; a chore started --for a goal (G16) is kit-293's; until kit-289's ticket rows,
@@ -21663,7 +21762,13 @@ function goalMovesNow() {
       const hv = holdView(g);
       const holder = hv.by === 'owner' ? 'owner' : 'supervisor';
       if (mode === 'park' || mode === 'let-go') return at({ move: mode === 'park' ? 'parked' : 'let-go', words: mode === 'let-go' ? 'Let go' : holder === 'owner' ? 'Parked by you' : 'Parked', holder, quiet: 'hold', since: hv.since ?? lastChange }); // G2
-      if (hv.state === 'drained') return at({ move: 'draining', words: 'Draining: nothing new starts', holder, quiet: 'drain', since: hv.since ?? lastChange }); // G3
+      if (hv.state === 'drained') {
+        // a drain that names what it waits on ends as a ticket hold does (T2b): its causes done, or its date gone by
+        const e = holdEnd(g.hold_for, g.hold_until, hv.since);
+        const command = holder === 'supervisor' ? `goal hold ${id} run --reason "…"` : null;
+        if (e) return at({ move: e.move, words: holdEndWords(e), holder, since: e.since, command, owedNow: true }); // G3, its causes ended or its date gone by
+        return at({ move: 'draining', words: 'Draining: nothing new starts', holder, quiet: 'drain', since: hv.since ?? lastChange }); // G3
+      }
     }
     // a fleet drain (the drain act, draining()) with nothing of the goal's running
     const fleetDrain = mode === 'run' ? draining() : null;
@@ -21799,11 +21904,16 @@ function ticketMoves() {
       const q = openQs.find((x) => x.ticket === id || (x.blocks ?? []).includes(id));
       if (q) return at({ ...askedMove(q), covered_by: [{ kind: 'blocked-on-owner', subject: id }, { kind: 'owner-question-waiting', subject: q.id }] }); // T3
       if (isHeld(t)) {
-        const m = at({ move: 'held', words: `Held: ${t.held.trim()}. Release it, or ask`, holder: 'supervisor', since: (t.updates ?? []).filter((u) => typeof u.held === 'string' && u.held.trim()).at(-1)?.at ?? t.created_at, command: `ticket release ${id} --reason "…"`, neverOwed: true }); // T2b
-        // what the hold waits on and its review date (next-move@1's wait), so moveFindings can tell a
-        // hold past its --until from one still in its window
+        const heldAt = (t.updates ?? []).filter((u) => typeof u.held === 'string' && u.held.trim()).at(-1)?.at ?? t.created_at;
+        // what the hold waits on and its review date (next-move@1's wait), each cause in its state now
+        // (causeNow), so moveFindings can tell a hold past its --until from one still in its window
         const causes = (Array.isArray(t.held_for) ? t.held_for : []).filter((c) => typeof c === 'string' && c.trim());
-        if (causes.length) m.wait = { causes: causes.map((ref) => ({ ref, words: holdCauseWords(ref), state: waitCause(ref)?.state ?? 'open' })), until: typeof t.held_until === 'string' && t.held_until ? t.held_until : null };
+        const wait = causes.length ? { causes: causes.map((ref) => ({ ref, words: holdCauseWords(ref), state: causeNow(ref, heldAt)?.state ?? 'open' })), until: typeof t.held_until === 'string' && t.held_until ? t.held_until : null } : null;
+        // a hold ends when what it waits on does, or when its date goes by: then it is owed at once
+        const e = holdEnd(t.held_for, t.held_until, heldAt);
+        const m = e ? at({ move: e.move, words: holdEndWords(e), holder: 'supervisor', since: e.since, command: `ticket release ${id}`, owedNow: true }) // T2b, its causes ended or its date gone by
+          : at({ move: 'held', words: `Held: ${t.held.trim()}. Release it, or ask`, holder: 'supervisor', since: heldAt, command: `ticket release ${id} --reason "…"`, neverOwed: true }); // T2b
+        if (wait) m.wait = wait;
         return m;
       }
       const w = workerState(id);
@@ -38847,8 +38957,37 @@ const helloAlert = (() => {
     if (!(q?.looks >= SUPERVISOR_QUIET_LOOKS)) return null;
     return `supervisor-quiet: the supervisor of ${loadSettings().project ?? path.basename(mainRoot)} has not run wait for ${Number(q.min) || 0} min while ${String(q.owed ?? 'a move').slice(0, 120)} is owed (${plural(Number(q.nudged) || 0, 'nudge')} typed): look at its terminal`;
   };
-  return () => (memo !== undefined ? memo : (memo = [accountsState()?.supervisor_limit ? 'The supervisor stopped at a usage limit: type "continue" in its terminal' : null, quiet(), undelivered(), boxAlert()].filter(Boolean).join(' · ') || null));
+  return () => (memo !== undefined ? memo : (memo = [accountsState()?.supervisor_limit ? 'The supervisor stopped at a usage limit: type "continue" in its terminal' : null, quiet(), undelivered(), ownerAbsent(), boxAlert()].filter(Boolean).join(' · ') || null));
 })();
+// A question with no default stops the work behind it until the owner answers; the supervisor can
+// only remind (owner-question-waiting), and the hub's pulse says "blocked" to someone already
+// looking. Past owner_absence_days the alert names it, so it is pushed to the owner's devices. Only
+// a louder notice: nothing about the question changes, and it clears once answered or withdrawn.
+// What it holds up, from the log as the pulse reads it: a live ticket it is asked for or blocks
+// (T3), an open incident it blocks, the goal of a goal-met question (G4) or a draft goal's question
+// (G5), a plan branch it links (P1). A planner waiting on a question about its goal alone isn't counted:
+// telling needs git per plan branch, and hello stays cheap. A goal on hold waits by choice.
+function ownerAbsent() {
+  const days = moveSetting('owner_absence_days');
+  const now = Date.now();
+  const ts = tickets();
+  const liveTicket = (id) => { const t = ts.get(id); return !!t && isActive(t) && !mergeShaFor(id) && !['park', 'let-go'].includes(ticketMode(t)); };
+  const openGoal = (id) => { const g = logGet(id); return g?.type === 'goal' && ['draft', 'ready'].includes(g.status) && !['park', 'let-go'].includes(goalMode(g)); };
+  const waiting = questions().filter((q) => q.status === 'open' && !q.goal_hold && q.default == null && now - Date.parse(q.asked_at) > days * 86400000).map((q) => {
+    const named = [...new Set([q.ticket, ...(q.blocks ?? [])].filter(Boolean))];
+    const goal = q.goal && (q.class === 'goal-met' || logGet(q.goal)?.status === 'draft') ? [q.goal] : [];
+    const plans = (q.links ?? []).some((l) => /^(refs\/heads\/)?plan\//.test(String(l?.ref ?? '')));
+    const incidents = named.filter((id) => { const p = logGet(id); return isIncident(p) && p.status !== 'resolved'; }).length;
+    return { q, tickets: named.filter(liveTicket).length, goals: new Set([...named, ...goal].filter(openGoal)).size, incidents, plans };
+  }).filter((x) => x.tickets || x.goals || x.incidents || x.plans).sort((a, b) => a.q.asked_at.localeCompare(b.q.asked_at));
+  if (!waiting.length) return null;
+  const [x] = waiting;
+  const n = (k, w) => `${k} ${w}${k === 1 ? '' : 's'}`;
+  const holds = [x.tickets ? n(x.tickets, 'ticket') : null, x.goals ? n(x.goals, 'goal') : null, x.incidents ? n(x.incidents, 'incident') : null].filter(Boolean).join(' and ') || 'a plan';
+  const waited = Math.floor((now - Date.parse(x.q.asked_at)) / 86400000);
+  const text = String(x.q.question ?? '').replace(/\s+/g, ' ').trim();
+  return `A question has waited on you ${waited >= 1 ? n(waited, 'day') : 'under a day'} and blocks ${holds}: ${text.length > 80 ? `${text.slice(0, 80).trimEnd()}…` : text} (${x.q.id}${waiting.length > 1 ? `, and ${waiting.length - 1} more` : ''})`;
+}
 // A hello's alert, less the box's alert folded in at its end: the project's own part, or null. Matched
 // as the whole alert or a " · " suffix, never split, so a box alert holding " · " still comes off.
 function alertLessBox(alert, box) {
@@ -38867,8 +39006,9 @@ function alertLessBox(alert, box) {
 // state: parked (every goal held), blocked (fully: nothing can move until the owner answers),
 // waiting (an approved goal with nothing planned yet, and a question with no default open on it),
 // building (a worker mid-ticket and the fleet wrote in the last hour), stalled (open work and
-// nothing written by the fleet for 2 h), idle (no open work: no ticket that could move, no
-// approved goal still to plan), moving (anything else: the supervisor planning, reviewing, merging).
+// nothing written by a worker or planner for 2 h; the supervisor's own lines don't count), idle (no
+// open work: no ticket that could move, no approved goal still to plan), moving (anything else: a
+// planner designing, a worker waiting on its review).
 // activity: commits per day on main, in home and each repo link this machine can read, oldest
 // first, the last 84 days ending today (UTC), by author date, as GitHub counts contributions. From
 // git, so it goes back before the fleet did, and counts the owner's commits too.
@@ -38910,15 +39050,30 @@ function helloPulse() {
   const activity = commitActivity(day0);
   const lastBy = new Map();
   const phaseBy = new Map();
+  // the last time work moved: a line by a ticket's worker or a planner. The supervisor's own lines
+  // (its acks, observations, readings, a tick's bookkeeping) are not work moving: counted, a
+  // supervisor ticking over a fleet where nothing runs kept the hub at "moving" for good. A planner's
+  // progress is mostly commits on its plan branch, so the newest plan/* commit counts too (one git
+  // call for every branch, as hello's budget allows). Before any session has run, the log's first
+  // line, so a fresh project isn't stalled at once.
+  const ids = new Set(tickets().keys());
+  const isWork = (by) => ids.has(by) || String(by).startsWith('plan-');
   let last = 0;
+  let first = 0;
   for (const l of lines) {
     if (l.by === 'owner') continue;
     const t = Date.parse(l.at);
     if (!(t > 0)) continue;
-    if (t > last) last = t;
+    if (!first || t < first) first = t;
+    if (isWork(l.by) && t > last) last = t;
     if (t > (lastBy.get(l.by) ?? 0)) lastBy.set(l.by, t);
     if (l.type === 'phase' && (!phaseBy.has(l.by) || l.at >= phaseBy.get(l.by).at)) phaseBy.set(l.by, l);
   }
+  for (const at of (git(['for-each-ref', '--format=%(committerdate:unix)', 'refs/heads/plan/']) ?? '').split('\n')) {
+    const t = Number(at) * 1000;
+    if (t > last && t <= now) last = t;
+  }
+  if (!last) last = first;
   const ts = [...tickets().values()].filter(isActive);
   const done = ts.filter((t) => mergeShaFor(t.id)).length;
   const open = ts.length - done;
