@@ -34,7 +34,7 @@ const sha256 = (b) => crypto.createHash('sha256').update(b).digest('hex');
 // State in FAKE_GH_STATE: release (a file: the release exists), assets/<name>, tag-type, tag-sha and
 // tag-commit, api.fail, view.fail, download.fail and upload.fail (that call exits 1 with an HTTP 502),
 // verify.killed and verify.neterr (a verify of a downloaded pair is killed, or fails with a network line),
-// verify.killed.own (a verify of this run's own pair is killed) (that call exits 1 with an HTTP 502), and log.jsonl, one
+// verify.killed.own (a verify of this run's own pair is killed), and log.jsonl, one
 // { argv, code, exists } per call (exists: an upload met a name already there). A success prints a warning
 // on stderr. Every release call must carry --repo FAKE_REPO, and an api path must name it.
 const FAKE_GH = `#!/usr/bin/env node
@@ -92,7 +92,8 @@ if (cmd === 'release upload') {
 }
 if (cmd === 'attestation verify') {
   const file = pos[2], b = one('--bundle');
-  // the release's downloaded pair only: verify killed before it finishes, or failing on the network
+  // verify killed before it finishes (a downloaded pair, or with verify.killed.own this run's), or a downloaded
+  // pair's verify failing on the network
   const downloaded = path.basename(path.dirname(file)).startsWith('dl-');
   if ((downloaded ? fs.existsSync(at('verify.killed')) : fs.existsSync(at('verify.killed.own')))) { fs.appendFileSync(at('log.jsonl'), JSON.stringify({ argv, code: null }) + '\\n'); process.kill(process.pid, 'SIGKILL'); }
   if (downloaded && fs.existsSync(at('verify.neterr'))) done(1, '', 'Error: failed to fetch trust root: Get "https://tuf-repo-cdn.sigstore.dev/timestamp.json": dial tcp: i/o timeout\\n');
