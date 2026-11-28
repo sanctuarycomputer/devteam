@@ -2474,7 +2474,7 @@ exit 0
       "key": "ack_budget",
       "group": "Questions and findings",
       "name": "Set-asides before the owner",
-      "description": "times the supervisor may set one finding aside before it is high again and only the owner's ack sets it aside",
+      "description": "times a finding may be set aside before it is high again and only the owner may set it aside; 0: only the owner ever may",
       "shown": "value",
       "value": 3,
       "set": false,
