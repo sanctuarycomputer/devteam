@@ -493,9 +493,11 @@ test('G4 package_source and upstream_repo are read from main\'s settings, never 
     const npmPair = (await expected(reg, '0.101.0')).pair;
     // github in the working tree only: npm, as today
     I.settle('package_source', 'github');
+    let asked = ghAsked(reg).length;
     let r = I.dt(['package', 'pin', 'v0.101.0'], env);
     assert.equal(r.status, 0, `G4 working tree github: exit 0 (${r.stderr})`);
     assert.deepEqual(I.pair(), npmPair, 'G4 a working-tree package_source is not read: the npm form');
+    assert.equal(ghAsked(reg).length, asked, 'G4 the npm form asks GitHub nothing');
     // committed on main: the GitHub form
     I.g(['commit', '-qam', 'package_source']);
     I.g(['push', '-q', 'origin', 'main']);
@@ -519,13 +521,24 @@ test('G4 package_source and upstream_repo are read from main\'s settings, never 
     // npm named on main: the npm form again
     onMain(I, { package_source: 'npm', upstream_repo: GITHUB_REPO });
     for (const f of PAIR) fs.rmSync(path.join(I.kitDir, f));
+    asked = ghAsked(reg).length;
     r = I.dt(['package', 'pin', 'v0.101.0'], env);
     assert.equal(r.status, 0, `G4 main npm: exit 0 (${r.stderr})`);
     assert.deepEqual(I.pair(), npmPair, 'G4 main\'s package_source npm: the npm form');
+    assert.equal(ghAsked(reg).length, asked, 'G4 main\'s package_source npm asks GitHub nothing');
     // the npm form's line and log are today's: no source named
     assert.match(r.stdout, /package pin v0\.101\.0: pinned @sanctuarycomputer\/devteam@0\.101\.0 \(layout 1, sha512-[A-Za-z0-9+/]{12}…\) in docs\/devteam\/package\.json and package-lock\.json\n?$/, 'G4 the npm form\'s line is today\'s');
     const o = I.observations().filter((x) => x.kind === 'package-pinned' && x.subject === 'package:v0.101.0').pop();
     assert.equal(o?.detail, 'package pin v0.101.0: pinned @sanctuarycomputer/devteam@0.101.0, layout 1', 'G4 the npm form\'s package-pinned detail is today\'s');
+    // package_source unset on main: the default, npm, asking GitHub nothing
+    const U = instance('g4-unset');
+    const block = /```json devteam\s*\n([\s\S]*?)\n```/.exec(fs.readFileSync(path.join(U.root, 'docs/devteam/project/settings.md'), 'utf8'))[1];
+    assert.equal('package_source' in JSON.parse(block), false, 'G4 a fresh instance\'s main sets no package_source');
+    asked = ghAsked(reg).length;
+    r = U.dt(['package', 'pin', 'v0.101.0'], reg.env(U.clean));
+    assert.equal(r.status, 0, `G4 main unset: exit 0 (${r.stderr})`);
+    assert.deepEqual(U.pair(), npmPair, 'G4 package_source unset: the npm form');
+    assert.equal(ghAsked(reg).length, asked, 'G4 package_source unset asks GitHub nothing');
   } finally { await reg.close(); }
 });
 
