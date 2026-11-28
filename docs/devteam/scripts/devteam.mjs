@@ -35279,7 +35279,26 @@ function packagePinFindings(add, now = Date.now()) {
 //    https://github.com/<upstream_repo>.git (git ls-remote: no answer is unreachable, no such tag is
 //    tag); default-branch: that commit is an ancestor of upstream's HEAD, fetched (commits only) into a
 //    bare repository of its own under os.tmpdir(), removed after, so home's refs never change.
-function packageProvenance({ name, version, integrity } = {}) {
+// The GitHub form (kit-install@2; kit-1052): given resolved, the pin's GitHub release URL
+// (https://github.com/<upstream_repo>/releases/download/v<version>/<pack>, packagePinPair's form), and
+// optionally pack, the pack's bytes its caller already fetched, the same guards run with these changes
+// (resolved absent or the registry's tarball URL is the npm form above, unchanged; pack is GitHub's only):
+//  1 the test trust root is taken only beside a loopback DEVTEAM_GITHUB_DOWNLOAD (githubAsset's rule: a
+//    bad value throws EDEVTEAMGITHUB); set without one, every GitHub-form call is refused (test-ca).
+//  2 input: resolved is packagePinPair's GitHub form for name@version; pack, when given, is 1 byte to
+//    64 MiB.  3 upstream: resolved's <owner>/<repo> is main's upstream_repo exactly.
+//  4 through githubAsset, never GitHub's attestations API: the pack (unless given), then
+//    <resolved>.sigstore.json. A 404 is unpublished ({ unpublished: true, refused: no-asset or
+//    no-bundle }), no answer unreachable, too-big as above, and any other refusal download.
+//  5 bundle: the asset is one JSON bundle with a dsseEnvelope; slsa: its statement is SLSA v1.
+//  9 then inclusion: the tlog entry's inclusionProof hashes (RFC 6962) from its canonicalizedBody at
+//    inclusionProof.logIndex (Rekor v1's shard-local index, not logIndex) to rootHash at treeSize, and
+//    its checkpoint is a signed note naming the trust root's log (rekor.name) whose size and root are
+//    the proof's, signed by that log's key under its name (key hint and signature): sigstore-js's check, with the origin named too. The
+//    checkpoint is signed by the same key as the signed entry timestamp, and no consistency proof or
+//    witness is read, so this adds little over guard 9.
+// 10 digest: the pack's sha512 is the integrity, and exactly one subject's digest.sha256 is its sha256.
+function packageProvenance({ name, version, integrity, resolved, pack } = {}) {
   const SLSA = 'https://slsa.dev/provenance/v1';
   const WORKFLOW = '.github/workflows/release.yml';
   const SIGSTORE = {
@@ -35287,12 +35306,15 @@ function packageProvenance({ name, version, integrity } = {}) {
       'MIICGjCCAaGgAwIBAgIUALnViVfnU0brJasmRkHrn/UnfaQwCgYIKoZIzj0EAwMwKjEVMBMGA1UEChMMc2lnc3RvcmUuZGV2MREwDwYDVQQDEwhzaWdzdG9yZTAeFw0yMjA0MTMyMDA2MTVaFw0zMTEwMDUxMzU2NThaMDcxFTATBgNVBAoTDHNpZ3N0b3JlLmRldjEeMBwGA1UEAxMVc2lnc3RvcmUtaW50ZXJtZWRpYXRlMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAE8RVS/ysH+NOvuDZyPIZtilgUF9NlarYpAd9HP1vBBH1U5CV77LSS7s0ZiH4nE7Hv7ptS6LvvR/STk798LVgMzLlJ4HeIfF3tHSaexLcYpSASr1kS0N/RgBJz/9jWCiXno3sweTAOBgNVHQ8BAf8EBAMCAQYwEwYDVR0lBAwwCgYIKwYBBQUHAwMwEgYDVR0TAQH/BAgwBgEB/wIBADAdBgNVHQ4EFgQU39Ppz1YkEZb5qNjpKFWixi4YZD8wHwYDVR0jBBgwFoAUWMAeX5FFpWapesyQoZMi0CrFxfowCgYIKoZIzj0EAwMDZwAwZAIwPCsQK4DYiZYDPIaDi5HFKnfxXx6ASSVmERfsynYBiX2X6SJRnZU84/9DZdnFvvxmAjBOt6QpBlc4J/0DxvkTCqpclvziL6BCCPnjdlIB3Pu3BxsPmygUY7Ii2zbdCdliiow=',
       'MIIB9zCCAXygAwIBAgIUALZNAPFdxHPwjeDloDwyYChAO/4wCgYIKoZIzj0EAwMwKjEVMBMGA1UEChMMc2lnc3RvcmUuZGV2MREwDwYDVQQDEwhzaWdzdG9yZTAeFw0yMTEwMDcxMzU2NTlaFw0zMTEwMDUxMzU2NThaMCoxFTATBgNVBAoTDHNpZ3N0b3JlLmRldjERMA8GA1UEAxMIc2lnc3RvcmUwdjAQBgcqhkjOPQIBBgUrgQQAIgNiAAT7XeFT4rb3PQGwS4IajtLk3/OlnpgangaBclYpsYBr5i+4ynB07ceb3LP0OIOZdxexX69c5iVuyJRQ+Hz05yi+UF3uBWAlHpiS5sh0+H2GHE7SXrk1EC5m1Tr19L9gg92jYzBhMA4GA1UdDwEB/wQEAwIBBjAPBgNVHRMBAf8EBTADAQH/MB0GA1UdDgQWBBRYwB5fkUWlZql6zJChkyLQKsXF+jAfBgNVHSMEGDAWgBRYwB5fkUWlZql6zJChkyLQKsXF+jAKBggqhkjOPQQDAwNpADBmAjEAj1nHeXZp+13NWBNa+EDsDP8G1WWg1tCMWP/WHPqpaVo0jhsweNFZgSs0eE7wYI4qAjEA2WB9ot98sIkoF3vZYdd3/VtWB5b9TNMea7Ix/stJ5TfcLLeABLE4BNJOsQ4vnBHJ',
     ],
-    rekor: { keyId: 'c0d23d6ad406973f9559f3ba2d1ca01f84147d8ffc5b8445c224f98b9591801d', spki: 'MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE2G2Y+2tabdTV5BcGiBIx0a9fAFwrkBbmLSGtks4L3qX6yYY0zufBnhC8Ur/iy55GhWP/9A/bY2LhC30M9+RYtw==' },
+    rekor: { keyId: 'c0d23d6ad406973f9559f3ba2d1ca01f84147d8ffc5b8445c224f98b9591801d', spki: 'MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE2G2Y+2tabdTV5BcGiBIx0a9fAFwrkBbmLSGtks4L3qX6yYY0zufBnhC8Ur/iy55GhWP/9A/bY2LhC30M9+RYtw==', name: 'rekor.sigstore.dev' },
   };
   let read = null;
-  const refuse = (guard, why) => ({ ok: false, unreachable: false, refused: guard, why, read });
-  const down = (why) => ({ ok: false, unreachable: true, refused: null, why, read });
+  const refuse = (guard, why) => ({ ok: false, unreachable: false, unpublished: false, refused: guard, why, read });
+  const down = (why) => ({ ok: false, unreachable: true, unpublished: false, refused: null, why, read });
+  const gone = (guard, why) => ({ ok: false, unreachable: false, unpublished: true, refused: guard, why, read });
   const cut = (v) => JSON.stringify(String(v ?? '')).slice(0, 120);
+  // the form: GitHub's when resolved is a github.com URL, else npm's
+  const gh = typeof resolved === 'string' && resolved.startsWith('https://github.com/');
   // 1. the registry (npmRun's rule) and the trust root
   const set = process.env.DEVTEAM_NPM_REGISTRY ?? '';
   const port = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/$/.exec(set)?.[1];
@@ -35302,10 +35324,19 @@ function packageProvenance({ name, version, integrity } = {}) {
     throw e;
   }
   const registry = set === '' ? 'https://registry.npmjs.org/' : set;
+  // GitHub's (githubAsset's rule, checked here so a bad value throws before the trust root is read)
+  const ghSet = process.env.DEVTEAM_GITHUB_DOWNLOAD ?? '';
+  const ghPort = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/$/.exec(ghSet)?.[1];
+  if (gh && ghSet !== '' && !(Number(ghPort) <= 65535)) {
+    const e = new Error(`DEVTEAM_GITHUB_DOWNLOAD is ${JSON.stringify(ghSet.slice(0, 200))}: it may only be http://127.0.0.1:<port>/ (a test's fake GitHub), or unset for github.com`);
+    e.code = 'EDEVTEAMGITHUB';
+    throw e;
+  }
   let trust = SIGSTORE;
   const testCa = process.env.DEVTEAM_SIGSTORE_TEST_CA ?? '';
   if (testCa !== '') {
-    if (set === '') return refuse('test-ca', 'DEVTEAM_SIGSTORE_TEST_CA is set without a test registry (a loopback DEVTEAM_NPM_REGISTRY): a test trust root is never used against the public registry, and the public one is never used in its place');
+    if (gh && ghSet === '') return refuse('test-ca', 'DEVTEAM_SIGSTORE_TEST_CA is set without a test GitHub (a loopback DEVTEAM_GITHUB_DOWNLOAD): a test trust root is never used against github.com, and the public one is never used in its place');
+    if (!gh && set === '') return refuse('test-ca', 'DEVTEAM_SIGSTORE_TEST_CA is set without a test registry (a loopback DEVTEAM_NPM_REGISTRY): a test trust root is never used against the public registry, and the public one is never used in its place');
     try {
       if (!fs.statSync(testCa).isFile() || fs.statSync(testCa).size > 65536) throw new Error('not a file of at most 64 KiB');
       const t = JSON.parse(fs.readFileSync(testCa, 'utf8'));
@@ -35318,53 +35349,80 @@ function packageProvenance({ name, version, integrity } = {}) {
   if (typeof version !== 'string' || !/^(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})$/.test(version)) return refuse('input', `${cut(version)} is not a version X.Y.Z`);
   if (typeof integrity !== 'string' || !/^sha512-[A-Za-z0-9+/]{86}==$/.test(integrity)) return refuse('input', `${cut(integrity)} is not one sha512 integrity`);
   const want = Buffer.from(integrity.slice(7), 'base64').toString('hex');
+  if (!gh && resolved !== undefined && resolved !== `https://registry.npmjs.org/${name}/-/${name.slice(name.indexOf('/') + 1)}-${version}.tgz`) return refuse('input', `resolved ${cut(resolved)} is neither the registry's tarball of ${name}@${version} nor a GitHub release asset`);
+  if (!gh && pack !== undefined) return refuse('input', "pack is taken only with a GitHub-form resolved: the npm form's bytes are npm's to fetch");
+  if (gh) {
+    try { packagePinPair({ name, version, integrity, resolved, layout: 1 }); } catch { return refuse('input', `resolved ${cut(resolved)} is not the GitHub release asset of ${name}@${version} (https://github.com/<owner>/<repo>/releases/download/v${version}/<pack>)`); }
+    if (pack !== undefined && (!Buffer.isBuffer(pack) || pack.length === 0 || pack.length > 64 * 1024 * 1024)) return refuse('input', 'pack is not 1 byte to 64 MiB of bytes');
+  }
   // 3. upstream, from main's committed settings
   const main = mainRef();
   const up = main ? settingsAt(main)?.upstream_repo : commonDir ? null : SETTINGS_DEFAULTS.upstream_repo;
   if (typeof up !== 'string' || !/^[\w.-]+\/[\w.-]+$/.test(up)) return refuse('upstream', `upstream_repo in main's settings${main ? ` (${main})` : ' (no main branch)'} is ${cut(up ?? null)}, not owner/name on github.com`);
+  if (gh && !resolved.startsWith(`https://github.com/${up}/releases/download/`)) return refuse('upstream', `resolved ${cut(resolved)} is not a release asset of ${up} (upstream_repo in main's settings)`);
   const ref = `refs/tags/v${version}`;
-  // 4. the bundle, fetched once
-  const url = `${registry}-/npm/v1/attestations/${name.replace('/', '%2f')}@${version}`;
-  // the child's code: every line indented, so no line of this function but its first and last is at column 0
-  const code = `
-    const url = ${JSON.stringify(url)};
-    let r;
-    try {
-      const res = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(15000), headers: { accept: 'application/json' } });
-      if (res.status !== 200) r = { status: res.status };
-      else {
-        const parts = []; let n = 0;
-        for await (const c of res.body) { n += c.length; if (n > 1048576) break; parts.push(Buffer.from(c)); }
-        r = n > 1048576 ? { status: 200, big: true } : { status: 200, body: Buffer.concat(parts).toString('base64') };
-      }
-    } catch (e) { r = { down: String(e?.cause?.code ?? e?.name ?? 'error') }; }
-    process.stdout.write(JSON.stringify(r));`;
-  const f = spawnSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 4 * 1024 * 1024 });
-  let got = null;
-  try { got = JSON.parse(f.stdout); } catch {}
-  if (!got || got.down || typeof got.status !== 'number') return down(`the registry ${registry} can't be reached (${got?.down ?? f.error?.code ?? f.signal ?? `exit ${f.status}`})`);
-  if (got.status === 404) return refuse('no-attestation', `${name}@${version} has no attestations on ${registry} (404): it was not published with provenance`);
-  if (got.status !== 200) return down(`the registry ${registry} answered ${got.status} for ${name}@${version}'s attestations`);
-  if (got.big) return refuse('too-big', `${name}@${version}'s attestations are over 1 MiB`);
-  // 5. one SLSA provenance
-  let bundle = null;
-  try { bundle = JSON.parse(Buffer.from(got.body, 'base64').toString('utf8')); } catch {}
-  if (!Array.isArray(bundle?.attestations)) return refuse('bundle', `${name}@${version}'s attestations are not JSON with an attestations list`);
-  const slsa = bundle.attestations.filter((a) => a?.predicateType === SLSA);
-  if (slsa.length !== 1) return refuse('slsa', `${name}@${version}'s attestations hold ${slsa.length} SLSA provenance entries, not exactly one`);
+  // 4. the bundle, fetched once (GitHub's: the pack unless given, then its .sigstore.json, through githubAsset)
+  let body = null;
+  if (gh) {
+    const said = (a, none, what) => (a.unpublished ? gone(none, `${what} is not on the release: ${a.why}`) : a.unreachable ? down(`${what} can't be fetched from GitHub: ${a.why}`) : a.refused === 'too-big' ? refuse('too-big', `${what}: ${a.why}`) : refuse('download', `${what} was refused (${a.refused}): ${a.why}`));
+    if (pack === undefined) {
+      const a = githubAsset(resolved, 'pack');
+      if (!a.ok) return said(a, 'no-asset', 'the pack');
+      pack = a.bytes;
+    }
+    const bu = githubAsset(`${resolved}.sigstore.json`, 'bundle');
+    if (!bu.ok) return said(bu, 'no-bundle', "the pack's bundle");
+    body = bu.bytes;
+  }
+  let b = null;
+  if (gh) {
+    // 5. one bundle, SLSA v1 (checked once its statement is read)
+    try { b = JSON.parse(body.toString('utf8')); } catch {}
+    if (!b || typeof b !== 'object' || Array.isArray(b) || !b.dsseEnvelope || typeof b.dsseEnvelope !== 'object') return refuse('bundle', `the pack's bundle is not one JSON Sigstore bundle with a DSSE envelope`);
+  } else {
+    const url = `${registry}-/npm/v1/attestations/${name.replace('/', '%2f')}@${version}`;
+    // the child's code: every line indented, so no line of this function but its first and last is at column 0
+    const code = `
+      const url = ${JSON.stringify(url)};
+      let r;
+      try {
+        const res = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(15000), headers: { accept: 'application/json' } });
+        if (res.status !== 200) r = { status: res.status };
+        else {
+          const parts = []; let n = 0;
+          for await (const c of res.body) { n += c.length; if (n > 1048576) break; parts.push(Buffer.from(c)); }
+          r = n > 1048576 ? { status: 200, big: true } : { status: 200, body: Buffer.concat(parts).toString('base64') };
+        }
+      } catch (e) { r = { down: String(e?.cause?.code ?? e?.name ?? 'error') }; }
+      process.stdout.write(JSON.stringify(r));`;
+    const f = spawnSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 4 * 1024 * 1024 });
+    let got = null;
+    try { got = JSON.parse(f.stdout); } catch {}
+    if (!got || got.down || typeof got.status !== 'number') return down(`the registry ${registry} can't be reached (${got?.down ?? f.error?.code ?? f.signal ?? `exit ${f.status}`})`);
+    if (got.status === 404) return refuse('no-attestation', `${name}@${version} has no attestations on ${registry} (404): it was not published with provenance`);
+    if (got.status !== 200) return down(`the registry ${registry} answered ${got.status} for ${name}@${version}'s attestations`);
+    if (got.big) return refuse('too-big', `${name}@${version}'s attestations are over 1 MiB`);
+    // 5. one SLSA provenance
+    let bundle = null;
+    try { bundle = JSON.parse(Buffer.from(got.body, 'base64').toString('utf8')); } catch {}
+    if (!Array.isArray(bundle?.attestations)) return refuse('bundle', `${name}@${version}'s attestations are not JSON with an attestations list`);
+    const slsa = bundle.attestations.filter((a) => a?.predicateType === SLSA);
+    if (slsa.length !== 1) return refuse('slsa', `${name}@${version}'s attestations hold ${slsa.length} SLSA provenance entries, not exactly one`);
+    b = slsa[0].bundle;
+  }
   // 6. the statement
-  const b = slsa[0].bundle;
   const env = b?.dsseEnvelope;
   const b64 = (s) => typeof s === 'string' && s.length > 0 && s.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(s);
   if (env?.payloadType !== 'application/vnd.in-toto+json' || !b64(env.payload)) return refuse('statement', 'the provenance has no base64 in-toto payload');
   const payload = Buffer.from(env.payload, 'base64');
   let st = null;
   try { st = JSON.parse(payload.toString('utf8')); } catch {}
+  if (gh && st && typeof st === 'object' && st.predicateType !== SLSA) return refuse('slsa', `the pack's bundle holds a statement of type ${cut(st.predicateType)}, not SLSA provenance v1`);
   if (!st || typeof st !== 'object' || st.predicateType !== SLSA) return refuse('statement', 'the provenance payload is not a JSON SLSA in-toto statement');
   const w = st.predicate?.buildDefinition?.externalParameters?.workflow;
   const repoUrl = typeof w?.repository === 'string' ? w.repository : null;
   read = {
-    digest: st.subject?.[0]?.digest?.sha512 ?? null,
+    digest: (gh ? st.subject?.[0]?.digest?.sha256 : st.subject?.[0]?.digest?.sha512) ?? null,
     repo: repoUrl && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+$/.test(repoUrl) ? repoUrl.slice('https://github.com/'.length) : repoUrl,
     workflow: w?.path ?? null,
     ref: w?.ref ?? null,
@@ -35409,8 +35467,47 @@ function packageProvenance({ name, version, integrity } = {}) {
   const at = Number(t.integratedTime) * 1000;
   const during = (c) => Date.parse(c.validFrom) <= at && at <= Date.parse(c.validTo);
   if (![leaf, int, root].every(during)) return refuse('certificate-time', `the signing certificate was not valid at the log's time, ${new Date(at).toISOString()} (valid ${leaf.validFrom} to ${leaf.validTo})`);
+  // 9b. GitHub's: the entry's inclusion proof (RFC 6962) and its signed checkpoint, as sigstore-js checks them
+  if (gh) {
+    const no = (why) => refuse('inclusion', why);
+    const logName = trust.rekor.name;
+    const p = t.inclusionProof;
+    const dec = (v) => (/^(?:0|[1-9][0-9]{0,18})$/.test(String(v)) ? BigInt(String(v)) : null);
+    const h32 = (s) => (b64(s) && Buffer.from(s, 'base64').length === 32 ? Buffer.from(s, 'base64') : null);
+    if (typeof logName !== 'string' || logName === '' || /\s/.test(logName)) return no('the trust root names no log (rekor.name) for its checkpoints');
+    if (!p || typeof p !== 'object') return no("the log's entry has no inclusion proof (the kit reads Rekor v1's entries only)");
+    const idx = dec(p.logIndex), size = dec(p.treeSize), top = h32(p.rootHash);
+    const hashes = Array.isArray(p.hashes) && p.hashes.length <= 64 ? p.hashes.map(h32) : null;
+    if (idx === null || size === null || !top || !hashes || hashes.includes(null) || typeof p.checkpoint?.envelope !== 'string' || p.checkpoint.envelope.length > 65536) return no('the inclusion proof is not { logIndex, treeSize, rootHash, hashes, checkpoint } of decimal sizes and 32-byte hashes');
+    if (idx >= size) return no(`the inclusion proof's index ${idx} is outside its tree of ${size}`);
+    const H = (...x) => crypto.createHash('sha256').update(Buffer.concat(x)).digest();
+    const diverge = idx ^ (size - 1n);
+    const inner = diverge === 0n ? 0 : diverge.toString(2).length;
+    const border = (idx >> BigInt(inner)).toString(2).split('1').length - 1;
+    if (hashes.length !== inner + border) return no(`the inclusion proof has ${hashes.length} hashes, not the ${inner + border} its index and tree size need`);
+    let acc = H(Buffer.from([0]), Buffer.from(t.canonicalizedBody, 'base64'));
+    hashes.forEach((h, i) => { acc = i < inner && !((idx >> BigInt(i)) & 1n) ? H(Buffer.from([1]), acc, h) : H(Buffer.from([1]), h, acc); });
+    if (!acc.equals(top)) return no("the inclusion proof does not lead from the log's entry to its root hash");
+    const note = p.checkpoint.envelope.includes('\n\n') ? p.checkpoint.envelope.slice(0, p.checkpoint.envelope.indexOf('\n\n') + 1) : '';
+    const lines = note.split('\n').slice(0, -1);
+    if (lines.length < 3 || lines.includes('')) return no('the checkpoint is not a signed note');
+    if (!lines[0].startsWith(`${logName} - `)) return no(`the checkpoint names the log ${cut(lines[0])}, not ${logName}`);
+    if (lines[1] !== String(size)) return no(`the checkpoint's tree size ${cut(lines[1])} is not the proof's, ${size}`);
+    if (!h32(lines[2])?.equals(top)) return no("the checkpoint's root hash is not the proof's");
+    const hint = Buffer.from(trust.rekor.keyId, 'hex').subarray(0, 4);
+    const logKey = crypto.createPublicKey({ key: Buffer.from(trust.rekor.spki, 'base64'), format: 'der', type: 'spki' });
+    const sigsOk = [...p.checkpoint.envelope.slice(note.length + 1).matchAll(/^— (\S+) (\S+)$/gm)].some((m) => {
+      const raw = b64(m[2]) ? Buffer.from(m[2], 'base64') : Buffer.alloc(0);
+      try { return m[1] === logName && raw.length > 4 && raw.subarray(0, 4).equals(hint) && crypto.verify('sha256', Buffer.from(note), logKey, raw.subarray(4)); } catch { return false; }
+    });
+    if (!sigsOk) return no(`the checkpoint is not signed by ${trust === SIGSTORE ? "Rekor's" : "the test trust root's log's"} key`);
+  }
   // 10-14. what the statement and the certificate claim
-  if (!Array.isArray(st.subject) || st.subject.length !== 1 || typeof read.digest !== 'string' || !/^[0-9a-f]{128}$/.test(read.digest) || read.digest !== want) return refuse('digest', `the statement's subject is not exactly one digest equal to the integrity ${integrity.slice(0, 19)}…`);
+  if (gh) {
+    if (`sha512-${crypto.createHash('sha512').update(pack).digest('base64')}` !== integrity) return refuse('digest', `the pack's sha512 is not the pin's integrity ${integrity.slice(0, 19)}…`);
+    const sha256 = crypto.createHash('sha256').update(pack).digest('hex');
+    if (!Array.isArray(st.subject) || st.subject.length !== 1 || read.digest !== sha256) return refuse('digest', `the statement's subject is not exactly one sha256 equal to the pack's, ${sha256.slice(0, 12)}…`);
+  } else if (!Array.isArray(st.subject) || st.subject.length !== 1 || typeof read.digest !== 'string' || !/^[0-9a-f]{128}$/.test(read.digest) || read.digest !== want) return refuse('digest', `the statement's subject is not exactly one digest equal to the integrity ${integrity.slice(0, 19)}…`);
   if (repoUrl !== `https://github.com/${up}`) return refuse('repo', `the statement names the repository ${cut(repoUrl)}, not https://github.com/${up} (upstream_repo in main's settings)`);
   if (read.workflow !== WORKFLOW) return refuse('workflow', `the statement names the workflow ${cut(read.workflow)}, not ${WORKFLOW}`);
   if (read.ref !== ref) return refuse('ref', `the statement names the ref ${cut(read.ref)}, not ${ref}`);
@@ -35441,7 +35538,7 @@ function packageProvenance({ name, version, integrity } = {}) {
     if (anc.status === 1) return refuse('default-branch', `the tag v${version}'s commit ${commit.slice(0, 12)} is not on upstream's default branch`);
     if (anc.status !== 0) return down(`can't tell whether ${commit.slice(0, 12)} is on upstream's default branch (${(anc.stderr || `exit ${anc.status}`).trim().split('\n')[0].slice(0, 200)})`);
   } finally { try { fs.rmSync(bare, { recursive: true, force: true }); } catch { /* a folder left in the temp folder changes no answer */ } }
-  return { ok: true, unreachable: false, refused: null, why: null, read, provenance: { repo: up, workflow: WORKFLOW, ref, commit } };
+  return { ok: true, unreachable: false, unpublished: false, refused: null, why: null, read, provenance: { repo: up, workflow: WORKFLOW, ref, commit } };
 }
 // package install (kit-install@1's one verified install step; kit-956). With no options it installs
 // main's pin (docs/devteam/package.json and package-lock.json at main, which must be packagePinPair's
