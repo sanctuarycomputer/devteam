@@ -742,6 +742,11 @@ const SETTINGS_DEFAULTS = {
   hold_review_days: 14,
   // How long `ack` sets a finding aside; it comes back sooner if its subject changes.
   finding_ack_hours: 24,
+  // How many times a finding may be set aside in one run before the supervisor's ack is refused and the
+  // finding is high again; 0 refuses every supervisor ack. The supervisor's own setting, like the other
+  // timings: a signal that renewing isn't working, not a line the owner draws. A value that isn't a
+  // number of zero or more counts as the default.
+  ack_budget: 3,
   // A move the supervisor holds is owed past this many minutes, and any move is stalled past this many
   // hours (the next-move table, its flag); a value that isn't a number of zero or more counts as the default.
   next_move_owed_minutes: 60,
@@ -898,6 +903,7 @@ const SETTINGS_WORDS = Object.freeze({
   question_default_after_hours: ['Questions and findings', 'A default applies after', 'hours before a question with a default takes it', 'value'],
   owner_absence_days: ['Questions and findings', 'Alert on a waiting question after', 'days a question with no default may hold up work before the hub alerts you', 'value'],
   finding_ack_hours: ['Questions and findings', 'A finding set aside for', 'hours a set-aside finding stays quiet, unless its subject changes; a merge on a main stays set aside for good', 'value'],
+  ack_budget: ['Questions and findings', 'Set-asides before the owner', "times a finding may be set aside before it is high again and only the owner may set it aside; 0: only the owner ever may", 'value'],
   next_move_owed_minutes: ['Questions and findings', 'A move owed after', "minutes a next move the supervisor holds may wait before it is owed", 'value'],
   next_move_stall_hours: ['Questions and findings', 'A move stalled after', 'hours any next move may stay the same before it is stalled, whoever holds it', 'value'],
   upstream_repo: ['Upstream and releases', 'Kit source', 'where new devteam releases come from', 'hidden'],
@@ -925,7 +931,7 @@ const settingNum = (v) => v === null || Number.isFinite(v);
 const settingName = (v) => v === null || (typeof v === 'string' && /^[A-Za-z0-9._/-]{1,100}$/.test(v));
 const settingLines = (v) => Array.isArray(v) && v.every((s) => typeof s === 'string' && s.length <= 100 && !UNSAFE_TEXT.test(s));
 const SETTING_SHAPES = Object.freeze({
-  ...Object.fromEntries(['max_active_tickets', 'max_active_per_component', 'max_active_planners', 'machine_memory_ceiling', 'browser_idle_minutes', 'tick_minutes', 'stale_after_minutes', 'dashboard_port', 'slow_gate_minutes', 'hold_review_days', 'question_default_after_hours', 'owner_absence_days', 'finding_ack_hours', 'next_move_owed_minutes', 'next_move_stall_hours', 'upstream_check_hours', 'incident_slots', 'retro_every_days', 'research_every_days'].map((k) => [k, settingNum])),
+  ...Object.fromEntries(['max_active_tickets', 'max_active_per_component', 'max_active_planners', 'machine_memory_ceiling', 'browser_idle_minutes', 'tick_minutes', 'stale_after_minutes', 'dashboard_port', 'slow_gate_minutes', 'hold_review_days', 'question_default_after_hours', 'owner_absence_days', 'finding_ack_hours', 'ack_budget', 'next_move_owed_minutes', 'next_move_stall_hours', 'upstream_check_hours', 'incident_slots', 'retro_every_days', 'research_every_days'].map((k) => [k, settingNum])),
   merge_admin: (v) => typeof v === 'boolean',
   responder: (v) => typeof v === 'boolean',
   session_threads: (v) => typeof v === 'boolean',
@@ -21351,6 +21357,12 @@ function collectMetrics(since, reviewsSince = 0) {
   const moves = nextMoves();
   for (const x of moveFindings(moves, f.filter((x) => !ackOf(x)), now)) add(x.severity, x.kind, x.subject, x.detail, x.suggestion);
   writeMovesCache(moves);
+  // The ack budget (next-move@1's rung 2 from acks): an ack renewed every day would set a finding aside
+  // for good. One set aside ack_budget times in its current run is spent: high, marked ack_spent, and
+  // the supervisor's next ack is refused (cmdAck), so it acts on it, holds it, or asks the owner. After
+  // the move findings, so a move's own finding counts too. A finding never set aside is never spent,
+  // whatever the budget (ackSpent).
+  for (const x of f) if (ackSpent(ackCount(x, moves, ackWindow, now), moveSetting('ack_budget'))) Object.assign(x, { severity: 'high', ack_spent: true }, x.sev !== undefined && x.sev < 3 ? { sev: 3 } : {});
   const order = { high: 0, medium: 1, low: 2 };
   const sorted = f.sort((a, b) => order[a.severity] - order[b.severity]);
   m.findings = sorted.filter((x) => !ackOf(x));
@@ -21359,6 +21371,50 @@ function collectMetrics(since, reviewsSince = 0) {
   m.unattended = unattendedHigh(m.findings, now, { record: !since });
   m.acknowledged = sorted.filter(ackOf).map((x) => { const a = ackOf(x); return { ...x, ack: { by: a.created_by, at: a.created_at, reason: a.detail, until: lasting(a) ? null : new Date(Date.parse(a.created_at) + ackWindow).toISOString() } }; });
   return m;
+}
+// How many times a finding has been set aside in its current run. A move finding's run is its move's,
+// from since; any other's starts at the first sign of it (its metrics observation, an ack) after a gap
+// longer than a live finding goes unseen (a day between observations, an ack's window, a day more for a
+// slow tick), so one that went away and came back starts again. Every finding-ack of its subject counts,
+// whoever wrote it: the supervisor's, the owner's (after one, only the owner sets it aside again) and a
+// worker's or planner's own (observe --kind finding-ack), so a session can't renew one for the supervisor.
+function ackCount(x, moves, ackWindow, now) {
+  const { acksOf, seenOf } = ackIndex();
+  const acks = acksOf.get(`${x.kind} ${x.subject}`) ?? [];
+  if (!acks.length) return 0;
+  const move = ['no-next-move', 'move-owed', 'move-stalled'].includes(x.kind) ? moves.find((m) => `${m.subject} ${m.move}:${m.ref?.id ?? ''}` === x.subject) : null;
+  let start = move ? Date.parse(move.since) : NaN;
+  if (Number.isNaN(start)) {
+    const key = `metrics:${x.kind}:${x.subject}${x.key ? `:${x.key}` : ''}`;
+    const seen = [...acks, ...(seenOf.get(key) ?? [])].filter((t) => t <= now).sort((a, b) => b - a);
+    const gap = Math.max(DAY, ackWindow) + DAY;
+    start = now;
+    for (const t of seen) { if (start - t > gap) break; start = t; }
+  }
+  return acks.filter((t) => t >= start).length;
+}
+// One pass over the observations per log read: the acks' times by subject, the metrics observations'
+// by key (ackCount, moveAcked).
+const ackIndex = () => memo('ack-index', () => {
+  const acksOf = new Map();
+  const seenOf = new Map();
+  const push = (m, k, t) => (m.get(k) ?? m.set(k, []).get(k)).push(t);
+  for (const o of logObjects('observation')) {
+    if (o.kind === 'finding-ack') push(acksOf, o.subject, Date.parse(o.created_at));
+    else if (o.source_key && o.detector === 'metrics' && o.created_by === 'supervisor') push(seenOf, o.source_key, Date.parse(o.created_at));
+  }
+  return { acksOf, seenOf };
+});
+// A finding is spent once it has been set aside ack_budget times; one never set aside is never spent,
+// so a budget of 0 makes every ack the owner's without raising findings nobody acked.
+const ackSpent = (n, budget) => n > 0 && n >= budget;
+// What the supervisor does instead of a fourth ack: act on it, a hold where one covers the finding (a
+// ticket's, by its move subject or its own id), or the owner's ack. A goal's or a question's finding,
+// or one about the box or a link, has no hold that ends it.
+function pastBudget(x) {
+  const id = /^ticket:(\S+) /.exec(x.subject)?.[1] ?? (tickets().has(x.subject) ? x.subject : null);
+  const hold = id ? `, hold the ticket with a cause or a date (ticket hold ${id} --reason "<why>" --for <cause>… [--until <YYYY-MM-DD>])` : '';
+  return `${x.kind} ${x.subject} has been set aside ${moveSetting('ack_budget')} time(s) already (ack_budget), so the supervisor doesn't set it aside again: act on it (${x.suggestion})${hold}, or ask the owner, who can (ack --owner)`;
 }
 // ack <finding-kind> <subject> --reason r [--owner]: set a metrics finding aside for
 // finding_ack_hours. The subject is the finding's, as metrics prints it.
@@ -21374,6 +21430,9 @@ function cmdAck() {
   const live = collectMetrics(0).findings.find((x) => x.kind === kind && x.subject === subject);
   if (!live) die(`no current finding ${kind} "${subject}" (devteam.mjs metrics lists them)`);
   const by = flags.owner ? ownerWriter().by : (supervisorOnly('ack'), 'supervisor');
+  // the ack budget (collectMetrics): past it, the supervisor acts, holds or asks the owner. Counted
+  // here, not read from ack_spent, so a budget of 0 refuses the first ack too.
+  if (!flags.owner && ackCount(live, nextMoves(), loadSettings().finding_ack_hours * 3600000, Date.now()) >= moveSetting('ack_budget')) die(pastBudget(live));
   // it cites what it sets aside: the finding's observations (observeFindings'), the newest 40 so the
   // line stays under LINE_MAX; the finding's key, in source_ref, joins the rest
   const key = `metrics:${kind}:${subject}`;
@@ -21472,7 +21531,7 @@ function cmdMetrics() {
     `escaped defects: ${m.escaped_defects}`,
     '',
     m.findings.length ? 'findings:' : 'findings: none',
-    ...m.findings.map((x) => `  [${x.severity}] ${x.kind}: ${x.subject} (${x.detail}) -> ${x.suggestion}`),
+    ...m.findings.map((x) => `  [${x.severity}] ${x.kind}: ${x.subject} (${x.detail}) -> ${x.ack_spent ? `set aside ${moveSetting('ack_budget')} time(s) already (ack_budget): act on it, hold it, or ask the owner; ` : ''}${x.suggestion}`),
   ].join('\n'));
 }
 
@@ -21630,7 +21689,8 @@ function holdCauseWords(ref) {
 //               next_move_stall_hours, whatever the holder; none for the rows with no next move (G20,
 //               T14), held by nobody; null otherwise, and always null when quiet
 //   rung        0 | 1 | 2 on the age ladder: 0 fresh, 1 owed, 2 stuck (stalled, or its finding or a
-//               covering finding acked three times on one subject since `since`); so an owed move is at
+//               covering finding on a subject of its own acked ack_budget times (default 3) on one
+//               subject since `since`, moveAcked()); so an owed move is at
 //               rung 1 or 2, a stalled one at 2, a quiet one stays 0
 //   chore       on a chore: move only (absent on every other): { branch: "chore-<slug>", ahead: the
 //               commits main lacks, pr: null | { number, url }, for: [ the refs from chore start --for ] }
@@ -21673,7 +21733,7 @@ const moveSetting = (key) => { const v = loadSettings()[key]; return typeof v ==
 const isoOf = (t) => new Date(t).toISOString();
 // A move's flag and rung, by its holder and age alone: none for no next move, nothing while quiet,
 // stalled past next_move_stall_hours whoever holds it, owed past next_move_owed_minutes when the
-// supervisor does. Rung 2 from acks is the age ladder's (kit-297).
+// supervisor does. Rung 2 from acks (moveAcked) is newMove's.
 function moveFlag(m) {
   if (m.quiet) return { flag: null, rung: 0 };
   if (m.holder === 'nobody') return { flag: 'none', rung: 0 };
@@ -21687,8 +21747,20 @@ function newMove(subject, title, o) {
   const f = moveFlag(m);
   // a row that is never owed (T2b) is only ever stalled; one whose wait is over (a hold's end: its
   // causes done or its date gone by) is owed at once, not after next_move_owed_minutes
-  if (o.owedNow && m.holder === 'supervisor' && !f.flag) return Object.assign(m, { flag: 'owed', rung: 1 });
-  return Object.assign(m, o.neverOwed && f.flag === 'owed' ? { flag: null, rung: 0 } : f);
+  if (o.owedNow && m.holder === 'supervisor' && !f.flag) Object.assign(m, { flag: 'owed', rung: 1 });
+  else Object.assign(m, o.neverOwed && f.flag === 'owed' ? { flag: null, rung: 0 } : f);
+  // an owed move whose finding has been acked through the budget is stuck, as a stalled one is
+  if (m.rung === 1 && moveAcked(m)) m.rung = 2;
+  return m;
+}
+// Rung 2 from acks: the move's own finding (move-owed or move-stalled on its subject) or a covering
+// finding on a subject of its own (not "*") set aside ack_budget times since the move began.
+function moveAcked(m) {
+  const { acksOf } = ackIndex();
+  const since = Date.parse(m.since);
+  const own = `${m.subject} ${m.move}:${m.ref?.id ?? ''}`;
+  const subjects = [`move-owed ${own}`, `move-stalled ${own}`, ...(m.covered_by ?? []).filter((c) => c.subject !== '*').map((c) => `${c.kind} ${c.subject}`)];
+  return subjects.some((x) => ackSpent((acksOf.get(x) ?? []).filter((t) => t >= since).length, moveSetting('ack_budget')));
 }
 // A copied move: its source's holder, since, flag and rung (and what it is, unless the row says),
 // on this subject, via the source. Never its wait: that is the held ticket's own (next-move@1).
@@ -38773,6 +38845,16 @@ function cmdWait() {
   // run that flips between working and failing) waits it out and is said when it is due. It can't
   // be acked, so waking on it every call would spin.
   const metricsFailFile = path.join(runDir, 'wait-metrics-failed');
+  // The past-budget findings a wait has already reported (`kind subject`), kept while they stay spent:
+  // one that is resolved, or comes back with a fresh count, wakes again when it is spent again.
+  const spentFile = path.join(runDir, 'wait-ack-spent');
+  let spentSeen = new Set();
+  try { const j = JSON.parse(readText(spentFile) ?? '[]'); if (Array.isArray(j)) spentSeen = new Set(j.filter((x) => typeof x === 'string')); } catch {}
+  // after a report: what it showed is seen, and what is no longer spent is forgotten
+  const markSpent = (now, shown) => {
+    const next = [...new Set([...spentSeen, ...now.spent.filter((k) => shown.some((l) => l.startsWith(`${k}: `) || l.startsWith(`finding ${k}: `)))])].filter((k) => now.spent.includes(k));
+    try { fs.mkdirSync(runDir, { recursive: true }); fs.writeFileSync(spentFile, `${JSON.stringify(next)}\n`); } catch {}
+  };
   // within a tick of this wait's start: one that held at the start holds to the end of the wait
   const quietSince = Date.now() - minutes * 60000;
   let metricsReported = null;
@@ -38838,7 +38920,13 @@ function cmdWait() {
     const m = sub(['metrics', '--json']);
     now.metricsFailed = m ? null : subFailed ?? 'no result';
     now.metricsFailKind = m ? null : subFailKind ?? 'no result';
-    now.high = (m?.findings ?? []).filter((f) => f.severity === 'high').map((f) => `${f.kind} ${f.subject}: ${f.detail}`);
+    // a finding past its ack budget (ack_spent) wakes the supervisor once: it can no longer ack it, and
+    // what it waits on (the owner, an outside party) may take days, so waking on it every call would spin
+    const high = (m?.findings ?? []).filter((f) => f.severity === 'high');
+    now.spent = high.filter((f) => f.ack_spent).map((f) => `${f.kind} ${f.subject}`);
+    // one no longer spent is forgotten at once (not on a failed run, which knows nothing)
+    if (m && [...spentSeen].some((k) => !now.spent.includes(k))) { spentSeen = new Set([...spentSeen].filter((k) => now.spent.includes(k))); try { fs.writeFileSync(spentFile, `${JSON.stringify([...spentSeen])}\n`); } catch {} }
+    now.high = high.filter((f) => !(f.ack_spent && spentSeen.has(`${f.kind} ${f.subject}`))).map((f) => `${f.kind} ${f.subject}: ${f.detail}`);
     if (trace) {
       const r = readLog.reads ?? 0;
       try { fs.appendFileSync(trace, `${JSON.stringify({ cycle: cycle++, at, children: started.splice(0), log_reads: r - reads, key, rss: process.memoryUsage().rss })}\n`); } catch {}
@@ -38899,7 +38987,7 @@ function cmdWait() {
   const lateMsgs = late(first.msgs).map((x) => `message ${x.k}`);
   const lateOwner = late(first.owner).map((x) => x.k);
   if (metricsFailed(first, [...lateMsgs, ...(lateOwner.length ? [ownerSaid(lateOwner)] : [])])) return;
-  if (base.high.length) return report('high findings are open; act on each, or ack it with a reason (ack <kind> <subject> --reason "…"):', base.high);
+  if (base.high.length) { markSpent(first, base.high); return report('high findings are open; act on each, or ack it with a reason (ack <kind> <subject> --reason "…"):', base.high); }
   if (lateMsgs.length || lateOwner.length) return report('something needs you:', [...lateMsgs, ...(lateOwner.length ? [ownerSaid(lateOwner)] : [])]);
   const until = Date.now() + minutes * 60000;
   const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -38915,7 +39003,7 @@ function cmdWait() {
     const said = [...fresh('msgs').map((x) => `message ${x}`), ...(fresh('owner').length ? [ownerSaid(fresh('owner'))] : [])];
     if (metricsFailed(now, said)) return;
     const lines = [...said, ...fresh('high').map((x) => `finding ${x}`)];
-    if (lines.length) return report('something needs you:', lines);
+    if (lines.length) { markSpent(now, lines); return report('something needs you:', lines); }
   }
   if (lastFail && !lastFail.ended) return report(`metrics still failing (${lastFail.why}): the tick is due; look at why (devteam.mjs metrics --json)`, []);
   if (lastFail) return report(`metrics failed ${quietFails} time(s) in this wait, last (${lastFail.why}), and its last run worked: the tick is due; look at why (devteam.mjs metrics --json)`, []);
