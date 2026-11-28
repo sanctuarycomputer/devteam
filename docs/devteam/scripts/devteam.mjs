@@ -22791,7 +22791,7 @@ const HUB_ACTIONS = {
 // breaks a rule is closed with the contract's code; a throw closes only its own connection (1011).
 // `okHost(host)` is the server's own Host check; `ownerCwd` where `git config user.name` names the
 // owner; `draining()` true while the dashboard hands over to a new kit (an upgrade then gets 503).
-function presenceRelay({ hub = false, okHost, ownerCwd, draining = () => false } = {}) {
+function presenceRelay({ okHost, ownerCwd, draining = () => false } = {}) {
   const AT_KEYS = ['page', 'tab', 'peek', 'art', 'thread'];
   const AT_PART = /^[A-Za-z0-9._:@/-]{1,120}$/;
   const ID_RE = /^[A-Za-z0-9._:@/-]{1,64}$/;
@@ -23065,9 +23065,9 @@ function presenceRelay({ hub = false, okHost, ownerCwd, draining = () => false }
       const ps = peopleList().filter((p) => p.conns.some((x) => x.visible));
       return { present: ps.slice(0, L.present).map(({ id, name, level }) => ({ id, name, level })), present_more: Math.max(0, ps.length - L.present) };
     },
-    // the log grew: a changed at once, then at most one each 500 ms, never dropped; the hub sends none
+    // what the pages read grew (a dashboard's log, the hub's threads with the operator): a changed at
+    // once, then at most one each 500 ms, never dropped. The hub never calls it for a project's log.
     changed() {
-      if (hub) return;
       if (chg.open) { chg.pending = true; return; }
       sendChanged();
       changedWindow();
@@ -23085,10 +23085,14 @@ function presenceRelay({ hub = false, okHost, ownerCwd, draining = () => false }
 // still seen within a second. A difference is all that counts, so a lock file, or an event with
 // nothing new, is nothing. look() is also run by each /api/data read, so a change the watch hasn't
 // delivered yet still counts. Returns { look, tick, close }.
-function presenceChanged(dir, onChange) {
+// With `file`, one file in `dir` is watched instead, by its size and mtime (it may be rewritten at
+// the same size): a session's thread-working mark, the hub's threads with the operator. Only an
+// event naming it (or naming nothing) prompts a look, so a busy folder such as run/ costs little.
+function presenceChanged(dir, onChange, { file = null } = {}) {
   let seen = null;
   let watcher = null;
   const sig = () => {
+    if (file) { try { const st = fs.statSync(path.join(dir, file)); return `${st.size}:${st.mtimeMs}`; } catch { return '-'; } }
     let names;
     try { names = fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).sort(); } catch { return ''; }
     return names.map((f) => { try { return `${f}:${fs.statSync(path.join(dir, f)).size}`; } catch { return `${f}:-`; } }).join('|');
@@ -23103,7 +23107,7 @@ function presenceChanged(dir, onChange) {
   const watch = () => {
     if (watcher) return;
     try {
-      watcher = fs.watch(dir, { persistent: false }, () => look());
+      watcher = fs.watch(dir, { persistent: false }, (_, name) => { if (!file || !name || String(name) === file) look(); });
       watcher.on('error', close);
     } catch { watcher = null; }
   };
@@ -23225,9 +23229,14 @@ function startHub(log, { kit = null, image = false, standalone = false } = {}) {
   let stopped = false;
   const hubDir = () => laptopUploadsDir({ hub: true });
   const bodyMs = uploadLimits().bodyMs;
-  // live presence on the hub's own pages (presence@1): its people, never a changed
-  const presence = presenceRelay({ hub: true, okHost: ownHost, ownerCwd: actionCwd });
-  const handle = { close() { stopped = true; clearTimeout(again); recorder.stop(); health.stop(); presence.closeAll(1001); current?.close(); current?.closeIdleConnections?.(); current = null; } };
+  // live presence on the hub's own pages (presence@1): its people, and a changed when its threads
+  // with the operator change (their store's file), so the dock shows a reply when it is written; a
+  // project's log is its own dashboard's to tell, never the hub's
+  const presence = presenceRelay({ okHost: ownHost, ownerCwd: actionCwd });
+  const threadsWatch = presenceChanged(operatorDir(), () => presence.changed(), { file: path.basename(operatorThreadsFile()) });
+  const threadsTick = setInterval(threadsWatch.tick, 1000);
+  threadsTick.unref();
+  const handle = { close() { stopped = true; clearTimeout(again); clearInterval(threadsTick); threadsWatch.close(); recorder.stop(); health.stop(); presence.closeAll(1001); current?.close(); current?.closeIdleConnections?.(); current = null; } };
   const tryListen = () => {
     if (stopped) return;
     const hub = trackRequests(http.createServer(async (req, res) => {
@@ -28758,6 +28767,29 @@ function cmdAccountsTick() {
   // resume runs its repo's worktree_setup before its window exists, and that can take most of the
   // 100 s: a later relaunch whose repo has one starts only with the full 100 s left, so it is never
   // cut short into a spent attempt; it waits for the next tick instead.
+  // The responder, which the relaunches below don't bring back: launchOf and lastLaunches know
+  // workers and planners only, so after a restart its window stayed gone until the supervisor ran
+  // responder --resume (incident 5). Looked at first, so the owner's fast lane is back before the
+  // tick's 3 relaunches go to workers and planners; again after them only when it wasn't down at the
+  // first look, which may have been before a relaunch made the fleet's session. Never held at the
+  // memory ceiling: it is one small session per project, and the box's restarts come from far
+  // bigger causes (a whole fleet's workers coming back at once); held, the owner's turns go to a
+  // supervisor that is itself recovering. Still not onto an account with no room: it would stop at
+  // its limit on its first turn, stuck, and nothing restarts a stuck responder, where a down one
+  // comes back once the account has room. One of the tick's restarts, under the caps every
+  // relaunch shares. Since when it is down, kept while it stays down, so responder-down turns high
+  // after RESPONDER_DOWN_HIGH_MS (never for one stopped on purpose).
+  const responderBack = () => {
+    const down = responderDown();
+    if (!down) return false;
+    const did = !down.relaunch || state.active_no_room ? null : relaunchResponder(budget(3));
+    if (did === 'gave-up') state.restart_gave_up.push(RESPONDER_NAME);
+    else if (did) tries += 1;
+    if (did === 'relaunched') { state.relaunched.push(RESPONDER_NAME); out(`relaunched the responder: ${down.problem}`); }
+    else if (!down.stopped) state.responder_down_since = before?.responder_down_since || state.at;
+    return true;
+  };
+  const responderLooked = responderBack();
   state.memory_held = 0;
   if (!state.active_no_room) {
     const gone = sessionsToRelaunch(launchOf, held);
@@ -28776,20 +28808,7 @@ function cmdAccountsTick() {
     }
     if (state.memory_held && state.memory_held !== before?.memory_held) out(`${plural(state.memory_held, 'gone session')} wait${state.memory_held === 1 ? 's' : ''} for room to relaunch: ${said.words}`);
   }
-  // The responder, which nothing above brings back: launchOf and lastLaunches know workers and
-  // planners only, so after a restart its window stayed gone until the supervisor ran responder
-  // --resume (incident 5). Looked at after the relaunches, which may have made the fleet's session.
-  // Not onto an account with no room, nor at the memory ceiling; one of the tick's restarts, under
-  // the caps every relaunch shares. Since when it is down, kept while it stays down, so
-  // responder-down turns high after RESPONDER_DOWN_HIGH_MS (never for one stopped on purpose).
-  const down = responderDown();
-  if (down) {
-    const did = !down.relaunch || state.active_no_room || memoryFull(loadSettings()) ? null : relaunchResponder(budget(3));
-    if (did === 'gave-up') state.restart_gave_up.push(RESPONDER_NAME);
-    else if (did) tries += 1;
-    if (did === 'relaunched') { state.relaunched.push(RESPONDER_NAME); out(`relaunched the responder: ${down.problem}`); }
-    else if (!down.stopped) state.responder_down_since = before?.responder_down_since || state.at;
-  }
+  if (!responderLooked && state.relaunched.length) responderBack();
   // since when any has waited, kept while some still do, so the wait is a finding, never silent
   if (state.slot_held) state.slot_held_since = (before?.slot_held && before.slot_held_since) || state.at;
   if (state.slot_held && state.slot_held !== before?.slot_held) out(`${plural(state.slot_held, 'gone session')} wait${state.slot_held === 1 ? 's' : ''} for a setup slot`);
@@ -31688,6 +31707,10 @@ async function cmdDashboard() {
   // ms), and the kept /api/data build is stale (dataEpoch)
   const logWatch = presenceChanged(liveLogDir(), () => { dataEpoch += 1; presence.changed(); });
   every(logWatch.tick, 1000);
+  // a session's "picked it up" or "is responding…" (thread-working.json) is no log line, but the card
+  // shows it from /api/threads: told the same way, so it shows when it is set, not at the next poll
+  const workingWatch = presenceChanged(path.dirname(THREAD_WORKING_FILE), () => presence.changed(), { file: path.basename(THREAD_WORKING_FILE) });
+  every(workingWatch.tick, 1000);
   const D = dashContext({ log, page, pageCsp, run, describing, versioning, remote, runAction, ID, autonomyArgs, ACTIONS, ACTION_MS, ACTION_JSON, send, refreshHello, helloBody, previewStage, stageFrames, dashboardData, threadsRead, supervisorPane, supervisorAsks, sessionPrompts, paneToken, paneTokenOk, paneNonces, ownerSettingNonces, paneAnswer, logWatch, get port() { return port; }, get lastData() { return lastData; }, get lastAsOf() { return lastAsOf; }, get lastTook() { return lastTook; }, get building() { return build && build.finished === null ? build.started : null; }, get failedSince() { return failedSince; }, get lastEpoch() { return lastEpoch; }, get actedEpoch() { return actedEpoch; }, set actedEpoch(v) { actedEpoch = v; }, get dataEpoch() { return dataEpoch; }, set dataEpoch(v) { dataEpoch = v; }, get paneAnswering() { return paneAnswering; }, set paneAnswering(v) { paneAnswering = v; } });
   // A throw out of any route is that request's failure (dashRequestFailed), never the dashboard's
   // stop: a rejection out of this async handler would reach processLog, which exits.
@@ -31791,6 +31814,7 @@ async function cmdDashboard() {
     presence.closeAll(1001);
     // stopTimers stops its tick, not its fs.watch handle; a failed respawn's first tick starts it again
     logWatch.close();
+    workingWatch.close();
     for (const name of [...relays.keys()]) relayClose(name);
     server.close();
     await drained();
@@ -35495,6 +35519,18 @@ function npmRun(args, { cwd, timeout = 120000 } = {}) {
 // kit-957 set it true with pinCheck and the pair's exemptions in the sync checks). On, it runs
 // `package pin <tag>` as a command of its own in that worktree, so nothing the pin does (a die in its
 // log write included) ends the start, and returns { exit, line } from what that command printed.
+// kit-install@2 (kit-1053): main's package_source picks the source, github or npm (any other value exits
+// 1 before anything is asked). With github, npm is never run: the pack is githubAsset's fetch of
+// https://github.com/<main's upstream_repo, exactly <owner>/<repo>, else exit 1>/releases/download/
+// v<version>/<pack>, its manifest packManifest's, and the pair packagePinPair's GitHub form with the
+// fetched bytes' sha512. A pack packManifest refuses, or whose name or version isn't the pin's, whose
+// devteam.layout isn't 1 or 2, or that has a dependency of any kind (pinCheck's rule: a kind set to a
+// truthy value that isn't an empty object or list), is refused: exit 1, nothing written or logged.
+// Then the release must also hold <pack>.sigstore.json, the pack's provenance bundle (fetched, not
+// verified: merge and install verify it), or it is half uploaded. For either asset a 404 is skipped as
+// unpublished and no answer (a network error, a 5xx, a 429, no answer in time) as unreachable, as npm's
+// are; a fetch githubAsset refuses (another status, a redirect off GitHub, a body over its cap) exits 1,
+// logged as a skip named refused so it shows; a bad DEVTEAM_GITHUB_DOWNLOAD exits 1 before any request.
 function packagePin(kitDir, tag, { sync = null } = {}) {
   const SYNC_PINS = true;
   if (sync !== null) {
@@ -35511,6 +35547,10 @@ function packagePin(kitDir, tag, { sync = null } = {}) {
   const s = main ? settingsAt(main) : null;
   const name = s?.package_name;
   if (typeof name !== 'string' || !name) return { exit: 1, line: `package pin ${tag}: can't read package_name from main's settings${main ? ` (${main})` : ' (no main branch)'}; ${files} left as they were` };
+  const source = s.package_source;
+  if (source !== 'github' && source !== 'npm') return { exit: 1, line: `package pin ${tag}: main's package_source is ${JSON.stringify(source ?? null).slice(0, 80)}, not github or npm; ${files} left as they were` };
+  const repo = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/.exec(typeof s.upstream_repo === 'string' ? s.upstream_repo : '');
+  if (source === 'github' && (!repo || /^\.+$/.test(repo[1]) || /^\.+$/.test(repo[2]))) return { exit: 1, line: `package pin ${tag}: main's upstream_repo is ${JSON.stringify(s.upstream_repo ?? null).slice(0, 80)}, not <owner>/<repo>, so there is no release to pin from; ${files} left as they were` };
   const by = logWriter();
   const note = (kind, detail, cause) => {
     try {
@@ -35533,6 +35573,54 @@ function packagePin(kitDir, tag, { sync = null } = {}) {
     return thrown(e);
   }
   try {
+    // both written beside their place, then each renamed over it: the lock first, so a stop between the
+    // two leaves a lock that names the new version beside the old package.json, which merge refuses
+    const write = (pair, layout, integrity, from) => {
+      const tmps = [];
+      try {
+        for (const f of ['package-lock.json', 'package.json']) {
+          const t = path.join(kitDir, `.${f}.${process.pid}-${crypto.randomBytes(4).toString('hex')}.tmp`);
+          tmps.push([t, path.join(kitDir, f)]);
+          fs.writeFileSync(t, pair[f], { flag: 'wx' });
+        }
+        for (const [t, f] of tmps) fs.renameSync(t, f);
+      } catch (e) {
+        for (const [t] of tmps) fs.rmSync(t, { force: true });
+        return { exit: 1, line: `package pin ${tag}: can't write ${files} (${e.code ?? e.message})` };
+      }
+      note('package-pinned', `package pin ${tag}: pinned ${name}@${version}, layout ${layout}${from}`, 'pinned');
+      return { exit: 0, line: `package pin ${tag}: pinned ${name}@${version} (layout ${layout}, ${integrity.slice(0, 19)}…)${from} in ${files}` };
+    };
+    if (source === 'github') {
+      const url = `https://github.com/${repo[0]}/releases/download/v${version}/${name.replace(/^@/, '').replace('/', '-')}-${version}.tgz`;
+      // githubAsset throws only for a DEVTEAM_GITHUB_DOWNLOAD that isn't a test's loopback origin
+      const fetched = (u, kind) => {
+        let a;
+        try { a = githubAsset(u, kind); } catch (e) { return thrown(e); }
+        if (a.unpublished) return skip('unpublished', a.why);
+        if (a.unreachable) return skip('unreachable', a.why);
+        if (!a.ok) return skip('refused', a.why, 1);
+        return { bytes: a.bytes };
+      };
+      const got = fetched(url, 'pack');
+      if (!got.bytes) return got;
+      const refuse = (why) => ({ exit: 1, line: `package pin ${tag}: refused: the release asset ${url} ${why}; ${files} left as they were` });
+      const pm = packManifest(got.bytes);
+      if (!pm.ok) return refuse(`isn't a pack npm would install (${pm.refused}: ${pm.why})`);
+      const man = pm.manifest;
+      if (man.name !== name || man.version !== version) return refuse(`names ${String(man.name).slice(0, 80)}@${String(man.version).slice(0, 40)}`);
+      if (man.layout !== 1 && man.layout !== 2) return refuse('has no devteam.layout of 1 or 2');
+      // pinCheck's rule, over every kind packManifest reads: a kind set to a truthy value that isn't an empty object or list
+      const deps = Object.keys(man.dependencies).filter((k) => man.dependencies[k] && (typeof man.dependencies[k] !== 'object' || Object.keys(man.dependencies[k]).length));
+      if (deps.length) return refuse(`has dependencies (${deps.join(', ')}), and the kit's has none`);
+      const integrity = `sha512-${crypto.createHash('sha512').update(got.bytes).digest('base64')}`;
+      let pair;
+      try { pair = packagePinPair({ name, version, integrity, resolved: url, layout: man.layout }); } catch (e) { return refuse(`isn't a pin (${e.message})`); }
+      // a release with its pack and not its bundle is half uploaded: unpublished until both are there
+      const bundle = fetched(`${url}.sigstore.json`, 'bundle');
+      if (!bundle.bytes) return bundle;
+      return write(pair, man.layout, integrity, ` from ${url}`);
+    }
     const npm = (args, timeout = 120000) => npmRun(args, { cwd: view, timeout });
     let v;
     // --version reads no registry: 30 s is long for it
@@ -35560,23 +35648,7 @@ function packagePin(kitDir, tag, { sync = null } = {}) {
     if (layout !== 1 && layout !== 2) return refuse('has no devteam.layout of 1 or 2');
     let pair;
     try { pair = packagePinPair({ name, version, integrity: man.dist?.integrity, resolved: `https://registry.npmjs.org/${name}/-/${name.slice(name.indexOf('/') + 1)}-${version}.tgz`, layout }); } catch (e) { return refuse(`isn't a pin (${e.message})`); }
-    // both written beside their place, then each renamed over it: the lock first, so a stop between the
-    // two leaves a lock that names the new version beside the old package.json, which merge refuses
-    const tmps = [];
-    try {
-      for (const f of ['package-lock.json', 'package.json']) {
-        const t = path.join(kitDir, `.${f}.${process.pid}-${crypto.randomBytes(4).toString('hex')}.tmp`);
-        tmps.push([t, path.join(kitDir, f)]);
-        fs.writeFileSync(t, pair[f], { flag: 'wx' });
-      }
-      for (const [t, f] of tmps) fs.renameSync(t, f);
-    } catch (e) {
-      for (const [t] of tmps) fs.rmSync(t, { force: true });
-      return { exit: 1, line: `package pin ${tag}: can't write ${files} (${e.code ?? e.message})` };
-    }
-    const integrity = man.dist.integrity;
-    note('package-pinned', `package pin ${tag}: pinned ${name}@${version}, layout ${layout}`, 'pinned');
-    return { exit: 0, line: `package pin ${tag}: pinned ${name}@${version} (layout ${layout}, ${integrity.slice(0, 19)}…) in ${files}` };
+    return write(pair, layout, man.dist.integrity, '');
   } finally { fs.rmSync(view, { recursive: true, force: true }); }
 }
 // Each tag whose latest package pin in the last 14 days was skipped is a medium finding naming the
@@ -43813,8 +43885,9 @@ function cmdResponder() {
   const session = tmuxSession({ save: true });
   const early = responderWindowRefusal(responderWindow(session));
   if (early) die(early);
-  const mem = memoryFull(s);
-  if (mem && !flags.resume) die(`${mem.words}: start the responder when some sessions finish, or responder --resume`);
+  // never refused at the memory ceiling, which holds new workers and planners: the responder is one
+  // small session per project, and the box's restarts come from far bigger causes (the accounts
+  // tick's relaunch says why)
   // the owner's settings as origin's main has them: unset or blank responder_command means agent_command
   const { sha, settings: owned } = responderMain(s);
   const rc = owned.responder_command;
