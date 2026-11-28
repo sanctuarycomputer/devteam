@@ -2460,6 +2460,17 @@ exit 0
       "owner_only": null
     },
     {
+      "key": "owner_absence_days",
+      "group": "Questions and findings",
+      "name": "Alert on a waiting question after",
+      "description": "days a question with no default may hold up work before the hub alerts you",
+      "shown": "value",
+      "value": 2,
+      "set": false,
+      "default": 2,
+      "owner_only": null
+    },
+    {
       "key": "finding_ack_hours",
       "group": "Questions and findings",
       "name": "A finding set aside for",
@@ -2468,6 +2479,17 @@ exit 0
       "value": 24,
       "set": false,
       "default": 24,
+      "owner_only": null
+    },
+    {
+      "key": "ack_budget",
+      "group": "Questions and findings",
+      "name": "Set-asides before the owner",
+      "description": "times a finding may be set aside before it is high again and only the owner may set it aside; 0: only the owner ever may",
+      "shown": "value",
+      "value": 3,
+      "set": false,
+      "default": 3,
       "owner_only": null
     },
     {
