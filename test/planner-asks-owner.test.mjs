@@ -46,13 +46,26 @@ function fixture(name) {
   // the planner for FEAT in flight: its branch (planners() lists it), a ticket of its own
   F.g(['branch', `plan/${FEAT}`], F.old);
   F.sup(['feature', 'add', FEAT, '--json', JSON.stringify({ title: 'Pricing', goals: [F.goal], stories: [{ id: 'PR-S1', text: 'a story', release: 'v1.0.0' }] })]);
-  return { ...F, pane, kill, lineOf };
+  F.sup(['feature', 'add', 'other', '--json', JSON.stringify({ title: 'Other', goals: [F.goal], stories: [{ id: 'OT-S1', text: 'a story', release: 'v1.0.0' }] })]);
+  const ticket = (id, feature) => F.sup(['ticket', 'add', id, '--json', JSON.stringify({ title: id, feature, component: 'web', kind: 'build', size: 'S', risk: 'normal', serves: [feature === FEAT ? 'PR-S1' : 'OT-S1'], depends_on: [], touches: ['src/**'], done_when: ['its test passes in CI'] })]);
+  ticket('web-01-price', FEAT);
+  ticket('web-02-else', 'other');
+  // a planner asks about its own goal (planner-asks-1 requires --goal or --ticket)
+  const pask = (q, more = []) => F.run(F.old, CLARIFY(q, ['--goal', F.goal, ...more]), PLANNER);
+  // the question's deadline, moved into the past in whichever file holds it
+  const past = (qid) => {
+    for (const f of fs.readdirSync(F.logDir)) {
+      const p = path.join(F.logDir, f);
+      fs.writeFileSync(p, fs.readFileSync(p, 'utf8').split('\n').map((l) => (l.includes(`"id":"${qid}"`) && l.includes('"deadline"') ? JSON.stringify({ ...JSON.parse(l), deadline: new Date(Date.now() - 60000).toISOString() }) : l)).join('\n'));
+    }
+  };
+  return { ...F, pane, kill, lineOf, pask, past };
 }
 
 test('planner-asks-1: who may ask, and what', async (t) => {
   const F = fixture('planner-asks');
   t.after(() => F.done());
-  const asked = F.run(F.old, CLARIFY('Two things about the plans before I design the page:'), PLANNER);
+  const asked = F.pask('Two things about the plans before I design the page:');
   const qid = asked.out.split('\n')[0];
   await t.test("A1: a planner's clarification is accepted, written by the planner in its monthly file", () => {
     assert.equal(asked.status, 0, asked.err);
@@ -91,16 +104,38 @@ test('planner-asks-1: who may ask, and what', async (t) => {
     assert.match(r.err, /only about your own feature's goals/);
   });
   await t.test("A5: log-check refuses a planner's question that is not a clarification, or has a class", () => {
-    for (const extra of [{ kind: 'owner-decision' }, { kind: 'clarification', class: 'new-feature' }, { kind: 'clarification', secrets: [{ name: 'K', sink: 'file:k' }] }]) {
+    const G = { goal: F.goal };
+    for (const extra of [{ kind: 'owner-decision', ...G }, { kind: 'clarification', class: 'new-feature', ...G }, { kind: 'clarification', secrets: [{ name: 'K', sink: 'file:k' }], ...G }, { kind: 'clarification', settles: ['q-20990101-000000000-supervisor'], ...G }, { kind: 'clarification', rule_scope: 'project', ...G }, { kind: 'clarification' }]) {
       const r = F.checkWith([P, { type: 'question', question: 'Which?', options: [], ...extra }]);
       assert.notEqual(r.status, 0, JSON.stringify(extra));
-      assert.match(r.said, /a planner's questions are clarifications, with no class, secrets or approvals/);
+      assert.match(r.said, /a planner's questions are clarifications about its goal or ticket, with no class, secrets, approvals, settles or rule scope/);
     }
-    const ok = F.checkWith([P, { type: 'question', kind: 'clarification', question: 'Which?', options: [] }]);
+    const ok = F.checkWith([P, { type: 'question', kind: 'clarification', question: 'Which?', options: [], ...G }]);
     assert.equal(ok.status, 0, ok.said);
   });
+  for (const [label, more, why] of [
+    ['--settles', ['--settles', qid, '--settles-if', 'monthly, per seat', '--stake', '3'], /ask --settles: the supervisor says what an answer settles/],
+    ['--rule-scope', ['--rule-scope', 'project'], /ask --rule-scope: the supervisor says what an answer settles or where its rule applies/],
+  ]) {
+    await t.test(`A6: ${label} from a planner is refused`, () => {
+      const r = F.pask('Which plan names?', more);
+      assert.notEqual(r.status, 0);
+      assert.match(r.err, why);
+    });
+  }
+  await t.test('A7: a planner names its goal or ticket, its own: none, or another feature\'s ticket, is refused; its own ticket is accepted', () => {
+    const none = F.run(F.old, CLARIFY('Which plan names?'), PLANNER);
+    assert.notEqual(none.status, 0);
+    assert.match(none.err, /a planner's question names what it is about: --goal <a goal pricing serves> or --ticket <a ticket of pricing>/);
+    const other = F.run(F.old, CLARIFY('Which plan names?', ['--ticket', 'web-02-else']), PLANNER);
+    assert.notEqual(other.status, 0);
+    assert.match(other.err, /web-02-else is no ticket of pricing/);
+    const own = F.run(F.old, CLARIFY('Which plan names for the price page?', ['--ticket', 'web-01-price']), PLANNER);
+    assert.equal(own.status, 0, own.err);
+    F.sup(['withdraw', own.out.split('\n')[0], '--reason', 'test']);
+  });
   await t.test('B1: a second open clarification of the same planner says to ask them at once', () => {
-    const r = F.run(F.old, CLARIFY('And one more thing about the plans:'), PLANNER);
+    const r = F.pask('And one more thing about the plans:');
     assert.equal(r.status, 0, r.err);
     assert.match(r.err, new RegExp(`1 clarification of yours about this plan is still open \\(${qid}\\): ask the owner your clarifications at once`));
     F.sup(['withdraw', r.out.split('\n')[0], '--reason', 'test']);
@@ -122,7 +157,9 @@ test("planner-asks-1 e2e: the owner's answer and thread turns reach the planner'
   const OWN = { DEVTEAM_SUPERVISOR: sup.target };
   const pp = F.pane(P);
   F.pane('responder');
-  const qid = F.ok(F.old, CLARIFY('Two things about the plans before I design the page:'), PLANNER).split('\n')[0];
+  const ask = (q) => { const r = F.pask(q); assert.equal(r.status, 0, r.err); return r.out.split('\n')[0]; };
+  const qid = ask('Two things about the plans before I design the page:');
+  const typedIn = (p, s) => { for (let i = 0; i < 50 && !p.typed().includes(s); i++) sleep(100); return p.typed().includes(s); };
   await t.test("E1: a planner-bound thread's turn is typed into the planner's pane", () => {
     const T = F.owner(['thread', 'new', '--title', 'the plan', '--subject', item(`planner:${FEAT}`), '--', 'Keep it to two tiers'], OWN).split('\n')[0];
     const U = JSON.parse(F.owner(['thread', 'show', T, '--json'])).turns[0].id;
@@ -145,9 +182,38 @@ test("planner-asks-1 e2e: the owner's answer and thread turns reach the planner'
     assert.ok(pp.typed().includes(`[devteam answer ${qid} from owner]`), pp.typed().slice(-400));
     assert.ok(!sup.typed().includes(qid), "not the supervisor's pane");
   });
-  await t.test("E4: a planner that isn't live: its answer goes to the supervisor, as before", () => {
-    const q2 = F.ok(F.old, CLARIFY('Should the trial be 14 or 30 days?'), PLANNER).split('\n')[0];
+  await t.test('E5: a default applied reaches the planner, and the supervisor is told it did', () => {
+    const q = ask('Should invoices show tax lines?');
+    F.past(q);
+    const out = F.sup(['answer', q, '--defaulted']);
+    assert.match(out, new RegExp(`typed into ${P}'s pane`));
+    assert.ok(typedIn(pp, `[devteam answer ${q} defaulted]`), pp.typed().slice(-400));
+  });
+  await t.test('E6: an answer the supervisor records from chat reaches the planner', () => {
+    const q = ask('Should the free plan have a seat cap?');
+    const out = F.sup(['answer', q, 'No cap', '--from-chat', '--said', 'no cap on the free plan']);
+    assert.match(out, new RegExp(`typed into ${P}'s pane`));
+    assert.ok(typedIn(pp, `[devteam answer ${q} from owner, recorded by the supervisor]`), pp.typed().slice(-400));
+  });
+  await t.test('E7: a withdrawal reaches the planner', () => {
+    const q = ask('Should coupons stack?');
+    F.sup(['withdraw', q, '--reason', 'the design settled it']);
+    assert.ok(typedIn(pp, `[devteam question ${q} withdrawn by the supervisor]`), pp.typed().slice(-400));
+  });
+  await t.test('E8: what an answer settles goes to the supervisor, which withdraws; the planner gets only the answer', () => {
+    const a = ask('Should we offer a yearly plan at all?');
+    const b = ask('If yearly, what discount?');
+    F.sup(['rate', a, '--stake', '3', '--settles', b, '--settles-if', 'No']);
+    F.owner(['answer', a, 'No'], OWN);
+    assert.ok(typedIn(sup, `[devteam answer ${a} from owner, typed to ${P}] it settles`), sup.typed().slice(-400));
+    assert.ok(typedIn(pp, `[devteam answer ${a} from owner]`) && !pp.typed().includes('withdraw each'), pp.typed().slice(-400));
+    F.sup(['withdraw', b, '--reason', 'settled']);
+  });
+  await t.test("E4: a planner that isn't live: its answer goes to the supervisor, as before, and a withdrawal says to relay", () => {
+    const q2 = ask('Should the trial be 14 or 30 days?');
+    const q3 = ask('Should the trial need a card?');
     F.kill(P);
+    assert.match(F.sup(['withdraw', q3, '--reason', 'test']), new RegExp(`${P} isn't at work: relay this to it when it runs again`));
     F.owner(['answer', q2, '14 days'], OWN);
     for (let i = 0; i < 50 && !sup.typed().includes(q2); i++) sleep(100);
     assert.ok(sup.typed().includes(`[devteam answer ${q2} from owner]`), sup.typed().slice(-400));

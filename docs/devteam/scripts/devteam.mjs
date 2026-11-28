@@ -2072,7 +2072,7 @@ function integrity(o, file) {
     // planner-asks-1: a planner asks the owner only what it needs to know to plan its own feature, never
     // a decision: a clarification with no class, no secrets and nothing it approves. Decisions, one-way
     // doors and what the constitution reserves stay the supervisor's to ask.
-    if (cls === 'planner' && o.type === 'question' && (o.kind !== 'clarification' || o.class !== undefined || o.secrets !== undefined || o.approves !== undefined || o.change !== undefined || o.review !== undefined || (o.why_asked?.reasons ?? []).some((r) => ['one-way-door', 'owner-only'].includes(r)))) return "a planner's questions are clarifications, with no class, secrets or approvals";
+    if (cls === 'planner' && o.type === 'question' && (o.kind !== 'clarification' || o.class !== undefined || o.secrets !== undefined || o.approves !== undefined || o.change !== undefined || o.review !== undefined || o.settles !== undefined || o.rule_scope !== undefined || (o.goal === undefined && o.ticket === undefined) || (o.why_asked?.reasons ?? []).some((r) => ['one-way-door', 'owner-only'].includes(r)))) return "a planner's questions are clarifications about its goal or ticket, with no class, secrets, approvals, settles or rule scope";
     // responder-1, from anyone: the fields that decide who owes a reply, so no reader keeps a line that breaks them
     if (o.type === 'message' && o.kind === 'handoff' && typeof o.thread !== 'string') return 'a handoff names its thread';
     if (o.type === 'message' && o.kind === 'handoff' && o.to !== 'supervisor') return 'a handoff goes to the supervisor';
@@ -11065,8 +11065,11 @@ function askWriter(thread) {
   const f = planFeature(w);
   const decision = flagStr('kind') !== 'clarification' || PLANNER_ASK_REFUSED.some((k) => flags[k] !== undefined) || asList(flags.reasons).some((r) => ['one-way-door', 'owner-only'].includes(r));
   if (!f || thread || decision || process.env.DEVTEAM_ROLE === 'responder') return (supervisorOnly('ask'), 'supervisor');
-  // about its own work: a goal its feature serves, its feature's tickets
-  const goals = planners().find((p) => p.feature === f)?.goals ?? logGet(f)?.goals ?? [];
+  // what it settles and where its rule would apply are the supervisor's to say (rate, a standing rule)
+  for (const k of ['settles', 'settles-if', 'rule-scope']) if (flags[k] !== undefined) die(`ask --${k}: the supervisor says what an answer settles or where its rule applies; ask without it, and send the supervisor the rest`);
+  // about its own work, named: a goal its feature serves, or one of its feature's tickets
+  if (flagStr('goal') === undefined && flagStr('ticket') === undefined) die(`a planner's question names what it is about: --goal <a goal ${f} serves> or --ticket <a ticket of ${f}>`);
+  const goals = [...new Set([...(planners().find((p) => p.feature === f)?.goals ?? []), ...(logGet(f)?.type === 'feature' ? logGet(f).goals ?? [] : [])])];
   if (flagStr('goal') !== undefined && !goals.includes(flagStr('goal'))) die(`--goal ${flagStr('goal')}: you ask the owner only about your own feature's goals (${goals.join(', ') || 'none yet'}); send the supervisor what you need about other work`);
   for (const id of [flagStr('ticket'), ...asList(flags.blocks)].filter(Boolean)) if (tickets().get(id)?.feature !== f) die(`${id} is no ticket of ${f}: you ask the owner only about your own feature; send the supervisor what you need about other work`);
   return w;
@@ -11686,6 +11689,17 @@ function turnAnswer(what, v) {
   if (!v.thread && !questionNamed(readLog().objects, u.thread, v.id, u.created_at)) die(`--from-turn ${uid}: ${v.id} was asked in the Inbox, and no reply of yours in ${u.thread} named it before that turn; reply there first, quoting it, with --refs question:${v.id}, and record the owner's answer to that`);
   return { said: String(u.text), turn: uid };
 }
+// planner-asks-1: where the word on a planner's own question goes. While the planner is at work, its
+// pane gets the answer, the default applied or the withdrawal, whoever wrote it; else the supervisor
+// relays it once the planner runs again (supervisor.md §6). Returns what the supervisor is told, or
+// null for a question that isn't a planner's.
+function tellAsker(id, line) {
+  const w = logGet(id)?.created_by;
+  if (writerClass(w) !== 'planner') return null;
+  if (sessionLive(w) !== null) return `${w} isn't at work: relay this to it when it runs again (send ${w} "…" --kind answer)`;
+  nudgeSupervisor(line, null, w);
+  return `typed into ${w}'s pane`;
+}
 // The owner answers (terminal, dashboard or, through the supervisor, chat). The supervisor may only
 // apply a default or withdraw.
 function cmdAnswer() {
@@ -11751,7 +11765,9 @@ function cmdAnswer() {
     }
     appendLog({ type: 'question', op: 'set', id, status: 'defaulted' }, 'supervisor');
     appendLog({ type: 'act', class: 'apply-default', what: `applied the default to ${id}: ${v.default}`, refs: [id], reversible: true }, 'supervisor');
-    return out(`defaulted ${id}: ${v.default}`);
+    out(`defaulted ${id}: ${v.default}`);
+    const told = tellAsker(id, `[devteam answer ${id} defaulted] the owner didn't answer by the deadline, so its default stands; read it with: devteam.mjs questions --id ${id}`);
+    return told ? out(told) : undefined;
   }
   // --from-chat: the owner said it in the supervisor's own session, and that carries the same
   // weight as answering in the Inbox, for every question and everything that reads an answer. The
@@ -11844,13 +11860,19 @@ function cmdAnswer() {
   const settled = settles ? v.settles.filter((s) => { const x = logGet(s); return x?.type === 'question' && questionView(x).status === 'open'; }) : [];
   const settledNote = settled.length ? `it settles ${plural(settled.length, 'open question')} (${settled.join(', ')}): withdraw each with withdraw <qid> --reason "settled by the owner's answer to ${id}"` : '';
   // planner-asks-1: a planner's own clarification is answered into the planner's pane while it is at
-  // work, with no relay; the supervisor reads it in the log. A planner not live: the supervisor, as ever.
+  // work, with no relay; the supervisor reads it in unread, as every owner line. What it settles is the
+  // supervisor's to withdraw, so that note goes to the supervisor. A planner not live: the supervisor,
+  // as ever, which relays it.
   const asker = logGet(id)?.created_by;
   const toPlanner = writerClass(asker) === 'planner' && sessionLive(asker) === null ? asker : null;
-  if (!fromChat && !turn) nudgeSupervisor(`[devteam answer ${id} from owner] read it with: devteam.mjs questions --id ${id}${metNote ? `; ${metNote}` : ''}${settledNote ? `; ${settledNote}` : ''}${droppedWords(files)}`, droppedPaths(files), toPlanner);
+  if (!fromChat && !turn) nudgeSupervisor(`[devteam answer ${id} from owner] read it with: devteam.mjs questions --id ${id}${metNote ? `; ${metNote}` : ''}${settledNote && !toPlanner ? `; ${settledNote}` : ''}${droppedWords(files)}`, droppedPaths(files), toPlanner);
+  if (!fromChat && !turn && toPlanner && settledNote) nudgeSupervisor(`[devteam answer ${id} from owner, typed to ${toPlanner}] ${settledNote}`);
+  // recorded by the supervisor from chat or a turn: the planner still needs it
+  const told = fromChat || turn ? tellAsker(id, `[devteam answer ${id} from owner, recorded by the supervisor] read it with: devteam.mjs questions --id ${id}`) : null;
   out(`${decline ? 'sent back' : 'answered'} ${id}${fromChat ? ' (from chat; listed on the dashboard for the owner to check)' : turn ? ` (from ${turn.turn}; listed on the dashboard for the owner to check)` : reviewFields.result ? `: ${reviewFields.answer} (result sha256 ${reviewFields.result.sha256.slice(0, 12)})` : ''}`);
   if (metNote) out(metNote);
   if (settledNote && (fromChat || turn)) out(settledNote);
+  if (told) out(told);
   // the owner's own answer resolves the question's thread; the supervisor's record of the owner's
   // turn there proposes it; chat, a default and a review sent back leave it open (kit-720)
   if (turn) resolveQuestionThreads(id, null, 'supervisor', { turn: { id: turn.turn, thread: logGet(turn.turn)?.thread, said: turn.said } });
@@ -11913,6 +11935,8 @@ function cmdWithdraw() {
   appendLog({ type: 'question', op: 'set', id, status: 'withdrawn', reason: flagStr('reason') }, 'supervisor');
   appendLog({ type: 'act', decision: citing(), class: 'withdraw-question', what: `withdrew ${id}${flagStr('reason') ? `: ${flagStr('reason')}` : ''}`, refs: [id], reversible: true }, 'supervisor');
   out(`withdrew ${id}`);
+  const told = tellAsker(id, `[devteam question ${id} withdrawn by the supervisor] it won't be answered; read why with: devteam.mjs questions --id ${id}`);
+  if (told) out(told);
 }
 // rate: the supervisor rates an open question again (its stake, its urgency, what it settles). One
 // set line; the order is computed from it on the next read. --settles adds to what it settles.
