@@ -63,7 +63,7 @@ export const integrityOf = (buf) => `sha512-${crypto.createHash('sha512').update
 
 // how a spawned call ended, when it didn't exit 0
 const failure = (r) => (r.error?.code === 'ENOENT' ? 'not on PATH' : r.status === null ? 'it did not finish' : `exit ${r.status}`);
-const lastLine = (s) => (s ?? '').trim().split('\n').filter(Boolean).pop() ?? '';
+const lastLine = (s) => (s ?? '').trim().split('\n').filter((l) => l && !/A complete log of this run can be found in/.test(l)).pop() ?? '';
 
 // gh, by argv only; judged by its exit status, never by what it prints on stderr
 export function gh(a, timeout = GH_TIMEOUT) {
@@ -87,7 +87,10 @@ export function goodPair(packPath, bundlePath, { tag, repo, commit }) {
     return { ok: false, why: `${bundle} isn't one bundle (one JSON object whose mediaType is a Sigstore bundle's)` };
   }
   const r = gh(['attestation', 'verify', packPath, '--bundle', bundlePath, '--repo', repo, '--signer-workflow', `${repo}/.github/workflows/release.yml`, '--source-ref', `refs/tags/${tag}`, '--source-digest', commit], VERIFY_TIMEOUT);
-  if (r.code !== 0) return { ok: false, why: `gh attestation verify failed (${r.how}): ${lastLine(r.err) || lastLine(r.out)}` };
+  // a verify that timed out or didn't start found nothing wrong; one that exited non-zero rejected the pair,
+  // unless its own line is a network or API error (gh exits 1 for both), which its reader is told to check
+  if (r.code === null) return { ok: false, rerun: true, why: `gh attestation verify failed (${r.how}): ${lastLine(r.err) || lastLine(r.out)}` };
+  if (r.code !== 0) return { ok: false, why: `gh attestation verify failed (${r.how}): ${lastLine(r.err) || lastLine(r.out)} (if that line is a network or API error, re-run the failed jobs first)` };
   return { ok: true };
 }
 
@@ -140,7 +143,7 @@ export function upload(o, root = process.cwd(), print = (l) => console.log(l)) {
   const mine = { pack: path.join(dir, pack), bundle: path.join(dir, bundle) };
   // 1. this run's pair
   const own = goodPair(mine.pack, mine.bundle, id);
-  if (!own.ok) refuse(`this run's pair doesn't verify: ${own.why}`);
+  if (!own.ok) refuse(`this run's pair doesn't verify: ${own.why}`, own.rerun ? RECOVER_RERUN : undefined);
   // 1b. the tag's commit check
   const now = tagCommit(id);
   if (now !== commit) refuse(`${tag} now names ${now}, not this run's ${commit}`, RECOVER_TAG);
@@ -173,7 +176,7 @@ export function upload(o, root = process.cwd(), print = (l) => console.log(l)) {
     const there = list();
     if (there.size === 2) {
       const r = goodPair(download(pack), download(bundle), id);
-      if (!r.ok) refuse(`the release's pair doesn't verify for ${commit}: ${r.why}`, recover);
+      if (!r.ok) refuse(`the release's pair doesn't verify for ${commit}: ${r.why}`, r.rerun ? RECOVER_RERUN : recover);
       print(`kept: the release's pair verifies for ${commit}`);
       print(`ok: ${tag} holds ${pack} and ${bundle}, verified for ${commit}`);
       return;
@@ -194,7 +197,7 @@ export function upload(o, root = process.cwd(), print = (l) => console.log(l)) {
     const after = list();
     for (const n of [pack, bundle]) if (!after.has(n)) refuse(`after the upload the release lacks ${n}`, recover);
     const end = goodPair(download(pack), download(bundle), id);
-    if (!end.ok) refuse(`after the upload the release's pair doesn't verify for ${commit}: ${end.why}`, recover);
+    if (!end.ok) refuse(`after the upload the release's pair doesn't verify for ${commit}: ${end.why}`, end.rerun ? RECOVER_RERUN : recover);
     print(`ok: ${tag} holds ${pack} and ${bundle}, verified for ${commit}`);
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
@@ -225,7 +228,8 @@ export function npmPublish(o, root = process.cwd(), print = (l) => console.log(l
     env.npm_config_userconfig = user;
     env.npm_config_globalconfig = global;
     const npm = (a) => {
-      const r = spawnSync('npm', a, { env, encoding: 'utf8', timeout: GH_TIMEOUT, maxBuffer: 1 << 26 });
+      // from the scratch folder, so no .npmrc in the checkout applies (task-3 T3-5)
+      const r = spawnSync('npm', a, { cwd: scratch, env, encoding: 'utf8', timeout: GH_TIMEOUT, maxBuffer: 1 << 26 });
       return { code: r.status, out: r.stdout ?? '', err: r.error ? r.error.message : (r.stderr ?? ''), how: failure(r) };
     };
     // 1. npm's version
@@ -251,7 +255,7 @@ export function npmPublish(o, root = process.cwd(), print = (l) => console.log(l
       if (!regular(got[n]) || fs.readdirSync(d).length !== 1) refuse(`downloading ${n} from the release ${tag} gave ${JSON.stringify(fs.readdirSync(d))}`, recover);
     }
     const ok = goodPair(got[pack], got[bundle], id);
-    if (!ok.ok) refuse(`the release's pair doesn't verify for ${commit}: ${ok.why}`, recover);
+    if (!ok.ok) refuse(`the release's pair doesn't verify for ${commit}: ${ok.why}`, ok.rerun ? RECOVER_RERUN : recover);
     // 3. what npm has
     const integrity = integrityOf(fs.readFileSync(got[pack]));
     const view = npm(['view', `${name}@${version}`, 'dist.integrity', '--json', REGISTRY]);

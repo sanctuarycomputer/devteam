@@ -32,7 +32,8 @@ const sha256 = (b) => crypto.createHash('sha256').update(b).digest('hex');
 
 // ---- the fake gh ---------------------------------------------------------------------------------
 // State in FAKE_GH_STATE: release (a file: the release exists), assets/<name>, tag-type, tag-sha and
-// tag-commit, api.fail and upload.fail (that call exits 1 with an HTTP 502), and log.jsonl, one
+// tag-commit, api.fail and upload.fail, verify.killed and verify.neterr (the release's pair's verify is
+// killed, or fails with a network line) (that call exits 1 with an HTTP 502), and log.jsonl, one
 // { argv, code, exists } per call (exists: an upload met a name already there). A success prints a warning
 // on stderr. Every release call must carry --repo FAKE_REPO, and an api path must name it.
 const FAKE_GH = `#!/usr/bin/env node
@@ -88,6 +89,10 @@ if (cmd === 'release upload') {
 }
 if (cmd === 'attestation verify') {
   const file = pos[2], b = one('--bundle');
+  // the release's downloaded pair only: verify killed before it finishes, or failing on the network
+  const downloaded = path.basename(path.dirname(file)).startsWith('dl-');
+  if (downloaded && fs.existsSync(at('verify.killed'))) { fs.appendFileSync(at('log.jsonl'), JSON.stringify({ argv, code: null }) + '\\n'); process.kill(process.pid, 'SIGKILL'); }
+  if (downloaded && fs.existsSync(at('verify.neterr'))) done(1, '', 'Error: failed to fetch trust root: Get "https://tuf-repo-cdn.sigstore.dev/timestamp.json": dial tcp: i/o timeout\\n');
   const want = { repo: one('--repo'), workflow: one('--signer-workflow'), ref: one('--source-ref'), commit: one('--source-digest') };
   if (!b || Object.values(want).some((v) => v === undefined)) done(1, '', 'Error: verifying with issuer "sigstore.dev": a flag is missing or given twice\\n');
   const sum = crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
@@ -113,7 +118,7 @@ const at = (f) => path.join(S, f);
 const get = (f, d) => (fs.existsSync(at(f)) ? fs.readFileSync(at(f), 'utf8') : d);
 const npm_config = Object.fromEntries(Object.entries(process.env).filter(([k]) => /^npm_config_/i.test(k)));
 const content = (f) => (f && fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : null);
-fs.appendFileSync(at('npm-log.jsonl'), JSON.stringify({ argv, npm_config, configs: { user: content(process.env.npm_config_userconfig), global: content(process.env.npm_config_globalconfig) } }) + '\\n');
+fs.appendFileSync(at('npm-log.jsonl'), JSON.stringify({ argv, cwd: process.cwd(), npm_config, configs: { user: content(process.env.npm_config_userconfig), global: content(process.env.npm_config_globalconfig) } }) + '\\n');
 if (argv[0] === '--version') { process.stdout.write((process.env.FAKE_NPM_VERSION || '11.6.0') + '\\n'); process.exit(0); }
 if (argv[0] === 'view') { process.stdout.write(get('npm-view.out', '')); process.exit(Number(get('npm-view.code', '0'))); }
 if (argv[0] === 'publish') {
@@ -332,12 +337,40 @@ test('A7 anything else refuses: one asset that isn\'t this run\'s, a two-line or
     const w = world({ name: '../x' });
     refused('package.json name ../x', w, w.run(), /package\.json's name "\.\.\/x" isn't an npm package name/, false);
   }
+  for (const [label, a] of [['--npm with --dir', ['--npm', '--tag', T, '--repo', R, '--commit', C, '--min-npm', '11.5.1', '--dir', 'x']], ['--npm without --min-npm', ['--npm', '--tag', T, '--repo', R, '--commit', C]], ['--min-npm 11.5', ['--npm', '--tag', T, '--repo', R, '--commit', C, '--min-npm', '11.5']], ['--min-npm without --npm', ['--tag', T, '--repo', R, '--commit', C, '--dir', 'x', '--min-npm', '11.5.1']]]) {
+    const w = world();
+    const r = w.run({ args: a });
+    assert.equal(r.code, 2, `A7 ${label}: usage, exit 2 (task-3 T3-4) (${r.all})`);
+    assert.deepEqual(w.log(), [], `A7 ${label}: no gh call`);
+  }
   for (const [label, a] of [['--tag 1.2.3', ['--tag', '1.2.3']], ['--tag v01.2.3', ['--tag', 'v01.2.3']], ['--repo a', ['--repo', 'a']], ['--repo ../x', ['--repo', '../x']], ['--commit abc', ['--commit', 'abc']]]) {
     const w = world();
     const o = { '--tag': T, '--repo': R, '--commit': C, '--dir': w.dir, [a[0]]: a[1] };
     const r = w.run({ args: Object.entries(o).flat() });
     assert.equal(r.code, 2, `A7 ${label}: usage, exit 2 (${r.all})`);
     assert.deepEqual(w.log(), [], `A7 ${label}: no gh call`);
+  }
+});
+
+test('A11 a verify of the release\'s pair that doesn\'t finish gets the re-run recovery; one that fails on a network line names that line and says to re-run first (ruling m-20261128-154509206)', () => {
+  {
+    const w = world();
+    w.released();
+    w.set('verify.killed', '');
+    const r = w.run();
+    assert.equal(r.code, 1, `A11 killed verify: exit 1 (${r.all})`);
+    assert.match(r.err, /gh attestation verify failed \(it did not finish\)/, 'A11 killed verify: says it did not finish');
+    has(r, RECOVER_RERUN, 'A11 killed verify: the gh-failed recovery');
+    assert.doesNotMatch(r.err, /delete/, 'A11 killed verify: advises deleting nothing');
+  }
+  {
+    const w = world();
+    w.released();
+    w.set('verify.neterr', '');
+    const r = w.run();
+    assert.equal(r.code, 1, `A11 network line: exit 1 (${r.all})`);
+    assert.match(r.err, /gh attestation verify failed \(exit 1\): Error: failed to fetch trust root: .*i\/o timeout \(if that line is a network or API error, re-run the failed jobs first\)/, 'A11 network line: gh\'s line, and re-run first');
+    has(r, RECOVER, 'A11 network line: a rejection, so the pair\'s recovery');
   }
 });
 
@@ -424,6 +457,7 @@ test('N2 --npm, the version not on npm (empty view; E404): npm publish of the re
     for (const x of w.npmLog()) {
       assert.deepEqual(Object.keys(x.npm_config).sort(), ['npm_config_globalconfig', 'npm_config_userconfig'], `N2 ${label}: npm ${x.argv[0]} has no other npm_config_*`);
       assert.deepEqual(x.configs, { user: '', global: '' }, `N2 ${label}: npm ${x.argv[0]} reads two empty config files`);
+      assert.notEqual(x.cwd, fs.realpathSync(w.cwd), `N2 ${label}: npm ${x.argv[0]} runs outside the checkout, so no .npmrc there applies (task-3 T3-5)`);
     }
     assert.match(r.out, /^ok: published @sanctuarycomputer\/devteam@1\.2\.3 to npm$/m, `N2 ${label}: says so`);
   }
@@ -449,6 +483,7 @@ test('N4 --npm refuses npm at another integrity, an npm older than --min-npm, a 
   const cases = [
     ['another integrity', { 'npm-view.out': `${JSON.stringify(`sha512-${'B'.repeat(86)}==`)}\n` }, {}, /npm has @sanctuarycomputer\/devteam@1\.2\.3 at another integrity/],
     ['older than 11.5.1', {}, { FAKE_NPM_VERSION: '11.5.0' }, /npm 11\.5\.0 is older than 11\.5\.1/],
+    ['10.99.99 older than 11.5.1', {}, { FAKE_NPM_VERSION: '10.99.99' }, /npm 10\.99\.99 is older than 11\.5\.1/],
     ['ETIMEDOUT refuses', { 'npm-view.out': '{"error":{"code":"ETIMEDOUT"}}\n', 'npm-view.code': '1' }, {}, /can't read npm/],
     ['an array refuses', { 'npm-view.out': `${JSON.stringify([INTEGRITY, `sha512-${'B'.repeat(86)}==`])}\n` }, {}, /can't read npm/],
   ];
@@ -461,13 +496,17 @@ test('N4 --npm refuses npm at another integrity, an npm older than --min-npm, a 
     assert.match(r.err, why, `N4 ${label}: its reason`);
     assert.deepEqual(w.npmCalls('publish'), [], `N4 ${label}: no publish`);
   }
+  const w = world();
+  w.released();
+  const r = w.npm({ FAKE_NPM_VERSION: '11.10.0' });
+  assert.equal(r.code, 0, `N4 npm 11.10.0 is newer than 11.5.1, by number (task-3 T3-3): ${r.all}`);
 });
 
 test('N5 --npm, the version not on npm, and npm publish exits 1: exit 1, npm publish failed, no ok line', () => {
   const w = world();
   w.released();
   w.set('publish.code', '1');
-  w.set('publish.err', 'npm error code E403\nnpm error 403 Forbidden - PUT https://registry.npmjs.org/@sanctuarycomputer%2fdevteam\n');
+  w.set('publish.err', 'npm error code E403\nnpm error 403 Forbidden - PUT https://registry.npmjs.org/@sanctuarycomputer%2fdevteam\nnpm error A complete log of this run can be found in: /home/runner/.npm/_logs/x-debug-0.log\n');
   const r = w.npm();
   assert.equal(r.code, 1, `N5 exit 1: ${r.all}`);
   assert.match(r.err, /^release-assets: refusing: npm publish failed \(exit 1\): npm error 403 Forbidden/m, 'N5 npm publish failed (exit 1)');
