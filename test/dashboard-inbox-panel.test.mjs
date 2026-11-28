@@ -116,6 +116,11 @@ const FRAMES = 'new Promise((r) => requestAnimationFrame(() => requestAnimationF
 // a box steady between two reads (no slide or scroll moving it)
 const STEADY = (sel) => `(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return false; const r = e.getBoundingClientRect(), k = [r.left, r.top, r.width, r.height].join(); const was = (window.__steady ||= {})[${JSON.stringify(sel)}]; window.__steady[${JSON.stringify(sel)}] = k; return was === k; })()`;
 const ON_PAGE = (id) => `!!document.querySelector('main.page > section[data-page="${id}"]')?.classList.contains('on')`;
+// A peek's lineage drawn (kit-1080): its list is the first paint and its Mermaid graph, once drawn, replaces it, and
+// showDrawer writes the whole #drawer-body again, so every link in the peek is a new node in the same place. A press
+// on a link before that and a release after it is no click (CI, twice). Drawn: the lineage is in the peek and no graph
+// draw is in flight; one that failed leaves the list, and nothing redraws for it again.
+const LINEAGE_DRAWN = "(!!document.querySelector('#drawer-body .lineage') && LINEAGE_FLIGHT.size === 0)";
 
 // A click on a peek's #inbox link whose wait times out says where it landed: what is at the click's point, the
 // link's box, the peek's state and the page's hash, then and at each pointer event (its target, the link's box,
@@ -265,7 +270,7 @@ test('the Inbox in the panel', { skip: SKIP, timeout: 600000 }, async (t) => {
     await soon(`DRAWER.id === ${JSON.stringify(fx.L1)} && !!document.querySelector('#drawer-body a[href="#inbox"]') && getComputedStyle(document.getElementById('drawer')).transform === 'none'`, "the lesson's peek at rest, its Inbox link");
     // the peek's own read in, and the link still: the peek draws first without it, then again taller with it, the
     // link moving down (a click on where it was lands on nothing)
-    await soon(`PEEKS.has(peekKey('lesson', ${JSON.stringify(fx.L1)})) && ${STEADY('#drawer-body a[href="#inbox"]')}`, "the lesson's peek drawn with its read, the link still");
+    await soon(`PEEKS.has(peekKey('lesson', ${JSON.stringify(fx.L1)})) && ${LINEAGE_DRAWN} && ${STEADY('#drawer-body a[href="#inbox"]')}`, "the lesson's peek drawn with its read and its lineage, the link still");
     const lessonHash = await p.ev('location.hash');
     await clickSaying(p, '#drawer-body a[href="#inbox"]', () => soon(`history.state?.page === '#loop?th=inbox' && ${ON_INBOX} && !document.getElementById('drawer').hidden`, 'the peek open, the panel on Inbox under it'));
     assert.equal(await p.ev('location.hash'), lessonHash, 'the peek\'s head kept: no #inbox hop');
@@ -295,7 +300,7 @@ test('the Inbox in the panel', { skip: SKIP, timeout: 600000 }, async (t) => {
     assert.deepEqual(modified, { seen: [false, false, false, false], th: null, at: null, hash: lessonAt }, 'a modified click: not prevented, no panel');
     await p.ev('new Promise((r) => setTimeout(() => r(true), 300))');
     assert.equal(await p.ev(IS_OPEN), false, 'still closed');
-    await soon(STEADY(LINK), "the peek's Inbox link still");
+    await soon(`${LINEAGE_DRAWN} && ${STEADY(LINK)}`, "the peek's lineage drawn, its Inbox link still");
     await clickSaying(p, LINK, () => soon(`history.state?.page === '#loop?lt=orient&th=inbox' && ${ON_PAGE('loop')} && ${ON_INBOX} && !document.getElementById('drawer').hidden`, "the peek's link: the panel on Inbox over Loop, the peek open"));
     assert.equal(await p.ev('location.hash'), lessonAt, 'the peek\'s head kept');
     await p.click('#th-close');
