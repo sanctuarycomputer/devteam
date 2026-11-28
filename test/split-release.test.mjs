@@ -235,7 +235,7 @@ exit 0
   }
 });
 
-test('S3 release.yml\'s check and publish jobs stage the apps with --apps; deploy calls box-deploy.yml after publish, on a full release only, passing the hook; the triggers are kept', { skip: driftSkip('release-yml.patch') }, () => {
+test('S3 release.yml\'s check and publish jobs stage the apps with --apps; deploy calls box-deploy.yml after assets and npm (DEPLOY_IF), on a full release only, passing the hook; the triggers are kept', { skip: driftSkip('release-yml.patch') }, () => {
   applied('release-yml.patch');
   const w = yaml(head.read(REL));
   const was = yaml(show(REL));
@@ -563,6 +563,9 @@ test('S12 main\'s box-deploy step tells a minor refused for its stamp to fix for
   assert.match(m.out, /^refusing v9\.2\.0: .*box-pins bump --release v9\.2\.0/m, 'S12 machine.box.test.mjs\'s match still holds');
   assert.doesNotMatch(m.out, /publish the release again|move the tag/, 'S12 never "publish the release again" or a tag move');
   assert.equal(m.curls, '', 'S12 a refused minor never calls the hook');
+  // a leading-zero minor is read in base 10, not octal (task-4 T4-3)
+  const z = deployStep({ TAG: 'v9.09.0', VERIFY: '1' }, { file: show(DEP) });
+  assert.match(z.out, /^refusing v9\.09\.0: .*run box-pins bump --release v9\.10\.0 in a release-prep PR, merge it, and cut v9\.10\.0$/m, `S12 v9.09.0's next minor is v9.10.0 (${z.out})`);
 });
 
 // tag-move advice (DW4): an imperative or gerund of move, re-create, re-point, force (and force-push) before
