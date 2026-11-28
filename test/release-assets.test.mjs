@@ -32,8 +32,9 @@ const sha256 = (b) => crypto.createHash('sha256').update(b).digest('hex');
 
 // ---- the fake gh ---------------------------------------------------------------------------------
 // State in FAKE_GH_STATE: release (a file: the release exists), assets/<name>, tag-type, tag-sha and
-// tag-commit, api.fail and upload.fail, verify.killed and verify.neterr (the release's pair's verify is
-// killed, or fails with a network line) (that call exits 1 with an HTTP 502), and log.jsonl, one
+// tag-commit, api.fail, view.fail, download.fail and upload.fail (that call exits 1 with an HTTP 502),
+// verify.killed and verify.neterr (a verify of a downloaded pair is killed, or fails with a network line),
+// verify.killed.own (a verify of this run's own pair is killed) (that call exits 1 with an HTTP 502), and log.jsonl, one
 // { argv, code, exists } per call (exists: an upload met a name already there). A success prints a warning
 // on stderr. Every release call must carry --repo FAKE_REPO, and an api path must name it.
 const FAKE_GH = `#!/usr/bin/env node
@@ -67,12 +68,14 @@ if (pos[0] === 'api') {
   done(0, JSON.stringify({ object: { type: 'commit', sha: get('tag-commit', process.env.FAKE_COMMIT) } }));
 }
 if (cmd === 'release view') {
+  if (fs.existsSync(at('view.fail'))) done(1, '', 'HTTP 502: Bad Gateway (https://api.github.com/repos/x/releases/tags/v)\\n');
   if (!release) done(1, '', 'release not found\\n');
   done(0, JSON.stringify({ assets: assets().map((name) => ({ name })) }));
 }
 if (cmd === 'release download') {
   const name = one('--pattern'), dir = one('--dir');
   if (!release) done(1, '', 'release not found\\n');
+  if (fs.existsSync(at('download.fail'))) done(1, '', 'HTTP 502: Bad Gateway (https://github.com/x/releases/download)\\n');
   if (!assets().includes(name)) done(1, '', 'no assets match the file pattern\\n');
   if (fs.existsSync(path.join(dir, name)) && !flags['--clobber']) done(1, '', 'already exists: ' + path.join(dir, name) + '\\n');
   fs.mkdirSync(dir, { recursive: true });
@@ -91,7 +94,7 @@ if (cmd === 'attestation verify') {
   const file = pos[2], b = one('--bundle');
   // the release's downloaded pair only: verify killed before it finishes, or failing on the network
   const downloaded = path.basename(path.dirname(file)).startsWith('dl-');
-  if (downloaded && fs.existsSync(at('verify.killed'))) { fs.appendFileSync(at('log.jsonl'), JSON.stringify({ argv, code: null }) + '\\n'); process.kill(process.pid, 'SIGKILL'); }
+  if ((downloaded ? fs.existsSync(at('verify.killed')) : fs.existsSync(at('verify.killed.own')))) { fs.appendFileSync(at('log.jsonl'), JSON.stringify({ argv, code: null }) + '\\n'); process.kill(process.pid, 'SIGKILL'); }
   if (downloaded && fs.existsSync(at('verify.neterr'))) done(1, '', 'Error: failed to fetch trust root: Get "https://tuf-repo-cdn.sigstore.dev/timestamp.json": dial tcp: i/o timeout\\n');
   const want = { repo: one('--repo'), workflow: one('--signer-workflow'), ref: one('--source-ref'), commit: one('--source-digest') };
   if (!b || Object.values(want).some((v) => v === undefined)) done(1, '', 'Error: verifying with issuer "sigstore.dev": a flag is missing or given twice\\n');
@@ -374,6 +377,35 @@ test('A11 a verify of the release\'s pair that doesn\'t finish gets the re-run r
   }
 });
 
+test('A12 upload mode: a failed download, a killed verify of this run\'s pair, and a killed verify after the upload each get the re-run recovery and no delete advice (task-2-fix TF-1, TF-2)', () => {
+  const rerun = (label, w, r, why) => {
+    assert.equal(r.code, 1, `A12 ${label}: exit 1 (${r.all})`);
+    assert.match(r.err, why, `A12 ${label}: its reason`);
+    has(r, RECOVER_RERUN, `A12 ${label}: the gh-failed recovery`);
+    assert.doesNotMatch(r.err, /delete/, `A12 ${label}: advises deleting nothing`);
+  };
+  {
+    const w = world();
+    w.released();
+    w.set('download.fail', '');
+    rerun('a failed download', w, w.run(), /can't download \S+ from the release v1\.2\.3 \(exit 1\): HTTP 502/);
+  }
+  {
+    const w = world();
+    w.set('verify.killed.own', '');
+    const r = w.run();
+    rerun('this run\'s verify killed', w, r, /this run's pair doesn't verify: gh attestation verify failed \(it did not finish\)/);
+    assert.deepEqual(w.releaseCalls(), [], 'A12 this run\'s verify killed: no release call');
+  }
+  {
+    const w = world();
+    w.set('verify.killed', '');
+    const r = w.run();
+    rerun('the verify after the upload killed', w, r, /after the upload the release's pair doesn't verify for a{40}: gh attestation verify failed \(it did not finish\)/);
+    assert.deepEqual(w.uploads(), [BUNDLE, PACK], 'A12 the verify after the upload killed: the pair was uploaded');
+  }
+});
+
 test('A9 the tag naming another commit (lightweight; annotated) refuses before any release call with its own recovery; an annotated tag naming this commit passes', () => {
   const B = 'b'.repeat(40);
   {
@@ -524,6 +556,24 @@ test('N6 --npm with the tag naming another commit refuses before any download, v
   has(r, RECOVER_TAG, 'N6 the tag\'s own recovery');
   assert.deepEqual(w.calls(['release', 'download']), [], 'N6 no release download');
   assert.deepEqual([...w.npmCalls('view'), ...w.npmCalls('publish')], [], 'N6 no view and no publish');
+});
+
+test('N7 --npm: a failed release view, a failed download and a killed verify each get the re-run recovery, no delete advice, and no npm view or publish (task-2-fix TF-1)', () => {
+  for (const [label, flag, why] of [
+    ['a failed release view', 'view.fail', /can't read the release v1\.2\.3 in sanctuarycomputer\/devteam \(exit 1\): HTTP 502/],
+    ['a failed download', 'download.fail', /can't download \S+ from the release v1\.2\.3 \(exit 1\): HTTP 502/],
+    ['a killed verify', 'verify.killed', /the release's pair doesn't verify for a{40}: gh attestation verify failed \(it did not finish\)/],
+  ]) {
+    const w = world();
+    w.released();
+    w.set(flag, '');
+    const r = w.npm();
+    assert.equal(r.code, 1, `N7 ${label}: exit 1 (${r.all})`);
+    assert.match(r.err, why, `N7 ${label}: its reason`);
+    has(r, RECOVER_RERUN, `N7 ${label}: the gh-failed recovery`);
+    assert.doesNotMatch(r.err, /delete/, `N7 ${label}: advises deleting nothing`);
+    assert.deepEqual([...w.npmCalls('view'), ...w.npmCalls('publish')], [], `N7 ${label}: no view and no publish`);
+  }
 });
 
 test('A8 across every case above (the N cases too), no gh call carries --clobber and no upload met a name already there', () => {
