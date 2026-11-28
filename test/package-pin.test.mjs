@@ -469,8 +469,9 @@ test('G2 a DEVTEAM_GITHUB_DOWNLOAD that is not a loopback origin stops the pin b
 test('G3 the pin is the pack\'s own manifest and bytes, read with packManifest: its layout and its sha512, an empty dependencies object taken', async () => {
   const I = ghInstance('g3');
   const reg = await startFakeRegistry();
-  const gh = await packServer();
+  let gh = null;
   try {
+    gh = await packServer();
     const env = { ...reg.env(I.clean), DEVTEAM_GITHUB_DOWNLOAD: gh.url };
     // 0.101.0 is layout 1 on the registry; this pack says 2, and has the kit's own empty dependencies
     const pack = craft((m) => ({ ...m, dependencies: {}, devteam: { layout: 2 } }));
@@ -481,7 +482,7 @@ test('G3 the pin is the pack\'s own manifest and bytes, read with packManifest: 
     assert.deepEqual(I.pair(), ghPair('0.101.0', pack, 2), 'G3 the layout and integrity are the pack\'s own, not the registry\'s');
     assert.deepEqual(gh.asked.map((q) => q.url), [assetPath('0.101.0'), `${assetPath('0.101.0')}.sigstore.json`], 'G3 the requests are the release\'s pack and its bundle');
     assert.equal(reg.calls().length, 0, 'G3 npm is never asked for a manifest');
-  } finally { await gh.close(); await reg.close(); }
+  } finally { await gh?.close(); await reg.close(); }
 });
 
 test('G4 package_source and upstream_repo are read from main\'s settings, never the working tree\'s', async () => {
@@ -563,8 +564,9 @@ test('G5 a missing asset is skipped as unpublished, no answer as unreachable: ex
 test('G6 a pack whose name, version or layout is wrong, that has dependencies, or that isn\'t a pack is refused: exit 1, nothing written', async () => {
   const I = ghInstance('g6');
   const reg = await startFakeRegistry();
-  const gh = await packServer();
+  let gh = null;
   try {
+    gh = await packServer();
     const env = { ...reg.env(I.clean), DEVTEAM_GITHUB_DOWNLOAD: gh.url };
     const bad = [
       ['another name', craft((m) => ({ ...m, name: '@acme/devteam' })), /names @acme\/devteam@0\.101\.0/],
@@ -572,13 +574,13 @@ test('G6 a pack whose name, version or layout is wrong, that has dependencies, o
       ['layout 3', craft((m) => ({ ...m, devteam: { layout: 3 } })), /devteam\.layout/],
       ['layout "1"', craft((m) => ({ ...m, devteam: { layout: '1' } })), /devteam\.layout/],
       ['no devteam', craft(({ devteam, ...m }) => m), /devteam\.layout/],
-      ['dependencies', craft((m) => ({ ...m, dependencies: { a: '1.0.0' } })), /dependencies/],
+      ['dependencies', craft((m) => ({ ...m, dependencies: { a: '1.0.0' } })), /has dependencies \(dependencies\)/],
       ['devDependencies', craft((m) => ({ ...m, devDependencies: { a: '1.0.0' } })), /devDependencies/],
       ['optionalDependencies', craft((m) => ({ ...m, optionalDependencies: { a: '1.0.0' } })), /optionalDependencies/],
       ['peerDependencies', craft((m) => ({ ...m, peerDependencies: { a: '1.0.0' } })), /peerDependencies/],
       ['bundleDependencies', craft((m) => ({ ...m, bundleDependencies: ['a'] })), /bundleDependencies/],
       ['bundledDependencies', craft((m) => ({ ...m, bundledDependencies: true })), /bundledDependencies/],
-      ['dependencies not an object', craft((m) => ({ ...m, dependencies: 'a' })), /dependencies/],
+      ['dependencies not an object', craft((m) => ({ ...m, dependencies: 'a' })), /has dependencies \(dependencies\)/],
       ['not a pack', Buffer.from('not a gzip file\n'), /isn't a pack|is not a pack/],
     ];
     // the release holds a bundle, so each refusal is the pack's own
@@ -594,13 +596,14 @@ test('G6 a pack whose name, version or layout is wrong, that has dependencies, o
     }
     // a refusal logs nothing, as the npm path's refusals don't
     assert.deepEqual(I.observations().filter((x) => /^package-pin/.test(x.kind)).map((x) => x.kind), [], 'G6 a refusal logs no package-pin observation');
-  } finally { await gh.close(); await reg.close(); }
+  } finally { await gh?.close(); await reg.close(); }
 });
 
 test('G7 a fetch githubAsset refuses (a 403, a redirect off GitHub, a bundle over its cap) exits 1, logged as a skip named refused, nothing written', async () => {
   const I = ghInstance('g7');
   const reg = await startFakeRegistry();
   try {
+    let logged = 0;
     for (const gf of ['forbidden', 'redirect-elsewhere', 'big-bundle']) {
       plant(I);
       await reg.githubFail(gf);
@@ -608,8 +611,9 @@ test('G7 a fetch githubAsset refuses (a 403, a redirect off GitHub, a bundle ove
       assert.equal(r.status, 1, `G7 ${gf}: exit 1 (${r.stdout}${r.stderr})`);
       assert.match(r.stderr, /package pin v0\.101\.0: skipped \(refused\): /, `G7 ${gf}: the line names it refused`);
       assert.deepEqual(I.pair(), SENTINEL, `G7 ${gf}: both files as they were`);
-      const o = I.observations().filter((x) => x.kind === 'package-pin-skipped' && x.subject === 'package:v0.101.0').pop();
-      assert.ok(o && o.detail.includes('(refused)'), `G7 ${gf}: logged as a skip, so it shows`);
+      const refused = () => I.observations().filter((x) => x.kind === 'package-pin-skipped' && x.subject === 'package:v0.101.0' && x.detail.includes('(refused)')).length;
+      assert.equal(refused(), logged + 1, `G7 ${gf}: logged as a skip of its own, so it shows`);
+      logged += 1;
     }
   } finally { await reg.close(); }
 });
