@@ -318,6 +318,7 @@ const askedSince = (reg, n) => reg.requests().slice(n).map((q) => q.url).filter(
 const refusedBy = (r, label, guard, why) => {
   assert.equal(r.ok, false, `${label}: not ok (${JSON.stringify(r)})`);
   assert.equal(r.unreachable, false, `${label}: a refusal, not unreachable`);
+  assert.equal(r.unpublished, false, `${label}: a refusal, not unpublished`);
   assert.equal(r.refused, guard, `${label}: refused by ${guard} (${JSON.stringify(r)})`);
   if (why) assert.match(r.why, why, `${label}: the reason named`);
 };
@@ -330,6 +331,7 @@ test('G1 the GitHub form: the bundle is the .sigstore.json asset, fetched throug
     let n = reg.requests().length;
     const ok = gh();
     assert.equal(ok.ok, true, `G1 0.101.0 from GitHub passes (${JSON.stringify(ok)})`);
+    assert.equal(ok.unpublished, false, 'G1 a pass is not unpublished');
     assert.deepEqual(ok.provenance, { repo: 'sanctuarycomputer/devteam', workflow: '.github/workflows/release.yml', ref: 'refs/tags/v0.101.0', commit: U.commits['0.101.0'] }, 'G1 the provenance verified.json records');
     assert.equal(ok.read.digest, crypto.createHash('sha256').update(fs.readFileSync(tgzPath('0.101.0'))).digest('hex'), "G1 read.digest is the subject's sha256");
     const asked = askedSince(reg, n);
@@ -443,6 +445,7 @@ test('G3 no asset or bundle is unpublished, and an unreachable GitHub unreachabl
       const r = I.prov(ghArgs(), env);
       assert.equal(r.unreachable, true, `G3 ${f}: unreachable (${JSON.stringify(r)})`);
       assert.equal(r.ok, false, `G3 ${f}: never a pass`);
+      assert.equal(r.unpublished, false, `G3 ${f}: not unpublished`);
     }
     await reg.fail(null);
     await reg.githubFail('forbidden');
@@ -450,7 +453,11 @@ test('G3 no asset or bundle is unpublished, and an unreachable GitHub unreachabl
     await reg.githubFail('big-bundle');
     refusedBy(I.prov(ghArgs(), env), 'G3 big-bundle', 'too-big');
     await reg.githubFail(null);
-    assert.equal(I.prov(ghArgs(), env).ok, true, 'G3 and GitHub back, it passes');
+    const back = I.prov(ghArgs(), env);
+    assert.equal(back.ok, true, 'G3 and GitHub back, it passes');
+    assert.equal(back.unpublished, false, 'G3 and the pass is not unpublished');
+    const npm = I.prov({ name: NAME, version: '0.101.0', integrity: integrityOf('0.101.0') }, env);
+    assert.equal(npm.unpublished, false, 'G3 an npm-form result is not unpublished');
   } finally { await reg.close(); }
 });
 
@@ -481,7 +488,7 @@ test('G4 the test CA in the GitHub form: only beside a loopback DEVTEAM_GITHUB_D
     const unread = path.join(reg.dir, 'not-a-root.json');
     fs.writeFileSync(unread, '{"v":1}');
     assert.equal(I.prov(ghArgs(), { ...env, DEVTEAM_GITHUB_DOWNLOAD: 'http://localhost:1/', DEVTEAM_SIGSTORE_TEST_CA: unread }).thrown, 'EDEVTEAMGITHUB', 'G4 a bad DEVTEAM_GITHUB_DOWNLOAD throws before the test root is read');
-    assert.equal(I.prov(ghArgs(), { ...env, DEVTEAM_SIGSTORE_TEST_CA: unread }).refused, 'test-ca', 'G4 an unreadable test root beside the loopback GitHub: test-ca');
+    refusedBy(I.prov(ghArgs(), { ...env, DEVTEAM_SIGSTORE_TEST_CA: unread }), 'G4 an unreadable test root beside the loopback GitHub', 'test-ca', /can't be read as a trust root/);
   } finally { await reg.close(); }
 });
 
