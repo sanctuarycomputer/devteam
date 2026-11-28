@@ -20943,7 +20943,8 @@ function collectMetrics(since, reviewsSince = 0) {
     }
   }
   { const u = ownerLinesUnread(); const old = u.filter((l) => now - Date.parse(l.at) > UNREAD_GRACE_MS); if (old.length) add('high', 'owner-unread', 'owner', `${old.length} line${old.length === 1 ? '' : 's'} from the owner unread for over ${UNREAD_GRACE_MS / 60000} minutes, the oldest ${old[0].id} (${unreadWhat(old[0])})`, 'run unread, act on each, then unread ack <the refs you dealt with>'); }
-  for (const q of openQs.filter((x) => now - Date.parse(x.asked_at) > grace)) add('high', 'owner-question-waiting', q.id, q.question.slice(0, 120), q.default ? 'apply its default' : 'remind the owner; it blocks work');
+  // not the kit's stuck-work digest: it blocks nothing, and the hub's alert already carries it
+  for (const q of openQs.filter((x) => x.class !== STUCK_CLASS && now - Date.parse(x.asked_at) > grace)) add('high', 'owner-question-waiting', q.id, q.question.slice(0, 120), q.default ? 'apply its default' : 'remind the owner; it blocks work');
   if (recentQs.length >= 4 && answeredRecent / recentQs.length < 0.5) add('high', 'inbox-stalled', 'owner questions', `${answeredRecent} of ${recentQs.length} answered in 14 days`, 'remind the owner what is blocked; give defaults where the class allows; withdraw what no longer matters');
   // churn is a signal to re-plan a ticket still in flight; a merged ticket's passes are retro material.
   // At 5 passes it is high, so wait wakes: each pass restarts the phase, so nothing else ever calls
@@ -21458,9 +21459,10 @@ function cmdMetrics() {
   const since = flagStr('since') ? Date.parse(flagStr('since')) : 0;
   if (Number.isNaN(since)) die('--since must be a date');
   const m = collectMetrics(since, since);
-  // a supervisor's run (wait runs one each cycle) keeps the stuck-work digest; anyone else's only reads
-  if (process.env.DEVTEAM_ROLE === 'supervisor') writeStuckDigest(nextMoves());
-  if (flags.json) return json(m);
+  // a supervisor's run (wait runs one each cycle) keeps the stuck-work digest, once its output is out;
+  // anyone else's only reads
+  const digest = () => { if (process.env.DEVTEAM_ROLE === 'supervisor') writeStuckDigest(nextMoves()); };
+  if (flags.json) { json(m); return digest(); }
   const kv = (o, unit = '') => Object.entries(o).map(([k, v]) => `${k} ${unit}${v}`).join(', ') || '-';
   // stages in the order work meets them: by_stage's own order follows an unsorted folder listing
   const STAGE_ORDER = ['design', 'graph', 'spec', 'plan', 'contract', 'task', 'final'];
@@ -21482,6 +21484,7 @@ function cmdMetrics() {
     m.findings.length ? 'findings:' : 'findings: none',
     ...m.findings.map((x) => `  [${x.severity}] ${x.kind}: ${x.subject} (${x.detail}) -> ${x.suggestion}`),
   ].join('\n'));
+  digest();
 }
 
 // What a hold waits on, read from one entry of a ticket's held_for or a goal's hold_for (design
@@ -22106,44 +22109,61 @@ function moveFindings(moves, raised, now = Date.now()) {
 // The rung above the supervisor (cause G). A move stalled (rung 2) for more than twice
 // next_move_stall_hours has outlived every reminder the supervisor gets, so the kit tells the owner
 // itself, in one Inbox question it keeps: asked when the list starts, withdrawn and asked again when
-// the list changes, withdrawn when it empties. An owner-action that only says what is stuck: it
-// blocks nothing, has no recommendation, choices or default, and answering it acknowledges the list
-// (an answered one with the same list isn't asked again) and approves nothing. Only a supervisor's
-// metrics run (wait's, the tick's) or the dashboard's writes it, never the operator's, which only
-// reads; the supervisor can't ask or withdraw it. Copied and quiet moves are left out, as in
-// moveFindings.
+// the list changes (at most every standing_high_hours, so a list that keeps changing isn't a new
+// question each time), withdrawn at once when it empties. An owner-action that only says what is
+// stuck: it blocks nothing (metrics raises no owner-question-waiting on it), has no recommendation,
+// choices or default, and answering it acknowledges the list (an answered one with the same list
+// isn't asked again) and approves nothing. Only a supervisor's metrics run (wait's, the tick's) or
+// the dashboard's writes it, never the operator's, which only reads; the supervisor can't ask or
+// withdraw it. Left out: copied and quiet moves, as in moveFindings, and the owner's own moves
+// (their Inbox already holds those questions).
 const STUCK_CLASS = 'stuck-work';
+// the items the digest names one by one; the rest are counted
+const STUCK_SHOWN = 10;
 // How long a move has been the same, in words: moveFindings' ageOf, which keeps its own copy so it
 // can be loaded alone
 const moveAgeWords = (since, now = Date.now()) => { const t = Date.parse(since); if (Number.isNaN(t)) return 'since ?'; const min = Math.max(0, Math.floor((now - t) / 60000)); return min < 120 ? `${min} min` : min < 2880 ? `${Math.floor(min / 60)} h` : `${Math.floor(min / 1440)} d`; };
 function stuckItems(moves, now = Date.now()) {
   const over = 2 * moveSetting('next_move_stall_hours') * 3600000;
-  return moves.filter((m) => m.flag === 'stalled' && !m.quiet && !m.via && now - Date.parse(m.since) > over)
+  return moves.filter((m) => m.flag === 'stalled' && !m.quiet && !m.via && m.holder !== 'owner' && now - Date.parse(m.since) > over)
     .sort((a, b) => a.since.localeCompare(b.since) || a.subject.localeCompare(b.subject));
 }
 // The digest's words, its ages as at `at`, so the one asked can be compared with the list now by
-// rebuilding it at its own asked_at.
+// rebuilding it at its own asked_at. Each item by its title and its move's words, never its id.
 function stuckDigestText(items, at) {
   const h = 2 * moveSetting('next_move_stall_hours');
   const n = items.length;
+  const more = n - STUCK_SHOWN;
   return {
     question: `Stuck work in ${previewProject()}: ${n} item${n === 1 ? '' : 's'} waiting more than ${Number.isInteger(h) ? h : +h.toFixed(3)} h`,
     context: [
-      items.map((m) => `- ${m.title}: ${m.words} (${m.subject}; held by the ${m.holder}, unchanged for ${moveAgeWords(m.since, at)})`).join('\n'),
+      [...items.slice(0, STUCK_SHOWN).map((m) => `- ${m.title}: ${m.words} (held by the ${m.holder}, unchanged for ${moveAgeWords(m.since, at)})`), ...(more > 0 ? [`- +${more} more`] : [])].join('\n'),
       `Each of these has stayed the same for more than twice the ${moveSetting('next_move_stall_hours')} h after which a move counts as stalled, and the supervisor has been told about each since then. The kit lists them for you itself.`,
       'Answering only says you have seen this list: it approves nothing and changes nothing. The question goes away by itself once nothing is stuck, and comes back with the new list if that changes.',
     ].join('\n\n'),
   };
 }
+// Never costs the run it follows: a throw, or a die inside it (a refused line), is a warning, and
+// metrics' or dashboard-data's output, already written, stands.
 function writeStuckDigest(moves) {
   if (process.env.DEVTEAM_ROLE === 'operator' || logWriter() !== 'supervisor') return;
+  const exit = process.exit;
+  process.exit = (code) => { throw new Error(`stopped with exit ${code}`); };
+  try { keepStuckDigest(moves); } catch (e) { warn(`the stuck-work digest was not written: ${e?.message ?? e}`); } finally { process.exit = exit; }
+}
+function keepStuckDigest(moves) {
   const items = stuckItems(moves);
+  const gapMs = moveSetting('standing_high_hours') * 3600000;
   const plan = () => {
     const qs = questions().filter((q) => q.class === STUCK_CLASS).sort((a, b) => a.asked_at.localeCompare(b.asked_at));
     const open = qs.filter((q) => q.status === 'open');
     const same = (q) => { const w = stuckDigestText(items, Date.parse(q.asked_at)); return q.question === w.question && q.context === w.context; };
     const last = qs.at(-1);
     const keep = !items.length ? null : open.length ? (open.length === 1 && same(open[0]) ? open[0] : null) : last?.status === 'answered' && same(last) ? last : null;
+    // a changed list waits until the last one asked is standing_high_hours old (one dated ahead of
+    // the clock counts as old)
+    const age = last ? Date.now() - Date.parse(last.asked_at) : Infinity;
+    if (items.length && !keep && age >= 0 && age < gapMs) return { drop: [], ask: false };
     return { drop: open.filter((q) => q !== keep), ask: items.length > 0 && !keep };
   };
   const first = plan();
@@ -22157,6 +22177,7 @@ function writeStuckDigest(moves) {
     if (ask) {
       appendLog({
         type: 'question', kind: 'owner-action',
+        // its ages at the clock appendLog dates the line by, as its asked_at will read
         class: STUCK_CLASS, ...stuckDigestText(items, Date.now()),
         stake: 2, urgency: 2, why_asked: { reasons: ['owner-only'] },
       }, 'supervisor');
@@ -38957,26 +38978,30 @@ function cmdWait() {
   // move-stalled is a finding of its own), then at most every standing_high_hours while it stays
   // open, so one left standing stops being a wake on every call (cause G); the tick still comes due
   // on its timer. Kept in run/wait-high by kind and subject (a detail carries the finding's age), when
-  // each last woke a wait. An entry goes once it is older than that, open or not, so a metrics run
-  // that read no findings forgets nothing, and an acked finding back after its ack wakes again.
+  // each last woke a wait. After a metrics run that worked, an entry for a finding no longer open goes,
+  // so one that clears and comes back (a worker that stops again, an ack that lapsed) wakes at once;
+  // a failed run reads no findings and forgets nothing. An entry older than the window, or dated
+  // ahead of the clock, wakes and goes: the file only ever fails toward waking.
   const highFile = runPath('wait-high');
   const standingH = moveSetting('standing_high_hours');
   let woke = {};
   try { const j = JSON.parse(readText(highFile) ?? '{}'); if (j && typeof j === 'object' && !Array.isArray(j)) woke = j; } catch {}
   const highKey = (x) => (x.includes(': ') ? x.slice(0, x.indexOf(': ')) : x);
-  const wakes = (x) => !(Date.now() - (Number(woke[highKey(x)]) || 0) < standingH * 3600000);
-  // the findings that wake this wait, marked as woken on
-  const surface = (xs) => {
-    const ws = xs.filter(wakes);
-    if (!ws.length) return [];
+  const recent = (t, at) => { const age = at - (Number(t) || 0); return age >= 0 && age < standingH * 3600000; };
+  // the findings of a snapshot that wake this wait, marked as woken on
+  const surface = (shot) => {
     const at = Date.now();
+    const ws = shot.high.filter((x) => !recent(woke[highKey(x)], at));
     const said = ws.map((x) => (woke[highKey(x)] ? `${x} (an earlier wait saw it too; one left open comes back every ${standingH} h)` : x));
-    for (const x of ws) woke[highKey(x)] = at;
-    for (const [k, t] of Object.entries(woke)) if (!(at - Number(t) < standingH * 3600000)) delete woke[k];
-    try { fs.mkdirSync(runDir, { recursive: true }); fs.writeFileSync(highFile, `${JSON.stringify(woke)}\n`); } catch {}
+    const open = new Set(shot.high.map(highKey));
+    const next = {};
+    for (const [k, t] of Object.entries(woke)) if (recent(t, at) && (shot.metricsFailed || open.has(k))) next[k] = t;
+    for (const x of ws) next[highKey(x)] = at;
+    if (JSON.stringify(next) !== JSON.stringify(woke)) { try { fs.mkdirSync(runDir, { recursive: true }); fs.writeFileSync(highFile, `${JSON.stringify(next)}\n`); } catch {} }
+    woke = next;
     return said;
   };
-  const base = { owner: first.owner.filter((x) => !late(first.owner).includes(x)).map((x) => x.k), msgs: first.msgs.filter((x) => !late(first.msgs).includes(x)).map((x) => x.k), high: firstAlerts.length ? first.high : surface(first.high) };
+  const base = { owner: first.owner.filter((x) => !late(first.owner).includes(x)).map((x) => x.k), msgs: first.msgs.filter((x) => !late(first.msgs).includes(x)).map((x) => x.k), high: firstAlerts.length ? first.high : surface(first) };
   // the owner's new lines, and a pointer to the threads when one of them is a thread or a turn
   const ownerSaid = (ks) => `${ks.length} new line(s) from the owner: ${ks.slice(-5).join(', ')} (questions --all, history --tail 20${ks.some((k) => /^[tu]-/.test(k)) ? '; a thread: thread list --waiting' : ''})`;
   const report = (why, lines) => { fs.mkdirSync(runDir, { recursive: true }); fs.writeFileSync(sinceFile, `${Date.now()}\n`); out(why); for (const l of lines) out(`  ${l}`); out('then: the tick (supervisor.md §3), and wait again'); };
@@ -39005,7 +39030,7 @@ function cmdWait() {
     if (alerts.length) return report('production needs you (sensor status; supervisor.md, Monitoring):', alerts);
     const now = snap();
     recur(now.key);
-    const keys = { ...now, owner: now.owner.map((x) => x.k), msgs: now.msgs.map((x) => x.k), high: surface(now.high) };
+    const keys = { ...now, owner: now.owner.map((x) => x.k), msgs: now.msgs.map((x) => x.k), high: surface(now) };
     const fresh = (k) => keys[k].filter((x) => !base[k].includes(x));
     const said = [...fresh('msgs').map((x) => `message ${x}`), ...(fresh('owner').length ? [ownerSaid(fresh('owner'))] : [])];
     if (metricsFailed(now, said)) return;
