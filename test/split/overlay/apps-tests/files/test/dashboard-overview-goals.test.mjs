@@ -19,7 +19,10 @@ import { PORTS, bareProject, dashboardOnFreePort, line } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const INDEX = fs.readFileSync(path.join(here, '..', 'docs', 'devteam', 'dashboard', 'index.html'), 'utf8');
+// read only where it exists: the cutover tree has no docs/devteam/dashboard/, and a read here would fail the
+// whole file there, its module cases too; only the shell blocks' case reads it (and hub.html, in its body)
+const INDEX_FILE = path.join(here, '..', 'docs', 'devteam', 'dashboard', 'index.html');
+const INDEX = fs.existsSync(INDEX_FILE) ? fs.readFileSync(INDEX_FILE, 'utf8') : '';
 const LIB = path.join(here, '..', 'apps', 'dashboard', 'lib-dist', 'lib');
 const GOALS_BLOCK = path.join(LIB, 'goals-block.js'), HELLO = path.join(LIB, 'overview-hello.js'), SCORE = path.join(LIB, 'overview-score.js');
 // with no lib-dist/ build, the module cases skip locally; under CI the file fails
