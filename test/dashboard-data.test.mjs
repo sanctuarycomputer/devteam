@@ -480,7 +480,7 @@ test('every kit setting, grouped, named, with no secret shown', { timeout: 30000
     'sensor_scrub',
   ]);
   // kit-162 moved `recurring` out of SETTINGS_DEFAULTS into project/recurring.json: one fewer than main's count
-  assert.equal(union.size, 56, 'every setting the kit reads, 56 today (kit-103: responder, responder_command; kit-288: next_move_owed_minutes, next_move_stall_hours; kit-109: session_threads; kit-953: package_name, alpha)');
+  assert.equal(union.size, 57, 'every setting the kit reads, 57 today (kit-103: responder, responder_command; kit-288: next_move_owed_minutes, next_move_stall_hours; kit-109: session_threads; kit-953: package_name, alpha; kit-1050: package_source)');
   // every direct read names a key in the union (spec §6, F3-3: its reach)
   const reads = [...src.matchAll(/loadSettings\(\)\.([a-z_]+)/g), ...src.matchAll(/settingsAt\([^)]*\)\??\.([a-z_]+)/g)].map((m) => m[1]);
   assert.ok(reads.length > 50, `the read sites found (${reads.length})`);
@@ -537,7 +537,7 @@ test('every kit setting, grouped, named, with no secret shown', { timeout: 30000
   const all = data(F).settings_all;
   assert.ok(Array.isArray(all), 'settings_all');
   // keys
-  assert.equal(all.length, 56);
+  assert.equal(all.length, 57);
   assert.deepEqual(new Set(all.map((e) => e.key)), union);
   // order: each group once, in the page's order
   const groups = all.map((e) => e.group).filter((g, i, a) => g !== a[i - 1]);
@@ -545,7 +545,7 @@ test('every kit setting, grouped, named, with no secret shown', { timeout: 30000
   // the show kinds (F3-4)
   const kinds = {};
   for (const e of all) kinds[e.shown] = (kinds[e.shown] ?? 0) + 1;
-  assert.deepEqual(kinds, { value: 39, hidden: 7, names: 7, count: 3 }); // kit-162: recurring left SETTINGS_DEFAULTS (it was a names kind)
+  assert.deepEqual(kinds, { value: 40, hidden: 7, names: 7, count: 3 }); // kit-162: recurring left SETTINGS_DEFAULTS (it was a names kind)
   for (const e of all) {
     for (const f of ['key', 'group', 'name', 'description', 'shown', 'value', 'set', 'default', 'owner_only']) assert.ok(f in e, `${e.key} has ${f}`);
     assert.equal(e.set, mainKeys.has(e.key), `${e.key}: set is whether main's file has it`);
@@ -718,7 +718,7 @@ async function zkSettle(dir, ms, said) {
   }
 }
 
-test('kit-595: one build as the dashboard listens; a build reused for 20 s after it ends, then a new one; concurrent reads share one; no time limit by default', { timeout: 300000 }, async (t) => {
+test('kit-595: one build as the dashboard listens; a build reused for 20 s after it ends, then a new one; concurrent reads share one; a 5-minute limit by default', { timeout: 300000 }, async (t) => {
   const F = fleetFixture('dd-reuse');
   const dir = path.join(F.base, 'probe');
   fs.mkdirSync(dir);
@@ -789,8 +789,8 @@ test('kit-595: one build as the dashboard listens; a build reused for 20 s after
   assert.ok(seen, `a read 3 s after the last build, once the preview tick saw a new record, has it (${builds(dir).length - n4} builds since)`);
   assert.equal(builds(dir).length, n4 + 1, 'from one new build');
 
-  // (3d) no time limit on a build by default (DEVTEAM_DASHBOARD_DATA_TIMEOUT_MS sets one); killed with SIGKILL if one is set
-  for (const k of builds(dir)) assert.deepEqual([k.timeout, k.kill], [0, 'SIGKILL'], `build at fake ${k.at} ms: no time limit`);
+  // (3d) a build is stopped after 5 minutes by default (DEVTEAM_DASHBOARD_DATA_TIMEOUT_MS sets another, 0 none), with SIGKILL: a hung one can't hold the slot for good
+  for (const k of builds(dir)) assert.deepEqual([k.timeout, k.kill], [300000, 'SIGKILL'], `build at fake ${k.at} ms: a 5-minute limit`);
   assert.equal(log(), log0, 'nothing wrote run/log meanwhile (a change there would make a build stale, not old)');
   assert.deepEqual(zkLines(path.join(dir, 'errors')), [], 'no timer threw');
 });
