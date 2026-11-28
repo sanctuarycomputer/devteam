@@ -35291,10 +35291,11 @@ function packagePinFindings(add, now = Date.now()) {
 //    <resolved>.sigstore.json. A 404 is unpublished ({ unpublished: true, refused: no-asset or
 //    no-bundle }), no answer unreachable, too-big as above, and any other refusal download.
 //  5 bundle: the asset is one JSON bundle with a dsseEnvelope; slsa: its statement is SLSA v1.
-//  9 then inclusion: the tlog entry's inclusionProof hashes (RFC 6962) from its canonicalizedBody at
+//  9b inclusion: the tlog entry's inclusionProof hashes (RFC 6962) from its canonicalizedBody at
 //    inclusionProof.logIndex (Rekor v1's shard-local index, not logIndex) to rootHash at treeSize, and
-//    its checkpoint is a signed note naming the trust root's log (rekor.name) whose size and root are
-//    the proof's, signed by that log's key under its name (key hint and signature): sigstore-js's check, with the origin named too. The
+//    its checkpoint is a signed note whose origin names the trust root's log (rekor.name), whose size
+//    and root are the proof's, and whose signature line is that exact name, with that log's key hint
+//    and a signature by its key: sigstore-js's check, with the origin and the exact name added. The
 //    checkpoint is signed by the same key as the signed entry timestamp, and no consistency proof or
 //    witness is read, so this adds little over guard 9.
 // 10 digest: the pack's sha512 is the integrity, and exactly one subject's digest.sha256 is its sha256.
@@ -35472,7 +35473,7 @@ function packageProvenance({ name, version, integrity, resolved, pack } = {}) {
     const no = (why) => refuse('inclusion', why);
     const logName = trust.rekor.name;
     const p = t.inclusionProof;
-    const dec = (v) => (/^(?:0|[1-9][0-9]{0,18})$/.test(String(v)) ? BigInt(String(v)) : null);
+    const dec = (v) => (typeof v === 'string' && /^(?:0|[1-9][0-9]{0,18})$/.test(v) ? BigInt(v) : null);
     const h32 = (s) => (b64(s) && Buffer.from(s, 'base64').length === 32 ? Buffer.from(s, 'base64') : null);
     if (typeof logName !== 'string' || logName === '' || /\s/.test(logName)) return no('the trust root names no log (rekor.name) for its checkpoints');
     if (!p || typeof p !== 'object') return no("the log's entry has no inclusion proof (the kit reads Rekor v1's entries only)");
