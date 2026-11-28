@@ -22686,7 +22686,7 @@ const HUB_ACTIONS = {
 // breaks a rule is closed with the contract's code; a throw closes only its own connection (1011).
 // `okHost(host)` is the server's own Host check; `ownerCwd` where `git config user.name` names the
 // owner; `draining()` true while the dashboard hands over to a new kit (an upgrade then gets 503).
-function presenceRelay({ hub = false, okHost, ownerCwd, draining = () => false } = {}) {
+function presenceRelay({ okHost, ownerCwd, draining = () => false } = {}) {
   const AT_KEYS = ['page', 'tab', 'peek', 'art', 'thread'];
   const AT_PART = /^[A-Za-z0-9._:@/-]{1,120}$/;
   const ID_RE = /^[A-Za-z0-9._:@/-]{1,64}$/;
@@ -22960,9 +22960,9 @@ function presenceRelay({ hub = false, okHost, ownerCwd, draining = () => false }
       const ps = peopleList().filter((p) => p.conns.some((x) => x.visible));
       return { present: ps.slice(0, L.present).map(({ id, name, level }) => ({ id, name, level })), present_more: Math.max(0, ps.length - L.present) };
     },
-    // the log grew: a changed at once, then at most one each 500 ms, never dropped; the hub sends none
+    // what the pages read grew (a dashboard's log, the hub's threads with the operator): a changed at
+    // once, then at most one each 500 ms, never dropped. The hub never calls it for a project's log.
     changed() {
-      if (hub) return;
       if (chg.open) { chg.pending = true; return; }
       sendChanged();
       changedWindow();
@@ -22980,10 +22980,14 @@ function presenceRelay({ hub = false, okHost, ownerCwd, draining = () => false }
 // still seen within a second. A difference is all that counts, so a lock file, or an event with
 // nothing new, is nothing. look() is also run by each /api/data read, so a change the watch hasn't
 // delivered yet still counts. Returns { look, tick, close }.
-function presenceChanged(dir, onChange) {
+// With `file`, one file in `dir` is watched instead, by its size and mtime (it may be rewritten at
+// the same size): a session's thread-working mark, the hub's threads with the operator. Only an
+// event naming it (or naming nothing) prompts a look, so a busy folder such as run/ costs little.
+function presenceChanged(dir, onChange, { file = null } = {}) {
   let seen = null;
   let watcher = null;
   const sig = () => {
+    if (file) { try { const st = fs.statSync(path.join(dir, file)); return `${st.size}:${st.mtimeMs}`; } catch { return '-'; } }
     let names;
     try { names = fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).sort(); } catch { return ''; }
     return names.map((f) => { try { return `${f}:${fs.statSync(path.join(dir, f)).size}`; } catch { return `${f}:-`; } }).join('|');
@@ -22998,7 +23002,7 @@ function presenceChanged(dir, onChange) {
   const watch = () => {
     if (watcher) return;
     try {
-      watcher = fs.watch(dir, { persistent: false }, () => look());
+      watcher = fs.watch(dir, { persistent: false }, (_, name) => { if (!file || !name || String(name) === file) look(); });
       watcher.on('error', close);
     } catch { watcher = null; }
   };
@@ -23120,9 +23124,14 @@ function startHub(log, { kit = null, image = false, standalone = false } = {}) {
   let stopped = false;
   const hubDir = () => laptopUploadsDir({ hub: true });
   const bodyMs = uploadLimits().bodyMs;
-  // live presence on the hub's own pages (presence@1): its people, never a changed
-  const presence = presenceRelay({ hub: true, okHost: ownHost, ownerCwd: actionCwd });
-  const handle = { close() { stopped = true; clearTimeout(again); recorder.stop(); health.stop(); presence.closeAll(1001); current?.close(); current?.closeIdleConnections?.(); current = null; } };
+  // live presence on the hub's own pages (presence@1): its people, and a changed when its threads
+  // with the operator change (their store's file), so the dock shows a reply when it is written; a
+  // project's log is its own dashboard's to tell, never the hub's
+  const presence = presenceRelay({ okHost: ownHost, ownerCwd: actionCwd });
+  const threadsWatch = presenceChanged(operatorDir(), () => presence.changed(), { file: path.basename(operatorThreadsFile()) });
+  const threadsTick = setInterval(threadsWatch.tick, 1000);
+  threadsTick.unref();
+  const handle = { close() { stopped = true; clearTimeout(again); clearInterval(threadsTick); threadsWatch.close(); recorder.stop(); health.stop(); presence.closeAll(1001); current?.close(); current?.closeIdleConnections?.(); current = null; } };
   const tryListen = () => {
     if (stopped) return;
     const hub = trackRequests(http.createServer(async (req, res) => {
@@ -31583,6 +31592,10 @@ async function cmdDashboard() {
   // ms), and the kept /api/data build is stale (dataEpoch)
   const logWatch = presenceChanged(liveLogDir(), () => { dataEpoch += 1; presence.changed(); });
   every(logWatch.tick, 1000);
+  // a session's "picked it up" or "is responding…" (thread-working.json) is no log line, but the card
+  // shows it from /api/threads: told the same way, so it shows when it is set, not at the next poll
+  const workingWatch = presenceChanged(path.dirname(THREAD_WORKING_FILE), () => presence.changed(), { file: path.basename(THREAD_WORKING_FILE) });
+  every(workingWatch.tick, 1000);
   const D = dashContext({ log, page, pageCsp, run, describing, versioning, remote, runAction, ID, autonomyArgs, ACTIONS, ACTION_MS, ACTION_JSON, send, refreshHello, helloBody, previewStage, stageFrames, dashboardData, threadsRead, supervisorPane, supervisorAsks, sessionPrompts, paneToken, paneTokenOk, paneNonces, ownerSettingNonces, paneAnswer, logWatch, get port() { return port; }, get lastData() { return lastData; }, get lastAsOf() { return lastAsOf; }, get lastTook() { return lastTook; }, get building() { return build && build.finished === null ? build.started : null; }, get failedSince() { return failedSince; }, get lastEpoch() { return lastEpoch; }, get actedEpoch() { return actedEpoch; }, set actedEpoch(v) { actedEpoch = v; }, get dataEpoch() { return dataEpoch; }, set dataEpoch(v) { dataEpoch = v; }, get paneAnswering() { return paneAnswering; }, set paneAnswering(v) { paneAnswering = v; } });
   // A throw out of any route is that request's failure (dashRequestFailed), never the dashboard's
   // stop: a rejection out of this async handler would reach processLog, which exits.
@@ -31686,6 +31699,7 @@ async function cmdDashboard() {
     presence.closeAll(1001);
     // stopTimers stops its tick, not its fs.watch handle; a failed respawn's first tick starts it again
     logWatch.close();
+    workingWatch.close();
     for (const name of [...relays.keys()]) relayClose(name);
     server.close();
     await drained();
