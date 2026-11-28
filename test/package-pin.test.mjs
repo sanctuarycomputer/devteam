@@ -11,6 +11,12 @@ import vm from 'node:vm';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { kit, bareProject } from './lib/kit.mjs';
 import { startFakeRegistry, FIXTURES, NAME, PUBLIC } from './lib/fake-registry.mjs';
+// kit-1053: package pin's GitHub form (kit-install@2), tests G1 to G8 below
+import crypto from 'node:crypto';
+import http from 'node:http';
+import zlib from 'node:zlib';
+import { spawn } from 'node:child_process';
+import { GITHUB_REPO, packName, releaseUrl } from './lib/fake-registry.mjs';
 
 const SRC = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-package-pin-'));
@@ -347,4 +353,311 @@ test('C10 docs/devteam/.gitignore holds .kit beside run/: a file under .kit and 
   const lines = fs.readFileSync(path.join(kit, '.gitignore'), 'utf8').split('\n');
   assert.ok(lines.includes('run/'), 'C10 run/ is still there');
   assert.ok(lines.includes('.kit'), 'C10 the line is .kit, with no slash');
+});
+
+// ---- kit-1053: the GitHub form (kit-install@2) ---------------------------------------------------
+// With main's package_source github, package pin fetches <pack> from main's upstream_repo's release
+// v<version> through githubAsset, reads it with packManifest, and writes packagePinPair's GitHub form.
+// Checks are numbered as in the ticket's spec (G1 to G8).
+const sri = (b) => `sha512-${crypto.createHash('sha512').update(b).digest('base64')}`;
+const tgzOf = (v) => fs.readFileSync(path.join(FIXTURES, 'registry', `devteam-${v}.tgz`));
+const assetPath = (version, repo = GITHUB_REPO) => `/${repo}/releases/download/v${version}/${packName(NAME, version)}`;
+// the pair a GitHub-form pin of these bytes is
+const ghPair = (version, bytes, layout, repo = GITHUB_REPO) => ({ ...packagePinPair({ name: NAME, version, integrity: sri(bytes), resolved: releaseUrl(repo, version, packName(NAME, version)), layout }) });
+// main's settings with these keys set, committed and pushed
+const onMain = (I, kv) => {
+  for (const [k, v] of Object.entries(kv)) I.settle(k, v);
+  I.g(['commit', '-qam', `settings ${Object.keys(kv).join(' ')}`]);
+  I.g(['push', '-q', 'origin', 'main']);
+};
+// a github instance: main's package_source is github
+const ghInstance = (name, extra = {}) => { const I = instance(name); onMain(I, { package_source: 'github', ...extra }); return I; };
+const ghAsked = (reg) => reg.requests().filter((q) => q.url.includes('/releases/download/') || q.url.startsWith('/-/githubusercontent/'));
+// the kit run without blocking this process, for a server of the test's own in it
+const dtAsync = (I, args, env) => new Promise((resolve) => {
+  const c = spawn(process.execPath, [path.join(I.kitDir, 'scripts', 'devteam.mjs'), ...args], { cwd: I.root, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  let stdout = '', stderr = '';
+  c.stdout.on('data', (d) => { stdout += d; });
+  c.stderr.on('data', (d) => { stderr += d; });
+  const t = setTimeout(() => c.kill('SIGKILL'), 300000);
+  c.on('close', (status) => { clearTimeout(t); resolve({ status, stdout, stderr }); });
+});
+// a fixture pack (0.101.0's) whose package/package.json is edit(its manifest), its description dropped
+// and the JSON padded with spaces to the entry's own size, so every tar header stays node-tar's own
+function craft(edit) {
+  const tar = Buffer.from(zlib.gunzipSync(tgzOf('0.101.0')));
+  for (let o = 0; o + 512 <= tar.length;) {
+    const h = tar.subarray(o, o + 512);
+    if (h.every((b) => b === 0)) break;
+    const name = h.subarray(0, 100).toString('utf8').replace(/\0.*$/s, '');
+    const size = parseInt(h.subarray(124, 136).toString('latin1').replace(/\0.*$/s, '').trim() || '0', 8);
+    if (name === 'package/package.json') {
+      const { description, ...old } = JSON.parse(tar.subarray(o + 512, o + 512 + size).toString('utf8'));
+      const next = Buffer.from(JSON.stringify(edit(old)));
+      assert.ok(next.length <= size, `craft: the edited manifest fits its entry (${next.length} of ${size} bytes)`);
+      Buffer.concat([next, Buffer.alloc(size - next.length, ' ')]).copy(tar, o + 512);
+      return zlib.gzipSync(tar);
+    }
+    o += 512 + Math.ceil(size / 512) * 512;
+  }
+  throw new Error('craft: no package/package.json in the fixture pack');
+}
+// a loopback "github.com" of the test's own: path -> bytes, 200 at once, else 404
+async function packServer() {
+  const packs = new Map();
+  const asked = [];
+  const s = http.createServer((req, res) => {
+    asked.push({ url: req.url, authorization: req.headers.authorization ?? null });
+    const b = packs.get(req.url);
+    if (!b) { res.writeHead(404, { 'content-type': 'text/plain' }); return res.end('Not Found'); }
+    res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': b.length });
+    res.end(b);
+  });
+  await new Promise((r) => s.listen(0, '127.0.0.1', r));
+  return { url: `http://127.0.0.1:${s.address().port}/`, packs, asked, close: () => new Promise((r) => { s.closeAllConnections?.(); s.close(r); }) };
+}
+const SENTINEL = { 'package.json': '{"sentinel":"package.json"}\n', 'package-lock.json': '{"sentinel":"lock"}\n' };
+const plant = (I) => { for (const f of PAIR) fs.writeFileSync(path.join(I.kitDir, f), SENTINEL[f]); };
+
+test('G1 with main\'s package_source github, package pin fetches the release\'s pack and writes the GitHub form, asking npm nothing', async () => {
+  const I = ghInstance('g1');
+  const reg = await startFakeRegistry();
+  try {
+    const env = reg.env(I.clean);
+    for (const [version, layout] of [['0.101.0', 1], ['1.0.0', 2]]) {
+      const before = reg.requests().length;
+      const r = I.dt(['package', 'pin', `v${version}`], env);
+      assert.equal(r.status, 0, `G1 v${version}: exit 0 (${r.stderr})`);
+      assert.deepEqual(I.pair(), ghPair(version, tgzOf(version), layout), `G1 v${version}: the pair is packagePinPair's GitHub form, the pack's sha512 and its layout`);
+      assert.ok(r.stdout.includes(`package pin v${version}: pinned ${NAME}@${version} (layout ${layout}, sha512-`) && r.stdout.includes(releaseUrl(GITHUB_REPO, version, packName(NAME, version))), `G1 v${version}: the line names the pin and the release URL (${r.stdout})`);
+      // githubAsset's transport: the release URL, then its redirect to the asset host's stand-in, as devteam,
+      // with no token; the pack, then the bundle beside it (a release must hold both)
+      const asked = reg.requests().slice(before);
+      const stand = (f) => `/-/githubusercontent/release-assets.githubusercontent.com/github-production-release-asset/${version}/${f}`;
+      const pack = packName(NAME, version);
+      assert.deepEqual(asked.map((q) => q.url.replace(/\?.*$/, '')), [assetPath(version), stand(pack), `${assetPath(version)}.sigstore.json`, stand(`${pack}.sigstore.json`)], `G1 v${version}: the pack, then its bundle, each fetched once through its redirect, and nothing else`);
+      for (const q of asked) { assert.equal(q.authorization, null, 'G1 no Authorization header'); assert.equal(q['user-agent'], 'devteam', 'G1 githubAsset\'s user-agent'); }
+      const o = I.observations().filter((x) => x.kind === 'package-pinned' && x.subject === `package:v${version}`).pop();
+      assert.ok(o && o.detail.endsWith(` from ${releaseUrl(GITHUB_REPO, version, pack)}`), `G1 v${version}: the package-pinned observation names the release URL`);
+    }
+    assert.equal(reg.calls().length, 0, 'G1 npm is never run for the GitHub form');
+    // no npm on PATH: the GitHub form needs none
+    const bin = scratch('g1-git-only');
+    fs.symlinkSync(GIT, path.join(bin, 'git'));
+    for (const f of PAIR) fs.rmSync(path.join(I.kitDir, f));
+    const r = I.dt(['package', 'pin', 'v0.101.0'], { ...env, PATH: bin });
+    assert.equal(r.status, 0, `G1 no npm on PATH: exit 0 (${r.stderr}${r.stdout})`);
+    assert.deepEqual(I.pair(), ghPair('0.101.0', tgzOf('0.101.0'), 1), 'G1 no npm on PATH: pinned all the same');
+  } finally { await reg.close(); }
+});
+
+test('G2 a DEVTEAM_GITHUB_DOWNLOAD that is not a loopback origin stops the pin before any request', async () => {
+  const I = ghInstance('g2');
+  const reg = await startFakeRegistry();
+  try {
+    for (const bad of ['http://localhost:1/', 'https://127.0.0.1:1/', 'http://127.0.0.1:0/', `${reg.url}x`, reg.url.slice(0, -1), 'https://github.com/']) {
+      const r = I.dt(['package', 'pin', 'v0.101.0'], { ...reg.env(I.clean), DEVTEAM_GITHUB_DOWNLOAD: bad });
+      assert.equal(r.status, 1, `G2 ${bad}: exit 1 (${r.stdout})`);
+      assert.match(r.stderr, /DEVTEAM_GITHUB_DOWNLOAD/, `G2 ${bad}: names the variable`);
+    }
+    assert.equal(ghAsked(reg).length, 0, 'G2 no request');
+    assert.equal(reg.calls().length, 0, 'G2 no npm call');
+    assert.deepEqual(I.pair(), { 'package.json': null, 'package-lock.json': null }, 'G2 nothing written');
+  } finally { await reg.close(); }
+});
+
+test('G3 the pin is the pack\'s own manifest and bytes, read with packManifest: its layout and its sha512, an empty dependencies object taken', async () => {
+  const I = ghInstance('g3');
+  const reg = await startFakeRegistry();
+  let gh = null;
+  try {
+    gh = await packServer();
+    const env = { ...reg.env(I.clean), DEVTEAM_GITHUB_DOWNLOAD: gh.url };
+    // 0.101.0 is layout 1 on the registry; this pack says 2, and has the kit's own empty dependencies
+    const pack = craft((m) => ({ ...m, dependencies: {}, devteam: { layout: 2 } }));
+    gh.packs.set(assetPath('0.101.0'), pack);
+    gh.packs.set(`${assetPath('0.101.0')}.sigstore.json`, Buffer.from('{}\n'));
+    const r = await dtAsync(I, ['package', 'pin', 'v0.101.0'], env);
+    assert.equal(r.status, 0, `G3 exit 0 (${r.stderr})`);
+    assert.deepEqual(I.pair(), ghPair('0.101.0', pack, 2), 'G3 the layout and integrity are the pack\'s own, not the registry\'s');
+    assert.deepEqual(gh.asked.map((q) => q.url), [assetPath('0.101.0'), `${assetPath('0.101.0')}.sigstore.json`], 'G3 the requests are the release\'s pack and its bundle');
+    assert.equal(reg.calls().length, 0, 'G3 npm is never asked for a manifest');
+  } finally { await gh?.close(); await reg.close(); }
+});
+
+test('G4 package_source and upstream_repo are read from main\'s settings, never the working tree\'s', async () => {
+  const I = instance('g4');
+  const reg = await startFakeRegistry();
+  try {
+    const env = reg.env(I.clean);
+    const npmPair = (await expected(reg, '0.101.0')).pair;
+    // github in the working tree only: npm, as today
+    I.settle('package_source', 'github');
+    let asked = ghAsked(reg).length;
+    let r = I.dt(['package', 'pin', 'v0.101.0'], env);
+    assert.equal(r.status, 0, `G4 working tree github: exit 0 (${r.stderr})`);
+    assert.deepEqual(I.pair(), npmPair, 'G4 a working-tree package_source is not read: the npm form');
+    assert.equal(ghAsked(reg).length, asked, 'G4 the npm form asks GitHub nothing');
+    // committed on main: the GitHub form
+    I.g(['commit', '-qam', 'package_source']);
+    I.g(['push', '-q', 'origin', 'main']);
+    r = I.dt(['package', 'pin', 'v0.101.0'], env);
+    assert.equal(r.status, 0, `G4 main github: exit 0 (${r.stderr})`);
+    assert.deepEqual(I.pair(), ghPair('0.101.0', tgzOf('0.101.0'), 1), 'G4 main\'s package_source github: the GitHub form');
+    // another upstream_repo in the working tree only: still main's
+    I.settle('upstream_repo', 'acme/devteam');
+    let before = reg.requests().length;
+    r = I.dt(['package', 'pin', 'v0.101.0'], env);
+    assert.equal(r.status, 0, `G4 working tree upstream_repo: exit 0 (${r.stderr})`);
+    assert.equal(reg.requests()[before]?.url, assetPath('0.101.0'), 'G4 a working-tree upstream_repo is not read');
+    // committed: the release of acme/devteam is asked for, which the fake hasn't (unpublished)
+    I.g(['commit', '-qam', 'upstream_repo']);
+    I.g(['push', '-q', 'origin', 'main']);
+    before = reg.requests().length;
+    r = I.dt(['package', 'pin', 'v0.101.0'], env);
+    assert.equal(reg.requests()[before]?.url, assetPath('0.101.0', 'acme/devteam'), 'G4 main\'s upstream_repo names the release asked for');
+    assert.equal(r.status, 0, `G4 acme/devteam: exit 0 (${r.stderr})`);
+    assert.match(r.stdout, /skipped \(unpublished\)/, 'G4 acme/devteam has no such release: unpublished');
+    // npm named on main: the npm form again
+    onMain(I, { package_source: 'npm', upstream_repo: GITHUB_REPO });
+    for (const f of PAIR) fs.rmSync(path.join(I.kitDir, f));
+    asked = ghAsked(reg).length;
+    r = I.dt(['package', 'pin', 'v0.101.0'], env);
+    assert.equal(r.status, 0, `G4 main npm: exit 0 (${r.stderr})`);
+    assert.deepEqual(I.pair(), npmPair, 'G4 main\'s package_source npm: the npm form');
+    assert.equal(ghAsked(reg).length, asked, 'G4 main\'s package_source npm asks GitHub nothing');
+    // the npm form's line and log are today's: no source named
+    assert.match(r.stdout, /package pin v0\.101\.0: pinned @sanctuarycomputer\/devteam@0\.101\.0 \(layout 1, sha512-[A-Za-z0-9+/]{12}…\) in docs\/devteam\/package\.json and package-lock\.json\n?$/, 'G4 the npm form\'s line is today\'s');
+    const o = I.observations().filter((x) => x.kind === 'package-pinned' && x.subject === 'package:v0.101.0').pop();
+    assert.equal(o?.detail, 'package pin v0.101.0: pinned @sanctuarycomputer/devteam@0.101.0, layout 1', 'G4 the npm form\'s package-pinned detail is today\'s');
+    // package_source unset on main: the default, npm, asking GitHub nothing
+    const U = instance('g4-unset');
+    const block = /```json devteam\s*\n([\s\S]*?)\n```/.exec(fs.readFileSync(path.join(U.root, 'docs/devteam/project/settings.md'), 'utf8'))[1];
+    assert.equal('package_source' in JSON.parse(block), false, 'G4 a fresh instance\'s main sets no package_source');
+    asked = ghAsked(reg).length;
+    r = U.dt(['package', 'pin', 'v0.101.0'], reg.env(U.clean));
+    assert.equal(r.status, 0, `G4 main unset: exit 0 (${r.stderr})`);
+    assert.deepEqual(U.pair(), npmPair, 'G4 package_source unset: the npm form');
+    assert.equal(ghAsked(reg).length, asked, 'G4 package_source unset asks GitHub nothing');
+  } finally { await reg.close(); }
+});
+
+test('G5 a missing asset is skipped as unpublished, no answer as unreachable: exit 0, the files as they were, an observation and a finding naming the cause', async () => {
+  const I = ghInstance('g5');
+  const reg = await startFakeRegistry();
+  const cases = [
+    { tag: 'v0.101.0', cause: 'unpublished', githubFail: 'no-asset' },
+    // a half-uploaded release: the pack is there, its bundle isn't (design, "A half-uploaded release")
+    { tag: 'v0.100.0', cause: 'unpublished', githubFail: 'no-bundle', file: `${packName(NAME, '0.100.0')}.sigstore.json` },
+    { tag: 'v9.9.9', cause: 'unpublished' },
+    { tag: 'v0.100.0', cause: 'unreachable', fail: 'unreachable' },
+    { tag: 'v1.0.0', cause: 'unreachable', fail: 'server-error' },
+    { tag: 'v0.99.0', cause: 'unreachable', githubFail: 'rate-limited' },
+    { tag: 'v0.101.0', cause: 'unreachable', githubFail: 'no-answer' },
+  ];
+  try {
+    for (const c of cases) {
+      plant(I);
+      await reg.fail(c.fail ?? null);
+      await reg.githubFail(c.githubFail ?? null);
+      const r = I.dt(['package', 'pin', c.tag], reg.env(I.clean));
+      const what = `${c.tag} ${c.fail ?? c.githubFail ?? 'no release'}`;
+      const file = c.file ?? packName(NAME, c.tag.slice(1));
+      assert.ok(new RegExp(`package pin ${c.tag.replace(/\./g, '\\.')}: skipped \\(${c.cause}\\): .*${file.replace(/\./g, '\\.')}`).test(r.stdout), `G5 ${what}: the line names the cause and the asset (${r.stdout}${r.stderr})`);
+      assert.equal(r.status, 0, `G5 ${what}: exit 0`);
+      assert.deepEqual(I.pair(), SENTINEL, `G5 ${what}: both files as they were`);
+      const o = I.observations().filter((x) => x.kind === 'package-pin-skipped' && x.subject === `package:${c.tag}`).pop();
+      assert.ok(o && o.detail.includes(`(${c.cause})`) && o.detail.includes(file), `G5 ${what}: a package-pin-skipped observation names the cause and the asset`);
+    }
+    await reg.fail(null);
+    await reg.githubFail(null);
+    // every tag's finding, from its latest skip
+    const found = I.findings(reg.env(I.clean));
+    for (const c of new Map(cases.map((x) => [x.tag, x])).values()) assert.ok(found.some((f) => f.subject === c.tag && f.detail.includes(`(${c.cause})`)), `G5 ${c.tag}: the supervisor's findings show its latest skip (${c.cause})`);
+    assert.equal(reg.calls().length, 0, 'G5 npm is never run');
+  } finally { await reg.close(); }
+});
+
+test('G6 a pack whose name, version or layout is wrong, that has dependencies, or that isn\'t a pack is refused: exit 1, nothing written', async () => {
+  const I = ghInstance('g6');
+  const reg = await startFakeRegistry();
+  let gh = null;
+  try {
+    gh = await packServer();
+    const env = { ...reg.env(I.clean), DEVTEAM_GITHUB_DOWNLOAD: gh.url };
+    const bad = [
+      ['another name', craft((m) => ({ ...m, name: '@acme/devteam' })), /names @acme\/devteam@0\.101\.0/],
+      ['another version', craft((m) => ({ ...m, version: '0.100.0' })), /names @sanctuarycomputer\/devteam@0\.100\.0/],
+      ['layout 3', craft((m) => ({ ...m, devteam: { layout: 3 } })), /devteam\.layout/],
+      ['layout "1"', craft((m) => ({ ...m, devteam: { layout: '1' } })), /devteam\.layout/],
+      ['no devteam', craft(({ devteam, ...m }) => m), /devteam\.layout/],
+      ['dependencies', craft((m) => ({ ...m, dependencies: { a: '1.0.0' } })), /has dependencies \(dependencies\)/],
+      ['devDependencies', craft((m) => ({ ...m, devDependencies: { a: '1.0.0' } })), /devDependencies/],
+      ['optionalDependencies', craft((m) => ({ ...m, optionalDependencies: { a: '1.0.0' } })), /optionalDependencies/],
+      ['peerDependencies', craft((m) => ({ ...m, peerDependencies: { a: '1.0.0' } })), /peerDependencies/],
+      ['bundleDependencies', craft((m) => ({ ...m, bundleDependencies: ['a'] })), /bundleDependencies/],
+      ['bundledDependencies', craft((m) => ({ ...m, bundledDependencies: true })), /bundledDependencies/],
+      ['dependencies not an object', craft((m) => ({ ...m, dependencies: 'a' })), /has dependencies \(dependencies\)/],
+      ['not a pack', Buffer.from('not a gzip file\n'), /isn't a pack|is not a pack/],
+    ];
+    // the release holds a bundle, so each refusal is the pack's own
+    gh.packs.set(`${assetPath('0.101.0')}.sigstore.json`, Buffer.from('{}\n'));
+    for (const [what, bytes, says] of bad) {
+      plant(I);
+      gh.packs.set(assetPath('0.101.0'), bytes);
+      const r = await dtAsync(I, ['package', 'pin', 'v0.101.0'], env);
+      assert.equal(r.status, 1, `G6 ${what}: exit 1 (${r.stdout}${r.stderr})`);
+      assert.match(r.stderr, /package pin v0\.101\.0: refused: /, `G6 ${what}: refused`);
+      assert.match(r.stderr, says, `G6 ${what}: says why`);
+      assert.deepEqual(I.pair(), SENTINEL, `G6 ${what}: both files as they were`);
+    }
+    // a refusal logs nothing, as the npm path's refusals don't
+    assert.deepEqual(I.observations().filter((x) => /^package-pin/.test(x.kind)).map((x) => x.kind), [], 'G6 a refusal logs no package-pin observation');
+  } finally { await gh?.close(); await reg.close(); }
+});
+
+test('G7 a fetch githubAsset refuses (a 403, a redirect off GitHub, a bundle over its cap) exits 1, logged as a skip named refused, nothing written', async () => {
+  const I = ghInstance('g7');
+  const reg = await startFakeRegistry();
+  try {
+    let logged = 0;
+    for (const gf of ['forbidden', 'redirect-elsewhere', 'big-bundle']) {
+      plant(I);
+      await reg.githubFail(gf);
+      const r = I.dt(['package', 'pin', 'v0.101.0'], reg.env(I.clean));
+      assert.equal(r.status, 1, `G7 ${gf}: exit 1 (${r.stdout}${r.stderr})`);
+      assert.match(r.stderr, /package pin v0\.101\.0: skipped \(refused\): /, `G7 ${gf}: the line names it refused`);
+      assert.deepEqual(I.pair(), SENTINEL, `G7 ${gf}: both files as they were`);
+      const refused = () => I.observations().filter((x) => x.kind === 'package-pin-skipped' && x.subject === 'package:v0.101.0' && x.detail.includes('(refused)')).length;
+      assert.equal(refused(), logged + 1, `G7 ${gf}: logged as a skip of its own, so it shows`);
+      logged += 1;
+    }
+  } finally { await reg.close(); }
+});
+
+test('G8 a package_source that is neither github nor npm, or an upstream_repo that isn\'t <owner>/<repo>, exits 1 before any request', async () => {
+  const I = instance('g8');
+  const reg = await startFakeRegistry();
+  try {
+    const env = reg.env(I.clean);
+    const cases = [
+      [{ package_source: 'gitlab' }, /package_source/],
+      [{ package_source: 'GitHub' }, /package_source/],
+      [{ package_source: null }, /package_source/],
+      [{ package_source: 'github', upstream_repo: 'devteam' }, /upstream_repo/],
+      [{ package_source: 'github', upstream_repo: '../devteam' }, /upstream_repo/],
+      [{ package_source: 'github', upstream_repo: 'a/b/c' }, /upstream_repo/],
+      [{ package_source: 'github', upstream_repo: 'acme/..' }, /upstream_repo/],
+      [{ package_source: 'github', upstream_repo: 42 }, /upstream_repo/],
+    ];
+    for (const [kv, says] of cases) {
+      onMain(I, kv);
+      const r = I.dt(['package', 'pin', 'v0.101.0'], env);
+      assert.equal(r.status, 1, `G8 ${JSON.stringify(kv)}: exit 1 (${r.stdout}${r.stderr})`);
+      assert.match(r.stderr, says, `G8 ${JSON.stringify(kv)}: names the setting`);
+    }
+    assert.equal(ghAsked(reg).length, 0, 'G8 no request');
+    assert.equal(reg.calls().length, 0, 'G8 no npm call');
+    assert.deepEqual(I.pair(), { 'package.json': null, 'package-lock.json': null }, 'G8 nothing written');
+  } finally { await reg.close(); }
 });

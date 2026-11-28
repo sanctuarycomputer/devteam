@@ -742,6 +742,11 @@ const SETTINGS_DEFAULTS = {
   hold_review_days: 14,
   // How long `ack` sets a finding aside; it comes back sooner if its subject changes.
   finding_ack_hours: 24,
+  // How many times a finding may be set aside in one run before the supervisor's ack is refused and the
+  // finding is high again; 0 refuses every supervisor ack. The supervisor's own setting, like the other
+  // timings: a signal that renewing isn't working, not a line the owner draws. A value that isn't a
+  // number of zero or more counts as the default.
+  ack_budget: 3,
   // A move the supervisor holds is owed past this many minutes, and any move is stalled past this many
   // hours (the next-move table, its flag); a value that isn't a number of zero or more counts as the default.
   next_move_owed_minutes: 60,
@@ -898,6 +903,7 @@ const SETTINGS_WORDS = Object.freeze({
   question_default_after_hours: ['Questions and findings', 'A default applies after', 'hours before a question with a default takes it', 'value'],
   owner_absence_days: ['Questions and findings', 'Alert on a waiting question after', 'days a question with no default may hold up work before the hub alerts you', 'value'],
   finding_ack_hours: ['Questions and findings', 'A finding set aside for', 'hours a set-aside finding stays quiet, unless its subject changes; a merge on a main stays set aside for good', 'value'],
+  ack_budget: ['Questions and findings', 'Set-asides before the owner', "times a finding may be set aside before it is high again and only the owner may set it aside; 0: only the owner ever may", 'value'],
   next_move_owed_minutes: ['Questions and findings', 'A move owed after', "minutes a next move the supervisor holds may wait before it is owed", 'value'],
   next_move_stall_hours: ['Questions and findings', 'A move stalled after', 'hours any next move may stay the same before it is stalled, whoever holds it', 'value'],
   upstream_repo: ['Upstream and releases', 'Kit source', 'where new devteam releases come from', 'hidden'],
@@ -925,7 +931,7 @@ const settingNum = (v) => v === null || Number.isFinite(v);
 const settingName = (v) => v === null || (typeof v === 'string' && /^[A-Za-z0-9._/-]{1,100}$/.test(v));
 const settingLines = (v) => Array.isArray(v) && v.every((s) => typeof s === 'string' && s.length <= 100 && !UNSAFE_TEXT.test(s));
 const SETTING_SHAPES = Object.freeze({
-  ...Object.fromEntries(['max_active_tickets', 'max_active_per_component', 'max_active_planners', 'machine_memory_ceiling', 'browser_idle_minutes', 'tick_minutes', 'stale_after_minutes', 'dashboard_port', 'slow_gate_minutes', 'hold_review_days', 'question_default_after_hours', 'owner_absence_days', 'finding_ack_hours', 'next_move_owed_minutes', 'next_move_stall_hours', 'upstream_check_hours', 'incident_slots', 'retro_every_days', 'research_every_days'].map((k) => [k, settingNum])),
+  ...Object.fromEntries(['max_active_tickets', 'max_active_per_component', 'max_active_planners', 'machine_memory_ceiling', 'browser_idle_minutes', 'tick_minutes', 'stale_after_minutes', 'dashboard_port', 'slow_gate_minutes', 'hold_review_days', 'question_default_after_hours', 'owner_absence_days', 'finding_ack_hours', 'ack_budget', 'next_move_owed_minutes', 'next_move_stall_hours', 'upstream_check_hours', 'incident_slots', 'retro_every_days', 'research_every_days'].map((k) => [k, settingNum])),
   merge_admin: (v) => typeof v === 'boolean',
   responder: (v) => typeof v === 'boolean',
   session_threads: (v) => typeof v === 'boolean',
@@ -21351,6 +21357,12 @@ function collectMetrics(since, reviewsSince = 0) {
   const moves = nextMoves();
   for (const x of moveFindings(moves, f.filter((x) => !ackOf(x)), now)) add(x.severity, x.kind, x.subject, x.detail, x.suggestion);
   writeMovesCache(moves);
+  // The ack budget (next-move@1's rung 2 from acks): an ack renewed every day would set a finding aside
+  // for good. One set aside ack_budget times in its current run is spent: high, marked ack_spent, and
+  // the supervisor's next ack is refused (cmdAck), so it acts on it, holds it, or asks the owner. After
+  // the move findings, so a move's own finding counts too. A finding never set aside is never spent,
+  // whatever the budget (ackSpent).
+  for (const x of f) if (ackSpent(ackCount(x, moves, ackWindow, now), moveSetting('ack_budget'))) Object.assign(x, { severity: 'high', ack_spent: true }, x.sev !== undefined && x.sev < 3 ? { sev: 3 } : {});
   const order = { high: 0, medium: 1, low: 2 };
   const sorted = f.sort((a, b) => order[a.severity] - order[b.severity]);
   m.findings = sorted.filter((x) => !ackOf(x));
@@ -21359,6 +21371,50 @@ function collectMetrics(since, reviewsSince = 0) {
   m.unattended = unattendedHigh(m.findings, now, { record: !since });
   m.acknowledged = sorted.filter(ackOf).map((x) => { const a = ackOf(x); return { ...x, ack: { by: a.created_by, at: a.created_at, reason: a.detail, until: lasting(a) ? null : new Date(Date.parse(a.created_at) + ackWindow).toISOString() } }; });
   return m;
+}
+// How many times a finding has been set aside in its current run. A move finding's run is its move's,
+// from since; any other's starts at the first sign of it (its metrics observation, an ack) after a gap
+// longer than a live finding goes unseen (a day between observations, an ack's window, a day more for a
+// slow tick), so one that went away and came back starts again. Every finding-ack of its subject counts,
+// whoever wrote it: the supervisor's, the owner's (after one, only the owner sets it aside again) and a
+// worker's or planner's own (observe --kind finding-ack), so a session can't renew one for the supervisor.
+function ackCount(x, moves, ackWindow, now) {
+  const { acksOf, seenOf } = ackIndex();
+  const acks = acksOf.get(`${x.kind} ${x.subject}`) ?? [];
+  if (!acks.length) return 0;
+  const move = ['no-next-move', 'move-owed', 'move-stalled'].includes(x.kind) ? moves.find((m) => `${m.subject} ${m.move}:${m.ref?.id ?? ''}` === x.subject) : null;
+  let start = move ? Date.parse(move.since) : NaN;
+  if (Number.isNaN(start)) {
+    const key = `metrics:${x.kind}:${x.subject}${x.key ? `:${x.key}` : ''}`;
+    const seen = [...acks, ...(seenOf.get(key) ?? [])].filter((t) => t <= now).sort((a, b) => b - a);
+    const gap = Math.max(DAY, ackWindow) + DAY;
+    start = now;
+    for (const t of seen) { if (start - t > gap) break; start = t; }
+  }
+  return acks.filter((t) => t >= start).length;
+}
+// One pass over the observations per log read: the acks' times by subject, the metrics observations'
+// by key (ackCount, moveAcked).
+const ackIndex = () => memo('ack-index', () => {
+  const acksOf = new Map();
+  const seenOf = new Map();
+  const push = (m, k, t) => (m.get(k) ?? m.set(k, []).get(k)).push(t);
+  for (const o of logObjects('observation')) {
+    if (o.kind === 'finding-ack') push(acksOf, o.subject, Date.parse(o.created_at));
+    else if (o.source_key && o.detector === 'metrics' && o.created_by === 'supervisor') push(seenOf, o.source_key, Date.parse(o.created_at));
+  }
+  return { acksOf, seenOf };
+});
+// A finding is spent once it has been set aside ack_budget times; one never set aside is never spent,
+// so a budget of 0 makes every ack the owner's without raising findings nobody acked.
+const ackSpent = (n, budget) => n > 0 && n >= budget;
+// What the supervisor does instead of a fourth ack: act on it, a hold where one covers the finding (a
+// ticket's, by its move subject or its own id), or the owner's ack. A goal's or a question's finding,
+// or one about the box or a link, has no hold that ends it.
+function pastBudget(x) {
+  const id = /^ticket:(\S+) /.exec(x.subject)?.[1] ?? (tickets().has(x.subject) ? x.subject : null);
+  const hold = id ? `, hold the ticket with a cause or a date (ticket hold ${id} --reason "<why>" --for <cause>… [--until <YYYY-MM-DD>])` : '';
+  return `${x.kind} ${x.subject} has been set aside ${moveSetting('ack_budget')} time(s) already (ack_budget), so the supervisor doesn't set it aside again: act on it (${x.suggestion})${hold}, or ask the owner, who can (ack --owner)`;
 }
 // ack <finding-kind> <subject> --reason r [--owner]: set a metrics finding aside for
 // finding_ack_hours. The subject is the finding's, as metrics prints it.
@@ -21374,6 +21430,9 @@ function cmdAck() {
   const live = collectMetrics(0).findings.find((x) => x.kind === kind && x.subject === subject);
   if (!live) die(`no current finding ${kind} "${subject}" (devteam.mjs metrics lists them)`);
   const by = flags.owner ? ownerWriter().by : (supervisorOnly('ack'), 'supervisor');
+  // the ack budget (collectMetrics): past it, the supervisor acts, holds or asks the owner. Counted
+  // here, not read from ack_spent, so a budget of 0 refuses the first ack too.
+  if (!flags.owner && ackCount(live, nextMoves(), loadSettings().finding_ack_hours * 3600000, Date.now()) >= moveSetting('ack_budget')) die(pastBudget(live));
   // it cites what it sets aside: the finding's observations (observeFindings'), the newest 40 so the
   // line stays under LINE_MAX; the finding's key, in source_ref, joins the rest
   const key = `metrics:${kind}:${subject}`;
@@ -21472,7 +21531,7 @@ function cmdMetrics() {
     `escaped defects: ${m.escaped_defects}`,
     '',
     m.findings.length ? 'findings:' : 'findings: none',
-    ...m.findings.map((x) => `  [${x.severity}] ${x.kind}: ${x.subject} (${x.detail}) -> ${x.suggestion}`),
+    ...m.findings.map((x) => `  [${x.severity}] ${x.kind}: ${x.subject} (${x.detail}) -> ${x.ack_spent ? `set aside ${moveSetting('ack_budget')} time(s) already (ack_budget): act on it, hold it, or ask the owner; ` : ''}${x.suggestion}`),
   ].join('\n'));
 }
 
@@ -21630,7 +21689,8 @@ function holdCauseWords(ref) {
 //               next_move_stall_hours, whatever the holder; none for the rows with no next move (G20,
 //               T14), held by nobody; null otherwise, and always null when quiet
 //   rung        0 | 1 | 2 on the age ladder: 0 fresh, 1 owed, 2 stuck (stalled, or its finding or a
-//               covering finding acked three times on one subject since `since`); so an owed move is at
+//               covering finding on a subject of its own acked ack_budget times (default 3) on one
+//               subject since `since`, moveAcked()); so an owed move is at
 //               rung 1 or 2, a stalled one at 2, a quiet one stays 0
 //   chore       on a chore: move only (absent on every other): { branch: "chore-<slug>", ahead: the
 //               commits main lacks, pr: null | { number, url }, for: [ the refs from chore start --for ] }
@@ -21673,7 +21733,7 @@ const moveSetting = (key) => { const v = loadSettings()[key]; return typeof v ==
 const isoOf = (t) => new Date(t).toISOString();
 // A move's flag and rung, by its holder and age alone: none for no next move, nothing while quiet,
 // stalled past next_move_stall_hours whoever holds it, owed past next_move_owed_minutes when the
-// supervisor does. Rung 2 from acks is the age ladder's (kit-297).
+// supervisor does. Rung 2 from acks (moveAcked) is newMove's.
 function moveFlag(m) {
   if (m.quiet) return { flag: null, rung: 0 };
   if (m.holder === 'nobody') return { flag: 'none', rung: 0 };
@@ -21687,8 +21747,20 @@ function newMove(subject, title, o) {
   const f = moveFlag(m);
   // a row that is never owed (T2b) is only ever stalled; one whose wait is over (a hold's end: its
   // causes done or its date gone by) is owed at once, not after next_move_owed_minutes
-  if (o.owedNow && m.holder === 'supervisor' && !f.flag) return Object.assign(m, { flag: 'owed', rung: 1 });
-  return Object.assign(m, o.neverOwed && f.flag === 'owed' ? { flag: null, rung: 0 } : f);
+  if (o.owedNow && m.holder === 'supervisor' && !f.flag) Object.assign(m, { flag: 'owed', rung: 1 });
+  else Object.assign(m, o.neverOwed && f.flag === 'owed' ? { flag: null, rung: 0 } : f);
+  // an owed move whose finding has been acked through the budget is stuck, as a stalled one is
+  if (m.rung === 1 && moveAcked(m)) m.rung = 2;
+  return m;
+}
+// Rung 2 from acks: the move's own finding (move-owed or move-stalled on its subject) or a covering
+// finding on a subject of its own (not "*") set aside ack_budget times since the move began.
+function moveAcked(m) {
+  const { acksOf } = ackIndex();
+  const since = Date.parse(m.since);
+  const own = `${m.subject} ${m.move}:${m.ref?.id ?? ''}`;
+  const subjects = [`move-owed ${own}`, `move-stalled ${own}`, ...(m.covered_by ?? []).filter((c) => c.subject !== '*').map((c) => `${c.kind} ${c.subject}`)];
+  return subjects.some((x) => ackSpent((acksOf.get(x) ?? []).filter((t) => t >= since).length, moveSetting('ack_budget')));
 }
 // A copied move: its source's holder, since, flag and rung (and what it is, unless the row says),
 // on this subject, via the source. Never its wait: that is the held ticket's own (next-move@1).
@@ -22614,7 +22686,7 @@ const HUB_ACTIONS = {
 // breaks a rule is closed with the contract's code; a throw closes only its own connection (1011).
 // `okHost(host)` is the server's own Host check; `ownerCwd` where `git config user.name` names the
 // owner; `draining()` true while the dashboard hands over to a new kit (an upgrade then gets 503).
-function presenceRelay({ hub = false, okHost, ownerCwd, draining = () => false } = {}) {
+function presenceRelay({ okHost, ownerCwd, draining = () => false } = {}) {
   const AT_KEYS = ['page', 'tab', 'peek', 'art', 'thread'];
   const AT_PART = /^[A-Za-z0-9._:@/-]{1,120}$/;
   const ID_RE = /^[A-Za-z0-9._:@/-]{1,64}$/;
@@ -22888,9 +22960,9 @@ function presenceRelay({ hub = false, okHost, ownerCwd, draining = () => false }
       const ps = peopleList().filter((p) => p.conns.some((x) => x.visible));
       return { present: ps.slice(0, L.present).map(({ id, name, level }) => ({ id, name, level })), present_more: Math.max(0, ps.length - L.present) };
     },
-    // the log grew: a changed at once, then at most one each 500 ms, never dropped; the hub sends none
+    // what the pages read grew (a dashboard's log, the hub's threads with the operator): a changed at
+    // once, then at most one each 500 ms, never dropped. The hub never calls it for a project's log.
     changed() {
-      if (hub) return;
       if (chg.open) { chg.pending = true; return; }
       sendChanged();
       changedWindow();
@@ -22908,10 +22980,14 @@ function presenceRelay({ hub = false, okHost, ownerCwd, draining = () => false }
 // still seen within a second. A difference is all that counts, so a lock file, or an event with
 // nothing new, is nothing. look() is also run by each /api/data read, so a change the watch hasn't
 // delivered yet still counts. Returns { look, tick, close }.
-function presenceChanged(dir, onChange) {
+// With `file`, one file in `dir` is watched instead, by its size and mtime (it may be rewritten at
+// the same size): a session's thread-working mark, the hub's threads with the operator. Only an
+// event naming it (or naming nothing) prompts a look, so a busy folder such as run/ costs little.
+function presenceChanged(dir, onChange, { file = null } = {}) {
   let seen = null;
   let watcher = null;
   const sig = () => {
+    if (file) { try { const st = fs.statSync(path.join(dir, file)); return `${st.size}:${st.mtimeMs}`; } catch { return '-'; } }
     let names;
     try { names = fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).sort(); } catch { return ''; }
     return names.map((f) => { try { return `${f}:${fs.statSync(path.join(dir, f)).size}`; } catch { return `${f}:-`; } }).join('|');
@@ -22926,7 +23002,7 @@ function presenceChanged(dir, onChange) {
   const watch = () => {
     if (watcher) return;
     try {
-      watcher = fs.watch(dir, { persistent: false }, () => look());
+      watcher = fs.watch(dir, { persistent: false }, (_, name) => { if (!file || !name || String(name) === file) look(); });
       watcher.on('error', close);
     } catch { watcher = null; }
   };
@@ -22943,7 +23019,7 @@ function startHub(log, { kit = null, image = false, standalone = false } = {}) {
   const retry = Number(process.env.DEVTEAM_HUB_RETRY_MS ?? 30000);
   const ownHost = (h) => [`127.0.0.1:${HUB_PORT}`, `localhost:${HUB_PORT}`].includes(h ?? '');
   // the hub page's policy, and its alpha's under alphaCsp
-  const hubPolicy = `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-src ${PORT_RANGE.map((p) => `http://127.0.0.1:${p}`).join(' ')}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`;
+  const hubPolicy = `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; manifest-src 'self'; frame-src ${PORT_RANGE.map((p) => `http://127.0.0.1:${p}`).join(' ')}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`;
   // One scan at a time, its answer kept for 2 s: however often pages ask, the block is probed at
   // most every 2 s. An instance speaking a newer hello than this hub knows lists only root and port.
   let scanning = null;
@@ -23048,9 +23124,14 @@ function startHub(log, { kit = null, image = false, standalone = false } = {}) {
   let stopped = false;
   const hubDir = () => laptopUploadsDir({ hub: true });
   const bodyMs = uploadLimits().bodyMs;
-  // live presence on the hub's own pages (presence@1): its people, never a changed
-  const presence = presenceRelay({ hub: true, okHost: ownHost, ownerCwd: actionCwd });
-  const handle = { close() { stopped = true; clearTimeout(again); recorder.stop(); health.stop(); presence.closeAll(1001); current?.close(); current?.closeIdleConnections?.(); current = null; } };
+  // live presence on the hub's own pages (presence@1): its people, and a changed when its threads
+  // with the operator change (their store's file), so the dock shows a reply when it is written; a
+  // project's log is its own dashboard's to tell, never the hub's
+  const presence = presenceRelay({ okHost: ownHost, ownerCwd: actionCwd });
+  const threadsWatch = presenceChanged(operatorDir(), () => presence.changed(), { file: path.basename(operatorThreadsFile()) });
+  const threadsTick = setInterval(threadsWatch.tick, 1000);
+  threadsTick.unref();
+  const handle = { close() { stopped = true; clearTimeout(again); clearInterval(threadsTick); threadsWatch.close(); recorder.stop(); health.stop(); presence.closeAll(1001); current?.close(); current?.closeIdleConnections?.(); current = null; } };
   const tryListen = () => {
     if (stopped) return;
     const hub = trackRequests(http.createServer(async (req, res) => {
@@ -28581,6 +28662,29 @@ function cmdAccountsTick() {
   // resume runs its repo's worktree_setup before its window exists, and that can take most of the
   // 100 s: a later relaunch whose repo has one starts only with the full 100 s left, so it is never
   // cut short into a spent attempt; it waits for the next tick instead.
+  // The responder, which the relaunches below don't bring back: launchOf and lastLaunches know
+  // workers and planners only, so after a restart its window stayed gone until the supervisor ran
+  // responder --resume (incident 5). Looked at first, so the owner's fast lane is back before the
+  // tick's 3 relaunches go to workers and planners; again after them only when it wasn't down at the
+  // first look, which may have been before a relaunch made the fleet's session. Never held at the
+  // memory ceiling: it is one small session per project, and the box's restarts come from far
+  // bigger causes (a whole fleet's workers coming back at once); held, the owner's turns go to a
+  // supervisor that is itself recovering. Still not onto an account with no room: it would stop at
+  // its limit on its first turn, stuck, and nothing restarts a stuck responder, where a down one
+  // comes back once the account has room. One of the tick's restarts, under the caps every
+  // relaunch shares. Since when it is down, kept while it stays down, so responder-down turns high
+  // after RESPONDER_DOWN_HIGH_MS (never for one stopped on purpose).
+  const responderBack = () => {
+    const down = responderDown();
+    if (!down) return false;
+    const did = !down.relaunch || state.active_no_room ? null : relaunchResponder(budget(3));
+    if (did === 'gave-up') state.restart_gave_up.push(RESPONDER_NAME);
+    else if (did) tries += 1;
+    if (did === 'relaunched') { state.relaunched.push(RESPONDER_NAME); out(`relaunched the responder: ${down.problem}`); }
+    else if (!down.stopped) state.responder_down_since = before?.responder_down_since || state.at;
+    return true;
+  };
+  const responderLooked = responderBack();
   state.memory_held = 0;
   if (!state.active_no_room) {
     const gone = sessionsToRelaunch(launchOf, held);
@@ -28599,20 +28703,7 @@ function cmdAccountsTick() {
     }
     if (state.memory_held && state.memory_held !== before?.memory_held) out(`${plural(state.memory_held, 'gone session')} wait${state.memory_held === 1 ? 's' : ''} for room to relaunch: ${said.words}`);
   }
-  // The responder, which nothing above brings back: launchOf and lastLaunches know workers and
-  // planners only, so after a restart its window stayed gone until the supervisor ran responder
-  // --resume (incident 5). Looked at after the relaunches, which may have made the fleet's session.
-  // Not onto an account with no room, nor at the memory ceiling; one of the tick's restarts, under
-  // the caps every relaunch shares. Since when it is down, kept while it stays down, so
-  // responder-down turns high after RESPONDER_DOWN_HIGH_MS (never for one stopped on purpose).
-  const down = responderDown();
-  if (down) {
-    const did = !down.relaunch || state.active_no_room || memoryFull(loadSettings()) ? null : relaunchResponder(budget(3));
-    if (did === 'gave-up') state.restart_gave_up.push(RESPONDER_NAME);
-    else if (did) tries += 1;
-    if (did === 'relaunched') { state.relaunched.push(RESPONDER_NAME); out(`relaunched the responder: ${down.problem}`); }
-    else if (!down.stopped) state.responder_down_since = before?.responder_down_since || state.at;
-  }
+  if (!responderLooked && state.relaunched.length) responderBack();
   // since when any has waited, kept while some still do, so the wait is a finding, never silent
   if (state.slot_held) state.slot_held_since = (before?.slot_held && before.slot_held_since) || state.at;
   if (state.slot_held && state.slot_held !== before?.slot_held) out(`${plural(state.slot_held, 'gone session')} wait${state.slot_held === 1 ? 's' : ''} for a setup slot`);
@@ -31511,6 +31602,10 @@ async function cmdDashboard() {
   // ms), and the kept /api/data build is stale (dataEpoch)
   const logWatch = presenceChanged(liveLogDir(), () => { dataEpoch += 1; presence.changed(); });
   every(logWatch.tick, 1000);
+  // a session's "picked it up" or "is responding…" (thread-working.json) is no log line, but the card
+  // shows it from /api/threads: told the same way, so it shows when it is set, not at the next poll
+  const workingWatch = presenceChanged(path.dirname(THREAD_WORKING_FILE), () => presence.changed(), { file: path.basename(THREAD_WORKING_FILE) });
+  every(workingWatch.tick, 1000);
   const D = dashContext({ log, page, pageCsp, run, describing, versioning, remote, runAction, ID, autonomyArgs, ACTIONS, ACTION_MS, ACTION_JSON, send, refreshHello, helloBody, previewStage, stageFrames, dashboardData, threadsRead, supervisorPane, supervisorAsks, sessionPrompts, paneToken, paneTokenOk, paneNonces, ownerSettingNonces, paneAnswer, logWatch, get port() { return port; }, get lastData() { return lastData; }, get lastAsOf() { return lastAsOf; }, get lastTook() { return lastTook; }, get building() { return build && build.finished === null ? build.started : null; }, get failedSince() { return failedSince; }, get lastEpoch() { return lastEpoch; }, get actedEpoch() { return actedEpoch; }, set actedEpoch(v) { actedEpoch = v; }, get dataEpoch() { return dataEpoch; }, set dataEpoch(v) { dataEpoch = v; }, get paneAnswering() { return paneAnswering; }, set paneAnswering(v) { paneAnswering = v; } });
   // A throw out of any route is that request's failure (dashRequestFailed), never the dashboard's
   // stop: a rejection out of this async handler would reach processLog, which exits.
@@ -31614,6 +31709,7 @@ async function cmdDashboard() {
     presence.closeAll(1001);
     // stopTimers stops its tick, not its fs.watch handle; a failed respawn's first tick starts it again
     logWatch.close();
+    workingWatch.close();
     for (const name of [...relays.keys()]) relayClose(name);
     server.close();
     await drained();
@@ -35318,6 +35414,18 @@ function npmRun(args, { cwd, timeout = 120000 } = {}) {
 // kit-957 set it true with pinCheck and the pair's exemptions in the sync checks). On, it runs
 // `package pin <tag>` as a command of its own in that worktree, so nothing the pin does (a die in its
 // log write included) ends the start, and returns { exit, line } from what that command printed.
+// kit-install@2 (kit-1053): main's package_source picks the source, github or npm (any other value exits
+// 1 before anything is asked). With github, npm is never run: the pack is githubAsset's fetch of
+// https://github.com/<main's upstream_repo, exactly <owner>/<repo>, else exit 1>/releases/download/
+// v<version>/<pack>, its manifest packManifest's, and the pair packagePinPair's GitHub form with the
+// fetched bytes' sha512. A pack packManifest refuses, or whose name or version isn't the pin's, whose
+// devteam.layout isn't 1 or 2, or that has a dependency of any kind (pinCheck's rule: a kind set to a
+// truthy value that isn't an empty object or list), is refused: exit 1, nothing written or logged.
+// Then the release must also hold <pack>.sigstore.json, the pack's provenance bundle (fetched, not
+// verified: merge and install verify it), or it is half uploaded. For either asset a 404 is skipped as
+// unpublished and no answer (a network error, a 5xx, a 429, no answer in time) as unreachable, as npm's
+// are; a fetch githubAsset refuses (another status, a redirect off GitHub, a body over its cap) exits 1,
+// logged as a skip named refused so it shows; a bad DEVTEAM_GITHUB_DOWNLOAD exits 1 before any request.
 function packagePin(kitDir, tag, { sync = null } = {}) {
   const SYNC_PINS = true;
   if (sync !== null) {
@@ -35334,6 +35442,10 @@ function packagePin(kitDir, tag, { sync = null } = {}) {
   const s = main ? settingsAt(main) : null;
   const name = s?.package_name;
   if (typeof name !== 'string' || !name) return { exit: 1, line: `package pin ${tag}: can't read package_name from main's settings${main ? ` (${main})` : ' (no main branch)'}; ${files} left as they were` };
+  const source = s.package_source;
+  if (source !== 'github' && source !== 'npm') return { exit: 1, line: `package pin ${tag}: main's package_source is ${JSON.stringify(source ?? null).slice(0, 80)}, not github or npm; ${files} left as they were` };
+  const repo = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/.exec(typeof s.upstream_repo === 'string' ? s.upstream_repo : '');
+  if (source === 'github' && (!repo || /^\.+$/.test(repo[1]) || /^\.+$/.test(repo[2]))) return { exit: 1, line: `package pin ${tag}: main's upstream_repo is ${JSON.stringify(s.upstream_repo ?? null).slice(0, 80)}, not <owner>/<repo>, so there is no release to pin from; ${files} left as they were` };
   const by = logWriter();
   const note = (kind, detail, cause) => {
     try {
@@ -35356,6 +35468,54 @@ function packagePin(kitDir, tag, { sync = null } = {}) {
     return thrown(e);
   }
   try {
+    // both written beside their place, then each renamed over it: the lock first, so a stop between the
+    // two leaves a lock that names the new version beside the old package.json, which merge refuses
+    const write = (pair, layout, integrity, from) => {
+      const tmps = [];
+      try {
+        for (const f of ['package-lock.json', 'package.json']) {
+          const t = path.join(kitDir, `.${f}.${process.pid}-${crypto.randomBytes(4).toString('hex')}.tmp`);
+          tmps.push([t, path.join(kitDir, f)]);
+          fs.writeFileSync(t, pair[f], { flag: 'wx' });
+        }
+        for (const [t, f] of tmps) fs.renameSync(t, f);
+      } catch (e) {
+        for (const [t] of tmps) fs.rmSync(t, { force: true });
+        return { exit: 1, line: `package pin ${tag}: can't write ${files} (${e.code ?? e.message})` };
+      }
+      note('package-pinned', `package pin ${tag}: pinned ${name}@${version}, layout ${layout}${from}`, 'pinned');
+      return { exit: 0, line: `package pin ${tag}: pinned ${name}@${version} (layout ${layout}, ${integrity.slice(0, 19)}…)${from} in ${files}` };
+    };
+    if (source === 'github') {
+      const url = `https://github.com/${repo[0]}/releases/download/v${version}/${name.replace(/^@/, '').replace('/', '-')}-${version}.tgz`;
+      // githubAsset throws only for a DEVTEAM_GITHUB_DOWNLOAD that isn't a test's loopback origin
+      const fetched = (u, kind) => {
+        let a;
+        try { a = githubAsset(u, kind); } catch (e) { return thrown(e); }
+        if (a.unpublished) return skip('unpublished', a.why);
+        if (a.unreachable) return skip('unreachable', a.why);
+        if (!a.ok) return skip('refused', a.why, 1);
+        return { bytes: a.bytes };
+      };
+      const got = fetched(url, 'pack');
+      if (!got.bytes) return got;
+      const refuse = (why) => ({ exit: 1, line: `package pin ${tag}: refused: the release asset ${url} ${why}; ${files} left as they were` });
+      const pm = packManifest(got.bytes);
+      if (!pm.ok) return refuse(`isn't a pack npm would install (${pm.refused}: ${pm.why})`);
+      const man = pm.manifest;
+      if (man.name !== name || man.version !== version) return refuse(`names ${String(man.name).slice(0, 80)}@${String(man.version).slice(0, 40)}`);
+      if (man.layout !== 1 && man.layout !== 2) return refuse('has no devteam.layout of 1 or 2');
+      // pinCheck's rule, over every kind packManifest reads: a kind set to a truthy value that isn't an empty object or list
+      const deps = Object.keys(man.dependencies).filter((k) => man.dependencies[k] && (typeof man.dependencies[k] !== 'object' || Object.keys(man.dependencies[k]).length));
+      if (deps.length) return refuse(`has dependencies (${deps.join(', ')}), and the kit's has none`);
+      const integrity = `sha512-${crypto.createHash('sha512').update(got.bytes).digest('base64')}`;
+      let pair;
+      try { pair = packagePinPair({ name, version, integrity, resolved: url, layout: man.layout }); } catch (e) { return refuse(`isn't a pin (${e.message})`); }
+      // a release with its pack and not its bundle is half uploaded: unpublished until both are there
+      const bundle = fetched(`${url}.sigstore.json`, 'bundle');
+      if (!bundle.bytes) return bundle;
+      return write(pair, man.layout, integrity, ` from ${url}`);
+    }
     const npm = (args, timeout = 120000) => npmRun(args, { cwd: view, timeout });
     let v;
     // --version reads no registry: 30 s is long for it
@@ -35383,23 +35543,7 @@ function packagePin(kitDir, tag, { sync = null } = {}) {
     if (layout !== 1 && layout !== 2) return refuse('has no devteam.layout of 1 or 2');
     let pair;
     try { pair = packagePinPair({ name, version, integrity: man.dist?.integrity, resolved: `https://registry.npmjs.org/${name}/-/${name.slice(name.indexOf('/') + 1)}-${version}.tgz`, layout }); } catch (e) { return refuse(`isn't a pin (${e.message})`); }
-    // both written beside their place, then each renamed over it: the lock first, so a stop between the
-    // two leaves a lock that names the new version beside the old package.json, which merge refuses
-    const tmps = [];
-    try {
-      for (const f of ['package-lock.json', 'package.json']) {
-        const t = path.join(kitDir, `.${f}.${process.pid}-${crypto.randomBytes(4).toString('hex')}.tmp`);
-        tmps.push([t, path.join(kitDir, f)]);
-        fs.writeFileSync(t, pair[f], { flag: 'wx' });
-      }
-      for (const [t, f] of tmps) fs.renameSync(t, f);
-    } catch (e) {
-      for (const [t] of tmps) fs.rmSync(t, { force: true });
-      return { exit: 1, line: `package pin ${tag}: can't write ${files} (${e.code ?? e.message})` };
-    }
-    const integrity = man.dist.integrity;
-    note('package-pinned', `package pin ${tag}: pinned ${name}@${version}, layout ${layout}`, 'pinned');
-    return { exit: 0, line: `package pin ${tag}: pinned ${name}@${version} (layout ${layout}, ${integrity.slice(0, 19)}…) in ${files}` };
+    return write(pair, layout, man.dist.integrity, '');
   } finally { fs.rmSync(view, { recursive: true, force: true }); }
 }
 // Each tag whose latest package pin in the last 14 days was skipped is a medium finding naming the
@@ -38773,6 +38917,16 @@ function cmdWait() {
   // run that flips between working and failing) waits it out and is said when it is due. It can't
   // be acked, so waking on it every call would spin.
   const metricsFailFile = path.join(runDir, 'wait-metrics-failed');
+  // The past-budget findings a wait has already reported (`kind subject`), kept while they stay spent:
+  // one that is resolved, or comes back with a fresh count, wakes again when it is spent again.
+  const spentFile = path.join(runDir, 'wait-ack-spent');
+  let spentSeen = new Set();
+  try { const j = JSON.parse(readText(spentFile) ?? '[]'); if (Array.isArray(j)) spentSeen = new Set(j.filter((x) => typeof x === 'string')); } catch {}
+  // after a report: what it showed is seen, and what is no longer spent is forgotten
+  const markSpent = (now, shown) => {
+    const next = [...new Set([...spentSeen, ...now.spent.filter((k) => shown.some((l) => l.startsWith(`${k}: `) || l.startsWith(`finding ${k}: `)))])].filter((k) => now.spent.includes(k));
+    try { fs.mkdirSync(runDir, { recursive: true }); fs.writeFileSync(spentFile, `${JSON.stringify(next)}\n`); } catch {}
+  };
   // within a tick of this wait's start: one that held at the start holds to the end of the wait
   const quietSince = Date.now() - minutes * 60000;
   let metricsReported = null;
@@ -38838,7 +38992,13 @@ function cmdWait() {
     const m = sub(['metrics', '--json']);
     now.metricsFailed = m ? null : subFailed ?? 'no result';
     now.metricsFailKind = m ? null : subFailKind ?? 'no result';
-    now.high = (m?.findings ?? []).filter((f) => f.severity === 'high').map((f) => `${f.kind} ${f.subject}: ${f.detail}`);
+    // a finding past its ack budget (ack_spent) wakes the supervisor once: it can no longer ack it, and
+    // what it waits on (the owner, an outside party) may take days, so waking on it every call would spin
+    const high = (m?.findings ?? []).filter((f) => f.severity === 'high');
+    now.spent = high.filter((f) => f.ack_spent).map((f) => `${f.kind} ${f.subject}`);
+    // one no longer spent is forgotten at once (not on a failed run, which knows nothing)
+    if (m && [...spentSeen].some((k) => !now.spent.includes(k))) { spentSeen = new Set([...spentSeen].filter((k) => now.spent.includes(k))); try { fs.writeFileSync(spentFile, `${JSON.stringify([...spentSeen])}\n`); } catch {} }
+    now.high = high.filter((f) => !(f.ack_spent && spentSeen.has(`${f.kind} ${f.subject}`))).map((f) => `${f.kind} ${f.subject}: ${f.detail}`);
     if (trace) {
       const r = readLog.reads ?? 0;
       try { fs.appendFileSync(trace, `${JSON.stringify({ cycle: cycle++, at, children: started.splice(0), log_reads: r - reads, key, rss: process.memoryUsage().rss })}\n`); } catch {}
@@ -38899,7 +39059,7 @@ function cmdWait() {
   const lateMsgs = late(first.msgs).map((x) => `message ${x.k}`);
   const lateOwner = late(first.owner).map((x) => x.k);
   if (metricsFailed(first, [...lateMsgs, ...(lateOwner.length ? [ownerSaid(lateOwner)] : [])])) return;
-  if (base.high.length) return report('high findings are open; act on each, or ack it with a reason (ack <kind> <subject> --reason "…"):', base.high);
+  if (base.high.length) { markSpent(first, base.high); return report('high findings are open; act on each, or ack it with a reason (ack <kind> <subject> --reason "…"):', base.high); }
   if (lateMsgs.length || lateOwner.length) return report('something needs you:', [...lateMsgs, ...(lateOwner.length ? [ownerSaid(lateOwner)] : [])]);
   const until = Date.now() + minutes * 60000;
   const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -38915,7 +39075,7 @@ function cmdWait() {
     const said = [...fresh('msgs').map((x) => `message ${x}`), ...(fresh('owner').length ? [ownerSaid(fresh('owner'))] : [])];
     if (metricsFailed(now, said)) return;
     const lines = [...said, ...fresh('high').map((x) => `finding ${x}`)];
-    if (lines.length) return report('something needs you:', lines);
+    if (lines.length) { markSpent(now, lines); return report('something needs you:', lines); }
   }
   if (lastFail && !lastFail.ended) return report(`metrics still failing (${lastFail.why}): the tick is due; look at why (devteam.mjs metrics --json)`, []);
   if (lastFail) return report(`metrics failed ${quietFails} time(s) in this wait, last (${lastFail.why}), and its last run worked: the tick is due; look at why (devteam.mjs metrics --json)`, []);
@@ -43583,8 +43743,9 @@ function cmdResponder() {
   const session = tmuxSession({ save: true });
   const early = responderWindowRefusal(responderWindow(session));
   if (early) die(early);
-  const mem = memoryFull(s);
-  if (mem && !flags.resume) die(`${mem.words}: start the responder when some sessions finish, or responder --resume`);
+  // never refused at the memory ceiling, which holds new workers and planners: the responder is one
+  // small session per project, and the box's restarts come from far bigger causes (the accounts
+  // tick's relaunch says why)
   // the owner's settings as origin's main has them: unset or blank responder_command means agent_command
   const { sha, settings: owned } = responderMain(s);
   const rc = owned.responder_command;
