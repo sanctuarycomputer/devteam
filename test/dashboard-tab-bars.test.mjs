@@ -244,6 +244,18 @@ test("terminal A17: Raw writes view=raw into the peek's p head", SKIP(), async (
   await X.soon(`${VIEW} === 'raw'`, 'Raw shown');
   assert.equal(await X.p.ev(viewParam), 'raw', 'view=raw in the head');
   assert.equal(await X.p.ev("new URLSearchParams(location.hash.slice(location.hash.indexOf('?') + 1)).get('path')"), FILE, 'the same file');
+  // the peek's p, as dashboard-shell@2 reads the legacy head: the view written last
+  assert.match(await X.p.ev('parseHead(location.hash, SHELL_ROUTES).state?.p ?? ""'), /^file\?.*&view=raw$/, "view=raw last in the peek's p");
+});
+
+test('terminal A17: a bad view in the head falls back to the remembered one', SKIP(), async () => {
+  for (const bad of ['wide', 'Raw']) {
+    for (const kept of ['raw', 'rendered']) {
+      await X.load(`${FILE_HEAD}&view=${bad}`, { 'devteam.mdview': kept });
+      await X.soon(FILE_OPEN, 'the file peek drawn');
+      assert.equal(await X.p.ev(VIEW), kept, `view=${bad} with ${kept} remembered`);
+    }
+  }
 });
 
 test('terminal A17: an arrow in a file peek chooses Raw and the focus follows it', SKIP(), async () => {
