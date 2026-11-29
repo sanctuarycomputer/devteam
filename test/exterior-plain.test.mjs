@@ -96,9 +96,10 @@ function proj(name, { strategy = world2('strategy.md'), self = world2('self.md')
   write(body, 'x\n\n## One-way doors\n\nNone.\n');
   const checkPr = (headRef, sha) => run(['check-pr', '--head-ref', headRef, '--sha', sha, '--title', `${headRef}: x`, '--body-file', body]);
   // an exterior-change question pinning the draft on chore-<slug>, answered by the owner
-  let n = 0;
+  let n = 0, origin = null;
   const askAbout = (slug, answer = 'yes') => {
-    const q = ok(['ask', '--question', `Approve this exterior (${++n})?`, '--recommendation', 'yes', '--stake', '3', '--urgency', '2', '--new-because', 'the test asks again', '--class', 'exterior-change', '--reasons', 'owner-only', '--links', JSON.stringify([{ title: 'The exterior', path: EXT, ref: `chore-${slug}` }]), '--approves', `chore-${slug}`]).trim();
+    origin ??= ok(['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test questions came from']).split('\n')[0].trim();
+    const q = ok(['ask', '--question', `Approve this exterior (${++n})?`, '--recommendation', 'yes', '--stake', '3', '--urgency', '2', '--new-because', 'the test asks again', '--class', 'exterior-change', '--reasons', 'owner-only', '--links', JSON.stringify([{ title: 'The exterior', path: EXT, ref: `chore-${slug}` }]), '--approves', `chore-${slug}`, '--from', origin]).trim();
     F.ok(old, ['answer', q, answer]);
     return q;
   };
@@ -146,46 +147,75 @@ test('P1 the region gives each world2 exterior case its result', () => {
   }
 });
 
-// kit-862 final-2 F1, final-3 M1: the names hold is linear in links and words; each text under 2 s
-test('P1t the region reads a hostile or large exterior text in under 2 s each', () => {
+// kit-862 final-2 F1, final-3 M1: the names hold is linear in links and words. kit-1094: bounded by
+// growth, not by wall clock (kit-213's rule, a same-process ratio): r reads of each text against 100r
+// reads of texts a hundredth its size, r chosen so each side runs about 100 ms, after one untimed read
+// of each; the two sides timed alternately and the best of each kept over up to five rounds, stopping
+// at the first under the bound, so load slows both sides and a burst on one round doesn't decide, or
+// at a ratio past four times the bound, so a real regression fails in its text's name before the
+// file's time is up. Linear reads measured up to about 1.9 on a loaded box, a read made quadratic 30
+// to 44; the bound is 8. At a tenth the two overlap (a long string's cost per character steps up at
+// V8's size thresholds). Every text read is distinct (its own title): the region keeps its last
+// text's reading, and the same text again is read from it.
+test('P1t the region reads a hostile or large exterior text in time linear in its size', () => {
   const P = plainOf();
   assert.equal(typeof P.checkExterior, 'function', 'P1t the self-plain region has checkExterior');
   const name = (i) => `Z${i.toString(36).replace(/\d/g, (d) => 'abcdefghij'[d])}x`;
   const distinct = (n) => Array.from({ length: n }, (_, i) => name(i)).join(' ');
-  for (const [what, x] of [
-    ['100,000 distinct held words', distinct(100000)],
-    ['40,000 nested [ then links', `${'['.repeat(40000)}${'[a](b) '.repeat(40000)}`],
-    ['40,000 links to distinct hosts', Array.from({ length: 40000 }, (_, i) => `[a](https://h${i}.example/)`).join(' ')],
-    ['5,000 ### entries, each dated', Array.from({ length: 5000 }, (_, i) => `### ${name(i)}\n\n[p](https://x.example/) (read 2026-11-20)\n`).join('\n')],
-    ['a user of 100,000 commas', `[x](https://${'a,'.repeat(100000)}@b.example)`],
-    ['www. 2,000 times', 'www.'.repeat(2000)],
-    // kit-933: every heading form, read in linear time
-    ['50,000 setext headings', Array.from({ length: 50000 }, (_, i) => `${name(i)}\n---`).join('\n\n')],
-    ['one paragraph of 50,000 lines over a setext line', `${distinct(50000).replace(/ /g, '\n')}\n===`],
-    ['20,000 <h2 never closed, then 20,000 <h2>', `${'<h2 '.repeat(20000)}${'<h2>Z '.repeat(20000)}`],
-    ['an <h2> holding 100,000 <', `<h2>${'<'.repeat(100000)}Z</h2>`],
-    ['a list marker, 100,000 spaces, then a setext line', `- ${' '.repeat(100000)}x\n---`],
-    ['50,000 quote and item markers before a ###', `${'> - '.repeat(50000)}### Z`],
-    // finals 2 and 2b: a # or ## heading read as shown, its comments, instructions and quoted values whole
-    ['an ## heading of 100,000 unclosed <!--', `## a${'<!--'.repeat(100000)}`],
-    ['an ## heading of 100,000 unclosed <?', `## a${'<?'.repeat(100000)}`],
-    ['an ## heading of 50,000 unclosed quoted values', `## a${'<b title="'.repeat(50000)}`],
-    ['an ## heading of 50,000 quoted >', `## a${'<b title=">'.repeat(50000)}`],
-    // finals 3 and 3b: the joined reading, each span read whole in linear time
-    ['an ## heading of 30,000 quoted values holding a tag', `## a${'<b a="<b a="'.repeat(30000)}`],
-    ['an ## heading of 50,000 unclosed declarations', `## a${'<!x '.repeat(50000)}`],
-    ['an ## heading of 30,000 attribute names holding <', `## a${'<b a<b a '.repeat(30000)}`],
-    ['an ## heading of 50,000 unclosed CDATA', `## a${'<![CDATA['.repeat(50000)}`],
-    // finals 4 and 4b: the cut at each span's first >, and the brackets, in linear time
-    ['an ## heading of 50,000 comments, none ended --!>', `## a${'<!-- -->'.repeat(50000)}`],
-    ['an ## heading of 100,000 < then a letter, no >', `## a${'<x'.repeat(100000)}`],
-    ['an ## heading of 50,000 unclosed comments', `## a${'<!--'.repeat(50000)}`],
-    ['an ## heading of 50,000 ][', `## a${'[a]['.repeat(50000)}`],
-  ]) {
+  const opts = { today: W2.today, visibility: 'public', allowed };
+  const read = (texts, what) => {
     const start = process.hrtime.bigint();
-    assert.doesNotThrow(() => P.checkExterior(`# T\n\n${x}\n`, { today: W2.today, visibility: 'public', allowed }), what);
-    const s = Number(process.hrtime.bigint() - start) / 1e9;
-    assert.ok(s < 2, `P1t ${what} took ${s.toFixed(2)} s`);
+    for (const x of texts) assert.doesNotThrow(() => P.checkExterior(x, opts), what);
+    return Number(process.hrtime.bigint() - start) / 1e6;
+  };
+  const BOUND = 8;
+  const GAP = 100;
+  for (const [what, n, text] of [
+    ['100,000 distinct held words', 100000, (k) => distinct(k)],
+    ['40,000 nested [ then links', 40000, (k) => `${'['.repeat(k)}${'[a](b) '.repeat(k)}`],
+    ['40,000 links to distinct hosts', 40000, (k) => Array.from({ length: k }, (_, i) => `[a](https://h${i}.example/)`).join(' ')],
+    ['5,000 ### entries, each dated', 5000, (k) => Array.from({ length: k }, (_, i) => `### ${name(i)}\n\n[p](https://x.example/) (read 2026-11-20)\n`).join('\n')],
+    ['a user of 100,000 commas', 100000, (k) => `[x](https://${'a,'.repeat(k)}@b.example)`],
+    ['www. 2,000 times', 2000, (k) => 'www.'.repeat(k)],
+    // kit-933: every heading form, read in linear time
+    ['50,000 setext headings', 50000, (k) => Array.from({ length: k }, (_, i) => `${name(i)}\n---`).join('\n\n')],
+    ['one paragraph of 50,000 lines over a setext line', 50000, (k) => `${distinct(k).replace(/ /g, '\n')}\n===`],
+    ['20,000 <h2 never closed, then 20,000 <h2>', 20000, (k) => `${'<h2 '.repeat(k)}${'<h2>Z '.repeat(k)}`],
+    ['an <h2> holding 100,000 <', 100000, (k) => `<h2>${'<'.repeat(k)}Z</h2>`],
+    ['a list marker, 100,000 spaces, then a setext line', 100000, (k) => `- ${' '.repeat(k)}x\n---`],
+    ['50,000 quote and item markers before a ###', 50000, (k) => `${'> - '.repeat(k)}### Z`],
+    // finals 2 and 2b: a # or ## heading read as shown, its comments, instructions and quoted values whole
+    ['an ## heading of 100,000 unclosed <!--', 100000, (k) => `## a${'<!--'.repeat(k)}`],
+    ['an ## heading of 100,000 unclosed <?', 100000, (k) => `## a${'<?'.repeat(k)}`],
+    ['an ## heading of 50,000 unclosed quoted values', 50000, (k) => `## a${'<b title="'.repeat(k)}`],
+    ['an ## heading of 50,000 quoted >', 50000, (k) => `## a${'<b title=">'.repeat(k)}`],
+    // finals 3 and 3b: the joined reading, each span read whole in linear time
+    ['an ## heading of 30,000 quoted values holding a tag', 30000, (k) => `## a${'<b a="<b a="'.repeat(k)}`],
+    ['an ## heading of 50,000 unclosed declarations', 50000, (k) => `## a${'<!x '.repeat(k)}`],
+    ['an ## heading of 30,000 attribute names holding <', 30000, (k) => `## a${'<b a<b a '.repeat(k)}`],
+    ['an ## heading of 50,000 unclosed CDATA', 50000, (k) => `## a${'<![CDATA['.repeat(k)}`],
+    // finals 4 and 4b: the cut at each span's first >, and the brackets, in linear time
+    ['an ## heading of 50,000 comments, none ended --!>', 50000, (k) => `## a${'<!-- -->'.repeat(k)}`],
+    ['an ## heading of 100,000 < then a letter, no >', 100000, (k) => `## a${'<x'.repeat(k)}`],
+    ['an ## heading of 50,000 unclosed comments', 50000, (k) => `## a${'<!--'.repeat(k)}`],
+    ['an ## heading of 50,000 ][', 50000, (k) => `## a${'[a]['.repeat(k)}`],
+  ]) {
+    const part = text(n / GAP);
+    const full = text(n);
+    const smalls = (r) => Array.from({ length: GAP * r }, (_, i) => `# S${i}\n\n${part}\n`);
+    const bigs = (r) => Array.from({ length: r }, (_, i) => `# B${i}\n\n${full}\n`);
+    read(smalls(1), `${what}, ${n / GAP}`);
+    const r = Math.min(20, Math.max(1, Math.ceil(100 / read(bigs(1), `${what}, ${n}`))));
+    const small = smalls(r);
+    const big = bigs(r);
+    let s = Infinity;
+    let b = Infinity;
+    let round = 0;
+    for (; round < 5 && !(b / s < BOUND) && !(b / s > 4 * BOUND); round += 1) {
+      s = Math.min(s, read(small, `${what}, ${n / GAP}`));
+      b = Math.min(b, read(big, `${what}, ${n}`));
+    }
+    assert.ok(b / s < BOUND, `P1t ${what}: ${r} reads at ${n} took ${(b / s).toFixed(2)} times ${GAP * r} reads at ${n / GAP} (${b.toFixed(1)} ms against ${s.toFixed(1)} ms, best of ${round} rounds), over ${BOUND}: worse than linear`);
   }
 });
 
