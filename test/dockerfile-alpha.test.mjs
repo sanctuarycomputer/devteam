@@ -2,6 +2,9 @@
 // in cloud/Dockerfile, after ARG DEVTEAM_RELEASE, installs the stamped release's package into
 // /opt/devteam/alpha with the kit's own install step (kit-install@1's `package install --version v
 // --into <dir>`) and never fails the build. Checks are numbered as in the ticket's spec (D1 to D5).
+// kit-1054 (kit-install@2): the step passes --source github, the box's opt-in until npm is set up (kit-1059
+// takes it out). D2 to D5 run the step with that flag made --source npm, against the fake registry, as
+// before; D6 runs it as written, against the fake's GitHub.
 // D1 reads the Dockerfile's instructions. D2 to D5 run that RUN's own text under /bin/sh, as docker
 // runs a RUN, with only /opt/devteam moved under a scratch folder of this file's: against
 // test/lib/fake-registry.mjs (a loopback registry, a fake npm first on PATH, statements signed by the
@@ -23,7 +26,7 @@ import { kit } from './lib/kit.mjs';
 import { startFakeRegistry, NAME } from './lib/fake-registry.mjs';
 
 const DOCKERFILE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'cloud', 'Dockerfile');
-const CMD = 'node /opt/devteam/kit/scripts/devteam.mjs package install --version "$DEVTEAM_RELEASE" --into /opt/devteam/alpha';
+const CMD = 'node /opt/devteam/kit/scripts/devteam.mjs package install --version "$DEVTEAM_RELEASE" --into /opt/devteam/alpha --source github';
 const REPO = 'sanctuarycomputer/devteam';
 const L1 = '0.101.0';
 
@@ -87,7 +90,7 @@ const UP = upstream();
 const IMAGE_ENV = { DEVTEAM_PREVIEWS: '1', DEVTEAM_PROJECT_HOSTS: '1', DEVTEAM_IMAGE_HUB: '4320', DEVTEAM_MEMORY_COUNTS_CACHE: '1', DEVTEAM_BOX_TOOLS: 'claude-code=0 claude-swap=0 gh=0 ttyd=0 mise=0 uv=0' };
 // The step's own text run as docker runs it, with /opt/devteam under a scratch folder: { status,
 // output, alpha (the moved /opt/devteam/alpha), chown (each call's argv) }.
-async function runStep(name, { release = `v${L1}`, fail = null, chownExit = 0, chmodExit = 0, umask = '077' } = {}) {
+async function runStep(name, { release = `v${L1}`, fail = null, chownExit = 0, chmodExit = 0, umask = '077', source = 'npm', githubFail = null } = {}) {
   const base = scratch(name);
   const opt = path.join(base, 'opt', 'devteam');
   fs.cpSync(kit, path.join(opt, 'kit'), { recursive: true, filter: (p) => !/[\\/](project|run|\.kit)([\\/]|$)/.test(p.slice(kit.length)) });
@@ -101,13 +104,18 @@ async function runStep(name, { release = `v${L1}`, fail = null, chownExit = 0, c
   const realChmod = ['/bin/chmod', '/usr/bin/chmod'].find((f) => fs.existsSync(f));
   fs.writeFileSync(path.join(shim, 'chmod'), `#!/bin/sh\n[ "\${CHMOD_EXIT:-0}" = 0 ] || exit "$CHMOD_EXIT"\nexec ${realChmod} "$@"\n`, { mode: 0o755 });
   fs.symlinkSync(process.execPath, path.join(shim, 'node'));
-  const reg = await startFakeRegistry({ fail, commits: UP.commits });
+  const reg = await startFakeRegistry({ fail, commits: UP.commits, githubFail });
   regs.push(reg);
   fs.writeFileSync(path.join(reg.home, '.gitconfig'), `[url "${UP.dir}"]\n\tinsteadOf = https://github.com/${REPO}.git\n`);
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('DEVTEAM_') && !/^GIT_/.test(k) && !/^npm_config_/i.test(k)));
   env.PATH = `${shim}${path.delimiter}${env.PATH ?? ''}`;
   const e = { ...reg.env(env), ...IMAGE_ENV, DEVTEAM_KIT_RELEASE: release, DEVTEAM_RELEASE: release, CHOWN_EXIT: String(chownExit), CHMOD_EXIT: String(chmodExit), DEVTEAM_HUB_PORT: '4999' };
-  const text = step().text.replaceAll('/opt/devteam', opt);
+  let text = step().text.replaceAll('/opt/devteam', opt);
+  // the npm cases run the step with its source made npm's
+  if (source === 'npm') {
+    assert.equal(text.split(' --source github').length, 2, 'the step passes --source github once');
+    text = text.replace(' --source github', ' --source npm');
+  }
   const r = spawnSync('/bin/sh', ['-c', `umask ${umask}\n${text}`], { cwd, env: e, encoding: 'utf8', timeout: 120000 });
   const chown = fs.existsSync(chownLog) ? fs.readFileSync(chownLog, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
   return { status: r.status, signal: r.signal, output: `${r.stdout ?? ''}${r.stderr ?? ''}`, alpha: path.join(opt, 'alpha'), chown };
@@ -196,4 +204,28 @@ test('D5 the step prints the install\'s own line, so the build log shows what ha
     t.diagnostic(`${what}: ${r.output.trim().split('\n').join(' | ')}`);
     assert.match(r.output, want[key], `D5 ${what}: the install's line`);
   }
+});
+
+// the step as written: --source github, against the fake's GitHub (its release assets and their bundles)
+const GH_CASES = [
+  ['a good release', 'gh-good', { source: 'github' }],
+  ['a release with no assets yet (the box\'s race)', 'gh-unpublished', { source: 'github', release: 'v0.102.0' }],
+  ['GitHub unreachable (429)', 'gh-unreachable', { source: 'github', githubFail: 'rate-limited' }],
+  ['a bundle for other bytes', 'gh-digest', { source: 'github', githubFail: 'digest' }],
+];
+
+test('D6 with --source github the step installs the release\'s GitHub asset, verified, and still never fails the build', async (t) => {
+  const want = { 'gh-good': /^package install: installed .* verified$/m, 'gh-unpublished': /^devteam: package install .*: refused \(unpublished\)/m, 'gh-unreachable': /^devteam: package install .*: refused \(unreachable\)/m, 'gh-digest': /^devteam: package install .*: refused \(provenance:digest\)/m };
+  for (const [what, key, opts] of GH_CASES) {
+    const r = await once(key, opts);
+    t.diagnostic(`${what}: ${r.output.trim().split('\n').join(' | ')}`);
+    assert.equal(r.status, 0, `D6 ${what}: the step exits 0 (${brief(r)})`);
+    assert.match(r.output, want[key], `D6 ${what}: the install's line`);
+    if (key !== 'gh-good') assert.equal(fs.existsSync(r.alpha), false, `D6 ${what}: no /opt/devteam/alpha`);
+  }
+  const good = await once('gh-good', GH_CASES[0][2]);
+  const rec = verified(good.alpha);
+  assert.deepEqual([rec?.name, rec?.version, rec?.integrity_ok, rec?.provenance_ok, rec?.provenance?.repo], [NAME, L1, true, true, REPO], 'D6 a good release: verified.json');
+  const lock = JSON.parse(fs.readFileSync(path.join(good.alpha, 'package-lock.json'), 'utf8'));
+  assert.equal(lock.packages[`node_modules/${NAME}`].resolved, `https://github.com/${REPO}/releases/download/v${L1}/sanctuarycomputer-devteam-${L1}.tgz`, 'D6 its pair is the GitHub form');
 });

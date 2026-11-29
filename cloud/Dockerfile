@@ -864,7 +864,10 @@ ENV DEVTEAM_KIT_RELEASE=$DEVTEAM_RELEASE \
 # DEVTEAM_HOME and outside any repo, so the package's name and upstream are the kit's own. Then root's and
 # readable by all, gw included; a folder that can't be made so is removed. After the stamp, so each stamp
 # installs its own release (a redeploy of the same stamp may reuse this layer: clear the build cache).
-RUN node /opt/devteam/kit/scripts/devteam.mjs package install --version "$DEVTEAM_RELEASE" --into /opt/devteam/alpha \
+# --source github (kit-install@2): until npm is set up, the package and its signed provenance come from the
+# release's GitHub files, checked by the kit as it checks npm's (the owner's one-way door names the box);
+# there is no fallback to npm. kit-1059 takes the flag out once npm has a release.
+RUN node /opt/devteam/kit/scripts/devteam.mjs package install --version "$DEVTEAM_RELEASE" --into /opt/devteam/alpha --source github \
  || echo "alpha: not installed; the gateway answers no-install"; \
  if [ -d /opt/devteam/alpha ]; then { chown -R root:root /opt/devteam/alpha && chmod -R u=rwX,go=rX /opt/devteam/alpha; } || rm -rf /opt/devteam/alpha; fi
 
