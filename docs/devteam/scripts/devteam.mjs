@@ -6336,6 +6336,11 @@ function graphEdit(type, idRe) {
   if (type === 'ticket' && RESERVED_LINKS.includes(body.component)) die(`component "${body.component}" is reserved (reserved: ${RESERVED_LINKS.join(', ')}): home is the repo that holds the kit, devteam the kit's own files; plan the ticket under another component`);
   // a mistyped feature can't be corrected afterwards (a ticket's feature is fixed), so it's caught here
   if (type === 'ticket' && sub === 'add' && by === 'supervisor' && body.feature !== CHORES && logGet(body.feature)?.type !== 'feature') die(`no feature "${body.feature}" (devteam.mjs feature add, or the feature's id as the log has it)`);
+  // a ticket's from cites a lesson only as this log has it: a k- id names a knowledge record here (kit-1083)
+  if (type === 'ticket' && Array.isArray(body.from)) {
+    const gone = [...new Set(body.from.filter((x) => typeof x === 'string' && x.startsWith('k-') && logGet(x)?.type !== 'knowledge'))];
+    if (gone.length) die(`from: ${gone.join(', ')} ${gone.length === 1 ? 'names' : 'name'} no knowledge record in this log (a lesson from elsewhere: record it here first (knowledge add), then cite that id)`);
+  }
   // a held body is held to ticket hold's rule (holdCause): a cause, a date in range, no wait on itself
   if (type === 'ticket') {
     // the fold ranks a planner's held below the supervisor's and the owner's, as ticket hold refuses
