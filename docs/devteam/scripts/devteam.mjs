@@ -20827,7 +20827,10 @@ function collectMetrics(since, reviewsSince = 0) {
       const st = RC.state(name, entry, { mode });
       if (!st) continue;
       const subj = `recurring:${name}`;
-      if (st.due && !st.held) add('medium', st.overdue ? 'recurring-overdue' : 'recurring-due', subj, `${entry.title}: due since ${recurringFailures.isoSec(st.slot)}${st.overdue ? `, over its ${RC.grace(entry)} day(s) of grace` : ''} (a ${entry.by}'s chore)`, `recurring start ${name}`);
+      // past twice its grace it is high, so wait wakes on it: a medium one let an owner-approved daily
+      // chore run on 2 of 6 days on a busy fleet
+      const late = st.overdue && Date.now() - Date.parse(st.due_since) > 2 * RC.grace(entry) * DAY;
+      if (st.due && !st.held) add(late ? 'high' : 'medium', st.overdue ? 'recurring-overdue' : 'recurring-due', subj, `${entry.title}: due since ${recurringFailures.isoSec(st.due_since)}${st.overdue ? `, over ${late ? 'twice ' : ''}its ${RC.grace(entry)} day(s) of grace` : ''} (a ${entry.by}'s chore)`, `recurring start ${name}`);
       if (st.stuck && !['park', 'let-go'].includes(mode)) add('medium', 'recurring-stuck', subj, `${entry.title}: started ${recurringFailures.isoSec(st.open.start)} as ${st.open.ref} and not finished in ${RC.grace(entry)} day(s)`, RC.isTicketRef(st.open.ref) ? `see to ${st.open.ref}: start or unstick its worker, or supersede it` : `land it (chore pr, then merge --chore ${st.open.ref.replace(/^chore-/, '')}), or recurring done ${name} --nothing "<why>" | --abandoned "<why>"; if its PR was closed unmerged, recurring start ${name} reads it as abandoned (it starts again when its next slot is due)`);
     }
   }
@@ -21726,7 +21729,46 @@ function holdCauseWords(ref) {
 // values wait.state: open | resolved | failed
 function nextMoves() {
   movesReadAt();
-  return memo('next-moves', () => [...goalMovesNow(), ...ticketMoves().values(), ...planners().map(plannerMove)]);
+  return memo('next-moves', () => [...goalMovesNow(), ...ticketMoves().values(), ...planners().map(plannerMove), ...dutyMoves()]);
+}
+// The duty rows (D, designs/every-wait-names-its-cause-and-every-put.md): a duty fallen due is the
+// supervisor's move from when it fell due, so the owed and stalled rules press it as they press a
+// ticket. Without one a due retro showed only as a badge on the Retros tab, and on a busy fleet it
+// waited for a quiet tick that never came. Each is quiet while Upkeep is held: Upkeep starts nothing
+// new then (upkeepAllows), so the duty waits on purpose.
+//   D1 duty:retro: retroDue() says due; since its due_since; gone once `retro close` records it (the
+//      only record the due date reads: a merged retro chore not yet closed still owes the close).
+//   D2 duty:recurring:<name>: a supervisor's recurring chore due and not started; since the first slot
+//      it missed (its due_since); gone once `recurring start` logs its run. A worker's chore is a ticket
+//      once started, with its own rows. recurring-overdue covers it once it is high (past twice its grace).
+function dutyMoves() {
+  const mode = goalMode(upkeepOrVirtual());
+  const quiet = mode === 'run' ? null : mode === 'drain' ? 'drain' : 'hold';
+  const res = [];
+  const r = retroDue();
+  if (r.due && r.due_since) {
+    // a draft already written (its chore worktree, or its chore merged) that no retro close names: the
+    // move is to finish and close it
+    const closed = new Set(r.all.map((x) => x.file));
+    const named = (d) => d && d >= dateOnly(r.due_since) && !closed.has(`project/retros/${d}.md`);
+    const wts = (() => { try { return fs.readdirSync(path.join(mainRoot, '.worktrees')); } catch { return []; } })();
+    const drafts = [...wts, ...logObjects('act').filter((a) => a.class === 'merge-chore').map((a) => a.refs?.[0])]
+      .map((x) => /^chore-retro-(\d{4}-\d{2}-\d{2})$/.exec(x ?? '')?.[1]).filter(named).sort();
+    const d = drafts.at(-1);
+    res.push(newMove('duty:retro', 'The retro', d
+      ? { move: 'close-retro', words: `Finish the retro of ${d} and close it: ${r.reasons[0]}`, holder: 'supervisor', since: r.due_since, command: `retro close ${d} --summary "…" --refs <ids>`, quiet }
+      : { move: 'hold-retro', words: `Hold the retro: ${r.reasons[0]}`, holder: 'supervisor', since: r.due_since, command: 'retro', quiet }));
+  }
+  if (projectInRepo && mainRef()) {
+    const RC = recurringChores;
+    const l = RC.list();
+    for (const { name, entry } of l.problem ? [] : l.chores.filter((c) => c.entry.by === 'supervisor')) {
+      const st = RC.state(name, entry);
+      if (!st?.due) continue;
+      res.push(newMove(`duty:recurring:${name}`, entry.title, { move: 'start-recurring', words: `Start the chore: ${entry.title}`, holder: 'supervisor', since: st.due_since, command: `recurring start ${name}`, covered_by: [{ kind: 'recurring-overdue', subject: `recurring:${name}` }], quiet }));
+    }
+  }
+  return res;
 }
 // The two thresholds, as numbers: a setting that isn't a number of zero or more counts as its default.
 const moveSetting = (key) => { const v = loadSettings()[key]; return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : SETTINGS_DEFAULTS[key]; };
@@ -37057,23 +37099,31 @@ const recurringChores = Object.freeze({
     const s = recurringNextSlot(landings, runs.map((r) => ({ slot: r.slot, at: Math.min(Date.parse(r.start), Date.parse(r.at ?? r.start)) })), nowMs);
     return s ? { open, due: !open && s.due, slot: s.slot, next: s.next } : null;
   },
-  // one chore's state now: { runs, open (the started run not finished, or null), due, slot, next, overdue,
-  // stuck, held, state: started | due | overdue | held | never | passing }, or null when it has no schedule
+  // one chore's state now: { runs, open (the started run not finished, or null), due, slot, due_since, next,
+  // overdue, stuck, held, state: started | due | overdue | held | never | passing }, or null when it has no
+  // schedule
   state(name, entry, { nowMs = Date.now(), forge = false, mode = goalMode(upkeepOrVirtual()) } = {}) {
     const RC = recurringChores;
     const runs = RC.runs(name, { nowMs, forge });
-    const s = RC.schedule(recurringRunDue.landings(name, entry, mainRef()), runs, nowMs);
+    const landings = recurringRunDue.landings(name, entry, mainRef());
+    const s = RC.schedule(landings, runs, nowMs);
     if (!s) return null;
     const { open } = s;
     const graceMs = RC.grace(entry) * DAY;
     const held = mode !== 'run';
     const { due } = s;
-    const overdue = due && nowMs - Date.parse(s.slot) > graceMs;
+    // due_since: the first slot it missed, the slot due when its last run finished. An anchored chore's
+    // missed slots are one, due for the latest, so its slot alone never read more than a period late:
+    // a daily chore missed for days stayed recurring-due, never overdue
+    const lastMs = runs.length ? Math.max(...runs.map((r) => Date.parse(r.at ?? r.start)).filter(Number.isFinite)) : 0;
+    const first = due ? RC.schedule(landings, runs, Number.isFinite(lastMs) ? lastMs : 0) : null;
+    const dueSince = first && Date.parse(first.slot) < Date.parse(s.slot) ? first.slot : s.slot;
+    const overdue = due && nowMs - Date.parse(dueSince) > graceMs;
     // stuck grace_days after its start, or at once while its start is more than SKEW_MS ahead (kit-785 R1)
     const startMs = open ? Date.parse(open.start) : NaN;
     const stuck = !!open && (nowMs - startMs > graceMs || startMs - nowMs > RC.SKEW_MS);
     const state = open ? 'started' : due ? (held ? 'held' : overdue ? 'overdue' : 'due') : runs.length ? 'passing' : 'never';
-    return { runs, open, due, slot: s.slot, next: s.next, overdue, stuck, held, mode, state };
+    return { runs, open, due, slot: s.slot, due_since: dueSince, next: s.next, overdue, stuck, held, mode, state };
   },
   // the started line: as the supervisor, detector recurring, for the slot it was due for
   logStart(name, slot, ref, how) {
@@ -44072,7 +44122,7 @@ const HELP_RECURRING = `Jobs under Upkeep (supervisor.md, Recurring jobs)
   recurring ticket <name> --id <id> --touches <glob>… [--component <c>]   supervisor: a chores ticket to fix a failing check, cited by its add-ticket act (which clears recurring-failing); refused unless the check has failed fail_after runs in a row with no fix ticket
   recurring start <name>   supervisor: begin a due chore while Upkeep runs: yours opens .worktrees/chore-recurring-<name>-<yyyymmdd>, a worker's writes the chores ticket <component>-<NN>-recurring-<name>; logs a started run and prints the instructions headed with the approving question. It finishes when that chore PR or ticket merges
   recurring done <name> --nothing "<why>" | --abandoned "<why>"   supervisor: finish your started chore without a merge (--nothing removes its empty worktree); refused for a worker's chore, which ends only through its ticket (merged, or superseded)
-  metrics raises recurring-failing (a check failing fail_after runs in a row, no fix ticket), recurring-stale (not run in 3 intervals while wait runs), recurring-invalid (main's recurring.json doesn't read, breaks the shape, or is over the 100-runs-a-day cap), recurring-due and recurring-overdue (a chore due and not started, past its grace_days; neither raised while Upkeep is drained or parked) and recurring-stuck (a chore started grace_days ago and not finished); recurring run --due logs recurring-failed and recurring-recovered after each pass`;
+  metrics raises recurring-failing (a check failing fail_after runs in a row, no fix ticket), recurring-stale (not run in 3 intervals while wait runs), recurring-invalid (main's recurring.json doesn't read, breaks the shape, or is over the 100-runs-a-day cap), recurring-due and recurring-overdue (a chore due and not started, past its grace_days, high past twice them; neither raised while Upkeep is drained or parked) and recurring-stuck (a chore started grace_days ago and not finished); recurring run --due logs recurring-failed and recurring-recovered after each pass`;
 const HELP_LOG = `The log
   log [--type t] [--by w] [--id x] [--tail n] [--json] | log-check | log-sync [--dry-run] | history [<ticket-id>]
   record <id> [--json]   one record's stored fields, who created it and who set each field | peek <kind> <id> --json | --mermaid   what a dashboard sidepeek shows beyond the data: history, its kind's details and, for a record in the loop (observation, signal, lesson, problem, decision, act, learning), its lineage; --mermaid prints the lineage as Mermaid text

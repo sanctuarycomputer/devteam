@@ -179,6 +179,48 @@ test('C2: past grace_days after its slot it raises recurring-overdue instead of 
   assert.equal(T.finding('recurring-due', 'late').length, 0, 'not recurring-due as well');
 });
 
+// ===== DW2b: teeth: high past twice its grace, and a due chore of the supervisor's is a duty move =====
+const teeth = group(() => {
+  const jobs = { daily: chore({ every: '1d', at: '00:00' }), fresh: chore({ every: '1d', at: '00:00' }), wdaily: wchore({ every: '1d', at: '00:00' }) };
+  const T = setup('teeth', jobs, { reg: NOW - 30 * DAY });
+  // daily: its last run, for the slot three midnights back, merged that day; so it has missed the last
+  // two midnights and more, and its latest slot is today's (missed slots are one, due for the latest)
+  const ref = `chore-recurring-daily-${ymd(NOW - 3 * DAY)}`;
+  T.addLine('daily', { slot: iso(midnight(NOW - 3 * DAY)), ref, at: midnight(NOW - 3 * DAY) + 60000 });
+  T.mergeChore(ref, midnight(NOW - 3 * DAY) + HOUR);
+  // fresh: its run for yesterday's midnight merged yesterday, so only today's slot is missed
+  const fref = `chore-recurring-fresh-${ymd(NOW - DAY)}`;
+  T.addLine('fresh', { slot: iso(midnight(NOW - DAY)), ref: fref, at: midnight(NOW - DAY) + 60000 });
+  T.mergeChore(fref, midnight(NOW - DAY) + HOUR);
+  return T;
+});
+
+test('C2b: a daily chore two days late raises recurring-overdue high, from the first slot it missed; inside twice its grace it is not high', () => {
+  const T = teeth();
+  const f = T.finding('recurring-overdue', 'daily');
+  assert.equal(f.length, 1, 'recurring-overdue for daily');
+  assert.equal(f[0].severity, 'high');
+  assert.match(f[0].detail, new RegExp(`due since ${isoSec(midnight(NOW - 2 * DAY))}`), 'due since the first midnight it missed');
+  assert.ok(T.finding('recurring-overdue', 'fresh').every((x) => x.severity === 'medium') && T.finding('recurring-due', 'fresh').length + T.finding('recurring-overdue', 'fresh').length === 1, 'fresh: one finding, not high');
+});
+
+test("C2c: a due chore of the supervisor's is its move duty:recurring:<name>, since the first slot it missed; recurring-overdue covers it once high; a worker's has none", () => {
+  const T = teeth();
+  const moves = JSON.parse(T.ok(['moves', '--json'])).moves.filter((m) => m.subject.startsWith('duty:recurring:'));
+  const m = moves.find((x) => x.subject === 'duty:recurring:daily');
+  assert.ok(m, JSON.stringify(moves));
+  assert.deepEqual([m.move, m.holder, m.command, m.since, m.flag], ['start-recurring', 'supervisor', 'recurring start daily', new Date(midnight(NOW - 2 * DAY)).toISOString(), 'stalled']);
+  assert.ok(moves.some((x) => x.subject === 'duty:recurring:fresh'), 'fresh has its move');
+  assert.ok(!moves.some((x) => x.subject === 'duty:recurring:wdaily'), "a worker's chore has no duty move");
+  const fs_ = T.metrics().findings;
+  assert.equal(fs_.filter((x) => String(x.subject).startsWith('duty:recurring:daily ')).length, 0, 'no move finding beside the high recurring-overdue');
+  T.hold('drain');
+  assert.equal(JSON.parse(T.ok(['moves', '--json'])).moves.find((x) => x.subject === 'duty:recurring:daily')?.quiet, 'drain', 'quiet while Upkeep is held');
+  T.hold('run');
+  T.ok(['recurring', 'start', 'daily']);
+  assert.ok(!JSON.parse(T.ok(['moves', '--json'])).moves.some((x) => x.subject === 'duty:recurring:daily'), 'gone once started');
+});
+
 test("C3: a chore's schedule follows each chore case of test/fixtures/recurring/slots.json, its runs read from their starts", () => {
   const RC = choresFn();
   const cases = SLOTS.cases.filter((c) => c.entry.kind === 'chore');
