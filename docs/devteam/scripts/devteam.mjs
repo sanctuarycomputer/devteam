@@ -17451,6 +17451,15 @@ function provenanceOf(o) {
 const withOoda = (o) => (o?.type === 'observation' ? { ...o, stage: stageOf(o), provenance: provenanceOf(o) } : { ...o, stage: stageOf(o) });
 function cmdObserve() {
   const by = flags.owner ? ownerWriter().by : logWriter();
+  // --from (kit-1084): the one log record this observation came from, checked before anything is written
+  const from = (() => {
+    if (flags.from === undefined) return undefined;
+    const v = flagStr('from')?.trim();
+    if (!v) die('--from needs the id of the record it came from');
+    if (!new RegExp(SCHEMA['x-id'].pattern).test(v)) die(`--from ${v} is not a log record id`);
+    if (!logGet(v)) die(`--from ${v}: no record ${v} in the log`);
+    return v;
+  })();
   // the sensors write their own lines; a hand-made one could fake an outage or hide an error
   if (flagStr('detector') === 'sensor') die('observe --detector sensor: those lines come from the kit itself (sensor poll); use another detector name');
   const subject = flagStr('subject') ?? die('observe needs --subject (a ticket, component, feature, gate, goal, class or act id)');
@@ -17462,12 +17471,21 @@ function cmdObserve() {
   if (['sensor', 'metrics', 'spend'].includes(src)) die(`observe --source ${src}: those lines come from the kit itself (sensor poll, observe-metrics, observe-spend)`);
   // a goal's reading (source repo, prod or owner) is the kit's, from goal check or an answer
   if (flagStr('kind') === 'reading' && ['repo', 'prod', 'owner'].includes(src)) die(`observe --kind reading --source ${src}: a goal's readings come from the kit itself (goal check, the owner's answer)`);
+  // the relayed-ask record (kit-1084): an owner ask the operator or the responder passed on, which the
+  // supervisor writes with source owner; it grants nothing, since provenanceOf reads it as the supervisor's
+  const relayedAsk = flagStr('kind') === 'relayed-ask';
+  if (relayedAsk && writerClass(by) !== 'supervisor') die('observe --kind relayed-ask: the supervisor writes it, when the operator or the responder passes on an owner ask');
+  if (relayedAsk && src !== 'owner') die("observe --kind relayed-ask is --source owner: the ask is the owner's, passed on");
   const mine = SOURCE_FOR[writerClass(by)];
-  if (OODA.sources.includes(src) && !mine.includes(src)) die(`observe --source ${src}: ${{ ticket: 'a worker', planner: 'a planner', supervisor: 'a supervisor', owner: 'a owner', responder: 'the responder' }[writerClass(by)]}'s observation is from ${mine.join(', ')}`);
+  if (!relayedAsk && OODA.sources.includes(src) && !mine.includes(src)) die(`observe --source ${src}: ${{ ticket: 'a worker', planner: 'a planner', supervisor: 'a supervisor', owner: 'a owner', responder: 'the responder' }[writerClass(by)]}'s observation is from ${mine.join(', ')}`);
   if (writerClass(by) !== 'owner' && String(src).startsWith('owner-') && !ownerRefHolds(src, flagStr('ref'))) die(`observe --source ${src} needs --ref <id> naming where the owner said it: ${src === 'owner-answer' ? 'a question they answered' : src === 'owner-thread' ? 'their turn or the thread' : 'a question they answered, or their turn'}`);
+  // read before the warning, so a refused observation prints none
+  const kind = flagStr('kind') ?? die('observe needs --kind (a slug)');
+  const detail = flagStr('detail') ?? die('observe needs --detail');
+  if (kind === 'idea' && !from && writerClass(by) !== 'owner') warn("no --from: where this idea came from is unknown; name the owner's turn, the relayed-ask record or the record it came from (--from <id>)");
   const line = appendLog({
-    type: 'observation', source: flagStr('source') ?? writerClass(by), subject, kind: flagStr('kind') ?? die('observe needs --kind (a slug)'),
-    detail: flagStr('detail') ?? die('observe needs --detail'), detector: flagStr('detector'), severity: flagNum('severity'), valence: flagNum('valence'),
+    type: 'observation', source: flagStr('source') ?? writerClass(by), subject, kind, from,
+    detail, detector: flagStr('detector'), severity: flagNum('severity'), valence: flagNum('valence'),
     source_key: flagStr('key'), source_ref: flagStr('ref'), refs: asList(flags.refs), fix_hint: flagStr('fix'),
     measure: flagStr('value') !== undefined ? { value: Number(flagStr('value')), unit: flagStr('unit') } : undefined,
   }, by);
