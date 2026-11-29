@@ -1,0 +1,21 @@
+diff --git a/test/self-plain.test.mjs b/test/self-plain.test.mjs
+index 17f681b0a..1f8da2a84 100644
+--- a/test/self-plain.test.mjs
++++ b/test/self-plain.test.mjs
+@@ -230,9 +230,14 @@ test('S the names hold reads the whole plain text; self show prints it; its data
+     assert.equal(c.status, 0, `S1c the draft passes\n${c.text}`);
+     assert.match(c.out, /warning: self\.md: "Kestrelbox" \(prose\)/, `S1c Kestrelbox is held\n${c.out}`);
+   });
++  // kit-987: in the tree the page is the dashboard app (kit-package-apps): every one of its sources is read
+   await check('S5 the page reads no self key of dashboard-data', () => {
+-    const page = cliRead(fs.readFileSync, fs, path.join(KIT, 'dashboard', 'index.html'), 'utf8');
+-    assert.doesNotMatch(page, /\b(?:d|data)\.self\b/, 'S5 index.html reads no data.self');
++    const src = path.join(KIT, '..', '..', 'apps', 'dashboard', 'src');
++    const walk = (dir) => fs.readdirSync(path.join(src, dir), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]));
++    const files = walk('').filter((f) => /\.tsx?$/.test(f));
++    assert.ok(files.length > 50, `S5 the dashboard app's sources are read (${files.length})`);
++    const reads = files.filter((f) => /\b(?:d|data)\.self\b/.test(cliRead(fs.readFileSync, fs, path.join(src, f), 'utf8')));
++    assert.deepEqual(reads, [], 'S5 the dashboard app reads no data.self');
+   });
+   await check('H HELP_OBSERVE says self show prints the document and self check checks self@2', () => {
+     const help = SRC.match(/const HELP_OBSERVE = `([\s\S]*?)`;/)?.[1] ?? '';
