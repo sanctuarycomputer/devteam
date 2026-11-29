@@ -530,18 +530,18 @@ test('G6 a layout-2 GitHub-form install also goes into the hub tree, from the sa
   assert.equal(asked(t.reg).packs.length - before, 1, 'G6 the pack fetched once for both');
 });
 
-test('G11 the fake npm\'s ci takes a file: tarball in its folder: the integrity\'s bytes install, other bytes are EINTEGRITY', async () => {
+test('G11 the fake npm\'s ci takes a file: tarball in its folder: the integrity\'s bytes install, offline too, other bytes are EINTEGRITY; offline, a registry tarball is ENOTCACHED', async () => {
   const reg = await registry();
   const env = reg.env(clean());
   const conf = scratch('g11-conf');
   for (const f of ['u', 'g']) fs.writeFileSync(path.join(conf, f), '');
-  const run = (bytes) => {
+  const run = (bytes, { offline = false, registry = false } = {}) => {
     const d = scratch('g11');
-    fs.writeFileSync(path.join(d, 'p.tgz'), bytes);
-    const dependencies = { [NAME]: 'file:p.tgz' };
+    if (bytes) fs.writeFileSync(path.join(d, 'p.tgz'), bytes);
+    const dependencies = { [NAME]: registry ? L1 : 'file:p.tgz' };
     fs.writeFileSync(path.join(d, 'package.json'), JSON.stringify({ name: 'devteam-instance', private: true, dependencies }));
-    fs.writeFileSync(path.join(d, 'package-lock.json'), JSON.stringify({ name: 'devteam-instance', lockfileVersion: 3, requires: true, packages: { '': { name: 'devteam-instance', dependencies }, [`node_modules/${NAME}`]: { version: L1, resolved: 'file:p.tgz', integrity: integrityOf(L1) } } }));
-    const r = spawnSync(path.join(reg.bin, 'npm'), ['ci', `--registry=${reg.url}`, '--ignore-scripts', `--prefix=${d}`, '--workspaces=false'], { cwd: d, env: { ...Object.fromEntries(Object.entries(env).filter(([k]) => !/^npm_config_/i.test(k))), npm_config_userconfig: path.join(conf, 'u'), npm_config_globalconfig: path.join(conf, 'g') }, encoding: 'utf8' });
+    fs.writeFileSync(path.join(d, 'package-lock.json'), JSON.stringify({ name: 'devteam-instance', lockfileVersion: 3, requires: true, packages: { '': { name: 'devteam-instance', dependencies }, [`node_modules/${NAME}`]: { version: L1, resolved: registry ? `https://registry.npmjs.org/${NAME}/-/devteam-${L1}.tgz` : 'file:p.tgz', integrity: integrityOf(L1) } } }));
+    const r = spawnSync(path.join(reg.bin, 'npm'), ['ci', ...(offline ? ['--offline'] : []), `--registry=${reg.url}`, '--ignore-scripts', `--prefix=${d}`, '--workspaces=false'], { cwd: d, env: { ...Object.fromEntries(Object.entries(env).filter(([k]) => !/^npm_config_/i.test(k))), npm_config_userconfig: path.join(conf, 'u'), npm_config_globalconfig: path.join(conf, 'g') }, encoding: 'utf8' });
     return { ...r, d };
   };
   const n0 = reg.requests().length;
@@ -553,5 +553,11 @@ test('G11 the fake npm\'s ci takes a file: tarball in its folder: the integrity\
   assert.equal(bad.status, 1, 'G11 other bytes: exit 1');
   assert.match(bad.stderr, /npm error code EINTEGRITY/, `G11 other bytes: EINTEGRITY (${bad.stderr})`);
   assert.equal(fs.existsSync(path.join(bad.d, 'node_modules')), false, 'G11 other bytes: nothing installed');
+  const off = run(fs.readFileSync(path.join(FIXTURES, 'registry', `devteam-${L1}.tgz`)), { offline: true });
+  assert.equal(off.status, 0, `G11 offline, the file installs (${off.stderr})`);
+  const n1 = reg.requests().length;
+  const cold = run(null, { offline: true, registry: true });
+  assert.match(cold.stderr, /npm error code ENOTCACHED/, `G11 offline, a registry tarball is not fetched: ENOTCACHED (${cold.stderr})`);
+  assert.equal(reg.requests().length, n1, 'G11 offline: nothing asked of the registry');
 });
 

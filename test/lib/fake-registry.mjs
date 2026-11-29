@@ -724,6 +724,8 @@ export async function fakeNpm(stateFile, args) {
           try { r = { status: 200, body: fs.readFileSync(String(e.resolved).slice(5)) }; } catch { return err('ENOENT', `ENOENT: no such file or directory, open '${path.resolve(String(e.resolved).slice(5))}'`); }
         } else {
           if (!String(e.resolved).startsWith(PUBLIC)) return rule(`${k}'s resolved is on the public registry, or file:<a .tgz beside the lock> named by its dependency`);
+          // offline, as real npm with a cold cache: a tarball it would have to fetch is not there
+          if (args.includes('--offline')) return err('ENOTCACHED', `request to ${e.resolved} failed: cache mode is 'only-if-cached' but no cached response is available.`);
           r = await get(String(e.resolved).slice(PUBLIC.length));
         }
         if (r.down) return err(r.down, `request to ${state.url} failed, reason: ${r.down}`);
