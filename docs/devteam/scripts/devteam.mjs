@@ -2062,7 +2062,9 @@ function integrity(o, file) {
     // messages), and its observations are its own and of no kind readers honour by kind alone.
     if (cls === 'responder') {
       if (o.type === 'turn' && o.question !== undefined) return "the responder's turns ask nothing";
-      if (o.type === 'message' && !['handoff', 'info'].includes(o.kind)) return 'the responder sends handoff and info messages only';
+      if (o.type === 'message' && !['handoff', 'info', 'addressed'].includes(o.kind)) return 'the responder sends handoff, info and addressed messages only';
+      // a main copy's note handed to it is marked from its own draft, which the supervisor lands: never main
+      if (o.type === 'message' && o.kind === 'addressed' && !/^chore-artifact-[a-z0-9]+(-[a-z0-9]+)*$/.test(o.draft ?? '')) return "the responder marks a note from its draft only (draft chore-artifact-<slug>)";
       if (o.type === 'message' && o.re !== undefined && o.re !== null) return 'the responder replies to no message (re)';
       if (o.type === 'observation' && o.source !== 'responder') return "the responder's observations have source responder";
       if (o.type === 'observation' && [...SET_ASIDE_KINDS, 'outcome', 'escaped-defect', 'discovery', 'footprint-refusal'].includes(o.kind)) return `the responder doesn't write ${o.kind} observations`;
@@ -2073,9 +2075,9 @@ function integrity(o, file) {
     if (o.type === 'message' && o.kind === 'handoff' && typeof o.thread !== 'string') return 'a handoff names its thread';
     if (o.type === 'message' && o.kind === 'handoff' && o.to !== 'supervisor') return 'a handoff goes to the supervisor';
     // artifact-notes-1, from anyone: a session's mark on an artifact note goes to the owner and names
-    // the note, and only a session marks (the owner hands over, the responder hands off); its draft and
+    // the note, and only a session marks (the owner hands over; the responder only from its draft); its draft and
     // picture are on it and nothing else; a frame is the size the owner saw an artifact at
-    if (o.type === 'message' && o.kind === 'addressed' && (typeof o.thread !== 'string' || o.to !== 'owner' || !['supervisor', 'planner', 'ticket'].includes(cls))) return "an addressed message goes to the owner, names its thread, and is a session's";
+    if (o.type === 'message' && o.kind === 'addressed' && (typeof o.thread !== 'string' || o.to !== 'owner' || !['supervisor', 'planner', 'ticket', 'responder'].includes(cls))) return "an addressed message goes to the owner, names its thread, and is a session's";
     if (o.type === 'message' && o.kind !== 'addressed' && (o.draft !== undefined || o.shot !== undefined)) return 'draft and shot are on an addressed message';
     if (o.type === 'thread' && o.frame !== undefined && !(isObj(o.subject) && o.subject.kind === 'artifact')) return "frame is on an artifact note's first line";
     if (o.type === 'turn' && o.routed_session !== undefined && cls !== 'owner') return "routed_session is on the owner's turns, with routed_to session";
@@ -12058,7 +12060,7 @@ function threadLineProblems(o) {
   }
   if (o.type === 'thread') {
     if (isObj(o.handed)) {
-      if (o.handed.to === 'owner' || o.handed.to === 'responder') errs.push('thread.handed.to is a session (supervisor, plan-<feature> or a ticket)');
+      if (o.handed.to === 'owner') errs.push('thread.handed.to is a session (supervisor, the responder, plan-<feature> or a ticket)');
       iso('handed.at', o.handed.at);
     }
     if (isObj(o.unready)) {
@@ -12125,7 +12127,8 @@ function threadViews(objects) {
   const gone = (name) => { if (!standing.has(name)) standing.set(name, !draftWorktree(name) && missing(name)); return standing.get(name); };
   return [...objects.values()].filter((o) => o.type === 'thread').map((t) => {
     let v = threadView(t, (turns.get(t.id) ?? []).sort(byTime), (asked.get(t.id) ?? []).sort(byTime), (marks.get(t.id) ?? []).sort(byTime));
-    if (v.status === 'open' && v.subject?.kind === 'artifact' && v.handed && !v.check && v.handed.to !== 'supervisor' && gone(v.handed.to)) {
+    // the responder draws in no worktree of its name (its draft is chore-artifact-<slug>): never gone here
+    if (v.status === 'open' && v.subject?.kind === 'artifact' && v.handed && !v.check && v.handed.to !== 'supervisor' && v.handed.to !== 'responder' && gone(v.handed.to)) {
       // waiting as for a note handed to the supervisor: its reply or the responder's, not the gone session's own words
       v = { ...v, with: 'supervisor', waiting: v.turns.some((u) => u.by !== 'owner' && u.writer !== v.handed.to && u.at > v.handed.at) ? 'session' : 'supervisor' };
     }
@@ -12158,8 +12161,8 @@ function threadView(t, ts, qs, ms = []) {
   const open = status === 'open';
   const art = isObj(t.subject) && t.subject.kind === 'artifact';
   const lastWord = [...turns.filter((u) => u.by === 'owner').map((u) => u.at), ...t.updates.filter((u) => u.status !== undefined).map((u) => u.at)].sort().pop() ?? '';
-  // handed: the owner's newest hand-over to a session, while no word of theirs came after it
-  const handLine = t.updates.filter((u) => u.by === 'owner' && isObj(u.handed) && typeof u.handed.to === 'string' && /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/.test(u.handed.to) && u.handed.to !== 'owner' && u.handed.to !== 'responder').pop();
+  // handed: the owner's newest hand-over to a session (the responder's too: a main copy's notes), while no word of theirs came after it
+  const handLine = t.updates.filter((u) => u.by === 'owner' && isObj(u.handed) && typeof u.handed.to === 'string' && /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/.test(u.handed.to) && u.handed.to !== 'owner').pop();
   const handed = open && handLine && handLine.at > lastWord ? { to: handLine.handed.to, at: handLine.at } : null;
   // the supervisor's newest withdrawal; a mark before it no longer counts
   const unreadyLine = t.updates.filter((u) => u.by === 'supervisor' && isObj(u.unready) && typeof u.unready.reason === 'string').pop() ?? null;
@@ -13003,7 +13006,7 @@ function cmdThread() {
     return;
   }
   if (sub === 'list') {
-    if (flags.with !== undefined && (typeof flags.with !== 'string' || !LINK_ID.test(flags.with) || ['owner', 'responder'].includes(flags.with))) die('--with <session>: supervisor, plan-<feature> or a ticket id');
+    if (flags.with !== undefined && (typeof flags.with !== 'string' || !LINK_ID.test(flags.with) || flags.with === 'owner')) die('--with <session>: supervisor, responder, plan-<feature> or a ticket id');
     if (flags.with !== undefined) for (const k of ['waiting', 'all', 'open', 'responder']) if (flags[k]) die(`--with lists a session's notes: it takes no --${k}`);
     if (flags.responder && !flags.waiting) die('--responder goes with --waiting: thread list --waiting --responder');
     if (flags.responder) {
@@ -15370,8 +15373,18 @@ function artifactNoteSet(slug, at = 'main') {
     .filter((v) => v.status === 'open' && v.subject?.kind === 'artifact' && v.subject.slug === slug && here(v.subject))
     .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
 }
-// Who takes the notes placed at `at`: the planner or the ticket whose worktree it is, else the supervisor.
-const artifactRecipient = (at) => ((PLAN_WRITER.test(at) || tickets().has(at)) && draftWorktree(at) ? at : 'supervisor');
+// Who takes the notes placed at `at`: the planner or the ticket whose worktree it is; else, for main's
+// copy of a landed artifact, the responder, while it can take them now (responderReady) and no other
+// worktree or branch draws the slug (responder draft wouldn't refuse it): it edits its draft and
+// marks them from there, and the supervisor lands the draft. Else the supervisor, as before.
+function artifactRecipient(at, slug) {
+  if ((PLAN_WRITER.test(at) || tickets().has(at)) && draftWorktree(at)) return at;
+  if (at !== 'main' || !LINK_ID.test(slug ?? '') || !artifactSource('main', slug)) return 'supervisor';
+  if (responderReady().why) return 'supervisor';
+  // its own draft, already there, is used whoever else draws the slug (responder draft)
+  if (!draftWorktree(`chore-artifact-${slug}`) && artifactDrawers(slug).size) return 'supervisor';
+  return 'responder';
+}
 const noteState = (v) => (v.check ? 'to check' : v.handed ? `with ${v.handed.to}` : 'open');
 // The slug and --at a notes command takes.
 function artifactNotesArgs(sub, slug) {
@@ -15409,7 +15422,7 @@ function artifactNotesCmd(slug, at) {
 // nudged with the same line; nobody (in --json too) says when the supervisor has no pane either.
 function artifactHandoffCmd(slug, at) {
   const { by } = ownerWriter('the owner hands notes over: they press Hand over on the dashboard, or run artifact handoff in their own terminal');
-  const to = artifactRecipient(at);
+  const to = artifactRecipient(at, slug);
   // two presses at once hand a note over once
   fs.mkdirSync(runDir, { recursive: true });
   const notes = withLock(runPath('artifact-handoff'), () => {
@@ -15421,7 +15434,11 @@ function artifactHandoffCmd(slug, at) {
   const count = notes.length;
   if (!count) return flags.json ? json({ to, typed: false, count, nobody: false }) : out(`no open notes on artifact ${slug} at ${at}: nothing handed over`);
   const report = {};
-  sendLine({ to, kind: 'info', from: by, text: `${plural(count, 'note')} on artifact ${slug} ${count === 1 ? 'is' : 'are'} yours: \`devteam.mjs artifact notes ${slug} --at ${at}\`. Mark each with \`devteam.mjs artifact addressed <thread> --note "what changed"\`.` }, report);
+  // the responder's way differs only in where it edits (its draft) and who lands it (the supervisor)
+  const how = to === 'responder'
+    ? `Edit them in \`devteam.mjs responder draft ${slug}\`, mark each with \`devteam.mjs artifact addressed <thread> --note "what changed" --draft chore-artifact-${slug}\`, then hand the landing to the supervisor.`
+    : 'Mark each with `devteam.mjs artifact addressed <thread> --note "what changed"`.';
+  sendLine({ to, kind: 'info', from: by, text: `${plural(count, 'note')} on artifact ${slug} ${count === 1 ? 'is' : 'are'} yours: \`devteam.mjs artifact notes ${slug} --at ${at}\`. ${how}` }, report);
   // nobody's pane took it: the session's isn't there, and the supervisor's isn't either
   const nobody = to !== 'supervisor' && !report.typed && !!resolvePane(supervisorTarget()).problem;
   if (to !== 'supervisor' && !report.typed) nudgeSupervisor(report.line);
@@ -15440,7 +15457,6 @@ function artifactHandoffCmd(slug, at) {
 // mark. The owner checks it; nobody's pane is typed into.
 async function artifactAddressedCmd(id) {
   const by = logWriter();
-  if (by === 'responder') die("the responder doesn't mark notes: hand the thread over");
   if (by === 'supervisor') supervisorOnly('artifact addressed');
   const note = uncapped((flagStr('note') ?? '').replace(UNSAFE_TEXT_ALL, ' ').replace(/\s+/g, ' ').trim());
   if ([...note].length < 12) die('say what changed for this note (at least 12 characters): the Start trial button is primary; the line under it says the trial ends after 14 days');
@@ -15464,6 +15480,8 @@ async function artifactAddressedCmd(id) {
     draft = flagStr('draft') ?? '';
     if (!holds(draft)) die('--draft is a worktree under .worktrees/ that holds this artifact (never main, a published tree, a reviewer\'s or a scratch one); leave it out when the change is on main');
   } else if (realPath(path.dirname(repoRoot)) === realPath(path.join(mainRoot, '.worktrees')) && holds(path.basename(repoRoot))) draft = path.basename(repoRoot);
+  // the responder never changes main: its mark shows its own draft, which the supervisor lands
+  if (by === 'responder' && draft !== `chore-artifact-${slug}`) die(`the responder marks a note from its draft: edit it in responder draft ${slug}, then artifact addressed ${t.id} --note "…" --draft chore-artifact-${slug}; the supervisor lands it`);
   const answers = shotAnswers(v, t);
   // Chrome missing: the shooter names thread ready, whose picture it was built for
   const r = await markShot(v, { kind: 'addressed', by, draft }).catch((e) => die(e.message.replace(/^thread ready on an artifact note/, 'artifact addressed')));
@@ -21162,6 +21180,12 @@ function collectMetrics(since, reviewsSince = 0) {
     if (!first) continue;
     const ago = now - Date.parse(first.created_at);
     if (ago > THREAD_WAIT_MS) add('medium', 'thread-waiting', x.id, `the owner wrote in this thread ${Math.round(ago / 60000)} min ago and has no reply`, `thread list --waiting, then thread show ${x.id} and reply with thread reply (first, when the work takes more than a turn)`);
+  }
+  // A main copy's note handed to the responder and not marked in as long: it is the supervisor's to
+  // finish (a responder that restarted lost the line), so the note never waits on it unbounded. By id only
+  for (const x of threadsNow.filter((y) => y.status === 'open' && y.subject?.kind === 'artifact' && y.handed?.to === 'responder' && !y.check)) {
+    const since = now - Date.parse(x.handed.at);
+    if (since > THREAD_WAIT_MS) add('medium', 'thread-waiting', x.id, `the owner handed this note to the responder ${Math.round(since / 60000)} min ago and it isn't marked`, `thread show ${x.id}, then artifact notes <its slug> --at main; change the draft and mark it yourself with artifact addressed (supervisor.md, Artifact notes)`);
   }
   // The responder (kit-104). Overdue: a turn routed to it still owed past RESPONDER_OVERDUE_MS, or its
   // pending turn not followed up past RESPONDER_PENDING_MS (pendingOpen); high, so wait brings the supervisor,
@@ -43721,6 +43745,43 @@ function artifactChangedIn(dir, slug, main) {
   if (ls.status !== 0) return 'unreadable';
   return ls.stdout.trim() !== '';
 }
+// Who draws <slug> besides the responder's own draft (chore-artifact-<slug>), as responder draft
+// refuses: every worktree that changed its folder since it left main, and every other machine's
+// branch that did (a local row hides those in remote_branches). Map key -> the words naming it and
+// what to do instead; empty when the responder may draw it.
+function artifactDrawers(slug, main = loadSettings().main_branch) {
+  const known = tickets();
+  const found = new Map();
+  const relay = (who) => `relay the owner's change with send ${who} "…" (thread <t-id>)`;
+  const handOver = 'hand it over: send supervisor "…" --kind handoff --thread <t-id>';
+  let names = [];
+  try { names = fs.readdirSync(path.join(mainRoot, '.worktrees')); } catch {}
+  for (const w of names) {
+    if (w === `chore-artifact-${slug}`) continue;
+    const dir = draftWorktree(w);
+    if (!dir) continue;
+    const changed = artifactChangedIn(dir, slug, main);
+    if (!changed) continue;
+    const where = `.worktrees/${w}`;
+    if (changed === 'unreadable') { found.set(w, `${where} can't be read, so it may be drawing ${slug} (${w}); ${handOver}`); continue; }
+    const rec = /^records-(.+)$/.exec(w);
+    const session = known.has(w) || /^plan-./.test(w) ? w : rec && known.has(rec[1]) ? rec[1] : null;
+    found.set(w, session ? `${slug} is being drawn in ${where} (${session}); ${relay(session)}` : `${slug} is being drawn in ${where} (${w}); ${handOver}`);
+  }
+  const branches = new Set();
+  for (const a of draftArtifacts().filter((d) => d.slug === slug)) {
+    if (String(a.at).startsWith('origin:')) branches.add(a.branch ?? String(a.at).slice('origin:'.length));
+    for (const b of a.remote_branches ?? []) branches.add(b);
+  }
+  for (const b of branches) {
+    const t = /^ticket\/(.+)$/.exec(b), p = /^plan\/(.+)$/.exec(b);
+    const session = t && known.has(t[1]) ? t[1] : p ? `plan-${p[1]}` : null;
+    const where = `branch ${b} on origin`;
+    // keyed by the branch's own name, so it sorts among the worktrees by name
+    found.set(`${b}\0branch`, session ? `${slug} is being drawn in ${where} (${session}); ${relay(session)}` : `${slug} is being drawn in ${where} (${b}); ${handOver}`);
+  }
+  return found;
+}
 // responder draft <slug> [--new --title t --summary s [--for '<json>'] [--kind k]]: the responder
 // opens (or reuses) .worktrees/chore-artifact-<slug>, a chore worktree the supervisor lands with
 // chore pr / merge --chore as any other. Refused, naming each one, while a ticket's, planner's or
@@ -43764,38 +43825,8 @@ function responderDraft() {
     else touch();
     return out(realPath(wt));
   }
-  // a session drawing the slug: every worktree that changed its folder since it left main, and every
-  // other machine's branch that did (a local row hides those in remote_branches)
-  const known = tickets();
-  const found = new Map();
-  const relay = (who) => `relay the owner's change with send ${who} "…" (thread <t-id>)`;
-  const handOver = 'hand it over: send supervisor "…" --kind handoff --thread <t-id>';
-  let names = [];
-  try { names = fs.readdirSync(path.join(mainRoot, '.worktrees')); } catch {}
-  for (const w of names) {
-    if (w === name) continue;
-    const dir = draftWorktree(w);
-    if (!dir) continue;
-    const changed = artifactChangedIn(dir, slug, main);
-    if (!changed) continue;
-    const where = `.worktrees/${w}`;
-    if (changed === 'unreadable') { found.set(w, `${where} can't be read, so it may be drawing ${slug} (${w}); ${handOver}`); continue; }
-    const rec = /^records-(.+)$/.exec(w);
-    const session = known.has(w) || /^plan-./.test(w) ? w : rec && known.has(rec[1]) ? rec[1] : null;
-    found.set(w, session ? `${slug} is being drawn in ${where} (${session}); ${relay(session)}` : `${slug} is being drawn in ${where} (${w}); ${handOver}`);
-  }
-  const branches = new Set();
-  for (const a of draftArtifacts().filter((d) => d.slug === slug)) {
-    if (String(a.at).startsWith('origin:')) branches.add(a.branch ?? String(a.at).slice('origin:'.length));
-    for (const b of a.remote_branches ?? []) branches.add(b);
-  }
-  for (const b of branches) {
-    const t = /^ticket\/(.+)$/.exec(b), p = /^plan\/(.+)$/.exec(b);
-    const session = t && known.has(t[1]) ? t[1] : p ? `plan-${p[1]}` : null;
-    const where = `branch ${b} on origin`;
-    // keyed by the branch's own name, so it sorts among the worktrees by name
-    found.set(`${b}\0branch`, session ? `${slug} is being drawn in ${where} (${session}); ${relay(session)}` : `${slug} is being drawn in ${where} (${b}); ${handOver}`);
-  }
+  // a session drawing the slug: refused, naming each one
+  const found = artifactDrawers(slug, main);
   if (found.size) die(`responder draft ${slug}: refused, nothing made:\n${[...found.keys()].sort().map((k) => `  ${found.get(k)}`).join('\n')}`);
   const landed = landedArtifacts().some((a) => a.slug === slug);
   if (!flags.new && !landed) die(`no artifact ${slug} on main; to start one: responder draft ${slug} --new --title "…" --summary "…"`);
@@ -44029,14 +44060,22 @@ function responderRoute(t, objects = readLog().objects, s = loadSettings(), now 
   const w = sessionRoute(t, objects, s, now);
   if (w) return { to: 'session', session: w };
   // 2: the responder can't take it
-  if (s.responder === false) return { to: 'supervisor', why: 'the responder is off' };
-  const h = responderHealth();
-  if (h.problem) return { to: 'supervisor', why: h.problem };
-  if (h.stuck) return { to: 'supervisor', why: `the responder is stuck: ${h.stuck}` };
   const byThread = turnsByThread(objects);
-  if (responderOverdue(objects, now, byThread).length) return { to: 'supervisor', why: 'a responder turn is overdue' };
+  const ready = responderReady(objects, s, now, byThread);
+  if (ready.why) return { to: 'supervisor', why: ready.why };
   // 3: the responder's, typed when idle
-  return { to: 'responder', delivered: responderIdle(objects, now, byThread) ? 'typed' : 'queued', target: h.target };
+  return { to: 'responder', delivered: responderIdle(objects, now, byThread) ? 'typed' : 'queued', target: ready.target };
+}
+// Whether the responder can take something of the owner's now (rule 2 of responderRoute, and a main
+// copy's artifact notes, artifactRecipient): { target }, its pane; or { why } not: it is off, down,
+// stuck at a prompt, or has a turn overdue.
+function responderReady(objects = readLog().objects, s = loadSettings(), now = Date.now(), byThread = turnsByThread(objects)) {
+  if (s.responder === false) return { why: 'the responder is off' };
+  const h = responderHealth();
+  if (h.problem) return { why: h.problem };
+  if (h.stuck) return { why: `the responder is stuck: ${h.stuck}` };
+  if (responderOverdue(objects, now, byThread).length) return { why: 'a responder turn is overdue' };
+  return { target: h.target };
 }
 
 /* HELP start */

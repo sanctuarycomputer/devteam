@@ -792,7 +792,7 @@
         ]
       },
       "message": {
-        "description": "A one-line message typed into another session's pane. A reply names the message it answers in re. responder-1: the responder sends handoff and info messages only, never with re; a handoff names its thread and is open until a supervisor turn in that thread comes after it. artifact-notes-1: an addressed message is a session's mark on an artifact note (supervisor, planner or ticket, never the owner or the responder), to the owner, naming its thread, its text one line of at most 300 bytes, with draft and shot only on it.",
+        "description": "A one-line message typed into another session's pane. A reply names the message it answers in re. responder-1: the responder sends handoff and info messages only (and, artifact-notes-1, addressed), never with re; a handoff names its thread and is open until a supervisor turn in that thread comes after it. artifact-notes-1: an addressed message is a session's mark on an artifact note (supervisor, planner, ticket, or the responder on a main copy's note handed to it, always with draft chore-artifact-<slug>, never the owner), to the owner, naming its thread, its text one line of at most 300 bytes, with draft and shot only on it.",
         "type": "object",
         "properties": {
           "to": {
@@ -846,7 +846,7 @@
             "x-tip": "The thread it hands over."
           },
           "draft": {
-            "description": "artifact-notes-1. On an addressed message: the worktree whose draft of the artifact holds the change (a worktree name, never main), or absent when the change is on main. The owner's Check opens the note there.",
+            "description": "artifact-notes-1. On an addressed message: the worktree whose draft of the artifact holds the change (a worktree name, never main), or absent when the change is on main. The owner's Check opens the note there. The responder's mark always has it, chore-artifact-<slug>: the responder never changes main, and the supervisor lands the draft.",
             "type": "string",
             "pattern": "^(?!main$)[A-Za-z0-9][A-Za-z0-9._-]{0,99}$",
             "x-tip": "Where the change can be seen."
@@ -2559,7 +2559,7 @@
             "x-tip": "The supervisor's suggestion that it is done."
           },
           "handed": {
-            "description": "artifact-notes-1. The owner's Hand over on an artifact note: the session it went to (to: supervisor, plan-<feature> or a ticket id, never owner or responder) and when (at, an ISO time). Only the owner writes it, on a set line; readers take the line's own at, and it lasts until the owner's next word in the thread (a turn, a resolve or a reopen).",
+            "description": "artifact-notes-1. The owner's Hand over on an artifact note: the session it went to (to: supervisor, plan-<feature>, a ticket id, or responder for a main copy's notes while it is up and no session draws that artifact; never owner) and when (at, an ISO time). Only the owner writes it, on a set line; readers take the line's own at, and it lasts until the owner's next word in the thread (a turn, a resolve or a reopen).",
             "type": "object",
             "properties": {
               "to": { "description": "The session it was handed to.", "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$" },
