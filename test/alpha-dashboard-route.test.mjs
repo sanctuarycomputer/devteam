@@ -45,9 +45,16 @@ const scratch = (n) => fs.mkdtempSync(path.join(os.tmpdir(), `alpha-dash-${n}-`)
 
 // A project with the fixture's installs in docs/devteam/.kit, current naming the verified one, each
 // app's export in the package's docs/devteam/alpha/<app>/, and the table's outside file and symlink.
+// Each test's dashboards, stopped by its project's one teardown before the project is removed: t.after
+// runs hooks in the order they were added and skips the rest when one throws, so a project removed
+// while its dashboard still writes into it fails with ENOTEMPTY and leaves that dashboard running.
+const dashboards = new WeakMap();
 function alphaProject(t, label) {
   const base = scratch(label);
-  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  t.after(async () => {
+    for (const dash of dashboards.get(t) ?? []) await dash.stop();
+    fs.rmSync(base, { recursive: true, force: true });
+  });
   const root = bareProject(base, 'alpha');
   // main has a commit, as every project's does (the kit reads main's settings), and .kit is never in it
   execFileSync('git', ['add', '-A'], { cwd: root });
@@ -85,7 +92,8 @@ function setAlpha(root, on) {
 async function dashboard(t, root) {
   const env = { ...process.env, HOME: scratch('home'), DEVTEAM_HUB_PORT: String(HUB), DEVTEAM_DATA_WAIT_MS: '0' };
   const { dash, port } = await dashboardOnFreePort(root, env);
-  t.after(() => dash.stop());
+  if (!dashboards.has(t)) dashboards.set(t, []);
+  dashboards.get(t).push(dash);
   return port;
 }
 // /api/alpha as JSON, once it says what is expected (a state is kept 2 s)

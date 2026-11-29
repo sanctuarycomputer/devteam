@@ -58,7 +58,7 @@ test("the dashboard: an answer only from its own page, with that page's token fo
   assert.equal(r.status, 200, await r.clone().text());
   assert.deepEqual(await r.json(), { ok: true, out: 'answered: 2. No' });
   await until(() => /Approved here[^\r]*\r/.test(pane.typed()), 'the held words, after the answer');
-  assert.match(pane.typed(), /^c2\[devteam thread \S+ from owner\] Approved here — [^\r]*\r$/, 'the digit alone, then the held line');
+  assert.match(pane.typed(), /^c2\[devteam thread \S+ from owner\] Approved here \(whole\) — [^\r]*\r$/, 'the digit alone, then the held line');
   const [act] = acts(F);
   assert.deepEqual([acts(F).length, act.by, act.channel, act.proof], [1, 'owner', 'dashboard', undefined]);
   assert.equal(act.what, `answered the supervisor's terminal: "Artifact" (artifact 0f1e2d3c1) with 2. No (keys: 2; question ${q2.digest})`, "the dialog's first line, the artifact's id and not its link, what was chosen");
