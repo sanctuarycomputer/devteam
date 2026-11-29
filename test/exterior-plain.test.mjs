@@ -151,11 +151,12 @@ test('P1 the region gives each world2 exterior case its result', () => {
 // growth, not by wall clock (kit-213's rule, a same-process ratio): r reads of each text against 100r
 // reads of texts a hundredth its size, r chosen so each side runs about 100 ms, after one untimed read
 // of each; the two sides timed alternately and the best of each kept over up to five rounds, stopping
-// at the first under the bound, so load slows both sides and a burst on one round doesn't decide.
-// Linear reads measured 0.04 to 1.51 on a loaded box, a read made quadratic 43; the bound is 8. At a
-// tenth the two overlap (a long string's cost per character steps up at V8's size thresholds). Every
-// text read is distinct (its own title): the region keeps its last text's reading, and the same text
-// again is read from it.
+// at the first under the bound, so load slows both sides and a burst on one round doesn't decide, or
+// at a ratio past four times the bound, so a real regression fails in its text's name before the
+// file's time is up. Linear reads measured up to about 1.9 on a loaded box, a read made quadratic 30
+// to 44; the bound is 8. At a tenth the two overlap (a long string's cost per character steps up at
+// V8's size thresholds). Every text read is distinct (its own title): the region keeps its last
+// text's reading, and the same text again is read from it.
 test('P1t the region reads a hostile or large exterior text in time linear in its size', () => {
   const P = plainOf();
   assert.equal(typeof P.checkExterior, 'function', 'P1t the self-plain region has checkExterior');
@@ -210,7 +211,7 @@ test('P1t the region reads a hostile or large exterior text in time linear in it
     let s = Infinity;
     let b = Infinity;
     let round = 0;
-    for (; round < 5 && !(b / s < BOUND); round += 1) {
+    for (; round < 5 && !(b / s < BOUND) && !(b / s > 4 * BOUND); round += 1) {
       s = Math.min(s, read(small, `${what}, ${n / GAP}`));
       b = Math.min(b, read(big, `${what}, ${n}`));
     }
