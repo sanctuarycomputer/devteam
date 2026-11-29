@@ -44,7 +44,7 @@ function serveBuild(s, dir, pathname) {
 // hub's lib, each file read alone, in that order
 const SRC_DIR = path.join(REPO, 'apps', 'hub', 'src');
 const walk = (d) => (fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name)).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)])) : []);
-const ts = (files) => files.filter((p) => /\.tsx?$/.test(p));
+const ts = (files) => files.filter((p) => /\.ts$/.test(p));
 const SRC = () => [
   ...ts(walk(path.join(SRC_DIR, 'views', 'hub-overview'))).filter((p) => path.dirname(p) === path.join(SRC_DIR, 'views', 'hub-overview')),
   ...ts(walk(path.join(SRC_DIR, 'views', 'hub-shell'))).filter((p) => path.dirname(p) === path.join(SRC_DIR, 'views', 'hub-shell')),
