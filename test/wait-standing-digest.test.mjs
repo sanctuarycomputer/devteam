@@ -1,11 +1,12 @@
 // The rung above the supervisor (cause G). wait returns at once only on a high finding no wait has
-// woken on in standing_high_hours (run/wait-high), so one left standing stops short-circuiting every
+// woken on in standing_high_hours (run/wait-high, by kind and whole subject), so one left standing stops short-circuiting every
 // call; a metrics run that worked prunes the entries of findings no longer open, a failed one keeps
 // them, and an entry dated ahead of the clock wakes. A move stalled past twice
 // next_move_stall_hours, other than one the owner holds, goes to the owner in one kit-kept Inbox
 // question, the stuck-work digest: written by a supervisor's metrics run (never the operator's),
-// asked again when its list changes (at most every standing_high_hours), withdrawn when it empties,
-// capped, raising no owner-question-waiting, and shown on the hub's alert while open. Fixture
+// asked again when its list changes (at most every standing_high_hours; work that moved on and stuck
+// again counts as a change, a list that only shrank, past the cap too, doesn't), withdrawn when it
+// empties, capped, raising no owner-question-waiting, and shown on the hub's alert while open. Fixture
 // projects drive the real CLI. Time moves by hand-dated log lines and by runs whose Date.now is
 // shifted forward, never by sleeping, so a loaded runner can't miss a window.
 import { test, after } from 'node:test';
@@ -57,6 +58,12 @@ function project(name, settings = {}) {
       const dir = path.join(old, 'docs/devteam/run/log');
       fs.mkdirSync(dir, { recursive: true });
       fs.appendFileSync(path.join(dir, `${id}.jsonl`), line({ id: `h-${stamp(d)}-${id}`, type: 'phase', op: 'new', at: d.toISOString(), by: id, from: 'starting', to: 'build' }));
+    },
+    // a gate that failed with `name` failing, then passed at the same commit: a flaky-test finding
+    flaky: (name) => {
+      const x = path.join(path.dirname(old), 'junit.xml');
+      fs.writeFileSync(x, `<testsuites><testsuite name="s"><testcase name="${name}" time="0.01"><failure message="no"/></testcase></testsuite></testsuites>`);
+      for (const code of [1, 0]) F.run(old, ['gate', 'unit', ...(code ? ['--junit', x] : []), '--', process.execPath, '-e', `process.exit(${code})`], SUP);
     },
     wait: (minutes, opts) => { const t = Date.now(); const r = P.raw(['wait', '--minutes', String(minutes)], opts); assert.equal(r.status, 0, r.err); return { out: r.out, ms: Date.now() - t }; },
     woke: () => { try { return JSON.parse(fs.readFileSync(path.join(old, 'docs/devteam/run/wait-high'), 'utf8')); } catch { return {}; } },
@@ -118,6 +125,24 @@ test('wait: a standing high finding does not short-circuit the next wait; a new 
     const { out } = P.wait(1, { hours: 5 });
     assert.match(out, /^high findings are open/m);
     assert.match(out, new RegExp(`${keyB}.*an earlier wait saw it too`), out);
+  });
+});
+
+test("wait: a finding is known by its whole subject, ': ' and all", async (t) => {
+  const P = project('subject');
+  await t.test('the first wait wakes on it and keeps it by kind and whole subject', () => {
+    P.flaky('cart: adds an item');
+    const { out } = P.wait(1);
+    assert.match(out, /^high findings are open/m);
+    assert.ok(out.includes('flaky-test cart: adds an item:'), out);
+    assert.ok(P.woke()['flaky-test cart: adds an item'] > 0, JSON.stringify(P.woke()));
+  });
+  await t.test('another whose subject starts the same is new: the wait returns at once on it', () => {
+    P.flaky('cart: removes an item');
+    const { out } = P.wait(0.05);
+    assert.match(out, /^high findings are open/m, out);
+    assert.ok(out.includes('flaky-test cart: removes an item:'), out);
+    assert.ok(!out.includes('cart: adds an item'), `the standing one is not said again: ${out}`);
   });
 });
 
@@ -202,8 +227,24 @@ test('the stuck-work digest: asked once a move is stuck past twice the stall hou
     P.metrics();
     assert.deepEqual(P.digests().map((q) => [q.id, q.status]), [[q1.id, 'withdrawn'], [q2.id, 'answered']]);
   });
+  await t.test('work in an answered digest that moves on and later sticks again goes to the owner', () => {
+    P.phase('ch-21-build', 'verify');
+    P.metrics();
+    assert.deepEqual(P.open(), [], 'nothing stuck');
+    // both back to build after the digest was asked, the same moves with the same words, stuck 54 h on
+    P.builtAgo('ch-21-build', -6);
+    P.builtAgo('ch-22-build', -6);
+    P.metrics(60);
+    const [q3] = P.open();
+    assert.ok(q3 && q3.id !== q2.id, JSON.stringify(P.digests()));
+    assert.match(q3.question, /: 2 items waiting/);
+    assert.match(q3.context, /^- Checkout page: .+ \(held by the \w+, unchanged for 2 d\)$/m);
+    assert.match(q3.context, /^- Receipt email: .+ \(held by the \w+, unchanged for 2 d\)$/m);
+    assert.match(P.raw(['hello', '--json', '--no-kit'], { hours: 60 }).out, new RegExp(`Stuck work in .+: 2 items .*${q3.id}`));
+  });
   await t.test("all moved on: nothing open, and off the hub's alert", () => {
     P.phase('ch-21-build', 'verify');
+    P.phase('ch-22-build', 'verify');
     P.metrics();
     assert.deepEqual(P.open(), []);
     assert.doesNotMatch(P.hello().alert ?? '', /Stuck work/);
@@ -226,6 +267,11 @@ test('the stuck-work digest names ten items and counts the rest, and is withdraw
   const lines = q.context.split('\n\n')[0].split('\n');
   assert.equal(lines.length, 11, q.context);
   assert.equal(lines.at(-1), '- +2 more');
+  // one of the ten named moves on: the rest, the two counted among them, were all asked; past
+  // standing_high_hours still nothing asked again
+  P.phase('ch-01-many', 'verify');
+  P.metrics(5);
+  assert.deepEqual(P.digests().map((x) => [x.id, x.status]), [[q.id, 'open']]);
   // an open digest whose list empties is withdrawn at once
   for (let i = 1; i <= 12; i++) P.phase(`ch-${String(i).padStart(2, '0')}-many`, 'verify');
   P.metrics();

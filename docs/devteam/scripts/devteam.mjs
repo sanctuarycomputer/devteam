@@ -22241,8 +22241,16 @@ function keepStuckDigest(moves) {
     const qs = questions().filter((q) => q.class === STUCK_CLASS).sort((a, b) => a.asked_at.localeCompare(b.asked_at));
     const open = qs.filter((q) => q.status === 'open');
     const same = (q) => { const w = stuckDigestText(items, Date.parse(q.asked_at)); return q.question === w.question && q.context === w.context; };
-    // every item now is one the question already named (its line up to the age)
-    const within = (q) => items.every((m) => q.context.includes(`${stuckLine(m, 0).split(', unchanged for ')[0]}, unchanged for `));
+    // every item now is one the question already named in the same stretch of being stuck: its
+    // whole line as it read then, age and all (work that moved on and stuck again reads younger),
+    // or, past the cap, one of its "+N more": already stuck when it was asked
+    const within = (q) => {
+      const at = Date.parse(q.asked_at);
+      const lines = new Set(q.context.split('\n\n')[0].split('\n'));
+      const hidden = Number(/^- \+(\d+) more$/m.exec(q.context)?.[1] ?? 0);
+      const rest = items.filter((m) => !lines.has(stuckLine(m, at)));
+      return rest.length <= hidden && rest.every((m) => at - Date.parse(m.since) > 2 * moveSetting('next_move_stall_hours') * 3600000);
+    };
     const last = qs.at(-1);
     const keep = items.length && last && ['open', 'answered'].includes(last.status) && (same(last) || within(last)) ? last : null;
     // a changed list waits until the last one asked is standing_high_hours old (one dated ahead of
