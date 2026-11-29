@@ -12208,15 +12208,17 @@ const subjectIds = (s) => (!isObj(s) ? [] : s.kind === 'item' && SUBJECT_REF.tes
 // An owner turn, typed into the supervisor's pane when it has one (as nudgeSupervisor does), or into
 // the pane given (the responder's, kit-104), as one
 // line: a newline typed with send-keys -l would press Enter mid-message, and a control character
-// would reach the agent's terminal. The first 300 bytes of the words, then …. True once typed; 'kept' on an
-// artifact note.
+// would reach the agent's terminal. The first OWNER_TURN_TYPED bytes of the words, then …; words that
+// fit are marked (whole), so the agent can answer from the line and skip thread show (supervisor.md
+// §13): about two turns in five fit. True once typed; 'kept' on an artifact note.
+const OWNER_TURN_TYPED = 300;
 function deliverOwnerTurn(t, text, files, pane = supervisorTarget()) {
   // on an artifact note it goes to nobody: Hand over is how it reaches a session
   if (t.subject?.kind === 'artifact') return 'kept';
   const { target, problem } = resolvePane(pane);
   if (problem) return false;
   const flat = text.replace(UNSAFE_TEXT_ALL, ' ').replace(/\s+/g, ' ').trim();
-  const said = Buffer.byteLength(flat) > 300 ? `${capBytes(flat, 300)}…` : flat;
+  const said = Buffer.byteLength(flat) > OWNER_TURN_TYPED ? `${capBytes(flat, OWNER_TURN_TYPED)}…` : `${flat} (whole)`;
   return typeInto(target, `[devteam thread ${t.id} from owner${subjectWords(t.subject)}] ${said} — devteam.mjs thread show ${t.id}${droppedWords(files)}`, droppedPaths(files));
 }
 // Never "supervisor's pane" (the page reads that as typed) nor "recorded and held" for a turn no
@@ -38993,13 +38995,17 @@ async function cmdSensor() {
 // can't hold the supervisor's loop: far above the slowest healthy run seen (metrics --json on a
 // 20 MB log, warm, about 20 s), as a killed run also loses the git answers it would have cached.
 const WAIT_CHILD_TIMEOUT_MS = 10 * 60000;
+// How often wait looks for the owner's new lines between its snapshots (a snapshot runs metrics,
+// 20 s and up on a long log, and a cycle sleeps up to 45 s): a turn no pane took reaches the
+// supervisor within about a second of being written, not a cycle and a metrics run later.
+const WAIT_PEEK_MS = 1000;
 function cmdWait() {
   supervisorOnly('wait');
   const minutes = Number(flagStr('minutes') ?? loadSettings().tick_minutes ?? 15);
   if (!(minutes > 0 && minutes <= 240)) die('--minutes takes 1 to 240');
   const self = fileURLToPath(import.meta.url);
-  // Tests only: a JSON line per snapshot (its children, folds, key and RSS), shorter cycles, and
-  // the first n messages children taken as failed.
+  // Tests only: a JSON line per snapshot (its children, folds, the log files looks read, key and
+  // RSS), shorter cycles, and the first n messages children taken as failed.
   const trace = process.env.DEVTEAM_TEST_WAIT_TRACE || null;
   const cycleMs = Number(process.env.DEVTEAM_TEST_WAIT_CYCLE_MS) > 0 ? Number(process.env.DEVTEAM_TEST_WAIT_CYCLE_MS) : null;
   let failMessages = Number(process.env.DEVTEAM_TEST_WAIT_FAIL_MESSAGES) || 0;
@@ -39010,6 +39016,7 @@ function cmdWait() {
   let metricsRuns = 0;
   const childMs = Number(process.env.DEVTEAM_TEST_WAIT_CHILD_TIMEOUT_MS) > 0 ? Number(process.env.DEVTEAM_TEST_WAIT_CHILD_TIMEOUT_MS) : WAIT_CHILD_TIMEOUT_MS;
   const started = []; // the kit children started since the last trace line (cycle 0's include the startup poll)
+  const peeked = []; // the log files the looks read new bytes of since the last trace line
   // A child that hangs is killed at childMs, so the loop always comes back; why the last child
   // failed is kept for the report (a failed metrics run wakes the supervisor, it never reads as quiet),
   // with its kind (timeout, exit n, spawn error, not JSON), which doesn't change with the error's text.
@@ -39056,6 +39063,12 @@ function cmdWait() {
   let quietFails = 0; // failures this wait that didn't wake, and whether the last run failed
   let lastFail = null;
   const since = Number(readText(sinceFile)) || null;
+  // The owner's lines a look reported (it writes wait-since as the last snapshot's time, so what came
+  // since is named next time): kept beside wait-since, for that wait-since only, and left out of
+  // what this wait counts as new, so one line wakes the supervisor once.
+  const saidFile = path.join(runDir, 'wait-said');
+  let said = new Set();
+  try { const j = JSON.parse(readText(saidFile) ?? 'null'); if (j && Number(j.since) === since && Array.isArray(j.ids)) said = new Set(j.ids.filter((x) => typeof x === 'string')); } catch {}
   // Sensors are polled on every cycle when one is due (checked here, before spawning anything); a
   // new outage or a severity-4 event wakes the supervisor once. A poll that fails says so once.
   let pollWarned = false;
@@ -39081,16 +39094,21 @@ function cmdWait() {
   // A messages child that failed is not kept: the next cycle runs it again. Findings come from
   // panes, time, accounts and git too, so metrics runs every cycle.
   let last = null;
+  let lastObjects = null; // the last fold's objects, for the threads peek() reads turns of
   let cycle = 0;
   let reads = 0; // the trace's folds since its last line; cycle 0's from just before its snapshot
+  let lastSnapAt = Date.now();
   const snap = () => {
     const at = Date.now();
+    lastSnapAt = at;
     const key = logKey();
     let now;
     if (last && last.key === key) now = { owner: last.owner, msgs: last.msgs };
     else {
-      // main's copy of the log as it is now: a wait can outlast many moves of main
+      // main's copy of the log as it is now: a wait can outlast many moves of main (and the old fold
+      // is let go before the new one is built)
       logCache = null;
+      lastObjects = null;
       // not the owner's turns routed to the responder, nor the thread line (new, or a reopen) whose
       // first owner turn at or after it is (kit-104): those are the responder's, and an overdue one
       // comes back as responder-overdue. A thread line read before its turn is written wakes once.
@@ -39105,6 +39123,7 @@ function cmdWait() {
       // nor an artifact note's turns and thread lines: the owner hands a note over, with a message
       const noted = (l) => ['turn', 'thread'].includes(l.type) && objects.get(l.type === 'turn' ? l.thread : l.id)?.subject?.kind === 'artifact';
       const owner = ls.filter((l) => !responders(l) && !noted(l)).map((l) => ({ k: l.id, at: Date.parse(l.at) }));
+      lastObjects = objects;
       const got = sub(['messages', '--open', '--to', 'supervisor', '--json']);
       const msgs = (got ?? []).map((m) => ({ k: `${m.id} [${m.kind}] from ${m.created_by}: ${String(m.text).slice(0, 160)}`, at: Date.parse(m.created_at) }));
       last = got ? { key, owner, msgs } : null;
@@ -39123,7 +39142,7 @@ function cmdWait() {
     now.high = high.filter((f) => !(f.ack_spent && spentSeen.has(`${f.kind} ${f.subject}`))).map((f) => `${f.kind} ${f.subject}: ${f.detail}`);
     if (trace) {
       const r = readLog.reads ?? 0;
-      try { fs.appendFileSync(trace, `${JSON.stringify({ cycle: cycle++, at, children: started.splice(0), log_reads: r - reads, key, rss: process.memoryUsage().rss })}\n`); } catch {}
+      try { fs.appendFileSync(trace, `${JSON.stringify({ cycle: cycle++, at, children: started.splice(0), log_reads: r - reads, peeked: [...new Set(peeked.splice(0))], key, rss: process.memoryUsage().rss })}\n`); } catch {}
       reads = r;
     }
     now.key = key;
@@ -39162,11 +39181,18 @@ function cmdWait() {
   reads = readLog.reads ?? 0;
   const first = snap();
   recur(first.key);
-  const late = (xs) => (since ? xs.filter((x) => x.at > since) : []);
+  const late = (xs) => (since ? xs.filter((x) => x.at > since && !said.has(x.k)) : []);
   const base = { owner: first.owner.filter((x) => !late(first.owner).includes(x)).map((x) => x.k), msgs: first.msgs.filter((x) => !late(first.msgs).includes(x)).map((x) => x.k), high: first.high };
   // the owner's new lines, and a pointer to the threads when one of them is a thread or a turn
   const ownerSaid = (ks) => `${ks.length} new line(s) from the owner: ${ks.slice(-5).join(', ')} (questions --all, history --tail 20${ks.some((k) => /^[tu]-/.test(k)) ? '; a thread: thread list --waiting' : ''})`;
-  const report = (why, lines) => { fs.mkdirSync(runDir, { recursive: true }); fs.writeFileSync(sinceFile, `${Date.now()}\n`); out(why); for (const l of lines) out(`  ${l}`); out('then: the tick (supervisor.md §3), and wait again'); };
+  const report = (why, lines, sinceAt = Date.now(), ids = []) => {
+    fs.mkdirSync(runDir, { recursive: true });
+    fs.writeFileSync(sinceFile, `${sinceAt}\n`);
+    try { if (ids.length) fs.writeFileSync(saidFile, `${JSON.stringify({ since: sinceAt, ids })}\n`); else fs.rmSync(saidFile, { force: true }); } catch {}
+    out(why);
+    for (const l of lines) out(`  ${l}`);
+    out('then: the tick (supervisor.md §3), and wait again');
+  };
   // a new kind of failure, or one not reported this tick, is reported with what else the snapshot has
   const metricsFailed = (now, lines) => {
     const why = now.metricsFailed;
@@ -39183,14 +39209,87 @@ function cmdWait() {
   if (metricsFailed(first, [...lateMsgs, ...(lateOwner.length ? [ownerSaid(lateOwner)] : [])])) return;
   if (base.high.length) { markSpent(first, base.high); return report('high findings are open; act on each, or ack it with a reason (ack <kind> <subject> --reason "…"):', base.high); }
   if (lateMsgs.length || lateOwner.length) return report('something needs you:', [...lateMsgs, ...(lateOwner.length ? [ownerSaid(lateOwner)] : [])]);
+  // Between snapshots, every WAIT_PEEK_MS: a stat of the owner's and the supervisor's run/log files
+  // (where the owner's lines, and the threads the supervisor starts, are written), and only the
+  // bytes past what the last snapshot's key (taken before its read) or the last look saw, parsed as
+  // readLog parses them (a line whose writer isn't its file's, or of a type this kit doesn't know,
+  // is no line). An owner line the snapshot would wake on ends the wait with no metrics child, with
+  // the owner's new thread a turn of it opens, as the snapshot names both; what a look can't place
+  // (a thread line with no turn yet; a turn of a thread neither the fold nor the new bytes name)
+  // waits for the snapshot, as before. A file that shrank is read again from its start.
+  let seen = new Map();
+  const threadsSeen = new Map(); // threads new since the fold, by id: a new thread's turn is placed at once
+  const peekable = (f) => /^(owner|supervisor)-\d{4}-\d{2}\.jsonl$/.test(f);
+  const seenFrom = (key) => {
+    seen = new Map();
+    for (const p of key.split('\n')) {
+      if (!p.startsWith('run/')) continue;
+      const [mtime, size] = [p.lastIndexOf(' '), p.lastIndexOf(' ', p.lastIndexOf(' ') - 1)];
+      seen.set(p.slice(4, size), { size: Number(p.slice(size + 1, mtime)), mtime: Number(p.slice(mtime + 1)) });
+    }
+  };
+  seenFrom(first.key);
+  const peek = () => {
+    const d = liveLogDir();
+    let names = [];
+    try { names = fs.readdirSync(d).filter(peekable); } catch { return []; }
+    const got = [];
+    for (const f of names) {
+      let st;
+      try { st = fs.statSync(path.join(d, f)); } catch { continue; }
+      const was = seen.get(f);
+      if (was && was.size === st.size && was.mtime === st.mtimeMs) continue;
+      const from = was && was.size <= st.size ? was.size : 0;
+      let b;
+      try {
+        const fd = fs.openSync(path.join(d, f), 'r');
+        try { b = Buffer.alloc(st.size - from); b = b.subarray(0, fs.readSync(fd, b, 0, b.length, from)); } finally { fs.closeSync(fd); }
+      } catch { continue; }
+      // a half-written last line is read whole on the next look
+      if (trace) peeked.push(f);
+      const end = b.lastIndexOf(0x0a) + 1;
+      seen.set(f, { size: from + end, mtime: end === b.length && from + end === st.size ? st.mtimeMs : -1 });
+      for (const l of parseLines(b.subarray(0, end).toString('utf8'), f, { validate: false }).lines) {
+        if (l.type === 'thread' && l.op === 'new') threadsSeen.set(l.id, { subject: l.subject ?? null });
+        if (l.by === 'owner') got.push(l);
+      }
+    }
+    // the snapshot's rules: not a turn routed to the responder or a session, nor an artifact note's
+    const mine = (l) => {
+      if (l.type === 'thread') return false;
+      if (l.type !== 'turn') return true;
+      if (l.routed_to === 'responder' || l.routed_to === 'session') return false;
+      const th = threadsSeen.get(l.thread) ?? lastObjects?.get(l.thread);
+      return !!th && th.subject?.kind !== 'artifact';
+    };
+    const ks = [];
+    for (const l of got.filter((x) => mine(x) && !base.owner.includes(x.id))) {
+      // the thread line the owner opened it with (new, or a reopen), as the snapshot names it
+      // and only when its first owner turn at or after that line is one the snapshot counts (a thread
+      // whose first turn went to the responder is the responder's, whatever turns follow)
+      const opener = l.type === 'turn' ? got.filter((x) => x.type === 'thread' && x.id === l.thread && (x.op === 'new' || (x.op === 'set' && x.status === 'open'))).pop() : null;
+      const firstTurn = opener && got.find((x) => x.type === 'turn' && x.thread === l.thread && x.at >= opener.at);
+      if (firstTurn && mine(firstTurn) && !ks.includes(l.thread) && !base.owner.includes(l.thread)) ks.push(l.thread);
+      ks.push(l.id);
+    }
+    return ks;
+  };
   const until = Date.now() + minutes * 60000;
   const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
   while (Date.now() < until) {
-    sleep(Math.min(cycleMs ?? Math.min(Math.max(2000, (minutes * 60000) / 10), 45000), Math.max(0, until - Date.now())));
+    const cycleEnd = Date.now() + Math.min(cycleMs ?? Math.min(Math.max(2000, (minutes * 60000) / 10), 45000), Math.max(0, until - Date.now()));
+    while (Date.now() < cycleEnd) {
+      sleep(Math.min(WAIT_PEEK_MS, Math.max(0, cycleEnd - Date.now())));
+      const ks = peek();
+      // wait-since is the last snapshot's time: a message or a line a look can't place that came
+      // since is named by the next wait, which reads the log whole
+      if (ks.length) return report('something needs you:', [ownerSaid(ks)], lastSnapAt, ks);
+    }
     hostBeat();
     const alerts = poll();
     if (alerts.length) return report('production needs you (sensor status; supervisor.md, Monitoring):', alerts);
     const now = snap();
+    seenFrom(now.key);
     recur(now.key);
     const keys = { ...now, owner: now.owner.map((x) => x.k), msgs: now.msgs.map((x) => x.k) };
     const fresh = (k) => keys[k].filter((x) => !base[k].includes(x));

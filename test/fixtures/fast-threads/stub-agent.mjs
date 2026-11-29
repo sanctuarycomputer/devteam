@@ -3,7 +3,7 @@
 // exported and its prompt file's pointer as the last argument), and, started by the test in a window
 // named after a ticket with DEVTEAM_TICKET set, a stub worker. It answers what the kit types into its
 // pane, as supervisor.md §13 tells a responder:
-//   [devteam thread <t> from owner…] <words> — devteam.mjs thread show <t>
+//   [devteam thread <t> from owner…] <words>[ (whole)] — devteam.mjs thread show <t>
 //     a reply in that thread (thread reply); a turn whose words say "merge" is the supervisor's, so it
 //     is handed over first (send supervisor … --kind handoff --thread <t>), then the reply says so
 //   [devteam responder] a turn is waiting — …
@@ -105,7 +105,7 @@ const line = (l) => {
   note(`read ${l}`);
   const stub = /^stub: (.*)$/.exec(l);
   if (stub) return control(stub[1].trim());
-  const turn = /^\[devteam thread (t-[0-9]{8}-[0-9]{9}-[a-z0-9-]+) from owner[^\]]*\] (.*) — devteam\.mjs thread show \1/.exec(l);
+  const turn = /^\[devteam thread (t-[0-9]{8}-[0-9]{9}-[a-z0-9-]+) from owner[^\]]*\] (.*?)(?: \(whole\))? — devteam\.mjs thread show \1/.exec(l);
   if (turn) { if (silent) held.push([turn[1], turn[2]]); else answer(turn[1], turn[2]); return; }
   if (/^\[devteam responder\] a turn is waiting/.test(l) && !silent) takeQueue();
   const handed = /^\[devteam info m-\S+ from owner\] \d+ notes? on artifact ([a-z0-9]+(?:-[a-z0-9]+)*) (?:is|are) yours: `devteam\.mjs artifact notes \1 --at main`\. Edit them in /.exec(l);
