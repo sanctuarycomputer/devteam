@@ -70,7 +70,8 @@ test('goal decide --from-chat answers a goal-approval question', () => {
   const F = fleetFixture('goal-chat');
   const { old, ok, run } = F;
   try {
-    const G = ok(old, ['goal', 'add', '--title', 'Floor', '--outcome', 'the floor holds', '--measure', 'gaps', '--target', '0', '--unit', 'gaps', '--direction', 'down', '--source', 'repo', '--check', 'echo 3', '--non-goals', 'none', '--preconditions', 'a'], SUP);
+    const O = ok(old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goal came from'], SUP).split('\n')[0].trim();
+    const G = ok(old, ['goal', 'add', '--title', 'Floor', '--outcome', 'the floor holds', '--measure', 'gaps', '--target', '0', '--unit', 'gaps', '--direction', 'down', '--source', 'repo', '--check', 'echo 3', '--non-goals', 'none', '--preconditions', 'a', '--from', O], SUP);
     ok(old, ['goal', 'reading', G, '--run'], SUP);
     ok(old, ['goal', 'set', G, '--priority', '1', '--milestones', JSON.stringify([{ title: 'Floor', target: 0, preconditions: [1], tickets: 2 }])], SUP);
     write(path.join(old, 'docs/devteam/project/designs/floor.md'), '# design\n');

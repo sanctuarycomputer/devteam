@@ -126,11 +126,16 @@ test('R3: nothing is written while Upkeep is held; once it runs again, the draft
   } finally { T.done(); }
 });
 
-test('R4: no retro due, or one started by hand: no draft', () => {
+test('R4: no retro due, or one started by hand: no draft', async () => {
   const T = setup('notdue');
   try {
     T.lastRetro(2 * DAY);
     assert.match(T.dt(['retro', '--auto']).out, /no draft: no retro is due/);
+    // and a wait starts no retro child at all while none is due: a quiet cycle starts only metrics
+    T.waitOnce();
+    await new Promise((res) => setTimeout(res, 1500));
+    assert.ok(fs.existsSync(path.join(T.old, 'docs/devteam/run/retro-draft/started-at')), 'the tick is stamped');
+    assert.equal(T.draftLog(), '', `no retro --auto ran (draft.log: ${T.draftLog()})`);
     // due, but the supervisor drafted it already with retro (a worktree, no record)
     const fresh = setup('byhand');
     try {

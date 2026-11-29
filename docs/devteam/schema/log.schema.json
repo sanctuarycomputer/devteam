@@ -77,6 +77,12 @@
         "description": "A broad outcome the owner wants. Readings are observations (kind reading, subject = the goal). Preconditions are referred to as <goal-id>#<n>.",
         "type": "object",
         "properties": {
+          "from": {
+            "type": "string",
+            "pattern": "^[a-z]-\\d{8}-\\d{9}-[a-z0-9]+(-[a-z0-9]+)*$",
+            "description": "Where this record came from, by id: the owner's turn (u-…), a relayed-ask record (an observation, kind relayed-ask, source owner), or the system record it grew from. Set on the first line only.",
+            "x-tip": "The record this came from."
+          },
           "title": {
             "description": "The goal in a few words.",
             "type": "string"
@@ -626,11 +632,11 @@
             ],
             "items": {
               "type": "string",
-              "pattern": "^o-\\d{8}-\\d{9}-[a-z0-9]+(-[a-z0-9]+)*$"
+              "pattern": "^[ok]-\\d{8}-\\d{9}-[a-z0-9]+(-[a-z0-9]+)*$"
             },
             "minItems": 1,
-            "description": "The follow-up observations this ticket was made from (kind follow-up), by id; citing one takes it off the supervisor's list until the ticket ends.",
-            "x-tip": "The put-off notes this ticket was made from."
+            "description": "What this ticket was made from, by id: follow-up observations (kind follow-up), and knowledge records (a lesson, a preference) it carries out; citing a follow-up takes it off the supervisor's list until the ticket ends.",
+            "x-tip": "The put-off notes and lessons this ticket was made from."
           },
           "notes": {
             "description": "Anything else the planner wanted on record.",
@@ -890,6 +896,12 @@
         "description": "Something noticed: a metrics finding, a slow test, a goal reading (kind reading), a trial's outcome (kind outcome), an escaped defect, a retro (kind retro, source_ref = its file), a week's learning record (kind learning: its week and figures). Deduped on source_key.",
         "type": "object",
         "properties": {
+          "from": {
+            "type": "string",
+            "pattern": "^[a-z]-\\d{8}-\\d{9}-[a-z0-9]+(-[a-z0-9]+)*$",
+            "description": "Where this record came from, by id: the owner's turn (u-…), a relayed-ask record (an observation, kind relayed-ask, source owner), or the system record it grew from. Set on the first line only.",
+            "x-tip": "The record this came from."
+          },
           "source": {
             "description": "Who or what noticed it, as its writer gave it: a sensor's name on a sensor's line, repo, prod or owner on a goal reading, one of x-ooda.sources from observe --source, or older free text. Free text stays valid; where it came from, in x-ooda.sources words, is computed when it is read (provenance).",
             "type": "string"
@@ -1303,6 +1315,12 @@
         "description": "The supervisor asking the owner. why_asked says the class, its rung and ceiling, and the reasons. The owner's answer (a set) may carry an autonomy direction and a standing rule; an answer equal to the recommendation counts as agreement. stake, urgency, settles and settles_if are the supervisor's rating: it may set them again while the question is open, and they are left out of the hash the owner's answer records, so a new rating never reopens an answered question.",
         "type": "object",
         "properties": {
+          "from": {
+            "type": "string",
+            "pattern": "^[a-z]-\\d{8}-\\d{9}-[a-z0-9]+(-[a-z0-9]+)*$",
+            "description": "Where this record came from, by id: the owner's turn (u-…), a relayed-ask record (an observation, kind relayed-ask, source owner), or the system record it grew from. Set on the first line only.",
+            "x-tip": "The record this came from."
+          },
           "person": {
             "description": "Who gave it, when several people share a box (kit-252): the person's id and name as the box's gateway knows them, from x-devteam-person (presence@1 §4). Only the owner's lines carry it. Attribution, not authority (design P6): it never changes who may write what, and a line without it is the owner's as before. The name's real limit is presence@1 §4's: at most 80 bytes of its JSON encoding without the quotes; maxLength is only an outer bound.",
             "x-tip": "Who gave it, when several people share the box.",

@@ -174,18 +174,19 @@ test('a repo measure names the link it runs in (measure.link): read on that repo
   const SUP = { DEVTEAM_ROLE: 'supervisor' };
   try {
     const rest = ['--horizon', '2027-03-31', '--non-goals', 'none', '--preconditions', 'it builds'];
-    const G = okIn(old, ['goal', 'add', '--title', 'Console sources', '--outcome', 'one entry point', '--measure', 'files in src/', '--target', '1', '--unit', 'files', '--direction', 'down', '--source', 'repo', '--link', 'console', '--check', 'ls src | wc -l', ...rest, '--priority', '7'], SUP);
+    const O = okIn(old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from'], SUP).split('\n')[0].trim();
+    const G = okIn(old, ['goal', 'add', '--title', 'Console sources', '--outcome', 'one entry point', '--measure', 'files in src/', '--target', '1', '--unit', 'files', '--direction', 'down', '--source', 'repo', '--link', 'console', '--check', 'ls src | wc -l', ...rest, '--priority', '7', '--from', O], SUP);
     assert.equal(json(okIn(old, ['goal', 'show', G])).measure.link, 'console');
     const trunk = g(['rev-parse', 'origin/trunk'], F.console);
     assert.match(okIn(old, ['goal', 'reading', G, '--run'], SUP), new RegExp(`recorded 1 for ${G} \\(console's main at ${trunk.slice(0, 12)}\\)`), "console's tree (home has no src/), at console's main");
     assert.deepEqual(json(okIn(old, ['goal', 'show', G])).readings.map((r) => [r.value, r.sha]), [[1, trunk]], "a reading counts when its sha is on its own repo's main");
     // home is the default: the same check on home's main finds no src/
-    const H = okIn(old, ['goal', 'add', '--title', 'Home sources', '--outcome', 'x', '--measure', 'files in api/', '--target', '1', '--unit', 'files', '--direction', 'up', '--source', 'repo', '--check', 'ls api | wc -l', ...rest, '--priority', '8'], SUP);
+    const H = okIn(old, ['goal', 'add', '--title', 'Home sources', '--outcome', 'x', '--measure', 'files in api/', '--target', '1', '--unit', 'files', '--direction', 'up', '--source', 'repo', '--check', 'ls api | wc -l', ...rest, '--priority', '8', '--from', O], SUP);
     assert.match(okIn(old, ['goal', 'reading', H, '--run'], SUP), new RegExp(`recorded 2 for ${H} \\(main at ${g(['rev-parse', 'origin/main'], old).slice(0, 12)}\\)`));
     // a link that is no repo, or a link on a measure that isn't a repo's: definition gaps
     okIn(old, ['goal', 'set', H, '--link', 'nope'], SUP);
     assert.match(okIn(old, ['goal', 'check', H]), /measure\.link "nope" is not a repo link/);
-    const P = okIn(old, ['goal', 'add', '--title', 'Prod', '--outcome', 'y', '--measure', 'm', '--target', '1', '--unit', 'n', '--direction', 'up', '--source', 'prod', '--link', 'console', '--check', 'echo 1', ...rest, '--priority', '9'], SUP);
+    const P = okIn(old, ['goal', 'add', '--title', 'Prod', '--outcome', 'y', '--measure', 'm', '--target', '1', '--unit', 'n', '--direction', 'up', '--source', 'prod', '--link', 'console', '--check', 'echo 1', ...rest, '--priority', '9', '--from', O], SUP);
     assert.match(okIn(old, ['goal', 'check', P]), /measure\.link is for a repo measure/);
     // no console checkout here: reading it fails fast, saying what to clone where
     write(path.join(old, 'docs/devteam/run/links.local.json'), JSON.stringify({ console: { path: path.join(F.base, 'not-cloned') } }));

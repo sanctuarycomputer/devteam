@@ -13,7 +13,7 @@ import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 
 const SKIP = canDrive ? false : 'needs Chrome and a Node with WebSocket';
 const idOf = (out) => out.split('\n')[0].trim();
-const goalArgs = (title, priority) => ['goal', 'add', '--title', title, '--outcome', 'admins pay alone', '--measure', 'self-serve share', '--target', '80', '--unit', '%', '--direction', 'up', '--source', 'prod', '--check', 'echo 5', '--horizon', '2027-03-31', '--non-goals', 'enterprise invoicing', '--preconditions', 'cards work', 'prices defined', '--priority', String(priority)];
+const goalArgs = (title, priority, from) => ['goal', 'add', '--title', title, '--outcome', 'admins pay alone', '--measure', 'self-serve share', '--target', '80', '--unit', '%', '--direction', 'up', '--source', 'prod', '--check', 'echo 5', '--horizon', '2027-03-31', '--non-goals', 'enterprise invoicing', '--preconditions', 'cards work', 'prices defined', '--priority', String(priority), '--from', from];
 
 // Each kind: a subject, another with the same key (only what the key leaves out differs), and one
 // with another key (its spot, ref or route moved).
@@ -118,7 +118,7 @@ test('a Shift+click on a subject with an open thread opens that thread, not a ne
   const F = threadsFixture('thread-per-subject-page');
   const later = cleanup(t);
   later(() => F.done());
-  F.sup(goalArgs('Self-serve billing', 2));
+  F.sup(goalArgs('Self-serve billing', 2, F.goal));
   const G = idOf(F.owner(['thread', 'new', 'About this goal', '--subject', JSON.stringify({ kind: 'item', ref: `goal:${F.goal}` })]));
   F.sup(['thread', 'reply', G, 'On it.']);
   const D = idOf(F.sup(['decide', '--class', 'rename-column', '--', 'renamed a column']));

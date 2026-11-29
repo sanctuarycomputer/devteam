@@ -198,8 +198,8 @@ test('ask refuses only a decision the owner answered: not a defaulted or open on
       assert.doesNotMatch(r.err, /already decided/);
     }
     // answered, about one goal: the same words about another goal are another decision
-    const g1 = ok(old, ['goal', 'add', '--title', 'Exports'], SUP).trim();
-    const g2 = ok(old, ['goal', 'add', '--title', 'Imports'], SUP).trim();
+    const g1 = ok(old, ['goal', 'add', '--title', 'Exports', '--from', qo], SUP).trim();
+    const g2 = ok(old, ['goal', 'add', '--title', 'Imports', '--from', qo], SUP).trim();
     const qa = ok(old, ['ask', '--goal', g1, '--question', 'Should files be written as UTF-8 CSV with a header row?', '--recommendation', 'yes'], SUP).trim();
     ok(old, ['answer', qa, 'yes']);
     const same = ['ask', '--question', 'Should the files be written as UTF-8 CSV with a header row?', '--recommendation', 'yes'];

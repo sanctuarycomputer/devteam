@@ -25,7 +25,8 @@ test('a new worker waits while the machine\'s memory is over the ceiling; a resu
   };
   const M = { ...SUP, DEVTEAM_CGROUP: cg, DEVTEAM_MEMINFO: none };
   const ticket = (id) => ok(old, ['ticket', 'add', id, '--json', JSON.stringify({ title: id, feature: 'chores', component: 'ch', kind: 'chore', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: [`ch/${id}/**`], done_when: ['the tidy check passes in CI'] })], SUP);
-  const starts = () => json(ok(old, ['log', '--type', 'act', '--json'])).filter((a) => a.class === 'worker-slots');
+  // the launch acts (made, resumed): worker --remove's "ended" line is a worker-slots act too (kit-1081)
+  const starts = () => json(ok(old, ['log', '--type', 'act', '--json'])).filter((a) => a.class === 'worker-slots' && /^(made|resumed) /.test(a.what));
   const findings = (env) => json(ok(old, ['metrics', '--json'], env)).findings;
   const settings = (patch) => {
     const sf = path.join(old, 'docs/devteam/project/settings.md');
@@ -46,7 +47,8 @@ test('a new worker waits while the machine\'s memory is over the ceiling; a resu
     // --resume on a ticket that never ran is a new start, so it is refused too
     assert.match(run(old, ['worker', 'ch-01-a', '--resume'], M).err, /over its 80% ceiling/);
     // a planner as well
-    const goal = ok(old, ['goal', 'add', '--title', 'Tidy', '--outcome', 'tidy', '--measure', 'untidy files', '--target', '0', '--unit', 'files', '--direction', 'down', '--source', 'prod', '--check', 'echo 0', '--non-goals', 'none', '--preconditions', 'a'], SUP).trim();
+    const origin = ok(old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goal came from'], SUP).split('\n')[0].trim();
+    const goal = ok(old, ['goal', 'add', '--title', 'Tidy', '--outcome', 'tidy', '--measure', 'untidy files', '--target', '0', '--unit', 'files', '--direction', 'down', '--source', 'prod', '--check', 'echo 0', '--non-goals', 'none', '--preconditions', 'a', '--from', origin], SUP).trim();
     assert.match(run(old, ['planner', 'beta', '--goal', goal], M).err, /over its 80% ceiling: start this planner when some sessions finish/);
 
     // the findings: no "make workers for", memory-full in its place
@@ -66,7 +68,9 @@ test('a new worker waits while the machine\'s memory is over the ceiling; a resu
     use(31 * G);
     ok(old, ['worker', 'ch-01-a', '--resume'], M);
     assert.match(starts().pop().what, /^resumed worker ch-01-a in \S+$/);
-    // one that ran but whose worktree is gone (a new machine) starts fresh: allowed, and its act says so
+    // one that ran but whose worktree is gone (a new machine) starts fresh: allowed, and its act says so.
+    // It ran: its worker logged a phase past starting (--remove closes its window, kit-1081)
+    ok(path.join(old, '.worktrees/ch-01-a'), ['phase', 'build'], { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: 'ch-01-a' });
     ok(old, ['worker', 'ch-01-a', '--remove', '--force'], SUP);
     ok(old, ['worker', 'ch-01-a', '--resume'], M);
     assert.match(starts().pop().what, /^made worker ch-01-a in \S+, a resume that started fresh while the machine's memory is at 31\.0 of 32\.0 GB \(97%\)/);

@@ -1,0 +1,7 @@
+{
+  "file": "test/dashboard-inbox-panel.test.mjs",
+  "ticket": "kit-1003-threads-core",
+  "sha256": "f2d3a71f4b31acd8bae3fb637abecc4782f2712a4bef9e8dded4872b679fd7fd",
+  "source_sha256": "2aefb87e3dab7cf4fe4af3fa57ad46092df71d2780768c595711f85c9e65622e",
+  "note": "askEscCancels gives paneEscCancels's answers fails until kit-1005 lands (ruling m-20261128-085239616-supervisor). a question's home is the Inbox tab fails until kit-1004 lands (ruling m-20261128-085239616-supervisor)."
+}

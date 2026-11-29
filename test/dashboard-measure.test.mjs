@@ -318,7 +318,9 @@ test('the dashboard measure: every listed page at three sizes', { skip: canDrive
   for (const k of ['DEVTEAM_ROLE', 'DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_RUN', 'DEVTEAM_SUPERVISOR', 'DEVTEAM_HOME', 'TMUX', 'TMUX_PANE']) delete env[k];
   const root = lib.bareProject(base, 'measure');
   // kit-90: one goal, so Goals' Active tab has a goal's card beside Upkeep's and its peek has a goal to open
-  const g = spawnSync(process.execPath, [path.join(root, 'docs/devteam/scripts/devteam.mjs'), ...goalArgs('Self-serve billing', 1)], { cwd: root, env: { ...env, DEVTEAM_ROLE: 'supervisor' }, encoding: 'utf8' });
+  const o = spawnSync(process.execPath, [path.join(root, 'docs/devteam/scripts/devteam.mjs'), 'observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from'], { cwd: root, env: { ...env, DEVTEAM_ROLE: 'supervisor' }, encoding: 'utf8' });
+  assert.equal(o.status, 0, o.stderr);
+  const g = spawnSync(process.execPath, [path.join(root, 'docs/devteam/scripts/devteam.mjs'), ...goalArgs('Self-serve billing', 1, idOf(o.stdout))], { cwd: root, env: { ...env, DEVTEAM_ROLE: 'supervisor' }, encoding: 'utf8' });
   assert.equal(g.status, 0, g.stderr);
   const goalId = idOf(g.stdout);
   const { dash, port } = await lib.dashboardOnFreePort(root, env);
@@ -408,7 +410,7 @@ test('the dashboard measure: one peek of each kind at three sizes', { skip: canD
 // open: inbox matches nothing; view matches nothing, as for the pages above. What is judged is the page
 // under them and the panel's own text, in each of the three sizes. localStorage is cleared by a script
 // every load runs first, so no entry inherits another's open panel.
-const goalArgs = (title, priority) => ['goal', 'add', '--title', title, '--outcome', 'admins pay alone', '--measure', 'self-serve share', '--target', '80', '--unit', '%', '--direction', 'up', '--source', 'prod', '--check', 'echo 5', '--horizon', '2027-03-31', '--non-goals', 'enterprise invoicing', '--preconditions', 'cards work', 'prices defined', '--priority', String(priority)];
+const goalArgs = (title, priority, from) => ['goal', 'add', '--title', title, '--outcome', 'admins pay alone', '--measure', 'self-serve share', '--target', '80', '--unit', '%', '--direction', 'up', '--source', 'prod', '--check', 'echo 5', '--horizon', '2027-03-31', '--non-goals', 'enterprise invoicing', '--preconditions', 'cards work', 'prices defined', '--priority', String(priority), '--from', from];
 const idOf = (out) => out.split('\n')[0].trim();
 const THREADS_OPTS = { view: '#no-such-view', inbox: '#no-such-inbox' };
 const PANEL_AT_REST = "document.body.classList.contains('threads-open') && getComputedStyle(document.getElementById('threads')).transform === 'none'";
@@ -422,7 +424,7 @@ test('the dashboard measure: the Threads panel and a card at three sizes', { ski
   const F = lib.threadsFixture('measure-threads');
   const later = cleanup(t);
   later(() => F.done());
-  F.sup(goalArgs('Self-serve billing', 2));
+  F.sup(goalArgs('Self-serve billing', 2, F.goal));
   const A = idOf(F.owner(['thread', 'new', 'Where do we start?']));
   F.sup(['thread', 'reply', A, 'Here, I think.']);
   F.owner(['thread', 'new', 'Is the build green?']);

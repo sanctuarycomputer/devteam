@@ -63,7 +63,7 @@ test('the worker prompt names the author checks: each check seen failing, each c
 // p, deps) to plan one under the goal at priority p.
 const priorityFixture = (name) => {
   const F = threadsFixture(name);
-  const goal = (title, p) => F.sup(['goal', 'add', '--title', title, '--outcome', 'it ships', '--measure', 'share', '--target', '80', '--unit', '%', '--direction', 'up', '--source', 'prod', '--check', 'echo 5', '--horizon', '2027-03-31', '--non-goals', 'none', '--preconditions', 'a', '--priority', String(p)]);
+  const goal = (title, p) => F.sup(['goal', 'add', '--title', title, '--outcome', 'it ships', '--measure', 'share', '--target', '80', '--unit', '%', '--direction', 'up', '--source', 'prod', '--check', 'echo 5', '--horizon', '2027-03-31', '--non-goals', 'none', '--preconditions', 'a', '--priority', String(p), '--from', F.goal]);
   const g = { 2: goal('High', 2), 3: goal('Middle', 3), 5: goal('Fifth', 5), 9: goal('Low', 9) };
   for (const p of [2, 3, 5, 9]) F.sup(['feature', 'add', `fp${p}`, '--json', JSON.stringify({ title: `F${p}`, goals: [g[p]], stories: [{ id: `P${p}-S1`, text: 'it works', release: 'v1.0.0' }] })]);
   const ticket = (id, p, deps = [], extra = {}) => F.sup(['ticket', 'add', id, '--json', JSON.stringify({ title: id, feature: `fp${p}`, component: 'web', kind: 'build', size: 'S', risk: 'normal', serves: [`P${p}-S1`], depends_on: deps, touches: [`src/${id}/**`], done_when: ['its test passes in CI'], ...extra })]);
