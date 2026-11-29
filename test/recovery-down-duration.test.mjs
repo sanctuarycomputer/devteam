@@ -164,3 +164,15 @@ test('C11: with nothing stood in, the start is the boot time plus init\'s own st
   const o = await afterRestart('ownreads', { launchAt: t0 - 400 * 24 * H, lines: [['long before', t0 - 399 * 24 * H]] });
   assert.ok(near(namedStart(o.detail), started), `this machine's own reads, a start within 1 s of ${iso(started)}: ${o.detail}`);
 });
+
+// kit-1091: a negative init start tick count is a garbled read, not a start before the host's boot.
+test('C12: a negative init start tick count gives unknown, never a start before the boot', { skip: !hasTmux || !linux }, async () => {
+  const t0 = Date.now();
+  const boot = btimeMs();
+  // -100 ticks at 100 Hz would put the start 1 s before the host's boot. The launch and the line
+  // before are earlier still, and the line after is since the boot, so a build that took those ticks
+  // would write a down time: the guard alone keeps this unknown.
+  const o = await afterRestart('negticks', { launchAt: boot - 2 * H, lines: [['before', boot - H], ['after', t0 - 1000]], reads: { init: '-100', hz: '100' } });
+  assert.ok(o.detail.includes("the fleet's down time is unknown: this machine's start time is unreadable"), `unknown, not guessed: ${o.detail}`);
+  assert.equal(o.measure, undefined, `no guess: ${JSON.stringify(o)}`);
+});

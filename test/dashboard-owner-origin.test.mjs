@@ -30,7 +30,7 @@ async function fixture(t, name, offset) {
   const first = (s) => s.split('\n')[0].trim();
   const Q = first(dt(['ask', '--question', 'Ship it?', '--choices', '[{"label":"Yes"},{"label":"No"}]'], SUP));
   const Q2 = first(dt(['ask', '--question', 'And the docs?', '--choices', '[{"label":"Yes"},{"label":"No"}]'], SUP));
-  const G = first(dt(['goal', 'add', '--title', 'Alpha', '--priority', '1'], SUP));
+  const G = first(dt(['goal', 'add', '--title', 'Alpha', '--priority', '1', '--from', Q], SUP));
   const T = (dt(['thread', 'new', '--title', 'A thread', '--', 'first words']).match(/\bt-\d{8}-\d{9}-[a-z0-9-]+/) ?? [])[0];
   assert.ok(T, 'a thread to act on');
   const { dash, port } = await dashboardOnFreePort(root, env);

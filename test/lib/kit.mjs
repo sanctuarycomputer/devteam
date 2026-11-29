@@ -154,7 +154,8 @@ export function threadsFixture(name = 'threads') {
   const owner = (args, extra = {}) => ok(args, extra);
   const sup = (args, extra = {}) => ok(args, { ...SUP, ...extra });
   const fails = (args, role = {}) => { const r = run(args, role); assert.notEqual(r.status, 0, `${args.join(' ')} should fail: ${r.out}`); return `${r.err}\n${r.out}`; };
-  const goalArgs = (title, priority) => ['goal', 'add', '--title', title, '--outcome', 'admins pay alone', '--measure', 'self-serve share', '--target', '80', '--unit', '%', '--direction', 'up', '--source', 'prod', '--check', 'echo 5', '--horizon', '2027-03-31', '--non-goals', 'enterprise invoicing', '--preconditions', 'cards work', 'prices defined', '--priority', String(priority)];
+  const goalArgs = (title, priority) => ['goal', 'add', '--title', title, '--outcome', 'admins pay alone', '--measure', 'self-serve share', '--target', '80', '--unit', '%', '--direction', 'up', '--source', 'prod', '--check', 'echo 5', '--horizon', '2027-03-31', '--non-goals', 'enterprise invoicing', '--preconditions', 'cards work', 'prices defined', '--priority', String(priority), '--from', origin];
+  const origin = sup(['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from']).split('\n')[0].trim();
   const goal = sup(goalArgs('Launch checkout', 1));
   const logDir = path.join(F.old, 'docs/devteam/run/log');
   const stamp = (d) => `${d.toISOString().slice(0, 10).replace(/-/g, '')}-${d.toISOString().slice(11, 23).replace(/[:.]/g, '')}`;
@@ -1428,8 +1429,9 @@ export function peekFixture(base, name = 'peek') {
   // the work: two goals (the second one the first plans after), a milestone, a feature with its
   // design and a story in a release; tickets: one merged, one with every stored field (held, waiting
   // on the merged one) that another waits on, and one replaced by it
-  ids.goal = dt(['goal', 'add', '--title', 'Launch checkout', '--outcome', 'admins pay alone']);
-  ids.goal2 = dt(['goal', 'add', '--title', 'Launch receipts', '--outcome', 'every payment has a receipt']);
+  const origin = dt(['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from']).split('\n')[0].trim();
+  ids.goal = dt(['goal', 'add', '--title', 'Launch checkout', '--outcome', 'admins pay alone', '--from', origin]);
+  ids.goal2 = dt(['goal', 'add', '--title', 'Launch receipts', '--outcome', 'every payment has a receipt', '--from', ids.goal]);
   dt(['goal', 'set', ids.goal, '--measure', 'cards taken a day', '--target', '10', '--horizon', '2027-06-30', '--non-goals', '["refunds"]', '--preconditions', '["a card form","a processor account"]',
     '--milestones', JSON.stringify([{ title: 'First card taken', target: 1, preconditions: [1], tickets: 1 }, { title: 'Ten a day', target: 10, preconditions: [2], tickets: 2 }]), '--plan-after', ids.goal2, '--reason', 'the receipts design first']);
   ids.milestone = `${ids.goal}:1`;
@@ -1582,8 +1584,9 @@ export function inboxFixture(root, env) {
   git('add', '-A');
   git('commit', '-qm', 'the review page');
   const RATE = ['--stake', '1', '--urgency', '1'];
-  const goal = dt(['goal', 'add', '--title', 'Launch checkout', '--outcome', 'admins pay alone']);
-  const goal2 = dt(['goal', 'add', '--title', 'Launch receipts', '--outcome', 'every payment has a receipt']);
+  const origin = dt(['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from']).split('\n')[0].trim();
+  const goal = dt(['goal', 'add', '--title', 'Launch checkout', '--outcome', 'admins pay alone', '--from', origin]);
+  const goal2 = dt(['goal', 'add', '--title', 'Launch receipts', '--outcome', 'every payment has a receipt', '--from', goal]);
   // q1 carries what a decision can: a recommendation with its sureness, a choice's effect for users, a default, a kind of decision on the ladder (Next time)
   const q1 = dt(['ask', '--question', 'Which processor?', '--choices', '[{"label":"Stripe","effect":"Buyers pay with the cards they already use."},{"label":"Adyen"}]', '--recommendation', 'Stripe', '--confidence', '0.8', '--class', 'release-scope', '--reasons', 'below-rung', '--default', 'Stripe', '--goal', goal, ...RATE]);
   const q2 = dt(['ask', '--question', 'Keep the card form on one page?', '--choices', '[{"label":"One page"},{"label":"Split it"}]', ...RATE]);

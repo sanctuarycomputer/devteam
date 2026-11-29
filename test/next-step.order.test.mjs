@@ -91,7 +91,7 @@ test('goal impact: the supervisor judges, the owner corrects with a value, and t
   const { old, ok, run, goal, ask, impact, rank, findings } = F;
   try {
     const G = goal('Team billing', 1);
-    const draft = ok(old, ['goal', 'add', '--title', 'Someday', '--outcome', 'x'], SUP);
+    const draft = ok(old, ['goal', 'add', '--title', 'Someday', '--outcome', 'x', '--from', G], SUP);
     const q = ask('Round to cents?', '--goal', G, '--stake', '2', '--urgency', '2');
     assert.deepEqual(findings('goal-unjudged').map((f) => f.subject), [G], 'a running goal with no impact; a draft with no question is left alone');
     assert.match(run(old, ['goal', 'impact', G, '5', '--rationale', 'x'], SUP).err, /usage: goal impact/);

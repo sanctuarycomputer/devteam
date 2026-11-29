@@ -21,7 +21,8 @@ test('a blocking question with no default, past owner_absence_days, is on the al
   const sf = path.join(old, 'docs/devteam/project/settings.md');
   const setDays = (d) => fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace(/("owner_absence_days": [^,]*, )?"gates": \{\}/, `"owner_absence_days": ${d}, "gates": {}`));
   try {
-    const G = ok(old, ['goal', 'add', '--title', 'Billing', '--outcome', 'it works', '--priority', '1'], SUP);
+    const O = ok(old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from'], SUP).split('\n')[0].trim();
+    const G = ok(old, ['goal', 'add', '--title', 'Billing', '--outcome', 'it works', '--priority', '1', '--from', O], SUP);
     ok(old, ['feature', 'add', 'bill', '--json', JSON.stringify({ title: 'bill', goals: [G], stories: [{ id: 'BILL-S1', text: 'it works', release: 'v1.0.0' }] })], SUP);
     const add = (id) => ok(old, ['ticket', 'add', id, '--json', JSON.stringify({ title: id, feature: 'bill', component: 'app', kind: 'build', size: 'S', risk: 'normal', serves: ['BILL-S1'], depends_on: [], touches: [`src/${id}/**`], done_when: ['its test passes in CI'] })], SUP);
     add('app-01-bill');
