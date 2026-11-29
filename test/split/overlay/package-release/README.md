@@ -6,13 +6,13 @@ The tree publishes layout 2, and deploys the box only after the publish (`cutove
 - **`patches/release-yml.patch`:**
   - the build job builds each app a second time with `DEVTEAM_BASE_PATH` empty, from a fresh `out/`, and uploads it as the artifact `apps`;
   - check and publish download `apps` and pass `--apps` to the package check, which puts it in `docs/devteam/apps/<app>/`;
-  - a `deploy` job, after `publish`, calls `box-deploy.yml` as a reusable workflow. The called workflow sees this run's release event, payload and commit, and gets `RENDER_DEPLOY_HOOK` passed by name (GitHub gives a called workflow an environment's secret only when the caller passes it);
+  - a `deploy` job, after `assets` and after `npm` when it runs (a skipped `npm` doesn't skip it; kit-1051), calls `box-deploy.yml` as a reusable workflow. The called workflow sees this run's release event, payload and commit, and gets `RENDER_DEPLOY_HOOK` passed by name (GitHub gives a called workflow an environment's secret only when the caller passes it);
   - a pull request that changes `box-deploy.yml` runs this workflow too.
 - **`patches/box-deploy-yml.patch`:**
   - `workflow_call` is its only trigger, so a minor deploys once, after the publish;
   - its concurrency moves to the job;
   - a patch release's minor counts as deployed by a `box-deploy.yml` run (a minor before R) or by a `release.yml` run's `deploy / deploy` job, never by a run that only published;
-  - a minor that fails its stamp check is told to cut the next minor: its package is already published, and npm never takes a version twice.
+  - a minor that fails its stamp check is told to cut the next minor. Main's refusal fixes forward the same way, since a released tag is never moved (kit-1051); the tree's text also says its package is already published, and npm never takes a version twice.
 - **`files/test/release/package-check.mjs`**, written whole: `--apps <dir>` is checked like `--alpha` and staged in `docs/devteam/apps/<app>/`; a layout-2 `package.json` may carry exactly that `bin`; a layout-1 one still refuses any `bin`, and `--apps`.
   - It is a file under `test/`, so the parity run judges it as a differing test. `test/split/ledger/tests/release/package-check.mjs.json` accepts it: its `sha256` is this copy's, its `source_sha256` main's text it was made from.
   - When main changes the file, the entry is void and the parity run says so. Remake the copy from main's file with the same changes, and the entry's two hashes, in a ticket that touches both.
