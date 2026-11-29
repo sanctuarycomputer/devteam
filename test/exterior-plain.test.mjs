@@ -96,9 +96,10 @@ function proj(name, { strategy = world2('strategy.md'), self = world2('self.md')
   write(body, 'x\n\n## One-way doors\n\nNone.\n');
   const checkPr = (headRef, sha) => run(['check-pr', '--head-ref', headRef, '--sha', sha, '--title', `${headRef}: x`, '--body-file', body]);
   // an exterior-change question pinning the draft on chore-<slug>, answered by the owner
-  let n = 0;
+  let n = 0, origin = null;
   const askAbout = (slug, answer = 'yes') => {
-    const q = ok(['ask', '--question', `Approve this exterior (${++n})?`, '--recommendation', 'yes', '--stake', '3', '--urgency', '2', '--new-because', 'the test asks again', '--class', 'exterior-change', '--reasons', 'owner-only', '--links', JSON.stringify([{ title: 'The exterior', path: EXT, ref: `chore-${slug}` }]), '--approves', `chore-${slug}`]).trim();
+    origin ??= ok(['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test questions came from']).split('\n')[0].trim();
+    const q = ok(['ask', '--question', `Approve this exterior (${++n})?`, '--recommendation', 'yes', '--stake', '3', '--urgency', '2', '--new-because', 'the test asks again', '--class', 'exterior-change', '--reasons', 'owner-only', '--links', JSON.stringify([{ title: 'The exterior', path: EXT, ref: `chore-${slug}` }]), '--approves', `chore-${slug}`, '--from', origin]).trim();
     F.ok(old, ['answer', q, answer]);
     return q;
   };

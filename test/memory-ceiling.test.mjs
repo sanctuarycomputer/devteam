@@ -47,7 +47,8 @@ test('a new worker waits while the machine\'s memory is over the ceiling; a resu
     // --resume on a ticket that never ran is a new start, so it is refused too
     assert.match(run(old, ['worker', 'ch-01-a', '--resume'], M).err, /over its 80% ceiling/);
     // a planner as well
-    const goal = ok(old, ['goal', 'add', '--title', 'Tidy', '--outcome', 'tidy', '--measure', 'untidy files', '--target', '0', '--unit', 'files', '--direction', 'down', '--source', 'prod', '--check', 'echo 0', '--non-goals', 'none', '--preconditions', 'a'], SUP).trim();
+    const origin = ok(old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goal came from'], SUP).split('\n')[0].trim();
+    const goal = ok(old, ['goal', 'add', '--title', 'Tidy', '--outcome', 'tidy', '--measure', 'untidy files', '--target', '0', '--unit', 'files', '--direction', 'down', '--source', 'prod', '--check', 'echo 0', '--non-goals', 'none', '--preconditions', 'a', '--from', origin], SUP).trim();
     assert.match(run(old, ['planner', 'beta', '--goal', goal], M).err, /over its 80% ceiling: start this planner when some sessions finish/);
 
     // the findings: no "make workers for", memory-full in its place

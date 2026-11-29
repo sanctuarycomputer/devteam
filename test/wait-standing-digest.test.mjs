@@ -33,7 +33,8 @@ function project(name, settings = {}) {
   }
   const sup = (args) => ok(old, args, SUP);
   const DT = path.join(old, 'docs/devteam/scripts/devteam.mjs');
-  let prio = 0;
+  let prio = 0, O = null;
+  const origin = () => (O ??= first(sup(['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from'])));
   const P = {
     F, sup,
     // a run of its own (F.ok's process ignores NODE_OPTIONS), its Date.now `hours` ahead
@@ -42,9 +43,9 @@ function project(name, settings = {}) {
       const r = spawnSync(process.execPath, [DT, ...args], { cwd: old, env: e, encoding: 'utf8' });
       return { status: r.status, out: r.stdout, err: r.stderr };
     },
-    gappy: (title) => first(sup(['goal', 'add', '--title', title])),
+    gappy: (title) => first(sup(['goal', 'add', '--title', title, '--from', origin()])),
     ready: (title) => {
-      const G = first(sup(['goal', 'add', '--title', title, '--outcome', `${title} holds`, '--measure', 'the owner says it holds', '--target', '1', '--unit', 'attested', '--direction', 'up', '--source', 'owner', '--question', `Does ${title} hold?`, '--non-goals', 'none', '--preconditions', 'first part', 'second part', '--priority', String(++prio)]));
+      const G = first(sup(['goal', 'add', '--title', title, '--outcome', `${title} holds`, '--measure', 'the owner says it holds', '--target', '1', '--unit', 'attested', '--direction', 'up', '--source', 'owner', '--question', `Does ${title} hold?`, '--non-goals', 'none', '--preconditions', 'first part', 'second part', '--priority', String(++prio), '--from', origin()]));
       sup(['goal', 'set', G, '--milestones', JSON.stringify([{ title: 'all of it', target: 1, preconditions: [1, 2], tickets: 2 }])]);
       ok(old, ['goal', 'decide', G, 'approve', '--force']);
       return G;

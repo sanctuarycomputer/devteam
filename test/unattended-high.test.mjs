@@ -131,7 +131,8 @@ test('end to end: a high finding left past two ticks reaches hello (what box-sta
   fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"forge": "git"', '"forge": "git", "tick_minutes": 0.1, "next_move_stall_hours": 0.0005'));
   g(['add', '-A'], old); g(['commit', '-qm', 'settings'], old); g(['push', '-q', 'origin', 'main'], old);
   const SUP = { DEVTEAM_ROLE: 'supervisor' };
-  const G = ok(old, ['goal', 'add', '--title', 'Building', '--outcome', 'it holds', '--measure', 'the owner says it holds', '--target', '1', '--unit', 'attested', '--direction', 'up', '--source', 'owner', '--question', 'Does it hold?', '--non-goals', 'none', '--preconditions', 'one', '--priority', '1'], SUP).split('\n')[0].trim();
+  const O = ok(old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from'], SUP).split('\n')[0].trim();
+  const G = ok(old, ['goal', 'add', '--title', 'Building', '--outcome', 'it holds', '--measure', 'the owner says it holds', '--target', '1', '--unit', 'attested', '--direction', 'up', '--source', 'owner', '--question', 'Does it hold?', '--non-goals', 'none', '--preconditions', 'one', '--priority', '1', '--from', O], SUP).split('\n')[0].trim();
   ok(old, ['goal', 'set', G, '--milestones', JSON.stringify([{ title: 'all', target: 1, preconditions: [1], tickets: 1 }])], SUP);
   ok(old, ['goal', 'decide', G, 'approve', '--force']);
   ok(old, ['feature', 'add', 'building', '--json', JSON.stringify({ title: 'Building', goals: [G], preconditions: [`${G}#1`], stories: [{ id: 'BUILDING-S1', text: 'it works', release: 'v1.0.0' }] })], SUP);
