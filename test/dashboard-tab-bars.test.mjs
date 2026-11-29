@@ -229,7 +229,9 @@ test('terminal A16: choosing Raw in a file peek adds a history entry; Back retur
   await X.p.ev(`location.hash = ${J(FILE_HEAD)}; void 0`);
   await X.soon(`${FILE_OPEN} && ${VIEW} === 'rendered'`, 'the peek on Rendered');
   const n = await len();
-  await press(tabIn(FILE_SET, 'raw'));
+  // the tab's own click: the peek may still be drawing its history, and a pointer press across a redraw lands on
+  // what replaced the tab (final-1 #1, final-2 F1)
+  await X.p.ev(`document.querySelector(${J(tabIn(FILE_SET, 'raw'))}).click(); void 0`);
   await X.soon(`${VIEW} === 'raw' && ${chosen(FILE_SET)} === 'raw'`, 'Raw shown');
   assert.equal(await len(), n + 1, 'a new entry');
   await X.p.ev('history.back()');
@@ -245,7 +247,9 @@ test('terminal A17: a file peek opened over another head still switches Rendered
   await X.p.ev(`openFile(new URLSearchParams({ path: ${J(FILE)}, title: ${J(FILE)} })); void 0`);
   await X.soon(`peekIsOpen() && ${VIEW} === 'rendered'`, 'the file peek over #governance, on Rendered');
   const n = await len();
-  await press(tabIn(FILE_SET, 'raw'));
+  // the tab's own click: the peek may still be drawing its history, and a pointer press across a redraw lands on
+  // what replaced the tab (final-1 #1, final-2 F1)
+  await X.p.ev(`document.querySelector(${J(tabIn(FILE_SET, 'raw'))}).click(); void 0`);
   await X.soon(`${VIEW} === 'raw' && ${chosen(FILE_SET)} === 'raw'`, 'Raw shown');
   assert.deepEqual(await X.p.ev("[location.hash, history.length, localStorage.getItem('devteam.mdview')]"), ['#governance', n, 'raw'], 'in place: the address and history unchanged, the choice remembered');
 });
