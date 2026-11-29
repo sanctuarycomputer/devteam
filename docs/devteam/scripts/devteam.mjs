@@ -35863,7 +35863,8 @@ function npmRun(args, { cwd, timeout = 120000 } = {}) {
 // `package pin <tag>` as a command of its own in that worktree, so nothing the pin does (a die in its
 // log write included) ends the start, and returns { exit, line } from what that command printed.
 // kit-install@2 (kit-1053): main's package_source picks the source, github or npm (any other value exits
-// 1 before anything is asked). With github, npm is run only after the pin is written (kit-1057, below): the pack is githubAsset's fetch of
+// 1 before anything is asked). With github, npm is run only after the pin is written (kit-1057's check,
+// below). The pack is githubAsset's fetch of
 // https://github.com/<main's upstream_repo, exactly <owner>/<repo>, else exit 1>/releases/download/
 // v<version>/<pack>, its manifest packManifest's, and the pair packagePinPair's GitHub form with the
 // fetched bytes' sha512. A pack packManifest refuses, or whose name or version isn't the pin's, whose
@@ -35968,7 +35969,8 @@ function packagePin(kitDir, tag, { sync = null } = {}) {
       // through npmRun, 30 s): the same integrity logs package-source-npm-ready, another one
       // package-source-differs. Anything else (no npm, no answer, a 404, a manifest of another version, no
       // sha512 integrity) logs nothing, and nothing here changes the exit, the line or the files; only its
-      // log write can still die (the log's lock past its wait), as package-pinned's can, the pair written
+      // log write can still die (the log's lock past its wait, or a refused line), as package-pinned's can,
+      // the pair written
       if (done.exit === 0) {
         try {
           const r = npmRun(['view', `${name}@${version}`, '--json'], { cwd: view, timeout: 30000 });
