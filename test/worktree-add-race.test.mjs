@@ -90,7 +90,8 @@ test('home: every other add outlives a sibling\'s half-made entry', async (t) =>
     const wt = (n) => path.join(old, '.worktrees', n);
     const ticket = (id) => ok(old, ['ticket', 'add', id, '--json', JSON.stringify({ title: id, feature: 'chores', component: 'ch', kind: 'chore', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: [`ch/${id}/**`], done_when: ['the tidy check passes in CI'] })], SUP);
     for (const id of ['ch-01-a', 'ch-02-b', 'ch-03-c', 'ch-04-d']) ticket(id);
-    const G = ok(old, ['goal', 'add', '--title', 'G', '--outcome', 'o', '--measure', 'm', '--target', '0', '--unit', 'u', '--direction', 'down', '--source', 'repo', '--check', 'echo 7', '--non-goals', 'none', '--preconditions', 'a'], SUP).trim();
+    const O = ok(old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from'], SUP).split('\n')[0].trim();
+    const G = ok(old, ['goal', 'add', '--title', 'G', '--outcome', 'o', '--measure', 'm', '--target', '0', '--unit', 'u', '--direction', 'down', '--source', 'repo', '--check', 'echo 7', '--non-goals', 'none', '--preconditions', 'a', '--from', O], SUP).trim();
     const ADD = 'git -c core\\.useReplaceRefs=false worktree add --quiet --detach \\S+ [0-9a-f]{40} failed: fatal: a cause of its own\\s*$';
 
     await addCase(t, R, { name: 'detachedWorktree', match: [' worktree add ', 'tmp-reading-'], go: () => run(old, ['goal', 'reading', G, '--run'], R.env), made: (r) => assert.match(r.out, /^recorded 7 for /), says: new RegExp(`devteam: ${ADD}`) });
@@ -192,7 +193,8 @@ test('a repo measure\'s fetch outlives it: the reading is of origin\'s main (run
   const { old, ok } = F;
   try {
     const R = race(F, old), T = resetting(t, R);
-    const G = ok(old, ['goal', 'add', '--title', 'C', '--outcome', 'o', '--measure', 'commits', '--target', '0', '--unit', 'commits', '--direction', 'down', '--source', 'repo', '--check', 'git rev-list --count HEAD', '--non-goals', 'none', '--preconditions', 'a'], SUP).trim();
+    const O = ok(old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from'], SUP).split('\n')[0].trim();
+    const G = ok(old, ['goal', 'add', '--title', 'C', '--outcome', 'o', '--measure', 'commits', '--target', '0', '--unit', 'commits', '--direction', 'down', '--source', 'repo', '--check', 'git rev-list --count HEAD', '--non-goals', 'none', '--preconditions', 'a', '--from', O], SUP).trim();
     const count = () => F.g([`--git-dir=${F.org}`, 'rev-list', '--count', 'main'], old);
     const FETCH = [' fetch --quiet origin '];
     await T.test('waits for the entry', () => {
