@@ -44,6 +44,7 @@ const PROBE = `  if (process.env.DT_FS_LOG) {
         const r = was.apply(fs, a);
         fs.writeSync(log, JSON.stringify({ op, a: a.slice(0, op === 'renameSync' || op === 'symlinkSync' ? 2 : 1).map((x) => (typeof x === 'string' ? x : null)), ...(op === 'writeFileSync' && String(a[0]).endsWith('package-lock.json') ? { text: String(a[1]) } : {}) }) + '\\n');
         if (op === 'renameSync' && process.env.DT_CRASH_AFTER_PLACE && path.basename(String(a[0])).startsWith('.new-')) process.kill(process.pid, 'SIGKILL');
+        if (op === 'writeFileSync' && process.env.DT_TAMPER === 'nopack' && String(a[0]).endsWith('.npm/package-lock.json')) for (const n of fs.readdirSync(path.dirname(String(a[0])))) if (n.endsWith('.tgz')) fs.unlinkSync(path.join(path.dirname(String(a[0])), n));
         // DT_TAMPER: what npm installed is changed as it moves out of the GitHub form's scratch folder
         if (op === 'renameSync' && process.env.DT_TAMPER && path.basename(String(a[0])) === 'node_modules' && String(a[0]).endsWith('.npm/node_modules')) {
           const pkg = path.join(String(a[1]), '@sanctuarycomputer', 'devteam');
@@ -56,6 +57,11 @@ const PROBE = `  if (process.env.DT_FS_LOG) {
           else if (t === 'beside') fs.mkdirSync(path.join(String(a[1]), 'left-pad'));
           else if (t === 'dir') fs.mkdirSync(path.join(pkg, 'docs', 'empty'));
           else if (t === 'bin') { fs.mkdirSync(path.join(String(a[1]), '.bin')); fs.symlinkSync('../left-pad/x.js', path.join(String(a[1]), '.bin', 'devteam')); }
+          else if (t === 'scope') fs.mkdirSync(path.join(String(a[1]), '@sanctuarycomputer', 'other'));
+          else if (t === 'lockdir') { fs.rmSync(path.join(String(a[1]), '.package-lock.json'), { force: true }); fs.mkdirSync(path.join(String(a[1]), '.package-lock.json')); }
+          else if (t === 'binfile') fs.writeFileSync(path.join(String(a[1]), '.bin'), 'x\\n');
+          else if (t === 'nmlink') { fs.renameSync(String(a[1]), String(a[1]) + '.real'); fs.symlinkSync(String(a[1]) + '.real', String(a[1])); }
+          else if (t === 'name') fs.writeFileSync(Buffer.concat([Buffer.from(pkg + '/'), Buffer.from([0x78, 0xff])]), 'x\\n');
           else if (t === 'bin-ok') { fs.mkdirSync(path.join(String(a[1]), '.bin')); fs.symlinkSync('../@sanctuarycomputer/devteam/docs/devteam/scripts/cli.mjs', path.join(String(a[1]), '.bin', 'devteam')); }
         }
         return r;
@@ -501,7 +507,7 @@ test('G4 a GitHub-form pin of another repository than main\'s upstream_repo, or 
 
 test('G5 what npm installed is held to the pack\'s files: any file added, missing or different, a changed package.json, a link or anything beside it removes the install and refuses it, naming the difference', async () => {
   const t = await instance('g5', { source: 'github' });
-  const cases = [['add', /extra\.mjs.*which the pack does not hold/], ['drop', /devteam\.mjs.*in the pack, not installed/], ['change', /devteam\.mjs.*other bytes/], ['manifest', /package\.json differs/], ['link', /link.*neither a file nor a folder/], ['beside', /left-pad.*node_modules/], ['dir', /docs\/empty.*holds no file of the pack/], ['bin', /\.bin holds \["devteam"\], not the pack's bins \[\]/]];
+  const cases = [['add', /extra\.mjs.*which the pack does not hold/], ['drop', /devteam\.mjs.*in the pack, not installed/], ['change', /devteam\.mjs.*other bytes/], ['manifest', /package\.json differs/], ['link', /link.*neither a file nor a folder/], ['beside', /left-pad.*node_modules/], ['dir', /docs\/empty.*holds no file of the pack/], ['scope', /@sanctuarycomputer\/other.*node_modules/], ['lockdir', /\.package-lock\.json is not a file/], ['binfile', /\.bin is not a folder/], ['nmlink', /node_modules is not a folder/], ['name', /not UTF-8/], ['bin', /\.bin holds \["devteam"\], not the pack's bins \[\]/]];
   for (const [tamper, says] of cases) {
     const r = t.dt(['package', 'install'], { DT_TAMPER: tamper });
     assert.equal(r.status, 1, `G5 ${tamper}: exit 1 (${r.stdout}${r.stderr})`);
@@ -509,6 +515,10 @@ test('G5 what npm installed is held to the pack\'s files: any file added, missin
     assert.match(r.stderr, says, `G5 ${tamper}: the difference named (${r.stderr})`);
     assert.deepEqual(listing(t.kitTree), [], `G5 ${tamper}: the install removed, no folder left`);
   }
+  // npm ci failing once the scratch folder exists: both it and the staged folder are removed
+  const nf = t.dt(['package', 'install'], { DT_TAMPER: 'nopack' });
+  assert.match(nf.stderr, /refused \(npm-failed\)/, `G5 nopack: npm ci's failure named (${nf.stderr})`);
+  assert.deepEqual(listing(t.kitTree), [], 'G5 nopack: neither the staged folder nor the scratch folder is left');
   assert.equal(t.dt(['package', 'install']).status, 0, 'G5 untampered, the same pin installs');
   // a pack with a bin: a .bin link to its own file is taken, one elsewhere is not
   const b = await instance('g5-bin', { source: 'github', pin: L2 });

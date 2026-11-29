@@ -36206,6 +36206,8 @@ function packageInstall({ version = null, into = null, source = 'npm' } = {}) {
   // in .bin/, npm's own .package-lock.json, and nothing else. Returns null, or the difference
   const treeDiff = (nm, name, pm) => {
     const one = (l, what) => `${l.slice(0, 3).map((x) => JSON.stringify(x).slice(0, 120)).join(', ')}${l.length > 3 ? `, and ${l.length - 3} more` : ''} ${what}`;
+    const ns = fs.lstatSync(nm, { throwIfNoEntry: false });
+    if (!ns?.isDirectory() || ns.isSymbolicLink()) return 'node_modules is not a folder';
     const scope = name.includes('/') ? name.split('/')[0] : null;
     const top = fs.readdirSync(nm).filter((n) => n !== '.package-lock.json' && n !== '.bin' && n !== (scope ?? name.split('/').pop()));
     if (top.length) return one(top, 'in node_modules/, which the pack is not');
@@ -36224,8 +36226,11 @@ function packageInstall({ version = null, into = null, source = 'npm' } = {}) {
     if (!rs?.isDirectory() || rs.isSymbolicLink()) return `node_modules/${name} is not a folder`;
     const got = new Map();
     const odd = [];
+    const unnamed = [];
     const walk = (d, rel) => {
-      for (const n of fs.readdirSync(d)) {
+      for (const raw of fs.readdirSync(d, { encoding: 'buffer' })) {
+        const n = raw.toString('utf8');
+        if (!Buffer.from(n, 'utf8').equals(raw)) { unnamed.push(rel ? `${rel}/${n}` : n); continue; }
         const p = path.join(d, n), r = rel ? `${rel}/${n}` : n;
         const st = fs.lstatSync(p);
         if (st.isDirectory()) walk(p, r);
@@ -36235,6 +36240,7 @@ function packageInstall({ version = null, into = null, source = 'npm' } = {}) {
     const dirs = [];
     const walkDirs = (d, rel) => { for (const n of fs.readdirSync(d)) { const p = path.join(d, n), r = rel ? `${rel}/${n}` : n; if (fs.lstatSync(p).isDirectory()) { dirs.push(r); walkDirs(p, r); } } };
     walk(root, '');
+    if (unnamed.length) return one(unnamed, 'installed under a name that is not UTF-8');
     walkDirs(root, '');
     if (odd.length) return one(odd, 'installed as neither a file nor a folder');
     // a folder npm made that holds no file of the pack (names compared exactly, byte for byte)
@@ -36255,7 +36261,7 @@ function packageInstall({ version = null, into = null, source = 'npm' } = {}) {
       if (JSON.stringify(links) !== JSON.stringify(keys)) return `node_modules/.bin holds ${JSON.stringify(links).slice(0, 200)}, not the pack's bins ${JSON.stringify(keys).slice(0, 200)}`;
       for (const k of keys) {
         const l = path.join(bin, k);
-        if (!fs.lstatSync(l).isSymbolicLink() || path.resolve(bin, fs.readlinkSync(l)) !== path.join(root, pm.bins[k])) return `node_modules/.bin/${k} is not a link to the pack's ${pm.bins[k]}`;
+        if (!fs.lstatSync(l).isSymbolicLink() || path.resolve(bin, fs.readlinkSync(l)) !== path.join(root, pm.bins[k])) return `node_modules/.bin/${k.slice(0, 120)} is not a link to the pack's ${String(pm.bins[k]).slice(0, 200)}`;
       }
     }
     return null;
