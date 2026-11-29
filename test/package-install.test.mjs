@@ -16,6 +16,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import vm from 'node:vm';
+import zlib from 'node:zlib';
 import { kit, bareProject } from './lib/kit.mjs';
 import { startFakeRegistry, FIXTURES, NAME, GITHUB_REPO, packName, releaseUrl } from './lib/fake-registry.mjs';
 
@@ -530,6 +531,77 @@ test('G6 a layout-2 GitHub-form install also goes into the hub tree, from the sa
   assert.equal(asked(t.reg).packs.length - before, 1, 'G6 the pack fetched once for both');
 });
 
+// --into's --source (the box's case): a copy of the kit outside any repo, as the box has it
+async function box(name, { githubFail = null, fail = null } = {}) {
+  const base = scratch(name);
+  const opt = path.join(base, 'opt', 'kit');
+  fs.cpSync(kit, opt, { recursive: true, filter: (p) => !/[\\/](project|run)([\\/]|$)/.test(p.slice(kit.length)) });
+  const kf = path.join(opt, 'scripts', 'devteam.mjs');
+  fs.writeFileSync(kf, fs.readFileSync(kf, 'utf8').replace('function cmdPackage() {\n', () => `function cmdPackage() {\n${PROBE}`));
+  const cwd = path.join(base, 'cwd');
+  fs.mkdirSync(cwd);
+  const reg = await registry();
+  if (githubFail) await reg.githubFail(githubFail);
+  if (fail) await reg.fail(fail);
+  const fsLog = path.join(base, 'fs.jsonl');
+  const run = (args, env = reg.env(clean())) => {
+    fs.writeFileSync(fsLog, '');
+    const r = spawnSync(process.execPath, [kf, 'package', 'install', ...args], { cwd, env: { ...env, DT_FS_LOG: fsLog }, encoding: 'utf8', timeout: 300000 });
+    return { status: r.status, out: `${r.stdout}${r.stderr}`, fs: fs.readFileSync(fsLog, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) };
+  };
+  return { base, reg, run, into: path.join(base, 'alpha') };
+}
+
+test('G9 package install --into takes --source github|npm (default npm, any other value refused); github installs the release asset with no npm view and no registry tarball', async () => {
+  const b = await box('g9');
+  // a stopped run's leftover beside it is removed; another destination's (alpha-2's) is not
+  for (const n of ['.new-alpha-1-deadbeef', '.new-alpha-1-deadbeef.npm', '.new-alpha-2-1-deadbeef']) fs.mkdirSync(path.join(b.base, n));
+  const r = b.run(['--version', L1, '--into', b.into, '--source', 'github']);
+  assert.equal(r.status, 0, `G9 github: exit 0 (${r.out})`);
+  const rec = record(b.into);
+  assert.deepEqual([rec.version, rec.integrity, rec.integrity_ok, rec.provenance_ok, rec.provenance.repo], [L1, integrityOf(L1), true, true, REPO], 'G9 github: verified');
+  assert.equal(fs.readFileSync(path.join(b.into, 'package-lock.json'), 'utf8'), ghPair(L1, 1)['package-lock.json'], 'G9 github: the folder\'s pair is the GitHub form');
+  assert.deepEqual(b.reg.calls().map((c) => c.argv[0]).filter((a) => a !== '--version'), ['ci'], 'G9 github: npm ci only, no npm view, no audit');
+  assert.deepEqual(asked(b.reg).tarballs, [], 'G9 github: nothing asked of the registry');
+  assert.deepEqual(fs.readdirSync(b.base).filter((n) => n.startsWith('.new-')), ['.new-alpha-2-1-deadbeef'], 'G9 its own leftovers removed, another destination\'s kept');
+  const d = b.run(['--version', L1, '--into', path.join(b.base, 'default')]);
+  assert.equal(d.status, 0, `G9 the default: exit 0 (${d.out})`);
+  assert.ok(b.reg.calls().some((c) => c.argv[0] === 'view'), 'G9 the default is npm (npm view ran)');
+  for (const bad of ['gitlab', 'GitHub', '']) {
+    const x = b.run(['--version', L1, '--into', path.join(b.base, `bad-${bad}`), '--source', bad]);
+    assert.equal(x.status, 1, `G9 --source ${JSON.stringify(bad)}: exit 1 (${x.out})`);
+    assert.match(x.out, /is not github or npm/, `G9 --source ${JSON.stringify(bad)}: refused`);
+    assert.equal(fs.existsSync(path.join(b.base, `bad-${bad}`)), false, `G9 --source ${JSON.stringify(bad)}: nothing made`);
+  }
+  const bare = b.run(['--version', L1, '--into', path.join(b.base, 'bare'), '--source']);
+  assert.equal(bare.status, 1, `G9 a bare --source: exit 1 (${bare.out})`);
+});
+
+test('G10 no fallback between sources: npm\'s E404 or an empty npm view is unpublished with nothing asked of GitHub, and GitHub\'s 404 is unpublished with no npm view', async () => {
+  const b = await box('g10');
+  const r = b.run(['--version', '0.102.0', '--into', b.into, '--source', 'npm']);
+  assert.equal(r.status, 1, `G10 npm E404: exit 1 (${r.out})`);
+  assert.match(r.out, /refused \(unpublished\)/, 'G10 npm E404: unpublished');
+  assert.deepEqual(asked(b.reg).github, [], 'G10 npm E404: nothing asked of GitHub');
+  // an npm whose view answers nothing, exit 0 (a version an existing package doesn't list)
+  const shim = path.join(b.base, 'shim');
+  fs.mkdirSync(shim);
+  fs.writeFileSync(path.join(shim, 'npm'), `#!${process.execPath}\nconst a = process.argv.slice(2);\nif (a[0] === '--version') console.log('10.9.0');\nprocess.exit(0);\n`, { mode: 0o755 });
+  const env = b.reg.env(clean());
+  env.PATH = `${shim}${path.delimiter}${env.PATH}`;
+  const e = b.run(['--version', L1, '--into', b.into], env);
+  assert.equal(e.status, 1, `G10 an empty npm view: exit 1 (${e.out})`);
+  assert.match(e.out, /refused \(unpublished\).*answered nothing/, 'G10 an empty npm view: unpublished');
+  assert.deepEqual(asked(b.reg).github, [], 'G10 an empty view: nothing asked of GitHub');
+  await b.reg.githubFail('no-asset');
+  const v0 = b.reg.calls().length;
+  const gh = b.run(['--version', L1, '--into', b.into, '--source', 'github']);
+  assert.equal(gh.status, 1, `G10 GitHub 404: exit 1 (${gh.out})`);
+  assert.match(gh.out, /refused \(unpublished\)/, 'G10 GitHub 404: unpublished');
+  assert.deepEqual(b.reg.calls().slice(v0).map((c) => c.argv[0]), ['--version'], 'G10 GitHub 404: no npm view');
+  assert.equal(fs.existsSync(b.into), false, 'G10 nothing made');
+});
+
 test('G11 the fake npm\'s ci takes a file: tarball in its folder: the integrity\'s bytes install, offline too, other bytes are EINTEGRITY; offline, a registry tarball is ENOTCACHED', async () => {
   const reg = await registry();
   const env = reg.env(clean());
@@ -561,3 +633,86 @@ test('G11 the fake npm\'s ci takes a file: tarball in its folder: the integrity\
   assert.equal(reg.requests().length, n1, 'G11 offline: nothing asked of the registry');
 });
 
+// real npm, when PATH has one of 9.5 or newer (the fake's bin left off PATH). It never reaches the network:
+// its registry is a closed loopback port and every proxy a dead one
+const DEAD = { HTTP_PROXY: 'http://127.0.0.1:9/', HTTPS_PROXY: 'http://127.0.0.1:9/', http_proxy: 'http://127.0.0.1:9/', https_proxy: 'http://127.0.0.1:9/', NO_PROXY: '', no_proxy: '' };
+const realNpm = (() => {
+  const r = spawnSync('npm', ['--version'], { encoding: 'utf8', env: { ...clean(), npm_config_update_notifier: 'false' } });
+  const m = /^(\d+)\.(\d+)\./.exec(r.stdout?.trim() ?? '');
+  if (r.error || !m) return { skip: 'no npm on PATH' };
+  if (Number(m[1]) < 9 || (Number(m[1]) === 9 && Number(m[2]) < 5)) return { skip: `npm ${r.stdout.trim()} is older than 9.5` };
+  return { version: r.stdout.trim() };
+})();
+
+test('G12 real npm: a GitHub-form install with no network (the registry a closed port), and EINTEGRITY for a file: tarball whose bytes aren\'t the lock\'s', { skip: realNpm.skip ?? false }, async () => {
+  const b = await box('g12');
+  // the fake's npm off PATH; DEVTEAM_NPM_REGISTRY a loopback port nothing listens on, so any npm request fails
+  const env = b.reg.env(clean());
+  env.PATH = env.PATH.split(path.delimiter).filter((p) => p !== b.reg.bin).join(path.delimiter);
+  env.DEVTEAM_NPM_REGISTRY = 'http://127.0.0.1:9/';
+  Object.assign(env, DEAD);
+  const r = b.run(['--version', L2, '--into', b.into, '--source', 'github'], env);
+  assert.equal(r.status, 0, `G12 real npm ${realNpm.version}: the GitHub-form install passes with no network (${r.out})`);
+  const rec = record(b.into);
+  assert.deepEqual([rec.version, rec.integrity, rec.integrity_ok, rec.provenance_ok], [L2, integrityOf(L2), true, true], 'G12 verified');
+  assert.equal(b.reg.calls().length, 0, 'G12 the fake npm never ran');
+  const made = r.fs.filter((o) => o.op === 'mkdirSync' && /\.npm$/.test(String(o.a[0])));
+  assert.equal(made.length, 1, 'G12 one scratch folder');
+  assert.equal(path.dirname(made[0].a[0]), b.base, 'G12 npm ran in a scratch folder beside the staged one');
+  assert.match(path.basename(made[0].a[0]), /^\.new-alpha-[0-9]+-[0-9a-f]{8}\.npm$/, 'G12 named after the staged folder');
+  // npm itself, on a cold cache of its own: a file: tarball of other bytes than the lock's integrity
+  const d = scratch('g12-eintegrity');
+  const home = scratch('g12-home');
+  for (const f of ['u', 'g']) fs.writeFileSync(path.join(home, f), '');
+  fs.copyFileSync(path.join(FIXTURES, 'registry', `devteam-${L1}.tgz`), path.join(d, 'p.tgz'));
+  const dependencies = { [NAME]: 'file:p.tgz' };
+  fs.writeFileSync(path.join(d, 'package.json'), JSON.stringify({ name: 'devteam-instance', private: true, dependencies }));
+  fs.writeFileSync(path.join(d, 'package-lock.json'), JSON.stringify({ name: 'devteam-instance', lockfileVersion: 3, requires: true, packages: { '': { name: 'devteam-instance', dependencies }, [`node_modules/${NAME}`]: { version: L1, resolved: 'file:p.tgz', integrity: integrityOf(L2) } } }));
+  const e = spawnSync('npm', ['ci', '--offline', '--registry=http://127.0.0.1:9/', '--ignore-scripts', `--prefix=${d}`, '--workspaces=false'], { cwd: d, env: { ...clean(), ...DEAD, HOME: home, npm_config_userconfig: path.join(home, 'u'), npm_config_globalconfig: path.join(home, 'g') }, encoding: 'utf8', timeout: 120000 });
+  assert.equal(e.status, 1, `G12 other bytes: exit 1 (${e.stderr})`);
+  assert.match(e.stderr, /npm (?:error|ERR!) code EINTEGRITY/, `G12 real npm refuses other bytes (${e.stderr.split('\n').slice(0, 3).join(' | ')})`);
+});
+
+// A pack packManifest reads one way and npm's own reader unpacks another (kit-1050's class of a pax name
+// npm's tar can lose), built as npm pack writes its headers: only real npm shows it, so this runs real npm
+// as G12 does, against the fake alone
+const tarHeader = (name, size, type = '0') => {
+  const h = Buffer.alloc(512);
+  h.write(name, 0, 100, 'utf8');
+  h.write('0000644\0', 100); h.write('0000000\0', 108); h.write('0000000\0', 116);
+  h.write(`${size.toString(8).padStart(11, '0')}\0`, 124);
+  h.write('00000000000\0', 136);
+  h.write(type, 156, 1, 'latin1');
+  h.write('ustar\u000000', 257, 8, 'latin1');
+  let sum = 0;
+  for (let i = 0; i < 512; i++) sum += i >= 148 && i < 156 ? 32 : h[i];
+  h.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 8, 'latin1');
+  return h;
+};
+const tarEntry = (name, body, type = '0') => Buffer.concat([tarHeader(name, body.length, type), body, Buffer.alloc((512 - (body.length % 512)) % 512)]);
+const paxRecord = (k, v) => { const r = ` ${k}=${v}\n`; let n = Buffer.byteLength(r); n += String(n + String(n).length).length; return `${n}${r}`; };
+function unpackedOtherwise() {
+  const pj = Buffer.from(JSON.stringify({ name: NAME, version: L1, devteam: { layout: 1 } }));
+  const named = `package/d/${'a'.repeat(240)}/${'b'.repeat(240)}/${'é'.repeat(100)}`;
+  return zlib.gzipSync(Buffer.concat([
+    tarEntry('package/package.json', pj),
+    tarEntry('package/x.js', Buffer.alloc(15360 - 1024 - 512, 120)),
+    tarEntry('PaxHeader/x', Buffer.from(paxRecord('path', named)), 'x'),
+    tarEntry('package/other.txt', Buffer.from('other\n')),
+    Buffer.alloc(1024),
+  ]));
+}
+
+test('G13 real npm: a pack npm itself unpacks other than packManifest read is refused (installed), naming the difference, and nothing is left', { skip: realNpm.skip ?? false }, async () => {
+  const b = await box('g13');
+  await b.reg.githubPack(L1, unpackedOtherwise());
+  const env = b.reg.env(clean());
+  env.PATH = env.PATH.split(path.delimiter).filter((p) => p !== b.reg.bin).join(path.delimiter);
+  env.DEVTEAM_NPM_REGISTRY = 'http://127.0.0.1:9/';
+  Object.assign(env, DEAD);
+  const r = b.run(['--version', L1, '--into', b.into, '--source', 'github'], env);
+  assert.equal(r.status, 1, `G13 exit 1 (${r.out})`);
+  assert.match(r.out, /refused \(installed\): what npm installed is not the pack: .*(which the pack does not hold|in the pack, not installed)/, `G13 refused (installed), the difference named (${r.out})`);
+  assert.equal(fs.existsSync(b.into), false, 'G13 no folder');
+  assert.deepEqual(fs.readdirSync(b.base).filter((n) => n.startsWith('.new-')), [], 'G13 nothing left beside it');
+});

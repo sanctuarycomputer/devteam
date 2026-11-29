@@ -36159,10 +36159,12 @@ function packageProvenance({ name, version, integrity, resolved, pack } = {}) {
 // unless the hub's current is verified and names another package or a version not older; an
 // unverified current holds nothing. A layout-1 install never touches the hub. A hub refusal after .kit
 // switched is exit 2. --into's folder must be missing or empty (or a verified install of that same
-// pin, left as it is), is locked by withLock(<into>), has a stopped run's .new-* beside it removed,
-// and has no current, no pruning and no hub step.
-function packageInstall({ version = null, into = null } = {}) {
+// pin, left as it is), is locked by withLock(<into>), has a stopped run's leftovers beside it removed
+// (.new-<basename>-<pid>-<8 hex> and its .npm, never another destination's), and has no current, no
+// pruning and no hub step.
+function packageInstall({ version = null, into = null, source = 'npm' } = {}) {
   const VER = /^(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})$/;
+  if (source !== 'github' && source !== 'npm') return { exit: 1, line: `package install: --source ${JSON.stringify(String(source).slice(0, 40))} is not github or npm; nothing installed` };
   // an install's longest run is npm ci 120 s, audit 120 s, the bundle 30 s and five git calls of 120 s:
   // 870 s, so a lock is stale only past 30 minutes, and a second install waits up to 20
   const LOCK = { staleMs: 30 * 60000, waitMs: 20 * 60000 };
@@ -36414,9 +36416,26 @@ function packageInstall({ version = null, into = null } = {}) {
     const left = `${dest} left as it was`;
     const bad = npmCheck();
     if (bad) return refused(what, bad.cause, bad.why, left);
+    let p;
+    if (source === 'github') {
+      // the release asset of upstream_repo (main's, or the kit's own with no project), read as package pin
+      // reads it: the pack's own manifest is the pin, its sha512 the integrity. Never npm's registry
+      const up = main ? settingsAt(main)?.upstream_repo : commonDir ? null : SETTINGS_DEFAULTS.upstream_repo;
+      const rp = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/.exec(typeof up === 'string' ? up : '');
+      if (!rp || /^\.+$/.test(rp[1]) || /^\.+$/.test(rp[2])) return refused(what, 'upstream', `upstream_repo is ${JSON.stringify(up ?? null).slice(0, 80)}, not <owner>/<repo>, so there is no release to install from`, left);
+      const url = `https://github.com/${up}/releases/download/v${v}/${name.replace(/^@/, '').replace('/', '-')}-${v}.tgz`;
+      const got = fetchPack(url);
+      if (!got.bytes) return refused(what, got.cause, got.why, left);
+      const pm = packManifest(got.bytes);
+      if (!pm.ok) return refused(what, 'manifest', `the release asset ${url} isn't a pack npm would install (${pm.refused}: ${pm.why})`, left);
+      p = { name, version: v, integrity: sha512(got.bytes), resolved: url, layout: pm.manifest.layout };
+      const own = packOf(got.bytes, p);
+      if (!own.pm) return refused(what, 'manifest', `the release asset ${url}: ${own.why}`, left);
+      try { packagePinPair(p); } catch (e) { return refused(what, 'manifest', `the release asset ${url} isn't a pin (${e.message})`, left); }
+    }
     let view = null;
     let man = null;
-    try {
+    if (!p) try {
       view = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-npm-view-'));
       fs.writeFileSync(path.join(view, 'package.json'), '{}\n');
       const r = npmRun(['view', `${name}@${v}`, '--json'], { cwd: view });
@@ -36427,10 +36446,11 @@ function packageInstall({ version = null, into = null } = {}) {
         if (c === 'E404') return refused(what, 'unpublished', `${name}@${v} is not published on ${r.registry} (E404)`, left);
         return refused(what, 'npm-failed', `npm view failed (${c ?? r.error ?? `exit ${r.status}`})`, left);
       }
+      // npm view of a version an existing package doesn't list answers nothing, exit 0: unpublished
+      if (!r.stdout.trim()) return refused(what, 'unpublished', `${name}@${v} is not listed on ${r.registry} (npm view answered nothing)`, left);
       try { man = JSON.parse(r.stdout); } catch {}
     } catch (e) { return refused(what, 'registry', e.message, left); } finally { if (view) fs.rmSync(view, { recursive: true, force: true }); }
-    let p;
-    try {
+    if (!p) try {
       if (man?.name !== name || man?.version !== v) throw new Error(`the manifest names ${String(man?.name).slice(0, 80)}@${String(man?.version).slice(0, 40)}`);
       p = { name, version: v, integrity: man.dist?.integrity, resolved: `https://registry.npmjs.org/${name}/-/${name.slice(name.indexOf('/') + 1)}-${v}.tgz`, layout: man.devteam?.layout };
       packagePinPair(p);
@@ -36445,7 +36465,7 @@ function packageInstall({ version = null, into = null } = {}) {
         if (!st.isDirectory() || st.isSymbolicLink() || fs.readdirSync(dest).length) return refused(what, 'into', `${dest} is not an empty folder`, left);
       }
       // what a stopped run left beside it; the step's rename then replaces an empty folder in one move
-      try { for (const n of fs.readdirSync(path.dirname(dest))) if (n.startsWith(`.new-${path.basename(dest)}-`)) fs.rmSync(path.join(path.dirname(dest), n), { recursive: true, force: true }); } catch {}
+      try { for (const n of fs.readdirSync(path.dirname(dest))) if (n.startsWith(`.new-${path.basename(dest)}-`) && /^[0-9]+-[0-9a-f]{8}(?:\.npm)?$/.test(n.slice(`.new-${path.basename(dest)}-`.length))) fs.rmSync(path.join(path.dirname(dest), n), { recursive: true, force: true }); } catch {}
       const r = step(dest, p);
       if (!r.ok) return refused(what, r.cause, r.why, left);
       return { exit: 0, line: `package install: installed ${what} (layout ${p.layout}), verified` };
@@ -36773,11 +36793,16 @@ function cmdPackage() {
     return out(r.line);
   }
   if (sub === 'install') {
-    if (positional.length !== 1) die('usage: package install [--version v --into <dir>]');
+    if (positional.length !== 1) die('usage: package install [--version v --into <dir> [--source github|npm]]');
     const version = flagStr('version') ?? null, into = flagStr('into') ?? null;
     if ((version === null) !== (into === null) || flags.version === true || flags.into === true) die('package install: --version v and --into <dir> go together (the box\'s case); with neither it installs main\'s pin');
+    // --source picks --into's source (kit-install@2): npm by default, github or npm only, never a fallback
+    // between them; main's pin names its own source, so it takes none
+    if (flags.source !== undefined && into === null) die('package install: --source goes with --version v --into <dir>; main\'s pin names its own source');
+    const source = flags.source === undefined ? 'npm' : flags.source;
+    if (source !== 'github' && source !== 'npm') die(`package install: --source ${JSON.stringify(String(source).slice(0, 40))} is not github or npm`);
     if (into === null && (!commonDir || !projectInRepo)) die('package install installs main\'s pin in a project: run it in one of home\'s checkouts, or give --version v --into <dir>');
-    const r = packageInstall({ version, into });
+    const r = packageInstall({ version, into, source });
     if (r.exit) { process.stderr.write(`devteam: ${r.line}\n`); process.exit(r.exit); }
     return out(r.line);
   }
