@@ -23985,12 +23985,18 @@ function relaunchGone(name, launch, budget) {
   const now = Date.now();
   const verdict = claimRestart(name, budget, now);
   if (verdict !== 'go') return verdict;
+  // before the child: its own "resumed …" act would read as a newer launch
+  const launchedAt = lastLaunches().get(name)?.at;
   const r = relaunchChild(launch, '--if-gone', budget);
   if (r.status === IF_GONE_LEFT) return 'left';
   if (r.status === setupSlots.SLOT_WAIT) { releaseRestart(name, now); return 'slot-held'; }
   const ok = r.status === 0;
   const why = (r.stderr || r.error?.message || `exit ${r.status}`).trim().slice(0, 200);
-  appendLog({ type: 'observation', source: 'pane', kind: 'session-relaunched', subject: name, detail: ok ? 'a session whose window was gone after the machine stopped was relaunched' : `a session whose window was gone could not be relaunched: ${why}`, detector: 'pane', source_key: `session-relaunched ${name} ${now}` });
+  // the fleet's down time across the restart, for the strategy's measure of a fleet that was down
+  const down = fleetDownAt(Number.isFinite(launchedAt) ? new Date(launchedAt).toISOString() : null, Date.now());
+  const iso = (t) => new Date(t).toISOString();
+  const clause = down.unknown ? `; the fleet's down time is unknown: ${down.unknown}` : `; down ${down.seconds} s: from the last log line before this machine started (${iso(down.last)}) to the first after it (${iso(down.first)}); the machine started at ${iso(down.started)}, by ${down.by}`;
+  appendLog({ type: 'observation', source: 'pane', kind: 'session-relaunched', subject: name, detail: `${ok ? 'a session whose window was gone after the machine stopped was relaunched' : `a session whose window was gone could not be relaunched: ${why}`}${clause}`, detector: 'pane', source_key: `session-relaunched ${name} ${now}`, ...(down.unknown ? {} : { measure: { value: down.seconds, unit: 's' } }) });
   if (!ok) out(`could not relaunch ${name}: ${why}`);
   return ok ? 'relaunched' : 'failed';
 }
@@ -24213,6 +24219,52 @@ function machineEpoch() {
   const init = processStart(1);
   if (process.platform !== 'linux' || !init) return init;
   try { const boot = fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim(); return boot ? `${boot}:${init}` : null; } catch { return null; }
+}
+// When this machine, or this container, started, in ms, and what said so: init's start. On Linux the
+// kernel's boot time plus init's start ticks, which count from the host's boot, so a container gets its
+// own start; elsewhere ps. at is null when it can't be read, never a guess. DEVTEAM_MACHINE_STARTED is
+// a test's stand-in, as DEVTEAM_MACHINE_EPOCH is for which boot this is.
+function machineStartedAt() {
+  const env = process.env.DEVTEAM_MACHINE_STARTED;
+  if (env) { const at = Date.parse(env); return { at: Number.isFinite(at) ? at : null, by: 'DEVTEAM_MACHINE_STARTED' }; }
+  if (process.platform === 'linux') {
+    const by = "the kernel's boot time and init's start";
+    try {
+      const btime = Number(/^btime (\d+)$/m.exec(fs.readFileSync('/proc/stat', 'utf8'))?.[1]);
+      // each read that failed is NaN (Number(null) would be 0, a guess), which no guard below passes
+      const num = (s) => (s === null || s === undefined || s === '' ? NaN : Number(s));
+      const ticks = num(processStart(1));
+      const hz = num(sh('getconf', ['CLK_TCK']));
+      const at = btime * 1000 + (ticks / hz) * 1000;
+      return { at: btime > 0 && ticks >= 0 && hz > 0 && Number.isFinite(at) ? Math.round(at) : null, by };
+    } catch { return { at: null, by }; }
+  }
+  const said = sh('ps', ['-o', 'lstart=', '-p', '1'], { env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' } });
+  const at = said ? Date.parse(`${said} UTC`) : NaN;
+  return { at: Number.isFinite(at) ? at : null, by: 'ps, of init' };
+}
+// How long the fleet was down across the restart that took a session's window: from the last log line
+// before this machine started to the first at or after it (up to now). Read after the relaunched child
+// has written its own line, so that first line exists and is the same for every relaunch after one
+// restart, over any number of ticks. { unknown: why } when it can't be told: never a guess.
+function fleetDownAt(launchedAt, now) {
+  const { at: started, by } = machineStartedAt();
+  if (started === null) return { unknown: "this machine's start time is unreadable" };
+  if (started > now) return { unknown: "this machine's start is dated in the future" };
+  const launch = Date.parse(launchedAt ?? '');
+  if (!Number.isFinite(launch) || started <= launch) return { unknown: `this machine started at ${new Date(started).toISOString()}, before the session's launch (${Number.isFinite(launch) ? new Date(launch).toISOString() : 'unknown'}), so no restart since took its window` };
+  // the relaunched child wrote to the log after this process last read it
+  dropLogCache();
+  let last = -Infinity;
+  let first = Infinity;
+  for (const l of readLog().lines) {
+    const t = Date.parse(l.at);
+    if (!Number.isFinite(t)) continue;
+    if (t < started) { if (t > last) last = t; } else if (t <= now && t < first) first = t;
+  }
+  if (last === -Infinity) return { unknown: 'no log line before this machine started' };
+  if (first === Infinity) return { unknown: 'no log line since this machine started' };
+  return { seconds: Math.round((first - last) / 1000), last, first, started, by };
 }
 // When a pid's process started, so a pid the OS has reused is told from the one that was recorded.
 function processStart(pid) {
