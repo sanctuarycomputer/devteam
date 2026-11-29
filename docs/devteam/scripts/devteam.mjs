@@ -32892,6 +32892,10 @@ function removeWorkerWorktree(id) {
     if (lastPhaseOf(id)?.to !== 'done') die(`${id}'s worker hasn't logged phase done (its final spend); wait for it, or --force removes its worktree anyway`);
   }
   stopPreviewsOf(id, { keepRecords: false });
+  // ended through endSession once its folders are gone; which window is ours is read now, while
+  // its pane's folder still resolves (kit-1081)
+  const launched = lastLaunches().get(id)?.role === 'worker';
+  const open = launched && ourWindows(tmuxSession()).some((w) => w.name === id);
   const R = fs.existsSync(wt) ? worktreeRepo(wt) ?? die(`${wt} is a worktree of no repo this machine can read`) : T;
   // records in home: its records worktree goes too, through home, and first, so one git refuses
   // (uncommitted records) before anything is removed
@@ -32905,7 +32909,76 @@ function removeWorkerWorktree(id) {
     out(`removed ${wt} (a worktree of ${R.name})`);
   }
   R.gitOrDie(['worktree', 'prune'], R.root);
-  out(`pruned ${R.name}'s worktree list; now close its window`);
+  if (!launched) return out(`pruned ${R.name}'s worktree list`);
+  const end = endSession('worker', id, 'its worktree removed', { open });
+  out(`pruned ${R.name}'s worktree list; ${end.closed ? 'its window is closed' : end.already ? 'it was already ended' : 'it had no window'}`);
+}
+// When a session was last ended: the newest worker-slots act by the supervisor whose what is
+// "ended <role> <name>" (alone or followed by ": <why>"), as ms, or -Infinity; with wantAct, { at, act }.
+// A session is ended when this is at or after its last launch (lastLaunches): the one rule
+// endSession, makeSession's --if-gone and sessionsToRelaunch all use.
+function sessionEndedAt(name, wantAct = false) {
+  const re = new RegExp(`^ended (?:worker|planner) ${escapeRe(name)}(?:: |$)`);
+  let at = -Infinity;
+  let act = null;
+  for (const a of logObjects('act')) {
+    if (a.class !== 'worker-slots' || a.created_by !== 'supervisor' || !re.test(String(a.what ?? ''))) continue;
+    const t = Date.parse(a.created_at);
+    if (Number.isFinite(t) && t >= at) { at = t; act = a; }
+  }
+  return wantAct ? { at, act } : at;
+}
+// worker <id> --end | planner <feature> --end [--reason r], and worker --remove through it: the one
+// way a session is ended. Under the session's launch lock (the launch's and the tidy's), it writes
+// one worker-slots act, "ended <role> <name>[: <why>]" with refs [<ticket>] or ["plan/<feature>"],
+// and only then closes that session's own window in the fleet's tmux session (nothing else is
+// killed). Its worktree stays. A session never launched is refused; one already ended gets no
+// second line. With guard (--end), a worktree whose head isn't on origin (the tidy's own pushed
+// test, its records worktree too) is refused unless a reason is given. open: whether its window is
+// ours, when the caller had to look before the folder went (removeWorkerWorktree).
+function endSession(role, id, why, { guard = false, open } = {}) {
+  const name = role === 'worker' ? id : `plan-${id}`;
+  const ref = role === 'worker' ? id : `plan/${id}`;
+  const launchOfName = () => { const l = lastLaunches().get(name); return l?.role === role ? l : null; };
+  if (!launchOfName()) die(`${name} was never launched: there is no session to end`);
+  const reason = why ? String(why).split('\n')[0].trim() : '';
+  const session = tmuxSession();
+  const windowOpen = () => open ?? ourWindows(session).some((w) => w.name === name);
+  // a checkout whose head is on no origin ref nor main (nor merged at that sha): its words, else null
+  const unpushed = (wt, R) => {
+    if (!R || !fs.existsSync(path.join(wt, '.git'))) return null;
+    const head = R.git(['rev-parse', 'HEAD'], wt);
+    if (!head) return null;
+    if (R.git(['for-each-ref', '--contains', head, '--count=1', '--format=%(refname)', 'refs/remotes/origin/', `refs/heads/${R.settings.main_branch}`], R.root)) return null;
+    const branch = R.git(['symbolic-ref', '--short', '-q', 'HEAD'], wt);
+    if (branch && mergedAtSha(branch, head)) return null;
+    const n = Number(R.git(['rev-list', '--count', 'HEAD', '--not', '--remotes=origin'], wt)) || 0;
+    return n ? `.worktrees/${path.basename(wt)} has ${plural(n, 'commit')} not on origin` : null;
+  };
+  class EndRefused extends Error {}
+  let done;
+  try {
+    done = withLock(path.join(runDir, `launch-${name}`), () => {
+      const { at, act } = sessionEndedAt(name, true);
+      if (at >= launchOfName().at) return { already: true, words: `${name} is already ended (${act.id})${windowOpen() ? `; its window ${session}:${name} is still open, close it by hand` : ''}` };
+      if (guard && !reason) {
+        const wt = path.join(mainRoot, '.worktrees', name);
+        const loose = [unpushed(wt, worktreeRepo(wt))];
+        if (role === 'worker' && recordsInHomeId(id)) loose.push(unpushed(recordsWorktreePath(id), repo('home')));
+        const said = loose.filter(Boolean);
+        if (said.length) throw new EndRefused(`${said.join('; ')}: push it, or say why with --reason`);
+      }
+      const wasOpen = windowOpen();
+      appendLog({ type: 'act', class: 'worker-slots', what: `ended ${role} ${name}${reason ? `: ${reason}` : ''}`, refs: [ref], reversible: true }, 'supervisor');
+      const closed = wasOpen && tmux(['kill-window', '-t', tmuxTarget(name)]);
+      return { closed, words: `ended ${role} ${name}${closed ? `; closed its window ${session}:${name}` : wasOpen ? `; could not close its window ${session}:${name}, close it by hand` : '; it had no window'}` };
+    });
+  } catch (e) {
+    if (e instanceof EndRefused) die(e.message);
+    throw e;
+  }
+  out(done.words);
+  return done;
 }
 // The tick's tidy (observe-metrics, at most every 30 minutes): a worktree under home's .worktrees
 // whose work is finished goes, so finished checkouts don't fill the disk. Finished: a ticket's once
@@ -33077,6 +33150,14 @@ function makeSession(role) {
   const id = positional[0] ?? die(`usage: ${role} <${role === 'worker' ? 'ticket-id' : 'feature'}> [--resume] [--force]`);
   if (repoRoot !== mainRoot) die(`run this from the main checkout (${mainRoot})`);
   if (role === 'worker' && !tickets().has(id)) die(`no ticket ${id} (devteam.mjs ticket show ${id})`);
+  // --end: the session ends here, its worktree kept (endSession); --remove ends it too
+  if (flags.end !== undefined) {
+    if (flags.remove) die('--end and --remove don\'t go together (--remove ends the session too)');
+    if (flags.resume) die('--end and --resume don\'t go together');
+    if (flags.reason !== undefined && !flagStr('reason')?.trim()) die('--reason needs words');
+    endSession(role, id, flagStr('reason'), { guard: true });
+    return;
+  }
   if (role === 'worker' && flags.remove) return removeWorkerWorktree(id);
   // A repo with files no line owns starts no new ticket; a ticket already started carries on.
   // A launch stopped before it ran (stoppedLaunch) never ran: starting it again is a new start.
@@ -33374,6 +33455,9 @@ function makeSession(role) {
   const refuse = (m, code = 1) => { throw new LaunchRefused(m, code); };
   try {
     withLock(path.join(runDir, `launch-${name}`), () => {
+    // the tick's relaunch picked this session before an --end landed: it stays ended (kit-1081),
+    // decided before anything of tmux is made
+    if (ifGone && sessionEndedAt(name) >= (lastLaunches().get(name)?.at ?? Infinity)) refuse(`--if-gone: ${name} was ended; left as it is`, IF_GONE_LEFT);
     // Workers live in detached tmux windows the owner can attach to; the supervisor is not one of them.
     let fresh = false;
     const session = tmuxSession({ save: true });
