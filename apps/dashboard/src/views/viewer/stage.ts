@@ -24,6 +24,8 @@ import { viewerState } from './state';
 type Loose = any;
 
 
+// ---- artifacts: a page the fleet drew, in a centered frame; the server's sandbox policy holds it ----
+// kit-1000: AV: viewerState (./state) holds it (index.html:6886)
 // set by the question link that opens it, read once: the header's "Changed since this question was asked"
 export let AV_NOTE: Loose = null;
 // a viewer opened from the dashboard closes back to it; one opened from a link goes to the page its stamp names
@@ -32,6 +34,17 @@ export let AV_FROM = false;
 if (typeof window !== 'undefined') {
   Object.defineProperty(window, 'AV_FROM', { get: () => AV_FROM, set: (v: Loose) => { AV_FROM = v; }, configurable: false });
 }
+// kit-1000: avFocus: viewerState (./state) holds it (index.html:6891)
+// The frame's own moves add entries to the joint history, so a close by history.back() after one only steps the
+// frame back (kit-141): AV_NAVS counts them since the viewer opened, AV_RET is the head it was opened over (the
+// router's LAST_HEAD then), and AV_LOADS each frame element's loads of a src.
+// kit-1000: AV_NAVS, AV_RET: viewerState (./state) holds them (index.html:6895)
+// Set once a frame Escape has closed the viewer (kit-141 final-1 F1): the frame's Escapes then close nothing
+// until the next route, the viewer's opening or the stage frame's next load, so a page that posts a burst
+// of them walks the tab back at most once. Only the frame's Escape: X, the scrim and the dashboard's own
+// Escape are never held, so a close that routes nothing (a back that only steps the frame) can't lock it.
+// kit-1000: AV_FRAME_ESC: viewerState (./state) holds it (index.html:6900)
+// kit-1000: AV_LOADS: viewerState (./state) holds it (index.html:6901)
 // A frame of its own for each page set on it: a new frame's first load replaces its about:blank and adds no
 // entry, where a second src on the same frame adds one. Its load is listened for once it is in the document,
 // so the about:blank load of its insertion is never heard.
@@ -55,6 +68,14 @@ export function avHeader() {
 export const artSrc = (slug: Loose, at: Loose) => `/artifact/${at === 'main' ? 'main' : String(at).startsWith('tree:') ? `tree/${String(at).slice(5)}` : String(at).startsWith('origin:') ? `origin/${encodeURIComponent(String(at).slice(7))}` : `wt/${encodeURIComponent(at)}`}/${slug}/`;
 // Its viewer, in a tab of its own.
 export const artViewer = (slug: Loose, at: Loose) => `/view/artifact/${encodeURIComponent(slug)}${at && at !== 'main' ? `?${new URLSearchParams({ at })}` : ''}`;
+// The stage's lens state (spec §4, §6): what is on the stage, where its lens's messages may go (an
+// artifact's opaque origin takes '*'; a preview's lens, its own origin), the ids minted for real
+// pointer events, the last reply, and where the lens says each pinned anchor is now (keyed by a
+// thread's id). An artifact's: the page and its #hash as the lens says them, so a note follows its
+// view. A preview's: its name, the lens's origin, and its app's route, viewport and last
+// errors as the lens said them; the session that offered it and whether it answers, for the bar.
+// draws: the layer's redraws (tsDrawSoon), counted so a flood of moves is seen to cost one a frame.
+// kit-1000: TS: viewerState (./state) holds it (index.html:6932)
 // What the lens was asked and has not answered, let go: a waiting click hears it is gone (the page it
 // pointed at is no longer there, so it starts nothing), and no reply to a question from before is taken.
 export function tsForget() {
@@ -332,7 +353,11 @@ export function leaveArtifact() {
   history.replaceState(stamp, '', head);
   route();
 }
-// Go to a head: a new entry (assigned; hashchange routes it), or this entry replaced by it with a fresh stamp, then routed.
+// kit-1000: ROUTED: data's (dataState and data/router.ts) holds it (index.html:8016)
+// The router's history (test/contracts/shell.md §7): HERE is the stamp of what is on screen ({ page, depth, openedHere });
+// ROUTE_COLD is true until the visit's first route.
+// kit-1000: HERE: data's (dataState and data/router.ts) holds it (index.html:8019)
+// kit-1000: ROUTE_COLD: data's (dataState and data/router.ts) holds it (index.html:8020)
 
 // kit-1000: index.html's 7 load statements, in its order (avLiveReload's poll and listener, the policy listener, the
 // bar's two buttons and the page's three click listeners), run once from ViewerClient's effect (spec, V/stage.ts)
