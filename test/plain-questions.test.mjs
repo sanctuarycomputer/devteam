@@ -194,7 +194,7 @@ test('ask: a default where one is allowed, or --no-default with the reason', () 
     refused(['--kind', 'clarification', '--question', 'Are refunds partial?', '--default', 'no', '--no-default', 'because'], /--default or --no-default, not both/, 'both');
     // exempt: silence is never a yes, the class is below rung 2, the kinds whose job is to ask, a plain owner-decision
     const none = (args, why) => { const q = asked(args, why); assert.equal(q.default, undefined, why); assert.equal(q.no_default, undefined, why); };
-    none(['--kind', 'clarification', '--reasons', 'owner-only', '--question', 'Do you want card refunds at all?', '--recommendation', 'yes'], 'reason owner-only');
+    none(['--kind', 'clarification', '--class', 'new-dependency', '--reasons', 'owner-only', '--question', 'Do you want card refunds at all?', '--recommendation', 'yes'], 'reason owner-only');
     none(['--kind', 'clarification', '--reasons', 'one-way-door', '--question', 'Can the card data leave the vault?', '--recommendation', 'no'], 'reason one-way-door');
     none(['--class', 'gate-change', '--question', 'Drop the lint check on generated files?', '--recommendation', 'yes'], 'an owner-only class');
     none(['--class', 'release-production', '--reasons', 'below-rung', '--question', 'Ship version 2 to production?', '--recommendation', 'yes'], 'a class on rung 1');

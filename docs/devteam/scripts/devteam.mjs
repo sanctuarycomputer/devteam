@@ -11005,6 +11005,13 @@ function cmdAsk() { out(askLine().id); }
 // (goal-met, registry attestations, reviews, goal approvals, the stuck-work digest) are alike by
 // design and skipped.
 const KIT_WORDED = (cls, kind) => ['goal-met', 'registry-attest', 'stuck-work'].includes(cls) || ['review', 'goal-approval'].includes(kind);
+// The reasons (constitution.md's table) that make a call the owner's even where it would be the
+// supervisor's own (supervisor.md §6). low-confidence and below-rung aren't: on its own call the
+// supervisor decides and says how sure it is.
+const OWNERS_REASONS = ['owner-only', 'one-way-door', 'missing-info', 'goals-conflict', 'goal-ambiguity', 'escalated'];
+// Constitutional classes a process doc has the owner rule on each time, asked with reason owner-only:
+// a lighter review depth is tried only with the owner's yes for that trial (quality.md §3).
+const OWNER_ASKED = { 'improvement-trial': 'quality.md §3, Review depth' };
 // A decision the owner has made is never put to them again (supervisor.md §6): ask refuses a
 // question as close as those above to one the owner answered (their own line, bound to the question
 // as asked; never a default or an open one) about the same work: a ticket or incident both name, or
@@ -11384,6 +11391,13 @@ function askLine({ thread, about } = {}) {
     if (String(c.label ?? '').trim().toLowerCase() === String(flagStr('recommendation') ?? '').trim().toLowerCase()) die(`--choices "${c.label}" is the recommendation, which approves already: leave "approves" off it`);
   }
   if (def !== null && (L.owner_only ?? []).includes(cls)) die(`${cls} is the owner's (constitution.md §1): no --default, only their answer approves it`);
+  // owner-only says the constitution reserves the class to the owner: its owner_only list, a
+  // one-way door, or a class a process doc has the owner rule on each time (OWNER_ASKED). Anywhere
+  // else it was a way past the default the class needs (silenceNeverYes, below), so it is refused.
+  if (reasons.includes('owner-only') && !KIT_WORDED(cls, kind) && kind !== 'one-way-door' && !(L.owner_only ?? []).includes(cls) && !OWNER_ASKED[cls]) die(`reason owner-only means the constitution reserves the class to the owner (owner_only: ${(L.owner_only ?? []).join(', ')}); ${cls ? `${cls} isn't one` : 'a question with no class isn\'t one'}. Name what makes it the owner's instead: ${OWNERS_REASONS.filter((r) => r !== 'owner-only').join(', ')}, or below-rung for a ladder class under rung 3 (constitution.md §2, supervisor.md §6)`);
+  // escalated is a worker's question that is the owner's call: it names the worker's message, so it
+  // is never a word that makes any call the owner's
+  if (reasons.includes('escalated') && logGet(flagStr('re') ?? '')?.type !== 'message') die('reason escalated is a worker\'s question that is the owner\'s call: name the worker\'s message with --re <m-id>, so its words and the owner\'s answer are linked (supervisor.md §3)');
   const blocks = asList(flags.blocks);
   for (const b of blocks) if (!tickets().has(b) && !isIncident(logGet(b)) && !(cls === 'production-remediation' && /^(remediation|release):\S+$/.test(b))) die(`--blocks ${b}: no such ticket (or incident)`);
   // a remediation question names the remediation (and a rollback its release), so the answer
@@ -11554,6 +11568,12 @@ function askLine({ thread, about } = {}) {
   noDefault = noDefault?.trim();
   if (noDefault && def !== null) die('--default or --no-default, not both');
   const rungNow = onLadder ? rungFor(cls, scope) : null;
+  // A constitutional class, or a ladder class on rung 3, is the supervisor's own call: decided,
+  // logged and reported, and the owner corrects it (constitution.md §2, Three kinds of decision).
+  // It is asked only when something makes it the owner's (OWNERS_REASONS), or in the owner's own
+  // words asking for it (--owner-said). How sure the supervisor is goes in the decision, not a question.
+  const ownCall = cls && ['owner-decision', 'clarification'].includes(kind) && !KIT_WORDED(cls, kind) && ((L.constitutional ?? []).includes(cls) || rungNow === 3);
+  if (ownCall && !reasons.some((r) => OWNERS_REASONS.includes(r)) && flagStr('owner-said') === undefined) die(`${cls}${scope ? ` (${scope})` : ''} is ${rungNow === 3 ? `on rung 3 (${RUNG[3]})` : 'constitutional, the supervisor\'s own call'}, so this is yours to decide: log it as a decision or act (devteam.mjs decide --class ${cls} … or act --class ${cls} …) and report it; the owner corrects it if wrong. Ask only when something makes it the owner's: --reasons ${OWNERS_REASONS.join(', ')} (escalated with --re <m-id>), or --owner-said quoting the owner asking for it.${reasons.includes('low-confidence') ? ' low-confidence alone is not one: decide, and say how sure you are (--confidence).' : ''} (supervisor.md §6)`);
   const silenceNeverYes = kind === 'one-way-door' || reasons.includes('one-way-door') || reasons.includes('owner-only') || (L.owner_only ?? []).includes(cls) || flagStr('owner-said') !== undefined || secrets !== undefined || KIT_WORDED(cls, kind);
   const wantsDefault = !silenceNeverYes && (kind === 'clarification' ? !onLadder || rungNow >= 2 : kind === 'owner-decision' && onLadder && rungNow >= 2);
   if (wantsDefault && def === null && !noDefault) die(`${kind === 'clarification' ? 'a clarification' : `${cls}${scope ? ` (${scope})` : ''} is on rung ${rungNow} (${RUNG[rungNow]}), so this question`} needs --default: the choice you would act on if the owner hasn't answered by the deadline, so the work goes on. If silence can't be a yes here, say why: --no-default "<why it can't go ahead without the owner>" (supervisor.md §6)`);
