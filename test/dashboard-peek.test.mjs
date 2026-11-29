@@ -1268,7 +1268,7 @@ test('the peeks', { skip: SKIP, timeout: 600000 }, async (t) => {
       // a fresh load of the page; Rendered put back after
       for (const r of rs.filter((x) => x.custom)) {
         asserted++;
-        const view = "(() => { const b = document.getElementById('drawer-body'); const raw = b.querySelector('pre[data-md=\"raw\"]'), md = b.querySelector('.md[data-md=\"rendered\"]'); return { pressed: b.querySelector('[data-mdview=\"raw\"]')?.getAttribute('aria-pressed'), raw: !!raw && !raw.hidden, md: !!md && md.hidden, stored: localStorage.getItem('devteam.mdview') }; })()";
+        const view = "(() => { const b = document.getElementById('drawer-body'); const raw = b.querySelector('pre[data-md=\"raw\"]'), md = b.querySelector('.md[data-md=\"rendered\"]'); return { pressed: b.querySelector('[data-mdview=\"raw\"]')?.getAttribute('aria-selected'), raw: !!raw && !raw.hidden, md: !!md && md.hidden, stored: localStorage.getItem('devteam.mdview') }; })()";
         const want = { pressed: 'true', raw: true, md: true, stored: 'raw' };
         const seen = [];
         await p.ev("document.querySelector('#drawer-body [data-mdview=\"raw\"]').click(); void 0");
