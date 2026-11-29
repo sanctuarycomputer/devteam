@@ -33016,9 +33016,11 @@ function removeWorkerWorktree(id) {
     out(`removed ${wt} (a worktree of ${R.name})`);
   }
   R.gitOrDie(['worktree', 'prune'], R.root);
-  if (!launched) return out(`pruned ${R.name}'s worktree list`);
+  // its sessions' scratch, once its window is closed; a process still in it keeps it, for prune-scratch
+  const scratch = () => { const gone = dropSessionScratch(id); return gone.length ? `; its session scratch removed (${gone.join(', ')})` : ''; };
+  if (!launched) return out(`pruned ${R.name}'s worktree list${scratch()}`);
   const end = endSession('worker', id, 'its worktree removed', { open });
-  out(`pruned ${R.name}'s worktree list; ${end.closed ? 'its window is closed' : end.already ? 'it was already ended' : 'it had no window'}`);
+  out(`pruned ${R.name}'s worktree list; ${end.closed ? 'its window is closed' : end.already ? 'it was already ended' : 'it had no window'}${scratch()}`);
 }
 // When a session was last ended: the newest worker-slots act by the supervisor whose what is
 // "ended <role> <name>" (alone or followed by ": <why>"), as ms, or -Infinity; with wantAct, { at, act }.
@@ -33106,7 +33108,8 @@ const tidyQuietMs = () => { const v = Number(process.env.DEVTEAM_WORKTREE_QUIET_
 // resolved; null when it can't be said (tmux or the process table didn't answer), and then nothing goes.
 function busyDirs({ processes = true } = {}) {
   const dirs = new Set();
-  const add = (p) => { if (p && p.startsWith('/')) { dirs.add(p); dirs.add(realPath(p)); } };
+  // a process still in a folder since removed reads as "<path> (deleted)": it is in that path still
+  const add = (p) => { p = p?.replace(/ \(deleted\)$/, ''); if (p && p.startsWith('/')) { dirs.add(p); dirs.add(realPath(p)); } };
   const t = spawnSync('tmux', ['list-panes', '-a', '-F', '#{pane_start_path}\t#{pane_current_path}'], { encoding: 'utf8', timeout: TMUX_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] });
   if (t.error?.code !== 'ENOENT') {
     if (t.status === 0) for (const l of t.stdout.split('\n')) l.split('\t').forEach(add);
@@ -33134,6 +33137,70 @@ function worktreeRecords(R) {
     recs.push({ path: realPath(at), head: field('HEAD')?.slice(5) ?? null, branch: field('branch')?.slice(7) ?? null, detached: !!field('detached'), locked: !!field('locked') });
   }
   return recs;
+}
+// Claude Code keeps each session's scratch (its scratchpad, background tasks' output) outside the
+// checkout, at <tmp>/claude-<uid>/<the session's folder, each character not a letter or digit as ->/,
+// tmp being os.tmpdir() as it is for Claude Code. Removing a worktree left that folder behind, and
+// clones and builds made there filled the disk until a fleet stopped. Only for Claude Code (another
+// harness keeps its own), and only that one folder directly under claude-<uid>: never anything else.
+const CLAUDE_KEY_MAX = 200; // past this Claude Code shortens the name and adds a hash, so it can't be matched
+const claudeHarness = () => { const s = loadSettings(); return [s.agent_command, s.resume_command].some((c) => /^claude(\s|$)/.test(c ?? '')); };
+const claudeScratchRoot = () => (typeof process.getuid === 'function' ? path.join(os.tmpdir(), `claude-${process.getuid()}`) : null);
+const claudeScratchKey = (dir) => { const k = dir.replace(/[^a-zA-Z0-9]/g, '-'); return k.length <= CLAUDE_KEY_MAX ? k : null; };
+// The worktree .worktrees/<name> as a session's folder may have named it: home's path as written and resolved.
+const worktreeSessionPaths = (name) => [...new Set([mainRoot, realPath(mainRoot)].map((r) => path.join(r, '.worktrees', name)))];
+// Is any busy folder (busyDirs) one of these paths or inside one? Not knowing (null) is yes.
+const busyIn = (busy, paths) => !busy || paths.some((p) => [...busy].some((d) => within(p, d)));
+// The scratch folder named exactly k under claude-<uid>, when it is a real folder there (no link), else null.
+function claudeScratchDir(k) {
+  const root = claudeScratchRoot();
+  if (!root || !k || !/^-[A-Za-z0-9-]+$/.test(k)) return null;
+  const rs = fs.lstatSync(root, { throwIfNoEntry: false });
+  if (!rs?.isDirectory() || rs.isSymbolicLink()) return null;
+  const dir = path.join(root, k);
+  const st = fs.lstatSync(dir, { throwIfNoEntry: false });
+  return st?.isDirectory() && !st.isSymbolicLink() && path.dirname(dir) === root ? dir : null;
+}
+// After .worktrees/<name> is removed: its sessions' scratch goes too, unless a pane or process is
+// still in that path (busy: busyDirs() as the caller read it, else read now). The folders removed.
+function dropSessionScratch(name, busy) {
+  if (!claudeHarness()) return [];
+  const paths = worktreeSessionPaths(name);
+  if (paths.some((p) => fs.existsSync(p))) return [];
+  const dirs = [...new Set(paths.map((p) => claudeScratchDir(claudeScratchKey(p))).filter(Boolean))];
+  if (!dirs.length || busyIn(busy === undefined ? busyDirs() : busy, paths)) return [];
+  const gone = [];
+  for (const d of dirs) { try { fs.rmSync(d, { recursive: true, force: true }); gone.push(d); } catch {} }
+  return gone;
+}
+// prune-scratch [--dry-run]: supervisor; the backlog from before worktree removals took their scratch
+// with them. Each scratch folder of a session in a worktree of home's .worktrees/ (or a folder inside
+// one) whose worktree is gone, and that no pane or process is in, is removed; --dry-run lists them.
+// A worktree there now keeps every folder its name could start (kit-100 keeps kit-100-sub, not kit-1000).
+function cmdPruneScratch() {
+  supervisorOnly('prune-scratch');
+  const dry = !!flags['dry-run'];
+  if (!claudeHarness()) return out('prune-scratch: the agent harness is not Claude Code, whose scratch this is; nothing to do');
+  const root = claudeScratchRoot();
+  const rs = root && fs.lstatSync(root, { throwIfNoEntry: false });
+  if (!rs?.isDirectory() || rs.isSymbolicLink()) return out(`no Claude Code scratch at ${root ?? 'claude-<uid> (no uid here)'}`);
+  const prefixes = [...new Set([mainRoot, realPath(mainRoot)].map((r) => `${claudeScratchKey(path.join(r, '.worktrees'))}-`))];
+  let names = [];
+  try { names = fs.readdirSync(path.join(mainRoot, '.worktrees')); } catch {}
+  const live = names.flatMap(worktreeSessionPaths).map(claudeScratchKey).filter(Boolean);
+  const busy = busyDirs();
+  if (!busy) return out("prune-scratch: tmux or the process table didn't answer, so nothing was removed; run it again");
+  // a process in that path, or in a folder inside it (the main checkout's own keeps nothing)
+  const busyKeys = [...busy].map(claudeScratchKey).filter(Boolean);
+  const dead = fs.readdirSync(root).sort().filter((k) => k.length <= CLAUDE_KEY_MAX && prefixes.some((p) => k.startsWith(p) && k.length > p.length)
+    && !live.some((l) => k === l || k.startsWith(`${l}-`)) && !busyKeys.some((b) => b === k || b.startsWith(`${k}-`)) && claudeScratchDir(k));
+  if (!dead.length) return out(`no scratch of removed worktrees under ${root}`);
+  const gone = [];
+  for (const k of dead) {
+    if (dry) { out(`would remove ${path.join(root, k)}`); continue; }
+    try { fs.rmSync(path.join(root, k), { recursive: true, force: true }); gone.push(k); out(`removed ${path.join(root, k)}`); } catch (e) { warn(`couldn't remove ${path.join(root, k)}: ${e.code ?? e.message}`); }
+  }
+  out(dry ? `--dry-run: ${dead.length} scratch folder(s) of removed worktrees, nothing removed` : `removed ${gone.length} scratch folder(s) of removed worktrees`);
 }
 // Was this exact commit merged (merge's act names the sha it verified and landed)?
 const mergedAtSha = (branch, sha) => logObjects('act').some((a) => String(a.what ?? '').startsWith(`merged ${branch} at ${sha}`));
@@ -33239,6 +33306,8 @@ function tidyFinishedWorktrees() {
       continue;
     }
     if (tickets().has(name) || name.startsWith('plan-')) stopPreviewsOf(name, { keepRecords: false });
+    // nothing is in it (busy, read above), so its sessions' scratch goes with it
+    dropSessionScratch(name, busy);
     appendLog({ type: 'act', class: 'worker-slots', what: `removed worktree .worktrees/${name}${R.name === 'home' ? '' : ` (a worktree of ${R.name})`}: ${why}`, refs: [tickets().has(name) ? name : branch ?? name], reversible: true }, 'supervisor');
     removed.push(name);
   }
@@ -44931,7 +45000,8 @@ const HELP_SESSIONS = `Sessions (worker.md)
   phase <to> [--task t] [--note n] [--usd x --in n --out n]   phase change or liveness ping; phase supervisor --usd x
   gate <name> [--junit f] -- <cmd…>   run a gate and record it   |   gate --all: every settings gate here
   send <to> "<text>" [--kind k] [--re m-…] [--sha s] [--owner] | send supervisor "<text>" --kind handoff --thread <t-id> (the responder's) | messages [--open] [--to x] [--json]
-  stop-ok                         for a stop hook: refuses while the last commit is newer than the last phase line`;
+  stop-ok                         for a stop hook: refuses while the last commit is newer than the last phase line
+  prune-scratch [--dry-run]       supervisor: remove Claude Code's session scratch (<tmp>/claude-<uid>/…) of worktrees under .worktrees/ that are gone and nothing is in; --dry-run lists them`;
 const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   links [--json]                  the registry: home and each link, each repo's effective settings, the component lines and their coverage
   link add <id> --kind url --url u --title t [--for scope…] [--notes n] [--source id] | link set <id> <field> [--] <value> | link rm <id>   supervisor: a url link, written to settings.md and logged as registry-edit
@@ -45063,7 +45133,7 @@ const COMMANDS_CHECKS = {
   'check-ticket': cmdCheckTicket, 'check-pr': cmdCheckPr, merge: cmdMerge, 'review-worktree': cmdReviewWorktree, package: cmdPackage,
 };
 const COMMANDS_SESSIONS = {
-  phase: cmdPhase, gate: cmdGate, send: cmdSend, messages: cmdMessages, 'stop-ok': cmdStopOk,
+  phase: cmdPhase, gate: cmdGate, send: cmdSend, messages: cmdMessages, 'stop-ok': cmdStopOk, 'prune-scratch': cmdPruneScratch,
 };
 const COMMANDS_DECIDE = {
   ask: cmdAsk, answer: cmdAnswer, unread: cmdUnread, thread: cmdThread, pane: cmdPane, 'owner-setting': cmdOwnerSetting, review: cmdReview, secret: cmdSecret, withdraw: cmdWithdraw, rate: cmdRate, next: cmdNext, questions: cmdQuestions, decide: cmdDecide, decisions: cmdDecisions, act: cmdAct, correct: cmdCorrect, repair: cmdRepair, trust: cmdTrust,
