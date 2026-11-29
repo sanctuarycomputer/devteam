@@ -16,6 +16,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { fleetFixture, dashboardOnFreePort, PORTS, write } from './lib/kit.mjs';
 import { openPresence } from './lib/presence-fake.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const PROBE = `import fs from 'node:fs';
 import net from 'node:net';
@@ -121,7 +122,7 @@ function sig(X) {
 
 // ---- the probe's records ----
 function builds(X) {
-  const lines = fs.readFileSync(X.files.builds, 'utf8').split('\n').filter(Boolean);
+  const lines = cliRead(fs.readFileSync, fs, X.files.builds, 'utf8').split('\n').filter(Boolean);
   const starts = lines.filter((l) => l.startsWith('start ')).map((l) => Number(l.slice(6)));
   const ends = lines.filter((l) => l.startsWith('end ')).map((l) => Number(l.slice(4)));
   return starts.map((start, i) => ({ start, end: ends[i] ?? null }));
@@ -129,13 +130,13 @@ function builds(X) {
 // the changed frames the dashboard wrote at or after `since`: { [connection's port]: [send times] }
 function sentSince(X, since) {
   const by = {};
-  for (const l of fs.readFileSync(X.files.sent, 'utf8').split('\n').filter(Boolean)) {
+  for (const l of cliRead(fs.readFileSync, fs, X.files.sent, 'utf8').split('\n').filter(Boolean)) {
     const [at, port] = l.split(' ').map(Number);
     if (at >= since) (by[port] ??= []).push(at);
   }
   return by;
 }
-const watched = (X) => fs.readFileSync(X.files.watch, 'utf8').split('\n').filter(Boolean);
+const watched = (X) => cliRead(fs.readFileSync, fs, X.files.watch, 'utf8').split('\n').filter(Boolean);
 const setSleep = (X, ms) => fs.writeFileSync(X.files.sleep, String(ms));
 // the n-th build (0-based) once it has started
 const started = (X, n) => until(() => builds(X)[n], `build ${n + 1} to start`, 60000);

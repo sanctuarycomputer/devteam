@@ -5,8 +5,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { kit } from '../../lib/kit.mjs';
 import { harness, J, FRAMES, VIEWER_UP } from '../artifact-viewer/harness.mjs';
+import { cliRead } from '../../lib/cli-source.mjs';
 
-export const HTML = fs.readFileSync(path.join(kit, 'dashboard/index.html'), 'utf8');
+export const HTML = cliRead(fs.readFileSync, fs, path.join(kit, 'dashboard/index.html'), 'utf8');
 
 // --- the artifact: two pages, the first with a default view and #annual -----------------------------
 const SAY = (page) => `<script>
@@ -66,7 +67,7 @@ function landPricing(F) {
 }
 
 // --- kit-143's fixture rows (the note fields of a /api/threads row), by case ------------------------
-const view = (name) => JSON.parse(fs.readFileSync(new URL(`../artifact-notes/${name}/expected.json`, import.meta.url), 'utf8')).view;
+const view = (name) => JSON.parse(cliRead(fs.readFileSync, fs, new URL(`../artifact-notes/${name}/expected.json`, import.meta.url), 'utf8')).view;
 const V_C1 = view('c01-handed'), V_C11 = view('c11-ready-with-shot'), V_C12 = view('c12-addressed-with-shot'), V_C13 = view('c13-unready-after-addressed'), V_C17 = view('c17-ready-noshot'), V_C20 = view('c20-open-never-handed'), V_C9 = view('c09-main-note-supervisor-chore');
 // where Show me opens (kit-147's noteSource, which the cases hold no checkout for): set by the case
 const HERE = { at: 'plan-pricing', slug: 'pricing' }, MAIN = { at: 'main', slug: 'pricing' };

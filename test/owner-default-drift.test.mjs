@@ -11,6 +11,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fleetFixture, write } from './lib/kit.mjs';
 import { runNode } from './lib/cli.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const SETTINGS = 'docs/devteam/project/settings.md';
@@ -18,7 +19,7 @@ const SCRIPT = 'docs/devteam/scripts/devteam.mjs';
 
 const editSettings = (dir, fn) => {
   const f = path.join(dir, SETTINGS);
-  const txt = fs.readFileSync(f, 'utf8');
+  const txt = cliRead(fs.readFileSync, fs, f, 'utf8');
   const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
   const j = JSON.parse(m[1]);
   fn(j);
@@ -47,12 +48,12 @@ function chore(F, slug, edit, from = 'origin/main') {
 }
 const merge = (F, slug, ...extra) => { const r = F.run(F.old, ['merge', '--chore', slug, '--dry-run', ...extra], SUP); return { status: r.status, text: `${r.out}\n${r.err}` }; };
 const ask = (F, cls) => { const q = F.ok(F.old, ['ask', '--question', 'Take the new default?', '--recommendation', 'yes', '--class', cls, '--reasons', 'owner-only'], SUP); F.ok(F.old, ['answer', q, 'yes']); return q; };
-const kitEdit = (...pairs) => (w) => { const f = path.join(w, SCRIPT); let s = fs.readFileSync(f, 'utf8'); for (let i = 0; i < pairs.length; i += 2) s = swap(s, pairs[i], pairs[i + 1]); fs.writeFileSync(f, s); };
+const kitEdit = (...pairs) => (w) => { const f = path.join(w, SCRIPT); let s = cliRead(fs.readFileSync, fs, f, 'utf8'); for (let i = 0; i < pairs.length; i += 2) s = swap(s, pairs[i], pairs[i + 1]); fs.writeFileSync(f, s); };
 // SETTINGS_DEFAULTS moved out of the script into scripts/lib/settings.mjs as `export const`, as the
 // cutover's modules hold their declarations (cli-modules@1), with this edit to the moved text
 const toModule = (edit = (s) => s) => (w) => {
   const f = path.join(w, SCRIPT);
-  const s = fs.readFileSync(f, 'utf8');
+  const s = cliRead(fs.readFileSync, fs, f, 'utf8');
   const at = s.indexOf('\nconst SETTINGS_DEFAULTS = {\n');
   const end = s.indexOf('\n};\n', at);
   assert.ok(at > 0 && end > at, 'the kit declares SETTINGS_DEFAULTS');
@@ -76,10 +77,10 @@ function upstream(F) {
   g(['commit', '-qm', 'the release this instance is on']);
   g(['tag', 'v0.2.0']);
   const script = path.join(up, SCRIPT);
-  fs.writeFileSync(script, swap(fs.readFileSync(script, 'utf8'), '\n  stale_after_minutes: 30,\n', '\n  stale_after_minutes: 31,\n'));
+  fs.writeFileSync(script, swap(cliRead(fs.readFileSync, fs, script, 'utf8'), '\n  stale_after_minutes: 30,\n', '\n  stale_after_minutes: 31,\n'));
   g(['commit', '-qam', 'a supervisor default moves']);
   g(['tag', 'v0.2.1']);
-  fs.writeFileSync(script, swap(fs.readFileSync(script, 'utf8'), '\n  alpha: true,\n', '\n  alpha: false,\n'));
+  fs.writeFileSync(script, swap(cliRead(fs.readFileSync, fs, script, 'utf8'), '\n  alpha: true,\n', '\n  alpha: false,\n'));
   g(['commit', '-qam', 'an owner default moves']);
   g(['tag', 'v0.3.0']);
   onMain(F, (j) => { j.upstream_repo = up; j.upstream_base = 'v0.2.0'; j.upstream_sync = 'adopt'; delete j.alpha; });
@@ -169,7 +170,7 @@ test('the base side is the base commit\'s kit, not the running one: a branch fro
     const before = g(['rev-parse', 'HEAD'], old);
     // main moves alpha's default (the running kit is now this one)
     const f = path.join(old, SCRIPT);
-    fs.writeFileSync(f, swap(fs.readFileSync(f, 'utf8'), '\n  alpha: true,\n', '\n  alpha: false,\n'));
+    fs.writeFileSync(f, swap(cliRead(fs.readFileSync, fs, f, 'utf8'), '\n  alpha: true,\n', '\n  alpha: false,\n'));
     g(['commit', '-qam', 'main moves a default'], old);
     g(['push', '-q', 'origin', 'main'], old);
     // a branch cut before that, changing only a comment in the script

@@ -18,6 +18,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { threadsFixture, dashboardOnFreePort, PORTS } from '../../lib/kit.mjs';
 import { cleanup, openChrome } from '../../lib/chrome.mjs';
+import { cliRead } from '../../lib/cli-source.mjs';
 
 const FIX = path.dirname(fileURLToPath(import.meta.url));
 export const J = JSON.stringify;
@@ -212,7 +213,7 @@ function land(F) {
 // A dev server of the test's own: / and /second, a link from the first to the second. It answers the
 // relay's own /api/hello with a 404 (it is not a dashboard).
 async function app() {
-  const pages = { '/': fs.readFileSync(path.join(FIX, 'app/index.html')), '/second': fs.readFileSync(path.join(FIX, 'app/second.html')) };
+  const pages = { '/': cliRead(fs.readFileSync, fs, path.join(FIX, 'app/index.html')), '/second': cliRead(fs.readFileSync, fs, path.join(FIX, 'app/second.html')) };
   const srv = http.createServer((q, s) => {
     const own = q.url.split('?')[0];
     if (!Object.hasOwn(pages, own)) { s.writeHead(404); return s.end(); }

@@ -24,6 +24,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 import { PORTS, bareProject } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(here, '..');
@@ -31,7 +32,7 @@ const DASH = path.join(ROOT, 'apps', 'dashboard');
 const UI = path.join(DASH, 'src', 'shared', 'ui');
 const INDEX = path.join(ROOT, 'docs', 'devteam', 'dashboard', 'index.html');
 const HUB = path.join(ROOT, 'docs', 'devteam', 'dashboard', 'hub.html');
-const read = (f) => fs.readFileSync(f, 'utf8');
+const read = (f) => cliRead(fs.readFileSync, fs, f, 'utf8');
 
 export const NAMES = ['badge', 'banner', 'button', 'card', 'card-head', 'card-menu', 'context', 'dot', 'empty', 'fleet-switch', 'gate-dot', 'heartbeat', 'hold-bar', 'loading', 'peek-section', 'pill', 'props-table', 'row-inline', 'row-line', 'rows', 'section', 'segmented', 'select', 'stat', 'table', 'tab-bar', 'text-area', 'text-field', 'timeline', 'title-link'].sort();
 

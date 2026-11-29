@@ -11,6 +11,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { kit, sessionOf, line, write, review, json, multiFixture } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // metrics 3 minutes on: past the grace merged-without-merge gives a merge just made (kit-808)
 const LATE = { NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent('const now = Date.now; Date.now = () => now() + 180000;')}` };
@@ -90,7 +91,7 @@ test('merge runs a sibling ticket\'s gates in its repo and lands it on that repo
     g(['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qam', 'elsewhere'], other); g(['push', '-q', 'origin', 'trunk'], other);
     const moved = g(['rev-parse', 'HEAD'], other);
     assert.match(okIn(old, ['merge', 'console-01-a'], SUP), /merged ticket\/console-01-a at \w{12} in console/);
-    const ran = fs.readFileSync(cwdFile, 'utf8').trim();
+    const ran = cliRead(fs.readFileSync, fs, cwdFile, 'utf8').trim();
     assert.ok(!ran.startsWith(`${real(old)}${path.sep}`), `console's gate ran outside home's tree (${ran})`);
     assert.ok(ran.startsWith(real(os.tmpdir())), `in the OS temp folder (${ran})`);
     assert.ok(!fs.existsSync(path.dirname(ran)), 'and its holder is gone after the merge');
@@ -126,14 +127,14 @@ test('merge runs a sibling ticket\'s gates in its repo and lands it on that repo
 });
 
 test('every gh call goes through its repo\'s gh', () => {
-  const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
   // every call, whatever its arguments are; one that isn't a repo's says why, with // gh-direct:
   const direct = src.split('\n').map((l, i) => [i + 1, l]).filter(([, l]) => /sh\('gh',/.test(l) && !/sh\('gh', (\[\.\.\.args|args, opts\))/.test(l) && !/\/\/ gh-direct: \S/.test(l));
   assert.deepEqual(direct.map(([n]) => n), [], `gh called outside repo.gh at lines ${direct.map(([n]) => n).join(', ')}`);
 });
 
 test('views never use the object routers', () => {
-  const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8').split('\n');
+  const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8').split('\n');
   const VIEWS = ['deriveStatus', 'collectMetrics', 'collectProgress', 'notSchedulable', 'cmdReady', 'cmdStatus', 'sessionOf', 'liveSessionsNow', 'restartCommands', 'holdView', 'holdFindings', 'sessionSettled', 'timelineView', 'dashboardData', 'fleetStatus', 'moveChecklist', 'cmdLinks', 'cmdPrompt'];
   const body = (name) => {
     const at = src.findIndex((l) => new RegExp(`^(async )?function ${name}\\(`).test(l) || l.startsWith(`const ${name} = `));
@@ -162,7 +163,7 @@ test('gate --all and gate <name> in a sibling worktree run that repo\'s gates an
     assert.equal(r.status, 0, r.err || r.out);
     assert.match(r.out, /^pass {2}consolegate /m, "console's gate ran");
     assert.doesNotMatch(r.out, /homegate/, "home's gates are never a sibling's");
-    assert.equal(F.real(fs.readFileSync(seen, 'utf8')), F.real(F.console), "DEVTEAM_MAIN is console's root");
+    assert.equal(F.real(cliRead(fs.readFileSync, fs, seen, 'utf8')), F.real(F.console), "DEVTEAM_MAIN is console's root");
     okIn(w, ['gate', 'unit', '--', 'true'], W);
     const gates = json(okIn(old, ['log', '--type', 'gate', '--json']));
     assert.deepEqual(gates.map((x) => [x.gate, x.repo, x.sha]), [['consolegate', 'console', head], ['unit', 'console', head]], 'each gate line names console');
@@ -231,7 +232,7 @@ test('a ticket merges only after its depends_on, in any repo; unreadable fails c
 });
 
 test('a worker session denies pushes to its own repo\'s main; a merge with no merge act on any main is merged-without-merge', () => {
-  const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
   const fn = /\nfunction deniedFor\(rules, mb\) \{[\s\S]*?\n\}\n/.exec(src);
   assert.ok(fn, 'deniedFor is defined');
   const deniedFor = new Function(`${fn[0]}; return deniedFor;`)();

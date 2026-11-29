@@ -11,8 +11,9 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { PORTS, bareProject, dashboardOnFreePort, kit, testDir } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
-const SRC = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+const SRC = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
 
 // The pure parts region of devteam.mjs, run on its own (as validate-parts.test.mjs does).
 function partsFns() {
@@ -184,7 +185,7 @@ function mainKit() {
   }
   const script = path.join(tmp, 'x', 'docs', 'devteam', 'scripts', 'devteam.mjs');
   if (!fs.existsSync(script)) return (mainMemo = { skip: 'origin/main not readable' });
-  const text = fs.readFileSync(script, 'utf8');
+  const text = cliRead(fs.readFileSync, fs, script, 'utf8');
   if (text.includes('/* helpSections start */')) return (mainMemo = { skip: 'main already split' });
   return (mainMemo = { script, text });
 }

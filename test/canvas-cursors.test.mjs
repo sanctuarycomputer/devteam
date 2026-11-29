@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { canDrive } from './lib/chrome.mjs';
 import { HIDDEN_SPY, PAGE_FILE, SLUG, after, at, body, boxesOf, cursorAt, cursorCount, cursorOf, noExceptions, nodeBox, ofKind, pointOn, screenOf, serve, twoPages, waitSpot, within } from './lib/canvas-cursors-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // The first edit the page sent after order n0 holding an `add` of a new node, and its ack.
 async function addAfter(ctx, p, n0, what, id = null) {
@@ -222,7 +223,7 @@ test('canvas cursors: the presence socket answers pings, reconnects when dropped
 // The spy's other side (ruling m-20261121-111233871): on a page whose hidden timer isn't 60 s, the spy
 // records nothing, so the presence test's [60000] would fail there; on the real page it records [60000].
 test("canvas cursors: the hidden-close spy records no 60 s timer on a page whose HIDDEN_MS isn't 60000", { skip: canDrive ? false : 'needs Chrome and WebSocket', timeout: 120000 }, async (t) => {
-  const real = fs.readFileSync(PAGE_FILE, 'utf8');
+  const real = cliRead(fs.readFileSync, fs, PAGE_FILE, 'utf8');
   assert.equal(real.split('const HIDDEN_MS = 60000;').length - 1, 1, 'canvas.html holds const HIDDEN_MS = 60000; once');
   const short = Buffer.from(real.replace('const HIDDEN_MS = 60000;', 'const HIDDEN_MS = 1000;'));
   const page = (req, res) => {

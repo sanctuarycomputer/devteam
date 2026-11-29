@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as fake from './lib/canvas-fake.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const MODULE_FILE = path.join(here, '..', 'docs', 'devteam', 'scripts', 'canvas.mjs');
@@ -21,7 +22,7 @@ const TABLES = ['TYPES', 'PROPS', 'CLASSES', 'TOKEN_TYPES', 'DOC_RULES', 'OPS', 
 
 // ---- helpers (shared with the differential and done-when tests) ----
 
-const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
+const readJson = (file) => JSON.parse(cliRead(fs.readFileSync, fs, file, 'utf8'));
 const fixture = (name) => readJson(path.join(FIXTURES, name));
 const clone = (v) => structuredClone(v);
 const imageNames = () => (fs.existsSync(IMAGES_DIR) ? fs.readdirSync(IMAGES_DIR).sort() : []);
@@ -107,7 +108,7 @@ test('canvas module: Node built-ins only', () => {
   assert.deepEqual(specifiers(sample).specs.sort(), ['../../test/lib/canvas-fake.mjs', '../x.mjs', './side.mjs', 'node:fs', 'node:path', 'pkg', 'ws'].sort());
   assert.equal(specifiers('const m = require("fs");').requires, true);
   assert.equal(specifiers("import { createRequire } from 'node:module';\nconst r = createRequire(import.meta.url);").requires, true, 'createRequire counts as require');
-  const source = fs.readFileSync(MODULE_FILE, 'utf8');
+  const source = cliRead(fs.readFileSync, fs, MODULE_FILE, 'utf8');
   const { specs, requires } = specifiers(source);
   const bad = specs.filter((s) => !s.startsWith('node:'));
   assert.deepEqual(bad, [], 'every import names a node: module');

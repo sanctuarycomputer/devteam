@@ -7,12 +7,34 @@
 // read routed_to; nothing recomputes it.
 // Run: node --test test/responder-routing.test.mjs (tmux, on a private TMUX_TMPDIR). wait's cases are
 // test/responder-routing.wait.test.mjs; the fixture both use is test/lib/responder-routing.mjs.
-import { test } from 'node:test';
+import { test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { MIN, SUP, RESPONDER, NO_TMUX, sleep, NUDGE, fixture, helpers } from './lib/responder-routing.mjs';
+
+// kit-1003: threads-core runs as apps/dashboard/lib-dist/ modules, the port of the dashboard page's threads-core block;
+// with no lib-dist/, every test skips locally; under CI the file fails
+const LIB = new URL('../apps/dashboard/lib-dist/', import.meta.url);
+const UNBUILT = fs.existsSync(LIB) ? false : 'build apps/dashboard first (npm run build)';
+if (UNBUILT && process.env.CI) throw new Error(UNBUILT);
+const test = (name, o, fn) => { if (typeof o === 'function') { fn = o; o = {}; } return nodeTest(name, UNBUILT ? { ...o, skip: UNBUILT } : o, fn); };
+// the lib wired with threadsCoreState alone, as the block loaded by itself in vm: the names the vm context held
+const threadsCore = async () => {
+  const lib = await import(new URL('lib/threads-core-rules.js', LIB).href);
+  const { threadsCoreState } = await import(new URL('views/threads-core/state.js', LIB).href);
+  lib.wireThreadsCore({ threadsCoreState });
+  return { ...threadsCoreState, ...lib, threadsCoreState };
+};
+// another view's statement, as the built app has it (ruling m-20261128-085239616-supervisor): the text of the one
+// lib-dist/lib/ module that holds it; until that view is ported (kit-1004, kit-1005), none does
+const libSlice = (marker, what) => {
+  const dir = new URL('lib/', LIB);
+  const hits = fs.readdirSync(dir).filter((f) => f.endsWith('.js') && fs.readFileSync(new URL(f, dir), 'utf8').includes(marker));
+  assert.equal(hits.length, 1, `${what}: ${marker} in exactly one apps/dashboard/lib-dist/lib/ module`);
+  return fs.readFileSync(new URL(hits[0], dir), 'utf8');
+};
 
 test('responder routing (kit-104)', { skip: NO_TMUX, timeout: 280000 }, async (t) => {
   const F = fixture('responder-routing');
@@ -427,13 +449,9 @@ test('responder routing (kit-104)', { skip: NO_TMUX, timeout: 280000 }, async (t
   });
 
   // ---- done-when 2, on the owner's card (ruling a-20261123-045530036-supervisor) ----
-  const html = fs.readFileSync(path.join(F.old, 'docs/devteam/dashboard/index.html'), 'utf8');
-  const card = () => {
-    const src = html.slice(html.indexOf('/* threads-core start */'), html.indexOf('/* threads-core end */'));
-    const c = vm.createContext({ TextEncoder, URL });
-    vm.runInContext(`${src}\n;globalThis.api = { tCardState };`, c);
-    return c.api.tCardState;
-  };
+  // threads-core's lib (lib-dist), wired alone, once
+  const core = await threadsCore();
+  const card = () => core.tCardState;
   const turnAt = (minAgo, more = {}) => ({ id: 'u-20261123-000000000-owner', by: 'owner', at: new Date(Date.now() - minAgo * MIN).toISOString(), text: 'hi', ...more });
   await it('C1 the card, before the turn lands: the send said "sent to the responder" or "busy", never "Not delivered"', () => {
     const tCardState = card();
@@ -460,6 +478,7 @@ test('responder routing (kit-104)', { skip: NO_TMUX, timeout: 280000 }, async (t
     assert.equal(tCardState({ turns: [v] }, Date.now(), undefined, true, sup), 'The responder is busy; it takes this next.', 'the landed queued turn reads the busy words');
   });
   await it('C3 tlSend maps the send\'s words: responder, queued, responder-late (its hold or failed typing), and today\'s values', () => {
+    const html = libSlice('function tlSend(', 'tlSend (thread, kit-1005)');
     const fn = html.slice(html.indexOf('function tlSend('), html.indexOf('\n}\n', html.indexOf('function tlSend(')));
     const at = fn.indexOf('TL.typed[p.real] =');
     assert.ok(at >= 0, 'tlSend sets TL.typed[p.real]');

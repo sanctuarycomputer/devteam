@@ -9,11 +9,12 @@ import path from 'node:path';
 import { write } from './lib/kit.mjs';
 import { fixture, SUP } from './lib/next-step-fixture.mjs';
 import { checkExterior as refCheckExterior, headings as refHeadings } from './fixtures/world2/check.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const P = 'docs/devteam/project';
 const STRAT = `${P}/strategy.md`;
 const EXT = `${P}/exterior.md`;
-const world2 = (f) => fs.readFileSync(new URL(`./fixtures/world2/${f}`, import.meta.url), 'utf8');
+const world2 = (f) => cliRead(fs.readFileSync, fs, new URL(`./fixtures/world2/${f}`, import.meta.url), 'utf8');
 const W2 = JSON.parse(world2('cases.json'));
 const CASES = W2.cases.filter((c) => c.doc === 'exterior');
 const PKG = JSON.stringify(W2.package);

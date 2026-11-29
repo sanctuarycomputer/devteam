@@ -12,9 +12,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { checks, regionOf } from './fixtures/box-health/contract/check.mjs';
 import { kit, until } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const { boxHealthProblem } = checks();
-const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-boxstate-'));
 // every fake's pid, from its log, so one a failed check left hanging (exec sleep) is killed at the end
 const bins = [];
@@ -75,7 +76,7 @@ function bin({ without = [] } = {}) {
   if (!without.includes('du')) fs.writeFileSync(path.join(dir, 'du'), DU, { mode: 0o755 });
   if (!without.includes('gh')) fs.writeFileSync(path.join(dir, 'gh'), GH, { mode: 0o755 });
   fs.writeFileSync(log, '');
-  const made = { dir, log, env: { PATH: dir, FAKE_LOG: log, FAKE_GH: gh }, gh: (m) => fs.writeFileSync(gh, m), lines: () => { try { return fs.readFileSync(log, 'utf8').split('\n').filter(Boolean); } catch { return []; } } };
+  const made = { dir, log, env: { PATH: dir, FAKE_LOG: log, FAKE_GH: gh }, gh: (m) => fs.writeFileSync(gh, m), lines: () => { try { return cliRead(fs.readFileSync, fs, log, 'utf8').split('\n').filter(Boolean); } catch { return []; } } };
   bins.push(made);
   return made;
 }

@@ -5,6 +5,9 @@
 // (C5). Driven in real headless Chrome over a real dashboard on a bare project; upkeep.recurring is
 // test/fixtures/recurring/dashboard.json and /api/peek?kind=recurring answers from test/fixtures/recurring/peek.json
 // (kit-161's fixtures), as test/recurring-dashboard.test.mjs (kit-166) does.
+// Ported (kit-995, the tests overlay): the page is the dashboard app's build, so the done-when 7 case reads its sources,
+// renderJobs from apps/dashboard/src/views/settings/jobs.ts and render from apps/dashboard/src/views/data/render.ts,
+// where it read index.html's text. Nothing else changes.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -16,7 +19,9 @@ import { PORTS, bareProject, dashboardOnFreePort } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const INDEX = fs.readFileSync(path.join(here, '..', 'docs', 'devteam', 'dashboard', 'index.html'), 'utf8');
+const APP = path.join(here, '..', 'apps', 'dashboard', 'src', 'views');
+const JOBS_SRC = fs.readFileSync(path.join(APP, 'settings', 'jobs.ts'), 'utf8');
+const RENDER_SRC = fs.readFileSync(path.join(APP, 'data', 'render.ts'), 'utf8');
 const DASH = JSON.parse(fs.readFileSync(path.join(here, 'fixtures', 'recurring', 'dashboard.json'), 'utf8'));
 const PEEK_FX = JSON.parse(fs.readFileSync(path.join(here, 'fixtures', 'recurring', 'peek.json'), 'utf8'));
 const CHROME = { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket' };
@@ -323,14 +328,14 @@ test('with no jobs the page shows Built in, its Jobs table says None, and What t
 
 test('the page reads only upkeep.recurring and adds no field; text from the data that holds HTML is shown as text (done-when 7)', { ...CHROME, timeout: 300000 }, async (t) => {
   // reads: renderJobs and every helper it adds reach /api/data only through kit-166's recData (upkeep.recurring)
-  const i = INDEX.indexOf('\nfunction renderJobs(');
+  const i = JOBS_SRC.indexOf('\nexport function renderJobs(');
   assert.ok(i >= 0, 'a top-level function renderJobs');
-  const fn = INDEX.slice(i, INDEX.indexOf('\n}\n', i));
+  const fn = JOBS_SRC.slice(i, JOBS_SRC.indexOf('\n}\n', i));
   assert.match(fn, /\brecList\(|\brecProposals\(/, 'renderJobs reads through kit-166\'s recList');
   assert.doesNotMatch(fn, /\bDATA\b|\bd(\?\.|\.|\[)/, 'and nothing else of the data');
   // render() hands it nothing to read but what recData reads
-  const r = INDEX.indexOf('\nfunction render(d)');
-  assert.match(INDEX.slice(r, INDEX.indexOf('\n}\n', r)), /\n {2}renderJobs\(\);/, 'render() calls renderJobs()');
+  const r = RENDER_SRC.indexOf('\nexport function render(d');
+  assert.match(RENDER_SRC.slice(r, RENDER_SRC.indexOf('\n}\n', r)), /\n {2}renderJobs\(\);/, 'render() calls renderJobs()');
   // adds no field: held by touches (docs/devteam/scripts/devteam.mjs, which builds /api/data, is not in them), not here
   const BAD = '<img src=x onerror="window.__xss=1"><b id="xss">bold</b>';
   const { p, soon, go } = await openOn(t, { rec: (x) => { x.entries[0].title = BAD; x.entries[0].signals[0].text = BAD; x.entries[0].signals[0].may = BAD; x.entries[0].signals[1].kind = BAD; x.entries[1].last.status = BAD; x.builtin[0].name = BAD; x.proposals[0].title = BAD; return x; } });

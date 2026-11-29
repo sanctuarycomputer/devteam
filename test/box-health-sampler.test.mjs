@@ -14,9 +14,10 @@ import path from 'node:path';
 import { PORTS, kit, until } from './lib/kit.mjs';
 import { checks, regionOf } from './fixtures/box-health/contract/check.mjs';
 import { CPU, CGROUP_BYTES, fakeBox } from './fixtures/box-health/sampler/fake-box.mjs';
+import { cliRead, cliReadAsync } from './lib/cli-source.mjs';
 
 const { boxHealthProblem } = checks();
-const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
 const PARTS = ['processes', 'disk', 'state', 'pool', 'claude', 'park', 'room'];
 const REGIONS = PARTS.map((n) => `box-health-${n}`);
 const constOf = (n) => `boxHealth${n[0].toUpperCase()}${n.slice(1)}`;
@@ -765,7 +766,7 @@ function kitCopy(fakes) {
   const d = path.join(newDir(), 'kit');
   fs.cpSync(kit, d, { recursive: true, filter: (p) => !/[\\/](project|run)([\\/]|$)/.test(p.slice(kit.length)) });
   const f = path.join(d, 'scripts', 'devteam.mjs');
-  let text = fs.readFileSync(f, 'utf8');
+  let text = cliRead(fs.readFileSync, fs, f, 'utf8');
   for (const n of fakes ? PARTS : []) {
     const end = `/* box-health-${n} end */`, from = text.indexOf(`/* box-health-${n} start */`), to = text.indexOf(end);
     assert.ok(from > 0 && to > from, n);
@@ -1071,7 +1072,7 @@ test('S24: with every part\'s file reads stuck at once (FIFOs), an unrelated rea
   const s = await stuckStarted(t);
   const plain = path.join(newDir(), 'plain.txt');
   fs.writeFileSync(plain, 'hi');
-  const ms = await timed(fs.promises.readFile(plain, 'utf8'));
+  const ms = await timed(cliReadAsync(fs.promises.readFile, fs.promises, plain, 'utf8'));
   assert.ok(ms < 50, `an unrelated read took ${ms} ms with ${s.opens.now} FIFO opens out`);
 });
 
@@ -1306,7 +1307,7 @@ test('S34: a volume whose read can\'t start is a gap, and is not forgotten: its 
 test('S27b: the pool keeps its last read of a project while the budget can\'t start it, and reads it again after (kit-919)', async (t) => {
   const a = newDir();
   const file = path.join(a, 'docs', 'devteam', 'run', 'cache', 'pool.json');
-  const shop = JSON.parse(fs.readFileSync(path.join(kit, '..', '..', 'test', 'fixtures', 'box-health', 'pool', 'shop.json'), 'utf8'));
+  const shop = JSON.parse(cliRead(fs.readFileSync, fs, path.join(kit, '..', '..', 'test', 'fixtures', 'box-health', 'pool', 'shop.json'), 'utf8'));
   const write = (n) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify({ ...shop, workers: shop.workers.slice(0, n) })); };
   assert.ok(shop.workers.length >= 2);
   write(shop.workers.length);

@@ -12,6 +12,7 @@ import { until, write } from './lib/kit.mjs';
 import { keysBody, keysTo, pause, screenOf, termFixture, tokenOf } from './lib/terminal-server-fixture.mjs';
 import { menuPane } from './lib/pane-question-fixture.mjs';
 import { CLAUDE_RESUME, fixture as recoveryFixture, MENU, rateLimit, SID, SKIP, SUP, supervisorPane } from './lib/recovery-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // tmux reads UTF-8 from the locale's name: the prompt's ❯ and its non-breaking space must survive
 process.env.LANG = process.platform === 'darwin' ? 'en_US.UTF-8' : 'C.UTF-8';
@@ -64,7 +65,7 @@ function sup(T, screen = SCREEN.ready, window = 'sup') {
   write(path.join(runDirOf(T), 'supervisor-pane'), `${pane}\n`);
   write(path.join(runDirOf(T), 'supervisor-pane-role'), `${pane}\n`);
   const key = `${T.session}:${window}`;
-  const bytes = () => { try { return fs.readFileSync(path.join(dir, 'bytes'), 'latin1'); } catch { return ''; } };
+  const bytes = () => { try { return cliRead(fs.readFileSync, fs, path.join(dir, 'bytes'), 'latin1'); } catch { return ''; } };
   // drawn, with a marker of its own at the top, so the test knows it is on the pane
   const show = async (text) => {
     const m = `shown-${++shows}`;
@@ -320,7 +321,7 @@ test('terminal A7b: a dead holder is taken over at once, a stale one at 60 s, a 
   assert.equal(plain(await s.quiet()), '', 'nothing typed past a live holder');
   assert.ok(Date.now() - t0 >= 9500, `it waited the 10 s (${Date.now() - t0} ms)`);
   assert.match(`${r.err}\n${r.out}`, /recorded and held: [^\n]*another writer/);
-  assert.equal(JSON.parse(fs.readFileSync(f, 'utf8')).pid, process.pid, 'the holder\'s lock is still its own');
+  assert.equal(JSON.parse(cliRead(fs.readFileSync, fs, f, 'utf8')).pid, process.pid, 'the holder\'s lock is still its own');
   s.clearHeld();
   // a dead holder: taken at once
   holdLock(T, s.pane, deadPid());
@@ -356,7 +357,7 @@ test('terminal A7b: a holder whose lock was taken over lets go of nothing: the n
   fs.chmodSync(path.join(slowDir, 'tmux'), 0o755);
   const slow = (ms) => ({ PATH: `${slowDir}${path.delimiter}${T.env.PATH}`, FLOOR_NEXT_TMUX: T.wrapper, FLOOR_READ_DELAY_MS: String(ms) });
   const f = lockFile(T, s.pane);
-  const pidOf = () => { try { return JSON.parse(fs.readFileSync(f, 'utf8')).pid; } catch { return null; } };
+  const pidOf = () => { try { return JSON.parse(cliRead(fs.readFileSync, fs, f, 'utf8')).pid; } catch { return null; } };
   // the old holder: it takes the lock, then reads the floor for 6 s, stamping nothing meanwhile
   let oldDone = false;
   const old = sendAsync(T, 'the old holder', slow(6000)).then((r) => { oldDone = true; return r; });
@@ -491,7 +492,7 @@ test("terminal A7d: a floor that can't be recorded sends nothing, answers 503, a
 });
 
 test('terminal A7: every send-keys and paste-buffer in the kit runs under a typing lock', () => {
-  const src = fs.readFileSync(new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8').split('\n');
+  const src = cliRead(fs.readFileSync, fs, new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8').split('\n');
   // each top-level declaration's lines, by its name
   const starts = [];
   src.forEach((l, i) => { const m = /^(?:async )?function\*? (\w+)|^(?:const|let) (\w+) = /.exec(l); if (m) starts.push({ name: m[1] ?? m[2], i }); });
@@ -630,7 +631,7 @@ test('terminal A7 (K3-1): a prompt-readable mark goes when the pane is marked an
   const sock = `${T.env.TMUX_TMPDIR}/tmux-${process.getuid()}/default,1,0`;
   const r = T.run(['knowledge', 'add', '--kind', 'fact', '--statement', 'marks its pane'], { DEVTEAM_ROLE: 'supervisor', TMUX: sock, TMUX_PANE: other.pane });
   assert.equal(r.status, 0, r.err);
-  assert.equal(fs.readFileSync(path.join(runDirOf(T), 'supervisor-pane-role'), 'utf8').trim(), other.pane, 'the command marked its pane');
+  assert.equal(cliRead(fs.readFileSync, fs, path.join(runDirOf(T), 'supervisor-pane-role'), 'utf8').trim(), other.pane, 'the command marked its pane');
   assert.equal(opt(T, other.pane, '@devteam-prompt-readable'), '', 'prompt-readable cleared on the pane it marks');
   assert.equal(floorOf(T, other.pane), '', 'and the floor');
   // the marked pane at a shell: the screen route clears its prompt-readable
@@ -660,7 +661,7 @@ test("terminal A7: the supervisor's restart at a usage limit replaces nothing wh
   assert.doesNotMatch(tickNow(), /restarted the supervisor/);
   assert.equal(pid(), was, 'the pane\'s process is the same: nothing respawned over the owner\'s line');
   assert.deepEqual(F.claudeCalls(), [], 'no restart');
-  assert.ok(!fs.existsSync(F.restartsFile) || !/"supervisor"/.test(fs.readFileSync(F.restartsFile, 'utf8')), 'no attempt spent');
+  assert.ok(!fs.existsSync(F.restartsFile) || !/"supervisor"/.test(cliRead(fs.readFileSync, fs, F.restartsFile, 'utf8')), 'no attempt spent');
   // the line ended, but a writer holds the pane's lock: the restart waits for it (10 s) and replaces nothing
   tmx(['set-option', '-p', '-u', '-t', id, '@devteam-owner-floor']);
   const lock = path.join(F.root, 'docs/devteam/run', `type-lock-${id}`);

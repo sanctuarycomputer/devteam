@@ -55,6 +55,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = fileURLToPath(import.meta.url);
 export const ROOT = fs.realpathSync(path.resolve(path.dirname(here), '..'));
@@ -163,11 +164,11 @@ export function timingsFor(timings, major) {
   return isMap(timings?.files) ? timings.files : {};
 }
 export const nodeMajor = (version = process.versions.node) => Number(version.split('.')[0]);
-const readTimings = (root) => { try { return JSON.parse(fs.readFileSync(path.join(root, 'test', 'timings.json'), 'utf8')); } catch { return {}; } };
+const readTimings = (root) => { try { return JSON.parse(cliRead(fs.readFileSync, fs, path.join(root, 'test', 'timings.json'), 'utf8')); } catch { return {}; } };
 export function planRun(opts, root = ROOT, major = nodeMajor()) {
   const files = opts.files?.length ? opts.files : fs.readdirSync(path.join(root, 'test')).filter((f) => f.endsWith('.test.mjs')).sort().map((f) => `test/${f}`);
   let chosen = files.map((file) => {
-    const group = groupOf(file, fs.readFileSync(path.isAbsolute(file) ? file : path.join(root, file), 'utf8'));
+    const group = groupOf(file, cliRead(fs.readFileSync, fs, path.isAbsolute(file) ? file : path.join(root, file), 'utf8'));
     return { file, group, timeout: timeoutOf(file, group, opts.fileTimeout ?? null) };
   }).filter((p) => !opts.groups || opts.groups.includes(p.group));
   if (opts.shard) {
@@ -225,7 +226,7 @@ export function scratchDir() {
 
 // The marker lib/kit.mjs's isShim looks for: a shim is never taken for the real tmux.
 const MARK = 'tmux refused: TMUX_TMPDIR';
-const isShim = (f) => { try { return fs.readFileSync(f, 'utf8').includes(MARK); } catch { return false; } };
+const isShim = (f) => { try { return cliRead(fs.readFileSync, fs, f, 'utf8').includes(MARK); } catch { return false; } };
 export function realTmux(PATH) {
   for (const d of (PATH ?? '').split(path.delimiter).filter(Boolean)) {
     const f = path.join(d, 'tmux');
@@ -252,7 +253,7 @@ export function ensureShim(shared, PATH) {
   // mkdir's mode is narrowed by the umask; the chmod sets it whole, so every runner makes the same dir
   try { fs.mkdirSync(dir, { mode: 0o755 }); fs.chmodSync(dir, 0o755); } catch (e) { if (e.code !== 'EEXIST') throw e; }
   if (!safe(dir) || (fs.existsSync(f) && !safe(f))) throw new UsageError(`unsafe shim at ${dir}: not this user's, or writable by others`);
-  if (fs.existsSync(f) && fs.readFileSync(f, 'utf8') === text) return dir;
+  if (fs.existsSync(f) && cliRead(fs.readFileSync, fs, f, 'utf8') === text) return dir;
   const tmp = path.join(dir, `.tmux-${process.pid}`);
   fs.writeFileSync(tmp, text);
   fs.chmodSync(tmp, 0o755);
@@ -318,7 +319,7 @@ export function freeLocks(shared, pids, alive = isAlive) {
   for (const n of names.filter((x) => x.endsWith('.lock'))) {
     const f = path.join(d, n);
     let owner;
-    try { owner = fs.readFileSync(f, 'utf8').trim(); } catch { continue; }
+    try { owner = cliRead(fs.readFileSync, fs, f, 'utf8').trim(); } catch { continue; }
     if (!want.has(owner) || alive(Number(owner))) continue;
     try { fs.rmSync(f); freed.push(Number(owner)); } catch {}
   }

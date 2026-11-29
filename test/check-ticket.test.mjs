@@ -9,10 +9,11 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { kit, gitReadFns } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_COMMON_DIR']) delete process.env[k];
 
-const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
 // a top-level function, from its line to the next column-0 "}"; a top-level const, its one line
 function cut(name) {
   let i = src.indexOf(`\nfunction ${name}(`);
@@ -178,6 +179,6 @@ test('B10: a commit already paired is never the match of a second one', () => {
   revert();
   g('revert', '--no-edit', w);
   // X1 pairs with Y (X2's revert); W with W's revert; X2's rewrite is what stands at the head
-  assert.match(fs.readFileSync(path.join(dir, FINAL), 'utf8'), /fine really/);
+  assert.match(cliRead(fs.readFileSync, fs, path.join(dir, FINAL), 'utf8'), /fine really/);
   assert.equal(refused(), true);
 });

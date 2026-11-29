@@ -6,19 +6,22 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import module from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { resolve, startCanvasFake } from './lib/canvas-fake.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 import { until } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const PAGE_FILE = path.join(here, '..', 'docs', 'devteam', 'dashboard', 'canvas.html');
+const PAGE_FILE = path.join(here, '..', 'docs', 'devteam', 'apps', 'dashboard', 'view', 'canvas', 'index.html');
+const APP = path.join(here, '..', 'docs', 'devteam', 'apps', 'dashboard');
 const FIX = path.join(here, 'fixtures', 'canvas');
-const fixture = (name) => JSON.parse(fs.readFileSync(path.join(FIX, name), 'utf8'));
+const fixture = (name) => JSON.parse(cliRead(fs.readFileSync, fs, path.join(FIX, name), 'utf8'));
 const IMG_FILE = '429be16d0a91e377.png';
-const IMG = fs.readFileSync(path.join(FIX, 'images', IMG_FILE));
+const IMG = cliRead(fs.readFileSync, fs, path.join(FIX, 'images', IMG_FILE));
 const EVERY = fixture('doc-every-type.json');
 const MINIMAL = fixture('doc-minimal.json');
 
@@ -27,11 +30,32 @@ let pageHtml = null;
 function serve(req, res) {
   const raw = req.url.split('?')[0];
   if (req.method === 'GET' && raw.startsWith('/view/canvas/')) {
-    if (pageHtml === null) { try { pageHtml = fs.readFileSync(PAGE_FILE); } catch { pageHtml = null; } }
+    if (pageHtml === null) { try { pageHtml = cliRead(fs.readFileSync, fs, PAGE_FILE); } catch { pageHtml = null; } }
     if (pageHtml !== null) {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': pageHtml.length });
       res.end(pageHtml);
       return;
+    }
+  }
+  // the export's own files (/_next/* and the rest), GET or HEAD, of a known type; never anything outside
+  // the build: the decoded path must resolve under it, hold no NUL, and be a regular file (not a link)
+  const TYPES = { js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', html: 'text/html; charset=utf-8', json: 'application/json', txt: 'text/plain; charset=utf-8', svg: 'image/svg+xml', png: 'image/png', ico: 'image/x-icon', woff2: 'font/woff2' };
+  if (req.method === 'GET' || req.method === 'HEAD') {
+    let p = null;
+    try { p = decodeURIComponent(raw); } catch { p = null; }
+    const type = p === null ? undefined : TYPES[path.extname(p).slice(1)];
+    if (p !== null && !p.includes('\0') && type) {
+      const file = path.resolve(APP, `.${p}`);
+      let body = null;
+      try {
+        const real = fs.realpathSync(APP);
+        if (file.startsWith(APP + path.sep) && fs.lstatSync(file).isFile() && fs.realpathSync(file).startsWith(real + path.sep)) body = cliRead(fs.readFileSync, fs, file);
+      } catch { body = null; }
+      if (body !== null) {
+        res.writeHead(200, { 'Content-Type': type, 'Content-Length': body.length });
+        res.end(req.method === 'HEAD' ? undefined : body);
+        return;
+      }
     }
   }
   res.writeHead(404, { 'Content-Length': 0 });
@@ -109,8 +133,8 @@ async function open(t, { canvases = {}, images = {}, repo, size = [1440, 900], p
   later(() => chrome.close());
   const dir = chrome.proc.spawnargs.find((a) => a.startsWith('--user-data-dir=')).slice('--user-data-dir='.length);
   const portFile = path.join(dir, 'DevToolsActivePort');
-  await until(() => fs.existsSync(portFile) && /^\d+\n/.test(fs.readFileSync(portFile, 'utf8')), 'DevToolsActivePort');
-  const port = fs.readFileSync(portFile, 'utf8').split('\n')[0];
+  await until(() => fs.existsSync(portFile) && /^\d+\n/.test(cliRead(fs.readFileSync, fs, portFile, 'utf8')), 'DevToolsActivePort');
+  const port = cliRead(fs.readFileSync, fs, portFile, 'utf8').split('\n')[0];
   const list = async () => (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
   const before = new Set((await list()).map((x) => x.id));
   const p = await chrome.newPage();
@@ -1394,18 +1418,20 @@ test('the hostile document runs nothing', { skip: canDrive ? false : 'needs Chro
   });
 });
 
-// The script between the page's <script> and </script>.
-const pageScript = () => {
-  const src = fs.readFileSync(PAGE_FILE, 'utf8');
-  const m = /<script>([\s\S]*?)<\/script>/.exec(src);
-  assert.ok(m, 'the page has an inline script');
-  return m[1];
-};
+// The page's source: the canvas route's modules (apps/dashboard/src/views/canvas/), every .ts, .tsx and
+// .css file under it, sorted by path, joined (kit-1013: the page is the app's route, not canvas.html).
+const CANVAS_SRC = path.join(here, '..', 'apps', 'dashboard', 'src', 'views', 'canvas');
+const canvasFiles = (exts) => fs.readdirSync(CANVAS_SRC, { recursive: true }).map(String).filter((f) => exts.some((x) => f.endsWith(x))).sort().map((f) => path.join(CANVAS_SRC, f));
+const canvasSource = () => canvasFiles(['.ts', '.tsx', '.css']).map((f) => cliRead(fs.readFileSync, fs, f, 'utf8')).join('\n');
+// The script as the page's text read: every .ts module, its types stripped, runs of spaces and tabs made
+// one space and a space before ), comma, ; or ] dropped (line breaks kept, as in the page).
+const typedSource = () => canvasFiles(['.ts']).map((f) => module.stripTypeScriptTypes(cliRead(fs.readFileSync, fs, f, 'utf8'), { mode: 'strip' })).join('\n').replace(/[^\S\n]+/g, ' ').replace(/ ([),;\]])/g, '$1');
 
 test("the page's source holds no markup sinks", { skip: canDrive ? false : 'needs Chrome and WebSocket', timeout: 120000 }, async (t) => {
-  const src = fs.readFileSync(PAGE_FILE, 'utf8');
-  assert.equal((src.match(/<script\b/g) ?? []).length, 1, 'one script element in the page');
-  const js = pageScript();
+  const src = canvasSource();
+  assert.ok(src.trim(), 'the canvas modules hold source');
+  assert.doesNotMatch(src, /<script\b/, 'no script element in the modules');
+  const js = src;
   for (const token of ['innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write', 'createContextualFragment', 'DOMParser', 'setHTMLUnsafe', 'parseHTMLUnsafe', 'srcdoc', 'cssText', "setAttribute('style'", 'setAttribute("style"', 'eval(', 'new Function', 'import(']) {
     assert.equal(js.includes(token), false, `the script holds no ${token}`);
   }
@@ -1417,7 +1443,7 @@ test("the page's source holds no markup sinks", { skip: canDrive ? false : 'need
 // kit-312: the page's own free-text check takes exactly what canvas-doc@1's name and text classes take,
 // and every place that sends free text (the Name and Text fields, an upload's name) uses it.
 test("the page's free text: no control character but tab, line feed and carriage return", () => {
-  const js = pageScript();
+  const js = typedSource();
   const m = js.match(/const CONTROL_RE = \/(.+)\/;/);
   assert.ok(m, 'the page defines CONTROL_RE');
   const re = new RegExp(m[1]);

@@ -17,6 +17,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { multiFixture, write, json, review } from './lib/kit.mjs';
 import { readyInHome, recordsFixture } from './lib/multirepo-home-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const VERIF = '| Done-when | Command | Result |\n|---|---|---|\n| s | t | pass |\n';
@@ -87,15 +88,15 @@ function ghStandIn(F, pr) {
     '',
   ].join('\n'));
   fs.chmodSync(path.join(bin, 'gh'), 0o755);
-  const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean) : []);
+  const calls = () => (fs.existsSync(log) ? cliRead(fs.readFileSync, fs, log, 'utf8').split('\n').filter(Boolean) : []);
   return {
     env: { PATH: `${bin}${path.delimiter}${process.env.PATH}` },
     calls,
     prMerges: () => calls().filter((c) => c.startsWith('pr merge ')),
     // the working directory of each pr view after the merge (the state reads)
-    stateReads: () => (fs.existsSync(views) ? fs.readFileSync(views, 'utf8').split('\n').filter(Boolean) : []),
+    stateReads: () => (fs.existsSync(views) ? cliRead(fs.readFileSync, fs, views, 'utf8').split('\n').filter(Boolean) : []),
     // when each of those reads ran, in milliseconds
-    readTimes: () => (fs.existsSync(times) ? fs.readFileSync(times, 'utf8').split('\n').filter(Boolean).map(Number) : []),
+    readTimes: () => (fs.existsSync(times) ? cliRead(fs.readFileSync, fs, times, 'utf8').split('\n').filter(Boolean).map(Number) : []),
     // after pr merge, GitHub answers this PR, once `lagReads` reads have answered as before
     answersAfter: (p, lagReads = 0) => { write(after, JSON.stringify(p)); write(lag, `${lagReads}\n`); },
     // after pr merge, every pr view fails (GitHub can't be read)
@@ -487,7 +488,7 @@ function fetchHangsAfterLanding(F, gh, { bare, branch, sha }) {
   return {
     env: { ...gh.env, PATH: `${bin}${path.delimiter}${gh.env.PATH}`, DEVTEAM_GIT_TIMEOUT_MS: '5000' },
     // the working directory of each fetch that hung
-    hung: () => (fs.existsSync(fetches) ? fs.readFileSync(fetches, 'utf8').split('\n').filter(Boolean) : []),
+    hung: () => (fs.existsSync(fetches) ? cliRead(fs.readFileSync, fs, fetches, 'utf8').split('\n').filter(Boolean) : []),
   };
 }
 // the checkout a warning's words name ("origin/<main> in <checkout> may not show"), as a real path
@@ -631,7 +632,7 @@ test('K1 code, forge github: without DEVTEAM_TEST, DEVTEAM_GH_TIMEOUT_MS is igno
 });
 
 // The source of the three functions that call gh in a merge, each up to the next top-level function.
-const KIT = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'docs/devteam/scripts/devteam.mjs'), 'utf8');
+const KIT = cliRead(fs.readFileSync, fs, path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'docs/devteam/scripts/devteam.mjs'), 'utf8');
 const body = (name) => { const at = KIT.indexOf(`\nfunction ${name}(`); assert.ok(at >= 0, `function ${name} found`); const end = KIT.indexOf('\nfunction ', at + 1); return KIT.slice(at, end < 0 ? undefined : end); };
 const MERGE_FNS = ['pinRecords', 'landRecords', 'cmdMerge'];
 const KNOB = /const ghMs = process\.env\.DEVTEAM_TEST \? Math\.trunc\(Number\(process\.env\.DEVTEAM_GH_TIMEOUT_MS\)\) : NaN;/g;

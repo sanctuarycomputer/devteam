@@ -14,6 +14,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { PORTS } from './ports.mjs';
 import { runNode } from './cli.mjs';
+import { cliRead } from './cli-source.mjs';
 
 export { PORTS };
 export const testDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -50,7 +51,7 @@ export const tmuxRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-tmux-'));
 process.env.TMUX_TMPDIR = tmuxRoot;
 // The real tmux is the first one on PATH that isn't a shim: a fork or a warm CLI process inherits
 // its parent's PATH, shim first.
-const isShim = (f) => { try { return fs.readFileSync(f, 'utf8').includes('tmux refused: TMUX_TMPDIR'); } catch { return false; } };
+const isShim = (f) => { try { return cliRead(fs.readFileSync, fs, f, 'utf8').includes('tmux refused: TMUX_TMPDIR'); } catch { return false; } };
 export const realTmux = (process.env.PATH ?? '').split(path.delimiter).filter(Boolean).map((d) => path.join(d, 'tmux')).find((f) => { try { fs.accessSync(f, fs.constants.X_OK); return fs.statSync(f).isFile() && !isShim(f); } catch { return false; } }) ?? '';
 // The shim lives at a path named for what it runs, written whole and never removed, so a process
 // that outlives the one that made it (a fork's child, a dashboard) still finds it.
@@ -91,7 +92,7 @@ export function pastDeadline(root, qid) {
   const dir = path.join(root, 'docs/devteam/run/log');
   for (const f of fs.readdirSync(dir).filter((x) => x.startsWith('supervisor-'))) {
     const p = path.join(dir, f);
-    fs.writeFileSync(p, fs.readFileSync(p, 'utf8').split('\n').map((l) => (l.includes(`"id":"${qid}"`) && l.includes('"deadline"') ? JSON.stringify({ ...JSON.parse(l), deadline: new Date(Date.now() - 60000).toISOString() }) : l)).join('\n'));
+    fs.writeFileSync(p, cliRead(fs.readFileSync, fs, p, 'utf8').split('\n').map((l) => (l.includes(`"id":"${qid}"`) && l.includes('"deadline"') ? JSON.stringify({ ...JSON.parse(l), deadline: new Date(Date.now() - 60000).toISOString() }) : l)).join('\n'));
   }
 }
 
@@ -118,9 +119,9 @@ export function fleetFixture(name) {
   fs.cpSync(kit, path.join(old, 'docs', 'devteam'), { recursive: true, filter: (p) => !/[\\/](project|run)([\\/]|$)/.test(p.slice(kit.length)) });
   ok(old, ['init', '--name', name]);
   const sf = path.join(old, 'docs/devteam/project/settings.md');
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"gates": {}', '"gates": {}, "forge": "git", "worktree_files": ["config/dev.key"], "agent_command": "true", "resume_command": "true"'));
+  fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"gates": {}', '"gates": {}, "forge": "git", "worktree_files": ["config/dev.key"], "agent_command": "true", "resume_command": "true"'));
   write(path.join(old, 'config/dev.key'), 'not a real key\n');
-  write(path.join(old, '.gitignore'), `${fs.readFileSync(path.join(old, '.gitignore'), 'utf8')}config/dev.key\n`);
+  write(path.join(old, '.gitignore'), `${cliRead(fs.readFileSync, fs, path.join(old, '.gitignore'), 'utf8')}config/dev.key\n`);
   g(['add', '-A'], old);
   g(['commit', '-qm', 'init'], old);
   g(['push', '-q', 'origin', 'main'], old);
@@ -169,7 +170,7 @@ export function threadsFixture(name = 'threads') {
     return id;
   };
   // the live log as it is, and put back: a hand-written line must not outlive its case
-  const snapLog = () => new Map(fs.readdirSync(logDir).map((f) => [f, fs.readFileSync(path.join(logDir, f))]));
+  const snapLog = () => new Map(fs.readdirSync(logDir).map((f) => [f, cliRead(fs.readFileSync, fs, path.join(logDir, f))]));
   const restoreLog = (snap) => { for (const f of fs.readdirSync(logDir)) if (snap.has(f)) fs.writeFileSync(path.join(logDir, f), snap.get(f)); else fs.rmSync(path.join(logDir, f), { force: true }); };
   // log-check on the log with these lines in it, which are then taken out again
   const checkWith = (...lines) => {
@@ -189,7 +190,7 @@ export function threadsFixture(name = 'threads') {
     const e = env();
     spawnSync('tmux', ['new-session', '-d', '-x', '220', '-y', '50', '-s', s, '-n', 'main', `${process.execPath} ${agent} ${keys}`], { env: e });
     for (let i = 0; i < 300 && !/stand-in/.test(spawnSync('tmux', ['capture-pane', '-p', '-t', `=${s}:main`], { env: e, encoding: 'utf8' }).stdout ?? ''); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
-    return { target: `${s}:main`, typed: () => (fs.existsSync(keys) ? fs.readFileSync(keys, 'utf8') : '') };
+    return { target: `${s}:main`, typed: () => (fs.existsSync(keys) ? cliRead(fs.readFileSync, fs, keys, 'utf8') : '') };
   };
   // A goal up for approval: fully defined, read, its milestones set, a design linked (planning.md §1).
   const approval = () => {
@@ -264,7 +265,7 @@ export function g1Outputs(F) {
   g(['push', '-q', 'origin', 'main', 'v1.0.0'], old);
   const durable = path.join(old, 'docs/devteam/project/log');
   const owners = fs.readdirSync(durable).filter((f) => f.startsWith('owner-'));
-  for (const f of owners) fs.writeFileSync(path.join(durable, f), fs.readFileSync(path.join(durable, f), 'utf8').replace(/\n$/, ''));
+  for (const f of owners) fs.writeFileSync(path.join(durable, f), cliRead(fs.readFileSync, fs, path.join(durable, f), 'utf8').replace(/\n$/, ''));
   g(['commit', '-qam', 'chore-log: the owner file without its last newline'], old);
   g(['push', '-q', 'origin', 'main'], old);
   // a command 3 minutes on: past the grace merged-without-merge gives a merge just made (kit-808). A
@@ -299,7 +300,7 @@ export function g1Outputs(F) {
 // The coverage function, loaded from the script by itself (as the review bridge is): tables for
 // the shapes a tree can take, then a property test against a brute-force oracle.
 export function coverageFns() {
-  const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
   const cut = (a, b) => { const i = src.indexOf(a), j = src.indexOf(b); assert.ok(i >= 0 && j > i, `${a} … ${b} marks a block in devteam.mjs`); return src.slice(i, j); };
   const ctx = vm.createContext({});
   return vm.runInContext(`${cut('/* globs start */', '/* globs end */')}\n${cut('/* coverage start */', '/* coverage end */')}\n;({ coverage, caseCollisions, prefixOwners, ownersOf, pathMatches, ownerSuggestions })`, ctx);
@@ -307,7 +308,7 @@ export function coverageFns() {
 // The script's git readers, loaded by themselves and run against cwd: git(), the batched reader,
 // reads at a commit.
 export function gitReadFns(cwd) {
-  const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
   const i = src.indexOf('/* git reads start */'), j = src.indexOf('/* git reads end */');
   assert.ok(i >= 0 && j > i, 'the git reads block in devteam.mjs');
   const ctx = vm.createContext({ execFileSync, spawnSync, Buffer, process: { cwd: () => cwd } });
@@ -316,12 +317,12 @@ export function gitReadFns(cwd) {
 // The same readers with the store of git facts, its file under runDir; onExit stands for the
 // process ending (the store writes then).
 export function gitFactFns(cwd, runDir) {
-  const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
   const cut = (a, b) => { const i = src.indexOf(a), j = src.indexOf(b); assert.ok(i >= 0 && j > i, `${a} … ${b}`); return src.slice(i, j); };
   const exits = [];
   const writeJson = (p, obj) => { fs.mkdirSync(path.dirname(p), { recursive: true }); const tmp = `${p}.${process.pid}.tmp`; fs.writeFileSync(tmp, `${JSON.stringify(obj, null, 2)}\n`); fs.renameSync(tmp, p); };
   const ctx = vm.createContext({ execFileSync, spawnSync, Buffer, fs, path, runDir, writeJson,
-    readJson: (p) => JSON.parse(fs.readFileSync(p, 'utf8')), isObj: (x) => !!x && typeof x === 'object' && !Array.isArray(x),
+    readJson: (p) => JSON.parse(cliRead(fs.readFileSync, fs, p, 'utf8')), isObj: (x) => !!x && typeof x === 'object' && !Array.isArray(x),
     sha256: (b) => crypto.createHash('sha256').update(b).digest('hex'),
     process: { cwd: () => cwd, env: {}, on: (ev, f) => { if (ev === 'exit') exits.push(f); } } });
   const fns = vm.runInContext(`${cut('/* git reads start */', '/* git reads end */')}\n${cut('/* git facts start */', '/* git facts end */')}\nHOME_CWD = ${JSON.stringify(cwd)};\n;({ commitDateOf, ancestorOf, releasedInAt, factGet })`, ctx);
@@ -334,20 +335,20 @@ const boxFnsDir = () => { if (!boxFnsRoot) { boxFnsRoot = fs.mkdtempSync(path.jo
 // exist only as files names them ({ path: text }), HOME is home, the password file's home is passwd
 // (null: the uid has none, and userInfo throws), and the environment is { HOME, ...env }.
 export function boxFns({ files = {}, home, passwd, env = {} }) {
-  const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
   const cut = (a, b) => { const i = src.indexOf(a), j = src.indexOf(b); assert.ok(i >= 0 && j > i, `${a} … ${b} marks a block in devteam.mjs`); return src.slice(i, j); };
   const BOX = ['/opt/devteam/gateway.mjs', '/etc/devteam/thread-key.pub'];
   const dir = fs.mkdtempSync(path.join(boxFnsDir(), 'm-'));
   const stand = Object.fromEntries(BOX.filter((f) => f in files).map((f, i) => { const p = path.join(dir, `box-${i}`); fs.writeFileSync(p, files[f]); return [f, p]; }));
   const at = (f) => (BOX.includes(f) ? stand[f] ?? path.join(dir, 'none') : f);
-  const sandboxFs = { existsSync: (f) => fs.existsSync(at(f)), statSync: (f) => fs.statSync(at(f)), readFileSync: (f, e) => fs.readFileSync(at(f), e), realpathSync: (f) => fs.realpathSync(f) };
+  const sandboxFs = { existsSync: (f) => fs.existsSync(at(f)), statSync: (f) => fs.statSync(at(f)), readFileSync: (f, e) => cliRead(fs.readFileSync, fs, at(f), e), realpathSync: (f) => fs.realpathSync(f) };
   const sandboxOs = { homedir: () => home, userInfo: () => { if (passwd === null) throw new Error('no passwd entry'); return { homedir: passwd }; } };
   const ctx = vm.createContext({ fs: sandboxFs, os: sandboxOs, crypto, URL, process: { env: { HOME: home, ...env } } });
   return vm.runInContext(`${cut('/* preview box start */', '/* preview box end */')}\n${cut('/* box start */', '/* box end */')}\n;({ onBox, threadsNeedGateway, gatewayThreadKey, boxFilesOff, BOX_GATEWAY_FILE, BOX_THREAD_KEY })`, ctx);
 }
 // The script's ranked keyword search, loaded by itself.
 export function searchFns() {
-  const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
   const i = src.indexOf('/* search start */'), j = src.indexOf('/* search end */');
   assert.ok(i >= 0 && j > i, 'the search block in devteam.mjs');
   return vm.runInContext(`${src.slice(i, j)}\n;({ searchTokens, searchIndex, searchRank, searchSimilar })`, vm.createContext({}));
@@ -387,7 +388,7 @@ export function monoFixture(name) {
   const settingsFile = path.join(old, 'docs/devteam/project/settings.md');
   const edit = (fn, cwd = old) => {
     const f = path.join(cwd, 'docs/devteam/project/settings.md');
-    const txt = fs.readFileSync(f, 'utf8');
+    const txt = cliRead(fs.readFileSync, fs, f, 'utf8');
     const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
     const j = JSON.parse(m[1]);
     fn(j);
@@ -444,7 +445,7 @@ export function gitShim(F, mode = '') {
   const log = path.join(dir, 'calls.log');
   write(path.join(dir, 'git'), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\ncase "${mode}:$1" in\n  old:--version) echo "git version 2.34.1"; exit 0 ;;\n  old:merge-tree) case " $* " in *" --write-tree "*) echo "error: unknown option \\\`write-tree'" >&2; exit 129 ;; esac ;;\n  lstree:ls-tree) echo "fatal: not a tree object" >&2; exit 128 ;;\nesac\nexec "${REAL_GIT}" "$@"\n`);
   fs.chmodSync(path.join(dir, 'git'), 0o755);
-  return { env: { PATH: `${dir}${path.delimiter}${process.env.PATH}` }, calls: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : ''), reset: () => fs.rmSync(log, { force: true }) };
+  return { env: { PATH: `${dir}${path.delimiter}${process.env.PATH}` }, calls: () => (fs.existsSync(log) ? cliRead(fs.readFileSync, fs, log, 'utf8') : ''), reset: () => fs.rmSync(log, { force: true }) };
 }
 
 // A fresh project of its own, for tests that need more than one instance on the machine.
@@ -1401,7 +1402,7 @@ export function peekFixture(base, name = 'peek') {
   const retroDoc = (n) => `# Retro\n\n\`\`\`json devteam-retro\n${JSON.stringify({ merged: n, reverts: n - 1, escaped: 0 })}\n\`\`\`\n`;
   for (const [f, n] of [['2026-11-02', 2], ['2026-11-09', 4], ['2026-11-16', 5]]) write(path.join(root, `docs/devteam/project/retros/${f}.md`), retroDoc(n));
   const sf = path.join(root, 'docs/devteam/project/settings.md');
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"gates": {}', '"links": { "docs-site": { "kind": "url", "url": "https://example.com/docs" } }, "sensors": { "web": { "kind": "http", "url": "https://example.com/health", "slo": { "uptime": 0.99, "p95_ms": 300 } }, "reader": { "kind": "probe", "probe": "project/sensors/reader.mjs", "every_minutes": 5 } }, "gates": {}'));
+  fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"gates": {}', '"links": { "docs-site": { "kind": "url", "url": "https://example.com/docs" } }, "sensors": { "web": { "kind": "http", "url": "https://example.com/health", "slo": { "uptime": 0.99, "p95_ms": 300 } }, "reader": { "kind": "probe", "probe": "project/sensors/reader.mjs", "every_minutes": 5 } }, "gates": {}'));
   ids.sensorHttp = 'web';
   ids.sensorReader = 'reader';
   const art = path.join(root, 'docs/devteam/project/artifacts/peek-mock');
@@ -1580,7 +1581,7 @@ export function inboxFixture(root, env) {
   write(path.join(root, 'review/data.json'), `${JSON.stringify({ rows: [{ id: 'g1' }, { id: 'g2' }] })}\n`);
   // the secrets' file sinks write only gitignored files, so a Post on q4 lands (AC5)
   const ignore = path.join(root, '.gitignore');
-  write(ignore, `${fs.existsSync(ignore) ? fs.readFileSync(ignore, 'utf8') : ''}.devteam-secrets/\n`);
+  write(ignore, `${fs.existsSync(ignore) ? cliRead(fs.readFileSync, fs, ignore, 'utf8') : ''}.devteam-secrets/\n`);
   git('add', '-A');
   git('commit', '-qm', 'the review page');
   const RATE = ['--stake', '1', '--urgency', '1'];

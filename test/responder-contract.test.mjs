@@ -10,12 +10,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
 import { dashboardOnFreePort, testDir, threadsFixture } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const FAKE = path.join(testDir, 'fixtures', 'responder');
 const FAKE_LOG = path.join(FAKE, 'log');
-const REFUSED = JSON.parse(fs.readFileSync(path.join(FAKE, 'refused.json'), 'utf8')).cases;
-const SCHEMA = JSON.parse(fs.readFileSync(path.join(testDir, '..', 'docs', 'devteam', 'schema', 'log.schema.json'), 'utf8'));
-const fakeLines = fs.readdirSync(FAKE_LOG).flatMap((f) => fs.readFileSync(path.join(FAKE_LOG, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+const REFUSED = JSON.parse(cliRead(fs.readFileSync, fs, path.join(FAKE, 'refused.json'), 'utf8')).cases;
+const SCHEMA = JSON.parse(cliRead(fs.readFileSync, fs, path.join(testDir, '..', 'docs', 'devteam', 'schema', 'log.schema.json'), 'utf8'));
+const fakeLines = fs.readdirSync(FAKE_LOG).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(FAKE_LOG, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
 
 test('responder-contract A1: the fake, its refusals by name, and readers dropping refused lines', async (t) => {
   const F = threadsFixture('responder-contract');
@@ -125,7 +126,7 @@ const hashDirs = (dirs) => {
     for (const e of fs.readdirSync(d, { withFileTypes: true })) {
       const p = path.join(d, e.name);
       if (e.isDirectory()) walk(p);
-      else { const b = fs.readFileSync(p); m.set(p, `${b.length}:${crypto.createHash('sha256').update(b).digest('hex')}`); }
+      else { const b = cliRead(fs.readFileSync, fs, p); m.set(p, `${b.length}:${crypto.createHash('sha256').update(b).digest('hex')}`); }
     }
   };
   for (const d of dirs) walk(d);
@@ -205,7 +206,7 @@ test('responder-contract C2: the reply guard, the responder\'s reply and refs, i
   try {
     const T = F.owner(['thread', 'new', '--title', 'Header colour', '--', 'Make the header darker.']).split('\n')[0];
     const R = (args) => F.run(F.old, args, RESPONDER);
-    const raw = (id) => fs.readdirSync(F.logDir).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).find((l) => l.id === id);
+    const raw = (id) => fs.readdirSync(F.logDir).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).find((l) => l.id === id);
     let U;
 
     await t.test("a worker's and a planner's thread reply are refused, the log unchanged", () => {
@@ -254,7 +255,7 @@ test('responder-contract A3: the handoff, sent, open and settled; writer on thre
   const F = threadsFixture('responder-a3');
   try {
     const R = (args) => F.run(F.old, args, RESPONDER);
-    const raw = (id) => fs.readdirSync(F.logDir).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).find((l) => l.id === id);
+    const raw = (id) => fs.readdirSync(F.logDir).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).find((l) => l.id === id);
     const open = () => JSON.parse(F.sup(['messages', '--open', '--to', 'supervisor', '--json'])).map((m) => m.id);
     const newThread = (title) => F.owner(['thread', 'new', '--title', title, '--', 'Make the header darker.']).split('\n')[0];
     const handoff = (T, text = 'merge it') => {
@@ -399,7 +400,7 @@ test('responder-contract A4 A7: a responder turn is never cited; artifact new st
       F.g(['worktree', 'add', '-q', '--detach', a], F.old);
       const n = R(a, ['artifact', 'new', 'mock-r', '--title', 'Mock', '--summary', 'A mock']);
       assert.equal(n.status, 0, n.err || n.out);
-      const man = (cwd, s) => JSON.parse(fs.readFileSync(path.join(cwd, 'docs/devteam/project/artifacts', s, 'artifact.json'), 'utf8'));
+      const man = (cwd, s) => JSON.parse(cliRead(fs.readFileSync, fs, path.join(cwd, 'docs/devteam/project/artifacts', s, 'artifact.json'), 'utf8'));
       assert.equal(man(a, 'mock-r').by, 'responder');
       const c = R(a, ['artifact', 'check', 'mock-r']);
       assert.equal(c.status, 0, c.err || c.out);
@@ -462,7 +463,7 @@ test('responder-contract A5 A8: the draft fingerprint route, the /api/view comme
     const first = await fp();
     assert.equal(await fp(), first, 'nothing changed: the same fp');
     const notes = path.join(draft, 'notes.txt');
-    const was = fs.readFileSync(notes, 'utf8');
+    const was = cliRead(fs.readFileSync, fs, notes, 'utf8');
     assert.ok(was.trimEnd().endsWith('A'), 'the fixture ends in A');
     const at = (s) => new Date(Date.now() + s * 1000);
     fs.writeFileSync(notes, `${was.trimEnd().slice(0, -1)}B${was.slice(was.trimEnd().length)}`);
@@ -500,7 +501,7 @@ test('responder-contract A5 A8: the draft fingerprint route, the /api/view comme
   });
 
   await t.test('A8: the comment over /api/view says it is polled, and names /api/artifact-fp', () => {
-    const src = fs.readFileSync(path.join(F.old, 'docs/devteam/scripts/devteam.mjs'), 'utf8');
+    const src = cliRead(fs.readFileSync, fs, path.join(F.old, 'docs/devteam/scripts/devteam.mjs'), 'utf8');
     const at = src.indexOf("u.pathname === '/api/view'");
     assert.ok(at > 0, 'the /api/view route');
     const lines = src.slice(0, at).split('\n');

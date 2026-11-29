@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, cg, changed, changedKit, onBranch, REPO, SCRIPT } from './lib/machine-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const append = (s) => (t) => `${t}${s}`;
 
@@ -17,7 +18,7 @@ const render = (j) => `${j.changes.map((c) => `image: ${c.file}${c.part === null
 const sortedChanges = (cs) => [...cs].sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : a.part === b.part ? 0 : a.part === null ? -1 : b.part === null ? 1 : a.part < b.part ? -1 : 1));
 
 // IMAGE_RUNS and the kit's parts and glob readers, read from this checkout's script
-const kitSource = fs.readFileSync(path.join(REPO, SCRIPT), 'utf8');
+const kitSource = cliRead(fs.readFileSync, fs, path.join(REPO, SCRIPT), 'utf8');
 
 const regionOf = (name) => kitSource.slice(kitSource.indexOf(`/* ${name} start */`), kitSource.indexOf(`/* ${name} end */`));
 
@@ -160,7 +161,7 @@ test('box-pins changed exits 2, saying why on stderr and nothing on stdout, when
 });
 
 test('box-pins changed --json has the shape of image-changes@1\'s fixtures, and the text renders it', () => {
-  const fixture = (f) => JSON.parse(fs.readFileSync(path.join(REPO, 'test/fixtures/image-changes', f), 'utf8'));
+  const fixture = (f) => JSON.parse(cliRead(fs.readFileSync, fs, path.join(REPO, 'test/fixtures/image-changes', f), 'utf8'));
   const since = (changedKit(), cg(['rev-parse', 'v9.1.0^{commit}']).trim());
   const cases = [
     ['json-patch', { 'docs/devteam/dashboard/index.html': append('<!-- x -->\n') }, 'patch.json', 0],
@@ -200,7 +201,7 @@ test('box-pins changed --json has the shape of image-changes@1\'s fixtures, and 
 });
 
 test('every devteam.mjs command cloud/Dockerfile runs is a command of the kit (kit-306)', () => {
-  const dockerfile = fs.readFileSync(path.join(REPO, 'cloud', 'Dockerfile'), 'utf8');
+  const dockerfile = cliRead(fs.readFileSync, fs, path.join(REPO, 'cloud', 'Dockerfile'), 'utf8');
   const lines = dockerfile.split('\n').filter((l) => !/^\s*#/.test(l));
   const ran = new Set();
   for (const m of lines.join('\n').matchAll(/scripts\/devteam\.mjs\s+([a-z][a-z-]*)/g)) ran.add(m[1]);
@@ -248,7 +249,8 @@ test('IMAGE_RUNS lists every machineWide handler, the guards, and only parts and
 
 test('IMAGE_RUNS: the three kinds under the rule, with the parts the design names; usage names changed', () => {
   const { list, at } = imageRunsFromSource();
-  assert.deepEqual(list.files, ['cloud/**', 'docs/devteam/dashboard/hub.html', 'docs/devteam/process/operator.md']);
+  // kit-987: in the tree the hub is the hub app, and the image serves it and the code it shares (apps@1 Serving)
+  assert.deepEqual(list.files, ['cloud/**', 'apps/hub/**', 'apps/dashboard/src/shared/**', 'docs/devteam/process/operator.md']);
   const named = ['gatewaySigned', 'termSigned', 'dashboardProofProblem', 'paneSigned', 'ownerSettingSigned', 'paneProofProblem', 'ownerSettingProofProblem', 'OPERATOR_READS', 'OPERATOR_SUBCOMMANDED',
     'homeAt', 'realPathMade', 'startHub', 'HUB_ACTIONS', 'probeHello', 'recoverMachine', 'projectKit', 'box', 'box-memory', 'readPins', 'imageHub',
     'dispatch', 'factsSaveAtExit', 'usageCache', 'cmdPrompt', 'cmdSettings', 'tmuxSession', 'supervisorPaneFile', 'supervisorPaneMark', 'recordSupervisorPane', 'SUPERVISOR_UP_FILE', 'writeSupervisorUp',

@@ -1,5 +1,5 @@
 // Sibling repos in the views: observe-metrics, gh, fleet status, the dashboard, releases, planning.
-import { test } from 'node:test';
+import { test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -8,9 +8,25 @@ import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import vm from 'node:vm';
-import { fileURLToPath } from 'node:url';
+import module from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { kit, freePort, serverUp, write, review, json, monoFixture, multiFixture } from './lib/kit.mjs';
+
+// apps-tests (kit-997): the dashboard's code is the app's now (apps/dashboard), not one page. The peek cache is
+// lib-dist/lib/peeks-cache.js (built from src/lib/peeks-cache.ts); the sibling case reads the app's .ts sources with
+// their types stripped (node:module's stripTypeScriptTypes, and the blanks it leaves before a ) or , dropped), so a
+// typed (l?: Loose) reads (l) as index.html wrote it.
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const APP_SRC = path.join(ROOT, 'apps', 'dashboard', 'src');
+const LIB = path.join(ROOT, 'apps', 'dashboard', 'lib-dist');
+// with no lib-dist/, every test skips locally; under CI the file fails
+const UNBUILT = fs.existsSync(LIB) ? false : 'build apps/dashboard first (npm run build)';
+if (UNBUILT && process.env.CI) throw new Error(UNBUILT);
+const test = (name, o, fn) => { if (typeof o === 'function') { fn = o; o = {}; } return nodeTest(name, UNBUILT ? { ...o, skip: UNBUILT } : o, fn); };
+const tsFiles = (d) => fs.readdirSync(d, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+  .flatMap((e) => (e.isDirectory() ? tsFiles(path.join(d, e.name)) : e.name.endsWith('.ts') && !e.name.endsWith('.d.ts') ? [path.join(d, e.name)] : []));
+const stripped = (f) => module.stripTypeScriptTypes(fs.readFileSync(f, 'utf8')).replace(/ +(?=[),])/g, '');
+const appTs = () => tsFiles(APP_SRC).map(stripped).join('\n');
 
 test('observe-metrics fetches each repo link\'s main; a failed fetch is a repo-unreachable finding, never a crash', () => {
   const F = multiFixture('tick-fetch');
@@ -161,7 +177,7 @@ test('the dashboard reads a sibling ticket\'s documents from its repo', async ()
       assert.equal((await get({ path: spec.path, ref: spec.ref }))[0], 404, "home has no such file: the repo must be named");
       assert.equal((await get({ path: spec.path, repo: 'Not A Link' }))[0], 400);
       // the drawer rebuilds the URL from the link's params: it must carry repo through
-      const html = fs.readFileSync(path.join(kit, 'dashboard/index.html'), 'utf8');
+      const html = appTs();
       const of = html.slice(html.indexOf('function openFile(params)'), html.indexOf('DRAWER.url = url;', html.indexOf('function openFile(params)')));
       assert.match(of, /repo = params\.get\('repo'\)/);
       assert.match(of, /new URLSearchParams\(\{ path, \.\.\.\(ref \? \{ ref \} : \{\}\), \.\.\.\(repo \? \{ repo \} : \{\}\) \}\)/, 'openFile passes repo to /api/file');
@@ -184,13 +200,19 @@ test('the dashboard reads a sibling ticket\'s documents from its repo', async ()
 });
 
 test('the dashboard caches a file\'s peek per repo and ref', async () => {
-  const html = fs.readFileSync(path.join(kit, 'dashboard/index.html'), 'utf8');
+  const html = fs.readFileSync(path.join(APP_SRC, 'lib', 'peeks-cache.ts'), 'utf8');
   const src = html.slice(html.indexOf('/* peeks start */'), html.indexOf('/* peeks end */'));
   assert.ok(src.length > 200, 'the peek block is marked in index.html');
   const answers = { '': ['apps'], companion: ['init'], 'companion#v1': ['old'] };
   const fetch = async (u) => { const q = new URL(u, 'http://x').searchParams; const k = `${q.get('repo') ?? ''}${q.get('ref') ? `#${q.get('ref')}` : ''}`; return { ok: true, status: 200, json: async () => ({ history: answers[k] }) }; };
-  const ctx = vm.createContext({ fetch, URLSearchParams, DRAWER: { kind: null, id: null }, redraw: () => {} });
-  vm.runInContext(`${src}\n;globalThis.api = { PEEKS, peekOf, fetchPeek, peekKey };`, ctx);
+  // the lib, fresh, wired with this test's DRAWER and redraw, its fetch the stub (restored after)
+  const lib = await import(`${pathToFileURL(path.join(LIB, 'lib', 'peeks-cache.js')).href}?t=${Date.now()}`);
+  const PEEKS = new Map();
+  lib.wirePeeksCache({ peeksState: { DRAWER: { kind: null, id: null }, PEEKS }, redraw: () => {} });
+  const ctx = { api: { PEEKS, peekOf: lib.peekOf, fetchPeek: lib.fetchPeek, peekKey: lib.peekKey } };
+  const was = globalThis.fetch;
+  globalThis.fetch = fetch;
+  try {
   const { peekOf, fetchPeek } = ctx.api;
   await fetchPeek('file', 'README.md', {});
   await fetchPeek('file', 'README.md', { repo: 'companion' });
@@ -199,6 +221,7 @@ test('the dashboard caches a file\'s peek per repo and ref', async () => {
   assert.deepEqual([...peekOf('file', 'README.md', { repo: 'companion' }).history], ['init'], "companion's file, not home's");
   assert.deepEqual([...peekOf('file', 'README.md', { repo: 'companion', ref: 'v1' }).history], ['old'], 'the same file at another ref');
   assert.equal(ctx.api.PEEKS.size, 3);
+  } finally { globalThis.fetch = was; }
 });
 
 test('releases per repo: a component\'s tag pattern, the act names the repo, notes read that repo', () => {

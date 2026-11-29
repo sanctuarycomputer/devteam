@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { cliRead } from './lib/cli-source.mjs';
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const lib = path.join(testDir, 'lib');
@@ -102,7 +103,7 @@ setTimeout(() => { process.once('exit', said('b')); process.exitCode = 3; }, 10)
 const R = await import('./run.mjs');
 const root = R.ROOT;
 const runMjs = path.join(testDir, 'run.mjs');
-const src = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
+const src = (rel) => cliRead(fs.readFileSync, fs, path.join(root, rel), 'utf8');
 const allFiles = () => fs.readdirSync(testDir).filter((f) => f.endsWith('.test.mjs')).sort().map((f) => `test/${f}`);
 const runSync = (args, opts = {}) => spawnSync(process.execPath, [runMjs, ...args], { cwd: root, encoding: 'utf8', timeout: 60000, env: nodeEnv(opts.env), ...opts });
 
@@ -126,7 +127,7 @@ test('shards cover each file once and balance', () => {
   const w = new Map(Object.entries({ a: 10, b: 9, c: 5, d: 4, e: 1 }));
   assert.deepEqual(R.shard(['a', 'b', 'c', 'd', 'e'], w, 2), [['a', 'd', 'e'], ['b', 'c']]);
   const files = allFiles();
-  const timings = JSON.parse(fs.existsSync(path.join(testDir, 'timings.json')) ? fs.readFileSync(path.join(testDir, 'timings.json'), 'utf8') : '{"files":{}}');
+  const timings = JSON.parse(fs.existsSync(path.join(testDir, 'timings.json')) ? cliRead(fs.readFileSync, fs, path.join(testDir, 'timings.json'), 'utf8') : '{"files":{}}');
   // files, and every major's section: each deals every file once, at every n --shard takes
   for (const [name, map] of [['files', timings.files], ...Object.entries(timings.majors ?? {}).map(([m, v]) => [`majors.${m}`, v])]) {
     const weights = R.weightsFor(files, map);
@@ -359,7 +360,7 @@ const { PassThrough } = await import('node:stream');
 const fx = (name) => `test/fixtures/run/${name}`;
 // the real tmux, past any shim: under run.mjs the first tmux on PATH is its shim, which refuses -V
 const hasTmux = !!R.realTmux(process.env.PATH);
-const readJson = (f) => JSON.parse(fs.readFileSync(f, 'utf8'));
+const readJson = (f) => JSON.parse(cliRead(fs.readFileSync, fs, f, 'utf8'));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // dead: gone, or a zombie nobody has reaped yet
 const isDead = (pid) => {
@@ -442,7 +443,7 @@ test('per-file temp and the shim', async (t) => {
   assert.ok(first.startsWith(`${e.TMPDIR}/`), `kit's shim first: ${first}`);
   assert.equal(path.dirname(second), S);
   assert.match(path.basename(second), new RegExp(`^devteam-test-tmux-shim-run-${process.getuid()}-[0-9a-f]{12}$`));
-  assert.match(fs.readFileSync(path.join(second, 'tmux'), 'utf8'), /tmux refused: TMUX_TMPDIR/);
+  assert.match(cliRead(fs.readFileSync, fs, path.join(second, 'tmux'), 'utf8'), /tmux refused: TMUX_TMPDIR/);
   assert.equal(fs.statSync(second).mode & 0o777, 0o755);
   assert.equal(fs.statSync(path.join(second, 'tmux')).mode & 0o777, 0o755);
   const again = await runRunner([fx('env.mjs')], { env: { ...env, DEVTEAM_TEST_SHARED_TMP: S } });
@@ -665,7 +666,7 @@ const hangEnv = (t, extra = {}) => {
 };
 // A killed file's port lock is freed: a SIGKILL skips its own exit hook, and a lock whose owner is
 // gone otherwise holds its block for an hour, on every checkout on the machine.
-const locksOf = (S) => { const d = path.join(S, 'devteam-kit-ports'); try { return fs.readdirSync(d).map((f) => Number(fs.readFileSync(path.join(d, f), 'utf8'))); } catch { return []; } };
+const locksOf = (S) => { const d = path.join(S, 'devteam-kit-ports'); try { return fs.readdirSync(d).map((f) => Number(cliRead(fs.readFileSync, fs, path.join(d, f), 'utf8'))); } catch { return []; } };
 const allDead = async (o, S) => {
   for (const p of [o.file, o.detached, ...(o.server ? [o.server] : [])]) assert.ok(await deadSoon(p.pid), `pid ${p.pid} (${p.args}) is dead`);
   if (S) assert.ok(!locksOf(S).includes(o.file.pid), `the killed file's port lock is freed: ${locksOf(S).join(' ')}`);
@@ -929,7 +930,7 @@ test('openChrome starts Chrome with the lower-memory flags', async () => {
   const a = C.chromeArgs('/p');
   for (const f of ['--renderer-process-limit=2', '--disable-extensions', '--disable-component-update', '--disable-background-networking', '--js-flags=--max-old-space-size=256', '--headless=new', '--user-data-dir=/p', '--remote-debugging-port=0']) assert.ok(a.includes(f), f);
   assert.equal(a.at(-1), 'about:blank');
-  assert.match(fs.readFileSync(path.join(lib, 'chrome.mjs'), 'utf8'), /spawn\(chromePath, chromeArgs\(profile\)/, 'openChrome spawns with the seam');
+  assert.match(cliRead(fs.readFileSync, fs, path.join(lib, 'chrome.mjs'), 'utf8'), /spawn\(chromePath, chromeArgs\(profile\)/, 'openChrome spawns with the seam');
 });
 
 test('pruneCompileCache trims the shared compile cache, oldest first, once it passes its cap', () => {

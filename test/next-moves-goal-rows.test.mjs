@@ -11,10 +11,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fleetFixture, hasTmux, json, sessionOf, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const DT = path.join(here, '..', 'docs', 'devteam', 'scripts', 'devteam.mjs');
-const SRC = fs.readFileSync(DT, 'utf8');
+const SRC = cliRead(fs.readFileSync, fs, DT, 'utf8');
 
 /* the next-move@1 checker, as test/next-moves.test.mjs has it */
 const FIELDS = ['subject', 'move', 'words', 'holder', 'ref', 'title', 'since', 'command', 'covered_by', 'quiet', 'via', 'flag', 'rung', 'chore', 'wait'];
@@ -93,7 +94,7 @@ function project(name, settings = {}) {
   const { old, ok, g } = F;
   if (Object.keys(settings).length) {
     const sf = path.join(old, 'docs/devteam/project/settings.md');
-    fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"forge": "git"', `"forge": "git", ${Object.entries(settings).map(([k, v]) => `${JSON.stringify(k)}: ${JSON.stringify(v)}`).join(', ')}`));
+    fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"forge": "git"', `"forge": "git", ${Object.entries(settings).map(([k, v]) => `${JSON.stringify(k)}: ${JSON.stringify(v)}`).join(', ')}`));
     g(['add', '-A'], old); g(['commit', '-qm', 'settings'], old); g(['push', '-q', 'origin', 'main'], old);
   }
   const sup = (args) => ok(old, args, SUP);
@@ -557,9 +558,9 @@ test('next-moves: holds, the queue for a planner slot, and a state no row knows'
     assert.equal(P.raw(`goal:${G}`).move, 'draining', 'its date is today: not gone by yet');
     // the hold line as an older hold left it (a hold refuses a past date)
     const dir = path.join(P.F.old, 'docs/devteam/run/log');
-    const files = fs.readdirSync(dir).map((f) => path.join(dir, f)).filter((f) => fs.readFileSync(f, 'utf8').includes(`"hold_until":"${today}"`));
+    const files = fs.readdirSync(dir).map((f) => path.join(dir, f)).filter((f) => cliRead(fs.readFileSync, fs, f, 'utf8').includes(`"hold_until":"${today}"`));
     assert.equal(files.length, 1);
-    fs.writeFileSync(files[0], fs.readFileSync(files[0], 'utf8').replace(`"hold_until":"${today}"`, `"hold_until":"${yesterday}"`));
+    fs.writeFileSync(files[0], cliRead(fs.readFileSync, fs, files[0], 'utf8').replace(`"hold_until":"${today}"`, `"hold_until":"${yesterday}"`));
     const m = P.raw(`goal:${G}`);
     assert.equal(m.move, 'review-hold');
     assert.equal(m.words, `Its hold date passed on ${yesterday}: release it or hold it again`);
@@ -864,7 +865,7 @@ test('next-moves: the rows and collectMetrics share the predicates', () => {
 
 test('next-moves: each check this file names is a real test of its own, and no fixture or comment names one', () => {
   const name = new RegExp(`next-moves ${'A'}\\d+:`);
-  const own = fs.readFileSync(fileURLToPath(import.meta.url), 'utf8');
+  const own = cliRead(fs.readFileSync, fs, fileURLToPath(import.meta.url), 'utf8');
   const lines = own.split('\n');
   const named = lines.filter((l) => name.test(l));
   assert.ok(named.length >= 6, `${named.length} lines name a check`);
@@ -872,6 +873,6 @@ test('next-moves: each check this file names is a real test of its own, and no f
   const fix = path.join(here, 'fixtures', 'next-moves-goal-rows');
   for (const f of fs.existsSync(fix) ? fs.readdirSync(fix, { recursive: true }) : []) {
     const p = path.join(fix, String(f));
-    if (fs.statSync(p).isFile()) assert.doesNotMatch(fs.readFileSync(p, 'utf8'), name, `${f} names no check`);
+    if (fs.statSync(p).isFile()) assert.doesNotMatch(cliRead(fs.readFileSync, fs, p, 'utf8'), name, `${f} names no check`);
   }
 });

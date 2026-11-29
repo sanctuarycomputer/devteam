@@ -18,6 +18,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { multiFixture, write, json, kit, gitShim, REAL_GIT } from './lib/kit.mjs';
 import { SUP, QID, PROJ, JOBS, NOTES, GIT_TIMEOUT, ZZ, check, chore, jobsText, putJson, putJobs, setup, refused, passes } from './fixtures/recurring-registry/shared.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const HEADER = 'This answer approves exactly these job changes, and no other:';
 const HOWS = ['merge', 'squash', 'rebase'];
@@ -145,7 +146,7 @@ test('A4: an answer for one job lands nothing else; a null lands only that remov
     // Deterministic: B1, whose file is main's, is committed after B2, so merge-base names it.
     const qe = T.yes({ recurring: { ee: null } });
     T.syncMain();
-    const before = fs.readFileSync(path.join(T.old, JOBS), 'utf8');
+    const before = cliRead(fs.readFileSync, fs, path.join(T.old, JOBS), 'utf8');
     const ago = (secs) => { const d = `${Math.floor(Date.now() / 1000) - secs} +0000`; return { GIT_AUTHOR_DATE: d, GIT_COMMITTER_DATE: d }; };
     T.g(['checkout', '-q', '-b', 'cc-side']);
     putJobs(T.old, (j) => { const { ee, ...rest } = j; return { ee, ...rest }; });
@@ -590,15 +591,15 @@ test('A12: recurring apply writes exactly the answered change into the chore wor
     const change = { recurring: { aa: check({ every: '12h' }), ab: chore({ every: '2w' }) } };
     const open = T.asked(change);
     T.ok(['chore', 'start', 'recurring']);
-    const settingsBefore = fs.readFileSync(wtSettings);
+    const settingsBefore = cliRead(fs.readFileSync, fs, wtSettings);
     refused(apply(open), /answered/);
     T.answer(open);
     const applied = apply(open);
     passes(applied);
     assert.ok(applied.out.includes('devteam.mjs chore pr recurring --title "…"'), applied.text);
     assert.ok(applied.out.includes(`devteam.mjs merge --chore recurring --approved ${open}`), applied.text);
-    assert.equal(fs.readFileSync(wtJobs, 'utf8'), jobsText({ bb: chore(), aa: check({ every: '12h' }), ab: chore({ every: '2w' }) }), 'main\'s jobs with exactly the change, in the documented form');
-    assert.deepEqual(fs.readFileSync(wtSettings), settingsBefore, 'settings.md is byte for byte as it was');
+    assert.equal(cliRead(fs.readFileSync, fs, wtJobs, 'utf8'), jobsText({ bb: chore(), aa: check({ every: '12h' }), ab: chore({ every: '2w' }) }), 'main\'s jobs with exactly the change, in the documented form');
+    assert.deepEqual(cliRead(fs.readFileSync, fs, wtSettings), settingsBefore, 'settings.md is byte for byte as it was');
     // the worktree's jobs now differ from main's: a second answer can't be applied on top
     const second = T.yes({ recurring: { dd: chore() } });
     refused(apply(second), /the chore worktree's recurring\.json already differs from main's/);
@@ -626,11 +627,11 @@ test('A12: recurring apply writes exactly the answered change into the chore wor
     T.onMain(() => null, 'main: no jobs file');
     T.ok(['chore', 'start', 'recurring']);
     assert.equal(fs.existsSync(wtJobs), false, 'no jobs file in the chore worktree');
-    const bare = fs.readFileSync(wtSettings);
+    const bare = cliRead(fs.readFileSync, fs, wtSettings);
     const add = T.yes({ recurring: { ff: chore() } });
     passes(apply(add));
-    assert.equal(fs.readFileSync(wtJobs, 'utf8'), jobsText({ ff: chore() }));
-    assert.deepEqual(fs.readFileSync(wtSettings), bare, 'settings.md is byte for byte as it was');
+    assert.equal(cliRead(fs.readFileSync, fs, wtJobs, 'utf8'), jobsText({ ff: chore() }));
+    assert.deepEqual(cliRead(fs.readFileSync, fs, wtSettings), bare, 'settings.md is byte for byte as it was');
   } finally { T.done(); }
 });
 
@@ -710,7 +711,7 @@ test("A13: list and show give the runs a day, the cap, the registering act and t
 });
 
 test('A14: supervisor.md documents registering, changing and stopping a job in recurring.json, and that none writes to production', () => {
-  const doc = fs.readFileSync(path.join(kit, 'process/supervisor.md'), 'utf8');
+  const doc = cliRead(fs.readFileSync, fs, path.join(kit, 'process/supervisor.md'), 'utf8');
   const at = (re) => doc.search(re);
   const s = at(/^## Recurring jobs$/m);
   assert.ok(s > at(/^## 3\. /m) && s < at(/^## 4\. /m), 'a level-2 section between §3 and §4');
@@ -739,7 +740,7 @@ test('A14: supervisor.md documents registering, changing and stopping a job in r
   // recorded before the next question is shown (final-16b F5, d-20261121-072341505)
   assert.match(section, /refused once the owner has written anything after it in the thread \(a turn, whatever it answers, a resolve with an outcome, a reopen, or an answer to another question shown in the thread\)/);
   assert.match(section, /record each recurring-edit answer before you show the next question/);
-  const q = fs.readFileSync(path.join(kit, 'governance/quality.md'), 'utf8');
+  const q = cliRead(fs.readFileSync, fs, path.join(kit, 'governance/quality.md'), 'utf8');
   const four = q.slice(q.search(/^## 4\. /m), q.search(/^## 5\. /m));
   assert.match(four, /recurring-edit/);
   // the landing onto the checked main, and the one window GitHub leaves (final-10 F3)
@@ -1037,7 +1038,7 @@ test('A16: settings.md holds no jobs: no default, no words, and validate reads t
   try {
     // loadSettings' defaults, as settings prints them
     assert.equal(Object.hasOwn(json(T.ok(['settings'], {})), 'recurring'), false, 'settings has no recurring');
-    const src = fs.readFileSync(path.join(kit, 'scripts/devteam.mjs'), 'utf8');
+    const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts/devteam.mjs'), 'utf8');
     const block = (start) => { const i = src.indexOf(start); assert.ok(i >= 0, start); return src.slice(i, src.indexOf('\n}', i)); };
     assert.doesNotMatch(block('const SETTINGS_DEFAULTS = {'), /\n {2}recurring:/, 'SETTINGS_DEFAULTS has no recurring');
     assert.doesNotMatch(block('const SETTINGS_WORDS = Object.freeze({'), /\n {2}recurring:/, 'the settings words don\'t list it');

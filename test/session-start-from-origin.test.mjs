@@ -11,6 +11,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture, hasTmux, multiFixture, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const tmux = { skip: !hasTmux && 'no tmux' };
@@ -18,7 +19,7 @@ const git = (args, cwd, input) => execFileSync('git', args, { cwd, input, encodi
 // a branch's upstream, or null when it has none (git exits 128)
 const upstream = (cwd, b) => { try { return git(['rev-parse', '--abbrev-ref', `${b}@{u}`], cwd); } catch { return null; } };
 const hasRef = (cwd, ref) => { try { git(['rev-parse', '--verify', '--quiet', ref], cwd); return true; } catch { return false; } };
-const marker = (dir) => fs.readFileSync(path.join(dir, 'marker.txt'), 'utf8');
+const marker = (dir) => cliRead(fs.readFileSync, fs, path.join(dir, 'marker.txt'), 'utf8');
 // marker.txt says "real" on a new commit of branch, pushed to origin
 function markReal(cwd, branch) {
   write(path.join(cwd, 'marker.txt'), 'real\n');
@@ -35,7 +36,7 @@ function planted(cwd, parent, what = 'planted') {
   return git(['commit-tree', git(['mktree'], cwd, `${entries.join('\n')}\n`), '-p', parent, '-m', what], cwd);
 }
 // the start's act lines, from the live log
-const acts = (old) => fs.readdirSync(path.join(old, 'docs/devteam/run/log')).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(old, 'docs/devteam/run/log', f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((x) => x.type === 'act').map((x) => x.what);
+const acts = (old) => fs.readdirSync(path.join(old, 'docs/devteam/run/log')).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(old, 'docs/devteam/run/log', f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((x) => x.type === 'act').map((x) => x.what);
 // a window's name from "made worker <id> in <session:window> at …", closed on the fixture's own tmux server
 const closeWindow = (F, made) => execFileSync('tmux', ['kill-window', '-t', `=${/ in (\S+) at /.exec(made)[1]}`], { env: F.env({}), stdio: 'ignore' });
 const ticketJson = (id) => JSON.stringify({ title: id, feature: 'chores', component: 'ch', kind: 'chore', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: [`ch/${id}/**`], done_when: ['the tidy check passes in CI'] });
@@ -876,7 +877,7 @@ test('home: a new ticket\'s worktree starts from origin, not from local refs', a
       const b = before('git-second-X6', `*' read-tree '*`, () => `sh '${other}'`);
       write(other, `cd '${old}' && PATH='${process.env.PATH}' '${process.execPath}' docs/devteam/scripts/devteam.mjs worker ch-79-j --resume >'${other}.out' 2>&1\necho "exit $?" >>'${other}.out'\n`);
       const r = run(old, ['worker', 'ch-79-j', '--resume'], b.env);
-      const said = fs.readFileSync(`${other}.out`, 'utf8');
+      const said = cliRead(fs.readFileSync, fs, `${other}.out`, 'utf8');
       assert.match(said, /ch-79-j's start isn't finished, so nothing was started/, `X6: ${said}`);
       assert.equal(r.status, 0, `X6: the first starts: ${r.err}`);
       assert.equal(git(['rev-parse', 'HEAD'], wt('ch-79-j')), main, 'X6: at origin\'s main');
@@ -949,7 +950,7 @@ test('home: a new ticket\'s worktree starts from origin, not from local refs', a
     const otherStart = (id, tag) => `PATH='${process.env.PATH}' '${process.execPath}' docs/devteam/scripts/devteam.mjs worker ${id} --resume >'${F.base}/start-${tag}.out' 2>&1 || exit 3`;
     const kept = (id, tag, r) => {
       assert.notEqual(r.status, 0, `${tag}: A refused: ${r.out}`);
-      assert.equal(fs.readFileSync(path.join(F.base, `other-${tag}.sh.out`), 'utf8'), '', `${tag}: the other ran`);
+      assert.equal(cliRead(fs.readFileSync, fs, path.join(F.base, `other-${tag}.sh.out`), 'utf8'), '', `${tag}: the other ran`);
       assert.ok(fs.existsSync(path.join(wt(id), 'unsaved.txt')), `${tag}: the file stays`);
       assert.match(r.err, /while it was made, so the undo left it, and ticket\/.* at [0-9a-f]{8}: look in it before resuming it/, `${tag}: says so: ${r.err}`);
     };
@@ -1019,7 +1020,7 @@ test('home: a new ticket\'s worktree starts from origin, not from local refs', a
       fs.chmodSync(path.join(bin, 'git'), 0o755);
       const r = run(old, ['worker', 'ch-58-v', '--resume'], { ...SUP, PATH: `${bin}${path.delimiter}${process.env.PATH}` });
       assert.ok(fs.existsSync(path.join(bin, 'said')), 'X29: it was unlocked');
-      assert.match(fs.readFileSync(path.join(F.base, 'start-X29.out'), 'utf8'), /resumed worker ch-58-v/, 'X29: the other start resumed there');
+      assert.match(cliRead(fs.readFileSync, fs, path.join(F.base, 'start-X29.out'), 'utf8'), /resumed worker ch-58-v/, 'X29: the other start resumed there');
       assert.notEqual(r.status, 0, `X29: the first refused: ${r.out}`);
       assert.equal(git(['diff', '--cached', '--name-only'], wt('ch-58-v')), '', 'X29: no reversions staged under the other start');
       assert.equal(git(['rev-parse', 'HEAD'], wt('ch-58-v')), at, 'X29: the branch where it was');
@@ -1121,7 +1122,7 @@ test('home: a new ticket\'s worktree starts from origin, not from local refs', a
       ticket('ch-64-i');
       const r = withHook('git worktree unlock "$(pwd)" && git worktree lock --reason mine "$(pwd)"', () => run(old, ['worker', 'ch-64-i'], SUP));
       assert.equal(r.status, 0, `X18: started: ${r.err}`);
-      assert.equal(fs.readFileSync(path.join(old, '.git/worktrees/ch-64-i/locked'), 'utf8').trim(), 'mine', 'X18: the hook\'s lock stays');
+      assert.equal(cliRead(fs.readFileSync, fs, path.join(old, '.git/worktrees/ch-64-i/locked'), 'utf8').trim(), 'mine', 'X18: the hook\'s lock stays');
     });
     await t.test('X19: a post-checkout hook that unlocks the worktree and fails: the words don\'t say to resume it', tmux, () => {
       const { at } = behind('ch-65-j', 'X19');
@@ -1142,7 +1143,7 @@ test('home: a new ticket\'s worktree starts from origin, not from local refs', a
       assert.ok(fs.existsSync(path.join(wt('ch-67-l'), 'unsaved.txt')), 'X21: the file stays');
       assert.match(r.err, /while it was made, so the undo left it, and ticket\/.* at [0-9a-f]{8}: look in it before resuming it/, `X21: says so: ${r.err}`);
       assert.equal(git(['rev-parse', 'HEAD'], wt('ch-67-l')), at, 'X21: the branch where it was');
-      assert.equal(fs.readFileSync(path.join(old, '.git/worktrees/ch-67-l/locked'), 'utf8').trim(), 'mine', 'X21: the hook\'s lock stays');
+      assert.equal(cliRead(fs.readFileSync, fs, path.join(old, '.git/worktrees/ch-67-l/locked'), 'utf8').trim(), 'mine', 'X21: the hook\'s lock stays');
       assert.ok(!fs.existsSync(path.join(old, '.git/worktrees/ch-67-l/devteam-start-filling')), 'X21: no mark left, the branch never moved');
       const again = run(old, ['worker', 'ch-67-l', '--resume'], SUP);
       assert.equal(again.status, 0, `X21: the retry resumes at the old commit: ${again.err}`);
@@ -1156,7 +1157,7 @@ test('home: a new ticket\'s worktree starts from origin, not from local refs', a
       behind('ch-69-n', 'X23');
       const r = underTheFill('ch-69-n', 'X23', `git worktree unlock '${wt('ch-69-n')}' && echo keep > '${wt('ch-69-n')}/unsaved.txt' && ${otherStart('ch-69-n', 'X23')}`);
       kept('ch-69-n', 'X23', r);
-      assert.match(fs.readFileSync(path.join(F.base, 'start-X23.out'), 'utf8'), /ch-69-n's start isn't finished, so nothing was started: the worktree .* may not have checked out its files/, 'X23: the other start is refused');
+      assert.match(cliRead(fs.readFileSync, fs, path.join(F.base, 'start-X23.out'), 'utf8'), /ch-69-n's start isn't finished, so nothing was started: the worktree .* may not have checked out its files/, 'X23: the other start is refused');
     });
     await t.test('X24: an undo leaves a worktree another start of the same name is making', tmux, () => {
       behind('ch-97-b', 'X24');
@@ -1192,7 +1193,7 @@ test('home: a new ticket\'s worktree starts from origin, not from local refs', a
       const b = before('git-second-X12', `*' read-tree '*`, () => `sh '${other}'`);
       write(other, `cd '${old}' && PATH='${process.env.PATH}' '${process.execPath}' docs/devteam/scripts/devteam.mjs worker ch-91-v --resume >/dev/null 2>'${other}.err'; true\n`);
       ok(old, ['worker', 'ch-91-v', '--resume'], b.env);
-      assert.throws(() => cleared(fs.readFileSync(`${other}.err`, 'utf8'), 'X12'), /is not locked/, 'X12: refused');
+      assert.throws(() => cleared(cliRead(fs.readFileSync, fs, `${other}.err`, 'utf8'), 'X12'), /is not locked/, 'X12: refused');
       assert.equal(git(['rev-parse', 'HEAD'], wt('ch-91-v')), main, 'X12: still there');
     });
     await t.test('P4: a branch named refs/remotes/origin/<branch> isn\'t read as the tracking ref', tmux, () => {

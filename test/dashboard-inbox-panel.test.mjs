@@ -2,7 +2,7 @@
 // by th=inbox, holding the one Inbox element (#th-inbox) moved out of <main>. Headless Chrome against a
 // real dashboard on a project of its own (inboxFixture, spec §3), skipped where Chrome can't be driven,
 // as the kit's other Chrome tests are.
-import { test } from 'node:test';
+import { test as nodeTest } from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,6 +10,28 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { PORTS, bareProject, dashboardOnFreePort, inboxFixture, threadsFixture, until } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
+
+// kit-1003: threads-core runs as apps/dashboard/lib-dist/ modules, the port of the dashboard page's threads-core block;
+// with no lib-dist/, every test skips locally; under CI the file fails
+const LIB = new URL('../apps/dashboard/lib-dist/', import.meta.url);
+const UNBUILT = fs.existsSync(LIB) ? false : 'build apps/dashboard first (npm run build)';
+if (UNBUILT && process.env.CI) throw new Error(UNBUILT);
+const test = (name, o, fn) => { if (typeof o === 'function') { fn = o; o = {}; } return nodeTest(name, UNBUILT ? { ...o, skip: UNBUILT } : o, fn); };
+// the lib wired with threadsCoreState alone, as the block loaded by itself in vm: the names the vm context held
+const threadsCore = async () => {
+  const lib = await import(new URL('lib/threads-core-rules.js', LIB).href);
+  const { threadsCoreState } = await import(new URL('views/threads-core/state.js', LIB).href);
+  lib.wireThreadsCore({ threadsCoreState });
+  return { ...threadsCoreState, ...lib, threadsCoreState };
+};
+// another view's statement, as the built app has it (ruling m-20261128-085239616-supervisor): the text of the one
+// lib-dist/lib/ module that holds it; until that view is ported (kit-1004, kit-1005), none does
+const libSlice = (marker, what) => {
+  const dir = new URL('lib/', LIB);
+  const hits = fs.readdirSync(dir).filter((f) => f.endsWith('.js') && fs.readFileSync(new URL(f, dir), 'utf8').includes(marker));
+  assert.equal(hits.length, 1, `${what}: ${marker} in exactly one apps/dashboard/lib-dist/lib/ module`);
+  return fs.readFileSync(new URL(hits[0], dir), 'utf8');
+};
 
 const SKIP = canDrive ? false : 'needs Chrome and a Node with WebSocket';
 
@@ -329,9 +351,10 @@ test('the Inbox in the panel', { skip: SKIP, timeout: 600000 }, async (t) => {
     }
     // both are redirects, read from the table inside the shell-routes block, after devteam-shell-js
     assert.deepEqual(await p.ev("[SHELL_ROUTES.redirects.inbox, SHELL_ROUTES.redirects.questions]"), ['overview?th=inbox', 'overview?th=inbox']);
-    const file = fs.readFileSync(new URL('../docs/devteam/dashboard/index.html', import.meta.url), 'utf8');
-    const shellEnd = file.indexOf('/* devteam-shell-js end */'), start = file.indexOf('/* shell-routes start */'), end = file.indexOf('/* shell-routes end */');
-    assert.ok(shellEnd > 0 && start > shellEnd && end > start, 'the shell-routes block, after devteam-shell-js');
+    // the block in the app's source: a module of its own, which the shell view imports (src/views/shell/index.tsx)
+    const file = fs.readFileSync(new URL('../apps/dashboard/src/lib/shell-routes.ts', import.meta.url), 'utf8');
+    const start = file.indexOf('/* shell-routes start */'), end = file.indexOf('/* shell-routes end */');
+    assert.ok(start >= 0 && end > start, 'the shell-routes block, in src/lib/shell-routes.ts');
     const block = file.slice(start, end);
     assert.match(block, /redirects: \{[^}]*\binbox: 'overview\?th=inbox'/, 'inbox in the block\'s redirects');
     assert.match(block, /redirects: \{[^}]*\bquestions: 'overview\?th=inbox'/, 'questions in the block\'s redirects');
@@ -1080,9 +1103,9 @@ test('the Inbox in the panel', { skip: SKIP, timeout: 600000 }, async (t) => {
 
 // askEscCancels, in vm (AC5, ruling m-20261116-041710126): kit-241's paneEscCancels answers for kit-241's four hints.
 test('askEscCancels gives paneEscCancels\'s answers', () => {
-  const html = fs.readFileSync(new URL('../docs/devteam/dashboard/index.html', import.meta.url), 'utf8');
+  const html = libSlice('const askEscCancels =', 'askEscCancels (thread, kit-1005)');
   const at = html.indexOf('const askEscCancels =');
-  assert.ok(at > 0, 'askEscCancels in index.html');
+  assert.ok(at >= 0, 'askEscCancels in apps/dashboard/lib-dist/lib/ (thread, kit-1005)');
   const ctx = vm.createContext({});
   vm.runInContext(`${html.slice(at, html.indexOf('\n', at))}\n;globalThis.f = askEscCancels;`, ctx);
   assert.deepEqual(['Esc to cancel', 'Enter to confirm · Esc to exit', 'Esc to cancel · Esc to quit', 'Enter to confirm'].map((h) => ctx.f(h)), [true, false, false, false]);
@@ -1092,15 +1115,15 @@ test('askEscCancels gives paneEscCancels\'s answers', () => {
 
 // T_HOME and tlHome, in vm (AC4): a question's home is its open card in the Inbox tab (#th-inbox #questions), never
 // the Answered list; other kinds keep their page's section; both fall back to anything main draws.
-test("a question's home is the Inbox tab", () => {
-  const html = fs.readFileSync(new URL('../docs/devteam/dashboard/index.html', import.meta.url), 'utf8');
-  const core = html.slice(html.indexOf('/* threads-core start */'), html.indexOf('/* threads-core end */'));
+test("a question's home is the Inbox tab", async () => {
+  const html = libSlice('function tlHome(', 'tlHome (threads-panel, kit-1004)');
+  const { threadsCoreState, T_HOME } = await threadsCore();
   const at = html.indexOf('function tlHome(');
-  assert.ok(core.length > 500 && at > 0, 'threads-core and tlHome in index.html');
+  assert.ok(at >= 0, 'tlHome in apps/dashboard/lib-dist/lib/ (threads-panel, kit-1004)');
   const fn = html.slice(at, html.indexOf('\n}\n', at) + 2);
   const asked = [];
-  const ctx = vm.createContext({ TextEncoder, URL, CSS: { escape: (s) => s }, document: { querySelector: (sel) => { asked.push(sel); return null; } } });
-  vm.runInContext(`${core}\n${fn}\n;globalThis.api = { T_HOME, tlHome };`, ctx);
+  const ctx = vm.createContext({ threadsCoreState, T_HOME, TextEncoder, URL, CSS: { escape: (s) => s }, document: { querySelector: (sel) => { asked.push(sel); return null; } } });
+  vm.runInContext(`${fn}\n;globalThis.api = { T_HOME, tlHome };`, ctx);
   assert.equal(ctx.api.T_HOME.question, 'inbox');
   assert.equal(ctx.api.tlHome({ kind: 'item', ref: 'question:q-1' }), null);
   assert.deepEqual(asked, ['#th-inbox #questions [data-subject="question:q-1"]', 'main [data-subject="question:q-1"]']);

@@ -19,6 +19,7 @@ import vm from 'node:vm';
 import zlib from 'node:zlib';
 import { kit, bareProject } from './lib/kit.mjs';
 import { startFakeRegistry, FIXTURES, NAME, GITHUB_REPO, packName, releaseUrl } from './lib/fake-registry.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-package-install-'));
 const regs = [];
@@ -31,7 +32,7 @@ after(async () => {
 let n = 0;
 const scratch = (name) => { const d = path.join(tmp, `${++n}-${name}`); fs.mkdirSync(d, { recursive: true }); return d; };
 const g = (args, cwd) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-const integrityOf = (version) => `sha512-${crypto.createHash('sha512').update(fs.readFileSync(path.join(FIXTURES, 'registry', `devteam-${version}.tgz`))).digest('base64')}`;
+const integrityOf = (version) => `sha512-${crypto.createHash('sha512').update(cliRead(fs.readFileSync, fs, path.join(FIXTURES, 'registry', `devteam-${version}.tgz`))).digest('base64')}`;
 const folderOf = (version) => `${version}-${Buffer.from(integrityOf(version).slice(7), 'base64').toString('hex').slice(0, 12)}`;
 const L1 = '0.101.0', L2 = '1.0.0';
 const F1 = folderOf(L1), F2 = folderOf(L2);
@@ -103,13 +104,13 @@ async function instance(name, { pin = L1, source = null, settings = null } = {})
   const origin = path.join(base, 'origin.git');
   const root = bareProject(base, 'pkg');
   const f = path.join(root, 'docs', 'devteam', 'scripts', 'devteam.mjs');
-  const src = fs.readFileSync(f, 'utf8');
+  const src = cliRead(fs.readFileSync, fs, f, 'utf8');
   const at = 'function cmdPackage() {\n';
   assert.equal(src.split(at).length, 2, 'the kit declares cmdPackage once');
   fs.writeFileSync(f, src.replace(at, () => `${at}${PROBE}`));
   if (source || settings) {
     const sf = path.join(root, 'docs', 'devteam', 'project', 'settings.md');
-    const txt = fs.readFileSync(sf, 'utf8');
+    const txt = cliRead(fs.readFileSync, fs, sf, 'utf8');
     const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
     const j = JSON.parse(m[1]);
     if (source) j.package_source = source;
@@ -127,7 +128,7 @@ async function instance(name, { pin = L1, source = null, settings = null } = {})
   const dt = (args, extra = {}) => {
     fs.writeFileSync(fsLog, '');
     const r = spawnSync(process.execPath, [f, ...args], { cwd: root, env: { ...env, DT_FS_LOG: fsLog, ...extra }, encoding: 'utf8', timeout: 300000 });
-    return { status: r.status, signal: r.signal, stdout: r.stdout ?? '', stderr: r.stderr ?? '', fs: fs.readFileSync(fsLog, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) };
+    return { status: r.status, signal: r.signal, stdout: r.stdout ?? '', stderr: r.stderr ?? '', fs: cliRead(fs.readFileSync, fs, fsLog, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) };
   };
   const pinTo = (version) => {
     const r = dt(['package', 'pin', `v${version}`]);
@@ -143,12 +144,12 @@ async function instance(name, { pin = L1, source = null, settings = null } = {})
 }
 const current = (tree) => { try { return fs.readlinkSync(path.join(tree, 'current')); } catch { return null; } };
 const listing = (tree) => (fs.existsSync(tree) ? fs.readdirSync(tree).sort() : []);
-const record = (dir) => JSON.parse(fs.readFileSync(path.join(dir, 'verified.json'), 'utf8'));
+const record = (dir) => JSON.parse(cliRead(fs.readFileSync, fs, path.join(dir, 'verified.json'), 'utf8'));
 // a fixture folder copied into a tree under a name of the test's
 const seed = (tree, from, as = path.basename(from)) => { fs.mkdirSync(tree, { recursive: true }); fs.cpSync(from, path.join(tree, as), { recursive: true }); };
 const seedCurrent = (tree, name) => fs.symlinkSync(name, path.join(tree, 'current'));
 // packagePinPair, loaded alone (as test/package-pin.test.mjs loads it)
-const SRC = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+const SRC = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
 const packagePinPair = (() => {
   const a = SRC.indexOf('\nfunction packagePinPair(');
   return vm.runInContext(`${SRC.slice(a, SRC.indexOf('\n}\n', a) + 2)}\npackagePinPair`, vm.createContext({}));
@@ -174,7 +175,7 @@ test('I1 package install installs main\'s pin through npmRun into .kit/<version>
   const rec = record(dir);
   assert.deepEqual(Object.keys(rec), ['v', 'name', 'version', 'layout', 'integrity', 'integrity_ok', 'provenance_ok', 'provenance', 'at'], 'I1 verified.json holds its fields in order');
   assert.deepEqual({ ...rec, at: null }, { v: 1, name: NAME, version: L1, layout: 1, integrity: integrityOf(L1), integrity_ok: true, provenance_ok: true, provenance: { repo: REPO, workflow: '.github/workflows/release.yml', ref: `refs/tags/v${L1}`, commit: UP.commits[L1] }, at: null }, 'I1 verified.json says both checks passed, with the provenance');
-  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'node_modules', ...NAME.split('/'), 'package.json'), 'utf8')).version, L1, 'I1 the package is installed');
+  assert.equal(JSON.parse(cliRead(fs.readFileSync, fs, path.join(dir, 'node_modules', ...NAME.split('/'), 'package.json'), 'utf8')).version, L1, 'I1 the package is installed');
   // through npmRun: ci and audit, each in the step's own folder beside the destination, each kept the rules
   const calls = t.reg.calls().filter((c) => c.argv[0] === 'ci' || c.argv[0] === 'audit');
   assert.deepEqual(calls.map((c) => [c.argv[0], c.status]), [['ci', 0], ['audit', 0]], 'I1 npm ci then npm audit signatures, each once, each passing the fake npm\'s calling rules');
@@ -322,7 +323,7 @@ test('I9 package install --version v --into <dir> works with no project (the box
   assert.equal(r.status, 0, `I9 exit 0 (${r.stdout}${r.stderr})`);
   const rec = record(into);
   assert.deepEqual([rec.version, rec.integrity, rec.integrity_ok, rec.provenance_ok, rec.provenance.repo, rec.provenance.commit], [L1, integrityOf(L1), true, true, REPO, UP.commits[L1]], 'I9 verified, its provenance the kit\'s own upstream');
-  assert.equal(JSON.parse(fs.readFileSync(path.join(into, 'node_modules', ...NAME.split('/'), 'package.json'), 'utf8')).version, L1, 'I9 installed in the folder itself');
+  assert.equal(JSON.parse(cliRead(fs.readFileSync, fs, path.join(into, 'node_modules', ...NAME.split('/'), 'package.json'), 'utf8')).version, L1, 'I9 installed in the folder itself');
   assert.equal(fs.existsSync(path.join(opt, '.kit')), false, 'I9 no .kit made');
   assert.equal(fs.existsSync(path.join(base, '.new-alpha-1-deadbeef')), false, 'I9 a stopped run\'s folder beside it removed');
 });
@@ -446,8 +447,8 @@ test('G1 a GitHub-form pin: the kit fetches the pack once, npm ci installs that 
   assert.equal(r.status, 0, `G1 exit 0 (${r.stdout}${r.stderr})`);
   const dir = path.join(t.kitTree, F1);
   assert.equal(current(t.kitTree), F1, 'G1 current names the folder');
-  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'node_modules', ...NAME.split('/'), 'package.json'), 'utf8')).version, L1, 'G1 node_modules/<name>/ installed');
-  for (const f of ['package.json', 'package-lock.json']) assert.equal(fs.readFileSync(path.join(dir, f), 'utf8'), main[f], `G1 the folder keeps the committed ${f}`);
+  assert.equal(JSON.parse(cliRead(fs.readFileSync, fs, path.join(dir, 'node_modules', ...NAME.split('/'), 'package.json'), 'utf8')).version, L1, 'G1 node_modules/<name>/ installed');
+  for (const f of ['package.json', 'package-lock.json']) assert.equal(cliRead(fs.readFileSync, fs, path.join(dir, f), 'utf8'), main[f], `G1 the folder keeps the committed ${f}`);
   const rec = record(dir);
   assert.deepEqual(Object.keys(rec), ['v', 'name', 'version', 'layout', 'integrity', 'integrity_ok', 'provenance_ok', 'provenance', 'at'], 'G1 verified.json: the same v1 fields');
   assert.deepEqual({ ...rec, at: null }, { v: 1, name: NAME, version: L1, layout: 1, integrity: integrityOf(L1), integrity_ok: true, provenance_ok: true, provenance: { repo: REPO, workflow: '.github/workflows/release.yml', ref: `refs/tags/v${L1}`, commit: UP.commits[L1] }, at: null }, 'G1 verified.json says both checks passed');
@@ -537,7 +538,7 @@ test('G6 a layout-2 GitHub-form install also goes into the hub tree, from the sa
   assert.equal(current(t.hubTree), F2, 'G6 the hub\'s current switched');
   const rec = record(path.join(t.hubTree, F2));
   assert.equal(rec.integrity_ok && rec.provenance_ok && rec.version === L2, true, 'G6 the hub folder verified');
-  assert.equal(fs.readFileSync(path.join(t.hubTree, F2, 'package-lock.json'), 'utf8'), ghPair(L2, 2)['package-lock.json'], 'G6 the hub folder keeps the GitHub-form pair');
+  assert.equal(cliRead(fs.readFileSync, fs, path.join(t.hubTree, F2, 'package-lock.json'), 'utf8'), ghPair(L2, 2)['package-lock.json'], 'G6 the hub folder keeps the GitHub-form pair');
   assert.equal(ciCalls(t).length, 2, 'G6 npm ci in .kit and in the hub');
   assert.equal(asked(t.reg).packs.length - before, 1, 'G6 the pack fetched once for both');
 });
@@ -596,7 +597,7 @@ async function box(name, { githubFail = null, fail = null } = {}) {
   const opt = path.join(base, 'opt', 'kit');
   fs.cpSync(kit, opt, { recursive: true, filter: (p) => !/[\\/](project|run)([\\/]|$)/.test(p.slice(kit.length)) });
   const kf = path.join(opt, 'scripts', 'devteam.mjs');
-  fs.writeFileSync(kf, fs.readFileSync(kf, 'utf8').replace('function cmdPackage() {\n', () => `function cmdPackage() {\n${PROBE}`));
+  fs.writeFileSync(kf, cliRead(fs.readFileSync, fs, kf, 'utf8').replace('function cmdPackage() {\n', () => `function cmdPackage() {\n${PROBE}`));
   const cwd = path.join(base, 'cwd');
   fs.mkdirSync(cwd);
   const reg = await registry();
@@ -606,7 +607,7 @@ async function box(name, { githubFail = null, fail = null } = {}) {
   const run = (args, env = reg.env(clean())) => {
     fs.writeFileSync(fsLog, '');
     const r = spawnSync(process.execPath, [kf, 'package', 'install', ...args], { cwd, env: { ...env, DT_FS_LOG: fsLog }, encoding: 'utf8', timeout: 300000 });
-    return { status: r.status, out: `${r.stdout}${r.stderr}`, fs: fs.readFileSync(fsLog, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) };
+    return { status: r.status, out: `${r.stdout}${r.stderr}`, fs: cliRead(fs.readFileSync, fs, fsLog, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) };
   };
   return { base, reg, run, into: path.join(base, 'alpha') };
 }
@@ -619,7 +620,7 @@ test('G9 package install --into takes --source github|npm (default npm, any othe
   assert.equal(r.status, 0, `G9 github: exit 0 (${r.out})`);
   const rec = record(b.into);
   assert.deepEqual([rec.version, rec.integrity, rec.integrity_ok, rec.provenance_ok, rec.provenance.repo], [L1, integrityOf(L1), true, true, REPO], 'G9 github: verified');
-  assert.equal(fs.readFileSync(path.join(b.into, 'package-lock.json'), 'utf8'), ghPair(L1, 1)['package-lock.json'], 'G9 github: the folder\'s pair is the GitHub form');
+  assert.equal(cliRead(fs.readFileSync, fs, path.join(b.into, 'package-lock.json'), 'utf8'), ghPair(L1, 1)['package-lock.json'], 'G9 github: the folder\'s pair is the GitHub form');
   assert.deepEqual(b.reg.calls().map((c) => c.argv[0]).filter((a) => a !== '--version'), ['ci'], 'G9 github: npm ci only, no npm view, no audit');
   assert.deepEqual(asked(b.reg).tarballs, [], 'G9 github: nothing asked of the registry');
   assert.deepEqual(fs.readdirSync(b.base).filter((n) => n.startsWith('.new-')), ['.new-alpha-2-1-deadbeef'], 'G9 its own leftovers removed, another destination\'s kept');
@@ -676,15 +677,15 @@ test('G11 the fake npm\'s ci takes a file: tarball in its folder: the integrity\
     return { ...r, d };
   };
   const n0 = reg.requests().length;
-  const ok = run(fs.readFileSync(path.join(FIXTURES, 'registry', `devteam-${L1}.tgz`)));
+  const ok = run(cliRead(fs.readFileSync, fs, path.join(FIXTURES, 'registry', `devteam-${L1}.tgz`)));
   assert.equal(ok.status, 0, `G11 the integrity's bytes: exit 0 (${ok.stderr})`);
-  assert.equal(JSON.parse(fs.readFileSync(path.join(ok.d, 'node_modules', ...NAME.split('/'), 'package.json'), 'utf8')).version, L1, 'G11 installed');
+  assert.equal(JSON.parse(cliRead(fs.readFileSync, fs, path.join(ok.d, 'node_modules', ...NAME.split('/'), 'package.json'), 'utf8')).version, L1, 'G11 installed');
   assert.equal(reg.requests().length, n0, 'G11 nothing asked of the registry');
-  const bad = run(fs.readFileSync(path.join(FIXTURES, 'registry', `devteam-${L2}.tgz`)));
+  const bad = run(cliRead(fs.readFileSync, fs, path.join(FIXTURES, 'registry', `devteam-${L2}.tgz`)));
   assert.equal(bad.status, 1, 'G11 other bytes: exit 1');
   assert.match(bad.stderr, /npm error code EINTEGRITY/, `G11 other bytes: EINTEGRITY (${bad.stderr})`);
   assert.equal(fs.existsSync(path.join(bad.d, 'node_modules')), false, 'G11 other bytes: nothing installed');
-  const off = run(fs.readFileSync(path.join(FIXTURES, 'registry', `devteam-${L1}.tgz`)), { offline: true });
+  const off = run(cliRead(fs.readFileSync, fs, path.join(FIXTURES, 'registry', `devteam-${L1}.tgz`)), { offline: true });
   assert.equal(off.status, 0, `G11 offline, the file installs (${off.stderr})`);
   const n1 = reg.requests().length;
   const cold = run(null, { offline: true, registry: true });

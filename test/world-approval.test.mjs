@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { json, kit as KIT, line, write } from './lib/kit.mjs';
 import { fixture, SUP } from './lib/next-step-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const P = 'docs/devteam/project';
 const FILES = {
@@ -241,14 +242,14 @@ test('one PR, one --approved: a PR changing two of strategy.md, self.md and exte
 });
 
 test('the rules say it: owner_only, the authority rows, the pinned link\'s description and supervisor.md', () => {
-  const C = fs.readFileSync(path.join(KIT, 'governance/constitution.md'), 'utf8');
+  const C = cliRead(fs.readFileSync, fs, path.join(KIT, 'governance/constitution.md'), 'utf8');
   const L = json(/`{3}json devteam\s*\n([\s\S]*?)\n`{3}/.exec(C)[1]);
   for (const c of ['self-change', 'exterior-change', 'strategy-change']) assert.ok(L.owner_only.includes(c), `DW3 ${c} is owner_only`);
   for (const [f, c] of [['self.md', 'self-change'], ['exterior.md', 'exterior-change']]) assert.ok(C.split('\n').some((l) => l.startsWith('| ') && l.includes(`\`project/${f}\``) && l.includes('| owner |') && l.includes(`\`${c}\``)), `DW3 an authority row for project/${f}`);
-  const S = json(fs.readFileSync(path.join(KIT, 'schema/log.schema.json'), 'utf8'));
+  const S = json(cliRead(fs.readFileSync, fs, path.join(KIT, 'schema/log.schema.json'), 'utf8'));
   const blob = JSON.stringify(S).match(/"blob":\{"type":"string","pattern":"[^"]*","description":"([^"]*)"/)[1];
   for (const w of ['strategy-change', 'self-change', 'exterior-change', 'project/self.md', 'project/exterior.md']) assert.ok(blob.includes(w), `DW3 the pinned link's description names ${w}`);
-  const sup = fs.readFileSync(path.join(KIT, 'process/supervisor.md'), 'utf8');
+  const sup = cliRead(fs.readFileSync, fs, path.join(KIT, 'process/supervisor.md'), 'utf8');
   const sec = /\n### Self and exterior changes\n([\s\S]*?)(?=\n## )/.exec(sup)?.[1];
   assert.ok(sec, 'DW4 supervisor.md has ### Self and exterior changes');
   assert.ok(sup.indexOf('### Self and exterior changes') > sup.indexOf('## 6. Questions to the owner') && sup.indexOf('### Self and exterior changes') < sup.indexOf('## 7.'), 'DW4 at the end of §6');

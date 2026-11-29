@@ -7,6 +7,7 @@ import path from 'node:path';
 import { kit, dashboardOnFreePort, until, threadsFixture } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 import { soonIn, POLL_FAST, landArtifact, VIEWER_MOCK, LIE_CAP, OWN_MESSAGES } from './lib/dashboard-page.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // An artifact to point at: a button at a known spot on a tall page, and scripts of its own that run
 // beside the lens, say they ran, repeat what the viewer sends it, lie about a hit, say Shift is down,
@@ -48,7 +49,7 @@ addEventListener('message', (e) => { const m = e.data; if (e.source === parent &
 };
 
 test('every item the dashboard draws says what it is; a question asked in a thread links to it; an answer from a thread says so', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 180000 }, async (t) => {
-  const html = fs.readFileSync(path.join(kit, 'dashboard/index.html'), 'utf8');
+  const html = cliRead(fs.readFileSync, fs, path.join(kit, 'dashboard/index.html'), 'utf8');
   for (const type of ['goal', 'question', 'ticket', 'planner', 'observation', 'problem', 'lesson', 'act', 'preview', 'artifact']) assert.match(html, new RegExp(`subj\\('${type}'`), `the ${type} renderer marks its item`);
   // kit-96: the Decide table's rows (decRows) mark their kind through decSubject
   assert.match(html, /const kind = decSubject\(r\);[\s\S]{0,300}subj\(kind, r\.id/, 'and the Decide table, by kind');

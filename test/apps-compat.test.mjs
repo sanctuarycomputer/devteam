@@ -13,11 +13,12 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { canDrive, openChrome, cleanup } from './lib/chrome.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(here, '..');
 const APP_NAMES = ['dashboard', 'hub'];
-const compatOf = (a) => fs.readFileSync(path.join(ROOT, 'apps', a, 'COMPAT.md'), 'utf8');
+const compatOf = (a) => cliRead(fs.readFileSync, fs, path.join(ROOT, 'apps', a, 'COMPAT.md'), 'utf8');
 // the port plan's view names (APPS.md, COMPAT.md)
 const VIEWS = {
   dashboard: ['shell', 'data', 'words', 'overview', 'goals', 'board', 'autonomy', 'settings', 'loop', 'peeks', 'peek-kinds', 'review', 'viewer', 'attachments', 'library', 'threads-core', 'threads-panel', 'thread', 'terminal',
@@ -68,11 +69,11 @@ test('C1 each COMPAT.md has its parts, its pages, and only the port plan\'s view
     for (const page of Object.keys(PAGES[a])) for (const g of globalsOf(md, page)) assert.ok(['function', 'value'].includes(g.kind), `${page}: ${g.name} is a function or a value`);
   }
   // written once: APPS.md pins each file's hash, so a hand edit fails here, in CI too (C2 needs the base commit)
-  const appsMd = fs.readFileSync(path.join(ROOT, 'apps', 'dashboard', 'APPS.md'), 'utf8');
+  const appsMd = cliRead(fs.readFileSync, fs, path.join(ROOT, 'apps', 'dashboard', 'APPS.md'), 'utf8');
   for (const a of APP_NAMES) {
     const pinned = new RegExp(`^- \`apps/${a}/COMPAT\\.md\`: sha256 \`([0-9a-f]{64})\`$`, 'm').exec(appsMd)?.[1];
     assert.ok(pinned, `APPS.md pins apps/${a}/COMPAT.md's sha256`);
-    assert.equal(crypto.createHash('sha256').update(fs.readFileSync(path.join(ROOT, 'apps', a, 'COMPAT.md'))).digest('hex'), pinned, `apps/${a}/COMPAT.md is the file APPS.md pins (port tickets don't edit it)`);
+    assert.equal(crypto.createHash('sha256').update(cliRead(fs.readFileSync, fs, path.join(ROOT, 'apps', a, 'COMPAT.md'))).digest('hex'), pinned, `apps/${a}/COMPAT.md is the file APPS.md pins (port tickets don't edit it)`);
   }
   const poll = section(compatOf('dashboard'), 'The poll');
   assert.match(poll, /setInterval\(…, POLL_MS\)/, 'the poll: setInterval with POLL_MS');
@@ -92,12 +93,12 @@ test('C2 the scan at COMPAT.md\'s commit writes both files as they are, and each
   const r = spawnSync(process.execPath, ['--max-old-space-size=2048', path.join(ROOT, 'apps', 'dashboard', 'scripts', 'compat-scan.mjs'), '--base', base, '--repo', ROOT, '--check'], { cwd: ROOT, encoding: 'utf8', timeout: 90000, maxBuffer: 1 << 26 });
   assert.equal(r.status, 0, `compat-scan --check: ${r.stderr.trim().split('\n').slice(0, 6).join(' | ')}`.slice(0, 2000));
   // a mistyped mode or two modes: usage, exit 2, and neither file written
-  const before = APP_NAMES.map((a) => fs.readFileSync(path.join(ROOT, 'apps', a, 'COMPAT.md')));
+  const before = APP_NAMES.map((a) => cliRead(fs.readFileSync, fs, path.join(ROOT, 'apps', a, 'COMPAT.md')));
   for (const bad of [['--chek'], ['--check', '--json'], ['--repo']]) {
     const u = spawnSync(process.execPath, [path.join(ROOT, 'apps', 'dashboard', 'scripts', 'compat-scan.mjs'), '--base', base, ...bad], { cwd: ROOT, encoding: 'utf8', timeout: 30000 });
     assert.equal(u.status, 2, `compat-scan --base … ${bad.join(' ')}: usage, exit 2 (${(u.stderr || '').trim().split('\n')[0]})`);
   }
-  assert.deepEqual(APP_NAMES.map((a) => fs.readFileSync(path.join(ROOT, 'apps', a, 'COMPAT.md'))), before, 'a refused run writes neither COMPAT.md');
+  assert.deepEqual(APP_NAMES.map((a) => cliRead(fs.readFileSync, fs, path.join(ROOT, 'apps', a, 'COMPAT.md'))), before, 'a refused run writes neither COMPAT.md');
 });
 
 // A second reading, apart from the scan's and simpler: every id or class a test looks up by name
@@ -161,7 +162,7 @@ const policyFor = (route, hashes, app) => [
 
 // A server for one built app at the root: a route's index.html under its policy, every other exported file as is.
 function serve(out, app) {
-  const hashes = JSON.parse(fs.readFileSync(path.join(out, 'csp-hashes.json'), 'utf8')).pages;
+  const hashes = JSON.parse(cliRead(fs.readFileSync, fs, path.join(out, 'csp-hashes.json'), 'utf8')).pages;
   const server = http.createServer((req, res) => {
     const p = decodeURIComponent(new URL(req.url, 'http://x').pathname);
     const route = p.endsWith('/') ? p : null;
@@ -171,7 +172,7 @@ function serve(out, app) {
     const head = { 'content-type': TYPES[path.extname(file).slice(1)] ?? 'application/octet-stream' };
     if (route) head['content-security-policy'] = policyFor(route, hashes[route] ?? [], app);
     res.writeHead(200, head);
-    res.end(fs.readFileSync(file));
+    res.end(cliRead(fs.readFileSync, fs, file));
   });
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${server.address().port}`, close: () => new Promise((r) => server.close(r)) })));
 }
@@ -181,7 +182,7 @@ const WATCH = "window.__cspv = []; document.addEventListener('securitypolicyviol
 const hydrated = (view, ported) => `(() => { const e = document.querySelector('${ported ? `[data-view="${view}"]` : '[data-view]'}'); return !!e && Object.keys(e).some((k) => k.startsWith('__reactFiber')); })()`;
 // a route's own root-view file, and whether it is still the stub (each route on its own: rulings a-20261127-085033872, a-20261127-085501674)
 const rootFile = (a, view) => ['tsx', 'ts'].map((x) => path.join(ROOT, 'apps', a, 'src/views', view, `index.${x}`)).find(fs.existsSync);
-const isStub = (f) => fs.readFileSync(f, 'utf8').startsWith('// apps-src@1 view stub: ');
+const isStub = (f) => cliRead(fs.readFileSync, fs, f, 'utf8').startsWith('// apps-src@1 view stub: ');
 
 test('C3 each route of each built app hydrates its root view under its hashed policy, with no violation; COMPAT globals not yet on the page are reported', { skip: skipChrome, timeout: 120000 }, async (t) => {
   const later = cleanup(t);
@@ -234,7 +235,7 @@ test('C3 each route of each built app hydrates its root view under its hashed po
 
 // the apps-serve policy builder's own text, from servePage.mjs between its marker lines, run on its own (C5, C6)
 const treeBuild = () => {
-  const t = fs.readFileSync(path.join(ROOT, 'test', 'split', 'overlay', 'apps-serve', 'overrides', 'servePage.mjs'), 'utf8');
+  const t = cliRead(fs.readFileSync, fs, path.join(ROOT, 'test', 'split', 'overlay', 'apps-serve', 'overrides', 'servePage.mjs'), 'utf8');
   const text = /\n[ \t]*\/\/ policy builder start\n([\s\S]*?)\n[ \t]*\/\/ policy builder end\n/.exec(t)?.[1];
   assert.ok(text, 'servePage.mjs has the policy builder between its marker lines');
   return new Function(`${text}\nreturn build;`)();
@@ -255,7 +256,7 @@ test("C5 policyFor names exactly the origins the tree's policy builder gives the
 // the dashboard's base) and under policyFor's for the dashboard's /: no violation, and Terminal is defined (kit-1077).
 // It needs the network (jsdelivr), as C3 does for the shell's fonts.
 test("C6 index.html's xterm.js loads, integrity-checked, under the tree's dashboard policy and policyFor's, with no violation", { skip: canDrive ? false : 'no Chrome here', timeout: 60000 }, async (t) => {
-  const page = fs.readFileSync(path.join(ROOT, 'docs', 'devteam', 'dashboard', 'index.html'), 'utf8');
+  const page = cliRead(fs.readFileSync, fs, path.join(ROOT, 'docs', 'devteam', 'dashboard', 'index.html'), 'utf8');
   const m = /\nconst TERM_LIB = \{\n {2}js: '([^']+)', jsSri: '([^']+)',\n {2}css: '([^']+)', cssSri: '([^']+)',/.exec(page);
   assert.ok(m, "index.html's TERM_LIB names xterm.js and its CSS, each with its integrity");
   const [, js, jsSri, css, cssSri] = m;

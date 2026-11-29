@@ -13,6 +13,7 @@ import { monoFixture, until, sessionOf } from './lib/kit.mjs';
 import { startSites } from './lib/sites.mjs';
 import { canDrive, chromePath } from './lib/chrome.mjs';
 import { validate } from './fixtures/browser/check.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // CI's Node 22 and 24 jobs have Chrome: there the file must run, never skip.
 const mustRun = !!process.env.CI && Number(process.versions.node.split('.')[0]) >= 22;
@@ -61,7 +62,7 @@ function testBrowserPids() {
   if (!fs.existsSync('/proc')) return [];
   const pids = [];
   for (const d of fs.readdirSync('/proc').filter((x) => /^\d+$/.test(x))) {
-    let cmd; try { cmd = fs.readFileSync(`/proc/${d}/cmdline`, 'utf8'); } catch { continue; }
+    let cmd; try { cmd = cliRead(fs.readFileSync, fs, `/proc/${d}/cmdline`, 'utf8'); } catch { continue; }
     if (homes.some((h) => cmd.includes(`--user-data-dir=${path.join(h, '.devteam', 'browser')}${path.sep}`))) pids.push(Number(d));
   }
   return pids;
@@ -101,14 +102,14 @@ after(async () => {
 // Alive as the spec means it: kill(pid, 0) works and the process isn't a zombie.
 function alive(pid) {
   try { process.kill(pid, 0); } catch (err) { if (err.code !== 'EPERM') return false; }
-  try { const st = fs.readFileSync(`/proc/${pid}/stat`, 'utf8'); return st.slice(st.lastIndexOf(')') + 2)[0] !== 'Z'; } catch { return false; }
+  try { const st = cliRead(fs.readFileSync, fs, `/proc/${pid}/stat`, 'utf8'); return st.slice(st.lastIndexOf(')') + 2)[0] !== 'Z'; } catch { return false; }
 }
 const sessionName = (P) => sessionOf(P.old, P.name);
 // Every control secret a test reads, for J2.
 const secrets = new Set();
-const readState = (P) => { const s = JSON.parse(fs.readFileSync(P.state, 'utf8')); if (s.control_secret) secrets.add(s.control_secret); return s; };
-const previewRec = (P, name) => JSON.parse(fs.readFileSync(path.join(P.old, 'docs', 'devteam', 'run', 'previews', `${name}.json`), 'utf8'));
-const cmdline = (pid) => fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean);
+const readState = (P) => { const s = JSON.parse(cliRead(fs.readFileSync, fs, P.state, 'utf8')); if (s.control_secret) secrets.add(s.control_secret); return s; };
+const previewRec = (P, name) => JSON.parse(cliRead(fs.readFileSync, fs, path.join(P.old, 'docs', 'devteam', 'run', 'previews', `${name}.json`), 'utf8'));
+const cmdline = (pid) => cliRead(fs.readFileSync, fs, `/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean);
 // Starts run one at a time across the file, so two projects' daemons never start together and pick
 // the same free view port before either binds it. ms is the start's own.
 let starting = Promise.resolve();
@@ -299,7 +300,7 @@ test('L2 a live owner\'s lock, or a garbage token, is not taken', opts, async ()
       const r = await startCli(q, { DEVTEAM_TEST_BROWSER_LOCK_WAIT_MS: '2000' });
       assert.equal(r.status, 1, `start with owner ${token} exited ${r.status}`);
       assert.match(r.err, /timed out waiting/);
-      assert.equal(fs.readFileSync(path.join(startLock(q), 'owner'), 'utf8'), token, 'the planted token is still in place');
+      assert.equal(cliRead(fs.readFileSync, fs, path.join(startLock(q), 'owner'), 'utf8'), token, 'the planted token is still in place');
       fs.rmSync(startLock(q), { recursive: true, force: true });
     }
   } finally {
@@ -330,7 +331,7 @@ test('L3 a dead owner\'s lock that can\'t be taken still times out; one that can
     assert.equal(r.status, 1, `start exited ${r.status}`);
     assert.match(r.err, /timed out waiting/);
     assert.ok(r.ms < 20000, `the refusal took ${r.ms} ms`);
-    assert.equal(fs.readFileSync(path.join(startLock(q), 'owner'), 'utf8'), token, 'the planted token is still in place');
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(startLock(q), 'owner'), 'utf8'), token, 'the planted token is still in place');
     clearStartLocks(q);
     // a read-only lock folder: the rename takes it off its path, the removal fails, and the start goes
     // on rather than throwing (as root the removal works, and this half proves only the start)
@@ -443,7 +444,7 @@ test('K1 run.env reaches the daemon', opts, async () => {
   assert.equal((await statusJson(k)).tabs, 1);
   // T2-4: the daemon keeps only the allow-list, so neither it nor Chrome holds the token. Names only:
   // the environment's values are never printed.
-  const names = (pid) => fs.readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0').filter(Boolean).map((x) => x.slice(0, x.indexOf('=')));
+  const names = (pid) => cliRead(fs.readFileSync, fs, `/proc/${pid}/environ`, 'utf8').split('\0').filter(Boolean).map((x) => x.slice(0, x.indexOf('=')));
   for (const [who, pid] of [['the daemon', s.daemon_pid], ['Chrome', s.chrome_pid]]) {
     const n = names(pid);
     assert.ok(n.includes('DEVTEAM_TEST_BROWSER_ALLOW'), `${who} has the allow-list's names`);
@@ -502,7 +503,7 @@ test('D2 cookies survive stop and start; A5 a fresh tab', opts, async () => {
       assert.match(back.err, /nothing to go back to/);
     }
     assert.ok(await signedIn(p), `signed in after stop and start (remember ${remember})`);
-    assert.equal(JSON.parse(fs.readFileSync(path.join(p.profile, 'Default', 'Preferences'), 'utf8')).session.restore_on_startup, 1);
+    assert.equal(JSON.parse(cliRead(fs.readFileSync, fs, path.join(p.profile, 'Default', 'Preferences'), 'utf8')).session.restore_on_startup, 1);
   }
 });
 
@@ -541,7 +542,7 @@ test('F5 nothing kept in Login Data or Web Data', opts, async (t) => {
     }
     t.diagnostic(`Default/${name}: read as bytes (no node:sqlite, or it wouldn't open)`);
     for (const g of [f, `${f}-journal`, `${f}-wal`].filter((x) => fs.existsSync(x))) {
-      const b = fs.readFileSync(g);
+      const b = cliRead(fs.readFileSync, fs, g);
       three.forEach((v, i) => assert.equal(b.includes(Buffer.from(v)), false, `${path.basename(g)} holds value ${i} of three`));
     }
   }

@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { dashboardOnFreePort, threadsFixture } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 import { soonIn, POLL_FAST } from './lib/dashboard-page.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const J = JSON.stringify;
 const RATE = ['--stake', '1', '--urgency', '1'];
@@ -64,7 +65,7 @@ test('an open question is answered from its side peek, with the Inbox card', { s
   await soon(`document.readyState === 'complete' && !!${el(`q-${Q.card}`)}`, 'the Inbox drawn');
   const open = async (q) => { await p.ev(`location.hash = ${J(`#q/${encodeURIComponent(q)}`)}`); await soon(peekOn(q), `${q}'s peek`); };
   const polls = async (n = 3) => { const at = await p.ev('window.__polls'); await soon(`window.__polls >= ${at + n}`, `${n} polls`); };
-  const answers = (q) => fs.readdirSync(path.join(F.old, 'docs/devteam/run/log')).flatMap((f) => fs.readFileSync(path.join(F.old, 'docs/devteam/run/log', f), 'utf8').split('\n')).filter(Boolean).map((l) => JSON.parse(l)).filter((l) => l.id === q && l.answer !== undefined);
+  const answers = (q) => fs.readdirSync(path.join(F.old, 'docs/devteam/run/log')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.old, 'docs/devteam/run/log', f), 'utf8').split('\n')).filter(Boolean).map((l) => JSON.parse(l)).filter((l) => l.id === q && l.answer !== undefined);
   const posted = (q) => p.ev(`(window.__posts ?? []).filter((x) => x.url === '/api/answer' && JSON.parse(x.body).id === ${J(q)}).length`);
 
   await t.test('AC1: the peek body holds the Inbox card: choices, words field, drop box, Answer', async () => {

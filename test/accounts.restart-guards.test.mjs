@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { findings, fixture, MENU } from './lib/accounts-fixture.mjs';
 import { hasTmux, json, until, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('restarting: a refusal or a failing worktree_setup leaves the old session running', { skip: !hasTmux }, async () => {
   const F = fixture('refuse');
@@ -13,7 +14,7 @@ test('restarting: a refusal or a failing worktree_setup leaves the old session r
     const a = F.planner('stays', MENU);
     await until(() => a.shows().includes('Esc to cancel'), 'the menu on screen');
     const sf = path.join(F.root, 'docs/devteam/project/settings.md');
-    fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"project":', '"worktree_setup": "exit 1",\n  "project":'));
+    fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"project":', '"worktree_setup": "exit 1",\n  "project":'));
     execFileSync('sh', ['-c', 'git add -A && git -c user.email=t@t -c user.name=t commit -qm setup'], { cwd: F.root });
     F.tick();
     const out = F.tick();
@@ -68,7 +69,7 @@ test('restarting: a process that ignores the hangup gets a SIGTERM, and only it'
 
 test('restarting: 3 times in 6 hours at most, then left alone and reported, until the attempts age out', { skip: !hasTmux }, async () => {
   const F = fixture('cap');
-  const rewind = (ms) => write(F.restartsFile, JSON.stringify(Object.fromEntries(Object.entries(json(fs.readFileSync(F.restartsFile, 'utf8'))).map(([k, v]) => [k, v.map((t) => t - ms)]))));
+  const rewind = (ms) => write(F.restartsFile, JSON.stringify(Object.fromEntries(Object.entries(json(cliRead(fs.readFileSync, fs, F.restartsFile, 'utf8'))).map(([k, v]) => [k, v.map((t) => t - ms)]))));
   const menu = (n) => until(() => F.relaunched().length === n && spawnSync('tmux', ['capture-pane', '-p', '-t', `=${F.session}:plan-cap`], { encoding: 'utf8' }).stdout.includes('Esc to cancel'), `relaunch ${n} stopped again`);
   try {
     F.stopsAgain();
@@ -94,7 +95,7 @@ test('restarting: 3 times in 6 hours at most, then left alone and reported, unti
     assert.equal(f.subject, 'plan-cap');
     assert.match(f.suggestion, /capture-pane/, 'tells the owner how to look at it');
     // the oldest ages out: it recovers without a person
-    const times = json(fs.readFileSync(F.restartsFile, 'utf8'))['plan-cap'];
+    const times = json(cliRead(fs.readFileSync, fs, F.restartsFile, 'utf8'))['plan-cap'];
     write(F.restartsFile, JSON.stringify({ 'plan-cap': [Date.now() - 7 * 3600000, times[1], times[2]] }));
     assert.match(F.tick(), /restarted plan-cap/);
     assert.deepEqual(F.state().restart_gave_up, []);

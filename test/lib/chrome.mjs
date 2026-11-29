@@ -5,6 +5,7 @@ import { execFile, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { afterEach } from 'node:test';
 
 const found = () => {
   if (process.env.CHROME_PATH) return process.env.CHROME_PATH;
@@ -29,6 +30,33 @@ export const chromeArgs = (profile) => [
   '--renderer-process-limit=2', '--disable-extensions', '--disable-component-update', '--disable-background-networking', '--js-flags=--max-old-space-size=256',
   'about:blank',
 ];
+
+// kit-986 (apps@1, APPS-S4): a CSP violation on any page openChrome opens fails the test. A listener in an
+// isolated world of every new document of a tab (its frames in the tab's process too, so the page's own
+// world gets no global and no listener) hands each trusted securitypolicyviolation to a binding. From then
+// on every call on that page fails, unsent, naming each violation; a test that hasn't taken one by its end
+// fails then (afterEach, below), and the browser's close() fails on one seen after. A frame refused by its own
+// frame-ancestors fires no event, so the Audits domain reports that one. A test that breaks the policy on
+// purpose takes them with page.violations(), and only what it took is spared.
+export const CSP_WORLD = 'devteam-csp';
+export const CSP_BINDING = '__devteamCspViolation';
+export const CSP_LISTENER = `addEventListener('securitypolicyviolation', (e) => { if (e.isTrusted) ${CSP_BINDING}(JSON.stringify({ directive: e.effectiveDirective, blocked: e.blockedURI, document: e.documentURI, line: e.lineNumber, sample: e.sample })); }, true);`;
+// one violation in words: the directive, what it blocked ('inline' for an inline script or style) and where
+export const cspSaid = (v) => `${v.directive} blocked ${v.blocked || '(nothing named)'} at ${v.document}${v.line ? `:${v.line}` : ''}${v.sample ? ` (${JSON.stringify(String(v.sample).slice(0, 40))})` : ''}`;
+const cspFailure = (vs) => `CSP violation${vs.length > 1 ? `s (${vs.length})` : ''}: ${vs.map(cspSaid).join('; ')}`;
+// Every violation seen while a test runs, of every tab of every browser. One the test hasn't taken by its end
+// fails that test here (its own call may have failed on it and been swallowed by a poll, or no call came), named,
+// and the test's full name and the violation go to stderr. Then it is taken: the next test, and close(), are
+// judged on their own (kit-986, APPS-S4; ruling m-20261127-200831804).
+const cspFresh = [];
+afterEach((t) => {
+  const left = cspFresh.splice(0).filter((x) => !x.taken);
+  if (!left.length) return;
+  for (const x of left) x.taken = true;
+  const said = cspFailure(left.map((x) => x.v));
+  process.stderr.write(`devteam harness: ${JSON.stringify(t.fullName ?? t.name)}: ${said}\n`);
+  throw new Error(`${said} (seen while this test ran; not taken by its end)`);
+});
 
 // A process's state, the third field of /proc/<pid>/stat, in a word
 const STATES = { R: 'running', S: 'sleeping', D: 'uninterruptible', T: 'stopped', t: 'traced', Z: 'zombie', X: 'dead', I: 'idle', P: 'parked', W: 'paging', K: 'wakekill' };
@@ -159,7 +187,9 @@ export async function openChrome() {
   // and its stderr are unref'd, so without one a Chrome slow to act on SIGTERM would let this process's
   // event loop empty while close() waits for its exit, and node would cancel every test left in the
   // file. If even SIGKILL brings no exit in 5 s, close() ends anyway.
-  const close = () => (closing ??= new Promise((r) => {
+  // kit-986: each page's CSP violations (below), so close() fails on one no test took
+  const cspOf = [];
+  const close = () => (closing ??= new Promise((r, no) => {
     let last = null;
     const hard = setTimeout(() => { signal('SIGKILL'); last = setTimeout(done, 5000); }, 3000);
     function done() {
@@ -170,7 +200,10 @@ export async function openChrome() {
       proc.off('exit', done);
       proc.stderr.destroy();
       remove(true);
-      r();
+      // Chrome is gone and its folder with it; a violation no test took fails close() now
+      const left = cspOf.flatMap((c) => c.take());
+      if (left.length) no(new Error(cspFailure(left)));
+      else r();
     }
     // 'exit', not 'close': Chrome's helpers can hold its stderr open after it is gone
     if (proc.exitCode !== null || proc.signalCode !== null) return done();
@@ -246,6 +279,16 @@ export async function openChrome() {
     const heard = [];
     // the page's script worlds by origin (Runtime.enable sends them), for evIn: a frame of another origin is out of its parent's reach
     const worlds = new Map();
+    // the tab's CSP violations as the listener (or Audits) reported them, each marked once taken
+    const csp = (() => {
+      const all = [];
+      return {
+        seen: (payload) => { let v; try { v = JSON.parse(payload); } catch { v = { directive: 'unknown', blocked: String(payload).slice(0, 200), document: 'unknown' }; } const x = { v, taken: false }; all.push(x); cspFresh.push(x); },
+        pending: () => all.filter((x) => !x.taken).map((x) => x.v),
+        take: () => all.filter((x) => !x.taken).map((x) => { x.taken = true; return x.v; }),
+      };
+    })();
+    cspOf.push(csp);
     ws.onmessage = (m) => { const o = JSON.parse(m.data);
       heard.push({ what: o.method === 'Page.javascriptDialogOpening' ? `${an(o.params.type)} dialog` : o.method ?? `the answer to ${names.get(o.id) ?? o.id}${waiting.has(o.id) ? '' : ' (late)'}`, at: Date.now() });
       if (heard.length > 6) heard.shift();
@@ -255,6 +298,13 @@ export async function openChrome() {
       else if (o.method === 'Runtime.executionContextsCleared') worlds.clear();
       else if (o.method === 'Page.javascriptDialogOpening') dialogs.set(target.id, { ...o.params, at: Date.now() });
       else if (o.method === 'Page.javascriptDialogClosed') dialogs.delete(target.id);
+      else if (o.method === 'Runtime.bindingCalled' && o.params.name === CSP_BINDING) csp.seen(o.params.payload);
+      // frame-ancestors: a frame refused by its own policy fires no event in any document the listener is in; the
+      // Audits domain names it (the refused frame's URL as what was blocked). Only that directive, so none is said twice
+      else if (o.method === 'Audits.issueAdded' && o.params.issue?.code === 'ContentSecurityPolicyIssue') {
+        const d = o.params.issue.details?.contentSecurityPolicyIssueDetails;
+        if (d?.violatedDirective === 'frame-ancestors' && !d.isReportOnly) csp.seen(JSON.stringify({ directive: 'frame-ancestors', blocked: d.blockedURL, document: 'a frame of the tab' }));
+      }
       const w = waiting.get(o.id); if (!w) return; waiting.delete(o.id); if (o.error) w.reject(new Error(`${w.method}: ${o.error.message}`)); else w.resolve(o.result); };
     // A page that stops answering fails the call: an await nobody will ever settle hangs the run.
     // the page's socket gone (Chrome died or closed it): every call still waiting fails, saying so
@@ -265,6 +315,9 @@ export async function openChrome() {
     };
     const send = (method, params = {}) => new Promise((resolve, reject) => {
       if (ended) return reject(new Error(`${method}: ${ended}`));
+      // a CSP violation the test has not taken fails this call, unsent, naming each
+      const v = csp.pending();
+      if (v.length) return reject(new Error(`${method}: ${cspFailure(v)}`));
       const id = ++seq;
       names.set(id, method);
       // no answer in 30 s: the call fails once (never sent again), saying what Chrome was doing
@@ -281,6 +334,10 @@ export async function openChrome() {
     };
     // ev, in the newest page of that origin (a frame under a page of another one)
     const evIn = async (origin, expression) => {
+      // a violation the test has not taken fails this too, before any lookup: a frame the policy blocked has no
+      // world of its origin, so the lookup alone would say only "no page of … yet"
+      const v = csp.pending();
+      if (v.length) throw new Error(`evIn ${origin}: ${cspFailure(v)}`);
       // newest first, and one that is really at that origin: a frame's first, empty document has a world of its own
       for (const id of [...worlds].filter(([, o]) => o === origin).map(([i]) => i).reverse()) {
         const at = await send('Runtime.evaluate', { expression: 'location.href', returnByValue: true, contextId: id }).catch(() => null);
@@ -315,7 +372,19 @@ export async function openChrome() {
       await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, modifiers, button: 'left', buttons: 1, clickCount: 1 });
       await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, modifiers, button: 'left', buttons: 0, clickCount: 1 });
     };
-    return { send, ev, evIn, key, type, click, hold, at, move, clickAt, close: () => ws.close() };
+    // every document this tab opens from here on reports its violations (before any of its own scripts run);
+    // Chrome sends a binding's calls only to a client with the Runtime domain on, and runs a script on new
+    // documents only for one with the Page domain on (a JS dialog holds its tab with it on or off)
+    await send('Runtime.enable');
+    await send('Page.enable');
+    await send('Audits.enable');
+    await send('Runtime.addBinding', { name: CSP_BINDING, executionContextName: CSP_WORLD });
+    await send('Page.addScriptToEvaluateOnNewDocument', { source: CSP_LISTENER, worldName: CSP_WORLD });
+    // what a call with no answer says the socket last heard is the test's own: these five answers are not
+    heard.length = 0;
+    // violations(): those seen and not yet taken, which no call or close() then fails on: for a test that
+    // makes the page break its policy on purpose and checks what it refused
+    return { send, ev, evIn, key, type, click, hold, at, move, clickAt, violations: () => csp.take(), close: () => ws.close() };
   };
   // pid: the leader of Chrome's process group; proc, its ChildProcess, for a test of close() itself; tmp, its own temp folder (TMPDIR), removed by close()
   return { newPage, close, pid: proc.pid, proc, tmp };

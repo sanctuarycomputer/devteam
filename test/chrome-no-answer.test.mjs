@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { canDrive, openChrome, processesOf } from './lib/chrome.mjs';
 import fs from 'node:fs';
 import { closeTab, oneTab } from './fixtures/artifact-viewer/harness.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // a call's error and how long it took to come
 const failing = async (call) => { const t = Date.now(); const e = await call.then(() => null, (x) => x); return { e, ms: Date.now() - t }; };
@@ -29,7 +30,7 @@ const looks = (ss) => new RegExp(`; Chrome running; (${ss}; ${CUT}|${ss}|${CUT}|
 // each pid's type by the spec's table (kit-930) from its own /proc/<pid>/cmdline, null once it is gone.
 const typeSeen = (pid) => {
   let cmd;
-  try { cmd = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8'); } catch { return null; }
+  try { cmd = cliRead(fs.readFileSync, fs, `/proc/${pid}/cmdline`, 'utf8'); } catch { return null; }
   const type = cmd.match(/--type=([^\s\0]+)/)?.[1];
   if (!type) return 'browser';
   if (type === 'gpu-process') return 'GPU';
@@ -56,7 +57,7 @@ const rowProblems = (line, seen = typeSeen) => {
 // a look past its own bound (a loaded runner): said so, and logged, not failed (kit-918)
 const OUT_OF_BOUND = /unread|cut at 4 s|the list of processes: (ps: )?no answer/;
 // the pids in this Chrome's process group, by the test's own read of /proc
-const groupOf = (pgid) => fs.readdirSync('/proc').filter((d) => /^\d+$/.test(d)).filter((d) => { try { const st = fs.readFileSync(`/proc/${d}/stat`, 'utf8'); return Number(st.slice(st.lastIndexOf(')') + 2).split(' ')[2]) === pgid; } catch { return false; } }).map(Number);
+const groupOf = (pgid) => fs.readdirSync('/proc').filter((d) => /^\d+$/.test(d)).filter((d) => { try { const st = cliRead(fs.readFileSync, fs, `/proc/${d}/stat`, 'utf8'); return Number(st.slice(st.lastIndexOf(')') + 2).split(' ')[2]) === pgid; } catch { return false; } }).map(Number);
 // a tab busy until a set time, whenever its evaluation starts (behind another tab's dialog in the same renderer, or not)
 const busy = (p, until) => failing(p.send('Runtime.evaluate', { expression: `for (;Date.now() < ${until};) {} 1` }));
 
@@ -243,7 +244,7 @@ test('the harness closes each case\'s tab with closeTab: the last one before the
   await tabs.done();
   assert.equal(pages.length, 2);
   // visit and the teardown take their tabs from oneTab, and nothing else in the harness closes a tab
-  const src = fs.readFileSync(new URL('./fixtures/artifact-viewer/harness.mjs', import.meta.url), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, new URL('./fixtures/artifact-viewer/harness.mjs', import.meta.url), 'utf8');
   assert.equal(src.match(/'Page\.close'/g).length, 1, "the harness sends Page.close only in closeTab");
   assert.equal(src.match(/chrome\.newPage\(\)/g).length, 1, 'the harness opens a tab only in oneTab');
   assert.match(src, /const tabs = oneTab\(chrome\);\n  later\(\(\) => tabs\.done\(\)\);/);
@@ -369,7 +370,7 @@ test('rowProblems: a gone row is taken; a row without state or CPU, a wrong type
 });
 // kit-930 final-1 F1: the machine's own path (one ps, /proc reads) names a real process: this test's own, in its group
 test('processesOf on this machine names this test process, by its group, with its state and CPU', { skip: fs.existsSync('/proc/self/stat') ? false : 'needs /proc' }, async () => {
-  const st = fs.readFileSync('/proc/self/stat', 'utf8');
+  const st = cliRead(fs.readFileSync, fs, '/proc/self/stat', 'utf8');
   const pgid = Number(st.slice(st.lastIndexOf(')') + 2).split(' ')[2]);
   const line = await processesOf(pgid, { each: 3000, window: 200, total: 10000 });
   assert.match(line, new RegExp(`(: |, )browser ${process.pid} [A-Za-z] [a-z]+ \\d+% cpu(, |$)`), line);

@@ -13,10 +13,11 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { fleetFixture, hasTmux, json, sessionOf, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const DT = path.join(here, '..', 'docs', 'devteam', 'scripts', 'devteam.mjs');
-const SRC = fs.readFileSync(DT, 'utf8');
+const SRC = cliRead(fs.readFileSync, fs, DT, 'utf8');
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -45,7 +46,7 @@ function project(name, settings = {}) {
   const { old, ok, g } = F;
   if (Object.keys(settings).length) {
     const sf = path.join(old, 'docs/devteam/project/settings.md');
-    fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"forge": "git"', `"forge": "git", ${Object.entries(settings).map(([k, v]) => `${JSON.stringify(k)}: ${JSON.stringify(v)}`).join(', ')}`));
+    fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"forge": "git"', `"forge": "git", ${Object.entries(settings).map(([k, v]) => `${JSON.stringify(k)}: ${JSON.stringify(v)}`).join(', ')}`));
     g(['add', '-A'], old); g(['commit', '-qm', 'settings'], old); g(['push', '-q', 'origin', 'main'], old);
   }
   const sup = (args) => ok(old, args, SUP);
@@ -429,8 +430,8 @@ test('next-moves A11: no-next-move: a state no row knows raises it, high', async
     P.phase('ch-32-odd', 'build');
     // a phase line the schema allows but no ticket row reads: the supervisor's own phase, on a ticket
     const live = path.join(P.F.old, 'docs/devteam/run/log');
-    const file = fs.readdirSync(live).find((f) => fs.readFileSync(path.join(live, f), 'utf8').includes('"by":"ch-32-odd"'));
-    const last = fs.readFileSync(path.join(live, file), 'utf8').trimEnd().split('\n').map((l) => JSON.parse(l)).filter((l) => l.type === 'phase' && l.by === 'ch-32-odd').at(-1);
+    const file = fs.readdirSync(live).find((f) => cliRead(fs.readFileSync, fs, path.join(live, f), 'utf8').includes('"by":"ch-32-odd"'));
+    const last = cliRead(fs.readFileSync, fs, path.join(live, file), 'utf8').trimEnd().split('\n').map((l) => JSON.parse(l)).filter((l) => l.type === 'phase' && l.by === 'ch-32-odd').at(-1);
     sleep(5);
     const at = new Date().toISOString();
     fs.appendFileSync(path.join(live, file), `${JSON.stringify({ ...last, id: `${last.id.split('-')[0]}-${at.slice(0, 10).replace(/-/g, '')}-${at.slice(11, 23).replace(/[:.]/g, '')}-ch-32-odd`, at, from: 'build', to: 'supervisor' })}\n`);
@@ -481,7 +482,7 @@ test('next-moves A12: output: moves, /api/data, goal views and status carry the 
     fs.rmSync(cache, { force: true });
     const before = Date.now();
     P.metrics();
-    const c = json(fs.readFileSync(cache, 'utf8'));
+    const c = json(cliRead(fs.readFileSync, fs, cache, 'utf8'));
     assert.deepEqual(Object.keys(c).sort(), ['at', 'moves', 'next_move']);
     assert.equal(c.next_move, 1);
     assert.ok(Date.parse(c.at) >= before - 1000, c.at);
@@ -495,7 +496,7 @@ test('next-moves A12: output: moves, /api/data, goal views and status carry the 
   await t.test('observe-metrics writes it again as its last step: newer than every line the tick wrote', () => {
     fs.rmSync(cache, { force: true });
     P.sup(['observe-metrics']);
-    const c = json(fs.readFileSync(cache, 'utf8'));
+    const c = json(cliRead(fs.readFileSync, fs, cache, 'utf8'));
     const lines = json(P.F.ok(P.F.old, ['log', '--json']));
     const lastAt = lines.map((l) => l.created_at ?? l.at).filter(Boolean).sort().at(-1);
     assert.ok(c.at >= lastAt, `the cache (${c.at}) is newer than the last line (${lastAt})`);
@@ -512,12 +513,12 @@ test('next-moves A12: output: moves, /api/data, goal views and status carry the 
     // past the clock; one a minute ahead stands in for it
     const live = path.join(P.F.old, 'docs/devteam/run/log');
     const file = fs.readdirSync(live).filter((f) => f.endsWith('.jsonl')).sort().at(-1);
-    const obs = fs.readFileSync(path.join(live, file), 'utf8').trimEnd().split('\n').map((l) => JSON.parse(l)).filter((l) => l.type === 'observation').at(-1) ?? assert.fail('an observation line to copy');
+    const obs = cliRead(fs.readFileSync, fs, path.join(live, file), 'utf8').trimEnd().split('\n').map((l) => JSON.parse(l)).filter((l) => l.type === 'observation').at(-1) ?? assert.fail('an observation line to copy');
     const ahead = new Date(Date.now() + 60000).toISOString();
     fs.appendFileSync(path.join(live, file), `${JSON.stringify({ ...obs, id: `o-${ahead.slice(0, 10).replace(/-/g, '')}-${ahead.slice(11, 23).replace(/[:.]/g, '')}-${obs.by}`, at: ahead })}\n`);
     fs.rmSync(cache, { force: true });
     P.metrics();
-    const c = json(fs.readFileSync(cache, 'utf8'));
+    const c = json(cliRead(fs.readFileSync, fs, cache, 'utf8'));
     assert.ok(c.at >= ahead, `the cache (${c.at}) is no older than the line it read (${ahead})`);
   });
 });
@@ -539,7 +540,7 @@ test('next-moves: idle-capacity reads the rows: a ticket its component\'s cap ho
 });
 
 test('next-moves: the tick reads the moves: supervisor.md §3 step 9 and planning.md\'s "Met is the owner\'s word"', () => {
-  const doc = (p) => fs.readFileSync(path.join(here, '..', 'docs', 'devteam', 'process', p), 'utf8');
+  const doc = (p) => cliRead(fs.readFileSync, fs, path.join(here, '..', 'docs', 'devteam', 'process', p), 'utf8');
   const tick = doc('supervisor.md').split(/^## /m).find((s) => s.startsWith('3. The tick'));
   assert.ok(tick, 'supervisor.md has §3');
   const step9 = tick.split('\n').find((l) => /^9\. /.test(l));
@@ -552,13 +553,13 @@ test('next-moves: the tick reads the moves: supervisor.md §3 step 9 and plannin
 
 test('next-moves: each check this file names is a real test of its own, and no fixture or comment names one', () => {
   const name = new RegExp(`next-moves ${'A'}\\d+:`);
-  const own = fs.readFileSync(fileURLToPath(import.meta.url), 'utf8');
+  const own = cliRead(fs.readFileSync, fs, fileURLToPath(import.meta.url), 'utf8');
   const named = own.split('\n').filter((l) => name.test(l));
   assert.deepEqual(named.map((l) => l.match(new RegExp(`next-moves ${'A'}(\\d+):`))[1]), ['8', '9', '10', '11', '12'], named.join('\n'));
   for (const l of named) assert.match(l, new RegExp(`^test\\('next-moves ${'A'}\\d+: .+', (async )?\\(t?\\) => \\{$`), `a check is named only as a test's own name, never skipped: ${l}`);
   const fix = path.join(here, 'fixtures', 'next-moves-findings');
   for (const f of fs.existsSync(fix) ? fs.readdirSync(fix, { recursive: true }) : []) {
     const p = path.join(fix, String(f));
-    if (fs.statSync(p).isFile()) assert.doesNotMatch(fs.readFileSync(p, 'utf8'), name, `${f} names no check`);
+    if (fs.statSync(p).isFile()) assert.doesNotMatch(cliRead(fs.readFileSync, fs, p, 'utf8'), name, `${f} names no check`);
   }
 });

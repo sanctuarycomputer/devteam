@@ -19,6 +19,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { PORTS, bareProject, kit, startDashboard } from './lib/kit.mjs';
 import { canDrive, openChrome } from './lib/chrome.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // The gateway reads the hub's port and the block once, at import. lib/kit.mjs has already claimed
 // this file a block of 100 ports under a lock (lib/ports.mjs) and set DEVTEAM_HUB_PORT and
@@ -65,7 +66,7 @@ const ARTIFACT_JSON = JSON.stringify({ v: 1, title: 'hello', summary: 'a page th
 // events, and targets that aren't pages (a sandboxed frame's process, the service worker).
 async function devtools(chrome) {
   const profile = chrome.proc.spawnargs.find((a) => a.startsWith('--user-data-dir=')).slice('--user-data-dir='.length);
-  const [port, wsPath] = fs.readFileSync(path.join(profile, 'DevToolsActivePort'), 'utf8').split('\n');
+  const [port, wsPath] = cliRead(fs.readFileSync, fs, path.join(profile, 'DevToolsActivePort'), 'utf8').split('\n');
   const ws = new WebSocket(`ws://127.0.0.1:${port}${wsPath}`);
   await new Promise((ok, no) => { ws.onopen = ok; ws.onerror = () => no(new Error('no DevTools socket')); });
   let seq = 0;
@@ -238,7 +239,7 @@ const rig = () => (built ??= (async () => {
     await waitFor(p, `document.readyState === 'complete' && !!document.querySelector('input[data-slug="hello"]') && !!document.getElementById('go')?.onclick`, 'the publish page');
     await p.ev(`(() => { const x = document.querySelector('input[data-slug="hello"]'); if (!x.checked) x.click(); return x.checked; })()`);
     await p.click('#go');
-    await poll(() => (JSON.parse(fs.readFileSync(path.join(r.dir, 'state.json'), 'utf8')).public?.alpha?.artifacts?.hello?.tree === r.tree), `the gateway's copy of hello at ${r.tree}`);
+    await poll(() => (JSON.parse(cliRead(fs.readFileSync, fs, path.join(r.dir, 'state.json'), 'utf8')).public?.alpha?.artifacts?.hello?.tree === r.tree), `the gateway's copy of hello at ${r.tree}`);
     r.dt = await devtools(r.chrome);
     stops.push(() => r.dt.close());
     await p.send('Page.addScriptToEvaluateOnNewDocument', { source: "if (window === top) { window.__probe = []; addEventListener('message', (e) => { if (e.data && e.data.probe) window.__probe.push(e.data.probe); }); }" });

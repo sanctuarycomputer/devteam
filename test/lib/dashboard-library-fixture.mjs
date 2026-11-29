@@ -6,14 +6,20 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import vm from 'node:vm';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { PORTS, bareProject, dashboardOnFreePort, dataPatchInit, libraryFixture } from './kit.mjs';
 import { canDrive, cleanup, openChrome } from './chrome.mjs';
 
 export const here = path.dirname(fileURLToPath(import.meta.url));
-export const INDEX = fs.readFileSync(path.join(here, '..', '..', 'docs', 'devteam', 'dashboard', 'index.html'), 'utf8');
+// The Library's code is the app's now (apps-tests, kit-1002): its blocks are lib-dist/lib/library-items.js, built
+// from src/lib/library-items.ts with their markers kept, so INDEX is that file's text ('' before a build), and itemsOf
+// runs that module, wired with libraryState's LIB_KINDS and no page helper, as the vm context had none.
+const LIB = path.join(here, '..', '..', 'apps', 'dashboard', 'lib-dist');
+const LIB_JS = path.join(LIB, 'lib', 'library-items.js');
+export const INDEX = fs.existsSync(LIB_JS) ? fs.readFileSync(LIB_JS, 'utf8') : '';
+const LIBRARY = fs.existsSync(LIB_JS) ? await import(pathToFileURL(LIB_JS).href) : null;
+if (LIBRARY) LIBRARY.wireLibrary({ libraryState: (await import(pathToFileURL(path.join(LIB, 'views', 'library', 'state.js')).href)).libraryState });
 export const block = (src, name) => {
   const a = src.indexOf(`/* ${name} start */`), b = src.indexOf(`/* ${name} end */`);
   assert.ok(a >= 0 && b > a, `the ${name} block is in the page`);
@@ -23,10 +29,9 @@ export const block = (src, name) => {
 
 // ---- in Chrome (kit-92 T2): the page on the shell, the grid in kind order, Kind and Goal in the page bar ----
 
-// the items libraryItems gives for data (the block run in vm, as above), for what the page should draw
+// the items libraryItems gives for data (the block run alone, as above), for what the page should draw
 export function itemsOf(data, now = Date.now()) {
-  const vctx = vm.createContext({ URL, URLSearchParams });
-  vm.runInContext(`${block(INDEX, 'preview-cards')}\n${block(INDEX, 'library-items')}\nthis.previewState = previewState; this.libraryItems = libraryItems; this.libraryKeep = libraryKeep;`, vctx);
+  const vctx = LIBRARY ?? assert.fail('build apps/dashboard first (npm run build)');
   const ctx = { previewState: vctx.previewState, artHref: () => '#a', artViewer: () => '/v', pvViewer: () => '/v', fileHref: () => '#f' };
   const items = JSON.parse(JSON.stringify(vctx.libraryItems(data, now, ctx)));
   return { items, keep: (f) => items.filter((x) => vctx.libraryKeep(x, f)).map((x) => x.id) };

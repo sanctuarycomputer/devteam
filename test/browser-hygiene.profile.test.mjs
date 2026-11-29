@@ -12,6 +12,7 @@ import { canDrive, chromePath } from './lib/chrome.mjs';
 import { until } from './lib/kit.mjs';
 import { validate } from './fixtures/browser/check.mjs';
 import { tmp, site, cli, testBrowserPids, alive, readState, startCli, started, statusJson, stopped, h, g, ownGroups, opened, hygieneFile } from './lib/browser-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // CI's Node 22 and 24 jobs have Chrome: there the file must run, never skip.
 const mustRun = !!process.env.CI && Number(process.versions.node.split('.')[0]) >= 22;
@@ -19,7 +20,7 @@ const skip = canDrive ? false : 'needs Chrome and Node 22+';
 if (mustRun && !canDrive) test('Chrome is needed on CI\'s Node 22+', () => assert.fail('Chrome is needed on CI\'s Node 22+: this file must run there, not skip'));
 hygieneFile({ sweep: true });
 
-const cmdline = (pid) => fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean);
+const cmdline = (pid) => cliRead(fs.readFileSync, fs, `/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean);
 const hygiene = [];
 const PREFS = (P) => path.join(P.profile, 'Default', 'Preferences');
 const SESSION_NAMES = ['Current Session', 'Current Tabs', 'Last Session', 'Last Tabs'];
@@ -66,12 +67,12 @@ hygiene.push(['F1 the prefs are rewritten', async (h) => {
   fs.mkdirSync(path.dirname(PREFS(h)), { recursive: true });
   fs.writeFileSync(PREFS(h), JSON.stringify({ credentials_enable_service: true, profile: { password_manager_enabled: true, name: 'kept' }, autofill: { profile_enabled: true, credit_card_enabled: true }, session: { restore_on_startup: 4 } }));
   const check = (when) => {
-    const p = JSON.parse(fs.readFileSync(PREFS(h), 'utf8'));
+    const p = JSON.parse(cliRead(fs.readFileSync, fs, PREFS(h), 'utf8'));
     assert.deepEqual([p.credentials_enable_service, p.profile.password_manager_enabled, p.autofill.profile_enabled, p.autofill.credit_card_enabled, p.session.restore_on_startup], [false, false, false, false, 1], when);
   };
   await started(h);
   check('right after start');
-  assert.equal(JSON.parse(fs.readFileSync(PREFS(h), 'utf8')).profile.name, 'kept', 'every other key kept');
+  assert.equal(JSON.parse(cliRead(fs.readFileSync, fs, PREFS(h), 'utf8')).profile.name, 'kept', 'every other key kept');
   await stopped(h);
   check('after stop');
 }]);
@@ -224,7 +225,7 @@ hygiene.push(['H2 a TERM-proof stand-in and its group go', async (h) => {
     const poll = setInterval(() => { if (!goneAt && !alive(si.pid)) goneAt = Date.now(); }, 25);
     try { await started(h); } finally { clearInterval(poll); }
     assert.ok(fs.existsSync(termFile), 'the stand-in saw SIGTERM');
-    const took = goneAt - Number(fs.readFileSync(termFile, 'utf8'));
+    const took = goneAt - Number(cliRead(fs.readFileSync, fs, termFile, 'utf8'));
     assert.ok(goneAt > 0 && took < 5000, `SIGTERM to gone took ${took} ms`);
     assert.equal(alive(si.pid), false, 'the stand-in is gone');
     assert.equal(alive(si.child), false, 'its group\'s child is gone');

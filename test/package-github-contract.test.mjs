@@ -14,11 +14,12 @@ import { createRequire } from 'node:module';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { kit, testDir, bareProject } from './lib/kit.mjs';
 import { startFakeRegistry, GITHUB_FAILURES, FIXTURES, NAME, LOG_NAME, packName, releaseUrl } from './lib/fake-registry.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
-const SRC = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+const SRC = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
 const REPO = 'sanctuarycomputer/devteam';
 const VERSIONS = ['0.99.0', '0.100.0', '0.101.0', '1.0.0'];
-const tgzOf = (v) => fs.readFileSync(path.join(FIXTURES, 'registry', `devteam-${v}.tgz`));
+const tgzOf = (v) => cliRead(fs.readFileSync, fs, path.join(FIXTURES, 'registry', `devteam-${v}.tgz`));
 const sha256 = (b) => crypto.createHash('sha256').update(b).digest('hex');
 // The test's own download from the fake, as a client of GitHub would: https URLs carried to the fake's
 // origin by kit-install@2's mapping, redirects followed. Not githubAsset: it checks what the fake serves.
@@ -88,9 +89,9 @@ function setVerifies(entry, log) {
 // ---- H: the recorded real bundle ------------------------------------------------------------------
 
 test('H1 test/fixtures/github-attestation/ holds a real attest-build-provenance bundle, and its shape is the one kit-install@2 reads', () => {
-  const src = JSON.parse(fs.readFileSync(path.join(REC, 'source.json'), 'utf8'));
+  const src = JSON.parse(cliRead(fs.readFileSync, fs, path.join(REC, 'source.json'), 'utf8'));
   assert.match(src.commands.join('\n'), /gh attestation download .* --repo cli\/cli --predicate-type https:\/\/slsa\.dev\/provenance\/v1/, 'H1 read with gh attestation download');
-  const lines = fs.readFileSync(path.join(REC, 'bundle.jsonl'), 'utf8').split('\n').filter(Boolean);
+  const lines = cliRead(fs.readFileSync, fs, path.join(REC, 'bundle.jsonl'), 'utf8').split('\n').filter(Boolean);
   assert.equal(lines.length, 1, 'H1 one bundle');
   const b = JSON.parse(lines[0]);
   assert.equal(b.mediaType, 'application/vnd.dev.sigstore.bundle.v0.3+json', 'H1 a v0.3 bundle');
@@ -187,7 +188,7 @@ test('F1 the fake GitHub serves each version\'s pack and <pack>.sigstore.json th
 test('F2 the fake\'s bundle is signed by the test CA, with a dsse entry, a SET over the global index, and an inclusion proof at a shard-local index with a signed checkpoint', async () => {
   const reg = await startFakeRegistry();
   try {
-    const root = JSON.parse(fs.readFileSync(reg.caFile, 'utf8'));
+    const root = JSON.parse(cliRead(fs.readFileSync, fs, reg.caFile, 'utf8'));
     assert.equal(root.rekor.name, LOG_NAME, 'F2 the trust root names the log');
     for (const v of VERSIONS) {
       const b = JSON.parse((await download(reg, releaseUrl(REPO, v, `${packName(NAME, v)}.sigstore.json`))).body);
@@ -207,7 +208,7 @@ test('F3 each GitHub failure, driven once, serves what it says', async () => {
   const reg = await startFakeRegistry();
   const v = '0.101.0', pack = packName(NAME, v);
   const packUrl = releaseUrl(REPO, v, pack), bundleUrl = releaseUrl(REPO, v, `${pack}.sigstore.json`);
-  const root = JSON.parse(fs.readFileSync(reg.caFile, 'utf8'));
+  const root = JSON.parse(cliRead(fs.readFileSync, fs, reg.caFile, 'utf8'));
   const statementOf = (b) => JSON.parse(Buffer.from(b.dsseEnvelope.payload, 'base64').toString('utf8'));
   const bundle = async () => JSON.parse((await download(reg, bundleUrl)).body);
   const asked = (n) => reg.requests().slice(n);
@@ -226,7 +227,7 @@ test('F3 each GitHub failure, driven once, serves what it says', async () => {
         assert.equal(leaf.subjectAltName, `URI:${w.repository}/${w.path}@${w.ref}`, `F3 ${name}: the SAN follows the statement`);
       });
     }
-    await drive('commit', async () => { const c = statementOf(await bundle()).predicate.buildDefinition.resolvedDependencies[0].digest.gitCommit; const want = JSON.parse(fs.readFileSync(path.join(FIXTURES, 'registry', 'provenance.json'), 'utf8'))[v].commit; assert.ok(/^[0-9a-f]{40}$/.test(c) && c !== want, 'F3 commit: another commit'); });
+    await drive('commit', async () => { const c = statementOf(await bundle()).predicate.buildDefinition.resolvedDependencies[0].digest.gitCommit; const want = JSON.parse(cliRead(fs.readFileSync, fs, path.join(FIXTURES, 'registry', 'provenance.json'), 'utf8'))[v].commit; assert.ok(/^[0-9a-f]{40}$/.test(c) && c !== want, 'F3 commit: another commit'); });
     await drive('inclusion-proof', async () => assert.equal(bundleProblem(await bundle(), root, { version: v, bytes: tgzOf(v) }), 'the proof does not lead to its root hash', 'F3 inclusion-proof: the proof is broken'));
     await drive('checkpoint-key', async () => assert.equal(bundleProblem(await bundle(), root, { version: v, bytes: tgzOf(v) }), 'the checkpoint is not signed by the log\'s key', 'F3 checkpoint-key: another key'));
     await drive('checkpoint-root', async () => assert.equal(bundleProblem(await bundle(), root, { version: v, bytes: tgzOf(v) }), 'the checkpoint\'s root is not the proof\'s', 'F3 checkpoint-root: another root'));
@@ -305,7 +306,7 @@ function ghInstance() {
   fs.mkdirSync(base);
   const root = bareProject(base, 'gh');
   const f = path.join(root, 'docs', 'devteam', 'scripts', 'devteam.mjs');
-  const src = fs.readFileSync(f, 'utf8');
+  const src = cliRead(fs.readFileSync, fs, f, 'utf8');
   const at = 'function cmdPackage() {\n';
   assert.equal(src.split(at).length, 2, 'the kit declares cmdPackage once');
   const probe = `  if (positional[0] === '__github') {
@@ -494,7 +495,7 @@ test('A8 no request carries an Authorization header, every one says user-agent d
     assert.ok(asked.every((q) => q['user-agent'] === 'devteam'), 'A8 every request says user-agent devteam');
     const [r] = probe([asset(PACK_URL)], ghEnv(reg, { NODE_OPTIONS: `--require ${marker}` })).res;
     assert.equal(r.ok, true, 'A8 the marked run fetched');
-    const seen = fs.readFileSync(marks, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    const seen = cliRead(fs.readFileSync, fs, marks, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
     assert.ok(seen.some((m) => /devteam\.mjs$/.test(m.argv[0] ?? '')), 'A8 the marker saw the CLI\'s process');
     assert.ok(!seen.some((m) => m.exec[0] === '-e' || m.argv.length === 0), 'A8 the child\'s environment is empty');
   } finally { await reg.close(); }
@@ -560,7 +561,7 @@ const KINDS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerD
 const fourOf = (j) => j && { name: j.name ?? null, version: j.version ?? null, layout: j.devteam?.layout ?? null, dependencies: Object.fromEntries(KINDS.filter((k) => k in j).map((k) => [k, j[k]])) };
 const treeOf = (d) => {
   const tree = [];
-  const walk = (rel) => { for (const nm of fs.readdirSync(path.join(d, rel))) { const r = rel ? `${rel}/${nm}` : nm; if (fs.lstatSync(path.join(d, r)).isDirectory()) walk(r); else { const b = fs.readFileSync(path.join(d, r)); tree.push({ path: r, size: b.length, sha256: sha256(b) }); } } };
+  const walk = (rel) => { for (const nm of fs.readdirSync(path.join(d, rel))) { const r = rel ? `${rel}/${nm}` : nm; if (fs.lstatSync(path.join(d, r)).isDirectory()) walk(r); else { const b = cliRead(fs.readFileSync, fs, path.join(d, r)); tree.push({ path: r, size: b.length, sha256: sha256(b) }); } } };
   walk('');
   return tree.sort((x, y) => (x.path < y.path ? -1 : x.path > y.path ? 1 : 0));
 };
@@ -570,7 +571,7 @@ const read = (label, packs) => { const res = manifests(packs.map(([, b]) => b));
 const FIX = (v) => path.join(FIXTURES, 'registry', `devteam-${v}.tgz`);
 
 test('M1 packManifest reads the pack\'s own package.json: name, version, layout, every dependency kind, its files and its bins', () => {
-  const fx = VERSIONS.map((v) => [v, fs.readFileSync(FIX(v))]);
+  const fx = VERSIONS.map((v) => [v, cliRead(fs.readFileSync, fs, FIX(v))]);
   const res = read('fixture', fx);
   fx.forEach(([v], i) => {
     const r = res[i];
@@ -736,7 +737,7 @@ test('M6 wherever packManifest reads a pack, npm\'s own tar installs that manife
     if (!chunk) { const f = `${d}.tgz`; fs.writeFileSync(f, gz); try { ntar.x({ ...PACOTE, sync: true, cwd: d, file: f }); } catch {} }
     else await new Promise((res) => { const x = ntar.x({ ...PACOTE, cwd: d }); x.on('close', res); x.on('error', res); for (let i = 0; i < gz.length; i += chunk) x.write(gz.subarray(i, i + chunk)); x.end(); });
     let j = null;
-    try { j = JSON.parse(fs.readFileSync(path.join(d, 'package.json'), 'utf8')); } catch {}
+    try { j = JSON.parse(cliRead(fs.readFileSync, fs, path.join(d, 'package.json'), 'utf8')); } catch {}
     const out = { manifest: fourOf(j), tree: treeOf(d) };
     fs.rmSync(d, { recursive: true, force: true });
     return out;

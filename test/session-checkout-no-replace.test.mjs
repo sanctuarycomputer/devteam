@@ -14,10 +14,11 @@ import path from 'node:path';
 import { fleetFixture, hasTmux, write } from './lib/kit.mjs';
 import { readyInHome, recordsFixture, SUP } from './lib/multirepo-home-fixture.mjs';
 import { after, cg, changedKit, SCRIPT, smokeRun } from './lib/machine-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const git = (args, cwd, input) => execFileSync('git', args, { cwd, input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 }).trim();
 const hasRef = (cwd, ref) => { try { git(['rev-parse', '--verify', '--quiet', ref], cwd); return true; } catch { return false; } };
-const marker = (dir) => fs.readFileSync(path.join(dir, 'marker.txt'), 'utf8');
+const marker = (dir) => cliRead(fs.readFileSync, fs, path.join(dir, 'marker.txt'), 'utf8');
 const tmux = { skip: !hasTmux && 'no tmux' };
 
 // marker.txt says "real" on main's commit, pushed to origin.
@@ -201,7 +202,7 @@ test('box-pins changed --smoke: the image checkout and the fixtures\' kits are t
   const real = cg(['rev-parse', 'v9.1.0^{commit}']).trim();
   cg(['checkout', '-q', '-B', 'no-replace-src', 'v9.1.0']);
   const p = path.join(cg(['rev-parse', '--show-toplevel']).trim(), SCRIPT);
-  let text = fs.readFileSync(p, 'utf8');
+  let text = cliRead(fs.readFileSync, fs, p, 'utf8');
   text = after('async function machineStatus() {\n', "  out('PLANTED-IMAGE');\n")(text);
   text = after('function cmdHello() {\n', "  if (flags.json) return out(JSON.stringify({ kit: 'PLANTED-FIXTURE' }));\n")(text);
   fs.writeFileSync(p, text);
@@ -256,6 +257,6 @@ test('O1: a new worker whose makeSession read of origin fails is refused, and no
     assert.notEqual(r.status, 0, `O1: refused, not started: ${r.out}`);
     assert.match(r.err, /could not fetch origin main in home: refused by the test; refusing to start a ticket on a stale main/, 'O1');
     assert.ok(!fs.existsSync(path.join(old, '.worktrees', 'ch-09-o')), 'O1: no worktree');
-    assert.match(fs.readFileSync(said, 'utf8'), /ls-remote origin refs\/heads\/main/, 'makeSession\'s own read was the one refused');
+    assert.match(cliRead(fs.readFileSync, fs, said, 'utf8'), /ls-remote origin refs\/heads\/main/, 'makeSession\'s own read was the one refused');
   } finally { F.done(); }
 });

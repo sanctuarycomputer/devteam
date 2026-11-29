@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fleetFixture, json, line, PORTS, bareProject, dashboardOnFreePort, until, kit } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 
@@ -25,7 +26,7 @@ const prios = (F, ids) => ids.map((id) => prio(F, id));
 // every line of the log, from its live files
 const lines = (F) => {
   const dir = path.join(F.old, 'docs/devteam/run/log');
-  return fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(dir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).sort((a, b) => a.at.localeCompare(b.at));
+  return fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(dir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).sort((a, b) => a.at.localeCompare(b.at));
 };
 const supLog = (F) => path.join(F.old, 'docs/devteam/run/log', `supervisor-${new Date().toISOString().slice(0, 7)}.jsonl`);
 const firstId = (s) => s.split('\n')[0].trim();
@@ -248,7 +249,7 @@ test('one goal-change question proposes a whole order, and goal order --approved
     // the schema: change.order is unique goal ids, two or more; a line otherwise fails log-check
     const at3 = new Date().toISOString();
     const qline = (id, order) => line({ id, type: 'question', op: 'new', at: at3, by: 'supervisor', kind: 'owner-decision', class: 'goal-change', question: 'Order?', recommendation: 'Yes', change: { order } });
-    const clean = fs.readFileSync(supLog(F), 'utf8');
+    const clean = cliRead(fs.readFileSync, fs, supLog(F), 'utf8');
     for (const bad of [[A, A], 'not a list', [A], [1, 2]]) {
       fs.writeFileSync(supLog(F), clean + qline(`q-20991231-000000000-supervisor`, bad));
       assert.equal(run(old, ['log-check']).status, 1, `order ${JSON.stringify(bad)} fails log-check`);
@@ -257,7 +258,7 @@ test('one goal-change question proposes a whole order, and goal order --approved
     assert.equal(run(old, ['log-check']).status, 0, run(old, ['log-check']).out);
     // an older reader: a schema without the field sets it aside and still passes the log
     const sf = path.join(old, 'docs/devteam/schema/log.schema.json');
-    const schema = JSON.parse(fs.readFileSync(sf, 'utf8'));
+    const schema = JSON.parse(cliRead(fs.readFileSync, fs, sf, 'utf8'));
     delete schema.$defs.types.question.properties.change.properties; // main's: change is any object
     fs.writeFileSync(sf, JSON.stringify(schema, null, 2));
     const older = run(old, ['log-check']);
@@ -406,7 +407,7 @@ test('the dashboard posts a goal order as the owner; the hub does not take one',
   const show = (id) => JSON.parse(dt(['goal', 'show', id, '--json']).stdout).priority;
   assert.deepEqual([show(B), show(A)], [1, 2]);
   const logDir = path.join(root, 'docs/devteam/run/log');
-  const owned = fs.readdirSync(logDir).flatMap((f) => fs.readFileSync(path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.type === 'goal' && l.priority !== undefined && l.by === 'owner');
+  const owned = fs.readdirSync(logDir).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.type === 'goal' && l.priority !== undefined && l.by === 'owner');
   assert.ok(owned.length >= 2 && owned.every((l) => l.channel === 'dashboard'), 'the owner, on the dashboard channel');
   for (const bad of [{ ids: 'x' }, { ids: [] }, { ids: ['not an id'] }, { ids: Array.from({ length: 51 }, () => A) }, {}]) assert.equal((await post(port, '/api/goal-order', bad)).status, 400, JSON.stringify(bad).slice(0, 60));
   // only ids reach argv: a flag the command itself would take (--owner) is refused by the action
@@ -423,7 +424,7 @@ test('the dashboard posts a goal order as the owner; the hub does not take one',
 });
 
 test("supervisor.md's goal-change row asks one --order question to reorder several goals", () => {
-  const md = fs.readFileSync(path.join(kit, 'process', 'supervisor.md'), 'utf8');
+  const md = cliRead(fs.readFileSync, fs, path.join(kit, 'process', 'supervisor.md'), 'utf8');
   const row = md.split('\n').find((l) => l.startsWith('| `owner-decision`, `--class goal-change`'));
   assert.ok(row, 'the goal-change row');
   assert.match(row, /--order/);

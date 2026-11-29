@@ -14,6 +14,7 @@ import { spawnSync } from 'node:child_process';
 import { chromePath } from './lib/chrome.mjs';
 import { write } from './lib/kit.mjs';
 import { MIN, NO_TMUX, RESPONDER, fixture } from './lib/responder-routing.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const ART = 'docs/devteam/project/artifacts/pricing';
 const page = (h) => `<!doctype html><title>t</title><h1 id="trial">${h}</h1>\n`;
@@ -75,7 +76,7 @@ test('artifact notes on main go to the responder while it can take them', { skip
   await it('the responder off in settings: the supervisor takes them', () => {
     F.up();
     const sf = path.join(F.old, 'docs/devteam/project/settings.md');
-    const was = fs.readFileSync(sf, 'utf8');
+    const was = cliRead(fs.readFileSync, fs, sf, 'utf8');
     const block = /```json devteam\s*\n([\s\S]*?)\n```/.exec(was);
     fs.writeFileSync(sf, was.replace(block[1], JSON.stringify({ ...JSON.parse(block[1]), responder: false }, null, 2)));
     try { note(); assert.equal(handoff().to, 'supervisor'); } finally { fs.writeFileSync(sf, was); }

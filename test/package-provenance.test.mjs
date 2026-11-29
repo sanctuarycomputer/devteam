@@ -17,6 +17,7 @@ import crypto from 'node:crypto';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { bareProject } from './lib/kit.mjs';
 import { startFakeRegistry, FIXTURES, NAME, FORGERIES, GITHUB_REPO, packName, releaseUrl } from './lib/fake-registry.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-package-provenance-'));
 after(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -39,7 +40,7 @@ const RECORDED = {
     commit: '0342fe5797edd558c58098033220fb27a2542a28',
   },
 };
-const integrityOf = (version) => `sha512-${crypto.createHash('sha512').update(fs.readFileSync(path.join(FIXTURES, 'registry', `devteam-${version}.tgz`))).digest('base64')}`;
+const integrityOf = (version) => `sha512-${crypto.createHash('sha512').update(cliRead(fs.readFileSync, fs, path.join(FIXTURES, 'registry', `devteam-${version}.tgz`))).digest('base64')}`;
 
 // upstream: a repo whose main holds v0.101.0's commit and whose side branch holds v0.100.0's; v1.0.0 is
 // not tagged. The registry's statements name these commits (its { commits } option).
@@ -63,7 +64,7 @@ function instance(name) {
   const origin = path.join(base, 'origin.git');
   const root = bareProject(base, 'pkg');
   const f = path.join(root, 'docs', 'devteam', 'scripts', 'devteam.mjs');
-  const src = fs.readFileSync(f, 'utf8');
+  const src = cliRead(fs.readFileSync, fs, f, 'utf8');
   const at = 'function cmdPackage() {\n';
   assert.equal(src.split(at).length, 2, 'the kit declares cmdPackage once');
   assert.equal(src.split('\nfunction packageProvenance(').length, 2, 'the kit declares packageProvenance once');
@@ -81,7 +82,7 @@ function instance(name) {
   // settings.md's upstream_repo, committed (and pushed to main unless { push: false })
   const upstreamRepo = (value, { push = true } = {}) => {
     const sf = path.join(root, 'docs/devteam/project/settings.md');
-    const txt = fs.readFileSync(sf, 'utf8');
+    const txt = cliRead(fs.readFileSync, fs, sf, 'utf8');
     const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
     const j = JSON.parse(m[1]);
     j.upstream_repo = value;
@@ -117,7 +118,7 @@ process.stdin.on('end', () => process.exit(0)); process.stdin.resume();`;
   const port = await new Promise((resolve, reject) => { child.stdout.once('data', (b) => resolve(String(b).trim())); child.once('exit', (c) => reject(new Error(`bundle server exited ${c}`))); });
   return {
     url: `http://127.0.0.1:${port}/`,
-    asked: () => fs.readFileSync(log, 'utf8').split('\n').filter(Boolean),
+    asked: () => cliRead(fs.readFileSync, fs, log, 'utf8').split('\n').filter(Boolean),
     close: () => new Promise((resolve) => { child.once('exit', resolve); child.stdin.end(); }),
   };
 }
@@ -132,10 +133,10 @@ async function setup(name, opts = {}) {
 }
 
 test('P1 the recorded bundle: packageProvenance reads the five facts from its signed statement', async () => {
-  assert.equal(crypto.createHash('sha256').update(fs.readFileSync(REC)).digest('hex'), 'bd1bf0dfe108dcd57f21c28217aceaa63e041f9cc2023d1ba1deb283ca1c63d4', "P1 the fixture is dev-951's bundle.json, byte for byte");
+  assert.equal(crypto.createHash('sha256').update(cliRead(fs.readFileSync, fs, REC)).digest('hex'), 'bd1bf0dfe108dcd57f21c28217aceaa63e041f9cc2023d1ba1deb283ca1c63d4', "P1 the fixture is dev-951's bundle.json, byte for byte");
   const I = instance('p1');
   I.upstreamRepo('sigstore/protobuf-specs');
-  const s = await bundleServer(fs.readFileSync(REC));
+  const s = await bundleServer(cliRead(fs.readFileSync, fs, REC));
   try {
     const r = I.prov(RECORDED, { ...I.clean, DEVTEAM_NPM_REGISTRY: s.url });
     assert.deepEqual(r.read, RECORDED.read, "P1 read: the subject digest, repository, workflow path, ref and commit, as dev-951's table gives them");
@@ -149,7 +150,7 @@ test('P1 the recorded bundle: packageProvenance reads the five facts from its si
 test('P2 a forged copy of the recorded bundle (a changed predicate) is refused: the signature', async () => {
   const I = instance('p2');
   I.upstreamRepo('sigstore/protobuf-specs');
-  const b = JSON.parse(fs.readFileSync(REC, 'utf8'));
+  const b = JSON.parse(cliRead(fs.readFileSync, fs, REC, 'utf8'));
   const a = b.attestations.find((x) => x.predicateType === 'https://slsa.dev/provenance/v1');
   const st = JSON.parse(Buffer.from(a.bundle.dsseEnvelope.payload, 'base64'));
   st.predicate.buildDefinition.externalParameters.workflow.path = '.github/workflows/release.yml';
@@ -285,7 +286,7 @@ test('P16 the test CA: only beside a loopback registry, else every call is refus
   const P = instance('p16b');
   P.upstreamRepo('sigstore/protobuf-specs');
   const reg2 = await startFakeRegistry();
-  const s = await bundleServer(fs.readFileSync(REC));
+  const s = await bundleServer(cliRead(fs.readFileSync, fs, REC));
   try {
     const r = P.prov(RECORDED, { ...P.clean, DEVTEAM_NPM_REGISTRY: s.url, DEVTEAM_SIGSTORE_TEST_CA: reg2.caFile });
     assert.equal(r.refused, 'certificate', `P16 the test CA replaces Sigstore's root (${JSON.stringify(r)})`);
@@ -333,7 +334,7 @@ test('G1 the GitHub form: the bundle is the .sigstore.json asset, fetched throug
     assert.equal(ok.ok, true, `G1 0.101.0 from GitHub passes (${JSON.stringify(ok)})`);
     assert.equal(ok.unpublished, false, 'G1 a pass is not unpublished');
     assert.deepEqual(ok.provenance, { repo: 'sanctuarycomputer/devteam', workflow: '.github/workflows/release.yml', ref: 'refs/tags/v0.101.0', commit: U.commits['0.101.0'] }, 'G1 the provenance verified.json records');
-    assert.equal(ok.read.digest, crypto.createHash('sha256').update(fs.readFileSync(tgzPath('0.101.0'))).digest('hex'), "G1 read.digest is the subject's sha256");
+    assert.equal(ok.read.digest, crypto.createHash('sha256').update(cliRead(fs.readFileSync, fs, tgzPath('0.101.0'))).digest('hex'), "G1 read.digest is the subject's sha256");
     const asked = askedSince(reg, n);
     const pack = packName(NAME, '0.101.0');
     assert.deepEqual(asked.map((u) => u.replace(/\?.*$/, '')), [`/${GITHUB_REPO}/releases/download/v0.101.0/${pack}`, `/-/githubusercontent/release-assets.githubusercontent.com/github-production-release-asset/0.101.0/${pack}`, `/${GITHUB_REPO}/releases/download/v0.101.0/${pack}.sigstore.json`, `/-/githubusercontent/release-assets.githubusercontent.com/github-production-release-asset/0.101.0/${pack}.sigstore.json`], 'G1 the pack and its .sigstore.json, each through its redirect, and nothing else: no attestations API, no registry');
@@ -493,7 +494,7 @@ test('G4 the test CA in the GitHub form: only beside a loopback DEVTEAM_GITHUB_D
 });
 
 test('G5 the recorded real bundle: the inclusion guard passes with the production Rekor key, and fails once its proof is altered by one hash', async () => {
-  const line = fs.readFileSync(path.resolve(path.dirname(new URL(import.meta.url).pathname), 'fixtures', 'github-attestation', 'bundle.jsonl'), 'utf8').split('\n').filter(Boolean);
+  const line = cliRead(fs.readFileSync, fs, path.resolve(path.dirname(new URL(import.meta.url).pathname), 'fixtures', 'github-attestation', 'bundle.jsonl'), 'utf8').split('\n').filter(Boolean);
   assert.equal(line.length, 1, 'G5 the fixture is one bundle');
   const real = JSON.parse(line[0]);
   const e = real.verificationMaterial.tlogEntries[0];

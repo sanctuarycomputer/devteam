@@ -8,6 +8,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const realGit = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
@@ -24,9 +25,9 @@ function raceFixture(name) {
   g(['worktree', 'add', '-q', '-b', 'chore-b', wt('b'), 'main'], old);
   fs.writeFileSync(path.join(wt('b'), 'mine.txt'), 'the sibling\'s own work\n');
   const common = path.join(entry('b'), 'commondir');
-  const whole = fs.readFileSync(common, 'utf8');
+  const whole = cliRead(fs.readFileSync, fs, common, 'utf8');
   // the sibling as it stands: its entry's files, its .git, its branch, its work
-  const sibling = () => ({ files: Object.fromEntries(fs.readdirSync(entry('b')).filter((f) => f !== 'commondir' && fs.statSync(path.join(entry('b'), f)).isFile()).sort().map((f) => [f, fs.readFileSync(path.join(entry('b'), f), 'hex')])), git: fs.readFileSync(path.join(wt('b'), '.git'), 'utf8'), tip: at('refs/heads/chore-b'), mine: fs.readFileSync(path.join(wt('b'), 'mine.txt'), 'utf8') });
+  const sibling = () => ({ files: Object.fromEntries(fs.readdirSync(entry('b')).filter((f) => f !== 'commondir' && fs.statSync(path.join(entry('b'), f)).isFile()).sort().map((f) => [f, cliRead(fs.readFileSync, fs, path.join(entry('b'), f), 'hex')])), git: cliRead(fs.readFileSync, fs, path.join(wt('b'), '.git'), 'utf8'), tip: at('refs/heads/chore-b'), mine: cliRead(fs.readFileSync, fs, path.join(wt('b'), 'mine.txt'), 'utf8') });
   const bin = fs.mkdtempSync(path.join(F.base, 'shims-'));
   const tries = path.join(bin, 'tries');
   const armed = path.join(bin, 'empty-it');
@@ -40,7 +41,7 @@ function raceFixture(name) {
     return new Promise((resolve) => c.on('close', (status) => resolve({ status, out, err, ms: Date.now() - t0 })));
   };
   // whole lines only: the file is there before its line is
-  const codes = () => (fs.existsSync(tries) ? fs.readFileSync(tries, 'utf8').split('\n').slice(0, -1) : []);
+  const codes = () => (fs.existsSync(tries) ? cliRead(fs.readFileSync, fs, tries, 'utf8').split('\n').slice(0, -1) : []);
   // the first add has failed over the empty commondir
   const failedOnce = async () => {
     const end = Date.now() + 60000;
@@ -158,7 +159,7 @@ test('an entry left half made fails the start within the limit, named, with noth
       assert.equal(F.config(), config, 'no branch config is left');
       assert.ok(!fs.existsSync(F.wt('a')), 'no worktree is left');
       assert.ok(!fs.existsSync(F.entry('a')), 'no entry is left');
-      assert.equal(fs.readFileSync(F.common, 'utf8'), '', 'the sibling\'s entry is left as it is');
+      assert.equal(cliRead(fs.readFileSync, fs, F.common, 'utf8'), '', 'the sibling\'s entry is left as it is');
       assert.deepEqual(F.sibling(), was);
     });
     await t.test('a new branch, main moving on during the wait', async () => {

@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture, hasTmux, write } from './lib/kit.mjs';
 import { readyInHome, recordsFixture, SUP } from './lib/multirepo-home-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const realGit = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
 const tmux = { skip: hasTmux ? false : 'no tmux' };
@@ -42,8 +43,8 @@ exit $code`}
     env: { ...SUP, PATH: `${bin}${path.delimiter}${process.env.PATH}` },
     arm: (match, how) => { reset(); fs.writeFileSync(at('git'), shim(match, how), { mode: 0o755 }); },
     reset,
-    codes: () => (fs.existsSync(at('codes')) ? fs.readFileSync(at('codes'), 'utf8').trim().split('\n') : []),
-    stamps: () => (fs.existsSync(at('stamps')) ? fs.readFileSync(at('stamps'), 'utf8').trim().split('\n') : []).map((l) => ({ ms: Number(l.slice(0, l.indexOf(' '))) / 1e6, args: l.slice(l.indexOf(' ') + 1) })),
+    codes: () => (fs.existsSync(at('codes')) ? cliRead(fs.readFileSync, fs, at('codes'), 'utf8').trim().split('\n') : []),
+    stamps: () => (fs.existsSync(at('stamps')) ? cliRead(fs.readFileSync, fs, at('stamps'), 'utf8').trim().split('\n') : []).map((l) => ({ ms: Number(l.slice(0, l.indexOf(' '))) / 1e6, args: l.slice(l.indexOf(' ') + 1) })),
   };
 }
 const OTHER = 'fatal: a cause of its own';

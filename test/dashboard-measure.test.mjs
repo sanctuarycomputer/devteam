@@ -11,6 +11,7 @@ import path from 'node:path';
 import * as lib from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 import { SIZES, measureAt } from './lib/measure.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // { hash, ready?, opts?, init? }: the page's head, what must be true before it is measured, measure
 // options, and a script run in each load before the page's own (Page.addScriptToEvaluateOnNewDocument),
@@ -62,7 +63,7 @@ const LIBRARY_PAGES = [
 // PEEK_READY's (defined after this list) and each peek's own content drawn. #health redirects to Fleet (#sensors?st=fleet).
 // The file peek reads main (/api/file is git show), and this test's project has no commit: its init also answers
 // /api/file for quality.md with the kit's own copy, so the peek is measured on the real governance text.
-const AUTONOMY_PAGES = ((init = lib.autonomyFixture().init, peek = (extra) => `!document.getElementById('drawer').hidden && !!document.querySelector('#drawer-body section.attrs') && document.body.classList.contains('peek-open') && getComputedStyle(document.getElementById('drawer')).transform === 'none' && ${extra}`, quality = fs.readFileSync(new URL('../docs/devteam/governance/quality.md', import.meta.url), 'utf8'), fileInit = `${init}
+const AUTONOMY_PAGES = ((init = lib.autonomyFixture().init, peek = (extra) => `!document.getElementById('drawer').hidden && !!document.querySelector('#drawer-body section.attrs') && document.body.classList.contains('peek-open') && getComputedStyle(document.getElementById('drawer')).transform === 'none' && ${extra}`, quality = cliRead(fs.readFileSync, fs, new URL('../docs/devteam/governance/quality.md', import.meta.url), 'utf8'), fileInit = `${init}
 (() => {
   const f = window.fetch, md = ${JSON.stringify(quality)};
   window.fetch = (u, o) => {
@@ -227,8 +228,8 @@ const ATTACH_PAGES = (() => {
 // the peek is judged elsewhere; the drawer scrolls, so overflow and uneven leave it out by design). kit-169 adds the
 // Jobs page itself, on the same fixtures, judged whole like any shell page (its entry is marked 'page': no peek options).
 const JOBS_PAGES = ((
-  DASH_FX = fs.readFileSync(new URL('./fixtures/recurring/dashboard.json', import.meta.url), 'utf8'),
-  PEEK_FX = fs.readFileSync(new URL('./fixtures/recurring/peek.json', import.meta.url), 'utf8'),
+  DASH_FX = cliRead(fs.readFileSync, fs, new URL('./fixtures/recurring/dashboard.json', import.meta.url), 'utf8'),
+  PEEK_FX = cliRead(fs.readFileSync, fs, new URL('./fixtures/recurring/peek.json', import.meta.url), 'utf8'),
   init = `(() => {
   const rec = ${DASH_FX}, peeks = ${PEEK_FX}, real = window.fetch;
   const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -303,8 +304,11 @@ const PEEKS_MEASURED = (ids) => {
 // kit-95: every page the dashboard has (a data-page section) is on the list, but Self Improvement (the Loop),
 // whose entries are kit-96's; a page added without an entry fails here, with no browser needed
 test('the dashboard measure: every page but the Loop is listed', () => {
-  const html = fs.readFileSync(new URL('../docs/devteam/dashboard/index.html', import.meta.url), 'utf8');
-  const pages = [...new Set([...html.matchAll(/<section id="[^"]+"[^>]*\sdata-page="([a-z-]+)"/g)].map((m) => m[1]))].filter((id) => id !== 'loop');
+  // kit-987: in the tree the page is the dashboard app (kit-package-apps), whose pages are its registry's, PAGES in
+  // src/lib/shell-page.ts (each a data-page section, drawn in the nav)
+  const src = cliRead(fs.readFileSync, fs, new URL('../apps/dashboard/src/lib/shell-page.ts', import.meta.url), 'utf8');
+  const at = src.indexOf('export const PAGES'), list = at < 0 ? '' : src.slice(at, src.indexOf('\n];', at));
+  const pages = [...new Set([...list.matchAll(/\{ id: '([a-z-]+)'/g)].map((m) => m[1]))].filter((id) => id !== 'loop');
   assert.ok(pages.length >= 12, `the page sections are found: ${pages.join(' ')}`);
   const listed = (id) => PAGES.some((pg) => pg.hash === `#${id}` || pg.hash.startsWith(`#${id}?`));
   assert.deepEqual(pages.filter((id) => !listed(id)), []);

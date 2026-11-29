@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { threadsFixture, hasTmux, until } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // A prompt reaches the agent as a file it is told to read, never as one argument: Linux caps one
 // argument at 128 KB (MAX_ARG_STRLEN), and a worker whose knowledge block passed that never started.
@@ -23,7 +24,7 @@ setInterval(() => {}, 1e6);
 `);
     const sf = path.join(F.old, 'docs/devteam/project/settings.md');
     const cmd = JSON.stringify(`${process.execPath} ${agent}`);
-    const was = fs.readFileSync(sf, 'utf8');
+    const was = cliRead(fs.readFileSync, fs, sf, 'utf8');
     assert.ok(was.includes('"agent_command": "true", "resume_command": "true"'));
     fs.writeFileSync(sf, was.replace('"agent_command": "true", "resume_command": "true"', `"agent_command": ${cmd}, "resume_command": ${cmd}`));
     F.g(['commit', '-qm', 'settings', '--', 'docs/devteam/project/settings.md'], F.old);
@@ -34,7 +35,7 @@ setInterval(() => {}, 1e6);
       F.hand('supervisor', { id: `k-20261101-100000${String(i).padStart(3, '0')}-supervisor`, type: 'knowledge', kind: 'lesson', statement, scope: 'all', status: 'accepted', evidence: [] }, 3600000 - i * 10);
     }
     const prompt = path.join(F.old, 'docs/devteam/run/prompts/plan-big.txt');
-    const lines = () => (fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+    const lines = () => (fs.existsSync(calls) ? cliRead(fs.readFileSync, fs, calls, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
     const tmuxOut = (args) => spawnSync('tmux', args, { env: F.env(), encoding: 'utf8' }).stdout ?? '';
     const started = async (n, target) => until(() => {
       const pane = tmuxOut(['capture-pane', '-p', '-t', target]);
@@ -44,7 +45,7 @@ setInterval(() => {}, 1e6);
     const check = (call, how) => {
       const size = fs.statSync(prompt).size;
       assert.ok(size > 200 * 1024, `${how}: the prompt file holds the whole prompt (${size} bytes)`);
-      assert.match(fs.readFileSync(prompt, 'utf8'), /accepted knowledge\):\n- \[lesson\] Lesson 0: [\s\S]*Lesson 63: /);
+      assert.match(cliRead(fs.readFileSync, fs, prompt, 'utf8'), /accepted knowledge\):\n- \[lesson\] Lesson 0: [\s\S]*Lesson 63: /);
       assert.equal(call.lens.length, 1, `${how}: one argument`);
       assert.ok(call.lens.every((n) => n < 131072), `${how}: no argument reaches the per-argument limit`);
       assert.ok(call.lens[0] < 1024, `${how}: a short message (${call.lens[0]} bytes)`);
@@ -96,7 +97,7 @@ setInterval(() => {}, 1e6);
     fs.writeFileSync(trustSh, `printf '%s\\n%s\\n' "$DEVTEAM_WORKTREE" "$PWD" > ${JSON.stringify(trusted)}; echo hook-out\n`);
     const sf = path.join(F.old, 'docs/devteam/project/settings.md');
     const setSettings = (from, to, msg) => {
-      const was = fs.readFileSync(sf, 'utf8');
+      const was = cliRead(fs.readFileSync, fs, sf, 'utf8');
       assert.ok(was.includes(from), `settings.md holds ${from}`);
       fs.writeFileSync(sf, was.replace(from, to));
       F.g(['commit', '-qm', msg, '--', 'docs/devteam/project/settings.md'], F.old);
@@ -104,7 +105,7 @@ setInterval(() => {}, 1e6);
     };
     const cmd = JSON.stringify(`${process.execPath} ${agent}`);
     setSettings('"agent_command": "true", "resume_command": "true"', `"agent_command": ${cmd}, "resume_command": ${cmd}`, 'stand-in agent');
-    const lines = () => (fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+    const lines = () => (fs.existsSync(calls) ? cliRead(fs.readFileSync, fs, calls, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
     const tmuxOut = (args) => spawnSync('tmux', args, { env: F.env(U), encoding: 'utf8' }).stdout ?? '';
     let target = null;
     // launch n of the agent, and its pane showing `shows`
@@ -162,7 +163,7 @@ setInterval(() => {}, 1e6);
     setSettings(`"resume_command": ${cmd}`, `"resume_command": ${cmd}, "agent_trust_command": ${JSON.stringify(`sh ${trustSh}`)}`, 'trust hook');
     const r = await relaunch(null, 'ready');
     const wt = fs.realpathSync(path.join(F.old, '.worktrees', 'plan-big'));
-    const [named, pwd] = fs.readFileSync(trusted, 'utf8').split('\n');
+    const [named, pwd] = cliRead(fs.readFileSync, fs, trusted, 'utf8').split('\n');
     assert.equal(named, wt, 'DEVTEAM_WORKTREE is the worktree\'s real path');
     assert.equal(fs.realpathSync(pwd), wt, 'the hook runs in the worktree');
     assert.match(r.out, /resumed planner plan-big/);
@@ -180,7 +181,7 @@ setInterval(() => {}, 1e6);
     const w = path.join(F.old, '.worktrees', 'chore-trust');
     F.g(['worktree', 'add', '-q', '-b', 'chore-trust', w, 'origin/main'], F.old);
     const cf = path.join(w, 'docs/devteam/project/settings.md');
-    fs.writeFileSync(cf, fs.readFileSync(cf, 'utf8').replace('"agent_trust_command": "exit 3"', '"agent_trust_command": "true"'));
+    fs.writeFileSync(cf, cliRead(fs.readFileSync, fs, cf, 'utf8').replace('"agent_trust_command": "exit 3"', '"agent_trust_command": "true"'));
     F.g(['commit', '-qam', 'trust hook'], w);
     F.g(['push', '-q', 'origin', 'chore-trust'], w);
     const body = path.join(F.base, 'body.md');

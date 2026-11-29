@@ -2,30 +2,31 @@
 // progressShown), run alone in vm; then the pages in real headless Chrome over a real dashboard on a
 // bare project whose /api/data is patched in the page with boardFixture() (skipped where Chrome can't
 // run).
-import { test } from 'node:test';
+//
+// Ported to the apps (kit-993): "the page" is now apps/dashboard. The board-filter block runs as the
+// apps/dashboard/lib-dist/lib/board-filter.js module (src/lib/board-filter.ts), imported in place of slicing
+// index.html; burnup()'s text is read from the port's source, apps/dashboard/src/views/board/burnup.ts, in place of
+// the page's burnup.toString(). Every other case drives the page in Chrome as before.
+import { test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import vm from 'node:vm';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { PORTS, bareProject, boardFixture, dashboardOnFreePort, dataPatchInit } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const INDEX = fs.readFileSync(path.join(here, '..', 'docs', 'devteam', 'dashboard', 'index.html'), 'utf8');
-const block = (src, name) => {
-  const a = src.indexOf(`/* ${name} start */`), b = src.indexOf(`/* ${name} end */`);
-  assert.ok(a >= 0 && b > a, `the ${name} block is in the page`);
-  assert.equal(src.indexOf(`/* ${name} start */`, a + 1), -1, `one ${name} block`);
-  return src.slice(a, b + `/* ${name} end */`.length);
-};
+const APP = path.join(here, '..', 'apps', 'dashboard');
+const FILTER = path.join(APP, 'lib-dist', 'lib', 'board-filter.js');
+// with no lib-dist/ build, the module's case skips locally; under CI the file fails
+const UNBUILT = fs.existsSync(FILTER) ? false : 'build apps/dashboard first (npm run build)';
+if (UNBUILT && process.env.CI) throw new Error(UNBUILT);
+const test = (name, o, fn) => { if (typeof o === 'function') { fn = o; o = {}; } return nodeTest(name, UNBUILT && !o.skip ? { ...o, skip: UNBUILT } : o, fn); };
 
-test('board-filter: needsAttention, boardKeep and progressShown', () => {
-  // the block alone, with no page globals
-  const ctx = vm.createContext({});
-  vm.runInContext(`${block(INDEX, 'board-filter')}\nthis.needsAttention = needsAttention; this.boardKeep = boardKeep; this.progressShown = progressShown;`, ctx);
-  const { needsAttention, boardKeep, progressShown } = ctx;
+test('board-filter: needsAttention, boardKeep and progressShown', async () => {
+  // the block alone, with no page globals: its module, which imports nothing
+  const { needsAttention, boardKeep, progressShown } = await import(pathToFileURL(FILTER).href);
 
   // tickets: g1 holds features fa and fb, g2 holds fc; one ticket of each kind of trouble
   const T = (o) => ({ kind: 'build', id: 'x', feature: 'fa', repo: 'home', stage: 'building', phase: 'build', waiting: null, held: null, held_by: null, ...o });
@@ -735,7 +736,10 @@ test('Progress on the shell: goal and Narrow scope every card, Show filters the 
 
   await t.test("burnup() is kit main's, byte for byte", async () => {
     await progress();
-    assert.equal(await p.ev('burnup.toString()'), BURNUP_MAIN);
+    const src = fs.readFileSync(path.join(APP, 'src', 'views', 'board', 'burnup.ts'), 'utf8');
+    const a = src.indexOf('function burnup('), b = src.indexOf('\n}\n', a);
+    assert.ok(a >= 0 && b > a, 'burnup.ts declares function burnup');
+    assert.equal(src.slice(a, b + 2), BURNUP_MAIN);
   });
 
   await t.test('the page is on the shell: no .no-shell, h2 or filter row; a .g12 of the mock cards, each with a card head', async () => {

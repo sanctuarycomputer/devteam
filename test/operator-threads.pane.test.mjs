@@ -6,10 +6,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { bareProject, hasTmux, until, write } from './lib/kit.mjs';
 import { agentProgram, bin, box, KIT, machine, nowhere, OP, prompt, seat, shown, stubShell, SUBJECT, tmp, tmuxSh } from './lib/operator-threads-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // A stand-in's record of how it was run: its file is there before its text (the shell opens it, then
 // writes), and a long record is several writes. All of it is there once it ends its line.
-const recorded = (f) => fs.existsSync(f) && fs.readFileSync(f, 'utf8').endsWith('\n');
+const recorded = (f) => fs.existsSync(f) && cliRead(fs.readFileSync, fs, f, 'utf8').endsWith('\n');
 
 // An owner turn is typed into the operator's pane as one line, the owner's words between a prefix
 // and a suffix of the kit's own: nothing in them ends the line, reaches the terminal as a control,
@@ -93,7 +94,7 @@ test('on a box the operator is window 0 of home: typed into when it is there, ne
 test('a laptop\'s operator is started once: by the first words or by start, in its own session, with operator.md as its prompt', { skip: !hasTmux }, async () => {
   const M = machine();
   const record = path.join(M.dir, '.claude-calls');
-  const calls = () => (fs.existsSync(record) ? fs.readFileSync(record, 'utf8').trim().split('\n').filter(Boolean) : []);
+  const calls = () => (fs.existsSync(record) ? cliRead(fs.readFileSync, fs, record, 'utf8').trim().split('\n').filter(Boolean) : []);
   const windows = () => (tmuxSh(['list-windows', '-t', `=${M.session}`, '-F', '#W']).stdout ?? '').split('\n').filter(Boolean);
   try {
     let st = JSON.parse(M.ok(['status', '--json']));
@@ -147,7 +148,7 @@ test('a laptop\'s operator is started once: by the first words or by start, in i
     assert.match(N.ok(['start'], { DEVTEAM_OPERATOR_COMMAND: 'codexish --yolo' }), /^started fresh \(tmux attach -t devteam-home-/);
     const f = path.join(N.dir, '.other-calls');
     await until(() => recorded(f), 'the other agent');
-    assert.match(fs.readFileSync(f, 'utf8'), /^operator\|--yolo # You are this machine's operator .*## On a laptop.*operator-thread list --waiting/);
+    assert.match(cliRead(fs.readFileSync, fs, f, 'utf8'), /^operator\|--yolo # You are this machine's operator .*## On a laptop.*operator-thread list --waiting/);
   } finally { tmuxSh(['kill-session', '-t', `=${N.session}`]); }
 });
 
@@ -155,7 +156,7 @@ test('a laptop\'s operator is started once: by the first words or by start, in i
 // reader that split its lines on tabs then saw no operator and started another on every press.
 test('start-once holds under a C locale, with the window renamed, and when tmux gives no answer', { skip: !hasTmux }, async () => {
   const C = { LANG: 'C', LC_ALL: 'C' };
-  const calls = (M) => (fs.existsSync(path.join(M.dir, '.claude-calls')) ? fs.readFileSync(path.join(M.dir, '.claude-calls'), 'utf8').trim().split('\n').filter(Boolean) : []);
+  const calls = (M) => (fs.existsSync(path.join(M.dir, '.claude-calls')) ? cliRead(fs.readFileSync, fs, path.join(M.dir, '.claude-calls'), 'utf8').trim().split('\n').filter(Boolean) : []);
   const windows = (M) => (tmuxSh(['list-windows', '-t', `=${M.session}`, '-F', '#W']).stdout ?? '').split('\n').filter(Boolean);
   const panes = (M) => (tmuxSh(['list-panes', '-s', '-t', `=${M.session}`, '-F', '#{pane_id}']).stdout ?? '').split('\n').filter(Boolean);
   // under LANG=C, every way of asking
@@ -246,7 +247,7 @@ test('settings that can\'t be read fail the start before its lock is taken', { s
   const base = fs.mkdtempSync(path.join(tmp, 'badsettings-'));
   const A = bareProject(base, 'alpha');
   const f = path.join(A, 'docs/devteam/project/settings.md');
-  fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(/```json devteam\s*\n/, '```json devteam\n{ not json\n'));
+  fs.writeFileSync(f, cliRead(fs.readFileSync, fs, f, 'utf8').replace(/```json devteam\s*\n/, '```json devteam\n{ not json\n'));
   const M = machine();
   const r = spawnSync(process.execPath, [path.join(A, 'docs/devteam/scripts/devteam.mjs'), 'operator-thread', 'start'], { cwd: A, encoding: 'utf8', env: M.env });
   assert.notEqual(r.status, 0);

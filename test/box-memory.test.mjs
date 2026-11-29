@@ -8,9 +8,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { cliRead } from './lib/cli-source.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-const src = fs.readFileSync(path.join(root, 'docs', 'devteam', 'scripts', 'devteam.mjs'), 'utf8');
+const src = cliRead(fs.readFileSync, fs, path.join(root, 'docs', 'devteam', 'scripts', 'devteam.mjs'), 'utf8');
 const cut = (a, b) => { const i = src.indexOf(a), j = src.indexOf(b); assert.ok(i >= 0 && j > i, `${a} … ${b} marks a block in devteam.mjs`); return src.slice(i, j); };
 const region = () => cut('/* box-memory start */', '/* box-memory end */');
 const fns = () => vm.runInContext(`${region()}\n;({ memoryReadingProblem, MEMORY_KINDS, MEMORY_CEILING_MIN, MEMORY_CEILING_MAX })`, vm.createContext({}));
@@ -195,7 +196,7 @@ test('check 10: the comment states every field, kind and /memory.json rule', () 
 // ---- The fixture day: test/fixtures/box-memory/readings.jsonl, and the script that makes it.
 const fixDir = path.join(root, 'test', 'fixtures', 'box-memory');
 const readingsPath = path.join(fixDir, 'readings.jsonl');
-const dayBytes = () => fs.readFileSync(readingsPath, 'utf8');
+const dayBytes = () => cliRead(fs.readFileSync, fs, readingsPath, 'utf8');
 const dayLines = () => dayBytes().split('\n').filter((l) => l !== '');
 const dayReadings = () => dayLines().map((l) => JSON.parse(l));
 const t = (r) => Date.parse(r.at);
@@ -315,7 +316,7 @@ test('fixture consistency: the sums on every line agree (the check itself stays 
 const procDir = path.join(fixDir, 'proc');
 const cgroupDir = path.join(procDir, 'cgroup');
 const expectedPath = path.join(fixDir, 'proc-expected.json');
-const expectedText = () => fs.readFileSync(expectedPath, 'utf8');
+const expectedText = () => cliRead(fs.readFileSync, fs, expectedPath, 'utf8');
 const expected = () => JSON.parse(expectedText());
 const SECRET = 'FIXTURE-SECRET-DO-NOT-KEEP';
 const ROOTS = { 'devteam-dev': '/fixture/code/devteam-dev', mothership: '/fixture/code/mothership' };
@@ -323,16 +324,16 @@ const PAGE = 4096;
 const pids = () => fs.readdirSync(procDir).filter((n) => /^\d+$/.test(n)).sort((a, b) => a - b);
 const readProc = () => pids().map((pid) => {
   const d = path.join(procDir, pid);
-  const cmdline = fs.readFileSync(path.join(d, 'cmdline'), 'utf8');
+  const cmdline = cliRead(fs.readFileSync, fs, path.join(d, 'cmdline'), 'utf8');
   const argv = cmdline === '' ? [] : cmdline.split('\0');
   if (argv.at(-1) === '') argv.pop();
   let cwd = null;
   try { cwd = fs.readlinkSync(path.join(d, 'cwd')); } catch (e) { if (e.code !== 'ENOENT') throw e; }
-  const statm = fs.readFileSync(path.join(d, 'statm'), 'utf8');
-  return { pid, cmdline, argv, comm: fs.readFileSync(path.join(d, 'comm'), 'utf8'), cwd, statm, resident: Number(statm.trim().split(' ')[1]) };
+  const statm = cliRead(fs.readFileSync, fs, path.join(d, 'statm'), 'utf8');
+  return { pid, cmdline, argv, comm: cliRead(fs.readFileSync, fs, path.join(d, 'comm'), 'utf8'), cwd, statm, resident: Number(statm.trim().split(' ')[1]) };
 });
-const cgroupStat = () => Object.fromEntries(fs.readFileSync(path.join(cgroupDir, 'memory.stat'), 'utf8').trim().split('\n').map((l) => { const [k, v] = l.split(' '); return [k, Number(v)]; }));
-const cgroupNumber = (f) => Number(fs.readFileSync(path.join(cgroupDir, f), 'utf8').trim());
+const cgroupStat = () => Object.fromEntries(cliRead(fs.readFileSync, fs, path.join(cgroupDir, 'memory.stat'), 'utf8').trim().split('\n').map((l) => { const [k, v] = l.split(' '); return [k, Number(v)]; }));
+const cgroupNumber = (f) => Number(cliRead(fs.readFileSync, fs, path.join(cgroupDir, f), 'utf8').trim());
 const argv0 = (p) => path.basename(p.argv[0] ?? '').split(' ')[0];
 const isScript = (p, name) => p.argv[1]?.endsWith(`/devteam.mjs`) && p.argv[2] === name;
 
@@ -510,6 +511,6 @@ test('the proc generator, imported, gives the committed files and writes nothing
   for (const [rel, f] of Object.entries(files)) {
     const p = path.join(procDir, rel);
     if ('link' in f) assert.equal(fs.readlinkSync(p), f.link, rel);
-    else assert.equal(fs.readFileSync(p, 'utf8'), f.text, rel);
+    else assert.equal(cliRead(fs.readFileSync, fs, p, 'utf8'), f.text, rel);
   }
 });

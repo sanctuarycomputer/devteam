@@ -11,6 +11,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { kit, line, hasTmux, write, review, json, multiFixture } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('a sibling ticket\'s records are read from its repo at the exact head', () => {
   const F = multiFixture('sibling-records');
@@ -121,7 +122,7 @@ test('a sibling ticket\'s review worktree: under home/.worktrees, of its repo, s
     assert.equal(path.dirname(fs.realpathSync(rw)), fs.realpathSync(path.join(old, '.worktrees')));
     assert.equal(fs.realpathSync(g(['rev-parse', '--path-format=absolute', '--git-common-dir'], rw)), fs.realpathSync(path.join(F.console, '.git')), 'a worktree of console');
     assert.equal(g(['rev-parse', 'HEAD'], rw), sha);
-    assert.equal(fs.readFileSync(path.join(rw, '.env'), 'utf8'), 'CONSOLE=1\n', "console's worktree_files");
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(rw, '.env'), 'utf8'), 'CONSOLE=1\n', "console's worktree_files");
     assert.ok(fs.existsSync(path.join(rw, '.seeded-from-console')), "console's worktree_setup, with DEVTEAM_MAIN at console's root and DEVTEAM_HOME at home");
     assert.match(runIn(old, ['review-worktree', '--remove', w]).err, /is not a review worktree/, 'only what it made');
     okIn(old, ['review-worktree', '--remove', rw]);
@@ -149,9 +150,9 @@ test('a sibling ticket\'s worker: its worktree from its repo, home\'s kit by abs
       assert.equal(fs.realpathSync(g(['rev-parse', '--path-format=absolute', '--git-common-dir'], w)), fs.realpathSync(path.join(F.console, '.git')), 'a worktree of console');
       assert.equal(g(['rev-parse', '--abbrev-ref', 'HEAD'], w), 'ticket/console-01-a');
       assert.equal(g(['merge-base', 'HEAD', 'origin/trunk'], w), g(['rev-parse', 'origin/trunk'], F.console), "based on console's main");
-      assert.equal(fs.readFileSync(path.join(w, '.env'), 'utf8'), 'CONSOLE=1\n', "console's worktree_files");
+      assert.equal(cliRead(fs.readFileSync, fs, path.join(w, '.env'), 'utf8'), 'CONSOLE=1\n', "console's worktree_files");
       assert.ok(fs.existsSync(path.join(w, '.seeded-from-console')), "console's worktree_setup, with DEVTEAM_MAIN at console's root");
-      const prompt = fs.readFileSync(path.join(old, 'docs/devteam/run/prompts/console-01-a.txt'), 'utf8');
+      const prompt = cliRead(fs.readFileSync, fs, path.join(old, 'docs/devteam/run/prompts/console-01-a.txt'), 'utf8');
       assert.match(prompt, /node '[^']*\/old\/docs\/devteam\/scripts\/devteam\.mjs' ticket show console-01-a/, "home's kit by absolute path");
       assert.match(prompt, /keep this ticket's records under docs\/devteam\/project\/tickets\/console-01-a\/ in this repo/);
       assert.doesNotMatch(prompt, /Read the devteam section of AGENTS\.md/, 'a sibling has no devteam AGENTS.md section');

@@ -3,7 +3,7 @@
 // was typed to (routed_session), and a ticket or planner writer writes turns in threads bound to it.
 // Its fake is the hand-written lines below (C0 accepted, C1-C4, S3g, S3i refused), checked by
 // log-check the way every reader folds them. Run with TMUX unset (the fixture's own tmux server).
-import { test } from 'node:test';
+import { test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -11,6 +11,28 @@ import { spawn, spawnSync } from 'node:child_process';
 import vm from 'node:vm';
 import { dashboardOnFreePort, hasTmux, line, threadsFixture, write } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
+
+// kit-1003: threads-core runs as apps/dashboard/lib-dist/ modules, the port of the dashboard page's threads-core block;
+// with no lib-dist/, every test skips locally; under CI the file fails
+const LIB = new URL('../apps/dashboard/lib-dist/', import.meta.url);
+const UNBUILT = fs.existsSync(LIB) ? false : 'build apps/dashboard first (npm run build)';
+if (UNBUILT && process.env.CI) throw new Error(UNBUILT);
+const test = (name, o, fn) => { if (typeof o === 'function') { fn = o; o = {}; } return nodeTest(name, UNBUILT ? { ...o, skip: UNBUILT } : o, fn); };
+// the lib wired with threadsCoreState alone, as the block loaded by itself in vm: the names the vm context held
+const threadsCore = async () => {
+  const lib = await import(new URL('lib/threads-core-rules.js', LIB).href);
+  const { threadsCoreState } = await import(new URL('views/threads-core/state.js', LIB).href);
+  lib.wireThreadsCore({ threadsCoreState });
+  return { ...threadsCoreState, ...lib, threadsCoreState };
+};
+// another view's statement, as the built app has it (ruling m-20261128-085239616-supervisor): the text of the one
+// lib-dist/lib/ module that holds it; until that view is ported (kit-1004, kit-1005), none does
+const libSlice = (marker, what) => {
+  const dir = new URL('lib/', LIB);
+  const hits = fs.readdirSync(dir).filter((f) => f.endsWith('.js') && fs.readFileSync(new URL(f, dir), 'utf8').includes(marker));
+  assert.equal(hits.length, 1, `${what}: ${marker} in exactly one apps/dashboard/lib-dist/lib/ module`);
+  return fs.readFileSync(new URL(hits[0], dir), 'utf8');
+};
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const W = 'web-09-live';
@@ -658,12 +680,8 @@ test("S7c: in Chrome a turn sent from the card into a live session's thread name
   assert.ok(!seen.some((x) => /Not delivered|supervisor/.test(x)), `the card never named the supervisor or "Not delivered": ${[...new Set(seen)].join(' | ')}`);
 });
 
-test("S7d: the card's line for a turn routed to a session: typed, held, not typed, a reload, and 10 minutes on; never the supervisor's words", () => {
-  const html = fs.readFileSync(new URL('../docs/devteam/dashboard/index.html', import.meta.url), 'utf8');
-  const src = html.slice(html.indexOf('/* threads-core start */'), html.indexOf('/* threads-core end */'));
-  const c = vm.createContext({ TextEncoder, URL });
-  vm.runInContext(`${src}\n;globalThis.api = { tCardState };`, c);
-  const card = c.api.tCardState;
+test("S7d: the card's line for a turn routed to a session: typed, held, not typed, a reload, and 10 minutes on; never the supervisor's words", async () => {
+  const card = (await threadsCore()).tCardState;
   const turn = (minAgo, more = {}) => ({ turns: [{ by: 'owner', at: new Date(Date.now() - minAgo * MIN).toISOString(), text: 'hi', ...more }] });
   const landed = (minAgo) => turn(minAgo, { id: 'u-20261124-000000000-owner', routed_to: 'session', routed_session: W });
   const pend = turn(0, { id: undefined });
@@ -687,7 +705,7 @@ test("S7d: the card's line for a turn routed to a session: typed, held, not type
 });
 
 test("S7e: tlSend reads a session's send from its words (typed, held, not typed) and leaves the others as they were", () => {
-  const html = fs.readFileSync(new URL('../docs/devteam/dashboard/index.html', import.meta.url), 'utf8');
+  const html = libSlice('function tlSend(', 'tlSend (thread, kit-1005)');
   const fn = html.slice(html.indexOf('function tlSend('), html.indexOf('\n}\n', html.indexOf('function tlSend(')));
   const at = fn.indexOf('TL.typed[p.real] =');
   const rhs = fn.slice(at + 'TL.typed[p.real] ='.length, fn.indexOf(';\n', at));

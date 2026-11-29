@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { cliRead } from './lib/cli-source.mjs';
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const R = await import('./run.mjs');
@@ -58,7 +59,7 @@ test('the estimate is the listed times\' 90th percentile, nearest rank', () => {
 });
 
 test('the estimate is named in a comment', () => {
-  const src = fs.readFileSync(path.join(testDir, 'run.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(testDir, 'run.mjs'), 'utf8');
   const at = src.indexOf('export function weightsFor');
   assert.ok(at > 0);
   const before = src.slice(0, at).split('\n').slice(-6).join('\n');

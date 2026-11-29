@@ -19,6 +19,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { cliRead } from './lib/cli-source.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SOURCE = process.env.DEVTEAM_TEST_LOCK_SOURCE || path.join(ROOT, 'docs', 'devteam', 'scripts', 'devteam.mjs');
@@ -27,7 +28,7 @@ const TRACE = process.env.DEVTEAM_TEST_LOCK_TRACE === '1';
 // The function's source, from its declaration to the first line that is a lone closing brace. It may
 // name only what the worker passes it (fs, path, crypto, process, browserTestEnv, browserAlive,
 // browserSleep, die): anything else throws in the starter, and the run fails on that throw.
-const text = fs.readFileSync(SOURCE, 'utf8');
+const text = cliRead(fs.readFileSync, fs, SOURCE, 'utf8');
 const at = text.indexOf('async function browserStartLock(');
 const end = at < 0 ? -1 : text.indexOf('\n}\n', at);
 const SRC = at < 0 || end < 0 ? null : text.slice(at, end + 2);
@@ -410,7 +411,7 @@ test('S2b: 3 starters on the dead-owner lock, one killed mid-way', { timeout: SW
 // S3 (A4): the rules one at a time, each with one starter. A wait of 1 ms makes a start that can't
 // take the lock on its first look time out at once, where the case expects it to yield.
 const quick = { DEVTEAM_TEST_BROWSER_LOCK_WAIT_MS: '1' };
-const ownerOf = (dir) => { try { return fs.readFileSync(path.join(dir, 'start.lock', 'owner'), 'utf8'); } catch { return null; } };
+const ownerOf = (dir) => { try { return cliRead(fs.readFileSync, fs, path.join(dir, 'start.lock', 'owner'), 'utf8'); } catch { return null; } };
 const unit = (name, body) => test(`S3: ${name}`, { timeout: 60000 }, () => inTmp(body));
 const check = (r, want) => { const p = problems(r, want); assert.deepEqual(p, [], failMsg(r, p)); };
 

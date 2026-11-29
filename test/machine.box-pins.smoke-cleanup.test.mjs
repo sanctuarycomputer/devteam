@@ -6,6 +6,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, cg, changedKit, changedRepo, fakeBins, leftNothing, lsOr, nextSmokeRun, onBranch, pinsEnv, SCRIPT, smokeRun, tmp } from './lib/machine-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('box-pins changed --smoke stopped by a signal exits 2 and leaves nothing', async () => {
   changedKit();
@@ -52,7 +53,7 @@ test('box-pins changed --smoke stopped mid-reader kills what the reader started 
     // the --since fixture's four readers are done: the --to fixture's first reader is hanging in hello
     let seen = 0;
     const poll = setInterval(() => {
-      const n = fs.existsSync(trace) ? fs.readFileSync(trace, 'utf8').split('\n').filter(Boolean).length : 0;
+      const n = fs.existsSync(trace) ? cliRead(fs.readFileSync, fs, trace, 'utf8').split('\n').filter(Boolean).length : 0;
       if (n >= 4 && !seen) seen = Date.now();
       if (seen && Date.now() - seen > 2000 && !killed) { killed = true; clearInterval(poll); c.kill('SIGTERM'); }
     }, 50);

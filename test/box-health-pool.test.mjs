@@ -13,9 +13,10 @@ import path from 'node:path';
 import { checks, regionOf } from './fixtures/box-health/contract/check.mjs';
 import { projectRoot, place, processes, disk, poolText } from './fixtures/box-health/pool/fake-parts.mjs';
 import { kit } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const { boxHealthProblem } = checks();
-const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-boxpool-'));
 const servers = [];
 after(() => {
@@ -137,12 +138,12 @@ test('W1a: the pool is accepted by boxHealthProblem: projects (the whole project
   assert.deepEqual(got.answer.headroom, { ready: 2 });
   // read again only after a minute, or when the roots are a new list
   const file = path.join(A, 'docs/devteam/run/cache/pool.json');
-  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('"ready": 2', '"ready": 3'));
+  fs.writeFileSync(file, cliRead(fs.readFileSync, fs, file, 'utf8').replace('"ready": 2', '"ready": 3'));
   p.pass(30000); await p.read();
   assert.equal(p.part({ processes: procs }).answer.headroom.ready, 2, 'not read again within a minute');
   p.state.list = [...p.state.list]; await p.read();
   assert.equal(p.part({ processes: procs }).answer.headroom.ready, 3, 'read again for a new list of roots');
-  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('"ready": 3', '"ready": 2'));
+  fs.writeFileSync(file, cliRead(fs.readFileSync, fs, file, 'utf8').replace('"ready": 3', '"ready": 2'));
   assert.notEqual(p.part({ processes: procs }), got, "a changed part makes a new object");
 });
 
@@ -157,7 +158,7 @@ test('W1b: recent has the last CPU, memory and disk this hub saw of the worker, 
   p.pass(MIN);
   assert.equal(row(p.part({ processes: processes([]), disk: d }), 'shop-1-api').rss, 0);
   // the slot ends: the next file has it in recent
-  const next = JSON.parse(fs.readFileSync(path.join(A, 'docs/devteam/run/cache/pool.json'), 'utf8'));
+  const next = JSON.parse(cliRead(fs.readFileSync, fs, path.join(A, 'docs/devteam/run/cache/pool.json'), 'utf8'));
   const [api] = next.workers.splice(0, 1);
   next.at = '2026-11-25T12:00:30Z';
   next.recent.unshift({ name: api.name, title: api.title, left_at: '2026-11-25T12:00:20Z', why: 'done', tokens: { state: 'measured', new: 1, cached: 1, points: [] } });
@@ -178,7 +179,7 @@ test('W1b: recent has the last CPU, memory and disk this hub saw of the worker, 
 
 test('W1c: across projects, allocated keeps the 60 with most CPU and recent the 20 newest, so the pool is still accepted', async () => {
   const big = (tag, minute) => {
-    const o = JSON.parse(fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), 'fixtures/box-health/pool/shop.json'), 'utf8'));
+    const o = JSON.parse(cliRead(fs.readFileSync, fs, path.join(path.dirname(new URL(import.meta.url).pathname), 'fixtures/box-health/pool/shop.json'), 'utf8'));
     o.workers = Array.from({ length: 40 }, (_, i) => ({ name: `${tag}-w${i}`, phase: 'build', tokens: { state: 'none-yet' } }));
     o.recent = Array.from({ length: 15 }, (_, i) => ({ name: `${tag}-r${i}`, left_at: iso(T0 - (2 * i + minute) * MIN), why: 'merged', tokens: { state: 'not-measured' } }));
     return JSON.stringify(o);
@@ -317,7 +318,7 @@ test('W2f: at most two file reads are ever out: with three pool.json reads hung,
   assert.deepEqual(p.part().answer.headroom, { ready: 8 }, 'all four read before any hangs');
   s.hang.add(`${path.sep}stuck`);
   const file = path.join(A, 'docs/devteam/run/cache/pool.json');
-  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('"ready": 2', '"ready": 3'));
+  fs.writeFileSync(file, cliRead(fs.readFileSync, fs, file, 'utf8').replace('"ready": 2', '"ready": 3'));
   for (let i = 0; i < 2; i++) {
     p.pass(MIN); await p.read();
     assert.equal(s.pending(), 2, 'never more than two reads out');
@@ -356,7 +357,7 @@ test('W3b: each worker keeps 60 one-minute points, and the same object comes bac
   assert.deepEqual(pts.at(-1), { at: iso(T0 + 61 * MIN), cpu: 0.61, rss: 61 });
   assert.equal(pts[0].at, iso(T0 + 2 * MIN), 'an hour of them');
   // a worker that leaves the pool loses its points: back, it starts again
-  const file = path.join(A, 'docs/devteam/run/cache/pool.json'), text = fs.readFileSync(file, 'utf8');
+  const file = path.join(A, 'docs/devteam/run/cache/pool.json'), text = cliRead(fs.readFileSync, fs, file, 'utf8');
   const o = JSON.parse(text); o.workers = o.workers.slice(1); fs.writeFileSync(file, JSON.stringify(o));
   const back = processes([place(A, 'shop', 'shop-1-api', { agents: 1, cpu: 0.1, rss: 1 })]);
   await p.read(); p.part({ processes: back });
@@ -423,7 +424,7 @@ test('W4b: two projects of one name keep their own rows and ports, one root a pr
   // the worker of both leaves: each recent row has its own root's last
   for (const root of [A, B]) {
     const file = path.join(root, 'docs/devteam/run/cache/pool.json');
-    const o = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const o = JSON.parse(cliRead(fs.readFileSync, fs, file, 'utf8'));
     const [w] = o.workers.splice(0, 1);
     o.recent.unshift({ name: w.name, left_at: '2026-11-25T12:00:20Z', why: 'done', tokens: { state: 'none-yet' } });
     fs.writeFileSync(file, JSON.stringify(o));

@@ -12,6 +12,7 @@ import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { multiFixture, write, json, kit, gitShim, review, REAL_GIT } from './lib/kit.mjs';
 import { SUP, QID, PROJ, JOBS, NOTES, GIT_TIMEOUT, check, jobsText, putJobs, setup, refused, passes } from './fixtures/recurring-registry/shared.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 const SPLIT = (key) => new RegExp(`changes the jobs \\(recurring\\.json\\) and also ${key}: one answer lands one change, so split this into two PRs`);
 
 // The land path's waits, kept short (final-14 F2): a git the shims hang, or a post-receive that sleeps,
@@ -51,7 +52,7 @@ test('A15 landing: forge github, main moves after the checks: refused before gh 
     write(path.join(bin, 'gh'), `#!/bin/sh\necho "$@" >> "${log}"\n[ "$1 $2" = "pr view" ] && exec cat "${prFile}"\n[ "$1 $2" = "pr merge" ] && exit 0\nexit 1\n`);
     fs.chmodSync(path.join(bin, 'gh'), 0o755);
     const env = { PATH: `${bin}${path.delimiter}${process.env.PATH}` };
-    const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean) : []);
+    const calls = () => (fs.existsSync(log) ? cliRead(fs.readFileSync, fs, log, 'utf8').split('\n').filter(Boolean) : []);
     const prMerges = () => calls().filter((c) => c.startsWith('pr merge '));
     const ghMerge = (slug, wt) => {
       const sha = T.g(['rev-parse', 'HEAD'], wt);
@@ -1025,7 +1026,7 @@ test('A15 landing: forge git, a code push killed at the timeout that origin then
       assert.notEqual(refMoves(T.org, 'main', main0), main0, 'origin took the push after the kill');
     } finally { fs.rmSync(hook, { force: true }); }
     refused(r, MAYBE);
-    assert.equal(fs.existsSync(path.join(common, 'logs', 'refs', 'remotes', 'origin', 'main')) && fs.readFileSync(path.join(common, 'logs', 'refs', 'remotes', 'origin', 'main'), 'utf8').trim() !== '', false, 'the clone kept no reflog of origin\'s main');
+    assert.equal(fs.existsSync(path.join(common, 'logs', 'refs', 'remotes', 'origin', 'main')) && cliRead(fs.readFileSync, fs, path.join(common, 'logs', 'refs', 'remotes', 'origin', 'main'), 'utf8').trim() !== '', false, 'the clone kept no reflog of origin\'s main');
     const r2 = T.merge('pre', ['--approved', q]);
     refused(r2, /this clone keeps no reflog of refs\/remotes\/origin\/main \(core\.logAllRefUpdates is false, or the reflog was expired or removed\), so the kit can't tell its own landing merge from a planted one: nothing logged[^\n]*git config core\.logAllRefUpdates true in this clone[^\n]*verify this one from the start/);
     assert.doesNotMatch(r2.text, /planted its record|never saw as origin's/);

@@ -15,6 +15,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { SUP, NO_TMUX, sleep, fixture } from './lib/responder-routing.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const FIX = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'responder-e2e');
 const STUB = path.join(FIX, 'stub-responder.mjs');
@@ -24,7 +25,7 @@ test('the responder end to end (kit-110)', { skip: NO_TMUX, timeout: 280000 }, a
   const F = fixture('responder-e2e');
   t.after(() => F.done());
   const supPane = () => F.tmux(['capture-pane', '-p', '-t', F.P.target]).stdout ?? '';
-  const stubLog = () => { try { return fs.readFileSync(path.join(F.old, 'docs/devteam/run/stub-responder.log'), 'utf8'); } catch { return ''; } };
+  const stubLog = () => { try { return cliRead(fs.readFileSync, fs, path.join(F.old, 'docs/devteam/run/stub-responder.log'), 'utf8'); } catch { return ''; } };
   // the responder's turn that came after the owner's turn U in thread T, waited for up to ms
   const replyTo = (T, U, ms) => {
     const end = Date.now() + ms;
@@ -59,7 +60,7 @@ test('the responder end to end (kit-110)', { skip: NO_TMUX, timeout: 280000 }, a
     assert.ok(/[\\/]dt-tmux-[^\\/]+$/.test(e.TMUX_TMPDIR ?? '') && !('TMUX' in e) && !('TMUX_PANE' in e), `a private TMUX_TMPDIR (${e.TMUX_TMPDIR}) and no TMUX (${e.TMUX})`);
     // the owner's setting, as their PR lands it: on main, pushed (a start reads origin's main)
     const sf = path.join(F.old, 'docs/devteam/project/settings.md');
-    const text = fs.readFileSync(sf, 'utf8');
+    const text = cliRead(fs.readFileSync, fs, sf, 'utf8');
     const block = /```json devteam\s*\n([\s\S]*?)\n```/.exec(text);
     fs.writeFileSync(sf, text.replace(block[1], JSON.stringify({ ...JSON.parse(block[1]), responder_command: `${process.execPath} ${STUB}` }, null, 2)));
     F.g(['commit', '-qam', 'settings: responder_command'], F.old);
@@ -98,7 +99,7 @@ test('the responder end to end (kit-110)', { skip: NO_TMUX, timeout: 280000 }, a
     // wait's trace: one line per look (cycle 0 the first, before its loop), so the test knows the
     // loop is running before the owner's turn, and a late first look can't be what sees the handoff
     const trace = path.join(F.base, 'wait-trace.jsonl');
-    const looks = () => { try { return fs.readFileSync(trace, 'utf8').split('\n').filter(Boolean).length; } catch { return 0; } };
+    const looks = () => { try { return cliRead(fs.readFileSync, fs, trace, 'utf8').split('\n').filter(Boolean).length; } catch { return 0; } };
     let out = '';
     const c = spawn(process.execPath, [F.DT, 'wait', '--minutes', '3'], { cwd: F.old, detached: true, env: F.env(F.withSup({ ...SUP, DEVTEAM_TEST_WAIT_CYCLE_MS: '1000', DEVTEAM_TEST_WAIT_TRACE: trace })) });
     c.stdout.on('data', (d) => { out += d; });
@@ -115,7 +116,7 @@ test('the responder end to end (kit-110)', { skip: NO_TMUX, timeout: 280000 }, a
       // its report writes wait-since as it wakes: the wake's own time, whenever the test sees the exit
       const left = Date.parse(h.created_at) + 60000 - Date.now();
       const done = await Promise.race([exited, new Promise((resolve) => setTimeout(() => resolve(false), Math.max(left, 0) + 5000))]);
-      const at = done ? Number(fs.readFileSync(sinceFile, 'utf8')) : null;
+      const at = done ? Number(cliRead(fs.readFileSync, fs, sinceFile, 'utf8')) : null;
       assert.ok(at && at - Date.parse(h.created_at) <= 60000, `wait returned within 60 s of the handoff (${at ? at - Date.parse(h.created_at) : 'no'} ms): ${out}`);
       assert.match(out, new RegExp(`something needs you:\\n\\s+message ${h.id}`), 'it woke on the handoff');
       assert.match(F.sup(['messages', '--open', '--to', 'supervisor']), new RegExp(`${h.id} \\[handoff\\] from responder`), 'still open after the wait woke');

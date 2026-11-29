@@ -1,11 +1,21 @@
 // Lineage and a sidepeek for every stage (the OODA spec, PR 3): every record in the loop with what
 // it came from and what came of it, both ways and bounded, as data and as Mermaid text; where an
 // observation sits in the loop; and recurring signals left unexplained for more than a day.
-import { test } from 'node:test';
+import { test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { fleetFixture, json, line, kit as F_KIT } from './lib/kit.mjs';
+
+// kit-996: the page's loop-place block is the dashboard app's src/lib/loop-place.ts, compiled to lib-dist/ by the
+// app's build; the test imports it there in place of slicing the page's own text (the test-change rule).
+const LIB = path.join(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'), 'apps', 'dashboard', 'lib-dist');
+// with no lib-dist/, every test skips locally; under CI the file fails
+const UNBUILT = fs.existsSync(LIB) ? false : 'build apps/dashboard first (npm run build)';
+if (UNBUILT && process.env.CI) throw new Error(UNBUILT);
+const test = (name, o, fn) => { if (typeof o === 'function') { fn = o; o = {}; } return nodeTest(name, UNBUILT ? { ...o, skip: UNBUILT } : o, fn); };
+const PLACE = UNBUILT ? null : await import(pathToFileURL(path.join(LIB, 'lib', 'loop-place.js')).href);
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const stamp = (d) => `${d.toISOString().slice(0, 10).replace(/-/g, '')}-${d.toISOString().slice(11, 23).replace(/[:.]/g, '')}`;
@@ -269,14 +279,12 @@ test('where an observation sits: on its card (dashboard-data) and in its peek; a
 });
 
 test('the page\'s words for where an observation sits and where it came from', async () => {
-  const vm = await import('node:vm');
-  const html = fs.readFileSync(path.join(F_KIT, 'dashboard/index.html'), 'utf8');
+  const html = fs.readFileSync(path.join(LIB, 'lib', 'loop-place.js'), 'utf8');
   const src = html.slice(html.indexOf('/* loop-place start */'), html.indexOf('/* loop-place end */'));
-  assert.ok(src.length > 500, 'the loop-place block is marked in index.html');
+  assert.ok(src.length > 500, 'the loop-place block is marked in apps/dashboard/lib-dist/lib/loop-place.js');
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const ctx = vm.createContext({ esc, linkify: esc, qlink: (id) => `<q>${id}</q>`, who: (w) => (w === 'w-01-a' ? 'the agent on checkout' : w), words: (x) => String(x).replace(/-/g, ' '), when: () => 'Nov 11', DATA: { sensors: [{ name: 'web' }] } });
-  vm.runInContext(`${src}\n;globalThis.api = { loopPlace, fromWords, recordHref };`, ctx);
-  const { loopPlace, fromWords, recordHref } = ctx.api;
+  PLACE.wireLoopPlace({ esc, linkify: esc, qlink: (id) => `<q>${id}</q>`, who: (w) => (w === 'w-01-a' ? 'the agent on checkout' : w), words: (x) => String(x).replace(/-/g, ' '), when: () => 'Nov 11', shell: { DATA: { sensors: [{ name: 'web' }] } } });
+  const { loopPlace, fromWords, recordHref } = PLACE;
   const text = (h) => h.replace(/<[^>]+>/g, '');
   assert.equal(loopPlace({ state: 'new', ref: null }), 'Not oriented yet');
   assert.equal(text(loopPlace({ state: 'signal', ref: 'note:a/b', n: 2, recurring: false })), 'Part of a recurring signal (2 of 3)');
@@ -311,13 +319,9 @@ test('the lineage as the page draws it: n<i> is the i-th node, in its stage\'s s
     assert.deepEqual(blocks, want);
     for (const [i, n] of p.lineage.nodes.entries()) assert.match(M, new RegExp(`^n${i}\\[\\(?"?\\[?"${n.label.replace(/[^A-Za-z0-9 .,:!?()'/+-]/g, '').replace(/\s+/g, ' ').trim().slice(0, 60).replace(/[()+?.]/g, '\\$&')}"`, 'm'), `n${i} is ${n.id}`);
     // the page's list fallback: by stage in order, every node that opens a sidepeek a link
-    const vm = await import('node:vm');
-    const html = fs.readFileSync(path.join(F_KIT, 'dashboard/index.html'), 'utf8');
-    const src = html.slice(html.indexOf('/* loop-place start */'), html.indexOf('/* loop-place end */'));
     const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-    const ctx = vm.createContext({ esc, linkify: esc, qlink: esc, who: esc, words: (x) => String(x).replace(/-/g, ' '), when: () => '', DATA: {} });
-    vm.runInContext(`${src}\n;globalThis.api = { lineageList };`, ctx);
-    const list = ctx.api.lineageList(p.lineage);
+    PLACE.wireLoopPlace({ esc, linkify: esc, qlink: esc, who: esc, words: (x) => String(x).replace(/-/g, ' '), when: () => '', shell: { DATA: {} } });
+    const list = PLACE.lineageList(p.lineage);
     const heads = [...list.matchAll(/<h4>([^<]+)<\/h4>/g)].map((m) => m[1]);
     assert.deepEqual(heads, ['Observe', 'Orient', 'Decide', 'Act', 'Learn', 'What it is about']);
     const hrefs = [...list.matchAll(/<a class="linkish" href="([^"]+)"/g)].map((m) => m[1]);

@@ -10,6 +10,7 @@
 import fs from 'node:fs';
 import cp from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
+import { cliRead } from '../../lib/cli-source.mjs';
 const dir = process.env.ZK_DIR;
 if (dir && process.argv[2] === 'dashboard') {
   const say = (f, o) => fs.appendFileSync(dir + '/' + f, JSON.stringify(o) + '\n');
@@ -50,7 +51,7 @@ if (dir && process.argv[2] === 'dashboard') {
   let acks = 0;
   realSetInterval(() => {
     let target = NaN;
-    try { target = Number(fs.readFileSync(dir + '/clock', 'utf8')); } catch {}
+    try { target = Number(cliRead(fs.readFileSync, fs, dir + '/clock', 'utf8')); } catch {}
     if (Number.isFinite(target) && target > fake) {
       for (;;) {
         let next = null;

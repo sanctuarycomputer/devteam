@@ -11,6 +11,7 @@ import path from 'node:path';
 import { line, until, sessionOf, hasTmux, freePort, serverUp, write } from './lib/kit.mjs';
 
 import { TICKET, QUIET, MESSAGES, fixture, phaseLine, startWait, untilLine } from './lib/wait-trace.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 // N: the cycle of the first snapshot started after t; a wait that ended before one started ended by N
 async function afterChange(w, t) {
   await until(() => w.lines().some((l) => l.at > t) || w.child.exitCode !== null, 'a snapshot after the change');
@@ -187,7 +188,7 @@ test('the same metrics failure wakes once: the next wait waits out the tick and 
   } finally { w.kill(); }
   // the test's metrics error names its pid, so the text differed on every run: the kind is what matched
   const record = path.join(X.F.old, 'docs/devteam/run/wait-metrics-failed');
-  assert.equal(JSON.parse(fs.readFileSync(record, 'utf8')).kind, 'exit 1');
+  assert.equal(JSON.parse(cliRead(fs.readFileSync, fs, record, 'utf8')).kind, 'exit 1');
   write(record, `${JSON.stringify({ kind: 'exit 1', at: Date.now() - 11 * 60000 })}\n`); // reported over a tick (10 min) ago
   const third = await returned(startWait(X, { DEVTEAM_TEST_WAIT_FAIL_METRICS: '0' }), 0);
   assert.match(third.out, /^metrics failed \(exit 1: /, 'reported over a tick ago, so it wakes again');
@@ -237,7 +238,7 @@ test('a due sensor adds exactly one sensor poll child, and none while it is not 
   try {
     await serverUp(`http://127.0.0.1:${port}/`);
     const sf = path.join(X.F.old, 'docs/devteam/project/settings.md');
-    fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"gates": {', `"sensors": { "api": { "kind": "http", "url": "http://127.0.0.1:${port}/" } }, "gates": {`));
+    fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"gates": {', `"sensors": { "api": { "kind": "http", "url": "http://127.0.0.1:${port}/" } }, "gates": {`));
     git(X, ['commit', '-qm', 'a sensor', '--', 'docs/devteam/project/settings.md']);
     git(X, ['push', '-q', 'origin', 'HEAD:main']);
     w = startWait(X);

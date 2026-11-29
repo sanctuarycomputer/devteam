@@ -1,14 +1,50 @@
 // Artifacts and previews on the dashboard's server: the Library's states, a published tree, the artifact lens, the viewer's route, popups.
 // Ports: +0/+1..25 lib/kit.mjs's; +30/31..55 the viewer's route (its hub's list)
-import { test } from 'node:test';
+import { test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import module from 'node:module';
 import vm from 'node:vm';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { PORTS, kit, freePort, write, startDashboard, until, threadsFixture } from './lib/kit.mjs';
 import { landArtifact, VIEWER_MOCK, cleanup } from './lib/dashboard-page.mjs';
+
+// The Library's code is the app's now (apps/dashboard), not one page (apps-tests, kit-1002). Its four blocks
+// (preview-cards, public-states, library-items, peek-artifacts) are lib-dist/lib/library-items.js, built from
+// src/lib/library-items.ts, and LIB_KINDS is libraryState's (lib-dist/views/library/state.js). Each load is a fresh
+// import of both (?n=<k>), as each vm context was fresh, taken from a pool imported as the file loads, so a load
+// stays synchronous; it is wired with the page state the blocks read and only the page helpers the context had.
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const LIB = path.join(ROOT, 'apps', 'dashboard', 'lib-dist');
+// with no lib-dist/, every test skips locally; under CI the file fails
+const UNBUILT = fs.existsSync(LIB) ? false : 'build apps/dashboard first (npm run build)';
+if (UNBUILT && process.env.CI) throw new Error(UNBUILT);
+const test = (name, o, fn) => { if (typeof o === 'function') { fn = o; o = {}; } return nodeTest(name, UNBUILT ? { ...o, skip: UNBUILT } : o, fn); };
+const libUrl = (...p) => pathToFileURL(path.join(LIB, ...p)).href;
+const POOL = UNBUILT ? [] : await Promise.all(Array.from({ length: 32 }, async (_, n) => ({ ...(await import(`${libUrl('lib', 'library-items.js')}?n=${n}`)), libraryState: (await import(`${libUrl('views', 'library', 'state.js')}?n=${n}`)).libraryState })));
+const libraryLib = ({ shell = {}, overviewState = {}, ...seams } = {}) => {
+  const L = POOL.shift();
+  if (!L) throw new Error('the pool of fresh library-items imports is spent');
+  L.wireLibrary({ shell, overviewState, libraryState: L.libraryState, ...seams });
+  return L;
+};
+const APP_SRC = path.join(ROOT, 'apps', 'dashboard', 'src');
+const tsFiles = (d) => fs.readdirSync(d, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+  .flatMap((e) => (e.isDirectory() ? tsFiles(path.join(d, e.name)) : e.name.endsWith('.ts') && !e.name.endsWith('.d.ts') ? [path.join(d, e.name)] : []));
+const stripped = (f) => module.stripTypeScriptTypes(fs.readFileSync(f, 'utf8')).replace(/ +(?=[),])/g, '');
+const appTs = () => tsFiles(APP_SRC).map(stripped).join('\n');
+// the dashboard's built page, as the tree's server serves it (docs/devteam/apps/dashboard/, else the app's out/)
+const builtDir = () => [path.join(ROOT, 'docs', 'devteam', 'apps', 'dashboard'), path.join(ROOT, 'apps', 'dashboard', 'out')].find((d) => fs.existsSync(path.join(d, 'index.html'))) ?? assert.fail('build apps/dashboard first (npm run build)');
+const builtPage = () => fs.readFileSync(path.join(builtDir(), 'index.html'), 'utf8');
+// the policy the server adds for the built page (apps@1 Serving: apps-serve's servePage, kit-984, kit-1033): script-src
+// 'self' and the hash of each of the page's inline scripts in their order, the test's own (as kit-986's dashboard.instances
+// port), never the build's list, so a script the build's csp-hashes.json lost shows; and the shell's style-src
+// kit-1077 (2084ce42, on main): the dashboard routes' script-src also names https://cdn.jsdelivr.net, for xterm.js, after
+// the hashes, as its gateway, dashboard.instances and dashboard.relay patches expect.
+const builtPolicy = () => `; script-src 'self' ${[...builtPage().matchAll(/<script(?![^>]*\ssrc\s*=)[^>]*>([\s\S]*?)<\/script>/g)].map((m) => `'sha256-${crypto.createHash('sha256').update(m[1], 'utf8').digest('base64')}'`).join(' ')} https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net`;
 
 // The artifact lens's script, run in vm against a stand-in page: what it says to its parent, and to whom.
 function artLensRun({ ancestor = 'http://127.0.0.1:4321', title = 'A mock', pathname = '/artifact/main/viewer-mock/index.html' } = {}) {
@@ -33,11 +69,10 @@ function artLensRun({ ancestor = 'http://127.0.0.1:4321', title = 'A mock', path
 }
 
 test('the Library shows each landed artifact\'s publish state, from the log and the gateway\'s header', () => {
-  const html = fs.readFileSync(path.join(kit, 'dashboard/index.html'), 'utf8');
+  const html = appTs();
   const src = html.slice(html.indexOf('/* public-states start */'), html.indexOf('/* public-states end */'));
   assert.ok(src.length > 200, 'the publish-state block is marked in index.html');
-  const ctx = vm.createContext({});
-  vm.runInContext(`${src}\n;globalThis.api = { publicHere, publicState, publicLinks };`, ctx);
+  const ctx = { api: libraryLib() };
   const { publicHere, publicState, publicLinks } = ctx.api;
   const lib = { public: { project: 'alpha', root: '/srv/alpha' } };
   const me = publicHere({ protocol: 'https:', host: '4321.box.example.com' }, lib);
@@ -89,11 +124,10 @@ test('the Library shows each landed artifact\'s publish state, from the log and 
 });
 
 test('the Library lists previews with the link for where the page is', () => {
-  const html = fs.readFileSync(path.join(kit, 'dashboard/index.html'), 'utf8');
+  const html = appTs();
   const src = html.slice(html.indexOf('/* preview-cards start */'), html.indexOf('/* preview-cards end */'));
   assert.ok(src.length > 200, 'the preview-cards block is marked in index.html');
-  const ctx = vm.createContext({});
-  vm.runInContext(`${src}\n;globalThis.api = { previewHere, previewUrl, previewState };`, ctx);
+  const ctx = { api: libraryLib() };
   const { previewHere, previewUrl, previewState } = ctx.api;
   const box = { protocol: 'https:', host: '4321.box.example.com' };
   const me = previewHere(box, true);
@@ -119,10 +153,9 @@ test('the Library lists previews with the link for where the page is', () => {
 });
 
 test('a question links a preview: the link for this page, with its state, and nothing to open when it is gone', () => {
-  const html = fs.readFileSync(path.join(kit, 'dashboard/index.html'), 'utf8');
+  const html = appTs();
   const src = html.slice(html.indexOf('/* preview-cards start */'), html.indexOf('/* preview-cards end */'));
-  const ctx = vm.createContext({});
-  vm.runInContext(`${src}\n;globalThis.api = { previewHere, previewLinkHtml };`, ctx);
+  const ctx = { api: libraryLib() };
   const { previewHere, previewLinkHtml } = ctx.api;
   const esc = (x) => String(x).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const me = previewHere({ protocol: 'https:', host: '4321.box.example.com' }, true);
@@ -293,13 +326,13 @@ test('the viewer: its route and headers, what /api/view says of an artifact, and
   const listedHere = async () => { try { return ((await (await fetch(`http://127.0.0.1:${HUB}/instances.json`)).json()).instances ?? []).find((i) => i.port === port); } catch { return null; } };
   const inHub = await until(listedHere, 'this dashboard in the hub\'s list');
   assert.deepEqual([inHub.viewer, inHub.root], [1, fs.realpathSync(F.old)]);
-  const page = fs.readFileSync(path.join(kit, 'dashboard/index.html'), 'utf8');
+  const page = builtPage();
   // the wrapper's grant rides along as w=<expiry>.<mac>: the gateway's to check, the kit's to ignore
   for (const q of ['', '?at=main', `?at=tree:${T}`, '?at=demo-01-x', `?at=tree:${T}&w=1767225600000.abcdefghijklmnopqrstuv`, '?w=anything&x=1']) {
     const r = await fetch(`${B}/view/artifact/viewer-mock${q}`);
     assert.equal(r.status, 200, q);
     assert.equal(await r.text(), page, 'the dashboard page, in viewer mode by its path');
-    assert.equal(r.headers.get('content-security-policy'), `frame-src 'self'; frame-ancestors 'self' http://127.0.0.1:${HUB}`, 'its frames are its own; framed by itself and the hub, and by policy alone: the gateway adds the public name');
+    assert.equal(r.headers.get('content-security-policy'), `frame-src 'self'; frame-ancestors 'self' http://127.0.0.1:${HUB}${builtPolicy()}`, 'its frames are its own; framed by itself and the hub, and by policy alone: the gateway adds the public name');
     assert.equal(r.headers.get('x-frame-options'), null);
     assert.deepEqual([r.headers.get('referrer-policy'), r.headers.get('cache-control')], ['no-referrer', 'no-store']);
   }
@@ -370,7 +403,7 @@ test('the viewer: its route and headers, what /api/view says of an artifact, and
 });
 
 test('a popup the dashboard or a viewer opens never needs window.opener: the wrapper\'s opener policy severs it', () => {
-  const html = fs.readFileSync(path.join(kit, 'dashboard/index.html'), 'utf8');
+  const html = appTs();
   assert.doesNotMatch(html, /\bwindow\.opener\b|[^.\w]opener\s*[.=]/, 'nothing reads or sets an opener');
   // kit-92: and the attributes an <a> built elsewhere is given as one quoted piece (the Library's libGo, a url link's title and thumbnail)
   const tags = [...(html.match(/<a\b[^>]*target="_blank"[^>]*>/g) ?? []), ...(html.match(/'[^'<>\n]*target="_blank"[^'<>\n]*'/g) ?? [])];

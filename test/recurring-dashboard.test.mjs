@@ -4,6 +4,10 @@
 // question. Driven in real headless Chrome over a real dashboard on a bare project; /api/data's
 // upkeep.recurring is test/fixtures/recurring/dashboard.json and /api/peek?kind=recurring answers from
 // test/fixtures/recurring/peek.json (kit-161's fixtures; kit-168 builds the real ones and matches them).
+// Ported (kit-998, the tests overlay): the page is the dashboard app's build, so INDEX is peek-kinds' sources, read
+// as the static case read index.html's text, with no lib import: it runs nothing in a vm (the design,
+// docs/devteam/project/designs/kit-package-apps.md: a test that reads the page as text reads the apps' sources).
+// Nothing else changes.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -15,7 +19,7 @@ import { PORTS, bareProject, dashboardOnFreePort } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const INDEX = fs.readFileSync(path.join(here, '..', 'docs', 'devteam', 'dashboard', 'index.html'), 'utf8');
+const INDEX = ['tickets', 'goal-peek', 'goals', 'records', 'lineage', 'messages', 'files'].map((m) => fs.readFileSync(path.join(here, '..', 'apps', 'dashboard', 'src', 'views', 'peek-kinds', `${m}.ts`), 'utf8')).join('\n');
 const DASH = JSON.parse(fs.readFileSync(path.join(here, 'fixtures', 'recurring', 'dashboard.json'), 'utf8'));
 const PEEK_FX = JSON.parse(fs.readFileSync(path.join(here, 'fixtures', 'recurring', 'peek.json'), 'utf8'));
 const CHROME = { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket' };

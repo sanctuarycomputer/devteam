@@ -11,13 +11,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { json } from './lib/kit.mjs';
 import { QID, ZZ, check, setup, refused, passes } from './fixtures/recurring-registry/shared.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('A5: another class, a standing rule, or a question changed after its answer approves nothing', () => {
   const T = setup('other-answers');
   try {
     // the owner's standing rule, for a project that put recurring-edit in owner_rules
     const cf = path.join(T.old, 'docs/devteam/governance/constitution.md');
-    T.onMainDo(() => fs.writeFileSync(cf, fs.readFileSync(cf, 'utf8').replace('"owner_rules": ["gate-change"]', '"owner_rules": ["gate-change", "recurring-edit"]')), 'owner rules');
+    T.onMainDo(() => fs.writeFileSync(cf, cliRead(fs.readFileSync, fs, cf, 'utf8').replace('"owner_rules": ["gate-change"]', '"owner_rules": ["gate-change", "recurring-edit"]')), 'owner rules');
     T.ok(['knowledge', 'add', '--kind', 'preference', '--statement', 'Add any job you like.', '--scope', 'class:recurring-edit', '--owner'], {});
     T.jobsChore('add', () => ({ 'ci-main': check() }));
     refused(T.dry('add'), /recurring-edit/);
@@ -33,7 +34,7 @@ test('A5: another class, a standing rule, or a question changed after its answer
     const rewrite = (fields) => {
       const q = T.yes({ recurring: { 'ci-main': check() } });
       const f = T.logFile('supervisor');
-      fs.writeFileSync(f, fs.readFileSync(f, 'utf8').split('\n').map((l) => { const o = l ? JSON.parse(l) : null; return o?.type === 'question' && o.op === 'new' && o.id === q ? JSON.stringify({ ...o, ...fields }) : l; }).join('\n'));
+      fs.writeFileSync(f, cliRead(fs.readFileSync, fs, f, 'utf8').split('\n').map((l) => { const o = l ? JSON.parse(l) : null; return o?.type === 'question' && o.op === 'new' && o.id === q ? JSON.stringify({ ...o, ...fields }) : l; }).join('\n'));
       refused(T.dry('add', q), /not a question the owner answered/);
       T.run(['withdraw', q, '--reason', 'test']);
     };

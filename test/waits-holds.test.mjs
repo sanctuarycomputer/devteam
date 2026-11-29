@@ -13,6 +13,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { bareProject, fleetFixture } from './lib/kit.mjs';
 import { runNode } from './lib/cli.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const bases = [];
 process.on('exit', () => { if (!process.env.DEVTEAM_TEST_KEEP) for (const b of bases) fs.rmSync(b, { recursive: true, force: true }); });
@@ -56,7 +57,7 @@ function allLines(dir) {
     const abs = path.join(dir, d);
     if (!fs.existsSync(abs)) continue;
     for (const f of fs.readdirSync(abs).filter((n) => n.endsWith('.jsonl'))) {
-      for (const l of fs.readFileSync(path.join(abs, f), 'utf8').split('\n')) if (l.trim()) lines.push({ ...JSON.parse(l), __file: path.join(d, f) });
+      for (const l of cliRead(fs.readFileSync, fs, path.join(abs, f), 'utf8').split('\n')) if (l.trim()) lines.push({ ...JSON.parse(l), __file: path.join(d, f) });
     }
   }
   return lines;
@@ -636,7 +637,7 @@ test('waits A5: a supervisor\'s goal drain names its cause (goal hold <g> drain 
 });
 
 test('waits: each check name this ticket adds is one real test', () => {
-  const self = fs.readFileSync(new URL(import.meta.url), 'utf8');
+  const self = cliRead(fs.readFileSync, fs, new URL(import.meta.url), 'utf8');
   const tag = ['waits', ' A'].join('');
   const found = [...self.matchAll(new RegExp(`${tag}(\\d+):`, 'g'))];
   assert.deepEqual(found.map((m) => Number(m[1])).sort(), [3, 4, 5], 'the checks this ticket adds, once each');
@@ -651,5 +652,5 @@ test('waits: each check name this ticket adds is one real test', () => {
   const here = path.dirname(new URL(import.meta.url).pathname);
   const DT = path.join(here, '..', 'docs/devteam/scripts/devteam.mjs');
   const fixtures = (d) => (fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? fixtures(path.join(d, e.name)) : [path.join(d, e.name)])) : []);
-  for (const f of [...fixtures(path.join(here, 'fixtures', 'waits-holds')), DT]) assert.ok(!new RegExp(`${tag}\\d+:`).test(fs.readFileSync(f, 'utf8')), `no check name in ${path.relative(here, f)}`);
+  for (const f of [...fixtures(path.join(here, 'fixtures', 'waits-holds')), DT]) assert.ok(!new RegExp(`${tag}\\d+:`).test(cliRead(fs.readFileSync, fs, f, 'utf8')), `no check name in ${path.relative(here, f)}`);
 });

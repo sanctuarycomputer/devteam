@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture, write, json } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 
@@ -104,7 +105,7 @@ test('metrics records a chat quote that is not in an owner-typed line of the sup
     // not claude's, or no transcript: nothing said
     assert.deepEqual(findings(), [], 'another harness: skipped');
     const sf = path.join(old, 'docs/devteam/project/settings.md');
-    fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"resume_command": "true"', '"resume_command": "claude --continue"'));
+    fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"resume_command": "true"', '"resume_command": "claude --continue"'));
     F.g(['add', '-A'], old);
     F.g(['commit', '-qm', 'a claude supervisor'], old);
     F.g(['push', '-q', 'origin', 'main'], old);
@@ -132,7 +133,7 @@ test('metrics records a chat quote that is not in an owner-typed line of the sup
     queued('human');
     assert.deepEqual(findings(), [], 'found once the owner typed it');
     // a re-ask after the owner's no, quoting them, is checked the same way
-    fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"resume_command":', '"remediations": { "restart-web": { "kind": "restart", "script": "project/remediations/restart.mjs", "sha": "' + 'a'.repeat(40) + '" } }, "resume_command":'));
+    fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"resume_command":', '"remediations": { "restart-web": { "kind": "restart", "script": "project/remediations/restart.mjs", "sha": "' + 'a'.repeat(40) + '" } }, "resume_command":'));
     F.g(['add', '-A'], old);
     F.g(['commit', '-qm', 'a remediation'], old);
     F.g(['push', '-q', 'origin', 'main'], old);

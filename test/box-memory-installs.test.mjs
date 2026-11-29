@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { deadlineIn, hold, NOWHERE, pgrep, runAsync, SETTINGS, slotFleet, startOf, SUP } from './lib/box-memory-fixture.mjs';
 import { fleetFixture, hasTmux, json, multiFixture, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // ---- DW1, DW2, DW3: the copy (worktree_copy), the marker (skip on resume), gate checkouts ----
 
@@ -26,13 +27,13 @@ function installFleet(name, patch) {
   write(path.join(o, '.deps-key'), 'deps 1\n');
   write(path.join(o, 'sub/yarn.lock'), '# yarn 1\n');
   write(path.join(o, 'a/b/yarn.lock'), '# yarn deep\n');
-  write(path.join(o, '.gitignore'), `${fs.readFileSync(path.join(o, '.gitignore'), 'utf8')}node_modules/\nvendor/\nnode modules x/\n`);
+  write(path.join(o, '.gitignore'), `${cliRead(fs.readFileSync, fs, path.join(o, '.gitignore'), 'utf8')}node_modules/\nvendor/\nnode modules x/\n`);
   write(path.join(o, 'node_modules/marker.txt'), 'main\n');
   write(path.join(o, 'vendor/v.txt'), 'vendor\n');
   write(path.join(o, 'node modules x/x.txt'), 'x\n');
   const settings = (fn, msg) => {
     const f = path.join(o, SETTINGS);
-    const txt = fs.readFileSync(f, 'utf8');
+    const txt = cliRead(fs.readFileSync, fs, f, 'utf8');
     const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
     const j = JSON.parse(m[1]);
     fn(j);
@@ -47,13 +48,13 @@ function installFleet(name, patch) {
   const wt = (n) => path.join(o, '.worktrees', n);
   // the session's window closed (its tmux server is the fixture's own), then a resume
   const resume = (id, extra) => {
-    const session = fs.readFileSync(path.join(o, 'docs/devteam/run/tmux-session'), 'utf8').trim();
+    const session = cliRead(fs.readFileSync, fs, path.join(o, 'docs/devteam/run/tmux-session'), 'utf8').trim();
     spawnSync('tmux', ['kill-window', '-t', `=${session}:${id}`], { env: F.env({}), stdio: 'ignore' });
     return F.run(o, ['worker', id, '--resume'], role(extra));
   };
   // the setups' records: one line per run, "<worktree> <what it saw>"
-  const runs = (n) => { const f = path.join(F.base, 'runs.log'); return (fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '').split('\n').filter(Boolean).map((l) => l.split(' ')).filter(([w]) => w === n).map(([, v]) => v ?? ''); };
-  const marker = (w) => { const f = path.join(spawnSync('git', ['rev-parse', '--absolute-git-dir'], { cwd: w, encoding: 'utf8' }).stdout.trim(), 'devteam-setup'); return fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : null; };
+  const runs = (n) => { const f = path.join(F.base, 'runs.log'); return (fs.existsSync(f) ? cliRead(fs.readFileSync, fs, f, 'utf8') : '').split('\n').filter(Boolean).map((l) => l.split(' ')).filter(([w]) => w === n).map(([, v]) => v ?? ''); };
+  const marker = (w) => { const f = path.join(spawnSync('git', ['rev-parse', '--absolute-git-dir'], { cwd: w, encoding: 'utf8' }).stdout.trim(), 'devteam-setup'); return fs.existsSync(f) ? JSON.parse(cliRead(fs.readFileSync, fs, f, 'utf8')) : null; };
   const finish = () => { fs.rmSync(home, { recursive: true, force: true }); F.done(); };
   return { F, home, role, settings, ticket, wt, resume, runs, marker, finish };
 }
@@ -105,25 +106,25 @@ test('1a-1d, 2a, 2a\', 2b: a new worktree gets main\'s installed folders when it
     let r = F.run(F.old, ['worker', 'ch-01-a'], I.role());
     assert.equal(r.status, 0, r.err);
     assert.deepEqual(I.runs('ch-01-a'), ['had'], 'the setup saw the copied node_modules');
-    assert.equal(fs.readFileSync(path.join(w, 'node_modules/marker.txt'), 'utf8'), 'main\n');
-    assert.equal(fs.readFileSync(path.join(w, 'vendor/v.txt'), 'utf8'), 'vendor\n');
-    assert.equal(fs.readFileSync(path.join(w, 'node modules x/x.txt'), 'utf8'), 'x\n', 'a path with a space is copied too');
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(w, 'node_modules/marker.txt'), 'utf8'), 'main\n');
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(w, 'vendor/v.txt'), 'utf8'), 'vendor\n');
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(w, 'node modules x/x.txt'), 'utf8'), 'x\n', 'a path with a space is copied too');
     assert.deepEqual(fs.readdirSync(w).filter((e) => e.includes('.devteam-copy-')), [], 'no temp folder left');
     // 1c: a copy, never a link: a write into the worktree's leaves main's alone
     const mainFile = path.join(F.old, 'node_modules/marker.txt');
     assert.notEqual(fs.statSync(path.join(w, 'node_modules/marker.txt')).ino, fs.statSync(mainFile).ino);
     assert.equal(fs.lstatSync(path.join(w, 'node_modules')).isSymbolicLink(), false);
     fs.writeFileSync(path.join(w, 'node_modules/marker.txt'), 'changed in the worktree\n');
-    assert.equal(fs.readFileSync(mainFile, 'utf8'), 'main\n');
+    assert.equal(cliRead(fs.readFileSync, fs, mainFile, 'utf8'), 'main\n');
     // 2a: the marker, in the worktree's own git dir, outside the tree
     const m = I.marker(w);
     assert.ok(m, 'a marker after a passing setup');
     assert.equal(m.v, 1);
     assert.equal(m.setup, sha(RECORD(F)));
     assert.deepEqual(m.files, {
-      '.deps-key': sha(fs.readFileSync(path.join(w, '.deps-key'))),
-      'package-lock.json': sha(fs.readFileSync(path.join(w, 'package-lock.json'))),
-      'sub/yarn.lock': sha(fs.readFileSync(path.join(w, 'sub/yarn.lock'))),
+      '.deps-key': sha(cliRead(fs.readFileSync, fs, path.join(w, '.deps-key'))),
+      'package-lock.json': sha(cliRead(fs.readFileSync, fs, path.join(w, 'package-lock.json'))),
+      'sub/yarn.lock': sha(cliRead(fs.readFileSync, fs, path.join(w, 'sub/yarn.lock'))),
     });
     assert.equal(F.g(['status', '--porcelain'], w), '', 'nothing new in the worktree');
     // 2b: a resume after the window closed runs no setup
@@ -141,7 +142,7 @@ test('1a-1d, 2a, 2a\', 2b: a new worktree gets main\'s installed folders when it
     assert.equal(I.runs('ch-01-a').length, 2, 'a changed copy key runs the setup again');
     assert.deepEqual(fs.readdirSync(w).filter((e) => e.includes('.devteam-copy-')), [`vendor.devteam-copy-${process.pid}`], 'the dead pids\' temp copies are swept, the live one\'s kept');
     fs.rmSync(path.join(w, `vendor.devteam-copy-${process.pid}`), { recursive: true, force: true });
-    assert.equal(fs.readFileSync(path.join(w, 'node_modules/marker.txt'), 'utf8'), 'changed in the worktree\n', 'a resume never overwrites the worktree\'s own install');
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(w, 'node_modules/marker.txt'), 'utf8'), 'changed in the worktree\n', 'a resume never overwrites the worktree\'s own install');
     assert.equal(I.marker(w).files['.deps-key'], sha('deps 2\n'));
     // an installed folder deleted (its key still main's): the marker matches, but the resume runs the setup, copying it back first
     fs.rmSync(path.join(w, 'node_modules'), { recursive: true, force: true });
@@ -162,7 +163,7 @@ test('1a-1d, 2a, 2a\', 2b: a new worktree gets main\'s installed folders when it
     F.g(['branch', '-q', '-D', 'ticket/ch-02-b'], F.old);
     r = F.run(F.old, ['worker', 'ch-02-b'], I.role());
     assert.equal(r.status, 0, r.err);
-    assert.match(fs.readFileSync(path.join(I.wt('ch-02-b'), 'package-lock.json'), 'utf8'), /changed/, 'the worktree continues from origin\'s branch');
+    assert.match(cliRead(fs.readFileSync, fs, path.join(I.wt('ch-02-b'), 'package-lock.json'), 'utf8'), /changed/, 'the worktree continues from origin\'s branch');
     assert.equal(fs.existsSync(path.join(I.wt('ch-02-b'), 'node_modules')), false, 'no copy: the key differs');
     assert.deepEqual(I.runs('ch-02-b'), ['none']);
     assert.ok(fs.existsSync(path.join(I.wt('ch-02-b'), 'vendor/v.txt')), 'an entry whose key matches is still copied');
@@ -239,7 +240,7 @@ test('the copy refuses what it must: invalid entries, worktree_files, a symlinke
   try {
     write(path.join(F.old, 'config/extra.txt'), 'gitignored, beside the worktree_files key\n');
     write(path.join(F.old, 'build/deps/d.txt'), 'deps\n');
-    write(path.join(F.old, '.gitignore'), `${fs.readFileSync(path.join(F.old, '.gitignore'), 'utf8')}config/extra.txt\nbuild/\n`);
+    write(path.join(F.old, '.gitignore'), `${cliRead(fs.readFileSync, fs, path.join(F.old, '.gitignore'), 'utf8')}config/extra.txt\nbuild/\n`);
     F.g(['commit', '-qam', 'ignores'], F.old);
     F.g(['push', '-q', 'origin', 'main'], F.old);
     // invalid entries and a worktree_files overlap are warned and skipped; the rest copy, a nested
@@ -250,8 +251,8 @@ test('the copy refuses what it must: invalid entries, worktree_files, a symlinke
     assert.match(r.err, /worktree_copy: config is or holds a worktree_files entry/);
     const wa = I.wt('chore-a');
     assert.equal(fs.existsSync(path.join(wa, 'config/extra.txt')), false, 'a worktree_files folder is never copied');
-    assert.equal(fs.readFileSync(path.join(wa, 'config/dev.key'), 'utf8'), 'not a real key\n', 'worktree_files still copied');
-    assert.equal(fs.readFileSync(path.join(wa, 'build/deps/d.txt'), 'utf8'), 'deps\n', 'a path whose parent the worktree lacks is copied');
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(wa, 'config/dev.key'), 'utf8'), 'not a real key\n', 'worktree_files still copied');
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(wa, 'build/deps/d.txt'), 'utf8'), 'deps\n', 'a path whose parent the worktree lacks is copied');
     assert.deepEqual(I.runs('chore-a'), ['had']);
     assert.doesNotMatch(r.err, /could not copy/);
     // cut short at the deadline: a cp that never finishes is killed, its temp removed, no folder left
@@ -293,7 +294,7 @@ test('M9, M14: the copy stays inside its checkouts: no sweep through a symlinked
     write(path.join(F.base, 'outside-key.txt'), 'outside\n');
     fs.symlinkSync(path.join(F.base, 'outside-key.txt'), path.join(F.old, 'outkey'));
     write(path.join(F.old, 'outnm/o.txt'), 'main\'s\n');
-    write(path.join(F.old, '.gitignore'), `${fs.readFileSync(path.join(F.old, '.gitignore'), 'utf8')}outnm/\n`);
+    write(path.join(F.old, '.gitignore'), `${cliRead(fs.readFileSync, fs, path.join(F.old, '.gitignore'), 'utf8')}outnm/\n`);
     return { worktree_setup: RECORD(F), worktree_copy: [{ path: 'linked/x', key: 'package-lock.json' }, { path: 'outnm', key: 'outkey' }] };
   });
   const { F } = I;
@@ -330,7 +331,7 @@ test('3a: a gate checkout (merge --chore\'s landing one) runs its setup inline: 
     assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
     assert.ok(Date.now() - t0 < 60000, `merge took ${Date.now() - t0} ms`);
     assert.doesNotMatch(r.stderr, /waiting for a setup slot/);
-    const lines = fs.readFileSync(path.join(F.base, 'gate.log'), 'utf8').split('\n').filter(Boolean).map((l) => l.split(' '));
+    const lines = cliRead(fs.readFileSync, fs, path.join(F.base, 'gate.log'), 'utf8').split('\n').filter(Boolean).map((l) => l.split(' '));
     const land = lines.filter(([wt]) => /[\\/]tmp-land-/.test(wt));
     assert.ok(land.length, `a setup ran in the landing checkout: ${JSON.stringify(lines)}`);
     for (const [wt, pgid, pid, nm, mk] of land) {
@@ -342,11 +343,11 @@ test('3a: a gate checkout (merge --chore\'s landing one) runs its setup inline: 
 });
 
 test('the docs say it', () => {
-  const sup = fs.readFileSync('docs/devteam/process/supervisor.md', 'utf8');
+  const sup = cliRead(fs.readFileSync, fs, 'docs/devteam/process/supervisor.md', 'utf8');
   const sec = (from) => { const i = sup.indexOf(from); const j = sup.indexOf('\n## ', i + 1); return sup.slice(i, j < 0 ? undefined : j); };
   const s5 = sec('## 5. Scheduling and merging');
   for (const re of [/worktree_copy/, /npm install --prefer-offline/, /DEVTEAM_SETUP_SLOTS/, /lockfile/, /worktree_setup_always/, /gate checkouts?/]) assert.match(s5, re, `§5 ${re}`);
   assert.match(sec('## 11. Recovery'), /slot_held/);
-  const readme = fs.readFileSync('README.md', 'utf8').split('\n').find((l) => l.includes('never inherited'));
+  const readme = cliRead(fs.readFileSync, fs, 'README.md', 'utf8').split('\n').find((l) => l.includes('never inherited'));
   for (const re of [/worktree_copy/, /worktree_setup_always/, /chore worktrees/, /never (to )?gate checkouts/]) assert.match(readme, re, `README ${re}`);
 });

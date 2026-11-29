@@ -13,14 +13,15 @@ import { execFileSync } from 'node:child_process';
 import { json, line, write } from './lib/kit.mjs';
 import { fixture, SUP } from './lib/next-step-fixture.mjs';
 import { checkExterior as refCheckExterior, headings as refHeadings } from './fixtures/world2/check.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const P = 'docs/devteam/project';
 const SELF = `${P}/self.md`;
 const STRAT = `${P}/strategy.md`;
 const EXT = `${P}/exterior.md`;
-const SRC = fs.readFileSync(new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8');
-const world = (f) => fs.readFileSync(new URL(`./fixtures/world/${f}`, import.meta.url), 'utf8');
-const world2 = (f) => fs.readFileSync(new URL(`./fixtures/world2/${f}`, import.meta.url), 'utf8');
+const SRC = cliRead(fs.readFileSync, fs, new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8');
+const world = (f) => cliRead(fs.readFileSync, fs, new URL(`./fixtures/world/${f}`, import.meta.url), 'utf8');
+const world2 = (f) => cliRead(fs.readFileSync, fs, new URL(`./fixtures/world2/${f}`, import.meta.url), 'utf8');
 const W2 = JSON.parse(world2('cases.json'));
 const PKG = JSON.stringify(W2.package);
 const PARTS = Object.fromEntries(W2.paths.map((p) => [`docs/devteam/${p.slice('docs/'.length)}`, 'x\n']));
@@ -112,9 +113,9 @@ function proj(name, { strategy = world2('strategy.md'), self = world2('self.md')
   };
   const findings = (kinds, cwd = old) => json(ok(['metrics', '--json'], cwd)).findings.filter((f) => kinds.includes(f.kind));
   const record = (v) => write(path.join(old, 'docs/devteam/run/repo-visibility.json'), JSON.stringify({ visibility: v, at: new Date().toISOString() }));
-  const logLines = () => { const d = path.join(old, 'docs/devteam/run/log'); return fs.existsSync(d) ? fs.readdirSync(d).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(d, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))) : []; };
+  const logLines = () => { const d = path.join(old, 'docs/devteam/run/log'); return fs.existsSync(d) ? fs.readdirSync(d).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(d, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))) : []; };
   // the gh calls asking the repo's visibility since the log was last cleared
-  const visCalls = () => (fs.existsSync(ghLog) ? fs.readFileSync(ghLog, 'utf8').split('\n').filter((l) => l.startsWith('repo view')) : []);
+  const visCalls = () => (fs.existsSync(ghLog) ? cliRead(fs.readFileSync, fs, ghLog, 'utf8').split('\n').filter((l) => l.startsWith('repo view')) : []);
   const clearGh = () => fs.rmSync(ghLog, { force: true });
   // a question line written by hand, as the supervisor's log holds one
   // the owner's answer (an owner command: the fixture's own, with no role)
@@ -305,7 +306,7 @@ test('N the names rule: free on a private repo; on any other, over every pushed 
   await check('N5 a draft holding nothing asks gh nothing, at exterior check, chore pr and check-pr, and leaves the visibility record as it was', () => {
     W.setVisibility('public');
     const rec = path.join(W.old, 'docs/devteam/run/repo-visibility.json');
-    const before = fs.existsSync(rec) ? fs.readFileSync(rec, 'utf8') : null;
+    const before = fs.existsSync(rec) ? cliRead(fs.readFileSync, fs, rec, 'utf8') : null;
     W.clearGh();
     write(path.join(W.old, EXT), EXTERIOR);
     const r = W.run(['exterior', 'check']);
@@ -317,7 +318,7 @@ test('N the names rule: free on a private repo; on any other, over every pushed 
     const c = W.checkPr('chore-clean2', sha);
     assert.doesNotMatch(c.out, /exterior\.md (breaks|names)|\(a ### heading\)/, `N5 check-pr has no exterior line\n${c.out}`);
     assert.deepEqual(W.visCalls(), [], 'N5 no gh repo view');
-    assert.equal(fs.existsSync(rec) ? fs.readFileSync(rec, 'utf8') : null, before, 'N5 the visibility record unchanged');
+    assert.equal(fs.existsSync(rec) ? cliRead(fs.readFileSync, fs, rec, 'utf8') : null, before, 'N5 the visibility record unchanged');
   });
 }));
 
@@ -953,7 +954,7 @@ test('F5 headBlobs reads the working tree only; the region returns only what is 
 });
 
 test('F6 the contract and the help say every heading form', () => {
-  const S = JSON.parse(fs.readFileSync(new URL('../docs/devteam/schema/log.schema.json', import.meta.url), 'utf8'));
+  const S = JSON.parse(cliRead(fs.readFileSync, fs, new URL('../docs/devteam/schema/log.schema.json', import.meta.url), 'utf8'));
   const d = S.$defs.exterior2.description;
   assert.doesNotMatch(d, /each ### heading must be named whole/, 'F6 the schema no longer limits the rule to ###');
   assert.doesNotMatch(d, /Headings in code or a comment are not read\./, 'F6 the schema no longer says no heading in code or a comment is read');

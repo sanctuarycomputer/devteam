@@ -13,8 +13,9 @@ import zlib from 'node:zlib';
 import { spawn, spawnSync } from 'node:child_process';
 import { chromePath } from '../../lib/chrome.mjs';
 import { kit, testDir, threadsFixture, write } from '../../lib/kit.mjs';
+import { cliRead } from '../../lib/cli-source.mjs';
 
-export const SRC = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+export const SRC = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
 export const LENS = /const ARTIFACT_LENS = String\.raw`([^`]*)`;/.exec(SRC)[1];
 export const FIXTURES = path.join(testDir, 'fixtures', 'artifact-shots');
 export const MARKERS = ['// helpers: the shooter injects from here', '// helpers: to here', '// finder: the shooter injects from here', '// finder: to here'];
@@ -48,7 +49,7 @@ export function shotKit() {
   const F = threadsFixture('shots');
   const arts = path.join(F.old, 'docs/devteam/project/artifacts');
   fs.cpSync(FIXTURES, path.join(arts, 'pricing'), { recursive: true, filter: (f) => !/\.(?:sh|mjs)$/.test(f) });
-  for (const f of fs.readdirSync(path.join(arts, 'pricing')).filter((x) => /\.(html|js)$/.test(x))) { const at = path.join(arts, 'pricing', f); fs.writeFileSync(at, fs.readFileSync(at, 'utf8').replaceAll('__OTHER__', OTHER).replaceAll('__UDP__', String(udp.address().port)).replaceAll('__TCP__', String(tcp.address().port))); }
+  for (const f of fs.readdirSync(path.join(arts, 'pricing')).filter((x) => /\.(html|js)$/.test(x))) { const at = path.join(arts, 'pricing', f); fs.writeFileSync(at, cliRead(fs.readFileSync, fs, at, 'utf8').replaceAll('__OTHER__', OTHER).replaceAll('__UDP__', String(udp.address().port)).replaceAll('__TCP__', String(tcp.address().port))); }
   fs.symlinkSync('app.js', path.join(arts, 'pricing', 'link.js'));
   write(path.join(arts, 'pricing', '.secret.js'), '// never served\n');
   F.g(['add', '-A'], F.old);
@@ -65,7 +66,7 @@ export function shotKit() {
     p.stderr.on('data', (b) => { e += b; });
     p.on('close', (status) => resolve({ status, stdout: o, stderr: e, out: `${o}${e}`.trim() }));
   });
-  const lines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).sort().flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+  const lines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).sort().flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
   const last = (pred) => lines().filter(pred).sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0)).pop();
   const logBytes = () => fs.readdirSync(F.logDir).sort().map((f) => `${f}:${fs.statSync(path.join(F.logDir, f)).size}`).join(' ');
   const shots = path.join(F.old, 'docs/devteam/run/shots');
@@ -95,9 +96,9 @@ export function shotKit() {
     return { ...r, id, line: last((o) => o.type === 'thread' && o.op === 'set' && o.id === id && o.ready) };
   };
   const readyOn = async (s, { frame, ...extra } = {}) => ready(await note(s, { frame }), extra);
-  const light = (r) => png(fs.readFileSync(path.join(shots, r.id, `${r.line.shot.stamp}-light.png`)));
+  const light = (r) => png(cliRead(fs.readFileSync, fs, path.join(shots, r.id, `${r.line.shot.stamp}-light.png`)));
   const show = async (id) => JSON.parse((await run(['thread', 'show', id, '--json'], SUP)).stdout);
-  const seen = (file) => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean) : []);
+  const seen = (file) => (fs.existsSync(file) ? cliRead(fs.readFileSync, fs, file, 'utf8').split('\n').filter(Boolean) : []);
   return (made = { F, DT, SUP, arts, shots, run, lines, last, logBytes, files, tree, subject, pointNote, note, noteByCommand, ready, readyOn, light, show, seen, childEnv });
 }
 
@@ -134,14 +135,14 @@ export function openers() {
   const dir = fs.mkdtempSync(path.join(TMP, 'o'));
   const log = path.join(dir, 'log');
   for (const n of ['xdg-open', 'xdg-email', 'gio', 'open']) fs.writeFileSync(path.join(dir, n), `#!/bin/sh\necho ${n} >> '${log}'\n`, { mode: 0o755 });
-  return { path: `${dir}${path.delimiter}${process.env.PATH}`, started: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim() : '') };
+  return { path: `${dir}${path.delimiter}${process.env.PATH}`, started: () => (fs.existsSync(log) ? cliRead(fs.readFileSync, fs, log, 'utf8').trim() : '') };
 }
 export function fake(name, as = name) {
   const file = path.join(TMP, `f${++fakes}`, as);
   fs.mkdirSync(path.dirname(file));
   fs.copyFileSync(path.join(FIXTURES, name), file);
   fs.chmodSync(file, 0o755);
-  return { file, dir: path.dirname(file), launches: () => (fs.existsSync(`${file}.log`) ? fs.readFileSync(`${file}.log`, 'utf8').trim().split('\n').map((l) => l.split(' ')) : []) };
+  return { file, dir: path.dirname(file), launches: () => (fs.existsSync(`${file}.log`) ? cliRead(fs.readFileSync, fs, `${file}.log`, 'utf8').trim().split('\n').map((l) => l.split(' ')) : []) };
 }
 export const seenFile = () => path.join(TMP, `seen${++fakes}.log`);
 // the body of a top-level function or const in the kit, for a string check
@@ -156,7 +157,7 @@ export async function each(list, fn) { const at = [...list]; await Promise.all([
 export const NINE = { w: 900, h: 700, hash: '' };
 // where found.html's button is in its 320x200 picture
 export const MIDDLE = { x: 110, y: 70, w: 100, h: 60 };
-export const lit = (k, r) => fs.readFileSync(path.join(k.shots, r.id, `${r.line.shot.stamp}-light.png`));
+export const lit = (k, r) => cliRead(fs.readFileSync, fs, path.join(k.shots, r.id, `${r.line.shot.stamp}-light.png`));
 export const said = (r) => `${r.status}: ${r.out}`;
 
 // a session's worktree with its own copy of an artifact, committed

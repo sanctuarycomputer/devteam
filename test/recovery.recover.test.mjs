@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { hasTmux, json, until, write } from './lib/kit.mjs';
 import { CLAUDE_RESUME, findings, fixture, HOME, OFF, rateLimit, SID, SKIP, sleepMs, STUB_SHELL, SUP, supervisorPane, tmuxShim } from './lib/recovery-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('a supervisor that can\'t be restarted: the finding and fleet status give the exact command', () => {
   const F = fixture('supcmd', { resume: CLAUDE_RESUME });
@@ -31,7 +32,7 @@ test('a supervisor that can\'t be restarted: the finding and fleet status give t
     write(hook, '{}\n');
     assert.ok(F.run(['fleet', 'status', '--no-fetch'], { DEVTEAM_ROLE: '' }).stdout.includes(`claude --settings '${path.join(fs.realpathSync(F.root), 'docs/devteam/run/agent/supervisor-claude.json')}' --resume ${SID}`));
     assert.ok(json(F.run(['fleet', 'status', '--no-fetch', '--json'], { DEVTEAM_ROLE: '' }).stdout).recovery.endsWith(`supervisor-claude.json' --resume ${SID}`));
-    assert.equal(fs.readFileSync(hook, 'utf8'), '{}\n', 'and leaves it as it was');
+    assert.equal(cliRead(fs.readFileSync, fs, hook, 'utf8'), '{}\n', 'and leaves it as it was');
     assert.equal(F.run(['supervisor-session'], { DEVTEAM_ROLE: '' }).stdout, `${SID}\n`, 'stdout stays the bare id: the box\'s boot reads it');
   } finally { F.done(); }
 });
@@ -46,7 +47,7 @@ test('recover: a failed write of the Stop hook claims no start', () => {
     const r = F.run(['recover', '--force'], { DEVTEAM_ROLE: '', DEVTEAM_CSWAP: 'off', DEVTEAM_MACHINE_EPOCH: 'boot2' });
     assert.notEqual(r.status, 0, 'the write failed');
     const up = path.join(F.root, 'docs/devteam/run/supervisor-up.json');
-    assert.ok(!fs.existsSync(up) || !json(fs.readFileSync(up, 'utf8')).starting, `no start claimed: ${fs.existsSync(up) ? fs.readFileSync(up, 'utf8') : ''}`);
+    assert.ok(!fs.existsSync(up) || !json(cliRead(fs.readFileSync, fs, up, 'utf8')).starting, `no start claimed: ${fs.existsSync(up) ? cliRead(fs.readFileSync, fs, up, 'utf8') : ''}`);
     assert.deepEqual(F.claudeCalls(), [], 'nothing started');
   } finally { F.done(); }
 });
@@ -56,7 +57,7 @@ test('recover: a failed write of the Stop hook claims no start', () => {
 const asOwner = { DEVTEAM_ROLE: '', DEVTEAM_CSWAP: 'off', DEVTEAM_MACHINE_EPOCH: 'boot2' };
 const recover = (F, args = [], env = {}) => F.run(['recover', ...args], { ...asOwner, ...env });
 const upFile = (F) => path.join(F.root, 'docs/devteam/run/supervisor-up.json');
-const upRecord = (F) => json(fs.readFileSync(upFile(F), 'utf8'));
+const upRecord = (F) => json(cliRead(fs.readFileSync, fs, upFile(F), 'utf8'));
 // the supervisor up and seen by a tick on the first boot; its pane left open for the caller
 const seenUp = async (F, { skip = false } = {}) => {
   const pane = supervisorPane(F, ['SUP-UP'], { prefix: 'DEVTEAM_ROLE=supervisor ', shell: true, args: skip ? SKIP : '' });
@@ -82,14 +83,14 @@ test('recover: a dead machine with no tmux server brings the supervisor back on 
     const did = recover(F, [], server.env);
     assert.equal(did.status, 0, did.stderr);
     assert.match(did.stdout, new RegExp(`^resumed session ${SID}`));
-    const noted = ['supervisor-pane', 'supervisor-pane-role'].map((n) => fs.readFileSync(path.join(F.root, 'docs/devteam/run', n), 'utf8'));
+    const noted = ['supervisor-pane', 'supervisor-pane-role'].map((n) => cliRead(fs.readFileSync, fs, path.join(F.root, 'docs/devteam/run', n), 'utf8'));
     assert.match(noted[0], /^%\d+$/);
     assert.equal(noted[1], noted[0], 'recorded for the supervisor, marked as made for it');
     await until(() => F.claudeCalls().length === 1, 'the stand-in claude ran');
     // with its Stop hook (supervisor.md §6, Every ask is an Inbox question): the policy recover wrote
     assert.match(F.claudeCalls()[0], /^supervisor\|--settings \S+\/run\/agent\/supervisor-claude\.json /, F.claudeCalls()[0]);
-    assert.match(fs.readFileSync(path.join(F.root, 'docs/devteam/run/agent/supervisor-claude.json'), 'utf8'), /devteam\.mjs' stop-ok --supervisor"/, 'its hook says whose window it is');
-    assert.match(fs.readFileSync(path.join(F.root, 'docs/devteam/run/agent/supervisor-claude.json'), 'utf8'), /"matcher": "Bash"[\s\S]*devteam\.mjs' bash-ok"/, 'and the inline-rm guard, which a subagent of its runs under too');
+    assert.match(cliRead(fs.readFileSync, fs, path.join(F.root, 'docs/devteam/run/agent/supervisor-claude.json'), 'utf8'), /devteam\.mjs' stop-ok --supervisor"/, 'its hook says whose window it is');
+    assert.match(cliRead(fs.readFileSync, fs, path.join(F.root, 'docs/devteam/run/agent/supervisor-claude.json'), 'utf8'), /"matcher": "Bash"[\s\S]*devteam\.mjs' bash-ok"/, 'and the inline-rm guard, which a subagent of its runs under too');
     assert.ok(F.claudeCalls()[0].replace(/--settings \S+ /, '').startsWith(`supervisor|--resume ${SID} --dangerously-skip-permissions This machine restarted`), F.claudeCalls()[0]);
     assert.match(F.claudeCalls()[0], /Nothing about this restart came from the owner/, 'it carries no owner authority');
     assert.match(F.claudeCalls()[0], /keep the loop, as before the restart: run the tick \(§3\) now, then wait with devteam\.mjs wait and tick again when it returns, until the owner stops you\. A summary to the owner doesn't end it\.$/, 'and it ends by keeping the loop, never at a summary');
@@ -112,12 +113,12 @@ test("the tick after an upgrade: a bare pane record whose agent runs as the supe
     await seenUp(F);
     assert.equal(upRecord(F).up, true);
     // an older kit's record: the bare file only, and the supervisor hasn't run a command since the upgrade
-    const bare = fs.readFileSync(path.join(run, 'supervisor-pane'), 'utf8').trim();
+    const bare = cliRead(fs.readFileSync, fs, path.join(run, 'supervisor-pane'), 'utf8').trim();
     write(path.join(run, 'supervisor-pane'), `${bare}\n`);
     fs.rmSync(path.join(run, 'supervisor-pane-role'));
     F.tick({ ...OFF, DEVTEAM_MACHINE_EPOCH: 'boot1' });
-    assert.equal(fs.readFileSync(path.join(run, 'supervisor-pane-role'), 'utf8'), bare, "marked by the tick: the pane's agent is the supervisor's");
-    assert.equal(fs.readFileSync(path.join(run, 'supervisor-pane'), 'utf8'), `${bare}\n`, 'the bare record as the older kit wrote it: only the mark is written');
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(run, 'supervisor-pane-role'), 'utf8'), bare, "marked by the tick: the pane's agent is the supervisor's");
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(run, 'supervisor-pane'), 'utf8'), `${bare}\n`, 'the bare record as the older kit wrote it: only the mark is written');
     assert.equal(upRecord(F).up, true, 'still up, so a restart in this window brings it back');
     // an agent running as the supervisor but started in another directory, recorded bare: not this repo's
     F.agent('elsewhere', ['ELSEWHERE'], path.join(F.base, 'elsewhere'), { prefix: 'DEVTEAM_ROLE=supervisor ', shell: true });
@@ -210,7 +211,7 @@ test('recover --here: a supervisor from a plain terminal comes back in this one'
     const did = spawnSync(process.execPath, [path.join(F.root, 'docs/devteam/scripts/devteam.mjs'), 'recover', '--here'], { cwd: F.root, encoding: 'utf8', env: { ...F.env(asOwner), SHELL: '/bin/sh', PATH: `${bin}${path.delimiter}${process.env.PATH}` } });
     assert.equal(did.status, 0, did.stderr);
     assert.match(did.stdout, /in this terminal/);
-    assert.match(fs.readFileSync(calls, 'utf8'), new RegExp(`^--settings \\S+supervisor-claude\\.json --resume ${SID} This machine restarted`), 'no permissions flag: it had none');
+    assert.match(cliRead(fs.readFileSync, fs, calls, 'utf8'), new RegExp(`^--settings \\S+supervisor-claude\\.json --resume ${SID} This machine restarted`), 'no permissions flag: it had none');
   } finally { F.done(); }
 });
 
@@ -291,7 +292,7 @@ test('recover --machine: every repo recorded on the machine, with each repo\'s o
     assert.match(skipped.stderr, /no docs\/devteam\/project\/settings\.md here/);
     // two that aren't linked are both started; a home's sibling only with --force is skipped
     const sf = path.join(B.root, 'docs/devteam/project/settings.md');
-    fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"project":', `"links": { "recmach-a": { "kind": "repo", "remote": ${JSON.stringify(A.root)}, "title": "a" } },\n  "project":`));
+    fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"project":', `"links": { "recmach-a": { "kind": "repo", "remote": ${JSON.stringify(A.root)}, "title": "a" } },\n  "project":`));
     const forced = A.run(['recover', '--machine', '--force', '--dry-run'], { ...asOwner, ...server.env }).stdout;
     assert.match(forced, /^recmach-a: skipped \(a sibling of recmach-b\)/m);
     assert.match(forced, /^recmach-b: would start fresh/m);
@@ -333,7 +334,7 @@ const moveOrigin = (F) => {
 const trackingAt = (F) => execFileSync('git', ['rev-parse', 'refs/remotes/origin/main'], { cwd: F.root, encoding: 'utf8' }).trim();
 // git's own trace (GIT_TRACE2_EVENT): how many update-refs ran and exited non-zero
 const updatesRefused = (trace) => {
-  const events = (fs.existsSync(trace) ? fs.readFileSync(trace, 'utf8') : '').split('\n').flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } });
+  const events = (fs.existsSync(trace) ? cliRead(fs.readFileSync, fs, trace, 'utf8') : '').split('\n').flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } });
   const updates = new Set(events.filter((e) => e.event === 'start' && e.argv?.includes('update-ref')).map((e) => e.sid));
   return events.filter((e) => e.event === 'exit' && updates.has(e.sid) && e.code !== 0).length;
 };
@@ -450,7 +451,7 @@ test('recover: the start is claimed before a window opens, and taken back if not
     const failed = recover(F, [], { ...server.env, ...refuses });
     assert.equal(failed.status, 1, failed.stderr);
     assert.match(failed.stdout, /^NOT started \(tmux would not open its window\)/);
-    assert.ok(json(fs.readFileSync(seen, 'utf8')).starting, 'claimed before the window was asked for');
+    assert.ok(json(cliRead(fs.readFileSync, fs, seen, 'utf8')).starting, 'claimed before the window was asked for');
     assert.deepEqual(upRecord(F), before, 'taken back: exactly the record it found');
     assert.match(recover(F, [], server.env).stdout, /^resumed session/, 'the next try doesn\'t wait it out');
   } finally { server.done(); F.done(); }

@@ -10,13 +10,14 @@ import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { threadsFixture, fleetFixture, multiFixture, line, write, json, dashboardOnFreePort, PORTS, kit, freePort, serverUp, until } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // `/api/data` serves exactly this
 const data = (F) => json(F.ok(F.old, ['dashboard-data']));
 // every log file's bytes, to compare before and after a read
 const logBytes = (F) => {
   const dir = path.join(F.old, 'docs/devteam/run/log');
-  return new Map(fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).sort().map((f) => [f, fs.readFileSync(path.join(dir, f)).toString('base64')]));
+  return new Map(fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).sort().map((f) => [f, cliRead(fs.readFileSync, fs, path.join(dir, f)).toString('base64')]));
 };
 // kit.mjs's threadsFixture stamp, which it doesn't export
 const stamp = (d) => `${d.toISOString().slice(0, 10).replace(/-/g, '')}-${d.toISOString().slice(11, 23).replace(/[:.]/g, '')}`;
@@ -49,9 +50,9 @@ const NOT_CLASSES = new Set([
   'chore-registry', // a ref
 ]);
 const knownClasses = () => {
-  const block = JSON.parse(fs.readFileSync(path.join(kit, 'governance/constitution.md'), 'utf8').match(/```json devteam\s*\n([\s\S]*?)\n```/)[1]);
+  const block = JSON.parse(cliRead(fs.readFileSync, fs, path.join(kit, 'governance/constitution.md'), 'utf8').match(/```json devteam\s*\n([\s\S]*?)\n```/)[1]);
   const set = new Set([...Object.keys(block.classes), ...block.constitutional, ...block.owner_only]);
-  for (const l of fs.readFileSync(path.join(kit, 'scripts/devteam.mjs'), 'utf8').split('\n')) {
+  for (const l of cliRead(fs.readFileSync, fs, path.join(kit, 'scripts/devteam.mjs'), 'utf8').split('\n')) {
     if (/\bclass: |\bconst cls = |OWNER_ACTS = /.test(l)) for (const m of l.matchAll(/'([a-z][a-z0-9]*(?:-[a-z0-9]+)+)'/g)) set.add(m[1]);
   }
   for (const c of ['fleet-drain', 'fleet-park', 'fleet-undrain', 'fleet-unpark', 'owner-setting', 'settings-edit']) set.add(c);
@@ -114,7 +115,7 @@ test('every kind of decision has a plain name, and no class id shows', { timeout
 
   // the self-test: a class whose name is taken out is caught
   const copy = path.join(F.old, 'docs/devteam/scripts/devteam.mjs');
-  const text = fs.readFileSync(copy, 'utf8');
+  const text = cliRead(fs.readFileSync, fs, copy, 'utf8');
   undo.push(() => fs.writeFileSync(copy, text));
   const lines = text.split('\n');
   const start = lines.findIndex((l) => l.startsWith('const CLASS_WORDS = '));
@@ -323,7 +324,7 @@ test('the governance listing, read-only, with what changed here', { timeout: 300
     const proj = path.join(root, project ?? 'docs/devteam/project');
     assert.ok(fs.existsSync(path.join(proj, 'strategy.md')), "init's strategy template");
     const sf = path.join(proj, 'settings.md');
-    fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"gates": {}', '"gates": {}, "forge": "git", "agent_command": "true", "resume_command": "true"'));
+    fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"gates": {}', '"gates": {}, "forge": "git", "agent_command": "true", "resume_command": "true"'));
     commit(root, 'init');
     return { root, org, pre, proj };
   };
@@ -364,7 +365,7 @@ test('the governance listing, read-only, with what changed here', { timeout: 300
 
   // a second sync, to v0.2.0, that changes worker.md and leaves quality.md alone
   const sf = path.join(A.proj, 'settings.md');
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"upstream_base": "v0.1.0"', '"upstream_base": "v0.2.0"'));
+  fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"upstream_base": "v0.1.0"', '"upstream_base": "v0.2.0"'));
   fs.appendFileSync(path.join(A.root, 'docs/devteam/process/worker.md'), '\nFrom the next release.\n');
   commit(A.root, 'chore-devteam-sync-v0.2.0: kit files verbatim from the tag; upstream_base v0.2.0');
   files = gov(A);
@@ -373,9 +374,9 @@ test('the governance listing, read-only, with what changed here', { timeout: 300
   assert.equal(row(files, 'docs/devteam/process/worker.md').state, null);
 
   // a settings edit that keeps the kit release is not a sync, so a kit file it carries is changed here (T5-1)
-  const was = fs.readFileSync(sf, 'utf8');
+  const was = cliRead(fs.readFileSync, fs, sf, 'utf8');
   fs.writeFileSync(sf, was.replace('"forge": "git"', '"forge": "git", "tick_minutes": 20'));
-  assert.notEqual(fs.readFileSync(sf, 'utf8'), was, 'settings.md changed');
+  assert.notEqual(cliRead(fs.readFileSync, fs, sf, 'utf8'), was, 'settings.md changed');
   fs.appendFileSync(path.join(A.root, 'docs/devteam/process/worker.md'), '\nA local step.\n');
   commit(A.root, 'tick every 20 minutes, and a local step');
   files = gov(A);
@@ -413,7 +414,7 @@ test('the governance listing, read-only, with what changed here', { timeout: 300
   // its first sync, which changes only worker.md: worker.md is the release's, and every file older
   // than the sync has no known release to compare with (F1)
   const sfB = path.join(B.proj, 'settings.md');
-  const nullBase = fs.readFileSync(sfB, 'utf8');
+  const nullBase = cliRead(fs.readFileSync, fs, sfB, 'utf8');
   assert.match(nullBase, /"upstream_base": null/);
   fs.writeFileSync(sfB, nullBase.replace('"upstream_base": null', '"upstream_base": "v0.1.0"'));
   fs.appendFileSync(path.join(B.root, 'docs/devteam/process/worker.md'), '\nFrom the first release.\n');
@@ -472,7 +473,7 @@ test('every kit setting, grouped, named, with no secret shown', { timeout: 30000
   undo.push(() => F.done());
 
   // The keys, from the source by regex: SETTINGS_DEFAULTS', OWNER_SETTINGS' and sensor_scrub
-  const src = fs.readFileSync(path.join(kit, 'scripts/devteam.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts/devteam.mjs'), 'utf8');
   const defaultsText = sourceBlock(src, 'const SETTINGS_DEFAULTS = {');
   const union = new Set([
     ...[...defaultsText.matchAll(/^  ([a-z_]+):/gm)].map((m) => m[1]),
@@ -494,7 +495,7 @@ test('every kit setting, grouped, named, with no secret shown', { timeout: 30000
   const sf = path.join(F.old, 'docs/devteam/project/settings.md');
   const block = (text) => JSON.parse(text.match(SETTINGS_BLOCK_RE)[1]);
   const withBlock = (text, o) => text.replace(SETTINGS_BLOCK_RE, () => `\`\`\`json devteam\n${JSON.stringify(o, null, 2)}\n\`\`\``);
-  const init = fs.readFileSync(sf, 'utf8');
+  const init = cliRead(fs.readFileSync, fs, sf, 'utf8');
   const cmd = 'claude --token ghp_PLANTED1';
   const TOKEN = 'ghp_' + 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8';
   // a sensor id the scrubber catches: a names key that reads withheld (T6-1)
@@ -593,7 +594,7 @@ test('every kit setting, grouped, named, with no secret shown', { timeout: 30000
 
   // the self-test: a key whose words are taken out is caught, and its value hidden
   const copy = path.join(F.old, 'docs/devteam/scripts/devteam.mjs');
-  const text = fs.readFileSync(copy, 'utf8');
+  const text = cliRead(fs.readFileSync, fs, copy, 'utf8');
   undo.push(() => fs.writeFileSync(copy, text));
   const lines = text.split('\n');
   const start = lines.findIndex((l) => l.startsWith('const SETTINGS_WORDS = '));
@@ -696,8 +697,8 @@ if (dir && process.argv[2] === 'dashboard') {
   }, 20).unref();
 }
 `;
-const zkLines = (f) => { try { return fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
-const zkAck = (dir) => { try { return JSON.parse(fs.readFileSync(path.join(dir, 'ack'), 'utf8')); } catch { return null; } };
+const zkLines = (f) => { try { return cliRead(fs.readFileSync, fs, f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
+const zkAck = (dir) => { try { return JSON.parse(cliRead(fs.readFileSync, fs, path.join(dir, 'ack'), 'utf8')); } catch { return null; } };
 // the dashboard-data children the dashboard started
 const builds = (dir) => zkLines(path.join(dir, 'kids')).filter((k) => k.ev === 'start' && k.node && k.cmd.split(' ')[0] === 'dashboard-data');
 // the fake clock moved to ms, then settled: no child running, on three acks in a row
@@ -820,7 +821,7 @@ test('kit-595: a dashboard stopped by SIGTERM stops its running dashboard-data b
   const port = await freePort();
   // spawned bare, as test/multirepo-views.test.mjs spawns one, and stopped with a plain kill: no group
   const srv = spawn(process.execPath, [path.join(F.old, 'docs/devteam/scripts/devteam.mjs'), 'dashboard', '--port', String(port)], { cwd: F.old, env, stdio: 'ignore' });
-  const read = () => { try { return fs.readFileSync(pids, 'utf8').split('\n').filter(Boolean).map(Number); } catch { return []; } };
+  const read = () => { try { return cliRead(fs.readFileSync, fs, pids, 'utf8').split('\n').filter(Boolean).map(Number); } catch { return []; } };
   let held = [];
   t.after(() => { for (const pid of [srv.pid, ...held]) { try { process.kill(pid, 'SIGKILL'); } catch {} } F.done(); });
   await serverUp(`http://127.0.0.1:${port}/`);

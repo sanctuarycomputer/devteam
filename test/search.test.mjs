@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { searchFns, fleetFixture, write, searchCorpus } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const S = searchFns();
 const doc = (id, title, body = '', date = '2026-11-01') => ({ id, date, fields: [{ text: title, w: 2 }, { text: body, w: 1 }] });
@@ -128,7 +129,7 @@ test('search reads answers and notes as the kit does: a rewritten question has n
     const sf = fs.readdirSync(log).find((f) => f.startsWith('supervisor-'));
     // the supervisor edits the question's line after the owner answered it, and writes a note on the lesson
     const file = path.join(log, sf);
-    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(JSON.stringify('Which colour for the alarm?'), JSON.stringify('Which colour for the alarm, and drop the siren?')));
+    fs.writeFileSync(file, cliRead(fs.readFileSync, fs, file, 'utf8').replace(JSON.stringify('Which colour for the alarm?'), JSON.stringify('Which colour for the alarm, and drop the siren?')));
     fs.appendFileSync(file, `${JSON.stringify({ v: 1, id: k, type: 'knowledge', op: 'set', at: '2099-01-01T00:00:01.000Z', by: 'supervisor', owner_note: 'SUPERVISORNOTE' })}\n`);
     assert.equal(JSON.parse(ok(old, ['questions', '--id', q, '--json']))[0].rewritten, true, 'the kit reads it as rewritten');
     const J = (w) => JSON.parse(ok(old, ['search', w, '--json'])).results;

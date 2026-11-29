@@ -19,6 +19,7 @@ import { monoFixture, dashboardOnFreePort } from './lib/kit.mjs';
 import { canDrive, openChrome } from './lib/chrome.mjs';
 import { startSites } from './lib/sites.mjs';
 import { validate, schema } from './fixtures/browser/check.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // CI's Node 22 and 24 jobs have Chrome: there this file must run, never skip.
 const mustRun = !!process.env.CI && Number(process.versions.node.split('.')[0]) >= 22;
@@ -120,7 +121,7 @@ function filesHolding(dir, secrets, skipDir = null) {
       if (e.isDirectory()) walk(p);
       else if (e.isFile()) {
         let buf;
-        try { buf = fs.readFileSync(p); } catch (err) { if (err.code === 'ENOENT') continue; throw err; }
+        try { buf = cliRead(fs.readFileSync, fs, p); } catch (err) { if (err.code === 'ENOENT') continue; throw err; }
         if (needles.some((n) => buf.includes(n))) found.push(path.relative(dir, p));
       }
     }
@@ -131,7 +132,7 @@ function filesHolding(dir, secrets, skipDir = null) {
 // Every object in a git repository, uncompressed (git cat-file --batch-all-objects).
 const gitObjects = (repo) => execFileSync('git', ['cat-file', '--batch-all-objects', '--batch'], { cwd: repo, maxBuffer: 1 << 30 });
 // The live and landed log of P, as bytes.
-const logBytes = (P) => ['run/log', 'project/log'].flatMap((d) => { const dir = path.join(P.old, 'docs/devteam', d); return fs.existsSync(dir) ? fs.readdirSync(dir).sort().map((f) => `${d}/${f}\n${fs.readFileSync(path.join(dir, f), 'utf8')}`) : []; }).join('\n');
+const logBytes = (P) => ['run/log', 'project/log'].flatMap((d) => { const dir = path.join(P.old, 'docs/devteam', d); return fs.existsSync(dir) ? fs.readdirSync(dir).sort().map((f) => `${d}/${f}\n${cliRead(fs.readFileSync, fs, path.join(dir, f), 'utf8')}`) : []; }).join('\n');
 
 before(async () => {
   if (!canDrive) return;
@@ -203,7 +204,7 @@ async function attach(url) {
 // The owner's Chrome's page targets, from its DevTools port.
 async function ownerTabs() {
   const dir = owner.proc.spawnargs.find((a) => a.startsWith('--user-data-dir=')).slice('--user-data-dir='.length);
-  const port = fs.readFileSync(path.join(dir, 'DevToolsActivePort'), 'utf8').split('\n')[0];
+  const port = cliRead(fs.readFileSync, fs, path.join(dir, 'DevToolsActivePort'), 'utf8').split('\n')[0];
   return (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).filter((x) => x.type === 'page');
 }
 
@@ -226,7 +227,7 @@ test('E1 every supervisor step is a /bin/sh command line, with no harness variab
   assert.deepEqual(lines(r.out).slice(1).map((l) => l.split('=')[0]).filter((k) => HARNESS.test(k)), [], 'none in a step\'s own environment');
   // the kit's CLI is named in one line of this file, DT, which only sh() runs; no other line starts
   // node (the owner's dashboard is started by kit.mjs)
-  const src = fs.readFileSync(new URL(import.meta.url), 'utf8').split('\n');
+  const src = cliRead(fs.readFileSync, fs, new URL(import.meta.url), 'utf8').split('\n');
   const named = (re) => src.filter((l) => re.test(l) && !l.includes('named('));
   assert.deepEqual(named(/devteam\.mjs|process\.execPath/), [named(/^const DT = /)[0]], 'only DT names the CLI or node');
   assert.equal(named(/\bDT\b/).filter((l) => !/^const DT = |^\/\/|^  \/\/|^const br = /.test(l)).length, 0, 'only br() uses DT');
@@ -394,7 +395,7 @@ test('E13 Sign out of everything in the view signs it out', opts, async () => {
   await until(() => vp.ev(`!document.getElementById('bye').hidden`), 10000, 'the view cut off at Done');
   vp.close();
   vp = await newTab();
-  await vp.send('Page.navigate', { url: `http://127.0.0.1:${JSON.parse(fs.readFileSync(path.join(A.run, 'browser', 'state.json'), 'utf8')).view_port}/` });
+  await vp.send('Page.navigate', { url: `http://127.0.0.1:${JSON.parse(cliRead(fs.readFileSync, fs, path.join(A.run, 'browser', 'state.json'), 'utf8')).view_port}/` });
   await until(() => vp.ev(`!document.getElementById('signout').disabled && !document.getElementById('screen').classList.contains('empty')`), 20000, 'the view up, Sign out of everything enabled');
   await vp.click('#signout');
   await vp.click('#forget');
@@ -432,7 +433,7 @@ test('E17 none of them is in the tmux windows\' output', opts, async () => {
   assert.ok(A.windows.some((w) => w.name.startsWith('dev~')), 'the daemon\'s window was read');
   assert.ok(A.raw.some((r) => r.name.startsWith('dev~') && fs.existsSync(r.file)), 'the daemon\'s window was piped');
   // the raw stream, as the panes received it: a \r on screen can hide what it overwrote
-  for (const P of [A, B]) for (const r of P.raw) assert.deepEqual(named(fs.readFileSync(r.file), everything()), [], `${P.name}'s window ${r.name}, raw`);
+  for (const P of [A, B]) for (const r of P.raw) assert.deepEqual(named(cliRead(fs.readFileSync, fs, r.file), everything()), [], `${P.name}'s window ${r.name}, raw`);
   // and the screens with their history: a pane wraps long output at its width, so each is searched
   // as captured and with its line breaks taken out
   for (const P of [A, B]) for (const w of P.windows) assert.deepEqual(named(Buffer.from(`${w.text}\n${w.text.replace(/\n/g, '')}`), everything()), [], `${P.name}'s window ${w.name}`);

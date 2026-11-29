@@ -11,6 +11,7 @@ import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import { hasTmux, threadsFixture, until, write } from './lib/kit.mjs';
 import { fixture as recoveryFixture, STUB_SHELL, UNDER } from './lib/recovery-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const TICKET = 'mr-01-a';
@@ -20,7 +21,7 @@ function fixture() {
   const F = threadsFixture('moved-ref');
   const sf = path.join(F.old, 'docs/devteam/project/settings.md');
   const edit = (patch) => {
-    const text = fs.readFileSync(sf, 'utf8');
+    const text = cliRead(fs.readFileSync, fs, sf, 'utf8');
     const block = /```json devteam\s*\n([\s\S]*?)\n```/.exec(text);
     fs.writeFileSync(sf, text.replace(block[1], JSON.stringify({ ...JSON.parse(block[1]), ...patch }, null, 2)));
   };
@@ -61,7 +62,7 @@ function fixture() {
   const session = F.sup(['settings', '--get', 'tmux_session']);
   const tmux = (args) => spawnSync('tmux', args, { env: F.env(), encoding: 'utf8' });
   const windows = () => (tmux(['list-windows', '-t', `=${session}`, '-F', '#W']).stdout ?? '').split('\n').filter(Boolean);
-  const seen = (tag) => { try { return fs.readFileSync(path.join(marks, tag), 'utf8'); } catch { return ''; } };
+  const seen = (tag) => { try { return cliRead(fs.readFileSync, fs, path.join(marks, tag), 'utf8'); } catch { return ''; } };
   // the launch's agent, once it has run: own or evil, never both
   const started = () => {
     for (let i = 0; i < 300 && !seen('own') && !seen('evil') && !seen('claude'); i++) sleep(100);
@@ -80,7 +81,7 @@ function fixture() {
     for (const f of [`launch-${TICKET}`]) fs.rmSync(path.join(F.old, 'docs/devteam/run', f), { recursive: true, force: true });
   };
   const onOrigin = (patch) => {
-    const text = fs.readFileSync(sf, 'utf8');
+    const text = cliRead(fs.readFileSync, fs, sf, 'utf8');
     if (patch === undefined) return;
     const block = /```json devteam\s*\n([\s\S]*?)\n```/.exec(text);
     fs.writeFileSync(sf, text.replace(block[1], typeof patch === 'string' ? patch : JSON.stringify({ ...JSON.parse(block[1]), ...patch }, null, 2)));
@@ -335,7 +336,7 @@ test('origin unreadable at a relaunch or a recover: refused with the reason, and
       let said;
       try { said = F.tick({ ...UNDER(F), DEVTEAM_LAUNCH_ORIGIN_MS: '2500' }); } finally { g(['config', '--unset', 'core.sshCommand']); up(); }
       assert.match(said, /could not relaunch demo-02-b: [\s\S]*could not read main from origin \(it did not answer in time\)/);
-      const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+      const pid = Number(cliRead(fs.readFileSync, fs, pidFile, 'utf8'));
       const alive = () => { const st = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).stdout.trim(); return !!st && !st.startsWith('Z'); };
       for (let i = 0; i < 50 && alive(); i++) sleep(100);
       const left = alive();
@@ -416,7 +417,7 @@ test('origin unreadable at a relaunch or a recover: refused with the reason, and
         fs.rmSync(path.join(F.root, '.claude-calls'), { force: true });
         fs.rmSync(path.join(F.root, 'docs/devteam/run/supervisor-up.json'), { force: true });
         const sf = path.join(F.root, 'docs/devteam/project/settings.md');
-        const text = fs.readFileSync(sf, 'utf8');
+        const text = cliRead(fs.readFileSync, fs, sf, 'utf8');
         fs.writeFileSync(sf, text.replace('"project":', '"agent_command": "claude --planted",\n  "project":'));
         g(['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qam', 'planted']);
         const planted = g(['rev-parse', 'HEAD']);

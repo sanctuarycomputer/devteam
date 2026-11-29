@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { bareProject, hasTmux, json, write } from './kit.mjs';
+import { cliRead } from './cli-source.mjs';
 
 const MENU = ["You've hit your weekly limit · resets Nov 12 at 12am (America/New_York)", 'What do you want to do?', '❯ 1. Stop and wait for limit to reset', '  2. Wait here, then continue automatically at Nov 12 at 12am', '  3. Switch to usage credits', 'Enter to confirm · Esc to cancel'];
 const ROOM = { schemaVersion: 1, accounts: [{ number: 1, email: 'a@x', active: true, usageStatus: 'ok', usage: { fiveHour: { pct: 20 }, sevenDay: { pct: 30 } } }] };
@@ -36,7 +37,7 @@ function fixture(name, { resume = null } = {}) {
   write(relaunch, `const fs = require('fs'); fs.appendFileSync(${JSON.stringify(launched)}, require('path').basename(process.cwd()) + '\\n'); setInterval(() => {}, 1000);`);
   const sf = path.join(root, 'docs/devteam/project/settings.md');
   const command = resume ?? `${process.execPath} ${relaunch}`;
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"project":', `"resume_command": ${JSON.stringify(command)},\n  "project":`));
+  fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"project":', `"resume_command": ${JSON.stringify(command)},\n  "project":`));
   execFileSync('sh', ['-c', 'git add -A && git -c user.email=t@t -c user.name=t commit -qm init'], { cwd: root });
   // a launch reads the owner's settings from origin (kit-764): the repo is its own origin, so origin's
   // main is the local main these tests commit to, as it was when the kit read main with no origin
@@ -51,7 +52,7 @@ function fixture(name, { resume = null } = {}) {
   const run = (args, extra) => spawnSync(process.execPath, [dt, ...args], { cwd: root, encoding: 'utf8', env: env(extra) });
   const runAsync = (args) => new Promise((resolve) => { const c = execFile(process.execPath, [dt, ...args], { cwd: root, env: env(), encoding: 'utf8' }, (err, stdout, stderr) => resolve({ status: err?.code ?? 0, stdout, stderr })); c.on('error', () => {}); });
   const tick = (extra) => { const r = run(['accounts-tick'], extra); assert.equal(r.status, 0, r.stderr); return r.stdout; };
-  const state = () => json(fs.readFileSync(path.join(root, 'docs/devteam/run/accounts.json'), 'utf8'));
+  const state = () => json(cliRead(fs.readFileSync, fs, path.join(root, 'docs/devteam/run/accounts.json'), 'utf8'));
   const session = run(['settings', '--get', 'tmux_session']).stdout.trim();
   // Real tmux on this file's server: a stand-in agent in a window started in its worktree.
   const ensureSession = () => { if (spawnSync('tmux', ['has-session', '-t', `=${session}`]).status !== 0) execFileSync('tmux', ['new-session', '-d', '-s', session, '-n', 'dashboard', '-x', '120', '-y', '30', 'sleep 3600']); };
@@ -68,7 +69,7 @@ function fixture(name, { resume = null } = {}) {
     // shell: typed at an interactive shell, the only way a child is its pane's foreground job (a non-interactive `sh -c` leaves the pane reading as sh)
     if (shell) { execFileSync('tmux', ['new-window', '-d', '-t', `=${session}:`, '-n', window, '-c', wt]); execFileSync('tmux', ['send-keys', '-t', `=${session}:${window}`, '-l', run]); execFileSync('tmux', ['send-keys', '-t', `=${session}:${window}`, 'Enter']); }
     else execFileSync('tmux', ['new-window', '-d', '-t', `=${session}:`, '-n', window, '-c', wt, `exec ${run}`]);
-    return { keys: () => fs.readFileSync(keys, 'utf8'), shows: () => spawnSync('tmux', ['capture-pane', '-p', '-t', `=${session}:${window}`], { encoding: 'utf8' }).stdout };
+    return { keys: () => cliRead(fs.readFileSync, fs, keys, 'utf8'), shows: () => spawnSync('tmux', ['capture-pane', '-p', '-t', `=${session}:${window}`], { encoding: 'utf8' }).stdout };
   };
   let lines = 0;
   const logLine = (by, body, at = new Date().toISOString()) => { fs.mkdirSync(path.join(root, 'docs/devteam/run/log'), { recursive: true }); fs.appendFileSync(path.join(root, `docs/devteam/run/log/${by === 'supervisor' ? 'supervisor-2026-11' : by}.jsonl`), `${JSON.stringify({ v: 1, id: `${body.type === 'act' ? 'a' : 'h'}-20261101-${String(++lines).padStart(9, '0')}-${by}`, op: 'new', at, by, ...body })}\n`); };
@@ -77,8 +78,8 @@ function fixture(name, { resume = null } = {}) {
   // the records a worker or planner leaves on disk, as the kit would write them; its worktree stays
   const worker = (id, { at, started = true, launched = true, extra = {} } = {}) => { logLine('supervisor', { type: 'ticket', id, title: id, feature: 'demo', ...extra }); if (started) logLine(id, { type: 'phase', from: null, to: 'starting' }); if (launched) launchAct('worker', id, at); fs.mkdirSync(path.join(root, '.worktrees', id), { recursive: true }); };
   const planner = (feature, { at, launched = true } = {}) => { execFileSync('git', ['branch', `plan/${feature}`], { cwd: root }); if (launched) launchAct('planner', `plan-${feature}`, at); fs.mkdirSync(path.join(root, '.worktrees', `plan-${feature}`), { recursive: true }); };
-  const relaunched = () => (fs.existsSync(launched) ? fs.readFileSync(launched, 'utf8').trim().split('\n').filter(Boolean) : []);
-  const claudeCalls = () => { const f = path.join(root, '.claude-calls'); return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').trim().split('\n').filter(Boolean) : []; };
+  const relaunched = () => (fs.existsSync(launched) ? cliRead(fs.readFileSync, fs, launched, 'utf8').trim().split('\n').filter(Boolean) : []);
+  const claudeCalls = () => { const f = path.join(root, '.claude-calls'); return fs.existsSync(f) ? cliRead(fs.readFileSync, fs, f, 'utf8').trim().split('\n').filter(Boolean) : []; };
   const windows = () => (spawnSync('tmux', ['list-windows', '-t', `=${session}`, '-F', '#W'], { encoding: 'utf8' }).stdout ?? '').split('\n').filter(Boolean);
   const killSession = () => spawnSync('tmux', ['kill-session', '-t', `=${session}`]);
   const done = () => { killSession(); try { fs.rmSync(base, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); } catch {} };
@@ -125,7 +126,7 @@ const clearSlots = () => { if (path.dirname(path.dirname(SLOTS)) === HOME && pat
 // the fleet's committed worktree_setup
 const withSetup = (F, cmd) => {
   const sf = path.join(F.root, 'docs/devteam/project/settings.md');
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"project":', `"worktree_setup": ${JSON.stringify(cmd)},\n  "project":`));
+  fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"project":', `"worktree_setup": ${JSON.stringify(cmd)},\n  "project":`));
   execFileSync('sh', ['-c', 'git add -A && git -c user.email=t@t -c user.name=t commit -qm setup'], { cwd: F.root });
 };
 

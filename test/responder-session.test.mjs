@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { dashboardOnFreePort, hasTmux, json, kit, threadsFixture, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const G = 1024 ** 3;
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
@@ -38,7 +39,7 @@ function fixture(name) {
   const F = { ...T, paneHome: home, claudeRan, env: (role) => T.env(withHome(role)), run: (cwd, args, role, input) => T.run(cwd, args, withHome(role), input), ok: (cwd, args, role, input) => T.ok(cwd, args, withHome(role), input) };
   const sf = path.join(F.old, 'docs/devteam/project/settings.md');
   const edit = (patch) => {
-    const text = fs.readFileSync(sf, 'utf8');
+    const text = cliRead(fs.readFileSync, fs, sf, 'utf8');
     const block = /```json devteam\s*\n([\s\S]*?)\n```/.exec(text);
     fs.writeFileSync(sf, text.replace(block[1], JSON.stringify({ ...JSON.parse(block[1]), ...patch }, null, 2)));
   };
@@ -60,7 +61,7 @@ function fixture(name) {
   // the stand-in's record, once it is whole (a file seen mid-write is read again)
   const ran = (a) => {
     for (let i = 0; i < 300; i++) {
-      try { return JSON.parse(fs.readFileSync(a.out, 'utf8')); } catch {}
+      try { return JSON.parse(cliRead(fs.readFileSync, fs, a.out, 'utf8')); } catch {}
       sleep(100);
     }
     assert.fail(`the stand-in agent ${a.out} never ran`);
@@ -79,9 +80,9 @@ function fixture(name) {
     const out = path.join(F.base, `pane-claude-${Date.now()}.txt`);
     assert.equal(tmux(['new-window', '-d', '-t', `=${session}:`, '-n', 'claude-check']).status, 0);
     assert.equal(tmux(['send-keys', '-t', `=${session}:claude-check`, `command -v claude > '${out}'; exit`, 'Enter']).status, 0);
-    for (let i = 0; i < 100 && !(fs.existsSync(out) && fs.readFileSync(out, 'utf8').endsWith('\n')); i++) sleep(100);
+    for (let i = 0; i < 100 && !(fs.existsSync(out) && cliRead(fs.readFileSync, fs, out, 'utf8').endsWith('\n')); i++) sleep(100);
     tmux(['kill-window', '-t', `=${session}:claude-check`]);
-    return fs.existsSync(out) ? fs.readFileSync(out, 'utf8').trim() : null;
+    return fs.existsSync(out) ? cliRead(fs.readFileSync, fs, out, 'utf8').trim() : null;
   };
   const standinFirst = () => assert.equal(paneClaude(), path.join(standin, 'claude'), "a pane's claude is the stand-in, so no start can reach the real one");
   return { ...F, edit, onMain, session, tmux, windows, agent, ran, wt, preSession, standinFirst };
@@ -109,11 +110,11 @@ test('R1: responder opens its window and detached worktree, runs responder_comma
     assert.deepEqual([a.role, a.ticket, a.feature], ['responder', null, null], 'DEVTEAM_ROLE=responder, no ticket, no feature');
     assert.match(a.argv.join(' '), /run\/prompts\/responder\.txt/, 'its prompt file');
     // prompt responder prints exactly what the start wrote there
-    assert.equal(F.ok(F.old, ['prompt', 'responder'], SUP), fs.readFileSync(path.join(F.old, 'docs/devteam/run/prompts/responder.txt'), 'utf8').trimEnd(), 'prompt responder is the prompt file');
+    assert.equal(F.ok(F.old, ['prompt', 'responder'], SUP), cliRead(fs.readFileSync, fs, path.join(F.old, 'docs/devteam/run/prompts/responder.txt'), 'utf8').trimEnd(), 'prompt responder is the prompt file');
     });
     await t.test('R1d: agent_trust_command ran in the worktree, with DEVTEAM_WORKTREE its real path', () => {
     assert.ok(fs.existsSync(trusted), 'agent_trust_command ran');
-    const [wtEnv, cwd] = fs.readFileSync(trusted, 'utf8').split('\n');
+    const [wtEnv, cwd] = cliRead(fs.readFileSync, fs, trusted, 'utf8').split('\n');
     assert.deepEqual([wtEnv, fs.realpathSync(cwd)], [fs.realpathSync(F.wt), fs.realpathSync(F.wt)]);
     });
     await t.test('R1b: detached at main, no branch, no worker-slots act', () => {
@@ -333,7 +334,7 @@ test('R14: the accounts tick brings back a responder whose window is gone, at th
       assert.match(tick(meminfo(6)), /relaunched the responder: no window/);
       assert.ok(F.windows().includes('responder'), 'its window is back');
       assert.equal(F.ran(A).role, 'responder', 'its agent runs as the responder');
-      assert.equal(JSON.parse(fs.readFileSync(accounts, 'utf8')).responder_down_since, undefined, 'up again: not down');
+      assert.equal(JSON.parse(cliRead(fs.readFileSync, fs, accounts, 'utf8')).responder_down_since, undefined, 'up again: not down');
       assert.equal(down(), undefined);
     });
     await t.test('R14d: at the memory ceiling, which holds workers and planners, it comes back all the same', () => {
@@ -344,13 +345,13 @@ test('R14: the accounts tick brings back a responder whose window is gone, at th
       assert.match(tick(meminfo(0.5)), /relaunched the responder: no window/);
       assert.ok(F.windows().includes('responder'), 'its window is back');
       assert.equal(F.ran(A).role, 'responder');
-      assert.equal(JSON.parse(fs.readFileSync(accounts, 'utf8')).responder_down_since, undefined, 'up again: not down');
+      assert.equal(JSON.parse(cliRead(fs.readFileSync, fs, accounts, 'utf8')).responder_down_since, undefined, 'up again: not down');
     });
     await t.test('R14b: held by the restart caps, it is down; responder-down is medium, then high after 30 min', () => {
       assert.equal(F.tmux(['kill-window', '-t', `=${F.session}:responder`]).status, 0);
       assert.doesNotMatch(tick(meminfo(6)), /relaunched the responder/);
       assert.ok(!F.windows().includes('responder'));
-      const st = JSON.parse(fs.readFileSync(accounts, 'utf8'));
+      const st = JSON.parse(cliRead(fs.readFileSync, fs, accounts, 'utf8'));
       assert.ok(Number.isFinite(Date.parse(st.responder_down_since)), 'the tick records since when it is down');
       assert.equal(down()?.severity, 'medium');
       fs.writeFileSync(accounts, JSON.stringify({ ...st, at: new Date().toISOString(), responder_down_since: new Date(Date.now() - 31 * 60000).toISOString() }));
@@ -366,7 +367,7 @@ test('R14: the accounts tick brings back a responder whose window is gone, at th
       assert.ok(!F.windows().includes('responder'));
       assert.doesNotMatch(tick(meminfo(6)), /relaunched the responder/);
       assert.ok(!F.windows().includes('responder'), 'stopped on purpose: left stopped');
-      assert.equal(JSON.parse(fs.readFileSync(accounts, 'utf8')).responder_down_since, undefined, 'a stop on purpose is never timed as down');
+      assert.equal(JSON.parse(cliRead(fs.readFileSync, fs, accounts, 'utf8')).responder_down_since, undefined, 'a stop on purpose is never timed as down');
       assert.equal(down()?.severity, 'medium');
     });
   }
@@ -446,7 +447,7 @@ test('R4: prompt responder names its section of supervisor.md, and that section 
     assert.match(F.ok(F.old, ['prompt', 'worker'], SUP), /Releases go out on Tuesdays/, 'the knowledge is one a prompt would carry');
     assert.equal(F.ok(F.old, ['prompt', 'responder']), p, 'prompt responder adds nothing to its prompt');
     assert.equal(F.ok(F.old, ['prompt', 'responder', 'some-feature']), p, 'nor for an extra argument');
-    const doc = fs.readFileSync(path.join(kit, 'process', 'supervisor.md'), 'utf8');
+    const doc = cliRead(fs.readFileSync, fs, path.join(kit, 'process', 'supervisor.md'), 'utf8');
     const at = doc.indexOf('\n## 13. The responder');
     assert.ok(at >= 0, 'supervisor.md has a section "## 13. The responder"');
     const next = doc.indexOf('\n## ', at + 1);
@@ -535,7 +536,7 @@ test('R8: the responder gets the workers\' deny rules and no Stop hook; responde
     assert.equal(F.tmux(['new-session', '-d', '-s', F.session, '-n', 'hold', `${process.execPath} ${rec} ${keys}`]).status, 0);
     assert.equal(F.tmux(['set-option', '-t', F.session, 'default-command', `${process.execPath} ${rec} ${keys}`]).status, 0);
     const policy = path.join(F.old, 'docs/devteam/run/agent/responder-claude.json');
-    const start = () => { const r = F.run(F.old, ['responder'], SUP); assert.equal(r.status, 0, r.err || r.out); return JSON.parse(fs.readFileSync(policy, 'utf8')); };
+    const start = () => { const r = F.run(F.old, ['responder'], SUP); assert.equal(r.status, 0, r.err || r.out); return JSON.parse(cliRead(fs.readFileSync, fs, policy, 'utf8')); };
     const stop = () => { F.ok(F.old, ['responder', '--stop'], SUP); fs.rmSync(policy, { force: true }); };
 
     F.onMain({ responder_command: 'claude --model probe', agent_command: 'claude --model worker' });
@@ -545,18 +546,18 @@ test('R8: the responder gets the workers\' deny rules and no Stop hook; responde
     assert.deepEqual(p.permissions.deny, DEFAULT_DENY.map((c) => `Bash(${c})`), "the workers' default list");
     assert.equal(p.hooks.Stop, undefined, 'no Stop hook');
     assert.match(p.hooks.PreToolUse[0].hooks[0].command, /devteam\.mjs' bash-ok$/, 'the inline-rm guard, as every session the kit starts');
-    for (let i = 0; i < 50 && !/claude --settings/.test(fs.existsSync(keys) ? fs.readFileSync(keys, 'utf8') : ''); i++) sleep(100);
-    assert.match(fs.readFileSync(keys, 'utf8'), new RegExp(`claude --settings '${policy.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}' --model probe`), 'started with that policy');
+    for (let i = 0; i < 50 && !/claude --settings/.test(fs.existsSync(keys) ? cliRead(fs.readFileSync, fs, keys, 'utf8') : ''); i++) sleep(100);
+    assert.match(cliRead(fs.readFileSync, fs, keys, 'utf8'), new RegExp(`claude --settings '${policy.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}' --model probe`), 'started with that policy');
 
     });
     await t.test('R8b: the same list a worker gets', () => {
     F.ok(F.old, ['ticket', 'add', 'ch-01-a', '--json', JSON.stringify({ title: 'a', feature: 'chores', component: 'ch', kind: 'chore', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: ['ch/a/**'], done_when: ['the tidy check passes in CI'] })], SUP);
     F.ok(F.old, ['worker', 'ch-01-a'], SUP);
-    const w = JSON.parse(fs.readFileSync(path.join(F.old, 'docs/devteam/run/agent/ch-01-a-claude.json'), 'utf8'));
+    const w = JSON.parse(cliRead(fs.readFileSync, fs, path.join(F.old, 'docs/devteam/run/agent/ch-01-a-claude.json'), 'utf8'));
     // the worker's file is byte for byte what makeSession wrote before the shared helper (spec 1.13), with the rm guard
     const kitMjs = path.join(F.old, 'docs', 'devteam', 'scripts', 'devteam.mjs');
     const want = `${JSON.stringify({ permissions: { deny: DEFAULT_DENY.map((c) => `Bash(${c})`) }, hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: `node '${kitMjs}' bash-ok`, timeout: 10 }] }], Stop: [{ hooks: [{ type: 'command', command: `node '${kitMjs}' stop-ok` }] }] } }, null, 2)}\n`;
-    assert.equal(fs.readFileSync(path.join(F.old, 'docs/devteam/run/agent/ch-01-a-claude.json'), 'utf8'), want, "the worker's policy file");
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(F.old, 'docs/devteam/run/agent/ch-01-a-claude.json'), 'utf8'), want, "the worker's policy file");
     assert.deepEqual(p.permissions.deny, w.permissions.deny, "a worker's list");
     assert.ok(w.hooks?.Stop, 'the worker has its Stop hook; the responder has none');
 
@@ -588,7 +589,7 @@ test('R8f: a chore that changes responder_command needs the owner\'s answer; the
     const wt = path.join(F.base, 'chore');
     F.g(['worktree', 'add', '-q', '-b', 'chore-resp', wt, 'origin/main'], F.old);
     const sf = path.join(wt, 'docs/devteam/project/settings.md');
-    const text = fs.readFileSync(sf, 'utf8');
+    const text = cliRead(fs.readFileSync, fs, sf, 'utf8');
     const block = /```json devteam\s*\n([\s\S]*?)\n```/.exec(text);
     fs.writeFileSync(sf, text.replace(block[1], JSON.stringify({ ...JSON.parse(block[1]), responder_command: 'claude --model other' }, null, 2)));
     F.g(['commit', '-qam', 'responder command'], wt);
@@ -598,8 +599,8 @@ test('R8f: a chore that changes responder_command needs the owner\'s answer; the
     const r = F.run(F.old, ['merge', '--chore', 'resp', '--dry-run', '--title', 'chore-resp: responder command', '--body-file', body], SUP);
     assert.notEqual(r.status, 0, r.out);
     assert.match(r.out + r.err, /changes owner settings: responder_command \(governance-edit\)/);
-    const sup = fs.readFileSync(path.join(kit, 'process', 'supervisor.md'), 'utf8');
-    const q = fs.readFileSync(path.join(kit, 'governance', 'quality.md'), 'utf8');
+    const sup = cliRead(fs.readFileSync, fs, path.join(kit, 'process', 'supervisor.md'), 'utf8');
+    const q = cliRead(fs.readFileSync, fs, path.join(kit, 'governance', 'quality.md'), 'utf8');
     assert.match(sup, /\*\*Owner settings, in any PR\.\*\*[^\n]*`agent_command`, `responder_command`/, 'supervisor.md lists it');
     assert.match(q, /`resume_command`, `responder_command`/, 'quality.md §4 lists it');
   } finally { F.done(); }
@@ -750,7 +751,7 @@ test('R12: what the responder plants does not run at its next start', { skip: NO
     assert.equal(g0(['config', '--file', path.join(evil, 'config'), 'core.bare', 'false']).status, 0);
     assert.equal(g0(['config', '--file', path.join(evil, 'config'), 'core.fsmonitor', script('fsm.sh', mark)]).status, 0);
     const dotgit = path.join(F.wt, '.git');
-    const keep = fs.readFileSync(dotgit);
+    const keep = cliRead(fs.readFileSync, fs, dotgit);
     fs.writeFileSync(dotgit, `gitdir: ${evil}\n`);
     const r = F.run(F.old, ['responder'], SUP);
     fs.writeFileSync(dotgit, keep);
@@ -848,7 +849,7 @@ test('R12: what the responder plants does not run at its next start', { skip: NO
     assert.notEqual(g0(['check-ignore', '-q', 'seeded.env'], F.wt).status, 0, 'git does not ignore it');
     honestStart();
     honestStart();
-    assert.equal(fs.readFileSync(path.join(F.wt, 'seeded.env'), 'utf8'), 'A=1\n');
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(F.wt, 'seeded.env'), 'utf8'), 'A=1\n');
     // a link planted at that path is no seeded file: refused, and what it points at is not written
     const target = path.join(F.base, 'link-target.txt');
     fs.writeFileSync(target, 'kept\n');
@@ -857,7 +858,7 @@ test('R12: what the responder plants does not run at its next start', { skip: NO
     const r = F.run(F.old, ['responder'], SUP);
     assert.notEqual(r.status, 0, 'refused');
     assert.match(r.err, /can't check seeded\.env/);
-    assert.equal(fs.readFileSync(target, 'utf8'), 'kept\n');
+    assert.equal(cliRead(fs.readFileSync, fs, target, 'utf8'), 'kept\n');
     fs.rmSync(path.join(F.wt, 'seeded.env'));
     fs.rmSync(path.join(F.old, 'seeded.env'));
     F.onMain({ worktree_files: [] });
@@ -973,7 +974,7 @@ test('R12: what the responder plants does not run at its next start', { skip: NO
     }
     assert.notEqual(r.status, 0, 'refused');
     assert.match(r.err, /could not read main from origin/);
-    const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+    const pid = Number(cliRead(fs.readFileSync, fs, pidFile, 'utf8'));
     const alive = () => { const st = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).stdout.trim(); return !!st && !st.startsWith('Z'); };
     for (let i = 0; i < 50 && alive(); i++) sleep(100);
     const left = alive();
@@ -1000,7 +1001,7 @@ test('R12: what the responder plants does not run at its next start', { skip: NO
   await t.test("final-3 F3: a commit on main whose settings.md has no settings block refuses", () => {
     fresh();
     const sf = path.join(F.old, settingsRel);
-    const keep = fs.readFileSync(sf);
+    const keep = cliRead(fs.readFileSync, fs, sf);
     fs.writeFileSync(sf, '# no settings here\n');
     F.g(['commit', '-qam', 'settings: no block'], F.old);
     F.g(['push', '-q', 'origin', 'HEAD:main'], F.old);
@@ -1020,7 +1021,7 @@ test('R12: what the responder plants does not run at its next start', { skip: NO
       fresh();
       const dir = path.join(F.wt, folder);
       const exclude = path.join(common, 'info', 'exclude');
-      const had = fs.readFileSync(exclude);
+      const had = cliRead(fs.readFileSync, fs, exclude);
       if (ignore) fs.appendFileSync(exclude, `${ignore}\n`);
       fs.mkdirSync(dir, { recursive: true });
       const planted = path.join(dir, 'settings.local.json');
@@ -1053,7 +1054,7 @@ test('R12: what the responder plants does not run at its next start', { skip: NO
   await t.test("final-4 F5: an ignored symlink is gone before the agent starts, its target untouched, at a start and a --resume; one git doesn't ignore refuses; a tracked one stays", () => {
     fresh();
     const exclude = path.join(common, 'info', 'exclude');
-    const had = fs.readFileSync(exclude);
+    const had = cliRead(fs.readFileSync, fs, exclude);
     fs.appendFileSync(exclude, 'r4-deps/\n');
     const target = path.join(F.base, 'r4-link-target');
     fs.mkdirSync(target, { recursive: true });
@@ -1067,7 +1068,7 @@ test('R12: what the responder plants does not run at its next start', { skip: NO
         assert.equal(g0(['check-ignore', '-q', 'r4-deps/.bin/tool'], F.wt).status, 0, 'git ignores it: the case is set');
         honestStart(args);
         assert.throws(() => fs.lstatSync(link), /ENOENT/, `${args.join(' ')}: the link is gone`);
-        assert.equal(fs.readFileSync(path.join(target, 'bin'), 'utf8'), 'kept\n', 'its target is untouched');
+        assert.equal(cliRead(fs.readFileSync, fs, path.join(target, 'bin'), 'utf8'), 'kept\n', 'its target is untouched');
       }
     } finally { fs.writeFileSync(exclude, had); }
     fresh();
@@ -1154,8 +1155,8 @@ test('R12: what the responder plants does not run at its next start', { skip: NO
       fs.rmSync(dest, { force: true });
       fs.linkSync(outside, dest);
       honestStart();
-      assert.equal(fs.readFileSync(outside, 'utf8'), 'kept\n', 'the outside file is unchanged');
-      assert.equal(fs.readFileSync(dest, 'utf8'), 'SECRET=seed\n', 'the seed is in place');
+      assert.equal(cliRead(fs.readFileSync, fs, outside, 'utf8'), 'kept\n', 'the outside file is unchanged');
+      assert.equal(cliRead(fs.readFileSync, fs, dest, 'utf8'), 'SECRET=seed\n', 'the seed is in place');
       assert.equal(fs.statSync(dest).nlink, 1, 'its own file');
     } finally {
       fs.rmSync(path.join(F.wt, 'r3-seed.env'), { force: true });
@@ -1170,7 +1171,7 @@ test('R12: what the responder plants does not run at its next start', { skip: NO
       fresh();
       fs.rmSync(F.claudeRan, { force: true });
       const sf = path.join(F.old, settingsRel);
-      const keep = fs.readFileSync(sf);
+      const keep = cliRead(fs.readFileSync, fs, sf);
       fs.writeFileSync(sf, `# Project settings\n\n\`\`\`json devteam\n${shape}\n\`\`\`\n`);
       F.g(['commit', '-qam', `settings: ${label}`], F.old);
       F.g(['push', '-q', 'origin', 'HEAD:main'], F.old);
@@ -1190,7 +1191,7 @@ test('R12: what the responder plants does not run at its next start', { skip: NO
   await t.test("final-4 F1: a block as init writes it for a project on main (no main_branch) starts", () => {
     fresh();
     const sf = path.join(F.old, settingsRel);
-    const keep = fs.readFileSync(sf);
+    const keep = cliRead(fs.readFileSync, fs, sf);
     const text = keep.toString();
     const block = /```json devteam\s*\n([\s\S]*?)\n```/.exec(text);
     // devteam.mjs cmdInit's block, with the owner's responder_command
@@ -1227,7 +1228,7 @@ test('R12: what the responder plants does not run at its next start', { skip: NO
     await t.test(`final-7 F1: ${label} starts`, () => {
       fresh();
       const sf = path.join(F.old, settingsRel);
-      const keep = fs.readFileSync(sf);
+      const keep = cliRead(fs.readFileSync, fs, sf);
       const text = keep.toString();
       const block = /```json devteam\s*\n([\s\S]*?)\n```/.exec(text);
       const init = { project: 'p', upstream_base: null, upstream_sync: 'adopt', components: {}, gates: {}, responder_command: A.cmd, ...patch };
@@ -1249,7 +1250,7 @@ test('R12: what the responder plants does not run at its next start', { skip: NO
     fresh();
     fs.rmSync(F.claudeRan, { force: true });
     const sf = path.join(F.old, settingsRel);
-    const keep = fs.readFileSync(sf);
+    const keep = cliRead(fs.readFileSync, fs, sf);
     const text = keep.toString();
     const block = /```json devteam\s*\n([\s\S]*?)\n```/.exec(text);
     fs.writeFileSync(sf, text.replace(block[1], JSON.stringify({ project: 'p', upstream_sync: 'adopt', components: {}, gates: {}, responder_command: A.cmd, main_branch: '-x' }, null, 2)));
@@ -1392,7 +1393,7 @@ exec '${realGit}' "$@"
         fs.rmSync(path.join(F.wt, 'vendor', 'lib', '.git'), { recursive: true, force: true });
         fs.rmSync(shim.away, { recursive: true, force: true });
         assert.ok(shim.fired(), `the plant went in before git ${at}: the attack is set`);
-        assert.ok(!fs.existsSync(mark), `the nested filter never ran: ${fs.existsSync(mark) ? fs.readFileSync(mark, 'utf8').trim() : ''}`);
+        assert.ok(!fs.existsSync(mark), `the nested filter never ran: ${fs.existsSync(mark) ? cliRead(fs.readFileSync, fs, mark, 'utf8').trim() : ''}`);
         assert.notEqual(r.status, 0, 'refused');
         assert.match(r.err, /nested repository/);
         assert.ok(!F.windows().includes('responder'), 'no window');
@@ -1463,6 +1464,6 @@ test('R13: with DEVTEAM_ROLE unset, its worktree writes as the responder, never 
   assert.match(main.out.split('\n')[0], /-supervisor$/, 'a link at its path does not make the main checkout the responder');
   const a = F.run(F.wt, ['artifact', 'new', 'unset-role', '--title', 'T', '--summary', 'S'], {});
   assert.equal(a.status, 0, a.err);
-  const manifest = JSON.parse(fs.readFileSync(path.join(F.wt, 'docs/devteam/project/artifacts/unset-role/artifact.json'), 'utf8'));
+  const manifest = JSON.parse(cliRead(fs.readFileSync, fs, path.join(F.wt, 'docs/devteam/project/artifacts/unset-role/artifact.json'), 'utf8'));
   assert.equal(manifest.by, 'responder');
 });

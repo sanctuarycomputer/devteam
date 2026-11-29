@@ -5,20 +5,42 @@
 // run). The Library's polls, peeks, viewer, versions and Reload are its second half,
 // test/dashboard-library.viewer.test.mjs, and the helpers both use are test/lib/dashboard-library-fixture.mjs
 // (kit-925 split them so each file stays well inside run.mjs's 300 s watchdog).
-import { after, test } from 'node:test';
+import { after, test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
-import vm from 'node:vm';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dataPatchInit, libraryFixture } from './lib/kit.mjs';
 import './lib/chrome.mjs';
 import { INDEX, block, itemsOf, soonIn, backTo, FILE, ERRORS, libraryOn, CHROME, ctl, pick, EXTRA, HEAD, IDS, idsAre, READS_INIT, card, libraryAll, servedOf, art, FORGET_FAILS, sleep, tapPage, FRAMES_INIT, FRAMES, VIEW, libraryOnce, thumb, oneChrome } from './lib/dashboard-library-fixture.mjs';
+
+// The Library's code is the app's now (apps/dashboard), not one page (apps-tests, kit-1002). Its four blocks
+// (preview-cards, public-states, library-items, peek-artifacts) are lib-dist/lib/library-items.js, built from
+// src/lib/library-items.ts, and LIB_KINDS is libraryState's (lib-dist/views/library/state.js). Each load is a fresh
+// import of both (?n=<k>), as each vm context was fresh, taken from a pool imported as the file loads, so a load
+// stays synchronous; it is wired with the page state the blocks read and only the page helpers the context had.
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const LIB = path.join(ROOT, 'apps', 'dashboard', 'lib-dist');
+// with no lib-dist/, every test skips locally; under CI the file fails
+const UNBUILT = fs.existsSync(LIB) ? false : 'build apps/dashboard first (npm run build)';
+if (UNBUILT && process.env.CI) throw new Error(UNBUILT);
+const test = (name, o, fn) => { if (typeof o === 'function') { fn = o; o = {}; } return nodeTest(name, UNBUILT ? { ...o, skip: UNBUILT } : o, fn); };
+const libUrl = (...p) => pathToFileURL(path.join(LIB, ...p)).href;
+const POOL = UNBUILT ? [] : await Promise.all(Array.from({ length: 32 }, async (_, n) => ({ ...(await import(`${libUrl('lib', 'library-items.js')}?n=${n}`)), libraryState: (await import(`${libUrl('views', 'library', 'state.js')}?n=${n}`)).libraryState })));
+const libraryLib = ({ shell = {}, overviewState = {}, ...seams } = {}) => {
+  const L = POOL.shift();
+  if (!L) throw new Error('the pool of fresh library-items imports is spent');
+  L.wireLibrary({ shell, overviewState, libraryState: L.libraryState, ...seams });
+  return L;
+};
 
 // the file's one Chrome closes when the file ends
 after(() => FILE.chrome?.close());
 
 test('library-items: kinds, order, goals and keep', () => {
   // the two blocks alone, with no page globals but URL and URLSearchParams
-  const vctx = vm.createContext({ URL, URLSearchParams });
-  vm.runInContext(`${block(INDEX, 'preview-cards')}\n${block(INDEX, 'library-items')}\nthis.previewState = previewState; this.LIB_KINDS = LIB_KINDS; this.libraryGoalIndex = libraryGoalIndex; this.linkHost = linkHost; this.remoteWeb = remoteWeb; this.libraryItems = libraryItems; this.libraryKeep = libraryKeep;`, vctx);
+  const L = libraryLib();
+  const vctx = { ...L, LIB_KINDS: L.libraryState.LIB_KINDS };
   const { previewState, LIB_KINDS, libraryGoalIndex, linkHost, remoteWeb, libraryItems, libraryKeep } = vctx;
   // stubs for the page's href helpers, so an href that isn't theirs shows
   const ctx = {

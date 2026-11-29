@@ -11,9 +11,10 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { schema as S, check, validate, message, refusalOf } from './fixtures/browser/check.mjs';
 import { startSites } from './lib/sites.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const dir = fileURLToPath(new URL('./fixtures/browser/', import.meta.url));
-const read = (f) => fs.readFileSync(path.join(dir, f), 'utf8');
+const read = (f) => cliRead(fs.readFileSync, fs, path.join(dir, f), 'utf8');
 const json = (f) => JSON.parse(read(f));
 const firstLine = (txt) => txt.split('\n')[0];
 
@@ -436,7 +437,7 @@ test('the fixture site runs from a shell, and says each session it issues', asyn
 // check.mjs must say what the kit's schemaErrors says: run the kit's own function, cut from
 // devteam.mjs (a CLI, so not importable), side by side with it.
 test('check.mjs agrees with the kit\'s schemaErrors', () => {
-  const src = fs.readFileSync(fileURLToPath(new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url)), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, fileURLToPath(new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url)), 'utf8');
   const fn = /\nfunction schemaErrors\(schema, value, where\) \{[\s\S]*?\n\}\n/.exec(src)?.[0];
   const list = /\nconst asList = .*\n/.exec(src)?.[0];
   assert.ok(fn && list, 'schemaErrors and asList found in devteam.mjs');

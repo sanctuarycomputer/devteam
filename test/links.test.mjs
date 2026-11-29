@@ -11,6 +11,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { kit, write, json, monoFixture, until } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('one scope grammar: knowledge scopes unchanged, link: scopes reach prompts whose links include them', () => {
   const F = monoFixture('scopes');
@@ -147,9 +148,9 @@ test('link add, set and rm for url links: the supervisor writes settings and log
     assert.match(run(old, ['link', 'set', 'figma', 'kind', 'repo'], SUP).err, /a link never changes kind in place/);
     assert.match(run(old, ['link', 'set', 'figma', 'colour', 'red'], SUP).err, /"colour" is not a field of a url link/);
     // a repo link is the owner's: the supervisor drafts it as a question, and writes nothing
-    const sBefore = fs.readFileSync(path.join(old, 'docs/devteam/project/settings.md'), 'utf8');
+    const sBefore = cliRead(fs.readFileSync, fs, path.join(old, 'docs/devteam/project/settings.md'), 'utf8');
     assert.match(ok(old, ['link', 'add', 'console', '--kind', 'repo', '--remote', 'usbclub/console', '--title', 'C'], SUP), /asked the owner \(governance-edit\); nothing is written until it is answered/);
-    assert.equal(fs.readFileSync(path.join(old, 'docs/devteam/project/settings.md'), 'utf8'), sBefore);
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(old, 'docs/devteam/project/settings.md'), 'utf8'), sBefore);
     assert.match(run(old, ['link', 'add', 'x', '--kind', 'doc', '--title', 'X'], SUP).err, /--kind is one of: repo, url/);
     const l = json(ok(old, ['links', '--json']));
     assert.equal(l.home.name, 'home');

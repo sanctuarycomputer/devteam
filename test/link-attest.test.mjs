@@ -11,6 +11,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { write, json, fleetFixture, monoFixture, REAL_GIT } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('the registry attestation is the owner\'s: registry-attest is never defaulted, a chat answer counts, and a goal that needs the registry complete waits for the owner\'s yes', () => {
   const F = fleetFixture('attest');
@@ -146,10 +147,10 @@ test('link probes: four at a time inside a tick budget, never a prompt, and a pa
     const skipped = (/(\d+) link\(s\) not probed this tick \(time budget\): ([^\n]+)/.exec(t.out)?.[2] ?? '').split(', ');
     for (const n of [1, 2, 3, 4, 5]) assert.ok(skipped.includes(`slow${n}`), `slow${n} not probed (${skipped.join(', ')})`);
     assert.ok(skipped.every((id) => /^(slow[1-5]|fast[12])$/.test(id)), skipped.join(', '));
-    const started = fs.existsSync(starts) ? fs.readFileSync(starts, 'utf8').trim().split('\n') : [];
+    const started = fs.existsSync(starts) ? cliRead(fs.readFileSync, fs, starts, 'utf8').trim().split('\n') : [];
     assert.ok(!started.some((u) => u.endsWith('/slow5')), `four at a time: slow5 waits for a slot that only the budget frees (${started.join(' ')})`);
     assert.ok(!json(ok(old, ['metrics', '--json'])).findings.some((f) => f.kind === 'link-unreachable'), 'not probed is not a finding');
-    const cache = json(fs.readFileSync(path.join(old, 'docs/devteam/run/link-probes.json'), 'utf8'));
+    const cache = json(cliRead(fs.readFileSync, fs, path.join(old, 'docs/devteam/run/link-probes.json'), 'utf8'));
     assert.deepEqual(Object.keys(cache).filter((id) => !['fast1', 'fast2'].includes(id)), [], 'only a fast probe that finished is cached; the rest are probed next tick');
     assert.deepEqual(Object.keys(cache).sort(), ['fast1', 'fast2'].filter((id) => !skipped.includes(id)), 'a fast probe is cached exactly when it was not cut');
     // 401/403/405 is a page behind auth: a low note, never a high finding that wakes wait
@@ -162,7 +163,7 @@ test('link probes: four at a time inside a tick budget, never a prompt, and a pa
     assert.equal(fs2.find((f) => f.subject === 'locked').severity, 'low');
     assert.equal(fs2.find((f) => f.subject === 'gone')?.kind, 'link-unreachable');
     // the repo probe: ls-remote with no terminal prompt and no askpass, and its failure is a finding
-    assert.match(fs.readFileSync(path.join(F.base, 'lsremote.log'), 'utf8'), /prompt=0 askpass=\[\]/);
+    assert.match(cliRead(fs.readFileSync, fs, path.join(F.base, 'lsremote.log'), 'utf8'), /prompt=0 askpass=\[\]/);
     assert.match(fs2.find((f) => f.subject === 'console' && f.kind === 'link-unreachable')?.detail ?? '', /its remote usbclub\/console does not resolve/);
   } finally { F.done(); }
 });

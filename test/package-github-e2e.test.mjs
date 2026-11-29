@@ -28,6 +28,7 @@ import vm from 'node:vm';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { PORTS, kit, bareProject, freePort } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-github-e2e-'));
 let reg = null;
@@ -38,7 +39,7 @@ after(async () => {
   // cwd under this file's folder (Linux; elsewhere there is none to find)
   try {
     for (const pid of fs.readdirSync('/proc').filter((x) => /^\d+$/.test(x))) {
-      try { if (fs.readlinkSync(`/proc/${pid}/cwd`).startsWith(fs.realpathSync(tmp)) && fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').includes('package\0install')) process.kill(Number(pid), 'SIGKILL'); } catch {}
+      try { if (fs.readlinkSync(`/proc/${pid}/cwd`).startsWith(fs.realpathSync(tmp)) && cliRead(fs.readFileSync, fs, `/proc/${pid}/cmdline`, 'utf8').includes('package\0install')) process.kill(Number(pid), 'SIGKILL'); } catch {}
     }
   } catch {}
   if (reg) await reg.close();
@@ -58,7 +59,7 @@ const REPO = 'sanctuarycomputer/devteam';
 const NAME = '@sanctuarycomputer/devteam';
 const VERSIONS = ['1.0.0', '1.0.1', '1.0.2', '1.0.3', '1.0.4', '1.0.5'];
 const LAYOUT = Object.fromEntries(VERSIONS.map((v) => [v, v === '1.0.5' ? 2 : 1]));
-const SRC = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+const SRC = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
 // packagePinPair, loaded alone (as test/package-pin.test.mjs loads it)
 const packagePinPair = (() => {
   const a = SRC.indexOf('\nfunction packagePinPair(');
@@ -78,7 +79,7 @@ function upstream() {
   for (const v of VERSIONS.slice(1)) {
     fs.appendFileSync(path.join(u, 'docs/devteam/governance/quality.md'), `\nA rule of v${v}.\n`);
     if (v === '1.0.5') {
-      const lines = fs.readFileSync(script, 'utf8').split('\n');
+      const lines = cliRead(fs.readFileSync, fs, script, 'utf8').split('\n');
       lines[1] = MARK;
       fs.writeFileSync(script, lines.join('\n'));
     }
@@ -91,7 +92,7 @@ const UP = upstream();
 
 // anything run from an install appends its argv here: nothing may, before R
 const RAN = path.join(tmp, 'ran-an-install');
-const ranInstall = () => { try { return fs.readFileSync(RAN, 'utf8'); } catch { return null; } };
+const ranInstall = () => { try { return cliRead(fs.readFileSync, fs, RAN, 'utf8'); } catch { return null; } };
 // GitHub's releases: test/lib/fake-registry.mjs copied beside a fixture folder of this file's own, which
 // it reads as its own (FIXTURES is resolved from the module's path): 1.0.0 to 1.0.5, each a tarball of
 // package/package.json and a devteam.mjs (1.0.5 also its cli.mjs and bin), served by its fake GitHub as
@@ -114,7 +115,7 @@ for (const v of VERSIONS) {
 }
 fs.writeFileSync(path.join(regDir, 'provenance.json'), `${JSON.stringify(Object.fromEntries(VERSIONS.map((v) => [v, { repo: REPO, workflow: '.github/workflows/release.yml', ref: `refs/tags/v${v}`, commit: UP.commits[v] }])), null, 2)}\n`);
 const { startFakeRegistry } = await import(pathToFileURL(path.join(regRoot, 'test', 'lib', 'fake-registry.mjs')).href);
-const integrityOf = (v) => `sha512-${crypto.createHash('sha512').update(fs.readFileSync(path.join(regDir, `devteam-${v}.tgz`))).digest('base64')}`;
+const integrityOf = (v) => `sha512-${crypto.createHash('sha512').update(cliRead(fs.readFileSync, fs, path.join(regDir, `devteam-${v}.tgz`))).digest('base64')}`;
 const folderOf = (v) => `${v}-${Buffer.from(integrityOf(v).slice(7), 'base64').toString('hex').slice(0, 12)}`;
 const PACK = (v) => `sanctuarycomputer-devteam-${v}.tgz`;
 const URL_OF = (v) => `https://github.com/${REPO}/releases/download/v${v}/${PACK(v)}`;
@@ -127,7 +128,7 @@ const clean = () => Object.fromEntries(Object.entries(process.env).filter(([k]) 
 const settingsFile = (root) => path.join(root, 'docs/devteam/project/settings.md');
 const editSettings = (root, fn) => {
   const f = settingsFile(root);
-  const t = fs.readFileSync(f, 'utf8');
+  const t = cliRead(fs.readFileSync, fs, f, 'utf8');
   const m = /```json devteam\n([\s\S]*?)\n```/.exec(t);
   fs.writeFileSync(f, t.replace(m[1], JSON.stringify(fn(JSON.parse(m[1])), null, 2)));
 };
@@ -159,7 +160,7 @@ const H = await (async () => {
   const kitAt = (r) => ({
     current: () => { try { return fs.readlinkSync(path.join(tree(r), 'current')); } catch { return null; } },
     folders: () => { try { return fs.readdirSync(tree(r)).filter((x) => /^\d+\.\d+\.\d+-[0-9a-f]{12}$/.test(x)).sort(); } catch { return []; } },
-    record: (folder) => JSON.parse(fs.readFileSync(path.join(tree(r), folder, 'verified.json'), 'utf8')),
+    record: (folder) => JSON.parse(cliRead(fs.readFileSync, fs, path.join(tree(r), folder, 'verified.json'), 'utf8')),
     status: () => { const s = run(r, ['package', 'status', '--json']); assert.equal(s.status, 0, `package status in ${r}: ${s.out}`); return JSON.parse(s.stdout); },
     statusText: () => run(r, ['package', 'status']).stdout,
   });
@@ -178,12 +179,12 @@ const H = await (async () => {
   };
 })();
 const strip = (t) => t.replace(/\n$/, '');
-const pairAt = (dir) => Object.fromEntries(['package.json', 'package-lock.json'].map((f) => { try { return [f, fs.readFileSync(path.join(dir, 'docs/devteam', f), 'utf8')]; } catch { return [f, null]; } }));
+const pairAt = (dir) => Object.fromEntries(['package.json', 'package-lock.json'].map((f) => { try { return [f, cliRead(fs.readFileSync, fs, path.join(dir, 'docs/devteam', f), 'utf8')]; } catch { return [f, null]; } }));
 const kitFile = (p) => !/^docs\/devteam\/(project|run)\//.test(p) && p.startsWith('docs/devteam/');
 // The copy: every kit file upstream changed since the worktree's upstream_base, byte for byte from the
 // tag; then upstream_base set to the tag
 function copyKit(w, tag) {
-  const baseTag = JSON.parse(/```json devteam\n([\s\S]*?)\n```/.exec(fs.readFileSync(settingsFile(w), 'utf8'))[1]).upstream_base;
+  const baseTag = JSON.parse(/```json devteam\n([\s\S]*?)\n```/.exec(cliRead(fs.readFileSync, fs, settingsFile(w), 'utf8'))[1]).upstream_base;
   const files = g(['diff', '--name-only', baseTag, tag, '--', 'docs/devteam'], UP.dir).split('\n').filter(Boolean).filter(kitFile);
   for (const f of files) {
     fs.mkdirSync(path.dirname(path.join(w, f)), { recursive: true });
@@ -234,7 +235,7 @@ async function dashboard(root) {
     for (let i = 0; i < 200; i++) { try { process.kill(-p.pid, 'SIGKILL'); } catch { break; } await sleep(50); }
   };
   ends.push(end);
-  const log = () => { try { return fs.readFileSync(path.join(root, 'docs/devteam/run/dashboard.log'), 'utf8'); } catch { return ''; } };
+  const log = () => { try { return cliRead(fs.readFileSync, fs, path.join(root, 'docs/devteam/run/dashboard.log'), 'utf8'); } catch { return ''; } };
   const up = async (what, ms) => within(async () => {
     const c = /^.*crashed.*$/m.exec(log());
     if (c) assert.fail(`${what}: the dashboard crashed (${c[0].slice(0, 300)})`);

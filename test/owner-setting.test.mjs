@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { monoFixture, json, line, kit, freePort, startDashboard, until } from './lib/kit.mjs';
 import { ownerSettingSignature, paneSignature } from '../cloud/gateway.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const month = () => new Date().toISOString().slice(0, 7);
@@ -29,7 +30,7 @@ const ticketJson = (id, extra = {}) => JSON.stringify({ title: id, feature: 'cho
 const count = (s, re) => (s.match(new RegExp(re.source, `${re.flags.replace('g', '')}g`)) ?? []).length;
 
 test('the allowlist and OWNER_SETTINGS never overlap', () => {
-  const src = fs.readFileSync(path.join(kit, 'scripts/devteam.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts/devteam.mjs'), 'utf8');
   const owner = [...src.match(/const OWNER_SETTINGS = \{([\s\S]*?)\};/)[1].matchAll(/([a-z_]+):/g)].map((m) => m[1]);
   const askable = [...src.match(/const OWNER_ASKABLE = \[([^\]]*)\]/)[1].matchAll(/'([a-z_]+)'/g)].map((m) => m[1]);
   assert.deepEqual(askable, ['max_active_tickets', 'max_active_per_component']);
@@ -98,7 +99,7 @@ test('null on main reads as no cap through the kit\'s reader, whatever the worki
 });
 
 // Every log line here, in every file of run/log.
-const logLines = (F) => { const dir = path.join(F.old, 'docs/devteam/run/log'); return fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(dir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))) : []; };
+const logLines = (F) => { const dir = path.join(F.old, 'docs/devteam/run/log'); return fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(dir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))) : []; };
 const DASH = { DEVTEAM_CHANNEL: 'dashboard' };
 
 test('owner-setting writes one owner act and touches no file or git', () => {
@@ -148,7 +149,7 @@ test('owner-setting refuses, writes nothing and names why', () => {
     refused(['max_active_tickets', '7'], { ...DASH, TMUX: 'x', TMUX_PANE: '%9' }, /recorded as the supervisor's/);
     for (const n of ['supervisor-pane', 'supervisor-pane-role']) fs.rmSync(path.join(runDir, n));
     refused(['max_active_planners', '3'], DASH, /not a setting the owner asks for/);
-    const src = fs.readFileSync(path.join(kit, 'scripts/devteam.mjs'), 'utf8');
+    const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts/devteam.mjs'), 'utf8');
     for (const k of [...src.match(/const OWNER_SETTINGS = \{([\s\S]*?)\};/)[1].matchAll(/([a-z_]+):/g)].map((m) => m[1])) refused([k, '3'], DASH, /owner's own setting/);
     refused(['links', '3'], DASH, /links change through link set and link land/);
     for (const v of ['0', '21', '7.5']) refused(['max_active_tickets', v], DASH, /whole number from 1 to 20/);
@@ -172,7 +173,7 @@ test('validate takes proof on owner-setting and pane-answer only', () => {
   // one hand line at a time, removed again after it is judged
   const judged = (by, o) => {
     const file = by === 'owner' ? ownerFile : supFile;
-    const keep = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+    const keep = fs.existsSync(file) ? cliRead(fs.readFileSync, fs, file, 'utf8') : null;
     hand(by, { type: 'act', refs: [], reversible: true, ...o });
     const r = check();
     if (keep === null) fs.rmSync(file); else fs.writeFileSync(file, keep);
@@ -224,7 +225,7 @@ async function dashFor(t, F, env = {}) {
   return { B, port, own, post };
 }
 const settingActs = (F) => logLines(F).filter((l) => l.type === 'act' && l.class === 'owner-setting');
-const ownerKeys = () => [...fs.readFileSync(path.join(kit, 'scripts/devteam.mjs'), 'utf8').match(/const OWNER_SETTINGS = \{([\s\S]*?)\};/)[1].matchAll(/([a-z_]+):/g)].map((m) => m[1]);
+const ownerKeys = () => [...cliRead(fs.readFileSync, fs, path.join(kit, 'scripts/devteam.mjs'), 'utf8').match(/const OWNER_SETTINGS = \{([\s\S]*?)\};/)[1].matchAll(/([a-z_]+):/g)].map((m) => m[1]);
 
 test('POST /api/owner-setting from the page runs owner-setting', async (t) => {
   const F = monoFixture('owner-setting-route');
@@ -331,7 +332,7 @@ test("on a box the save needs the gateway's owner-setting signature, once", asyn
 });
 
 const SETTINGS_REL = 'docs/devteam/project/settings.md';
-const blockOf = (f) => JSON.parse(fs.readFileSync(f, 'utf8').match(/```json devteam\s*\n([\s\S]*?)\n```/)[1]);
+const blockOf = (f) => JSON.parse(cliRead(fs.readFileSync, fs, f, 'utf8').match(/```json devteam\s*\n([\s\S]*?)\n```/)[1]);
 const choreWt = (F) => path.join(F.old, '.worktrees/chore-settings');
 const editActs = (F) => logLines(F).filter((l) => l.type === 'act' && l.class === 'settings-edit');
 // the PR file merge --chore reads, as link-edits.test.mjs writes it
@@ -344,7 +345,7 @@ test("settings set applies the owner's act in the settings chore, and lands thro
   const { old, ok, run, g } = F;
   try {
     F.lines(F.STD);
-    const before = fs.readFileSync(path.join(old, SETTINGS_REL), 'utf8');
+    const before = cliRead(fs.readFileSync, fs, path.join(old, SETTINGS_REL), 'utf8');
     const id = ok(old, ['owner-setting', 'max_active_tickets', '7'], DASH);
     const wt = ok(old, ['chore', 'start', 'settings'], SUP).trim();
     assert.equal(fs.realpathSync(wt), fs.realpathSync(choreWt(F)));
@@ -355,7 +356,7 @@ test("settings set applies the owner's act in the settings chore, and lands thro
     const diff = g(['diff', '-U0', '--', SETTINGS_REL], wt).split('\n').filter((l) => /^[+-][^+-]/.test(l));
     assert.equal(diff.filter((l) => l.startsWith('+')).length, 1, diff.join('\n'));
     assert.ok(diff.filter((l) => l.startsWith('-')).length <= 1, diff.join('\n'));
-    assert.equal(fs.readFileSync(path.join(old, SETTINGS_REL), 'utf8'), before, "the main checkout's file is unchanged");
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(old, SETTINGS_REL), 'utf8'), before, "the main checkout's file is unchanged");
     const [e] = editActs(F);
     assert.deepEqual([e.by, e.key, e.value, e.for, e.refs, e.what], ['supervisor', 'max_active_tickets', 7, id, [id], 'set max_active_tickets to 7 in the settings chore']);
     assert.match(run(old, ['settings', 'set', 'max_active_tickets', '6', '--for', id], SUP).err, /asked for 7/);
@@ -385,14 +386,14 @@ test("settings set is the supervisor's alone", () => {
   try {
     F.lines(F.STD);
     ok(old, ['chore', 'start', 'settings'], SUP);
-    const before = fs.readFileSync(path.join(choreWt(F), SETTINGS_REL), 'utf8');
+    const before = cliRead(fs.readFileSync, fs, path.join(choreWt(F), SETTINGS_REL), 'utf8');
     for (const role of ['worker', 'planner', 'operator']) {
       const r = run(old, ['settings', 'set', 'max_active_tickets', '4'], { DEVTEAM_ROLE: role });
       assert.notEqual(r.status, 0, role);
       if (role === 'operator') assert.match(r.err, /the operator only reads/);
     }
     assert.equal(run(old, ['settings', '--get', 'max_active_tickets'], { DEVTEAM_ROLE: 'operator' }).status, 0, 'the operator still reads');
-    assert.equal(fs.readFileSync(path.join(choreWt(F), SETTINGS_REL), 'utf8'), before);
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(choreWt(F), SETTINGS_REL), 'utf8'), before);
     assert.equal(editActs(F).length, 0);
   } finally { F.done(); }
 });
@@ -406,9 +407,9 @@ test('settings set adds to a chore that holds other edits', () => {
     const f = path.join(choreWt(F), SETTINGS_REL);
     // an unrelated key and gates in an order of their own, as written by hand
     F.edit((j) => { j.tick_minutes = 7; j.gates = { zeta: { cmd: 'true' }, alpha: { cmd: 'true' } }; j.max_active_per_component = 2; }, choreWt(F));
-    const before = fs.readFileSync(f, 'utf8');
+    const before = cliRead(fs.readFileSync, fs, f, 'utf8');
     ok(old, ['settings', 'set', 'max_active_per_component', 'none'], SUP);
-    const after = fs.readFileSync(f, 'utf8');
+    const after = cliRead(fs.readFileSync, fs, f, 'utf8');
     const j = blockOf(f);
     assert.equal(j.max_active_per_component, null);
     assert.equal(j.tick_minutes, 7);
@@ -438,14 +439,14 @@ test("settings set refuses a settings block it can't edit safely", () => {
     F.lines(F.STD);
     ok(old, ['chore', 'start', 'settings'], SUP);
     const f = path.join(choreWt(F), SETTINGS_REL);
-    const text = fs.readFileSync(f, 'utf8');
+    const text = cliRead(fs.readFileSync, fs, f, 'utf8');
     const block = text.match(/```json devteam\s*\n([\s\S]*?)\n```/)[1];
     const dup = text.replace(block, () => block.replace(/^\{/, '{\n  "max_active_tickets": 3,\n  "max_active_tickets": 4,'));
     fs.writeFileSync(f, dup);
     const r = run(old, ['settings', 'set', 'max_active_tickets', '6'], SUP);
     assert.notEqual(r.status, 0);
     assert.match(r.err, /repeats/);
-    assert.equal(fs.readFileSync(f, 'utf8'), dup, 'the file is unchanged');
+    assert.equal(cliRead(fs.readFileSync, fs, f, 'utf8'), dup, 'the file is unchanged');
     fs.writeFileSync(f, text.replace(block, () => '{}'));
     ok(old, ['settings', 'set', 'max_active_tickets', '4'], SUP);
     assert.deepEqual(blockOf(f), { max_active_tickets: 4 });
@@ -570,20 +571,20 @@ test('settings set edits the block itself, keeps its line endings, and only in t
     F.lines(F.STD);
     ok(old, ['chore', 'start', 'settings'], SUP);
     const f = path.join(choreWt(F), SETTINGS_REL);
-    const text = fs.readFileSync(f, 'utf8');
+    const text = cliRead(fs.readFileSync, fs, f, 'utf8');
     const block = text.match(/```json devteam\s*\n([\s\S]*?)\n```/)[1];
     // an empty block, with {} in the prose above it: the block is edited, not the prose (task-4 T4-1)
     const withProse = text.replace(block, () => '{}').replace(/^/, 'An empty object reads {} in JSON.\n\n');
     fs.writeFileSync(f, withProse);
     ok(old, ['settings', 'set', 'max_active_tickets', '4'], SUP);
-    const after = fs.readFileSync(f, 'utf8');
+    const after = cliRead(fs.readFileSync, fs, f, 'utf8');
     assert.ok(after.startsWith('An empty object reads {} in JSON.\n'), 'the prose is untouched');
     assert.deepEqual(blockOf(f), { max_active_tickets: 4 });
     // CRLF: the inserted line keeps them (task-4 T4-3)
     const crlf = text.replace(block, () => block.replace(/\n/g, '\r\n'));
     fs.writeFileSync(f, crlf);
     ok(old, ['settings', 'set', 'max_active_per_component', '3'], SUP);
-    const b = fs.readFileSync(f, 'utf8').match(/```json devteam\s*\n([\s\S]*?)\n```/)[1];
+    const b = cliRead(fs.readFileSync, fs, f, 'utf8').match(/```json devteam\s*\n([\s\S]*?)\n```/)[1];
     assert.equal(JSON.parse(b).max_active_per_component, 3);
     assert.doesNotMatch(b, /[^\r]\n/, 'no bare LF inside the block');
     // 1e3 is not a plain number: named as such (task-4 T4-4)
@@ -592,8 +593,8 @@ test('settings set edits the block itself, keeps its line endings, and only in t
     // a folder on another branch where the chore should be is refused (task-4 T4-2)
     fs.writeFileSync(f, text);
     g(['checkout', '-q', '-b', 'not-settings'], choreWt(F));
-    const before = fs.readFileSync(f, 'utf8');
+    const before = cliRead(fs.readFileSync, fs, f, 'utf8');
     assert.match(run(old, ['settings', 'set', 'max_active_tickets', '4'], SUP).err, /its branch is not chore-settings/);
-    assert.equal(fs.readFileSync(f, 'utf8'), before);
+    assert.equal(cliRead(fs.readFileSync, fs, f, 'utf8'), before);
   } finally { F.done(); }
 });

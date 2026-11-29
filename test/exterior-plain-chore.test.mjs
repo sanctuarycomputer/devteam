@@ -7,11 +7,12 @@ import path from 'node:path';
 import { write } from './lib/kit.mjs';
 import { fixture, SUP } from './lib/next-step-fixture.mjs';
 import { checkExterior as refCheckExterior, headings as refHeadings } from './fixtures/world2/check.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const P = 'docs/devteam/project';
 const STRAT = `${P}/strategy.md`;
 const EXT = `${P}/exterior.md`;
-const world2 = (f) => fs.readFileSync(new URL(`./fixtures/world2/${f}`, import.meta.url), 'utf8');
+const world2 = (f) => cliRead(fs.readFileSync, fs, new URL(`./fixtures/world2/${f}`, import.meta.url), 'utf8');
 const W2 = JSON.parse(world2('cases.json'));
 const CASES = W2.cases.filter((c) => c.doc === 'exterior');
 const PKG = JSON.stringify(W2.package);
@@ -46,7 +47,7 @@ test('P4 chore pr refuses or pushes each world2 exterior case as the reference s
     const w = path.join(old, '.worktrees', 'chore-drafts');
     assert.equal(run(['chore', 'start', 'drafts']).status, 0, 'chore start');
     const tip = () => g(['ls-remote', 'origin', 'refs/heads/chore-drafts'], old).split('\t')[0] || null;
-    const names = () => fs.readdirSync(path.join(old, 'docs/devteam/run/log')).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(old, 'docs/devteam/run/log', f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((x) => x.class === 'names-checked' && x.scope === 'exterior');
+    const names = () => fs.readdirSync(path.join(old, 'docs/devteam/run/log')).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(old, 'docs/devteam/run/log', f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((x) => x.class === 'names-checked' && x.scope === 'exterior');
     for (const c of CASES) {
       fs.writeFileSync(visFile, c.visibility === 'unknown' ? '' : `${c.visibility.toUpperCase()}\n`);
       write(path.join(w, EXT), shifted(world2(c.file)));

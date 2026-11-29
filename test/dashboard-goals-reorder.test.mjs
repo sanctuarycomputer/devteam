@@ -11,6 +11,7 @@ import path from 'node:path';
 import { PORTS, bareProject, dashboardOnFreePort, startDashboard, until } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 import { SIZES, measureAt } from './lib/measure.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const CHROME = { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket' };
 
@@ -235,7 +236,7 @@ const enter = async (p) => {
 // The log's lines, every file of it
 const logOf = (root) => {
   const dir = path.join(root, 'docs/devteam/run/log');
-  return fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(dir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+  return fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(dir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
 };
 const dashOrderActs = (root) => logOf(root).filter((l) => l.type === 'act' && l.class === 'goal-order' && l.by === 'owner' && l.channel === 'dashboard').length;
 // what document.activeElement is: a goal's handle or ⋯ summary ({ grip | menu: id }), the body, or other

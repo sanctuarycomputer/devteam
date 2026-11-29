@@ -10,13 +10,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { threadsFixture } from './lib/kit.mjs';
 import { runNode } from './lib/cli.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('thread commands: the same as the whole fold, and quick on a big log', async (t) => {
   const F = threadsFixture('fastread');
   t.after(() => F.done());
   const DT = path.join(F.old, 'docs/devteam/scripts/devteam.mjs');
   const FULL = path.join(F.old, 'docs/devteam/scripts/devteam-full.mjs');
-  const src = fs.readFileSync(DT, 'utf8');
+  const src = cliRead(fs.readFileSync, fs, DT, 'utf8');
   const cut = 'const threadLog = () => logCache ?? (threadLogCache ??= foldLog(threadSkips));';
   assert.equal(src.split(cut).length, 2, 'threadLog is defined once, as this test rewrites it');
   fs.writeFileSync(FULL, src.replace(cut, 'const threadLog = () => readLog();'));
@@ -89,7 +90,7 @@ test('thread commands: the same as the whole fold, and quick on a big log', asyn
     for (let i = 0; i < 40; i++) F.hand('supervisor', { type: 'turn', thread: D, text: `filler ${i} ${'x'.repeat(200)}` }, 3900 - i);
     fs.rmSync(store);
     same(['thread', 'show', B, '--json']);
-    const edit = (from, to) => { const was = fs.readFileSync(sup, 'utf8'); assert.ok(was.indexOf(from) >= 0 && was.length - was.indexOf(from) > 8192, from); fs.writeFileSync(sup, was.replace(from, to)); };
+    const edit = (from, to) => { const was = cliRead(fs.readFileSync, fs, sup, 'utf8'); assert.ok(was.indexOf(from) >= 0 && was.length - was.indexOf(from) > 8192, from); fs.writeFileSync(sup, was.replace(from, to)); };
     const texts = (id) => JSON.parse(same(['thread', 'show', id, '--json']).stdout).turns.map((u) => u.text);
     edit('written by hand after the parse was kept', 'WRITTEN BY HAND AFTER THE PARSE WAS KEPT');
     assert.ok(texts(B).includes('WRITTEN BY HAND AFTER THE PARSE WAS KEPT'), 'an edit of the same size');
@@ -103,7 +104,7 @@ test('thread commands: the same as the whole fold, and quick on a big log', asyn
     // (written afresh first, so every entry in it stands)
     fs.rmSync(store);
     assert.equal(run(DT, ['thread', 'show', B, '--json']).status, 0);
-    const j = JSON.parse(fs.readFileSync(store, 'utf8'));
+    const j = JSON.parse(cliRead(fs.readFileSync, fs, store, 'utf8'));
     j.files[path.basename(sup)].lines.push({});
     fs.writeFileSync(store, JSON.stringify(j));
     texts(B);
@@ -143,10 +144,10 @@ test('thread commands: the same as the whole fold, and quick on a big log', asyn
     const turnOf = (out) => out.split('\n')[0];
     const reply = (script) => { const r = run(script, ['thread', 'reply', A, 'EU first, old prices kept.', '--refs', `question:${q}`], SUP); assert.equal(r.status, 0, r.stderr); return { err: r.stderr, out: turnOf(r.stdout) }; };
     const a = reply(FULL);
-    const logA = fs.readFileSync(path.join(F.logDir, `supervisor-${month}.jsonl`), 'utf8').trim().split('\n').pop();
+    const logA = cliRead(fs.readFileSync, fs, path.join(F.logDir, `supervisor-${month}.jsonl`), 'utf8').trim().split('\n').pop();
     F.restoreLog(before);
     const b = reply(DT);
-    const logB = fs.readFileSync(path.join(F.logDir, `supervisor-${month}.jsonl`), 'utf8').trim().split('\n').pop();
+    const logB = cliRead(fs.readFileSync, fs, path.join(F.logDir, `supervisor-${month}.jsonl`), 'utf8').trim().split('\n').pop();
     assert.equal(b.err, a.err);
     const strip = (l) => { const o = JSON.parse(l); delete o.id; delete o.at; return o; };
     assert.deepEqual(strip(logB), strip(logA));

@@ -68,6 +68,7 @@ import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { fork, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { cliRead } from './cli-source.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
 export const FIXTURES = path.resolve(path.dirname(SELF), '..', 'fixtures', 'kit-install');
@@ -85,13 +86,13 @@ const j = (o) => `${JSON.stringify(o, null, 2)}\n`;
 // ---- the registry's content -------------------------------------------------------------------
 function packages(commits = {}) {
   const dir = path.join(FIXTURES, 'registry');
-  const provenance = JSON.parse(fs.readFileSync(path.join(dir, 'provenance.json'), 'utf8'));
+  const provenance = JSON.parse(cliRead(fs.readFileSync, fs, path.join(dir, 'provenance.json'), 'utf8'));
   const out = new Map();
   for (const f of fs.readdirSync(dir).sort()) {
     const m = /^devteam-(\d+\.\d+\.\d+)\.tgz$/.exec(f);
     if (!m) continue;
     const version = m[1];
-    const tgz = fs.readFileSync(path.join(dir, f));
+    const tgz = cliRead(fs.readFileSync, fs, path.join(dir, f));
     // the same package in other bytes: what a registry serving something else hands out
     const other = zlib.gzipSync(zlib.gunzipSync(tgz), { level: 1 });
     out.set(version, { version, tgz, other, pkg: tarFile(zlib.gunzipSync(tgz), 'package/package.json'), provenance: { ...provenance[version], ...(commits[version] ? { commit: commits[version] } : {}) } });
@@ -462,7 +463,7 @@ function github(req, res, p, state, pkgs) {
 // The registry runs in a process of its own, so a test that blocks on spawnSync (running the kit, or npm)
 // is still answered. The parent writes the state file and tells the child to read it again.
 function serve(stateFile) {
-  let state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+  let state = JSON.parse(cliRead(fs.readFileSync, fs, stateFile, 'utf8'));
   const pkgs = packages(state.commits);
   const server = http.createServer((req, res) => {
     // every request, in order, for a test that counts what the kit asked (kit-974: the bundle once)
@@ -506,7 +507,7 @@ function serve(stateFile) {
   });
   process.on('message', (m) => {
     try {
-      state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+      state = JSON.parse(cliRead(fs.readFileSync, fs, stateFile, 'utf8'));
       if (state.fail === 'unreachable') for (const s of sockets) s.resetAndDestroy();
       process.send({ ok: true, id: m.id });
     } catch (e) { process.send({ ok: false, id: m.id, error: String(e?.message ?? e) }); }
@@ -605,7 +606,7 @@ export async function startFakeRegistry({ fail = null, commits = {}, forge = nul
     // every HTTP request the registry was sent: { method, url }
     requests() {
       if (!fs.existsSync(requestsFile)) return [];
-      return fs.readFileSync(requestsFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+      return cliRead(fs.readFileSync, fs, requestsFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
     },
     // another failure from now on (null: none); resolves once the registry has it
     async fail(name) {
@@ -616,7 +617,7 @@ export async function startFakeRegistry({ fail = null, commits = {}, forge = nul
     },
     calls() {
       if (!fs.existsSync(callsFile)) return [];
-      return fs.readFileSync(callsFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+      return cliRead(fs.readFileSync, fs, callsFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
     },
     // stops the registry and removes its folder; every call, overlapping or later, gets the same promise
     close() {
@@ -635,7 +636,7 @@ export async function startFakeRegistry({ fail = null, commits = {}, forge = nul
 
 // ---- the fake npm -----------------------------------------------------------------------------
 export async function fakeNpm(stateFile, args) {
-  const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+  const state = JSON.parse(cliRead(fs.readFileSync, fs, stateFile, 'utf8'));
   const npmEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => /^npm_config_/i.test(k)));
   let status = 0;
   const say = (s) => process.stdout.write(`${s}\n`);
@@ -666,7 +667,7 @@ export async function fakeNpm(stateFile, args) {
       if (extra.length || !once || !shape) return rule(`every call is exactly view <name>@<version> [<field>] [--json], ci [--dry-run] or audit signatures, with --registry=<the registry>, --ignore-scripts, --prefix=<the folder it runs in> and --workspaces=false and nothing else (got ${args.join(' ')})`);
     }
     if (fs.existsSync('.npmrc')) return rule('npm runs in a folder with no .npmrc');
-    const viewOk = () => { try { return fs.readdirSync('.').join('/') === 'package.json' && fs.lstatSync('package.json').isFile() && fs.readFileSync('package.json', 'utf8').trim() === '{}'; } catch { return false; } };
+    const viewOk = () => { try { return fs.readdirSync('.').join('/') === 'package.json' && fs.lstatSync('package.json').isFile() && cliRead(fs.readFileSync, fs, 'package.json', 'utf8').trim() === '{}'; } catch { return false; } };
     if (plain[0] === 'view' && !viewOk()) return rule('view runs in its own folder holding only a package.json the step writes ({}, a regular file)');
     const stray = Object.keys(npmEnv).filter((k) => !['npm_config_userconfig', 'npm_config_globalconfig'].includes(k));
     if (stray.length) return rule(`npm config from the environment reached npm: ${stray.sort().join(', ')}`);
@@ -701,8 +702,8 @@ export async function fakeNpm(stateFile, args) {
       return 0;
     }
     const readPair = () => {
-      const pj = JSON.parse(fs.readFileSync('package.json', 'utf8'));
-      const lock = JSON.parse(fs.readFileSync('package-lock.json', 'utf8'));
+      const pj = JSON.parse(cliRead(fs.readFileSync, fs, 'package.json', 'utf8'));
+      const lock = JSON.parse(cliRead(fs.readFileSync, fs, 'package-lock.json', 'utf8'));
       return { pj, lock };
     };
     if (words[0] === 'ci') {
@@ -721,7 +722,7 @@ export async function fakeNpm(stateFile, args) {
         let r;
         if (local(deps[k.slice(13)], e)) {
           // read from the folder, never asked of the registry; its bytes held to the lock's integrity
-          try { r = { status: 200, body: fs.readFileSync(String(e.resolved).slice(5)) }; } catch { return err('ENOENT', `ENOENT: no such file or directory, open '${path.resolve(String(e.resolved).slice(5))}'`); }
+          try { r = { status: 200, body: cliRead(fs.readFileSync, fs, String(e.resolved).slice(5)) }; } catch { return err('ENOENT', `ENOENT: no such file or directory, open '${path.resolve(String(e.resolved).slice(5))}'`); }
         } else {
           if (!String(e.resolved).startsWith(PUBLIC)) return rule(`${k}'s resolved is on the public registry, or file:<a .tgz beside the lock> named by its dependency`);
           // offline, as real npm with a cold cache: a tarball it would have to fetch is not there

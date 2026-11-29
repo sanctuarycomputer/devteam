@@ -12,10 +12,11 @@ import { spawnSync } from 'node:child_process';
 import { chromePath } from './lib/chrome.mjs';
 import { dashboardOnFreePort, kit, testDir, until, write } from './lib/kit.mjs';
 import { LENS, MARKERS, SRC, TMP, addressed, body, count, cut, each, fake, pageNote, png, region, said, seenFile, sha256, shotKit, worktree } from './fixtures/artifact-shots/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('C1c every test runs, and the file fails with no Chrome', () => {
   assert.ok(chromePath, 'no Chrome: install Chrome or Chromium, or set CHROME_PATH');
-  const own = ['artifact-note-shots.test.mjs', 'artifact-note-shots-page.test.mjs', 'fixtures/artifact-shots/kit.mjs'].flatMap((f) => fs.readFileSync(path.join(testDir, f), 'utf8').split('\n'));
+  const own = ['artifact-note-shots.test.mjs', 'artifact-note-shots-page.test.mjs', 'fixtures/artifact-shots/kit.mjs'].flatMap((f) => cliRead(fs.readFileSync, fs, path.join(testDir, f), 'utf8').split('\n'));
   const said = own.filter((l) => /skip|todo/i.test(l) && !/^\/\//.test(l)); // no-skip-check
   assert.deepEqual(said.filter((l) => !l.endsWith('// no-skip-check')), []); // no-skip-check
   assert.equal(own.filter((l) => l.endsWith('// no-skip-check')).length, 3); // no-skip-check
@@ -376,7 +377,7 @@ test('a hand-written note of the wrong shape stops no command', async () => {
   const k = shotKit();
   const wt = worktree(k, 'kit-2-racy', 'racy', 'Racy');
   // in a log of its own, gone after
-  const before = new Map(fs.readdirSync(k.F.logDir).map((f) => [f, fs.readFileSync(path.join(k.F.logDir, f))]));
+  const before = new Map(fs.readdirSync(k.F.logDir).map((f) => [f, cliRead(fs.readFileSync, fs, path.join(k.F.logDir, f))]));
   try {
     const id = await k.note(pageNote(k, { slug: ['racy'], at: 'kit-2-racy' }));
     k.F.hand('supervisor', { type: 'thread', op: 'set', id, ready: { at: new Date().toISOString(), outcome: 'The button now says Annual' } }, 0);
@@ -562,7 +563,7 @@ test('C13 the newest three and the live mark\'s are kept, and an old resolved th
 // --- what the supervisor reads -------------------------------------------------------------------------
 test('C15c the supervisor\'s guide and the help name thread unready', async () => {
   const k = shotKit();
-  const doc = fs.readFileSync(path.join(kit, 'process', 'supervisor.md'), 'utf8');
+  const doc = cliRead(fs.readFileSync, fs, path.join(kit, 'process', 'supervisor.md'), 'utf8');
   const part = /\n### Artifact notes\n([\s\S]*?)\n## /.exec(doc)?.[1] ?? '';
   assert.ok(part.includes('thread unready <t-id> --reason'), 'the command');
   assert.match(part, /look at the picture `thread ready` prints/);

@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { gitReadFns, gitFactFns, bareProject, startDashboard, freePort, until, write, fleetFixture, gitShim } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // One cleanup, in order: what a test started is stopped before its folders go. Node runs after hooks
 // in the order they were added and stops at the first that throws, so the steps live in one hook (or
@@ -78,7 +79,7 @@ test('git facts: kept only when definite, and asked again when what they depend 
   const a = commit('a');
   const b = commit('b');
   const F = () => gitFactFns(dir, run);
-  const store = () => JSON.parse(fs.readFileSync(path.join(run, 'cache', 'git-facts.json'), 'utf8')).e;
+  const store = () => JSON.parse(cliRead(fs.readFileSync, fs, path.join(run, 'cache', 'git-facts.json'), 'utf8')).e;
 
   // a commit's date, and ancestry both ways, are kept and read back without git
   let f = F();
@@ -193,14 +194,14 @@ test('an answer from the dashboard: the reply comes before the supervisor is typ
   const body = await r.json();
   // every send-keys begun so far is still waiting: a reply that waited for the typing comes only
   // after tmux's own 30 s limit has killed the send-keys, whose pid is then gone
-  const held = fs.existsSync(typing) ? fs.readFileSync(typing, 'utf8').split('\n').filter(Boolean).map(Number) : [];
+  const held = fs.existsSync(typing) ? cliRead(fs.readFileSync, fs, typing, 'utf8').split('\n').filter(Boolean).map(Number) : [];
   assert.ok(held.every(alive), `replied with send-keys ${held.filter((p) => !alive(p)).join(', ')} already ended, of ${held.join(', ')}`);
   assert.equal(r.status, 200, JSON.stringify(body));
   assert.match(body.out, new RegExp(`answered ${qid}`));
   assert.equal(fs.existsSync(release), false, 'replied while typing into the pane was still held');
   assert.match(dt(['questions', '--id', qid]), /answered/, 'the answer is in the log');
   fs.writeFileSync(release, '');
-  await until(() => fs.existsSync(calls) && fs.readFileSync(calls, 'utf8').includes(`[devteam answer ${qid} from owner]`), 'the supervisor told, after the reply');
+  await until(() => fs.existsSync(calls) && cliRead(fs.readFileSync, fs, calls, 'utf8').includes(`[devteam answer ${qid} from owner]`), 'the supervisor told, after the reply');
 });
 
 // A project with n tickets, each with a log file of its own, b of them on a branch with two review
@@ -270,7 +271,7 @@ test('git facts: at the cap, what nobody asked for longest goes first', (t) => {
   assert.equal(f.factGet(`d\0x\0${'1'.padStart(40, '0')}`), 1, 'one old answer used again');
   f.commitDateOf(a);
   f.exit();
-  const after = JSON.parse(fs.readFileSync(file, 'utf8')).e;
+  const after = JSON.parse(cliRead(fs.readFileSync, fs, file, 'utf8')).e;
   assert.equal(Object.keys(after).length, 20000, 'held at the cap');
   assert.equal(Object.hasOwn(after, `d\0x\0${'0'.padStart(40, '0')}`), false, 'the least recently used dropped');
   assert.equal(after[`d\0x\0${'1'.padStart(40, '0')}`], 1, 'the one used again kept');

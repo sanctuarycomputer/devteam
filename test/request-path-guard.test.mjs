@@ -22,9 +22,10 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { PORTS, kit, bareProject, dashboardOnFreePort } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SCRIPT = path.join(kit, 'scripts', 'devteam.mjs');
-const src = fs.readFileSync(SCRIPT, 'utf8');
+const src = cliRead(fs.readFileSync, fs, SCRIPT, 'utf8');
 const HUB = PORTS + 50;
 const scratch = (name) => fs.mkdtempSync(path.join(os.tmpdir(), `request-path-${name}-`));
 
@@ -171,7 +172,7 @@ test('R4 a route that throws on a request is answered (400 or 500), logged witho
   assert.equal(dash.p.exitCode, null, 'R4 the dashboard process is still running');
   // the dashboard's log names each failure by method, path (the query cut) and the error's class and code
   let logText = '';
-  try { logText = fs.readFileSync(path.join(root, 'docs', 'devteam', 'run', 'dashboard.log'), 'utf8'); } catch {}
+  try { logText = cliRead(fs.readFileSync, fs, path.join(root, 'docs', 'devteam', 'run', 'dashboard.log'), 'utf8'); } catch {}
   const lines = logText.split('\n').filter((l) => / request failed: /.test(l));
   assert.equal(lines.length, 2, `R4 the log has a request failed line for each (${lines.length})`);
   assert.ok(!logText.includes(MARK), `R4 the query's value is nowhere in the dashboard's log: ${logText.split('\n').filter((l) => l.includes(MARK)).map((l) => l.slice(0, 200)).join(' | ')}`);

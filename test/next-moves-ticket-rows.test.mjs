@@ -10,10 +10,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { fleetFixture, hasTmux, json, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const DT = path.join(here, '..', 'docs', 'devteam', 'scripts', 'devteam.mjs');
-const SRC = fs.readFileSync(DT, 'utf8');
+const SRC = cliRead(fs.readFileSync, fs, DT, 'utf8');
 
 /* the next-move@1 checker, as test/next-moves.test.mjs has it */
 const FIELDS = ['subject', 'move', 'words', 'holder', 'ref', 'title', 'since', 'command', 'covered_by', 'quiet', 'via', 'flag', 'rung', 'chore', 'wait'];
@@ -92,7 +93,7 @@ function project(name, settings = {}) {
   const { old, ok, g } = F;
   if (Object.keys(settings).length) {
     const sf = path.join(old, 'docs/devteam/project/settings.md');
-    fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"forge": "git"', `"forge": "git", ${Object.entries(settings).map(([k, v]) => `${JSON.stringify(k)}: ${JSON.stringify(v)}`).join(', ')}`));
+    fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"forge": "git"', `"forge": "git", ${Object.entries(settings).map(([k, v]) => `${JSON.stringify(k)}: ${JSON.stringify(v)}`).join(', ')}`));
     g(['add', '-A'], old); g(['commit', '-qm', 'settings'], old); g(['push', '-q', 'origin', 'main'], old);
   }
   const sup = (args) => ok(old, args, SUP);
@@ -193,9 +194,9 @@ function choreDropDecision(P, what, refs) {
 // A hold line as an older or hand-written one left it: the text from, in the one run/log line that has it, made to.
 function rewriteLog(P, from, to) {
   const dir = path.join(P.F.old, 'docs/devteam/run/log');
-  const files = fs.readdirSync(dir).map((f) => path.join(dir, f)).filter((f) => fs.readFileSync(f, 'utf8').includes(from));
+  const files = fs.readdirSync(dir).map((f) => path.join(dir, f)).filter((f) => cliRead(fs.readFileSync, fs, f, 'utf8').includes(from));
   assert.equal(files.length, 1, `one run/log file has ${from}`);
-  fs.writeFileSync(files[0], fs.readFileSync(files[0], 'utf8').replace(from, to));
+  fs.writeFileSync(files[0], cliRead(fs.readFileSync, fs, files[0], 'utf8').replace(from, to));
 }
 const lastAt = (P, id) => json(P.F.ok(P.F.old, ['log', '--by', id, '--json'])).filter((l) => l.type === 'phase').map((l) => l.created_at).sort().at(-1);
 
@@ -642,13 +643,13 @@ test('next-moves: status prints each running goal\'s move under it, and /api/dat
 
 test('next-moves: each check this file names is a real test of its own, and no fixture or comment names one', () => {
   const name = new RegExp(`next-moves ${'A'}\\d+:`);
-  const own = fs.readFileSync(fileURLToPath(import.meta.url), 'utf8');
+  const own = cliRead(fs.readFileSync, fs, fileURLToPath(import.meta.url), 'utf8');
   const named = own.split('\n').filter((l) => name.test(l));
   assert.equal(named.length, 2, named.join('\n'));
   for (const l of named) assert.match(l, new RegExp(`^test\\('next-moves ${'A'}\\d+: .+', (async )?\\(t?\\) => \\{$`), `a check is named only as a test's own name, never skipped: ${l}`);
   const fix = path.join(here, 'fixtures', 'next-moves-ticket-rows');
   for (const f of fs.existsSync(fix) ? fs.readdirSync(fix, { recursive: true }) : []) {
     const p = path.join(fix, String(f));
-    if (fs.statSync(p).isFile()) assert.doesNotMatch(fs.readFileSync(p, 'utf8'), name, `${f} names no check`);
+    if (fs.statSync(p).isFile()) assert.doesNotMatch(cliRead(fs.readFileSync, fs, p, 'utf8'), name, `${f} names no check`);
   }
 });

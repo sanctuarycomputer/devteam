@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { threadsFixture } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const HEAD = '| Id | Severity | Rule | Where | Finding | Disposition |\n|---|---|---|---|---|---|\n';
 const rec = (verdict, rows = [], head = HEAD) => `- Reviewer: r\n\n${head}${rows.map((r, i) => `| R${i + 1} | ${r[0]} | ${r[1]} | a.js:1 | ${r[2]} | |\n`).join('')}\nVerdict: ${verdict} 0000000\n`;
@@ -172,7 +173,7 @@ test('priority-inversion: a goal waiting on unstarted work well below it, until 
     // its id is picked by the clock, so it must be one no line has: the fold drops a second line with
     // an id it has seen, and a real act dated about a second ago (this case's own goal holds) would
     // win, leaving no drain in force
-    const taken = new Set(fs.readdirSync(F.logDir).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l).id)));
+    const taken = new Set(fs.readdirSync(F.logDir).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l).id)));
     let ago = 1000;
     let drainId;
     while (taken.has(drainId = `a-${stamp(ago)}-supervisor`)) ago += 1;

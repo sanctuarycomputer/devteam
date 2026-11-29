@@ -17,6 +17,7 @@ import vm from 'node:vm';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { monoFixture, write, kit, until } from './lib/kit.mjs';
 import { setup as registrySetup } from './fixtures/recurring-registry/shared.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const PROJ = 'docs/devteam/project';
@@ -24,7 +25,7 @@ const JOBS = `${PROJ}/recurring.json`;
 const RUN = 'docs/devteam/run';
 const LOCK = `${RUN}/recurring/.lock`;
 const T_OUT = 120000;
-const SLOTS = JSON.parse(fs.readFileSync(path.join(kit, '..', '..', 'test', 'fixtures', 'recurring', 'slots.json'), 'utf8'));
+const SLOTS = JSON.parse(cliRead(fs.readFileSync, fs, path.join(kit, '..', '..', 'test', 'fixtures', 'recurring', 'slots.json'), 'utf8'));
 
 const check = (extra = {}) => ({ kind: 'check', title: 'A check', what: 'runs on a schedule', every: '1d', run: 'true', ...extra });
 const iso = (ms) => new Date(ms).toISOString();
@@ -35,7 +36,7 @@ const groupAlive = (pgid) => { try { process.kill(-pgid, 0); return true; } catc
 
 // recurringNextSlot, loaded from the script by itself (top-level function through its closing brace)
 function nextSlotFn() {
-  const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
   const i = src.indexOf('\nfunction recurringNextSlot(');
   assert.ok(i >= 0, 'devteam.mjs has a top-level function recurringNextSlot');
   const j = src.indexOf('\n}\n', i);
@@ -68,7 +69,7 @@ function setup(name, jobs, { files = {}, settings } = {}) {
     return { child, done: new Promise((r) => child.on('close', (code) => r({ code, out, err }))) };
   };
   const logDir = path.join(old, RUN, 'log');
-  const allLines = () => (fs.existsSync(logDir) ? fs.readdirSync(logDir) : []).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+  const allLines = () => (fs.existsSync(logDir) ? fs.readdirSync(logDir) : []).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
   const runs = (name) => allLines().filter((l) => l.type === 'observation' && l.kind === 'recurring-run' && (!name || l.subject === `recurring:${name}`)).sort((a, b) => a.at.localeCompare(b.at));
   // a run line written by hand, as `by` would have written it, at a time of the test's choosing
   let n = 0;
@@ -82,7 +83,7 @@ function setup(name, jobs, { files = {}, settings } = {}) {
   const due = () => { const r = dt(['recurring', 'due', '--json']); assert.equal(r.status, 0, r.text); return JSON.parse(r.out); };
   const dueOf = (name) => due().checks.find((c) => c.name === name);
   const lockFile = path.join(old, LOCK);
-  const readLock = () => { try { return JSON.parse(fs.readFileSync(lockFile, 'utf8')); } catch { return null; } };
+  const readLock = () => { try { return JSON.parse(cliRead(fs.readFileSync, fs, lockFile, 'utf8')); } catch { return null; } };
   const putLock = (o) => { fs.mkdirSync(path.dirname(lockFile), { recursive: true }); fs.writeFileSync(lockFile, `${JSON.stringify(o)}\n`); };
   const mainSha = () => g(['rev-parse', 'origin/main']);
   const wtDir = path.join(old, '.worktrees');
@@ -186,7 +187,7 @@ test('A17: a due check runs in an unseeded detached checkout of main at its sha 
     assert.ok(l.run.excerpt.includes('unseeded'), `neither worktree_setup nor a hook ran there: ${l.run.excerpt}`);
     assert.ok(!l.run.excerpt.includes('line 0 '), l.run.excerpt);
     const tdir = path.join(T.old, RUN, 'recurring', 'ci');
-    const tails = fs.readdirSync(tdir).map((f) => fs.readFileSync(path.join(tdir, f), 'utf8'));
+    const tails = fs.readdirSync(tdir).map((f) => cliRead(fs.readFileSync, fs, path.join(tdir, f), 'utf8'));
     assert.equal(tails.length, 1);
     assert.ok(Buffer.byteLength(tails[0]) <= 16384, `the tail is at most 16 KB (${Buffer.byteLength(tails[0])})`);
     assert.ok(tails[0].includes(T.mainSha()), "the tail is the output's end");
@@ -240,7 +241,7 @@ test('A14: a check past timeout_s is killed with its process group and logged er
     assert.equal(r.code, 0, `${r.out}${r.err}`);
     assert.deepEqual(T2.runs('aa').map(status), ['error']);
     assert.ok(T2.runs('aa')[0].run.seconds < 30, 'killed at its limit');
-    const pgid = Number(fs.readFileSync(pgFile, 'utf8'));
+    const pgid = Number(cliRead(fs.readFileSync, fs, pgFile, 'utf8'));
     assert.ok(pgid > 0);
     await until(() => !groupAlive(pgid), 'the check group gone');
     assert.deepEqual(T2.runs('zz').map(status), ['pass'], 'the next due check ran');
@@ -279,7 +280,7 @@ test('A12: a check printing credentials logs an excerpt with none, and stores a 
     const [l] = T.runs('leak');
     assert.equal(status(l), 'pass');
     const dir = path.join(T.old, RUN, 'recurring', 'leak');
-    const tails = fs.readdirSync(dir).map((f) => fs.readFileSync(path.join(dir, f), 'utf8'));
+    const tails = fs.readdirSync(dir).map((f) => cliRead(fs.readFileSync, fs, path.join(dir, f), 'utf8'));
     assert.equal(tails.length, 1);
     assert.match(tails[0], /order/, 'the tail is stored');
     for (const secret of [ghp, akia, aws, mysqlPw, pw, owner]) {
@@ -333,7 +334,7 @@ function startWait(T) {
   let out = '';
   child.stdout.on('data', (b) => { out += b; });
   child.stderr.on('data', (b) => { out += b; });
-  const lines = () => { try { return fs.readFileSync(trace, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
+  const lines = () => { try { return cliRead(fs.readFileSync, fs, trace, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
   const starts = () => lines().filter((l) => l.children.some((c) => c.join(' ') === 'recurring run --due'));
   const closed = new Promise((r) => child.on('close', r));
   // wait gone, then every process still working in the fixture (the runner it started, and the kit
@@ -365,7 +366,7 @@ test('A2: with a 1h check last run 61 minutes ago, wait starts one detached recu
     write(said, `${'an earlier line\n'.repeat(8000)}the last earlier line\n`);
     Object.assign(W, startWait(T));
     await until(() => T.runs('ci').length === 2 || W.child.exitCode !== null, 'the run line');
-    const kept = fs.readFileSync(said, 'utf8');
+    const kept = cliRead(fs.readFileSync, fs, said, 'utf8');
     assert.ok(kept.length <= 65536 && kept.includes('the last earlier line\n') && kept.startsWith('an earlier line\n'), `runner.log kept to its last 64 KB (${kept.length})`);
     assert.equal(W.child.exitCode, null, `wait kept running: ${W.out()}`);
     const starts = W.starts();
@@ -635,7 +636,7 @@ test('A20: due times come from the log alone; checks run while Upkeep is drained
 // ===== A21: supervisor.md =====
 
 test('A21: supervisor.md documents checks: what runs, when and where, the lock, and where output goes', () => {
-  const md = fs.readFileSync(path.join(kit, 'process', 'supervisor.md'), 'utf8');
+  const md = cliRead(fs.readFileSync, fs, path.join(kit, 'process', 'supervisor.md'), 'utf8');
   const i = md.indexOf('\n## Recurring jobs');
   assert.ok(i >= 0);
   const j = md.indexOf('\n## ', i + 5);
@@ -664,7 +665,7 @@ test('A14b: a check that leaves a background process and exits 0 finishes, and i
     assert.equal(r.code, 0, `${r.out}${r.err}`);
     assert.ok(Date.now() - t0 < 20000, 'the runner did not wait on the leftover');
     assert.deepEqual(T.runs('bg').map(status), ['pass']);
-    const pgid = Number(fs.readFileSync(path.join(T.old, RUN, 'pg.txt'), 'utf8'));
+    const pgid = Number(cliRead(fs.readFileSync, fs, path.join(T.old, RUN, 'pg.txt'), 'utf8'));
     await until(() => !groupAlive(pgid), 'the leftover killed');
   } finally { T.done(); }
 });
@@ -682,7 +683,7 @@ test('A14c: a check whose leftover left its group and holds its output open stil
     assert.equal(T.readLock(), null, 'the lock is released');
     assert.deepEqual(T.checkouts(), [], 'the checkout is removed');
   } finally {
-    try { const pid = Number(fs.readFileSync(escFile, 'utf8')); if (pid > 0) process.kill(pid, 'SIGKILL'); } catch {}
+    try { const pid = Number(cliRead(fs.readFileSync, fs, escFile, 'utf8')); if (pid > 0) process.kill(pid, 'SIGKILL'); } catch {}
     T.done();
   }
 });
@@ -789,7 +790,7 @@ test('A12b: output over 16 KB whose cut falls inside a secret keeps no part of i
     const r = await T.runner().done;
     assert.equal(r.code, 0, `${r.out}${r.err}`);
     const dir = path.join(T.old, RUN, 'recurring', 'big');
-    const [tail] = fs.readdirSync(dir).map((f) => fs.readFileSync(path.join(dir, f), 'utf8'));
+    const [tail] = fs.readdirSync(dir).map((f) => cliRead(fs.readFileSync, fs, path.join(dir, f), 'utf8'));
     assert.ok(!tail.includes(aws.slice(-20)), `no part of the value: ${tail.slice(0, 120)}`);
     assert.ok(tail.startsWith('p') || tail.startsWith('tail line'), `the tail starts at a line: ${tail.slice(0, 60)}`);
     assert.ok(tail.includes('tail line 159'), "the output's end is kept");

@@ -15,6 +15,8 @@ import { fileURLToPath } from 'node:url';
 // the suite's shared env scrub, tmux shim and stand-ins (it also claims a port block, unused here)
 import { PORTS as KIT_PORTS, fleetFixture, startDashboard, write } from './lib/kit.mjs';
 import { canDrive, openChrome } from './lib/chrome.mjs';
+import { gatewaySource } from './lib/gateway-source.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const kit = path.resolve(here, '..', 'docs', 'devteam');
@@ -198,7 +200,7 @@ test('claim: only with the token, once; then only the passkey gets in', async ()
     assert.match(ok.headers['set-cookie'][0], /^devteam_session=[\w-]+; Domain=box\.localhost; Path=\/; HttpOnly; Max-Age=1209600; SameSite=Lax$/, 'one cookie for the box and its instances (SameSite=None; Secure on https)');
     assert.equal((await gw.req('GET', '/box.json')).json.terminal, `${gw.term}/`, 'claiming signs you in');
     assert.equal((await gw.req('POST', '/auth/claim/options', { body: { token: gw.token } })).status, 409, 'a claimed box takes no claim, the old token included');
-    const state = JSON.parse(fs.readFileSync(path.join(gw.dir, 'state.json'), 'utf8'));
+    const state = JSON.parse(cliRead(fs.readFileSync, fs, path.join(gw.dir, 'state.json'), 'utf8'));
     assert.equal(state.claimHash, null, 'the token is gone');
     assert.equal(state.passkeys[0].name, '1Password');
     assert.ok(!JSON.stringify(state).includes(gw.jar().split('=')[1]), 'the session is stored only as a hash');
@@ -245,7 +247,7 @@ test('claim: only with the token, once; then only the passkey gets in', async ()
     const sess2 = (await gw.login(a, { counter: 30 })).headers['set-cookie'][0].split(';')[0];
     assert.match((await gw.req('POST', '/auth/passkeys/verify', { body: b.create(elsewhere.json, gw.auth), cookie: sess2 })).json.error, /challenge/);
     // and only in a session signed in the last five minutes
-    const st = JSON.parse(fs.readFileSync(path.join(gw.dir, 'state.json'), 'utf8'));
+    const st = JSON.parse(cliRead(fs.readFileSync, fs, path.join(gw.dir, 'state.json'), 'utf8'));
     const mine = st.sessions.find((x) => x.hash === u(sha(Buffer.from(gw.jar().split('=')[1], 'base64url'))));
     const at = mine.at;
     mine.at = Date.now() - 600000;
@@ -316,13 +318,13 @@ test('reclaim, and the gateway\'s own names and origins', async () => {
     assert.equal(gw3.token, undefined, 'no claim link for a box whose state is unreadable');
     assert.equal((await gw3.req('GET', '/')).status, 503);
     assert.equal((await gw3.req('GET', '/auth/login')).status, 503);
-    assert.equal(fs.readFileSync(path.join(broken, 'state.json'), 'utf8'), '{ not json', 'and the file is left alone');
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(broken, 'state.json'), 'utf8'), '{ not json', 'and the file is left alone');
   } finally { await gw3.close(); }
   // a claim link lasts a day
   const gw4 = await gateway('expiry');
   try {
     const f = path.join(gw4.dir, 'state.json');
-    fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), claimExpires: Date.now() - 1 }));
+    fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(cliRead(fs.readFileSync, fs, f, 'utf8')), claimExpires: Date.now() - 1 }));
     assert.match((await gw4.req('POST', '/auth/claim/options', { body: { token: gw4.token } })).json.error, /expired/);
     const logs = [];
     G.createGateway({ publicUrl: gw4.publicUrl, dir: gw4.dir, log: (m) => logs.push(m) });
@@ -387,7 +389,8 @@ test('behind the gateway the kit runs as on a laptop: hub, dashboard, owner acti
     const list = (await gw.req('GET', '/instances.json', { headers: { 'sec-fetch-site': 'same-origin' } })).json.instances;
     assert.ok(hcsp.split('; ').includes(`frame-src ${gw.term} ${list.map((x) => gw.inst(x.name)).join(' ')}`), hcsp);
     assert.ok(hcsp.split('; ').includes("frame-ancestors 'none'"), hcsp);
-    assert.equal(hub.body, fs.readFileSync(path.join(kit, 'dashboard', 'hub.html'), 'utf8'), 'the gateway\'s own copy of the page');
+    assert.equal(hub.body, cliRead(fs.readFileSync, fs, path.join(kit, 'apps', 'hub', 'index.html'), 'utf8'), 'the gateway\'s own copy of the page');
+    assert.ok(hcsp.split('; ').includes(`script-src 'self'${JSON.parse(cliRead(fs.readFileSync, fs, path.join(kit, 'apps', 'hub', 'csp-hashes.json'), 'utf8')).pages['/'].map((h) => ` '${h}'`).join('')}`), hcsp);
     assert.ok(!hcsp.includes('127.0.0.1'), hcsp);
     assert.deepEqual(list.map((x) => [x.name, x.port]).sort(), [['alpha', P], ['echo', P + 5]]);
     const boxJson = (await gw.req('GET', '/box.json')).json;
@@ -397,7 +400,7 @@ test('behind the gateway the kit runs as on a laptop: hub, dashboard, owner acti
     // a dashboard on its own subdomain, exactly as the kit serves it, its policy pointed at the box
     const dash = await gw.req('GET', '/', { on: 'alpha' });
     assert.equal(dash.status, 200);
-    assert.equal(dash.headers['content-security-policy'], `frame-src 'self'; frame-ancestors 'self' ${gw.publicUrl}`);
+    assert.equal(dash.headers['content-security-policy'], `frame-src 'self'; frame-ancestors 'self' ${gw.publicUrl}; script-src 'self'${JSON.parse(cliRead(fs.readFileSync, fs, path.join(kit, 'apps', 'dashboard', 'csp-hashes.json'), 'utf8')).pages['/'].map((h) => ` '${h}'`).join('')} https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net`);
     assert.equal((await gw.req('GET', '/api/hello', { on: 'alpha' })).json.port, P);
     assert.equal((await gw.req('GET', '/api/file?path=README.md', { on: 'alpha' })).status === 403, false, 'a committed file is served by path, as a review page asks for it');
     // an owner action passes the kit's own same-origin check, as from the page
@@ -580,7 +583,7 @@ test('what an agent serves on an instance\'s name doesn\'t outlive its server: n
 });
 
 test('the hub on a laptop is unchanged: no box.json, instances on their own loopback ports', () => {
-  const hub = fs.readFileSync(path.join(kit, 'dashboard', 'hub.html'), 'utf8');
+  const hub = cliRead(fs.readFileSync, fs, path.join(kit, 'dashboard', 'hub.html'), 'utf8');
   assert.match(hub, /const urlOf = Object\.assign\(\(x\) => \(!box \? `http:\/\/127\.0\.0\.1:\$\{Number\(x\.port\)\}\/` : box\.v === 1 \? box\.instance\.replace\('\{port\}', String\(Number\(x\.port\)\)\) : /);
 });
 
@@ -840,7 +843,7 @@ test('the owner\'s threads with the operator reach the hub through the box\'s na
     const signedAs = (x) => Buffer.from(`devteam-operator-post-v1\n${x.url}\n${x.headers['x-devteam-gateway-ts']}\n${x.headers['x-devteam-gateway-nonce']}\n${crypto.createHash('sha256').update(x.body).digest('hex')}`);
     assert.ok(crypto.verify(null, signedAs(sent), pub, Buffer.from(sent.headers['x-devteam-gateway-sig'], 'base64url')), 'the hub can check it with the public half');
     assert.ok(Math.abs(Date.now() - Number(sent.headers['x-devteam-gateway-ts'])) < 60000);
-    assert.equal(fs.readFileSync(path.join(gw.dir, 'state.json'), 'utf8').includes('PRIVATE KEY'), true, 'the private half stays in the gateway\'s own folder');
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(gw.dir, 'state.json'), 'utf8').includes('PRIVATE KEY'), true, 'the private half stays in the gateway\'s own folder');
     assert.equal(seen.filter((x) => x.method === 'GET').every((x) => x.headers['x-devteam-gateway-sig'] === undefined), true, 'a read is not signed');
     // and the kit's own check, as a box's hub hands it to the owner's command, takes what the gateway signed
     const box = fs.mkdtempSync(path.join(tmp, 'kit-box-'));
@@ -1001,7 +1004,7 @@ test('the gateway tells every subscribed browser when an Inbox goes up, with no 
     const third = G.createGateway({ publicUrl: gw.publicUrl, dir: gw.dir, log: () => {}, pushFetch });
     await third.pollPush();
     assert.equal(sent.length, 2);
-    const state = () => JSON.parse(fs.readFileSync(path.join(gw.dir, 'state.json'), 'utf8'));
+    const state = () => JSON.parse(cliRead(fs.readFileSync, fs, path.join(gw.dir, 'state.json'), 'utf8'));
     assert.deepEqual(state().pushSubs, []);
     assert.equal(state().pushSeen['/r/stacks'], 7);
     await new Promise((r) => hub.close(r));
@@ -1020,14 +1023,14 @@ test('removing a passkey ends every device\'s notifications', async () => {
     assert.equal((await gw.req('POST', '/auth/passkeys/verify', { body: b.create(ao.json, gw.auth) })).status, 200);
     assert.equal((await gw.req('POST', '/push/subscribe', { body: { endpoint: 'https://web.push.apple.com/phone', keys: browserKeys().keys } })).status, 200);
     assert.equal((await gw.req('POST', '/auth/passkeys/remove', { body: { id: u(b.id) } })).status, 200);
-    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(gw.dir, 'state.json'), 'utf8')).pushSubs, []);
+    assert.deepEqual(JSON.parse(cliRead(fs.readFileSync, fs, path.join(gw.dir, 'state.json'), 'utf8')).pushSubs, []);
   } finally { await gw.close(); }
 });
 
 test('the hub sends nothing itself on a box, and a dashboard notifies no one', () => {
-  const hub = fs.readFileSync(path.join(kit, 'dashboard', 'hub.html'), 'utf8');
+  const hub = cliRead(fs.readFileSync, fs, path.join(kit, 'dashboard', 'hub.html'), 'utf8');
   assert.match(hub, /if \(box \|\| !NOTIFY_OK/);
-  const dash = fs.readFileSync(path.join(kit, 'dashboard', 'index.html'), 'utf8');
+  const dash = cliRead(fs.readFileSync, fs, path.join(kit, 'dashboard', 'index.html'), 'utf8');
   assert.doesNotMatch(dash, /new Notification|requestPermission/);
   assert.match(dash, /function inboxTitle/, 'the tab title keeps its count');
 });
@@ -1139,7 +1142,7 @@ function seedPublic(dir, project, slug, files, { root = '/srv/x', port = P } = {
   const blobs = path.join(dir, 'public', 'blobs');
   fs.mkdirSync(blobs, { recursive: true });
   const f = path.join(dir, 'state.json');
-  const s = JSON.parse(fs.readFileSync(f, 'utf8'));
+  const s = JSON.parse(cliRead(fs.readFileSync, fs, f, 'utf8'));
   const entry = {};
   for (const [rel, text] of Object.entries(files)) {
     const b = Buffer.from(text);
@@ -1214,7 +1217,7 @@ test('<project>.<box>: anyone reads a published artifact, from the gateway\'s ow
 });
 
 test('public.<box> serves artifacts with the kit\'s own type map, CDN list and policy, kept in the gateway', () => {
-  const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
   const one = (name) => { const m = new RegExp(`^const ${name} = (.+);$`, 'm').exec(src); assert.ok(m, `the kit defines ${name} on one line`); return m[1]; };
   const at = src.indexOf('const artifactCsp = ');
   assert.ok(at > 0, 'the kit defines artifactCsp');
@@ -1239,11 +1242,11 @@ test('public.<box> serves artifacts with the kit\'s own type map, CDN list and p
 });
 
 test("the kit's preview lens and framing rules are the gateway's own: the laptop's relay serves the same bytes", () => {
-  const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
   const kitLens = /^const PREVIEW_LENS = String\.raw`([^`]*)`;$/m.exec(src)?.[1];
   assert.ok(kitLens, 'the kit holds the lens as one String.raw');
   assert.equal(kitLens, G.PREVIEW_LENS, 'byte for byte');
-  const gw = fs.readFileSync(path.join(here, '..', 'cloud', 'gateway.mjs'), 'utf8');
+  const gw = gatewaySource();
   for (const name of ['FRAME_ANCESTORS', 'replaceFrameAncestors']) {
     const one = (text) => new RegExp(`^(?:export )?const ${name} = (.*)$`, 'm').exec(text)?.[1];
     assert.ok(one(src), `the kit has ${name}`);
@@ -1307,7 +1310,7 @@ test('the public store: content-addressed blobs, one change at a time, swept to 
   assert.deepEqual([...S.referenced(pub)], [[h('a'), 1]], 'each blob counts once');
   S.sweep(pub);
   assert.deepEqual(fs.readdirSync(S.blobs), [h('a')], 'unreferenced blobs and stray temp files go');
-  assert.equal(fs.readFileSync(S.blobPath(h('a')), 'utf8'), 'a');
+  assert.equal(cliRead(fs.readFileSync, fs, S.blobPath(h('a')), 'utf8'), 'a');
   const order = [];
   const slow = S.serial(async () => { await new Promise((r) => setTimeout(r, 50)); order.push(1); });
   const failing = S.serial(async () => { order.push(2); throw new Error('no'); });
@@ -1536,7 +1539,7 @@ test('public artifacts: a project stays with its checkout unless the owner moves
   const two = standIn(P + 12, { a: { 'index.html': '<p>two' } }, { root: '/srv/two' });
   const twoAgain = standIn(P + 13, { a: { 'index.html': '<p>two' } }, { root: '/srv/two' });
   const served = async () => (await gw.req('GET', '/a/', { on: 'beta', cookie: '' })).body;
-  const bound = () => JSON.parse(fs.readFileSync(path.join(gw.dir, 'state.json'), 'utf8')).public.beta;
+  const bound = () => JSON.parse(cliRead(fs.readFileSync, fs, path.join(gw.dir, 'state.json'), 'utf8')).public.beta;
   try {
     assert.equal((await gw.claim(authenticator())).status, 200);
     assert.ok((await confirmAndPublish(gw, P + 11, ['a'])).results[0].ok);
@@ -1585,7 +1588,7 @@ test('public artifacts: a move keeps only the slug moved; the old checkout\'s ot
     assert.deepEqual([mv.results[0].ok, mv.results[0].update], [true, false], 'a move is a new binding, not an update');
     assert.equal((await pubGet('/a/')).body, '<p>two a');
     assert.equal((await pubGet('/b/')).status, 401, 'the old root\'s other slug is dropped: on its project\'s host, the signed-out page');
-    assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(path.join(gw.dir, 'state.json'), 'utf8')).public.beta.artifacts), ['a']);
+    assert.deepEqual(Object.keys(JSON.parse(cliRead(fs.readFileSync, fs, path.join(gw.dir, 'state.json'), 'utf8')).public.beta.artifacts), ['a']);
     assert.deepEqual(blobsOf(gw), [crypto.createHash('sha256').update('<p>two a').digest('hex')], 'and its blobs swept');
   } finally { await one.close(); await two.close(); await gw.hub.close(); await gw.close(); }
 });
@@ -1680,7 +1683,7 @@ test('public artifacts: unpublish takes a page down, and records it only where t
     assert.equal(await pubStatus('/a/'), 401, 'down: on its project\'s host, the signed-out page');
     assert.equal(await pubStatus('/a'), 401, 'no redirect once it is down');
     assert.equal((await down({ project: 'beta', slug: 'a', port: P + 15 })).status, 404, 'once');
-    const pubState = () => JSON.parse(fs.readFileSync(path.join(gw.dir, 'state.json'), 'utf8')).public;
+    const pubState = () => JSON.parse(cliRead(fs.readFileSync, fs, path.join(gw.dir, 'state.json'), 'utf8')).public;
     assert.deepEqual(blobsOf(gw), [...new Set(Object.values(pubState().beta.artifacts).flatMap((x) => Object.values(x.files).map((f) => f.sha256)))].sort(), 'its blobs are gone');
     // an instance that isn't beta at /srv/beta: the page comes down, the record isn't written there
     r = await down({ project: 'beta', slug: 'b', port: P + 16 });
@@ -1849,7 +1852,7 @@ test('a dropped file: stored with a session and the terminal\'s Origin, readable
     assert.match(r.json.path, /\/\d{4}-\d{2}-\d{2}-[0-9a-f]{24}\/Holiday-Photo-1\.png$/);
     assert.equal(path.dirname(path.dirname(r.json.path)), gw.uploadsDir);
     assert.equal(r.json.size, bytes.length);
-    assert.deepEqual(fs.readFileSync(r.json.path), bytes);
+    assert.deepEqual(cliRead(fs.readFileSync, fs, r.json.path), bytes);
     assert.equal(fs.statSync(r.json.path).mode & 0o777, 0o640, 'readable by the group, written by nobody else');
     assert.equal(fs.statSync(path.dirname(r.json.path)).mode & 0o777, 0o750);
     assert.deepEqual(fs.readdirSync(path.dirname(r.json.path)), ['Holiday-Photo-1.png'], 'no temporary name left');
@@ -2035,7 +2038,7 @@ test('the terminal\'s page sends ⌘⌥←/→ to tmux as previous and next wind
 // the tmux half: the box's .tmux.conf seeding binds both chords, each line on its own guard, so a
 // conf that has one of them gets the other and neither twice
 test('the box seeds tmux with Ctrl+Alt+Shift+←/→ as previous and next window', () => {
-  const lines = fs.readFileSync(path.join(here, '..', 'cloud', 'Dockerfile'), 'utf8').split('\n').filter((l) => /^grep -q 'C-M-S-(Left|Right)' \.tmux\.conf \|\| /.test(l));
+  const lines = cliRead(fs.readFileSync, fs, path.join(here, '..', 'cloud', 'Dockerfile'), 'utf8').split('\n').filter((l) => /^grep -q 'C-M-S-(Left|Right)' \.tmux\.conf \|\| /.test(l));
   assert.equal(lines.length, 2, 'one seeding line per chord');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tmux-keys-'));
   try {
@@ -2043,12 +2046,12 @@ test('the box seeds tmux with Ctrl+Alt+Shift+←/→ as previous and next window
     const seed = () => execFileSync('sh', ['-c', lines.join('\n')], { cwd: dir, timeout: 10000 });
     fs.writeFileSync(conf, '');
     seed();
-    assert.equal(fs.readFileSync(conf, 'utf8'), 'bind -n C-M-S-Left previous-window\nbind -n C-M-S-Right next-window\n');
+    assert.equal(cliRead(fs.readFileSync, fs, conf, 'utf8'), 'bind -n C-M-S-Left previous-window\nbind -n C-M-S-Right next-window\n');
     seed();
-    assert.equal(fs.readFileSync(conf, 'utf8').split('\n').filter(Boolean).length, 2, 'seeding again adds nothing');
+    assert.equal(cliRead(fs.readFileSync, fs, conf, 'utf8').split('\n').filter(Boolean).length, 2, 'seeding again adds nothing');
     fs.writeFileSync(conf, 'bind -n C-M-S-Left previous-window\n');
     seed();
-    assert.equal(fs.readFileSync(conf, 'utf8'), 'bind -n C-M-S-Left previous-window\nbind -n C-M-S-Right next-window\n', 'a conf with only Left still gets Right');
+    assert.equal(cliRead(fs.readFileSync, fs, conf, 'utf8'), 'bind -n C-M-S-Left previous-window\nbind -n C-M-S-Right next-window\n', 'a conf with only Left still gets Right');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -2205,7 +2208,7 @@ test('an open terminal tab takes the new page after a deploy, and the page is ne
 });
 
 test('the hub refuses a drop on itself, keeps the terminal\'s sandbox, and says where to drop', () => {
-  const hub = fs.readFileSync(path.join(kit, 'dashboard', 'hub.html'), 'utf8');
+  const hub = cliRead(fs.readFileSync, fs, path.join(kit, 'dashboard', 'hub.html'), 'utf8');
   for (const piece of ["window.addEventListener('dragover'", "window.addEventListener('drop'", "dropEffect = 'none'", 'Drop onto the Terminal tab']) assert.ok(hub.includes(piece), piece);
   const guard = hub.slice(hub.indexOf("window.addEventListener('dragover'"), hub.indexOf('// The hub on a laptop'));
   assert.equal((guard.match(/e\.preventDefault\(\)/g) ?? []).length, 2, 'both events, or the browser opens the file');
@@ -2292,7 +2295,7 @@ test('a body is bounded to its five minutes unless it is an upload that has pass
       setTimeout(() => r.end('b'), 300);
     });
     assert.equal(slow.status, 200, slow.body);
-    assert.equal(fs.readFileSync(JSON.parse(slow.body).path, 'utf8'), 'ab');
+    assert.equal(cliRead(fs.readFileSync, fs, JSON.parse(slow.body).path, 'utf8'), 'ab');
   } finally { await gw.close(); }
 });
 
@@ -2705,7 +2708,7 @@ test('/dev/ lists every preview on the box with its state, for the owner only, a
 });
 
 test('the hub links the box\'s previews beside Passkeys', () => {
-  const hub = fs.readFileSync(path.join(kit, 'dashboard', 'hub.html'), 'utf8');
+  const hub = cliRead(fs.readFileSync, fs, path.join(kit, 'dashboard', 'hub.html'), 'utf8');
   assert.match(hub, /typeof b\.previews === 'string' && secure\(b\.previews\)/, 'only a URL the page would trust');
   assert.match(hub, /a\.textContent = 'Previews'/);
 });
@@ -2796,7 +2799,7 @@ test('frame-ancestors on a project\'s viewer names the box only under the wrappe
     // published from this instance: mock at tree T, and big at a 64-hex tree
     seedPublic(gw.dir, 'alpha', 'mock', { 'index.html': 'x' }, { root: '/srv/alpha', port: P + 20 });
     seedPublic(gw.dir, 'beta', 'big', { 'index.html': 'x' }, { root: '/srv/beta', port: P + 20 });
-    const st = JSON.parse(fs.readFileSync(path.join(gw.dir, 'state.json'), 'utf8'));
+    const st = JSON.parse(cliRead(fs.readFileSync, fs, path.join(gw.dir, 'state.json'), 'utf8'));
     st.public.alpha.artifacts.mock.tree = T;
     st.public.beta.artifacts.big.tree = 'd'.repeat(64);
     fs.writeFileSync(path.join(gw.dir, 'state.json'), JSON.stringify(st));
@@ -2963,7 +2966,7 @@ test('the preview lens: one script and one style, a policy of their hashes, and 
   assert.equal(G.previewLensCsp('http://a http://b'), `default-src 'none'; script-src ${h(script)}; style-src ${h(style)}; frame-src 'self'; frame-ancestors http://a http://b; base-uri 'none'; form-action 'none'`);
   // spec §5's caps, as the kit records an anchor and a preview subject
   const caps = vm.runInNewContext(`(${/const CAPS = (\{[^}]*\});/.exec(script)[1]})`);
-  const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
   const kitCaps = (name) => vm.runInNewContext(`(${new RegExp(`^const ${name} = (\\{.*\\});$`, 'm').exec(src)[1]})`);
   for (const [k, v] of Object.entries(kitCaps('ANCHOR_CAPS'))) assert.equal(caps[k], v, `anchor.${k}`);
   assert.equal(caps.route, kitCaps('SUBJECT_CAPS').route);
@@ -3079,7 +3082,7 @@ test('<project>.<box>: the signed-in owner\'s own visit gets the viewer at the p
   try {
     assert.equal((await gw.claim(authenticator())).status, 200);
     seedPublic(gw.dir, 'alpha', 'hello', { 'index.html': page, 'app.js': 'x()' }, { root: '/srv/alpha', port: P + 20 });
-    const s = JSON.parse(fs.readFileSync(state, 'utf8'));
+    const s = JSON.parse(cliRead(fs.readFileSync, fs, state, 'utf8'));
     s.public.alpha.artifacts.hello.title = 'A <b>mock</b>';
     fs.writeFileSync(state, JSON.stringify(s));
     const get = (route, headers = NAV, cookie = gw.jar()) => gw.req('GET', route, { on: 'alpha', cookie, headers });
@@ -3162,7 +3165,7 @@ test('<project>.<box>: the signed-in owner\'s own visit gets the viewer at the p
     // a binding without a root matches no listing (the list's roots are always strings)
     hub.list = [listing()];
     await gw.g.pollPush();
-    const rooted = fs.readFileSync(state);
+    const rooted = cliRead(fs.readFileSync, fs, state);
     const nr = JSON.parse(rooted);
     delete nr.public.alpha.root;
     fs.writeFileSync(state, JSON.stringify(nr));
@@ -3182,7 +3185,7 @@ test('<project>.<box>: the signed-in owner\'s own visit gets the viewer at the p
     seedPublic(gw.dir, 'beta', 'x', { 'index.html': page }, { root: '/srv/alpha', port: P + 20 });
     plain(await gw.req('GET', '/x/', { on: 'beta', headers: NAV }), 'another name, which no project lists: its page plain, whatever port its record names');
     // a state file that can't be read: the owner gets what anyone gets
-    const kept = fs.readFileSync(state);
+    const kept = cliRead(fs.readFileSync, fs, state);
     fs.writeFileSync(state, '{');
     assert.deepEqual([(await get('/hello/')).status, (await get('/hello/', NAV, '')).status], [503, 503]);
     fs.writeFileSync(state, kept);
@@ -3245,7 +3248,7 @@ test('serve writes image: <release> at start, or image: none', { timeout: 60000 
 });
 
 test('only boxImage reads DEVTEAM_KIT_RELEASE and DEVTEAM_BOX_TOOLS in gateway.mjs', () => {
-  const src = fs.readFileSync(path.join(here, '..', 'cloud', 'gateway.mjs'), 'utf8');
+  const src = gatewaySource();
   const fn = G.boxImage.toString();
   const count = (s, w) => s.split(w).length - 1;
   for (const w of ['DEVTEAM_KIT_RELEASE', 'DEVTEAM_BOX_TOOLS']) {
@@ -3306,7 +3309,7 @@ test("a goal's approval pressed through the gateway is recorded once", { timeout
     // pressed again: refused (nothing is up for approval), and still one decision and one answer
     const again = await goalDecide({ id: G1, verdict: 'approve' });
     assert.equal(again.status, 400, again.body);
-    const lines = fs.readdirSync(path.join(A, 'docs/devteam/run/log')).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(A, 'docs/devteam/run/log', f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+    const lines = fs.readdirSync(path.join(A, 'docs/devteam/run/log')).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(A, 'docs/devteam/run/log', f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
     assert.equal(lines.filter((l) => l.type === 'goal' && l.op === 'set' && l.id === G1 && l.decision?.verdict === 'approve').length, 1, 'one decision');
     assert.equal(lines.filter((l) => l.type === 'question' && l.op === 'set' && l.id === Q && l.answer !== undefined).length, 1, 'one answer');
   } finally { if (d) { d.kill(); await new Promise((r) => { if (d.exitCode !== null || d.signalCode !== null) return r(); d.once('exit', r); }); } await gw.close(); }
@@ -3411,7 +3414,7 @@ const handshake = (b, label) => new Promise((ok, no) => {
   c.on('close', () => ok(got));
   c.write(['GET /hmr HTTP/1.1', `Host: ${b.host(label)}`, `Origin: ${b.origin(label)}`, 'Connection: Upgrade', 'Upgrade: websocket', 'Sec-WebSocket-Version: 13', 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==', '', ''].join('\r\n'));
 });
-const FX = JSON.parse(fs.readFileSync(path.join(here, 'fixtures', 'project-hosts.json'), 'utf8'));
+const FX = JSON.parse(cliRead(fs.readFileSync, fs, path.join(here, 'fixtures', 'project-hosts.json'), 'utf8'));
 const previewOn = (name, port) => ({ name, port, project: 'other', session: 's', label: 'l' });
 
 on('C1 signed in, a project host reaches that port and no other', undefined, async (b) => {
@@ -3464,7 +3467,7 @@ on('C4g a signed-out WebSocket answers a listed and a made-up name alike', { lis
   assert.equal(b.hub.hits, 0);
 });
 test('C4h a bad /c/ link does the same MAC work on an unlisted name', () => {
-  const src = fs.readFileSync(path.join(here, '..', 'cloud', 'gateway.mjs'), 'utf8');
+  const src = gatewaySource();
   assert.match(src, /const capGood = capOk\(capPort \?\? 0, cm\[4\]/, 'capOk runs before the name is judged');
   assert.doesNotMatch(src, /capPort === null \|\| !capOk/, 'an unlisted name must not skip it');
 });
@@ -3581,7 +3584,7 @@ on('C5h a ticket/<id> draft\'s capability loads as a cross-site frame, and the p
   }
 });
 test('C5i the gateway\'s BRANCH_AT is the kit\'s, character for character', () => {
-  const of = (file) => /^const BRANCH_AT = (.+);$/m.exec(fs.readFileSync(path.join(here, '..', file), 'utf8'))?.[1];
+  const of = (file) => /^const BRANCH_AT = (.+);$/m.exec((file === 'cloud/gateway.mjs' ? gatewaySource() : cliRead(fs.readFileSync, fs, path.join(here, '..', file), 'utf8')))?.[1];
   const kit = of('docs/devteam/scripts/devteam.mjs');
   assert.ok(kit, 'the kit defines it');
   assert.equal(of('cloud/gateway.mjs'), kit);
@@ -3836,7 +3839,7 @@ on('C46 /w/ for an unknown project or an unpublished slug answers as any other u
 });
 // C45 in Chrome: a stand-in viewer carrying the kit's own guard (index.html's first script, which stops
 // a dashboard framed by its own origin) and the kit's policy, framing an artifact at the published tree.
-const KIT_GUARD = /<script>\n\/\/ Framed by a page of its own origin[\s\S]*?<\/script>/.exec(fs.readFileSync(path.join(kit, 'dashboard', 'index.html'), 'utf8'))?.[0];
+const KIT_GUARD = /<script>\n\/\/ Framed by a page of its own origin[\s\S]*?<\/script>/.exec(fs.existsSync(path.join(kit, 'dashboard', 'index.html')) ? cliRead(fs.readFileSync, fs, path.join(kit, 'dashboard', 'index.html'), 'utf8') : '')?.[0]; // no dashboard/index.html in the tree (pages-docs): C45 fails on its own assertion (kit-1021 carry-over)
 test('C45 in Chrome, the owner\'s visit lands on the hub\'s /w/ page, the viewer and the artifact render; a bad grant\'s frame is blocked', { skip: !canDrive, timeout: 90000 }, async () => {
   assert.ok(KIT_GUARD && KIT_GUARD.includes('window.frameElement'), 'the kit\'s own frame guard');
   const b = await box();
@@ -3996,7 +3999,7 @@ on('C25 the viewer is no longer frameable from public.<box>', undefined, async (
 // that runs and stopped when the second is done, so the ports it holds (the hub's, P, P + 1 and
 // P + 23) are free for every test after them.
 const DRAFT_SEG = 'ticket%2Fe2e-1';
-const AV_SANDBOX = /<iframe id="av-frame"[^>]*\bsandbox="([^"]+)"/.exec(fs.readFileSync(path.join(kit, 'dashboard', 'index.html'), 'utf8'))?.[1];
+const AV_SANDBOX = /<iframe id="av-frame"[^>]*\bsandbox="([^"]+)"/.exec(fs.existsSync(path.join(kit, 'dashboard', 'index.html')) ? cliRead(fs.readFileSync, fs, path.join(kit, 'dashboard', 'index.html'), 'utf8') : '')?.[1]; // no dashboard/index.html in the tree (pages-docs): C5l and C5m fail on their own assertion (kit-1021 carry-over)
 const draftPage = (body) => `<!doctype html><html><head><title>d</title><script>top.postMessage('draft:' + location.pathname.split('/').pop() + ':' + (window.name || ''), '*')</script></head><body>${body}</body></html>`;
 const DRAFT_FILES = {
   'artifact.json': JSON.stringify({ v: 1, title: 'nav', summary: 'a draft that moves its own frame', by: 'supervisor', for: [] }),
@@ -4126,7 +4129,7 @@ const hashOf = (slug) => crypto.createHash('sha256').update(G.canonicalJson(mani
 const publishPost = (b, items, port = P) => b.get(null, '/public/publish', { method: 'POST', cookie: COOKIE, headers: { origin: b.origin(), 'content-type': 'application/json' }, body: JSON.stringify({ port, items }) });
 const publishOne = async (b, slug) => JSON.parse((await publishPost(b, [{ slug, manifest: hashOf(slug) }])).body).results[0];
 const unpublishPost = (b, body) => b.get(null, '/public/unpublish', { method: 'POST', cookie: COOKIE, headers: { origin: b.origin(), 'content-type': 'application/json' }, body: JSON.stringify(body) });
-const stored = (b) => JSON.parse(fs.readFileSync(path.join(b.dir, 'state.json'), 'utf8')).public;
+const stored = (b) => JSON.parse(cliRead(fs.readFileSync, fs, path.join(b.dir, 'state.json'), 'utf8')).public;
 const waitFor = async (f, what) => { for (let i = 0; i < 300 && !f(); i++) await sleep(10); assert.ok(f(), what); };
 const TWINS = [row('twin', P), row('twin', P + 1, { root: '/srv/twin2' })];
 
@@ -4353,10 +4356,10 @@ on('C36 a publish from the page by ?project= writes the record and tells the ins
 
 // --- project hosts: the image turns them on (task 6) ---------------------------------------------
 test('C31 cloud/Dockerfile sets ENV DEVTEAM_PROJECT_HOSTS=1', () => {
-  assert.match(fs.readFileSync(path.join(here, '..', 'cloud', 'Dockerfile'), 'utf8'), /^ENV .*\bDEVTEAM_PROJECT_HOSTS=1\b/m);
+  assert.match(cliRead(fs.readFileSync, fs, path.join(here, '..', 'cloud', 'Dockerfile'), 'utf8'), /^ENV .*\bDEVTEAM_PROJECT_HOSTS=1\b/m);
 });
 test('C32 the kit-301 caveat is gone from the README section and the Dockerfile', () => {
   const root = path.join(here, '..');
-  assert.doesNotMatch(fs.readFileSync(path.join(root, 'README.md'), 'utf8'), /Until the gateway change \(kit-277\)/);
-  assert.doesNotMatch(fs.readFileSync(path.join(root, 'cloud', 'Dockerfile'), 'utf8'), /Until the gateway change \(kit-277\)/);
+  assert.doesNotMatch(cliRead(fs.readFileSync, fs, path.join(root, 'README.md'), 'utf8'), /Until the gateway change \(kit-277\)/);
+  assert.doesNotMatch(cliRead(fs.readFileSync, fs, path.join(root, 'cloud', 'Dockerfile'), 'utf8'), /Until the gateway change \(kit-277\)/);
 });

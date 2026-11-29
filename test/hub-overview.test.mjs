@@ -1,16 +1,64 @@
 // The hub's Overview reads each project's hello: its pulse says whether the project is moving, how
 // far along it is, what needs the owner, and what the fleet did each day for twelve weeks.
-import { test } from 'node:test';
+//
+// Ported to the apps (kit-1009): "the page" is now apps/hub. The box line, the Overview's rules and the box's
+// alert run as the apps/hub/lib-dist/lib/hub-overview-{box-line,rules,alerts}.js modules in place of vm slices of
+// hub.html; the text cases read the port's own sources (SRC below), with body()'s slice end gaining (export )?,
+// BOXMEM's regex reading the state property and keyOf's taking the shell's _hubKey wrapper; the fixture hub
+// serves the built hub (its index.html at /, its other files as kit-1021's serveBuild does). Every case is as before.
+import { test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import vm from 'node:vm';
+import { pathToFileURL } from 'node:url';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { PORTS, bareProject, fleetFixture, freePort, json, kit, line, startDashboard, until } from './lib/kit.mjs';
+import { PORTS, bareProject, fleetFixture, freePort, json, kit, line, startDashboard, testDir, until } from './lib/kit.mjs';
 import { canDrive, openChrome } from './lib/chrome.mjs';
+
+const REPO = path.join(testDir, '..');
+const HUB_APP = path.join(kit, 'apps', 'hub');
+const LIB = (m) => import(pathToFileURL(path.join(REPO, 'apps', 'hub', 'lib-dist', 'lib', `${m}.js`)).href);
+// with no hub build at all (no lib-dist/ marker), every case skips locally; under CI the file fails. A build
+// without a module fails the cases that import it.
+const UNBUILT = fs.existsSync(path.join(REPO, 'apps', 'hub', 'lib-dist', 'package.json')) ? false : 'build apps/hub first (npm run build)';
+if (UNBUILT && process.env.CI) throw new Error(UNBUILT);
+const test = (name, o, fn) => { if (typeof o === 'function') { fn = o; o = {}; } return nodeTest(name, UNBUILT && !o.skip ? { ...o, skip: UNBUILT } : o, fn); };
+// The built hub's other files, as the gateway's asset hook serves the export (kit-1021): a regular
+// file under dir, no '..' or NUL, by a type from its extension; else false, and the caller answers.
+const BUILD_TYPES = Object.assign(Object.create(null), { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', txt: 'text/plain; charset=utf-8', json: 'application/json', svg: 'image/svg+xml', png: 'image/png', ico: 'image/x-icon', webp: 'image/webp', woff2: 'font/woff2' });
+function serveBuild(s, dir, pathname) {
+  let rel;
+  try { rel = decodeURIComponent(pathname); } catch { return false; }
+  const type = BUILD_TYPES[path.extname(rel).slice(1)];
+  if (!type || rel.includes('\0') || rel.split('/').includes('..')) return false;
+  const file = path.join(dir, rel);
+  try { if (!fs.lstatSync(file).isFile()) return false; } catch { return false; }
+  s.writeHead(200, { 'content-type': type });
+  s.end(fs.readFileSync(file));
+  return true;
+}
+// The port's own sources, in place of hub.html: the Overview's, the shell's, then Settings', Threads', then the
+// hub's lib, each file read alone, in that order
+const SRC_DIR = path.join(REPO, 'apps', 'hub', 'src');
+const walk = (d) => (fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name)).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)])) : []);
+const ts = (files) => files.filter((p) => /\.ts$/.test(p));
+const SRC = () => [
+  ...ts(walk(path.join(SRC_DIR, 'views', 'hub-overview'))).filter((p) => path.dirname(p) === path.join(SRC_DIR, 'views', 'hub-overview')),
+  ...ts(walk(path.join(SRC_DIR, 'views', 'hub-shell'))).filter((p) => path.dirname(p) === path.join(SRC_DIR, 'views', 'hub-shell')),
+  ...ts(walk(path.join(SRC_DIR, 'views', 'hub-settings'))),
+  ...ts(walk(path.join(SRC_DIR, 'views', 'hub-threads'))),
+  ...walk(path.join(SRC_DIR, 'lib')).filter((p) => /^hub-.*\.ts$/.test(path.basename(p))),
+];
+const srcBody = (start) => {
+  const file = SRC().map((p) => fs.readFileSync(p, 'utf8')).find((t) => t.includes(start));
+  assert.ok(file, start);
+  const rest = file.slice(file.indexOf(start) + start.length);
+  const j = rest.search(/\n(export )?(async )?function /);
+  return rest.slice(0, j < 0 ? undefined : j);
+};
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 
@@ -228,22 +276,18 @@ test('the pulse: an approved goal with nothing planned is not idle; a goal the o
 // ----- the box line: what the box's image is, and who serves its hub ------------------------------
 // The Overview's one line on a box, built by a pure block of hub.html from /box.json's image and the
 // latest /instances.json, run here as dashboard.test.mjs runs index.html's: no Chrome needed.
-const hubHtml = () => fs.readFileSync(path.join(kit, 'dashboard', 'hub.html'), 'utf8');
-function boxLineFn() {
-  const html = hubHtml();
-  const src = html.slice(html.indexOf('/* box-line start */'), html.indexOf('/* box-line end */'));
-  assert.ok(src.length > 200, 'the box-line block is marked in hub.html');
-  const ctx = vm.createContext({});
-  vm.runInContext(`${src}\n;globalThis.api = { boxLine };`, ctx);
-  return ctx.api.boxLine;
+const hubHtml = () => [...SRC(), path.join(SRC_DIR, 'views', 'hub-shell', 'hub-shell.css')].map((p) => fs.readFileSync(p, 'utf8')).join('\n');
+const hubIndex = () => fs.readFileSync(path.join(HUB_APP, 'index.html'), 'utf8');
+async function boxLineFn() {
+  return (await LIB('hub-overview-box-line')).boxLine;
 }
 const lineText = (p) => p && [...p].map((x) => String(x.text)).join(' · ');
 const amberOf = (p) => [...p].filter((x) => x.amber).map((x) => String(x.text));
 const toolsOf = (p) => [...p].slice(2).map((x) => String(x.text));
 const IMG = { release: 'v0.52.0', tools: { 'claude-code': '2.1.310', 'claude-swap': '0.4.1', gh: '2.83.0', ttyd: '1.7.7', mise: '2025.11.3', uv: '0.9.9' } };
 
-test('the box line: the image\'s release, the hub\'s, and the tools; amber when the hub isn\'t the image\'s', () => {
-  const boxLine = boxLineFn();
+test('the box line: the image\'s release, the hub\'s, and the tools; amber when the hub isn\'t the image\'s', async () => {
+  const boxLine = await boxLineFn();
   const texts = [];
   const run = (image, list) => { const p = boxLine(image, list); if (p) texts.push(...[...p].map((x) => x.text)); return p; };
   let p = run(IMG, { hub: 1, kit: 'v0.52.0', image: true, instances: [] });
@@ -282,7 +326,7 @@ test('the box line: the image\'s release, the hub\'s, and the tools; amber when 
 
 test('Settings draws the box line from box.json and the latest list; the Overview draws none', () => {
   const html = hubHtml();
-  const body = (start) => { const i = html.indexOf(start); assert.ok(i > 0, start); const rest = html.slice(i + start.length); const j = rest.search(/\n(async )?function /); return rest.slice(0, j < 0 ? undefined : j); };
+  const body = srcBody;
   assert.match(body('function paintSettings('), /boxLine\(box\?\.image \?\? null, hubSeen\)/, 'Settings draws it');
   assert.doesNotMatch(body('function paintSettings('), /innerHTML/, 'no markup from the line');
   assert.doesNotMatch(body('function paintOverview('), /boxLine/, 'the Overview shows no box line (owner, thread t-20261115-204523188-owner)');
@@ -294,12 +338,12 @@ test('Settings draws the box line from box.json and the latest list; the Overvie
   assert.ok(html.includes("This browser can't notify from this page"), 'the row says why when the browser cannot notify');
 });
 
-test("the box's alert: once, from any project's box_alert; a project's alert less the box's folded at its end", () => {
+test("the box's alert: once, from any project's box_alert; a project's alert less the box's folded at its end", async () => {
   const html = hubHtml();
-  const fn = (name) => { const i = html.indexOf(`function ${name}(`); assert.ok(i > 0, name); const rest = html.slice(i); return rest.slice(0, rest.indexOf('\n}\n') + 2); };
-  assert.match(html, /\nconst BOXMEM = \{ now: null, was: null \};\n/, 'what the box text was, kept beside them');
-  const ctx = vm.createContext({ items: new Map(), BOXMEM: { now: null, was: null } });
-  vm.runInContext(`${fn('lessBox')}\n${fn('boxAlertNow')}\n${fn('ownAlert')}\n;globalThis.api = { boxAlertNow, ownAlert };`, ctx);
+  assert.match(html, /\n  BOXMEM: \{ now: null as string \| null, was: null as string \| null \},\n/, 'what the box text was, kept beside them');
+  const ctx = { items: new Map(), BOXMEM: { now: null, was: null } };
+  const L = await LIB('hub-overview-alerts');
+  ctx.api = { boxAlertNow: () => L.boxAlertNow(ctx.items, ctx.BOXMEM), ownAlert: (x) => L.ownAlert(x, ctx.items, ctx.BOXMEM) };
   const { boxAlertNow, ownAlert } = ctx.api;
   assert.equal(boxAlertNow(), null);
   assert.equal(ownAlert({ alert: 'at a usage limit' }), 'at a usage limit');
@@ -329,7 +373,7 @@ test("the box's alert: once, from any project's box_alert; a project's alert les
   ctx.items.set('/b', { x: { alert: 'disk · full' } });
   assert.equal(ownAlert(ctx.items.get('/b').x), 'disk · full', 'so the same text raised later on older kits alone shows on their tabs again');
   // where they are used: the Overview tab and the line under its header, and each tab and card's own
-  const body = (start) => { const i = html.indexOf(start); assert.ok(i > 0, start); const rest = html.slice(i + start.length); const j = rest.search(/\n(async )?function /); return rest.slice(0, j < 0 ? undefined : j); };
+  const body = srcBody;
   assert.match(body('function paintOverview('), /const box = boxAlertNow\(\)/);
   assert.match(body('function paintOvTab('), /boxAlertNow\(\)/);
   assert.match(body('function paintTab('), /ownAlert\(x\)/);
@@ -340,19 +384,18 @@ test("the box's alert: once, from any project's box_alert; a project's alert les
 // ----- the Overview's rules: a pure block of hub.html (kit-94), run here in vm -------------------
 // The tab counts, the partly-held pill, the machine switch's mode and the addresses a view keeps.
 // They read T_UNSAFE and tLine, two one-line definitions of the page, which the loader takes too.
-function overviewRules() {
-  const html = hubHtml();
-  const src = html.slice(html.indexOf('/* hub-overview start */'), html.indexOf('/* hub-overview end */'));
-  assert.ok(src.length > 200, 'the hub-overview block is marked in hub.html');
-  const lineOf = (start) => { const i = html.indexOf(start); assert.ok(i > 0, start); return html.slice(i, html.indexOf('\n', i)); };
-  const ctx = vm.createContext({});
-  vm.runInContext(`${lineOf('const T_UNSAFE = ')}\n${lineOf('const tLine = ')}\n${src}\n;globalThis.api = { tabCounts, heldPill, machineMode, hubKey };`, ctx);
-  return ctx.api;
+async function overviewRules() {
+  // the rules module's copy of T_UNSAFE and tLine is the alerts module's text (ruling m-20261129-043157380)
+  const lib = (m) => fs.readFileSync(path.join(SRC_DIR, 'lib', `${m}.ts`), 'utf8');
+  const lineOf = (src, start) => { const i = src.search(new RegExp(`^(export )?${start}`, 'm')); assert.ok(i >= 0, start); return src.slice(i, src.indexOf('\n', i)).replace(/^export /, ''); };
+  for (const start of ['const T_UNSAFE = ', 'const tLine = ']) assert.equal(lineOf(lib('hub-overview-rules'), start), lineOf(lib('hub-overview-alerts'), start), `rules' ${start}is alerts'`);
+  const { tabCounts, heldPill, machineMode, hubKey } = await LIB('hub-overview-rules');
+  return { tabCounts, heldPill, machineMode, hubKey };
 }
 const plain = (x) => JSON.parse(JSON.stringify(x));
 
-test('the Overview\'s rules: tab counts', () => {
-  const { tabCounts } = overviewRules();
+test('the Overview\'s rules: tab counts', async () => {
+  const { tabCounts } = await overviewRules();
   assert.deepEqual(plain(tabCounts(3, { you: 1, waiting: 1, ready: 1 })), { q: 3, th: { n: 2, tone: 'ok', title: '1 ready to accept, 1 your move' } });
   assert.deepEqual(plain(tabCounts(0, { you: 0, waiting: 0, ready: 2 })), { q: 0, th: { n: 2, tone: 'ok', title: '2 ready to accept' } });
   assert.deepEqual(plain(tabCounts(0, { you: 2, waiting: 0, ready: 0 }).th), { n: 2, tone: 'you', title: '2 your move' });
@@ -364,8 +407,8 @@ test('the Overview\'s rules: tab counts', () => {
   assert.deepEqual(plain(tabCounts(2.5, { you: 1.5, waiting: '3', ready: null })), { q: 0, th: null }, 'only whole numbers count');
 });
 
-test('the Overview\'s rules: the partly-held pill', () => {
-  const { heldPill } = overviewRules();
+test('the Overview\'s rules: the partly-held pill', async () => {
+  const { heldPill } = await overviewRules();
   let p = plain(heldPill({ mode: 'run', goals: { run: 2, drain: 0, park: 9 } }));
   assert.deepEqual(p, { word: 'Partly parked', running: 2, total: 11, text: 'Partly parked · 2 of 11 goals running', title: '9 parked, 0 draining' });
   assert.equal(heldPill({ goals: { run: 0, drain: 3, park: 8 } }).text, 'Partly parked · 0 of 11 goals running', 'every goal held, split between parked and draining');
@@ -381,8 +424,8 @@ test('the Overview\'s rules: the partly-held pill', () => {
   assert.equal(heldPill({ goals: { run: 1, drain: 0, park: 1, held: [{ title: 'Quiet', mode: 7 }] } }).title, 'Quiet: held', 'no why and no mode: held');
 });
 
-test('the Overview\'s rules: the machine switch\'s mode', () => {
-  const { machineMode } = overviewRules();
+test('the Overview\'s rules: the machine switch\'s mode', async () => {
+  const { machineMode } = await overviewRules();
   assert.deepEqual(plain(machineMode(['run', 'run'])), { mode: 'run', counts: { running: 2, draining: 0, parked: 0 } });
   assert.deepEqual(plain(machineMode(['park', 'park'])), { mode: 'park', counts: { running: 0, draining: 0, parked: 2 } });
   assert.deepEqual(plain(machineMode(['run', 'park', 'drain'])), { mode: 'mixed', counts: { running: 1, draining: 1, parked: 1 } });
@@ -390,12 +433,12 @@ test('the Overview\'s rules: the machine switch\'s mode', () => {
   assert.deepEqual(plain(machineMode(['run', 'nope', null])), { mode: 'run', counts: { running: 1, draining: 0, parked: 0 } }, 'what is no mode is not counted');
 });
 
-test('the Overview\'s rules: addresses a view never loses', () => {
-  const { hubKey } = overviewRules();
+test('the Overview\'s rules: addresses a view never loses', async () => {
+  const { hubKey } = await overviewRules();
   assert.equal(hubKey('alpha', false, 'abc123'), 'alpha');
   assert.equal(hubKey('alpha', true, 'abc123'), 'alpha-abc123', 'two of one name');
   for (const v of ['settings', 'overview', 'terminal']) assert.equal(hubKey(v, false, 'abc123'), `${v}-abc123`, v);
-  assert.match(hubHtml(), /return hubKey\(it\.x\.name, twins, hex6\.get\(it\.x\.root\)\);/, 'keyOf uses it');
+  assert.match(hubHtml(), /return _?hubKey\(it\.x\.name, twins, hex6\.get\(it\.x\.root\)\);/, 'keyOf uses it');
 });
 
 // ----- the Overview in Chrome, on hellos the test writes (kit-94) ---------------------------------
@@ -451,7 +494,8 @@ async function fixtureHub(t, { ports = [], box = null, kit: hubKit = 'v0.57.0', 
   }
   const hubPort = await listenOn(t, http.createServer((q, s) => {
     const u = new URL(q.url, 'http://x');
-    if (u.pathname === '/') { s.writeHead(200, { 'content-type': 'text/html' }); return s.end(hubHtml()); }
+    if (u.pathname === '/') { s.writeHead(200, { 'content-type': 'text/html' }); return s.end(hubIndex()); }
+    if (q.method === 'GET' && serveBuild(s, HUB_APP, u.pathname)) return;
     if (u.pathname === '/instances.json') { s.writeHead(200, { 'content-type': 'application/json' }); return s.end(JSON.stringify({ hub: 1, kit: hubKit, ...(image ? { image: true } : {}), instances: F.list })); }
     // what a page posts to /auth/* is kept in F.posts ({ path, body }), and the answer is auth's
     if (u.pathname.startsWith('/auth/') && auth) {

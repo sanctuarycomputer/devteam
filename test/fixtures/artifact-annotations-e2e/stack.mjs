@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
+import { cliRead } from '../../lib/cli-source.mjs';
 
 export { png, near, ringAt } from '../artifact-shots/kit.mjs';
 
@@ -36,7 +37,7 @@ export function ok(F, who, args, extra) {
 }
 
 // faq's page with its copy word set
-const faqPage = (copy) => fs.readFileSync(path.join(PAGES('faq'), 'index.html'), 'utf8').replace(/(<meta name="copy" content=")[^"]*"/, `$1${copy}"`);
+const faqPage = (copy) => cliRead(fs.readFileSync, fs, path.join(PAGES('faq'), 'index.html'), 'utf8').replace(/(<meta name="copy" content=")[^"]*"/, `$1${copy}"`);
 function writeFaq(root, copy) {
   const dir = artDir(root, FAQ);
   fs.mkdirSync(dir, { recursive: true });
@@ -84,7 +85,7 @@ export function writeNoSandboxChrome(dir, real) {
 // every line of the fixture's log files (F.logDir, the live log the planner's worktree shares or its own), read now
 export function logLines(F) {
   const dirs = [F.logDir, path.join(F.old, '.worktrees', PLAN, 'docs/devteam/run/log')];
-  return dirs.filter((d) => fs.existsSync(d)).flatMap((d) => fs.readdirSync(d).filter((f) => f.endsWith('.jsonl')).sort().flatMap((f) => fs.readFileSync(path.join(d, f), 'utf8').split('\n').filter(Boolean)));
+  return dirs.filter((d) => fs.existsSync(d)).flatMap((d) => fs.readdirSync(d).filter((f) => f.endsWith('.jsonl')).sort().flatMap((f) => cliRead(fs.readFileSync, fs, path.join(d, f), 'utf8').split('\n').filter(Boolean)));
 }
 
 // the log line a mark wrote for thread id with the picture stamped stamp (an addressed message, or a ready's set), or null

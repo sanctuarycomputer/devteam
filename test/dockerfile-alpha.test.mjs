@@ -24,6 +24,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { kit } from './lib/kit.mjs';
 import { startFakeRegistry, NAME } from './lib/fake-registry.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const DOCKERFILE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'cloud', 'Dockerfile');
 const CMD = 'node /opt/devteam/kit/scripts/devteam.mjs package install --version "$DEVTEAM_RELEASE" --into /opt/devteam/alpha --source github';
@@ -63,7 +64,7 @@ function instructions(src) {
   }
   return out;
 }
-const SRC = fs.readFileSync(DOCKERFILE, 'utf8');
+const SRC = cliRead(fs.readFileSync, fs, DOCKERFILE, 'utf8');
 const INS = instructions(SRC);
 // the one RUN that installs the alpha
 const alphaRuns = INS.filter((x) => x.keyword === 'RUN' && /\bpackage install\b/.test(x.text));
@@ -117,12 +118,12 @@ async function runStep(name, { release = `v${L1}`, fail = null, chownExit = 0, c
     text = text.replace(' --source github', ' --source npm');
   }
   const r = spawnSync('/bin/sh', ['-c', `umask ${umask}\n${text}`], { cwd, env: e, encoding: 'utf8', timeout: 120000 });
-  const chown = fs.existsSync(chownLog) ? fs.readFileSync(chownLog, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+  const chown = fs.existsSync(chownLog) ? cliRead(fs.readFileSync, fs, chownLog, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
   return { status: r.status, signal: r.signal, output: `${r.stdout ?? ''}${r.stderr ?? ''}`, alpha: path.join(opt, 'alpha'), chown };
 }
 // the step's output on one line, for a message
 const brief = (r) => r.output.trim().split('\n').join(' | ').slice(0, 400);
-const verified = (dir) => { try { return JSON.parse(fs.readFileSync(path.join(dir, 'verified.json'), 'utf8')); } catch { return null; } };
+const verified = (dir) => { try { return JSON.parse(cliRead(fs.readFileSync, fs, path.join(dir, 'verified.json'), 'utf8')); } catch { return null; } };
 
 test('D1 one RUN, after ARG DEVTEAM_RELEASE, runs the install step for the stamp into /opt/devteam/alpha', () => {
   const s = step();
@@ -226,6 +227,6 @@ test('D6 with --source github the step installs the release\'s GitHub asset, ver
   const good = await once('gh-good', GH_CASES[0][2]);
   const rec = verified(good.alpha);
   assert.deepEqual([rec?.name, rec?.version, rec?.integrity_ok, rec?.provenance_ok, rec?.provenance?.repo], [NAME, L1, true, true, REPO], 'D6 a good release: verified.json');
-  const lock = JSON.parse(fs.readFileSync(path.join(good.alpha, 'package-lock.json'), 'utf8'));
+  const lock = JSON.parse(cliRead(fs.readFileSync, fs, path.join(good.alpha, 'package-lock.json'), 'utf8'));
   assert.equal(lock.packages[`node_modules/${NAME}`].resolved, `https://github.com/${REPO}/releases/download/v${L1}/sanctuarycomputer-devteam-${L1}.tgz`, 'D6 its pair is the GitHub form');
 });

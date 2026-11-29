@@ -2,14 +2,27 @@
 // reply marks the newest owner turn picked up, `thread working` marks it responding, and the
 // holder's reply, ask or ready (or the owner's resolve, or --done) clears it. The record is
 // machine-local (run/thread-working.json), served on /api/threads and drawn on the open card.
-import { test } from 'node:test';
+import { test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import vm from 'node:vm';
 import { dashboardOnFreePort, hasTmux, kit, threadsFixture } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
+
+// kit-1003: threads-core runs as apps/dashboard/lib-dist/ modules, the port of the dashboard page's threads-core block;
+// with no lib-dist/, every test skips locally; under CI the file fails
+const LIB = new URL('../apps/dashboard/lib-dist/', import.meta.url);
+const UNBUILT = fs.existsSync(LIB) ? false : 'build apps/dashboard first (npm run build)';
+if (UNBUILT && process.env.CI) throw new Error(UNBUILT);
+const test = (name, o, fn) => { if (typeof o === 'function') { fn = o; o = {}; } return nodeTest(name, UNBUILT ? { ...o, skip: UNBUILT } : o, fn); };
+// the lib wired with threadsCoreState alone, as the block loaded by itself in vm: the names the vm context held
+const threadsCore = async () => {
+  const lib = await import(new URL('lib/threads-core-rules.js', LIB).href);
+  const { threadsCoreState } = await import(new URL('views/threads-core/state.js', LIB).href);
+  lib.wireThreadsCore({ threadsCoreState });
+  return { ...threadsCoreState, ...lib, threadsCoreState };
+};
 
 const WORKER = { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: 'kit-9' };
 const RESPONDER = { DEVTEAM_ROLE: 'responder' };
@@ -303,14 +316,10 @@ test('a session that died mid-turn: its stage goes from /api/threads', { skip: h
   await within(4000, async () => !(T in await working()), 'the dead session\'s stage gone');
 });
 
-// The card's line, as the page draws it: the threads-core block in a vm, as kit-311's test loads it
+// The card's line, as the page draws it: threads-core's lib (lib-dist) wired alone, as kit-311's test loads it
 // (no TL, so the sup and working defaults must not throw).
-test('each stage shows for the right signal, and never hides the words for a newer turn', () => {
-  const html = fs.readFileSync(path.join(kit, 'dashboard/index.html'), 'utf8');
-  const src = html.slice(html.indexOf('/* threads-core start */'), html.indexOf('/* threads-core end */'));
-  const ctx = vm.createContext({ TextEncoder, URL });
-  vm.runInContext(`${src}\n;globalThis.api = { tCardState };`, ctx);
-  const { tCardState } = ctx.api;
+test('each stage shows for the right signal, and never hides the words for a newer turn', async () => {
+  const { tCardState } = await threadsCore();
   const MIN = 60000;
   const now = Date.parse('2026-11-10T12:00:00Z');
   const iso = (min) => new Date(now - min * MIN).toISOString();

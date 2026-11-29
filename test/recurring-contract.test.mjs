@@ -12,8 +12,9 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { kit, bareProject } from './lib/kit.mjs';
 import { runNode } from './lib/cli.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
-const SRC = fs.readFileSync(path.join(kit, 'scripts/devteam.mjs'), 'utf8');
+const SRC = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts/devteam.mjs'), 'utf8');
 const bases = [];
 process.on('exit', () => { if (!process.env.DEVTEAM_TEST_KEEP) for (const b of bases) fs.rmSync(b, { recursive: true, force: true }); });
 // a commit needs an identity, which CI's runner may not have
@@ -34,7 +35,7 @@ const settingsFile = (dir) => path.join(dir, 'docs/devteam/project/settings.md')
 // settings.md's keys set as patch says (undefined removes one), the rest left as it is
 function withSettings(dir, patch) {
   const f = settingsFile(dir);
-  const text = fs.readFileSync(f, 'utf8');
+  const text = cliRead(fs.readFileSync, fs, f, 'utf8');
   const o = JSON.parse(BLOCK.exec(text)[1]);
   for (const [k, v] of Object.entries(patch)) if (v === undefined) delete o[k]; else o[k] = v;
   fs.writeFileSync(f, text.replace(BLOCK, () => `\`\`\`json devteam\n${JSON.stringify(o, null, 2)}\n\`\`\``));
@@ -238,7 +239,7 @@ test('the shape is a constant in devteam.mjs, with no new schema file', () => {
 });
 
 // ===== C2, C3: the run records, the reopen line, recurring-edit =====
-const SCHEMA = JSON.parse(fs.readFileSync(path.join(kit, 'schema/log.schema.json'), 'utf8'));
+const SCHEMA = JSON.parse(cliRead(fs.readFileSync, fs, path.join(kit, 'schema/log.schema.json'), 'utf8'));
 const OBS = SCHEMA.$defs.types.observation;
 // One hand-written observation line, as its writer's kit would append it: ids from a clock that
 // moves a millisecond per line, so no two repeat; an owner's line says where it was typed (cli); a
@@ -320,7 +321,7 @@ test('question.change names a recurring-edit change', () => {
 });
 
 test('recurring-edit is owner-only, on no ladder and in no standing rule', () => {
-  const text = fs.readFileSync(path.join(kit, 'governance/constitution.md'), 'utf8');
+  const text = cliRead(fs.readFileSync, fs, path.join(kit, 'governance/constitution.md'), 'utf8');
   const L = JSON.parse(BLOCK.exec(text)[1]);
   assert.ok(L.owner_only.includes('recurring-edit'), 'owner_only');
   assert.ok(!Object.keys(L.classes).includes('recurring-edit'), 'not on the ladder');
@@ -339,7 +340,7 @@ test('recurring-edit is owner-only, on no ladder and in no standing rule', () =>
 // schemaErrors as the kit has it, cut from its source (devteam.mjs exports nothing)
 const schemaErrors = new Function(`${/\nconst asList = .*\n/.exec(SRC)[0]}${/\nfunction schemaErrors\(schema, value, where\) \{[\s\S]*?\n\}\n/.exec(SRC)[0]}; return schemaErrors;`)();
 const FIX = path.join(path.dirname(new URL(import.meta.url).pathname), 'fixtures/recurring');
-const fixture = (f) => JSON.parse(fs.readFileSync(path.join(FIX, f), 'utf8'));
+const fixture = (f) => JSON.parse(cliRead(fs.readFileSync, fs, path.join(FIX, f), 'utf8'));
 const ISO = '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$';
 const str = { type: 'string' };
 const time = { type: 'string', pattern: ISO };

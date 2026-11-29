@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { monoFixture, write, kit, line } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const PROJ = 'docs/devteam/project';
@@ -22,9 +23,9 @@ const T_OUT = 120000;
 const DAY = 86400000;
 const HOUR = 3600000;
 const FX = path.join(kit, '..', '..', 'test', 'fixtures', 'recurring');
-const SLOTS = JSON.parse(fs.readFileSync(path.join(FX, 'slots.json'), 'utf8'));
-const SRC = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
-const SUPERVISOR_MD = fs.readFileSync(path.join(kit, 'process', 'supervisor.md'), 'utf8');
+const SLOTS = JSON.parse(cliRead(fs.readFileSync, fs, path.join(FX, 'slots.json'), 'utf8'));
+const SRC = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+const SUPERVISOR_MD = cliRead(fs.readFileSync, fs, path.join(kit, 'process', 'supervisor.md'), 'utf8');
 const J = JSON.stringify;
 const iso = (ms) => new Date(ms).toISOString();
 const isoSec = (ms) => `${iso(ms).slice(0, 19)}Z`;
@@ -89,7 +90,7 @@ function setup(name, jobs, { gh = false, reg = NOW - 10 * DAY } = {}) {
   const dt = (args, extra = {}) => { const r = spawnSync(process.execPath, [DT, ...args], { cwd: old, env: env(extra), encoding: 'utf8', timeout: T_OUT }); return { status: r.status, out: (r.stdout ?? '').trim(), err: (r.stderr ?? '').trim(), text: `${r.stdout ?? ''}\n${r.stderr ?? ''}` }; };
   const ok = (args, extra) => { const r = dt(args, extra); assert.equal(r.status, 0, `${args.join(' ')}: ${r.text}`); return r.out; };
   const logDir = path.join(old, RUN, 'log');
-  const allLines = () => (fs.existsSync(logDir) ? fs.readdirSync(logDir) : []).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+  const allLines = () => (fs.existsSync(logDir) ? fs.readdirSync(logDir) : []).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
   const runLines = (name) => allLines().filter((l) => l.type === 'observation' && l.kind === 'recurring-run' && l.subject === `recurring:${name}`).sort((a, b) => a.at.localeCompare(b.at));
   const ticketsOf = (name) => allLines().filter((l) => l.type === 'ticket' && l.op === 'new' && new RegExp(`-recurring-${name}$`).test(l.id));
   let n = 0;
@@ -127,7 +128,7 @@ function setup(name, jobs, { gh = false, reg = NOW - 10 * DAY } = {}) {
   const entryOf = (name) => data().upkeep.recurring.entries.find((e) => e.name === name) ?? null;
   const peek = (name) => JSON.parse(ok(['peek', 'recurring', name, '--json']));
   const prs = (map) => fs.writeFileSync(ghPrs, `${JSON.stringify(map)}\n`);
-  const ghCalls = () => (fs.existsSync(ghLog) ? fs.readFileSync(ghLog, 'utf8').split('\n').filter(Boolean) : []);
+  const ghCalls = () => (fs.existsSync(ghLog) ? cliRead(fs.readFileSync, fs, ghLog, 'utf8').split('\n').filter(Boolean) : []);
   // Upkeep's hold, set as the owner (no DEVTEAM_ROLE)
   const hold = (mode) => {
     const ownerEnv = { ...F.env() };

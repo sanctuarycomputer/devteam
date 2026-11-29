@@ -11,12 +11,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { json, write } from './lib/kit.mjs';
 import { fixture, SUP } from './lib/next-step-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const P = 'docs/devteam/project';
 const SELF = `${P}/self.md`;
 const STRAT = `${P}/strategy.md`;
 const EXT = `${P}/exterior.md`;
-const world = (f) => fs.readFileSync(new URL(`./fixtures/world/${f}`, import.meta.url), 'utf8');
+const world = (f) => cliRead(fs.readFileSync, fs, new URL(`./fixtures/world/${f}`, import.meta.url), 'utf8');
 const SELF_MD = world('self.md');
 const STRATEGY = world('strategy.md');
 const EXTERIOR_MD = world('exterior.md');
@@ -366,7 +367,7 @@ test('A12 focus 3 focus 4 the names rule\'s cases', withProject('exterior-names-
     refused('a longer word', 'Acme Storages');
     refused('a prefixed word', 'XAcme Storage');
     refused('a name nothing gives', 'Zentrix Labs');
-    W.writeTree(STRAT, `${fs.readFileSync(path.join(W.old, STRAT), 'utf8')}- It works with Zentrix Labs.\n`);
+    W.writeTree(STRAT, `${cliRead(fs.readFileSync, fs, path.join(W.old, STRAT), 'utf8')}- It works with Zentrix Labs.\n`);
     W.writeTree(EXT, onePlain('Zentrix Labs'));
     const r = W.run(['exterior', 'check']);
     assert.equal(r.status, 1, `A12 refused: named only in the branch's strategy\n${r.text}`);
@@ -379,7 +380,7 @@ test('A12 focus 3 focus 4 the names rule\'s cases', withProject('exterior-names-
     assert.equal(r.status, 0, `A12 warned: prose naming Zentrix exits 0\n${r.text}`);
     assert.match(r.out, /^warn: exterior\.md: "Zentrix" \(word\)/m, 'A12 warned: the word Zentrix');
     assert.doesNotMatch(r.out, NOT_NAMED, 'A12 prose is never checked by the heading rule');
-    W.onMain({ [STRAT]: `${fs.readFileSync(path.join(W.old, STRAT), 'utf8')}- Zentrix shops sell it.\n` }, 'strategy names Zentrix');
+    W.onMain({ [STRAT]: `${cliRead(fs.readFileSync, fs, path.join(W.old, STRAT), 'utf8')}- Zentrix shops sell it.\n` }, 'strategy names Zentrix');
     const a = run('Independent researchers', 'Zentrix customers are who it serves');
     assert.equal(a.status, 0, `A12 allowed: Zentrix with Zentrix in main's strategy\n${a.text}`);
     assert.doesNotMatch(a.out, /"Zentrix"/, `A12 allowed: no warning once main's strategy names Zentrix\n${a.out}`);
@@ -399,7 +400,7 @@ test('A12 focus 3 focus 4 the names rule\'s cases', withProject('exterior-names-
 }));
 
 // the live log's lines
-const logLines = (W) => { const d = path.join(W.old, 'docs/devteam/run/log'); return fs.existsSync(d) ? fs.readdirSync(d).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(d, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))) : []; };
+const logLines = (W) => { const d = path.join(W.old, 'docs/devteam/run/log'); return fs.existsSync(d) ? fs.readdirSync(d).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(d, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))) : []; };
 const namesActs = (W) => logLines(W).filter((o) => o.type === 'act' && o.class === 'names-checked');
 // the version 1 fixture with one more clause of prose, every word in the strategy (a version 1 draft)
 const REWORDED_V1 = EXTERIOR_MD.replace('locks notes in.', 'locks notes in, which researchers dislike.');
@@ -676,7 +677,7 @@ test('A14 A15 exterior-stale and exterior-missing', withProject('exterior-stale'
 }));
 
 // supervisor.md's Monitoring and Outside senses (kit-865): the world-model paragraphs and the section
-const SUPMD = fs.readFileSync(new URL('../docs/devteam/process/supervisor.md', import.meta.url), 'utf8');
+const SUPMD = cliRead(fs.readFileSync, fs, new URL('../docs/devteam/process/supervisor.md', import.meta.url), 'utf8');
 const MON = /\n### Monitoring\n([\s\S]*?)(?=\n#{2,3} )/.exec(SUPMD)?.[1] ?? '';
 const OUTSIDE = /\n## Outside senses\n([\s\S]*?)(?=\n## )/.exec(SUPMD)?.[1] ?? '';
 const monPara = (head) => new RegExp(`\\*\\*${re(head)}\\*\\*\\n([\\s\\S]*?)(?=\\n\\n|$)`).exec(MON)?.[1] ?? '';
@@ -743,7 +744,7 @@ test('kit-865 Monitoring and Outside senses: how the Self and the Exterior are k
   await t.test('KR23c the words the names rule quotes are the ones exterior check prints', () => {
     const quoted = bullet(draft, 'The names rule').match(/"(a top-level heading must be plain text[^"]*)"/);
     assert.ok(quoted, 'KR23c the names rule quotes exterior check\'s plain-text refusal');
-    assert.ok(fs.readFileSync(new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8').includes(quoted[1]), `KR23c devteam.mjs prints "${quoted[1]}"`);
+    assert.ok(cliRead(fs.readFileSync, fs, new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8').includes(quoted[1]), `KR23c devteam.mjs prints "${quoted[1]}"`);
   });
   await has('KR20 how a name is taken back', bullet(draft, 'Taking a name back'), [/stop using it at once and propose the strategy without it in any line/, /a heading naming it is refused and any other use is held: never clear it with `--names-checked`/, /raises `exterior-drift`/]);
   // the private and the public side of a finding, and what a public repo keeps out of everything tracked, logged or pushed

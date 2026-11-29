@@ -18,10 +18,11 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { kit, write } from './lib/kit.mjs';
 import { J, ARTS, sleep, INT, art, alive, fetchArgvOk, getJson, askRemote, remoteStatus, library, row, bytes, within, demand, snapshot, refsIn, dirsNamed, setup } from './lib/artifact-remote-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // S6 at its source: BRANCH_AT and ARTIFACT_AT read out of the script, as the server and the CLI hold them
 test('artifact remote safe: BRANCH_AT takes branch names git and a URL can carry safely, and ARTIFACT_AT takes origin:<branch>', () => {
-  const src = fs.readFileSync(path.join(kit, 'scripts/devteam.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts/devteam.mjs'), 'utf8');
   const decl = (name) => { const m = new RegExp(`^const ${name} = .*;$`, 'm').exec(src); assert.ok(m, `${name} is declared on one line`); return m[0]; };
   const ctx = vm.createContext({});
   vm.runInContext(`${decl('BRANCH_AT')}\n${decl('ARTIFACT_AT')}\nglobalThis.R = { BRANCH_AT, ARTIFACT_AT };`, ctx);

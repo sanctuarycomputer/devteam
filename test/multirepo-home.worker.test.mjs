@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { hasTmux, json, review, write } from './lib/kit.mjs';
 import { homeRecords, readyInHome, recordsFixture, SUP, VERIF } from './lib/multirepo-home-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // metrics 3 minutes on: past the grace merged-without-merge gives a merge just made (kit-808)
 const LATE = { NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent('const now = Date.now; Date.now = () => now() + 180000;')}` };
@@ -24,7 +25,7 @@ test('records in home: the worker\'s records worktree and prompt, review-worktre
       assert.equal(F.real(g(['rev-parse', '--path-format=absolute', '--git-common-dir'], rw)), F.real(path.join(old, '.git')), 'a worktree of home');
       assert.equal(g(['rev-parse', '--abbrev-ref', 'HEAD'], rw), 'ticket/console-03-c');
       assert.equal(g(['rev-parse', '--abbrev-ref', 'HEAD'], path.join(old, '.worktrees', 'console-03-c')), 'ticket/console-03-c');
-      const prompt = fs.readFileSync(path.join(old, 'docs/devteam/run/prompts/console-03-c.txt'), 'utf8');
+      const prompt = cliRead(fs.readFileSync, fs, path.join(old, 'docs/devteam/run/prompts/console-03-c.txt'), 'utf8');
       assert.match(prompt, /Keep its records \(spec, plan, verification, reviews\) under docs\/devteam\/project\/tickets\/console-03-c\/ in \S*\.worktrees\/records-console-03-c, a checkout of home on its branch ticket\/console-03-c/);
       assert.match(prompt, /"- Records: <full sha>"/);
       assert.doesNotMatch(prompt, /in this repo\./, "not the default's records line");

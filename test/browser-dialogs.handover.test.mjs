@@ -8,6 +8,7 @@ import path from 'node:path';
 import { canDrive, openChrome } from './lib/chrome.mjs';
 import { a, browser, ok, viewer, ws, within, readState, sleep } from './lib/browser-view-fixture.mjs';
 import { MARK, TEXT, dsite, dialogsFile, up, later, asked, LATER, s1Close, isDialog, hold, release, heldDialog, pageGot, allow, byHand } from './lib/browser-dialogs-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // CI's Node 22 and 24 jobs have Chrome: there the file must run, never skip.
 const mustRun = !!process.env.CI && Number(process.versions.node.split('.')[0]) >= 22;
@@ -255,9 +256,9 @@ test('H17 an answer dropped on a failed read leaves the dialog up, and the next 
 
 // the renderers below this test's own Chrome, from its state file's pid
 const renderersOf = (root) => {
-  const kids = (p) => fs.readdirSync('/proc').filter((x) => /^\d+$/.test(x)).filter((x) => { try { const st = fs.readFileSync(`/proc/${x}/stat`, 'utf8'); return Number(st.slice(st.lastIndexOf(')') + 2).split(' ')[1]) === p; } catch { return false; } }).map(Number);
+  const kids = (p) => fs.readdirSync('/proc').filter((x) => /^\d+$/.test(x)).filter((x) => { try { const st = cliRead(fs.readFileSync, fs, `/proc/${x}/stat`, 'utf8'); return Number(st.slice(st.lastIndexOf(')') + 2).split(' ')[1]) === p; } catch { return false; } }).map(Number);
   const all = (p) => kids(p).flatMap((k) => [k, ...all(k)]);
-  return all(root).filter((p) => { try { return fs.readFileSync(`/proc/${p}/cmdline`, 'utf8').includes('--type=renderer'); } catch { return false; } });
+  return all(root).filter((p) => { try { return cliRead(fs.readFileSync, fs, `/proc/${p}/cmdline`, 'utf8').includes('--type=renderer'); } catch { return false; } });
 };
 test('H25 its page gone, the view is told it ended', { ...opts, skip: !canDrive ? 'needs Chrome and Node 22+' : fs.existsSync('/proc') ? false : 'needs /proc' }, async () => {
   const { c, qid, d, n } = await heldDialog();

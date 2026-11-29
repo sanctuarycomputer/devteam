@@ -23,10 +23,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { PORTS, threadsFixture, hasTmux, until } from './lib/kit.mjs';
 // a box's operator store, its gateway key and a signed press (as test/operator-threads.*.test.mjs)
 import { machine } from './lib/operator-threads-fixture.mjs';
+import { gatewaySource } from './lib/gateway-source.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '..');
-const HUB_PAGE = path.join(repo, 'docs', 'devteam', 'dashboard', 'hub.html');
+const HUB_APP = path.join(repo, 'docs', 'devteam', 'apps', 'hub');
 delete process.env.DEVTEAM_CLAIM_TOKEN;
 const G = await import(pathToFileURL(path.join(repo, 'cloud', 'gateway.mjs')).href);
 const HUB = PORTS;
@@ -99,11 +101,11 @@ async function gateway(name, opts = {}) {
   fs.mkdirSync(uploadsDir, { recursive: true, mode: 0o750 });
   const logs = [];
   const dir = path.join(tmp, tag);
-  const g = G.createGateway({ publicUrl, dir, ttydPort: await freePort(), ttydPage, uploadsDir, hubPage: HUB_PAGE, log: (m) => logs.push(m), ...opts });
+  const g = G.createGateway({ publicUrl, dir, ttydPort: await freePort(), ttydPage, uploadsDir, hubApp: HUB_APP, log: (m) => logs.push(m), ...opts });
   await new Promise((r) => g.server.listen(port, '127.0.0.1', r));
   const token = /claim#([\w-]+)/.exec(logs.join('\n'))?.[1];
   const file = path.join(dir, 'state.json');
-  const state = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+  const state = () => JSON.parse(cliRead(fs.readFileSync, fs, file, 'utf8'));
   const write = (s) => { const t = `${file}.test.tmp`; fs.writeFileSync(t, JSON.stringify(s, null, 2), { mode: 0o600 }); fs.renameSync(t, file); };
   const raw = (method, route, { body, cookie = '', headers = {}, on = null } = {}) => new Promise((resolve, reject) => {
     const h = { host: on ? `${on}.${host}` : host, ...(method !== 'GET' ? { origin: on ? `http://${on}.${host}` : publicUrl, 'content-type': 'application/json' } : {}), ...(cookie ? { cookie } : {}), ...headers };
@@ -216,7 +218,7 @@ test('org-access A2: the owner makes an invite: a link shown once, only its hash
     assert.equal(s.invites[0].person, bea.id);
     assert.equal(r.json.expires, s.invites[0].expires);
     assert.ok(s.invites[0].expires >= before + DAY && s.invites[0].expires <= Date.now() + DAY, 'expires in 24 hours, epoch ms');
-    assert.ok(!fs.readFileSync(gw.file, 'utf8').includes(tok), 'the token is nowhere in the state');
+    assert.ok(!cliRead(fs.readFileSync, fs, gw.file, 'utf8').includes(tok), 'the token is nowhere in the state');
     assert.ok(!gw.logs.join('\n').includes(tok), 'nor in the gateway\'s log');
     // a second invite makes a second person and link, never the first's again
     const r2 = await owner.post('/auth/people/invite', { name: 'Cy' });
@@ -367,7 +369,7 @@ test('org-access A2: a claim link in a thread turn, answer or pane answer has it
   t.after(() => F.done());
   const tok = u(crypto.randomBytes(32));
   const link = `https://box.example.com/auth/claim#${tok}`;
-  const logText = () => fs.readdirSync(F.logDir).map((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8')).join('');
+  const logText = () => fs.readdirSync(F.logDir).map((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8')).join('');
   const pane = F.standIn();
   const P = { DEVTEAM_SUPERVISOR: pane.target };
   let thread = null;
@@ -410,7 +412,7 @@ test('org-access A2: a claim link in a thread turn, answer or pane answer has it
     const find = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? find(path.join(d, e.name)) : e.name === 'threads.jsonl' ? [path.join(d, e.name)] : []));
     const [store] = find(home);
     assert.ok(store, 'the operator\'s store was written');
-    const kept = fs.readFileSync(store, 'utf8');
+    const kept = cliRead(fs.readFileSync, fs, store, 'utf8');
     assert.ok(!kept.includes(tok), `threads.jsonl never holds the token: ${kept}`);
     assert.match(kept, /see https:\/\/box\.example\.com\/auth\/claim#…/);
   });
@@ -485,7 +487,7 @@ test('org-access A2: an invite on a box whose state predates people is stamped, 
     assert.equal(t.people.filter((p) => p.role === 'owner').length, 1, 'the owner\'s row is written with it');
     assert.equal(typeof t.peopleStamp, 'string', 'and the people list is stamped');
     // the next start: the same file, read by a new gateway
-    const again = G.createGateway({ publicUrl: gw.publicUrl, dir: gw.dir, ttydPort: await freePort(), ttydPage: path.join(tmp, 'pre-people-ttyd.html'), uploadsDir: fs.mkdtempSync(path.join(tmp, 'pre-people-up-')), hubPage: HUB_PAGE, log: () => {} });
+    const again = G.createGateway({ publicUrl: gw.publicUrl, dir: gw.dir, ttydPort: await freePort(), ttydPage: path.join(tmp, 'pre-people-ttyd.html'), uploadsDir: fs.mkdtempSync(path.join(tmp, 'pre-people-up-')), hubApp: HUB_APP, log: () => {} });
     again.server.close?.();
     assert.equal(gw.state().invites.length, 1, 'the invite survives the next start');
     assert.ok(!(gw.state().people.find((p) => p.role === 'owner').notices ?? []).some((n) => n.kind === 'people-reset'), 'with no reset notice');
@@ -508,8 +510,8 @@ test('org-access A2: invites and people stop at their caps', async () => {
 // kept by the operator's store word for word, so it still reads as the gateway's.
 const CLAIM_RULE = /const CLAIM_LINK = (\/.*\/[a-z]*);/;
 test('org-access A2: the gateway\'s and devteam.mjs\'s claim-link rules are one, and a press the gateway redacted still reads as signed', async () => {
-  const gwRule = CLAIM_RULE.exec(fs.readFileSync(path.join(repo, 'cloud', 'gateway.mjs'), 'utf8'))?.[1];
-  const dtRule = CLAIM_RULE.exec(fs.readFileSync(path.join(repo, 'docs', 'devteam', 'scripts', 'devteam.mjs'), 'utf8'))?.[1];
+  const gwRule = CLAIM_RULE.exec(gatewaySource())?.[1];
+  const dtRule = CLAIM_RULE.exec(cliRead(fs.readFileSync, fs, path.join(repo, 'docs', 'devteam', 'scripts', 'devteam.mjs'), 'utf8'))?.[1];
   assert.ok(gwRule, 'the gateway has the rule');
   assert.equal(dtRule, gwRule, 'devteam.mjs has the same rule');
   const tok = u(crypto.randomBytes(32));
@@ -527,7 +529,7 @@ test('org-access A2: an older gateway\'s raw press leaves no token in threads.js
   const M = machine({ box: true, starts: false });
   const r = M.press('thread-new', { text: `join at https://box.example.com/auth/claim#${tok}` });
   assert.equal(r.status === 0 || r.status === 3, true, r.stderr);
-  const raw = fs.readFileSync(`${M.dir}/threads.jsonl`, 'utf8');
+  const raw = cliRead(fs.readFileSync, fs, `${M.dir}/threads.jsonl`, 'utf8');
   const bodies = M.store().map((o) => (o.proof?.body ? Buffer.from(o.proof.body, 'base64').toString('utf8') : '')).join('\n');
   assert.ok(!raw.includes(tok), 'no line holds the token');
   assert.ok(!bodies.includes(tok), `no proof body holds it: ${bodies.slice(0, 200)}`);
@@ -772,7 +774,7 @@ test('org-access A5: an invite link signs nobody in until a passkey is made', as
 });
 
 test('org-access A5: only a finished sign-in method flow mints a session (the gateway\'s source)', () => {
-  const src = fs.readFileSync(path.join(repo, 'cloud', 'gateway.mjs'), 'utf8');
+  const src = gatewaySource();
   const from = src.indexOf('const finishFlow = async');
   const to = src.indexOf('const flowAnswer', from);
   assert.ok(from > 0 && to > from, 'finishFlow is found');

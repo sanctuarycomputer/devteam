@@ -16,6 +16,7 @@ import { canDrive, chromePath, openChrome } from './lib/chrome.mjs';
 import { monoFixture, dashboardOnFreePort, until, tmuxShim, sessionOf } from './lib/kit.mjs';
 import { startSites } from './lib/sites.mjs';
 import { validate, schema } from './fixtures/browser/check.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // CI's Node 22 and 24 jobs have Chrome: there the file must run, never skip.
 const mustRun = !!process.env.CI && Number(process.versions.node.split('.')[0]) >= 22;
@@ -48,7 +49,7 @@ function project(name, home) {
 // (a client waiting on stdin), or after 20 s, or once it is gone.
 async function idle(pid) {
   const sample = () => {
-    let st; try { st = fs.readFileSync(`/proc/${pid}/stat`, 'utf8'); } catch { return null; }
+    let st; try { st = cliRead(fs.readFileSync, fs, `/proc/${pid}/stat`, 'utf8'); } catch { return null; }
     const f = st.slice(st.lastIndexOf(')') + 2).split(' '); // state, ppid, …; utime and stime are 11 and 12
     return f[0] === 'Z' ? null : { state: f[0], cpu: Number(f[11]) + Number(f[12]) };
   };
@@ -135,7 +136,7 @@ function testBrowserPids() {
   if (!fs.existsSync('/proc')) return [];
   const pids = [];
   for (const d of fs.readdirSync('/proc').filter((x) => /^\d+$/.test(x))) {
-    let cmd; try { cmd = fs.readFileSync(`/proc/${d}/cmdline`, 'utf8'); } catch { continue; }
+    let cmd; try { cmd = cliRead(fs.readFileSync, fs, `/proc/${d}/cmdline`, 'utf8'); } catch { continue; }
     if (homes.some((h) => cmd.includes(`--user-data-dir=${path.join(h, '.devteam', 'browser')}${path.sep}`))) pids.push(Number(d));
   }
   return pids;
@@ -306,7 +307,7 @@ test('forget --profile removes another profile, refusing while a process carries
   // a process carrying the profile holds it
   const holder = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', '--', `--user-data-dir=${dir}`], { stdio: 'ignore' });
   try {
-    await until(() => fs.existsSync(`/proc/${holder.pid}/cmdline`) && fs.readFileSync(`/proc/${holder.pid}/cmdline`, 'utf8').includes(dir), 'the holder');
+    await until(() => fs.existsSync(`/proc/${holder.pid}/cmdline`) && cliRead(fs.readFileSync, fs, `/proc/${holder.pid}/cmdline`, 'utf8').includes(dir), 'the holder');
     const held = await cli(e, ['forget', '--profile', key]);
     assert.equal(held.status, 1, held.err);
     assert.match(held.err, new RegExp(String(holder.pid)));
@@ -326,7 +327,7 @@ test('S4a a process of another uid doesn\'t hold a profile', opts, async () => {
   fs.writeFileSync(path.join(dir, 'root.json'), JSON.stringify({ root: path.join(tmp, 'gone') }));
   const holder = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', '--', `--user-data-dir=${dir}`], { stdio: 'ignore' });
   try {
-    await until(() => fs.existsSync(`/proc/${holder.pid}/cmdline`) && fs.readFileSync(`/proc/${holder.pid}/cmdline`, 'utf8').includes(dir), 'the holder');
+    await until(() => fs.existsSync(`/proc/${holder.pid}/cmdline`) && cliRead(fs.readFileSync, fs, `/proc/${holder.pid}/cmdline`, 'utf8').includes(dir), 'the holder');
     const res = await cli(e, ['forget', '--profile', key], { DEVTEAM_TEST_BROWSER_UID: String(process.getuid() + 1) });
     assert.equal(res.status, 0, res.err);
     assert.equal(fs.existsSync(dir), false, 'the folder is gone');
@@ -353,9 +354,9 @@ test('unknown verbs print the usage line', opts, async () => {
 // Alive as the spec means it: kill(pid, 0) works and the process isn't a zombie.
 function alive(pid) {
   try { process.kill(pid, 0); } catch (err) { if (err.code !== 'EPERM') return false; }
-  try { const st = fs.readFileSync(`/proc/${pid}/stat`, 'utf8'); return st.slice(st.lastIndexOf(')') + 2)[0] !== 'Z'; } catch { return false; }
+  try { const st = cliRead(fs.readFileSync, fs, `/proc/${pid}/stat`, 'utf8'); return st.slice(st.lastIndexOf(')') + 2)[0] !== 'Z'; } catch { return false; }
 }
-const ppid = (pid) => { try { const st = fs.readFileSync(`/proc/${pid}/stat`, 'utf8'); return Number(st.slice(st.lastIndexOf(')') + 2).split(' ')[1]); } catch { return 0; } };
+const ppid = (pid) => { try { const st = cliRead(fs.readFileSync, fs, `/proc/${pid}/stat`, 'utf8'); return Number(st.slice(st.lastIndexOf(')') + 2).split(' ')[1]); } catch { return 0; } };
 const tmuxOf = (P, args, env = {}) => spawnSync('tmux', args, { encoding: 'utf8', env: { ...process.env, TMUX_TMPDIR: P.env.TMUX_TMPDIR, ...env } });
 const sessionName = (P) => sessionOf(P.old, P.name);
 // The project's dev~ windows: { name, pid, id }.
@@ -366,9 +367,9 @@ function devWindows(P) {
 }
 // Every control secret a test reads, for J2.
 const secrets = new Set();
-const readState = (P) => { const s = JSON.parse(fs.readFileSync(P.state, 'utf8')); if (s.control_secret) secrets.add(s.control_secret); return s; };
-const previewRec = (P, name) => JSON.parse(fs.readFileSync(path.join(P.old, 'docs', 'devteam', 'run', 'previews', `${name}.json`), 'utf8'));
-const cmdline = (pid) => fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean);
+const readState = (P) => { const s = JSON.parse(cliRead(fs.readFileSync, fs, P.state, 'utf8')); if (s.control_secret) secrets.add(s.control_secret); return s; };
+const previewRec = (P, name) => JSON.parse(cliRead(fs.readFileSync, fs, path.join(P.old, 'docs', 'devteam', 'run', 'previews', `${name}.json`), 'utf8'));
+const cmdline = (pid) => cliRead(fs.readFileSync, fs, `/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean);
 // Starts run one at a time across the file: T3's two chains run at once, and two projects' daemons
 // starting together can pick the same free view port before either binds it. ms is the start's own.
 let starting = Promise.resolve();
@@ -445,7 +446,7 @@ test('B1 Chrome runs in the preview window; D1 the profile folder; status while 
   assert.equal(p, w.pid, 'Chrome descends from the pane');
   // D1
   assert.equal(fs.statSync(a.profile).mode & 0o777, 0o700);
-  assert.equal(JSON.parse(fs.readFileSync(path.join(a.profile, 'root.json'), 'utf8')).root, fs.realpathSync(a.old));
+  assert.equal(JSON.parse(cliRead(fs.readFileSync, fs, path.join(a.profile, 'root.json'), 'utf8')).root, fs.realpathSync(a.old));
   const sj = await statusJson(a);
   assert.equal(sj.running, true);
   assert.equal(sj.held, null);
@@ -475,7 +476,7 @@ test('B2 Chrome\'s flags', opts, async () => {
 function groupOf(leader) {
   const pids = [];
   for (const d of fs.readdirSync('/proc').filter((x) => /^\d+$/.test(x))) {
-    try { const st = fs.readFileSync(`/proc/${d}/stat`, 'utf8'); if (Number(st.slice(st.lastIndexOf(')') + 2).split(' ')[2]) === leader) pids.push(Number(d)); } catch {}
+    try { const st = cliRead(fs.readFileSync, fs, `/proc/${d}/stat`, 'utf8'); if (Number(st.slice(st.lastIndexOf(')') + 2).split(' ')[2]) === leader) pids.push(Number(d)); } catch {}
   }
   return pids;
 }
@@ -491,7 +492,7 @@ function socketsOf(pid) {
   }
   return out;
 }
-const procNet = (f) => { try { return fs.readFileSync(`/proc/net/${f}`, 'utf8').split('\n').slice(1).map((l) => l.trim().split(/\s+/)).filter((c) => c.length > 1); } catch { return []; } };
+const procNet = (f) => { try { return cliRead(fs.readFileSync, fs, `/proc/net/${f}`, 'utf8').split('\n').slice(1).map((l) => l.trim().split(/\s+/)).filter((c) => c.length > 1); } catch { return []; } };
 
 test('S2 no DevTools port', opts, async () => {
   await liveA();
@@ -588,7 +589,7 @@ test('kit-805 a page\'s WebRTC sends nothing round the guard', opts, async () =>
     assert.equal((await cli(P, ['open', `http://127.0.0.1:${server.address().port}/blank`], env)).status, 0);
     assert.equal((await cli(P, ['stop'], env)).status, 0);
     await until(() => !alive(pid), 'Chrome gone, its net log written');
-    const text = fs.readFileSync(netLog, 'utf8');
+    const text = cliRead(fs.readFileSync, fs, netLog, 'utf8');
     let log; // one event a line; a Chrome that was killed leaves the list open, its last line cut
     try { log = JSON.parse(text); } catch { log = JSON.parse(`${text.slice(0, text.lastIndexOf('\n')).replace(/,$/, '')}]}`); }
     const jobs = new Set(Object.entries(log.constants.logEventTypes).filter(([k]) => /HOST_RESOLVER.*(JOB|TASK)|DNS_TRANSACTION/.test(k)).map(([, v]) => v));
@@ -658,7 +659,7 @@ test('E4 over the memory ceiling', opts, async () => {
 test('D4 a copied checkout is refused', opts, async () => {
   const rj = path.join(e.profile, 'root.json');
   fs.mkdirSync(e.profile, { recursive: true });
-  const had = fs.existsSync(rj) ? fs.readFileSync(rj) : null;
+  const had = fs.existsSync(rj) ? cliRead(fs.readFileSync, fs, rj) : null;
   try {
     fs.writeFileSync(rj, '{"root":"/elsewhere/x"}');
     const r = await cli(e, ['start']);
@@ -672,7 +673,7 @@ test('D4 a copied checkout is refused', opts, async () => {
     assert.equal(bad.status, 1, bad.out);
     assert.match(bad.err, /copied or moved checkout/);
     assert.ok(bad.err.includes(rj), bad.err);
-    assert.equal(fs.readFileSync(rj, 'utf8'), '{');
+    assert.equal(cliRead(fs.readFileSync, fs, rj, 'utf8'), '{');
     assert.deepEqual(devWindows(e), []);
   } finally { if (had) fs.writeFileSync(rj, had); else fs.rmSync(rj, { force: true }); }
 });
@@ -700,7 +701,7 @@ test('kit-811 a box: the daemon finds its own record, and its guard refuses the 
   try {
     await started(P, box);
     const s = readState(P);
-    const env = fs.existsSync('/proc') ? fs.readFileSync(`/proc/${s.daemon_pid}/environ`, 'utf8').split('\0') : null;
+    const env = fs.existsSync('/proc') ? cliRead(fs.readFileSync, fs, `/proc/${s.daemon_pid}/environ`, 'utf8').split('\0') : null;
     if (env) {
       assert.ok(env.includes(`DEVTEAM_PUBLIC_URL=${box.DEVTEAM_PUBLIC_URL}`), 'the daemon has the box\'s address');
       assert.ok(env.includes(`PORT=${s.view_port}`), 'the daemon\'s PORT is its view port');
@@ -768,7 +769,7 @@ function refOf(text, role, name) {
 // The dashboard log's lines (B4 to B6: a request that reached the dashboard may add one).
 // It logs starts, signals and errors, never a request, so the stand-in's count is what bites; the
 // log is read once its start-up lines have settled, and a line added is shown (it holds no secret).
-const dashLog = () => { try { return fs.readFileSync(path.join(a.old, 'docs', 'devteam', 'run', 'dashboard.log'), 'utf8').split('\n'); } catch { return []; } };
+const dashLog = () => { try { return cliRead(fs.readFileSync, fs, path.join(a.old, 'docs', 'devteam', 'run', 'dashboard.log'), 'utf8').split('\n'); } catch { return []; } };
 const dashLines = () => dashLog().length;
 const dashSame = (before) => assert.equal(dashLines(), before, `the dashboard's log is unchanged: ${dashLog().slice(before - 1).join(' | ').slice(0, 400)}`);
 async function dashboard() {
@@ -1067,13 +1068,13 @@ test('A7 screenshot', opts, async () => {
   const f = await shot(a);
   assert.equal(path.dirname(f), shots);
   assert.match(path.basename(f), /\.png$/);
-  assert.deepEqual(fs.readFileSync(f).subarray(0, 8), PNG);
+  assert.deepEqual(cliRead(fs.readFileSync, fs, f).subarray(0, 8), PNG);
   assert.equal(fs.statSync(f).mode & 0o777, 0o600);
   // --out, resolved by the client from its own cwd
   const where = fs.mkdtempSync(path.join(tmp, 'out-'));
   const g = await shot(a, ['--out', 'x.png'], where);
   assert.equal(g, path.join(where, 'x.png'));
-  assert.deepEqual(fs.readFileSync(g).subarray(0, 8), PNG);
+  assert.deepEqual(cliRead(fs.readFileSync, fs, g).subarray(0, 8), PNG);
   assert.equal(fs.statSync(g).mode & 0o777, 0o600);
   // a shot older than a day goes before the next capture
   const old = path.join(shots, 'old.png');
@@ -1095,7 +1096,7 @@ test('C3 no glyphs in the screenshot', opts, async () => {
   try {
     const pg = await ch.newPage();
     // distinct colours in x 24 to 316 of each box (4 px in from its edges)
-    const [pw, plain] = await pg.ev(`new Promise((res, rej) => { const i = new Image(); i.onload = () => { const c = document.createElement('canvas'); c.width = i.width; c.height = i.height; const x = c.getContext('2d'); x.drawImage(i, 0, 0); const n = (y0, y1) => { const d = x.getImageData(24, y0, 292, y1 - y0).data; const s = new Set(); for (let k = 0; k < d.length; k += 4) s.add(d[k] + ',' + d[k + 1] + ',' + d[k + 2] + ',' + d[k + 3]); return s.size; }; res([n(24, 56), n(104, 136)]); }; i.onerror = () => rej(new Error('not a PNG')); i.src = 'data:image/png;base64,${fs.readFileSync(f).toString('base64')}'; })`);
+    const [pw, plain] = await pg.ev(`new Promise((res, rej) => { const i = new Image(); i.onload = () => { const c = document.createElement('canvas'); c.width = i.width; c.height = i.height; const x = c.getContext('2d'); x.drawImage(i, 0, 0); const n = (y0, y1) => { const d = x.getImageData(24, y0, 292, y1 - y0).data; const s = new Set(); for (let k = 0; k < d.length; k += 4) s.add(d[k] + ',' + d[k + 1] + ',' + d[k + 2] + ',' + d[k + 3]); return s.size; }; res([n(24, 56), n(104, 136)]); }; i.onerror = () => rej(new Error('not a PNG')); i.src = 'data:image/png;base64,${cliRead(fs.readFileSync, fs, f).toString('base64')}'; })`);
     assert.equal(pw, 1, 'the password box is one colour');
     assert.ok(plain > 1, 'the control: the text box has glyphs');
   } finally { await ch.close(); }
@@ -1126,7 +1127,7 @@ test('RF-e a screenshot of megabytes comes through the pipe whole', opts, async 
   const f = path.join(tmp, 'noise.png');
   const r = await cli(a, ['screenshot', '--out', f]);
   assert.equal(r.status, 0, `screenshot exited ${r.status}: ${r.err}`);
-  const b = fs.readFileSync(f);
+  const b = cliRead(fs.readFileSync, fs, f);
   assert.deepEqual(b.subarray(0, 8), PNG);
   assert.ok(b.length > 1000000, `${b.length} bytes`);
 });

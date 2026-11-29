@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { firstId, RATE, SUP, TEXTS, YN } from './lib/answer-words-fixture.mjs';
 import { freePort, pastDeadline, startDashboard, threadsFixture, until, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const OUTCOME_MAX = 300;
 
@@ -22,7 +23,7 @@ function fixture(t, name) {
   // the owner's "Ask about this": a thread whose subject is the question
   const about = (q, words = 'Tell me more about this') => F.owner(['thread', 'new', words, '--subject', JSON.stringify({ kind: 'item', ref: `question:${q}` })]).split('\n')[0];
   const show = (id) => JSON.parse(F.owner(['thread', 'show', id, '--json']));
-  const lines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).sort((a, b) => a.at.localeCompare(b.at));
+  const lines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).sort((a, b) => a.at.localeCompare(b.at));
   const answerLine = (q) => lines().filter((l) => l.id === q && l.op === 'set' && l.by === 'owner' && l.answer !== undefined).pop();
   const setsOn = (id) => lines().filter((l) => l.id === id && l.op === 'set');
   const resolvedObs = (id) => lines().filter((l) => l.type === 'observation' && l.kind === 'thread-resolved' && l.subject === `thread:${id}`);
@@ -264,8 +265,8 @@ test('answer leaves threads: chat, a default, a turn in another thread, a withdr
   write(during, `import fs from 'node:fs';\nimport { spawnSync } from 'node:child_process';\nfs.readFileSync(0);\nconst r = spawnSync(process.execPath, ['${path.join(F.old, 'docs/devteam/scripts/devteam.mjs')}', ...JSON.parse(fs.readFileSync('${given}', 'utf8'))], { cwd: '${F.old}', env: { ...process.env, DEVTEAM_ROLE: 'supervisor' }, encoding: 'utf8' });\nprocess.stdout.write(r.stdout + r.stderr);\nprocess.exit(r.status ?? 1);\n`);
   const sf = path.join(F.old, 'docs/devteam/project/settings.md');
   const sink = `${process.execPath} ${during}`;
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"gates": {}', `"gates": {}, "secret_commands": [${JSON.stringify(sink)}]`));
-  write(path.join(F.old, '.gitignore'), `${fs.readFileSync(path.join(F.old, '.gitignore'), 'utf8')}secrets/\n`);
+  fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"gates": {}', `"gates": {}, "secret_commands": [${JSON.stringify(sink)}]`));
+  write(path.join(F.old, '.gitignore'), `${cliRead(fs.readFileSync, fs, path.join(F.old, '.gitignore'), 'utf8')}secrets/\n`);
   F.g(['add', '-A'], F.old);
   F.g(['commit', '-qm', 'a sink that answers'], F.old);
   F.g(['push', '-q', 'origin', 'main'], F.old);

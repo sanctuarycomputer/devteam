@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { threadsFixture } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('an owner answer stays unread, is in the opening prompt and raises owner-unread, until the supervisor acks it', () => {
   const F = threadsFixture('owner-unread');
@@ -34,7 +35,7 @@ test('an owner answer stays unread, is in the opening prompt and raises owner-un
     // a line from twenty minutes ago that reached this machine only now (synced late): unread too,
     // and old enough to raise the finding. The floor is put back an hour so the line is above it.
     const cf = path.join(F.old, 'docs/devteam/run/owner-cursor.json');
-    const c = JSON.parse(fs.readFileSync(cf, 'utf8'));
+    const c = JSON.parse(cliRead(fs.readFileSync, fs, cf, 'utf8'));
     fs.writeFileSync(cf, JSON.stringify({ ...c, floor: new Date(Date.now() - 3600000).toISOString() }));
     F.hand('owner', { type: 'thread', title: 'An old one from while you were away' }, 20 * 60000);
     const f = finding();
@@ -101,7 +102,7 @@ test('owner-unread: the first supervisor line pins the floor, and lines sharing 
     // a line synced in late, stamped before the listed one, arriving between unread and ack: acking
     // the listed line leaves it unread (ack names lines, never a range)
     // the floor put back an hour, as a cursor a day old would be, so a line from half an hour ago is above it
-    { const c0 = JSON.parse(fs.readFileSync(cf, 'utf8')); fs.writeFileSync(cf, JSON.stringify({ ...c0, floor: new Date(Date.now() - 3600000).toISOString() })); }
+    { const c0 = JSON.parse(cliRead(fs.readFileSync, fs, cf, 'utf8')); fs.writeFileSync(cf, JSON.stringify({ ...c0, floor: new Date(Date.now() - 3600000).toISOString() })); }
     const listedNow = F.hand('owner', { type: 'thread', title: 'Listed' }, 0);
     const shownNow = unread();
     assert.deepEqual(shownNow.map((x) => x.id), [listedNow]);
@@ -118,7 +119,7 @@ test('owner-unread: the first supervisor line pins the floor, and lines sharing 
     assert.ok(unread().map((x) => x.id).includes(tid2), 'the owner\'s line survives a lost cursor');
     ackListed();
     // the acked list stays bounded: keys under the floor are dropped
-    const c = JSON.parse(fs.readFileSync(cf, 'utf8'));
+    const c = JSON.parse(cliRead(fs.readFileSync, fs, cf, 'utf8'));
     assert.ok(c.acked.every((k) => k.split('|')[0] > c.floor));
   } finally { F.done(); }
 });

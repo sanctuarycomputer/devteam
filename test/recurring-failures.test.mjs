@@ -15,6 +15,7 @@ import path from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { monoFixture, write, kit, line, PORTS, bareProject, dashboardOnFreePort } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const PROJ = 'docs/devteam/project';
@@ -24,8 +25,8 @@ const T_OUT = 120000;
 const DAY = 86400000;
 const HOUR = 3600000;
 const FX = path.join(kit, '..', '..', 'test', 'fixtures', 'recurring');
-const DASH = JSON.parse(fs.readFileSync(path.join(FX, 'dashboard.json'), 'utf8'));
-const PEEK_FX = JSON.parse(fs.readFileSync(path.join(FX, 'peek.json'), 'utf8'));
+const DASH = JSON.parse(cliRead(fs.readFileSync, fs, path.join(FX, 'dashboard.json'), 'utf8'));
+const PEEK_FX = JSON.parse(cliRead(fs.readFileSync, fs, path.join(FX, 'peek.json'), 'utf8'));
 const CHROME = { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket' };
 const J = JSON.stringify;
 const clone = (x) => JSON.parse(J(x));
@@ -52,7 +53,7 @@ function setup(name, jobs) {
   const dt = (args, extra = {}) => { const r = spawnSync(process.execPath, [DT, ...args], { cwd: old, env: env(extra), encoding: 'utf8', timeout: T_OUT }); return { status: r.status, out: (r.stdout ?? '').trim(), err: (r.stderr ?? '').trim(), text: `${r.stdout ?? ''}\n${r.stderr ?? ''}` }; };
   const ok = (args, extra) => { const r = dt(args, extra); assert.equal(r.status, 0, `${args.join(' ')}: ${r.text}`); return r.out; };
   const logDir = path.join(old, RUN, 'log');
-  const allLines = () => (fs.existsSync(logDir) ? fs.readdirSync(logDir) : []).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+  const allLines = () => (fs.existsSync(logDir) ? fs.readdirSync(logDir) : []).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
   const obs = (kind, name) => allLines().filter((l) => l.type === 'observation' && l.kind === kind && (!name || l.subject === `recurring:${name}`)).sort((a, b) => a.at.localeCompare(b.at));
   // a line as `by` would have written it at ms, in its writer's file
   let n = 0;
@@ -77,7 +78,7 @@ function setup(name, jobs) {
   // main's jobs changed by a plain commit, pushed (now, or dated at ms)
   const onMain = (fn, ms = Date.now()) => {
     const file = path.join(old, JOBS);
-    const jobsNow = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const jobsNow = JSON.parse(cliRead(fs.readFileSync, fs, file, 'utf8'));
     fn(jobsNow);
     write(file, `${JSON.stringify(jobsNow, null, 2)}\n`);
     g(['add', '-A']);
@@ -103,7 +104,7 @@ function setup(name, jobs) {
 // The consumed contract's shapes, copied from test/recurring-contract.test.mjs (REGISTERED { qid, at } or
 // null since kit-168's contract commit), so a later contract change shows here as a failure; schemaErrors is
 // cut from the kit's own source.
-const SRC = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+const SRC = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
 const schemaErrors = new Function(`${/\nconst asList = .*\n/.exec(SRC)[0]}${/\nfunction schemaErrors\(schema, value, where\) \{[\s\S]*?\n\}\n/.exec(SRC)[0]}; return schemaErrors;`)();
 const ISO = '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$';
 const str = { type: 'string' };
@@ -683,7 +684,7 @@ test("A8r: a job removed from main keeps its runs in the heartbeat", () => {
 // ===== A9: the docs =====
 
 test('A9: supervisor.md documents the findings, their fixes and recurring ticket', () => {
-  const md = fs.readFileSync(path.join(kit, 'process', 'supervisor.md'), 'utf8');
+  const md = cliRead(fs.readFileSync, fs, path.join(kit, 'process', 'supervisor.md'), 'utf8');
   const s = md.slice(md.indexOf('\n## Recurring jobs'), md.indexOf('\n## 4.'));
   for (const w of ['recurring-failing', 'recurring-stale', 'recurring-invalid', 'recurring ticket', 'recurring-failed', 'recurring-recovered']) assert.ok(s.includes(w), `Recurring jobs names ${w}`);
 });
@@ -856,7 +857,7 @@ test('A11f: a run of 2 seconds still starts 2 seconds before its line', () => {
 
 // kit-168 final-3 F1, final-3b F1 F2: the recurring-failing bullet's ack sits beside the fix, and the
 // way to take up a held or merged fix ticket names the steps that work
-const failingBullet = () => /\n- \*\*`recurring-failing`\*\*[^\n]*/.exec(fs.readFileSync(path.join(kit, 'process', 'supervisor.md'), 'utf8'))?.[0] ?? '';
+const failingBullet = () => /\n- \*\*`recurring-failing`\*\*[^\n]*/.exec(cliRead(fs.readFileSync, fs, path.join(kit, 'process', 'supervisor.md'), 'utf8'))?.[0] ?? '';
 
 test("A11g: supervisor.md's recurring-failing bullet puts the ack right after the recurring ticket fix, before the held fix ticket", () => {
   const b = failingBullet();

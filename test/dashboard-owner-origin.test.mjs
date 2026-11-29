@@ -13,6 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { PORTS, bareProject, dashboardOnFreePort, until } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 
@@ -39,15 +40,15 @@ async function fixture(t, name, offset) {
   // every log line, from both log folders
   const logDirs = [path.join(root, 'docs/devteam/run/log'), path.join(root, 'docs/devteam/project/log')];
   const logFiles = () => logDirs.flatMap((d) => (fs.existsSync(d) ? fs.readdirSync(d).filter((f) => f.endsWith('.jsonl')).map((f) => path.join(d, f)) : []));
-  const logHash = () => crypto.createHash('sha256').update(logFiles().sort().map((f) => `${f}\0${fs.readFileSync(f, 'utf8')}`).join('\0')).digest('hex');
-  const lines = () => logFiles().flatMap((f) => fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+  const logHash = () => crypto.createHash('sha256').update(logFiles().sort().map((f) => `${f}\0${cliRead(fs.readFileSync, fs, f, 'utf8')}`).join('\0')).digest('hex');
+  const lines = () => logFiles().flatMap((f) => cliRead(fs.readFileSync, fs, f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
   return { root, dt, dash, port, B, Q, Q2, G, T, logHash, lines, later };
 }
 
 // The action names, read from the dashboard's own source (dashboardActions' ACTIONS table), so an
 // action added later is covered here without anyone remembering to.
 function actionNames(root) {
-  const src = fs.readFileSync(path.join(root, 'docs/devteam/scripts/devteam.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(root, 'docs/devteam/scripts/devteam.mjs'), 'utf8');
   const start = src.indexOf('  const ACTIONS = {\n', src.indexOf('function dashboardActions()'));
   const end = src.indexOf('\n  };\n', start);
   assert.ok(start > 0 && end > start, 'the ACTIONS table in devteam.mjs');

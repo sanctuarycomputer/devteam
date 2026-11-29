@@ -11,6 +11,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { kit, line, write, json, monoFixture } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('credentials never enter settings or the log: userinfo refused, and remotes redacted wherever they are echoed', () => {
   const F = monoFixture('creds');
@@ -37,7 +38,7 @@ test('credentials never enter settings or the log: userinfo refused, and remotes
     const f = json(ok(old, ['metrics', '--json'])).findings.find((x) => x.kind === 'link-unreachable');
     assert.match(f.detail, /is a checkout of https:\/\/github\.com\/me\/fork-console\.git, not usbclub\/console/);
     const logDir = path.join(old, 'docs/devteam/run/log');
-    const all = fs.readdirSync(logDir).map((x) => fs.readFileSync(path.join(logDir, x), 'utf8')).join('');
+    const all = fs.readdirSync(logDir).map((x) => cliRead(fs.readFileSync, fs, path.join(logDir, x), 'utf8')).join('');
     assert.match(all, /link-unreachable/);
     assert.doesNotMatch(all, /ghp_SECRET|hunter2|ghp_TOKEN/, 'no credential reaches the log');
     // a credentialed remote pushed straight to main, its password holding a
@@ -50,7 +51,7 @@ test('credentials never enter settings or the log: userinfo refused, and remotes
     ok(old, ['ticket', 'add', 'web-01-leak', '--json', JSON.stringify({ title: 'x', feature: 'chores', component: 'web', kind: 'chore', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: ['web/**'], done_when: ['the web suite passes'], notes: 'n' })], SUP);
     ok(old, ['ask', '--question', 'Is the leak repo still used?', '--recommendation', 'yes', '--links', JSON.stringify([{ title: 'Leak', link: 'leak' }])], SUP);
     const secret = /ghp_AB|SECRET9/;
-    const log2 = fs.readdirSync(logDir).map((x) => fs.readFileSync(path.join(logDir, x), 'utf8')).join('');
+    const log2 = fs.readdirSync(logDir).map((x) => cliRead(fs.readFileSync, fs, path.join(logDir, x), 'utf8')).join('');
     assert.match(log2, /clone https:\/\/github\.com\/me\/leak\.git/, 'the fix hint names the remote, redacted');
     assert.doesNotMatch(log2, secret, 'the fix hint carries no credential');
     const prompt = ok(old, ['prompt', 'worker', 'web-01-leak']);
@@ -134,7 +135,7 @@ test('a credentialed url never reaches a question: orient redacts it in its prop
     const r = run(old, ['ask', '--question', 'Which is the source of truth?', '--links', JSON.stringify([{ title: 'Designs', url: 'https://tok:ghp_ZZSECRET@other.test/d' }])], SUP);
     assert.notEqual(r.status, 0, r.out);
     assert.match(r.err, /--links: .*carries credentials; credentials never go in settings or the log/);
-    assert.doesNotMatch(fs.readdirSync(logDir).map((x) => fs.readFileSync(path.join(logDir, x), 'utf8')).join('').split('\n').filter((l) => l.includes('"question"')).join('\n'), /ghp_ZZSECRET/, 'no question logged it');
+    assert.doesNotMatch(fs.readdirSync(logDir).map((x) => cliRead(fs.readFileSync, fs, path.join(logDir, x), 'utf8')).join('').split('\n').filter((l) => l.includes('"question"')).join('\n'), /ghp_ZZSECRET/, 'no question logged it');
   } finally { F.done(); }
 });
 
@@ -183,7 +184,7 @@ test("orient's proposed commands are shell-safe: every value single-quoted, so p
 });
 
 test('parseArgs: --key=value carries a value that starts with --; every other form parses as before', () => {
-  const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
   const i = src.indexOf('/* args start */'), j = src.indexOf('/* args end */');
   assert.ok(i >= 0 && j > i, 'parseArgs is marked in devteam.mjs');
   const parseArgs = vm.runInContext(`${src.slice(i, j)}\n;parseArgs`, vm.createContext({}));

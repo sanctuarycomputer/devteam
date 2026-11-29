@@ -17,8 +17,9 @@ import http from 'node:http';
 import zlib from 'node:zlib';
 import { spawn } from 'node:child_process';
 import { GITHUB_REPO, packName, releaseUrl } from './lib/fake-registry.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
-const SRC = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+const SRC = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-package-pin-'));
 after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 let n = 0;
@@ -44,7 +45,7 @@ function instance(name, { syncOn = false } = {}) {
   const root = bareProject(base, 'pkg');
   if (syncOn) {
     const f = path.join(root, 'docs', 'devteam', 'scripts', 'devteam.mjs');
-    assert.equal(fs.readFileSync(f, 'utf8').split('const SYNC_PINS = true;').length, 2, 'the kit declares SYNC_PINS true, once');
+    assert.equal(cliRead(fs.readFileSync, fs, f, 'utf8').split('const SYNC_PINS = true;').length, 2, 'the kit declares SYNC_PINS true, once');
   }
   const g = (args, cwd = root) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin]);
@@ -63,11 +64,11 @@ function instance(name, { syncOn = false } = {}) {
     const r = spawnSync(process.execPath, [path.join(kitDir, 'scripts', 'devteam.mjs'), ...args], { cwd, env, encoding: 'utf8', timeout: 300000 });
     return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
   };
-  const pair = (dir = kitDir) => Object.fromEntries(PAIR.map((f) => [f, fs.existsSync(path.join(dir, f)) ? fs.readFileSync(path.join(dir, f), 'utf8') : null]));
+  const pair = (dir = kitDir) => Object.fromEntries(PAIR.map((f) => [f, fs.existsSync(path.join(dir, f)) ? cliRead(fs.readFileSync, fs, path.join(dir, f), 'utf8') : null]));
   const observations = () => {
     const dir = path.join(kitDir, 'run', 'log');
     if (!fs.existsSync(dir)) return [];
-    return fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(dir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((o) => o.type === 'observation');
+    return fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(dir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((o) => o.type === 'observation');
   };
   const findings = (env) => {
     const r = dt(['metrics', '--json'], env);
@@ -77,7 +78,7 @@ function instance(name, { syncOn = false } = {}) {
   // main's settings with one key set, committed and pushed
   const settle = (key, value) => {
     const f = path.join(root, 'docs/devteam/project/settings.md');
-    const txt = fs.readFileSync(f, 'utf8');
+    const txt = cliRead(fs.readFileSync, fs, f, 'utf8');
     const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
     const j = JSON.parse(m[1]);
     j[key] = value;
@@ -110,7 +111,7 @@ test('C1 package pin <tag> writes the pair packagePinPair makes from the registr
     assert.match(I.pair()['package.json'], /"layout": 2/, 'C1 v1.0.0 is layout 2, from its manifest');
     // the kit-952 fixture pair for 0.101.0 is the same bytes
     I.dt(['package', 'pin', 'v0.101.0'], env);
-    for (const f of PAIR) assert.equal(I.pair()[f], fs.readFileSync(path.join(FIXTURES, 'pin', f), 'utf8'), `C1 ${f} for v0.101.0 is the fixture's`);
+    for (const f of PAIR) assert.equal(I.pair()[f], cliRead(fs.readFileSync, fs, path.join(FIXTURES, 'pin', f), 'utf8'), `C1 ${f} for v0.101.0 is the fixture's`);
   } finally { await reg.close(); }
 });
 
@@ -350,7 +351,7 @@ test('C10 docs/devteam/.gitignore holds .kit beside run/: a file under .kit and 
   fs.symlinkSync(scratch('elsewhere'), path.join(I.kitDir, '.kit'));
   assert.ok(ignored('docs/devteam/.kit'), 'C10 a symlink named .kit is ignored too');
   // and the kit's own file says it in those words
-  const lines = fs.readFileSync(path.join(kit, '.gitignore'), 'utf8').split('\n');
+  const lines = cliRead(fs.readFileSync, fs, path.join(kit, '.gitignore'), 'utf8').split('\n');
   assert.ok(lines.includes('run/'), 'C10 run/ is still there');
   assert.ok(lines.includes('.kit'), 'C10 the line is .kit, with no slash');
 });
@@ -360,7 +361,7 @@ test('C10 docs/devteam/.gitignore holds .kit beside run/: a file under .kit and 
 // v<version> through githubAsset, reads it with packManifest, and writes packagePinPair's GitHub form.
 // Checks are numbered as in the ticket's spec (G1 to G8).
 const sri = (b) => `sha512-${crypto.createHash('sha512').update(b).digest('base64')}`;
-const tgzOf = (v) => fs.readFileSync(path.join(FIXTURES, 'registry', `devteam-${v}.tgz`));
+const tgzOf = (v) => cliRead(fs.readFileSync, fs, path.join(FIXTURES, 'registry', `devteam-${v}.tgz`));
 const assetPath = (version, repo = GITHUB_REPO) => `/${repo}/releases/download/v${version}/${packName(NAME, version)}`;
 // the pair a GitHub-form pin of these bytes is
 const ghPair = (version, bytes, layout, repo = GITHUB_REPO) => ({ ...packagePinPair({ name: NAME, version, integrity: sri(bytes), resolved: releaseUrl(repo, version, packName(NAME, version)), layout }) });
@@ -532,7 +533,7 @@ test('G4 package_source and upstream_repo are read from main\'s settings, never 
     assert.equal(o?.detail, 'package pin v0.101.0: pinned @sanctuarycomputer/devteam@0.101.0, layout 1', 'G4 the npm form\'s package-pinned detail is today\'s');
     // package_source unset on main: the default, npm, asking GitHub nothing
     const U = instance('g4-unset');
-    const block = /```json devteam\s*\n([\s\S]*?)\n```/.exec(fs.readFileSync(path.join(U.root, 'docs/devteam/project/settings.md'), 'utf8'))[1];
+    const block = /```json devteam\s*\n([\s\S]*?)\n```/.exec(cliRead(fs.readFileSync, fs, path.join(U.root, 'docs/devteam/project/settings.md'), 'utf8'))[1];
     assert.equal('package_source' in JSON.parse(block), false, 'G4 a fresh instance\'s main sets no package_source');
     asked = ghAsked(reg).length;
     r = U.dt(['package', 'pin', 'v0.101.0'], reg.env(U.clean));

@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { threadsFixture, multiFixture, write, json } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('a repo link approved by the owner lands under any chore slug, still only as the question showed it', () => {
   const F = multiFixture('link-any-slug');
@@ -12,7 +13,7 @@ test('a repo link approved by the owner lands under any chore slug, still only a
   const add = ['link', 'add', 'docs', '--kind', 'repo', '--remote', 'usbclub/docs', '--title', 'Docs site', '--main_branch', 'trunk'];
   const canon = (v) => (Array.isArray(v) ? `[${v.map(canon).join(',')}]` : v && typeof v === 'object' ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canon(v[k])}`).join(',')}}` : JSON.stringify(v));
   const hash = (e) => `sha256:${crypto.createHash('sha256').update(canon(e)).digest('hex')}`;
-  const linksAt = (f) => JSON.parse(/```json devteam\s*\n([\s\S]*?)\n```/.exec(fs.readFileSync(f, 'utf8'))[1]).links;
+  const linksAt = (f) => JSON.parse(/```json devteam\s*\n([\s\S]*?)\n```/.exec(cliRead(fs.readFileSync, fs, f, 'utf8'))[1]).links;
   try {
     const qid = /q-[0-9]+-[0-9]+-supervisor/.exec(okIn(old, add, SUP))[0];
     okIn(old, ['answer', qid, 'yes']);

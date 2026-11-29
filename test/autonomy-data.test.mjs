@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fleetFixture, json, line, dashboardOnFreePort } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const DAY = 86400000;
 const HOUR = 3600000;
@@ -270,7 +271,7 @@ test('trust: each step capped as rungFor caps it', (t) => {
     // merging releases (incident-fix waits on release-production), and new-feature's ceiling lowered
     // below its start
     const sf = path.join(F.old, 'docs/devteam/project/settings.md');
-    const text = fs.readFileSync(sf, 'utf8');
+    const text = cliRead(fs.readFileSync, fs, sf, 'utf8');
     const m = /```json devteam\s*\n([\s\S]*?)\n```/.exec(text);
     fs.writeFileSync(sf, text.replace(m[1], JSON.stringify({ ...JSON.parse(m[1]), release: 'merge', autonomy_ceilings: { 'new-feature': 1 } }, null, 2)));
     F.g(['add', '-A'], F.old);
@@ -302,7 +303,7 @@ test('trust: each step capped as rungFor caps it', (t) => {
 // Sensors in place, committed and pushed (main's settings apply), with their state files.
 function sensorsFixture(F, sensors, states) {
   const sf = path.join(F.old, 'docs/devteam/project/settings.md');
-  const text = fs.readFileSync(sf, 'utf8');
+  const text = cliRead(fs.readFileSync, fs, sf, 'utf8');
   const m = /```json devteam\s*\n([\s\S]*?)\n```/.exec(text);
   const j = JSON.parse(m[1]);
   j.sensors = sensors;
@@ -333,7 +334,7 @@ test('senses: needed, has, working and the missing named', () => {
     const q = hand('supervisor', { type: 'question', kind: 'owner-action', question: 'Post the token post reads?', sensor: 'post', secrets: [{ name: 'POST', sink: 'file:post' }] }, Date.now() - 2 * HOUR);
     hand('owner', { type: 'question', op: 'set', id: q, secrets_posted: [{ name: 'POST' }] }, Date.now() - HOUR);
     F.ok(F.old, ['sensor', 'discover', '--json']);
-    const cache = json(fs.readFileSync(cacheFile(F), 'utf8'));
+    const cache = json(cliRead(fs.readFileSync, fs, cacheFile(F), 'utf8'));
     assert.ok(cache.missing.includes('sentry') && cache.proposals.includes('sentry'), JSON.stringify(cache));
     assert.deepEqual(cache.outside, []);
     assert.deepEqual([...cache.sensors].sort(), ['fake', 'post', 'tok', 'web']);
@@ -368,7 +369,7 @@ test('senses with no discovery, or a malformed one', () => {
     fs.writeFileSync(cacheFile(F), JSON.stringify(good));
     assert.deepEqual(autonomy(F).senses.names.needed, ['sentry', 'tok', 'web']);
     // every discover writes it: text, and --record as the supervisor; a refused --record writes nothing
-    const fresh = (when) => { const c = json(fs.readFileSync(cacheFile(F), 'utf8')); assert.ok(c.at > when, `${c.at} after ${when}`); assert.deepEqual([...c.sensors].sort(), ['tok', 'web']); };
+    const fresh = (when) => { const c = json(cliRead(fs.readFileSync, fs, cacheFile(F), 'utf8')); assert.ok(c.at > when, `${c.at} after ${when}`); assert.deepEqual([...c.sensors].sort(), ['tok', 'web']); };
     fs.rmSync(cacheFile(F));
     let t0 = new Date().toISOString();
     F.ok(F.old, ['sensor', 'discover']);

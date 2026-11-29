@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { until } from './lib/kit.mjs';
 import { TICKET, stamp, fixture, phaseLine, startWait, untilLine } from './lib/wait-trace.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // Between snapshots wait looks at run/log every second (WAIT_PEEK_MS): an owner line written
 // mid-sleep ends it within 2 s, with no snapshot (so no metrics child) after the startup one. The
@@ -66,7 +67,7 @@ test("a look reads only the owner's and the supervisor's files, as the log is re
       return [T, U];
     });
     assert.match(out, /a thread: thread list --waiting/);
-    const since = Number(fs.readFileSync(path.join(X.F.old, 'docs/devteam/run/wait-since'), 'utf8'));
+    const since = Number(cliRead(fs.readFileSync, fs, path.join(X.F.old, 'docs/devteam/run/wait-since'), 'utf8'));
     assert.equal(since, w.lines()[0].at, "wait-since is the startup snapshot's time, so the next wait names what came since");
   } finally { w.kill(); }
 });

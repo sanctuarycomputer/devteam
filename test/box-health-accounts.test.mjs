@@ -4,8 +4,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { checks, SCRIPT } from './fixtures/box-health/contract/check.mjs';
 import fs from 'node:fs';
+import { cliRead } from './lib/cli-source.mjs';
 
-const src = fs.readFileSync(SCRIPT, 'utf8');
+const src = cliRead(fs.readFileSync, fs, SCRIPT, 'utf8');
 const cut = (a, b) => { const i = src.indexOf(a), j = src.indexOf(b, i); assert.ok(i >= 0 && j > i, `${a} … ${b} marks a block in devteam.mjs`); return src.slice(i, j); };
 const capacityOf = new Function(`'use strict';\n${cut('const mainWindows = ', '// One switch, and what it said')}\nreturn capacityOf;`)();
 const listed = (...rows) => JSON.parse(JSON.stringify(capacityOf(rows).list));

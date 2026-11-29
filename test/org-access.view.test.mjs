@@ -22,7 +22,7 @@ import { PORTS } from './lib/kit.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '..');
-const HUB_PAGE = path.join(repo, 'docs', 'devteam', 'dashboard', 'hub.html');
+const HUB_APP = path.join(repo, 'docs', 'devteam', 'apps', 'hub');
 delete process.env.DEVTEAM_CLAIM_TOKEN;
 // imported after lib/kit.mjs has set the ports the gateway reads at load
 const G = await import(pathToFileURL(path.join(repo, 'cloud', 'gateway.mjs')).href);
@@ -209,13 +209,13 @@ async function gateway(name, extra = {}) {
   fs.mkdirSync(uploadsDir, { recursive: true, mode: 0o750 });
   const logs = [];
   const dir = opts.dir ?? path.join(tmp, tag);
-  const g = G.createGateway({ publicUrl, dir, ttydPort: await freePort(), ttydPage, uploadsDir, hubPage: HUB_PAGE, log: (m) => logs.push(m), methodTypes: { stub }, ...opts });
+  const g = G.createGateway({ publicUrl, dir, ttydPort: await freePort(), ttydPage, uploadsDir, hubApp: HUB_APP, log: (m) => logs.push(m), methodTypes: { stub }, ...opts });
   const conns = connectionsOf(g.server);
   const close = () => closing(g.server, `${tag}'s gateway`, conns);
   await listening(g.server, port, `${tag}'s gateway`);
   const token = /claim#([\w-]+)/.exec(logs.join('\n'))?.[1];
   const file = path.join(dir, 'state.json');
-  const state = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+  const state = () => JSON.parse(cliRead(fs.readFileSync, fs, file, 'utf8'));
   // write-to-tmp-then-rename, so the store sees a replaced file and re-reads it
   const write = (s) => { const t = `${file}.test.tmp`; fs.writeFileSync(t, JSON.stringify(s, null, 2), { mode: 0o600 }); fs.renameSync(t, file); };
   // the gateway's signing key, as vapid() keeps it: it would make its own by the same export
@@ -651,10 +651,10 @@ test('org-access A14: the owner and an admin move a member to View and back', as
       for (const level of ['view', 'full']) refusedCode(await move(gw, b, ownerRow.id, level), 403, 'not-allowed', `${who}: the owner's row at ${level}`);
       refusedCode(await move(gw, b, kai.id, 'view'), 403, 'not-allowed', `${who}: an admin's row at View`);
       for (const level of ['view', 'full']) refusedCode(await move(gw, b, pam.id, level), 403, 'not-allowed', `${who}: a pending row at ${level}`);
-      const before = fs.readFileSync(gw.file, 'utf8');
+      const before = cliRead(fs.readFileSync, fs, gw.file, 'utf8');
       const same = await move(gw, b, ana.id, 'view');
       assert.deepEqual(same.json, { ok: true, rev: rowOf(gw, ana.id).rev }, `${who}: Ana is View already`);
-      assert.equal(fs.readFileSync(gw.file, 'utf8'), before, `${who}: nothing written`);
+      assert.equal(cliRead(fs.readFileSync, fs, gw.file, 'utf8'), before, `${who}: nothing written`);
       refusedCode(await move(gw, b, jo.id, 'view', rowOf(gw, jo.id).rev - 1), 409, 'stale', `${who}: a stale rev`);
       refusedCode(await move(gw, b, jo.id, 'admin'), 400, 'bad-request', `${who}: level admin`);
       refusedCode(await b.post('/auth/people/level', { id: jo.id, rev: rowOf(gw, jo.id).rev }), 400, 'bad-request', `${who}: no level`);
@@ -906,6 +906,7 @@ test('org-access A14: the stale answer gets the viewer too, and the kept data st
 
 // --- the dashboard page greys what View can't do (T4), Chrome ------------------------------------------
 import { spawnSync } from 'node:child_process';
+import { cliRead } from './lib/cli-source.mjs';
 // every non-GET fetch the page makes, for a test to read (COUNT_FETCH's shape, with the method)
 const COUNT_POSTS = "(() => { window.__posts = []; const f = window.fetch; window.fetch = (u, o) => { const m = String(o?.method || 'GET').toUpperCase(); if (m !== 'GET' && m !== 'HEAD') window.__posts.push(m + ' ' + String(u)); return f(u, o); }; })();";
 const VIEW_TOAST = 'View only: you can look, but not change anything';
@@ -1012,7 +1013,7 @@ test('org-access A14: a dashboard served at View shows View only and sends no wr
 });
 
 test('org-access A14: the page greys exactly the writes it stops (one list, twice)', () => {
-  const src = fs.readFileSync(fileURLToPath(new URL('../docs/devteam/dashboard/index.html', import.meta.url)), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, fileURLToPath(new URL('../docs/devteam/dashboard/index.html', import.meta.url)), 'utf8');
   const js = /^const VIEW_WRITES = ("[^\n]*");$/m.exec(src);
   const css = /^  body\.view-only :is\(([^\n]*)\) \{ opacity: \.45; cursor: not-allowed; \}$/m.exec(src);
   assert.ok(js && css, 'both lists found');
