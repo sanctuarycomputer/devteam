@@ -1,5 +1,5 @@
 diff --git a/test/dashboard-measure.test.mjs b/test/dashboard-measure.test.mjs
-index a2b152fda..da6bd7968 100644
+index 99c5ea843..57fa4623c 100644
 --- a/test/dashboard-measure.test.mjs
 +++ b/test/dashboard-measure.test.mjs
 @@ -304,8 +304,11 @@ const PEEKS_MEASURED = (ids) => {

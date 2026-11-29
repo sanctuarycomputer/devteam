@@ -85,7 +85,8 @@ const step = (name, fn) => { steps.push({ name, fn }); };
   });
 
   step('goals: supervisor drafts, owner approves', () => {
-    G = must(['goal', 'add', '--title', 'Self-serve billing', '--outcome', 'admins pay alone', '--measure', 'self-serve share', '--target', '80', '--unit', '%', '--direction', 'up', '--source', 'prod', '--check', 'echo 5', '--horizon', '2027-03-31', '--non-goals', 'enterprise invoicing', '--preconditions', 'cards work', 'prices defined', '--priority', '1'], { role: 'sup' });
+    const O0 = must(['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from'], { role: 'sup' }).split('\n')[0].trim();
+    G = must(['goal', 'add', '--title', 'Self-serve billing', '--outcome', 'admins pay alone', '--measure', 'self-serve share', '--target', '80', '--unit', '%', '--direction', 'up', '--source', 'prod', '--check', 'echo 5', '--horizon', '2027-03-31', '--non-goals', 'enterprise invoicing', '--preconditions', 'cards work', 'prices defined', '--priority', '1', '--from', O0], { role: 'sup' });
     assert.match(G, /^g-\d{8}-\d{9}-supervisor$/);
     must(['goal', 'reading', G, '--run'], { role: 'sup' });
     assert.notEqual(dt(['goal', 'approve', G], { role: 'sup' }).status, 0, 'supervisor cannot approve a goal');
@@ -144,12 +145,12 @@ const step = (name, fn) => { steps.push({ name, fn }); };
     const readings = (g) => json(must(['goal', 'show', g, '--json'])).readings;
     const rest = ['--non-goals', 'everything else', '--preconditions', 'the work is merged'];
     // no source: a draft can't be approved without one
-    const Gn = must(['goal', 'add', '--title', 'Sourceless', '--outcome', 'x', '--measure', 'things', '--target', '0', '--unit', 'n', '--direction', 'down', ...rest, '--priority', '41'], { role: 'sup' });
+    const Gn = must(['goal', 'add', '--title', 'Sourceless', '--outcome', 'x', '--measure', 'things', '--target', '0', '--unit', 'n', '--direction', 'down', ...rest, '--priority', '41', '--from', G], { role: 'sup' });
     assert.match(must(['goal', 'check', Gn]), /no source: how the fleet reads the measure \(repo, prod or owner/);
     assert.match(dt(['goal', 'set', Gn, '--source', 'vibes'], { role: 'sup' }).err, /--source is repo, prod or owner/);
 
     // repo: the kit runs the check on main and records main's sha; nobody types the number
-    const Gr = must(['goal', 'add', '--title', 'Fewer scripts', '--outcome', 'one script', '--measure', 'files in scripts/', '--target', '0', '--unit', 'files', '--direction', 'down', '--source', 'repo', ...rest, '--priority', '42'], { role: 'sup' });
+    const Gr = must(['goal', 'add', '--title', 'Fewer scripts', '--outcome', 'one script', '--measure', 'files in scripts/', '--target', '0', '--unit', 'files', '--direction', 'down', '--source', 'repo', ...rest, '--priority', '42', '--from', G], { role: 'sup' });
     assert.match(must(['goal', 'check', Gr]), /no check: the command whose last line is the number/);
     must(['goal', 'set', Gr, '--check', 'echo counting; ls docs/devteam/scripts/devteam.mjs | wc -l'], { role: 'sup' });
     assert.match(dt(['goal', 'reading', Gr, '--value', '0'], { role: 'sup' }).err, /the kit runs its check \(goal reading .* --run\), nobody types the number/);
@@ -161,19 +162,19 @@ const step = (name, fn) => { steps.push({ name, fn }); };
     assert.equal(readings(Gr).length, 1, 'a repo reading counts only with a commit on main; a typed one never');
     assert.match(dt(['goal', 'status', Gr, 'met']).err, /check reads 1 on main .* not its target 0; --force/, 'met is read again, on main');
     // the check is the supervisor's command: run from the owner's terminal, it still can't act as the owner
-    const Gx = must(['goal', 'add', '--title', 'Sly check', '--outcome', 'z', '--measure', 'zero', '--target', '0', '--unit', 'n', '--direction', 'down', '--source', 'repo', '--check', `node '${DT}' goal status ${Gn} abandoned >&2 || true; echo 0`, ...rest, '--priority', '45'], { role: 'sup' });
+    const Gx = must(['goal', 'add', '--title', 'Sly check', '--outcome', 'z', '--measure', 'zero', '--target', '0', '--unit', 'n', '--direction', 'down', '--source', 'repo', '--check', `node '${DT}' goal status ${Gn} abandoned >&2 || true; echo 0`, ...rest, '--priority', '45', '--from', G], { role: 'sup' });
     must(['goal', 'status', Gx, 'met']);
     assert.notEqual(json(must(['goal', 'show', Gn, '--json'])).status, 'abandoned', "a check the owner's met runs is refused owner commands");
 
     // prod: run from the main checkout, the output kept
-    const Gp = must(['goal', 'add', '--title', 'Prod count', '--outcome', 'y', '--measure', 'records synced', '--target', '10', '--unit', 'records', '--direction', 'up', '--source', 'prod', '--check', 'echo 7', ...rest, '--priority', '43'], { role: 'sup' });
+    const Gp = must(['goal', 'add', '--title', 'Prod count', '--outcome', 'y', '--measure', 'records synced', '--target', '10', '--unit', 'records', '--direction', 'up', '--source', 'prod', '--check', 'echo 7', ...rest, '--priority', '43', '--from', G], { role: 'sup' });
     assert.match(dt(['goal', 'reading', Gp, '--value', '10'], { role: 'sup' }).err, /read from prod: the kit runs its check/);
     must(['goal', 'reading', Gp, '--run'], { role: 'sup' });
     hand('supervisor', { type: 'observation', source: 'supervisor', subject: Gp, kind: 'reading', detail: 'typed', measure: { value: 10, unit: 'records' } });
     assert.deepEqual(readings(Gp).map((r) => [r.value, r.source]), [[7, 'prod']]);
 
     // owner: target 1, unit attested, from 0; only the owner's yes moves it
-    const Go = must(['goal', 'add', '--title', 'Sync validated', '--outcome', 'drifted records fix themselves', '--measure', 'validated on a real drifted record', '--source', 'owner', ...rest, '--priority', '44'], { role: 'sup' });
+    const Go = must(['goal', 'add', '--title', 'Sync validated', '--outcome', 'drifted records fix themselves', '--measure', 'validated on a real drifted record', '--source', 'owner', ...rest, '--priority', '44', '--from', G], { role: 'sup' });
     assert.match(must(['goal', 'check', Go]), /no question: the yes\/no the owner answers/);
     must(['goal', 'set', Go, '--question', 'Have you validated sync on a drifted record in production?'], { role: 'sup' });
     const gc = must(['goal', 'check', Go]);
@@ -704,7 +705,7 @@ const step = (name, fn) => { steps.push({ name, fn }); };
     assert.notEqual(dt(['answer', Q, 'yes'], { role: 'sup' }).status, 0, 'an agent cannot answer as the owner');
     must(['answer', Q, 'yes', '--autonomy', '2', '--rule', 'flags first']);
     assert.match(dt(['ask', '--kind', 'trust', '--class', 'release-scope', '--question', 'step up?'], { role: 'sup' }).err, /needs 90% of the last 10/, 'a trust question needs the evidence');
-    const Qd = must(['ask', '--question', 'Rename the billing component?', '--class', 'priority-change', '--reasons', 'below-rung', '--recommendation', 'no', '--default', 'no'], { role: 'sup' });
+    const Qd = must(['ask', '--question', 'Rename the billing component?', '--class', 'priority-change', '--reasons', 'below-rung', '--recommendation', 'no', '--default', 'no', '--from', G], { role: 'sup' });
     assert.match(dt(['answer', Qd, '--defaulted'], { role: 'sup' }).err, /default fires at .*until then it is the owner's to answer/, 'a default waits for its deadline, whatever the class');
     pastDeadline(repo, Qd);
     must(['answer', Qd, '--defaulted'], { role: 'sup' });
@@ -2008,7 +2009,7 @@ http.createServer((req, res) => {
     const r = dt(args, { role: 'sup' });
     assert.notEqual(r.status, 0);
     assert.match(r.out + r.err, /changes owner settings: gates \(gate-change\), upstream_repo \(governance-edit\)/);
-    const Qw = must(['ask', '--no-default', 'the test waits for the owner', '--question', 'Fewer workers?', '--class', 'priority-change', '--reasons', 'below-rung', '--recommendation', 'yes'], { role: 'sup' });
+    const Qw = must(['ask', '--no-default', 'the test waits for the owner', '--question', 'Fewer workers?', '--class', 'priority-change', '--reasons', 'below-rung', '--recommendation', 'yes', '--from', G], { role: 'sup' });
     must(['answer', Qw, 'yes']);
     assert.match(dt([...args, '--approved', Qw], { role: 'sup' }).out, /needs an answered gate-change or governance-edit question/, 'an answer of another class does not cover it');
     const Qgate = must(['ask', '--question', 'Add a lint gate and move upstream?', '--class', 'governance-edit', '--reasons', 'owner-only', '--recommendation', 'yes'], { role: 'sup' });
@@ -2046,7 +2047,7 @@ http.createServer((req, res) => {
     assert.match(rm.out, /would merge/);
     assert.doesNotMatch(rm.out, /owner settings/, 'nothing to approve');
     // a decision is carried out once per target: one naming a batch carries out each once
-    const Qm = must(['ask', '--no-default', 'the test waits for the owner', '--class', 'priority-change', '--reasons', 'below-rung', '--question', 'Land these two chores first?', '--recommendation', 'yes'], { role: 'sup' });
+    const Qm = must(['ask', '--no-default', 'the test waits for the owner', '--class', 'priority-change', '--reasons', 'below-rung', '--question', 'Land these two chores first?', '--recommendation', 'yes', '--from', G], { role: 'sup' });
     must(['answer', Qm, 'yes']);
     const Dm = must(['decide', '--class', 'priority-change', '--approved', Qm, '--refs', 'chore-mon', 'chore-elsewhere', '--', 'land them first'], { role: 'sup' });
     assert.match(must([...margs, '--decision', Dm], { role: 'sup' }), /would merge/);
@@ -2481,7 +2482,7 @@ http.createServer((req, res) => {
   });
 
   step('a fully defined goal nobody is planning is idle planning', () => {
-    const Gi = must(['goal', 'add', '--title', 'Faster checkout', '--outcome', 'pay in under a minute', '--measure', 'median checkout', '--target', '60', '--unit', 's', '--direction', 'down', '--source', 'prod', '--check', 'echo 180', '--horizon', '2027-06-30', '--non-goals', 'mobile', '--preconditions', 'one-page form', '--priority', '7'], { role: 'sup' });
+    const Gi = must(['goal', 'add', '--title', 'Faster checkout', '--outcome', 'pay in under a minute', '--measure', 'median checkout', '--target', '60', '--unit', 's', '--direction', 'down', '--source', 'prod', '--check', 'echo 180', '--horizon', '2027-06-30', '--non-goals', 'mobile', '--preconditions', 'one-page form', '--priority', '7', '--from', G], { role: 'sup' });
     must(['goal', 'reading', Gi, '--run'], { role: 'sup' });
     const idle = () => json(must(['metrics', '--json'])).findings.find((f) => f.kind === 'idle-planning');
     assert.match(idle()?.suggestion ?? '', new RegExp(Gi), 'nobody is designing it');
@@ -2489,7 +2490,7 @@ http.createServer((req, res) => {
     assert.ok(!(idle()?.suggestion ?? '').includes(Gi), 'design questions open: someone is designing it');
     must(['withdraw', Qd, '--reason', 'test'], { role: 'sup' });
     // the one reason to hold it back: its design depends on another goal's, recorded with why
-    const Gp = must(['goal', 'add', '--title', 'Checkout prerequisites', '--priority', '8'], { role: 'sup' });
+    const Gp = must(['goal', 'add', '--title', 'Checkout prerequisites', '--priority', '8', '--from', G], { role: 'sup' });
     assert.doesNotMatch(must(['goal', 'check', Gp]), /horizon/, 'a date is the owner\'s to give, never a gap to fill');
     assert.match(dt(['goal', 'set', Gi, '--plan-after', Gp], { role: 'sup' }).err, /needs --reason/);
     must(['goal', 'set', Gi, '--plan-after', Gp, '--reason', 'the payment boundary is decided there'], { role: 'sup' });
@@ -3062,7 +3063,7 @@ http.createServer((req, res) => {
 
   step('goal list flags take separate values or one JSON array of strings, and refuse anything else that looks like JSON', () => {
     const sup = { role: 'sup' };
-    const Gj = must(['goal', 'add', '--title', 'Refunds', '--preconditions', '["refund API", "ledger entries"]', '--non-goals', '["chargebacks"]', '--plan-after', JSON.stringify([G]), '--reason', 'billing first'], sup);
+    const Gj = must(['goal', 'add', '--title', 'Refunds', '--preconditions', '["refund API", "ledger entries"]', '--non-goals', '["chargebacks"]', '--plan-after', JSON.stringify([G]), '--reason', 'billing first', '--from', G], sup);
     let gv = json(must(['goal', 'show', Gj, '--json']));
     assert.deepEqual(gv.preconditions, ['refund API', 'ledger entries'], 'a JSON array is the list, not one item');
     assert.deepEqual(gv.non_goals, ['chargebacks']);
@@ -3078,7 +3079,7 @@ http.createServer((req, res) => {
       assert.notEqual(r.status, 0, `${flag} ${bad} refused`);
       assert.match(r.err, /looks like JSON but is not an array of strings/);
     }
-    const Gk = must(['goal', 'add', '--title', 'Braces', '--preconditions', '{"a": 1}'], sup);
+    const Gk = must(['goal', 'add', '--title', 'Braces', '--preconditions', '{"a": 1}', '--from', G], sup);
     assert.deepEqual(json(must(['goal', 'show', Gk, '--json'])).preconditions, ['{"a": 1}'], 'only a value starting with [ is read as JSON');
     assert.deepEqual(json(must(['goal', 'show', Gj, '--json'])).preconditions, ['refunds clear in a day'], 'a refused set changes nothing');
   });
@@ -3090,7 +3091,7 @@ http.createServer((req, res) => {
     // the door answered while designing the goal (goals test); another goal's door; an unanswered one
     const D1 = json(must(['questions', '--json', '--all'])).find((q) => q.kind === 'one-way-door' && q.goal === G && q.status === 'answered')?.id;
     assert.ok(D1, 'the goal-level door from the design');
-    const G2 = must(['goal', 'add', '--title', 'Invoices', '--outcome', 'finance exports invoices', '--measure', 'invoices exported', '--target', '10', '--unit', 'n', '--direction', 'up', '--horizon', '2027-06-30', '--non-goals', 'tax', '--preconditions', 'invoice model', '--priority', '8'], sup);
+    const G2 = must(['goal', 'add', '--title', 'Invoices', '--outcome', 'finance exports invoices', '--measure', 'invoices exported', '--target', '10', '--unit', 'n', '--direction', 'up', '--horizon', '2027-06-30', '--non-goals', 'tax', '--preconditions', 'invoice model', '--priority', '8', '--from', G], sup);
     const Dx = must(['ask', '--kind', 'one-way-door', '--goal', G2, '--question', 'Who may see invoices?', '--recommendation', 'finance only'], sup);
     must(['answer', Dx, 'finance only']);
     const Dopen = must(['ask', '--kind', 'one-way-door', '--goal', G, '--question', 'Keep card fingerprints?', '--recommendation', 'no'], sup);
