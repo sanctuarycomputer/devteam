@@ -36608,8 +36608,8 @@ function pinCheck({ base, sha, chore = null } = {}) {
         if (a.unpublished) return skip('unpublished', a.why);
         if (a.unreachable) return skip('unreachable', a.why);
         if (!a.ok) return differs(`the fetch was refused (${a.refused}): ${a.why}`);
-        const sha = `sha512-${crypto.createHash('sha512').update(a.bytes).digest('base64')}`;
-        if (sha !== pin.integrity) return differs(`its sha512 is ${sha.slice(0, 30)}…, not the pin's ${pin.integrity.slice(0, 30)}…`);
+        const packSha = `sha512-${crypto.createHash('sha512').update(a.bytes).digest('base64')}`;
+        if (packSha !== pin.integrity) return differs(`its sha512 is ${packSha.slice(0, 30)}…, not the pin's ${pin.integrity.slice(0, 30)}…`);
         const pm = packManifest(a.bytes);
         if (!pm.ok) return differs(`it isn't a pack npm would install (${pm.refused}: ${pm.why})`);
         const man = pm.manifest;
@@ -36622,7 +36622,7 @@ function pinCheck({ base, sha, chore = null } = {}) {
         const tagMark = r.launcher ? true : pinMark;
         if (tagMark !== null && (layout === 2) !== tagMark) return differs(`its package.json says layout ${layout}, but ${pinTag} ${tagMark ? 'carries' : 'lacks'} the launcher's marker`);
         let pair;
-        try { pair = packagePinPair({ name, version: pin.version, integrity: sha, resolved: pin.resolved, layout }); } catch (e) { return differs(`its package.json isn't a pin (${e.message})`); }
+        try { pair = packagePinPair({ name, version: pin.version, integrity: packSha, resolved: pin.resolved, layout }); } catch (e) { return differs(`its package.json isn't a pin (${e.message})`); }
         if (pair['package.json'] !== pj || pair['package-lock.json'] !== lk) return differs(`the pair isn't the one its package.json makes (layout ${layout} there, ${pin.layout} in the pin)`);
         let pv;
         try { pv = packageProvenance({ name, version: pin.version, integrity: pin.integrity, resolved: pin.resolved, pack: a.bytes }); } catch (e) { r.fails.push(`can't check the pin ${what}: ${e.message}`); return r; }

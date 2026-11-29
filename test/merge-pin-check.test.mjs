@@ -652,4 +652,26 @@ test('H6 unreachable or unpublished on GitHub is a skip for layout 1 and a refus
     assert.notEqual(r.status, 0, `H6 ${gf ?? fail}, layout 2: refused (${r.out})`);
     assert.match(r.out, new RegExp(`can't verify the layout-2 pin @sanctuarycomputer/devteam@1\\.0\\.0 \\(${cause}\\)`), `H6 ${gf ?? fail}, layout 2: named ${cause}`);
   }
+  await I.reg.githubFail(null);
+  await I.reg.fail(null);
+  // the pack answers and its bundle is a 429 (a loopback "github.com" of the test's own serving the
+  // fixture packs): the provenance can't be checked, a skip for layout 1 and a refusal from layout 2
+  // (task-2 T2-1)
+  const s = http.createServer((req, res) => {
+    const v = ['0.101.0', '1.0.0'].find((x) => req.url === ghPath(x));
+    if (!v) { res.writeHead(429, { 'content-type': 'application/json' }); return res.end('{"message":"rate limited"}\n'); }
+    const b = fs.readFileSync(path.join(FIXTURES, 'registry', `devteam-${v}.tgz`));
+    res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': b.length });
+    res.end(b);
+  });
+  await new Promise((r) => s.listen(0, '127.0.0.1', r));
+  try {
+    const own = { DEVTEAM_GITHUB_DOWNLOAD: `http://127.0.0.1:${s.address().port}/` };
+    const one = await I.dtAsync([...S.args, '--dry-run'], own);
+    assert.equal(one.status, 0, `H6 bundle 429, layout 1: the merge goes on (${one.out})`);
+    assert.match(one.stderr, /pin: can't verify @sanctuarycomputer\/devteam@0\.101\.0 \(unreachable\)/, 'H6 bundle 429, layout 1: a skip named unreachable');
+    const two = await I.dtAsync([...L.args, '--dry-run'], own);
+    assert.notEqual(two.status, 0, `H6 bundle 429, layout 2: refused (${two.out})`);
+    assert.match(two.out, /can't verify the layout-2 pin @sanctuarycomputer\/devteam@1\.0\.0 \(unreachable\)/, 'H6 bundle 429, layout 2: named unreachable');
+  } finally { await new Promise((r) => { s.closeAllConnections?.(); s.close(r); }); }
 });
