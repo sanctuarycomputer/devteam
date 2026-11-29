@@ -28438,7 +28438,9 @@ async function machineStatus() {
     const idle = sup === 'up' && state === 'ready' && ['run', 'drain'].includes(hello.fleet?.mode) ? supervisorIdleMinutes(root) : null;
     if (idle !== null) flagged.push(`attention: ${n} supervisor idle, not ticking for ${idle}m`);
     const sib = siblingOf(root, roots);
-    out(`${n} sup=${sup} fleet=${hello.fleet?.mode ?? '?'}${partlyHeld(hello.fleet)} kit=${kit} inbox=${hello.inbox ?? '?'} missing=${missing.join(',') || '-'} tools=${tools}${behind}${p ? ` pane=${p} state=${state}` : ''} dash=${dash} wt=${wt} new-questions=${q} new-knowledge=${ks ? ks.length : '?'}${sib ? ` sibling-of=${path.basename(sib)}` : ''}`);
+    // its overdue built-in duties (hello's duties): retro:7d,research:12d, - for none, ? from a kit too old to say
+    const duties = Array.isArray(hello.duties) ? hello.duties.map((d) => `${/^[\w.-]{1,32}$/.test(String(d?.name)) ? d.name : '?'}:${Number.isSafeInteger(d?.overdue_days) ? d.overdue_days : '?'}d`).join(',') || '-' : '?';
+    out(`${n} sup=${sup} fleet=${hello.fleet?.mode ?? '?'}${partlyHeld(hello.fleet)} kit=${kit} inbox=${hello.inbox ?? '?'} missing=${missing.join(',') || '-'} tools=${tools}${behind}${p ? ` pane=${p} state=${state}` : ''} dash=${dash} wt=${wt} new-questions=${q} new-knowledge=${ks ? ks.length : '?'} duties=${duties}${sib ? ` sibling-of=${path.basename(sib)}` : ''}`);
   }
   // every agent's pane (never the owner's shell, never read): those stuck, and those that moved since the last reading
   const panes = (sh('tmux', ['list-panes', '-a', '-F', '#{pane_id}\t#{window_name}\t#{pane_current_command}\t#{session_name}']) ?? '').split('\n').filter(Boolean).map((l) => l.split('\t'));
@@ -37094,6 +37096,67 @@ const recurringChores = Object.freeze({
   },
 });
 
+// A research spike (supervisor.md §9 Find) is a spike ticket whose slug starts research-
+// (<component>-<NN>-research-<topic>): a feature's spike is planned work, and counting it as research
+// would let a busy fleet never research at all.
+const isResearchSpike = (t) => t?.kind === 'spike' && /-\d{2,}-research(-|$)/.test(String(t.id ?? ''));
+// A duty's state from when it came or comes due: ok before, due on its first day, overdue after, by
+// whole days. Nothing forces these duties yet, so the state is what lets the owner and the operator
+// see one starving on a busy fleet. A duty with no due rule in code has no state (null).
+function dutyState(nextDue, nowMs = Date.now()) {
+  const at = nextDue ? Date.parse(nextDue) : NaN;
+  if (!Number.isFinite(at)) return { state: null, overdue_days: null };
+  const days = nowMs < at ? 0 : Math.floor((nowMs - at) / DAY);
+  return { state: nowMs < at ? 'ok' : days >= 1 ? 'overdue' : 'due', overdue_days: days };
+}
+// Upkeep's built-in duties (the Built in table, `duties`, hello's overdue line), every time ISO to the
+// second. next_at is the last run plus the interval, as before; next_due is when it is due: for the
+// retro, retroDue's due_since (a feature finished since the last one makes it due sooner), and for a
+// duty never run, the interval after work started (the first phase line), as retroDue counts it.
+// timed: only the duties with a due rule (retro, research), for hello, which runs every 30 s.
+function builtinDuties({ timed = false } = {}) {
+  const sec = (t) => (t === null || t === undefined || t === '' ? null : recurringFailures.isoSec(t));
+  const s = loadSettings();
+  const plus = (at, ms) => (at ? sec(Date.parse(at) + ms) : null);
+  const first = logObjects('phase').map((p) => p.created_at).filter(Boolean).sort()[0] ?? null;
+  const rd = retroDue();
+  const retroAt = sec(rd.last?.at);
+  const retroEvery = s.retro_every_days * DAY;
+  const retroDueAt = rd.due ? sec(rd.due_since) : plus(retroAt ?? first, retroEvery);
+  const spikes = logObjects('ticket').filter(isResearchSpike).map((t) => mergedAt(t.id)).filter((t) => t !== null && t !== undefined).map((t) => (typeof t === 'number' ? t : Date.parse(t))).filter(Number.isFinite);
+  const researchAt = spikes.length ? sec(Math.max(...spikes)) : null;
+  const researchEvery = s.research_every_days * DAY;
+  const researchDueAt = plus(researchAt ?? first, researchEvery);
+  const rows = [
+    { name: 'retro', every: `${s.retro_every_days}d`, last_at: retroAt, next_at: plus(retroAt, retroEvery), next_due: retroDueAt, ...dutyState(retroDueAt), note: 'A look back at what the team did since the last one.', setting: 'retro_every_days' },
+    { name: 'research', every: `${s.research_every_days}d`, last_at: researchAt, next_at: plus(researchAt, researchEvery), next_due: researchDueAt, ...dutyState(researchDueAt), note: 'A spike on new tools and practice.', setting: 'research_every_days' },
+  ];
+  if (timed) return rows;
+  const syncs = logObjects('act').filter((a) => a.class === 'merge-chore' && a.created_by === 'supervisor' && /^chore-devteam-sync-/.test(String(a.refs?.[0] ?? ''))).sort(byTime);
+  const sensorsAt = sensorStatus().map((m) => m.last_at).filter(Boolean).sort().at(-1) ?? null;
+  // a kit sync is due only when a release is out, and sensors run on every wait cycle: no due rule here
+  return [
+    ...rows,
+    { name: 'kit-sync', every: `${s.upstream_check_hours}h`, last_at: sec(syncs.at(-1)?.created_at), next_at: null, next_due: null, ...dutyState(null), note: `Adopts each new devteam release; you check for one every ${s.upstream_check_hours} hours.`, setting: 'upstream_check_hours' },
+    { name: 'sensors', every: 'each cycle', last_at: sec(sensorsAt), next_at: null, next_due: null, ...dutyState(null), note: 'Production signals, read on every wait cycle.', setting: null },
+  ];
+}
+// The overdue duties, [{ name, overdue_days }], for hello (its alert and its duties, which box-status
+// shows): none while Upkeep is drained or parked, which holds them on purpose. Worked out once a
+// process: cmdHello reads it twice.
+const overdueDuties = (() => {
+  let memo;
+  return () => (memo ??= goalMode(upkeepOrVirtual()) !== 'run' ? [] : builtinDuties({ timed: true }).filter((d) => d.state === 'overdue').map((d) => ({ name: d.name, overdue_days: d.overdue_days })));
+})();
+// them in one short line for the hub: "Overdue: retro 7 days, research 12 days", or null
+const overdueLine = (ds) => (ds.length ? `Overdue: ${ds.map((d) => `${d.name} ${plural(d.overdue_days, 'day')}`).join(', ')}` : null);
+// duties [--json]: the built-in duties with their state, for any role (the operator's included)
+function cmdDuties() {
+  const rows = builtinDuties();
+  if (flags.json) return json({ duties: rows, upkeep: goalMode(upkeepOrVirtual()) });
+  for (const d of rows) out(`${d.name.padEnd(9)} every ${d.every.padEnd(10)} last ${d.last_at ?? 'never'}  ${d.state ? `due ${d.next_due}  ${d.state === 'overdue' ? `overdue ${plural(d.overdue_days, 'day')}` : d.state}` : 'no due rule'}`);
+}
+
 // The dashboard's upkeep.recurring (kit-168), in test/fixtures/recurring/dashboard.json's shape: main's
 // checks with their state, then main's chores (kit-164), and the built-in schedules. Proposals come with
 // kit-165, signals with kit-175. Every time is ISO to the second.
@@ -37113,19 +37176,7 @@ function recurringDashboard() {
       next_at: sec(next), ticket: st.fixTicket, registered: reg ? { qid: reg.qid, at: sec(reg.at) } : null, signals: [],
     };
   });
-  const s = loadSettings();
-  const plus = (at, ms) => (at ? sec(Date.parse(at) + ms) : null);
-  const retroAt = sec(lastRetro()?.created_at);
-  const spikes = logObjects('ticket').filter((t) => t.kind === 'spike').map((t) => mergedAt(t.id)).filter((t) => t !== null && t !== undefined).map((t) => (typeof t === 'number' ? t : Date.parse(t))).filter(Number.isFinite);
-  const researchAt = spikes.length ? sec(Math.max(...spikes)) : null;
-  const syncs = logObjects('act').filter((a) => a.class === 'merge-chore' && a.created_by === 'supervisor' && /^chore-devteam-sync-/.test(String(a.refs?.[0] ?? ''))).sort(byTime);
-  const sensorsAt = sensorStatus().map((m) => m.last_at).filter(Boolean).sort().at(-1) ?? null;
-  const builtin = [
-    { name: 'retro', every: `${s.retro_every_days}d`, last_at: retroAt, next_at: plus(retroAt, s.retro_every_days * 86400000), note: 'A look back at what the team did since the last one.', setting: 'retro_every_days' },
-    { name: 'research', every: `${s.research_every_days}d`, last_at: researchAt, next_at: plus(researchAt, s.research_every_days * 86400000), note: 'A spike on new tools and practice.', setting: 'research_every_days' },
-    { name: 'kit-sync', every: `${s.upstream_check_hours}h`, last_at: sec(syncs.at(-1)?.created_at), next_at: null, note: `Adopts each new devteam release; you check for one every ${s.upstream_check_hours} hours.`, setting: 'upstream_check_hours' },
-    { name: 'sensors', every: 'each cycle', last_at: sec(sensorsAt), next_at: null, note: 'Production signals, read on every wait cycle.', setting: null },
-  ];
+  const builtin = builtinDuties();
   const mode = goalMode(upkeepOrVirtual());
   const lc = recurringChores.list();
   for (const { name, entry } of lc.chores) {
@@ -39117,7 +39168,7 @@ const helloAlert = (() => {
     if (!(q?.looks >= SUPERVISOR_QUIET_LOOKS)) return null;
     return `supervisor-quiet: the supervisor of ${loadSettings().project ?? path.basename(mainRoot)} has not run wait for ${Number(q.min) || 0} min while ${String(q.owed ?? 'a move').slice(0, 120)} is owed (${plural(Number(q.nudged) || 0, 'nudge')} typed): look at its terminal`;
   };
-  return () => (memo !== undefined ? memo : (memo = [accountsState()?.supervisor_limit ? 'The supervisor stopped at a usage limit: type "continue" in its terminal' : null, quiet(), undelivered(), ownerAbsent(), boxAlert()].filter(Boolean).join(' · ') || null));
+  return () => (memo !== undefined ? memo : (memo = [accountsState()?.supervisor_limit ? 'The supervisor stopped at a usage limit: type "continue" in its terminal' : null, quiet(), undelivered(), ownerAbsent(), overdueLine(overdueDuties()), boxAlert()].filter(Boolean).join(' · ') || null));
 })();
 // A question with no default stops the work behind it until the owner answers; the supervisor can
 // only remind (owner-question-waiting), and the hub's pulse says "blocked" to someone already
@@ -39304,7 +39355,7 @@ function cmdHello() {
   const workers = ourWindows(tmuxSession()).length;
   // --pane: whether the supervisor has a pane the kit can type into, for the dashboard's 10 s run of
   // this (its threads' "hasn't replied yet"), so the dashboard's own process never asks tmux itself
-  const r = { devteam: 1, root: fs.realpathSync(mainRoot), name: s.project ?? path.basename(mainRoot), kit: flags['no-kit'] ? null : kitVersion(), inbox, threads: threadCounts(), fleet: { mode: fleetMode() ?? 'run', workers, goals: goalModeCounts(), moving: movingFleet() }, ...(helloAlert() ? { alert: helloAlert() } : {}), ...(boxAlert() ? { box_alert: boxAlert() } : {}), pulse: helloPulse(), unattended: readUnattended(), ...(flags.pane ? { supervisor_pane: !resolvePane(supervisorTarget()).problem } : {}) };
+  const r = { devteam: 1, root: fs.realpathSync(mainRoot), name: s.project ?? path.basename(mainRoot), kit: flags['no-kit'] ? null : kitVersion(), inbox, threads: threadCounts(), fleet: { mode: fleetMode() ?? 'run', workers, goals: goalModeCounts(), moving: movingFleet() }, ...(helloAlert() ? { alert: helloAlert() } : {}), ...(boxAlert() ? { box_alert: boxAlert() } : {}), pulse: helloPulse(), unattended: readUnattended(), duties: overdueDuties(), ...(flags.pane ? { supervisor_pane: !resolvePane(supervisorTarget()).problem } : {}) };
   // and what its terminal is asking, if anything: the dashboard's card, and the hub's Overview
   if (flags.pane) {
     const a = supervisorAsk();
@@ -44061,6 +44112,7 @@ const HELP_GOALS = `Goals and retros
   goal order [<g-id> …] --approved <qid>   supervisor: apply an answered goal-change --order question, exactly the order it proposed
   goal reading <g-id> --run | --approved <qid> | --value n   a reading by the measure's source: --run runs a repo check on main or a prod check; --approved records an owner goal's yes from its answered goal-met question; --value only for a goal with no source, or the owner's own (--owner)
   retro [--due | --print | close <date> --summary s --refs ids]
+  duties [--json]   Upkeep's built-in duties (retro, research, kit-sync, sensors): every, last run, next due, and state ok | due | overdue (by overdue_days); a research run is a merged spike whose slug starts research-; any role, the operator's included
   chore start <slug> [--what "…"] [--for <refs>] [--fresh] | chore adopt <slug> [--what "…"] [--for <refs>] | chore drop <slug> --reason "…" | chore pr <slug> --title t [--names-checked <word,…>]    a supervisor-written file (design, retro, architecture) and its PR; on a public or unknown repo it holds a self.md or exterior.md draft's unchecked names (capitalised words main's strategy.md and dependency files don't contain) until --names-checked names each, and an exterior.md naming an organisation or work main's strategy.md doesn't, which --names-checked never clears; chore start keeps an open branch's commits, refuses a dropped one unless --fresh, and records --what (the chore's title for the owner) and --for (the refs it serves); chore adopt records an existing branch; chore drop ends a chore and keeps its branch`;
 const HELP_RECURRING = `Jobs under Upkeep (supervisor.md, Recurring jobs)
   recurring list [--json]   main's jobs (project/recurring.json at main) in name order: kind, every, title, who registered each through an answered recurring-edit question (or not), the runs a day against the cap of 100, and the pending questions; a file on main that doesn't read prints its problem and exits 1. --json: { entries: [{ name, entry, runs_a_day, registered: { qid, at, by, act } | null, problems?: ["…"] }], runs_a_day, cap, pending: [{ qid, name, change, status }] }; problems is there only when an entry breaks the shape (validate says the same)
@@ -44097,7 +44149,7 @@ ${[HELP_SETUP, HELP_HOLDS, HELP_GRAPH, HELP_CHECKS, HELP_SESSIONS, HELP_DECIDE, 
 // recover, machine and operator-thread write, and are allowed by name below: bringing a supervisor
 // back, the machine's digest, word to a supervisor and alert, and its own replies to the owner are
 // what the operator's for (operator-thread holds each of its verbs to the owner or the operator).
-const OPERATOR_READS = new Set(['search', 'status', 'moves', 'ready', 'metrics', 'hello', 'settings', 'supervisor-session', 'prompt', 'validate', 'questions', 'next', 'unread', 'log', 'messages', 'knowledge', 'goal', 'goal list', 'goal show', 'fleet status', 'fleet host', 'trust', 'problem', 'sensor status', 'sensor series', 'peek', 'recurring list', 'recurring show']);
+const OPERATOR_READS = new Set(['search', 'status', 'moves', 'ready', 'metrics', 'hello', 'settings', 'supervisor-session', 'prompt', 'validate', 'questions', 'next', 'unread', 'log', 'messages', 'knowledge', 'goal', 'goal list', 'goal show', 'fleet status', 'fleet host', 'trust', 'problem', 'sensor status', 'sensor series', 'peek', 'recurring list', 'recurring show', 'duties']);
 const OPERATOR_SUBCOMMANDED = new Set(['fleet', 'goal', 'knowledge', 'problem', 'sensor', 'settings', 'unread', 'recurring']);
 /* commandGroups start */
 // The commands that read the whole project and change nothing: one answer per git question, and each
@@ -44123,7 +44175,7 @@ const COMMANDS_OBSERVE = {
   observe: cmdObserve, 'observe-link': cmdObserveLink, 'observe-metrics': cmdObserveMetrics, 'observe-spend': cmdObserveSpend, orient: cmdOrient, metrics: cmdMetrics, ack: cmdAck, timeline: cmdTimeline, governance: cmdGovernance, self: cmdSelf, exterior: cmdExterior, knowledge: cmdKnowledge, search: cmdSearch, problem: cmdProblem,
 };
 const COMMANDS_GOALS = {
-  goal: cmdGoal, retro: cmdRetro, chore: cmdChore,
+  goal: cmdGoal, retro: cmdRetro, chore: cmdChore, duties: cmdDuties,
 };
 const COMMANDS_LOG = {
   log: cmdLog, record: cmdRecord, peek: cmdPeek, sensor: cmdSensor, 'log-check': cmdLogCheck, remediate: cmdRemediate, 'accounts-tick': cmdAccountsTick, 'supervisor-session': cmdSupervisorSession, recover: cmdRecover, machine: cmdMachine, 'operator-thread': cmdOperatorThread, dispose: cmdDispose, 'log-sync': cmdLogSync, history: cmdHistory,

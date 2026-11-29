@@ -127,7 +127,7 @@ const DASHBOARD_SHAPE = closed({
       signals: { type: 'array', items: closed({ kind: { enum: ['flapping', 'erroring', 'slow', 'failing-long', 'idle', 'overdue', 'quiet'] }, since: time, text: str, may: str, evidence: { type: 'array', minItems: 1, items: { type: 'string', pattern: '^o-' } } }) },
     }),
   },
-  builtin: { type: 'array', items: closed({ name: { enum: ['retro', 'research', 'kit-sync', 'sensors'] }, every: str, last_at: { type: ['string', 'null'], pattern: ISO }, next_at: { type: ['string', 'null'], pattern: ISO }, note: { type: 'string', minLength: 1 }, setting: { enum: ['retro_every_days', 'research_every_days', 'upstream_check_hours', null] } }) },
+  builtin: { type: 'array', items: closed({ name: { enum: ['retro', 'research', 'kit-sync', 'sensors'] }, every: str, last_at: { type: ['string', 'null'], pattern: ISO }, next_at: { type: ['string', 'null'], pattern: ISO }, next_due: { type: ['string', 'null'], pattern: ISO }, state: { enum: ['ok', 'due', 'overdue', null] }, overdue_days: { type: ['integer', 'null'], minimum: 0 }, note: { type: 'string', minLength: 1 }, setting: { enum: ['retro_every_days', 'research_every_days', 'upstream_check_hours', null] } }) },
   proposals: { type: 'array', items: closed({ qid: { type: 'string', pattern: '^q-' }, name: str, title: str, asked_at: time, status: { enum: ['open', 'registering', 'stopping'] } }) },
 });
 
