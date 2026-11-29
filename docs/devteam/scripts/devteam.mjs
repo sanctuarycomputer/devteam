@@ -36509,11 +36509,15 @@ function packageInstall({ version = null, into = null, source = 'npm' } = {}) {
   line += h.kept ? `; hub: its current ${h.folder} is not older, left as it is` : h.changed ? `; hub: installed ${h.folder} in ${hub}, current was ${h.was ?? 'nothing'}` : `; hub: ${h.folder} is current already`;
   return { exit: 0, line };
 }
-// package status (kit-install@1): what is pinned and installed, read only. packageStatus() is the
-// command's report, { registry, pin, kit: { path, current, installs }, hub: { path, current, installs } }
-// (pin: main's { name, version, layout, integrity }, or null); packageStatus({ tree }) one tree's
-// { current, installs: [{ folder, verified, record }] } (every real folder named <X.Y.Z>-<12 hex>, by
-// name); packageStatus({ folder }) one folder's { verified, record }. current is read as kit-install@1
+// package status (kit-install@2): what is pinned and installed, read only. packageStatus() is the
+// command's report, { registry, pin, pin_source, kit: { path, current, installs }, hub: { path, current,
+// installs } } (pin: main's { name, version, layout, integrity }, or null; pin_source { source: 'github',
+// repo } or { source: 'npm' }, or null); packageStatus({ tree }) one tree's
+// { current, installs: [{ folder, verified, record, source }] } (every real folder named <X.Y.Z>-<12 hex>,
+// by name); packageStatus({ folder }) one folder's { verified, record, source }. A folder's pair may be in
+// either form: it is the GitHub form when its lock's resolved is the release URL of the record's
+// provenance repo, else the npm form, and either form fits a pin of the other for the same name,
+// version, layout and integrity. current is read as kit-install@1
 // says: a relative symlink, or a file of at most 64 bytes holding one name and a newline, naming a real
 // folder <X.Y.Z>-<12 hex> beside it; anything else, or a tree that isn't a real folder, is no current.
 // A folder is verified only when its verified.json (at most 4 KiB) parses, holds every field with its
@@ -36534,15 +36538,23 @@ function packageStatus({ tree = null, folder = null } = {}) {
     const typed = !!r && typeof r === 'object' && r.v === 1 && typeof r.name === 'string' && typeof r.version === 'string' && (r.layout === 1 || r.layout === 2) && typeof r.integrity === 'string'
       && r.integrity_ok === true && r.provenance_ok === true && !!pv && typeof pv === 'object' && ['repo', 'workflow', 'ref', 'commit'].every((k) => typeof pv[k] === 'string') && typeof r.at === 'string';
     let verified = false;
+    let source = null;
     if (typed) {
       const m = NAME.exec(path.basename(dir));
       const named = !m || (m[1] === r.version && /^sha512-/.test(r.integrity) && Buffer.from(r.integrity.slice(7), 'base64').toString('hex').slice(0, 12) === m[2]);
       try {
-        const pair = packagePinPair({ name: r.name, version: r.version, integrity: r.integrity, resolved: `https://registry.npmjs.org/${r.name}/-/${r.name.slice(r.name.indexOf('/') + 1)}-${r.version}.tgz`, layout: r.layout });
+        // the folder's own pair, in either form (kit-install@2): the registry's tarball, or the release asset
+        // of the repository its provenance was checked against
+        const lock = fs.readFileSync(path.join(dir, 'package-lock.json'), 'utf8');
+        const resolved = lock.length <= 4096 ? JSON.parse(lock)?.packages?.[`node_modules/${r.name}`]?.resolved : null;
+        const npmUrl = `https://registry.npmjs.org/${r.name}/-/${r.name.slice(r.name.indexOf('/') + 1)}-${r.version}.tgz`;
+        const gh = typeof resolved === 'string' && resolved.startsWith(`https://github.com/${pv.repo}/releases/download/`);
+        const pair = packagePinPair({ name: r.name, version: r.version, integrity: r.integrity, resolved: gh ? resolved : npmUrl, layout: r.layout });
         verified = named && ['package.json', 'package-lock.json'].every((f) => fs.readFileSync(path.join(dir, f), 'utf8') === pair[f]);
+        if (verified) source = gh ? { source: 'github', repo: pv.repo } : { source: 'npm' };
       } catch {}
     }
-    return { verified, record };
+    return { verified, record, source };
   };
   if (folder !== null) return one(folder);
   const readTree = (t) => {
@@ -36564,18 +36576,24 @@ function packageStatus({ tree = null, folder = null } = {}) {
   const set = process.env.DEVTEAM_NPM_REGISTRY ?? '';
   const main = mainRef();
   let pin = null;
+  let pinSource = null;
   if (main) {
     const name = settingsAt(main)?.package_name;
     const show = (f) => { const r = spawnSync('git', ['show', `${main}:docs/devteam/${f}`], { cwd: mainRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); return r.status === 0 ? r.stdout : null; };
     try {
       const a = JSON.parse(show('package.json')), b = JSON.parse(show('package-lock.json'));
       const e = b.packages?.[`node_modules/${name}`];
-      if (typeof a.dependencies?.[name] === 'string') pin = { name, version: a.dependencies[name], layout: a.devteam?.layout ?? null, integrity: e?.integrity ?? null };
+      if (typeof a.dependencies?.[name] === 'string') {
+        pin = { name, version: a.dependencies[name], layout: a.devteam?.layout ?? null, integrity: e?.integrity ?? null };
+        // the pin's source, read from its resolved: npm's registry, a GitHub release asset (its repository), or neither
+        const gh = typeof e?.resolved === 'string' ? /^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/releases\/download\//.exec(e.resolved) : null;
+        pinSource = gh ? { source: 'github', repo: gh[1] } : typeof e?.resolved === 'string' && e.resolved.startsWith('https://registry.npmjs.org/') ? { source: 'npm' } : null;
+      }
     } catch {}
   }
   const kit = path.join(mainRoot, 'docs', 'devteam', '.kit');
   const hub = path.join(os.homedir(), '.devteam', 'hub');
-  return { registry: set === '' ? 'https://registry.npmjs.org/' : set, pin, kit: { path: kit, ...readTree(kit) }, hub: { path: hub, ...readTree(hub) } };
+  return { registry: set === '' ? 'https://registry.npmjs.org/' : set, pin, pin_source: pinSource, kit: { path: kit, ...readTree(kit) }, hub: { path: hub, ...readTree(hub) } };
 }
 // packagePrune(tree, keep): in an install tree (.kit or the hub), held by its lock, removes every real
 // folder named <X.Y.Z>-<12 hex> not in keep (moved out of its name first, then removed), and what a
@@ -36817,8 +36835,9 @@ function cmdPackage() {
     if (!commonDir || !projectInRepo) die('package status runs in a project: run it in one of home\'s checkouts');
     const st = packageStatus();
     if (flags.json) return json(st);
-    const tree = (label, t) => [`${label} (${t.path}): current ${t.current ?? 'none'}`, ...t.installs.map((i) => `  ${i.folder}: ${i.verified ? `verified ${i.record.at}` : 'unverified'}`)];
-    return out([`registry: ${st.registry}`, `pin: ${st.pin ? `${st.pin.name}@${st.pin.version} (layout ${st.pin.layout}, ${String(st.pin.integrity).slice(0, 19)}…)` : 'none on main'}`, ...tree('.kit', st.kit), ...tree('hub', st.hub)].join('\n'));
+    const from = (x) => (x?.source === 'github' ? `GitHub's release of ${x.repo}` : x?.source === 'npm' ? 'npm' : 'an unknown source');
+    const tree = (label, t) => [`${label} (${t.path}): current ${t.current ?? 'none'}`, ...t.installs.map((i) => `  ${i.folder}: ${i.verified ? `verified ${i.record.at}, from ${from(i.source)}` : 'unverified'}`)];
+    return out([`registry: ${st.registry}`, `pin: ${st.pin ? `${st.pin.name}@${st.pin.version} (layout ${st.pin.layout}, ${String(st.pin.integrity).slice(0, 19)}…), from ${from(st.pin_source)}` : 'none on main'}`, ...tree('.kit', st.kit), ...tree('hub', st.hub)].join('\n'));
   }
   die('usage: package pin <tag> | package install [--version v] [--into <dir>] | package status [--json]');
 }
