@@ -381,3 +381,28 @@ test('I14 a hub refusal after .kit switched exits 2 and names the hub', async ()
   assert.match(r.stderr, /hub: refused \(tree\)/, 'I14 the hub refusal named');
   assert.equal(current(t.kitTree), F2, 'I14 .kit switched');
 });
+
+test('G11 the fake npm\'s ci takes a file: tarball in its folder: the integrity\'s bytes install, other bytes are EINTEGRITY', async () => {
+  const reg = await registry();
+  const env = reg.env(clean());
+  const conf = scratch('g11-conf');
+  for (const f of ['u', 'g']) fs.writeFileSync(path.join(conf, f), '');
+  const run = (bytes) => {
+    const d = scratch('g11');
+    fs.writeFileSync(path.join(d, 'p.tgz'), bytes);
+    const dependencies = { [NAME]: 'file:p.tgz' };
+    fs.writeFileSync(path.join(d, 'package.json'), JSON.stringify({ name: 'devteam-instance', private: true, dependencies }));
+    fs.writeFileSync(path.join(d, 'package-lock.json'), JSON.stringify({ name: 'devteam-instance', lockfileVersion: 3, requires: true, packages: { '': { name: 'devteam-instance', dependencies }, [`node_modules/${NAME}`]: { version: L1, resolved: 'file:p.tgz', integrity: integrityOf(L1) } } }));
+    const r = spawnSync(path.join(reg.bin, 'npm'), ['ci', `--registry=${reg.url}`, '--ignore-scripts', `--prefix=${d}`, '--workspaces=false'], { cwd: d, env: { ...Object.fromEntries(Object.entries(env).filter(([k]) => !/^npm_config_/i.test(k))), npm_config_userconfig: path.join(conf, 'u'), npm_config_globalconfig: path.join(conf, 'g') }, encoding: 'utf8' });
+    return { ...r, d };
+  };
+  const n0 = reg.requests().length;
+  const ok = run(fs.readFileSync(path.join(FIXTURES, 'registry', `devteam-${L1}.tgz`)));
+  assert.equal(ok.status, 0, `G11 the integrity's bytes: exit 0 (${ok.stderr})`);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(ok.d, 'node_modules', ...NAME.split('/'), 'package.json'), 'utf8')).version, L1, 'G11 installed');
+  assert.equal(reg.requests().length, n0, 'G11 nothing asked of the registry');
+  const bad = run(fs.readFileSync(path.join(FIXTURES, 'registry', `devteam-${L2}.tgz`)));
+  assert.equal(bad.status, 1, 'G11 other bytes: exit 1');
+  assert.match(bad.stderr, /npm error code EINTEGRITY/, `G11 other bytes: EINTEGRITY (${bad.stderr})`);
+  assert.equal(fs.existsSync(path.join(bad.d, 'node_modules')), false, 'G11 other bytes: nothing installed');
+});
