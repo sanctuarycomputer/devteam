@@ -81,7 +81,6 @@ test('C5: one restart whose relaunches take two ticks (a planner among them), wi
     F.worker('demo-22-b', { at: iso(t0 - 3 * H) });
     F.planner('p5', { at: iso(t0 - 3 * H) });
     F.worker('demo-24-d', { at: iso(t0 - 3 * H) });
-    note(F, 'the last line before the restart', iso(t0 - 2 * H));
     // the machine starts after every line the fixture wrote (its ticket and phase lines are dated now),
     // over a second later so the gap rounds to a second or more: the first line after it is one the relaunch writes
     const setUp = Date.now();
@@ -104,4 +103,14 @@ test('C5: one restart whose relaunches take two ticks (a planner among them), wi
     fs.rmSync(dir, { recursive: true, force: true });
     F.done();
   }
+});
+
+test('C7: with no stand-in, the start is read from the OS and named, and a launch long before it gives a down time', { skip: !hasTmux }, async () => {
+  const t0 = Date.now();
+  // launched 400 days ago: any machine or container now running started after that
+  const o = await afterRestart('realstart', { launchAt: t0 - 400 * 24 * H, lines: [['long before', t0 - 399 * 24 * H]] });
+  assert.match(o.detail, /; down \d+ s: from the last log line before this machine started \(.+\) to the first after it \(.+\); the machine started at .+, by (the kernel's boot time and init's start|ps, of init)$/, o.detail);
+  assert.equal(o.measure?.unit, 's', JSON.stringify(o));
+  const started = Date.parse(/the machine started at (\S+),/.exec(o.detail)[1]);
+  assert.ok(started > t0 - 400 * 24 * H && started <= Date.now(), `a start between the launch and now: ${o.detail}`);
 });

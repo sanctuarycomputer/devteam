@@ -24226,8 +24226,10 @@ function machineStartedAt() {
     const by = "the kernel's boot time and init's start";
     try {
       const btime = Number(/^btime (\d+)$/m.exec(fs.readFileSync('/proc/stat', 'utf8'))?.[1]);
-      const ticks = Number(processStart(1));
-      const hz = Number(sh('getconf', ['CLK_TCK']));
+      // each read that failed is NaN (Number(null) would be 0, a guess), which no guard below passes
+      const num = (s) => (s === null || s === undefined || s === '' ? NaN : Number(s));
+      const ticks = num(processStart(1));
+      const hz = num(sh('getconf', ['CLK_TCK']));
       const at = btime * 1000 + (ticks / hz) * 1000;
       return { at: btime > 0 && ticks >= 0 && hz > 0 && Number.isFinite(at) ? Math.round(at) : null, by };
     } catch { return { at: null, by }; }
