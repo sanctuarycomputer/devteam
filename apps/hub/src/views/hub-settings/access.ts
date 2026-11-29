@@ -469,4 +469,9 @@ export function bootSettings() {
   setEl.addEventListener('scroll', () => oaCloseMenu(), { passive: true });
   document.addEventListener('keydown', (e: KeyboardEvent) => { if (e.key === 'Escape' && OA.menu) oaCloseMenu(true); });
   window.addEventListener('pointerdown', (e: PointerEvent) => { if (OA.menu && !OA.menu.contains(e.target) && !(e.target as Loose).closest?.('.person .menu-btn')) oaCloseMenu(); }, true);
+  // ruling 2 (m-20261129-052230853): hub.html's top-level OA, read by name by org-access.people-page's page
+  // script (its one reader), which COMPAT.md's scan missed; a carry-over as kit-1008's items and selected are.
+  // A getter only: the test changes OA's fields and never assigns OA, as hub.html's const allows. kit-1012
+  // folds it into COMPAT or drops it.
+  Object.defineProperty(window, 'OA', { get: () => OA, configurable: false });
 }
