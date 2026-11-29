@@ -17,7 +17,7 @@ import crypto from 'node:crypto';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import vm from 'node:vm';
 import { kit, bareProject } from './lib/kit.mjs';
-import { startFakeRegistry, FIXTURES, NAME } from './lib/fake-registry.mjs';
+import { startFakeRegistry, FIXTURES, NAME, GITHUB_REPO, packName, releaseUrl } from './lib/fake-registry.mjs';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-package-install-'));
 const regs = [];
@@ -41,8 +41,22 @@ const PROBE = `  if (process.env.DT_FS_LOG) {
       const was = fs[op];
       fs[op] = (...a) => {
         const r = was.apply(fs, a);
-        fs.writeSync(log, JSON.stringify({ op, a: a.slice(0, op === 'renameSync' || op === 'symlinkSync' ? 2 : 1).map((x) => (typeof x === 'string' ? x : null)) }) + '\\n');
+        fs.writeSync(log, JSON.stringify({ op, a: a.slice(0, op === 'renameSync' || op === 'symlinkSync' ? 2 : 1).map((x) => (typeof x === 'string' ? x : null)), ...(op === 'writeFileSync' && String(a[0]).endsWith('package-lock.json') ? { text: String(a[1]) } : {}) }) + '\\n');
         if (op === 'renameSync' && process.env.DT_CRASH_AFTER_PLACE && path.basename(String(a[0])).startsWith('.new-')) process.kill(process.pid, 'SIGKILL');
+        // DT_TAMPER: what npm installed is changed as it moves out of the GitHub form's scratch folder
+        if (op === 'renameSync' && process.env.DT_TAMPER && path.basename(String(a[0])) === 'node_modules' && String(a[0]).endsWith('.npm/node_modules')) {
+          const pkg = path.join(String(a[1]), '@sanctuarycomputer', 'devteam');
+          const t = process.env.DT_TAMPER;
+          if (t === 'add') fs.writeFileSync(path.join(pkg, 'extra.mjs'), 'x\\n');
+          else if (t === 'drop') fs.unlinkSync(path.join(pkg, 'docs', 'devteam', 'scripts', 'devteam.mjs'));
+          else if (t === 'change') fs.appendFileSync(path.join(pkg, 'docs', 'devteam', 'scripts', 'devteam.mjs'), '// x\\n');
+          else if (t === 'manifest') fs.appendFileSync(path.join(pkg, 'package.json'), ' ');
+          else if (t === 'link') fs.symlinkSync('/etc/passwd', path.join(pkg, 'docs', 'link'));
+          else if (t === 'beside') fs.mkdirSync(path.join(String(a[1]), 'left-pad'));
+          else if (t === 'dir') fs.mkdirSync(path.join(pkg, 'docs', 'empty'));
+          else if (t === 'bin') { fs.mkdirSync(path.join(String(a[1]), '.bin')); fs.symlinkSync('../left-pad/x.js', path.join(String(a[1]), '.bin', 'devteam')); }
+          else if (t === 'bin-ok') { fs.mkdirSync(path.join(String(a[1]), '.bin')); fs.symlinkSync('../@sanctuarycomputer/devteam/docs/devteam/scripts/cli.mjs', path.join(String(a[1]), '.bin', 'devteam')); }
+        }
         return r;
       };
     }
@@ -77,7 +91,7 @@ const clean = () => {
 };
 // A fixture instance: the kit copied in with the probe, init run, main pushed to a bare origin, and
 // main pinned to { pin } (package pin, committed and pushed).
-async function instance(name, { pin = L1 } = {}) {
+async function instance(name, { pin = L1, source = null } = {}) {
   const base = scratch(name);
   const origin = path.join(base, 'origin.git');
   const root = bareProject(base, 'pkg');
@@ -86,6 +100,14 @@ async function instance(name, { pin = L1 } = {}) {
   const at = 'function cmdPackage() {\n';
   assert.equal(src.split(at).length, 2, 'the kit declares cmdPackage once');
   fs.writeFileSync(f, src.replace(at, () => `${at}${PROBE}`));
+  if (source) {
+    const sf = path.join(root, 'docs', 'devteam', 'project', 'settings.md');
+    const txt = fs.readFileSync(sf, 'utf8');
+    const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
+    const j = JSON.parse(m[1]);
+    j.package_source = source;
+    fs.writeFileSync(sf, txt.replace(m[1], () => JSON.stringify(j, null, 2)));
+  }
   execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin]);
   g(['remote', 'add', 'origin', origin], root);
   g(['add', '-A'], root);
@@ -382,6 +404,132 @@ test('I14 a hub refusal after .kit switched exits 2 and names the hub', async ()
   assert.equal(current(t.kitTree), F2, 'I14 .kit switched');
 });
 
+// ---- kit-1054: the GitHub form (kit-install@2) ----------------------------------------------------
+// A GitHub-form pin (main's package_source github, pinned by package pin from the fake GitHub): the step
+// fetches the pack itself through githubAsset, holds it to the pin's integrity and packageProvenance's
+// GitHub form, and has npm ci install that file through a scratch file: pair beside the staged folder;
+// then the installed tree is held to packManifest's files. Checks are numbered as in the ticket's spec
+// (G1 to G13).
+// the fake's requests: each pack download (at the stand-in, after the redirect), each bundle, and any
+// tarball asked of the registry
+const asked = (reg) => {
+  const q = reg.requests().map((x) => x.url.replace(/[?#].*$/, ''));
+  return { packs: q.filter((u) => u.startsWith('/-/githubusercontent/') && u.endsWith('.tgz')), bundles: q.filter((u) => u.endsWith('.sigstore.json') && u.startsWith('/-/githubusercontent/')), github: q.filter((u) => u.includes('/releases/download/') || u.startsWith('/-/githubusercontent/')), tarballs: q.filter((u) => /\/-\/devteam-[^/]*\.tgz$/.test(u)) };
+};
+const ghPair = (version, layout, repo = GITHUB_REPO) => ({ ...packagePinPair({ name: NAME, version, integrity: integrityOf(version), resolved: releaseUrl(repo, version, packName(NAME, version)), layout }) });
+// main's pair replaced by these bytes, committed and pushed
+const pinPair = (t, pair) => {
+  for (const [f, b] of Object.entries(pair)) fs.writeFileSync(path.join(t.root, 'docs', 'devteam', f), b);
+  g(['add', 'docs/devteam/package.json', 'docs/devteam/package-lock.json'], t.root);
+  g(['commit', '-qm', 'hand pin'], t.root);
+  g(['push', '-q', 'origin', 'HEAD:main'], t.root);
+};
+const ciCalls = (t) => t.reg.calls().filter((c) => c.argv[0] === 'ci');
+
+test('G1 a GitHub-form pin: the kit fetches the pack once, npm ci installs that file through a scratch file: pair beside the staged folder, no npm audit, the committed pair kept, verified.json of the same v1 fields', async () => {
+  const t = await instance('g1', { source: 'github' });
+  const main = Object.fromEntries(['package.json', 'package-lock.json'].map((f) => [f, g(['show', `main:docs/devteam/${f}`], t.root) + '\n']));
+  assert.deepEqual(main, ghPair(L1, 1), 'G1 main holds the GitHub-form pin');
+  const before = asked(t.reg).packs.length;
+  const r = t.dt(['package', 'install']);
+  const ran = ciCalls(t).at(-1);
+  const lock = r.fs.find((o) => o.op === 'writeFileSync' && ran && o.a[0] === path.join(ran.cwd, 'package-lock.json'));
+  assert.equal(JSON.parse(lock?.text ?? '{}').packages?.[`node_modules/${NAME}`]?.resolved, `file:${packName(NAME, L1)}`, 'G1 npm ci ran on a lock of the scratch folder\'s own, naming the local file, never the committed pair');
+  assert.equal(r.status, 0, `G1 exit 0 (${r.stdout}${r.stderr})`);
+  const dir = path.join(t.kitTree, F1);
+  assert.equal(current(t.kitTree), F1, 'G1 current names the folder');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'node_modules', ...NAME.split('/'), 'package.json'), 'utf8')).version, L1, 'G1 node_modules/<name>/ installed');
+  for (const f of ['package.json', 'package-lock.json']) assert.equal(fs.readFileSync(path.join(dir, f), 'utf8'), main[f], `G1 the folder keeps the committed ${f}`);
+  const rec = record(dir);
+  assert.deepEqual(Object.keys(rec), ['v', 'name', 'version', 'layout', 'integrity', 'integrity_ok', 'provenance_ok', 'provenance', 'at'], 'G1 verified.json: the same v1 fields');
+  assert.deepEqual({ ...rec, at: null }, { v: 1, name: NAME, version: L1, layout: 1, integrity: integrityOf(L1), integrity_ok: true, provenance_ok: true, provenance: { repo: REPO, workflow: '.github/workflows/release.yml', ref: `refs/tags/v${L1}`, commit: UP.commits[L1] }, at: null }, 'G1 verified.json says both checks passed');
+  const cis = ciCalls(t);
+  assert.equal(cis.length, 1, 'G1 npm ci once');
+  assert.equal(cis[0].status, 0, 'G1 npm ci passed the fake npm\'s calling rules');
+  assert.ok(cis[0].argv.includes('--offline'), 'G1 npm ci is told it is offline');
+  assert.match(path.basename(cis[0].cwd), new RegExp(`^\\.new-${F1.replace(/\./g, '\\.')}-.*\\.npm$`), `G1 npm ci ran in the scratch folder, not the staged one (${cis[0].cwd})`);
+  assert.equal(fs.realpathSync(path.dirname(cis[0].cwd)), fs.realpathSync(t.kitTree), 'G1 the scratch folder sits beside the staged one, in .kit');
+  const wrote = (n) => r.fs.find((o) => o.op === 'writeFileSync' && o.a[0] === path.join(cis[0].cwd, n));
+  assert.ok(wrote('package.json') && wrote('package-lock.json') && wrote(packName(NAME, L1)), 'G1 the scratch folder got a pair and the pack of its own');
+  assert.equal(t.reg.calls().filter((c) => c.argv[0] === 'audit').length, 0, 'G1 npm audit signatures is not run');
+  const q = asked(t.reg);
+  assert.equal(q.packs.length - before, 1, 'G1 the pack is fetched once (no second download by npm)');
+  assert.deepEqual(q.tarballs, [], 'G1 no tarball is asked of the registry');
+  assert.deepEqual(listing(t.kitTree), [F1, 'current'].sort(), 'G1 nothing left of the step');
+});
+
+test('G2 a pack whose sha512 isn\'t the pin\'s is refused (integrity) before provenance or npm', async () => {
+  const t = await instance('g2', { source: 'github' });
+  await t.reg.githubFail('replaced');
+  const b = asked(t.reg).bundles.length;
+  const r = t.dt(['package', 'install']);
+  assert.equal(r.status, 1, `G2 exit 1 (${r.stderr})`);
+  assert.match(r.stderr, /refused \(integrity\)/, `G2 named integrity (${r.stderr})`);
+  assert.equal(asked(t.reg).bundles.length, b, 'G2 its bundle is never fetched');
+  assert.equal(ciCalls(t).length, 0, 'G2 npm ci never runs');
+  assert.deepEqual(listing(t.kitTree), [], 'G2 nothing installed');
+});
+
+test('G3 the pack\'s provenance is checked (packageProvenance, GitHub form): a refusal leaves nothing', async () => {
+  const t = await instance('g3', { source: 'github' });
+  for (const [fail, cause] of [['digest', 'provenance:digest'], ['repo', 'provenance:repo'], ['no-bundle', 'unpublished']]) {
+    await t.reg.githubFail(fail);
+    const r = t.dt(['package', 'install']);
+    assert.equal(r.status, 1, `G3 ${fail}: exit 1 (${r.stderr})`);
+    assert.match(r.stderr, new RegExp(`refused \\(${cause.replace(/[.:]/g, '\\$&')}\\)`), `G3 ${fail}: named ${cause} (${r.stderr})`);
+    assert.equal(ciCalls(t).length, 0, `G3 ${fail}: npm ci never runs`);
+    assert.deepEqual(listing(t.kitTree), [], `G3 ${fail}: nothing installed`);
+  }
+});
+
+test('G4 a GitHub-form pin of another repository than main\'s upstream_repo, or of another tag, is refused before anything is fetched', async () => {
+  const t = await instance('g4', { source: 'github', pin: null });
+  const other = ghPair(L1, 1, 'someone/devteam');
+  const tag = ghPair(L1, 1);
+  tag['package-lock.json'] = tag['package-lock.json'].replace(`/v${L1}/`, `/v${L2}/`);
+  for (const [what, pair] of [['another repository', other], ['another tag', tag]]) {
+    pinPair(t, pair);
+    const n0 = t.reg.requests().length, c0 = t.reg.calls().length;
+    const r = t.dt(['package', 'install']);
+    assert.equal(r.status, 1, `G4 ${what}: exit 1 (${r.stderr})`);
+    assert.match(r.stderr, /refused \(pin\)/, `G4 ${what}: refused as a pin (${r.stderr})`);
+    assert.equal(t.reg.requests().length, n0, `G4 ${what}: nothing fetched`);
+    assert.equal(t.reg.calls().length, c0, `G4 ${what}: npm never runs`);
+  }
+});
+
+test('G5 what npm installed is held to the pack\'s files: any file added, missing or different, a changed package.json, a link or anything beside it removes the install and refuses it, naming the difference', async () => {
+  const t = await instance('g5', { source: 'github' });
+  const cases = [['add', /extra\.mjs.*which the pack does not hold/], ['drop', /devteam\.mjs.*in the pack, not installed/], ['change', /devteam\.mjs.*other bytes/], ['manifest', /package\.json differs/], ['link', /link.*neither a file nor a folder/], ['beside', /left-pad.*node_modules/], ['dir', /docs\/empty.*holds no file of the pack/], ['bin', /\.bin holds \["devteam"\], not the pack's bins \[\]/]];
+  for (const [tamper, says] of cases) {
+    const r = t.dt(['package', 'install'], { DT_TAMPER: tamper });
+    assert.equal(r.status, 1, `G5 ${tamper}: exit 1 (${r.stdout}${r.stderr})`);
+    assert.match(r.stderr, /refused \(installed\)/, `G5 ${tamper}: refused (installed) (${r.stderr})`);
+    assert.match(r.stderr, says, `G5 ${tamper}: the difference named (${r.stderr})`);
+    assert.deepEqual(listing(t.kitTree), [], `G5 ${tamper}: the install removed, no folder left`);
+  }
+  assert.equal(t.dt(['package', 'install']).status, 0, 'G5 untampered, the same pin installs');
+  // a pack with a bin: a .bin link to its own file is taken, one elsewhere is not
+  const b = await instance('g5-bin', { source: 'github', pin: L2 });
+  const wrong = b.dt(['package', 'install'], { DT_TAMPER: 'bin' });
+  assert.match(wrong.stderr, /refused \(installed\).*\.bin\/devteam is not a link to the pack's docs\/devteam\/scripts\/cli\.mjs/, `G5 a bin linked elsewhere is refused (${wrong.stderr})`);
+  const right = b.dt(['package', 'install'], { DT_TAMPER: 'bin-ok' });
+  assert.equal(right.status, 0, `G5 a bin linked to the pack's own file is taken (${right.stderr})`);
+});
+
+test('G6 a layout-2 GitHub-form install also goes into the hub tree, from the same fetched pack, with its own verified.json', async () => {
+  const t = await instance('g6', { source: 'github', pin: L2 });
+  const before = asked(t.reg).packs.length;
+  const r = t.dt(['package', 'install']);
+  assert.equal(r.status, 0, `G6 exit 0 (${r.stderr})`);
+  assert.equal(current(t.hubTree), F2, 'G6 the hub\'s current switched');
+  const rec = record(path.join(t.hubTree, F2));
+  assert.equal(rec.integrity_ok && rec.provenance_ok && rec.version === L2, true, 'G6 the hub folder verified');
+  assert.equal(fs.readFileSync(path.join(t.hubTree, F2, 'package-lock.json'), 'utf8'), ghPair(L2, 2)['package-lock.json'], 'G6 the hub folder keeps the GitHub-form pair');
+  assert.equal(ciCalls(t).length, 2, 'G6 npm ci in .kit and in the hub');
+  assert.equal(asked(t.reg).packs.length - before, 1, 'G6 the pack fetched once for both');
+});
+
 test('G11 the fake npm\'s ci takes a file: tarball in its folder: the integrity\'s bytes install, other bytes are EINTEGRITY', async () => {
   const reg = await registry();
   const env = reg.env(clean());
@@ -406,3 +554,4 @@ test('G11 the fake npm\'s ci takes a file: tarball in its folder: the integrity\
   assert.match(bad.stderr, /npm error code EINTEGRITY/, `G11 other bytes: EINTEGRITY (${bad.stderr})`);
   assert.equal(fs.existsSync(path.join(bad.d, 'node_modules')), false, 'G11 other bytes: nothing installed');
 });
+

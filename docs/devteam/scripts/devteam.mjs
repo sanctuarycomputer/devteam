@@ -36124,13 +36124,23 @@ function packageProvenance({ name, version, integrity, resolved, pack } = {}) {
   } finally { try { fs.rmSync(bare, { recursive: true, force: true }); } catch { /* a folder left in the temp folder changes no answer */ } }
   return { ok: true, unreachable: false, unpublished: false, refused: null, why: null, read, provenance: { repo: up, workflow: WORKFLOW, ref, commit } };
 }
-// package install (kit-install@1's one verified install step; kit-956). With no options it installs
-// main's pin (docs/devteam/package.json and package-lock.json at main, which must be packagePinPair's
-// bytes for package_name from main's settings) into docs/devteam/.kit/<version>-<12 hex>/ of home's main
-// checkout; with { version, into } it installs <package_name>@<version>, its pin made from the
-// registry's manifest, into the folder <into> itself, with no project needed (the box's case: no repo
-// at all takes package_name from SETTINGS_DEFAULTS). It returns { exit, line } and throws nothing but
-// withLock's die past its wait. The step, the same for .kit, the hub tree and --into:
+// package install (kit-install@2's one verified install step; kit-956, kit-1054). With no options it
+// installs main's pin (docs/devteam/package.json and package-lock.json at main, which must be
+// packagePinPair's bytes for package_name from main's settings, in either form; a GitHub-form pin must
+// name main's upstream_repo, checked before anything is fetched) into docs/devteam/.kit/<version>-<12 hex>/
+// of home's main checkout; with { version, into, source } it installs <package_name>@<version> into the
+// folder <into> itself, its pin made from the registry's manifest (source npm, the default) or from the
+// pack of upstream_repo's GitHub release v<version> (source github), with no project needed (the box's
+// case: no repo at all takes package_name and upstream_repo from SETTINGS_DEFAULTS). No source ever falls
+// back to the other. It returns { exit, line } and throws nothing but withLock's die past its wait.
+// A GitHub-form pin's step: the pack is fetched once per run (githubAsset), its sha512 must be the pin's
+// integrity (integrity), packageProvenance checks those bytes (unreachable, unpublished,
+// provenance:<its guard>), packManifest reads it and must agree with the pin (manifest); then in a
+// scratch folder of its own beside the staged one (<stage>.npm) the pack is written with a pair naming it
+// as file:<pack>, and npm ci --offline installs it (EINTEGRITY: integrity; else npm-failed), the
+// committed pair never reaching npm; node_modules/ is renamed into the staged folder, and what npm
+// installed must be exactly the pack's files, folders and bins (installed, naming the difference); no
+// npm audit signatures. The npm-form step, the same for .kit, the hub tree and --into:
 //   npm --version is 9.5 or newer (no npm: no-npm; older: old-npm), once per run;
 //   in a folder of its own beside the destination (.new-<name>-<pid>-<rand>) the pair is written, then
 //   npm ci (EINTEGRITY, or a node_modules/<name> that isn't name@version: integrity), then npm audit
@@ -36163,15 +36173,139 @@ function packageInstall({ version = null, into = null } = {}) {
   const first = (r) => (r.stderr.trim() || r.stdout.trim()).split('\n')[0].slice(0, 200);
   const npmCode = (r) => (r.error === 'ETIMEDOUT' ? 'ETIMEDOUT' : /^npm (?:error|ERR!) code (\S+)/m.exec(r.stderr)?.[1] ?? null);
   const refused = (what, cause, why, left) => ({ exit: 1, line: `package install ${what}: refused (${cause}): ${why}; ${left}` });
+  const isGh = (p) => typeof p.resolved === 'string' && p.resolved.startsWith('https://github.com/');
+  const sha512 = (b) => `sha512-${crypto.createHash('sha512').update(b).digest('base64')}`;
+  // each GitHub pack fetched at most once a run (.kit's step and the hub's share it): resolved -> bytes
+  const packs = new Map();
+  // a pack's asset through githubAsset: { bytes } or { cause, why }
+  const fetchPack = (url) => {
+    if (packs.has(url)) return { bytes: packs.get(url) };
+    let a;
+    try { a = githubAsset(url, 'pack'); } catch (e) { return { cause: 'github', why: e.message }; }
+    if (a.unpublished) return { cause: 'unpublished', why: a.why };
+    if (a.unreachable) return { cause: 'unreachable', why: a.why };
+    if (!a.ok) return { cause: 'download', why: `${a.refused}: ${a.why}` };
+    packs.set(url, a.bytes);
+    return { bytes: a.bytes };
+  };
+  // the pack's own manifest must be the pin's: name, version, layout, no dependency of any kind
+  const packOf = (bytes, p) => {
+    const pm = packManifest(bytes);
+    if (!pm.ok) return { why: `the pack isn't one npm would install (${pm.refused}: ${pm.why})` };
+    const m = pm.manifest;
+    if (m.name !== p.name || m.version !== p.version) return { why: `the pack names ${String(m.name).slice(0, 80)}@${String(m.version).slice(0, 40)}` };
+    if (m.layout !== p.layout) return { why: `the pack's devteam.layout is ${JSON.stringify(m.layout ?? null).slice(0, 20)}, not the pin's ${p.layout}` };
+    const deps = Object.keys(m.dependencies).filter((k) => m.dependencies[k] && (typeof m.dependencies[k] !== 'object' || Object.keys(m.dependencies[k]).length));
+    if (deps.length) return { why: `the pack has dependencies (${deps.join(', ')}), and the kit's has none` };
+    return { pm };
+  };
+  // the second check (kit-install@2): node_modules/ as npm left it, read without following links, must hold
+  // exactly the pack's files (path, size, sha256) under node_modules/<name>/, its bins (if npm linked any)
+  // in .bin/, npm's own .package-lock.json, and nothing else. Returns null, or the difference
+  const treeDiff = (nm, name, pm) => {
+    const one = (l, what) => `${l.slice(0, 3).map((x) => JSON.stringify(x).slice(0, 120)).join(', ')}${l.length > 3 ? `, and ${l.length - 3} more` : ''} ${what}`;
+    const scope = name.includes('/') ? name.split('/')[0] : null;
+    const top = fs.readdirSync(nm).filter((n) => n !== '.package-lock.json' && n !== '.bin' && n !== (scope ?? name.split('/').pop()));
+    if (top.length) return one(top, 'in node_modules/, which the pack is not');
+    for (const n of ['.package-lock.json', '.bin']) {
+      const st = fs.lstatSync(path.join(nm, n), { throwIfNoEntry: false });
+      if (st && !(n === '.bin' ? st.isDirectory() : st.isFile())) return `node_modules/${n} is not a ${n === '.bin' ? 'folder' : 'file'}`;
+    }
+    if (scope) {
+      const st = fs.lstatSync(path.join(nm, scope));
+      if (!st.isDirectory() || st.isSymbolicLink()) return `node_modules/${scope} is not a folder`;
+      const other = fs.readdirSync(path.join(nm, scope)).filter((n) => n !== name.split('/')[1]);
+      if (other.length) return one(other.map((n) => `${scope}/${n}`), 'in node_modules/, which the pack is not');
+    }
+    const root = path.join(nm, ...name.split('/'));
+    const rs = fs.lstatSync(root, { throwIfNoEntry: false });
+    if (!rs?.isDirectory() || rs.isSymbolicLink()) return `node_modules/${name} is not a folder`;
+    const got = new Map();
+    const odd = [];
+    const walk = (d, rel) => {
+      for (const n of fs.readdirSync(d)) {
+        const p = path.join(d, n), r = rel ? `${rel}/${n}` : n;
+        const st = fs.lstatSync(p);
+        if (st.isDirectory()) walk(p, r);
+        else if (st.isFile()) { const b = fs.readFileSync(p); got.set(r, { size: b.length, sha256: crypto.createHash('sha256').update(b).digest('hex') }); } else odd.push(r);
+      }
+    };
+    const dirs = [];
+    const walkDirs = (d, rel) => { for (const n of fs.readdirSync(d)) { const p = path.join(d, n), r = rel ? `${rel}/${n}` : n; if (fs.lstatSync(p).isDirectory()) { dirs.push(r); walkDirs(p, r); } } };
+    walk(root, '');
+    walkDirs(root, '');
+    if (odd.length) return one(odd, 'installed as neither a file nor a folder');
+    // a folder npm made that holds no file of the pack (names compared exactly, byte for byte)
+    const empty = dirs.filter((d) => !pm.files.some((f) => f.path.startsWith(`${d}/`))).sort();
+    if (empty.length) return one(empty, 'installed as a folder that holds no file of the pack');
+    const want = new Map(pm.files.map((f) => [f.path, f]));
+    const added = [...got.keys()].filter((k) => !want.has(k)).sort();
+    const missing = [...want.keys()].filter((k) => !got.has(k)).sort();
+    const changed = [...want.keys()].filter((k) => got.has(k) && (got.get(k).size !== want.get(k).size || got.get(k).sha256 !== want.get(k).sha256)).sort();
+    if (changed.includes('package.json')) return 'its package.json differs from the pack\'s';
+    if (added.length) return one(added, 'installed, which the pack does not hold');
+    if (missing.length) return one(missing, 'in the pack, not installed');
+    if (changed.length) return one(changed, 'installed with other bytes than the pack\'s');
+    const bin = path.join(nm, '.bin');
+    if (fs.existsSync(bin)) {
+      const links = fs.readdirSync(bin).sort();
+      const keys = Object.keys(pm.bins).sort();
+      if (JSON.stringify(links) !== JSON.stringify(keys)) return `node_modules/.bin holds ${JSON.stringify(links).slice(0, 200)}, not the pack's bins ${JSON.stringify(keys).slice(0, 200)}`;
+      for (const k of keys) {
+        const l = path.join(bin, k);
+        if (!fs.lstatSync(l).isSymbolicLink() || path.resolve(bin, fs.readlinkSync(l)) !== path.join(root, pm.bins[k])) return `node_modules/.bin/${k} is not a link to the pack's ${pm.bins[k]}`;
+      }
+    }
+    return null;
+  };
   // the folder made beside dest, checked, then renamed to dest: { ok, record } or { ok: false, cause, why }
   const step = (dest, p) => {
     const stage = path.join(path.dirname(dest), `.new-${path.basename(dest)}-${rand()}`);
-    const fail = (cause, why) => { try { fs.rmSync(stage, { recursive: true, force: true }); } catch {} return { ok: false, cause, why }; };
+    // the GitHub form's scratch folder, beside the staged one (same file system: node_modules/ moves by a rename)
+    const src = `${stage}.npm`;
+    const fail = (cause, why) => { for (const d of [stage, src]) { try { fs.rmSync(d, { recursive: true, force: true }); } catch {} } return { ok: false, cause, why }; };
     try {
       fs.mkdirSync(stage);
       const pair = packagePinPair(p);
       for (const f of ['package.json', 'package-lock.json']) fs.writeFileSync(path.join(stage, f), pair[f], { flag: 'wx' });
     } catch (e) { return fail('write', `can't make ${stage} (${e.code ?? e.message})`); }
+    if (isGh(p)) {
+      // GitHub's form: the kit fetches the pack, holds it to the pin's integrity and its provenance, then npm
+      // ci installs that very file through a scratch file: pair of its own (never the committed one, so npm
+      // never resolves the version off the registry); no npm audit signatures (it reads only the registry)
+      const got = fetchPack(p.resolved);
+      if (!got.bytes) return fail(got.cause, got.why);
+      const have = sha512(got.bytes);
+      if (have !== p.integrity) return fail('integrity', `the pack ${p.resolved} is ${have.slice(0, 19)}…, not the pin's integrity ${p.integrity.slice(0, 19)}…`);
+      let pv;
+      try { pv = packageProvenance({ name: p.name, version: p.version, integrity: p.integrity, resolved: p.resolved, pack: got.bytes }); } catch (e) { return fail('github', e.message); }
+      if (pv.unreachable) return fail('unreachable', pv.why);
+      if (pv.unpublished) return fail('unpublished', pv.why);
+      if (!pv.ok) return fail(`provenance:${pv.refused}`, pv.why);
+      const own = packOf(got.bytes, p);
+      if (!own.pm) return fail('manifest', own.why);
+      const file = path.basename(p.resolved);
+      const dependencies = { [p.name]: `file:${file}` };
+      try {
+        fs.mkdirSync(src);
+        fs.writeFileSync(path.join(src, file), got.bytes, { flag: 'wx' });
+        fs.writeFileSync(path.join(src, 'package.json'), `${JSON.stringify({ name: 'devteam-instance', private: true, dependencies }, null, 2)}\n`, { flag: 'wx' });
+        fs.writeFileSync(path.join(src, 'package-lock.json'), `${JSON.stringify({ name: 'devteam-instance', lockfileVersion: 3, requires: true, packages: { '': { name: 'devteam-instance', dependencies }, [`node_modules/${p.name}`]: { version: p.version, resolved: `file:${file}`, integrity: p.integrity } } }, null, 2)}\n`, { flag: 'wx' });
+      } catch (e) { return fail('write', `can't make ${src} (${e.code ?? e.message})`); }
+      let ci;
+      try { ci = npmRun(['ci', '--offline'], { cwd: src }); } catch (e) { return fail('registry', e.message); }
+      if (ci.status !== 0 || ci.error) {
+        const c = npmCode(ci);
+        if (c === 'EINTEGRITY') return fail('integrity', `npm ci found ${file} is not the lockfile's integrity ${p.integrity.slice(0, 19)}… (${first(ci)})`);
+        return fail('npm-failed', `npm ci of ${file} failed (${c ?? ci.error ?? `exit ${ci.status}`}: ${first(ci)})`);
+      }
+      try { fs.renameSync(path.join(src, 'node_modules'), path.join(stage, 'node_modules')); } catch (e) { return fail('write', `can't move node_modules into ${stage} (${e.code ?? e.message})`); }
+      try { fs.rmSync(src, { recursive: true, force: true }); } catch {}
+      let diff;
+      try { diff = treeDiff(path.join(stage, 'node_modules'), p.name, own.pm); } catch (e) { diff = `it can't be read (${e.code ?? e.message})`; }
+      if (diff) return fail('installed', `what npm installed is not the pack: ${diff}`);
+      return place(stage, dest, p, pv, fail);
+    }
     const npm = (args) => { try { return npmRun(args, { cwd: stage }); } catch (e) { return { thrown: e }; } };
     const ci = npm(['ci']);
     if (ci.thrown) return fail('registry', ci.thrown.message);
@@ -36196,6 +36330,10 @@ function packageInstall({ version = null, into = null } = {}) {
     try { pv = packageProvenance({ name: p.name, version: p.version, integrity: p.integrity }); } catch (e) { return fail('registry', e.message); }
     if (pv.unreachable) return fail('unreachable', pv.why);
     if (!pv.ok) return fail(`provenance:${pv.refused}`, pv.why);
+    return place(stage, dest, p, pv, fail);
+  };
+  // verified.json, written last by a rename, then the staged folder renamed to dest
+  const place = (stage, dest, p, pv, fail) => {
     const record = { v: 1, name: p.name, version: p.version, layout: p.layout, integrity: p.integrity, integrity_ok: true, provenance_ok: true, provenance: pv.provenance, at: new Date().toISOString() };
     try {
       const t = path.join(stage, `.verified.json.${rand()}.tmp`);
@@ -36325,6 +36463,11 @@ function packageInstall({ version = null, into = null } = {}) {
     const pair = packagePinPair(p);
     if (pair['package.json'] !== pj || pair['package-lock.json'] !== lk) throw new Error("its bytes are not packagePinPair's");
   } catch (e) { return { exit: 1, line: `package install: refused (pin): ${main}'s pin of ${name} isn't a pin (${e.message}); nothing installed` }; }
+  // a GitHub-form pin names main's upstream_repo, or nothing is fetched (its tag is held to the version by packagePinPair)
+  if (isGh(p)) {
+    const up = settingsAt(main)?.upstream_repo;
+    if (typeof up !== 'string' || !p.resolved.startsWith(`https://github.com/${up}/releases/download/`)) return { exit: 1, line: `package install: refused (pin): ${main}'s pin of ${name} is a release asset of ${JSON.stringify(p.resolved.split('/').slice(3, 5).join('/')).slice(0, 120)}, not of upstream_repo ${JSON.stringify(up ?? null).slice(0, 120)} in main's settings; nothing installed` };
+  }
   const kit = path.join(mainRoot, 'docs', 'devteam', '.kit');
   const what = `${name}@${p.version}`;
   const bad = npmCheck();
