@@ -6779,8 +6779,20 @@ function fileHead(v) {
 // A choice of view in a file peek (dashboard-shell@3 §7): the entry it leaves names the view it showed (so Back shows
 // it again whatever devteam.mdview says), the choice is remembered, then the file head with view=<choice> is a new
 // entry over the peek, drawn from the file cache by the route; the focus follows to the new tab.
+// A file opened over another head (a review page's link: the address stays the review's) switches in place, as
+// before. A choice the address already names (made again before its draw) makes no second entry.
 bindTabBar($('drawer-body'), { onSelect: (id) => {
-  if (DRAWER.kind !== 'file' || !FILE_VIEWS.includes(id) || id === FILE_SHOWN || FILE_SHOWN === null || !location.hash.startsWith('#file?')) return;
+  if (DRAWER.kind !== 'file' || !FILE_VIEWS.includes(id) || id === FILE_SHOWN || FILE_SHOWN === null) return;
+  if (!location.hash.startsWith('#file?')) {
+    try { localStorage.setItem('devteam.mdview', id); } catch {}
+    const q = new URLSearchParams(DRAWER.arg || '');
+    q.delete('view');
+    q.append('view', id);
+    FILE_FOCUS = id;
+    return void openFile(q);
+  }
+  // the address already names this choice: its entry is made, its draw on the way
+  if (new URLSearchParams(location.hash.slice(6)).get('view') === id) return;
   history.replaceState(history.state, '', fileHead(FILE_SHOWN));
   try { localStorage.setItem('devteam.mdview', id); } catch {}
   FILE_FOCUS = id;

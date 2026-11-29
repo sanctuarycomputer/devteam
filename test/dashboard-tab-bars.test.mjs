@@ -204,6 +204,7 @@ for (const s of Object.values(SETS)) {
     await X.soon(`${chosen(s)} === ${J(s.b[0])}`, `${s.b[0]} chosen`);
     assert.equal(await len(), n, 'replaced: history.length unchanged');
     assert.deepEqual(await X.p.ev('[location.hash, peekIsOpen(), history.state?.page]'), [peek, true, s.b[1]], 'the peek still open, over the new choice');
+    assert.equal(await X.p.ev('HERE === history.state'), true, 'HERE is the entry on screen');
     // Orient's own controls under the peek at once: the page bar's Kind select, drawn from the new head
     if (s === SETS.lt) assert.equal(await X.p.ev(`!!document.querySelector('.pagebar .extra select[data-f="kind"]')`), true, "Orient's Kind select drawn under the peek");
     await X.p.ev('history.back()');
@@ -235,6 +236,31 @@ test('terminal A16: choosing Raw in a file peek adds a history entry; Back retur
   await X.soon(`${VIEW} === 'rendered' && ${chosen(FILE_SET)} === 'rendered' && peekIsOpen()`, 'Back: Rendered, the peek still open');
   await X.p.ev('history.back()');
   await X.soon("location.hash === '#governance' && !peekIsOpen()", 'Back again: the peek closed');
+});
+
+// A file opened over another head (a review page opens it with openFile while the address stays #review/<q>):
+// Raw and Rendered still switch the view, in place, and remember it (task-4-2 F4b-1)
+test('terminal A17: a file peek opened over another head still switches Rendered and Raw, in place', SKIP(), async () => {
+  await X.load('#governance', { 'devteam.mdview': 'rendered' });
+  await X.p.ev(`openFile(new URLSearchParams({ path: ${J(FILE)}, title: ${J(FILE)} })); void 0`);
+  await X.soon(`peekIsOpen() && ${VIEW} === 'rendered'`, 'the file peek over #governance, on Rendered');
+  const n = await len();
+  await press(tabIn(FILE_SET, 'raw'));
+  await X.soon(`${VIEW} === 'raw' && ${chosen(FILE_SET)} === 'raw'`, 'Raw shown');
+  assert.deepEqual(await X.p.ev("[location.hash, history.length, localStorage.getItem('devteam.mdview')]"), ['#governance', n, 'raw'], 'in place: the address and history unchanged, the choice remembered');
+});
+
+// Two choices before the first one's entry is routed: one entry, and Back still returns to Rendered (task-4-2 F4b-2)
+test('terminal A16: two quick choices in a file peek make one entry', SKIP(), async () => {
+  await X.load('#governance', { 'devteam.mdview': 'rendered' });
+  await X.p.ev(`location.hash = ${J(FILE_HEAD)}; void 0`);
+  await X.soon(`${FILE_OPEN} && ${VIEW} === 'rendered'`, 'the peek on Rendered');
+  const n = await len();
+  await X.p.ev(`(() => { const r = document.querySelector(${J(tabIn(FILE_SET, 'raw'))}); r.click(); r.click(); })(); void 0`);
+  await X.soon(`${VIEW} === 'raw' && ${viewParam} === 'raw'`, 'Raw shown');
+  assert.equal(await len(), n + 1, 'one new entry');
+  await X.p.ev('history.back()');
+  await X.soon(`${VIEW} === 'rendered' && peekIsOpen()`, 'Back: Rendered, the peek still open');
 });
 
 test("terminal A17: Raw writes view=raw into the peek's p head", SKIP(), async () => {
