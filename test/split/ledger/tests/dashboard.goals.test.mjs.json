@@ -1,6 +1,6 @@
 {
   "file": "test/dashboard.goals.test.mjs",
   "ticket": "kit-990-dashboard-words",
-  "sha256": "31659fad32199c99b6f2e1537ea1bed4e0921b5c03af1e967c33f48c1c6c7c2d",
-  "source_sha256": "0228efe6316e92ee25d1b3c7f1b88905b7f2af25750b56c9bb81d48c5379c0c4"
+  "sha256": "05d5e88c39a6f24c1c56b177d4d48f989254225585591d51b7c3ea0591f7674f",
+  "source_sha256": "2d91359d75bcfac68297f7ef17e10bc3ee4a25e3d2fa9b2275778dd2c8f39c5e"
 }

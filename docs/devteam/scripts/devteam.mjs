@@ -8163,7 +8163,7 @@ function worldFileFails(base, sha, approved, act, what = 'merge --approved') {
     if (twins.length) { fails.push(`${twins.map((t) => says(t, rel)).join('; ')}: ${words} is one file, and the owner's; remove it`); continue; }
     if (before === after) continue;
     if (template && before === null && (git(['show', `${sha}:${rel}`]) ?? '').trim() === template.trim()) continue;
-    if (!approved) { fails.push(`changes ${rel}: ${words} is the owner's, so the owner's answer is needed: ask --class ${cls} --reasons owner-only --recommendation "…" with a link to the draft, then --approved <qid>`); continue; }
+    if (!approved) { fails.push(`changes ${rel}: ${words} is the owner's, so the owner's answer is needed: ask --class ${cls} --reasons owner-only --recommendation "…" --from <id> with a link to the draft, then --approved <qid>`); continue; }
     const q = ownerAnswer(approved, what);
     if (q.class !== cls) { fails.push(`${approved} is a ${q.class ?? 'classless'} question; changing ${rel} needs an answered ${cls} question`); continue; }
     // the two newer classes name their one chore (ask requires it): no other PR lands their file
@@ -11169,6 +11169,15 @@ function asksGoalApproval({ goal, kind, question, choices, options, recommendati
 // lift from a clause of that turn (owner_said as the raw slice), all checked by cmdThread first.
 function askLine({ thread, about } = {}) {
   supervisorOnly('ask');
+  // --from (kit-1084): the one log record this question came from, checked before anything is written
+  const from = (() => {
+    if (flags.from === undefined) return undefined;
+    const v = flagStr('from')?.trim();
+    if (!v) die('--from needs the id of the record it came from');
+    if (!new RegExp(SCHEMA['x-id'].pattern).test(v)) die(`--from ${v} is not a log record id`);
+    if (!logGet(v)) die(`--from ${v}: no record ${v} in the log`);
+    return v;
+  })() ?? about?.about_turn;
   if (!about) for (const k of ['turn', 'seen-turn', 'at']) if (flags[k] !== undefined) die(`ask --${k}: a question about the owner's turn is asked in its thread: thread ask <t-id> --turn <u-id>`);
   // a goal-met question's words are the kit's (below)
   let q = ownerText(flagStr('question') ?? (flagStr('class') === 'goal-met' ? null : die('ask needs --question')));
@@ -11628,13 +11637,18 @@ function askLine({ thread, about } = {}) {
   // a recurring-edit question is its exact change, not its words: one pending question per job
   // and "main already has exactly this" (above) say when it may be asked again
   if (cls !== 'recurring-edit') try { newBecause = askLikeWarnings({ text: textOf(q, flagStr('context'), flagStr('recommendation'), [].concat(jsonFlag('choices') ?? []).map((c) => c?.label)), question: q, cls, kind, about: { goal: flagStr('goal'), ticket: flagStr('ticket'), blocks, secrets, links, sensor: flagStr('sensor') }, newBecause: newBecause?.trim() }); } catch (e) { warn(`the check for earlier answers failed (${e.message}); the question is asked anyway`); }
+  // rung (c), the decisions about objectives and strategy: these say where they came from (kit-1084)
+  const rungC = ['strategy', 'strategy-change', 'self-change', 'exterior-change', 'priority-change'].includes(cls) || !!orderAsked;
+  // read before the no-from refusal, so a bad --change is refused for itself (kit-1088)
+  const qChange = orderAsked ? { order: orderAsked } : recurringChange ?? goalChangeFlag(cls);
+  if (rungC && !from) die("no --from: where this question came from is unknown; name the owner's turn, the relayed-ask record or the record it came from (--from <id>)");
   return appendLog({
     type: 'question', kind, class: cls ?? undefined, scope: scope ?? undefined, ticket: flagStr('ticket'), re: flagStr('re'), sensor: flagStr('sensor'), remediation: remediationPin ?? undefined, remediation_entries: remediationEntries, owner_said: ownerSaid ?? undefined, new_because: newBecause?.trim() || undefined, question: q, context: kind === 'goal-approval' ? [ownerText(flagStr('context')), forecastText(logGet(flagStr('goal')), goalForecast(logGet(flagStr('goal')))), registryAttestText(logGet(flagStr('goal')))].filter(Boolean).join('\n\n') : orderAsked ? [context, goalOrderText(orderAsked)].filter(Boolean).join('\n\n') : context,
-    rule_scope: flagStr('rule-scope'), goal: flagStr('goal'), change: orderAsked ? { order: orderAsked } : recurringChange ?? goalChangeFlag(cls), options: flags.options === undefined ? [] : listFlag('options'), choices: goalMet ? GOAL_MET_CHOICES : cls === 'recurring-edit' ? [{ label: 'Yes' }, { label: 'No' }] : jsonFlag('choices'), met: goalMet ? { basis: goalMet.basis, reading: goalMet.reading } : undefined, links, recommendation: recommendation || undefined, confidence: flagNum('confidence'), default: def ?? undefined, no_default: noDefault,
+    rule_scope: flagStr('rule-scope'), goal: flagStr('goal'), change: qChange, options: flags.options === undefined ? [] : listFlag('options'), choices: goalMet ? GOAL_MET_CHOICES : cls === 'recurring-edit' ? [{ label: 'Yes' }, { label: 'No' }] : jsonFlag('choices'), met: goalMet ? { basis: goalMet.basis, reading: goalMet.reading } : undefined, links, recommendation: recommendation || undefined, confidence: flagNum('confidence'), default: def ?? undefined, no_default: noDefault,
     deadline: def ? deadlineAt ?? new Date(Date.now() + loadSettings().question_default_after_hours * 3600000).toISOString() : undefined,
     blocks, ...rating, settles: settles.length ? settles : undefined, settles_if: settles.length ? flagStr('settles-if') : undefined,
     approves: approves.length ? approves : undefined, evidence, note: flagStr('note'), secrets, review, thread,
-    about_turn: about?.about_turn, seen: about?.seen, owner_said_turn: about?.owner_said_turn, owner_said_at: about?.owner_said_at,
+    about_turn: about?.about_turn, seen: about?.seen, owner_said_turn: about?.owner_said_turn, owner_said_at: about?.owner_said_at, from,
     why_asked: { rung: onLadder ? rungFor(cls, scope) : undefined, ceiling: onLadder ? L.classes[cls].ceiling : undefined, reasons },
   }, 'supervisor');
 }
@@ -17026,7 +17040,7 @@ function authorise(cls, scope, approved, refs, verb) {
       if (approval.status === 'defaulted' && rung < 2) die(`${cls} is on rung ${rung} (${RUNG[rung]}); a defaulted answer is not approval there`);
       authority = approval.status === 'defaulted' ? 'default' : 'answer';
     } else if (rung < 3) {
-      process.stderr.write(`devteam: ${cls}${scope ? ` (${scope})` : ''} is on rung ${rung} (${RUNG[rung]}); ask first:\n  devteam.mjs ask --class ${cls} --question "…" --recommendation "…"${rung === 2 ? ' --default "…"' : ''} --reasons below-rung\nthen ${verb} with --approved <qid>.\n`);
+      process.stderr.write(`devteam: ${cls}${scope ? ` (${scope})` : ''} is on rung ${rung} (${RUNG[rung]}); ask first:\n  devteam.mjs ask --class ${cls} --question "…" --recommendation "…"${['strategy', 'strategy-change', 'self-change', 'exterior-change', 'priority-change'].includes(cls) ? ' --from <id>' : ''}${rung === 2 ? ' --default "…"' : ''} --reasons below-rung\nthen ${verb} with --approved <qid>.\n`);
       process.exit(3);
     } else authority = 'rung';
   } else {
@@ -17439,6 +17453,15 @@ function provenanceOf(o) {
 const withOoda = (o) => (o?.type === 'observation' ? { ...o, stage: stageOf(o), provenance: provenanceOf(o) } : { ...o, stage: stageOf(o) });
 function cmdObserve() {
   const by = flags.owner ? ownerWriter().by : logWriter();
+  // --from (kit-1084): the one log record this observation came from, checked before anything is written
+  const from = (() => {
+    if (flags.from === undefined) return undefined;
+    const v = flagStr('from')?.trim();
+    if (!v) die('--from needs the id of the record it came from');
+    if (!new RegExp(SCHEMA['x-id'].pattern).test(v)) die(`--from ${v} is not a log record id`);
+    if (!logGet(v)) die(`--from ${v}: no record ${v} in the log`);
+    return v;
+  })();
   // the sensors write their own lines; a hand-made one could fake an outage or hide an error
   if (flagStr('detector') === 'sensor') die('observe --detector sensor: those lines come from the kit itself (sensor poll); use another detector name');
   const subject = flagStr('subject') ?? die('observe needs --subject (a ticket, component, feature, gate, goal, class or act id)');
@@ -17450,12 +17473,21 @@ function cmdObserve() {
   if (['sensor', 'metrics', 'spend'].includes(src)) die(`observe --source ${src}: those lines come from the kit itself (sensor poll, observe-metrics, observe-spend)`);
   // a goal's reading (source repo, prod or owner) is the kit's, from goal check or an answer
   if (flagStr('kind') === 'reading' && ['repo', 'prod', 'owner'].includes(src)) die(`observe --kind reading --source ${src}: a goal's readings come from the kit itself (goal check, the owner's answer)`);
+  // the relayed-ask record (kit-1084): an owner ask the operator or the responder passed on, which the
+  // supervisor writes with source owner; it grants nothing, since provenanceOf reads it as the supervisor's
+  const relayedAsk = flagStr('kind') === 'relayed-ask';
+  if (relayedAsk && writerClass(by) !== 'supervisor') die('observe --kind relayed-ask: the supervisor writes it, when the operator or the responder passes on an owner ask');
+  if (relayedAsk && src !== 'owner') die("observe --kind relayed-ask is --source owner: the ask is the owner's, passed on");
   const mine = SOURCE_FOR[writerClass(by)];
-  if (OODA.sources.includes(src) && !mine.includes(src)) die(`observe --source ${src}: ${{ ticket: 'a worker', planner: 'a planner', supervisor: 'a supervisor', owner: 'a owner', responder: 'the responder' }[writerClass(by)]}'s observation is from ${mine.join(', ')}`);
+  if (!relayedAsk && OODA.sources.includes(src) && !mine.includes(src)) die(`observe --source ${src}: ${{ ticket: 'a worker', planner: 'a planner', supervisor: 'a supervisor', owner: 'a owner', responder: 'the responder' }[writerClass(by)]}'s observation is from ${mine.join(', ')}`);
   if (writerClass(by) !== 'owner' && String(src).startsWith('owner-') && !ownerRefHolds(src, flagStr('ref'))) die(`observe --source ${src} needs --ref <id> naming where the owner said it: ${src === 'owner-answer' ? 'a question they answered' : src === 'owner-thread' ? 'their turn or the thread' : 'a question they answered, or their turn'}`);
+  // read before the warning, so a refused observation prints none
+  const kind = flagStr('kind') ?? die('observe needs --kind (a slug)');
+  const detail = flagStr('detail') ?? die('observe needs --detail');
+  if (kind === 'idea' && !from && writerClass(by) !== 'owner') die("no --from: where this idea came from is unknown; name the owner's turn, the relayed-ask record or the record it came from (--from <id>)");
   const line = appendLog({
-    type: 'observation', source: flagStr('source') ?? writerClass(by), subject, kind: flagStr('kind') ?? die('observe needs --kind (a slug)'),
-    detail: flagStr('detail') ?? die('observe needs --detail'), detector: flagStr('detector'), severity: flagNum('severity'), valence: flagNum('valence'),
+    type: 'observation', source: flagStr('source') ?? writerClass(by), subject, kind, from,
+    detail, detector: flagStr('detector'), severity: flagNum('severity'), valence: flagNum('valence'),
     source_key: flagStr('key'), source_ref: flagStr('ref'), refs: asList(flags.refs), fix_hint: flagStr('fix'),
     measure: flagStr('value') !== undefined ? { value: Number(flagStr('value')), unit: flagStr('unit') } : undefined,
   }, by);
@@ -19172,14 +19204,26 @@ function cmdGoal() {
     milestones: jsonFlag('milestones'),
     plan_after: flags['plan-after'] !== undefined ? listFlag('plan-after').map((goal) => ({ goal, reason: flagStr('reason') ?? die('--plan-after needs --reason: why this goal\'s design waits on that one') })) : undefined,
   });
+  // --from (kit-1084): the one log record this goal came from, checked before anything is written
+  const fromFlag = () => {
+    if (flags.from === undefined) return undefined;
+    const v = flagStr('from')?.trim();
+    if (!v) die('--from needs the id of the record it came from');
+    if (!new RegExp(SCHEMA['x-id'].pattern).test(v)) die(`--from ${v} is not a log record id`);
+    if (!logGet(v)) die(`--from ${v}: no record ${v} in the log`);
+    return v;
+  };
   if (sub === 'add') {
     const { by } = writer();
+    const from = fromFlag();
     const f = fields();
     if (!f.title) die('goal add needs --title');
     registryPreconditionCheck(f.title, f);
-    return out(appendLog({ type: 'goal', status: 'draft', ...f }, by).id);
+    if (!from && writerClass(by) !== 'owner') die("no --from: where this goal came from is unknown; name the owner's turn, the relayed-ask record or the record it came from (--from <id>)");
+    return out(appendLog({ type: 'goal', status: 'draft', ...f, from }, by).id);
   }
   if (sub === 'set') {
+    if (flags.from !== undefined) die("--from goes on goal add: a goal's origin is on its first line");
     if (!id || logGet(id)?.type !== 'goal') die('usage: goal set <g-id> [--title …] [--outcome …] [--measure …] [--target n] [--unit u] [--direction up|down] [--source repo|prod|owner] [--check "cmd"] [--link <repo>] [--question "…"] [--horizon date] [--non-goals a b | \'["a","b"]\'] [--preconditions a b | \'["a","b"]\'] [--registry-precondition n|none] [--priority n] [--milestones \'[{"title","target","by","preconditions":[n],"tickets"}…]\'] [--plan-after <g-id>… --reason "…"] [--approved <qid>] [--owner]');
     const { by } = writer();
     const approved = flagStr('approved') ?? null;
@@ -21162,7 +21206,7 @@ function collectMetrics(since, reviewsSince = 0) {
     // Every project has one, an older one too: high (wait keeps raising it, and nothing is held back) until the supervisor has a
     // draft in front of the owner, then medium while the owner reads it.
     const strategyAsked = questions().some((q) => q.status === 'open' && q.class === 'strategy-change');
-    if (live.length && sState !== 'written') add(strategyAsked ? 'medium' : 'high', 'strategy-unwritten', strategyRel, sState === 'missing' ? `${plural(live.length, 'goal')} running and no strategy on ${settings.main_branch}` : `${plural(live.length, 'goal')} running and the strategy is still the template`, `draft it next, while work carries on, in a chore from what you can read, then ask the owner to approve it (ask --class strategy-change; supervisor.md §1)${sState === 'missing' ? '; init writes the template' : ''}`);
+    if (live.length && sState !== 'written') add(strategyAsked ? 'medium' : 'high', 'strategy-unwritten', strategyRel, sState === 'missing' ? `${plural(live.length, 'goal')} running and no strategy on ${settings.main_branch}` : `${plural(live.length, 'goal')} running and the strategy is still the template`, `draft it next, while work carries on, in a chore from what you can read, then ask the owner to approve it (ask --class strategy-change --from <id>; supervisor.md §1)${sState === 'missing' ? '; init writes the template' : ''}`);
     selfFindings(add);
     exteriorFindings(add);
     const all = questions();
@@ -24224,7 +24268,8 @@ function machineEpoch() {
 // When this machine, or this container, started, in ms, and what said so: init's start. On Linux the
 // kernel's boot time plus init's start ticks, which count from the host's boot, so a container gets its
 // own start; elsewhere ps. at is null when it can't be read, never a guess. DEVTEAM_MACHINE_STARTED is
-// a test's stand-in, as DEVTEAM_MACHINE_EPOCH is for which boot this is.
+// a test's stand-in, as DEVTEAM_MACHINE_EPOCH is for which boot this is; DEVTEAM_MACHINE_START_READS
+// stands in for its two Linux reads.
 function machineStartedAt() {
   const env = process.env.DEVTEAM_MACHINE_STARTED;
   if (env) { const at = Date.parse(env); return { at: Number.isFinite(at) ? at : null, by: 'DEVTEAM_MACHINE_STARTED' }; }
@@ -24234,8 +24279,12 @@ function machineStartedAt() {
       const btime = Number(/^btime (\d+)$/m.exec(fs.readFileSync('/proc/stat', 'utf8'))?.[1]);
       // each read that failed is NaN (Number(null) would be 0, a guess), which no guard below passes
       const num = (s) => (s === null || s === undefined || s === '' ? NaN : Number(s));
-      const ticks = num(processStart(1));
-      const hz = num(sh('getconf', ['CLK_TCK']));
+      // DEVTEAM_MACHINE_START_READS stands in for the two reads, a test's way to make one fail: JSON
+      // {"init": <init's start ticks>, "hz": <getconf CLK_TCK>}, null for a read that failed; a key left out is read
+      const stub = process.env.DEVTEAM_MACHINE_START_READS ? JSON.parse(process.env.DEVTEAM_MACHINE_START_READS) : {};
+      const read = (key, real) => (Object.hasOwn(stub, key) ? stub[key] : real());
+      const ticks = num(read('init', () => processStart(1)));
+      const hz = num(read('hz', () => sh('getconf', ['CLK_TCK'])));
       const at = btime * 1000 + (ticks / hz) * 1000;
       return { at: btime > 0 && ticks >= 0 && hz > 0 && Number.isFinite(at) ? Math.round(at) : null, by };
     } catch { return { at: null, by }; }

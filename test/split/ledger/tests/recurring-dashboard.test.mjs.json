@@ -1,0 +1,6 @@
+{
+  "file": "test/recurring-dashboard.test.mjs",
+  "ticket": "kit-998-dashboard-peek-kinds",
+  "sha256": "d0f8d261104efeaed154310536cae3576a852687a950685ae5937d8a31a8f460",
+  "source_sha256": "95652e597e465d1771ece2b99a24dd529ef5efb87325dbd836922a63a7c4000c"
+}
