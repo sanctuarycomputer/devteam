@@ -196,6 +196,7 @@ test('--end refuses --remove, --resume and an empty --reason before writing; a r
       [['--end', '--remove'], /--end and --remove don't go together/],
       [['--end', '--resume'], /--end and --resume don't go together/],
       [['--end', '--reason', ''], /--reason needs words/],
+      [['--end', '--reason', '\nwhy'], /--reason needs words/],
     ]) {
       const r = F.run(['worker', 'demo-12-l', ...args]);
       assert.match(r.stderr, words, args.join(' '));

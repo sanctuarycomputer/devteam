@@ -33155,7 +33155,7 @@ function makeSession(role) {
   if (flags.end !== undefined) {
     if (flags.remove) die('--end and --remove don\'t go together (--remove ends the session too)');
     if (flags.resume) die('--end and --resume don\'t go together');
-    if (flags.reason !== undefined && !flagStr('reason')?.trim()) die('--reason needs words');
+    if (flags.reason !== undefined && !flagStr('reason')?.split('\n')[0].trim()) die('--reason needs words');
     endSession(role, id, flagStr('reason'), { guard: true });
     return;
   }
