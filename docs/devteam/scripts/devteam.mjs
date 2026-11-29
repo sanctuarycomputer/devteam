@@ -23928,6 +23928,7 @@ function sessionsToRelaunch(launchOf, held) {
   const windows = new Set(age.missing ? [] : (sh('tmux', ['list-windows', '-t', `=${session}`, '-F', '#W']) ?? '').split('\n'));
   const found = [];
   for (const [name, { role, at }] of lastLaunches()) {
+    if (sessionEndedAt(name) >= at) continue; // ended since its last launch: it stays down until started again (kit-1081)
     const launch = launchOf(name);
     if (!launch || launch[0] !== role || windows.has(name) || !(age.missing || age.created > at)) continue;
     if (!fs.existsSync(path.join(mainRoot, '.worktrees', name)) || !sessionOf(name).readable || held(name)) continue;
