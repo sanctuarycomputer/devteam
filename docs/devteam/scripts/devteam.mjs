@@ -2768,7 +2768,7 @@ function fetchMain(R = null) {
     if (f.status !== 0) die(`could not fetch origin ${b}: ${redactUrl(firstLine(f.err)) || `exit ${f.status}`}; refusing to judge against a stale main`);
     mainRefCache = undefined;
     settingsCache = undefined;
-    logCache = threadLogCache = null;
+    dropLogCache();
     mainLogCache = undefined;
     mergeShaCache.clear();
     linkChangedCache.clear();
@@ -2973,7 +2973,7 @@ function appendLog(fields, by = logWriter()) {
     result = build(new Date(t).toISOString());
     fs.appendFileSync(target, result.text);
   });
-  logCache = threadLogCache = null;
+  dropLogCache();
   return result.parsed;
 }
 
@@ -2992,6 +2992,8 @@ function logFileText(file) {
 }
 
 let logCache = null;
+// Every fold this process holds goes: readLog's and threadLog's (a write, a fetch, a wait for a picture)
+function dropLogCache() { logCache = threadLogCache = null; }
 function readLog() {
   if (logCache) return logCache;
   // folds, not calls: wait's trace counts them (kit-594)
@@ -3021,22 +3023,28 @@ function threadSkips(raw) {
 // threadLog's parse of each log file, kept across processes in run/cache/thread-lines.json, so a
 // thread command parses only what was written since (a reply appends a line or two to one file). An
 // entry stands while its file's checkout copy (size and mtime) and main's blob of it are as they
-// were, and its live copy is either as it was too (nothing read) or longer, ending where it was
-// parsed to with the same bytes (the last LINES_WINDOW of them, by their hash): logs are append-only
-// (appendLog only appends, catches a file up with a copy that extends it, or cuts a half-written
-// line, which shortens it), so then only the new lines are read and parsed. That holds only where
-// the live file was the whole text (logFileText's merge gave it unchanged); any other change reads
-// the file again. The store is keyed by this kit's code and schema, which decide what a parse keeps.
-// A cache of parsing, never a record: deleting it costs one slow read. Written whole (a temp file
-// renamed) when a file was read in full, or when the lines appended since it was written pass
-// LINES_REWRITE (parsing a few new lines again costs less than writing the store); never by the box
-// operator, which only reads. The file is the machine user's, like run/log itself: anything running
-// as that user could write lines into either.
+// were, and its live copy is either as it was too (nothing read) or starts with exactly the bytes
+// parsed before (their hash): logs are append-only (appendLog only appends, catches a file up with a
+// copy that extends it, or cuts a half-written line, which shortens it), so then only the lines after
+// them are parsed. That holds only where the live file was the whole text (logFileText's merge gave
+// it unchanged); any other change, an edit anywhere in what was parsed among them, reads the file
+// again. The store is keyed by this kit's code and schema, which decide what a parse keeps, and one
+// whose entries aren't the shape this writes is no store. A cache of parsing, never a record:
+// deleting it costs one slow read. Written whole (a temp file renamed, removed if the write fails)
+// when a file was read in full, or when the lines appended since it was written pass LINES_REWRITE
+// (parsing a few new lines again costs less than writing the store); never by the box operator,
+// which only reads. The file is the machine user's, like run/log itself: anything running as that
+// user could write lines into either.
 const threadLinesFile = () => path.join(runDir, 'cache', 'thread-lines.json');
-const LINES_WINDOW = 4096;
 const LINES_REWRITE = 256 * 1024;
 let threadLinesKit = null;
 const threadLinesKitKey = () => (threadLinesKit ??= sha256(Buffer.concat([fs.readFileSync(fileURLToPath(import.meta.url)), Buffer.from(JSON.stringify(SCHEMA))])));
+// A kept entry as threadParsed writes one for file f: its keys, its parse (each line a log line of
+// f's, each error and set-aside a string) and, where it may grow, the size, hash and newline count
+const keptEntry = (e, f) => isObj(e) && typeof e.d === 'string' && typeof e.l === 'string'
+  && Array.isArray(e.lines) && e.lines.every((l) => isObj(l) && ['id', 'type', 'op', 'at', 'by'].every((k) => typeof l[k] === 'string') && l.__file === f && Number.isSafeInteger(l.__line))
+  && Array.isArray(e.errors) && e.errors.every((x) => typeof x === 'string') && Array.isArray(e.unknown) && e.unknown.every((x) => typeof x === 'string')
+  && (e.size === undefined || (Number.isSafeInteger(e.size) && Number.isSafeInteger(e.nl) && typeof e.hash === 'string'));
 // Each file's parse for threadLog (skip), from the store where it stands, else read; null when main's
 // blobs can't be listed (then nothing is kept).
 function threadParsed(names, skip) {
@@ -3047,21 +3055,8 @@ function threadParsed(names, skip) {
   const st = (p) => { try { const x = fs.statSync(p); return `${x.size}:${x.mtimeMs}`; } catch { return '-'; } };
   const keys = new Map([...names].map((f) => [f, { d: `${st(path.join(durableLogDir(), f))}|${blobs.get(`${projectRel}/log/${f}`)?.oid ?? '-'}`, l: isPlanFile(f) ? '-' : st(path.join(liveLogDir(), f)) }]));
   let kept = {};
-  try { const j = readJson(threadLinesFile()); if (j?.v === 1 && j.kit === threadLinesKitKey() && isObj(j.files)) kept = j.files; } catch {}
+  try { const j = readJson(threadLinesFile()); if (j?.v === 1 && j.kit === threadLinesKitKey() && isObj(j.files) && Object.entries(j.files).every(([f, e]) => keptEntry(e, f))) kept = j.files; } catch {}
   const liveBytes = (f) => { const p = path.join(liveLogDir(), f); return fs.existsSync(p) && fs.statSync(p).isFile() ? fs.readFileSync(p) : null; };
-  // the live file from where it was parsed to, and the window before it: { win, tail, last, n } or null
-  const grown = (f, size) => {
-    let fd = null;
-    try {
-      fd = fs.openSync(path.join(liveLogDir(), f), 'r');
-      const n = fs.fstatSync(fd).size;
-      if (n < size) return null;
-      const from = Math.max(0, size - LINES_WINDOW);
-      const b = Buffer.alloc(n - from);
-      if (fs.readSync(fd, b, 0, b.length, from) !== b.length) return null;
-      return { win: b.subarray(0, size - from), tail: b.subarray(size - from), last: b.subarray(Math.max(0, b.length - LINES_WINDOW)), n };
-    } catch { return null; } finally { if (fd !== null) try { fs.closeSync(fd); } catch {} }
-  };
   const newlines = (t) => t.split('\n').length - 1;
   const files = {};
   let changed = Object.keys(kept).some((f) => !names.has(f));
@@ -3069,15 +3064,15 @@ function threadParsed(names, skip) {
   const read = [];
   for (const f of names) {
     const k = keys.get(f);
-    const e = isObj(kept[f]) && kept[f].d === k.d && ['lines', 'errors', 'unknown'].every((x) => Array.isArray(kept[f][x])) ? kept[f] : null;
+    const e = Object.hasOwn(kept, f) && kept[f].d === k.d ? kept[f] : null;
     if (e && e.l === k.l) { files[f] = e; continue; }
-    if (e && Number.isSafeInteger(e.size) && Number.isSafeInteger(e.nl) && k.l !== '-') {
-      const g = grown(f, e.size);
-      if (g && (!g.tail.length || g.tail[g.tail.length - 1] === 10) && sha256(g.win) === e.win) {
-        const tail = g.tail.toString('utf8');
+    if (e?.size !== undefined && k.l !== '-') {
+      const b = liveBytes(f);
+      if (b && b.length >= e.size && b[b.length - 1] === 10 && sha256(b.subarray(0, e.size)) === e.hash) {
+        const tail = b.subarray(e.size).toString('utf8');
         const r = parseLines(tail, f, { validate: false, skip, firstLine: e.nl + 1 });
-        files[f] = { d: k.d, l: k.l, size: g.n, win: sha256(g.last), nl: e.nl + newlines(tail), lines: [...e.lines, ...r.lines], errors: [...e.errors, ...r.errors], unknown: [...e.unknown, ...r.unknown] };
-        appended += g.tail.length;
+        files[f] = { d: k.d, l: k.l, size: b.length, hash: sha256(b), nl: e.nl + newlines(tail), lines: [...e.lines, ...r.lines], errors: [...e.errors, ...r.errors], unknown: [...e.unknown, ...r.unknown] };
+        appended += b.length - e.size;
         continue;
       }
     }
@@ -3092,10 +3087,12 @@ function threadParsed(names, skip) {
     const r = parseLines(text, f, { validate: false, skip });
     // the live file was the whole text (it holds the checkout's copy), whole lines: what is appended to it is all that's new
     const grows = live !== null && text === live && (live === '' || live.endsWith('\n'));
-    files[f] = { ...keys.get(f), ...(grows ? { size: b.length, win: sha256(b.subarray(Math.max(0, b.length - LINES_WINDOW))), nl: newlines(live) } : {}), lines: r.lines, errors: r.errors, unknown: r.unknown };
+    files[f] = { ...keys.get(f), ...(grows ? { size: b.length, hash: sha256(b), nl: newlines(live) } : {}), lines: r.lines, errors: r.errors, unknown: r.unknown };
     changed = true;
   }
-  if ((changed || appended > LINES_REWRITE) && process.env.DEVTEAM_ROLE !== 'operator') try { writeJsonAtomic(threadLinesFile(), { v: 1, kit: threadLinesKitKey(), files }); } catch {}
+  if ((changed || appended > LINES_REWRITE) && process.env.DEVTEAM_ROLE !== 'operator') {
+    try { writeJsonAtomic(threadLinesFile(), { v: 1, kit: threadLinesKitKey(), files }); } catch { try { fs.rmSync(`${threadLinesFile()}.${process.pid}.tmp`, { force: true }); } catch {} }
+  }
   return files;
 }
 function foldLog(skip = null) {
@@ -3462,7 +3459,7 @@ function applyGoalOrder(ids, by, approved = null) {
   for (const p of plan) appendLog({ type: 'goal', op: 'set', id: p.id, priority: p.priority, ...(approved ? { approved } : {}) }, by);
   const title = (id) => goals.find((g) => g.id === id)?.title ?? id;
   appendLog({ type: 'act', class: by === 'owner' ? 'goal-order' : 'goal-change', what: `${approved ? `applied ${approved}: ` : ''}put the goals in order: ${ids.map((id, i) => `${i + 1}. ${title(id)}`).join(', ')}${plan.length > ids.length ? '; the rest after them, in their order' : ''}`, refs: plan.map((p) => p.id), reversible: true, ...(approved ? { approved_by: approved } : {}) }, by);
-  logCache = threadLogCache = null;
+  dropLogCache();
   return ids.map((id, i) => `${i + 1} ${id} ${title(id)}`).join('\n');
 }
 
@@ -11964,7 +11961,7 @@ function resolveQuestionThreads(qid, answer, by, { turn = null } = {}) {
     if (Buffer.byteLength(text) > LINE_MAX) errs.push(`the line is over ${LINE_MAX} bytes`);
     return errs.length ? errs.join('; ') : null;
   };
-  logCache = threadLogCache = null;
+  dropLogCache();
   const ref = `question:${qid}`;
   const open = threadViews(readLog().objects).filter((v) => v.status === 'open' && v.subject?.kind === 'item' && v.subject.ref === ref && (!turn || v.id === turn.thread));
   for (const v of open) {
@@ -11975,7 +11972,7 @@ function resolveQuestionThreads(qid, answer, by, { turn = null } = {}) {
     const why = (UNSAFE_TEXT.test(outcome) ? 'the outcome is not one line of plain text' : Buffer.byteLength(outcome) > OUTCOME_MAX ? `the outcome is over ${OUTCOME_MAX} bytes` : null) ?? lines.map(([f, w]) => refusal(f, w)).find(Boolean);
     if (why) { warn(`${v.id} stays open (${why}); ${qid} is answered, so ${turn ? 'propose it yourself (thread ready)' : 'resolve it by hand (thread resolve)'}`); continue; }
     // still open as it is written: a resolve since the read is the owner's, and stands
-    logCache = threadLogCache = null;
+    dropLogCache();
     if (logGet(v.id)?.status === 'resolved') continue;
     // a thrown file error (die exits, and isn't caught) is a warning too: the answer stands
     try { for (const [f, w] of lines) appendLog(f, w); } catch (e) { warn(`${v.id}: its lines were not all written (${e.code ?? e.message}); ${qid} is answered, so check the thread (thread show ${v.id}) and ${turn ? 'propose it yourself (thread ready)' : 'resolve it by hand (thread resolve)'}`); continue; }
@@ -12975,7 +12972,7 @@ function cmdThread() {
       let written = false;
       process.once('exit', () => { if (!written) for (const f of r.files) fs.rmSync(f, { force: true }); });
       // the picture takes seconds: the owner may have closed the thread meanwhile
-      logCache = threadLogCache = null;
+      dropLogCache();
       const now = threadOpen(t.id, 'supervisor');
       if (shotAnswers(threadViewOf(t.id), now) !== answers) die(`${t.id} changed while its picture was taken (a new turn of the owner's, a hand-over or a mark): read it, then propose again`);
       appendLog({ type: 'thread', op: 'set', id: t.id, ready: { outcome, at: nowIso() }, shot: r.shot }, 'supervisor');
@@ -15023,7 +15020,7 @@ const SHOTS_KEPT = 3;
 const SHOTS_RESOLVED_MS = 14 * 86400000;
 const SHOT_NAME = /^(\d{8}-\d{9})-(?:light|dark)\.png(?:\.tmp)?$/;
 function shotSweep(id, now) {
-  logCache = threadLogCache = null;
+  dropLogCache();
   const { objects } = readLog();
   const views = new Map(threadViews(objects).map((v) => [v.id, v]));
   // one that can't be removed stops none of the rest
@@ -15533,7 +15530,7 @@ function artifactHandoffCmd(slug, at) {
   // two presses at once hand a note over once
   fs.mkdirSync(runDir, { recursive: true });
   const notes = withLock(runPath('artifact-handoff'), () => {
-    logCache = threadLogCache = null;
+    dropLogCache();
     const open = artifactNoteSet(slug, at).filter((v) => noteState(v) === 'open' || (!v.check && v.handed && v.with !== v.handed.to));
     for (const v of open) appendLog({ type: 'thread', op: 'set', id: v.id, handed: { to, at: nowIso() } }, by);
     return open;
@@ -15591,7 +15588,7 @@ async function artifactAddressedCmd(id) {
   let written = false;
   process.once('exit', () => { if (!written) for (const f of r.files) fs.rmSync(f, { force: true }); });
   // the picture takes seconds: the owner may have written, or closed the thread, meanwhile
-  logCache = threadLogCache = null;
+  dropLogCache();
   const now = mine();
   if (shotAnswers(now.v, now.t) !== answers) die(`${t.id} changed while its picture was taken (a new turn of the owner's, a hand-over or a mark): read it, then mark it again`);
   appendLog({ type: 'message', to: 'owner', kind: 'addressed', thread: t.id, text: note, ...(sha ? { sha } : {}), ...(draft ? { draft } : {}), shot: r.shot }, by);
@@ -15733,7 +15730,7 @@ function cmdArtifact() {
     // two writers at once write one line: the check and the line under one lock
     fs.mkdirSync(runDir, { recursive: true });
     const why = withLock(runPath('artifact-archive'), () => {
-      logCache = threadLogCache = null;
+      dropLogCache();
       const cur = archiveRecords().get(slugName);
       if ((cur?.archived === true) === want) return want ? `${slugName} is already archived` : `${slugName} is not archived; there is nothing to restore`;
       if (cur && by !== 'owner' && cur.by === 'owner') return `${slugName}: the owner ${cur.archived ? 'archived' : 'restored'} it (${cur.at}), so only the owner changes it now`;
@@ -16704,14 +16701,14 @@ function cmdSecret() {
   const ownPost = (u) => writerClass(u.by) === 'owner' && u.secrets_posted !== undefined && u.answer !== undefined;
   // one post per question at a time, from reading what is posted through the log line
   return sopsQuestionLock(id, () => {
-    logCache = threadLogCache = null;
+    dropLogCache();
     const now = openQuestion(id).secrets_posted ?? [];
     if (now.length !== posted.length) die(`${id} changed while you were posting; nothing was posted from this run. Look again and post what is still open`);
     const had = logGet(id).updates.filter(ownPost).length;
     postSecretsNow(id, v, declared, posted, todo, values, by);
     // the post that completes it answers the question, and that resolves its thread (kit-720): by this
     // post's own line, never an answer that came in meanwhile (a chat answer while a sink ran)
-    logCache = threadLogCache = null;
+    dropLogCache();
     const mine = logGet(id).updates.filter(ownPost)[had];
     if (mine) resolveQuestionThreads(id, mine.answer, by);
   });
@@ -17485,7 +17482,7 @@ async function cmdObserveMetrics() {
   tidyFinishedWorktrees();
   // the hub's cache, again after everything the tick wrote, from the log read afresh, so nothing
   // the tick wrote is newer than it (next-moves)
-  logCache = threadLogCache = null;
+  dropLogCache();
   writeMovesCache();
 }
 // The tick's fetch of each repo link's main (home's is the tick's own git fetch), four at a time
@@ -18588,7 +18585,7 @@ function awarenessSuggestions(now, parts) {
 function writeLearning() {
   fs.mkdirSync(runDir, { recursive: true });
   return withLock(runPath('learning'), () => {
-    logCache = threadLogCache = null;
+    dropLogCache();
     const log = readLog();
     const first = log.lines.reduce((m, l) => (l.at < m ? l.at : m), log.lines[0]?.at ?? '');
     const start = Date.parse(first);
@@ -18769,7 +18766,7 @@ function goalMetPlan(v, answer) {
   if (m.source === 'owner') return { g, m, r: null };
   const r = runMeasureCheck(g);
   // the check can take minutes: the goal and the question must still be as they were when it started
-  logCache = threadLogCache = null;
+  dropLogCache();
   const now = logGet(g.id);
   if (now?.status !== 'ready' || goalMetBasis(now) !== v.met.basis) die(`${g.id} changed while its check ran; nothing was answered: read ${v.id} again`);
   if (questionView(logGet(v.id)).status !== 'open') die(`${v.id} is no longer open (it changed while ${g.id}'s check ran); nothing was written`);
@@ -18786,14 +18783,14 @@ function goalMetPlan(v, answer) {
 // artifact restore brings any item back; no file moves. The words for the caller's output, or ''
 // when nothing was written.
 function archiveOnMet(goalId, why) {
-  logCache = threadLogCache = null;
+  dropLogCache();
   const g = logGet(goalId);
   if (g?.type !== 'goal' || g.status !== 'met') return '';
   const list = archivableArtifacts(goalId).map((a) => a.slug);
   if (!list.length) return '';
   fs.mkdirSync(runDir, { recursive: true });
   const done = withLock(runPath('artifact-archive'), () => {
-    logCache = threadLogCache = null;
+    dropLogCache();
     const rec = archiveRecords();
     const before = new Set(readLog().lines.filter((l) => l.type === 'artifact' && l.archived === true && typeof l.goal === 'string' &&['supervisor', 'owner'].includes(l.by) && typeof l.id === 'string').map((l) => l.id.slice('artifact:'.length)));
     const wrote = [];
@@ -19273,7 +19270,7 @@ function cmdGoal() {
     const extra = { ...(causes.length ? { hold_for: causes } : {}), ...(causes.length || until !== null ? { hold_until: until } : {}) };
     const before = goalMode(g);
     const line = writeHold(g, { mode, ...(reason ? { reason: reason.slice(0, 300) } : {}) }, by, extra);
-    logCache = threadLogCache = null;
+    dropLogCache();
     const name = isUpkeep(g) ? 'upkeep' : g.id;
     const now = goalArg(isUpkeep(g) ? 'upkeep' : g.id);
     if (by === 'supervisor') appendLog({ type: 'act', decision: citing(), class: 'goal-hold', what: `${mode === 'drain' ? 'drained' : 'released my drain on'} ${isUpkeep(g) ? 'Upkeep' : `"${g.title}"`}: ${reason}${causes.length ? ` (for ${causes.join(', ')})` : ''}`, refs: [now.id], reversible: true }, 'supervisor');
@@ -20233,7 +20230,7 @@ function observeSpend() {
   const latest = new Map();
   for (const g of groups.values()) latest.set(g.who, Math.max(latest.get(g.who) ?? 0, g.at));
   for (const g of groups.values()) appendLog({ type: 'spend', who: g.who, role: g.role, phase: g.phase, through: new Date(latest.get(g.who)).toISOString(), usd: +g.usd.toFixed(4), input_tokens: g.input, output_tokens: g.output, cache_read_tokens: g.cache_read, cache_write_tokens: g.cache_write, by_model: Object.fromEntries(Object.entries(g.by_model).map(([k, v]) => [k, { ...v, usd: +v.usd.toFixed(4) }])) }, 'supervisor');
-  spendItemsMemo = null; spendWhoMemo = null; logCache = threadLogCache = null;
+  spendItemsMemo = null; spendWhoMemo = null; dropLogCache();
   return groups.size;
 }
 function cmdObserveSpend() {
@@ -33477,7 +33474,7 @@ function harnessMemoryFiles() {
 // drained machine prints it when ready, the new one after undrain. The log's own landing act and
 // the undrain itself are the two lines only one side has, so neither counts.
 function parityPrint() {
-  logCache = threadLogCache = null;
+  dropLogCache();
   const lines = readLog().lines.filter((l) => !(l.type === 'act' && (['undrain', 'fleet-unpark', 'fleet-undrain'].includes(l.class) || (l.class === 'merge-chore' && /^merged chore-log at /.test(l.what ?? '')))) && !(l.type === 'goal' && l.hold?.undoes));
   const ids = lines.map((l) => `${l.id}\t${JSON.stringify(l)}`).sort();
   return { hash: sha256(Buffer.from(ids.join('\n'))).slice(0, 16), lines: ids.length };
@@ -33507,7 +33504,7 @@ function cmdFleet() {
   if (sub === 'resume') {
     const inForce = (m) => holdableGoals().some((g) => g.hold?.fleet && g.hold.mode === m);
     if (!inForce('park') && !inForce('drain') && !draining()) return out('no fleet park or drain in force; nothing to resume');
-    if (inForce('park') || draining()) { fleetUndo('park'); logCache = threadLogCache = null; }
+    if (inForce('park') || draining()) { fleetUndo('park'); dropLogCache(); }
     if (inForce('drain')) fleetUndo('drain');
     return;
   }
@@ -33551,14 +33548,14 @@ function fleetOp(mode) {
     const own = holdableGoals().filter((g) => goalMode(g) !== 'run' && !g.hold?.fleet).map((g) => (isUpkeep(g) ? 'upkeep' : g.id));
     if (!marked.length && own.length && !fleetOpInForce()) return out(`nothing marked: ${own.length} goal(s) are held by their own holds, not a fleet op (${own.slice(0, 5).join(', ')}${own.length > 5 ? ', …' : ''}), so there is no fleet op to make a move. A move needs one: fleet unpark (or the owner lifts those holds), then fleet ${mode} --move`);
     if (!marked.length) return out(`every goal is already held as a move; nothing to do`);
-    logCache = threadLogCache = null;
+    dropLogCache();
     if (by === 'supervisor') { hostCheck(); appendLog({ type: 'act', decision: citing(), class: `fleet-${mode}`, what: `marked the held fleet on ${host} a move: ${reason}`, refs: marked.filter((x) => x !== 'upkeep'), reversible: true }, 'supervisor'); }
     out(`marked the held fleet a move: ${marked.length} goal(s), Upkeep included; this machine releases its claim`);
     return out('then: fleet status until it says "ready to move" (it lists what is left, and the new machine\'s checklist)');
   }
   if (!changed.length) return out(`every goal is already ${mode === 'park' ? 'parked' : 'draining or parked'}; nothing to do`);
   // only a move releases the claim, so the machine it moves to may take it over; a pause keeps it here
-  logCache = threadLogCache = null;
+  dropLogCache();
   if (by === 'supervisor') hostCheck();
   if (by === 'supervisor') appendLog({ type: 'act', decision: citing(), class: `fleet-${mode}`, what: `${mode === 'park' ? 'parked' : 'drained'} the fleet on ${host} (${op})${move ? ' to move it' : ''}: ${reason}`, refs: changed.filter((x) => x !== 'upkeep'), reversible: true }, 'supervisor');
   out(`${mode === 'park' ? 'parked' : 'draining'} the fleet (${op}): ${changed.length} goal(s) set to ${mode}, Upkeep included; nothing new starts until fleet un${mode}`);
@@ -33848,7 +33845,7 @@ function fleetUndo(mode) {
     const files = (git(['ls-tree', '--name-only', `${main}:${projectRel}/log`]) ?? '').split('\n').filter((f) => f.endsWith('.jsonl') && !isPlanFile(f));
     fs.mkdirSync(live, { recursive: true });
     for (const f of files) fs.writeFileSync(path.join(live, f), `${git(['show', `${main}:${projectRel}/log/${f}`])}\n`);
-    logCache = threadLogCache = null;
+    dropLogCache();
     out(`run/log was empty: rebuilt ${files.length} file(s) from ${projectRel}/log on ${main}`);
   }
   const legacy = mode === 'park' ? draining() : null;
@@ -33875,7 +33872,7 @@ function fleetUndo(mode) {
   }
   if (legacy) appendLog({ type: 'act', class: 'undrain', what: `undrained the fleet on ${host} (drained by ${legacy.id}${drainHost(legacy) ? ` on ${drainHost(legacy)}` : ''})`, refs: [legacy.id], reversible: true }, 'supervisor');
   if (op && by === 'supervisor') appendLog({ type: 'act', decision: citing(), class: `fleet-un${mode}`, what: `un${mode === 'park' ? 'parked' : 'drained'} the fleet on ${host} (${op})`, refs: held.filter((x) => x.hold.fleet === op && !isUpkeep(x)).map((x) => x.id), reversible: true }, 'supervisor');
-  logCache = threadLogCache = null;
+  dropLogCache();
   out(`un${mode === 'park' ? 'parked' : 'drained'} the fleet${op ? ` (${op})` : ''}${legacy ? `, and lifted the old drain ${legacy.id}` : ''}: ${restored.length ? restored.join('; ') : 'no goal to put back'}`);
   // the claim no longer says held for a move
   if (by === 'supervisor') hostCheck();
@@ -34488,8 +34485,8 @@ const recurringRegistry = Object.freeze({
   pinMain(R, sha) {
     R.resetCaches();
     if (R.name === 'home') {
-      mainRefCache = sha; mainShaCache = sha; logCache = threadLogCache = null;
-      return () => { R.resetCaches(); logCache = threadLogCache = null; };
+      mainRefCache = sha; mainShaCache = sha; dropLogCache();
+      return () => { R.resetCaches(); dropLogCache(); };
     }
     const was = R.mainRef;
     R.mainRef = () => sha;
@@ -35014,7 +35011,7 @@ function cmdRecurring() {
     supervisorOnly('recurring run');
     // then the failure pass, on a fresh read (so the runner's own lines count), even when another
     // runner held the lock (kit-168)
-    if (flags.due === true && !arg) return Promise.resolve(recurringRunDue.run({ due: true })).then(() => { logCache = threadLogCache = null; recurringFailures.note(); });
+    if (flags.due === true && !arg) return Promise.resolve(recurringRunDue.run({ due: true })).then(() => { dropLogCache(); recurringFailures.note(); });
     if (arg && flags.draft === true) return recurringRunDue.run({ draft: arg });
     die('usage: recurring run --due | recurring run <name> --draft');
   }
@@ -36914,7 +36911,7 @@ const recurringRunDue = Object.freeze({
     const sha = mainSha();
     for (const { name } of due) {
       // again before each check: a takeover's error line or another runner's result may have its slot
-      logCache = threadLogCache = null;
+      dropLogCache();
       const now = R.checks().checks.find((c) => c.name === name && c.due);
       if (!now) continue;
       if (!recurringLock.set(me, { name, slot: now.slot })) break;
@@ -38829,7 +38826,7 @@ async function cmdRemediate() {
   fs.mkdirSync(lockDir, { recursive: true });
   try { fs.writeFileSync(lock, `${process.pid}\n`, { flag: 'wx' }); } catch { copy.done(); die(`${d.id} is being carried out now (or a run died after it started: check production, then remove ${lock})`); }
   // the first check ran before the lock: another run may have finished between them
-  logCache = threadLogCache = null;
+  dropLogCache();
   const doneNow = logObjects('act').find((a) => a.decision === d.id);
   if (doneNow) { fs.rmSync(lock, { force: true }); copy.done(); die(`${d.id} was carried out already (${doneNow.id}): decide again to run it again`); }
   const t0 = performance.now();
@@ -38967,7 +38964,7 @@ async function cmdSensor() {
     const res = await Promise.all(due.map(async (m) => ({ name: m.name, ...(await pollSensor(m, { rollupDay: flagStr('rollup-day') ?? null })) })));
     // then incidents' fixes: deployed, verified, or regressed (a regression wakes wait)
     let ver = { alerts: [], notes: [] };
-    if (res.length) { SENSOR_KEYS = null; logCache = threadLogCache = null; ver = verifyIncidents(); }
+    if (res.length) { SENSOR_KEYS = null; dropLogCache(); ver = verifyIncidents(); }
     const alerts = [...res.flatMap((r) => r.alerts ?? []), ...ver.alerts];
     // what wait needs goes out first; the escape scan after it may be slow, and a poll killed then
     // has already said its alerts
@@ -39089,7 +39086,7 @@ function cmdWait() {
     if (last && last.key === key) now = { owner: last.owner, msgs: last.msgs };
     else {
       // main's copy of the log as it is now: a wait can outlast many moves of main
-      logCache = threadLogCache = null;
+      dropLogCache();
       // not the owner's turns routed to the responder, nor the thread line (new, or a reopen) whose
       // first owner turn at or after it is (kit-104): those are the responder's, and an overdue one
       // comes back as responder-overdue. A thread line read before its turn is written wakes once.
@@ -40821,7 +40818,7 @@ function browserFresh() {
     if (Date.now() - browserMainSeen.at >= (Number(browserTestEnv('DEVTEAM_TEST_BROWSER_MAIN_MS')) || 5000)) { mainRefCache = undefined; browserMainSeen = { at: Date.now(), part: `main ${mainSha() ?? '-'}` }; }
     key = `${browserMainSeen.part}\n${browserLogStat()}`;
   } else key = logKey();
-  if (key !== browserLogSeen) { logCache = threadLogCache = null; browserLogSeen = key; }
+  if (key !== browserLogSeen) { dropLogCache(); browserLogSeen = key; }
 }
 // A closed handover's outcome, from questionView: done only for the owner's own Done (the pick when the
 // answer line has a choice key, else its leading label; never the supervisor's reading), declined for

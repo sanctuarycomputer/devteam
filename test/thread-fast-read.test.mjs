@@ -20,8 +20,10 @@ test('thread commands: the same as the whole fold, and quick on a big log', asyn
   const cut = 'const threadLog = () => logCache ?? (threadLogCache ??= foldLog(threadSkips));';
   assert.equal(src.split(cut).length, 2, 'threadLog is defined once, as this test rewrites it');
   fs.writeFileSync(FULL, src.replace(cut, 'const threadLog = () => readLog();'));
-  // the supervisor's pane is none here: a turn is recorded as not delivered, by both kits alike
-  const run = (script, args, role = {}) => { const e = F.env(role); delete e.DEVTEAM_SUPERVISOR; return runNode(script, args, { cwd: F.old, env: e }); };
+  // the supervisor's pane is none here: a turn is recorded as not delivered, by both kits alike.
+  // FULL runs as itself (DEVTEAM_OWN_KIT): a copy beside the checkout's own kit is otherwise handed to it
+  const run = (script, args, role = {}) => { const e = F.env(role); delete e.DEVTEAM_SUPERVISOR; if (script === FULL) e.DEVTEAM_OWN_KIT = '1'; return runNode(script, args, { cwd: F.old, env: e }); };
+  const store = path.join(F.old, 'docs/devteam/run/cache/thread-lines.json');
   // a read: both kits, every byte of stdout and stderr and the status
   const same = (args, role = {}) => {
     const a = run(FULL, args, role);
@@ -63,30 +65,49 @@ test('thread commands: the same as the whole fold, and quick on a big log', asyn
   raw(`supervisor-${month}.jsonl`, JSON.stringify({ type: 'turn', v: 1, op: 'new', id: 'u-20000101-000000002-supervisor', at: at(10000), by: 'supervisor', thread: B, text: 'keys in another order' }));
 
   await t.test('show, list and their JSON match the whole fold byte for byte', () => {
+    // FULL really is the whole fold: it keeps no thread parse, and the kit does
+    fs.rmSync(store, { force: true });
+    assert.equal(run(FULL, ['thread', 'list', '--all', '--json']).status, 0);
+    assert.ok(!fs.existsSync(store), 'the whole fold keeps no thread parse');
     const views = JSON.parse(same(['thread', 'list', '--all', '--json']).stdout);
     assert.equal(views.find((v) => v.id === C).status, 'resolved', 'the set hidden behind an act line counts');
     assert.ok(views.find((v) => v.id === B).turns.some((u) => u.text === 'spelt with an escape'));
     for (const v of views) { same(['thread', 'show', v.id, '--json']); same(['thread', 'show', v.id]); }
     for (const args of [['--waiting'], ['--waiting', '--json'], ['--waiting', '--responder', '--json'], ['--open']]) same(['thread', 'list', ...args], SUP);
     assert.match(same(['thread', 'list', '--waiting'], SUP).stdout, new RegExp(`${D} .*handoff`));
-    assert.ok(fs.existsSync(path.join(F.old, 'docs/devteam/run/cache/thread-lines.json')), 'the parse is kept');
+    assert.ok(fs.existsSync(store), 'the parse is kept');
   });
 
   await t.test('a line written after the parse was kept is read, in the live file and on main', () => {
     same(['thread', 'show', B, '--json']);
     F.hand('supervisor', { type: 'turn', thread: B, text: 'written by hand after the parse was kept' }, 5000);
     assert.ok(JSON.parse(same(['thread', 'show', B, '--json']).stdout).turns.some((u) => u.text === 'written by hand after the parse was kept'));
-    // a file grown with its last lines changed is no file appended to: read again, the change seen
-    // (the store written afresh first, so it holds the line that changes)
-    fs.rmSync(path.join(F.old, 'docs/devteam/run/cache/thread-lines.json'));
-    same(['thread', 'show', B, '--json']);
+    // an edit anywhere in what was parsed, far (over 4 KB) before where the parse ended, is read:
+    // the same size (only the mtime moves), then an edit and an append (the store written afresh
+    // first, so it holds the lines that change)
     const sup = path.join(F.logDir, `supervisor-${month}.jsonl`);
-    const was = fs.readFileSync(sup, 'utf8');
-    assert.ok(was.includes('written by hand after the parse was kept'));
-    fs.writeFileSync(sup, was.replace('written by hand after the parse was kept', 'WRITTEN BY HAND AFTER THE PARSE WAS KEPT'));
-    F.hand('supervisor', { type: 'turn', thread: B, text: 'and one more' }, 4000);
-    const turns = JSON.parse(same(['thread', 'show', B, '--json']).stdout).turns.map((u) => u.text);
-    assert.ok(turns.includes('WRITTEN BY HAND AFTER THE PARSE WAS KEPT') && turns.includes('and one more'), turns.join(' | '));
+    for (let i = 0; i < 40; i++) F.hand('supervisor', { type: 'turn', thread: D, text: `filler ${i} ${'x'.repeat(200)}` }, 3900 - i);
+    fs.rmSync(store);
+    same(['thread', 'show', B, '--json']);
+    const edit = (from, to) => { const was = fs.readFileSync(sup, 'utf8'); assert.ok(was.indexOf(from) >= 0 && was.length - was.indexOf(from) > 8192, from); fs.writeFileSync(sup, was.replace(from, to)); };
+    const texts = (id) => JSON.parse(same(['thread', 'show', id, '--json']).stdout).turns.map((u) => u.text);
+    edit('written by hand after the parse was kept', 'WRITTEN BY HAND AFTER THE PARSE WAS KEPT');
+    assert.ok(texts(B).includes('WRITTEN BY HAND AFTER THE PARSE WAS KEPT'), 'an edit of the same size');
+    fs.rmSync(store);
+    same(['thread', 'show', B, '--json']);
+    edit('keys in another order', 'KEYS IN ANOTHER ORDER');
+    F.hand('supervisor', { type: 'turn', thread: B, text: 'and one more' }, 3000);
+    const after = texts(B);
+    assert.ok(after.includes('KEYS IN ANOTHER ORDER') && after.includes('and one more'), `an edit, then an append: ${after.join(' | ')}`);
+    // a store whose kept lines aren't log lines is no store: the file is read again, nothing refused
+    // (written afresh first, so every entry in it stands)
+    fs.rmSync(store);
+    assert.equal(run(DT, ['thread', 'show', B, '--json']).status, 0);
+    const j = JSON.parse(fs.readFileSync(store, 'utf8'));
+    j.files[path.basename(sup)].lines.push({});
+    fs.writeFileSync(store, JSON.stringify(j));
+    texts(B);
+    same(['thread', 'list', '--waiting'], SUP);
     // landed: the checkout's copy and main's blob change, and the live file stays as it was
     F.land();
     same(['thread', 'show', B, '--json']);
