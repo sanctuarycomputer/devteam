@@ -204,6 +204,8 @@ for (const s of Object.values(SETS)) {
     await X.soon(`${chosen(s)} === ${J(s.b[0])}`, `${s.b[0]} chosen`);
     assert.equal(await len(), n, 'replaced: history.length unchanged');
     assert.deepEqual(await X.p.ev('[location.hash, peekIsOpen(), history.state?.page]'), [peek, true, s.b[1]], 'the peek still open, over the new choice');
+    // Orient's own controls under the peek at once: the page bar's Kind select, drawn from the new head
+    if (s === SETS.lt) assert.equal(await X.p.ev(`!!document.querySelector('.pagebar .extra select[data-f="kind"]')`), true, "Orient's Kind select drawn under the peek");
     await X.p.ev('history.back()');
     await X.soon(`location.hash === ${J(s.a[1])} && !peekIsOpen()`, 'Back: the peek closed');
   });
