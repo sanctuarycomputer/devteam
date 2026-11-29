@@ -5,16 +5,19 @@
 // statements signed by the fake's own test CA) and a fake upstream of this file's: the kit at v0.100.0,
 // v0.101.0 (one governance file changed) and v1.0.0 (the launcher's marker as devteam.mjs's second
 // line), all on its main, reached through url.insteadOf in the registry's HOME.
+// kit-1055 (kit-install@2) adds H1 to H6: the GitHub form, against the fake GitHub on the same port.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { execFileSync, spawnSync } from 'node:child_process';
+import http from 'node:http';
+import zlib from 'node:zlib';
+import { execFileSync, spawnSync, spawn } from 'node:child_process';
 import vm from 'node:vm';
 import { kit, bareProject } from './lib/kit.mjs';
-import { startFakeRegistry, FIXTURES, NAME } from './lib/fake-registry.mjs';
+import { startFakeRegistry, FIXTURES, NAME, GITHUB_REPO, packName, releaseUrl } from './lib/fake-registry.mjs';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-merge-pin-'));
 const regs = [];
@@ -36,6 +39,9 @@ const packagePinPair = (() => {
   return vm.runInContext(`${SRC.slice(a, SRC.indexOf('\n}\n', a) + 2)}\npackagePinPair`, vm.createContext({}));
 })();
 const pairOf = (version, layout = LAYOUT[version]) => packagePinPair({ name: NAME, version, integrity: integrityOf(version), resolved: `https://registry.npmjs.org/${NAME}/-/devteam-${version}.tgz`, layout });
+// the GitHub form of a pin (kit-install@2): the release asset of repo, these bytes' sha512
+const sri = (b) => `sha512-${crypto.createHash('sha512').update(b).digest('base64')}`;
+const ghPairOf = (version, { layout = LAYOUT[version], repo = GITHUB_REPO, bytes = null } = {}) => packagePinPair({ name: NAME, version, integrity: bytes ? sri(bytes) : integrityOf(version), resolved: releaseUrl(repo, version, packName(NAME, version)), layout });
 
 // upstream: the kit at v0.100.0, v0.101.0 (governance/quality.md changed) and v1.0.0 (the launcher's
 // marker as devteam.mjs's second line, and quality.md again), each tagged on its main
@@ -80,16 +86,18 @@ const editSettings = (root, fn) => {
 const writePair = (dir, pair) => { for (const [f, text] of Object.entries(pair)) fs.writeFileSync(path.join(dir, 'docs/devteam', f), text); };
 
 // A fixture instance, as the file's header says. dt runs its kit as the supervisor.
-async function instance(name, { fail = null, mainPin = '0.100.0', mainBase = 'v0.100.0', upstream = null } = {}) {
+// source sets main's package_source (kit-install@2; unset, the default npm); mainPin is a version (its
+// npm-form pair) or a pair of the test's own.
+async function instance(name, { fail = null, mainPin = '0.100.0', mainBase = 'v0.100.0', upstream = null, source = null } = {}) {
   const base = scratch(name);
   const origin = path.join(base, 'origin.git');
   const root = bareProject(base, 'pkg');
-  editSettings(root, (s) => ({ ...s, forge: 'git', upstream_base: mainBase, ...(upstream ? { upstream_repo: upstream } : {}) }));
-  writePair(root, pairOf(mainPin));
+  editSettings(root, (s) => ({ ...s, forge: 'git', upstream_base: mainBase, ...(upstream ? { upstream_repo: upstream } : {}), ...(source !== null ? { package_source: source } : {}) }));
+  writePair(root, typeof mainPin === 'string' ? pairOf(mainPin) : mainPin);
   execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin]);
   g(['remote', 'add', 'origin', origin], root);
   g(['add', '-A'], root);
-  g(['commit', '-qm', `init, pinned to ${mainPin}`], root);
+  g(['commit', '-qm', 'init, pinned'], root);
   g(['push', '-q', 'origin', 'main'], root);
   const reg = await startFakeRegistry({ commits: UP.commits });
   regs.push(reg);
@@ -102,6 +110,15 @@ async function instance(name, { fail = null, mainPin = '0.100.0', mainBase = 'v0
     return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '', out: `${r.stdout ?? ''}${r.stderr ?? ''}` };
   };
   const ok = (args, extra) => { const r = dt(args, extra); assert.equal(r.status, 0, `${args.join(' ')}: ${r.out}`); return r; };
+  // dt without blocking this process, for a server of the test's own in it
+  const dtAsync = (args, extra = {}) => new Promise((resolve) => {
+    const c = spawn(process.execPath, [f, ...args], { cwd: root, env: { ...env, ...extra }, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '', stderr = '';
+    c.stdout.on('data', (d) => { stdout += d; });
+    c.stderr.on('data', (d) => { stderr += d; });
+    const t = setTimeout(() => c.kill('SIGKILL'), 280000);
+    c.on('close', (status) => { clearTimeout(t); resolve({ status, stdout, stderr, out: `${stdout}${stderr}` }); });
+  });
   const body = path.join(base, 'body.md');
   fs.writeFileSync(body, 'A chore.\n\n## One-way doors\n\nNone.\n');
   // a chore PR off main: kit files copied from a tag, upstream_base set, the pin given as a version
@@ -129,7 +146,7 @@ async function instance(name, { fail = null, mainPin = '0.100.0', mainBase = 'v0
   const kitTree = path.join(root, 'docs/devteam/.kit');
   const current = () => { try { return fs.readlinkSync(path.join(kitTree, 'current')); } catch { return null; } };
   const findings = () => JSON.parse(ok(['metrics', '--json']).stdout).findings.filter((x) => x.kind === 'package-pin-skipped');
-  return { root, reg, env, dt, ok, pr, answered, tip, acts, kitTree, current, findings };
+  return { root, reg, env, dt, dtAsync, ok, pr, answered, tip, acts, kitTree, current, findings };
 }
 const sync = (I, tag, opts = {}) => I.pr(`devteam-sync-${tag}`, { tag, files: ['governance/quality.md', ...(tag === 'v1.0.0' ? ['scripts/devteam.mjs'] : [])], set: tag, pin: tag.slice(1), ...opts });
 
@@ -412,4 +429,216 @@ test('M8 a PR that adds or changes a path under docs/devteam/.kit is refused, wh
 test('M9 the kit ships SYNC_PINS true, once', () => {
   assert.equal(SRC.split('const SYNC_PINS = true;').length, 2, 'M9 SYNC_PINS is true, once');
   assert.equal(SRC.split('const SYNC_PINS = false;').length, 1, 'M9 and never false');
+});
+
+// ---- kit-1055: the GitHub form (kit-install@2) ---------------------------------------------------
+// With main's package_source github, a PR that changes the pin must pin the GitHub form, and merge checks
+// it against main's upstream_repo's release: the pack fetched once, its sha512, its own package.json, the
+// pair it makes and its provenance (the bundle asset). An unchanged pin is checked by its own form.
+// Checks are numbered as in the ticket's spec (H1 to H6); every run is --dry-run (the install is
+// kit-1054's).
+const ghPath = (version, file = packName(NAME, version), repo = GITHUB_REPO) => `/${repo}/releases/download/v${version}/${file}`;
+// what a run asked: the pack's and the bundle's github.com URLs, and npm view
+const asked = (I, from = 0) => {
+  const q = I.reg.requests().slice(from.q ?? 0).map((x) => x.url);
+  return { pack: (v) => q.filter((u) => u === ghPath(v)).length, bundle: (v) => q.filter((u) => u === ghPath(v, `${packName(NAME, v)}.sigstore.json`)).length, github: q.filter((u) => u.includes('/releases/download/') || u.startsWith('/-/githubusercontent/')).length, views: I.reg.calls().slice(from.c ?? 0).filter((c) => c.argv[0] === 'view').length };
+};
+const mark = (I) => ({ q: I.reg.requests().length, c: I.reg.calls().length });
+const ghDiffers = /differs from its GitHub release \(https:\/\/github\.com\/sanctuarycomputer\/devteam\/releases\/download\/v0\.101\.0\/sanctuarycomputer-devteam-0\.101\.0\.tgz\): /;
+
+test("H1 with main's package_source github, a changed GitHub-form pin is checked against its release, whatever the approval: fetched once, its provenance from the bundle, npm view never asked", async () => {
+  const I = await instance('h1', { source: 'github' });
+  const q = I.answered();
+  const S = sync(I, 'v0.101.0', { pin: ghPairOf('0.101.0') });
+  let at = mark(I);
+  const r = I.dt([...S.args, '--dry-run']);
+  assert.equal(r.status, 0, `H1 a GitHub-form sync is checked and would merge (${r.out})`);
+  assert.match(r.stdout, /pin: @sanctuarycomputer\/devteam@0\.101\.0 \(layout 1\) is the registry's, with its provenance; it installs after the merge/, 'H1 verified');
+  const a = asked(I, at);
+  assert.equal(a.pack('0.101.0'), 1, 'H1 the pack is fetched from the release once');
+  assert.equal(a.bundle('0.101.0'), 1, 'H1 the bundle is fetched from the release once');
+  assert.equal(a.views, 0, 'H1 npm view is never asked for a GitHub-form pin');
+  // any difference refuses, with and without the owner's answer, sync or not
+  const C = I.pr('pin-gh', { pin: ghPairOf('0.101.0'), set: 'v0.101.0' });
+  for (const [gf, why] of [['replaced', /its sha512 is sha512-.*, not the pin's sha512-/], ['digest', /its provenance is refused \(digest\)/], ['repo', /its provenance is refused \(repo\)/], ['commit', /its provenance is refused \(commit\)/], ['inclusion-proof', /its provenance is refused \(inclusion\)/], ['two-subjects', /its provenance is refused \(digest\)/], ['forbidden', /the fetch was refused \(status\)/], ['redirect-elsewhere', /the fetch was refused \(redirect\)/]]) {
+    await I.reg.githubFail(gf);
+    const s = I.dt([...S.args, '--dry-run']);
+    assert.notEqual(s.status, 0, `H1 ${gf}: the sync is refused (${s.out})`);
+    assert.match(s.out, ghDiffers, `H1 ${gf}: refused as differing from the release`);
+    assert.match(s.out, why, `H1 ${gf}: refused naming why`);
+    if (gf === 'replaced' || gf === 'digest') {
+      const c = I.dt([...C.args, '--approved', q, '--dry-run']);
+      assert.notEqual(c.status, 0, `H1 ${gf}: a chore with the owner's answer is refused too`);
+      assert.match(c.out, why, `H1 ${gf}: --approved skips nothing`);
+    }
+  }
+  await I.reg.githubFail(null);
+  // a DEVTEAM_GITHUB_DOWNLOAD githubAsset refuses: the merge is refused, never a layout-1 skip
+  const x = I.dt([...S.args, '--dry-run'], { DEVTEAM_GITHUB_DOWNLOAD: 'http://localhost:1/' });
+  assert.notEqual(x.status, 0, `H1 a bad DEVTEAM_GITHUB_DOWNLOAD: refused (${x.out})`);
+  assert.match(x.out, /can't check the pin @sanctuarycomputer\/devteam@0\.101\.0: .*DEVTEAM_GITHUB_DOWNLOAD/, 'H1 a bad DEVTEAM_GITHUB_DOWNLOAD: named');
+  assert.doesNotMatch(x.out, /pin: can't verify/, 'H1 a bad DEVTEAM_GITHUB_DOWNLOAD: not a skip');
+});
+
+// a fixture pack (0.101.0's) whose package/package.json is edit(its manifest), its description dropped
+// and the JSON padded with spaces to the entry's own size, so every tar header stays node-tar's own
+// (test/package-pin.test.mjs's craft)
+function craft(edit) {
+  const tar = Buffer.from(zlib.gunzipSync(fs.readFileSync(path.join(FIXTURES, 'registry', 'devteam-0.101.0.tgz'))));
+  for (let o = 0; o + 512 <= tar.length;) {
+    const h = tar.subarray(o, o + 512);
+    if (h.every((b) => b === 0)) break;
+    const name = h.subarray(0, 100).toString('utf8').replace(/\0.*$/s, '');
+    const size = parseInt(h.subarray(124, 136).toString('latin1').replace(/\0.*$/s, '').trim() || '0', 8);
+    if (name === 'package/package.json') {
+      const { description, ...old } = JSON.parse(tar.subarray(o + 512, o + 512 + size).toString('utf8'));
+      const next = Buffer.from(JSON.stringify(edit(old)));
+      assert.ok(next.length <= size, `craft: the edited manifest fits its entry (${next.length} of ${size} bytes)`);
+      Buffer.concat([next, Buffer.alloc(size - next.length, ' ')]).copy(tar, o + 512);
+      return zlib.gzipSync(tar);
+    }
+    o += 512 + Math.ceil(size / 512) * 512;
+  }
+  throw new Error('craft: no package/package.json in the fixture pack');
+}
+
+test("H2 the pack's own package.json decides: its name, version, dependencies and layout, and the pair it makes byte for byte", async () => {
+  const I = await instance('h2', { source: 'github' });
+  const q = I.answered();
+  // a loopback "github.com" of the test's own, serving one pack at the release URL (everything else 404)
+  let pack = null;
+  const s = http.createServer((req, res) => {
+    if (req.url !== ghPath('0.101.0') || !pack) { res.writeHead(404, { 'content-type': 'text/plain' }); return res.end('Not Found'); }
+    res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': pack.length });
+    res.end(pack);
+  });
+  await new Promise((r) => s.listen(0, '127.0.0.1', r));
+  try {
+    const own = { DEVTEAM_GITHUB_DOWNLOAD: `http://127.0.0.1:${s.address().port}/` };
+    for (const [how, edit, why] of [
+      ['name', (m) => ({ ...m, name: '@someone/devteam' }), /its package\.json names @someone\/devteam@0\.101\.0/],
+      ['version', (m) => ({ ...m, version: '0.101.1' }), /its package\.json names @sanctuarycomputer\/devteam@0\.101\.1/],
+      ['dependencies', (m) => ({ ...m, dependencies: { 'left-pad': '1.3.0' } }), /the package has dependencies \(dependencies\), and the kit's has none/],
+      ['dev-dependencies', (m) => ({ ...m, devDependencies: { 'left-pad': '1.3.0' } }), /the package has dependencies \(devDependencies\), and the kit's has none/],
+      ['no-layout', ({ devteam, ...m }) => m, /its package\.json has no devteam\.layout of 1 or 2/],
+      ['layout-2', (m) => ({ ...m, devteam: { layout: 2 } }), /its package\.json says layout 2, but v0\.101\.0 lacks the launcher's marker/],
+    ]) {
+      pack = craft(edit);
+      const C = I.pr(`pin-craft-${how}`, { pin: ghPairOf('0.101.0', { bytes: pack }), set: 'v0.101.0' });
+      const r = await I.dtAsync([...C.args, '--approved', q, '--dry-run'], own);
+      assert.notEqual(r.status, 0, `H2 ${how}: refused (${r.out})`);
+      assert.match(r.out, ghDiffers, `H2 ${how}: refused as differing from the release`);
+      assert.match(r.out, why, `H2 ${how}: refused naming why`);
+    }
+    // bytes that aren't a pack npm would install
+    pack = zlib.gzipSync(Buffer.from('not a tar'));
+    const N = I.pr('pin-craft-junk', { pin: ghPairOf('0.101.0', { bytes: pack }), set: 'v0.101.0' });
+    const n = await I.dtAsync([...N.args, '--approved', q, '--dry-run'], own);
+    assert.notEqual(n.status, 0, `H2 junk: refused (${n.out})`);
+    assert.match(n.out, /it isn't a pack npm would install \(tar: /, 'H2 junk: refused naming why');
+  } finally { await new Promise((r) => { s.closeAllConnections?.(); s.close(r); }); }
+  // the fake's own pack, pinned as layout 2: its package.json says 1, so the pair it makes isn't the PR's
+  const P = I.pr('pin-gh-layout', { pin: ghPairOf('0.101.0', { layout: 2 }), set: 'v0.101.0' });
+  const p = I.dt([...P.args, '--approved', q, '--dry-run']);
+  assert.notEqual(p.status, 0, `H2 the pair: refused (${p.out})`);
+  assert.match(p.out, ghDiffers, 'H2 the pair: refused as differing from the release');
+  assert.match(p.out, /the pair isn't the one its package\.json makes \(layout 1 there, 2 in the pin\)/, 'H2 the pair: named');
+});
+
+test("H3 a GitHub-form pin names main's upstream_repo and the tag, whatever the PR sets, or it is refused before anything is fetched", async () => {
+  const I = await instance('h3', { source: 'github' });
+  const q = I.answered();
+  for (const [slug, edit] of [['other-repo', null], ['other-repo-set', (w) => editSettings(w, (s) => ({ ...s, upstream_repo: 'someone-else/devteam' }))]]) {
+    const A = I.pr(slug, { pin: ghPairOf('0.101.0', { repo: 'someone-else/devteam' }), set: 'v0.101.0', edit });
+    const at = mark(I);
+    const a = I.dt([...A.args, '--approved', q, '--dry-run']);
+    assert.notEqual(a.status, 0, `H3 ${slug}: refused (${a.out})`);
+    assert.match(a.out, /its pin names the release of someone-else\/devteam, not main's upstream_repo sanctuarycomputer\/devteam/, `H3 ${slug}: named`);
+    assert.equal(asked(I, at).github, 0, `H3 ${slug}: nothing fetched from GitHub`);
+  }
+  // the URL's tag is the pin's version's, as packagePinPair compares the whole string
+  const pair = ghPairOf('0.101.0');
+  const other = { ...pair, 'package-lock.json': pair['package-lock.json'].replace('/download/v0.101.0/', '/download/v0.100.0/') };
+  const T = I.pr('other-tag', { pin: other, set: 'v0.101.0' });
+  const t = I.dt([...T.args, '--approved', q, '--dry-run']);
+  assert.notEqual(t.status, 0, `H3 another tag: refused (${t.out})`);
+  assert.match(t.out, /its pin isn't a pin of @sanctuarycomputer\/devteam, main's package_name \(packagePinPair: resolved is not/, 'H3 another tag: named');
+});
+
+test("H4 a changed pin whose form isn't main's package_source is refused naming the setting, whatever the PR sets", async () => {
+  // main github, an npm-form pin
+  const I = await instance('h4-github', { source: 'github' });
+  const A = sync(I, 'v0.101.0');
+  const a = I.dt([...A.args, '--dry-run']);
+  assert.notEqual(a.status, 0, `H4 npm form, main github: refused (${a.out})`);
+  assert.match(a.out, /pins @sanctuarycomputer\/devteam@0\.101\.0 from npm, but main's package_source is "github": a changed pin comes from main's package_source/, 'H4 npm form, main github: named');
+  // main npm (unset, the default), a GitHub-form pin; and with the PR setting github itself
+  const J = await instance('h4-npm');
+  const q = J.answered();
+  for (const [slug, edit] of [['gh-pin', null], ['gh-pin-set', (w) => editSettings(w, (s) => ({ ...s, package_source: 'github' }))]]) {
+    const B = J.pr(slug, { pin: ghPairOf('0.101.0'), set: 'v0.101.0', edit });
+    const b = J.dt([...B.args, '--approved', q, '--dry-run']);
+    assert.notEqual(b.status, 0, `H4 ${slug}, main npm: refused (${b.out})`);
+    assert.match(b.out, /pins @sanctuarycomputer\/devteam@0\.101\.0 from GitHub, but main's package_source is "npm": a changed pin comes from main's package_source/, `H4 ${slug}, main npm: named`);
+  }
+  // main's package_source neither: a changed pin can't be checked
+  const K = await instance('h4-gitlab', { source: 'gitlab' });
+  const C = sync(K, 'v0.101.0');
+  const c = K.dt([...C.args, '--dry-run']);
+  assert.notEqual(c.status, 0, `H4 main gitlab: refused (${c.out})`);
+  assert.match(c.out, /main's package_source is "gitlab", not github or npm, so the changed pin @sanctuarycomputer\/devteam@0\.101\.0 can't be checked/, 'H4 main gitlab: named');
+});
+
+test('H5 an unchanged pin on a launcher sync is checked by its own form, whatever main\'s package_source', async () => {
+  // main npm, main pins the GitHub form of 1.0.0: checked against the release
+  const I = await instance('h5-gh', { mainPin: ghPairOf('1.0.0'), mainBase: 'v0.101.0' });
+  const P = sync(I, 'v1.0.0', { pin: undefined });
+  let at = mark(I);
+  const p = I.dt([...P.args, '--approved', I.answered(), '--dry-run']);
+  assert.equal(p.status, 0, `H5 GitHub form, main npm: checked (${p.out})`);
+  assert.match(p.stdout, /pin: @sanctuarycomputer\/devteam@1\.0\.0 \(layout 2\) is the registry's, with its provenance; it installs before the merge/, 'H5 GitHub form, main npm: verified, strict');
+  assert.equal(asked(I, at).pack('1.0.0'), 1, 'H5 GitHub form, main npm: fetched from the release');
+  assert.equal(asked(I, at).views, 0, 'H5 GitHub form, main npm: npm view never asked');
+  await I.reg.githubFail('digest');
+  const d = I.dt([...P.args, '--approved', I.answered(), '--dry-run']);
+  assert.notEqual(d.status, 0, 'H5 GitHub form, main npm, another digest: refused');
+  assert.match(d.out, /its provenance is refused \(digest\)/, 'H5 GitHub form, main npm, another digest: named');
+  // main github, main pins the npm form of 1.0.0: checked against the registry
+  const J = await instance('h5-npm', { source: 'github', mainPin: '1.0.0', mainBase: 'v0.101.0' });
+  const Q = sync(J, 'v1.0.0', { pin: undefined });
+  at = mark(J);
+  const r = J.dt([...Q.args, '--approved', J.answered(), '--dry-run']);
+  assert.equal(r.status, 0, `H5 npm form, main github: checked (${r.out})`);
+  assert.equal(asked(J, at).github, 0, 'H5 npm form, main github: nothing fetched from GitHub');
+  assert.ok(asked(J, at).views >= 1, 'H5 npm form, main github: npm view asked');
+  // main pins the GitHub form of another repository's release (its upstream_repo changed since): refused
+  // naming main's upstream_repo, with nothing fetched from GitHub, though the pin is unchanged
+  const K = await instance('h5-repo', { mainPin: ghPairOf('1.0.0', { repo: 'someone-else/devteam' }), mainBase: 'v0.101.0' });
+  const R = sync(K, 'v1.0.0', { pin: undefined });
+  at = mark(K);
+  const k = K.dt([...R.args, '--approved', K.answered(), '--dry-run']);
+  assert.notEqual(k.status, 0, `H5 an unchanged pin of another repository: refused (${k.out})`);
+  assert.match(k.out, /its pin names the release of someone-else\/devteam, not main's upstream_repo sanctuarycomputer\/devteam/, 'H5 an unchanged pin of another repository: named');
+  assert.equal(asked(K, at).github, 0, 'H5 an unchanged pin of another repository: nothing fetched from GitHub');
+});
+
+test('H6 unreachable or unpublished on GitHub is a skip for layout 1 and a refusal from layout 2', async () => {
+  const I = await instance('h6', { source: 'github' });
+  const S = sync(I, 'v0.101.0', { pin: ghPairOf('0.101.0') });
+  for (const [gf, fail, cause] of [['no-asset', null, 'unpublished'], ['no-bundle', null, 'unpublished'], ['rate-limited', null, 'unreachable'], [null, 'server-error', 'unreachable'], [null, 'old-npm', 'old-npm']]) {
+    await I.reg.githubFail(gf);
+    await I.reg.fail(fail);
+    const r = I.dt([...S.args, '--dry-run']);
+    assert.equal(r.status, 0, `H6 ${gf ?? fail}, layout 1: the merge goes on (${r.out})`);
+    assert.match(r.stderr, new RegExp(`pin: can't verify @sanctuarycomputer/devteam@0\\.101\\.0 \\(${cause}\\)`), `H6 ${gf ?? fail}, layout 1: a skip named ${cause}`);
+  }
+  await I.reg.fail(null);
+  const L = sync(I, 'v1.0.0', { pin: ghPairOf('1.0.0') });
+  for (const [gf, fail, cause] of [['no-asset', null, 'unpublished'], ['no-bundle', null, 'unpublished'], ['rate-limited', null, 'unreachable'], [null, 'old-npm', 'old-npm']]) {
+    await I.reg.githubFail(gf);
+    await I.reg.fail(fail);
+    const r = I.dt([...L.args, '--dry-run']);
+    assert.notEqual(r.status, 0, `H6 ${gf ?? fail}, layout 2: refused (${r.out})`);
+    assert.match(r.out, new RegExp(`can't verify the layout-2 pin @sanctuarycomputer/devteam@1\\.0\\.0 \\(${cause}\\)`), `H6 ${gf ?? fail}, layout 2: named ${cause}`);
+  }
 });
