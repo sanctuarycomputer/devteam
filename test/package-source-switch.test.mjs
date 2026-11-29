@@ -4,7 +4,7 @@
 // integrity logs package-source-npm-ready, with another integrity package-source-differs.
 // packagePinFindings turns the latest such observation into a low finding (ask the owner to set
 // package_source back to npm) or a medium one (the sources differ, a tampering signal), reading only the
-// log. Once the owner's answer removes the setting, the next pin is npm's form, which merge verifies
+// log and main's settings. Once the owner's answer removes the setting, the next pin is npm's form, which merge verifies
 // against the registry, and the GitHub install already in .kit stays verified and current until the new
 // install switches current. One fixture home lives through the whole file, so its tests run in order and
 // each starts where the one before left it (a red one leaves the rest red too; read the first). Checks
@@ -17,6 +17,7 @@
 //              1.0.2, layout 1, each statement naming upstream's commit for its tag): its fake GitHub and
 //              its fake npm serve the same tarballs, so a version's two integrities agree unless a test
 //              makes GitHub's differ (githubFail replaced)
+// Ports: +45/46 the home's hub and base (no hub or dashboard is started; the kit's commands are kept off 4320)
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -141,12 +142,15 @@ const H = await (async () => {
     catchUp: () => { g(['fetch', '-q', 'origin'], root); g(['merge', '-q', '--ff-only', 'origin/main'], root); },
     atMain: (f) => { g(['fetch', '-q', 'origin'], root); try { return g(['show', `origin/main:docs/devteam/${f}`], root); } catch { return null; } },
     // the switch-back observations, oldest first
-    checks: () => JSON.parse(ok(['log', '--type', 'observation', '--json']).stdout).filter((o) => KINDS.includes(o.kind)),
+    // every observation, in log order (log's default tail is 50)
+    observations: () => JSON.parse(ok(['log', '--type', 'observation', '--json', '--tail', '1000000']).stdout),
+    checks: () => JSON.parse(ok(['log', '--type', 'observation', '--json', '--tail', '1000000']).stdout).filter((o) => KINDS.includes(o.kind)),
     // metrics' switch-back findings, with what the registry and npm were asked while metrics ran
     findings: () => {
       const q = reg.requests().length, c = reg.calls().length;
       const r = ok(['metrics', '--json']);
-      return { found: JSON.parse(r.stdout).findings.filter((x) => KINDS.includes(x.kind)), asked: reg.requests().slice(q), npm: reg.calls().slice(c) };
+      // a HEAD is never the kit's (it only GETs): on a cloud box the platform's port probe can send one
+      return { found: JSON.parse(r.stdout).findings.filter((x) => KINDS.includes(x.kind)), asked: reg.requests().slice(q).filter((x) => x.method !== 'HEAD'), npm: reg.calls().slice(c) };
     },
     mergeArgs: (tag) => ['merge', '--chore', `devteam-sync-${tag}`, '--title', `chore-devteam-sync-${tag}: sync the kit to ${tag}`, '--body-file', body],
   };
@@ -190,8 +194,10 @@ test('W1 a GitHub-form pin asks npm for its version once, after the pair is writ
   const [o] = checks;
   assert.deepEqual([o.kind, o.subject], ['package-source-npm-ready', 'package:v1.0.1'], 'W1 package-source-npm-ready, about v1.0.1');
   assert.ok(o.detail.includes(`${NAME}@1.0.1`) && o.detail.includes(integrityOf('1.0.1').slice(0, 19)), `W1 its detail names the version and the integrity (${o.detail})`);
-  const pinned = JSON.parse(H.ok(['log', '--type', 'observation', '--json']).stdout).filter((x) => x.kind === 'package-pinned' && x.subject === 'package:v1.0.1');
-  assert.ok(pinned.length && pinned.at(-1).created_at <= o.created_at, 'W1 the check is logged after the pin it follows');
+  // by position in the log, not by time: two lines can share a millisecond
+  const all = H.observations().map((x) => x.id);
+  const pinAt = H.observations().map((x, i) => (x.kind === 'package-pinned' && x.subject === 'package:v1.0.1' ? i : -1)).filter((i) => i >= 0);
+  assert.ok(pinAt.length && pinAt.at(-1) < all.indexOf(o.id), 'W1 the check is logged after the pin it follows');
   const F = H.findings();
   assert.equal(F.found.length, 1, `W1 one switch-back finding (${JSON.stringify(F.found)})`);
   const [f] = F.found;
@@ -246,6 +252,7 @@ test('W3 npm with another integrity logs package-source-differs, a medium findin
   assert.deepEqual(H.findings().found, [], 'W3 a re-pin of the tag with no check of its own quiets the older check');
 });
 
+const W4 = {};
 test('W4 the owner\'s answer removes package_source from main: the finding is quiet, and the next sync pins the npm form, asking npm nothing more', { timeout: 120000 }, () => {
   editSettings(H.root, (s) => { const { package_source: _, ...rest } = s; return rest; });
   g(['commit', '-qam', "the owner's governance-edit answer: package_source back to npm (the line removed)"], H.root);
@@ -265,7 +272,6 @@ test('W4 the owner\'s answer removes package_source from main: the finding is qu
   assert.deepEqual(H.findings().found, [], 'W4 still quiet after npm pins');
   W4.w = S.w;
 });
-const W4 = {};
 
 test('W5 the npm-form sync: before it merges, the GitHub install in .kit is current and verified; merge verifies the npm pin against the registry and installs it, which switches current', { timeout: 120000 }, () => {
   assert.ok(W4.w, 'W5 needs W4\'s worktree');
