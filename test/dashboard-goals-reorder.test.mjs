@@ -28,12 +28,13 @@ function reorderFixture(base, name = 'goals-reorder') {
     return r.stdout.trim();
   };
   const mk = (args) => dt(args).split('\n')[0].trim();
-  const full = (title, priority) => ['goal', 'add', '--title', title, '--outcome', `${title} holds`, '--measure', 'self-serve share', '--target', '80', '--unit', '%', '--direction', 'up', '--source', 'prod', '--check', 'echo 5', '--horizon', '2027-03-31', '--non-goals', 'enterprise invoicing', '--preconditions', 'cards work', 'prices defined', '--priority', String(priority)];
+  const O = mk(['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from']);
+  const full = (title, priority) => ['goal', 'add', '--title', title, '--outcome', `${title} holds`, '--measure', 'self-serve share', '--target', '80', '--unit', '%', '--direction', 'up', '--source', 'prod', '--check', 'echo 5', '--horizon', '2027-03-31', '--non-goals', 'enterprise invoicing', '--preconditions', 'cards work', 'prices defined', '--priority', String(priority), '--from', O];
   const ids = {};
   ids.A = mk(full('Admins pay alone', 1));
   ids.B = mk(full('Receipts for every payment', 2));
   ids.C = mk(full('Invoices in one click', 3));
-  ids.D = mk(['goal', 'add', '--title', 'Faster onboarding', '--outcome', 'new admins set up alone']);
+  ids.D = mk(['goal', 'add', '--title', 'Faster onboarding', '--outcome', 'new admins set up alone', '--from', O]);
   ids.M = mk(full('Cards on file', 5));
   ids.L = mk(full('A hosted billing page', 6));
   for (const k of ['A', 'B', 'C', 'M']) dt(['goal', 'decide', ids[k], 'approve', '--force', '--notes', 'go'], null);

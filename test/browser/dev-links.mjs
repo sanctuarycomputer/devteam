@@ -515,7 +515,8 @@ function standIn() {
 async function threads({ DASH, pane }) {
   const dash = `http://127.0.0.1:${DASH}/`;
   const SUP = { DEVTEAM_ROLE: 'supervisor' };
-  const G = dt(['goal', 'add', '--title', 'Launch checkout', '--outcome', 'people can pay', '--measure', 'orders', '--target', '500', '--unit', 'orders', '--direction', 'up', '--source', 'prod', '--check', 'echo 5', '--non-goals', 'invoices', '--preconditions', 'cards work', '--priority', '1'], SUP);
+  const O = dt(['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from'], SUP).split('\n')[0].trim();
+  const G = dt(['goal', 'add', '--title', 'Launch checkout', '--outcome', 'people can pay', '--measure', 'orders', '--target', '500', '--unit', 'orders', '--direction', 'up', '--source', 'prod', '--check', 'echo 5', '--non-goals', 'invoices', '--preconditions', 'cards work', '--priority', '1', '--from', O], SUP);
   const tab = await browser.newPage(`${dash}#goals`);
   const card = `#goals-list [data-subject="goal:${G}"]`;
   await until(() => browser.evalIn(dash, `!!document.querySelector('${card}')`), 'the goal card', 60000);
