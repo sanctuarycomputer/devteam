@@ -94,8 +94,9 @@ test('ticket add and ticket set check a k- id in from against the log', async (t
   });
   await t.test('B3: a k- id that a record of another type carries is refused', () => {
     const dir = project('b3');
-    // the fold reads lines without validating them, so an observation line written with a k- id is in
-    // the log as an observation: the check must ask for a knowledge record, not just any record
+    // integrity sets aside a line whose id prefix isn't its type's, even on a read without validation,
+    // so this observation line never reaches the fold: its k- id names no record and is refused like
+    // any other. B3 pins that, not graphEdit's type === 'knowledge' clause, which no log can show failing
     const k = 'k-20261128-080000000-supervisor';
     logLine(dir, 'supervisor', { type: 'observation', id: k, kind: 'follow-up', subject: 'project', source: 'supervisor', detail: 'not a lesson' });
     const r = add(dir, ticketBody({ from: [k] }));
