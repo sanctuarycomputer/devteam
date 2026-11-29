@@ -6791,8 +6791,10 @@ bindTabBar($('drawer-body'), { onSelect: (id) => {
     FILE_FOCUS = id;
     return void openFile(q);
   }
-  // the address already names this choice: its entry is made, its draw on the way
-  if (new URLSearchParams(location.hash.slice(6)).get('view') === id) return;
+  // the address already names this choice (its entry is made, its draw on the way), or names another file (a link
+  // followed from the peek, not routed yet): nothing to choose on this bar
+  const at = new URLSearchParams(location.hash.slice(6));
+  if (at.get('view') === id || at.get('path') !== DRAWER.id) return;
   history.replaceState(history.state, '', fileHead(FILE_SHOWN));
   try { localStorage.setItem('devteam.mdview', id); } catch {}
   FILE_FOCUS = id;

@@ -263,10 +263,25 @@ test('terminal A16: two quick choices in a file peek make one entry', SKIP(), as
   await X.soon(`${VIEW} === 'rendered' && peekIsOpen()`, 'Back: Rendered, the peek still open');
 });
 
+// A link to another file followed from inside a file peek, and a choice on the old bar before that link routes:
+// no entry for the old file's choice; the new file opens in its own view (final-1 #3)
+test("terminal A16: a choice on a file peek's bar after a link to another file is followed makes no entry", SKIP(), async () => {
+  const OTHER = 'docs/devteam/governance/constitution.md';
+  await X.load('#governance', { 'devteam.mdview': 'rendered' });
+  await X.p.ev(`location.hash = ${J(FILE_HEAD)}; void 0`);
+  await X.soon(`${FILE_OPEN} && ${VIEW} === 'rendered'`, 'the peek on Rendered');
+  const n = await len();
+  await X.p.ev(`(() => { location.hash = ${J(`#file?path=${encodeURIComponent(OTHER)}`)}; document.querySelector(${J(tabIn(FILE_SET, 'raw'))}).click(); })(); void 0`);
+  await X.soon(`DRAWER.id === ${J(OTHER)} && ${VIEW} !== 'not drawn'`, 'the other file drawn');
+  assert.deepEqual(await X.p.ev(`[history.length, ${VIEW}, ${viewParam}]`), [n + 1, 'rendered', null], 'one entry, the link\'s; the other file in its own view');
+});
+
 test("terminal A17: Raw writes view=raw into the peek's p head", SKIP(), async () => {
   await X.load(FILE_HEAD);
   await X.soon(FILE_OPEN, 'the file peek drawn');
-  await press(tabIn(FILE_SET, 'raw'));
+  // the tab's own click: the peek may still be drawing its history (final-1 #1), and a pointer press across a
+  // redraw lands on what replaced the tab
+  await X.p.ev(`document.querySelector(${J(tabIn(FILE_SET, 'raw'))}).click(); void 0`);
   await X.soon(`${VIEW} === 'raw'`, 'Raw shown');
   assert.equal(await X.p.ev(viewParam), 'raw', 'view=raw in the head');
   assert.equal(await X.p.ev("new URLSearchParams(location.hash.slice(location.hash.indexOf('?') + 1)).get('path')"), FILE, 'the same file');
