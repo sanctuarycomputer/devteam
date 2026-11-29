@@ -64,6 +64,7 @@ test('home: every checkout of a planted main holds the real tree', async (t) => 
     const ticket = (id) => ok(old, ['ticket', 'add', id, '--json', JSON.stringify({ title: id, feature: 'chores', component: 'ch', kind: 'chore', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: [`ch/${id}/**`], done_when: ['the tidy check passes in CI'] })], SUP);
     const wt = (name) => path.join(old, '.worktrees', name);
     for (const id of ['ch-01-a', 'ch-02-b', 'ch-03-c']) ticket(id);
+    const O = ok(old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from'], SUP).split('\n')[0].trim();
 
     await t.test('A1: a new worker\'s branch, made from origin/main (makeSession)', tmux, () => {
       assert.ok(!hasRef(old, 'refs/heads/ticket/ch-01-a') && !hasRef(old, 'refs/remotes/origin/ticket/ch-01-a'));
@@ -84,7 +85,7 @@ test('home: every checkout of a planted main holds the real tree', async (t) => 
       assert.equal(marker(wt('ch-03-c')), 'real\n', 'A3');
     });
     await t.test('A4: a planner\'s new plan branch (makeSession)', tmux, () => {
-      const G = ok(old, ['goal', 'add', '--title', 'Tidy', '--outcome', 'tidy', '--measure', 'untidy files', '--target', '0', '--unit', 'files', '--direction', 'down', '--source', 'prod', '--check', 'echo 0', '--non-goals', 'none', '--preconditions', 'a'], SUP).trim();
+      const G = ok(old, ['goal', 'add', '--title', 'Tidy', '--outcome', 'tidy', '--measure', 'untidy files', '--target', '0', '--unit', 'files', '--direction', 'down', '--source', 'prod', '--check', 'echo 0', '--non-goals', 'none', '--preconditions', 'a', '--from', O], SUP).trim();
       ok(old, ['planner', 'beta', '--goal', G], SUP);
       assert.equal(marker(wt('plan-beta')), 'real\n', 'A4');
     });
@@ -100,7 +101,7 @@ test('home: every checkout of a planted main holds the real tree', async (t) => 
       assert.equal(marker(wt('chore-log')), 'real\n', 'C2');
     });
     await t.test('D1: a detached worktree of main, a repo measure\'s reading (detachedWorktree)', () => {
-      const G = ok(old, ['goal', 'add', '--title', 'Planted', '--outcome', 'none planted', '--measure', 'planted markers', '--target', '0', '--unit', 'markers', '--direction', 'down', '--source', 'repo', '--check', 'grep -c planted marker.txt || true', '--non-goals', 'none', '--preconditions', 'a'], SUP).trim();
+      const G = ok(old, ['goal', 'add', '--title', 'Planted', '--outcome', 'none planted', '--measure', 'planted markers', '--target', '0', '--unit', 'markers', '--direction', 'down', '--source', 'repo', '--check', 'grep -c planted marker.txt || true', '--non-goals', 'none', '--preconditions', 'a', '--from', O], SUP).trim();
       const said = ok(old, ['goal', 'reading', G, '--run'], SUP);
       // the check counts "planted" in the detached worktree's marker.txt: 0 on the real tree
       assert.match(said, /^recorded 0 for /, `D1: ${said}`);
