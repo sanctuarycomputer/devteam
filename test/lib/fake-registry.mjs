@@ -17,6 +17,8 @@
 //                                  the lock entry's, an entry missing, an entry with dependencies), a tarball
 //                                  whose sha512 isn't the lock's integrity, one file for both configs, a 404,
 //                                  an attestation advertised but missing, a subject that isn't the package
+// Like real npm 10, ci also installs a local tarball: a dependency whose spec is its lock entry's resolved,
+// file:<name>.tgz in the folder it runs in, read from there (no request) and held to the integrity.
 // Like real npm, ci passes a root entry that differs, any lockfileVersion and an entry with no integrity,
 // fetches attestations only when the manifest advertises them (pacote lib/registry.js), and passes audit
 // signatures with registry signatures only when none are advertised. Unlike it, ci writes no
@@ -29,6 +31,7 @@
 //   reg.requests();       // every HTTP request: { method, url }
 //   await reg.forge('forged');     // a forgery from now on (FORGERIES; null: none)
 //   reg.calls();          // every npm call: { argv, cwd, npm_env, status }
+//   await reg.githubPack('0.101.0', bytes);   // the fake GitHub's pack of that version, signed for (null: the fixture's)
 //   await reg.fail('digest');   // another failure from now on (null: none)
 //   await reg.close();
 //
@@ -399,7 +402,9 @@ function github(req, res, p, state, pkgs) {
   if (gf === 'rate-limited') { send(429, { 'content-type': 'application/json' }, '{"message":"rate limited"}\n'); return true; }
   if (!dl && !stand) { send(404, { 'content-type': 'text/plain' }, 'Not Found'); return true; }
   const [version, file] = dl ? [dl[1], dl[2]] : [stand[3], stand[4]];
-  const pk = pkgs.get(version);
+  // a pack a test gave for this version (githubPack) stands for the fixture's, with a bundle signed for it
+  const given = state.githubPacks?.[version];
+  const pk = given && pkgs.get(version) ? { ...pkgs.get(version), tgz: Buffer.from(given, 'base64') } : pkgs.get(version);
   const pack = packName(NAME, version);
   const kind = file === pack ? 'pack' : file === `${pack}.sigstore.json` ? 'bundle' : null;
   if (!pk || !kind) { send(404, { 'content-type': 'text/plain' }, 'Not Found'); return true; }
@@ -582,6 +587,14 @@ export async function startFakeRegistry({ fail = null, commits = {}, forge = nul
       save();
       await tell();
     },
+    // the fake GitHub serves bytes (a Buffer) as the fixture version's pack from now on, with a bundle
+    // signed for them (null: the fixture's own again); resolves once the registry has it
+    async githubPack(version, bytes) {
+      if (!['0.99.0', '0.100.0', '0.101.0', '1.0.0'].includes(version)) throw new Error(`fake registry: githubPack takes a fixture version, not ${version}`);
+      state.githubPacks = { ...(state.githubPacks ?? {}), [version]: bytes === null ? undefined : Buffer.from(bytes).toString('base64') };
+      save();
+      await tell();
+    },
     // another forgery from now on (null: none); resolves once the registry has it
     async forge(name) {
       if (name !== null && !FORGERIES.includes(name)) throw new Error(`fake registry: no forgery called ${name}`);
@@ -643,7 +656,7 @@ export async function fakeNpm(stateFile, args) {
       return rule(`every call passes --prefix=<the folder it runs in> and --workspaces=false, once each (got ${[...prefixes, ...ws].join(' ') || 'neither'})`);
     }
     // each command's exact arguments: the flags once, its own, and nothing that undoes them
-    const known = { view: ['--json'], ci: ['--dry-run'], audit: [] };
+    const known = { view: ['--json'], ci: ['--dry-run', '--offline'], audit: [] };
     const plain = args.filter((a) => !a.startsWith('-'));
     if (known[plain[0]]) {
       const extra = args.filter((a) => a.startsWith('-') && !a.startsWith('--registry=') && a !== '--ignore-scripts' && a !== prefixes[0] && a !== '--workspaces=false' && !known[plain[0]].includes(a));
@@ -698,12 +711,23 @@ export async function fakeNpm(stateFile, args) {
       const deps = pj.dependencies ?? {};
       const entries = Object.entries(lock.packages ?? {}).filter(([k]) => k !== '');
       // what real npm refuses (spec S9): each dependency's lock entry there, of its version, with no dependencies
-      const inSync = Object.entries(deps).every(([n, v]) => lock.packages?.[`node_modules/${n}`]?.version === v)
-        && entries.every(([k, e]) => k.startsWith('node_modules/') && deps[k.slice(13)] === e.version && !e.dependencies);
+      // a dependency on a local tarball (kit-install@2's scratch pair) is in sync when its spec is the
+      // lock entry's resolved, file:<a .tgz in the folder npm runs in>, as real npm 10 has it
+      const local = (v, e) => typeof v === 'string' && /^file:[^/\\]+\.tgz$/.test(v) && e?.resolved === v;
+      const inSync = Object.entries(deps).every(([n, v]) => lock.packages?.[`node_modules/${n}`]?.version === v || local(v, lock.packages?.[`node_modules/${n}`]))
+        && entries.every(([k, e]) => k.startsWith('node_modules/') && (deps[k.slice(13)] === e.version || local(deps[k.slice(13)], e)) && !e.dependencies);
       if (!inSync) return err('ENOTCACHED', '`npm ci` can only install packages when your package.json and package-lock.json or npm-shrinkwrap.json are in sync.');
       for (const [k, e] of entries) {
-        if (!String(e.resolved).startsWith(PUBLIC)) return rule(`${k}'s resolved is on the public registry`);
-        const r = await get(String(e.resolved).slice(PUBLIC.length));
+        let r;
+        if (local(deps[k.slice(13)], e)) {
+          // read from the folder, never asked of the registry; its bytes held to the lock's integrity
+          try { r = { status: 200, body: fs.readFileSync(String(e.resolved).slice(5)) }; } catch { return err('ENOENT', `ENOENT: no such file or directory, open '${path.resolve(String(e.resolved).slice(5))}'`); }
+        } else {
+          if (!String(e.resolved).startsWith(PUBLIC)) return rule(`${k}'s resolved is on the public registry, or file:<a .tgz beside the lock> named by its dependency`);
+          // offline, as real npm with a cold cache: a tarball it would have to fetch is not there
+          if (args.includes('--offline')) return err('ENOTCACHED', `request to ${e.resolved} failed: cache mode is 'only-if-cached' but no cached response is available.`);
+          r = await get(String(e.resolved).slice(PUBLIC.length));
+        }
         if (r.down) return err(r.down, `request to ${state.url} failed, reason: ${r.down}`);
         if (r.status !== 200) return notOk(r, e.resolved);
         const got = `sha512-${sha512(r.body).toString('base64')}`;
