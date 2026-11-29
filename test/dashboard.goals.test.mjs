@@ -14,7 +14,8 @@ test("a goal at its target: the card's Mark met is an owner action, same-origin 
   later(() => F.done());
   const SUP = { DEVTEAM_ROLE: 'supervisor' };
   write(path.join(F.old, 'prod.txt'), '12\n');
-  const G = F.ok(F.old, ['goal', 'add', '--title', 'Read MCP', '--outcome', 'clients read production', '--measure', 'core resources served', '--target', '12', '--unit', 'resources', '--direction', 'up', '--source', 'prod', '--check', 'cat prod.txt', '--non-goals', 'none', '--preconditions', 'a'], SUP);
+  const O = F.ok(F.old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from'], SUP).split('\n')[0].trim();
+  const G = F.ok(F.old, ['goal', 'add', '--title', 'Read MCP', '--outcome', 'clients read production', '--measure', 'core resources served', '--target', '12', '--unit', 'resources', '--direction', 'up', '--source', 'prod', '--check', 'cat prod.txt', '--non-goals', 'none', '--preconditions', 'a', '--from', O], SUP);
   F.ok(F.old, ['goal', 'decide', G, 'approve', '--force']);
   F.ok(F.old, ['goal', 'reading', G, '--run'], SUP);
   const port = await freePort();

@@ -55,7 +55,8 @@ function readyGoal(F) {
   F.g(['add', '-A'], F.old);
   F.g(['commit', '-qm', 'gaps'], F.old);
   F.g(['push', '-q', 'origin', 'main'], F.old);
-  const G = F.ok(F.old, ['goal', 'add', '--title', 'Floor repo', '--outcome', 'the floor holds', '--measure', 'floor gaps', '--target', '0', '--unit', 'gaps', '--direction', 'down', '--source', 'repo', '--check', 'cat gaps.txt', '--non-goals', 'none', '--preconditions', 'a', 'b'], SUP);
+  const O = F.ok(F.old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from'], SUP).split('\n')[0].trim();
+  const G = F.ok(F.old, ['goal', 'add', '--title', 'Floor repo', '--outcome', 'the floor holds', '--measure', 'floor gaps', '--target', '0', '--unit', 'gaps', '--direction', 'down', '--source', 'repo', '--check', 'cat gaps.txt', '--non-goals', 'none', '--preconditions', 'a', 'b', '--from', O], SUP);
   F.ok(F.old, ['goal', 'decide', G, 'approve', '--force']);
   F.ok(F.old, ['goal', 'reading', G, '--run'], SUP);
   return G;

@@ -319,7 +319,8 @@ let P = null;
 const project = () => {
   if (P) return P;
   const F = fleetFixture('next-moves');
-  const goal = F.ok(F.old, ['goal', 'add', '--title', 'A goal to point at'], { DEVTEAM_ROLE: 'supervisor' }).split('\n')[0].trim();
+  const origin = F.ok(F.old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goal came from'], { DEVTEAM_ROLE: 'supervisor' }).split('\n')[0].trim();
+  const goal = F.ok(F.old, ['goal', 'add', '--title', 'A goal to point at', '--from', origin], { DEVTEAM_ROLE: 'supervisor' }).split('\n')[0].trim();
   // let go, so no row gives it a move (G1, kit-288) and the table stays empty here
   F.ok(F.old, ['goal', 'decide', goal, 'let-go']);
   P = { F, goal };

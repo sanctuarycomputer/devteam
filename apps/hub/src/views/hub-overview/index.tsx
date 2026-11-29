@@ -1,54 +1,59 @@
-// apps-src@1 view stub: hub-overview
-// The hub-overview view of the hub's / route, mounted by the hub shell (kit-1008). Its port replaces this folder.
-// Below it, typed, is every function another view of the page calls from it (APPS.md, The view stubs' exports).
+// The hub's Overview (kit-1009), ported from hub.html: its CSS (363-394), its cards and menu, its paint and the
+// box's memory. A server module: it renders HubOverviewClient and no markup (the Overview's containers, #overview
+// and #ov-body, are the shell's). Below it is every function another view of the page calls from it (APPS.md,
+// The view stubs' exports), each delegating to the module that holds it.
+import './hub-overview.css';
+import HubOverviewClient from './client';
+import * as Cards from './cards';
+import * as Memory from './memory';
+import * as Paint from './paint';
+import * as Rules from '../../lib/hub-overview-rules';
+import * as BoxLine from '../../lib/hub-overview-box-line';
+
 export default function View() {
-  return (
-    <main className="view-stub" data-view="hub-overview">
-      <h1>hub-overview</h1>
-    </main>
-  );
+  return <HubOverviewClient />;
 }
 
-export function agoText(..._args: unknown[]): never {
-  throw new Error('not ported: hub-overview');
+export function agoText(...a: Parameters<typeof Rules.agoText>): ReturnType<typeof Rules.agoText> {
+  return Rules.agoText(...a);
 }
 
-export function boxLine(..._args: unknown[]): never {
-  throw new Error('not ported: hub-overview');
+export function boxLine(...a: Parameters<typeof BoxLine.boxLine>): ReturnType<typeof BoxLine.boxLine> {
+  return BoxLine.boxLine(...a);
 }
 
-export function closeMenu(..._args: unknown[]): never {
-  throw new Error('not ported: hub-overview');
+export function closeMenu(...a: Parameters<typeof Cards.closeMenu>): ReturnType<typeof Cards.closeMenu> {
+  return Cards.closeMenu(...a);
 }
 
-export function countsEl(..._args: unknown[]): never {
-  throw new Error('not ported: hub-overview');
+export function countsEl(...a: Parameters<typeof Cards.countsEl>): ReturnType<typeof Cards.countsEl> {
+  return Cards.countsEl(...a);
 }
 
-export function el(..._args: unknown[]): never {
-  throw new Error('not ported: hub-overview');
+export function el(...a: Parameters<typeof Cards.el>): ReturnType<typeof Cards.el> {
+  return Cards.el(...a);
 }
 
-export function hubKey(..._args: unknown[]): never {
-  throw new Error('not ported: hub-overview');
+export function hubKey(...a: Parameters<typeof Rules.hubKey>): ReturnType<typeof Rules.hubKey> {
+  return Rules.hubKey(...a);
 }
 
-export function memoryStart(..._args: unknown[]): never {
-  throw new Error('not ported: hub-overview');
+export function memoryStart(...a: Parameters<typeof Memory.memoryStart>): ReturnType<typeof Memory.memoryStart> {
+  return Memory.memoryStart(...a);
 }
 
-export function openAt(..._args: unknown[]): never {
-  throw new Error('not ported: hub-overview');
+export function openAt(...a: Parameters<typeof Cards.openAt>): ReturnType<typeof Cards.openAt> {
+  return Cards.openAt(...a);
 }
 
-export function paintOverview(..._args: unknown[]): never {
-  throw new Error('not ported: hub-overview');
+export function paintOverview(...a: Parameters<typeof Paint.paintOverview>): ReturnType<typeof Paint.paintOverview> {
+  return Paint.paintOverview(...a);
 }
 
-export function plural(..._args: unknown[]): never {
-  throw new Error('not ported: hub-overview');
+export function plural(...a: Parameters<typeof Rules.plural>): ReturnType<typeof Rules.plural> {
+  return Rules.plural(...a);
 }
 
-export function stateOf(..._args: unknown[]): never {
-  throw new Error('not ported: hub-overview');
+export function stateOf(...a: Parameters<typeof Cards.stateOf>): ReturnType<typeof Cards.stateOf> {
+  return Cards.stateOf(...a);
 }

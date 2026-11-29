@@ -201,7 +201,7 @@ function ruleFixture(t, name) {
   const F = threadsFixture(name);
   cleanup(t)(() => F.done());
   const G = F.goal;
-  const goalArgs = (title, p) => ['goal', 'add', '--title', title, '--outcome', 'admins pay alone', '--measure', 'self-serve share', '--target', '80', '--unit', '%', '--direction', 'up', '--source', 'prod', '--check', 'echo 5', '--horizon', '2027-03-31', '--non-goals', 'enterprise invoicing', '--preconditions', 'cards work', '--priority', String(p)];
+  const goalArgs = (title, p) => ['goal', 'add', '--title', title, '--outcome', 'admins pay alone', '--measure', 'self-serve share', '--target', '80', '--unit', '%', '--direction', 'up', '--source', 'prod', '--check', 'echo 5', '--horizon', '2027-03-31', '--non-goals', 'enterprise invoicing', '--preconditions', 'cards work', '--priority', String(p), '--from', G];
   const H = F.sup(goalArgs('Second goal', 2)).split('\n')[0].trim();
   const R = F.sup(goalArgs('Running goal', 3)).split('\n')[0].trim();
   F.owner(['goal', 'status', G, 'met', '--force']);

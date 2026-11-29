@@ -42,7 +42,7 @@ test('findings: no strategy, an unrated question once rating has begun, ratings 
     g(['add', '-A'], wt);
     g(['commit', '-qm', 'draft'], wt);
     g(['push', '-q', 'origin', 'chore-strategy-first'], wt);
-    ok(old, ['ask', '--class', 'strategy-change', '--reasons', 'owner-only', '--question', 'Approve the strategy?', '--recommendation', 'yes', '--stake', '2', '--urgency', '2', '--links', JSON.stringify([{ title: 'The strategy', path: REL_STRATEGY, ref: 'chore-strategy-first' }])], SUP);
+    ok(old, ['ask', '--class', 'strategy-change', '--reasons', 'owner-only', '--question', 'Approve the strategy?', '--recommendation', 'yes', '--stake', '2', '--urgency', '2', '--links', JSON.stringify([{ title: 'The strategy', path: REL_STRATEGY, ref: 'chore-strategy-first' }]), '--from', G], SUP);
     assert.equal(findings('strategy-unwritten')[0].severity, 'medium');
     // the strategy written and on main: the finding goes
     write(path.join(old, 'docs/devteam/project/strategy.md'), '# Strategy\n\n## Why it exists\nTeams split bills by hand.\n\n## How it wins, in order\n- **W1** Teams adopt it without help\n');
@@ -60,9 +60,10 @@ test('the strategy answer is bound to the text: ask pins the draft, merge refuse
   const F = fixture('nbs-strategy-pin');
   const { old, ok, run, g } = F;
   const chore = 'chore-a';
+  const O = ok(old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test asks came from'], SUP).split('\n')[0].trim();
   const wt = path.join(old, '.worktrees', chore);
   const commit = (text, ...commitArgs) => { write(path.join(wt, REL_STRATEGY), text); g(['add', '-A'], wt); g(['commit', '-qm', 'draft', ...commitArgs], wt); g(['push', '-qf', 'origin', chore], wt); };
-  const ask = (ref, extra = []) => run(old, ['ask', '--class', 'strategy-change', '--reasons', 'owner-only', '--question', 'Approve the strategy?', '--recommendation', 'yes', '--stake', '3', '--urgency', '2', '--links', JSON.stringify([{ title: 'The strategy', path: REL_STRATEGY, ref, ...extra[0] }])], SUP);
+  const ask = (ref, extra = []) => run(old, ['ask', '--class', 'strategy-change', '--reasons', 'owner-only', '--question', 'Approve the strategy?', '--recommendation', 'yes', '--stake', '3', '--urgency', '2', '--links', JSON.stringify([{ title: 'The strategy', path: REL_STRATEGY, ref, ...extra[0] }]), '--from', O], SUP);
   const merge = (q) => { const r = run(old, ['merge', '--chore', 'a', '--dry-run', '--approved', q], SUP); return { status: r.status, text: r.out + r.err }; };
   try {
     g(['worktree', 'add', '-q', '-b', chore, wt, 'origin/main'], old);
@@ -139,6 +140,7 @@ test('the strategy is the owner\'s: no PR changes project/strategy.md without an
   const F = fixture('nbs-strategy');
   const { old, ok, run, g } = F;
   const REL = 'docs/devteam/project/strategy.md';
+  const O = ok(old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test asks came from'], SUP).split('\n')[0].trim();
   const template = fs.readFileSync(path.join(old, REL), 'utf8');
   const choreOf = (slug, change) => {
     const w = path.join(old, '.worktrees', `chore-${slug}`);
@@ -152,7 +154,7 @@ test('the strategy is the owner\'s: no PR changes project/strategy.md without an
   };
   const linked = (ref) => ['--links', JSON.stringify([{ title: 'The strategy', path: REL, ref }])];
   // the same words each time on purpose: past ask's re-ask refusal after the owner's no
-  const answered = (cls, answer = 'yes') => { const q = ok(old, ['ask', '--question', 'Approve this?', '--recommendation', 'yes', '--stake', '3', '--urgency', '2', '--new-because', 'the test asks again', ...(cls ? ['--class', cls, ...(cls === 'release-scope' ? ['--reasons', 'below-rung', '--no-default', 'the test waits for the owner'] : ['--reasons', 'owner-only'])] : []), ...(cls === 'strategy-change' ? linked('chore-strategy-first') : [])], SUP); ok(old, ['answer', q, answer]); return q; };
+  const answered = (cls, answer = 'yes') => { const q = ok(old, ['ask', '--question', 'Approve this?', '--recommendation', 'yes', '--stake', '3', '--urgency', '2', '--new-because', 'the test asks again', ...(cls ? ['--class', cls, ...(cls === 'release-scope' ? ['--reasons', 'below-rung', '--no-default', 'the test waits for the owner'] : ['--reasons', 'owner-only'])] : []), ...(cls === 'strategy-change' ? linked('chore-strategy-first') : []), '--from', O], SUP); ok(old, ['answer', q, answer]); return q; };
   try {
     assert.match(template, /^# Strategy\n/, 'init wrote the template');
     assert.match(template, /## How it wins, in order\n[\s\S]*## Values\n[\s\S]*## Refusals\n[\s\S]*## Not known yet\n/);
