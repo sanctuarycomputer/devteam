@@ -34,7 +34,7 @@ const archivedNow = (F) => JSON.parse(F.sup(['artifacts', '--json'])).filter((a)
 const treeOf = (root) => execFileSync('git', ['-C', root, 'ls-files', '-s', '-o', '--exclude-standard', ARTIFACTS_REL], { encoding: 'utf8' });
 // a second goal the owner attests (source owner), approved, so a goal-met question can be asked and answered
 const ownerGoal = (F, title) => {
-  const g = F.sup(['goal', 'add', '--title', title, '--outcome', 'the case study is live', '--measure', 'attested', '--target', '1', '--unit', 'attested', '--direction', 'up', '--source', 'owner', '--question', 'Is the case study live?', '--non-goals', 'none', '--preconditions', 'a', 'b']);
+  const g = F.sup(['goal', 'add', '--title', title, '--outcome', 'the case study is live', '--measure', 'attested', '--target', '1', '--unit', 'attested', '--direction', 'up', '--source', 'owner', '--question', 'Is the case study live?', '--non-goals', 'none', '--preconditions', 'a', 'b', '--from', F.goal]);
   F.owner(['goal', 'decide', g, 'approve', '--force']);
   return g;
 };
@@ -45,7 +45,7 @@ const ownerGoal = (F, title) => {
 function fixture(t, name) {
   const F = threadsFixture(name);
   cleanup(t)(() => F.done());
-  const H = F.sup(['goal', 'add', '--title', 'Another goal', '--outcome', 'x', '--measure', 'm', '--target', '1', '--source', 'owner', '--question', 'Done?']);
+  const H = F.sup(['goal', 'add', '--title', 'Another goal', '--outcome', 'x', '--measure', 'm', '--target', '1', '--source', 'owner', '--question', 'Done?', '--from', F.goal]);
   drawn(F.old, 'g-one', [`goal:${F.goal}`]);
   drawn(F.old, 'g-two', [`goal:${F.goal}`]);
   drawn(F.old, 'g-mixed', [`goal:${F.goal}`, 'all']);
@@ -139,7 +139,7 @@ test('A4: an item restored after the goal met is not archived again, by a rerun 
 
 test('A4b: an item drawn for two goals, archived by one\'s met turn and restored, is not archived again by the other\'s rerun, in either order', (t) => {
   const { F, H } = fixture(t, 'aq-cross');
-  const K = F.sup(['goal', 'add', '--title', 'Third goal', '--outcome', 'x', '--measure', 'm', '--target', '1', '--source', 'owner', '--question', 'Done?']);
+  const K = F.sup(['goal', 'add', '--title', 'Third goal', '--outcome', 'x', '--measure', 'm', '--target', '1', '--source', 'owner', '--question', 'Done?', '--from', F.goal]);
   drawn(F.old, 'gk-both', [`goal:${F.goal}`, `goal:${K}`]);
   land(F);
   // G met (gh-both waits on H), then H met: gh-both archived with goal H; restored; G again
@@ -169,7 +169,7 @@ test('A5: a goal with nothing archivable writes nothing', (t) => {
   F.owner(['goal', 'status', H, 'met', '--force']);
   // h-one is the owner's and gh-both waits on G: nothing to write
   assert.equal(artLines(F).length, was);
-  const K = F.sup(['goal', 'add', '--title', 'Bare goal', '--outcome', 'x', '--measure', 'm', '--target', '1', '--source', 'owner', '--question', 'Done?']);
+  const K = F.sup(['goal', 'add', '--title', 'Bare goal', '--outcome', 'x', '--measure', 'm', '--target', '1', '--source', 'owner', '--question', 'Done?', '--from', F.goal]);
   const out = F.owner(['goal', 'status', K, 'met', '--force']);
   assert.equal(artLines(F).length, was);
   assert.doesNotMatch(out, /archived/);

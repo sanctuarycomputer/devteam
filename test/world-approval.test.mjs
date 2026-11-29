@@ -63,11 +63,11 @@ function world(name, { selfOnMain = true } = {}) {
   const checkPr = (headRef, sha, q) => said(run(old, ['check-pr', '--head-ref', headRef, '--sha', sha, '--title', `${headRef}: x`, '--body-file', body, ...(q ? ['--approved', q] : [])]));
   const link = (k, ref) => ({ title: FILES[k].title, path: FILES[k].rel, ref });
   // ask about file k's draft on chore-<slug>: self-change and exterior-change name the chore, as ask requires
-  let n = 0;
+  let n = 0, O = null;
   const askRun = (k, slug, { approves = k === 'strategy' ? null : `chore-${slug}`, links, cls = FILES[k].cls, more = [] } = {}) => run(old, ['ask', '--question', `Approve this draft (${++n})?`, '--recommendation', 'yes', '--stake', '3', '--urgency', '2', '--new-because', 'the test asks again',
     ...(cls ? ['--class', cls, '--reasons', 'owner-only'] : []),
     ...(links === null ? [] : ['--links', JSON.stringify(links ?? [link(k, `chore-${slug}`)])]),
-    ...(approves ? ['--approves', approves] : []), ...more], SUP);
+    ...(approves ? ['--approves', approves] : []), '--from', (O ??= ok(old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test asks came from'], SUP).split('\n')[0].trim()), ...more], SUP);
   const ask = (k, slug, o) => { const r = askRun(k, slug, o); assert.equal(r.status, 0, r.err); return r.out.trim(); };
   const answered = (k, slug, o, answer = 'yes') => { const q = ask(k, slug, o); ok(old, ['answer', q, answer]); return q; };
   // a release-scope or classless question, answered yes

@@ -1,0 +1,46 @@
+/* css-library start */
+  /* the Library: one .cards grid of every item in kind order; above it, only when there is something to say, #lib-top */
+  #lib-top { display: flex; flex-direction: column; gap: 4px; margin-bottom: var(--gap); }
+  #lib-top[hidden] { display: none; }
+  #lib-top p { margin: 0; }
+  .lib-pub a.ghost { display: inline-block; padding: 2px 10px; border: 1px solid var(--line-2); border-radius: 6px; background: var(--surface); color: var(--fg); font-size: 12px; text-decoration: none; }
+  .lib-pub a.ghost:hover { background: var(--hover); }
+  #lib-grid > .empty { grid-column: 1 / -1; margin: 0; }
+  /* a card: the head (icon, title truncated to one line, badges, then ↗ and ⋯ pinned right), the thumbnail, the body */
+  .lib-card .card-head .lib-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: var(--fg); }
+  .lib-card .card-head a.lib-title[href]:hover { text-decoration: underline; text-underline-offset: 3px; }
+  .lib-card .card-head > :not(.lib-title) { flex: none; }
+  .lib-card .card-head .lib-tab { margin-left: auto; display: inline-flex; color: var(--fg-2); }
+  .lib-card .card-head .lib-tab:hover { color: var(--fg); }
+  /* a review has no ↗: its ⋯ pins right itself */
+  .lib-card .card-head > :not(.lib-tab) + details.menu { margin-left: auto; }
+  .lib-thumb { position: relative; aspect-ratio: 16 / 9; border: 1px solid var(--line); border-radius: 6px; background: var(--well); overflow: hidden; display: flex; align-items: center; justify-content: center; color: var(--muted); }
+  .lib-thumb > i { font-size: 28px; }
+  .lib-body { margin-top: 8px; min-width: 0; }
+  .lib-body .lib-sum { color: var(--fg-2); max-width: var(--measure); }
+  /* the thumbnail opens what the title opens; Public's globe; publish details, drift in amber; the details and meta lines */
+  a.lib-thumb { text-decoration: none; } a.lib-thumb[href] { cursor: pointer; }
+  /* a draft's "in <worktree>" shrinks too, after the title has given way (its shrink is the title's thousandth); at most
+     40% of the head, so a long worktree never squeezes the title to nothing */
+  .lib-card .card-head > .lib-title { flex-shrink: 1000; }
+  .lib-card .card-head > .lib-wt { flex: 0 1 auto; min-width: 0; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .lib-card .card-head .badge > i { font-size: 11px; margin-right: 4px; }
+  .lib-body > .lib-pub, .lib-body > .lib-meta, .lib-body > .err { margin-top: 6px; max-width: var(--measure); }
+  .lib-body .lib-drift { color: var(--amber-fg); }
+  .lib-body .lib-meta .badge { margin-right: 6px; }
+  /* a thumbnail's frame fills its 16:9 box over the kind's icon, inert; a link's box: its site's icon over its host */
+  .lib-thumb { flex-direction: column; gap: 6px; }
+  /* the page is laid out at desktop width and scaled to the box; the scale is 0 until measured */
+  .lib-thumb > iframe { position: absolute; top: 0; left: 0; width: 1280px; height: var(--thumb-h, 720px); border: 0; pointer-events: none; transform-origin: 0 0; transform: scale(var(--thumb-k, 0)); }
+  .lib-thumb > img { width: 32px; height: 32px; object-fit: contain; }
+  /* a closed ⋯ menu's pop out of layout, as the Inbox's and Goals' (Chrome boxes a closed <details>' content at the
+     summary's 26px, so the pop's key column would stick out of it: the measure) */
+  #library details.menu:not([open]) > .pop { display: none; }
+  /* ⋯'s publish group (kit-751): one item a line under a rule; its links look like the pop's buttons (.pop button:
+     22px, 11px), whose top margin the gap replaces */
+  .lib-card details.menu .lib-menu-pub { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+  .lib-menu-pub > button { margin: 0; }
+  .lib-menu-pub > a.ghost { display: inline-flex; align-items: center; height: 22px; padding: 0 10px; border: 1px solid var(--line-2); border-radius: 6px; background: var(--surface); color: var(--fg); font-size: 11px; text-decoration: none; }
+  .lib-menu-pub > a.ghost:hover { background: var(--hover); }
+
+/* css-library end */

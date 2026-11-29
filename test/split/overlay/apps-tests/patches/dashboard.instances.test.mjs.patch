@@ -22,7 +22,7 @@ index c33e241c2ecb79ce37528ed36e0c903d94395386..f701426be468dc1eb6140683068def08
      assert.ok(!csp.includes(`http://127.0.0.1:${P + 25}`), 'and nothing outside the block');
      const dash = await fetch(`http://127.0.0.1:${P}/`);
      assert.ok(dash.headers.get('content-security-policy').split('; ').includes(`frame-ancestors 'self' http://127.0.0.1:${HUB}`), 'only the dashboard itself and the hub, at its one address, can frame a dashboard');
-+    assert.equal(dash.headers.get('content-security-policy'), `frame-src 'self'; frame-ancestors 'self' http://127.0.0.1:${HUB}; script-src 'self' ${inline(await dash.text())}; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net`, "the dashboard's own policy");
++    assert.equal(dash.headers.get('content-security-policy'), `frame-src 'self'; frame-ancestors 'self' http://127.0.0.1:${HUB}; script-src 'self' ${inline(await dash.text())} https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net`, "the dashboard's own policy");
 +    // the page reads the list from its own hub: its own test at the file's end (kit-1012's, ruling m-20261127-192653655)
      // the hub has one address: localhost (which may be ::1, held by something else) is sent to 127.0.0.1
      const viaLocalhost = await new Promise((resolve, reject) => { const r = http.request({ host: '127.0.0.1', port: HUB, path: '/#beta', headers: { host: `localhost:${HUB}` } }, (res) => { res.resume(); resolve([res.statusCode, res.headers.location]); }); r.on('error', reject); r.end(); });

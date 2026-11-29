@@ -122,7 +122,8 @@ test('defaults: only at the deadline, only from rung 2 as asked, never on a door
   const { old, ok, run } = F;
   try {
     const supLog = () => { const dir = path.join(old, 'docs/devteam/run/log'); return path.join(dir, fs.readdirSync(dir).find((f) => f.startsWith('supervisor-'))); };
-    const ask = (q, ...opts) => ok(old, ['ask', '--class', 'priority-change', '--question', q, '--recommendation', 'yes', '--default', 'yes', '--reasons', 'below-rung', ...opts], SUP);
+    const O = ok(old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test asks came from'], SUP).split('\n')[0].trim();
+    const ask = (q, ...opts) => ok(old, ['ask', '--class', 'priority-change', '--question', q, '--recommendation', 'yes', '--default', 'yes', '--reasons', 'below-rung', '--from', O, ...opts], SUP);
     const defaulted = (id) => fs.appendFileSync(supLog(), line({ id, type: 'question', op: 'set', at: new Date().toISOString(), by: 'supervisor', status: 'defaulted' }));
     const refused = (args, re, why) => { const r = run(old, args, SUP); assert.notEqual(r.status, 0, why); assert.match(r.err, re, why); };
 
