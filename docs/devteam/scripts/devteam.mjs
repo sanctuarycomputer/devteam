@@ -19172,14 +19172,26 @@ function cmdGoal() {
     milestones: jsonFlag('milestones'),
     plan_after: flags['plan-after'] !== undefined ? listFlag('plan-after').map((goal) => ({ goal, reason: flagStr('reason') ?? die('--plan-after needs --reason: why this goal\'s design waits on that one') })) : undefined,
   });
+  // --from (kit-1084): the one log record this goal came from, checked before anything is written
+  const fromFlag = () => {
+    if (flags.from === undefined) return undefined;
+    const v = flagStr('from')?.trim();
+    if (!v) die('--from needs the id of the record it came from');
+    if (!new RegExp(SCHEMA['x-id'].pattern).test(v)) die(`--from ${v} is not a log record id`);
+    if (!logGet(v)) die(`--from ${v}: no record ${v} in the log`);
+    return v;
+  };
   if (sub === 'add') {
     const { by } = writer();
+    const from = fromFlag();
     const f = fields();
     if (!f.title) die('goal add needs --title');
     registryPreconditionCheck(f.title, f);
-    return out(appendLog({ type: 'goal', status: 'draft', ...f }, by).id);
+    if (!from && writerClass(by) !== 'owner') warn("no --from: where this goal came from is unknown; name the owner's turn, the relayed-ask record or the record it came from (--from <id>)");
+    return out(appendLog({ type: 'goal', status: 'draft', ...f, from }, by).id);
   }
   if (sub === 'set') {
+    if (flags.from !== undefined) die("--from goes on goal add: a goal's origin is on its first line");
     if (!id || logGet(id)?.type !== 'goal') die('usage: goal set <g-id> [--title …] [--outcome …] [--measure …] [--target n] [--unit u] [--direction up|down] [--source repo|prod|owner] [--check "cmd"] [--link <repo>] [--question "…"] [--horizon date] [--non-goals a b | \'["a","b"]\'] [--preconditions a b | \'["a","b"]\'] [--registry-precondition n|none] [--priority n] [--milestones \'[{"title","target","by","preconditions":[n],"tickets"}…]\'] [--plan-after <g-id>… --reason "…"] [--approved <qid>] [--owner]');
     const { by } = writer();
     const approved = flagStr('approved') ?? null;
