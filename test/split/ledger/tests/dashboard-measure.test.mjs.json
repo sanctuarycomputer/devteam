@@ -1,6 +1,6 @@
 {
   "file": "test/dashboard-measure.test.mjs",
   "ticket": "kit-987-text-tests",
-  "sha256": "a1ef1f4cbf618af13307c59d29bfbeeddc6b767565f5c824a77386acb3380a2a",
-  "source_sha256": "086d51cc7174124b3056921937a2bd085fba39f4e81217bd7e7f5a0642aaba39"
+  "sha256": "bcfd88214e1f583984f69d9f3e5b5518830731ee1b3e1ee9eda4febd8bda3b5c",
+  "source_sha256": "dcec2c0d4bfd999336e29ba0b4f66f757f5f2cd9e844d291fcfdea936c7be58b"
 }
