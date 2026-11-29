@@ -383,6 +383,10 @@ test("the box's alert: once, from any project's box_alert; a project's alert les
 // The tab counts, the partly-held pill, the machine switch's mode and the addresses a view keeps.
 // They read T_UNSAFE and tLine, two one-line definitions of the page, which the loader takes too.
 async function overviewRules() {
+  // the rules module's copy of T_UNSAFE and tLine is the alerts module's text (ruling m-20261129-043157380)
+  const lib = (m) => fs.readFileSync(path.join(SRC_DIR, 'lib', `${m}.ts`), 'utf8');
+  const lineOf = (src, start) => { const i = src.search(new RegExp(`^(export )?${start}`, 'm')); assert.ok(i >= 0, start); return src.slice(i, src.indexOf('\n', i)).replace(/^export /, ''); };
+  for (const start of ['const T_UNSAFE = ', 'const tLine = ']) assert.equal(lineOf(lib('hub-overview-rules'), start), lineOf(lib('hub-overview-alerts'), start), `rules' ${start}is alerts'`);
   const { tabCounts, heldPill, machineMode, hubKey } = await LIB('hub-overview-rules');
   return { tabCounts, heldPill, machineMode, hubKey };
 }

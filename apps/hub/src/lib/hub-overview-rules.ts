@@ -1,13 +1,15 @@
 // kit-1009: the Overview's rules, moved from hub.html statement for statement, with their comments: plural,
 // agoText, relNums and relCmp (H:1165-1174 at 38e0ef29), and the hub-overview block (H:1649-1684). Their only
-// changes are `export ` and the types. Pure: no DOM, nothing run at load but HUB_VIEWS; its one import is
-// tLine, from the alerts module beside it, written with its .js so Node's loader finds it in lib-dist/.
-// Compiled to lib-dist/lib/hub-overview-rules.js.
-import { tLine } from './hub-overview-alerts.js';
+// changes are `export ` and the types. Pure: no import, no DOM, nothing run at load but its values; compiled
+// to lib-dist/lib/hub-overview-rules.js.
 
 // The page's script is untyped JavaScript; a value read off a hello is any.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Loose = any;
+
+// heldPill's tLine: a copy of hub-overview-alerts.ts's two lines, kept the same text (ruling m-20261129-043157380; hub-overview.test.mjs compares them)
+const T_UNSAFE = /[\u0000-\u001f\u007f-\u009f؜‎‏  ‪-‮⁦-⁩]/g;
+const tLine = (s: unknown, n: number): string => { const x = String(s ?? '').replace(T_UNSAFE, ' ').replace(/\s+/g, ' ').trim(); const c = x.slice(0, n); return /[\ud800-\udbff]$/.test(c) ? c.slice(0, -1) : c; };
 
 export const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
 export function agoText(iso: Loose): string {
