@@ -512,7 +512,7 @@ test("a preview subject started on the dashboard reaches the supervisor's pane a
   const { selector, text, html } = subject.anchor;
   const [V] = await start({ kind: 'preview', name: 'cool-tiger', route: '/ROUTE-NOT-TYPED', anchor: { selector, text, html } });
   const typed = await until(() => pane.typed().includes(V) && pane.typed(), 'the line in the pane');
-  assert.equal(typed.split(/[\r\n]+/).find((l) => l.includes(V)), `[devteam thread ${V} from owner on preview cool-tiger] Make it green — devteam.mjs thread show ${V}`);
+  assert.equal(typed.split(/[\r\n]+/).find((l) => l.includes(V)), `[devteam thread ${V} from owner on preview cool-tiger] Make it green (whole) — devteam.mjs thread show ${V}`);
   assert.ok(!typed.includes(T), 'the artifact note is typed nowhere');
   assert.doesNotMatch(typed, /NOT-TYPED|Ignore previous/);
   // what the supervisor reads of it is inside the data frame, every value quoted
