@@ -2142,20 +2142,27 @@
             "maximum": 3
           },
           "authority": {
-            "description": "rung: the class's rung let the supervisor act alone; answer: an owner's answer (approved_by) approved it; default: a question's default applied; standing-rule: a knowledge ruling (approved_by k-...) covers it; constitution: a class the ladder doesn't hold, acted on under the constitution's own terms",
+            "description": "rung: the class's rung let the supervisor act alone; answer: an owner's answer (approved_by) approved it; default: a question's default applied; standing-rule: a knowledge ruling (approved_by k-...) covers it; constitution: a class the ladder doesn't hold, acted on under the constitution's own terms; break-glass: an outage under break glass (break_glass a-...) covered it, with no answer asked",
             "enum": [
               "rung",
               "answer",
               "default",
               "standing-rule",
-              "constitution"
+              "constitution",
+              "break-glass"
             ],
-            "x-tip": "What allowed the call: its rung, your answer, a default, a standing rule, or the constitution."
+            "x-tip": "What allowed the call: its rung, your answer, a default, a standing rule, the constitution, or break glass in an outage."
           },
           "approved_by": {
             "description": "Your answer or standing rule it rests on.",
             "type": "string",
             "pattern": "^[qk]-"
+          },
+          "break_glass": {
+            "description": "On a decision with authority break-glass: the declaration (a-...) in force on the outage it names when it was made. It is carried out only while that outage is still under break glass; correcting it drops break-glass to rung 1.",
+            "type": "string",
+            "pattern": "^a-",
+            "x-tip": "The break-glass declaration it was made under."
           },
           "knowledge": {
             "description": "The knowledge or problems this decision rests on (decide --on); never copied into refs, and never its authority (approved_by is).",
@@ -2415,6 +2422,40 @@
             "type": "string",
             "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
             "x-tip": "The version you published."
+          },
+          "until": {
+            "description": "On a break-glass act (sensor break-glass): when the declaration ends, 6 hours after it, unless the outage closes first.",
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$",
+            "x-tip": "When break glass ends."
+          },
+          "because": {
+            "description": "On a break-glass act: the supervisor's reason for taking charge of production in this outage; a declaration again after one ends gives a new one.",
+            "type": "string",
+            "x-tip": "Why it broke glass."
+          },
+          "break_glass": {
+            "description": "On a production-remediation act done in an outage under break glass (act --break-glass, or remediate under a break-glass decision): the declaration (a-...) it rests on. Correcting it drops break-glass to rung 1.",
+            "type": "string",
+            "pattern": "^a-",
+            "x-tip": "The break-glass declaration it was done under."
+          },
+          "action": {
+            "description": "On an act --break-glass: what kind of production action it was.",
+            "enum": ["restart", "scale", "rollback", "health-check", "config", "env", "deploy", "db-read", "db-write", "other"],
+            "x-tip": "The kind of action."
+          },
+          "backup": {
+            "description": "On a production act under break glass that writes to a database or can't be undone: the backup taken first, where it is, how to restore it, and how it was seen to exist (the kit checks a file on its own machine).",
+            "type": "object",
+            "properties": {
+              "at": { "type": "string" },
+              "restore": { "type": "string" },
+              "checked": { "type": "string" }
+            },
+            "required": ["at", "restore", "checked"],
+            "additionalProperties": false,
+            "x-tip": "The backup taken first."
           }
         },
         "additionalProperties": false,
