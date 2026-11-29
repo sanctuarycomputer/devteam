@@ -480,11 +480,11 @@ test("H1 with main's package_source github, a changed GitHub-form pin is checked
   assert.doesNotMatch(x.out, /pin: can't verify/, 'H1 a bad DEVTEAM_GITHUB_DOWNLOAD: not a skip');
 });
 
-// a fixture pack (0.101.0's) whose package/package.json is edit(its manifest), its description dropped
+// a fixture pack (version's, 0.101.0 unless named) whose package/package.json is edit(its manifest), its description dropped
 // and the JSON padded with spaces to the entry's own size, so every tar header stays node-tar's own
 // (test/package-pin.test.mjs's craft)
-function craft(edit) {
-  const tar = Buffer.from(zlib.gunzipSync(fs.readFileSync(path.join(FIXTURES, 'registry', 'devteam-0.101.0.tgz'))));
+function craft(edit, version = '0.101.0') {
+  const tar = Buffer.from(zlib.gunzipSync(fs.readFileSync(path.join(FIXTURES, 'registry', `devteam-${version}.tgz`))));
   for (let o = 0; o + 512 <= tar.length;) {
     const h = tar.subarray(o, o + 512);
     if (h.every((b) => b === 0)) break;
@@ -505,10 +505,12 @@ function craft(edit) {
 test("H2 the pack's own package.json decides: its name, version, dependencies and layout, and the pair it makes byte for byte", async () => {
   const I = await instance('h2', { source: 'github' });
   const q = I.answered();
-  // a loopback "github.com" of the test's own, serving one pack at the release URL (everything else 404)
+  // a loopback "github.com" of the test's own, serving one pack at the release URL of version (everything
+  // else 404)
   let pack = null;
+  let version = '0.101.0';
   const s = http.createServer((req, res) => {
-    if (req.url !== ghPath('0.101.0') || !pack) { res.writeHead(404, { 'content-type': 'text/plain' }); return res.end('Not Found'); }
+    if (req.url !== ghPath(version) || !pack) { res.writeHead(404, { 'content-type': 'text/plain' }); return res.end('Not Found'); }
     res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': pack.length });
     res.end(pack);
   });
@@ -530,6 +532,15 @@ test("H2 the pack's own package.json decides: its name, version, dependencies an
       assert.match(r.out, ghDiffers, `H2 ${how}: refused as differing from the release`);
       assert.match(r.out, why, `H2 ${how}: refused naming why`);
     }
+    // v1.0.0 carries the launcher's marker: a pack of it saying layout 1, pinned as layout 1 on its sync,
+    // makes the PR's pair, so only the marker refuses it (task-1 T1-1)
+    version = '1.0.0';
+    pack = craft((m) => ({ ...m, devteam: { layout: 1 } }), '1.0.0');
+    const L = I.pr('devteam-sync-v1.0.0', { tag: 'v1.0.0', files: ['governance/quality.md', 'scripts/devteam.mjs'], set: 'v1.0.0', pin: ghPairOf('1.0.0', { layout: 1, bytes: pack }) });
+    const l = await I.dtAsync([...L.args, '--dry-run'], own);
+    assert.notEqual(l.status, 0, `H2 layout-1 of a launcher release: refused (${l.out})`);
+    assert.match(l.out, /its package\.json says layout 1, but v1\.0\.0 carries the launcher's marker/, 'H2 layout-1 of a launcher release: refused naming why');
+    version = '0.101.0';
     // bytes that aren't a pack npm would install
     pack = zlib.gzipSync(Buffer.from('not a tar'));
     const N = I.pr('pin-craft-junk', { pin: ghPairOf('0.101.0', { bytes: pack }), set: 'v0.101.0' });
