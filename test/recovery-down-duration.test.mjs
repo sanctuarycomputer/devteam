@@ -142,12 +142,17 @@ test('C9: a CLK_TCK that cannot be read gives unknown, never a guessed rate', { 
 test('C10: the two reads stood in place the start at boot time plus ticks over the rate', { skip: !hasTmux || !linux }, async () => {
   const t0 = Date.now();
   const boot = btimeMs();
-  // ticks at 100 Hz that put the start near t0 - 1h, after the launch and between the two lines
-  const ticks = Math.round((t0 - H - boot) / 10);
+  // ticks at 100 Hz that put the start halfway from the host's boot to now: a CI runner booted
+  // minutes ago, so a start an hour back would be before its boot (negative ticks, unreadable)
+  const ticks = Math.round((t0 - boot) / 2 / 10);
   const started = boot + ticks * 10;
-  const o = await afterRestart('stood', { launchAt: t0 - 3 * H, lines: [['before', t0 - 2 * H], ['after', t0 - H / 2]], reads: { init: String(ticks), hz: '100' } });
+  // the launch, then a line before the start and one after it (before now), each D apart
+  const D = Math.floor((t0 - started) / 2);
+  const before = started - D;
+  const after = started + D;
+  const o = await afterRestart('stood', { launchAt: started - 2 * D, lines: [['before', before], ['after', after]], reads: { init: String(ticks), hz: '100' } });
   assert.ok(near(namedStart(o.detail), started), `the stood-in reads, a start within 1 s of ${iso(started)}: ${o.detail}`);
-  assert.equal(o.measure?.value, Math.round((t0 - H / 2 - (t0 - 2 * H)) / 1000), JSON.stringify(o));
+  assert.equal(o.measure?.value, Math.round((after - before) / 1000), JSON.stringify(o));
 });
 
 test('C11: with nothing stood in, the start is the boot time plus init\'s own start ticks over this machine\'s rate', { skip: !hasTmux || !linux }, async () => {
