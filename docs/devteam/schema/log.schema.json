@@ -626,11 +626,11 @@
             ],
             "items": {
               "type": "string",
-              "pattern": "^o-\\d{8}-\\d{9}-[a-z0-9]+(-[a-z0-9]+)*$"
+              "pattern": "^[ok]-\\d{8}-\\d{9}-[a-z0-9]+(-[a-z0-9]+)*$"
             },
             "minItems": 1,
-            "description": "The follow-up observations this ticket was made from (kind follow-up), by id; citing one takes it off the supervisor's list until the ticket ends.",
-            "x-tip": "The put-off notes this ticket was made from."
+            "description": "What this ticket was made from, by id: follow-up observations (kind follow-up), and knowledge records (a lesson, a preference) it carries out; citing a follow-up takes it off the supervisor's list until the ticket ends.",
+            "x-tip": "The put-off notes and lessons this ticket was made from."
           },
           "notes": {
             "description": "Anything else the planner wanted on record.",
