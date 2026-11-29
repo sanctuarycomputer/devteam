@@ -3,11 +3,15 @@
 // exported and its prompt file's pointer as the last argument), and, started by the test in a window
 // named after a ticket with DEVTEAM_TICKET set, a stub worker. It answers what the kit types into its
 // pane, as supervisor.md §13 tells a responder:
-//   [devteam thread <t> from owner…] <words> — devteam.mjs thread show <t>
+//   [devteam thread <t> from owner…] <words>[ (whole)] — devteam.mjs thread show <t>
 //     a reply in that thread (thread reply); a turn whose words say "merge" is the supervisor's, so it
 //     is handed over first (send supervisor … --kind handoff --thread <t>), then the reply says so
 //   [devteam responder] a turn is waiting — …
 //     the nudge: it takes its queue (thread list --waiting --responder --json) and answers each turn
+//   [devteam info … from owner] N notes on artifact <slug> are yours: `devteam.mjs artifact notes <slug> --at main`. Edit them in …
+//     the owner's Hand over of main's notes: it opens its draft (responder draft <slug>), rewrites the
+//     page's title to "addressed", marks each note from the draft (artifact addressed --draft
+//     chore-artifact-<slug>), then hands the landing to the supervisor, as §13 says
 // The test steers it with lines it types into the same pane, each starting "stub:":
 //   stub: mode silent    read and log every line, answer nothing (a busy or silent agent)
 //   stub: mode answer    answer again, first every thread line read while silent, in order
@@ -36,9 +40,9 @@ const logFile = path.join(process.env.DEVTEAM_RUN, `stub-${name}.log`);
 const note = (s) => fs.appendFileSync(logFile, `${new Date().toISOString()} ${s}\n`);
 // a kit command as this session (its own environment, the responder's role by default), from the
 // main checkout; its status and what it printed are noted
-const kit = (args) => {
-  const env = { ...process.env, DEVTEAM_ROLE: process.env.DEVTEAM_ROLE || 'responder' };
-  const r = spawnSync(process.execPath, [dt, ...args], { cwd: home, env, encoding: 'utf8', timeout: 30000 });
+const kit = (args, more = {}, timeout = 30000) => {
+  const env = { ...process.env, DEVTEAM_ROLE: process.env.DEVTEAM_ROLE || 'responder', ...more };
+  const r = spawnSync(process.execPath, [dt, ...args], { cwd: home, env, encoding: 'utf8', timeout });
   note(`ran ${args.slice(0, 3).join(' ')}${args.includes('--anyway') ? ' --anyway' : ''} -> ${r.status} ${`${r.stdout || ''}${r.stderr || ''}`.trim().split('\n').join(' | ')}`);
   return r;
 };
@@ -47,6 +51,19 @@ const answer = (t, words) => {
     kit(['send', 'supervisor', `the owner asks for a merge in ${t}: ${words.slice(0, 120)}`, '--kind', 'handoff', '--thread', t]);
     kit(['thread', 'reply', t, '--', 'Passed to the supervisor: a merge is its call.']);
   } else kit(['thread', 'reply', t, '--no-ask', 'a stub echoing the owner\'s words', '--', `stub reply: ${words.slice(0, 80)}`]);
+};
+// the owner's Hand over of main's notes on slug
+const notes = (slug) => {
+  const open = JSON.parse(kit(['artifact', 'notes', slug, '--at', 'main', '--json']).stdout || '[]').filter((v) => v.state === 'with responder');
+  const r = kit(['responder', 'draft', slug]);
+  const at = (r.stdout || '').trim().split('\n').find((l) => l.includes(`chore-artifact-${slug}`));
+  if (r.status !== 0 || !at) return;
+  const f = path.join(at.trim(), 'docs/devteam/project/artifacts', slug, 'index.html');
+  fs.writeFileSync(f, '<!doctype html><html><head><title>addressed</title></head><body><h1>addressed</h1></body></html>\n');
+  note(`edited ${f} -> addressed`);
+  // the picture: a headless Chrome, without its sandbox where the test box has none
+  for (const v of open) kit(['artifact', 'addressed', v.id, '--note', 'The stub rewrote the page for this note', '--draft', `chore-artifact-${slug}`], { DEVTEAM_CHROME_NO_SANDBOX: '1' }, 90000);
+  if (open.length) kit(['send', 'supervisor', `land chore-artifact-${slug} (artifact notes)`, '--kind', 'handoff', '--thread', open[0].id]);
 };
 const takeQueue = () => {
   const q = JSON.parse(kit(['thread', 'list', '--waiting', '--responder', '--json']).stdout || '[]');
@@ -88,9 +105,11 @@ const line = (l) => {
   note(`read ${l}`);
   const stub = /^stub: (.*)$/.exec(l);
   if (stub) return control(stub[1].trim());
-  const turn = /^\[devteam thread (t-[0-9]{8}-[0-9]{9}-[a-z0-9-]+) from owner[^\]]*\] (.*) — devteam\.mjs thread show \1/.exec(l);
+  const turn = /^\[devteam thread (t-[0-9]{8}-[0-9]{9}-[a-z0-9-]+) from owner[^\]]*\] (.*?)(?: \(whole\))? — devteam\.mjs thread show \1/.exec(l);
   if (turn) { if (silent) held.push([turn[1], turn[2]]); else answer(turn[1], turn[2]); return; }
   if (/^\[devteam responder\] a turn is waiting/.test(l) && !silent) takeQueue();
+  const handed = /^\[devteam info m-\S+ from owner\] \d+ notes? on artifact ([a-z0-9]+(?:-[a-z0-9]+)*) (?:is|are) yours: `devteam\.mjs artifact notes \1 --at main`\. Edit them in /.exec(l);
+  if (handed && !silent) notes(handed[1]);
 };
 note(`up in ${process.cwd()} as ${process.env.DEVTEAM_ROLE} (${name}) with ${process.argv.slice(2).join(' ')}`);
 process.stdout.write(`stub ${name} up\n`);
