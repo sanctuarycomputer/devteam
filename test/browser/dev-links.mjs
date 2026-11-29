@@ -515,7 +515,8 @@ function standIn() {
 async function threads({ DASH, pane }) {
   const dash = `http://127.0.0.1:${DASH}/`;
   const SUP = { DEVTEAM_ROLE: 'supervisor' };
-  const G = dt(['goal', 'add', '--title', 'Launch checkout', '--outcome', 'people can pay', '--measure', 'orders', '--target', '500', '--unit', 'orders', '--direction', 'up', '--source', 'prod', '--check', 'echo 5', '--non-goals', 'invoices', '--preconditions', 'cards work', '--priority', '1'], SUP);
+  const O = dt(['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from'], SUP).split('\n')[0].trim();
+  const G = dt(['goal', 'add', '--title', 'Launch checkout', '--outcome', 'people can pay', '--measure', 'orders', '--target', '500', '--unit', 'orders', '--direction', 'up', '--source', 'prod', '--check', 'echo 5', '--non-goals', 'invoices', '--preconditions', 'cards work', '--priority', '1', '--from', O], SUP);
   const tab = await browser.newPage(`${dash}#goals`);
   const card = `#goals-list [data-subject="goal:${G}"]`;
   await until(() => browser.evalIn(dash, `!!document.querySelector('${card}')`), 'the goal card', 60000);
@@ -535,7 +536,7 @@ async function threads({ DASH, pane }) {
   await browser.enter(tab);
   const T = await until(() => JSON.parse(dt(['thread', 'list', '--json'])).find((x) => x.turns[0]?.text === 'Narrow this to the EU launch')?.id, 'the thread in the log');
   const typed = await until(() => pane.typed().includes(T) && pane.typed(), "the turn in the supervisor's pane");
-  assert.ok(typed.includes(`[devteam thread ${T} from owner on goal ${G}] Narrow this to the EU launch — devteam.mjs thread show ${T}`), typed);
+  assert.ok(typed.includes(`[devteam thread ${T} from owner on goal ${G}] Narrow this to the EU launch (whole) — devteam.mjs thread show ${T}`), typed);
   stepOk(`the turn reached the supervisor's pane as one line: ${typed.trim().split('\n').pop()}`);
   dt(['thread', 'reply', T, 'That drops the measure to EU orders; want me to propose the change?'], SUP);
   const t0 = Date.now();

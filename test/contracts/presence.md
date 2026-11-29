@@ -59,7 +59,7 @@ From the server:
 - `{ "t": "welcome", "presence": 1, "you": { "id", "conn" } }`, first, before any other message.
 - `{ "t": "people", "people": [ { "id", "name", "level", "conns": [ { "conn", "at", "visible" } ] } ] }`: every person on this server with a connection that has said `here`, in full, one entry per person, people and their conns in the order they first said `here`; sent to every connection that has said `here`, whenever anyone arrives, leaves, or changes `at` or `visible`, at most one every 250 ms: the first change opens a 250 ms window, and one message at its end carries all of them.
 - `{ "t": "move", "id", "conn", "a" }`: `id` and `conn` the sender's own, from its upgrade and its connection, never from the page's message; `a` built from checked fields, never the page's JSON: null, or `k` a string of 1 to 200 bytes and `x`, `y` finite numbers in 0..1. A `move` whose `a` is neither is dropped. Sent only to connections whose last `here` said `visible: true`, on the same spot as the sender (whose own last `here` said visible), and never to any connection of the sender's own person.
-- `{ "t": "changed" }`, from a project's dashboard when its log grows, to every connection that has said `here`, at most every 500 ms: a growth inside the window is sent at its end, never dropped. The hub sends none.
+- `{ "t": "changed" }`, from a project's dashboard when its log grows or a session's thread-working mark (`run/thread-working.json`) changes, to every connection that has said `here`, at most every 500 ms: a growth inside the window is sent at its end, never dropped. The hub sends none for a project's log; it sends one, on the same terms, when its own threads with the operator change.
 - `{ "t": "ping" }` every 20 s; when two pings in a row have had no `pong` by the time the next is due, the connection is closed (1001).
 
 **Anchors.** On dashboard pages `k` is the `data-presence` value of the nearest element carrying one (record rows and cards: the record's id; sections; the page body as the fallback). Inside an artifact `k` is the lens's CSS selector for the element under the pointer: the selector alone, never the text fallback pins use.
@@ -70,7 +70,7 @@ A page's message at most 2 KB (2048 bytes, the whole message once its frames are
 
 ## 8. The page
 
-Reconnects with backoff (1, 2, 4 … up to 30 s). While disconnected, faces grey out with "Reconnecting", cursors stop, and the page polls as today. It escapes every name and every `at` word where it draws them, finds anchors with `CSS.escape`, and Go there only sets `location.hash` to a head built by `headFor` from `parseHead`'s fields. It never draws its own face, and drops a cursor as soon as the latest `people` no longer puts its conn on its spot. It holds the socket only while it counts as here (§9). On `changed` it reloads the open thread and the viewer's notes at once and `/api/data` at most once every 3 s (a `changed` inside that window waits for its end).
+Reconnects with backoff (1, 2, 4 … up to 30 s). While disconnected, faces grey out with "Reconnecting", cursors stop, and the page polls as today. It escapes every name and every `at` word where it draws them, finds anchors with `CSS.escape`, and Go there only sets `location.hash` to a head built by `headFor` from `parseHead`'s fields. It never draws its own face, and drops a cursor as soon as the latest `people` no longer puts its conn on its spot. It holds the socket only while it counts as here (§9). On `changed` it reloads the open thread and the viewer's notes at once and `/api/data` at most once every 3 s (a `changed` inside that window waits for its end); the hub's page reloads its threads with the operator at once.
 
 ## 9. When a page counts as here: hub-visible
 
@@ -98,7 +98,7 @@ Each dashboard's hello (`/api/hello`, read by the hub, `hub: 1`) gains `present:
 `export async function startPresenceFake(opts = {})` resolves to `{ url, port, close(), changed(), present(), stats(), tick(ms) }`:
 
 - `changed()` is the log growing; `present()` returns `{ present, present_more }` as §11 computes it; `stats()` lists each open connection's `{ conn, id, here, messages, dropped, unanswered }`, so a test can wait until the fake has read what it sent.
-- Options: `hub` (false; true sends no `changed`), `ownerName` ('Owner'), `serve(req, res)` for any plain request (so a page under test loads from the fake's origin), and `clock`: `'real'` (default; the contract's times) or `'manual'`, where no timer fires and time moves only by `await tick(ms)`, which fires every due timer in order (the people and changed windows, pings, the per-second count). Timing checks run on the manual clock, so a loaded machine can't move a burst across a window.
+- Options: `hub` (false; true sends no `changed` when the log grows, as the hub tells nothing of a project's log), `ownerName` ('Owner'), `serve(req, res)` for any plain request (so a page under test loads from the fake's origin), and `clock`: `'real'` (default; the contract's times) or `'manual'`, where no timer fires and time moves only by `await tick(ms)`, which fires every due timer in order (the people and changed windows, pings, the per-second count). Timing checks run on the manual clock, so a loaded machine can't move a burst across a window.
 
 It also exports what the tests and later tickets share:
 

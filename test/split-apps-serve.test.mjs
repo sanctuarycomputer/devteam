@@ -323,8 +323,9 @@ const hashesOf = (app, route) => JSON.parse(fs.readFileSync(path.join(APPS, app,
 // hashes; style-src gets 'self' first (the browser view's is 'self' alone); a missing script-src or
 // style-src is appended; with default-src 'none', font-src 'self' and img-src 'self' data: are appended
 // if absent (never on the browser view).
-// the shell's font and icon origins a dashboard route's style-src and font-src (where it has one) name (kit-1033)
-const ORIGINS = { 'style-src': ['https://fonts.googleapis.com', 'https://cdn.jsdelivr.net'], 'font-src': ['https://fonts.gstatic.com', 'https://cdn.jsdelivr.net'] };
+// the shell's font and icon origins a dashboard route's style-src and font-src (where it has one) name (kit-1033),
+// and jsdelivr in its script-src, for the terminal's xterm.js (kit-1077)
+const ORIGINS = { 'style-src': ['https://fonts.googleapis.com', 'https://cdn.jsdelivr.net'], 'font-src': ['https://fonts.gstatic.com', 'https://cdn.jsdelivr.net'], 'script-src': ['https://cdn.jsdelivr.net'] };
 function transform(policy, hashes, { browser = false, dashboard = false } = {}) {
   const ds = policy.split(';').map((d) => d.trim()).filter(Boolean);
   const H = hashes.map((h) => `'${h}'`);
@@ -439,16 +440,16 @@ const builders = () => ['servePage.mjs', 'servePageAsset.mjs'].map((f) => {
 const HASH = `sha256-${'A'.repeat(43)}=`;
 const DASH_STYLE = "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net";
 
-test("A4: on a dashboard route the builder's style-src names the shell's two style origins", () => {
-  for (const [f, build] of builders()) assert.equal(build("frame-src 'self'; frame-ancestors 'self' http://127.0.0.1:1", [HASH], false, true), `frame-src 'self'; frame-ancestors 'self' http://127.0.0.1:1; script-src 'self' '${HASH}'; ${DASH_STYLE}`, f);
+test("A4: on a dashboard route the builder's style-src names the shell's two style origins, and its script-src jsdelivr", () => {
+  for (const [f, build] of builders()) assert.equal(build("frame-src 'self'; frame-ancestors 'self' http://127.0.0.1:1", [HASH], false, true), `frame-src 'self'; frame-ancestors 'self' http://127.0.0.1:1; script-src 'self' '${HASH}' https://cdn.jsdelivr.net; ${DASH_STYLE}`, f);
 });
 
 test("A5: on a dashboard route under default-src 'none', the appended font-src names the shell's two font origins", () => {
-  for (const [f, build] of builders()) assert.equal(build("default-src 'none'", [], false, true), `default-src 'none'; script-src 'self'; ${DASH_STYLE}; font-src 'self' https://fonts.gstatic.com https://cdn.jsdelivr.net; img-src 'self' data:`, f);
+  for (const [f, build] of builders()) assert.equal(build("default-src 'none'", [], false, true), `default-src 'none'; script-src 'self' https://cdn.jsdelivr.net; ${DASH_STYLE}; font-src 'self' https://fonts.gstatic.com https://cdn.jsdelivr.net; img-src 'self' data:`, f);
 });
 
 test('A6: an origin the base already names is not repeated', () => {
-  for (const [f, build] of builders()) assert.equal(build('style-src https://cdn.jsdelivr.net; font-src data: https://fonts.gstatic.com', [], false, true), "style-src 'self' https://cdn.jsdelivr.net https://fonts.googleapis.com; font-src data: https://fonts.gstatic.com https://cdn.jsdelivr.net; script-src 'self'", f);
+  for (const [f, build] of builders()) assert.equal(build('style-src https://cdn.jsdelivr.net; font-src data: https://fonts.gstatic.com', [], false, true), "style-src 'self' https://cdn.jsdelivr.net https://fonts.googleapis.com; font-src data: https://fonts.gstatic.com https://cdn.jsdelivr.net; script-src 'self' https://cdn.jsdelivr.net", f);
 });
 
 test('A7: a dashboard policy with no font-src gets none', () => {
@@ -462,6 +463,13 @@ test("A8: the hub's and the browser view's policies name none of the origins", (
   }
 });
 
+test("A9: a dashboard route's script-src names jsdelivr once, after 'self' and the hashes, whatever the base's script-src held", () => {
+  for (const [f, build] of builders()) {
+    assert.equal(build("script-src https://cdn.jsdelivr.net 'unsafe-inline'; style-src 'self'", [HASH], false, true), `script-src 'self' '${HASH}' https://cdn.jsdelivr.net; style-src 'self' https://fonts.googleapis.com https://cdn.jsdelivr.net`, `${f}: a base script-src is replaced, jsdelivr added once`);
+    assert.equal(build("frame-src 'self'", [HASH, HASH.replace('A=', 'B=')], false, true).split('; ').find((d) => d.startsWith('script-src ')), `script-src 'self' '${HASH}' '${HASH.replace('A=', 'B=')}' https://cdn.jsdelivr.net`, `${f}: after every hash`);
+  }
+});
+
 // ---- the pages (servePage, pageVersion) ----
 const src = (server, p, headers) => { const a = SRC[keyOf(server, 'GET', p, headers)]; assert.ok(a, `the source answered ${server} ${p}`); return a; };
 const readApp = (rel) => fs.readFileSync(path.join(APPS, rel));
@@ -470,7 +478,7 @@ const scriptSrcs = (csp) => csp.split('; ').filter((d) => d.startsWith('script-s
 const shapeOk = (csp) => { const s = scriptSrcs(csp); assert.equal(s.length, 1, `one script-src in ${csp}`); assert.doesNotMatch(s[0], /unsafe-inline/); };
 const NOTICE = "<!doctype html><meta charset=\"utf-8\"><title>devteam</title><p>This kit's pages aren't installed. They return at its next sync.</p>";
 
-test('D1: the dashboard serves the build\'s index.html at / and /index.html, under today\'s policy with script-src \'self\' and the route\'s hashes', { skip: skipFor('D1') }, async () => {
+test('D1: the dashboard serves the build\'s index.html at / and /index.html, under today\'s policy with script-src \'self\', the route\'s hashes and jsdelivr', { skip: skipFor('D1') }, async () => {
   started();
   for (const p of ['/', '/index.html']) {
     const r = await req(DASH_PORT, p);
@@ -478,7 +486,7 @@ test('D1: the dashboard serves the build\'s index.html at / and /index.html, und
     assert.equal(r.headers['content-type'], 'text/html; charset=utf-8');
     assert.equal(r.headers['cache-control'], 'no-store');
     assert.deepEqual(r.body, readApp('dashboard/index.html'), `${p} is the build's page`);
-    assert.match(r.headers['content-security-policy'], /^frame-src 'self'.*; frame-ancestors 'self' http:\/\/127\.0\.0\.1:\d+; script-src 'self' 'sha256-[^']+'; style-src 'self' 'unsafe-inline' https:\/\/fonts\.googleapis\.com https:\/\/cdn\.jsdelivr\.net$/, `${p} names the shell's style origins`);
+    assert.match(r.headers['content-security-policy'], /^frame-src 'self'.*; frame-ancestors 'self' http:\/\/127\.0\.0\.1:\d+; script-src 'self' 'sha256-[^']+' https:\/\/cdn\.jsdelivr\.net; style-src 'self' 'unsafe-inline' https:\/\/fonts\.googleapis\.com https:\/\/cdn\.jsdelivr\.net$/, `${p} names jsdelivr in script-src and the shell's style origins`);
     assert.equal(r.headers['content-security-policy'], transform(src('dash', p).csp, hashesOf('dashboard', '/'), { dashboard: true }));
     shapeOk(r.headers['content-security-policy']);
   }
@@ -667,7 +675,7 @@ test("S2: a dashboard route's page carries pageCsp()'s base with that route's ha
   assert.equal(src('dash', `/view/artifact/${LINK0}`).csp, dashBase, "the export's base is main's pageCsp()");
   const r = await req(DASH_PORT, '/threads/one/');
   assert.equal(r.status, 200);
-  assert.match(r.headers['content-security-policy'], /; style-src 'self' 'unsafe-inline' https:\/\/fonts\.googleapis\.com https:\/\/cdn\.jsdelivr\.net$/, "/threads/one/ names the shell's style origins");
+  assert.match(r.headers['content-security-policy'], /' https:\/\/cdn\.jsdelivr\.net; style-src 'self' 'unsafe-inline' https:\/\/fonts\.googleapis\.com https:\/\/cdn\.jsdelivr\.net$/, "/threads/one/ names jsdelivr in script-src and the shell's style origins");
   assert.equal(r.headers['content-security-policy'], transform(dashBase, hashesOf('dashboard', '/threads/one/'), { dashboard: true }));
 });
 

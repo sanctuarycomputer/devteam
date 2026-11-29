@@ -56,7 +56,7 @@ test("a message for a pane that is asking is held, not typed; no command answers
   await until(() => /answered 1/.test(pane.shows()), 'the answer');
   tick(F, S);
   await until(() => /second line\r/.test(pane.typed()), 'the held lines');
-  assert.match(pane.typed(), /^1\[devteam thread t-\S+ from owner\] Approved here — devteam\.mjs thread show t-\S+\r\[devteam info m-\S+ from owner\] second line\r$/, 'the digit, then each held line, in order, once, with its Enter');
+  assert.match(pane.typed(), /^1\[devteam thread t-\S+ from owner\] Approved here \(whole\) — devteam\.mjs thread show t-\S+\r\[devteam info m-\S+ from owner\] second line\r$/, 'the digit, then each held line, in order, once, with its Enter');
   assert.equal(heldFor(F, pane).length, 0);
   // nothing asked now: a message is typed at once
   assert.match(F.owner(['thread', 'new', 'And now'], S), /sent to the supervisor's pane/);

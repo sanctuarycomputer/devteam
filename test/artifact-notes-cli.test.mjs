@@ -418,7 +418,9 @@ test("C10a C10b list --with: the notes a session has, and no others", fresh(() =
   assert.deepEqual(JSON.parse(ok(cli(['thread', 'list', '--with', 'supervisor', '--json']))).map((x) => x.id), [ids.after, ids.before]);
   assert.match(ok(cli(['thread', 'list', '--with', 'supervisor'])).split('\n')[0], / · at main$/);
   assert.equal(ok(cli(['thread', 'list', '--with', 'plan-pricing'])), 'no notes are with plan-pricing');
-  for (const a of [['owner'], ['responder'], []]) refused(cli(['thread', 'list', '--with', ...a]), /--with/);
+  for (const a of [['owner'], []]) refused(cli(['thread', 'list', '--with', ...a]), /--with/);
+  // the responder takes main's notes while it can (artifactRecipient), so it has a list of its own
+  assert.equal(ok(cli(['thread', 'list', '--with', 'responder'])), 'no notes are with responder');
   for (const f of ['--waiting', '--all', '--responder', '--open']) refused(cli(['thread', 'list', '--with', 'supervisor', f]), /--with/);
   for (const text of [cli(['thread']).err, cli(['help']).out]) for (const s of ['--accept-addressed --at', 'thread list [--waiting [--responder] | --with <session>']) assert.ok(text.includes(s), s);
   for (const s of ['artifact handoff <slug>', 'artifact notes <slug>', 'artifact addressed <t-id>']) assert.ok(cli(['help']).out.includes(s), s);

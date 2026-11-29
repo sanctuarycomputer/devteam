@@ -98,17 +98,18 @@ function project(name, settings = {}) {
   }
   const sup = (args) => ok(old, args, SUP);
   const owner = (args) => ok(old, args);
+  const origin = first(sup(['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from']));
   let prio = 0;
   const P = {
     F, sup, owner,
     // a draft goal with definition gaps
-    gappy: (title) => first(sup(['goal', 'add', '--title', title])),
+    gappy: (title) => first(sup(['goal', 'add', '--title', title, '--from', origin])),
     // a fully defined draft goal: owner-read by default, or repo with its check and a baseline reading
     defined: (title, { source = 'owner', check = 'cat gaps.txt', target = 0 } = {}) => {
       const measure = source === 'owner' ? ['--measure', 'the owner says it holds', '--target', '1', '--unit', 'attested', '--direction', 'up', '--source', 'owner', '--question', `Does ${title} hold?`]
         : source === 'none' ? ['--measure', 'gaps', '--target', '0', '--unit', 'gaps', '--direction', 'down']
           : ['--measure', 'gaps', '--target', String(target), '--unit', 'gaps', '--direction', 'down', '--source', source, '--check', check];
-      const G = first(sup(['goal', 'add', '--title', title, '--outcome', `${title} holds`, ...measure, '--non-goals', 'none', '--preconditions', 'first part', 'second part', '--priority', String(++prio)]));
+      const G = first(sup(['goal', 'add', '--title', title, '--outcome', `${title} holds`, ...measure, '--non-goals', 'none', '--preconditions', 'first part', 'second part', '--priority', String(++prio), '--from', origin]));
       if (source === 'repo') sup(['goal', 'reading', G, '--run']);
       return G;
     },
