@@ -652,7 +652,7 @@ try {
 /* css-loop-tables start */
   /* Self Improvement's tables (kit-96): each tab one flush card holding its table, at the grid's width */
   /* the tab bar is the Loop's first content: its tabs' text --page-top below the bar, as Goals' */
-  #loop > .tabbar:first-child { margin-top: -8px; }
+  #loop > #loop-tabs:first-child > .tabbar { margin-top: -8px; }
   .loop-panel { margin-top: 12px; }
   .loop-panel .card.flush { max-width: none; }
   /* a valence, red to green */
@@ -1455,12 +1455,8 @@ html.th-term #th-pane { flex: 1; min-height: 0; display: flex; flex-direction: c
 
 <!-- html-loop start -->
   <section id="loop" data-page="loop">
-    <div class="tabbar" role="tablist" id="loop-tabs">
-      <button type="button" role="tab" data-tab="observe">Observe<span class="n" id="n-observe"></span></button>
-      <button type="button" role="tab" data-tab="orient">Orient<span class="n" id="n-orient"></span></button>
-      <button type="button" role="tab" data-tab="decide">Decide<span class="n" id="n-decide"></span></button>
-      <button type="button" role="tab" data-tab="act">Act<span class="n" id="n-act"></span></button>
-    </div>
+    <div id="loop-tabs"></div>
+    <div id="loop-pane" role="tabpanel">
     <div class="loop-panel" data-panel="observe">
       <div class="card flush"><div class="card-head"><i class="icon-eye" aria-hidden="true"></i>Observations<span class="grow" id="c-observe"></span></div><div id="observations"></div></div>
     </div>
@@ -1472,6 +1468,7 @@ html.th-term #th-pane { flex: 1; min-height: 0; display: flex; flex-direction: c
     </div>
     <div class="loop-panel" data-panel="act" hidden>
       <div class="card flush"><div class="card-head"><i class="icon-zap" aria-hidden="true"></i>Acts<span class="grow" id="c-act"></span></div><div id="acts-feed"></div></div>
+    </div>
     </div>
   </section>
 
@@ -5073,6 +5070,8 @@ function orientRows(o, f = {}) {
   }
   return rows.filter((r) => (!f.kind || r.kind === f.kind) && (!f.orient || r.flag));
 }
+// Self Improvement's tab counts (loopBar draws them on the bar): each tab's row count, '' for none
+const LOOP_N = { observe: '', orient: '', decide: '', act: '' };
 const LOOP_ROWS = { observe: obsRows, orient: (o) => orientRows(o, filtersNow('loop')), decide: decRows, act: actRows };
 // One tab's table, written only when its HTML changed (focus and scroll kept), and its new wrapper bound: a header
 // sorts and redraws the page, a row opens its record. Its count on the tab and on its card's head.
@@ -5080,7 +5079,10 @@ function loopDraw(tab, o = DATA?.ooda) {
   const el = $(LOOP_BOX[tab]);
   if (!el || !o) return;
   const rows = LOOP_ROWS[tab](o);
-  for (const id of [`n-${tab}`, `c-${tab}`]) { const c = $(id); if (c && c.textContent !== String(rows.length || '')) c.textContent = rows.length || ''; }
+  const c = $(`c-${tab}`);
+  if (c && c.textContent !== String(rows.length || '')) c.textContent = rows.length || '';
+  LOOP_N[tab] = rows.length || '';
+  loopBar();
   const html = pageTable(`loop:${tab}`, LOOP_COLS[tab], rows);
   if (el.__html === html) return;
   el.__html = html;
@@ -8142,13 +8144,27 @@ function leaveReview() { if (RV_FROM !== null) history.back(); else location.has
 // The tab is the route's (the lt state key, Observe when none): a click is a history entry, and
 // showTab only draws the tab the route gives.
 let TAB = 'observe';
+const LOOP_LABELS = { observe: 'Observe', orient: 'Orient', decide: 'Decide', act: 'Act' };
+// The bar (tabBar, its panel #loop-pane) with the counts, written only when its HTML changed; a tab that had the
+// focus has it again after a rewrite (a count change while it is focused)
+function loopBar() {
+  const box = $('loop-tabs');
+  if (!box) return;
+  const html = tabBar({ tabs: LOOP_TABS.map((id) => ({ id, label: LOOP_LABELS[id], count: LOOP_N[id] })), selected: TAB, panel: 'loop-pane' });
+  if (box.__html === html) return;
+  const had = box.contains(document.activeElement) ? document.activeElement.closest('[data-tab]')?.dataset.tab : null;
+  box.__html = html;
+  box.innerHTML = html;
+  if (had) box.querySelector(`[data-tab="${had}"]`)?.focus();
+}
 function showTab(tab) {
   TAB = tab;
-  document.querySelectorAll('#loop-tabs [data-tab]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === tab)));
+  loopBar();
+  $('loop-pane').setAttribute('aria-labelledby', `tab-loop-pane-${tabSelected(LOOP_TABS.map((id) => ({ id })), tab)}`);
   document.querySelectorAll('.loop-panel').forEach((p) => { p.hidden = p.dataset.panel !== tab; });
 }
 const loopTab = (tab) => goHead(tab && tab !== 'observe' ? `#loop?lt=${tab}` : '#loop');
-$('loop-tabs').addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) loopTab(b.dataset.tab); });
+bindTabBar($('loop-tabs'), { onSelect: (id) => loopTab(id) });
 showTab(TAB);
 
 // ---- presses: the page answers at once, the server catches up ----
@@ -9626,7 +9642,8 @@ function render(d) {
   count('n-knowledge', o.knowledge.filter(ownerLesson).length);
   // Self Improvement's tab counts are the rows each table draws (loopDraw sets each again, the same count): Orient's
   // its rows under the header's filter, as its table and card head count them
-  $('n-orient').textContent = LOOP_ROWS.orient(o).length || '';
+  LOOP_N.orient = LOOP_ROWS.orient(o).length || '';
+  loopBar();
   navCounts(d);
   renderOverview();
 
