@@ -1,6 +1,13 @@
 // override IMAGE_RUNS sha256:6b2b18682dd1621cd177a3e227f9b0957930111df4ad4961ff08f145b1214e49
 // apps@1 Serving (kit-984): main's IMAGE_RUNS with the hub app and its shared code as files, in place
 // of hub.html, and serveAppFiles beside the seam's two.
+// What the box image runs from its own copy of the kit, or relies on in a project's kit: a change to
+// any of it since the minor the image was built at makes a release a minor (box-pins changed,
+// test/contracts/image-changes.md). A new image command adds its parts here; a change that bumps a
+// crossing's version is a minor whatever this list says. Anything not listed reaches the image at
+// the next minor: staleness, never breakage, since the image is always a whole release. The file's
+// rest (the imports, the Node check, the re-exec) always counts, so it isn't listed. The classifier's
+// own parts are listed, so a change to the list is a minor.
 const IMAGE_RUNS = {
   // whole files, as globs relative to the kit repo: the hub app and the shared code it imports are
   // what the image serves (apps@1 Serving, kit-984), so a change to either is a minor
