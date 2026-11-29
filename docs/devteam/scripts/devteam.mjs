@@ -36016,32 +36016,44 @@ function packagePin(kitDir, tag, { sync = null } = {}) {
 }
 // Each tag whose latest package pin in the last 14 days was skipped is a medium finding naming the
 // cause, until a pin of that tag is written (package-pinned) or the supervisor acks it.
-// kit-1057: while settings' package_source is github, the latest switch-back check (package pin's npm
-// view, logged as package-source-npm-ready or package-source-differs) is a finding when it is about the
-// tag of the latest package-pinned (a pin or a merge's install) and no package pin of that tag was
-// written after it (a re-pin whose check found nothing, other bytes perhaps): low for npm-ready (ask the owner to
-// set package_source back to npm), medium for differs (a tampering signal). It reads only the log and
-// main's settings, as package pin and merge read package_source (settingsAt(mainRef()), a local git
-// read): no npm, no network.
+// kit-1057: the switch-back checks (package pin's npm view, logged as package-source-npm-ready or
+// package-source-differs). A check stands until package pin writes its tag again (a re-pin, whose own
+// check, if any, is the newer one); merge's install of that tag doesn't count.
+//  - npm-ready is a low finding (ask the owner to set package_source back to npm) while main's
+//    package_source is github, when it is the latest check in the 14 days and about the tag of the latest
+//    package-pinned (a pin or a merge's install).
+//  - differs is a medium finding (a tampering signal) for each tag whose latest check it is, whatever
+//    package_source says and however old it is: only a later pin of that tag quiets it (ruling
+//    m-20261129-222112453), or an ack.
+// It reads only the log and main's settings, as package pin and merge read package_source
+// (settingsAt(mainRef()), a local git read): no npm, no network.
 function packagePinFindings(add, now = Date.now(), settings = (() => { const m = mainRef(); return (m && settingsAt(m, { orNull: true })) || {}; })()) {
   const latest = new Map();
   let pinned = null, check = null;
-  const written = new Map();
+  const written = new Map(), checks = new Map();
+  const isCheck = (o) => o.kind === 'package-source-npm-ready' || o.kind === 'package-source-differs';
   for (const o of logObjects('observation')) {
-    if (!/^package:v\d/.test(String(o.subject)) || !(now - Date.parse(o.created_at) <= 14 * DAY)) continue;
-    if (o.kind === 'package-pinned' && (!pinned || o.created_at >= pinned.created_at)) pinned = o;
-    // package pin's own writes (source_key package-pin:<tag>:pinned), not merge's install lines
+    if (!/^package:v\d/.test(String(o.subject))) continue;
+    // all of the log: package pin's own writes (source_key package-pin:<tag>:pinned), not merge's
+    // install lines, and each tag's latest check
     if (o.kind === 'package-pinned' && String(o.source_key ?? '').startsWith('package-pin:') && !(written.get(o.subject)?.created_at > o.created_at)) written.set(o.subject, o);
-    if (['package-source-npm-ready', 'package-source-differs'].includes(o.kind) && (!check || o.created_at >= check.created_at)) check = o;
+    if (isCheck(o) && !(checks.get(o.subject)?.created_at > o.created_at)) checks.set(o.subject, o);
+    if (!(now - Date.parse(o.created_at) <= 14 * DAY)) continue;
+    if (o.kind === 'package-pinned' && (!pinned || o.created_at >= pinned.created_at)) pinned = o;
+    if (isCheck(o) && (!check || o.created_at >= check.created_at)) check = o;
     if (!['package-pin-skipped', 'package-pinned'].includes(o.kind)) continue;
     const was = latest.get(o.subject);
     if (!was || o.created_at >= was.created_at) latest.set(o.subject, o);
   }
-  if (settings.package_source === 'github' && check && pinned?.subject === check.subject && !(written.get(check.subject)?.created_at > check.created_at)) {
+  const standing = (o) => !(written.get(o.subject)?.created_at > o.created_at);
+  if (settings.package_source === 'github' && check?.kind === 'package-source-npm-ready' && pinned?.subject === check.subject && standing(check)) {
     const tag = check.subject.slice('package:'.length);
-    const detail = String(check.detail ?? '').slice(0, 300);
-    if (check.kind === 'package-source-npm-ready') add('low', 'package-source-npm-ready', tag, detail, `npm has ${settings.package_name}@${tag.slice(1)}; ask the owner to set package_source back to npm (a governance-edit question removing its line from settings.md); the next sync then pins from npm`);
-    else add('medium', 'package-source-differs', tag, detail, `don't switch back yet: npm's ${settings.package_name}@${tag.slice(1)} and its GitHub release differ, a tampering signal; compare the two packs and tell the owner`);
+    add('low', 'package-source-npm-ready', tag, String(check.detail ?? '').slice(0, 300), `npm has ${settings.package_name}@${tag.slice(1)}; ask the owner to set package_source back to npm (a governance-edit question removing its line from settings.md); the next sync then pins from npm`);
+  }
+  for (const [subject, o] of checks) {
+    if (o.kind !== 'package-source-differs' || !standing(o)) continue;
+    const tag = subject.slice('package:'.length);
+    add('medium', 'package-source-differs', tag, String(o.detail ?? '').slice(0, 300), `don't switch back yet: npm's ${settings.package_name}@${tag.slice(1)} and its GitHub release differ, a tampering signal; compare the two packs and tell the owner`);
   }
   for (const [subject, o] of latest) {
     if (o.kind !== 'package-pin-skipped') continue;

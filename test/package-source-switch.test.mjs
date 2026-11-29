@@ -125,6 +125,21 @@ const H = await (async () => {
   const lacking = path.join(base, 'npm-lacks');
   fs.mkdirSync(lacking);
   fs.writeFileSync(path.join(lacking, 'npm'), `#!${process.execPath}\nconst { spawnSync } = require('node:child_process');\nconst a = process.argv.slice(2);\nif (a[0] === 'view') { process.stderr.write('npm error code E404\\nnpm error 404 Not Found - GET ' + a[1] + ' - Not found\\n'); process.exit(1); }\nconst r = spawnSync(${JSON.stringify(path.join(reg.bin, 'npm'))}, a, { stdio: 'inherit' });\nprocess.exit(r.status ?? 1);\n`, { mode: 0o755 });
+  // npms first on PATH whose view answers exit 0 with a manifest the check must not count (final-1b F2):
+  // another version's, another package's, or an integrity that is not one sha512 (a sha1 only); each
+  // differs from the GitHub pack's, so a check that counted it would log package-source-differs
+  const odd = {};
+  for (const [mode, man] of Object.entries({
+    'other-version': (v) => ({ name: NAME, version: '1.0.0', dist: { integrity: integrityOf('1.0.0') } }),
+    'other-name': (v) => ({ name: '@someone/else', version: v, dist: { integrity: integrityOf('1.0.0') } }),
+    'sha1-only': (v) => ({ name: NAME, version: v, dist: { shasum: 'a'.repeat(40), integrity: `sha1-${Buffer.alloc(20, 1).toString('base64')}` } }),
+  })) {
+    const d = path.join(base, `npm-${mode}`);
+    fs.mkdirSync(d);
+    const answers = Object.fromEntries(VERSIONS.map((v) => [v, man(v)]));
+    fs.writeFileSync(path.join(d, 'npm'), `#!${process.execPath}\nconst { spawnSync } = require('node:child_process');\nconst a = process.argv.slice(2);\nif (a[0] === 'view') { const v = String(a[1]).split('@').pop(); process.stdout.write(JSON.stringify(${JSON.stringify(answers)}[v] ?? null)); process.exit(0); }\nconst r = spawnSync(${JSON.stringify(path.join(reg.bin, 'npm'))}, a, { stdio: 'inherit' });\nprocess.exit(r.status ?? 1);\n`, { mode: 0o755 });
+    odd[mode] = { PATH: `${d}${path.delimiter}${env.PATH}` };
+  }
   const run = (cwd, args, extra = {}) => {
     const r = spawnSync(process.execPath, [path.join(cwd, 'docs/devteam/scripts/devteam.mjs'), ...args], { cwd, env: { ...env, DEVTEAM_ROLE: 'supervisor', ...extra }, encoding: 'utf8', timeout: 120000 });
     return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '', out: `${r.stdout ?? ''}${r.stderr ?? ''}` };
@@ -137,6 +152,7 @@ const H = await (async () => {
   return {
     base, root, env, dt, ok,
     npmLacks: { PATH: `${lacking}${path.delimiter}${env.PATH}` },
+    npmOdd: odd,
     current: () => { try { return fs.readlinkSync(path.join(tree, 'current')); } catch { return null; } },
     status: () => JSON.parse(ok(['package', 'status', '--json']).stdout),
     catchUp: () => { g(['fetch', '-q', 'origin'], root); g(['merge', '-q', '--ff-only', 'origin/main'], root); },
@@ -225,6 +241,14 @@ test('W2 while npm lacks the version, the pin is written as before, nothing is l
   assert.deepEqual(pairAt(w), ghPair('1.0.2'), 'W2 the GitHub-form pair is written');
   assert.equal(H.checks().length, before, 'W2 no switch-back observation while npm lacks the version');
   assert.deepEqual(H.findings().found, [], 'W2 no finding: npm lacks the version the latest pin names');
+  // npm answers, but with a manifest that isn't this version's, or no sha512: nothing is logged (final-1b F2)
+  for (const mode of ['other-version', 'other-name', 'sha1-only']) {
+    const q = H.dt(['package', 'pin', 'v1.0.2'], { cwd: w, extra: H.npmOdd[mode] });
+    assert.equal(q.status, 0, `W2 ${mode}: exit 0 (${q.out})`);
+    assert.deepEqual(pairAt(w), ghPair('1.0.2'), `W2 ${mode}: the GitHub-form pair is written as before`);
+    assert.equal(H.checks().length, before, `W2 ${mode}: no switch-back observation (${JSON.stringify(H.checks().slice(before))})`);
+  }
+  assert.deepEqual(H.findings().found, [], 'W2 still no finding');
 });
 
 test('W3 npm with another integrity logs package-source-differs, a medium finding naming both integrities; a later pin of the same bytes on both makes it low again', { timeout: 120000 }, async () => {
@@ -253,11 +277,19 @@ test('W3 npm with another integrity logs package-source-differs, a medium findin
 });
 
 const W4 = {};
-test('W4 the owner\'s answer removes package_source from main: the finding is quiet, and the next sync pins the npm form, asking npm nothing more', { timeout: 120000 }, () => {
+test('W4 the owner\'s answer removes package_source from main: npm-ready goes quiet, a standing differs stays until its tag is pinned again, and the next sync pins the npm form, asking npm nothing more', { timeout: 120000 }, async () => {
+  // a differs check on v1.0.1, then a ready one on v1.0.2 (now the latest pinned): both findings stand
+  const w = probeTree();
+  await reg.githubFail('replaced');
+  try { H.ok(['package', 'pin', 'v1.0.1'], { cwd: w }); } finally { await reg.githubFail(null); }
+  H.ok(['package', 'pin', 'v1.0.2'], { cwd: w });
+  // metrics lists findings most severe first
+  const both = [['medium', 'package-source-differs', 'v1.0.1'], ['low', 'package-source-npm-ready', 'v1.0.2']];
+  assert.deepEqual(H.findings().found.map((x) => [x.severity, x.kind, x.subject]), both, 'W4 before the answer: low npm-ready for v1.0.2, and v1.0.1\'s differs still stands (another tag\'s pin is not a pin of its own)');
   editSettings(H.root, (s) => { const { package_source: _, ...rest } = s; return rest; });
   g(['commit', '-qam', "the owner's governance-edit answer: package_source back to npm (the line removed)"], H.root);
   g(['push', '-q', 'origin', 'main'], H.root);
-  assert.deepEqual(H.findings().found, [], 'W4 no switch-back finding once main\'s package_source is npm');
+  assert.deepEqual(H.findings().found.map((x) => [x.severity, x.kind, x.subject]), [both[0]], 'W4 once main\'s package_source is npm, npm-ready is quiet; differs, a tampering signal, is not (ruling m-20261129-222112453)');
   const before = H.checks().length;
   const c0 = reg.calls().length;
   const S = start('v1.0.2');
@@ -267,6 +299,7 @@ test('W4 the owner\'s answer removes package_source from main: the finding is qu
   // the release the finding named, pinned from npm: the npm form, with the integrity GitHub's pin had
   H.ok(['package', 'pin', 'v1.0.1'], { cwd: S.w });
   assert.deepEqual(pairAt(S.w), npmPair('1.0.1'), 'W4 v1.0.1 pinned again is the npm form of the same integrity');
+  assert.deepEqual(H.findings().found, [], 'W4 the later pin of v1.0.1 quiets its differs');
   H.ok(['package', 'pin', 'v1.0.2'], { cwd: S.w });
   assert.equal(H.checks().length, before, 'W4 npm pins log no switch-back observation');
   assert.deepEqual(H.findings().found, [], 'W4 still quiet after npm pins');
@@ -297,4 +330,31 @@ test('W5 the npm-form sync: before it merges, the GitHub install in .kit is curr
   assert.ok(np?.verified, 'W5 after: the npm install is verified');
   assert.deepEqual(np.source, { source: 'npm' }, 'W5 after: its source is npm');
   assert.deepEqual(st.pin_source, { source: 'npm' }, "W5 after: the pin's source is npm");
+});
+
+// packagePinFindings, loaded alone with the log it reads given as a list, its clock and settings passed
+const findingsOf = (obs, now, settings) => {
+  const a = SRC.indexOf('\nfunction packagePinFindings(');
+  const f = vm.runInContext(`${SRC.slice(a, SRC.indexOf('\n}\n', a) + 2)}\npackagePinFindings`, vm.createContext({ logObjects: () => obs, DAY: 86400000 }));
+  const out = [];
+  f((severity, kind, subject) => out.push([severity, kind, subject]), now, settings);
+  return out;
+};
+test('W6 the 14 days cut npm-ready, never differs; differs stands through merge\'s install and other tags\' pins, quiet only after a pin of its own tag', () => {
+  const DAY = 86400000, t0 = Date.parse('2026-11-01T00:00:00Z');
+  const at = (d) => new Date(t0 + d * DAY).toISOString();
+  const pin = (tag, d, key = `package-pin:${tag}:pinned`) => ({ kind: 'package-pinned', subject: `package:${tag}`, source_key: key, created_at: at(d) });
+  const chk = (kind, tag, d) => ({ kind: `package-source-${kind}`, subject: `package:${tag}`, created_at: at(d) });
+  const gh = { package_source: 'github', package_name: NAME };
+  const ready = [pin('v1.0.1', 0), chk('npm-ready', 'v1.0.1', 0.001)];
+  assert.deepEqual(findingsOf(ready, t0 + 13 * DAY, gh), [['low', 'package-source-npm-ready', 'v1.0.1']], 'W6 npm-ready 13 days old: low');
+  assert.deepEqual(findingsOf(ready, t0 + 15 * DAY, gh), [], 'W6 npm-ready 15 days old: quiet');
+  const differs = [pin('v1.0.1', 0), chk('differs', 'v1.0.1', 0.001)];
+  for (const [settings, what] of [[gh, 'github'], [{ package_name: NAME }, 'npm (the line removed)']]) {
+    assert.deepEqual(findingsOf(differs, t0 + 15 * DAY, settings), [['medium', 'package-source-differs', 'v1.0.1']], `W6 differs 15 days old, package_source ${what}: still medium`);
+    assert.deepEqual(findingsOf(differs, t0 + 400 * DAY, settings), [['medium', 'package-source-differs', 'v1.0.1']], `W6 differs 400 days old, package_source ${what}: still medium`);
+  }
+  const merged = [...differs, pin('v1.0.1', 1, 'package-merge:0123456789abcdef0123456789abcdef01234567:installed'), pin('v1.0.2', 2)];
+  assert.deepEqual(findingsOf(merged, t0 + 3 * DAY, gh), [['medium', 'package-source-differs', 'v1.0.1']], 'W6 merge\'s install of v1.0.1 and a pin of v1.0.2 leave v1.0.1\'s differs standing');
+  assert.deepEqual(findingsOf([...merged, pin('v1.0.1', 20)], t0 + 21 * DAY, gh), [], 'W6 a pin of v1.0.1 itself, 20 days on, quiets it');
 });
