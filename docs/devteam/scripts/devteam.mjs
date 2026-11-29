@@ -6336,6 +6336,11 @@ function graphEdit(type, idRe) {
   if (type === 'ticket' && RESERVED_LINKS.includes(body.component)) die(`component "${body.component}" is reserved (reserved: ${RESERVED_LINKS.join(', ')}): home is the repo that holds the kit, devteam the kit's own files; plan the ticket under another component`);
   // a mistyped feature can't be corrected afterwards (a ticket's feature is fixed), so it's caught here
   if (type === 'ticket' && sub === 'add' && by === 'supervisor' && body.feature !== CHORES && logGet(body.feature)?.type !== 'feature') die(`no feature "${body.feature}" (devteam.mjs feature add, or the feature's id as the log has it)`);
+  // a ticket's from cites a lesson only as this log has it: a k- id names a knowledge record here (kit-1083)
+  if (type === 'ticket' && Array.isArray(body.from)) {
+    const gone = [...new Set(body.from.filter((x) => typeof x === 'string' && x.startsWith('k-') && logGet(x)?.type !== 'knowledge'))];
+    if (gone.length) die(`from: ${gone.join(', ')} ${gone.length === 1 ? 'names' : 'name'} no knowledge record in this log (a lesson from elsewhere: record it here first (knowledge add), then cite that id)`);
+  }
   // a held body is held to ticket hold's rule (holdCause): a cause, a date in range, no wait on itself
   if (type === 'ticket') {
     // the fold ranks a planner's held below the supervisor's and the owner's, as ticket hold refuses
@@ -23928,6 +23933,7 @@ function sessionsToRelaunch(launchOf, held) {
   const windows = new Set(age.missing ? [] : (sh('tmux', ['list-windows', '-t', `=${session}`, '-F', '#W']) ?? '').split('\n'));
   const found = [];
   for (const [name, { role, at }] of lastLaunches()) {
+    if (sessionEndedAt(name) >= at) continue; // ended since its last launch: it stays down until started again (kit-1081)
     const launch = launchOf(name);
     if (!launch || launch[0] !== role || windows.has(name) || !(age.missing || age.created > at)) continue;
     if (!fs.existsSync(path.join(mainRoot, '.worktrees', name)) || !sessionOf(name).readable || held(name)) continue;
@@ -23980,12 +23986,18 @@ function relaunchGone(name, launch, budget) {
   const now = Date.now();
   const verdict = claimRestart(name, budget, now);
   if (verdict !== 'go') return verdict;
+  // before the child: its own "resumed …" act would read as a newer launch
+  const launchedAt = lastLaunches().get(name)?.at;
   const r = relaunchChild(launch, '--if-gone', budget);
   if (r.status === IF_GONE_LEFT) return 'left';
   if (r.status === setupSlots.SLOT_WAIT) { releaseRestart(name, now); return 'slot-held'; }
   const ok = r.status === 0;
   const why = (r.stderr || r.error?.message || `exit ${r.status}`).trim().slice(0, 200);
-  appendLog({ type: 'observation', source: 'pane', kind: 'session-relaunched', subject: name, detail: ok ? 'a session whose window was gone after the machine stopped was relaunched' : `a session whose window was gone could not be relaunched: ${why}`, detector: 'pane', source_key: `session-relaunched ${name} ${now}` });
+  // the fleet's down time across the restart, for the strategy's measure of a fleet that was down
+  const down = fleetDownAt(Number.isFinite(launchedAt) ? new Date(launchedAt).toISOString() : null, Date.now());
+  const iso = (t) => new Date(t).toISOString();
+  const clause = down.unknown ? `; the fleet's down time is unknown: ${down.unknown}` : `; down ${down.seconds} s: from the last log line before this machine started (${iso(down.last)}) to the first after it (${iso(down.first)}); the machine started at ${iso(down.started)}, by ${down.by}`;
+  appendLog({ type: 'observation', source: 'pane', kind: 'session-relaunched', subject: name, detail: `${ok ? 'a session whose window was gone after the machine stopped was relaunched' : `a session whose window was gone could not be relaunched: ${why}`}${clause}`, detector: 'pane', source_key: `session-relaunched ${name} ${now}`, ...(down.unknown ? {} : { measure: { value: down.seconds, unit: 's' } }) });
   if (!ok) out(`could not relaunch ${name}: ${why}`);
   return ok ? 'relaunched' : 'failed';
 }
@@ -24208,6 +24220,52 @@ function machineEpoch() {
   const init = processStart(1);
   if (process.platform !== 'linux' || !init) return init;
   try { const boot = fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim(); return boot ? `${boot}:${init}` : null; } catch { return null; }
+}
+// When this machine, or this container, started, in ms, and what said so: init's start. On Linux the
+// kernel's boot time plus init's start ticks, which count from the host's boot, so a container gets its
+// own start; elsewhere ps. at is null when it can't be read, never a guess. DEVTEAM_MACHINE_STARTED is
+// a test's stand-in, as DEVTEAM_MACHINE_EPOCH is for which boot this is.
+function machineStartedAt() {
+  const env = process.env.DEVTEAM_MACHINE_STARTED;
+  if (env) { const at = Date.parse(env); return { at: Number.isFinite(at) ? at : null, by: 'DEVTEAM_MACHINE_STARTED' }; }
+  if (process.platform === 'linux') {
+    const by = "the kernel's boot time and init's start";
+    try {
+      const btime = Number(/^btime (\d+)$/m.exec(fs.readFileSync('/proc/stat', 'utf8'))?.[1]);
+      // each read that failed is NaN (Number(null) would be 0, a guess), which no guard below passes
+      const num = (s) => (s === null || s === undefined || s === '' ? NaN : Number(s));
+      const ticks = num(processStart(1));
+      const hz = num(sh('getconf', ['CLK_TCK']));
+      const at = btime * 1000 + (ticks / hz) * 1000;
+      return { at: btime > 0 && ticks >= 0 && hz > 0 && Number.isFinite(at) ? Math.round(at) : null, by };
+    } catch { return { at: null, by }; }
+  }
+  const said = sh('ps', ['-o', 'lstart=', '-p', '1'], { env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' } });
+  const at = said ? Date.parse(`${said} UTC`) : NaN;
+  return { at: Number.isFinite(at) ? at : null, by: 'ps, of init' };
+}
+// How long the fleet was down across the restart that took a session's window: from the last log line
+// before this machine started to the first at or after it (up to now). Read after the relaunched child
+// has written its own line, so that first line exists and is the same for every relaunch after one
+// restart, over any number of ticks. { unknown: why } when it can't be told: never a guess.
+function fleetDownAt(launchedAt, now) {
+  const { at: started, by } = machineStartedAt();
+  if (started === null) return { unknown: "this machine's start time is unreadable" };
+  if (started > now) return { unknown: "this machine's start is dated in the future" };
+  const launch = Date.parse(launchedAt ?? '');
+  if (!Number.isFinite(launch) || started <= launch) return { unknown: `this machine started at ${new Date(started).toISOString()}, before the session's launch (${Number.isFinite(launch) ? new Date(launch).toISOString() : 'unknown'}), so no restart since took its window` };
+  // the relaunched child wrote to the log after this process last read it
+  dropLogCache();
+  let last = -Infinity;
+  let first = Infinity;
+  for (const l of readLog().lines) {
+    const t = Date.parse(l.at);
+    if (!Number.isFinite(t)) continue;
+    if (t < started) { if (t > last) last = t; } else if (t <= now && t < first) first = t;
+  }
+  if (last === -Infinity) return { unknown: 'no log line before this machine started' };
+  if (first === Infinity) return { unknown: 'no log line since this machine started' };
+  return { seconds: Math.round((first - last) / 1000), last, first, started, by };
 }
 // When a pid's process started, so a pid the OS has reused is told from the one that was recorded.
 function processStart(pid) {
@@ -32892,6 +32950,10 @@ function removeWorkerWorktree(id) {
     if (lastPhaseOf(id)?.to !== 'done') die(`${id}'s worker hasn't logged phase done (its final spend); wait for it, or --force removes its worktree anyway`);
   }
   stopPreviewsOf(id, { keepRecords: false });
+  // ended through endSession once its folders are gone; which window is ours is read now, while
+  // its pane's folder still resolves (kit-1081)
+  const launched = lastLaunches().get(id)?.role === 'worker';
+  const open = launched && ourWindows(tmuxSession()).some((w) => w.name === id);
   const R = fs.existsSync(wt) ? worktreeRepo(wt) ?? die(`${wt} is a worktree of no repo this machine can read`) : T;
   // records in home: its records worktree goes too, through home, and first, so one git refuses
   // (uncommitted records) before anything is removed
@@ -32905,7 +32967,76 @@ function removeWorkerWorktree(id) {
     out(`removed ${wt} (a worktree of ${R.name})`);
   }
   R.gitOrDie(['worktree', 'prune'], R.root);
-  out(`pruned ${R.name}'s worktree list; now close its window`);
+  if (!launched) return out(`pruned ${R.name}'s worktree list`);
+  const end = endSession('worker', id, 'its worktree removed', { open });
+  out(`pruned ${R.name}'s worktree list; ${end.closed ? 'its window is closed' : end.already ? 'it was already ended' : 'it had no window'}`);
+}
+// When a session was last ended: the newest worker-slots act by the supervisor whose what is
+// "ended <role> <name>" (alone or followed by ": <why>"), as ms, or -Infinity; with wantAct, { at, act }.
+// A session is ended when this is at or after its last launch (lastLaunches): the one rule
+// endSession, makeSession's --if-gone and sessionsToRelaunch all use.
+function sessionEndedAt(name, wantAct = false) {
+  const re = new RegExp(`^ended (?:worker|planner) ${escapeRe(name)}(?:: |$)`);
+  let at = -Infinity;
+  let act = null;
+  for (const a of logObjects('act')) {
+    if (a.class !== 'worker-slots' || a.created_by !== 'supervisor' || !re.test(String(a.what ?? ''))) continue;
+    const t = Date.parse(a.created_at);
+    if (Number.isFinite(t) && t >= at) { at = t; act = a; }
+  }
+  return wantAct ? { at, act } : at;
+}
+// worker <id> --end | planner <feature> --end [--reason r], and worker --remove through it: the one
+// way a session is ended. Under the session's launch lock (the launch's and the tidy's), it writes
+// one worker-slots act, "ended <role> <name>[: <why>]" with refs [<ticket>] or ["plan/<feature>"],
+// and only then closes that session's own window in the fleet's tmux session (nothing else is
+// killed). Its worktree stays. A session never launched is refused; one already ended gets no
+// second line. With guard (--end), a worktree whose head isn't on origin (the tidy's own pushed
+// test, its records worktree too) is refused unless a reason is given. open: whether its window is
+// ours, when the caller had to look before the folder went (removeWorkerWorktree).
+function endSession(role, id, why, { guard = false, open } = {}) {
+  const name = role === 'worker' ? id : `plan-${id}`;
+  const ref = role === 'worker' ? id : `plan/${id}`;
+  const launchOfName = () => { const l = lastLaunches().get(name); return l?.role === role ? l : null; };
+  if (!launchOfName()) die(`${name} was never launched: there is no session to end`);
+  const reason = why ? String(why).split('\n')[0].trim() : '';
+  const session = tmuxSession();
+  const windowOpen = () => open ?? ourWindows(session).some((w) => w.name === name);
+  // a checkout whose head is on no origin ref nor main (nor merged at that sha): its words, else null
+  const unpushed = (wt, R) => {
+    if (!R || !fs.existsSync(path.join(wt, '.git'))) return null;
+    const head = R.git(['rev-parse', 'HEAD'], wt);
+    if (!head) return null;
+    if (R.git(['for-each-ref', '--contains', head, '--count=1', '--format=%(refname)', 'refs/remotes/origin/', `refs/heads/${R.settings.main_branch}`], R.root)) return null;
+    const branch = R.git(['symbolic-ref', '--short', '-q', 'HEAD'], wt);
+    if (branch && mergedAtSha(branch, head)) return null;
+    const n = Number(R.git(['rev-list', '--count', 'HEAD', '--not', '--remotes=origin'], wt)) || 0;
+    return n ? `.worktrees/${path.basename(wt)} has ${plural(n, 'commit')} not on origin` : null;
+  };
+  class EndRefused extends Error {}
+  let done;
+  try {
+    done = withLock(path.join(runDir, `launch-${name}`), () => {
+      const { at, act } = sessionEndedAt(name, true);
+      if (at >= launchOfName().at) return { already: true, words: `${name} is already ended (${act.id})${windowOpen() ? `; its window ${session}:${name} is still open, close it by hand` : ''}` };
+      if (guard && !reason) {
+        const wt = path.join(mainRoot, '.worktrees', name);
+        const loose = [unpushed(wt, worktreeRepo(wt))];
+        if (role === 'worker' && recordsInHomeId(id)) loose.push(unpushed(recordsWorktreePath(id), repo('home')));
+        const said = loose.filter(Boolean);
+        if (said.length) throw new EndRefused(`${said.join('; ')}: push it, or say why with --reason`);
+      }
+      const wasOpen = windowOpen();
+      appendLog({ type: 'act', class: 'worker-slots', what: `ended ${role} ${name}${reason ? `: ${reason}` : ''}`, refs: [ref], reversible: true }, 'supervisor');
+      const closed = wasOpen && tmux(['kill-window', '-t', tmuxTarget(name)]);
+      return { closed, words: `ended ${role} ${name}${closed ? `; closed its window ${session}:${name}` : wasOpen ? `; could not close its window ${session}:${name}, close it by hand` : '; it had no window'}` };
+    });
+  } catch (e) {
+    if (e instanceof EndRefused) die(e.message);
+    throw e;
+  }
+  out(done.words);
+  return done;
 }
 // The tick's tidy (observe-metrics, at most every 30 minutes): a worktree under home's .worktrees
 // whose work is finished goes, so finished checkouts don't fill the disk. Finished: a ticket's once
@@ -33077,6 +33208,14 @@ function makeSession(role) {
   const id = positional[0] ?? die(`usage: ${role} <${role === 'worker' ? 'ticket-id' : 'feature'}> [--resume] [--force]`);
   if (repoRoot !== mainRoot) die(`run this from the main checkout (${mainRoot})`);
   if (role === 'worker' && !tickets().has(id)) die(`no ticket ${id} (devteam.mjs ticket show ${id})`);
+  // --end: the session ends here, its worktree kept (endSession); --remove ends it too
+  if (flags.end !== undefined) {
+    if (flags.remove) die('--end and --remove don\'t go together (--remove ends the session too)');
+    if (flags.resume) die('--end and --resume don\'t go together');
+    if (flags.reason !== undefined && !flagStr('reason')?.split('\n')[0].trim()) die('--reason needs words');
+    endSession(role, id, flagStr('reason'), { guard: true });
+    return;
+  }
   if (role === 'worker' && flags.remove) return removeWorkerWorktree(id);
   // A repo with files no line owns starts no new ticket; a ticket already started carries on.
   // A launch stopped before it ran (stoppedLaunch) never ran: starting it again is a new start.
@@ -33374,6 +33513,9 @@ function makeSession(role) {
   const refuse = (m, code = 1) => { throw new LaunchRefused(m, code); };
   try {
     withLock(path.join(runDir, `launch-${name}`), () => {
+    // the tick's relaunch picked this session before an --end landed: it stays ended (kit-1081),
+    // decided before anything of tmux is made
+    if (ifGone && sessionEndedAt(name) >= (lastLaunches().get(name)?.at ?? Infinity)) refuse(`--if-gone: ${name} was ended; left as it is`, IF_GONE_LEFT);
     // Workers live in detached tmux windows the owner can attach to; the supervisor is not one of them.
     let fresh = false;
     const session = tmuxSession({ save: true });
@@ -36477,6 +36619,18 @@ function packagePrune(tree, keep) {
 //   whatever the layout. No npm, an old npm or one
 //   that can't say its version, an unreachable registry or an unpublished version is a skip for a
 //   layout-1 pin (the merge goes on; merge logs it as a finding) and a refusal for a strict one.
+// kit-install@2 (kit-1055): the pin's form is its resolved's, the registry's or GitHub's. A PR that
+// changes the pin must pin in main's package_source's form (github or npm; any other value refuses),
+// whatever its own settings say; an unchanged pin (a launcher sync with main's pair) is checked by its own
+// form. A GitHub-form pin must name main's upstream_repo, checked before any request; the URL's tag is the
+// pin's version (packagePinPair compares it whole). After npm's version checks (as above, for both forms)
+// its release's pack is fetched once with githubAsset and stands where npm view's manifest stands: its
+// sha512 is the pin's; packManifest reads its package/package.json, whose name and version are the pin's,
+// with no dependency of any kind it reads, and devteam.layout 1 or 2 agreeing with the tag's marker; the
+// pair that makes is the PR's byte for byte; and packageProvenance holds in its GitHub form, given those
+// bytes. npm view is never asked. A 404 (pack or bundle) is unpublished and no answer unreachable, a skip
+// or a refusal as above; any other answer that differs refuses, a refused fetch and a bad
+// DEVTEAM_GITHUB_DOWNLOAD included.
 // install: 'before' for a strict pin (merge installs it into its own folder in .kit before landing),
 // 'after' for any other pin that isn't refused; null when no pin is checked.
 function pinCheck({ base, sha, chore = null } = {}) {
@@ -36554,6 +36708,17 @@ function pinCheck({ base, sha, chore = null } = {}) {
     if (r.launcher && r.tag && `v${pin.version}` !== r.tag) { r.fails.push(pinChanged ? `${r.tag} carries the launcher (layout 2), so its sync must pin it, not ${pin.version}: run devteam.mjs package pin ${r.tag} in the sync's worktree, and ask again` : mustPin); return r; }
     r.pin = pin;
     if (`v${pin.version}` !== expected) { r.fails.push(!pinChanged ? mustPin : `pins ${name}@${pin.version}, but upstream_base at its head is ${JSON.stringify(expected ?? null)}: the pin names the release its kit came from; ${fixes}`); return r; }
+    // kit-install@2 (kit-1055): the pin's form is its resolved's (packagePinPair took one of the two). A
+    // changed pin must be in main's package_source's form; an unchanged one (a launcher sync with main's
+    // pair) is checked by its own. A GitHub-form pin names main's upstream_repo, or nothing is fetched.
+    const gh = pin.resolved.startsWith('https://github.com/');
+    if (pinChanged) {
+      const source = ms.package_source;
+      if (source !== 'github' && source !== 'npm') { r.fails.push(`main's package_source is ${JSON.stringify(source ?? null).slice(0, 80)}, not github or npm, so the changed pin ${name}@${pin.version} can't be checked: the owner sets it (governance-edit), then ask again`); return r; }
+      if ((source === 'github') !== gh) { r.fails.push(`pins ${name}@${pin.version} from ${gh ? 'GitHub' : 'npm'}, but main's package_source is "${source}": a changed pin comes from main's package_source (kit-install@2); ${fixes}`); return r; }
+    }
+    const ghRepo = gh ? pin.resolved.split('/').slice(3, 5).join('/') : null;
+    if (gh && ghRepo !== up) { r.fails.push(`its pin names the release of ${ghRepo}, not main's upstream_repo ${up ?? JSON.stringify(ms?.upstream_repo ?? null).slice(0, 80)}: ${fixes}`); return r; }
     // the pinned release's own tag: its marker makes the pin strict, whatever the PR is
     const pinTag = `v${pin.version}`;
     const pinMark = pinTag === r.tag ? tagMarks.get(pinTag) ?? null : tagMarked(pinTag);
@@ -36564,7 +36729,7 @@ function pinCheck({ base, sha, chore = null } = {}) {
       else { r.skips.push({ cause, why }); r.install = 'after'; }
       return r;
     };
-    const differs = (why) => { r.fails.push(`the pin ${what} differs from the registry: ${why}; it is never merged (a tampering signal): ${fixes}`); return r; };
+    const differs = (why) => { r.fails.push(`the pin ${what} differs from ${gh ? `its GitHub release (${pin.resolved})` : 'the registry'}: ${why}; it is never merged (a tampering signal): ${fixes}`); return r; };
     let view = null;
     try {
       let v, m;
@@ -36577,6 +36742,39 @@ function pinCheck({ base, sha, chore = null } = {}) {
       const nv = /^(\d+)\.(\d+)\.(\d+)/.exec(v.stdout.trim());
       if (v.status !== 0 || !nv) return skip('npm-failed', `npm --version failed (${v.error ?? `exit ${v.status}`})`);
       if (Number(nv[1]) < 9 || (Number(nv[1]) === 9 && Number(nv[2]) < 5)) return skip('old-npm', `npm ${nv[0]} is older than 9.5, which can't verify attestations`);
+      // the GitHub form (kit-install@2): the release's pack, fetched once, stands where npm view's manifest
+      // stands; its own package.json is read as npm installs it, and the same bytes go to the provenance
+      if (gh) {
+        let a;
+        try { a = githubAsset(pin.resolved, 'pack'); } catch (e) { r.fails.push(`can't check the pin ${what}: ${e.message}`); return r; }
+        if (a.unpublished) return skip('unpublished', a.why);
+        if (a.unreachable) return skip('unreachable', a.why);
+        if (!a.ok) return differs(`the fetch was refused (${a.refused}): ${a.why}`);
+        const packSha = `sha512-${crypto.createHash('sha512').update(a.bytes).digest('base64')}`;
+        if (packSha !== pin.integrity) return differs(`its sha512 is ${packSha.slice(0, 30)}…, not the pin's ${pin.integrity.slice(0, 30)}…`);
+        const pm = packManifest(a.bytes);
+        if (!pm.ok) return differs(`it isn't a pack npm would install (${pm.refused}: ${pm.why})`);
+        const man = pm.manifest;
+        if (man.name !== name || man.version !== pin.version) return differs(`its package.json names ${String(man.name).slice(0, 80)}@${String(man.version).slice(0, 40)}`);
+        // every kind packManifest reads (package pin's rule for the GitHub form)
+        const deps = Object.keys(man.dependencies).filter((k) => man.dependencies[k] && (typeof man.dependencies[k] !== 'object' || Object.keys(man.dependencies[k]).length));
+        if (deps.length) return differs(`the package has dependencies (${deps.join(', ')}), and the kit's has none`);
+        const layout = man.layout;
+        if (layout !== 1 && layout !== 2) return differs('its package.json has no devteam.layout of 1 or 2');
+        const tagMark = r.launcher ? true : pinMark;
+        if (tagMark !== null && (layout === 2) !== tagMark) return differs(`its package.json says layout ${layout}, but ${pinTag} ${tagMark ? 'carries' : 'lacks'} the launcher's marker`);
+        let pair;
+        try { pair = packagePinPair({ name, version: pin.version, integrity: packSha, resolved: pin.resolved, layout }); } catch (e) { return differs(`its package.json isn't a pin (${e.message})`); }
+        if (pair['package.json'] !== pj || pair['package-lock.json'] !== lk) return differs(`the pair isn't the one its package.json makes (layout ${layout} there, ${pin.layout} in the pin)`);
+        let pv;
+        try { pv = packageProvenance({ name, version: pin.version, integrity: pin.integrity, resolved: pin.resolved, pack: a.bytes }); } catch (e) { r.fails.push(`can't check the pin ${what}: ${e.message}`); return r; }
+        if (pv.unpublished) return skip('unpublished', pv.why);
+        if (pv.unreachable) return skip('unreachable', pv.why);
+        if (!pv.ok) return differs(`its provenance is refused (${pv.refused}): ${pv.why}`);
+        r.verified = true;
+        r.install = r.strict ? 'before' : 'after';
+        return r;
+      }
       try { m = npmRun(['view', what, '--json'], { cwd: view }); } catch (e) { r.fails.push(`can't check the pin ${what}: ${e.message}`); return r; }
       if (m.status !== 0 || m.error) {
         let code = /^npm (?:error|ERR!) code (\S+)/m.exec(m.stderr)?.[1] ?? null;
@@ -44459,7 +44657,7 @@ const HELP_SETUP = `Setup and roles
   recover [--dry-run] [--force] [--here] | recover --machine [--dry-run] [--force] [--in <dir>…] [--was-up <list>] [--session s] [--only <repo>]   after a restart (a dead laptop, a redeploy): bring back this repo's supervisor, or every repo's on this machine, if it was up and its fleet isn't held, on its exact conversation where the harness can (Claude Code); --force also starts one the owner stopped or whose fleet is held; --here runs it in this terminal; safe to run twice. --in adds every adopted repo in a folder; --was-up names a list of roots that were up (a box's), used up as they come back; --session puts each in that tmux session as sup-<repo>
   machine status [--questions | --knowledge] [--in <dir>…] [--notes <file>] | machine tell <repo> <message> | machine alert <text>|--clear | machine pane-state <pane> | machine limit-state <pane>   every project on this machine (recorded in ~/.devteam, and under --in): a read-only digest (with when the operator's daily review is due, from --notes), or the open questions, or the accepted knowledge, not in --notes; a message into a repo's supervisor, marked as not the owner's, only when its pane is at its prompt; a line on the hub and the owner's devices; what a pane is at (ready busy dialog limit typing shell other unknown gone). tell and alert are the operator's or the owner's
   operator-thread new "<words>" [--title t] [--subject json] | say <ot-id> "<words>" | close <ot-id> | reopen <ot-id> ["<words>"] | start | reply <ot-id> "<words>" | list [--open | --waiting] [--json] | show <ot-id> | status   the owner's threads with the machine's operator, as the hub's Overview keeps them (beside the operator, in no repo): new, say, close, reopen and start are the owner's (start brings up a laptop's operator, once, in tmux session devteam-home); reply is the operator's; each owner turn is typed into the operator's pane as one line
-  worker <ticket-id> [--resume [--if-gone]] [--force] | worker <ticket-id> --remove [--force] | planner <feature> [--goal <g-id>] [--resume] [--force] [--id-block <n>]   supervisor: a worktree, a tmux window and an agent for a ticket or a feature plan (a new planner names its goal and reserves n ticket numbers, default 20); refused while its goal is parked or let go, or draining for a session that hasn't run, or (a resume of one that ran aside) while the machine's memory is at its machine_memory_ceiling, unless --force (logged); --resume where no session exists starts fresh with the handoff note; worker --remove, once the ticket is merged and its worker logged phase done (--force before that), removes its worktree through the repo it belongs to and prunes that repo's worktree list (the branch stays)
+  worker <ticket-id> [--resume [--if-gone]] [--force] | worker <ticket-id> --remove [--force] | worker <ticket-id> --end [--reason r] | planner <feature> --end [--reason r] | planner <feature> [--goal <g-id>] [--resume] [--force] [--id-block <n>]   supervisor: a worktree, a tmux window and an agent for a ticket or a feature plan (a new planner names its goal and reserves n ticket numbers, default 20); refused while its goal is parked or let go, or draining for a session that hasn't run, or (a resume of one that ran aside) while the machine's memory is at its machine_memory_ceiling, unless --force (logged); --resume where no session exists starts fresh with the handoff note; worker --remove, once the ticket is merged and its worker logged phase done (--force before that), removes its worktree through the repo it belongs to and prunes that repo's worktree list (the branch stays), and ends the session as --end does; --end ends a session and keeps its worktree: it writes one worker-slots act "ended worker <id>[: r]" (refs the ticket; a planner's "ended planner plan-<feature>[: r]", refs plan/<feature>), then closes that session's window; refused for a session never launched, or with commits not on origin unless --reason says why; nothing for one already ended; accounts-tick won't relaunch an ended session until it is started again
 ${RESPONDER_HELP}
   whoami | settings [--get key]
   hello [--json]                   who this instance is (root, name, kit, open questions, fleet): what the hub lists`;
