@@ -19,7 +19,7 @@ test('threads: delivery, thread ask and ready', async (t) => {
     const [T, said] = F.owner(['thread', 'new', 'Narrow this\nto the   EU\u001b[2J launch', '--title', 'TITLE-NOT-TYPED', '--subject', JSON.stringify({ kind: 'item', ref: `goal:${F.goal}`, quote: 'CAPTURE-NOT-TYPED' })], P).split('\n');
     assert.equal(said, "sent to the supervisor's pane");
     const typed = await until(() => pane.typed().includes(T) && pane.typed(), 'the line in the pane');
-    assert.ok(typed.includes(`[devteam thread ${T} from owner on goal ${F.goal}] Narrow this to the EU [2J launch — devteam.mjs thread show ${T}`), typed);
+    assert.ok(typed.includes(`[devteam thread ${T} from owner on goal ${F.goal}] Narrow this to the EU [2J launch (whole) — devteam.mjs thread show ${T}`), typed);
     assert.doesNotMatch(typed, /TITLE-NOT-TYPED|CAPTURE-NOT-TYPED|\u001b/);
     F.owner(['thread', 'say', T, 'w'.repeat(400)], P);
     await until(() => pane.typed().includes(`${'w'.repeat(300)}… — devteam.mjs thread show ${T}`), 'the first 300 bytes, then …');
@@ -29,7 +29,7 @@ test('threads: delivery, thread ask and ready', async (t) => {
     const [V] = F.owner(['thread', 'new', 'Look here', '--title', 'TITLE-NOT-TYPED', '--subject', JSON.stringify({ kind: 'preview', name: 'cool-tiger', route: '/ROUTE-NOT-TYPED?x="y"', viewport: { w: 1280, h: 800 }, anchor: { text: 'ANCHOR-NOT-TYPED', selector: 'main' }, errors: ['ERROR-NOT-TYPED'] })], P).split('\n');
     const typedV = await until(() => pane.typed().includes(`thread show ${V}`) && pane.typed(), 'a preview subject');
     const lineV = typedV.split(/[\r\n]+/).find((l) => l.includes(V));
-    assert.equal(lineV, `[devteam thread ${V} from owner on preview cool-tiger] Look here — devteam.mjs thread show ${V}`);
+    assert.equal(lineV, `[devteam thread ${V} from owner on preview cool-tiger] Look here (whole) — devteam.mjs thread show ${V}`);
     assert.doesNotMatch(typedV, /ROUTE-NOT-TYPED|ANCHOR-NOT-TYPED|ERROR-NOT-TYPED|TITLE-NOT-TYPED|1280x|w: 1280/);
     assert.match(F.owner(['thread', 'say', T, 'hello'], { DEVTEAM_SUPERVISOR: 'no-such-session:0' }).split('\n')[1], /^not delivered: no supervisor terminal took it/);
   });
