@@ -155,6 +155,11 @@ test('accounts-tick brings back no ended session after tmux dies, until it is st
     const back = F.run(['worker', 'demo-09-i', '--resume']);
     assert.equal(back.status, 0, back.stderr);
     await until(() => F.relaunched().length === 1, 'resumed by hand');
+    // only the supervisor's ended line counts: one a worker writes by hand doesn't keep it down
+    // (final-1 F2). The log refuses it ("ticket may not create act lines", as it refuses the
+    // owner's worker-slots acts), so no reader sees it; sessionEndedAt's created_by filter is the
+    // same rule again, as in lastLaunches
+    F.logLine('demo-09-i', { type: 'act', class: 'worker-slots', what: 'ended worker demo-09-i', refs: ['demo-09-i'], reversible: true });
     F.killSession();
     assert.match(F.tick(OFF), /relaunched demo-09-i/);
     await until(() => F.relaunched().length === 2, 'relaunched by the tick');
@@ -206,5 +211,25 @@ test('--end refuses --remove, --resume and an empty --reason before writing; a r
     fs.rmSync(path.join(F.root, '.worktrees', 'demo-12-l'), { recursive: true, force: true });
     F.run(['worker', 'demo-12-l', '--end', '--reason', 'first line\nsecond line']);
     assert.deepEqual(ended(F).map((a) => a.what), ['ended worker demo-12-l: first line']);
+  } finally { F.done(); }
+});
+
+test('worker --remove ends the session only once its worktree is gone: a failed removal writes no line and keeps the window; a retry ends it once', { skip: !hasTmux }, () => {
+  const F = fixture('end-remove-fails');
+  try {
+    F.worker('demo-13-m');
+    const wt = realWorktree(F, 'demo-13-m');
+    F.agent('demo-13-m', ['working'], wt);
+    git(['worktree', 'lock', wt], F.root);
+    const r = F.run(['worker', 'demo-13-m', '--remove', '--force']);
+    assert.notEqual(r.status, 0, 'a locked worktree is not removed by one --force');
+    assert.ok(fs.existsSync(wt), 'its worktree stays');
+    assert.equal(ended(F).length, 0, 'a failed removal writes no ended line');
+    assert.ok(F.windows().includes('demo-13-m'), 'a failed removal leaves its window');
+    git(['worktree', 'unlock', wt], F.root);
+    const again = F.run(['worker', 'demo-13-m', '--remove', '--force']);
+    assert.equal(again.status, 0, again.stderr);
+    assert.deepEqual(ended(F).map((a) => a.what), ['ended worker demo-13-m: its worktree removed'], 'the retry writes one line');
+    assert.ok(!F.windows().includes('demo-13-m'), 'and closes its window');
   } finally { F.done(); }
 });
