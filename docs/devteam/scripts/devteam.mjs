@@ -36619,6 +36619,18 @@ function packagePrune(tree, keep) {
 //   whatever the layout. No npm, an old npm or one
 //   that can't say its version, an unreachable registry or an unpublished version is a skip for a
 //   layout-1 pin (the merge goes on; merge logs it as a finding) and a refusal for a strict one.
+// kit-install@2 (kit-1055): the pin's form is its resolved's, the registry's or GitHub's. A PR that
+// changes the pin must pin in main's package_source's form (github or npm; any other value refuses),
+// whatever its own settings say; an unchanged pin (a launcher sync with main's pair) is checked by its own
+// form. A GitHub-form pin must name main's upstream_repo, checked before any request; the URL's tag is the
+// pin's version (packagePinPair compares it whole). After npm's version checks (as above, for both forms)
+// its release's pack is fetched once with githubAsset and stands where npm view's manifest stands: its
+// sha512 is the pin's; packManifest reads its package/package.json, whose name and version are the pin's,
+// with no dependency of any kind it reads, and devteam.layout 1 or 2 agreeing with the tag's marker; the
+// pair that makes is the PR's byte for byte; and packageProvenance holds in its GitHub form, given those
+// bytes. npm view is never asked. A 404 (pack or bundle) is unpublished and no answer unreachable, a skip
+// or a refusal as above; any other answer that differs refuses, a refused fetch and a bad
+// DEVTEAM_GITHUB_DOWNLOAD included.
 // install: 'before' for a strict pin (merge installs it into its own folder in .kit before landing),
 // 'after' for any other pin that isn't refused; null when no pin is checked.
 function pinCheck({ base, sha, chore = null } = {}) {
@@ -36696,6 +36708,17 @@ function pinCheck({ base, sha, chore = null } = {}) {
     if (r.launcher && r.tag && `v${pin.version}` !== r.tag) { r.fails.push(pinChanged ? `${r.tag} carries the launcher (layout 2), so its sync must pin it, not ${pin.version}: run devteam.mjs package pin ${r.tag} in the sync's worktree, and ask again` : mustPin); return r; }
     r.pin = pin;
     if (`v${pin.version}` !== expected) { r.fails.push(!pinChanged ? mustPin : `pins ${name}@${pin.version}, but upstream_base at its head is ${JSON.stringify(expected ?? null)}: the pin names the release its kit came from; ${fixes}`); return r; }
+    // kit-install@2 (kit-1055): the pin's form is its resolved's (packagePinPair took one of the two). A
+    // changed pin must be in main's package_source's form; an unchanged one (a launcher sync with main's
+    // pair) is checked by its own. A GitHub-form pin names main's upstream_repo, or nothing is fetched.
+    const gh = pin.resolved.startsWith('https://github.com/');
+    if (pinChanged) {
+      const source = ms.package_source;
+      if (source !== 'github' && source !== 'npm') { r.fails.push(`main's package_source is ${JSON.stringify(source ?? null).slice(0, 80)}, not github or npm, so the changed pin ${name}@${pin.version} can't be checked: the owner sets it (governance-edit), then ask again`); return r; }
+      if ((source === 'github') !== gh) { r.fails.push(`pins ${name}@${pin.version} from ${gh ? 'GitHub' : 'npm'}, but main's package_source is "${source}": a changed pin comes from main's package_source (kit-install@2); ${fixes}`); return r; }
+    }
+    const ghRepo = gh ? pin.resolved.split('/').slice(3, 5).join('/') : null;
+    if (gh && ghRepo !== up) { r.fails.push(`its pin names the release of ${ghRepo}, not main's upstream_repo ${up ?? JSON.stringify(ms?.upstream_repo ?? null).slice(0, 80)}: ${fixes}`); return r; }
     // the pinned release's own tag: its marker makes the pin strict, whatever the PR is
     const pinTag = `v${pin.version}`;
     const pinMark = pinTag === r.tag ? tagMarks.get(pinTag) ?? null : tagMarked(pinTag);
@@ -36706,7 +36729,7 @@ function pinCheck({ base, sha, chore = null } = {}) {
       else { r.skips.push({ cause, why }); r.install = 'after'; }
       return r;
     };
-    const differs = (why) => { r.fails.push(`the pin ${what} differs from the registry: ${why}; it is never merged (a tampering signal): ${fixes}`); return r; };
+    const differs = (why) => { r.fails.push(`the pin ${what} differs from ${gh ? `its GitHub release (${pin.resolved})` : 'the registry'}: ${why}; it is never merged (a tampering signal): ${fixes}`); return r; };
     let view = null;
     try {
       let v, m;
@@ -36719,6 +36742,39 @@ function pinCheck({ base, sha, chore = null } = {}) {
       const nv = /^(\d+)\.(\d+)\.(\d+)/.exec(v.stdout.trim());
       if (v.status !== 0 || !nv) return skip('npm-failed', `npm --version failed (${v.error ?? `exit ${v.status}`})`);
       if (Number(nv[1]) < 9 || (Number(nv[1]) === 9 && Number(nv[2]) < 5)) return skip('old-npm', `npm ${nv[0]} is older than 9.5, which can't verify attestations`);
+      // the GitHub form (kit-install@2): the release's pack, fetched once, stands where npm view's manifest
+      // stands; its own package.json is read as npm installs it, and the same bytes go to the provenance
+      if (gh) {
+        let a;
+        try { a = githubAsset(pin.resolved, 'pack'); } catch (e) { r.fails.push(`can't check the pin ${what}: ${e.message}`); return r; }
+        if (a.unpublished) return skip('unpublished', a.why);
+        if (a.unreachable) return skip('unreachable', a.why);
+        if (!a.ok) return differs(`the fetch was refused (${a.refused}): ${a.why}`);
+        const packSha = `sha512-${crypto.createHash('sha512').update(a.bytes).digest('base64')}`;
+        if (packSha !== pin.integrity) return differs(`its sha512 is ${packSha.slice(0, 30)}…, not the pin's ${pin.integrity.slice(0, 30)}…`);
+        const pm = packManifest(a.bytes);
+        if (!pm.ok) return differs(`it isn't a pack npm would install (${pm.refused}: ${pm.why})`);
+        const man = pm.manifest;
+        if (man.name !== name || man.version !== pin.version) return differs(`its package.json names ${String(man.name).slice(0, 80)}@${String(man.version).slice(0, 40)}`);
+        // every kind packManifest reads (package pin's rule for the GitHub form)
+        const deps = Object.keys(man.dependencies).filter((k) => man.dependencies[k] && (typeof man.dependencies[k] !== 'object' || Object.keys(man.dependencies[k]).length));
+        if (deps.length) return differs(`the package has dependencies (${deps.join(', ')}), and the kit's has none`);
+        const layout = man.layout;
+        if (layout !== 1 && layout !== 2) return differs('its package.json has no devteam.layout of 1 or 2');
+        const tagMark = r.launcher ? true : pinMark;
+        if (tagMark !== null && (layout === 2) !== tagMark) return differs(`its package.json says layout ${layout}, but ${pinTag} ${tagMark ? 'carries' : 'lacks'} the launcher's marker`);
+        let pair;
+        try { pair = packagePinPair({ name, version: pin.version, integrity: packSha, resolved: pin.resolved, layout }); } catch (e) { return differs(`its package.json isn't a pin (${e.message})`); }
+        if (pair['package.json'] !== pj || pair['package-lock.json'] !== lk) return differs(`the pair isn't the one its package.json makes (layout ${layout} there, ${pin.layout} in the pin)`);
+        let pv;
+        try { pv = packageProvenance({ name, version: pin.version, integrity: pin.integrity, resolved: pin.resolved, pack: a.bytes }); } catch (e) { r.fails.push(`can't check the pin ${what}: ${e.message}`); return r; }
+        if (pv.unpublished) return skip('unpublished', pv.why);
+        if (pv.unreachable) return skip('unreachable', pv.why);
+        if (!pv.ok) return differs(`its provenance is refused (${pv.refused}): ${pv.why}`);
+        r.verified = true;
+        r.install = r.strict ? 'before' : 'after';
+        return r;
+      }
       try { m = npmRun(['view', what, '--json'], { cwd: view }); } catch (e) { r.fails.push(`can't check the pin ${what}: ${e.message}`); return r; }
       if (m.status !== 0 || m.error) {
         let code = /^npm (?:error|ERR!) code (\S+)/m.exec(m.stderr)?.[1] ?? null;
