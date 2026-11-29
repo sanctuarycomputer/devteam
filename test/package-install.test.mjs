@@ -579,6 +579,15 @@ test('G8 package status names the pin\'s and each install\'s source; a folder wh
   fs.writeFileSync(lock, ghPair(L1, 1, 'someone/devteam')['package-lock.json']);
   const s2 = JSON.parse(t.dt(['package', 'status', '--json']).stdout);
   assert.deepEqual(s2.kit.installs.find((i) => i.folder === F1)?.verified, false, 'G8 another repository\'s pair is unverified');
+  // a sibling repository whose name starts with the provenance repo's is another repository too
+  fs.writeFileSync(lock, ghPair(L1, 1, `${REPO}-x`)['package-lock.json']);
+  const s3 = JSON.parse(t.dt(['package', 'status', '--json']).stdout);
+  assert.deepEqual(s3.kit.installs.find((i) => i.folder === F1)?.verified, false, 'G8 a sibling repository\'s pair is unverified');
+  // an npm-form pin names npm, in the report and the text
+  const n = await instance('g8-npm');
+  const ns = JSON.parse(n.dt(['package', 'status', '--json']).stdout);
+  assert.deepEqual(ns.pin_source, { source: 'npm' }, 'G8 an npm-form pin\'s source');
+  assert.match(n.dt(['package', 'status']).stdout, /^pin: .*, from npm$/m, 'G8 the text names npm for an npm-form pin');
 });
 
 // --into's --source (the box's case): a copy of the kit outside any repo, as the box has it

@@ -857,9 +857,9 @@ ENV DEVTEAM_KIT_RELEASE=$DEVTEAM_RELEASE \
     DEVTEAM_BOX_TOOLS="claude-code=$CLAUDE_CODE_VERSION claude-swap=$CLAUDE_SWAP_VERSION gh=$GH_VERSION ttyd=$TTYD_VERSION mise=$MISE_VERSION uv=$UV_VERSION"
 
 # The alpha hub (alpha@1): the stamped release's package, installed and checked by the kit's one install
-# step (kit-install@1) into /opt/devteam/alpha, which the gateway serves at the box's /next/ only while
+# step (kit-install@2) into /opt/devteam/alpha, which the gateway serves at the box's /next/ only while
 # its verified.json says both checks passed and names this stamp. It never fails the build: a release not
-# yet published (the release-prep PR's own build), a registry that can't be reached or any refusal leaves
+# yet published (the release-prep PR's own build), a source that can't be reached or any refusal leaves
 # no folder, the install's line in the build log says why, and the gateway answers no-install. Run with no
 # DEVTEAM_HOME and outside any repo, so the package's name and upstream are the kit's own. Then root's and
 # readable by all, gw included; a folder that can't be made so is removed. After the stamp, so each stamp

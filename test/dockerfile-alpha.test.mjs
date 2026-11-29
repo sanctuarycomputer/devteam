@@ -1,7 +1,7 @@
 // The box image's alpha step (kit-963; alpha@1 step 5, design decision 9 of kit-package-dist): one RUN
 // in cloud/Dockerfile, after ARG DEVTEAM_RELEASE, installs the stamped release's package into
-// /opt/devteam/alpha with the kit's own install step (kit-install@1's `package install --version v
-// --into <dir>`) and never fails the build. Checks are numbered as in the ticket's spec (D1 to D5).
+// /opt/devteam/alpha with the kit's own install step (kit-install@2's `package install --version v
+// --into <dir>`) and never fails the build. Checks are numbered as in the tickets' specs (D1 to D6).
 // kit-1054 (kit-install@2): the step passes --source github, the box's opt-in until npm is set up (kit-1059
 // takes it out). D2 to D5 run the step with that flag made --source npm, against the fake registry, as
 // before; D6 runs it as written, against the fake's GitHub.
