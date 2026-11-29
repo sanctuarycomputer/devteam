@@ -1,8 +1,8 @@
 // Where a goal, an idea observation and a rung (c) question came from (kit-1084): a `from` on the
 // first line naming one log record, in one of three forms (an owner turn, a relayed-ask record, or
 // the system record it grew from). goal add, observe and ask take --from and refuse one that names
-// no record; a first line that should carry one and doesn't is written with a warning (the refusal
-// is kit-1088's). The relayed-ask record is the supervisor's observe --kind relayed-ask --source
+// no record; a first line that should carry one and doesn't is refused (kit-1088; kit-1084 warned),
+// after every other refusal, so a command refused for another reason says only that. The relayed-ask record is the supervisor's observe --kind relayed-ask --source
 // owner, whose provenance stays the supervisor's. devteam.mjs exports nothing, so this drives the
 // CLI and log-check on throwaway projects, each with a HOME of its own and no DEVTEAM_* from the caller.
 import { test } from 'node:test';
@@ -33,7 +33,7 @@ const ok = (dir, args, extra) => { const r = cli(dir, args, extra); assert.equal
 const idOf = (r) => r.out.trim().split('\n').pop().trim();
 const record = (dir, id) => JSON.parse(ok(dir, ['log', '--id', id, '--json']).out)[0];
 const count = (dir, type) => JSON.parse(ok(dir, ['log', '--type', type, '--json', '--tail', '1000']).out).length;
-const WARN = /no --from/;
+const NO_FROM = /no --from/;
 
 // Hand-written lines, as each writer's kit would append them: a clock that moves a millisecond a line.
 let clock = Date.parse('2026-11-28T09:00:00.000Z');
@@ -92,7 +92,7 @@ test('the schema: goal, observation and question lines take one from, a log reco
   });
 });
 
-test('goal add takes --from, checks it, and warns when the supervisor gives none', async (t) => {
+test('goal add takes --from, checks it, and refuses the supervisor\'s goal with none', async (t) => {
   await t.test('G1: --from <o-id> is written on the first line', () => {
     const dir = project('g1');
     const o = note(dir);
@@ -108,23 +108,32 @@ test('goal add takes --from, checks it, and warns when the supervisor gives none
     }
     assert.equal(count(dir, 'goal'), 0, 'G2 no goal was written');
   });
-  await t.test('G3: the supervisor\'s goal add with no --from warns and still writes the line', () => {
+  await t.test('G3: the supervisor\'s goal add with no --from is refused, and nothing is written', () => {
     const dir = project('g3');
-    const r = ok(dir, ['goal', 'add', '--title', 'Faster imports']);
-    assert.match(r.err, WARN, 'G3 the warning');
-    assert.equal(record(dir, idOf(r)).from, undefined, 'G3 written without from');
+    const r = cli(dir, ['goal', 'add', '--title', 'Faster imports']);
+    assert.equal(r.status, 1, `G3 refused\n${r.out}${r.err}`);
+    assert.match(r.err, NO_FROM, 'G3 the refusal says why');
+    assert.equal(count(dir, 'goal'), 0, 'G3 no goal was written');
+  });
+  await t.test('G7: a goal add refused for another reason says only that', () => {
+    const dir = project('g7');
+    const r = cli(dir, ['goal', 'add', '--outcome', 'quick']);
+    assert.equal(r.status, 1, `G7 refused\n${r.out}${r.err}`);
+    assert.match(r.err, /needs --title/, 'G7 the refusal is the missing title');
+    assert.doesNotMatch(r.err, NO_FROM, 'G7 nothing about --from');
   });
   await t.test('G4: the owner\'s goal add needs no --from, and keeps one it is given', () => {
     const dir = project('g4');
     const r = ok(dir, ['goal', 'add', '--title', 'Faster imports', '--owner']);
-    assert.doesNotMatch(r.err, WARN, 'G4 no warning for the owner');
+    assert.equal(record(dir, idOf(r)).from, undefined, 'G4 the owner\'s goal is written with no from');
+    assert.doesNotMatch(r.err, NO_FROM, 'G4 nothing about --from for the owner');
     const o = note(dir);
     const g = idOf(ok(dir, ['goal', 'add', '--title', 'Slower imports', '--owner', '--from', o]));
     assert.equal(record(dir, g).from, o, 'G4 the owner\'s from is written');
   });
   await t.test('G5: goal set refuses --from: a goal\'s origin is its first line', () => {
     const dir = project('g5');
-    const g = idOf(ok(dir, ['goal', 'add', '--title', 'Faster imports']));
+    const g = idOf(ok(dir, ['goal', 'add', '--title', 'Faster imports', '--from', note(dir)]));
     const r = cli(dir, ['goal', 'set', g, '--outcome', 'quick', '--from', note(dir)]);
     assert.equal(r.status, 1, `G5 refused\n${r.out}${r.err}`);
     assert.match(r.err, /--from/, 'G5 the refusal names --from');
@@ -140,7 +149,7 @@ test('goal add takes --from, checks it, and warns when the supervisor gives none
   });
 });
 
-test('observe takes --from, and an idea with none is warned about', async (t) => {
+test('observe takes --from, and an idea with none is refused', async (t) => {
   await t.test('O1: observe --kind idea --from <owner u-id> writes from', () => {
     const dir = project('o1');
     const { u } = ownerThread(dir);
@@ -157,13 +166,25 @@ test('observe takes --from, and an idea with none is warned about', async (t) =>
     }
     assert.equal(count(dir, 'observation'), before, 'O2 nothing written');
   });
-  await t.test('O3: an idea with no --from warns and is written; a follow-up and the owner\'s idea do not warn', () => {
+  await t.test('O3: an idea with no --from is refused; a follow-up and the owner\'s idea are written with none', () => {
     const dir = project('o3');
-    const r = ok(dir, ['observe', '--subject', 'project', '--kind', 'idea', '--detail', 'faster imports']);
-    assert.match(r.err, WARN, 'O3 the idea is warned about');
-    assert.equal(record(dir, idOf(r)).kind, 'idea', 'O3 and written');
-    assert.doesNotMatch(ok(dir, ['observe', '--subject', 'project', '--kind', 'follow-up', '--detail', 'later']).err, WARN, 'O3 a follow-up is not');
-    assert.doesNotMatch(ok(dir, ['observe', '--subject', 'project', '--kind', 'idea', '--detail', 'mine', '--owner']).err, WARN, 'O3 the owner\'s idea is not');
+    const r = cli(dir, ['observe', '--subject', 'project', '--kind', 'idea', '--detail', 'faster imports']);
+    assert.equal(r.status, 1, `O3 the idea is refused\n${r.out}${r.err}`);
+    assert.match(r.err, NO_FROM, 'O3 the refusal says why');
+    assert.equal(count(dir, 'observation'), 0, 'O3 nothing written');
+    const f = ok(dir, ['observe', '--subject', 'project', '--kind', 'follow-up', '--detail', 'later']);
+    assert.doesNotMatch(f.err, NO_FROM, 'O3 nothing about --from on a follow-up');
+    assert.equal(record(dir, idOf(f)).kind, 'follow-up', 'O3 a follow-up is written');
+    const m = ok(dir, ['observe', '--subject', 'project', '--kind', 'idea', '--detail', 'mine', '--owner']);
+    assert.doesNotMatch(m.err, NO_FROM, 'O3 nothing about --from on the owner\'s idea');
+    assert.equal(record(dir, idOf(m)).kind, 'idea', 'O3 the owner\'s idea is written');
+  });
+  await t.test('O4: an idea refused for another reason says only that', () => {
+    const dir = project('o4');
+    const r = cli(dir, ['observe', '--subject', 'project', '--kind', 'idea']);
+    assert.equal(r.status, 1, `O4 refused\n${r.out}${r.err}`);
+    assert.match(r.err, /needs --detail/, 'O4 the refusal is the missing detail');
+    assert.doesNotMatch(r.err, NO_FROM, 'O4 nothing about --from');
   });
 });
 
@@ -180,6 +201,12 @@ test('the relayed-ask record: the supervisor\'s observe --kind relayed-ask --sou
     logLine(dir, 'supervisor', { type: 'ticket', id: 'kit-01-probe', title: 'A probe', feature: 'chores', component: 'kit', kind: 'chore', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: ['test/x.mjs'], done_when: ['it answers'] });
     const w = cli(dir, ['observe', '--subject', 'project', '--kind', 'relayed-ask', '--source', 'owner', '--detail', 'relayed'], { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: 'kit-01-probe' });
     assert.equal(w.status, 1, `R2 a worker is refused\n${w.out}${w.err}`);
+    const own = cli(dir, ['observe', '--subject', 'project', '--kind', 'relayed-ask', '--source', 'owner', '--detail', 'relayed', '--owner']);
+    assert.equal(own.status, 1, `R2 the owner is refused\n${own.out}${own.err}`);
+    assert.match(own.err, /the supervisor writes it/, 'R2 the owner is refused as not the supervisor');
+    const resp = cli(dir, ['observe', '--subject', 'project', '--kind', 'relayed-ask', '--source', 'owner', '--detail', 'relayed'], { DEVTEAM_ROLE: 'responder' });
+    assert.equal(resp.status, 1, `R2 the responder is refused\n${resp.out}${resp.err}`);
+    assert.match(resp.err, /the supervisor writes it/, 'R2 the responder is refused as not the supervisor');
     const s = cli(dir, ['observe', '--subject', 'project', '--kind', 'relayed-ask', '--source', 'supervisor', '--detail', 'relayed']);
     assert.equal(s.status, 1, `R2 a relayed-ask record is source owner\n${s.out}${s.err}`);
     const d = cli(dir, ['observe', '--subject', 'project', '--kind', 'duty', '--source', 'owner', '--detail', 'relayed']);
@@ -213,11 +240,11 @@ const worldAsk = (cls) => {
     '--links', JSON.stringify([{ title: w.title, path: `docs/devteam/project/${w.file}`, ref: `chore-${w.slug}` }]), ...(cls === 'strategy-change' ? [] : ['--approves', `chore-${w.slug}`])];
 };
 
-test('ask takes --from, checks it, and warns on a rung (c) question with none', async (t) => {
+test('ask takes --from, checks it, and refuses a rung (c) question with none', async (t) => {
   await t.test('Q1: priority-change --from <o-id> writes from; an id with no record is refused', () => {
     const dir = project('q1');
-    const g = idOf(ok(dir, ['goal', 'add', '--title', 'Faster imports']));
     const o = note(dir);
+    const g = idOf(ok(dir, ['goal', 'add', '--title', 'Faster imports', '--from', o]));
     const base = ['ask', '--class', 'priority-change', '--goal', g, '--question', 'Work on Faster imports first?', '--recommendation', 'yes', '--no-default', 'the owner orders work', ...RATE];
     const q = idOf(ok(dir, [...base, '--from', o]));
     assert.equal(record(dir, q).from, o, 'Q1 the question carries from');
@@ -229,10 +256,11 @@ test('ask takes --from, checks it, and warns on a rung (c) question with none', 
     }
     assert.equal(count(dir, 'question'), before, 'Q1 no question written');
   });
-  await t.test('Q2: each rung (c) class with no --from warns and is written', () => {
+  await t.test('Q2: each rung (c) class with no --from is refused, and with one is written', () => {
     const dir = withDrafts('q2');
-    const g1 = idOf(ok(dir, ['goal', 'add', '--title', 'First']));
-    const g2 = idOf(ok(dir, ['goal', 'add', '--title', 'Second']));
+    const o = note(dir);
+    const g1 = idOf(ok(dir, ['goal', 'add', '--title', 'First', '--from', o]));
+    const g2 = idOf(ok(dir, ['goal', 'add', '--title', 'Second', '--from', o]));
     const asks = {
       'priority-change': ['ask', '--class', 'priority-change', '--goal', g1, '--question', 'Work on First first?', '--recommendation', 'yes', '--no-default', 'the owner orders work', ...RATE],
       strategy: ['ask', '--class', 'strategy', '--goal', g1, '--question', 'Aim the strategy at speed?', '--recommendation', 'yes', ...RATE],
@@ -240,16 +268,46 @@ test('ask takes --from, checks it, and warns on a rung (c) question with none', 
       ...Object.fromEntries(Object.keys(WORLD).map((c) => [c, worldAsk(c)])),
     };
     for (const [what, args] of Object.entries(asks)) {
-      const r = ok(dir, args);
-      assert.match(r.err, WARN, `Q2 ${what} is warned about`);
-      assert.equal(record(dir, idOf(r)).type, 'question', `Q2 ${what} is written`);
+      const before = count(dir, 'question');
+      const r = cli(dir, args);
+      assert.equal(r.status, 1, `Q2 ${what} is refused\n${r.out}${r.err}`);
+      assert.match(r.err, NO_FROM, `Q2 ${what}: the refusal says why`);
+      assert.equal(count(dir, 'question'), before, `Q2 ${what}: no question written`);
+      const q = idOf(ok(dir, [...args, '--from', o]));
+      assert.equal(record(dir, q).from, o, `Q2 ${what} with --from is written`);
     }
   });
-  await t.test('Q3: a goal-change about one goal and a classless decision do not warn', () => {
+  await t.test('Q3: a goal-change about one goal and a classless decision are written with no --from', () => {
     const dir = project('q3');
-    const g = idOf(ok(dir, ['goal', 'add', '--title', 'First']));
-    assert.doesNotMatch(ok(dir, ['ask', '--class', 'goal-change', '--goal', g, '--change', '{"priority":2}', '--question', 'Make First priority 2?', '--recommendation', 'yes', '--no-default', 'the owner sets it', ...RATE]).err, WARN, 'Q3 goal-change --goal');
-    assert.doesNotMatch(ok(dir, ['ask', '--goal', g, '--question', 'Ship the beta on Monday?', '--recommendation', 'yes', ...RATE]).err, WARN, 'Q3 a classless decision');
+    const g = idOf(ok(dir, ['goal', 'add', '--title', 'First', '--from', note(dir)]));
+    assert.doesNotMatch(ok(dir, ['ask', '--class', 'goal-change', '--goal', g, '--change', '{"priority":2}', '--question', 'Make First priority 2?', '--recommendation', 'yes', '--no-default', 'the owner sets it', ...RATE]).err, NO_FROM, 'Q3 goal-change --goal');
+    assert.doesNotMatch(ok(dir, ['ask', '--goal', g, '--question', 'Ship the beta on Monday?', '--recommendation', 'yes', ...RATE]).err, NO_FROM, 'Q3 a classless decision');
+  });
+  await t.test('Q5: a rung (c) ask refused for another reason says only that', () => {
+    const dir = project('q5');
+    const g = idOf(ok(dir, ['goal', 'add', '--title', 'First', '--from', note(dir)]));
+    const r = cli(dir, ['ask', '--class', 'priority-change', '--goal', g, '--question', 'Work on First first?', '--recommendation', 'yes', ...RATE]);
+    assert.equal(r.status, 1, `Q5 refused\n${r.out}${r.err}`);
+    assert.match(r.err, /needs --default/, 'Q5 the refusal is the missing default');
+    assert.doesNotMatch(r.err, NO_FROM, 'Q5 nothing about --from');
+  });
+  await t.test('H1: act on a rung (c) class with no answer says to ask with a --from; another class is told nothing of it', () => {
+    const dir = project('h1');
+    const r = cli(dir, ['act', '--class', 'priority-change', '--', 'moved imports first']);
+    assert.equal(r.status, 3, `H1 ask first\n${r.out}${r.err}`);
+    assert.match(r.err, /devteam\.mjs ask --class priority-change [^\n]*--from <id>/, 'H1 the hint names --from');
+    const o = cli(dir, ['act', '--class', 'release-production', '--', 'tag v1']);
+    assert.equal(o.status, 3, `H1 ask first, release-production\n${o.out}${o.err}`);
+    assert.doesNotMatch(o.err, /--from/, 'H1 a class off rung (c) is not asked for --from');
+  });
+  await t.test('Q6: a rung (c) ask with a bad --change says only that', () => {
+    const dir = project('q6');
+    const g = idOf(ok(dir, ['goal', 'add', '--title', 'First', '--from', note(dir)]));
+    const base = ['ask', '--class', 'priority-change', '--goal', g, '--question', 'Work on First first?', '--recommendation', 'yes', '--no-default', 'the owner orders work', ...RATE];
+    const r = cli(dir, [...base, '--change', '{"priority":1}']);
+    assert.equal(r.status, 1, `Q6 refused\n${r.out}${r.err}`);
+    assert.match(r.err, /--change belongs on a goal-change question/, 'Q6 the refusal is the bad --change');
+    assert.doesNotMatch(r.err, NO_FROM, 'Q6 nothing about --from');
   });
   await t.test('Q4: thread ask --turn carries the owner turn as from, unless --from names another', () => {
     const dir = project('q4');

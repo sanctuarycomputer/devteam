@@ -83,9 +83,9 @@ function project({ name = 'outside-e2e', vis = 'PRIVATE', start = {} } = {}) {
   const checkPr = (slug, sha, q) => run(['check-pr', '--head-ref', `chore-${slug}`, '--sha', sha, '--title', `chore-${slug}: x`, '--body-file', body, ...(q ? ['--approved', q] : [])]);
   // ask the owner about the draft of rel on chore-<slug>, as supervisor.md says; the question's id
   // (a strategy-change names no chore: it lands in any PR its pinned text is the head of)
-  let n = 0;
+  let n = 0, O = null;
   const ask = (cls, rel, title, slug) => ok(['ask', '--question', `Approve this draft of ${title} (${++n})?`, '--recommendation', 'yes', '--stake', '3', '--urgency', '2',
-    '--class', cls, '--reasons', 'owner-only', '--links', JSON.stringify([{ title, path: rel, ref: `chore-${slug}` }]), ...(cls === 'strategy-change' ? [] : ['--approves', `chore-${slug}`])]).trim();
+    '--from', (O ??= ok(['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test asks came from']).split('\n')[0].trim()), '--class', cls, '--reasons', 'owner-only', '--links', JSON.stringify([{ title, path: rel, ref: `chore-${slug}` }]), ...(cls === 'strategy-change' ? [] : ['--approves', `chore-${slug}`])]).trim();
   const answered = (cls, rel, title, slug) => { const q = ask(cls, rel, title, slug); owner(['answer', q, 'yes']); return q; };
   const metrics = () => json(ok(['metrics', '--json']));
   const findings = (kind) => metrics().findings.filter((f) => f.kind === kind);

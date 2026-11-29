@@ -43,7 +43,7 @@ const POLL_FAST = `(() => {
 // page can still be settling, and a click at a box read a moment before lands beside it.
 const STEADY = (sel) => `(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return false; const r = e.getBoundingClientRect(), k = [r.left, r.top, r.width, r.height].join(); const was = (window.__steady ||= {})[${JSON.stringify(sel)}]; window.__steady[${JSON.stringify(sel)}] = k; return was === k; })()`;
 const FRAMES = 'new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))';
-const goalArgs = (title, priority) => ['goal', 'add', '--title', title, '--outcome', 'admins pay alone', '--measure', 'self-serve share', '--target', '80', '--unit', '%', '--direction', 'up', '--source', 'prod', '--check', 'echo 5', '--horizon', '2027-03-31', '--non-goals', 'enterprise invoicing', '--preconditions', 'cards work', 'prices defined', '--priority', String(priority)];
+const goalArgs = (title, priority, from) => ['goal', 'add', '--title', title, '--outcome', 'admins pay alone', '--measure', 'self-serve share', '--target', '80', '--unit', '%', '--direction', 'up', '--source', 'prod', '--check', 'echo 5', '--horizon', '2027-03-31', '--non-goals', 'enterprise invoicing', '--preconditions', 'cards work', 'prices defined', '--priority', String(priority), '--from', from];
 const idOf = (out) => out.split('\n')[0].trim();
 
 // A fixture's dashboard and a Chrome tab on it at 1440x900.
@@ -88,7 +88,7 @@ async function open(t, F, hash) {
 
 test('the panel and its button', { skip: SKIP, timeout: 300000 }, async (t) => {
   const F = threadsFixture('threads-sidebar');
-  F.sup(goalArgs('Self-serve billing', 2));
+  F.sup(goalArgs('Self-serve billing', 2, F.goal));
   const Q1 = idOf(F.sup(['ask', '--question', 'Which way?', '--choices', '[{"label":"Left"},{"label":"Right"}]', '--goal', F.goal, '--stake', '1', '--urgency', '1']));
   // A: no subject, the supervisor spoke last and asked a question in it (your move)
   const A = idOf(F.owner(['thread', 'new', 'Where do we start?']));
@@ -245,7 +245,7 @@ test('the panel and its button', { skip: SKIP, timeout: 300000 }, async (t) => {
 
 test('opening threads', { skip: SKIP, timeout: 600000 }, async (t) => {
   const F = threadsFixture('threads-open');
-  const G2 = F.sup(goalArgs('Self-serve billing', 2)).split('\n')[0].trim();
+  const G2 = F.sup(goalArgs('Self-serve billing', 2, F.goal)).split('\n')[0].trim();
   // A: no subject, with a question asked in it (in the panel)
   const A = idOf(F.owner(['thread', 'new', 'Where do we start?']));
   F.sup(['thread', 'reply', A, 'Here, I think.']);
@@ -994,7 +994,7 @@ test('the /view/ tab', { skip: SKIP, timeout: 300000 }, async (t) => {
 // kit-89 done-when 9: the design's gap-audit rows, asserted in one place, on a fixture of their own.
 test('the gap-audit rows', { skip: SKIP, timeout: 300000 }, async (t) => {
   const F = threadsFixture('threads-gap-audit');
-  F.sup(goalArgs('Self-serve billing', 2));
+  F.sup(goalArgs('Self-serve billing', 2, F.goal));
   const O = idOf(F.owner(['thread', 'new', 'An open one']));
   F.sup(['thread', 'reply', O, 'Over to you.']);
   const D = idOf(F.owner(['thread', 'new', 'A done one']));

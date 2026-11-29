@@ -16,7 +16,7 @@ When its goal is parked, let go, or the fleet is parked (`supervisor.md` §12), 
 
 **Goals serve the strategy.** `project/strategy.md` says why the project exists, who it serves, how it wins (in order), its values and its refusals. It is the owner's: the supervisor drafts it at adoption by reading the repo and interviewing the owner, and proposes changes (`strategy-change`, owner-only; `supervisor.md` §1). A goal or feature that serves none of its "How it wins" lines, or whose point the supervisor doubts, gets a stake-3 question to the owner ("should we build this at all?") before any design question is asked (`supervisor.md` §6).
 
-The owner states the goals, in whatever words. The supervisor drafts them (`devteam.mjs goal add --title … --outcome …`), interviews until each is fully defined, has its design written and reviewed (§2), and then asks the owner to approve the goal **on its design**. Only the owner decides. Keep three to five active.
+The owner states the goals, in whatever words. The supervisor drafts them (`devteam.mjs goal add --title … --outcome … --from <id>`, where `--from` names the owner's turn, the relayed-ask record or the record the goal grew from), interviews until each is fully defined, has its design written and reviewed (§2), and then asks the owner to approve the goal **on its design**. Only the owner decides. Keep three to five active.
 
 **Goals are meant to be ambitious.** A goal is the unit the fleet stays aligned on across many loops and PRs: weeks or months of work, many features, many workers. Never split a goal to make it fit one loop; a goal one loop could meet is a ticket or a feature. What keeps a large goal workable is its spine (§2), its milestones, and planning one milestone at a time.
 
