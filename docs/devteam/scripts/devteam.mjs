@@ -24266,7 +24266,8 @@ function machineEpoch() {
 // When this machine, or this container, started, in ms, and what said so: init's start. On Linux the
 // kernel's boot time plus init's start ticks, which count from the host's boot, so a container gets its
 // own start; elsewhere ps. at is null when it can't be read, never a guess. DEVTEAM_MACHINE_STARTED is
-// a test's stand-in, as DEVTEAM_MACHINE_EPOCH is for which boot this is.
+// a test's stand-in, as DEVTEAM_MACHINE_EPOCH is for which boot this is; DEVTEAM_MACHINE_START_READS
+// stands in for its two Linux reads.
 function machineStartedAt() {
   const env = process.env.DEVTEAM_MACHINE_STARTED;
   if (env) { const at = Date.parse(env); return { at: Number.isFinite(at) ? at : null, by: 'DEVTEAM_MACHINE_STARTED' }; }
@@ -24276,8 +24277,12 @@ function machineStartedAt() {
       const btime = Number(/^btime (\d+)$/m.exec(fs.readFileSync('/proc/stat', 'utf8'))?.[1]);
       // each read that failed is NaN (Number(null) would be 0, a guess), which no guard below passes
       const num = (s) => (s === null || s === undefined || s === '' ? NaN : Number(s));
-      const ticks = num(processStart(1));
-      const hz = num(sh('getconf', ['CLK_TCK']));
+      // DEVTEAM_MACHINE_START_READS stands in for the two reads, a test's way to make one fail: JSON
+      // {"init": <init's start ticks>, "hz": <getconf CLK_TCK>}, null for a read that failed; a key left out is read
+      const stub = process.env.DEVTEAM_MACHINE_START_READS ? JSON.parse(process.env.DEVTEAM_MACHINE_START_READS) : {};
+      const read = (key, real) => (Object.hasOwn(stub, key) ? stub[key] : real());
+      const ticks = num(read('init', () => processStart(1)));
+      const hz = num(read('hz', () => sh('getconf', ['CLK_TCK'])));
       const at = btime * 1000 + (ticks / hz) * 1000;
       return { at: btime > 0 && ticks >= 0 && hz > 0 && Number.isFinite(at) ? Math.round(at) : null, by };
     } catch { return { at: null, by }; }
