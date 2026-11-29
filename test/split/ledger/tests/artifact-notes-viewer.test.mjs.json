@@ -3,5 +3,5 @@
   "ticket": "kit-1005-thread-view",
   "sha256": "7caeb72cdce865a444dc253793f6a44277b81f2c9b04cf6f70e500d29adad1d6",
   "source_sha256": "01925133e15a5b69f105bf16af877ee37ac3cdc3771e561be8298271b5b4ac4e",
-  "note": "Ported by kit-1005 (thread). At its merge, G4a fails until kit-1086 lands (viewer-notes: tNoteState), and the two \"the viewer:\" cases fail as on main, on the viewer harness's CSP frame-src (blocked, the supervisor's to ticket)."
+  "note": "Ported by kit-1005 (thread). At its merge, G4a fails until kit-1086 lands (viewer-notes: tNoteState), and the two \"the viewer:\" cases fail as on main, on the viewer harness's CSP frame-src (kit-1092-csp-in-the-tree)."
 }
