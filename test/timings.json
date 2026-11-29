@@ -170,6 +170,8 @@
     "test/machine.tell.test.mjs": 30.9,
     "test/memory-ceiling.test.mjs": 17.3,
     "test/merge-admin.test.mjs": 10,
+    "test/merge-pin-check-github.test.mjs": 95.6,
+    "test/merge-pin-check.test.mjs": 131.3,
     "test/metrics.test.mjs": 34.2,
     "test/model-tiers.test.mjs": 5.9,
     "test/multirepo-home.left.test.mjs": 22.7,
@@ -253,6 +255,7 @@
     "test/waits-holds.test.mjs": 48.7,
     "test/waits.test.mjs": 10.8,
     "test/worktree-tidy.test.mjs": 28.1,
+    "test/world-approval.test.mjs": 178.5,
     "test/world-contract.test.mjs": 0.3
   },
   "majors": {
@@ -425,6 +428,8 @@
       "test/machine.tell.test.mjs": 23.1,
       "test/memory-ceiling.test.mjs": 12.8,
       "test/merge-admin.test.mjs": 8.4,
+      "test/merge-pin-check-github.test.mjs": 63.8,
+      "test/merge-pin-check.test.mjs": 110.4,
       "test/metrics.test.mjs": 34.2,
       "test/model-tiers.test.mjs": 5,
       "test/multirepo-home.left.test.mjs": 19.8,
@@ -508,6 +513,7 @@
       "test/waits-holds.test.mjs": 28.4,
       "test/waits.test.mjs": 5.9,
       "test/worktree-tidy.test.mjs": 22.4,
+      "test/world-approval.test.mjs": 113,
       "test/world-contract.test.mjs": 0.3
     },
     "20": {
@@ -679,6 +685,8 @@
       "test/machine.tell.test.mjs": 26.7,
       "test/memory-ceiling.test.mjs": 8.5,
       "test/merge-admin.test.mjs": 6.2,
+      "test/merge-pin-check-github.test.mjs": 63.9,
+      "test/merge-pin-check.test.mjs": 131.3,
       "test/metrics.test.mjs": 24.4,
       "test/model-tiers.test.mjs": 5.9,
       "test/multirepo-home.left.test.mjs": 14.8,
@@ -762,6 +770,7 @@
       "test/waits-holds.test.mjs": 22.1,
       "test/waits.test.mjs": 4.3,
       "test/worktree-tidy.test.mjs": 16.2,
+      "test/world-approval.test.mjs": 129.3,
       "test/world-contract.test.mjs": 0.2
     },
     "22": {
@@ -933,6 +942,8 @@
       "test/machine.tell.test.mjs": 24.8,
       "test/memory-ceiling.test.mjs": 16.7,
       "test/merge-admin.test.mjs": 9.8,
+      "test/merge-pin-check-github.test.mjs": 89.6,
+      "test/merge-pin-check.test.mjs": 117.7,
       "test/metrics.test.mjs": 29.7,
       "test/model-tiers.test.mjs": 3.8,
       "test/multirepo-home.left.test.mjs": 15.2,
@@ -1016,6 +1027,7 @@
       "test/waits-holds.test.mjs": 35.7,
       "test/waits.test.mjs": 9.9,
       "test/worktree-tidy.test.mjs": 21.9,
+      "test/world-approval.test.mjs": 178.5,
       "test/world-contract.test.mjs": 0.3
     },
     "24": {
@@ -1187,6 +1199,8 @@
       "test/machine.tell.test.mjs": 30.9,
       "test/memory-ceiling.test.mjs": 17.3,
       "test/merge-admin.test.mjs": 10,
+      "test/merge-pin-check-github.test.mjs": 95.6,
+      "test/merge-pin-check.test.mjs": 84.1,
       "test/metrics.test.mjs": 32.4,
       "test/model-tiers.test.mjs": 5.1,
       "test/multirepo-home.left.test.mjs": 22.7,
@@ -1270,6 +1284,7 @@
       "test/waits-holds.test.mjs": 48.7,
       "test/waits.test.mjs": 10.8,
       "test/worktree-tidy.test.mjs": 28.1,
+      "test/world-approval.test.mjs": 125.2,
       "test/world-contract.test.mjs": 0.3
     }
   }

@@ -148,11 +148,12 @@ const STRICT = process.env.DEVTEAM_APPS_COMPAT_STRICT === '1';
 
 const TYPES = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', txt: 'text/plain; charset=utf-8', json: 'application/json', svg: 'image/svg+xml', png: 'image/png', ico: 'image/x-icon', webp: 'image/webp', woff2: 'font/woff2' };
 // The route's policy as apps@1 serves it: script-src 'self' plus its hashes; the browser view's style-src 'self' alone;
-// the dashboard app's routes but /browser/ also name the shell's font and icon origins (kit-1033).
+// the dashboard app's routes but /browser/ also name the shell's font and icon origins (kit-1033), and jsdelivr in
+// script-src, for the terminal's xterm.js (kit-1077).
 // The hub's adds manifest-src 'self', as the box's own hub policy has (cloud/gateway.mjs, hubCsp): its head links the manifest (kit-1008).
 const policyFor = (route, hashes, app) => [
   "default-src 'none'",
-  `script-src 'self' ${hashes.map((h) => `'${h}'`).join(' ')}`,
+  `script-src 'self' ${hashes.map((h) => `'${h}'`).join(' ')}${app === 'dashboard' && route !== '/browser/' ? ' https://cdn.jsdelivr.net' : ''}`,
   route === '/browser/' ? "style-src 'self'" : `style-src 'self' 'unsafe-inline'${app === 'dashboard' ? ' https://fonts.googleapis.com https://cdn.jsdelivr.net' : ''}`,
   route === '/browser/' ? "img-src 'none'" : "img-src 'self' data:",
   route === '/browser/' ? "font-src 'self'" : `font-src 'self'${app === 'dashboard' ? ' https://fonts.gstatic.com https://cdn.jsdelivr.net' : ''}`, "connect-src 'self'", ...(app === 'hub' ? ["manifest-src 'self'"] : []), "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'",
@@ -231,14 +232,66 @@ test('C3 each route of each built app hydrates its root view under its hashed po
   if (STRICT) assert.deepEqual(missing, [], 'DEVTEAM_APPS_COMPAT_STRICT=1: every COMPAT global is on its page');
 });
 
-// policyFor's origins are the tree's: the apps-serve policy builder's own text, run for a dashboard route, the
-// browser view and the hub, names in style-src and font-src exactly the https origins policyFor names (kit-1033)
-test("C5 policyFor names exactly the origins the tree's policy builder gives the dashboard, the browser view and the hub", () => {
+// the apps-serve policy builder's own text, from servePage.mjs between its marker lines, run on its own (C5, C6)
+const treeBuild = () => {
   const t = fs.readFileSync(path.join(ROOT, 'test', 'split', 'overlay', 'apps-serve', 'overrides', 'servePage.mjs'), 'utf8');
   const text = /\n[ \t]*\/\/ policy builder start\n([\s\S]*?)\n[ \t]*\/\/ policy builder end\n/.exec(t)?.[1];
   assert.ok(text, 'servePage.mjs has the policy builder between its marker lines');
-  const build = new Function(`${text}\nreturn build;`)();
+  return new Function(`${text}\nreturn build;`)();
+};
+
+// policyFor's origins are the tree's: the apps-serve policy builder's own text, run for a dashboard route, the
+// browser view and the hub, names in script-src, style-src and font-src exactly the https origins policyFor names
+// (kit-1033, kit-1077)
+test("C5 policyFor names exactly the origins the tree's policy builder gives the dashboard, the browser view and the hub", () => {
+  const build = treeBuild();
   const origins = (csp, n) => (csp.split(';').map((d) => d.trim().split(/\s+/)).find((d) => d[0] === n) ?? []).filter((x) => x.startsWith('https://'));
   const cases = [['dashboard', '/', build("default-src 'none'", [], false, true)], ['dashboard', '/browser/', build("default-src 'none'", [], true, false)], ['hub', '/', build("default-src 'none'", [], false, false)]];
-  for (const [a, route, tree] of cases) for (const n of ['style-src', 'font-src']) assert.deepEqual(origins(policyFor(route, [], a), n), origins(tree, n), `${a}${route}: ${n}'s origins are the tree's`);
+  for (const [a, route, tree] of cases) for (const n of ['script-src', 'style-src', 'font-src']) assert.deepEqual(origins(policyFor(route, [], a), n), origins(tree, n), `${a}${route}: ${n}'s origins are the tree's`);
+});
+
+// The terminal's xterm.js, as index.html pins it (TERM_LIB: the jsdelivr URL and its integrity), and its CSS, loaded
+// as index.html's termLib() loads them, under the tree's dashboard policy (the builder's own text, the flag set, on
+// the dashboard's base) and under policyFor's for the dashboard's /: no violation, and Terminal is defined (kit-1077).
+// It needs the network (jsdelivr), as C3 does for the shell's fonts.
+test("C6 index.html's xterm.js loads, integrity-checked, under the tree's dashboard policy and policyFor's, with no violation", { skip: canDrive ? false : 'no Chrome here', timeout: 60000 }, async (t) => {
+  const page = fs.readFileSync(path.join(ROOT, 'docs', 'devteam', 'dashboard', 'index.html'), 'utf8');
+  const m = /\nconst TERM_LIB = \{\n {2}js: '([^']+)', jsSri: '([^']+)',\n {2}css: '([^']+)', cssSri: '([^']+)',/.exec(page);
+  assert.ok(m, "index.html's TERM_LIB names xterm.js and its CSS, each with its integrity");
+  const [, js, jsSri, css, cssSri] = m;
+  assert.match(js, /^https:\/\/cdn\.jsdelivr\.net\/npm\/@xterm\/xterm@5\.5\.0\/lib\/xterm\.js$/, 'TERM_LIB.js is @xterm/xterm@5.5.0 from jsdelivr');
+  assert.match(jsSri, /^sha384-[A-Za-z0-9+/]{64}$/, "TERM_LIB.jsSri is a sha384 integrity");
+  const policies = {
+    tree: treeBuild()(`frame-src 'self'; frame-ancestors 'self' http://127.0.0.1:1`, [], false, true),
+    policyFor: policyFor('/', [], 'dashboard'),
+  };
+  const html = `<!doctype html><meta charset="utf-8"><title>term</title><link rel="stylesheet" href="${css}" integrity="${cssSri}" crossorigin="anonymous"><script src="${js}" integrity="${jsSri}" crossorigin="anonymous"></script>`;
+  const server = http.createServer((req, res) => {
+    const csp = policies[new URL(req.url, 'http://x').pathname.slice(1)];
+    if (!csp) { res.writeHead(404, { 'content-type': TYPES.txt }); res.end('not found'); return; }
+    res.writeHead(200, { 'content-type': TYPES.html, 'content-security-policy': csp });
+    res.end(html);
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const later = cleanup(t);
+  later(() => new Promise((r) => server.close(r)));
+  const chrome = await openChrome();
+  later(() => chrome.close());
+  for (const name of Object.keys(policies)) {
+    const p = await chrome.newPage();
+    later(() => p.close());
+    await p.send('Page.enable');
+    await p.send('Runtime.enable');
+    await p.send('Page.addScriptToEvaluateOnNewDocument', { source: WATCH });
+    await p.send('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/${name}` });
+    // done once Terminal is defined or a violation is seen, within 15 s
+    let state = null;
+    for (let i = 0; i < 150; i++) {
+      try { state = await p.ev("({ term: typeof globalThis.Terminal, cspv: window.__cspv ?? null, ready: document.readyState })"); } catch {}
+      if (state && state.ready === 'complete' && (state.term === 'function' || state.cspv?.length)) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.deepEqual(state?.cspv, [], `${name}: no policy violation (${policies[name]})`);
+    assert.equal(state?.term, 'function', `${name}: xterm.js loaded and defined Terminal`);
+  }
 });
