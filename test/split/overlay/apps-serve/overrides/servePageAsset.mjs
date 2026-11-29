@@ -7,15 +7,15 @@
 // path, under the hub's / policy (startHub's, built here from PORT_RANGE) with the route's hashes. The
 // browser view: only /_next/…, never a page. A route with no good hashes entry is a 500, through
 // serveAppFiles; with no build it serves 404s. The dashboard's style-src (and font-src where it has one)
-// also names the shell's font and icon origins (kit-1033).
+// also names the shell's font and icon origins (kit-1033), and its script-src jsdelivr for the terminal's xterm.js (kit-1077).
 function servePageAsset(req, res, server) {
   if (req.method !== 'GET' && req.method !== 'HEAD') return DASH_NEXT;
   // policy builder start
   // base with script-src 'self' plus the hashes, style-src with 'self' first ('self' alone for the
   // browser view), each appended if absent; under default-src 'none', font-src 'self' and img-src
   // 'self' data: appended if absent, but never on the browser view; a dashboard route's style-src, and its
-  // font-src where it has one, also name the shell's font and icon origins (kit-1033)
-  const ORIGINS = { 'style-src': ['https://fonts.googleapis.com', 'https://cdn.jsdelivr.net'], 'font-src': ['https://fonts.gstatic.com', 'https://cdn.jsdelivr.net'] };
+  // font-src where it has one, also name the shell's font and icon origins (kit-1033); its script-src, jsdelivr for xterm.js (kit-1077)
+  const ORIGINS = { 'style-src': ['https://fonts.googleapis.com', 'https://cdn.jsdelivr.net'], 'font-src': ['https://fonts.gstatic.com', 'https://cdn.jsdelivr.net'], 'script-src': ['https://cdn.jsdelivr.net'] };
   const build = (base, hashes, browser, dashboard = false) => {
     const ds = base.split(';').map((d) => d.trim()).filter(Boolean);
     const has = (n) => ds.some((d) => d.split(/\s+/)[0] === n);
