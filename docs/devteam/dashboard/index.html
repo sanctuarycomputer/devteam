@@ -1574,7 +1574,7 @@ html.th-term #th-pane { flex: 1; min-height: 0; display: flex; flex-direction: c
      the Inbox (kit-100 spec §2.1: the one element, its children and ids kept, shown only on the Inbox tab) -->
 <aside class="threads" id="threads" aria-label="Threads">
   <div class="threads-head"><div id="th-tabs"></div><span class="end"><button type="button" class="ghost icon-btn" id="tl-pinbtn" aria-pressed="false" aria-label="Pin" title="Point at something to start a thread: for a phone, or for a long look around"><i class="icon-map-pin" aria-hidden="true"></i></button><button type="button" class="ghost icon-btn" data-tl-new aria-label="New thread" title="New thread"><i class="icon-plus" aria-hidden="true"></i></button><button type="button" class="ghost icon-btn" id="th-close" aria-label="Close Threads"><i class="icon-x" aria-hidden="true"></i></button></span></div>
-  <div class="threads-body" id="th-body"><div id="th-pane"></div><div id="th-card-slot" class="no-shell"></div><div id="th-inbox" class="th-inbox" hidden>
+  <div class="threads-body" id="th-body" role="tabpanel"><div id="th-pane"></div><div id="th-card-slot" class="no-shell"></div><div id="th-inbox" class="th-inbox" hidden>
     <div id="ask-inbox"></div>
     <div id="questions"></div>
     <details class="answered" id="answered-wrap"><summary id="answered-sum">Answered</summary><div id="answered"></div></details>
@@ -11227,8 +11227,6 @@ document.addEventListener('click', (e) => {
   // at 900px and below the panel covers the page: Pin closes it first, so there is a page to point at
   if (e.target.closest('#tl-pinbtn')) { if (!TL.pin && TH.th && innerWidth <= 900) thGo({}); return void tlPinMode(!TL.pin); }
   if (e.target.closest('#th-close')) return void thGo({ focus: true });
-  const thf = e.target.closest('[data-thf]');
-  if (thf) return void thGo({ th: thf.dataset.thf, focus: true });
   if (e.target.closest('[data-tl-close]')) return void tlClose();
   if (e.target.closest('[data-tl-send]')) return void tlSend();
 });
@@ -11352,12 +11350,14 @@ function thListHtml() {
   const open = TL.threads.filter((t) => t.status === 'open').sort((a, b) => b.activity_at.localeCompare(a.activity_at));
   const resolved = TL.threads.filter((t) => t.status === 'resolved').sort((a, b) => (b.resolved_at || '').localeCompare(a.resolved_at || '')).slice(0, 50);
   const nums = new Map(tPins(TL.threads).flatMap((g) => g.ids.map((id) => [id, g.n])));
-  const seg = `<div class="th-filter"><span class="seg" role="group" aria-label="Which threads">${[['open', 'Open', open.length], ['resolved', 'Resolved', resolved.length]].map(([k, w, n]) => `<button type="button" data-thf="${k}" aria-pressed="${k === which}">${w} <span class="n">${n}</span></button>`).join('')}</span></div>`;
+  // a sub tab bar (dashboard-shell@3), each tab keeping its data-thf hook; the list is its tab panel, th-list
+  const thfTabs = [{ id: 'open', label: 'Open', count: open.length }, { id: 'resolved', label: 'Resolved', count: resolved.length }];
+  const seg = `<div class="th-filter">${tabBar({ tabs: thfTabs, selected: which, panel: 'th-list', size: 'sub' }).replace(/ data-tab="(open|resolved)"/g, ' data-tab="$1" data-thf="$1"')}</div>`;
   const rows = which === 'open' ? open : resolved;
   const body = !TL.have ? '<p class="empty">Reading the threads…</p>'
     : rows.length ? `<ul class="thread-list" id="tl-list">${rows.map((t) => thRow(t, nums)).join('')}</ul>`
     : empty('None');
-  return `<div id="ask-threads"></div>${seg}${body}`;
+  return `<div id="ask-threads"></div>${seg}${tabPanel({ panel: 'th-list', tabs: thfTabs, selected: which }, body)}`;
 }
 // The Inbox tab (kit-100 spec §2.2), first: its count is the Inbox's (red, by a page rule: not `waiting`); its pane
 // is empty, since #th-inbox, which render() fills, is shown by thDraw, so a throw here can't hide the Inbox. In the
@@ -11400,12 +11400,16 @@ function thDraw({ view = false } = {}) {
   // refusal hides them); open and resolved, or none, Threads
   const off = termTabsOff();
   const sel = TH.th === 'inbox' || (isTermTab(TH.th) && !off) ? TH.th : 'threads';
-  const th = tabBar({ tabs: threadsTabs.list().filter((t) => !(off && isTermTab(t.id))).map((t) => ({ ...t, waiting: t.id === 'threads' })), selected: sel });
+  const list = threadsTabs.list().filter((t) => !(off && isTermTab(t.id))).map((t) => ({ ...t, waiting: t.id === 'threads' }));
+  const th = tabBar({ tabs: list, selected: sel, panel: 'th-body' });
   if (th !== TH.tabs && (view || !tlHeld(tabs))) {
     TH.tabs = th;
     tabs.innerHTML = th;
     for (const [id, title] of Object.entries(TH_TITLES)) tabs.querySelector(`[data-tab="${id}"]`)?.setAttribute('title', title);
   }
+  // #th-body (the pane, the card slot, the Inbox) is the bar's one tab panel: static, so labelled here on each draw
+  const body = $('th-body'), lab = `tab-th-body-${tabSelected(list, sel)}`;
+  if (body && body.getAttribute('aria-labelledby') !== lab) body.setAttribute('aria-labelledby', lab);
   let html = '';
   if (sel === 'threads') try { html = thListHtml(); } catch (e) { console.error(e); html = `error: ${e}`; }
   const key = `${sel}:${html}`;
@@ -11422,6 +11426,8 @@ function thDraw({ view = false } = {}) {
 }
 // Choosing a tab is a Threads change (kit-100 spec §2.2): Inbox gives th=inbox, Threads th=open; an in-panel t is
 // dropped either way (thGo keeps a floating one).
+// Open and Resolved (a sub bar in the pane): a choice is thGo's, a new entry, or under a peek the stamp's page replaced
+bindTabBar($('th-pane'), { onSelect: (id) => { thSync(); if ((id === 'open' || id === 'resolved') && id !== (TH.th === 'resolved' ? 'resolved' : 'open')) thGo({ th: id, focus: true }); } });
 bindTabBar($('th-tabs'), { onSelect: (id) => { thSync(); const at = TH.th === 'inbox' || isTermTab(TH.th) ? TH.th : 'threads'; if (id !== at) thGo({ th: id === 'threads' ? 'open' : id, focus: 'tab' }); } });
 // The page head in force: the entry's own, or under a link head (a peek, the viewer, a preview, a review,
 // talk/) the page head under it, history.state.page.
