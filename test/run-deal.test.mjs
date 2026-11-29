@@ -2,6 +2,7 @@
 // m-20261129-140757176): it weighs the section's 90th percentile, so unweighed heavy files no longer
 // land together on one shard, and a sharded run names its unweighed files once, after the summary.
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -62,4 +63,27 @@ test('the estimate is named in a comment', () => {
   assert.ok(at > 0);
   const before = src.slice(0, at).split('\n').slice(-6).join('\n');
   assert.match(before, /^\/\/.*\b90th percentile\b/im, 'a comment above weightsFor names the 90th percentile');
+});
+
+// A sharded run prints, once, after the summary, the files of its shard with no time.
+test('a sharded run names its unweighed files once', (t) => {
+  const dir = root(t, ['a', 'b', 'c'], { files: T({ a: 1 }), majors: { [String(R.nodeMajor())]: T({ a: 1 }) } });
+  fs.copyFileSync(path.join(testDir, 'run.mjs'), path.join(dir, 'test', 'run.mjs'));
+  const shared = fresh('shared');
+  t.after(() => fs.rmSync(shared, { recursive: true, force: true }));
+  const env = { ...process.env, DEVTEAM_TEST_SHARED_TMP: shared };
+  const run = (args) => spawnSync(process.execPath, [path.join(dir, 'test', 'run.mjs'), ...args], { cwd: dir, encoding: 'utf8', timeout: 120000, env });
+  const r = run(['--shard', '1/1', '--repeat', '2']);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const lines = r.stdout.split('\n').filter((l) => /^unweighed\b/.test(l));
+  assert.deepEqual(lines, [`unweighed on Node ${R.nodeMajor()} (no time in test/timings.json; dealt by an estimate): test/b.test.mjs, test/c.test.mjs`], r.stdout);
+  assert.ok(r.stdout.indexOf(lines[0]) > r.stdout.indexOf('\nsummary: '), 'after the summary');
+  const all = run(['--shard', '1/1', 'test/a.test.mjs']);
+  assert.equal(all.status, 0, all.stderr);
+  assert.match(all.stdout, new RegExp(`^unweighed on Node ${R.nodeMajor()}: none$`, 'm'));
+  const plain = run(['test/a.test.mjs', 'test/b.test.mjs']);
+  assert.equal(plain.status, 0, plain.stderr);
+  assert.doesNotMatch(plain.stdout, /^unweighed\b/m, 'no --shard: no deal, no line');
+  const list = run(['--list', '--shard', '1/1']);
+  assert.doesNotMatch(list.stdout, /^unweighed\b/m, '--list prints only the plan');
 });
