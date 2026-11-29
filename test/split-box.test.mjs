@@ -32,10 +32,12 @@ const KIT_CLI = '/opt/devteam/kit/scripts/devteam.mjs';
 const KIT_ENTRY = '/opt/devteam/kit/scripts/cli.mjs';
 // kit-963's step, as test/dockerfile-alpha.test.mjs reads it (kit-1059 reworks it: never this area's)
 const ALPHA = 'node /opt/devteam/kit/scripts/devteam.mjs package install --version "$DEVTEAM_RELEASE" --into /opt/devteam/alpha --source github';
-const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(GIT_|DEVTEAM_|NODE_TEST_CONTEXT$|npm_config_)/i.test(k)));
+const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(GIT_|DEVTEAM_|TMUX|NODE_TEST_CONTEXT$|npm_config_)/i.test(k)));
 const run = (cmd, args, o = {}) => spawnSync(cmd, args, { encoding: 'utf8', env, maxBuffer: 1 << 28, timeout: 240e3, ...o });
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'split-box-'));
 after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+// every child runs with a scratch HOME: never the real one (task-1 T1-5)
+env.HOME = tmp;
 let n = 0;
 const scratch = (name) => { const d = path.join(tmp, `${++n}-${name}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
@@ -62,10 +64,11 @@ function drift(patch) {
   const file = PATCHES[patch];
   const stale = (report.stale ?? []).find((s) => s.area === AREA && s.name === `patches/${patch}`) ?? (report.stale ?? []).find((s) => s.area === AREA && String(s.name).endsWith(patch));
   if (!stale) return null;
-  const want = /^index ([0-9a-f]{40})\.\./m.exec(fs.readFileSync(path.join(splitDir, 'overlay', AREA, 'patches', patch), 'utf8'))?.[1];
+  const want = /^index ([0-9a-f]{7,40})\.\./m.exec(fs.readFileSync(path.join(splitDir, 'overlay', AREA, 'patches', patch), 'utf8'))?.[1];
+  if (!want) return null; // no base to compare: stale is a failure, never a skip (task-1 T1-3)
   const b = base(file);
   if (b === null) return `${file}: the earlier area's patch no longer applies to main's file`;
-  return blob(b) !== want ? `${file} drifted on main under patches/${patch} (base ${want?.slice(0, 12)}, now ${blob(b).slice(0, 12)}); remake the patch from main's file` : null;
+  return !blob(b).startsWith(want) ? `${file} drifted on main under patches/${patch} (base ${want?.slice(0, 12)}, now ${blob(b).slice(0, 12)}); remake the patch from main's file` : null;
 }
 const skipFor = (patch) => drift(patch) ?? false;
 
@@ -108,7 +111,8 @@ const heredoc = (src, dest) => {
 };
 
 test('B1: the package-box area is applied whole, each patch after the earlier area\'s to its file, with no conflict and nothing of it stale', (t) => {
-  assert.equal(made.status, 0, `split: ${made.stderr.slice(0, 2000)}`);
+  const killed = made.error ? `${made.error.code ?? made.error.message}${made.signal ? ` (${made.signal}: past the split's 240 s timeout, a loaded box?)` : ''}; ` : '';
+  assert.equal(made.status, 0, `split: ${killed}${made.stderr.slice(0, 2000)}`);
   const mine = applied.filter((a) => a.area === AREA).map((a) => `${a.kind} ${a.name}`);
   const drifted = Object.keys(PATCHES).map(drift).filter(Boolean);
   if (drifted.length) return void t.skip(drifted.join('; '));
@@ -211,6 +215,9 @@ const CASES = [
   ['provenance_ok false: the kit', { alpha: L2, edit: (a) => { const f = path.join(a, 'verified.json'); fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), provenance_ok: false })); } }, 'v1.0.0', KIT_ENTRY, "the image's kit cli", /does not say both checks passed/],
   ['a verified.json that is not JSON: the kit', { alpha: L2, edit: (a) => fs.writeFileSync(path.join(a, 'verified.json'), '{"v": 1,') }, 'v1.0.0', KIT_ENTRY, "the image's kit cli", /verified\.json: /],
   ['another package\'s install: the kit', { alpha: L2, edit: (a) => { const f = path.join(a, 'verified.json'); fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), name: 'devteam-other' })); } }, 'v1.0.0', KIT_ENTRY, "the image's kit cli", /names "devteam-other"/],
+  ['a verified.json of another version of the record (v 2): the kit', { alpha: L2, edit: (a) => { const f = path.join(a, 'verified.json'); fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), v: 2 })); } }, 'v1.0.0', KIT_ENTRY, "the image's kit cli", /does not say both checks passed/],
+  ['integrity_ok false: the kit', { alpha: L2, edit: (a) => { const f = path.join(a, 'verified.json'); fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), integrity_ok: false })); } }, 'v1.0.0', KIT_ENTRY, "the image's kit cli", /does not say both checks passed/],
+  ['a layout this image doesn\'t know (3): the kit', { alpha: L2, edit: (a) => { const f = path.join(a, 'verified.json'); fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), layout: 3 })); } }, 'v1.0.0', KIT_ENTRY, "the image's kit cli", /layout is 3/],
   ['a layout-2 install with no cli.mjs: the kit', { alpha: L2, edit: (a) => fs.rmSync(path.join(a, 'node_modules', NAME, 'docs', 'devteam', 'scripts', 'cli.mjs')) }, 'v1.0.0', KIT_ENTRY, "the image's kit cli", /no .*cli\.mjs/],
   ['a cli.mjs that links out of the install: the kit', { alpha: L2, edit: (a) => { const f = path.join(a, 'node_modules', NAME, 'docs', 'devteam', 'scripts', 'cli.mjs'); fs.rmSync(f); fs.symlinkSync(path.join(a, '..', 'kit', 'scripts', 'devteam.mjs'), f); } }, 'v1.0.0', KIT_ENTRY, "the image's kit cli", /is not a file inside the install/],
 ];
@@ -262,6 +269,7 @@ test('B4b: its from-the-install check passes only when cli.mjs names the install
   const argv = ['/usr/local/bin/node', '/opt/devteam/cli.mjs', 'hub'];
   assert.deepEqual(boxImageCheck('from_install_in', { argv, linkTo: CLI_L2, alpha: true }), { status: 0, out: CLI_L2 }, 'an install: the link names it');
   assert.equal(boxImageCheck('from_install_in', { argv, linkTo: KIT_CLI, alpha: true }).status, 1, 'an install, but the link names the kit');
+  assert.equal(boxImageCheck('from_install_in', { argv, linkTo: `/opt/devteam/alpha/node_modules/${NAME}/docs/devteam/scripts/gone.mjs`, alpha: true }).status, 1, 'an install, but the link names no file in it (task-3 T3-1)');
   assert.deepEqual(boxImageCheck('from_install_in', { argv, linkTo: KIT_ENTRY }), { status: 0, out: KIT_ENTRY }, 'no install: the kit\'s cli.mjs');
   assert.equal(boxImageCheck('from_install_in', { argv, linkTo: KIT_CLI }).status, 1, 'no install, a kit with cli.mjs, but the link names its devteam.mjs');
   assert.deepEqual(boxImageCheck('from_install_in', { argv, linkTo: KIT_CLI, kitCli: false }), { status: 0, out: KIT_CLI }, 'no install, a kit with no cli.mjs: its devteam.mjs');
@@ -278,14 +286,16 @@ test('B4c: the hub step runs both checks and the gateway\'s DEVTEAM_HUB_APP; not
   const b = base('.github/workflows/box-image.yml');
   assert.ok(b !== null, 'apps-serve\'s patch applies to main\'s box-image.yml');
   const code = (s) => s.split('\n').filter((l) => !/^\s*#/.test(l));
-  const added = new Set(code(y).filter((l) => !code(b).includes(l)));
-  const removed = code(b).filter((l) => !code(y).includes(l));
+  // each line with its count, so a removed copy of a repeated line shows (task-1 T1-2)
+  const less = (xs, ys) => { const left = new Map(); for (const l of ys) left.set(l, (left.get(l) ?? 0) + 1); return xs.filter((l) => { const k = left.get(l) ?? 0; if (k) left.set(l, k - 1); return !k; }); };
+  const added = less(code(y), code(b));
+  const removed = less(code(b), code(y));
   assert.deepEqual(removed.map((l) => l.trim()), [
     '[ "${argv[1]:-}" = /opt/devteam/kit/scripts/devteam.mjs ] && [ "${argv[2]:-}" = hub ] || return 1',
     "- name: the image's hub answers, in window home:hub, from the image's kit",
     'HUBPID=$(holder) || { echo "4320\'s holder is not the image\'s hub"; exit 1; }',
   ], 'only the holder check, the step\'s name and its message change');
-  assert.deepEqual([...added].map((l) => l.trim()), [
+  assert.deepEqual(added.map((l) => l.trim()), [
     '[ "${argv[1]:-}" = /opt/devteam/cli.mjs ] && [ "${argv[2]:-}" = hub ] || return 1',
     'from_install_in() {',
     'local real',
@@ -308,6 +318,7 @@ test('B4c: the hub step runs both checks and the gateway\'s DEVTEAM_HUB_APP; not
     'GWPID=$(docker exec box pgrep -o -f \'gateway.mjs serve\') || { echo "no gateway process"; exit 1; }',
     'GWENV=$(docker exec -u gw box cat "/proc/$GWPID/environ" | tr \'\\0\' \'\\n\')',
     `grep -qxF 'DEVTEAM_HUB_APP=${HUB_APP}' <<<"$GWENV" || { echo "the gateway has no DEVTEAM_HUB_APP of the install's hub app"; exit 1; }`,
+    '}', // from_install_in's closing brace: counted, it is new (the old set compare dropped it, as one is in the file already)
   ], 'and only these lines are new');
 });
 
