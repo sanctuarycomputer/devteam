@@ -137,7 +137,7 @@ test('each blocked item names the question holding it', { timeout: 300000 }, asy
   F.sup(['feature', 'add', 'hb-work', '--json', JSON.stringify({ title: 'HB', goals: [F.goal], stories: [{ id: 'HB-S1', text: 'x', release: 'v1.0.0' }] })]);
   for (const id of ['app-01-a', 'app-02-b', 'app-03-c', 'app-04-d']) tk(id, 'hb-work', 'HB-S1');
   // a ticket on a second goal, to park (P1-4)
-  const g2 = F.sup(['goal', 'add', '--title', 'Other', '--outcome', 'admins pay alone', '--measure', 'self-serve share', '--target', '80', '--unit', '%', '--direction', 'up', '--source', 'prod', '--check', 'echo 5', '--horizon', '2027-03-31', '--non-goals', 'enterprise invoicing', '--preconditions', 'cards work', 'prices defined', '--priority', '3']);
+  const g2 = F.sup(['goal', 'add', '--title', 'Other', '--outcome', 'admins pay alone', '--measure', 'self-serve share', '--target', '80', '--unit', '%', '--direction', 'up', '--source', 'prod', '--check', 'echo 5', '--horizon', '2027-03-31', '--non-goals', 'enterprise invoicing', '--preconditions', 'cards work', 'prices defined', '--priority', '3', '--from', F.goal]);
   F.sup(['feature', 'add', 'hb-other', '--json', JSON.stringify({ title: 'HB other', goals: [g2], stories: [{ id: 'HB-S2', text: 'y', release: 'v1.0.0' }] })]);
   tk('app-05-e', 'hb-other', 'HB-S2');
 
@@ -480,7 +480,7 @@ test('every kit setting, grouped, named, with no secret shown', { timeout: 30000
     'sensor_scrub',
   ]);
   // kit-162 moved `recurring` out of SETTINGS_DEFAULTS into project/recurring.json: one fewer than main's count
-  assert.equal(union.size, 63, 'every setting the kit reads, 63 today (kit-103: responder, responder_command; kit-288: next_move_owed_minutes, next_move_stall_hours; kit-109: session_threads; kit-953: package_name, alpha; kit-1050: package_source; owner_absence_days; ack_budget; reply_slow_seconds, supervisor_reply_slow_seconds, reply_slow_turns, handoff_slow_minutes)');
+  assert.equal(union.size, 64, 'every setting the kit reads, 64 today (kit-103: responder, responder_command; kit-288: next_move_owed_minutes, next_move_stall_hours; kit-109: session_threads; kit-953: package_name, alpha; kit-1050: package_source; owner_absence_days; ack_budget; standing_high_hours; reply_slow_seconds, supervisor_reply_slow_seconds, reply_slow_turns, handoff_slow_minutes)');
   // every direct read names a key in the union (spec §6, F3-3: its reach)
   const reads = [...src.matchAll(/loadSettings\(\)\.([a-z_]+)/g), ...src.matchAll(/settingsAt\([^)]*\)\??\.([a-z_]+)/g)].map((m) => m[1]);
   assert.ok(reads.length > 50, `the read sites found (${reads.length})`);
@@ -537,7 +537,7 @@ test('every kit setting, grouped, named, with no secret shown', { timeout: 30000
   const all = data(F).settings_all;
   assert.ok(Array.isArray(all), 'settings_all');
   // keys
-  assert.equal(all.length, 63);
+  assert.equal(all.length, 64);
   assert.deepEqual(new Set(all.map((e) => e.key)), union);
   // order: each group once, in the page's order
   const groups = all.map((e) => e.group).filter((g, i, a) => g !== a[i - 1]);
@@ -545,7 +545,7 @@ test('every kit setting, grouped, named, with no secret shown', { timeout: 30000
   // the show kinds (F3-4)
   const kinds = {};
   for (const e of all) kinds[e.shown] = (kinds[e.shown] ?? 0) + 1;
-  assert.deepEqual(kinds, { value: 46, hidden: 7, names: 7, count: 3 }); // kit-162: recurring left SETTINGS_DEFAULTS (it was a names kind)
+  assert.deepEqual(kinds, { value: 47, hidden: 7, names: 7, count: 3 }); // kit-162: recurring left SETTINGS_DEFAULTS (it was a names kind)
   for (const e of all) {
     for (const f of ['key', 'group', 'name', 'description', 'shown', 'value', 'set', 'default', 'owner_only']) assert.ok(f in e, `${e.key} has ${f}`);
     assert.equal(e.set, mainKeys.has(e.key), `${e.key}: set is whether main's file has it`);

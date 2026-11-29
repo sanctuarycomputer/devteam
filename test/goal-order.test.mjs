@@ -15,7 +15,8 @@ const SUP = { DEVTEAM_ROLE: 'supervisor' };
 // Goals with priorities 1..n, the last two approved (ready); the rest are drafts.
 function goals(F, titles) {
   const { old, ok } = F;
-  const ids = titles.map((t, i) => ok(old, ['goal', 'add', '--title', t, '--outcome', `${t} holds`, '--measure', 'gaps', '--target', '0', '--unit', 'gaps', '--direction', 'down', '--source', 'repo', '--check', 'echo 3', '--non-goals', 'none', '--preconditions', 'a', '--priority', String(i + 1)], SUP).split('\n')[0].trim());
+  const O = ok(old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from'], SUP).split('\n')[0].trim();
+  const ids = titles.map((t, i) => ok(old, ['goal', 'add', '--title', t, '--outcome', `${t} holds`, '--measure', 'gaps', '--target', '0', '--unit', 'gaps', '--direction', 'down', '--source', 'repo', '--check', 'echo 3', '--non-goals', 'none', '--preconditions', 'a', '--priority', String(i + 1), '--from', O], SUP).split('\n')[0].trim());
   for (const id of ids.slice(-2)) ok(old, ['goal', 'decide', id, 'approve', '--force']);
   return ids;
 }
@@ -108,7 +109,8 @@ test('the goals left out: ties keep the order they were made in, a goal with no 
   const F = fleetFixture('goal-order-rest');
   const { old, ok, run } = F;
   try {
-    const mk = (title, p) => firstId(ok(old, ['goal', 'add', '--title', title, ...(p ? ['--priority', String(p)] : [])], SUP));
+    const O = ok(old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from'], SUP).split('\n')[0].trim();
+    const mk = (title, p) => firstId(ok(old, ['goal', 'add', '--title', title, ...(p ? ['--priority', String(p)] : []), '--from', O], SUP));
     const A = mk('Alpha', 1);
     const T1 = mk('Tie first', 2);
     const T2 = mk('Tie second', 2);
@@ -133,7 +135,7 @@ test('one goal-change question proposes a whole order, and goal order --approved
     const [A, B, C, D] = goals(F, ['Alpha', 'Bravo', 'Charlie', 'Delta']);
     const M = goals(F, ['Met one'])[0];
     ok(old, ['goal', 'status', M, 'met', '--force']);
-    const ask = (order, more = []) => run(old, ['ask', '--class', 'goal-change', '--question', 'Put the goals in this order?', '--context', 'You said Delta first.', '--order', JSON.stringify(order), '--recommendation', 'Yes, this order', '--stake', '2', '--urgency', '1', ...more], SUP);
+    const ask = (order, more = []) => run(old, ['ask', '--class', 'goal-change', '--question', 'Put the goals in this order?', '--context', 'You said Delta first.', '--order', JSON.stringify(order), '--recommendation', 'Yes, this order', '--stake', '2', '--urgency', '1', '--from', A, ...more], SUP);
     // a question asked again after the owner's answer says what changed (the kit refuses a repeat otherwise)
     let n = 0;
     const asked = (order) => { const r = ask(order, n++ ? ['--new-because', `the owner asked for another order (${n})`] : []); assert.equal(r.status, 0, r.err); assert.doesNotMatch(r.err, /names no --goal|names a kit id/, 'no warning for the order the kit wrote'); return firstId(r.out); };
@@ -172,7 +174,7 @@ test('one goal-change question proposes a whole order, and goal order --approved
     ok(old, ['goal', 'order', D, C, A, '--approved', Q2], SUP);
     assert.deepEqual(prios(F, [D, C, A, B]), [1, 2, 3, 4]);
     // a goal added later, at the top, doesn't undo the applied order on a later read
-    const E = firstId(ok(old, ['goal', 'add', '--title', 'Echo', '--priority', '1'], SUP));
+    const E = firstId(ok(old, ['goal', 'add', '--title', 'Echo', '--priority', '1', '--from', A], SUP));
     assert.deepEqual(prios(F, [D, C, A, B]), [1, 2, 3, 4], 'the order stays as applied');
     assert.equal(prio(F, E), 1);
     const added = lines(F).slice(before).filter((l) => l.id !== E);
@@ -271,7 +273,7 @@ test('an order counts only as the owner read it: the context, live goals, once',
   try {
     const [A, B, C, D] = goals(F, ['Alpha', 'Bravo', 'Charlie', 'Delta']);
     let n = 0;
-    const asked = (order, context = 'You said so.') => firstId(ok(old, ['ask', '--class', 'goal-change', '--question', 'Put the goals in this order?', '--context', context, '--order', JSON.stringify(order), '--recommendation', 'Yes, this order', '--stake', '2', '--urgency', '1', ...(n++ ? ['--new-because', `another order (${n})`] : [])], SUP));
+    const asked = (order, context = 'You said so.') => firstId(ok(old, ['ask', '--class', 'goal-change', '--question', 'Put the goals in this order?', '--context', context, '--order', JSON.stringify(order), '--recommendation', 'Yes, this order', '--stake', '2', '--urgency', '1', '--from', A, ...(n++ ? ['--new-because', `another order (${n})`] : [])], SUP));
     const yes = (q) => ok(old, ['answer', q, 'Yes, this order']);
     const hand = (lines) => fs.appendFileSync(supLog(F), lines.map((o) => line({ type: 'goal', op: 'set', at: new Date().toISOString(), by: 'supervisor', ...o })).join(''));
     const ignored = () => run(old, ['log-check']).out;
@@ -392,7 +394,8 @@ test('the dashboard posts a goal order as the owner; the hub does not take one',
   const env = { ...process.env, DEVTEAM_HUB_PORT: String(hub), DEVTEAM_PORT_BASE: String(PORTS + 1), CLAUDE_CONFIG_DIR: path.join(base, 'claude'), CODEX_HOME: path.join(base, 'codex') };
   const root = bareProject(base, 'goal-order');
   const dt = (args, role = {}) => spawnSync(process.execPath, [path.join(root, 'docs/devteam/scripts/devteam.mjs'), ...args], { cwd: root, env: { ...env, ...role }, encoding: 'utf8' });
-  const mk = (title, p) => { const r = dt(['goal', 'add', '--title', title, '--priority', String(p)], SUP); assert.equal(r.status, 0, r.stderr); return firstId(r.stdout); };
+  const O = dt(['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from'], SUP).stdout.split('\n')[0].trim();
+  const mk = (title, p) => { const r = dt(['goal', 'add', '--title', title, '--priority', String(p), '--from', O], SUP); assert.equal(r.status, 0, r.stderr); return firstId(r.stdout); };
   const [A, B] = [mk('Alpha', 1), mk('Bravo', 2)];
   const { dash, port } = await dashboardOnFreePort(root, env);
   t.after(() => dash.stop());

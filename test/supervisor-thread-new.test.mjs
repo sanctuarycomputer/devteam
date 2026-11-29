@@ -196,7 +196,8 @@ test('kit-108 A7: a hand-written supervisor thread line that is born resolved (o
 test('kit-108 A8: a reply to an owed owner turn is never refused, whatever it names', () => {
   const F = threadsFixture('sup-thread-a8');
   try {
-    const other = F.sup(['goal', 'add', '--title', 'Other', '--outcome', 'o', '--measure', 'm', '--target', '1', '--unit', '%', '--direction', 'up', '--source', 'prod', '--check', 'echo 1', '--horizon', '2027-03-31', '--non-goals', 'n', '--preconditions', 'p', '--priority', '2']);
+    const O = F.sup(['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from']).split('\n')[0].trim();
+    const other = F.sup(['goal', 'add', '--title', 'Other', '--outcome', 'o', '--measure', 'm', '--target', '1', '--unit', '%', '--direction', 'up', '--source', 'prod', '--check', 'echo 1', '--horizon', '2027-03-31', '--non-goals', 'n', '--preconditions', 'p', '--priority', '2', '--from', O]);
     const T = F.owner(['thread', 'new', 'What about the EU?', '--title', 'EU']).split('\n')[0];
     const u = F.sup(['thread', 'reply', T, 'That is on the other goal.', '--refs', `goal:${other}`]).split('\n')[0];
     assert.match(u, /^u-.*-supervisor$/);
@@ -252,7 +253,7 @@ test('kit-108 A11: an unsolicited turn naming a question or goal off the thread\
     const said = F.fails(['thread', 'reply', T, 'About sales.', '--refs', `question:${Qx}`], F.SUP);
     assert.match(said, new RegExp(`question:${Qx} is off this thread's subject`));
     for (const r of REMEDIES) assert.match(said, r);
-    const other = F.sup(['goal', 'add', '--title', 'Other', '--outcome', 'o', '--measure', 'm', '--target', '1', '--unit', '%', '--direction', 'up', '--source', 'prod', '--check', 'echo 1', '--horizon', '2027-03-31', '--non-goals', 'n', '--preconditions', 'p', '--priority', '2']);
+    const other = F.sup(['goal', 'add', '--title', 'Other', '--outcome', 'o', '--measure', 'm', '--target', '1', '--unit', '%', '--direction', 'up', '--source', 'prod', '--check', 'echo 1', '--horizon', '2027-03-31', '--non-goals', 'n', '--preconditions', 'p', '--priority', '2', '--from', Q]);
     assert.match(F.fails(['thread', 'reply', T, 'About the other goal.', '--refs', `goal:${other}`], F.SUP), new RegExp(`goal:${other} is off this thread's subject`));
     const u = F.sup(['thread', 'reply', T, 'About the other goal.', '--refs', `goal:${other}`, '--off-subject', 'at my cap; nearest thread']).split('\n')[0];
     assert.equal(lineOf(F, u).off_subject, 'at my cap; nearest thread');
@@ -286,7 +287,7 @@ test('kit-108 A12: an unsolicited turn whose question and goal refs are all on s
     const Qa = F.sup(['thread', 'ask', Ta, '--question', 'Which day?', '--stake', '1', '--urgency', '1']).split('\n')[0];
     assert.match(F.sup(['thread', 'reply', Ta, 'About that.', '--refs', `question:${Qa}`]).split('\n')[0], /^u-/);
     // a ticket subject's feature's goals
-    const G2 = F.sup(['goal', 'add', '--title', 'Second', '--outcome', 'o', '--measure', 'm', '--target', '1', '--unit', '%', '--direction', 'up', '--source', 'prod', '--check', 'echo 1', '--horizon', '2027-03-31', '--non-goals', 'n', '--preconditions', 'p', '--priority', '3']);
+    const G2 = F.sup(['goal', 'add', '--title', 'Second', '--outcome', 'o', '--measure', 'm', '--target', '1', '--unit', '%', '--direction', 'up', '--source', 'prod', '--check', 'echo 1', '--horizon', '2027-03-31', '--non-goals', 'n', '--preconditions', 'p', '--priority', '3', '--from', Qa]);
     F.hand('supervisor', { type: 'feature', id: 'demo', title: 'Demo', goals: [G2] }, 70000);
     F.hand('supervisor', { type: 'ticket', id: 'demo-01-x', title: 'Demo one', feature: 'demo' }, 69000);
     const Tt = F.owner(['thread', 'new', 'About this ticket', '--title', 'Demo one', '--subject', subjectOf('ticket:demo-01-x')]).split('\n')[0];

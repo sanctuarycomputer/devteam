@@ -121,7 +121,7 @@ export async function loadNow() {
     if (pv) { if (!shell.PAGE_VERSION) shell.PAGE_VERSION = pv; else if (pv !== shell.PAGE_VERSION) $('updated')!.hidden = false; }
     // what the cloud box serves; absent on a laptop, and a header that doesn't parse counts as absent
     shell.PUBLIC = null;
-    try { if (r.headers.get('x-devteam-public')) shell.PUBLIC = JSON.parse((r.headers.get('x-devteam-public') as Loose)); } catch {}
+    try { if (r.headers.get('x-devteam-public')) shell.PUBLIC = JSON.parse(r.headers.get('x-devteam-public') as Loose); } catch {}
     shell.PREVIEWS = r.headers.get('x-devteam-previews') === '1';
     STALE = r.headers.get('x-devteam-stale') === 'true';
     try { d = JSON.parse(body); } catch { throw new Error(r.ok ? 'the server sent something that is not JSON' : `${r.status} ${body.slice(0, 400)}`); }

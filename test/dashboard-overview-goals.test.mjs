@@ -352,10 +352,11 @@ function goalsFixture(base, name = 'overview-goals') {
   const OWNER = null;
   const reading = path.join(base, `${name}-g3-reading`);
   fs.writeFileSync(reading, '5\n');
-  const full = (title, priority, check = 'echo 5', measure = 'self-serve share') => ['goal', 'add', '--title', title, '--outcome', `${title} holds`, '--measure', measure, '--target', '80', '--unit', '%', '--direction', 'up', '--source', 'prod', '--check', check, '--horizon', '2027-03-31', '--non-goals', 'enterprise invoicing', '--preconditions', 'cards work', 'prices defined', '--priority', String(priority)];
+  const O = mk(['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from']);
+  const full = (title, priority, check = 'echo 5', measure = 'self-serve share') => ['goal', 'add', '--title', title, '--outcome', `${title} holds`, '--measure', measure, '--target', '80', '--unit', '%', '--direction', 'up', '--source', 'prod', '--check', check, '--horizon', '2027-03-31', '--non-goals', 'enterprise invoicing', '--preconditions', 'cards work', 'prices defined', '--priority', String(priority), '--from', O];
   const ms = JSON.stringify([{ title: 'Most admins pay alone', target: 80, preconditions: [1, 2], tickets: 2 }]);
   const ids = {};
-  ids.g0 = mk(['goal', 'add', '--title', 'Faster onboarding', '--outcome', 'new admins set up alone']);
+  ids.g0 = mk(['goal', 'add', '--title', 'Faster onboarding', '--outcome', 'new admins set up alone', '--from', O]);
   ids.g1 = mk(full('Admins pay alone', 1));
   ids.g2 = mk(full('Receipts for every payment', 2));
   ids.g3 = mk(full('Invoices in one click', 3, `cat ${reading}`));

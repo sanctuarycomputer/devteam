@@ -18,8 +18,8 @@ test('every owner command refuses in a worker\'s or planner\'s session, and the 
   try {
     const SUP = { DEVTEAM_ROLE: 'supervisor' };
     const first = (s) => s.split('\n')[0];
-    const goal = F.ok(old, ['goal', 'add', '--title', 'G', '--outcome', 'o', '--measure', 'm', '--target', '1', '--unit', 'u', '--direction', 'up', '--source', 'owner'], SUP);
     const obs = first(F.ok(old, ['observe', '--subject', 'kit', '--kind', 'note', '--detail', 'seen'], SUP));
+    const goal = F.ok(old, ['goal', 'add', '--title', 'G', '--outcome', 'o', '--measure', 'm', '--target', '1', '--unit', 'u', '--direction', 'up', '--source', 'owner', '--from', obs], SUP);
     const lesson = first(F.ok(old, ['knowledge', 'add', '--kind', 'lesson', '--statement', 'a lesson worth keeping here', '--scope', 'project', '--evidence', obs], SUP));
     const problem = first(F.ok(old, ['problem', 'add', '--title', 'p', '--severity', '2'], SUP));
     const logDir = path.join(old, 'docs/devteam/run/log');
@@ -267,7 +267,8 @@ test('the supervisor\'s records of the owner\'s words refuse in a session too, a
     // is no checkout, with no DEVTEAM_HOME (the box's hub runs there), still writes the owner's own
     // the supervisor's own pane, by every sign ownerWriter reads (no tmux server answers on this socket)
     const PANE = { ...SUP, TMUX: `${path.join(F.base, 'no-tmux')},1,0`, TMUX_PANE: '%7', DEVTEAM_SUPERVISOR: '%7' };
-    const goal = okAt(old, ['goal', 'add', '--title', 'G', '--outcome', 'o', '--measure', 'm', '--target', '1', '--unit', 'u', '--direction', 'up', '--source', 'owner'], SUP);
+    const O = okAt(old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from'], SUP).split('\n')[0].trim();
+    const goal = okAt(old, ['goal', 'add', '--title', 'G', '--outcome', 'o', '--measure', 'm', '--target', '1', '--unit', 'u', '--direction', 'up', '--source', 'owner', '--from', O], SUP);
     const wrote = (args, env, what) => {
       const before = snap();
       okAt(old, args, env);
@@ -284,7 +285,7 @@ test('the supervisor\'s records of the owner\'s words refuse in a session too, a
     fs.appendFileSync(path.join(logDir, `supervisor-${new Date().toISOString().slice(0, 7)}.jsonl`), `${JSON.stringify({ v: 1, op: 'new', type: 'act', id: act, at: new Date().toISOString(), by: 'supervisor', class: 'replan-within-feature', what: 'held a ticket', refs: [], reversible: true })}\n`);
     wrote(['correct', act, '--from-chat', '--said', 'that was the wrong call'], PANE, 'correct --from-chat');
     // a goal ready for the owner's decision on its design, as approvals.test.mjs makes one
-    const Gd = okAt(old, ['goal', 'add', '--title', 'Floor', '--outcome', 'the floor holds', '--measure', 'gaps', '--target', '0', '--unit', 'gaps', '--direction', 'down', '--source', 'repo', '--check', 'echo 3', '--non-goals', 'none', '--preconditions', 'a'], SUP);
+    const Gd = okAt(old, ['goal', 'add', '--title', 'Floor', '--outcome', 'the floor holds', '--measure', 'gaps', '--target', '0', '--unit', 'gaps', '--direction', 'down', '--source', 'repo', '--check', 'echo 3', '--non-goals', 'none', '--preconditions', 'a', '--from', goal], SUP);
     okAt(old, ['goal', 'reading', Gd, '--run'], SUP);
     okAt(old, ['goal', 'set', Gd, '--priority', '1', '--milestones', JSON.stringify([{ title: 'Floor', target: 0, preconditions: [1], tickets: 2 }])], SUP);
     fs.mkdirSync(path.join(old, 'docs/devteam/project/designs'), { recursive: true });
