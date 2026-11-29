@@ -12,7 +12,7 @@ export type AlertItems = Map<string, { x: AlertHello }>;
 export type BoxMem = { now: string | null; was: string | null };
 
 // hub-overview-rules.ts keeps a copy of these two lines, the same text (ruling m-20261129-043157380; hub-overview.test.mjs compares them)
-export const T_UNSAFE = /[\u0000-\u001f\u007f-\u009f؜‎‏  ‪-‮⁦-⁩]/g;
+export const T_UNSAFE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
 export const tLine = (s: unknown, n: number): string => { const x = String(s ?? '').replace(T_UNSAFE, ' ').replace(/\s+/g, ' ').trim(); const c = x.slice(0, n); return /[\ud800-\udbff]$/.test(c) ? c.slice(0, -1) : c; };
 export function lessBox(a: string | null, box: string | null): string | null {
   if (!a || !box) return a || null;

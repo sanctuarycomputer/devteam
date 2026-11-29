@@ -8,7 +8,7 @@
 type Loose = any;
 
 // heldPill's tLine: a copy of hub-overview-alerts.ts's two lines, kept the same text (ruling m-20261129-043157380; hub-overview.test.mjs compares them)
-const T_UNSAFE = /[\u0000-\u001f\u007f-\u009f؜‎‏  ‪-‮⁦-⁩]/g;
+const T_UNSAFE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
 const tLine = (s: unknown, n: number): string => { const x = String(s ?? '').replace(T_UNSAFE, ' ').replace(/\s+/g, ' ').trim(); const c = x.slice(0, n); return /[\ud800-\udbff]$/.test(c) ? c.slice(0, -1) : c; };
 
 export const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
