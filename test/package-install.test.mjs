@@ -732,9 +732,8 @@ test('G12 real npm: a GitHub-form install with no network (the registry a closed
   assert.match(e.stderr, /npm (?:error|ERR!) code EINTEGRITY/, `G12 real npm refuses other bytes (${e.stderr.split('\n').slice(0, 3).join(' | ')})`);
 });
 
-// A pack packManifest reads one way and npm's own reader unpacks another (kit-1050's class of a pax name
-// npm's tar can lose), built as npm pack writes its headers: only real npm shows it, so this runs real npm
-// as G12 does, against the fake alone
+// A pack packManifest reads one way and npm's own reader unpacks another, built as npm pack writes its
+// headers: only real npm shows it, so this runs real npm as G12 does, against the fake alone
 const tarHeader = (name, size, type = '0') => {
   const h = Buffer.alloc(512);
   h.write(name, 0, 100, 'utf8');
