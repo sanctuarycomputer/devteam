@@ -1,0 +1,6 @@
+{
+  "file": "test/fixtures/artifact-notes-viewer/kit.mjs",
+  "ticket": "kit-1005-thread-view",
+  "sha256": "c012800cd5703a5c3935c0dcdaae36a51a4576ce031b11da1f194360ce8bbebf",
+  "source_sha256": "2dae4ec95933b0ef90032e6b0b3f79582b906e8d049751d6fad7144bb56aafee"
+}
