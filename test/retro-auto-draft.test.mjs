@@ -1,0 +1,143 @@
+// The kit drafts a due retro itself (retroAutoDraft; supervisor.md §10): wait starts `retro --auto`
+// detached at most once a tick, which writes retroDraft() on chore-retro-<date> in its chore
+// worktree, commits it, logs a chore-start act and pushes only that branch, where origin has none.
+// Never a second draft while one is in hand, nothing while Upkeep is held, and main never moves.
+// Each test is a monoFixture driven through the kit's commands as real processes (TMUX unset).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { monoFixture, line, until } from './lib/kit.mjs';
+
+const SUP = { DEVTEAM_ROLE: 'supervisor' };
+const T_OUT = 120000;
+const DAY = 864e5;
+const stamp = (d) => `${d.toISOString().slice(0, 10).replace(/-/g, '')}-${d.toISOString().slice(11, 23).replace(/[:.]/g, '')}`;
+
+function setup(name) {
+  const F = monoFixture(`rad-${name}`);
+  const { old, g } = F;
+  const DT = path.join(old, 'docs/devteam/scripts/devteam.mjs');
+  const env = (role = SUP) => { const e = { ...F.env(role) }; delete e.DEVTEAM_TICKET; delete e.DEVTEAM_SUPERVISOR; if (!role.DEVTEAM_ROLE) delete e.DEVTEAM_ROLE; return e; };
+  const dt = (args, role = SUP) => { const r = spawnSync(process.execPath, [DT, ...args], { cwd: old, env: env(role), encoding: 'utf8', timeout: T_OUT }); return { status: r.status, out: (r.stdout ?? '').trim(), err: (r.stderr ?? '').trim() }; };
+  const logDir = path.join(old, 'docs/devteam/run/log');
+  // the last retro, closed by the supervisor agoMs ago: 8 days makes one due by the 7-day rule
+  const lastRetro = (agoMs) => {
+    const d = new Date(Date.now() - agoMs);
+    fs.mkdirSync(logDir, { recursive: true });
+    fs.appendFileSync(path.join(logDir, `supervisor-${d.toISOString().slice(0, 7)}.jsonl`), line({ op: 'new', type: 'observation', id: `o-${stamp(d)}-supervisor`, at: d.toISOString(), by: 'supervisor', source: 'supervisor', subject: 'project', kind: 'retro', detail: 'a week' }));
+  };
+  const date = new Date().toISOString().slice(0, 10);
+  const branch = `chore-retro-${date}`;
+  const wt = path.join(old, '.worktrees', branch);
+  const originRefs = () => g(['ls-remote', '--heads', F.org], old).split('\n').filter(Boolean).map((l) => l.split('\t')[1]).sort();
+  const originTip = (ref) => g(['rev-parse', ref], F.org);
+  const acts = () => fs.readdirSync(logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.type === 'act' && l.class === 'chore-start');
+  // main as it stands, here and on origin, and the main checkout's own tree
+  const mainState = () => ({ local: g(['rev-parse', 'main'], old), origin: originTip('main'), head: g(['rev-parse', 'HEAD'], old), branch: g(['rev-parse', '--abbrev-ref', 'HEAD'], old), retros: fs.existsSync(path.join(old, 'docs/devteam/project/retros', `${date}.md`)) });
+  const draftLog = () => { try { return fs.readFileSync(path.join(old, 'docs/devteam/run/retro-draft/draft.log'), 'utf8'); } catch { return ''; } };
+  // Upkeep's hold, set as the owner
+  const hold = (mode) => { const r = dt(['goal', 'hold', 'upkeep', mode, '--owner', ...(mode === 'park' ? ['--reason', 'a test'] : [])], {}); assert.equal(r.status, 0, `goal hold upkeep ${mode}: ${r.err}`); };
+  // one wait: it returns at once on the fixture's open findings, as a busy fleet's does, having
+  // started the draft in the background first
+  const waitOnce = () => { const r = dt(['wait', '--minutes', '1']); assert.ok([0, 1].includes(r.status), `wait: ${r.err}`); return r; };
+  return { ...F, DT, dt, lastRetro, date, branch, wt, originRefs, originTip, acts, mainState, draftLog, hold, waitOnce };
+}
+
+test('R1: a due retro with no draft gets one on chore-retro-<date>, pushed, after one wait; main is unchanged', async () => {
+  const T = setup('due');
+  try {
+    T.lastRetro(8 * DAY);
+    assert.equal(T.dt(['retro', '--due']).status, 0, 'the retro is due');
+    const before = T.mainState();
+    const refsBefore = T.originRefs();
+    T.waitOnce();
+    await until(() => T.originRefs().includes(`refs/heads/${T.branch}`) && /drafted and pushed/.test(T.draftLog()), `${T.branch} on origin (draft.log: ${T.draftLog()})`);
+    // only the chore branch went to origin, and main did not move anywhere
+    assert.deepEqual(T.originRefs(), [...refsBefore, `refs/heads/${T.branch}`].sort());
+    assert.deepEqual(T.mainState(), before);
+    // the draft: one commit on origin's main, holding only the retro file, the kit's draft in it
+    const tip = T.originTip(T.branch);
+    assert.equal(T.g(['rev-parse', `${tip}^`], T.org), before.origin, 'the draft sits on main');
+    assert.deepEqual(T.g(['diff', '--name-only', `${tip}^`, tip], T.org).split('\n'), [`docs/devteam/project/retros/${T.date}.md`]);
+    const text = T.g(['show', `${tip}:docs/devteam/project/retros/${T.date}.md`], T.org);
+    assert.match(text, new RegExp(`^# Retro ${T.date}`));
+    assert.match(text, /## Why/);
+    // a normal chore: its worktree is there for the supervisor, and its start is recorded
+    assert.ok(fs.existsSync(path.join(T.wt, 'docs/devteam/project/retros', `${T.date}.md`)), 'the worktree holds the draft');
+    const a = T.acts();
+    assert.equal(a.length, 1, JSON.stringify(a));
+    assert.equal(a[0].refs[0], T.branch);
+    // and the next run leaves it alone
+    const out = T.dt(['retro', '--auto']);
+    assert.equal(out.status, 0, out.err);
+    assert.match(out.out, /no draft: a retro is in hand/);
+  } finally { T.done(); }
+});
+
+test('R2: never written twice: not by a second wait in the tick, not by retro --auto, not once the worktree has gone', async () => {
+  const T = setup('twice');
+  try {
+    T.lastRetro(8 * DAY);
+    T.waitOnce();
+    await until(() => /drafted and pushed/.test(T.draftLog()), `the first draft (draft.log: ${T.draftLog()})`);
+    const tip = T.originTip(T.branch);
+    // a second wait in the same tick starts nothing
+    fs.rmSync(path.join(T.old, 'docs/devteam/run/retro-draft/draft.log'), { force: true });
+    T.waitOnce();
+    await new Promise((res) => setTimeout(res, 1500));
+    assert.equal(T.draftLog(), '', 'no second start within the tick');
+    // a direct run finds the draft in hand
+    assert.match(T.dt(['retro', '--auto']).out, new RegExp(`no draft: a retro is in hand \\(${T.branch} was started`));
+    // with the worktree and the local branch gone, the recorded start still holds it
+    T.g(['worktree', 'remove', '--force', T.wt], T.old);
+    T.g(['branch', '-D', T.branch], T.old);
+    assert.match(T.dt(['retro', '--auto']).out, /no draft: a retro is in hand/);
+    assert.equal(T.originTip(T.branch), tip, 'origin\'s draft untouched');
+    assert.equal(T.acts().length, 1);
+    assert.ok(!fs.existsSync(T.wt), 'no worktree made again');
+  } finally { T.done(); }
+});
+
+test('R3: nothing is written while Upkeep is held; once it runs again, the draft is', async () => {
+  const T = setup('held');
+  try {
+    T.lastRetro(8 * DAY);
+    const before = T.mainState();
+    const refsBefore = T.originRefs();
+    for (const mode of ['park', 'drain']) {
+      T.hold(mode);
+      const r = T.dt(['retro', '--auto']);
+      assert.equal(r.status, 0, r.err);
+      assert.match(r.out, new RegExp(`no draft: Upkeep is ${mode === 'park' ? 'parked' : 'draining'}`));
+      // --force is not taken: holding Upkeep stops the kit's draft whatever the flags
+      assert.match(T.dt(['retro', '--auto', '--force']).out, /no draft: Upkeep is/);
+    }
+    fs.rmSync(path.join(T.old, 'docs/devteam/run/retro-draft'), { recursive: true, force: true });
+    T.waitOnce();
+    await until(() => /no draft: Upkeep is/.test(T.draftLog()), `wait's draft ran and refused (draft.log: ${T.draftLog()})`);
+    assert.deepEqual(T.originRefs(), refsBefore);
+    assert.ok(!fs.existsSync(T.wt), 'no worktree');
+    assert.equal(T.acts().length, 0);
+    assert.deepEqual(T.mainState(), before);
+    T.hold('run');
+    assert.match(T.dt(['retro', '--auto']).out, new RegExp(`drafted and pushed ${T.branch}`));
+  } finally { T.done(); }
+});
+
+test('R4: no retro due, or one started by hand: no draft', () => {
+  const T = setup('notdue');
+  try {
+    T.lastRetro(2 * DAY);
+    assert.match(T.dt(['retro', '--auto']).out, /no draft: no retro is due/);
+    // due, but the supervisor drafted it already with retro (a worktree, no record)
+    const fresh = setup('byhand');
+    try {
+      fresh.lastRetro(8 * DAY);
+      assert.equal(fresh.dt(['retro']).status, 0);
+      assert.match(fresh.dt(['retro', '--auto']).out, new RegExp(`no draft: a retro is in hand \\(\\.worktrees/${fresh.branch} is there`));
+      assert.ok(!fresh.originRefs().includes(`refs/heads/${fresh.branch}`), 'nothing pushed');
+    } finally { fresh.done(); }
+  } finally { T.done(); }
+});
