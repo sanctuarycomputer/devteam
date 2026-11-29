@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { until } from './lib/kit.mjs';
-import { TICKET, stamp, fixture, startWait, untilLine } from './lib/wait-trace.mjs';
+import { TICKET, stamp, fixture, phaseLine, startWait, untilLine } from './lib/wait-trace.mjs';
 
 // Between snapshots wait looks at run/log every second (WAIT_PEEK_MS): an owner line written
 // mid-sleep ends it within 2 s, with no snapshot (so no metrics child) after the startup one. The
@@ -68,5 +68,51 @@ test("a look reads only the owner's and the supervisor's files, as the log is re
     assert.match(out, /a thread: thread list --waiting/);
     const since = Number(fs.readFileSync(path.join(X.F.old, 'docs/devteam/run/wait-since'), 'utf8'));
     assert.equal(since, w.lines()[0].at, "wait-since is the startup snapshot's time, so the next wait names what came since");
+  } finally { w.kill(); }
+});
+
+test('a line a look reported wakes the next wait no more: it names only what came since', async (t) => {
+  const X = fixture('mw-peek-once');
+  t.after(() => X.F.done());
+  const owner = (detail) => () => X.F.hand('owner', { type: 'observation', subject: 'web', kind: 'note', detail, severity: 1, valence: 0 }, 0);
+  const w1 = startWait(X, { DEVTEAM_TEST_WAIT_CYCLE_MS: '60000' });
+  let first;
+  try { await endsSoon(w1, () => (first = owner('the first')())); } finally { w1.kill(); }
+  // the second wait starts after a snapshot that saw the first line: it would count it as new
+  const w2 = startWait(X, { DEVTEAM_TEST_WAIT_CYCLE_MS: '60000' });
+  try {
+    const out = await endsSoon(w2, owner('the second'));
+    assert.ok(!out.includes(first), `the second wait named the line the first reported: ${out}`);
+  } finally { w2.kill(); }
+});
+
+test("looks read only the owner's and the supervisor's files: a worker's new line, which the log reads, is not looked at", async (t) => {
+  const X = fixture('mw-peek-files');
+  t.after(() => X.F.done());
+  const w = startWait(X, { DEVTEAM_TEST_WAIT_CYCLE_MS: '5000' });
+  try {
+    await untilLine(w, (l) => l.cycle === 0, 'the startup snapshot');
+    await new Promise((r) => setTimeout(r, 1500)); // mid-sleep
+    phaseLine(X.F, 'build', 'build', { note: 'a worker, mid-sleep' });
+    // a thread line alone: a look can't place it (its turn would follow), so the snapshot wakes on it
+    const T = X.F.hand('owner', { type: 'thread', title: 'a thread line alone' }, 0);
+    const hit = await untilLine(w, (l) => l.cycle === 1, 'the next snapshot');
+    const month = new Date().toISOString().slice(0, 7);
+    assert.deepEqual(hit.peeked, [`owner-${month}.jsonl`], `the files the looks read: ${JSON.stringify(hit.peeked)}`);
+    const { out } = await w.done;
+    assert.match(out, new RegExp(`from the owner: ${T} `), 'the snapshot woke on the thread line');
+  } finally { w.kill(); }
+});
+
+test("a new thread whose first turn went to the responder isn't named with a later turn, as the snapshot doesn't name it", async (t) => {
+  const X = fixture('mw-peek-opener');
+  t.after(() => X.F.done());
+  const w = startWait(X, { DEVTEAM_TEST_WAIT_CYCLE_MS: '60000' });
+  try {
+    await endsSoon(w, () => {
+      const T = X.F.hand('owner', { type: 'thread', title: 'the responder has it' }, 2);
+      X.F.hand('owner', { type: 'turn', thread: T, text: 'for the responder', routed_to: 'responder', delivered: 'typed' }, 1);
+      return X.F.hand('owner', { type: 'turn', thread: T, text: 'for the supervisor', routed_to: 'supervisor' }, 0);
+    });
   } finally { w.kill(); }
 });
