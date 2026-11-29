@@ -98,7 +98,7 @@ const clean = () => {
 };
 // A fixture instance: the kit copied in with the probe, init run, main pushed to a bare origin, and
 // main pinned to { pin } (package pin, committed and pushed).
-async function instance(name, { pin = L1, source = null } = {}) {
+async function instance(name, { pin = L1, source = null, settings = null } = {}) {
   const base = scratch(name);
   const origin = path.join(base, 'origin.git');
   const root = bareProject(base, 'pkg');
@@ -107,12 +107,13 @@ async function instance(name, { pin = L1, source = null } = {}) {
   const at = 'function cmdPackage() {\n';
   assert.equal(src.split(at).length, 2, 'the kit declares cmdPackage once');
   fs.writeFileSync(f, src.replace(at, () => `${at}${PROBE}`));
-  if (source) {
+  if (source || settings) {
     const sf = path.join(root, 'docs', 'devteam', 'project', 'settings.md');
     const txt = fs.readFileSync(sf, 'utf8');
     const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
     const j = JSON.parse(m[1]);
-    j.package_source = source;
+    if (source) j.package_source = source;
+    Object.assign(j, settings ?? {});
     fs.writeFileSync(sf, txt.replace(m[1], () => JSON.stringify(j, null, 2)));
   }
   execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin]);
@@ -416,7 +417,7 @@ test('I14 a hub refusal after .kit switched exits 2 and names the hub', async ()
 // fetches the pack itself through githubAsset, holds it to the pin's integrity and packageProvenance's
 // GitHub form, and has npm ci install that file through a scratch file: pair beside the staged folder;
 // then the installed tree is held to packManifest's files. Checks are numbered as in the ticket's spec
-// (G1 to G13).
+// (G1 to G14).
 // the fake's requests: each pack download (at the stand-in, after the redirect), each bundle, and any
 // tarball asked of the registry
 const asked = (reg) => {
@@ -764,4 +765,27 @@ test('G13 real npm: a pack npm itself unpacks other than packManifest read is re
   assert.match(r.out, /refused \(installed\): what npm installed is not the pack: .*(which the pack does not hold|in the pack, not installed)/, `G13 refused (installed), the difference named (${r.out})`);
   assert.equal(fs.existsSync(b.into), false, 'G13 no folder');
   assert.deepEqual(fs.readdirSync(b.base).filter((n) => n.startsWith('.new-')), [], 'G13 nothing left beside it');
+});
+
+test('G14 in a project, --into --source github installs from main\'s upstream_repo; a bad upstream_repo is refused before anything is fetched; --source takes --into', async () => {
+  const t = await instance('g14');
+  const into = path.join(t.root, '..', 'alpha');
+  const before = asked(t.reg).packs.length;
+  const r = t.dt(['package', 'install', '--version', L1, '--into', into, '--source', 'github']);
+  assert.equal(r.status, 0, `G14 main's upstream_repo: exit 0 (${r.stdout}${r.stderr})`);
+  assert.equal(record(into).provenance.repo, REPO, 'G14 installed from main\'s upstream_repo, verified');
+  assert.equal(asked(t.reg).packs.length - before, 1, 'G14 the release asset fetched once');
+  const no = t.dt(['package', 'install', '--source', 'github']);
+  assert.equal(no.status, 1, `G14 --source with no --into: exit 1 (${no.stderr})`);
+  assert.match(no.stderr, /--source goes with --version v --into <dir>/, 'G14 --source with no --into: named');
+  for (const up of ['a/b/c', '../x', 'https://evil.example/x']) {
+    const b = await instance(`g14-${up.replace(/\W/g, '')}`, { settings: { upstream_repo: up } });
+    const n = asked(b.reg).packs.length;
+    const dir = path.join(b.root, '..', 'alpha');
+    const x = b.dt(['package', 'install', '--version', L1, '--into', dir, '--source', 'github']);
+    assert.equal(x.status, 1, `G14 upstream_repo ${up}: exit 1 (${x.stdout}${x.stderr})`);
+    assert.match(x.stderr, /refused \(upstream\)/, `G14 upstream_repo ${up}: refused (upstream) (${x.stderr})`);
+    assert.equal(asked(b.reg).packs.length, n, `G14 upstream_repo ${up}: nothing fetched`);
+    assert.equal(fs.existsSync(dir), false, `G14 upstream_repo ${up}: nothing made`);
+  }
 });
