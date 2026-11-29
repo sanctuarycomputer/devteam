@@ -2062,7 +2062,9 @@ function integrity(o, file) {
     // messages), and its observations are its own and of no kind readers honour by kind alone.
     if (cls === 'responder') {
       if (o.type === 'turn' && o.question !== undefined) return "the responder's turns ask nothing";
-      if (o.type === 'message' && !['handoff', 'info'].includes(o.kind)) return 'the responder sends handoff and info messages only';
+      if (o.type === 'message' && !['handoff', 'info', 'addressed'].includes(o.kind)) return 'the responder sends handoff, info and addressed messages only';
+      // a main copy's note handed to it is marked from its own draft, which the supervisor lands: never main
+      if (o.type === 'message' && o.kind === 'addressed' && !/^chore-artifact-[a-z0-9]+(-[a-z0-9]+)*$/.test(o.draft ?? '')) return "the responder marks a note from its draft only (draft chore-artifact-<slug>)";
       if (o.type === 'message' && o.re !== undefined && o.re !== null) return 'the responder replies to no message (re)';
       if (o.type === 'observation' && o.source !== 'responder') return "the responder's observations have source responder";
       if (o.type === 'observation' && [...SET_ASIDE_KINDS, 'outcome', 'escaped-defect', 'discovery', 'footprint-refusal'].includes(o.kind)) return `the responder doesn't write ${o.kind} observations`;
@@ -2073,9 +2075,9 @@ function integrity(o, file) {
     if (o.type === 'message' && o.kind === 'handoff' && typeof o.thread !== 'string') return 'a handoff names its thread';
     if (o.type === 'message' && o.kind === 'handoff' && o.to !== 'supervisor') return 'a handoff goes to the supervisor';
     // artifact-notes-1, from anyone: a session's mark on an artifact note goes to the owner and names
-    // the note, and only a session marks (the owner hands over, the responder hands off); its draft and
+    // the note, and only a session marks (the owner hands over; the responder only from its draft); its draft and
     // picture are on it and nothing else; a frame is the size the owner saw an artifact at
-    if (o.type === 'message' && o.kind === 'addressed' && (typeof o.thread !== 'string' || o.to !== 'owner' || !['supervisor', 'planner', 'ticket'].includes(cls))) return "an addressed message goes to the owner, names its thread, and is a session's";
+    if (o.type === 'message' && o.kind === 'addressed' && (typeof o.thread !== 'string' || o.to !== 'owner' || !['supervisor', 'planner', 'ticket', 'responder'].includes(cls))) return "an addressed message goes to the owner, names its thread, and is a session's";
     if (o.type === 'message' && o.kind !== 'addressed' && (o.draft !== undefined || o.shot !== undefined)) return 'draft and shot are on an addressed message';
     if (o.type === 'thread' && o.frame !== undefined && !(isObj(o.subject) && o.subject.kind === 'artifact')) return "frame is on an artifact note's first line";
     if (o.type === 'turn' && o.routed_session !== undefined && cls !== 'owner') return "routed_session is on the owner's turns, with routed_to session";
@@ -12058,7 +12060,7 @@ function threadLineProblems(o) {
   }
   if (o.type === 'thread') {
     if (isObj(o.handed)) {
-      if (o.handed.to === 'owner' || o.handed.to === 'responder') errs.push('thread.handed.to is a session (supervisor, plan-<feature> or a ticket)');
+      if (o.handed.to === 'owner') errs.push('thread.handed.to is a session (supervisor, the responder, plan-<feature> or a ticket)');
       iso('handed.at', o.handed.at);
     }
     if (isObj(o.unready)) {
@@ -12125,7 +12127,8 @@ function threadViews(objects) {
   const gone = (name) => { if (!standing.has(name)) standing.set(name, !draftWorktree(name) && missing(name)); return standing.get(name); };
   return [...objects.values()].filter((o) => o.type === 'thread').map((t) => {
     let v = threadView(t, (turns.get(t.id) ?? []).sort(byTime), (asked.get(t.id) ?? []).sort(byTime), (marks.get(t.id) ?? []).sort(byTime));
-    if (v.status === 'open' && v.subject?.kind === 'artifact' && v.handed && !v.check && v.handed.to !== 'supervisor' && gone(v.handed.to)) {
+    // the responder draws in no worktree of its name (its draft is chore-artifact-<slug>): never gone here
+    if (v.status === 'open' && v.subject?.kind === 'artifact' && v.handed && !v.check && v.handed.to !== 'supervisor' && v.handed.to !== 'responder' && gone(v.handed.to)) {
       // waiting as for a note handed to the supervisor: its reply or the responder's, not the gone session's own words
       v = { ...v, with: 'supervisor', waiting: v.turns.some((u) => u.by !== 'owner' && u.writer !== v.handed.to && u.at > v.handed.at) ? 'session' : 'supervisor' };
     }
@@ -12158,8 +12161,8 @@ function threadView(t, ts, qs, ms = []) {
   const open = status === 'open';
   const art = isObj(t.subject) && t.subject.kind === 'artifact';
   const lastWord = [...turns.filter((u) => u.by === 'owner').map((u) => u.at), ...t.updates.filter((u) => u.status !== undefined).map((u) => u.at)].sort().pop() ?? '';
-  // handed: the owner's newest hand-over to a session, while no word of theirs came after it
-  const handLine = t.updates.filter((u) => u.by === 'owner' && isObj(u.handed) && typeof u.handed.to === 'string' && /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/.test(u.handed.to) && u.handed.to !== 'owner' && u.handed.to !== 'responder').pop();
+  // handed: the owner's newest hand-over to a session (the responder's too: a main copy's notes), while no word of theirs came after it
+  const handLine = t.updates.filter((u) => u.by === 'owner' && isObj(u.handed) && typeof u.handed.to === 'string' && /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/.test(u.handed.to) && u.handed.to !== 'owner').pop();
   const handed = open && handLine && handLine.at > lastWord ? { to: handLine.handed.to, at: handLine.at } : null;
   // the supervisor's newest withdrawal; a mark before it no longer counts
   const unreadyLine = t.updates.filter((u) => u.by === 'supervisor' && isObj(u.unready) && typeof u.unready.reason === 'string').pop() ?? null;
@@ -12205,15 +12208,17 @@ const subjectIds = (s) => (!isObj(s) ? [] : s.kind === 'item' && SUBJECT_REF.tes
 // An owner turn, typed into the supervisor's pane when it has one (as nudgeSupervisor does), or into
 // the pane given (the responder's, kit-104), as one
 // line: a newline typed with send-keys -l would press Enter mid-message, and a control character
-// would reach the agent's terminal. The first 300 bytes of the words, then …. True once typed; 'kept' on an
-// artifact note.
+// would reach the agent's terminal. The first OWNER_TURN_TYPED bytes of the words, then …; words that
+// fit are marked (whole), so the agent can answer from the line and skip thread show (supervisor.md
+// §13): about two turns in five fit. True once typed; 'kept' on an artifact note.
+const OWNER_TURN_TYPED = 300;
 function deliverOwnerTurn(t, text, files, pane = supervisorTarget()) {
   // on an artifact note it goes to nobody: Hand over is how it reaches a session
   if (t.subject?.kind === 'artifact') return 'kept';
   const { target, problem } = resolvePane(pane);
   if (problem) return false;
   const flat = text.replace(UNSAFE_TEXT_ALL, ' ').replace(/\s+/g, ' ').trim();
-  const said = Buffer.byteLength(flat) > 300 ? `${capBytes(flat, 300)}…` : flat;
+  const said = Buffer.byteLength(flat) > OWNER_TURN_TYPED ? `${capBytes(flat, OWNER_TURN_TYPED)}…` : `${flat} (whole)`;
   return typeInto(target, `[devteam thread ${t.id} from owner${subjectWords(t.subject)}] ${said} — devteam.mjs thread show ${t.id}${droppedWords(files)}`, droppedPaths(files));
 }
 // Never "supervisor's pane" (the page reads that as typed) nor "recorded and held" for a turn no
@@ -13003,7 +13008,7 @@ function cmdThread() {
     return;
   }
   if (sub === 'list') {
-    if (flags.with !== undefined && (typeof flags.with !== 'string' || !LINK_ID.test(flags.with) || ['owner', 'responder'].includes(flags.with))) die('--with <session>: supervisor, plan-<feature> or a ticket id');
+    if (flags.with !== undefined && (typeof flags.with !== 'string' || !LINK_ID.test(flags.with) || flags.with === 'owner')) die('--with <session>: supervisor, responder, plan-<feature> or a ticket id');
     if (flags.with !== undefined) for (const k of ['waiting', 'all', 'open', 'responder']) if (flags[k]) die(`--with lists a session's notes: it takes no --${k}`);
     if (flags.responder && !flags.waiting) die('--responder goes with --waiting: thread list --waiting --responder');
     if (flags.responder) {
@@ -15370,8 +15375,18 @@ function artifactNoteSet(slug, at = 'main') {
     .filter((v) => v.status === 'open' && v.subject?.kind === 'artifact' && v.subject.slug === slug && here(v.subject))
     .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
 }
-// Who takes the notes placed at `at`: the planner or the ticket whose worktree it is, else the supervisor.
-const artifactRecipient = (at) => ((PLAN_WRITER.test(at) || tickets().has(at)) && draftWorktree(at) ? at : 'supervisor');
+// Who takes the notes placed at `at`: the planner or the ticket whose worktree it is; else, for main's
+// copy of a landed artifact, the responder, while it can take them now (responderReady) and no other
+// worktree or branch draws the slug (responder draft wouldn't refuse it): it edits its draft and
+// marks them from there, and the supervisor lands the draft. Else the supervisor, as before.
+function artifactRecipient(at, slug) {
+  if ((PLAN_WRITER.test(at) || tickets().has(at)) && draftWorktree(at)) return at;
+  if (at !== 'main' || !LINK_ID.test(slug ?? '') || !artifactSource('main', slug)) return 'supervisor';
+  if (responderReady().why) return 'supervisor';
+  // its own draft, already there, is used whoever else draws the slug (responder draft)
+  if (!draftWorktree(`chore-artifact-${slug}`) && artifactDrawers(slug).size) return 'supervisor';
+  return 'responder';
+}
 const noteState = (v) => (v.check ? 'to check' : v.handed ? `with ${v.handed.to}` : 'open');
 // The slug and --at a notes command takes.
 function artifactNotesArgs(sub, slug) {
@@ -15409,7 +15424,7 @@ function artifactNotesCmd(slug, at) {
 // nudged with the same line; nobody (in --json too) says when the supervisor has no pane either.
 function artifactHandoffCmd(slug, at) {
   const { by } = ownerWriter('the owner hands notes over: they press Hand over on the dashboard, or run artifact handoff in their own terminal');
-  const to = artifactRecipient(at);
+  const to = artifactRecipient(at, slug);
   // two presses at once hand a note over once
   fs.mkdirSync(runDir, { recursive: true });
   const notes = withLock(runPath('artifact-handoff'), () => {
@@ -15421,7 +15436,11 @@ function artifactHandoffCmd(slug, at) {
   const count = notes.length;
   if (!count) return flags.json ? json({ to, typed: false, count, nobody: false }) : out(`no open notes on artifact ${slug} at ${at}: nothing handed over`);
   const report = {};
-  sendLine({ to, kind: 'info', from: by, text: `${plural(count, 'note')} on artifact ${slug} ${count === 1 ? 'is' : 'are'} yours: \`devteam.mjs artifact notes ${slug} --at ${at}\`. Mark each with \`devteam.mjs artifact addressed <thread> --note "what changed"\`.` }, report);
+  // the responder's way differs only in where it edits (its draft) and who lands it (the supervisor)
+  const how = to === 'responder'
+    ? `Edit them in \`devteam.mjs responder draft ${slug}\`, mark each with \`devteam.mjs artifact addressed <thread> --note "what changed" --draft chore-artifact-${slug}\`, then hand the landing to the supervisor.`
+    : 'Mark each with `devteam.mjs artifact addressed <thread> --note "what changed"`.';
+  sendLine({ to, kind: 'info', from: by, text: `${plural(count, 'note')} on artifact ${slug} ${count === 1 ? 'is' : 'are'} yours: \`devteam.mjs artifact notes ${slug} --at ${at}\`. ${how}` }, report);
   // nobody's pane took it: the session's isn't there, and the supervisor's isn't either
   const nobody = to !== 'supervisor' && !report.typed && !!resolvePane(supervisorTarget()).problem;
   if (to !== 'supervisor' && !report.typed) nudgeSupervisor(report.line);
@@ -15440,7 +15459,6 @@ function artifactHandoffCmd(slug, at) {
 // mark. The owner checks it; nobody's pane is typed into.
 async function artifactAddressedCmd(id) {
   const by = logWriter();
-  if (by === 'responder') die("the responder doesn't mark notes: hand the thread over");
   if (by === 'supervisor') supervisorOnly('artifact addressed');
   const note = uncapped((flagStr('note') ?? '').replace(UNSAFE_TEXT_ALL, ' ').replace(/\s+/g, ' ').trim());
   if ([...note].length < 12) die('say what changed for this note (at least 12 characters): the Start trial button is primary; the line under it says the trial ends after 14 days');
@@ -15464,6 +15482,8 @@ async function artifactAddressedCmd(id) {
     draft = flagStr('draft') ?? '';
     if (!holds(draft)) die('--draft is a worktree under .worktrees/ that holds this artifact (never main, a published tree, a reviewer\'s or a scratch one); leave it out when the change is on main');
   } else if (realPath(path.dirname(repoRoot)) === realPath(path.join(mainRoot, '.worktrees')) && holds(path.basename(repoRoot))) draft = path.basename(repoRoot);
+  // the responder never changes main: its mark shows its own draft, which the supervisor lands
+  if (by === 'responder' && draft !== `chore-artifact-${slug}`) die(`the responder marks a note from its draft: edit it in responder draft ${slug}, then artifact addressed ${t.id} --note "…" --draft chore-artifact-${slug}; the supervisor lands it`);
   const answers = shotAnswers(v, t);
   // Chrome missing: the shooter names thread ready, whose picture it was built for
   const r = await markShot(v, { kind: 'addressed', by, draft }).catch((e) => die(e.message.replace(/^thread ready on an artifact note/, 'artifact addressed')));
@@ -21218,6 +21238,12 @@ function collectMetrics(since, reviewsSince = 0) {
     if (!first) continue;
     const ago = now - Date.parse(first.created_at);
     if (ago > THREAD_WAIT_MS) add('medium', 'thread-waiting', x.id, `the owner wrote in this thread ${Math.round(ago / 60000)} min ago and has no reply`, `thread list --waiting, then thread show ${x.id} and reply with thread reply (first, when the work takes more than a turn)`);
+  }
+  // A main copy's note handed to the responder and not marked in as long: it is the supervisor's to
+  // finish (a responder that restarted lost the line), so the note never waits on it unbounded. By id only
+  for (const x of threadsNow.filter((y) => y.status === 'open' && y.subject?.kind === 'artifact' && y.handed?.to === 'responder' && !y.check)) {
+    const since = now - Date.parse(x.handed.at);
+    if (since > THREAD_WAIT_MS) add('medium', 'thread-waiting', x.id, `the owner handed this note to the responder ${Math.round(since / 60000)} min ago and it isn't marked`, `thread show ${x.id}, then artifact notes <its slug> --at main; change the draft and mark it yourself with artifact addressed (supervisor.md, Artifact notes)`);
   }
   // The responder (kit-104). Overdue: a turn routed to it still owed past RESPONDER_OVERDUE_MS, or its
   // pending turn not followed up past RESPONDER_PENDING_MS (pendingOpen); high, so wait brings the supervisor,
@@ -35661,7 +35687,27 @@ function packagePinFindings(add, now = Date.now()) {
 //    https://github.com/<upstream_repo>.git (git ls-remote: no answer is unreachable, no such tag is
 //    tag); default-branch: that commit is an ancestor of upstream's HEAD, fetched (commits only) into a
 //    bare repository of its own under os.tmpdir(), removed after, so home's refs never change.
-function packageProvenance({ name, version, integrity } = {}) {
+// The GitHub form (kit-install@2; kit-1052): given resolved, the pin's GitHub release URL
+// (https://github.com/<upstream_repo>/releases/download/v<version>/<pack>, packagePinPair's form), and
+// optionally pack, the pack's bytes its caller already fetched, the same guards run with these changes
+// (resolved absent or the registry's tarball URL is the npm form above, unchanged; pack is GitHub's only):
+//  1 the test trust root is taken only beside a loopback DEVTEAM_GITHUB_DOWNLOAD (githubAsset's rule: a
+//    bad value throws EDEVTEAMGITHUB); set without one, every GitHub-form call is refused (test-ca).
+//  2 input: resolved is packagePinPair's GitHub form for name@version; pack, when given, is 1 byte to
+//    64 MiB.  3 upstream: resolved's <owner>/<repo> is main's upstream_repo exactly.
+//  4 through githubAsset, never GitHub's attestations API: the pack (unless given), then
+//    <resolved>.sigstore.json. A 404 is unpublished ({ unpublished: true, refused: no-asset or
+//    no-bundle }), no answer unreachable, too-big as above, and any other refusal download.
+//  5 bundle: the asset is one JSON bundle with a dsseEnvelope; slsa: its statement is SLSA v1.
+//  9b inclusion: the tlog entry's inclusionProof hashes (RFC 6962) from its canonicalizedBody at
+//    inclusionProof.logIndex (Rekor v1's shard-local index, not logIndex) to rootHash at treeSize, and
+//    its checkpoint is a signed note whose origin names the trust root's log (rekor.name), whose size
+//    and root are the proof's, and whose signature line is that exact name, with that log's key hint
+//    and a signature by its key: sigstore-js's check, with the origin and the exact name added. The
+//    checkpoint is signed by the same key as the signed entry timestamp, and no consistency proof or
+//    witness is read, so this adds little over guard 9.
+// 10 digest: the pack's sha512 is the integrity, and exactly one subject's digest.sha256 is its sha256.
+function packageProvenance({ name, version, integrity, resolved, pack } = {}) {
   const SLSA = 'https://slsa.dev/provenance/v1';
   const WORKFLOW = '.github/workflows/release.yml';
   const SIGSTORE = {
@@ -35669,12 +35715,15 @@ function packageProvenance({ name, version, integrity } = {}) {
       'MIICGjCCAaGgAwIBAgIUALnViVfnU0brJasmRkHrn/UnfaQwCgYIKoZIzj0EAwMwKjEVMBMGA1UEChMMc2lnc3RvcmUuZGV2MREwDwYDVQQDEwhzaWdzdG9yZTAeFw0yMjA0MTMyMDA2MTVaFw0zMTEwMDUxMzU2NThaMDcxFTATBgNVBAoTDHNpZ3N0b3JlLmRldjEeMBwGA1UEAxMVc2lnc3RvcmUtaW50ZXJtZWRpYXRlMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAE8RVS/ysH+NOvuDZyPIZtilgUF9NlarYpAd9HP1vBBH1U5CV77LSS7s0ZiH4nE7Hv7ptS6LvvR/STk798LVgMzLlJ4HeIfF3tHSaexLcYpSASr1kS0N/RgBJz/9jWCiXno3sweTAOBgNVHQ8BAf8EBAMCAQYwEwYDVR0lBAwwCgYIKwYBBQUHAwMwEgYDVR0TAQH/BAgwBgEB/wIBADAdBgNVHQ4EFgQU39Ppz1YkEZb5qNjpKFWixi4YZD8wHwYDVR0jBBgwFoAUWMAeX5FFpWapesyQoZMi0CrFxfowCgYIKoZIzj0EAwMDZwAwZAIwPCsQK4DYiZYDPIaDi5HFKnfxXx6ASSVmERfsynYBiX2X6SJRnZU84/9DZdnFvvxmAjBOt6QpBlc4J/0DxvkTCqpclvziL6BCCPnjdlIB3Pu3BxsPmygUY7Ii2zbdCdliiow=',
       'MIIB9zCCAXygAwIBAgIUALZNAPFdxHPwjeDloDwyYChAO/4wCgYIKoZIzj0EAwMwKjEVMBMGA1UEChMMc2lnc3RvcmUuZGV2MREwDwYDVQQDEwhzaWdzdG9yZTAeFw0yMTEwMDcxMzU2NTlaFw0zMTEwMDUxMzU2NThaMCoxFTATBgNVBAoTDHNpZ3N0b3JlLmRldjERMA8GA1UEAxMIc2lnc3RvcmUwdjAQBgcqhkjOPQIBBgUrgQQAIgNiAAT7XeFT4rb3PQGwS4IajtLk3/OlnpgangaBclYpsYBr5i+4ynB07ceb3LP0OIOZdxexX69c5iVuyJRQ+Hz05yi+UF3uBWAlHpiS5sh0+H2GHE7SXrk1EC5m1Tr19L9gg92jYzBhMA4GA1UdDwEB/wQEAwIBBjAPBgNVHRMBAf8EBTADAQH/MB0GA1UdDgQWBBRYwB5fkUWlZql6zJChkyLQKsXF+jAfBgNVHSMEGDAWgBRYwB5fkUWlZql6zJChkyLQKsXF+jAKBggqhkjOPQQDAwNpADBmAjEAj1nHeXZp+13NWBNa+EDsDP8G1WWg1tCMWP/WHPqpaVo0jhsweNFZgSs0eE7wYI4qAjEA2WB9ot98sIkoF3vZYdd3/VtWB5b9TNMea7Ix/stJ5TfcLLeABLE4BNJOsQ4vnBHJ',
     ],
-    rekor: { keyId: 'c0d23d6ad406973f9559f3ba2d1ca01f84147d8ffc5b8445c224f98b9591801d', spki: 'MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE2G2Y+2tabdTV5BcGiBIx0a9fAFwrkBbmLSGtks4L3qX6yYY0zufBnhC8Ur/iy55GhWP/9A/bY2LhC30M9+RYtw==' },
+    rekor: { keyId: 'c0d23d6ad406973f9559f3ba2d1ca01f84147d8ffc5b8445c224f98b9591801d', spki: 'MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE2G2Y+2tabdTV5BcGiBIx0a9fAFwrkBbmLSGtks4L3qX6yYY0zufBnhC8Ur/iy55GhWP/9A/bY2LhC30M9+RYtw==', name: 'rekor.sigstore.dev' },
   };
   let read = null;
-  const refuse = (guard, why) => ({ ok: false, unreachable: false, refused: guard, why, read });
-  const down = (why) => ({ ok: false, unreachable: true, refused: null, why, read });
+  const refuse = (guard, why) => ({ ok: false, unreachable: false, unpublished: false, refused: guard, why, read });
+  const down = (why) => ({ ok: false, unreachable: true, unpublished: false, refused: null, why, read });
+  const gone = (guard, why) => ({ ok: false, unreachable: false, unpublished: true, refused: guard, why, read });
   const cut = (v) => JSON.stringify(String(v ?? '')).slice(0, 120);
+  // the form: GitHub's when resolved is a github.com URL, else npm's
+  const gh = typeof resolved === 'string' && resolved.startsWith('https://github.com/');
   // 1. the registry (npmRun's rule) and the trust root
   const set = process.env.DEVTEAM_NPM_REGISTRY ?? '';
   const port = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/$/.exec(set)?.[1];
@@ -35684,10 +35733,19 @@ function packageProvenance({ name, version, integrity } = {}) {
     throw e;
   }
   const registry = set === '' ? 'https://registry.npmjs.org/' : set;
+  // GitHub's (githubAsset's rule, checked here so a bad value throws before the trust root is read)
+  const ghSet = process.env.DEVTEAM_GITHUB_DOWNLOAD ?? '';
+  const ghPort = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/$/.exec(ghSet)?.[1];
+  if (gh && ghSet !== '' && !(Number(ghPort) <= 65535)) {
+    const e = new Error(`DEVTEAM_GITHUB_DOWNLOAD is ${JSON.stringify(ghSet.slice(0, 200))}: it may only be http://127.0.0.1:<port>/ (a test's fake GitHub), or unset for github.com`);
+    e.code = 'EDEVTEAMGITHUB';
+    throw e;
+  }
   let trust = SIGSTORE;
   const testCa = process.env.DEVTEAM_SIGSTORE_TEST_CA ?? '';
   if (testCa !== '') {
-    if (set === '') return refuse('test-ca', 'DEVTEAM_SIGSTORE_TEST_CA is set without a test registry (a loopback DEVTEAM_NPM_REGISTRY): a test trust root is never used against the public registry, and the public one is never used in its place');
+    if (gh && ghSet === '') return refuse('test-ca', 'DEVTEAM_SIGSTORE_TEST_CA is set without a test GitHub (a loopback DEVTEAM_GITHUB_DOWNLOAD): a test trust root is never used against github.com, and the public one is never used in its place');
+    if (!gh && set === '') return refuse('test-ca', 'DEVTEAM_SIGSTORE_TEST_CA is set without a test registry (a loopback DEVTEAM_NPM_REGISTRY): a test trust root is never used against the public registry, and the public one is never used in its place');
     try {
       if (!fs.statSync(testCa).isFile() || fs.statSync(testCa).size > 65536) throw new Error('not a file of at most 64 KiB');
       const t = JSON.parse(fs.readFileSync(testCa, 'utf8'));
@@ -35700,53 +35758,80 @@ function packageProvenance({ name, version, integrity } = {}) {
   if (typeof version !== 'string' || !/^(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})$/.test(version)) return refuse('input', `${cut(version)} is not a version X.Y.Z`);
   if (typeof integrity !== 'string' || !/^sha512-[A-Za-z0-9+/]{86}==$/.test(integrity)) return refuse('input', `${cut(integrity)} is not one sha512 integrity`);
   const want = Buffer.from(integrity.slice(7), 'base64').toString('hex');
+  if (!gh && resolved !== undefined && resolved !== `https://registry.npmjs.org/${name}/-/${name.slice(name.indexOf('/') + 1)}-${version}.tgz`) return refuse('input', `resolved ${cut(resolved)} is neither the registry's tarball of ${name}@${version} nor a GitHub release asset`);
+  if (!gh && pack !== undefined) return refuse('input', "pack is taken only with a GitHub-form resolved: the npm form's bytes are npm's to fetch");
+  if (gh) {
+    try { packagePinPair({ name, version, integrity, resolved, layout: 1 }); } catch { return refuse('input', `resolved ${cut(resolved)} is not the GitHub release asset of ${name}@${version} (https://github.com/<owner>/<repo>/releases/download/v${version}/<pack>)`); }
+    if (pack !== undefined && (!Buffer.isBuffer(pack) || pack.length === 0 || pack.length > 64 * 1024 * 1024)) return refuse('input', 'pack is not 1 byte to 64 MiB of bytes');
+  }
   // 3. upstream, from main's committed settings
   const main = mainRef();
   const up = main ? settingsAt(main)?.upstream_repo : commonDir ? null : SETTINGS_DEFAULTS.upstream_repo;
   if (typeof up !== 'string' || !/^[\w.-]+\/[\w.-]+$/.test(up)) return refuse('upstream', `upstream_repo in main's settings${main ? ` (${main})` : ' (no main branch)'} is ${cut(up ?? null)}, not owner/name on github.com`);
+  if (gh && !resolved.startsWith(`https://github.com/${up}/releases/download/`)) return refuse('upstream', `resolved ${cut(resolved)} is not a release asset of ${up} (upstream_repo in main's settings)`);
   const ref = `refs/tags/v${version}`;
-  // 4. the bundle, fetched once
-  const url = `${registry}-/npm/v1/attestations/${name.replace('/', '%2f')}@${version}`;
-  // the child's code: every line indented, so no line of this function but its first and last is at column 0
-  const code = `
-    const url = ${JSON.stringify(url)};
-    let r;
-    try {
-      const res = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(15000), headers: { accept: 'application/json' } });
-      if (res.status !== 200) r = { status: res.status };
-      else {
-        const parts = []; let n = 0;
-        for await (const c of res.body) { n += c.length; if (n > 1048576) break; parts.push(Buffer.from(c)); }
-        r = n > 1048576 ? { status: 200, big: true } : { status: 200, body: Buffer.concat(parts).toString('base64') };
-      }
-    } catch (e) { r = { down: String(e?.cause?.code ?? e?.name ?? 'error') }; }
-    process.stdout.write(JSON.stringify(r));`;
-  const f = spawnSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 4 * 1024 * 1024 });
-  let got = null;
-  try { got = JSON.parse(f.stdout); } catch {}
-  if (!got || got.down || typeof got.status !== 'number') return down(`the registry ${registry} can't be reached (${got?.down ?? f.error?.code ?? f.signal ?? `exit ${f.status}`})`);
-  if (got.status === 404) return refuse('no-attestation', `${name}@${version} has no attestations on ${registry} (404): it was not published with provenance`);
-  if (got.status !== 200) return down(`the registry ${registry} answered ${got.status} for ${name}@${version}'s attestations`);
-  if (got.big) return refuse('too-big', `${name}@${version}'s attestations are over 1 MiB`);
-  // 5. one SLSA provenance
-  let bundle = null;
-  try { bundle = JSON.parse(Buffer.from(got.body, 'base64').toString('utf8')); } catch {}
-  if (!Array.isArray(bundle?.attestations)) return refuse('bundle', `${name}@${version}'s attestations are not JSON with an attestations list`);
-  const slsa = bundle.attestations.filter((a) => a?.predicateType === SLSA);
-  if (slsa.length !== 1) return refuse('slsa', `${name}@${version}'s attestations hold ${slsa.length} SLSA provenance entries, not exactly one`);
+  // 4. the bundle, fetched once (GitHub's: the pack unless given, then its .sigstore.json, through githubAsset)
+  let body = null;
+  if (gh) {
+    const said = (a, none, what) => (a.unpublished ? gone(none, `${what} is not on the release: ${a.why}`) : a.unreachable ? down(`${what} can't be fetched from GitHub: ${a.why}`) : a.refused === 'too-big' ? refuse('too-big', `${what}: ${a.why}`) : refuse('download', `${what} was refused (${a.refused}): ${a.why}`));
+    if (pack === undefined) {
+      const a = githubAsset(resolved, 'pack');
+      if (!a.ok) return said(a, 'no-asset', 'the pack');
+      pack = a.bytes;
+    }
+    const bu = githubAsset(`${resolved}.sigstore.json`, 'bundle');
+    if (!bu.ok) return said(bu, 'no-bundle', "the pack's bundle");
+    body = bu.bytes;
+  }
+  let b = null;
+  if (gh) {
+    // 5. one bundle, SLSA v1 (checked once its statement is read)
+    try { b = JSON.parse(body.toString('utf8')); } catch {}
+    if (!b || typeof b !== 'object' || Array.isArray(b) || !b.dsseEnvelope || typeof b.dsseEnvelope !== 'object') return refuse('bundle', `the pack's bundle is not one JSON Sigstore bundle with a DSSE envelope`);
+  } else {
+    const url = `${registry}-/npm/v1/attestations/${name.replace('/', '%2f')}@${version}`;
+    // the child's code: every line indented, so no line of this function but its first and last is at column 0
+    const code = `
+      const url = ${JSON.stringify(url)};
+      let r;
+      try {
+        const res = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(15000), headers: { accept: 'application/json' } });
+        if (res.status !== 200) r = { status: res.status };
+        else {
+          const parts = []; let n = 0;
+          for await (const c of res.body) { n += c.length; if (n > 1048576) break; parts.push(Buffer.from(c)); }
+          r = n > 1048576 ? { status: 200, big: true } : { status: 200, body: Buffer.concat(parts).toString('base64') };
+        }
+      } catch (e) { r = { down: String(e?.cause?.code ?? e?.name ?? 'error') }; }
+      process.stdout.write(JSON.stringify(r));`;
+    const f = spawnSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 4 * 1024 * 1024 });
+    let got = null;
+    try { got = JSON.parse(f.stdout); } catch {}
+    if (!got || got.down || typeof got.status !== 'number') return down(`the registry ${registry} can't be reached (${got?.down ?? f.error?.code ?? f.signal ?? `exit ${f.status}`})`);
+    if (got.status === 404) return refuse('no-attestation', `${name}@${version} has no attestations on ${registry} (404): it was not published with provenance`);
+    if (got.status !== 200) return down(`the registry ${registry} answered ${got.status} for ${name}@${version}'s attestations`);
+    if (got.big) return refuse('too-big', `${name}@${version}'s attestations are over 1 MiB`);
+    // 5. one SLSA provenance
+    let bundle = null;
+    try { bundle = JSON.parse(Buffer.from(got.body, 'base64').toString('utf8')); } catch {}
+    if (!Array.isArray(bundle?.attestations)) return refuse('bundle', `${name}@${version}'s attestations are not JSON with an attestations list`);
+    const slsa = bundle.attestations.filter((a) => a?.predicateType === SLSA);
+    if (slsa.length !== 1) return refuse('slsa', `${name}@${version}'s attestations hold ${slsa.length} SLSA provenance entries, not exactly one`);
+    b = slsa[0].bundle;
+  }
   // 6. the statement
-  const b = slsa[0].bundle;
   const env = b?.dsseEnvelope;
   const b64 = (s) => typeof s === 'string' && s.length > 0 && s.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(s);
   if (env?.payloadType !== 'application/vnd.in-toto+json' || !b64(env.payload)) return refuse('statement', 'the provenance has no base64 in-toto payload');
   const payload = Buffer.from(env.payload, 'base64');
   let st = null;
   try { st = JSON.parse(payload.toString('utf8')); } catch {}
+  if (gh && st && typeof st === 'object' && st.predicateType !== SLSA) return refuse('slsa', `the pack's bundle holds a statement of type ${cut(st.predicateType)}, not SLSA provenance v1`);
   if (!st || typeof st !== 'object' || st.predicateType !== SLSA) return refuse('statement', 'the provenance payload is not a JSON SLSA in-toto statement');
   const w = st.predicate?.buildDefinition?.externalParameters?.workflow;
   const repoUrl = typeof w?.repository === 'string' ? w.repository : null;
   read = {
-    digest: st.subject?.[0]?.digest?.sha512 ?? null,
+    digest: (gh ? st.subject?.[0]?.digest?.sha256 : st.subject?.[0]?.digest?.sha512) ?? null,
     repo: repoUrl && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+$/.test(repoUrl) ? repoUrl.slice('https://github.com/'.length) : repoUrl,
     workflow: w?.path ?? null,
     ref: w?.ref ?? null,
@@ -35791,8 +35876,47 @@ function packageProvenance({ name, version, integrity } = {}) {
   const at = Number(t.integratedTime) * 1000;
   const during = (c) => Date.parse(c.validFrom) <= at && at <= Date.parse(c.validTo);
   if (![leaf, int, root].every(during)) return refuse('certificate-time', `the signing certificate was not valid at the log's time, ${new Date(at).toISOString()} (valid ${leaf.validFrom} to ${leaf.validTo})`);
+  // 9b. GitHub's: the entry's inclusion proof (RFC 6962) and its signed checkpoint, as sigstore-js checks them
+  if (gh) {
+    const no = (why) => refuse('inclusion', why);
+    const logName = trust.rekor.name;
+    const p = t.inclusionProof;
+    const dec = (v) => (typeof v === 'string' && /^(?:0|[1-9][0-9]{0,18})$/.test(v) ? BigInt(v) : null);
+    const h32 = (s) => (b64(s) && Buffer.from(s, 'base64').length === 32 ? Buffer.from(s, 'base64') : null);
+    if (typeof logName !== 'string' || logName === '' || /\s/.test(logName)) return no('the trust root names no log (rekor.name) for its checkpoints');
+    if (!p || typeof p !== 'object') return no("the log's entry has no inclusion proof (the kit reads Rekor v1's entries only)");
+    const idx = dec(p.logIndex), size = dec(p.treeSize), top = h32(p.rootHash);
+    const hashes = Array.isArray(p.hashes) && p.hashes.length <= 64 ? p.hashes.map(h32) : null;
+    if (idx === null || size === null || !top || !hashes || hashes.includes(null) || typeof p.checkpoint?.envelope !== 'string' || p.checkpoint.envelope.length > 65536) return no('the inclusion proof is not { logIndex, treeSize, rootHash, hashes, checkpoint } of decimal sizes and 32-byte hashes');
+    if (idx >= size) return no(`the inclusion proof's index ${idx} is outside its tree of ${size}`);
+    const H = (...x) => crypto.createHash('sha256').update(Buffer.concat(x)).digest();
+    const diverge = idx ^ (size - 1n);
+    const inner = diverge === 0n ? 0 : diverge.toString(2).length;
+    const border = (idx >> BigInt(inner)).toString(2).split('1').length - 1;
+    if (hashes.length !== inner + border) return no(`the inclusion proof has ${hashes.length} hashes, not the ${inner + border} its index and tree size need`);
+    let acc = H(Buffer.from([0]), Buffer.from(t.canonicalizedBody, 'base64'));
+    hashes.forEach((h, i) => { acc = i < inner && !((idx >> BigInt(i)) & 1n) ? H(Buffer.from([1]), acc, h) : H(Buffer.from([1]), h, acc); });
+    if (!acc.equals(top)) return no("the inclusion proof does not lead from the log's entry to its root hash");
+    const note = p.checkpoint.envelope.includes('\n\n') ? p.checkpoint.envelope.slice(0, p.checkpoint.envelope.indexOf('\n\n') + 1) : '';
+    const lines = note.split('\n').slice(0, -1);
+    if (lines.length < 3 || lines.includes('')) return no('the checkpoint is not a signed note');
+    if (!lines[0].startsWith(`${logName} - `)) return no(`the checkpoint names the log ${cut(lines[0])}, not ${logName}`);
+    if (lines[1] !== String(size)) return no(`the checkpoint's tree size ${cut(lines[1])} is not the proof's, ${size}`);
+    if (!h32(lines[2])?.equals(top)) return no("the checkpoint's root hash is not the proof's");
+    const hint = Buffer.from(trust.rekor.keyId, 'hex').subarray(0, 4);
+    const logKey = crypto.createPublicKey({ key: Buffer.from(trust.rekor.spki, 'base64'), format: 'der', type: 'spki' });
+    const sigsOk = [...p.checkpoint.envelope.slice(note.length + 1).matchAll(/^— (\S+) (\S+)$/gm)].some((m) => {
+      const raw = b64(m[2]) ? Buffer.from(m[2], 'base64') : Buffer.alloc(0);
+      try { return m[1] === logName && raw.length > 4 && raw.subarray(0, 4).equals(hint) && crypto.verify('sha256', Buffer.from(note), logKey, raw.subarray(4)); } catch { return false; }
+    });
+    if (!sigsOk) return no(`the checkpoint is not signed by ${trust === SIGSTORE ? "Rekor's" : "the test trust root's log's"} key`);
+  }
   // 10-14. what the statement and the certificate claim
-  if (!Array.isArray(st.subject) || st.subject.length !== 1 || typeof read.digest !== 'string' || !/^[0-9a-f]{128}$/.test(read.digest) || read.digest !== want) return refuse('digest', `the statement's subject is not exactly one digest equal to the integrity ${integrity.slice(0, 19)}…`);
+  if (gh) {
+    if (`sha512-${crypto.createHash('sha512').update(pack).digest('base64')}` !== integrity) return refuse('digest', `the pack's sha512 is not the pin's integrity ${integrity.slice(0, 19)}…`);
+    const sha256 = crypto.createHash('sha256').update(pack).digest('hex');
+    if (!Array.isArray(st.subject) || st.subject.length !== 1 || read.digest !== sha256) return refuse('digest', `the statement's subject is not exactly one sha256 equal to the pack's, ${sha256.slice(0, 12)}…`);
+  } else if (!Array.isArray(st.subject) || st.subject.length !== 1 || typeof read.digest !== 'string' || !/^[0-9a-f]{128}$/.test(read.digest) || read.digest !== want) return refuse('digest', `the statement's subject is not exactly one digest equal to the integrity ${integrity.slice(0, 19)}…`);
   if (repoUrl !== `https://github.com/${up}`) return refuse('repo', `the statement names the repository ${cut(repoUrl)}, not https://github.com/${up} (upstream_repo in main's settings)`);
   if (read.workflow !== WORKFLOW) return refuse('workflow', `the statement names the workflow ${cut(read.workflow)}, not ${WORKFLOW}`);
   if (read.ref !== ref) return refuse('ref', `the statement names the ref ${cut(read.ref)}, not ${ref}`);
@@ -35823,7 +35947,7 @@ function packageProvenance({ name, version, integrity } = {}) {
     if (anc.status === 1) return refuse('default-branch', `the tag v${version}'s commit ${commit.slice(0, 12)} is not on upstream's default branch`);
     if (anc.status !== 0) return down(`can't tell whether ${commit.slice(0, 12)} is on upstream's default branch (${(anc.stderr || `exit ${anc.status}`).trim().split('\n')[0].slice(0, 200)})`);
   } finally { try { fs.rmSync(bare, { recursive: true, force: true }); } catch { /* a folder left in the temp folder changes no answer */ } }
-  return { ok: true, unreachable: false, refused: null, why: null, read, provenance: { repo: up, workflow: WORKFLOW, ref, commit } };
+  return { ok: true, unreachable: false, unpublished: false, refused: null, why: null, read, provenance: { repo: up, workflow: WORKFLOW, ref, commit } };
 }
 // package install (kit-install@1's one verified install step; kit-956). With no options it installs
 // main's pin (docs/devteam/package.json and package-lock.json at main, which must be packagePinPair's
@@ -38930,13 +39054,17 @@ async function cmdSensor() {
 // can't hold the supervisor's loop: far above the slowest healthy run seen (metrics --json on a
 // 20 MB log, warm, about 20 s), as a killed run also loses the git answers it would have cached.
 const WAIT_CHILD_TIMEOUT_MS = 10 * 60000;
+// How often wait looks for the owner's new lines between its snapshots (a snapshot runs metrics,
+// 20 s and up on a long log, and a cycle sleeps up to 45 s): a turn no pane took reaches the
+// supervisor within about a second of being written, not a cycle and a metrics run later.
+const WAIT_PEEK_MS = 1000;
 function cmdWait() {
   supervisorOnly('wait');
   const minutes = Number(flagStr('minutes') ?? loadSettings().tick_minutes ?? 15);
   if (!(minutes > 0 && minutes <= 240)) die('--minutes takes 1 to 240');
   const self = fileURLToPath(import.meta.url);
-  // Tests only: a JSON line per snapshot (its children, folds, key and RSS), shorter cycles, and
-  // the first n messages children taken as failed.
+  // Tests only: a JSON line per snapshot (its children, folds, the log files looks read, key and
+  // RSS), shorter cycles, and the first n messages children taken as failed.
   const trace = process.env.DEVTEAM_TEST_WAIT_TRACE || null;
   const cycleMs = Number(process.env.DEVTEAM_TEST_WAIT_CYCLE_MS) > 0 ? Number(process.env.DEVTEAM_TEST_WAIT_CYCLE_MS) : null;
   let failMessages = Number(process.env.DEVTEAM_TEST_WAIT_FAIL_MESSAGES) || 0;
@@ -38947,6 +39075,7 @@ function cmdWait() {
   let metricsRuns = 0;
   const childMs = Number(process.env.DEVTEAM_TEST_WAIT_CHILD_TIMEOUT_MS) > 0 ? Number(process.env.DEVTEAM_TEST_WAIT_CHILD_TIMEOUT_MS) : WAIT_CHILD_TIMEOUT_MS;
   const started = []; // the kit children started since the last trace line (cycle 0's include the startup poll)
+  const peeked = []; // the log files the looks read new bytes of since the last trace line
   // A child that hangs is killed at childMs, so the loop always comes back; why the last child
   // failed is kept for the report (a failed metrics run wakes the supervisor, it never reads as quiet),
   // with its kind (timeout, exit n, spawn error, not JSON), which doesn't change with the error's text.
@@ -38993,6 +39122,12 @@ function cmdWait() {
   let quietFails = 0; // failures this wait that didn't wake, and whether the last run failed
   let lastFail = null;
   const since = Number(readText(sinceFile)) || null;
+  // The owner's lines a look reported (it writes wait-since as the last snapshot's time, so what came
+  // since is named next time): kept beside wait-since, for that wait-since only, and left out of
+  // what this wait counts as new, so one line wakes the supervisor once.
+  const saidFile = path.join(runDir, 'wait-said');
+  let said = new Set();
+  try { const j = JSON.parse(readText(saidFile) ?? 'null'); if (j && Number(j.since) === since && Array.isArray(j.ids)) said = new Set(j.ids.filter((x) => typeof x === 'string')); } catch {}
   // Sensors are polled on every cycle when one is due (checked here, before spawning anything); a
   // new outage or a severity-4 event wakes the supervisor once. A poll that fails says so once.
   let pollWarned = false;
@@ -39018,16 +39153,21 @@ function cmdWait() {
   // A messages child that failed is not kept: the next cycle runs it again. Findings come from
   // panes, time, accounts and git too, so metrics runs every cycle.
   let last = null;
+  let lastObjects = null; // the last fold's objects, for the threads peek() reads turns of
   let cycle = 0;
   let reads = 0; // the trace's folds since its last line; cycle 0's from just before its snapshot
+  let lastSnapAt = Date.now();
   const snap = () => {
     const at = Date.now();
+    lastSnapAt = at;
     const key = logKey();
     let now;
     if (last && last.key === key) now = { owner: last.owner, msgs: last.msgs };
     else {
-      // main's copy of the log as it is now: a wait can outlast many moves of main
+      // main's copy of the log as it is now: a wait can outlast many moves of main (and the old fold
+      // is let go before the new one is built)
       logCache = null;
+      lastObjects = null;
       // not the owner's turns routed to the responder, nor the thread line (new, or a reopen) whose
       // first owner turn at or after it is (kit-104): those are the responder's, and an overdue one
       // comes back as responder-overdue. A thread line read before its turn is written wakes once.
@@ -39042,6 +39182,7 @@ function cmdWait() {
       // nor an artifact note's turns and thread lines: the owner hands a note over, with a message
       const noted = (l) => ['turn', 'thread'].includes(l.type) && objects.get(l.type === 'turn' ? l.thread : l.id)?.subject?.kind === 'artifact';
       const owner = ls.filter((l) => !responders(l) && !noted(l)).map((l) => ({ k: l.id, at: Date.parse(l.at) }));
+      lastObjects = objects;
       const got = sub(['messages', '--open', '--to', 'supervisor', '--json']);
       const msgs = (got ?? []).map((m) => ({ k: `${m.id} [${m.kind}] from ${m.created_by}: ${String(m.text).slice(0, 160)}`, at: Date.parse(m.created_at) }));
       last = got ? { key, owner, msgs } : null;
@@ -39060,7 +39201,7 @@ function cmdWait() {
     now.high = high.filter((f) => !(f.ack_spent && spentSeen.has(`${f.kind} ${f.subject}`))).map((f) => `${f.kind} ${f.subject}: ${f.detail}`);
     if (trace) {
       const r = readLog.reads ?? 0;
-      try { fs.appendFileSync(trace, `${JSON.stringify({ cycle: cycle++, at, children: started.splice(0), log_reads: r - reads, key, rss: process.memoryUsage().rss })}\n`); } catch {}
+      try { fs.appendFileSync(trace, `${JSON.stringify({ cycle: cycle++, at, children: started.splice(0), log_reads: r - reads, peeked: [...new Set(peeked.splice(0))], key, rss: process.memoryUsage().rss })}\n`); } catch {}
       reads = r;
     }
     now.key = key;
@@ -39115,11 +39256,18 @@ function cmdWait() {
   const first = snap();
   recur(first.key);
   retroDraftDue();
-  const late = (xs) => (since ? xs.filter((x) => x.at > since) : []);
+  const late = (xs) => (since ? xs.filter((x) => x.at > since && !said.has(x.k)) : []);
   const base = { owner: first.owner.filter((x) => !late(first.owner).includes(x)).map((x) => x.k), msgs: first.msgs.filter((x) => !late(first.msgs).includes(x)).map((x) => x.k), high: first.high };
   // the owner's new lines, and a pointer to the threads when one of them is a thread or a turn
   const ownerSaid = (ks) => `${ks.length} new line(s) from the owner: ${ks.slice(-5).join(', ')} (questions --all, history --tail 20${ks.some((k) => /^[tu]-/.test(k)) ? '; a thread: thread list --waiting' : ''})`;
-  const report = (why, lines) => { fs.mkdirSync(runDir, { recursive: true }); fs.writeFileSync(sinceFile, `${Date.now()}\n`); out(why); for (const l of lines) out(`  ${l}`); out('then: the tick (supervisor.md §3), and wait again'); };
+  const report = (why, lines, sinceAt = Date.now(), ids = []) => {
+    fs.mkdirSync(runDir, { recursive: true });
+    fs.writeFileSync(sinceFile, `${sinceAt}\n`);
+    try { if (ids.length) fs.writeFileSync(saidFile, `${JSON.stringify({ since: sinceAt, ids })}\n`); else fs.rmSync(saidFile, { force: true }); } catch {}
+    out(why);
+    for (const l of lines) out(`  ${l}`);
+    out('then: the tick (supervisor.md §3), and wait again');
+  };
   // a new kind of failure, or one not reported this tick, is reported with what else the snapshot has
   const metricsFailed = (now, lines) => {
     const why = now.metricsFailed;
@@ -39136,14 +39284,87 @@ function cmdWait() {
   if (metricsFailed(first, [...lateMsgs, ...(lateOwner.length ? [ownerSaid(lateOwner)] : [])])) return;
   if (base.high.length) { markSpent(first, base.high); return report('high findings are open; act on each, or ack it with a reason (ack <kind> <subject> --reason "…"):', base.high); }
   if (lateMsgs.length || lateOwner.length) return report('something needs you:', [...lateMsgs, ...(lateOwner.length ? [ownerSaid(lateOwner)] : [])]);
+  // Between snapshots, every WAIT_PEEK_MS: a stat of the owner's and the supervisor's run/log files
+  // (where the owner's lines, and the threads the supervisor starts, are written), and only the
+  // bytes past what the last snapshot's key (taken before its read) or the last look saw, parsed as
+  // readLog parses them (a line whose writer isn't its file's, or of a type this kit doesn't know,
+  // is no line). An owner line the snapshot would wake on ends the wait with no metrics child, with
+  // the owner's new thread a turn of it opens, as the snapshot names both; what a look can't place
+  // (a thread line with no turn yet; a turn of a thread neither the fold nor the new bytes name)
+  // waits for the snapshot, as before. A file that shrank is read again from its start.
+  let seen = new Map();
+  const threadsSeen = new Map(); // threads new since the fold, by id: a new thread's turn is placed at once
+  const peekable = (f) => /^(owner|supervisor)-\d{4}-\d{2}\.jsonl$/.test(f);
+  const seenFrom = (key) => {
+    seen = new Map();
+    for (const p of key.split('\n')) {
+      if (!p.startsWith('run/')) continue;
+      const [mtime, size] = [p.lastIndexOf(' '), p.lastIndexOf(' ', p.lastIndexOf(' ') - 1)];
+      seen.set(p.slice(4, size), { size: Number(p.slice(size + 1, mtime)), mtime: Number(p.slice(mtime + 1)) });
+    }
+  };
+  seenFrom(first.key);
+  const peek = () => {
+    const d = liveLogDir();
+    let names = [];
+    try { names = fs.readdirSync(d).filter(peekable); } catch { return []; }
+    const got = [];
+    for (const f of names) {
+      let st;
+      try { st = fs.statSync(path.join(d, f)); } catch { continue; }
+      const was = seen.get(f);
+      if (was && was.size === st.size && was.mtime === st.mtimeMs) continue;
+      const from = was && was.size <= st.size ? was.size : 0;
+      let b;
+      try {
+        const fd = fs.openSync(path.join(d, f), 'r');
+        try { b = Buffer.alloc(st.size - from); b = b.subarray(0, fs.readSync(fd, b, 0, b.length, from)); } finally { fs.closeSync(fd); }
+      } catch { continue; }
+      // a half-written last line is read whole on the next look
+      if (trace) peeked.push(f);
+      const end = b.lastIndexOf(0x0a) + 1;
+      seen.set(f, { size: from + end, mtime: end === b.length && from + end === st.size ? st.mtimeMs : -1 });
+      for (const l of parseLines(b.subarray(0, end).toString('utf8'), f, { validate: false }).lines) {
+        if (l.type === 'thread' && l.op === 'new') threadsSeen.set(l.id, { subject: l.subject ?? null });
+        if (l.by === 'owner') got.push(l);
+      }
+    }
+    // the snapshot's rules: not a turn routed to the responder or a session, nor an artifact note's
+    const mine = (l) => {
+      if (l.type === 'thread') return false;
+      if (l.type !== 'turn') return true;
+      if (l.routed_to === 'responder' || l.routed_to === 'session') return false;
+      const th = threadsSeen.get(l.thread) ?? lastObjects?.get(l.thread);
+      return !!th && th.subject?.kind !== 'artifact';
+    };
+    const ks = [];
+    for (const l of got.filter((x) => mine(x) && !base.owner.includes(x.id))) {
+      // the thread line the owner opened it with (new, or a reopen), as the snapshot names it
+      // and only when its first owner turn at or after that line is one the snapshot counts (a thread
+      // whose first turn went to the responder is the responder's, whatever turns follow)
+      const opener = l.type === 'turn' ? got.filter((x) => x.type === 'thread' && x.id === l.thread && (x.op === 'new' || (x.op === 'set' && x.status === 'open'))).pop() : null;
+      const firstTurn = opener && got.find((x) => x.type === 'turn' && x.thread === l.thread && x.at >= opener.at);
+      if (firstTurn && mine(firstTurn) && !ks.includes(l.thread) && !base.owner.includes(l.thread)) ks.push(l.thread);
+      ks.push(l.id);
+    }
+    return ks;
+  };
   const until = Date.now() + minutes * 60000;
   const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
   while (Date.now() < until) {
-    sleep(Math.min(cycleMs ?? Math.min(Math.max(2000, (minutes * 60000) / 10), 45000), Math.max(0, until - Date.now())));
+    const cycleEnd = Date.now() + Math.min(cycleMs ?? Math.min(Math.max(2000, (minutes * 60000) / 10), 45000), Math.max(0, until - Date.now()));
+    while (Date.now() < cycleEnd) {
+      sleep(Math.min(WAIT_PEEK_MS, Math.max(0, cycleEnd - Date.now())));
+      const ks = peek();
+      // wait-since is the last snapshot's time: a message or a line a look can't place that came
+      // since is named by the next wait, which reads the log whole
+      if (ks.length) return report('something needs you:', [ownerSaid(ks)], lastSnapAt, ks);
+    }
     hostBeat();
     const alerts = poll();
     if (alerts.length) return report('production needs you (sensor status; supervisor.md, Monitoring):', alerts);
     const now = snap();
+    seenFrom(now.key);
     recur(now.key);
     retroDraftDue();
     const keys = { ...now, owner: now.owner.map((x) => x.k), msgs: now.msgs.map((x) => x.k) };
@@ -43699,6 +43920,43 @@ function artifactChangedIn(dir, slug, main) {
   if (ls.status !== 0) return 'unreadable';
   return ls.stdout.trim() !== '';
 }
+// Who draws <slug> besides the responder's own draft (chore-artifact-<slug>), as responder draft
+// refuses: every worktree that changed its folder since it left main, and every other machine's
+// branch that did (a local row hides those in remote_branches). Map key -> the words naming it and
+// what to do instead; empty when the responder may draw it.
+function artifactDrawers(slug, main = loadSettings().main_branch) {
+  const known = tickets();
+  const found = new Map();
+  const relay = (who) => `relay the owner's change with send ${who} "…" (thread <t-id>)`;
+  const handOver = 'hand it over: send supervisor "…" --kind handoff --thread <t-id>';
+  let names = [];
+  try { names = fs.readdirSync(path.join(mainRoot, '.worktrees')); } catch {}
+  for (const w of names) {
+    if (w === `chore-artifact-${slug}`) continue;
+    const dir = draftWorktree(w);
+    if (!dir) continue;
+    const changed = artifactChangedIn(dir, slug, main);
+    if (!changed) continue;
+    const where = `.worktrees/${w}`;
+    if (changed === 'unreadable') { found.set(w, `${where} can't be read, so it may be drawing ${slug} (${w}); ${handOver}`); continue; }
+    const rec = /^records-(.+)$/.exec(w);
+    const session = known.has(w) || /^plan-./.test(w) ? w : rec && known.has(rec[1]) ? rec[1] : null;
+    found.set(w, session ? `${slug} is being drawn in ${where} (${session}); ${relay(session)}` : `${slug} is being drawn in ${where} (${w}); ${handOver}`);
+  }
+  const branches = new Set();
+  for (const a of draftArtifacts().filter((d) => d.slug === slug)) {
+    if (String(a.at).startsWith('origin:')) branches.add(a.branch ?? String(a.at).slice('origin:'.length));
+    for (const b of a.remote_branches ?? []) branches.add(b);
+  }
+  for (const b of branches) {
+    const t = /^ticket\/(.+)$/.exec(b), p = /^plan\/(.+)$/.exec(b);
+    const session = t && known.has(t[1]) ? t[1] : p ? `plan-${p[1]}` : null;
+    const where = `branch ${b} on origin`;
+    // keyed by the branch's own name, so it sorts among the worktrees by name
+    found.set(`${b}\0branch`, session ? `${slug} is being drawn in ${where} (${session}); ${relay(session)}` : `${slug} is being drawn in ${where} (${b}); ${handOver}`);
+  }
+  return found;
+}
 // responder draft <slug> [--new --title t --summary s [--for '<json>'] [--kind k]]: the responder
 // opens (or reuses) .worktrees/chore-artifact-<slug>, a chore worktree the supervisor lands with
 // chore pr / merge --chore as any other. Refused, naming each one, while a ticket's, planner's or
@@ -43742,38 +44000,8 @@ function responderDraft() {
     else touch();
     return out(realPath(wt));
   }
-  // a session drawing the slug: every worktree that changed its folder since it left main, and every
-  // other machine's branch that did (a local row hides those in remote_branches)
-  const known = tickets();
-  const found = new Map();
-  const relay = (who) => `relay the owner's change with send ${who} "…" (thread <t-id>)`;
-  const handOver = 'hand it over: send supervisor "…" --kind handoff --thread <t-id>';
-  let names = [];
-  try { names = fs.readdirSync(path.join(mainRoot, '.worktrees')); } catch {}
-  for (const w of names) {
-    if (w === name) continue;
-    const dir = draftWorktree(w);
-    if (!dir) continue;
-    const changed = artifactChangedIn(dir, slug, main);
-    if (!changed) continue;
-    const where = `.worktrees/${w}`;
-    if (changed === 'unreadable') { found.set(w, `${where} can't be read, so it may be drawing ${slug} (${w}); ${handOver}`); continue; }
-    const rec = /^records-(.+)$/.exec(w);
-    const session = known.has(w) || /^plan-./.test(w) ? w : rec && known.has(rec[1]) ? rec[1] : null;
-    found.set(w, session ? `${slug} is being drawn in ${where} (${session}); ${relay(session)}` : `${slug} is being drawn in ${where} (${w}); ${handOver}`);
-  }
-  const branches = new Set();
-  for (const a of draftArtifacts().filter((d) => d.slug === slug)) {
-    if (String(a.at).startsWith('origin:')) branches.add(a.branch ?? String(a.at).slice('origin:'.length));
-    for (const b of a.remote_branches ?? []) branches.add(b);
-  }
-  for (const b of branches) {
-    const t = /^ticket\/(.+)$/.exec(b), p = /^plan\/(.+)$/.exec(b);
-    const session = t && known.has(t[1]) ? t[1] : p ? `plan-${p[1]}` : null;
-    const where = `branch ${b} on origin`;
-    // keyed by the branch's own name, so it sorts among the worktrees by name
-    found.set(`${b}\0branch`, session ? `${slug} is being drawn in ${where} (${session}); ${relay(session)}` : `${slug} is being drawn in ${where} (${b}); ${handOver}`);
-  }
+  // a session drawing the slug: refused, naming each one
+  const found = artifactDrawers(slug, main);
   if (found.size) die(`responder draft ${slug}: refused, nothing made:\n${[...found.keys()].sort().map((k) => `  ${found.get(k)}`).join('\n')}`);
   const landed = landedArtifacts().some((a) => a.slug === slug);
   if (!flags.new && !landed) die(`no artifact ${slug} on main; to start one: responder draft ${slug} --new --title "…" --summary "…"`);
@@ -44007,14 +44235,22 @@ function responderRoute(t, objects = readLog().objects, s = loadSettings(), now 
   const w = sessionRoute(t, objects, s, now);
   if (w) return { to: 'session', session: w };
   // 2: the responder can't take it
-  if (s.responder === false) return { to: 'supervisor', why: 'the responder is off' };
-  const h = responderHealth();
-  if (h.problem) return { to: 'supervisor', why: h.problem };
-  if (h.stuck) return { to: 'supervisor', why: `the responder is stuck: ${h.stuck}` };
   const byThread = turnsByThread(objects);
-  if (responderOverdue(objects, now, byThread).length) return { to: 'supervisor', why: 'a responder turn is overdue' };
+  const ready = responderReady(objects, s, now, byThread);
+  if (ready.why) return { to: 'supervisor', why: ready.why };
   // 3: the responder's, typed when idle
-  return { to: 'responder', delivered: responderIdle(objects, now, byThread) ? 'typed' : 'queued', target: h.target };
+  return { to: 'responder', delivered: responderIdle(objects, now, byThread) ? 'typed' : 'queued', target: ready.target };
+}
+// Whether the responder can take something of the owner's now (rule 2 of responderRoute, and a main
+// copy's artifact notes, artifactRecipient): { target }, its pane; or { why } not: it is off, down,
+// stuck at a prompt, or has a turn overdue.
+function responderReady(objects = readLog().objects, s = loadSettings(), now = Date.now(), byThread = turnsByThread(objects)) {
+  if (s.responder === false) return { why: 'the responder is off' };
+  const h = responderHealth();
+  if (h.problem) return { why: h.problem };
+  if (h.stuck) return { why: `the responder is stuck: ${h.stuck}` };
+  if (responderOverdue(objects, now, byThread).length) return { why: 'a responder turn is overdue' };
+  return { target: h.target };
 }
 
 /* HELP start */

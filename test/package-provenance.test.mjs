@@ -5,6 +5,9 @@
 // `package __provenance '<json>'`, that prints its result: the real function, in a real instance, run
 // by the real CLI. The registry is test/lib/fake-registry.mjs (its bundles signed by its own test CA),
 // or, for dev-951's recorded bundle (test/fixtures/npm-attestation/), a loopback server of this file's.
+// G1 to G5 (kit-1052) check the GitHub form (kit-install@2): resolved is the pin's release URL, the bundle
+// the <pack>.sigstore.json asset from the fake GitHub, and the inclusion guard, also on cli/cli's recorded
+// real bundle (test/fixtures/github-attestation/) under the production Rekor key.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -13,7 +16,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { bareProject } from './lib/kit.mjs';
-import { startFakeRegistry, FIXTURES, NAME } from './lib/fake-registry.mjs';
+import { startFakeRegistry, FIXTURES, NAME, FORGERIES, GITHUB_REPO, packName, releaseUrl } from './lib/fake-registry.mjs';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-package-provenance-'));
 after(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -64,7 +67,7 @@ function instance(name) {
   const at = 'function cmdPackage() {\n';
   assert.equal(src.split(at).length, 2, 'the kit declares cmdPackage once');
   assert.equal(src.split('\nfunction packageProvenance(').length, 2, 'the kit declares packageProvenance once');
-  fs.writeFileSync(f, src.replace(at, () => `${at}  if (positional[0] === '__provenance') { let r; try { r = packageProvenance(JSON.parse(positional[1])); } catch (e) { r = { thrown: e.code ?? null, message: e.message }; } return out(JSON.stringify(r)); }\n`));
+  fs.writeFileSync(f, src.replace(at, () => `${at}  if (positional[0] === '__provenance') { let r; try { const a = JSON.parse(positional[1]); if (a.packFile !== undefined) { a.pack = fs.readFileSync(a.packFile); delete a.packFile; } r = packageProvenance(a); } catch (e) { r = { thrown: e.code ?? null, message: e.message }; } return out(JSON.stringify(r)); }\n`));
   execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin]);
   g(['remote', 'add', 'origin', origin], root);
   g(['add', '-A'], root);
@@ -99,7 +102,7 @@ function gitconfig(home, map) {
 }
 // a loopback registry of this file's that serves one bundle at the attestations path and logs each ask;
 // in a process of its own, since the test blocks on spawnSync while the kit asks it
-async function bundleServer(body) {
+async function bundleServer(body, want = `/-/npm/v1/attestations/${RECORDED.name.replace('/', '%2f')}@${RECORDED.version}`) {
   const d = scratch('bundle-server');
   fs.writeFileSync(path.join(d, 'body'), body);
   const code = `const http = require('node:http'); const fs = require('node:fs'); const [body, log, want] = process.argv.slice(1);
@@ -110,7 +113,7 @@ server.listen(0, '127.0.0.1', () => process.stdout.write(server.address().port +
 process.stdin.on('end', () => process.exit(0)); process.stdin.resume();`;
   const log = path.join(d, 'asked');
   fs.writeFileSync(log, '');
-  const child = spawn(process.execPath, ['-e', code, path.join(d, 'body'), log, `/-/npm/v1/attestations/${RECORDED.name.replace('/', '%2f')}@${RECORDED.version}`], { stdio: ['pipe', 'pipe', 'inherit'] });
+  const child = spawn(process.execPath, ['-e', code, path.join(d, 'body'), log, want], { stdio: ['pipe', 'pipe', 'inherit'] });
   const port = await new Promise((resolve, reject) => { child.stdout.once('data', (b) => resolve(String(b).trim())); child.once('exit', (c) => reject(new Error(`bundle server exited ${c}`))); });
   return {
     url: `http://127.0.0.1:${port}/`,
@@ -302,4 +305,219 @@ test('P17 the temp folder: no repository around it is read, and none is left beh
     assert.equal(r.ok, true, `P17 a repository around the temp folder changes nothing (${JSON.stringify(r)})`);
     assert.deepEqual(fs.readdirSync(tmp).filter((n) => n.startsWith('devteam-provenance-')), [], 'P17 no devteam-provenance-* folder is left');
   } finally { await reg.close(); }
+});
+
+// ---- the GitHub form (kit-install@2; kit-1052): resolved is the pin's release URL, the bundle the
+// <pack>.sigstore.json asset beside it, fetched through githubAsset from the fake GitHub, and the inclusion
+// guard. Checks G1 to G5, as in the ticket's spec.
+const ghUrl = (version) => releaseUrl(GITHUB_REPO, version, packName(NAME, version));
+const tgzPath = (version) => path.join(FIXTURES, 'registry', `devteam-${version}.tgz`);
+const ghArgs = (version = '0.101.0', extra = {}) => ({ name: NAME, version, integrity: integrityOf(version), resolved: ghUrl(version), ...extra });
+// what the kit asked the fake, registry paths only (a process on the machine may knock with GET /)
+const askedSince = (reg, n) => reg.requests().slice(n).map((q) => q.url).filter((u) => u !== '/');
+const refusedBy = (r, label, guard, why) => {
+  assert.equal(r.ok, false, `${label}: not ok (${JSON.stringify(r)})`);
+  assert.equal(r.unreachable, false, `${label}: a refusal, not unreachable`);
+  assert.equal(r.unpublished, false, `${label}: a refusal, not unpublished`);
+  assert.equal(r.refused, guard, `${label}: refused by ${guard} (${JSON.stringify(r)})`);
+  if (why) assert.match(r.why, why, `${label}: the reason named`);
+};
+
+test('G1 the GitHub form: the bundle is the .sigstore.json asset, fetched through githubAsset; the pack\'s sha256 is the subject and its sha512 the integrity', async () => {
+  const { U, I, reg, env } = await setup('g1');
+  try {
+    const gh = (version, extra) => I.prov(ghArgs(version, extra), env);
+    // G1a the pass: the pack, then its bundle, from the release; never GitHub's attestations API or npm's
+    let n = reg.requests().length;
+    const ok = gh();
+    assert.equal(ok.ok, true, `G1 0.101.0 from GitHub passes (${JSON.stringify(ok)})`);
+    assert.equal(ok.unpublished, false, 'G1 a pass is not unpublished');
+    assert.deepEqual(ok.provenance, { repo: 'sanctuarycomputer/devteam', workflow: '.github/workflows/release.yml', ref: 'refs/tags/v0.101.0', commit: U.commits['0.101.0'] }, 'G1 the provenance verified.json records');
+    assert.equal(ok.read.digest, crypto.createHash('sha256').update(fs.readFileSync(tgzPath('0.101.0'))).digest('hex'), "G1 read.digest is the subject's sha256");
+    const asked = askedSince(reg, n);
+    const pack = packName(NAME, '0.101.0');
+    assert.deepEqual(asked.map((u) => u.replace(/\?.*$/, '')), [`/${GITHUB_REPO}/releases/download/v0.101.0/${pack}`, `/-/githubusercontent/release-assets.githubusercontent.com/github-production-release-asset/0.101.0/${pack}`, `/${GITHUB_REPO}/releases/download/v0.101.0/${pack}.sigstore.json`, `/-/githubusercontent/release-assets.githubusercontent.com/github-production-release-asset/0.101.0/${pack}.sigstore.json`], 'G1 the pack and its .sigstore.json, each through its redirect, and nothing else: no attestations API, no registry');
+    assert.deepEqual(reg.calls(), [], 'G1 and no npm call');
+    // G1b the pack given by its caller: only the bundle is fetched
+    n = reg.requests().length;
+    assert.equal(gh('0.101.0', { packFile: tgzPath('0.101.0') }).ok, true, 'G1 a pack its caller fetched passes');
+    assert.deepEqual(askedSince(reg, n).map((u) => u.replace(/\?.*$/, '')).filter((u) => !u.endsWith('.sigstore.json')), [], 'G1 with the pack given, only the bundle is fetched');
+    // G1c the digest: the pin's integrity, the pack's sha512, the subject's sha256, exactly one subject
+    refusedBy(gh('0.101.0', { integrity: integrityOf('1.0.0') }), 'G1 a pin whose integrity is another pack\'s', 'digest', /sha512 is not the pin's integrity/);
+    refusedBy(gh('0.101.0', { packFile: tgzPath('1.0.0') }), 'G1 a given pack that is not the pin\'s', 'digest', /sha512 is not the pin's integrity/);
+    for (const [f, why] of [['digest', /subject is not exactly one sha256 equal to the pack's/], ['two-subjects', /subject is not exactly one sha256/], ['replaced', /sha512 is not the pin's integrity/]]) {
+      await reg.githubFail(f);
+      refusedBy(gh(), `G1 ${f}`, 'digest', why);
+    }
+    // G1d kit-974's claims, on the GitHub statement
+    for (const [f, guard, why] of [['repo', 'repo', /someone-else\/devteam/], ['workflow', 'workflow', /other\.yml/], ['ref', 'ref', /refs\/heads\/main/], ['commit', 'commit', /is not the tag v0\.101\.0's at upstream/]]) {
+      await reg.githubFail(f);
+      refusedBy(gh(), `G1 ${f}`, guard, why);
+    }
+    await reg.githubFail(null);
+    refusedBy(gh('0.100.0'), 'G1 off the default branch', 'default-branch');
+    // G1e kit-974's signature, chain, log and identity guards, on the GitHub bundle
+    const want = { 'no-slsa': 'slsa', forged: 'signature', 'other-ca': 'certificate', expired: 'certificate-time', 'bad-set': 'tlog', 'no-tlog': 'tlog', san: 'identity', 'impostor-ca': 'certificate', 'leaf-ca': 'certificate', early: 'certificate-time', 'entry-payload': 'tlog', 'entry-sig': 'tlog', 'entry-cert': 'tlog', 'san-repo': 'identity', 'san-ref': 'identity', 'san-ref-prefix': 'identity' };
+    assert.deepEqual(Object.keys(want).sort(), [...FORGERIES].sort(), 'G1 every forgery the fake serves is checked');
+    for (const [forge, guard] of Object.entries(want)) {
+      await reg.forge(forge);
+      refusedBy(gh(), `G1 ${forge}`, guard);
+    }
+    await reg.forge(null);
+    // G1f resolved: another repository than main's upstream_repo, or not the asset of name@version
+    n = reg.requests().length;
+    refusedBy(gh('0.101.0', { resolved: releaseUrl('someone-else/devteam', '0.101.0', pack) }), 'G1 another repository\'s release', 'upstream', /not a release asset of sanctuarycomputer\/devteam/);
+    for (const bad of [releaseUrl(GITHUB_REPO, '0.100.0', pack), releaseUrl(GITHUB_REPO, '0.101.0', `${pack}.sigstore.json`), `${ghUrl('0.101.0')}?x=1`, 'https://github.com/sanctuarycomputer/devteam/archive/v0.101.0.tar.gz']) refusedBy(gh('0.101.0', { resolved: bad }), `G1 resolved ${bad}`, 'input');
+    refusedBy(I.prov({ name: NAME, version: '0.101.0', integrity: integrityOf('0.101.0'), packFile: tgzPath('0.101.0') }, env), 'G1 a pack with the npm form', 'input');
+    for (const bad of ['http://registry.npmjs.org/@sanctuarycomputer/devteam/-/devteam-0.101.0.tgz', 'https://registry.npmjs.org/@sanctuarycomputer/devteam/-/devteam-0.100.0.tgz', 42, null, '']) refusedBy(I.prov({ name: NAME, version: '0.101.0', integrity: integrityOf('0.101.0'), resolved: bad }, env), `G1 the npm form's resolved ${JSON.stringify(bad)}`, 'input');
+    const empty = path.join(scratch('g1-packs'), 'empty.tgz');
+    fs.writeFileSync(empty, '');
+    const big = path.join(path.dirname(empty), 'big.tgz');
+    fs.writeFileSync(big, '');
+    fs.truncateSync(big, 64 * 1024 * 1024 + 1);
+    for (const [label, file] of [['empty', empty], ['over 64 MiB', big]]) refusedBy(gh('0.101.0', { packFile: file }), `G1 a given pack ${label}`, 'input', /pack is not 1 byte to 64 MiB/);
+    fs.rmSync(big);
+    assert.deepEqual(askedSince(reg, n), [], 'G1 a refused resolved fetches nothing');
+    assert.equal(gh().ok, true, 'G1 and the honest release passes again');
+    assert.equal(I.prov({ name: NAME, version: '0.101.0', integrity: integrityOf('0.101.0'), resolved: `https://registry.npmjs.org/${NAME}/-/devteam-0.101.0.tgz` }, env).ok, true, "G1 the npm form with the registry's own tarball URL passes");
+  } finally { await reg.close(); }
+});
+
+test('G2 the inclusion guard: the proof must hash to its root, and the checkpoint must be the log\'s, signed, with that root and size', async () => {
+  const { reg, env, I } = await setup('g2');
+  try {
+    const cases = { 'inclusion-proof': /does not lead from the log's entry to its root hash/, 'checkpoint-key': /checkpoint is not signed by the test trust root's log's key/, 'checkpoint-root': /checkpoint's root hash is not the proof's/, 'checkpoint-size': /checkpoint's tree size "12" is not the proof's, 11/, 'checkpoint-origin': /checkpoint names the log "rekor\.other\.test - 1", not rekor\.devteam\.test/, 'no-inclusion-proof': /has no inclusion proof/ };
+    for (const [f, why] of Object.entries(cases)) {
+      await reg.githubFail(f);
+      refusedBy(I.prov(ghArgs(), env), `G2 ${f}`, 'inclusion', why);
+    }
+    await reg.githubFail(null);
+    assert.equal(I.prov(ghArgs(), env).ok, true, 'G2 and the honest bundle passes again');
+    // a checkpoint whose signature is right but whose signer line names another log: the fake's honest
+    // bundle, its signer's name changed, served alone (the pack given), beside its unchanged copy
+    const pack = packName(NAME, '0.101.0');
+    const honest = await (await fetch(`${reg.url}-/githubusercontent/release-assets.githubusercontent.com/github-production-release-asset/0.101.0/${pack}.sigstore.json`)).text();
+    const b = JSON.parse(honest);
+    const cp = b.verificationMaterial.tlogEntries[0].inclusionProof.checkpoint;
+    assert.match(cp.envelope, /\n\n\u2014 rekor\.devteam\.test \S+\n$/, "G2 the fake's checkpoint is signed under the test log's name");
+    cp.envelope = cp.envelope.replace('\u2014 rekor.devteam.test ', '\u2014 rekor.other.test ');
+    // the signer's key hint changed, its signature unchanged; and one hash more than the index and size need
+    const hinted = JSON.parse(honest);
+    const hcp = hinted.verificationMaterial.tlogEntries[0].inclusionProof.checkpoint;
+    hcp.envelope = hcp.envelope.replace(/(\u2014 rekor\.devteam\.test )(\S+)\n$/, (m, a, sig) => { const raw = Buffer.from(sig, 'base64'); raw[0] ^= 1; return `${a}${raw.toString('base64')}\n`; });
+    const counted = JSON.parse(honest);
+    const cpr = counted.verificationMaterial.tlogEntries[0].inclusionProof;
+    cpr.hashes = [...cpr.hashes, cpr.rootHash];
+    for (const [label, body, guard, why] of [["G2 the fake's bundle served alone passes", honest, null], ['G2 a checkpoint signed under another log\'s name', JSON.stringify(b), 'inclusion', /checkpoint is not signed by the test trust root's log's key/], ['G2 a checkpoint signature under another key hint', JSON.stringify(hinted), 'inclusion', /checkpoint is not signed by the test trust root's log's key/], ['G2 a proof with one hash too many', JSON.stringify(counted), 'inclusion', /has 4 hashes, not the 3 its index and tree size need/]]) {
+      const s = await bundleServer(body, new URL(`${ghUrl('0.101.0')}.sigstore.json`).pathname);
+      try {
+        const r = I.prov(ghArgs('0.101.0', { packFile: tgzPath('0.101.0') }), { ...env, DEVTEAM_GITHUB_DOWNLOAD: s.url });
+        if (guard === null) assert.equal(r.ok, true, `${label} (${JSON.stringify(r)})`);
+        else refusedBy(r, label, guard, why);
+      } finally { await s.close(); }
+    }
+    // the npm form reads no inclusion proof: its fake bundle has none, and passes
+    assert.equal(I.prov({ name: NAME, version: '0.101.0', integrity: integrityOf('0.101.0') }, env).ok, true, 'G2 the npm form is not held to the inclusion guard');
+  } finally { await reg.close(); }
+});
+
+test('G3 no asset or bundle is unpublished, and an unreachable GitHub unreachable: never a pass', async () => {
+  const { reg, env, I } = await setup('g3');
+  try {
+    for (const [f, guard] of [['no-asset', 'no-asset'], ['no-bundle', 'no-bundle']]) {
+      await reg.githubFail(f);
+      const r = I.prov(ghArgs(), env);
+      assert.equal(r.unpublished, true, `G3 ${f}: unpublished (${JSON.stringify(r)})`);
+      assert.equal(r.ok, false, `G3 ${f}: never a pass`);
+      assert.equal(r.unreachable, false, `G3 ${f}: not unreachable`);
+      assert.equal(r.refused, guard, `G3 ${f}: names what is missing`);
+    }
+    for (const f of ['rate-limited', 'no-answer']) {
+      await reg.githubFail(f);
+      const r = I.prov(ghArgs(), env);
+      assert.equal(r.unreachable, true, `G3 ${f}: unreachable (${JSON.stringify(r)})`);
+      assert.equal(r.ok, false, `G3 ${f}: never a pass`);
+      assert.equal(r.unpublished, false, `G3 ${f}: not unpublished`);
+    }
+    await reg.githubFail(null);
+    for (const f of ['unreachable', 'server-error']) {
+      await reg.fail(f);
+      const r = I.prov(ghArgs(), env);
+      assert.equal(r.unreachable, true, `G3 ${f}: unreachable (${JSON.stringify(r)})`);
+      assert.equal(r.ok, false, `G3 ${f}: never a pass`);
+      assert.equal(r.unpublished, false, `G3 ${f}: not unpublished`);
+    }
+    await reg.fail(null);
+    await reg.githubFail('forbidden');
+    refusedBy(I.prov(ghArgs(), env), 'G3 forbidden (a 403)', 'download', /status/);
+    await reg.githubFail('big-bundle');
+    refusedBy(I.prov(ghArgs(), env), 'G3 big-bundle', 'too-big');
+    await reg.githubFail(null);
+    const back = I.prov(ghArgs(), env);
+    assert.equal(back.ok, true, 'G3 and GitHub back, it passes');
+    assert.equal(back.unpublished, false, 'G3 and the pass is not unpublished');
+    const npm = I.prov({ name: NAME, version: '0.101.0', integrity: integrityOf('0.101.0') }, env);
+    assert.equal(npm.unpublished, false, 'G3 an npm-form result is not unpublished');
+  } finally { await reg.close(); }
+});
+
+test('G4 the test CA in the GitHub form: only beside a loopback DEVTEAM_GITHUB_DOWNLOAD, else every GitHub-form call is refused', async () => {
+  const { reg, env, I } = await setup('g4');
+  try {
+    // DEVTEAM_NPM_REGISTRY stays the loopback fake: the npm form's test registry is not the GitHub form's
+    for (const unset of ['', undefined]) {
+      const e = { ...env, DEVTEAM_GITHUB_DOWNLOAD: unset };
+      if (unset === undefined) delete e.DEVTEAM_GITHUB_DOWNLOAD;
+      const n = reg.requests().length;
+      refusedBy(I.prov(ghArgs(), e), `G4 DEVTEAM_SIGSTORE_TEST_CA without a test GitHub (${JSON.stringify(unset)})`, 'test-ca', /without a test GitHub/);
+      assert.deepEqual(askedSince(reg, n), [], 'G4 nothing is fetched');
+      assert.equal(I.prov({ name: NAME, version: '0.101.0', integrity: integrityOf('0.101.0') }, e).ok, true, `G4 the npm form beside its loopback registry still takes it (${JSON.stringify(unset)})`);
+    }
+    // neither test source: the public registry and github.com
+    const none = { ...env };
+    delete none.DEVTEAM_GITHUB_DOWNLOAD;
+    delete none.DEVTEAM_NPM_REGISTRY;
+    const n0 = reg.requests().length;
+    refusedBy(I.prov(ghArgs(), none), 'G4 DEVTEAM_SIGSTORE_TEST_CA with neither test source', 'test-ca', /without a test GitHub/);
+    assert.deepEqual(askedSince(reg, n0), [], 'G4 with neither, nothing is fetched');
+    for (const bad of ['http://localhost:1/', 'https://github.com/', 'http://127.0.0.1:0/']) {
+      const t = I.prov(ghArgs(), { ...env, DEVTEAM_GITHUB_DOWNLOAD: bad });
+      assert.equal(t.thrown, 'EDEVTEAMGITHUB', `G4 DEVTEAM_GITHUB_DOWNLOAD=${bad} throws as githubAsset's rule says`);
+    }
+    // the bad value throws before the trust root is read: an unreadable test root is not what it reports
+    const unread = path.join(reg.dir, 'not-a-root.json');
+    fs.writeFileSync(unread, '{"v":1}');
+    assert.equal(I.prov(ghArgs(), { ...env, DEVTEAM_GITHUB_DOWNLOAD: 'http://localhost:1/', DEVTEAM_SIGSTORE_TEST_CA: unread }).thrown, 'EDEVTEAMGITHUB', 'G4 a bad DEVTEAM_GITHUB_DOWNLOAD throws before the test root is read');
+    refusedBy(I.prov(ghArgs(), { ...env, DEVTEAM_SIGSTORE_TEST_CA: unread }), 'G4 an unreadable test root beside the loopback GitHub', 'test-ca', /can't be read as a trust root/);
+  } finally { await reg.close(); }
+});
+
+test('G5 the recorded real bundle: the inclusion guard passes with the production Rekor key, and fails once its proof is altered by one hash', async () => {
+  const line = fs.readFileSync(path.resolve(path.dirname(new URL(import.meta.url).pathname), 'fixtures', 'github-attestation', 'bundle.jsonl'), 'utf8').split('\n').filter(Boolean);
+  assert.equal(line.length, 1, 'G5 the fixture is one bundle');
+  const real = JSON.parse(line[0]);
+  const e = real.verificationMaterial.tlogEntries[0];
+  assert.notEqual(String(e.inclusionProof.logIndex), String(e.logIndex), 'G5 its inclusionProof.logIndex (shard-local) differs from its logIndex');
+  const I = instance('g5');
+  I.upstreamRepo('cli/cli');
+  const version = '0.101.0';
+  const resolved = releaseUrl('cli/cli', version, packName(NAME, version));
+  const args = { name: NAME, version, integrity: integrityOf(version), resolved, packFile: tgzPath(version) };
+  const run = async (bundle) => {
+    const s = await bundleServer(bundle, new URL(`${resolved}.sigstore.json`).pathname);
+    try {
+      // the production trust root: no test CA, and GitHub's downloads carried to the loopback server
+      const r = I.prov(args, { ...I.clean, DEVTEAM_GITHUB_DOWNLOAD: s.url });
+      return { r, asked: s.asked().filter((u) => u !== '/') };
+    } finally { await s.close(); }
+  };
+  const { r, asked } = await run(line[0]);
+  assert.equal(asked.length, 1, `G5 the bundle is fetched once (${asked.join(' ')})`);
+  // every guard through inclusion passes on cli/cli's bundle; its 21 subjects are not this pack
+  refusedBy(r, 'G5 the real bundle passes the inclusion guard with the production key', 'digest', /subject is not exactly one sha256/);
+  const altered = structuredClone(real);
+  const h = Buffer.from(altered.verificationMaterial.tlogEntries[0].inclusionProof.hashes[0], 'base64');
+  h[0] ^= 1;
+  altered.verificationMaterial.tlogEntries[0].inclusionProof.hashes[0] = h.toString('base64');
+  refusedBy((await run(JSON.stringify(altered))).r, 'G5 the real bundle with one proof hash altered', 'inclusion', /does not lead from the log's entry to its root hash/);
 });
