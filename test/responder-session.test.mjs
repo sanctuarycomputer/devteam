@@ -199,7 +199,7 @@ test('R2: one at a time, --stop and --resume, its refusals, and the fleet holds'
     F.ran(A);
 
     });
-    await t.test('R2d: refused at the memory ceiling, except --resume', () => {
+    await t.test('R2d: never refused at the memory ceiling, which holds new workers and planners only', () => {
     assert.equal(F.run(F.old, ['responder', '--stop'], SUP).status, 0);
     const cg = fs.mkdtempSync(path.join(F.base, 'cgroup-'));
     fs.writeFileSync(path.join(cg, 'memory.max'), `${32 * G}\n`);
@@ -207,9 +207,10 @@ test('R2: one at a time, --stop and --resume, its refusals, and the fleet holds'
     fs.writeFileSync(path.join(cg, 'memory.stat'), `anon ${Math.round(27.2 * G)}\nfile ${G}\n`);
     const M = { ...SUP, DEVTEAM_CGROUP: cg, DEVTEAM_MEMINFO: path.join(F.base, 'none') };
     const full = F.run(F.old, ['responder'], M);
-    assert.notEqual(full.status, 0);
-    assert.match(full.err, /over its 80% ceiling/);
-    assert.ok(!F.windows().includes('responder'));
+    assert.equal(full.status, 0, full.err);
+    assert.doesNotMatch(full.err, /ceiling/);
+    assert.ok(F.windows().includes('responder'), 'a start at the ceiling starts it');
+    assert.equal(F.run(F.old, ['responder', '--stop'], M).status, 0);
     assert.equal(F.run(F.old, ['responder', '--resume'], M).status, 0, '--resume starts at the ceiling');
 
     });
@@ -312,7 +313,7 @@ test('R2: one at a time, --stop and --resume, its refusals, and the fleet holds'
 // Research fix 5 (incident 5): after a restart the responder's window was gone until the supervisor
 // ran responder --resume. The accounts tick now starts it again, as --resume would, unless it was
 // stopped on purpose; and responder-down turns high once it has been down 30 minutes.
-test('R14: the accounts tick brings back a responder whose window is gone; one stopped on purpose stays stopped; responder-down turns high after 30 min', { skip: NO_TMUX }, async (t) => {
+test('R14: the accounts tick brings back a responder whose window is gone, at the memory ceiling too; one stopped on purpose stays stopped; responder-down turns high after 30 min', { skip: NO_TMUX }, async (t) => {
   const F = fixture('responder-relaunch');
   t.after(() => F.done());
   {
@@ -335,9 +336,19 @@ test('R14: the accounts tick brings back a responder whose window is gone; one s
       assert.equal(JSON.parse(fs.readFileSync(accounts, 'utf8')).responder_down_since, undefined, 'up again: not down');
       assert.equal(down(), undefined);
     });
-    await t.test('R14b: held at the memory ceiling, it is down; responder-down is medium, then high after 30 min', () => {
+    await t.test('R14d: at the memory ceiling, which holds workers and planners, it comes back all the same', () => {
+      // R14a's relaunch is under 10 minutes old: cleared, so only the ceiling could hold it
+      fs.rmSync(path.join(F.old, 'docs/devteam/run/accounts-resumed.json'), { force: true });
+      fs.rmSync(A.out);
       assert.equal(F.tmux(['kill-window', '-t', `=${F.session}:responder`]).status, 0);
-      assert.doesNotMatch(tick(meminfo(0.5)), /relaunched the responder/);
+      assert.match(tick(meminfo(0.5)), /relaunched the responder: no window/);
+      assert.ok(F.windows().includes('responder'), 'its window is back');
+      assert.equal(F.ran(A).role, 'responder');
+      assert.equal(JSON.parse(fs.readFileSync(accounts, 'utf8')).responder_down_since, undefined, 'up again: not down');
+    });
+    await t.test('R14b: held by the restart caps, it is down; responder-down is medium, then high after 30 min', () => {
+      assert.equal(F.tmux(['kill-window', '-t', `=${F.session}:responder`]).status, 0);
+      assert.doesNotMatch(tick(meminfo(6)), /relaunched the responder/);
       assert.ok(!F.windows().includes('responder'));
       const st = JSON.parse(fs.readFileSync(accounts, 'utf8'));
       assert.ok(Number.isFinite(Date.parse(st.responder_down_since)), 'the tick records since when it is down');
