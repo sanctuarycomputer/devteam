@@ -82,8 +82,10 @@ test('C5: one restart whose relaunches take two ticks (a planner among them), wi
     F.planner('p5', { at: iso(t0 - 3 * H) });
     F.worker('demo-24-d', { at: iso(t0 - 3 * H) });
     note(F, 'the last line before the restart', iso(t0 - 2 * H));
-    // the machine starts after every line the fixture wrote: the first line after it is one the relaunch writes
-    await until(() => Date.now() > t0 + 5, 'a millisecond past the fixture\'s lines');
+    // the machine starts after every line the fixture wrote (its ticket and phase lines are dated now),
+    // over a second later so the gap rounds to a second or more: the first line after it is one the relaunch writes
+    const setUp = Date.now();
+    await until(() => Date.now() > setUp + 1100, 'over a second past the fixture\'s lines');
     const started = iso(Date.now());
     await until(() => Date.now() > Date.parse(started) + 5, 'past the start');
     const env = { ...UNDER(F), TMUX_TMPDIR: dir, DEVTEAM_MACHINE_STARTED: started };
