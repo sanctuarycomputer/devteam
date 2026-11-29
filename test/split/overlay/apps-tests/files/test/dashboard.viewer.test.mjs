@@ -120,11 +120,15 @@ test('the viewer: one artifact on a stage the size of the tab, the threads and h
     if (new URL(url).pathname.startsWith('/view/')) await soon(`document.documentElement.classList.contains('viewer') && !!document.getElementById('av-title') && typeof TS === 'object'`, `the viewer at ${url}`);
   };
   // the viewer's own code, from its start to the line that runs it, without its comments
-  // kit-1000-dashboard-viewer (spec, The ported test): index.html leaves the tree with the port, and viewerBoot is data's
-  // DOM code, which no lib-dist/ module holds, so the test reads the source module that does, data/viewer.ts, from its
-  // viewerBoot to the module's end (viewerTalk after it starts none of the dashboard and never navigates).
-  const html = fs.readFileSync(new URL('../apps/dashboard/src/views/data/viewer.ts', import.meta.url), 'utf8');
-  const boot = html.slice(html.indexOf('export async function viewerBoot()')).replace(/^\s*\/\/.*$/gm, '');
+  // kit-1000-dashboard-viewer (spec, The ported test): index.html leaves the tree with the port. viewerBoot is data's
+  // DOM code, which no lib-dist/ module holds, so `boot` is read from the source module that does, data/viewer.ts, from
+  // its viewerBoot to the module's end (viewerTalk after it starts none of the dashboard and never navigates). `html`
+  // is that module and the dashboard's built / (as dashboard-shell finds it: docs/devteam/apps/dashboard/index.html,
+  // else apps/dashboard/out/index.html), which holds the viewer's markup.
+  const src = fs.readFileSync(new URL('../apps/dashboard/src/views/data/viewer.ts', import.meta.url), 'utf8');
+  const page = ['../docs/devteam/apps/dashboard/index.html', '../apps/dashboard/out/index.html'].map((f) => new URL(f, import.meta.url)).find((u) => fs.existsSync(u));
+  const html = `${src}\n${page ? fs.readFileSync(page, 'utf8') : ''}`;
+  const boot = src.slice(src.indexOf('export async function viewerBoot()')).replace(/^\s*\/\/.*$/gm, '');
   await t.test('landed: its title and the project in the bar, the page in the frame, nothing of the dashboard', async () => {
     await go(`${B}/view/artifact/viewer-mock`);
     await soon(`document.getElementById('av-title').textContent === 'Viewer mock' && document.getElementById('av-project').textContent === 'viewer-page'`, 'the bar');
