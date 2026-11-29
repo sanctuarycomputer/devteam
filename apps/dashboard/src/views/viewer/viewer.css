@@ -116,3 +116,7 @@
   #e-ava:empty { display: none; }
   body.view-only #av-ask-hand { opacity: .45; cursor: not-allowed; }
 /* css-av-ask end */
+/* kit-1000 (ruling m-20261129-052028847): the stage's imports load peeks', words' and review's CSS before loop's,
+   so css-loop's .qcard.done now loads after css-review's .qcard.review, the reverse of index.html. An answered review
+   card (card qcard review done) keeps index.html's blue left border. */
+.qcard.review.done { border-left-color: var(--blue); }
