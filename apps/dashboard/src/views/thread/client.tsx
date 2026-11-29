@@ -1,0 +1,41 @@
+'use client';
+// kit-1005: thread's client code. Its top level runs once when its chunk loads in the browser: it wires the two lib
+// modules (./wire) and registers thread's 11 COMPAT globals, each the binding thread's own modules use, and TH and
+// ASK, which test files read in the page by name (`TH.t`, `ASK.q`; COMPAT's scan lists functions only): values, so
+// getters over threadState, as APPS.md's compatibility surface says; index.html's are consts, so the setter throws
+// what an assignment to one throws there (kit-1004's TL). expose() registers nothing on the server, and the
+// properties are defined only where a window exists. ThreadClient renders nothing; its one effect runs bootThread()
+// once, behind this module's flag, so a remount (development's double effect) adds no second listener (APPS.md,
+// apps-src@2).
+import './wire';
+import { useEffect } from 'react';
+import { expose } from '../../shared/compat';
+import { tlSend } from '../../lib/thread-send';
+import { askDraw, tState, tlAct, tlCardBody, tlDraw, tlPins, tlSeenAt, tsFrame, tsPost, tsSubject } from './thread';
+import { bootThread } from './boot';
+import { threadState } from './state';
+
+expose('askDraw', askDraw);
+expose('tlAct', tlAct);
+expose('tlCardBody', tlCardBody);
+expose('tlDraw', tlDraw);
+expose('tlPins', tlPins);
+expose('tlSeenAt', tlSeenAt);
+expose('tlSend', tlSend);
+expose('tsFrame', tsFrame);
+expose('tsPost', tsPost);
+expose('tsSubject', tsSubject);
+expose('tState', tState);
+if (typeof window !== 'undefined') Object.defineProperty(window, 'TH', { get: () => threadState.TH, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
+if (typeof window !== 'undefined') Object.defineProperty(window, 'ASK', { get: () => threadState.ASK, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
+
+let booted = false; // bootThread() has run
+
+export default function ThreadClient(): null {
+  useEffect(() => {
+    if (booted) return;
+    booted = true;
+    bootThread();
+  }, []);
+  return null;
+}
