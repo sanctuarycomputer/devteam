@@ -1,7 +1,7 @@
 // The hub's Overview shows the machine's memory (kit-593): a line under "This machine" with the
 // working set of its cap, the ceiling, what a session costs and the last 24 hours, and, opened, what
-// holds it by kind and by project. Its rules are a pure block of hub.html (box-memory), run here under
-// node:vm on the machine-memory@1 fixture day; the page itself runs in headless Chrome against a
+// holds it by kind and by project. Its rules are a pure module of the hub app (box-memory), run here
+// on the machine-memory@1 fixture day; the page itself runs in headless Chrome against a
 // fixture hub that serves that day as /memory.json.
 //
 // Ported to the apps (kit-1009): "the page" is now apps/hub. The box-memory block's pure part runs as the
