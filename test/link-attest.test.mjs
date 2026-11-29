@@ -17,7 +17,8 @@ test('the registry attestation is the owner\'s: registry-attest is never default
   const { old, ok, run } = F;
   const SUP = { DEVTEAM_ROLE: 'supervisor' };
   try {
-    const goal = (title, pre, prio, extra = []) => ok(old, ['goal', 'add', '--title', title, '--outcome', 'the floor holds', '--measure', 'floor gaps', '--target', '0', '--unit', 'gaps', '--direction', 'down', '--source', 'repo', '--check', 'echo 3', '--non-goals', 'new features', '--preconditions', ...pre, '--priority', prio, ...extra], SUP);
+    const origin = ok(old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from'], SUP).split('\n')[0].trim();
+    const goal = (title, pre, prio, extra = []) => ok(old, ['goal', 'add', '--title', title, '--outcome', 'the floor holds', '--measure', 'floor gaps', '--target', '0', '--unit', 'gaps', '--direction', 'down', '--source', 'repo', '--check', 'echo 3', '--non-goals', 'new features', '--preconditions', ...pre, '--priority', prio, '--from', origin, ...extra], SUP);
     // the marker is the goal's own field, set by number; the precondition's wording is free
     assert.match(run(old, ['goal', 'add', '--title', 'X', '--preconditions', 'a', '--registry-precondition', '2'], SUP).err, /--registry-precondition 2: X has 1 precondition/);
     assert.match(run(old, ['goal', 'add', '--title', 'X', '--preconditions', 'a', '--registry-precondition', 'one'], SUP).err, /--registry-precondition is the number of the goal's "registry is complete" precondition \(1-based\), or none/);
@@ -66,8 +67,9 @@ test('a draft whose precondition reads as the registry being complete can\'t dod
   const { old, ok, run } = F;
   const SUP = { DEVTEAM_ROLE: 'supervisor' };
   try {
-    const G = ok(old, ['goal', 'add', '--title', 'Floor', '--outcome', 'the floor holds', '--measure', 'floor gaps', '--target', '0', '--unit', 'gaps', '--direction', 'down', '--source', 'repo', '--check', 'echo 3', '--non-goals', 'new features', '--preconditions', 'format and lint', 'the Registry is Complete', '--priority', '1'], SUP);
-    const plain = ok(old, ['goal', 'add', '--title', 'Plain', '--outcome', 'it works', '--measure', 'gaps', '--target', '0', '--unit', 'gaps', '--direction', 'down', '--source', 'repo', '--check', 'echo 3', '--non-goals', 'none', '--preconditions', 'a registry exists', 'tests complete', '--priority', '2'], SUP);
+    const origin = ok(old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from'], SUP).split('\n')[0].trim();
+    const G = ok(old, ['goal', 'add', '--title', 'Floor', '--outcome', 'the floor holds', '--measure', 'floor gaps', '--target', '0', '--unit', 'gaps', '--direction', 'down', '--source', 'repo', '--check', 'echo 3', '--non-goals', 'new features', '--preconditions', 'format and lint', 'the Registry is Complete', '--priority', '1', '--from', origin], SUP);
+    const plain = ok(old, ['goal', 'add', '--title', 'Plain', '--outcome', 'it works', '--measure', 'gaps', '--target', '0', '--unit', 'gaps', '--direction', 'down', '--source', 'repo', '--check', 'echo 3', '--non-goals', 'none', '--preconditions', 'a registry exists', 'tests complete', '--priority', '2', '--from', origin], SUP);
     for (const x of [G, plain]) {
       ok(old, ['goal', 'reading', x, '--run'], SUP);
       ok(old, ['goal', 'set', x, '--milestones', JSON.stringify([{ title: 'Floor', target: 0, preconditions: [1, 2], tickets: 2 }])], SUP);

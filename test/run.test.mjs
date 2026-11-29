@@ -61,6 +61,43 @@ test('cli-runner keeps its compile cache in DEVTEAM_TEST_SHARED_TMP', { skip: !m
   }
 });
 
+// kit-950: a warm process reports its exit only after the script's own exit listeners have run. The
+// kit writes run/cache as it ends; a test that reads it once runNode returns must find it written.
+// No timing: each listener looks at its slot (cli.mjs's dt-cli-*/<n> under TMPDIR, the one holding
+// the request) and says whether the runner had already reported, its exit file there or the slot
+// gone. Run in the old order, the answer is "late" or not yet written; never "ok".
+test('cli-runner reports the exit after the script\'s own exit listeners', () => {
+  const S = fresh('exit-order');
+  const T = fresh('exit-order-tmp');
+  try {
+    const script = path.join(S, 'late.mjs');
+    const mark = path.join(S, 'mark');
+    fs.writeFileSync(script, `import fs from 'node:fs';
+import path from 'node:path';
+const T = ${JSON.stringify(T)};
+const slot = fs.readdirSync(T).filter((d) => d.startsWith('dt-cli-')).flatMap((d) => fs.readdirSync(path.join(T, d)).map((n) => path.join(T, d, n))).find((d) => fs.existsSync(path.join(d, 'req.json')));
+const said = (who) => () => { const reported = !slot || !fs.existsSync(slot) || fs.existsSync(path.join(slot, 'exit')); fs.appendFileSync(${JSON.stringify(mark)}, who + (reported ? ':late ' : ':ok ')); };
+// one listener added as the script loads, one later (as the kit adds its cache writers)
+process.on('exit', said('a'));
+setTimeout(() => { process.once('exit', said('b')); process.exitCode = 3; }, 10);
+`);
+    const code = `import fs from 'node:fs';
+      import { runNode } from ${JSON.stringify(pathToFileURL(path.join(lib, 'cli.mjs')).href)};
+      const r = runNode(${JSON.stringify(script)}, [], { env: { PATH: process.env.PATH, TMPDIR: ${JSON.stringify(T)} } });
+      let seen = null; try { seen = fs.readFileSync(${JSON.stringify(mark)}, 'utf8'); } catch {}
+      console.log(JSON.stringify({ status: r.status, seen }));`;
+    // DEVTEAM_TEST_COLD would bypass the warm runner this checks; TMPDIR puts its slots where the script looks
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { env: nodeEnv({ DEVTEAM_TEST_COLD: undefined, TMPDIR: T }), encoding: 'utf8', timeout: 30000 });
+    assert.equal(r.status, 0, r.stderr);
+    const o = JSON.parse(r.stdout);
+    assert.equal(o.seen, 'a:ok b:ok ', 'R1: both exit listeners ran before the runner reported the exit');
+    assert.equal(o.status, 3, 'R2: the exit code is the script\'s');
+  } finally {
+    fs.rmSync(S, { recursive: true, force: true });
+    fs.rmSync(T, { recursive: true, force: true });
+  }
+});
+
 // ---- the runner's pure parts (T2) ----
 const R = await import('./run.mjs');
 const root = R.ROOT;
@@ -101,8 +138,8 @@ test('shards cover each file once and balance', () => {
       assert.deepEqual([...all].sort(), files, `every file at n=${n} (${name})`);
     }
   }
-  assert.equal(R.weightsFor(['x', 'y', 'z', 'new'], { x: 1, y: 2, z: 9 }).get('new'), 2, 'the median, not the mean');
-  assert.equal(R.weightsFor(['w', 'x', 'y', 'z', 'new'], { w: 1, x: 2, y: 9, z: 10 }).get('new'), 5.5, 'an even count: the middle two averaged');
+  assert.equal(R.weightsFor(['x', 'y', 'z', 'new'], { x: 1, y: 2, z: 9 }).get('new'), 9, 'the 90th percentile (kit-1090), not the median');
+  assert.equal(R.weightsFor(['w', 'x', 'y', 'z', 'new'], { w: 1, x: 2, y: 9, z: 10 }).get('new'), 10, 'an even count: nearest rank, ceil(0.9 * 4)');
   const ones = new Map([['c', 1], ['a', 1], ['b', 1]]);
   assert.deepEqual(R.shard(['c', 'a', 'b'], ones, 1), [['a', 'b', 'c']], 'equal weights: by path');
   assert.equal(R.weightsFor(['new'], {}).get('new'), 1);
@@ -154,17 +191,17 @@ test('no majors section deals as main does', (t) => {
   for (const major of [18, 22]) assert.deepEqual(dealt(dir, files, 2, major), main, `Node ${major}`);
 });
 
-test('a file missing from the section weighs its median; a major with none falls back', (t) => {
+test('a file missing from the section weighs its 90th percentile; a major with none falls back', (t) => {
   const files = L('a', 'b', 'c', 'new');
-  // new weighs 2 (the median of 1, 2, 9): c alone, then b, new, a; weighed 100, new is alone
-  const byMedian = [L('c'), L('b', 'new', 'a')];
+  // new weighs 9 (the 90th percentile of 1, 2, 9): c then b, new then a; weighed 100, new is alone
+  const byEstimate = [L('c', 'b'), L('new', 'a')];
   const by100 = [L('new'), L('c', 'b', 'a')];
   const dir = weightsRoot(t, { files: T({ a: 1, b: 2, c: 9, new: 100 }), majors: { 18: T({ a: 1, b: 2, c: 9 }), 22: {} } });
-  assert.deepEqual(dealt(dir, files, 2, 18), byMedian, 'Node 18: new is missing from its section, so it weighs the section\'s median, not files\' 100');
+  assert.deepEqual(dealt(dir, files, 2, 18), byEstimate, 'Node 18: new is missing from its section, so it weighs the section\'s 90th percentile, not files\' 100');
   assert.deepEqual(dealt(dir, files, 2, 20), by100, 'Node 20 has no section: files');
   assert.deepEqual(dealt(dir, files, 2, 22), by100, 'an empty section is no section: files');
   const dir2 = weightsRoot(t, { files: T({ a: 1, b: 2, c: 9 }), majors: { 18: T({ a: 1, b: 2, c: 9 }) } });
-  assert.deepEqual(dealt(dir2, files, 2, 20), byMedian, 'no section and not in files: files\' median');
+  assert.deepEqual(dealt(dir2, files, 2, 20), byEstimate, 'no section and not in files: files\' 90th percentile');
   for (const majors of [[], 'x', null, { 20: [1] }, { 20: 'x' }, { 20: T({ a: 'x', b: -1 }) }]) {
     const d = weightsRoot(t, { files: T({ a: 1, b: 2, c: 9, new: 100 }), majors });
     assert.deepEqual(dealt(d, files, 2, 20), by100, `majors ${JSON.stringify(majors)}: files`);
@@ -185,7 +222,7 @@ test('the header documents per-major weights', () => {
   const head = src('test/run.mjs').split(/^import /m)[0];
   assert.match(head, /"majors"/);
   assert.match(head, /no section[^.]*\bfiles\b/i);
-  assert.match(head, /missing from (?:its|that|the) section[^.]*median/i);
+  assert.match(head, /missing from (?:its|that|the) section[^.]*90th percentile/i);
   assert.match(head, /n from 1 to 8/);
 });
 

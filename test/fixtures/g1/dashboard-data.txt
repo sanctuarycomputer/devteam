@@ -90,6 +90,8 @@ exit 0
     "merge-word": "Merging a ticket",
     "approve-feature-plan": "Approving a feature's plan",
     "merge-chore": "Merging a chore",
+    "chore-start": "Starting a chore",
+    "chore-drop": "Dropping a chore",
     "worker-slots": "Starting and stopping workers",
     "replan-within-feature": "Replanning the tickets of a feature",
     "add-ticket": "Adding a ticket",
@@ -127,6 +129,7 @@ exit 0
     "exterior-change": "Changing what the project relates to",
     "goal-met": "Saying a goal is met",
     "registry-attest": "Confirming the registry is complete",
+    "stuck-work": "Work stuck past the supervisor",
     "new-dependency": "Adding a new dependency",
     "artifact-publish": "Publishing a page",
     "recurring-edit": "Adding, changing or stopping a job",
@@ -201,6 +204,7 @@ exit 0
       "matched": null,
       "hash": "<sha>",
       "rewritten": false,
+      "answered_person": null,
       "labels": [
         "yes",
         "no"
@@ -365,6 +369,7 @@ exit 0
         "sev": 3
       }
     ],
+    "unattended": [],
     "acknowledged": []
   },
   "efficiency": {
@@ -2164,6 +2169,17 @@ exit 0
       "owner_only": null
     },
     {
+      "key": "session_threads",
+      "group": "Agents and sessions",
+      "name": "Threads to sessions",
+      "description": "a thread about a live worker's or planner's work goes straight to it; off sends those to the responder",
+      "shown": "value",
+      "value": true,
+      "set": false,
+      "default": true,
+      "owner_only": null
+    },
+    {
       "key": "responder_command",
       "group": "Agents and sessions",
       "name": "Responder command",
@@ -2445,6 +2461,17 @@ exit 0
       "owner_only": null
     },
     {
+      "key": "owner_absence_days",
+      "group": "Questions and findings",
+      "name": "Alert on a waiting question after",
+      "description": "days a question with no default may hold up work before the hub alerts you",
+      "shown": "value",
+      "value": 2,
+      "set": false,
+      "default": 2,
+      "owner_only": null
+    },
+    {
       "key": "finding_ack_hours",
       "group": "Questions and findings",
       "name": "A finding set aside for",
@@ -2453,6 +2480,17 @@ exit 0
       "value": 24,
       "set": false,
       "default": 24,
+      "owner_only": null
+    },
+    {
+      "key": "ack_budget",
+      "group": "Questions and findings",
+      "name": "Set-asides before the owner",
+      "description": "times a finding may be set aside before it is high again and only the owner may set it aside; 0: only the owner ever may",
+      "shown": "value",
+      "value": 3,
+      "set": false,
+      "default": 3,
       "owner_only": null
     },
     {
@@ -2475,6 +2513,17 @@ exit 0
       "value": 24,
       "set": false,
       "default": 24,
+      "owner_only": null
+    },
+    {
+      "key": "standing_high_hours",
+      "group": "Questions and findings",
+      "name": "A standing finding wakes again after",
+      "description": "hours before a high finding still open wakes the supervisor again",
+      "shown": "value",
+      "value": 4,
+      "set": false,
+      "default": 4,
       "owner_only": null
     },
     {
@@ -2520,6 +2569,39 @@ exit 0
       "set": false,
       "default": 24,
       "owner_only": null
+    },
+    {
+      "key": "package_name",
+      "group": "Upstream and releases",
+      "name": "Kit package",
+      "description": "the package devteam releases are published as and installed from",
+      "shown": "value",
+      "value": "@sanctuarycomputer/devteam",
+      "set": false,
+      "default": "@sanctuarycomputer/devteam",
+      "owner_only": "governance-edit"
+    },
+    {
+      "key": "package_source",
+      "group": "Upstream and releases",
+      "name": "Kit package source",
+      "description": "where kit releases are installed from: npm, or GitHub's release files until npm is set up",
+      "shown": "value",
+      "value": "npm",
+      "set": false,
+      "default": "npm",
+      "owner_only": "governance-edit"
+    },
+    {
+      "key": "alpha",
+      "group": "Upstream and releases",
+      "name": "Live alpha",
+      "description": "whether the new apps are served at /next/ beside the stable pages",
+      "shown": "value",
+      "value": true,
+      "set": false,
+      "default": true,
+      "owner_only": "governance-edit"
     },
     {
       "key": "release",

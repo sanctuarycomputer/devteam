@@ -2,7 +2,7 @@
 // in that test. `devteam.mjs responder` types it into a shell in the window `responder`, with
 // DEVTEAM_HOME, DEVTEAM_RUN and DEVTEAM_ROLE=responder exported, and its prompt file's pointer as the
 // last argument. It answers what the kit types into its pane, as supervisor.md §13 tells a responder:
-//   [devteam thread <t> from owner…] <words> — devteam.mjs thread show <t>
+//   [devteam thread <t> from owner…] <words>[ (whole)] — devteam.mjs thread show <t>
 //     a reply in that thread (thread reply); a turn whose words say "merge" is the supervisor's, so
 //     it is handed over first (send supervisor … --kind handoff --thread <t>), then the reply says so
 //   [devteam responder] a turn is waiting — …
@@ -27,11 +27,11 @@ const answer = (t, words) => {
   if (/merge/i.test(words)) {
     kit(['send', 'supervisor', `the owner asks for a merge in ${t}: ${words.slice(0, 120)}`, '--kind', 'handoff', '--thread', t]);
     kit(['thread', 'reply', t, '--', 'Passed to the supervisor: a merge is its call.']);
-  } else kit(['thread', 'reply', t, '--', `stub reply: ${words.slice(0, 80)}`]);
+  } else kit(['thread', 'reply', t, '--no-ask', 'a stub echoing the owner\'s words', '--', `stub reply: ${words.slice(0, 80)}`]);
 };
 const line = (l) => {
   note(`read ${l}`);
-  const turn = /^\[devteam thread (t-[0-9]{8}-[0-9]{9}-[a-z0-9-]+) from owner[^\]]*\] (.*) — devteam\.mjs thread show \1/.exec(l);
+  const turn = /^\[devteam thread (t-[0-9]{8}-[0-9]{9}-[a-z0-9-]+) from owner[^\]]*\] (.*?)(?: \(whole\))? — devteam\.mjs thread show \1/.exec(l);
   if (turn) return answer(turn[1], turn[2]);
   if (/^\[devteam responder\] a turn is waiting/.test(l)) {
     const q = JSON.parse(kit(['thread', 'list', '--waiting', '--responder', '--json']).stdout || '[]');

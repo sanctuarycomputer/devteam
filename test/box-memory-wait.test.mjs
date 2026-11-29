@@ -8,53 +8,9 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { threadsFixture, line, until, sessionOf, hasTmux, freePort, serverUp, write } from './lib/kit.mjs';
+import { line, until, sessionOf, hasTmux, freePort, serverUp, write } from './lib/kit.mjs';
 
-const TICKET = 'mw-01-pane';
-const QUIET = [['metrics', '--json']];
-const MESSAGES = ['messages', '--open', '--to', 'supervisor', '--json'];
-const stamp = (d) => `${d.toISOString().slice(0, 10).replace(/-/g, '')}-${d.toISOString().slice(11, 23).replace(/[:.]/g, '')}`;
-
-// A project with one active ticket (a worker in build, written now) and no high finding open.
-function fixture(name) {
-  const F = threadsFixture(name);
-  F.sup(['feature', 'add', 'memwait', '--json', JSON.stringify({ title: 'Memory wait', goals: [F.goal], stories: [{ id: 'MW-S1', text: 'wait stays light', release: 'v1.0.0' }] })]);
-  F.sup(['ticket', 'add', TICKET, '--json', JSON.stringify({ title: TICKET, feature: 'memwait', component: 'web', kind: 'build', size: 'S', risk: 'normal', serves: ['MW-S1'], depends_on: [], touches: [`src/${TICKET}/**`], done_when: ['its test passes in CI'] })]);
-  phaseLine(F, 'starting', 'build');
-  const highs = () => JSON.parse(F.sup(['metrics', '--json'])).findings.filter((f) => f.severity === 'high');
-  for (const f of highs()) F.sup(['ack', f.kind, f.subject, '--reason', 'test']);
-  assert.deepEqual(highs().map((f) => `${f.kind} ${f.subject}`), [], 'no high finding open at the start');
-  return { F, name, ticket: TICKET, DT: path.join(F.old, 'docs/devteam/scripts/devteam.mjs') };
-}
-// a worker's phase line as the kit writes it, now
-function phaseLine(F, from, to, extra = {}) {
-  const d = new Date();
-  fs.mkdirSync(F.logDir, { recursive: true });
-  fs.appendFileSync(path.join(F.logDir, `${TICKET}.jsonl`), line({ id: `h-${stamp(d)}-${TICKET}`, type: 'phase', op: 'new', at: d.toISOString(), by: TICKET, from, to, ...extra }));
-}
-
-// a real wait (never F.run/F.ok, which go through a pre-started process that ignores NODE_OPTIONS)
-function startWait(X, envExtra = {}, minutes = 10) {
-  const trace = path.join(fs.mkdtempSync(path.join(X.F.base, 'trace-')), 'trace.jsonl');
-  const env = { ...X.F.env({ DEVTEAM_ROLE: 'supervisor' }), DEVTEAM_TEST_WAIT_TRACE: trace, DEVTEAM_TEST_WAIT_CYCLE_MS: '200', ...envExtra };
-  delete env.DEVTEAM_TICKET;
-  const child = spawn(process.execPath, [X.DT, 'wait', '--minutes', String(minutes)], { cwd: X.F.old, env, stdio: ['ignore', 'pipe', 'pipe'] });
-  let out = '';
-  let err = '';
-  child.stdout.on('data', (b) => { out += b; });
-  child.stderr.on('data', (b) => { err += b; });
-  const done = new Promise((r) => child.on('close', (code) => r({ code, out, err })));
-  const lines = () => { try { return fs.readFileSync(trace, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
-  const kill = () => { try { child.kill('SIGKILL'); } catch {} };
-  return { child, lines, done, kill, out: () => out, err: () => err };
-}
-// the trace once it holds a line matching pred (the wait still running, or its last line written)
-async function untilLine(w, pred, what) {
-  await until(() => w.lines().some(pred) || w.child.exitCode !== null, what);
-  const hit = w.lines().find(pred);
-  assert.ok(hit, `${what}: wait ended first (${w.out()}${w.err()})`);
-  return hit;
-}
+import { TICKET, QUIET, MESSAGES, fixture, phaseLine, startWait, untilLine } from './lib/wait-trace.mjs';
 // N: the cycle of the first snapshot started after t; a wait that ended before one started ended by N
 async function afterChange(w, t) {
   await until(() => w.lines().some((l) => l.at > t) || w.child.exitCode !== null, 'a snapshot after the change');
@@ -72,11 +28,13 @@ const count = (l, args) => l.children.filter((c) => JSON.stringify(c) === JSON.s
 const git = (X, args) => execFileSync('git', args, { cwd: X.F.old, encoding: 'utf8' }).trim();
 
 // Each check: cycle 0 and a quiet line, the change at t, then the first line whose key differs from
-// cycle 0's, which must come by line N (the snapshot running at t may already catch it).
+// cycle 0's, which must come by line N (the snapshot running at t may already catch it). t is
+// taken once change() has returned: moving main is two git commands, and a snapshot that starts
+// while they run may read the old sha.
 async function keyChange(X, w, change) {
   await untilLine(w, (l) => l.cycle >= 1, 'a quiet line');
-  const t = Date.now();
   change();
+  const t = Date.now(); // the change is done: a snapshot started after this must see it
   const N = await afterChange(w, t);
   const k0 = w.lines()[0].key;
   const hit = await untilLine(w, (l) => l.key !== k0, 'a line with a new key');
@@ -174,6 +132,99 @@ test('a failed messages child is retried on the next cycle, not kept under the k
     }
     assert.ok(isQuiet(L[2]), `cycle 2 is quiet once messages answered: ${JSON.stringify(L[2])}`);
   } finally { w.kill(); }
+});
+
+// wait fails closed: a metrics child that crashes or hangs wakes the supervisor with why, at
+// startup or mid-wait, and never reads as "no high findings"
+test('a metrics child that fails at startup wakes the wait at once with "metrics failed"', async (t) => {
+  const X = fixture('mw-metrics-start');
+  t.after(() => X.F.done());
+  const w = startWait(X, { DEVTEAM_TEST_WAIT_FAIL_METRICS: '0' });
+  try {
+    const { code, out } = await returned(w, 0);
+    assert.equal(code, 0);
+    assert.match(out, /^metrics failed \(exit 1: .*metrics failed \(test, pid \d+\)\): the tick is due; look at why \(devteam\.mjs metrics --json\)/);
+    assert.doesNotMatch(out, /nothing new/);
+    assert.equal(w.lines().length, 1, 'returned after the startup snapshot');
+  } finally { w.kill(); }
+});
+
+test('a metrics child that fails mid-wait wakes the wait on that cycle', async (t) => {
+  const X = fixture('mw-metrics-mid');
+  t.after(() => X.F.done());
+  const w = startWait(X, { DEVTEAM_TEST_WAIT_FAIL_METRICS: '2' });
+  try {
+    const { out } = await returned(w, 2);
+    assert.match(out, /^metrics failed \(exit 1: /);
+    assert.equal(w.lines().at(-1).cycle, 2, 'woke on the cycle whose metrics failed');
+  } finally { w.kill(); }
+});
+
+test('a metrics child that hangs is killed at the child timeout and wakes the wait', async (t) => {
+  const X = fixture('mw-metrics-hang');
+  t.after(() => X.F.done());
+  const w = startWait(X, { DEVTEAM_TEST_WAIT_FAIL_METRICS: '1:hang', DEVTEAM_TEST_WAIT_CHILD_TIMEOUT_MS: '3000' });
+  try {
+    const { out } = await returned(w, 1);
+    assert.match(out, /^metrics failed \(timed out after 3s\): the tick is due/);
+  } finally { w.kill(); }
+});
+
+test('the same metrics failure wakes once: the next wait waits out the tick and says "still failing", whatever its text; a tick on, it wakes again', async (t) => {
+  const X = fixture('mw-metrics-repeat');
+  t.after(() => X.F.done());
+  const first = await returned(startWait(X, { DEVTEAM_TEST_WAIT_FAIL_METRICS: '0' }), 0);
+  assert.match(first.out, /^metrics failed \(exit 1: /);
+  const t0 = Date.now();
+  const w = startWait(X, { DEVTEAM_TEST_WAIT_FAIL_METRICS: '0+' }, 1);
+  try {
+    await until(() => w.child.exitCode !== null, 'the second wait to return');
+    const { out } = await w.done;
+    assert.ok(Date.now() - t0 >= 55000, `the second wait returned after ${Date.now() - t0} ms, not at the tick`);
+    assert.ok(w.lines().length >= 3, 'it kept cycling meanwhile');
+    assert.match(out, /^metrics still failing \(exit 1: .*\): the tick is due; look at why/);
+    assert.doesNotMatch(out, /nothing new/);
+  } finally { w.kill(); }
+  // the test's metrics error names its pid, so the text differed on every run: the kind is what matched
+  const record = path.join(X.F.old, 'docs/devteam/run/wait-metrics-failed');
+  assert.equal(JSON.parse(fs.readFileSync(record, 'utf8')).kind, 'exit 1');
+  write(record, `${JSON.stringify({ kind: 'exit 1', at: Date.now() - 11 * 60000 })}\n`); // reported over a tick (10 min) ago
+  const third = await returned(startWait(X, { DEVTEAM_TEST_WAIT_FAIL_METRICS: '0' }), 0);
+  assert.match(third.out, /^metrics failed \(exit 1: /, 'reported over a tick ago, so it wakes again');
+});
+
+test('a metrics run that flips between failing and working wakes once a tick, and the tick says so', async (t) => {
+  const X = fixture('mw-metrics-flap');
+  t.after(() => X.F.done());
+  const first = await returned(startWait(X, { DEVTEAM_TEST_WAIT_FAIL_METRICS: '1' }), 1);
+  assert.match(first.out, /^metrics failed \(exit 1: /);
+  const t0 = Date.now();
+  const w = startWait(X, { DEVTEAM_TEST_WAIT_FAIL_METRICS: '1' }, 1);
+  try {
+    await until(() => w.child.exitCode !== null, 'the second wait to return');
+    const { out } = await w.done;
+    assert.ok(Date.now() - t0 >= 55000, `the second wait returned after ${Date.now() - t0} ms, not at the tick`);
+    assert.match(out, /^metrics failed 1 time\(s\) in this wait, last \(exit 1: .*\), and its last run worked: the tick is due/);
+  } finally { w.kill(); }
+});
+
+test('a different kind of metrics failure in the same tick wakes again', async (t) => {
+  const X = fixture('mw-metrics-kind');
+  t.after(() => X.F.done());
+  const first = await returned(startWait(X, { DEVTEAM_TEST_WAIT_FAIL_METRICS: '0' }), 0);
+  assert.match(first.out, /^metrics failed \(exit 1: /);
+  const second = await returned(startWait(X, { DEVTEAM_TEST_WAIT_FAIL_METRICS: '0:hang', DEVTEAM_TEST_WAIT_CHILD_TIMEOUT_MS: '3000' }), 0);
+  assert.match(second.out, /^metrics failed \(timed out after 3s\)/);
+});
+
+test('a "metrics failed" report still lists the owner lines that arrived since the last wait', async (t) => {
+  const X = fixture('mw-metrics-late');
+  t.after(() => X.F.done());
+  write(path.join(X.F.old, 'docs/devteam/run/wait-since'), `${Date.now() - 60000}\n`);
+  const id = X.F.hand('owner', { type: 'observation', subject: 'web', kind: 'note', detail: 'a late owner line', severity: 1, valence: 0 }, 1000);
+  const { out } = await returned(startWait(X, { DEVTEAM_TEST_WAIT_FAIL_METRICS: '0' }), 0);
+  assert.match(out, /^metrics failed \(exit 1: /);
+  assert.match(out, new RegExp(`^  1 new line\\(s\\) from the owner: ${id} `, 'm'));
 });
 
 test('a due sensor adds exactly one sensor poll child, and none while it is not due', async (t) => {

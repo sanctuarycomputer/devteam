@@ -1,0 +1,6 @@
+{
+  "file": "test/thread-per-subject.test.mjs",
+  "ticket": "kit-1003-threads-core",
+  "sha256": "c37d8e9525d554936cd12e9f42f7b649ebf014b7310812bd10e623d69327e80c",
+  "source_sha256": "de73fa0070482b16b31fb3e917437bf7b49c0b7d1f4c3314988075088f760a0f"
+}

@@ -199,7 +199,7 @@ test('R2: one at a time, --stop and --resume, its refusals, and the fleet holds'
     F.ran(A);
 
     });
-    await t.test('R2d: refused at the memory ceiling, except --resume', () => {
+    await t.test('R2d: never refused at the memory ceiling, which holds new workers and planners only', () => {
     assert.equal(F.run(F.old, ['responder', '--stop'], SUP).status, 0);
     const cg = fs.mkdtempSync(path.join(F.base, 'cgroup-'));
     fs.writeFileSync(path.join(cg, 'memory.max'), `${32 * G}\n`);
@@ -207,9 +207,10 @@ test('R2: one at a time, --stop and --resume, its refusals, and the fleet holds'
     fs.writeFileSync(path.join(cg, 'memory.stat'), `anon ${Math.round(27.2 * G)}\nfile ${G}\n`);
     const M = { ...SUP, DEVTEAM_CGROUP: cg, DEVTEAM_MEMINFO: path.join(F.base, 'none') };
     const full = F.run(F.old, ['responder'], M);
-    assert.notEqual(full.status, 0);
-    assert.match(full.err, /over its 80% ceiling/);
-    assert.ok(!F.windows().includes('responder'));
+    assert.equal(full.status, 0, full.err);
+    assert.doesNotMatch(full.err, /ceiling/);
+    assert.ok(F.windows().includes('responder'), 'a start at the ceiling starts it');
+    assert.equal(F.run(F.old, ['responder', '--stop'], M).status, 0);
     assert.equal(F.run(F.old, ['responder', '--resume'], M).status, 0, '--resume starts at the ceiling');
 
     });
@@ -305,6 +306,68 @@ test('R2: one at a time, --stop and --resume, its refusals, and the fleet holds'
     assert.notEqual(r.status, 0);
     assert.match(r.err, /could not read the owner's settings .*: responder_command is not a value it can take/);
     assert.ok(!F.windows().includes('responder'));
+    });
+  }
+});
+
+// Research fix 5 (incident 5): after a restart the responder's window was gone until the supervisor
+// ran responder --resume. The accounts tick now starts it again, as --resume would, unless it was
+// stopped on purpose; and responder-down turns high once it has been down 30 minutes.
+test('R14: the accounts tick brings back a responder whose window is gone, at the memory ceiling too; one stopped on purpose stays stopped; responder-down turns high after 30 min', { skip: NO_TMUX }, async (t) => {
+  const F = fixture('responder-relaunch');
+  t.after(() => F.done());
+  {
+    const A = F.agent('a');
+    F.onMain({ responder_command: A.cmd });
+    // the machine's memory as the tick reads it: room, or at the ceiling
+    const meminfo = (availGb) => { const f = path.join(F.base, `meminfo-${availGb}`); write(f, `MemTotal:       8388608 kB\nMemFree:         262144 kB\nMemAvailable:   ${Math.round(availGb * 1048576)} kB\n`); return { ...SUP, DEVTEAM_CSWAP: 'off', DEVTEAM_MEMINFO: f, DEVTEAM_CGROUP: path.join(F.base, 'no-cgroup') }; };
+    const tick = (env) => { const r = F.run(F.old, ['accounts-tick'], env); assert.equal(r.status, 0, r.err); return r.out; };
+    const accounts = path.join(F.old, 'docs/devteam/run/accounts.json');
+    const down = () => JSON.parse(F.ok(F.old, ['metrics', '--json'], SUP)).findings.find((f) => f.kind === 'responder-down');
+    F.preSession();
+    assert.equal(F.run(F.old, ['responder'], SUP).status, 0);
+    F.ran(A);
+    await t.test('R14a: its window gone with the session up (a restart): one tick starts it again', () => {
+      fs.rmSync(A.out);
+      assert.equal(F.tmux(['kill-window', '-t', `=${F.session}:responder`]).status, 0);
+      assert.match(tick(meminfo(6)), /relaunched the responder: no window/);
+      assert.ok(F.windows().includes('responder'), 'its window is back');
+      assert.equal(F.ran(A).role, 'responder', 'its agent runs as the responder');
+      assert.equal(JSON.parse(fs.readFileSync(accounts, 'utf8')).responder_down_since, undefined, 'up again: not down');
+      assert.equal(down(), undefined);
+    });
+    await t.test('R14d: at the memory ceiling, which holds workers and planners, it comes back all the same', () => {
+      // R14a's relaunch is under 10 minutes old: cleared, so only the ceiling could hold it
+      fs.rmSync(path.join(F.old, 'docs/devteam/run/accounts-resumed.json'), { force: true });
+      fs.rmSync(A.out);
+      assert.equal(F.tmux(['kill-window', '-t', `=${F.session}:responder`]).status, 0);
+      assert.match(tick(meminfo(0.5)), /relaunched the responder: no window/);
+      assert.ok(F.windows().includes('responder'), 'its window is back');
+      assert.equal(F.ran(A).role, 'responder');
+      assert.equal(JSON.parse(fs.readFileSync(accounts, 'utf8')).responder_down_since, undefined, 'up again: not down');
+    });
+    await t.test('R14b: held by the restart caps, it is down; responder-down is medium, then high after 30 min', () => {
+      assert.equal(F.tmux(['kill-window', '-t', `=${F.session}:responder`]).status, 0);
+      assert.doesNotMatch(tick(meminfo(6)), /relaunched the responder/);
+      assert.ok(!F.windows().includes('responder'));
+      const st = JSON.parse(fs.readFileSync(accounts, 'utf8'));
+      assert.ok(Number.isFinite(Date.parse(st.responder_down_since)), 'the tick records since when it is down');
+      assert.equal(down()?.severity, 'medium');
+      fs.writeFileSync(accounts, JSON.stringify({ ...st, at: new Date().toISOString(), responder_down_since: new Date(Date.now() - 31 * 60000).toISOString() }));
+      const f = down();
+      assert.equal(f?.severity, 'high', 'down 31 minutes');
+      assert.match(f.detail, /for 31 min/);
+    });
+    await t.test('R14c: stopped with responder --stop, the tick leaves it stopped and its finding medium', () => {
+      // the restart caps would hold a second relaunch this soon: cleared, so only the stop holds it
+      fs.rmSync(path.join(F.old, 'docs/devteam/run/accounts-resumed.json'), { force: true });
+      assert.equal(F.run(F.old, ['responder', '--resume'], SUP).status, 0);
+      assert.equal(F.run(F.old, ['responder', '--stop'], SUP).status, 0);
+      assert.ok(!F.windows().includes('responder'));
+      assert.doesNotMatch(tick(meminfo(6)), /relaunched the responder/);
+      assert.ok(!F.windows().includes('responder'), 'stopped on purpose: left stopped');
+      assert.equal(JSON.parse(fs.readFileSync(accounts, 'utf8')).responder_down_since, undefined, 'a stop on purpose is never timed as down');
+      assert.equal(down()?.severity, 'medium');
     });
   }
 });
@@ -477,10 +540,11 @@ test('R8: the responder gets the workers\' deny rules and no Stop hook; responde
 
     F.onMain({ responder_command: 'claude --model probe', agent_command: 'claude --model worker' });
     let p;
-    await t.test('R8a: the default list as Bash rules, no Stop hook, started with that file', () => {
+    await t.test('R8a: the default list as Bash rules, no Stop hook, the rm guard, started with that file', () => {
     p = start();
     assert.deepEqual(p.permissions.deny, DEFAULT_DENY.map((c) => `Bash(${c})`), "the workers' default list");
-    assert.equal(p.hooks, undefined, 'no Stop hook');
+    assert.equal(p.hooks.Stop, undefined, 'no Stop hook');
+    assert.match(p.hooks.PreToolUse[0].hooks[0].command, /devteam\.mjs' bash-ok$/, 'the inline-rm guard, as every session the kit starts');
     for (let i = 0; i < 50 && !/claude --settings/.test(fs.existsSync(keys) ? fs.readFileSync(keys, 'utf8') : ''); i++) sleep(100);
     assert.match(fs.readFileSync(keys, 'utf8'), new RegExp(`claude --settings '${policy.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}' --model probe`), 'started with that policy');
 
@@ -489,10 +553,10 @@ test('R8: the responder gets the workers\' deny rules and no Stop hook; responde
     F.ok(F.old, ['ticket', 'add', 'ch-01-a', '--json', JSON.stringify({ title: 'a', feature: 'chores', component: 'ch', kind: 'chore', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: ['ch/a/**'], done_when: ['the tidy check passes in CI'] })], SUP);
     F.ok(F.old, ['worker', 'ch-01-a'], SUP);
     const w = JSON.parse(fs.readFileSync(path.join(F.old, 'docs/devteam/run/agent/ch-01-a-claude.json'), 'utf8'));
-    // the worker's file is byte for byte what makeSession wrote before the shared helper (spec 1.13)
+    // the worker's file is byte for byte what makeSession wrote before the shared helper (spec 1.13), with the rm guard
     const kitMjs = path.join(F.old, 'docs', 'devteam', 'scripts', 'devteam.mjs');
-    const want = `${JSON.stringify({ permissions: { deny: DEFAULT_DENY.map((c) => `Bash(${c})`) }, hooks: { Stop: [{ hooks: [{ type: 'command', command: `node '${kitMjs}' stop-ok` }] }] } }, null, 2)}\n`;
-    assert.equal(fs.readFileSync(path.join(F.old, 'docs/devteam/run/agent/ch-01-a-claude.json'), 'utf8'), want, "the worker's policy file, unchanged");
+    const want = `${JSON.stringify({ permissions: { deny: DEFAULT_DENY.map((c) => `Bash(${c})`) }, hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: `node '${kitMjs}' bash-ok`, timeout: 10 }] }], Stop: [{ hooks: [{ type: 'command', command: `node '${kitMjs}' stop-ok` }] }] } }, null, 2)}\n`;
+    assert.equal(fs.readFileSync(path.join(F.old, 'docs/devteam/run/agent/ch-01-a-claude.json'), 'utf8'), want, "the worker's policy file");
     assert.deepEqual(p.permissions.deny, w.permissions.deny, "a worker's list");
     assert.ok(w.hooks?.Stop, 'the worker has its Stop hook; the responder has none');
 
@@ -562,7 +626,7 @@ test('R7b: a turn before a resolve is owed nothing after a reopen with no words:
     const T2 = F.owner(['thread', 'new', '--title', 'Later', '--', 'Never mind.']).split('\n')[0];
     F.owner(['thread', 'resolve', T2]);
     F.owner(['thread', 'reopen', T2]);
-    const after = F.run(F.old, ['thread', 'reply', T2, 'Anything else?', '--off-subject', 'checking in after the reopen'], SUP);
+    const after = F.run(F.old, ['thread', 'reply', T2, 'Anything else?', '--no-ask', 'a sign-off', '--off-subject', 'checking in after the reopen'], SUP);
     assert.equal(after.status, 0, after.err);
     assert.doesNotMatch(after.err, /answering/, 'a turn before a resolve is owed nothing after a bare reopen');
   } finally { F.done(); }
@@ -590,7 +654,7 @@ test('R7c: an owner turn and a non-owner turn at the same millisecond: the owner
     put('owner', { type: 'turn', thread: T, text: 'Same moment', routed_to: 'responder' });
     put('supervisor', { type: 'turn', thread: T, text: 'Same moment too' });
     assert.deepEqual(json(F.ok(F.old, ['thread', 'list', '--waiting', '--responder', '--json'], RESPONDER)), [], 'a tie is answered: nothing owed');
-    const r = F.run(F.old, ['thread', 'reply', T, 'Anything else?', '--off-subject', 'checking in after the tie'], SUP);
+    const r = F.run(F.old, ['thread', 'reply', T, 'Anything else?', '--no-ask', 'a sign-off', '--off-subject', 'checking in after the tie'], SUP);
     assert.equal(r.status, 0, r.err);
     assert.doesNotMatch(r.err, /answering/, 'nothing printed as answered');
   } finally { F.done(); }
