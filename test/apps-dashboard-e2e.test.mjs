@@ -50,13 +50,13 @@ const G1 = {
 // and CSP violations. The top document of the dashboard's origin only, and kept in the tab's sessionStorage, so
 // every document the tab loads (a fresh visit, the viewer's own) adds to one record that E7 reads at the end.
 // It writes that record as soon as it installs, so a missing record means no watch ran (E7 fails on it).
-// sockets and docListens are the document's own: each WebSocket it opened, and the types it listened for on document.
+// sockets and presSent are the document's own: each WebSocket it opened, and each message it sent on a /presence one.
 const WATCH_KEY = '__e2e_watch';
 const WATCH = `(() => {
   if (window.top !== window || location.protocol !== 'http:') return;
   let kept = null;
   try { kept = JSON.parse(sessionStorage.getItem(${JSON.stringify(WATCH_KEY)}) || 'null'); } catch {}
-  const w = window.__w = { errors: [], rejections: [], consoleErrors: [], cspv: [], ...(kept || {}), sockets: [], docListens: [] };
+  const w = window.__w = { errors: [], rejections: [], consoleErrors: [], cspv: [], ...(kept || {}), sockets: [], presSent: [] };
   const where = () => location.pathname + location.hash;
   const save = () => { try { sessionStorage.setItem(${JSON.stringify(WATCH_KEY)}, JSON.stringify({ errors: w.errors, rejections: w.rejections, consoleErrors: w.consoleErrors, cspv: w.cspv })); } catch {} };
   const keep = (list, s) => { w[list].push(String(s).slice(0, 400) + ' at ' + where()); save(); };
@@ -70,8 +70,8 @@ const WATCH = `(() => {
   window.WebSocket = function (...a) { w.sockets.push({ url: String(a[0]), at: performance.now() }); return new WS(...a); };
   window.WebSocket.prototype = WS.prototype;
   Object.assign(window.WebSocket, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
-  const add = EventTarget.prototype.addEventListener;
-  EventTarget.prototype.addEventListener = function (type, ...a) { if (this === document) w.docListens.push(String(type)); return add.call(this, type, ...a); };
+  const send = WS.prototype.send;
+  WS.prototype.send = function (d) { if (String(this.url).endsWith('/presence')) w.presSent.push(String(d).slice(0, 400)); return send.call(this, d); };
 })();`;
 
 // Polls a page expression until it is truthy (an evaluate that lands mid-navigation is "not yet"), or fails saying
@@ -314,8 +314,9 @@ test('the dashboard app end to end, in the tree', { skip: SKIP, timeout: 280000 
     assert.equal(after.hash, '#board', `Back lands on #board: ${JSON.stringify(after)}`);
     assert.equal(after.type, 'navigate', `Back reloaded nothing (the document's navigation is still the first one): ${JSON.stringify(after)}`);
     assert.equal(after.mark, 1, `the document's own mark is still there: ${JSON.stringify(after)}`);
-    assert.ok(after.state && !('__NA' in after.state), `history.state is the page's stamp: ${JSON.stringify(after)}`);
-    assert.equal(after.state.page, '#board', `history.state is Board's stamp: ${JSON.stringify(after)}`);
+    // the whole stamp the page gives Board's entry (shared/shell/shell.ts stampFor: a page head, not the visit's first
+    // route), no key left out: no framework-private key (Next's __NA, __PRIVATE_NEXTJS_INTERNALS_TREE) may be there
+    assert.deepEqual(after.state, { page: '#board', depth: 0, openedHere: true }, `history.state is Board's stamp, the page's whole: ${JSON.stringify(after)}`);
 
     // across documents (review focus 4): the viewer is a document of its own, and a Back from the dashboard to it
     // is a traversal the gate must leave alone, so the viewer's document loads again
@@ -389,8 +390,8 @@ test('the dashboard app end to end, in the tree', { skip: SKIP, timeout: 280000 
       const moved = await p.ev(`({ pin: !document.getElementById('tl-cursor').hidden, hit: TL.hit === undefined ? 'undefined' : TL.hit, under: document.elementsFromPoint(${x}, ${y}).slice(0, 3).map((e) => e.tagName.toLowerCase() + (e.id ? '#' + e.id : '')), hitAt: tlHitAt(${x}, ${y}) ?? null })`);
       st.diagnostic(`after the Shift move: ${JSON.stringify(moved)}`);
       assert.deepEqual({ pin: moved.pin, hit: moved.hit }, { pin: false, hit: null }, `Shift held and the pointer over the image's close, the pointer alone shows no pin (#tl-cursor hidden) and TL.hit is null, the same as index.html: ${JSON.stringify(moved)}`);
+      // the pin shown, as tp-chrome.mjs pin shows it: the case's act, not a check (task-5 F2)
       await p.ev("(() => { document.getElementById('tl-cursor').hidden = false; TL.hit = null; })()");
-      assert.equal(await p.ev("document.getElementById('tl-cursor').hidden"), false, "the pin shown over the image's close");
       await mouse('mousePressed', { button: 'left', buttons: 1, clickCount: 1 });
       await mouse('mouseReleased', { button: 'left', buttons: 0, clickCount: 1 });
       await soon(`!${UPLOAD}`, 'the image closed by the click', 5000).catch(() => {});
@@ -413,15 +414,32 @@ test('the dashboard app end to end, in the tree', { skip: SKIP, timeout: 280000 
     assert.equal(md.strong, 'b', `#md strong holds b: ${JSON.stringify(md)}`);
   });
 
-  await sub('P1 presence: the page opens its /presence socket within 5 s of load, and listens for visibilitychange on document', async () => {
+  await sub("P1 presence: the page opens its /presence socket within 5 s of load, and says here with visible:false on it when the tab goes hidden", async () => {
     await load('#overview');
     const want = `ws://127.0.0.1:${X.port}/presence`;
     await soon(`window.__w.sockets.some((s) => s.url === ${JSON.stringify(want)})`, `a WebSocket to ${want}`, 5000).catch(() => {});
-    const w = await p.ev('({ sockets: window.__w.sockets, docListens: window.__w.docListens })');
+    const w = await p.ev('({ sockets: window.__w.sockets })');
     const s = w.sockets.find((x) => x.url === want);
     assert.ok(s, `a WebSocket opened to ${want}: ${JSON.stringify(w.sockets)}`);
     assert.ok(s.at <= 5000, `the presence socket opened within 5 s of load (at ${Math.round(s.at)} ms)`);
-    assert.ok(w.docListens.includes('visibilitychange'), `a visibilitychange listener on document: ${JSON.stringify(w.docListens)}`);
+    // behavioural (ruling m-20261130-191219126): once a here with visible:true has gone out on the socket, the tab
+    // made hidden (document.visibilityState 'hidden', a visibilitychange dispatched on document) sends a here with
+    // visible:false. Other views listen for visibilitychange on document too, so only what presence sends tells
+    const HERES = "window.__w.presSent.map((d) => { try { return JSON.parse(d); } catch { return null; } }).filter((m) => m && m.t === 'here')";
+    await soon(`${HERES}.some((m) => m.visible === true)`, "a here with visible:true on the presence socket (the server's welcome had come)", 10000);
+    const from = await p.ev('window.__w.presSent.length');
+    let gone;
+    try {
+      await p.ev("(() => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' }); Object.defineProperty(document, 'hidden', { configurable: true, get: () => true }); document.dispatchEvent(new Event('visibilitychange')); })()");
+      await soon(`${HERES.replace('window.__w.presSent', `window.__w.presSent.slice(${from})`)}.some((m) => m.visible === false)`, 'a here with visible:false', 5000).catch(() => {});
+      gone = await p.ev(`({ sent: window.__w.presSent.slice(${from}), state: document.visibilityState })`);
+    } finally {
+      // visible again (the document's own getters back), before the hidden timer parks the socket: later cases and E7 see the tab as it was
+      await p.ev("(() => { delete document.visibilityState; delete document.hidden; document.dispatchEvent(new Event('visibilitychange')); return document.visibilityState; })()");
+    }
+    const heres = gone.sent.map((d) => { try { return JSON.parse(d); } catch { return null; } }).filter((m) => m && m.t === 'here');
+    assert.ok(heres.some((m) => m.visible === false), `the tab made hidden, the page said here with visible:false on /presence: ${JSON.stringify(gone)}`);
+    assert.equal(await p.ev('document.visibilityState'), 'visible', 'the tab visible again after the case');
   });
 
   await sub('E7 nothing went wrong: no error, rejection, console.error or CSP violation in any case', async () => {
