@@ -144,7 +144,10 @@ test('the panel and its button', { skip: SKIP, timeout: 300000 }, async (t) => {
   assert.equal(head.h, 49, '.threads-head is 49px');
   assert.ok(Math.abs(head.hb - head.bb) <= 1, `level with .pagebar: ${JSON.stringify(head)}`);
 
-  // the tabs (kit-712): Inbox | Terminal (the terminal tabs, kit-614, are Terminal's sub bar, their titles TH_TITLES)
+  // the tabs (kit-712): Inbox | Terminal (the terminal tabs, kit-614, are Terminal's sub bar, their titles TH_TITLES).
+  // Not carried from main, by the design: the Open | Resolved sub tab bar (role=tablist, aria-controls th-list) is now
+  // the filter, a segmented control (role=group, aria-pressed, test/panel-tabs.test.mjs), and "Open 5" its Threads 2
+  // (t, below) and Resolved 2
   assert.deepEqual(await p.ev('threadsTabs.list().map((t) => [t.id, t.disabled])'), [['inbox', false], ['terminal', false]]);
   const tabs = await p.ev("[...document.querySelectorAll('#th-tabs [role=\"tab\"]')].map((b) => ({ id: b.dataset.tab, sel: b.getAttribute('aria-selected'), dis: b.getAttribute('aria-disabled'), title: b.getAttribute('title'), n: b.querySelector('.n.th')?.className ?? null, nt: b.querySelector('.n.th')?.textContent ?? null, text: b.textContent }))");
   assert.deepEqual(tabs.map((x) => [x.id, x.sel, x.dis]), [['inbox', 'false', null], ['terminal', 'false', null]].map((x, i) => (i === 0 ? ['inbox', 'true', null] : x)));
@@ -548,7 +551,8 @@ test('the counts as threads move', { skip: SKIP, timeout: 300000 }, async (t) =>
   await soon("document.body.classList.contains('threads-open') && getComputedStyle(document.getElementById('threads')).transform === 'none' && !!document.querySelector('#th-tabs [data-tab=\"inbox\"]')", 'the panel');
   await p.click('#th-pane .seg [data-thf="threads"]');
   await soon("location.hash.endsWith('th=threads') && !!document.querySelector('#th-pane [data-thf]')", 'on Threads');
-  // kit-712: the focus is on the pressed filter button, in the pane, which a poll leaves as it is while held (tlHeld); the owner moves off it
+  // kit-712: the focus is on the pressed filter button, in the pane, which a poll leaves as it is while held (tlHeld),
+  // so the empty line below (None) is drawn only once the owner moves off it; the tab's count needs no blur
   await p.ev('document.activeElement?.blur()');
   // kit-712 (was: no number on the Threads tab, none of the threads your move): the Inbox tab's t is the button's rule
   // over every open thread here (no question is open): Y1, Y2 and W all waiting, grey 3 ('n th wait'), as the button's
