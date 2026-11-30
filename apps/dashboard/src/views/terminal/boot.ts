@@ -2,6 +2,7 @@
 // effect runs once: the token, the listeners (visibility, the hub's frame messages, resize, the colour scheme).
 import { TERM_IDS } from '../../lib/terminal-defs';
 import { viewer } from '../shell/state';
+import { presVisibility } from '../threads-panel';
 import { TERM, termPaint, termSync, termTab, termTheme, termToken } from './term';
 // `Loose` is `any`: index.html's values have no declared types. A cast `(x as Loose)` or a `!` is a type only (SWC
 // strips it; spec A4). Many are there because another view's stub returns `never`: the compiler reads the code
@@ -32,6 +33,8 @@ export function bootTerminal() {
       if (!m || typeof m !== 'object' || m.devteam !== 'hub-visible' || typeof m.visible !== 'boolean') return;
       TERM.hubHidden = !m.visible;
       termSync();
+      // presence hears the frame's visibility too (index.html:12435)
+      presVisibility();
     });
     addEventListener('resize', () => { for (const w of TERM_IDS) if (termTab(w).term) termPaint(w); });
     matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => { for (const w of TERM_IDS) if (termTab(w).term) termTab(w).term.options.theme = termTheme(); });
