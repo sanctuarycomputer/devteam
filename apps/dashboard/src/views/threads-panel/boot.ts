@@ -57,7 +57,8 @@ export function bootThreadsPanel() {
   // click the browser makes of that lift is swallowed.
   // queued, as the Escape above is: its click must come after attachments' image close (index.html registers it
   // later in the page), so a Shift+click on the image's close closes the image (kit-1004 ask 2, m-20261129-032942738);
-  // its pointerdown and pointerup then come after data's and thread's, a state set and cleared in one swallowed press
+  // its pointerdown and pointerup come after thread's and before data's press listeners, which bootData queues after
+  // this (index.html:10274 before :12463), so a press it swallows never sets PRESSED
   queueMicrotask(() => {
     for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'auxclick', 'dblclick', 'contextmenu']) window.addEventListener(type, (e: Loose) => {
       if (tlOwn(e.target) || e.target?.closest?.('#av-over')) return;
@@ -117,6 +118,8 @@ export function bootThreadsPanel() {
   threadsTabs.register({ id: 'shell', label: 'Shell', disabled: !!viewer(), render: (el: Loose) => termRender('shell', el) });
   // Choosing a tab is a Threads change (kit-100 spec §2.2): Inbox gives th=inbox, Threads th=open; an in-panel t is
   // dropped either way (thGo keeps a floating one).
+  // the list's Open and Resolved, a sub tab bar (index.html at 0c02144e, kit-615): a choice is a Threads change
+  bindTabBar(($('th-pane') as Loose), { onSelect: (id: Loose) => { thSync(); if ((id === 'open' || id === 'resolved') && id !== (threadState.TH.th === 'resolved' ? 'resolved' : 'open')) thGo({ th: id, focus: true }); } });
   bindTabBar(($('th-tabs') as Loose), { onSelect: (id: Loose) => { thSync(); const at = threadState.TH.th === 'inbox' || isTermTab(threadState.TH.th) ? threadState.TH.th : 'threads'; if (id !== at) thGo({ th: id === 'threads' ? 'open' : id, focus: 'tab' }); } });
   // the page's slide beside the panel has ended: what sits on it (pins, a floating card) placed where it now is
   document.querySelector('.main')?.addEventListener('transitionend', (e: Loose) => { if (e.target === e.currentTarget && e.propertyName === 'margin-right') tlDraw(); });

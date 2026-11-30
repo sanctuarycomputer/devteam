@@ -21,7 +21,7 @@ import { $ } from '../shell/page';
 import { shell, viewer } from '../shell/state';
 import { askShown, tlCard, tlPins } from '../thread';
 import { threadState } from '../thread/state';
-import { inboxAt, inboxGo, inboxTyping, thDraw, thEscapePage, thFreshness, tlClose, tlFloating, tlOwn as layerField, tlRefresh } from '../threads-panel';
+import { inboxAt, inboxGo, inboxTyping, presStart, thDraw, thEscapePage, thFreshness, tlClose, tlFloating, tlOwn as layerField, tlRefresh } from '../threads-panel';
 import { threadsPanelState } from '../threads-panel/state';
 import { avFpSeen, leaveArtifact } from '../viewer';
 import { viewerState } from '../viewer/state';
@@ -202,8 +202,12 @@ export function bootData() {
   $('loop-tabs')?.addEventListener('click', (e: Loose) => { const b = e.target.closest('[data-tab]'); if (b) loopTab(b.dataset.tab); });
   showTab(dataState.TAB);
   addEventListener('beforeunload', (e: Loose) => { if (SAVING) { e.preventDefault(); e.returnValue = ''; } });
-  window.addEventListener('pointerdown', (e: Loose) => { PRESSED = Date.now(); if (picker(e)) PICKING = Date.now(); }, true);
-  for (const up of ['pointerup', 'pointercancel']) window.addEventListener(up, () => setTimeout(() => { PRESSED = 0; drawHeld(); }, 0), true);
+  // queued: index.html adds these after the threads panel's Shift loop (index.html:10274 before :12463), and the
+  // panel's boot, which runs before this one, queues that loop; a press the loop swallows is then never seen here
+  queueMicrotask(() => {
+    window.addEventListener('pointerdown', (e: Loose) => { PRESSED = Date.now(); if (picker(e)) PICKING = Date.now(); }, true);
+    for (const up of ['pointerup', 'pointercancel']) window.addEventListener(up, () => setTimeout(() => { PRESSED = 0; drawHeld(); }, 0), true);
+  });
   document.addEventListener('keydown', (e: Loose) => { if (picker(e)) PICKING = Date.now(); }, true);
   document.addEventListener('change', () => { PICKING = 0; letGo(); }, true);
   document.addEventListener('focusout', letGo, true);
@@ -567,6 +571,8 @@ export function bootData() {
   });
   if (viewer()) viewerBoot();
   else { later(loadSchemaDocs); load(); setInterval(load, POLL_MS); }
+  // presence, as index.html starts it after the first load, in a viewer tab too (index.html:13047)
+  presStart();
   installHubFleet();
 }
 // index.html's top-level `let PRESSED` (index.html:12451), read by test/dashboard.presses.test.mjs, the

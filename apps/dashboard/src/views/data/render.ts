@@ -93,7 +93,7 @@ export function render(d: Loose) {
 
   (renderOoda as Loose)(o);
   (renderMonitoring as Loose)(d);
-  (renderJobs as Loose)();
+  renderJobs();
   // readiness is costly (git, gh, harness logs): asked for only while the fleet is held, or on Settings
   (drawFleet as Loose)();
   (drawSettings as Loose)();
