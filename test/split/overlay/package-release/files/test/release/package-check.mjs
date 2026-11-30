@@ -191,7 +191,7 @@ export function check(o, root = process.cwd()) {
   }
 
   // 2. the alpha
-  const tree = treeFiles(root, commit, ['package.json', 'README.md', 'docs/devteam']);
+  const tree = treeFiles(root, commit, ['package.json', 'README.md', 'LICENSE', 'docs/devteam']);
   if ([...tree.keys()].some((p) => p.startsWith('docs/devteam/alpha/'))) refuse('the tree already has docs/devteam/alpha/');
   // the tree's apps: each apps/<app>/package.json; nothing else under apps/ is read
   const appPaths = git(root, ['ls-tree', '-r', '-z', '--name-only', '--full-tree', commit, '--', 'apps']).toString('utf8').split('\0');
@@ -261,10 +261,10 @@ export function check(o, root = process.cwd()) {
       const src = rootApps.get(rel.slice('docs/devteam/apps/'.length));
       if (!src) refuse(`the tarball holds ${rel}, which the apps didn't stage`);
       if (!bytes.equals(fs.readFileSync(src))) refuse(`the tarball's ${rel} differs from the apps'`);
-    } else if (rel === 'README.md' || rel.startsWith('docs/devteam/')) {
+    } else if (rel === 'README.md' || rel === 'LICENSE' || rel.startsWith('docs/devteam/')) {
       if (!tree.has(rel)) refuse(`the tarball holds ${rel}, which isn't in ${rev}'s tree`);
       if (!bytes.equals(git(root, ['cat-file', 'blob', tree.get(rel)]))) refuse(`the tarball's ${rel} differs from ${rev}'s tree`);
-    } else refuse(`the tarball holds ${rel}, outside what the package carries (package.json, README.md, docs/devteam/)`);
+    } else refuse(`the tarball holds ${rel}, outside what the package carries (package.json, README.md, LICENSE, docs/devteam/)`);
   }
   names.sort();
   if (!isDeepStrictEqual(names, listed)) refuse(`npm pack --dry-run listed ${listed.length} files and the tarball holds ${names.length}: they differ`);

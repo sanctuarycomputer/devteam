@@ -42,9 +42,12 @@ async function openThreadsPage(t, name) {
   const onThreads = async () => {
     if (!await p.ev(`document.body.classList.contains('threads-open')`)) await click('.pagebar .tt');
     await soon(`document.body.classList.contains('threads-open') && getComputedStyle(document.getElementById('threads')).transform === 'none'`, 'the panel open, at rest');
-    const tab = '#th-tabs [role="tab"][data-tab="threads"]';
-    if (await p.ev(`document.querySelector('${tab}')?.getAttribute('aria-selected') !== 'true'`)) await click(tab);
-    await soon(`document.querySelector('${tab}')?.getAttribute('aria-selected') === 'true' && !!document.getElementById('th-inbox').hidden`, 'the panel on Threads');
+    // kit-712 (dashboard-shell@4): Threads is a button of the Inbox filter (th=threads), under the Inbox tab
+    const tab = '#th-pane .seg [data-thf="threads"]';
+    if (await p.ev(`!document.querySelector('${tab}')`)) await click('#th-tabs [role="tab"][data-tab="inbox"]');
+    await soon(`!!document.querySelector('${tab}')`, 'the Inbox filter');
+    if (await p.ev(`document.querySelector('${tab}')?.getAttribute('aria-pressed') !== 'true'`)) await click(tab);
+    await soon(`document.querySelector('${tab}')?.getAttribute('aria-pressed') === 'true' && !!document.getElementById('th-inbox').hidden`, 'the panel on Threads');
   };
   const goalSel = `#goals-list [data-subject="goal:${F.goal}"]`;
   const shown = (id) => `!document.getElementById('${id}').hidden`;

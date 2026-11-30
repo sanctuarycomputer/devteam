@@ -415,7 +415,8 @@ test('terminal A21: through the gateway a signed-in owner types into the Supervi
   await V.p.soon(DRAWN, "the View person's dashboard drawn");
   await V.p.soon('TERM.pending === false', 'the token asked');
   assert.equal(await V.p.ev('TERM.why'), 'view', 'the page was told why: view');
-  assert.deepEqual(await V.p.ev(`[...document.querySelectorAll('#th-tabs [role=tab]')].map((b) => b.dataset.tab)`), ['inbox', 'threads'], 'neither terminal tab');
+  // kit-712: the bar is Inbox | Terminal; with the terminal refused it holds Inbox alone (Terminal hidden, as Supervisor and Shell were)
+  assert.deepEqual(await V.p.ev(`[...document.querySelectorAll('#th-tabs [role=tab]')].map((b) => b.dataset.tab)`), ['inbox'], 'neither terminal tab');
   const asked = await V.p.ev(`performance.getEntriesByType('resource').filter((e) => new URL(e.name).pathname.startsWith('/api/term/')).map((e) => [new URL(e.name).pathname, e.responseStatus])`);
   assert.ok(asked.length >= 1, 'the page asked for a token');
   for (const [route, status] of asked) assert.equal(status, 403, `${route}: refused`);
@@ -480,7 +481,7 @@ test("terminal A21b: while the owner's line is half typed, a thread turn for the
   await until(() => reads() - r1 >= 3, 'polling again once alpha is shown');
 });
 
-test("terminal A22: from a cold load Back walks a page's tab, the panel's tab, Open and Resolved, a file peek and its Raw tab in reverse; on a box the hub's Terminal tab Backs to its project", CHROME, async (t) => {
+test("terminal A22: from a cold load Back walks a page's tab, the panel's tab, Supervisor and Shell, a file peek and its Raw tab in reverse; on a box the hub's Terminal tab Backs to its project", CHROME, async (t) => {
   const T = termFixture('e2e-a22');
   defer(t, () => T.done());
   promptLoop(T);
@@ -499,8 +500,11 @@ test("terminal A22: from a cold load Back walks a page's tab, the panel's tab, O
   // each choice, as the owner makes it: a click on the tab (a peek by its address, as a link to the file opens it)
   const steps = [
     ['the page tab: Orient', () => click('#loop [data-tab="orient"]'), (x) => x.lt === 'orient'],
-    ['the panel tab: Threads', () => click('#th-tabs [data-tab="threads"]'), (x) => x.th === 'threads' && x.thf === 'open'],
-    ['Resolved', () => click('#th-pane [data-thf="resolved"]'), (x) => x.thf === 'resolved'],
+    // kit-712: the panel's tab set is Inbox | Terminal and its sub tab bar Terminal's Supervisor | Shell (Open and
+    // Resolved became the Inbox filter, a segmented control); thf is read from that sub bar. Terminal is drawn once
+    // the terminal token is answered, so its click waits for it.
+    ['the panel tab: Terminal', () => p.soon(`!!document.querySelector('#th-tabs [data-tab="terminal"]')`, 'the Terminal tab drawn').then(() => click('#th-tabs [data-tab="terminal"]')), (x) => x.th === 'terminal' && x.thf === 'supervisor'],
+    ['Shell', () => click('#th-pane [data-thf="shell"]'), (x) => x.thf === 'shell'],
     ['a file peek', () => p.ev(`location.hash = ${J(`#file?path=${encodeURIComponent(FILE)}`)}, true`), (x) => x.peek && x.view === 'rendered'],
     ['its Raw tab', () => click('#drawer-body [data-mdview="raw"]'), (x) => x.view === 'raw'],
   ];
