@@ -133,6 +133,24 @@ function fixture(name) {
   const say = (T, words) => F.owner(['thread', 'say', T, '--', words], OWN).split('\n')[0];
   const preview = (name, s) => write(path.join(F.old, 'docs/devteam/run/previews', `${name}.json`), JSON.stringify({ v: 1, name, port: 5173, project: 'p', session: s, label: 'x', cwd: F.old, at: new Date().toISOString(), expires: new Date(Date.now() + 86400000).toISOString() }));
   const findings = (kind) => JSON.parse(F.sup(['metrics', '--json'])).findings.filter((f) => f.kind === kind);
+  // a line written by hand about agoMs back, under an id no log line holds (kit-1105): hand's id is
+  // <t|u>-<its at, to the ms>-<writer>, and the fold keeps only the first line of an id, so a line the
+  // same writer wrote in that very ms (S3h's W turn, a minute before S6i on a slow runner) would hide
+  // it. From that ms (read before the log is) back one at a time to the first free one; the line is
+  // dated about there (hand reads the clock again), and nothing reads its at against its id. The ids
+  // held are the live and durable folders' (main's copy is only ever landed from them, F.land).
+  const freshHand = (by, o, agoMs, file = null) => {
+    let at = Date.now() - agoMs;
+    const pfx = { thread: 't', turn: 'u' }[o.type];
+    const held = new Set();
+    for (const dir of [F.logDir, path.join(F.old, 'docs/devteam/project/log')]) {
+      if (!fs.existsSync(dir)) continue;
+      for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.jsonl'))) for (const [, id] of fs.readFileSync(path.join(dir, f), 'utf8').matchAll(/"id":"([a-z]-[^"]+)"/g)) held.add(id);
+    }
+    const stamp = (d) => `${d.toISOString().slice(0, 10).replace(/-/g, '')}-${d.toISOString().slice(11, 23).replace(/[:.]/g, '')}`;
+    while (held.has(`${pfx}-${stamp(new Date(at))}-${by}`)) at -= 1;
+    return F.hand(by, { ...o, id: `${pfx}-${stamp(new Date(at))}-${by}` }, Date.now() - at, file);
+  };
   // a supervisor setting, in the working settings.md (session_threads is not an owner setting)
   const sf = path.join(F.old, 'docs/devteam/project/settings.md');
   const setting = (k, v) => {
@@ -141,7 +159,7 @@ function fixture(name) {
     fs.writeFileSync(sf, text.replace(block[1], JSON.stringify({ ...JSON.parse(block[1]), [k]: v }, null, 2)));
   };
   const logSizes = () => fs.readdirSync(F.logDir).sort().map((f) => `${f}:${fs.statSync(path.join(F.logDir, f)).size}`).join();
-  return { ...F, session, tmux, pane, asking, kill, ticket, phase, lineOf, supPane, OWN, newThread, say, preview, findings, setting, logSizes };
+  return { ...F, session, tmux, pane, asking, kill, ticket, phase, lineOf, supPane, OWN, newThread, say, preview, findings, freshHand, setting, logSizes };
 }
 
 test('kit-109 session-bound threads', { skip: NO_TMUX, timeout: 600000 }, async (t) => {
@@ -563,15 +581,15 @@ test('kit-109 session-bound threads', { skip: NO_TMUX, timeout: 600000 }, async 
   });
   await t.test('S6i: thread-turn-unbound (medium) flags a hand-written session turn in an unbound thread', () => {
     assert.deepEqual(F.findings('thread-turn-unbound'), [], 'none before');
-    const u = F.hand(W, { type: 'turn', thread: tg.T, text: 'hand-written' }, MIN, `${W}.jsonl`);
+    const u = F.freshHand(W, { type: 'turn', thread: tg.T, text: 'hand-written' }, MIN, `${W}.jsonl`);
     const f = F.findings('thread-turn-unbound');
     assert.ok(f.length === 1 && f[0].severity === 'medium' && JSON.stringify(f[0]).includes(u), JSON.stringify(f));
   });
   await t.test("S6i2: a hand-written session turn in another session's thread answers nothing there: the owner's turn routed to X stays X's", () => {
     F.preview('dark-otter', X);
-    const T = F.hand('owner', { type: 'thread', title: 'dark mock', subject: { kind: 'preview', name: 'dark-otter' } }, 3 * MIN);
-    const ux = F.hand('owner', { type: 'turn', thread: T, text: 'make it darker', routed_to: 'session', routed_session: X }, 2 * MIN);
-    const u = F.hand(W, { type: 'turn', thread: T, text: 'done, darker' }, MIN, `${W}.jsonl`);
+    const T = F.freshHand('owner', { type: 'thread', title: 'dark mock', subject: { kind: 'preview', name: 'dark-otter' } }, 3 * MIN);
+    const ux = F.freshHand('owner', { type: 'turn', thread: T, text: 'make it darker', routed_to: 'session', routed_session: X }, 2 * MIN);
+    const u = F.freshHand(W, { type: 'turn', thread: T, text: 'done, darker' }, MIN, `${W}.jsonl`);
     assert.ok(F.findings('thread-turn-unbound').some((x) => JSON.stringify(x).includes(u)), 'flagged');
     const v = JSON.parse(F.sup(['thread', 'show', T, '--json']));
     assert.ok(v.waiting === 'session' && v.with === X, `still X's: ${v.waiting} ${v.with}`);

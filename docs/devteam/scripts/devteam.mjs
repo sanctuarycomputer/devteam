@@ -20421,6 +20421,115 @@ function retroDraft() {
     '## Roadmap', '', '```', roadmapText(collectRoadmap()), '```', '',
   ].join('\n');
 }
+// The kit starts a due retro itself (retro --auto, which wait starts in the background at most once
+// a tick): the draft `retro` writes, on chore-retro-<date>, committed and pushed, so a busy supervisor
+// is left finishing it (Why, What we will change, Summary) and not starting it. It writes only that
+// chore's worktree and branch, pushes only that branch, and only where origin has none (main is
+// never moved). It does nothing while Upkeep is held or the fleet is parked or moving (no --force
+// here: that is the supervisor's call), when no retro is due, or once a retro draft is in hand: a
+// retro chore started or merged since the last closed retro and dated after it (the kit's or the
+// supervisor's), a retro worktree holding its file, a retro on main newer than the last closed one,
+// or a retro branch dated after it with work of its own. One draft runs at a time, under its lock.
+// A line back says what it did or why not; one that failed, wait says to the supervisor.
+const RETRO_DRAFT_DIR = runPath('retro-draft');
+function retroAutoDraft() {
+  const um = goalMode(upkeepOrVirtual());
+  if (um !== 'run') return `no draft: Upkeep is ${holdWords(um)}`;
+  if (fleetMode() || movingFleet()) return 'no draft: the fleet is held';
+  if (!commonDir || !projectInRepo || repoRoot !== mainRoot) return 'no draft: not the main checkout of a git project';
+  const d = retroDue();
+  if (!d.due) return 'no draft: no retro is due';
+  const date = dateOnly(nowIso());
+  const slug = `retro-${date}`;
+  // the last closed retro's date: its file's, else the day it was closed
+  const lastDate = String(d.last?.file ?? '').match(/(\d{4}-\d{2}-\d{2})\.md$/)?.[1] ?? (d.last ? dateOnly(d.last.at) : '');
+  const dateOf = (ref) => String(ref ?? '').match(/^chore-retro-(\d{4}-\d{2}-\d{2})$/)?.[1] ?? null;
+  const inHand = () => {
+    const lastAt = d.last ? Date.parse(d.last.at) : 0;
+    // started or merged: a retro drafted by hand logs no chore-start, but its merge --chore logs a
+    // merge-chore. Only a retro dated after the last closed one: retro close takes a file still in
+    // its worktree, so the closed retro's own merge can come after the close
+    const started = logObjects('act').find((a) => ['chore-start', 'merge-chore'].includes(a.class) && (dateOf(a.refs?.[0]) ?? '') > lastDate && Date.parse(a.created_at) > lastAt);
+    if (started) return `${started.refs[0]} was ${started.class === 'merge-chore' ? 'merged' : 'started'} (${started.id})`;
+    // a worktree only once it holds its retro file: a draft that died before writing one (the
+    // worktree added, its seeding or the write failed) is no draft, and the next one writes it there
+    let wts = [];
+    try { wts = fs.readdirSync(path.join(mainRoot, '.worktrees')).filter((n) => /^chore-retro-/.test(n) && fs.existsSync(path.join(mainRoot, '.worktrees', n, projectRel, 'retros', `${n.slice('chore-retro-'.length)}.md`))); } catch {}
+    if (wts.length) return `.worktrees/${wts[0]} is there`;
+    // any retro on main newer than the last closed one: merged, but retro close not run yet (past
+    // midnight its date is not today's)
+    let onMain = [];
+    try { onMain = fs.readdirSync(path.join(projectDir, 'retros')); } catch {}
+    if (projectInRepo && mainRef()) onMain.push(...(git(['ls-tree', '--name-only', `${mainRef()}:${projectRel}/retros`]) ?? '').split('\n'));
+    const newer = onMain.map((f) => f.match(/^(\d{4}-\d{2}-\d{2})\.md$/)?.[1]).filter((x) => x && x > lastDate).sort().pop();
+    if (newer) return `retros/${newer}.md is on main`;
+    if (projectFileText(`retros/${date}.md`)) return `retros/${date}.md is on main`;
+    // a retro branch dated after the last closed retro, here or on origin, with work of its own (a
+    // plain retro pushed on an earlier day, its worktree gone): the one a dead draft's worktree add
+    // left at main is none
+    const names = (git(['for-each-ref', '--format=%(refname:lstrip=-1)', 'refs/heads/chore-retro-*', 'refs/remotes/origin/chore-retro-*']) ?? '').split('\n');
+    if (git(['config', '--get', 'remote.origin.url']) !== null) names.push(...(gitRun(['ls-remote', '--heads', 'origin', 'refs/heads/chore-retro-*']).out ?? '').split('\n').map((l) => l.split('refs/heads/')[1]));
+    for (const D of [...new Set([date, ...names.map(dateOf)])].filter((x) => x && x > lastDate).sort().reverse()) {
+      const b = choreBranch(`retro-${D}`);
+      if (b.tip && !choreTipMerged(`retro-${D}`, b.tip)) return `chore-retro-${D} is there at ${b.tip}`;
+    }
+    return null;
+  };
+  const held = inHand();
+  if (held) return `no draft: a retro is in hand (${held})`;
+  fs.mkdirSync(RETRO_DRAFT_DIR, { recursive: true });
+  // One draft at a time. A draft reads the metrics for 20 minutes and more, so the lock is its
+  // owner's, by pid and a token of this take's own, and held while that pid lives (or 3 hours, for a
+  // pid reused): never taken over by age from a draft still running. The holder checks it still owns
+  // it before it writes and before it commits, and releases only its own.
+  const lock = path.join(RETRO_DRAFT_DIR, 'draft.lock');
+  const me = `${process.pid}:${crypto.randomUUID()}`;
+  const owner = () => readText(path.join(lock, 'owner'))?.trim() || null;
+  const owns = () => owner() === me;
+  const take = () => {
+    for (let tries = 0; tries < 2; tries++) {
+      try { fs.mkdirSync(lock); fs.writeFileSync(path.join(lock, 'owner'), `${me}\n`); return true; } catch (e) {
+        if (e.code !== 'EEXIST') throw e;
+        const o = owner();
+        const age = Date.now() - (fs.statSync(lock, { throwIfNoEntry: false })?.mtimeMs ?? 0);
+        // no owner yet is a take under way, for a minute
+        if (tries || (o ? pidAlive(Number(o.split(':')[0])) && age < 3 * 3600000 : age < 60000)) return false;
+        fs.rmSync(lock, { recursive: true, force: true });
+      }
+    }
+    return false;
+  };
+  if (!take()) return 'no draft: another draft is running';
+  const lost = 'no draft: another draft took the lock over';
+  try {
+    // the slow part first, before anything is written
+    const text = `${retroDraft()}\n`;
+    if (!owns()) return lost;
+    logCache = null;
+    const again = inHand();
+    if (again) return `no draft: a retro is in hand (${again})`;
+    const wt = choreWorktree(slug);
+    const rel = path.join(projectRel, 'retros', `${date}.md`);
+    const file = path.join(wt, rel);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    // a test holds the draft here, as a slow one would be held, until the file it names appears
+    const pause = process.env.DEVTEAM_TEST_RETRO_DRAFT_PAUSE;
+    if (pause) { fs.writeFileSync(`${pause}.ready`, ''); for (let i = 0; i < 1200 && !fs.existsSync(pause); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100); }
+    // never over a file there: a hand retro written meanwhile is the supervisor's
+    try { fs.writeFileSync(file, text, { flag: 'wx' }); } catch (e) { if (e.code === 'EEXIST') return `no draft: a retro is in hand (${path.relative(mainRoot, file)} was written meanwhile)`; throw e; }
+    if (!owns()) { fs.rmSync(file, { force: true }); return lost; }
+    gitOrDie(['add', '--', rel], wt);
+    gitOrDie(['commit', '--quiet', '-m', `chore-${slug}: the kit's retro draft`, '--', rel], wt);
+    // recorded before the push: the branch is a normal chore whether or not origin took it
+    choreRecord(slug, `drafted the retro for ${date} (the kit, as it came due: ${d.reasons.join('; ')})`, []);
+    if (git(['config', '--get', 'remote.origin.url']) === null) return `drafted chore-${slug} (no origin to push to)`;
+    // only this branch, and only where origin has none: a lease on "absent"
+    const p = gitRun(['push', '--quiet', `--force-with-lease=chore-${slug}:`, 'origin', `chore-${slug}:chore-${slug}`], wt);
+    return p.status === 0 ? `drafted and pushed chore-${slug}` : `drafted chore-${slug}; the push failed (${firstLine(p.err) || `exit ${p.status}`}): chore pr ${slug} pushes it`;
+  } finally {
+    if (owns()) fs.rmSync(lock, { recursive: true, force: true });
+  }
+}
 function cmdRetro() {
   const [sub, arg] = positional;
   if (flags.due) {
@@ -20429,6 +20538,11 @@ function cmdRetro() {
     process.exit(d.due ? 0 : 1);
   }
   supervisorOnly('retro');
+  if (flags.auto) {
+    let said;
+    try { said = retroAutoDraft(); } catch (e) { die(`retro --auto failed: ${e?.message ?? e}`); }
+    return out(said);
+  }
   if (sub !== 'close' && !flags.print) upkeepAllows('a retro');
   if (sub === 'close') {
     const date = arg ?? die('usage: retro close <YYYY-MM-DD> --summary "<two lines>" [--refs ids]');
@@ -38065,6 +38179,28 @@ const recurringLock = Object.freeze({
   heldWords: (l) => (l && !l.bad ? `a runner holds the lock: pid ${l.pid} since ${l.start} (${Array.isArray(l.checks) ? l.checks.join(', ') : ''})` : `a runner holds the lock (${recurringLock.file()} reads as no lock the kit wrote)`),
 });
 
+// A kit command in the background of a shell that exits at once (under setsid where the machine has
+// it, so the child has a session of its own), output appended to logFile. spawnSync reaps the shell
+// and init the child, so wait, whose loop blocks in Atomics.wait and never reaps a child, holds no
+// zombie. True when the shell ran: the child's own failures are in logFile.
+function startDetached(self, args, logFile) {
+  fs.mkdirSync(path.dirname(logFile), { recursive: true });
+  fs.closeSync(fs.openSync(logFile, 'a'));
+  // its last 64 KB kept, so what children say there never grows without end (final-1b F3)
+  try {
+    const size = fs.statSync(logFile).size;
+    if (size > 65536) {
+      const buf = Buffer.alloc(65536);
+      const fd = fs.openSync(logFile, 'r');
+      try { fs.readSync(fd, buf, 0, 65536, size - 65536); } finally { fs.closeSync(fd); }
+      const nl = buf.indexOf(10);
+      fs.writeFileSync(logFile, nl >= 0 ? buf.subarray(nl + 1) : buf);
+    }
+  } catch {}
+  const script = 'log="$1"; shift; if command -v setsid >/dev/null 2>&1; then setsid "$@" </dev/null >>"$log" 2>&1 & else "$@" </dev/null >>"$log" 2>&1 & fi';
+  const r = spawnSync('sh', ['-c', script, 'sh', logFile, process.execPath, self, ...args], { cwd: mainRoot, env: process.env, timeout: 10000, stdio: 'ignore' });
+  return r.status === 0;
+}
 // Main's recurring checks, when each is due (recurringNextSlot over its landings and its results in
 // the log), and the runner that runs the due ones: each in an unseeded detached checkout of main, in
 // its own process group under timeout_s, judged by its fail rule, its output scrubbed, one
@@ -38271,30 +38407,11 @@ const recurringRunDue = Object.freeze({
     const files = fs.readdirSync(dir).filter((f) => f.endsWith('.txt')).map((f) => { try { return [f, fs.statSync(path.join(dir, f)).mtimeMs]; } catch { return [f, 0]; } }).sort((a, b) => b[1] - a[1]);
     for (const [f] of files.slice(recurringRunDue.TAILS)) try { fs.unlinkSync(path.join(dir, f)); } catch {}
   },
-  // Start `recurring run --due` for wait: in the background of a shell that exits at once (under
-  // setsid where the machine has it, so the runner has a session of its own), output appended to
-  // run/recurring/runner.log. spawnSync reaps the shell and init the runner, so wait, whose loop
-  // blocks in Atomics.wait and never reaps a child, holds no zombie; whether a runner is running is
-  // read from the lock alone. True when the shell ran: the runner's own failures are in runner.log.
+  // Start `recurring run --due` for wait, detached (startDetached), output appended to
+  // run/recurring/runner.log; whether a runner is running is read from the lock alone. True when
+  // the shell ran: the runner's own failures are in runner.log.
   start(self) {
-    const dir = runPath('recurring');
-    const logFile = path.join(dir, 'runner.log');
-    fs.mkdirSync(dir, { recursive: true });
-    fs.closeSync(fs.openSync(logFile, 'a'));
-    // its last 64 KB kept, so what runners say there never grows without end (final-1b F3)
-    try {
-      const size = fs.statSync(logFile).size;
-      if (size > 65536) {
-        const buf = Buffer.alloc(65536);
-        const fd = fs.openSync(logFile, 'r');
-        try { fs.readSync(fd, buf, 0, 65536, size - 65536); } finally { fs.closeSync(fd); }
-        const nl = buf.indexOf(10);
-        fs.writeFileSync(logFile, nl >= 0 ? buf.subarray(nl + 1) : buf);
-      }
-    } catch {}
-    const script = 'if command -v setsid >/dev/null 2>&1; then setsid "$0" "$1" recurring run --due </dev/null >>"$2" 2>&1 & else "$0" "$1" recurring run --due </dev/null >>"$2" 2>&1 & fi';
-    const r = spawnSync('sh', ['-c', script, process.execPath, self, logFile], { cwd: mainRoot, env: process.env, timeout: 10000, stdio: 'ignore' });
-    return r.status === 0;
+    return startDetached(self, ['recurring', 'run', '--due'], path.join(runPath('recurring'), 'runner.log'));
   },
   // a SIGTERM or SIGINT mid-check kills its group, removes its checkout and releases the lock
   onSignals(me) {
@@ -40667,6 +40784,32 @@ function cmdWait() {
       if (!recurringRunDue.start(self)) recurWarn('the runner did not start (run/recurring/runner.log)');
     } catch (e) { recurWarn(`the runner did not start: ${e?.message ?? e}`); }
   };
+  // The retro draft (retroAutoDraft): `retro --auto` started detached at most once a tick across
+  // waits (run/retro-draft/started-at; an attempt that failed counts, so a broken start isn't
+  // retried every call), and only while a retro is due: read from the fold the snapshot just made,
+  // so a quiet cycle still starts only metrics and folds nothing (kit-594's budget). The child
+  // decides the rest (a hold, a draft in hand); what it did goes to run/retro-draft/draft.log, and
+  // the draft reaches the supervisor as an open chore, never by waking it.
+  const retroStamp = path.join(RETRO_DRAFT_DIR, 'started-at');
+  const tickMs = (Number(loadSettings().tick_minutes) || 15) * 60000;
+  // the last draft's line, when it failed (a death, or a push origin refused), told once a wait on
+  // stderr: draft.log alone reaches no one
+  let retroWarned = false;
+  const retroDraftDue = () => {
+    try {
+      if (!retroWarned) {
+        const last = (readText(path.join(RETRO_DRAFT_DIR, 'draft.log')) ?? '').trim().split('\n').pop() ?? '';
+        if (/^devteam: |the push failed/.test(last)) process.stderr.write(`devteam: the kit's retro draft failed: ${last.replace(/^devteam: /, '')} (run/retro-draft/draft.log; the next tick tries again)\n`);
+        retroWarned = true;
+      }
+      if (Date.now() - (Number(readText(retroStamp)) || 0) < tickMs) return;
+      fs.mkdirSync(RETRO_DRAFT_DIR, { recursive: true });
+      fs.writeFileSync(retroStamp, `${Date.now()}\n`);
+      if (!retroDue().due) return;
+      if (trace) started.push(['retro', '--auto']);
+      startDetached(self, ['retro', '--auto'], path.join(RETRO_DRAFT_DIR, 'draft.log'));
+    } catch {}
+  };
   // the heartbeat while the supervisor waits: at most every HOST_REFRESH_MS, so a long quiet wait
   // keeps its claim fresh, and another machine live on this repo ends the wait
   const hostBeat = () => { if (hostState().refused || !(Date.now() - (Number(hostState().checked) || 0) < HOST_REFRESH_MS)) { const hc = hostCheck(); if (hc.refused) hostRefusedWhileRunning(hc); } };
@@ -40675,6 +40818,7 @@ function cmdWait() {
   reads = readLog.reads ?? 0;
   const first = snap();
   recur(first.key);
+  retroDraftDue();
   const late = (xs) => (since ? xs.filter((x) => x.at > since && !said.has(x.k)) : []);
   // A high finding wakes the supervisor when a wait first sees it (a move newly stalled is one: its
   // move-stalled is a finding of its own), then at most every standing_high_hours while it stays
@@ -40841,6 +40985,7 @@ function cmdWait() {
     const now = snap();
     seenFrom(now.key);
     recur(now.key);
+    retroDraftDue();
     const keys = { ...now, owner: now.owner.map((x) => x.k), msgs: now.msgs.map((x) => x.k), high: surface(now) };
     const fresh = (k) => keys[k].filter((x) => !base[k].includes(x));
     const said = [...fresh('msgs').map((x) => `message ${x}`), ...(fresh('owner').length ? [ownerSaid(fresh('owner'))] : [])];
@@ -45866,7 +46011,7 @@ const HELP_GOALS = `Goals and retros
   goal order <g-id> <g-id> …   owner: put the goals in order, 1..n; the goals left out keep their order after them (a line per goal named and per goal left out that moves, one goal-order act)
   goal order [<g-id> …] --approved <qid>   supervisor: apply an answered goal-change --order question, exactly the order it proposed
   goal reading <g-id> --run | --approved <qid> | --value n   a reading by the measure's source: --run runs a repo check on main or a prod check; --approved records an owner goal's yes from its answered goal-met question; --value only for a goal with no source, or the owner's own (--owner)
-  retro [--due | --print | close <date> --summary s --refs ids]
+  retro [--due | --print | --auto | close <date> --summary s --refs ids]
   duties [--json]   Upkeep's built-in duties (retro, research, kit-sync, sensors): every, last run, next due, and state ok | due | overdue (by overdue_days); a research run is a merged spike whose slug starts research-; any role, the operator's included
   chore start <slug> [--what "…"] [--for <refs>] [--fresh] | chore adopt <slug> [--what "…"] [--for <refs>] | chore drop <slug> --reason "…" | chore pr <slug> --title t [--names-checked <word,…>]    a supervisor-written file (design, retro, architecture) and its PR; on a public or unknown repo it holds a self.md or exterior.md draft's unchecked names (capitalised words main's strategy.md and dependency files don't contain) until --names-checked names each, and an exterior.md naming an organisation or work main's strategy.md doesn't, which --names-checked never clears; chore start keeps an open branch's commits, refuses a dropped one unless --fresh, and records --what (the chore's title for the owner) and --for (the refs it serves); chore adopt records an existing branch; chore drop ends a chore and keeps its branch`;
 const HELP_RECURRING = `Jobs under Upkeep (supervisor.md, Recurring jobs)
