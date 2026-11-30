@@ -106,4 +106,5 @@ export function addFiles(key: Loose, files: Loose) {
   }
   drawPills(key);
 }
-export const dropOf = (e: Loose) => e.target?.closest?.('.dropbox[data-drop]') ?? null;
+// a secret's box (kit-711) takes a drag too: its drop is read into its field (secretRead), never uploaded
+export const dropOf = (e: Loose) => e.target?.closest?.('.dropbox[data-drop], .cbox[data-cb-secret]') ?? null;

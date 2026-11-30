@@ -6,7 +6,7 @@ import { later } from '../../lib/data-later';
 import { READ_GIVE_UP_MS } from '../../lib/data-load';
 import { GOAL_REFUSAL, holdOverlay } from '../../lib/data-press';
 import { POLL_MS } from '../../shared/poll';
-import { filesWords, markAnswered, qcardOf, seenHash, sendable } from '../attachments';
+import { filesWords, markAnswered, putAttach, qcardOf, seenHash, sendable, takeAttach } from '../attachments';
 import { attachmentsState } from '../attachments/state';
 import { activeGoalOrder, holdConfirming, moveGoal } from '../goals';
 import { goalsState } from '../goals/state';
@@ -519,14 +519,19 @@ export function bootData() {
     if (corr) {
       const form = document.querySelector(`[data-correct-form="${corr.dataset.correct}"]`);
       (form as Loose)!.hidden = !(form as Loose)!.hidden;
-      if (!(form as Loose)!.hidden) form!.querySelector('input')!.focus();
+      if (!(form as Loose)!.hidden) (form!.querySelector('textarea[data-reason]') as Loose).focus();
       return;
     }
     const over = ev.target.closest('[data-overrule-send]');
     if (over) {
       const id = over.dataset.overruleSend;
-      const field = document.querySelector(`input[data-overrule="${CSS.escape(id)}"]`);
-      const answer = (field as Loose)?.value ?? '';
+      const field = document.querySelector(`textarea[data-overrule="${CSS.escape(id)}"]`);
+      // the words as one line, as the input sent them; the files taken with them (none while one is uploading or refused)
+      const typed = (field as Loose)?.value ?? '', answer = typed.replace(/[\r\n]+/g, ' ');
+      const s = sendable(`ov:${id}`) as Loose;
+      if (s.why) { const e = $(`e-${id}`); if (e) e.textContent = s.why; return; }
+      const files = s.files;
+      let taken: Loose = null;
       // bound to the question as this page showed it, like every answer
       const seen = ((shell.DATA as Loose)?.ooda?.answered || []).find((x: Loose) => x.id === id)?.hash ?? seenHash(id);
       const row = over.closest('.row-inline');
@@ -534,9 +539,17 @@ export function bootData() {
       // the answered card keeps its place; the row says what was sent, and comes back if refused
       press(`q:${id}`, {
         // typed text with no picker: the owner's words alone, never read as a choice
-        build: () => ({ action: 'answer', body: { id, answer, choice: null, ...(seen ? { seen } : {}) } }),
-        apply: () => { if (row) row.innerHTML = `<span class="answered-note"><i class="icon-circle-check" aria-hidden="true"></i> Overruled: <b>${esc(answer)}</b></span><span class="err" id="e-${esc(id)}"></span>`; },
-        restore: () => { const f = document.querySelector(`input[data-overrule="${CSS.escape(id)}"]`); if (f) (f as Loose).value = answer; else if (row && was) row.innerHTML = was; },
+        build: () => ({ action: 'answer', body: { id, answer, choice: null, ...(files.length ? { files } : {}), ...(seen ? { seen } : {}) } }),
+        apply: () => {
+          if (files.length) taken = takeAttach(`ov:${id}`);
+          if (row) row.innerHTML = `<span class="answered-note"><i class="icon-circle-check" aria-hidden="true"></i> Overruled: <b>${esc(answer.trim() || filesWords(files.length))}</b></span><span class="err" id="e-${esc(id)}"></span>`;
+        },
+        restore: () => {
+          const f = document.querySelector(`textarea[data-overrule="${CSS.escape(id)}"]`);
+          if (f) (f as Loose).value = typed; else if (row && was) row.innerHTML = was;
+          putAttach(`ov:${id}`, taken);
+          taken = null;
+        },
         errId: id,
       });
       return;
@@ -544,7 +557,7 @@ export function bootData() {
     const send = ev.target.closest('[data-correct-send]');
     if (send) {
       const id = send.dataset.correctSend;
-      const reason = (document.querySelector(`input[data-reason="${id}"]`) as Loose)!.value;
+      const typed = (document.querySelector(`textarea[data-reason="${id}"]`) as Loose)!.value, reason = typed.replace(/[\r\n]+/g, ' ');
       // the Decide feed's forms are keyed dec:<id>, so a call listed in both feeds has two
       // a goal's impact (keyed imp:<id>) goes with the value the owner gives it
       const level = (document.querySelector(`select[data-impact="${id}"]`) as Loose)?.value;
@@ -555,7 +568,7 @@ export function bootData() {
         restore: () => {
           document.querySelectorAll(`[data-correct-sent="${CSS.escape(id)}"]`).forEach((el: Loose) => el.remove());
           const f = document.querySelector(`[data-correct-form="${CSS.escape(id)}"]`);
-          if (f) { (f as Loose).hidden = false; const r = f.querySelector(`input[data-reason="${CSS.escape(id)}"]`); if (r) (r as Loose).value = reason; }
+          if (f) { (f as Loose).hidden = false; const r = f.querySelector(`textarea[data-reason="${CSS.escape(id)}"]`); if (r) (r as Loose).value = typed; }
         },
         errId: id,
       });

@@ -1,4 +1,5 @@
 // kit-998: a ticket's peek (index.html's peek-kinds lines 5892-5931): openTicket and its impact block.
+import { compoundBox } from '../attachments';
 import { PEEK_ART_CTX, peekArtSection, peekArtifacts } from '../library';
 import { attrs, depGraph, drawerFor, gateTable, historySection, list, notFound, peekOf, phaseStrip, psect, reviewList, showDrawer, spendChart } from '../peeks';
 import { peeksState } from '../peeks/state';
@@ -51,5 +52,5 @@ export function impactBlock(g: Loose) {
   return `<b>${esc(cap(i.words))}</b> <span class="muted">(${esc(i.level)} of 4)</span>${i.rationale ? `<div>${linkify(i.rationale)}</div>` : ''}
     <div class="muted">${i.by === 'owner' ? 'You set it' : 'Judged by the supervisor'} ${esc(when(i.at))} · ${dlink(i.decision, 'the decision')} · <a class="linkish" href="#file?path=docs%2Fdevteam%2Fproject%2Fstrategy.md&amp;title=Strategy">the strategy</a>${i.rejudge ? ` · corrected (${esc(i.correction)}); the supervisor is judging it again` : ''}</div>
     <button class="ghost" data-correct="${esc(key)}">${i.by === 'owner' ? 'Change it' : 'Wrong?'}</button>
-    <div class="row-inline" hidden data-correct-form="${esc(key)}"><select data-impact="${esc(key)}" aria-label="What it is">${[4, 3, 2, 1].map((n: Loose) => `<option value="${n}"${n === i.level ? ' selected' : ''}>${n}: ${esc((shell.DATA as Loose).ooda.impact_words[n])}</option>`).join('')}</select><input type="text" data-reason="${esc(key)}" placeholder="Why (the supervisor keeps it as a lesson)"><button class="ghost" data-correct-send="${esc(key)}">Send</button><span class="err" id="e-${esc(key)}"></span></div>`;
+    <div class="row-inline" hidden data-correct-form="${esc(key)}"><select data-impact="${esc(key)}" aria-label="What it is">${[4, 3, 2, 1].map((n: Loose) => `<option value="${n}"${n === i.level ? ' selected' : ''}>${n}: ${esc((shell.DATA as Loose).ooda.impact_words[n])}</option>`).join('')}</select>${compoundBox({ field: `<textarea data-reason="${esc(key)}" rows="1" placeholder="Why (the supervisor keeps it as a lesson)"></textarea>`, button: `<button class="ghost" data-correct-send="${esc(key)}">Send</button>`, files: false })}<span class="err" id="e-${esc(key)}"></span></div>`;
 }
