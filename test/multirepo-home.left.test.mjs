@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { json, multiFixture, review, write } from './lib/kit.mjs';
+import { json, multiFixture, review, write, kitFinal } from './lib/kit.mjs';
 import { homeRecords, readyInHome, recordsFixture, SUP, tryCommit, VERIF } from './lib/multirepo-home-fixture.mjs';
 
 // A console ticket written before links.console.records was "home": its code and records both on
@@ -17,7 +17,7 @@ function leftInLink(F, id, { files = { 'spec.md': '# spec\n', 'plan.md': '# plan
   for (const [f, text] of Object.entries(files)) write(path.join(w, 'docs/devteam/project/tickets', id, f), text);
   g(['add', '-A'], w); g(['commit', '-qm', `${id}: work`], w);
   const code = g(['rev-parse', 'HEAD'], w);
-  if (final) { write(path.join(w, 'docs/devteam/project/tickets', id, 'reviews/final-1.md'), review('reviewer-b', code)); g(['add', '-A'], w); g(['commit', '-qm', 'review'], w); }
+  if (final) { kitFinal(path.join(w, 'docs/devteam/project/tickets', id, 'reviews/final-1.md'), review('reviewer-b', code)); g(['add', '-A'], w); g(['commit', '-qm', 'review'], w); }
   g(['push', '-q', 'origin', `ticket/${id}`], w);
   // approve-plan dies with no plan to read, so each act only when its file is there
   if (files['spec.md']) okIn(old, ['act', '--class', 'approve-spec', '--refs', id, '--', 'ok'], SUP);

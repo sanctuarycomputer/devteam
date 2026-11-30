@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { multiFixture, fleetFixture, write, review, json } from './lib/kit.mjs';
+import { multiFixture, fleetFixture, write, kitFinal, review, json } from './lib/kit.mjs';
 
 // ===== covered_by: merge trusts a gate's green forge checks at the exact head (kit-205) =====
 // A console sibling ticket on a github forge, with a fake gh whose `pr view` answers come from
@@ -37,7 +37,7 @@ function coveredFixture(name) {
     write(path.join(tdir, 'verification.md'), '| Done-when | Command | Result |\n|---|---|---|\n| s | t | pass |\n');
     for (const [f, text] of Object.entries(files)) write(path.join(w, f), text);
     g(['add', '-A'], w); g(['commit', '-qm', `${id}: work`], w);
-    write(path.join(tdir, 'reviews/final-1.md'), review('reviewer-b', g(['rev-parse', 'HEAD'], w)));
+    kitFinal(path.join(tdir, 'reviews/final-1.md'), review('reviewer-b', g(['rev-parse', 'HEAD'], w)));
     g(['add', '-A'], w); g(['commit', '-qm', 'review'], w); g(['push', '-q', 'origin', `ticket/${id}`], w);
     okIn(old, ['act', '--class', 'approve-spec', '--refs', id, '--', 'ok'], COV_SUP);
     okIn(old, ['act', '--class', 'approve-plan', '--refs', id, '--', 'ok'], COV_SUP);

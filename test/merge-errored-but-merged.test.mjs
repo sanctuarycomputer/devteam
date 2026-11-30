@@ -15,7 +15,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { multiFixture, write, json, review } from './lib/kit.mjs';
+import { multiFixture, write, kitFinal, json, review } from './lib/kit.mjs';
 import { readyInHome, recordsFixture } from './lib/multirepo-home-fixture.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
@@ -135,7 +135,7 @@ function readyOnGithub(F, id, prExtra = {}, gates = { test: 'true' }) {
   write(path.join(tdir, 'verification.md'), VERIF);
   write(path.join(w, 'src/main.js'), 'changed\n');
   F.g(['add', '-A'], w); F.g(['commit', '-qm', `${id}: work`], w);
-  write(path.join(tdir, 'reviews/final-1.md'), review('reviewer-b', F.g(['rev-parse', 'HEAD'], w)));
+  kitFinal(path.join(tdir, 'reviews/final-1.md'), review('reviewer-b', F.g(['rev-parse', 'HEAD'], w)));
   F.g(['add', '-A'], w); F.g(['commit', '-qm', 'review'], w); F.g(['push', '-q', 'origin', `ticket/${id}`], w);
   F.okIn(F.old, ['act', '--class', 'approve-spec', '--refs', id, '--', 'ok'], SUP);
   F.okIn(F.old, ['act', '--class', 'approve-plan', '--refs', id, '--', 'ok'], SUP);

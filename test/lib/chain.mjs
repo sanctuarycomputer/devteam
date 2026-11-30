@@ -11,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
-import { testDir, kit, sessionOf, line, pastDeadline, hasTmux, freePort, serverUp, write, review, json, until, statusWithHost } from './kit.mjs';
+import { testDir, kit, sessionOf, line, pastDeadline, hasTmux, freePort, serverUp, write, kitFinal, kitFinalDrop, review, json, until, statusWithHost } from './kit.mjs';
 import { runNode } from './cli.mjs';
 
 // The fixture: set by useFixture, so a fork can point every step at its own copy.
@@ -462,7 +462,7 @@ const step = (name, fn) => { steps.push({ name, fn }); };
     git(['add', '-A'], wt('bill-01-card'));
     git(['commit', '-qm', 'bill-01-card: card capture'], wt('bill-01-card'));
     const h1 = git(['rev-parse', 'HEAD'], wt('bill-01-card'));
-    write(path.join(tdir, 'reviews/final-1.md'), review('reviewer-b', h1));
+    kitFinal(path.join(tdir, 'reviews/final-1.md'), review('reviewer-b', h1));
     git(['add', '-A'], wt('bill-01-card'));
     git(['commit', '-qm', 'review'], wt('bill-01-card'));
     H2 = git(['rev-parse', 'HEAD'], wt('bill-01-card'));
@@ -474,25 +474,27 @@ const step = (name, fn) => { steps.push({ name, fn }); };
     assert.notEqual(dt(['check-ticket', 'bill-01-card', '--sha', git(['rev-parse', 'HEAD'], wt('bill-01-card')), ...pr]).status, 0, 'a verdict does not hold past a code commit');
     git(['reset', '-q', '--hard', H2], wt('bill-01-card'));
     // a dissent in another track that names a wrong commit still counts as a dissent
-    write(path.join(tdir, 'reviews/final-1b.md'), `- Reviewer: reviewer-c\n\nVerdict: CHANGES ${'0'.repeat(40)}\n`);
+    kitFinal(path.join(tdir, 'reviews/final-1b.md'), `- Reviewer: reviewer-c\n\nVerdict: CHANGES ${'0'.repeat(40)}\n`);
     git(['add', '-A'], wt('bill-01-card'));
     git(['commit', '-qm', 'dissent'], wt('bill-01-card'));
     const dissent = dt(['check-ticket', 'bill-01-card', '--sha', git(['rev-parse', 'HEAD'], wt('bill-01-card')), ...pr]);
     assert.notEqual(dissent.status, 0);
     assert.match(dissent.out, /final-1b\.md.*CHANGES/);
     git(['reset', '-q', '--hard', H2], wt('bill-01-card'));
+    kitFinalDrop(path.join(tdir, 'reviews/final-1b.md'));
     // an escaped pipe inside a cell does not shift the Disposition column
     const piped = (disp) => `- Reviewer: reviewer-c\n\n| Id | Severity | Rule | Where | Finding | Disposition |\n|---|---|---|---|---|---|\n| F1 | Important | spec | a.rb:1 | \`find_each { \\|u\\| u }\` locks out | ${disp} |\n\nVerdict: APPROVE ${H2}\n`;
-    write(path.join(tdir, 'reviews/final-1b.md'), piped('fixed'));
+    kitFinal(path.join(tdir, 'reviews/final-1b.md'), piped('fixed'));
     git(['add', '-A'], wt('bill-01-card'));
     git(['commit', '-qm', 'piped review'], wt('bill-01-card'));
     must(['check-ticket', 'bill-01-card', '--sha', git(['rev-parse', 'HEAD'], wt('bill-01-card')), ...pr]);
-    write(path.join(tdir, 'reviews/final-1b.md'), piped(''));
+    kitFinal(path.join(tdir, 'reviews/final-1b.md'), piped(''));
     git(['commit', '-qam', 'piped review, no disposition'], wt('bill-01-card'));
     const undisposed = dt(['check-ticket', 'bill-01-card', '--sha', git(['rev-parse', 'HEAD'], wt('bill-01-card')), ...pr]);
     assert.notEqual(undisposed.status, 0);
     assert.match(undisposed.out, /final-1b\.md F1 \(Important\) has no disposition/);
     git(['reset', '-q', '--hard', H2], wt('bill-01-card'));
+    kitFinalDrop(path.join(tdir, 'reviews/final-1b.md'));
     // a clean merge of main keeps the verdict: the ticket's own change is byte-identical to the reviewed one
     git(['worktree', 'add', '-q', '--detach', wt('main-moves'), 'origin/main']);
     write(path.join(wt('main-moves'), 'OTHER.md'), 'someone else\'s work\n');
@@ -529,7 +531,7 @@ const step = (name, fn) => { steps.push({ name, fn }); };
     write(path.join(wt('bill-01-card'), 'billing/shared.md'), `${lines.map((l, i) => (i === 1 ? 'line 2, the ticket\'s' : l)).join('\n')}\n`);
     git(['commit', '-qam', 'the work touches the shared file'], wt('bill-01-card'));
     const V = git(['rev-parse', 'HEAD'], wt('bill-01-card'));
-    write(path.join(tdir, 'reviews/final-3.md'), review('reviewer-b', V));
+    kitFinal(path.join(tdir, 'reviews/final-3.md'), review('reviewer-b', V));
     git(['add', '-A'], wt('bill-01-card'));
     git(['commit', '-qm', 'review 3'], wt('bill-01-card'));
     onMain((w) => { const f = path.join(w, 'billing/shared.md'); write(f, fs.readFileSync(f, 'utf8').replace('line 9', "line 9, main's")); }, 'main edits the shared file elsewhere');
@@ -539,6 +541,7 @@ const step = (name, fn) => { steps.push({ name, fn }); };
     git(['commit', '-q', '--amend', '-a', '--no-edit'], wt('bill-01-card'));
     assert.match(dt(['check-ticket', 'bill-01-card', '--sha', git(['rev-parse', 'HEAD'], wt('bill-01-card')), ...pr]).out, /does not hold/, 'a hand edit inside the merge voids it');
     git(['reset', '-q', '--hard', H2], wt('bill-01-card'));
+    kitFinalDrop(path.join(tdir, 'reviews/final-3.md'));
     // filling in a record later (an empty disposition cell, a missing Reviewer line) keeps the verdicts
     // after it; any other edit to the record still voids them
     const changes = (reviewer, sha, disp) => `${reviewer ? `- Reviewer: ${reviewer}\n\n` : ''}| Id | Severity | Rule | Where | Finding | Disposition |\n|---|---|---|---|---|---|\n| F1 | Important | spec | billing/card.js:1 | handles no error | ${disp} |\n\nVerdict: CHANGES ${sha}\n`;
@@ -546,19 +549,19 @@ const step = (name, fn) => { steps.push({ name, fn }); };
     const commitAll = (msg) => { git(['add', '-A'], wt('bill-01-card')); git(['commit', '-qm', msg], wt('bill-01-card')); };
     // the reviewer wrote in the Disposition cell, which isn't a disposition: the author's later
     // disposition replaces it without voiding the verdicts after it
-    write(path.join(tdir, 'reviews/final-2.md'), changes(null, H2, 'Accepted; will fix'));
+    kitFinal(path.join(tdir, 'reviews/final-2.md'), changes(null, H2, 'Accepted; will fix'));
     // a task's second review pass, task-<n>-<pass>.md, is a record like any other
     write(path.join(tdir, 'reviews/task-1-2.md'), changes('reviewer-a', H2, ''));
     commitAll('an unnamed review asks for changes');
     fs.appendFileSync(path.join(wt('bill-01-card'), 'billing/card.js'), 'error handled\n');
     commitAll('fix');
     const fixed = head();
-    write(path.join(tdir, 'reviews/final-3.md'), review('reviewer-b', fixed));
+    kitFinal(path.join(tdir, 'reviews/final-3.md'), review('reviewer-b', fixed));
     commitAll('review 3');
     const r3 = dt(['check-ticket', 'bill-01-card', '--sha', head(), ...pr]);
     assert.doesNotMatch(r3.out, /final-2\.md: no "- Reviewer:" line/, 'an unnamed record a later pass superseded does not fail the ticket');
     assert.match(r3.out, /final-2\.md F1 \(Important\) has no disposition \("Accepted; will fix" isn't one\): the author starts its Disposition cell with fixed, wont-fix <reason> or wrong <reason>/);
-    write(path.join(tdir, 'reviews/final-2.md'), changes('reviewer-a', H2, 'fixed'));
+    kitFinal(path.join(tdir, 'reviews/final-2.md'), changes('reviewer-a', H2, 'fixed'));
     write(path.join(tdir, 'reviews/task-1-2.md'), changes('reviewer-a', H2, 'fixed'));
     commitAll('fill in final-2: its reviewer and the disposition; and task-1-2\'s disposition');
     must(['check-ticket', 'bill-01-card', '--sha', head(), ...pr]);
@@ -594,25 +597,29 @@ const step = (name, fn) => { steps.push({ name, fn }); };
     }
     // a row with a stray empty cell before its disposition still has that disposition
     const wide = git(['rev-parse', 'HEAD'], wt('bill-01-card'));
-    write(path.join(tdir, 'reviews/final-2.md'), changes('reviewer-a', H2, 'fixed').replace('| fixed |', '|  | fixed |'));
+    kitFinal(path.join(tdir, 'reviews/final-2.md'), changes('reviewer-a', H2, 'fixed').replace('| fixed |', '|  | fixed |'));
     commitAll('a wider row');
     assert.doesNotMatch(dt(['check-ticket', 'bill-01-card', '--sha', head(), ...pr]).out, /F1 \(Important\) has no disposition/, 'the disposition is read past the stray empty cell');
     git(['reset', '-q', '--hard', wide], wt('bill-01-card'));
-    write(path.join(tdir, 'reviews/final-2.md'), changes('reviewer-a', H2, 'fixed').replace('handles no error', 'fine really'));
+    kitFinal(path.join(tdir, 'reviews/final-2.md'), changes('reviewer-a', H2, 'fixed'));
+    kitFinal(path.join(tdir, 'reviews/final-2.md'), changes('reviewer-a', H2, 'fixed').replace('handles no error', 'fine really'));
     commitAll('rewrite a finding');
     assert.match(dt(['check-ticket', 'bill-01-card', '--sha', head(), ...pr]).out, /final-3\.md: its verdict is at .* does not hold/, 'editing a finding voids the verdicts after it');
     git(['reset', '-q', '--hard', H2], wt('bill-01-card'));
+    kitFinalDrop(path.join(tdir, 'reviews/final-2.md'));
+    kitFinalDrop(path.join(tdir, 'reviews/final-3.md'));
     // a rename out of the footprint is a change outside touches
     git(['mv', 'AGENTS.md', 'billing/agents.md'], wt('bill-01-card'));
     git(['commit', '-qm', 'move'], wt('bill-01-card'));
     const h3 = git(['rev-parse', 'HEAD'], wt('bill-01-card'));
-    write(path.join(tdir, 'reviews/final-2.md'), review('reviewer-b', h3));
+    kitFinal(path.join(tdir, 'reviews/final-2.md'), review('reviewer-b', h3));
     git(['add', '-A'], wt('bill-01-card'));
     git(['commit', '-qm', 'review 2'], wt('bill-01-card'));
     const moved = dt(['check-ticket', 'bill-01-card', '--sha', git(['rev-parse', 'HEAD'], wt('bill-01-card')), ...pr]);
     assert.notEqual(moved.status, 0);
     assert.match(moved.out, /outside touches: AGENTS\.md/);
     git(['reset', '-q', '--hard', H2], wt('bill-01-card'));
+    kitFinalDrop(path.join(tdir, 'reviews/final-2.md'));
     git(['push', '-q', 'origin', 'ticket/bill-01-card'], wt('bill-01-card'));
   });
 

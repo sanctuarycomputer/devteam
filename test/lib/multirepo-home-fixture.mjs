@@ -2,7 +2,7 @@
 // directory, repo(), lines per repo, and a ticket's records kept in home.
 import fs from 'node:fs';
 import path from 'node:path';
-import { json, multiFixture, review, write } from './kit.mjs';
+import { json, multiFixture, review, write, kitFinal } from './kit.mjs';
 
 // Records in home (links.<id>.records "home"): a link ticket's spec, plan, verification and
 // reviews live on home's ticket/<id>, in home's project folder; only its code is in the link.
@@ -17,7 +17,7 @@ function recordsFixture(name, linkExtra = {}) {
 function homeRecords(F, id, files, { push = true } = {}) {
   const rw = path.join(F.old, '.worktrees', `records-${id}`);
   if (!fs.existsSync(rw)) F.g(['worktree', 'add', '-q', '-b', `ticket/${id}`, rw, 'origin/main'], F.old);
-  for (const [f, text] of Object.entries(files)) write(path.join(rw, 'docs/devteam/project/tickets', id, f), text);
+  for (const [f, text] of Object.entries(files)) (/^reviews\/final-/.test(f) ? kitFinal : write)(path.join(rw, 'docs/devteam/project/tickets', id, f), text);
   F.g(['add', '-A'], rw); F.g(['commit', '-qm', `${id}: records`], rw);
   if (push) F.g(['push', '-q', 'origin', `ticket/${id}`], rw);
   return { rw, sha: F.g(['rev-parse', 'HEAD'], rw) };
@@ -44,9 +44,18 @@ function readyInHome(F, id, { reviewer = 'reviewer-b' } = {}) {
 // one commit on a branch's worktree, then the check, then the commit undone (and pushed back)
 function tryCommit(F, wt, files, fn) {
   const before = F.g(['rev-parse', 'HEAD'], wt);
-  for (const [f, text] of Object.entries(files)) write(path.join(wt, f), text);
+  // a final record goes in as the kit's (kitFinal), and its registration is undone with the commit
+  const runDir = path.join(F.old, 'docs/devteam/run/final-reviews');
+  const saved = new Map();
+  const walk = (d) => { try { for (const n of fs.readdirSync(d)) { const p = path.join(d, n); if (fs.statSync(p).isDirectory()) walk(p); else saved.set(p, fs.readFileSync(p)); } } catch {} };
+  walk(runDir);
+  for (const [f, text] of Object.entries(files)) (/\/reviews\/final-[^/]*\.md$/.test(f) ? kitFinal : write)(path.join(wt, f), text);
   F.g(['add', '-A'], wt); F.g(['commit', '-qm', 'try'], wt);
-  try { fn(F.g(['rev-parse', 'HEAD'], wt)); } finally { F.g(['reset', '-q', '--hard', before], wt); }
+  try { fn(F.g(['rev-parse', 'HEAD'], wt)); } finally {
+    F.g(['reset', '-q', '--hard', before], wt);
+    fs.rmSync(runDir, { recursive: true, force: true });
+    for (const [p, b] of saved) { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, b); }
+  }
 }
 
 export { homeRecords, readyInHome, recordsFixture, SUP, tryCommit, VERIF };

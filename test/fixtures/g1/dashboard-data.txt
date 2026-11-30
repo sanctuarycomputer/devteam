@@ -2213,6 +2213,17 @@ exit 0
       "owner_only": "governance-edit"
     },
     {
+      "key": "final_review_minutes",
+      "group": "Agents and sessions",
+      "name": "Final review stop",
+      "description": "minutes a final reviewer the kit started may run before it is stopped",
+      "shown": "value",
+      "value": 180,
+      "set": false,
+      "default": 180,
+      "owner_only": "governance-edit"
+    },
+    {
       "key": "worker_denied_commands",
       "group": "Agents and sessions",
       "name": "Commands workers may not run",
