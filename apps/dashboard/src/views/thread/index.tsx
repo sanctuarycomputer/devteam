@@ -28,6 +28,10 @@ export function avFrameLoad(...a: Parameters<typeof Thread.avFrameLoad>): Return
   return Thread.avFrameLoad(...a);
 }
 
+export function sendKey(...a: Parameters<typeof Thread.sendKey>): ReturnType<typeof Thread.sendKey> {
+  return Thread.sendKey(...a);
+}
+
 export function thAdopt(...a: Parameters<typeof Thread.thAdopt>): ReturnType<typeof Thread.thAdopt> {
   return Thread.thAdopt(...a);
 }

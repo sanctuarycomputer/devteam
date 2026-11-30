@@ -2104,6 +2104,17 @@ exit 0
       "owner_only": null
     },
     {
+      "key": "suspend_idle_minutes",
+      "group": "Fleet and capacity",
+      "name": "Suspend idle sessions",
+      "description": "minutes a waiting worker or planner sits at its prompt before its agent is ended to free memory (a message resumes it); none means never",
+      "shown": "value",
+      "value": null,
+      "set": false,
+      "default": null,
+      "owner_only": null
+    },
+    {
       "key": "tick_minutes",
       "group": "Fleet and capacity",
       "name": "Supervisor tick",
