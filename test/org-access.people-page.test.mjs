@@ -233,6 +233,46 @@ async function box(name) {
 const post = (gw, action, cookie, body) => gw.req('POST', `/auth/people/${action}`, { cookie, body });
 // a body each action would take for this row, at its rev
 const bodyFor = (action, p) => (action === 'invite' ? { name: `New ${crypto.randomBytes(3).toString('hex')}`, level: 'full' } : action === 'rename' ? { id: p.id, rev: p.rev, name: `${p.name} B` } : { id: p.id, rev: p.rev });
+// No key material nor devices in a People body (kit-1104). One assert per word, read against every
+// field name at any depth, never against the body's text, where a random person id can hold "jwk";
+// then one per kind of secret the state holds for its people, read against every string value. Each
+// failure names its word or kind of secret and the path where it sat.
+const KEY_WORDS = ['key', 'jwk', 'endpoint', 'device', 'pushsubs', 'p256dh', 'auth'];
+const fieldsOf = (v, at, out = []) => {
+  if (v && typeof v === 'object') {
+    for (const [k, x] of Object.entries(v)) {
+      const p = Array.isArray(v) ? `${at}[${k}]` : `${at}.${k}`;
+      out.push({ name: Array.isArray(v) ? null : k, at: p, value: x });
+      fieldsOf(x, p, out);
+    }
+  }
+  return out;
+};
+const secretsOf = (s) => {
+  const methods = (s.people ?? []).flatMap((p) => p.methods ?? []);
+  const subs = [...(s.pushSubs ?? []), ...(s.people ?? []).flatMap((p) => p.pushSubs ?? [])];
+  const tops = s.passkeys ?? [];
+  return {
+    'passkey id': [...methods.map((m) => m.key), ...tops.map((k) => k.id)],
+    'passkey public key': [...methods, ...tops.map((k) => ({ data: k }))].flatMap((m) => [m.data?.jwk?.x, m.data?.jwk?.y]),
+    'push endpoint': subs.map((x) => x.endpoint),
+    'push key': subs.flatMap((x) => [x.p256dh, x.auth]),
+  };
+};
+function noKeyMaterial(json, state) {
+  const fields = fieldsOf(json, 'body');
+  for (const w of KEY_WORDS) {
+    const hit = fields.find((f) => f.name?.toLowerCase().includes(w));
+    assert.equal(hit, undefined, `no "${w}" field in People: "${hit?.name}" at ${hit?.at}`);
+  }
+  const strings = fields.filter((f) => typeof f.value === 'string');
+  for (const [kind, list] of Object.entries(secretsOf(state))) {
+    const secrets = list.filter((x) => typeof x === 'string' && x.length >= 16);
+    assert.ok(secrets.length > 0, `the box holds a ${kind} to look for`);
+    const hit = strings.find((f) => secrets.some((x) => f.value.includes(x)));
+    assert.equal(hit, undefined, `no ${kind} in People: at ${hit?.at}`);
+  }
+}
 const refused = (r, status, code, what) => { assert.equal(r.status, status, `${what}: ${r.status} ${r.body}`); assert.equal(r.json?.code, code, `${what}: ${r.body}`); assert.equal(typeof r.json?.error, 'string', what); };
 
 // --- A3: who gets People, and that every change needs a fresh sign-in and the row's rev ------------
@@ -253,7 +293,14 @@ test('org-access A3: the owner reads People with a session only, each row with t
     assert.equal(typeof by['Lee Park'].link.expires, 'number');
     assert.deepEqual([by.Owner.methods, by['Ana Costa'].methods, by['Lee Park'].methods], [1, 1, 0], 'how many sign-in methods each has');
     assert.deepEqual(Object.keys(by['Ana Costa']).sort(), ['actions', 'added_at', 'id', 'last_seen', 'level', 'link', 'methods', 'name', 'rev', 'role', 'you']);
-    assert.ok(!r.body.includes('"key"') && !r.body.includes('jwk') && !r.body.includes('endpoint'), 'no key material, nor devices');
+    noKeyMaterial(r.json, B.gw.state());
+    // a person id is random base32 (gateway.mjs newId), so it can spell a word: one that does trips nothing
+    const s0 = B.gw.state();
+    B.gw.write({ ...s0, people: [...s0.people, { ...row('Kim Jo'), id: 'p-jwkendpointk' }] });
+    const kim = await B.gw.req('GET', '/auth/people/list', { cookie: B.ownerStale });
+    assert.ok(kim.json.people.some((p) => p.id === 'p-jwkendpointk'), `the row whose id spells words is listed: ${kim.body}`);
+    noKeyMaterial(kim.json, B.gw.state());
+    B.gw.write(s0);
     // a new link to someone who joined: their row stays as it was, with Revoke first and no new link
     seedInvite(B.gw, B.ana.id);
     const again = (await B.gw.req('GET', '/auth/people/list', { cookie: B.ownerStale })).json.people.find((p) => p.id === B.ana.id);
