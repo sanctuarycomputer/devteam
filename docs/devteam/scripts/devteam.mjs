@@ -2546,7 +2546,8 @@ const ownerChannel = () => (process.env.DEVTEAM_CHANNEL === 'dashboard' ? 'dashb
 const responderRefusal = (what) => `${what}: the supervisor does this; hand it over: send supervisor "…" --kind handoff --thread <t-id>`;
 const supervisorOnly = (what) => {
   if (process.env.DEVTEAM_ROLE === 'responder' || logWriter() === 'responder') die(responderRefusal(what));
-  if (logWriter() !== 'supervisor' || ['worker', 'planner'].includes(process.env.DEVTEAM_ROLE)) die(`${what}: the supervisor does this`);
+  // a kit-started reviewer (review start) runs as no one with authority
+  if (logWriter() !== 'supervisor' || ['worker', 'planner', 'reviewer'].includes(process.env.DEVTEAM_ROLE)) die(`${what}: the supervisor does this`);
   rememberSupervisorPane();
   noteSupervisorSelf();
 };
@@ -7770,22 +7771,9 @@ function worktreeRepo(wt) {
 const REVIEW_SUFFIX = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 function cmdReviewWorktree() {
   if (!commonDir) die('review-worktree needs a git checkout');
-  const root = path.join(mainRoot, '.worktrees');
   if (flags.remove !== undefined) {
     const target = flagStr('remove') ?? die('usage: review-worktree --remove <path>');
-    const abs = path.resolve(target);
-    const real = (p) => { try { return fs.realpathSync(p); } catch { return null; } };
-    const at = real(abs);
-    // removed through the repo it is a worktree of (home's, or a sibling's)
-    const R = at ? worktreeRepo(at) : null;
-    const listed = R ? (R.git(['worktree', 'list', '--porcelain'], R.root) ?? '').split('\n').filter((l) => l.startsWith('worktree ')).map((l) => real(l.slice(9))) : [];
-    if (!at || path.dirname(at) !== real(root) || !path.basename(at).startsWith('review-') || !listed.includes(at)) die(`${target} is not a review worktree under ${root} (review-worktree removes only what it made)`);
-    R.gitOrDie(['worktree', 'remove', '--force', at], R.root);
-    out(`removed ${at}`);
-    // its records checkout (records in home), made beside it
-    const rat = real(`${at}-records`);
-    const made = rat && R.name !== 'home' && worktreeRepo(rat)?.name === 'home' && worktreeRecords(repo('home')).some((w) => w.path === rat && w.detached);
-    if (made) { gitOrDie(['worktree', 'remove', '--force', rat], mainRoot); out(`removed ${rat}`); }
+    for (const at of removeReviewWorktree(target)) out(`removed ${at}`);
     return;
   }
   const [id, ref] = positional;
@@ -7796,6 +7784,12 @@ function cmdReviewWorktree() {
   const sha = R.resolveCommit(ref) ?? die(`${ref} is not a commit${R.name === 'home' ? '' : ` in ${R.name}`} here (git fetch first?)`);
   const suffix = flagStr('name');
   if (flags.name !== undefined && !REVIEW_SUFFIX.test(suffix ?? '')) die(`--name "${suffix ?? ''}" must be lowercase words joined by hyphens`);
+  makeReviewWorktree(id, sha, R, suffix, { say: out });
+}
+// The checkout itself, and its records checkout when the ticket's records are in home: { wt, records }
+// (records: { wt, sha } or null). say hears each path as it is made.
+function makeReviewWorktree(id, sha, R, suffix, { say = () => {} } = {}) {
+  const root = path.join(mainRoot, '.worktrees');
   // Short enough to name things after (a database identifier is 63 bytes in Postgres): the ticket's
   // component and number, not its slug, and 8 hex of the sha.
   const short = /^(.+?-\d+)(-|$)/.exec(id)?.[1] ?? id;
@@ -7804,9 +7798,10 @@ function cmdReviewWorktree() {
   // both checkouts with -c core.useReplaceRefs=false (kit-778): a replace ref or core.useReplaceRefs any session can set would otherwise swap the tree checked out
   worktreeAddOrDie(['-c', 'core.useReplaceRefs=false', 'worktree', 'add', '--quiet', '--detach', wt, sha], wt, { root: R.root, common: R.commonDir });
   seedWorktree(wt, { repo: R });
-  out(wt);
+  say(wt);
   // records in home: a detached checkout of home's ticket/<id> beside it, whose full sha the
   // reviewer writes in its record's "- Records:" line; decided at the sha reviewed
+  let records = null;
   if (recordsInHomeId(id, { at: sha })) {
     const ref = homeRecordsRef(id);
     const rsha = ref ? resolveCommit(ref) : null;
@@ -7814,8 +7809,191 @@ function cmdReviewWorktree() {
     else {
       const rwt = `${wt}-records`;
       worktreeAddOrDie(['-c', 'core.useReplaceRefs=false', 'worktree', 'add', '--quiet', '--detach', rwt, rsha], rwt, { root: mainRoot, common: commonDir });
-      out(`records: ${rwt} (${rsha})`);
+      say(`records: ${rwt} (${rsha})`);
+      records = { wt: rwt, sha: rsha };
     }
+  }
+  return { wt, records };
+}
+// review-worktree --remove: only what makeReviewWorktree made. The paths removed.
+function removeReviewWorktree(target) {
+  const root = path.join(mainRoot, '.worktrees');
+  const abs = path.resolve(target);
+  const real = (p) => { try { return fs.realpathSync(p); } catch { return null; } };
+  const at = real(abs);
+  // removed through the repo it is a worktree of (home's, or a sibling's)
+  const R = at ? worktreeRepo(at) : null;
+  const listed = R ? (R.git(['worktree', 'list', '--porcelain'], R.root) ?? '').split('\n').filter((l) => l.startsWith('worktree ')).map((l) => real(l.slice(9))) : [];
+  if (!at || path.dirname(at) !== real(root) || !path.basename(at).startsWith('review-') || !listed.includes(at)) die(`${target} is not a review worktree under ${root} (review-worktree removes only what it made)`);
+  R.gitOrDie(['worktree', 'remove', '--force', at], R.root);
+  const removed = [at];
+  // its records checkout (records in home), made beside it
+  const rat = real(`${at}-records`);
+  const made = rat && R.name !== 'home' && worktreeRepo(rat)?.name === 'home' && worktreeRecords(repo('home')).some((w) => w.path === rat && w.detached);
+  if (made) { gitOrDie(['worktree', 'remove', '--force', rat], mainRoot); removed.push(rat); }
+  return removed;
+}
+
+// review start <ticket> <sha> [--force]: a final review the kit starts (quality.md §3, Non-author).
+// The supervisor used to host every final reviewer as its own subagent and relay each verdict by
+// hand (one fleet: 258 reviewers in 44 hours); now the worker asks the kit. The kit starts a fresh
+// headless session on its own prompt in a review worktree at exactly that sha, one per track (two
+// on risk: high, tracks "" and b), and messages the verdict to the worker and the supervisor.
+// The starter names the ticket and the commit, nothing else: no prompt, reviewer, model or pass of
+// its own, so it can't steer the verdict. The run itself is `review run`, the kit's own, detached,
+// on main's kit (never a worker's copy of it, which its branch may change).
+const FINAL_REVIEW_MS = 3 * 3600000;
+const FINAL_REVIEW_FLAGS = ['force'];
+const finalReviewDir = (id) => path.join(runPath('final-reviews'), id);
+const finalReviewTracks = (t) => (t.risk === 'high' ? ['', 'b'] : ['']);
+// one run's files: its claim (who asked, when, the verdict once there), the kit's copy of the
+// record, the agent's output and the prompt
+function finalReviewFiles(id, sha, pass, track) {
+  const base = `final-${pass}${track}-${sha.slice(0, 12)}`;
+  const dir = finalReviewDir(id);
+  return { dir, base, file: `final-${pass}${track}.md`, claim: path.join(dir, `${base}.json`), record: path.join(dir, `${base}.md`), output: path.join(dir, `${base}.log`), prompt: path.join(runPath('prompts'), `review-${id}-${base}.txt`) };
+}
+function finalReviewClaims(id) {
+  const dir = finalReviewDir(id);
+  let names = [];
+  try { names = fs.readdirSync(dir).filter((f) => f.endsWith('.json')); } catch {}
+  return names.map((f) => { try { return JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')); } catch { return null; } }).filter(Boolean);
+}
+const writeClaim = (c) => { const f = finalReviewFiles(c.id, c.sha, c.pass, c.track).claim; fs.writeFileSync(`${f}.tmp`, `${JSON.stringify(c)}\n`); fs.renameSync(`${f}.tmp`, f); };
+// Where the ticket's records are read and written for a review at sha: the records checkout's
+// project folder when they are in home, else the ticket's repo's.
+const ticketRecordsSrc = (id, sha, R) => (recordsInHomeId(id, { at: sha }) ? { ref: homeRecordsRef(id) ?? 'none', inHome: true } : { ref: sha, repo: R, inHome: false });
+function cmdReviewStart() {
+  const [, id, ref, ...extra] = positional;
+  if (!id || !ref || extra.length) die('usage: review start <ticket-id> <sha>   (the worker\'s final review, started by the kit; quality.md §3)');
+  // what would let the starter steer the reviewer is refused, never ignored
+  for (const k of Object.keys(flags)) if (!FINAL_REVIEW_FLAGS.includes(k)) die(`review start takes no --${k}: the reviewer's prompt, model, pass and verdict are the kit's (quality.md §3, Non-author), so the starter names only the ticket and the commit`);
+  if (process.env.DEVTEAM_ROLE === 'responder' || logWriter() === 'responder') die(responderRefusal('review start'));
+  if (process.env.DEVTEAM_ROLE === 'reviewer') die('a reviewer starts no reviewer');
+  const t = tickets().get(id) ?? die(`no ticket ${id} (devteam.mjs ticket show ${id})`);
+  const by = logWriter();
+  const sup = by === 'supervisor' && !['worker', 'planner'].includes(process.env.DEVTEAM_ROLE);
+  if (!sup && by !== id) die(`review start ${id}: ${id}'s worker or the supervisor starts its final review, not ${by}`);
+  if (flags.force && !sup) die('--force is the supervisor\'s: a worker waits until the machine has room');
+  const R = repoOfTicketId(id);
+  const sha = R.resolveCommit(ref) ?? die(`${ref} is not a commit${R.name === 'home' ? '' : ` in ${R.name}`} here (git fetch first?)`);
+  // a final review is of the ticket's own work: a commit on its branch, here or on origin
+  const branches = [`refs/heads/ticket/${id}`, `refs/remotes/origin/ticket/${id}`].filter((b) => R.resolveCommit(b));
+  if (!branches.some((b) => R.git(['merge-base', '--is-ancestor', sha, b], R.root) !== null)) die(`${sha.slice(0, 12)} is not on ticket/${id}: a final review is of a commit of the ticket's branch (push it, or name its head)`);
+  // Each reviewer is a session of its own (about 400 MB), so it counts against the machine's
+  // memory ceiling like a worker's start (supervisor.md §5).
+  const memFull = memoryFull();
+  if (memFull && !flags.force) die(`${memFull.words}: no reviewer starts until some sessions finish; ask again then${sup ? ', or pass --force (it is logged)' : ''}`);
+  const committed = reviewRecordsOf(id, sha, R);
+  const starts = [];
+  fs.mkdirSync(finalReviewDir(id), { recursive: true });
+  withLock(path.join(finalReviewDir(id), 'start'), () => {
+    const claims = finalReviewClaims(id);
+    for (const track of finalReviewTracks(t)) {
+      const mine = claims.filter((c) => c.track === track);
+      const running = mine.find((c) => !c.ended_at && (c.pid ? pidAlive(c.pid) : Date.now() - Date.parse(c.at) < 120000));
+      if (running) die(`final-${running.pass}${track}.md of ${id} at ${running.sha.slice(0, 12)} is still being reviewed: its verdict comes as a message`);
+      // a verdict the kit handed over stays in the record: the next pass waits until it is committed,
+      // so no verdict can be dropped and asked for again
+      const unfiled = mine.filter((c) => c.verdict).find((c) => !committed.some((r) => r.stage === 'final' && r.pass === c.pass && r.variant === track));
+      if (unfiled) die(`final-${unfiled.pass}${track}.md (${unfiled.verdict} at ${unfiled.sha.slice(0, 12)}) is not committed at ${sha.slice(0, 12)}: commit the record the kit handed you, as it is, then ask again`);
+      const pass = 1 + Math.max(0, ...committed.filter((r) => r.stage === 'final' && r.variant === track).map((r) => r.pass), ...mine.filter((c) => c.verdict).map((c) => c.pass));
+      starts.push({ id, sha, pass, track, by, at: new Date().toISOString(), forced: memFull ? memFull.words : undefined });
+    }
+    for (const c of starts) writeClaim(c);
+  });
+  // detached, so the starter's turn ends now; setsid where there is one, as the recurring runner is
+  const kit = path.join(mainRoot, 'docs', 'devteam', 'scripts', 'devteam.mjs');
+  for (const c of starts) {
+    const f = finalReviewFiles(id, sha, c.pass, c.track);
+    const script = 'if command -v setsid >/dev/null 2>&1; then setsid "$0" "$1" review run "$2" "$3" --pass "$4" --track "$5" </dev/null >>"$6" 2>&1 & else "$0" "$1" review run "$2" "$3" --pass "$4" --track "$5" </dev/null >>"$6" 2>&1 & fi';
+    const r = spawnSync('sh', ['-c', script, process.execPath, kit, id, sha, String(c.pass), c.track || '-', f.output], { cwd: mainRoot, env: process.env, timeout: 10000, stdio: 'ignore' });
+    if (r.status !== 0) { writeClaim({ ...c, ended_at: new Date().toISOString(), verdict: null, why: 'its run did not start' }); die(`the reviewer for ${f.file} did not start (sh exit ${r.status})`); }
+    out(`started ${f.file} of ${id} at ${sha.slice(0, 12)}: a fresh headless reviewer the kit started; its verdict comes to ${id} and the supervisor as a message${c.forced ? ` (with --force while ${c.forced})` : ''}`);
+  }
+}
+const reviewRecordsOf = (id, sha, R) => ticketReviewsRead(id, ticketRecordsSrc(id, sha, R));
+// The reviewer's prompt: the kit's words only.
+function finalReviewPrompt({ id, sha, pass, track, R, wt, record, recordsDir, mb }) {
+  const kitCmd = R.name === 'home' ? 'node docs/devteam/scripts/devteam.mjs' : `node ${shq(path.join(mainRoot, 'docs', 'devteam', 'scripts', 'devteam.mjs'))}`;
+  return [
+    `You are a final reviewer of ticket ${id}, pass ${pass}${track ? `, track ${track}` : ''}, at commit ${sha}. The kit started you as a fresh session: you are not the ticket's author, you have not seen its build, and nobody but the kit wrote this prompt.`,
+    `Your checkout, ${wt}, is detached at exactly that commit${R.name === 'home' ? '' : ` (a checkout of ${R.name})`}; run every devteam command as ${kitCmd}.`,
+    `Read ${path.join(mainRoot, 'docs', 'devteam', 'governance', 'quality.md')} section 3 (Review) and hold to it: adversarial, the default verdict is not approved, every finding cites a rule, severities as it defines them.`,
+    `Read the ticket (${kitCmd} ticket show ${id}), its spec, plan and verification.md in ${recordsDir}, and the whole change: git diff $(git merge-base origin/${mb} ${sha}) ${sha}. Run its component's gates here (${kitCmd} gate). Where a test can't prove a property, mutate the code in a scratch copy and check a test fails.`,
+    pass > 1 ? `This is pass ${pass}, a cold confirm: read the earlier final records in ${recordsDir}/reviews, check each blocking finding's fix in the diff since its verdict, and look for a new Critical.` : '',
+    `Write your record in the file ${record}. The kit wrote its head and its table's header: keep the "- Reviewer:", "- Reviewed:" and "- Records:" lines as they are, add one row per finding (each Finding opens with its category word and a colon) with the Disposition cell empty, and end the file with the line "Verdict: APPROVE ${sha}" or "Verdict: CHANGES ${sha}".`,
+    'Change no other file, commit nothing, push nothing and message nobody: when you exit, the kit hands your record and verdict to the worker and the supervisor. Exit once the record is written.',
+    'Run any multi-step shell command, heredoc, or `rm` of a variable, glob or `$(…)` as a script file you write with your file tool and then run, never inline: a permission prompt stops the whole session. In that file, delete only paths built with `${VAR:?}` on every part, under a directory the script made or names literally, and never a path read from a file or from `$(…)`.',
+  ].filter(Boolean).join('\n\n');
+}
+// review run <ticket> <sha> --pass n --track t|-: the kit's own (review start runs it, detached).
+function cmdReviewRun() {
+  const [, id, sha] = positional;
+  const pass = Number(flagStr('pass'));
+  const track = flagStr('track') === '-' ? '' : flagStr('track') ?? '';
+  const f = finalReviewFiles(id ?? '', sha ?? '', pass, track);
+  const claim = (() => { try { return JSON.parse(fs.readFileSync(f.claim, 'utf8')); } catch { return null; } })();
+  if (!claim || claim.ended_at || claim.pid) die('review run is the kit\'s own: review start runs it');
+  writeClaim({ ...claim, pid: process.pid });
+  const R = repoOfTicketId(id);
+  const s = loadSettings();
+  const mb = R.settings.main_branch;
+  let verdict = null, why = null, handed = null, made = null;
+  try {
+    made = makeReviewWorktree(id, sha, R, `kit${track ? `-${track}` : ''}-p${pass}`);
+    const recordsDir = made.records ? path.join(made.records.wt, projectRel, 'tickets', id) : path.join(made.wt, R.name === 'home' ? projectRel : R.projectRel, 'tickets', id);
+    const record = path.join(recordsDir, 'reviews', f.file);
+    const model = s.model_tiers?.strong ?? SETTINGS_DEFAULTS.model_tiers.strong;
+    const reviewer = `kit-reviewer-${track || 'a'}`;
+    const head = `- Reviewer: ${reviewer} (a fresh headless session the kit started, ${model})`;
+    const reviewed = `- Reviewed: ${sha} (the whole branch)`;
+    fs.mkdirSync(path.dirname(record), { recursive: true });
+    fs.writeFileSync(record, `# Final review, pass ${pass}${track ? ` (track ${track})` : ''}\n\n${head}\n- Date: ${new Date().toISOString().slice(0, 16)}Z\n${reviewed}\n${made.records ? `- Records: ${made.records.sha}\n` : ''}\n| Id | Severity | Rule | Where | Finding | Disposition |\n|---|---|---|---|---|---|\n`);
+    fs.mkdirSync(path.dirname(f.prompt), { recursive: true });
+    fs.writeFileSync(f.prompt, `${finalReviewPrompt({ id, sha, pass, track, R, wt: made.wt, record, recordsDir, mb })}\n`);
+    trustWorktree(made.wt, s, R);
+    // headless: Claude Code's print mode, on the strong tier, with the workers' deny rules and no
+    // Stop hook (nobody answers it); any other agent command runs as it is, handed the pointer
+    let cmd = s.agent_command;
+    if (/^claude(\s|$)/.test(cmd)) cmd = cmd.replace(/^claude/, `claude -p --model ${shq(model)} --settings '${claudePolicy(`review-${id}-${f.base}`, s, mb)}'`);
+    // the reviewer writes as no one with authority: refused every supervisor command, and its log
+    // lines (if any) are the ticket's
+    const env = { ...process.env, DEVTEAM_HOME: mainRoot, DEVTEAM_RUN: runDir, DEVTEAM_ROLE: 'reviewer', DEVTEAM_TICKET: id };
+    for (const k of Object.keys(env)) if (SESSION_MARKERS.test(k) || ['TMUX', 'TMUX_PANE', 'DEVTEAM_FEATURE', 'DEVTEAM_SUPERVISOR'].includes(k)) delete env[k];
+    const ms = Number(process.env.DEVTEAM_FINAL_REVIEW_MS) || FINAL_REVIEW_MS;
+    const r = spawnSync('sh', ['-c', `${cmd} ${shq(promptPointer(f.prompt))}`], { cwd: made.wt, env, stdio: 'inherit', timeout: ms, killSignal: 'SIGKILL' });
+    if (r.error?.code === 'ETIMEDOUT') why = `the reviewer ran past ${Math.round(ms / 60000)} min and was stopped`;
+    const text = readText(record);
+    const rv = text === null ? null : parseReview(f.file, text);
+    // only a record still in the kit's shape, with the verdict at exactly this sha, counts
+    if (!why && !rv) why = 'the reviewer wrote no record';
+    else if (!why && (!text.split('\n').includes(head) || !text.split('\n').includes(reviewed))) why = 'the record\'s "- Reviewer:" or "- Reviewed:" line is not the kit\'s';
+    else if (!why && !rv.verdict) why = 'the record has no verdict line';
+    else if (!why && rv.sha !== sha) why = `the verdict names ${String(rv.sha).slice(0, 12)}, not ${sha.slice(0, 12)}`;
+    else if (!why) verdict = rv.verdict;
+    if (text !== null) fs.writeFileSync(f.record, text);
+    // into the worker's checkout, for it to commit as it is: never over a file already there
+    if (verdict) {
+      const into = made.records ? recordsWorktreePath(id) : path.join(mainRoot, '.worktrees', id);
+      const dest = path.join(into, path.relative(made.records ? made.records.wt : made.wt, record));
+      if (fs.existsSync(into) && !fs.existsSync(dest)) { fs.mkdirSync(path.dirname(dest), { recursive: true }); fs.copyFileSync(record, dest); handed = dest; }
+    }
+    const blockers = verdict ? rv.findings.filter((x) => blocking(x.severity)).length : 0;
+    const text1 = verdict
+      ? `kit final review ${f.file} of ${id} at ${sha.slice(0, 12)}: ${verdict}, ${plural(blockers, 'blocking finding')}; the record is ${handed ? `${path.relative(mainRoot, handed)}, to commit as it is` : `${path.relative(mainRoot, f.record)} (copy it to reviews/${f.file} and commit it as it is)`}`
+      : `kit final review ${f.file} of ${id} at ${sha.slice(0, 12)}: no verdict (${why}); its output is ${path.relative(mainRoot, f.output)}; ask again with review start`;
+    writeClaim({ ...claim, pid: process.pid, ended_at: new Date().toISOString(), verdict, why: why ?? undefined });
+    for (const to of [id, 'supervisor']) sendLine({ to, kind: 'info', text: text1, sha, from: claim.by, ticket: id });
+  } catch (e) {
+    // a run that broke still answers, so the worker never waits on a verdict that can't come
+    why = String(e.message ?? e).split('\n')[0].slice(0, 200);
+    writeClaim({ ...claim, pid: process.pid, ended_at: new Date().toISOString(), verdict: null, why });
+    const said = `kit final review ${f.file} of ${id} at ${sha.slice(0, 12)}: no verdict (the run failed: ${why}); its output is ${path.relative(mainRoot, f.output)}; ask again with review start`;
+    for (const to of [id, 'supervisor']) try { sendLine({ to, kind: 'info', text: said, sha, from: claim.by, ticket: id }); } catch {}
+    throw e;
+  } finally {
+    if (made) try { removeReviewWorktree(made.wt); } catch {}
   }
 }
 function cmdCheckPr() {
@@ -16148,6 +16326,8 @@ const tsvCell = (x) => (x === undefined || x === null ? '' : Array.isArray(x) &&
 
 function cmdReview() {
   const [sub, id, file] = positional;
+  if (sub === 'start') return cmdReviewStart();
+  if (sub === 'run') return cmdReviewRun();
   if (sub === 'check') {
     if (!id) die('usage: review check <page.html> [--data d.json] [--result-schema s.json] [--json]');
     const local = (p) => {
@@ -45014,6 +45194,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   ask --kind review --page <repo path> --ref <branch|sha> [--data <repo path>] [--result-schema <repo path>] [--allow-partial] --question q [--context c] [--class c] [--reasons r…] [--ticket id] [--blocks ids] [--re m-…]
                                   supervisor: an agent-drawn page for rows the owner decides; pins page, data and result schema to a commit and their sha256s
   review check <page.html> [--data d.json] [--result-schema s.json] [--json]   anyone: the static checks ask runs, with line numbers
+  review start <ticket-id> <sha>   the ticket's worker (or the supervisor): its final review, by a fresh headless reviewer the kit starts on its own prompt (two on risk: high); the verdict comes to the worker and the supervisor as a message
   review show <qid> [--json [--contents]]   the pinned files and the result's status: verified, missing, tampered or declined (--contents adds the verified data, draft and result)
   review result <qid> [--json|--tsv|--commit]   the owner's result, once every hash verifies (exit 1 otherwise); --commit copies it into this worktree, the PR that asked (project/questions/<qid>/result.json, or the ticket's questions/<qid>/ on a ticket branch), and prints the line to stage it
   review verify <qid> --applied <file>   rows applied ([{ "id", "values", "evidence" }]) vs rows the owner decided; exit 1 on any difference
