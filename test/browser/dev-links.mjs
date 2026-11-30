@@ -213,8 +213,9 @@ class Browser {
   }
   async shift(page, down) { await this.cdp.send('Input.dispatchKeyEvent', { type: down ? 'rawKeyDown' : 'keyUp', key: 'Shift', code: 'ShiftLeft', windowsVirtualKeyCode: 16, modifiers: down ? 8 : 0 }, page.sessionId); }
   async typeIn(page, text) { await this.cdp.send('Input.insertText', { text }, page.sessionId); }
-  // Shift+Enter: what sends the dashboard's thread box (plain Enter is a new line there)
-  async enter(page) { for (const type of ['keyDown', 'keyUp']) await this.cdp.send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, modifiers: 8, ...(type === 'keyDown' ? { text: '\r' } : {}) }, page.sessionId); }
+  // Cmd+Enter on a Mac, Ctrl+Enter elsewhere (modifiers 4, 2): what sends the dashboard's and the hub's thread box
+  // (kit-711, kit-721; Enter and Shift+Enter are new lines there). Chrome reports this machine's platform.
+  async enter(page) { for (const type of ['keyDown', 'keyUp']) await this.cdp.send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, modifiers: process.platform === 'darwin' ? 4 : 2 }, page.sessionId); }
   // Ask Chrome to quit, wait up to 5 s for it, then SIGKILL: a Chrome that ignores SIGTERM can't hang the cleanup.
   async kill() {
     const p = this.proc;
