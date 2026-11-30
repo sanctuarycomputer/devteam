@@ -324,7 +324,7 @@ test('opening threads', { skip: SKIP, timeout: 600000 }, async (t) => {
   await p.hold('Shift', false);
   await soon(`TL.draft?.subject?.ref === 'goal:${G2}' && ${card}.parentElement?.id === 'tl' && !${card}.hidden && document.activeElement?.id === 'tl-c-text'`, 'a floating draft beside it');
   await p.type('hello');
-  await p.key('Enter', 8);
+  await p.key('Enter', 2);
   const N = await soon(`TL.threads.find((x) => x.subject?.ref === 'goal:${G2}' && !String(x.id).startsWith('pending-') && !x.pending)?.id`, 'the new thread read');
   await soon(`!!${row(N)}?.querySelector('.pinchip') && ${row(N)}.querySelector('.pinchip').textContent === String(tPins(TL.threads).find((g) => g.ids.includes('${N}')).n) && /Goals/.test(${row(N)}.querySelector('.th-where').textContent)`, 'listed with its pin number');
   await soon(`${floating(N)} && ${card}.getBoundingClientRect().right <= innerWidth - 380`, 'its card clear of the panel');
@@ -366,7 +366,7 @@ test('opening threads', { skip: SKIP, timeout: 600000 }, async (t) => {
   assert.match(await p.ev("document.getElementById('th-pane').textContent"), /New thread/, 'its row says New thread');
   const len2 = await p.ev('history.length');
   await p.type('new one');
-  await p.key('Enter', 8);
+  await p.key('Enter', 2);
   await p.type('second');
   const N2 = await soon("(/[?&]t=([^&]+)/.exec(location.hash) || [])[1]", 't added');
   assert.equal(await p.ev('history.length'), len2 + 1, 'a new entry');
@@ -518,7 +518,7 @@ test('the counts as threads move', { skip: SKIP, timeout: 300000 }, async (t) =>
   await p.ev('window.__threadsQueue = []; void 0');
   await p.ev("document.getElementById('tl-c-text').focus()");
   await p.type('my answer');
-  await p.key('Enter', 8);
+  await p.key('Enter', 2);
   await soon(`${n('.ok')} === '2'`, 'green 2 with the reads held');
   await soon('window.__threadsQueue.length > 0 && TL.pend.length > 0', 'a read of the threads held, the send still pending on the page');
   assert.equal(await p.ev(n('.ok')), '2', 'still green 2: the count came before the read');
@@ -719,7 +719,7 @@ test('reload and Back', { skip: SKIP, timeout: 600000 }, async (t) => {
   await p.click('#threads [data-tl-new]');
   await soon("document.activeElement?.id === 'tl-c-text'", 'the draft');
   await p.type('a new one');
-  await p.key('Enter', 8);
+  await p.key('Enter', 2);
   await soon("/[?&]t=/.test(location.hash)", 't added');
   await p.ev('history.back()');
   await soon(`location.hash === '#overview?th=open' && !!${ROW(A)} && ${CARD}.hidden`, 'Back: the list');
@@ -1028,9 +1028,9 @@ test('the gap-audit rows', { skip: SKIP, timeout: 300000 }, async (t) => {
   assert.equal(await p.ev('!!TL.draft && !' + card + '.hidden'), true, 'the draft survives Esc');
   await p.ev("document.getElementById('tl-c-text').focus()");
 
-  // 2. Shift+Enter sends a new thread: listed in the panel, the composer empty
+  // 2. Ctrl+Enter sends a new thread: listed in the panel, the composer empty
   await p.type('from the pin');
-  await p.key('Enter', 8);
+  await p.key('Enter', 2);
   const N = await soon(`TL.threads.find((x) => x.subject?.ref === 'goal:${F.goal}' && !String(x.id).startsWith('pending-') && !x.pending)?.id`, 'the new thread read');
   await soon(`!!document.querySelector('#tl-list [data-tl-open="${N}"]')`, 'listed in the panel');
   assert.equal(await p.ev("document.getElementById('tl-c-text').value"), '', 'the composer is empty');
@@ -1038,12 +1038,12 @@ test('the gap-audit rows', { skip: SKIP, timeout: 300000 }, async (t) => {
   await p.click('#tl-card [data-tl-close]');
   await soon(`${card}.hidden`, 'the draft card closed');
 
-  // 3. Shift+Enter sends a reply: in an existing open thread's card
+  // 3. Ctrl+Enter sends a reply: in an existing open thread's card
   await p.click(`#tl-list [data-tl-open="${O}"]`);
   await soon(`${card}.dataset.key === '${O}' && !${card}.hidden && !!document.getElementById('tl-c-text')`, "O's card");
   await p.ev("document.getElementById('tl-c-text').focus()");
   await p.type('a reply');
-  await p.key('Enter', 8);
+  await p.key('Enter', 2);
   await soon("/a reply/.test(document.getElementById('tl-c-turns').textContent)", 'the turn shows in the card');
   await until(() => turns(O).includes('a reply'), 'the reply on the server');
   assert.ok((await (await fetch(`http://127.0.0.1:${(await p.ev('location.port'))}/api/threads`)).text()).includes('a reply'), '/api/threads has it');

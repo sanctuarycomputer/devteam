@@ -212,8 +212,8 @@ test('an open question is answered from its side peek, with the Inbox card', { s
     await p.ev(`location.hash = ${J(`#goal/${encodeURIComponent(F.goal)}`)}`);
     await soon("!!document.querySelector('#drawer-body button[data-correct]')", "the goal peek's Wrong?");
     await p.ev("document.querySelector('#drawer-body button[data-correct]').click()");
-    await p.ev("(() => { const r = document.querySelector('#drawer-body input[data-reason]'); r.focus(); r.value = 'only one admin pays'; r.blur(); })()");
-    const at = await p.ev("(() => { const was = document.querySelector('#drawer-body input[data-reason]'); LAST_HTML = ''; render(DATA); const r = document.querySelector('#drawer-body input[data-reason]'); return { redrawn: r !== was, value: r.value }; })()");
+    await p.ev("(() => { const r = document.querySelector('#drawer-body textarea[data-reason]'); r.focus(); r.value = 'only one admin pays'; r.blur(); })()");
+    const at = await p.ev("(() => { const was = document.querySelector('#drawer-body textarea[data-reason]'); LAST_HTML = ''; render(DATA); const r = document.querySelector('#drawer-body textarea[data-reason]'); return { redrawn: r !== was, value: r.value }; })()");
     assert.deepEqual(at, { redrawn: true, value: 'only one admin pays' }, "the Wrong? form's words, right after a redraw");
   });
 
@@ -341,8 +341,8 @@ test('an open question is answered from its side peek, with the Inbox card', { s
     assert.equal(await p.ev(`${pc(q, 'input[value="Right"]')}.checked`), true, 'the pick on reopening');
   });
 
-  await t.test("AC16: Shift+Enter in the peek's field presses its Answer, once", async () => {
-    const q = ask('Shift enter?', '--choices', CHOICES);
+  await t.test("AC16: Ctrl+Enter in the peek's field presses its Answer, once; Enter, Shift+Enter, Ctrl+Shift+Enter and a held repeat post nothing", async () => {
+    const q = ask('Ctrl enter?', '--choices', CHOICES);
     await soon(`!!${el(`q-${q}`)}`, 'the Inbox has it');
     await open(q);
     await soon(cardIn(q), 'the card');
@@ -350,11 +350,16 @@ test('an open question is answered from its side peek, with the Inbox card', { s
     await p.ev(`${pc(q, 'input[data-rulebox]')}.click()`);
     assert.equal(await p.ev(`${ic(q, 'input[data-rulebox]')}.checked`), false, 'the rule ticked in the peek only');
     await p.ev(`${pc(q, 'textarea[data-q]')}.focus()`);
-    await keyOn('Enter', 'Enter', 13, 8);
+    // Enter and Shift+Enter are new lines, Ctrl+Shift+Enter is no send, and a held Ctrl+Enter's repeat sends nothing
+    for (const m of [0, 8, 10]) await keyOn('Enter', 'Enter', 13, m);
+    { const k = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, modifiers: 2 }; await p.send('Input.dispatchKeyEvent', { type: 'keyDown', ...k, autoRepeat: true }); await p.send('Input.dispatchKeyEvent', { type: 'keyUp', ...k }); }
+    await polls();
+    assert.equal(await posted(q), 0, 'Enter, Shift+Enter, Ctrl+Shift+Enter and a repeat post nothing');
+    await keyOn('Enter', 'Enter', 13, 2);
     await soon(`/Answered: Left/.test(document.getElementById('drawer-body').textContent)`, 'Answered: Left');
     await polls();
     assert.equal(await posted(q), 1, 'one post');
-    assert.equal(await p.ev(`JSON.parse(window.__posts.find((x) => x.url === '/api/answer' && JSON.parse(x.body).id === ${J(q)}).body).rule ?? null`), 'Left: the standing answer to questions like “Shift enter?”', "the post carries the peek's rule box");
+    assert.equal(await p.ev(`JSON.parse(window.__posts.find((x) => x.url === '/api/answer' && JSON.parse(x.body).id === ${J(q)}).body).rule ?? null`), 'Left: the standing answer to questions like “Ctrl enter?”', "the post carries the peek's rule box");
   });
 
   await t.test('AC17: a link inside the card opens that question, and Back returns with the words', async () => {

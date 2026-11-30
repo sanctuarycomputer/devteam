@@ -871,7 +871,7 @@ test('goal peek and Upkeep peek', { ...CHROME, timeout: 300000 }, async (t) => {
   // Why it matters: Wrong?, pick 2, a reason, Send: correct on the IMPACT DECISION's id (P15)
   await p.click(`[data-correct="${key}"]`);
   await soon(`!document.querySelector('[data-correct-form="${key}"]').hidden`, 'the correction form open');
-  await p.ev(`(() => { const s = document.querySelector('select[data-impact="${key}"]'); s.value = '2'; s.dispatchEvent(new Event('change', { bubbles: true })); const r = document.querySelector('input[data-reason="${key}"]'); r.focus(); r.value = 'only one admin pays'; r.dispatchEvent(new Event('input', { bubbles: true })); })(); void 0`);
+  await p.ev(`(() => { const s = document.querySelector('select[data-impact="${key}"]'); s.value = '2'; s.dispatchEvent(new Event('change', { bubbles: true })); const r = document.querySelector('textarea[data-reason="${key}"]'); r.focus(); r.value = 'only one admin pays'; r.dispatchEvent(new Event('input', { bubbles: true })); })(); void 0`);
   await p.click(`[data-correct-send="${key}"]`);
   await soon(`window.__posts.some((x) => x.url === '/api/correct')`, 'the correction posted');
   assert.deepEqual(await p.ev(`window.__posts.filter((x) => x.url === '/api/correct').map((x) => x.body)`), [{ id: dec, reason: 'only one admin pays', impact: 2 }], 'correct on g1\'s impact decision, with impact 2 and the reason');

@@ -83,7 +83,7 @@ test('artifact annotations, end to end', { skip: canDrive ? false : 'needs Chrom
     widths[key] = await p.ev(`document.getElementById('av-frame').clientWidth`);
     const before = new Set(threads().map((x) => x.id));
     await p.type(text);
-    await p.key('Enter', 8);
+    await p.key('Enter', 2);
     let th = null;
     for (let i = 0; i < 200 && !th; i++) { th = threads().find((x) => !before.has(x.id) && x.subject?.kind === 'artifact'); if (!th) await new Promise((r) => setTimeout(r, 100)); }
     assert.ok(th, `setup: the note ${key} was written`);

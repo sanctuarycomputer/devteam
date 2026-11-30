@@ -965,12 +965,12 @@ test('org-access A14: a dashboard served at View shows View only and sends no wr
     assert.equal(await p.ev(`document.querySelector(${JSON.stringify(`${card} [data-answer]`)}).disabled`), false, 'Answer is live, so a click reaches it');
     await p.click(`${card} [data-answer]`);
     await until(p, `document.getElementById('view-only-toast')?.textContent === ${JSON.stringify(VIEW_TOAST)}`, 'the toast');
-    // the threads composer: Shift+Enter is its send
+    // the threads composer: Ctrl+Enter is its send
     await p.ev(`tlStart({ subject: { kind: 'page', view: 'overview' }, title: 'Overview', x: 40, y: 40 }); true`);
     await until(p, `Boolean(document.getElementById('tl-c-text'))`, 'the composer');
     await p.click('#tl-c-text');
     await p.type('hello');
-    await p.key('Enter', 8);
+    await p.key('Enter', 2);
     await new Promise((r) => setTimeout(r, 1500));
     assert.deepEqual(await p.ev('window.__posts'), [], 'no write was sent');
     await p.ev(`tlHide?.(); document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); true`);

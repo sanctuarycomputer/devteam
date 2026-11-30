@@ -521,7 +521,7 @@ test('the Inbox in the panel', { skip: SKIP, timeout: 600000 }, async (t) => {
       await p.hold('Shift', false); shifted = false;
     }, `TL.draft?.subject?.ref === 'question:${q2}' && ${CARD}.parentElement?.id === 'tl' && ${SHOWN(CARD)} && ${BESIDE} && document.activeElement?.id === 'tl-c-text'`, 'a draft beside q2\'s card');
     await p.type('hello');
-    await p.key('Enter', 8);
+    await p.key('Enter', 2);
     const N = await soon(`TL.threads.find((x) => x.subject?.ref === 'question:${q2}' && !String(x.id).startsWith('pending-') && !x.pending)?.id`, 'the new thread read');
     await p.click('#th-tabs [role="tab"][data-tab="threads"]');
     await soon(`!!${ROW(N)} && ${thread(N)}.subject.kind === 'item'`, 'listed, its subject question:<q2>');
@@ -578,7 +578,7 @@ test('the Inbox in the panel', { skip: SKIP, timeout: 600000 }, async (t) => {
   // AC7 (done-when 7), each item of the mock's Inbox inventory that this fixture draws, asserted inside #th-inbox: q1 is the
   // decision (recommendation, sureness, effect, default, Next time, Why you), q2 a plain one, q3 the owner-action, q4 to q6 the
   // secrets, r the review. Not drawn by this fixture: "changed since asked" (test/dashboard-answers.test.mjs), a refused
-  // answer's reason (test/dashboard.test.mjs, test/dashboard-answers.test.mjs), Shift+Enter (test/dashboard.test.mjs,
+  // answer's reason (test/dashboard.test.mjs, test/dashboard-answers.test.mjs), Ctrl+Enter (test/dashboard.test.mjs,
   // test/dashboard-answers.test.mjs), the owner-action card's per-record buttons (test/dashboard-owner-action.test.mjs), "Don't use
   // this sensor" (a sensor's question), the review's changed-since-asked error (a page changed after the ask).
   // Runs before "every control from the panel", which answers the questions it reads.
@@ -684,7 +684,7 @@ test('the Inbox in the panel', { skip: SKIP, timeout: 600000 }, async (t) => {
     assert.match(await text(IN(`#answered #a-${fx.answered}`)), /Keep the receipts\?[\s\S]*Yes[\s\S]*answered/, 'an answered card');
     assert.match(await text(IN(`#answered #a-${fx.defaulted}`)), /Which port\?[\s\S]*went with the default/, 'the defaulted card');
     assert.equal(await text(IN(`#answered [data-overrule-send="${fx.defaulted}"]`)), 'Overrule');
-    assert.equal(await has(IN(`#answered input[data-overrule="${fx.defaulted}"]`)), true);
+    assert.equal(await has(IN(`#answered textarea[data-overrule="${fx.defaulted}"]`)), true);
     assert.equal(await has(IN(`#answered #a-${fx.answered} [data-overrule-send]`)), false, 'Overrule only on the defaulted one');
     assert.equal(await has(IN(`#answered #a-${fx.withdrawn} [data-overrule-send]`)), false);
     assert.match(await text(IN(`#answered #a-${fx.withdrawn}`)), /withdrawn by the supervisor/);
@@ -768,7 +768,7 @@ test('the Inbox in the panel', { skip: SKIP, timeout: 600000 }, async (t) => {
     const D = fx.defaulted;
     const TOP = (sel, box = sel) => `(() => { const b = document.querySelector(${JSON.stringify(box)})?.getBoundingClientRect(); if (!b || !b.width) return false; return !!document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2)?.closest(${JSON.stringify(sel)}); })()`;
     const PEEK_AT_REST = "(!document.getElementById('drawer').hidden && document.body.classList.contains('peek-open') && getComputedStyle(document.getElementById('drawer')).transform === 'none')";
-    const OVR = `#th-inbox #a-${D} input[data-overrule="${D}"]`;
+    const OVR = `#th-inbox #a-${D} textarea[data-overrule="${D}"]`;
     // where things are, for a message
     const where = () => p.ev(`(() => { const i = document.querySelector(${JSON.stringify(OVR)}), r = i?.getBoundingClientRect(), e = r && document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
       return { hash: location.hash, body: document.body.className, active: document.activeElement?.outerHTML.slice(0, 80), atInput: e ? (e.id || e.className || e.tagName) + ' in ' + (e.closest('#threads,#drawer')?.id ?? '-') : null }; })()`);
@@ -1008,7 +1008,7 @@ test('the Inbox in the panel', { skip: SKIP, timeout: 600000 }, async (t) => {
     // Overrule on the defaulted question's Answered card
     await press(IN('#answered-sum'), 'the Answered list');
     await soon("document.getElementById('answered-wrap').open", 'the Answered list open');
-    await focusIn(IN(`input[data-overrule="${fx.defaulted}"]`), 'the overrule box');
+    await focusIn(IN(`textarea[data-overrule="${fx.defaulted}"]`), 'the overrule box');
     await p.type('9090');
     await press(IN(`[data-overrule-send="${fx.defaulted}"]`), 'Overrule');
     assert.equal((await posted('/api/answer', fx.defaulted)).answer, '9090', 'overruled');
