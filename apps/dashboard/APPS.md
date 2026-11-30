@@ -22,6 +22,7 @@ Each app, `apps/dashboard/` and `apps/hub/`, holds:
 | `src/app/` | the routes (Next's App Router): `layout.tsx`, a `page.tsx` per route, `not-found.tsx`, `app.css`. |
 | `src/views/<view>/` | a view's components, `index.tsx` (or `.ts`) first. |
 | `src/lib/<module>.ts` | logic with no React and no DOM at import, which `node:vm` tests test today. |
+| `src/instrumentation-client.ts` | the dashboard's only (`apps-src@3`, below): the file Next runs before it hydrates the page, which imports only the modules that section names. |
 | `COMPAT.md` | the app's compatibility surface (below). |
 
 The dashboard also holds `src/shared/` (shared code), `APPS.md` (this file) and `scripts/`:
@@ -208,6 +209,20 @@ A component whose props type it can't find lists no props (not a refusal).
 **The duplicates scan.** `node scripts/ui-catalog.mjs --duplicates [--apps <dir>]` (default `apps/`) prints `.<class>: <file>, <file>…`, one line per class, sorted by class, its files sorted, for each class defined in the apps' CSS (any `.css` under either app's `src/`) that is one of the classes of the `className` (static: `"…"` or `{'…'}`, each class of it counted) of a JSX tree's outermost element (or a fragment's direct child element) in two or more view folders: `<app>/src/views/<view>/` and `<app>/src/shared/<module>/` other than `ui/` (a `.tsx` directly under `src/shared/` is a module of its own; one directly under `src/views/` isn't counted), each app's folders its own (the dashboard's `views/x` and the hub's `views/x` are two). Elements in `src/shared/ui/` aren't counted: rendering a component is the cure. With none it prints `No duplicates.` It always exits 0: its output is the sweeps' work list and their check.
 
 **The rule for the ports.** Parity and `COMPAT.md` come first. A port renders a control from `src/shared/ui/` only where the catalog at its base has a component whose output is exactly the view's markup for it: the same elements, classes, ids, `data-*` attributes, roles and text. Where it differs, or there is no such component, the port keeps the view's own markup and marks it `// ui-candidate: <name>` for the sweeps. A port adds no file to `src/shared/ui/` and changes no component there.
+
+## `apps-src@3`
+
+- Version: 3 (this section, with the Layout row it adds; every other part of the file is version 1's or version 2's and holds, but the one exception to `apps-src@2`'s "A view's module starts no work at its top level" this section makes for a named module).
+- Between: the dashboard's `src/instrumentation-client.ts` and each ticket that adds a use of it.
+- Checked by: `test/apps-build.test.mjs` (B11: this section, the Layout row, the file's first line and its imports).
+
+**The file.** Next requires the app's `src/instrumentation-client.ts` before it hydrates the page (`next/dist/client/app-next.js`, Next 16.4.6) and bundles it into the page's main chunk, so a module it imports runs before any view's module and before Next's app router adds its own listeners. It is for code that must run first and nothing else: a `window` listener that has to be added before Next's, since Chrome runs a target's listeners in the order they were added, a capture listener too. It does no data fetch, starts no poll or socket, renders nothing and imports no view module but the one each use names. Only the dashboard has it, at that one path: no other `instrumentation-client.*` in either app, at its root or in `src/` (Next takes either place, any page extension); one in the hub is a new version.
+
+**The named module.** A module a use names lives in its view's folder (`src/views/<view>/<module>.ts`) and imports no React, no Next and no view's `index.tsx`. It is the one exception to `apps-src@2`'s "A view's module starts no work at its top level": at its top level, guarded by `typeof window !== 'undefined'` (the build prerenders on Node), it may add `window` listeners, and nothing else of that list: no fetch, no poll, no socket. The file is in the main chunk of every route of the dashboard, so the module runs on each, `/#design-system` included, where the shell never hydrates: each listener does nothing on a page it isn't for, and returns. It may export functions the view calls later.
+
+**What it holds.** Its first line is exactly `// apps-src@3 instrumentation-client: ` and a note; then whole-line `//` comments and one line per use, `import './<module>';` (single quotes, a path under `src/`, imported for its side effects). Nothing else: no block comment, no other import form, no export (Next's `onRouterTransitionStart` hook is not used), no statement of its own, and no carriage return, U+2028 or U+2029 (each ends a line for JavaScript, so a `//` line could hide code after it). The code is the named module's, which follows the rule above. With no use, Next compiles the file to an empty module.
+
+**Uses.** Each use is a line here, ``- `./<module>` (<ticket>): <why it must run first>``, added by the ticket that adds its import, within version 3. One module per line, each named once and imported once. None yet.
 
 ## The view stubs' exports
 
