@@ -116,8 +116,8 @@ test('presses: the page answers before the server, and a refusal puts it back', 
 
   await t.test('an overrule is bound to the question as the page showed it, like every answer', async () => {
     await p.ev(`document.getElementById('answered-wrap').open = true; void 0`);
-    await soon(`!!document.querySelector('input[data-overrule="${Q3}"]')`, 'the overrule field');
-    await p.ev(`(() => { const f = document.querySelector('input[data-overrule="${Q3}"]'); f.value = '9090'; window.__posts = []; document.querySelector('[data-overrule-send="${Q3}"]').click(); })()`);
+    await soon(`!!document.querySelector('textarea[data-overrule="${Q3}"]')`, 'the overrule field');
+    await p.ev(`(() => { const f = document.querySelector('textarea[data-overrule="${Q3}"]'); f.value = '9090'; window.__posts = []; document.querySelector('[data-overrule-send="${Q3}"]').click(); })()`);
     const sent = JSON.parse(await p.ev(`JSON.stringify(window.__posts.find((x) => x.url === '/api/answer'))`));
     const hash = JSON.parse(dt(['questions', '--all', '--json'])).find((x) => x.id === Q3).hash;
     assert.equal(JSON.parse(sent.body).seen, hash, 'the hash the owner saw goes with the overrule');
@@ -129,11 +129,11 @@ test('presses: the page answers before the server, and a refusal puts it back', 
     await soon(`document.activeElement?.id === 'tl-c-text'`, 'the composer');
     await hold();
     await p.type('first words');
-    await p.key('Enter', 8);
+    await p.key('Enter', 2);
     assert.match(await p.ev(`document.getElementById('tl-c-turns').textContent`), /first words/, 'drawn while held');
     assert.equal(await p.ev(`document.getElementById('tl-c-state').textContent`), 'Sending…');
     await p.type('second words');
-    await p.key('Enter', 8);
+    await p.key('Enter', 2);
     assert.match(await p.ev(`document.getElementById('tl-c-turns').textContent`), /second words/);
     await letGo();
     const threads = () => JSON.parse(dt(['thread', 'list', '--json']));
@@ -268,8 +268,8 @@ test('an answer posts the pick and the words on the first press, with no which-c
 
   await t.test("Overrule on a defaulted question: the owner's words, no pick, never the recommendation", async () => {
     await p.ev(`document.getElementById('answered-wrap').open = true; void 0`);
-    await soon(`!!document.querySelector('input[data-overrule="${Q5}"]')`, 'the overrule field');
-    await p.ev(`(() => { const f = document.querySelector('input[data-overrule="${Q5}"]'); f.value = 'Yes'; window.__posts = []; document.querySelector('[data-overrule-send="${Q5}"]').click(); })()`);
+    await soon(`!!document.querySelector('textarea[data-overrule="${Q5}"]')`, 'the overrule field');
+    await p.ev(`(() => { const f = document.querySelector('textarea[data-overrule="${Q5}"]'); f.value = 'Yes'; window.__posts = []; document.querySelector('[data-overrule-send="${Q5}"]').click(); })()`);
     const sent = await posted();
     assert.deepEqual([sent.answer, sent.choice], ['Yes', null], 'typed text, no picker');
     const q = await until(() => { const x = logged(Q5); return x.answer === 'Yes' && x; }, 'overruled on the server');
