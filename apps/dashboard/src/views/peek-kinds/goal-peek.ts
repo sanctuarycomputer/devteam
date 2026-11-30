@@ -3,7 +3,7 @@
 import { REC_RESULT, recEvery, recKind, recTook, recWord } from '../../lib/peek-kinds-jobs';
 import { bindPageTables, pageTable } from '../autonomy';
 import { sevBadge } from '../board';
-import { goalStepsOf, heartbeatDays, holdControl } from '../goals';
+import { goalStepsOf, heartbeatDays } from '../goals';
 import { lineChart } from '../loop';
 import { attrRow, attrs, designBlock, drawerFor, fetchPeek, fmtDay, howItChanges, notFound, peekKey, peekOf, progressBlock, psect, redraw, showDrawer } from '../peeks';
 import { peeksState } from '../peeks/state';
@@ -116,7 +116,7 @@ export const GOAL_PEEK_SECTIONS: Record<string, (g: Loose, c: Loose) => string> 
 };
 /* goal-peek end */
 export const UPKEEP_COVERS = 'Chores, CI fixes, research, retros, kit syncs and the improvement loop’s trials and proposals.';
-// Upkeep's peek (#goal/upkeep; spec §5): its hold (no Let go), why it is held, what it covers, its chores in
+// Upkeep's peek (#goal/upkeep; spec §5): its hold (never paused, so no control), why a move holds it, what it covers, its chores in
 // flight and How it changes; then GOAL_PEEK.upkeep's sections.
 // ui-candidate: badge (apps-src@2: openUpkeep writes HTML strings and src/shared/ui/'s components are React, so no component renders it)
 export function openUpkeep() {
@@ -129,7 +129,8 @@ export function openUpkeep() {
   const rows = [
     attrRow('ID', `<code>${esc(u.id || 'upkeep')}</code>`, `${peeksState.KEY_TIPS.ID} Copy ID copies exactly this.`),
     attrRow('Status', `<span class="badge ${u.mode === 'park' ? 'high' : held ? 'medium' : 'good'}">${esc(words)}</span>`),
-    attrRow('Hold', holdControl('upkeep', u, { letGo: false })),
+    // no Run, Drain or Park: the owner ruled on 2026-11-30 that Upkeep is never paused; only a fleet move holds it
+    attrRow('Hold', `<span class="muted small">${held ? 'Held while the fleet moves; it runs again once the move ends' : 'Never paused: the owner ruled on 2026-11-30 that Upkeep always runs'}</span>`),
     held ? attrRow('Held because', u.reason ? linkify(u.reason) : u.fleet ? `the fleet is ${u.mode === 'park' ? 'parked' : 'draining'}` : '<span class="muted">No reason given</span>') : null,
     attrRow('What it covers', esc(UPKEEP_COVERS)),
     attrRow('Chores in flight', chores.length ? chores.map((x: Loose) => `<a class="linkish" href="#ticket/${encodeURIComponent(x.id)}">${esc(x.id)}</a>`).join(', ') : ''),

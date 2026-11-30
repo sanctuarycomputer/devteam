@@ -88,6 +88,7 @@ Some owner decisions can be handed to the supervisor a step at a time, as eviden
 - **No permission laundering.** A session never does for a peer what that peer was denied.
 - **Aim at the goals.** Every feature, proposal and trial names the goal it serves. Work that serves no goal is a question, not a default.
 - **Keep improving, never at quality's expense.** A change that lowers quality to gain speed or save cost needs evidence that defects won't rise, and the owner's yes.
+- **Upkeep never pauses.** The owner ruled on 2026-11-30 that Upkeep should never be pausable, a governance change of theirs. Upkeep's duties (retros, research, kit syncs), its sensors and incident response keep running through any goal hold and any fleet park or drain: `goal hold upkeep` takes only `run`, a fleet pause leaves Upkeep running, and a park or drain of Upkeep already in the log counts for nothing. Only a fleet move (`fleet park|drain --move`) holds it, because the fleet stops on one machine to start on the next (`process/supervisor.md` §12).
 - **The record lives in files.** Rulings, verdicts and designs in tracked files; observations, decisions, questions and acts in the log. Chat and scrollback are not the record.
 
 ## 4. One-way doors

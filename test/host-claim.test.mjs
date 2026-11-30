@@ -117,7 +117,9 @@ test('host claim: a parked or drained fleet hands the claim to the machine it mo
     for (const [k, v] of [['user.email', 't@t'], ['user.name', 't']]) g(['config', k, v], neu);
     assert.equal(run(neu, ['prompt', 'supervisor'], MAC).status, 1);
     // park on the box: the claim says so at once
-    // a park with no --move is a pause: the claim stays this machine's, and the Mac still can't start
+    // a park with no --move is a pause: the claim stays this machine's, and the Mac still can't start.
+    // A goal to park: a pause leaves Upkeep running (it is never paused), so it needs one
+    ok(old, ['goal', 'add', '--title', 'Alpha', '--owner']);
     ok(old, ['fleet', 'park', '--reason', 'throttling spend'], { ...SUP, ...BOX });
     assert.equal(claimOf(g, org).fleet, null, 'a pause keeps the claim');
     assert.match(ok(old, ['fleet', 'status'], { ...SUP, ...BOX }), /parked as a pause on this machine, not a move/);
@@ -195,12 +197,15 @@ test('host claim: --move on goals held by their own holds marks nothing, and say
   const { org, old, ok, g } = F;
   try {
     ok(old, ['prompt', 'supervisor'], BOX);
+    // a goal of the owner's, parked by its own hold; Upkeep takes no hold of its own (it is never paused)
+    ok(old, ['goal', 'add', '--title', 'Alpha', '--owner'], BOX);
     const goals = json(ok(old, ['goal', '--json'], BOX)).filter((x) => !['met', 'abandoned'].includes(x.status)).map((x) => x.id);
-    for (const id of [...goals, 'upkeep']) ok(old, ['goal', 'hold', id, 'park', '--owner'], BOX);
+    for (const id of goals) ok(old, ['goal', 'hold', id, 'park', '--owner'], BOX);
     const said = ok(old, ['fleet', 'park', '--move'], { ...SUP, ...BOX });
     assert.match(said, /nothing marked: \d+ goal\(s\) are held by their own holds, not a fleet op/);
     assert.doesNotMatch(said, /marked the held fleet a move/);
     assert.equal(claimOf(g, org).fleet, null, 'the claim stays here');
     assert.match(ok(old, ['fleet', 'status'], { ...SUP, ...BOX }), /make it a fleet op first/);
+    assert.equal(json(ok(old, ['goal', 'show', 'upkeep', '--json'], BOX)).hold_view.mode, 'run', 'nor does Upkeep get a move of its own');
   } finally { F.done(); }
 });

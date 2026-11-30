@@ -119,7 +119,7 @@ test('the goals left out: ties keep the order they were made in, a goal with no 
     ok(old, ['goal', 'order', Z, A]);
     assert.deepEqual(prios(F, [Z, A, T1, T2]), [1, 2, 3, 4], 'the tie by when each was made');
     assert.equal(prio(F, N), undefined, 'a goal with no priority is given none');
-    ok(old, ['goal', 'hold', 'upkeep', 'drain', '--owner']);
+    ok(old, ['goal', 'hold', 'upkeep', 'run', '--owner']); // makes Upkeep's line
     const U = json(ok(old, ['goal', 'show', 'upkeep'])).id;
     assert.match(U, /^g-/);
     const r = run(old, ['goal', 'order', U, A]);
@@ -302,7 +302,7 @@ test('an order counts only as the owner read it: the context, live goals, once',
     assert.match(ignored(), new RegExp(`${B} is met`));
 
     // Upkeep is never placed by an order
-    ok(old, ['goal', 'hold', 'upkeep', 'drain', '--owner']);
+    ok(old, ['goal', 'hold', 'upkeep', 'run', '--owner']); // makes Upkeep's line
     const U = json(ok(old, ['goal', 'show', 'upkeep'])).id;
     const QU = asked([A, D]);
     yes(QU);
