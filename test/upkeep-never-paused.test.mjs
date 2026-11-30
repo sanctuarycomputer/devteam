@@ -157,7 +157,7 @@ test('goals each parked by hand, with no fleet op, leave the fleet running', () 
     owner(['goal', 'hold', G, 'park', '--reason', 'later']);
     assert.equal(F.mode(G), 'park');
     const h = json(F.ok(old, ['hello', '--json']));
-    assert.equal(h.fleet.mode ?? null, null, `no fleet op is in force: ${JSON.stringify(h.fleet)}`);
+    assert.equal(h.fleet.mode, 'run', `no fleet op is in force: ${JSON.stringify(h.fleet)}`);
     assert.deepEqual(h.fleet.goals, { run: 1, drain: 0, park: 1 });
     assert.notEqual(F.run(old, ['fleet', 'unpark', '--owner']).status, 0, 'there is no fleet park to undo');
   } finally { F.done(); }
@@ -174,7 +174,7 @@ test('a goal-less fleet: a pause still reads as paused and its undo runs it agai
     assert.match(st.out, /Upkeep runs through a pause: to move, fleet park --move/);
     assert.doesNotMatch(st.out, /neither parked nor drained/);
     ok(old, ['fleet', 'unpark', '--owner']);
-    assert.equal(json(ok(old, ['hello', '--json'])).fleet.mode ?? null, null, 'the undo ended the pause');
+    assert.equal(json(ok(old, ['hello', '--json'])).fleet.mode, 'run', 'the undo ended the pause');
   } finally { F.done(); }
 });
 
@@ -190,7 +190,7 @@ test("an old kit's undo lines never strand Upkeep behind a finished move", () =>
     const D = 'f-20261101-000000000', M = 'f-20261102-000000000';
     // as the kit wrote them before: a drain pause held Upkeep, then a park move over it
     put(100, { mode: 'drain', reason: 'quiet', fleet: D, host: 'h', prior: { mode: 'run' } });
-    put(200, { mode: 'park', reason: 'moving', fleet: M, host: 'h', move: true, prior: { mode: 'drain', reason: 'quiet', fleet: D, host: 'h', prior: { mode: 'run' } } });
+    put(200, { mode: 'park', reason: 'moving', fleet: M, host: 'h', move: true, prior: { mode: 'drain', reason: 'quiet', fleet: D } });
     assert.equal(F.mode('upkeep'), 'park', 'the move holds Upkeep');
     // the supervisor's undo still puts back only what the op recorded (holdRefusal's check, kept)
     put(250, { mode: 'run', undoes: M, host: 'h' });
