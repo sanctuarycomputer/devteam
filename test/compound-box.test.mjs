@@ -176,8 +176,8 @@ function boxes(X) {
     }, '#tl-c-text', '[data-tl-send]', true],
     ['the Overrule field', async (P) => { await inbox(P); await P.p.ev(`document.getElementById('answered-wrap').open = true`); await P.soon(`!!document.querySelector('[id="a-${X.Q.over}"] [data-overrule]')`, 'the defaulted card'); }, `[id="a-${X.Q.over}"] textarea[data-overrule="${X.Q.over}"]`, `[data-overrule-send="${X.Q.over}"]`, true],
     ['the goal-approval notes', inbox, `#th-inbox [id="q-${X.Q.goal}"] textarea[data-q]`, `[data-answer="${X.Q.goal}"]`, false],
-    ["a review's notes (the card)", async (P) => { await inbox(P); await P.p.ev(`document.querySelector('[data-decline-open="${X.Q.review}"]').click()`); await P.soon(`!document.querySelector('[data-decline-form="${X.Q.review}"]').hidden`, 'the send-back form'); }, `[data-decline-form="${X.Q.review}"] textarea[data-q]`, `[data-decline="${X.Q.review}"]`, false],
-    ["a review's notes (the review page)", async (P) => { await P.go(`#review/${encodeURIComponent(X.Q.review)}`, `!!document.querySelector('[data-rv-decline-open]')`, 'the review page'); await P.p.ev(`document.querySelector('[data-rv-decline-open]').click()`); await P.soon(`!document.getElementById('rv-decline-form').hidden`, 'its send-back form'); }, '#rv-decline-note', '[data-rv-decline]', false],
+    ["a review's notes (the card)", async (P) => { await inbox(P); await P.p.ev(`document.querySelector('[data-decline-form="${X.Q.review}"]').hidden && document.querySelector('[data-decline-open="${X.Q.review}"]').click()`); await P.soon(`!document.querySelector('[data-decline-form="${X.Q.review}"]').hidden`, 'the send-back form'); }, `[data-decline-form="${X.Q.review}"] textarea[data-q]`, `[data-decline="${X.Q.review}"]`, false],
+    ["a review's notes (the review page)", async (P) => { await P.go(`#review/${encodeURIComponent(X.Q.review)}`, `!!document.querySelector('[data-rv-decline-open]')`, 'the review page'); await P.p.ev(`document.getElementById('rv-decline-form').hidden && document.querySelector('[data-rv-decline-open]').click()`); await P.soon(`!document.getElementById('rv-decline-form').hidden`, 'its send-back form'); }, '#rv-decline-note', '[data-rv-decline]', false],
     ["a lesson's note", inbox, `textarea[data-know-note="${X.K}"]`, null, false, `[data-know="${X.K}"][data-status="accepted"]`],
     ["the impact correction's reason", async (P) => {
       await P.go(`#goal/${X.F.goal}`, `!!document.querySelector('[data-correct="imp:${X.D}"]') && !document.querySelector('#drawer-body .loading') && getComputedStyle(document.getElementById('drawer')).transform === 'none'`, "the goal's peek");
@@ -253,6 +253,64 @@ test('compound box: every owner text field is one bordered box with its pills, p
         assert.equal(await val(), 'words\n\n', `${name}: the send key adds no line`);
         await P2.p.ev(`(() => { window.__stop = ''; document.querySelector(${J(field)}).value = ''; })()`);
       }
+    }
+  });
+
+  // the boxes by name, from the one list
+  const byName = (name) => boxes(X).find(([n]) => n === name);
+
+  // Review focus 1: the three ex-inputs keep a draft, the focus and the caret across the page's redraws
+  await t.test('compound box: a typed Overrule, reason and outcome survive three polls, focused', async () => {
+    for (const name of ['the Overrule field', "the impact correction's reason", 'the resolve outcome box']) {
+      const [, open, field] = byName(name);
+      await P.p.ev(`window.__stop = ''`);
+      await open(P);
+      assert.equal(await P.p.ev(`(() => { const f = document.querySelector(${J(field)}); if (!f) return null; f.focus(); f.value = 'kept'; f.setSelectionRange(2, 2); return f.tagName; })()`), 'TEXTAREA', `${name}: a textarea`);
+      const n = await P.p.ev('window.__polls');
+      await P.soon(`window.__polls >= ${n + 3}`, `${name}: three polls`);
+      await P.p.ev(FRAMES);
+      assert.deepEqual(await P.p.ev(`(() => { const f = document.querySelector(${J(field)}); return { value: f?.value ?? null, focused: !!f && document.activeElement === f, caret: f?.selectionStart ?? null }; })()`), { value: 'kept', focused: true, caret: 2 }, `${name}: the draft, the focus and the caret kept`);
+      await P.p.ev(`(() => { const f = document.querySelector(${J(field)}); if (f) { f.value = ''; f.blur(); } })()`);
+    }
+  });
+
+  // Review focus 2: render's keep list refills the Overrule box while the Answered list is closed; once it is
+  // opened the box shows at its draft's height, not one line. Chrome lays out a closed <details>'s content (a box
+  // in it has a scrollHeight), so the list is also hidden (display: none, scrollHeight 0), as a box in a hidden
+  // form is: only the observer's hidden/open records can grow it when it shows
+  await t.test('compound box: a draft put back while hidden grows when shown', async () => {
+    const [, open, field] = byName('the Overrule field');
+    await open(P);
+    const FOUR = 'one\ntwo\nthree\nfour';
+    assert.equal(await P.p.ev(`(() => { const f = document.querySelector(${J(field)}); if (!f) return false; f.focus(); f.value = ${J(FOUR)}; f.dispatchEvent(new Event('input', { bubbles: true })); f.blur(); window.__ovWas = f; document.getElementById('answered-wrap').open = false; document.getElementById('answered').hidden = true; return true; })()`), true, 'the Overrule box typed in');
+    // a poll's redraw: a new box, with the draft put back, while the list is closed
+    await P.soon(`(() => { const f = document.querySelector(${J(field)}); return !!f && f !== window.__ovWas && f.value === ${J(FOUR)} && !document.getElementById('answered-wrap').open && f.scrollHeight === 0; })()`, 'the draft put back by a redraw, hidden');
+    await P.p.ev(`(() => { document.getElementById('answered').hidden = false; document.getElementById('answered-wrap').open = true; })()`);
+    await P.p.ev(FRAMES);
+    const got = await P.p.ev(`(() => { const f = document.querySelector(${J(field)}); return { h: f.getBoundingClientRect().height, scrolls: f.scrollHeight > f.clientHeight + 1 }; })()`);
+    assert.ok(got.h > 34 + 30 && !got.scrolls, `the Overrule box shown at its four lines: ${J(got)}`);
+    await P.p.ev(`(() => { const f = document.querySelector(${J(field)}); f.value = ''; f.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+  });
+
+  // the cost (spec-2 F2-4): the observer grows boxes only for a draw that touches one. cbGrow is a top-level
+  // function the observer calls by name, so a wrapper on window sees every call
+  await t.test('compound box: a draw that holds no box grows nothing; one that holds a box grows it', async () => {
+    await byName('the Inbox answer note')[1](P);
+    // the page's reads held, so no redraw of the Inbox lands meanwhile
+    await P.p.ev(`(() => { window.__grows = 0; window.__cbGrow0 = cbGrow; window.cbGrow = function (t) { window.__grows++; return window.__cbGrow0(t); }; window.__gate = new Promise((r) => { window.__gateGo = r; }); })()`);
+    try {
+      await new Promise((r) => setTimeout(r, 600));
+      await P.p.ev(FRAMES);
+      const before = await P.p.ev('window.__grows');
+      await P.p.ev(`(() => { const d = document.createElement('div'); d.id = 'cb-cost'; document.body.appendChild(d); for (let i = 0; i < 200; i++) { const r = document.createElement('div'); r.textContent = 'row ' + i; d.appendChild(r); } })()`);
+      await P.p.ev(FRAMES);
+      assert.equal(await P.p.ev('window.__grows'), before, '200 rows that hold no box grow nothing');
+      // the control: a box added is grown
+      await P.p.ev(`(() => { const d = document.createElement('div'); d.id = 'cb-cost-box'; d.innerHTML = '<div class="cbox"><textarea>a</textarea></div>'; document.body.appendChild(d); })()`);
+      await P.p.ev(FRAMES);
+      assert.ok(await P.p.ev('window.__grows') > before, 'a box added is grown (the control)');
+    } finally {
+      await P.p.ev(`(() => { document.getElementById('cb-cost')?.remove(); document.getElementById('cb-cost-box')?.remove(); if (window.__cbGrow0) window.cbGrow = window.__cbGrow0; const go = window.__gateGo; window.__gate = null; go?.(); })()`);
     }
   });
 });
@@ -461,6 +519,8 @@ test('compound box grows: one line when empty, to 160 px as lines are typed, the
             if (state !== 'empty') { if (files === true) await P.p.ev(two(field)); await P.p.ev(grow(field)); }
             await P.p.ev(FRAMES);
             assert.equal(await P.p.ev(expose(field)), true, `${name}: a compound box to measure`);
+            // the file secret's box sits in the text secret's card, so it is measured with it (spec-2 F2-6)
+            if (name === 'the text secret') assert.deepEqual(await P.p.ev(`(() => { const b = document.querySelector('input[type=file][data-secret$=":CERT"]')?.closest('.cbox'), c = b?.closest('.card'); if (!b || !c) return null; const r = b.getBoundingClientRect(), k = c.getBoundingClientRect(); return { shown: r.width > 0, inside: r.left >= k.left - 0.5 && r.right <= k.right + 0.5 && r.top >= k.top - 0.5 && r.bottom <= k.bottom + 0.5 }; })()`), { shown: true, inside: true }, `${dark ? 'dark' : 'light'} ${width}x${height} the file secret's box, shown inside its card`);
             for (const f of (await measure(P.p, { ignore: IGNORE })).filter((x) => BOX.test(x))) bad.push(`${dark ? 'dark' : 'light'} ${width}x${height} ${name} ${state}: ${f}`);
             await P.p.ev(unexpose);
           }
