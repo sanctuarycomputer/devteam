@@ -34357,7 +34357,7 @@ function fleetOp(mode) {
   // A park or drain is a pause unless it says it is a move (--move): throttling spend, waiting on
   // the owner or on information, a quiet week. Only a move releases the host claim (hostClaimBody).
   const move = !!flags.move;
-  const reason = flagStr('reason') ?? (mode === 'park' ? (move ? 'moving the fleet to another machine' : 'paused: nothing new starts for the owner\'s goals until the fleet is unparked (Upkeep runs)') : (move ? 'finishing in-flight work, then moving the fleet to another machine' : 'finishing in-flight work, starting none for the owner\'s goals (Upkeep runs)'));
+  const reason = flagStr('reason') ?? (mode === 'park' ? (move ? 'moving the fleet to another machine' : 'paused: only Upkeep runs until fleet unpark') : (move ? 'finishing in-flight work, then moving the fleet to another machine' : 'finishing in-flight work; Upkeep runs'));
   const op = newFleetId();
   const host = os.hostname();
   const changed = [];
