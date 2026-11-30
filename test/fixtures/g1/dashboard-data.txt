@@ -2183,7 +2183,7 @@ exit 0
       "key": "responder_command",
       "group": "Agents and sessions",
       "name": "Responder command",
-      "description": "what starts the thread responder; unset means the agent command",
+      "description": "what starts the thread responder; unset: the agent command in fast mode (dearer; set it to the agent command for standard speed)",
       "shown": "hidden",
       "value": null,
       "set": false,
