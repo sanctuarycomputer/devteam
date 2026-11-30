@@ -1,6 +1,6 @@
 {
   "file": "test/dashboard-overview-goals.test.mjs",
-  "ticket": "kit-992-dashboard-goals",
-  "sha256": "44e06bd381a24282899e1856eb4f41fa7f7ebfb2c6722566c4046dd987a68655",
-  "source_sha256": "b3c62dd05eb2ef7d32cdb71ad4d772dcfd6a83a5f1c75c1466975e0e34f5cf5a"
+  "ticket": "kit-1103-apps-compound-box",
+  "sha256": "354d6f3ab0d1f5542935b5456a682455e1ce91a8a49b2505be4ee2aee1bfaf46",
+  "source_sha256": "53a9e97d2d1625094fa00aae7fdc55bd059f4d321c2817379d4ca5e8361b7147"
 }

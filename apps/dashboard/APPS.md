@@ -285,6 +285,8 @@ The attachments view (index.html at 8ea96ace). Its 13 functions other views call
 - `sendable`: line 8333; called by data, thread
 - `takeAttach`: line 8339; called by data, thread
 
+kit-1103 adds `compoundBox` (index.html's compound-box region), called by words, review, peek-kinds, threads-panel, thread and data; and registers `cbGrow`, a carry-over global (test/compound-box.test.mjs wraps it).
+
 ### `apps/dashboard/src/views/autonomy/index.tsx`
 
 The autonomy view (index.html at 8ea96ace). Its 17 functions other views call:
@@ -549,6 +551,8 @@ The thread view (index.html at 8ea96ace). Its 18 functions other views call:
 - `tsPost`: line 11652; called by threads-panel, viewer
 - `tsRaise`: line 11657; called by attachments, threads-panel
 - `tState`: line 11168; called by threads-panel
+
+kit-1103: `askSet` is also a window global, a carry-over (test/artifact-notes-viewer.test.mjs A28 wraps it), called through `window` by threads-panel; and thread exports `sendKey` for viewer. Two globals already registered are now called through `window` too, as index.html calls them by name, so a test's wrap sees the call (design-change 3, a-20261130-191806213): `tsPost` by viewer's stepper (views/viewer/notes; the artifact-notes-viewer fixture wraps it, A4, A5, A8e, A12b) and `tlRefresh` by thread's refusal restore (A12 wraps it).
 
 ### `apps/dashboard/src/views/threads-core/index.tsx`
 
