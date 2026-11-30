@@ -5,6 +5,7 @@
 import { expose } from '../../shared/compat';
 import * as C from '../../lib/threads-core-rules';
 import './wire';
+import { tPins } from '../../lib/threads-core-rules';
 
 expose('tCardState', C.tCardState);
 expose('tFrameOn', C.tFrameOn);
@@ -19,3 +20,5 @@ expose('tWhere', C.tWhere);
 export default function ThreadsCoreClient(): null {
   return null;
 }
+// index.html's `function tPins` (:10049), read by test/dashboard-threads-sidebar.test.mjs
+expose('tPins', tPins as never);

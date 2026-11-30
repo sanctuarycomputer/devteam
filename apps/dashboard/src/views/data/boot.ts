@@ -568,3 +568,7 @@ export function bootData() {
   else { later(loadSchemaDocs); load(); setInterval(load, POLL_MS); }
   installHubFleet();
 }
+// index.html's top-level `let PRESSED` (index.html:12451), read by test/dashboard.threads-card.test.mjs
+if (typeof window !== 'undefined') Object.defineProperty(window, 'PRESSED', { get: () => PRESSED, set: (v: any) => { PRESSED = v; }, configurable: false });
+// index.html's top-level `let loading` (index.html:12512), read by test/pull-refresh.test.mjs
+if (typeof window !== 'undefined') Object.defineProperty(window, 'loading', { get: () => loading, set: (v: any) => { loading = v; }, configurable: false });

@@ -809,3 +809,5 @@ export function thOpenRow(id: Loose) {
   thRoute();
   tlReveal(s);
 }
+// index.html's top-level `let INBOX_AT` (index.html:10341), read by test/dashboard-inbox-panel.test.mjs
+if (typeof window !== 'undefined') Object.defineProperty(window, 'INBOX_AT', { get: () => INBOX_AT, set: (v: any) => { INBOX_AT = v; }, configurable: false });
