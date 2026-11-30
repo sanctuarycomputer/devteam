@@ -23,6 +23,7 @@ export function tlCardFrame(card: Loose) {
   title.id = 'tl-c-title';
   const acts = el('span');
   acts.id = 'tl-c-acts';
+  // ui-candidate: button
   const x = el('button', 'btn ghost x', '×');
   x.type = 'button';
   x.dataset.tlClose = '';
@@ -79,6 +80,7 @@ export function tlCardBody(t: Loose) {
   if (actsEl.dataset.is !== acts) {
     actsEl.dataset.is = acts;
     actsEl.replaceChildren();
+    // ui-candidate: button
     if (acts) { const b = el('button', 'btn ghost', acts); b.type = 'button'; b.dataset[acts === 'Reopen' ? 'tlReopen' : 'tlEnd'] = ''; b.title = acts === 'Reopen' ? 'Open this thread again' : 'This thread is done: the operator is told nothing more in it'; actsEl.append(b); }
   }
   const s = t ? t.subject : TL.draft.subject;
@@ -150,6 +152,7 @@ export function tlPins() {
   for (const [id, b] of have) if (!pins.some((x: Loose) => x.id === id) && !tlHeld(b)) b.remove();
   for (const x of pins) {
     let b = have.get(x.id);
+    // ui-candidate: button
     if (!b) { b = document.createElement('button'); b.type = 'button'; b.dataset.tlPin = x.id; box.append(b); }
     if (b.className !== x.cls) b.className = x.cls;
     if (b.style.left !== x.left) b.style.left = x.left;
@@ -190,6 +193,7 @@ export function tlDock() {
     opEl.hidden = !note;
     opEl.className = `tl-op${w.ok && !TL.opNote ? '' : ' warn'}`;
     opEl.replaceChildren(el('span', '', note));
+    // ui-candidate: button
     if (starts) { const b = el('button', 'btn ghost', 'Start the operator'); b.type = 'button'; b.dataset.tlStart = ''; b.title = 'Starts the operator in a tmux session of its own, with its own conversation if it has one. Never a second one.'; opEl.append(b); }
   }
   const row = (t: Loose) => {
