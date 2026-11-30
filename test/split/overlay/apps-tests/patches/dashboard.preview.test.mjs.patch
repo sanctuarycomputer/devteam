@@ -1,5 +1,5 @@
 diff --git a/test/dashboard.preview.test.mjs b/test/dashboard.preview.test.mjs
-index e896fc1296e96247fecbf3f5418ebe4f90be27d0..afda82c35c58776e24bc127e5b2959e0706d587b 100644
+index db4877dec7ce57fc0341382432ffebd6820894e9..33306a37079aa3a817bf18db74f671bd73635fa8 100644
 --- a/test/dashboard.preview.test.mjs
 +++ b/test/dashboard.preview.test.mjs
 @@ -67,6 +67,12 @@ test('Shift over a preview, through the relay: what the app has under the pointe
