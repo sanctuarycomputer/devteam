@@ -1,7 +1,7 @@
 {
   "file": "test/dashboard-inbox-panel.test.mjs",
-  "ticket": "kit-711-compound-text-box",
-  "sha256": "f2d3a71f4b31acd8bae3fb637abecc4782f2712a4bef9e8dded4872b679fd7fd",
+  "ticket": "kit-1103-apps-compound-box",
+  "sha256": "87e2437eda646e5d8fd0aac5c3c911a2f14f34f64bb2a8017ad3455321952078",
   "source_sha256": "17b1b16a9b858a7723489dde255a34886580b31e46d5967a4db9c981118f89fc",
-  "note": "askEscCancels gives paneEscCancels's answers fails until kit-1005 lands (ruling m-20261128-085239616-supervisor). a question's home is the Inbox tab fails until kit-1004 lands (ruling m-20261128-085239616-supervisor)."
+  "note": "kit-1103: kit-711's hunks for this file (Ctrl+Enter, the textareas, the 34 px composer) in the tree's copy; the cases the earlier note names (kit-1005's or kit-1003's) are unchanged. Before: askEscCancels gives paneEscCancels's answers fails until kit-1005 lands (ruling m-20261128-085239616-supervisor). a question's home is the Inbox tab fails until kit-1004 lands (ruling m-20261128-085239616-supervisor)."
 }

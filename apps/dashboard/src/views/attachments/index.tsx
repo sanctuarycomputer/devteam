@@ -9,6 +9,7 @@ import './attachments.css';
 import * as Files from '../../lib/attachments-files';
 import * as Answers from './answers';
 import * as Chips from './chips';
+import * as Box from './compound-box';
 import * as Image from './image';
 import * as Pills from './pills';
 import AttachmentsClient from './client';
@@ -26,6 +27,10 @@ export function avUploadOff(...a: Loose[]): ReturnType<typeof Image.avUploadOff>
 
 export function chipsHtml(...a: Loose[]): ReturnType<typeof Chips.chipsHtml> {
   return (Chips.chipsHtml as (...x: Loose[]) => ReturnType<typeof Chips.chipsHtml>)(...a);
+}
+
+export function compoundBox(...a: Loose[]): ReturnType<typeof Box.compoundBox> {
+  return (Box.compoundBox as (...x: Loose[]) => ReturnType<typeof Box.compoundBox>)(...a);
 }
 
 export function drawPills(...a: Loose[]): ReturnType<typeof Pills.drawPills> {
