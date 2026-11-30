@@ -31,11 +31,13 @@ test('G2c the Back gate: the views\' handlers in order, then a page entry\'s sta
 }, async (t) => {
   const { pageEntry, popGate } = await lib();
 
-  await t.test('(1) each handler runs once, in the order it was registered', () => {
+  await t.test('(1) each handler runs once, in the order it was registered, whatever its capture flag', () => {
     const gate = popGate();
     const ran = [];
     gate.onPop(() => ran.push('data'));
-    gate.onPop(() => ran.push('attachments'));
+    // index.html adds uploadRouted with capture (S8), which changes nothing at the target: a flag passed here
+    // (one onPop ignores) must not move it ahead
+    gate.onPop(() => ran.push('attachments'), true);
     gate.onPop(() => ran.push('third'));
     gate.run(popEvent({ page: '#x', depth: 0, openedHere: false }));
     assert.deepEqual(ran, ['data', 'attachments', 'third']);
