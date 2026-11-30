@@ -12,7 +12,7 @@ import { lsGet, lsSet } from '../../review';
 import { esc, viewToast } from '../../shell';
 import { $ } from '../../shell/page';
 import { shell, viewer } from '../../shell/state';
-import { tlDraw, tsFrame, tsOn, tsPost } from '../../thread';
+import { sendKey, tlDraw, tsFrame, tsOn, tsPost } from '../../thread';
 import { threadState } from '../../thread/state';
 import { tFrameOn, tKey, tPins } from '../../threads-core';
 import { tlOpen, tlRefresh } from '../../threads-panel';
@@ -644,7 +644,7 @@ export function bootViewerNotes() {
   window.addEventListener('keydown', (e: Loose) => {
     if (avStep.looks() || !avStep.bared()) return;
     const grip = /^Arrow(Up|Down)$/.test(e.key) && e.target.closest?.('[data-goal-grip]');
-    const reopen = e.key === 'Enter' && e.shiftKey && e.target.id === 'tl-c-text' && threadsPanelState.TL.threads.find((t: Loose) => t.id === threadsPanelState.TL.open)?.status === 'resolved';
+    const reopen = e.key === 'Enter' && sendKey(e) && e.target.id === 'tl-c-text' && threadsPanelState.TL.threads.find((t: Loose) => t.id === threadsPanelState.TL.open)?.status === 'resolved';
     if (grip || reopen) avStep.stop(e);
   }, true);
   document.addEventListener('click', (e: Loose) => { const b = e.target.closest?.('[data-tl-show]'); if (b) avShowMe(b.dataset.tlShow); });

@@ -57,3 +57,15 @@ export function tsMint(x: Loose, y: Loose) { const id = `h${++viewerState.TS.seq
 // believed about what is under the owner's pointer. An anchor without a rect is never held: the
 // lens always gives one, so one without is a page's say-so about nowhere.
 export const tsHolds = (a: Loose, at: Loose) => !!(a?.rect && at) && at.x >= a.rect.x - 4 && at.x <= a.rect.x + a.rect.w + 4 && at.y >= a.rect.y - 4 && at.y <= a.rect.y + a.rect.h + 4;
+// The outcome as the server takes it (lineOk: one line, at most 300 bytes): newlines to one space, trimmed, then cut
+// to 300 bytes of UTF-8 at a letter's boundary, so a multi-byte outcome under maxlength is never refused.
+export function cutOutcome(s: Loose) {
+  const enc = new TextEncoder();
+  let n = 0, out = '';
+  for (const c of String(s ?? '').replace(/[\r\n]+/g, ' ').trim()) {
+    n += enc.encode(c).length;
+    if (n > 300) break;
+    out += c;
+  }
+  return out.trim();
+}
