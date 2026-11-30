@@ -1,0 +1,15 @@
+diff --git a/test/dashboard.artifact-threads.test.mjs b/test/dashboard.artifact-threads.test.mjs
+index 4ffe413..12cde28 100644
+--- a/test/dashboard.artifact-threads.test.mjs
++++ b/test/dashboard.artifact-threads.test.mjs
+@@ -49,7 +49,9 @@ addEventListener('message', (e) => { const m = e.data; if (e.source === parent &
+ };
+ 
+ test('every item the dashboard draws says what it is; a question asked in a thread links to it; an answer from a thread says so', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 180000 }, async (t) => {
+-  const html = cliRead(fs.readFileSync, fs, path.join(kit, 'dashboard/index.html'), 'utf8');
++  // kit-1005: the renderers are the dashboard app's: its script's sources (apps/dashboard/src/**/*.ts and .tsx), joined in path order
++  const walk = (d) => (fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)])) : []);
++  const html = walk(path.join(kit, '..', '..', 'apps', 'dashboard', 'src')).filter((f) => /\.tsx?$/.test(f)).sort().map((f) => cliRead(fs.readFileSync, fs, f, 'utf8')).join('\n');
+   for (const type of ['goal', 'question', 'ticket', 'planner', 'observation', 'problem', 'lesson', 'act', 'preview', 'artifact']) assert.match(html, new RegExp(`subj\\('${type}'`), `the ${type} renderer marks its item`);
+   // kit-96: the Decide table's rows (decRows) mark their kind through decSubject
+   assert.match(html, /const kind = decSubject\(r\);[\s\S]{0,300}subj\(kind, r\.id/, 'and the Decide table, by kind');

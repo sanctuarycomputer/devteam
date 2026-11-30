@@ -424,22 +424,27 @@ export async function pages({ source, tree, apps, chromeLib = path.join(here, '.
   return out;
 }
 
-export function runPart({ root, part, files, home, concurrency }) {
-  const env = childEnv(home);
-  const runner = path.join(root, 'test', 'run.mjs');
-  const calls = [];
-  if (files) { const have = files.filter((f) => fs.existsSync(path.join(root, f))); if (have.length) calls.push(have); }
-  else {
-    if (part.alone) calls.push(['--group', 'alone']);
-    calls.push(['--group', part.groups, ...(part.shard ? ['--shard', part.shard] : [])]);
-  }
-  let text = '';
-  for (const a of calls) {
-    const r = spawnSync(process.execPath, [runner, '--concurrency', String(concurrency), ...a], { cwd: root, env, encoding: 'utf8', maxBuffer: 1 << 30 });
-    text += `${r.stdout}\n`;
-    if (r.status === 2) text += `\n# run.mjs refused: ${tail(r.stderr, 5)}\n`;
-  }
-  return parseTap(text);
+// each run gets an empty HOME of its own under the work folder, removed after, so the tree run can't read what the source run left under HOME
+// (kit-1011's org-access.attribution hub cases); 'h-' is short since a socket path is at most 108 bytes and tests may put sockets under HOME
+export function runPart({ root, part, files, tmp, concurrency }) {
+  const home = fs.mkdtempSync(path.join(tmp, 'h-'));
+  try {
+    const env = childEnv(home);
+    const runner = path.join(root, 'test', 'run.mjs');
+    const calls = [];
+    if (files) { const have = files.filter((f) => fs.existsSync(path.join(root, f))); if (have.length) calls.push(have); }
+    else {
+      if (part.alone) calls.push(['--group', 'alone']);
+      calls.push(['--group', part.groups, ...(part.shard ? ['--shard', part.shard] : [])]);
+    }
+    let text = '';
+    for (const a of calls) {
+      const r = spawnSync(process.execPath, [runner, '--concurrency', String(concurrency), ...a], { cwd: root, env, encoding: 'utf8', maxBuffer: 1 << 30 });
+      text += `${r.stdout}\n`;
+      if (r.status === 2) text += `\n# run.mjs refused: ${tail(r.stderr, 5)}\n`;
+    }
+    return parseTap(text);
+  } finally { try { fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch {} }
 }
 
 export function isClean(r) {
@@ -557,11 +562,10 @@ export async function build({ sha, repo, splitDir, work, startupRuns, files, spl
 
 export function testPart({ work, part }) {
   const b = readJson(path.join(work, 'build.json'));
-  const home = path.join(work, 'home');
   const concurrency = Number(process.env.DEVTEAM_TEST_CONCURRENCY) || os.availableParallelism?.() || os.cpus().length;
   const res = { part: part.part };
   // with no tree there is nothing to compare: the report says why (split's error)
-  for (const side of ['source', 'tree']) res[side] = b.split.ok ? runPart({ root: path.join(work, side), part, files: b.files, home, concurrency }) : { files: [], tests: [] };
+  for (const side of ['source', 'tree']) res[side] = b.split.ok ? runPart({ root: path.join(work, side), part, files: b.files, tmp: work, concurrency }) : { files: [], tests: [] };
   fs.mkdirSync(path.join(work, 'parts'), { recursive: true });
   writeJson(path.join(work, 'parts', `${part.key}.json`), res);
   return res;

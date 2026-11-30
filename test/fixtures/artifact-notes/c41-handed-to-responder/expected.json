@@ -1,0 +1,18 @@
+{
+ "about": "a main note handed to the responder: with it, the responder's move",
+ "thread": "t-20261120-100041000-owner",
+ "view": {
+  "handed": {
+   "to": "responder",
+   "at": "2026-11-20T10:01:41.000Z"
+  },
+  "addressed": null,
+  "check": null,
+  "shot": null,
+  "noshot": null,
+  "unready": null,
+  "frame": null,
+  "waiting": "session",
+  "with": "responder"
+ }
+}

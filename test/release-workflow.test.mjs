@@ -93,7 +93,7 @@ const runs = (job) => job.steps.map((s) => s.run ?? '').join('\n');
 const uses = (job) => job.steps.map((s) => s.uses).filter(Boolean);
 
 // The check and publish jobs' steps, exactly: any added step, `if`, `continue-on-error` or `env` breaks
-// what R3 and R5 hold (a check that can't stop the publish, something run before it, a file swapped in).
+// what R3 and W1 hold (a check that can't stop the publish, something run before it, a file swapped in).
 const SETUP = [
   { uses: 'actions/setup-node@v5', with: { 'node-version': '24', 'check-latest': 'true', 'package-manager-cache': 'false' } },
   { uses: 'actions/download-artifact@v4', with: { pattern: 'alpha', 'merge-multiple': 'true', path: '${{ runner.temp }}/alpha' } },
@@ -108,7 +108,6 @@ const PUBLISH_STEPS = [
   { uses: 'actions/checkout@v5', with: { 'fetch-depth': '0', 'persist-credentials': 'false' } },
   ...SETUP,
   { name: 'Check the package', shell: 'bash', env: { TAG: '${{ github.event.release.tag_name }}' }, run: `set -euo pipefail\nnode test/release/package-check.mjs --tag "$TAG" --alpha "$RUNNER_TEMP/alpha" --out "$RUNNER_TEMP/pack" --min-npm 11.5.1\n${SUMMARY}` },
-  { name: 'Publish', shell: 'bash', run: 'npm publish "$RUNNER_TEMP/pack/package.tgz" --access public --provenance --ignore-scripts' },
 ];
 
 // ---- R1: the root package.json -------------------------------------------------------------------
@@ -131,14 +130,14 @@ test('R2 release.yml runs on release: published, only a full release in sanctuar
   assert.deepEqual(w.on.pull_request, { paths: ['.github/workflows/release.yml', 'package.json', 'apps/**', 'test/release/**'] }, 'R2 pull_request paths');
   assert.deepEqual(Object.keys(w.on).sort(), ['pull_request', 'release'], 'R2 no other trigger');
   assert.deepEqual(w.permissions, {}, 'R2 no permission by default');
-  assert.deepEqual(Object.keys(w).sort(), ['jobs', 'name', 'on', 'permissions'], 'R2 nothing else at the top (no env or defaults that reach every job)');
+  assert.deepEqual(Object.keys(w).sort(), ['concurrency', 'jobs', 'name', 'on', 'permissions'], 'R2 nothing else at the top (no env or defaults that reach every job)');
   assert.equal(w.jobs.publish.if, "github.event_name == 'release' && github.repository == 'sanctuarycomputer/devteam' && !github.event.release.prerelease", 'R2 publish: a full release, here only');
   assert.equal(w.jobs.build.if, "github.event_name == 'pull_request' || (github.repository == 'sanctuarycomputer/devteam' && !github.event.release.prerelease)", 'R2 build: a PR, or a full release here');
 });
 
 test('R3 on a pull_request the publish job is skipped and check runs the same package check', () => {
   const w = wf();
-  assert.deepEqual(Object.keys(w.jobs).sort(), ['build', 'check', 'publish'], 'R3 three jobs');
+  assert.deepEqual(Object.keys(w.jobs).sort(), ['assets', 'build', 'check', 'npm', 'publish'], 'R3 the jobs');
   assert.match(w.jobs.publish.if, /^github\.event_name == 'release' && /, 'R3 publish runs only on a release');
   assert.equal(w.jobs.check.if, "github.event_name == 'pull_request'", 'R3 check runs only on a PR');
   assert.equal(w.jobs.check.needs, 'build', 'R3 check needs build');
@@ -166,35 +165,12 @@ test('R4 build: contents: read only, no secrets, builds each apps/<app>/ with np
   assert.equal(b.steps.find((s) => s.uses?.startsWith('actions/checkout@'))?.with?.['persist-credentials'], 'false', 'R4 no token left in the checkout');
 });
 
-test('R5 publish: id-token: write in npm-publish, no npm ci and no build, package-check before npm publish', () => {
-  const w = wf();
-  const p = w.jobs.publish;
-  assert.deepEqual(p.permissions, { contents: 'read', 'id-token': 'write' }, 'R5 id-token: write');
-  assert.equal(p.environment, 'npm-publish', 'R5 the npm-publish environment');
-  assert.equal(p.needs, 'build', 'R5 after build');
-  assert.deepEqual(Object.keys(p).sort(), ['environment', 'if', 'needs', 'permissions', 'runs-on', 'steps', 'timeout-minutes'], 'R5 nothing else in the job (no container, services or env)');
-  assert.deepEqual(uses(p).map((u) => u.split('@')[0]), ['actions/checkout', 'actions/setup-node', 'actions/download-artifact'], 'R5 no other action');
-  const r = runs(p);
-  assert.doesNotMatch(r, /npm (ci|install|i|run|exec|rebuild)\b|npx |DEVTEAM_BASE_PATH/, 'R5 no npm ci and no build');
-  const lines = r.split('\n');
-  const at = (re) => lines.findIndex((l) => re.test(l));
-  const checkAt = at(/^node test\/release\/package-check\.mjs --tag "\$TAG" --alpha "\$RUNNER_TEMP\/alpha" --out "\$RUNNER_TEMP\/pack" --min-npm 11\.5\.1$/);
-  const pubAt = at(/^npm publish "\$RUNNER_TEMP\/pack\/package\.tgz" --access public --provenance --ignore-scripts$/);
-  assert.ok(checkAt >= 0, 'R5 it runs package-check');
-  assert.ok(pubAt > checkAt, 'R5 it publishes the checked tarball, after the check');
-  assert.equal(p.steps.find((s) => s.name === 'Check the package')?.env?.TAG, '${{ github.event.release.tag_name }}', 'R5 the version comes from the tag');
-  assert.equal(p.steps.find((s) => s.uses?.startsWith('actions/checkout@'))?.with?.['fetch-depth'], '0', 'R5 the tag is fetched');
-  const dl = p.steps.find((s) => s.uses?.startsWith('actions/download-artifact@'));
-  assert.deepEqual(dl.with, { pattern: 'alpha', 'merge-multiple': 'true', path: '${{ runner.temp }}/alpha' }, 'R5 it downloads only the alpha');
-  assert.deepEqual(p.steps, PUBLISH_STEPS, 'R5 the publish job\'s steps, exactly');
-});
-
-test('R6 the newest Node 24 everywhere, no cache; no npm token or secret read anywhere in the file', () => {
+test('R6 the newest Node 24 in every job but assets (which runs no npm), no cache; no npm token or secret read anywhere in the file', () => {
   const w = wf();
   for (const [name, job] of Object.entries(w.jobs)) {
     const sn = job.steps.filter((s) => s.uses?.startsWith('actions/setup-node@'));
-    assert.equal(sn.length, 1, `R6 ${name}: one setup-node`);
-    assert.deepEqual(sn[0].with, { 'node-version': '24', 'check-latest': 'true', 'package-manager-cache': 'false' }, `R6 ${name}: the newest Node 24, no cache, and no registry-url (which writes an .npmrc that reads a token)`);
+    assert.equal(sn.length, name === 'assets' ? 0 : 1, `R6 ${name}: ${name === 'assets' ? 'no setup-node' : 'one setup-node'}`);
+    if (sn.length) assert.deepEqual(sn[0].with, { 'node-version': '24', 'check-latest': 'true', 'package-manager-cache': 'false' }, `R6 ${name}: the newest Node 24, no cache, and no registry-url (which writes an .npmrc that reads a token)`);
   }
   assert.doesNotMatch(wfText().replace(/^\s*#.*$/gm, ''), /\bsecrets\b|NODE_AUTH_TOKEN|NPM_TOKEN|_authToken|registry-url/, 'R6 no token, no secret');
 });
@@ -508,4 +484,126 @@ process.stdout.write(out); process.stderr.write(r.stderr); process.exit(r.status
     assert.match(r.err, says, `R15 ${what}: says so`);
     assert.ok(!fs.existsSync(path.join(fx.d, 'out', 'package.tgz')), `R15 ${what}: no tarball at the publish path`);
   }
+});
+
+// ---- W1 to W6: publish attests, assets attaches, npm publishes behind NPM_PUBLISH (kit-1051) ------
+const RELEASE_IF = "github.event_name == 'release' && github.repository == 'sanctuarycomputer/devteam' && !github.event.release.prerelease";
+const PIN = /^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/;
+const EVENT_ENV = { GH_TOKEN: '${{ github.token }}', TAG: '${{ github.event.release.tag_name }}', SHA: '${{ github.sha }}', REPO: '${{ github.repository }}' };
+const NAME_PACK = `set -euo pipefail
+name=$(node -p 'require("./package.json").name')
+[[ $name =~ ^(@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*$ ]] || { echo "refusing: package.json's name $name isn't an npm package name"; exit 1; }
+pack="\${name#@}"
+pack="\${pack/\\//-}-\${TAG#v}.tgz"
+mkdir "$RUNNER_TEMP/signed"
+cp "$RUNNER_TEMP/pack/package.tgz" "$RUNNER_TEMP/signed/$pack"
+echo "pack=$pack" >> "$GITHUB_OUTPUT"
+`;
+const SIGNED_STEPS = [
+  { name: 'Name the pack', id: 'pack', shell: 'bash', env: { TAG: '${{ github.event.release.tag_name }}' }, run: NAME_PACK },
+  { uses: 'actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8', id: 'attest', with: { 'subject-path': '${{ runner.temp }}/signed/${{ steps.pack.outputs.pack }}' } },
+  { name: 'Keep the bundle', shell: 'bash', env: { BUNDLE: '${{ steps.attest.outputs.bundle-path }}', PACK: '${{ steps.pack.outputs.pack }}' }, run: 'cp "$BUNDLE" "$RUNNER_TEMP/signed/$PACK.sigstore.json"' },
+  { uses: 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9', id: 'signed', with: { name: 'signed', path: '${{ runner.temp }}/signed/', 'if-no-files-found': 'error', 'retention-days': '1' } },
+];
+const ASSETS_STEPS = [
+  { uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1', with: { 'persist-credentials': 'false' } },
+  { uses: 'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333', with: { 'artifact-ids': '${{ needs.publish.outputs.artifact-id }}', 'merge-multiple': 'true', path: '${{ runner.temp }}/signed' } },
+  { name: 'Attach the pair to the release', shell: 'bash', env: EVENT_ENV, run: 'node test/release/release-assets.mjs --tag "$TAG" --repo "$REPO" --commit "$SHA" --dir "$RUNNER_TEMP/signed"' },
+];
+const NPM_STEPS = [
+  { uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1', with: { 'persist-credentials': 'false' } },
+  { uses: 'actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1', with: { 'node-version': '24', 'check-latest': 'true', 'package-manager-cache': 'false' } },
+  { name: 'Publish the release\'s pack to npm', shell: 'bash', env: EVENT_ENV, run: 'node test/release/release-assets.mjs --npm --tag "$TAG" --repo "$REPO" --commit "$SHA" --min-npm 11.5.1' },
+];
+
+test('W1 publish: contents: read, id-token: write and attestations: write only, in npm-publish; after the check it names, attests and uploads the pair as one artifact whose id it outputs; no npm publish', () => {
+  const p = wf().jobs.publish;
+  assert.deepEqual(p.permissions, { contents: 'read', 'id-token': 'write', attestations: 'write' }, 'W1 the rights: today\'s, and attestations: write');
+  assert.equal(p.environment, 'npm-publish', 'W1 npm-publish');
+  assert.equal(p.needs, 'build', 'W1 after build');
+  assert.equal(p.if, RELEASE_IF, 'W1 a full release here only');
+  assert.deepEqual(p.outputs, { 'artifact-id': '${{ steps.signed.outputs.artifact-id }}' }, 'W1 the artifact id is the job\'s output');
+  assert.deepEqual(Object.keys(p).sort(), ['environment', 'if', 'needs', 'outputs', 'permissions', 'runs-on', 'steps', 'timeout-minutes'], 'W1 nothing else in the job');
+  const attest = p.steps.find((s) => s.uses?.startsWith('actions/attest-build-provenance@'));
+  assert.match(attest?.uses ?? '', PIN, 'W1 attest-build-provenance pinned by a 40-hex commit');
+  assert.deepEqual(p.steps, [...PUBLISH_STEPS.slice(0, 4), ...SIGNED_STEPS], 'W1 the publish job\'s steps, exactly');
+  assert.doesNotMatch(runs(p), /npm publish/, 'W1 publish no longer publishes to npm');
+  assert.doesNotMatch(runs(p), /npm (ci|install|i|run|exec|rebuild)\b|npx |DEVTEAM_BASE_PATH/, 'W1 no npm ci and no build (R5)');
+  assert.equal(p.steps.find((s) => s.uses?.startsWith('actions/checkout@'))?.with?.['fetch-depth'], '0', 'W1 the tag is fetched (R5)');
+  assert.deepEqual(p.steps.find((s) => s.uses?.startsWith('actions/download-artifact@'))?.with, { pattern: 'alpha', 'merge-multiple': 'true', path: '${{ runner.temp }}/alpha' }, 'W1 it downloads only the alpha (R5)');
+});
+
+test('W1b Name the pack, run as Actions runs it: npm pack\'s name for package.json\'s name at the tag\'s version, the checked bytes, and the name as an output', () => {
+  const step = wf().jobs.publish.steps.find((s) => s.name === 'Name the pack');
+  assert.ok(step, 'W1b publish has a Name the pack step');
+  for (const [name, want] of [['@sanctuarycomputer/devteam', 'sanctuarycomputer-devteam-1.2.3.tgz'], ['plain-name', 'plain-name-1.2.3.tgz']]) {
+    const d = scratch('name-pack');
+    const temp = path.join(d, 'temp');
+    fs.mkdirSync(path.join(temp, 'pack'), { recursive: true });
+    fs.writeFileSync(path.join(temp, 'pack', 'package.tgz'), 'the checked bytes');
+    fs.writeFileSync(path.join(d, 'package.json'), JSON.stringify({ name }));
+    const out = path.join(d, 'out.txt');
+    const r = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', step.run], { cwd: d, env: { ...env(d), TAG: 'v1.2.3', RUNNER_TEMP: temp, GITHUB_OUTPUT: out }, encoding: 'utf8' });
+    assert.equal(r.status, 0, `W1b ${name}: runs (${r.stderr}${r.stdout})`);
+    assert.deepEqual(fs.readdirSync(path.join(temp, 'signed')), [want], `W1b ${name}: the pack is named ${want}`);
+    assert.equal(read(path.join(temp, 'signed', want)), 'the checked bytes', `W1b ${name}: byte for byte the checked tarball`);
+    assert.equal(read(out), `pack=${want}\n`, `W1b ${name}: the name is the step's output`);
+  }
+  for (const name of ['@Bad/Name', '../x', '@a/b/c']) {
+    const d = scratch('name-pack-bad');
+    fs.mkdirSync(path.join(d, 'temp', 'pack'), { recursive: true });
+    fs.writeFileSync(path.join(d, 'temp', 'pack', 'package.tgz'), 'x');
+    fs.writeFileSync(path.join(d, 'package.json'), JSON.stringify({ name }));
+    const r = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', step.run], { cwd: d, env: { ...env(d), TAG: 'v1.2.3', RUNNER_TEMP: path.join(d, 'temp'), GITHUB_OUTPUT: path.join(d, 'out.txt') }, encoding: 'utf8' });
+    assert.equal(r.status, 1, `W1b ${name}: refused`);
+    assert.match(r.stdout, /^refusing: package\.json's name .* isn't an npm package name$/m, `W1b ${name}: says so`);
+  }
+});
+
+test('W2 the workflow has a concurrency group per tag that never cancels a run in progress; no job has its own', () => {
+  const w = wf();
+  assert.deepEqual(w.concurrency, { group: 'release-${{ github.event.release.tag_name || github.ref }}', 'cancel-in-progress': 'false' }, 'W2 one group per tag');
+  for (const [name, job] of Object.entries(w.jobs)) assert.equal(job.concurrency, undefined, `W2 ${name} has no concurrency of its own`);
+});
+
+test('W3 assets: needs publish, contents: write and actions: read only, checkout and download-artifact by 40-hex sha (artifact-ids from publish), then release-assets.mjs', () => {
+  const a = wf().jobs.assets;
+  assert.ok(a, 'W3 an assets job');
+  assert.equal(a.needs, 'publish', 'W3 after publish');
+  assert.equal(a.if, RELEASE_IF, 'W3 a full release here only');
+  assert.deepEqual(a.permissions, { contents: 'write', actions: 'read' }, 'W3 exactly contents: write and actions: read');
+  assert.equal(a.environment, undefined, 'W3 no environment');
+  assert.deepEqual(Object.keys(a).sort(), ['if', 'needs', 'permissions', 'runs-on', 'steps', 'timeout-minutes'], 'W3 nothing else in the job');
+  assert.deepEqual(uses(a).map((u) => u.split('@')[0]), ['actions/checkout', 'actions/download-artifact'], 'W3 only checkout and download-artifact');
+  for (const u of uses(a)) assert.match(u, PIN, `W3 ${u} pinned by a 40-hex commit`);
+  assert.deepEqual(a.steps, ASSETS_STEPS, 'W3 the assets job\'s steps, exactly');
+});
+
+test('W4 npm: needs assets, only under vars.NPM_PUBLISH == \'true\', id-token: write in npm-publish, node 24\'s npm at 11.5.1 or newer, the --npm run', () => {
+  const n = wf().jobs.npm;
+  assert.ok(n, 'W4 an npm job');
+  assert.equal(n.needs, 'assets', 'W4 after assets');
+  assert.equal(n.if, `vars.NPM_PUBLISH == 'true' && ${RELEASE_IF}`, 'W4 only when NPM_PUBLISH is true, on a full release here');
+  assert.equal(n.environment, 'npm-publish', 'W4 npm-publish');
+  assert.deepEqual(n.permissions, { contents: 'read', 'id-token': 'write' }, 'W4 id-token: write, and contents: read to read the release');
+  assert.deepEqual(Object.keys(n).sort(), ['environment', 'if', 'needs', 'permissions', 'runs-on', 'steps', 'timeout-minutes'], 'W4 nothing else in the job');
+  for (const u of uses(n)) assert.match(u, PIN, `W4 ${u} pinned by a 40-hex commit`);
+  assert.deepEqual(n.steps.at(-1)?.env, EVENT_ENV, 'W4 its step maps GH_TOKEN, TAG, SHA and REPO to the event');
+  assert.deepEqual(n.steps, NPM_STEPS, 'W4 the npm job\'s steps, exactly');
+});
+
+test('W5 build and check keep contents: read only; the jobs are assets, build, check, npm and publish', () => {
+  const w = wf();
+  assert.deepEqual(w.jobs.build.permissions, { contents: 'read' }, 'W5 build: contents: read');
+  assert.deepEqual(w.jobs.check.permissions, { contents: 'read' }, 'W5 check: contents: read');
+  assert.deepEqual(w.jobs.check.steps, CHECK_STEPS, 'W5 check\'s steps unchanged');
+  assert.deepEqual(Object.keys(w.jobs).sort(), ['assets', 'build', 'check', 'npm', 'publish'], 'W5 the jobs');
+});
+
+test('W6 on a pull request only build and check run: publish, assets and npm each need a release event', () => {
+  const w = wf();
+  for (const name of ['publish', 'assets', 'npm']) assert.ok(w.jobs[name], `W6 a ${name} job`);
+  for (const name of ['publish', 'assets']) assert.match(w.jobs[name].if, /^github\.event_name == 'release' && /, `W6 ${name} needs a release event`);
+  assert.match(w.jobs.npm.if, /^vars\.NPM_PUBLISH == 'true' && github\.event_name == 'release' && /, 'W6 npm needs a release event');
+  assert.equal(w.jobs.check.if, "github.event_name == 'pull_request'", 'W6 check runs on a PR');
 });

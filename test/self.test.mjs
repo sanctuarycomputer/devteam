@@ -510,8 +510,9 @@ test('self-missing is high until the owner is asked about its next step, medium 
   const check = (title, fn) => t.test(title, fn);
   const severity = () => W.findings('self-missing').map((f) => f.severity);
   let n = 0;
+  const O = W.ok(['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test asks came from']).split('\n')[0].trim();
   const ask = (cls, rel, title, slug) => W.ok(['ask', '--question', `Approve this draft of ${title} (${++n})?`, '--recommendation', 'yes', '--stake', '3', '--urgency', '2',
-    '--class', cls, '--reasons', 'owner-only', '--links', JSON.stringify([{ title, path: rel, ref: `chore-${slug}` }]), ...(cls === 'strategy-change' ? [] : ['--approves', `chore-${slug}`])]).trim();
+    '--class', cls, '--reasons', 'owner-only', '--links', JSON.stringify([{ title, path: rel, ref: `chore-${slug}` }]), ...(cls === 'strategy-change' ? [] : ['--approves', `chore-${slug}`]), '--from', O]).trim();
   try {
     await check('K4 unlinked: an open self-change question is not the next step, so self-missing stays high', () => {
       assert.equal(W.chorePr('self', (w) => write(path.join(w, SELF), SELF_MD)).status, 0, 'K4 the self.md draft is on its chore');

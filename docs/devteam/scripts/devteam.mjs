@@ -378,6 +378,17 @@ function parseBatch(buf, specs) {
   }
   return res;
 }
+// The { oid, type } of every entry in these folders at a commit, by its path from the repository's
+// root, in one `git ls-tree` per folder (a tree read, not a path looked up per file); null when one fails.
+function gitTreeIds(sha, dirs, cwd = HOME_CWD) {
+  const m = new Map();
+  for (const d of new Set(dirs)) {
+    let text;
+    try { text = execFileSync('git', ['ls-tree', '-z', '--full-tree', sha, '--', `${d}/`], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 }); } catch { return null; }
+    for (const e of text.split('\0')) { const t = e.indexOf('\t'); const [, type, oid] = e.slice(0, t).split(' '); if (t > 0 && FULL_SHA.test(oid ?? '')) m.set(e.slice(t + 1), { oid, type }); }
+  }
+  return m;
+}
 // Many objects in one git call (each spec <sha>:<path> or an oid). A spec with a newline is never
 // sent (it would be two specs). A failed call returns null: the caller asks one at a time.
 function gitBatch(specs, cwd = HOME_CWD) {
@@ -751,6 +762,9 @@ const SETTINGS_DEFAULTS = {
   // hours (the next-move table, its flag); a value that isn't a number of zero or more counts as the default.
   next_move_owed_minutes: 60,
   next_move_stall_hours: 24,
+  // A high finding wait has already woken the supervisor on wakes it again after this many hours if
+  // it is still open; a new one wakes it at once.
+  standing_high_hours: 4,
   tick_minutes: 15,
   question_default_after_hours: 24,
   // Days a question only the owner can answer (no default) may hold up work before hello's alert
@@ -906,6 +920,7 @@ const SETTINGS_WORDS = Object.freeze({
   ack_budget: ['Questions and findings', 'Set-asides before the owner', "times a finding may be set aside before it is high again and only the owner may set it aside; 0: only the owner ever may", 'value'],
   next_move_owed_minutes: ['Questions and findings', 'A move owed after', "minutes a next move the supervisor holds may wait before it is owed", 'value'],
   next_move_stall_hours: ['Questions and findings', 'A move stalled after', 'hours any next move may stay the same before it is stalled, whoever holds it', 'value'],
+  standing_high_hours: ['Questions and findings', 'A standing finding wakes again after', 'hours before a high finding still open wakes the supervisor again', 'value'],
   upstream_repo: ['Upstream and releases', 'Kit source', 'where new devteam releases come from', 'hidden'],
   upstream_base: ['Upstream and releases', 'Kit release in use', 'the devteam release this project runs', 'value'],
   upstream_sync: ['Upstream and releases', 'Kit updates', 'adopt each release on its own, or ask you first', 'value'],
@@ -931,7 +946,7 @@ const settingNum = (v) => v === null || Number.isFinite(v);
 const settingName = (v) => v === null || (typeof v === 'string' && /^[A-Za-z0-9._/-]{1,100}$/.test(v));
 const settingLines = (v) => Array.isArray(v) && v.every((s) => typeof s === 'string' && s.length <= 100 && !UNSAFE_TEXT.test(s));
 const SETTING_SHAPES = Object.freeze({
-  ...Object.fromEntries(['max_active_tickets', 'max_active_per_component', 'max_active_planners', 'machine_memory_ceiling', 'browser_idle_minutes', 'tick_minutes', 'stale_after_minutes', 'dashboard_port', 'slow_gate_minutes', 'hold_review_days', 'question_default_after_hours', 'owner_absence_days', 'finding_ack_hours', 'ack_budget', 'next_move_owed_minutes', 'next_move_stall_hours', 'upstream_check_hours', 'incident_slots', 'retro_every_days', 'research_every_days'].map((k) => [k, settingNum])),
+  ...Object.fromEntries(['max_active_tickets', 'max_active_per_component', 'max_active_planners', 'machine_memory_ceiling', 'browser_idle_minutes', 'tick_minutes', 'stale_after_minutes', 'dashboard_port', 'slow_gate_minutes', 'hold_review_days', 'question_default_after_hours', 'owner_absence_days', 'finding_ack_hours', 'ack_budget', 'next_move_owed_minutes', 'next_move_stall_hours', 'standing_high_hours', 'upstream_check_hours', 'incident_slots', 'retro_every_days', 'research_every_days'].map((k) => [k, settingNum])),
   merge_admin: (v) => typeof v === 'boolean',
   responder: (v) => typeof v === 'boolean',
   session_threads: (v) => typeof v === 'boolean',
@@ -1945,6 +1960,7 @@ const CLASS_WORDS = Object.freeze({
   'exterior-change': 'Changing what the project relates to',
   'goal-met': 'Saying a goal is met',
   'registry-attest': 'Confirming the registry is complete',
+  'stuck-work': 'Work stuck past the supervisor',
   'new-dependency': 'Adding a new dependency',
   'artifact-publish': 'Publishing a page',
   'recurring-edit': 'Adding, changing or stopping a job',
@@ -2062,7 +2078,9 @@ function integrity(o, file) {
     // messages), and its observations are its own and of no kind readers honour by kind alone.
     if (cls === 'responder') {
       if (o.type === 'turn' && o.question !== undefined) return "the responder's turns ask nothing";
-      if (o.type === 'message' && !['handoff', 'info'].includes(o.kind)) return 'the responder sends handoff and info messages only';
+      if (o.type === 'message' && !['handoff', 'info', 'addressed'].includes(o.kind)) return 'the responder sends handoff, info and addressed messages only';
+      // a main copy's note handed to it is marked from its own draft, which the supervisor lands: never main
+      if (o.type === 'message' && o.kind === 'addressed' && !/^chore-artifact-[a-z0-9]+(-[a-z0-9]+)*$/.test(o.draft ?? '')) return "the responder marks a note from its draft only (draft chore-artifact-<slug>)";
       if (o.type === 'message' && o.re !== undefined && o.re !== null) return 'the responder replies to no message (re)';
       if (o.type === 'observation' && o.source !== 'responder') return "the responder's observations have source responder";
       if (o.type === 'observation' && [...SET_ASIDE_KINDS, 'outcome', 'escaped-defect', 'discovery', 'footprint-refusal'].includes(o.kind)) return `the responder doesn't write ${o.kind} observations`;
@@ -2073,9 +2091,9 @@ function integrity(o, file) {
     if (o.type === 'message' && o.kind === 'handoff' && typeof o.thread !== 'string') return 'a handoff names its thread';
     if (o.type === 'message' && o.kind === 'handoff' && o.to !== 'supervisor') return 'a handoff goes to the supervisor';
     // artifact-notes-1, from anyone: a session's mark on an artifact note goes to the owner and names
-    // the note, and only a session marks (the owner hands over, the responder hands off); its draft and
+    // the note, and only a session marks (the owner hands over; the responder only from its draft); its draft and
     // picture are on it and nothing else; a frame is the size the owner saw an artifact at
-    if (o.type === 'message' && o.kind === 'addressed' && (typeof o.thread !== 'string' || o.to !== 'owner' || !['supervisor', 'planner', 'ticket'].includes(cls))) return "an addressed message goes to the owner, names its thread, and is a session's";
+    if (o.type === 'message' && o.kind === 'addressed' && (typeof o.thread !== 'string' || o.to !== 'owner' || !['supervisor', 'planner', 'ticket', 'responder'].includes(cls))) return "an addressed message goes to the owner, names its thread, and is a session's";
     if (o.type === 'message' && o.kind !== 'addressed' && (o.draft !== undefined || o.shot !== undefined)) return 'draft and shot are on an addressed message';
     if (o.type === 'thread' && o.frame !== undefined && !(isObj(o.subject) && o.subject.kind === 'artifact')) return "frame is on an artifact note's first line";
     if (o.type === 'turn' && o.routed_session !== undefined && cls !== 'owner') return "routed_session is on the owner's turns, with routed_to session";
@@ -2188,12 +2206,13 @@ function checkLine(o, file) {
 // schema walk for speed but never the integrity checks. A type or a field a newer kit wrote goes to
 // unknown instead (log-check says upgrade), never to errors: it grants nothing, since nothing here
 // reads it. Writers stay strict: appendLog runs checkLine on the line as given.
-function parseLines(text, file, { firstLine = 1, validate = true } = {}) {
+// skip: a line it says to leave out is never parsed (threadLog's), and the rest keep their numbers.
+function parseLines(text, file, { firstLine = 1, validate = true, skip = null } = {}) {
   const lines = [];
   const errors = [];
   const unknown = [];
   (text ?? '').split('\n').forEach((raw, i) => {
-    if (!raw.trim()) return;
+    if (!raw.trim() || skip?.(raw)) return;
     const n = i + firstLine;
     if (raw.length > LINE_MAX) return void errors.push(`${file}:${n}: longer than ${LINE_MAX} bytes`);
     let o;
@@ -2756,7 +2775,7 @@ function fetchMain(R = null) {
     if (f.status !== 0) die(`could not fetch origin ${b}: ${redactUrl(firstLine(f.err)) || `exit ${f.status}`}; refusing to judge against a stale main`);
     mainRefCache = undefined;
     settingsCache = undefined;
-    logCache = null;
+    dropLogCache();
     mainLogCache = undefined;
     mergeShaCache.clear();
     linkChangedCache.clear();
@@ -2961,7 +2980,7 @@ function appendLog(fields, by = logWriter()) {
     result = build(new Date(t).toISOString());
     fs.appendFileSync(target, result.text);
   });
-  logCache = null;
+  dropLogCache();
   return result.parsed;
 }
 
@@ -2980,19 +2999,120 @@ function logFileText(file) {
 }
 
 let logCache = null;
+// Every fold this process holds goes: readLog's and threadLog's (a write, a fetch, a wait for a picture)
+function dropLogCache() { logCache = threadLogCache = null; }
 function readLog() {
   if (logCache) return logCache;
   // folds, not calls: wait's trace counts them (kit-594)
   readLog.reads = (readLog.reads ?? 0) + 1;
+  return (logCache = foldLog());
+}
+// What a thread command reads (show, reply, say, working, list --waiting): threads, turns, questions
+// and messages (handoffs, marks and the replies that close them), and nothing else. Every log file is
+// read and merged as readLog reads it (or its parse kept, below), but a line the kit wrote of another
+// type is skipped before it is parsed, so these objects fold exactly as in readLog's: the fold builds each from its own id's
+// lines alone, and only a goal's lines read another type's. A command that needs another type still
+// calls readLog. The full fold when one is made already, which holds these too.
+const THREAD_TYPES = ['thread', 'turn', 'question', 'message'];
+let threadLogCache = null;
+const threadLog = () => logCache ?? (threadLogCache ??= foldLog(threadSkips));
+// A line threadLog leaves unparsed: one that starts as appendLog writes every line ({"v":1,"id":…,
+// "type":…), of another type, with an id none of THREAD_TYPES could share (theirs start t-, u-, q-, m-;
+// a ticket or feature id may too, and so is kept), and with no "id" or "type" key after those (JSON
+// keeps a repeated key's last value) nor a \u escape (which could spell either). Anything else is parsed.
+const THREAD_SKIP = /^\{"v":1,"id":"([^"\\]*)","type":"([a-z]+)",/;
+function threadSkips(raw) {
+  const m = THREAD_SKIP.exec(raw);
+  if (!m || THREAD_TYPES.includes(m[2]) || /^[tuqm]-/.test(m[1])) return false;
+  const rest = raw.slice(m[0].length);
+  return !rest.includes('"id"') && !rest.includes('"type"') && !raw.includes('\\u');
+}
+// threadLog's parse of each log file, kept across processes in run/cache/thread-lines.json, so a
+// thread command parses only what was written since (a reply appends a line or two to one file). An
+// entry stands while its file's checkout copy (size and mtime) and main's blob of it are as they
+// were, and its live copy is either as it was too (nothing read) or starts with exactly the bytes
+// parsed before (their hash): logs are append-only (appendLog only appends, catches a file up with a
+// copy that extends it, or cuts a half-written line, which shortens it), so then only the lines after
+// them are parsed. That holds only where the live file was the whole text (logFileText's merge gave
+// it unchanged); any other change, an edit anywhere in what was parsed among them, reads the file
+// again. The store is keyed by this kit's code and schema, which decide what a parse keeps, and one
+// whose entries aren't the shape this writes is no store. A cache of parsing, never a record:
+// deleting it costs one slow read. Written whole (a temp file renamed, removed if the write fails)
+// when a file was read in full, or when the lines appended since it was written pass LINES_REWRITE
+// (parsing a few new lines again costs less than writing the store); never by the box operator,
+// which only reads. The file is the machine user's, like run/log itself: anything running as that
+// user could write lines into either.
+const threadLinesFile = () => path.join(runDir, 'cache', 'thread-lines.json');
+const LINES_REWRITE = 256 * 1024;
+let threadLinesKit = null;
+const threadLinesKitKey = () => (threadLinesKit ??= sha256(Buffer.concat([fs.readFileSync(fileURLToPath(import.meta.url)), Buffer.from(JSON.stringify(SCHEMA))])));
+// A kept entry as threadParsed writes one for file f: its keys, its parse (each line a log line of
+// f's, each error and set-aside a string) and, where it may grow, the size, hash and newline count
+const keptEntry = (e, f) => isObj(e) && typeof e.d === 'string' && typeof e.l === 'string'
+  && Array.isArray(e.lines) && e.lines.every((l) => isObj(l) && ['id', 'type', 'op', 'at', 'by'].every((k) => typeof l[k] === 'string') && l.__file === f && Number.isSafeInteger(l.__line))
+  && Array.isArray(e.errors) && e.errors.every((x) => typeof x === 'string') && Array.isArray(e.unknown) && e.unknown.every((x) => typeof x === 'string')
+  && (e.size === undefined || (Number.isSafeInteger(e.size) && Number.isSafeInteger(e.nl) && typeof e.hash === 'string'));
+// Each file's parse for threadLog (skip), from the store where it stands, else read; null when main's
+// blobs can't be listed (then nothing is kept).
+function threadParsed(names, skip) {
+  const atMain = projectInRepo && !!mainRef();
+  const blobs = atMain ? gitTreeIds(mainSha(), [`${projectRel}/log`]) : new Map();
+  if (!blobs) return null;
+  // every key before any read: a line written between them is read again next time, never missed
+  const st = (p) => { try { const x = fs.statSync(p); return `${x.size}:${x.mtimeMs}`; } catch { return '-'; } };
+  const keys = new Map([...names].map((f) => [f, { d: `${st(path.join(durableLogDir(), f))}|${blobs.get(`${projectRel}/log/${f}`)?.oid ?? '-'}`, l: isPlanFile(f) ? '-' : st(path.join(liveLogDir(), f)) }]));
+  let kept = {};
+  try { const j = readJson(threadLinesFile()); if (j?.v === 1 && j.kit === threadLinesKitKey() && isObj(j.files) && Object.entries(j.files).every(([f, e]) => keptEntry(e, f))) kept = j.files; } catch {}
+  const liveBytes = (f) => { const p = path.join(liveLogDir(), f); return fs.existsSync(p) && fs.statSync(p).isFile() ? fs.readFileSync(p) : null; };
+  const newlines = (t) => t.split('\n').length - 1;
+  const files = {};
+  let changed = Object.keys(kept).some((f) => !names.has(f));
+  let appended = 0;
+  const read = [];
+  for (const f of names) {
+    const k = keys.get(f);
+    const e = Object.hasOwn(kept, f) && kept[f].d === k.d ? kept[f] : null;
+    if (e && e.l === k.l) { files[f] = e; continue; }
+    if (e?.size !== undefined && k.l !== '-') {
+      const b = liveBytes(f);
+      if (b && b.length >= e.size && b[b.length - 1] === 10 && sha256(b.subarray(0, e.size)) === e.hash) {
+        const tail = b.subarray(e.size).toString('utf8');
+        const r = parseLines(tail, f, { validate: false, skip, firstLine: e.nl + 1 });
+        files[f] = { d: k.d, l: k.l, size: b.length, hash: sha256(b), nl: e.nl + newlines(tail), lines: [...e.lines, ...r.lines], errors: [...e.errors, ...r.errors], unknown: [...e.unknown, ...r.unknown] };
+        appended += b.length - e.size;
+        continue;
+      }
+    }
+    read.push(f);
+  }
+  // main's copy of every file read in one git call, not one each
+  if (atMain && read.length) prefetchAt(mainSha(), read.map((f) => `${projectRel}/log/${f}`));
+  for (const f of read) {
+    const b = isPlanFile(f) ? null : liveBytes(f);
+    const live = b === null ? null : b.toString('utf8');
+    const text = mergeLogText(live, durableText(f));
+    const r = parseLines(text, f, { validate: false, skip });
+    // the live file was the whole text (it holds the checkout's copy), whole lines: what is appended to it is all that's new
+    const grows = live !== null && text === live && (live === '' || live.endsWith('\n'));
+    files[f] = { ...keys.get(f), ...(grows ? { size: b.length, hash: sha256(b), nl: newlines(live) } : {}), lines: r.lines, errors: r.errors, unknown: r.unknown };
+    changed = true;
+  }
+  if ((changed || appended > LINES_REWRITE) && process.env.DEVTEAM_ROLE !== 'operator') {
+    try { writeJsonAtomic(threadLinesFile(), { v: 1, kit: threadLinesKitKey(), files }); } catch { try { fs.rmSync(`${threadLinesFile()}.${process.pid}.tmp`, { force: true }); } catch {} }
+  }
+  return files;
+}
+function foldLog(skip = null) {
   const names = new Set();
   for (const d of [liveLogDir(), durableLogDir()]) if (fs.existsSync(d)) for (const f of fs.readdirSync(d)) if (f.endsWith('.jsonl')) names.add(f);
   const lines = [];
   const errors = [];
   const unknown = [];
+  const kept = skip ? threadParsed(names, skip) : null;
   // main's copy of every file in one git call, not one each
-  if (projectInRepo && mainRef()) prefetchAt(mainSha(), [...names].map((f) => `${projectRel}/log/${f}`));
+  if (!kept && projectInRepo && mainRef()) prefetchAt(mainSha(), [...names].map((f) => `${projectRel}/log/${f}`));
   for (const f of [...names].sort()) {
-    const r = parseLines(logFileText(f), f, { validate: false });
+    const r = kept ? kept[f] : parseLines(logFileText(f), f, { validate: false, skip });
     lines.push(...r.lines);
     errors.push(...r.errors);
     unknown.push(...r.unknown);
@@ -3001,7 +3121,7 @@ function readLog() {
   // each type's objects in the fold's order, so a lookup by type doesn't scan every object
   const byType = new Map();
   for (const o of objects.values()) { if (!byType.has(o.type)) byType.set(o.type, []); byType.get(o.type).push(o); }
-  return (logCache = { lines, objects, errors, ignored, unknown, byType });
+  return { lines, objects, errors, ignored, unknown, byType };
 }
 // What readLog folds, as one string: main's sha (the durable log is read at it, so a merge or a fetch
 // that moves main changes it with no file in the checkout changed) and each log file's name, size and
@@ -3346,7 +3466,7 @@ function applyGoalOrder(ids, by, approved = null) {
   for (const p of plan) appendLog({ type: 'goal', op: 'set', id: p.id, priority: p.priority, ...(approved ? { approved } : {}) }, by);
   const title = (id) => goals.find((g) => g.id === id)?.title ?? id;
   appendLog({ type: 'act', class: by === 'owner' ? 'goal-order' : 'goal-change', what: `${approved ? `applied ${approved}: ` : ''}put the goals in order: ${ids.map((id, i) => `${i + 1}. ${title(id)}`).join(', ')}${plan.length > ids.length ? '; the rest after them, in their order' : ''}`, refs: plan.map((p) => p.id), reversible: true, ...(approved ? { approved_by: approved } : {}) }, by);
-  logCache = null;
+  dropLogCache();
   return ids.map((id, i) => `${i + 1} ${id} ${title(id)}`).join('\n');
 }
 
@@ -6216,6 +6336,11 @@ function graphEdit(type, idRe) {
   if (type === 'ticket' && RESERVED_LINKS.includes(body.component)) die(`component "${body.component}" is reserved (reserved: ${RESERVED_LINKS.join(', ')}): home is the repo that holds the kit, devteam the kit's own files; plan the ticket under another component`);
   // a mistyped feature can't be corrected afterwards (a ticket's feature is fixed), so it's caught here
   if (type === 'ticket' && sub === 'add' && by === 'supervisor' && body.feature !== CHORES && logGet(body.feature)?.type !== 'feature') die(`no feature "${body.feature}" (devteam.mjs feature add, or the feature's id as the log has it)`);
+  // a ticket's from cites a lesson only as this log has it: a k- id names a knowledge record here (kit-1083)
+  if (type === 'ticket' && Array.isArray(body.from)) {
+    const gone = [...new Set(body.from.filter((x) => typeof x === 'string' && x.startsWith('k-') && logGet(x)?.type !== 'knowledge'))];
+    if (gone.length) die(`from: ${gone.join(', ')} ${gone.length === 1 ? 'names' : 'name'} no knowledge record in this log (a lesson from elsewhere: record it here first (knowledge add), then cite that id)`);
+  }
   // a held body is held to ticket hold's rule (holdCause): a cause, a date in range, no wait on itself
   if (type === 'ticket') {
     // the fold ranks a planner's held below the supervisor's and the owner's, as ticket hold refuses
@@ -8038,7 +8163,7 @@ function worldFileFails(base, sha, approved, act, what = 'merge --approved') {
     if (twins.length) { fails.push(`${twins.map((t) => says(t, rel)).join('; ')}: ${words} is one file, and the owner's; remove it`); continue; }
     if (before === after) continue;
     if (template && before === null && (git(['show', `${sha}:${rel}`]) ?? '').trim() === template.trim()) continue;
-    if (!approved) { fails.push(`changes ${rel}: ${words} is the owner's, so the owner's answer is needed: ask --class ${cls} --reasons owner-only --recommendation "…" with a link to the draft, then --approved <qid>`); continue; }
+    if (!approved) { fails.push(`changes ${rel}: ${words} is the owner's, so the owner's answer is needed: ask --class ${cls} --reasons owner-only --recommendation "…" --from <id> with a link to the draft, then --approved <qid>`); continue; }
     const q = ownerAnswer(approved, what);
     if (q.class !== cls) { fails.push(`${approved} is a ${q.class ?? 'classless'} question; changing ${rel} needs an answered ${cls} question`); continue; }
     // the two newer classes name their one chore (ask requires it): no other PR lands their file
@@ -10877,8 +11002,9 @@ function cmdAsk() { out(askLine().id); }
 // this one would get against itself (on a small project, words only this one has weigh most). A
 // rule the owner gave for this class settles it (decide --approved k-…); any other rule,
 // and every earlier answer, is for the recommendation and approves nothing. The kit's own wordings
-// (goal-met, registry attestations, reviews, goal approvals) are alike by design and skipped.
-const KIT_WORDED = (cls, kind) => ['goal-met', 'registry-attest'].includes(cls) || ['review', 'goal-approval'].includes(kind);
+// (goal-met, registry attestations, reviews, goal approvals, the stuck-work digest) are alike by
+// design and skipped.
+const KIT_WORDED = (cls, kind) => ['goal-met', 'registry-attest', 'stuck-work'].includes(cls) || ['review', 'goal-approval'].includes(kind);
 // A decision the owner has made is never put to them again (supervisor.md §6): ask refuses a
 // question as close as those above to one the owner answered (their own line, bound to the question
 // as asked; never a default or an open one) about the same work: a ticket or incident both name, or
@@ -11043,10 +11169,21 @@ function asksGoalApproval({ goal, kind, question, choices, options, recommendati
 // lift from a clause of that turn (owner_said as the raw slice), all checked by cmdThread first.
 function askLine({ thread, about } = {}) {
   supervisorOnly('ask');
+  // --from (kit-1084): the one log record this question came from, checked before anything is written
+  const from = (() => {
+    if (flags.from === undefined) return undefined;
+    const v = flagStr('from')?.trim();
+    if (!v) die('--from needs the id of the record it came from');
+    if (!new RegExp(SCHEMA['x-id'].pattern).test(v)) die(`--from ${v} is not a log record id`);
+    if (!logGet(v)) die(`--from ${v}: no record ${v} in the log`);
+    return v;
+  })() ?? about?.about_turn;
   if (!about) for (const k of ['turn', 'seen-turn', 'at']) if (flags[k] !== undefined) die(`ask --${k}: a question about the owner's turn is asked in its thread: thread ask <t-id> --turn <u-id>`);
   // a goal-met question's words are the kit's (below)
   let q = ownerText(flagStr('question') ?? (flagStr('class') === 'goal-met' ? null : die('ask needs --question')));
   const cls = flagStr('class') ?? null;
+  // the stuck-work digest is the kit's word to the owner over the supervisor's head: only metrics writes it
+  if (cls === STUCK_CLASS) die(`--class ${STUCK_CLASS} is the kit's own question (metrics asks it, and withdraws it once nothing is stuck); act on what it lists instead`);
   // A question in the owner-only class one-way-door is a one-way door: left without --kind it is
   // asked as one, and asked as another kind it is refused, so the owner's answer is the one-way-door
   // answer approve-plan and the plan review cite (and never re-asked as one), and the kind's own
@@ -11500,13 +11637,18 @@ function askLine({ thread, about } = {}) {
   // a recurring-edit question is its exact change, not its words: one pending question per job
   // and "main already has exactly this" (above) say when it may be asked again
   if (cls !== 'recurring-edit') try { newBecause = askLikeWarnings({ text: textOf(q, flagStr('context'), flagStr('recommendation'), [].concat(jsonFlag('choices') ?? []).map((c) => c?.label)), question: q, cls, kind, about: { goal: flagStr('goal'), ticket: flagStr('ticket'), blocks, secrets, links, sensor: flagStr('sensor') }, newBecause: newBecause?.trim() }); } catch (e) { warn(`the check for earlier answers failed (${e.message}); the question is asked anyway`); }
+  // rung (c), the decisions about objectives and strategy: these say where they came from (kit-1084)
+  const rungC = ['strategy', 'strategy-change', 'self-change', 'exterior-change', 'priority-change'].includes(cls) || !!orderAsked;
+  // read before the no-from refusal, so a bad --change is refused for itself (kit-1088)
+  const qChange = orderAsked ? { order: orderAsked } : recurringChange ?? goalChangeFlag(cls);
+  if (rungC && !from) die("no --from: where this question came from is unknown; name the owner's turn, the relayed-ask record or the record it came from (--from <id>)");
   return appendLog({
     type: 'question', kind, class: cls ?? undefined, scope: scope ?? undefined, ticket: flagStr('ticket'), re: flagStr('re'), sensor: flagStr('sensor'), remediation: remediationPin ?? undefined, remediation_entries: remediationEntries, owner_said: ownerSaid ?? undefined, new_because: newBecause?.trim() || undefined, question: q, context: kind === 'goal-approval' ? [ownerText(flagStr('context')), forecastText(logGet(flagStr('goal')), goalForecast(logGet(flagStr('goal')))), registryAttestText(logGet(flagStr('goal')))].filter(Boolean).join('\n\n') : orderAsked ? [context, goalOrderText(orderAsked)].filter(Boolean).join('\n\n') : context,
-    rule_scope: flagStr('rule-scope'), goal: flagStr('goal'), change: orderAsked ? { order: orderAsked } : recurringChange ?? goalChangeFlag(cls), options: flags.options === undefined ? [] : listFlag('options'), choices: goalMet ? GOAL_MET_CHOICES : cls === 'recurring-edit' ? [{ label: 'Yes' }, { label: 'No' }] : jsonFlag('choices'), met: goalMet ? { basis: goalMet.basis, reading: goalMet.reading } : undefined, links, recommendation: recommendation || undefined, confidence: flagNum('confidence'), default: def ?? undefined, no_default: noDefault,
+    rule_scope: flagStr('rule-scope'), goal: flagStr('goal'), change: qChange, options: flags.options === undefined ? [] : listFlag('options'), choices: goalMet ? GOAL_MET_CHOICES : cls === 'recurring-edit' ? [{ label: 'Yes' }, { label: 'No' }] : jsonFlag('choices'), met: goalMet ? { basis: goalMet.basis, reading: goalMet.reading } : undefined, links, recommendation: recommendation || undefined, confidence: flagNum('confidence'), default: def ?? undefined, no_default: noDefault,
     deadline: def ? deadlineAt ?? new Date(Date.now() + loadSettings().question_default_after_hours * 3600000).toISOString() : undefined,
     blocks, ...rating, settles: settles.length ? settles : undefined, settles_if: settles.length ? flagStr('settles-if') : undefined,
     approves: approves.length ? approves : undefined, evidence, note: flagStr('note'), secrets, review, thread,
-    about_turn: about?.about_turn, seen: about?.seen, owner_said_turn: about?.owner_said_turn, owner_said_at: about?.owner_said_at,
+    about_turn: about?.about_turn, seen: about?.seen, owner_said_turn: about?.owner_said_turn, owner_said_at: about?.owner_said_at, from,
     why_asked: { rung: onLadder ? rungFor(cls, scope) : undefined, ceiling: onLadder ? L.classes[cls].ceiling : undefined, reasons },
   }, 'supervisor');
 }
@@ -11848,7 +11990,7 @@ function resolveQuestionThreads(qid, answer, by, { turn = null } = {}) {
     if (Buffer.byteLength(text) > LINE_MAX) errs.push(`the line is over ${LINE_MAX} bytes`);
     return errs.length ? errs.join('; ') : null;
   };
-  logCache = null;
+  dropLogCache();
   const ref = `question:${qid}`;
   const open = threadViews(readLog().objects).filter((v) => v.status === 'open' && v.subject?.kind === 'item' && v.subject.ref === ref && (!turn || v.id === turn.thread));
   for (const v of open) {
@@ -11859,7 +12001,7 @@ function resolveQuestionThreads(qid, answer, by, { turn = null } = {}) {
     const why = (UNSAFE_TEXT.test(outcome) ? 'the outcome is not one line of plain text' : Buffer.byteLength(outcome) > OUTCOME_MAX ? `the outcome is over ${OUTCOME_MAX} bytes` : null) ?? lines.map(([f, w]) => refusal(f, w)).find(Boolean);
     if (why) { warn(`${v.id} stays open (${why}); ${qid} is answered, so ${turn ? 'propose it yourself (thread ready)' : 'resolve it by hand (thread resolve)'}`); continue; }
     // still open as it is written: a resolve since the read is the owner's, and stands
-    logCache = null;
+    dropLogCache();
     if (logGet(v.id)?.status === 'resolved') continue;
     // a thrown file error (die exits, and isn't caught) is a warning too: the answer stands
     try { for (const [f, w] of lines) appendLog(f, w); } catch (e) { warn(`${v.id}: its lines were not all written (${e.code ?? e.message}); ${qid} is answered, so check the thread (thread show ${v.id}) and ${turn ? 'propose it yourself (thread ready)' : 'resolve it by hand (thread resolve)'}`); continue; }
@@ -11872,7 +12014,7 @@ function cmdWithdraw() {
   const [id] = positional;
   if (!id) die('usage: withdraw <qid> [--reason r]');
   supervisorOnly('withdraw');
-  openQuestion(id);
+  if (openQuestion(id).class === STUCK_CLASS) die(`${id} is the kit's stuck-work digest: it is withdrawn by itself once nothing it lists is stuck; move that work instead`);
   appendLog({ type: 'question', op: 'set', id, status: 'withdrawn', reason: flagStr('reason') }, 'supervisor');
   appendLog({ type: 'act', decision: citing(), class: 'withdraw-question', what: `withdrew ${id}${flagStr('reason') ? `: ${flagStr('reason')}` : ''}`, refs: [id], reversible: true }, 'supervisor');
   out(`withdrew ${id}`);
@@ -12058,7 +12200,7 @@ function threadLineProblems(o) {
   }
   if (o.type === 'thread') {
     if (isObj(o.handed)) {
-      if (o.handed.to === 'owner' || o.handed.to === 'responder') errs.push('thread.handed.to is a session (supervisor, plan-<feature> or a ticket)');
+      if (o.handed.to === 'owner') errs.push('thread.handed.to is a session (supervisor, the responder, plan-<feature> or a ticket)');
       iso('handed.at', o.handed.at);
     }
     if (isObj(o.unready)) {
@@ -12125,7 +12267,8 @@ function threadViews(objects) {
   const gone = (name) => { if (!standing.has(name)) standing.set(name, !draftWorktree(name) && missing(name)); return standing.get(name); };
   return [...objects.values()].filter((o) => o.type === 'thread').map((t) => {
     let v = threadView(t, (turns.get(t.id) ?? []).sort(byTime), (asked.get(t.id) ?? []).sort(byTime), (marks.get(t.id) ?? []).sort(byTime));
-    if (v.status === 'open' && v.subject?.kind === 'artifact' && v.handed && !v.check && v.handed.to !== 'supervisor' && gone(v.handed.to)) {
+    // the responder draws in no worktree of its name (its draft is chore-artifact-<slug>): never gone here
+    if (v.status === 'open' && v.subject?.kind === 'artifact' && v.handed && !v.check && v.handed.to !== 'supervisor' && v.handed.to !== 'responder' && gone(v.handed.to)) {
       // waiting as for a note handed to the supervisor: its reply or the responder's, not the gone session's own words
       v = { ...v, with: 'supervisor', waiting: v.turns.some((u) => u.by !== 'owner' && u.writer !== v.handed.to && u.at > v.handed.at) ? 'session' : 'supervisor' };
     }
@@ -12158,8 +12301,8 @@ function threadView(t, ts, qs, ms = []) {
   const open = status === 'open';
   const art = isObj(t.subject) && t.subject.kind === 'artifact';
   const lastWord = [...turns.filter((u) => u.by === 'owner').map((u) => u.at), ...t.updates.filter((u) => u.status !== undefined).map((u) => u.at)].sort().pop() ?? '';
-  // handed: the owner's newest hand-over to a session, while no word of theirs came after it
-  const handLine = t.updates.filter((u) => u.by === 'owner' && isObj(u.handed) && typeof u.handed.to === 'string' && /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/.test(u.handed.to) && u.handed.to !== 'owner' && u.handed.to !== 'responder').pop();
+  // handed: the owner's newest hand-over to a session (the responder's too: a main copy's notes), while no word of theirs came after it
+  const handLine = t.updates.filter((u) => u.by === 'owner' && isObj(u.handed) && typeof u.handed.to === 'string' && /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/.test(u.handed.to) && u.handed.to !== 'owner').pop();
   const handed = open && handLine && handLine.at > lastWord ? { to: handLine.handed.to, at: handLine.at } : null;
   // the supervisor's newest withdrawal; a mark before it no longer counts
   const unreadyLine = t.updates.filter((u) => u.by === 'supervisor' && isObj(u.unready) && typeof u.unready.reason === 'string').pop() ?? null;
@@ -12189,7 +12332,7 @@ function threadView(t, ts, qs, ms = []) {
     first_reply_ms: firstReply ? Date.parse(firstReply.at) - Date.parse(firstOwner.at) : null,
   };
 }
-const threadViewOf = (id) => threadViews(readLog().objects).find((x) => x.id === id) ?? null;
+const threadViewOf = (id, objects = readLog().objects) => threadViews(objects).find((x) => x.id === id) ?? null;
 // How a pane line names a subject: its kind and stable id, never its title or capture, which may be
 // page-written; a preview's route is page-written too, and the supervisor reads it in thread show.
 function subjectWords(s) {
@@ -12205,15 +12348,17 @@ const subjectIds = (s) => (!isObj(s) ? [] : s.kind === 'item' && SUBJECT_REF.tes
 // An owner turn, typed into the supervisor's pane when it has one (as nudgeSupervisor does), or into
 // the pane given (the responder's, kit-104), as one
 // line: a newline typed with send-keys -l would press Enter mid-message, and a control character
-// would reach the agent's terminal. The first 300 bytes of the words, then …. True once typed; 'kept' on an
-// artifact note.
+// would reach the agent's terminal. The first OWNER_TURN_TYPED bytes of the words, then …; words that
+// fit are marked (whole), so the agent can answer from the line and skip thread show (supervisor.md
+// §13): about two turns in five fit. True once typed; 'kept' on an artifact note.
+const OWNER_TURN_TYPED = 300;
 function deliverOwnerTurn(t, text, files, pane = supervisorTarget()) {
   // on an artifact note it goes to nobody: Hand over is how it reaches a session
   if (t.subject?.kind === 'artifact') return 'kept';
   const { target, problem } = resolvePane(pane);
   if (problem) return false;
   const flat = text.replace(UNSAFE_TEXT_ALL, ' ').replace(/\s+/g, ' ').trim();
-  const said = Buffer.byteLength(flat) > 300 ? `${capBytes(flat, 300)}…` : flat;
+  const said = Buffer.byteLength(flat) > OWNER_TURN_TYPED ? `${capBytes(flat, OWNER_TURN_TYPED)}…` : `${flat} (whole)`;
   return typeInto(target, `[devteam thread ${t.id} from owner${subjectWords(t.subject)}] ${said} — devteam.mjs thread show ${t.id}${droppedWords(files)}`, droppedPaths(files));
 }
 // Never "supervisor's pane" (the page reads that as typed) nor "recorded and held" for a turn no
@@ -12284,7 +12429,7 @@ const turnText = (words) => {
 // The owner's thread verbs, refused in the supervisor's own pane with what it does instead.
 const threadOwner = () => ownerWriter('reply with thread reply');
 function threadOpen(id, by) {
-  const t = logGet(id ?? '');
+  const t = threadLog().objects.get(id ?? '') ?? null;
   if (t?.type !== 'thread') die(`no thread ${id ?? '(none given)'} (devteam.mjs thread list)`);
   if (t.status === 'resolved') die(by === 'owner' ? `${t.id} is resolved; reopen it first (thread reopen ${t.id} "<words>")` : `${t.id} is resolved: the owner closed it, and a reply goes nowhere until they reopen it`);
   return t;
@@ -12547,9 +12692,10 @@ function cmdThread() {
     if (isObj(s) && s.kind === 'item' && typeof s.ref === 'string' && SUBJECT_REF.test(s.ref)) {
       on.add(s.ref);
       const k = s.ref.slice(0, s.ref.indexOf(':'));
-      const o = objects.get(s.ref.slice(k.length + 1));
+      // a ticket and its feature are no thread types (threadLog): read from the whole log
+      const o = (k === 'ticket' ? readLog().objects : objects).get(s.ref.slice(k.length + 1));
       if (k === 'question' && o?.type === 'question' && typeof o.goal === 'string') on.add(`goal:${o.goal}`);
-      if (k === 'ticket' && o?.type === 'ticket') for (const g of objects.get(o.feature)?.goals ?? []) on.add(`goal:${g}`);
+      if (k === 'ticket' && o?.type === 'ticket') for (const g of readLog().objects.get(o.feature)?.goals ?? []) on.add(`goal:${g}`);
     }
     for (const u of logTurns(t.id, objects)) {
       for (const r of Array.isArray(u.refs) ? u.refs : []) on.add(r);
@@ -12564,7 +12710,7 @@ function cmdThread() {
     if (owedTurns(t.id, objects).some((o) => !['ticket', 'planner'].includes(writerClass(by)) || answersTurn(o, by))) return;
     // the responder's open promise there (pendingOpen, kit-104): the supervisor's to take over; the
     // responder's to keep, as a follow-up of that turn, held to the subject as a --re one is (task-3 F1)
-    const promise = by === 'owner' ? null : pendingOpen(logTurns(t.id, objects), t);
+    const promise = by === 'owner' ? null : pendingOpen(logTurns(t.id, objects), t, objects);
     if (promise && by === 'supervisor') return;
     if (promise && by === 'responder' && !re) { re = promise.id; if (implied) implied.re = re; }
     // an open handoff to the supervisor for this thread, as kit-104 reads one (openHandoffs: not settled
@@ -12680,7 +12826,7 @@ function cmdThread() {
   if (streamed && flags.part !== undefined && flags['after-parts'] !== undefined) die('--part or --after-parts: a part, or the turn after the parts, never both');
   // the newest owner turn, by the log's own writers, and whether the caller may respond to it (as thread working)
   const ownerTurnOf = (t, by) => {
-    const ts = [...readLog().objects.values()].filter((o) => o.type === 'turn' && o.thread === t.id).sort(byTime);
+    const ts = [...threadLog().objects.values()].filter((o) => o.type === 'turn' && o.thread === t.id).sort(byTime);
     const turn = ts.filter((u) => u.created_by === 'owner').pop();
     if (!turn) die(`${t.id} has no owner turn yet: nothing to respond to`);
     const last = ts[ts.length - 1];
@@ -12736,16 +12882,16 @@ function cmdThread() {
     for (const r of refs) if (!TURN_REF.test(r) || Buffer.byteLength(r) > 120) die(`--refs ${r}: each is <type>:<id> (goal:g-…, ticket:checkout-04, act:a-…, question:q-…), at most 120 bytes`);
     // a question named must be one in the log: a reply showing a question that isn't there shows
     // nothing (d-20261121-072341505-supervisor, final-16b B4)
-    for (const r of refs) if (r.startsWith('question:') && logGet(r.slice('question:'.length))?.type !== 'question') die(`--refs ${r} names no question in the log: name one asked (questions --json), or leave it out`);
+    for (const r of refs) if (r.startsWith('question:') && threadLog().objects.get(r.slice('question:'.length))?.type !== 'question') die(`--refs ${r} names no question in the log: name one asked (questions --json), or leave it out`);
     const files = early ?? filesFlag();
-    const objects0 = by === 'owner' ? null : readLog().objects;
+    const objects0 = by === 'owner' ? null : threadLog().objects;
     const re = by === 'owner' ? undefined : reOf(t, by, objects0);
     const off = by === 'owner' ? undefined : offSubjectFlag();
     const noAsk = by === 'supervisor' || by === 'responder' ? noAskFlag() : undefined;
     // words at the encoded cap fit a line alone, not always with eight links or ten files: the line
     // as appendLog will build it, checked here so the refusal says what to do about it
     // the owner's turn is routed before its line is written (kit-104), and the size check sees the route
-    const route = by === 'owner' ? responderRoute(t) : null;
+    const route = by === 'owner' ? responderRoute(t, routeObjects(t.subject)) : null;
     const line = { type: 'turn', thread: t.id, text: words, refs: refs.length ? refs : undefined, files, pending: by !== 'owner' && flags.pending ? true : undefined, ...(route ? routedFields(route) : {}), re, off_subject: off, no_ask: noAsk };
     if ((refs.length || line.pending || re || off || noAsk) && !lineFits(line, by)) die('That reply is too long with its links; shorten it.');
     if (files && !lineFits(line, by)) die(FILES_TOO_LONG);
@@ -12753,15 +12899,17 @@ function cmdThread() {
     // long name is refused here, saying so, rather than at the log's line limit
     if (!files && by === 'owner' && envPerson() && !lineFits(line, by)) die(PERSON_TOO_LONG);
     if (by !== 'owner') {
-      const objects = readLog().objects;
+      const objects = threadLog().objects;
       if ((by === 'responder' || session) && !flags.anyway && supervisorAnswered(t.id, objects, by)) die(`the supervisor has answered this (thread show ${t.id}): reply only to add something new, with --anyway`);
       // every ask of the owner is an Inbox question, linked to this thread (supervisor.md §6): a reply
       // whose words ask the owner something no question holds is refused, saying what to do.
       // --no-ask "<why>" lets through words that read as an ask and aren't one ("Anything else?")
       if (by === 'supervisor' || by === 'responder') {
         // a question shown covers an ask only while it is open, or when it was asked in this thread
-        const qs = new Map(questions().map((q) => [q.id, q]));
-        const shown = refs.filter((r) => r.startsWith('question:')).map((r) => r.slice('question:'.length)).filter((q) => qs.get(q)?.status === 'open' || qs.get(q)?.thread === t.id);
+        // the Inbox's questions are read (the whole log) only when the reply shows one
+        const named = refs.filter((r) => r.startsWith('question:')).map((r) => r.slice('question:'.length));
+        const qs = new Map(named.length ? questions().map((q) => [q.id, q]) : []);
+        const shown = named.filter((q) => qs.get(q)?.status === 'open' || qs.get(q)?.thread === t.id);
         const left = noAsk ? [] : unfiledOwnerAsks(words, shown);
         if (left.length) die(`this reply asks the owner ${left.length === 1 ? 'something' : `${left.length} things`} no Inbox question holds, and ${UNFILED_ASKS_WHY}:\n${left.slice(0, 8).map((l) => `  - ${l}`).join('\n')}\n${by === 'responder' ? `Hand ${left.length === 1 ? 'it' : 'them'} to the supervisor to ask here (send supervisor "…" --kind handoff --thread ${t.id}): only it asks the owner` : `Ask ${left.length === 1 ? 'it' : 'each'} here with thread ask ${t.id} --question "…" (an Inbox question that links back to this thread), or decide what is your call and say what you decided`}; show one already asked with --refs question:<q-id> or its q-… id in the line; or, when the words ask nothing the owner must answer, --no-ask "<why>"`);
       }
@@ -12775,8 +12923,8 @@ function cmdThread() {
       // work over: the responder's follow-up is refused after it (final-3 F2, final-3b F1)
       if (by === 'supervisor') {
         const ts = logTurns(t.id, objects);
-        const p = pendingOpen(ts, objects.get(t.id));
-        if (p && !pendingOpen([...ts, { created_by: 'supervisor', created_at: nowIso() }], objects.get(t.id))) process.stderr.write(`taking over ${p.id}: "${turnGist(p.text)}"\n`);
+        const p = pendingOpen(ts, objects.get(t.id), objects);
+        if (p && !pendingOpen([...ts, { created_by: 'supervisor', created_at: nowIso() }], objects.get(t.id), objects)) process.stderr.write(`taking over ${p.id}: "${turnGist(p.text)}"\n`);
       }
     }
     // every guard passed: the parts are taken under the lock just before the turn is written (kit-797)
@@ -12856,7 +13004,7 @@ function cmdThread() {
       let written = false;
       process.once('exit', () => { if (!written) for (const f of r.files) fs.rmSync(f, { force: true }); });
       // the picture takes seconds: the owner may have closed the thread meanwhile
-      logCache = null;
+      dropLogCache();
       const now = threadOpen(t.id, 'supervisor');
       if (shotAnswers(threadViewOf(t.id), now) !== answers) die(`${t.id} changed while its picture was taken (a new turn of the owner's, a hand-over or a mark): read it, then propose again`);
       appendLog({ type: 'thread', op: 'set', id: t.id, ready: { outcome, at: nowIso() }, shot: r.shot }, 'supervisor');
@@ -12955,7 +13103,7 @@ function cmdThread() {
     }
     const t = threadOpen(id, by);
     // the log's own writers, not the view's (which names every non-owner turn supervisor)
-    const ts = [...readLog().objects.values()].filter((o) => o.type === 'turn' && o.thread === t.id).sort(byTime);
+    const ts = [...threadLog().objects.values()].filter((o) => o.type === 'turn' && o.thread === t.id).sort(byTime);
     const turn = ts.filter((u) => u.created_by === 'owner').pop();
     if (!turn) die(`${t.id} has no owner turn yet: nothing to respond to`);
     // the owner's newest turn, or the caller's own reply after it (reply first, keep working); the
@@ -12967,9 +13115,9 @@ function cmdThread() {
     return out(`responding: ${t.id} (the owner's card says so until you reply; run this again every few minutes of longer work)`);
   }
   if (sub === 'show') {
-    const t = logGet(id ?? '');
+    const t = threadLog().objects.get(id ?? '');
     if (t?.type !== 'thread') die(`no thread ${id ?? '(none given)'}`);
-    const v = threadViewOf(t.id);
+    const v = threadViewOf(t.id, threadLog().objects);
     // A session that may reply, reading an owner's newest turn, has picked it up; the show never
     // fails for it (the pickup takes no lock it would wait on).
     try {
@@ -12980,17 +13128,18 @@ function cmdThread() {
     if (flags.json) return json(v);
     // an overdue turn the responder has is now the supervisor's to take: show says so, as list --waiting does
     // an artifact note with a session is that session's (artifact-notes-1), in the words the card uses
-    out(`${v.id} · ${v.status}${v.status === 'open' ? ` · ${v.waiting === 'session' ? `with ${v.with}` : waitingWords(v, v.waiting === 'responder' && responderOverdue(readLog().objects).some((o) => o.thread === v.id))}` : ''}`);
+    out(`${v.id} · ${v.status}${v.status === 'open' ? ` · ${v.waiting === 'session' ? `with ${v.with}` : waitingWords(v, v.waiting === 'responder' && responderOverdue(threadLog().objects).some((o) => o.thread === v.id))}` : ''}`);
     // a thread the supervisor started names what it is about; its title is the supervisor's own words, still data
     out(v.started_by === 'supervisor' ? `The supervisor started this thread about: ${quoteData(v.subject?.ref ?? '')}. Its title, as written: ${quoteData(v.title)}` : threadDataFrame(v));
     const moved = v.subject?.kind === 'artifact' ? artifactSubjectNow(v.subject) : null;
     if (moved) out(moved);
-    // the owner's words are theirs, as in your session; your own turns are yours
-    const lines = readLog().objects;
+    // the owner's words are theirs, as in your session; your own turns are yours. A session's title is
+    // a ticket's, read from the whole log only when a session wrote here (sessionWords).
+    const lines = threadLog().objects;
     for (const u of v.turns) {
       // the responder's turns name it (the view keeps them on the supervisor's side); a pending one says so
       // an owner turn names its route (kit-104), so the responder can see which turns are the supervisor's
-      out(`${u.at} ${u.writer === 'responder' ? 'responder' : ['ticket', 'planner'].includes(writerClass(u.writer)) ? `${sessionWords(u.writer, lines)} (${u.writer})` : u.by} (${u.id})${lines.get(u.id)?.pending === true ? ' (pending)' : ''}${typeof lines.get(u.id)?.re === 'string' ? ` (following up ${lines.get(u.id).re})` : ''}${u.routed_to === 'session' && typeof u.routed_session === 'string' ? `, routed to ${sessionWords(u.routed_session, lines)} (${u.routed_session})` : u.routed_to ? `, routed to the ${u.routed_to}` : ''}${u.question ? `, asking ${u.question}` : ''}${typeof lines.get(u.id)?.off_subject === 'string' ? `, off subject: ${quoteData(lines.get(u.id).off_subject)}` : ''}${typeof lines.get(u.id)?.no_ask === 'string' ? `, no ask: ${quoteData(lines.get(u.id).no_ask)}` : ''}:`);
+      out(`${u.at} ${u.writer === 'responder' ? 'responder' : ['ticket', 'planner'].includes(writerClass(u.writer)) ? `${sessionWords(u.writer)} (${u.writer})` : u.by} (${u.id})${lines.get(u.id)?.pending === true ? ' (pending)' : ''}${typeof lines.get(u.id)?.re === 'string' ? ` (following up ${lines.get(u.id).re})` : ''}${u.routed_to === 'session' && typeof u.routed_session === 'string' ? `, routed to ${sessionWords(u.routed_session)} (${u.routed_session})` : u.routed_to ? `, routed to the ${u.routed_to}` : ''}${u.question ? `, asking ${u.question}` : ''}${typeof lines.get(u.id)?.off_subject === 'string' ? `, off subject: ${quoteData(lines.get(u.id).off_subject)}` : ''}${typeof lines.get(u.id)?.no_ask === 'string' ? `, no ask: ${quoteData(lines.get(u.id).no_ask)}` : ''}:`);
       // its own line breaks, a tab as the space it stands for, and nothing else a terminal acts on
       // (an escape, a bidi override, a CR)
       out(u.text.replace(/\t/g, ' ').replace(UNSAFE_TEXT_ALL, (c) => (c === '\n' ? c : '')).split('\n').map((l) => `  ${l}`).join('\n'));
@@ -13003,17 +13152,17 @@ function cmdThread() {
     return;
   }
   if (sub === 'list') {
-    if (flags.with !== undefined && (typeof flags.with !== 'string' || !LINK_ID.test(flags.with) || ['owner', 'responder'].includes(flags.with))) die('--with <session>: supervisor, plan-<feature> or a ticket id');
+    if (flags.with !== undefined && (typeof flags.with !== 'string' || !LINK_ID.test(flags.with) || flags.with === 'owner')) die('--with <session>: supervisor, responder, plan-<feature> or a ticket id');
     if (flags.with !== undefined) for (const k of ['waiting', 'all', 'open', 'responder']) if (flags[k]) die(`--with lists a session's notes: it takes no --${k}`);
     if (flags.responder && !flags.waiting) die('--responder goes with --waiting: thread list --waiting --responder');
     if (flags.responder) {
-      const q = responderQueue();
+      const q = responderQueue(threadLog().objects);
       if (flags.json) return json(q);
       if (!q.length) return out('no turn is waiting on the responder');
       for (const x of q) out(`${x.turn} in ${x.thread} (${Math.max(0, Math.round((Date.now() - Date.parse(x.at)) / 60000))} min) "${turnGist(x.text)}"`);
       return;
     }
-    const objects = readLog().objects;
+    const objects = threadLog().objects;
     let vs = threadViews(objects).sort((a, b) => b.activity_at.localeCompare(a.activity_at));
     const row = (x, words) => `${x.id} [${x.status}${words ? `, ${words}` : ''}${x.started_by === 'supervisor' ? ', from the supervisor' : ''}] ${quoteData(x.title)}${x.subject ? ` (${(subjectWords(x.subject) || ` a ${x.subject.kind}`).trim()})` : ''} · ${plural(x.turns.length, 'turn')}${x.ready ? ' · proposed for resolving' : ''}`;
     if (flags.waiting) {
@@ -13028,7 +13177,7 @@ function cmdThread() {
       if (flags.json) return json(mine.map((x) => ({ ...x, handoff: handoffs.get(x.id) ?? null })));
       if (!mine.length) out('no thread is waiting on the supervisor');
       for (const x of mine) out(row(x, `waiting on the supervisor${handoffs.has(x.id) ? ` · handoff ${handoffs.get(x.id)}` : ''}`));
-      for (const x of theirs) out(row(x, x.waiting === 'session' ? `${sessionWords(x.with, objects)} has it` : waitingWords(x, late.has(x.id))));
+      for (const x of theirs) out(row(x, x.waiting === 'session' ? `${sessionWords(x.with)} has it` : waitingWords(x, late.has(x.id))));
       return;
     }
     // a session's notes: handed to it, not yet marked or resolved, the oldest hand-over first
@@ -14903,7 +15052,7 @@ const SHOTS_KEPT = 3;
 const SHOTS_RESOLVED_MS = 14 * 86400000;
 const SHOT_NAME = /^(\d{8}-\d{9})-(?:light|dark)\.png(?:\.tmp)?$/;
 function shotSweep(id, now) {
-  logCache = null;
+  dropLogCache();
   const { objects } = readLog();
   const views = new Map(threadViews(objects).map((v) => [v.id, v]));
   // one that can't be removed stops none of the rest
@@ -15370,8 +15519,18 @@ function artifactNoteSet(slug, at = 'main') {
     .filter((v) => v.status === 'open' && v.subject?.kind === 'artifact' && v.subject.slug === slug && here(v.subject))
     .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
 }
-// Who takes the notes placed at `at`: the planner or the ticket whose worktree it is, else the supervisor.
-const artifactRecipient = (at) => ((PLAN_WRITER.test(at) || tickets().has(at)) && draftWorktree(at) ? at : 'supervisor');
+// Who takes the notes placed at `at`: the planner or the ticket whose worktree it is; else, for main's
+// copy of a landed artifact, the responder, while it can take them now (responderReady) and no other
+// worktree or branch draws the slug (responder draft wouldn't refuse it): it edits its draft and
+// marks them from there, and the supervisor lands the draft. Else the supervisor, as before.
+function artifactRecipient(at, slug) {
+  if ((PLAN_WRITER.test(at) || tickets().has(at)) && draftWorktree(at)) return at;
+  if (at !== 'main' || !LINK_ID.test(slug ?? '') || !artifactSource('main', slug)) return 'supervisor';
+  if (responderReady().why) return 'supervisor';
+  // its own draft, already there, is used whoever else draws the slug (responder draft)
+  if (!draftWorktree(`chore-artifact-${slug}`) && artifactDrawers(slug).size) return 'supervisor';
+  return 'responder';
+}
 const noteState = (v) => (v.check ? 'to check' : v.handed ? `with ${v.handed.to}` : 'open');
 // The slug and --at a notes command takes.
 function artifactNotesArgs(sub, slug) {
@@ -15409,11 +15568,11 @@ function artifactNotesCmd(slug, at) {
 // nudged with the same line; nobody (in --json too) says when the supervisor has no pane either.
 function artifactHandoffCmd(slug, at) {
   const { by } = ownerWriter('the owner hands notes over: they press Hand over on the dashboard, or run artifact handoff in their own terminal');
-  const to = artifactRecipient(at);
+  const to = artifactRecipient(at, slug);
   // two presses at once hand a note over once
   fs.mkdirSync(runDir, { recursive: true });
   const notes = withLock(runPath('artifact-handoff'), () => {
-    logCache = null;
+    dropLogCache();
     const open = artifactNoteSet(slug, at).filter((v) => noteState(v) === 'open' || (!v.check && v.handed && v.with !== v.handed.to));
     for (const v of open) appendLog({ type: 'thread', op: 'set', id: v.id, handed: { to, at: nowIso() } }, by);
     return open;
@@ -15421,7 +15580,11 @@ function artifactHandoffCmd(slug, at) {
   const count = notes.length;
   if (!count) return flags.json ? json({ to, typed: false, count, nobody: false }) : out(`no open notes on artifact ${slug} at ${at}: nothing handed over`);
   const report = {};
-  sendLine({ to, kind: 'info', from: by, text: `${plural(count, 'note')} on artifact ${slug} ${count === 1 ? 'is' : 'are'} yours: \`devteam.mjs artifact notes ${slug} --at ${at}\`. Mark each with \`devteam.mjs artifact addressed <thread> --note "what changed"\`.` }, report);
+  // the responder's way differs only in where it edits (its draft) and who lands it (the supervisor)
+  const how = to === 'responder'
+    ? `Edit them in \`devteam.mjs responder draft ${slug}\`, mark each with \`devteam.mjs artifact addressed <thread> --note "what changed" --draft chore-artifact-${slug}\`, then hand the landing to the supervisor.`
+    : 'Mark each with `devteam.mjs artifact addressed <thread> --note "what changed"`.';
+  sendLine({ to, kind: 'info', from: by, text: `${plural(count, 'note')} on artifact ${slug} ${count === 1 ? 'is' : 'are'} yours: \`devteam.mjs artifact notes ${slug} --at ${at}\`. ${how}` }, report);
   // nobody's pane took it: the session's isn't there, and the supervisor's isn't either
   const nobody = to !== 'supervisor' && !report.typed && !!resolvePane(supervisorTarget()).problem;
   if (to !== 'supervisor' && !report.typed) nudgeSupervisor(report.line);
@@ -15440,7 +15603,6 @@ function artifactHandoffCmd(slug, at) {
 // mark. The owner checks it; nobody's pane is typed into.
 async function artifactAddressedCmd(id) {
   const by = logWriter();
-  if (by === 'responder') die("the responder doesn't mark notes: hand the thread over");
   if (by === 'supervisor') supervisorOnly('artifact addressed');
   const note = uncapped((flagStr('note') ?? '').replace(UNSAFE_TEXT_ALL, ' ').replace(/\s+/g, ' ').trim());
   if ([...note].length < 12) die('say what changed for this note (at least 12 characters): the Start trial button is primary; the line under it says the trial ends after 14 days');
@@ -15464,6 +15626,8 @@ async function artifactAddressedCmd(id) {
     draft = flagStr('draft') ?? '';
     if (!holds(draft)) die('--draft is a worktree under .worktrees/ that holds this artifact (never main, a published tree, a reviewer\'s or a scratch one); leave it out when the change is on main');
   } else if (realPath(path.dirname(repoRoot)) === realPath(path.join(mainRoot, '.worktrees')) && holds(path.basename(repoRoot))) draft = path.basename(repoRoot);
+  // the responder never changes main: its mark shows its own draft, which the supervisor lands
+  if (by === 'responder' && draft !== `chore-artifact-${slug}`) die(`the responder marks a note from its draft: edit it in responder draft ${slug}, then artifact addressed ${t.id} --note "…" --draft chore-artifact-${slug}; the supervisor lands it`);
   const answers = shotAnswers(v, t);
   // Chrome missing: the shooter names thread ready, whose picture it was built for
   const r = await markShot(v, { kind: 'addressed', by, draft }).catch((e) => die(e.message.replace(/^thread ready on an artifact note/, 'artifact addressed')));
@@ -15471,7 +15635,7 @@ async function artifactAddressedCmd(id) {
   let written = false;
   process.once('exit', () => { if (!written) for (const f of r.files) fs.rmSync(f, { force: true }); });
   // the picture takes seconds: the owner may have written, or closed the thread, meanwhile
-  logCache = null;
+  dropLogCache();
   const now = mine();
   if (shotAnswers(now.v, now.t) !== answers) die(`${t.id} changed while its picture was taken (a new turn of the owner's, a hand-over or a mark): read it, then mark it again`);
   appendLog({ type: 'message', to: 'owner', kind: 'addressed', thread: t.id, text: note, ...(sha ? { sha } : {}), ...(draft ? { draft } : {}), shot: r.shot }, by);
@@ -15613,7 +15777,7 @@ function cmdArtifact() {
     // two writers at once write one line: the check and the line under one lock
     fs.mkdirSync(runDir, { recursive: true });
     const why = withLock(runPath('artifact-archive'), () => {
-      logCache = null;
+      dropLogCache();
       const cur = archiveRecords().get(slugName);
       if ((cur?.archived === true) === want) return want ? `${slugName} is already archived` : `${slugName} is not archived; there is nothing to restore`;
       if (cur && by !== 'owner' && cur.by === 'owner') return `${slugName}: the owner ${cur.archived ? 'archived' : 'restored'} it (${cur.at}), so only the owner changes it now`;
@@ -16584,14 +16748,14 @@ function cmdSecret() {
   const ownPost = (u) => writerClass(u.by) === 'owner' && u.secrets_posted !== undefined && u.answer !== undefined;
   // one post per question at a time, from reading what is posted through the log line
   return sopsQuestionLock(id, () => {
-    logCache = null;
+    dropLogCache();
     const now = openQuestion(id).secrets_posted ?? [];
     if (now.length !== posted.length) die(`${id} changed while you were posting; nothing was posted from this run. Look again and post what is still open`);
     const had = logGet(id).updates.filter(ownPost).length;
     postSecretsNow(id, v, declared, posted, todo, values, by);
     // the post that completes it answers the question, and that resolves its thread (kit-720): by this
     // post's own line, never an answer that came in meanwhile (a chat answer while a sink ran)
-    logCache = null;
+    dropLogCache();
     const mine = logGet(id).updates.filter(ownPost)[had];
     if (mine) resolveQuestionThreads(id, mine.answer, by);
   });
@@ -16876,7 +17040,7 @@ function authorise(cls, scope, approved, refs, verb) {
       if (approval.status === 'defaulted' && rung < 2) die(`${cls} is on rung ${rung} (${RUNG[rung]}); a defaulted answer is not approval there`);
       authority = approval.status === 'defaulted' ? 'default' : 'answer';
     } else if (rung < 3) {
-      process.stderr.write(`devteam: ${cls}${scope ? ` (${scope})` : ''} is on rung ${rung} (${RUNG[rung]}); ask first:\n  devteam.mjs ask --class ${cls} --question "…" --recommendation "…"${rung === 2 ? ' --default "…"' : ''} --reasons below-rung\nthen ${verb} with --approved <qid>.\n`);
+      process.stderr.write(`devteam: ${cls}${scope ? ` (${scope})` : ''} is on rung ${rung} (${RUNG[rung]}); ask first:\n  devteam.mjs ask --class ${cls} --question "…" --recommendation "…"${['strategy', 'strategy-change', 'self-change', 'exterior-change', 'priority-change'].includes(cls) ? ' --from <id>' : ''}${rung === 2 ? ' --default "…"' : ''} --reasons below-rung\nthen ${verb} with --approved <qid>.\n`);
       process.exit(3);
     } else authority = 'rung';
   } else {
@@ -17289,6 +17453,15 @@ function provenanceOf(o) {
 const withOoda = (o) => (o?.type === 'observation' ? { ...o, stage: stageOf(o), provenance: provenanceOf(o) } : { ...o, stage: stageOf(o) });
 function cmdObserve() {
   const by = flags.owner ? ownerWriter().by : logWriter();
+  // --from (kit-1084): the one log record this observation came from, checked before anything is written
+  const from = (() => {
+    if (flags.from === undefined) return undefined;
+    const v = flagStr('from')?.trim();
+    if (!v) die('--from needs the id of the record it came from');
+    if (!new RegExp(SCHEMA['x-id'].pattern).test(v)) die(`--from ${v} is not a log record id`);
+    if (!logGet(v)) die(`--from ${v}: no record ${v} in the log`);
+    return v;
+  })();
   // the sensors write their own lines; a hand-made one could fake an outage or hide an error
   if (flagStr('detector') === 'sensor') die('observe --detector sensor: those lines come from the kit itself (sensor poll); use another detector name');
   const subject = flagStr('subject') ?? die('observe needs --subject (a ticket, component, feature, gate, goal, class or act id)');
@@ -17300,12 +17473,21 @@ function cmdObserve() {
   if (['sensor', 'metrics', 'spend'].includes(src)) die(`observe --source ${src}: those lines come from the kit itself (sensor poll, observe-metrics, observe-spend)`);
   // a goal's reading (source repo, prod or owner) is the kit's, from goal check or an answer
   if (flagStr('kind') === 'reading' && ['repo', 'prod', 'owner'].includes(src)) die(`observe --kind reading --source ${src}: a goal's readings come from the kit itself (goal check, the owner's answer)`);
+  // the relayed-ask record (kit-1084): an owner ask the operator or the responder passed on, which the
+  // supervisor writes with source owner; it grants nothing, since provenanceOf reads it as the supervisor's
+  const relayedAsk = flagStr('kind') === 'relayed-ask';
+  if (relayedAsk && writerClass(by) !== 'supervisor') die('observe --kind relayed-ask: the supervisor writes it, when the operator or the responder passes on an owner ask');
+  if (relayedAsk && src !== 'owner') die("observe --kind relayed-ask is --source owner: the ask is the owner's, passed on");
   const mine = SOURCE_FOR[writerClass(by)];
-  if (OODA.sources.includes(src) && !mine.includes(src)) die(`observe --source ${src}: ${{ ticket: 'a worker', planner: 'a planner', supervisor: 'a supervisor', owner: 'a owner', responder: 'the responder' }[writerClass(by)]}'s observation is from ${mine.join(', ')}`);
+  if (!relayedAsk && OODA.sources.includes(src) && !mine.includes(src)) die(`observe --source ${src}: ${{ ticket: 'a worker', planner: 'a planner', supervisor: 'a supervisor', owner: 'a owner', responder: 'the responder' }[writerClass(by)]}'s observation is from ${mine.join(', ')}`);
   if (writerClass(by) !== 'owner' && String(src).startsWith('owner-') && !ownerRefHolds(src, flagStr('ref'))) die(`observe --source ${src} needs --ref <id> naming where the owner said it: ${src === 'owner-answer' ? 'a question they answered' : src === 'owner-thread' ? 'their turn or the thread' : 'a question they answered, or their turn'}`);
+  // read before the warning, so a refused observation prints none
+  const kind = flagStr('kind') ?? die('observe needs --kind (a slug)');
+  const detail = flagStr('detail') ?? die('observe needs --detail');
+  if (kind === 'idea' && !from && writerClass(by) !== 'owner') die("no --from: where this idea came from is unknown; name the owner's turn, the relayed-ask record or the record it came from (--from <id>)");
   const line = appendLog({
-    type: 'observation', source: flagStr('source') ?? writerClass(by), subject, kind: flagStr('kind') ?? die('observe needs --kind (a slug)'),
-    detail: flagStr('detail') ?? die('observe needs --detail'), detector: flagStr('detector'), severity: flagNum('severity'), valence: flagNum('valence'),
+    type: 'observation', source: flagStr('source') ?? writerClass(by), subject, kind, from,
+    detail, detector: flagStr('detector'), severity: flagNum('severity'), valence: flagNum('valence'),
     source_key: flagStr('key'), source_ref: flagStr('ref'), refs: asList(flags.refs), fix_hint: flagStr('fix'),
     measure: flagStr('value') !== undefined ? { value: Number(flagStr('value')), unit: flagStr('unit') } : undefined,
   }, by);
@@ -17360,12 +17542,15 @@ async function cmdObserveMetrics() {
   const unlisted = await fetchLinkPrs(end);
   const s = observeSpend();
   const learned = writeLearning();
-  out(`recorded ${s} spend line(s) and ${observeFindings(collectMetrics(0))} new observation(s)${learned ? `; ${learned} weekly learning record(s)` : ''}${unfetched.length ? `; ${unfetched.length} repo link(s) not fetched this tick (time budget): ${unfetched.join(', ')}` : ''}${unlisted.length ? `; ${unlisted.length} repo link(s) whose open PRs weren't read this tick (time budget): ${unlisted.join(', ')}` : ''}${skipped.length ? `; ${skipped.length} link(s) not probed this tick (time budget): ${skipped.join(', ')}` : ''}`);
+  const found = observeFindings(collectMetrics(0));
+  out(`recorded ${s} spend line(s) and ${found} new observation(s)${learned ? `; ${learned} weekly learning record(s)` : ''}${unfetched.length ? `; ${unfetched.length} repo link(s) not fetched this tick (time budget): ${unfetched.join(', ')}` : ''}${unlisted.length ? `; ${unlisted.length} repo link(s) whose open PRs weren't read this tick (time budget): ${unlisted.join(', ')}` : ''}${skipped.length ? `; ${skipped.length} link(s) not probed this tick (time budget): ${skipped.join(', ')}` : ''}`);
+  // after the tick's line: the digest never costs it (writeStuckDigest)
+  writeStuckDigest(nextMoves());
   // finished worktrees go, at most every 30 minutes (one line when any did)
   tidyFinishedWorktrees();
   // the hub's cache, again after everything the tick wrote, from the log read afresh, so nothing
   // the tick wrote is newer than it (next-moves)
-  logCache = null;
+  dropLogCache();
   writeMovesCache();
 }
 // The tick's fetch of each repo link's main (home's is the tick's own git fetch), four at a time
@@ -18468,7 +18653,7 @@ function awarenessSuggestions(now, parts) {
 function writeLearning() {
   fs.mkdirSync(runDir, { recursive: true });
   return withLock(runPath('learning'), () => {
-    logCache = null;
+    dropLogCache();
     const log = readLog();
     const first = log.lines.reduce((m, l) => (l.at < m ? l.at : m), log.lines[0]?.at ?? '');
     const start = Date.parse(first);
@@ -18649,7 +18834,7 @@ function goalMetPlan(v, answer) {
   if (m.source === 'owner') return { g, m, r: null };
   const r = runMeasureCheck(g);
   // the check can take minutes: the goal and the question must still be as they were when it started
-  logCache = null;
+  dropLogCache();
   const now = logGet(g.id);
   if (now?.status !== 'ready' || goalMetBasis(now) !== v.met.basis) die(`${g.id} changed while its check ran; nothing was answered: read ${v.id} again`);
   if (questionView(logGet(v.id)).status !== 'open') die(`${v.id} is no longer open (it changed while ${g.id}'s check ran); nothing was written`);
@@ -18666,14 +18851,14 @@ function goalMetPlan(v, answer) {
 // artifact restore brings any item back; no file moves. The words for the caller's output, or ''
 // when nothing was written.
 function archiveOnMet(goalId, why) {
-  logCache = null;
+  dropLogCache();
   const g = logGet(goalId);
   if (g?.type !== 'goal' || g.status !== 'met') return '';
   const list = archivableArtifacts(goalId).map((a) => a.slug);
   if (!list.length) return '';
   fs.mkdirSync(runDir, { recursive: true });
   const done = withLock(runPath('artifact-archive'), () => {
-    logCache = null;
+    dropLogCache();
     const rec = archiveRecords();
     const before = new Set(readLog().lines.filter((l) => l.type === 'artifact' && l.archived === true && typeof l.goal === 'string' &&['supervisor', 'owner'].includes(l.by) && typeof l.id === 'string').map((l) => l.id.slice('artifact:'.length)));
     const wrote = [];
@@ -19019,14 +19204,26 @@ function cmdGoal() {
     milestones: jsonFlag('milestones'),
     plan_after: flags['plan-after'] !== undefined ? listFlag('plan-after').map((goal) => ({ goal, reason: flagStr('reason') ?? die('--plan-after needs --reason: why this goal\'s design waits on that one') })) : undefined,
   });
+  // --from (kit-1084): the one log record this goal came from, checked before anything is written
+  const fromFlag = () => {
+    if (flags.from === undefined) return undefined;
+    const v = flagStr('from')?.trim();
+    if (!v) die('--from needs the id of the record it came from');
+    if (!new RegExp(SCHEMA['x-id'].pattern).test(v)) die(`--from ${v} is not a log record id`);
+    if (!logGet(v)) die(`--from ${v}: no record ${v} in the log`);
+    return v;
+  };
   if (sub === 'add') {
     const { by } = writer();
+    const from = fromFlag();
     const f = fields();
     if (!f.title) die('goal add needs --title');
     registryPreconditionCheck(f.title, f);
-    return out(appendLog({ type: 'goal', status: 'draft', ...f }, by).id);
+    if (!from && writerClass(by) !== 'owner') die("no --from: where this goal came from is unknown; name the owner's turn, the relayed-ask record or the record it came from (--from <id>)");
+    return out(appendLog({ type: 'goal', status: 'draft', ...f, from }, by).id);
   }
   if (sub === 'set') {
+    if (flags.from !== undefined) die("--from goes on goal add: a goal's origin is on its first line");
     if (!id || logGet(id)?.type !== 'goal') die('usage: goal set <g-id> [--title …] [--outcome …] [--measure …] [--target n] [--unit u] [--direction up|down] [--source repo|prod|owner] [--check "cmd"] [--link <repo>] [--question "…"] [--horizon date] [--non-goals a b | \'["a","b"]\'] [--preconditions a b | \'["a","b"]\'] [--registry-precondition n|none] [--priority n] [--milestones \'[{"title","target","by","preconditions":[n],"tickets"}…]\'] [--plan-after <g-id>… --reason "…"] [--approved <qid>] [--owner]');
     const { by } = writer();
     const approved = flagStr('approved') ?? null;
@@ -19153,7 +19350,7 @@ function cmdGoal() {
     const extra = { ...(causes.length ? { hold_for: causes } : {}), ...(causes.length || until !== null ? { hold_until: until } : {}) };
     const before = goalMode(g);
     const line = writeHold(g, { mode, ...(reason ? { reason: reason.slice(0, 300) } : {}) }, by, extra);
-    logCache = null;
+    dropLogCache();
     const name = isUpkeep(g) ? 'upkeep' : g.id;
     const now = goalArg(isUpkeep(g) ? 'upkeep' : g.id);
     if (by === 'supervisor') appendLog({ type: 'act', decision: citing(), class: 'goal-hold', what: `${mode === 'drain' ? 'drained' : 'released my drain on'} ${isUpkeep(g) ? 'Upkeep' : `"${g.title}"`}: ${reason}${causes.length ? ` (for ${causes.join(', ')})` : ''}`, refs: [now.id], reversible: true }, 'supervisor');
@@ -20113,7 +20310,7 @@ function observeSpend() {
   const latest = new Map();
   for (const g of groups.values()) latest.set(g.who, Math.max(latest.get(g.who) ?? 0, g.at));
   for (const g of groups.values()) appendLog({ type: 'spend', who: g.who, role: g.role, phase: g.phase, through: new Date(latest.get(g.who)).toISOString(), usd: +g.usd.toFixed(4), input_tokens: g.input, output_tokens: g.output, cache_read_tokens: g.cache_read, cache_write_tokens: g.cache_write, by_model: Object.fromEntries(Object.entries(g.by_model).map(([k, v]) => [k, { ...v, usd: +v.usd.toFixed(4) }])) }, 'supervisor');
-  spendItemsMemo = null; spendWhoMemo = null; logCache = null;
+  spendItemsMemo = null; spendWhoMemo = null; dropLogCache();
   return groups.size;
 }
 function cmdObserveSpend() {
@@ -20666,12 +20863,14 @@ function collectMetrics(since, reviewsSince = 0) {
   const expecting = msgs.filter((m) => !['info', 'ruling', 'answer', 'addressed'].includes(m.kind));
   const openMsgs = expecting.filter((m) => !replies.has(m.id) && !settledByLanding(m));
   const msgWaits = expecting.filter((m) => replies.has(m.id)).map((m) => replies.get(m.id) - Date.parse(m.created_at));
-  const qs = questions().filter((q) => Date.parse(q.asked_at) >= since);
+  // not the kit's stuck-work digest: it blocks nothing, the hub's alert carries it, and an open one is
+  // no owner falling behind (owner-question-waiting, inbox-stalled, the owner-question counts)
+  const qs = questions().filter((q) => q.class !== STUCK_CLASS && Date.parse(q.asked_at) >= since);
   const qWaits = qs.filter((q) => q.answered_at && q.status === 'answered').map((q) => Date.parse(q.answered_at) - Date.parse(q.asked_at));
   // a held goal's open questions wait with it: not counted as the owner falling behind
   const openQs = qs.filter((q) => q.status === 'open' && !q.goal_hold);
   const grace = settings.question_default_after_hours * 3600000;
-  const recentQs = questions().filter((q) => now - Date.parse(q.asked_at) <= 14 * DAY && q.status !== 'withdrawn' && !(q.status === 'open' && q.goal_hold) && (q.status !== 'open' || now - Date.parse(q.asked_at) > grace));
+  const recentQs = questions().filter((q) => q.class !== STUCK_CLASS && now - Date.parse(q.asked_at) <= 14 * DAY && q.status !== 'withdrawn' && !(q.status === 'open' && q.goal_hold) && (q.status !== 'open' || now - Date.parse(q.asked_at) > grace));
   const answeredRecent = recentQs.filter((q) => q.status === 'answered').length;
 
   const reviews = reviewStats(reviewsSince);
@@ -21010,7 +21209,7 @@ function collectMetrics(since, reviewsSince = 0) {
     // Every project has one, an older one too: high (wait keeps raising it, and nothing is held back) until the supervisor has a
     // draft in front of the owner, then medium while the owner reads it.
     const strategyAsked = questions().some((q) => q.status === 'open' && q.class === 'strategy-change');
-    if (live.length && sState !== 'written') add(strategyAsked ? 'medium' : 'high', 'strategy-unwritten', strategyRel, sState === 'missing' ? `${plural(live.length, 'goal')} running and no strategy on ${settings.main_branch}` : `${plural(live.length, 'goal')} running and the strategy is still the template`, `draft it next, while work carries on, in a chore from what you can read, then ask the owner to approve it (ask --class strategy-change; supervisor.md §1)${sState === 'missing' ? '; init writes the template' : ''}`);
+    if (live.length && sState !== 'written') add(strategyAsked ? 'medium' : 'high', 'strategy-unwritten', strategyRel, sState === 'missing' ? `${plural(live.length, 'goal')} running and no strategy on ${settings.main_branch}` : `${plural(live.length, 'goal')} running and the strategy is still the template`, `draft it next, while work carries on, in a chore from what you can read, then ask the owner to approve it (ask --class strategy-change --from <id>; supervisor.md §1)${sState === 'missing' ? '; init writes the template' : ''}`);
     selfFindings(add);
     exteriorFindings(add);
     const all = questions();
@@ -21165,6 +21364,12 @@ function collectMetrics(since, reviewsSince = 0) {
     if (!first) continue;
     const ago = now - Date.parse(first.created_at);
     if (ago > THREAD_WAIT_MS) add('medium', 'thread-waiting', x.id, `the owner wrote in this thread ${Math.round(ago / 60000)} min ago and has no reply`, `thread list --waiting, then thread show ${x.id} and reply with thread reply (first, when the work takes more than a turn)`);
+  }
+  // A main copy's note handed to the responder and not marked in as long: it is the supervisor's to
+  // finish (a responder that restarted lost the line), so the note never waits on it unbounded. By id only
+  for (const x of threadsNow.filter((y) => y.status === 'open' && y.subject?.kind === 'artifact' && y.handed?.to === 'responder' && !y.check)) {
+    const since = now - Date.parse(x.handed.at);
+    if (since > THREAD_WAIT_MS) add('medium', 'thread-waiting', x.id, `the owner handed this note to the responder ${Math.round(since / 60000)} min ago and it isn't marked`, `thread show ${x.id}, then artifact notes <its slug> --at main; change the draft and mark it yourself with artifact addressed (supervisor.md, Artifact notes)`);
   }
   // The responder (kit-104). Overdue: a turn routed to it still owed past RESPONDER_OVERDUE_MS, or its
   // pending turn not followed up past RESPONDER_PENDING_MS (pendingOpen); high, so wait brings the supervisor,
@@ -21514,7 +21719,10 @@ function cmdMetrics() {
   const since = flagStr('since') ? Date.parse(flagStr('since')) : 0;
   if (Number.isNaN(since)) die('--since must be a date');
   const m = collectMetrics(since, since);
-  if (flags.json) return json(m);
+  // a supervisor's run (wait runs one each cycle) keeps the stuck-work digest, once its output is out;
+  // anyone else's only reads
+  const digest = () => { if (process.env.DEVTEAM_ROLE === 'supervisor') writeStuckDigest(nextMoves()); };
+  if (flags.json) { json(m); return digest(); }
   const kv = (o, unit = '') => Object.entries(o).map(([k, v]) => `${k} ${unit}${v}`).join(', ') || '-';
   // stages in the order work meets them: by_stage's own order follows an unsorted folder listing
   const STAGE_ORDER = ['design', 'graph', 'spec', 'plan', 'contract', 'task', 'final'];
@@ -21536,6 +21744,7 @@ function cmdMetrics() {
     m.findings.length ? 'findings:' : 'findings: none',
     ...m.findings.map((x) => `  [${x.severity}] ${x.kind}: ${x.subject} (${x.detail}) -> ${x.ack_spent ? `set aside ${moveSetting('ack_budget')} time(s) already (ack_budget): act on it, hold it, or ask the owner; ` : ''}${x.suggestion}`),
   ].join('\n'));
+  digest();
 }
 
 // What a hold waits on, read from one entry of a ticket's held_for or a goal's hold_for (design
@@ -22209,6 +22418,99 @@ function moveFindings(moves, raised, now = Date.now()) {
   }
   return out;
 }
+// The rung above the supervisor (cause G). A move stalled (rung 2) for more than twice
+// next_move_stall_hours has outlived every reminder the supervisor gets, so the kit tells the owner
+// itself, in one Inbox question it keeps: asked when the list starts, withdrawn and asked again when
+// the list changes (at most every standing_high_hours, so a list that keeps changing isn't a new
+// question each time), withdrawn at once when it empties. An owner-action that only says what is
+// stuck: it blocks nothing (metrics raises no owner-question-waiting on it), has no recommendation,
+// choices or default, and answering it acknowledges the list (an answered one with the same list
+// isn't asked again) and approves nothing. Only a supervisor's metrics run (wait's, the tick's) or
+// the dashboard's writes it, never the operator's, which only reads; the supervisor can't ask or
+// withdraw it (though the thresholds, next_move_stall_hours and standing_high_hours, are settings).
+// Left out: copied and quiet moves, as in moveFindings, the owner's own moves (their Inbox already
+// holds those questions), and holds still inside their --until date. A list that only shrinks isn't
+// asked again: the owner has seen every item in it.
+const STUCK_CLASS = 'stuck-work';
+// the items the digest names one by one; the rest are counted
+const STUCK_SHOWN = 10;
+// How long a move has been the same, in words: moveFindings' ageOf, which keeps its own copy so it
+// can be loaded alone
+const moveAgeWords = (since, now = Date.now()) => { const t = Date.parse(since); if (Number.isNaN(t)) return 'since ?'; const min = Math.max(0, Math.floor((now - t) / 60000)); return min < 120 ? `${min} min` : min < 2880 ? `${Math.floor(min / 60)} h` : `${Math.floor(min / 1440)} d`; };
+function stuckItems(moves, now = Date.now()) {
+  const over = 2 * moveSetting('next_move_stall_hours') * 3600000;
+  // a hold whose --until day isn't over (UTC) is a known wait, medium in moveFindings: not stuck yet
+  const known = (m) => m.move === 'held' && typeof m.wait?.until === 'string' && m.wait.until >= new Date(now).toISOString().slice(0, 10);
+  return moves.filter((m) => m.flag === 'stalled' && !m.quiet && !m.via && m.holder !== 'owner' && !known(m) && now - Date.parse(m.since) > over)
+    .sort((a, b) => a.since.localeCompare(b.since) || a.subject.localeCompare(b.subject));
+}
+const stuckLine = (m, at) => `- ${m.title}: ${m.words} (held by the ${m.holder}, unchanged for ${moveAgeWords(m.since, at)})`;
+// The digest's words, its ages as at `at`, so the one asked can be compared with the list now by
+// rebuilding it at its own asked_at. Each item by its title and its move's words, never its id.
+function stuckDigestText(items, at) {
+  const h = 2 * moveSetting('next_move_stall_hours');
+  const n = items.length;
+  const more = n - STUCK_SHOWN;
+  return {
+    question: `Stuck work in ${previewProject()}: ${n} item${n === 1 ? '' : 's'} waiting more than ${Number.isInteger(h) ? h : +h.toFixed(3)} h`,
+    context: [
+      [...items.slice(0, STUCK_SHOWN).map((m) => stuckLine(m, at)), ...(more > 0 ? [`- +${more} more`] : [])].join('\n'),
+      `Each of these has stayed the same for more than twice the ${moveSetting('next_move_stall_hours')} h after which a move counts as stalled, and the supervisor has been told about each since then. The kit lists them for you itself.`,
+      'Answering only says you have seen this list: it approves nothing and changes nothing. The question goes away by itself once nothing is stuck, and comes back with the new list if that changes.',
+    ].join('\n\n'),
+  };
+}
+// Never costs the run it follows: a throw, or a die inside it (a refused line), is a warning, and
+// metrics' or dashboard-data's output, already written, stands.
+function writeStuckDigest(moves) {
+  if (process.env.DEVTEAM_ROLE === 'operator' || logWriter() !== 'supervisor') return;
+  const exit = process.exit;
+  process.exit = (code) => { throw new Error(`stopped with exit ${code}`); };
+  try { keepStuckDigest(moves); } catch (e) { warn(`the stuck-work digest was not written: ${e?.message ?? e}`); } finally { process.exit = exit; }
+}
+function keepStuckDigest(moves) {
+  const items = stuckItems(moves);
+  const gapMs = moveSetting('standing_high_hours') * 3600000;
+  const plan = () => {
+    const qs = questions().filter((q) => q.class === STUCK_CLASS).sort((a, b) => a.asked_at.localeCompare(b.asked_at));
+    const open = qs.filter((q) => q.status === 'open');
+    const same = (q) => { const w = stuckDigestText(items, Date.parse(q.asked_at)); return q.question === w.question && q.context === w.context; };
+    // every item now is one the question already named in the same stretch of being stuck: its
+    // whole line as it read then, age and all (work that moved on and stuck again reads younger),
+    // or, past the cap, one of its "+N more": already stuck when it was asked
+    const within = (q) => {
+      const at = Date.parse(q.asked_at);
+      const lines = new Set(q.context.split('\n\n')[0].split('\n'));
+      const hidden = Number(/^- \+(\d+) more$/m.exec(q.context)?.[1] ?? 0);
+      const rest = items.filter((m) => !lines.has(stuckLine(m, at)));
+      return rest.length <= hidden && rest.every((m) => at - Date.parse(m.since) > 2 * moveSetting('next_move_stall_hours') * 3600000);
+    };
+    const last = qs.at(-1);
+    const keep = items.length && last && ['open', 'answered'].includes(last.status) && (same(last) || within(last)) ? last : null;
+    // a changed list waits until the last one asked is standing_high_hours old (one dated ahead of
+    // the clock counts as old)
+    const age = last ? Date.now() - Date.parse(last.asked_at) : Infinity;
+    if (items.length && !keep && age >= 0 && age < gapMs) return { drop: [], ask: false };
+    return { drop: open.filter((q) => q !== keep), ask: items.length > 0 && !keep };
+  };
+  const first = plan();
+  if (!first.drop.length && !first.ask) return;
+  // a dashboard and a supervisor may both get here: one writes, from the log read afresh; a run that
+  // finds the lock held leaves it to the next run
+  tryLock(runPath('stuck-digest'), () => {
+    logCache = null;
+    const { drop, ask } = plan();
+    for (const q of drop) appendLog({ type: 'question', op: 'set', id: q.id, status: 'withdrawn', reason: items.length ? 'the stuck work changed: asked again with the new list' : 'nothing is stuck any more' }, 'supervisor');
+    if (ask) {
+      appendLog({
+        type: 'question', kind: 'owner-action',
+        // its ages at the clock appendLog dates the line by, as its asked_at will read
+        class: STUCK_CLASS, ...stuckDigestText(items, Date.now()),
+        stake: 2, urgency: 2, why_asked: { reasons: ['owner-only'] },
+      }, 'supervisor');
+    }
+  });
+}
 // The hub's cache (next-move@1's fourth place): the goals' moves, with at the time the log they
 // come from was read, so a line written after that read is newer than the cache.
 // collectMetrics writes it each run, and observe-metrics again as its last step, from a fresh read
@@ -22453,6 +22755,9 @@ function dashboardKit() {
 const cmdDashboardData = () => {
   gitReadCache = new Map();
   out(JSON.stringify(dashboardData()));
+  // the dashboard's own run keeps the stuck-work digest too, so it reaches the owner with no supervisor
+  // running; not on a machine another one supervises
+  if (process.env.DEVTEAM_CHANNEL === 'dashboard' && !process.env.DEVTEAM_ROLE && !hostState().refused) writeStuckDigest(nextMoves());
   if (process.env.DEVTEAM_TEST_REVIEW_READS) process.stderr.write(`review reads: ${reviewReads}\n`);
 };
 
@@ -23714,6 +24019,7 @@ function sessionsToRelaunch(launchOf, held) {
   const windows = new Set(age.missing ? [] : (sh('tmux', ['list-windows', '-t', `=${session}`, '-F', '#W']) ?? '').split('\n'));
   const found = [];
   for (const [name, { role, at }] of lastLaunches()) {
+    if (sessionEndedAt(name) >= at) continue; // ended since its last launch: it stays down until started again (kit-1081)
     const launch = launchOf(name);
     if (!launch || launch[0] !== role || windows.has(name) || !(age.missing || age.created > at)) continue;
     if (!fs.existsSync(path.join(mainRoot, '.worktrees', name)) || !sessionOf(name).readable || held(name)) continue;
@@ -23766,12 +24072,18 @@ function relaunchGone(name, launch, budget) {
   const now = Date.now();
   const verdict = claimRestart(name, budget, now);
   if (verdict !== 'go') return verdict;
+  // before the child: its own "resumed …" act would read as a newer launch
+  const launchedAt = lastLaunches().get(name)?.at;
   const r = relaunchChild(launch, '--if-gone', budget);
   if (r.status === IF_GONE_LEFT) return 'left';
   if (r.status === setupSlots.SLOT_WAIT) { releaseRestart(name, now); return 'slot-held'; }
   const ok = r.status === 0;
   const why = (r.stderr || r.error?.message || `exit ${r.status}`).trim().slice(0, 200);
-  appendLog({ type: 'observation', source: 'pane', kind: 'session-relaunched', subject: name, detail: ok ? 'a session whose window was gone after the machine stopped was relaunched' : `a session whose window was gone could not be relaunched: ${why}`, detector: 'pane', source_key: `session-relaunched ${name} ${now}` });
+  // the fleet's down time across the restart, for the strategy's measure of a fleet that was down
+  const down = fleetDownAt(Number.isFinite(launchedAt) ? new Date(launchedAt).toISOString() : null, Date.now());
+  const iso = (t) => new Date(t).toISOString();
+  const clause = down.unknown ? `; the fleet's down time is unknown: ${down.unknown}` : `; down ${down.seconds} s: from the last log line before this machine started (${iso(down.last)}) to the first after it (${iso(down.first)}); the machine started at ${iso(down.started)}, by ${down.by}`;
+  appendLog({ type: 'observation', source: 'pane', kind: 'session-relaunched', subject: name, detail: `${ok ? 'a session whose window was gone after the machine stopped was relaunched' : `a session whose window was gone could not be relaunched: ${why}`}${clause}`, detector: 'pane', source_key: `session-relaunched ${name} ${now}`, ...(down.unknown ? {} : { measure: { value: down.seconds, unit: 's' } }) });
   if (!ok) out(`could not relaunch ${name}: ${why}`);
   return ok ? 'relaunched' : 'failed';
 }
@@ -23994,6 +24306,57 @@ function machineEpoch() {
   const init = processStart(1);
   if (process.platform !== 'linux' || !init) return init;
   try { const boot = fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim(); return boot ? `${boot}:${init}` : null; } catch { return null; }
+}
+// When this machine, or this container, started, in ms, and what said so: init's start. On Linux the
+// kernel's boot time plus init's start ticks, which count from the host's boot, so a container gets its
+// own start; elsewhere ps. at is null when it can't be read, never a guess. DEVTEAM_MACHINE_STARTED is
+// a test's stand-in, as DEVTEAM_MACHINE_EPOCH is for which boot this is; DEVTEAM_MACHINE_START_READS
+// stands in for its two Linux reads.
+function machineStartedAt() {
+  const env = process.env.DEVTEAM_MACHINE_STARTED;
+  if (env) { const at = Date.parse(env); return { at: Number.isFinite(at) ? at : null, by: 'DEVTEAM_MACHINE_STARTED' }; }
+  if (process.platform === 'linux') {
+    const by = "the kernel's boot time and init's start";
+    try {
+      const btime = Number(/^btime (\d+)$/m.exec(fs.readFileSync('/proc/stat', 'utf8'))?.[1]);
+      // each read that failed is NaN (Number(null) would be 0, a guess), which no guard below passes
+      const num = (s) => (s === null || s === undefined || s === '' ? NaN : Number(s));
+      // DEVTEAM_MACHINE_START_READS stands in for the two reads, a test's way to make one fail: JSON
+      // {"init": <init's start ticks>, "hz": <getconf CLK_TCK>}, null for a read that failed; a key left out is read
+      const stub = process.env.DEVTEAM_MACHINE_START_READS ? JSON.parse(process.env.DEVTEAM_MACHINE_START_READS) : {};
+      const read = (key, real) => (Object.hasOwn(stub, key) ? stub[key] : real());
+      const ticks = num(read('init', () => processStart(1)));
+      const hz = num(read('hz', () => sh('getconf', ['CLK_TCK'])));
+      const at = btime * 1000 + (ticks / hz) * 1000;
+      return { at: btime > 0 && ticks >= 0 && hz > 0 && Number.isFinite(at) ? Math.round(at) : null, by };
+    } catch { return { at: null, by }; }
+  }
+  const said = sh('ps', ['-o', 'lstart=', '-p', '1'], { env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' } });
+  const at = said ? Date.parse(`${said} UTC`) : NaN;
+  return { at: Number.isFinite(at) ? at : null, by: 'ps, of init' };
+}
+// How long the fleet was down across the restart that took a session's window: from the last log line
+// before this machine started to the first at or after it (up to now). Read after the relaunched child
+// has written its own line, so that first line exists and is the same for every relaunch after one
+// restart, over any number of ticks. { unknown: why } when it can't be told: never a guess.
+function fleetDownAt(launchedAt, now) {
+  const { at: started, by } = machineStartedAt();
+  if (started === null) return { unknown: "this machine's start time is unreadable" };
+  if (started > now) return { unknown: "this machine's start is dated in the future" };
+  const launch = Date.parse(launchedAt ?? '');
+  if (!Number.isFinite(launch) || started <= launch) return { unknown: `this machine started at ${new Date(started).toISOString()}, before the session's launch (${Number.isFinite(launch) ? new Date(launch).toISOString() : 'unknown'}), so no restart since took its window` };
+  // the relaunched child wrote to the log after this process last read it
+  dropLogCache();
+  let last = -Infinity;
+  let first = Infinity;
+  for (const l of readLog().lines) {
+    const t = Date.parse(l.at);
+    if (!Number.isFinite(t)) continue;
+    if (t < started) { if (t > last) last = t; } else if (t <= now && t < first) first = t;
+  }
+  if (last === -Infinity) return { unknown: 'no log line before this machine started' };
+  if (first === Infinity) return { unknown: 'no log line since this machine started' };
+  return { seconds: Math.round((first - last) / 1000), last, first, started, by };
 }
 // When a pid's process started, so a pid the OS has reused is told from the one that was recorded.
 function processStart(pid) {
@@ -32399,15 +32762,16 @@ function sendLine({ to, kind, text, re = null, sha = null, from, ticket = null, 
 // and they all agree: a handoff is settled by a supervisor turn in its thread after it, and by
 // nothing else here (a responder turn or the owner's resolve never settles it; a reply citing it
 // with --re closes it through each reader's replied set, as for any message).
-function settledByLanding(m) {
+// objects: the fold whose turns settle a handoff (threadLog's), else the whole log's.
+function settledByLanding(m, objects = null) {
   // a session's mark on an artifact note awaits no reply: the owner checks the note
   if (m.kind === 'addressed') return true;
   if (m.kind === 'handoff') {
-    // the supervisor's newest turn per thread, worked out once per fold (readLog's object), not per message per read
-    const log = readLog();
+    // the supervisor's newest turn per thread, worked out once per fold (its objects), not per message per read
+    const log = objects ?? readLog().objects;
     if (settledByLanding.log !== log) {
       const last = new Map();
-      for (const u of log.byType.get('turn') ?? []) if (u.created_by === 'supervisor' && typeof u.thread === 'string' && !(last.get(u.thread) >= u.created_at)) last.set(u.thread, u.created_at);
+      for (const u of log.values()) if (u.type === 'turn' && u.created_by === 'supervisor' && typeof u.thread === 'string' && !(last.get(u.thread) >= u.created_at)) last.set(u.thread, u.created_at);
       Object.assign(settledByLanding, { log, last });
     }
     return (settledByLanding.last.get(m.thread) ?? '') > m.created_at;
@@ -32677,6 +33041,10 @@ function removeWorkerWorktree(id) {
     if (lastPhaseOf(id)?.to !== 'done') die(`${id}'s worker hasn't logged phase done (its final spend); wait for it, or --force removes its worktree anyway`);
   }
   stopPreviewsOf(id, { keepRecords: false });
+  // ended through endSession once its folders are gone; which window is ours is read now, while
+  // its pane's folder still resolves (kit-1081)
+  const launched = lastLaunches().get(id)?.role === 'worker';
+  const open = launched && ourWindows(tmuxSession()).some((w) => w.name === id);
   const R = fs.existsSync(wt) ? worktreeRepo(wt) ?? die(`${wt} is a worktree of no repo this machine can read`) : T;
   // records in home: its records worktree goes too, through home, and first, so one git refuses
   // (uncommitted records) before anything is removed
@@ -32690,7 +33058,76 @@ function removeWorkerWorktree(id) {
     out(`removed ${wt} (a worktree of ${R.name})`);
   }
   R.gitOrDie(['worktree', 'prune'], R.root);
-  out(`pruned ${R.name}'s worktree list; now close its window`);
+  if (!launched) return out(`pruned ${R.name}'s worktree list`);
+  const end = endSession('worker', id, 'its worktree removed', { open });
+  out(`pruned ${R.name}'s worktree list; ${end.closed ? 'its window is closed' : end.already ? 'it was already ended' : 'it had no window'}`);
+}
+// When a session was last ended: the newest worker-slots act by the supervisor whose what is
+// "ended <role> <name>" (alone or followed by ": <why>"), as ms, or -Infinity; with wantAct, { at, act }.
+// A session is ended when this is at or after its last launch (lastLaunches): the one rule
+// endSession, makeSession's --if-gone and sessionsToRelaunch all use.
+function sessionEndedAt(name, wantAct = false) {
+  const re = new RegExp(`^ended (?:worker|planner) ${escapeRe(name)}(?:: |$)`);
+  let at = -Infinity;
+  let act = null;
+  for (const a of logObjects('act')) {
+    if (a.class !== 'worker-slots' || a.created_by !== 'supervisor' || !re.test(String(a.what ?? ''))) continue;
+    const t = Date.parse(a.created_at);
+    if (Number.isFinite(t) && t >= at) { at = t; act = a; }
+  }
+  return wantAct ? { at, act } : at;
+}
+// worker <id> --end | planner <feature> --end [--reason r], and worker --remove through it: the one
+// way a session is ended. Under the session's launch lock (the launch's and the tidy's), it writes
+// one worker-slots act, "ended <role> <name>[: <why>]" with refs [<ticket>] or ["plan/<feature>"],
+// and only then closes that session's own window in the fleet's tmux session (nothing else is
+// killed). Its worktree stays. A session never launched is refused; one already ended gets no
+// second line. With guard (--end), a worktree whose head isn't on origin (the tidy's own pushed
+// test, its records worktree too) is refused unless a reason is given. open: whether its window is
+// ours, when the caller had to look before the folder went (removeWorkerWorktree).
+function endSession(role, id, why, { guard = false, open } = {}) {
+  const name = role === 'worker' ? id : `plan-${id}`;
+  const ref = role === 'worker' ? id : `plan/${id}`;
+  const launchOfName = () => { const l = lastLaunches().get(name); return l?.role === role ? l : null; };
+  if (!launchOfName()) die(`${name} was never launched: there is no session to end`);
+  const reason = why ? String(why).split('\n')[0].trim() : '';
+  const session = tmuxSession();
+  const windowOpen = () => open ?? ourWindows(session).some((w) => w.name === name);
+  // a checkout whose head is on no origin ref nor main (nor merged at that sha): its words, else null
+  const unpushed = (wt, R) => {
+    if (!R || !fs.existsSync(path.join(wt, '.git'))) return null;
+    const head = R.git(['rev-parse', 'HEAD'], wt);
+    if (!head) return null;
+    if (R.git(['for-each-ref', '--contains', head, '--count=1', '--format=%(refname)', 'refs/remotes/origin/', `refs/heads/${R.settings.main_branch}`], R.root)) return null;
+    const branch = R.git(['symbolic-ref', '--short', '-q', 'HEAD'], wt);
+    if (branch && mergedAtSha(branch, head)) return null;
+    const n = Number(R.git(['rev-list', '--count', 'HEAD', '--not', '--remotes=origin'], wt)) || 0;
+    return n ? `.worktrees/${path.basename(wt)} has ${plural(n, 'commit')} not on origin` : null;
+  };
+  class EndRefused extends Error {}
+  let done;
+  try {
+    done = withLock(path.join(runDir, `launch-${name}`), () => {
+      const { at, act } = sessionEndedAt(name, true);
+      if (at >= launchOfName().at) return { already: true, words: `${name} is already ended (${act.id})${windowOpen() ? `; its window ${session}:${name} is still open, close it by hand` : ''}` };
+      if (guard && !reason) {
+        const wt = path.join(mainRoot, '.worktrees', name);
+        const loose = [unpushed(wt, worktreeRepo(wt))];
+        if (role === 'worker' && recordsInHomeId(id)) loose.push(unpushed(recordsWorktreePath(id), repo('home')));
+        const said = loose.filter(Boolean);
+        if (said.length) throw new EndRefused(`${said.join('; ')}: push it, or say why with --reason`);
+      }
+      const wasOpen = windowOpen();
+      appendLog({ type: 'act', class: 'worker-slots', what: `ended ${role} ${name}${reason ? `: ${reason}` : ''}`, refs: [ref], reversible: true }, 'supervisor');
+      const closed = wasOpen && tmux(['kill-window', '-t', tmuxTarget(name)]);
+      return { closed, words: `ended ${role} ${name}${closed ? `; closed its window ${session}:${name}` : wasOpen ? `; could not close its window ${session}:${name}, close it by hand` : '; it had no window'}` };
+    });
+  } catch (e) {
+    if (e instanceof EndRefused) die(e.message);
+    throw e;
+  }
+  out(done.words);
+  return done;
 }
 // The tick's tidy (observe-metrics, at most every 30 minutes): a worktree under home's .worktrees
 // whose work is finished goes, so finished checkouts don't fill the disk. Finished: a ticket's once
@@ -32862,6 +33299,14 @@ function makeSession(role) {
   const id = positional[0] ?? die(`usage: ${role} <${role === 'worker' ? 'ticket-id' : 'feature'}> [--resume] [--force]`);
   if (repoRoot !== mainRoot) die(`run this from the main checkout (${mainRoot})`);
   if (role === 'worker' && !tickets().has(id)) die(`no ticket ${id} (devteam.mjs ticket show ${id})`);
+  // --end: the session ends here, its worktree kept (endSession); --remove ends it too
+  if (flags.end !== undefined) {
+    if (flags.remove) die('--end and --remove don\'t go together (--remove ends the session too)');
+    if (flags.resume) die('--end and --resume don\'t go together');
+    if (flags.reason !== undefined && !flagStr('reason')?.split('\n')[0].trim()) die('--reason needs words');
+    endSession(role, id, flagStr('reason'), { guard: true });
+    return;
+  }
   if (role === 'worker' && flags.remove) return removeWorkerWorktree(id);
   // A repo with files no line owns starts no new ticket; a ticket already started carries on.
   // A launch stopped before it ran (stoppedLaunch) never ran: starting it again is a new start.
@@ -33159,6 +33604,9 @@ function makeSession(role) {
   const refuse = (m, code = 1) => { throw new LaunchRefused(m, code); };
   try {
     withLock(path.join(runDir, `launch-${name}`), () => {
+    // the tick's relaunch picked this session before an --end landed: it stays ended (kit-1081),
+    // decided before anything of tmux is made
+    if (ifGone && sessionEndedAt(name) >= (lastLaunches().get(name)?.at ?? Infinity)) refuse(`--if-gone: ${name} was ended; left as it is`, IF_GONE_LEFT);
     // Workers live in detached tmux windows the owner can attach to; the supervisor is not one of them.
     let fresh = false;
     const session = tmuxSession({ save: true });
@@ -33398,7 +33846,7 @@ function harnessMemoryFiles() {
 // drained machine prints it when ready, the new one after undrain. The log's own landing act and
 // the undrain itself are the two lines only one side has, so neither counts.
 function parityPrint() {
-  logCache = null;
+  dropLogCache();
   const lines = readLog().lines.filter((l) => !(l.type === 'act' && (['undrain', 'fleet-unpark', 'fleet-undrain'].includes(l.class) || (l.class === 'merge-chore' && /^merged chore-log at /.test(l.what ?? '')))) && !(l.type === 'goal' && l.hold?.undoes));
   const ids = lines.map((l) => `${l.id}\t${JSON.stringify(l)}`).sort();
   return { hash: sha256(Buffer.from(ids.join('\n'))).slice(0, 16), lines: ids.length };
@@ -33428,7 +33876,7 @@ function cmdFleet() {
   if (sub === 'resume') {
     const inForce = (m) => holdableGoals().some((g) => g.hold?.fleet && g.hold.mode === m);
     if (!inForce('park') && !inForce('drain') && !draining()) return out('no fleet park or drain in force; nothing to resume');
-    if (inForce('park') || draining()) { fleetUndo('park'); logCache = null; }
+    if (inForce('park') || draining()) { fleetUndo('park'); dropLogCache(); }
     if (inForce('drain')) fleetUndo('drain');
     return;
   }
@@ -33472,14 +33920,14 @@ function fleetOp(mode) {
     const own = holdableGoals().filter((g) => goalMode(g) !== 'run' && !g.hold?.fleet).map((g) => (isUpkeep(g) ? 'upkeep' : g.id));
     if (!marked.length && own.length && !fleetOpInForce()) return out(`nothing marked: ${own.length} goal(s) are held by their own holds, not a fleet op (${own.slice(0, 5).join(', ')}${own.length > 5 ? ', …' : ''}), so there is no fleet op to make a move. A move needs one: fleet unpark (or the owner lifts those holds), then fleet ${mode} --move`);
     if (!marked.length) return out(`every goal is already held as a move; nothing to do`);
-    logCache = null;
+    dropLogCache();
     if (by === 'supervisor') { hostCheck(); appendLog({ type: 'act', decision: citing(), class: `fleet-${mode}`, what: `marked the held fleet on ${host} a move: ${reason}`, refs: marked.filter((x) => x !== 'upkeep'), reversible: true }, 'supervisor'); }
     out(`marked the held fleet a move: ${marked.length} goal(s), Upkeep included; this machine releases its claim`);
     return out('then: fleet status until it says "ready to move" (it lists what is left, and the new machine\'s checklist)');
   }
   if (!changed.length) return out(`every goal is already ${mode === 'park' ? 'parked' : 'draining or parked'}; nothing to do`);
   // only a move releases the claim, so the machine it moves to may take it over; a pause keeps it here
-  logCache = null;
+  dropLogCache();
   if (by === 'supervisor') hostCheck();
   if (by === 'supervisor') appendLog({ type: 'act', decision: citing(), class: `fleet-${mode}`, what: `${mode === 'park' ? 'parked' : 'drained'} the fleet on ${host} (${op})${move ? ' to move it' : ''}: ${reason}`, refs: changed.filter((x) => x !== 'upkeep'), reversible: true }, 'supervisor');
   out(`${mode === 'park' ? 'parked' : 'draining'} the fleet (${op}): ${changed.length} goal(s) set to ${mode}, Upkeep included; nothing new starts until fleet un${mode}`);
@@ -33769,7 +34217,7 @@ function fleetUndo(mode) {
     const files = (git(['ls-tree', '--name-only', `${main}:${projectRel}/log`]) ?? '').split('\n').filter((f) => f.endsWith('.jsonl') && !isPlanFile(f));
     fs.mkdirSync(live, { recursive: true });
     for (const f of files) fs.writeFileSync(path.join(live, f), `${git(['show', `${main}:${projectRel}/log/${f}`])}\n`);
-    logCache = null;
+    dropLogCache();
     out(`run/log was empty: rebuilt ${files.length} file(s) from ${projectRel}/log on ${main}`);
   }
   const legacy = mode === 'park' ? draining() : null;
@@ -33796,7 +34244,7 @@ function fleetUndo(mode) {
   }
   if (legacy) appendLog({ type: 'act', class: 'undrain', what: `undrained the fleet on ${host} (drained by ${legacy.id}${drainHost(legacy) ? ` on ${drainHost(legacy)}` : ''})`, refs: [legacy.id], reversible: true }, 'supervisor');
   if (op && by === 'supervisor') appendLog({ type: 'act', decision: citing(), class: `fleet-un${mode}`, what: `un${mode === 'park' ? 'parked' : 'drained'} the fleet on ${host} (${op})`, refs: held.filter((x) => x.hold.fleet === op && !isUpkeep(x)).map((x) => x.id), reversible: true }, 'supervisor');
-  logCache = null;
+  dropLogCache();
   out(`un${mode === 'park' ? 'parked' : 'drained'} the fleet${op ? ` (${op})` : ''}${legacy ? `, and lifted the old drain ${legacy.id}` : ''}: ${restored.length ? restored.join('; ') : 'no goal to put back'}`);
   // the claim no longer says held for a move
   if (by === 'supervisor') hostCheck();
@@ -34409,8 +34857,8 @@ const recurringRegistry = Object.freeze({
   pinMain(R, sha) {
     R.resetCaches();
     if (R.name === 'home') {
-      mainRefCache = sha; mainShaCache = sha; logCache = null;
-      return () => { R.resetCaches(); logCache = null; };
+      mainRefCache = sha; mainShaCache = sha; dropLogCache();
+      return () => { R.resetCaches(); dropLogCache(); };
     }
     const was = R.mainRef;
     R.mainRef = () => sha;
@@ -34935,7 +35383,7 @@ function cmdRecurring() {
     supervisorOnly('recurring run');
     // then the failure pass, on a fresh read (so the runner's own lines count), even when another
     // runner held the lock (kit-168)
-    if (flags.due === true && !arg) return Promise.resolve(recurringRunDue.run({ due: true })).then(() => { logCache = null; recurringFailures.note(); });
+    if (flags.due === true && !arg) return Promise.resolve(recurringRunDue.run({ due: true })).then(() => { dropLogCache(); recurringFailures.note(); });
     if (arg && flags.draft === true) return recurringRunDue.run({ draft: arg });
     die('usage: recurring run --due | recurring run <name> --draft');
   }
@@ -35457,7 +35905,8 @@ function npmRun(args, { cwd, timeout = 120000 } = {}) {
 // `package pin <tag>` as a command of its own in that worktree, so nothing the pin does (a die in its
 // log write included) ends the start, and returns { exit, line } from what that command printed.
 // kit-install@2 (kit-1053): main's package_source picks the source, github or npm (any other value exits
-// 1 before anything is asked). With github, npm is never run: the pack is githubAsset's fetch of
+// 1 before anything is asked). With github, npm is run only after the pin is written (kit-1057's check,
+// below). The pack is githubAsset's fetch of
 // https://github.com/<main's upstream_repo, exactly <owner>/<repo>, else exit 1>/releases/download/
 // v<version>/<pack>, its manifest packManifest's, and the pair packagePinPair's GitHub form with the
 // fetched bytes' sha512. A pack packManifest refuses, or whose name or version isn't the pin's, whose
@@ -35491,7 +35940,8 @@ function packagePin(kitDir, tag, { sync = null } = {}) {
   const by = logWriter();
   const note = (kind, detail, cause) => {
     try {
-      appendLog({ type: 'observation', source: { ticket: 'worker', planner: 'planner', responder: 'responder' }[writerClass(by)] ?? 'supervisor', subject: `package:${tag}`, kind, detail, severity: kind === 'package-pinned' ? 1 : 2, valence: kind === 'package-pinned' ? 1 : -1, source_key: `package-pin:${tag}:${cause}` }, by);
+      const good = kind === 'package-pinned' || kind === 'package-source-npm-ready';
+      appendLog({ type: 'observation', source: { ticket: 'worker', planner: 'planner', responder: 'responder' }[writerClass(by)] ?? 'supervisor', subject: `package:${tag}`, kind, detail, severity: good ? 1 : kind === 'package-source-differs' ? 3 : 2, valence: good ? 1 : -1, source_key: `package-pin:${tag}:${cause}` }, by);
     } catch {}
   };
   const skip = (cause, why, exit = 0) => {
@@ -35556,7 +36006,25 @@ function packagePin(kitDir, tag, { sync = null } = {}) {
       // a release with its pack and not its bundle is half uploaded: unpublished until both are there
       const bundle = fetched(`${url}.sigstore.json`, 'bundle');
       if (!bundle.bytes) return bundle;
-      return write(pair, man.layout, integrity, ` from ${url}`);
+      const done = write(pair, man.layout, integrity, ` from ${url}`);
+      // kit-1057: once the pin is written, best effort, npm is asked for the same version (npm view,
+      // through npmRun, 30 s): the same integrity logs package-source-npm-ready, another one
+      // package-source-differs. Anything else (no npm, no answer, a 404, a manifest of another version, no
+      // sha512 integrity) logs nothing, and nothing here changes the exit, the line or the files; only its
+      // log write can still die (the log's lock past its wait, or a refused line), as package-pinned's can,
+      // the pair written
+      if (done.exit === 0) {
+        try {
+          const r = npmRun(['view', `${name}@${version}`, '--json'], { cwd: view, timeout: 30000 });
+          const nm = r.status === 0 && !r.error ? JSON.parse(r.stdout) : null;
+          const theirs = nm?.name === name && nm?.version === version ? nm.dist?.integrity : null;
+          if (typeof theirs === 'string' && /^sha512-[A-Za-z0-9+/]{86}==$/.test(theirs)) {
+            if (theirs === integrity) note('package-source-npm-ready', `npm has ${name}@${version} with its GitHub release's integrity (${integrity.slice(0, 19)}…), so main's package_source can go back to npm`, 'npm-ready');
+            else note('package-source-differs', `npm's ${name}@${version} is ${theirs.slice(0, 19)}…, but its GitHub release (${url}) is ${integrity.slice(0, 19)}…: the two sources differ (a tampering signal)`, 'npm-differs');
+          }
+        } catch {}
+      }
+      return done;
     }
     const npm = (args, timeout = 120000) => npmRun(args, { cwd: view, timeout });
     let v;
@@ -35590,12 +36058,44 @@ function packagePin(kitDir, tag, { sync = null } = {}) {
 }
 // Each tag whose latest package pin in the last 14 days was skipped is a medium finding naming the
 // cause, until a pin of that tag is written (package-pinned) or the supervisor acks it.
-function packagePinFindings(add, now = Date.now()) {
+// kit-1057: the switch-back checks (package pin's npm view, logged as package-source-npm-ready or
+// package-source-differs). A check stands until package pin writes its tag again (a re-pin, whose own
+// check, if any, is the newer one); merge's install of that tag doesn't count.
+//  - npm-ready is a low finding (ask the owner to set package_source back to npm) while main's
+//    package_source is github, when it is the latest check in the 14 days and about the tag of the latest
+//    package-pinned (a pin or a merge's install).
+//  - differs is a medium finding (a tampering signal) for each tag whose latest check it is, whatever
+//    package_source says and however old it is: only a later pin of that tag quiets it (ruling
+//    m-20261129-222112453), or an ack.
+// It reads only the log and main's settings, as package pin and merge read package_source
+// (settingsAt(mainRef()), a local git read): no npm, no network.
+function packagePinFindings(add, now = Date.now(), settings = (() => { const m = mainRef(); return (m && settingsAt(m, { orNull: true })) || {}; })()) {
   const latest = new Map();
+  let pinned = null, check = null;
+  const written = new Map(), checks = new Map();
+  const isCheck = (o) => o.kind === 'package-source-npm-ready' || o.kind === 'package-source-differs';
   for (const o of logObjects('observation')) {
-    if (!['package-pin-skipped', 'package-pinned'].includes(o.kind) || !/^package:v\d/.test(String(o.subject)) || !(now - Date.parse(o.created_at) <= 14 * DAY)) continue;
+    if (!/^package:v\d/.test(String(o.subject))) continue;
+    // all of the log: package pin's own writes (source_key package-pin:<tag>:pinned), not merge's
+    // install lines, and each tag's latest check
+    if (o.kind === 'package-pinned' && String(o.source_key ?? '').startsWith('package-pin:') && !(written.get(o.subject)?.created_at > o.created_at)) written.set(o.subject, o);
+    if (isCheck(o) && !(checks.get(o.subject)?.created_at > o.created_at)) checks.set(o.subject, o);
+    if (!(now - Date.parse(o.created_at) <= 14 * DAY)) continue;
+    if (o.kind === 'package-pinned' && (!pinned || o.created_at >= pinned.created_at)) pinned = o;
+    if (isCheck(o) && (!check || o.created_at >= check.created_at)) check = o;
+    if (!['package-pin-skipped', 'package-pinned'].includes(o.kind)) continue;
     const was = latest.get(o.subject);
     if (!was || o.created_at >= was.created_at) latest.set(o.subject, o);
+  }
+  const standing = (o) => !(written.get(o.subject)?.created_at > o.created_at);
+  if (settings.package_source === 'github' && check?.kind === 'package-source-npm-ready' && pinned?.subject === check.subject && standing(check)) {
+    const tag = check.subject.slice('package:'.length);
+    add('low', 'package-source-npm-ready', tag, String(check.detail ?? '').slice(0, 300), `npm has ${settings.package_name}@${tag.slice(1)}; ask the owner to set package_source back to npm (a governance-edit question removing its line from settings.md); the next sync then pins from npm`);
+  }
+  for (const [subject, o] of checks) {
+    if (o.kind !== 'package-source-differs' || !standing(o)) continue;
+    const tag = subject.slice('package:'.length);
+    add('medium', 'package-source-differs', tag, String(o.detail ?? '').slice(0, 300), `don't switch back yet: npm's ${settings.package_name}@${tag.slice(1)} and its GitHub release differ, a tampering signal; compare the two packs and tell the owner`);
   }
   for (const [subject, o] of latest) {
     if (o.kind !== 'package-pin-skipped') continue;
@@ -35647,7 +36147,27 @@ function packagePinFindings(add, now = Date.now()) {
 //    https://github.com/<upstream_repo>.git (git ls-remote: no answer is unreachable, no such tag is
 //    tag); default-branch: that commit is an ancestor of upstream's HEAD, fetched (commits only) into a
 //    bare repository of its own under os.tmpdir(), removed after, so home's refs never change.
-function packageProvenance({ name, version, integrity } = {}) {
+// The GitHub form (kit-install@2; kit-1052): given resolved, the pin's GitHub release URL
+// (https://github.com/<upstream_repo>/releases/download/v<version>/<pack>, packagePinPair's form), and
+// optionally pack, the pack's bytes its caller already fetched, the same guards run with these changes
+// (resolved absent or the registry's tarball URL is the npm form above, unchanged; pack is GitHub's only):
+//  1 the test trust root is taken only beside a loopback DEVTEAM_GITHUB_DOWNLOAD (githubAsset's rule: a
+//    bad value throws EDEVTEAMGITHUB); set without one, every GitHub-form call is refused (test-ca).
+//  2 input: resolved is packagePinPair's GitHub form for name@version; pack, when given, is 1 byte to
+//    64 MiB.  3 upstream: resolved's <owner>/<repo> is main's upstream_repo exactly.
+//  4 through githubAsset, never GitHub's attestations API: the pack (unless given), then
+//    <resolved>.sigstore.json. A 404 is unpublished ({ unpublished: true, refused: no-asset or
+//    no-bundle }), no answer unreachable, too-big as above, and any other refusal download.
+//  5 bundle: the asset is one JSON bundle with a dsseEnvelope; slsa: its statement is SLSA v1.
+//  9b inclusion: the tlog entry's inclusionProof hashes (RFC 6962) from its canonicalizedBody at
+//    inclusionProof.logIndex (Rekor v1's shard-local index, not logIndex) to rootHash at treeSize, and
+//    its checkpoint is a signed note whose origin names the trust root's log (rekor.name), whose size
+//    and root are the proof's, and whose signature line is that exact name, with that log's key hint
+//    and a signature by its key: sigstore-js's check, with the origin and the exact name added. The
+//    checkpoint is signed by the same key as the signed entry timestamp, and no consistency proof or
+//    witness is read, so this adds little over guard 9.
+// 10 digest: the pack's sha512 is the integrity, and exactly one subject's digest.sha256 is its sha256.
+function packageProvenance({ name, version, integrity, resolved, pack } = {}) {
   const SLSA = 'https://slsa.dev/provenance/v1';
   const WORKFLOW = '.github/workflows/release.yml';
   const SIGSTORE = {
@@ -35655,12 +36175,15 @@ function packageProvenance({ name, version, integrity } = {}) {
       'MIICGjCCAaGgAwIBAgIUALnViVfnU0brJasmRkHrn/UnfaQwCgYIKoZIzj0EAwMwKjEVMBMGA1UEChMMc2lnc3RvcmUuZGV2MREwDwYDVQQDEwhzaWdzdG9yZTAeFw0yMjA0MTMyMDA2MTVaFw0zMTEwMDUxMzU2NThaMDcxFTATBgNVBAoTDHNpZ3N0b3JlLmRldjEeMBwGA1UEAxMVc2lnc3RvcmUtaW50ZXJtZWRpYXRlMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAE8RVS/ysH+NOvuDZyPIZtilgUF9NlarYpAd9HP1vBBH1U5CV77LSS7s0ZiH4nE7Hv7ptS6LvvR/STk798LVgMzLlJ4HeIfF3tHSaexLcYpSASr1kS0N/RgBJz/9jWCiXno3sweTAOBgNVHQ8BAf8EBAMCAQYwEwYDVR0lBAwwCgYIKwYBBQUHAwMwEgYDVR0TAQH/BAgwBgEB/wIBADAdBgNVHQ4EFgQU39Ppz1YkEZb5qNjpKFWixi4YZD8wHwYDVR0jBBgwFoAUWMAeX5FFpWapesyQoZMi0CrFxfowCgYIKoZIzj0EAwMDZwAwZAIwPCsQK4DYiZYDPIaDi5HFKnfxXx6ASSVmERfsynYBiX2X6SJRnZU84/9DZdnFvvxmAjBOt6QpBlc4J/0DxvkTCqpclvziL6BCCPnjdlIB3Pu3BxsPmygUY7Ii2zbdCdliiow=',
       'MIIB9zCCAXygAwIBAgIUALZNAPFdxHPwjeDloDwyYChAO/4wCgYIKoZIzj0EAwMwKjEVMBMGA1UEChMMc2lnc3RvcmUuZGV2MREwDwYDVQQDEwhzaWdzdG9yZTAeFw0yMTEwMDcxMzU2NTlaFw0zMTEwMDUxMzU2NThaMCoxFTATBgNVBAoTDHNpZ3N0b3JlLmRldjERMA8GA1UEAxMIc2lnc3RvcmUwdjAQBgcqhkjOPQIBBgUrgQQAIgNiAAT7XeFT4rb3PQGwS4IajtLk3/OlnpgangaBclYpsYBr5i+4ynB07ceb3LP0OIOZdxexX69c5iVuyJRQ+Hz05yi+UF3uBWAlHpiS5sh0+H2GHE7SXrk1EC5m1Tr19L9gg92jYzBhMA4GA1UdDwEB/wQEAwIBBjAPBgNVHRMBAf8EBTADAQH/MB0GA1UdDgQWBBRYwB5fkUWlZql6zJChkyLQKsXF+jAfBgNVHSMEGDAWgBRYwB5fkUWlZql6zJChkyLQKsXF+jAKBggqhkjOPQQDAwNpADBmAjEAj1nHeXZp+13NWBNa+EDsDP8G1WWg1tCMWP/WHPqpaVo0jhsweNFZgSs0eE7wYI4qAjEA2WB9ot98sIkoF3vZYdd3/VtWB5b9TNMea7Ix/stJ5TfcLLeABLE4BNJOsQ4vnBHJ',
     ],
-    rekor: { keyId: 'c0d23d6ad406973f9559f3ba2d1ca01f84147d8ffc5b8445c224f98b9591801d', spki: 'MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE2G2Y+2tabdTV5BcGiBIx0a9fAFwrkBbmLSGtks4L3qX6yYY0zufBnhC8Ur/iy55GhWP/9A/bY2LhC30M9+RYtw==' },
+    rekor: { keyId: 'c0d23d6ad406973f9559f3ba2d1ca01f84147d8ffc5b8445c224f98b9591801d', spki: 'MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE2G2Y+2tabdTV5BcGiBIx0a9fAFwrkBbmLSGtks4L3qX6yYY0zufBnhC8Ur/iy55GhWP/9A/bY2LhC30M9+RYtw==', name: 'rekor.sigstore.dev' },
   };
   let read = null;
-  const refuse = (guard, why) => ({ ok: false, unreachable: false, refused: guard, why, read });
-  const down = (why) => ({ ok: false, unreachable: true, refused: null, why, read });
+  const refuse = (guard, why) => ({ ok: false, unreachable: false, unpublished: false, refused: guard, why, read });
+  const down = (why) => ({ ok: false, unreachable: true, unpublished: false, refused: null, why, read });
+  const gone = (guard, why) => ({ ok: false, unreachable: false, unpublished: true, refused: guard, why, read });
   const cut = (v) => JSON.stringify(String(v ?? '')).slice(0, 120);
+  // the form: GitHub's when resolved is a github.com URL, else npm's
+  const gh = typeof resolved === 'string' && resolved.startsWith('https://github.com/');
   // 1. the registry (npmRun's rule) and the trust root
   const set = process.env.DEVTEAM_NPM_REGISTRY ?? '';
   const port = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/$/.exec(set)?.[1];
@@ -35670,10 +36193,19 @@ function packageProvenance({ name, version, integrity } = {}) {
     throw e;
   }
   const registry = set === '' ? 'https://registry.npmjs.org/' : set;
+  // GitHub's (githubAsset's rule, checked here so a bad value throws before the trust root is read)
+  const ghSet = process.env.DEVTEAM_GITHUB_DOWNLOAD ?? '';
+  const ghPort = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/$/.exec(ghSet)?.[1];
+  if (gh && ghSet !== '' && !(Number(ghPort) <= 65535)) {
+    const e = new Error(`DEVTEAM_GITHUB_DOWNLOAD is ${JSON.stringify(ghSet.slice(0, 200))}: it may only be http://127.0.0.1:<port>/ (a test's fake GitHub), or unset for github.com`);
+    e.code = 'EDEVTEAMGITHUB';
+    throw e;
+  }
   let trust = SIGSTORE;
   const testCa = process.env.DEVTEAM_SIGSTORE_TEST_CA ?? '';
   if (testCa !== '') {
-    if (set === '') return refuse('test-ca', 'DEVTEAM_SIGSTORE_TEST_CA is set without a test registry (a loopback DEVTEAM_NPM_REGISTRY): a test trust root is never used against the public registry, and the public one is never used in its place');
+    if (gh && ghSet === '') return refuse('test-ca', 'DEVTEAM_SIGSTORE_TEST_CA is set without a test GitHub (a loopback DEVTEAM_GITHUB_DOWNLOAD): a test trust root is never used against github.com, and the public one is never used in its place');
+    if (!gh && set === '') return refuse('test-ca', 'DEVTEAM_SIGSTORE_TEST_CA is set without a test registry (a loopback DEVTEAM_NPM_REGISTRY): a test trust root is never used against the public registry, and the public one is never used in its place');
     try {
       if (!fs.statSync(testCa).isFile() || fs.statSync(testCa).size > 65536) throw new Error('not a file of at most 64 KiB');
       const t = JSON.parse(fs.readFileSync(testCa, 'utf8'));
@@ -35686,53 +36218,80 @@ function packageProvenance({ name, version, integrity } = {}) {
   if (typeof version !== 'string' || !/^(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})$/.test(version)) return refuse('input', `${cut(version)} is not a version X.Y.Z`);
   if (typeof integrity !== 'string' || !/^sha512-[A-Za-z0-9+/]{86}==$/.test(integrity)) return refuse('input', `${cut(integrity)} is not one sha512 integrity`);
   const want = Buffer.from(integrity.slice(7), 'base64').toString('hex');
+  if (!gh && resolved !== undefined && resolved !== `https://registry.npmjs.org/${name}/-/${name.slice(name.indexOf('/') + 1)}-${version}.tgz`) return refuse('input', `resolved ${cut(resolved)} is neither the registry's tarball of ${name}@${version} nor a GitHub release asset`);
+  if (!gh && pack !== undefined) return refuse('input', "pack is taken only with a GitHub-form resolved: the npm form's bytes are npm's to fetch");
+  if (gh) {
+    try { packagePinPair({ name, version, integrity, resolved, layout: 1 }); } catch { return refuse('input', `resolved ${cut(resolved)} is not the GitHub release asset of ${name}@${version} (https://github.com/<owner>/<repo>/releases/download/v${version}/<pack>)`); }
+    if (pack !== undefined && (!Buffer.isBuffer(pack) || pack.length === 0 || pack.length > 64 * 1024 * 1024)) return refuse('input', 'pack is not 1 byte to 64 MiB of bytes');
+  }
   // 3. upstream, from main's committed settings
   const main = mainRef();
   const up = main ? settingsAt(main)?.upstream_repo : commonDir ? null : SETTINGS_DEFAULTS.upstream_repo;
   if (typeof up !== 'string' || !/^[\w.-]+\/[\w.-]+$/.test(up)) return refuse('upstream', `upstream_repo in main's settings${main ? ` (${main})` : ' (no main branch)'} is ${cut(up ?? null)}, not owner/name on github.com`);
+  if (gh && !resolved.startsWith(`https://github.com/${up}/releases/download/`)) return refuse('upstream', `resolved ${cut(resolved)} is not a release asset of ${up} (upstream_repo in main's settings)`);
   const ref = `refs/tags/v${version}`;
-  // 4. the bundle, fetched once
-  const url = `${registry}-/npm/v1/attestations/${name.replace('/', '%2f')}@${version}`;
-  // the child's code: every line indented, so no line of this function but its first and last is at column 0
-  const code = `
-    const url = ${JSON.stringify(url)};
-    let r;
-    try {
-      const res = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(15000), headers: { accept: 'application/json' } });
-      if (res.status !== 200) r = { status: res.status };
-      else {
-        const parts = []; let n = 0;
-        for await (const c of res.body) { n += c.length; if (n > 1048576) break; parts.push(Buffer.from(c)); }
-        r = n > 1048576 ? { status: 200, big: true } : { status: 200, body: Buffer.concat(parts).toString('base64') };
-      }
-    } catch (e) { r = { down: String(e?.cause?.code ?? e?.name ?? 'error') }; }
-    process.stdout.write(JSON.stringify(r));`;
-  const f = spawnSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 4 * 1024 * 1024 });
-  let got = null;
-  try { got = JSON.parse(f.stdout); } catch {}
-  if (!got || got.down || typeof got.status !== 'number') return down(`the registry ${registry} can't be reached (${got?.down ?? f.error?.code ?? f.signal ?? `exit ${f.status}`})`);
-  if (got.status === 404) return refuse('no-attestation', `${name}@${version} has no attestations on ${registry} (404): it was not published with provenance`);
-  if (got.status !== 200) return down(`the registry ${registry} answered ${got.status} for ${name}@${version}'s attestations`);
-  if (got.big) return refuse('too-big', `${name}@${version}'s attestations are over 1 MiB`);
-  // 5. one SLSA provenance
-  let bundle = null;
-  try { bundle = JSON.parse(Buffer.from(got.body, 'base64').toString('utf8')); } catch {}
-  if (!Array.isArray(bundle?.attestations)) return refuse('bundle', `${name}@${version}'s attestations are not JSON with an attestations list`);
-  const slsa = bundle.attestations.filter((a) => a?.predicateType === SLSA);
-  if (slsa.length !== 1) return refuse('slsa', `${name}@${version}'s attestations hold ${slsa.length} SLSA provenance entries, not exactly one`);
+  // 4. the bundle, fetched once (GitHub's: the pack unless given, then its .sigstore.json, through githubAsset)
+  let body = null;
+  if (gh) {
+    const said = (a, none, what) => (a.unpublished ? gone(none, `${what} is not on the release: ${a.why}`) : a.unreachable ? down(`${what} can't be fetched from GitHub: ${a.why}`) : a.refused === 'too-big' ? refuse('too-big', `${what}: ${a.why}`) : refuse('download', `${what} was refused (${a.refused}): ${a.why}`));
+    if (pack === undefined) {
+      const a = githubAsset(resolved, 'pack');
+      if (!a.ok) return said(a, 'no-asset', 'the pack');
+      pack = a.bytes;
+    }
+    const bu = githubAsset(`${resolved}.sigstore.json`, 'bundle');
+    if (!bu.ok) return said(bu, 'no-bundle', "the pack's bundle");
+    body = bu.bytes;
+  }
+  let b = null;
+  if (gh) {
+    // 5. one bundle, SLSA v1 (checked once its statement is read)
+    try { b = JSON.parse(body.toString('utf8')); } catch {}
+    if (!b || typeof b !== 'object' || Array.isArray(b) || !b.dsseEnvelope || typeof b.dsseEnvelope !== 'object') return refuse('bundle', `the pack's bundle is not one JSON Sigstore bundle with a DSSE envelope`);
+  } else {
+    const url = `${registry}-/npm/v1/attestations/${name.replace('/', '%2f')}@${version}`;
+    // the child's code: every line indented, so no line of this function but its first and last is at column 0
+    const code = `
+      const url = ${JSON.stringify(url)};
+      let r;
+      try {
+        const res = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(15000), headers: { accept: 'application/json' } });
+        if (res.status !== 200) r = { status: res.status };
+        else {
+          const parts = []; let n = 0;
+          for await (const c of res.body) { n += c.length; if (n > 1048576) break; parts.push(Buffer.from(c)); }
+          r = n > 1048576 ? { status: 200, big: true } : { status: 200, body: Buffer.concat(parts).toString('base64') };
+        }
+      } catch (e) { r = { down: String(e?.cause?.code ?? e?.name ?? 'error') }; }
+      process.stdout.write(JSON.stringify(r));`;
+    const f = spawnSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 4 * 1024 * 1024 });
+    let got = null;
+    try { got = JSON.parse(f.stdout); } catch {}
+    if (!got || got.down || typeof got.status !== 'number') return down(`the registry ${registry} can't be reached (${got?.down ?? f.error?.code ?? f.signal ?? `exit ${f.status}`})`);
+    if (got.status === 404) return refuse('no-attestation', `${name}@${version} has no attestations on ${registry} (404): it was not published with provenance`);
+    if (got.status !== 200) return down(`the registry ${registry} answered ${got.status} for ${name}@${version}'s attestations`);
+    if (got.big) return refuse('too-big', `${name}@${version}'s attestations are over 1 MiB`);
+    // 5. one SLSA provenance
+    let bundle = null;
+    try { bundle = JSON.parse(Buffer.from(got.body, 'base64').toString('utf8')); } catch {}
+    if (!Array.isArray(bundle?.attestations)) return refuse('bundle', `${name}@${version}'s attestations are not JSON with an attestations list`);
+    const slsa = bundle.attestations.filter((a) => a?.predicateType === SLSA);
+    if (slsa.length !== 1) return refuse('slsa', `${name}@${version}'s attestations hold ${slsa.length} SLSA provenance entries, not exactly one`);
+    b = slsa[0].bundle;
+  }
   // 6. the statement
-  const b = slsa[0].bundle;
   const env = b?.dsseEnvelope;
   const b64 = (s) => typeof s === 'string' && s.length > 0 && s.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(s);
   if (env?.payloadType !== 'application/vnd.in-toto+json' || !b64(env.payload)) return refuse('statement', 'the provenance has no base64 in-toto payload');
   const payload = Buffer.from(env.payload, 'base64');
   let st = null;
   try { st = JSON.parse(payload.toString('utf8')); } catch {}
+  if (gh && st && typeof st === 'object' && st.predicateType !== SLSA) return refuse('slsa', `the pack's bundle holds a statement of type ${cut(st.predicateType)}, not SLSA provenance v1`);
   if (!st || typeof st !== 'object' || st.predicateType !== SLSA) return refuse('statement', 'the provenance payload is not a JSON SLSA in-toto statement');
   const w = st.predicate?.buildDefinition?.externalParameters?.workflow;
   const repoUrl = typeof w?.repository === 'string' ? w.repository : null;
   read = {
-    digest: st.subject?.[0]?.digest?.sha512 ?? null,
+    digest: (gh ? st.subject?.[0]?.digest?.sha256 : st.subject?.[0]?.digest?.sha512) ?? null,
     repo: repoUrl && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+$/.test(repoUrl) ? repoUrl.slice('https://github.com/'.length) : repoUrl,
     workflow: w?.path ?? null,
     ref: w?.ref ?? null,
@@ -35777,8 +36336,47 @@ function packageProvenance({ name, version, integrity } = {}) {
   const at = Number(t.integratedTime) * 1000;
   const during = (c) => Date.parse(c.validFrom) <= at && at <= Date.parse(c.validTo);
   if (![leaf, int, root].every(during)) return refuse('certificate-time', `the signing certificate was not valid at the log's time, ${new Date(at).toISOString()} (valid ${leaf.validFrom} to ${leaf.validTo})`);
+  // 9b. GitHub's: the entry's inclusion proof (RFC 6962) and its signed checkpoint, as sigstore-js checks them
+  if (gh) {
+    const no = (why) => refuse('inclusion', why);
+    const logName = trust.rekor.name;
+    const p = t.inclusionProof;
+    const dec = (v) => (typeof v === 'string' && /^(?:0|[1-9][0-9]{0,18})$/.test(v) ? BigInt(v) : null);
+    const h32 = (s) => (b64(s) && Buffer.from(s, 'base64').length === 32 ? Buffer.from(s, 'base64') : null);
+    if (typeof logName !== 'string' || logName === '' || /\s/.test(logName)) return no('the trust root names no log (rekor.name) for its checkpoints');
+    if (!p || typeof p !== 'object') return no("the log's entry has no inclusion proof (the kit reads Rekor v1's entries only)");
+    const idx = dec(p.logIndex), size = dec(p.treeSize), top = h32(p.rootHash);
+    const hashes = Array.isArray(p.hashes) && p.hashes.length <= 64 ? p.hashes.map(h32) : null;
+    if (idx === null || size === null || !top || !hashes || hashes.includes(null) || typeof p.checkpoint?.envelope !== 'string' || p.checkpoint.envelope.length > 65536) return no('the inclusion proof is not { logIndex, treeSize, rootHash, hashes, checkpoint } of decimal sizes and 32-byte hashes');
+    if (idx >= size) return no(`the inclusion proof's index ${idx} is outside its tree of ${size}`);
+    const H = (...x) => crypto.createHash('sha256').update(Buffer.concat(x)).digest();
+    const diverge = idx ^ (size - 1n);
+    const inner = diverge === 0n ? 0 : diverge.toString(2).length;
+    const border = (idx >> BigInt(inner)).toString(2).split('1').length - 1;
+    if (hashes.length !== inner + border) return no(`the inclusion proof has ${hashes.length} hashes, not the ${inner + border} its index and tree size need`);
+    let acc = H(Buffer.from([0]), Buffer.from(t.canonicalizedBody, 'base64'));
+    hashes.forEach((h, i) => { acc = i < inner && !((idx >> BigInt(i)) & 1n) ? H(Buffer.from([1]), acc, h) : H(Buffer.from([1]), h, acc); });
+    if (!acc.equals(top)) return no("the inclusion proof does not lead from the log's entry to its root hash");
+    const note = p.checkpoint.envelope.includes('\n\n') ? p.checkpoint.envelope.slice(0, p.checkpoint.envelope.indexOf('\n\n') + 1) : '';
+    const lines = note.split('\n').slice(0, -1);
+    if (lines.length < 3 || lines.includes('')) return no('the checkpoint is not a signed note');
+    if (!lines[0].startsWith(`${logName} - `)) return no(`the checkpoint names the log ${cut(lines[0])}, not ${logName}`);
+    if (lines[1] !== String(size)) return no(`the checkpoint's tree size ${cut(lines[1])} is not the proof's, ${size}`);
+    if (!h32(lines[2])?.equals(top)) return no("the checkpoint's root hash is not the proof's");
+    const hint = Buffer.from(trust.rekor.keyId, 'hex').subarray(0, 4);
+    const logKey = crypto.createPublicKey({ key: Buffer.from(trust.rekor.spki, 'base64'), format: 'der', type: 'spki' });
+    const sigsOk = [...p.checkpoint.envelope.slice(note.length + 1).matchAll(/^— (\S+) (\S+)$/gm)].some((m) => {
+      const raw = b64(m[2]) ? Buffer.from(m[2], 'base64') : Buffer.alloc(0);
+      try { return m[1] === logName && raw.length > 4 && raw.subarray(0, 4).equals(hint) && crypto.verify('sha256', Buffer.from(note), logKey, raw.subarray(4)); } catch { return false; }
+    });
+    if (!sigsOk) return no(`the checkpoint is not signed by ${trust === SIGSTORE ? "Rekor's" : "the test trust root's log's"} key`);
+  }
   // 10-14. what the statement and the certificate claim
-  if (!Array.isArray(st.subject) || st.subject.length !== 1 || typeof read.digest !== 'string' || !/^[0-9a-f]{128}$/.test(read.digest) || read.digest !== want) return refuse('digest', `the statement's subject is not exactly one digest equal to the integrity ${integrity.slice(0, 19)}…`);
+  if (gh) {
+    if (`sha512-${crypto.createHash('sha512').update(pack).digest('base64')}` !== integrity) return refuse('digest', `the pack's sha512 is not the pin's integrity ${integrity.slice(0, 19)}…`);
+    const sha256 = crypto.createHash('sha256').update(pack).digest('hex');
+    if (!Array.isArray(st.subject) || st.subject.length !== 1 || read.digest !== sha256) return refuse('digest', `the statement's subject is not exactly one sha256 equal to the pack's, ${sha256.slice(0, 12)}…`);
+  } else if (!Array.isArray(st.subject) || st.subject.length !== 1 || typeof read.digest !== 'string' || !/^[0-9a-f]{128}$/.test(read.digest) || read.digest !== want) return refuse('digest', `the statement's subject is not exactly one digest equal to the integrity ${integrity.slice(0, 19)}…`);
   if (repoUrl !== `https://github.com/${up}`) return refuse('repo', `the statement names the repository ${cut(repoUrl)}, not https://github.com/${up} (upstream_repo in main's settings)`);
   if (read.workflow !== WORKFLOW) return refuse('workflow', `the statement names the workflow ${cut(read.workflow)}, not ${WORKFLOW}`);
   if (read.ref !== ref) return refuse('ref', `the statement names the ref ${cut(read.ref)}, not ${ref}`);
@@ -35809,15 +36407,25 @@ function packageProvenance({ name, version, integrity } = {}) {
     if (anc.status === 1) return refuse('default-branch', `the tag v${version}'s commit ${commit.slice(0, 12)} is not on upstream's default branch`);
     if (anc.status !== 0) return down(`can't tell whether ${commit.slice(0, 12)} is on upstream's default branch (${(anc.stderr || `exit ${anc.status}`).trim().split('\n')[0].slice(0, 200)})`);
   } finally { try { fs.rmSync(bare, { recursive: true, force: true }); } catch { /* a folder left in the temp folder changes no answer */ } }
-  return { ok: true, unreachable: false, refused: null, why: null, read, provenance: { repo: up, workflow: WORKFLOW, ref, commit } };
+  return { ok: true, unreachable: false, unpublished: false, refused: null, why: null, read, provenance: { repo: up, workflow: WORKFLOW, ref, commit } };
 }
-// package install (kit-install@1's one verified install step; kit-956). With no options it installs
-// main's pin (docs/devteam/package.json and package-lock.json at main, which must be packagePinPair's
-// bytes for package_name from main's settings) into docs/devteam/.kit/<version>-<12 hex>/ of home's main
-// checkout; with { version, into } it installs <package_name>@<version>, its pin made from the
-// registry's manifest, into the folder <into> itself, with no project needed (the box's case: no repo
-// at all takes package_name from SETTINGS_DEFAULTS). It returns { exit, line } and throws nothing but
-// withLock's die past its wait. The step, the same for .kit, the hub tree and --into:
+// package install (kit-install@2's one verified install step; kit-956, kit-1054). With no options it
+// installs main's pin (docs/devteam/package.json and package-lock.json at main, which must be
+// packagePinPair's bytes for package_name from main's settings, in either form; a GitHub-form pin must
+// name main's upstream_repo, checked before anything is fetched) into docs/devteam/.kit/<version>-<12 hex>/
+// of home's main checkout; with { version, into, source } it installs <package_name>@<version> into the
+// folder <into> itself, its pin made from the registry's manifest (source npm, the default) or from the
+// pack of upstream_repo's GitHub release v<version> (source github), with no project needed (the box's
+// case: no repo at all takes package_name and upstream_repo from SETTINGS_DEFAULTS). No source ever falls
+// back to the other. It returns { exit, line } and throws nothing but withLock's die past its wait.
+// A GitHub-form pin's step: the pack is fetched once per run (githubAsset), its sha512 must be the pin's
+// integrity (integrity), packageProvenance checks those bytes (unreachable, unpublished,
+// provenance:<its guard>), packManifest reads it and must agree with the pin (manifest); then in a
+// scratch folder of its own beside the staged one (<stage>.npm) the pack is written with a pair naming it
+// as file:<pack>, and npm ci --offline installs it (EINTEGRITY: integrity; else npm-failed), the
+// committed pair never reaching npm; node_modules/ is renamed into the staged folder, and what npm
+// installed must be exactly the pack's files, folders and bins (installed, naming the difference); no
+// npm audit signatures. The npm-form step, the same for .kit, the hub tree and --into:
 //   npm --version is 9.5 or newer (no npm: no-npm; older: old-npm), once per run;
 //   in a folder of its own beside the destination (.new-<name>-<pid>-<rand>) the pair is written, then
 //   npm ci (EINTEGRITY, or a node_modules/<name> that isn't name@version: integrity), then npm audit
@@ -35836,10 +36444,12 @@ function packageProvenance({ name, version, integrity } = {}) {
 // unless the hub's current is verified and names another package or a version not older; an
 // unverified current holds nothing. A layout-1 install never touches the hub. A hub refusal after .kit
 // switched is exit 2. --into's folder must be missing or empty (or a verified install of that same
-// pin, left as it is), is locked by withLock(<into>), has a stopped run's .new-* beside it removed,
-// and has no current, no pruning and no hub step.
-function packageInstall({ version = null, into = null } = {}) {
+// pin, left as it is), is locked by withLock(<into>), has a stopped run's leftovers beside it removed
+// (.new-<basename>-<pid>-<8 hex> and its .npm, never another destination's), and has no current, no
+// pruning and no hub step.
+function packageInstall({ version = null, into = null, source = 'npm' } = {}) {
   const VER = /^(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})$/;
+  if (source !== 'github' && source !== 'npm') return { exit: 1, line: `package install: --source ${JSON.stringify(String(source).slice(0, 40))} is not github or npm; nothing installed` };
   // an install's longest run is npm ci 120 s, audit 120 s, the bundle 30 s and five git calls of 120 s:
   // 870 s, so a lock is stale only past 30 minutes, and a second install waits up to 20
   const LOCK = { staleMs: 30 * 60000, waitMs: 20 * 60000 };
@@ -35850,15 +36460,145 @@ function packageInstall({ version = null, into = null } = {}) {
   const first = (r) => (r.stderr.trim() || r.stdout.trim()).split('\n')[0].slice(0, 200);
   const npmCode = (r) => (r.error === 'ETIMEDOUT' ? 'ETIMEDOUT' : /^npm (?:error|ERR!) code (\S+)/m.exec(r.stderr)?.[1] ?? null);
   const refused = (what, cause, why, left) => ({ exit: 1, line: `package install ${what}: refused (${cause}): ${why}; ${left}` });
+  const isGh = (p) => typeof p.resolved === 'string' && p.resolved.startsWith('https://github.com/');
+  const sha512 = (b) => `sha512-${crypto.createHash('sha512').update(b).digest('base64')}`;
+  // each GitHub pack fetched at most once a run (.kit's step and the hub's share it): resolved -> bytes
+  const packs = new Map();
+  // a pack's asset through githubAsset: { bytes } or { cause, why }
+  const fetchPack = (url) => {
+    if (packs.has(url)) return { bytes: packs.get(url) };
+    let a;
+    try { a = githubAsset(url, 'pack'); } catch (e) { return { cause: 'github', why: e.message }; }
+    if (a.unpublished) return { cause: 'unpublished', why: a.why };
+    if (a.unreachable) return { cause: 'unreachable', why: a.why };
+    if (!a.ok) return { cause: 'download', why: `${a.refused}: ${a.why}` };
+    packs.set(url, a.bytes);
+    return { bytes: a.bytes };
+  };
+  // the pack's own manifest must be the pin's: name, version, layout, no dependency of any kind
+  const packOf = (bytes, p) => {
+    const pm = packManifest(bytes);
+    if (!pm.ok) return { why: `the pack isn't one npm would install (${pm.refused}: ${pm.why})` };
+    const m = pm.manifest;
+    if (m.name !== p.name || m.version !== p.version) return { why: `the pack names ${String(m.name).slice(0, 80)}@${String(m.version).slice(0, 40)}` };
+    if (m.layout !== p.layout) return { why: `the pack's devteam.layout is ${JSON.stringify(m.layout ?? null).slice(0, 20)}, not the pin's ${p.layout}` };
+    const deps = Object.keys(m.dependencies).filter((k) => m.dependencies[k] && (typeof m.dependencies[k] !== 'object' || Object.keys(m.dependencies[k]).length));
+    if (deps.length) return { why: `the pack has dependencies (${deps.join(', ')}), and the kit's has none` };
+    return { pm };
+  };
+  // the second check (kit-install@2): node_modules/ as npm left it, read without following links, must hold
+  // exactly the pack's files (path, size, sha256) under node_modules/<name>/, its bins (if npm linked any)
+  // in .bin/, npm's own .package-lock.json, and nothing else. Returns null, or the difference
+  const treeDiff = (nm, name, pm) => {
+    const one = (l, what) => `${l.slice(0, 3).map((x) => JSON.stringify(x).slice(0, 120)).join(', ')}${l.length > 3 ? `, and ${l.length - 3} more` : ''} ${what}`;
+    const ns = fs.lstatSync(nm, { throwIfNoEntry: false });
+    if (!ns?.isDirectory() || ns.isSymbolicLink()) return 'node_modules is not a folder';
+    const scope = name.includes('/') ? name.split('/')[0] : null;
+    const top = fs.readdirSync(nm).filter((n) => n !== '.package-lock.json' && n !== '.bin' && n !== (scope ?? name.split('/').pop()));
+    if (top.length) return one(top, 'in node_modules/, which the pack is not');
+    for (const n of ['.package-lock.json', '.bin']) {
+      const st = fs.lstatSync(path.join(nm, n), { throwIfNoEntry: false });
+      if (st && !(n === '.bin' ? st.isDirectory() : st.isFile())) return `node_modules/${n} is not a ${n === '.bin' ? 'folder' : 'file'}`;
+    }
+    if (scope) {
+      const st = fs.lstatSync(path.join(nm, scope));
+      if (!st.isDirectory() || st.isSymbolicLink()) return `node_modules/${scope} is not a folder`;
+      const other = fs.readdirSync(path.join(nm, scope)).filter((n) => n !== name.split('/')[1]);
+      if (other.length) return one(other.map((n) => `${scope}/${n}`), 'in node_modules/, which the pack is not');
+    }
+    const root = path.join(nm, ...name.split('/'));
+    const rs = fs.lstatSync(root, { throwIfNoEntry: false });
+    if (!rs?.isDirectory() || rs.isSymbolicLink()) return `node_modules/${name} is not a folder`;
+    const got = new Map();
+    const odd = [];
+    const unnamed = [];
+    const walk = (d, rel) => {
+      for (const raw of fs.readdirSync(d, { encoding: 'buffer' })) {
+        const n = raw.toString('utf8');
+        if (!Buffer.from(n, 'utf8').equals(raw)) { unnamed.push(rel ? `${rel}/${n}` : n); continue; }
+        const p = path.join(d, n), r = rel ? `${rel}/${n}` : n;
+        const st = fs.lstatSync(p);
+        if (st.isDirectory()) walk(p, r);
+        else if (st.isFile()) { const b = fs.readFileSync(p); got.set(r, { size: b.length, sha256: crypto.createHash('sha256').update(b).digest('hex') }); } else odd.push(r);
+      }
+    };
+    const dirs = [];
+    const walkDirs = (d, rel) => { for (const n of fs.readdirSync(d)) { const p = path.join(d, n), r = rel ? `${rel}/${n}` : n; if (fs.lstatSync(p).isDirectory()) { dirs.push(r); walkDirs(p, r); } } };
+    walk(root, '');
+    if (unnamed.length) return one(unnamed, 'installed under a name that is not UTF-8');
+    walkDirs(root, '');
+    if (odd.length) return one(odd, 'installed as neither a file nor a folder');
+    // a folder npm made that holds no file of the pack (names compared exactly, byte for byte)
+    const empty = dirs.filter((d) => !pm.files.some((f) => f.path.startsWith(`${d}/`))).sort();
+    if (empty.length) return one(empty, 'installed as a folder that holds no file of the pack');
+    const want = new Map(pm.files.map((f) => [f.path, f]));
+    const added = [...got.keys()].filter((k) => !want.has(k)).sort();
+    const missing = [...want.keys()].filter((k) => !got.has(k)).sort();
+    const changed = [...want.keys()].filter((k) => got.has(k) && (got.get(k).size !== want.get(k).size || got.get(k).sha256 !== want.get(k).sha256)).sort();
+    if (changed.includes('package.json')) return 'its package.json differs from the pack\'s';
+    if (added.length) return one(added, 'installed, which the pack does not hold');
+    if (missing.length) return one(missing, 'in the pack, not installed');
+    if (changed.length) return one(changed, 'installed with other bytes than the pack\'s');
+    const bin = path.join(nm, '.bin');
+    if (fs.existsSync(bin)) {
+      const links = fs.readdirSync(bin).sort();
+      const keys = Object.keys(pm.bins).sort();
+      if (JSON.stringify(links) !== JSON.stringify(keys)) return `node_modules/.bin holds ${JSON.stringify(links).slice(0, 200)}, not the pack's bins ${JSON.stringify(keys).slice(0, 200)}`;
+      for (const k of keys) {
+        const l = path.join(bin, k);
+        if (!fs.lstatSync(l).isSymbolicLink() || path.resolve(bin, fs.readlinkSync(l)) !== path.join(root, pm.bins[k])) return `node_modules/.bin/${k.slice(0, 120)} is not a link to the pack's ${String(pm.bins[k]).slice(0, 200)}`;
+      }
+    }
+    return null;
+  };
   // the folder made beside dest, checked, then renamed to dest: { ok, record } or { ok: false, cause, why }
   const step = (dest, p) => {
     const stage = path.join(path.dirname(dest), `.new-${path.basename(dest)}-${rand()}`);
-    const fail = (cause, why) => { try { fs.rmSync(stage, { recursive: true, force: true }); } catch {} return { ok: false, cause, why }; };
+    // the GitHub form's scratch folder, beside the staged one (same file system: node_modules/ moves by a rename)
+    const src = `${stage}.npm`;
+    const fail = (cause, why) => { for (const d of [stage, src]) { try { fs.rmSync(d, { recursive: true, force: true }); } catch {} } return { ok: false, cause, why }; };
     try {
       fs.mkdirSync(stage);
       const pair = packagePinPair(p);
       for (const f of ['package.json', 'package-lock.json']) fs.writeFileSync(path.join(stage, f), pair[f], { flag: 'wx' });
     } catch (e) { return fail('write', `can't make ${stage} (${e.code ?? e.message})`); }
+    if (isGh(p)) {
+      // GitHub's form: the kit fetches the pack, holds it to the pin's integrity and its provenance, then npm
+      // ci installs that very file through a scratch file: pair of its own (never the committed one, so npm
+      // never resolves the version off the registry); no npm audit signatures (it reads only the registry)
+      const got = fetchPack(p.resolved);
+      if (!got.bytes) return fail(got.cause, got.why);
+      const have = sha512(got.bytes);
+      if (have !== p.integrity) return fail('integrity', `the pack ${p.resolved} is ${have.slice(0, 19)}…, not the pin's integrity ${p.integrity.slice(0, 19)}…`);
+      let pv;
+      try { pv = packageProvenance({ name: p.name, version: p.version, integrity: p.integrity, resolved: p.resolved, pack: got.bytes }); } catch (e) { return fail('github', e.message); }
+      if (pv.unreachable) return fail('unreachable', pv.why);
+      if (pv.unpublished) return fail('unpublished', pv.why);
+      if (!pv.ok) return fail(`provenance:${pv.refused}`, pv.why);
+      const own = packOf(got.bytes, p);
+      if (!own.pm) return fail('manifest', own.why);
+      const file = path.basename(p.resolved);
+      const dependencies = { [p.name]: `file:${file}` };
+      try {
+        fs.mkdirSync(src);
+        fs.writeFileSync(path.join(src, file), got.bytes, { flag: 'wx' });
+        fs.writeFileSync(path.join(src, 'package.json'), `${JSON.stringify({ name: 'devteam-instance', private: true, dependencies }, null, 2)}\n`, { flag: 'wx' });
+        fs.writeFileSync(path.join(src, 'package-lock.json'), `${JSON.stringify({ name: 'devteam-instance', lockfileVersion: 3, requires: true, packages: { '': { name: 'devteam-instance', dependencies }, [`node_modules/${p.name}`]: { version: p.version, resolved: `file:${file}`, integrity: p.integrity } } }, null, 2)}\n`, { flag: 'wx' });
+      } catch (e) { return fail('write', `can't make ${src} (${e.code ?? e.message})`); }
+      let ci;
+      try { ci = npmRun(['ci', '--offline'], { cwd: src }); } catch (e) { return fail('registry', e.message); }
+      if (ci.status !== 0 || ci.error) {
+        const c = npmCode(ci);
+        if (c === 'EINTEGRITY') return fail('integrity', `npm ci found ${file} is not the lockfile's integrity ${p.integrity.slice(0, 19)}… (${first(ci)})`);
+        return fail('npm-failed', `npm ci of ${file} failed (${c ?? ci.error ?? `exit ${ci.status}`}: ${first(ci)})`);
+      }
+      try { fs.renameSync(path.join(src, 'node_modules'), path.join(stage, 'node_modules')); } catch (e) { return fail('write', `can't move node_modules into ${stage} (${e.code ?? e.message})`); }
+      try { fs.rmSync(src, { recursive: true, force: true }); } catch {}
+      let diff;
+      try { diff = treeDiff(path.join(stage, 'node_modules'), p.name, own.pm); } catch (e) { diff = `it can't be read (${e.code ?? e.message})`; }
+      if (diff) return fail('installed', `what npm installed is not the pack: ${diff}`);
+      return place(stage, dest, p, pv, fail);
+    }
     const npm = (args) => { try { return npmRun(args, { cwd: stage }); } catch (e) { return { thrown: e }; } };
     const ci = npm(['ci']);
     if (ci.thrown) return fail('registry', ci.thrown.message);
@@ -35883,6 +36623,10 @@ function packageInstall({ version = null, into = null } = {}) {
     try { pv = packageProvenance({ name: p.name, version: p.version, integrity: p.integrity }); } catch (e) { return fail('registry', e.message); }
     if (pv.unreachable) return fail('unreachable', pv.why);
     if (!pv.ok) return fail(`provenance:${pv.refused}`, pv.why);
+    return place(stage, dest, p, pv, fail);
+  };
+  // verified.json, written last by a rename, then the staged folder renamed to dest
+  const place = (stage, dest, p, pv, fail) => {
     const record = { v: 1, name: p.name, version: p.version, layout: p.layout, integrity: p.integrity, integrity_ok: true, provenance_ok: true, provenance: pv.provenance, at: new Date().toISOString() };
     try {
       const t = path.join(stage, `.verified.json.${rand()}.tmp`);
@@ -35963,9 +36707,26 @@ function packageInstall({ version = null, into = null } = {}) {
     const left = `${dest} left as it was`;
     const bad = npmCheck();
     if (bad) return refused(what, bad.cause, bad.why, left);
+    let p;
+    if (source === 'github') {
+      // the release asset of upstream_repo (main's, or the kit's own with no project), read as package pin
+      // reads it: the pack's own manifest is the pin, its sha512 the integrity. Never npm's registry
+      const up = main ? settingsAt(main)?.upstream_repo : commonDir ? null : SETTINGS_DEFAULTS.upstream_repo;
+      const rp = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/.exec(typeof up === 'string' ? up : '');
+      if (!rp || /^\.+$/.test(rp[1]) || /^\.+$/.test(rp[2])) return refused(what, 'upstream', `upstream_repo is ${JSON.stringify(up ?? null).slice(0, 80)}, not <owner>/<repo>, so there is no release to install from`, left);
+      const url = `https://github.com/${up}/releases/download/v${v}/${name.replace(/^@/, '').replace('/', '-')}-${v}.tgz`;
+      const got = fetchPack(url);
+      if (!got.bytes) return refused(what, got.cause, got.why, left);
+      const pm = packManifest(got.bytes);
+      if (!pm.ok) return refused(what, 'manifest', `the release asset ${url} isn't a pack npm would install (${pm.refused}: ${pm.why})`, left);
+      p = { name, version: v, integrity: sha512(got.bytes), resolved: url, layout: pm.manifest.layout };
+      const own = packOf(got.bytes, p);
+      if (!own.pm) return refused(what, 'manifest', `the release asset ${url}: ${own.why}`, left);
+      try { packagePinPair(p); } catch (e) { return refused(what, 'manifest', `the release asset ${url} isn't a pin (${e.message})`, left); }
+    }
     let view = null;
     let man = null;
-    try {
+    if (!p) try {
       view = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-npm-view-'));
       fs.writeFileSync(path.join(view, 'package.json'), '{}\n');
       const r = npmRun(['view', `${name}@${v}`, '--json'], { cwd: view });
@@ -35976,10 +36737,11 @@ function packageInstall({ version = null, into = null } = {}) {
         if (c === 'E404') return refused(what, 'unpublished', `${name}@${v} is not published on ${r.registry} (E404)`, left);
         return refused(what, 'npm-failed', `npm view failed (${c ?? r.error ?? `exit ${r.status}`})`, left);
       }
+      // npm view of a version an existing package doesn't list answers nothing, exit 0: unpublished
+      if (!r.stdout.trim()) return refused(what, 'unpublished', `${name}@${v} is not listed on ${r.registry} (npm view answered nothing)`, left);
       try { man = JSON.parse(r.stdout); } catch {}
     } catch (e) { return refused(what, 'registry', e.message, left); } finally { if (view) fs.rmSync(view, { recursive: true, force: true }); }
-    let p;
-    try {
+    if (!p) try {
       if (man?.name !== name || man?.version !== v) throw new Error(`the manifest names ${String(man?.name).slice(0, 80)}@${String(man?.version).slice(0, 40)}`);
       p = { name, version: v, integrity: man.dist?.integrity, resolved: `https://registry.npmjs.org/${name}/-/${name.slice(name.indexOf('/') + 1)}-${v}.tgz`, layout: man.devteam?.layout };
       packagePinPair(p);
@@ -35994,7 +36756,7 @@ function packageInstall({ version = null, into = null } = {}) {
         if (!st.isDirectory() || st.isSymbolicLink() || fs.readdirSync(dest).length) return refused(what, 'into', `${dest} is not an empty folder`, left);
       }
       // what a stopped run left beside it; the step's rename then replaces an empty folder in one move
-      try { for (const n of fs.readdirSync(path.dirname(dest))) if (n.startsWith(`.new-${path.basename(dest)}-`)) fs.rmSync(path.join(path.dirname(dest), n), { recursive: true, force: true }); } catch {}
+      try { for (const n of fs.readdirSync(path.dirname(dest))) if (n.startsWith(`.new-${path.basename(dest)}-`) && /^[0-9]+-[0-9a-f]{8}(?:\.npm)?$/.test(n.slice(`.new-${path.basename(dest)}-`.length))) fs.rmSync(path.join(path.dirname(dest), n), { recursive: true, force: true }); } catch {}
       const r = step(dest, p);
       if (!r.ok) return refused(what, r.cause, r.why, left);
       return { exit: 0, line: `package install: installed ${what} (layout ${p.layout}), verified` };
@@ -36012,6 +36774,11 @@ function packageInstall({ version = null, into = null } = {}) {
     const pair = packagePinPair(p);
     if (pair['package.json'] !== pj || pair['package-lock.json'] !== lk) throw new Error("its bytes are not packagePinPair's");
   } catch (e) { return { exit: 1, line: `package install: refused (pin): ${main}'s pin of ${name} isn't a pin (${e.message}); nothing installed` }; }
+  // a GitHub-form pin names main's upstream_repo, or nothing is fetched (its tag is held to the version by packagePinPair)
+  if (isGh(p)) {
+    const up = settingsAt(main)?.upstream_repo;
+    if (typeof up !== 'string' || !p.resolved.startsWith(`https://github.com/${up}/releases/download/`)) return { exit: 1, line: `package install: refused (pin): ${main}'s pin of ${name} is a release asset of ${JSON.stringify(p.resolved.split('/').slice(3, 5).join('/')).slice(0, 120)}, not of upstream_repo ${JSON.stringify(up ?? null).slice(0, 120)} in main's settings; nothing installed` };
+  }
   const kit = path.join(mainRoot, 'docs', 'devteam', '.kit');
   const what = `${name}@${p.version}`;
   const bad = npmCheck();
@@ -36027,11 +36794,15 @@ function packageInstall({ version = null, into = null } = {}) {
   line += h.kept ? `; hub: its current ${h.folder} is not older, left as it is` : h.changed ? `; hub: installed ${h.folder} in ${hub}, current was ${h.was ?? 'nothing'}` : `; hub: ${h.folder} is current already`;
   return { exit: 0, line };
 }
-// package status (kit-install@1): what is pinned and installed, read only. packageStatus() is the
-// command's report, { registry, pin, kit: { path, current, installs }, hub: { path, current, installs } }
-// (pin: main's { name, version, layout, integrity }, or null); packageStatus({ tree }) one tree's
-// { current, installs: [{ folder, verified, record }] } (every real folder named <X.Y.Z>-<12 hex>, by
-// name); packageStatus({ folder }) one folder's { verified, record }. current is read as kit-install@1
+// package status (kit-install@2): what is pinned and installed, read only. packageStatus() is the
+// command's report, { registry, pin, pin_source, kit: { path, current, installs }, hub: { path, current,
+// installs } } (pin: main's { name, version, layout, integrity }, or null; pin_source { source: 'github',
+// repo } or { source: 'npm' }, or null); packageStatus({ tree }) one tree's
+// { current, installs: [{ folder, verified, record, source }] } (every real folder named <X.Y.Z>-<12 hex>,
+// by name); packageStatus({ folder }) one folder's { verified, record, source }. A folder's pair may be in
+// either form: it is the GitHub form when its lock's resolved is the release URL of the record's
+// provenance repo, else the npm form, and either form fits a pin of the other for the same name,
+// version, layout and integrity. current is read as kit-install@1
 // says: a relative symlink, or a file of at most 64 bytes holding one name and a newline, naming a real
 // folder <X.Y.Z>-<12 hex> beside it; anything else, or a tree that isn't a real folder, is no current.
 // A folder is verified only when its verified.json (at most 4 KiB) parses, holds every field with its
@@ -36052,15 +36823,23 @@ function packageStatus({ tree = null, folder = null } = {}) {
     const typed = !!r && typeof r === 'object' && r.v === 1 && typeof r.name === 'string' && typeof r.version === 'string' && (r.layout === 1 || r.layout === 2) && typeof r.integrity === 'string'
       && r.integrity_ok === true && r.provenance_ok === true && !!pv && typeof pv === 'object' && ['repo', 'workflow', 'ref', 'commit'].every((k) => typeof pv[k] === 'string') && typeof r.at === 'string';
     let verified = false;
+    let source = null;
     if (typed) {
       const m = NAME.exec(path.basename(dir));
       const named = !m || (m[1] === r.version && /^sha512-/.test(r.integrity) && Buffer.from(r.integrity.slice(7), 'base64').toString('hex').slice(0, 12) === m[2]);
       try {
-        const pair = packagePinPair({ name: r.name, version: r.version, integrity: r.integrity, resolved: `https://registry.npmjs.org/${r.name}/-/${r.name.slice(r.name.indexOf('/') + 1)}-${r.version}.tgz`, layout: r.layout });
+        // the folder's own pair, in either form (kit-install@2): the registry's tarball, or the release asset
+        // of the repository its provenance was checked against
+        const lock = fs.readFileSync(path.join(dir, 'package-lock.json'), 'utf8');
+        const resolved = lock.length <= 4096 ? JSON.parse(lock)?.packages?.[`node_modules/${r.name}`]?.resolved : null;
+        const npmUrl = `https://registry.npmjs.org/${r.name}/-/${r.name.slice(r.name.indexOf('/') + 1)}-${r.version}.tgz`;
+        const gh = typeof resolved === 'string' && resolved.startsWith(`https://github.com/${pv.repo}/releases/download/`);
+        const pair = packagePinPair({ name: r.name, version: r.version, integrity: r.integrity, resolved: gh ? resolved : npmUrl, layout: r.layout });
         verified = named && ['package.json', 'package-lock.json'].every((f) => fs.readFileSync(path.join(dir, f), 'utf8') === pair[f]);
+        if (verified) source = gh ? { source: 'github', repo: pv.repo } : { source: 'npm' };
       } catch {}
     }
-    return { verified, record };
+    return { verified, record, source };
   };
   if (folder !== null) return one(folder);
   const readTree = (t) => {
@@ -36082,18 +36861,24 @@ function packageStatus({ tree = null, folder = null } = {}) {
   const set = process.env.DEVTEAM_NPM_REGISTRY ?? '';
   const main = mainRef();
   let pin = null;
+  let pinSource = null;
   if (main) {
     const name = settingsAt(main)?.package_name;
     const show = (f) => { const r = spawnSync('git', ['show', `${main}:docs/devteam/${f}`], { cwd: mainRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); return r.status === 0 ? r.stdout : null; };
     try {
       const a = JSON.parse(show('package.json')), b = JSON.parse(show('package-lock.json'));
       const e = b.packages?.[`node_modules/${name}`];
-      if (typeof a.dependencies?.[name] === 'string') pin = { name, version: a.dependencies[name], layout: a.devteam?.layout ?? null, integrity: e?.integrity ?? null };
+      if (typeof a.dependencies?.[name] === 'string') {
+        pin = { name, version: a.dependencies[name], layout: a.devteam?.layout ?? null, integrity: e?.integrity ?? null };
+        // the pin's source, read from its resolved: npm's registry, a GitHub release asset (its repository), or neither
+        const gh = typeof e?.resolved === 'string' ? /^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/releases\/download\//.exec(e.resolved) : null;
+        pinSource = gh ? { source: 'github', repo: gh[1] } : typeof e?.resolved === 'string' && e.resolved.startsWith('https://registry.npmjs.org/') ? { source: 'npm' } : null;
+      }
     } catch {}
   }
   const kit = path.join(mainRoot, 'docs', 'devteam', '.kit');
   const hub = path.join(os.homedir(), '.devteam', 'hub');
-  return { registry: set === '' ? 'https://registry.npmjs.org/' : set, pin, kit: { path: kit, ...readTree(kit) }, hub: { path: hub, ...readTree(hub) } };
+  return { registry: set === '' ? 'https://registry.npmjs.org/' : set, pin, pin_source: pinSource, kit: { path: kit, ...readTree(kit) }, hub: { path: hub, ...readTree(hub) } };
 }
 // packagePrune(tree, keep): in an install tree (.kit or the hub), held by its lock, removes every real
 // folder named <X.Y.Z>-<12 hex> not in keep (moved out of its name first, then removed), and what a
@@ -36164,6 +36949,18 @@ function packagePrune(tree, keep) {
 //   whatever the layout. No npm, an old npm or one
 //   that can't say its version, an unreachable registry or an unpublished version is a skip for a
 //   layout-1 pin (the merge goes on; merge logs it as a finding) and a refusal for a strict one.
+// kit-install@2 (kit-1055): the pin's form is its resolved's, the registry's or GitHub's. A PR that
+// changes the pin must pin in main's package_source's form (github or npm; any other value refuses),
+// whatever its own settings say; an unchanged pin (a launcher sync with main's pair) is checked by its own
+// form. A GitHub-form pin must name main's upstream_repo, checked before any request; the URL's tag is the
+// pin's version (packagePinPair compares it whole). After npm's version checks (as above, for both forms)
+// its release's pack is fetched once with githubAsset and stands where npm view's manifest stands: its
+// sha512 is the pin's; packManifest reads its package/package.json, whose name and version are the pin's,
+// with no dependency of any kind it reads, and devteam.layout 1 or 2 agreeing with the tag's marker; the
+// pair that makes is the PR's byte for byte; and packageProvenance holds in its GitHub form, given those
+// bytes. npm view is never asked. A 404 (pack or bundle) is unpublished and no answer unreachable, a skip
+// or a refusal as above; any other answer that differs refuses, a refused fetch and a bad
+// DEVTEAM_GITHUB_DOWNLOAD included.
 // install: 'before' for a strict pin (merge installs it into its own folder in .kit before landing),
 // 'after' for any other pin that isn't refused; null when no pin is checked.
 function pinCheck({ base, sha, chore = null } = {}) {
@@ -36241,6 +37038,17 @@ function pinCheck({ base, sha, chore = null } = {}) {
     if (r.launcher && r.tag && `v${pin.version}` !== r.tag) { r.fails.push(pinChanged ? `${r.tag} carries the launcher (layout 2), so its sync must pin it, not ${pin.version}: run devteam.mjs package pin ${r.tag} in the sync's worktree, and ask again` : mustPin); return r; }
     r.pin = pin;
     if (`v${pin.version}` !== expected) { r.fails.push(!pinChanged ? mustPin : `pins ${name}@${pin.version}, but upstream_base at its head is ${JSON.stringify(expected ?? null)}: the pin names the release its kit came from; ${fixes}`); return r; }
+    // kit-install@2 (kit-1055): the pin's form is its resolved's (packagePinPair took one of the two). A
+    // changed pin must be in main's package_source's form; an unchanged one (a launcher sync with main's
+    // pair) is checked by its own. A GitHub-form pin names main's upstream_repo, or nothing is fetched.
+    const gh = pin.resolved.startsWith('https://github.com/');
+    if (pinChanged) {
+      const source = ms.package_source;
+      if (source !== 'github' && source !== 'npm') { r.fails.push(`main's package_source is ${JSON.stringify(source ?? null).slice(0, 80)}, not github or npm, so the changed pin ${name}@${pin.version} can't be checked: the owner sets it (governance-edit), then ask again`); return r; }
+      if ((source === 'github') !== gh) { r.fails.push(`pins ${name}@${pin.version} from ${gh ? 'GitHub' : 'npm'}, but main's package_source is "${source}": a changed pin comes from main's package_source (kit-install@2); ${fixes}`); return r; }
+    }
+    const ghRepo = gh ? pin.resolved.split('/').slice(3, 5).join('/') : null;
+    if (gh && ghRepo !== up) { r.fails.push(`its pin names the release of ${ghRepo}, not main's upstream_repo ${up ?? JSON.stringify(ms?.upstream_repo ?? null).slice(0, 80)}: ${fixes}`); return r; }
     // the pinned release's own tag: its marker makes the pin strict, whatever the PR is
     const pinTag = `v${pin.version}`;
     const pinMark = pinTag === r.tag ? tagMarks.get(pinTag) ?? null : tagMarked(pinTag);
@@ -36251,7 +37059,7 @@ function pinCheck({ base, sha, chore = null } = {}) {
       else { r.skips.push({ cause, why }); r.install = 'after'; }
       return r;
     };
-    const differs = (why) => { r.fails.push(`the pin ${what} differs from the registry: ${why}; it is never merged (a tampering signal): ${fixes}`); return r; };
+    const differs = (why) => { r.fails.push(`the pin ${what} differs from ${gh ? `its GitHub release (${pin.resolved})` : 'the registry'}: ${why}; it is never merged (a tampering signal): ${fixes}`); return r; };
     let view = null;
     try {
       let v, m;
@@ -36264,6 +37072,39 @@ function pinCheck({ base, sha, chore = null } = {}) {
       const nv = /^(\d+)\.(\d+)\.(\d+)/.exec(v.stdout.trim());
       if (v.status !== 0 || !nv) return skip('npm-failed', `npm --version failed (${v.error ?? `exit ${v.status}`})`);
       if (Number(nv[1]) < 9 || (Number(nv[1]) === 9 && Number(nv[2]) < 5)) return skip('old-npm', `npm ${nv[0]} is older than 9.5, which can't verify attestations`);
+      // the GitHub form (kit-install@2): the release's pack, fetched once, stands where npm view's manifest
+      // stands; its own package.json is read as npm installs it, and the same bytes go to the provenance
+      if (gh) {
+        let a;
+        try { a = githubAsset(pin.resolved, 'pack'); } catch (e) { r.fails.push(`can't check the pin ${what}: ${e.message}`); return r; }
+        if (a.unpublished) return skip('unpublished', a.why);
+        if (a.unreachable) return skip('unreachable', a.why);
+        if (!a.ok) return differs(`the fetch was refused (${a.refused}): ${a.why}`);
+        const packSha = `sha512-${crypto.createHash('sha512').update(a.bytes).digest('base64')}`;
+        if (packSha !== pin.integrity) return differs(`its sha512 is ${packSha.slice(0, 30)}…, not the pin's ${pin.integrity.slice(0, 30)}…`);
+        const pm = packManifest(a.bytes);
+        if (!pm.ok) return differs(`it isn't a pack npm would install (${pm.refused}: ${pm.why})`);
+        const man = pm.manifest;
+        if (man.name !== name || man.version !== pin.version) return differs(`its package.json names ${String(man.name).slice(0, 80)}@${String(man.version).slice(0, 40)}`);
+        // every kind packManifest reads (package pin's rule for the GitHub form)
+        const deps = Object.keys(man.dependencies).filter((k) => man.dependencies[k] && (typeof man.dependencies[k] !== 'object' || Object.keys(man.dependencies[k]).length));
+        if (deps.length) return differs(`the package has dependencies (${deps.join(', ')}), and the kit's has none`);
+        const layout = man.layout;
+        if (layout !== 1 && layout !== 2) return differs('its package.json has no devteam.layout of 1 or 2');
+        const tagMark = r.launcher ? true : pinMark;
+        if (tagMark !== null && (layout === 2) !== tagMark) return differs(`its package.json says layout ${layout}, but ${pinTag} ${tagMark ? 'carries' : 'lacks'} the launcher's marker`);
+        let pair;
+        try { pair = packagePinPair({ name, version: pin.version, integrity: packSha, resolved: pin.resolved, layout }); } catch (e) { return differs(`its package.json isn't a pin (${e.message})`); }
+        if (pair['package.json'] !== pj || pair['package-lock.json'] !== lk) return differs(`the pair isn't the one its package.json makes (layout ${layout} there, ${pin.layout} in the pin)`);
+        let pv;
+        try { pv = packageProvenance({ name, version: pin.version, integrity: pin.integrity, resolved: pin.resolved, pack: a.bytes }); } catch (e) { r.fails.push(`can't check the pin ${what}: ${e.message}`); return r; }
+        if (pv.unpublished) return skip('unpublished', pv.why);
+        if (pv.unreachable) return skip('unreachable', pv.why);
+        if (!pv.ok) return differs(`its provenance is refused (${pv.refused}): ${pv.why}`);
+        r.verified = true;
+        r.install = r.strict ? 'before' : 'after';
+        return r;
+      }
       try { m = npmRun(['view', what, '--json'], { cwd: view }); } catch (e) { r.fails.push(`can't check the pin ${what}: ${e.message}`); return r; }
       if (m.status !== 0 || m.error) {
         let code = /^npm (?:error|ERR!) code (\S+)/m.exec(m.stderr)?.[1] ?? null;
@@ -36317,11 +37158,16 @@ function cmdPackage() {
     return out(r.line);
   }
   if (sub === 'install') {
-    if (positional.length !== 1) die('usage: package install [--version v --into <dir>]');
+    if (positional.length !== 1) die('usage: package install [--version v --into <dir> [--source github|npm]]');
     const version = flagStr('version') ?? null, into = flagStr('into') ?? null;
     if ((version === null) !== (into === null) || flags.version === true || flags.into === true) die('package install: --version v and --into <dir> go together (the box\'s case); with neither it installs main\'s pin');
+    // --source picks --into's source (kit-install@2): npm by default, github or npm only, never a fallback
+    // between them; main's pin names its own source, so it takes none
+    if (flags.source !== undefined && into === null) die('package install: --source goes with --version v --into <dir>; main\'s pin names its own source');
+    const source = flags.source === undefined ? 'npm' : flags.source;
+    if (source !== 'github' && source !== 'npm') die(`package install: --source ${JSON.stringify(String(source).slice(0, 40))} is not github or npm`);
     if (into === null && (!commonDir || !projectInRepo)) die('package install installs main\'s pin in a project: run it in one of home\'s checkouts, or give --version v --into <dir>');
-    const r = packageInstall({ version, into });
+    const r = packageInstall({ version, into, source });
     if (r.exit) { process.stderr.write(`devteam: ${r.line}\n`); process.exit(r.exit); }
     return out(r.line);
   }
@@ -36330,8 +37176,9 @@ function cmdPackage() {
     if (!commonDir || !projectInRepo) die('package status runs in a project: run it in one of home\'s checkouts');
     const st = packageStatus();
     if (flags.json) return json(st);
-    const tree = (label, t) => [`${label} (${t.path}): current ${t.current ?? 'none'}`, ...t.installs.map((i) => `  ${i.folder}: ${i.verified ? `verified ${i.record.at}` : 'unverified'}`)];
-    return out([`registry: ${st.registry}`, `pin: ${st.pin ? `${st.pin.name}@${st.pin.version} (layout ${st.pin.layout}, ${String(st.pin.integrity).slice(0, 19)}…)` : 'none on main'}`, ...tree('.kit', st.kit), ...tree('hub', st.hub)].join('\n'));
+    const from = (x) => (x?.source === 'github' ? `GitHub's release of ${x.repo}` : x?.source === 'npm' ? 'npm' : 'an unknown source');
+    const tree = (label, t) => [`${label} (${t.path}): current ${t.current ?? 'none'}`, ...t.installs.map((i) => `  ${i.folder}: ${i.verified ? `verified ${i.record.at}, from ${from(i.source)}` : 'unverified'}`)];
+    return out([`registry: ${st.registry}`, `pin: ${st.pin ? `${st.pin.name}@${st.pin.version} (layout ${st.pin.layout}, ${String(st.pin.integrity).slice(0, 19)}…), from ${from(st.pin_source)}` : 'none on main'}`, ...tree('.kit', st.kit), ...tree('hub', st.hub)].join('\n'));
   }
   die('usage: package pin <tag> | package install [--version v] [--into <dir>] | package status [--json]');
 }
@@ -36835,7 +37682,7 @@ const recurringRunDue = Object.freeze({
     const sha = mainSha();
     for (const { name } of due) {
       // again before each check: a takeover's error line or another runner's result may have its slot
-      logCache = null;
+      dropLogCache();
       const now = R.checks().checks.find((c) => c.name === name && c.due);
       if (!now) continue;
       if (!recurringLock.set(me, { name, slot: now.slot })) break;
@@ -38758,7 +39605,7 @@ async function cmdRemediate() {
   fs.mkdirSync(lockDir, { recursive: true });
   try { fs.writeFileSync(lock, `${process.pid}\n`, { flag: 'wx' }); } catch { copy.done(); die(`${d.id} is being carried out now (or a run died after it started: check production, then remove ${lock})`); }
   // the first check ran before the lock: another run may have finished between them
-  logCache = null;
+  dropLogCache();
   const doneNow = logObjects('act').find((a) => a.decision === d.id);
   if (doneNow) { fs.rmSync(lock, { force: true }); copy.done(); die(`${d.id} was carried out already (${doneNow.id}): decide again to run it again`); }
   const t0 = performance.now();
@@ -38896,7 +39743,7 @@ async function cmdSensor() {
     const res = await Promise.all(due.map(async (m) => ({ name: m.name, ...(await pollSensor(m, { rollupDay: flagStr('rollup-day') ?? null })) })));
     // then incidents' fixes: deployed, verified, or regressed (a regression wakes wait)
     let ver = { alerts: [], notes: [] };
-    if (res.length) { SENSOR_KEYS = null; logCache = null; ver = verifyIncidents(); }
+    if (res.length) { SENSOR_KEYS = null; dropLogCache(); ver = verifyIncidents(); }
     const alerts = [...res.flatMap((r) => r.alerts ?? []), ...ver.alerts];
     // what wait needs goes out first; the escape scan after it may be slow, and a poll killed then
     // has already said its alerts
@@ -38914,20 +39761,25 @@ async function cmdSensor() {
 // wait [--minutes n]: block between ticks until something needs the supervisor, then say what.
 // It wakes on a new open message to the supervisor, any new line from the owner (an answer, a goal
 // decision, an ack, a message), a new high finding (a worker that stopped on an API error sends no
-// message), or the tick coming due. A high finding already open when it starts returns at once:
-// act on it, or ack it (supervisor.md §3). Harness-agnostic: a blocking command, run in the
+// message), or the tick coming due. A high finding open when it starts returns at once if no wait
+// has woken on it in standing_high_hours: act on it, or ack it (supervisor.md §3).
+// Harness-agnostic: a blocking command, run in the
 // background where the harness can be woken by a finished command.
 // How long wait lets one kit child (messages, metrics) run before it is killed, so a hung child
 // can't hold the supervisor's loop: far above the slowest healthy run seen (metrics --json on a
 // 20 MB log, warm, about 20 s), as a killed run also loses the git answers it would have cached.
 const WAIT_CHILD_TIMEOUT_MS = 10 * 60000;
+// How often wait looks for the owner's new lines between its snapshots (a snapshot runs metrics,
+// 20 s and up on a long log, and a cycle sleeps up to 45 s): a turn no pane took reaches the
+// supervisor within about a second of being written, not a cycle and a metrics run later.
+const WAIT_PEEK_MS = 1000;
 function cmdWait() {
   supervisorOnly('wait');
   const minutes = Number(flagStr('minutes') ?? loadSettings().tick_minutes ?? 15);
   if (!(minutes > 0 && minutes <= 240)) die('--minutes takes 1 to 240');
   const self = fileURLToPath(import.meta.url);
-  // Tests only: a JSON line per snapshot (its children, folds, key and RSS), shorter cycles, and
-  // the first n messages children taken as failed.
+  // Tests only: a JSON line per snapshot (its children, folds, the log files looks read, key and
+  // RSS), shorter cycles, and the first n messages children taken as failed.
   const trace = process.env.DEVTEAM_TEST_WAIT_TRACE || null;
   const cycleMs = Number(process.env.DEVTEAM_TEST_WAIT_CYCLE_MS) > 0 ? Number(process.env.DEVTEAM_TEST_WAIT_CYCLE_MS) : null;
   let failMessages = Number(process.env.DEVTEAM_TEST_WAIT_FAIL_MESSAGES) || 0;
@@ -38938,6 +39790,7 @@ function cmdWait() {
   let metricsRuns = 0;
   const childMs = Number(process.env.DEVTEAM_TEST_WAIT_CHILD_TIMEOUT_MS) > 0 ? Number(process.env.DEVTEAM_TEST_WAIT_CHILD_TIMEOUT_MS) : WAIT_CHILD_TIMEOUT_MS;
   const started = []; // the kit children started since the last trace line (cycle 0's include the startup poll)
+  const peeked = []; // the log files the looks read new bytes of since the last trace line
   // A child that hangs is killed at childMs, so the loop always comes back; why the last child
   // failed is kept for the report (a failed metrics run wakes the supervisor, it never reads as quiet),
   // with its kind (timeout, exit n, spawn error, not JSON), which doesn't change with the error's text.
@@ -38984,6 +39837,12 @@ function cmdWait() {
   let quietFails = 0; // failures this wait that didn't wake, and whether the last run failed
   let lastFail = null;
   const since = Number(readText(sinceFile)) || null;
+  // The owner's lines a look reported (it writes wait-since as the last snapshot's time, so what came
+  // since is named next time): kept beside wait-since, for that wait-since only, and left out of
+  // what this wait counts as new, so one line wakes the supervisor once.
+  const saidFile = path.join(runDir, 'wait-said');
+  let said = new Set();
+  try { const j = JSON.parse(readText(saidFile) ?? 'null'); if (j && Number(j.since) === since && Array.isArray(j.ids)) said = new Set(j.ids.filter((x) => typeof x === 'string')); } catch {}
   // Sensors are polled on every cycle when one is due (checked here, before spawning anything); a
   // new outage or a severity-4 event wakes the supervisor once. A poll that fails says so once.
   let pollWarned = false;
@@ -39009,16 +39868,21 @@ function cmdWait() {
   // A messages child that failed is not kept: the next cycle runs it again. Findings come from
   // panes, time, accounts and git too, so metrics runs every cycle.
   let last = null;
+  let lastObjects = null; // the last fold's objects, for the threads peek() reads turns of
   let cycle = 0;
   let reads = 0; // the trace's folds since its last line; cycle 0's from just before its snapshot
+  let lastSnapAt = Date.now();
   const snap = () => {
     const at = Date.now();
+    lastSnapAt = at;
     const key = logKey();
     let now;
     if (last && last.key === key) now = { owner: last.owner, msgs: last.msgs };
     else {
-      // main's copy of the log as it is now: a wait can outlast many moves of main
-      logCache = null;
+      // main's copy of the log as it is now: a wait can outlast many moves of main (and the old fold
+      // is let go before the new one is built)
+      dropLogCache();
+      lastObjects = null;
       // not the owner's turns routed to the responder, nor the thread line (new, or a reopen) whose
       // first owner turn at or after it is (kit-104): those are the responder's, and an overdue one
       // comes back as responder-overdue. A thread line read before its turn is written wakes once.
@@ -39033,6 +39897,7 @@ function cmdWait() {
       // nor an artifact note's turns and thread lines: the owner hands a note over, with a message
       const noted = (l) => ['turn', 'thread'].includes(l.type) && objects.get(l.type === 'turn' ? l.thread : l.id)?.subject?.kind === 'artifact';
       const owner = ls.filter((l) => !responders(l) && !noted(l)).map((l) => ({ k: l.id, at: Date.parse(l.at) }));
+      lastObjects = objects;
       const got = sub(['messages', '--open', '--to', 'supervisor', '--json']);
       const msgs = (got ?? []).map((m) => ({ k: `${m.id} [${m.kind}] from ${m.created_by}: ${String(m.text).slice(0, 160)}`, at: Date.parse(m.created_at) }));
       last = got ? { key, owner, msgs } : null;
@@ -39048,10 +39913,13 @@ function cmdWait() {
     now.spent = high.filter((f) => f.ack_spent).map((f) => `${f.kind} ${f.subject}`);
     // one no longer spent is forgotten at once (not on a failed run, which knows nothing)
     if (m && [...spentSeen].some((k) => !now.spent.includes(k))) { spentSeen = new Set([...spentSeen].filter((k) => now.spent.includes(k))); try { fs.writeFileSync(spentFile, `${JSON.stringify([...spentSeen])}\n`); } catch {} }
-    now.high = high.filter((f) => !(f.ack_spent && spentSeen.has(`${f.kind} ${f.subject}`))).map((f) => `${f.kind} ${f.subject}: ${f.detail}`);
+    const hs = high.filter((f) => !(f.ack_spent && spentSeen.has(`${f.kind} ${f.subject}`)));
+    now.high = hs.map((f) => `${f.kind} ${f.subject}: ${f.detail}`);
+    // each line's key in run/wait-high: its kind and whole subject (a subject may hold ": ")
+    now.highKey = new Map(hs.map((f) => [`${f.kind} ${f.subject}: ${f.detail}`, `${f.kind} ${f.subject}`]));
     if (trace) {
       const r = readLog.reads ?? 0;
-      try { fs.appendFileSync(trace, `${JSON.stringify({ cycle: cycle++, at, children: started.splice(0), log_reads: r - reads, key, rss: process.memoryUsage().rss })}\n`); } catch {}
+      try { fs.appendFileSync(trace, `${JSON.stringify({ cycle: cycle++, at, children: started.splice(0), log_reads: r - reads, peeked: [...new Set(peeked.splice(0))], key, rss: process.memoryUsage().rss })}\n`); } catch {}
       reads = r;
     }
     now.key = key;
@@ -39090,11 +39958,45 @@ function cmdWait() {
   reads = readLog.reads ?? 0;
   const first = snap();
   recur(first.key);
-  const late = (xs) => (since ? xs.filter((x) => x.at > since) : []);
-  const base = { owner: first.owner.filter((x) => !late(first.owner).includes(x)).map((x) => x.k), msgs: first.msgs.filter((x) => !late(first.msgs).includes(x)).map((x) => x.k), high: first.high };
+  const late = (xs) => (since ? xs.filter((x) => x.at > since && !said.has(x.k)) : []);
+  // A high finding wakes the supervisor when a wait first sees it (a move newly stalled is one: its
+  // move-stalled is a finding of its own), then at most every standing_high_hours while it stays
+  // open, so one left standing stops being a wake on every call (cause G); the tick still comes due
+  // on its timer. Kept in run/wait-high by kind and whole subject (a detail carries the finding's age), when
+  // each last woke a wait. After a metrics run that worked, an entry for a finding no longer open goes,
+  // so one that clears and comes back (a worker that stops again, an ack that lapsed) wakes at once;
+  // a failed run reads no findings and forgets nothing. An entry older than the window, or dated
+  // ahead of the clock, wakes and goes: the file only ever fails toward waking.
+  const highFile = runPath('wait-high');
+  const standingH = moveSetting('standing_high_hours');
+  let woke = {};
+  try { const j = JSON.parse(readText(highFile) ?? '{}'); if (j && typeof j === 'object' && !Array.isArray(j)) woke = j; } catch {}
+  const recent = (t, at) => { const age = at - (Number(t) || 0); return age >= 0 && age < standingH * 3600000; };
+  // the findings of a snapshot that wake this wait, marked as woken on
+  const surface = (shot) => {
+    const at = Date.now();
+    const highKey = (x) => shot.highKey?.get(x) ?? x;
+    const ws = shot.high.filter((x) => !recent(woke[highKey(x)], at));
+    const told = ws.map((x) => (woke[highKey(x)] ? `${x} (an earlier wait saw it too; one left open comes back every ${standingH} h)` : x));
+    const open = new Set(shot.high.map(highKey));
+    const next = {};
+    for (const [k, t] of Object.entries(woke)) if (recent(t, at) && (shot.metricsFailed || open.has(k))) next[k] = t;
+    for (const x of ws) next[highKey(x)] = at;
+    if (JSON.stringify(next) !== JSON.stringify(woke)) { try { fs.mkdirSync(runDir, { recursive: true }); fs.writeFileSync(highFile, `${JSON.stringify(next)}\n`); } catch {} }
+    woke = next;
+    return told;
+  };
+  const base = { owner: first.owner.filter((x) => !late(first.owner).includes(x)).map((x) => x.k), msgs: first.msgs.filter((x) => !late(first.msgs).includes(x)).map((x) => x.k), high: firstAlerts.length ? first.high : surface(first) };
   // the owner's new lines, and a pointer to the threads when one of them is a thread or a turn
   const ownerSaid = (ks) => `${ks.length} new line(s) from the owner: ${ks.slice(-5).join(', ')} (questions --all, history --tail 20${ks.some((k) => /^[tu]-/.test(k)) ? '; a thread: thread list --waiting' : ''})`;
-  const report = (why, lines) => { fs.mkdirSync(runDir, { recursive: true }); fs.writeFileSync(sinceFile, `${Date.now()}\n`); out(why); for (const l of lines) out(`  ${l}`); out('then: the tick (supervisor.md §3), and wait again'); };
+  const report = (why, lines, sinceAt = Date.now(), ids = []) => {
+    fs.mkdirSync(runDir, { recursive: true });
+    fs.writeFileSync(sinceFile, `${sinceAt}\n`);
+    try { if (ids.length) fs.writeFileSync(saidFile, `${JSON.stringify({ since: sinceAt, ids })}\n`); else fs.rmSync(saidFile, { force: true }); } catch {}
+    out(why);
+    for (const l of lines) out(`  ${l}`);
+    out('then: the tick (supervisor.md §3), and wait again');
+  };
   // a new kind of failure, or one not reported this tick, is reported with what else the snapshot has
   const metricsFailed = (now, lines) => {
     const why = now.metricsFailed;
@@ -39111,16 +40013,89 @@ function cmdWait() {
   if (metricsFailed(first, [...lateMsgs, ...(lateOwner.length ? [ownerSaid(lateOwner)] : [])])) return;
   if (base.high.length) { markSpent(first, base.high); return report('high findings are open; act on each, or ack it with a reason (ack <kind> <subject> --reason "…"):', base.high); }
   if (lateMsgs.length || lateOwner.length) return report('something needs you:', [...lateMsgs, ...(lateOwner.length ? [ownerSaid(lateOwner)] : [])]);
+  // Between snapshots, every WAIT_PEEK_MS: a stat of the owner's and the supervisor's run/log files
+  // (where the owner's lines, and the threads the supervisor starts, are written), and only the
+  // bytes past what the last snapshot's key (taken before its read) or the last look saw, parsed as
+  // readLog parses them (a line whose writer isn't its file's, or of a type this kit doesn't know,
+  // is no line). An owner line the snapshot would wake on ends the wait with no metrics child, with
+  // the owner's new thread a turn of it opens, as the snapshot names both; what a look can't place
+  // (a thread line with no turn yet; a turn of a thread neither the fold nor the new bytes name)
+  // waits for the snapshot, as before. A file that shrank is read again from its start.
+  let seen = new Map();
+  const threadsSeen = new Map(); // threads new since the fold, by id: a new thread's turn is placed at once
+  const peekable = (f) => /^(owner|supervisor)-\d{4}-\d{2}\.jsonl$/.test(f);
+  const seenFrom = (key) => {
+    seen = new Map();
+    for (const p of key.split('\n')) {
+      if (!p.startsWith('run/')) continue;
+      const [mtime, size] = [p.lastIndexOf(' '), p.lastIndexOf(' ', p.lastIndexOf(' ') - 1)];
+      seen.set(p.slice(4, size), { size: Number(p.slice(size + 1, mtime)), mtime: Number(p.slice(mtime + 1)) });
+    }
+  };
+  seenFrom(first.key);
+  const peek = () => {
+    const d = liveLogDir();
+    let names = [];
+    try { names = fs.readdirSync(d).filter(peekable); } catch { return []; }
+    const got = [];
+    for (const f of names) {
+      let st;
+      try { st = fs.statSync(path.join(d, f)); } catch { continue; }
+      const was = seen.get(f);
+      if (was && was.size === st.size && was.mtime === st.mtimeMs) continue;
+      const from = was && was.size <= st.size ? was.size : 0;
+      let b;
+      try {
+        const fd = fs.openSync(path.join(d, f), 'r');
+        try { b = Buffer.alloc(st.size - from); b = b.subarray(0, fs.readSync(fd, b, 0, b.length, from)); } finally { fs.closeSync(fd); }
+      } catch { continue; }
+      // a half-written last line is read whole on the next look
+      if (trace) peeked.push(f);
+      const end = b.lastIndexOf(0x0a) + 1;
+      seen.set(f, { size: from + end, mtime: end === b.length && from + end === st.size ? st.mtimeMs : -1 });
+      for (const l of parseLines(b.subarray(0, end).toString('utf8'), f, { validate: false }).lines) {
+        if (l.type === 'thread' && l.op === 'new') threadsSeen.set(l.id, { subject: l.subject ?? null });
+        if (l.by === 'owner') got.push(l);
+      }
+    }
+    // the snapshot's rules: not a turn routed to the responder or a session, nor an artifact note's
+    const mine = (l) => {
+      if (l.type === 'thread') return false;
+      if (l.type !== 'turn') return true;
+      if (l.routed_to === 'responder' || l.routed_to === 'session') return false;
+      const th = threadsSeen.get(l.thread) ?? lastObjects?.get(l.thread);
+      return !!th && th.subject?.kind !== 'artifact';
+    };
+    const ks = [];
+    for (const l of got.filter((x) => mine(x) && !base.owner.includes(x.id))) {
+      // the thread line the owner opened it with (new, or a reopen), as the snapshot names it
+      // and only when its first owner turn at or after that line is one the snapshot counts (a thread
+      // whose first turn went to the responder is the responder's, whatever turns follow)
+      const opener = l.type === 'turn' ? got.filter((x) => x.type === 'thread' && x.id === l.thread && (x.op === 'new' || (x.op === 'set' && x.status === 'open'))).pop() : null;
+      const firstTurn = opener && got.find((x) => x.type === 'turn' && x.thread === l.thread && x.at >= opener.at);
+      if (firstTurn && mine(firstTurn) && !ks.includes(l.thread) && !base.owner.includes(l.thread)) ks.push(l.thread);
+      ks.push(l.id);
+    }
+    return ks;
+  };
   const until = Date.now() + minutes * 60000;
   const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
   while (Date.now() < until) {
-    sleep(Math.min(cycleMs ?? Math.min(Math.max(2000, (minutes * 60000) / 10), 45000), Math.max(0, until - Date.now())));
+    const cycleEnd = Date.now() + Math.min(cycleMs ?? Math.min(Math.max(2000, (minutes * 60000) / 10), 45000), Math.max(0, until - Date.now()));
+    while (Date.now() < cycleEnd) {
+      sleep(Math.min(WAIT_PEEK_MS, Math.max(0, cycleEnd - Date.now())));
+      const ks = peek();
+      // wait-since is the last snapshot's time: a message or a line a look can't place that came
+      // since is named by the next wait, which reads the log whole
+      if (ks.length) return report('something needs you:', [ownerSaid(ks)], lastSnapAt, ks);
+    }
     hostBeat();
     const alerts = poll();
     if (alerts.length) return report('production needs you (sensor status; supervisor.md, Monitoring):', alerts);
     const now = snap();
+    seenFrom(now.key);
     recur(now.key);
-    const keys = { ...now, owner: now.owner.map((x) => x.k), msgs: now.msgs.map((x) => x.k) };
+    const keys = { ...now, owner: now.owner.map((x) => x.k), msgs: now.msgs.map((x) => x.k), high: surface(now) };
     const fresh = (k) => keys[k].filter((x) => !base[k].includes(x));
     const said = [...fresh('msgs').map((x) => `message ${x}`), ...(fresh('owner').length ? [ownerSaid(fresh('owner'))] : [])];
     if (metricsFailed(now, said)) return;
@@ -39135,9 +40110,10 @@ function cmdWait() {
 // hello: who this instance is, for the hub. A fold of the log and one tmux call (no metrics, no git
 // per session), so the dashboard can run it every 30 s; --no-kit skips the kit's file check, which
 // the dashboard does once. The hub reads it from /api/hello.
-// The hub's "!" on a tab, and what the gateway pushes: the supervisor stopped at a limit, or what the
-// box's operator wants the owner to see now (box-alert, process/operator.md). Its one line is
-// written by the box's dev user, read here as text; a day old and it has been seen or forgotten.
+// The hub's "!" on a tab, and what the gateway pushes: the supervisor stopped at a limit, work stuck
+// past the supervisor (the kit's stuck-work digest is open), or what the box's operator wants the
+// owner to see now (box-alert, process/operator.md). Its one line is written by the box's dev user,
+// read here as text; a day old and it has been seen or forgotten.
 const BOX_ALERT_MAX_MS = 24 * 3600000;
 function boxAlert() {
   try {
@@ -39161,13 +40137,18 @@ const helloAlert = (() => {
     const [x] = xs;
     return `A message in a thread reached no supervisor and has waited ${x.waited_min} min (thread ${x.id}${xs.length > 1 ? `, and ${xs.length - 1} more` : ''}); the supervisor ${x.checked}: resume it`;
   };
+  // the kit's stuck-work digest, while it is open (writeStuckDigest)
+  const stuck = () => {
+    const q = logObjects('question').filter((x) => x.class === STUCK_CLASS).map(questionView).find((v) => v.status === 'open');
+    return q ? `${q.question}: see the Inbox (${q.id})` : null;
+  };
   // supervisor-quiet: out of its wait loop with work owed, past the watchdog's looks (quietSupervisor)
   const quiet = () => {
     const q = accountsState()?.supervisor_quiet;
     if (!(q?.looks >= SUPERVISOR_QUIET_LOOKS)) return null;
     return `supervisor-quiet: the supervisor of ${loadSettings().project ?? path.basename(mainRoot)} has not run wait for ${Number(q.min) || 0} min while ${String(q.owed ?? 'a move').slice(0, 120)} is owed (${plural(Number(q.nudged) || 0, 'nudge')} typed): look at its terminal`;
   };
-  return () => (memo !== undefined ? memo : (memo = [accountsState()?.supervisor_limit ? 'The supervisor stopped at a usage limit: type "continue" in its terminal' : null, quiet(), undelivered(), ownerAbsent(), boxAlert()].filter(Boolean).join(' · ') || null));
+  return () => (memo !== undefined ? memo : (memo = [accountsState()?.supervisor_limit ? 'The supervisor stopped at a usage limit: type "continue" in its terminal' : null, quiet(), undelivered(), ownerAbsent(), stuck(), boxAlert()].filter(Boolean).join(' · ') || null));
 })();
 // A question with no default stops the work behind it until the owner answers; the supervisor can
 // only remind (owner-question-waiting), and the hub's pulse says "blocked" to someone already
@@ -40750,7 +41731,7 @@ function browserFresh() {
     if (Date.now() - browserMainSeen.at >= (Number(browserTestEnv('DEVTEAM_TEST_BROWSER_MAIN_MS')) || 5000)) { mainRefCache = undefined; browserMainSeen = { at: Date.now(), part: `main ${mainSha() ?? '-'}` }; }
     key = `${browserMainSeen.part}\n${browserLogStat()}`;
   } else key = logKey();
-  if (key !== browserLogSeen) { logCache = null; browserLogSeen = key; }
+  if (key !== browserLogSeen) { dropLogCache(); browserLogSeen = key; }
 }
 // A closed handover's outcome, from questionView: done only for the owner's own Done (the pick when the
 // answer line has a choice key, else its leading label; never the supervisor's reading), declined for
@@ -43476,14 +44457,15 @@ const owedTurns = (threadId, objects = readLog().objects) => owedIn(logTurns(thr
 // outside the thread (the Inbox, or chat) to a question the supervisor asked there counts as an owner
 // turn at its time, since it writes none (kit-794); one recorded from a turn is that turn. The turn,
 // or null. On the log's lines, oldest first.
-function pendingOpen(ts, thread) {
+// objects: a fold to read the questions from (threadLog's), else the whole log's.
+function pendingOpen(ts, thread, objects = null) {
   const mine = ts.filter((u) => u.created_by === 'responder').pop();
   if (mine?.pending !== true) return null;
   const resolvedAt = (thread?.updates ?? []).filter((u) => u.status === 'resolved').map((u) => String(u.at)).sort().pop() ?? '';
   if (resolvedAt > String(mine.created_at)) return null;
   const asked = ts.find((u) => u.created_by === 'supervisor' && u.question && u.created_at >= mine.created_at)?.created_at;
   const inbox = !asked ? [] : ts.filter((u) => u.created_by === 'supervisor' && u.question)
-    .flatMap((u) => logGet(u.question)?.updates ?? [])
+    .flatMap((u) => (objects ? objects.get(u.question) : logGet(u.question))?.updates ?? [])
     .filter((a) => a.answer !== undefined && writerClass(a.by) === 'owner' && !a.turn)
     .map((a) => ({ created_by: 'owner', created_at: a.at }));
   for (const s of ts) {
@@ -43502,7 +44484,7 @@ function pendingOpen(ts, thread) {
 // owner's answer to that question is the supervisor's (final-3b F2).
 function supervisorAnswered(threadId, objects = readLog().objects, writer = 'responder') {
   const ts = logTurns(threadId, objects);
-  if (writer === 'responder' && pendingOpen(ts, objects.get(threadId))) return false;
+  if (writer === 'responder' && pendingOpen(ts, objects.get(threadId), objects)) return false;
   const mine = ts.filter((u) => u.created_by === writer).pop()?.created_at ?? '';
   const sup = ts.filter((u) => u.created_by === 'supervisor').pop();
   // an owner turn since, routed to this writer (kit-109: a session's by routed_session)
@@ -43573,7 +44555,7 @@ function responderOverdue(objects, now = Date.now(), byThread = turnsByThread(ob
     if (t?.type !== 'thread' || t.status === 'resolved') continue;
     const late = owedIn(ts, t).find((u) => u.routed_to === 'responder' && now - Date.parse(u.created_at) > RESPONDER_OVERDUE_MS);
     if (late) { found.push({ thread: id, turn: late.id, why: 'owed', min: Math.floor((now - Date.parse(late.created_at)) / 60000) }); continue; }
-    const p = pendingOpen(ts, t);
+    const p = pendingOpen(ts, t, objects);
     if (p && now - Date.parse(p.created_at) > RESPONDER_PENDING_MS) found.push({ thread: id, turn: p.id, why: 'pending', min: Math.floor((now - Date.parse(p.created_at)) / 60000) });
   }
   return found;
@@ -43585,7 +44567,7 @@ function openHandoffs(objects = readLog().objects) {
   const replied = handledMessages(objects);
   const m = new Map();
   for (const o of [...objects.values()].filter((x) => x.type === 'message' && x.kind === 'handoff' && x.to === 'supervisor' && typeof x.thread === 'string').sort(byTime)) {
-    if (!replied.has(o.id) && !settledByLanding(o)) m.set(o.thread, o.id);
+    if (!replied.has(o.id) && !settledByLanding(o, objects)) m.set(o.thread, o.id);
   }
   return m;
 }
@@ -43673,6 +44655,43 @@ function artifactChangedIn(dir, slug, main) {
   if (ls.status !== 0) return 'unreadable';
   return ls.stdout.trim() !== '';
 }
+// Who draws <slug> besides the responder's own draft (chore-artifact-<slug>), as responder draft
+// refuses: every worktree that changed its folder since it left main, and every other machine's
+// branch that did (a local row hides those in remote_branches). Map key -> the words naming it and
+// what to do instead; empty when the responder may draw it.
+function artifactDrawers(slug, main = loadSettings().main_branch) {
+  const known = tickets();
+  const found = new Map();
+  const relay = (who) => `relay the owner's change with send ${who} "…" (thread <t-id>)`;
+  const handOver = 'hand it over: send supervisor "…" --kind handoff --thread <t-id>';
+  let names = [];
+  try { names = fs.readdirSync(path.join(mainRoot, '.worktrees')); } catch {}
+  for (const w of names) {
+    if (w === `chore-artifact-${slug}`) continue;
+    const dir = draftWorktree(w);
+    if (!dir) continue;
+    const changed = artifactChangedIn(dir, slug, main);
+    if (!changed) continue;
+    const where = `.worktrees/${w}`;
+    if (changed === 'unreadable') { found.set(w, `${where} can't be read, so it may be drawing ${slug} (${w}); ${handOver}`); continue; }
+    const rec = /^records-(.+)$/.exec(w);
+    const session = known.has(w) || /^plan-./.test(w) ? w : rec && known.has(rec[1]) ? rec[1] : null;
+    found.set(w, session ? `${slug} is being drawn in ${where} (${session}); ${relay(session)}` : `${slug} is being drawn in ${where} (${w}); ${handOver}`);
+  }
+  const branches = new Set();
+  for (const a of draftArtifacts().filter((d) => d.slug === slug)) {
+    if (String(a.at).startsWith('origin:')) branches.add(a.branch ?? String(a.at).slice('origin:'.length));
+    for (const b of a.remote_branches ?? []) branches.add(b);
+  }
+  for (const b of branches) {
+    const t = /^ticket\/(.+)$/.exec(b), p = /^plan\/(.+)$/.exec(b);
+    const session = t && known.has(t[1]) ? t[1] : p ? `plan-${p[1]}` : null;
+    const where = `branch ${b} on origin`;
+    // keyed by the branch's own name, so it sorts among the worktrees by name
+    found.set(`${b}\0branch`, session ? `${slug} is being drawn in ${where} (${session}); ${relay(session)}` : `${slug} is being drawn in ${where} (${b}); ${handOver}`);
+  }
+  return found;
+}
 // responder draft <slug> [--new --title t --summary s [--for '<json>'] [--kind k]]: the responder
 // opens (or reuses) .worktrees/chore-artifact-<slug>, a chore worktree the supervisor lands with
 // chore pr / merge --chore as any other. Refused, naming each one, while a ticket's, planner's or
@@ -43716,38 +44735,8 @@ function responderDraft() {
     else touch();
     return out(realPath(wt));
   }
-  // a session drawing the slug: every worktree that changed its folder since it left main, and every
-  // other machine's branch that did (a local row hides those in remote_branches)
-  const known = tickets();
-  const found = new Map();
-  const relay = (who) => `relay the owner's change with send ${who} "…" (thread <t-id>)`;
-  const handOver = 'hand it over: send supervisor "…" --kind handoff --thread <t-id>';
-  let names = [];
-  try { names = fs.readdirSync(path.join(mainRoot, '.worktrees')); } catch {}
-  for (const w of names) {
-    if (w === name) continue;
-    const dir = draftWorktree(w);
-    if (!dir) continue;
-    const changed = artifactChangedIn(dir, slug, main);
-    if (!changed) continue;
-    const where = `.worktrees/${w}`;
-    if (changed === 'unreadable') { found.set(w, `${where} can't be read, so it may be drawing ${slug} (${w}); ${handOver}`); continue; }
-    const rec = /^records-(.+)$/.exec(w);
-    const session = known.has(w) || /^plan-./.test(w) ? w : rec && known.has(rec[1]) ? rec[1] : null;
-    found.set(w, session ? `${slug} is being drawn in ${where} (${session}); ${relay(session)}` : `${slug} is being drawn in ${where} (${w}); ${handOver}`);
-  }
-  const branches = new Set();
-  for (const a of draftArtifacts().filter((d) => d.slug === slug)) {
-    if (String(a.at).startsWith('origin:')) branches.add(a.branch ?? String(a.at).slice('origin:'.length));
-    for (const b of a.remote_branches ?? []) branches.add(b);
-  }
-  for (const b of branches) {
-    const t = /^ticket\/(.+)$/.exec(b), p = /^plan\/(.+)$/.exec(b);
-    const session = t && known.has(t[1]) ? t[1] : p ? `plan-${p[1]}` : null;
-    const where = `branch ${b} on origin`;
-    // keyed by the branch's own name, so it sorts among the worktrees by name
-    found.set(`${b}\0branch`, session ? `${slug} is being drawn in ${where} (${session}); ${relay(session)}` : `${slug} is being drawn in ${where} (${b}); ${handOver}`);
-  }
+  // a session drawing the slug: refused, naming each one
+  const found = artifactDrawers(slug, main);
   if (found.size) die(`responder draft ${slug}: refused, nothing made:\n${[...found.keys()].sort().map((k) => `  ${found.get(k)}`).join('\n')}`);
   const landed = landedArtifacts().some((a) => a.slug === slug);
   if (!flags.new && !landed) die(`no artifact ${slug} on main; to start one: responder draft ${slug} --new --title "…" --summary "…"`);
@@ -43957,6 +44946,10 @@ function sessionWords(w, objects = readLog().objects) {
 // artifact note (its owner hands it over); why says why
 // the supervisor's. A subject naming a record not in the log takes the ordinary rules. Every "the
 // owner said it" here is a line's writer, never its text.
+// The fold responderRoute needs for a thread about this subject: threadLog's, unless the subject is
+// an item other than a question or a goal (a decision, an act, a ticket, a planner) or a preview,
+// whose rules read records of other types and the sessions bound to them from the whole log.
+const routeObjects = (s) => (isObj(s) && (s.kind === 'preview' || (s.kind === 'item' && !/^(question|goal):/.test(String(s.ref)))) ? readLog() : threadLog()).objects;
 function responderRoute(t, objects = readLog().objects, s = loadSettings(), now = Date.now()) {
   // an artifact note's turns wait for Hand over: no route is written, and nobody owes a reply
   if (isObj(t.subject) && t.subject.kind === 'artifact') return { why: 'an artifact note' };
@@ -43981,14 +44974,22 @@ function responderRoute(t, objects = readLog().objects, s = loadSettings(), now 
   const w = sessionRoute(t, objects, s, now);
   if (w) return { to: 'session', session: w };
   // 2: the responder can't take it
-  if (s.responder === false) return { to: 'supervisor', why: 'the responder is off' };
-  const h = responderHealth();
-  if (h.problem) return { to: 'supervisor', why: h.problem };
-  if (h.stuck) return { to: 'supervisor', why: `the responder is stuck: ${h.stuck}` };
   const byThread = turnsByThread(objects);
-  if (responderOverdue(objects, now, byThread).length) return { to: 'supervisor', why: 'a responder turn is overdue' };
+  const ready = responderReady(objects, s, now, byThread);
+  if (ready.why) return { to: 'supervisor', why: ready.why };
   // 3: the responder's, typed when idle
-  return { to: 'responder', delivered: responderIdle(objects, now, byThread) ? 'typed' : 'queued', target: h.target };
+  return { to: 'responder', delivered: responderIdle(objects, now, byThread) ? 'typed' : 'queued', target: ready.target };
+}
+// Whether the responder can take something of the owner's now (rule 2 of responderRoute, and a main
+// copy's artifact notes, artifactRecipient): { target }, its pane; or { why } not: it is off, down,
+// stuck at a prompt, or has a turn overdue.
+function responderReady(objects = readLog().objects, s = loadSettings(), now = Date.now(), byThread = turnsByThread(objects)) {
+  if (s.responder === false) return { why: 'the responder is off' };
+  const h = responderHealth();
+  if (h.problem) return { why: h.problem };
+  if (h.stuck) return { why: `the responder is stuck: ${h.stuck}` };
+  if (responderOverdue(objects, now, byThread).length) return { why: 'a responder turn is overdue' };
+  return { target: h.target };
 }
 
 /* HELP start */
@@ -44000,7 +45001,7 @@ const HELP_SETUP = `Setup and roles
   recover [--dry-run] [--force] [--here] | recover --machine [--dry-run] [--force] [--in <dir>…] [--was-up <list>] [--session s] [--only <repo>]   after a restart (a dead laptop, a redeploy): bring back this repo's supervisor, or every repo's on this machine, if it was up and its fleet isn't held, on its exact conversation where the harness can (Claude Code); --force also starts one the owner stopped or whose fleet is held; --here runs it in this terminal; safe to run twice. --in adds every adopted repo in a folder; --was-up names a list of roots that were up (a box's), used up as they come back; --session puts each in that tmux session as sup-<repo>
   machine status [--questions | --knowledge] [--in <dir>…] [--notes <file>] | machine tell <repo> <message> | machine alert <text>|--clear | machine pane-state <pane> | machine limit-state <pane>   every project on this machine (recorded in ~/.devteam, and under --in): a read-only digest (with when the operator's daily review is due, from --notes), or the open questions, or the accepted knowledge, not in --notes; a message into a repo's supervisor, marked as not the owner's, only when its pane is at its prompt; a line on the hub and the owner's devices; what a pane is at (ready busy dialog limit typing shell other unknown gone). tell and alert are the operator's or the owner's
   operator-thread new "<words>" [--title t] [--subject json] | say <ot-id> "<words>" | close <ot-id> | reopen <ot-id> ["<words>"] | start | reply <ot-id> "<words>" | list [--open | --waiting] [--json] | show <ot-id> | status   the owner's threads with the machine's operator, as the hub's Overview keeps them (beside the operator, in no repo): new, say, close, reopen and start are the owner's (start brings up a laptop's operator, once, in tmux session devteam-home); reply is the operator's; each owner turn is typed into the operator's pane as one line
-  worker <ticket-id> [--resume [--if-gone]] [--force] | worker <ticket-id> --remove [--force] | planner <feature> [--goal <g-id>] [--resume] [--force] [--id-block <n>]   supervisor: a worktree, a tmux window and an agent for a ticket or a feature plan (a new planner names its goal and reserves n ticket numbers, default 20); refused while its goal is parked or let go, or draining for a session that hasn't run, or (a resume of one that ran aside) while the machine's memory is at its machine_memory_ceiling, unless --force (logged); --resume where no session exists starts fresh with the handoff note; worker --remove, once the ticket is merged and its worker logged phase done (--force before that), removes its worktree through the repo it belongs to and prunes that repo's worktree list (the branch stays)
+  worker <ticket-id> [--resume [--if-gone]] [--force] | worker <ticket-id> --remove [--force] | worker <ticket-id> --end [--reason r] | planner <feature> --end [--reason r] | planner <feature> [--goal <g-id>] [--resume] [--force] [--id-block <n>]   supervisor: a worktree, a tmux window and an agent for a ticket or a feature plan (a new planner names its goal and reserves n ticket numbers, default 20); refused while its goal is parked or let go, or draining for a session that hasn't run, or (a resume of one that ran aside) while the machine's memory is at its machine_memory_ceiling, unless --force (logged); --resume where no session exists starts fresh with the handoff note; worker --remove, once the ticket is merged and its worker logged phase done (--force before that), removes its worktree through the repo it belongs to and prunes that repo's worktree list (the branch stays), and ends the session as --end does; --end ends a session and keeps its worktree: it writes one worker-slots act "ended worker <id>[: r]" (refs the ticket; a planner's "ended planner plan-<feature>[: r]", refs plan/<feature>), then closes that session's window; refused for a session never launched, or with commits not on origin unless --reason says why; nothing for one already ended; accounts-tick won't relaunch an ended session until it is started again
 ${RESPONDER_HELP}
   whoami | settings [--get key]
   hello [--json]                   who this instance is (root, name, kit, open questions, fleet): what the hub lists`;
