@@ -1,9 +1,9 @@
 // kit-1005: one thread (index.html's thread lines): a question's card, the turns and cards, tlCardBody, the card's
 // place, its draft, tlCard and tlDraw, the pane question (ask), the inbox pins, adopt, the acts, and the viewer's
 // text selection and stage (tsFrame … avFrameLoad).
-import { ASK_DRAWN, ASK_NOTE_MS, TL_SEEN, askArmed, askEscCancels, askShown, tlDraftKey, tlHeld, tlOpenWarn, tlPinsInto, tlResolveForm, tsMint } from '../../lib/thread-rules';
-import { tlSend } from '../../lib/thread-send';
-import { chipsHtml, drawPills, isFilled, moveAttach } from '../attachments';
+import { ASK_DRAWN, ASK_NOTE_MS, TL_SEEN, askArmed, askEscCancels, askShown, tlDraftKey, tlHeld, tlOpenWarn, tlPinsInto, tsMint, cutOutcome } from '../../lib/thread-rules';
+import { chipsHtml, compoundBox, drawPills, filesWords, isFilled, moveAttach, putAttach, sendable, takeAttach } from '../attachments';
+import { MAC } from '../attachments/compound-box';
 import { attachmentsState } from '../attachments/state';
 import { press } from '../data';
 import { lsDel, lsGet, lsSet } from '../review';
@@ -315,17 +315,29 @@ export function askSet(q: Loose) {
   // a read with no token (not this page's own) never takes away the one this page has
   threadState.ASK.q = next && threadState.ASK.q && next.digest === threadState.ASK.q.digest && !next.token && threadState.ASK.q.token ? { ...next, token: threadState.ASK.q.token } : next;
 }
-// Shift+Enter submits the box being edited, Enter is a new line: the one rule in every box that has a
-// submit. A box without one is left alone, so its Shift+Enter is a new line too.
+/* th-keys start */
+// Ctrl+Enter (Cmd+Enter on a Mac) presses the main button of the box being edited; Enter and Shift+Enter
+// are new lines. A box with no button is left alone, so its Enter is a new line too.
+export function sendKey(e: Loose) {
+  return e.key === 'Enter' && (MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) && !e.shiftKey && !e.altKey && !e.isComposing && e.keyCode !== 229;
+}
 export function submitOf(el: Loose) {
-  if (el?.id === 'tl-c-text') return tlSend;
+  const click = (btn: Loose) => (btn ? () => btn.click() : null);
+  if (el?.id === 'tl-c-text') return click(document.querySelector('[data-tl-send]'));
+  if (el?.id === 'tl-outcome') return click(document.querySelector('[data-tl-resolve-go]'));
+  if (el?.id === 'rv-decline-note') return click(document.querySelector('[data-rv-decline]'));
+  if (el?.matches?.('textarea[data-overrule]')) return click(document.querySelector(`[data-overrule-send="${CSS.escape(el.dataset.overrule)}"]`));
+  if (el?.matches?.('textarea[data-reason]')) return click(el.closest('[data-correct-form]')?.querySelector('[data-correct-send]'));
+  if (el?.matches?.('textarea[data-know-note]')) return click(document.querySelector(`[data-know="${CSS.escape(el.dataset.knowNote)}"][data-status="accepted"]`));
+  const card = el?.closest?.('[data-qcard]');
+  if (el?.matches?.('textarea[data-secret]')) return click(card?.querySelector('[data-post-secrets]'));
   if (!el?.matches?.('textarea[data-q]')) return null;
   // a question card's box presses its card's own button, as a click would: Answer posts the pick and
-  // the words, a review's note is sent back, a secret card's is its Reply, a sensor's has none
-  const card = el.closest('[data-qcard]');
-  const btn = el.closest('[data-decline-form]')?.querySelector('[data-decline]') ?? card?.querySelector('[data-answer]') ?? card?.querySelector('[data-reply]');
-  return btn ? () => btn.click() : null;
+  // the words, a review's note is sent back, a secrets card's is its Reply, a sensor's has none
+  if (card?.querySelector('[data-post-secrets]')) return click(card.querySelector('[data-reply]'));
+  return click(el.closest('[data-decline-form]')?.querySelector('[data-decline]') ?? card?.querySelector('[data-answer]') ?? card?.querySelector('[data-reply]'));
 }
+/* th-keys end */
 export const tlSeenAt = (id: Loose) => (lsGet(TL_SEEN) || {})[id] || null;
 export function tlSeen(t: Loose) { const m = lsGet(TL_SEEN) || {}; const last = t.turns.filter((u: Loose) => !u.pending).pop()?.at; if (last && m[t.id] !== last) { m[t.id] = last; lsSet(TL_SEEN, m); } }
 // The pins: one numbered disc per subject on the page, at an item's top right corner or at the spot
@@ -371,13 +383,33 @@ export function thAdopt() {
 }
 // The supervisor's proposal: one click accepts it; Not yet is a turn, which clears it.
 export const tlReady = (t: Loose) => `<div class="tl-ready">Ready to resolve: <b>${esc(t.ready.outcome)}</b>${tlOpenWarn(t)}<div class="row-inline"><button type="button" data-tl-accept>Resolve</button><button type="button" class="ghost" data-tl-notyet>Not yet</button></div></div>`;
+// Resolving: an optional line for how it ended.
+export const tlResolveForm = (t: Loose) => `<div class="tl-ready">${compoundBox({ key: `res:${t.id}`, field: '<textarea id="tl-outcome" rows="1" maxlength="300" placeholder="How it ended, in a line (optional)"></textarea>', button: '<button type="button" data-tl-resolve-go>Resolve</button>' })}${tlOpenWarn(t)}<div class="row-inline"><button type="button" class="ghost" data-tl-resolve-cancel>Cancel</button></div></div>`;
+// The outcome as the server takes it is cut by cutOutcome (lib/thread-rules). Resolve: with files in the box, they go
+// first as the owner's turn (thread-resolve takes none; ruling m-20261130-011910780), and the thread is resolved
+// only once the server took that turn. A refused turn resolves nothing: the form opens again with what was typed and
+// the files.
+export async function tlResolve(t: Loose) {
+  const key = `res:${t.id}`, typed = (tlEl('tl-outcome') as Loose)?.value ?? '', outcome = cutOutcome(typed);
+  const s = sendable(key) as Loose;
+  if (s.why) { const err = tlEl('e-tl'); if (err) err.textContent = s.why; return; }
+  if (!s.files.length) return void tlAct('thread-resolve', { id: t.id, outcome: outcome || undefined });
+  const taken = takeAttach(key);
+  const ok = await tlAct('thread-say', { id: t.id, text: outcome || filesWords(s.files.length), files: s.files });
+  if (ok) return void tlAct('thread-resolve', { id: t.id, outcome: outcome || undefined });
+  threadsPanelState.TL.resolving = true;
+  tlDraw();
+  const f = tlEl('tl-outcome') as Loose;
+  if (f) f.value = typed;
+  putAttach(key, taken);
+}
 // One request at a time, as a send is: a double click resolves (or says Not yet) once.
 export function tlAct(action: Loose, body: Loose) {
   const err = tlEl('e-tl');
   const t = threadsPanelState.TL.threads.find((x: Loose) => x.id === body.id);
   // Not yet is a turn like any other; resolve, accept and reopen change the thread's status
   const status = ({ 'thread-resolve': 'resolved', 'thread-accept': 'resolved', 'thread-accept-addressed': 'resolved', 'thread-reopen': 'open' } as Loose)[action] ?? null;
-  const p = status ? { thread: body.id, real: body.id, status, confirmed: false } : { thread: body.id, real: body.id, turn: (tPendingTurn as Loose)(body.text, new Date().toISOString()), had: t ? tHad(t, body.text) : 0, confirmed: false };
+  const p = status ? { thread: body.id, real: body.id, status, confirmed: false } : { thread: body.id, real: body.id, turn: (tPendingTurn as Loose)(body.text, new Date().toISOString(), body.files), had: t ? tHad(t, body.text) : 0, confirmed: false };
   const wasOpen = threadsPanelState.TL.open;
   // a thread still being started has no name to act on yet
   if (!t || String(t.id).startsWith('pending-')) return Promise.resolve(false);
@@ -401,7 +433,8 @@ export function tlAct(action: Loose, body: Loose) {
     undo: () => { threadsPanelState.TL.pend = threadsPanelState.TL.pend.filter((x: Loose) => x !== p); if (status === 'resolved') threadsPanelState.TL.open = wasOpen; tlRelay(); tlDraw(); },
     onOk: () => { p.confirmed = true; tlRefresh(); },
     // refused (the note changed): read again, so the card shows the note as it is now; the words stay
-    restore: () => { if (action.startsWith('thread-accept')) tlRefresh(); },
+    // (tlRefresh, the page's global, as index.html calls it: expose() registers it and A12 wraps it to count this read; kit-1103)
+    restore: () => { if (action.startsWith('thread-accept')) (window as Loose).tlRefresh(); },
     errId: 'tl',
   });
 }

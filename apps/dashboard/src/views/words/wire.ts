@@ -1,5 +1,5 @@
 // kit-990: wires words's lib once (spec, The view): the real state objects, so the lib and every other view read
-// one value, and the 16 functions words's lines call from outside them. Wiring is assignment, not work: no fetch,
+// one value, and the 17 functions words's lines call from outside them. Wiring is assignment, not work: no fetch,
 // poll, socket or listener. Another view's function is passed as an arrow that looks it up at call time, so an
 // import cycle can't hand the lib a binding not yet set; until that view is ported its stub throws
 // `not ported: <view>`. index.tsx and client.tsx both import this module, so the lib is wired on the server's
@@ -11,7 +11,7 @@ import { attachmentsState } from '../attachments/state';
 import { dataState } from '../data/state';
 import { esc, subj } from '../../lib/shell-page';
 import { ownerLesson } from '../../lib/data-inbox';
-import { chipsHtml, dropBox, isFilled, qcardOf } from '../attachments';
+import { chipsHtml, compoundBox, dropBox, isFilled, qcardOf } from '../attachments';
 import { previewHere, previewLinkHtml } from '../library';
 import { focusBack, focusMark, peekOf } from '../peeks';
 import { reviewCard } from '../review';
@@ -30,6 +30,7 @@ wireWords({
   subj,
   ownerLesson,
   dropBox: (...a: Loose[]) => dropBox(...a),
+  compoundBox: (...a: Loose[]) => compoundBox(...a),
   chipsHtml: (...a: Loose[]) => chipsHtml(...a),
   isFilled: (...a: Loose[]) => isFilled(...a),
   qcardOf: (...a: Loose[]) => qcardOf(...a),
