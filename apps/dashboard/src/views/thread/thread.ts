@@ -1,9 +1,9 @@
 // kit-1005: one thread (index.html's thread lines): a question's card, the turns and cards, tlCardBody, the card's
 // place, its draft, tlCard and tlDraw, the pane question (ask), the inbox pins, adopt, the acts, and the viewer's
 // text selection and stage (tsFrame … avFrameLoad).
-import { ASK_DRAWN, ASK_NOTE_MS, TL_SEEN, askArmed, askEscCancels, askShown, tlDraftKey, tlHeld, tlOpenWarn, tlPinsInto, tlResolveForm, tsMint } from '../../lib/thread-rules';
+import { ASK_DRAWN, ASK_NOTE_MS, TL_SEEN, askArmed, askEscCancels, askShown, tlDraftKey, tlHeld, tlOpenWarn, tlPinsInto, tsMint } from '../../lib/thread-rules';
 import { tlSend } from '../../lib/thread-send';
-import { chipsHtml, drawPills, isFilled, moveAttach } from '../attachments';
+import { chipsHtml, compoundBox, drawPills, isFilled, moveAttach } from '../attachments';
 import { attachmentsState } from '../attachments/state';
 import { press } from '../data';
 import { lsDel, lsGet, lsSet } from '../review';
@@ -371,6 +371,8 @@ export function thAdopt() {
 }
 // The supervisor's proposal: one click accepts it; Not yet is a turn, which clears it.
 export const tlReady = (t: Loose) => `<div class="tl-ready">Ready to resolve: <b>${esc(t.ready.outcome)}</b>${tlOpenWarn(t)}<div class="row-inline"><button type="button" data-tl-accept>Resolve</button><button type="button" class="ghost" data-tl-notyet>Not yet</button></div></div>`;
+// Resolving: an optional line for how it ended.
+export const tlResolveForm = (t: Loose) => `<div class="tl-ready">${compoundBox({ key: `res:${t.id}`, field: '<textarea id="tl-outcome" rows="1" maxlength="300" placeholder="How it ended, in a line (optional)"></textarea>', button: '<button type="button" data-tl-resolve-go>Resolve</button>' })}${tlOpenWarn(t)}<div class="row-inline"><button type="button" class="ghost" data-tl-resolve-cancel>Cancel</button></div></div>`;
 // One request at a time, as a send is: a double click resolves (or says Not yet) once.
 export function tlAct(action: Loose, body: Loose) {
   const err = tlEl('e-tl');

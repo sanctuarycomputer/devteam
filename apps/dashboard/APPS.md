@@ -285,6 +285,8 @@ The attachments view (index.html at 8ea96ace). Its 13 functions other views call
 - `sendable`: line 8333; called by data, thread
 - `takeAttach`: line 8339; called by data, thread
 
+kit-1103 adds `compoundBox` (index.html's compound-box region), called by words, review, peek-kinds, threads-panel, thread and data; and registers `cbGrow`, a carry-over global (test/compound-box.test.mjs wraps it).
+
 ### `apps/dashboard/src/views/autonomy/index.tsx`
 
 The autonomy view (index.html at 8ea96ace). Its 17 functions other views call:

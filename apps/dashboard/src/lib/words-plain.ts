@@ -3,7 +3,7 @@
 // and no DOM at import: compiled to lib-dist/lib/words-plain.js (a lib module that imports code fails in Turbopack
 // or on Node, spec S7, S8). What index.html's words lines use from outside them comes through wireWords(), which
 // src/views/words/wire.ts calls once with the real objects: the four state objects (each rewritten name is
-// `shell.X`, `attachmentsState.X`, `dataState.X` or `wordsState.X`) and 16 functions of other views and modules,
+// `shell.X`, `attachmentsState.X`, `dataState.X` or `wordsState.X`) and 17 functions of other views and modules,
 // each a delegator below that throws until it is wired. qtext, qinline and qblock are built by wordsText(), so a
 // test can build them with its own links (plain-questions).
 // `Loose` is `any`: the page's data has no fixed shape in index.html.
@@ -11,7 +11,7 @@ import type { wordsState as WordsState } from '../views/words/state';
 type Loose = any;
 type Fn = (...a: Loose[]) => Loose;
 
-const SEAMS = ['esc', 'subj', 'ownerLesson', 'dropBox', 'chipsHtml', 'isFilled', 'qcardOf', 'previewHere', 'previewLinkHtml', 'focusMark', 'focusBack', 'peekOf', 'reviewCard', 'NEXT_ID', 'artViewer', 'pvViewer'] as const;
+const SEAMS = ['esc', 'subj', 'ownerLesson', 'dropBox', 'compoundBox', 'chipsHtml', 'isFilled', 'qcardOf', 'previewHere', 'previewLinkHtml', 'focusMark', 'focusBack', 'peekOf', 'reviewCard', 'NEXT_ID', 'artViewer', 'pvViewer'] as const;
 export type WordsWire = {
   shell: { DATA: Loose; drafts: Loose; PREVIEWS: Loose };
   wordsState: typeof WordsState;
@@ -44,6 +44,7 @@ const esc = (...a: Loose[]) => need('esc')(...a);
 const subj = (...a: Loose[]) => need('subj')(...a);
 const ownerLesson = (...a: Loose[]) => need('ownerLesson')(...a);
 const dropBox = (...a: Loose[]) => need('dropBox')(...a);
+const compoundBox = (...a: Loose[]) => need('compoundBox')(...a);
 const chipsHtml = (...a: Loose[]) => need('chipsHtml')(...a);
 const isFilled = (...a: Loose[]) => need('isFilled')(...a);
 const qcardOf = (...a: Loose[]) => need('qcardOf')(...a);
@@ -346,7 +347,7 @@ export function secretsForm(q?: Loose) {
     const p = posted.get(x.name);
     const key = `${q.id}:${x.name}`;
     const where = x.sink_type === 'stdin' ? `<div class="sink-cmd">Runs as you, with the value on its input:<pre>${esc(x.sink.slice('stdin:'.length))}</pre></div>` : `<span class="muted small">goes to ${esc(x.to || x.sink)}</span>`;
-    return `<div class="secret"><span class="sname"><code>${esc(x.name)}</code> ${x.sink_type === 'stdin' ? '' : where}</span>${x.sink_type === 'stdin' ? where : ''}${x.warning && !p ? `<span class="err small" role="note">${esc(x.warning)}</span>` : ''}${p ? '<span class="badge good">posted</span>' : x.kind === 'file' ? `<input type="file" data-secret="${esc(key)}"${sopsStore(x)} aria-label="${esc(x.name)}">` : `<textarea class="masked" rows="2" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-1p-ignore data-lpignore="true" data-form-type="other" data-secret="${esc(key)}"${sopsStore(x)} aria-label="${esc(x.name)}" placeholder="Paste the value (several lines are fine)"></textarea>`}</div>`;
+    return `<div class="secret"><span class="sname"><code>${esc(x.name)}</code> ${x.sink_type === 'stdin' ? '' : where}</span>${x.sink_type === 'stdin' ? where : ''}${x.warning && !p ? `<span class="err small" role="note">${esc(x.warning)}</span>` : ''}${p ? '<span class="badge good">posted</span>' : x.kind === 'file' ? compoundBox({ secret: 'file', field: `<input type="file" hidden data-secret="${esc(key)}"${sopsStore(x)} aria-label="${esc(x.name)}"><span class="cb-fname">${esc(wordsState.SECRET_DRAFTS.get(key)?.name || 'None')}</span>` }) : compoundBox({ secret: 'text', field: `<textarea class="masked" rows="1" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-1p-ignore data-lpignore="true" data-form-type="other" data-secret="${esc(key)}"${sopsStore(x)} aria-label="${esc(x.name)}" placeholder="Paste the value (several lines are fine)"></textarea>` })}</div>`;
   }).join('')}<p class="meta">devteam doesn’t save what you post or show it to an agent: it goes from this page through your own process to the place named, and the log records only the name. Check where each one goes before you post.</p></div>`;
 }
 
@@ -414,8 +415,9 @@ export function questionCard(q?: Loose, o?: Loose, reasonText?: Loose, copy: Loo
   const notePh = goalAsk ? 'Notes for the planner: taken into account whatever you choose (needed to refine)' : list.length ? 'Add a note (optional), or your own answer' : 'Your answer';
   // the note takes dropped files on a card whose button posts an answer (not a goal approval; a secrets card
   // keeps its own note, below)
-  const note = `<textarea data-q="${esc(q.id)}" placeholder="${esc(notePh)}">${esc(shell.drafts[q.id] || '')}</textarea>`;
-  const noteBox = goalAsk ? note : dropBox(`q:${q.id}`, note);
+  const note = `<textarea data-q="${esc(q.id)}" rows="1" placeholder="${esc(notePh)}">${esc(shell.drafts[q.id] || '')}</textarea>`;
+  const answerBtn = `<button data-answer="${esc(q.id)}" ${goalAsk ? `data-goal-ask="${esc(q.goal)}"` : ''}${movedOff(q)}>${q.kind === 'owner-action' || goalAsk ? 'Send' : 'Answer'}</button>`;
+  const noteBox = compoundBox({ key: `q:${q.id}`, field: note, button: answerBtn, files: !goalAsk });
   return `
     <div class="card qcard ${kindCls}${q.rank?.top ? ' top' : ''}" id="${pre}q-${esc(q.id)}" data-qcard="${esc(q.id)}"${copy ? '' : subj('question', q.id, qplain(q.question, q.links))}>
       ${cardHead(wordsState.KIND_ICON[q.kind] || 'circle-help', `${copy ? '' : nextChip(q)}<span class="badge ${q.kind === 'one-way-door' ? 'high' : q.kind === 'trust' ? 'good' : q.kind === 'owner-action' ? 'low' : 'medium'}">${esc(wordsState.KIND_WORDS[q.kind] || words(q.kind))}</span>${q.goal_hold === 'park' ? '<span class="badge">its goal is parked</span>' : ''}`, { extra: (q.blocks || []).length ? `${q.class === 'incident-fix' ? 'about the incident' : 'holds up'} ${q.blocks.map((b?: Loose) => (/^p-/.test(b) ? linkify(b) : tlink(b))).join(', ')}` : q.ticket ? `about ${tlink(q.ticket)}` : '', id: q.id, rows: [['Asked', esc(when(q.asked_at))], ...(q.class ? [['Kind', esc(q.class)]] : []), ...rankRow(q)] })}
@@ -433,14 +435,14 @@ export function questionCard(q?: Loose, o?: Loose, reasonText?: Loose, copy: Loo
       ${goalAsk ? (() => { const settled = (shell.DATA.ooda.answered || []).filter((a?: Loose) => a.goal === q.goal && a.kind !== 'goal-approval' && a.status === 'answered'); return settled.length ? `<div class="meta">Rests on your answers to: ${settled.map((a?: Loose) => `${qlink(a.id, a.question)} (<b>${esc(a.answer)}</b>)`).join('; ')}</div>` : ''; })() : ''}
       ${isOa(q) ? oaSuggest(q) + oaRows(q, pre) : ''}
       ${(q.secrets || []).length ? `${secretsForm(q)}
-      <textarea data-q="${esc(q.id)}" placeholder="Add a note (optional)">${esc(shell.drafts[q.id] || '')}</textarea>` : `${goalSuggest(q, list)}${list.length ? `<div class="choices" role="radiogroup" aria-label="Choices">${choiceHtml}</div>` : ''}
+      ${compoundBox({ field: `<textarea data-q="${esc(q.id)}" rows="1" placeholder="Add a note (optional)">${esc(shell.drafts[q.id] || '')}</textarea>`, files: false })}` : `${goalSuggest(q, list)}${list.length ? `<div class="choices" role="radiogroup" aria-label="Choices">${choiceHtml}</div>` : ''}
       ${noteBox}`}
       ${goalAsk || ['owner-action', 'goal-definition'].includes(q.kind) ? '' : `<label class="rulebox"><input type="checkbox" data-rulebox="${esc(q.id)}"> Keep this answer as a standing rule for ${esc(scopeWords(q.rule_scope))}</label>`}
       ${next}
       ${q.default ? `<p class="meta">If you don’t answer${q.deadline ? ` by ${when(q.deadline)}` : ''}, the supervisor goes with: <b>${esc(q.default)}</b></p>` : ''}
       ${attachmentsState.REFUSED.has(q.id) ? `<p class="err refused" data-refused="${esc(q.id)}"><span>Not saved: ${esc(attachmentsState.REFUSED.get(q.id).reason)}</span><button class="ghost" data-dismiss-refused="${esc(q.id)}">Dismiss</button></p>` : ''}
       ${isOa(q) ? oaAnyway(q) : ''}
-      <div class="row-inline">${(q.secrets || []).length ? `<button data-post-secrets="${esc(q.id)}">Post</button>${q.sensor ? `<button class="ghost" data-dontuse="${esc(q.id)}">Don’t use this sensor</button>` : `<button class="ghost" data-reply="${esc(q.id)}">Reply</button><button class="ghost" data-cant="${esc(q.id)}">Can’t right now</button>`}` : `<button data-answer="${esc(q.id)}" ${goalAsk ? `data-goal-ask="${esc(q.goal)}"` : ''}${movedOff(q)}>${q.kind === 'owner-action' || goalAsk ? 'Send' : 'Answer'}</button>`}<span class="err" id="e-${pre}${esc(q.id)}"></span></div>
+      <div class="row-inline">${(q.secrets || []).length ? `<button data-post-secrets="${esc(q.id)}">Post</button>${q.sensor ? `<button class="ghost" data-dontuse="${esc(q.id)}">Don’t use this sensor</button>` : `<button class="ghost" data-reply="${esc(q.id)}">Reply</button><button class="ghost" data-cant="${esc(q.id)}">Can’t right now</button>`}` : ''}<span class="err" id="e-${pre}${esc(q.id)}"></span></div>
       ${why ? `<div class="meta">${why}</div>` : ''}
     </div>`;
 }
@@ -587,6 +589,6 @@ export function answeredCard(q?: Loose, { inPeek = false }: Loose = {}) {
     ${q.standing_rule ? `<div class="muted">Standing rule: ${esc(q.standing_rule)}</div>` : ''}
     ${q.kind === 'review' ? `<div class="meta"><a class="linkish" href="#review/${encodeURIComponent(q.id)}">See the review as you answered it</a>${q.result_status && !['verified', 'declined'].includes(q.result_status) ? ` <span class="badge high">${esc(q.result_status)}</span>` : ''}</div>` : ''}
     <div class="meta${q.channel === 'thread' && q.turn_thread ? ' from-thread' : ''}">${esc(how)}${q.channel === 'thread' && q.turn_thread ? `: <a class="linkish" href="#talk/${encodeURIComponent(q.turn_thread)}">${esc(q.turn_thread_title || 'a conversation with the supervisor')}</a>` : ''}${q.answered_at ? ` · ${when(q.answered_at)}` : ''}</div>
-    ${q.status === 'defaulted' && !inPeek ? `<div class="row-inline"><input type="text" data-overrule="${esc(q.id)}" placeholder="Your answer instead"><button class="ghost" data-overrule-send="${esc(q.id)}">Overrule</button><span class="err" id="e-${esc(q.id)}"></span></div>` : ''}
+    ${q.status === 'defaulted' && !inPeek ? `<div class="row-inline">${compoundBox({ key: `ov:${q.id}`, field: `<textarea data-overrule="${esc(q.id)}" rows="1" placeholder="Your answer instead"></textarea>`, button: `<button class="ghost" data-overrule-send="${esc(q.id)}">Overrule</button>` })}<span class="err" id="e-${esc(q.id)}"></span></div>` : ''}
   </div>`;
 }
