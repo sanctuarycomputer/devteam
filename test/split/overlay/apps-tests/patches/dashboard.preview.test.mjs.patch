@@ -1,5 +1,5 @@
 diff --git a/test/dashboard.preview.test.mjs b/test/dashboard.preview.test.mjs
-index db4877dec7ce57fc0341382432ffebd6820894e9..12514878c672123a5566cdeea803c9c183e4ab61 100644
+index db4877dec7ce57fc0341382432ffebd6820894e9..368b0f0661485cd6f90804e04306f36a6bb0b023 100644
 --- a/test/dashboard.preview.test.mjs
 +++ b/test/dashboard.preview.test.mjs
 @@ -67,6 +67,12 @@ test('Shift over a preview, through the relay: what the app has under the pointe
@@ -24,7 +24,7 @@ index db4877dec7ce57fc0341382432ffebd6820894e9..12514878c672123a5566cdeea803c9c1
 +  // bounded at 30 s and fails naming kit-1103-apps-compound-box, which ports the change, not at the case's timeout
 +  const KIT_1103 = "kit-1103-apps-compound-box: the app doesn't send on Ctrl+Enter yet (kit-711 moved it in index.html only)";
 +  const sent = async (f, what) => { const end = Date.now() + 30000; for (;;) { const v = await f(); if (v) return v; if (Date.now() > end) assert.fail(`${KIT_1103}; timed out waiting for ${what}`); await new Promise((r) => setTimeout(r, 100)); } };
-+  const aThread = () => { if (!threads().some((x) => x.subject?.kind === 'preview' && x.subject.route === '/')) assert.fail(`${KIT_1103}; no thread on / to pin`); };
++  const aThread = () => { if (!threads().some((x) => x.subject?.kind === 'preview' && x.subject.route === '/')) assert.fail(`${KIT_1103}; the thread on / was never sent`); };
  
    await t.test('the first look opens the relay, which the page loaded without: the stage says to reload', async () => {
      await p.send('Page.navigate', { url: `${B}/#preview/${name}` });
@@ -62,15 +62,31 @@ index db4877dec7ce57fc0341382432ffebd6820894e9..12514878c672123a5566cdeea803c9c1
      await soon(`TS.route === '/' && !!document.querySelector('#av-pins .tl-pin')`, 'its route again');
    });
  
-@@ -264,6 +291,7 @@ test('Shift over a preview, through the relay: what the app has under the pointe
-     await aFrame();
-     assert.equal(await p.ev('TS.route'), '/', 'its last word');
-     assert.ok(await p.ev('window.__draws') < 200, 'drawn once a frame, not once a ready');
-+    aThread(); // kit-1007 (ruling m-20261130-150255521): its pin is the sent thread's
-     await soon(`document.querySelector('#av-pins .tl-pin')`, 'the pin on the route it ended on');
-     // a ready about the route it is on, once its watch was asked for, is heard no more: a load is heard once
-     await new Promise((r) => setTimeout(r, 300));
-@@ -296,7 +324,7 @@ test('Shift over a preview, through the relay: what the app has under the pointe
+@@ -218,6 +245,7 @@ test('Shift over a preview, through the relay: what the app has under the pointe
+   });
+ 
+   await t.test("an answer about somewhere else isn't believed: the point alone", async () => {
++    aThread(); // kit-1007 (ruling m-20261130-150255521): it follows the sent thread, its draft closed
+     await patient(2000);
+     await tell({ own: 'mode', mode: 'far' });
+     const at = await frameAt(100, 140);
+@@ -237,6 +265,7 @@ test('Shift over a preview, through the relay: what the app has under the pointe
+   });
+ 
+   await t.test('a question answered 5,000 times is answered once, 5,000 routes are drawn once, and the page keeps up', async () => {
++    aThread(); // kit-1007 (ruling m-20261130-150255521): it follows the sent thread, its draft closed
+     await tell({ own: 'mode', mode: 'flood' });
+     const at = await frameAt(100, 140);
+     await p.hold('Shift', true);
+@@ -278,6 +307,7 @@ test('Shift over a preview, through the relay: what the app has under the pointe
+   });
+ 
+   await t.test("its lies are its words: shown as text, cut of the box's capability and of bidi, and never markup", async () => {
++    aThread(); // kit-1007 (ruling m-20261130-150255521): it follows the sent thread, its draft closed
+     await patient(2000);
+     const at = await frameAt(60, 60);
+     await p.hold('Shift', true);
+@@ -296,7 +326,7 @@ test('Shift over a preview, through the relay: what the app has under the pointe
      assert.deepEqual(await p.ev(`[document.querySelectorAll('#tl img').length, window.__pwned ?? null]`), [0, null], "its markup never became the page's");
      await p.type('Who wrote this');
      await p.key('Enter', 2);
@@ -79,7 +95,7 @@ index db4877dec7ce57fc0341382432ffebd6820894e9..12514878c672123a5566cdeea803c9c1
      assert.doesNotMatch(JSON.stringify(th), /1767225600000/, 'nothing written carries it');
      assert.equal(th.subject.anchor.text, 'Pay at [link removed] now');
      await p.ev('tlClose()');
-@@ -320,6 +348,7 @@ test('Shift over a preview, through the relay: what the app has under the pointe
+@@ -320,6 +350,7 @@ test('Shift over a preview, through the relay: what the app has under the pointe
    await t.test('the viewer tab for a preview: the same stage, the whole tab, its state from hello', async () => {
      await p.ev(`sessionStorage.__loads = '0'`);
      await p.send('Page.navigate', { url: `${B}/view/preview/${name}` });
@@ -87,7 +103,7 @@ index db4877dec7ce57fc0341382432ffebd6820894e9..12514878c672123a5566cdeea803c9c1
      await soon(`TS.kind === 'preview' && TS.ready && !!document.querySelector('#av-pins .tl-pin')`, 'the viewer, the lens, the pin');
      assert.equal(await p.ev(`document.documentElement.classList.contains('viewer')`), true);
      await soon(`/ · live$/.test(document.getElementById('av-where').textContent)`, 'its state, from hello');
-@@ -362,6 +391,12 @@ test("the Library's preview card opens the stage here and the viewer in a tab; a
+@@ -362,6 +393,12 @@ test("the Library's preview card opens the stage here and the viewer in a tab; a
    later(() => chrome.close());
    const p = await chrome.newPage();
    later(() => p.close());
