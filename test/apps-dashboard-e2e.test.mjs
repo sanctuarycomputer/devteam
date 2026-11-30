@@ -92,7 +92,7 @@ const soonOn = (p, signal) => async (expr, what, ms = 15000) => {
 
 // The file's one fixture, for every case (T4's and T5's): a threads project (threadsFixture) with a goal, a ticket, a
 // question, a review question whose page (committed on main) loads the dashboard's devteam-ui.js and, once ready,
-// draws devteam.markdown('**b**') into #md, and an artifact landed on main (VIEWER_MOCK); its dashboard on a scratch
+// draws devteam.markdown('**b**') into #md, an image (dot.png, on main) and an artifact landed on main (VIEWER_MOCK); its dashboard on a scratch
 // HOME, a hub port of PORTS + 2 (never 4320) and every other DEVTEAM_* unset; and one Chrome tab with the watch.
 // Gives { p, port, origin, root, url(hash), load(hash), drawn(), errors() }, and ids, soon(expr, what, ms), during(signal)
 // (soon's polls stop when it aborts) and inFrame(match, expr): expr in a frame whose URL match(url) accepts, through an
@@ -113,8 +113,10 @@ async function e2eFixture(t) {
   later(() => { fs.rmSync(F.base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); fs.rmSync(tmuxDir, { recursive: true, force: true }); });
   fs.mkdirSync(path.join(F.old, 'review'));
   fs.writeFileSync(path.join(F.old, 'review/page.html'), '<!doctype html><html><head><meta charset="utf-8"><title>Check it</title><script src="devteam-ui.js"></script></head>\n<body>\n<p>Look.</p><div id="md"></div>\n<script>devteam.ready(() => devteam.markdown(\'**b**\').then((h) => { document.getElementById(\'md\').innerHTML = h; }));</script>\n</body></html>\n');
-  F.g(['add', '-A', 'review'], F.old);
-  F.g(['commit', '-qm', 'a review page'], F.old);
+  // an image the dashboard serves (/api/file?path=dot.png, from main), for K1's and K2's image: a 1x1 PNG
+  fs.writeFileSync(path.join(F.old, 'dot.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64'));
+  F.g(['add', '-A', 'review', 'dot.png'], F.old);
+  F.g(['commit', '-qm', 'a review page and an image'], F.old);
   F.g(['push', '-q', 'origin', 'main'], F.old);
   const rate = ['--stake', '1', '--urgency', '1'];
   const ids = { goal: F.goal, ticket: 'ch-01-small', artifact: 'e2e-mock' };
@@ -293,7 +295,123 @@ test('the dashboard app end to end, in the tree', { skip: SKIP, timeout: 280000 
     assert.equal(text, 'the mock', `the mock's #art, read in the viewer's frame${why ? ` (${why})` : ''}`);
   });
 
-  // T5's cases go here, before E7
+  // T5's cases, before E7, so E7 covers them too
+
+  await sub("G2b Back onto an entry the page stamped doesn't reload, and a Back across the viewer's document loads it again", async () => {
+    await load('#overview');
+    await p.ev('window.__mark = 1');
+    await p.ev("location.hash = '#board'");
+    await soon(`JSON.stringify(${SHOWN}) === '["board"]'`, 'Board');
+    await p.ev(`location.hash = ${JSON.stringify(`#ticket/${ids.ticket}`)}`);
+    await soon(DRAWER_OPEN('ticket'), 'the ticket peek over Board');
+    // the entry the Back starts from is the page's (no __NA): where Next's router would reload (spec-1 F1)
+    const on = await p.ev('history.state');
+    assert.ok(on && !('__NA' in on), `the peek's entry is the page's, not Next's: ${JSON.stringify(on)}`);
+    assert.deepEqual(on, { page: '#board', depth: 1, openedHere: true }, "the peek's entry is stamped over Board");
+    await p.ev('history.back()');
+    await soon("location.hash === '#board' && document.readyState === 'complete' && document.querySelector('#drawer')?.hidden === true", 'Back at #board, the peek closed').catch(() => {});
+    const after = await p.ev("({ hash: location.hash, type: performance.getEntriesByType('navigation')[0]?.type, mark: window.__mark ?? null, state: history.state })");
+    assert.equal(after.hash, '#board', `Back lands on #board: ${JSON.stringify(after)}`);
+    assert.equal(after.type, 'navigate', `Back reloaded nothing (the document's navigation is still the first one): ${JSON.stringify(after)}`);
+    assert.equal(after.mark, 1, `the document's own mark is still there: ${JSON.stringify(after)}`);
+    assert.ok(after.state && !('__NA' in after.state), `history.state is the page's stamp: ${JSON.stringify(after)}`);
+    assert.equal(after.state.page, '#board', `history.state is Board's stamp: ${JSON.stringify(after)}`);
+
+    // across documents (review focus 4): the viewer is a document of its own, and a Back from the dashboard to it
+    // is a traversal the gate must leave alone, so the viewer's document loads again
+    const viewer = `/view/artifact/${ids.artifact}`;
+    await p.send('Page.navigate', { url: X.url(viewer.slice(1)) });
+    await soon(`location.pathname === ${JSON.stringify(viewer)} && document.readyState === 'complete' && ${SEEN('#av-frame')}`, 'the viewer, its frame shown');
+    await p.send('Page.navigate', { url: X.url('#board') });
+    await X.drawn();
+    await soon(`JSON.stringify(${SHOWN}) === '["board"]'`, 'Board, a document of its own');
+    await p.ev('history.back()');
+    await soon(`location.pathname === ${JSON.stringify(viewer)} && document.readyState === 'complete' && ${SEEN('#av-frame')}`, "Back: the viewer's document again, its frame shown");
+    assert.equal(await p.ev("performance.getEntriesByType('navigation')[0]?.type"), 'back_forward', "the viewer's document was loaded by the Back");
+  });
+
+  // the image up, opened as an image chip opens it (a button[data-file-open] clicked), and its close's centre
+  const IMAGE_UP = `(async () => {
+    const b = document.createElement('button'); b.type = 'button'; b.dataset.fileOpen = '/api/file?path=dot.png'; b.dataset.fileName = 'dot.png'; document.body.appendChild(b);
+    b.click(); b.remove();
+    await new Promise((r) => setTimeout(r, 300));
+    const c = document.getElementById('av-close'); const r = c && c.getBoundingClientRect();
+    return { upload: !!(typeof AV !== 'undefined' && AV && AV.upload), at: r && r.width ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null };
+  })()`;
+  const UPLOAD = "!!(typeof AV !== 'undefined' && AV && AV.upload)";
+  const APP_UP = "typeof tlClose === 'function' && typeof TL === 'object' && !!TL && typeof DATA === 'object' && !!DATA";
+
+  await sub('K1 Escape over an image and a floating card closes the image and keeps the card', async () => {
+    await load('#overview');
+    await soon(APP_UP, 'the threads layer and the data');
+    // kit-1004's tp-chrome.mjs ESCAPE, as probe/kit1007-esc.mjs runs it on the app: the card shown with the focus in it,
+    // the image opened over it, then a cancelable Escape at the focus
+    const r = await p.ev(`(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const card = document.getElementById('tl-card');
+      card.hidden = false;
+      const f = document.createElement('button'); f.type = 'button'; f.textContent = 'in the card'; card.appendChild(f); f.focus();
+      const b = document.createElement('button'); b.type = 'button'; b.dataset.fileOpen = '/api/file?path=dot.png'; b.dataset.fileName = 'dot.png'; document.body.appendChild(b);
+      b.click(); await wait(300);
+      f.focus();
+      const before = { upload: ${UPLOAD}, focusInTl: !!document.activeElement.closest('#tl'), cardHidden: card.hidden };
+      const ok = document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      await wait(300);
+      const after = { defaultPrevented: !ok, upload: ${UPLOAD}, cardHidden: card.hidden };
+      b.remove();
+      return { before, after };
+    })()`);
+    assert.ok(r.before.upload, `the image is up before the Escape: ${JSON.stringify(r)}`);
+    assert.ok(r.before.focusInTl && !r.before.cardHidden, `the floating card is shown with the focus in it before the Escape: ${JSON.stringify(r)}`);
+    assert.deepEqual(r.after, { defaultPrevented: true, upload: false, cardHidden: false }, "attachments' listener took the Escape (defaultPrevented), the image closed (AV.upload unset) and the floating card stayed open");
+  });
+
+  await sub("K2 a click with the pin shown over the image's close closes the image and starts no thread", async () => {
+    await load('#overview');
+    await soon(APP_UP, 'the threads layer and the data');
+    const threads = await p.ev('TL.threads.length');
+    const up = await p.ev(IMAGE_UP);
+    assert.ok(up.upload && up.at, `the image is up, its close in a box: ${JSON.stringify(up)}`);
+    const { x, y } = up.at;
+    // the pin as the page shows it: Shift held, then the pointer moved there (views/threads-panel/boot.ts's pointermove)
+    const mouse = (type, extra = {}) => p.send('Input.dispatchMouseEvent', { type, x, y, modifiers: 8, ...extra });
+    await p.hold('Shift', true);
+    try {
+      await mouse('mouseMoved', { x: x - 3, y: y - 3 });
+      await mouse('mouseMoved');
+      await soon("document.getElementById('tl-cursor')?.hidden === false", "the pin shown over the image's close", 5000);
+      await mouse('mousePressed', { button: 'left', buttons: 1, clickCount: 1 });
+      await mouse('mouseReleased', { button: 'left', buttons: 0, clickCount: 1 });
+      await soon(`!${UPLOAD}`, 'the image closed by the click', 5000).catch(() => {});
+    } finally { await p.hold('Shift', false); }
+    const after = await p.ev(`({ upload: ${UPLOAD}, card: !document.getElementById('tl-card').hidden, threads: TL.threads.length })`);
+    assert.deepEqual(after, { upload: false, card: false, threads }, "the click on the image's close closed the image, and started no thread (#tl-card hidden, TL.threads unchanged)");
+  });
+
+  await sub("M1 the review's markdown is drawn through marked and DOMPurify: a <strong> for **b**", async (st) => {
+    await load(`#review/${ids.review}`);
+    await soon("!document.querySelector('#review-view').hidden && !!document.querySelector('#rv-frame-wrap iframe')", 'the review, its frame');
+    const page = `/review/${encodeURIComponent(ids.review)}/`;
+    // the review page's own #md, read in its frame's context (an isolated world on it, or its own target)
+    const MD = "(() => { const m = document.getElementById('md'); return m && m.innerHTML ? { strong: m.querySelector('strong')?.textContent ?? null, text: m.textContent } : null; })()";
+    const end = Date.now() + 15000;
+    let md, why = null;
+    while (!(md = await inFrame((u) => u.includes(page), MD).catch((e) => { why = e.message; return undefined; })) && Date.now() < end && !st.signal.aborted) await new Promise((r) => setTimeout(r, 200));
+    assert.ok(md, `the review page drew its markdown into #md${why ? ` (${why})` : ''}`);
+    assert.notEqual(md.text.trim(), '**b**', `#md is the markdown drawn, not its escaped text: ${JSON.stringify(md)}`);
+    assert.equal(md.strong, 'b', `#md strong holds b: ${JSON.stringify(md)}`);
+  });
+
+  await sub('P1 presence: the page opens its /presence socket within 5 s of load, and listens for visibilitychange on document', async () => {
+    await load('#overview');
+    const want = `ws://127.0.0.1:${X.port}/presence`;
+    await soon(`window.__w.sockets.some((s) => s.url === ${JSON.stringify(want)})`, `a WebSocket to ${want}`, 5000).catch(() => {});
+    const w = await p.ev('({ sockets: window.__w.sockets, docListens: window.__w.docListens })');
+    const s = w.sockets.find((x) => x.url === want);
+    assert.ok(s, `a WebSocket opened to ${want}: ${JSON.stringify(w.sockets)}`);
+    assert.ok(s.at <= 5000, `the presence socket opened within 5 s of load (at ${Math.round(s.at)} ms)`);
+    assert.ok(w.docListens.includes('visibilitychange'), `a visibilitychange listener on document: ${JSON.stringify(w.docListens)}`);
+  });
 
   await sub('E7 nothing went wrong: no error, rejection, console.error or CSP violation in any case', async () => {
     const r = await X.errors();
