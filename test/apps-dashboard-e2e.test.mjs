@@ -49,6 +49,7 @@ const G1 = {
 // What went wrong in the tab, from before each document's first script: errors, unhandled rejections, console.error
 // and CSP violations. The top document of the dashboard's origin only, and kept in the tab's sessionStorage, so
 // every document the tab loads (a fresh visit, the viewer's own) adds to one record that E7 reads at the end.
+// It writes that record as soon as it installs, so a missing record means no watch ran (E7 fails on it).
 // sockets and docListens are the document's own: each WebSocket it opened, and the types it listened for on document.
 const WATCH_KEY = '__e2e_watch';
 const WATCH = `(() => {
@@ -57,7 +58,9 @@ const WATCH = `(() => {
   try { kept = JSON.parse(sessionStorage.getItem(${JSON.stringify(WATCH_KEY)}) || 'null'); } catch {}
   const w = window.__w = { errors: [], rejections: [], consoleErrors: [], cspv: [], ...(kept || {}), sockets: [], docListens: [] };
   const where = () => location.pathname + location.hash;
-  const keep = (list, s) => { w[list].push(String(s).slice(0, 400) + ' at ' + where()); try { sessionStorage.setItem(${JSON.stringify(WATCH_KEY)}, JSON.stringify({ errors: w.errors, rejections: w.rejections, consoleErrors: w.consoleErrors, cspv: w.cspv })); } catch {} };
+  const save = () => { try { sessionStorage.setItem(${JSON.stringify(WATCH_KEY)}, JSON.stringify({ errors: w.errors, rejections: w.rejections, consoleErrors: w.consoleErrors, cspv: w.cspv })); } catch {} };
+  const keep = (list, s) => { w[list].push(String(s).slice(0, 400) + ' at ' + where()); save(); };
+  save();
   addEventListener('error', (e) => keep('errors', e.message));
   addEventListener('unhandledrejection', (e) => keep('rejections', e.reason && e.reason.stack ? e.reason.stack.split('\\n')[0] : e.reason));
   const ce = console.error;
@@ -72,15 +75,18 @@ const WATCH = `(() => {
 })();`;
 
 // Polls a page expression until it is truthy (an evaluate that lands mid-navigation is "not yet"), or fails saying
-// what it waited for and what it last saw.
+// what it waited for and what it last saw. It stops at once when signal() (the running subtest's) aborts, so a
+// subtest that timed out leaves the shared tab to the next one.
 const NAV_GONE = /navigated or closed|Cannot find context|context was destroyed|Execution context/i;
-const soonOn = (p) => async (expr, what, ms = 15000) => {
+const soonOn = (p, signal) => async (expr, what, ms = 15000) => {
   const end = Date.now() + ms;
+  const sig = signal();
   let last;
   for (;;) {
+    if (sig?.aborted) assert.fail(`stopped (the case ended): ${what}`);
     try { last = await p.ev(expr); if (last) return last; } catch (e) { if (!NAV_GONE.test(e.message)) last = e.message; }
     if (Date.now() > end) assert.fail(`timed out: ${what}${last === undefined || last === false ? '' : ` (last: ${JSON.stringify(last)})`}`);
-    await new Promise((r) => setTimeout(r, 100));
+    await new Promise((r) => { const tm = setTimeout(r, 100); sig?.addEventListener('abort', () => { clearTimeout(tm); r(); }, { once: true }); });
   }
 };
 
@@ -88,16 +94,19 @@ const soonOn = (p) => async (expr, what, ms = 15000) => {
 // question, a review question whose page (committed on main) loads the dashboard's devteam-ui.js and, once ready,
 // draws devteam.markdown('**b**') into #md, and an artifact landed on main (VIEWER_MOCK); its dashboard on a scratch
 // HOME, a hub port of PORTS + 2 (never 4320) and every other DEVTEAM_* unset; and one Chrome tab with the watch.
-// Gives { p, port, root, url(hash), load(hash), drawn(), errors() }, and ids, soon(expr, what, ms) and
-// inFrame(match, expr): expr in a frame whose URL match(url) accepts, through an isolated world on it.
+// Gives { p, port, origin, root, url(hash), load(hash), drawn(), errors() }, and ids, soon(expr, what, ms), during(signal)
+// (soon's polls stop when it aborts) and inFrame(match, expr): expr in a frame whose URL match(url) accepts, through an
+// isolated world on it.
 async function e2eFixture(t) {
   const later = cleanup(t);
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-e2e-'));
   later(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
-  // the kit's commands the fixture runs see the scratch HOME and ports too (threadsFixture's env is process.env's)
+  // the kit's commands the fixture runs (F.sup, F.g, landArtifact) see the scratch HOME and ports too, and the env
+  // cleaned as the dashboard's is below (threadsFixture's env is process.env's)
   const home = path.join(base, 'home');
   fs.mkdirSync(home);
   Object.assign(process.env, { HOME: home, DEVTEAM_HUB_PORT: String(PORTS + 2), DEVTEAM_PORT_BASE: String(PORTS + 3) });
+  for (const k of Object.keys(process.env)) if ((k.startsWith('DEVTEAM_') && !['DEVTEAM_HUB_PORT', 'DEVTEAM_PORT_BASE', 'DEVTEAM_BOX'].includes(k)) || k === 'TMUX' || k === 'TMUX_PANE') delete process.env[k];
   const F = threadsFixture('e2e');
   // F.done() would kill the fixture's tmux server: its folders are removed instead (it starts none here)
   const tmuxDir = F.env({}).TMUX_TMPDIR;
@@ -129,8 +138,11 @@ async function e2eFixture(t) {
   await p.send('Page.addScriptToEvaluateOnNewDocument', { source: WATCH });
   await p.send('Emulation.setScrollbarsHidden', { hidden: true });
   await p.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-  const soon = soonOn(p);
-  const url = (hash = '') => `http://127.0.0.1:${port}/${hash}`;
+  let signal = null;
+  const during = (s) => { signal = s; };
+  const soon = soonOn(p, () => signal);
+  const origin = `http://127.0.0.1:${port}`;
+  const url = (hash = '') => `${origin}/${hash}`;
   // the page loaded and drawn: no DATA asked for here, which E1 checks itself
   const drawn = () => soon("location.protocol === 'http:' && document.readyState === 'complete' && !!document.querySelector('main') && !document.querySelector('main.waiting')", 'the dashboard drawn', 30000);
   // a fresh visit: a new document
@@ -140,10 +152,8 @@ async function e2eFixture(t) {
     await p.send('Page.navigate', { url: url(hash) });
     await drawn();
   };
-  const errors = async () => {
-    const w = await p.ev(`(() => { try { return JSON.parse(sessionStorage.getItem(${JSON.stringify(WATCH_KEY)}) || 'null'); } catch (e) { return { unread: String(e) }; } })()`);
-    return { errors: w?.errors ?? [], rejections: w?.rejections ?? [], consoleErrors: w?.consoleErrors ?? [], cspv: w?.cspv ?? [], ...(w?.unread ? { unread: w.unread } : {}) };
-  };
+  // the watch's record, as the tab's current document reads it: { href, origin, kept (null when there is no record), unread? }
+  const errors = async () => p.ev(`(() => { const at = { href: location.href, origin: location.origin }; try { return { ...at, kept: JSON.parse(sessionStorage.getItem(${JSON.stringify(WATCH_KEY)}) || 'null') }; } catch (e) { return { ...at, kept: null, unread: String(e) }; } })()`);
   // A browser-level DevTools connection, opened at the first need: a sandboxed frame runs in a process of its own (an
   // iframe target), out of reach of the page's own connection (as test/project-hosts-e2e.test.mjs reaches one).
   let browser = null;
@@ -187,7 +197,7 @@ async function e2eFixture(t) {
     const { sessionId } = await call('Target.attachToTarget', { targetId: target.targetId, flatten: true });
     try { return evalResult(expression, await call('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, sessionId)); } finally { await call('Target.detachFromTarget', { sessionId }).catch(() => {}); }
   };
-  return { p, port, root: F.old, ids, url, load, drawn, errors, soon, inFrame };
+  return { p, port, origin, root: F.old, ids, url, load, drawn, errors, soon, during, inFrame };
 }
 
 // a section shown: the pages index.html shows, as test/dashboard-pages.test.mjs reads them
@@ -204,7 +214,7 @@ test('the dashboard app end to end, in the tree', { skip: SKIP, timeout: 280000 
   if (cantDrive) assert.fail(`in the tree with CI set, and ${cantDrive}`);
   const X = await e2eFixture(t);
   const { p, ids, load, soon, inFrame } = X;
-  const sub = (name, fn) => t.test(name, { timeout: 90000 }, fn);
+  const sub = (name, fn) => t.test(name, { timeout: 90000 }, (st) => { X.during(st.signal); return fn(st); });
 
   await sub('E1 / serves the app, and the data is drawn', async () => {
     await load('');
@@ -272,21 +282,24 @@ test('the dashboard app end to end, in the tree', { skip: SKIP, timeout: 280000 
     await soon(`!${PANEL_OPEN} && !location.hash.includes('th=')`, 'the panel shut by its close').catch(async (e) => assert.fail(`${e.message}: ${JSON.stringify(await p.ev(PANEL_SAYS))}`));
   });
 
-  await sub('E6 /view/artifact/<slug> opens the viewer on the landed artifact', async () => {
+  await sub('E6 /view/artifact/<slug> opens the viewer on the landed artifact', async (st) => {
     await p.send('Page.navigate', { url: X.url(`view/artifact/${ids.artifact}`) });
     await soon(`location.pathname === ${JSON.stringify(`/view/artifact/${ids.artifact}`)} && document.readyState === 'complete' && ${SEEN('#av-frame')}`, 'the viewer, its frame shown');
     assert.equal(await p.ev("document.getElementById('av-frame').getAttribute('src')"), `/artifact/main/${ids.artifact}/`);
     const art = `/artifact/main/${ids.artifact}/`;
     const end = Date.now() + 15000;
     let text, why = null;
-    while ((text = await inFrame((u) => u.includes(art), "document.getElementById('art')?.textContent ?? null").catch((e) => { why = e.message; return undefined; })) !== 'the mock' && Date.now() < end) await new Promise((r) => setTimeout(r, 200));
+    while ((text = await inFrame((u) => u.includes(art), "document.getElementById('art')?.textContent ?? null").catch((e) => { why = e.message; return undefined; })) !== 'the mock' && Date.now() < end && !st.signal.aborted) await new Promise((r) => setTimeout(r, 200));
     assert.equal(text, 'the mock', `the mock's #art, read in the viewer's frame${why ? ` (${why})` : ''}`);
   });
 
   // T5's cases go here, before E7
 
   await sub('E7 nothing went wrong: no error, rejection, console.error or CSP violation in any case', async () => {
-    const w = await X.errors();
-    assert.deepEqual(w, { errors: [], rejections: [], consoleErrors: [], cspv: [] }, JSON.stringify(w, null, 1));
+    const r = await X.errors();
+    assert.equal(r.origin, X.origin, `E7 read ${r.href}, not a document of the dashboard's origin ${X.origin}`);
+    assert.ok(r.kept && !r.unread, `no watch record (${WATCH_KEY}) in ${r.href}: the watch never ran${r.unread ? ` (${r.unread})` : ''}`);
+    const w = { errors: r.kept.errors, rejections: r.kept.rejections, consoleErrors: r.kept.consoleErrors, cspv: r.kept.cspv };
+    assert.deepEqual(w, { errors: [], rejections: [], consoleErrors: [], cspv: [] }, `${r.href}: ${JSON.stringify(w, null, 1)}`);
   });
 });
