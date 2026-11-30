@@ -1,0 +1,292 @@
+// kit-1007 (spec §7): the dashboard app, end to end, in the tree. One scratch project, its dashboard and one Chrome
+// tab walk every page, redirect and peek kind, the threads panel and a viewer path, check the page globals the
+// tests read (spec §1), and find no error, no unhandled rejection, no console.error and no CSP violation.
+// Runs in the tree only (node test/split/apps-try.mjs test/apps-dashboard-e2e.test.mjs); elsewhere it skips,
+// saying why. In a tree with CI set, a Chrome it can't drive fails it instead.
+// Ports: +2 hub, +3 instance base (the dashboard is pinned with --port, so it scans nothing)
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { PORTS, dashboardOnFreePort, threadsFixture } from './lib/kit.mjs';
+import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
+import { landArtifact, VIEWER_MOCK } from './lib/dashboard-page.mjs';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const KIT = path.join(ROOT, 'docs', 'devteam');
+// the tree: its CLI serves the built apps (as test/apps-design-system.test.mjs reads it)
+const inTree = fs.existsSync(path.join(KIT, 'scripts', 'cli.mjs')) && fs.existsSync(path.join(KIT, 'apps', 'dashboard', 'csp-hashes.json'));
+const nodeMajor = Number(process.versions.node.split('.')[0]);
+const cantDrive = !canDrive ? 'no Chrome here, or a Node without WebSocket' : nodeMajor < 22 ? `Node ${process.versions.node}: the Chrome tests need Node 22 or later` : null;
+const SKIP = !inTree ? 'not in the tree: its CLI (docs/devteam/scripts/cli.mjs) serves the built dashboard app (node test/split/apps-try.mjs test/apps-dashboard-e2e.test.mjs)'
+  : cantDrive && !process.env.CI ? cantDrive
+  : false;
+
+// index.html's router table (its shell-routes block, which apps/dashboard/src/lib/shell-routes.ts moved): the app's
+// SHELL_ROUTES must be this, and every entry is walked from here, so a page, redirect or peek kind the app dropped fails
+const PAGES = ['overview', 'goals', 'progress', 'board', 'library', 'trust', 'efficiency', 'awareness', 'governance', 'sensors', 'jobs', 'retros', 'loop', 'settings'];
+const REDIRECTS = {
+  monitoring: 'sensors', health: 'sensors?st=fleet',
+  'loop/observe': 'loop', 'loop/orient': 'loop?lt=orient', 'loop/decide': 'loop?lt=decide', 'loop/act': 'loop?lt=act',
+  inbox: 'overview?th=inbox', questions: 'overview?th=inbox',
+};
+const PEEKS = ['ticket', 'goal', 'feature', 'story', 'release', 'wave', 'milestone', 'act', 'decision', 'retro', 'lesson', 'problem', 'thread', 'planner', 'q', 'file', 'sensor', 'observation', 'signal', 'learning', 'lib', 'class', 'recurring', 'builtin', 'artifact', 'preview'];
+// E4's kinds: the two viewers open as documents of their own (E6)
+const PEEK_KINDS = PEEKS.filter((k) => k !== 'artifact' && k !== 'preview');
+// index.html opens every one of them on an id that isn't there, as a not-found peek (the old page's own run,
+// kit-1007 records probe/e4-old-page.json): a kind with no record in the project gets no-such-<kind>
+// G1: spec §1's names and kit-1100's GOALS_HTML (PR #882), each with the typeof index.html's page gives it drawn
+// on #overview (the old page's own run, kit-1007 records probe/g1-old-page.json; the same after every peek kind)
+const G1 = {
+  DATA: 'object', VIEW_WRITES: 'string', PUBLIC: 'object', PAGE_NOW: 'string', SHELL_ROUTES: 'object', $: 'function',
+  threadsTabs: 'object', FLEET: 'object', goalStepData: 'function', GOV: 'object', PRESSED: 'number', SAVING: 'number',
+  LAST_HEAD: 'string', loading: 'object', ROUTED: 'boolean', RAW: 'object', HELD: 'object', PRESSES: 'object', TAB: 'string',
+  picks: 'object', KIND_ICON: 'object', choicesOf: 'function', tPins: 'function', INBOX_AT: 'object', GOALS_HTML: 'string',
+};
+
+// What went wrong in the tab, from before each document's first script: errors, unhandled rejections, console.error
+// and CSP violations. The top document of the dashboard's origin only, and kept in the tab's sessionStorage, so
+// every document the tab loads (a fresh visit, the viewer's own) adds to one record that E7 reads at the end.
+// sockets and docListens are the document's own: each WebSocket it opened, and the types it listened for on document.
+const WATCH_KEY = '__e2e_watch';
+const WATCH = `(() => {
+  if (window.top !== window || location.protocol !== 'http:') return;
+  let kept = null;
+  try { kept = JSON.parse(sessionStorage.getItem(${JSON.stringify(WATCH_KEY)}) || 'null'); } catch {}
+  const w = window.__w = { errors: [], rejections: [], consoleErrors: [], cspv: [], ...(kept || {}), sockets: [], docListens: [] };
+  const where = () => location.pathname + location.hash;
+  const keep = (list, s) => { w[list].push(String(s).slice(0, 400) + ' at ' + where()); try { sessionStorage.setItem(${JSON.stringify(WATCH_KEY)}, JSON.stringify({ errors: w.errors, rejections: w.rejections, consoleErrors: w.consoleErrors, cspv: w.cspv })); } catch {} };
+  addEventListener('error', (e) => keep('errors', e.message));
+  addEventListener('unhandledrejection', (e) => keep('rejections', e.reason && e.reason.stack ? e.reason.stack.split('\\n')[0] : e.reason));
+  const ce = console.error;
+  console.error = function (...a) { keep('consoleErrors', a.map(String).join(' ')); return ce.apply(this, a); };
+  document.addEventListener('securitypolicyviolation', (e) => keep('cspv', e.violatedDirective + ' ' + (e.blockedURI || 'inline')));
+  const WS = window.WebSocket;
+  window.WebSocket = function (...a) { w.sockets.push({ url: String(a[0]), at: performance.now() }); return new WS(...a); };
+  window.WebSocket.prototype = WS.prototype;
+  Object.assign(window.WebSocket, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
+  const add = EventTarget.prototype.addEventListener;
+  EventTarget.prototype.addEventListener = function (type, ...a) { if (this === document) w.docListens.push(String(type)); return add.call(this, type, ...a); };
+})();`;
+
+// Polls a page expression until it is truthy (an evaluate that lands mid-navigation is "not yet"), or fails saying
+// what it waited for and what it last saw.
+const NAV_GONE = /navigated or closed|Cannot find context|context was destroyed|Execution context/i;
+const soonOn = (p) => async (expr, what, ms = 15000) => {
+  const end = Date.now() + ms;
+  let last;
+  for (;;) {
+    try { last = await p.ev(expr); if (last) return last; } catch (e) { if (!NAV_GONE.test(e.message)) last = e.message; }
+    if (Date.now() > end) assert.fail(`timed out: ${what}${last === undefined || last === false ? '' : ` (last: ${JSON.stringify(last)})`}`);
+    await new Promise((r) => setTimeout(r, 100));
+  }
+};
+
+// The file's one fixture, for every case (T4's and T5's): a threads project (threadsFixture) with a goal, a ticket, a
+// question, a review question whose page (committed on main) loads the dashboard's devteam-ui.js and, once ready,
+// draws devteam.markdown('**b**') into #md, and an artifact landed on main (VIEWER_MOCK); its dashboard on a scratch
+// HOME, a hub port of PORTS + 2 (never 4320) and every other DEVTEAM_* unset; and one Chrome tab with the watch.
+// Gives { p, port, root, url(hash), load(hash), drawn(), errors() }, and ids, soon(expr, what, ms) and
+// inFrame(match, expr): expr in a frame whose URL match(url) accepts, through an isolated world on it.
+async function e2eFixture(t) {
+  const later = cleanup(t);
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-e2e-'));
+  later(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  // the kit's commands the fixture runs see the scratch HOME and ports too (threadsFixture's env is process.env's)
+  const home = path.join(base, 'home');
+  fs.mkdirSync(home);
+  Object.assign(process.env, { HOME: home, DEVTEAM_HUB_PORT: String(PORTS + 2), DEVTEAM_PORT_BASE: String(PORTS + 3) });
+  const F = threadsFixture('e2e');
+  // F.done() would kill the fixture's tmux server: its folders are removed instead (it starts none here)
+  const tmuxDir = F.env({}).TMUX_TMPDIR;
+  later(() => { fs.rmSync(F.base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); fs.rmSync(tmuxDir, { recursive: true, force: true }); });
+  fs.mkdirSync(path.join(F.old, 'review'));
+  fs.writeFileSync(path.join(F.old, 'review/page.html'), '<!doctype html><html><head><meta charset="utf-8"><title>Check it</title><script src="devteam-ui.js"></script></head>\n<body>\n<p>Look.</p><div id="md"></div>\n<script>devteam.ready(() => devteam.markdown(\'**b**\').then((h) => { document.getElementById(\'md\').innerHTML = h; }));</script>\n</body></html>\n');
+  F.g(['add', '-A', 'review'], F.old);
+  F.g(['commit', '-qm', 'a review page'], F.old);
+  F.g(['push', '-q', 'origin', 'main'], F.old);
+  const rate = ['--stake', '1', '--urgency', '1'];
+  const ids = { goal: F.goal, ticket: 'ch-01-small', artifact: 'e2e-mock' };
+  F.sup(['ticket', 'add', ids.ticket, '--json', JSON.stringify({ title: 'small', feature: 'chores', component: 'ch', kind: 'chore', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: ['small/**'], done_when: ['the small check passes'], notes: 'turns on small' })]);
+  ids.q = F.sup(['ask', '--question', 'Which way?', '--goal', F.goal, '--choices', '[{"label":"Left"},{"label":"Right"}]', ...rate]);
+  ids.review = F.sup(['ask', '--kind', 'review', '--question', 'Does it look right?', '--ref', 'main', '--page', 'review/page.html', ...rate]);
+  // as test/dashboard.viewer.test.mjs lands its mock: the tree id, and the slug its viewer route takes
+  ids.artifactTree = landArtifact(F, ids.artifact, VIEWER_MOCK);
+  const env = { ...F.env({}), HOME: home, DEVTEAM_HUB_PORT: String(PORTS + 2), DEVTEAM_PORT_BASE: String(PORTS + 3) };
+  // DEVTEAM_BOX stays (lib/kit.mjs sets it off), as test/dashboard-pages.test.mjs keeps it
+  for (const k of Object.keys(env)) if (k.startsWith('DEVTEAM_') && !['DEVTEAM_HUB_PORT', 'DEVTEAM_PORT_BASE', 'DEVTEAM_BOX'].includes(k)) delete env[k];
+  for (const k of ['TMUX', 'TMUX_PANE']) delete env[k];
+  const { dash, port } = await dashboardOnFreePort(F.old, env);
+  later(() => dash.stop());
+  const chrome = await openChrome();
+  later(() => chrome.close());
+  const p = await chrome.newPage();
+  later(() => p.close());
+  await p.send('Page.enable');
+  await p.send('Runtime.enable');
+  await p.send('Page.addScriptToEvaluateOnNewDocument', { source: WATCH });
+  await p.send('Emulation.setScrollbarsHidden', { hidden: true });
+  await p.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  const soon = soonOn(p);
+  const url = (hash = '') => `http://127.0.0.1:${port}/${hash}`;
+  // the page loaded and drawn: no DATA asked for here, which E1 checks itself
+  const drawn = () => soon("location.protocol === 'http:' && document.readyState === 'complete' && !!document.querySelector('main') && !document.querySelector('main.waiting')", 'the dashboard drawn', 30000);
+  // a fresh visit: a new document
+  const load = async (hash = '') => {
+    await p.send('Page.navigate', { url: 'about:blank' });
+    await soon("location.href === 'about:blank'", 'about:blank');
+    await p.send('Page.navigate', { url: url(hash) });
+    await drawn();
+  };
+  const errors = async () => {
+    const w = await p.ev(`(() => { try { return JSON.parse(sessionStorage.getItem(${JSON.stringify(WATCH_KEY)}) || 'null'); } catch (e) { return { unread: String(e) }; } })()`);
+    return { errors: w?.errors ?? [], rejections: w?.rejections ?? [], consoleErrors: w?.consoleErrors ?? [], cspv: w?.cspv ?? [], ...(w?.unread ? { unread: w.unread } : {}) };
+  };
+  // A browser-level DevTools connection, opened at the first need: a sandboxed frame runs in a process of its own (an
+  // iframe target), out of reach of the page's own connection (as test/project-hosts-e2e.test.mjs reaches one).
+  let browser = null;
+  const devtools = async () => {
+    if (browser) return browser;
+    const profile = path.dirname(chrome.tmp);
+    const [dport, wsPath] = fs.readFileSync(path.join(profile, 'DevToolsActivePort'), 'utf8').split('\n');
+    const ws = new WebSocket(`ws://127.0.0.1:${dport}${wsPath}`);
+    await new Promise((ok, no) => { ws.onopen = ok; ws.onerror = () => no(new Error('no browser DevTools socket')); });
+    later(() => ws.close());
+    let seq = 0;
+    const waits = new Map();
+    ws.onmessage = (m) => { const o = JSON.parse(m.data); const w = o.id && waits.get(o.id); if (!w) return; waits.delete(o.id); if (o.error) w.no(new Error(`${w.method}: ${o.error.message}`)); else w.ok(o.result); };
+    const call = (method, params = {}, sessionId) => new Promise((ok, no) => {
+      const id = ++seq;
+      const timer = setTimeout(() => { waits.delete(id); no(new Error(`${method}: no answer in 30 s`)); }, 30000);
+      timer.unref();
+      waits.set(id, { method, ok: (v) => { clearTimeout(timer); ok(v); }, no: (e) => { clearTimeout(timer); no(e); } });
+      ws.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
+    });
+    browser = { call };
+    return browser;
+  };
+  const evalResult = (expression, r) => { if (r.exceptionDetails) throw new Error(`${expression}: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`); return r.result.value; };
+  // expr in the frame whose URL match(url) accepts: an isolated world on it from the page's connection, or, for a
+  // frame in a process of its own, its iframe target's; undefined while there is no such frame
+  const inFrame = async (match, expression) => {
+    const { frameTree } = await p.send('Page.getFrameTree');
+    const frames = [];
+    const walk = (n) => { frames.push(n.frame); for (const c of n.childFrames ?? []) walk(c); };
+    walk(frameTree);
+    const f = frames.find((x) => match(x.url));
+    if (f) {
+      const { executionContextId } = await p.send('Page.createIsolatedWorld', { frameId: f.id, worldName: 'e2e' });
+      return evalResult(expression, await p.send('Runtime.evaluate', { expression, contextId: executionContextId, returnByValue: true, awaitPromise: true }));
+    }
+    const { call } = await devtools();
+    const { targetInfos } = await call('Target.getTargets');
+    const target = targetInfos.find((x) => x.type === 'iframe' && match(x.url));
+    if (!target) return undefined;
+    const { sessionId } = await call('Target.attachToTarget', { targetId: target.targetId, flatten: true });
+    try { return evalResult(expression, await call('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, sessionId)); } finally { await call('Target.detachFromTarget', { sessionId }).catch(() => {}); }
+  };
+  return { p, port, root: F.old, ids, url, load, drawn, errors, soon, inFrame };
+}
+
+// a section shown: the pages index.html shows, as test/dashboard-pages.test.mjs reads them
+const SHOWN = "[...document.querySelectorAll('main > section[data-page]')].filter((s) => getComputedStyle(s).display !== 'none').map((s) => s.dataset.page)";
+const SEEN = (sel) => `(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e || e.hidden) return false; const c = getComputedStyle(e); return c.display !== 'none' && c.visibility !== 'hidden' && e.getClientRects().length > 0; })()`;
+const PANEL_OPEN = "document.body.classList.contains('threads-open')";
+// open and slid in (a click on its close while it moves lands beside the button), as test/dashboard-inbox-panel.test.mjs waits
+const PANEL_AT_REST = `(${PANEL_OPEN} && getComputedStyle(document.getElementById('threads')).transform === 'none')`;
+const PANEL_SAYS = "({ hash: location.hash, open: document.body.classList.contains('threads-open'), transform: getComputedStyle(document.getElementById('threads')).transform, at: (() => { const r = document.getElementById('th-close')?.getBoundingClientRect(); return r ? [r.left, r.top, r.width, r.height].map(Math.round).join(' ') : 'no #th-close'; })() })";
+const ON_INBOX = `${PANEL_OPEN} && document.querySelector('#th-tabs [role="tab"][data-tab="inbox"]')?.getAttribute('aria-selected') === 'true' && ${SEEN('#th-inbox')}`;
+const DRAWER_OPEN = (kind) => `typeof DRAWER === 'object' && DRAWER !== null && DRAWER.kind === ${JSON.stringify(kind)} && document.querySelector('#drawer')?.hidden === false`;
+
+test('the dashboard app end to end, in the tree', { skip: SKIP, timeout: 280000 }, async (t) => {
+  if (cantDrive) assert.fail(`in the tree with CI set, and ${cantDrive}`);
+  const X = await e2eFixture(t);
+  const { p, ids, load, soon, inFrame } = X;
+  const sub = (name, fn) => t.test(name, { timeout: 90000 }, fn);
+
+  await sub('E1 / serves the app, and the data is drawn', async () => {
+    await load('');
+    assert.equal(await p.ev("!!document.querySelector('script[src*=\"/_next/\"]')"), true, "/ loads the app's /_next/ scripts");
+    await soon("typeof DATA === 'object' && DATA !== null", 'DATA drawn', 15000).catch(() => {});
+    assert.equal(await p.ev("typeof DATA === 'object' && DATA !== null ? 'drawn' : typeof DATA"), 'drawn', 'typeof DATA is object, and not null');
+  });
+
+  await sub("G1 the globals: each name resolves with index.html's typeof", async () => {
+    await p.ev("location.hash = '#overview'");
+    await soon(`JSON.stringify(${SHOWN}) === '["overview"]'`, 'Overview');
+    const seen = await p.ev(`({ ${Object.keys(G1).map((n) => `${JSON.stringify(n)}: typeof ${n}`).join(', ')} })`);
+    assert.deepEqual(seen, G1);
+  });
+
+  await sub('E2 every page shows its section alone', async () => {
+    const wrong = [];
+    for (const id of PAGES) {
+      await p.ev(`location.hash = ${JSON.stringify(`#${id}`)}`);
+      try { await soon(`JSON.stringify(${SHOWN}) === ${JSON.stringify(JSON.stringify([id]))}`, `page ${id} alone`, 10000); } catch { wrong.push(`#${id}: shown ${JSON.stringify(await p.ev(SHOWN))}`); }
+    }
+    assert.deepEqual(wrong, [], 'every page alone');
+    assert.deepEqual(await p.ev('SHELL_ROUTES.pages'), PAGES, "the app's pages are index.html's");
+  });
+
+  await sub('E3 every redirect ends at its target', async () => {
+    const wrong = [];
+    for (const [from, to] of Object.entries(REDIRECTS)) {
+      await p.ev("location.hash = '#board'");
+      await soon("location.hash.startsWith('#board')", '#board');
+      await p.ev(`location.hash = ${JSON.stringify(`#${from}`)}`);
+      try { await soon(`location.hash === ${JSON.stringify(`#${to}`)}`, `#${from} to #${to}`, 10000); } catch { wrong.push(`#${from}: ${await p.ev('location.hash')}, not #${to}`); }
+    }
+    // the inbox redirects leave the panel open: closed again for what follows, before any assertion
+    if (await p.ev(PANEL_OPEN)) {
+      await soon(PANEL_AT_REST, 'the panel at rest');
+      await p.click('#th-close');
+      await soon(`!${PANEL_OPEN}`, 'the panel closed').catch(async (e) => assert.fail(`${e.message}: ${JSON.stringify(await p.ev(PANEL_SAYS))}`));
+    }
+    assert.deepEqual(wrong, [], 'every redirect at its target');
+    assert.deepEqual(await p.ev('SHELL_ROUTES.redirects'), REDIRECTS, "the app's redirects are index.html's");
+  });
+
+  await sub('E4 every peek kind opens the drawer on its kind', async () => {
+    const id = { ticket: ids.ticket, goal: ids.goal, q: ids.q };
+    const wrong = [];
+    for (const kind of PEEK_KINDS) {
+      await p.ev("location.hash = '#overview'");
+      await soon("document.querySelector('#drawer')?.hidden === true", 'the drawer closed');
+      const head = kind === 'file' ? '#file?path=README.md' : `#${kind}/${encodeURIComponent(id[kind] ?? `no-such-${kind}`)}`;
+      await p.ev(`location.hash = ${JSON.stringify(head)}`);
+      try { await soon(DRAWER_OPEN(kind), `${head}: the drawer on ${kind}`, 10000); } catch { wrong.push(`${head}: ${JSON.stringify(await p.ev("({ kind: typeof DRAWER === 'object' && DRAWER ? DRAWER.kind : typeof DRAWER, hidden: document.querySelector('#drawer')?.hidden ?? 'no #drawer' })"))}`); }
+    }
+    await p.ev("location.hash = '#overview'");
+    assert.deepEqual(wrong, [], 'every peek kind opened');
+    assert.deepEqual(await p.ev('SHELL_ROUTES.peeks'), PEEKS, "the app's peek kinds are index.html's");
+  });
+
+  await sub('E5 #overview?th=inbox opens the threads panel on Inbox, and its close shuts it', async () => {
+    await p.ev("location.hash = '#overview'");
+    await soon(`JSON.stringify(${SHOWN}) === '["overview"]' && !${PANEL_OPEN}`, 'Overview, the panel shut').catch(async (e) => assert.fail(`${e.message}: ${JSON.stringify(await p.ev(PANEL_SAYS))}`));
+    await p.ev("location.hash = '#overview?th=inbox'");
+    await soon(`${ON_INBOX} && ${SEEN('#th-pane')} && ${PANEL_AT_REST}`, 'the panel open on Inbox, at rest');
+    await p.click('#th-close');
+    await soon(`!${PANEL_OPEN} && !location.hash.includes('th=')`, 'the panel shut by its close').catch(async (e) => assert.fail(`${e.message}: ${JSON.stringify(await p.ev(PANEL_SAYS))}`));
+  });
+
+  await sub('E6 /view/artifact/<slug> opens the viewer on the landed artifact', async () => {
+    await p.send('Page.navigate', { url: X.url(`view/artifact/${ids.artifact}`) });
+    await soon(`location.pathname === ${JSON.stringify(`/view/artifact/${ids.artifact}`)} && document.readyState === 'complete' && ${SEEN('#av-frame')}`, 'the viewer, its frame shown');
+    assert.equal(await p.ev("document.getElementById('av-frame').getAttribute('src')"), `/artifact/main/${ids.artifact}/`);
+    const art = `/artifact/main/${ids.artifact}/`;
+    const end = Date.now() + 15000;
+    let text, why = null;
+    while ((text = await inFrame((u) => u.includes(art), "document.getElementById('art')?.textContent ?? null").catch((e) => { why = e.message; return undefined; })) !== 'the mock' && Date.now() < end) await new Promise((r) => setTimeout(r, 200));
+    assert.equal(text, 'the mock', `the mock's #art, read in the viewer's frame${why ? ` (${why})` : ''}`);
+  });
+
+  // T5's cases go here, before E7
+
+  await sub('E7 nothing went wrong: no error, rejection, console.error or CSP violation in any case', async () => {
+    const w = await X.errors();
+    assert.deepEqual(w, { errors: [], rejections: [], consoleErrors: [], cspv: [] }, JSON.stringify(w, null, 1));
+  });
+});
