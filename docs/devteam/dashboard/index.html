@@ -1373,6 +1373,20 @@ html.th-term #th-pane { flex: 1; min-height: 0; display: flex; flex-direction: c
 .term-hint:empty { display: none; }
 .term-hint kbd { font: 11px var(--mono); border: 1px solid var(--line-2); border-radius: 4px; padding: 0 4px; color: var(--fg-2); }
 /* term-css end */
+/* qt-tabs-css start */
+/* qt-tabs-css end */
+/* qt-feed-css start */
+/* qt-feed-css end */
+/* qt-bar-css start */
+/* qt-bar-css end */
+/* qt-question-css start */
+/* qt-question-css end */
+/* qt-asks-css start */
+/* qt-asks-css end */
+/* qt-subject-css start */
+/* qt-subject-css end */
+/* qt-stream-css start */
+/* qt-stream-css end */
 </style>
 </head>
 <body class="shell">
@@ -9665,6 +9679,24 @@ function viewOnly(level) {
 }
 if (VIEWER) fetch('/api/hello', { cache: 'no-store' }).then((r) => r.json()).then((j) => viewOnly(j.level ?? null)).catch(() => {});
 /* viewOnly end */
+function inboxFill(d, o) {
+  const reasonText = Object.fromEntries((o.reasons || []).map((r) => [r.id, r.means]));
+  // only the lessons the supervisor sent you: the rest are about how the agents work, and its own to keep
+  const cands = o.knowledge.filter(ownerLesson);
+  const goalCards = cands.map((k) => `
+    <div class="card qcard trust"${subj('lesson', k.id, k.plain || k.statement)}>
+      ${cardHead('lightbulb', '<span class="badge good">Lesson to keep?</span>', { extra: `applies to ${esc(scopeWords(k.scope))}`, id: k.id, rows: [['Proposed', esc(when(k.created_at))], ['By', esc(who(k.created_by))]] })}
+      <h4 data-plain>${k.plain ? esc(k.plain) : linkify(k.statement)}</h4>
+      ${k.plain ? `<details data-technical><summary>The technical wording</summary><p>${linkify(k.statement)}</p></details>` : ''}
+      <p class="ctx">${esc(cap(who(k.created_by)))} proposes this as a ${esc(k.kind)}${k.confidence != null ? `, ${Math.round(k.confidence * 100)}% sure` : ''}, ${(k.evidence || []).length ? `based on ${k.evidence.map((e) => linkify(e)).join(', ')}` : 'with no evidence recorded'}. Kept, it goes into the instructions of every agent it applies to.</p>
+      <textarea data-know-note="${esc(k.id)}" rows="1" maxlength="600" placeholder="Add a note to refine it (optional): it goes with the lesson into every prompt">${esc(drafts[`know:${k.id}`] || '')}</textarea>
+      <div class="row-inline"><button data-know="${esc(k.id)}" data-status="accepted">Keep it</button><button class="ghost" data-know="${esc(k.id)}" data-status="retired">Retire it</button><span class="err" id="e-${esc(k.id)}"></span></div>
+    </div>`).join('');
+  // questions first, in the kit's order (the first is the next best step); lessons to keep after them
+  $('questions').innerHTML = (d.questions.length ? d.questions.map((q) => questionCard(q, o, reasonText)).join('') : cands.length ? '' : empty('None')) + goalCards;
+  $('answered-sum').textContent = `Answered (${o.answered.length})`;
+  $('answered').innerHTML = o.answered.length ? o.answered.map((q) => answeredCard(q)).join('') : empty('None');
+}
 function render(d) {
   DATA = d;
   const focus = focusMark();
@@ -9707,18 +9739,6 @@ function render(d) {
   const kept = [...document.querySelectorAll('input[data-reason], input[data-overrule]')].filter((el) => !layerField(el)).map((el) => [el.dataset.reason ? `input[data-reason="${el.dataset.reason}"]` : `input[data-overrule="${el.dataset.overrule}"]`, el.value]);
   const keptChecks = [...document.querySelectorAll('input[data-rulebox]:checked, input[data-auto]:checked')].filter((el) => !layerField(el) && !el.closest('#drawer')).map((el) => el.dataset.rulebox ? `input[data-rulebox="${el.dataset.rulebox}"]` : `input[data-auto="${el.dataset.auto}"][value="${el.value}"]`);
   const openForms = [...document.querySelectorAll('[data-correct-form]')].filter((f) => !f.hidden).map((f) => f.dataset.correctForm);
-  const reasonText = Object.fromEntries((o.reasons || []).map((r) => [r.id, r.means]));
-  // only the lessons the supervisor sent you: the rest are about how the agents work, and its own to keep
-  const cands = o.knowledge.filter(ownerLesson);
-  const goalCards = cands.map((k) => `
-    <div class="card qcard trust"${subj('lesson', k.id, k.plain || k.statement)}>
-      ${cardHead('lightbulb', '<span class="badge good">Lesson to keep?</span>', { extra: `applies to ${esc(scopeWords(k.scope))}`, id: k.id, rows: [['Proposed', esc(when(k.created_at))], ['By', esc(who(k.created_by))]] })}
-      <h4 data-plain>${k.plain ? esc(k.plain) : linkify(k.statement)}</h4>
-      ${k.plain ? `<details data-technical><summary>The technical wording</summary><p>${linkify(k.statement)}</p></details>` : ''}
-      <p class="ctx">${esc(cap(who(k.created_by)))} proposes this as a ${esc(k.kind)}${k.confidence != null ? `, ${Math.round(k.confidence * 100)}% sure` : ''}, ${(k.evidence || []).length ? `based on ${k.evidence.map((e) => linkify(e)).join(', ')}` : 'with no evidence recorded'}. Kept, it goes into the instructions of every agent it applies to.</p>
-      <textarea data-know-note="${esc(k.id)}" rows="1" maxlength="600" placeholder="Add a note to refine it (optional): it goes with the lesson into every prompt">${esc(drafts[`know:${k.id}`] || '')}</textarea>
-      <div class="row-inline"><button data-know="${esc(k.id)}" data-status="accepted">Keep it</button><button class="ghost" data-know="${esc(k.id)}" data-status="retired">Retire it</button><span class="err" id="e-${esc(k.id)}"></span></div>
-    </div>`).join('');
   // kept while a thread's copy still says open: a read of the threads begun before the answer can land after this
   for (const qid of [...ANSWERED.keys()]) if (!d.questions.some((q) => q.id === qid) && !TL.threads.some((t) => t.questions?.some((q) => q.id === qid && q.status === 'open'))) ANSWERED.delete(qid);
   // a refusal goes with its question: once it is open in neither the Inbox nor a thread
@@ -9726,10 +9746,7 @@ function render(d) {
   for (const qid of [...NOT_DONE.keys()]) if (!d.questions.some((q) => q.id === qid)) NOT_DONE.delete(qid);
   for (const qid of [...REFUSED.keys()]) if (!d.questions.some((q) => q.id === qid) && !TL.threads.some((t) => t.questions?.some((q) => q.id === qid && q.status === 'open'))) REFUSED.delete(qid);
   d = { ...d, questions: d.questions.filter((q) => !ANSWERED.has(q.id)) };
-  // questions first, in the kit's order (the first is the next best step); lessons to keep after them
-  $('questions').innerHTML = (d.questions.length ? d.questions.map((q) => questionCard(q, o, reasonText)).join('') : cands.length ? '' : empty('None')) + goalCards;
-  $('answered-sum').textContent = `Answered (${o.answered.length})`;
-  $('answered').innerHTML = o.answered.length ? o.answered.map((q) => answeredCard(q)).join('') : empty('None');
+  inboxFill(d, o);
 
   renderOoda(o);
   renderMonitoring(d);
@@ -11226,6 +11243,7 @@ function tlSend() {
   });
 }
 document.addEventListener('input', (e) => { if (e.target.id !== 'tl-c-text') return; tlDraftSet(tlEl('tl-card').dataset.key, e.target.value); tlBytes(); });
+/* th-keys start */
 // Shift+Enter submits the box being edited, Enter is a new line: the one rule in every box that has a
 // submit. A box without one is left alone, so its Shift+Enter is a new line too.
 function submitOf(el) {
@@ -11246,6 +11264,7 @@ document.addEventListener('keydown', (e) => {
   // held down, the key repeats: the first press submits, the rest only keep the newline out
   if (!e.repeat) go();
 });
+/* th-keys end */
 document.addEventListener('click', (e) => {
   const t = TL.open ? TL.threads.find((x) => x.id === TL.open) : null;
   if (e.target.closest('[data-tl-resolve]')) { TL.resolving = true; return void tlDraw(); }
@@ -11407,6 +11426,7 @@ function thListHtml() {
     : empty('None');
   return `<div id="ask-threads"></div>${seg}${tabPanel({ panel: 'th-list', tabs: thfTabs, selected: which }, body)}`;
 }
+/* th-tab-wiring start */
 // The Inbox tab (kit-100 spec §2.2), first: its count is the Inbox's (red, by a page rule: not `waiting`); its pane
 // is empty, since #th-inbox, which render() fills, is shown by thDraw, so a throw here can't hide the Inbox. In the
 // /view/ tab (no Inbox data, no render()) the pane is one line to the dashboard's Inbox; the count is hello's (kit-100 spec §2.8).
@@ -11477,6 +11497,7 @@ bindTabBar($('th-pane'), { onSelect: (id) => { thSync(); if ((id === 'open' || i
 // Choosing a tab is a Threads change (kit-100 spec §2.2): Inbox gives th=inbox, Threads th=open; an in-panel t is
 // dropped either way (thGo keeps a floating one).
 bindTabBar($('th-tabs'), { onSelect: (id) => { thSync(); const at = TH.th === 'inbox' || isTermTab(TH.th) ? TH.th : 'threads'; if (id !== at) thGo({ th: id === 'threads' ? 'open' : id, focus: 'tab' }); } });
+/* th-tab-wiring end */
 // The page head in force: the entry's own, or under a link head (a peek, the viewer, a preview, a review,
 // talk/) the page head under it, history.state.page.
 function thHead() {
@@ -12038,6 +12059,20 @@ window.addEventListener('message', (e) => {
   }
 });
 /* threads-layer end */
+/* qt-tabs start */
+/* qt-tabs end */
+/* qt-feed start */
+/* qt-feed end */
+/* qt-bar start */
+/* qt-bar end */
+/* qt-question start */
+/* qt-question end */
+/* qt-asks start */
+/* qt-asks end */
+/* qt-subject start */
+/* qt-subject end */
+/* qt-stream start */
+/* qt-stream end */
 /* term-js start */
 // ---- the Supervisor and Shell tabs (kit-614; terminal@1, test/contracts/terminal.md) ----
 // A snapshot relay: the screen is read from GET /api/term/<which>/screen while its tab is on screen, drawn with
@@ -12620,6 +12655,7 @@ document.addEventListener('input', (e) => {
   for (const o of document.querySelectorAll(`textarea[data-q="${CSS.escape(t.dataset.q)}"]`)) if (o !== t && !layerField(o)) o.value = t.value;
 });
 
+/* answer-clicks start */
 document.addEventListener('click', async (ev) => {
   const hb = ev.target.closest('[data-hold-id]');
   if (hb) {
@@ -12952,6 +12988,7 @@ document.addEventListener('click', async (ev) => {
     return;
   }
 });
+/* answer-clicks end */
 
 // An artifact's viewer: what /api/view said: the artifact there, or its status (404: nothing there;
 // else 0 for no answer)
