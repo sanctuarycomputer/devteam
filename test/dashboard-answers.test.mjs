@@ -117,9 +117,9 @@ test('answers: a refusal stays on its card, and a moved link disables Answer', {
     await soon(`document.activeElement === ${card(Q2)}?.querySelector('textarea[data-q]')`, 'the note focused');
     await p.type('later');
     await soon(`${card(Q2)}?.querySelector('textarea[data-q]')?.value === 'later'`, 'the note takes text');
-    // Shift+Enter presses the card's Answer (kit-207); disabled, it posts nothing
+    // Ctrl+Enter presses the card's Answer (kit-711); disabled, it posts nothing
     assert.equal(await answerPosts(Q2), 0);
-    await p.key('Enter', 8);
+    await p.key('Enter', 2);
     await polls(1);
     assert.equal(await answerPosts(Q2), 0, 'nothing posted for the moved question');
     assert.equal(await p.ev(`${card(Q2)}.querySelector('textarea[data-q]').value`), 'later', 'no newline added, the words kept');

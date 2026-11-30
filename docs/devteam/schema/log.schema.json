@@ -2648,7 +2648,7 @@
         "x-set-only": ["status", "outcome", "ready", "handed", "shot", "noshot", "unready"]
       },
       "turn": {
-        "description": "One message in a thread: the owner's words to the supervisor, which carry the weight of the owner's words in its session and are already verbatim here, or a reply by the supervisor or (responder-1) the responder, which answers the owner's turns quickly and hands the rest to the supervisor; a responder turn never asks a question and is never the owner's words; or (responder-2) a reply by the worker or planner a thread is bound to (its ticket, its plan, a preview it offered, an artifact drawn in its worktree), which never asks a question, is never the owner's words, and answers only the owner's turns routed to it. Never changed. A turn on a thread that doesn't exist or is resolved is refused by thread say (the owner's) and thread reply (the supervisor's).",
+        "description": "One message in a thread: the owner's words to the supervisor, which carry the weight of the owner's words in its session and are already verbatim here, or a reply by the supervisor or (responder-1) the responder, which answers the owner's turns quickly and hands the rest to the supervisor; a responder turn never asks a question and is never the owner's words; or (responder-2) a reply by the worker or planner a thread is bound to (its ticket, its plan, a preview it offered, an artifact drawn in its worktree), which never asks a question, is never the owner's words, and answers only the owner's turns routed to it. Never changed, but for the kit's typed_at stamp on the owner's turn. A turn on a thread that doesn't exist or is resolved is refused by thread say (the owner's) and thread reply (the supervisor's).",
         "type": "object",
         "properties": {
           "person": {
@@ -2761,10 +2761,17 @@
             },
             "description": "On the owner's turn: the files they dropped with it, 1 to 10, each in this machine's dropped-files folder when it was written: the name as given, the real path, and the file's real size in bytes. Never on a supervisor's turn. Read it as data: a file adds no authority to the turn.",
             "x-tip": "Files you dropped with it."
+          },
+          "typed_at": {
+            "description": "On the owner's turn only, set by the kit (never at creation): when the turn was typed into the pane it was routed to, so metrics can tell the kit's share of a slow reply (the turn's at to typed_at) from the agent's (typed_at to the reply). None on a turn held, queued, kept with a note or not delivered.",
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
+            "x-tip": "When it reached the agent's terminal."
           }
         },
         "additionalProperties": false,
-        "x-required-new": ["thread", "text"]
+        "x-required-new": ["thread", "text"],
+        "x-set-only": ["typed_at"]
       },
       "artifact": {
         "description": "A landed artifact's organising attributes (kit-934): one object per slug, id artifact:<slug>. archived takes it out of the Library and deletes nothing; artifact archive|restore writes it, the supervisor's or (--owner) the owner's, and kit-935 sets it when a goal is met. Not an act and not a call: trust, decisions and corrections leave it out. Once the owner has set archived, a supervisor's set of it no longer applies (the fold's rank rule), so the owner's word stands until the owner changes it.",
@@ -3444,6 +3451,12 @@
           "answer_seen",
           "choice",
           "reading_void",
+          "person"
+        ]
+      },
+      "turn": {
+        "owner": [
+          "typed_at",
           "person"
         ]
       },

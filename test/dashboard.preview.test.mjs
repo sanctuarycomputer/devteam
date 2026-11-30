@@ -138,7 +138,7 @@ test('Shift over a preview, through the relay: what the app has under the pointe
     // the app's own words, as its lens passed them on: the capability cut, the bidi override gone
     assert.deepEqual(s.errors, ['Failed at [link removed] on purpose']);
     await p.type('Make it green');
-    await p.key('Enter', 8);
+    await p.key('Enter', 2);
     const th = await until(() => threads().find((x) => x.subject?.kind === 'preview'), 'the thread');
     assert.deepEqual([th.title, th.subject.name, th.subject.route, th.subject.anchor.selector, th.subject.errors], ['button "Buy now"', name, '/', '#buy', ['Failed at [link removed] on purpose']]);
     await soon(`!!document.querySelector('#av-pins .tl-pin')`, 'its pin');
@@ -295,7 +295,7 @@ test('Shift over a preview, through the relay: what the app has under the pointe
     await p.ev(`document.querySelector('#tl-card details')?.setAttribute('open', ''); true`);
     assert.deepEqual(await p.ev(`[document.querySelectorAll('#tl img').length, window.__pwned ?? null]`), [0, null], "its markup never became the page's");
     await p.type('Who wrote this');
-    await p.key('Enter', 8);
+    await p.key('Enter', 2);
     const th = await until(() => threads().find((x) => x.subject?.route === '/liar'), 'the thread');
     assert.doesNotMatch(JSON.stringify(th), /1767225600000/, 'nothing written carries it');
     assert.equal(th.subject.anchor.text, 'Pay at [link removed] now');

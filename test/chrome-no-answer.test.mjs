@@ -10,6 +10,8 @@ import { canDrive, openChrome, processesOf } from './lib/chrome.mjs';
 import fs from 'node:fs';
 import { closeTab, oneTab } from './fixtures/artifact-viewer/harness.mjs';
 
+// how early, by Date.now(), a timer may fire against its own delay (kit-1101)
+const TIMER_SLACK = 10;
 // a call's error and how long it took to come
 const failing = async (call) => { const t = Date.now(); const e = await call.then(() => null, (x) => x); return { e, ms: Date.now() - t }; };
 // What follows "Chrome running; " in a diagnosis, in each form chrome.mjs gives (kit-918): the second-session line
@@ -319,7 +321,10 @@ test('processesOf: a read that never ends keeps its place, so two held reads nev
   const line = await Promise.race([processesOf(7, { io, each: 100, window: 50, total: 600 }), new Promise((r) => setTimeout(() => r('still looking at 2 s'), 2000))]);
   const ms = Date.now() - t0;
   assert.equal(seen.max, 2, `two held reads, never a third read beside them (${seen.max} at once)`);
-  assert.ok(ms >= 600 && ms < 1500, `ended at its bound: ${ms} ms`);
+  // a timer may read up to a ms early by Date.now(): libuv times it on its own monotonic clock in whole
+  // ms, Date.now() is the wall clock in whole ms, and they round apart (kit-1101: 26 of 2000 timers of
+  // 5 ms read 4). TIMER_SLACK allows that; a look with no bound still runs out the race's 2 s
+  assert.ok(ms >= 600 - TIMER_SLACK && ms < 1500, `ended at its bound: ${ms} ms`);
   assert.equal(line, 'processes: browser 7 S sleeping cpu unread, type unread 8 S sleeping cpu unread, type unread 9 state unread, type unread 10 state unread, cut at 0.6 s');
 });
 test('processesOf: one read that never ends is given up on in its time, and the rest are read', async (t) => {

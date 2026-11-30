@@ -3,8 +3,8 @@
 // opened and closed, the list, its rows and tabs, the panel's place in the URL, the in-panel thread and Back.
 import { SHELL_ROUTES } from '../../lib/shell-routes';
 import { THREADS_KEY, TH_ID, TH_MARK, inInbox, settingRow, tButton, thAgo, thSeen, tlCursor, tlEl, tlHome, tlMark, tlOwn, tlVisible } from '../../lib/threads-panel-rules';
-import { threadsTabs } from '../../shared/shell/shell';
-import { dropBox } from '../attachments';
+import { tabPanel, tabSelected, threadsTabs } from '../../shared/shell/shell';
+import { compoundBox } from '../attachments';
 import { govBlockAt, suggPageOf } from '../autonomy';
 import { goHead, inboxCount, inboxTitle, showHead, typingIn } from '../data';
 import { dataState } from '../data/state';
@@ -12,7 +12,7 @@ import { closeTarget, empty, esc, headFor, parseHead, sectionPage, tabBar, withP
 import { $ } from '../shell/page';
 import { shell, viewer } from '../shell/state';
 import { isTermTab, termSync, termTabsOff } from '../terminal';
-import { askDraw, askSet, tState, thAdopt, tlCard, tlDraftPrune, tlDraw, tlHeld, tlMarkRow, tlPins, tlPinsInto, tlReplace, tsFrame, tsOn, tsPost, tsRaise } from '../thread';
+import { askDraw, tState, thAdopt, tlCard, tlDraftPrune, tlDraw, tlHeld, tlMarkRow, tlPins, tlPinsInto, tlReplace, tsFrame, tsOn, tsPost, tsRaise } from '../thread';
 import { threadState } from '../thread/state';
 import { parseSettingView, parseSuggView, tFit, tFrameOn, tGoRoute, tKey, tLanded, tOverlay, tPendId, tPins, tSubjectAt, tWhere } from '../threads-core';
 import { threadsCoreState } from '../threads-core/state';
@@ -20,6 +20,7 @@ import { avShowMe, tNoteState, tShot } from '../viewer';
 import { viewerState } from '../viewer/state';
 import { artHref, dlink, glink, qlink, tlink, words } from '../words';
 import { threadsPanelState } from './state';
+import { replaceEntry } from '../shell/pop';
 // `Loose` is `any`: index.html's values have no declared types.
 type Loose = any;
 
@@ -230,7 +231,7 @@ export async function tlRoute(id: Loose) {
   // clicked on (cold: talk's home), the recorded page head given th and t; the router's part draws it
   if (tlInPanel(t)) {
     const p = parseHead(thHead(), SHELL_ROUTES);
-    history.replaceState(withPage(history.state, headFor({ page: (p as Loose).page, state: { ...(p as Loose).state, th: threadState.TH_LISTS.includes((p as Loose).state.th) && !isTermTab((p as Loose).state.th) ? (p as Loose).state.th : 'open', t: id } })), '');
+    replaceEntry(withPage(history.state, headFor({ page: (p as Loose).page, state: { ...(p as Loose).state, th: threadState.TH_LISTS.includes((p as Loose).state.th) && !isTermTab((p as Loose).state.th) ? (p as Loose).state.th : 'open', t: id } })), '');
     dataState.HERE = history.state;
     threadsPanelState.TL.route = id;
     return void thRoute();
@@ -239,7 +240,7 @@ export async function tlRoute(id: Loose) {
   const cur = parseHead(thHead(), SHELL_ROUTES), sp = parseHead(subjectHead(t.subject), SHELL_ROUTES);
   // (a thread whose home is the Inbox keeps the th=inbox its subject's head has, kit-100 spec §2.6)
   const head = headFor({ page: (sp as Loose).page, state: { ...(sp as Loose).state, ...(threadState.TH_LISTS.includes((cur as Loose).state?.th) && !tlInboxHome(t) ? { th: isTermTab((cur as Loose).state.th) ? 'open' : (cur as Loose).state.th } : {}), t: id } });
-  history.replaceState(withPage(history.state, head), '');
+  replaceEntry(withPage(history.state, head), '');
   dataState.HERE = history.state;
   // the page head changed after the router's part drew the panel from the old one
   thRoute();
@@ -320,7 +321,7 @@ export function tArtFpNow(s: Loose) {
 }
 export const tlCardFrame = () => `<div class="tl-head"><span class="tl-title" id="tl-c-title"></span><span class="grow"></span><span id="tl-c-acts"></span><button type="button" class="ghost" data-tl-close aria-label="Close">×</button></div>
   <div id="tl-c-ready"></div><div id="tl-c-ask"></div><div id="tl-c-ctx"></div><div class="tl-turns" id="tl-c-turns"></div><div class="small muted"><span id="tl-c-spin" aria-hidden="true" hidden style="display:inline-block;width:10px;height:10px;margin-right:6px;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;vertical-align:-1px;animation:spin .9s linear infinite"></span><span id="tl-c-state" role="status" aria-live="polite"></span></div>
-  <div class="tl-compose">${dropBox('', '<textarea id="tl-c-text" rows="2" placeholder="Message"></textarea>')}<div class="row-inline"><span class="small dim" id="tl-c-bytes"></span><span class="grow"></span><span class="err" id="e-tl"></span><button type="button" data-tl-send>Send</button></div></div>`;
+  <div class="tl-compose">${compoundBox({ key: '', field: '<textarea id="tl-c-text" rows="1" placeholder="Message"></textarea>', button: '<button type="button" data-tl-send>Send</button>' })}<div class="row-inline"><span class="small dim" id="tl-c-bytes"></span><span class="grow"></span><span class="err" id="e-tl"></span></div></div>`;
 // The subject as one tight line (an icon, its name, where it is), opening to what was captured.
 // Every value escaped: a subject's text is data, the log's (or, in a later kit's viewers, the page's).
 export function tlCtx(s: Loose, title: Loose, note: Loose) {
@@ -361,7 +362,9 @@ export async function tlRefresh() {
     (threadsPanelState.TL as Loose).sup = { checked: typeof j.supervisor?.checked === 'string' ? j.supervisor.checked : null, undelivered: Array.isArray(j.supervisor?.undelivered) ? j.supervisor.undelivered : [] };
     // the sessions holding a thread's newest turn, for the card's line: a map, else none
     (threadsPanelState.TL as Loose).working = j.working && typeof j.working === 'object' && !Array.isArray(j.working) ? j.working : {};
-    askSet(j.supervisor?.question);
+    // the page's global, as index.html calls it: expose() registers it and a test may wrap it (compat.ts), as
+    // artifact-notes-viewer A28 wraps askSet
+    (window as Loose).askSet(j.supervisor?.question);
     // the workers' and planners' sessions at a permission prompt: red questions, answered in their terminals
     threadsPanelState.TL.prompts = Array.isArray(j.supervisor?.prompts) ? j.supervisor.prompts.filter((x: Loose) => x && typeof x.window === 'string') : [];
     if (shell.INBOX_D) inboxTitle(shell.INBOX_D);
@@ -395,7 +398,7 @@ export function tlClose() {
   tlDraw();
   if (routed) return void thGo({ th: threadState.TH.th, t: null });
   if (!location.hash.startsWith('#talk/')) return;
-  if (viewer()) return void history.replaceState(history.state, '', `${location.pathname}${location.search}`);
+  if (viewer()) return void replaceEntry(history.state, '', `${location.pathname}${location.search}`);
   if (!own) return;
   const c = closeTarget(history.state);
   // in place: the page head under it without the card's t (kit-89 spec §2.5), so the same link opens it again
@@ -454,12 +457,14 @@ export function thListHtml() {
   const open = threadsPanelState.TL.threads.filter((t: Loose) => t.status === 'open').sort((a: Loose, b: Loose) => b.activity_at.localeCompare(a.activity_at));
   const resolved = threadsPanelState.TL.threads.filter((t: Loose) => t.status === 'resolved').sort((a: Loose, b: Loose) => (b.resolved_at || '').localeCompare(a.resolved_at || '')).slice(0, 50);
   const nums = new Map(tPins(threadsPanelState.TL.threads).flatMap((g: Loose) => g.ids.map((id: Loose) => [id, g.n])));
-  const seg = `<div class="th-filter"><span class="seg" role="group" aria-label="Which threads">${[['open', 'Open', open.length], ['resolved', 'Resolved', resolved.length]].map(([k, w, n]: Loose) => `<button type="button" data-thf="${k}" aria-pressed="${k === which}">${w} <span class="n">${n}</span></button>`).join('')}</span></div>`;
+  // Open and Resolved, a sub tab bar over the list, as index.html at 0c02144e (kit-615); each tab keeps its data-thf
+  const thfTabs = [{ id: 'open', label: 'Open', count: open.length }, { id: 'resolved', label: 'Resolved', count: resolved.length }];
+  const seg = `<div class="th-filter">${tabBar({ tabs: thfTabs, selected: which, panel: 'th-list', size: 'sub' }).replace(/ data-tab="(open|resolved)"/g, ' data-tab="$1" data-thf="$1"')}</div>`;
   const rows = which === 'open' ? open : resolved;
   const body = !threadsPanelState.TL.have ? '<p class="empty">Reading the threads…</p>'
     : rows.length ? `<ul class="thread-list" id="tl-list">${rows.map((t: Loose) => thRow(t, nums)).join('')}</ul>`
     : empty('None');
-  return `<div id="ask-threads"></div>${seg}${body}`;
+  return `<div id="ask-threads"></div>${seg}${tabPanel({ panel: 'th-list', tabs: thfTabs, selected: which }, body)}`;
 }
 // The button: its thread count (none with no open thread) and its words, each written only when it changed,
 // so a press on it survives every poll. #tt-peek copies its content, label and title.
@@ -494,12 +499,16 @@ export function thDraw({ view = false }: Loose = {}) {
   // refusal hides them); open and resolved, or none, Threads
   const off = termTabsOff();
   const sel = threadState.TH.th === 'inbox' || (isTermTab(threadState.TH.th) && !off) ? threadState.TH.th : 'threads';
-  const th = tabBar({ tabs: threadsTabs.list().filter((t: Loose) => !(off && isTermTab(t.id))).map((t: Loose) => ({ ...t, waiting: t.id === 'threads' })), selected: sel });
+  const list = threadsTabs.list().filter((t: Loose) => !(off && isTermTab(t.id))).map((t: Loose) => ({ ...t, waiting: t.id === 'threads' }));
+  const th = tabBar({ tabs: list, selected: sel, panel: 'th-body' });
   if (th !== threadState.TH.tabs && (view || !tlHeld(tabs))) {
     threadState.TH.tabs = th;
     tabs.innerHTML = th;
     for (const [id, title] of Object.entries(threadState.TH_TITLES)) tabs.querySelector(`[data-tab="${id}"]`)?.setAttribute('title', title);
   }
+  // #th-body is the bar's tab panel (index.html at 0c02144e), labelled by the chosen tab
+  const body = $('th-body'), lab = `tab-th-body-${tabSelected(list, sel)}`;
+  if (body && body.getAttribute('aria-labelledby') !== lab) body.setAttribute('aria-labelledby', lab);
   let html = '';
   if (sel === 'threads') try { html = thListHtml(); } catch (e) { console.error(e); html = `error: ${e}`; }
   const key = `${sel}:${html}`;
@@ -561,7 +570,7 @@ export function thGo({ th = null, t, focus = false }: Loose = {}) {
   if (at.link !== undefined || at.legacy) {
     // under a talk/ head a change of t replaces the talk/ entry with the page head (stamped): one card, one thread
     if (location.hash.startsWith('#talk/') && (t || null) !== ((p as Loose).state.t || null)) return void goHead(next, { replace: true });
-    history.replaceState(withPage(history.state, next), '', location.href);
+    replaceEntry(withPage(history.state, next), '', location.href);
     dataState.HERE = history.state;
     return void thRoute();
   }
@@ -586,8 +595,8 @@ export const thReady = () => threadsPanelState.TL.have > 0 && !!shell.DATA;
 // the page under it (withPage), the link left as it is.
 export function thReplace(next: Loose) {
   const at = parseHead(location.hash, SHELL_ROUTES);
-  if (at.link === undefined && !at.legacy) history.replaceState(withPage(history.state, next), '', next);
-  else history.replaceState(withPage(history.state, next), '');
+  if (at.link === undefined && !at.legacy) replaceEntry(withPage(history.state, next), '', next);
+  else replaceEntry(withPage(history.state, next), '');
   dataState.HERE = history.state;
 }
 // A t the threads don't have is unknown only once a read begun after it was named has landed (a thread made a
@@ -809,3 +818,5 @@ export function thOpenRow(id: Loose) {
   thRoute();
   tlReveal(s);
 }
+// index.html's top-level `let INBOX_AT` (index.html:10341), read by test/dashboard-inbox-panel.test.mjs
+if (typeof window !== 'undefined') Object.defineProperty(window, 'INBOX_AT', { get: () => INBOX_AT, set: (v: any) => { INBOX_AT = v; }, configurable: false });

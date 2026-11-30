@@ -5,9 +5,10 @@
 // this module's flag, so a remount (development's double effect) adds no second listener.
 import { useEffect } from 'react';
 import { expose } from '../../shared/compat';
-import { closedGoalCardHtml, goalState } from './cards';
+import { closedGoalCardHtml, goalState, goalStepData } from './cards';
 import { drawFleet } from './fleet';
 import { bootGoals, renderGoals } from './order';
+import { goalsState } from './state';
 
 expose('closedGoalCardHtml', closedGoalCardHtml);
 expose('drawFleet', drawFleet);
@@ -24,3 +25,7 @@ export default function GoalsClient(): null {
   }, []);
   return null;
 }
+// index.html's `function goalStepData` (:4289), read by test/dashboard-overview-goals.test.mjs
+expose('goalStepData', goalStepData);
+// index.html's top-level `let FLEET` (index.html:4323), read by test/dashboard-pages.test.mjs
+if (typeof window !== 'undefined') Object.defineProperty(window, 'FLEET', { get: () => goalsState.FLEET, set: (v: any) => { goalsState.FLEET = v; }, configurable: false });

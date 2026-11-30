@@ -218,11 +218,13 @@ A component whose props type it can't find lists no props (not a refusal).
 
 **The file.** Next requires the app's `src/instrumentation-client.ts` before it hydrates the page (`next/dist/client/app-next.js`, Next 16.4.6) and bundles it into the page's main chunk, so a module it imports runs before any view's module and before Next's app router adds its own listeners. It is for code that must run first and nothing else: a `window` listener that has to be added before Next's, since Chrome runs a target's listeners in the order they were added, a capture listener too. It does no data fetch, starts no poll or socket, renders nothing and imports no view module but the one each use names. Only the dashboard has it, at that one path: no other `instrumentation-client.*` in either app, at its root or in `src/` (Next takes either place, any page extension); one in the hub is a new version.
 
-**The named module.** A module a use names lives in its view's folder (`src/views/<view>/<module>.ts`) and imports no React, no Next and no view's `index.tsx`. It is the one exception to `apps-src@2`'s "A view's module starts no work at its top level": at its top level, guarded by `typeof window !== 'undefined'` (the build prerenders on Node), it may add `window` listeners, and nothing else of that list: no fetch, no poll, no socket. The file is in the main chunk of every route of the dashboard, so the module runs on each, `/#design-system` included, where the shell never hydrates: each listener does nothing on a page it isn't for, and returns. It may export functions the view calls later.
+**The named module.** A module a use names lives in its view's folder (`src/views/<view>/<module>.ts`) and imports no React, no Next and no view's `index.tsx`. It is the one exception to `apps-src@2`'s "A view's module starts no work at its top level": at its top level, guarded by `typeof window !== 'undefined'` (the build prerenders on Node), it may add `window` listeners, and nothing else: no fetch, poll, socket or other work. The file is in the main chunk of every route of the dashboard, so the module runs on each, `/#design-system` included, where the shell never hydrates: each listener does nothing on a page it isn't for, and returns. It may export functions the view calls later.
 
 **What it holds.** Its first line is exactly `// apps-src@3 instrumentation-client: ` and a note; then whole-line `//` comments and one line per use, `import './<module>';` (single quotes, a path under `src/`, imported for its side effects). Nothing else: no block comment, no other import form, no export (Next's `onRouterTransitionStart` hook is not used), no statement of its own, and no carriage return, U+2028 or U+2029 (each ends a line for JavaScript, so a `//` line could hide code after it). The code is the named module's, which follows the rule above. With no use, Next compiles the file to an empty module.
 
-**Uses.** Each use is a line here, ``- `./<module>` (<ticket>): <why it must run first>``, added by the ticket that adds its import, within version 3. One module per line, each named once and imported once. None yet.
+**Uses.** Each use is a line here, ``- `./<module>` (<ticket>): <why it must run first>``, added by the ticket that adds its import, within version 3. One module per line, each named once and imported once.
+
+- `./views/shell/pop` (kit-1100-dashboard-behaviour): the popstate gate, whose listener must be added before Next's app router's, which reloads the page on a Back onto an entry the page stamped; it adds that listener and nothing else: no fetch, poll, socket or other work.
 
 ## The view stubs' exports
 
@@ -282,6 +284,8 @@ The attachments view (index.html at 8ea96ace). Its 13 functions other views call
 - `seenHash`: line 8621; called by data, review, viewer
 - `sendable`: line 8333; called by data, thread
 - `takeAttach`: line 8339; called by data, thread
+
+kit-1103 adds `compoundBox` (index.html's compound-box region), called by words, review, peek-kinds, threads-panel, thread and data; and registers `cbGrow`, a carry-over global (test/compound-box.test.mjs wraps it).
 
 ### `apps/dashboard/src/views/autonomy/index.tsx`
 
@@ -547,6 +551,8 @@ The thread view (index.html at 8ea96ace). Its 18 functions other views call:
 - `tsPost`: line 11652; called by threads-panel, viewer
 - `tsRaise`: line 11657; called by attachments, threads-panel
 - `tState`: line 11168; called by threads-panel
+
+kit-1103: `askSet` is also a window global, a carry-over (test/artifact-notes-viewer.test.mjs A28 wraps it), called through `window` by threads-panel; and thread exports `sendKey` for viewer. Two globals already registered are now called through `window` too, as index.html calls them by name, so a test's wrap sees the call (design-change 3, a-20261130-191806213): `tsPost` by viewer's stepper (views/viewer/notes; the artifact-notes-viewer fixture wraps it, A4, A5, A8e, A12b) and `tlRefresh` by thread's refusal restore (A12 wraps it).
 
 ### `apps/dashboard/src/views/threads-core/index.tsx`
 

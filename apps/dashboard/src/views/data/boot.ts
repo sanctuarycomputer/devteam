@@ -6,7 +6,7 @@ import { later } from '../../lib/data-later';
 import { READ_GIVE_UP_MS } from '../../lib/data-load';
 import { GOAL_REFUSAL, holdOverlay } from '../../lib/data-press';
 import { POLL_MS } from '../../shared/poll';
-import { filesWords, markAnswered, qcardOf, seenHash, sendable } from '../attachments';
+import { filesWords, markAnswered, putAttach, qcardOf, seenHash, sendable, takeAttach } from '../attachments';
 import { attachmentsState } from '../attachments/state';
 import { activeGoalOrder, holdConfirming, moveGoal } from '../goals';
 import { goalsState } from '../goals/state';
@@ -21,7 +21,7 @@ import { $ } from '../shell/page';
 import { shell, viewer } from '../shell/state';
 import { askShown, tlCard, tlPins } from '../thread';
 import { threadState } from '../thread/state';
-import { inboxAt, inboxGo, inboxTyping, thDraw, thEscapePage, thFreshness, tlClose, tlFloating, tlOwn as layerField, tlRefresh } from '../threads-panel';
+import { inboxAt, inboxGo, inboxTyping, presStart, thDraw, thEscapePage, thFreshness, tlClose, tlFloating, tlOwn as layerField, tlRefresh } from '../threads-panel';
 import { threadsPanelState } from '../threads-panel/state';
 import { avFpSeen, leaveArtifact } from '../viewer';
 import { viewerState } from '../viewer/state';
@@ -33,6 +33,7 @@ import { render, showFailure } from './render';
 import { ROUTE_COLD, leaveReview, loopTab, route, showTab, stampEntry } from './router';
 import { dataState } from './state';
 import { viewerBoot } from './viewer';
+import { onPop } from '../shell/pop';
 // `Loose` is `any`: index.html's values have no declared types. A cast `(x as Loose)` or a `!` is a type only (SWC
 // strips it; spec A5). Many are there because another view's stub returns `never`: the compiler reads the code
 // after a call into one as unreachable and types its names `never`. That view's port makes them unneeded.
@@ -183,8 +184,8 @@ export function inboxTitle(d: Loose) {
 
 export function bootData() {
   window.addEventListener('hashchange', () => { if (shell.DATA) route(); else dataState.TH_CARRY = null; });
-  window.addEventListener('popstate', () => { thFreshness(); if (dataState.TH_CARRY && location.hash === dataState.TH_CARRY_FROM) dataState.TH_CARRY = null; });
-  window.addEventListener('popstate', () => { if (!ROUTE_COLD) stampEntry(); });
+  onPop(() => { thFreshness(); if (dataState.TH_CARRY && location.hash === dataState.TH_CARRY_FROM) dataState.TH_CARRY = null; });
+  onPop(() => { if (!ROUTE_COLD) stampEntry(); });
   $('drawer-close')?.addEventListener('click', closeDrawer);
   $('scrim')?.addEventListener('click', () => (viewerState.AV ? leaveArtifact() : reviewState.RV ? leaveReview() : closeDrawer()));
   document.addEventListener('keydown', (e: Loose) => {
@@ -201,8 +202,12 @@ export function bootData() {
   $('loop-tabs')?.addEventListener('click', (e: Loose) => { const b = e.target.closest('[data-tab]'); if (b) loopTab(b.dataset.tab); });
   showTab(dataState.TAB);
   addEventListener('beforeunload', (e: Loose) => { if (SAVING) { e.preventDefault(); e.returnValue = ''; } });
-  window.addEventListener('pointerdown', (e: Loose) => { PRESSED = Date.now(); if (picker(e)) PICKING = Date.now(); }, true);
-  for (const up of ['pointerup', 'pointercancel']) window.addEventListener(up, () => setTimeout(() => { PRESSED = 0; drawHeld(); }, 0), true);
+  // queued: index.html adds these after the threads panel's Shift loop (index.html:10274 before :12463), and the
+  // panel's boot, which runs before this one, queues that loop; a press the loop swallows is then never seen here
+  queueMicrotask(() => {
+    window.addEventListener('pointerdown', (e: Loose) => { PRESSED = Date.now(); if (picker(e)) PICKING = Date.now(); }, true);
+    for (const up of ['pointerup', 'pointercancel']) window.addEventListener(up, () => setTimeout(() => { PRESSED = 0; drawHeld(); }, 0), true);
+  });
   document.addEventListener('keydown', (e: Loose) => { if (picker(e)) PICKING = Date.now(); }, true);
   document.addEventListener('change', () => { PICKING = 0; letGo(); }, true);
   document.addEventListener('focusout', letGo, true);
@@ -514,14 +519,19 @@ export function bootData() {
     if (corr) {
       const form = document.querySelector(`[data-correct-form="${corr.dataset.correct}"]`);
       (form as Loose)!.hidden = !(form as Loose)!.hidden;
-      if (!(form as Loose)!.hidden) form!.querySelector('input')!.focus();
+      if (!(form as Loose)!.hidden) (form!.querySelector('textarea[data-reason]') as Loose).focus();
       return;
     }
     const over = ev.target.closest('[data-overrule-send]');
     if (over) {
       const id = over.dataset.overruleSend;
-      const field = document.querySelector(`input[data-overrule="${CSS.escape(id)}"]`);
-      const answer = (field as Loose)?.value ?? '';
+      const field = document.querySelector(`textarea[data-overrule="${CSS.escape(id)}"]`);
+      // the words as one line, as the input sent them; the files taken with them (none while one is uploading or refused)
+      const typed = (field as Loose)?.value ?? '', answer = typed.replace(/[\r\n]+/g, ' ');
+      const s = sendable(`ov:${id}`) as Loose;
+      if (s.why) { const e = $(`e-${id}`); if (e) e.textContent = s.why; return; }
+      const files = s.files;
+      let taken: Loose = null;
       // bound to the question as this page showed it, like every answer
       const seen = ((shell.DATA as Loose)?.ooda?.answered || []).find((x: Loose) => x.id === id)?.hash ?? seenHash(id);
       const row = over.closest('.row-inline');
@@ -529,9 +539,17 @@ export function bootData() {
       // the answered card keeps its place; the row says what was sent, and comes back if refused
       press(`q:${id}`, {
         // typed text with no picker: the owner's words alone, never read as a choice
-        build: () => ({ action: 'answer', body: { id, answer, choice: null, ...(seen ? { seen } : {}) } }),
-        apply: () => { if (row) row.innerHTML = `<span class="answered-note"><i class="icon-circle-check" aria-hidden="true"></i> Overruled: <b>${esc(answer)}</b></span><span class="err" id="e-${esc(id)}"></span>`; },
-        restore: () => { const f = document.querySelector(`input[data-overrule="${CSS.escape(id)}"]`); if (f) (f as Loose).value = answer; else if (row && was) row.innerHTML = was; },
+        build: () => ({ action: 'answer', body: { id, answer, choice: null, ...(files.length ? { files } : {}), ...(seen ? { seen } : {}) } }),
+        apply: () => {
+          if (files.length) taken = takeAttach(`ov:${id}`);
+          if (row) row.innerHTML = `<span class="answered-note"><i class="icon-circle-check" aria-hidden="true"></i> Overruled: <b>${esc(answer.trim() || filesWords(files.length))}</b></span><span class="err" id="e-${esc(id)}"></span>`;
+        },
+        restore: () => {
+          const f = document.querySelector(`textarea[data-overrule="${CSS.escape(id)}"]`);
+          if (f) (f as Loose).value = typed; else if (row && was) row.innerHTML = was;
+          putAttach(`ov:${id}`, taken);
+          taken = null;
+        },
         errId: id,
       });
       return;
@@ -539,7 +557,7 @@ export function bootData() {
     const send = ev.target.closest('[data-correct-send]');
     if (send) {
       const id = send.dataset.correctSend;
-      const reason = (document.querySelector(`input[data-reason="${id}"]`) as Loose)!.value;
+      const typed = (document.querySelector(`textarea[data-reason="${id}"]`) as Loose)!.value, reason = typed.replace(/[\r\n]+/g, ' ');
       // the Decide feed's forms are keyed dec:<id>, so a call listed in both feeds has two
       // a goal's impact (keyed imp:<id>) goes with the value the owner gives it
       const level = (document.querySelector(`select[data-impact="${id}"]`) as Loose)?.value;
@@ -550,7 +568,7 @@ export function bootData() {
         restore: () => {
           document.querySelectorAll(`[data-correct-sent="${CSS.escape(id)}"]`).forEach((el: Loose) => el.remove());
           const f = document.querySelector(`[data-correct-form="${CSS.escape(id)}"]`);
-          if (f) { (f as Loose).hidden = false; const r = f.querySelector(`input[data-reason="${CSS.escape(id)}"]`); if (r) (r as Loose).value = reason; }
+          if (f) { (f as Loose).hidden = false; const r = f.querySelector(`textarea[data-reason="${CSS.escape(id)}"]`); if (r) (r as Loose).value = typed; }
         },
         errId: id,
       });
@@ -566,5 +584,12 @@ export function bootData() {
   });
   if (viewer()) viewerBoot();
   else { later(loadSchemaDocs); load(); setInterval(load, POLL_MS); }
+  // presence, as index.html starts it after the first load, in a viewer tab too (index.html:13047)
+  presStart();
   installHubFleet();
 }
+// index.html's top-level `let PRESSED` (index.html:12451), read by test/dashboard.presses.test.mjs, the
+// dashboard.threads-*.test.mjs files, dashboard.loop-goals and supervisor-thread-new
+if (typeof window !== 'undefined') Object.defineProperty(window, 'PRESSED', { get: () => PRESSED, set: (v: any) => { PRESSED = v; }, configurable: false });
+// index.html's top-level `let loading` (index.html:12512), read by test/pull-refresh.test.mjs
+if (typeof window !== 'undefined') Object.defineProperty(window, 'loading', { get: () => loading, set: (v: any) => { loading = v; }, configurable: false });
