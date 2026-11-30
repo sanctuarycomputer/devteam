@@ -183,9 +183,9 @@ export function overridesOf(m: Json, said: Json) {
   let room = OVERRIDE_ENTRIES;
   for (const tid of Object.keys(m)) {
     if (!NODE_ID_RE.test(tid) || !isObj(m[tid])) { said.values = true; continue; }
-    const props = Object.keys(m[tid]);
-    if (props.length > room) said.values = true;
-    const kept = props.slice(0, room);
+    const propNames = Object.keys(m[tid]);
+    if (propNames.length > room) said.values = true;
+    const kept = propNames.slice(0, room);
     if (kept.length === 0) continue;
     const o = put(out, tid, {});
     for (const prop of kept) put(o, prop, m[tid][prop]);
