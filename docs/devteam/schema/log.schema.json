@@ -2375,6 +2375,12 @@
             "pattern": "^sha256:[0-9a-f]{64}$",
             "x-tip": "The link entry this act replaced."
           },
+          "standing": {
+            "description": "On an approve-spec or approve-plan act: true when the kit logged it as the supervisor's standing approval (standing-approvals, from wait), on a risk normal ticket with no one-way door and no contract whose latest review of that stage approves at the head with every blocking finding dispositioned (quality.md §3). Absent on the supervisor's own approval.",
+            "type": "boolean",
+            "const": true,
+            "x-tip": "The kit approved it under the supervisor's standing approval."
+          },
           "repo": {
             "description": "The repo link the act was about (a merge, a release), when not home.",
             "type": "string",

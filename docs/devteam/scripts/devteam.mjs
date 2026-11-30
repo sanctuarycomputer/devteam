@@ -2115,6 +2115,8 @@ function integrity(o, file) {
     // yes, ordered the goals or asked for a setting.
     if (o.type === 'act' && (cls === 'owner') !== OWNER_ACTS.includes(o.class)) return cls === 'owner' ? `the owner\'s acts are ${OWNER_ACTS.join(', ')} only` : `${o.class} is the owner\'s`;
     if (o.type === 'act' && cls === 'owner' && o.class === 'pane-answer' && (o.artifact !== undefined || o.tree !== undefined)) return 'a pane-answer act says what was answered and names no artifact';
+    // the standing approval is the kit's mark on its own approve-spec or approve-plan, nothing else's
+    if (o.type === 'act' && 'standing' in o && !(cls === 'supervisor' && o.standing === true && ['approve-spec', 'approve-plan'].includes(o.class))) return "standing is on the supervisor's approve-spec and approve-plan acts the kit logs itself (standing-approvals)";
     if (o.type === 'act' && 'proof' in o && !(cls === 'owner' && ['pane-answer', 'owner-setting'].includes(o.class) && isObj(o.proof))) return 'proof is the gateway\'s signature on the owner\'s pane-answer or owner-setting act, and nothing else carries one';
     // its shape, not today's allowlist: narrowing OWNER_ASKABLE later never breaks an old act
     if (o.type === 'act' && cls === 'owner' && o.class === 'owner-setting' && (typeof o.key !== 'string' || !/^[a-z][a-z0-9_]{0,63}$/.test(o.key) || !askableValue(o.value) || o.artifact !== undefined || o.tree !== undefined)) return 'an owner-setting act names a setting (key) and its value, a whole number from 1 to 20 or null (no limit), and no artifact';
@@ -17303,6 +17305,75 @@ function cmdAct() {
   }
   const line = appendLog({ type: 'act', class: cls, scope: scope ?? undefined, what, rung: auth.rung, refs, reversible: decision ? decision.reversible !== false && !flags.irreversible : !flags.irreversible, approved_by: decision ? undefined : approved ?? undefined, decision: decision?.id, repo: rid && rid !== 'home' ? rid : undefined }, 'supervisor');
   out(line.id);
+}
+// The supervisor's standing approval (constitution.md §1, quality.md §3): on a ticket nothing about
+// which needs the supervisor's own read, approve-spec and approve-plan are the review's verdict and
+// the author's dispositions, which the kit can check as well as the supervisor can. So the kit logs
+// them, as the supervisor's, from the supervisor's own wait, once the worker asks (a review-request)
+// and the latest review of that stage approves at the head with every blocking finding answered.
+// Anything else stays the supervisor's own approval: risk high, uncertainty high (unset reads high
+// unless size S, planning.md), a one-way door (a goal-level door is cited on a door ticket only), a
+// contract provided or consumed, a held ticket, a trial's lighter ticket (no stage review: the
+// supervisor's full read is the check), or a class the owner put on the ladder.
+// Returns why the kit can't approve, or null.
+const STANDING_STAGE = { 'approve-spec': 'spec', 'approve-plan': 'plan' };
+function standingApprovalGap(id, cls) {
+  const t = tickets().get(id);
+  const stage = STANDING_STAGE[cls];
+  if (!t || !stage) return 'no such ticket or class';
+  if (approvalOf(id, cls)) return `${cls} is logged already`;
+  if (cls === 'approve-plan' && !approvalOf(id, 'approve-spec')) return 'its spec is not approved yet';
+  if (t.superseded_by || mergeShaFor(id) || isHeld(t)) return 'superseded, merged or held';
+  if (t.risk !== 'normal') return `risk ${t.risk ?? 'unset'}`;
+  if ((t.uncertainty ?? (t.size === 'S' ? 'low' : 'high')) === 'high') return 'uncertainty high';
+  if ((t.one_way_doors ?? []).length) return 'it lists one-way doors';
+  if (t.kind === 'contract' || (t.contracts?.provides ?? []).length || (t.contracts?.consumes ?? []).length) return 'it provides or consumes a contract';
+  if (logObjects('act').some((a) => a.class === 'improvement-trial' && (a.refs ?? []).includes(id))) return "a trial's ticket: the supervisor reads it whole";
+  const L = ladder();
+  if (L.classes[cls] || (L.owner_only ?? []).includes(cls)) return `${cls} is on the ladder`;
+  const R = recordsRepo(id);
+  const ref = [`ticket/${id}`, `origin/ticket/${id}`].find((r) => R.resolveCommit(r));
+  const head = ref ? R.resolveCommit(ref) : null;
+  if (!head) return `no ticket/${id} branch`;
+  const doc = R.git(['show', `${head}:${R.projectRel}/tickets/${id}/${stage}.md`]);
+  if (doc === null) return `no ${stage}.md at ${head.slice(0, 12)}`;
+  if (stage === 'plan' && tldrGap(doc)) return `the plan ${tldrGap(doc)}`;
+  const records = ticketReviews(id, R.name === 'home' ? { ref: head } : { ref: head, repo: R }).filter((r) => r.stage === stage);
+  const latest = latestPerTrack(records, stage);
+  if (!latest.length) return `no ${stage} review`;
+  // "at an exact head" (quality.md §3): the verdict's commit, or a later one that only added review records
+  const dir = `${R.projectRel}/tickets/${id}/reviews/`;
+  for (const r of latest) {
+    if (r.verdict !== 'APPROVE' || !r.shaValid || !r.reviewer) return `${r.file} is no named APPROVE`;
+    if (r.doors.length || r.doorPicks.length) return `${r.file} cites a one-way door`;
+    if (!verdictHolds(r.sha, head, dir, R)) return `${r.file}'s verdict does not hold at ${head.slice(0, 12)}`;
+  }
+  for (const r of records) for (const f of r.findings) if (f.cells || (blocking(f.severity) && !disposed(f.disposition))) return `${r.file} ${f.id} has no disposition`;
+  return null;
+}
+// standing-approvals: wait runs it when a ticket's review-request is open; it logs each approval the
+// kit can make (above) and tells the worker, citing the request, so the request is answered and
+// never wakes the supervisor. A request it can't approve is left as it was, for the supervisor.
+function cmdStandingApprovals() {
+  supervisorOnly('standing-approvals');
+  const replied = handledMessages();
+  const asks = logObjects('message').filter((m) => m.to === 'supervisor' && m.kind === 'review-request' && writerClass(m.created_by) === 'ticket' && !replied.has(m.id) && !settledByLanding(m)).sort(byTime);
+  const done = [];
+  const left = [];
+  for (const m of asks) {
+    const id = m.created_by;
+    const cls = ['approve-spec', 'approve-plan'].find((c) => !approvalOf(id, c));
+    const why = cls ? standingApprovalGap(id, cls) : 'both approved';
+    if (why) { left.push({ message: m.id, ticket: id, class: cls ?? null, why }); continue; }
+    const stage = STANDING_STAGE[cls];
+    const line = appendLog({ type: 'act', class: cls, what: `standing approval: the latest ${stage} review approves at the head and every blocking finding is dispositioned (risk normal, no door, no contract)`, refs: [id], reversible: true, standing: true }, 'supervisor');
+    sendLine({ to: id, kind: 'info', re: m.id, from: 'supervisor', text: `${cls} logged as the supervisor's standing approval (${line.id}): go on${cls === 'approve-spec' ? ' to the plan' : ' to the build'}. Anything else you asked in that request, send again as its own message.` });
+    done.push({ act: line.id, ticket: id, class: cls, message: m.id });
+  }
+  if (flags.json) return json({ approved: done, left });
+  for (const d of done) out(`${d.ticket}: ${d.class} ${d.act} (standing approval, re ${d.message})`);
+  for (const l of left) out(`${l.ticket}: left for you (${l.why})`);
+  if (!done.length && !left.length) out('no open review requests');
 }
 // A plan or design opens with '## TL;DR' and a few bullets: the approach, skimmable (quality.md §6).
 // Header fields written as bullets (Goal, Architecture, Tech stack, Spec, then a colon; bold,
@@ -39819,6 +39890,7 @@ function cmdWait() {
   // panes, time, accounts and git too, so metrics runs every cycle.
   let last = null;
   let lastObjects = null; // the last fold's objects, for the threads peek() reads turns of
+  const judged = new Set(); // the review-requests standing-approvals has looked at this wait
   let cycle = 0;
   let reads = 0; // the trace's folds since its last line; cycle 0's from just before its snapshot
   let lastSnapAt = Date.now();
@@ -39848,6 +39920,12 @@ function cmdWait() {
       const noted = (l) => ['turn', 'thread'].includes(l.type) && objects.get(l.type === 'turn' ? l.thread : l.id)?.subject?.kind === 'artifact';
       const owner = ls.filter((l) => !responders(l) && !noted(l)).map((l) => ({ k: l.id, at: Date.parse(l.at) }));
       lastObjects = objects;
+      // A ticket's open review-request the kit can answer with the supervisor's standing approval
+      // (standingApprovalGap) is answered before the messages read, so it never wakes the
+      // supervisor. Each request is judged once a wait: one the kit leaves is the supervisor's.
+      const replied = handledMessages(objects);
+      const asks = [...objects.values()].filter((o) => o.type === 'message' && o.kind === 'review-request' && o.to === 'supervisor' && writerClass(o.created_by ?? o.by ?? '') === 'ticket' && !judged.has(o.id) && !replied.has(o.id) && !settledByLanding(o, objects));
+      if (asks.length) { for (const a of asks) judged.add(a.id); sub(['standing-approvals', '--json']); }
       const got = sub(['messages', '--open', '--to', 'supervisor', '--json']);
       const msgs = (got ?? []).map((m) => ({ k: `${m.id} [${m.kind}] from ${m.created_by}: ${String(m.text).slice(0, 160)}`, at: Date.parse(m.created_at) }));
       last = got ? { key, owner, msgs } : null;
@@ -45036,6 +45114,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   decide --class c [--scope s] [--approved qid|kid] [--options a b] [--rationale r] [--confidence 0-1] [--refs ids] [--irreversible] -- "<what>"   a judgment call and the trust it rests on; prints d-…
   act --decision d-… -- "<what>"   carry out a decision (merge, ticket, withdraw, goal hold, worker, planner, fleet and link take --decision too)
   act --class c [--scope s] [--approved qid|kid] [--refs ids] [--irreversible] [--repo <link>] -- "<what>"   an act that is its own decision; --repo names the repo a release, staging or production act was in
+  standing-approvals [--json]   supervisor (wait runs it): log approve-spec or approve-plan as your standing approval on each open review-request whose ticket is risk normal with no door or contract, and whose latest stage review approves at the head with its findings dispositioned (quality.md §3); the rest are left for you
   decisions [--who owner|supervisor] [--class c] [--corrected] [--tail n] [--json]   every call, who made it and under what
   correct <decision-or-act-id> --reason r [--severity n]   (owner; --retro for the supervisor) | correct <id> --from-turn <u-id> --said "<whole clauses>" [--at <n>] | correct <id> --from-chat --said "<owner's words>"   (supervisor, the owner's correction) | repair <id> --how undo|fix-ticket|none
   correct <goal-impact d-id> --reason r --impact 1-4   (owner) give the goal's impact yourself; it stands until you give another
@@ -45112,7 +45191,7 @@ const COMMANDS_GRAPH = {
   feature: cmdFeature, ticket: cmdTicket, components: cmdComponents, link: cmdLink, links: cmdLinks, artifact: cmdArtifact, artifacts: cmdArtifacts, preview: cmdPreview, validate: cmdValidate, waves: cmdWaves, ready: cmdReady, status: cmdStatus, moves: cmdMoves, roadmap: cmdRoadmap,
 };
 const COMMANDS_CHECKS = {
-  'check-ticket': cmdCheckTicket, 'check-pr': cmdCheckPr, merge: cmdMerge, 'review-worktree': cmdReviewWorktree, package: cmdPackage,
+  'check-ticket': cmdCheckTicket, 'standing-approvals': cmdStandingApprovals, 'check-pr': cmdCheckPr, merge: cmdMerge, 'review-worktree': cmdReviewWorktree, package: cmdPackage,
 };
 const COMMANDS_SESSIONS = {
   phase: cmdPhase, gate: cmdGate, send: cmdSend, messages: cmdMessages, 'stop-ok': cmdStopOk,
