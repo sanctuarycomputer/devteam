@@ -765,6 +765,10 @@ const SETTINGS_DEFAULTS = {
   // A high finding wait has already woken the supervisor on wakes it again after this many hours if
   // it is still open; a new one wakes it at once.
   standing_high_hours: 4,
+  // An open message or handoff to the supervisor that wait has already woken it on (or that is this
+  // old) wakes it again after this many minutes while it stays open: a message set aside in a busy
+  // hour is never just forgotten. An ack of its unanswered-message finding quiets it while the ack holds.
+  owed_message_minutes: 30,
   tick_minutes: 15,
   question_default_after_hours: 24,
   // Days a question only the owner can answer (no default) may hold up work before hello's alert
@@ -921,6 +925,7 @@ const SETTINGS_WORDS = Object.freeze({
   next_move_owed_minutes: ['Questions and findings', 'A move owed after', "minutes a next move the supervisor holds may wait before it is owed", 'value'],
   next_move_stall_hours: ['Questions and findings', 'A move stalled after', 'hours any next move may stay the same before it is stalled, whoever holds it', 'value'],
   standing_high_hours: ['Questions and findings', 'A standing finding wakes again after', 'hours before a high finding still open wakes the supervisor again', 'value'],
+  owed_message_minutes: ['Questions and findings', 'An open message wakes again after', 'minutes before a message or handoff to the supervisor still unanswered wakes it again', 'value'],
   upstream_repo: ['Upstream and releases', 'Kit source', 'where new devteam releases come from', 'hidden'],
   upstream_base: ['Upstream and releases', 'Kit release in use', 'the devteam release this project runs', 'value'],
   upstream_sync: ['Upstream and releases', 'Kit updates', 'adopt each release on its own, or ask you first', 'value'],
@@ -946,7 +951,7 @@ const settingNum = (v) => v === null || Number.isFinite(v);
 const settingName = (v) => v === null || (typeof v === 'string' && /^[A-Za-z0-9._/-]{1,100}$/.test(v));
 const settingLines = (v) => Array.isArray(v) && v.every((s) => typeof s === 'string' && s.length <= 100 && !UNSAFE_TEXT.test(s));
 const SETTING_SHAPES = Object.freeze({
-  ...Object.fromEntries(['max_active_tickets', 'max_active_per_component', 'max_active_planners', 'machine_memory_ceiling', 'browser_idle_minutes', 'tick_minutes', 'stale_after_minutes', 'dashboard_port', 'slow_gate_minutes', 'hold_review_days', 'question_default_after_hours', 'owner_absence_days', 'finding_ack_hours', 'ack_budget', 'next_move_owed_minutes', 'next_move_stall_hours', 'standing_high_hours', 'upstream_check_hours', 'incident_slots', 'retro_every_days', 'research_every_days'].map((k) => [k, settingNum])),
+  ...Object.fromEntries(['max_active_tickets', 'max_active_per_component', 'max_active_planners', 'machine_memory_ceiling', 'browser_idle_minutes', 'tick_minutes', 'stale_after_minutes', 'dashboard_port', 'slow_gate_minutes', 'hold_review_days', 'question_default_after_hours', 'owner_absence_days', 'finding_ack_hours', 'ack_budget', 'next_move_owed_minutes', 'next_move_stall_hours', 'standing_high_hours', 'owed_message_minutes', 'upstream_check_hours', 'incident_slots', 'retro_every_days', 'research_every_days'].map((k) => [k, settingNum])),
   merge_admin: (v) => typeof v === 'boolean',
   responder: (v) => typeof v === 'boolean',
   session_threads: (v) => typeof v === 'boolean',
@@ -21068,7 +21073,14 @@ function collectMetrics(since, reviewsSince = 0) {
       const st = RC.state(name, entry, { mode });
       if (!st) continue;
       const subj = `recurring:${name}`;
-      if (st.due && !st.held) add('medium', st.overdue ? 'recurring-overdue' : 'recurring-due', subj, `${entry.title}: due since ${recurringFailures.isoSec(st.slot)}${st.overdue ? `, over its ${RC.grace(entry)} day(s) of grace` : ''} (a ${entry.by}'s chore)`, `recurring start ${name}`);
+      // a job main holds that no answered recurring-edit shows as it is: recurring start refuses it, so
+      // its step is to register it, and it is never pressed high (nothing the supervisor runs ends it)
+      const reg = st.due && !st.held ? recurringFailures.registered(name, entry) : null;
+      // a worker's chore past twice its grace is high, so wait wakes on it: a medium one let an
+      // owner-approved daily chore run on 2 of 6 days on a busy fleet. One of yours wakes wait through
+      // its duty move instead (dutyMoves, D2), so one late chore is one wake, not three
+      const late = !!reg && entry.by === 'worker' && st.overdue && Date.now() - Date.parse(st.due_since) > 2 * RC.grace(entry) * DAY;
+      if (st.due && !st.held) add(late ? 'high' : 'medium', st.overdue ? 'recurring-overdue' : 'recurring-due', subj, `${entry.title}: due since ${recurringFailures.isoSec(st.due_since)}${st.overdue ? `, over ${late ? 'twice ' : ''}its ${RC.grace(entry)} day(s) of grace` : ''} (a ${entry.by}'s chore)${reg ? '' : '; not registered through an answer'}`, reg ? `recurring start ${name}` : `register it first: ask a recurring-edit showing main's entry (supervisor.md, Registering or changing one); recurring start refuses a job the owner didn't approve through an answer`);
       if (st.stuck && !['park', 'let-go'].includes(mode)) add('medium', 'recurring-stuck', subj, `${entry.title}: started ${recurringFailures.isoSec(st.open.start)} as ${st.open.ref} and not finished in ${RC.grace(entry)} day(s)`, RC.isTicketRef(st.open.ref) ? `see to ${st.open.ref}: start or unstick its worker, or supersede it` : `land it (chore pr, then merge --chore ${st.open.ref.replace(/^chore-/, '')}), or recurring done ${name} --nothing "<why>" | --abandoned "<why>"; if its PR was closed unmerged, recurring start ${name} reads it as abandoned (it starts again when its next slot is due)`);
     }
   }
@@ -21977,7 +21989,50 @@ function holdCauseWords(ref) {
 // values wait.state: open | resolved | failed
 function nextMoves() {
   movesReadAt();
-  return memo('next-moves', () => [...goalMovesNow(), ...ticketMoves().values(), ...planners().map(plannerMove)]);
+  return memo('next-moves', () => [...goalMovesNow(), ...ticketMoves().values(), ...planners().map(plannerMove), ...dutyMoves()]);
+}
+// The duty rows (D, designs/every-wait-names-its-cause-and-every-put.md): a duty fallen due is the
+// supervisor's move from when it fell due, so the owed and stalled rules press it as they press a
+// ticket. Without one a due retro showed only as a badge on the Retros tab, and on a busy fleet it
+// waited for a quiet tick that never came. Each is quiet while Upkeep is held: Upkeep starts nothing
+// new then (upkeepAllows), so the duty waits on purpose.
+//   D1 duty:retro: retroDue() says due; since its due_since; gone once `retro close` records it (the
+//      only record the due date reads: a merged retro chore not yet closed still owes the close).
+//   D2 duty:recurring:<name>: a supervisor's recurring chore due and not started, registered through an
+//      answer (recurring start refuses any other: its recurring-due names registering it); since the
+//      first slot it missed (its due_since); gone once `recurring start` logs its run. Never owed, only
+//      stalled: its one wake, recurring-due and -overdue staying medium beside it. A worker's chore is a
+//      ticket once started, with its own rows.
+// A fleet drain quiets them as it does the goal rows. Closing a drafted retro is finishing what was
+// started, which retro close allows under any hold, so only a park or let-go quiets close-retro.
+function dutyMoves() {
+  const mode = goalMode(upkeepOrVirtual());
+  const quiet = mode === 'run' ? (draining() ? 'drain' : null) : mode === 'drain' ? 'drain' : 'hold';
+  const res = [];
+  const r = retroDue();
+  if (r.due && r.due_since) {
+    // a draft already written since the last retro (its chore worktree, or its chore merged) that no
+    // retro close names: the move is to finish and close it. One begun before the retro fell due counts
+    const closed = new Set(r.all.map((x) => x.file));
+    const named = (d) => d && (!r.last || d >= dateOnly(r.last.at)) && !closed.has(`project/retros/${d}.md`);
+    const wts = (() => { try { return fs.readdirSync(path.join(mainRoot, '.worktrees')); } catch { return []; } })();
+    const drafts = [...wts, ...logObjects('act').filter((a) => a.class === 'merge-chore').map((a) => a.refs?.[0])]
+      .map((x) => /^chore-retro-(\d{4}-\d{2}-\d{2})$/.exec(x ?? '')?.[1]).filter(named).sort();
+    const d = drafts.at(-1);
+    res.push(newMove('duty:retro', 'The retro', d
+      ? { move: 'close-retro', words: `Finish the retro of ${d} and close it: ${r.reasons[0]}`, holder: 'supervisor', since: r.due_since, command: `retro close ${d} --summary "…" --refs <ids>`, quiet: quiet === 'hold' ? 'hold' : null }
+      : { move: 'hold-retro', words: `Hold the retro: ${r.reasons[0]}`, holder: 'supervisor', since: r.due_since, command: 'retro', quiet }));
+  }
+  if (projectInRepo && mainRef()) {
+    const RC = recurringChores;
+    const l = RC.list();
+    for (const { name, entry } of l.problem ? [] : l.chores.filter((c) => c.entry.by === 'supervisor')) {
+      const st = RC.state(name, entry);
+      if (!st?.due || !recurringFailures.registered(name, entry)) continue;
+      res.push(newMove(`duty:recurring:${name}`, entry.title, { move: 'start-recurring', words: `Start the chore: ${entry.title}`, holder: 'supervisor', since: st.due_since, command: `recurring start ${name}`, neverOwed: true, quiet }));
+    }
+  }
+  return res;
 }
 // The two thresholds, as numbers: a setting that isn't a number of zero or more counts as its default.
 const moveSetting = (key) => { const v = loadSettings()[key]; return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : SETTINGS_DEFAULTS[key]; };
@@ -32712,13 +32767,14 @@ function cmdSend() {
   if (from === 'owner' && kind !== 'info') die('the owner sends info messages; answers go through answer <qid>, rulings come from the supervisor');
   if (['ruling', 'answer'].includes(kind) && from !== 'supervisor') die(`only the supervisor sends ${kind} messages`);
   const sha = flagStr('sha') ?? (kind === 'merge-request' ? cwdGit(['rev-parse', 'HEAD']) : null);
-  const re = flagStr('re') ?? null;
+  let re = flagStr('re') ?? null;
   // responder-1: a reply's re closes what it names in every reader of open messages, so the
   // responder's never carries one (integrity refuses the line too; this says so before it is built)
   if (re && from === 'responder') die('the responder replies to no message (re): a reply would close what it names; send info, or hand the thread over with --kind handoff --thread <t-id>');
   // kit-109: a ticket or planner writer hands over a thread bound to it, and only the supervisor's
   // re closes a handoff (handledMessages), so a session's re naming one is refused before it is written
   const session = ['ticket', 'planner'].includes(writerClass(from));
+  if (re) re = knownMessageId(re, from);
   if (re && session && logGet(re)?.type === 'message' && logGet(re).kind === 'handoff') die('a handoff stays open until the supervisor answers it in its thread; say more there with thread reply, or send another handoff');
   if (kind === 'handoff') {
     if (!(from === 'responder' || session) || to !== 'supervisor') die('a handoff is the responder\'s: the responder hands threads to the supervisor (send supervisor "…" --kind handoff --thread <t-id>, run as the responder)');
@@ -32729,8 +32785,27 @@ function cmdSend() {
     if (t.status === 'resolved') die(`${thread} is resolved: the owner closed it, so a handoff on it could never be answered there; ask the owner to reopen it, or send --kind info`);
     if (session && boundWriter(t.subject) !== from) die("this thread isn't about your work; hand over only in a thread about your ticket or plan");
   }
-  if (re && logGet(re)?.type !== 'message') warn(`--re ${re} matches no logged message`);
   out(sendLine({ to, kind, text, re, sha, from, ticket: flagStr('ticket') ?? (from === 'owner' ? null : currentTicketId()), thread }).id);
+}
+// The message a --re names, by its whole id. A reply closes only the id it cites exactly
+// (handledMessages), so an id that names no message (cut short, mistyped) would log a reply that
+// closes nothing, and the message it meant stays open as unanswered. A prefix of exactly one
+// message's id is taken as that id, and said; anything else is refused, naming the nearest.
+function knownMessageId(re, from) {
+  if (logGet(re)?.type === 'message') return re;
+  const msgs = logObjects('message');
+  const hits = msgs.filter((m) => m.id.startsWith(re));
+  if (hits.length === 1) {
+    warn(`--re ${re} is short for ${hits[0].id}: replying to that`);
+    return hits[0].id;
+  }
+  const list = (xs) => xs.map((m) => `${m.id} (${m.kind} from ${m.created_by} to ${m.to})`).join('; ');
+  if (hits.length > 1) die(`--re ${re} names no message and starts ${hits.length} message ids: ${list(hits.slice(0, 5))}${hits.length > 5 ? '; …' : ''}. Give the whole id`);
+  // nearest: the longest shared start, messages to the sender first, newest first
+  const common = (a) => { let i = 0; while (i < a.length && i < re.length && a[i] === re[i]) i++; return i; };
+  const near = msgs.map((m) => ({ m, n: common(m.id), mine: m.to === from })).filter((x) => x.n > 2)
+    .sort((a, b) => b.n - a.n || b.mine - a.mine || b.m.created_at.localeCompare(a.m.created_at)).slice(0, 3).map((x) => x.m);
+  die(`--re ${re} names no logged message, so the reply would close nothing${near.length ? `; nearest: ${list(near)}` : ''}. \`messages --open\` lists what is waiting on you`);
 }
 // Log one message and type it into the recipient's pane. The log is the record; the pane is
 // delivery. A recipient whose pane is gone catches up with `messages`.
@@ -37946,23 +38021,31 @@ const recurringChores = Object.freeze({
     const s = recurringNextSlot(landings, runs.map((r) => ({ slot: r.slot, at: Math.min(Date.parse(r.start), Date.parse(r.at ?? r.start)) })), nowMs);
     return s ? { open, due: !open && s.due, slot: s.slot, next: s.next } : null;
   },
-  // one chore's state now: { runs, open (the started run not finished, or null), due, slot, next, overdue,
-  // stuck, held, state: started | due | overdue | held | never | passing }, or null when it has no schedule
+  // one chore's state now: { runs, open (the started run not finished, or null), due, slot, due_since, next,
+  // overdue, stuck, held, state: started | due | overdue | held | never | passing }, or null when it has no
+  // schedule
   state(name, entry, { nowMs = Date.now(), forge = false, mode = goalMode(upkeepOrVirtual()) } = {}) {
     const RC = recurringChores;
     const runs = RC.runs(name, { nowMs, forge });
-    const s = RC.schedule(recurringRunDue.landings(name, entry, mainRef()), runs, nowMs);
+    const landings = recurringRunDue.landings(name, entry, mainRef());
+    const s = RC.schedule(landings, runs, nowMs);
     if (!s) return null;
     const { open } = s;
     const graceMs = RC.grace(entry) * DAY;
     const held = mode !== 'run';
     const { due } = s;
-    const overdue = due && nowMs - Date.parse(s.slot) > graceMs;
+    // due_since: the first slot it missed, the slot due when its last run finished. An anchored chore's
+    // missed slots are one, due for the latest, so its slot alone never read more than a period late:
+    // a daily chore missed for days stayed recurring-due, never overdue
+    const lastMs = runs.length ? Math.max(...runs.map((r) => Date.parse(r.at ?? r.start)).filter(Number.isFinite)) : 0;
+    const first = due ? RC.schedule(landings, runs, Number.isFinite(lastMs) ? lastMs : 0) : null;
+    const dueSince = first && Date.parse(first.slot) < Date.parse(s.slot) ? first.slot : s.slot;
+    const overdue = due && nowMs - Date.parse(dueSince) > graceMs;
     // stuck grace_days after its start, or at once while its start is more than SKEW_MS ahead (kit-785 R1)
     const startMs = open ? Date.parse(open.start) : NaN;
     const stuck = !!open && (nowMs - startMs > graceMs || startMs - nowMs > RC.SKEW_MS);
     const state = open ? 'started' : due ? (held ? 'held' : overdue ? 'overdue' : 'due') : runs.length ? 'passing' : 'never';
-    return { runs, open, due, slot: s.slot, next: s.next, overdue, stuck, held, mode, state };
+    return { runs, open, due, slot: s.slot, due_since: dueSince, next: s.next, overdue, stuck, held, mode, state };
   },
   // the started line: as the supervisor, detector recurring, for the slot it was due for
   logStart(name, slot, ref, how) {
@@ -39754,7 +39837,8 @@ async function cmdSensor() {
 // It wakes on a new open message to the supervisor, any new line from the owner (an answer, a goal
 // decision, an ack, a message), a new high finding (a worker that stopped on an API error sends no
 // message), or the tick coming due. A high finding open when it starts returns at once if no wait
-// has woken on it in standing_high_hours: act on it, or ack it (supervisor.md §3).
+// has woken on it in standing_high_hours: act on it, or ack it (supervisor.md §3). A message or handoff
+// still open wakes it again every owed_message_minutes, said as "still owed", until it is settled.
 // Harness-agnostic: a blocking command, run in the
 // background where the harness can be woken by a finished command.
 // How long wait lets one kit child (messages, metrics) run before it is killed, so a hung child
@@ -39805,7 +39889,8 @@ function cmdWait() {
   // What arrived since the last wait woke the supervisor counts as new, though it is already in the
   // first snapshot: a worker's message that lands during the tick (or while metrics runs, which on a
   // long log takes a while) would otherwise wait out the whole next tick. A message the supervisor
-  // leaves open wakes it once, not every time.
+  // leaves open wakes it once as new, not every time; past owed_message_minutes it comes back as
+  // still owed (owed, below).
   const sinceFile = path.join(runDir, 'wait-since');
   // A failed metrics run wakes the supervisor at most once a tick for each kind of failure: the kind
   // last reported and when are kept here, and the same kind again within the tick (a repeat, or a
@@ -39869,7 +39954,7 @@ function cmdWait() {
     lastSnapAt = at;
     const key = logKey();
     let now;
-    if (last && last.key === key) now = { owner: last.owner, msgs: last.msgs };
+    if (last && last.key === key) now = { owner: last.owner, msgs: last.msgs, msgsKnown: true };
     else {
       // main's copy of the log as it is now: a wait can outlast many moves of main (and the old fold
       // is let go before the new one is built)
@@ -39891,9 +39976,9 @@ function cmdWait() {
       const owner = ls.filter((l) => !responders(l) && !noted(l)).map((l) => ({ k: l.id, at: Date.parse(l.at) }));
       lastObjects = objects;
       const got = sub(['messages', '--open', '--to', 'supervisor', '--json']);
-      const msgs = (got ?? []).map((m) => ({ k: `${m.id} [${m.kind}] from ${m.created_by}: ${String(m.text).slice(0, 160)}`, at: Date.parse(m.created_at) }));
+      const msgs = (got ?? []).map((m) => ({ k: `${m.id} [${m.kind}] from ${m.created_by}: ${String(m.text).slice(0, 160)}`, at: Date.parse(m.created_at), id: m.id, kind: m.kind, from: m.created_by }));
       last = got ? { key, owner, msgs } : null;
-      now = { owner, msgs };
+      now = { owner, msgs, msgsKnown: !!got };
     }
     // a metrics run that failed is not "no high findings": it is reported, at startup or mid-wait
     const m = sub(['metrics', '--json']);
@@ -39909,6 +39994,8 @@ function cmdWait() {
     now.high = hs.map((f) => `${f.kind} ${f.subject}: ${f.detail}`);
     // each line's key in run/wait-high: its kind and whole subject (a subject may hold ": ")
     now.highKey = new Map(hs.map((f) => [`${f.kind} ${f.subject}: ${f.detail}`, `${f.kind} ${f.subject}`]));
+    // the open messages whose unanswered-message finding is set aside (ack): not owed while the ack holds
+    now.setAside = new Set((m?.acknowledged ?? []).filter((f) => f.kind === 'unanswered-message').map((f) => f.subject));
     if (trace) {
       const r = readLog.reads ?? 0;
       try { fs.appendFileSync(trace, `${JSON.stringify({ cycle: cycle++, at, children: started.splice(0), log_reads: r - reads, peeked: [...new Set(peeked.splice(0))], key, rss: process.memoryUsage().rss })}\n`); } catch {}
@@ -39978,6 +40065,33 @@ function cmdWait() {
     woke = next;
     return told;
   };
+  // An open message or handoff to the supervisor wakes it again once it is owed_message_minutes old and
+  // no wait has named it in that time (cause: one set aside in a busy hour stayed open for days, as a
+  // message wakes once and a medium unanswered-message wakes nothing), said as "still owed" apart from
+  // the findings, until a reply citing it, its landing or the supervisor's turn in its thread settles
+  // it (messages --open leaves those out, settledByLanding). An ack of its unanswered-message finding
+  // quiets it while the ack holds; 0 turns it off. Kept in run/wait-owed by id, when each was last
+  // named (as new too); after a messages read that worked, an entry for one no longer open goes, and
+  // one dated ahead of the clock wakes. From the snapshot's messages and metrics: no child of its own.
+  const owedFile = runPath('wait-owed');
+  const owedMs = moveSetting('owed_message_minutes') * 60000;
+  let named = {};
+  try { const j = JSON.parse(readText(owedFile) ?? '{}'); if (j && typeof j === 'object' && !Array.isArray(j)) named = j; } catch {}
+  const ageWords = (ms) => (ms < 2 * 3600000 ? `${Math.round(ms / 60000)} min` : `${Math.round(ms / 3600000)} h`);
+  // the snapshot's owed messages, marked as named, with the ids its report names as new (marked too)
+  const owed = (shot, shown = []) => {
+    if (!owedMs) return [];
+    const at = Date.now();
+    const nameRecent = (id) => { const age = at - (Number(named[id]) || 0); return age >= 0 && age < owedMs; };
+    const due = shot.msgs.filter((x) => at - x.at >= owedMs && !nameRecent(x.id) && !shown.includes(x.id) && !shot.setAside?.has(x.id));
+    const open = new Set(shot.msgs.map((x) => x.id));
+    const next = {};
+    for (const [k, t] of Object.entries(named)) if (!shot.msgsKnown || open.has(k)) next[k] = t;
+    for (const id of [...shown, ...due.map((x) => x.id)]) next[id] = at;
+    if (JSON.stringify(next) !== JSON.stringify(named)) { try { fs.mkdirSync(runDir, { recursive: true }); fs.writeFileSync(owedFile, `${JSON.stringify(next)}\n`); } catch {} }
+    named = next;
+    return due.map((x) => `still owed: ${x.id}, ${ageWords(at - x.at)} (${x.kind} from ${x.from}; reply with --re ${x.id}, or ack unanswered-message ${x.id} --reason "…")`);
+  };
   const base = { owner: first.owner.filter((x) => !late(first.owner).includes(x)).map((x) => x.k), msgs: first.msgs.filter((x) => !late(first.msgs).includes(x)).map((x) => x.k), high: firstAlerts.length ? first.high : surface(first) };
   // the owner's new lines, and a pointer to the threads when one of them is a thread or a turn
   const ownerSaid = (ks) => `${ks.length} new line(s) from the owner: ${ks.slice(-5).join(', ')} (questions --all, history --tail 20${ks.some((k) => /^[tu]-/.test(k)) ? '; a thread: thread list --waiting' : ''})`;
@@ -40002,9 +40116,11 @@ function cmdWait() {
   if (firstAlerts.length) return report('production needs you (sensor status; supervisor.md, Monitoring):', firstAlerts);
   const lateMsgs = late(first.msgs).map((x) => `message ${x.k}`);
   const lateOwner = late(first.owner).map((x) => x.k);
-  if (metricsFailed(first, [...lateMsgs, ...(lateOwner.length ? [ownerSaid(lateOwner)] : [])])) return;
-  if (base.high.length) { markSpent(first, base.high); return report('high findings are open; act on each, or ack it with a reason (ack <kind> <subject> --reason "…"):', base.high); }
-  if (lateMsgs.length || lateOwner.length) return report('something needs you:', [...lateMsgs, ...(lateOwner.length ? [ownerSaid(lateOwner)] : [])]);
+  const firstOwed = owed(first, late(first.msgs).map((x) => x.id));
+  if (metricsFailed(first, [...lateMsgs, ...(lateOwner.length ? [ownerSaid(lateOwner)] : []), ...firstOwed])) return;
+  // the new messages and the owed ones go with the findings: this report moves wait-since past them
+  if (base.high.length) { markSpent(first, base.high); return report('high findings are open; act on each, or ack it with a reason (ack <kind> <subject> --reason "…"):', [...base.high, ...lateMsgs, ...firstOwed]); }
+  if (lateMsgs.length || lateOwner.length || firstOwed.length) return report('something needs you:', [...lateMsgs, ...(lateOwner.length ? [ownerSaid(lateOwner)] : []), ...firstOwed]);
   // Between snapshots, every WAIT_PEEK_MS: a stat of the owner's and the supervisor's run/log files
   // (where the owner's lines, and the threads the supervisor starts, are written), and only the
   // bytes past what the last snapshot's key (taken before its read) or the last look saw, parsed as
@@ -40090,8 +40206,9 @@ function cmdWait() {
     const keys = { ...now, owner: now.owner.map((x) => x.k), msgs: now.msgs.map((x) => x.k), high: surface(now) };
     const fresh = (k) => keys[k].filter((x) => !base[k].includes(x));
     const said = [...fresh('msgs').map((x) => `message ${x}`), ...(fresh('owner').length ? [ownerSaid(fresh('owner'))] : [])];
-    if (metricsFailed(now, said)) return;
-    const lines = [...said, ...fresh('high').map((x) => `finding ${x}`)];
+    const still = owed(now, now.msgs.filter((x) => !base.msgs.includes(x.k)).map((x) => x.id));
+    if (metricsFailed(now, [...said, ...still])) return;
+    const lines = [...said, ...fresh('high').map((x) => `finding ${x}`), ...still];
     if (lines.length) { markSpent(now, lines); return report('something needs you:', lines); }
   }
   if (lastFail && !lastFail.ended) return report(`metrics still failing (${lastFail.why}): the tick is due; look at why (devteam.mjs metrics --json)`, []);
@@ -45115,7 +45232,7 @@ const HELP_RECURRING = `Jobs under Upkeep (supervisor.md, Recurring jobs)
   recurring ticket <name> --id <id> --touches <glob>… [--component <c>]   supervisor: a chores ticket to fix a failing check, cited by its add-ticket act (which clears recurring-failing); refused unless the check has failed fail_after runs in a row with no fix ticket
   recurring start <name>   supervisor: begin a due chore while Upkeep runs: yours opens .worktrees/chore-recurring-<name>-<yyyymmdd>, a worker's writes the chores ticket <component>-<NN>-recurring-<name>; logs a started run and prints the instructions headed with the approving question. It finishes when that chore PR or ticket merges
   recurring done <name> --nothing "<why>" | --abandoned "<why>"   supervisor: finish your started chore without a merge (--nothing removes its empty worktree); refused for a worker's chore, which ends only through its ticket (merged, or superseded)
-  metrics raises recurring-failing (a check failing fail_after runs in a row, no fix ticket), recurring-stale (not run in 3 intervals while wait runs), recurring-invalid (main's recurring.json doesn't read, breaks the shape, or is over the 100-runs-a-day cap), recurring-due and recurring-overdue (a chore due and not started, past its grace_days; neither raised while Upkeep is drained or parked) and recurring-stuck (a chore started grace_days ago and not finished); recurring run --due logs recurring-failed and recurring-recovered after each pass`;
+  metrics raises recurring-failing (a check failing fail_after runs in a row, no fix ticket), recurring-stale (not run in 3 intervals while wait runs), recurring-invalid (main's recurring.json doesn't read, breaks the shape, or is over the 100-runs-a-day cap), recurring-due and recurring-overdue (a chore due and not started, past its grace_days, high past twice them; neither raised while Upkeep is drained or parked) and recurring-stuck (a chore started grace_days ago and not finished); recurring run --due logs recurring-failed and recurring-recovered after each pass`;
 const HELP_LOG = `The log
   log [--type t] [--by w] [--id x] [--tail n] [--json] | log-check | log-sync [--dry-run] | history [<ticket-id>]
   record <id> [--json]   one record's stored fields, who created it and who set each field | peek <kind> <id> --json | --mermaid   what a dashboard sidepeek shows beyond the data: history, its kind's details and, for a record in the loop (observation, signal, lesson, problem, decision, act, learning), its lineage; --mermaid prints the lineage as Mermaid text
