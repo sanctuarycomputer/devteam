@@ -12368,8 +12368,8 @@ function termBarHtml(sel) {
   const bar = tabBar({ tabs, selected: sel, panel: 'th-term', size: 'sub' }).replace(/ data-tab="(supervisor|shell)"/g, (m, id) => ` data-tab="${id}" data-thf="${id}" title="${escHtml(TH_TITLES[id])}"`);
   return `<div class="th-filter th-term-bar">${bar}</div>${tabPanel({ panel: 'th-term', tabs, selected: sel }, '')}`;
 }
-// the pins on the Inbox's cards placed again with the page's scroll under Questions too (as under th=inbox)
-addEventListener('scroll', () => { if (TH.th === 'questions') tlReplaceSoon(); }, { passive: true });
+// the pins on the Inbox's cards placed again with the page's scroll under Questions too (as under th=inbox), TH synced first (thSync, as every handler that compares with TH.th)
+addEventListener('scroll', () => { thSync(); if (TH.th === 'questions') tlReplaceSoon(); }, { passive: true });
 /* qt-tabs end */
 /* qt-feed start */
 /* qt-feed end */
