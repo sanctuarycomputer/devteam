@@ -245,3 +245,5 @@ export function bootGoals() {
     location.hash = headFor({ page: 'goals', state });
   } });
 }
+// index.html's top-level `let GOALS_HTML` (index.html:4656), read by test/dashboard.threads-pins.test.mjs
+if (typeof window !== 'undefined') Object.defineProperty(window, 'GOALS_HTML', { get: () => GOALS_HTML, set: (v: any) => { GOALS_HTML = v; }, configurable: false });

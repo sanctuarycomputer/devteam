@@ -1104,12 +1104,11 @@ try {
   .tl-turn .tl-text { max-width: var(--av-measure); white-space: pre-wrap; overflow-wrap: anywhere; }
   .tl-turn.owner { align-self: flex-end; max-width: 88%; background: color-mix(in srgb, var(--blue) 10%, var(--surface)); border-radius: 8px; padding: 6px 8px; }
   .tl-refs { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 2px; font-size: 12px; }
-  .tl-compose textarea { margin-top: 6px; }
   .tl-compose .row-inline { align-items: center; }
   @media (max-width: 640px) { .tl-card:not(.sheet) { width: calc(100vw - 32px); } }
   /* a short window (kit-882): the floating card's floors give way, the box to one line, the note's words to two */
   @media (max-height: 480px) {
-    .tl-card:not(.in-panel) #tl-c-text { min-height: 34px; height: 34px; }
+    .tl-card:not(.in-panel) #tl-c-text { min-height: 34px; height: 34px; max-height: 34px; }
     .tl-card:not(.in-panel) .tl-words { min-height: 40px; }
   }
   /* under the scrim (20) and what opens over it (the drawer, a review, an artifact), over the page's own (at most 6) */
@@ -1232,7 +1231,6 @@ try {
   .th-shot img { display: block; width: 48px; height: auto; max-height: 36px; object-fit: cover; }
   .tl-wd, .tl-nview { margin: 6px 0; font-size: 12px; color: var(--muted); }
   .tl-ready { margin: 6px 0; padding: 6px 8px; border-radius: 6px; border: 1px solid color-mix(in srgb, var(--green) 45%, var(--line)); background: color-mix(in srgb, var(--green) 8%, var(--surface)); font-size: 12px; }
-  .tl-ready input { width: 100%; padding: 4px 8px; margin-top: 4px; }
   /* what the supervisor's terminal asks: its words as the terminal has them, one button an option */
   .ask { border-left: 4px solid var(--red); }
   .ask-q { margin: 8px 0; padding: 8px 10px; max-height: 40vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; line-height: 1.5; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
@@ -1282,6 +1280,26 @@ try {
   /* a viewer tab hides its × (css-viewer); while an image is up it is the way out without a keyboard */
   .viewer.av-upload #av-close { display: inline-flex !important; }
 /* css-attachments end */
+/* compound-box-css start */
+  /* the one box (kit-711, the artifact's sizes): the field one line tall, growing to 160 px by script; the box
+     draws the border and the focus ring (.dropbox), its bottom row the paperclip and the hint; the main button
+     beside it, bottom-aligned */
+  .cb-row { display: flex; align-items: flex-end; gap: 8px; margin-top: 8px; min-width: 0; }
+  .cb-row > .cbox { flex: 1; min-width: 0; margin: 0; }
+  .cb-row > button { flex: none; margin: 0; }
+  .cb-row > .cbox > textarea { display: block; box-sizing: border-box; width: 100%; margin: 0; border: 0; border-radius: 6px; background: transparent; resize: none; padding: 8px 10px 4px; line-height: 1.45; min-height: 34px; max-height: 160px; overflow-y: hidden; }
+  /* a long placeholder stays on the one line, cut with an ellipsis: an empty box is one line */
+  .cb-row > .cbox > textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cbox > .cbar { display: flex; align-items: center; gap: 6px; padding: 0 6px 4px; min-width: 0; }
+  .cbox > .cbar [data-cb-clip] { flex: none; height: 24px; width: 26px; font-size: 14px; border: 0; background: none; color: var(--muted); }
+  .cbox > .cbar [data-cb-clip]:hover { background: var(--hover); color: var(--fg); }
+  .cbox > .cbar .cb-hint { flex: none; margin-left: auto; padding: 0 4px; font-size: 11.5px; line-height: 24px; color: var(--muted); white-space: nowrap; }
+  .cbox > .cb-fname { display: block; padding: 8px 10px 4px; font-size: 13px; line-height: 1.45; min-width: 0; overflow-wrap: anywhere; color: var(--fg-2); }
+  /* a row of controls holding a box: the box takes the room left, and wraps under the rest when there is none */
+  .row-inline > .cb-row { flex: 1 1 260px; margin-top: 0; }
+  .tl-compose > .row-inline { margin-top: 2px; }
+  .tl-ready > .cb-row { margin-top: 4px; }
+/* compound-box-css end */
 /* css-goals start */
   /* Goals (kit-90): the tabs, then the cards two across on the shell's grid; a card spans its columns, its
      running text keeps the measure */
@@ -1302,6 +1320,16 @@ try {
   #goals .goal-next { max-width: var(--measure); }
   #goals > #unassigned { margin-top: 12px; }
 /* css-goals end */
+/* next-move-css start */
+  /* a goal's next move (nextMoveLine): its own line in the well, red when the kit flagged it, muted when it waits on purpose */
+  .next-move { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; margin-top: 2px; padding: 8px 10px; border-radius: 6px; background: var(--well); }
+  .next-move .k { font-weight: 600; }
+  .next-move .who { color: var(--fg-2); }
+  .next-move .age { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .next-move.flag { background: color-mix(in srgb, var(--red) 8%, transparent); box-shadow: inset 2px 0 0 var(--red); }
+  .next-move.flag .age { color: var(--red-fg); font-weight: 500; }
+  .next-move.quiet { opacity: .75; }
+/* next-move-css end */
 /* css-overview start */
   /* Overview (kit-90): a header with the status pill at its far right, then the shell's ruled sections */
   /* the header is Overview's first content, inside its section, where the shell's first-child header rule
@@ -1373,6 +1401,20 @@ html.th-term #th-pane { flex: 1; min-height: 0; display: flex; flex-direction: c
 .term-hint:empty { display: none; }
 .term-hint kbd { font: 11px var(--mono); border: 1px solid var(--line-2); border-radius: 4px; padding: 0 4px; color: var(--fg-2); }
 /* term-css end */
+/* qt-tabs-css start */
+/* qt-tabs-css end */
+/* qt-feed-css start */
+/* qt-feed-css end */
+/* qt-bar-css start */
+/* qt-bar-css end */
+/* qt-question-css start */
+/* qt-question-css end */
+/* qt-asks-css start */
+/* qt-asks-css end */
+/* qt-subject-css start */
+/* qt-subject-css end */
+/* qt-stream-css start */
+/* qt-stream-css end */
 </style>
 </head>
 <body class="shell">
@@ -3403,7 +3445,7 @@ function secretsForm(q) {
     const p = posted.get(x.name);
     const key = `${q.id}:${x.name}`;
     const where = x.sink_type === 'stdin' ? `<div class="sink-cmd">Runs as you, with the value on its input:<pre>${esc(x.sink.slice('stdin:'.length))}</pre></div>` : `<span class="muted small">goes to ${esc(x.to || x.sink)}</span>`;
-    return `<div class="secret"><span class="sname"><code>${esc(x.name)}</code> ${x.sink_type === 'stdin' ? '' : where}</span>${x.sink_type === 'stdin' ? where : ''}${x.warning && !p ? `<span class="err small" role="note">${esc(x.warning)}</span>` : ''}${p ? '<span class="badge good">posted</span>' : x.kind === 'file' ? `<input type="file" data-secret="${esc(key)}"${sopsStore(x)} aria-label="${esc(x.name)}">` : `<textarea class="masked" rows="2" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-1p-ignore data-lpignore="true" data-form-type="other" data-secret="${esc(key)}"${sopsStore(x)} aria-label="${esc(x.name)}" placeholder="Paste the value (several lines are fine)"></textarea>`}</div>`;
+    return `<div class="secret"><span class="sname"><code>${esc(x.name)}</code> ${x.sink_type === 'stdin' ? '' : where}</span>${x.sink_type === 'stdin' ? where : ''}${x.warning && !p ? `<span class="err small" role="note">${esc(x.warning)}</span>` : ''}${p ? '<span class="badge good">posted</span>' : x.kind === 'file' ? compoundBox({ secret: 'file', field: `<input type="file" hidden data-secret="${esc(key)}"${sopsStore(x)} aria-label="${esc(x.name)}"><span class="cb-fname">${esc(SECRET_DRAFTS.get(key)?.name || 'None')}</span>` }) : compoundBox({ secret: 'text', field: `<textarea class="masked" rows="1" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-1p-ignore data-lpignore="true" data-form-type="other" data-secret="${esc(key)}"${sopsStore(x)} aria-label="${esc(x.name)}" placeholder="Paste the value (several lines are fine)"></textarea>` })}</div>`;
   }).join('')}<p class="meta">devteam doesn’t save what you post or show it to an agent: it goes from this page through your own process to the place named, and the log records only the name. Check where each one goes before you post.</p></div>`;
 }
 function keepSecretDrafts() {
@@ -3468,8 +3510,9 @@ function questionCard(q, o, reasonText, copy = false) {
   const notePh = goalAsk ? 'Notes for the planner: taken into account whatever you choose (needed to refine)' : list.length ? 'Add a note (optional), or your own answer' : 'Your answer';
   // the note takes dropped files on a card whose button posts an answer (not a goal approval; a secrets card
   // keeps its own note, below)
-  const note = `<textarea data-q="${esc(q.id)}" placeholder="${esc(notePh)}">${esc(drafts[q.id] || '')}</textarea>`;
-  const noteBox = goalAsk ? note : dropBox(`q:${q.id}`, note);
+  const note = `<textarea data-q="${esc(q.id)}" rows="1" placeholder="${esc(notePh)}">${esc(drafts[q.id] || '')}</textarea>`;
+  const answerBtn = `<button data-answer="${esc(q.id)}" ${goalAsk ? `data-goal-ask="${esc(q.goal)}"` : ''}${movedOff(q)}>${q.kind === 'owner-action' || goalAsk ? 'Send' : 'Answer'}</button>`;
+  const noteBox = compoundBox({ key: `q:${q.id}`, field: note, button: answerBtn, files: !goalAsk });
   return `
     <div class="card qcard ${kindCls}${q.rank?.top ? ' top' : ''}" id="${pre}q-${esc(q.id)}" data-qcard="${esc(q.id)}"${copy ? '' : subj('question', q.id, qplain(q.question, q.links))}>
       ${cardHead(KIND_ICON[q.kind] || 'circle-help', `${copy ? '' : nextChip(q)}<span class="badge ${q.kind === 'one-way-door' ? 'high' : q.kind === 'trust' ? 'good' : q.kind === 'owner-action' ? 'low' : 'medium'}">${esc(KIND_WORDS[q.kind] || words(q.kind))}</span>${q.goal_hold === 'park' ? '<span class="badge">its goal is parked</span>' : ''}`, { extra: (q.blocks || []).length ? `${q.class === 'incident-fix' ? 'about the incident' : 'holds up'} ${q.blocks.map((b) => (/^p-/.test(b) ? linkify(b) : tlink(b))).join(', ')}` : q.ticket ? `about ${tlink(q.ticket)}` : '', id: q.id, rows: [['Asked', esc(when(q.asked_at))], ...(q.class ? [['Kind', esc(q.class)]] : []), ...rankRow(q)] })}
@@ -3487,14 +3530,14 @@ function questionCard(q, o, reasonText, copy = false) {
       ${goalAsk ? (() => { const settled = (DATA.ooda.answered || []).filter((a) => a.goal === q.goal && a.kind !== 'goal-approval' && a.status === 'answered'); return settled.length ? `<div class="meta">Rests on your answers to: ${settled.map((a) => `${qlink(a.id, a.question)} (<b>${esc(a.answer)}</b>)`).join('; ')}</div>` : ''; })() : ''}
       ${isOa(q) ? oaSuggest(q) + oaRows(q, pre) : ''}
       ${(q.secrets || []).length ? `${secretsForm(q)}
-      <textarea data-q="${esc(q.id)}" placeholder="Add a note (optional)">${esc(drafts[q.id] || '')}</textarea>` : `${goalSuggest(q, list)}${list.length ? `<div class="choices" role="radiogroup" aria-label="Choices">${choiceHtml}</div>` : ''}
+      ${compoundBox({ field: `<textarea data-q="${esc(q.id)}" rows="1" placeholder="Add a note (optional)">${esc(drafts[q.id] || '')}</textarea>`, files: false })}` : `${goalSuggest(q, list)}${list.length ? `<div class="choices" role="radiogroup" aria-label="Choices">${choiceHtml}</div>` : ''}
       ${noteBox}`}
       ${goalAsk || ['owner-action', 'goal-definition'].includes(q.kind) ? '' : `<label class="rulebox"><input type="checkbox" data-rulebox="${esc(q.id)}"> Keep this answer as a standing rule for ${esc(scopeWords(q.rule_scope))}</label>`}
       ${next}
       ${q.default ? `<p class="meta">If you don’t answer${q.deadline ? ` by ${when(q.deadline)}` : ''}, the supervisor goes with: <b>${esc(q.default)}</b></p>` : ''}
       ${REFUSED.has(q.id) ? `<p class="err refused" data-refused="${esc(q.id)}"><span>Not saved: ${esc(REFUSED.get(q.id).reason)}</span><button class="ghost" data-dismiss-refused="${esc(q.id)}">Dismiss</button></p>` : ''}
       ${isOa(q) ? oaAnyway(q) : ''}
-      <div class="row-inline">${(q.secrets || []).length ? `<button data-post-secrets="${esc(q.id)}">Post</button>${q.sensor ? `<button class="ghost" data-dontuse="${esc(q.id)}">Don’t use this sensor</button>` : `<button class="ghost" data-reply="${esc(q.id)}">Reply</button><button class="ghost" data-cant="${esc(q.id)}">Can’t right now</button>`}` : `<button data-answer="${esc(q.id)}" ${goalAsk ? `data-goal-ask="${esc(q.goal)}"` : ''}${movedOff(q)}>${q.kind === 'owner-action' || goalAsk ? 'Send' : 'Answer'}</button>`}${talkPlanner(plannerOfQ(q))}<span class="err" id="e-${pre}${esc(q.id)}"></span></div>
+      <div class="row-inline">${(q.secrets || []).length ? `<button data-post-secrets="${esc(q.id)}">Post</button>${q.sensor ? `<button class="ghost" data-dontuse="${esc(q.id)}">Don’t use this sensor</button>` : `<button class="ghost" data-reply="${esc(q.id)}">Reply</button><button class="ghost" data-cant="${esc(q.id)}">Can’t right now</button>`}` : ''}${talkPlanner(plannerOfQ(q))}<span class="err" id="e-${pre}${esc(q.id)}"></span></div>
       ${why ? `<div class="meta">${why}</div>` : ''}
     </div>`;
 }
@@ -3646,7 +3689,7 @@ function answeredCard(q, { inPeek = false } = {}) {
     ${q.standing_rule ? `<div class="muted">Standing rule: ${esc(q.standing_rule)}</div>` : ''}
     ${q.kind === 'review' ? `<div class="meta"><a class="linkish" href="#review/${encodeURIComponent(q.id)}">See the review as you answered it</a>${q.result_status && !['verified', 'declined'].includes(q.result_status) ? ` <span class="badge high">${esc(q.result_status)}</span>` : ''}</div>` : ''}
     <div class="meta${q.channel === 'thread' && q.turn_thread ? ' from-thread' : ''}">${esc(how)}${q.channel === 'thread' && q.turn_thread ? `: <a class="linkish" href="#talk/${encodeURIComponent(q.turn_thread)}">${esc(q.turn_thread_title || 'a conversation with the supervisor')}</a>` : ''}${q.answered_at ? ` · ${when(q.answered_at)}` : ''}</div>
-    ${q.status === 'defaulted' && !inPeek ? `<div class="row-inline"><input type="text" data-overrule="${esc(q.id)}" placeholder="Your answer instead"><button class="ghost" data-overrule-send="${esc(q.id)}">Overrule</button><span class="err" id="e-${esc(q.id)}"></span></div>` : ''}
+    ${q.status === 'defaulted' && !inPeek ? `<div class="row-inline">${compoundBox({ key: `ov:${q.id}`, field: `<textarea data-overrule="${esc(q.id)}" rows="1" placeholder="Your answer instead"></textarea>`, button: `<button class="ghost" data-overrule-send="${esc(q.id)}">Overrule</button>` })}<span class="err" id="e-${esc(q.id)}"></span></div>` : ''}
   </div>`;
 }
 
@@ -3762,7 +3805,7 @@ function reviewCard(q, o, reasonText) {
       ${(q.links || []).length ? `<div class="links"><span class="muted small">Look at:</span>${q.links.map(linkOf).join('')}</div>` : ''}
       ${nextTime(q, cls)}
       <div class="row-inline"><button data-open-review="${esc(q.id)}" ${ok ? '' : 'disabled'}>Open the review</button><button class="ghost" data-decline-open="${esc(q.id)}">Send it back</button><span class="err" id="e-${esc(q.id)}"></span></div>
-      <div data-decline-form="${esc(q.id)}" ${declineOpen ? '' : 'hidden'}><textarea data-q="${esc(q.id)}" placeholder="What should change?">${esc(drafts[q.id] || '')}</textarea><div class="row-inline"><button class="ghost" data-decline="${esc(q.id)}">Send it back</button></div></div>
+      <div data-decline-form="${esc(q.id)}" ${declineOpen ? '' : 'hidden'}>${compoundBox({ field: `<textarea data-q="${esc(q.id)}" rows="1" placeholder="What should change?">${esc(drafts[q.id] || '')}</textarea>`, button: `<button class="ghost" data-decline="${esc(q.id)}">Send it back</button>`, files: false })}</div>
       ${why ? `<div class="meta">${why}</div>` : ''}
     </div>`;
 }
@@ -3983,7 +4026,7 @@ function renderReviewActions() {
     <button data-rv-answer disabled>Answer</button>
     <span class="rv-why" id="rv-why"></span>
     <button class="ghost" data-rv-decline-open ${RV.preview ? 'disabled' : ''}>Send it back</button>
-    <div id="rv-decline-form" hidden><textarea id="rv-decline-note" placeholder="What should change?"></textarea><button class="ghost" data-rv-decline style="margin-top:6px">Send it back with this note</button></div>
+    <div id="rv-decline-form" hidden>${compoundBox({ field: '<textarea id="rv-decline-note" rows="1" placeholder="What should change?"></textarea>', button: '<button class="ghost" data-rv-decline>Send it back with this note</button>', files: false })}</div>
     <span class="err" id="e-rv"></span>`;
   updateAnswerButton();
 }
@@ -4214,9 +4257,47 @@ function heartbeatDays(days) {
   return (Array.isArray(days) ? days : []).map((d) => ({ day: String(d?.starts_at ?? '').slice(0, 10), items: (Array.isArray(d?.items) ? d.items : []).map((i) => String(i?.words ?? '')), failed: !!d?.failed }));
 }
 /* goal-block end */
-// A held goal keeps its step; its label says the hold first.
+/* next-move-line start */
+// A goal's next move (next-move@1: the goal view's next_move) as one line: Next, who holds it (You for the
+// owner), its words (a link to its ref when the page has a place for it) and how long it has sat; red when
+// the kit flagged it (flag), muted when it waits on purpose (quiet). The page shows flag as the kit set it
+// and never works one out from the holder or the age. '' for no move.
+const NEXT_MOVE_WHO = { owner: 'You', supervisor: 'Supervisor', planner: 'Planner', worker: 'Worker', nobody: 'Nobody' };
+const NEXT_MOVE_FLAG = { owed: 'owed', stalled: 'stalled' };
+const NEXT_MOVE_HREF = { q: '#q/', m: '#thread/', ticket: '#ticket/', goal: '#goal/', o: '#observation/', t: '#talk/', a: '#act/' };
+// where a ref opens: the page's route for its kind, a PR's own https URL, or null (a chore, an unknown kind)
+function nextMoveHref(ref) {
+  if (!ref || typeof ref !== 'object') return null;
+  if (ref.kind === 'pr') return /^https:\/\//i.test(String(ref.url ?? '')) ? String(ref.url) : null;
+  const base = Object.hasOwn(NEXT_MOVE_HREF, String(ref.kind)) ? NEXT_MOVE_HREF[ref.kind] : null;
+  return base && ref.id != null && String(ref.id) !== '' ? `${base}${encodeURIComponent(String(ref.id))}` : null;
+}
+// how long since an ISO time: "12 min", "5 h" (under two days), "3 days"; '' when it doesn't parse
+function nextMoveAge(since, now = Date.now()) {
+  const t = Date.parse(String(since ?? ''));
+  if (!Number.isFinite(t)) return '';
+  const m = Math.max(0, Math.floor((now - t) / 60000));
+  return m < 60 ? `${m} min` : m < 2 * 1440 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} days`;
+}
+function nextMoveLine(mv, now = Date.now()) {
+  if (!mv || typeof mv !== 'object') return '';
+  const flag = mv.flag == null ? null : String(mv.flag), quiet = mv.quiet == null ? null : String(mv.quiet);
+  const holder = String(mv.holder ?? '');
+  const who = Object.hasOwn(NEXT_MOVE_WHO, holder) ? NEXT_MOVE_WHO[holder] : holder.replace(/^./, (c) => c.toUpperCase());
+  const href = nextMoveHref(mv.ref);
+  // a PR opens in a new tab: its attributes as one quoted piece, the form the opener check reads (as libGo)
+  const tab = mv.ref?.kind === 'pr' ? ' target="_blank" rel="noopener noreferrer"' : '';
+  const words = href ? `<a class="linkish" href="${esc(href)}"${tab}>${esc(mv.words)}</a>` : esc(mv.words);
+  const age = nextMoveAge(mv.since, now);
+  const was = flag && Object.hasOwn(NEXT_MOVE_FLAG, flag) ? `${NEXT_MOVE_FLAG[flag]} for ` : '';
+  return `<span class="next-move${flag ? ' flag' : quiet ? ' quiet' : ''}" data-flag="${esc(flag ?? '')}" data-quiet="${esc(quiet ?? '')}"><span class="k">Next</span> <span class="who">${esc(who)}</span> <span class="w">${words}</span>${age ? ` <span class="age">${esc(was + age)}</span>` : ''}</span>`;
+}
+/* next-move-line end */
+// A held goal keeps its step; its label says the hold first. A running goal's next line is its move
+// (nextMoveLine); a met or let-go goal keeps goalStateOf's own line.
 function goalState(g, R, openQs) {
-  const s = goalStateOf(g, R, openQs);
+  const own = goalStateOf(g, R, openQs);
+  const s = ['met', 'abandoned'].includes(g.status) ? own : { ...own, next: nextMoveLine(g.next_move) };
   const h = g.hold_view;
   if (!h || h.mode === 'run' || h.mode === 'let-go') return s;
   const st = holdState(h);
@@ -4227,40 +4308,35 @@ function goalState(g, R, openQs) {
 }
 function goalStateOf(g, R, openQs) {
   const ask = openQs.find((q) => q.kind === 'goal-approval' && q.goal === g.id);
-  const defQ = openQs.find((q) => q.kind === 'goal-definition');
   if (g.status === 'met') return { key: 'met', label: 'Met', tone: 'good', step: 5, next: 'The measure reached its target.' };
   if (g.status === 'abandoned') return { key: 'let-go', label: 'Let go', tone: '', step: 0, next: g.decision?.notes ? `You let it go: ${esc(g.decision.notes)}` : 'You let it go.' };
   if (g.status === 'ready' && g.at_target) {
-    // the measure is at its target: only you mark it met, here or by answering the supervisor's question
-    const a = g.at_target;
-    const unit = g.measure?.unit ? ` ${g.measure.unit}` : '';
-    const said = g.measure?.source === 'owner' ? `You said it is met (${esc(when(a.at))}), but it was never marked met.` : `The measure reads ${esc(a.value)}${esc(unit)} (${esc(when(a.at))}), its target.`;
-    return { key: 'at-target', label: 'Reached its target', tone: 'good', step: 4, next: `${said} ${a.question ? `<b>Waiting on you:</b> ${qlink(a.question, 'say whether it is met')}, or mark it met below.` : 'Mark it met below if you agree; the supervisor asks you in the Inbox too.'}` };
+    // the measure is at its target: only you mark it met, on its card or by answering the supervisor's question
+    return { key: 'at-target', label: 'Reached its target', tone: 'good', step: 4 };
   }
   if (g.status === 'ready') {
     const r = R.goals.find((x) => x.id === g.id);
     const feats = (r?.features || []).map((f) => R.features[f]).filter(Boolean);
-    if (!feats.length) return { key: 'planning', label: 'Planning the work', tone: 'low', step: 3, next: 'Approved. The supervisor is turning the design into features and tickets.' };
+    if (!feats.length) return { key: 'planning', label: 'Planning the work', tone: 'low', step: 3 };
     const left = feats.reduce((a, v) => a + v.points_left, 0);
     const unplanned = r?.unplanned || [];
-    if (!left && unplanned.length) return { key: 'planning', label: 'Planning the rest', tone: 'low', step: 3, next: `What was planned is built. Still without a plan: ${esc(unplanned.map((u) => u.text).join('; '))}.` };
+    if (!left && unplanned.length) return { key: 'planning', label: 'Planning the rest', tone: 'low', step: 3 };
     const ms = r?.milestones || [];
     const cur = ms.find((m) => m.status === 'current');
     const after = ms.filter((m) => m.status === 'later').length;
-    if (!left && cur && after) return { key: 'measuring', label: g.track === 'behind' ? `Milestone ${cur.n} built, behind` : `Milestone ${cur.n} built, measuring`, tone: g.track === 'behind' ? 'high' : 'good', step: 3, next: `${esc(cur.title)} is built; once the measure reaches ${esc(cur.target)}${esc(g.measure?.unit ? ` ${g.measure.unit}` : '')}, the next milestone is planned (${after} to go).` };
-    if (!left) return { key: 'measuring', label: g.track === 'behind' ? 'Built, measure behind' : 'Built, measuring', tone: g.track === 'behind' ? 'high' : 'good', step: 4, next: 'Everything planned is built; the measure decides when it is met.' };
-    const waiting = feats.reduce((a, v) => a + v.blocked_by_questions.length, 0);
-    return { key: 'building', label: `${cur && ms.length > 1 ? `Milestone ${cur.n} of ${ms.length}: ` : ''}${g.track === 'behind' ? 'being built, behind' : 'being built'}`.replace(/^b/, 'B'), tone: g.track === 'behind' ? 'high' : 'low', step: 3, next: waiting ? `<b>Waiting on ${waiting} answer${waiting > 1 ? 's' : ''} from you</b> in the Inbox.` : '' };
+    if (!left && cur && after) return { key: 'measuring', label: g.track === 'behind' ? `Milestone ${cur.n} built, behind` : `Milestone ${cur.n} built, measuring`, tone: g.track === 'behind' ? 'high' : 'good', step: 3 };
+    if (!left) return { key: 'measuring', label: g.track === 'behind' ? 'Built, measure behind' : 'Built, measuring', tone: g.track === 'behind' ? 'high' : 'good', step: 4 };
+    return { key: 'building', label: `${cur && ms.length > 1 ? `Milestone ${cur.n} of ${ms.length}: ` : ''}${g.track === 'behind' ? 'being built, behind' : 'being built'}`.replace(/^b/, 'B'), tone: g.track === 'behind' ? 'high' : 'low', step: 3 };
   }
-  if (ask) return { key: 'awaiting', label: 'Waiting for your approval', tone: 'medium', step: 2, ask, next: `<b>Waiting on you:</b> ${qlink(ask.id, 'review the design and decide')}.` };
-  if (g.decision?.verdict === 'refine') return { key: 'refining', label: 'Being reworked', tone: 'medium', step: 1, next: `The design is being reworked with your notes: “${esc(g.decision.notes || '')}”` };
-  if (g.check.definition.length) return { key: 'defining', label: 'Being defined', tone: 'medium', step: 0, next: defQ ? `<b>Waiting on you:</b> ${qlink(defQ.id, 'answer the open questions')}.` : `Still open: ${esc(g.check.definition.slice(0, 3).join('; '))}${g.check.definition.length > 3 ? '…' : ''}.` };
+  if (ask) return { key: 'awaiting', label: 'Waiting for your approval', tone: 'medium', step: 2, ask };
+  if (g.decision?.verdict === 'refine') return { key: 'refining', label: 'Being reworked', tone: 'medium', step: 1 };
+  if (g.check.definition.length) return { key: 'defining', label: 'Being defined', tone: 'medium', step: 0 };
   // only say "being designed" when someone is: a planner in flight for it, or design questions open
   const designing = planningFor(g).length || openQs.some((q) => q.goal === g.id);
   const after = (g.plan_after || []).map((d) => ({ ...d, g: (DATA.ooda.goals || []).find((x) => x.id === d.goal) })).filter((d) => d.g && (d.g.status || 'draft') === 'draft');
-  if (!designing && after.length) return { key: 'designing', label: 'Waiting on another goal', tone: '', step: 1, next: after.map((d) => `Its design waits for <a class="linkish" href="#goal/${encodeURIComponent(d.goal)}">${esc(d.g?.title || d.goal)}</a>’s: ${esc(d.reason)}`).join('<br>') };
-  if (!designing) return { key: 'designing', label: 'Waiting for a planner', tone: 'medium', step: 1, next: 'Fully defined, but nobody is designing it yet. The supervisor starts a planner when a slot is free (Health says when one is).' };
-  return { key: 'designing', label: 'Approach being designed', tone: '', step: 1, next: 'Fully defined. The supervisor is writing and reviewing the design; you’ll approve it in the Inbox.' };
+  if (!designing && after.length) return { key: 'designing', label: 'Waiting on another goal', tone: '', step: 1 };
+  if (!designing) return { key: 'designing', label: 'Waiting for a planner', tone: 'medium', step: 1 };
+  return { key: 'designing', label: 'Approach being designed', tone: '', step: 1 };
 }
 // Where a goal is: the work merged (fills the Built step) and the outcome reached (fills Met).
 function goalProgress(g, R) {
@@ -5921,7 +5997,7 @@ function impactBlock(g) {
   return `<b>${esc(cap(i.words))}</b> <span class="muted">(${esc(i.level)} of 4)</span>${i.rationale ? `<div>${linkify(i.rationale)}</div>` : ''}
     <div class="muted">${i.by === 'owner' ? 'You set it' : 'Judged by the supervisor'} ${esc(when(i.at))} · ${dlink(i.decision, 'the decision')} · <a class="linkish" href="#file?path=docs%2Fdevteam%2Fproject%2Fstrategy.md&amp;title=Strategy">the strategy</a>${i.rejudge ? ` · corrected (${esc(i.correction)}); the supervisor is judging it again` : ''}</div>
     <button class="ghost" data-correct="${esc(key)}">${i.by === 'owner' ? 'Change it' : 'Wrong?'}</button>
-    <div class="row-inline" hidden data-correct-form="${esc(key)}"><select data-impact="${esc(key)}" aria-label="What it is">${[4, 3, 2, 1].map((n) => `<option value="${n}"${n === i.level ? ' selected' : ''}>${n}: ${esc(DATA.ooda.impact_words[n])}</option>`).join('')}</select><input type="text" data-reason="${esc(key)}" placeholder="Why (the supervisor keeps it as a lesson)"><button class="ghost" data-correct-send="${esc(key)}">Send</button><span class="err" id="e-${esc(key)}"></span></div>`;
+    <div class="row-inline" hidden data-correct-form="${esc(key)}"><select data-impact="${esc(key)}" aria-label="What it is">${[4, 3, 2, 1].map((n) => `<option value="${n}"${n === i.level ? ' selected' : ''}>${n}: ${esc(DATA.ooda.impact_words[n])}</option>`).join('')}</select>${compoundBox({ field: `<textarea data-reason="${esc(key)}" rows="1" placeholder="Why (the supervisor keeps it as a lesson)"></textarea>`, button: `<button class="ghost" data-correct-send="${esc(key)}">Send</button>`, files: false })}<span class="err" id="e-${esc(key)}"></span></div>`;
 }
 /* goal-peek start */
 // The section cards under a goal's properties, and under Upkeep's (kit-90 spec §5): GOAL_PEEK names them
@@ -5968,6 +6044,14 @@ const recLast = (last) => (last ? `${recResult(last.status)} ${esc(last.at ? whe
 const REC_BIND = () => bindPageTables($('drawer-body'), redraw);
 const recBind = () => { if (!AFTER.includes(REC_BIND)) AFTER.push(REC_BIND); };
 const REC_BUILTIN = { retro: 'Retro', research: 'Research', 'kit-sync': 'Kit sync', sensors: 'Sensors' };
+// a built-in duty's Next: when it is due (next_due, else the older next_at), and a badge once it is due or
+// overdue, so a duty nothing forces still shows how late it is in Upkeep's Built in table
+const recBuiltinNext = (b) => {
+  const at = b.next_due ?? b.next_at;
+  const n = Number(b.overdue_days);
+  const badge = b.state === 'overdue' && Number.isFinite(n) ? ` <span class="badge high">overdue ${n} day${n === 1 ? '' : 's'}</span>` : b.state === 'due' ? ' <span class="badge medium">due</span>' : '';
+  return `${esc(at ? when(at) : '')}${badge}`;
+};
 const REC_PROPOSAL = { open: 'waiting on you', registering: 'you said Yes · being registered', stopping: 'you said Yes · being stopped' };
 // an open question, or a Yes not landed yet; an answered No lands nothing and is not listed
 const recProposals = () => recList('proposals').filter((x) => Object.hasOwn(REC_PROPOSAL, x.status));
@@ -6019,8 +6103,8 @@ const GOAL_PEEK_SECTIONS = {
     if (!bs.length) return '';
     recBind();
     return gpCard('builtin', psect('Built in', pageTable('upkeep:builtin', ['Job', 'Every', 'Last', 'Next'], bs.map((b) => ({
-      cells: [esc(recWord(REC_BUILTIN, b.name) ?? b.name), esc(recEvery({ every: b.every }, true)), esc(b.last_at ? when(b.last_at) : ''), esc(b.next_at ? when(b.next_at) : '')],
-      sort: [undefined, undefined, b.last_at ?? null, b.next_at ?? null],
+      cells: [esc(recWord(REC_BUILTIN, b.name) ?? b.name), esc(recEvery({ every: b.every }, true)), esc(b.last_at ? when(b.last_at) : ''), recBuiltinNext(b)],
+      sort: [undefined, undefined, b.last_at ?? null, b.next_due ?? b.next_at ?? null],
       open: `builtin/${encodeURIComponent(b.name)}`,
     })))));
   },
@@ -6140,7 +6224,7 @@ function openBuiltin(name) {
   showDrawer(`<h2 id="drawer-title">${esc(recWord(REC_BUILTIN, b.name) ?? b.name)}</h2>
     ${attrs({ id: `builtin.${name}`, idTip: 'The kit’s own name for it.', noRecord: true, kind: 'builtin', front: front.map((r) => [r[0], r, true]), computed: [
       ['Last', esc(b.last_at ? when(b.last_at) : '')],
-      ['Next', esc(b.next_at ? when(b.next_at) : ''), 'When it next comes due.'],
+      ['Next', recBuiltinNext(b), 'When it next comes due.'],
     ] })}`);
 }
 function renderJobs() {
@@ -6170,8 +6254,8 @@ function renderJobs() {
     open: jobOpen(e),
   })));
   const builtinBody = pageTable('jobs:builtin', ['Job', 'Every', 'Last', 'Next'], bs.map((b) => ({
-    cells: [esc(recWord(REC_BUILTIN, b.name) ?? b.name), esc(recEvery({ every: b.every }, true)), esc(b.last_at ? when(b.last_at) : ''), esc(b.next_at ? when(b.next_at) : '')],
-    sort: [undefined, undefined, b.last_at ?? null, b.next_at ?? null],
+    cells: [esc(recWord(REC_BUILTIN, b.name) ?? b.name), esc(recEvery({ every: b.every }, true)), esc(b.last_at ? when(b.last_at) : ''), recBuiltinNext(b)],
+    sort: [undefined, undefined, b.last_at ?? null, b.next_due ?? b.next_at ?? null],
     open: `builtin/${encodeURIComponent(b.name)}`,
   })));
   const proposalsBody = pageTable('jobs:proposals', ['Proposed job', 'Status', 'Asked'], ps.map((x) => ({
@@ -7639,7 +7723,7 @@ window.addEventListener('click', (e) => {
 window.addEventListener('keydown', (e) => {
   if (avStep.looks() || !avStep.bared()) return;
   const grip = /^Arrow(Up|Down)$/.test(e.key) && e.target.closest?.('[data-goal-grip]');
-  const reopen = e.key === 'Enter' && e.shiftKey && e.target.id === 'tl-c-text' && TL.threads.find((t) => t.id === TL.open)?.status === 'resolved';
+  const reopen = e.key === 'Enter' && sendKey(e) && e.target.id === 'tl-c-text' && TL.threads.find((t) => t.id === TL.open)?.status === 'resolved';
   if (grip || reopen) avStep.stop(e);
 }, true);
 /* avStep end */
@@ -8385,8 +8469,6 @@ function pillsHtml(key) {
     return `<span class="att-pill${p.state === 'refused' ? ' refused' : ''}" data-pill-state="${esc(p.state)}" data-pill-id="${esc(p.id)}"><i class="${fileIcon(p.name)}" aria-hidden="true"></i><span class="pill-name" title="${esc(name)}">${esc(name)}</span><span class="pill-size">${esc(fileSize(p.size))}</span>${p.state === 'up' ? '<span class="pill-up">uploading…</span>' : ''}<button type="button" data-pill-remove aria-label="Remove ${esc(name)}">×</button>${p.state === 'refused' ? `<span class="pill-why">${esc(p.why)}</span>` : ''}</span>`;
   }).join('');
 }
-// A box: the textarea, then its pills under it, inside one border.
-const dropBox = (key, textareaHtml) => `<div class="dropbox" data-drop="${esc(key)}">${textareaHtml}<div class="pills">${pillsHtml(key)}</div></div>`;
 function drawPills(key) {
   const html = pillsHtml(key);
   for (const b of document.querySelectorAll('.dropbox[data-drop]')) {
@@ -8468,7 +8550,8 @@ function addFiles(key, files) {
   drawPills(key);
 }
 const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
-const dropOf = (e) => e.target?.closest?.('.dropbox[data-drop]') ?? null;
+// a secret's box (kit-711) takes a drag too: its drop is read into its field (secretRead), never uploaded
+const dropOf = (e) => e.target?.closest?.('.dropbox[data-drop], .cbox[data-cb-secret]') ?? null;
 for (const kind of ['dragenter', 'dragover']) {
   document.addEventListener(kind, (e) => {
     if (!hasFiles(e)) return;
@@ -8484,6 +8567,8 @@ document.addEventListener('drop', (e) => {
   if (!hasFiles(e)) return;
   // a file dropped anywhere is held, so the browser never opens it in place of the dashboard
   e.preventDefault();
+  const secret = e.target?.closest?.('.cbox[data-cb-secret]');
+  if (secret) { const file = e.dataTransfer.files?.[0]; if (file) secretRead(secret, file); return; }
   const b = dropOf(e);
   if (b && b.dataset.drop) addFiles(b.dataset.drop, [...(e.dataTransfer.files || [])]);
 });
@@ -8695,6 +8780,110 @@ const uploadRouted = () => { if (AV?.upload) uploadClose(); };
 window.addEventListener('popstate', uploadRouted, true);
 window.addEventListener('hashchange', uploadRouted, true);
 /* attachments end */
+/* compound-box start */
+// The one box every owner text field is drawn in (kit-711; design question-threads.md, The text box): one border
+// holding the field, kit-171's pills (a box that takes files) and a bottom row with the paperclip and the send key's
+// hint; the field's main button sits outside it, to its right, bottom-aligned. A box that takes files is still
+// .dropbox[data-drop=key], so drawPills, moveAttach and the drop listener find it. A secret's box is marked
+// data-cb-secret (never data-secret, which stays the field's) and takes no files: its file is read into the field.
+const MAC = /Mac|iPhone|iPad|iPod/.test(navigator.platform || '') || /Mac OS X|iPhone|iPad/.test(navigator.userAgent || '');
+const SEND_HINT = MAC ? '⌘↵ to send' : 'Ctrl+↵ to send';
+function compoundBox({ key = '', field, button = '', files = true, secret = null }) {
+  const take = files && !secret;
+  const clip = take || secret ? `<button type="button" class="ghost icon-btn" data-cb-clip="${esc(key || secret || 'files')}" aria-label="Attach files" title="Attach files"><i class="icon-paperclip" aria-hidden="true"></i></button>` : '';
+  // a file secret's own input[data-secret] is its chooser
+  const chooser = take ? '<input type="file" multiple hidden data-cb-file>' : secret === 'text' ? '<input type="file" hidden data-cb-file>' : '';
+  return `<div class="cb-row"><div class="dropbox cbox"${take ? ` data-drop="${esc(key)}"` : ''}${secret ? ` data-cb-secret="${esc(secret)}"` : ''}>${field}${take ? `<div class="pills">${pillsHtml(key)}</div>` : ''}<div class="cbar">${clip}${chooser}<span class="cb-hint" title="${MAC ? 'Cmd' : 'Ctrl'}+Enter sends; Enter adds a line">${SEND_HINT}</span></div></div>${button}</div>`;
+}
+// A box's height follows its text: one line (34 px) empty, at most 160 px, then it scrolls inside. A hidden box
+// (scrollHeight 0) is left as it is: it gets its height when it shows. The scrolled containers above it keep their
+// place while it is measured at height auto.
+// The cap is the box's max-height (160 px, compound-box-css).
+const CB_MIN = 34;
+function cbGrow(t) {
+  if (!t.scrollHeight) return;
+  const kept = [];
+  for (let x = t.parentElement; x; x = x.parentElement) if (x.scrollTop) kept.push([x, x.scrollTop]);
+  const y = window.scrollY;
+  t.style.height = 'auto';
+  const full = t.scrollHeight, cap = parseFloat(getComputedStyle(t).maxHeight) || Infinity;
+  t.style.height = `${Math.min(cap, Math.max(CB_MIN, full))}px`;
+  const ov = full > cap ? 'auto' : 'hidden';
+  if (t.style.overflowY !== ov) t.style.overflowY = ov;
+  for (const [x, top] of kept) if (x.scrollTop !== top) x.scrollTop = top;
+  if (window.scrollY !== y) window.scrollTo(window.scrollX, y);
+}
+document.addEventListener('input', (e) => { if (e.target.matches?.('.cbox textarea')) cbGrow(e.target); });
+// After a draw: a box added (a redraw putting a draft back, a card built, a peek drawn) or shown (a hidden or open
+// change on what holds one) grows once, on the next frame. A record that touches no box (the terminal's rows,
+// presence, a poll's other writes) costs one matches/querySelector and no layout.
+const CB_DUE = new Set();
+let CB_FRAME = 0;
+const cbDue = (el) => { for (const t of el.matches('.cbox') ? el.querySelectorAll('textarea') : el.querySelectorAll('.cbox textarea')) CB_DUE.add(t); };
+new MutationObserver((recs) => {
+  for (const r of recs) {
+    if (r.type === 'attributes') { if (r.target.querySelector?.('.cbox')) cbDue(r.target); continue; }
+    for (const n of r.addedNodes) if (n.nodeType === 1 && (n.matches('.cbox') || n.querySelector('.cbox'))) cbDue(n);
+  }
+  if (CB_DUE.size && !CB_FRAME) CB_FRAME = requestAnimationFrame(() => {
+    CB_FRAME = 0;
+    const due = [...CB_DUE];
+    CB_DUE.clear();
+    for (const t of due) if (t.isConnected) cbGrow(t);
+  });
+}).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'open'] });
+// The paperclip opens its box's own chooser. What is chosen goes to kit-171's addFiles under the box's key, or, in
+// a secret's box, is read into the field (secretRead). At View, the chooser's click in a box that takes files is a
+// write (VIEW_WRITES: .dropbox[data-drop] input), stopped with the toast; a secret's box opens it, as typing does.
+document.addEventListener('click', (e) => {
+  const clip = e.target.closest?.('[data-cb-clip]');
+  if (!clip) return;
+  clip.closest('.cbox')?.querySelector('input[data-cb-file], input[type=file][data-secret]')?.click();
+});
+document.addEventListener('change', (e) => {
+  const f = e.target;
+  if (!f.matches?.('.cbox input[data-cb-file]')) return;
+  const box = f.closest('.cbox'), files = [...(f.files || [])];
+  if (box.dataset.cbSecret) { if (files[0]) secretRead(box, files[0]); } else if (box.dataset.drop && files.length) addFiles(box.dataset.drop, files);
+  f.value = '';
+});
+// A secret's file goes into its field in the browser, never uploaded: a text secret takes the file's text, a file
+// secret's input the file itself (as restoreSecretDrafts gives it back), each with the event typing or choosing fires.
+async function secretRead(box, file) {
+  if (box.dataset.cbSecret === 'file') {
+    const el = box.querySelector('input[type=file][data-secret]');
+    if (!el) return;
+    const dt = new DataTransfer();
+    dt.items.add(file);
+    el.files = dt.files;
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    return;
+  }
+  const was = box.querySelector('textarea[data-secret]');
+  if (!was) return;
+  const name = was.dataset.secret, text = await file.text();
+  // a redraw while it was read put a new field in its place
+  const el = was.isConnected ? was : document.querySelector(`textarea[data-secret="${CSS.escape(name)}"]`);
+  if (!el) return;
+  el.value = text;
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+}
+// A paste that carries a file, in a secret's box, is read in; any other paste is the browser's.
+document.addEventListener('paste', (e) => {
+  const box = e.target.closest?.('.cbox[data-cb-secret]');
+  const file = e.clipboardData?.files?.[0];
+  if (!box || !file) return;
+  e.preventDefault();
+  secretRead(box, file);
+});
+// a file secret's box names the file chosen, or None
+document.addEventListener('change', (e) => {
+  const f = e.target;
+  if (!f.matches?.('.cbox[data-cb-secret="file"] input[type=file][data-secret]')) return;
+  const n = f.closest('.cbox').querySelector('.cb-fname');
+  if (n) n.textContent = f.files?.[0]?.name || 'None';
+});
+/* compound-box end */
 const seenHash = (id) => (DATA?.questions || []).find((x) => x.id === id)?.hash;
 // Once an answer is saved the card says so at once; the next refresh removes it.
 const ANSWERED = new Map();
@@ -9671,6 +9860,24 @@ function viewOnly(level) {
 }
 if (VIEWER) fetch('/api/hello', { cache: 'no-store' }).then((r) => r.json()).then((j) => viewOnly(j.level ?? null)).catch(() => {});
 /* viewOnly end */
+function inboxFill(d, o) {
+  const reasonText = Object.fromEntries((o.reasons || []).map((r) => [r.id, r.means]));
+  // only the lessons the supervisor sent you: the rest are about how the agents work, and its own to keep
+  const cands = o.knowledge.filter(ownerLesson);
+  const goalCards = cands.map((k) => `
+    <div class="card qcard trust"${subj('lesson', k.id, k.plain || k.statement)}>
+      ${cardHead('lightbulb', '<span class="badge good">Lesson to keep?</span>', { extra: `applies to ${esc(scopeWords(k.scope))}`, id: k.id, rows: [['Proposed', esc(when(k.created_at))], ['By', esc(who(k.created_by))]] })}
+      <h4 data-plain>${k.plain ? esc(k.plain) : linkify(k.statement)}</h4>
+      ${k.plain ? `<details data-technical><summary>The technical wording</summary><p>${linkify(k.statement)}</p></details>` : ''}
+      <p class="ctx">${esc(cap(who(k.created_by)))} proposes this as a ${esc(k.kind)}${k.confidence != null ? `, ${Math.round(k.confidence * 100)}% sure` : ''}, ${(k.evidence || []).length ? `based on ${k.evidence.map((e) => linkify(e)).join(', ')}` : 'with no evidence recorded'}. Kept, it goes into the instructions of every agent it applies to.</p>
+      ${compoundBox({ field: `<textarea data-know-note="${esc(k.id)}" rows="1" maxlength="600" placeholder="Add a note to refine it (optional): it goes with the lesson into every prompt">${esc(drafts[`know:${k.id}`] || '')}</textarea>`, files: false })}
+      <div class="row-inline"><button data-know="${esc(k.id)}" data-status="accepted">Keep it</button><button class="ghost" data-know="${esc(k.id)}" data-status="retired">Retire it</button><span class="err" id="e-${esc(k.id)}"></span></div>
+    </div>`).join('');
+  // questions first, in the kit's order (the first is the next best step); lessons to keep after them
+  $('questions').innerHTML = (d.questions.length ? d.questions.map((q) => questionCard(q, o, reasonText)).join('') : cands.length ? '' : empty('None')) + goalCards;
+  $('answered-sum').textContent = `Answered (${o.answered.length})`;
+  $('answered').innerHTML = o.answered.length ? o.answered.map((q) => answeredCard(q)).join('') : empty('None');
+}
 function render(d) {
   DATA = d;
   const focus = focusMark();
@@ -9710,21 +9917,9 @@ function render(d) {
   document.querySelectorAll('textarea[data-q]').forEach((t) => { if (!layerField(t)) drafts[t.dataset.q] = t.value; });
   document.querySelectorAll('textarea[data-know-note]').forEach((t) => { drafts[`know:${t.dataset.knowNote}`] = t.value; });
   keepSecretDrafts();
-  const kept = [...document.querySelectorAll('input[data-reason], input[data-overrule]')].filter((el) => !layerField(el)).map((el) => [el.dataset.reason ? `input[data-reason="${el.dataset.reason}"]` : `input[data-overrule="${el.dataset.overrule}"]`, el.value]);
+  const kept = [...document.querySelectorAll('textarea[data-reason], textarea[data-overrule]')].filter((el) => !layerField(el)).map((el) => [el.dataset.reason ? `textarea[data-reason="${el.dataset.reason}"]` : `textarea[data-overrule="${el.dataset.overrule}"]`, el.value]);
   const keptChecks = [...document.querySelectorAll('input[data-rulebox]:checked, input[data-auto]:checked')].filter((el) => !layerField(el) && !el.closest('#drawer')).map((el) => el.dataset.rulebox ? `input[data-rulebox="${el.dataset.rulebox}"]` : `input[data-auto="${el.dataset.auto}"][value="${el.value}"]`);
   const openForms = [...document.querySelectorAll('[data-correct-form]')].filter((f) => !f.hidden).map((f) => f.dataset.correctForm);
-  const reasonText = Object.fromEntries((o.reasons || []).map((r) => [r.id, r.means]));
-  // only the lessons the supervisor sent you: the rest are about how the agents work, and its own to keep
-  const cands = o.knowledge.filter(ownerLesson);
-  const goalCards = cands.map((k) => `
-    <div class="card qcard trust"${subj('lesson', k.id, k.plain || k.statement)}>
-      ${cardHead('lightbulb', '<span class="badge good">Lesson to keep?</span>', { extra: `applies to ${esc(scopeWords(k.scope))}`, id: k.id, rows: [['Proposed', esc(when(k.created_at))], ['By', esc(who(k.created_by))]] })}
-      <h4 data-plain>${k.plain ? esc(k.plain) : linkify(k.statement)}</h4>
-      ${k.plain ? `<details data-technical><summary>The technical wording</summary><p>${linkify(k.statement)}</p></details>` : ''}
-      <p class="ctx">${esc(cap(who(k.created_by)))} proposes this as a ${esc(k.kind)}${k.confidence != null ? `, ${Math.round(k.confidence * 100)}% sure` : ''}, ${(k.evidence || []).length ? `based on ${k.evidence.map((e) => linkify(e)).join(', ')}` : 'with no evidence recorded'}. Kept, it goes into the instructions of every agent it applies to.</p>
-      <textarea data-know-note="${esc(k.id)}" rows="1" maxlength="600" placeholder="Add a note to refine it (optional): it goes with the lesson into every prompt">${esc(drafts[`know:${k.id}`] || '')}</textarea>
-      <div class="row-inline"><button data-know="${esc(k.id)}" data-status="accepted">Keep it</button><button class="ghost" data-know="${esc(k.id)}" data-status="retired">Retire it</button><span class="err" id="e-${esc(k.id)}"></span></div>
-    </div>`).join('');
   // kept while a thread's copy still says open: a read of the threads begun before the answer can land after this
   for (const qid of [...ANSWERED.keys()]) if (!d.questions.some((q) => q.id === qid) && !TL.threads.some((t) => t.questions?.some((q) => q.id === qid && q.status === 'open'))) ANSWERED.delete(qid);
   // a refusal goes with its question: once it is open in neither the Inbox nor a thread
@@ -9732,10 +9927,7 @@ function render(d) {
   for (const qid of [...NOT_DONE.keys()]) if (!d.questions.some((q) => q.id === qid)) NOT_DONE.delete(qid);
   for (const qid of [...REFUSED.keys()]) if (!d.questions.some((q) => q.id === qid) && !TL.threads.some((t) => t.questions?.some((q) => q.id === qid && q.status === 'open'))) REFUSED.delete(qid);
   d = { ...d, questions: d.questions.filter((q) => !ANSWERED.has(q.id)) };
-  // questions first, in the kit's order (the first is the next best step); lessons to keep after them
-  $('questions').innerHTML = (d.questions.length ? d.questions.map((q) => questionCard(q, o, reasonText)).join('') : cands.length ? '' : empty('None')) + goalCards;
-  $('answered-sum').textContent = `Answered (${o.answered.length})`;
-  $('answered').innerHTML = o.answered.length ? o.answered.map((q) => answeredCard(q)).join('') : empty('None');
+  inboxFill(d, o);
 
   renderOoda(o);
   renderMonitoring(d);
@@ -10592,7 +10784,7 @@ function tArtFpNow(s) {
 }
 const tlCardFrame = () => `<div class="tl-head"><span class="tl-title" id="tl-c-title"></span><span class="grow"></span><span id="tl-c-acts"></span><button type="button" class="ghost" data-tl-close aria-label="Close">×</button></div>
   <div id="tl-c-ready"></div><div id="tl-c-ask"></div><div id="tl-c-ctx"></div><div class="tl-turns" id="tl-c-turns"></div><div class="small muted"><span id="tl-c-spin" aria-hidden="true" hidden style="display:inline-block;width:10px;height:10px;margin-right:6px;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;vertical-align:-1px;animation:spin .9s linear infinite"></span><span id="tl-c-state" role="status" aria-live="polite"></span></div>
-  <div class="tl-compose">${dropBox('', '<textarea id="tl-c-text" rows="2" placeholder="Message"></textarea>')}<div class="row-inline"><span class="small dim" id="tl-c-bytes"></span><span class="grow"></span><span class="err" id="e-tl"></span><button type="button" data-tl-send>Send</button></div></div>`;
+  <div class="tl-compose">${compoundBox({ key: '', field: '<textarea id="tl-c-text" rows="1" placeholder="Message"></textarea>', button: '<button type="button" data-tl-send>Send</button>' })}<div class="row-inline"><span class="small dim" id="tl-c-bytes"></span><span class="grow"></span><span class="err" id="e-tl"></span></div></div>`;
 // The subject as one tight line (an icon, its name, where it is), opening to what was captured.
 // Every value escaped: a subject's text is data, the log's (or, in a later kit's viewers, the page's).
 function tlCtx(s, title, note) {
@@ -11232,31 +11424,43 @@ function tlSend() {
   });
 }
 document.addEventListener('input', (e) => { if (e.target.id !== 'tl-c-text') return; tlDraftSet(tlEl('tl-card').dataset.key, e.target.value); tlBytes(); });
-// Shift+Enter submits the box being edited, Enter is a new line: the one rule in every box that has a
-// submit. A box without one is left alone, so its Shift+Enter is a new line too.
+/* th-keys start */
+// Ctrl+Enter (Cmd+Enter on a Mac) presses the main button of the box being edited; Enter and Shift+Enter
+// are new lines. A box with no button is left alone, so its Enter is a new line too.
+function sendKey(e) {
+  return e.key === 'Enter' && (MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) && !e.shiftKey && !e.altKey && !e.isComposing && e.keyCode !== 229;
+}
 function submitOf(el) {
-  if (el?.id === 'tl-c-text') return tlSend;
+  const click = (btn) => (btn ? () => btn.click() : null);
+  if (el?.id === 'tl-c-text') return click(document.querySelector('[data-tl-send]'));
+  if (el?.id === 'tl-outcome') return click(document.querySelector('[data-tl-resolve-go]'));
+  if (el?.id === 'rv-decline-note') return click(document.querySelector('[data-rv-decline]'));
+  if (el?.matches?.('textarea[data-overrule]')) return click(document.querySelector(`[data-overrule-send="${CSS.escape(el.dataset.overrule)}"]`));
+  if (el?.matches?.('textarea[data-reason]')) return click(el.closest('[data-correct-form]')?.querySelector('[data-correct-send]'));
+  if (el?.matches?.('textarea[data-know-note]')) return click(document.querySelector(`[data-know="${CSS.escape(el.dataset.knowNote)}"][data-status="accepted"]`));
+  const card = el?.closest?.('[data-qcard]');
+  if (el?.matches?.('textarea[data-secret]')) return click(card?.querySelector('[data-post-secrets]'));
   if (!el?.matches?.('textarea[data-q]')) return null;
   // a question card's box presses its card's own button, as a click would: Answer posts the pick and
-  // the words, a review's note is sent back, a secret card's is its Reply, a sensor's has none
-  const card = el.closest('[data-qcard]');
-  const btn = el.closest('[data-decline-form]')?.querySelector('[data-decline]') ?? card?.querySelector('[data-answer]') ?? card?.querySelector('[data-reply]');
-  return btn ? () => btn.click() : null;
+  // the words, a review's note is sent back, a secrets card's is its Reply, a sensor's has none
+  if (card?.querySelector('[data-post-secrets]')) return click(card.querySelector('[data-reply]'));
+  return click(el.closest('[data-decline-form]')?.querySelector('[data-decline]') ?? card?.querySelector('[data-answer]') ?? card?.querySelector('[data-reply]'));
 }
 document.addEventListener('keydown', (e) => {
   // 229: the Enter that ends an IME's composition, as Safari reports it after compositionend
-  if (e.key !== 'Enter' || !e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || e.isComposing || e.keyCode === 229) return;
+  if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
   const go = submitOf(e.target);
   if (!go) return;
-  e.preventDefault();
   // held down, the key repeats: the first press submits, the rest only keep the newline out
-  if (!e.repeat) go();
+  if (sendKey(e)) { e.preventDefault(); if (!e.repeat) go(); }
+  else if (e.ctrlKey || e.metaKey) e.preventDefault();
 });
+/* th-keys end */
 document.addEventListener('click', (e) => {
   const t = TL.open ? TL.threads.find((x) => x.id === TL.open) : null;
   if (e.target.closest('[data-tl-resolve]')) { TL.resolving = true; return void tlDraw(); }
   if (e.target.closest('[data-tl-resolve-cancel]')) { TL.resolving = false; return void tlDraw(); }
-  if (t && e.target.closest('[data-tl-resolve-go]')) return void tlAct('thread-resolve', { id: t.id, outcome: tlEl('tl-outcome')?.value.trim() || undefined });
+  if (t && e.target.closest('[data-tl-resolve-go]')) return void tlResolve(t);
   const accept = t && e.target.closest('[data-tl-accept]');
   if (accept && accept.closest('.tl-addr')) return void tlAct(t.check === 'addressed' ? 'thread-accept-addressed' : 'thread-accept', { id: t.id, at: TL.drawnAt[t.id] });
   if (accept) return void tlAct('thread-accept', { id: t.id, at: t.ready?.at });
@@ -11413,6 +11617,7 @@ function thListHtml() {
     : empty('None');
   return `<div id="ask-threads"></div>${seg}${tabPanel({ panel: 'th-list', tabs: thfTabs, selected: which }, body)}`;
 }
+/* th-tab-wiring start */
 // The Inbox tab (kit-100 spec §2.2), first: its count is the Inbox's (red, by a page rule: not `waiting`); its pane
 // is empty, since #th-inbox, which render() fills, is shown by thDraw, so a throw here can't hide the Inbox. In the
 // /view/ tab (no Inbox data, no render()) the pane is one line to the dashboard's Inbox; the count is hello's (kit-100 spec §2.8).
@@ -11483,6 +11688,7 @@ bindTabBar($('th-pane'), { onSelect: (id) => { thSync(); if ((id === 'open' || i
 // Choosing a tab is a Threads change (kit-100 spec §2.2): Inbox gives th=inbox, Threads th=open; an in-panel t is
 // dropped either way (thGo keeps a floating one).
 bindTabBar($('th-tabs'), { onSelect: (id) => { thSync(); const at = TH.th === 'inbox' || isTermTab(TH.th) ? TH.th : 'threads'; if (id !== at) thGo({ th: id === 'threads' ? 'open' : id, focus: 'tab' }); } });
+/* th-tab-wiring end */
 // The page head in force: the entry's own, or under a link head (a peek, the viewer, a preview, a review,
 // talk/) the page head under it, history.state.page.
 function thHead() {
@@ -11804,14 +12010,43 @@ const tlOpenWarn = (t) => { const n = t.questions.filter((q) => q.status === 'op
 // The supervisor's proposal: one click accepts it; Not yet is a turn, which clears it.
 const tlReady = (t) => `<div class="tl-ready">Ready to resolve: <b>${esc(t.ready.outcome)}</b>${tlOpenWarn(t)}<div class="row-inline"><button type="button" data-tl-accept>Resolve</button><button type="button" class="ghost" data-tl-notyet>Not yet</button></div></div>`;
 // Resolving: an optional line for how it ended.
-const tlResolveForm = (t) => `<div class="tl-ready"><input type="text" id="tl-outcome" maxlength="300" placeholder="How it ended, in a line (optional)">${tlOpenWarn(t)}<div class="row-inline"><button type="button" data-tl-resolve-go>Resolve</button><button type="button" class="ghost" data-tl-resolve-cancel>Cancel</button></div></div>`;
+const tlResolveForm = (t) => `<div class="tl-ready">${compoundBox({ key: `res:${t.id}`, field: '<textarea id="tl-outcome" rows="1" maxlength="300" placeholder="How it ended, in a line (optional)"></textarea>', button: '<button type="button" data-tl-resolve-go>Resolve</button>' })}${tlOpenWarn(t)}<div class="row-inline"><button type="button" class="ghost" data-tl-resolve-cancel>Cancel</button></div></div>`;
+// The outcome as the server takes it (lineOk: one line, at most 300 bytes): newlines to one space, trimmed, then cut
+// to 300 bytes of UTF-8 at a letter's boundary, so a multi-byte outcome under maxlength is never refused.
+function cutOutcome(s) {
+  const enc = new TextEncoder();
+  let n = 0, out = '';
+  for (const c of String(s ?? '').replace(/[\r\n]+/g, ' ').trim()) {
+    n += enc.encode(c).length;
+    if (n > 300) break;
+    out += c;
+  }
+  return out.trim();
+}
+// Resolve: with files in the box, they go first as the owner's turn (thread-resolve takes none; ruling
+// m-20261130-011910780), and the thread is resolved only once the server took that turn. A refused turn resolves
+// nothing: the form opens again with what was typed and the files.
+async function tlResolve(t) {
+  const key = `res:${t.id}`, typed = tlEl('tl-outcome')?.value ?? '', outcome = cutOutcome(typed);
+  const s = sendable(key);
+  if (s.why) { const err = tlEl('e-tl'); if (err) err.textContent = s.why; return; }
+  if (!s.files.length) return void tlAct('thread-resolve', { id: t.id, outcome: outcome || undefined });
+  const taken = takeAttach(key);
+  const ok = await tlAct('thread-say', { id: t.id, text: outcome || filesWords(s.files.length), files: s.files });
+  if (ok) return void tlAct('thread-resolve', { id: t.id, outcome: outcome || undefined });
+  TL.resolving = true;
+  tlDraw();
+  const f = tlEl('tl-outcome');
+  if (f) f.value = typed;
+  putAttach(key, taken);
+}
 // One request at a time, as a send is: a double click resolves (or says Not yet) once.
 function tlAct(action, body) {
   const err = tlEl('e-tl');
   const t = TL.threads.find((x) => x.id === body.id);
   // Not yet is a turn like any other; resolve, accept and reopen change the thread's status
   const status = { 'thread-resolve': 'resolved', 'thread-accept': 'resolved', 'thread-accept-addressed': 'resolved', 'thread-reopen': 'open' }[action] ?? null;
-  const p = status ? { thread: body.id, real: body.id, status, confirmed: false } : { thread: body.id, real: body.id, turn: tPendingTurn(body.text, new Date().toISOString()), had: t ? tHad(t, body.text) : 0, confirmed: false };
+  const p = status ? { thread: body.id, real: body.id, status, confirmed: false } : { thread: body.id, real: body.id, turn: tPendingTurn(body.text, new Date().toISOString(), body.files), had: t ? tHad(t, body.text) : 0, confirmed: false };
   const wasOpen = TL.open;
   // a thread still being started has no name to act on yet
   if (!t || String(t.id).startsWith('pending-')) return Promise.resolve(false);
@@ -12044,6 +12279,20 @@ window.addEventListener('message', (e) => {
   }
 });
 /* threads-layer end */
+/* qt-tabs start */
+/* qt-tabs end */
+/* qt-feed start */
+/* qt-feed end */
+/* qt-bar start */
+/* qt-bar end */
+/* qt-question start */
+/* qt-question end */
+/* qt-asks start */
+/* qt-asks end */
+/* qt-subject start */
+/* qt-subject end */
+/* qt-stream start */
+/* qt-stream end */
 /* term-js start */
 // ---- the Supervisor and Shell tabs (kit-614; terminal@1, test/contracts/terminal.md) ----
 // A snapshot relay: the screen is read from GET /api/term/<which>/screen while its tab is on screen, drawn with
@@ -12626,6 +12875,7 @@ document.addEventListener('input', (e) => {
   for (const o of document.querySelectorAll(`textarea[data-q="${CSS.escape(t.dataset.q)}"]`)) if (o !== t && !layerField(o)) o.value = t.value;
 });
 
+/* answer-clicks start */
 document.addEventListener('click', async (ev) => {
   const hb = ev.target.closest('[data-hold-id]');
   if (hb) {
@@ -12915,14 +13165,19 @@ document.addEventListener('click', async (ev) => {
   if (corr) {
     const form = document.querySelector(`[data-correct-form="${corr.dataset.correct}"]`);
     form.hidden = !form.hidden;
-    if (!form.hidden) form.querySelector('input').focus();
+    if (!form.hidden) form.querySelector('textarea[data-reason]').focus();
     return;
   }
   const over = ev.target.closest('[data-overrule-send]');
   if (over) {
     const id = over.dataset.overruleSend;
-    const field = document.querySelector(`input[data-overrule="${CSS.escape(id)}"]`);
-    const answer = field?.value ?? '';
+    const field = document.querySelector(`textarea[data-overrule="${CSS.escape(id)}"]`);
+    // the words as one line, as the input sent them; the files taken with them (none while one is uploading or refused)
+    const typed = field?.value ?? '', answer = typed.replace(/[\r\n]+/g, ' ');
+    const s = sendable(`ov:${id}`);
+    if (s.why) { const e = $(`e-${id}`); if (e) e.textContent = s.why; return; }
+    const files = s.files;
+    let taken = null;
     // bound to the question as this page showed it, like every answer
     const seen = (DATA?.ooda?.answered || []).find((x) => x.id === id)?.hash ?? seenHash(id);
     const row = over.closest('.row-inline');
@@ -12930,9 +13185,17 @@ document.addEventListener('click', async (ev) => {
     // the answered card keeps its place; the row says what was sent, and comes back if refused
     press(`q:${id}`, {
       // typed text with no picker: the owner's words alone, never read as a choice
-      build: () => ({ action: 'answer', body: { id, answer, choice: null, ...(seen ? { seen } : {}) } }),
-      apply: () => { if (row) row.innerHTML = `<span class="answered-note"><i class="icon-circle-check" aria-hidden="true"></i> Overruled: <b>${esc(answer)}</b></span><span class="err" id="e-${esc(id)}"></span>`; },
-      restore: () => { const f = document.querySelector(`input[data-overrule="${CSS.escape(id)}"]`); if (f) f.value = answer; else if (row && was) row.innerHTML = was; },
+      build: () => ({ action: 'answer', body: { id, answer, choice: null, ...(files.length ? { files } : {}), ...(seen ? { seen } : {}) } }),
+      apply: () => {
+        if (files.length) taken = takeAttach(`ov:${id}`);
+        if (row) row.innerHTML = `<span class="answered-note"><i class="icon-circle-check" aria-hidden="true"></i> Overruled: <b>${esc(answer.trim() || filesWords(files.length))}</b></span><span class="err" id="e-${esc(id)}"></span>`;
+      },
+      restore: () => {
+        const f = document.querySelector(`textarea[data-overrule="${CSS.escape(id)}"]`);
+        if (f) f.value = typed; else if (row && was) row.innerHTML = was;
+        putAttach(`ov:${id}`, taken);
+        taken = null;
+      },
       errId: id,
     });
     return;
@@ -12940,7 +13203,7 @@ document.addEventListener('click', async (ev) => {
   const send = ev.target.closest('[data-correct-send]');
   if (send) {
     const id = send.dataset.correctSend;
-    const reason = document.querySelector(`input[data-reason="${id}"]`).value;
+    const typed = document.querySelector(`textarea[data-reason="${id}"]`).value, reason = typed.replace(/[\r\n]+/g, ' ');
     // the Decide feed's forms are keyed dec:<id>, so a call listed in both feeds has two
     // a goal's impact (keyed imp:<id>) goes with the value the owner gives it
     const level = document.querySelector(`select[data-impact="${id}"]`)?.value;
@@ -12951,13 +13214,14 @@ document.addEventListener('click', async (ev) => {
       restore: () => {
         document.querySelectorAll(`[data-correct-sent="${CSS.escape(id)}"]`).forEach((el) => el.remove());
         const f = document.querySelector(`[data-correct-form="${CSS.escape(id)}"]`);
-        if (f) { f.hidden = false; const r = f.querySelector(`input[data-reason="${CSS.escape(id)}"]`); if (r) r.value = reason; }
+        if (f) { f.hidden = false; const r = f.querySelector(`textarea[data-reason="${CSS.escape(id)}"]`); if (r) r.value = typed; }
       },
       errId: id,
     });
     return;
   }
 });
+/* answer-clicks end */
 
 // An artifact's viewer: what /api/view said: the artifact there, or its status (404: nothing there;
 // else 0 for no answer)
