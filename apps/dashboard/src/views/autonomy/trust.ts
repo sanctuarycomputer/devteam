@@ -33,7 +33,9 @@ export function trustSuggGo(it: Loose, x: Loose, y: Loose) {
   const ref = it?.dataset?.subject ?? '';
   if (!ref.startsWith('suggestion:') || !threadsCoreState.T_REF.test(ref) || tBytes(ref) > threadsCoreState.T_REF_MAX) return;
   const hit = tSubjectAt(it, x, y, tlSection);
-  if (hit) tlStart({ ...(hit as Loose), x, y });
+  // the page's global, as index.html calls it: expose() registers it and a test may wrap it (compat.ts), as the
+  // terminal calls hostHere (views/terminal/term.ts)
+  if (hit) (window as Loose).tlStart({ ...(hit as Loose), x, y });
 }
 export const trustName = (t: Loose) => t?.class_name || cap(t?.about || '') || 'A kind of decision';
 export const trustAgreed = (t: Loose) => (effNum(t.agreement) ? `${Math.round(t.agreement * 100)}% of the last ${(t.agreement_questions || []).length}` : '–');

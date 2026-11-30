@@ -56,13 +56,13 @@ export function resolveInstance(inst: Json, comp: Json): Map<string, Json> {
   }
   const set = (id: Json, prop: Json, v: Json) => { if (typeof id === 'string' && out.has(id) && typeof prop === 'string') out.get(id)[prop] = v; };
   const each = (m: Json, f: (k: string, v: Json) => void) => { if (isObj(m)) for (const k of Object.keys(m)) f(k, m[k]); };
-  const props = isObj(comp.props) ? comp.props : {};
-  each(props, (_, pd) => { if (isObj(pd) && isObj(pd.target)) set(pd.target.id, pd.target.prop, pd.default); });
+  const compProps = isObj(comp.props) ? comp.props : {};
+  each(compProps, (_, pd) => { if (isObj(pd) && isObj(pd.target)) set(pd.target.id, pd.target.prop, pd.default); });
   const variant = typeof inst.variant === 'string' && isObj(comp.variants) && own(comp.variants, inst.variant) ? comp.variants[inst.variant] : null;
   each(variant, (id, o) => each(o, (prop, v) => set(id, prop, v)));
   each(inst.overrides, (id, o) => each(o, (prop, v) => set(id, prop, v)));
   each(inst.props, (name, v) => {
-    const pd = own(props, name) ? props[name] : null;
+    const pd = own(compProps, name) ? compProps[name] : null;
     if (isObj(pd) && isObj(pd.target)) set(pd.target.id, pd.target.prop, v);
   });
   return out;

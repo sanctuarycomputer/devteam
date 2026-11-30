@@ -76,8 +76,6 @@ export function bootThread() {
     // at 900px and below the panel covers the page: Pin closes it first, so there is a page to point at
     if (e.target.closest('#tl-pinbtn')) { if (!threadsPanelState.TL.pin && threadState.TH.th && innerWidth <= 900) thGo({}); return void tlPinMode(!threadsPanelState.TL.pin); }
     if (e.target.closest('#th-close')) return void thGo({ focus: true });
-    const thf = e.target.closest('[data-thf]');
-    if (thf) return void thGo({ th: thf.dataset.thf, focus: true });
     if (e.target.closest('[data-tl-close]')) return void tlClose();
     if (e.target.closest('[data-tl-send]')) return void tlSend();
   });
