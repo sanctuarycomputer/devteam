@@ -552,6 +552,8 @@ The thread view (index.html at 8ea96ace). Its 18 functions other views call:
 - `tsRaise`: line 11657; called by attachments, threads-panel
 - `tState`: line 11168; called by threads-panel
 
+kit-1103: `askSet` is also a window global, a carry-over (test/artifact-notes-viewer.test.mjs A28 wraps it), called through `window` by threads-panel; and thread exports `sendKey` for viewer.
+
 ### `apps/dashboard/src/views/threads-core/index.tsx`
 
 The threads-core view (index.html at 8ea96ace). Its 22 functions other views call:

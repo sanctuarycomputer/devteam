@@ -12,7 +12,7 @@ import { closeTarget, empty, esc, headFor, parseHead, sectionPage, tabBar, withP
 import { $ } from '../shell/page';
 import { shell, viewer } from '../shell/state';
 import { isTermTab, termSync, termTabsOff } from '../terminal';
-import { askDraw, askSet, tState, thAdopt, tlCard, tlDraftPrune, tlDraw, tlHeld, tlMarkRow, tlPins, tlPinsInto, tlReplace, tsFrame, tsOn, tsPost, tsRaise } from '../thread';
+import { askDraw, tState, thAdopt, tlCard, tlDraftPrune, tlDraw, tlHeld, tlMarkRow, tlPins, tlPinsInto, tlReplace, tsFrame, tsOn, tsPost, tsRaise } from '../thread';
 import { threadState } from '../thread/state';
 import { parseSettingView, parseSuggView, tFit, tFrameOn, tGoRoute, tKey, tLanded, tOverlay, tPendId, tPins, tSubjectAt, tWhere } from '../threads-core';
 import { threadsCoreState } from '../threads-core/state';
@@ -362,7 +362,9 @@ export async function tlRefresh() {
     (threadsPanelState.TL as Loose).sup = { checked: typeof j.supervisor?.checked === 'string' ? j.supervisor.checked : null, undelivered: Array.isArray(j.supervisor?.undelivered) ? j.supervisor.undelivered : [] };
     // the sessions holding a thread's newest turn, for the card's line: a map, else none
     (threadsPanelState.TL as Loose).working = j.working && typeof j.working === 'object' && !Array.isArray(j.working) ? j.working : {};
-    askSet(j.supervisor?.question);
+    // the page's global, as index.html calls it: expose() registers it and a test may wrap it (compat.ts), as
+    // artifact-notes-viewer A28 wraps askSet
+    (window as Loose).askSet(j.supervisor?.question);
     // the workers' and planners' sessions at a permission prompt: red questions, answered in their terminals
     threadsPanelState.TL.prompts = Array.isArray(j.supervisor?.prompts) ? j.supervisor.prompts.filter((x: Loose) => x && typeof x.window === 'string') : [];
     if (shell.INBOX_D) inboxTitle(shell.INBOX_D);
