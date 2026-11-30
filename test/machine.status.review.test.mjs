@@ -19,7 +19,7 @@ test('status says at a glance what a check-in needs, and reads no pane it needn\
     // one reading for both: nothing changes between them
     const done = status();
     assert.match(done.stdout, new RegExp(`^machine: daily review done ${today}$`, 'm'));
-    assert.match(done.stdout, /^statused .* new-knowledge=1 duties=\S+$/m);
+    assert.match(done.stdout, /^statused .* new-knowledge=1 duties=-$/m);
     // a dashboard's port nothing answers is down; a repo whose kit is at the latest isn't behind
     fs.writeFileSync(path.join(r, 'docs/devteam/run/dashboard-port'), '9\n');
     fs.writeFileSync(latestRelease, 'v0.1.0\n');

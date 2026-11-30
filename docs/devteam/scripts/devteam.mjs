@@ -37963,10 +37963,13 @@ const recurringChores = Object.freeze({
   },
 });
 
-// A research spike (supervisor.md §9 Find) is a spike ticket whose slug starts research-
-// (<component>-<NN>-research-<topic>): a feature's spike is planned work, and counting it as research
-// would let a busy fleet never research at all.
-const isResearchSpike = (t) => t?.kind === 'spike' && /-\d{2,}-research(-|$)/.test(String(t.id ?? ''));
+// A research spike (supervisor.md §9 Find) is a spike ticket named <component>-<NN>-research-<topic>,
+// its own component first: a feature's spike is planned work, and counting it as research would let a
+// busy fleet never research at all.
+const isResearchSpike = (t) => {
+  const id = String(t?.id ?? ''), c = String(t?.component ?? '');
+  return t?.kind === 'spike' && c !== '' && id.startsWith(`${c}-`) && /^\d{2,}-research(-|$)/.test(id.slice(c.length + 1));
+};
 // A duty's state from when it came or comes due: ok before, due on its first day, overdue after, by
 // whole days. Nothing forces these duties yet, so the state is what lets the owner and the operator
 // see one starving on a busy fleet. A duty with no due rule in code has no state (null).
@@ -38008,14 +38011,16 @@ function builtinDuties({ timed = false } = {}) {
     { name: 'sensors', every: 'each cycle', last_at: sec(sensorsAt), next_at: null, next_due: null, ...dutyState(null), note: 'Production signals, read on every wait cycle.', setting: null },
   ];
 }
-// The overdue duties, [{ name, overdue_days }], for hello (its alert and its duties, which box-status
-// shows): none while Upkeep is drained or parked, which holds them on purpose. Worked out once a
-// process: cmdHello reads it twice.
+// The overdue duties, [{ name, overdue_days }], for hello (its duties, which box-status shows, and a
+// line in its pulse's attention for the hub's card): none while Upkeep is drained or parked, which
+// holds them on purpose. Never in hello's alert: that is the hub's "!" and a push to the owner's
+// devices, and the day count would push again every day for the supervisor's own work. Worked out
+// once a process: cmdHello reads it twice.
 const overdueDuties = (() => {
   let memo;
   return () => (memo ??= goalMode(upkeepOrVirtual()) !== 'run' ? [] : builtinDuties({ timed: true }).filter((d) => d.state === 'overdue').map((d) => ({ name: d.name, overdue_days: d.overdue_days })));
 })();
-// them in one short line for the hub: "Overdue: retro 7 days, research 12 days", or null
+// them in one short line for the hub's card: "Overdue: retro 7 days, research 12 days", or null
 const overdueLine = (ds) => (ds.length ? `Overdue: ${ds.map((d) => `${d.name} ${plural(d.overdue_days, 'day')}`).join(', ')}` : null);
 // duties [--json]: the built-in duties with their state, for any role (the operator's included)
 function cmdDuties() {
@@ -40169,7 +40174,7 @@ const helloAlert = (() => {
     if (!(q?.looks >= SUPERVISOR_QUIET_LOOKS)) return null;
     return `supervisor-quiet: the supervisor of ${loadSettings().project ?? path.basename(mainRoot)} has not run wait for ${Number(q.min) || 0} min while ${String(q.owed ?? 'a move').slice(0, 120)} is owed (${plural(Number(q.nudged) || 0, 'nudge')} typed): look at its terminal`;
   };
-  return () => (memo !== undefined ? memo : (memo = [accountsState()?.supervisor_limit ? 'The supervisor stopped at a usage limit: type "continue" in its terminal' : null, quiet(), undelivered(), ownerAbsent(), stuck(), overdueLine(overdueDuties()), boxAlert()].filter(Boolean).join(' · ') || null));
+  return () => (memo !== undefined ? memo : (memo = [accountsState()?.supervisor_limit ? 'The supervisor stopped at a usage limit: type "continue" in its terminal' : null, quiet(), undelivered(), ownerAbsent(), stuck(), boxAlert()].filter(Boolean).join(' · ') || null));
 })();
 // A question with no default stops the work behind it until the owner answers; the supervisor can
 // only remind (owner-question-waiting), and the hub's pulse says "blocked" to someone already
@@ -40339,6 +40344,7 @@ function helloPulse() {
     silent.length ? `${silent.length} worker${silent.length === 1 ? ' has' : 's have'} been silent for over an hour` : null,
     incidents ? `${incidents} open production incident${incidents === 1 ? '' : 's'}` : null,
     unattendedLine(readUnattended()),
+    overdueLine(overdueDuties()),
     mode === 'drain' ? 'Draining: workers finish what they have, nothing new starts' : null,
     onHold && mode !== 'park' ? `${onHold} open ticket${onHold === 1 ? ' is' : 's are'} on hold with ${onHold === 1 ? 'its' : 'their'} goal` : null,
   ].filter(Boolean);

@@ -1,8 +1,9 @@
 // Upkeep's built-in duties carry their state (research report on idle-gated work, fix 2): each row of
 // `duties --json` and dashboard-data's upkeep.recurring.builtin says ok, due or overdue and by how many
-// whole days; only a merged research spike (slug research-…) is a research run; hello's alert has one
-// short "Overdue: …" line while Upkeep runs, and hello's duties lists them for box-status. The operator
-// reads `duties` too. Run with TMUX unset: no fixture here starts a tmux server.
+// whole days; only a merged research spike (<component>-<NN>-research-…) is a research run; a feature
+// finished since the last retro brings the retro forward; while Upkeep runs, hello's duties lists the
+// overdue ones for box-status and its pulse's attention has one short "Overdue: …" line for the hub's
+// card, never its alert (the "!" and a push to the owner). The operator reads `duties` too. Run with TMUX unset: no fixture here starts a tmux server.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -35,14 +36,16 @@ function setup(name) {
   // work started at ms: a worker's first phase line
   const started = (ms) => hand({ type: 'phase', from: null, to: 'starting', note: 'started' }, ms, 'ops-01-start');
   const retroAt = (ms) => hand({ type: 'observation', source: 'supervisor', kind: 'retro', subject: 'project', detail: 'retro' }, ms);
-  // a chores spike, and its landing on main: a commit whose subject starts with its id, dated at ms
-  const spikeMerged = (id, ms) => {
-    hand({ type: 'ticket', id, title: id, feature: 'chores', component: 'ops', kind: 'spike', size: 'S', risk: 'normal', serves: [], notes: 'a spike', depends_on: [], touches: [`docs/devteam/project/tickets/${id}/**`], done_when: ['its write-up is on main'] }, ms - DAY);
+  // a ticket (a chores spike unless said), and its landing on main: a commit whose subject starts with
+  // its id, dated at ms
+  const merged = (id, ms, { feature = 'chores', kind = 'spike' } = {}) => {
+    hand({ type: 'ticket', id, title: id, feature, component: 'ops', kind, size: 'S', risk: 'normal', serves: [], notes: `a ${kind}`, depends_on: [], touches: [`docs/devteam/project/tickets/${id}/**`], done_when: ['its write-up is on main'] }, ms - DAY);
     const e = { ...process.env, GIT_COMMITTER_DATE: iso(ms), GIT_AUTHOR_DATE: iso(ms) };
     execFileSync('git', ['commit', '-q', '--allow-empty', '-m', `${id}: merged`], { cwd: old, env: e, stdio: ['ignore', 'pipe', 'pipe'] });
     F.g(['push', '-q', 'origin', 'main'], old);
     F.g(['fetch', '-q', 'origin'], old);
   };
+  const spikeMerged = (id, ms) => merged(id, ms);
   const duties = (role) => Object.fromEntries(JSON.parse(ok(['duties', '--json'], role)).duties.map((d) => [d.name, d]));
   // the project's own alert: the box's (~/.box/alert, on a real box) folded at its end comes off
   const hello = () => {
@@ -50,7 +53,7 @@ function setup(name) {
     const a = h.alert ?? null, x = h.box_alert;
     return { ...h, alert: !a || !x ? a : a === x ? null : a.endsWith(` · ${x}`) ? a.slice(0, -(x.length + 3)) : a };
   };
-  return { ...F, dt, ok, hand, started, retroAt, spikeMerged, duties, hello };
+  return { ...F, dt, ok, hand, started, retroAt, merged, spikeMerged, duties, hello };
 }
 
 test('a retro 9 days old, every 7 days: its row reads overdue by 2 days, on duties and the dashboard', () => {
@@ -66,6 +69,12 @@ test('a retro 9 days old, every 7 days: its row reads overdue by 2 days, on duti
     // one closed since: on time again
     F.retroAt(Date.now() - DAY);
     assert.deepEqual([F.duties().retro.state, F.duties().retro.overdue_days], ['ok', 0]);
+    // a feature finished since that retro: the retro is due from then, well before its week is up
+    F.merged('ops-05-export-csv', Date.now() - 12 * 3600000, { feature: 'export', kind: 'fix' });
+    const early = F.duties().retro;
+    assert.deepEqual([early.state, early.overdue_days], ['due', 0], `a finished feature brings the retro forward: ${JSON.stringify(early)}`);
+    assert.ok(Date.parse(early.next_due) < Date.parse(early.next_at), 'due before last run plus the interval');
+    assert.match(F.ok(['retro', '--due']), /feature export finished/);
     // a duty with no due rule in code has no state
     assert.deepEqual([F.duties()['kit-sync'].state, F.duties().sensors.state], [null, null]);
   } finally { F.done(); }
@@ -81,6 +90,9 @@ test("a feature's spike doesn't reset research; a merged research spike does", (
     F.spikeMerged('ops-02-queue-depth-spike', Date.now() - 2 * DAY);
     const after = F.duties().research;
     assert.deepEqual([after.last_at, after.state, after.overdue_days], [null, 'overdue', 13], `a feature's spike is no research: ${JSON.stringify(after)}`);
+    // "research" further in, not as its slug's start, is no research spike either
+    F.spikeMerged('ops-04-old-05-research-notes', Date.now() - 2 * DAY);
+    assert.deepEqual([F.duties().research.last_at, F.duties().research.state], [null, 'overdue'], 'research only as the slug after <component>-<NN>-');
     F.spikeMerged('ops-03-research-review-tools', Date.now() - 2 * DAY);
     const done = F.duties().research;
     assert.ok(done.last_at, JSON.stringify(done));
@@ -88,16 +100,20 @@ test("a feature's spike doesn't reset research; a merged research spike does", (
   } finally { F.done(); }
 });
 
-test('hello shows one Overdue line while Upkeep runs, and lists the duties for box-status; the operator reads duties', () => {
+test("hello lists overdue duties in duties and the hub card's attention, never in its alert; the operator reads duties", () => {
   const F = setup('hello');
+  const line = (h) => (h.pulse?.attention ?? []).filter((t) => /^Overdue:/.test(t));
   try {
     assert.equal(F.hello().alert ?? null, null, 'nothing overdue: no alert');
     assert.deepEqual(F.hello().duties, []);
+    assert.deepEqual(line(F.hello()), []);
     F.started(Date.now() - 19 * DAY);
     F.retroAt(Date.now() - 14 * DAY);
     const h = F.hello();
-    assert.equal(h.alert, 'Overdue: retro 7 days, research 12 days');
+    // the alert is the hub's "!" and a push to the owner's devices, and a day count would push daily
+    assert.equal(h.alert ?? null, null, 'an overdue duty is not in the alert');
     assert.deepEqual(h.duties, [{ name: 'retro', overdue_days: 7 }, { name: 'research', overdue_days: 12 }]);
+    assert.deepEqual(line(h), ['Overdue: retro 7 days, research 12 days'], 'one line on the hub card');
     // the operator may read the table, and reading writes nothing
     const status = F.g(['status', '--porcelain'], F.old);
     assert.equal(F.duties('operator').retro.overdue_days, 7);
@@ -105,7 +121,8 @@ test('hello shows one Overdue line while Upkeep runs, and lists the duties for b
     assert.equal(F.g(['status', '--porcelain'], F.old), status);
     // Upkeep held: its duties wait on purpose, and the hub says nothing
     F.ok(['goal', 'hold', 'upkeep', 'park', '--reason', 'a quiet week', '--owner'], null);
-    assert.equal(F.hello().alert ?? null, null);
+    const held = F.hello();
+    assert.deepEqual([held.alert ?? null, held.duties, line(held)], [null, [], []]);
     assert.equal(F.duties().retro.state, 'overdue', 'the table still says how late it is');
   } finally { F.done(); }
 });
