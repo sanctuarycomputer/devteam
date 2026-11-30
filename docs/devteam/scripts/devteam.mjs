@@ -893,7 +893,7 @@ const SETTINGS_WORDS = Object.freeze({
   agent_command: ['Agents and sessions', 'Agent command', 'what starts each worker, planner and the supervisor', 'hidden'],
   responder: ['Agents and sessions', 'Thread responder', 'a quick session that answers your thread messages at once; off sends them all to the supervisor', 'value'],
   session_threads: ['Agents and sessions', 'Threads to sessions', "a thread about a live worker's or planner's work goes straight to it; off sends those to the responder", 'value'],
-  responder_command: ['Agents and sessions', 'Responder command', 'what starts the thread responder; unset means the agent command, in Claude Code\'s fast mode (dearer per token; set this to the agent command for standard speed)', 'hidden'],
+  responder_command: ['Agents and sessions', 'Responder command', 'what starts the thread responder; unset: the agent command in fast mode (dearer; set it to the agent command for standard speed)', 'hidden'],
   resume_command: ['Agents and sessions', 'Resume command', 'what brings a stopped session back on its own conversation', 'hidden'],
   agent_trust_command: ['Agents and sessions', 'Folder-trust answer', 'a command run before each agent starts so it trusts its worktree; empty runs nothing', 'hidden'],
   worker_denied_commands: ['Agents and sessions', 'Commands workers may not run', 'patterns refused in every worker and planner', 'value'],
