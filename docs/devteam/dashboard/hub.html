@@ -411,8 +411,31 @@
   #tl .btn.ghost:hover:not(:disabled) { background: var(--hover); opacity: 1; }
   #tl .btn.ghost[aria-pressed="true"] { border-color: var(--blue); color: var(--blue-fg); background: color-mix(in srgb, var(--blue) 10%, var(--surface)); }
   #tl .btn.x { width: 28px; padding: 0; font-size: 16px; line-height: 1; }
-  #tl textarea { font: inherit; font-size: 13px; color: var(--fg); background: var(--surface); border: 1px solid var(--line-2); border-radius: 6px; outline: none; width: 100%; min-height: 56px; margin-top: 6px; padding: 8px 10px; resize: vertical; }
-  #tl textarea:focus { border-color: var(--blue); box-shadow: 0 0 0 3px color-mix(in srgb, var(--blue) 18%, transparent); }
+  #tl textarea { font: inherit; font-size: 13px; color: var(--fg); outline: none; }
+/* hub-compound-box-css start */
+  /* the one box (kit-711's, on the hub: kit-721): one border holding the field (one line tall, growing to 160 px by
+     script), the file pills and a bottom row with the paperclip and the send key's hint; Send beside it, to its
+     right, bottom-aligned. A drag of files over it turns its border dashed blue */
+  #tl .cb-row { display: flex; align-items: flex-end; gap: 8px; margin-top: 6px; min-width: 0; }
+  #tl .cb-row > .cbox { flex: 1; min-width: 0; margin: 0; border: 1px solid var(--line-2); border-radius: 6px; background: var(--surface); }
+  #tl .cb-row > .btn { flex: none; margin: 0; }
+  #tl .cbox:focus-within { border-color: var(--blue); box-shadow: 0 0 0 3px color-mix(in srgb, var(--blue) 18%, transparent); }
+  #tl .cbox.drop-over { border: 1px dashed var(--blue); }
+  #tl .cbox > textarea { display: block; box-sizing: border-box; width: 100%; margin: 0; border: 0; border-radius: 6px; background: transparent; resize: none; padding: 8px 10px 4px; line-height: 1.45; min-height: 34px; max-height: 160px; overflow-y: hidden; }
+  #tl .cbox > textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #tl .cbox > .pills { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 8px; min-width: 0; }
+  #tl .cbox > .pills:not(:empty) { padding: 4px 8px; }
+  #tl .cbox > .cbar { display: flex; align-items: center; gap: 6px; padding: 0 6px 4px; min-width: 0; }
+  #tl .cbox > .cbar [data-cb-clip] { flex: none; display: inline-flex; align-items: center; justify-content: center; height: 24px; width: 26px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted); }
+  #tl .cbox > .cbar [data-cb-clip]:hover { background: var(--hover); color: var(--fg); }
+  #tl .cbox > .cbar .cb-hint { flex: none; margin-left: auto; padding: 0 4px; font-size: 11.5px; line-height: 24px; color: var(--muted); white-space: nowrap; }
+  #tl .att-pill { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; min-width: 0; font-size: 11px; font-weight: 500; line-height: 18px; padding: 0 2px 0 7px; border-radius: 999px; white-space: nowrap;
+    --c: var(--fg-2); color: var(--c); background: color-mix(in srgb, var(--c) 9%, transparent); border: 1px solid color-mix(in srgb, var(--c) 22%, transparent); }
+  #tl .att-pill .pill-name { min-width: 0; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); }
+  #tl .att-pill .pill-size, #tl .att-pill .pill-up { flex: none; color: var(--muted); }
+  #tl .att-pill button[data-pill-remove] { flex: none; height: 18px; width: 18px; margin: 0; padding: 0; border: 0; border-radius: 50%; background: none; color: inherit; line-height: 18px; font-size: 13px; }
+  #tl .att-pill button[data-pill-remove]:hover { background: var(--hover); }
+/* hub-compound-box-css end */
   #tl .muted { color: var(--fg-2); }
   #tl .small { font-size: 12px; }
   #tl .err { color: var(--red-fg); font-size: 12px; }
@@ -2795,6 +2818,74 @@ function tlDraftPrune() {
   try { for (const k of Object.keys(localStorage)) if ([tlDraftKey('new:'), tlDraftKey('pending-')].some((x) => k.startsWith(x)) && !(Date.now() - (lsGet(k)?.at ?? 0) < 7 * 86400000)) lsDel(k); } catch {}
 }
 function tlBytes() { const n = tBytes($('tl-c-text').value.trim()); const b = $('tl-c-bytes'); b.textContent = n > T_TURN_MAX * 0.8 ? `${n} / ${T_TURN_MAX} bytes` : ''; b.classList.toggle('err', n > T_TURN_MAX); }
+/* hub-compound-box start */
+// The thread card's box is kit-711's one box (design question-threads.md, The text box; owner D5, E1): one border
+// holding the field, the file pills and a bottom row with the paperclip and the send key's hint, Send outside it to
+// its right. Files come by the paperclip, a drop or a paste; each uploads at once through POST /upload (kit-724: the
+// laptop hub's own, or on a box the gateway's) and is a pill until it goes with the words. A refused file gets no
+// pill: the box says why under it. The pills live here, per card key (a draft's new:…, a thread's id), so the
+// card's rebuild keeps them.
+const MAC = /Mac|iPhone|iPad|iPod/.test(navigator.platform || '') || /Mac OS X|iPhone|iPad/.test(navigator.userAgent || '');
+const SEND_HINT = MAC ? '⌘↵ to send' : 'Ctrl+↵ to send';
+// Ctrl+Enter (Cmd+Enter on a Mac) sends; Enter and Shift+Enter are new lines
+const sendKey = (e) => e.key === 'Enter' && (MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) && !e.shiftKey && !e.altKey && !e.isComposing && e.keyCode !== 229;
+// key -> [{ id, name, size, state: 'up'|'ok', path, bytes }]
+const ATTACH = new Map();
+const fileSize = (n) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / (1024 * 1024)).toFixed(1)} MB`);
+// a file's name as it is sent and shown: one plain line of at most 200 characters (the server's rule), else the stored file's
+const attName = (p) => tLine(p.name, 200) || (p.path ? String(p.path).split('/').pop() : 'file');
+const CLIP_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>';
+function compoundBox(key, field, button) {
+  const row = el('div', 'cb-row');
+  const box = el('div', 'cbox');
+  box.dataset.drop = key;
+  const pills = el('div', 'pills');
+  pills.innerHTML = pillsHtml(key);
+  const bar = el('div', 'cbar');
+  const clip = el('button');
+  clip.type = 'button';
+  clip.dataset.cbClip = '';
+  clip.title = 'Attach files';
+  clip.setAttribute('aria-label', 'Attach files');
+  clip.innerHTML = CLIP_SVG;
+  const chooser = el('input');
+  chooser.type = 'file';
+  chooser.multiple = true;
+  chooser.hidden = true;
+  chooser.dataset.cbFile = '';
+  const hint = el('span', 'cb-hint', SEND_HINT);
+  hint.title = `${MAC ? 'Cmd' : 'Ctrl'}+Enter sends; Enter adds a line`;
+  bar.append(clip, chooser, hint);
+  box.append(field, pills, bar);
+  row.append(box, button);
+  return row;
+}
+function pillsHtml(key) {
+  return (ATTACH.get(key) || []).map((p) => {
+    const name = attName(p);
+    return `<span class="att-pill" data-pill-state="${escHtml(p.state)}" data-pill-id="${escHtml(p.id)}"><span class="pill-name" title="${escHtml(name)}">${escHtml(name)}</span><span class="pill-size">${escHtml(fileSize(p.size))}</span>${p.state === 'up' ? '<span class="pill-up">uploading…</span>' : ''}<button type="button" data-pill-remove aria-label="Remove ${escHtml(name)}">×</button></span>`;
+  }).join('');
+}
+function drawPills(key) {
+  const html = pillsHtml(key);
+  for (const b of document.querySelectorAll('#tl-card .cbox')) if (b.dataset.drop === key) { const ps = b.querySelector(':scope > .pills'); if (ps && ps.innerHTML !== html) ps.innerHTML = html; }
+}
+// The field's height follows its text: one line (34 px) empty, at most 160 px (its max-height), then it scrolls.
+// A hidden field (scrollHeight 0) is left: it gets its height when the card shows.
+const CB_MIN = 34;
+function cbGrow(t) {
+  if (!t?.scrollHeight) return;
+  const kept = [];
+  for (let x = t.parentElement; x; x = x.parentElement) if (x.scrollTop) kept.push([x, x.scrollTop]);
+  t.style.height = 'auto';
+  const full = t.scrollHeight, cap = parseFloat(getComputedStyle(t).maxHeight) || Infinity;
+  t.style.height = `${Math.min(cap, Math.max(CB_MIN, full))}px`;
+  const ov = full > cap ? 'auto' : 'hidden';
+  if (t.style.overflowY !== ov) t.style.overflowY = ov;
+  for (const [x, top] of kept) if (x.scrollTop !== top) x.scrollTop = top;
+}
+document.addEventListener('input', (e) => { if (e.target.id === 'tl-c-text') cbGrow(e.target); });
+/* hub-compound-box end */
 // The card's frame, made once per thread (or draft) and kept, so its composer keeps what is typed
 // in it and the focus; tlCardBody fills it.
 function tlCardFrame(card) {
@@ -2820,18 +2911,18 @@ function tlCardFrame(card) {
   const compose = el('div', 'tl-compose');
   const ta = el('textarea');
   ta.id = 'tl-c-text';
-  ta.rows = 2;
+  ta.rows = 1;
   ta.placeholder = 'Message';
+  const send = el('button', 'btn', 'Send');
+  send.type = 'button';
+  send.dataset.tlSend = '';
   const row = el('div', 'row-inline');
   const bytes = el('span', 'small');
   bytes.id = 'tl-c-bytes';
   const err = el('span', 'err');
   err.id = 'e-tl';
-  const send = el('button', 'btn', 'Send');
-  send.type = 'button';
-  send.dataset.tlSend = '';
-  row.append(bytes, err, el('span', 'grow'), send);
-  compose.append(ta, row);
+  row.append(bytes, err);
+  compose.append(compoundBox(card.dataset.key, ta, send), row);
   card.replaceChildren(head, ctx, turns, state, note, compose);
 }
 // What the thread is about, as the page named it then: the project, the part, what it showed.
@@ -2888,6 +2979,8 @@ function tlCard() {
   if (!t && !TL.draft) { card.hidden = true; card.dataset.key = ''; return; }
   // an unsent draft is kept per subject, so words left on one card don't appear on another
   const key = t ? t.id : `new:${tKey(TL.draft.subject) ?? 'none'}`;
+  // a box made or shown now takes the height of its words once it is laid out
+  let grow = card.hidden;
   if (card.dataset.key !== key) {
     // the first words make the draft a thread, and the card its own: the composer keeps the focus
     const writing = document.activeElement?.id === 'tl-c-text';
@@ -2897,8 +2990,10 @@ function tlCard() {
     tlBytes();
     TL.turnsSig = '\u0000';
     if (writing) $('tl-c-text').focus();
+    grow = true;
   }
   card.hidden = false;
+  if (grow) cbGrow($('tl-c-text'));
   tlCardBody(t);
   tlPlaceCard();
   // one card poll at a time, and only while the Overview is what the owner is looking at
@@ -3123,7 +3218,12 @@ async function tlStartOperator(b) {
   tlDock();
 }
 document.addEventListener('input', (e) => { if (e.target.id !== 'tl-c-text') return; tlDraftSet($('tl-card').dataset.key, e.target.value); tlBytes(); });
-document.addEventListener('keydown', (e) => { if (e.target.id === 'tl-c-text' && e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); tlSend(); } });
+// Ctrl+Enter (Cmd+Enter on a Mac) sends; held down, only the first press does. Enter and Shift+Enter are new lines;
+// another Ctrl or Cmd with Enter adds nothing.
+document.addEventListener('keydown', (e) => {
+  if (e.target.id !== 'tl-c-text' || e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
+  if (sendKey(e)) { e.preventDefault(); if (!e.repeat) tlSend(); } else if (e.ctrlKey || e.metaKey) e.preventDefault();
+});
 document.addEventListener('click', (e) => {
   if (!tlOwn(e.target)) return;
   const t = TL.open ? TL.threads.find((x) => x.id === TL.open) : null;
