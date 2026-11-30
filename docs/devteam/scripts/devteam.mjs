@@ -35932,7 +35932,8 @@ function npmRun(args, { cwd, timeout = 120000 } = {}) {
 // `package pin <tag>` as a command of its own in that worktree, so nothing the pin does (a die in its
 // log write included) ends the start, and returns { exit, line } from what that command printed.
 // kit-install@2 (kit-1053): main's package_source picks the source, github or npm (any other value exits
-// 1 before anything is asked). With github, npm is never run: the pack is githubAsset's fetch of
+// 1 before anything is asked). With github, npm is run only after the pin is written (kit-1057's check,
+// below). The pack is githubAsset's fetch of
 // https://github.com/<main's upstream_repo, exactly <owner>/<repo>, else exit 1>/releases/download/
 // v<version>/<pack>, its manifest packManifest's, and the pair packagePinPair's GitHub form with the
 // fetched bytes' sha512. A pack packManifest refuses, or whose name or version isn't the pin's, whose
@@ -35966,7 +35967,8 @@ function packagePin(kitDir, tag, { sync = null } = {}) {
   const by = logWriter();
   const note = (kind, detail, cause) => {
     try {
-      appendLog({ type: 'observation', source: { ticket: 'worker', planner: 'planner', responder: 'responder' }[writerClass(by)] ?? 'supervisor', subject: `package:${tag}`, kind, detail, severity: kind === 'package-pinned' ? 1 : 2, valence: kind === 'package-pinned' ? 1 : -1, source_key: `package-pin:${tag}:${cause}` }, by);
+      const good = kind === 'package-pinned' || kind === 'package-source-npm-ready';
+      appendLog({ type: 'observation', source: { ticket: 'worker', planner: 'planner', responder: 'responder' }[writerClass(by)] ?? 'supervisor', subject: `package:${tag}`, kind, detail, severity: good ? 1 : kind === 'package-source-differs' ? 3 : 2, valence: good ? 1 : -1, source_key: `package-pin:${tag}:${cause}` }, by);
     } catch {}
   };
   const skip = (cause, why, exit = 0) => {
@@ -36031,7 +36033,25 @@ function packagePin(kitDir, tag, { sync = null } = {}) {
       // a release with its pack and not its bundle is half uploaded: unpublished until both are there
       const bundle = fetched(`${url}.sigstore.json`, 'bundle');
       if (!bundle.bytes) return bundle;
-      return write(pair, man.layout, integrity, ` from ${url}`);
+      const done = write(pair, man.layout, integrity, ` from ${url}`);
+      // kit-1057: once the pin is written, best effort, npm is asked for the same version (npm view,
+      // through npmRun, 30 s): the same integrity logs package-source-npm-ready, another one
+      // package-source-differs. Anything else (no npm, no answer, a 404, a manifest of another version, no
+      // sha512 integrity) logs nothing, and nothing here changes the exit, the line or the files; only its
+      // log write can still die (the log's lock past its wait, or a refused line), as package-pinned's can,
+      // the pair written
+      if (done.exit === 0) {
+        try {
+          const r = npmRun(['view', `${name}@${version}`, '--json'], { cwd: view, timeout: 30000 });
+          const nm = r.status === 0 && !r.error ? JSON.parse(r.stdout) : null;
+          const theirs = nm?.name === name && nm?.version === version ? nm.dist?.integrity : null;
+          if (typeof theirs === 'string' && /^sha512-[A-Za-z0-9+/]{86}==$/.test(theirs)) {
+            if (theirs === integrity) note('package-source-npm-ready', `npm has ${name}@${version} with its GitHub release's integrity (${integrity.slice(0, 19)}…), so main's package_source can go back to npm`, 'npm-ready');
+            else note('package-source-differs', `npm's ${name}@${version} is ${theirs.slice(0, 19)}…, but its GitHub release (${url}) is ${integrity.slice(0, 19)}…: the two sources differ (a tampering signal)`, 'npm-differs');
+          }
+        } catch {}
+      }
+      return done;
     }
     const npm = (args, timeout = 120000) => npmRun(args, { cwd: view, timeout });
     let v;
@@ -36065,12 +36085,44 @@ function packagePin(kitDir, tag, { sync = null } = {}) {
 }
 // Each tag whose latest package pin in the last 14 days was skipped is a medium finding naming the
 // cause, until a pin of that tag is written (package-pinned) or the supervisor acks it.
-function packagePinFindings(add, now = Date.now()) {
+// kit-1057: the switch-back checks (package pin's npm view, logged as package-source-npm-ready or
+// package-source-differs). A check stands until package pin writes its tag again (a re-pin, whose own
+// check, if any, is the newer one); merge's install of that tag doesn't count.
+//  - npm-ready is a low finding (ask the owner to set package_source back to npm) while main's
+//    package_source is github, when it is the latest check in the 14 days and about the tag of the latest
+//    package-pinned (a pin or a merge's install).
+//  - differs is a medium finding (a tampering signal) for each tag whose latest check it is, whatever
+//    package_source says and however old it is: only a later pin of that tag quiets it (ruling
+//    m-20261129-222112453), or an ack.
+// It reads only the log and main's settings, as package pin and merge read package_source
+// (settingsAt(mainRef()), a local git read): no npm, no network.
+function packagePinFindings(add, now = Date.now(), settings = (() => { const m = mainRef(); return (m && settingsAt(m, { orNull: true })) || {}; })()) {
   const latest = new Map();
+  let pinned = null, check = null;
+  const written = new Map(), checks = new Map();
+  const isCheck = (o) => o.kind === 'package-source-npm-ready' || o.kind === 'package-source-differs';
   for (const o of logObjects('observation')) {
-    if (!['package-pin-skipped', 'package-pinned'].includes(o.kind) || !/^package:v\d/.test(String(o.subject)) || !(now - Date.parse(o.created_at) <= 14 * DAY)) continue;
+    if (!/^package:v\d/.test(String(o.subject))) continue;
+    // all of the log: package pin's own writes (source_key package-pin:<tag>:pinned), not merge's
+    // install lines, and each tag's latest check
+    if (o.kind === 'package-pinned' && String(o.source_key ?? '').startsWith('package-pin:') && !(written.get(o.subject)?.created_at > o.created_at)) written.set(o.subject, o);
+    if (isCheck(o) && !(checks.get(o.subject)?.created_at > o.created_at)) checks.set(o.subject, o);
+    if (!(now - Date.parse(o.created_at) <= 14 * DAY)) continue;
+    if (o.kind === 'package-pinned' && (!pinned || o.created_at >= pinned.created_at)) pinned = o;
+    if (isCheck(o) && (!check || o.created_at >= check.created_at)) check = o;
+    if (!['package-pin-skipped', 'package-pinned'].includes(o.kind)) continue;
     const was = latest.get(o.subject);
     if (!was || o.created_at >= was.created_at) latest.set(o.subject, o);
+  }
+  const standing = (o) => !(written.get(o.subject)?.created_at > o.created_at);
+  if (settings.package_source === 'github' && check?.kind === 'package-source-npm-ready' && pinned?.subject === check.subject && standing(check)) {
+    const tag = check.subject.slice('package:'.length);
+    add('low', 'package-source-npm-ready', tag, String(check.detail ?? '').slice(0, 300), `npm has ${settings.package_name}@${tag.slice(1)}; ask the owner to set package_source back to npm (a governance-edit question removing its line from settings.md); the next sync then pins from npm`);
+  }
+  for (const [subject, o] of checks) {
+    if (o.kind !== 'package-source-differs' || !standing(o)) continue;
+    const tag = subject.slice('package:'.length);
+    add('medium', 'package-source-differs', tag, String(o.detail ?? '').slice(0, 300), `don't switch back yet: npm's ${settings.package_name}@${tag.slice(1)} and its GitHub release differ, a tampering signal; compare the two packs and tell the owner`);
   }
   for (const [subject, o] of latest) {
     if (o.kind !== 'package-pin-skipped') continue;

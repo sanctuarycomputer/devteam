@@ -248,6 +248,9 @@ test("G1 v1.0.1: chore start pins it from GitHub, merge verifies and lands it, t
   D = await dashboard(H.box);
   pinnedSync('v1.0.1');
   const asked = reg.requests().length;
+  // kit-1057: chore start's pin asked npm only view of the version it pinned, once
+  const calls = reg.calls().length;
+  assert.deepEqual(reg.calls().map((c) => c.argv.slice(0, 3).join(' ')), [`view ${NAME}@1.0.1 --json`], `G1 before the merge npm ran only the pin's check, view ${NAME}@1.0.1, once`);
   const r = H.dt(H.mergeArgs('v1.0.1'));
   assert.equal(r.status, 0, `G1 the sync merges: ${r.out}`);
   H.catchUp();
@@ -259,7 +262,7 @@ test("G1 v1.0.1: chore start pins it from GitHub, merge verifies and lands it, t
   const got = ghAsked(asked);
   const count = (f) => got.filter((u) => u === `/${REPO}/releases/download/v1.0.1/${f}`).length;
   assert.deepEqual([count(PACK('1.0.1')), count(`${PACK('1.0.1')}.sigstore.json`)], [2, 2], `G1 merge fetched the release's pack and bundle for its check and its install (${got.join(' ')})`);
-  assert.ok(!reg.calls().some((c) => c.argv.includes('view')), `G1 npm view was never run (${reg.calls().map((c) => c.argv.join(' ')).join(' | ')})`);
+  assert.ok(!reg.calls().slice(calls).some((c) => c.argv.includes('view')), `G1 npm view was never run during the merge (${reg.calls().slice(calls).map((c) => c.argv.join(' ')).join(' | ')})`);
   assert.equal(H.sup.current(), folderOf('1.0.1'), "G1 the supervisor's checkout: merge installed it");
   // the box: nothing until it sees main move, then its watcher installs main's pin
   assert.deepEqual(H.boxKit.folders(), [], "G1 the box has no install before it sees main's pin");
