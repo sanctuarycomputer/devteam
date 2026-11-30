@@ -1105,7 +1105,7 @@ test('org-access A14: the hub stops and greys exactly spec §3\'s writes (one li
   const js = /^const HUB_WRITES = ("[^\n]*");$/m.exec(src);
   const css = /^  body\.view-only :is\(([^\n]*)\) \{ opacity: \.45; cursor: not-allowed; \}$/m.exec(src);
   assert.ok(js && css, 'both lists found');
-  const want = ['.fleet-switch [data-fleet]', '[data-tl-send]', '#tl-c-text', '[data-tl-start]', '[data-tl-end]', '[data-tl-reopen]', '#view-notify'];
+  const want = ['.fleet-switch [data-fleet]', '[data-tl-send]', '#tl-c-text', '[data-cb-clip]', '[data-tl-start]', '[data-tl-end]', '[data-tl-reopen]', '#view-notify'];
   assert.deepEqual(JSON.parse(js[1]).split(', '), want);
   assert.deepEqual(css[1].split(', '), want);
   // and the listener hears the keyboard
