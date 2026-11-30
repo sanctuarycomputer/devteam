@@ -358,3 +358,30 @@ test('W6 the 14 days cut npm-ready, never differs; differs stands through merge\
   assert.deepEqual(findingsOf(merged, t0 + 3 * DAY, gh), [['medium', 'package-source-differs', 'v1.0.1']], 'W6 merge\'s install of v1.0.1 and a pin of v1.0.2 leave v1.0.1\'s differs standing');
   assert.deepEqual(findingsOf([...merged, pin('v1.0.1', 20)], t0 + 21 * DAY, gh), [], 'W6 a pin of v1.0.1 itself, 20 days on, quiets it');
 });
+
+// packagePinFindings as metrics calls it, with no settings passed: main's settings read through mainRef
+// and settingsAt (each stubbed), SETTINGS_DEFAULTS loaded from the kit's own source
+const SETTINGS_DEFAULTS = (() => {
+  const a = SRC.indexOf('\nconst SETTINGS_DEFAULTS = {');
+  return vm.runInContext(`${SRC.slice(a, SRC.indexOf('\n};\n', a) + 3)}\nSETTINGS_DEFAULTS`, vm.createContext({ KIT_UPSTREAM: REPO }));
+})();
+test('W7 a main whose settings can\'t be read: differs still stands and names the default package, never undefined; npm-ready is quiet', () => {
+  assert.equal(SETTINGS_DEFAULTS.package_name, NAME, 'W7 the defaults\' package_name is the kit\'s');
+  const t0 = Date.parse('2026-11-01T00:00:00Z');
+  const pin = (tag, d) => ({ kind: 'package-pinned', subject: `package:${tag}`, source_key: `package-pin:${tag}:pinned`, created_at: new Date(t0 + d).toISOString() });
+  const chk = (kind, tag, d) => ({ kind: `package-source-${kind}`, subject: `package:${tag}`, detail: `a ${kind} check`, created_at: new Date(t0 + d).toISOString() });
+  const a = SRC.indexOf('\nfunction packagePinFindings(');
+  for (const [what, main] of [['no main branch', { mainRef: () => null, settingsAt: () => assert.fail('settingsAt with no main') }], ['settings that don\'t parse', { mainRef: () => 'origin/main', settingsAt: (ref, o) => (assert.deepEqual([ref, { ...o }], ['origin/main', { orNull: true }]), null) }]]) {
+    const f = vm.runInContext(`${SRC.slice(a, SRC.indexOf('\n}\n', a) + 2)}\npackagePinFindings`, vm.createContext({ logObjects: () => obs, DAY: 86400000, SETTINGS_DEFAULTS, ...main }));
+    let obs = [pin('v1.0.1', 0), chk('differs', 'v1.0.1', 1)];
+    const out = [];
+    f((severity, kind, subject, detail, suggestion) => out.push({ severity, kind, subject, suggestion }), t0 + 2);
+    assert.deepEqual(out.map((x) => [x.severity, x.kind, x.subject]), [['medium', 'package-source-differs', 'v1.0.1']], `W7 ${what}: differs stands (${JSON.stringify(out)})`);
+    assert.ok(out[0].suggestion.includes(`npm's ${NAME}@1.0.1 and its GitHub release differ`), `W7 ${what}: the suggestion names the default package (${out[0].suggestion})`);
+    assert.ok(!/undefined/.test(out[0].suggestion), `W7 ${what}: no undefined in the suggestion (${out[0].suggestion})`);
+    obs = [pin('v1.0.1', 0), chk('npm-ready', 'v1.0.1', 1)];
+    out.length = 0;
+    f((severity, kind, subject) => out.push({ severity, kind, subject }), t0 + 2);
+    assert.deepEqual(out, [], `W7 ${what}: npm-ready is quiet (package_source isn't github)`);
+  }
+});
