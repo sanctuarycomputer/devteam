@@ -5963,6 +5963,14 @@ const recLast = (last) => (last ? `${recResult(last.status)} ${esc(last.at ? whe
 const REC_BIND = () => bindPageTables($('drawer-body'), redraw);
 const recBind = () => { if (!AFTER.includes(REC_BIND)) AFTER.push(REC_BIND); };
 const REC_BUILTIN = { retro: 'Retro', research: 'Research', 'kit-sync': 'Kit sync', sensors: 'Sensors' };
+// a built-in duty's Next: when it is due (next_due, else the older next_at), and a badge once it is due or
+// overdue, so a duty nothing forces still shows how late it is in Upkeep's Built in table
+const recBuiltinNext = (b) => {
+  const at = b.next_due ?? b.next_at;
+  const n = Number(b.overdue_days);
+  const badge = b.state === 'overdue' && Number.isFinite(n) ? ` <span class="badge high">overdue ${n} day${n === 1 ? '' : 's'}</span>` : b.state === 'due' ? ' <span class="badge medium">due</span>' : '';
+  return `${esc(at ? when(at) : '')}${badge}`;
+};
 const REC_PROPOSAL = { open: 'waiting on you', registering: 'you said Yes · being registered', stopping: 'you said Yes · being stopped' };
 // an open question, or a Yes not landed yet; an answered No lands nothing and is not listed
 const recProposals = () => recList('proposals').filter((x) => Object.hasOwn(REC_PROPOSAL, x.status));
@@ -6014,8 +6022,8 @@ const GOAL_PEEK_SECTIONS = {
     if (!bs.length) return '';
     recBind();
     return gpCard('builtin', psect('Built in', pageTable('upkeep:builtin', ['Job', 'Every', 'Last', 'Next'], bs.map((b) => ({
-      cells: [esc(recWord(REC_BUILTIN, b.name) ?? b.name), esc(recEvery({ every: b.every }, true)), esc(b.last_at ? when(b.last_at) : ''), esc(b.next_at ? when(b.next_at) : '')],
-      sort: [undefined, undefined, b.last_at ?? null, b.next_at ?? null],
+      cells: [esc(recWord(REC_BUILTIN, b.name) ?? b.name), esc(recEvery({ every: b.every }, true)), esc(b.last_at ? when(b.last_at) : ''), recBuiltinNext(b)],
+      sort: [undefined, undefined, b.last_at ?? null, b.next_due ?? b.next_at ?? null],
       open: `builtin/${encodeURIComponent(b.name)}`,
     })))));
   },
@@ -6135,7 +6143,7 @@ function openBuiltin(name) {
   showDrawer(`<h2 id="drawer-title">${esc(recWord(REC_BUILTIN, b.name) ?? b.name)}</h2>
     ${attrs({ id: `builtin.${name}`, idTip: 'The kit’s own name for it.', noRecord: true, kind: 'builtin', front: front.map((r) => [r[0], r, true]), computed: [
       ['Last', esc(b.last_at ? when(b.last_at) : '')],
-      ['Next', esc(b.next_at ? when(b.next_at) : ''), 'When it next comes due.'],
+      ['Next', recBuiltinNext(b), 'When it next comes due.'],
     ] })}`);
 }
 function renderJobs() {
@@ -6165,8 +6173,8 @@ function renderJobs() {
     open: jobOpen(e),
   })));
   const builtinBody = pageTable('jobs:builtin', ['Job', 'Every', 'Last', 'Next'], bs.map((b) => ({
-    cells: [esc(recWord(REC_BUILTIN, b.name) ?? b.name), esc(recEvery({ every: b.every }, true)), esc(b.last_at ? when(b.last_at) : ''), esc(b.next_at ? when(b.next_at) : '')],
-    sort: [undefined, undefined, b.last_at ?? null, b.next_at ?? null],
+    cells: [esc(recWord(REC_BUILTIN, b.name) ?? b.name), esc(recEvery({ every: b.every }, true)), esc(b.last_at ? when(b.last_at) : ''), recBuiltinNext(b)],
+    sort: [undefined, undefined, b.last_at ?? null, b.next_due ?? b.next_at ?? null],
     open: `builtin/${encodeURIComponent(b.name)}`,
   })));
   const proposalsBody = pageTable('jobs:proposals', ['Proposed job', 'Status', 'Asked'], ps.map((x) => ({

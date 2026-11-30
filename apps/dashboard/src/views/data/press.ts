@@ -111,3 +111,5 @@ export function answerPress(id: Loose, card: Loose, errId: Loose, text: Loose, b
     plain,
   });
 }
+// index.html's top-level `let SAVING` (index.html:8235), read by test/dashboard-pages.test.mjs
+if (typeof window !== 'undefined') Object.defineProperty(window, 'SAVING', { get: () => SAVING, set: (v: any) => { SAVING = v; }, configurable: false });

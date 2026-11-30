@@ -9,6 +9,7 @@ import { viewerState } from '../viewer/state';
 import { chipsGone, FILES_GONE } from './chips';
 import { showUpload, uploadClose, uploadRouted } from './image';
 import { addFiles, ATTACH, drawPills, dropOf } from './pills';
+import { onPop } from '../shell/pop';
 // `Loose` is `any`: events and elements as the listeners take them, untyped in index.html. A cast is a type only.
 type Loose = any;
 
@@ -80,6 +81,6 @@ export function bootAttachments() {
     if (tlShowing() || threadsPanelState.TL.pin || viewerState.TS.raised) { tlHide() as Loose; tsRaise(false) as Loose; if (threadsPanelState.TL.pin) tlPinMode(false) as Loose; return; }
     uploadClose();
   }, true);
-  window.addEventListener('popstate', uploadRouted, true);
+  onPop(uploadRouted);
   window.addEventListener('hashchange', uploadRouted, true);
 }
