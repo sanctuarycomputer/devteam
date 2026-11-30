@@ -185,6 +185,55 @@ test('B6 APPS.md states apps-src@1 at version 1, every part the design gives it,
   }
 });
 
+// apps-src@3: apps/dashboard/src/instrumentation-client.ts, which Next runs before it hydrates the page
+const INSTRUMENTATION = 'apps/dashboard/src/instrumentation-client.ts';
+// the uses APPS.md names: the lines "- `./<module>` (<ticket>): <why>" of its apps-src@3 section
+function instrumentationUses(sec) {
+  return sec.split('\n').filter((l) => l.startsWith('- `./')).map((l) => {
+    const m = /^- `(\.\/[\w./-]+)` \(([a-z]+-\d+[\w-]*)\): \S/.exec(l);
+    assert.ok(m, `APPS.md's apps-src@3 use "${l}" reads "- \`./<module>\` (<ticket>): <why>"`);
+    return m[1];
+  });
+}
+// the file's imports: every line is blank, a whole `//` comment, or one `import './<module>';` (no block
+// comment, and no other character JavaScript ends a line at, so a `//` line hides nothing)
+function instrumentationImports(src) {
+  assert.doesNotMatch(src, /[\r\u2028\u2029]/, `${INSTRUMENTATION} has no carriage return, U+2028 or U+2029`);
+  const lines = src.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('//'));
+  return lines.map((l) => {
+    const m = /^import '(\.\/[\w./-]+)';$/.exec(l);
+    assert.ok(m, `${INSTRUMENTATION} holds only whole \`//\` comment lines and \`import './<module>';\` lines, not: ${l}`);
+    assert.ok(!m[1].split('/').includes('..'), `${INSTRUMENTATION} imports ${m[1]}, a path outside src/`);
+    return m[1];
+  });
+}
+
+test('B11 apps-src@3: the dashboard\'s src/instrumentation-client.ts, its Layout row, and imports of only the uses APPS.md names', () => {
+  const md = fs.readFileSync(app('dashboard', 'APPS.md'), 'utf8');
+  const at = md.indexOf('\n## `apps-src@3`\n');
+  assert.ok(at >= 0, 'APPS.md has a section headed `apps-src@3`');
+  const next = md.indexOf('\n## ', at + 1);
+  const sec = md.slice(at, next < 0 ? md.length : next);
+  for (const pin of ['- Version: 3', '`src/instrumentation-client.ts`', 'before it hydrates', 'no data fetch', '**The named module.**', "typeof window !== 'undefined'", '**Uses.**']) assert.ok(sec.includes(pin), `the apps-src@3 section says ${pin}`);
+  const layoutAt = md.indexOf('\n## Layout\n');
+  const layout = md.slice(layoutAt, md.indexOf('\n## ', layoutAt + 1));
+  assert.ok(layout.includes('| `src/instrumentation-client.ts` | the dashboard\'s only (`apps-src@3`'), 'APPS.md\'s Layout has the row for src/instrumentation-client.ts, the dashboard\'s only');
+  assert.ok(fs.existsSync(path.join(ROOT, INSTRUMENTATION)), `${INSTRUMENTATION} exists`);
+  const src = fs.readFileSync(path.join(ROOT, INSTRUMENTATION), 'utf8');
+  assert.match(src.split('\n')[0], /^\/\/ apps-src@3 instrumentation-client: /, `${INSTRUMENTATION}'s first line names apps-src@3`);
+  const uses = instrumentationUses(sec);
+  const imports = instrumentationImports(src);
+  for (const i of imports) assert.ok(uses.includes(i), `${INSTRUMENTATION} imports ${i}, which APPS.md's apps-src@3 Uses doesn't name`);
+  for (const u of uses) assert.ok(imports.includes(u), `APPS.md's apps-src@3 names the use ${u}, which ${INSTRUMENTATION} doesn't import`);
+  assert.equal(new Set(imports).size, imports.length, `${INSTRUMENTATION} imports each module once`);
+  assert.equal(new Set(uses).size, uses.length, 'APPS.md names each use once');
+  // Next takes <app>/src/instrumentation-client.* or <app>/instrumentation-client.*, any page extension: only the one checked file
+  for (const a of APP_NAMES) for (const dir of [app(a), app(a, 'src')]) for (const f of fs.readdirSync(dir)) {
+    const rel = path.relative(ROOT, path.join(dir, f)).split(path.sep).join('/');
+    if (/^instrumentation-client\./.test(f)) assert.equal(rel, INSTRUMENTATION, `${rel}: the only instrumentation-client file is ${INSTRUMENTATION}`);
+  }
+});
+
 // ---- on a built app ----
 
 // Where each app's root build is: the parity tree's docs/devteam/apps/<app>/, else apps/<app>/out/.
