@@ -1607,7 +1607,7 @@ exit 0
       },
       {
         "id": "low-confidence",
-        "means": "the supervisor could decide but isn't sure enough of its recommendation (under 0.7)"
+        "means": "on a call that isn't the supervisor's own (a ladder class below rung 3), it isn't sure enough of its recommendation (under 0.7); on its own call it decides and says how sure it is"
       },
       {
         "id": "goals-conflict",
