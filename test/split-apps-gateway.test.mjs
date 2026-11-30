@@ -645,10 +645,29 @@ const EXPECT = {
       "      if (q.method === 'GET' && serveBuild(s, path.join(kit, 'apps', 'hub'), u.pathname)) return;"],
   },
   'hub-project-hosts.test.mjs': {
-    minus: ["const hubHtml = () => cliRead(fs.readFileSync, fs, path.join(kit, 'dashboard', 'hub.html'), 'utf8');"],
+    // kit-1092-csp-in-the-tree's patch (its hubPage's refused, C2.4's and C2.6's asserts), so its ledger entry is that ticket's
+    ticket: 'kit-1092-csp-in-the-tree',
+    minus: ["const hubHtml = () => cliRead(fs.readFileSync, fs, path.join(kit, 'dashboard', 'hub.html'), 'utf8');",
+      "// Chrome on the hub at hub.localhost: a page that can't load it fails the test (CI's chrome jobs can)",
+      "async function hubPage(t, url) {",
+      "  const p = await hubPage(t, F.hub('#beta-app'));",
+      "  const p = await hubPage(t, F.hub());"],
     plus: ["const hubHtml = () => cliRead(fs.readFileSync, fs, path.join(kit, 'apps', 'hub', 'index.html'), 'utf8');",
       ...SERVE_BUILD,
-      "      if (q.method === 'GET' && serveBuild(s, path.join(kit, 'apps', 'hub'), u.pathname)) return;"],
+      "      if (q.method === 'GET' && serveBuild(s, path.join(kit, 'apps', 'hub'), u.pathname)) return;",
+      "// Chrome on the hub at hub.localhost: a page that can't load it fails the test (CI's chrome jobs can).",
+      "// refused: the origin whose frame the box refuses on purpose (C2.4, C2.6). In the tree a CSP violation fails the",
+      "// test (lib/chrome.mjs, kit-986): each frame-src one that blocked exactly that origin is taken as it comes (spare)",
+      "// and counted in p.refusals, and any other stays and fails as before (kit-1092).",
+      "async function hubPage(t, url, { refused = null } = {}) {",
+      "  if (refused) {",
+      "    p.refusals = 0;",
+      "    p.spare((v) => { if (v.directive !== 'frame-src' || v.blocked !== refused) return false; p.refusals += 1; return true; });",
+      "  }",
+      "  const p = await hubPage(t, F.hub('#beta-app'), { refused: beta });",
+      "  assert.ok(p.refusals > 0, 'the frame was refused by the policy');",
+      "  const p = await hubPage(t, F.hub(), { refused: F.at('beta-app').replace(/\\/$/, '') });",
+      "  assert.ok(p.refusals > 0, 'the frame made to ask was refused by the policy');"],
   },
   'pull-refresh.test.mjs': {
     minus: ["    if (u.pathname === '/') { s.writeHead(200, { 'content-type': 'text/html' }); return s.end(cliRead(fs.readFileSync, fs, path.join(kit, 'dashboard', 'hub.html'), 'utf8')); }"],
@@ -702,7 +721,7 @@ test("K1: this ticket's fourteen test patches apply, change only the lines the s
       const entry = path.join(root, 'test/split/ledger/tests', `${f}.json`);
       assert.ok(fs.existsSync(entry), `${f}: a ledger entry`);
       const head = run('git', ['-C', root, 'show', `${sha}:test/${f}`]).stdout;
-      assert.deepEqual(JSON.parse(fs.readFileSync(entry, 'utf8')), { file: `test/${f}`, ticket: 'kit-1021-hub-gateway-tree', sha256: hex(fs.readFileSync(path.join(TREE, 'test', f))), source_sha256: hex(head) }, `${f}: its ledger entry`);
+      assert.deepEqual(JSON.parse(fs.readFileSync(entry, 'utf8')), { file: `test/${f}`, ticket: EXPECT[f].ticket ?? 'kit-1021-hub-gateway-tree', sha256: hex(fs.readFileSync(path.join(TREE, 'test', f))), source_sha256: hex(head) }, `${f}: its ledger entry`);
     });
   }
 });
