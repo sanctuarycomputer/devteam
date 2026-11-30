@@ -1211,7 +1211,7 @@ test('the peeks', { skip: SKIP, timeout: 600000 }, async (t) => {
     await open('qDefaulted');
     await soon(peekDrawn('q'), 'the defaulted question');
     await p.ev(`document.querySelector('#drawer-body [data-answered-go="${ids.qDefaulted}"]').click(); void 0`);
-    await soon(`document.body.classList.contains('threads-open') && document.querySelector('#th-tabs [role="tab"][data-tab="inbox"]')?.getAttribute('aria-selected') === 'true' && !document.getElementById('th-inbox').hidden && !!document.querySelector('#answered-wrap[open]') && document.activeElement === document.querySelector('input[data-overrule="${ids.qDefaulted}"]')`, 'the panel on Inbox, the Answered list open, the card\'s Overrule focused');
+    await soon(`document.body.classList.contains('threads-open') && document.querySelector('#th-tabs [role="tab"][data-tab="inbox"]')?.getAttribute('aria-selected') === 'true' && !document.getElementById('th-inbox').hidden && !!document.querySelector('#answered-wrap[open]') && document.activeElement === document.querySelector('textarea[data-overrule="${ids.qDefaulted}"]')`, 'the panel on Inbox, the Answered list open, the card\'s Overrule focused');
     assert.equal(await p.ev("document.body.classList.contains('peek-open')"), true, 'the peek stays open');
     assert.ok(await p.ev(`(() => { const r = document.getElementById('a-${ids.qDefaulted}').getBoundingClientRect(); return r.bottom > 0 && r.top < innerHeight; })()`), 'the card in view');
     await p.ev("document.getElementById('answered-wrap').open = false; document.getElementById('th-close').click(); void 0");

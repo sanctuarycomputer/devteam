@@ -235,7 +235,7 @@ test('Shift over an artifact: the overlay, what the lens says is under the point
     assert.deepEqual([s.slug, s.at, s.path, s.fp, s.anchor.selector, s.anchor.tag, s.anchor.text, s.anchor.point.x, s.anchor.point.y, s.point], ['pin-mock', 'main', 'index.html', fp, '#buy', 'button', 'Buy now', 60, 20, { x: 100, y: 140 }]);
     assert.equal(await p.ev('TL.draft.title'), 'button "Buy now"');
     await p.type('Make it green');
-    await p.key('Enter', 8);
+    await p.key('Enter', 2);
     const th = await until(() => threads().find((x) => x.subject?.kind === 'artifact'), 'the thread');
     assert.deepEqual([th.title, th.subject.anchor.selector, th.turns[0].text], ['button "Buy now"', '#buy', 'Make it green']);
     await p.ev('tlClose()');
@@ -364,7 +364,7 @@ test('Shift over an artifact: the overlay, what the lens says is under the point
     await p.ev(`document.querySelector('#tl-card details')?.setAttribute('open', ''); true`);
     assert.deepEqual(await p.ev(`[document.querySelectorAll('#tl img').length, window.__pwned ?? null]`), [0, null], 'its markup never became the page\'s');
     await p.type('Who wrote this');
-    await p.key('Enter', 8);
+    await p.key('Enter', 2);
     const th = await until(() => threads().find((x) => x.subject?.slug === 'liar-mock'), 'the thread');
     assert.doesNotMatch(JSON.stringify(th), /1767225600000/, 'nothing written carries it');
     assert.equal(th.subject.anchor.text, 'Pay at [link removed] now');
