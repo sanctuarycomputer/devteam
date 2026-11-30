@@ -4285,7 +4285,9 @@ function nextMoveLine(mv, now = Date.now()) {
   const holder = String(mv.holder ?? '');
   const who = Object.hasOwn(NEXT_MOVE_WHO, holder) ? NEXT_MOVE_WHO[holder] : holder.replace(/^./, (c) => c.toUpperCase());
   const href = nextMoveHref(mv.ref);
-  const words = href ? `<a class="linkish" href="${esc(href)}"${mv.ref.kind === 'pr' ? ' target="_blank" rel="noopener noreferrer"' : ''}>${esc(mv.words)}</a>` : esc(mv.words);
+  // a PR opens in a new tab: its attributes as one quoted piece, the form the opener check reads (as libGo)
+  const tab = mv.ref?.kind === 'pr' ? ' target="_blank" rel="noopener noreferrer"' : '';
+  const words = href ? `<a class="linkish" href="${esc(href)}"${tab}>${esc(mv.words)}</a>` : esc(mv.words);
   const age = nextMoveAge(mv.since, now);
   const was = flag && Object.hasOwn(NEXT_MOVE_FLAG, flag) ? `${NEXT_MOVE_FLAG[flag]} for ` : '';
   return `<span class="next-move${flag ? ' flag' : quiet ? ' quiet' : ''}" data-flag="${esc(flag ?? '')}" data-quiet="${esc(quiet ?? '')}"><span class="k">Next</span> <span class="who">${esc(who)}</span> <span class="w">${words}</span>${age ? ` <span class="age">${esc(was + age)}</span>` : ''}</span>`;
