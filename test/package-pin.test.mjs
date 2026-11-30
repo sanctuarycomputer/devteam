@@ -672,3 +672,22 @@ test('G8 a package_source that is neither github nor npm, or an upstream_repo th
     assert.deepEqual(I.pair(), { 'package.json': null, 'package-lock.json': null }, 'G8 nothing written');
   } finally { await reg.close(); }
 });
+
+test('G9 a GitHub-form pin whose pair can\'t be written exits 1 and asks npm nothing: the npm check runs only after the write (kit-1097)', async () => {
+  const I = ghInstance('g9');
+  const reg = await startFakeRegistry();
+  try {
+    // the lock's place is a folder with a file in it: renaming the written lock over it fails, for root too
+    fs.mkdirSync(path.join(I.kitDir, 'package-lock.json'));
+    fs.writeFileSync(path.join(I.kitDir, 'package-lock.json', 'keep'), 'a folder, not a lock\n');
+    const r = I.dt(['package', 'pin', 'v0.101.0'], reg.env(I.clean));
+    assert.equal(r.status, 1, `G9 exit 1 (${r.stdout}${r.stderr})`);
+    assert.match(r.stderr, /package pin v0\.101\.0: can't write docs\/devteam\/package\.json and package-lock\.json \(E[A-Z]+\)/, `G9 the line says the pair can't be written (${r.stderr})`);
+    assert.equal(ghAsked(reg).length, 4, 'G9 the pack and its bundle were fetched, each through its redirect');
+    assert.deepEqual(reg.calls().map((c) => c.argv.join(' ')), [], 'G9 npm was asked nothing');
+    const seen = I.observations().filter((x) => x.subject === 'package:v0.101.0').map((x) => x.kind);
+    assert.deepEqual(seen, [], `G9 nothing logged about v0.101.0: no pin, no npm check (${seen.join(' ')})`);
+    assert.equal(fs.existsSync(path.join(I.kitDir, 'package.json')), false, 'G9 no package.json written');
+    assert.deepEqual(fs.readdirSync(I.kitDir).filter((f) => f.endsWith('.tmp')), [], 'G9 no temp file left');
+  } finally { await reg.close(); }
+});
