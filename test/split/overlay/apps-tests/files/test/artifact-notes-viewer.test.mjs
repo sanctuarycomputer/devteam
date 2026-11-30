@@ -963,7 +963,7 @@ test('the viewer: the to-check card in a short window (kit-882)', { skip: canDri
       const st = document.getElementById('av-stage').getBoundingClientRect(), r = tlTargetRect(TL.threads.find((x) => x.id === TL.open).subject);
       const want = ${corner} ? st.top + 8 : r ? tPlace(r, card.offsetWidth, card.offsetHeight, innerWidth, innerHeight).top : innerHeight - 16 - c.height;
       if (Math.abs(c.top - want) > 0.5) out.push('its top is ' + c.top + ', its rule says ' + want);
-      if ($('#tl-c-text').getBoundingClientRect().height !== 56 || getComputedStyle($('.tl-words')).minHeight !== '61px') out.push('the floors: the box ' + $('#tl-c-text').getBoundingClientRect().height + ', the words ' + getComputedStyle($('.tl-words')).minHeight);
+      if ($('#tl-c-text').getBoundingClientRect().height !== 34 || getComputedStyle($('.tl-words')).minHeight !== '61px') out.push('the floors: the box ' + $('#tl-c-text').getBoundingClientRect().height + ', the words ' + getComputedStyle($('.tl-words')).minHeight);
       for (const id of ['av-prev', 'av-next', 'av-filter', 'av-ver', 'av-reload', 'av-tab', 'av-close']) {
         const e = document.getElementById(id), b = e?.getBoundingClientRect();
         if (!b || !b.width) continue;

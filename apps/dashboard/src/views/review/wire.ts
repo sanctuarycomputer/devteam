@@ -1,5 +1,5 @@
 // kit-999: wires review's two libs once (spec, The view): the real state objects, so the libs and every other view
-// read one value, and the 26 functions review's lines call from outside them. Wiring is assignment, not work: no
+// read one value, and the 27 functions review's lines call from outside them. Wiring is assignment, not work: no
 // fetch, poll, socket or listener (client.tsx adds the listeners, in an effect). Another view's function is passed
 // as an arrow that looks it up at call time, so an import cycle can't hand a lib a binding not yet set; until that
 // view is ported its stub throws `not ported: <view>`. index.tsx and client.tsx both import this module, so the
@@ -17,7 +17,7 @@ import { empty, esc, subj } from '../../lib/shell-page';
 import { rankRow } from '../../lib/words-plain';
 import { cardHead, linkOf, nextChip, nextTime, qblock, qinline, qplain, rankWhy, tlink, when, who, words } from '../words';
 import { answerPress, cardFields, press, putBackCard } from '../data';
-import { markAnswered, seenHash } from '../attachments';
+import { compoundBox, markAnswered, seenHash } from '../attachments';
 import { peekHide } from '../peeks';
 import { openFile } from '../peek-kinds';
 
@@ -58,4 +58,5 @@ wireReview({
   peekHide: (...a: Parameters<typeof peekHide>) => peekHide(...a),
   openFile: (...a: Parameters<typeof openFile>) => openFile(...a),
   sha256Js,
+  compoundBox: (...a: Parameters<typeof compoundBox>) => compoundBox(...a),
 });
