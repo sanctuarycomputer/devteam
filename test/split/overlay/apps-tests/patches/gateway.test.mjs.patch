@@ -1,5 +1,5 @@
 diff --git a/test/gateway.test.mjs b/test/gateway.test.mjs
-index 75aafe4ad4e3c0b3fe16d7fd641dad61e98f5448..5a1f1c13e959f6e67f2ab65959c1caf1338268aa 100644
+index 75aafe4ad4e3c0b3fe16d7fd641dad61e98f5448..f5e0873a718b75a6c5a3978909fe8184e1050b63 100644
 --- a/test/gateway.test.mjs
 +++ b/test/gateway.test.mjs
 @@ -389,7 +389,8 @@ test('behind the gateway the kit runs as on a laptop: hub, dashboard, owner acti
@@ -30,7 +30,15 @@ index 75aafe4ad4e3c0b3fe16d7fd641dad61e98f5448..5a1f1c13e959f6e67f2ab65959c1caf1
  test('C45 in Chrome, the owner\'s visit lands on the hub\'s /w/ page, the viewer and the artifact render; a bad grant\'s frame is blocked', { skip: !canDrive, timeout: 90000 }, async () => {
    assert.ok(KIT_GUARD && KIT_GUARD.includes('window.frameElement'), 'the kit\'s own frame guard');
    const b = await box();
-@@ -3998,7 +3999,7 @@ on('C25 the viewer is no longer frameable from public.<box>', undefined, async (
+@@ -3867,6 +3868,7 @@ test('C45 in Chrome, the owner\'s visit lands on the hub\'s /w/ page, the viewer
+     const good = await page.ev('document.querySelector(\'iframe\').src');
+     const badUrl = good.replace(/.$/, (c) => (c === 'A' ? 'B' : 'A'));
+     assert.deepEqual(reports, [], 'the good grant\'s frame was refused nothing');
++    page.spare((v) => v.directive === 'frame-ancestors' && v.blocked === `${b.origin('alpha')}/`); // kit-1007: the tree's harness (kit-986) fails a test on a refusal it didn't take; this one is the bad grant's, on purpose
+     await page.ev(`(document.querySelector('iframe').src = ${JSON.stringify(badUrl)}, true)`);
+     for (let i = 0; i < 100 && !reports.length; i++) await sleep(100);
+     assert.deepEqual(reports.map((x) => [x['effective-directive'], x.disposition, x['blocked-uri']]), [['frame-ancestors', 'enforce', `${b.origin('alpha')}/`]], 'the bad grant\'s frame is blocked by the viewer\'s ancestors');
+@@ -3998,7 +4000,7 @@ on('C25 the viewer is no longer frameable from public.<box>', undefined, async (
  // that runs and stopped when the second is done, so the ports it holds (the hub's, P, P + 1 and
  // P + 23) are free for every test after them.
  const DRAFT_SEG = 'ticket%2Fe2e-1';
