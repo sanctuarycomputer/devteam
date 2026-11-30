@@ -146,3 +146,43 @@ test('R4: no retro due, or one started by hand: no draft', async () => {
     } finally { fresh.done(); }
   } finally { T.done(); }
 });
+
+test('R5: a retro drafted by hand and merged, not yet closed, past midnight: still in hand, by its file on main and by its merge', () => {
+  const T = setup('merged');
+  try {
+    T.lastRetro(8 * DAY);
+    // retro, chore pr and merge --chore on an earlier day, the worktree tidied since, no retro close
+    const y = new Date(Date.now() - DAY).toISOString().slice(0, 10);
+    const rel = `docs/devteam/project/retros/${y}.md`;
+    fs.mkdirSync(path.dirname(path.join(T.old, rel)), { recursive: true });
+    fs.writeFileSync(path.join(T.old, rel), `# Retro ${y}\n`);
+    T.g(['add', '--', rel], T.old);
+    T.g(['commit', '--quiet', '-m', `chore-retro-${y}: retro`, '--', rel], T.old);
+    T.g(['push', '--quiet', 'origin', 'main'], T.old);
+    assert.equal(T.dt(['retro', '--due']).status, 0, 'still due: no retro close');
+    const refsBefore = T.originRefs();
+    const r = T.dt(['retro', '--auto']);
+    assert.equal(r.status, 0, r.err);
+    assert.match(r.out, new RegExp(`no draft: a retro is in hand \\(retros/${y}\\.md is on main\\)`));
+    // its merge-chore act holds it too, whatever main reads
+    const at = new Date().toISOString();
+    fs.appendFileSync(path.join(T.old, 'docs/devteam/run/log', `supervisor-${at.slice(0, 7)}.jsonl`), line({ id: `a-${stamp(new Date())}-supervisor`, op: 'new', at, by: 'supervisor', type: 'act', class: 'merge-chore', what: `merged chore-retro-${y} at ${T.g(['rev-parse', 'main'], T.old)}`, refs: [`chore-retro-${y}`], reversible: false }));
+    assert.match(T.dt(['retro', '--auto']).out, new RegExp(`no draft: a retro is in hand \\(chore-retro-${y} was merged`));
+    assert.deepEqual(T.originRefs(), refsBefore, 'nothing pushed');
+    assert.ok(!fs.existsSync(T.wt), 'no worktree');
+    assert.equal(T.acts().length, 0);
+  } finally { T.done(); }
+});
+
+test('R6: a draft that died part-way (its worktree and branch made, no retro file) holds nothing: the next draft writes it there', () => {
+  const T = setup('died');
+  try {
+    T.lastRetro(8 * DAY);
+    T.g(['worktree', 'add', '--quiet', '-B', T.branch, T.wt, 'main'], T.old);
+    const r = T.dt(['retro', '--auto']);
+    assert.equal(r.status, 0, r.err);
+    assert.match(r.out, new RegExp(`drafted and pushed ${T.branch}`));
+    assert.ok(fs.existsSync(path.join(T.wt, 'docs/devteam/project/retros', `${T.date}.md`)), 'the draft is in that worktree');
+    assert.equal(T.acts().length, 1);
+  } finally { T.done(); }
+});

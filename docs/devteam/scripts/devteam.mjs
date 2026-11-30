@@ -20011,8 +20011,9 @@ function retroDraft() {
 // chore's worktree and branch, pushes only that branch, and only where origin has none (main is
 // never moved). It does nothing while Upkeep is held or the fleet is parked or moving (no --force
 // here: that is the supervisor's call), when no retro is due, or once a retro draft is in hand: a
-// retro chore started since the last retro (the kit's or the supervisor's, any date), a retro
-// worktree, or that date's retro on a branch or on main. One draft runs at a time, under its lock.
+// retro chore started or merged since the last retro (the kit's or the supervisor's, any date), a
+// retro worktree holding its file, a retro on main newer than the last closed one, or that date's
+// retro on a branch with work of its own. One draft runs at a time, under its lock.
 // A line back says what it did or why not.
 const RETRO_DRAFT_DIR = runPath('retro-draft');
 function retroAutoDraft() {
@@ -20026,14 +20027,26 @@ function retroAutoDraft() {
   const slug = `retro-${date}`;
   const inHand = () => {
     const lastAt = d.last ? Date.parse(d.last.at) : 0;
-    const started = logObjects('act').find((a) => a.class === 'chore-start' && /^chore-retro-/.test(String(a.refs?.[0] ?? '')) && Date.parse(a.created_at) > lastAt);
-    if (started) return `${started.refs[0]} was started (${started.id})`;
+    // started or merged: a retro drafted by hand logs no chore-start, but its merge --chore logs a merge-chore
+    const started = logObjects('act').find((a) => ['chore-start', 'merge-chore'].includes(a.class) && /^chore-retro-/.test(String(a.refs?.[0] ?? '')) && Date.parse(a.created_at) > lastAt);
+    if (started) return `${started.refs[0]} was ${started.class === 'merge-chore' ? 'merged' : 'started'} (${started.id})`;
+    // a worktree only once it holds its retro file: a draft that died before writing one (the
+    // worktree added, its seeding or the write failed) is no draft, and the next one writes it there
     let wts = [];
-    try { wts = fs.readdirSync(path.join(mainRoot, '.worktrees')).filter((n) => /^chore-retro-/.test(n)); } catch {}
+    try { wts = fs.readdirSync(path.join(mainRoot, '.worktrees')).filter((n) => /^chore-retro-/.test(n) && fs.existsSync(path.join(mainRoot, '.worktrees', n, projectRel, 'retros', `${n.slice('chore-retro-'.length)}.md`))); } catch {}
     if (wts.length) return `.worktrees/${wts[0]} is there`;
+    // any retro on main newer than the last closed one: merged, but retro close not run yet (past
+    // midnight its date is not today's)
+    const lastDate = String(d.last?.file ?? '').match(/(\d{4}-\d{2}-\d{2})\.md$/)?.[1] ?? (d.last ? dateOnly(d.last.at) : '');
+    let onMain = [];
+    try { onMain = fs.readdirSync(path.join(projectDir, 'retros')); } catch {}
+    if (projectInRepo && mainRef()) onMain.push(...(git(['ls-tree', '--name-only', `${mainRef()}:${projectRel}/retros`]) ?? '').split('\n'));
+    const newer = onMain.map((f) => f.match(/^(\d{4}-\d{2}-\d{2})\.md$/)?.[1]).filter((x) => x && x > lastDate).sort().pop();
+    if (newer) return `retros/${newer}.md is on main`;
     if (projectFileText(`retros/${date}.md`)) return `retros/${date}.md is on main`;
+    // a branch only with work of its own: the one a dead draft's worktree add left at main is none
     const b = choreBranch(slug);
-    if (b.tip) return `chore-${slug} is there at ${b.tip}`;
+    if (b.tip && !choreTipMerged(slug, b.tip)) return `chore-${slug} is there at ${b.tip}`;
     return null;
   };
   const held = inHand();
