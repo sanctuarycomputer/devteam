@@ -553,7 +553,10 @@ test('the counts as threads move', { skip: SKIP, timeout: 300000 }, async (t) =>
   await soon("location.hash.endsWith('th=threads') && !!document.querySelector('#th-pane [data-thf]')", 'on Threads');
   // kit-712: the focus is on the pressed filter button, in the pane, which a poll leaves as it is while held (tlHeld),
   // so the empty line below (None) is drawn only once the owner moves off it; the tab's count needs no blur
-  await p.ev('document.activeElement?.blur()');
+  // (the page's own focus lands first: thFocus('thf') after the draw; a blur before it would be undone)
+  await soon(`document.activeElement === document.querySelector('#th-pane .seg [data-thf="threads"]')`, 'the focus on the pressed Threads');
+  await p.ev('document.activeElement?.blur(); true');
+  await soon("!document.getElementById('threads').contains(document.activeElement)", 'the focus off the panel');
   // kit-712 (was: no number on the Threads tab, none of the threads your move): the Inbox tab's t is the button's rule
   // over every open thread here (no question is open): Y1, Y2 and W all waiting, grey 3 ('n th wait'), as the button's
   assert.deepEqual(await p.ev("(() => { const n = document.querySelector('#th-tabs [data-tab=\"inbox\"] .n.th'); return [n?.className, n?.textContent]; })()"), ['n th wait', '3'], "the Inbox tab's t: grey 3");
