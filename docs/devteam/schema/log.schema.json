@@ -1312,7 +1312,7 @@
         ]
       },
       "question": {
-        "description": "The supervisor asking the owner, or (planner-asks-1) a planner asking a clarification about its own feature or its goal's design: kind clarification, no class, no secrets, nothing it approves; its answer is typed into the planner's pane, and a thread about it is bound to the planner. why_asked says the class, its rung and ceiling, and the reasons. The owner's answer (a set) may carry an autonomy direction and a standing rule; an answer equal to the recommendation counts as agreement. stake, urgency, settles and settles_if are the supervisor's rating: it may set them again while the question is open, and they are left out of the hash the owner's answer records, so a new rating never reopens an answered question.",
+        "description": "The supervisor asking the owner, or (planner-asks-1) a planner asking a clarification about its own feature or its goal's design: kind clarification, no class, no secrets, nothing it approves; its answer is typed into the planner's pane, and a thread about it is the supervisor's while it is open, which records the owner's answer there. why_asked says the class, its rung and ceiling, and the reasons. The owner's answer (a set) may carry an autonomy direction and a standing rule; an answer equal to the recommendation counts as agreement. stake, urgency, settles and settles_if are the supervisor's rating (a planner gives its own question's first stake and urgency when it asks): it may set them again while the question is open, and they are left out of the hash the owner's answer records, so a new rating never reopens an answered question.",
         "type": "object",
         "properties": {
           "from": {

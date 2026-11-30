@@ -5302,13 +5302,10 @@ const psect = (title, html) => `<div class="card psect"><div class="card-head"><
 const THREAD_KIND = { goal: 'goal', ticket: 'ticket', planner: 'planner', lesson: 'lesson', problem: 'problem', observation: 'observation', decision: 'decision', act: 'act', q: 'question' };
 const threadOn = (kind, id) => `<button type="button" class="ghost" data-thread-on="${esc(`${THREAD_KIND[kind]}:${id}`)}">Start a thread</button>`;
 // planner-asks-1: Talk to the planner, a thread bound to its session (planner:<feature>), whose turns are typed into
-// its pane while it is at work. On its plan's page, and on a question's card when a planner asked it or plans its goal.
+// its pane while it is at work. On its plan's page, and on the card of a question that planner asked
+// (never the supervisor's own, whose answer the planner can't take).
 const talkPlanner = (pl) => (pl ? `<button type="button" class="ghost" data-thread-on="${esc(`planner:${pl.feature}`)}" data-title="${esc(tLine(`Planning ${pl.title || pl.feature}`, T_TITLE_MAX))}">Talk to the planner</button>` : '');
-const plannerOfQ = (q) => {
-  const ps = DATA.planners || [];
-  if (typeof q.asked_by === 'string' && q.asked_by.startsWith('plan-')) return ps.find((p) => `plan-${p.feature}` === q.asked_by) || null;
-  return q.goal && q.kind !== 'goal-approval' ? ps.find((p) => (p.goals || []).includes(q.goal)) || null : null;
-};
+const plannerOfQ = (q) => (typeof q.asked_by === 'string' && q.asked_by.startsWith('plan-') ? (DATA.planners || []).find((p) => `plan-${p.feature}` === q.asked_by) || null : null);
 const homeLink = (kind, id) => {
   const page = kind === 'file' ? (SHELL_ROUTES.files.find(([re]) => re.test(id))?.[1] ?? SHELL_ROUTES.links.file) : SHELL_ROUTES.links[kind];
   const pg = shellPages().find((x) => x.id === page);
