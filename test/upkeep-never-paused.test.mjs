@@ -192,6 +192,9 @@ test("an old kit's undo lines never strand Upkeep behind a finished move", () =>
     put(100, { mode: 'drain', reason: 'quiet', fleet: D, host: 'h', prior: { mode: 'run' } });
     put(200, { mode: 'park', reason: 'moving', fleet: M, host: 'h', move: true, prior: { mode: 'drain', reason: 'quiet', fleet: D, host: 'h', prior: { mode: 'run' } } });
     assert.equal(F.mode('upkeep'), 'park', 'the move holds Upkeep');
+    // the supervisor's undo still puts back only what the op recorded (holdRefusal's check, kept)
+    put(250, { mode: 'run', undoes: M, host: 'h' });
+    assert.equal(F.mode('upkeep'), 'park', 'an undo that drops the drain it recorded is ignored');
     // the old unpark put the drain back as a hold on Upkeep: it reads as running, the drain marked
     put(300, { mode: 'drain', reason: 'quiet', fleet: D, undoes: M, host: 'h' });
     let u = F.upkeep();
@@ -204,6 +207,7 @@ test("an old kit's undo lines never strand Upkeep behind a finished move", () =>
     assert.equal(u.hold_view.mode, 'run');
     assert.equal(u.hold.pause, undefined);
     const ignored = ok(old, ['log-check']).split('\n').filter((l) => l.startsWith('ignored:') && l.includes(U));
-    assert.deepEqual(ignored, [], 'every old line read');
+    assert.equal(ignored.length, 1, ignored.join('\n'));
+    assert.match(ignored[0], /puts back drain/, 'only the forged undo is ignored: every old line read');
   } finally { F.done(); }
 });

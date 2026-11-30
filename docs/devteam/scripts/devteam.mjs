@@ -2474,21 +2474,29 @@ const UPKEEP_NEVER_PAUSED = "Upkeep is never paused: the owner ruled on 2026-11-
 // A supervisor's fleet lines keep holdRefusal's checks, judged on the mode the fleet reads for Upkeep:
 // a fleet op only tightens, and a move only marks the op in force or tightens.
 const upkeepFleetMode = (h) => (h?.mode === 'run' && h.fleet && ['drain', 'park'].includes(h.pause) ? h.pause : h?.mode ?? 'run');
+// A line or prior with a fleet op, read as Upkeep reads a pause: its op's mode, or run with none.
+const asPause = (x) => (x?.fleet ? upkeepFleetMode(x.mode === 'run' ? x : { mode: 'run', fleet: x.fleet, pause: x.mode }) : 'run');
 function upkeepHoldRead(h, cur, curBy, cls) {
   if (cls !== 'owner' && cls !== 'supervisor') return { why: `${cls} may not change a goal's hold` };
   const curMode = upkeepFleetMode(cur);
   if (h.undoes) {
     if (cur.fleet !== h.undoes) return { why: `this goal's hold is no longer the one ${h.undoes} set, so that fleet op doesn't undo it` };
-    const back = h.fleet && !h.move ? upkeepFleetMode(h.mode === 'run' ? h : { mode: 'run', fleet: h.fleet, pause: h.mode }) : 'run';
+    const back = h.move ? 'run' : asPause(h);
+    // as holdRefusal: the supervisor's undo puts back what the op recorded as prior (read as a pause here)
+    const p = cur.prior ?? { mode: 'run' }, was = asPause(p);
+    if (cls === 'supervisor' && (back !== was || (back !== 'run' && h.fleet !== p.fleet))) return { why: `undoing ${h.undoes} puts back ${was}${was !== 'run' ? ` (${p.fleet})` : ''}, not ${back}` };
     return { hold: { mode: 'run', undoes: h.undoes, ...(h.host ? { host: h.host } : {}), ...(back !== 'run' ? { fleet: h.fleet, pause: back, ...(h.reason ? { reason: h.reason } : {}) } : {}) } };
   }
   if (h.fleet) {
-    const mode = h.move ? h.mode : upkeepFleetMode(h.mode === 'run' ? h : { mode: 'run', fleet: h.fleet, pause: h.mode });
+    const mode = h.move ? h.mode : asPause(h);
     if (!['drain', 'park'].includes(mode)) return { why: UPKEEP_NEVER_PAUSED };
     // marking the op in force a move (its pause on Upkeep becomes the move's hold) changes nothing else
     const marking = h.move && cur.fleet === h.fleet && !cur.move;
-    if (cls === 'supervisor' && marking && mode !== curMode) return { why: 'marking a fleet op a move changes nothing else in its hold' };
+    const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+    if (cls === 'supervisor' && marking && (mode !== curMode || !same(h.prior, cur.prior) || (h.reason ?? null) !== (cur.reason ?? null))) return { why: 'marking a fleet op a move changes nothing else in its hold' };
     if (cls === 'supervisor' && !marking && (mode === 'drain' ? curMode !== 'run' : curMode === 'park')) return { why: `a fleet ${mode} doesn't change a goal on ${curMode}` };
+    // and records the hold it replaces as prior (an old kit's prior of a pause reads as that pause)
+    if (cls === 'supervisor' && !marking && (asPause(h.prior) !== curMode || (h.prior?.fleet ?? null) !== (cur.fleet ?? null))) return { why: `a fleet op records the hold it replaces (${curMode}) as prior` };
     return { hold: h.move ? h : { ...h, mode: 'run', pause: mode } };
   }
   if (h.mode === 'run') { const why = holdRefusal(h, cur, curBy, cls); return why ? { why } : { hold: h }; }
