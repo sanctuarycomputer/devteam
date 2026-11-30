@@ -5172,11 +5172,14 @@ const paneKey = (target) => sh('tmux', ['display-message', '-p', '-t', target, '
 const heldFiles = (dir) => { try { return fs.readdirSync(dir).filter((n) => n.endsWith('.json')).sort(); } catch { return []; } };
 // when a held line's file says it was held: its name begins with the time
 const heldAge = (name) => Date.now() - Number(name.slice(0, 15));
-// A line held for a suspended session (holdForSuspended) is what wakes it: kept past a day, until it
-// is typed, since nothing else would bring that session back (suspended-not-woken says when it waits
-// long). Read only for a line already past the day.
-const heldKept = (file) => { try { return readJson(file)?.suspended === true; } catch { return false; } };
-const heldLive = (dir, n) => heldAge(n) < HELD_MAX_MS || heldKept(path.join(dir, n));
+// A line held for a suspended session (holdForSuspended) is what wakes it: kept past a day, and past
+// its pane being gone (a wake whose agent is not up yet, or died: agent-exited says so), until it is
+// typed, since nothing else would bring that session back (suspended-not-woken says when it waits
+// long). Until the session is ended: then it is let go like any other. Read only for a line already
+// past the day, or whose pane is gone.
+const heldSessionEnded = (key) => { const name = key.slice(key.indexOf(':') + 1); const l = lastLaunches().get(name); return !!l && sessionEndedAt(name) >= l.at; };
+const heldKept = (file, key) => { try { return readJson(file)?.suspended === true && !heldSessionEnded(key); } catch { return false; } };
+const heldLive = (dir, n, key) => heldAge(n) < HELD_MAX_MS || heldKept(path.join(dir, n), key);
 const heldClaims = (key) => {
   const pre = `${encodeURIComponent(key)}.claim-`;
   let names = [];
@@ -5245,7 +5248,7 @@ function dropHeld(key, file, why) {
 function tidyHeld(key) {
   const dir = heldDir(key);
   for (const c of heldClaims(key)) if (c.stale && c.pid !== process.pid) unclaimHeld(key, c.dir, dir);
-  for (const n of heldFiles(dir)) if (!heldLive(dir, n)) dropHeld(key, path.join(dir, n), 'held for over a day');
+  for (const n of heldFiles(dir)) if (!heldLive(dir, n, key)) dropHeld(key, path.join(dir, n), 'held for over a day');
 }
 // a line still worth typing waits, or someone is typing them now. Tests only
 // (DEVTEAM_HELD_CHECK_DELAY_MS): held open between the two reads, with a held-locks/<k>.checking
@@ -5254,13 +5257,13 @@ function heldPending(key) {
   const dir = heldDir(key);
   const files = heldFiles(dir);
   const delay = Number(process.env.DEVTEAM_HELD_CHECK_DELAY_MS ?? 0);
-  if (!(delay > 0)) return files.some((n) => heldLive(dir, n)) || heldClaims(key).some((c) => !c.stale);
+  if (!(delay > 0)) return files.some((n) => heldLive(dir, n, key)) || heldClaims(key).some((c) => !c.stale);
   const marker = path.join(runDir, 'held-locks', `${encodeURIComponent(key)}.checking`);
   fs.mkdirSync(path.dirname(marker), { recursive: true });
   fs.writeFileSync(marker, '');
   try {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
-    return files.some((n) => heldLive(dir, n)) || heldClaims(key).some((c) => !c.stale);
+    return files.some((n) => heldLive(dir, n, key)) || heldClaims(key).some((c) => !c.stale);
   } finally {
     fs.rmSync(marker, { force: true });
   }
@@ -5279,12 +5282,12 @@ function flushHeld(key) {
     try { took = heldLock(key, () => { if (heldClaims(key).length) return false; fs.renameSync(dir, claimed); return true; }); } catch {}
     if (!took) break;
     const names = heldFiles(claimed);
-    const live = names.filter((n) => heldLive(claimed, n));
+    const live = names.filter((n) => heldLive(claimed, n, key));
     // only lines nobody here may let go: left where they are for the supervisor's next look
     if (!live.length && !heldLogs()) { unclaimHeld(key, claimed, dir); break; }
     for (const n of names) {
       const f = path.join(claimed, n);
-      if (!heldLive(claimed, n)) { dropHeld(key, f, 'held for over a day'); continue; }
+      if (!heldLive(claimed, n, key)) { dropHeld(key, f, 'held for over a day'); continue; }
       let rec = null;
       try { rec = readJson(f); } catch {}
       if (typeof rec?.line !== 'string') { try { fs.unlinkSync(f); } catch {} continue; }
@@ -5292,7 +5295,7 @@ function flushHeld(key) {
       let pane = typeof rec.target === 'string' ? resolvePane(rec.target) : { problem: 'no pane recorded' };
       if (pane.problem || paneKey(pane.target) !== key) pane = resolvePane(key);
       // a suspended session's pane is gone on purpose, and its held lines are what wake it: kept
-      if (pane.problem) { if (heldAge(n) > HELD_GONE_MS && !suspendedKey(key) && dropHeld(key, f, `its pane is gone: ${pane.problem}`)) continue; stopped = true; break; }
+      if (pane.problem) { if (heldAge(n) > HELD_GONE_MS && !suspendedKey(key) && !(rec.suspended === true && !heldSessionEnded(key)) && dropHeld(key, f, `its pane is gone: ${pane.problem}`)) continue; stopped = true; break; }
       // a paste only as typeNow takes one, paths as text: anything else in the file is typed as a line alone
       const paste = Array.isArray(rec.paste) && rec.paste.length && rec.paste.every((p) => typeof p === 'string') ? rec.paste : null;
       // under the pane's typing lock (kit-618): the owner's floor first, so it holds the line even past
@@ -21723,7 +21726,7 @@ function collectMetrics(since, reviewsSince = 0) {
       const age = since ? Date.now() - Number(since.slice(0, 15)) : 0;
       const why = typeof refused[name] === 'string' ? refused[name] : null;
       if (!why && !(age >= SUSPENDED_WAKE_LATE_MS)) continue;
-      const v = wakeVerdict(name, launch);
+      const v = accounts?.active_no_room ? { wait: `the active Claude account has no room (${String(accounts.active ?? 'unknown').slice(0, 80)}): nothing is woken, a park ruling's wake included, until it has` } : wakeVerdict(name, launch);
       const mins = Math.max(0, Math.round(age / 60000));
       add(why || age >= 4 * SUSPENDED_WAKE_LATE_MS ? 'high' : 'medium', 'suspended-not-woken', name, `suspended, with a line held for it ${mins} min, and not resumed: ${why ? `its resume was refused: ${why}` : v.wait ?? 'not woken yet'}`, why ? `see why in the dashboard's log, then ${launch[0]} ${launch[1]} --resume${v.force ? ' --force' : ''} (supervisor.md, recovery); the held line is typed once its input box shows` : v.wait ? `it is woken once what holds it ends (above); to resume it now anyway: ${launch[0]} ${launch[1]} --resume --force (it is logged)` : `resume it: ${launch[0]} ${launch[1]} --resume${v.force ? ' --force' : ''} (supervisor.md, recovery); the held line is typed once its input box shows`);
     }
@@ -24554,6 +24557,10 @@ const windowActivityMs = (target) => { const t = Number(sh('tmux', ['display-mes
 // the pane shows an idle agent (paneIdleAtPrompt) whose process has no child still running; and a
 // restart is left for its wake (they share the caps, so a session never sleeps past its last one).
 function suspendable(name, role, idleMs, now = Date.now()) {
+  // one ended whose window would not close is ended, not waiting: a suspend would hold its lines for
+  // a wake --if-gone never gives it
+  const launched = lastLaunches().get(name);
+  if (!launched || sessionEndedAt(name) >= launched.at) return null;
   const waits = sessionWaitsOn(name, role);
   if (!waits) return null;
   // nothing logged or written for the whole time either: a worker's lines, or a planner's lines,
@@ -24565,6 +24572,9 @@ function suspendable(name, role, idleMs, now = Date.now()) {
   const idle = now - windowActivityMs(target);
   if (!(idle >= idleMs) || !(now - lastTypedMs(target) >= idleMs)) return null;
   if ((sh('tmux', ['list-panes', '-t', target, '-F', '#{pane_id}']) ?? '').split('\n').filter(Boolean).length !== 1) return null;
+  // never the tmux session's last window: closing it ends the session, which the next tick would read
+  // as a restarted machine and relaunch every window closed by hand
+  if ((sh('tmux', ['list-windows', '-t', `=${tmuxSession()}`, '-F', '#{window_id}']) ?? '').split('\n').filter(Boolean).length < 2) return null;
   if (clientActiveOn(target) || ownerLineOpen(target, { release: false }) || heldPending(suspendedHeldKey(name))) return null;
   if ((restartTimes(now)[name] ?? []).length >= RESTART_MAX - 1) return null;
   if (!paneIdleAtPrompt(target) || paneAgentChildren(target) !== 0) return null;
@@ -24667,15 +24677,21 @@ function wakeSuspended(name, launch, budget, force = false, report = {}) {
 const suspendedWorktree = (name) => fs.existsSync(path.join(mainRoot, '.worktrees', name));
 // Why a suspended session can never be resumed, or null: its worktree is gone (the tidy took a
 // landed planner's, or it was removed by hand), its ticket merged or superseded, or its plan landed.
+// A merged ticket is resumable, and must be: the merge line wakes its worker to log phase done (its
+// final spend) and exit, as worker.md asks, and makeSession refuses no merged resume. A plan counts
+// as landed only on a positive sign (its plan file on main, or its branch merged into main), never
+// because a git read failed: unknown ends nothing.
 function suspendedPastResume(name, launch) {
   if (!suspendedWorktree(name)) return 'its worktree is gone';
   if (launch[0] === 'worker') {
     const t = tickets().get(name);
-    if (mergeShaFor(name)) return 'its ticket is merged';
-    if (t?.superseded_by) return `its ticket is superseded by ${t.superseded_by}`;
-    return null;
+    return t?.superseded_by ? `its ticket is superseded by ${t.superseded_by}` : null;
   }
-  return planners().some((p) => p.feature === launch[1]) ? null : 'its plan has landed';
+  const main = mainRef();
+  if (!main) return null;
+  if (hasPathAt(main, `${projectRel}/log/${name}.jsonl`)) return 'its plan has landed';
+  const tip = git(['rev-parse', '--verify', '-q', `refs/heads/plan/${launch[1]}`]);
+  return tip && git(['merge-base', '--is-ancestor', tip, main]) !== null && !mainLog().some((c) => c.sha === tip) ? 'its plan has landed' : null;
 }
 // The suspended sessions that can never be resumed, ended (endSession, its one act) with the lines
 // held for them let go (dropHeld says each in the log, where its recipient reads it): a resume would
@@ -29762,6 +29778,9 @@ function cmdAccountsTick() {
   const refusedBefore = before?.wake_refused && typeof before.wake_refused === 'object' ? before.wake_refused : {};
   state.wake_refused = {};
   state.wake_waiting = 0;
+  // on an account with no room nothing is woken, a park ruling's wake included: it would stop at its
+  // limit on its first turn. What was refused stays said
+  if (state.active_no_room) for (const [k, v] of Object.entries(refusedBefore)) if (typeof v === 'string') state.wake_refused[k] = v;
   if (!state.active_no_room) {
     const settings = loadSettings();
     for (const { name, launch } of suspendedToWake(launchOf)) {
