@@ -1108,7 +1108,7 @@ try {
   @media (max-width: 640px) { .tl-card:not(.sheet) { width: calc(100vw - 32px); } }
   /* a short window (kit-882): the floating card's floors give way, the box to one line, the note's words to two */
   @media (max-height: 480px) {
-    .tl-card:not(.in-panel) #tl-c-text { min-height: 34px; height: 34px; }
+    .tl-card:not(.in-panel) #tl-c-text { min-height: 34px; height: 34px; max-height: 34px; }
     .tl-card:not(.in-panel) .tl-words { min-height: 40px; }
   }
   /* under the scrim (20) and what opens over it (the drawer, a review, an artifact), over the page's own (at most 6) */
@@ -8730,7 +8730,7 @@ const MAC = /Mac|iPhone|iPad|iPod/.test(navigator.platform || '') || /Mac OS X|i
 const SEND_HINT = MAC ? '⌘↵ to send' : 'Ctrl+↵ to send';
 function compoundBox({ key = '', field, button = '', files = true, secret = null }) {
   const take = files && !secret;
-  const clip = take || secret ? '<button type="button" class="ghost icon-btn" data-cb-clip aria-label="Attach files" title="Attach files"><i class="icon-paperclip" aria-hidden="true"></i></button>' : '';
+  const clip = take || secret ? `<button type="button" class="ghost icon-btn" data-cb-clip="${esc(key || secret || 'files')}" aria-label="Attach files" title="Attach files"><i class="icon-paperclip" aria-hidden="true"></i></button>` : '';
   // a file secret's own input[data-secret] is its chooser
   const chooser = take ? '<input type="file" multiple hidden data-cb-file>' : secret === 'text' ? '<input type="file" hidden data-cb-file>' : '';
   return `<div class="cb-row"><div class="dropbox cbox"${take ? ` data-drop="${esc(key)}"` : ''}${secret ? ` data-cb-secret="${esc(secret)}"` : ''}>${field}${take ? `<div class="pills">${pillsHtml(key)}</div>` : ''}<div class="cbar">${clip}${chooser}<span class="cb-hint" title="${MAC ? 'Cmd' : 'Ctrl'}+Enter sends; Enter adds a line">${SEND_HINT}</span></div></div>${button}</div>`;
