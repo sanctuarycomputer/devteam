@@ -552,7 +552,7 @@ The thread view (index.html at 8ea96ace). Its 18 functions other views call:
 - `tsRaise`: line 11657; called by attachments, threads-panel
 - `tState`: line 11168; called by threads-panel
 
-kit-1103: `askSet` is also a window global, a carry-over (test/artifact-notes-viewer.test.mjs A28 wraps it), called through `window` by threads-panel; and thread exports `sendKey` for viewer.
+kit-1103: `askSet` is also a window global, a carry-over (test/artifact-notes-viewer.test.mjs A28 wraps it), called through `window` by threads-panel; and thread exports `sendKey` for viewer. Two globals already registered are now called through `window` too, as index.html calls them by name, so a test's wrap sees the call (design-change 3, a-20261130-191806213): `tsPost` by viewer's stepper (views/viewer/notes; the artifact-notes-viewer fixture wraps it, A4, A5, A8e, A12b) and `tlRefresh` by thread's refusal restore (A12 wraps it).
 
 ### `apps/dashboard/src/views/threads-core/index.tsx`
 
