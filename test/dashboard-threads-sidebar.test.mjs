@@ -135,9 +135,10 @@ test('the panel and its button', { skip: SKIP, timeout: 300000 }, async (t) => {
   assert.deepEqual(await p.ev(`[getComputedStyle(${tt}).visibility, getComputedStyle(document.getElementById('tt-peek')).visibility]`), ['hidden', 'hidden'], '.tt and #tt-peek hidden');
   await soon("getComputedStyle(document.getElementById('threads')).transform === 'none'", 'slid in');
   assert.equal(await p.ev("document.activeElement?.closest('#th-tabs [role=\"tab\"]')?.dataset.tab"), 'inbox', 'the focus on the selected tab');
-  // the Threads filter (kit-712: a button of the Inbox filter, not a tab): th=threads
+  // the Threads filter (kit-712: a button of the Inbox filter, not a tab): th=threads. The press sets the hash at once and
+  // the route draws on hashchange after: each wait after a press reads TH.th, set in the same task as the draw
   await p.click('#th-pane .seg [data-thf="threads"]');
-  await soon(`location.hash === '#overview?th=threads' && ${isOpen} && !!document.querySelector('#th-pane [data-thf]')`, 'the panel on Threads, #overview?th=threads');
+  await soon(`location.hash === '#overview?th=threads' && TH.th === 'threads' && ${isOpen} && !!document.querySelector('#th-pane [data-thf]')`, 'the panel on Threads, #overview?th=threads');
 
   // its head: --bar-h tall, level with the page bar
   const head = await p.ev("(() => { const h = document.querySelector('#threads .threads-head').getBoundingClientRect(), b = document.querySelector('.pagebar').getBoundingClientRect(); return { h: h.height, hb: h.bottom, bb: b.bottom }; })()");
@@ -218,7 +219,7 @@ test('the panel and its button', { skip: SKIP, timeout: 300000 }, async (t) => {
   await p.click('.pagebar .tt');
   await soon(`${isOpen} && getComputedStyle(document.getElementById('threads')).transform === 'none'`, 'open at 720');
   await p.click('#th-pane .seg [data-thf="threads"]');
-  await soon(`location.hash.endsWith('th=threads') && !!document.querySelector('#th-pane [data-thf]')`, 'on Threads at 720');
+  await soon(`location.hash.endsWith('th=threads') && TH.th === 'threads' && !!document.querySelector('#th-pane [data-thf]')`, 'on Threads at 720');
   const mid = await p.ev("(() => { const r = document.getElementById('threads').getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()");
   await p.hold('Shift', true);
   await p.move(mid.x, mid.y, 8);
@@ -550,7 +551,7 @@ test('the counts as threads move', { skip: SKIP, timeout: 300000 }, async (t) =>
   await p.click('.pagebar .tt');
   await soon("document.body.classList.contains('threads-open') && getComputedStyle(document.getElementById('threads')).transform === 'none' && !!document.querySelector('#th-tabs [data-tab=\"inbox\"]')", 'the panel');
   await p.click('#th-pane .seg [data-thf="threads"]');
-  await soon("location.hash.endsWith('th=threads') && !!document.querySelector('#th-pane [data-thf]')", 'on Threads');
+  await soon("location.hash.endsWith('th=threads') && TH.th === 'threads' && !!document.querySelector('#th-pane [data-thf]')", 'on Threads');
   // kit-712: the focus is on the pressed filter button, in the pane, which a poll leaves as it is while held (tlHeld),
   // so the empty line below (None) is drawn only once the owner moves off it; the tab's count needs no blur
   // (the page's own focus lands first: thFocus('thf') after the draw; a blur before it would be undone)
@@ -1033,7 +1034,7 @@ test('the gap-audit rows', { skip: SKIP, timeout: 300000 }, async (t) => {
   await soon(`${IS_OPEN} && getComputedStyle(document.getElementById('threads')).transform === 'none' && getComputedStyle(document.querySelector('.main')).marginRight === '380px'`, 'the panel at rest');
   // on its Threads tab (the button opens the Inbox tab, kit-100)
   await p.click('#th-pane .seg [data-thf="threads"]');
-  await soon("location.hash.endsWith('th=threads') && !!document.querySelector('#th-pane [data-thf]')", 'the panel on Threads');
+  await soon("location.hash.endsWith('th=threads') && TH.th === 'threads' && !!document.querySelector('#th-pane [data-thf]')", 'the panel on Threads');
   await soon(STEADY('#tl-pinbtn'), 'Pin at rest');
   await p.click('#tl-pinbtn');
   await soon("TL.pin && document.getElementById('tl-pinbtn').getAttribute('aria-pressed') === 'true'", 'pin mode on');

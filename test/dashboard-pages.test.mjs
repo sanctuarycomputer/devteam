@@ -166,7 +166,7 @@ test('pages and nav', { skip: SKIP, timeout: 600000 }, async (t) => {
     await until(() => p.ev(`location.hash === '#overview?th=inbox' && ${PANEL_STILL}`), 'the panel over Overview on Inbox, at rest');
     await p.click(THREADS_TAB);
     // kit-712: the filter's Threads button writes th=threads
-    await until(() => p.ev("location.hash === '#overview?th=threads' && document.body.classList.contains('threads-open') && getComputedStyle(document.getElementById('threads')).transform === 'none'"), 'the Threads panel over Overview, at rest');
+    await until(() => p.ev("location.hash === '#overview?th=threads' && TH.th === 'threads' && document.body.classList.contains('threads-open') && getComputedStyle(document.getElementById('threads')).transform === 'none'"), 'the Threads panel over Overview, at rest');
     assert.deepEqual(await shown(), ['overview'], 'Overview still shown under the panel');
     await p.click('#th-close');
     await until(() => p.ev("!document.body.classList.contains('threads-open') && getComputedStyle(document.querySelector('.main')).marginRight === '0px'"), 'the panel closed, the page at rest');
