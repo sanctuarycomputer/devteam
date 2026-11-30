@@ -13,6 +13,7 @@ import { cap, featureTitle } from '../words';
 import { renderBoard } from './cards';
 import { filterTickets, goalFeatures, renderProgress, views } from './progress';
 import { boardState } from './state';
+import { replaceEntry } from '../shell/pop';
 // `Loose` is `any`: index.html's values have no declared types. A cast `(x as Loose)` or a `!` is a type only (SWC
 // strips it; spec A4). Many are there because another view's stub returns `never`: the compiler reads the code
 // after a call into one as unreachable and types its names `never`. That view's port makes them unneeded. Here most
@@ -137,6 +138,6 @@ export function filterHead(fresh: Loose) {
   if (r) p = { page: p.page, state: { ...p.state, ...r } };
   const head = headFor(p);
   if (location.hash === head) return;
-  history.replaceState(withPage(history.state, head), '', head);
+  replaceEntry(withPage(history.state, head), '', head);
   dataState.HERE = history.state;
 }

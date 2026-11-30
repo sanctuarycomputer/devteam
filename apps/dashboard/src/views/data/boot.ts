@@ -33,6 +33,7 @@ import { render, showFailure } from './render';
 import { ROUTE_COLD, leaveReview, loopTab, route, showTab, stampEntry } from './router';
 import { dataState } from './state';
 import { viewerBoot } from './viewer';
+import { onPop } from '../shell/pop';
 // `Loose` is `any`: index.html's values have no declared types. A cast `(x as Loose)` or a `!` is a type only (SWC
 // strips it; spec A5). Many are there because another view's stub returns `never`: the compiler reads the code
 // after a call into one as unreachable and types its names `never`. That view's port makes them unneeded.
@@ -183,8 +184,8 @@ export function inboxTitle(d: Loose) {
 
 export function bootData() {
   window.addEventListener('hashchange', () => { if (shell.DATA) route(); else dataState.TH_CARRY = null; });
-  window.addEventListener('popstate', () => { thFreshness(); if (dataState.TH_CARRY && location.hash === dataState.TH_CARRY_FROM) dataState.TH_CARRY = null; });
-  window.addEventListener('popstate', () => { if (!ROUTE_COLD) stampEntry(); });
+  onPop(() => { thFreshness(); if (dataState.TH_CARRY && location.hash === dataState.TH_CARRY_FROM) dataState.TH_CARRY = null; });
+  onPop(() => { if (!ROUTE_COLD) stampEntry(); });
   $('drawer-close')?.addEventListener('click', closeDrawer);
   $('scrim')?.addEventListener('click', () => (viewerState.AV ? leaveArtifact() : reviewState.RV ? leaveReview() : closeDrawer()));
   document.addEventListener('keydown', (e: Loose) => {

@@ -22,6 +22,7 @@ import { closeArtifact, openArtifact, openPreview } from '../viewer';
 import { viewerState } from '../viewer/state';
 import { render } from './render';
 import { dataState } from './state';
+import { replaceEntry } from '../shell/pop';
 // `Loose` is `any`: index.html's values have no declared types. A cast `(x as Loose)` or a `!` is a type only (SWC
 // strips it; spec A5). Many are there because another view's stub returns `never`: the compiler reads the code
 // after a call into one as unreachable and types its names `never`. That view's port makes them unneeded.
@@ -33,7 +34,7 @@ export let ROUTE_COLD = true;
 // Go to a head: a new entry (assigned; hashchange routes it), or this entry replaced by it with a fresh stamp, then routed.
 export function goHead(head: Loose, { replace = false }: Loose = {}) {
   if (!replace) { location.hash = head; return; }
-  history.replaceState(stampFor({ hash: head, state: null }, dataState.HERE, ROUTE_COLD, SHELL_ROUTES), '', head);
+  replaceEntry(stampFor({ hash: head, state: null }, dataState.HERE, ROUTE_COLD, SHELL_ROUTES), '', head);
   route();
 }
 
@@ -51,7 +52,7 @@ export function showHead(p: Loose, opts: Loose) {
 // A new entry (a hash assigned, a link followed) is stamped at once: the page under it, its depth, and
 // whether this visit pushed every entry down to that page; HERE becomes the entry on screen.
 export function stampEntry() {
-  if (!history.state || typeof history.state.page !== 'string') history.replaceState(stampFor({ hash: location.hash, state: history.state }, dataState.HERE, ROUTE_COLD, SHELL_ROUTES), '');
+  if (!history.state || typeof history.state.page !== 'string') replaceEntry(stampFor({ hash: location.hash, state: history.state }, dataState.HERE, ROUTE_COLD, SHELL_ROUTES), '');
   ROUTE_COLD = false;
   dataState.HERE = history.state;
 }
@@ -120,7 +121,7 @@ export function routeHead({ fresh = false, carry = null }: Loose = {}) {
   hideDrawer();
   // a page head: its page; an unknown or empty head, or a redirect, is replaced in place (#overview, #monitoring → #sensors)
   if (p.link !== undefined || (p as Loose).legacy) return;
-  if ((p as Loose).redirected || raw.split('?')[0] !== (p as Loose).page) history.replaceState(history.state, '', headFor(p));
+  if ((p as Loose).redirected || raw.split('?')[0] !== (p as Loose).page) replaceEntry(history.state, '', headFor(p));
   (showHead as Loose)(p);
 }
 

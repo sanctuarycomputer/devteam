@@ -20,6 +20,7 @@ import { avShowMe, tNoteState, tShot } from '../viewer';
 import { viewerState } from '../viewer/state';
 import { artHref, dlink, glink, qlink, tlink, words } from '../words';
 import { threadsPanelState } from './state';
+import { replaceEntry } from '../shell/pop';
 // `Loose` is `any`: index.html's values have no declared types.
 type Loose = any;
 
@@ -230,7 +231,7 @@ export async function tlRoute(id: Loose) {
   // clicked on (cold: talk's home), the recorded page head given th and t; the router's part draws it
   if (tlInPanel(t)) {
     const p = parseHead(thHead(), SHELL_ROUTES);
-    history.replaceState(withPage(history.state, headFor({ page: (p as Loose).page, state: { ...(p as Loose).state, th: threadState.TH_LISTS.includes((p as Loose).state.th) && !isTermTab((p as Loose).state.th) ? (p as Loose).state.th : 'open', t: id } })), '');
+    replaceEntry(withPage(history.state, headFor({ page: (p as Loose).page, state: { ...(p as Loose).state, th: threadState.TH_LISTS.includes((p as Loose).state.th) && !isTermTab((p as Loose).state.th) ? (p as Loose).state.th : 'open', t: id } })), '');
     dataState.HERE = history.state;
     threadsPanelState.TL.route = id;
     return void thRoute();
@@ -239,7 +240,7 @@ export async function tlRoute(id: Loose) {
   const cur = parseHead(thHead(), SHELL_ROUTES), sp = parseHead(subjectHead(t.subject), SHELL_ROUTES);
   // (a thread whose home is the Inbox keeps the th=inbox its subject's head has, kit-100 spec §2.6)
   const head = headFor({ page: (sp as Loose).page, state: { ...(sp as Loose).state, ...(threadState.TH_LISTS.includes((cur as Loose).state?.th) && !tlInboxHome(t) ? { th: isTermTab((cur as Loose).state.th) ? 'open' : (cur as Loose).state.th } : {}), t: id } });
-  history.replaceState(withPage(history.state, head), '');
+  replaceEntry(withPage(history.state, head), '');
   dataState.HERE = history.state;
   // the page head changed after the router's part drew the panel from the old one
   thRoute();
@@ -395,7 +396,7 @@ export function tlClose() {
   tlDraw();
   if (routed) return void thGo({ th: threadState.TH.th, t: null });
   if (!location.hash.startsWith('#talk/')) return;
-  if (viewer()) return void history.replaceState(history.state, '', `${location.pathname}${location.search}`);
+  if (viewer()) return void replaceEntry(history.state, '', `${location.pathname}${location.search}`);
   if (!own) return;
   const c = closeTarget(history.state);
   // in place: the page head under it without the card's t (kit-89 spec §2.5), so the same link opens it again
@@ -561,7 +562,7 @@ export function thGo({ th = null, t, focus = false }: Loose = {}) {
   if (at.link !== undefined || at.legacy) {
     // under a talk/ head a change of t replaces the talk/ entry with the page head (stamped): one card, one thread
     if (location.hash.startsWith('#talk/') && (t || null) !== ((p as Loose).state.t || null)) return void goHead(next, { replace: true });
-    history.replaceState(withPage(history.state, next), '', location.href);
+    replaceEntry(withPage(history.state, next), '', location.href);
     dataState.HERE = history.state;
     return void thRoute();
   }
@@ -586,8 +587,8 @@ export const thReady = () => threadsPanelState.TL.have > 0 && !!shell.DATA;
 // the page under it (withPage), the link left as it is.
 export function thReplace(next: Loose) {
   const at = parseHead(location.hash, SHELL_ROUTES);
-  if (at.link === undefined && !at.legacy) history.replaceState(withPage(history.state, next), '', next);
-  else history.replaceState(withPage(history.state, next), '');
+  if (at.link === undefined && !at.legacy) replaceEntry(withPage(history.state, next), '', next);
+  else replaceEntry(withPage(history.state, next), '');
   dataState.HERE = history.state;
 }
 // A t the threads don't have is unknown only once a read begun after it was named has landed (a thread made a

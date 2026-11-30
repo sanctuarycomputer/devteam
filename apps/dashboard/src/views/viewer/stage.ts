@@ -18,6 +18,7 @@ import { artHref } from '../words';
 import { avNotes, avRemindHide, avRemindShow, avRemindTake, avStep, bootViewerNotes, tShot } from './notes';
 import { viewerNotesState } from './notes/state';
 import { viewerState } from './state';
+import { replaceEntry } from '../shell/pop';
 // `Loose` is `any`: index.html's values have no declared types. A cast `(x as Loose)` or a `!` is a type only (SWC
 // strips it; spec A4). Many are there because another view's stub returns `never`: the compiler reads the code
 // after a call into one as unreachable and types its names `never`. That view's port makes them unneeded.
@@ -341,7 +342,7 @@ export function leaveArtifact() {
   if (!answered && taken && taken.n > 0 && !(avRemindShow as Loose).held(taken)) return void viewerNotesState.AV_REMIND.askShow(taken);
   if (!AV_FROM || viewerState.AV_RET?.startsWith('#talk/')) {
     const page = history.state?.page || '#library';
-    history.replaceState({ page, depth: 0, openedHere: false }, '', page);
+    replaceEntry({ page, depth: 0, openedHere: false }, '', page);
     return void route();
   }
   if (viewerState.AV_NAVS === 0) {
@@ -350,7 +351,7 @@ export function leaveArtifact() {
     return void history.back();
   }
   const { head, stamp } = avReturn();
-  history.replaceState(stamp, '', head);
+  replaceEntry(stamp, '', head);
   route();
 }
 // kit-1000: ROUTED: data's (dataState and data/router.ts) holds it (index.html:8016)
