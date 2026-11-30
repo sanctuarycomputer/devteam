@@ -7666,7 +7666,7 @@ window.addEventListener('click', (e) => {
 window.addEventListener('keydown', (e) => {
   if (avStep.looks() || !avStep.bared()) return;
   const grip = /^Arrow(Up|Down)$/.test(e.key) && e.target.closest?.('[data-goal-grip]');
-  const reopen = e.key === 'Enter' && e.shiftKey && e.target.id === 'tl-c-text' && TL.threads.find((t) => t.id === TL.open)?.status === 'resolved';
+  const reopen = e.key === 'Enter' && sendKey(e) && e.target.id === 'tl-c-text' && TL.threads.find((t) => t.id === TL.open)?.status === 'resolved';
   if (grip || reopen) avStep.stop(e);
 }, true);
 /* avStep end */
@@ -11321,25 +11321,35 @@ function tlSend() {
 }
 document.addEventListener('input', (e) => { if (e.target.id !== 'tl-c-text') return; tlDraftSet(tlEl('tl-card').dataset.key, e.target.value); tlBytes(); });
 /* th-keys start */
-// Shift+Enter submits the box being edited, Enter is a new line: the one rule in every box that has a
-// submit. A box without one is left alone, so its Shift+Enter is a new line too.
+// Ctrl+Enter (Cmd+Enter on a Mac) presses the main button of the box being edited; Enter and Shift+Enter
+// are new lines. A box with no button is left alone, so its Enter is a new line too.
+function sendKey(e) {
+  return e.key === 'Enter' && (MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) && !e.shiftKey && !e.altKey && !e.isComposing && e.keyCode !== 229;
+}
 function submitOf(el) {
-  if (el?.id === 'tl-c-text') return tlSend;
+  const click = (btn) => (btn ? () => btn.click() : null);
+  if (el?.id === 'tl-c-text') return click(document.querySelector('[data-tl-send]'));
+  if (el?.id === 'tl-outcome') return click(document.querySelector('[data-tl-resolve-go]'));
+  if (el?.id === 'rv-decline-note') return click(document.querySelector('[data-rv-decline]'));
+  if (el?.matches?.('textarea[data-overrule]')) return click(document.querySelector(`[data-overrule-send="${CSS.escape(el.dataset.overrule)}"]`));
+  if (el?.matches?.('textarea[data-reason]')) return click(el.closest('[data-correct-form]')?.querySelector('[data-correct-send]'));
+  if (el?.matches?.('textarea[data-know-note]')) return click(document.querySelector(`[data-know="${CSS.escape(el.dataset.knowNote)}"][data-status="accepted"]`));
+  const card = el?.closest?.('[data-qcard]');
+  if (el?.matches?.('textarea[data-secret]')) return click(card?.querySelector('[data-post-secrets]'));
   if (!el?.matches?.('textarea[data-q]')) return null;
   // a question card's box presses its card's own button, as a click would: Answer posts the pick and
-  // the words, a review's note is sent back, a secret card's is its Reply, a sensor's has none
-  const card = el.closest('[data-qcard]');
-  const btn = el.closest('[data-decline-form]')?.querySelector('[data-decline]') ?? card?.querySelector('[data-answer]') ?? card?.querySelector('[data-reply]');
-  return btn ? () => btn.click() : null;
+  // the words, a review's note is sent back, a secrets card's is its Reply, a sensor's has none
+  if (card?.querySelector('[data-post-secrets]')) return click(card.querySelector('[data-reply]'));
+  return click(el.closest('[data-decline-form]')?.querySelector('[data-decline]') ?? card?.querySelector('[data-answer]') ?? card?.querySelector('[data-reply]'));
 }
 document.addEventListener('keydown', (e) => {
   // 229: the Enter that ends an IME's composition, as Safari reports it after compositionend
-  if (e.key !== 'Enter' || !e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || e.isComposing || e.keyCode === 229) return;
+  if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
   const go = submitOf(e.target);
   if (!go) return;
-  e.preventDefault();
   // held down, the key repeats: the first press submits, the rest only keep the newline out
-  if (!e.repeat) go();
+  if (sendKey(e)) { e.preventDefault(); if (!e.repeat) go(); }
+  else if (e.ctrlKey || e.metaKey) e.preventDefault();
 });
 /* th-keys end */
 document.addEventListener('click', (e) => {

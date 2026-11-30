@@ -177,7 +177,7 @@ function boxes(X) {
     ['the Overrule field', async (P) => { await inbox(P); await P.p.ev(`document.getElementById('answered-wrap').open = true`); await P.soon(`!!document.querySelector('[id="a-${X.Q.over}"] [data-overrule]')`, 'the defaulted card'); }, `[id="a-${X.Q.over}"] textarea[data-overrule="${X.Q.over}"]`, `[data-overrule-send="${X.Q.over}"]`, true],
     ['the goal-approval notes', inbox, `#th-inbox [id="q-${X.Q.goal}"] textarea[data-q]`, `[data-answer="${X.Q.goal}"]`, false],
     ["a review's notes (the card)", async (P) => { await inbox(P); await P.p.ev(`document.querySelector('[data-decline-form="${X.Q.review}"]').hidden && document.querySelector('[data-decline-open="${X.Q.review}"]').click()`); await P.soon(`!document.querySelector('[data-decline-form="${X.Q.review}"]').hidden`, 'the send-back form'); }, `[data-decline-form="${X.Q.review}"] textarea[data-q]`, `[data-decline="${X.Q.review}"]`, false],
-    ["a review's notes (the review page)", async (P) => { await P.go(`#review/${encodeURIComponent(X.Q.review)}`, `!!document.querySelector('[data-rv-decline-open]')`, 'the review page'); await P.p.ev(`document.getElementById('rv-decline-form').hidden && document.querySelector('[data-rv-decline-open]').click()`); await P.soon(`!document.getElementById('rv-decline-form').hidden`, 'its send-back form'); }, '#rv-decline-note', '[data-rv-decline]', false],
+    ["a review's notes (the review page)", async (P) => { await P.go(`#review/${encodeURIComponent(X.Q.review)}`, `!!document.querySelector('[data-rv-decline-open]')`, 'the review page'); await P.soon(`(() => { const f = document.getElementById('rv-decline-form'), b = document.querySelector('[data-rv-decline-open]'); if (f?.hidden && b?.offsetParent) b.click(); return !!f && !f.hidden && !!document.getElementById('rv-decline-note').offsetParent; })()`, 'its send-back form, shown (the panel is hidden while the review loads)'); }, '#rv-decline-note', '[data-rv-decline]', false],
     ["a lesson's note", inbox, `textarea[data-know-note="${X.K}"]`, null, false, `[data-know="${X.K}"][data-status="accepted"]`],
     ["the impact correction's reason", async (P) => {
       await P.go(`#goal/${X.F.goal}`, `!!document.querySelector('[data-correct="imp:${X.D}"]') && !document.querySelector('#drawer-body .loading') && getComputedStyle(document.getElementById('drawer')).transform === 'none'`, "the goal's peek");
@@ -245,6 +245,15 @@ test('compound box: every owner text field is one bordered box with its pills, p
         await P2.enter(send | ALT);
         assert.equal(await clicked(), 0, `${name}: the other platform's key, or the key with Shift or Alt, presses nothing`);
         assert.equal(await val(), 'words\n\n', `${name}: and adds no line`);
+        // a chord the box does not send on is prevented (spec-2 F2-1), as Enter and Shift+Enter are not
+        const fire = (c, s, a, m) => P2.p.ev(`document.querySelector(${J(field)}).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: ${c}, metaKey: ${m}, shiftKey: ${s}, altKey: ${a}, bubbles: true, cancelable: true }))`);
+        const sendIsCtrl = send === CTRL;
+        assert.equal(await fire(!sendIsCtrl, false, false, sendIsCtrl), false, `${name}: the other platform's chord is prevented`);
+        assert.equal(await fire(sendIsCtrl, true, false, !sendIsCtrl), false, `${name}: the send chord with Shift is prevented`);
+        assert.equal(await fire(sendIsCtrl, false, true, !sendIsCtrl), false, `${name}: the send chord with Alt is prevented`);
+        assert.equal(await fire(false, false, false, false), true, `${name}: Enter is not prevented`);
+        assert.equal(await fire(false, true, false, false), true, `${name}: Shift+Enter is not prevented`);
+        assert.equal(await clicked(), 0, `${name}: and none of them pressed a button`);
         await P2.enter(send);
         assert.equal(await clicked(), 1, `${name}: ${send === CTRL ? 'Ctrl' : 'Cmd'}+Enter presses the main button once`);
         assert.equal(await P2.p.ev(`window.__clicked[0].matches(${J(sends)})`), true, `${name}: the box's own button`);
