@@ -39,7 +39,7 @@ if (typeof window !== 'undefined') Object.defineProperty(window, 'ROUTED', { get
 if (typeof window !== 'undefined') Object.defineProperty(window, 'RAW', { get: () => dataState.RAW, set: (v: any) => { dataState.RAW = v; }, configurable: false });
 // index.html's top-level `let HELD` (index.html:12451), read by test/dashboard.presses.test.mjs
 if (typeof window !== 'undefined') Object.defineProperty(window, 'HELD', { get: () => dataState.HELD, set: (v: any) => { dataState.HELD = v; }, configurable: false });
-// index.html's top-level `let PRESSES` (index.html:8234), read by test/dashboard.viewer.test.mjs
-if (typeof window !== 'undefined') Object.defineProperty(window, 'PRESSES', { get: () => dataState.PRESSES, set: (v: any) => { dataState.PRESSES = v; }, configurable: false });
+// index.html's top-level `const PRESSES` (index.html:8234), read by test/dashboard.viewer.test.mjs; a const's assignment throws
+if (typeof window !== 'undefined') Object.defineProperty(window, 'PRESSES', { get: () => dataState.PRESSES, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
 // index.html's top-level `let TAB` (index.html:8181), read by test/dashboard-overview-goals.test.mjs
 if (typeof window !== 'undefined') Object.defineProperty(window, 'TAB', { get: () => dataState.TAB, set: (v: any) => { dataState.TAB = v; }, configurable: false });
