@@ -107,6 +107,13 @@ test('a risk normal ticket: the kit logs approve-spec, then approve-plan, as the
     const bad = S.F.checkWith(['supervisor', { type: 'act', class: 'merge-word', what: 'x', refs: [id], standing: true, id: `a-${S.stamp()}-supervisor` }, null]);
     assert.notEqual(bad.status, 0);
     assert.match(bad.said, /standing is on the supervisor's approve-spec and approve-plan/);
+    // and the quiet mark only on a ticket's own review-request to the supervisor: not on its info, nor on the supervisor's line
+    for (const [by, o] of [[id, { type: 'message', to: 'supervisor', kind: 'info', text: 'x', standing: true }], ['supervisor', { type: 'message', to: id, kind: 'ruling', text: 'x', standing: true }]]) {
+      // a session's lines are in a file of its own name (log/<ticket>.jsonl); the supervisor's by month
+      const no = S.F.checkWith([by, { ...o, id: `m-${S.stamp()}-${by}` }, by === 'supervisor' ? null : `${by}.jsonl`]);
+      assert.notEqual(no.status, 0, JSON.stringify(o));
+      assert.match(no.said, /standing is send's mark on a ticket's review-request to the supervisor/, no.said);
+    }
   } finally { S.F.done(); }
 });
 
@@ -137,6 +144,10 @@ test('each guard leaves the request for the supervisor, and one failed check lea
       ['web-27-dies', {}, {}, null, /the check failed: the check died \(test, web-27-dies\)/],
       ['web-31-self', {}, { reviewer: 'web-31-self' }, null, /reviewer is the ticket itself/],
       ['web-36-odd-id', {}, { body: '| F-1 | Important | spec §2 | spec.md | defect: the edge is missing | |\n' }, null, /a findings row the kit can't read \(id F-1\)/],
+      // an earlier pass's dissent under an id the parser can't read, then a clean pass: still unread, so the supervisor's
+      ['web-37-earlier-odd', {}, { verdict: 'CHANGES', body: '| F-1 | Critical | spec §2 | spec.md | defect: the edge is missing | wrong |\n' }, (id, wt) => S.record(id, wt, 'spec', S.F.g(['rev-parse', 'HEAD'], wt), { pass: 2, reviewer: 'reviewer-b' }), /spec-1\.md has a findings row the kit can't read \(id F-1\)/],
+      // a table with no Disposition column and a bold id
+      ['web-38-no-disposition', {}, { none: true }, (id, wt) => { const at = S.F.g(['rev-parse', 'HEAD'], wt); write(path.join(TDIR(wt, id), 'reviews/spec-1.md'), `- Reviewer: reviewer-a\n\n${DOORS}| Id | Severity | Finding |\n|---|---|---|\n| **F1** | Critical | defect: the edge is missing |\n\nVerdict: APPROVE ${at}\n`); S.commit(wt, `${id}: spec review`); }, /spec-1\.md has a findings row the kit can't read \(id \*\*F1\*\*\)/],
       // the author overruled pass 1's Important finding, and pass 2 approved with nothing blocking: still the supervisor's read
       ['web-32-overruled', {}, { body: finding('Important', 'wrong: the reviewer misread §2') }, (id, wt) => S.record(id, wt, 'spec', S.F.g(['rev-parse', 'HEAD'], wt), { pass: 2, reviewer: 'reviewer-b' }), /spec-1\.md F1 is wrong: the author overruled a blocking finding/],
     ];
@@ -245,6 +256,8 @@ test("a request the supervisor holds stays its: typed, sent back, or under the o
     const r = S.sweep();
     assert.deepEqual(r, { approved: [], left: [] }, 'a typed request is never judged');
     assert.equal(S.acts(a, 'approve-spec').length + S.acts(b, 'approve-spec').length, 0);
+    // the worker's own note on its typed request (--re) answers nothing: only the supervisor's reply does
+    assert.equal(S.F.run(S.F.old, ['send', 'supervisor', 'record committed', '--kind', 'info', '--re', reqB.id], { DEVTEAM_TICKET: b, DEVTEAM_SUPERVISOR: NO_PANE }).status, 0);
     // a new request while the typed one is unanswered is the supervisor's too: it is reading that one
     assert.match(S.send(b, `${b}: committed, please approve`).why ?? '', new RegExp(`its request ${reqB.id} is open with you`));
     assert.deepEqual(S.sweep(), { approved: [], left: [] });

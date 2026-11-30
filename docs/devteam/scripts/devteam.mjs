@@ -2114,7 +2114,9 @@ function integrity(o, file) {
     }
     // responder-1, from anyone: the fields that decide who owes a reply, so no reader keeps a line that breaks them
     if (o.type === 'message' && o.kind === 'handoff' && typeof o.thread !== 'string') return 'a handoff names its thread';
-    // the quiet mark is send's on a ticket's own review-request to the supervisor, nothing else's
+    // the quiet mark is send's on a ticket's own review-request to the supervisor, nothing else's. A
+    // ticket that writes it by hand skips only send's check: the request is not typed, and the sweep
+    // still judges it in full (standingAsk), so the mark gains it nothing but a quiet line
     if (o.type === 'message' && 'standing' in o && !(o.standing === true && cls === 'ticket' && o.kind === 'review-request' && o.to === 'supervisor')) return "standing is send's mark on a ticket's review-request to the supervisor, logged for the standing approval";
     if (o.type === 'message' && o.kind === 'handoff' && o.to !== 'supervisor') return 'a handoff goes to the supervisor';
     // artifact-notes-1, from anyone: a session's mark on an artifact note goes to the owner and names
@@ -17391,17 +17393,19 @@ function standingWaitLive() {
   const pid = Number(readText(standingWaitFile())?.trim());
   return Number.isInteger(pid) && pid > 0 && pidAlive(pid);
 }
-// Ids a row of a findings table may carry that the parser doesn't take as a finding (**F1**, 1, F-1):
-// to the standing approval such a row is a finding it can't read, so the supervisor reads it
+// A table row the parser doesn't take as a finding (an id like **F1**, 1 or F-1, under any header,
+// with a Disposition column or without): to the standing approval it may be a finding it can't
+// read, so it fails closed and the supervisor reads the record. Each table's first row (its header)
+// and its separator row are not rows of findings.
 function oddFindingRows(text) {
-  let under = false;
+  let first = true;
   const odd = [];
   for (const row of String(text).split('\n')) {
-    // a table ends at its first line that isn't a row
-    if (!row.trim().startsWith('|')) { under = false; continue; }
+    // a table ends at its first line that isn't a row, and the next one starts with its header
+    if (!row.trim().startsWith('|')) { first = true; continue; }
+    if (first) { first = false; continue; }
     const cells = tableCells(row);
-    if (cells.map((c) => c.toLowerCase()).includes('disposition')) { under = true; continue; }
-    if (!under || cells.every((c) => /^:?-{2,}:?$/.test(c) || c === '')) continue;
+    if (cells.every((c) => /^:?-{2,}:?$/.test(c) || c === '')) continue;
     if (!FINDING_ID.test(cells[0] ?? '')) odd.push(cells[0] || '(blank)');
   }
   return odd;
@@ -17450,7 +17454,11 @@ function standingApprovalGap(id, cls) {
     // one written before the rule among them, is the supervisor's to read
     const text = R.git(['show', `${head}:${dir}${r.file}`]) ?? '';
     if (!DOORS_NONE_LINE.test(text)) return `${r.file} has no "${DOORS_NONE}" line`;
-    const odd = oddFindingRows(text);
+  }
+  // every record of the stage, the earlier passes' too: a dissent the parser can't read is unseen by
+  // the dissent rule below, so a row it can't read leaves the request
+  for (const r of records) {
+    const odd = oddFindingRows(R.git(['show', `${head}:${dir}${r.file}`]) ?? '');
     if (odd.length) return `${r.file} has a findings row the kit can't read (id ${odd[0]})`;
   }
   for (const r of records) for (const f of r.findings) if (f.cells || (blocking(f.severity) && !disposed(f.disposition))) return `${r.file} ${f.id} has no disposition`;
@@ -17472,7 +17480,9 @@ function standingAsk(m) {
   if (/^\s*review ready\b/i.test(String(m.text ?? ''))) return { cls: null, why: 'an owner review page (review ready): yours to ask the owner' };
   const cls = ['approve-spec', 'approve-plan'].find((c) => !approvalOf(id, c)) ?? null;
   if (!cls) return { cls, why: 'both approved' };
-  const replied = handledMessages();
+  // answered only by the supervisor's own reply or question citing it (or by its landing): a worker's
+  // own line with --re on its request or its blocked message answers nothing here
+  const replied = new Set([...logObjects('message'), ...logObjects('question')].filter((x) => x.re && x.created_by === 'supervisor').map((x) => x.re));
   const other = logObjects('message').find((x) => x.created_by === id && x.to === 'supervisor' && ['blocked', 'design-change'].includes(x.kind) && !replied.has(x.id) && !settledByLanding(x));
   if (other) return { cls, why: `its ${other.kind} message ${other.id} is open` };
   // an owner question naming the ticket, or escalating one of its messages (ask --re <its message>)
@@ -40538,8 +40548,8 @@ function cmdWait() {
   let last = null;
   let lastObjects = null; // the last fold's objects, for the threads peek() reads turns of
   const judged = new Set(); // the review-requests standing-approvals has looked at this wait
-  // the mark goes with this wait, on every way out (a return, process.exit, a signal's exit): one
-  // left behind would have send leave requests quiet with no wait to judge them
+  // the mark goes with this wait when it returns or calls process.exit; a signal or a kill skips
+  // exit handlers, and then send's check that the mark's pid is alive is what stops a quiet request
   process.on('exit', () => { try { if (readText(standingWaitFile())?.trim() === String(process.pid)) fs.rmSync(standingWaitFile(), { force: true }); } catch {} });
   let cycle = 0;
   let reads = 0; // the trace's folds since its last line; cycle 0's from just before its snapshot
