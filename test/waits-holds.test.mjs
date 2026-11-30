@@ -466,6 +466,8 @@ test('waits A4: a hold with no cause, a cause in no known form or not in the log
     };
     atDay(() => goalRefused(['goal', 'hold', 'upkeep', 'drain', '--reason', 'r', '--for', 'external:x', '--until', day(1)], 'Upkeep is never paused: the owner ruled on 2026-11-30'));
     atDay(() => goalRefused(['goal', 'hold', 'upkeep', 'drain', '--reason', 'r', '--until', day(1)], 'Upkeep is never paused: the owner ruled on 2026-11-30'));
+    // the supervisor's --until without --for, on a goal that takes a drain
+    atDay(() => goalRefused(['goal', 'hold', G, 'drain', '--reason', 'r', '--until', day(1)], '--until goes with --for'));
     goalRefused(['goal', 'hold', 'upkeep', 'drain', '--owner', '--for', 'external:x'], 'Upkeep is never paused: the owner ruled on 2026-11-30', OWNER);
     goalRefused(['goal', 'hold', G, 'run', '--owner', '--for', 'kit-09-elsewhere'], '--for goes with a drain', OWNER);
     goalRefused(['goal', 'hold', G, 'park', '--owner', '--for', 'kit-09-elsewhere'], '--for goes with a drain', OWNER);

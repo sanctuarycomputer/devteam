@@ -1418,16 +1418,17 @@ process.exit(${code});
       // a default needs rung 2; at rung 1 it could never fire
       assert.match(dt(['ask', '--class', 'production-remediation', '--blocks', 'remediation:broken', '--question', 'x?', '--recommendation', 'do it', '--default', 'do it', '--deadline', '15m'], sup).err, /no --default until it's on rung 2/);
       // parked Upkeep holds a production write, and --force doesn't reach it. Only a fleet move holds
-      // Upkeep (it is never paused, the owner's 2026-11-30 ruling): the owner's move hold, by hand
+      // Upkeep (it is never paused, the owner's 2026-11-30 ruling), and only with every other goal:
+      // the owner's move hold on it and on each goal still running, by hand
       must(['goal', 'hold', 'upkeep', 'run', '--owner']);
+      const moved = [json(must(['goal', 'show', 'upkeep', '--json'])).id, ...json(must(['goal', '--json'])).filter((x) => !['met', 'abandoned'].includes(x.status) && (x.hold_view?.mode ?? 'run') === 'run').map((x) => x.id)];
       {
-        const U = json(must(['goal', 'show', 'upkeep', '--json'])).id;
         const ownerFile = fs.readdirSync(path.join(repo, 'docs/devteam/run/log')).find((f) => /^owner-/.test(f));
-        fs.appendFileSync(path.join(repo, 'docs/devteam/run/log', ownerFile), line({ id: U, type: 'goal', op: 'set', at: new Date(Date.now() + 100).toISOString(), by: 'owner', channel: 'cli', hold: { mode: 'park', reason: 'moving', fleet: 'f-20260101-000000000', move: true } }));
+        for (const id of moved) fs.appendFileSync(path.join(repo, 'docs/devteam/run/log', ownerFile), line({ id, type: 'goal', op: 'set', at: new Date(Date.now() + 100).toISOString(), by: 'owner', channel: 'cli', hold: { mode: 'park', reason: 'moving', fleet: 'f-20260101-000000000', move: true } }));
       }
       assert.equal(json(must(['goal', 'show', 'upkeep', '--json'])).hold_view.mode, 'park');
       assert.match(dt(['ask', '--class', 'production-remediation', '--blocks', 'remediation:broken', '--question', 'x?', '--recommendation', 'do it', '--force'], sup).err, /does not reach a production write/);
-      must(['goal', 'hold', 'upkeep', 'run', '--owner']);
+      for (const id of moved) must(['goal', 'hold', id, 'run', '--owner']);
       // a yes before a later no: the latest answer wins, so the earlier yes doesn't decide
       assert.match(decide(q, ['remediation:restart-web']).err, /said no to restart-web/);
       assert.match(dt(['ask', '--class', 'production-remediation', '--blocks', 'remediation:restart-web', '--question', 'x?', '--recommendation', 'restart it', '--owner-said', '   '], sup).err, /can't be blank/);
@@ -2687,10 +2688,12 @@ http.createServer((req, res) => {
     const at = new Date(Date.now() + 200).toISOString();
     const U2 = `g-${at.slice(0, 10).replace(/-/g, '')}-${at.slice(11, 23).replace(/[:.]/g, '')}-owner`;
     fs.appendFileSync(path.join(repo, 'docs/devteam/run/log', ownerFile), line({ id: U2, type: 'goal', op: 'new', at, by: 'owner', channel: 'cli', kind: 'upkeep', title: 'Upkeep' }));
-    fs.appendFileSync(path.join(repo, 'docs/devteam/run/log', ownerFile), line({ id: U2, type: 'goal', op: 'set', at: new Date(Date.now() + 300).toISOString(), by: 'owner', channel: 'cli', hold: { mode: 'drain', fleet: 'f-20260101-000000001', move: true } }));
+    // a move's hold (the only one Upkeep takes), with each goal still running held by the same move
+    const others = json(must(['goal', '--json'])).filter((x) => !['met', 'abandoned'].includes(x.status) && (x.hold_view?.mode ?? 'run') === 'run').map((x) => x.id);
+    for (const id of [U2, ...others]) fs.appendFileSync(path.join(repo, 'docs/devteam/run/log', ownerFile), line({ id, type: 'goal', op: 'set', at: new Date(Date.now() + 300).toISOString(), by: 'owner', channel: 'cli', hold: { mode: 'drain', fleet: 'f-20260101-000000001', move: true } }));
     const up = json(must(['dashboard-data'])).upkeep;
     assert.deepEqual([up.id, up.mode], [U, 'drain']);
-    must(['goal', 'hold', 'upkeep', 'run', '--owner']);
+    for (const id of ['upkeep', ...others]) must(['goal', 'hold', id, 'run', '--owner']);
   });
 
   step('secrets: the owner posts straight to a sink; the log never holds a value', async (t) => {

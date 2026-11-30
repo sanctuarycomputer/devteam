@@ -4382,8 +4382,8 @@ function holdControl(id, h, { letGo = true, status = null, restoring = false } =
   const sure = holdConfirming(id);
   return `<div class="holdbar"><span class="seg2" role="group" aria-label="Hold">${btn('run', 'Run')}${btn('drain', 'Drain')}${btn('park', 'Park')}${letGo ? btn('let-go', sure ? 'Confirm let go' : 'Let go', sure ? 'confirm' : '') : ''}</span>${fleet}<span class="err" id="e-hold-${esc(id)}"></span></div>`;
 }
-// Upkeep's card on Goals: its hold word, always on (or held), the last days' heartbeat, the chores in
-// flight; its hold control is in its peek.
+// Upkeep's card on Goals: its hold word, always on (held only while the fleet moves), the last days' heartbeat,
+// the chores in flight; it has no hold control (Upkeep is never paused, the owner's 2026-11-30 ruling).
 function upkeepCardHtml(u, days) {
   const words = HOLD_STATE_WORDS[holdState(u)] || u.state;
   const held = u.mode === 'park' ? 'parked' : u.mode === 'drain' ? 'draining' : null;

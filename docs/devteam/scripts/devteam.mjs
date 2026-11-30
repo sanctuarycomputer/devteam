@@ -2340,6 +2340,7 @@ function fold(all) {
     const holdWith = (h) => {
       obj.hold = h;
       obj.__holdBy = cls;
+      obj.__holdLine = l;
       for (const k of ['hold_for', 'hold_until']) if (l[k] !== undefined && l[k] !== null) obj[k] = l[k]; else delete obj[k];
       return { hold: h, ...(l.hold_for !== undefined ? { hold_for: l.hold_for } : {}), ...(l.hold_until !== undefined ? { hold_until: l.hold_until } : {}) };
     };
@@ -2424,8 +2425,20 @@ function fold(all) {
     else ignored.push({ line: l, why: 'overridden by a higher-ranked writer' });
     if (obj.type === 'goal' && changed.approved) goalApprovals.add(changed.approved);
   }
+  // A move holds Upkeep only as part of a fleet op that holds the other goals too: a move line on
+  // Upkeep while another goal still runs would be Upkeep held on its own, a pause by another name
+  // (the owner's 2026-11-30 ruling), so it reads as the hold it replaced, a pause marked on it at most.
+  for (const o of objects.values()) {
+    if (o.type !== 'goal' || o.kind !== 'upkeep' || !o.hold?.move || o.hold.mode === 'run') continue;
+    const running = [...objects.values()].filter((g) => g.type === 'goal' && g.kind !== 'upkeep' && !['met', 'abandoned'].includes(g.status) && (g.hold?.mode ?? 'run') === 'run');
+    if (!running.length) continue;
+    const p = o.hold.prior ?? { mode: 'run' }, back = asPause(p);
+    o.hold = { mode: 'run', ...(back !== 'run' ? { fleet: p.fleet, pause: back, ...(p.reason ? { reason: p.reason } : {}) } : {}) };
+    ignored.push({ line: o.__holdLine, why: `a move holds Upkeep only with the rest of the fleet, and ${running.length} goal(s) still run (${running.slice(0, 3).map((g) => g.id).join(', ')}): Upkeep is never paused on its own (the owner's 2026-11-30 ruling)` });
+  }
   for (const o of objects.values()) {
     delete o.__rank;
+    delete o.__holdLine;
     if (o.__holdBy !== undefined) { o.hold_by = o.__holdBy; delete o.__holdBy; }
   }
   return { objects, ignored };
@@ -6074,6 +6087,10 @@ function holdView(g) {
 // (DEVTEAM_PARK_SETTLE_MINUTES for tests).
 const PARK_SETTLE_ENV = process.env.DEVTEAM_PARK_SETTLE_MINUTES ? Number(process.env.DEVTEAM_PARK_SETTLE_MINUTES) : NaN;
 const PARK_SETTLE_MS = (Number.isFinite(PARK_SETTLE_ENV) ? PARK_SETTLE_ENV : 30) * 60000;
+// A fleet move that has held Upkeep this long without the fleet moving is upkeep-move-stale: 6 hours
+// (DEVTEAM_UPKEEP_MOVE_STALE_HOURS for tests).
+const UPKEEP_MOVE_STALE_ENV = process.env.DEVTEAM_UPKEEP_MOVE_STALE_HOURS ? Number(process.env.DEVTEAM_UPKEEP_MOVE_STALE_HOURS) : NaN;
+const UPKEEP_MOVE_STALE_HOURS = Number.isFinite(UPKEEP_MOVE_STALE_ENV) ? UPKEEP_MOVE_STALE_ENV : 6;
 // What holds need from the supervisor, as findings with a next step (supervisor.md §3): rulings a
 // park hasn't sent yet, sessions parked under a goal that runs again, tickets waiting on a held
 // goal's work, a drain that has finished, and a goal parked long enough to ask about.
@@ -6115,6 +6132,14 @@ function holdFindings(add, settings) {
     if (!isActive(t) || mergeShaFor(t.id) || ticketMode(t) !== 'run') continue;
     const blockers = [...(t.depends_on ?? []), ...(t.contracts?.consumes ?? []).map((c) => providers.get(c)).filter(Boolean)].filter((d) => ts.has(d) && !mergeShaFor(d) && ticketMode(ts.get(d)) !== 'run');
     if (blockers.length) add('medium', 'blocked-by-goal-hold', t.id, `waits on ${blockers.map((d) => `${d} (its goal is ${holdWords(ticketMode(ts.get(d)))})`).join(', ')}`, 'ask the owner whether to run the goal it waits on, or re-plan the dependency');
+  }
+  // A move holds Upkeep only while the fleet moves: one still in force hours later has not moved,
+  // and must not stand in for a pause of Upkeep (the owner's 2026-11-30 ruling)
+  const up = upkeepOrVirtual();
+  if (goalMode(up) !== 'run' && up.hold?.move) {
+    const since = holdView(up).since, hours = since ? (now - Date.parse(since)) / 3600000 : 0;
+    const m = goalMode(up);
+    if (hours >= UPKEEP_MOVE_STALE_HOURS) add('high', 'upkeep-move-stale', 'upkeep', `a fleet move (${up.hold.fleet}) has held Upkeep for ${Math.floor(hours)} hours and the fleet hasn't moved: a move is the one thing that holds Upkeep, which is never paused (the owner's 2026-11-30 ruling)`, `finish the move (fleet status until it says "ready to move"; the new machine runs fleet un${m}), or end it here: fleet un${m}, then fleet ${m} without --move if the fleet should stay paused`);
   }
   for (const g of holdableGoals()) {
     const v = holdView(g);
@@ -19432,7 +19457,6 @@ function cmdGoal() {
     const until = flagStr('until')?.trim() || null;
     const dated = flags.until !== undefined;
     if (dated && !causes.length && by === 'supervisor') die('--until goes with --for: name what the hold waits on');
-    if ((causes.length || dated || flags.for !== undefined) && isUpkeep(g)) die("Upkeep's hold takes no cause (--for, --until)");
     if ((causes.length || dated || flags.for !== undefined) && mode !== 'drain') die('--for goes with a drain');
     if (dated && until === null) die('--until needs a date (YYYY-MM-DD)');
     if (by === 'supervisor' && mode === 'drain' && !isUpkeep(g)) {
@@ -34333,7 +34357,7 @@ function fleetOp(mode) {
   // A park or drain is a pause unless it says it is a move (--move): throttling spend, waiting on
   // the owner or on information, a quiet week. Only a move releases the host claim (hostClaimBody).
   const move = !!flags.move;
-  const reason = flagStr('reason') ?? (mode === 'park' ? (move ? 'moving the fleet to another machine' : 'paused: nothing runs until the fleet is unparked') : (move ? 'finishing in-flight work, then moving the fleet to another machine' : 'finishing in-flight work, starting none'));
+  const reason = flagStr('reason') ?? (mode === 'park' ? (move ? 'moving the fleet to another machine' : 'paused: nothing new starts for the owner\'s goals until the fleet is unparked (Upkeep runs)') : (move ? 'finishing in-flight work, then moving the fleet to another machine' : 'finishing in-flight work, starting none for the owner\'s goals (Upkeep runs)'));
   const op = newFleetId();
   const host = os.hostname();
   const changed = [];
@@ -34377,6 +34401,11 @@ function fleetOp(mode) {
     dropLogCache();
     if (by === 'supervisor') { hostCheck(); appendLog({ type: 'act', decision: citing(), class: `fleet-${mode}`, what: `marked the held fleet on ${host} a move: ${reason}`, refs: marked.filter((x) => x !== 'upkeep'), reversible: true }, 'supervisor'); }
     out(`marked the held fleet a move: ${marked.length} goal(s), Upkeep included (a move holds it); this machine releases its claim`);
+    // the pause left Upkeep running, so its chore sessions were never told: a park move parks them now
+    if (mode === 'park' && marked.includes('upkeep')) {
+      if (by === 'supervisor') { const sent = sendParkRulings({ goal: upkeepOrVirtual() }); out(sent.length ? `told ${sent.join(', ')} (Upkeep's) to commit, push, write a handoff and park` : 'no running Upkeep session to tell'); }
+      else nudgeSupervisor(`[devteam fleet park --move from owner] Upkeep is parked for the move: send its sessions the park ruling (goal park-sessions upkeep), then fleet status`);
+    }
     return out('then: fleet status until it says "ready to move" (it lists what is left, and the new machine\'s checklist)');
   }
   if (!changed.length) return out(`every goal is already ${mode === 'park' ? 'parked' : 'draining or parked'}; nothing to do`);
@@ -34384,7 +34413,7 @@ function fleetOp(mode) {
   dropLogCache();
   if (by === 'supervisor') hostCheck();
   if (by === 'supervisor') appendLog({ type: 'act', decision: citing(), class: `fleet-${mode}`, what: `${mode === 'park' ? 'parked' : 'drained'} the fleet on ${host} (${op})${move ? ' to move it' : ''}: ${reason}`, refs: changed.filter((x) => x !== 'upkeep'), reversible: true }, 'supervisor');
-  out(`${mode === 'park' ? 'parked' : 'draining'} the fleet (${op}): ${move ? changed.length : changed.filter((x) => x !== 'upkeep').length} goal(s) set to ${mode}${move ? ', Upkeep included (a move holds it)' : '; Upkeep keeps running (its duties, sensors and incident response are never paused, the owner\'s 2026-11-30 ruling)'}; nothing new starts until fleet un${mode}`);
+  out(`${mode === 'park' ? 'parked' : 'draining'} the fleet (${op}): ${move ? changed.length : changed.filter((x) => x !== 'upkeep').length} goal(s) set to ${mode}${move ? ', Upkeep included (a move holds it)' : '; Upkeep keeps running (its chores, fix tickets, duties, sensors and incident response are never paused, the owner\'s 2026-11-30 ruling)'}; nothing new starts for ${move ? 'any goal' : 'the owner\'s goals'} until fleet un${mode}`);
   if (mode === 'park') {
     if (by === 'supervisor') {
       const sent = sendParkRulings();
@@ -34732,9 +34761,9 @@ function drainedPreface() {
   const op = fleetOpInForce();
   const host = legacy ? drainHost(legacy) : op?.host ?? null;
   const what = legacy ? `drained by an old drain (${legacy.id}, ${legacy.created_at}: ${drainReason(legacy)})` : `${fm === 'park' ? 'parked' : 'draining'}${op ? ` (${op.fleet}${op.reason ? `: ${op.reason}` : ''})` : ' (every goal is held)'}`;
-  if (fm === 'drain' && !legacy) return `The fleet is ${what}${host ? `, set on ${host}` : ''}: every goal is draining, so in-flight work finishes and merges and nothing new starts. Carry on with what is running${movingFleet() ? '; fleet status says "ready to move" once nothing is' : ''}. fleet undrain lifts it.`;
+  if (fm === 'drain' && !legacy) return `The fleet is ${what}${host ? `, set on ${host}` : ''}: every goal is draining, so in-flight work finishes and merges and nothing new starts for them. Carry on with what is running${movingFleet() ? '; fleet status says "ready to move" once nothing is' : '. Upkeep\'s work goes on through a pause (the owner\'s 2026-11-30 ruling): start chores, incident fix tickets and duties as usual'}. fleet undrain lifts it.`;
   // a pause, not a move: this machine keeps supervising, and nothing here is about moving
-  if (!legacy && !movingFleet()) return `The fleet is ${what}${host ? `, on ${host}` : ''}: a pause on this machine, not a move (the owner may be throttling spend or waiting on something). Start no ticket and no planner. Keep the loop: observe, answer threads and messages, keep questions and the log current. Resume when the owner unparks it, or says to (fleet unpark). Moving machines is fleet park --move (supervisor.md §12).`;
+  if (!legacy && !movingFleet()) return `The fleet is ${what}${host ? `, on ${host}` : ''}: a pause on this machine, not a move (the owner may be throttling spend or waiting on something). Start no planner and no ticket for the owner's goals; Upkeep's work goes on (the owner's 2026-11-30 ruling: it is never paused), so start chores, incident fix tickets and duties as usual. Keep the loop: observe, answer threads and messages, keep questions and the log current. Resume when the owner unparks it, or says to (fleet unpark). Moving machines is fleet park --move (supervisor.md §12).`;
   // A checkout with no live log is a fresh clone; hostnames repeat (a default laptop name), so a
   // matching one counts only where run/log is still there.
   const liveHere = fs.existsSync(liveLogDir()) && fs.readdirSync(liveLogDir()).some((f) => f.endsWith('.jsonl'));
