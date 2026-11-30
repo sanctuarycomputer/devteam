@@ -31171,7 +31171,17 @@ async function dashRoutesViewer(D, req, res, q) {
     let job = describing.get(key);
     if (!job) { job = run(['artifact', 'describe', slug, `--at=${at}`, '--json'], { timeout: 12000 }).finally(() => describing.delete(key)); describing.set(key, job); }
     const r = await job;
-    if (r.ok) return send(res, 200, 'application/json', r.stdout);
+    if (r.ok) {
+      // a viewer tab reads no /api/data, so what its ⋯ menu's Make public needs comes here, as the Library has it:
+      // the log's publish record (never in describe's tree-keyed cache: a publish changes no byte) and this project
+      // and checkout (on a box the gateway adds what it serves, x-devteam-public, to this answer too)
+      let body = r.stdout;
+      try {
+        const settings = loadSettings();
+        body = JSON.stringify({ ...JSON.parse(r.stdout), published: publishedView(publishRecords().get(slug)), public: { project: typeof settings.project === 'string' && PUBLIC_PROJECT.test(settings.project) ? settings.project : null, root: fs.realpathSync(mainRoot) } });
+      } catch {}
+      return send(res, 200, 'application/json', body);
+    }
     return r.code === 3 ? send(res, 404, 'application/json', JSON.stringify({ error: `no artifact ${slug} at ${at}` })) : send(res, 500, 'application/json', JSON.stringify({ error: 'the artifact could not be read' }));
   }
   // The Library's fetch of origin (kit-750): when it last fetched, whether that failed (the Library

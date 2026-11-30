@@ -622,10 +622,10 @@ test('no publish buttons on any card (box)', { ...CHROME, timeout: 300000 }, asy
   assert.ok((await badges(ids.notLive)).includes('not live on this box'));
   const WORDS = ['Start', 'Stop', "Review main's version"];
   assert.deepEqual(await p.ev(`[...document.querySelectorAll('#lib-grid *')].map((e) => e.textContent.trim()).filter((s) => ${JSON.stringify(WORDS)}.includes(s))`), [], 'none of the preview buttons, menus included');
-  // no control publishes by itself (kit-751): Publish, Update, Unpublish and Restore are only links, each the
+  // no control publishes by itself (kit-751): Make public, Update, Unpublish and Restore are only links, each the
   // gateway's own confirm page in a new tab, where the owner confirms. Every element whose text is one of those
   // words, with children or not (a button holding an icon and the word), is such a link, sits in one or holds one.
-  const PUB = ['Publish', 'Update', 'Unpublish', 'Restore'];
+  const PUB = ['Make public', 'Update', 'Unpublish', 'Restore'];
   const gw = JSON.stringify(`http://box.localhost:${port}/`);
   const gwSel = JSON.stringify(`a[href^="http://box.localhost:${port}/"]`);
   assert.deepEqual(await p.ev(`[...document.querySelectorAll('#lib-grid *')].filter((e) => ${JSON.stringify(PUB)}.includes(e.textContent.trim())).filter((e) => !(e.closest(${gwSel}) || e.querySelector(${gwSel}))).map((e) => e.outerHTML)`), [], 'every publish word a link to the gateway');

@@ -68,22 +68,29 @@ document.addEventListener('click', (e: Loose) => {
   if (!t) return;
   const o = t.closest('#av-vers [role="option"]');
   if (o) return void avPick(o);
-  const list = $('av-vers'), menu = $('av-pub-menu');
+  const list = $('av-vers'), menu = $('av-pub-menu'), more = $('av-more-menu');
+  // one pop open at a time
+  const only = (keep: Loose) => { for (const el of [list, menu, more]) if (el && el !== keep && !el.hidden) avPop(el, false); };
   if (t.closest('#av-ver')) {
-    if (menu && !menu.hidden) avPop(menu, false);
+    only(list);
     return void (list!.hidden ? avVersOpen() : avPop(list, false));
   }
   if (menu && t.closest('button#av-pub')) {
-    if (!list!.hidden) avPop(list, false);
+    only(menu);
     return void avPop(menu, menu.hidden);
   }
-  if (!t.closest('.av-pop') || t.closest('#av-pub-menu a')) avPopsClose();
+  if (more && t.closest('#av-more')) {
+    only(more);
+    return void avPop(more, more.hidden);
+  }
+  // a link or Copy public link picked closes its menu; a disabled item and its reason leave it open
+  if (!t.closest('.av-pop') || t.closest('#av-pub-menu a, #av-more-menu a, #av-more-menu button:not(:disabled)')) avPopsClose();
 });
 // Escape with a list open over the shown viewer closes only the list, never the viewer: ahead of every other Escape
 // (capture, on window); with the viewer hidden it holds nothing
 window.addEventListener('keydown', (e: Loose) => {
   if (e.key !== 'Escape' || $('artifact-view')!.hidden) return;
-  const open = ['av-vers', 'av-pub-menu'].map((id: Loose) => $(id)).filter((el: Loose) => el && !el.hidden);
+  const open = ['av-vers', 'av-pub-menu', 'av-more-menu'].map((id: Loose) => $(id)).filter((el: Loose) => el && !el.hidden);
   if (!open.length) return;
   e.stopImmediatePropagation();
   e.preventDefault();

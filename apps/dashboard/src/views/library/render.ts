@@ -69,16 +69,16 @@ export function renderLibrary(lib: Loose) {
     const open = x.kind !== 'review' && x.tab ? `<a class="lib-tab av-open" href="${esc(x.tab)}" target="_blank" rel="noopener noreferrer" title="Open it in a tab of its own" aria-label="Open in a new tab"><i class="icon-external-link" aria-hidden="true"></i></a>` : '';
     // ⋯'s publish group (kit-751), only on a card with a good landed row: the actions publicState gives it, each
     // publish link the gateway's own confirm page in a new tab (the owner confirms there; nothing here publishes),
-    // Copy public link and Forget as before; off the gateway, or with no project, a disabled Publish that says why;
+    // Copy public link and Forget as before; off the gateway, or with no project, a disabled Make public that says why;
     // over a newer draft, a note that they act on main's version (R3)
     const pubMenu = (() => {
       if (!(x.art && x.landed && !x.landed.error)) return '';
       const slug = x.landed.slug;
-      const off = (why: Loose) => `<button class="ghost" disabled>Publish</button><span class="small muted">${why}</span>`;
+      const off = (why: Loose) => `<button class="ghost" disabled>Make public</button><span class="small muted">${why}</span>`;
       const items = !me ? off("Publishing happens on the cloud box: open this dashboard at the box's address to publish.")
         : !me.project && ps!.state === 'none' ? off('Set project in settings.md to publish from here.')
         : (ps?.actions ?? []).map((a: Loose) => (({
-          publish: () => tab(L.publish([slug]), 'Publish'),
+          publish: () => tab(L.publish([slug]), 'Make public'),
           update: () => tab(L.publish([slug]), 'Update'),
           copy: () => `<button class="ghost" data-copy="${esc(L.page(slug))}">Copy public link</button>`,
           unpublish: () => tab(L.unpublish(slug), 'Unpublish'),

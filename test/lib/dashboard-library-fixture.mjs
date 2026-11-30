@@ -127,7 +127,7 @@ export async function tabOn(chrome, port, { box = null, page = null } = {}) {
 // The box (kit-92 T3): a page whose requests to http://<n>.box.localhost:<port>/ (Chrome sends *.localhost to
 // loopback; the dashboard answers only its own Host) are paused over a second DevTools connection (the helper's
 // own drops events) and fulfilled from http://127.0.0.1:<port>, method, body, headers and status passed through,
-// with x-devteam-public: <header> added to /api/data's answer, as the gateway adds it. header is the gateway's
+// with x-devteam-public: <header> added to /api/data's and /api/view's answers, as the gateway adds it. header is the gateway's
 // served map, { [project]: { root, port, artifacts: { slug: tree } } }. Its close() closes both connections.
 export async function boxPage(chrome, port, { n = 4321, header }) {
   const dt = await devtoolsOf(chrome);
@@ -158,7 +158,7 @@ export async function boxPage(chrome, port, { n = 4321, header }) {
       const buf = Buffer.from(await r.arrayBuffer());
       // fetch has decoded the body: its encoding and length go
       const out = [...r.headers].filter(([k]) => !/^(content-encoding|content-length|transfer-encoding|connection)$/i.test(k)).map(([name, value]) => ({ name, value }));
-      if (u.pathname === '/api/data') out.push({ name: 'x-devteam-public', value: JSON.stringify(header) });
+      if (u.pathname === '/api/data' || u.pathname === '/api/view') out.push({ name: 'x-devteam-public', value: JSON.stringify(header) });
       quiet('Fetch.fulfillRequest', { requestId, responseCode: r.status, responseHeaders: out, body: buf.toString('base64') });
     } catch { quiet('Fetch.failRequest', { requestId, errorReason: 'Failed' }); }
   };
@@ -386,7 +386,7 @@ export function versProject(root, env) {
 }
 // the dataPatchInit pattern, merging instead of replacing (so the served vers-mock stays): window.__fx.previews
 // appended to the served library.previews, and window.__fx.published (when the key is there) put on vers-mock's
-// landed row; read on every answer, so a test changes it in the page
+// landed row, and on a viewer tab's /api/view answer for it; read on every answer, so a test changes it in the page
 export const libraryMergeInit = ({ previews = [], published } = {}) => `(() => {
   const si = window.setInterval;
   window.setInterval = (f, ms, ...a) => si(f, ms === 10000 ? 300 : ms, ...a);
@@ -400,6 +400,12 @@ export const libraryMergeInit = ({ previews = [], published } = {}) => `(() => {
     const method = String(o?.method || 'GET').toUpperCase();
     const r = await real(u, o);
     const fx = window.__fx;
+    // a viewer tab's /api/view answer carries the record too (it reads no /api/data)
+    if (method === 'GET' && r.ok && url.startsWith('/api/view') && 'published' in fx) {
+      const v = await r.json();
+      if (v.slug === ${JSON.stringify(VERS)}) v.published = fx.published;
+      return new Response(JSON.stringify(v), { status: r.status, statusText: r.statusText, headers: r.headers });
+    }
     if (method !== 'GET' || !r.ok || !url.startsWith('/api/data')) return r;
     const d = await r.json();
     const lib = d.library || {};
