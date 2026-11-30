@@ -284,6 +284,8 @@ function callArgs(text, open) {
   }
   return text.slice(open + 1);
 }
+// (Not counted: a read call written inside a template literal's ${…}, since the masking blanks the whole literal;
+// no test reads a page that way, kit-1007 task-1 F1.)
 export function readsOldPage(text) {
   const code = stripComments(text), masked = stripComments(text, { mask: true });
   for (const m of masked.matchAll(READ_CALL)) {
