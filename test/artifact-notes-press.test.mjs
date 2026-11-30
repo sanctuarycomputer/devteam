@@ -207,24 +207,26 @@ test('the viewer: what a framed page cannot do to a press, the bar, the card', {
     // plain Send isn't held
     await openAt(V, AV_WT, 'plan-pricing');
     await cardOf(V, N.trial);
-    await V.p.ev(`(window.__sent = 0, document.getElementById('tl-card').addEventListener('click', (e) => { if (e.target.closest('[data-tl-send]')) { window.__sent++; e.stopPropagation(); } }), true)`);
+    await V.p.ev(`(window.__sent = 0, window.__sendSpy = (e) => { if (e.target.closest('[data-tl-send]')) { window.__sent++; e.stopPropagation(); } }, document.getElementById('tl-card').addEventListener('click', window.__sendSpy), true)`);
     await shut();
     await V.p.ev(`(document.querySelector('[data-tl-send]').dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 })), true)`);
     assert.equal(await V.p.ev('window.__sent'), 1, 'plain Send at once');
-    // Shift+Enter in a resolved thread's composer reopens it: held, then not
+    // the counter off: Ctrl+Enter presses Send, and the reopen below must reach it
+    await V.p.ev(`(document.getElementById('tl-card').removeEventListener('click', window.__sendSpy), true)`);
+    // Ctrl+Enter in a resolved thread's composer reopens it: held, then not
     await V.p.ev(`(window.__replies['thread-say'] = window.__replies['thread-reopen'] = { body: { ok: true, out: '' } }, true)`);
     await V.rows({ [N.trial]: { ...ROW.C20(), status: 'resolved' } });
     await openAt(V, AV_WT, 'plan-pricing');
     await cardOf(V, N.trial);
     const turns = () => V.p.ev(`window.__posts.filter((x) => /^thread-(say|reopen)$/.test(x.action)).length`);
-    const shiftEnter = async () => { await V.p.ev(`(() => { const t = document.getElementById('tl-c-text'); t.focus(); t.value = 'Again'; return true; })()`); const k = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, modifiers: 8 }; await V.p.send('Input.dispatchKeyEvent', { type: 'keyDown', ...k }); await V.p.send('Input.dispatchKeyEvent', { type: 'keyUp', ...k }); };
+    const ctrlEnter = async () => { await V.p.ev(`(() => { const t = document.getElementById('tl-c-text'); t.focus(); t.value = 'Again'; return true; })()`); const k = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, modifiers: 2 }; await V.p.send('Input.dispatchKeyEvent', { type: 'keyDown', ...k }); await V.p.send('Input.dispatchKeyEvent', { type: 'keyUp', ...k }); };
     const n = await turns();
     await shut();
     await cardOf(V, N.trial);
-    await shiftEnter();
-    assert.equal(await turns(), n, 'Shift+Enter that reopens: nothing within the second');
+    await ctrlEnter();
+    assert.equal(await turns(), n, 'Ctrl+Enter that reopens: nothing within the second');
     await new Promise((r) => setTimeout(r, ARMED));
-    await shiftEnter();
+    await ctrlEnter();
     await V.soon(`window.__posts.filter((x) => /^thread-(say|reopen)$/.test(x.action)).length > ${n}`, 'the second over: it posts');
   });
 
