@@ -140,6 +140,14 @@ const H = await (async () => {
     fs.writeFileSync(path.join(d, 'npm'), `#!${process.execPath}\nconst { spawnSync } = require('node:child_process');\nconst a = process.argv.slice(2);\nif (a[0] === 'view') { const v = String(a[1]).split('@').pop(); process.stdout.write(JSON.stringify(${JSON.stringify(answers)}[v] ?? null)); process.exit(0); }\nconst r = spawnSync(${JSON.stringify(path.join(reg.bin, 'npm'))}, a, { stdio: 'inherit' });\nprocess.exit(r.status ?? 1);\n`, { mode: 0o755 });
     odd[mode] = { PATH: `${d}${path.delimiter}${env.PATH}` };
   }
+  // kit-1097: npms whose view exits 0 with stdout that is no JSON at all (nothing, or a warning line):
+  // the check's catch keeps JSON.parse's throw inside it
+  for (const [mode, said] of Object.entries({ empty: '', 'not-json': 'npm warn config something odd\n' })) {
+    const d = path.join(base, `npm-${mode}`);
+    fs.mkdirSync(d);
+    fs.writeFileSync(path.join(d, 'npm'), `#!${process.execPath}\nconst { spawnSync } = require('node:child_process');\nconst a = process.argv.slice(2);\nif (a[0] === 'view') { process.stdout.write(${JSON.stringify(said)}); process.exit(0); }\nconst r = spawnSync(${JSON.stringify(path.join(reg.bin, 'npm'))}, a, { stdio: 'inherit' });\nprocess.exit(r.status ?? 1);\n`, { mode: 0o755 });
+    odd[mode] = { PATH: `${d}${path.delimiter}${env.PATH}` };
+  }
   const run = (cwd, args, extra = {}) => {
     const r = spawnSync(process.execPath, [path.join(cwd, 'docs/devteam/scripts/devteam.mjs'), ...args], { cwd, env: { ...env, DEVTEAM_ROLE: 'supervisor', ...extra }, encoding: 'utf8', timeout: 120000 });
     return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '', out: `${r.stdout ?? ''}${r.stderr ?? ''}` };
@@ -209,6 +217,7 @@ test('W1 a GitHub-form pin asks npm for its version once, after the pair is writ
   assert.equal(checks.length, 1, `W1 one switch-back observation (${JSON.stringify(checks)})`);
   const [o] = checks;
   assert.deepEqual([o.kind, o.subject], ['package-source-npm-ready', 'package:v1.0.1'], 'W1 package-source-npm-ready, about v1.0.1');
+  assert.deepEqual([o.severity, o.valence], [1, 1], `W1 npm-ready is logged at severity 1, valence +1 (${JSON.stringify(o)})`);
   assert.ok(o.detail.includes(`${NAME}@1.0.1`) && o.detail.includes(integrityOf('1.0.1').slice(0, 19)), `W1 its detail names the version and the integrity (${o.detail})`);
   // by position in the log, not by time: two lines can share a millisecond
   const all = H.observations().map((x) => x.id);
@@ -242,11 +251,15 @@ test('W2 while npm lacks the version, the pin is written as before, nothing is l
   assert.equal(H.checks().length, before, 'W2 no switch-back observation while npm lacks the version');
   assert.deepEqual(H.findings().found, [], 'W2 no finding: npm lacks the version the latest pin names');
   // npm answers, but with a manifest that isn't this version's, or no sha512: nothing is logged (final-1b F2)
-  for (const mode of ['other-version', 'other-name', 'sha1-only']) {
+  for (const mode of ['other-version', 'other-name', 'sha1-only', 'empty', 'not-json']) {
+    const seen = H.observations().length;
     const q = H.dt(['package', 'pin', 'v1.0.2'], { cwd: w, extra: H.npmOdd[mode] });
     assert.equal(q.status, 0, `W2 ${mode}: exit 0 (${q.out})`);
+    assert.match(q.stdout, new RegExp(`pinned ${esc(NAME)}@1\\.0\\.2 \\(layout 1, sha512-[^\\n]* from ${esc(GH_URL('1.0.2'))}`), `W2 ${mode}: the pin line is the GitHub pin's`);
     assert.deepEqual(pairAt(w), ghPair('1.0.2'), `W2 ${mode}: the GitHub-form pair is written as before`);
     assert.equal(H.checks().length, before, `W2 ${mode}: no switch-back observation (${JSON.stringify(H.checks().slice(before))})`);
+    const logged = H.observations().slice(seen).map((x) => `${x.kind} ${x.subject}`);
+    assert.deepEqual(logged, ['package-pinned package:v1.0.2'], `W2 ${mode}: the pin's own package-pinned is all it logged (${logged.join(' | ')})`);
   }
   assert.deepEqual(H.findings().found, [], 'W2 still no finding');
 });
@@ -261,6 +274,7 @@ test('W3 npm with another integrity logs package-source-differs, a medium findin
   assert.equal(JSON.parse(pairAt(w)['package-lock.json']).packages['node_modules/@sanctuarycomputer/devteam'].integrity, gh, "W3 the pair is written with GitHub's integrity, the check changing nothing");
   const o = H.checks().at(-1);
   assert.deepEqual([o?.kind, o?.subject], ['package-source-differs', 'package:v1.0.2'], `W3 package-source-differs about v1.0.2 (${JSON.stringify(o)})`);
+  assert.deepEqual([o.severity, o.valence], [3, -1], `W3 differs is logged at severity 3, valence -1 (${JSON.stringify(o)})`);
   assert.ok(o.detail.includes(gh.slice(0, 19)) && o.detail.includes(integrityOf('1.0.2').slice(0, 19)), `W3 its detail names both integrities (${o.detail})`);
   let F = H.findings();
   assert.equal(F.found.length, 1, `W3 one finding (${JSON.stringify(F.found)})`);
