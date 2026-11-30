@@ -1,6 +1,7 @@
 {
   "file": "test/dashboard.preview.test.mjs",
   "ticket": "kit-1007-dashboard-e2e",
-  "sha256": "5e63dc2e61f78ad8b189429ddccf2c9a3a19dc906ea37be832a2bdbc0fb2b3a6",
-  "source_sha256": "148b2e6d0cf72241947d5487cec9facb5294aea10dab440fccf76354d09bb878"
+  "sha256": "a9b88ac8004becd9ab9b7cc8f0ebff2580daf5f57a90d18a8472752c9925b069",
+  "source_sha256": "148b2e6d0cf72241947d5487cec9facb5294aea10dab440fccf76354d09bb878",
+  "note": "Patched by kit-1007 (row B: the Library thumbnail's and the first look's frame-src refusals spared by exact origin). kit-711 moved sending a thread to Ctrl+Enter in index.html only, so in the tree the hung cases fail fast with kit-1103 named, under ruling m-20261130-150255521: each wait for a sent thread is bounded at 30 s and fails naming kit-1103-apps-compound-box, and the cases after it that need that thread or its closed draft fail at once naming it, until kit-1103 ports the change to the app."
 }
