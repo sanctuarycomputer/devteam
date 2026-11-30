@@ -32670,13 +32670,14 @@ function cmdSend() {
   if (from === 'owner' && kind !== 'info') die('the owner sends info messages; answers go through answer <qid>, rulings come from the supervisor');
   if (['ruling', 'answer'].includes(kind) && from !== 'supervisor') die(`only the supervisor sends ${kind} messages`);
   const sha = flagStr('sha') ?? (kind === 'merge-request' ? cwdGit(['rev-parse', 'HEAD']) : null);
-  const re = flagStr('re') ?? null;
+  let re = flagStr('re') ?? null;
   // responder-1: a reply's re closes what it names in every reader of open messages, so the
   // responder's never carries one (integrity refuses the line too; this says so before it is built)
   if (re && from === 'responder') die('the responder replies to no message (re): a reply would close what it names; send info, or hand the thread over with --kind handoff --thread <t-id>');
   // kit-109: a ticket or planner writer hands over a thread bound to it, and only the supervisor's
   // re closes a handoff (handledMessages), so a session's re naming one is refused before it is written
   const session = ['ticket', 'planner'].includes(writerClass(from));
+  if (re) re = knownMessageId(re, from);
   if (re && session && logGet(re)?.type === 'message' && logGet(re).kind === 'handoff') die('a handoff stays open until the supervisor answers it in its thread; say more there with thread reply, or send another handoff');
   if (kind === 'handoff') {
     if (!(from === 'responder' || session) || to !== 'supervisor') die('a handoff is the responder\'s: the responder hands threads to the supervisor (send supervisor "…" --kind handoff --thread <t-id>, run as the responder)');
@@ -32687,8 +32688,27 @@ function cmdSend() {
     if (t.status === 'resolved') die(`${thread} is resolved: the owner closed it, so a handoff on it could never be answered there; ask the owner to reopen it, or send --kind info`);
     if (session && boundWriter(t.subject) !== from) die("this thread isn't about your work; hand over only in a thread about your ticket or plan");
   }
-  if (re && logGet(re)?.type !== 'message') warn(`--re ${re} matches no logged message`);
   out(sendLine({ to, kind, text, re, sha, from, ticket: flagStr('ticket') ?? (from === 'owner' ? null : currentTicketId()), thread }).id);
+}
+// The message a --re names, by its whole id. A reply closes only the id it cites exactly
+// (handledMessages), so an id that names no message (cut short, mistyped) would log a reply that
+// closes nothing, and the message it meant stays open as unanswered. A prefix of exactly one
+// message's id is taken as that id, and said; anything else is refused, naming the nearest.
+function knownMessageId(re, from) {
+  if (logGet(re)?.type === 'message') return re;
+  const msgs = logObjects('message');
+  const hits = msgs.filter((m) => m.id.startsWith(re));
+  if (hits.length === 1) {
+    warn(`--re ${re} is short for ${hits[0].id}: replying to that`);
+    return hits[0].id;
+  }
+  const list = (xs) => xs.map((m) => `${m.id} (${m.kind} from ${m.created_by} to ${m.to})`).join('; ');
+  if (hits.length > 1) die(`--re ${re} names no message and starts ${hits.length} message ids: ${list(hits.slice(0, 5))}${hits.length > 5 ? '; …' : ''}. Give the whole id`);
+  // nearest: the longest shared start, messages to the sender first, newest first
+  const common = (a) => { let i = 0; while (i < a.length && i < re.length && a[i] === re[i]) i++; return i; };
+  const near = msgs.map((m) => ({ m, n: common(m.id), mine: m.to === from })).filter((x) => x.n > 2)
+    .sort((a, b) => b.n - a.n || b.mine - a.mine || b.m.created_at.localeCompare(a.m.created_at)).slice(0, 3).map((x) => x.m);
+  die(`--re ${re} names no logged message, so the reply would close nothing${near.length ? `; nearest: ${list(near)}` : ''}. \`messages --open\` lists what is waiting on you`);
 }
 // Log one message and type it into the recipient's pane. The log is the record; the pane is
 // delivery. A recipient whose pane is gone catches up with `messages`.
@@ -36027,7 +36047,7 @@ function packagePin(kitDir, tag, { sync = null } = {}) {
 //    m-20261129-222112453), or an ack.
 // It reads only the log and main's settings, as package pin and merge read package_source
 // (settingsAt(mainRef()), a local git read): no npm, no network.
-function packagePinFindings(add, now = Date.now(), settings = (() => { const m = mainRef(); return (m && settingsAt(m, { orNull: true })) || {}; })()) {
+function packagePinFindings(add, now = Date.now(), settings = (() => { const m = mainRef(); return (m && settingsAt(m, { orNull: true })) || { ...SETTINGS_DEFAULTS }; })()) {
   const latest = new Map();
   let pinned = null, check = null;
   const written = new Map(), checks = new Map();

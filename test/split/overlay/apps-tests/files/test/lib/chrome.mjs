@@ -37,7 +37,9 @@ export const chromeArgs = (profile) => [
 // on every call on that page fails, unsent, naming each violation; a test that hasn't taken one by its end
 // fails then (afterEach, below), and the browser's close() fails on one seen after. A frame refused by its own
 // frame-ancestors fires no event, so the Audits domain reports that one. A test that breaks the policy on
-// purpose takes them with page.violations(), and only what it took is spared.
+// purpose takes them with page.violations(), and only what it took is spared; violations(which) takes only those
+// which(v) is true of (kit-1092), so any other stays and fails as before. spare(which) takes each that which(v) is
+// true of as it is seen, until the function it returns is called: none of those fails a call, afterEach or close().
 export const CSP_WORLD = 'devteam-csp';
 export const CSP_BINDING = '__devteamCspViolation';
 export const CSP_LISTENER = `addEventListener('securitypolicyviolation', (e) => { if (e.isTrusted) ${CSP_BINDING}(JSON.stringify({ directive: e.effectiveDirective, blocked: e.blockedURI, document: e.documentURI, line: e.lineNumber, sample: e.sample })); }, true);`;
@@ -282,10 +284,12 @@ export async function openChrome() {
     // the tab's CSP violations as the listener (or Audits) reported them, each marked once taken
     const csp = (() => {
       const all = [];
+      const spared = [];
       return {
-        seen: (payload) => { let v; try { v = JSON.parse(payload); } catch { v = { directive: 'unknown', blocked: String(payload).slice(0, 200), document: 'unknown' }; } const x = { v, taken: false }; all.push(x); cspFresh.push(x); },
+        seen: (payload) => { let v; try { v = JSON.parse(payload); } catch { v = { directive: 'unknown', blocked: String(payload).slice(0, 200), document: 'unknown' }; } const x = { v, taken: spared.some((which) => which(v)) }; all.push(x); cspFresh.push(x); },
+        spare: (which) => { spared.push(which); return () => { const i = spared.indexOf(which); if (i >= 0) spared.splice(i, 1); }; },
         pending: () => all.filter((x) => !x.taken).map((x) => x.v),
-        take: () => all.filter((x) => !x.taken).map((x) => { x.taken = true; return x.v; }),
+        take: (which = () => true) => all.filter((x) => !x.taken && which(x.v)).map((x) => { x.taken = true; return x.v; }),
       };
     })();
     cspOf.push(csp);
@@ -382,9 +386,10 @@ export async function openChrome() {
     await send('Page.addScriptToEvaluateOnNewDocument', { source: CSP_LISTENER, worldName: CSP_WORLD });
     // what a call with no answer says the socket last heard is the test's own: these five answers are not
     heard.length = 0;
-    // violations(): those seen and not yet taken, which no call or close() then fails on: for a test that
-    // makes the page break its policy on purpose and checks what it refused
-    return { send, ev, evIn, key, type, click, hold, at, move, clickAt, violations: () => csp.take(), close: () => ws.close() };
+    // violations(which): those seen and not yet taken (of them, only those which(v) is true of), which no call or
+    // close() then fails on: for a test that makes the page break its policy on purpose and checks what it refused.
+    // spare(which): each violation which(v) is true of taken as it comes, until the returned function is called
+    return { send, ev, evIn, key, type, click, hold, at, move, clickAt, violations: (which) => csp.take(which), spare: (which) => csp.spare(which), close: () => ws.close() };
   };
   // pid: the leader of Chrome's process group; proc, its ChildProcess, for a test of close() itself; tmp, its own temp folder (TMPDIR), removed by close()
   return { newPage, close, pid: proc.pid, proc, tmp };
