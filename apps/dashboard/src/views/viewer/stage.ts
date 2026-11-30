@@ -15,7 +15,7 @@ import { avFrameLoad, tsFrame } from '../thread';
 import { tsPins } from '../threads-panel';
 import { threadsPanelState } from '../threads-panel/state';
 import { artHref } from '../words';
-import { avNotes, avRemindHide, avRemindShow, avRemindTake, avStep, tShot } from './notes';
+import { avNotes, avRemindHide, avRemindShow, avRemindTake, avStep, bootViewerNotes, tShot } from './notes';
 import { viewerNotesState } from './notes/state';
 import { viewerState } from './state';
 // `Loose` is `any`: index.html's values have no declared types. A cast `(x as Loose)` or a `!` is a type only (SWC
@@ -464,6 +464,8 @@ export function bootViewer() {
     // the frame now loads the latest seen
     if (viewerState.TS.kind === 'artifact') { if (viewerState.TS.fpNow) viewerState.TS.fp = viewerState.TS.fpNow; if (viewerState.TS.mainFpNow) viewerState.TS.mainFp = viewerState.TS.mainFpNow; avHint(); }
   });
+  // kit-1086: the notes' 17 load statements (index.html 7428-7913), here in index.html's order (ruling m-20261129-140605769)
+  bootViewerNotes();
   // a question's link to a changed artifact says so in the viewer's header
   document.addEventListener('click', (e: Loose) => { const a = e.target.closest?.('a[data-av-note]'); if (a) AV_NOTE = a.dataset.avNote || null; });
   // A record card (data-open: a Board, incident, goal, Loop or Sensors card, a Progress row) opens its
