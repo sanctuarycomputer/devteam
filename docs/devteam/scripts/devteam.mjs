@@ -10769,7 +10769,7 @@ function cmdMerge() {
   if (R.name === 'home') { mainLogCache = undefined; mergeShaCache.clear(); } else R.resetCaches();
   const cls = id ? 'merge-word' : plan ? 'approve-feature-plan' : 'merge-chore';
   // A release-production decision is carried out by the release act, never by the merge act.
-  const act = appendLog({ type: 'act', decision: releaseDecision ? undefined : citing(), class: cls, what: `merged ${branch} at ${sha}${rec ? `; records at ${rec.sha} in home` : ''}${['park', 'let-go'].includes(heldBy) ? ` while its goal is ${holdWords(heldBy)}, with --force` : jobsForced ? ` while its goal is ${jobsForced}, with --force` : ''}${standing?.tag ? ` (upstream ${standing.tag} at ${standing.tagSha}, verbatim${standing.policy ? ', under settings.upstream_sync "adopt"' : ''})` : standing ? ` (${standing.what}, under the owner's standing rule)` : ''}${coveredNotes.map((n) => `; ${n}`).join('')}${pinned?.pin ? `; pin ${pinned.pin.name}@${pinned.pin.version} ${pinned.pin.integrity}` : ''}`, refs: id ? [id] : plan ? [plan] : [`chore-${chore}`], reversible: false, approved_by: approved ?? standing?.rule?.id ?? undefined, ...onR }, 'supervisor');
+  const act = appendLog({ type: 'act', decision: releaseDecision ? undefined : citing(), class: cls, what: `merged ${branch} at ${sha}${rec ? `; records at ${rec.sha} in home` : ''}${['park', 'let-go'].includes(heldBy) ? ` while its goal is ${holdWords(heldBy)}, with --force` : jobsForced ? ` while its goal is ${jobsForced}, with --force` : ''}${standing?.tag ? ` (upstream ${standing.tag} at ${standing.tagSha}, verbatim${standing.policy ? ', under settings.upstream_sync "adopt"' : ''})` : standing ? ` (${standing.what}, under the owner's standing rule)` : ''}${coveredNotes.map((n) => `; ${n}`).join('')}${queuedAct ? `; queued as ${queuedAct}` : ''}${pinned?.pin ? `; pin ${pinned.pin.name}@${pinned.pin.version} ${pinned.pin.integrity}` : ''}`, refs: id ? [id] : plan ? [plan] : [`chore-${chore}`], reversible: false, approved_by: approved ?? standing?.rule?.id ?? undefined, ...onR }, 'supervisor');
   // Adding a gate is the supervisor's own act (constitutional gate-add), recorded apart from the merge
   // so the owner sees each new check in the act feed and can correct it.
   if (gateAdds?.length) {
@@ -10822,20 +10822,26 @@ function cmdMergeQueue() {
     return mergeQueue.run(name);
   }
   if (sub === 'drop') {
-    const id = arg ?? die('usage: merge-queue drop <ticket-id>');
-    const at = repos().flatMap((n) => mergeQueue.entries(n).map((e) => ({ n, e, s: mergeQueue.holds(e) }))).filter((x) => x.s.ticket === id);
-    if (!at.length) die(`${id} is not in the merge queue`);
-    const { n, s } = at[0];
+    const arg0 = arg ?? die('usage: merge-queue drop <ticket-id|act-id>');
+    // From the log, not the file: every signature that still holds, for that ticket (or that act), so
+    // one whose entry is gone (taken out by hand) is voided too and can't land if the entry comes back
+    const named = mergeQueue.acts().find((a) => a.id === arg0);
+    const id = named ? mergeQueue.read(named)?.ticket ?? die(`${arg0} is not a merge-queue signature`) : arg0;
+    const live = mergeQueue.acts().map((a) => mergeQueue.read(a)).filter((x) => x && x.ticket === id && !mergeQueue.holds({ act: x.act }).why);
+    if (!live.length) die(`${id} has no signature that still holds: nothing to drop`);
+    const R = tickets().has(id) ? repoOfTicket(tickets().get(id)) : null;
+    const n = R?.name ?? 'home';
     // a drop voids every signature of the ticket before it (mergeQueue.holds), so it is logged before the entries go
-    const act = appendLog({ type: 'act', class: 'merge-queue', what: `took ticket/${id} at ${s.sha} out of the merge queue (voids ${at.map((x) => x.e.act).join(', ')})${flagStr('reason') ? `: ${flagStr('reason')}` : ''}`, refs: [id], reversible: true, ...(n === 'home' ? {} : { repo: n }) }, 'supervisor');
-    for (const x of at) mergeQueue.remove(x.n, x.e.act);
+    const act = appendLog({ type: 'act', class: 'merge-queue', what: `took ticket/${id} at ${live[live.length - 1].sha} out of the merge queue (voids ${live.map((x) => x.act).join(', ')})${flagStr('reason') ? `: ${flagStr('reason')}` : ''}`, refs: [id], reversible: true, ...(n === 'home' ? {} : { repo: n }) }, 'supervisor');
+    const gone = new Set(live.map((x) => x.act));
+    for (const x of repos()) if (mergeQueue.entries(x).some((e) => gone.has(e.act))) mergeQueue.edit(x, (q) => q.filter((e) => !gone.has(e.act)));
     // A merge the runner has going reads the signature again after its gates, just before it lands, and
     // stops there; one already landing can't be taken back. The runner says which it was.
-    const late = at.find((x) => mergeQueue.holder(x.n)?.on === x.e.act);
-    if (late) warn(`the runner is inside merge on ${late.e.act}: it reads the signature again just before it lands and stops there, unless it was landing already; you are told how it went`);
+    const late = repos().map((x) => mergeQueue.holder(x)).find((h) => h?.on && gone.has(h.on));
+    if (late) warn(`the runner is inside merge on ${late.on}: it reads the signature again just before it lands and stops there, unless it was landing already; you are told how it went`);
     return out(`took ${id} out of the merge queue (${act.id})`);
   }
-  die('usage: merge-queue [list] [--json] | merge-queue drop <ticket-id> [--reason r] | merge-queue run <repo>');
+  die('usage: merge-queue [list] [--json] | merge-queue drop <ticket-id|act-id> [--reason r] | merge-queue run <repo>');
 }
 // The merge queue (merge <ticket> --queue): the supervisor signs one exact head, as a merge-queue act,
 // and a runner the kit starts lands it. The supervisor keeps the signature; the runner does only the
@@ -10896,10 +10902,13 @@ const mergeQueue = Object.freeze({
     if (!mergeQueue.okArgs(args) || args.includes('--force') !== !!force || mergeQueue.words(id, m[2], args, force) !== act.what) return null;
     return { ticket: id, branch: `ticket/${id}`, sha: m[2], args, force, act: act.id, at: act.created_at };
   },
-  // the holds on a ticket's goals (and the fleet's) as they stand: a --force signature's mark
+  // the holds on a ticket's goals (and the fleet's) as they stand: a --force signature's mark. Each
+  // goal's hold with who set it, what it waits on, and the update that set it (its time, as holdView
+  // reads since), so a hold lifted and set again in the same words is a new hold
   holdPrint(id) {
     const t = tickets().get(id);
-    const now = JSON.stringify([fleetMode() ?? null, ...ticketGoals(t).filter(Boolean).map((g) => [g.id, g.status ?? null, g.hold ?? null])]);
+    const setBy = (g) => (g.updates ?? []).filter((u) => u.hold !== undefined).pop() ?? null;
+    const now = JSON.stringify([fleetMode() ?? null, ...ticketGoals(t).filter(Boolean).map((g) => [g.id, g.status ?? null, g.hold ?? null, g.hold_by ?? null, g.hold_for ?? null, g.hold_until ?? null, setBy(g)])]);
     return { mode: ticketMode(t), print: crypto.createHash('sha256').update(now).digest('hex').slice(0, 12) };
   },
   // the carried flags a command line gives, in CARRIED's order (sign, and merge checking a landing)
@@ -10949,7 +10958,7 @@ const mergeQueue = Object.freeze({
     let q = null;
     try { q = JSON.parse(fs.readFileSync(mergeQueue.file(name), 'utf8')); } catch { return []; }
     const at = new Map(mergeQueue.acts().map((a) => [a.id, a.created_at]));
-    const es = (Array.isArray(q?.entries) ? q.entries : []).filter((e) => isObj(e) && typeof e.act === 'string' && (e.tries === undefined || (Number.isInteger(e.tries) && e.tries >= 0))).map((e) => ({ act: e.act, tries: e.tries ?? 0 }));
+    const es = (Array.isArray(q?.entries) ? q.entries : []).filter((e) => isObj(e) && typeof e.act === 'string' && (e.tries === undefined || (Number.isInteger(e.tries) && e.tries >= 0))).map((e) => ({ act: e.act, tries: e.tries ?? 0, ...(Number.isFinite(Date.parse(e.seen)) ? { seen: e.seen } : {}) }));
     return es.sort((a, b) => String(at.get(a.act) ?? '').localeCompare(String(at.get(b.act) ?? '')) || a.act.localeCompare(b.act));
   },
   // change a repo's queue under its lock: fn gets the entries and returns the new list
@@ -10965,13 +10974,23 @@ const mergeQueue = Object.freeze({
   },
   // by the act, never the ticket: a newer signature of the same ticket stays
   remove: (name, act) => mergeQueue.edit(name, (q) => q.filter((e) => e.act !== act)),
+  // every ticket with a signature that holds and an entry in a queue: ticket id -> its signature
+  queued() {
+    const m = new Map();
+    let names = [];
+    try { names = fs.readdirSync(mergeQueue.dir()).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5)); } catch { return m; }
+    for (const n of names) for (const e of mergeQueue.entries(n)) { const s = mergeQueue.holds(e); if (!s.why) m.set(s.ticket, s); }
+    return m;
+  },
   // the worker's newest merge request, which names the head it asks to land
   request: (id) => logObjects('message').filter((m) => m.kind === 'merge-request' && m.to === 'supervisor' && (m.created_by === id || m.ticket === id)).sort(byTime).pop() ?? null,
   // The PR's head as the forge has it now, and the PR itself (GitHub); forge git: origin's branch.
   // A read that fails or doesn't answer is { problem, transient }; a merged PR is { merged }.
   head(R, branch) {
     if (R.settings.forge === 'git') {
-      R.git(['fetch', '--quiet', 'origin', branch]);
+      // bounded (recurringRegistry.git: 120 s, then SIGKILL), so a hung fetch can't outlast the lock's grace
+      const f = recurringRegistry.git(['fetch', '--quiet', 'origin', branch], { cwd: R.root });
+      if (!f.ok) return { problem: `the fetch of ${branch} from origin${R.name === 'home' ? '' : ` in ${R.name}`} ${recurringRegistry.why(f)}`, transient: true };
       const sha = R.resolveCommit(`origin/${branch}`);
       return sha ? { sha, pr: null } : { problem: `no branch ${branch} on origin${R.name === 'home' ? '' : ` in ${R.name}`}`, transient: true };
     }
@@ -11058,24 +11077,31 @@ const mergeQueue = Object.freeze({
       return me;
     });
   },
-  // the runner's beat: due again within ms, and the act it is inside merge on (or null)
+  // the runner's beat: due again within ms, and the act it is inside merge on (or null). False when
+  // the lock is no longer this runner's (taken over while it stalled): it then stops, landing nothing more
   beat(name, me, ms, on = null) {
     const f = mergeQueue.lockFile(name);
-    withLock(f, () => {
+    return withLock(f, () => {
       const l = mergeQueue.lockOf(name);
-      if (!l || l.pid !== me.pid || l.start !== me.start) return;
+      if (!l || l.pid !== me.pid || l.start !== me.start) return false;
       const now = Date.now();
       const tmp = `${f}.${process.pid}.tmp`;
       fs.writeFileSync(tmp, `${JSON.stringify({ ...me, beat: new Date(now).toISOString(), until: new Date(now + ms + mergeQueue.GRACE_MS).toISOString(), on })}\n`);
       fs.renameSync(tmp, f);
+      return true;
     });
   },
+  lost: (name) => { out(`the lock on ${name}'s merge queue is another runner's now: this one stops`); return 'stop'; },
   unlock(name, me) {
     withLock(mergeQueue.lockFile(name), () => { const l = mergeQueue.lockOf(name); if (l?.pid === me.pid && l.start === me.start) fs.rmSync(mergeQueue.lockFile(name), { force: true }); });
   },
   // the runner's environment and its merges': the supervisor's own, minus its pane, so a runner that
   // outlives the session never records a pane as the supervisor's (rememberSupervisorPane)
   env() { const env = { ...process.env }; delete env.TMUX_PANE; return env; },
+  // A runner stopped because another machine holds the repo: { at, claim } in run/merge-queue/<repo>.stopped
+  stoppedFile: (name) => path.join(mergeQueue.dir(), `${name}.stopped`),
+  stopped(name) { try { const x = JSON.parse(fs.readFileSync(mergeQueue.stoppedFile(name), 'utf8')); return isObj(x) ? x : null; } catch { return null; } },
+  stop(name, claim) { fs.writeFileSync(mergeQueue.stoppedFile(name), `${JSON.stringify({ at: nowIso(), claim: claim?.sha ?? null })}\n`); },
   // A runner for a repo with a queue and no runner, in the background of a shell that exits at once
   // (setsid where the machine has it), as recurringRunDue.start does; output appended to
   // run/merge-queue/<repo>.log, its last 256 KB kept. Only the supervisor's session starts one. True
@@ -11084,6 +11110,11 @@ const mergeQueue = Object.freeze({
     if (process.env.DEVTEAM_TEST && process.env.DEVTEAM_TEST_MERGE_QUEUE_NO_START) return false;
     if (process.env.DEVTEAM_ROLE !== 'supervisor') return false;
     if (mergeQueue.holder(name) || !mergeQueue.entries(name).length) return false;
+    // stopped for another machine's claim: not again until this machine holds the repo
+    if (mergeQueue.stopped(name)) {
+      if (hostCheck({ write: false }).refused) return false;
+      fs.rmSync(mergeQueue.stoppedFile(name), { force: true });
+    }
     const logFile = path.join(mergeQueue.dir(), `${name}.log`);
     try {
       const size = fs.statSync(logFile).size;
@@ -11122,7 +11153,12 @@ const mergeQueue = Object.freeze({
     if (!tickets().has(id)) return leave(`no ticket ${id}`);
     const R = repoOfTicket(tickets().get(id));
     if (R.name !== name) return leave(`${id} is ${R.name}'s ticket now, not ${name}'s`);
-    const late = Date.now() - Date.parse(s.at) > mergeQueue.waitMs();
+    // The wait for the forge's checks counts from when a runner first looked at the head (not from the
+    // signature, so a queue no runner served overnight doesn't give up at once), never earlier than
+    // the signature nor later than now
+    if (!e.seen) mergeQueue.edit(name, (q) => q.map((x) => (x.act === e.act && !x.seen ? { ...x, seen: nowIso() } : x)));
+    const seen = Math.min(Date.now(), Math.max(Date.parse(s.at), Date.parse(e.seen ?? nowIso())));
+    const late = Date.now() - seen > mergeQueue.waitMs();
     const h = mergeQueue.head(R, branch);
     if (h.merged) {
       mergeQueue.remove(name, e.act);
@@ -11139,19 +11175,30 @@ const mergeQueue = Object.freeze({
     }
     const pending = h.pr ? forgeCheckFails(h.pr, R.settings.ignored_checks, s.sha).some((f) => f.includes(' are still running at ')) : false;
     if (pending && !late) return 'wait';
-    if (pending) return leave(`the forge's checks were still running ${Math.round(mergeQueue.waitMs() / 60000)} minutes after it was queued`);
+    if (pending) return leave(`the forge's checks were still running ${Math.round(mergeQueue.waitMs() / 60000)} minutes after a runner first looked at it`);
     // another machine supervising this repo now (a move): nothing lands from here, and the runner stops
     // with its queue as it is, for that machine's supervisor or this one's when it is back
     const hc = hostCheck({ write: false });
-    if (hc.refused) { mergeQueue.tell(id, s.sha, 'blocked', `another machine supervises this repo now, so the runner here stopped with ${branch} at ${short} (${e.act}) still queued: ${firstLine(hc.refused)}`, null); return 'stop'; }
+    if (hc.refused) {
+      // said once per claim: the mark keeps wait from starting a runner here again until the claim is ours
+      const was = mergeQueue.stopped(name);
+      mergeQueue.stop(name, hc.claim);
+      if (was?.claim !== (hc.claim?.sha ?? null)) mergeQueue.tell(id, s.sha, 'blocked', `another machine supervises this repo now, so the runner here stopped with ${branch} at ${short} (${e.act}) still queued, and starts again only once this machine holds the repo: ${firstLine(hc.refused)}`, null);
+      return 'stop';
+    }
     // Inside merge from here: the lock says so first, then the log is read once more, so a drop logged
     // before this look stops it, and one logged after it sees the runner inside merge (merge-queue drop)
-    mergeQueue.beat(name, me, mergeQueue.mergeMs(), e.act);
+    if (!mergeQueue.beat(name, me, mergeQueue.mergeMs(), e.act)) return mergeQueue.lost(name);
     dropLogCache();
     if (mergeQueue.holds(e).why) { mergeQueue.beat(name, me, mergeQueue.pollMs()); return mergeQueue.attempt(name, e, me); }
     // The landing is merge's own: every check it runs, at exactly the signed head, with exactly the
     // flags the act signed
-    const r = spawnSync(process.execPath, [fileURLToPath(import.meta.url), 'merge', id, '--head', s.sha, '--queued-act', e.act, ...s.args], { cwd: mainRoot, env: mergeQueue.env(), encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], timeout: mergeQueue.mergeMs(), killSignal: 'SIGTERM' });
+    // In a session of its own where the machine has setsid, so a merge stopped at its bound is stopped
+    // with its gates (mergeQueue.reap)
+    const cmd = [process.execPath, fileURLToPath(import.meta.url), 'merge', id, '--head', s.sha, '--queued-act', e.act, ...s.args];
+    const own = mergeQueue.setsid();
+    const r = spawnSync(own ? 'setsid' : cmd[0], own ? cmd : cmd.slice(1), { cwd: mainRoot, env: mergeQueue.env(), encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], timeout: mergeQueue.mergeMs(), killSignal: 'SIGTERM' });
+    if (r.error?.code === 'ETIMEDOUT') mergeQueue.reap(R, branch, r.pid, own);
     mergeQueue.beat(name, me, mergeQueue.pollMs());
     process.stdout.write(r.stdout ?? '');
     process.stderr.write(r.stderr ?? '');
@@ -11178,6 +11225,30 @@ const mergeQueue = Object.freeze({
     const why = lines.filter((l) => l.startsWith('fail: ') || (l.startsWith('devteam: ') && !l.startsWith('devteam: warning:'))).map((l) => l.replace(/^(fail|devteam): /, '')).join('; ') || `merge exited ${r.status ?? r.signal ?? r.error?.code}`;
     return leave(why.length > 400 ? `${why.slice(0, 399)}…` : why);
   },
+  // whether setsid can start the merge in a session of its own (Linux; not macOS)
+  setsid: () => spawnSync('sh', ['-c', 'command -v setsid'], { stdio: 'ignore', timeout: 10000 }).status === 0,
+  // After a merge stopped at its bound: the rest of its session (its gates) stopped too, and the
+  // throwaway worktrees it made (detachedWorktree) removed, which its own exit would have done.
+  reap(R, branch, pid, own) {
+    if (own && Number.isInteger(pid) && pid > 1) {
+      try { process.kill(-pid, 'SIGTERM'); } catch {}
+      mergeQueue.sleep(2000);
+      try { process.kill(-pid, 'SIGKILL'); } catch {}
+    }
+    const names = ['merge', 'base', 'gate-add', 'land'].map((k) => `tmp-${k}-${slug(branch)}`);
+    const home = realPath(path.join(mainRoot, '.worktrees'));
+    const tmp = realPath(os.tmpdir());
+    const listed = (R.git(['worktree', 'list', '--porcelain'], R.root) ?? '').split('\n').filter((l) => l.startsWith('worktree ')).map((l) => l.slice(9));
+    for (const wt of listed) {
+      const base = path.basename(wt);
+      const dir = realPath(path.dirname(wt));
+      // home's carry the merge's pid; another repo's sit alone in a devteam-<repo>- folder of the temp dir
+      const its = dir === home ? names.some((n) => base === `${n}-${pid}`) : path.dirname(dir) === tmp && path.basename(dir).startsWith(`devteam-${R.name}-`) && names.includes(base);
+      if (!its) continue;
+      R.git(['worktree', 'remove', '--force', wt], R.root);
+      if (dir !== home) try { fs.rmdirSync(dir); } catch {}
+    }
+  },
   // merge-queue run <repo>: the runner, until its queue is empty
   run(name) {
     for (;;) {
@@ -11190,12 +11261,12 @@ const mergeQueue = Object.freeze({
           // the oldest entry that can go, then the queue read again; all of them waiting is a sleep
           let moved = false;
           for (const e of q) {
-            mergeQueue.beat(name, me, mergeQueue.pollMs());
+            if (!mergeQueue.beat(name, me, mergeQueue.pollMs())) return void mergeQueue.lost(name);
             const did = mergeQueue.attempt(name, e, me);
             if (did === 'stop') return;
             if (did !== 'wait') { moved = true; break; }
           }
-          if (!moved) { mergeQueue.beat(name, me, mergeQueue.pollMs()); mergeQueue.sleep(mergeQueue.pollMs()); }
+          if (!moved) { if (!mergeQueue.beat(name, me, mergeQueue.pollMs())) return void mergeQueue.lost(name); mergeQueue.sleep(mergeQueue.pollMs()); }
         }
       } finally { mergeQueue.unlock(name, me); }
       // one signed while this runner was stopping found its lock there and started none
@@ -22578,6 +22649,7 @@ function ticketMoves() {
     const s = loadSettings();
     const openQs = questions().filter((q) => q.status === 'open').sort((a, b) => a.asked_at.localeCompare(b.asked_at));
     const asks = openAsksBy();
+    const queuedNow = mergeQueue.queued();
     const fleetDrain = draining();
     const activeIds = [...ts.values()].filter(countsAsWorker).map((t) => t.id);
     let memFull;
@@ -22622,6 +22694,10 @@ function ticketMoves() {
       const phase = w?.phase ?? null;
       const run = w?.phase_started_at ?? null;
       const msg = asks.get(id);
+      // signed into the merge queue: the runner holds the landing, and says how it went (a refusal is a
+      // blocked message, a move of its own), so nothing is owed meanwhile
+      const inQueue = queuedNow.get(id);
+      if (inQueue) return at({ move: 'merge-queued', words: `Queued to merge at ${inQueue.sha.slice(0, 12)} (${inQueue.act}): the merge queue lands it`, holder: 'supervisor', ref: { kind: 'a', id: inQueue.act }, quiet: 'queue', since: inQueue.at, command: 'merge-queue list' });
       if (['done', 'merging'].includes(phase)) return at({ move: 'merge-it', words: 'Merge it', holder: 'supervisor', since: run, command: `merge ${id}` }); // T4
       // A worker whose window is gone, or whose agent exited, receives nothing: a word or an answer
       // for it waits until it is resumed, and a phase in flight is held by nobody (T8b).
@@ -45428,9 +45504,9 @@ const HELP_GRAPH = `The graph (planning.md)
 const HELP_CHECKS = `Checks and merging (quality.md)
   check-ticket <id> [--sha s] [--title t] [--body-file f] [--pr n]   definition of done at an exact head
   check-pr --head-ref r --sha s [--title t] [--body-file f] [--approved <qid>] [--repo <link> [--path <checkout>]]   what the forge's required check runs (optional; no gates, no approval acts; --approved holds a change to strategy.md, self.md or exterior.md to that owner answer, and without it such a change only warns); --repo checks a PR in another repo, in its checkout (--path names another one, such as a CI run's)
-  merge <ticket-id> | merge --plan <feature> | merge --chore <slug> [--approved qid [qid …]] [--decision d-id] [--no-gates] [--dry-run]   supervisor: verify, run gates at the head, merge, log the act
+  merge <ticket-id> | merge --plan <feature> | merge --chore <slug> [--approved qid [qid …]] [--decision d-id] [--no-gates] [--dry-run] [--head sha]   supervisor: verify, run gates at the head, merge, log the act; --head refuses unless the PR's head is that sha
   merge <ticket-id> --queue [--sha s] [--approved qid] [--decision d-id] [--force] [--no-gates]   supervisor: sign that exact head (default: the head the worker's merge request names); the kit's runner waits for its checks, runs merge at it, takes it again when main moved, and messages you and the worker how it went
-  merge-queue [list] [--json] | merge-queue drop <ticket-id> [--reason r] | merge-queue run <repo>   the queue's entries and runners; drop voids a signature; run is the runner merge --queue starts
+  merge-queue [list] [--json] | merge-queue drop <ticket-id|act-id> [--reason r] | merge-queue run <repo>   the queue's entries and runners; drop voids a signature; run is the runner merge --queue starts
   review-worktree <ticket-id> <sha> [--name suffix] | review-worktree --remove <path>   a final reviewer's detached worktree at exactly that sha, seeded like a worker's`;
 const HELP_SESSIONS = `Sessions (worker.md)
   phase <to> [--task t] [--note n] [--usd x --in n --out n]   phase change or liveness ping; phase supervisor --usd x

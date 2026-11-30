@@ -76,10 +76,16 @@ test('a queued head lands: the request names the head, the signature is an act, 
     // the request is answered by the queue's word to the worker
     assert.ok(messages(F, id).some((m) => m.re === req && /queued to merge/.test(m.text)), 'the worker is told, re its request');
     assert.ok(!openToSupervisor(F).some((m) => m.id === req), 'the request is no longer open');
+    // and its next move is the queue's, quiet, not a word owed by the supervisor
+    const move = json(F.okIn(F.old, ['moves', '--json'])).moves.find((m) => m.subject === `ticket:${id}`);
+    assert.equal(move?.move, 'merge-queued', JSON.stringify(move));
+    assert.equal(move.quiet, 'queue');
+    assert.deepEqual(move.ref, { kind: 'a', id: sig.id });
     const run = F.okIn(F.old, ['merge-queue', 'run', 'home'], SUP, FG);
     assert.match(run, new RegExp(`merged ticket/${id} at ${sha.slice(0, 12)}`));
     assert.deepEqual(parentsOf(F, F.old, tipOf(F, F.old, 'main')), [main0, sha], 'one merge of the signed head onto main');
     assert.equal(mergeActs(F, id).length, 1);
+    assert.match(mergeActs(F, id)[0].what, new RegExp(`; queued as ${sig.id}`), 'the landing names its signature');
     assert.deepEqual(queue(F), [], 'the queue is empty');
     assert.ok(messages(F, 'supervisor').some((m) => m.kind === 'info' && m.created_by === 'supervisor' && new RegExp(`^merge queue: merged ticket/${id} at ${sha.slice(0, 12)}`).test(m.text)), 'the supervisor is told');
     assert.ok(messages(F, id).some((m) => /^merge queue: merged/.test(m.text)), 'the worker is told');
@@ -180,6 +186,18 @@ test('drop voids a signature: the runner lands nothing for it', () => {
     assert.equal(tipOf(F, F.old, 'main'), main0, 'nothing landed');
     assert.deepEqual(mergeActs(F, id), []);
     assert.deepEqual(queue(F), []);
+    // a signature whose entry is gone from the file is still dropped, by its act, from the log
+    F.okIn(F.old, ['merge', id, '--queue', '--sha', sha], SUP, FG);
+    const again = queueActs(F, id).filter((a) => a.what.startsWith('queued ')).pop();
+    putQueue(F, []);
+    assert.match(F.okIn(F.old, ['merge-queue', 'drop', again.id], SUP, FG), /took api-01-a out of the merge queue/);
+    assert.ok(queueActs(F, id).some((a) => a.what.startsWith('took ') && a.what.includes(again.id)), 'the drop names the act it voids');
+    const none = F.runIn(F.old, ['merge-queue', 'drop', id], SUP, FG);
+    assert.notEqual(none.status, 0, 'nothing left to drop');
+    putQueue(F, [{ act: again.id, tries: 0 }]);
+    F.okIn(F.old, ['merge-queue', 'run', 'home'], SUP, FG);
+    assert.equal(tipOf(F, F.old, 'main'), main0, 'the entry written back after the drop landed nothing');
+    assert.deepEqual(mergeActs(F, id), []);
   } finally { F.done(); }
 });
 
@@ -358,12 +376,14 @@ test('carried flags: they ride on the signature, use up nothing at signing, and 
     assert.ok(queueActs(F, 'api-02-b').some((a) => a.what.startsWith(`voided ${sig.id} `)), 'the moved head voided it');
     // --force over a park: lands only while the hold is the one it was signed over
     homeGates(F, { test: 'true' });
-    F.okIn(F.old, ['fleet', 'park', '--reason', 'hold everything'], SUP);
+    // the owner's park, with no reason (as --owner usually is)
+    F.okIn(F.old, ['goal', 'hold', 'upkeep', 'park', '--owner']);
     F.okIn(F.old, ['merge', id, '--queue', '--sha', sha, '--force'], SUP, FG);
     const [forced] = queueActs(F, id);
     assert.match(forced.what, new RegExp(`^queued ticket/${id} at ${sha} to merge \\(--force\\) forcing park held as [0-9a-f]{12}$`));
-    F.okIn(F.old, ['fleet', 'unpark'], SUP);
-    F.okIn(F.old, ['fleet', 'park', '--reason', 'the owner holds it again'], SUP);
+    // lifted and set again in exactly the same words: a new hold all the same
+    F.okIn(F.old, ['goal', 'hold', 'upkeep', 'run', '--owner']);
+    F.okIn(F.old, ['goal', 'hold', 'upkeep', 'park', '--owner']);
     const main1 = tipOf(F, F.old, 'main');
     const later = F.okIn(F.old, ['merge-queue', 'run', 'home'], SUP, FG);
     assert.match(later, /the holds changed since \(now park\), so its --force covers nothing now/);
@@ -397,13 +417,21 @@ test('a merge that runs past its bound is stopped, and the head leaves the queue
   const F = multiFixture('mq-merge-timeout');
   const id = 'api-01-a';
   try {
-    homeGates(F, { test: 'sleep 20' });
+    const pidFile = path.join(F.base, 'gate.pid');
+    homeGates(F, { test: script(F, 'slow', `echo $$ > '${pidFile}'; sleep 20`) });
     const { sha } = ready(F, id, F.old, 'main', { 'api/x.js': 'x\n' });
     F.okIn(F.old, ['merge', id, '--queue', '--sha', sha], SUP, FG);
     const t0 = Date.now();
     const run = F.okIn(F.old, ['merge-queue', 'run', 'home'], SUP, { ...FG, DEVTEAM_TEST_MERGE_QUEUE_MERGE_MS: '4000' });
     assert.ok(Date.now() - t0 < 18000, 'stopped at its bound, not when the gate ended');
     assert.match(run, /merge did not finish within 0 minutes and was stopped; see whether ticket\/api-01-a reached main/);
+    // its gate stopped with it, and its worktree removed
+    const gatePid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+    const up = () => { try { process.kill(gatePid, 0); return !/^\S+ \(.*\) Z/.test(fs.readFileSync(`/proc/${gatePid}/stat`, 'utf8')); } catch { return false; } };
+    let alive = up();
+    for (let i = 0; alive && i < 30; i++) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100); alive = up(); }
+    assert.equal(alive, false, `the gate (pid ${gatePid}) was stopped with the merge`);
+    assert.doesNotMatch(F.g(['worktree', 'list', '--porcelain'], F.old), /tmp-merge-/, 'no merge worktree left');
     assert.deepEqual(mergeActs(F, id), []);
     assert.deepEqual(queue(F), []);
   } finally { F.done(); }
@@ -442,6 +470,15 @@ test('heads land in the order they were signed, whatever the file\'s order', () 
     const two = ready(F, 'api-02-b', F.old, 'main', { 'api/y.js': 'y\n' });
     F.okIn(F.old, ['merge', 'api-02-b', '--queue', '--sha', two.sha], SUP, FG);
     F.okIn(F.old, ['merge', 'api-01-a', '--queue', '--sha', one.sha], SUP, FG);
+    // merge's own check of --queued-act: that act, exactly, with no flag more and for no other ticket
+    const [sigB] = queueActs(F, 'api-02-b');
+    const extra = F.runIn(F.old, ['merge', 'api-02-b', '--head', two.sha, '--queued-act', sigB.id, '--no-gates'], SUP, FG);
+    assert.notEqual(extra.status, 0);
+    assert.match(extra.err, new RegExp(`--queued-act ${sigB.id} signs ticket/api-02-b at ${two.sha.slice(0, 12)}, not this merge`));
+    const other = F.runIn(F.old, ['merge', 'api-01-a', '--head', one.sha, '--queued-act', sigB.id], SUP, FG);
+    assert.notEqual(other.status, 0);
+    assert.match(other.err, new RegExp(`--queued-act ${sigB.id} signs ticket/api-02-b at ${two.sha.slice(0, 12)}, not this merge`));
+    assert.deepEqual([...mergeActs(F, 'api-01-a'), ...mergeActs(F, 'api-02-b')], [], 'neither landed');
     const q = JSON.parse(fs.readFileSync(queueFile(F), 'utf8')).entries;
     putQueue(F, [...q].reverse());
     assert.deepEqual(queue(F).map((e) => e.ticket), ['api-02-b', 'api-01-a']);
@@ -493,7 +530,7 @@ test('forge github: checks still running after the wait bound give the head up a
     F.okIn(F.old, ['merge', id, '--queue', '--sha', sha], SUP, env);
     const [sig] = queueActs(F, id);
     const run = F.okIn(F.old, ['merge-queue', 'run', 'console'], SUP, env);
-    assert.match(run, /did not land and left the queue: the forge's checks were still running 0 minutes after it was queued/);
+    assert.match(run, /did not land and left the queue: the forge's checks were still running 0 minutes after a runner first looked at it/);
     assert.equal(gh.merges().length, 0);
     assert.ok(queueActs(F, id).some((a) => a.what.startsWith(`voided ${sig.id} `)));
     assert.equal(toSupervisor(F).filter((m) => m.kind === 'blocked').length, 1);
