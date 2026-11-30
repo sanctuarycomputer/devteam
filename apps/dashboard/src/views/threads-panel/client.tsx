@@ -1,8 +1,8 @@
 'use client';
 // kit-1004: threads-panel's client code. Its top level runs once when its chunk loads in the browser: it wires the two
-// lib modules (./wire) and registers threads-panel's 24 COMPAT globals and tlHide, a carry-over COMPAT.md doesn't list
-// (org-access.view:976, `tlHide?.()`; APPS.md:158; kit-1095), each the binding threads-panel's own modules
-// use, and TL, which 41 test files read in the page (`TL.have`, `TL.threads`, …; COMPAT's scan lists functions only):
+// lib modules (./wire) and registers threads-panel's 24 COMPAT globals, each the binding threads-panel's own modules
+// use, and tlHide the same way (a carry-over COMPAT.md doesn't list: org-access.view:976 calls `tlHide?.()`;
+// APPS.md:158, kit-1095), and TL, which 41 test files read in the page (`TL.have`, `TL.threads`, …; COMPAT's scan lists functions only):
 // a value, so a getter over threadsPanelState.TL, as APPS.md's compatibility surface says; index.html's TL is a const,
 // so the setter throws what an assignment to it throws there (kit-1001's ATTACH, kit-997's DRAWER). expose() registers
 // nothing on the server, and the property is defined only where a window exists. ThreadsPanelClient renders nothing; its one effect runs
