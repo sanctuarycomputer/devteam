@@ -5147,6 +5147,11 @@ const paneKey = (target) => sh('tmux', ['display-message', '-p', '-t', target, '
 const heldFiles = (dir) => { try { return fs.readdirSync(dir).filter((n) => n.endsWith('.json')).sort(); } catch { return []; } };
 // when a held line's file says it was held: its name begins with the time
 const heldAge = (name) => Date.now() - Number(name.slice(0, 15));
+// A line held for a suspended session (holdForSuspended) is what wakes it: kept past a day, until it
+// is typed, since nothing else would bring that session back (suspended-not-woken says when it waits
+// long). Read only for a line already past the day.
+const heldKept = (file) => { try { return readJson(file)?.suspended === true; } catch { return false; } };
+const heldLive = (dir, n) => heldAge(n) < HELD_MAX_MS || heldKept(path.join(dir, n));
 const heldClaims = (key) => {
   const pre = `${encodeURIComponent(key)}.claim-`;
   let names = [];
@@ -5172,13 +5177,13 @@ function supervisorHeld(key) {
   } catch { return { count: 0, oldest_ms: 0 }; }
 }
 let heldSeq = 0;
-function holdLine(key, target, line, paste = null) {
+function holdLine(key, target, line, paste = null, extra = null) {
   const dir = heldDir(key);
   const name = `${String(Date.now()).padStart(15, '0')}-${String(process.pid).padStart(8, '0')}-${String(++heldSeq).padStart(5, '0')}`;
   try {
     fs.mkdirSync(dir, { recursive: true });
     // written whole, then named: a flush never reads half a line
-    fs.writeFileSync(path.join(dir, `${name}.tmp`), JSON.stringify({ line, target, at: nowIso(), ...(paste ? { paste } : {}) }));
+    fs.writeFileSync(path.join(dir, `${name}.tmp`), JSON.stringify({ line, target, at: nowIso(), ...(paste ? { paste } : {}), ...(extra ?? {}) }));
     fs.renameSync(path.join(dir, `${name}.tmp`), path.join(dir, `${name}.json`));
     return path.join(dir, `${name}.json`);
   } catch { return null; }
@@ -5215,21 +5220,22 @@ function dropHeld(key, file, why) {
 function tidyHeld(key) {
   const dir = heldDir(key);
   for (const c of heldClaims(key)) if (c.stale && c.pid !== process.pid) unclaimHeld(key, c.dir, dir);
-  for (const n of heldFiles(dir)) if (!(heldAge(n) < HELD_MAX_MS)) dropHeld(key, path.join(dir, n), 'held for over a day');
+  for (const n of heldFiles(dir)) if (!heldLive(dir, n)) dropHeld(key, path.join(dir, n), 'held for over a day');
 }
 // a line still worth typing waits, or someone is typing them now. Tests only
 // (DEVTEAM_HELD_CHECK_DELAY_MS): held open between the two reads, with a held-locks/<k>.checking
 // marker, so a put-back can be tried inside that window.
 function heldPending(key) {
-  const files = heldFiles(heldDir(key));
+  const dir = heldDir(key);
+  const files = heldFiles(dir);
   const delay = Number(process.env.DEVTEAM_HELD_CHECK_DELAY_MS ?? 0);
-  if (!(delay > 0)) return files.some((n) => heldAge(n) < HELD_MAX_MS) || heldClaims(key).some((c) => !c.stale);
+  if (!(delay > 0)) return files.some((n) => heldLive(dir, n)) || heldClaims(key).some((c) => !c.stale);
   const marker = path.join(runDir, 'held-locks', `${encodeURIComponent(key)}.checking`);
   fs.mkdirSync(path.dirname(marker), { recursive: true });
   fs.writeFileSync(marker, '');
   try {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
-    return files.some((n) => heldAge(n) < HELD_MAX_MS) || heldClaims(key).some((c) => !c.stale);
+    return files.some((n) => heldLive(dir, n)) || heldClaims(key).some((c) => !c.stale);
   } finally {
     fs.rmSync(marker, { force: true });
   }
@@ -5248,12 +5254,12 @@ function flushHeld(key) {
     try { took = heldLock(key, () => { if (heldClaims(key).length) return false; fs.renameSync(dir, claimed); return true; }); } catch {}
     if (!took) break;
     const names = heldFiles(claimed);
-    const live = names.filter((n) => heldAge(n) < HELD_MAX_MS);
+    const live = names.filter((n) => heldLive(claimed, n));
     // only lines nobody here may let go: left where they are for the supervisor's next look
     if (!live.length && !heldLogs()) { unclaimHeld(key, claimed, dir); break; }
     for (const n of names) {
       const f = path.join(claimed, n);
-      if (!(heldAge(n) < HELD_MAX_MS)) { dropHeld(key, f, 'held for over a day'); continue; }
+      if (!heldLive(claimed, n)) { dropHeld(key, f, 'held for over a day'); continue; }
       let rec = null;
       try { rec = readJson(f); } catch {}
       if (typeof rec?.line !== 'string') { try { fs.unlinkSync(f); } catch {} continue; }
@@ -21425,6 +21431,18 @@ function collectMetrics(since, reviewsSince = 0) {
   if (accounts?.exhausted) add('high', 'accounts-exhausted', 'cswap', 'every cswap account is at a usage limit', 'wait for a reset or add an account (cswap add)');
   for (const a of accounts?.needs_login ?? []) add('medium', 'account-needs-login', a, 'cswap can no longer refresh this account', 'log in with it in Claude Code, then cswap add');
   for (const a of accounts?.restart_gave_up ?? []) add('high', 'restart-gave-up', a, `this session keeps needing a restart (a usage limit, or its window gone after the machine stopped): restarted ${RESTART_MAX} times in 6 hours, so it is left alone until those attempts age out`, `look at why: ${a === 'supervisor' ? 'its pane' : `tmux capture-pane -p -t '${tmuxTarget(a)}'`}, its account's usage (cswap list) and what it was doing. It is retried by itself once an attempt is 6 hours old`);
+  // a suspended session whose held line has not woken it: its resume refused, or a wait gone long
+  {
+    const refused = accounts?.wake_refused && typeof accounts.wake_refused === 'object' ? accounts.wake_refused : {};
+    for (const { name, launch, since } of suspendedToWake(kitLaunchOf)) {
+      const age = Date.now() - Number(since.slice(0, 15));
+      const why = typeof refused[name] === 'string' ? refused[name] : null;
+      if (!why && !(age >= SUSPENDED_WAKE_LATE_MS)) continue;
+      const v = wakeVerdict(name, launch);
+      const mins = Math.max(0, Math.round(age / 60000));
+      add(why || age >= 4 * SUSPENDED_WAKE_LATE_MS ? 'high' : 'medium', 'suspended-not-woken', name, `suspended, with a line held for it ${mins} min, and not resumed: ${why ? `its resume was refused: ${why}` : v.wait ?? 'not woken yet'}`, `resume it: ${launch[0]} ${launch[1]} --resume${v.force ? ' --force' : ''} (supervisor.md, recovery); the held line is typed once its input box shows`);
+    }
+  }
   if (accounts?.slot_held) {
     const since = accounts.slot_held_since ? Date.parse(accounts.slot_held_since) : Date.parse(accounts.at);
     const mins = Math.max(0, Math.round((Date.now() - since) / 60000));
@@ -22014,8 +22032,9 @@ function needsFeatures(g, c = goalCheck(g)) {
 // a planner with a window, or one whose whole tmux session is missing (a reboot: every planner is
 // windowless until recovery relaunches it, so it still holds its slot). A plan branch whose window
 // alone is gone, in a session that is up, runs nothing: counted, it filled max_active_planners and
-// queued every unplanned goal quietly behind dead branches (planner-gone speaks for those).
-const plannerSlots = (ps) => ps.filter((p) => p.window || plannerDown(p)?.sessionUp === false).length;
+// queued every unplanned goal quietly behind dead branches (planner-gone speaks for those). A
+// suspended planner (suspend_idle_minutes) keeps its slot: it comes back on the next line sent to it.
+const plannerSlots = (ps) => ps.filter((p) => p.window || plannerDown(p)?.sessionUp === false || (!plannerDown(p) && sessionSuspended(`plan-${p.feature}`))).length;
 function idlePlanningGoals(ps = planners()) {
   const busy = new Set(ps.flatMap((p) => p.goals));
   const waiting = logObjects('goal').filter((g) => {
@@ -22223,7 +22242,9 @@ function ticketMoves() {
       // for it waits until it is resumed, and a phase in flight is held by nobody (T8b).
       // (paneWaiting reads the pane once, and that read is what agentExited reports.)
       const down = !phase ? null : (paneWaiting(id), agentExited(id)) ? 'its agent exited' : windowGone(id) ? 'its window is gone' : null;
-      const resumeFirst = down ? `; resume it first, ${down}` : '';
+      // a suspended worker (suspend_idle_minutes) needs nothing special: the line sent to it resumes it
+      const asleep = down === 'its window is gone' && sessionSuspended(id);
+      const resumeFirst = asleep ? '; it is suspended, and the line you send resumes it' : down ? `; resume it first, ${down}` : '';
       if (phase === 'awaiting-word') return at({ move: 'give-word', words: `Give the word, or merge${resumeFirst}`, holder: 'supervisor', since: run, command: `send ${id} "…" --kind ruling${msg ? ` --re ${msg.id}` : ''}`, covered_by: [{ kind: 'waiting-on-supervisor', subject: id }] }); // T5
       const depOpen = (t.depends_on ?? []).find((d) => !mergeShaFor(d));
       if (msg || (phase === 'blocked' && !depOpen)) return at({ move: 'answer-message', words: `Answer its message${resumeFirst}`, holder: 'supervisor', ref: msg ? { kind: 'm', id: msg.id } : null, since: msg ? msg.created_at : run, command: `send ${id} "…" --kind ruling${msg ? ` --re ${msg.id}` : ''}`, covered_by: [{ kind: 'blocked', subject: id }, { kind: 'blocked-without-question', subject: id }, ...(msg ? [{ kind: 'unanswered-message', subject: msg.id }] : [])] }); // T6
@@ -22232,7 +22253,7 @@ function ticketMoves() {
       const job = t.feature === CHORES ? recurringChores.refJob(id) : null;
       const stuck = job ? [{ kind: 'recurring-stuck', subject: `recurring:${job}` }] : [];
       const notStarted = !phase || (phase === 'starting' && stoppedLaunch(id));
-      if (phase in PHASE_WORDS && !notStarted && down) return at({ move: 'resume-worker', words: `Resume the worker (${down})`, holder: 'supervisor', since: w.last_seen, command: `worker ${id} --resume` }); // T8b, uncovered: move-owed and move-stalled reach it
+      if (phase in PHASE_WORDS && !notStarted && down && !(asleep && heldPending(suspendedHeldKey(id)))) return at({ move: 'resume-worker', words: `Resume the worker (${down})`, holder: 'supervisor', since: w.last_seen, command: `worker ${id} --resume` }); // T8b, uncovered: move-owed and move-stalled reach it
       if (phase in PHASE_WORDS && !notStarted) return at({ move: phase === 'final-review' ? 'final-review' : phase, words: PHASE_WORDS[phase], holder: 'worker', since: run, covered_by: [...['stale-worker', 'agent-exited', 'blocked-prompt'].map((kind) => ({ kind, subject: id })), ...stuck] }); // T8
       if ((notStarted || phase === 'blocked') && depOpen) {
         const d = ts.get(depOpen);
@@ -23896,7 +23917,7 @@ function relaunchChild(launch, flag, budget) {
   const own = process.env.DEVTEAM_SETUP_DEADLINE ? Number(process.env.DEVTEAM_SETUP_DEADLINE) : NaN;
   const mine = now + budget - 5000;
   env.DEVTEAM_SETUP_DEADLINE = String(Number.isFinite(own) && own > now ? Math.min(own, mine) : mine);
-  return spawnSync(process.execPath, [process.argv[1], ...launch, '--resume', ...(flag ? [flag] : [])], { cwd: mainRoot, env, encoding: 'utf8', timeout: budget, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'pipe'] });
+  return spawnSync(process.execPath, [process.argv[1], ...launch, '--resume', ...[].concat(flag ?? [])], { cwd: mainRoot, env, encoding: 'utf8', timeout: budget, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'pipe'] });
 }
 // A session cswap's switch stopped while it waited on its limit: Claude Code says "Automatic continue
 // stopped · your login changed or ended · send a prompt to continue". Its process already has the new
@@ -24111,7 +24132,7 @@ function holdForSuspended(name, line, paste = null) {
   dropLogCache();
   if (!sessionSuspended(name)) return false;
   const key = suspendedHeldKey(name);
-  try { return !!heldLock(key, () => holdLine(key, tmuxTarget(name), line, paste)); } catch { return false; }
+  try { return !!heldLock(key, () => holdLine(key, tmuxTarget(name), line, paste, { suspended: true })); } catch { return false; }
 }
 // suspend_idle_minutes in ms, or null when it is off (null, or any value validate refuses: a bad
 // value suspends nothing). DEVTEAM_SUSPEND_IDLE_MS stands in for the minutes once it is on (tests).
@@ -24172,6 +24193,20 @@ function paneIdleAtPrompt(target) {
   if (tail.some((l) => !PANE_CODE.test(l) && (PANE_WAITS.some(([, re]) => re.test(l)) || PANE_TRUST.test(l)))) return false;
   return !tail.slice(-8).some((l) => PANE_API_ERROR.test(l));
 }
+// When the kit last typed a line into this pane (recordSent, or its lost-Enter rescue's claim of that
+// record), in ms; -Infinity when it never did, NaN when the pane can't be named. typeNow records the
+// line right after its keys, before the agent has echoed anything, so a line typed a moment ago is
+// seen here while the window's activity still reads idle.
+function lastTypedMs(target) {
+  const key = paneKey(target);
+  if (!key) return NaN;
+  const file = sentFile(key);
+  let names = [];
+  try { names = fs.readdirSync(path.dirname(file)).filter((n) => n === path.basename(file) || n.startsWith(`${path.basename(file)}.claim-`)); } catch {}
+  let at = -Infinity;
+  for (const n of names) { try { const t = Date.parse(readJson(path.join(path.dirname(file), n))?.at); if (t > at) at = t; } catch {} }
+  return at;
+}
 // The time of a window's last output, in ms, as tmux has it; NaN when it doesn't say.
 const windowActivityMs = (target) => { const t = Number(sh('tmux', ['display-message', '-p', '-t', target, '#{window_activity}'])); return Number.isFinite(t) && t > 0 ? t * 1000 : NaN; };
 // Whether this session can be suspended now: { target, waits, idle_ms }, or null. Every test must
@@ -24187,7 +24222,7 @@ function suspendable(name, role, idleMs, now = Date.now()) {
   const { target, problem } = resolvePane(tmuxTarget(name));
   if (problem || !target || !launchedByKit(target, name, role)) return null;
   const idle = now - windowActivityMs(target);
-  if (!(idle >= idleMs)) return null;
+  if (!(idle >= idleMs) || !(now - lastTypedMs(target) >= idleMs)) return null;
   if ((sh('tmux', ['list-panes', '-t', target, '-F', '#{pane_id}']) ?? '').split('\n').filter(Boolean).length !== 1) return null;
   if (clientActiveOn(target) || ownerLineOpen(target, { release: false }) || heldPending(suspendedHeldKey(name))) return null;
   if ((restartTimes(now)[name] ?? []).length >= RESTART_MAX - 1) return null;
@@ -24203,7 +24238,9 @@ function suspendSession(name, role, { target, waits }, idleMs) {
     return withLock(path.join(runDir, `launch-${name}`), () => {
       const held = typeLock.run(target, () => {
         const idle = Date.now() - windowActivityMs(target);
-        if (!(idle >= idleMs) || heldPending(suspendedHeldKey(name)) || !paneIdleAtPrompt(target) || paneAgentChildren(target) !== 0) return false;
+        // a line the kit typed lately, even one the pane hasn't echoed yet, means it is spoken to:
+        // its window stays, and the line with it
+        if (!(idle >= idleMs) || !(Date.now() - lastTypedMs(target) >= idleMs) || heldPending(suspendedHeldKey(name)) || !paneIdleAtPrompt(target) || paneAgentChildren(target) !== 0) return false;
         // one already suspended whose window would not close gets no second line, only the close
         if (!sessionSuspended(name)) appendLog({ type: 'act', class: 'worker-slots', what: `suspended ${role} ${name}: idle at its prompt for ${Math.round(idle / 60000)} min, waiting on ${waits}; a line sent to it resumes it`, refs: [role === 'worker' ? name : `plan/${name.slice('plan-'.length)}`], reversible: true }, 'supervisor');
         return !!tmux(['kill-window', '-t', tmuxTarget(name)]);
@@ -24239,19 +24276,50 @@ function suspendedToWake(launchOf) {
   }
   return found.sort((a, b) => a.since.localeCompare(b.since));
 }
-// Wake one: resumed in a new window, under the caps every restart shares. 'woken', 'failed',
-// 'gave-up', 'slot-held', 'left' (its window is there after all: someone resumed it first), or null
-// when not due. Its "resumed …" act is the record, and ends the suspend (sessionSuspended).
-function wakeSuspended(name, launch, budget) {
+// Whether a suspended session with a line held for it is woken now: { force } to wake it, or
+// { wait: words } to leave it, its line still held. A session its goal's park or let-go holds is
+// woken only to obey that hold (the park ruling sent to it: commit, write its handoff, park), and
+// with --force, the one way past the hold makeSession puts on every start; one held with no ruling
+// sent waits for it, so a parked fleet never resumes work. Otherwise as a relaunch: none at or over
+// the memory ceiling, and a planner only while fewer than max_active_planners have a window (a
+// suspended planner keeps its slot, plannerSlots). A park ruling goes through either way: a full
+// box or a full planner cap must not keep a fleet from parking.
+function wakeVerdict(name, launch, s = loadSettings()) {
+  const mode = launch[0] === 'worker' ? ticketMode(tickets().get(name)) : sessionMode(name);
+  if (['park', 'let-go'].includes(mode) || draining()) {
+    const cause = currentCause(name);
+    if (cause && parkRulingSent(name, cause.marker)) return { force: true };
+    return { wait: `its goal is ${holdWords(mode)} and no park ruling was sent to it: goal park-sessions --all sends it one, which wakes it to park` };
+  }
+  const full = memoryFull(s);
+  if (full) return { wait: `${full.words}: it is woken once there is room` };
+  const cap = s.max_active_planners;
+  if (launch[0] === 'planner' && cap != null && planners().filter((p) => p.window).length >= cap) return { wait: `${plural(cap, 'planner')} already run (max_active_planners): it is woken once one stops` };
+  return { force: false };
+}
+// Wake one: resumed in a new window, under the caps every restart shares. 'woken', 'failed' (why in
+// report.why), 'gave-up', 'slot-held', 'left' (its window is there after all: someone resumed it
+// first), or null when not due. Its "resumed …" act is the record, and ends the suspend
+// (sessionSuspended); one woken with --force says so in that act.
+function wakeSuspended(name, launch, budget, force = false, report = {}) {
   const now = Date.now();
   const verdict = claimRestart(name, budget, now);
   if (verdict !== 'go') return verdict;
-  const r = relaunchChild(launch, '--if-gone', budget);
+  const r = relaunchChild(launch, force ? ['--if-gone', '--force'] : '--if-gone', budget);
   if (r.status === IF_GONE_LEFT) { releaseRestart(name, now); return 'left'; }
   if (r.status === setupSlots.SLOT_WAIT) { releaseRestart(name, now); return 'slot-held'; }
-  if (r.status !== 0) out(`could not resume ${name}, suspended with a line held for it: ${(r.stderr || r.error?.message || `exit ${r.status}`).trim().slice(0, 200)}`);
+  if (r.status !== 0) {
+    report.why = (r.stderr || r.error?.message || `exit ${r.status}`).trim().split('\n').filter(Boolean).pop()?.slice(0, 200) ?? `exit ${r.status}`;
+    out(`could not resume ${name}, suspended with a line held for it: ${report.why}`);
+  }
   return r.status === 0 ? 'woken' : 'failed';
 }
+// The kit's own sessions as accounts-tick launches them: a planner by its plan-<feature> window, a
+// worker by its ticket.
+const kitLaunchOf = (name) => (name.startsWith('plan-') ? ['planner', name.slice('plan-'.length)] : tickets().has(name) ? ['worker', name] : null);
+// A suspended session's held line that has waited this long without a wake is a finding
+// (suspended-not-woken), as is any refused resume at once: nothing else would bring it back.
+const SUSPENDED_WAKE_LATE_MS = 30 * 60 * 1000;
 // makeSession --replace-agent: the pane's process becomes a shell in the worktree. respawn-pane -k
 // only sends SIGHUP, so the process and its direct children (the agent, under the pane's shell) are
 // noted first, and any still alive a moment later get a SIGTERM. Only those pids.
@@ -29280,18 +29348,29 @@ function cmdAccountsTick() {
   }
   if (!responderLooked && state.relaunched.length) responderBack();
   // Suspended sessions with a line held for them (suspend_idle_minutes), with or without the
-  // setting now: up to 3 a tick under the memory ceiling and one a tick at or over it, so a wave of
-  // replies brings them back in turn and a full box still delivers every line. On an account with
-  // no room one would only stop at its limit: it waits, its line still held.
+  // setting now: up to 3 a tick, as wakeVerdict allows (none at or over the memory ceiling, as the
+  // relaunch above; a park ruling always). On an account with no room one would only stop at its
+  // limit: it waits, its line still held. A refused resume is kept (wake_refused) until one goes
+  // through, and is a finding (suspended-not-woken).
   const woken = [];
+  const refusedBefore = before?.wake_refused && typeof before.wake_refused === 'object' ? before.wake_refused : {};
+  state.wake_refused = {};
+  state.wake_waiting = 0;
   if (!state.active_no_room) {
+    const settings = loadSettings();
     for (const { name, launch } of suspendedToWake(launchOf)) {
-      const did = wakeSuspended(name, launch, budget(memoryFull() ? 1 : 3, tries && tries < 3 && hasWorktreeSetup(name, launch) ? RESTART_CHILD_MS : RESTART_MIN_MS));
+      const v = wakeVerdict(name, launch, settings);
+      const report = {};
+      const did = v.wait ? null : wakeSuspended(name, launch, budget(3, tries && tries < 3 && hasWorktreeSetup(name, launch) ? RESTART_CHILD_MS : RESTART_MIN_MS), v.force, report);
+      if (v.wait) state.wake_waiting += 1;
       if (did === 'gave-up') state.restart_gave_up.push(name);
       else if (did === 'slot-held') state.slot_held += 1;
       else if (did && did !== 'left') tries += 1;
-      if (did === 'woken') { woken.push(name); out(`resumed ${name}: it was suspended and a line is held for it`); }
+      if (did === 'failed') state.wake_refused[name] = report.why;
+      else if (!['woken', 'left'].includes(did) && typeof refusedBefore[name] === 'string') state.wake_refused[name] = refusedBefore[name];
+      if (did === 'woken') { woken.push(name); out(`resumed ${name}: it was suspended and a line is held for it${v.force ? ', the park ruling its hold sent it (--force)' : ''}`); }
     }
+    if (state.wake_waiting && state.wake_waiting !== before?.wake_waiting) out(`${plural(state.wake_waiting, 'suspended session')} with a line held wait${state.wake_waiting === 1 ? 's' : ''} to be resumed`);
   }
   // then the idle ones go; a failure here never stops the tick's own record
   try { for (const name of suspendIdleSessions(launchOf, held)) out(`suspended ${name}: idle at its prompt past suspend_idle_minutes`); } catch (e) { warn(`suspend idle sessions: ${e?.message ?? e}`); }
@@ -34215,9 +34294,12 @@ function fleetStatus() {
       pushed: !!remote && (!local || local === remote), local, remote,
       clean: !dirty.length, uncommitted: dirty.slice(0, 20),
       handoff: !!handoffAt && (!cause || Date.parse(handoffAt) >= Date.parse(cause.at) - 60000), handoff_path: x.handoff, handoff_at: handoffAt,
+      // suspended (suspend_idle_minutes): not parked, and not running either until a line wakes it
+      ...(!(phase?.to === 'parked') && sessionSuspended(x.name) ? { suspended: true } : {}),
     };
+    const asleep = r.suspended ? ': it is suspended, and accounts-tick wakes it to obey the park ruling sent to it (goal park-sessions --all sends one)' : '';
     r.problems = [
-      !r.parked && (fm === 'drain' ? `still running (phase ${r.phase ?? 'none'}): a drain finishes in-flight work; wait for it to merge, or fleet park to stop it now` : `not parked (phase ${r.phase ?? 'none'})`),
+      !r.parked && (fm === 'drain' ? `still running (phase ${r.phase ?? 'none'}${r.suspended ? ', suspended' : ''}): a drain finishes in-flight work; wait for it to merge, or fleet park to stop it now` : `not parked (phase ${r.phase ?? 'none'})${asleep}`),
       !remote ? `${x.branch} is not on origin: push it` : !r.pushed && `${x.branch} here (${local.slice(0, 12)}) is not what origin has (${remote.slice(0, 12)}): push it`,
       !r.clean && `${dirty.length} uncommitted change(s) in its worktree`,
       r.parked && !r.handoff && (handoffAt ? 'its handoff on origin is older than the park that stopped it' : `no handoff commit on origin/${x.branch} (devteam.mjs handoff in its worktree)`),
@@ -34352,7 +34434,7 @@ function fleetStatus() {
   out(fm ? `${fm === 'park' ? 'parked' : 'draining'}${since ? ` since ${since}` : ''} (${r.fleet.op ?? 'every goal held one by one'}${r.fleet.host ? `, on ${r.fleet.host}` : ''})${r.fleet.reason ? `: ${r.fleet.reason}` : ''}` : 'neither parked nor drained');
   out(host.words);
   out(`\nsessions:${sessions.length ? '' : ' none'}`);
-  for (const x of sessions) out(x.readable === false ? `  ${x.name.padEnd(28)} ${x.parked ? 'parked' : `NOT PARKED (${x.phase ?? '-'})`}  ${x.repo}: NO CHECKOUT HERE` : `  ${x.name.padEnd(28)} ${x.parked ? 'parked' : fm === 'drain' ? `STILL RUNNING (${x.phase ?? '-'})` : `NOT PARKED (${x.phase ?? '-'})`}  ${x.pushed ? 'pushed' : 'NOT PUSHED'}  ${x.clean ? 'clean' : 'UNCOMMITTED'}  ${x.handoff ? 'handoff' : 'NO HANDOFF'}${x.repo ? `  (${x.repo})` : ''}`);
+  for (const x of sessions) out(x.readable === false ? `  ${x.name.padEnd(28)} ${x.parked ? 'parked' : `NOT PARKED (${x.phase ?? '-'})`}  ${x.repo}: NO CHECKOUT HERE` : `  ${x.name.padEnd(28)} ${x.parked ? 'parked' : fm === 'drain' ? `STILL RUNNING (${x.phase ?? '-'}${x.suspended ? ', suspended' : ''})` : `NOT PARKED (${x.phase ?? '-'}${x.suspended ? ', suspended' : ''})`}  ${x.pushed ? 'pushed' : 'NOT PUSHED'}  ${x.clean ? 'clean' : 'UNCOMMITTED'}  ${x.handoff ? 'handoff' : 'NO HANDOFF'}${x.repo ? `  (${x.repo})` : ''}`);
   if (repoLinks.length) { out('\nrepos:'); for (const x of repos) out(`  ${x.id.padEnd(28)} ${x.remote} at ${x.path}  ${x.readable ? 'found' : x.found ? 'WRONG CHECKOUT' : 'MISSING'}`); }
   out(`\nlog: ${unlanded.length ? `not landed (${unlanded.map((u) => u.file).join(', ')}): run log-sync, then merge --chore log` : `on ${s.main_branch}`}${leftBehind ? " (the log's own merge act stays behind; git keeps the merge)" : ''}`);
   out(`spend: ${spendOthers.length ? `not yet observed for ${spendOthers.map((x) => `${x.who} $${x.usd}`).join(', ')}` : 'observed up to now'}${supUsd ? `; the supervisor's own $${supUsd} since its last observe-spend` : ''}`);
