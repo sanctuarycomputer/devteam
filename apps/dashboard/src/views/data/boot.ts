@@ -519,7 +519,7 @@ export function bootData() {
     if (corr) {
       const form = document.querySelector(`[data-correct-form="${corr.dataset.correct}"]`);
       (form as Loose)!.hidden = !(form as Loose)!.hidden;
-      if (!(form as Loose)!.hidden) form!.querySelector('textarea[data-reason]')!.focus();
+      if (!(form as Loose)!.hidden) (form!.querySelector('textarea[data-reason]') as Loose).focus();
       return;
     }
     const over = ev.target.closest('[data-overrule-send]');
