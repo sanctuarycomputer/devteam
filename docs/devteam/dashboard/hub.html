@@ -3088,7 +3088,7 @@ function tlCard() {
     // the first words make the draft a thread, and the card its own: the composer keeps the focus
     const writing = document.activeElement?.id === 'tl-c-text';
     // and its pills, added while the thread was being started, go with it
-    const from = card.dataset.key;
+    const from = card.dataset.key || '';
     if (from.startsWith('pending-') || (from.startsWith('new:') && key.startsWith('pending-'))) moveAttach(from, key);
     card.dataset.key = key;
     tlCardFrame(card);
