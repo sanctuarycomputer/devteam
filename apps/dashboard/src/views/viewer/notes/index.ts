@@ -12,7 +12,7 @@ import { lsGet, lsSet } from '../../review';
 import { esc, viewToast } from '../../shell';
 import { $ } from '../../shell/page';
 import { shell, viewer } from '../../shell/state';
-import { sendKey, tlDraw, tsFrame, tsOn, tsPost } from '../../thread';
+import { sendKey, tlDraw, tsFrame, tsOn } from '../../thread';
 import { threadState } from '../../thread/state';
 import { tFrameOn, tKey, tPins } from '../../threads-core';
 import { tlOpen, tlRefresh } from '../../threads-panel';
@@ -174,7 +174,9 @@ avStep.to = (t: Loose, { gone = false, opening = false }: Loose = {}) => {
 // way is scrolled when it comes, if that card is still the open one.
 avStep.land = (from: Loose = '') => {
   const is = (d: Loose) => viewerState.TS.ready && viewerState.TS.path === d.file && (d.vh === null || viewerState.TS.hash === d.vh);
-  const scroll = (t: Loose) => { const { selector, tag, text, rect } = t.subject.anchor ?? {}; if (selector) tsPost({ type: 'scroll-to', anchor: { selector, tag, text, rect } }); };
+  // tsPost, the page's global, as index.html calls it: expose() registers it (thread's client) and a test may wrap
+  // it (artifact-notes-viewer's stub records each lens order, A4, A5, A8e, A12b), as trust.ts calls tlStart (kit-1103)
+  const scroll = (t: Loose) => { const { selector, tag, text, rect } = t.subject.anchor ?? {}; if (selector) (window as Loose).tsPost({ type: 'scroll-to', anchor: { selector, tag, text, rect } }); };
   // where the frame was sent, until its lens says so (a page loaded for it has come, whatever view it then shows);
   // what the page being left says is none of it
   let sent = (avStep as Loose).sent, came: Loose = null;
@@ -195,7 +197,7 @@ avStep.land = (from: Loose = '') => {
   if (!there && !same(sent) && (viewerState.TS.ready || late)) {
     const go = viewerState.TS.ready && viewerState.TS.path === to.file && !!to.vh && !sent?.load, f = tsFrame(), page = artSrc(viewerState.AV.slug, viewerState.AV.at) + to.file, src = page + (to.vh ?? '');
     (avStep as Loose).sent = { av: viewerState.AV, ...to, load: !go, until: Date.now() + 3000 };
-    if (go) tsPost({ type: 'go', hash: to.vh });
+    if (go) (window as Loose).tsPost({ type: 'go', hash: to.vh });
     // (a page not ready yet that is this file already is left to come, whatever its view)
     else if (viewerState.TS.ready || ((f as Loose).getAttribute('src') ?? '').split('#')[0].replace(/\/$/, '/index.html') !== page) {
       // opened: without the view, so a live reload puts back the view the lens names (kit-142)

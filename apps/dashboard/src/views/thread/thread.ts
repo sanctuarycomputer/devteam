@@ -433,7 +433,8 @@ export function tlAct(action: Loose, body: Loose) {
     undo: () => { threadsPanelState.TL.pend = threadsPanelState.TL.pend.filter((x: Loose) => x !== p); if (status === 'resolved') threadsPanelState.TL.open = wasOpen; tlRelay(); tlDraw(); },
     onOk: () => { p.confirmed = true; tlRefresh(); },
     // refused (the note changed): read again, so the card shows the note as it is now; the words stay
-    restore: () => { if (action.startsWith('thread-accept')) tlRefresh(); },
+    // (tlRefresh, the page's global, as index.html calls it: expose() registers it and A12 wraps it to count this read; kit-1103)
+    restore: () => { if (action.startsWith('thread-accept')) (window as Loose).tlRefresh(); },
     errId: 'tl',
   });
 }
