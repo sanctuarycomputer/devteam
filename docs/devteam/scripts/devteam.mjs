@@ -2120,13 +2120,16 @@ function integrity(o, file) {
     if (cls === 'planner' && o.type === 'question' && (o.kind !== 'clarification' || o.class !== undefined || o.secrets !== undefined || o.approves !== undefined || o.change !== undefined || o.review !== undefined || o.settles !== undefined || o.rule_scope !== undefined || (o.goal === undefined && o.ticket === undefined) || (o.why_asked?.reasons ?? []).some((r) => ['one-way-door', 'owner-only'].includes(r)))) return "a planner's questions are clarifications about its goal or ticket, with no class, secrets, approvals, settles or rule scope";
     // and none of what ask refuses from it (PLANNER_ASK_REFUSED): words passed off as the owner's, a
     // thread, a sensor or a remediation, evidence, no default (which can reach the owner's devices), a
-    // choice that approves, or a deadline it chose: a default waits the hour ask's shortest setting does
+    // choice that approves, or a deadline it chose: a default waits at least the 15 minutes any --deadline does
     if (cls === 'planner' && o.type === 'question') {
       // ask writes an empty evidence list on every question: only a non-empty one is the supervisor's
       const field = PLANNER_QUESTION_REFUSED.find((k) => o[k] !== undefined && !(Array.isArray(o[k]) && !o[k].length));
       if (field) return `a planner's question carries no ${field}: that is the supervisor's to ask`;
       if (Array.isArray(o.choices) && o.choices.some((c) => isObj(c) && c.approves !== undefined)) return "a planner's choices approve nothing";
-      if (o.deadline !== undefined && (o.default === undefined || !(Date.parse(o.deadline) - Date.parse(o.at) >= 3600000 - 60000))) return "a planner's question has a deadline only with a default, at least an hour after it was asked";
+      if (o.deadline !== undefined && (o.default === undefined || !(Date.parse(o.deadline) - Date.parse(o.at) >= 15 * 60000 - 1000))) return "a planner's question has a deadline only with a default, at least 15 minutes after it was asked";
+      // a clarification always goes ahead on silence (ask: "a clarification needs --default"), so none
+      // of a planner's is named on the hub's alert as holding work with no default
+      if (typeof o.default !== 'string' || !o.default.trim()) return "a planner's question has a default";
     }
     // responder-1, from anyone: the fields that decide who owes a reply, so no reader keeps a line that breaks them
     if (o.type === 'message' && o.kind === 'handoff' && typeof o.thread !== 'string') return 'a handoff names its thread';
@@ -2308,6 +2311,14 @@ function fold(all) {
       continue;
     }
     const { v, op, __file, __line, at, by, ...body } = l;
+    // planner-asks-1: a planner's question is about its own feature (askWriter checks it when asked).
+    // A reader judges only what it can see: a ticket it already knew, when the question was written,
+    // as another feature's. A ticket still drafted on the planner's branch and its goals aren't in
+    // this log yet, and nothing written later reaches back to drop a question.
+    if (body.type === 'question' && planFeature(by)) {
+      const other = [body.ticket, ...asList(body.blocks)].find((id) => typeof id === 'string' && objects.get(id)?.type === 'ticket' && objects.get(id).feature !== planFeature(by));
+      if (other) { ignored.push({ line: l, why: `a planner asks only about its own feature: ${other} is a ticket of ${objects.get(other).feature}`, refused: true }); continue; }
+    }
     // kit-108: a thread the supervisor started is born open, with no outcome and no proposal, as
     // thread new writes it. A hand-written line carrying them (log-check refuses it: x-set-only, but
     // a reader runs integrity alone) must not have the supervisor resolve its own thread.
@@ -3143,32 +3154,6 @@ function threadParsed(names, skip) {
   }
   return files;
 }
-// planner-asks-1: on read as on ask (askWriter), a planner's question is about its own feature: its
-// ticket and what it blocks are tickets of that feature, and its goal one the feature serves (its
-// feature line's goals, or a goal it was launched for), or, before either is in the log, a goal that
-// is. One outside is left out of the fold, and log-check fails on it.
-function plannerQuestionScope(q, objects) {
-  const f = planFeature(q.created_by);
-  for (const id of [q.ticket, ...asList(q.blocks)].filter((x) => x !== undefined && x !== null)) {
-    const t = objects.get(id);
-    if (t?.type !== 'ticket' || t.feature !== f) return `${id} is no ticket of ${f}`;
-  }
-  if (q.goal === undefined || q.goal === null) return null;
-  const feat = objects.get(f);
-  const re = new RegExp(` planner plan-${f} `);
-  const goals = new Set([...(feat?.type === 'feature' ? asList(feat.goals) : []), ...[...objects.values()].filter((a) => a.type === 'act' && a.class === 'worker-slots' && re.test(` ${a.what} `)).flatMap((a) => asList(a.refs).filter((r) => String(r).startsWith('g-')))]);
-  if (goals.size ? !goals.has(q.goal) : objects.get(q.goal)?.type !== 'goal') return `${q.goal} is no goal ${f} serves`;
-  return null;
-}
-function plannerQuestionsOutside(lines, objects, ignored) {
-  for (const [id, o] of objects) {
-    if (o.type !== 'question' || writerClass(o.created_by) !== 'planner') continue;
-    const why = plannerQuestionScope(o, objects);
-    if (!why) continue;
-    objects.delete(id);
-    ignored.push({ line: lines.find((l) => l.op === 'new' && l.id === id), why: `a planner asks only about its own feature: ${why}`, refused: true });
-  }
-}
 function foldLog(skip = null) {
   const names = new Set();
   for (const d of [liveLogDir(), durableLogDir()]) if (fs.existsSync(d)) for (const f of fs.readdirSync(d)) if (f.endsWith('.jsonl')) names.add(f);
@@ -3185,8 +3170,6 @@ function foldLog(skip = null) {
     unknown.push(...r.unknown);
   }
   const { objects, ignored } = fold(lines);
-  // a thread fold (skip) leaves out the tickets and features a planner's question is checked against
-  if (!skip) plannerQuestionsOutside(lines, objects, ignored);
   // each type's objects in the fold's order, so a lookup by type doesn't scan every object
   const byType = new Map();
   for (const o of objects.values()) { if (!byType.has(o.type)) byType.set(o.type, []); byType.get(o.type).push(o); }
@@ -11867,10 +11850,27 @@ function chatAnswer(what) {
 // ask's question, or a reply's --refs question:<qid>). Without one, a yes in that thread may have been
 // to anything, another question in it included.
 const questionNamed = (objects, thread, qid, before) => [...objects.values()].some((o) => o.type === 'turn' && o.thread === thread && o.created_by === 'supervisor' && o.created_at < before && (o.question === qid || (Array.isArray(o.refs) && o.refs.includes(`question:${qid}`))));
-// Or the thread is about it (planner-asks-1): the owner opened it on that question's card, so their
-// words there were said to it, unless a turn before theirs asked or named another question.
-const questionBound = (objects, thread, qid, before) => questionNamed(objects, thread, qid, before)
-  || (objects.get(thread)?.subject?.ref === `question:${qid}` && ![...objects.values()].some((o) => o.type === 'turn' && o.thread === thread && o.created_at < before && ((typeof o.question === 'string' && o.question !== qid) || (Array.isArray(o.refs) && o.refs.some((r) => String(r).startsWith('question:') && r !== `question:${qid}`)))));
+// Or (planner-asks-1) it is a planner's clarification and the owner wrote in a thread about it: its
+// card's own (question:<qid>), or the planner's (planner:<feature>, Talk to the planner). A turn
+// before theirs naming another question unbinds it. In the planner's thread, where the owner may be
+// talking about anything of its plan, it binds only when a turn before theirs named this question
+// (the supervisor's or the planner's) or it was the planner's only open question then. A class-less
+// clarification approves nothing; every other question, the supervisor's one-way doors and owner-only
+// calls among them, still needs the supervisor's naming reply.
+const questionBound = (objects, thread, qid, before) => {
+  if (questionNamed(objects, thread, qid, before)) return true;
+  const q = objects.get(qid);
+  if (q?.type !== 'question' || writerClass(q.created_by) !== 'planner') return false;
+  const ref = objects.get(thread)?.subject?.ref;
+  const card = ref === `question:${qid}`;
+  if (!card && ref !== `planner:${planFeature(q.created_by)}`) return false;
+  // what was said there since the question was asked (a planner's thread may be older than it)
+  const earlier = [...objects.values()].filter((o) => o.type === 'turn' && o.thread === thread && o.created_at > q.created_at && o.created_at < before);
+  const names = (o, id) => o.question === id || (Array.isArray(o.refs) && o.refs.includes(`question:${id}`));
+  if (earlier.some((o) => (typeof o.question === 'string' && o.question !== qid) || (Array.isArray(o.refs) && o.refs.some((r) => String(r).startsWith('question:') && r !== `question:${qid}`)))) return false;
+  if (card || earlier.some((o) => o.created_by === q.created_by && names(o, qid))) return true;
+  return ![...objects.values()].some((o) => o.type === 'question' && o.id !== qid && o.created_by === q.created_by && o.created_at < before && threadQuestion(o).status === 'open');
+};
 // --from-turn: the owner said it in a thread, in a turn already verbatim in the log, and the supervisor
 // records the decision it settles, as from chat but with the turn in place of a quote, so no
 // transcript check is needed. One turn settles one question, and only one it is bound to: asked in
@@ -11911,14 +11911,18 @@ function turnAnswer(what, v) {
 // question that isn't a planner's. A default applied over it would read their words as silence.
 function unreadOwnerWords(v) {
   const w = logGet(v.id)?.created_by;
-  if (writerClass(w) !== 'planner') return null;
+  if (writerClass(w) !== 'planner') return flags['seen-turn'] !== undefined ? die(`--seen-turn: only a planner's question waits on the owner's turns; ${v.id} is the supervisor's`) : null;
   const { objects } = readLog();
-  const seen = flagStr('seen-turn');
-  if (seen !== undefined && objects.get(seen)?.type !== 'turn') die(`--seen-turn ${seen}: no such turn`);
   const refs = [`question:${v.id}`, `planner:${planFeature(w)}`];
   const about = new Set([...objects.values()].filter((t) => t.type === 'thread' && refs.includes(t.subject?.ref)).map((t) => t.id));
-  const after = [v.asked_at, seen !== undefined ? objects.get(seen).created_at : ''].sort().pop();
-  return [...objects.values()].filter((u) => u.type === 'turn' && u.created_by === 'owner' && about.has(u.thread) && u.created_at > after).sort((a, b) => a.created_at.localeCompare(b.created_at)).pop() ?? null;
+  const newest = [...objects.values()].filter((u) => u.type === 'turn' && u.created_by === 'owner' && about.has(u.thread) && u.created_at > v.asked_at).sort((a, b) => a.created_at.localeCompare(b.created_at)).pop() ?? null;
+  // --seen-turn names exactly that turn: the owner's, in one of those threads, and their newest there
+  const seen = flagStr('seen-turn');
+  if (seen === undefined) return newest;
+  const u = objects.get(seen);
+  if (u?.type !== 'turn' || u.created_by !== 'owner' || !about.has(u.thread)) die(`--seen-turn ${seen}: not an owner's turn in a thread about ${v.id} or ${w}'s plan${newest ? `; their newest there is ${newest.id}` : ''}`);
+  if (newest && newest.id !== seen) die(`--seen-turn ${seen}: the owner wrote again since (${newest.id} in ${newest.thread}); read that too`);
+  return null;
 }
 // planner-asks-1: where the word on a planner's own question goes. While the planner is at work, its
 // pane gets the answer, the default applied or the withdrawal, whoever wrote it; else the supervisor
@@ -11928,8 +11932,7 @@ function tellAsker(id, line) {
   const w = logGet(id)?.created_by;
   if (writerClass(w) !== 'planner') return null;
   if (sessionLive(w) !== null) return `${w} isn't at work: relay this to it when it runs again (send ${w} "…" --kind answer)`;
-  nudgeSupervisor(line, null, w);
-  return `typed into ${w}'s pane`;
+  return nudgeSupervisor(line, null, w) === false ? `${w}'s window didn't take it: relay this to it when it runs again (send ${w} "…" --kind answer)` : `typed into ${w}'s pane`;
 }
 // The owner answers (terminal, dashboard or, through the supervisor, chat). The supervisor may only
 // apply a default or withdraw.
@@ -11980,7 +11983,7 @@ function cmdAnswer() {
   if (flags['review-result'] === true) die('answer <qid> --review-result <file|->: the result file, or - for stdin');
   // dropped files go with the owner's own words, never with a default, a review's result or reason, or words the supervisor recorded
   if (flags.files !== undefined && (flags.defaulted || flags['review-result'] !== undefined || decline || flags['from-chat'] || flags['from-turn'] !== undefined)) die("--files go with the owner's own answer");
-  if (!id || (!restWords.length && !flags.defaulted && !reviewResult && !decline && !picks && flags.files === undefined)) die('usage: answer <qid> "<answer>" [--files <json>] [--autonomy 1|2|3 [--scope s]] [--rule "<standing rule>" [--rule-scope s]]   |   answer <qid> --review-result <file|->   |   answer <qid> "<why>" --decline   |   answer <qid> "<answer>" --from-chat --said "<owner\'s words>" [--autonomy n] [--rule "<standing rule>"]   |   answer <qid> "<answer>" --from-turn <u-id> [--said "<whole clauses>" [--at <n>] [--seen-turn <u-id>]] [--autonomy n] [--rule "<standing rule>"]   |   answer <qid> ["<words>"] --choice "<label>"   |   answer <qid> "<words>" --in-words   |   answer <qid> --defaulted   (supervisor)   |   answer <qid> --read "<label>" --cite "<words>" --class <class>   (supervisor)');
+  if (!id || (!restWords.length && !flags.defaulted && !reviewResult && !decline && !picks && flags.files === undefined)) die('usage: answer <qid> "<answer>" [--files <json>] [--autonomy 1|2|3 [--scope s]] [--rule "<standing rule>" [--rule-scope s]]   |   answer <qid> --review-result <file|->   |   answer <qid> "<why>" --decline   |   answer <qid> "<answer>" --from-chat --said "<owner\'s words>" [--autonomy n] [--rule "<standing rule>"]   |   answer <qid> "<answer>" --from-turn <u-id> [--said "<whole clauses>" [--at <n>] [--seen-turn <u-id>]] [--autonomy n] [--rule "<standing rule>"]   |   answer <qid> ["<words>"] --choice "<label>"   |   answer <qid> "<words>" --in-words   |   answer <qid> --defaulted [--seen-turn <u-id>]   (supervisor)   |   answer <qid> --read "<label>" --cite "<words>" --class <class>   (supervisor)');
   if (flags.defaulted) {
     supervisorOnly('answer --defaulted');
     const v = openQuestion(id);
@@ -11990,6 +11993,7 @@ function cmdAnswer() {
     // planner-asks-1: nor what the owner wrote since a planner asked, in the question's thread or the
     // planner's own, which may be their answer: read it and record it (--from-turn), or say you read it
     // and it isn't one (--seen-turn <their newest turn there>)
+    const seenTurn = flagStr('seen-turn');
     { const u = unreadOwnerWords(v); if (u) die(`the owner wrote in ${u.thread} (${u.id}) since ${id} was asked, and it may be their answer: read it (thread show ${u.thread}); record it with answer ${id} "<their answer>" --from-turn ${u.id}, or, if it isn't one, apply the default with --seen-turn ${u.id}`); }
     // a default never overrides the owner's later no on the same remediation and target
     if (v.class === 'production-remediation') {
@@ -11999,7 +12003,8 @@ function cmdAnswer() {
       if (denied) die(remediationDeniedWords(rem.slice('remediation:'.length), rel, denied));
     }
     appendLog({ type: 'question', op: 'set', id, status: 'defaulted' }, 'supervisor');
-    appendLog({ type: 'act', class: 'apply-default', what: `applied the default to ${id}: ${v.default}`, refs: [id], reversible: true }, 'supervisor');
+    // the owner's turn read as no answer (--seen-turn) is kept on the act, so the claim can be checked
+    appendLog({ type: 'act', class: 'apply-default', what: `applied the default to ${id}: ${v.default}${seenTurn ? ` (read the owner's ${seenTurn}: not an answer)` : ''}`, refs: seenTurn ? [id, seenTurn] : [id], reversible: true }, 'supervisor');
     out(`defaulted ${id}: ${v.default}`);
     const told = tellAsker(id, `[devteam answer ${id} defaulted] the owner didn't answer by the deadline, so its default stands; read it with: devteam.mjs questions --id ${id}`);
     return told ? out(told) : undefined;
@@ -32986,14 +32991,22 @@ const heldWords = (why, whose) => `recorded and held: ${{
 // paste: the paths of files the owner dropped with it, pasted after the line (typeNow)
 // to: a session's window (planner-asks-1: a planner's own question answered) instead of the supervisor's pane
 function nudgeSupervisor(line, paste = null, to = null) {
-  if (REPLY_FD !== null) return void queuedNudges.push({ line, paste, to });
-  typeNudge(line, paste, to);
+  if (REPLY_FD !== null) return void queuedNudges.push({ line, paste, to }), true;
+  return typeNudge(line, paste, to);
 }
 function deliverNudges() { for (const { line, paste, to } of queuedNudges.splice(0)) typeNudge(line, paste, to); }
+// Returns whether it was typed. A session's window gone since it was found live (planner-asks-1):
+// the supervisor is typed the line to relay instead, so the answer isn't lost.
 function typeNudge(line, paste = null, to = null) {
   const { target, problem } = resolvePane(to ? tmuxTarget(to) : supervisorTarget());
-  if (problem) return void warn(`not delivered to ${to ?? 'the supervisor'}: ${problem}; ${to ? 'it reads the answer in the log (questions --id)' : 'the line stays unread until it acks it (unread)'}`);
+  if (problem && to) {
+    warn(`not delivered to ${to}: ${problem}; the supervisor is told to relay it`);
+    typeNudge(`[devteam relay to ${to}] its window didn't take this: ${line} — relay it when it runs again (send ${to} "…" --kind answer)`);
+    return false;
+  }
+  if (problem) return void warn(`not delivered to the supervisor: ${problem}; the line stays unread until it acks it (unread)`), false;
   typeInto(target, line, paste);
+  return true;
 }
 // The words before a paste of dropped files, and the paths pasted: none for a line with no files.
 const droppedWords = (files) => (files?.length ? ` (${plural(files.length, 'file')} dropped)` : '');
@@ -45701,6 +45714,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   ${BROWSER_USAGE}   supervisor: the supervisor's own Chrome (Node 22+), in a tmux window beside yours, with one private profile per project under ~/.devteam/browser/; profiles lists them as JSON, and forget removes one (every site in it signed out); a password or one-time code goes in on stdin, never as an argument (other local users can read a command line): browser type <ref> --stdin
   preview start <name>            run a kit-started preview again, on its name and port
   ask --question q [--kind k] [--class c] [--reasons r…] [--recommendation r] [--confidence 0-1] [--default d [--deadline 15m|2h|<time> (incident-fix)]] [--choices '[{"label","detail","effect"}…]' | --options "a" "b"… (each choice its own value, or one JSON array)] [--rule-scope s] [--goal g-… (goal-approval, goal-met: the kit writes a goal-met question)] [--links '[{"title","path","ref"}|{"title","url"}|{"title","link"}…]' (link: a registry id)] [--blocks ids] [--evidence ids] [--ticket id] [--re m-…] [--note path] [--secrets '[{"name","kind":"string|file","sink"}…]' (owner-action)]
+  ask --kind clarification --goal <g-id>|--ticket <id> --question q --context c --recommendation r --default d [--choices …] [--stake 1-3 --urgency 1-3]   planner: a clarification about its own feature or its goal's design (planning.md §2); anything decision-shaped is the supervisor's
   secret post <qid> [--file NAME=path] [--json]                          owner: post a question's secrets straight to their sinks; never logged (secret sinks lists them)
   ask --kind review --page <repo path> --ref <branch|sha> [--data <repo path>] [--result-schema <repo path>] [--allow-partial] --question q [--context c] [--class c] [--reasons r…] [--ticket id] [--blocks ids] [--re m-…]
                                   supervisor: an agent-drawn page for rows the owner decides; pins page, data and result schema to a commit and their sha256s
@@ -45711,7 +45725,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   review draft <qid> [<file|->]   owner: save partial progress; without a file, print it (a draft is never an answer)
   unread [--json]   what the owner wrote that the supervisor hasn't dealt with yet (answers, thread turns, decisions), oldest first, each with its ref   |   unread ack <ref> [<ref> …]   (supervisor) dealt with exactly those lines
   answer <qid> --review-result <file|-> | answer <qid> "<why>" --decline   (owner) a review: validate and hash its result, or send it back
-  answer <qid> "<text>" [--autonomy 1|2|3 [--scope s]] [--rule "<standing rule>"]   (owner)   |   answer <qid> "<text>" --from-chat --said "<owner's words>" [--autonomy n] [--rule "…"] | answer <qid> "<text>" --from-turn <u-id> [--autonomy n] [--rule "…"] | answer <qid> "<text>" --from-turn <u-id> --said "<whole clauses>" [--at <n>] [--seen-turn <u-id>]   (a question asked with thread ask --turn) | answer <qid> --defaulted   (supervisor)
+  answer <qid> "<text>" [--autonomy 1|2|3 [--scope s]] [--rule "<standing rule>"]   (owner)   |   answer <qid> "<text>" --from-chat --said "<owner's words>" [--autonomy n] [--rule "…"] | answer <qid> "<text>" --from-turn <u-id> [--autonomy n] [--rule "…"] | answer <qid> "<text>" --from-turn <u-id> --said "<whole clauses>" [--at <n>] [--seen-turn <u-id>]   (a question asked with thread ask --turn) | answer <qid> --defaulted [--seen-turn <u-id>]   (supervisor; --seen-turn: on a planner's question, the owner's newest turn since it was asked, read and not an answer)
   thread new "<first words>" [--title "<line>"] [--subject '<json>'] | thread say <t-id> "<words>" | thread resolve <t-id> [--outcome "<line>" | --accept [--at <when it was proposed>] | --accept-addressed --at <when it was marked>] | thread reopen <t-id> ["<words>"]   (owner; the dashboard's Shift+click)   a thread with the supervisor about one thing; words may follow --; refused in the supervisor's own pane
   thread new --subject '{"kind":"item","ref":"question:q-…"}' [--title "<line>"] [--no-ask "<why>"] -- "<words>"   (supervisor)   your own thread about a question or goal (or goal:g-…), for what belongs to no open thread; at most 20 open; nothing is typed anywhere, the owner sees it as from you
   settings set <key> <1..20|none> [--for <act-id>]   (the supervisor sets max_active_tickets or max_active_per_component in its settings chore, .worktrees/chore-settings; none is no limit; --for names the owner's owner-setting act it lands, which must be the latest for the key with this value. It applies once merge --chore settings lands it)
