@@ -4,9 +4,12 @@
 // renders nothing; its one effect boots the glue once the markup is in the DOM.
 import { useEffect } from 'react';
 import { expose } from '../../shared/compat';
-import { bindDbTable, dbTable, fleetSwitch, goalSteps, heartbeat, props, shellPages, statusPill, tabBar } from '../../shared/shell/shell';
+import { bindDbTable, dbTable, fleetSwitch, goalSteps, heartbeat, props, shellPages, statusPill, tabBar, threadsTabs } from '../../shared/shell/shell';
 import { empty, esc, fmtDate } from '../../lib/shell-page';
 import { bootShell, viewOnly, viewToast } from './page';
+import { shell } from './state';
+import { VIEW_WRITES } from '../../lib/shell-view-only';
+import { SHELL_ROUTES } from '../../lib/shell-routes';
 
 expose('bindDbTable', bindDbTable);
 expose('dbTable', dbTable);
@@ -27,3 +30,17 @@ export default function ShellClient(): null {
   useEffect(() => bootShell(), []);
   return null;
 }
+// index.html's `$` (docs/devteam/dashboard/index.html, the `$ = (id) => document.getElementById(id)` helper), read by every dashboard test's page.evaluate
+expose('$', (id: string) => document.getElementById(id));
+// index.html's top-level `let DATA` (index.html:2034), read by test/autonomy-suggestions.test.mjs
+if (typeof window !== 'undefined') Object.defineProperty(window, 'DATA', { get: () => shell.DATA, set: (v: any) => { shell.DATA = v; }, configurable: false });
+// index.html's top-level `let PUBLIC` (index.html:2047), read by test/dashboard-library.test.mjs
+if (typeof window !== 'undefined') Object.defineProperty(window, 'PUBLIC', { get: () => shell.PUBLIC, set: (v: any) => { shell.PUBLIC = v; }, configurable: false });
+// index.html's top-level `let PAGE_NOW` (index.html:1971), read by test/dashboard-library.test.mjs
+if (typeof window !== 'undefined') Object.defineProperty(window, 'PAGE_NOW', { get: () => shell.PAGE_NOW, set: (v: any) => { shell.PAGE_NOW = v; }, configurable: false });
+// index.html's top-level `const VIEW_WRITES` (:9605), read by test/artifact-notes-press.test.mjs; a const's assignment throws
+if (typeof window !== 'undefined') Object.defineProperty(window, 'VIEW_WRITES', { get: () => VIEW_WRITES, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
+// index.html's top-level `const threadsTabs` (:1784), read by test/dashboard-threads-sidebar.test.mjs; a const's assignment throws
+if (typeof window !== 'undefined') Object.defineProperty(window, 'threadsTabs', { get: () => threadsTabs, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
+// index.html's top-level `const SHELL_ROUTES` (:1929), read by test/dashboard-shell.test.mjs; a const's assignment throws
+if (typeof window !== 'undefined') Object.defineProperty(window, 'SHELL_ROUTES', { get: () => SHELL_ROUTES, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });

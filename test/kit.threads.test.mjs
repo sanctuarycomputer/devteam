@@ -29,7 +29,9 @@ test('threads: records and the thread commands', async (t) => {
     // threadView compares ready.at with the owner's lines as text, so it is the log's own stamp
     refused(/ready\.at is an ISO timestamp/, thread, ['supervisor', { type: 'thread', op: 'set', id: T, ready: { outcome: 'x', at: 'yesterday' } }]);
     refused(/supervisor may not set thread\.status/, thread, ['supervisor', { type: 'thread', op: 'set', id: T, status: 'resolved' }]);
-    refused(/may not change turn lines/, thread, ['owner', { type: 'turn', op: 'set', id: 'u-20261110-100000000-owner', text: 'edited' }]);
+    // a turn's words never change: the owner's side sets only the kit's typed_at stamp on it, and the supervisor nothing
+    refused(/owner may not set turn\.text/, thread, ['owner', { type: 'turn', op: 'set', id: 'u-20261110-100000000-owner', text: 'edited' }]);
+    refused(/supervisor may not change turn lines/, thread, ['supervisor', { type: 'turn', op: 'set', id: 'u-20261110-100000000-owner', text: 'edited' }]);
     refused(/refs and question are on the supervisor's turns/, ['owner', { type: 'turn', thread: T, text: 'x', refs: ['goal:x'] }]);
     refused(/turn\.text is 2002 bytes; at most 2000/, ['owner', { type: 'turn', thread: T, text: 'é'.repeat(1001) }]);
     refused(/turn\.text is \d+ bytes as the log holds it; at most 3800/, ['owner', { type: 'turn', thread: T, text: '"'.repeat(1950) }]);
