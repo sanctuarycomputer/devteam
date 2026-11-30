@@ -195,30 +195,61 @@ const teeth = group(() => {
   return T;
 });
 
-test('C2b: a daily chore two days late raises recurring-overdue high, from the first slot it missed; inside twice its grace it is not high', () => {
+test("C2b: a worker's daily chore past twice its grace raises recurring-overdue high; one of yours two days late stays medium, from the first slot it missed", () => {
   const T = teeth();
+  const w = T.finding('recurring-overdue', 'wdaily');
+  assert.equal(w.length, 1, 'recurring-overdue for wdaily');
+  assert.equal(w[0].severity, 'high');
   const f = T.finding('recurring-overdue', 'daily');
   assert.equal(f.length, 1, 'recurring-overdue for daily');
-  assert.equal(f[0].severity, 'high');
+  assert.equal(f[0].severity, 'medium', 'yours wakes wait through its duty move, not a second high');
   assert.match(f[0].detail, new RegExp(`due since ${isoSec(midnight(NOW - 2 * DAY))}`), 'due since the first midnight it missed');
+  assert.equal(f[0].suggestion, 'recurring start daily');
   assert.ok(T.finding('recurring-overdue', 'fresh').every((x) => x.severity === 'medium') && T.finding('recurring-due', 'fresh').length + T.finding('recurring-overdue', 'fresh').length === 1, 'fresh: one finding, not high');
 });
 
-test("C2c: a due chore of the supervisor's is its move duty:recurring:<name>, since the first slot it missed; recurring-overdue covers it once high; a worker's has none", () => {
+test("C2c: a due chore of the supervisor's is its move duty:recurring:<name>, since the first slot it missed, never owed: its one high finding is move-stalled; a worker's has none", () => {
   const T = teeth();
   const moves = JSON.parse(T.ok(['moves', '--json'])).moves.filter((m) => m.subject.startsWith('duty:recurring:'));
   const m = moves.find((x) => x.subject === 'duty:recurring:daily');
   assert.ok(m, JSON.stringify(moves));
   assert.deepEqual([m.move, m.holder, m.command, m.since, m.flag], ['start-recurring', 'supervisor', 'recurring start daily', new Date(midnight(NOW - 2 * DAY)).toISOString(), 'stalled']);
-  assert.ok(moves.some((x) => x.subject === 'duty:recurring:fresh'), 'fresh has its move');
+  const fr = moves.find((x) => x.subject === 'duty:recurring:fresh');
+  assert.ok(fr, 'fresh has its move');
+  if (NOW - midnight(NOW) > HOUR) assert.equal(fr.flag, null, 'more than an hour past its slot and not owed: a duty move is never owed');
   assert.ok(!moves.some((x) => x.subject === 'duty:recurring:wdaily'), "a worker's chore has no duty move");
-  const fs_ = T.metrics().findings;
-  assert.equal(fs_.filter((x) => String(x.subject).startsWith('duty:recurring:daily ')).length, 0, 'no move finding beside the high recurring-overdue');
+  const high = T.metrics().findings.filter((x) => x.severity === 'high' && /(^|:)daily( |$)/.test(String(x.subject)));
+  assert.deepEqual(high.map((x) => x.kind), ['move-stalled'], 'one high finding for the late chore of yours');
   T.hold('drain');
   assert.equal(JSON.parse(T.ok(['moves', '--json'])).moves.find((x) => x.subject === 'duty:recurring:daily')?.quiet, 'drain', 'quiet while Upkeep is held');
   T.hold('run');
   T.ok(['recurring', 'start', 'daily']);
   assert.ok(!JSON.parse(T.ok(['moves', '--json'])).moves.some((x) => x.subject === 'duty:recurring:daily'), 'gone once started');
+});
+
+// a job main holds that no answered recurring-edit shows as it is (here its title changed on main)
+const unreg = group(() => {
+  const jobs = { odd: chore({ every: '1d', at: '00:00' }), wodd: wchore({ every: '1d', at: '00:00' }) };
+  const T = setup('unreg', jobs, { reg: NOW - 30 * DAY });
+  write(path.join(T.old, JOBS), `${JSON.stringify({ odd: { ...jobs.odd, title: 'A chore, retitled' }, wodd: { ...jobs.wodd, title: 'A worker chore, retitled' } }, null, 2)}\n`);
+  T.g(['commit', '-qam', 'main: retitled without an answer']);
+  T.g(['push', '-q', 'origin', 'main']);
+  T.g(['fetch', '-q', 'origin']);
+  return T;
+});
+
+test("C2d: a due chore not registered through an answer gets no duty move and is never high: recurring start refuses it, so its finding names registering it", () => {
+  const T = unreg();
+  assert.match(T.dt(['recurring', 'start', 'odd']).text, /not registered through an answered recurring-edit question/, 'recurring start refuses it');
+  const moves = JSON.parse(T.ok(['moves', '--json'])).moves.filter((m) => m.subject.startsWith('duty:'));
+  assert.deepEqual(moves.map((m) => m.subject), [], 'no duty move it could not carry out');
+  const fs_ = T.metrics().findings;
+  for (const name of ['odd', 'wodd']) {
+    const f = fs_.filter((x) => x.subject === `recurring:${name}`);
+    assert.deepEqual(f.map((x) => [x.kind, x.severity]), [['recurring-overdue', 'medium']], `${name}: one medium finding, not high`);
+    assert.match(f[0].suggestion, /register it first: ask a recurring-edit/);
+  }
+  assert.equal(fs_.filter((x) => /^duty:recurring:/.test(String(x.subject))).length, 0, 'no move finding');
 });
 
 test("C3: a chore's schedule follows each chore case of test/fixtures/recurring/slots.json, its runs read from their starts", () => {

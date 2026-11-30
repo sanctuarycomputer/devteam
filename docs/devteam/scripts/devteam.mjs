@@ -21026,10 +21026,14 @@ function collectMetrics(since, reviewsSince = 0) {
       const st = RC.state(name, entry, { mode });
       if (!st) continue;
       const subj = `recurring:${name}`;
-      // past twice its grace it is high, so wait wakes on it: a medium one let an owner-approved daily
-      // chore run on 2 of 6 days on a busy fleet
-      const late = st.overdue && Date.now() - Date.parse(st.due_since) > 2 * RC.grace(entry) * DAY;
-      if (st.due && !st.held) add(late ? 'high' : 'medium', st.overdue ? 'recurring-overdue' : 'recurring-due', subj, `${entry.title}: due since ${recurringFailures.isoSec(st.due_since)}${st.overdue ? `, over ${late ? 'twice ' : ''}its ${RC.grace(entry)} day(s) of grace` : ''} (a ${entry.by}'s chore)`, `recurring start ${name}`);
+      // a job main holds that no answered recurring-edit shows as it is: recurring start refuses it, so
+      // its step is to register it, and it is never pressed high (nothing the supervisor runs ends it)
+      const reg = st.due && !st.held ? recurringFailures.registered(name, entry) : null;
+      // a worker's chore past twice its grace is high, so wait wakes on it: a medium one let an
+      // owner-approved daily chore run on 2 of 6 days on a busy fleet. One of yours wakes wait through
+      // its duty move instead (dutyMoves, D2), so one late chore is one wake, not three
+      const late = !!reg && entry.by === 'worker' && st.overdue && Date.now() - Date.parse(st.due_since) > 2 * RC.grace(entry) * DAY;
+      if (st.due && !st.held) add(late ? 'high' : 'medium', st.overdue ? 'recurring-overdue' : 'recurring-due', subj, `${entry.title}: due since ${recurringFailures.isoSec(st.due_since)}${st.overdue ? `, over ${late ? 'twice ' : ''}its ${RC.grace(entry)} day(s) of grace` : ''} (a ${entry.by}'s chore)${reg ? '' : '; not registered through an answer'}`, reg ? `recurring start ${name}` : `register it first: ask a recurring-edit showing main's entry (supervisor.md, Registering or changing one); recurring start refuses a job the owner didn't approve through an answer`);
       if (st.stuck && !['park', 'let-go'].includes(mode)) add('medium', 'recurring-stuck', subj, `${entry.title}: started ${recurringFailures.isoSec(st.open.start)} as ${st.open.ref} and not finished in ${RC.grace(entry)} day(s)`, RC.isTicketRef(st.open.ref) ? `see to ${st.open.ref}: start or unstick its worker, or supersede it` : `land it (chore pr, then merge --chore ${st.open.ref.replace(/^chore-/, '')}), or recurring done ${name} --nothing "<why>" | --abandoned "<why>"; if its PR was closed unmerged, recurring start ${name} reads it as abandoned (it starts again when its next slot is due)`);
     }
   }
@@ -21947,25 +21951,29 @@ function nextMoves() {
 // new then (upkeepAllows), so the duty waits on purpose.
 //   D1 duty:retro: retroDue() says due; since its due_since; gone once `retro close` records it (the
 //      only record the due date reads: a merged retro chore not yet closed still owes the close).
-//   D2 duty:recurring:<name>: a supervisor's recurring chore due and not started; since the first slot
-//      it missed (its due_since); gone once `recurring start` logs its run. A worker's chore is a ticket
-//      once started, with its own rows. recurring-overdue covers it once it is high (past twice its grace).
+//   D2 duty:recurring:<name>: a supervisor's recurring chore due and not started, registered through an
+//      answer (recurring start refuses any other: its recurring-due names registering it); since the
+//      first slot it missed (its due_since); gone once `recurring start` logs its run. Never owed, only
+//      stalled: its one wake, recurring-due and -overdue staying medium beside it. A worker's chore is a
+//      ticket once started, with its own rows.
+// A fleet drain quiets them as it does the goal rows. Closing a drafted retro is finishing what was
+// started, which retro close allows under any hold, so only a park or let-go quiets close-retro.
 function dutyMoves() {
   const mode = goalMode(upkeepOrVirtual());
-  const quiet = mode === 'run' ? null : mode === 'drain' ? 'drain' : 'hold';
+  const quiet = mode === 'run' ? (draining() ? 'drain' : null) : mode === 'drain' ? 'drain' : 'hold';
   const res = [];
   const r = retroDue();
   if (r.due && r.due_since) {
-    // a draft already written (its chore worktree, or its chore merged) that no retro close names: the
-    // move is to finish and close it
+    // a draft already written since the last retro (its chore worktree, or its chore merged) that no
+    // retro close names: the move is to finish and close it. One begun before the retro fell due counts
     const closed = new Set(r.all.map((x) => x.file));
-    const named = (d) => d && d >= dateOnly(r.due_since) && !closed.has(`project/retros/${d}.md`);
+    const named = (d) => d && (!r.last || d >= dateOnly(r.last.at)) && !closed.has(`project/retros/${d}.md`);
     const wts = (() => { try { return fs.readdirSync(path.join(mainRoot, '.worktrees')); } catch { return []; } })();
     const drafts = [...wts, ...logObjects('act').filter((a) => a.class === 'merge-chore').map((a) => a.refs?.[0])]
       .map((x) => /^chore-retro-(\d{4}-\d{2}-\d{2})$/.exec(x ?? '')?.[1]).filter(named).sort();
     const d = drafts.at(-1);
     res.push(newMove('duty:retro', 'The retro', d
-      ? { move: 'close-retro', words: `Finish the retro of ${d} and close it: ${r.reasons[0]}`, holder: 'supervisor', since: r.due_since, command: `retro close ${d} --summary "…" --refs <ids>`, quiet }
+      ? { move: 'close-retro', words: `Finish the retro of ${d} and close it: ${r.reasons[0]}`, holder: 'supervisor', since: r.due_since, command: `retro close ${d} --summary "…" --refs <ids>`, quiet: quiet === 'hold' ? 'hold' : null }
       : { move: 'hold-retro', words: `Hold the retro: ${r.reasons[0]}`, holder: 'supervisor', since: r.due_since, command: 'retro', quiet }));
   }
   if (projectInRepo && mainRef()) {
@@ -21973,8 +21981,8 @@ function dutyMoves() {
     const l = RC.list();
     for (const { name, entry } of l.problem ? [] : l.chores.filter((c) => c.entry.by === 'supervisor')) {
       const st = RC.state(name, entry);
-      if (!st?.due) continue;
-      res.push(newMove(`duty:recurring:${name}`, entry.title, { move: 'start-recurring', words: `Start the chore: ${entry.title}`, holder: 'supervisor', since: st.due_since, command: `recurring start ${name}`, covered_by: [{ kind: 'recurring-overdue', subject: `recurring:${name}` }], quiet }));
+      if (!st?.due || !recurringFailures.registered(name, entry)) continue;
+      res.push(newMove(`duty:recurring:${name}`, entry.title, { move: 'start-recurring', words: `Start the chore: ${entry.title}`, holder: 'supervisor', since: st.due_since, command: `recurring start ${name}`, neverOwed: true, quiet }));
     }
   }
   return res;

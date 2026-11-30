@@ -27,6 +27,13 @@ const retroAt = (ago, date = new Date(Date.now() - ago).toISOString().slice(0, 1
   fs.mkdirSync(dir, { recursive: true });
   fs.appendFileSync(path.join(dir, `supervisor-${d.toISOString().slice(0, 7)}.jsonl`), line({ op: 'new', type: 'observation', source: 'supervisor', subject: 'project', kind: 'retro', detail: 'a retro', source_ref: `project/retros/${date}.md`, refs: [], id: `o-${stamp(d)}-supervisor`, at: d.toISOString(), by: 'supervisor' }));
 };
+// a merge-chore act landing ref, as merge --chore writes it, ago ms before now
+const mergedAt = (ref, ago) => {
+  const d = new Date(Date.now() - ago + (n++ % 1000));
+  const dir = path.join(old, 'docs/devteam/run/log');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.appendFileSync(path.join(dir, `supervisor-${d.toISOString().slice(0, 7)}.jsonl`), line({ op: 'new', type: 'act', class: 'merge-chore', what: `merged ${ref} at ${'0'.repeat(40)}`, refs: [ref], reversible: false, id: `a-${stamp(d)}-supervisor`, at: d.toISOString(), by: 'supervisor' }));
+};
 const duties = () => JSON.parse(sup(['moves', '--json'])).moves.filter((m) => m.subject.startsWith('duty:'));
 const findings = () => JSON.parse(sup(['metrics', '--json'])).findings.filter((f) => /^duty:retro /.test(String(f.subject)));
 
@@ -74,6 +81,17 @@ test('D1: due 2 hours ago it is owed (move-owed, high); due 30 minutes ago it is
   assert.equal(m.subject, 'duty:retro');
   assert.equal(m.flag, null);
   assert.equal(findings().length, 0);
+});
+
+test('D1: a retro chore merged since the last retro, begun before the retro fell due, owes the close, not a second draft', () => {
+  // the last retro is 7 days 30 minutes old (the test above); a draft dated 3 days ago merged since
+  const date = new Date(Date.now() - 3 * DAY).toISOString().slice(0, 10);
+  mergedAt(`chore-retro-${date}`, 3 * DAY - HOUR);
+  const [m] = duties();
+  assert.equal(m.subject, 'duty:retro');
+  assert.equal(m.move, 'close-retro');
+  assert.match(m.words, new RegExp(`^Finish the retro of ${date} and close it: `));
+  assert.match(m.command, new RegExp(`^retro close ${date} `));
 });
 
 test('D1: a drafted retro not closed owes the close; retro close ends the move', () => {
