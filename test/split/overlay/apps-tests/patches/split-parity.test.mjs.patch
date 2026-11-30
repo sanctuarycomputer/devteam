@@ -1,0 +1,14 @@
+diff --git a/test/split-parity.test.mjs b/test/split-parity.test.mjs
+index 151a28d11cab07e61730178b7433bd36afb66e11..ac255b1aea541780b61118de1b7fa6dd5304661a 100644
+--- a/test/split-parity.test.mjs
++++ b/test/split-parity.test.mjs
+@@ -596,7 +596,8 @@ test('C42: first data opens a tab per load, navigates it to the page once, and e
+ test('C43: today\'s dashboard, which leaves a second load in one tab unanswered, is measured over two loads, and no tab of it is left', { skip: canDrive ? false : 'needs Chrome and Node 22+ (lib/chrome.mjs canDrive)' }, async (t) => {
+   const chrome = await openChrome();
+   t.after(() => chrome.close());
+-  const today = await pageServer({ route: '/', html: fs.readFileSync(path.join(root, 'docs/devteam/dashboard/index.html')) });
++  // in the tree, today's dashboard is the app's exported page (kit-1007-dashboard-e2e, cause C)
++  const today = await pageServer({ route: '/', html: fs.readFileSync(path.join(root, 'docs/devteam/apps/dashboard/index.html')) });
+   t.after(() => today.close());
+   assert.equal(typeof await firstData(chrome, `${today.origin}/`, { loads: 2 }), 'number');
+   const q = await chrome.newPage();
