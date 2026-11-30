@@ -36,6 +36,15 @@ fs.mkdirSync(pSplit);
 for (const m of fs.readdirSync(path.join(root, 'test', 'split')).filter((f) => /^manifest.*\.json$/.test(f))) fs.copyFileSync(path.join(root, 'test', 'split', m), path.join(pSplit, m));
 const P = run(process.execPath, [tool, '--at', 'HEAD', '--repo', root, '--split-dir', pSplit, '--work', pWork, '--files', FAST.join(','), '--startup-runs', '3', '--json'], { cwd: tmp, env: { ...env, HOME: pHome, DEVTEAM_TEST_CONCURRENCY: '2' }, timeout: 240000 });
 const pr = (() => { try { return JSON.parse(P.stdout); } catch { return null; } })();
+// In a built tree (the kit in modules: package.json's devteam.layout is 2), P's run takes the tree as its
+// source, and a tree is not a split source (its gateway.mjs is already split), so P2 and C28 skip there,
+// saying why, and run unchanged at the source (layout 1). Ruling m-20261130-120918394-supervisor.
+const inTree = (dir) => {
+  let pkg = null;
+  try { pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')); } catch { return false; }
+  return pkg?.devteam?.layout === 2 ? 'a tree is not a split source; P2/C28 run at source' : false;
+};
+const TREE = inTree(root);
 
 test('P1: --at HEAD writes parity.json and parity.md with every field the summary names', () => {
   assert.ok(pr, `no JSON (exit ${P.status}): ${P.stderr.slice(-2000)}`);
@@ -54,7 +63,7 @@ test('P1: --at HEAD writes parity.json and parity.md with every field the summar
   assert.ok(md.includes('- Pages: no apps yet') || md.includes('- Page '), 'parity.md names the pages');
 });
 
-test('P2: both sides ran the named files, test by test, in the tree and at the source', () => {
+test('P2: both sides ran the named files, test by test, in the tree and at the source', { skip: TREE }, () => {
   assert.ok(pr?.split.ok, `the tree was built: ${pr ? pr.split.error : `no JSON (exit ${P.status}): ${P.stderr.slice(-2000)}`}`);
   const part = JSON.parse(fs.readFileSync(path.join(pWork, 'parts', 'files.json'), 'utf8'));
   for (const side of ['source', 'tree']) {
@@ -64,7 +73,7 @@ test('P2: both sides ran the named files, test by test, in the tree and at the s
   assert.deepEqual(pr.failing, []);
 });
 
-test('C28: the source and the tree are git repositories of one commit, so tests that ask git about the kit work', () => {
+test('C28: the source and the tree are git repositories of one commit, so tests that ask git about the kit work', { skip: TREE }, () => {
   assert.ok(pr?.split.ok, `the tree was built: ${pr ? pr.split.error : `no JSON (exit ${P.status}): ${P.stderr.slice(-2000)}`}`);
   for (const [side, want] of [['source', 'test/run.mjs'], ['tree', 'docs/devteam/scripts/cli.mjs']]) {
     const r = run('git', ['-C', path.join(pWork, side), 'ls-files', '--', want]);
@@ -78,6 +87,15 @@ test('C28: the source and the tree are git repositories of one commit, so tests 
     if (o.status === 0) assert.equal(r.stdout.trim(), o.stdout.trim(), `origin in ${side}`);
     else assert.notEqual(r.status, 0, `no origin in ${side}`);
   }
+});
+
+test('P4: P2 and C28 skip only in a built tree: package.json devteam.layout 2, not 1 and not none', () => {
+  const at = (pkg) => { const d = fs.mkdtempSync(path.join(tmp, 'layout-')); if (pkg !== undefined) write(path.join(d, 'package.json'), JSON.stringify(pkg)); return inTree(d); };
+  assert.equal(at({ devteam: { layout: 1 } }), false, 'the source runs P2 and C28');
+  assert.equal(at({ name: 'x' }), false, 'no layout: P2 and C28 run');
+  assert.equal(at(undefined), false, 'no package.json: P2 and C28 run');
+  assert.equal(at({ devteam: { layout: 2 } }), 'a tree is not a split source; P2/C28 run at source');
+  assert.equal(TREE, JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).devteam?.layout === 2 ? 'a tree is not a split source; P2/C28 run at source' : false, 'this checkout');
 });
 
 test('C29: start-up takes 50 runs a side unless told otherwise', () => {
