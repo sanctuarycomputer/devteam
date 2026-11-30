@@ -1004,7 +1004,7 @@ test('settings rows as thread targets', { skip: SKIP, timeout: 600000 }, async (
   assert.equal((await threads()).length, before, 'nothing written yet');
   // the first words: a thread on the row
   await p.type('Lower this to two');
-  await p.key('Enter', 8);
+  await p.key('Enter', 2);
   const th = await until(async () => (await threads()).find((x) => x.subject?.view === view(K)), 'the thread in /api/threads');
   assert.deepEqual(th.subject, { kind: 'page', view: view(K), quote: name });
   assert.equal(th.title, `Setting · ${name} (${K})`);
