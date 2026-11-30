@@ -1413,6 +1413,15 @@ html.th-term #th-pane { flex: 1; min-height: 0; display: flex; flex-direction: c
 .th-term-bar .tabbar.sub [role="tab"][aria-selected="true"] { background: var(--well); color: var(--fg); }
 .th-term-bar .tabbar.sub [role="tab"]::after { display: none; }
 #th-term { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+/* the Inbox tab's counts, q · t (kit-712, panelPair), in the tab bar and the filter: q amber, red with a one-way door;
+   t by the Inbox button's classes (as .tt .n.th.*); the dot muted. (1,3,0), over css-threads' red Inbox count (1,2,0) */
+#threads .qt-counts { display: inline-flex; gap: 3px; align-items: baseline; }
+#threads .qt-counts .sep-dot { color: var(--muted); }
+#threads .n.qt-q.orange { color: var(--amber-fg); }
+#threads .n.qt-q.red { color: var(--red-fg); }
+#threads .n.th.ok { color: var(--green-fg); }
+#threads .n.th.you { color: var(--blue-fg); }
+#threads .n.th.wait { color: var(--muted); }
 /* qt-tabs-css end */
 /* qt-feed-css start */
 /* qt-feed-css end */
@@ -11629,7 +11638,7 @@ function inboxPaneHtml() {
   if (thCurrent()) return thListHtml();
   const f = panelFilter(TH.th);
   const below = f === 'threads' || f === 'resolved' ? thListHtml() : VIEWER ? '<p><a class="linkish" href="/#overview?th=inbox">Answer questions on the dashboard.</a></p>' : '';
-  return `${inboxFilterHtml()}${below}`;
+  return `${inboxFilterHtml(panelNow())}${below}`;
 }
 threadsTabs.register({ id: 'inbox', label: 'Inbox', render: (el) => { el.innerHTML = inboxPaneHtml(); } });
 // Terminal (kit-614, terminal@1): Supervisor | Shell, then the shown one's box, drawn by #term-js; disabled in the /view/ tab
@@ -11668,7 +11677,9 @@ function thDraw({ view = false } = {}) {
   const off = termTabsOff();
   const sel = panelTab(TH.th);
   const list = threadsTabs.list().filter((t) => !(off && t.id === 'terminal'));
-  const th = tabBar({ tabs: list, selected: sel, panel: 'th-body' });
+  // the Inbox tab's counts (q · t, panelPair) in its button, before the compare: a count change redraws the bar
+  const pair = panelPair(panelNow());
+  const th = tabBar({ tabs: list, selected: sel, panel: 'th-body' }).replace(/(<button [^>]*data-tab="inbox"[^>]*>[^<]*)<\/button>/, (m, a) => (pair ? `${a} ${pair}</button>` : m));
   if (th !== TH.tabs && (view || !tlHeld(tabs))) { TH.tabs = th; tabs.innerHTML = th; }
   // #th-body (the pane, the card slot, the Inbox) is the bar's one tab panel: static, so labelled here on each draw
   const body = $('th-body'), lab = `tab-th-body-${tabSelected(list, sel)}`;
@@ -12317,8 +12328,38 @@ function panelFilter(th) {
 // panelFilter(TH.th). counts: the Inbox tab's counts, drawn into each label (kit-712 T3); null, plain labels.
 function inboxFilterHtml(counts = null) {
   const at = panelFilter(TH.th);
+  // All the pair, Questions q, Threads t (the same counts as the tab); Resolved the resolved list's length (thListHtml's, at most 50)
+  const done = counts ? Math.min(50, TL.threads.filter((t) => t.status === 'resolved').length) : 0;
+  const n = counts ? { inbox: panelPair(counts), questions: panelPair(counts, 'q'), threads: panelPair(counts, 't'), resolved: done ? `<span class="n">${done}</span>` : '' } : {};
   const btns = [['inbox', 'All'], ['questions', 'Questions'], ['threads', 'Threads'], ['resolved', 'Resolved']];
-  return `<div class="th-filter"><div class="seg" role="group" aria-label="Show">${btns.map(([id, w]) => `<button type="button" data-thf="${id}" aria-pressed="${id === at}">${w}</button>`).join('')}</div></div>`;
+  return `<div class="th-filter"><div class="seg" role="group" aria-label="Show">${btns.map(([id, w]) => `<button type="button" data-thf="${id}" aria-pressed="${id === at}">${w}${n[id] ? ` ${n[id]}` : ''}</button>`).join('')}</div></div>`;
+}
+// The Inbox tab's counts (kit-712, R2, the design's E3). q: the open questions and the permission prompts (prompts),
+// everything that waits on the owner; red when a question is a one-way door (kind or class), else orange, so prompts
+// alone are orange. t: the Inbox button's rule (tCounts, tButton) over the threads that are neither about a listed
+// question (subject { kind: 'item', ref: 'question:<id>' }) nor asking one (a listed question's thread): those are q's.
+function panelCounts(questions, threads, prompts = 0) {
+  const ids = new Set(questions.map((q) => `question:${q.id}`));
+  const asking = new Set(questions.map((q) => q.thread).filter(Boolean));
+  const n = questions.length + prompts;
+  const door = questions.some((q) => q.kind === 'one-way-door' || q.class === 'one-way-door');
+  const rest = threads.filter((t) => !(t.subject?.kind === 'item' && ids.has(t.subject.ref)) && !asking.has(t.id));
+  return { q: { n, cls: door ? 'red' : n > 0 ? 'orange' : null }, t: tButton(tCounts(rest)) };
+}
+// The counts as HTML: q, a dot, t (part 'all'); or one of them ('q', 't'). A part with nothing to count is left out,
+// and the dot with it; nothing to count at all: ''.
+function panelPair(c, part = 'all') {
+  const q = part !== 't' && c.q.n > 0 ? `<span class="n qt-q ${c.q.cls}">${c.q.n}</span>` : '';
+  const t = part !== 'q' && c.t.cls ? `<span class="n th ${c.t.cls}" title="${esc(c.t.title)}">${c.t.n}</span>` : '';
+  const both = q && t ? ' <span class="sep-dot">·</span> ' : '';
+  return q || t ? `<span class="qt-counts">${q}${both}${t}</span>` : '';
+}
+// The counts the page shows: the open questions the Inbox counts (INBOX_D ?? DATA, not ANSWERED), the threads and
+// the prompts; with no data (the /view/ tab, or before the first read) no q, and t over every open thread.
+function panelNow() {
+  const d = INBOX_D ?? DATA;
+  if (!d) return { q: { n: 0, cls: null }, t: tButton(tCounts(TL.threads)) };
+  return panelCounts((d.questions || []).filter((q) => !ANSWERED.has(q.id)), TL.threads, promptCount());
 }
 // Terminal's pane head: Supervisor | Shell, a sub tab bar (role=tablist, arrow keys), each tab with its data-thf hook
 // (thFocus('thf') finds it) and its title; then the tab panel the shown one's box is moved into (termRender).
