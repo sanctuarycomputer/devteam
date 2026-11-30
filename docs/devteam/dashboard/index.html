@@ -1417,6 +1417,9 @@ html.th-term #th-pane { flex: 1; min-height: 0; display: flex; flex-direction: c
    t by the Inbox button's classes (as .tt .n.th.*); the dot muted. (1,3,0), over css-threads' red Inbox count (1,2,0) */
 #threads .qt-counts { display: inline-flex; gap: 3px; align-items: baseline; }
 #threads .qt-counts .sep-dot { color: var(--muted); }
+/* in the filter: the pair's numbers take only the pair's gap (not .th-filter .n's margin), the pair one margin off its word */
+#threads .qt-counts .n { margin-left: 0; }
+#threads .th-filter .qt-counts { margin-left: 4px; }
 #threads .n.qt-q.orange { color: var(--amber-fg); }
 #threads .n.qt-q.red { color: var(--red-fg); }
 #threads .n.th.ok { color: var(--green-fg); }

@@ -186,6 +186,11 @@ test('panel counts: the Inbox tab reads "Inbox q · t", q the open questions, t 
   // All shows the pair, Questions q, Threads t
   const segs = await p.ev(`[...document.querySelectorAll('#th-pane .seg[role="group"] button[data-thf]')].map((b) => [b.dataset.thf, b.textContent.replace(/\\s+/g, ' ').trim()])`);
   assert.deepEqual(segs.slice(0, 3), [['inbox', 'All 3 · 2'], ['questions', 'Questions 3'], ['threads', 'Threads 2']], 'All, Questions and Threads show the same counts');
+  // Resolved: the resolved list's length (R, the fixture's one resolved thread); a part at 0 is left out, as the others (task-3 F1)
+  assert.deepEqual(segs[3], ['resolved', 'Resolved 1'], 'Resolved shows the resolved threads');
+  // the dot one gap from each number in the filter (task-3 F2): .th-filter .n's margin not added to the pair's gap
+  const gaps = await p.ev(`(() => { const c = document.querySelector('#th-pane .seg [data-thf="inbox"] .qt-counts'); const [q, d, t] = [c.querySelector('.qt-q'), c.querySelector('.sep-dot'), c.querySelector('.n.th')].map((e) => e.getBoundingClientRect()); return [Math.round(d.left - q.right), Math.round(t.left - d.right)]; })()`);
+  assert.equal(gaps[0], gaps[1], 'the dot sits evenly between q and t in the filter');
   // q's colour, computed: --red-fg's, read from a probe styled with it inside the panel (a one-way door is open)
   const [qColour, red] = await p.ev(`(() => { const d = document.createElement('span'); d.style.color = 'var(--red-fg)'; document.getElementById('threads').append(d); const want = getComputedStyle(d).color; d.remove(); const q = document.querySelector('#th-tabs [data-tab="inbox"] .n.qt-q'); return [q && getComputedStyle(q).color, want]; })()`);
   assert.equal(qColour, red, "the tab's q is drawn in --red-fg");
