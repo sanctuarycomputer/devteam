@@ -5233,7 +5233,7 @@ const KEY_TIPS = {
   'Agreed with you': 'How often your answers went with its recommendation, over the questions it counts.', Levels: 'The three ways a kind of decision is made, the one it is on marked.',
   Jobs: 'The checks and chores registered under Upkeep: how many, how many failing now, and how many due.', 'Proposed jobs': 'Jobs the supervisor asked you about, and your Yeses not landed yet.',
   Every: 'How often it comes due.', Runs: 'The command a check runs, or the steps a chore follows.', 'Runs as': 'What a run may do.', 'Failing means': 'What counts as a failure.',
-  'Registered by': 'The yes that let it in.', Next: 'When it next comes due; a chore waits while Upkeep is drained or parked.', 'Fails in a row': 'Results that were not a pass since the last pass.',
+  'Registered by': 'The yes that let it in.', Next: 'When it next comes due; a chore waits while a fleet move holds Upkeep (drained or parked).', 'Fails in a row': 'Results that were not a pass since the last pass.',
   'What it does': 'What it is for.', 'Set by': 'The setting that sets how often it runs.', Last: 'When it last ran.',
 };
 // none of the three: no tip (and the peek test's "every key has a tooltip" fails)
@@ -6030,7 +6030,7 @@ const recEvery = (e, short = false) => {
   return short ? t : `every ${t}`;
 };
 const recKind = (e) => (e?.kind === 'check' ? 'check' : e?.kind === 'chore' ? (e.by === 'worker' ? 'chore, by a worker' : e.by === 'supervisor' ? 'chore, by the supervisor' : 'chore') : String(e?.kind ?? ''));
-// Next: a chore waits while Upkeep is drained or parked (its row's state is held); a check never waits
+// Next: a chore waits while a fleet move holds Upkeep (drained or parked) (its row's state is held); a check never waits
 const recNext = (row) => (!row ? '' : row.kind === 'chore' && row.state === 'held' ? 'waits for Upkeep' : row.next_at ? when(row.next_at) : '');
 const recTook = (sec) => (sec == null || !Number.isFinite(Number(sec)) ? '' : Number(sec) < 90 ? `${Math.round(Number(sec) * 10) / 10} s` : `${Math.round(Number(sec) / 60)} min`);
 const recLast = (last) => (last ? `${recResult(last.status)} ${esc(last.at ? when(last.at) : '')}` : 'not run yet');

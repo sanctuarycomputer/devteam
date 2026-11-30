@@ -141,8 +141,6 @@ test('fleet-idle: an unparked fleet with no session for half an hour says what t
       fs.unlinkSync(path.join(logDir, 'ch-04-next.jsonl'));
       assert.ok(idle());
     }
-    // a goal to park: a pause leaves Upkeep running (it is never paused), so a fleet with none has nothing to pause
-    ok(old, ['goal', 'add', '--title', 'Alpha', '--owner']);
     ok(old, ['fleet', 'park', '--reason', 'owner away'], SUP);
     assert.equal(idle(), undefined, 'a parked fleet is not idle');
   } finally { F.done(); }

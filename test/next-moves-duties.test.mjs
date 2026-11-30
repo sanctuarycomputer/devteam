@@ -57,10 +57,11 @@ test('D1: a retro last closed 8 days ago is one duty:retro move, the supervisor\
 
 test('D1: a fleet pause never quiets it (Upkeep is never paused); quiet while a move holds Upkeep: shown, no flag, no finding; pressed again once it runs', () => {
   // the owner's 2026-11-30 ruling: a park or drain that is a pause leaves Upkeep, and its duties, running
-  assert.match(owner(['fleet', 'park', '--owner', '--reason', 'a quiet week']), /\(Upkeep runs through a pause\); nothing to do/, 'no goal here but Upkeep');
+  assert.match(owner(['fleet', 'park', '--owner', '--reason', 'a quiet week']), /0 goal\(s\) set to park; Upkeep keeps running/, 'no goal here but Upkeep');
   let [m] = duties();
   assert.equal(m.quiet, null, 'a paused fleet still owes its retro');
   assert.equal(m.flag, 'stalled');
+  owner(['fleet', 'unpark', '--owner']);
   owner(['fleet', 'drain', '--move', '--owner']);
   [m] = duties();
   assert.equal(m.quiet, 'drain');

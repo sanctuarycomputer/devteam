@@ -38,7 +38,7 @@ export const recList = (k: Loose) => { const v = recData()?.[k]; return Array.is
 // a job's row in upkeep.recurring.entries, by name: what Next, Fails in a row, the held state and the signals are read from
 export const recRow = (name: Loose) => recList('entries').find((e: Loose) => e.name === name) ?? null;
 export const recResult = (st: Loose) => { const [w, tone] = recWord(REC_RESULT, st) ?? [String(st ?? ''), '']; return `<span class="badge${tone ? ` ${tone}` : ''}">${esc(w)}</span>`; };
-// Next: a chore waits while Upkeep is drained or parked (its row's state is held); a check never waits
+// Next: a chore waits while a fleet move holds Upkeep (drained or parked) (its row's state is held); a check never waits
 export const recNext = (row: Loose) => (!row ? '' : row.kind === 'chore' && row.state === 'held' ? 'waits for Upkeep' : row.next_at ? when(row.next_at) : '');
 export const recLast = (last: Loose) => (last ? `${recResult(last.status)} ${esc(last.at ? when(last.at) : '')}` : 'not run yet');
 // the drawer's record tables bound once a draw (one REC_BIND on AFTER, however many tables): a header sorts and

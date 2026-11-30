@@ -16,8 +16,6 @@ test('status says at a glance what a check-in needs, and reads no pane it needn\
     beat(138);
     // a parked fleet's supervisor has nothing to start, and isn't flagged
     const sup2 = { ...sup, DEVTEAM_SUPERVISOR_UP: 'off' };
-    // a goal to park: a pause leaves Upkeep running (it is never paused), so it needs one
-    assert.equal(dtIn(r, ['goal', 'add', '--title', 'Alpha', '--owner']).status, 0);
     const parked = dtIn(r, ['fleet', 'park', '--reason', 'a quiet week'], sup2);
     assert.equal(parked.status, 0, parked.stderr + parked.stdout);
     beat(138);
