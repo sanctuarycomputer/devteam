@@ -2456,6 +2456,11 @@
             "required": ["at", "restore", "checked"],
             "additionalProperties": false,
             "x-tip": "The backup taken first."
+          },
+          "no_backup": {
+            "description": "On an act --break-glass that needed a backup and was done without one: why. It is logged all the same, and the owner is alerted at once.",
+            "type": "string",
+            "x-tip": "Done without a backup, and why."
           }
         },
         "additionalProperties": false,
