@@ -3,5 +3,5 @@
   "ticket": "kit-711-compound-text-box",
   "sha256": "7caeb72cdce865a444dc253793f6a44277b81f2c9b04cf6f70e500d29adad1d6",
   "source_sha256": "efcdbd4280122b1d83c60225feba88f0945114fa96d2e04354873a3d5b2649cf",
-  "note": "Ported by kit-1005 (thread). At its merge, G4a fails until kit-1086 lands (viewer-notes: tNoteState), and the two \"the viewer:\" cases fail on the viewer harness's CSP frame-src (kit-1092-csp-in-the-tree), as they do on main with this test port (on main itself the file does not load)."
+  "note": "Ported by kit-1005 (thread). At its merge, G4a fails until kit-1086 lands (viewer-notes: tNoteState), and the two \"the viewer:\" cases fail on the viewer harness's CSP frame-src (kit-1092-csp-in-the-tree), as they do on main with this test port (on main itself the file does not load). Hashes refreshed by kit-1007 to kit-711's text (ruling m-20261130-140514323); A4, A5, A8e, A12, A12b, A28 x4 and A29 fail in the tree until kit-1103-apps-compound-box ports kit-711's compound box and askSet to the app (ruling m-20261130-140707756)."
 }
