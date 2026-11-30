@@ -2926,7 +2926,17 @@ function moveAttach(from, to) {
   ATTACH.delete(from);
 }
 function takeAttach(key) { const list = ATTACH.get(key) || []; ATTACH.delete(key); drawPills(key); return list; }
-function putAttach(key, list) { if (!list?.length) return; ATTACH.set(key, [...list, ...(ATTACH.get(key) || [])]); drawPills(key); }
+function putAttach(key, list) { if (!list?.length) return; key = attKey(key); ATTACH.set(key, [...list, ...(ATTACH.get(key) || [])]); drawPills(key); }
+// A first send's card is pending-N until the send resolves: then its pills go to the thread it started, or back
+// to its draft if it was refused, whichever card is showing; a later refusal on pending-N finds them there too.
+const ATT_MOVED = new Map();
+const attKey = (key) => { for (let i = 0; ATT_MOVED.has(key) && i < 20; i++) key = ATT_MOVED.get(key); return key; };
+function resolveAttach(from, to) {
+  if (!to || from === to) return;
+  ATT_MOVED.set(from, to);
+  moveAttach(from, to);
+  drawPills(to);
+}
 // The field's height follows its text: one line (34 px) empty, at most 160 px (its max-height), then it scrolls.
 // A hidden field (scrollHeight 0) is left: it gets its height when the card shows.
 const CB_MIN = 34;
@@ -3087,9 +3097,7 @@ function tlCard() {
   if (card.dataset.key !== key) {
     // the first words make the draft a thread, and the card its own: the composer keeps the focus
     const writing = document.activeElement?.id === 'tl-c-text';
-    // and its pills, added while the thread was being started, go with it
-    const from = card.dataset.key || '';
-    if (from.startsWith('pending-') || (from.startsWith('new:') && key.startsWith('pending-'))) moveAttach(from, key);
+    // its pills stay with their key: tlSend moves a pending card's when its send resolves (resolveAttach)
     card.dataset.key = key;
     tlCardFrame(card);
     $('tl-c-text').value = tlDraftGet(key);
@@ -3287,13 +3295,16 @@ function tlSend() {
     }
     if (r.error) {
       TL.pend = TL.pend.filter((x) => x !== p);
+      // a first send's card was its own: what was added there goes back to the draft it came from
+      if (!t) resolveAttach(p.thread, key);
       if (!t && TL.open === p.thread) { TL.open = null; TL.draft = draft; }
       tlRelay();
       tlDraw();
       const box = $('tl-c-text');
       // after the words an earlier refusal put back, never over them; the files back in the box, ahead of any added since
       if (box && typed) { box.value = box.value.trim() ? `${box.value}\n${typed}` : typed; tlDraftSet($('tl-card').dataset.key, box.value); tlBytes(); cbGrow(box); }
-      putAttach($('tl-card').dataset.key, taken);
+      // the files go back to the card they were sent from, whichever card shows now
+      putAttach(key, taken);
       if ($('e-tl')) $('e-tl').textContent = `Not sent: ${r.error}`;
       return;
     }
@@ -3302,6 +3313,8 @@ function tlSend() {
     const [first, second = ''] = r.out.split('\n');
     p.confirmed = true;
     if (!p.real) p.real = first.trim();
+    // a first send's card: its pills, added while it was on its way, go with the thread it started
+    if (!t) resolveAttach(p.thread, p.real);
     TL.said[p.real] = /^sent to the operator's pane/.test(second) ? true : tLine(second, 300);
     if (TL.open === p.thread && p.real !== p.thread) TL.open = p.real;
     // drawn under its real name at once: a row or a pin pressed before the next read opens it
