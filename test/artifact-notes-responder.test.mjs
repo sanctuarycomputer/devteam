@@ -102,21 +102,30 @@ test('artifact notes on main go to the responder while it can take them', { skip
     assert.equal(d.status, 0, d.err);
     const draft = d.out.trim().split('\n').pop();
     assert.match(draft, /\.worktrees\/chore-artifact-pricing$/);
-    fs.writeFileSync(path.join(draft, ART, 'index.html'), page('DRAFT COPY'));
-    const r = asResp(['artifact', 'addressed', T, '--note', NOTE, '--draft', 'chore-artifact-pricing']);
-    assert.equal(r.status, 0, r.err);
-    const v = F.show(T);
-    assert.deepEqual([v.check, v.addressed.by, v.addressed.draft, v.shot.src], ['addressed', 'responder', 'chore-artifact-pricing', 'chore-artifact-pricing']);
-    assert.deepEqual(v.source, { at: 'chore-artifact-pricing', slug: 'pricing' }, 'Show me opens the draft');
-    // main is as it was: the supervisor lands the draft
-    assert.match(F.g(['show', 'origin/main:' + `${ART}/index.html`], F.old), /MAIN COPY/);
-    assert.equal(F.run(['log-check']).status, 0, 'the mark passes log-check');
-    // and on a note handed to the supervisor, the responder's mark is refused
-    F.down(); const S = note(); assert.equal(handoff().to, 'supervisor');
-    const r2 = asResp(['artifact', 'addressed', S, '--note', NOTE, '--draft', 'chore-artifact-pricing']);
-    assert.equal(r2.status, 1);
-    assert.match(r2.err, /was handed to supervisor, not to responder/);
-    F.g(['worktree', 'remove', '--force', draft], F.old);
+    // the draft goes however the case ends: one left behind would fail the planner case after it (kit-1101)
+    try {
+      fs.writeFileSync(path.join(draft, ART, 'index.html'), page('DRAFT COPY'));
+      // The picture's Chrome gets the kit's own start bound (8 s, then 8 s without its sandbox). CI has
+      // seen it miss both now and then, for a cause not yet known, and pass at the same commit; a mark
+      // refused for that writes nothing, so it is tried once more on that refusal alone (kit-1101). A
+      // Chrome that never starts fails both, and the case with them.
+      const mark = () => asResp(['artifact', 'addressed', T, '--note', NOTE, '--draft', 'chore-artifact-pricing']);
+      let r = mark();
+      const missed = r.status !== 0 && /Chrome didn't start/.test(r.err);
+      if (missed) r = mark();
+      assert.equal(r.status, 0, `${missed ? "tried twice; Chrome didn't start the first time. " : ''}${r.err}`);
+      const v = F.show(T);
+      assert.deepEqual([v.check, v.addressed.by, v.addressed.draft, v.shot.src], ['addressed', 'responder', 'chore-artifact-pricing', 'chore-artifact-pricing']);
+      assert.deepEqual(v.source, { at: 'chore-artifact-pricing', slug: 'pricing' }, 'Show me opens the draft');
+      // main is as it was: the supervisor lands the draft
+      assert.match(F.g(['show', 'origin/main:' + `${ART}/index.html`], F.old), /MAIN COPY/);
+      assert.equal(F.run(['log-check']).status, 0, 'the mark passes log-check');
+      // and on a note handed to the supervisor, the responder's mark is refused
+      F.down(); const S = note(); assert.equal(handoff().to, 'supervisor');
+      const r2 = asResp(['artifact', 'addressed', S, '--note', NOTE, '--draft', 'chore-artifact-pricing']);
+      assert.equal(r2.status, 1);
+      assert.match(r2.err, /was handed to supervisor, not to responder/);
+    } finally { spawnSync('git', ['worktree', 'remove', '--force', draft], { cwd: F.old }); }
   });
 
   await it('a planner drawing that copy takes its notes; one drawing the slug elsewhere keeps main\'s with the supervisor', () => {
