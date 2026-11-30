@@ -28,7 +28,7 @@ const LINUX_UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, lik
 const ALT = 1, CTRL = 2, META = 4, SHIFT = 8;
 
 // What the page did, beside POLL_FAST's record of /api posts: each POST /upload, each file chooser a box opened
-// (the input's box key), and with window.__stop set, each click on a button matching it, stopped before the page's
+// (the input's box key; recorded only when its own click, dispatched first, was not stopped), and with window.__stop set, each click on a button matching it, stopped before the page's
 // own listeners see it, so a key's press is seen without its post.
 const INIT = `(() => {
   window.__ups = [];
@@ -46,7 +46,7 @@ const INIT = `(() => {
     return f0(u, o);
   };
   const c0 = HTMLInputElement.prototype.click;
-  HTMLInputElement.prototype.click = function () { if (this.type === 'file') { const b = this.closest('.cbox'); window.__choosers.push(b ? (b.dataset.drop ?? b.querySelector('[data-secret]')?.dataset.secret ?? '') : null); return; } return c0.call(this); };
+  HTMLInputElement.prototype.click = function () { if (this.type === 'file') { if (!this.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))) return; const b = this.closest('.cbox'); window.__choosers.push(b ? (b.dataset.drop ?? b.querySelector('[data-secret]')?.dataset.secret ?? '') : null); return; } return c0.call(this); };
   addEventListener('click', (e) => {
     const b = window.__stop && e.target.closest?.(window.__stop);
     if (!b) return;
@@ -92,7 +92,7 @@ function fixture(t, later) {
   const files = path.join(F.base, 'files');
   fs.mkdirSync(files, { recursive: true });
   const file = (name, text) => { const f = path.join(files, name); fs.writeFileSync(f, text); return f; };
-  const log = () => fs.readdirSync(F.logDir).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n')).filter(Boolean).map((l) => JSON.parse(l));
+  const log = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n')).filter(Boolean).map((l) => JSON.parse(l));
   return { F, Q, K, D, T, TR, TR2, TR3, TQ, file, log };
 }
 
@@ -115,11 +115,14 @@ async function page(chrome, later, port, ua) {
     await p.send('Input.dispatchKeyEvent', { type: 'keyDown', ...k, text: '\r', unmodifiedText: '\r' });
     await p.send('Input.dispatchKeyEvent', { type: 'keyUp', ...k });
   };
+  // a poll's redraw between finding the input and setting its files replaces the node: found again, at most three times
   const setFiles = async (sel, paths) => {
-    const { root } = await p.send('DOM.getDocument', { depth: 0 });
-    const { nodeId } = await p.send('DOM.querySelector', { nodeId: root.nodeId, selector: sel });
-    assert.ok(nodeId, `no ${sel}`);
-    await p.send('DOM.setFileInputFiles', { nodeId, files: paths });
+    for (let i = 0; ; i++) {
+      const { root } = await p.send('DOM.getDocument', { depth: 0 });
+      const { nodeId } = await p.send('DOM.querySelector', { nodeId: root.nodeId, selector: sel });
+      assert.ok(nodeId, `no ${sel}`);
+      try { return void await p.send('DOM.setFileInputFiles', { nodeId, files: paths }); } catch (e) { if (i >= 2 || !/Could not find node/.test(e.message)) throw e; }
+    }
   };
   return { p, soon, go, enter, setFiles };
 }
@@ -337,10 +340,13 @@ test('compound box files: the paperclip and a drop add pills through upload; × 
   const posts = (url) => P.p.ev(`(window.__posts ?? []).filter((x) => x.url === ${J(url)}).map((x) => JSON.parse(x.body))`);
   const ownerTurns = (tid) => X.log().filter((l) => l.type === 'turn' && l.thread === tid && l.by === 'owner');
   // the paperclip opens the box's own chooser, and the files chosen there and one dropped are pills
-  const attach = async (field, key) => {
+  const attach = async (field, key, box = `.cbox:has(${field})`) => {
     const before = await P.p.ev('window.__choosers.length');
-    assert.equal(await P.p.ev(`!!document.querySelector(${J(`.cbox:has(${field}) > .cbar [data-cb-clip]`)})`), true, `${field}: the box's paperclip`);
-    await P.p.click(`.cbox:has(${field}) > .cbar [data-cb-clip]`);
+    assert.equal(await P.p.ev(`!!document.querySelector(${J(`${box} > .cbar [data-cb-clip]`)})`), true, `${field}: the box's paperclip`);
+    // at rest first: the threads panel slides in (its transform transition) when #talk/ first opens it, and a click
+    // aimed while it moves lands beside the paperclip
+    await P.p.ev(`new Promise((resolve) => { const end = performance.now() + 3000; let last = '', since = performance.now(); const f = () => { const r = document.querySelector(${J(`${box} > .cbar [data-cb-clip]`)})?.getBoundingClientRect(); const k = r ? r.left + ',' + r.top : ''; if (k !== last) { last = k; since = performance.now(); } if (performance.now() - since > 500 || performance.now() > end) resolve(true); else requestAnimationFrame(f); }; requestAnimationFrame(f); })`);
+    await P.p.click(`${box} > .cbar [data-cb-clip]`);
     await P.soon(`window.__choosers.length === ${before + 1}`, 'the chooser opened');
     assert.equal(await P.p.ev('window.__choosers.at(-1)'), key, "the chooser is the box's");
   };
@@ -368,16 +374,16 @@ test('compound box files: the paperclip and a drop add pills through upload; × 
   await t.test("compound box files: the Overrule field's files go with the owner's answer", async () => {
     await P.go('#overview?th=inbox', `!!document.querySelector('#th-inbox [data-qcard]')`, 'the Inbox');
     await P.p.ev(`document.getElementById('answered-wrap').open = true`);
-    const field = `[id="a-${X.Q.over}"] textarea[data-overrule="${X.Q.over}"]`;
+    const field = `[id="a-${X.Q.over}"] textarea[data-overrule="${X.Q.over}"]`, box = `[id="a-${X.Q.over}"] .cbox:has(textarea[data-overrule="${X.Q.over}"])`;
     await P.soon(`!!document.querySelector(${J(field)})`, 'the overrule box');
-    await attach(field, `ov:${X.Q.over}`);
-    await P.setFiles(`.cbox:has(${field}) input[type=file][data-cb-file]`, [A]);
-    await P.soon(`document.querySelectorAll(${J(`.cbox:has(${field}) .att-pill[data-pill-state="ok"]`)}).length === 1`, 'the pill taken');
+    await attach(field, `ov:${X.Q.over}`, box);
+    await P.setFiles(`${box} input[type=file][data-cb-file]`, [A]);
+    await P.soon(`document.querySelectorAll(${J(`${box} .att-pill[data-pill-state="ok"]`)}).length === 1`, 'the pill taken');
     await P.p.ev(`(() => { const f = document.querySelector(${J(field)}); f.focus(); f.value = 'Neither'; })()`);
     await P.enter(CTRL);
     await P.soon(`(window.__posts ?? []).some((x) => x.url === '/api/answer' && JSON.parse(x.body).id === ${J(X.Q.over)})`, 'the overrule posted');
     const body = (await posts('/api/answer')).find((b) => b.id === X.Q.over);
-    assert.deepEqual([body.answer, body.choice, body.files.map((f) => f.name)], ['Neither', null, ['a.txt']]);
+    assert.deepEqual([body.answer, body.choice, body.files?.map((f) => f.name)], ['Neither', null, ['a.txt']], 'the answer posts the file');
     const end = Date.now() + 20000;
     const line = () => X.log().filter((l) => l.id === X.Q.over && l.answer === 'Neither').pop();
     while (!line() && Date.now() < end) await new Promise((r) => setTimeout(r, 100));
@@ -425,8 +431,41 @@ test('compound box files: the paperclip and a drop add pills through upload; × 
     const body = (await posts('/api/thread-resolve')).find((b) => b.id === X.TR3);
     assert.equal(body.outcome, 'é'.repeat(150), 'the outcome posted at most 300 bytes, on a letter boundary');
     const end = Date.now() + 20000;
-    while (!X.log().some((l) => l.thread === X.TR3 && /resolve/.test(l.type)) && Date.now() < end) await new Promise((r) => setTimeout(r, 100));
-    assert.ok(X.log().some((l) => l.thread === X.TR3 && /resolve/.test(l.type)), 'the server resolved the thread');
+    while (!X.log().some((l) => l.type === 'thread' && l.op === 'set' && l.id === X.TR3 && l.status === 'resolved' && l.outcome === 'é'.repeat(150)) && Date.now() < end) await new Promise((r) => setTimeout(r, 100));
+    assert.ok(X.log().some((l) => l.type === 'thread' && l.op === 'set' && l.id === X.TR3 && l.status === 'resolved' && l.outcome === 'é'.repeat(150)), 'the server resolved the thread');
+  });
+
+  await t.test('compound box files: at View, a paperclip in a box that takes files opens nothing', async () => {
+    const KEY = `textarea[data-secret="${X.Q.secret}:KEY"]`;
+    const toast = `(() => { const e = document.getElementById('view-only-toast'); return !!e && !e.hidden; })()`;
+    await P.go(`#talk/${X.T}`, `!!document.getElementById('tl-c-text') && document.getElementById('tl-card')?.dataset.key === ${J(X.T)}`, "T's card");
+    // View only, held across the polls (each read sets it from the server's answer)
+    await P.p.ev(`(window.__vo = viewOnly, viewOnly = () => window.__vo('view'), viewOnly(), true)`);
+    try {
+      const before = await P.p.ev('window.__choosers.length');
+      assert.equal(await P.p.ev(toast), false, 'no toast yet');
+      await P.p.click('.cbox:has(#tl-c-text) > .cbar [data-cb-clip]');
+      await P.soon(toast, 'the View only toast');
+      assert.equal(await P.p.ev('window.__choosers.length'), before, "the reply box's paperclip opens no chooser at View");
+      // a secret's box reads its file in, like typing in the field
+      await P.go('#overview?th=inbox', `!!document.querySelector(${J(KEY)})`, "the Inbox's secrets card");
+      await attach(KEY, `${X.Q.secret}:KEY`);
+    } finally {
+      await P.p.ev(`(viewOnly = () => window.__vo(null), viewOnly(), viewOnly = window.__vo, true)`);
+    }
+    await P.go(`#talk/${X.T}`, `!!document.getElementById('tl-c-text') && document.getElementById('tl-card')?.dataset.key === ${J(X.T)} && !document.body.classList.contains('view-only')`, "T's card, not View only");
+    await attach('#tl-c-text', `tl:${X.T}`);
+  });
+
+  await t.test("compound box files: a text paste into a secret is the browser's", async () => {
+    await P.go('#overview?th=inbox', `!!document.querySelector('#th-inbox [data-qcard]')`, 'the Inbox');
+    const KEY = `textarea[data-secret="${X.Q.secret}:KEY"]`;
+    const ups = await P.p.ev('window.__ups.length');
+    const r = await P.p.ev(`(() => { const f = document.querySelector(${J(KEY)}); f.focus(); f.value = 'typed'; const dt = new DataTransfer(); dt.setData('text/plain', 'typed'); return { kinds: [...dt.types], files: dt.files.length, free: f.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt })) }; })()`);
+    assert.deepEqual(r, { kinds: ['text/plain'], files: 0, free: true }, 'a paste of only text is not prevented');
+    await new Promise((res) => setTimeout(res, 500));
+    assert.equal(await P.p.ev(`document.querySelector(${J(KEY)}).value`), 'typed', 'the field as pasted, no file read in');
+    assert.equal(await P.p.ev('window.__ups.length'), ups, 'nothing uploaded');
   });
 
   await t.test('compound box files: a secret box reads the file into the field and never uploads (paperclip, drop, paste)', async () => {

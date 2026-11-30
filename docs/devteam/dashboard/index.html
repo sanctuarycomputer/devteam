@@ -8493,7 +8493,8 @@ function addFiles(key, files) {
   drawPills(key);
 }
 const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
-const dropOf = (e) => e.target?.closest?.('.dropbox[data-drop]') ?? null;
+// a secret's box (kit-711) takes a drag too: its drop is read into its field (secretRead), never uploaded
+const dropOf = (e) => e.target?.closest?.('.dropbox[data-drop], .cbox[data-cb-secret]') ?? null;
 for (const kind of ['dragenter', 'dragover']) {
   document.addEventListener(kind, (e) => {
     if (!hasFiles(e)) return;
@@ -8509,6 +8510,8 @@ document.addEventListener('drop', (e) => {
   if (!hasFiles(e)) return;
   // a file dropped anywhere is held, so the browser never opens it in place of the dashboard
   e.preventDefault();
+  const secret = e.target?.closest?.('.cbox[data-cb-secret]');
+  if (secret) { const file = e.dataTransfer.files?.[0]; if (file) secretRead(secret, file); return; }
   const b = dropOf(e);
   if (b && b.dataset.drop) addFiles(b.dataset.drop, [...(e.dataTransfer.files || [])]);
 });
@@ -8772,6 +8775,50 @@ new MutationObserver((recs) => {
     for (const t of due) if (t.isConnected) cbGrow(t);
   });
 }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'open'] });
+// The paperclip opens its box's own chooser. What is chosen goes to kit-171's addFiles under the box's key, or, in
+// a secret's box, is read into the field (secretRead). At View, the chooser's click in a box that takes files is a
+// write (VIEW_WRITES: .dropbox[data-drop] input), stopped with the toast; a secret's box opens it, as typing does.
+document.addEventListener('click', (e) => {
+  const clip = e.target.closest?.('[data-cb-clip]');
+  if (!clip) return;
+  clip.closest('.cbox')?.querySelector('input[data-cb-file], input[type=file][data-secret]')?.click();
+});
+document.addEventListener('change', (e) => {
+  const f = e.target;
+  if (!f.matches?.('.cbox input[data-cb-file]')) return;
+  const box = f.closest('.cbox'), files = [...(f.files || [])];
+  if (box.dataset.cbSecret) { if (files[0]) secretRead(box, files[0]); } else if (box.dataset.drop && files.length) addFiles(box.dataset.drop, files);
+  f.value = '';
+});
+// A secret's file goes into its field in the browser, never uploaded: a text secret takes the file's text, a file
+// secret's input the file itself (as restoreSecretDrafts gives it back), each with the event typing or choosing fires.
+async function secretRead(box, file) {
+  if (box.dataset.cbSecret === 'file') {
+    const el = box.querySelector('input[type=file][data-secret]');
+    if (!el) return;
+    const dt = new DataTransfer();
+    dt.items.add(file);
+    el.files = dt.files;
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    return;
+  }
+  const was = box.querySelector('textarea[data-secret]');
+  if (!was) return;
+  const name = was.dataset.secret, text = await file.text();
+  // a redraw while it was read put a new field in its place
+  const el = was.isConnected ? was : document.querySelector(`textarea[data-secret="${CSS.escape(name)}"]`);
+  if (!el) return;
+  el.value = text;
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+}
+// A paste that carries a file, in a secret's box, is read in; any other paste is the browser's.
+document.addEventListener('paste', (e) => {
+  const box = e.target.closest?.('.cbox[data-cb-secret]');
+  const file = e.clipboardData?.files?.[0];
+  if (!box || !file) return;
+  e.preventDefault();
+  secretRead(box, file);
+});
 // a file secret's box names the file chosen, or None
 document.addEventListener('change', (e) => {
   const f = e.target;
@@ -11356,7 +11403,7 @@ document.addEventListener('click', (e) => {
   const t = TL.open ? TL.threads.find((x) => x.id === TL.open) : null;
   if (e.target.closest('[data-tl-resolve]')) { TL.resolving = true; return void tlDraw(); }
   if (e.target.closest('[data-tl-resolve-cancel]')) { TL.resolving = false; return void tlDraw(); }
-  if (t && e.target.closest('[data-tl-resolve-go]')) return void tlAct('thread-resolve', { id: t.id, outcome: tlEl('tl-outcome')?.value.trim() || undefined });
+  if (t && e.target.closest('[data-tl-resolve-go]')) return void tlResolve(t);
   const accept = t && e.target.closest('[data-tl-accept]');
   if (accept && accept.closest('.tl-addr')) return void tlAct(t.check === 'addressed' ? 'thread-accept-addressed' : 'thread-accept', { id: t.id, at: TL.drawnAt[t.id] });
   if (accept) return void tlAct('thread-accept', { id: t.id, at: t.ready?.at });
@@ -11907,13 +11954,42 @@ const tlOpenWarn = (t) => { const n = t.questions.filter((q) => q.status === 'op
 const tlReady = (t) => `<div class="tl-ready">Ready to resolve: <b>${esc(t.ready.outcome)}</b>${tlOpenWarn(t)}<div class="row-inline"><button type="button" data-tl-accept>Resolve</button><button type="button" class="ghost" data-tl-notyet>Not yet</button></div></div>`;
 // Resolving: an optional line for how it ended.
 const tlResolveForm = (t) => `<div class="tl-ready">${compoundBox({ key: `res:${t.id}`, field: '<textarea id="tl-outcome" rows="1" maxlength="300" placeholder="How it ended, in a line (optional)"></textarea>', button: '<button type="button" data-tl-resolve-go>Resolve</button>' })}${tlOpenWarn(t)}<div class="row-inline"><button type="button" class="ghost" data-tl-resolve-cancel>Cancel</button></div></div>`;
+// The outcome as the server takes it (lineOk: one line, at most 300 bytes): newlines to one space, trimmed, then cut
+// to 300 bytes of UTF-8 at a letter's boundary, so a multi-byte outcome under maxlength is never refused.
+function cutOutcome(s) {
+  const enc = new TextEncoder();
+  let n = 0, out = '';
+  for (const c of String(s ?? '').replace(/[\r\n]+/g, ' ').trim()) {
+    n += enc.encode(c).length;
+    if (n > 300) break;
+    out += c;
+  }
+  return out.trim();
+}
+// Resolve: with files in the box, they go first as the owner's turn (thread-resolve takes none; ruling
+// m-20261130-011910780), and the thread is resolved only once the server took that turn. A refused turn resolves
+// nothing: the form opens again with what was typed and the files.
+async function tlResolve(t) {
+  const key = `res:${t.id}`, typed = tlEl('tl-outcome')?.value ?? '', outcome = cutOutcome(typed);
+  const s = sendable(key);
+  if (s.why) { const err = tlEl('e-tl'); if (err) err.textContent = s.why; return; }
+  if (!s.files.length) return void tlAct('thread-resolve', { id: t.id, outcome: outcome || undefined });
+  const taken = takeAttach(key);
+  const ok = await tlAct('thread-say', { id: t.id, text: outcome || filesWords(s.files.length), files: s.files });
+  if (ok) return void tlAct('thread-resolve', { id: t.id, outcome: outcome || undefined });
+  TL.resolving = true;
+  tlDraw();
+  const f = tlEl('tl-outcome');
+  if (f) f.value = typed;
+  putAttach(key, taken);
+}
 // One request at a time, as a send is: a double click resolves (or says Not yet) once.
 function tlAct(action, body) {
   const err = tlEl('e-tl');
   const t = TL.threads.find((x) => x.id === body.id);
   // Not yet is a turn like any other; resolve, accept and reopen change the thread's status
   const status = { 'thread-resolve': 'resolved', 'thread-accept': 'resolved', 'thread-accept-addressed': 'resolved', 'thread-reopen': 'open' }[action] ?? null;
-  const p = status ? { thread: body.id, real: body.id, status, confirmed: false } : { thread: body.id, real: body.id, turn: tPendingTurn(body.text, new Date().toISOString()), had: t ? tHad(t, body.text) : 0, confirmed: false };
+  const p = status ? { thread: body.id, real: body.id, status, confirmed: false } : { thread: body.id, real: body.id, turn: tPendingTurn(body.text, new Date().toISOString(), body.files), had: t ? tHad(t, body.text) : 0, confirmed: false };
   const wasOpen = TL.open;
   // a thread still being started has no name to act on yet
   if (!t || String(t.id).startsWith('pending-')) return Promise.resolve(false);
@@ -13039,7 +13115,12 @@ document.addEventListener('click', async (ev) => {
   if (over) {
     const id = over.dataset.overruleSend;
     const field = document.querySelector(`textarea[data-overrule="${CSS.escape(id)}"]`);
-    const answer = field?.value ?? '';
+    // the words as one line, as the input sent them; the files taken with them (none while one is uploading or refused)
+    const typed = field?.value ?? '', answer = typed.replace(/[\r\n]+/g, ' ');
+    const s = sendable(`ov:${id}`);
+    if (s.why) { const e = $(`e-${id}`); if (e) e.textContent = s.why; return; }
+    const files = s.files;
+    let taken = null;
     // bound to the question as this page showed it, like every answer
     const seen = (DATA?.ooda?.answered || []).find((x) => x.id === id)?.hash ?? seenHash(id);
     const row = over.closest('.row-inline');
@@ -13047,9 +13128,17 @@ document.addEventListener('click', async (ev) => {
     // the answered card keeps its place; the row says what was sent, and comes back if refused
     press(`q:${id}`, {
       // typed text with no picker: the owner's words alone, never read as a choice
-      build: () => ({ action: 'answer', body: { id, answer, choice: null, ...(seen ? { seen } : {}) } }),
-      apply: () => { if (row) row.innerHTML = `<span class="answered-note"><i class="icon-circle-check" aria-hidden="true"></i> Overruled: <b>${esc(answer)}</b></span><span class="err" id="e-${esc(id)}"></span>`; },
-      restore: () => { const f = document.querySelector(`textarea[data-overrule="${CSS.escape(id)}"]`); if (f) f.value = answer; else if (row && was) row.innerHTML = was; },
+      build: () => ({ action: 'answer', body: { id, answer, choice: null, ...(files.length ? { files } : {}), ...(seen ? { seen } : {}) } }),
+      apply: () => {
+        if (files.length) taken = takeAttach(`ov:${id}`);
+        if (row) row.innerHTML = `<span class="answered-note"><i class="icon-circle-check" aria-hidden="true"></i> Overruled: <b>${esc(answer.trim() || filesWords(files.length))}</b></span><span class="err" id="e-${esc(id)}"></span>`;
+      },
+      restore: () => {
+        const f = document.querySelector(`textarea[data-overrule="${CSS.escape(id)}"]`);
+        if (f) f.value = typed; else if (row && was) row.innerHTML = was;
+        putAttach(`ov:${id}`, taken);
+        taken = null;
+      },
       errId: id,
     });
     return;
@@ -13057,7 +13146,7 @@ document.addEventListener('click', async (ev) => {
   const send = ev.target.closest('[data-correct-send]');
   if (send) {
     const id = send.dataset.correctSend;
-    const reason = document.querySelector(`textarea[data-reason="${id}"]`).value;
+    const typed = document.querySelector(`textarea[data-reason="${id}"]`).value, reason = typed.replace(/[\r\n]+/g, ' ');
     // the Decide feed's forms are keyed dec:<id>, so a call listed in both feeds has two
     // a goal's impact (keyed imp:<id>) goes with the value the owner gives it
     const level = document.querySelector(`select[data-impact="${id}"]`)?.value;
@@ -13068,7 +13157,7 @@ document.addEventListener('click', async (ev) => {
       restore: () => {
         document.querySelectorAll(`[data-correct-sent="${CSS.escape(id)}"]`).forEach((el) => el.remove());
         const f = document.querySelector(`[data-correct-form="${CSS.escape(id)}"]`);
-        if (f) { f.hidden = false; const r = f.querySelector(`textarea[data-reason="${CSS.escape(id)}"]`); if (r) r.value = reason; }
+        if (f) { f.hidden = false; const r = f.querySelector(`textarea[data-reason="${CSS.escape(id)}"]`); if (r) r.value = typed; }
       },
       errId: id,
     });
