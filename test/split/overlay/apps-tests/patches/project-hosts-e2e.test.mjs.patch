@@ -1,0 +1,61 @@
+diff --git a/test/project-hosts-e2e.test.mjs b/test/project-hosts-e2e.test.mjs
+index dbeac92c56e44b3e022575395a2d3c742ecf6664..f582e96193028fd60e5d29a38e912814a77570e3 100644
+--- a/test/project-hosts-e2e.test.mjs
++++ b/test/project-hosts-e2e.test.mjs
+@@ -44,6 +44,16 @@ async function poll(f, what, ms = 60000) {
+   }
+ }
+ const waitFor = (page, expr, what, ms) => poll(() => page.ev(expr), what, ms);
++// kit-1092: the published page's tryAll asks /api/data and posts /api/pane-answer on purpose, and the page's policy
++// refuses both (connect-src). In the tree a CSP violation fails the test (lib/chrome.mjs, kit-986): refusals(page, at)
++// takes each connect-src violation that blocked exactly one of those two at at as it comes (spare), and any other
++// stays and fails as before. seen() is the addresses taken, sorted; done() ends the sparing (the rig's page is shared).
++function refusals(page, at) {
++  const want = new Set([`${at}/api/data`, `${at}/api/pane-answer`]);
++  const seen = new Set();
++  const done = page.spare((v) => { if (v.directive !== 'connect-src' || !want.has(v.blocked)) return false; seen.add(v.blocked); return true; });
++  return { seen: () => [...seen].sort(), done };
++}
+ const waitIn = (page, origin, expr, what, ms) => poll(() => page.evIn(origin, expr), what, ms);
+ const VIRTUAL = { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true };
+ 
+@@ -448,9 +458,14 @@ test("C7 PL-S8: a push's notificationclick selects that project in the open hub"
+ test('C8 PL-S9: a published page opens with no session', CHROME, async (t) => {
+   const r = await rig();
+   const q = await otherBrowser(t, r);
+-  await go(q, `${r.at('alpha')}/hello/`);
+-  await waitFor(q, `document.getElementById('hi')?.textContent === 'hello from the artifact'`, 'the page, signed out');
+-  assert.equal(await q.ev('location.href'), `${r.at('alpha')}/hello/`);
++  const R = refusals(q, r.at('alpha'));
++  try {
++    await go(q, `${r.at('alpha')}/hello/`);
++    await waitFor(q, `document.getElementById('hi')?.textContent === 'hello from the artifact'`, 'the page, signed out');
++    assert.equal(await q.ev('location.href'), `${r.at('alpha')}/hello/`);
++    await poll(() => R.seen().length === 2, 'both of its requests refused by its policy', 5000);
++    assert.deepEqual(R.seen(), [`${r.at('alpha')}/api/data`, `${r.at('alpha')}/api/pane-answer`], 'its policy refused both of its requests');
++  } finally { R.done(); }
+ });
+ 
+ test("C9 PL-S9: signed in, the page as a document is the owner's wrapper, with the viewer at the published version", CHROME, async () => {
+@@ -488,11 +503,16 @@ test("C10b PL-S9: signed in, the gateway's public copy (?plain) is sandboxed: it
+   await go(r.page, `${r.at('alpha')}/`);
+   await waitFor(r.page, `document.title === 'devteam · alpha'`, "alpha's dashboard");
+   await r.page.ev(`localStorage.setItem('e2e-secret', 'the owner')`);
+-  await go(r.page, `${r.at('alpha')}/hello/?plain`);
+-  const first = await waitFor(r.page, `location.search === '?plain' && window.__probe?.[0]`, "the page's script, as the public sees it");
+-  assert.equal(await r.page.ev('location.href'), `${r.at('alpha')}/hello/?plain`, 'not sent to the wrapper');
+-  assert.deepEqual([first.storage, first.parentStorage], ['SecurityError', 'SecurityError'], "it can't read the dashboard's localStorage");
+-  assert.equal(await r.page.ev('self.origin'), 'null', 'its origin is opaque');
++  const R = refusals(r.page, r.at('alpha'));
++  try {
++    await go(r.page, `${r.at('alpha')}/hello/?plain`);
++    const first = await waitFor(r.page, `location.search === '?plain' && window.__probe?.[0]`, "the page's script, as the public sees it");
++    assert.equal(await r.page.ev('location.href'), `${r.at('alpha')}/hello/?plain`, 'not sent to the wrapper');
++    assert.deepEqual([first.storage, first.parentStorage], ['SecurityError', 'SecurityError'], "it can't read the dashboard's localStorage");
++    assert.equal(await r.page.ev('self.origin'), 'null', 'its origin is opaque');
++    await poll(() => R.seen().length === 2, 'both of its requests refused by its policy', 5000);
++    assert.deepEqual(R.seen(), [`${r.at('alpha')}/api/data`, `${r.at('alpha')}/api/pane-answer`], 'its policy refused both of its requests');
++  } finally { R.done(); }
+ });
+ 
+ test("C11 PL-S9: what such a page would send (Origin: null, the owner's cookie) the gateway refuses", CHROME, async () => {

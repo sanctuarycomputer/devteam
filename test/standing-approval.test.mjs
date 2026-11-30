@@ -17,6 +17,8 @@ const TDIR = (wt, id) => path.join(wt, 'docs/devteam/project/tickets', id);
 const PLAN = '# plan\n\n## TL;DR\n\n- add the page and its test\n\n## Tasks\n\n- T1 page\n';
 const finding = (sev, disp) => `| F1 | ${sev} | spec §2 | spec.md | defect: the edge is missing | ${disp} |\n`;
 const NO_PANE = 'no-such-session:0';
+// the spec and plan reviewer's word that it found no one-way door the ticket doesn't list (quality.md §3)
+const DOORS = "- One-way doors: none beyond the ticket's\n\n";
 
 function setup(name) {
   const F = threadsFixture(name);
@@ -26,8 +28,8 @@ function setup(name) {
   const branch = (id) => { const wt = path.join(F.base, `wt-${id}`); F.g(['worktree', 'add', '-q', '-b', `ticket/${id}`, wt, 'origin/main'], F.old); return wt; };
   const commit = (wt, msg) => { F.g(['add', '-A'], wt); F.g(['commit', '-qm', msg], wt); return F.g(['rev-parse', 'HEAD'], wt); };
   // a review record of a stage at a commit: its findings (body), its verdict, lines above the verdict (extra)
-  const record = (id, wt, stage, at, { pass = 1, body = '', reviewer = 'reviewer-a', verdict = 'APPROVE', extra = '' } = {}) => {
-    const text = review(reviewer, at).replace('|---|---|---|---|---|---|\n', `|---|---|---|---|---|---|\n${body}`).replace('Verdict: APPROVE', `${extra}Verdict: ${verdict}`);
+  const record = (id, wt, stage, at, { pass = 1, body = '', reviewer = 'reviewer-a', verdict = 'APPROVE', extra = '', doors = DOORS } = {}) => {
+    const text = review(reviewer, at).replace('|---|---|---|---|---|---|\n', `|---|---|---|---|---|---|\n${body}`).replace('Verdict: APPROVE', `${doors}${extra}Verdict: ${verdict}`);
     write(path.join(TDIR(wt, id), `reviews/${stage}-${pass}.md`), text);
     commit(wt, `${id}: ${stage} review ${pass}`);
   };
@@ -38,14 +40,16 @@ function setup(name) {
     if (!none) record(id, wt, stage, at, how);
     return at;
   };
+  // a wait ran just now (it marks run/standing-wait each cycle), so send may leave a request to it
+  const waitRan = () => write(path.join(F.old, 'docs/devteam/run/standing-wait'), `${new Date().toISOString()}\n`);
   // the worker's send, as its own process makes it: what it printed, and the message id
-  const send = (id, text, kind = 'review-request', pane = NO_PANE) => { const r = F.run(F.old, ['send', 'supervisor', text, '--kind', kind], { DEVTEAM_TICKET: id, DEVTEAM_SUPERVISOR: pane }); assert.equal(r.status, 0, r.err); return { id: r.out.trim(), err: r.err }; };
+  const send = (id, text, kind = 'review-request', pane = NO_PANE, { wait = true } = {}) => { if (wait) waitRan(); const r = F.run(F.old, ['send', 'supervisor', text, '--kind', kind], { DEVTEAM_TICKET: id, DEVTEAM_SUPERVISOR: pane }); assert.equal(r.status, 0, r.err); return { id: r.out.trim(), err: r.err, why: r.err.match(/not the standing approval's: (.*)$/m)?.[1] ?? null }; };
   const ask = (id, pane = NO_PANE) => send(id, `${id}: reviewed, please approve`, 'review-request', pane).id;
   const sweep = (env = {}) => JSON.parse(F.sup(['standing-approvals', '--json'], env));
   const acts = (id, cls) => JSON.parse(F.sup(['log', '--type', 'act', '--json'])).filter((a) => a.class === cls && (a.refs ?? [])[0] === id);
   const open = () => JSON.parse(F.sup(['messages', '--open', '--to', 'supervisor', '--json']));
   const stamp = () => { const at = new Date(Date.now() - 60000).toISOString(); return `${at.slice(0, 10).replace(/-/g, '')}-${at.slice(11, 23).replace(/[:.]/g, '')}`; };
-  return { F, add, branch, commit, record, reviewed, send, ask, sweep, acts, open, stamp };
+  return { F, add, branch, commit, record, reviewed, send, ask, sweep, acts, open, stamp, waitRan };
 }
 
 test('a risk normal ticket: the kit logs approve-spec, then approve-plan, as the standing approval, once each', () => {
@@ -56,16 +60,17 @@ test('a risk normal ticket: the kit logs approve-spec, then approve-plan, as the
     const wt = S.branch(id);
     // pass 1 raised an Important finding the author marks fixed: not the kit's to settle, whatever the cell says
     S.reviewed(id, wt, 'spec', { body: finding('Important', 'fixed in the next commit') });
-    const first = S.ask(id);
-    const r1 = S.sweep();
-    assert.deepEqual(r1.approved, [], JSON.stringify(r1));
-    assert.match(r1.left.find((l) => l.message === first)?.why ?? '', /spec-1\.md raised Important F1: a fresh pass decides it/);
+    const sent = S.send(id, `${id}: reviewed, please approve`);
+    const first = sent.id;
+    // send says so, and types it into the supervisor's pane: the supervisor's, never the sweep's
+    assert.match(sent.why ?? '', /spec-1\.md raised F1 \(Important\): a fresh pass decides it/, sent.err);
+    assert.deepEqual(S.sweep(), { approved: [], left: [] });
     // the author fixes the spec, and pass 2, the cold confirm, approves at the new head with nothing blocking
     write(path.join(TDIR(wt, id), 'spec.md'), `# spec\n\n${id}\n\nthe edge, handled\n`);
     const fixed = S.commit(wt, `${id}: spec fix`);
     S.record(id, wt, 'spec', fixed, { pass: 2, reviewer: 'reviewer-b', body: '| F1 | Minor | spec §3 | spec.md | other: a word | wont-fix |\n' });
-    // the request the kit left is the supervisor's now: no later sweep judges it again
-    assert.deepEqual(S.sweep(), { approved: [], left: [] }, 'a left request is judged once');
+    // the typed request is the supervisor's still: no later sweep judges it, even with its blocker gone
+    assert.deepEqual(S.sweep(), { approved: [], left: [] }, 'a typed request is never judged');
     const req = S.ask(id);
     const r = S.sweep();
     // the new request is answered, and its approval settles the first too
@@ -105,7 +110,9 @@ test('each guard leaves the request for the supervisor, and one failed check lea
       ['web-11-high', { risk: 'high' }, {}, null, /risk high/],
       ['web-12-door', { one_way_doors: ['drops the old table'] }, {}, null, /one-way doors/],
       ['web-13-contract', { contracts: { provides: ['page-api'] } }, {}, null, /contract/],
-      ['web-14-finding', {}, { body: finding('Important', '') }, null, /raised Important F1/],
+      ['web-14-finding', {}, { body: finding('Important', '') }, null, /raised F1 \(Important\)/],
+      ['web-34-bold', {}, { body: finding('**Important**', '') }, null, /raised F1 \(\*\*Important\*\*\)/],
+      ['web-33-no-door-line', {}, { doors: '' }, null, /spec-1\.md has no "- One-way doors: none beyond the ticket's" line/],
       ['web-15-stale', {}, { stale: true }, null, /does not hold/],
       ['web-16-unsure', { size: 'M' }, {}, null, /uncertainty high/],
       ['web-17-changes', {}, { verdict: 'CHANGES' }, null, /spec-1\.md is no named APPROVE/],
@@ -123,6 +130,7 @@ test('each guard leaves the request for the supervisor, and one failed check lea
       // the author overruled pass 1's Important finding, and pass 2 approved with nothing blocking: still the supervisor's read
       ['web-32-overruled', {}, { body: finding('Important', 'wrong: the reviewer misread §2') }, (id, wt) => S.record(id, wt, 'spec', S.F.g(['rev-parse', 'HEAD'], wt), { pass: 2, reviewer: 'reviewer-b' }), /spec-1\.md F1 is wrong: the author overruled a blocking finding/],
     ];
+    const sent = new Map(); // each request as send saw it: why it typed it, or none (left to the wait)
     for (const [id, extra, how, before] of cases) {
       S.add(id, extra);
       const wt = S.branch(id);
@@ -130,8 +138,7 @@ test('each guard leaves the request for the supervisor, and one failed check lea
       // the spec changed after its review: the verdict is no longer at this head
       if (how.stale) { write(path.join(TDIR(wt, id), 'spec.md'), '# spec\n\nchanged after the review\n'); S.commit(wt, `${id}: spec edit`); }
       before?.(id, wt);
-      if (id === 'web-24-page') S.send(id, `review ready: docs/devteam/project/tickets/${id}/page.html at ticket/${id}; which layout`);
-      else S.ask(id);
+      sent.set(id, S.send(id, id === 'web-24-page' ? `review ready: docs/devteam/project/tickets/${id}/page.html at ticket/${id}; which layout` : `${id}: reviewed, please approve`));
     }
     // a plan asked for before the spec is approved: the kit judges the spec, and approves no plan
     const early = 'web-28-plan-first';
@@ -139,7 +146,7 @@ test('each guard leaves the request for the supervisor, and one failed check lea
     const wtEarly = S.branch(early);
     S.reviewed(early, wtEarly, 'spec', { none: true });
     S.reviewed(early, wtEarly, 'plan');
-    S.ask(early);
+    sent.set(early, S.send(early, `${early}: reviewed, please approve`));
     // a plan with no TL;DR, its spec approved by the supervisor
     const bare = 'web-29-no-tldr';
     S.add(bare);
@@ -147,17 +154,28 @@ test('each guard leaves the request for the supervisor, and one failed check lea
     S.reviewed(bare, wtBare, 'spec');
     S.F.sup(['act', '--class', 'approve-spec', '--refs', bare, '--', 'read the whole spec']);
     S.reviewed(bare, wtBare, 'plan', { text: '# plan\n\n## Tasks\n\n- T1 page\n' });
-    S.ask(bare);
+    sent.set(bare, S.send(bare, `${bare}: reviewed, please approve`));
+    // an eligible ticket whose request was sent with no wait running: typed into the pane, so the supervisor's, never judged
+    const nowait = 'web-35-nowait';
+    S.add(nowait);
+    S.reviewed(nowait, S.branch(nowait), 'spec');
+    fs.rmSync(path.join(S.F.old, 'docs/devteam/run/standing-wait'), { force: true });
+    const typed = S.send(nowait, `${nowait}: reviewed, please approve`, 'review-request', NO_PANE, { wait: false });
+    assert.match(typed.why ?? '', /no wait is running to judge it/, 'with no wait running, send types it');
     // and an eligible ticket asked after the one whose check dies is still approved
     const after = 'web-30-after';
     S.add(after);
     S.reviewed(after, S.branch(after), 'spec');
     S.ask(after);
-    const r = S.sweep({ DEVTEAM_TEST_STANDING_DIE: 'web-27-dies' });
+    const r = S.sweep({ DEVTEAM_TEST: '1', DEVTEAM_TEST_STANDING_DIE: 'web-27-dies' });
+    assert.ok(!r.left.some((l) => l.ticket === nowait) && !r.approved.some((a) => a.ticket === nowait), `a typed request is not judged: ${JSON.stringify(r)}`);
+    assert.ok(S.open().some((m) => m.id === typed.id), 'it stays open for the supervisor');
     // every case's outcome, so a broken guard names its case (and a mutation check names each one)
     const wrong = [];
     for (const [id, , , , why] of [...cases, [early, , , , /no spec review/], [bare, , , , /the plan .*TL;DR/]]) {
-      const said = r.left.find((l) => l.ticket === id)?.why ?? '(not judged)';
+      // the guard speaks at send (the request typed, and never judged after) or, for one that passed
+      // then and failed in the sweep (the check that dies), in the sweep's left
+      const said = sent.get(id)?.why ?? r.left.find((l) => l.ticket === id)?.why ?? '(not judged)';
       if (!why.test(said)) wrong.push(`${id}: left for "${said}", expected ${why}`);
       if (S.acts(id, 'approve-spec').length + S.acts(id, 'approve-plan').length !== (id === bare ? 1 : 0)) wrong.push(`${id}: approved`);
       if (!S.open().some((m) => m.created_by === id && m.kind === 'review-request')) wrong.push(`${id}: its request is not open for the supervisor`);
@@ -181,20 +199,63 @@ test('a class the owner put on the ladder, and a parked goal, are left for the s
     const id = 'web-41-ladder';
     S.add(id);
     S.reviewed(id, S.branch(id), 'spec');
-    S.ask(id);
-    const r = S.sweep();
-    assert.deepEqual(r.approved, []);
-    assert.match(r.left.find((l) => l.ticket === id)?.why ?? '', /approve-spec is on the ladder/);
+    assert.match(S.send(id, `${id}: reviewed, please approve`).why ?? '', /approve-spec is on the ladder/);
+    assert.deepEqual(S.sweep(), { approved: [], left: [] });
     // the ladder back as it was, and the ticket's goal parked: still the supervisor's
     fs.writeFileSync(c, text);
     S.F.ok(S.F.old, ['goal', 'hold', S.F.goal, 'park', '--owner', '--reason', 'later']);
     const parked = 'web-42-parked';
     S.add(parked);
     S.reviewed(parked, S.branch(parked), 'spec');
-    S.ask(parked);
-    const r2 = S.sweep();
-    assert.deepEqual(r2.approved, []);
-    assert.match(r2.left.find((l) => l.ticket === parked)?.why ?? '', /its goal or the fleet is parked/);
+    assert.match(S.send(parked, `${parked}: reviewed, please approve`).why ?? '', /its goal or the fleet is parked/);
+    assert.deepEqual(S.sweep(), { approved: [], left: [] });
+  } finally { S.F.done(); }
+});
+
+test("a request the supervisor holds stays its: typed, sent back, or under the owner's rule", () => {
+  const S = setup('standing-held');
+  try {
+    // (A) a blocked message open, then the request: typed into the pane, so the supervisor's; once
+    // the supervisor answers the blocked message, the sweep still doesn't approve under it
+    const a = 'web-51-blocked';
+    S.add(a);
+    S.reviewed(a, S.branch(a), 'spec');
+    const blocked = S.send(a, 'blocked on the vendor key', 'blocked');
+    const reqA = S.send(a, `${a}: reviewed, please approve`);
+    assert.match(reqA.why ?? '', /its blocked message m-\S+ is open/, 'typed while its blocked message is open');
+    S.F.sup(['send', a, 'use the test key', '--kind', 'ruling', '--re', blocked.id], { DEVTEAM_SUPERVISOR: NO_PANE });
+    // (B) a request sent before its review is committed is typed; the record lands after
+    const b = 'web-52-early';
+    S.add(b);
+    const wtB = S.branch(b);
+    const at = S.reviewed(b, wtB, 'spec', { none: true });
+    const reqB = S.send(b, `${b}: reviewed, please approve`);
+    assert.match(reqB.why ?? '', /no spec review/, 'typed while it has no review');
+    S.record(b, wtB, 'spec', at);
+    const r = S.sweep();
+    assert.deepEqual(r, { approved: [], left: [] }, 'a typed request is never judged');
+    assert.equal(S.acts(a, 'approve-spec').length + S.acts(b, 'approve-spec').length, 0);
+    // a new request, sent with nothing in the way, is the kit's again
+    S.ask(b);
+    assert.deepEqual(S.sweep().approved.map((x) => x.ticket), [b]);
+    // (C) the supervisor sent the spec back: the next request is its, to see whether its objection was met
+    const c = 'web-53-sent-back';
+    S.add(c);
+    const wtC = S.branch(c);
+    S.reviewed(c, wtC, 'spec', { body: finding('Important', '') });
+    const first = S.ask(c);
+    S.F.sup(['send', c, 'the edge in §2 is missing; send it back after a fresh pass', '--kind', 'ruling', '--re', first], { DEVTEAM_SUPERVISOR: NO_PANE });
+    write(path.join(TDIR(wtC, c), 'spec.md'), `# spec\n\n${c}\n\nthe edge, handled\n`);
+    S.record(c, wtC, 'spec', S.commit(wtC, `${c}: spec fix`), { pass: 2, reviewer: 'reviewer-b' });
+    assert.match(S.send(c, `${c}: fixed, please approve`).why ?? '', new RegExp(`you answered its request ${first} without approving`));
+    assert.deepEqual(S.sweep(), { approved: [], left: [] });
+    // (D) an owner's standing rule scoped to the class: the supervisor's to apply
+    S.F.ok(S.F.old, ['knowledge', 'add', '--kind', 'preference', '--statement', 'Read every spec yourself', '--scope', 'class:approve-spec', '--owner']);
+    const d = 'web-54-rule';
+    S.add(d);
+    S.reviewed(d, S.branch(d), 'spec');
+    assert.match(S.send(d, `${d}: reviewed, please approve`).why ?? '', /the owner's rule k-\S+ speaks to approve-spec/);
+    assert.deepEqual(S.sweep(), { approved: [], left: [] });
   } finally { S.F.done(); }
 });
 
@@ -218,10 +279,12 @@ test("send keeps a request the kit can approve out of the supervisor's pane, and
   for (const f of highs()) S.F.sup(['ack', f.kind, f.subject, '--reason', 'test']);
   // the supervisor answers the typed one (here: holds it for its own read), so it wakes no wait below
   S.F.sup(['send', high, 'I read the whole spec first', '--kind', 'ruling', '--re', typedReq], { DEVTEAM_SUPERVISOR: NO_PANE });
-  const w = startWait({ F: S.F, DT: path.join(S.F.old, 'docs/devteam/scripts/devteam.mjs') }, { DEVTEAM_SUPERVISOR: pane.target, DEVTEAM_TEST_STANDING_DIE: 'web-23-later' }, 3);
+  // no mark but the wait's own from here: the sends below rely on the running wait's
+  fs.rmSync(path.join(S.F.old, 'docs/devteam/run/standing-wait'), { force: true });
+  const w = startWait({ F: S.F, DT: path.join(S.F.old, 'docs/devteam/scripts/devteam.mjs') }, { DEVTEAM_SUPERVISOR: pane.target, DEVTEAM_TEST: '1', DEVTEAM_TEST_STANDING_DIE: 'web-23-later' }, 3);
   try {
     await until(() => w.lines().length > 0 || w.child.exitCode !== null, 'a first snapshot');
-    const sent = S.send(id, `${id}: reviewed, please approve`, 'review-request', pane.target);
+    const sent = S.send(id, `${id}: reviewed, please approve`, 'review-request', pane.target, { wait: false });
     assert.match(sent.err, /logged for the supervisor's wait, not typed into its pane/, 'send says it did not type it');
     await until(() => S.acts(id, 'approve-spec').length > 0 || w.child.exitCode !== null, 'the standing approval');
     assert.equal(S.acts(id, 'approve-spec')[0]?.standing, true, `${w.out()}${w.err()}`);
@@ -237,7 +300,7 @@ test("send keeps a request the kit can approve out of the supervisor's pane, and
     const later = 'web-23-later';
     S.add(later);
     S.reviewed(later, S.branch(later), 'spec');
-    const quiet = S.send(later, `${later}: reviewed, please approve`, 'review-request', pane.target);
+    const quiet = S.send(later, `${later}: reviewed, please approve`, 'review-request', pane.target, { wait: false });
     assert.match(quiet.err, /not typed into its pane/);
     await until(() => w.out().includes(quiet.id) || w.child.exitCode !== null, 'the left request reported');
     if (w.child.exitCode !== null) await w.done;
