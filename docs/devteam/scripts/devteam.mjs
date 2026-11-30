@@ -17310,7 +17310,8 @@ function cmdAct() {
 // which needs the supervisor's own read, approve-spec and approve-plan are the review's verdict and
 // the author's dispositions, which the kit can check as well as the supervisor can. So the kit logs
 // them, as the supervisor's, from the supervisor's own wait, once the worker asks (a review-request)
-// and the latest review of that stage approves at the head with every blocking finding answered.
+// and the latest review of that stage approves at the head and raised no blocking finding (one
+// that did waits for the cold confirm's pass), every earlier pass's blocking finding dispositioned.
 // Anything else stays the supervisor's own approval: risk high, uncertainty high (unset reads high
 // unless size S, planning.md), a one-way door (a goal-level door is cited on a door ticket only), a
 // contract provided or consumed, a held ticket, a trial's lighter ticket (no stage review: the
@@ -17324,6 +17325,8 @@ function standingApprovalGap(id, cls) {
   if (approvalOf(id, cls)) return `${cls} is logged already`;
   if (cls === 'approve-plan' && !approvalOf(id, 'approve-spec')) return 'its spec is not approved yet';
   if (t.superseded_by || mergeShaFor(id) || isHeld(t)) return 'superseded, merged or held';
+  // a held goal or a parked fleet is the owner's or the supervisor's pause: nothing moves on by itself
+  if (ticketMode(t) !== 'run') return `its goal or the fleet is ${holdWords(ticketMode(t))}`;
   if (t.risk !== 'normal') return `risk ${t.risk ?? 'unset'}`;
   if ((t.uncertainty ?? (t.size === 'S' ? 'low' : 'high')) === 'high') return 'uncertainty high';
   if ((t.one_way_doors ?? []).length) return 'it lists one-way doors';
@@ -17345,31 +17348,82 @@ function standingApprovalGap(id, cls) {
   const dir = `${R.projectRel}/tickets/${id}/reviews/`;
   for (const r of latest) {
     if (r.verdict !== 'APPROVE' || !r.shaValid || !r.reviewer) return `${r.file} is no named APPROVE`;
+    // never the author (quality.md §3): a record that names the ticket's own session is its own verdict
+    if (r.reviewer.trim().toLowerCase() === id.toLowerCase()) return `${r.file}'s reviewer is the ticket itself`;
     if (r.doors.length || r.doorPicks.length) return `${r.file} cites a one-way door`;
     if (!verdictHolds(r.sha, head, dir, R)) return `${r.file}'s verdict does not hold at ${head.slice(0, 12)}`;
+    // A pass that raised a Critical or Important finding is settled by a fresh pass, the cold
+    // confirm (quality.md §3 Passes), never by the author's disposition alone: "fixed" is a cell the
+    // author fills without changing anything, and the verdict still holds then.
+    const raised = r.findings.find((f) => blocking(f.severity));
+    if (raised) return `${r.file} raised ${raised.severity} ${raised.id}: a fresh pass decides it (the cold confirm), or you do`;
   }
   for (const r of records) for (const f of r.findings) if (f.cells || (blocking(f.severity) && !disposed(f.disposition))) return `${r.file} ${f.id} has no disposition`;
+  // the author overruling a blocking finding (wrong, wont-fix) is a dissent the supervisor reads,
+  // whatever a later pass said: a cold confirm reads the diff, not the argument (quality.md §3)
+  for (const r of records) for (const f of r.findings) if (blocking(f.severity) && !/^fixed/i.test(f.disposition ?? '')) return `${r.file} ${f.id} is ${String(f.disposition).split(/[\s:;,.]/)[0]}: the author overruled a blocking finding`;
   return null;
 }
+// A ticket's review-request, as the standing approval reads it: { cls, why }, why null when the kit
+// can log cls for it. Beyond standingApprovalGap, the request has to be the spec or plan ask: an
+// owner review page ("review ready: …", worker.md) asks the supervisor to ask the owner. And the
+// ticket has nothing else open with the supervisor or the owner (a blocked or design-change message,
+// an owner question about it): the supervisor reads those beside the request, and may rule
+// differently on the spec once it does. m: the request, or at send time the line about to be logged.
+function standingAsk(m) {
+  const id = m.created_by;
+  // Tests only: this ticket's check dies, as a link repo's missing checkout would (guarded)
+  if (process.env.DEVTEAM_TEST_STANDING_DIE === id) die(`the check died (test, ${id})`);
+  if (/^\s*review ready\b/i.test(String(m.text ?? ''))) return { cls: null, why: 'an owner review page (review ready): yours to ask the owner' };
+  const cls = ['approve-spec', 'approve-plan'].find((c) => !approvalOf(id, c)) ?? null;
+  if (!cls) return { cls, why: 'both approved' };
+  const replied = handledMessages();
+  const other = logObjects('message').find((x) => x.created_by === id && x.to === 'supervisor' && ['blocked', 'design-change'].includes(x.kind) && !replied.has(x.id) && !settledByLanding(x));
+  if (other) return { cls, why: `its ${other.kind} message ${other.id} is open` };
+  const q = questions().find((x) => x.status === 'open' && (x.ticket === id || (x.blocks ?? []).includes(id)));
+  if (q) return { cls, why: `the owner's question ${q.id} about it is open` };
+  return { cls, why: standingApprovalGap(id, cls) };
+}
+// fn's value, or why it could not give one: a throw, or a die inside it (a link repo's checkout
+// missing), is the answer for that one call and never ends the run; its words come back, unprinted.
+function guarded(fn) {
+  const { exit } = process;
+  const write = process.stderr.write;
+  let said = '';
+  process.stderr.write = (c) => { said += String(c); return true; };
+  process.exit = (code) => { throw new Error(said.trim().split('\n').pop()?.replace(/^devteam: /, '') || `stopped with exit ${code}`); };
+  try { return { value: fn() }; } catch (e) { return { error: e?.message ?? String(e) }; } finally { process.exit = exit; process.stderr.write = write; }
+}
 // standing-approvals: wait runs it when a ticket's review-request is open; it logs each approval the
-// kit can make (above) and tells the worker, citing the request, so the request is answered and
-// never wakes the supervisor. A request it can't approve is left as it was, for the supervisor.
+// kit can make (above) and tells the worker, citing the request, so the request is answered without
+// a supervisor turn (send logged it without typing it into the supervisor's pane). A request it
+// can't approve is left as it was, and wait reports it to the supervisor in the same cycle.
 function cmdStandingApprovals() {
   supervisorOnly('standing-approvals');
   const replied = handledMessages();
-  const asks = logObjects('message').filter((m) => m.to === 'supervisor' && m.kind === 'review-request' && writerClass(m.created_by) === 'ticket' && !replied.has(m.id) && !settledByLanding(m)).sort(byTime);
+  // A request the kit left once is the supervisor's from then on, so no later sweep (the next wait's,
+  // or one by hand) approves under a supervisor already reading it: their ids are kept in the run dir.
+  const leftFile = path.join(runDir, 'standing-left.json');
+  let judged = [];
+  try { judged = JSON.parse(fs.readFileSync(leftFile, 'utf8')); } catch {}
+  if (!Array.isArray(judged)) judged = [];
+  const asks = logObjects('message').filter((m) => m.to === 'supervisor' && m.kind === 'review-request' && writerClass(m.created_by) === 'ticket' && !replied.has(m.id) && !settledByLanding(m) && !judged.includes(m.id)).sort(byTime);
   const done = [];
   const left = [];
   for (const m of asks) {
     const id = m.created_by;
-    const cls = ['approve-spec', 'approve-plan'].find((c) => !approvalOf(id, c));
-    const why = cls ? standingApprovalGap(id, cls) : 'both approved';
-    if (why) { left.push({ message: m.id, ticket: id, class: cls ?? null, why }); continue; }
+    // an earlier request of the ticket's, answered in this sweep, settled this one too
+    if (done.some((d) => d.ticket === id)) continue;
+    // one request whose check fails is left with why; the ones after it are still judged
+    const g = guarded(() => standingAsk(m));
+    const { cls = null, why = null } = g.value ?? { why: `the check failed: ${g.error}` };
+    if (why) { left.push({ message: m.id, ticket: id, class: cls, why }); continue; }
     const stage = STANDING_STAGE[cls];
-    const line = appendLog({ type: 'act', class: cls, what: `standing approval: the latest ${stage} review approves at the head and every blocking finding is dispositioned (risk normal, no door, no contract)`, refs: [id], reversible: true, standing: true }, 'supervisor');
+    const line = appendLog({ type: 'act', class: cls, what: `standing approval: the latest ${stage} review approves at the head and raised no blocking finding, and every earlier one is dispositioned (risk normal, no door, no contract)`, refs: [id], reversible: true, standing: true }, 'supervisor');
     sendLine({ to: id, kind: 'info', re: m.id, from: 'supervisor', text: `${cls} logged as the supervisor's standing approval (${line.id}): go on${cls === 'approve-spec' ? ' to the plan' : ' to the build'}. Anything else you asked in that request, send again as its own message.` });
     done.push({ act: line.id, ticket: id, class: cls, message: m.id });
   }
+  if (left.length) { try { fs.mkdirSync(runDir, { recursive: true }); fs.writeFileSync(leftFile, JSON.stringify([...judged, ...left.map((l) => l.message)].slice(-1000))); } catch (e) { warn(`the requests left were not kept, so a later sweep may judge them again: ${e.message}`); } }
   if (flags.json) return json({ approved: done, left });
   for (const d of done) out(`${d.ticket}: ${d.class} ${d.act} (standing approval, re ${d.message})`);
   for (const l of left) out(`${l.ticket}: left for you (${l.why})`);
@@ -32759,13 +32813,21 @@ function cmdSend() {
     if (session && boundWriter(t.subject) !== from) die("this thread isn't about your work; hand over only in a thread about your ticket or plan");
   }
   if (re && logGet(re)?.type !== 'message') warn(`--re ${re} matches no logged message`);
-  out(sendLine({ to, kind, text, re, sha, from, ticket: flagStr('ticket') ?? (from === 'owner' ? null : currentTicketId()), thread }).id);
+  // A ticket's review-request the supervisor's standing approval can settle is logged and not typed
+  // into the supervisor's pane: a typed line starts a supervisor turn, for an approval its wait logs
+  // in seconds (standing-approvals). One it can't settle, or whose check fails here, is typed as
+  // ever; and wait reports any request the kit leaves, so the supervisor sees that one in time.
+  const quiet = to === 'supervisor' && kind === 'review-request' && writerClass(from) === 'ticket' && guarded(() => standingAsk({ created_by: from, text })).value?.why === null;
+  const line = sendLine({ to, kind, text, re, sha, from, ticket: flagStr('ticket') ?? (from === 'owner' ? null : currentTicketId()), thread, type: !quiet });
+  if (quiet) process.stderr.write(`devteam: ${line.id} logged for the supervisor's wait, not typed into its pane: the standing approval can settle it (quality.md §3); you are told when it is logged\n`);
+  out(line.id);
 }
 // Log one message and type it into the recipient's pane. The log is the record; the pane is
 // delivery. A recipient whose pane is gone catches up with `messages`.
 // report: an object a caller passes to learn what was typed (typeInto's answer; false when no pane took
 // it) and the line itself.
-function sendLine({ to, kind, text, re = null, sha = null, from, ticket = null, thread = null }, report = null) {
+// type: false logs the line without typing it (a review-request the standing approval settles, cmdSend).
+function sendLine({ to, kind, text, re = null, sha = null, from, ticket = null, thread = null, type = true }, report = null) {
   const target = to === 'supervisor' ? supervisorTarget() : tmuxTarget(to);
   const resolved = resolvePane(target);
   const { target: exact } = resolved;
@@ -32776,6 +32838,7 @@ function sendLine({ to, kind, text, re = null, sha = null, from, ticket = null, 
   // thread only on a handoff's line, so every other message's line is as before
   const line = appendLog({ type: 'message', to, kind, text, re, sha, ticket: ticket ?? (tickets().has(to) ? to : null), ...(thread ? { thread } : {}) }, from);
   const said = `[devteam ${kind} ${line.id} from ${from}${re ? ` re ${re}` : ''}${sha ? ` @ ${sha}` : ''}] ${text}`;
+  if (!type) { if (report) Object.assign(report, { typed: false, line: said }); return line; }
   const typed = problem ? false : typeInto(exact, said);
   if (report) Object.assign(report, { typed, line: said });
   if (!typed) warn(`${line.id} recorded but not delivered to "${to}": ${problem ?? `could not type into ${exact}`}; it shows in their \`messages\``);
@@ -39921,8 +39984,8 @@ function cmdWait() {
       const owner = ls.filter((l) => !responders(l) && !noted(l)).map((l) => ({ k: l.id, at: Date.parse(l.at) }));
       lastObjects = objects;
       // A ticket's open review-request the kit can answer with the supervisor's standing approval
-      // (standingApprovalGap) is answered before the messages read, so it never wakes the
-      // supervisor. Each request is judged once a wait: one the kit leaves is the supervisor's.
+      // (standingAsk) is answered before the messages read, so it never wakes the supervisor (send
+      // did not type it). Each request is judged once a wait: one the kit leaves is reported below.
       const replied = handledMessages(objects);
       const asks = [...objects.values()].filter((o) => o.type === 'message' && o.kind === 'review-request' && o.to === 'supervisor' && writerClass(o.created_by ?? o.by ?? '') === 'ticket' && !judged.has(o.id) && !replied.has(o.id) && !settledByLanding(o, objects));
       if (asks.length) { for (const a of asks) judged.add(a.id); sub(['standing-approvals', '--json']); }
@@ -45114,7 +45177,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   decide --class c [--scope s] [--approved qid|kid] [--options a b] [--rationale r] [--confidence 0-1] [--refs ids] [--irreversible] -- "<what>"   a judgment call and the trust it rests on; prints d-…
   act --decision d-… -- "<what>"   carry out a decision (merge, ticket, withdraw, goal hold, worker, planner, fleet and link take --decision too)
   act --class c [--scope s] [--approved qid|kid] [--refs ids] [--irreversible] [--repo <link>] -- "<what>"   an act that is its own decision; --repo names the repo a release, staging or production act was in
-  standing-approvals [--json]   supervisor (wait runs it): log approve-spec or approve-plan as your standing approval on each open review-request whose ticket is risk normal with no door or contract, and whose latest stage review approves at the head with its findings dispositioned (quality.md §3); the rest are left for you
+  standing-approvals [--json]   supervisor (wait runs it): log approve-spec or approve-plan as your standing approval on each open review-request whose ticket is risk normal with no door or contract, and whose latest stage review approves at the head and raised no Critical or Important finding (quality.md §3); the rest are left for you, and wait reports them
   decisions [--who owner|supervisor] [--class c] [--corrected] [--tail n] [--json]   every call, who made it and under what
   correct <decision-or-act-id> --reason r [--severity n]   (owner; --retro for the supervisor) | correct <id> --from-turn <u-id> --said "<whole clauses>" [--at <n>] | correct <id> --from-chat --said "<owner's words>"   (supervisor, the owner's correction) | repair <id> --how undo|fix-ticket|none
   correct <goal-impact d-id> --reason r --impact 1-4   (owner) give the goal's impact yourself; it stands until you give another
