@@ -793,8 +793,9 @@ const SETTINGS_DEFAULTS = {
   ignored_checks: [],
   // Spend is measured from the agent harnesses' own session logs (built in: claude-code, codex);
   // usage_command adds any other harness (it prints usage records, see spend in the script); and
-  // model_prices ($ per million tokens: input, output, cache_read, cache_write) prices models the
-  // kit has no price for, or overrides one (a discount, a gateway). All three are the owner's.
+  // model_prices ($ per million tokens: input, output, cache_read, cache_write; fast_multiple for
+  // fast-mode responses) prices models the kit has no price for, or overrides one (a discount, a
+  // gateway). All three are the owner's.
   usage_sources: ['claude-code', 'codex'],
   usage_command: null,
   model_prices: {},
@@ -892,7 +893,7 @@ const SETTINGS_WORDS = Object.freeze({
   agent_command: ['Agents and sessions', 'Agent command', 'what starts each worker, planner and the supervisor', 'hidden'],
   responder: ['Agents and sessions', 'Thread responder', 'a quick session that answers your thread messages at once; off sends them all to the supervisor', 'value'],
   session_threads: ['Agents and sessions', 'Threads to sessions', "a thread about a live worker's or planner's work goes straight to it; off sends those to the responder", 'value'],
-  responder_command: ['Agents and sessions', 'Responder command', 'what starts the thread responder; unset means the agent command, in Claude Code\'s fast mode', 'hidden'],
+  responder_command: ['Agents and sessions', 'Responder command', 'what starts the thread responder; unset means the agent command, in Claude Code\'s fast mode (dearer per token; set this to the agent command for standard speed)', 'hidden'],
   resume_command: ['Agents and sessions', 'Resume command', 'what brings a stopped session back on its own conversation', 'hidden'],
   agent_trust_command: ['Agents and sessions', 'Folder-trust answer', 'a command run before each agent starts so it trusts its worktree; empty runs nothing', 'hidden'],
   worker_denied_commands: ['Agents and sessions', 'Commands workers may not run', 'patterns refused in every worker and planner', 'value'],
@@ -20083,25 +20084,33 @@ function gateStats(runs) {
 // $ per million tokens: [input, output, cache-read multiple of input]. Cache writes cost 1.25x input
 // (5-minute) or 2x (1-hour). Claude list prices; settings.model_prices overrides or adds models.
 const MODEL_PRICES = {
-  'claude-fable-5-1': [10, 50, 0.025], 'claude-mythos-5-1': [10, 50, 0.025], 'claude-fable-5': [10, 50, 0.1], 'claude-mythos-5': [10, 50, 0.1],
+  'claude-fable-5-2': [8, 40, 0.025], 'claude-mythos-5-2': [8, 40, 0.025], 'claude-fable-5-1': [10, 50, 0.025], 'claude-mythos-5-1': [10, 50, 0.025], 'claude-fable-5': [10, 50, 0.1], 'claude-mythos-5': [10, 50, 0.1],
   'claude-opus-5-5': [4, 20, 0.05], 'claude-opus-5': [5, 25, 0.1], 'claude-opus-4-8': [5, 25, 0.1], 'claude-opus-4-7': [5, 25, 0.1], 'claude-opus-4-6': [5, 25, 0.1],
   'claude-sonnet-5-5': [2, 10, 0.1], 'claude-sonnet-5': [2, 10, 0.1], 'claude-sonnet-4-6': [3, 15, 0.1],
   'claude-haiku-5-5': [0.1, 0.5, 0.1, { over: 100000, input: 0.5, output: 2.5 }], 'claude-haiku-4-5': [1, 5, 0.1],
 };
+// Fast mode (a response whose usage says "speed": "fast") costs a multiple of the standard rates,
+// cache rates included. A model with no multiple here or in its settings.model_prices entry
+// (fast_multiple) is unpriced when fast, so its fast spend is said, not counted at standard rates.
+const FAST_MULTIPLE = { 'claude-fable-5-2': 2, 'claude-mythos-5-2': 2, 'claude-opus-5-5': 2, 'claude-opus-5': 2, 'claude-opus-4-8': 2 };
 const modelKey = (m) => String(m ?? '').toLowerCase().replace(/\[.*$/, '').replace(/^(anthropic\.|us\.anthropic\.)/, '').replace(/[-@]\d{8}$/, '');
-function priceFor(model) {
+const byModelKey = (table, k) => table[k] ?? table[Object.keys(table).filter((x) => k.startsWith(x)).sort((a, b) => b.length - a.length)[0]];
+function priceFor(model, speed) {
   const k = modelKey(model);
   const own = loadSettings().model_prices?.[k] ?? loadSettings().model_prices?.[model];
-  if (own && typeof own.input === 'number' && typeof own.output === 'number') return { input: own.input, output: own.output, read: own.cache_read ?? own.input * 0.1, write: own.cache_write ?? own.input * 1.25, write1h: own.cache_write_1h ?? own.input * 2 };
-  const known = MODEL_PRICES[k] ?? MODEL_PRICES[Object.keys(MODEL_PRICES).filter((x) => k.startsWith(x)).sort((a, b) => b.length - a.length)[0]];
+  const x = speed === 'fast' ? (typeof own?.fast_multiple === 'number' ? own.fast_multiple : byModelKey(FAST_MULTIPLE, k)) : 1;
+  if (!x) return null;
+  const times = (p) => p && Object.fromEntries(Object.entries(p).map(([f, v]) => [f, f === 'over' ? v : f === 'tier' ? times(v) : v * x]));
+  if (own && typeof own.input === 'number' && typeof own.output === 'number') return times({ input: own.input, output: own.output, read: own.cache_read ?? own.input * 0.1, write: own.cache_write ?? own.input * 1.25, write1h: own.cache_write_1h ?? own.input * 2 });
+  const known = byModelKey(MODEL_PRICES, k);
   if (!known) return null;
   const [input, output, rf, tier] = known;
-  return { input, output, read: input * rf, write: input * 1.25, write1h: input * 2, tier: tier && { over: tier.over, input: tier.input, output: tier.output, read: tier.input * rf, write: tier.input * 1.25, write1h: tier.input * 2 } };
+  return times({ input, output, read: input * rf, write: input * 1.25, write1h: input * 2, tier: tier && { over: tier.over, input: tier.input, output: tier.output, read: tier.input * rf, write: tier.input * 1.25, write1h: tier.input * 2 } });
 }
-// One record: [atMs, model, input, output, cacheRead, cacheWrite5m, cacheWrite1h, usd|null].
+// One record: [atMs, model, input, output, cacheRead, cacheWrite5m, cacheWrite1h, usd|null, speed?].
 function recordUsd(r) {
   if (typeof r[7] === 'number') return r[7];
-  let p = priceFor(r[1]);
+  let p = priceFor(r[1], r[8]);
   if (!p) return null;
   if (p.tier && r[2] + r[4] + r[5] + r[6] > p.tier.over) p = p.tier;
   return (r[2] * p.input + r[3] * p.output + r[4] * p.read + r[5] * p.write + r[6] * p.write1h) / 1e6;
@@ -20137,7 +20146,8 @@ function usageCache() {
   // the box's operator only reads, so it parses again next time rather than write a cache
   return { data, save: () => { if (process.env.DEVTEAM_ROLE === 'operator') return; try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(data)); } catch {} } };
 }
-const USAGE_PARSE_V = 2;
+// 3: Claude Code records carry the response's speed
+const USAGE_PARSE_V = 3;
 function cachedParse(cache, f, parse) {
   let st;
   try { st = fs.statSync(f); } catch { return null; }
@@ -20182,7 +20192,7 @@ const USAGE_SOURCES = {
         seen.add(key);
         const w1h = u.cache_creation?.ephemeral_1h_input_tokens ?? 0;
         const w = u.cache_creation_input_tokens ?? 0;
-        (byCwd[cwdOf] ??= []).push([Date.parse(o.timestamp), m.model, u.input_tokens ?? 0, u.output_tokens ?? 0, u.cache_read_input_tokens ?? 0, Math.max(0, w - w1h), w1h, null]);
+        (byCwd[cwdOf] ??= []).push([Date.parse(o.timestamp), m.model, u.input_tokens ?? 0, u.output_tokens ?? 0, u.cache_read_input_tokens ?? 0, Math.max(0, w - w1h), w1h, null, ...(u.speed === 'fast' ? ['fast'] : [])]);
       }
       return { byCwd };
     })).filter(Boolean));
@@ -20260,8 +20270,10 @@ function measuredSpend() {
     if (!sp) continue;
     for (const r of rs) {
       const usd = recordUsd(r);
-      if (usd === null) unpriced.set(r[1] ?? 'unknown', (unpriced.get(r[1] ?? 'unknown') ?? 0) + r[2] + r[3] + r[4] + r[5] + r[6]);
-      recs.push({ ...sp, at: r[0], model: r[1], input: r[2], output: r[3], cache_read: r[4], cache_write: r[5] + r[6], usd: usd ?? 0, priced: usd !== null });
+      // an unpriced fast response is named so (unpriced-model), for the owner to add that model's fast_multiple
+      const name = usd === null && r[8] === 'fast' ? `${r[1] ?? 'unknown'} (fast)` : r[1];
+      if (usd === null) unpriced.set(name ?? 'unknown', (unpriced.get(name ?? 'unknown') ?? 0) + r[2] + r[3] + r[4] + r[5] + r[6]);
+      recs.push({ ...sp, at: r[0], model: name, input: r[2], output: r[3], cache_read: r[4], cache_write: r[5] + r[6], usd: usd ?? 0, priced: usd !== null });
     }
   }
   return (spendMemo = { recs, unpriced: Object.fromEntries(unpriced) });
@@ -21454,7 +21466,7 @@ function collectMetrics(since, reviewsSince = 0) {
   const mt = m.model_tiers;
   if (mt && mt.unrouted.length >= TIER_MIN_TICKETS()) add('medium', 'fast-tasks-unrouted', 'build', `${mt.unrouted.length} of ${mt.tickets} recent tickets planned fast tasks (${mt.unrouted.reduce((a, x) => a + x.fast_tasks, 0)} of ${mt.unrouted.reduce((a, x) => a + x.tasks, 0)}) but spent under 5% of their build on a cheaper model (a floor: a worker's own cheap subagents count toward it too): ${mt.unrouted.slice(0, 4).map((x) => x.id).join(', ')}${mt.unrouted.length > 4 ? ', …' : ''}`, `have workers hand each \`Model: fast\` task to a subagent on settings.model_tiers.fast (worker.md §3); building it in the worker's own session is the exception, with its reason in the plan. Model misses so far: ${mt.misses} of ${mt.fast_tasks} fast tasks`);
   const unpriced = Object.entries(m.cost.unpriced_models ?? {});
-  if (unpriced.length) add('low', 'unpriced-model', unpriced.map(([k]) => k).join(', '), `${unpriced.map(([k, n]) => `${k}: ${(n / 1e6).toFixed(1)}M tokens`).join('; ')} with no price, so spend undercounts`, 'the owner adds them to settings.model_prices ($ per million tokens: input, output, cache_read, cache_write)');
+  if (unpriced.length) add('low', 'unpriced-model', unpriced.map(([k]) => k).join(', '), `${unpriced.map(([k, n]) => `${k}: ${(n / 1e6).toFixed(1)}M tokens`).join('; ')} with no price, so spend undercounts`, 'the owner adds them to settings.model_prices ($ per million tokens: input, output, cache_read, cache_write; a "(fast)" one needs fast_multiple, its fast-mode multiple of those)');
   if (m.escaped_defects) add('high', 'escaped-defects', `${m.escaped_defects}`, 'defects found after merge', 'retro: which review or gate should have caught each one');
   // Component lines on main: a gap is a severity-4 observation.
   // One per repo: home, then each repo link this machine can read (link-unreachable covers the rest).
