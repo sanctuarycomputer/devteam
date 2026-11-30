@@ -1,5 +1,5 @@
 // Every tab set on the dashboard is the shell's tab bar (kit-615, dashboard-shell@3 §5 and §7): Self
-// Improvement (lt), Sensors (st), Goals (gt), the side panel (th), Threads' Open and Resolved (a sub bar) and
+// Improvement (lt), Sensors (st), Goals (gt), the side panel (th), Terminal's Supervisor and Shell (a sub bar; kit-712) and
 // a file peek's Rendered and Raw (a sub bar). Each is tabBar's output with its one tab panel, each choice is a
 // history entry Back undoes, and with a peek open a tab change replaces the entry, so Back closes the peek.
 // Headless Chrome against a real dashboard on a project of its own (threadsFixture).
@@ -96,8 +96,8 @@ const BAR = (root, panel, sub = false) => `(() => {
   function J(v) { return JSON.stringify(v); }
 })()`;
 const len = () => X.p.ev('history.length');
-// A set's tab and its chosen one. Found by the hook each set keeps whatever draws it (data-tab; Threads' Open and
-// Resolved data-thf, a file's Rendered and Raw data-mdview), and chosen by aria-selected, or aria-pressed on a
+// A set's tab and its chosen one. Found by the hook each set keeps whatever draws it (data-tab; Terminal's Supervisor
+// and Shell data-thf (kit-712), a file's Rendered and Raw data-mdview), and chosen by aria-selected, or aria-pressed on a
 // toggle: the history checks (A16) hold for the behaviour, the bar checks (A15, A17) for the markup.
 const hook = (s) => s.hook || 'data-tab';
 const tabIn = (s, id) => `${s.root} [${hook(s)}="${id}"]`;
@@ -112,8 +112,11 @@ const SETS = {
   lt: { name: 'Self Improvement (lt)', root: '#loop', panel: 'loop-pane', page: '#loop', a: ['observe', '#loop'], b: ['orient', '#loop?lt=orient'] },
   st: { name: 'Sensors (st)', root: '#monitoring', panel: 'sensors-pane', page: '#sensors', a: ['production', '#sensors'], b: ['fleet', '#sensors?st=fleet'] },
   gt: { name: 'Goals (gt)', root: '#goals', panel: 'goals-pane', page: '#goals', a: ['active', '#goals'], b: ['met', '#goals?gt=met'] },
-  th: { name: 'the panel (th)', root: '#th-tabs', panel: 'th-body', page: '#overview?th=inbox', a: ['inbox', '#overview?th=inbox'], b: ['threads', '#overview?th=open'], inPanel: true },
-  thf: { name: "Threads' Open and Resolved", root: '#th-pane', hook: 'data-thf', panel: 'th-list', sub: true, page: '#overview?th=open', a: ['open', '#overview?th=open'], b: ['resolved', '#overview?th=resolved'], inPanel: true },
+  // kit-712 (dashboard-shell@4): the panel's tabs are Inbox | Terminal, Terminal giving th=supervisor; its sub tab
+  // bar is now Terminal's Supervisor | Shell (Threads' Open and Resolved became the Inbox filter, a segmented
+  // control, not a tab bar)
+  th: { name: 'the panel (th)', root: '#th-tabs', panel: 'th-body', page: '#overview?th=inbox', a: ['inbox', '#overview?th=inbox'], b: ['terminal', '#overview?th=supervisor'], inPanel: true },
+  thf: { name: "Terminal's Supervisor and Shell", root: '#th-pane', hook: 'data-thf', panel: 'th-term', sub: true, page: '#overview?th=supervisor', a: ['supervisor', '#overview?th=supervisor'], b: ['shell', '#overview?th=shell'], inPanel: true },
 };
 
 test('terminal A15: no role=tablist is hand-written in index.html outside the shell block', () => {

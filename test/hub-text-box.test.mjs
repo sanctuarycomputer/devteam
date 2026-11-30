@@ -49,16 +49,18 @@ const INIT = `(() => {
   window.__thrown = [];
   addEventListener('error', (e) => window.__thrown.push(String(e.error?.stack || e.message)));
   const f0 = window.fetch;
-  // window.__hold names an /operator/ action (or 'upload') whose next request waits for window.__release();
+  // window.__hold names an /operator/ action (or 'upload') whose next request waits for window.__release()
+  // (window.__release(true) refuses it instead, as window.__fail would have);
   // window.__fail names one whose next request is refused 400 with "refused for the test"
   window.__hold = ''; window.__fail = ''; window.__release = () => {};
+  const refused = () => new Response(JSON.stringify({ error: 'refused for the test' }), { status: 400, headers: { 'content-type': 'application/json' } });
   window.fetch = (u, o) => {
     const s = String(u);
     const action = o?.method === 'POST' && /(^|\\/)operator\\//.test(s) ? s.split('operator/').pop() : o?.method === 'POST' && /(^|\\/)upload\\?/.test(s) ? 'upload' : null;
     if (action && action !== 'upload') window.__posts.push({ action, body: JSON.parse(o.body) });
     if (action === 'upload') window.__ups.push(s);
-    if (action && window.__fail === action) { window.__fail = ''; return Promise.resolve(new Response(JSON.stringify({ error: 'refused for the test' }), { status: 400, headers: { 'content-type': 'application/json' } })); }
-    if (action && window.__hold === action) { window.__hold = ''; return new Promise((r) => { window.__release = () => r(f0(u, o)); }); }
+    if (action && window.__fail === action) { window.__fail = ''; return Promise.resolve(refused()); }
+    if (action && window.__hold === action) { window.__hold = ''; return new Promise((r) => { window.__release = (refuse) => r(refuse ? refused() : f0(u, o)); }); }
     return f0(u, o);
   };
   const c0 = HTMLInputElement.prototype.click;
@@ -411,6 +413,153 @@ test('hub box files: the paperclip, a drop and a pasted image become pills, uplo
       assert.equal((await P.p.ev('window.__ups')).length, ups, 'nothing uploaded');
       assert.equal(await pillCount('up') + await pillCount(), 0, 'no pill');
     } finally { await P.p.ev(`(() => { box = window.__box; viewOnly(); })()`); }
+  });
+});
+
+// kit-1108: a pill belongs to the card it was added to. While a new thread's first words are on their way its
+// card is pending-N; opening another thread then moves nothing, the pending card's pills go to the id the send
+// resolves to (or back to the draft if it is refused), and a refused send's own files go back to the card they
+// were sent from, whichever card is showing when the refusal lands.
+test('hub box pills: a pill stays with the card it was added to while a first send is on its way, and a refused send gives its files back to their own card', { skip: SKIP, timeout: 240000 }, async (t) => {
+  const later = cleanup(t);
+  const H = await laptopHub(t, later);
+  const chrome = await openChrome();
+  later(() => chrome.close());
+  const P = await page(chrome, later, H.url, LINUX_UA);
+  const BOXSEL = '#tl-card .cbox';
+  const pills = () => P.p.ev(`[...document.querySelectorAll('${BOXSEL} .att-pill')].map((x) => x.querySelector('.pill-name')?.textContent)`);
+  // each case starts with no pill anywhere
+  const reset = () => P.p.ev(`(() => { ATTACH.clear(); for (const b of document.querySelectorAll('${BOXSEL} > .pills')) b.innerHTML = ''; if (document.getElementById('e-tl')) document.getElementById('e-tl').textContent = ''; })()`);
+  const attach = async (name) => {
+    await P.setFiles(`${BOXSEL} input[data-cb-file]`, [H.file(name, name)]);
+    await P.soon(`[...document.querySelectorAll('${BOXSEL} .att-pill[data-pill-state="ok"] .pill-name')].some((x) => x.textContent === ${J(name)})`, `${name}'s pill`);
+  };
+  const open = async (id) => {
+    await P.p.ev(`tlOpen(${J(id)})`);
+    await P.soon(`TL.open === ${J(id)} && document.getElementById('tl-card').dataset.key === ${J(id)}`, `${id}'s card`);
+  };
+  const idOf = (title) => P.p.ev(`TL.threads.find((x) => x.title === ${J(title)} && !x.pending && !String(x.id).startsWith('pending-'))?.id ?? null`);
+  // a thread started from a new card and settled under its own id
+  const start = async (words) => {
+    await P.fresh();
+    await P.setValue(words);
+    await P.enter(CTRL);
+    await P.soon(`TL.pend.length === 0 && TL.threads.some((x) => x.title === ${J(words)} && String(x.id).startsWith('ot-'))`, `the thread "${words}"`);
+    return idOf(words);
+  };
+  // first words from the new card shown now, held on their way: the card is pending-N
+  const sendHeld = async (words) => {
+    await P.setValue(words);
+    await P.p.ev(`window.__hold = 'thread-new'`);
+    await P.enter(CTRL);
+    await P.soon(`String(document.getElementById('tl-card').dataset.key).startsWith('pending-')`, 'the thread on its way');
+  };
+  const refusal = `/refused for the test/.test(document.getElementById('e-tl')?.textContent ?? '')`;
+  const other = await start('another thread');
+  const mine = await start('my thread');
+  assert.ok(other && mine, 'two threads to open');
+
+  await t.test('hub box pills: opening another thread while the first words are on their way moves no pill to it', async () => {
+    await reset();
+    await P.fresh();
+    await sendHeld('one');
+    await attach('late1.txt');
+    await open(other);
+    const seen = await pills();
+    await P.p.ev('window.__release()');
+    await P.soon(`TL.pend.length === 0 && TL.threads.some((x) => x.title === 'one' && String(x.id).startsWith('ot-'))`, 'the thread named');
+    assert.deepEqual(seen, [], 'no pill moved to the thread opened meanwhile');
+    assert.deepEqual(await P.p.ev(`(ATTACH.get(${J(other)}) || []).map((p) => p.name)`), [], 'nor after the send resolved');
+  });
+  await t.test('hub box pills: the pending card\'s pill goes to the thread its first words started', async () => {
+    await reset();
+    await P.fresh();
+    await sendHeld('two');
+    await attach('late2.txt');
+    await open(other);
+    await P.p.ev('window.__release()');
+    await P.soon(`TL.pend.length === 0 && TL.threads.some((x) => x.title === 'two' && String(x.id).startsWith('ot-'))`, 'the thread named');
+    await open(await idOf('two'));
+    assert.deepEqual(await pills(), ['late2.txt'], 'the pill on the thread its words started');
+  });
+  await t.test('hub box pills: a refused first send leaves the pending card\'s pill on its draft, not on a thread opened meanwhile', async () => {
+    await reset();
+    await P.fresh();
+    await sendHeld('three');
+    await attach('late3.txt');
+    await open(other);
+    await P.p.ev('window.__release(true)');
+    await P.soon(`TL.pend.length === 0 && ${refusal}`, 'the refusal');
+    await P.fresh();
+    assert.deepEqual(await pills(), ['late3.txt'], 'the pill back on the draft');
+  });
+  await t.test('hub box pills: a refused first send gives its files back to the draft, not to the card showing', async () => {
+    await reset();
+    await P.fresh();
+    await attach('first.txt');
+    await sendHeld('four');
+    await open(other);
+    await P.p.ev('window.__release(true)');
+    await P.soon(`TL.pend.length === 0 && ${refusal}`, 'the refusal');
+    await P.fresh();
+    assert.deepEqual(await pills(), ['first.txt'], 'the sent file back on the draft');
+  });
+  await t.test('hub box pills: a refused say gives its files back to its own thread, not to the card showing', async () => {
+    await reset();
+    await open(mine);
+    await attach('said.txt');
+    await P.setValue('say this');
+    await P.p.ev(`window.__hold = 'thread-say'`);
+    await P.enter(CTRL);
+    await P.soon(`TL.pend.some((x) => !x.confirmed) && document.querySelectorAll('${BOXSEL} .att-pill').length === 0`, 'the say on its way');
+    await open(other);
+    await P.p.ev('window.__release(true)');
+    await P.soon(`TL.pend.length === 0 && ${refusal}`, 'the refusal');
+    await open(mine);
+    assert.deepEqual(await pills(), ['said.txt'], 'the file back on its own thread');
+  });
+  // a second send from the pending card waits for the first (tlQueue), so it is refused or sent after it
+  const queueSecond = async (name, words) => {
+    await attach(name);
+    await P.setValue(words);
+    await P.enter(CTRL);
+    await P.soon(`TL.pend.filter((x) => !x.confirmed).length === 2 && document.querySelectorAll('${BOXSEL} .att-pill').length === 0`, 'the second send queued');
+  };
+  await t.test('hub box pills: a second send queued on the pending card, refused with the first, gives its files back to the draft', async () => {
+    await reset();
+    await P.fresh();
+    await sendHeld('five');
+    await queueSecond('queued.txt', 'and more');
+    await open(other);
+    await P.p.ev('window.__release(true)');
+    await P.soon(`TL.pend.length === 0 && /wasn't started/.test(document.getElementById('e-tl')?.textContent ?? '')`, 'both refused');
+    await P.fresh();
+    assert.deepEqual(await pills(), ['queued.txt'], 'the queued file back on the draft');
+  });
+  await t.test('hub box pills: a second send queued on the pending card, refused after the first is sent, gives its files back to the thread started', async () => {
+    await reset();
+    await P.fresh();
+    await sendHeld('six');
+    await queueSecond('after.txt', 'then this');
+    await open(other);
+    await P.p.ev(`window.__fail = 'thread-say'`);
+    await P.p.ev('window.__release()');
+    await P.soon(`TL.pend.length === 0 && ${refusal} && TL.threads.some((x) => x.title === 'six' && String(x.id).startsWith('ot-'))`, 'the first sent, the second refused');
+    await open(await idOf('six'));
+    assert.deepEqual(await pills(), ['after.txt'], 'the queued file on the thread started');
+  });
+  await t.test('hub box pills: opening a pending card from a draft moves no pill to it', async () => {
+    await reset();
+    await P.fresh();
+    await sendHeld('seven');
+    const pend = await P.p.ev(`document.getElementById('tl-card').dataset.key`);
+    await P.fresh();
+    await attach('draft.txt');
+    await open(pend);
+    const seen = await pills();
+    await P.p.ev('window.__release()');
+    await P.soon(`TL.pend.length === 0 && TL.threads.some((x) => x.title === 'seven' && String(x.id).startsWith('ot-'))`, 'the thread named');
+    assert.deepEqual(seen, [], 'no pill moved to the pending card');
   });
 });
 
