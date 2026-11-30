@@ -285,8 +285,8 @@ test('the Inbox shows the order: the next best step on top with its reason, what
     assert.match(await p.ev(`[...document.querySelector('[data-correct="${key}"]').parentElement.querySelectorAll('a')].find((a) => a.textContent.trim() === 'the strategy')?.getAttribute('href') ?? ''`), /^#file\?path=docs%2Fdevteam%2Fproject%2Fstrategy\.md/, 'the strategy, linked from Why it matters');
     await p.click(`[data-correct="${key}"]`);
     // the click's effect; and the focused field holds the drawer's redraws while the values go in
-    await soon(`document.activeElement === document.querySelector('input[data-reason="${key}"]')`, 'the correction form open');
-    await p.ev(`(() => { document.querySelector('select[data-impact="${key}"]').value = '4'; document.querySelector('input[data-reason="${key}"]').value = 'the launch blocker'; })()`);
+    await soon(`document.activeElement === document.querySelector('textarea[data-reason="${key}"]')`, 'the correction form open');
+    await p.ev(`(() => { document.querySelector('select[data-impact="${key}"]').value = '4'; document.querySelector('textarea[data-reason="${key}"]').value = 'the launch blocker'; })()`);
     await p.click(`[data-correct-send="${key}"]`);
     // the press was taken: its note, or (once the server has it and a refresh redraws the drawer,
     // which drops the note) the owner's own value's button
