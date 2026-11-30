@@ -2114,6 +2114,8 @@ function integrity(o, file) {
     }
     // responder-1, from anyone: the fields that decide who owes a reply, so no reader keeps a line that breaks them
     if (o.type === 'message' && o.kind === 'handoff' && typeof o.thread !== 'string') return 'a handoff names its thread';
+    // the quiet mark is send's on a ticket's own review-request to the supervisor, nothing else's
+    if (o.type === 'message' && 'standing' in o && !(o.standing === true && cls === 'ticket' && o.kind === 'review-request' && o.to === 'supervisor')) return "standing is send's mark on a ticket's review-request to the supervisor, logged for the standing approval";
     if (o.type === 'message' && o.kind === 'handoff' && o.to !== 'supervisor') return 'a handoff goes to the supervisor';
     // artifact-notes-1, from anyone: a session's mark on an artifact note goes to the owner and names
     // the note, and only a session marks (the owner hands over; the responder only from its draft); its draft and
@@ -17363,8 +17365,10 @@ const lightFinding = (sev) => /^(minor|suggestion)$/i.test(String(sev ?? '').rep
 // A spec or plan reviewer's line that it checked for one-way doors the ticket doesn't list (quality.md §3)
 const DOORS_NONE = "- One-way doors: none beyond the ticket's";
 const DOORS_NONE_LINE = /^-[ \t]*One-way doors:[ \t]*none beyond the ticket['’]s\.?[ \t]*$/im;
-// The requests the kit won't judge: one it left, and one send typed into the supervisor's pane.
-// Those are the supervisor's from then on, so no sweep approves under a supervisor reading one.
+// The kit judges only a request send logged quietly (its line says standing: true); every other
+// request, typed into the pane, older than this kit or moved with a fleet, is the supervisor's. One
+// the kit left once is the supervisor's too, kept here (a wait's sweep that failed keeps its own),
+// so no sweep approves under a supervisor reading it.
 const standingLeftFile = () => path.join(runDir, 'standing-left.json');
 function standingJudged() {
   try { const j = JSON.parse(fs.readFileSync(standingLeftFile(), 'utf8')); return Array.isArray(j) ? j : []; } catch { return []; }
@@ -17372,13 +17376,36 @@ function standingJudged() {
 function keepStandingLeft(ids) {
   // locked: a worker's send and the supervisor's sweep may add at once, and neither may drop the
   // other's; a lock that times out (withLock dies) costs only the keeping, never the caller's run
-  const g = guarded(() => { fs.mkdirSync(runDir, { recursive: true }); withLock(standingLeftFile(), () => fs.writeFileSync(standingLeftFile(), JSON.stringify([...standingJudged(), ...ids].slice(-1000)))); });
+  // written whole and renamed into place, so a sweep reading it unlocked never sees half a list
+  const g = guarded(() => { fs.mkdirSync(runDir, { recursive: true }); withLock(standingLeftFile(), () => { const tmp = `${standingLeftFile()}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify([...standingJudged(), ...ids].slice(-1000))); fs.renameSync(tmp, standingLeftFile()); }); });
   if (g.error) warn(`${ids.join(', ')} not kept as the supervisor's, so a later sweep may judge it: ${g.error}`);
 }
-// wait marks each cycle here; a quiet request needs a wait that ran within STANDING_WAIT_MS, so
-// with none running (the supervisor at its prompt, its wait not restarted) send types it as ever
+// A running wait marks this file with its pid each cycle and removes it when it exits. send leaves a
+// request quiet only while the mark is fresh (STANDING_WAIT_MS) and its pid alive: a wait that
+// returned (it does each time it wakes the supervisor) or was killed leaves nothing to judge it, so
+// send types it as ever.
 const standingWaitFile = () => path.join(runDir, 'standing-wait');
 const STANDING_WAIT_MS = 2 * 60000;
+function standingWaitLive() {
+  if (fileAge(standingWaitFile()) >= STANDING_WAIT_MS) return false;
+  const pid = Number(readText(standingWaitFile())?.trim());
+  return Number.isInteger(pid) && pid > 0 && pidAlive(pid);
+}
+// Ids a row of a findings table may carry that the parser doesn't take as a finding (**F1**, 1, F-1):
+// to the standing approval such a row is a finding it can't read, so the supervisor reads it
+function oddFindingRows(text) {
+  let under = false;
+  const odd = [];
+  for (const row of String(text).split('\n')) {
+    // a table ends at its first line that isn't a row
+    if (!row.trim().startsWith('|')) { under = false; continue; }
+    const cells = tableCells(row);
+    if (cells.map((c) => c.toLowerCase()).includes('disposition')) { under = true; continue; }
+    if (!under || cells.every((c) => /^:?-{2,}:?$/.test(c) || c === '')) continue;
+    if (!FINDING_ID.test(cells[0] ?? '')) odd.push(cells[0] || '(blank)');
+  }
+  return odd;
+}
 function standingApprovalGap(id, cls) {
   const t = tickets().get(id);
   const stage = STANDING_STAGE[cls];
@@ -17421,7 +17448,10 @@ function standingApprovalGap(id, cls) {
     // the reviewer's word that the spec or plan brings in no one-way door the ticket doesn't list
     // (constitution.md §4): the outside look the supervisor's read gave, so a record without it,
     // one written before the rule among them, is the supervisor's to read
-    if (!DOORS_NONE_LINE.test(R.git(['show', `${head}:${dir}${r.file}`]) ?? '')) return `${r.file} has no "${DOORS_NONE}" line`;
+    const text = R.git(['show', `${head}:${dir}${r.file}`]) ?? '';
+    if (!DOORS_NONE_LINE.test(text)) return `${r.file} has no "${DOORS_NONE}" line`;
+    const odd = oddFindingRows(text);
+    if (odd.length) return `${r.file} has a findings row the kit can't read (id ${odd[0]})`;
   }
   for (const r of records) for (const f of r.findings) if (f.cells || (blocking(f.severity) && !disposed(f.disposition))) return `${r.file} ${f.id} has no disposition`;
   // the author overruling a blocking finding (wrong, wont-fix) is a dissent the supervisor reads,
@@ -17445,16 +17475,27 @@ function standingAsk(m) {
   const replied = handledMessages();
   const other = logObjects('message').find((x) => x.created_by === id && x.to === 'supervisor' && ['blocked', 'design-change'].includes(x.kind) && !replied.has(x.id) && !settledByLanding(x));
   if (other) return { cls, why: `its ${other.kind} message ${other.id} is open` };
-  const q = questions().find((x) => x.status === 'open' && (x.ticket === id || (x.blocks ?? []).includes(id)));
+  // an owner question naming the ticket, or escalating one of its messages (ask --re <its message>)
+  const q = questions().find((x) => x.status === 'open' && (x.ticket === id || (x.blocks ?? []).includes(id) || (x.re && logGet(x.re)?.created_by === id)));
   if (q) return { cls, why: `the owner's question ${q.id} about it is open` };
   // an owner's standing rule for the class is the supervisor's to apply, whatever it says
   const rule = ownerRuleFor(cls);
   if (rule) return { cls, why: `the owner's rule ${rule.id} speaks to ${cls}: yours to apply` };
-  // The supervisor answered an earlier request for this stage without approving (it sent the spec or
-  // plan back): the next request is its too, so it sees whether its objection was met. The kit's
-  // own replies (they name the standing approval) are followed by the approval, so never count.
+  // a standing approval the supervisor corrected: the ticket's approvals are its own from then on
+  const fixed = logObjects('act').find((a) => a.standing === true && (a.refs ?? [])[0] === id && correctionOf(a));
+  if (fixed) return { cls, why: `you corrected the standing approval ${fixed.id}: its approvals are yours` };
+  // Another request of this stage still open with the supervisor (typed into its pane, or one the kit
+  // left): the supervisor is reading it, so this one is its too, and an approval here would close
+  // that one under it. A request of this stage is one sent after the previous stage's approval.
   const since = cls === 'approve-plan' ? approvalOf(id, 'approve-spec')?.created_at ?? '' : '';
-  const back = logObjects('message').find((x) => x.created_by === 'supervisor' && x.to === id && x.re && x.created_at > since && logGet(x.re)?.kind === 'review-request' && logGet(x.re)?.created_by === id && !/standing approval \(/.test(String(x.text)));
+  const judged = standingJudged();
+  const held = logObjects('message').find((x) => x.id !== m.id && x.created_by === id && x.to === 'supervisor' && x.kind === 'review-request' && x.created_at > since && (x.standing !== true || judged.includes(x.id)) && !replied.has(x.id) && !settledByLanding(x));
+  if (held) return { cls, why: `its request ${held.id} is open with you` };
+  // The supervisor answered an earlier request of this stage without approving (it sent the spec or
+  // plan back): the next request is its too, so it sees whether its objection was met. The kit's
+  // own replies (they name the standing approval) are followed by the approval, so never count, nor
+  // does a reply to a request of the stage before (the supervisor approving the spec, then saying so).
+  const back = logObjects('message').find((x) => x.created_by === 'supervisor' && x.to === id && x.re && logGet(x.re)?.kind === 'review-request' && logGet(x.re)?.created_by === id && logGet(x.re).created_at > since && !/standing approval \(/.test(String(x.text)));
   if (back) return { cls, why: `you answered its request ${back.re} without approving (${back.id}): its next one is yours` };
   return { cls, why: standingApprovalGap(id, cls) };
 }
@@ -17475,13 +17516,20 @@ function guarded(fn) {
 function cmdStandingApprovals() {
   supervisorOnly('standing-approvals');
   // one sweep at a time (a wait's and one by hand): two would both find the approval missing and log it twice
-  return withLock(path.join(runDir, 'standing-sweep'), standingSweep, { staleMs: 5 * 60000, waitMs: 60000 });
+  // A lock older than wait's child timeout is a dead sweep's (killed at that timeout), never a live one's.
+  // A die inside the sweep would exit past withLock's finally and leave the lock to go stale, so it is
+  // caught, the lock let go, and only then the sweep fails.
+  let failed = null;
+  withLock(path.join(runDir, 'standing-sweep'), () => { const g = guarded(standingSweep); failed = g.error ?? null; }, { staleMs: WAIT_CHILD_TIMEOUT_MS + 60000, waitMs: 15000 });
+  if (failed) die(failed);
 }
 function standingSweep() {
+  // Tests only: the sweep fails, as one timed out or killed would (wait keeps its requests as left)
+  if (process.env.DEVTEAM_TEST && process.env.DEVTEAM_TEST_STANDING_SWEEP_FAIL) die('the sweep failed (test)');
   const replied = handledMessages();
-  // a request left once, or typed into the pane by send, is the supervisor's from then on
+  // only a request send logged quietly, and not one the kit left before
   const judged = standingJudged();
-  const asks = logObjects('message').filter((m) => m.to === 'supervisor' && m.kind === 'review-request' && writerClass(m.created_by) === 'ticket' && !replied.has(m.id) && !settledByLanding(m) && !judged.includes(m.id)).sort(byTime);
+  const asks = logObjects('message').filter((m) => m.standing === true && m.to === 'supervisor' && m.kind === 'review-request' && writerClass(m.created_by) === 'ticket' && !replied.has(m.id) && !settledByLanding(m) && !judged.includes(m.id)).sort(byTime);
   const done = [];
   const left = [];
   for (const m of asks) {
@@ -33078,12 +33126,12 @@ function cmdSend() {
   // With no wait running, nothing would judge it, so it is typed then too. A request typed is the
   // supervisor's (kept as judged): no sweep approves under a supervisor already reading it.
   const ask = to === 'supervisor' && kind === 'review-request' && writerClass(from) === 'ticket';
-  const g = ask && fileAge(standingWaitFile()) < STANDING_WAIT_MS ? guarded(() => standingAsk({ created_by: from, text })) : null;
+  const g = ask && standingWaitLive() ? guarded(() => standingAsk({ created_by: from, text })) : null;
   const why = !ask ? null : !g ? 'no wait is running to judge it' : g.error ? `the check failed: ${g.error}` : g.value.why;
   const quiet = ask && why === null;
-  const line = sendLine({ to, kind, text, re, sha, from, ticket: flagStr('ticket') ?? (from === 'owner' ? null : currentTicketId()), thread, type: !quiet });
+  const line = sendLine({ to, kind, text, re, sha, from, ticket: flagStr('ticket') ?? (from === 'owner' ? null : currentTicketId()), thread, standing: quiet });
   // the worker learns which way it went: the supervisor approves this one itself, and why
-  if (ask && !quiet) { keepStandingLeft([line.id]); process.stderr.write(`devteam: ${line.id} is the supervisor's to approve, not the standing approval's: ${why}\n`); }
+  if (ask && !quiet) { process.stderr.write(`devteam: ${line.id} is the supervisor's to approve, not the standing approval's: ${why}\n`); }
   if (quiet) process.stderr.write(`devteam: ${line.id} logged for the supervisor's wait, not typed into its pane: the standing approval can settle it (quality.md §3); you are told when it is logged\n`);
   out(line.id);
 }
@@ -33111,8 +33159,9 @@ function knownMessageId(re, from) {
 // delivery. A recipient whose pane is gone catches up with `messages`.
 // report: an object a caller passes to learn what was typed (typeInto's answer; false when no pane took
 // it) and the line itself.
-// type: false logs the line without typing it (a review-request the standing approval settles, cmdSend).
-function sendLine({ to, kind, text, re = null, sha = null, from, ticket = null, thread = null, type = true }, report = null) {
+// standing: the line is logged, marked standing: true, and not typed (a review-request the
+// standing approval settles, cmdSend): the mark is what the sweep judges, so it is in the line itself.
+function sendLine({ to, kind, text, re = null, sha = null, from, ticket = null, thread = null, standing = false }, report = null) {
   const target = to === 'supervisor' ? supervisorTarget() : tmuxTarget(to);
   const resolved = resolvePane(target);
   const { target: exact } = resolved;
@@ -33121,9 +33170,9 @@ function sendLine({ to, kind, text, re = null, sha = null, from, ticket = null, 
   // can be home): only the owner's threads reach it from the kit
   if (!problem && sh('tmux', ['display-message', '-p', '-t', exact, '#{window_name}']) === OPERATOR_WINDOW) problem = 'that is the machine\'s operator, which takes no messages from a fleet';
   // thread only on a handoff's line, so every other message's line is as before
-  const line = appendLog({ type: 'message', to, kind, text, re, sha, ticket: ticket ?? (tickets().has(to) ? to : null), ...(thread ? { thread } : {}) }, from);
+  const line = appendLog({ type: 'message', to, kind, text, re, sha, ticket: ticket ?? (tickets().has(to) ? to : null), ...(thread ? { thread } : {}), ...(standing ? { standing: true } : {}) }, from);
   const said = `[devteam ${kind} ${line.id} from ${from}${re ? ` re ${re}` : ''}${sha ? ` @ ${sha}` : ''}] ${text}`;
-  if (!type) { if (report) Object.assign(report, { typed: false, line: said }); return line; }
+  if (standing) { if (report) Object.assign(report, { typed: false, line: said }); return line; }
   const typed = problem ? false : typeInto(exact, said);
   if (report) Object.assign(report, { typed, line: said });
   if (!typed) warn(`${line.id} recorded but not delivered to "${to}": ${problem ?? `could not type into ${exact}`}; it shows in their \`messages\``);
@@ -40372,6 +40421,9 @@ function cmdWait() {
   let last = null;
   let lastObjects = null; // the last fold's objects, for the threads peek() reads turns of
   const judged = new Set(); // the review-requests standing-approvals has looked at this wait
+  // the mark goes with this wait, on every way out (a return, process.exit, a signal's exit): one
+  // left behind would have send leave requests quiet with no wait to judge them
+  process.on('exit', () => { try { if (readText(standingWaitFile())?.trim() === String(process.pid)) fs.rmSync(standingWaitFile(), { force: true }); } catch {} });
   let cycle = 0;
   let reads = 0; // the trace's folds since its last line; cycle 0's from just before its snapshot
   let lastSnapAt = Date.now();
@@ -40380,7 +40432,8 @@ function cmdWait() {
     lastSnapAt = at;
     const key = logKey();
     // a wait is running: send may leave a settleable review-request to it (standingWaitFile)
-    if (fileAge(standingWaitFile()) > 30000) try { fs.mkdirSync(runDir, { recursive: true }); fs.writeFileSync(standingWaitFile(), `${nowIso()}\n`); } catch {}
+    // (rewritten when another pid holds it: a wait killed just before this one left its own)
+    if (fileAge(standingWaitFile()) > 30000 || readText(standingWaitFile())?.trim() !== String(process.pid)) try { fs.mkdirSync(runDir, { recursive: true }); fs.writeFileSync(standingWaitFile(), `${process.pid}\n`); } catch {}
     let now;
     if (last && last.key === key) now = { owner: last.owner, msgs: last.msgs, msgsKnown: true };
     else {
@@ -40407,7 +40460,7 @@ function cmdWait() {
       // (standingAsk) is answered before the messages read, so it never wakes the supervisor (send
       // did not type it). Each request is judged once a wait: one the kit leaves is reported below.
       const replied = handledMessages(objects);
-      const asks = [...objects.values()].filter((o) => o.type === 'message' && o.kind === 'review-request' && o.to === 'supervisor' && writerClass(o.created_by ?? o.by ?? '') === 'ticket' && !judged.has(o.id) && !replied.has(o.id) && !settledByLanding(o, objects));
+      const asks = [...objects.values()].filter((o) => o.type === 'message' && o.standing === true && o.kind === 'review-request' && o.to === 'supervisor' && writerClass(o.created_by ?? o.by ?? '') === 'ticket' && !judged.has(o.id) && !replied.has(o.id) && !settledByLanding(o, objects));
       // a sweep that failed or timed out judged nothing it could say: its requests are the
       // supervisor's (kept as judged), reported below, and no later sweep approves under it
       if (asks.length) { for (const a of asks) judged.add(a.id); if (!sub(['standing-approvals', '--json'])) keepStandingLeft(asks.map((a) => a.id)); }
