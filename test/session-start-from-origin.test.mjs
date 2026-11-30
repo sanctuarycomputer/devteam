@@ -87,6 +87,8 @@ test('home: a new ticket\'s worktree starts from origin, not from local refs', a
       git(['add', '-A'], wt('ch-05-e'));
       git(['commit', '-qm', 'unpushed work'], wt('ch-05-e'));
       const head = git(['rev-parse', 'HEAD'], wt('ch-05-e'));
+      // it ran: its worker logged a phase past starting (--remove closes its window, kit-1081)
+      ok(wt('ch-05-e'), ['phase', 'build'], { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: 'ch-05-e' });
       ok(old, ['worker', 'ch-05-e', '--remove', '--force'], SUP);
       const r = run(old, ['worker', 'ch-05-e', '--resume'], SUP);
       assert.equal(r.status, 0, r.err);
@@ -144,6 +146,8 @@ test('home: a new ticket\'s worktree starts from origin, not from local refs', a
     await t.test('B9: a ticket that ran, its local branch diverged from origin\'s, is refused', tmux, () => {
       ticket('ch-11-k');
       ok(old, ['worker', 'ch-11-k'], SUP);
+      // it ran: its worker logged a phase past starting (--remove closes its window, kit-1081)
+      ok(wt('ch-11-k'), ['phase', 'build'], { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: 'ch-11-k' });
       ok(old, ['worker', 'ch-11-k', '--remove', '--force'], SUP);
       git(['push', '-q', 'origin', `${planted(old, real, 'origin-side')}:refs/heads/ticket/ch-11-k`], old);
       git(['branch', '-f', 'ticket/ch-11-k', planted(old, real, 'local-side')], old);
@@ -154,10 +158,10 @@ test('home: a new ticket\'s worktree starts from origin, not from local refs', a
     });
     await t.test('B8: a stopped launch\'s branch, behind origin\'s main, starts at origin\'s main with a word', tmux, () => {
       ticket('ch-12-l');
-      const made = ok(old, ['worker', 'ch-12-l'], SUP);
-      // a launch that never ran: its worktree and window gone, its branch (the kit's) left at the old main
+      ok(old, ['worker', 'ch-12-l'], SUP);
+      // a launch that never ran: its worktree and window gone (--remove closes the window, kit-1081),
+      // its branch (the kit's) left at the old main
       ok(old, ['worker', 'ch-12-l', '--remove', '--force'], SUP);
-      closeWindow(F, made);
       write(path.join(old, 'marker.txt'), 'newer\n');
       git(['commit', '-qam', 'newer'], old);
       git(['push', '-q', 'origin', 'main'], old);
@@ -246,6 +250,8 @@ test('home: a new ticket\'s worktree starts from origin, not from local refs', a
       ok(old, ['worker', id], SUP);
       git(['commit', '-q', '--allow-empty', '-m', 'unpushed work'], wt(id));
       const head = git(['rev-parse', 'HEAD'], wt(id));
+      // it ran: its worker logged a phase past starting (--remove closes its window, kit-1081)
+      ok(wt(id), ['phase', 'build'], { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: id });
       ok(old, ['worker', id, '--remove', '--force'], SUP);
       return head;
     };
@@ -1234,7 +1240,8 @@ test('a linked repo: the worker\'s base is its origin\'s main whatever the check
     });
     await t.test('L3: the link\'s other reads of main (a measure) aren\'t left on a moved origin/trunk either', () => {
       git(['update-ref', 'refs/remotes/origin/trunk', moved], F.console);
-      const G = okIn(old, ['goal', 'add', '--title', 'Real', '--outcome', 'real', '--measure', 'real markers', '--target', '1', '--unit', 'markers', '--direction', 'up', '--source', 'repo', '--link', 'console', '--check', 'grep -c real marker.txt || true', '--non-goals', 'none', '--preconditions', 'a'], SUP).trim();
+      const O = okIn(old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from'], SUP).split('\n')[0].trim();
+      const G = okIn(old, ['goal', 'add', '--title', 'Real', '--outcome', 'real', '--measure', 'real markers', '--target', '1', '--unit', 'markers', '--direction', 'up', '--source', 'repo', '--link', 'console', '--check', 'grep -c real marker.txt || true', '--non-goals', 'none', '--preconditions', 'a', '--from', O], SUP).trim();
       assert.match(okIn(old, ['goal', 'reading', G, '--run'], SUP), /^recorded 1 for /, 'L3: read on origin\'s trunk');
     });
     await t.test('S2: a symbolic origin/trunk is not written through', tmux, () => {

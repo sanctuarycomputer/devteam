@@ -50,15 +50,16 @@ function project(name, settings = {}) {
   }
   const sup = (args) => ok(old, args, SUP);
   const owner = (args) => ok(old, args);
+  const origin = first(sup(['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from']));
   let prio = 0;
   const P = {
     F, sup, owner,
-    gappy: (title) => first(sup(['goal', 'add', '--title', title])),
+    gappy: (title) => first(sup(['goal', 'add', '--title', title, '--from', origin])),
     defined: (title, { source = 'owner', check = 'cat gaps.txt', target = 0 } = {}) => {
       const measure = source === 'owner' ? ['--measure', 'the owner says it holds', '--target', '1', '--unit', 'attested', '--direction', 'up', '--source', 'owner', '--question', `Does ${title} hold?`]
         : source === 'none' ? ['--measure', 'gaps', '--target', '0', '--unit', 'gaps', '--direction', 'down']
           : ['--measure', 'gaps', '--target', String(target), '--unit', 'gaps', '--direction', 'down', '--source', source, '--check', check];
-      const G = first(sup(['goal', 'add', '--title', title, '--outcome', `${title} holds`, ...measure, '--non-goals', 'none', '--preconditions', 'first part', 'second part', '--priority', String(++prio)]));
+      const G = first(sup(['goal', 'add', '--title', title, '--outcome', `${title} holds`, ...measure, '--non-goals', 'none', '--preconditions', 'first part', 'second part', '--priority', String(++prio), '--from', origin]));
       if (source === 'repo') sup(['goal', 'reading', G, '--run']);
       return G;
     },
@@ -504,7 +505,7 @@ test('next-moves A12: output: moves, /api/data, goal views and status carry the 
     const i = SRC.indexOf('\nasync function cmdObserveMetrics(');
     const body = SRC.slice(i, SRC.indexOf('\n}\n', i));
     const tail = body.trimEnd().split('\n').filter((l) => !/^\s*\/\//.test(l)).slice(-3).map((l) => l.trim());
-    assert.deepEqual(tail, ['tidyFinishedWorktrees();', 'logCache = null;', 'writeMovesCache();'], 'the cache is written last, after the tidy');
+    assert.deepEqual(tail, ['tidyFinishedWorktrees();', 'dropLogCache();', 'writeMovesCache();'], 'the cache is written last, after the tidy');
   });
   await t.test('the cache is no older than the newest line it read, though a line\'s time runs ahead of the clock', () => {
     // appendLog keeps each file's times increasing, so a busy file's next line can carry a time

@@ -1,0 +1,28 @@
+'use client';
+// kit-998: peek-kinds' client code. Its top level runs once when its chunk loads in the browser. It registers COMPAT's
+// two peek-kinds globals, openGoal and openQuestion, each the binding peek-kinds' own modules use. It defines the page's
+// GOAL_PEEK, GOAL_PEEK_SECTIONS and LINEAGE_FLIGHT on window as getters over the modules' consts, whose setters throw as
+// assigning to index.html's const does, and MERMAID over files.ts's let through MERMAID_SLOT (spec, Globals and values).
+// expose() registers nothing on the server, and the guarded block doesn't run there. PeekKindsClient renders nothing.
+import { expose } from '../../shared/compat';
+import { MERMAID_SLOT } from './files';
+import { GOAL_PEEK, GOAL_PEEK_SECTIONS } from './goal-peek';
+import { openGoal } from './goals';
+import { LINEAGE_FLIGHT } from './lineage';
+import { openQuestion } from './messages';
+// `Loose` is `any`: index.html's values have no declared types.
+type Loose = any;
+
+expose('openGoal', openGoal);
+expose('openQuestion', openQuestion);
+
+if (typeof window !== 'undefined') {
+  Object.defineProperty(window, 'GOAL_PEEK', { get: () => GOAL_PEEK, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
+  Object.defineProperty(window, 'GOAL_PEEK_SECTIONS', { get: () => GOAL_PEEK_SECTIONS, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
+  Object.defineProperty(window, 'LINEAGE_FLIGHT', { get: () => LINEAGE_FLIGHT, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
+  Object.defineProperty(window, 'MERMAID', { get: () => MERMAID_SLOT.get(), set: (v: Loose) => { MERMAID_SLOT.set(v); }, configurable: false });
+}
+
+export default function PeekKindsClient(): null {
+  return null;
+}

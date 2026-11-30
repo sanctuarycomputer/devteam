@@ -49,7 +49,8 @@ test('owner-action: the named records\' own controls, Done and Can\'t right now,
   const mk = (args, role) => dt(args, role).split('\n')[0].trim();
   const SUP = { DEVTEAM_ROLE: 'supervisor' };
   const lesson = (statement, status) => { const id = mk(['knowledge', 'add', '--kind', 'fact', '--statement', statement], SUP); if (status) dt(['knowledge', 'set', id, '--status', status], SUP); return id; };
-  const goal = (title) => mk(['goal', 'add', '--title', title, '--outcome', `${title} holds`, '--measure', 'gaps', '--target', '0', '--unit', 'gaps', '--direction', 'down', '--source', 'repo', '--check', 'echo 3', '--non-goals', 'none', '--preconditions', 'a'], SUP);
+  const O = mk(['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from'], SUP);
+  const goal = (title) => mk(['goal', 'add', '--title', title, '--outcome', `${title} holds`, '--measure', 'gaps', '--target', '0', '--unit', 'gaps', '--direction', 'down', '--source', 'repo', '--check', 'echo 3', '--non-goals', 'none', '--preconditions', 'a', '--from', O], SUP);
   const KA = lesson('Deploys wait for a green build', 'accepted');
   const KB = lesson('Branches are named after tickets', 'accepted');
   const KC = lesson('Logs are kept for a week', 'accepted');

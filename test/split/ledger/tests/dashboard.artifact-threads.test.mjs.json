@@ -1,0 +1,7 @@
+{
+  "file": "test/dashboard.artifact-threads.test.mjs",
+  "ticket": "kit-1005-thread-view",
+  "sha256": "64a1bc51e2378c7993d503baa6908061cd64f41ef417db60d7c4215e7a736ada",
+  "source_sha256": "ca6b551ff7285f679204e6e0ea20f5e94f28e8acff7d53c6dbccbfc7e5773e5a",
+  "note": "Patched by kit-1005 (thread). At its merge, its Shift+click and pins cases fail until kit-1086 lands (viewer-notes: avStep.land, avStep.stays; tlClose's viewer-notes call). Every other case passes on the box; in CI's tree \"the Library's Open …\" is absent, as on main, until kit-1086 (the Shift case's hang takes the file's time)."
+}
