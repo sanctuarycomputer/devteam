@@ -752,6 +752,11 @@ const SETTINGS_DEFAULTS = {
   // Minutes without a browser command before the supervisor's browser (devteam.mjs browser) stops
   // its Chrome; a whole number from 1 to 1440, and anything else counts as the default.
   browser_idle_minutes: 30,
+  // Minutes a worker or planner waits at its prompt, on something the log names, before accounts-tick
+  // suspends it (its agent ends and its window closes; worktree, branch and conversation stay; the
+  // next line sent to it resumes it): a whole number from 60 to 1440. null (the default) is off, and
+  // so is anything else: every idle session keeps its agent, and its memory, for as long as it waits.
+  suspend_idle_minutes: null,
   stale_after_minutes: 30,
   // A goal parked this long (not by a fleet op) is worth asking the owner about again.
   hold_review_days: 14,
@@ -905,6 +910,7 @@ const SETTINGS_WORDS = Object.freeze({
   max_active_planners: ['Fleet and capacity', 'Planners at once', 'the most planners running together; none means no cap', 'value'],
   machine_memory_ceiling: ['Fleet and capacity', 'Memory ceiling', "share of the machine's memory at or above which a new worker or planner waits", 'value'],
   browser_idle_minutes: ['Fleet and capacity', 'Browser idle stop', "minutes without a browser command before the supervisor's browser stops", 'value'],
+  suspend_idle_minutes: ['Fleet and capacity', 'Suspend idle sessions', 'minutes a waiting worker or planner sits at its prompt before its agent is ended to free memory (a message resumes it); none means never', 'value'],
   tick_minutes: ['Fleet and capacity', 'Supervisor tick', 'how often the supervisor looks over everything when nothing wakes it', 'value'],
   stale_after_minutes: ['Fleet and capacity', 'Silent session after', 'minutes without a sign of life before a worker counts as stuck', 'value'],
   tmux_session: ['Fleet and capacity', 'Terminal session name', 'the tmux session the windows live in; none means one named after the project', 'value'],
@@ -971,7 +977,7 @@ const settingNum = (v) => v === null || Number.isFinite(v);
 const settingName = (v) => v === null || (typeof v === 'string' && /^[A-Za-z0-9._/-]{1,100}$/.test(v));
 const settingLines = (v) => Array.isArray(v) && v.every((s) => typeof s === 'string' && s.length <= 100 && !UNSAFE_TEXT.test(s));
 const SETTING_SHAPES = Object.freeze({
-  ...Object.fromEntries(['max_active_tickets', 'max_active_per_component', 'max_active_planners', 'machine_memory_ceiling', 'browser_idle_minutes', 'tick_minutes', 'stale_after_minutes', 'dashboard_port', 'slow_gate_minutes', 'hold_review_days', 'question_default_after_hours', 'owner_absence_days', 'finding_ack_hours', 'ack_budget', 'next_move_owed_minutes', 'next_move_stall_hours', 'reply_slow_seconds', 'supervisor_reply_slow_seconds', 'reply_slow_turns', 'handoff_slow_minutes', 'standing_high_hours', 'owed_message_minutes', 'upstream_check_hours', 'incident_slots', 'retro_every_days', 'research_every_days'].map((k) => [k, settingNum])),
+  ...Object.fromEntries(['max_active_tickets', 'max_active_per_component', 'max_active_planners', 'machine_memory_ceiling', 'browser_idle_minutes', 'suspend_idle_minutes', 'tick_minutes', 'stale_after_minutes', 'dashboard_port', 'slow_gate_minutes', 'hold_review_days', 'question_default_after_hours', 'owner_absence_days', 'finding_ack_hours', 'ack_budget', 'next_move_owed_minutes', 'next_move_stall_hours', 'reply_slow_seconds', 'supervisor_reply_slow_seconds', 'reply_slow_turns', 'handoff_slow_minutes', 'standing_high_hours', 'owed_message_minutes', 'upstream_check_hours', 'incident_slots', 'retro_every_days', 'research_every_days'].map((k) => [k, settingNum])),
   merge_admin: (v) => typeof v === 'boolean',
   responder: (v) => typeof v === 'boolean',
   session_threads: (v) => typeof v === 'boolean',
@@ -3502,8 +3508,9 @@ const ownerRuleFor = (cls) => logObjects('knowledge').filter((k) => writerClass(
 // The supervisor's calls: its decisions, and the acts that are their own decision (no decision
 // field: mechanical acts, and acts logged before decisions existed). Trust is earned and lost on
 // these. An owner's act (artifact-publish) is a record of what the owner did, never a call, and
-// nor is the tick's tidy of a finished worktree (tidyFinishedWorktrees), which only follows a merge.
-const isTidyAct = (a) => a.class === 'worker-slots' && String(a.what ?? '').startsWith('removed worktree ');
+// nor is the tick's tidy of a finished worktree (tidyFinishedWorktrees), which only follows a merge,
+// nor its suspend of an idle session (suspendIdleSessions), which only follows a setting.
+const isTidyAct = (a) => a.class === 'worker-slots' && /^(?:removed worktree |suspended (?:worker|planner) )/.test(String(a.what ?? ''));
 const calls = () => [...logObjects('decision'), ...logObjects('act').filter((a) => !a.decision && a.created_by !== 'owner' && !isTidyAct(a))];
 const correctionOf = (a) => {
   const u = a.updates.filter((x) => x.corrected !== undefined).pop();
@@ -5165,6 +5172,14 @@ const paneKey = (target) => sh('tmux', ['display-message', '-p', '-t', target, '
 const heldFiles = (dir) => { try { return fs.readdirSync(dir).filter((n) => n.endsWith('.json')).sort(); } catch { return []; } };
 // when a held line's file says it was held: its name begins with the time
 const heldAge = (name) => Date.now() - Number(name.slice(0, 15));
+// A line held for a suspended session (holdForSuspended) is what wakes it: kept past a day, and past
+// its pane being gone (a wake whose agent is not up yet, or died: agent-exited says so), until it is
+// typed, since nothing else would bring that session back (suspended-not-woken says when it waits
+// long). Until the session is ended: then it is let go like any other. Read only for a line already
+// past the day, or whose pane is gone.
+const heldSessionEnded = (key) => { const name = key.slice(key.indexOf(':') + 1); const l = lastLaunches().get(name); return !!l && sessionEndedAt(name) >= l.at; };
+const heldKept = (file, key) => { try { return readJson(file)?.suspended === true && !heldSessionEnded(key); } catch { return false; } };
+const heldLive = (dir, n, key) => heldAge(n) < HELD_MAX_MS || heldKept(path.join(dir, n), key);
 const heldClaims = (key) => {
   const pre = `${encodeURIComponent(key)}.claim-`;
   let names = [];
@@ -5190,13 +5205,13 @@ function supervisorHeld(key) {
   } catch { return { count: 0, oldest_ms: 0 }; }
 }
 let heldSeq = 0;
-function holdLine(key, target, line, paste = null) {
+function holdLine(key, target, line, paste = null, extra = null) {
   const dir = heldDir(key);
   const name = `${String(Date.now()).padStart(15, '0')}-${String(process.pid).padStart(8, '0')}-${String(++heldSeq).padStart(5, '0')}`;
   try {
     fs.mkdirSync(dir, { recursive: true });
     // written whole, then named: a flush never reads half a line
-    fs.writeFileSync(path.join(dir, `${name}.tmp`), JSON.stringify({ line, target, at: nowIso(), ...(paste ? { paste } : {}) }));
+    fs.writeFileSync(path.join(dir, `${name}.tmp`), JSON.stringify({ line, target, at: nowIso(), ...(paste ? { paste } : {}), ...(extra ?? {}) }));
     fs.renameSync(path.join(dir, `${name}.tmp`), path.join(dir, `${name}.json`));
     return path.join(dir, `${name}.json`);
   } catch { return null; }
@@ -5233,21 +5248,22 @@ function dropHeld(key, file, why) {
 function tidyHeld(key) {
   const dir = heldDir(key);
   for (const c of heldClaims(key)) if (c.stale && c.pid !== process.pid) unclaimHeld(key, c.dir, dir);
-  for (const n of heldFiles(dir)) if (!(heldAge(n) < HELD_MAX_MS)) dropHeld(key, path.join(dir, n), 'held for over a day');
+  for (const n of heldFiles(dir)) if (!heldLive(dir, n, key)) dropHeld(key, path.join(dir, n), 'held for over a day');
 }
 // a line still worth typing waits, or someone is typing them now. Tests only
 // (DEVTEAM_HELD_CHECK_DELAY_MS): held open between the two reads, with a held-locks/<k>.checking
 // marker, so a put-back can be tried inside that window.
 function heldPending(key) {
-  const files = heldFiles(heldDir(key));
+  const dir = heldDir(key);
+  const files = heldFiles(dir);
   const delay = Number(process.env.DEVTEAM_HELD_CHECK_DELAY_MS ?? 0);
-  if (!(delay > 0)) return files.some((n) => heldAge(n) < HELD_MAX_MS) || heldClaims(key).some((c) => !c.stale);
+  if (!(delay > 0)) return files.some((n) => heldLive(dir, n, key)) || heldClaims(key).some((c) => !c.stale);
   const marker = path.join(runDir, 'held-locks', `${encodeURIComponent(key)}.checking`);
   fs.mkdirSync(path.dirname(marker), { recursive: true });
   fs.writeFileSync(marker, '');
   try {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
-    return files.some((n) => heldAge(n) < HELD_MAX_MS) || heldClaims(key).some((c) => !c.stale);
+    return files.some((n) => heldLive(dir, n, key)) || heldClaims(key).some((c) => !c.stale);
   } finally {
     fs.rmSync(marker, { force: true });
   }
@@ -5266,19 +5282,20 @@ function flushHeld(key) {
     try { took = heldLock(key, () => { if (heldClaims(key).length) return false; fs.renameSync(dir, claimed); return true; }); } catch {}
     if (!took) break;
     const names = heldFiles(claimed);
-    const live = names.filter((n) => heldAge(n) < HELD_MAX_MS);
+    const live = names.filter((n) => heldLive(claimed, n, key));
     // only lines nobody here may let go: left where they are for the supervisor's next look
     if (!live.length && !heldLogs()) { unclaimHeld(key, claimed, dir); break; }
     for (const n of names) {
       const f = path.join(claimed, n);
-      if (!(heldAge(n) < HELD_MAX_MS)) { dropHeld(key, f, 'held for over a day'); continue; }
+      if (!heldLive(claimed, n, key)) { dropHeld(key, f, 'held for over a day'); continue; }
       let rec = null;
       try { rec = readJson(f); } catch {}
       if (typeof rec?.line !== 'string') { try { fs.unlinkSync(f); } catch {} continue; }
       // the pane it was for, if that is still this window's; else the window's pane as it is now
       let pane = typeof rec.target === 'string' ? resolvePane(rec.target) : { problem: 'no pane recorded' };
       if (pane.problem || paneKey(pane.target) !== key) pane = resolvePane(key);
-      if (pane.problem) { if (heldAge(n) > HELD_GONE_MS && dropHeld(key, f, `its pane is gone: ${pane.problem}`)) continue; stopped = true; break; }
+      // a suspended session's pane is gone on purpose, and its held lines are what wake it: kept
+      if (pane.problem) { if (heldAge(n) > HELD_GONE_MS && !suspendedKey(key) && !(rec.suspended === true && !heldSessionEnded(key)) && dropHeld(key, f, `its pane is gone: ${pane.problem}`)) continue; stopped = true; break; }
       // a paste only as typeNow takes one, paths as text: anything else in the file is typed as a line alone
       const paste = Array.isArray(rec.paste) && rec.paste.length && rec.paste.every((p) => typeof p === 'string') ? rec.paste : null;
       // under the pane's typing lock (kit-618): the owner's floor first, so it holds the line even past
@@ -5699,6 +5716,7 @@ function cmdValidate() {
       }
     }
     { const p = memoryCeilingProblem(s.machine_memory_ceiling); if (p) errors.push(p); }
+    { const p = suspendIdleProblem(s.suspend_idle_minutes); if (p) errors.push(p); }
     warnings.push(...reg.warnings);
     // With lines, check-pr and merge judge the tree a PR would land, which takes git 2.38; say so
     // here, in the words merge refuses with, before the first PR meets it.
@@ -6183,7 +6201,9 @@ function cmdStatus() {
     const waitsOn = deps.length ? ` WAITING ON ${deps.join(', ')} TO MERGE` : ' WAITING ON SUPERVISOR';
     const flag = r.waiting ? ` WAITING ON A ${r.waiting.kind === 'limit' ? 'USAGE LIMIT' : 'PROMPT'}: ${r.waiting.line}` : held ? ` HELD: ${held}` : isStale ? ' STALE' : waiting && r.minutes_silent > stale ? waitsOn : '';
     const shown = r.not_started && !held && !r.waiting ? '  [not started: no window or worktree]' : `  [${r.phase}${r.task ? ` ${r.task}` : ''}, ${r.minutes_silent}m${flag}]`;
-    out(`${r.stage.padEnd(18)} ${r.id}${r.phase ? shown : ''}${r.records_landed ? `  [${RECORDS_ONLY_FIX(r.id)}]` : ''}`);
+    // suspended while it waits (suspend_idle_minutes): its agent is down on purpose
+    const asleep = r.phase && !r.merge_sha && !r.not_started && sessionSuspended(r.id) ? '  [suspended: a line sent to it resumes it]' : '';
+    out(`${r.stage.padEnd(18)} ${r.id}${r.phase ? shown : ''}${asleep}${r.records_landed ? `  [${RECORDS_ONLY_FIX(r.id)}]` : ''}`);
   }
   // each running goal, with its next move under it (next-move@1; moves lists every move)
   for (const m of nextMoves().filter((x) => x.subject.startsWith('goal:') && ['run', 'drain'].includes(goalMode(logGet(x.subject.slice('goal:'.length)))))) {
@@ -12382,9 +12402,13 @@ function deliverOwnerTurn(t, text, files, pane = supervisorTarget()) {
   if (t.subject?.kind === 'artifact') return 'kept';
   const { target, problem } = resolvePane(pane);
   if (problem) return false;
+  return typeInto(target, ownerTurnLine(t, text, files), droppedPaths(files));
+}
+// The line an owner's turn is typed as (deliverOwnerTurn), also what is held for a suspended session.
+function ownerTurnLine(t, text, files) {
   const flat = text.replace(UNSAFE_TEXT_ALL, ' ').replace(/\s+/g, ' ').trim();
   const said = Buffer.byteLength(flat) > OWNER_TURN_TYPED ? `${capBytes(flat, OWNER_TURN_TYPED)}…` : `${flat} (whole)`;
-  return typeInto(target, `[devteam thread ${t.id} from owner${subjectWords(t.subject)}] ${said} — devteam.mjs thread show ${t.id}${droppedWords(files)}`, droppedPaths(files));
+  return `[devteam thread ${t.id} from owner${subjectWords(t.subject)}] ${said} — devteam.mjs thread show ${t.id}${droppedWords(files)}`;
 }
 // Never "supervisor's pane" (the page reads that as typed) nor "recorded and held" for a turn no
 // terminal took: it says so, and when the supervisor last checked.
@@ -12648,8 +12672,10 @@ function cmdThread() {
     // undelivered (session-overdue reaches the supervisor once it is SESSION_OVERDUE_MS old)
     if (route.to === 'session') {
       const who = sessionWords(route.session);
-      const typed = stamped(u, deliverOwnerTurn(t, words, files, tmuxTarget(route.session)));
+      let typed = stamped(u, deliverOwnerTurn(t, words, files, tmuxTarget(route.session)));
       if (typed === true) return `sent to ${who}`;
+      // a suspended session: the turn's line is held for its window, which wakes it (accounts-tick)
+      if (!typed && holdForSuspended(route.session, ownerTurnLine(t, words, files), droppedPaths(files))) typed = 'held-suspended';
       // every hold names whose terminal it is, so the card can say which session has the turn
       if (typed) { const h = heldWords(typed, `${who}'s`); return h.includes(`${who}'s terminal`) ? h : `${h} (${who}'s terminal)`; }
       return `not delivered: ${who}'s terminal didn't take it; the turn stays with it, and the supervisor gets it if there's no reply in ${SESSION_OVERDUE_MS / 60000} minutes`;
@@ -21356,7 +21382,7 @@ function collectMetrics(since, reviewsSince = 0) {
     const waitingOnSupervisor = openMsgs.some((m) => m.created_by === id);
     const exited = w && w.phase && !['done', 'parked'].includes(w.phase) && !mergeShaFor(id) ? agentExited(id) : null;
     if (exited) add('high', 'agent-exited', id, exited.replace(/; resume it first$/, ''), `resume it: worker ${id} --resume (supervisor.md, recovery)`);
-    else if (w && w.phase && !['done', 'parked', 'awaiting-word', 'blocked'].includes(w.phase) && !mergeShaFor(id) && !waitingOnOwner && !waitingOnSupervisor && w.minutes_silent > settings.stale_after_minutes && !isHeld(ts.get(id)) && !stoppedLaunch(id)) add('high', 'stale-worker', id, ...(windowGone(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}) and its tmux window is gone`, `resume it: worker ${id} --resume (supervisor.md, recovery)`] : [...(idleOnApiError(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}), stopped on an API or network error`, `nudge it: send ${id} "the network dropped; carry on from where you were"`] : idleWithShell(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}), idle at its prompt with a background shell still running`, `nudge it: send ${id} "check your background shell's result and carry on" (an agent can lose the result across a compaction)`] : [`silent for ${w.minutes_silent} min (phase ${w.phase})`, 'check its pane; resume it (supervisor.md, recovery)'])]));
+    else if (w && w.phase && !['done', 'parked', 'awaiting-word', 'blocked'].includes(w.phase) && !mergeShaFor(id) && !waitingOnOwner && !waitingOnSupervisor && w.minutes_silent > settings.stale_after_minutes && !isHeld(ts.get(id)) && !stoppedLaunch(id) && !(sessionSuspended(id) && heldPending(suspendedHeldKey(id)))) add('high', 'stale-worker', id, ...(windowGone(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}) and ${sessionSuspended(id) ? 'it is suspended with no line held to wake it' : 'its tmux window is gone'}`, `resume it: worker ${id} --resume (supervisor.md, recovery)`] : [...(idleOnApiError(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}), stopped on an API or network error`, `nudge it: send ${id} "the network dropped; carry on from where you were"`] : idleWithShell(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}), idle at its prompt with a background shell still running`, `nudge it: send ${id} "check your background shell's result and carry on" (an agent can lose the result across a compaction)`] : [`silent for ${w.minutes_silent} min (phase ${w.phase})`, 'check its pane; resume it (supervisor.md, recovery)'])]));
   }
   for (const p of planners()) {
     const who = `plan-${p.feature}`;
@@ -21571,11 +21597,14 @@ function collectMetrics(since, reviewsSince = 0) {
   const freshly = (min) => min != null && min * 60000 <= FLEET_IDLE_MS;
   const onOwner = (id) => openQs.some((q) => (q.blocks ?? []).includes(id) || q.ticket === id);
   const onSupervisor = (id) => openMsgs.some((m) => m.created_by === id) || (workerState(id)?.phase === 'awaiting-word' && !onOwner(id));
-  // a worker's window asked of tmux itself: windowGone reads a missing session as unknown, not gone
-  const aliveWorker = (t) => countsAsWorker(t) && (freshly(workerState(t.id)?.minutes_silent) || onSupervisor(t.id)) && !!resolvePane(tmuxTarget(t.id)).target;
+  // a worker's window asked of tmux itself: windowGone reads a missing session as unknown, not gone.
+  // A suspended one (suspend_idle_minutes) is there too: its window closed only to free memory while
+  // it waits, and the line sent to it brings it back, so the fleet waiting on you is not idle
+  const aliveWorker = (t) => countsAsWorker(t) && (freshly(workerState(t.id)?.minutes_silent) || onSupervisor(t.id)) && (!!resolvePane(tmuxTarget(t.id)).target || sessionSuspended(t.id));
   // a planner: plannerDown's alive (a window, and a sign of life within stale_after_minutes, a wait
-  // on the supervisor, its pane at work, or a prompt in it), less one waiting on the owner
-  const alivePlanner = (p) => !p.parked && p.window && !p.waiting_on_owner.length && !plannerDown(p);
+  // on the supervisor, its pane at work, or a prompt in it), less one waiting on the owner; a
+  // suspended one waiting on the supervisor as well (plannerDown reads it as down on purpose)
+  const alivePlanner = (p) => !p.parked && (p.window || sessionSuspended(`plan-${p.feature}`)) && !p.waiting_on_owner.length && !plannerDown(p);
   if (!drained && !fleetMode() && !spoken && ![...ts.values()].some(aliveWorker) && !planners().some(alivePlanner)) {
     const lines = readLog().lines;
     const stamps = lines.filter((l) => l.at && (ts.has(l.by) || String(l.by).startsWith('plan-'))).map((l) => l.at);
@@ -21689,6 +21718,19 @@ function collectMetrics(since, reviewsSince = 0) {
   if (accounts?.exhausted) add('high', 'accounts-exhausted', 'cswap', 'every cswap account is at a usage limit', 'wait for a reset or add an account (cswap add)');
   for (const a of accounts?.needs_login ?? []) add('medium', 'account-needs-login', a, 'cswap can no longer refresh this account', 'log in with it in Claude Code, then cswap add');
   for (const a of accounts?.restart_gave_up ?? []) add('high', 'restart-gave-up', a, `this session keeps needing a restart (a usage limit, or its window gone after the machine stopped): restarted ${RESTART_MAX} times in 6 hours, so it is left alone until those attempts age out`, `look at why: ${a === 'supervisor' ? 'its pane' : `tmux capture-pane -p -t '${tmuxTarget(a)}'`}, its account's usage (cswap list) and what it was doing. It is retried by itself once an attempt is 6 hours old`);
+  // a suspended session whose held line has not woken it: its resume refused, or a wait gone long
+  {
+    const refused = accounts?.wake_refused && typeof accounts.wake_refused === 'object' ? accounts.wake_refused : {};
+    for (const { name, launch, since } of suspendedToWake(kitLaunchOf)) {
+      // a claim alone pending names no file: its age is unknown, and only a refusal speaks then
+      const age = since ? Date.now() - Number(since.slice(0, 15)) : 0;
+      const why = typeof refused[name] === 'string' ? refused[name] : null;
+      if (!why && !(age >= SUSPENDED_WAKE_LATE_MS)) continue;
+      const v = accounts?.active_no_room ? { wait: `the active Claude account has no room (${String(accounts.active ?? 'unknown').slice(0, 80)}): nothing is woken, a park ruling's wake included, until it has` } : wakeVerdict(name, launch);
+      const mins = Math.max(0, Math.round(age / 60000));
+      add(why || age >= 4 * SUSPENDED_WAKE_LATE_MS ? 'high' : 'medium', 'suspended-not-woken', name, `suspended, with a line held for it ${mins} min, and not resumed: ${why ? `its resume was refused: ${why}` : v.wait ?? 'not woken yet'}`, why ? `see why in the dashboard's log, then ${launch[0]} ${launch[1]} --resume${v.force ? ' --force' : ''} (supervisor.md, recovery); the held line is typed once its input box shows` : v.wait ? `it is woken once what holds it ends (above); to resume it now anyway: ${launch[0]} ${launch[1]} --resume --force (it is logged)` : `resume it: ${launch[0]} ${launch[1]} --resume${v.force ? ' --force' : ''} (supervisor.md, recovery); the held line is typed once its input box shows`);
+    }
+  }
   if (accounts?.slot_held) {
     const since = accounts.slot_held_since ? Date.parse(accounts.slot_held_since) : Date.parse(accounts.at);
     const mins = Math.max(0, Math.round((Date.now() - since) / 60000));
@@ -22322,8 +22364,9 @@ function needsFeatures(g, c = goalCheck(g)) {
 // a planner with a window, or one whose whole tmux session is missing (a reboot: every planner is
 // windowless until recovery relaunches it, so it still holds its slot). A plan branch whose window
 // alone is gone, in a session that is up, runs nothing: counted, it filled max_active_planners and
-// queued every unplanned goal quietly behind dead branches (planner-gone speaks for those).
-const plannerSlots = (ps) => ps.filter((p) => p.window || plannerDown(p)?.sessionUp === false).length;
+// queued every unplanned goal quietly behind dead branches (planner-gone speaks for those). A
+// suspended planner (suspend_idle_minutes) keeps its slot: it comes back on the next line sent to it.
+const plannerSlots = (ps) => ps.filter((p) => p.window || plannerDown(p)?.sessionUp === false || (!plannerDown(p) && sessionSuspended(`plan-${p.feature}`))).length;
 function idlePlanningGoals(ps = planners()) {
   const busy = new Set(ps.flatMap((p) => p.goals));
   const waiting = logObjects('goal').filter((g) => {
@@ -22531,7 +22574,9 @@ function ticketMoves() {
       // for it waits until it is resumed, and a phase in flight is held by nobody (T8b).
       // (paneWaiting reads the pane once, and that read is what agentExited reports.)
       const down = !phase ? null : (paneWaiting(id), agentExited(id)) ? 'its agent exited' : windowGone(id) ? 'its window is gone' : null;
-      const resumeFirst = down ? `; resume it first, ${down}` : '';
+      // a suspended worker (suspend_idle_minutes) needs nothing special: the line sent to it resumes it
+      const asleep = down === 'its window is gone' && sessionSuspended(id);
+      const resumeFirst = asleep ? '; it is suspended, and the line you send resumes it' : down ? `; resume it first, ${down}` : '';
       if (phase === 'awaiting-word') return at({ move: 'give-word', words: `Give the word, or merge${resumeFirst}`, holder: 'supervisor', since: run, command: `send ${id} "…" --kind ruling${msg ? ` --re ${msg.id}` : ''}`, covered_by: [{ kind: 'waiting-on-supervisor', subject: id }] }); // T5
       const depOpen = (t.depends_on ?? []).find((d) => !mergeShaFor(d));
       if (msg || (phase === 'blocked' && !depOpen)) return at({ move: 'answer-message', words: `Answer its message${resumeFirst}`, holder: 'supervisor', ref: msg ? { kind: 'm', id: msg.id } : null, since: msg ? msg.created_at : run, command: `send ${id} "…" --kind ruling${msg ? ` --re ${msg.id}` : ''}`, covered_by: [{ kind: 'blocked', subject: id }, { kind: 'blocked-without-question', subject: id }, ...(msg ? [{ kind: 'unanswered-message', subject: msg.id }] : [])] }); // T6
@@ -22540,7 +22585,9 @@ function ticketMoves() {
       const job = t.feature === CHORES ? recurringChores.refJob(id) : null;
       const stuck = job ? [{ kind: 'recurring-stuck', subject: `recurring:${job}` }] : [];
       const notStarted = !phase || (phase === 'starting' && stoppedLaunch(id));
-      if (phase in PHASE_WORDS && !notStarted && down) return at({ move: 'resume-worker', words: `Resume the worker (${down})`, holder: 'supervisor', since: w.last_seen, command: `worker ${id} --resume` }); // T8b, uncovered: move-owed and move-stalled reach it
+      // suspended in a working phase and owed nothing now (its owner question answered): a line resumes it
+      if (phase in PHASE_WORDS && !notStarted && asleep && !heldPending(suspendedHeldKey(id))) return at({ move: 'send-next-step', words: 'Send it its next step (suspended: the line you send resumes it)', holder: 'supervisor', since: w.last_seen, command: `send ${id} "…"` }); // T8b, suspended
+      if (phase in PHASE_WORDS && !notStarted && down && !asleep) return at({ move: 'resume-worker', words: `Resume the worker (${down})`, holder: 'supervisor', since: w.last_seen, command: `worker ${id} --resume` }); // T8b, uncovered: move-owed and move-stalled reach it
       if (phase in PHASE_WORDS && !notStarted) return at({ move: phase === 'final-review' ? 'final-review' : phase, words: PHASE_WORDS[phase], holder: 'worker', since: run, covered_by: [...['stale-worker', 'agent-exited', 'blocked-prompt'].map((kind) => ({ kind, subject: id })), ...stuck] }); // T8
       if ((notStarted || phase === 'blocked') && depOpen) {
         const d = ts.get(depOpen);
@@ -22599,6 +22646,9 @@ const moveLine = (m) => `${m.holder}  ${m.words}  ${moveAge(m.since)}${m.flag ==
 // which the relaunch brings back (sessionsToRelaunch).
 function plannerDown(p) {
   if (p.parked || p.waiting) return null;
+  // suspended while it waits (suspend_idle_minutes): down on purpose for as long as what it waits on
+  // is open or a line is held to wake it; after that its window is simply gone, and planner-gone says so
+  if (!p.window && sessionSuspended(`plan-${p.feature}`) && (p.waiting_on_supervisor.length || p.waiting_on_owner.length || heldPending(suspendedHeldKey(`plan-${p.feature}`)))) return null;
   if (/no agent is running|has exited/.test(p.problem ?? '')) return { kind: 'agent-exited', why: 'its agent exited', sessionUp: true };
   if (!p.window) return { kind: 'planner-gone', why: 'its window is gone', sessionUp: /^no tmux window/.test(p.problem ?? '') };
   if (!p.waiting_on_supervisor.length && !p.waiting_on_owner.length && p.minutes_silent > loadSettings().stale_after_minutes && !paneBusy(`plan-${p.feature}`)) return { kind: 'stale-planner', why: `silent ${p.minutes_silent} min`, sessionUp: true };
@@ -24207,7 +24257,7 @@ function relaunchChild(launch, flag, budget) {
   const own = process.env.DEVTEAM_SETUP_DEADLINE ? Number(process.env.DEVTEAM_SETUP_DEADLINE) : NaN;
   const mine = now + budget - 5000;
   env.DEVTEAM_SETUP_DEADLINE = String(Number.isFinite(own) && own > now ? Math.min(own, mine) : mine);
-  return spawnSync(process.execPath, [process.argv[1], ...launch, '--resume', ...(flag ? [flag] : [])], { cwd: mainRoot, env, encoding: 'utf8', timeout: budget, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'pipe'] });
+  return spawnSync(process.execPath, [process.argv[1], ...launch, '--resume', ...[].concat(flag ?? [])], { cwd: mainRoot, env, encoding: 'utf8', timeout: budget, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'pipe'] });
 }
 // A session cswap's switch stopped while it waited on its limit: Claude Code says "Automatic continue
 // stopped · your login changed or ended · send a prompt to continue". Its process already has the new
@@ -24309,6 +24359,7 @@ function sessionsToRelaunch(launchOf, held) {
   const found = [];
   for (const [name, { role, at }] of lastLaunches()) {
     if (sessionEndedAt(name) >= at) continue; // ended since its last launch: it stays down until started again (kit-1081)
+    if (sessionSuspended(name)) continue; // suspended: a line held for it brings it back (wakeSuspended), not a restart of the machine
     const launch = launchOf(name);
     if (!launch || launch[0] !== role || windows.has(name) || !(age.missing || age.created > at)) continue;
     if (!fs.existsSync(path.join(mainRoot, '.worktrees', name)) || !sessionOf(name).readable || held(name)) continue;
@@ -24376,6 +24427,316 @@ function relaunchGone(name, launch, budget) {
   if (!ok) out(`could not relaunch ${name}: ${why}`);
   return ok ? 'relaunched' : 'failed';
 }
+// --- suspending idle sessions (suspend_idle_minutes) ---
+// A worker or planner that waits at its prompt keeps its agent's memory for as long as it waits (a
+// few hundred MB each: on a box running five fleets 30 sessions were up, two of them at work), and
+// that memory counts toward the ceiling a new session starts under. With suspend_idle_minutes set,
+// accounts-tick suspends a session that has waited that long: one worker-slots act, "suspended
+// <role> <name>: <why>", then its window closes, as --end closes it. Nothing else of it goes: its
+// worktree, its branch and its conversation stay, and it is neither ended (sessionEndedAt) nor gone.
+// The first line sent to it (send, a ruling, the owner's turn on its card) is held for its window,
+// and the hold is what wakes it: the next tick resumes it as `worker|planner <id> --resume` does,
+// on its own conversation, and types what was held once its input box shows. Never the supervisor,
+// the responder, or a window the kit did not launch.
+//
+// Each session's last launch, end and suspend, from the supervisor's worker-slots acts, once per
+// fold. Suspended: its newest suspend is at or after its last launch, with no end since.
+function sessionMarks() {
+  return memo('session-marks', () => {
+    const marks = new Map();
+    for (const a of logObjects('act')) {
+      if (a.class !== 'worker-slots' || a.created_by !== 'supervisor') continue;
+      const m = /^(made|resumed|ended|suspended) (?:worker|planner) (\S+?)( in |: |$)/.exec(String(a.what ?? ''));
+      const at = m ? Date.parse(a.created_at) : NaN;
+      // a launch says where (" in "), an end or a suspend says why or nothing, as their own readers hold
+      if (!Number.isFinite(at) || (m[3] === ' in ') !== ['made', 'resumed'].includes(m[1])) continue;
+      const k = m[1] === 'ended' || m[1] === 'suspended' ? m[1] : 'launched';
+      if (!marks.has(m[2])) marks.set(m[2], { launched: -Infinity, ended: -Infinity, suspended: -Infinity });
+      if (at >= marks.get(m[2])[k]) marks.get(m[2])[k] = at;
+    }
+    return marks;
+  });
+}
+function sessionSuspended(name) {
+  const m = sessionMarks().get(name);
+  return !!m && Number.isFinite(m.launched) && m.suspended >= m.launched && m.ended < m.suspended;
+}
+// A held-lines key (tmux's #S:#W) that is one of this project's suspended sessions.
+const suspendedKey = (key) => { const i = key.indexOf(':'); return i > 0 && key.slice(0, i) === tmuxSession() && sessionSuspended(key.slice(i + 1)); };
+const suspendedHeldKey = (name) => `${tmuxSession()}:${name}`;
+// A line for a session no pane took: held for its window when the session is suspended (true), so
+// the tick wakes it and types the line; false for any other session. The log is folded again first:
+// the suspend may be another process's, written since this one read it.
+function holdForSuspended(name, line, paste = null) {
+  if (!lastLaunches().has(name)) return false;
+  dropLogCache();
+  // one that can't be resumed (suspendedPastResume): not held, so the sender reads "not delivered"
+  if (!sessionSuspended(name) || !kitLaunchOf(name) || suspendedPastResume(name, kitLaunchOf(name))) return false;
+  const key = suspendedHeldKey(name);
+  try { return !!heldLock(key, () => holdLine(key, tmuxTarget(name), line, paste, { suspended: true })); } catch { return false; }
+}
+// suspend_idle_minutes in ms, or null when it is off (null, or any value validate refuses: a bad
+// value suspends nothing). DEVTEAM_SUSPEND_IDLE_MS stands in for the minutes once it is on (tests).
+function suspendIdleMs(s = loadSettings()) {
+  const v = s.suspend_idle_minutes;
+  if (v === null || v === undefined || suspendIdleProblem(v)) return null;
+  const t = process.env.DEVTEAM_SUSPEND_IDLE_MS === undefined ? NaN : Number(process.env.DEVTEAM_SUSPEND_IDLE_MS);
+  return Number.isFinite(t) && t >= 0 ? t : v * 60000;
+}
+// What a session waits on, as the log has it, in words; null when the log names nothing. Only a
+// session whose wait has a name is suspended: what it waits for arrives as a line sent to it, which
+// wakes it. One that is silent with nothing owed to it may be stuck, and the stale findings speak
+// for that; one that is done, parked or merged is ended, not suspended.
+function sessionWaitsOn(name, role) {
+  if (role === 'planner') {
+    const p = planners().find((x) => `plan-${x.feature}` === name);
+    if (!p || p.parked) return null;
+    return p.waiting_on_supervisor.length ? `the supervisor's reply to ${p.waiting_on_supervisor[0].id}` : p.waiting_on_owner.length ? `the owner's answer to ${p.waiting_on_owner[0]}` : null;
+  }
+  const w = workerState(name);
+  if (!w?.phase || ['done', 'parked'].includes(w.phase) || mergeShaFor(name)) return null;
+  const q = questions().find((x) => x.status === 'open' && ((x.blocks ?? []).includes(name) || x.ticket === name));
+  if (q) return `the owner's answer to ${q.id}`;
+  const replied = handledMessages();
+  const asked = logObjects('message').filter((m) => m.created_by === name && !['info', 'ruling', 'answer', 'addressed'].includes(m.kind) && !replied.has(m.id) && !settledByLanding(m)).sort(byTime).pop();
+  if (asked) return `the supervisor's reply to ${asked.id}`;
+  return w.phase === 'awaiting-word' ? "the supervisor's word" : w.phase === 'blocked' ? 'what blocks it' : null;
+}
+// How many processes the agent in a pane has started that still run (a background shell, a test
+// run, a watcher, a server of its own): the agent is the pane's own process, or the one child of
+// its shell. Null when that can't be said for sure, and nothing is decided on it.
+function paneAgentChildren(target) {
+  const pid = Number(sh('tmux', ['display-message', '-p', '-t', target, '#{pane_pid}']));
+  if (!Number.isInteger(pid) || pid <= 1) return null;
+  // pgrep exits 1 for none, which is an answer; anything else is not
+  const kidsOf = (p) => { const r = spawnSync('pgrep', ['-P', String(p)], { encoding: 'utf8', timeout: 10000, stdio: ['ignore', 'pipe', 'ignore'] }); return r.status === 0 ? r.stdout.split('\n').map(Number).filter((n) => Number.isInteger(n) && n > 1) : r.status === 1 ? [] : null; };
+  const own = processInfo(pid);
+  if (!own) return null;
+  let agent = pid;
+  if (SHELLS.has(path.basename(own.args[0] ?? '').replace(/^-/, ''))) {
+    const kids = kidsOf(pid);
+    if (kids?.length !== 1) return null;
+    [agent] = kids;
+  }
+  return kidsOf(agent)?.length ?? null;
+}
+// What the pane itself says of an idle agent that can be ended and resumed with nothing lost: its
+// input box is up and empty (nothing half-typed, nothing asked), nothing on it says the agent is at
+// work or has a background shell, and no prompt, limit banner or API error is what stopped it (each
+// of those has its own finding, and its own way back). Only a look: paneWaitingIn would press a lost
+// Enter or type a held line into a pane that is about to close.
+function paneIdleAtPrompt(target) {
+  const screen = paneScreen(target);
+  if (!paneReadyIn(screen) || paneDraftIn(screen) !== '') return false;
+  const lines = screen.map((l) => l.trim()).filter(Boolean);
+  if (lines.some((l) => PANE_BUSY.test(l) || PANE_SHELL.test(l))) return false;
+  const tail = lines.slice(-15);
+  if (tail.some((l) => !PANE_CODE.test(l) && (PANE_WAITS.some(([, re]) => re.test(l)) || PANE_TRUST.test(l)))) return false;
+  return !tail.slice(-8).some((l) => PANE_API_ERROR.test(l));
+}
+// When the kit last typed a line into this pane (recordSent, or its lost-Enter rescue's claim of that
+// record), in ms; -Infinity when it never did, NaN when the pane can't be named. typeNow records the
+// line right after its keys, before the agent has echoed anything, so a line typed a moment ago is
+// seen here while the window's activity still reads idle.
+function lastTypedMs(target) {
+  const key = paneKey(target);
+  if (!key) return NaN;
+  const file = sentFile(key);
+  let names = [];
+  try { names = fs.readdirSync(path.dirname(file)).filter((n) => n === path.basename(file) || n.startsWith(`${path.basename(file)}.claim-`)); } catch {}
+  let at = -Infinity;
+  for (const n of names) { try { const t = Date.parse(readJson(path.join(path.dirname(file), n))?.at); if (t > at) at = t; } catch {} }
+  return at;
+}
+// The time of a window's last output, in ms, as tmux has it; NaN when it doesn't say.
+const windowActivityMs = (target) => { const t = Number(sh('tmux', ['display-message', '-p', '-t', target, '#{window_activity}'])); return Number.isFinite(t) && t > 0 ? t * 1000 : NaN; };
+// Whether this session can be suspended now: { target, waits, idle_ms }, or null. Every test must
+// pass, and one that can't be read counts as failed: the log names what it waits on; it has written
+// nothing and its window has shown nothing for idleMs; the window is one the kit launched, with one
+// pane, nobody at it (a client that pressed a key lately, the owner's line) and no line held for it;
+// the pane shows an idle agent (paneIdleAtPrompt) whose process has no child still running; and a
+// restart is left for its wake (they share the caps, so a session never sleeps past its last one).
+function suspendable(name, role, idleMs, now = Date.now()) {
+  // one ended whose window would not close is ended, not waiting: a suspend would hold its lines for
+  // a wake --if-gone never gives it
+  const launched = lastLaunches().get(name);
+  if (!launched || sessionEndedAt(name) >= launched.at) return null;
+  const waits = sessionWaitsOn(name, role);
+  if (!waits) return null;
+  // nothing logged or written for the whole time either: a worker's lines, or a planner's lines,
+  // commits, plan file and uncommitted edits (planners' last_seen)
+  const seen = role === 'worker' ? workerState(name)?.last_seen : planners().find((p) => `plan-${p.feature}` === name)?.last_seen;
+  if (!(now - Date.parse(seen ?? '') >= idleMs)) return null;
+  const { target, problem } = resolvePane(tmuxTarget(name));
+  if (problem || !target || !launchedByKit(target, name, role)) return null;
+  const idle = now - windowActivityMs(target);
+  if (!(idle >= idleMs) || !(now - lastTypedMs(target) >= idleMs)) return null;
+  if ((sh('tmux', ['list-panes', '-t', target, '-F', '#{pane_id}']) ?? '').split('\n').filter(Boolean).length !== 1) return null;
+  // never the tmux session's last window: closing it ends the session, which the next tick would read
+  // as a restarted machine and relaunch every window closed by hand
+  if ((sh('tmux', ['list-windows', '-t', `=${tmuxSession()}`, '-F', '#{window_id}']) ?? '').split('\n').filter(Boolean).length < 2) return null;
+  if (clientActiveOn(target) || ownerLineOpen(target, { release: false }) || heldPending(suspendedHeldKey(name))) return null;
+  if ((restartTimes(now)[name] ?? []).length >= RESTART_MAX - 1) return null;
+  if (!paneIdleAtPrompt(target) || paneAgentChildren(target) !== 0) return null;
+  return { target, waits, idle_ms: idle };
+}
+// Suspend one: under its launch lock (no launch of it runs beside this) and its pane's typing lock
+// (no kit writer types between the last look and the close), the window's silence and the pane are
+// read once more; then the act, and only then the window closes, as --end's does. True when it closed.
+// A line sent in that moment finds no pane and the act already in the log, so it is held and wakes it.
+function suspendSession(name, role, { target, waits }, idleMs) {
+  try {
+    return withLock(path.join(runDir, `launch-${name}`), () => {
+      const held = typeLock.run(target, () => {
+        const idle = Date.now() - windowActivityMs(target);
+        // a line the kit typed lately, even one the pane hasn't echoed yet, means it is spoken to:
+        // its window stays, and the line with it
+        if (!(idle >= idleMs) || !(Date.now() - lastTypedMs(target) >= idleMs) || heldPending(suspendedHeldKey(name)) || !paneIdleAtPrompt(target) || paneAgentChildren(target) !== 0) return false;
+        // one already suspended whose window would not close gets no second line, only the close
+        if (!sessionSuspended(name)) appendLog({ type: 'act', class: 'worker-slots', what: `suspended ${role} ${name}: idle at its prompt for ${Math.round(idle / 60000)} min, waiting on ${waits}; a line sent to it resumes it`, refs: [role === 'worker' ? name : `plan/${name.slice('plan-'.length)}`], reversible: true }, 'supervisor');
+        return !!tmux(['kill-window', '-t', tmuxTarget(name)]);
+      });
+      return !held.busy && held.value === true;
+    });
+  } catch { return false; }
+}
+// The tick's suspends: at most SUSPEND_PER_TICK, of this project's own windows only, never one held
+// on purpose or finished (held: those are parked or ended by their own commands). The names suspended.
+const SUSPEND_PER_TICK = 3;
+function suspendIdleSessions(launchOf, held) {
+  const idleMs = suspendIdleMs();
+  if (idleMs === null) return [];
+  const did = [];
+  for (const { name } of ourWindows(tmuxSession())) {
+    if (did.length >= SUSPEND_PER_TICK) break;
+    const launch = launchOf(name);
+    if (!launch || held(name)) continue;
+    const can = suspendable(name, launch[0], idleMs);
+    if (can && suspendSession(name, launch[0], can, idleMs)) did.push(name);
+  }
+  return did;
+}
+// The suspended sessions with a line held for them, oldest hold first: the ones to wake.
+function suspendedToWake(launchOf) {
+  const found = [];
+  for (const name of sessionMarks().keys()) {
+    if (!sessionSuspended(name) || !launchOf(name) || suspendedPastResume(name, launchOf(name))) continue;
+    const key = suspendedHeldKey(name);
+    if (!heldPending(key)) continue;
+    found.push({ name, launch: launchOf(name), since: heldFiles(heldDir(key))[0] ?? '' });
+  }
+  return found.sort((a, b) => a.since.localeCompare(b.since));
+}
+// Whether a suspended session with a line held for it is woken now: { force } to wake it, or
+// { wait: words } to leave it, its line still held. A session its goal's park or let-go holds is
+// woken only to obey that hold (the park ruling sent to it: commit, write its handoff, park), and
+// with --force, the one way past the hold makeSession puts on every start; one held with no ruling
+// sent waits for it, so a parked fleet never resumes work. Otherwise as a relaunch: none at or over
+// the memory ceiling, and a planner only while fewer than max_active_planners have a window (a
+// suspended planner keeps its slot, plannerSlots). A park ruling goes through either way: a full
+// box or a full planner cap must not keep a fleet from parking. An old-style drain and a held ticket
+// keep it down, as they keep the relaunch after a restart.
+function wakeVerdict(name, launch, s = loadSettings()) {
+  // an old-style fleet drain holds every session with no goal hold, so no park ruling is ever sent
+  // for it: it waits for fleet unpark, which is the only way out of one
+  const legacy = draining();
+  if (legacy) return { wait: `the fleet is drained by an old drain (${legacy.id}): nothing resumes until fleet unpark` };
+  const mode = launch[0] === 'worker' ? ticketMode(tickets().get(name)) : sessionMode(name);
+  if (['park', 'let-go'].includes(mode)) {
+    const cause = currentCause(name);
+    if (cause && parkRulingSent(name, cause.marker)) return { force: true };
+    return { wait: `its goal is ${holdWords(mode)} and no park ruling was sent to it: goal park-sessions --all sends it one, which wakes it to park` };
+  }
+  // a held ticket stays down (a park still wakes it, above), as the relaunch after a restart keeps it: its line waits for the release
+  if (launch[0] === 'worker' && isHeld(tickets().get(name) ?? {})) return { wait: `its ticket is held (${String(tickets().get(name).held).trim().slice(0, 80)}): ticket release ${name} lets the next tick wake it` };
+  const full = memoryFull(s);
+  if (full) return { wait: `${full.words}: it is woken once there is room` };
+  const cap = s.max_active_planners;
+  if (launch[0] === 'planner' && cap != null && planners().filter((p) => p.window).length >= cap) return { wait: `${plural(cap, 'planner')} already run (max_active_planners): it is woken once one stops` };
+  return { force: false };
+}
+// Wake one: resumed in a new window, under the caps every restart shares. 'woken', 'failed' (why in
+// report.why), 'gave-up', 'slot-held', 'left' (its window is there after all: someone resumed it
+// first), or null when not due. Its "resumed …" act is the record, and ends the suspend
+// (sessionSuspended); one woken with --force says so in that act.
+function wakeSuspended(name, launch, budget, force = false, report = {}) {
+  const now = Date.now();
+  const verdict = claimRestart(name, budget, now);
+  if (verdict !== 'go') return verdict;
+  const r = relaunchChild(launch, force ? ['--if-gone', '--force'] : '--if-gone', budget);
+  if (r.status === IF_GONE_LEFT) { releaseRestart(name, now); return 'left'; }
+  if (r.status === setupSlots.SLOT_WAIT) { releaseRestart(name, now); return 'slot-held'; }
+  if (r.status !== 0) {
+    report.why = (r.stderr || r.error?.message || `exit ${r.status}`).trim().split('\n').filter(Boolean).pop()?.slice(0, 200) ?? `exit ${r.status}`;
+    out(`could not resume ${name}, suspended with a line held for it: ${report.why}`);
+  }
+  return r.status === 0 ? 'woken' : 'failed';
+}
+// A suspended session's worktree, which its resume runs in (home's .worktrees/<name>, for a linked
+// repo's ticket too).
+const suspendedWorktree = (name) => fs.existsSync(path.join(mainRoot, '.worktrees', name));
+// Why a suspended session can never be resumed, or null: its worktree is gone (the tidy took a
+// landed planner's, or it was removed by hand), its ticket merged or superseded, or its plan landed.
+// A merged ticket is resumable, and must be: the merge line wakes its worker to log phase done (its
+// final spend) and exit, as worker.md asks, and makeSession refuses no merged resume. A plan counts
+// as landed only on a positive sign (its plan file on main, or its branch merged into main), never
+// because a git read failed: unknown ends nothing.
+function suspendedPastResume(name, launch) {
+  if (!suspendedWorktree(name)) return 'its worktree is gone';
+  if (launch[0] === 'worker') {
+    const t = tickets().get(name);
+    return t?.superseded_by ? `its ticket is superseded by ${t.superseded_by}` : null;
+  }
+  const main = mainRef();
+  if (!main) return null;
+  if (hasPathAt(main, `${projectRel}/log/${name}.jsonl`)) return 'its plan has landed';
+  const tip = git(['rev-parse', '--verify', '-q', `refs/heads/plan/${launch[1]}`]);
+  return tip && git(['merge-base', '--is-ancestor', tip, main]) !== null && !mainLog().some((c) => c.sha === tip) ? 'its plan has landed' : null;
+}
+// The suspended sessions that can never be resumed, ended (endSession, its one act) with the lines
+// held for them let go (dropHeld says each in the log, where its recipient reads it): a resume would
+// be refused or start work that is over, every tick, for as long as a line was held. The names
+// ended, with why.
+function endPastResume() {
+  const ended = [];
+  for (const name of sessionMarks().keys()) {
+    const launch = kitLaunchOf(name);
+    if (!launch || !sessionSuspended(name)) continue;
+    const why = suspendedPastResume(name, launch);
+    if (!why) continue;
+    dieThrows = true;
+    try { endSession(launch[0], launch[1], `suspended, and ${why}: nothing can resume it`); } catch { continue; } finally { dieThrows = false; }
+    const key = suspendedHeldKey(name);
+    for (const n of heldFiles(heldDir(key))) dropHeld(key, path.join(heldDir(key), n), `its session was suspended and has ended: ${why}`);
+    ended.push({ name, why });
+  }
+  if (ended.length) dropLogCache();
+  return ended;
+}
+// A held park ruling (parkMessage: "Park: …" and its cause's marker) whose park was lifted, or
+// replaced by another, before the suspended session woke: let go, so an unparked session isn't
+// woken to park for nothing. The number let go.
+const PARK_RULING_HELD = /\] Park: .* \[((?:fleet|park|let-go):[^\]\s]+)\]$/;
+function dropLiftedParkRulings(name, launch) {
+  const mode = launch[0] === 'worker' ? ticketMode(tickets().get(name)) : sessionMode(name);
+  const now = ['park', 'let-go'].includes(mode) ? currentCause(name)?.marker ?? null : null;
+  const key = suspendedHeldKey(name);
+  let dropped = 0;
+  for (const n of heldFiles(heldDir(key))) {
+    const f = path.join(heldDir(key), n);
+    let line = '';
+    try { line = String(readJson(f)?.line ?? ''); } catch {}
+    const m = PARK_RULING_HELD.exec(line);
+    if (m && m[1] !== now && dropHeld(key, f, 'the park it carried was lifted before the session woke')) dropped += 1;
+  }
+  return dropped;
+}
+// The kit's own sessions as accounts-tick launches them: a planner by its plan-<feature> window, a
+// worker by its ticket.
+const kitLaunchOf = (name) => (name.startsWith('plan-') ? ['planner', name.slice('plan-'.length)] : tickets().has(name) ? ['worker', name] : null);
+// A suspended session's held line that has waited this long without a wake is a finding
+// (suspended-not-woken), as is any refused resume at once: nothing else would bring it back.
+const SUSPENDED_WAKE_LATE_MS = 30 * 60 * 1000;
 // makeSession --replace-agent: the pane's process becomes a shell in the worktree. respawn-pane -k
 // only sends SIGHUP, so the process and its direct children (the agent, under the pane's shell) are
 // noted first, and any still alive a moment later get a SIGTERM. Only those pids.
@@ -26223,6 +26584,11 @@ function machineMemory() {
 const GiB = (b) => (b / 1073741824).toFixed(1);
 const MEMORY_CEILING_DEFAULT = 0.8;
 const memoryCeilingProblem = (v) => (typeof v === 'number' && v >= 0.5 && v <= 0.95 ? null : `settings.machine_memory_ceiling is ${JSON.stringify(v) ?? String(v)}: it is the share of the machine's memory at which new workers stop starting, a number from 0.5 to 0.95 (default ${MEMORY_CEILING_DEFAULT}); until it is, ${MEMORY_CEILING_DEFAULT} applies`);
+// suspend_idle_minutes: null is off; else a whole number of minutes, an hour at least. Not less: an
+// agent's own timer (a wake-up it set for itself; Claude Code's is an hour at most) leaves nothing
+// on its pane and no process, so only a pane silent for longer is surely waiting on someone else.
+const SUSPEND_IDLE_MIN = 60, SUSPEND_IDLE_MAX = 1440;
+const suspendIdleProblem = (v) => (v === null || (Number.isInteger(v) && v >= SUSPEND_IDLE_MIN && v <= SUSPEND_IDLE_MAX) ? null : `settings.suspend_idle_minutes is ${JSON.stringify(v) ?? String(v)}: it is the minutes a waiting worker or planner sits at its prompt before it is suspended, a whole number from ${SUSPEND_IDLE_MIN} to ${SUSPEND_IDLE_MAX}, or null for never (the default); until it is, nothing is suspended`);
 // , 11.0 GB of it page cache: said wherever the kit counts the cache, so a number over the ceiling
 // on a quiet box reads as the cache it is
 const cacheWords = (m) => (m?.cache !== undefined ? `, ${GiB(m.cache)} GB of it page cache` : '');
@@ -29400,6 +29766,41 @@ function cmdAccountsTick() {
     if (state.memory_held && state.memory_held !== before?.memory_held) out(`${plural(state.memory_held, 'gone session')} wait${state.memory_held === 1 ? 's' : ''} for room to relaunch: ${said.words}`);
   }
   if (!responderLooked && state.relaunched.length) responderBack();
+  // Suspended sessions with a line held for them (suspend_idle_minutes), with or without the
+  // setting now: up to 3 a tick, as wakeVerdict allows (none at or over the memory ceiling, as the
+  // relaunch above; a park ruling always). On an account with no room one would only stop at its
+  // limit: it waits, its line still held. A refused resume is kept (wake_refused) until one goes
+  // through, and is a finding (suspended-not-woken).
+  // first, a suspended session that can never be resumed (suspendedPastResume) is ended, and the
+  // lines held for it let go, each said in the log, where its recipient reads it
+  try { for (const { name, why } of endPastResume()) out(`ended ${name}: it was suspended and ${why}, so nothing can resume it; any line held for it is let go (the log has it)`); } catch (e) { warn(`suspended sessions past resuming: ${e?.message ?? e}`); }
+  const woken = [];
+  const refusedBefore = before?.wake_refused && typeof before.wake_refused === 'object' ? before.wake_refused : {};
+  state.wake_refused = {};
+  state.wake_waiting = 0;
+  // on an account with no room nothing is woken, a park ruling's wake included: it would stop at its
+  // limit on its first turn. What was refused stays said
+  if (state.active_no_room) for (const [k, v] of Object.entries(refusedBefore)) if (typeof v === 'string') state.wake_refused[k] = v;
+  if (!state.active_no_room) {
+    const settings = loadSettings();
+    for (const { name, launch } of suspendedToWake(launchOf)) {
+      // a park ruling whose park was lifted meanwhile is not what wakes it
+      if (dropLiftedParkRulings(name, launch) && !heldPending(suspendedHeldKey(name))) continue;
+      const v = wakeVerdict(name, launch, settings);
+      const report = {};
+      const did = v.wait ? null : wakeSuspended(name, launch, budget(3, tries && tries < 3 && hasWorktreeSetup(name, launch) ? RESTART_CHILD_MS : RESTART_MIN_MS), v.force, report);
+      if (v.wait) state.wake_waiting += 1;
+      if (did === 'gave-up') state.restart_gave_up.push(name);
+      else if (did === 'slot-held') state.slot_held += 1;
+      else if (did && did !== 'left') tries += 1;
+      if (did === 'failed') state.wake_refused[name] = report.why;
+      else if (!['woken', 'left'].includes(did) && typeof refusedBefore[name] === 'string') state.wake_refused[name] = refusedBefore[name];
+      if (did === 'woken') { woken.push(name); out(`resumed ${name}: it was suspended and a line is held for it${v.force ? ', the park ruling its hold sent it (--force)' : ''}`); }
+    }
+    if (state.wake_waiting && state.wake_waiting !== before?.wake_waiting) out(`${plural(state.wake_waiting, 'suspended session')} with a line held wait${state.wake_waiting === 1 ? 's' : ''} to be resumed`);
+  }
+  // then the idle ones go; a failure here never stops the tick's own record
+  try { for (const name of suspendIdleSessions(launchOf, held)) out(`suspended ${name}: idle at its prompt past suspend_idle_minutes`); } catch (e) { warn(`suspend idle sessions: ${e?.message ?? e}`); }
   // since when any has waited, kept while some still do, so the wait is a finding, never silent
   if (state.slot_held) state.slot_held_since = (before?.slot_held && before.slot_held_since) || state.at;
   if (state.slot_held && state.slot_held !== before?.slot_held) out(`${plural(state.slot_held, 'gone session')} wait${state.slot_held === 1 ? 's' : ''} for a setup slot`);
@@ -29411,7 +29812,7 @@ function cmdAccountsTick() {
   // tick just restarted, whose agent is still coming up
   const session = tmuxSession();
   const supKey = (() => { const { target } = resolvePane(supervisorTarget()); return target ? paneKey(target) : null; })();
-  flushAllHeld([...(supervisorRestarted && supKey ? [supKey] : []), ...[...state.resumed.filter((n) => !(n === 'supervisor' && continued.has(n))), ...state.relaunched].map((n) => `${session}:${n}`)]);
+  flushAllHeld([...(supervisorRestarted && supKey ? [supKey] : []), ...[...state.resumed.filter((n) => !(n === 'supervisor' && continued.has(n))), ...state.relaunched, ...woken].map((n) => `${session}:${n}`)]);
   // an idle responder with turns queued for it is told so, once a minute (kit-104); a failure here
   // never stops the tick's own record
   try { nudgeResponder(); } catch (e) { warn(`responder nudge: ${e?.message ?? e}`); }
@@ -32853,6 +33254,7 @@ const heldWords = (why, whose) => `recorded and held: ${{
   'held-queued': `${whose} terminal asks nothing now, but lines held for it earlier go first and it is not showing its input box yet. It is typed, in order, at the next look`,
   'held-floor': 'the owner is typing a line in that terminal, and typing now would join it. It is typed once they send or clear their line',
   'held-busy': 'another writer has been typing into that terminal for 10 s. It is typed, in order, at the next look',
+  'held-suspended': `${whose} session is suspended (it sat idle past suspend_idle_minutes, so its agent was ended to free memory). The next accounts-tick resumes it on its own conversation, and this is typed once its input box shows`,
 }[why]}`;
 // paste: the paths of files the owner dropped with it, pasted after the line (typeNow)
 function nudgeSupervisor(line, paste = null) {
@@ -33061,7 +33463,10 @@ function sendLine({ to, kind, text, re = null, sha = null, from, ticket = null, 
   // thread only on a handoff's line, so every other message's line is as before
   const line = appendLog({ type: 'message', to, kind, text, re, sha, ticket: ticket ?? (tickets().has(to) ? to : null), ...(thread ? { thread } : {}) }, from);
   const said = `[devteam ${kind} ${line.id} from ${from}${re ? ` re ${re}` : ''}${sha ? ` @ ${sha}` : ''}] ${text}`;
-  const typed = problem ? false : typeInto(exact, said);
+  let typed = problem ? false : typeInto(exact, said);
+  // a suspended session's line is held for its window, and the hold is what wakes it (accounts-tick);
+  // asked only once no pane took the line, so a suspend that closed the window a moment ago is seen too
+  if (!typed && to !== 'supervisor' && holdForSuspended(to, said)) typed = 'held-suspended';
   if (report) Object.assign(report, { typed, line: said });
   if (!typed) warn(`${line.id} recorded but not delivered to "${to}": ${problem ?? `could not type into ${exact}`}; it shows in their \`messages\``);
   else if (typed !== true) warn(`${line.id} ${heldWords(typed, to === 'supervisor' ? "the supervisor's" : `${to}'s`)}`);
@@ -34388,9 +34793,12 @@ function fleetStatus() {
       pushed: !!remote && (!local || local === remote), local, remote,
       clean: !dirty.length, uncommitted: dirty.slice(0, 20),
       handoff: !!handoffAt && (!cause || Date.parse(handoffAt) >= Date.parse(cause.at) - 60000), handoff_path: x.handoff, handoff_at: handoffAt,
+      // suspended (suspend_idle_minutes): not parked, and not running either until a line wakes it
+      ...(!(phase?.to === 'parked') && sessionSuspended(x.name) ? { suspended: true } : {}),
     };
+    const asleep = r.suspended ? ': it is suspended, and accounts-tick wakes it to obey the park ruling sent to it (goal park-sessions --all sends one)' : '';
     r.problems = [
-      !r.parked && (fm === 'drain' ? `still running (phase ${r.phase ?? 'none'}): a drain finishes in-flight work; wait for it to merge, or fleet park to stop it now` : `not parked (phase ${r.phase ?? 'none'})`),
+      !r.parked && (fm === 'drain' ? `still running (phase ${r.phase ?? 'none'}${r.suspended ? ', suspended' : ''}): a drain finishes in-flight work; wait for it to merge, or fleet park to stop it now` : `not parked (phase ${r.phase ?? 'none'})${asleep}`),
       !remote ? `${x.branch} is not on origin: push it` : !r.pushed && `${x.branch} here (${local.slice(0, 12)}) is not what origin has (${remote.slice(0, 12)}): push it`,
       !r.clean && `${dirty.length} uncommitted change(s) in its worktree`,
       r.parked && !r.handoff && (handoffAt ? 'its handoff on origin is older than the park that stopped it' : `no handoff commit on origin/${x.branch} (devteam.mjs handoff in its worktree)`),
@@ -34525,7 +34933,7 @@ function fleetStatus() {
   out(fm ? `${fm === 'park' ? 'parked' : 'draining'}${since ? ` since ${since}` : ''} (${r.fleet.op ?? 'every goal held one by one'}${r.fleet.host ? `, on ${r.fleet.host}` : ''})${r.fleet.reason ? `: ${r.fleet.reason}` : ''}` : 'neither parked nor drained');
   out(host.words);
   out(`\nsessions:${sessions.length ? '' : ' none'}`);
-  for (const x of sessions) out(x.readable === false ? `  ${x.name.padEnd(28)} ${x.parked ? 'parked' : `NOT PARKED (${x.phase ?? '-'})`}  ${x.repo}: NO CHECKOUT HERE` : `  ${x.name.padEnd(28)} ${x.parked ? 'parked' : fm === 'drain' ? `STILL RUNNING (${x.phase ?? '-'})` : `NOT PARKED (${x.phase ?? '-'})`}  ${x.pushed ? 'pushed' : 'NOT PUSHED'}  ${x.clean ? 'clean' : 'UNCOMMITTED'}  ${x.handoff ? 'handoff' : 'NO HANDOFF'}${x.repo ? `  (${x.repo})` : ''}`);
+  for (const x of sessions) out(x.readable === false ? `  ${x.name.padEnd(28)} ${x.parked ? 'parked' : `NOT PARKED (${x.phase ?? '-'})`}  ${x.repo}: NO CHECKOUT HERE` : `  ${x.name.padEnd(28)} ${x.parked ? 'parked' : fm === 'drain' ? `STILL RUNNING (${x.phase ?? '-'}${x.suspended ? ', suspended' : ''})` : `NOT PARKED (${x.phase ?? '-'}${x.suspended ? ', suspended' : ''})`}  ${x.pushed ? 'pushed' : 'NOT PUSHED'}  ${x.clean ? 'clean' : 'UNCOMMITTED'}  ${x.handoff ? 'handoff' : 'NO HANDOFF'}${x.repo ? `  (${x.repo})` : ''}`);
   if (repoLinks.length) { out('\nrepos:'); for (const x of repos) out(`  ${x.id.padEnd(28)} ${x.remote} at ${x.path}  ${x.readable ? 'found' : x.found ? 'WRONG CHECKOUT' : 'MISSING'}`); }
   out(`\nlog: ${unlanded.length ? `not landed (${unlanded.map((u) => u.file).join(', ')}): run log-sync, then merge --chore log` : `on ${s.main_branch}`}${leftBehind ? " (the log's own merge act stays behind; git keeps the merge)" : ''}`);
   out(`spend: ${spendOthers.length ? `not yet observed for ${spendOthers.map((x) => `${x.who} $${x.usd}`).join(', ')}` : 'observed up to now'}${supUsd ? `; the supervisor's own $${supUsd} since its last observe-spend` : ''}`);
