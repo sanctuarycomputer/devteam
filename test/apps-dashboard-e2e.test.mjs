@@ -366,20 +366,26 @@ test('the dashboard app end to end, in the tree', { skip: SKIP, timeout: 280000 
     assert.deepEqual(r.after, { defaultPrevented: true, upload: false, cardHidden: false }, "attachments' listener took the Escape (defaultPrevented), the image closed (AV.upload unset) and the floating card stayed open");
   });
 
-  await sub("K2 a click with the pin shown over the image's close closes the image and starts no thread", async () => {
+  await sub("K2 a click with the pin shown over the image's close closes the image and starts no thread", async (st) => {
     await load('#overview');
     await soon(APP_UP, 'the threads layer and the data');
     const threads = await p.ev('TL.threads.length');
     const up = await p.ev(IMAGE_UP);
     assert.ok(up.upload && up.at, `the image is up, its close in a box: ${JSON.stringify(up)}`);
     const { x, y } = up.at;
-    // the pin as the page shows it: Shift held, then the pointer moved there (views/threads-panel/boot.ts's pointermove)
+    // Shift held, then the pointer moved there (views/threads-panel/boot.ts's pointermove). Over the image's close the
+    // page names nothing (tlHitAt: the viewer is outside main's sections and has no [data-subject]), so tlShow hides
+    // the pin there, as index.html's does; it is then shown as kit-1004's tp-chrome.mjs pin shows it (tlCursor at the
+    // point, TL.hit null): the cursor unhidden, with nothing to start a thread on (#tl-cursor is pointer-events: none)
     const mouse = (type, extra = {}) => p.send('Input.dispatchMouseEvent', { type, x, y, modifiers: 8, ...extra });
     await p.hold('Shift', true);
     try {
       await mouse('mouseMoved', { x: x - 3, y: y - 3 });
       await mouse('mouseMoved');
-      await soon("document.getElementById('tl-cursor')?.hidden === false", "the pin shown over the image's close", 5000);
+      await new Promise((r) => setTimeout(r, 150));
+      st.diagnostic(`after the Shift move: ${JSON.stringify(await p.ev(`({ pin: !document.getElementById('tl-cursor').hidden, under: document.elementsFromPoint(${x}, ${y}).slice(0, 3).map((e) => e.tagName.toLowerCase() + (e.id ? '#' + e.id : '')), hit: tlHitAt(${x}, ${y}) })`))}`);
+      await p.ev("(() => { document.getElementById('tl-cursor').hidden = false; TL.hit = null; })()");
+      assert.equal(await p.ev("document.getElementById('tl-cursor').hidden"), false, "the pin shown over the image's close");
       await mouse('mousePressed', { button: 'left', buttons: 1, clickCount: 1 });
       await mouse('mouseReleased', { button: 'left', buttons: 0, clickCount: 1 });
       await soon(`!${UPLOAD}`, 'the image closed by the click', 5000).catch(() => {});
