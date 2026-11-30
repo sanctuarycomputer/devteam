@@ -375,15 +375,20 @@ test('the dashboard app end to end, in the tree', { skip: SKIP, timeout: 280000 
     const { x, y } = up.at;
     // Shift held, then the pointer moved there (views/threads-panel/boot.ts's pointermove). Over the image's close the
     // page names nothing (tlHitAt: the viewer is outside main's sections and has no [data-subject]), so tlShow hides
-    // the pin there, as index.html's does; it is then shown as kit-1004's tp-chrome.mjs pin shows it (tlCursor at the
-    // point, TL.hit null): the cursor unhidden, with nothing to start a thread on (#tl-cursor is pointer-events: none)
+    // the pin there, as index.html's does (probe/k2-old-page.json: pin hidden, TL.hit null): asserted first, so that
+    // showing it by hand cannot hide a difference between the app and the page (ruling m-20261130-190614613); it is
+    // then shown as kit-1004's tp-chrome.mjs pin shows it (tlCursor at the point, TL.hit null): the cursor unhidden,
+    // with nothing to start a thread on (#tl-cursor is pointer-events: none)
     const mouse = (type, extra = {}) => p.send('Input.dispatchMouseEvent', { type, x, y, modifiers: 8, ...extra });
     await p.hold('Shift', true);
     try {
       await mouse('mouseMoved', { x: x - 3, y: y - 3 });
       await mouse('mouseMoved');
-      await new Promise((r) => setTimeout(r, 150));
-      st.diagnostic(`after the Shift move: ${JSON.stringify(await p.ev(`({ pin: !document.getElementById('tl-cursor').hidden, under: document.elementsFromPoint(${x}, ${y}).slice(0, 3).map((e) => e.tagName.toLowerCase() + (e.id ? '#' + e.id : '')), hit: tlHitAt(${x}, ${y}) })`))}`);
+      // a bounded settle: the pointermove's tlShow has run by then
+      await new Promise((r) => setTimeout(r, 300));
+      const moved = await p.ev(`({ pin: !document.getElementById('tl-cursor').hidden, hit: TL.hit === undefined ? 'undefined' : TL.hit, under: document.elementsFromPoint(${x}, ${y}).slice(0, 3).map((e) => e.tagName.toLowerCase() + (e.id ? '#' + e.id : '')), hitAt: tlHitAt(${x}, ${y}) ?? null })`);
+      st.diagnostic(`after the Shift move: ${JSON.stringify(moved)}`);
+      assert.deepEqual({ pin: moved.pin, hit: moved.hit }, { pin: false, hit: null }, `Shift held and the pointer over the image's close, the pointer alone shows no pin (#tl-cursor hidden) and TL.hit is null, the same as index.html: ${JSON.stringify(moved)}`);
       await p.ev("(() => { document.getElementById('tl-cursor').hidden = false; TL.hit = null; })()");
       assert.equal(await p.ev("document.getElementById('tl-cursor').hidden"), false, "the pin shown over the image's close");
       await mouse('mousePressed', { button: 'left', buttons: 1, clickCount: 1 });
