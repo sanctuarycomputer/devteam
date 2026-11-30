@@ -11701,15 +11701,6 @@ $('th-pane')?.addEventListener('click', (e) => {
   thSync();
   if (b.dataset.thf !== panelFilter(TH.th)) thGo({ th: b.dataset.thf, focus: true });
 });
-// The back row over a + draft with no thread under it (no route t: the + drafts in place on Questions, Threads and
-// Resolved): the draft let go here, before thBack runs (the layer's listener is on document, after this one), since
-// thBack's own test (TL.open !== TH.t) reads a bare draft, both none, as the route's thread; thBack then draws the
-// filter again, the focus on the selected tab.
-$('th-pane')?.addEventListener('click', (e) => {
-  if (!e.target.closest?.('[data-tl-back]')) return;
-  thSync();
-  if (!TL.open && !TH.t && TL.draft && !TL.draft.subject) { TL.draft = null; TL.resolving = false; TH.adopt = null; tlDraw(); }
-});
 // Choosing a tab is a Threads change (kit-100 spec §2.2): Inbox gives th=inbox, Terminal th=supervisor; the tab
 // shown does nothing; an in-panel t is dropped either way (thGo keeps a floating one).
 bindTabBar($('th-tabs'), { onSelect: (id) => { thSync(); if (id !== panelTab(TH.th)) thGo({ th: id === 'terminal' ? 'supervisor' : 'inbox', focus: 'tab' }); } });
@@ -11989,7 +11980,8 @@ function thCurrent() {
 // is becoming before the URL has it, let go in place; then the route's in-panel thread, if the + was pressed over
 // one, left by a new entry, the focus on its row; else the focus on the selected tab.
 function thBack() {
-  if (thCurrent() && TL.open !== TH.t) {
+  // a card that isn't the route's thread, or a + draft with no thread under it (TL.open and TH.t both none; kit-712)
+  if (thCurrent() && (TL.open !== TH.t || !TL.open)) {
     TL.draft = null;
     TL.open = null;
     TL.resolving = false;

@@ -153,6 +153,26 @@ test('panel tabs: Inbox and Terminal; the Inbox filter is a segmented control an
   } finally { try { await q.close(); } catch {} }
 });
 
+// a + draft with no thread under it (no route t) closes on the back arrow and on Escape: red at main, whose thBack
+// read a bare draft (TL.open and TH.t both none) as the route's thread and kept it (a-20261130-154617142-supervisor)
+test('panel back: a + draft with no thread closes on Back, and on Escape', { skip: SKIP, timeout: 300000 }, async (t) => {
+  const { F } = seed('panel-back');
+  const { p, soon } = await open(t, F, '#overview?th=open');
+  await soon(`${PANEL_AT_REST} && !!document.querySelector('#threads .threads-head [data-tl-new]')`, 'the panel open, at rest');
+  const DRAFT = `(!!TL.draft && !!document.querySelector('#tl-card.in-panel') && !document.getElementById('tl-card').hidden && !!document.querySelector('#th-pane [data-tl-back]'))`;
+  const GONE = `(!TL.draft && (!document.querySelector('#tl-card.in-panel') || document.getElementById('tl-card').hidden) && !document.querySelector('#th-pane [data-tl-back]'))`;
+  await p.click('#threads .threads-head [data-tl-new]');
+  await soon(DRAFT, 'the + draft in the panel, its back row');
+  await p.click('#th-pane [data-tl-back]');
+  await soon(`${GONE} && location.hash === '#overview?th=open'`, 'Back: the draft let go, the list again');
+  await p.click('#threads .threads-head [data-tl-new]');
+  await soon(DRAFT, 'the + draft again');
+  await p.ev(`document.querySelector('#th-pane [data-tl-back]').focus(); true`);
+  await p.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await p.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await soon(`${GONE} && location.hash === '#overview?th=open'`, 'Escape: the draft let go, the list again');
+});
+
 test('panel counts: the Inbox tab reads "Inbox q · t", q the open questions, t the threads not about one and asking none', { skip: SKIP, timeout: 300000 }, async (t) => {
   const { F } = seed('panel-counts');
   const { p, soon } = await open(t, F, '#overview?th=inbox');
