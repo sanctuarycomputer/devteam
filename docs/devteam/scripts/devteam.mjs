@@ -2070,8 +2070,10 @@ function writerOfFile(name) {
 const writerClass = (by) => (by === 'owner' || by === 'supervisor' || by === 'responder' ? by : /^plan-[a-z0-9-]+$/.test(by) ? 'planner' : 'ticket');
 const planFeature = (by) => (writerClass(by) === 'planner' ? by.slice('plan-'.length) : null);
 
-// planner-asks-1: the question fields that are the supervisor's to write, never on a planner's line
-const PLANNER_QUESTION_REFUSED = ['scope', 'sensor', 'remediation', 'remediation_entries', 'owner_said', 'owner_said_turn', 'owner_said_at', 'about_turn', 'seen', 'evidence', 'thread', 'no_default', 'met'];
+// planner-asks-1: the only fields a planner's question line may carry, what ask writes for it. Every
+// other one is the supervisor's to ask with or set later (a class, an owner's words, a thread), or the
+// owner's answer (autonomy, a standing rule), which an owner's plain answer would otherwise put in force.
+const PLANNER_QUESTION_FIELDS = ['kind', 'ticket', 're', 'new_because', 'question', 'context', 'goal', 'options', 'choices', 'links', 'recommendation', 'confidence', 'default', 'deadline', 'blocks', 'stake', 'urgency', 'evidence', 'note', 'from', 'why_asked'];
 // The cheap checks every reader runs, so a line never grants more than its file's writer has: the
 // line says who wrote it and the file agrees; a new id names its writer; the authority table lets
 // this class create the type or set these fields; a planner stays inside its own feature.
@@ -2118,18 +2120,21 @@ function integrity(o, file) {
     // a decision: a clarification with no class, no secrets and nothing it approves. Decisions, one-way
     // doors and what the constitution reserves stay the supervisor's to ask.
     if (cls === 'planner' && o.type === 'question' && (o.kind !== 'clarification' || o.class !== undefined || o.secrets !== undefined || o.approves !== undefined || o.change !== undefined || o.review !== undefined || o.settles !== undefined || o.rule_scope !== undefined || (o.goal === undefined && o.ticket === undefined) || (o.why_asked?.reasons ?? []).some((r) => ['one-way-door', 'owner-only'].includes(r)))) return "a planner's questions are clarifications about its goal or ticket, with no class, secrets, approvals, settles or rule scope";
-    // and none of what ask refuses from it (PLANNER_ASK_REFUSED): words passed off as the owner's, a
-    // thread, a sensor or a remediation, evidence, no default (which can reach the owner's devices), a
-    // choice that approves, or a deadline it chose: a default waits at least the 15 minutes any --deadline does
+    // and only what ask writes for it (PLANNER_QUESTION_FIELDS): no words passed off as the owner's, no
+    // thread, sensor, remediation or evidence, no default left out (which can reach the owner's
+    // devices), no answer fields set ahead of the owner's answer, no choice that approves, or a deadline it chose: a default waits at least the 15 minutes any --deadline does
     if (cls === 'planner' && o.type === 'question') {
       // ask writes an empty evidence list on every question: only a non-empty one is the supervisor's
-      const field = PLANNER_QUESTION_REFUSED.find((k) => o[k] !== undefined && !(Array.isArray(o[k]) && !o[k].length));
-      if (field) return `a planner's question carries no ${field}: that is the supervisor's to ask`;
+      const field = Object.keys(o).find((k) => !ENVELOPE.includes(k) && !k.startsWith('__') && !PLANNER_QUESTION_FIELDS.includes(k));
+      if (field) return `a planner's question carries no ${field}: that is the supervisor's to ask, or set later`;
+      if (Array.isArray(o.evidence) && o.evidence.length) return "a planner's question carries no evidence: that is the supervisor's to ask, or set later";
       if (Array.isArray(o.choices) && o.choices.some((c) => isObj(c) && c.approves !== undefined)) return "a planner's choices approve nothing";
-      if (o.deadline !== undefined && (o.default === undefined || !(Date.parse(o.deadline) - Date.parse(o.at) >= 15 * 60000 - 1000))) return "a planner's question has a deadline only with a default, at least 15 minutes after it was asked";
       // a clarification always goes ahead on silence (ask: "a clarification needs --default"), so none
       // of a planner's is named on the hub's alert as holding work with no default
       if (typeof o.default !== 'string' || !o.default.trim()) return "a planner's question has a default";
+      // and its deadline (ask always writes one): with none, defaultGap would let a default apply at once
+      if (o.deadline === undefined) return "a planner's question has a deadline";
+      if (o.deadline !== undefined && (o.default === undefined || !(Date.parse(o.deadline) - Date.parse(o.at) >= 15 * 60000 - 1000))) return "a planner's question has a deadline only with a default, at least 15 minutes after it was asked";
     }
     // responder-1, from anyone: the fields that decide who owes a reply, so no reader keeps a line that breaks them
     if (o.type === 'message' && o.kind === 'handoff' && typeof o.thread !== 'string') return 'a handoff names its thread';
@@ -2311,14 +2316,6 @@ function fold(all) {
       continue;
     }
     const { v, op, __file, __line, at, by, ...body } = l;
-    // planner-asks-1: a planner's question is about its own feature (askWriter checks it when asked).
-    // A reader judges only what it can see: a ticket it already knew, when the question was written,
-    // as another feature's. A ticket still drafted on the planner's branch and its goals aren't in
-    // this log yet, and nothing written later reaches back to drop a question.
-    if (body.type === 'question' && planFeature(by)) {
-      const other = [body.ticket, ...asList(body.blocks)].find((id) => typeof id === 'string' && objects.get(id)?.type === 'ticket' && objects.get(id).feature !== planFeature(by));
-      if (other) { ignored.push({ line: l, why: `a planner asks only about its own feature: ${other} is a ticket of ${objects.get(other).feature}`, refused: true }); continue; }
-    }
     // kit-108: a thread the supervisor started is born open, with no outcome and no proposal, as
     // thread new writes it. A hand-written line carrying them (log-check refuses it: x-set-only, but
     // a reader runs integrity alone) must not have the supervisor resolve its own thread.
@@ -3154,6 +3151,29 @@ function threadParsed(names, skip) {
   }
   return files;
 }
+// planner-asks-1: on read, a planner's question names only what can be its own feature's work: no
+// ticket the log knows as another feature's (whenever either line was written: a line's own time is
+// its writer's word), no blocks entry that isn't a ticket, and a goal the log has. A ticket or goal
+// drafted on the planner's branch, not yet in this log, is ask's to judge (askWriter), not the reader's.
+function plannerQuestionScope(q, objects) {
+  const f = planFeature(q.created_by);
+  for (const id of [q.ticket, ...asList(q.blocks)].filter((x) => x !== undefined && x !== null)) {
+    const t = objects.get(id);
+    if (t?.type === 'ticket' && t.feature !== f) return `${id} is a ticket of ${t.feature}`;
+    if ((t && t.type !== 'ticket') || /[:]|^chore-|^p-/.test(String(id))) return `${id} is no ticket`;
+  }
+  if (q.goal !== undefined && q.goal !== null && objects.get(q.goal)?.type !== 'goal') return `${q.goal} is no goal in the log`;
+  return null;
+}
+function plannerQuestionsOutside(lines, objects, ignored) {
+  for (const [id, o] of objects) {
+    if (o.type !== 'question' || writerClass(o.created_by) !== 'planner') continue;
+    const why = plannerQuestionScope(o, objects);
+    if (!why) continue;
+    objects.delete(id);
+    ignored.push({ line: lines.find((l) => l.op === 'new' && l.id === id), why: `a planner asks only about its own feature: ${why}`, refused: true });
+  }
+}
 function foldLog(skip = null) {
   const names = new Set();
   for (const d of [liveLogDir(), durableLogDir()]) if (fs.existsSync(d)) for (const f of fs.readdirSync(d)) if (f.endsWith('.jsonl')) names.add(f);
@@ -3170,6 +3190,8 @@ function foldLog(skip = null) {
     unknown.push(...r.unknown);
   }
   const { objects, ignored } = fold(lines);
+  // a thread fold (skip) leaves out the tickets and goals a planner's question is judged against
+  if (!skip) plannerQuestionsOutside(lines, objects, ignored);
   // each type's objects in the fold's order, so a lookup by type doesn't scan every object
   const byType = new Map();
   for (const o of objects.values()) { if (!byType.has(o.type)) byType.set(o.type, []); byType.get(o.type).push(o); }
@@ -3267,6 +3289,7 @@ const doorPickNamed = (text, qid, pick) => [...String(text ?? '').matchAll(DOOR_
 const DECLINING_LABEL = /^\s*(no|nope|nah|not( now| yet)?|none|neither|don['’]?t|do not|do nothing|never|hold( off)?|wait|later|maybe( later)?|skip|decline|reject|cancel|stop|abort|revert|undo|pause|park( it)?|postpone|defer|delay|status quo|(keep|leave|stay)\b.*\b(as (it|they|things) (is|are|was|were|stand)|as is|unchanged|the same)|leave it)\b/i;
 
 // Folded questions in the shape the inbox uses.
+const laterSet = (q, k) => writerClass(q.created_by) !== 'planner' || (q.updates ?? []).some((u) => u[k] !== undefined);
 function questionView(q) {
   const hash = questionHash(q);
   const last = q.updates.filter((u) => u.answer !== undefined && writerClass(u.by) === 'owner').pop();
@@ -3341,7 +3364,9 @@ function questionView(q) {
     // which of the box's people answered (kit-252): only a well-formed one (personOk), else nobody named
     answered_person: ans && personOk(ans.person) ? { id: ans.person.id, name: ans.person.name } : null,
     labels, choice, words, in_words: keyed ? choice === null : null, label, reading, read_by: reading ? 'supervisor' : null, agreed_by_owner: agreedByOwner,
-    autonomy: ans ? (q.autonomy ?? null) : null, standing_rule: ans ? (q.standing_rule ?? null) : null, channel: ans?.channel ?? null, files: ans && Array.isArray(ans.files) ? ans.files.filter(isObj).map((f) => ({ name: String(f.name ?? ''), path: String(f.path ?? ''), bytes: Number.isInteger(f.bytes) ? f.bytes : 0 })) : [], said: ans?.said ?? null, turn: ans?.turn ?? null, said_at: ans?.said_at ?? null, answer_seen: ans?.answer_seen ?? null,
+    // planner-asks-1: on a planner's question, an autonomy direction or standing rule counts only as an
+    // answer set it, never as the asking line carried it (integrity refuses that line; this is the reader's own guard)
+    autonomy: ans && laterSet(q, 'autonomy') ? (q.autonomy ?? null) : null, standing_rule: ans && laterSet(q, 'standing_rule') ? (q.standing_rule ?? null) : null, channel: ans?.channel ?? null, files: ans && Array.isArray(ans.files) ? ans.files.filter(isObj).map((f) => ({ name: String(f.name ?? ''), path: String(f.path ?? ''), bytes: Number.isInteger(f.bytes) ? f.bytes : 0 })) : [], said: ans?.said ?? null, turn: ans?.turn ?? null, said_at: ans?.said_at ?? null, answer_seen: ans?.answer_seen ?? null,
     about_turn: q.about_turn ?? null, seen: q.seen ?? null, owner_said_turn: q.owner_said_turn ?? null, owner_said_at: q.owner_said_at ?? null,
     review: review?.review ?? null, result: review?.result ?? null, declined: review ? review.declined : null, allow_partial: review ? review.allow_partial : null, result_status: review?.result_status ?? null,
   };
@@ -11734,7 +11759,8 @@ function askLine({ thread, about } = {}) {
   return appendLog({
     type: 'question', kind, class: cls ?? undefined, scope: scope ?? undefined, ticket: flagStr('ticket'), re: flagStr('re'), sensor: flagStr('sensor'), remediation: remediationPin ?? undefined, remediation_entries: remediationEntries, owner_said: ownerSaid ?? undefined, new_because: newBecause?.trim() || undefined, question: q, context: kind === 'goal-approval' ? [ownerText(flagStr('context')), forecastText(logGet(flagStr('goal')), goalForecast(logGet(flagStr('goal')))), registryAttestText(logGet(flagStr('goal')))].filter(Boolean).join('\n\n') : orderAsked ? [context, goalOrderText(orderAsked)].filter(Boolean).join('\n\n') : context,
     rule_scope: flagStr('rule-scope'), goal: flagStr('goal'), change: qChange, options: flags.options === undefined ? [] : listFlag('options'), choices: goalMet ? GOAL_MET_CHOICES : cls === 'recurring-edit' ? [{ label: 'Yes' }, { label: 'No' }] : jsonFlag('choices'), met: goalMet ? { basis: goalMet.basis, reading: goalMet.reading } : undefined, links, recommendation: recommendation || undefined, confidence: flagNum('confidence'), default: def ?? undefined, no_default: noDefault,
-    deadline: def ? deadlineAt ?? new Date(Date.now() + loadSettings().question_default_after_hours * 3600000).toISOString() : undefined,
+    // a planner's default waits at least the 15 minutes integrity holds its line to, however short the setting
+    deadline: def ? deadlineAt ?? new Date(Date.now() + Math.max(loadSettings().question_default_after_hours * 3600000, by === 'supervisor' ? 0 : 15 * 60000)).toISOString() : undefined,
     blocks, ...rating, settles: settles.length ? settles : undefined, settles_if: settles.length ? flagStr('settles-if') : undefined,
     approves: approves.length ? approves : undefined, evidence, note: flagStr('note'), secrets, review, thread,
     about_turn: about?.about_turn, seen: about?.seen, owner_said_turn: about?.owner_said_turn, owner_said_at: about?.owner_said_at, from,
@@ -11866,10 +11892,16 @@ const questionBound = (objects, thread, qid, before) => {
   if (!card && ref !== `planner:${planFeature(q.created_by)}`) return false;
   // what was said there since the question was asked (a planner's thread may be older than it)
   const earlier = [...objects.values()].filter((o) => o.type === 'turn' && o.thread === thread && o.created_at > q.created_at && o.created_at < before);
-  const names = (o, id) => o.question === id || (Array.isArray(o.refs) && o.refs.includes(`question:${id}`));
-  if (earlier.some((o) => (typeof o.question === 'string' && o.question !== qid) || (Array.isArray(o.refs) && o.refs.some((r) => String(r).startsWith('question:') && r !== `question:${qid}`)))) return false;
-  if (card || earlier.some((o) => o.created_by === q.created_by && names(o, qid))) return true;
-  return ![...objects.values()].some((o) => o.type === 'question' && o.id !== qid && o.created_by === q.created_by && o.created_at < before && threadQuestion(o).status === 'open');
+  // the newest turn before theirs that named a question decides what their words answer: this one
+  // (named by the planner, or by the supervisor above), or another, which unbinds it
+  const named = (o) => [...(typeof o.question === 'string' ? [o.question] : []), ...(Array.isArray(o.refs) ? o.refs.filter((r) => String(r).startsWith('question:')).map((r) => String(r).slice('question:'.length)) : [])];
+  const last = earlier.filter((o) => named(o).length).sort((a, b) => a.created_at.localeCompare(b.created_at)).pop();
+  if (last) return named(last).every((id) => id === qid) && (card || last.created_by === q.created_by || last.created_by === 'supervisor');
+  if (card) return true;
+  // none named: the planner's only question open when the owner wrote (asked before it, and neither
+  // answered, defaulted nor withdrawn before it), judged as of their turn, not as of the recording
+  const openThen = (o) => o.created_at < before && !(o.updates ?? []).some((u) => u.at < before && (u.status !== undefined || u.answer !== undefined));
+  return ![...objects.values()].some((o) => o.type === 'question' && o.id !== qid && o.created_by === q.created_by && openThen(o));
 };
 // --from-turn: the owner said it in a thread, in a turn already verbatim in the log, and the supervisor
 // records the decision it settles, as from chat but with the turn in place of a quote, so no
@@ -11920,7 +11952,7 @@ function unreadOwnerWords(v) {
   const seen = flagStr('seen-turn');
   if (seen === undefined) return newest;
   const u = objects.get(seen);
-  if (u?.type !== 'turn' || u.created_by !== 'owner' || !about.has(u.thread)) die(`--seen-turn ${seen}: not an owner's turn in a thread about ${v.id} or ${w}'s plan${newest ? `; their newest there is ${newest.id}` : ''}`);
+  if (u?.type !== 'turn' || u.created_by !== 'owner' || !about.has(u.thread) || u.created_at <= v.asked_at) die(`--seen-turn ${seen}: not an owner's turn since ${v.id} was asked, in a thread about it or ${w}'s plan${newest ? `; their newest there is ${newest.id}` : ''}`);
   if (newest && newest.id !== seen) die(`--seen-turn ${seen}: the owner wrote again since (${newest.id} in ${newest.thread}); read that too`);
   return null;
 }

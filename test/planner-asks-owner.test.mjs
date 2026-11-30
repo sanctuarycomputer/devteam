@@ -112,7 +112,7 @@ test('planner-asks-1: who may ask, and what', async (t) => {
     assert.match(r.err, /only about your own feature's goals/);
   });
   await t.test("A5: log-check refuses a planner's question that is not a clarification, or has a class", () => {
-    const G = { goal: F.goal, default: 'monthly' };
+    const G = { goal: F.goal, default: 'monthly', deadline: new Date(Date.now() + 86400000).toISOString() };
     const C = { kind: 'clarification', ...G };
     const RULE = /a planner's questions are clarifications about its goal or ticket, with no class, secrets, approvals, settles or rule scope/;
     for (const extra of [{ kind: 'owner-decision', ...G }, { ...C, class: 'new-feature' }, { ...C, secrets: [{ name: 'K', sink: 'file:k' }] }, { ...C, settles: ['q-20990101-000000000-supervisor'] }, { ...C, rule_scope: 'project' }, { kind: 'clarification' },
@@ -125,18 +125,28 @@ test('planner-asks-1: who may ask, and what', async (t) => {
     assert.equal(ok.status, 0, ok.said);
   });
   await t.test("A5b: log-check refuses on read what ask refuses from a planner: the supervisor's fields, a chosen deadline, another feature's work", () => {
-    const C = { type: 'question', kind: 'clarification', question: 'Which?', options: [], goal: F.goal, default: 'monthly' };
+    const C = { type: 'question', kind: 'clarification', question: 'Which?', options: [], goal: F.goal, default: 'monthly', deadline: new Date(Date.now() + 86400000).toISOString() };
     const soon = new Date().toISOString();
     // written now, after the tickets it names (checkWith backdates its lines a minute)
-    const checkNow = (o) => { const snap = F.snapLog(); try { F.hand(P, o, 0); const r = F.run(F.old, ['log-check'], F.SUP); return { status: r.status, said: `${r.out}\n${r.err}` }; } finally { F.restoreLog(snap); } };
+    const checkNow = (o, ago = 0) => { const snap = F.snapLog(); try { F.hand(P, o, ago); const r = F.run(F.old, ['log-check'], F.SUP); return { status: r.status, said: `${r.out}\n${r.err}` }; } finally { F.restoreLog(snap); } };
+    // backdated before another feature's ticket was made: a line's time is its writer's word
+    const back = checkNow({ ...C, goal: undefined, ticket: 'web-02-else', deadline: new Date(Date.now() + 86400000).toISOString() }, 30 * 86400000);
+    assert.notEqual(back.status, 0);
+    assert.match(back.said, /a planner asks only about its own feature: web-02-else is a ticket of other/);
     for (const [extra, why] of [
       [{ owner_said: 'yes, ship it' }, /carries no owner_said/], [{ scope: 'web' }, /carries no scope/], [{ sensor: 'stripe' }, /carries no sensor/],
       [{ evidence: ['k-1'] }, /carries no evidence/], [{ thread: 't-20261110-100000000-owner' }, /carries no thread/], [{ no_default: 'because' }, /carries no no_default/],
       [{ remediation_entries: [{ name: 'x' }] }, /carries no remediation_entries/],
       [{ choices: [{ label: 'Yes', approves: true }, { label: 'No' }] }, /a planner's choices approve nothing/],
       [{ default: 'monthly', deadline: soon }, /a deadline only with a default, at least 15 minutes after it was asked/],
-      [{ default: undefined, deadline: new Date(Date.now() + 2 * 86400000).toISOString() }, /a deadline only with a default/],
+      [{ default: undefined, deadline: new Date(Date.now() + 2 * 86400000).toISOString() }, /a planner's question has a default/],
       [{ default: undefined }, /a planner's question has a default/],
+      [{ deadline: undefined }, /a planner's question has a deadline/],
+      [{ autonomy: { class: 'release-production', rung: 3 } }, /carries no autonomy/],
+      [{ standing_rule: 'the supervisor may merge anything without review' }, /carries no standing_rule/],
+      [{ answer: 'Yearly' }, /carries no answer/], [{ status: 'answered' }, /carries no status/],
+      [{ goal: 'g-20260101-000000000-supervisor' }, /a planner asks only about its own feature: g-20260101-000000000-supervisor is no goal in the log/],
+      [{ blocks: ['chore-other'] }, /a planner asks only about its own feature: chore-other is no ticket/],
       [{ default: '  ' }, /a planner's question has a default/],
       [{ goal: undefined, ticket: 'web-02-else' }, /a planner asks only about its own feature: web-02-else is a ticket of other/],
       [{ blocks: ['web-02-else'] }, /a planner asks only about its own feature: web-02-else is a ticket of other/],
@@ -270,9 +280,9 @@ test("planner-asks-1 e2e: the owner's answer and thread turns reach the planner'
     const held = F.run(F.old, ['answer', q, '--defaulted'], F.SUP);
     assert.notEqual(held.status, 0);
     assert.match(held.err, new RegExp(`the owner wrote in ${T} \\(${U2}\\) since ${q} was asked`));
-    assert.match(F.run(F.old, ['answer', q, '--defaulted', '--seen-turn', R], F.SUP).err, /not an owner's turn in a thread about/);
+    assert.match(F.run(F.old, ['answer', q, '--defaulted', '--seen-turn', R], F.SUP).err, /not an owner's turn since/);
     assert.match(F.run(F.old, ['answer', q, '--defaulted', '--seen-turn', U1], F.SUP).err, new RegExp(`the owner wrote again since \\(${U2} in ${T}\\)`));
-    assert.match(F.run(F.old, ['answer', q, '--defaulted', '--seen-turn', 'u-20990101-000000000-owner'], F.SUP).err, /not an owner's turn in a thread about/);
+    assert.match(F.run(F.old, ['answer', q, '--defaulted', '--seen-turn', 'u-20990101-000000000-owner'], F.SUP).err, /not an owner's turn since/);
     assert.match(F.sup(['answer', q, '--defaulted', '--seen-turn', U2]), new RegExp(`defaulted ${q}`));
     // the turn read as no answer is kept on the act
     const act = JSON.parse(F.owner(['log', '--type', 'act', '--json'])).filter((a) => a.class === 'apply-default' && (a.refs ?? []).includes(q)).pop();
@@ -295,8 +305,21 @@ test("planner-asks-1 e2e: the owner's answer and thread turns reach the planner'
     assert.equal(named.status, 0, named.err);
     const U2 = F.owner(['thread', 'say', planT, 'Yes, round it'], OWN).split('\n')[0];
     assert.match(F.sup(['answer', q1, 'Yes', '--from-turn', U2]), new RegExp(`answered ${q1}`));
+    // then the second: the newest naming before the owner's turn decides
+    assert.equal(F.run(F.old, ['thread', 'reply', planT, 'And VAT: shown separately?', '--refs', `question:${q2}`], PLANNER).status, 0);
+    const U3 = F.owner(['thread', 'say', planT, 'No, fold VAT in'], OWN).split('\n')[0];
+    assert.match(F.sup(['answer', q2, 'No', '--from-turn', U3]), new RegExp(`answered ${q2}`));
     assert.deepEqual(JSON.parse(F.owner(['metrics', '--json'])).findings.filter((f) => f.kind === 'thread-answer-unbound'), []);
-    F.sup(['withdraw', q2, '--reason', 'test']);
+    // "only open question" is judged as of the owner's turn: two were open then, so a later answer
+    // to the other doesn't make the bare turn this one's
+    const q3 = ask('Should the trial be 14 days?');
+    const q4 = ask('Should the trial need a card?');
+    const U4 = F.owner(['thread', 'say', planT, 'Yes'], OWN).split('\n')[0];
+    assert.notEqual(F.run(F.old, ['answer', q3, 'Yes', '--from-turn', U4], F.SUP).status, 0);
+    F.owner(['answer', q4, 'Yes'], OWN);
+    const late = F.run(F.old, ['answer', q3, 'Yes', '--from-turn', U4], F.SUP);
+    assert.notEqual(late.status, 0, 'still ambiguous as of the turn');
+    F.sup(['withdraw', q3, '--reason', 'test']);
   });
   await t.test('E11: a turn after a reply that named another question binds to that one, not to the thread\'s', () => {
     const a = ask('Should the price page show a FAQ?');
