@@ -296,7 +296,11 @@ const listFlag = (k) => {
 const flagStr = (k) => (flags[k] === undefined || flags[k] === true ? undefined : Array.isArray(flags[k]) ? flags[k].join(' ') : String(flags[k]));
 const flagNum = (k) => (flagStr(k) === undefined ? undefined : Number(flagStr(k)));
 
+// While set, die throws instead of exiting: for a write that must never fail the command around it
+// (deliver's typed_at stamp), whose caller catches it. A lock it held is released (withLock's finally).
+let dieThrows = false;
 function die(msg, code = 1) {
+  if (dieThrows) throw new Error(msg);
   process.stderr.write(`devteam: ${msg}\n`);
   // a line already logged is still announced: a partly posted set of secrets dies after its nudge
   deliverNudges();
@@ -762,6 +766,17 @@ const SETTINGS_DEFAULTS = {
   // hours (the next-move table, its flag); a value that isn't a number of zero or more counts as the default.
   next_move_owed_minutes: 60,
   next_move_stall_hours: 24,
+  // Reply budgets (metrics' latency, the reply-slow finding): a first reply to an owner's turn over
+  // its budget is slow, and more than reply_slow_turns slow ones in the last 50 is a finding; so is a
+  // median hand-off to the supervisor (its turn, or its reply naming it) over handoff_slow_minutes.
+  // The budget is reply_slow_seconds for a turn routed to the responder or a session, and
+  // supervisor_reply_slow_seconds for one the supervisor takes (every turn, with the responder off):
+  // it answers between steps of its tick, so a project without the responder isn't always slow.
+  // The supervisor's, like the timings above; a value that isn't a number of zero or more counts as the default.
+  reply_slow_seconds: 30,
+  supervisor_reply_slow_seconds: 300,
+  reply_slow_turns: 1,
+  handoff_slow_minutes: 2,
   // A high finding wait has already woken the supervisor on wakes it again after this many hours if
   // it is still open; a new one wakes it at once.
   standing_high_hours: 4,
@@ -925,6 +940,10 @@ const SETTINGS_WORDS = Object.freeze({
   ack_budget: ['Questions and findings', 'Set-asides before the owner', "times a finding may be set aside before it is high again and only the owner may set it aside; 0: only the owner ever may", 'value'],
   next_move_owed_minutes: ['Questions and findings', 'A move owed after', "minutes a next move the supervisor holds may wait before it is owed", 'value'],
   next_move_stall_hours: ['Questions and findings', 'A move stalled after', 'hours any next move may stay the same before it is stalled, whoever holds it', 'value'],
+  reply_slow_seconds: ['Questions and findings', 'A reply slow after', "seconds to the responder's (or a session's) first reply to your turn before it counts as slow", 'value'],
+  supervisor_reply_slow_seconds: ['Questions and findings', "The supervisor's reply slow after", 'seconds to the supervisor\'s first reply to your turn (every turn, with the responder off) before it counts as slow', 'value'],
+  reply_slow_turns: ['Questions and findings', 'Slow replies allowed', 'slow first replies of the last 50 before replies are flagged slow', 'value'],
+  handoff_slow_minutes: ['Questions and findings', 'A hand-off slow after', "minutes the supervisor may take, at the median, to pick up the responder's hand-off", 'value'],
   standing_high_hours: ['Questions and findings', 'A standing finding wakes again after', 'hours before a high finding still open wakes the supervisor again', 'value'],
   owed_message_minutes: ['Questions and findings', 'An open message wakes again after', 'minutes before a message or handoff to the supervisor still unanswered wakes it again', 'value'],
   upstream_repo: ['Upstream and releases', 'Kit source', 'where new devteam releases come from', 'hidden'],
@@ -952,7 +971,7 @@ const settingNum = (v) => v === null || Number.isFinite(v);
 const settingName = (v) => v === null || (typeof v === 'string' && /^[A-Za-z0-9._/-]{1,100}$/.test(v));
 const settingLines = (v) => Array.isArray(v) && v.every((s) => typeof s === 'string' && s.length <= 100 && !UNSAFE_TEXT.test(s));
 const SETTING_SHAPES = Object.freeze({
-  ...Object.fromEntries(['max_active_tickets', 'max_active_per_component', 'max_active_planners', 'machine_memory_ceiling', 'browser_idle_minutes', 'tick_minutes', 'stale_after_minutes', 'dashboard_port', 'slow_gate_minutes', 'hold_review_days', 'question_default_after_hours', 'owner_absence_days', 'finding_ack_hours', 'ack_budget', 'next_move_owed_minutes', 'next_move_stall_hours', 'standing_high_hours', 'owed_message_minutes', 'upstream_check_hours', 'incident_slots', 'retro_every_days', 'research_every_days'].map((k) => [k, settingNum])),
+  ...Object.fromEntries(['max_active_tickets', 'max_active_per_component', 'max_active_planners', 'machine_memory_ceiling', 'browser_idle_minutes', 'tick_minutes', 'stale_after_minutes', 'dashboard_port', 'slow_gate_minutes', 'hold_review_days', 'question_default_after_hours', 'owner_absence_days', 'finding_ack_hours', 'ack_budget', 'next_move_owed_minutes', 'next_move_stall_hours', 'reply_slow_seconds', 'supervisor_reply_slow_seconds', 'reply_slow_turns', 'handoff_slow_minutes', 'standing_high_hours', 'owed_message_minutes', 'upstream_check_hours', 'incident_slots', 'retro_every_days', 'research_every_days'].map((k) => [k, settingNum])),
   merge_admin: (v) => typeof v === 'boolean',
   responder: (v) => typeof v === 'boolean',
   session_threads: (v) => typeof v === 'boolean',
@@ -12288,7 +12307,7 @@ function threadViews(objects) {
 function threadView(t, ts, qs, ms = []) {
   // by: the display side (owner or supervisor), as the card and first_reply_ms read it; writer: who wrote it (owner, supervisor, responder)
   // person (kit-252): which of the box's people said an owner turn, when its line names a well-formed one
-  const turns = ts.map((u) => ({ id: u.id, by: u.created_by === 'owner' ? 'owner' : 'supervisor', writer: u.created_by, at: u.created_at, ...(u.created_by === 'owner' && personOk(u.person) ? { person: { id: u.person.id, name: u.person.name } } : {}), text: String(u.text ?? ''), refs: Array.isArray(u.refs) ? u.refs.filter((r) => typeof r === 'string') : [], question: typeof u.question === 'string' ? u.question : null, files: Array.isArray(u.files) ? u.files.filter(isObj).map((f) => ({ name: String(f.name ?? ''), path: String(f.path ?? ''), bytes: Number.isInteger(f.bytes) ? f.bytes : 0 })) : [], ...(u.created_by === 'owner' ? { routed_to: ['supervisor', 'responder', 'session'].includes(u.routed_to) ? u.routed_to : null, delivered: u.delivered === 'typed' || u.delivered === 'queued' ? u.delivered : null, ...(u.routed_to === 'session' && typeof u.routed_session === 'string' ? { routed_session: u.routed_session } : {}) } : {}) }));
+  const turns = ts.map((u) => ({ id: u.id, by: u.created_by === 'owner' ? 'owner' : 'supervisor', writer: u.created_by, at: u.created_at, ...(u.created_by === 'owner' && personOk(u.person) ? { person: { id: u.person.id, name: u.person.name } } : {}), text: String(u.text ?? ''), refs: Array.isArray(u.refs) ? u.refs.filter((r) => typeof r === 'string') : [], question: typeof u.question === 'string' ? u.question : null, files: Array.isArray(u.files) ? u.files.filter(isObj).map((f) => ({ name: String(f.name ?? ''), path: String(f.path ?? ''), bytes: Number.isInteger(f.bytes) ? f.bytes : 0 })) : [], ...(u.created_by === 'owner' ? { routed_to: ['supervisor', 'responder', 'session'].includes(u.routed_to) ? u.routed_to : null, delivered: u.delivered === 'typed' || u.delivered === 'queued' ? u.delivered : null, ...(u.routed_to === 'session' && typeof u.routed_session === 'string' ? { routed_session: u.routed_session } : {}), ...(typeof u.typed_at === 'string' ? { typed_at: u.typed_at } : {}) } : {}) }));
   // whose reply is owed (owedIn, kit-104): the supervisor's when a turn routed to it, or with no
   // route, is owed; else the responder's when one routed to it is; else the owner's move
   const owed = owedIn(ts, t);
@@ -12610,13 +12629,26 @@ function cmdThread() {
   // A turn routed to the responder (kit-104): typed into its pane when it was idle, else queued
   // (typed into neither pane); never recorded as undelivered, since responder-overdue reaches the
   // supervisor once it is RESPONDER_OVERDUE_MS old.
+  // typed_at (metrics' latency): when a turn reached a pane, stamped on it as it is typed at once, so a
+  // slow reply can be blamed on the kit's hop (the turn's at to here) or the agent's (here to the
+  // reply). A held or queued turn (typed later, by another process, or never) carries none. Written
+  // after the typing, so the agent never waits on it; a refusal or a lock timed out (die, thrown
+  // here) is dropped, so a stamp never fails the turn already written and typed.
+  const stamped = (u, typed) => {
+    if (typed === true) {
+      const at = nowIso();
+      dieThrows = true;
+      try { appendLog({ type: 'turn', op: 'set', id: u.id, typed_at: at }, u.by); } catch {} finally { dieThrows = false; }
+    }
+    return typed;
+  };
   const deliver = (t, u, words, files, route = { to: 'supervisor' }) => {
     words = redactClaimLinks(words);
     // A turn routed to a session (kit-109): typed into that session's pane alone, never recorded as
     // undelivered (session-overdue reaches the supervisor once it is SESSION_OVERDUE_MS old)
     if (route.to === 'session') {
       const who = sessionWords(route.session);
-      const typed = deliverOwnerTurn(t, words, files, tmuxTarget(route.session));
+      const typed = stamped(u, deliverOwnerTurn(t, words, files, tmuxTarget(route.session)));
       if (typed === true) return `sent to ${who}`;
       // every hold names whose terminal it is, so the card can say which session has the turn
       if (typed) { const h = heldWords(typed, `${who}'s`); return h.includes(`${who}'s terminal`) ? h : `${h} (${who}'s terminal)`; }
@@ -12625,12 +12657,12 @@ function cmdThread() {
     if (route.to === 'responder') {
       if (route.delivered === 'queued') return 'the responder is busy; it takes this next';
       const pane = responderWindow().target;
-      const typed = deliverOwnerTurn(t, words, files, pane);
+      const typed = stamped(u, deliverOwnerTurn(t, words, files, pane));
       if (typed === true) return 'sent to the responder';
       if (typed) return heldWords(typed, "the responder's");
       return `not delivered to the responder: ${resolvePane(pane).problem ?? 'the typing failed'}; it stays owed, and the supervisor takes it once it is ${RESPONDER_OVERDUE_MS / 60000} minutes old`;
     }
-    const typed = deliverOwnerTurn(t, words, files);
+    const typed = stamped(u, deliverOwnerTurn(t, words, files));
     if (typed === 'kept') return 'kept with the note: Hand over sends it to the session drawing it';
     if (typed === false) withLock(UNDELIVERED_FILE, () => {
       const m = undeliveredTurns(Date.now(), { entries: true });
@@ -20801,6 +20833,96 @@ function modelTierStats(items, now = Date.now()) {
 }
 // reviewsSince: only `metrics --since` windows first passes by their dates; every other caller (the
 // retro, the dashboard) keeps all-time review counts, as before review records were dated.
+// Reply latency, from the log alone (metrics' latency; the reply-slow finding). Each measure starts
+// at an owner's act and ends at the agents' answer to it, in seconds:
+// - first_reply_s: an owner's turn (the first of a run of them) to the next turn of anyone else, or
+//   to the thread's working mark while one names it and no turn has come yet (run/, live only);
+// - real_reply_s: the same turn to the next such turn that isn't pending (thread reply --pending);
+// - handoff_s: the responder's hand-off to the supervisor's next turn in that thread, or a line
+//   naming the hand-off (re), as settledByLanding and openHandoffs read it settled;
+// - note_round_s: the owner's Hand over of an artifact note to the first mark on it (addressed);
+// - answer_to_act_s: an Inbox answer to the asker's next line naming that question.
+// - to_pane_s and pane_to_first_s: a first reply split at the turn's typed_at, the kit's hop (the
+//   turn written to typed into a pane) and the agent's (typed to its first reply); only turns typed
+//   at once carry typed_at, never a held or queued one.
+// Each over the last 7 days and the last 24 hours, by when it started: p50 and p90 (nearest rank)
+// and how many. Artifact notes' turns go to nobody (Hand over sends them), so only note_round
+// times them. slow_turns: of the last 50 owner turns in 7 days, those whose first reply took over
+// their route's budget (budgetS(turn), seconds), or that still wait past it while owed (owedIn's
+// rule: written after the thread's last resolve); handoff_p50_s: the median of the last 50
+// hand-offs in 7 days, one still open (as openHandoffs reads it) counted at its age so far (a floor).
+// null when the window has none of any of them.
+function replyLatency(objects, lines, now, { budgetS, working = {} }) {
+  const since = now - 7 * DAY;
+  const at = (x) => Date.parse(x);
+  const samples = { first_reply_s: [], real_reply_s: [], to_pane_s: [], pane_to_first_s: [], handoff_s: [], note_round_s: [], answer_to_act_s: [] };
+  const turns = turnsByThread(objects);
+  const runs = [];
+  for (const [id, ts] of turns) {
+    const t = objects.get(id);
+    if (t?.type !== 'thread' || (isObj(t.subject) && t.subject.kind === 'artifact')) continue;
+    const resolvedAt = (t.updates ?? []).filter((x) => x.status === 'resolved').map((x) => String(x.at)).sort().pop() ?? '';
+    ts.forEach((u, i) => {
+      if (u.created_by !== 'owner' || ts[i - 1]?.created_by === 'owner' || at(u.created_at) < since) return;
+      const later = ts.slice(i + 1).filter((x) => x.created_by !== 'owner');
+      const w = working[id];
+      const mark = !later.length && isObj(w) && typeof w.at === 'string' && w.at >= u.created_at ? w.at : null;
+      const first = later[0]?.created_at ?? mark;
+      const real = later.find((x) => x.pending !== true)?.created_at ?? null;
+      if (first) samples.first_reply_s.push([at(u.created_at), at(first) - at(u.created_at)]);
+      if (real) samples.real_reply_s.push([at(u.created_at), at(real) - at(u.created_at)]);
+      const typed = typeof u.typed_at === 'string' && u.typed_at >= u.created_at ? u.typed_at : null;
+      if (typed) samples.to_pane_s.push([at(u.created_at), at(typed) - at(u.created_at)]);
+      if (typed && first && first >= typed) samples.pane_to_first_s.push([at(u.created_at), at(first) - at(typed)]);
+      const owed = String(u.created_at) > resolvedAt;
+      runs.push({ from: at(u.created_at), ms: first ? at(first) - at(u.created_at) : owed ? now - at(u.created_at) : null, open: !first, budget: budgetS(u) });
+    });
+  }
+  const supTurn = new Map();
+  for (const ts of turns.values()) for (const u of ts) if (u.created_by === 'supervisor') (supTurn.get(u.thread) ?? supTurn.set(u.thread, []).get(u.thread)).push(u.created_at);
+  // a hand-off is settled by the supervisor's re alone (handledMessages, ruling a-20261123-051656528):
+  // another session's line naming it settles nothing
+  const reOf = new Map();
+  for (const o of objects.values()) if ((o.type === 'message' || o.type === 'question') && o.created_by === 'supervisor' && typeof o.re === 'string' && !(reOf.get(o.re) <= o.created_at)) reOf.set(o.re, o.created_at);
+  const handoffs = [];
+  for (const h of objects.values()) {
+    if (h.type !== 'message' || h.kind !== 'handoff' || typeof h.thread !== 'string' || at(h.created_at) < since) continue;
+    const ends = [(supTurn.get(h.thread) ?? []).find((x) => x > h.created_at), reOf.get(h.id)].filter((x) => typeof x === 'string' && x > h.created_at).sort();
+    if (ends.length) samples.handoff_s.push([at(h.created_at), at(ends[0]) - at(h.created_at)]);
+    handoffs.push({ from: at(h.created_at), ms: ends.length ? at(ends[0]) - at(h.created_at) : now - at(h.created_at), open: !ends.length });
+  }
+  const marks = [...objects.values()].filter((o) => o.type === 'message' && o.kind === 'addressed' && typeof o.thread === 'string');
+  for (const t of objects.values()) {
+    if (t.type !== 'thread' || !isObj(t.subject) || t.subject.kind !== 'artifact') continue;
+    for (const h of t.updates ?? []) {
+      if (h.by !== 'owner' || !isObj(h.handed) || typeof h.handed.to !== 'string' || at(h.at) < since) continue;
+      const m = marks.filter((x) => x.thread === t.id && (x.created_by === h.handed.to || x.created_by === 'supervisor') && x.created_at > h.at).sort(byTime)[0];
+      if (m) samples.note_round_s.push([at(h.at), at(m.created_at) - at(h.at)]);
+    }
+  }
+  const answered = questions().filter((q) => q.status === 'answered' && typeof q.answered_at === 'string' && at(q.answered_at) >= since).map((q) => ({ id: q.id, answered_at: q.answered_at, created_by: objects.get(q.id)?.created_by }));
+  if (answered.length) {
+    const first = answered.map((q) => q.answered_at).sort()[0];
+    const askers = new Set(answered.map((q) => q.created_by));
+    const said = lines.filter((l) => askers.has(l.by) && typeof l.at === 'string' && l.at > first).map((l) => ({ l, text: JSON.stringify(l) })).sort((a, b) => a.l.at.localeCompare(b.l.at));
+    for (const q of answered) {
+      const next = said.find((x) => x.l.by === q.created_by && x.l.at > q.answered_at && (x.l.id === q.id || x.text.includes(q.id)));
+      if (next) samples.answer_to_act_s.push([at(q.answered_at), at(next.l.at) - at(q.answered_at)]);
+    }
+  }
+  const pct = (xs, p) => { if (!xs.length) return null; const a = [...xs].sort((x, y) => x - y); return a[Math.max(0, Math.ceil((p / 100) * a.length) - 1)]; };
+  const stats = (xs, from) => { const s = xs.filter(([t]) => t >= from).map(([, ms]) => Math.round(ms / 1000)); return { p50: pct(s, 50), p90: pct(s, 90), n: s.length }; };
+  if (!runs.length && !handoffs.length && !Object.values(samples).some((s) => s.length)) return null;
+  const last50 = (xs) => xs.filter((x) => x.ms !== null).sort((a, b) => b.from - a.from).slice(0, 50);
+  const recent = last50(runs);
+  const hand50 = last50(handoffs);
+  return {
+    ...Object.fromEntries(Object.entries(samples).map(([k, xs]) => [k, { d7: stats(xs, since), h24: stats(xs, now - DAY) }])),
+    slow_turns: { slow: recent.filter((x) => x.ms > x.budget * 1000).length, of: recent.length, waiting: recent.filter((x) => x.open).length },
+    handoff_p50_s: hand50.length ? Math.round(pct(hand50.map((x) => x.ms), 50) / 1000) : null,
+    handoffs_open: hand50.filter((x) => x.open).length,
+  };
+}
 function collectMetrics(since, reviewsSince = 0) {
   const settings = loadSettings();
   const now = Date.now();
@@ -20926,6 +21048,15 @@ function collectMetrics(since, reviewsSince = 0) {
     const replies = threadsNow.map((x) => x.first_reply_ms).filter((x) => x !== null);
     m.threads = { open: open.length, waiting_on_supervisor: open.filter((x) => x.waiting === 'supervisor').length, median_first_reply_minutes: replies.length ? +(median(replies) / 60000).toFixed(1) : null };
   }
+  // Reply latency against its budgets (replyLatency): only once there is something to time in 7 days
+  // (an owner turn, a hand-off, a note handed over or an Inbox answer), so a project with none reads as before.
+  // The working marks read as they are on disk: threadWorking's sweep writes, which the box
+  // operator's metrics must not
+  const budgets = { first_reply_s: moveSetting('reply_slow_seconds'), supervisor_first_reply_s: moveSetting('supervisor_reply_slow_seconds'), slow_turns: moveSetting('reply_slow_turns'), handoff_s: moveSetting('handoff_slow_minutes') * 60 };
+  // a turn's budget by its route, fixed when it was written: the responder's or a session's, else the supervisor's
+  const budgetS = (u) => (u.routed_to === 'responder' || u.routed_to === 'session' ? budgets.first_reply_s : budgets.supervisor_first_reply_s);
+  const latency = replyLatency(readLog().objects, readLog().lines, now, { budgetS, working: (() => { try { const w = JSON.parse(readText(THREAD_WORKING_FILE) ?? '{}'); return isObj(w) ? w : {}; } catch { return {}; } })() });
+  if (latency) m.latency = { budgets, ...latency };
 
   // Findings: blockers and inefficiencies, each with a next step.
   const f = [];
@@ -21406,6 +21537,18 @@ function collectMetrics(since, reviewsSince = 0) {
     if (t?.type !== 'thread' || (isObj(t.subject) && t.subject.kind === 'preview' && !readPreviews().some((r) => r.name === t.subject.name))) continue;
     for (const u of ts) if (['ticket', 'planner'].includes(writerClass(u.created_by)) && boundWriter(t.subject, logNow) !== u.created_by) add('medium', 'thread-turn-unbound', u.id, `${u.created_by} wrote turn ${u.id} in ${id}, a thread not about its work`, `read it (thread show ${id}); a session replies only in threads bound to it, so this line was written by hand`);
   }
+  // Replies over their budgets (m.latency; reply_slow_seconds, reply_slow_turns, handoff_slow_minutes):
+  // more than reply_slow_turns of the last 50 owner turns slow to a first reply, or the median
+  // hand-off to the supervisor over its budget. Medium: a trend to fix, never a turn to answer now
+  // (thread-waiting and responder-overdue are those); the hub's Overview names it (helloPulse).
+  const L = m.latency;
+  if (L) {
+    const why = [
+      L.slow_turns.slow > L.budgets.slow_turns && `${L.slow_turns.slow} of the last ${L.slow_turns.of} owner turns waited longer than their budget for a first reply (${L.budgets.first_reply_s} s, ${L.budgets.supervisor_first_reply_s} s when the supervisor takes it)${L.slow_turns.waiting ? ` (${L.slow_turns.waiting} still waiting)` : ''}`,
+      L.handoff_p50_s !== null && L.handoff_p50_s > L.budgets.handoff_s && `a hand-off to the supervisor waits ${Math.round(L.handoff_p50_s / 6) / 10} min at the median, over ${L.budgets.handoff_s / 60} min`,
+    ].filter(Boolean);
+    if (why.length) add('medium', 'reply-slow', 'threads', why.join('; '), "read metrics --json's latency: to_pane_s against pane_to_first_s says whether the kit's hop (the turn to its pane) or the agent's is slow, for turns typed at once (a held or queued turn has no typed_at); a slow hand-off waits on the supervisor's step, so take hand-offs before the tick's next step");
+  }
   for (const o of responderOverdue(logNow, now, turnsNow)) add('high', 'responder-overdue', o.thread, o.why === 'owed' ? `the owner's turn ${o.turn} went to the responder ${o.min} min ago and has no answer` : `the responder's pending reply ${o.turn} has had no follow-up for ${o.min} min`, `answer it in the thread (thread show ${o.thread}, then thread reply ${o.thread}), then look at the responder (responder --resume)`);
   // Down or stuck: only while settings.responder is on, the fleet's session is up and the fleet is
   // neither parked nor draining (a park stops it on purpose; a drain refuses its start), so a project
@@ -21670,7 +21813,7 @@ function cmdAck() {
   const line = appendLog({ ...fields, refs: fitRefs(fields, refs) }, by);
   // off the unattended list now, so hello, the hub and box-status drop it without waiting for the
   // next metrics run (which leaves an acked finding out anyway)
-  try { const u = readJson(UNATTENDED()); if (isObj(u) && Array.isArray(u.items)) writeJson(UNATTENDED(), { ...u, items: u.items.filter((x) => !(isObj(x) && x.kind === kind && x.subject === subject)) }); } catch {}
+  try { const u = readJson(UNATTENDED()); if (isObj(u) && Array.isArray(u.items)) { const { reply_slow, ...rest } = u; writeJson(UNATTENDED(), { ...(kind === 'reply-slow' ? rest : u), items: u.items.filter((x) => !(isObj(x) && x.kind === kind && x.subject === subject)) }); } } catch {}
   // a merge commit's ack never lapses (collectMetrics' lasting(), kit-348)
   const forGood = kind === 'merged-without-merge' && /^[^\s:]+:[0-9a-f]{12}$/.test(subject);
   out(`${line.id}: ${kind} ${subject} set aside ${forGood ? 'for good: a merge commit can\'t change' : `for ${loadSettings().finding_ack_hours}h`}`);
@@ -21761,6 +21904,7 @@ function cmdMetrics() {
     `messages: ${m.messages.still_open} of ${m.messages.expecting_reply} awaiting reply; median reply ${m.messages.median_reply_minutes ?? '-'} min`,
     `owner questions: ${m.owner_questions.open} open of ${m.owner_questions.asked}; median answer ${m.owner_questions.median_answer_hours ?? '-'}h; answer rate (14d) ${m.owner_questions.answer_rate_14d ?? '-'}`,
     `escaped defects: ${m.escaped_defects}`,
+    ...(m.latency ? [`reply latency, p50/p90 s (n), 7 days | 24 h: ${['first_reply_s', 'real_reply_s', 'to_pane_s', 'pane_to_first_s', 'handoff_s', 'note_round_s', 'answer_to_act_s'].map((k) => { const w = (x) => (x.n ? `${x.p50}/${x.p90} (${x.n})` : '-'); return `${k.replace(/_s$/, '').replace(/_/g, ' ')} ${w(m.latency[k].d7)} | ${w(m.latency[k].h24)}`; }).join('; ')}; slow first replies ${m.latency.slow_turns.slow} of the last ${m.latency.slow_turns.of} (over ${m.latency.budgets.first_reply_s} s, the supervisor's ${m.latency.budgets.supervisor_first_reply_s} s)`] : []),
     '',
     m.findings.length ? 'findings:' : 'findings: none',
     ...m.findings.map((x) => `  [${x.severity}] ${x.kind}: ${x.subject} (${x.detail}) -> ${x.ack_spent ? `set aside ${moveSetting('ack_budget')} time(s) already (ack_budget): act on it, hold it, or ask the owner; ` : ''}${x.suggestion}`),
@@ -22568,9 +22712,15 @@ function unattendedHigh(findings, now = Date.now(), { record = true } = {}) {
   const after = 2 * (Number(loadSettings().tick_minutes) > 0 ? Number(loadSettings().tick_minutes) : 15) * 60000;
   const items = findings.filter((x) => x.severity === 'high' && now - next[`${x.kind} ${x.subject}`] > after).map((x) => ({ kind: x.kind, subject: x.subject, detail: x.detail, since: new Date(next[`${x.kind} ${x.subject}`]).toISOString() }));
   if (record && process.env.DEVTEAM_ROLE !== 'operator') {
-    try { writeJson(HIGH_SEEN(), next); writeJson(UNATTENDED(), { at: new Date(now).toISOString(), after_minutes: after / 60000, items }); } catch {}
+    // and reply-slow, the one medium finding the Overview names (its detail), so hello reads it without a metrics run
+    const slow = findings.find((x) => x.kind === 'reply-slow');
+    try { writeJson(HIGH_SEEN(), next); writeJson(UNATTENDED(), { at: new Date(now).toISOString(), after_minutes: after / 60000, items, ...(slow ? { reply_slow: slow.detail } : {}) }); } catch {}
   }
   return items;
+}
+// reply-slow's detail as the last metrics run left it (unattendedHigh), or null, as old as readUnattended reads
+function readReplySlow(now = Date.now()) {
+  try { const j = readJson(UNATTENDED()); return isObj(j) && now - Date.parse(j.at) < 2 * 3600000 && typeof j.reply_slow === 'string' ? j.reply_slow : null; } catch { return null; }
 }
 // The unattended list as the last metrics run left it, for hello: none when that run is over two
 // hours old (no supervisor has run metrics since, which box-status says on its own lines).
@@ -32376,10 +32526,13 @@ function writeOwnerCursor(c) {
   fs.writeFileSync(tmp, `${JSON.stringify(c)}\n`);
   fs.renameSync(tmp, ownerCursorFile());
 }
+// A turn's typed_at stamp (cmdThread's deliver): an owner line the kit writes as it types the turn,
+// which says nothing new, so it is never unread and never wakes a wait; the turn itself does.
+const typedStamp = (l) => l.type === 'turn' && l.op === 'set';
 function ownerLinesUnread() {
   const floor = ownerFloor();
   const acked = new Set(ownerCursor()?.acked ?? []);
-  return readLog().lines.filter((l) => l.by === 'owner' && typeof l.at === 'string' && typeof l.id === 'string' && l.at > floor && !acked.has(ownerLineKey(l))).sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.id < b.id ? -1 : 1));
+  return readLog().lines.filter((l) => l.by === 'owner' && !typedStamp(l) && typeof l.at === 'string' && typeof l.id === 'string' && l.at > floor && !acked.has(ownerLineKey(l))).sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.id < b.id ? -1 : 1));
 }
 const unreadWhat = (l) => {
   const text = [l.answer, l.text, l.verdict, l.note, l.outcome, l.status].find((x) => typeof x === 'string' && x);
@@ -40059,7 +40212,7 @@ function cmdWait() {
       // first owner turn at or after it is (kit-104): those are the responder's, and an overdue one
       // comes back as responder-overdue. A thread line read before its turn is written wakes once.
       const { lines: all, objects } = readLog();
-      const ls = all.filter((l) => l.by === 'owner');
+      const ls = all.filter((l) => l.by === 'owner' && !typedStamp(l));
       const turnsOf = new Map();
       for (const l of ls) if (l.type === 'turn' && typeof l.thread === 'string') (turnsOf.get(l.thread) ?? turnsOf.set(l.thread, []).get(l.thread)).push(l);
       for (const us of turnsOf.values()) us.sort((a, b) => String(a.at).localeCompare(String(b.at)));
@@ -40522,6 +40675,7 @@ function helloPulse() {
     silent.length ? `${silent.length} worker${silent.length === 1 ? ' has' : 's have'} been silent for over an hour` : null,
     incidents ? `${incidents} open production incident${incidents === 1 ? '' : 's'}` : null,
     unattendedLine(readUnattended()),
+    (() => { const d = readReplySlow(); return d ? `Replies to you are slower than their budget: ${d}` : null; })(),
     overdueLine(overdueDuties()),
     mode === 'drain' ? 'Draining: workers finish what they have, nothing new starts' : null,
     onHold && mode !== 'park' ? `${onHold} open ticket${onHold === 1 ? ' is' : 's are'} on hold with ${onHold === 1 ? 'its' : 'their'} goal` : null,
