@@ -36089,7 +36089,7 @@ function packagePin(kitDir, tag, { sync = null } = {}) {
 //    m-20261129-222112453), or an ack.
 // It reads only the log and main's settings, as package pin and merge read package_source
 // (settingsAt(mainRef()), a local git read): no npm, no network.
-function packagePinFindings(add, now = Date.now(), settings = (() => { const m = mainRef(); return (m && settingsAt(m, { orNull: true })) || {}; })()) {
+function packagePinFindings(add, now = Date.now(), settings = (() => { const m = mainRef(); return (m && settingsAt(m, { orNull: true })) || { ...SETTINGS_DEFAULTS }; })()) {
   const latest = new Map();
   let pinned = null, check = null;
   const written = new Map(), checks = new Map();
