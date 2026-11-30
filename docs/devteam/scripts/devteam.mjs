@@ -14663,8 +14663,11 @@ async function shotLaunch({ noSandbox = false, extraArgs = [], cap }) {
     '--disable-breakpad', '--disable-crash-reporter',
     '--renderer-process-limit=2', '--js-flags=--max-old-space-size=256', ...['', 'force-'].map((f) => `--${f}webrtc-ip-handling-policy=disable_non_proxied_udp`), '--disable-quic',
     ...extraArgs, ...(noSandbox ? ['--no-sandbox'] : []), 'about:blank',
-  ], { detached: true, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], env: { ...process.env, TMPDIR: t.tmpdir } });
-  launch.gone = new Promise((resolve) => { child.once('exit', resolve); child.once('error', resolve); });
+  ], { detached: true, stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'], env: { ...process.env, TMPDIR: t.tmpdir } });
+  const diagT0 = Date.now(); let diagErr = ''; let diagExit = null;
+  child.stdio[2]?.on('data', (d) => { diagErr = (diagErr + String(d)).slice(-3000); });
+  const diagClosed = new Promise((resolve) => { child.once('close', (code, sig) => { diagExit = `exit code=${code} signal=${sig} at ${Date.now() - diagT0} ms`; resolve(); }); child.once('error', resolve); });
+  launch.gone = new Promise((resolve) => { child.once('exit', (code, sig) => { diagExit = `exit code=${code} signal=${sig} at ${Date.now() - diagT0} ms`; resolve(); }); child.once('error', (e) => { diagExit = `spawn error ${e.code ?? e.message}`; resolve(); }); });
   // a child that never spawned has no pipe that closes
   child.once('error', () => { for (const s of child.stdio) s?.destroy(); });
   let timer;
@@ -14674,7 +14677,8 @@ async function shotLaunch({ noSandbox = false, extraArgs = [], cap }) {
     new Promise((resolve) => { timer = setTimeout(() => resolve(null), SHOT_START_MS); }),
   ]);
   clearTimeout(timer);
-  if (!cdp) return { ...launch, started: false };
+  if (!cdp) await Promise.race([diagClosed, new Promise((r) => setTimeout(r, 1500))]);
+  if (!cdp) return { ...launch, started: false, diag: `[diag sandbox=${noSandbox ? 'no' : 'yes'} bin=${bin} tmpdir=${t.tmpdir} ${diagExit ?? `still running at ${Date.now() - diagT0} ms`}; stderr: ${JSON.stringify(diagErr)}]` };
   launch.cdp = cdp;
   const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
   launch.page = { targetId };
@@ -14704,10 +14708,10 @@ async function shotChrome({ extraArgs = [], cap }) {
   if (first.started !== false) return first;
   await shotDone(cap.launch);
   if (cap.late) throw new Error(SHOT_LATE);
-  if (process.env.DEVTEAM_CHROME_NO_SANDBOX !== '1') throw new Error(refused);
+  if (process.env.DEVTEAM_CHROME_NO_SANDBOX !== '1') throw new Error(`${refused} ${first.diag ?? ''}`);
   out("Chrome's sandbox didn't start here; took the picture without it (DEVTEAM_CHROME_NO_SANDBOX=1)");
   const second = await start(true);
-  if (second.started === false) throw new Error("Chrome didn't start, with its sandbox or without it");
+  if (second.started === false) throw new Error(`Chrome didn't start, with its sandbox or without it ${first.diag ?? ''} ${second.diag ?? ''}`);
   return second;
 }
 // Chrome's group killed, its pipe closed, its profile and temp folder removed. Safe to call twice.
