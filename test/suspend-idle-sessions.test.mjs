@@ -197,6 +197,17 @@ test('a suspended planner that waits on the supervisor is not planner-gone, keep
     assert.deepEqual(lines[0].refs, ['plan/pl1']);
     assert.ok(!F.windows().includes('plan-pl1'), 'its window closed');
     assert.ok(!findings(F).some((f) => ['planner-gone', 'stale-planner', 'agent-exited'].includes(f.kind) && f.subject === 'plan-pl1'), 'no finding calls it gone');
+    // it keeps its planner slot: a goal that needs planning is not offered to a new planner while
+    // the one slot is the suspended planner's
+    const origin = F.run(['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goal came from']).stdout.split('\n')[0].trim();
+    const goal = F.run(['goal', 'add', '--title', 'Tidy', '--outcome', 'tidy', '--measure', 'untidy files', '--target', '0', '--unit', 'files', '--direction', 'down', '--source', 'prod', '--check', 'echo 3', '--non-goals', 'none', '--preconditions', 'a', '--from', origin]);
+    assert.equal(goal.status, 0, goal.stderr);
+    // fully defined: a priority, a baseline reading and a milestone, so it waits for a planner
+    const G = goal.stdout.trim();
+    assert.equal(F.run(['goal', 'reading', G, '--run']).status, 0);
+    assert.equal(F.run(['goal', 'set', G, '--priority', '1', '--milestones', JSON.stringify([{ title: 'Tidy', target: 0, preconditions: [1], tickets: 2 }])]).status, 0);
+    const kinds = json(F.run(['metrics', '--json'], UNDER(F)).stdout).findings.map((f) => f.kind);
+    assert.ok(!kinds.includes('idle-planning'), `the slot is taken: ${JSON.stringify(kinds)}`);
     // another planner started meanwhile fills the one slot: a line for the suspended one waits
     F.planner('pl2');
     F.agent('plan-pl2', BUSY);
@@ -321,5 +332,128 @@ test('a line the kit typed into the pane a moment ago keeps its window, though t
     tick(F);
     assert.equal(suspended(F).length, 0, 'just typed into: not suspended');
     assert.ok(F.windows().includes('demo-01-a'));
+  } finally { F.done(); }
+});
+
+// a worker that has waited on the supervisor's word for three hours, its window open
+const longWaiting = (F, id) => {
+  const at = new Date(Date.now() - 3 * 3600000).toISOString();
+  F.worker(id, { started: false, at });
+  F.logLine(id, { type: 'phase', from: null, to: 'starting' }, at);
+  F.logLine(id, { type: 'phase', from: 'starting', to: 'awaiting-word' }, at);
+  return F.agent(id, IDLE);
+};
+
+test('a suspended session waiting on the supervisor still counts as running: no fleet-idle once it is suspended', { skip: !hasTmux }, () => {
+  const F = fixture('suspend-fleet-idle');
+  try {
+    setting(F, 60);
+    longWaiting(F, 'demo-01-a');
+    idleOut();
+    const kinds = () => json(F.run(['metrics', '--json'], UNDER(F)).stdout).findings.map((f) => f.kind);
+    assert.ok(!kinds().includes('fleet-idle'), 'its window open: a wait on the supervisor, not an idle fleet');
+    tick(F);
+    assert.equal(suspended(F).length, 1, 'suspended');
+    assert.ok(!kinds().includes('fleet-idle'), `suspended, still waiting on the supervisor: ${JSON.stringify(kinds())}`);
+  } finally { F.done(); }
+});
+
+test('stale-worker on a suspended session: said while no line is held to wake it, quiet once one is', { skip: !hasTmux }, () => {
+  const F = fixture('suspend-stale');
+  try {
+    setting(F, 60);
+    longWaiting(F, 'demo-01-a');
+    idleOut();
+    tick(F);
+    assert.equal(suspended(F).length, 1, 'suspended');
+    // the word came some other way and it is back in build, silent an hour, with nothing sent to it
+    F.logLine('demo-01-a', { type: 'phase', from: 'awaiting-word', to: 'build' }, new Date(Date.now() - 3600000).toISOString());
+    const stale = () => findings(F).find((f) => f.kind === 'stale-worker' && f.subject === 'demo-01-a');
+    assert.match(JSON.stringify(stale() ?? null), /it is suspended with no line held to wake it/);
+    // its move: a line resumes it, not a resume by hand
+    const move = F.run(['moves']).stdout.split('\n').find((l) => l.includes('demo-01-a') || l.includes('Send it its next step'));
+    assert.match(F.run(['moves']).stdout, /Send it its next step \(suspended: the line you send resumes it\)/, move);
+    assert.doesNotMatch(F.run(['moves']).stdout, /Resume the worker/);
+    F.run(['send', 'demo-01-a', 'carry on']);
+    assert.equal(stale(), undefined, 'a line held for it wakes it: not stale');
+  } finally { F.done(); }
+});
+
+test('a suspend is not one of the supervisor\'s own calls: the autonomy score does not count it', { skip: !hasTmux }, () => {
+  const F = fixture('suspend-calls');
+  try {
+    setting(F, 60);
+    waiting(F, 'demo-01-a');
+    const alone = () => { const d = json(F.run(['dashboard-data']).stdout); return d.autonomy.decisions.this_week.alone; };
+    const before = alone();
+    idleOut();
+    tick(F);
+    assert.equal(suspended(F).length, 1, 'suspended');
+    assert.equal(alone(), before, 'decided alone: unchanged by the tick\'s suspend');
+  } finally { F.done(); }
+});
+
+test('a suspended session whose worktree is gone is ended, its held line let go and said in the log; a later line is not promised a resume', { skip: !hasTmux }, () => {
+  const F = fixture('suspend-no-worktree');
+  try {
+    setting(F, 60);
+    waiting(F, 'demo-01-a');
+    idleOut();
+    tick(F);
+    assert.equal(suspended(F).length, 1, 'suspended');
+    F.run(['send', 'demo-01-a', 'the word: go ahead', '--kind', 'ruling']);
+    assert.equal(heldFor(F, 'demo-01-a').length, 1);
+    fs.rmSync(path.join(F.root, '.worktrees', 'demo-01-a'), { recursive: true, force: true });
+    const said = tick(F);
+    assert.match(said, /ended demo-01-a: it was suspended and its worktree is gone/);
+    assert.ok(acts(F).some((a) => /^ended worker demo-01-a: suspended, and its worktree is gone/.test(a.what)), 'one ended act');
+    assert.equal(heldFor(F, 'demo-01-a').length, 0, 'its held line let go');
+    const dropped = json(F.run(['log', '--type', 'observation', '--json']).stdout).filter((o) => o.kind === 'held-dropped');
+    assert.match(JSON.stringify(dropped), /the word: go ahead/);
+    assert.deepEqual(F.relaunched(), []);
+    assert.doesNotMatch(F.run(['status']).stdout, /suspended:/);
+    assert.ok(!findings(F).some((f) => f.kind === 'suspended-not-woken'));
+    const again = F.run(['send', 'demo-01-a', 'are you there']);
+    assert.doesNotMatch(again.stderr, /session is suspended/);
+    assert.match(again.stderr, /not delivered/);
+  } finally { F.done(); }
+});
+
+test('a park lifted before the wake: its held park ruling is let go and the session stays down', { skip: !hasTmux }, () => {
+  const F = fixture('suspend-unpark');
+  try {
+    setting(F, 60);
+    waiting(F, 'demo-01-a');
+    idleOut();
+    tick(F);
+    assert.equal(suspended(F).length, 1, 'suspended');
+    assert.equal(F.run(['fleet', 'park', '--reason', 'a pause']).status, 0);
+    assert.equal(heldFor(F, 'demo-01-a').length, 1, 'the park ruling is held for it');
+    const un = F.run(['fleet', 'unpark']);
+    assert.equal(un.status, 0, un.stderr);
+    const said = tick(F);
+    assert.doesNotMatch(said, /resumed demo-01-a/, 'not woken to park for nothing');
+    assert.deepEqual(F.relaunched(), []);
+    assert.equal(heldFor(F, 'demo-01-a').length, 0, 'the stale ruling let go');
+    const dropped = json(F.run(['log', '--type', 'observation', '--json']).stdout).filter((o) => o.kind === 'held-dropped');
+    assert.match(JSON.stringify(dropped), /the park it carried was lifted before the session woke/);
+  } finally { F.done(); }
+});
+
+test('a held ticket\'s suspended session stays down with its line held, and wakes once released', { skip: !hasTmux }, () => {
+  const F = fixture('suspend-held-ticket', { resume: `${process.execPath} ${WAKE}` });
+  try {
+    setting(F, 60);
+    waiting(F, 'demo-01-a');
+    idleOut();
+    tick(F);
+    assert.equal(suspended(F).length, 1, 'suspended');
+    F.logLine('supervisor', { type: 'ticket', op: 'set', id: 'demo-01-a', held: 'waiting on the vendor', held_for: [], held_until: null });
+    F.run(['send', 'demo-01-a', 'a note', '--kind', 'info']);
+    const said = tick(F);
+    assert.doesNotMatch(said, /resumed demo-01-a/, 'held: not woken');
+    assert.equal(heldFor(F, 'demo-01-a').length, 1, 'its line still held');
+    F.logLine('supervisor', { type: 'ticket', op: 'set', id: 'demo-01-a', held: null, held_for: null, held_until: null });
+    assert.match(tick(F), /resumed demo-01-a: it was suspended and a line is held for it/);
   } finally { F.done(); }
 });
