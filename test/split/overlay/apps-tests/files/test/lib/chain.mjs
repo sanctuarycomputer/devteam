@@ -3799,7 +3799,9 @@ http.createServer((req, res) => {
       assert.equal((await fetch(`${B}/review/preview/?${pv}`)).status, 403);
       assert.equal((await fetch(`${B}/review/preview/?path=../x.html&ref=review-dash`, { headers: frame })).status, 400);
       assert.equal((await fetch(`${B}/review/preview/?${new URLSearchParams({ path: `${rel}/data.json`, ref: 'review-dash' })}`, { headers: frame })).status, 400, 'only a page');
-      assert.equal((await fetch(`${B}/`)).headers.get('content-security-policy'), `frame-src 'self'; frame-ancestors 'self' http://127.0.0.1:${process.env.DEVTEAM_HUB_PORT}`, "the dashboard's frames stay on the dashboard, even when a frame navigates itself; only it and the hub may frame it");
+      // kit-1092: in the tree / is the built app, whose policy adds its script-src (the build's hashes for /) and style-src
+      const rootHashes = JSON.parse(cliRead(fs.readFileSync, fs, path.join(kit, 'apps', 'dashboard', 'csp-hashes.json'), 'utf8')).pages['/'].map((h) => ` '${h}'`).join('');
+      assert.equal((await fetch(`${B}/`)).headers.get('content-security-policy'), `frame-src 'self'; frame-ancestors 'self' http://127.0.0.1:${process.env.DEVTEAM_HUB_PORT}; script-src 'self'${rootHashes} https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net`, "the dashboard's frames stay on the dashboard, even when a frame navigates itself; only it and the hub may frame it");
 
       // what the review view loads
       r = await fetch(`${B}/api/review?id=${Qa}`);
