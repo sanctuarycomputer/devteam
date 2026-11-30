@@ -765,6 +765,10 @@ const SETTINGS_DEFAULTS = {
   // A high finding wait has already woken the supervisor on wakes it again after this many hours if
   // it is still open; a new one wakes it at once.
   standing_high_hours: 4,
+  // An open message or handoff to the supervisor that wait has already woken it on (or that is this
+  // old) wakes it again after this many minutes while it stays open: a message set aside in a busy
+  // hour is never just forgotten. An ack of its unanswered-message finding quiets it while the ack holds.
+  owed_message_minutes: 30,
   tick_minutes: 15,
   question_default_after_hours: 24,
   // Days a question only the owner can answer (no default) may hold up work before hello's alert
@@ -921,6 +925,7 @@ const SETTINGS_WORDS = Object.freeze({
   next_move_owed_minutes: ['Questions and findings', 'A move owed after', "minutes a next move the supervisor holds may wait before it is owed", 'value'],
   next_move_stall_hours: ['Questions and findings', 'A move stalled after', 'hours any next move may stay the same before it is stalled, whoever holds it', 'value'],
   standing_high_hours: ['Questions and findings', 'A standing finding wakes again after', 'hours before a high finding still open wakes the supervisor again', 'value'],
+  owed_message_minutes: ['Questions and findings', 'An open message wakes again after', 'minutes before a message or handoff to the supervisor still unanswered wakes it again', 'value'],
   upstream_repo: ['Upstream and releases', 'Kit source', 'where new devteam releases come from', 'hidden'],
   upstream_base: ['Upstream and releases', 'Kit release in use', 'the devteam release this project runs', 'value'],
   upstream_sync: ['Upstream and releases', 'Kit updates', 'adopt each release on its own, or ask you first', 'value'],
@@ -946,7 +951,7 @@ const settingNum = (v) => v === null || Number.isFinite(v);
 const settingName = (v) => v === null || (typeof v === 'string' && /^[A-Za-z0-9._/-]{1,100}$/.test(v));
 const settingLines = (v) => Array.isArray(v) && v.every((s) => typeof s === 'string' && s.length <= 100 && !UNSAFE_TEXT.test(s));
 const SETTING_SHAPES = Object.freeze({
-  ...Object.fromEntries(['max_active_tickets', 'max_active_per_component', 'max_active_planners', 'machine_memory_ceiling', 'browser_idle_minutes', 'tick_minutes', 'stale_after_minutes', 'dashboard_port', 'slow_gate_minutes', 'hold_review_days', 'question_default_after_hours', 'owner_absence_days', 'finding_ack_hours', 'ack_budget', 'next_move_owed_minutes', 'next_move_stall_hours', 'standing_high_hours', 'upstream_check_hours', 'incident_slots', 'retro_every_days', 'research_every_days'].map((k) => [k, settingNum])),
+  ...Object.fromEntries(['max_active_tickets', 'max_active_per_component', 'max_active_planners', 'machine_memory_ceiling', 'browser_idle_minutes', 'tick_minutes', 'stale_after_minutes', 'dashboard_port', 'slow_gate_minutes', 'hold_review_days', 'question_default_after_hours', 'owner_absence_days', 'finding_ack_hours', 'ack_budget', 'next_move_owed_minutes', 'next_move_stall_hours', 'standing_high_hours', 'owed_message_minutes', 'upstream_check_hours', 'incident_slots', 'retro_every_days', 'research_every_days'].map((k) => [k, settingNum])),
   merge_admin: (v) => typeof v === 'boolean',
   responder: (v) => typeof v === 'boolean',
   session_threads: (v) => typeof v === 'boolean',
@@ -39712,7 +39717,8 @@ async function cmdSensor() {
 // It wakes on a new open message to the supervisor, any new line from the owner (an answer, a goal
 // decision, an ack, a message), a new high finding (a worker that stopped on an API error sends no
 // message), or the tick coming due. A high finding open when it starts returns at once if no wait
-// has woken on it in standing_high_hours: act on it, or ack it (supervisor.md §3).
+// has woken on it in standing_high_hours: act on it, or ack it (supervisor.md §3). A message or handoff
+// still open wakes it again every owed_message_minutes, said as "still owed", until it is settled.
 // Harness-agnostic: a blocking command, run in the
 // background where the harness can be woken by a finished command.
 // How long wait lets one kit child (messages, metrics) run before it is killed, so a hung child
@@ -39763,7 +39769,8 @@ function cmdWait() {
   // What arrived since the last wait woke the supervisor counts as new, though it is already in the
   // first snapshot: a worker's message that lands during the tick (or while metrics runs, which on a
   // long log takes a while) would otherwise wait out the whole next tick. A message the supervisor
-  // leaves open wakes it once, not every time.
+  // leaves open wakes it once as new, not every time; past owed_message_minutes it comes back as
+  // still owed (owed, below).
   const sinceFile = path.join(runDir, 'wait-since');
   // A failed metrics run wakes the supervisor at most once a tick for each kind of failure: the kind
   // last reported and when are kept here, and the same kind again within the tick (a repeat, or a
@@ -39827,7 +39834,7 @@ function cmdWait() {
     lastSnapAt = at;
     const key = logKey();
     let now;
-    if (last && last.key === key) now = { owner: last.owner, msgs: last.msgs };
+    if (last && last.key === key) now = { owner: last.owner, msgs: last.msgs, msgsKnown: true };
     else {
       // main's copy of the log as it is now: a wait can outlast many moves of main (and the old fold
       // is let go before the new one is built)
@@ -39849,9 +39856,9 @@ function cmdWait() {
       const owner = ls.filter((l) => !responders(l) && !noted(l)).map((l) => ({ k: l.id, at: Date.parse(l.at) }));
       lastObjects = objects;
       const got = sub(['messages', '--open', '--to', 'supervisor', '--json']);
-      const msgs = (got ?? []).map((m) => ({ k: `${m.id} [${m.kind}] from ${m.created_by}: ${String(m.text).slice(0, 160)}`, at: Date.parse(m.created_at) }));
+      const msgs = (got ?? []).map((m) => ({ k: `${m.id} [${m.kind}] from ${m.created_by}: ${String(m.text).slice(0, 160)}`, at: Date.parse(m.created_at), id: m.id, kind: m.kind, from: m.created_by }));
       last = got ? { key, owner, msgs } : null;
-      now = { owner, msgs };
+      now = { owner, msgs, msgsKnown: !!got };
     }
     // a metrics run that failed is not "no high findings": it is reported, at startup or mid-wait
     const m = sub(['metrics', '--json']);
@@ -39867,6 +39874,8 @@ function cmdWait() {
     now.high = hs.map((f) => `${f.kind} ${f.subject}: ${f.detail}`);
     // each line's key in run/wait-high: its kind and whole subject (a subject may hold ": ")
     now.highKey = new Map(hs.map((f) => [`${f.kind} ${f.subject}: ${f.detail}`, `${f.kind} ${f.subject}`]));
+    // the open messages whose unanswered-message finding is set aside (ack): not owed while the ack holds
+    now.setAside = new Set((m?.acknowledged ?? []).filter((f) => f.kind === 'unanswered-message').map((f) => f.subject));
     if (trace) {
       const r = readLog.reads ?? 0;
       try { fs.appendFileSync(trace, `${JSON.stringify({ cycle: cycle++, at, children: started.splice(0), log_reads: r - reads, peeked: [...new Set(peeked.splice(0))], key, rss: process.memoryUsage().rss })}\n`); } catch {}
@@ -39936,6 +39945,33 @@ function cmdWait() {
     woke = next;
     return told;
   };
+  // An open message or handoff to the supervisor wakes it again once it is owed_message_minutes old and
+  // no wait has named it in that time (cause: one set aside in a busy hour stayed open for days, as a
+  // message wakes once and a medium unanswered-message wakes nothing), said as "still owed" apart from
+  // the findings, until a reply citing it, its landing or the supervisor's turn in its thread settles
+  // it (messages --open leaves those out, settledByLanding). An ack of its unanswered-message finding
+  // quiets it while the ack holds; 0 turns it off. Kept in run/wait-owed by id, when each was last
+  // named (as new too); after a messages read that worked, an entry for one no longer open goes, and
+  // one dated ahead of the clock wakes. From the snapshot's messages and metrics: no child of its own.
+  const owedFile = runPath('wait-owed');
+  const owedMs = moveSetting('owed_message_minutes') * 60000;
+  let named = {};
+  try { const j = JSON.parse(readText(owedFile) ?? '{}'); if (j && typeof j === 'object' && !Array.isArray(j)) named = j; } catch {}
+  const ageWords = (ms) => (ms < 2 * 3600000 ? `${Math.round(ms / 60000)} min` : `${Math.round(ms / 3600000)} h`);
+  // the snapshot's owed messages, marked as named, with the ids its report names as new (marked too)
+  const owed = (shot, shown = []) => {
+    if (!owedMs) return [];
+    const at = Date.now();
+    const nameRecent = (id) => { const age = at - (Number(named[id]) || 0); return age >= 0 && age < owedMs; };
+    const due = shot.msgs.filter((x) => at - x.at >= owedMs && !nameRecent(x.id) && !shown.includes(x.id) && !shot.setAside?.has(x.id));
+    const open = new Set(shot.msgs.map((x) => x.id));
+    const next = {};
+    for (const [k, t] of Object.entries(named)) if (!shot.msgsKnown || open.has(k)) next[k] = t;
+    for (const id of [...shown, ...due.map((x) => x.id)]) next[id] = at;
+    if (JSON.stringify(next) !== JSON.stringify(named)) { try { fs.mkdirSync(runDir, { recursive: true }); fs.writeFileSync(owedFile, `${JSON.stringify(next)}\n`); } catch {} }
+    named = next;
+    return due.map((x) => `still owed: ${x.id}, ${ageWords(at - x.at)} (${x.kind} from ${x.from}; reply with --re ${x.id}, or ack unanswered-message ${x.id} --reason "…")`);
+  };
   const base = { owner: first.owner.filter((x) => !late(first.owner).includes(x)).map((x) => x.k), msgs: first.msgs.filter((x) => !late(first.msgs).includes(x)).map((x) => x.k), high: firstAlerts.length ? first.high : surface(first) };
   // the owner's new lines, and a pointer to the threads when one of them is a thread or a turn
   const ownerSaid = (ks) => `${ks.length} new line(s) from the owner: ${ks.slice(-5).join(', ')} (questions --all, history --tail 20${ks.some((k) => /^[tu]-/.test(k)) ? '; a thread: thread list --waiting' : ''})`;
@@ -39960,9 +39996,11 @@ function cmdWait() {
   if (firstAlerts.length) return report('production needs you (sensor status; supervisor.md, Monitoring):', firstAlerts);
   const lateMsgs = late(first.msgs).map((x) => `message ${x.k}`);
   const lateOwner = late(first.owner).map((x) => x.k);
-  if (metricsFailed(first, [...lateMsgs, ...(lateOwner.length ? [ownerSaid(lateOwner)] : [])])) return;
-  if (base.high.length) { markSpent(first, base.high); return report('high findings are open; act on each, or ack it with a reason (ack <kind> <subject> --reason "…"):', base.high); }
-  if (lateMsgs.length || lateOwner.length) return report('something needs you:', [...lateMsgs, ...(lateOwner.length ? [ownerSaid(lateOwner)] : [])]);
+  const firstOwed = owed(first, late(first.msgs).map((x) => x.id));
+  if (metricsFailed(first, [...lateMsgs, ...(lateOwner.length ? [ownerSaid(lateOwner)] : []), ...firstOwed])) return;
+  // the new messages and the owed ones go with the findings: this report moves wait-since past them
+  if (base.high.length) { markSpent(first, base.high); return report('high findings are open; act on each, or ack it with a reason (ack <kind> <subject> --reason "…"):', [...base.high, ...lateMsgs, ...firstOwed]); }
+  if (lateMsgs.length || lateOwner.length || firstOwed.length) return report('something needs you:', [...lateMsgs, ...(lateOwner.length ? [ownerSaid(lateOwner)] : []), ...firstOwed]);
   // Between snapshots, every WAIT_PEEK_MS: a stat of the owner's and the supervisor's run/log files
   // (where the owner's lines, and the threads the supervisor starts, are written), and only the
   // bytes past what the last snapshot's key (taken before its read) or the last look saw, parsed as
@@ -40048,8 +40086,9 @@ function cmdWait() {
     const keys = { ...now, owner: now.owner.map((x) => x.k), msgs: now.msgs.map((x) => x.k), high: surface(now) };
     const fresh = (k) => keys[k].filter((x) => !base[k].includes(x));
     const said = [...fresh('msgs').map((x) => `message ${x}`), ...(fresh('owner').length ? [ownerSaid(fresh('owner'))] : [])];
-    if (metricsFailed(now, said)) return;
-    const lines = [...said, ...fresh('high').map((x) => `finding ${x}`)];
+    const still = owed(now, now.msgs.filter((x) => !base.msgs.includes(x.k)).map((x) => x.id));
+    if (metricsFailed(now, [...said, ...still])) return;
+    const lines = [...said, ...fresh('high').map((x) => `finding ${x}`), ...still];
     if (lines.length) { markSpent(now, lines); return report('something needs you:', lines); }
   }
   if (lastFail && !lastFail.ended) return report(`metrics still failing (${lastFail.why}): the tick is due; look at why (devteam.mjs metrics --json)`, []);

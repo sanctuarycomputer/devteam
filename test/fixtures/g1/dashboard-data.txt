@@ -2527,6 +2527,17 @@ exit 0
       "owner_only": null
     },
     {
+      "key": "owed_message_minutes",
+      "group": "Questions and findings",
+      "name": "An open message wakes again after",
+      "description": "minutes before a message or handoff to the supervisor still unanswered wakes it again",
+      "shown": "value",
+      "value": 30,
+      "set": false,
+      "default": 30,
+      "owner_only": null
+    },
+    {
       "key": "upstream_repo",
       "group": "Upstream and releases",
       "name": "Kit source",
