@@ -1,4 +1,4 @@
-// kit-1011 (ruling m-20261129-230908207): hub-threads' the pin layer: what a point is on, the pin cursor and pin mode, where a card opens, the drafts (H 2584-2797, but the lib's lines and the boot's listeners), ported
+// kit-1011 (ruling m-20261129-230908207): hub-threads, the pin layer: what a point is on, the pin cursor and pin mode, where a card opens, the drafts (H 2584-2797, but the lib's lines and the boot's listeners): ported
 // statement for statement from hub.html at 91c788ae by checks/gen.mjs (the ticket's records), in H's order and words.
 // Nothing runs at the module's top level but its declarations.
 import { OP_PARTS, T_TITLE_MAX, T_TURN_MAX, tBytes, tCut, tlDraftKey, tLine, tPlace } from '../../lib/hub-threads-rules';

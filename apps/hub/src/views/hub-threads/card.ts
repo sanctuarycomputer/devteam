@@ -1,4 +1,4 @@
-// kit-1011 (ruling m-20261129-230908207): hub-threads' the card, the dock and the pins over the Overview (H 2798-2907, 3147-3149, 3155-3183, 3185-3239), ported
+// kit-1011 (ruling m-20261129-230908207): hub-threads, the card, the dock and the pins over the Overview (H 2798-2907, 3147-3149, 3155-3183, 3185-3239): ported
 // statement for statement from hub.html at 91c788ae by checks/gen.mjs (the ticket's records), in H's order and words.
 // Nothing runs at the module's top level but its declarations.
 import { OP_PART_WORDS, tCardState, tKey, TL_ICON, TL_SEEN, tOpWords, tPins, tUnread, tWhere, when } from '../../lib/hub-threads-rules';

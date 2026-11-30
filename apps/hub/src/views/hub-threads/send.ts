@@ -1,4 +1,4 @@
-// kit-1011 (ruling m-20261129-230908207): hub-threads' reading and sending: the operator's threads polled and posted, a send kept pending until the server has it (H 2908-2937, 3011-3124), ported
+// kit-1011 (ruling m-20261129-230908207): hub-threads, reading and sending: the operator's threads polled and posted, a send kept pending until the server has it (H 2908-2937, 3011-3124): ported
 // statement for statement from hub.html at 91c788ae by checks/gen.mjs (the ticket's records), in H's order and words.
 // Nothing runs at the module's top level but its declarations.
 import { T_ENCODED_MAX, T_TITLE_MAX, T_TURN_MAX, tBytes, tLanded, tlDraftKey, tLine, tOverlay, tPendId, tPendingTurn, tThread, tWire } from '../../lib/hub-threads-rules';

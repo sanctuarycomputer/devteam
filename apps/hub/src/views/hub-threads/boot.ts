@@ -1,4 +1,4 @@
-// kit-1011 (ruling m-20261129-230908207): hub-threads' the load-time code: H's 15 top-level listener statements, in H's order (H 2731-2763, 3010, 3125-3146, 3150-3152), then H's boot lines 3575-3576, ported
+// kit-1011 (ruling m-20261129-230908207): hub-threads, the load-time code: H's 15 top-level listener statements, in H's order (H 2731-2763, 3010, 3125-3146, 3150-3152), then H's boot lines 3575-3576: ported
 // statement for statement from hub.html at 91c788ae by checks/gen.mjs (the ticket's records), in H's order and words.
 // client.tsx's effect runs bootThreads() once, before the shell's bootHub() (spec S14).
 import { $ } from '../hub-shell/panes';

@@ -1,4 +1,4 @@
-// kit-1011 (ruling m-20261129-230908207): hub-threads' presence (5c741466): the socket that tells the hub's server the Overview is looked at (H 2938-3009), ported
+// kit-1011 (ruling m-20261129-230908207): hub-threads, presence (5c741466): the socket that tells the hub's server the Overview is looked at (H 2938-3009): ported
 // statement for statement from hub.html at 91c788ae by checks/gen.mjs (the ticket's records), in H's order and words.
 // Nothing runs at the module's top level but its declarations.
 import { tlActive } from './layer';
