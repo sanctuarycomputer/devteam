@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { canDrive, openChrome } from './lib/chrome.mjs';
 import {
   PARTS, buildApps, childEnv, compare, differing, firstData, history, gitOf, isClean, judgeStartup, judgeTest as judgeTestOf, mainlineOf,
-  pageCommits, pageServer, parseArgs, parseTap, readEntry, sha256, summary, testEntryPath, unportedVm, weigh, report, build, runPart } from './split/parity.mjs';
+  pageCommits, pageServer, parseArgs, parseTap, readEntry, sha256, summary, testEntryPath, unportedVm, weigh, report, build, runPart, FILES_PART, testPart } from './split/parity.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tool = path.join(root, 'test', 'split', 'parity.mjs');
@@ -557,6 +557,35 @@ test('C43: today\'s dashboard, which leaves a second load in one tab unanswered,
   assert.deepEqual(left, [], 'no tab at the page\'s origin is left');
 });
 
+test('C44: the source run and the tree run of a part each get a fresh HOME of their own, under the work folder, removed after', () => {
+  const work = path.join(tmp, 'c44-work');
+  const seen = path.join(tmp, 'c44-homes.txt');
+  // the same test both sides: it asserts nothing is under HOME yet, then writes there, and logs its HOME
+  const t = `import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+test('HOME is fresh', () => {
+  fs.appendFileSync(${JSON.stringify(seen)}, process.env.HOME + '\\n');
+  const mark = path.join(process.env.HOME, 'mark');
+  assert.equal(fs.existsSync(mark), false, 'a file an earlier run wrote is under this HOME');
+  fs.writeFileSync(mark, 'written');
+});
+`;
+  for (const side of ['source', 'tree']) { write(path.join(work, side, 'test/home.test.mjs'), t); fs.copyFileSync(path.join(root, 'test', 'run.mjs'), path.join(work, side, 'test/run.mjs')); }
+  fs.mkdirSync(path.join(work, 'home'), { recursive: true }); // as build() makes it
+  write(path.join(work, 'build.json'), JSON.stringify({ sha: 'a'.repeat(40), split: { ok: true }, files: ['test/home.test.mjs'] }));
+  const res = testPart({ work, part: FILES_PART });
+  for (const side of ['source', 'tree']) assert.deepEqual(res[side].tests.map((x) => [x.name, x.status]), [['HOME is fresh', 'pass']], `${side}: ${JSON.stringify(res[side])}`);
+  const homes = fs.readFileSync(seen, 'utf8').trim().split('\n');
+  assert.equal(homes.length, 2);
+  assert.notEqual(homes[0], homes[1], 'the two runs had one HOME');
+  for (const h of homes) {
+    assert.equal(path.dirname(h), work, `${h} is not in the work folder`);
+    assert.equal(fs.existsSync(h), false, `${h} was left behind`);
+  }
+});
+
 // ---- Y: the workflows ----
 const stress = fs.readFileSync(path.join(root, '.github/workflows/test-stress.yml'), 'utf8');
 const testYml = fs.readFileSync(path.join(root, '.github/workflows/test.yml'), 'utf8');
@@ -598,7 +627,7 @@ test('C32: each part runs test.yml\'s commands for it: alone first where test.ym
   assert.ok(rows.length >= 2, 'test.yml has Node 24 rows');
   for (const [, part, groups, shard, alone] of rows) {
     fs.rmSync(log, { force: true });
-    runPart({ root: d, part: PARTS.find((p) => p.part === part), files: null, home: path.join(d, 'home'), concurrency: 1 });
+    runPart({ root: d, part: PARTS.find((p) => p.part === part), files: null, tmp: d, concurrency: 1 });
     const calls = fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l).filter((a, i, all) => a !== '--concurrency' && all[i - 1] !== '--concurrency'));
     const want = [...(alone ? [['--group', 'alone']] : []), ['--group', groups, ...(shard ? ['--shard', shard] : [])]];
     assert.deepEqual(calls, want, part);
