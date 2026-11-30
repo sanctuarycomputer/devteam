@@ -38,9 +38,11 @@
 // test/timings.json: { "run", "source", "files": { "<file>": <seconds> }, "majors": { "18": { … },
 // "20": { … }, … } }. A major's section in "majors" is that major's seconds for each file (its
 // files from one CI run's --timings or summary rows); "files" is the largest across majors. A run
-// on Node N deals by "majors"["N"]; a file missing from that section weighs that section's median
-// (of the chosen files it lists). A major with no section (or one with no weight in it) uses "files"
-// the same way, and with neither every file weighs 1.
+// on Node N deals by "majors"["N"]; a file missing from that section weighs
+// that section's 90th percentile (of the chosen files it lists; see weightsFor). A major with
+// no section (or one with no weight in it) uses "files" the same way, and with neither every file
+// weighs 1. A sharded run prints its shard's files with no time once, after the summary rows:
+// "unweighed on Node N …".
 //
 // Each file runs with TMPDIR set to a scratch folder of its own (under /tmp/dtr- where /tmp is
 // writable), removed when the file ends, and DEVTEAM_TEST_SHARED_TMP naming the shared temp dir
@@ -128,10 +130,16 @@ export function timeoutOf(rel, group, override) {
 }
 export const nearTimeout = (seconds, timeout) => seconds > (timeout * 5) / 6;
 
+// A file with no time weighs an estimate: the 90th percentile (nearest rank) of the chosen files'
+// listed times, or 1 with none listed. Assumed one of the heavier files, it is dealt early, so new
+// heavy files go to different shards. The median let them pile onto one; size predicts a file's
+// time too poorly (kit-1090: bytes and seconds rank-correlate at 0.06 on Node 18's CI times).
+export const UNWEIGHED_RANK = 0.9;
 export function weightsFor(files, timingsFiles) {
-  const listed = files.map((f) => timingsFiles?.[f]).filter((w) => typeof w === 'number' && w >= 0).sort((a, b) => a - b);
-  const mid = listed.length ? (listed.length % 2 ? listed[(listed.length - 1) / 2] : (listed[listed.length / 2 - 1] + listed[listed.length / 2]) / 2) : 1;
-  return new Map(files.map((f) => [f, typeof timingsFiles?.[f] === 'number' && timingsFiles[f] >= 0 ? timingsFiles[f] : mid]));
+  const has = (f) => typeof timingsFiles?.[f] === 'number' && timingsFiles[f] >= 0;
+  const listed = files.filter(has).map((f) => timingsFiles[f]).sort((a, b) => a - b);
+  const estimate = listed.length ? listed[Math.ceil(UNWEIGHED_RANK * listed.length) - 1] : 1;
+  return new Map(files.map((f) => [f, has(f) ? timingsFiles[f] : estimate]));
 }
 
 export function shard(files, weights, n) {
@@ -163,9 +171,11 @@ export function planRun(opts, root = ROOT, major = nodeMajor()) {
     return { file, group, timeout: timeoutOf(file, group, opts.fileTimeout ?? null) };
   }).filter((p) => !opts.groups || opts.groups.includes(p.group));
   if (opts.shard) {
-    const mine = shard(chosen.map((p) => p.file), weightsFor(chosen.map((p) => p.file), timingsFor(readTimings(root), major)), opts.shard.n)[opts.shard.i - 1];
+    const times = timingsFor(readTimings(root), major);
+    const mine = shard(chosen.map((p) => p.file), weightsFor(chosen.map((p) => p.file), times), opts.shard.n)[opts.shard.i - 1];
     const by = new Map(chosen.map((p) => [p.file, p]));
-    chosen = mine.map((f) => by.get(f));
+    // a dealt file with no time is marked, for the run's `unweighed` line
+    chosen = mine.map((f) => ({ ...by.get(f), unweighed: !isWeight(times[f]) }));
   }
   return [...chosen.filter((p) => p.group === 'alone'), ...chosen.filter((p) => p.group !== 'alone')];
 }
@@ -185,6 +195,13 @@ export function lastFinished(tap, file) {
 }
 
 export const childArgs = (file) => ['--test', '--test-reporter=tap', file];
+
+// Once per sharded run, after the summary rows: the files of this shard that test/timings.json has
+// no time for on this Node major, so the next refresh of it can name them.
+export function unweighedLine(plan, major = nodeMajor()) {
+  const names = plan.filter((p) => p.unweighed).map((p) => p.file);
+  return names.length ? `unweighed on Node ${major} (no time in test/timings.json; dealt by an estimate): ${names.join(', ')}` : `unweighed on Node ${major}: none`;
+}
 
 export function rowFor({ file, run, seconds, result, timeout, repeat }) {
   return `${file}  ${seconds.toFixed(1)}  ${result}${nearTimeout(seconds, timeout) ? ', near timeout' : ''}${repeat > 1 ? ` (run ${run})` : ''}`;
@@ -607,6 +624,7 @@ async function runFiles(opts, plan, ctx) {
   else {
     say(`\nsummary: ${plan.length} file${plan.length === 1 ? '' : 's'}, concurrency ${opts.concurrency}\n`);
     for (const r of results) say(`${rowFor({ ...r, repeat: opts.repeat })}\n`);
+    if (opts.shard) say(`${unweighedLine(plan)}\n`);
   }
   const bad = results.filter((r) => r.result !== 'ok');
   for (const r of bad) if (r.line) say(`${r.line}\n`);

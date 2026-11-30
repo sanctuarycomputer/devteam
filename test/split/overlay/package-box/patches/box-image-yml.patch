@@ -1,0 +1,63 @@
+diff --git a/.github/workflows/box-image.yml b/.github/workflows/box-image.yml
+index b706ad3b498ae40af4bbaa423739d3e4e919cc8c..bc5bcdf9be7f0946e805a4652cb0bc7afd7530d2 100644
+--- a/.github/workflows/box-image.yml
++++ b/.github/workflows/box-image.yml
+@@ -57,7 +57,9 @@ jobs:
+             done
+           }
+           # In the box. list_in [root]: the list answers hub 1 with kit $REL and image true (and names the
+-          # instance at root). holder_in: the one pid listening on 4320 runs the image's kit's hub; prints it.
++          # instance at root). holder_in: the one pid listening on 4320 runs the box's hub (/opt/devteam/cli.mjs hub);
++          # prints it. from_install_in: what /opt/devteam/cli.mjs names, really: a file in the stamp's install when
++          # the image has one (/opt/devteam/alpha/verified.json), else the image's kit's entry; prints it.
+           IN_BOX='
+           list_in() {
+             local j
+@@ -69,22 +71,44 @@ jobs:
+             p=$(lsof -nP -iTCP:4320 -sTCP:LISTEN -t 2>/dev/null) || return 1
+             [[ $p =~ ^[0-9]+$ ]] || return 1
+             mapfile -d "" -t argv < "/proc/$p/cmdline" || return 1
+-            [ "${argv[1]:-}" = /opt/devteam/kit/scripts/devteam.mjs ] && [ "${argv[2]:-}" = hub ] || return 1
++            [ "${argv[1]:-}" = /opt/devteam/cli.mjs ] && [ "${argv[2]:-}" = hub ] || return 1
+             echo "$p"
+           }
++          from_install_in() {
++            local real
++            real=$(readlink -f /opt/devteam/cli.mjs) || return 1
++            if [ -f /opt/devteam/alpha/verified.json ]; then
++              case $real in /opt/devteam/alpha/node_modules/*) ;; *) return 1 ;; esac
++            elif [ -f /opt/devteam/kit/scripts/cli.mjs ]; then
++              [ "$real" = /opt/devteam/kit/scripts/cli.mjs ] || return 1
++            else
++              [ "$real" = /opt/devteam/kit/scripts/devteam.mjs ] || return 1
++            fi
++            [ -f "$real" ] || return 1
++            echo "$real"
++          }
+           '
+           list_ok() { dx bash -c "$IN_BOX"'
+           list_in "$@"' _ "$@"; }
+           holder() { dx bash -c "$IN_BOX"'
+           holder_in' _; }
++          from_install() { dx bash -c "$IN_BOX"'
++          from_install_in' _; }
+           has_hub_window() { local out; out=$(dx tmux list-windows -t =home -F '#{window_name}') || return 1; grep -qxF hub <<<"$out"; }
+           EOF
+-      - name: the image's hub answers, in window home:hub, from the image's kit
++      - name: the image's hub answers, in window home:hub, from the stamp's install when the image has one
+         run: |
+           . "$BOX_SH"
+           until_ok 60 "the hub answers hub 1, kit $REL, image true" list_ok
+           has_hub_window || { echo "no tmux window home:hub"; exit 1; }
+-          HUBPID=$(holder) || { echo "4320's holder is not the image's hub"; exit 1; }
++          HUBPID=$(holder) || { echo "4320's holder is not the box's hub (/opt/devteam/cli.mjs hub)"; exit 1; }
++          ENTRY=$(from_install) || { echo "/opt/devteam/cli.mjs is not the stamp's install (or, with none, the image's kit)"; exit 1; }
++          echo "the hub runs $ENTRY"
++          # the gateway serves the install's hub app: the image's DEVTEAM_HUB_APP reaches it
++          GWPID=$(docker exec box pgrep -o -f 'gateway.mjs serve') || { echo "no gateway process"; exit 1; }
++          # as gw, the gateway's own user: root here has no CAP_SYS_PTRACE, so can't read another user's environ
++          GWENV=$(docker exec -u gw box cat "/proc/$GWPID/environ" | tr '\0' '\n')
++          grep -qxF 'DEVTEAM_HUB_APP=/opt/devteam/alpha/node_modules/@sanctuarycomputer/devteam/docs/devteam/apps/hub' <<<"$GWENV" || { echo "the gateway has no DEVTEAM_HUB_APP of the install's hub app"; exit 1; }
+           echo "HUBPID=$HUBPID" >> "$GITHUB_ENV"
+       - name: a dashboard on the image's kit leaves the hub's port alone
+         run: |

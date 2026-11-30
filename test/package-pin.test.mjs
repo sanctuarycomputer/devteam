@@ -419,7 +419,7 @@ async function packServer() {
 const SENTINEL = { 'package.json': '{"sentinel":"package.json"}\n', 'package-lock.json': '{"sentinel":"lock"}\n' };
 const plant = (I) => { for (const f of PAIR) fs.writeFileSync(path.join(I.kitDir, f), SENTINEL[f]); };
 
-test('G1 with main\'s package_source github, package pin fetches the release\'s pack and writes the GitHub form, asking npm nothing', async () => {
+test('G1 with main\'s package_source github, package pin fetches the release\'s pack and writes the GitHub form, asking npm only for that version, after the write (kit-1057)', async () => {
   const I = ghInstance('g1');
   const reg = await startFakeRegistry();
   try {
@@ -435,12 +435,20 @@ test('G1 with main\'s package_source github, package pin fetches the release\'s 
       const asked = reg.requests().slice(before);
       const stand = (f) => `/-/githubusercontent/release-assets.githubusercontent.com/github-production-release-asset/${version}/${f}`;
       const pack = packName(NAME, version);
-      assert.deepEqual(asked.map((q) => q.url.replace(/\?.*$/, '')), [assetPath(version), stand(pack), `${assetPath(version)}.sigstore.json`, stand(`${pack}.sigstore.json`)], `G1 v${version}: the pack, then its bundle, each fetched once through its redirect, and nothing else`);
-      for (const q of asked) { assert.equal(q.authorization, null, 'G1 no Authorization header'); assert.equal(q['user-agent'], 'devteam', 'G1 githubAsset\'s user-agent'); }
+      assert.deepEqual(asked.map((q) => q.url.replace(/\?.*$/, '')), [assetPath(version), stand(pack), `${assetPath(version)}.sigstore.json`, stand(`${pack}.sigstore.json`), `/${NAME.replace('/', '%2f')}/${version}`], `G1 v${version}: the pack, then its bundle, each fetched once through its redirect, then (kit-1057) npm view's one manifest request, and nothing else`);
+      // (kit-1057: the last request is npm's, not githubAsset's)
+      for (const q of asked.slice(0, 4)) { assert.equal(q.authorization, null, 'G1 no Authorization header'); assert.equal(q['user-agent'], 'devteam', 'G1 githubAsset\'s user-agent'); }
+      assert.deepEqual([asked[4]?.authorization, asked[4]?.['user-agent']], [null, 'node'], 'G1 the manifest request is npm view\'s own (the fake npm fetches it with node\'s user-agent), with no Authorization header');
       const o = I.observations().filter((x) => x.kind === 'package-pinned' && x.subject === `package:v${version}`).pop();
       assert.ok(o && o.detail.endsWith(` from ${releaseUrl(GITHUB_REPO, version, pack)}`), `G1 v${version}: the package-pinned observation names the release URL`);
     }
-    assert.equal(reg.calls().length, 0, 'G1 npm is never run for the GitHub form');
+    // kit-1057: npm is asked only npm view <name>@<version>, once per pin, after the pair is written (its
+    // observation follows the pin's), and nothing else
+    assert.deepEqual(reg.calls().map((c) => [...c.argv.slice(0, 3), c.status]), [['view', `${NAME}@0.101.0`, '--json', 0], ['view', `${NAME}@1.0.0`, '--json', 0]], `G1 npm ran only view of each pinned version, once each (${reg.calls().map((c) => c.argv.join(' ')).join(' | ')})`);
+    for (const version of ['0.101.0', '1.0.0']) {
+      const seen = I.observations().filter((x) => x.subject === `package:v${version}` && ['package-pinned', 'package-source-npm-ready', 'package-source-differs'].includes(x.kind)).map((x) => x.kind);
+      assert.deepEqual(seen, ['package-pinned', 'package-source-npm-ready'], `G1 v${version}: the npm check is logged after the pin is written`);
+    }
     // no npm on PATH: the GitHub form needs none
     const bin = scratch('g1-git-only');
     fs.symlinkSync(GIT, path.join(bin, 'git'));
@@ -481,7 +489,10 @@ test('G3 the pin is the pack\'s own manifest and bytes, read with packManifest: 
     assert.equal(r.status, 0, `G3 exit 0 (${r.stderr})`);
     assert.deepEqual(I.pair(), ghPair('0.101.0', pack, 2), 'G3 the layout and integrity are the pack\'s own, not the registry\'s');
     assert.deepEqual(gh.asked.map((q) => q.url), [assetPath('0.101.0'), `${assetPath('0.101.0')}.sigstore.json`], 'G3 the requests are the release\'s pack and its bundle');
-    assert.equal(reg.calls().length, 0, 'G3 npm is never asked for a manifest');
+    // kit-1057: npm is asked only npm view of the pinned version, once, after the pair is written; this
+    // pack isn't the registry's, so the check logs that the sources differ
+    assert.deepEqual(reg.calls().map((c) => [...c.argv.slice(0, 3), c.status]), [['view', `${NAME}@0.101.0`, '--json', 0]], `G3 npm ran only view ${NAME}@0.101.0, once (${reg.calls().map((c) => c.argv.join(' ')).join(' | ')})`);
+    assert.deepEqual(I.observations().filter((x) => x.subject === 'package:v0.101.0').map((x) => x.kind), ['package-pinned', 'package-source-differs'], 'G3 the npm check is logged after the pin is written');
   } finally { await gh?.close(); await reg.close(); }
 });
 

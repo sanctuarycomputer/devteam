@@ -1,0 +1,89 @@
+// test/run.mjs's deal of a test file with no time in test/timings.json (kit-1090, ruling
+// m-20261129-140757176): it weighs the section's 90th percentile, so unweighed heavy files no longer
+// land together on one shard, and a sharded run names its unweighed files once, after the summary.
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const testDir = path.dirname(fileURLToPath(import.meta.url));
+const R = await import('./run.mjs');
+const fresh = (name) => fs.mkdtempSync(path.join(os.tmpdir(), `dtr-deal-${name}-`));
+const T = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [`test/${k}.test.mjs`, v]));
+const L = (...names) => names.map((k) => `test/${k}.test.mjs`);
+
+// A scratch root: test/<name>.test.mjs, each one passing test, and its own timings.json.
+function root(t, names, timings) {
+  const dir = fresh('root');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(dir, 'test'));
+  for (const name of names) fs.writeFileSync(path.join(dir, 'test', `${name}.test.mjs`), "import { test } from 'node:test';\ntest('x', () => {});\n");
+  fs.writeFileSync(path.join(dir, 'test', 'timings.json'), JSON.stringify(timings));
+  return dir;
+}
+const dealt = (dir, files, n, major) => Array.from({ length: n }, (_, k) => R.planRun({ files, groups: null, shard: { i: k + 1, n } }, dir, major).map((p) => p.file));
+
+// Node 18's section lists big (100 s), mid (60 s) and s1..s8 (5 s each); z1..z3, the heavy new
+// files, have no time there. Weighed at the 90th percentile (60 s) they are dealt right after big and
+// mid, one to each of the four shards' lightest; at the median (5 s) they come after s1..s8, when two
+// shards are tied lowest, and two land on one; weighed 0, all three land on one.
+const SMALL = [1, 2, 3, 4, 5, 6, 7, 8].map((k) => `s${k}`);
+const LISTED = T({ big: 100, mid: 60, ...Object.fromEntries(SMALL.map((k) => [k, 5])) });
+const NAMES = ['big', 'mid', ...SMALL, 'z1', 'z2', 'z3'];
+const HEAVY = L('z1', 'z2', 'z3');
+
+test('three unweighed heavy files land on three shards', (t) => {
+  const dir = root(t, NAMES, { files: T({ big: 100 }), majors: { 18: LISTED } });
+  const files = L(...NAMES);
+  const shards = dealt(dir, files, 4, 18);
+  assert.deepEqual(shards.flat().sort(), [...files].sort(), 'every file once');
+  for (const [k, s] of shards.entries()) assert.ok(s.filter((f) => HEAVY.includes(f)).length <= 1, `shard ${k + 1} carries one unweighed heavy at most: ${s.join(' ')}`);
+});
+
+test('the estimate is the listed times\' 90th percentile, nearest rank', () => {
+  const ten = Object.fromEntries(Array.from({ length: 10 }, (_, k) => [`f${k}`, k + 1]));
+  const w = R.weightsFor([...Object.keys(ten), 'new'], ten);
+  assert.equal(w.get('new'), 9, '1..10: the 9th smallest, ceil(0.9 * 10)');
+  assert.equal(w.get('f9'), 10, 'a listed file keeps its time');
+  const twenty = Object.fromEntries(Array.from({ length: 20 }, (_, k) => [`f${k}`, 20 - k]));
+  assert.equal(R.weightsFor([...Object.keys(twenty), 'new'], twenty).get('new'), 18, '1..20 in any order: the 18th smallest');
+  assert.equal(R.weightsFor(['a', 'b', 'c', 'new'], { a: 1, b: 2, c: 9 }).get('new'), 9, '3 listed: ceil(2.7), the largest');
+  assert.equal(R.weightsFor(['a', 'new'], { a: 4 }).get('new'), 4, 'one listed: that one');
+  assert.equal(R.weightsFor(['a', 'b', 'new'], { a: 0, b: 0 }).get('new'), 0, 'all listed at 0: 0');
+  assert.equal(R.weightsFor(['a', 'b', 'new'], { a: 3, b: -1, x: 50, new: 'x' }).get('new'), 3, 'only chosen numbers >= 0 count');
+  assert.equal(R.weightsFor(['new'], {}).get('new'), 1, 'nothing listed: 1');
+});
+
+test('the estimate is named in a comment', () => {
+  const src = fs.readFileSync(path.join(testDir, 'run.mjs'), 'utf8');
+  const at = src.indexOf('export function weightsFor');
+  assert.ok(at > 0);
+  const before = src.slice(0, at).split('\n').slice(-6).join('\n');
+  assert.match(before, /^\/\/.*\b90th percentile\b/im, 'a comment above weightsFor names the 90th percentile');
+});
+
+// A sharded run prints, once, after the summary, the files of its shard with no time.
+test('a sharded run names its unweighed files once', (t) => {
+  const dir = root(t, ['a', 'b', 'c'], { files: T({ a: 1 }), majors: { [String(R.nodeMajor())]: T({ a: 1 }) } });
+  fs.copyFileSync(path.join(testDir, 'run.mjs'), path.join(dir, 'test', 'run.mjs'));
+  const shared = fresh('shared');
+  t.after(() => fs.rmSync(shared, { recursive: true, force: true }));
+  const env = { ...process.env, DEVTEAM_TEST_SHARED_TMP: shared };
+  const run = (args) => spawnSync(process.execPath, [path.join(dir, 'test', 'run.mjs'), ...args], { cwd: dir, encoding: 'utf8', timeout: 120000, env });
+  const r = run(['--shard', '1/1', '--repeat', '2']);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const lines = r.stdout.split('\n').filter((l) => /^unweighed\b/.test(l));
+  assert.deepEqual(lines, [`unweighed on Node ${R.nodeMajor()} (no time in test/timings.json; dealt by an estimate): test/b.test.mjs, test/c.test.mjs`], r.stdout);
+  assert.ok(r.stdout.indexOf(lines[0]) > r.stdout.indexOf('\nsummary: '), 'after the summary');
+  const all = run(['--shard', '1/1', 'test/a.test.mjs']);
+  assert.equal(all.status, 0, all.stderr);
+  assert.match(all.stdout, new RegExp(`^unweighed on Node ${R.nodeMajor()}: none$`, 'm'));
+  const plain = run(['test/a.test.mjs', 'test/b.test.mjs']);
+  assert.equal(plain.status, 0, plain.stderr);
+  assert.doesNotMatch(plain.stdout, /^unweighed\b/m, 'no --shard: no deal, no line');
+  const list = run(['--list', '--shard', '1/1']);
+  assert.doesNotMatch(list.stdout, /^unweighed\b/m, '--list prints only the plan');
+});
