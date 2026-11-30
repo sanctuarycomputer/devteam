@@ -148,20 +148,27 @@ export function avMoreItems(): Loose[] {
   const lib = avLib();
   if (!lib) return [];
   const off = (why: Loose) => [{ label: 'Make public', why }];
-  // a published tree (the owner's wrapper frames one) is what is up already; a draft or an earlier one never goes up
-  if (AV.at !== 'main' || AV.picked?.earlier) return off(String(AV.at).startsWith('tree:') ? "This is the published version: open main's version to update or unpublish it." : viewer() ? 'Only the version landed on main can be made public: open it from the Library.' : 'Only the version landed on main can be made public: pick it in the versions list.');
+  // an earlier version picked from the list (a tree too) is never what goes up; a published tree (the owner's wrapper
+  // frames one) is what is up already; a draft never goes up
+  if (AV.picked?.earlier) return off(viewer() ? 'Only the version landed on main can be made public: open it from the Library.' : 'Only the version landed on main can be made public: pick it in the versions list.');
+  if (String(AV.at).startsWith('tree:')) return off("This is the published version: open main's version to update or unpublish it.");
+  if (AV.at !== 'main') return off(viewer() ? 'Only the version landed on main can be made public: open it from the Library.' : 'Only the version landed on main can be made public: pick it in the versions list.');
   const a = (lib.artifacts ?? []).find((x: Loose) => x.slug === AV.slug && x.at === 'main');
   if (!a) return off('Only an artifact landed on main can be made public, and this one isn\'t yet.');
-  if (a.error) return off(`It is broken on main, so it can't be made public: ${a.error}`);
-  // the box's address (<port>.<box> or this project's <project>.<box>) is where the gateway's pages are
-  const me = publicHere(location, lib);
+  // the box's address (<port>.<box> or this project's <project>.<box>) is where the gateway's pages are; the dashboard
+  // knows it is behind the gateway by its header, as the tile does (a viewer tab may have a gateway too old to send it)
+  const me = shell.PUBLIC || viewer() ? publicHere(location, lib) : null;
   if (!me) return off("Publishing happens on the cloud box: open this page at the box's address to make it public.");
-  if (!me.project) return off('Set project in settings.md to make it public from here: it is part of every public link.');
   const L = publicLinks(me), slug = a.slug;
+  const noProject = off('Set project in settings.md to make it public from here: it is part of every public link.');
+  // broken on main: nothing new goes up, but a copy the box still serves can come down
+  if (a.error) return [...off(`It is broken on main, so it can't be made public: ${a.error}`), ...(me.project && shell.PUBLIC && publicState(a, shell.PUBLIC, me).state === 'public' ? [{ label: 'Unpublish', href: L.unpublish(slug) }] : [])];
   // a gateway too old to say what it serves to a viewer tab: its confirm page says whether it is new, an update or
   // already public, and the record says whether there is one to take down
-  if (!shell.PUBLIC) return [{ label: 'Make public', href: L.publish([slug]) }, ...(a.published ? [{ label: 'Unpublish', href: L.unpublish(slug) }] : [])];
-  return publicState(a, shell.PUBLIC, me).actions.map((x: Loose) => (({
+  if (!shell.PUBLIC) return !me.project ? noProject : [{ label: 'Make public', href: L.publish([slug]) }, ...(a.published ? [{ label: 'Unpublish', href: L.unpublish(slug) }] : [])];
+  // publicState's actions, as the Library card's ⋯ has them (a port host with no project can restore, as there);
+  // Unpublish and the public link name the project, so they need one
+  const items = publicState(a, shell.PUBLIC, me).actions.filter((x: Loose) => me.project || !['copy', 'unpublish'].includes(x)).map((x: Loose) => (({
     publish: { label: 'Make public', href: L.publish([slug]) },
     // published, not live on this box: it goes up again at main's version
     restore: { label: 'Make public', href: L.publish([slug]) },
@@ -170,6 +177,7 @@ export function avMoreItems(): Loose[] {
     copy: { label: 'Copy public link', copy: L.page(slug) },
     unpublish: { label: 'Unpublish', href: L.unpublish(slug) },
   }) as Loose)[x]).filter(Boolean);
+  return items.length ? items : noProject;
 }
 // drawn only when it changes (a poll leaves it open); hidden with nothing to offer
 export function avMoreDraw() {

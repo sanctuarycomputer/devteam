@@ -9228,15 +9228,15 @@ function renderLibrary(lib) {
           update: () => tab(L.publish([slug]), 'Update'),
           copy: () => `<button class="ghost" data-copy="${esc(L.page(slug))}">Copy public link</button>`,
           unpublish: () => tab(L.unpublish(slug), 'Unpublish'),
-          restore: () => tab(L.publish([slug]), 'Restore'),
-          review: () => tab(L.publish([slug]), 'Restore'),
+          restore: () => tab(L.publish([slug]), 'Make public'),
+          review: () => tab(L.publish([slug]), 'Make public'),
           forget: () => `<button class="ghost" data-forget="${esc(slug)}">Forget</button>`,
         })[a]?.() ?? '').join('');
       const note = items && x.art.at !== 'main' ? '<span class="small muted lib-menu-note">Acts on main\'s version, not the draft shown.</span>' : '';
       return items ? `<div class="lib-menu-pub">${items}${note}</div>` : '';
     })();
     const said = x.art ? subj('artifact', x.art.slug, x.art.title || x.art.slug) : x.preview ? subj('preview', x.preview.name, x.title) : '';
-    // publish details (libPubWords) and the span a refused Forget writes to; Restore is in ⋯ (kit-751)
+    // publish details (libPubWords) and the span a refused Forget writes to; Make public (a restore) is in ⋯ (kit-751)
     const pub = !ps?.rec ? '' : `<div class="lib-pub small">${libPubWords(ps).filter(Boolean).join(' · ')}<span class="err" id="e-pub-${esc(x.landed.slug)}"></span></div>`;
     const p = x.preview;
     const details = x.error ? `<div class="err">${esc(x.error)}</div>`
@@ -9618,20 +9618,27 @@ function avMoreItems() {
   const lib = avLib();
   if (!lib) return [];
   const off = (why) => [{ label: 'Make public', why }];
-  // a published tree (the owner's wrapper frames one) is what is up already; a draft or an earlier one never goes up
-  if (AV.at !== 'main' || AV.picked?.earlier) return off(String(AV.at).startsWith('tree:') ? "This is the published version: open main's version to update or unpublish it." : VIEWER ? "Only the version landed on main can be made public: open it from the Library." : "Only the version landed on main can be made public: pick it in the versions list.");
+  // an earlier version picked from the list (a tree too) is never what goes up; a published tree (the owner's wrapper
+  // frames one) is what is up already; a draft never goes up
+  if (AV.picked?.earlier) return off(VIEWER ? 'Only the version landed on main can be made public: open it from the Library.' : 'Only the version landed on main can be made public: pick it in the versions list.');
+  if (String(AV.at).startsWith('tree:')) return off("This is the published version: open main's version to update or unpublish it.");
+  if (AV.at !== 'main') return off(VIEWER ? 'Only the version landed on main can be made public: open it from the Library.' : 'Only the version landed on main can be made public: pick it in the versions list.');
   const a = (lib.artifacts ?? []).find((x) => x.slug === AV.slug && x.at === 'main');
   if (!a) return off('Only an artifact landed on main can be made public, and this one isn\'t yet.');
-  if (a.error) return off(`It is broken on main, so it can't be made public: ${a.error}`);
-  // the box's address (<port>.<box> or this project's <project>.<box>) is where the gateway's pages are
-  const me = publicHere(location, lib);
+  // the box's address (<port>.<box> or this project's <project>.<box>) is where the gateway's pages are; the dashboard
+  // knows it is behind the gateway by its header, as the tile does (a viewer tab may have a gateway too old to send it)
+  const me = PUBLIC || VIEWER ? publicHere(location, lib) : null;
   if (!me) return off("Publishing happens on the cloud box: open this page at the box's address to make it public.");
-  if (!me.project) return off('Set project in settings.md to make it public from here: it is part of every public link.');
   const L = publicLinks(me), slug = a.slug;
+  const noProject = off('Set project in settings.md to make it public from here: it is part of every public link.');
+  // broken on main: nothing new goes up, but a copy the box still serves can come down
+  if (a.error) return [...off(`It is broken on main, so it can't be made public: ${a.error}`), ...(me.project && PUBLIC && publicState(a, PUBLIC, me).state === 'public' ? [{ label: 'Unpublish', href: L.unpublish(slug) }] : [])];
   // a gateway too old to say what it serves to a viewer tab: its confirm page says whether it is new, an update or
   // already public, and the record says whether there is one to take down
-  if (!PUBLIC) return [{ label: 'Make public', href: L.publish([slug]) }, ...(a.published ? [{ label: 'Unpublish', href: L.unpublish(slug) }] : [])];
-  return publicState(a, PUBLIC, me).actions.map((x) => ({
+  if (!PUBLIC) return !me.project ? noProject : [{ label: 'Make public', href: L.publish([slug]) }, ...(a.published ? [{ label: 'Unpublish', href: L.unpublish(slug) }] : [])];
+  // publicState's actions, as the Library card's ⋯ has them (a port host with no project can restore, as there);
+  // Unpublish and the public link name the project, so they need one
+  const items = publicState(a, PUBLIC, me).actions.filter((x) => me.project || !['copy', 'unpublish'].includes(x)).map((x) => (({
     publish: { label: 'Make public', href: L.publish([slug]) },
     // published, not live on this box: it goes up again at main's version
     restore: { label: 'Make public', href: L.publish([slug]) },
@@ -9639,7 +9646,8 @@ function avMoreItems() {
     update: { label: 'Update to main\'s version', href: L.publish([slug]) },
     copy: { label: 'Copy public link', copy: L.page(slug) },
     unpublish: { label: 'Unpublish', href: L.unpublish(slug) },
-  })[x]).filter(Boolean);
+  }))[x]).filter(Boolean);
+  return items.length ? items : noProject;
 }
 // drawn only when it changes (a poll leaves it open); hidden with nothing to offer
 function avMoreDraw() {
@@ -9700,6 +9708,8 @@ document.addEventListener('click', (e) => {
   }
   if (more && t.closest('#av-more')) {
     only(more);
+    // drawn afresh on opening, so a Copied from the last time doesn't stay
+    if (more.hidden) { more._html = null; avMoreDraw(); }
     return void avPop(more, more.hidden);
   }
   // a link or Copy public link picked closes its menu; a disabled item and its reason leave it open

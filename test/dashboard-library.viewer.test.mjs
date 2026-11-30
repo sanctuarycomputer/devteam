@@ -264,6 +264,9 @@ test('the version pill: the versions, an earlier one read-only, Escape closes on
   await soon(frameIs(`/artifact/tree/${oldest.tree}/${VERS}/`), 'the oldest in the frame');
   const ro = { title: VERS_TITLE, where: opts[3].text, note: `Showing ${opts[3].text}, read-only`, reload: false, pub: false, list: false };
   assert.deepEqual(await p.ev(BAR), ro, 'read-only: the note, no Reload, no tile');
+  // ⋯ on an earlier version (a tree, never published): main's is what goes up, never "the published version"
+  assert.deepEqual(await p.ev(MORE), [['Make public', null, null, true]], '⋯ on an earlier version');
+  assert.match((await p.ev(MORE_WHY))[0], /^Only the version landed on main can be made public/);
   await polls(p, soon);
   assert.deepEqual(await p.ev(BAR), ro, 'two polls on, the title is still the artifact\'s');
   // the landed one: Reload again
@@ -472,6 +475,30 @@ test("a viewer tab's ⋯: Make public, Update, Unpublish (box)", { ...CHROME, ti
   await p.send('Page.navigate', { url: `${at}/view/artifact/${VERS}?at=${VERS_WT}` });
   await soon(`${frameIs(`/artifact/wt/${VERS_WT}/${VERS}/`)} && ${moreIs([['Make public', null, null, true]])}`, '⋯ on a draft');
   assert.match((await p.ev(MORE_WHY))[0], /landed on main/);
+  assert.deepEqual(await p.ev(ERRORS), []);
+});
+
+// the owner's own case: a viewer tab on the project's host, <project>.<box>, where every link names the project
+test("a viewer tab on the project's host: ⋯'s links name the project", { ...CHROME, timeout: 300000 }, async (t) => {
+  const { p, soon, at, made, port, box: header } = await versOn(t, { n: 'kit92', box: (m, port) => ({ kit92: { root: m.root, port, artifacts: {} } }) });
+  assert.equal(new URL(at).hostname, 'kit92.box.localhost');
+  const publish = `http://box.localhost:${port}/public/publish?project=kit92&slug=${VERS}`;
+  const unpublish = `http://box.localhost:${port}/public/unpublish?project=kit92&slug=${VERS}`;
+  await p.send('Page.navigate', { url: `${at}/view/artifact/${VERS}` });
+  await soon(`${frameIs(`/artifact/main/${VERS}/`)} && ${moreIs([['Make public', publish, '_blank', false]])}`, '⋯: Make public by the project');
+  assert.equal(await p.ev("document.getElementById('av-pub')?.getAttribute('href')"), publish, 'the tile, the same link');
+  const [, landed] = made.versions;
+  header.kit92.artifacts = { [VERS]: landed.tree };
+  await p.ev(`window.__fx.published = ${JSON.stringify({ tree: landed.tree, at: new Date().toISOString(), channel: 'dashboard' })}`);
+  await soon(moreIs([['Copy public link', null, null, false], ['Unpublish', unpublish, '_blank', false]]), '⋯: public');
+  assert.equal(await p.ev("document.querySelector('#av-more-menu [data-copy]').dataset.copy"), `http://kit92.box.localhost:${port}/${VERS}/`, 'the public address on the project host');
+  // Copy public link says what it did, and ⋯ opened again offers it afresh
+  await moreOpen(p, soon);
+  await p.click('#av-more-menu [data-copy]');
+  await soon(`!${shown('av-more-menu')}`, 'a pick closes ⋯');
+  await soon("document.querySelector('#av-more-menu [data-copy]').textContent !== 'Copy public link'", 'it said Copied (or Select and copy)');
+  await moreOpen(p, soon);
+  assert.equal(await p.ev("document.querySelector('#av-more-menu [data-copy]').textContent"), 'Copy public link', 'afresh on opening');
   assert.deepEqual(await p.ev(ERRORS), []);
 });
 

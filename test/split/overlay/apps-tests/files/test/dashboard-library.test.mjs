@@ -620,11 +620,11 @@ test('publish on the card (box)', { ...CHROME, timeout: 300000 }, async (t) => {
   assert.ok((await text(ids.drift)).includes('changed on main since'), 'drift');
   // drift in amber: its computed colour is --amber-fg's (resolved on a probe beside it)
   assert.deepEqual(await p.ev(`(() => { const d = ${art(ids.drift)}.querySelector('.lib-drift'), x = document.createElement('span'); x.style.color = 'var(--amber-fg)'; d.after(x); const want = getComputedStyle(x).color; x.remove(); return [d.textContent, getComputedStyle(d).color === want, want !== getComputedStyle(${art(ids.drift)}).color]; })()`), ['changed on main since', true, true], 'drift in amber');
-  // not live: the badge, Restore (the gateway's publish page, a new tab), the error span, Forget in ⋯
+  // not live: the badge, Make public (the gateway's publish page, a new tab), the error span, Forget in ⋯
   const box = `http://box.localhost:${port}`;
   const nl = art(ids.notLive);
   assert.ok((await text(ids.notLive)).includes('not live on this box'));
-  assert.deepEqual(await p.ev(`(() => { const a = [...${nl}.querySelectorAll('a')].find((x) => x.textContent === 'Restore'); return a && [a.getAttribute('href'), a.target]; })()`), [`${box}/public/publish?port=4321&slug=${ids.notLive}`, '_blank']);
+  assert.deepEqual(await p.ev(`(() => { const a = [...${nl}.querySelectorAll('a')].find((x) => x.textContent === 'Make public'); return a && [a.getAttribute('href'), a.target]; })()`), [`${box}/public/publish?port=4321&slug=${ids.notLive}`, '_blank']);
   assert.equal(await p.ev(`${nl}.querySelector('#e-pub-${ids.notLive}') !== null`), true, 'its error span');
   assert.equal(await p.ev(`${nl}.querySelector('.card-head details.menu [data-forget="${ids.notLive}"]')?.textContent`), 'Forget', 'Forget in ⋯');
   assert.equal(await p.ev("[...document.querySelectorAll('#lib-top a')].some((a) => a.textContent === 'Restore all')"), true, 'Restore all above the grid');

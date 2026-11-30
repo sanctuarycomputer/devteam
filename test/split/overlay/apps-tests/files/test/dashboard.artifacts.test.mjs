@@ -344,6 +344,15 @@ test('the viewer: its route and headers, what /api/view says of an artifact, and
   assert.equal(r.status, 200);
   let v = await r.json();
   assert.deepEqual([v.slug, v.at, v.title, v.summary, v.error, v.fp, v.main_fp, v.main_tree], ['viewer-mock', 'main', 'Viewer mock', 'A page to point at', null, lib.fp, lib.fp, T]);
+  // a viewer tab's ⋯ (Make public) reads the publish record and this project here, since it reads no /api/data; a
+  // record written after the dashboard started is the one it says, never a copy the server kept
+  assert.deepEqual([v.published, v.public], [null, { project: 'viewer-route', root: fs.realpathSync(F.old) }], 'no record yet; the fixture\'s project');
+  F.owner(['artifact', 'publish', 'viewer-mock', '--owner', '--tree', T]);
+  v = await (await view({ slug: 'viewer-mock', at: 'main' })).json();
+  assert.deepEqual([v.published?.tree, v.public?.project], [T, 'viewer-route'], 'published after the server started: the record as written');
+  F.owner(['artifact', 'unpublish', 'viewer-mock', '--owner']);
+  v = await (await view({ slug: 'viewer-mock', at: 'main' })).json();
+  assert.equal(v.published, null, 'and unpublished: no record');
   v = await (await view({ slug: 'viewer-mock', at: `tree:${T}` })).json();
   assert.deepEqual([v.at, v.fp, v.main_fp], [`tree:${T}`, lib.fp, lib.fp], 'the published tree, as main has it now');
   assert.equal((await view({ slug: 'viewer-mock', at: `tree:${'0'.repeat(40)}` })).status, 404, 'a tree the repository lacks: the viewer shows main instead');

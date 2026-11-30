@@ -82,15 +82,15 @@ export function renderLibrary(lib: Loose) {
           update: () => tab(L.publish([slug]), 'Update'),
           copy: () => `<button class="ghost" data-copy="${esc(L.page(slug))}">Copy public link</button>`,
           unpublish: () => tab(L.unpublish(slug), 'Unpublish'),
-          restore: () => tab(L.publish([slug]), 'Restore'),
-          review: () => tab(L.publish([slug]), 'Restore'),
+          restore: () => tab(L.publish([slug]), 'Make public'),
+          review: () => tab(L.publish([slug]), 'Make public'),
           forget: () => `<button class="ghost" data-forget="${esc(slug)}">Forget</button>`,
         } as Loose))[a]?.() ?? '').join('');
       const note = items && x.art.at !== 'main' ? '<span class="small muted lib-menu-note">Acts on main\'s version, not the draft shown.</span>' : '';
       return items ? `<div class="lib-menu-pub">${items}${note}</div>` : '';
     })();
     const said = x.art ? subj('artifact', x.art.slug, x.art.title || x.art.slug) : x.preview ? subj('preview', x.preview.name, x.title) : '';
-    // publish details (libPubWords) and the span a refused Forget writes to; Restore is in ⋯ (kit-751)
+    // publish details (libPubWords) and the span a refused Forget writes to; Make public (a restore) is in ⋯ (kit-751)
     const pub = !ps?.rec ? '' : `<div class="lib-pub small">${libPubWords(ps).filter(Boolean).join(' · ')}<span class="err" id="e-pub-${esc(x.landed.slug)}"></span></div>`;
     const p = x.preview;
     const details = x.error ? `<div class="err">${esc(x.error)}</div>`

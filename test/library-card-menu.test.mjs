@@ -148,8 +148,8 @@ test('library menu publish: each landed card\'s ⋯ lists its publish actions, e
     [ids.drafted]: [tab('Make public', pubUrl(ids.drafted))],
     [ids.public]: [['Copy public link', 'button', null, null, null, false], tab('Unpublish', unpubUrl(ids.public))],
     [ids.pubUpdate]: [tab('Update', pubUrl(ids.pubUpdate)), ['Copy public link', 'button', null, null, null, false], tab('Unpublish', unpubUrl(ids.pubUpdate))],
-    [ids.notLive]: [tab('Restore', pubUrl(ids.notLive)), ['Forget', 'button', null, null, null, false]],
-    [ids.drift]: [tab('Restore', pubUrl(ids.drift)), ['Forget', 'button', null, null, null, false]],
+    [ids.notLive]: [tab('Make public', pubUrl(ids.notLive)), ['Forget', 'button', null, null, null, false]],
+    [ids.drift]: [tab('Make public', pubUrl(ids.drift)), ['Forget', 'button', null, null, null, false]],
   };
   for (const [slug, items] of Object.entries(want)) assert.deepEqual(await p.ev(group(`artifact:${slug}`)), items, `${slug}: its publish group`);
   // a newer draft shown over the landed one: the group says it acts on main's version (ruling R3); a landed card doesn't
@@ -161,7 +161,7 @@ test('library menu publish: each landed card\'s ⋯ lists its publish actions, e
   assert.equal(await p.ev(`${art(ids.notLive)}.querySelector('.lib-menu-pub [data-forget]').dataset.forget`), ids.notLive);
   for (const id of noGroup(ids, patch)) assert.equal(await p.ev(group(id)), null, `${id}: no publish group`);
   // the body keeps its words and error span; Restore left it
-  assert.equal(await p.ev(`[...${art(ids.notLive)}.querySelectorAll('.lib-body a')].some((a) => a.textContent === 'Restore')`), false, 'no Restore in the body');
+  assert.equal(await p.ev(`[...${art(ids.notLive)}.querySelectorAll('.lib-body a')].some((a) => a.textContent === 'Make public')`), false, 'no Make public in the body');
   assert.equal(await p.ev(`${art(ids.notLive)}.querySelector('.lib-body .lib-pub #e-pub-${ids.notLive}') !== null`), true, 'its error span');
   assert.match(await p.ev(`${art(ids.notLive)}.querySelector('.lib-body .lib-pub').textContent`), /recorded .+ from the dashboard/);
   // a poll that changes the card while its ⋯ is open: the card is replaced, its ⋯ stays open, the group the same
@@ -180,7 +180,7 @@ test('library menu publish: each landed card\'s ⋯ lists its publish actions, e
   // no request but GETs (any transport, any origin), and stays where it is
   const here = await p.ev('location.href');
   const sent = posts(p).length;
-  for (const [slug, label, href] of [[ids.docs, 'Make public', pubUrl(ids.docs)], [ids.pubUpdate, 'Update', pubUrl(ids.pubUpdate)], [ids.public, 'Unpublish', unpubUrl(ids.public)], [ids.notLive, 'Restore', pubUrl(ids.notLive)]]) {
+  for (const [slug, label, href] of [[ids.docs, 'Make public', pubUrl(ids.docs)], [ids.pubUpdate, 'Update', pubUrl(ids.pubUpdate)], [ids.public, 'Unpublish', unpubUrl(ids.public)], [ids.notLive, 'Make public', pubUrl(ids.notLive)]]) {
     const before = new Set((await p.targets()).map((x) => x.id));
     await clickItem(p, soon, `artifact:${slug}`, label);
     const end = Date.now() + 10000;
@@ -253,7 +253,7 @@ test('library menu publish: a slug that needs escaping goes into every link and 
   const items = (slug) => p.ev(`(() => { const g = ${find(slug)}.querySelector('.card-head details.menu .lib-menu-pub'); return { injected: !!g.querySelector('b'), items: [...g.querySelectorAll(':scope > a, :scope > button')].map((x) => [x.textContent.trim(), x.getAttribute('href') ?? x.getAttribute('data-copy') ?? x.getAttribute('data-forget')]) }; })()`);
   assert.deepEqual(await items(bad.none), { injected: false, items: [['Make public', `${box}/public/publish?port=4321&slug=${e(bad.none)}`]] }, 'unpublished: its href whole');
   assert.deepEqual(await items(bad.public), { injected: false, items: [['Copy public link', `http://public.box.localhost:${port}/${ids.project}/${e(bad.public)}/`], ['Unpublish', `${box}/public/unpublish?port=4321&project=${ids.project}&slug=${e(bad.public)}`]] }, 'public: data-copy and href whole');
-  assert.deepEqual(await items(bad.notLive), { injected: false, items: [['Restore', `${box}/public/publish?port=4321&slug=${e(bad.notLive)}`], ['Forget', bad.notLive]] }, 'not live: href and data-forget whole');
+  assert.deepEqual(await items(bad.notLive), { injected: false, items: [['Make public', `${box}/public/publish?port=4321&slug=${e(bad.notLive)}`], ['Forget', bad.notLive]] }, 'not live: href and data-forget whole');
 });
 
 test('library thumb desktop: a frame lays the page out at 1280 px and is scaled to its box', { ...CHROME, timeout: 300000 }, async (t) => {

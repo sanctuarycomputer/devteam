@@ -9,7 +9,7 @@ import { shell } from '../shell/state';
 import { viewerState } from '../viewer/state';
 import { renderLibrary } from './render';
 import { THUMBS, thumbOut, thumbsFill } from './thumbs';
-import { avPick, avPop, avPopsClose, avVersOpen } from './versions';
+import { avMoreDraw, avPick, avPop, avPopsClose, avVersOpen } from './versions';
 // `Loose` is `any`: index.html's values have no declared types. A cast `(x as Loose)` or a `!` is a type only (SWC
 // strips it; spec A4). Many are there because another view's stub returns `never`: the compiler reads the code
 // after a call into one as unreachable and types its names `never`. That view's port makes them unneeded.
@@ -81,6 +81,8 @@ document.addEventListener('click', (e: Loose) => {
   }
   if (more && t.closest('#av-more')) {
     only(more);
+    // drawn afresh on opening, so a Copied from the last time doesn't stay
+    if (more.hidden) { (more as Loose)._html = null; avMoreDraw(); }
     return void avPop(more, more.hidden);
   }
   // a link or Copy public link picked closes its menu; a disabled item and its reason leave it open

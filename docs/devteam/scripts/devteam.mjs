@@ -31099,7 +31099,7 @@ async function dashRoutesPage(D, req, res, q) {
 // /view/artifact/…, /view/preview/…, /api/artifact-fp, /api/view, /api/artifact-versions
 async function dashRoutesViewer(D, req, res, q) {
   const { u } = q;
-  const { pageCsp, run, describing, versioning, send, previewStage, remote } = D;
+  const { pageCsp, run, describing, versioning, send, previewStage, remote, publishRead } = D;
   // The viewer (spec §7): this page in viewer mode, one artifact on its stage. Its frames are this
   // dashboard's own pages. It may be framed by itself and the machine's hub, by policy alone and
   // never X-Frame-Options: on a box the gateway adds the public name to frame-ancestors for its
@@ -31172,13 +31172,14 @@ async function dashRoutesViewer(D, req, res, q) {
     if (!job) { job = run(['artifact', 'describe', slug, `--at=${at}`, '--json'], { timeout: 12000 }).finally(() => describing.delete(key)); describing.set(key, job); }
     const r = await job;
     if (r.ok) {
-      // a viewer tab reads no /api/data, so what its ⋯ menu's Make public needs comes here, as the Library has it:
-      // the log's publish record (never in describe's tree-keyed cache: a publish changes no byte) and this project
-      // and checkout (on a box the gateway adds what it serves, x-devteam-public, to this answer too)
+      // a viewer tab reads no /api/data, so its ⋯ menu's Make public reads these here, as the Library has them: the
+      // owner's publish record (publishRead: never describe's tree-keyed cache, since a publish changes no byte, nor
+      // readLog's, which this process never clears) and this project and checkout (on a box the gateway adds what it
+      // serves, x-devteam-public, to this answer too)
       let body = r.stdout;
       try {
-        const settings = loadSettings();
-        body = JSON.stringify({ ...JSON.parse(r.stdout), published: publishedView(publishRecords().get(slug)), public: { project: typeof settings.project === 'string' && PUBLIC_PROJECT.test(settings.project) ? settings.project : null, root: fs.realpathSync(mainRoot) } });
+        const project = loadSettings().project;
+        body = JSON.stringify({ ...JSON.parse(r.stdout), published: publishedView(publishRead().get(slug)), public: { project: typeof project === 'string' && PUBLIC_PROJECT.test(project) ? project : null, root: fs.realpathSync(mainRoot) } });
       } catch {}
       return send(res, 200, 'application/json', body);
     }
@@ -32165,6 +32166,27 @@ async function cmdDashboard() {
   // per file. Planners write no threads, so their plan files are left out.
   const threadFiles = new Map();
   let threadsMemo = { key: null, body: null };
+  // The owner's publish records, for /api/view (a viewer tab reads no /api/data, and its ⋯ offers Make public): read
+  // as threadsRead reads threads, for the same reason (readLog's cache would keep a record from before a publish),
+  // each log file parsed again only when its size or mtime moved, and only its artifact-publish acts kept. Each
+  // slug's newest owner act in fold order, as publishRecords gives it. A poll with nothing changed is a stat a file.
+  const publishFiles = new Map();
+  const publishRead = () => {
+    const names = new Set();
+    for (const dir of [liveLogDir(), durableLogDir()]) { try { for (const f of fs.readdirSync(dir)) if (f.endsWith('.jsonl') && !isPlanFile(f)) names.add(f); } catch {} }
+    const stat = (p) => { try { const s = fs.statSync(p); return `${s.size}:${s.mtimeMs}`; } catch { return '-'; } };
+    for (const f of [...publishFiles.keys()]) if (!names.has(f)) publishFiles.delete(f);
+    for (const f of names) {
+      const k = `${stat(path.join(liveLogDir(), f))}/${stat(path.join(durableLogDir(), f))}`;
+      if (publishFiles.get(f)?.k === k) continue;
+      const text = mergeLogText(readText(path.join(liveLogDir(), f)), readText(path.join(durableLogDir(), f)));
+      publishFiles.set(f, { k, lines: parseLines(text, f, { validate: false }).lines.filter((l) => l.type === 'act' && l.op === 'new' && l.by === 'owner' && l.class === 'artifact-publish' && typeof l.artifact === 'string') });
+    }
+    const m = new Map();
+    const all = [...publishFiles.values()].flatMap((x) => x.lines).sort((a, b) => a.at.localeCompare(b.at) || a.__file.localeCompare(b.__file) || a.__line - b.__line);
+    for (const l of all) m.set(l.artifact, { ...l, created_at: l.at, created_by: l.by });
+    return m;
+  };
   const threadsRead = () => {
     const names = new Set();
     for (const dir of [liveLogDir(), durableLogDir()]) { try { for (const f of fs.readdirSync(dir)) if (f.endsWith('.jsonl') && !isPlanFile(f)) names.add(f); } catch {} }
@@ -32312,7 +32334,7 @@ async function cmdDashboard() {
   // shows it from /api/threads: told the same way, so it shows when it is set, not at the next poll
   const workingWatch = presenceChanged(path.dirname(THREAD_WORKING_FILE), () => presence.changed(), { file: path.basename(THREAD_WORKING_FILE) });
   every(workingWatch.tick, 1000);
-  const D = dashContext({ log, page, pageCsp, run, describing, versioning, remote, runAction, ID, autonomyArgs, ACTIONS, ACTION_MS, ACTION_JSON, send, refreshHello, helloBody, previewStage, stageFrames, dashboardData, threadsRead, supervisorPane, supervisorAsks, sessionPrompts, paneToken, paneTokenOk, paneNonces, ownerSettingNonces, paneAnswer, logWatch, get port() { return port; }, get lastData() { return lastData; }, get lastAsOf() { return lastAsOf; }, get lastTook() { return lastTook; }, get building() { return build && build.finished === null ? build.started : null; }, get failedSince() { return failedSince; }, get lastEpoch() { return lastEpoch; }, get actedEpoch() { return actedEpoch; }, set actedEpoch(v) { actedEpoch = v; }, get dataEpoch() { return dataEpoch; }, set dataEpoch(v) { dataEpoch = v; }, get paneAnswering() { return paneAnswering; }, set paneAnswering(v) { paneAnswering = v; } });
+  const D = dashContext({ log, page, pageCsp, run, describing, versioning, remote, runAction, ID, autonomyArgs, ACTIONS, ACTION_MS, ACTION_JSON, send, refreshHello, helloBody, previewStage, stageFrames, dashboardData, threadsRead, publishRead, supervisorPane, supervisorAsks, sessionPrompts, paneToken, paneTokenOk, paneNonces, ownerSettingNonces, paneAnswer, logWatch, get port() { return port; }, get lastData() { return lastData; }, get lastAsOf() { return lastAsOf; }, get lastTook() { return lastTook; }, get building() { return build && build.finished === null ? build.started : null; }, get failedSince() { return failedSince; }, get lastEpoch() { return lastEpoch; }, get actedEpoch() { return actedEpoch; }, set actedEpoch(v) { actedEpoch = v; }, get dataEpoch() { return dataEpoch; }, set dataEpoch(v) { dataEpoch = v; }, get paneAnswering() { return paneAnswering; }, set paneAnswering(v) { paneAnswering = v; } });
   // A throw out of any route is that request's failure (dashRequestFailed), never the dashboard's
   // stop: a rejection out of this async handler would reach processLog, which exits.
   const server = http.createServer(async (req, res) => {

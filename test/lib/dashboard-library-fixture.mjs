@@ -116,9 +116,9 @@ export async function closeTabs(dt, had) {
 // a page's origin with nothing kept from an earlier test on it
 export const freshOrigin = (p, origin) => p.send('Storage.clearDataForOrigin', { origin, storageTypes: 'all' });
 // a test's tab in the file's Chrome, for the dashboard on port: the page `page` gives, a box page (box: its
-// header, boxPage) or a plain one; its origin (at) cleared before anything loads. { p, at }
-export async function tabOn(chrome, port, { box = null, page = null } = {}) {
-  const p = page ? await page(chrome, port) : box ? await boxPage(chrome, port, { header: box }) : await chrome.newPage();
+// header, boxPage, at host label n) or a plain one; its origin (at) cleared before anything loads. { p, at }
+export async function tabOn(chrome, port, { box = null, page = null, n = 4321 } = {}) {
+  const p = page ? await page(chrome, port) : box ? await boxPage(chrome, port, { header: box, n }) : await chrome.newPage();
   const at = box ? p.origin : `http://127.0.0.1:${port}`;
   await freshOrigin(p, at);
   return { p, at };
@@ -177,10 +177,11 @@ export const ERRORS = "window.__errors.filter((e) => !/presence|websocket/i.test
 
 // A bare project (every Library record comes from the patch), its env with its own HOME and every
 // DEVTEAM_* but the ports unset; the dashboard on it and Chrome with init: { p, soon, port, go }. box: the
-// gateway's served map, and the page is at http://4321.box.localhost:<port>/ through boxPage. page: a
+// gateway's served map, and the page is at http://<n>.box.localhost:<port>/ through boxPage (n: 4321, or a project's
+// name for its own host). page: a
 // function (chrome, port) giving the page instead (tapPage). setup(root, env): run on the bare project before
 // the dashboard starts, its result given back as made; box may then be a function (made, port) giving the header.
-export async function libraryOn(t, { width = 1440, height = 900, init, box = null, page = null, setup = null } = {}) {
+export async function libraryOn(t, { width = 1440, height = 900, init, box = null, page = null, setup = null, n = 4321 } = {}) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-library-'));
   const later = cleanup(t);
   later(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
@@ -196,7 +197,7 @@ export async function libraryOn(t, { width = 1440, height = 900, init, box = nul
   const had = new Set(await tabsOf(dt));
   later(() => closeTabs(dt, had));
   if (typeof box === 'function') box = box(made, port);
-  const { p, at } = await tabOn(chrome, port, { box, page });
+  const { p, at } = await tabOn(chrome, port, { box, page, n });
   later(() => p.close());
   await p.send('Page.enable');
   await p.send('Runtime.enable');
