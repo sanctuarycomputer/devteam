@@ -652,7 +652,7 @@ try {
 /* css-loop-tables start */
   /* Self Improvement's tables (kit-96): each tab one flush card holding its table, at the grid's width */
   /* the tab bar is the Loop's first content: its tabs' text --page-top below the bar, as Goals' */
-  #loop > .tabbar:first-child { margin-top: -8px; }
+  #loop > #loop-tabs:first-child > .tabbar { margin-top: -8px; }
   .loop-panel { margin-top: 12px; }
   .loop-panel .card.flush { max-width: none; }
   /* a valence, red to green */
@@ -1455,12 +1455,8 @@ html.th-term #th-pane { flex: 1; min-height: 0; display: flex; flex-direction: c
 
 <!-- html-loop start -->
   <section id="loop" data-page="loop">
-    <div class="tabbar" role="tablist" id="loop-tabs">
-      <button type="button" role="tab" data-tab="observe">Observe<span class="n" id="n-observe"></span></button>
-      <button type="button" role="tab" data-tab="orient">Orient<span class="n" id="n-orient"></span></button>
-      <button type="button" role="tab" data-tab="decide">Decide<span class="n" id="n-decide"></span></button>
-      <button type="button" role="tab" data-tab="act">Act<span class="n" id="n-act"></span></button>
-    </div>
+    <div id="loop-tabs"></div>
+    <div id="loop-pane" role="tabpanel">
     <div class="loop-panel" data-panel="observe">
       <div class="card flush"><div class="card-head"><i class="icon-eye" aria-hidden="true"></i>Observations<span class="grow" id="c-observe"></span></div><div id="observations"></div></div>
     </div>
@@ -1472,6 +1468,7 @@ html.th-term #th-pane { flex: 1; min-height: 0; display: flex; flex-direction: c
     </div>
     <div class="loop-panel" data-panel="act" hidden>
       <div class="card flush"><div class="card-head"><i class="icon-zap" aria-hidden="true"></i>Acts<span class="grow" id="c-act"></span></div><div id="acts-feed"></div></div>
+    </div>
     </div>
   </section>
 
@@ -1577,7 +1574,7 @@ html.th-term #th-pane { flex: 1; min-height: 0; display: flex; flex-direction: c
      the Inbox (kit-100 spec §2.1: the one element, its children and ids kept, shown only on the Inbox tab) -->
 <aside class="threads" id="threads" aria-label="Threads">
   <div class="threads-head"><div id="th-tabs"></div><span class="end"><button type="button" class="ghost icon-btn" id="tl-pinbtn" aria-pressed="false" aria-label="Pin" title="Point at something to start a thread: for a phone, or for a long look around"><i class="icon-map-pin" aria-hidden="true"></i></button><button type="button" class="ghost icon-btn" data-tl-new aria-label="New thread" title="New thread"><i class="icon-plus" aria-hidden="true"></i></button><button type="button" class="ghost icon-btn" id="th-close" aria-label="Close Threads"><i class="icon-x" aria-hidden="true"></i></button></span></div>
-  <div class="threads-body" id="th-body"><div id="th-pane"></div><div id="th-card-slot" class="no-shell"></div><div id="th-inbox" class="th-inbox" hidden>
+  <div class="threads-body" id="th-body" role="tabpanel"><div id="th-pane"></div><div id="th-card-slot" class="no-shell"></div><div id="th-inbox" class="th-inbox" hidden>
     <div id="ask-inbox"></div>
     <div id="questions"></div>
     <details class="answered" id="answered-wrap"><summary id="answered-sum">Answered</summary><div id="answered"></div></details>
@@ -2579,17 +2576,9 @@ function govBlockAt(el) {
 // ---- Sensors (kit-93): Production (the incidents board, a card a sensor) and Fleet (Health's tables) ----
 // SENSOR_TAB: the tab shown, from the head's st (showHead): fleet, else production
 let SENSOR_TAB = 'production';
-// Selecting a tab is a new entry (#sensors, #sensors?st=fleet), so Back restores the tab before; drawn at once,
-// so the focus moves to the new tab's element
-bindTabBar($('monitoring'), { onSelect: (id) => {
-  if (!['production', 'fleet'].includes(id)) return;
-  const cur = parseHead(location.hash, SHELL_ROUTES);
-  const state = cur.link === undefined && !cur.legacy && cur.page === 'sensors' ? { ...cur.state } : {};
-  if (id === 'fleet') state.st = 'fleet'; else delete state.st;
-  SENSOR_TAB = id;
-  if (DATA) renderMonitoring(DATA);
-  location.hash = headFor({ page: 'sensors', state });
-} });
+// Selecting a tab is a new entry (#sensors, #sensors?st=fleet), so Back restores the tab before; under a peek it
+// replaces the entry (pageTabGo); drawn at once, so the focus moves to the new tab's element
+bindTabBar($('monitoring'), { onSelect: (id) => { if (['production', 'fleet'].includes(id)) pageTabGo('sensors', 'st', id, 'production'); } });
 // today's events by level (a probe's output, an error tracker's errors, C7), a dot and a count each; '' with none
 const SENSOR_LEVEL_DOT = { fatal: 'red', error: 'red', warning: 'amber', warn: 'amber' };
 function sensorLevels(by) {
@@ -4677,7 +4666,7 @@ function renderGoals() {
   const o = DATA.ooda, R = o.roadmap, openQs = DATA.questions || [];
   const live = activeGoalsOf(o.goals);
   const met = o.goals.filter((g) => g.status === 'met'), gone = o.goals.filter((g) => g.status === 'abandoned');
-  const tabs = tabBar({ tabs: [{ id: 'active', label: 'Active', count: live.length + (DATA.upkeep ? 1 : 0) }, { id: 'met', label: 'Met', count: met.length }, { id: 'letgo', label: 'Let go', count: gone.length }], selected: GOALS_TAB });
+  const goalTabs = [{ id: 'active', label: 'Active', count: live.length + (DATA.upkeep ? 1 : 0) }, { id: 'met', label: 'Met', count: met.length }, { id: 'letgo', label: 'Let go', count: gone.length }];
   const grid = (cards) => `<div class="g12 goal-grid">${cards.join('')}</div>`;
   let body;
   if (GOALS_TAB === 'active') {
@@ -4688,7 +4677,8 @@ function renderGoals() {
     body = list.length ? grid(list.map((g) => closedGoalCardHtml(g, R, openQs))) : '<p class="empty">None</p>';
   }
   // the Active tab's reorder error (GOAL_ORDER_ERR, kept in page memory so every redraw keeps it), right under the tab bar
-  const html = tabs + (GOALS_TAB === 'active' ? `<span class="err" id="e-goal-order">${esc(GOAL_ORDER_ERR)}</span>` : '') + body;
+  const html = tabBar({ tabs: goalTabs, selected: GOALS_TAB, panel: 'goals-pane' })
+    + tabPanel({ panel: 'goals-pane', tabs: goalTabs, selected: GOALS_TAB }, (GOALS_TAB === 'active' ? `<span class="err" id="e-goal-order">${esc(GOAL_ORDER_ERR)}</span>` : '') + body);
   const list = $('goals-list');
   const ae = document.activeElement;
   const inList = !!ae && ae !== document.body && list.contains(ae);
@@ -4864,16 +4854,9 @@ window.addEventListener('keydown', (e) => {
   e.stopImmediatePropagation();
   cancelGoalDrag(true);
 }, true);
-// Selecting a tab is a new entry (#goals, #goals?gt=met), so Back restores the tab before and a reload keeps it.
-bindTabBar($('goals'), { onSelect: (id) => {
-  if (!GOALS_TABS.includes(id)) return;
-  const cur = parseHead(location.hash, SHELL_ROUTES);
-  const state = cur.link === undefined && !cur.legacy && cur.page === 'goals' ? { ...cur.state } : {};
-  if (id === 'active') delete state.gt; else state.gt = id;
-  GOALS_TAB = id;
-  renderGoals();
-  location.hash = headFor({ page: 'goals', state });
-} });
+// Selecting a tab is a new entry (#goals, #goals?gt=met), so Back restores the tab before and a reload keeps it;
+// under a peek it replaces the entry (pageTabGo).
+bindTabBar($('goals'), { onSelect: (id) => { if (GOALS_TABS.includes(id)) pageTabGo('goals', 'gt', id, 'active'); } });
 // The goal's registry attestation (planning.md §7), when it marks a precondition as the registry being complete.
 const registryAttestLine = (g) => { const r = g.registry_attest; return r ? `<div class="meta">Registry attestation: precondition ${esc(r.precondition)}, ${esc(r.status)}${r.question ? ` (${qlink(r.question, r.answer ? `answered “${r.answer}”` : 'the question')})` : ''}</div>` : ''; };
 const planningFor = (g) => (DATA?.planners || []).filter((p) => p.goals.includes(g.id));
@@ -5073,6 +5056,8 @@ function orientRows(o, f = {}) {
   }
   return rows.filter((r) => (!f.kind || r.kind === f.kind) && (!f.orient || r.flag));
 }
+// Self Improvement's tab counts (loopBar draws them on the bar): each tab's row count, '' for none
+const LOOP_N = { observe: '', orient: '', decide: '', act: '' };
 const LOOP_ROWS = { observe: obsRows, orient: (o) => orientRows(o, filtersNow('loop')), decide: decRows, act: actRows };
 // One tab's table, written only when its HTML changed (focus and scroll kept), and its new wrapper bound: a header
 // sorts and redraws the page, a row opens its record. Its count on the tab and on its card's head.
@@ -5080,7 +5065,10 @@ function loopDraw(tab, o = DATA?.ooda) {
   const el = $(LOOP_BOX[tab]);
   if (!el || !o) return;
   const rows = LOOP_ROWS[tab](o);
-  for (const id of [`n-${tab}`, `c-${tab}`]) { const c = $(id); if (c && c.textContent !== String(rows.length || '')) c.textContent = rows.length || ''; }
+  const c = $(`c-${tab}`);
+  if (c && c.textContent !== String(rows.length || '')) c.textContent = rows.length || '';
+  LOOP_N[tab] = rows.length || '';
+  loopBar();
   const html = pageTable(`loop:${tab}`, LOOP_COLS[tab], rows);
   if (el.__html === html) return;
   el.__html = html;
@@ -5847,8 +5835,9 @@ function renderMonitoring(d) {
   if ($('down-banner').innerHTML !== banner) { $('down-banner').innerHTML = banner; $('down-banner').hidden = !down.length; }
   // the page (kit-93): its tabs, then Production or Fleet, written only when its HTML changed (focus kept)
   const fs = d.metrics?.findings || [];
-  const html = tabBar({ tabs: [{ id: 'production', label: 'Production', count: ms.length }, { id: 'fleet', label: 'Fleet', count: fs.length, waiting: true }], selected: SENSOR_TAB })
-    + (SENSOR_TAB === 'fleet' ? sensorsFleet(d) : sensorsProduction(d));
+  const sensorTabs = [{ id: 'production', label: 'Production', count: ms.length }, { id: 'fleet', label: 'Fleet', count: fs.length, waiting: true }];
+  const html = tabBar({ tabs: sensorTabs, selected: SENSOR_TAB, panel: 'sensors-pane' })
+    + tabPanel({ panel: 'sensors-pane', tabs: sensorTabs, selected: SENSOR_TAB }, SENSOR_TAB === 'fleet' ? sensorsFleet(d) : sensorsProduction(d));
   const el = $('monitoring');
   if (el.__html !== html) { el.__html = html; el.innerHTML = html; bindPageTables(el, () => renderMonitoring(DATA)); }
   if (SENSOR_TAB !== 'fleet') for (const m of ms.filter((x) => x.kind === 'http')) loadSensorSeries(m.name);
@@ -6769,7 +6758,50 @@ function refetchFile(url) {
   FILE_FLIGHT.set(url, pr);
   return pr;
 }
+// A file peek's view (dashboard-shell@3 §6): the head's view when raw or rendered (the first one), else the remembered
+// devteam.mdview, else Rendered. FILE_SHOWN: the view drawn in the open file peek (null: no bar); FILE_FOCUS: the tab
+// a choice moved the focus to, put on its new copy once the peek is drawn again.
+let FILE_SHOWN = null, FILE_FOCUS = null;
+const FILE_VIEWS = ['rendered', 'raw'];
+function fileView(params) {
+  const v = params.get('view');
+  if (FILE_VIEWS.includes(v)) return v;
+  try { const m = localStorage.getItem('devteam.mdview'); if (FILE_VIEWS.includes(m)) return m; } catch {}
+  return 'rendered';
+}
+// the file head on screen with its view set to v, written last (any other view dropped)
+function fileHead(v) {
+  const q = new URLSearchParams(location.hash.slice(6));
+  q.delete('view');
+  q.append('view', v);
+  return `#file?${q}`;
+}
+// A choice of view in a file peek (dashboard-shell@3 §7): the entry it leaves names the view it showed (so Back shows
+// it again whatever devteam.mdview says), the choice is remembered, then the file head with view=<choice> is a new
+// entry over the peek, drawn from the file cache by the route; the focus follows to the new tab.
+// A file opened over another head (a review page's link: the address stays the review's) switches in place, as
+// before. A choice the address already names (made again before its draw) makes no second entry.
+bindTabBar($('drawer-body'), { onSelect: (id) => {
+  if (DRAWER.kind !== 'file' || !FILE_VIEWS.includes(id) || id === FILE_SHOWN || FILE_SHOWN === null) return;
+  if (!location.hash.startsWith('#file?')) {
+    try { localStorage.setItem('devteam.mdview', id); } catch {}
+    const q = new URLSearchParams(DRAWER.arg || '');
+    q.delete('view');
+    q.append('view', id);
+    FILE_FOCUS = id;
+    return void openFile(q);
+  }
+  // the address already names this choice (its entry is made, its draw on the way), or names another file (a link
+  // followed from the peek, not routed yet): nothing to choose on this bar
+  const at = new URLSearchParams(location.hash.slice(6));
+  if (at.get('view') === id || at.get('path') !== DRAWER.id) return;
+  history.replaceState(history.state, '', fileHead(FILE_SHOWN));
+  try { localStorage.setItem('devteam.mdview', id); } catch {}
+  FILE_FOCUS = id;
+  goHead(fileHead(id));
+} });
 function openFile(params) {
+  FILE_SHOWN = null;
   const path = params.get('path'), title = params.get('title') || path, ref = params.get('ref'), repo = params.get('repo');
   drawerFor('file', path, params);
   const url = `/api/file?${new URLSearchParams({ path, ...(ref ? { ref } : {}), ...(repo ? { repo } : {}) })}`;
@@ -6809,7 +6841,7 @@ function openFile(params) {
   const where = `<code>${esc(path)}</code>${ref ? ` at <code>${esc(ref)}</code>` : ''}`;
   // Markdown renders (sanitized: agents write these files) with a toggle back to the raw text.
   const isMd = ['md', 'markdown'].includes(ext) && window.marked && window.DOMPurify;
-  const mode = (() => { try { return localStorage.getItem('devteam.mdview') || 'rendered'; } catch { return 'rendered'; } })();
+  const mode = fileView(params);
   let rendered = isMd ? DOMPurify.sanitize(marked.parse(txt, { gfm: true }), { FORBID_TAGS: ['style', 'form', 'input'], FORBID_ATTR: ['style'] }) : '';
   if (isMd && wk) {
     // After the sanitizer. A version 1 file's fenced self or exterior block is left out (Raw shows the file as it
@@ -6838,10 +6870,15 @@ function openFile(params) {
     rendered = doc.innerHTML;
   }
   if (isMd) AFTER.push(() => renderMermaid($('drawer-body').querySelector('.md')));
+  // Rendered and Raw: a sub tab bar (each tab keeping its data-mdview hook) whose one panel, peek-pane, holds both views
+  const viewTabs = [{ id: 'rendered', label: 'Rendered' }, { id: 'raw', label: 'Raw' }];
+  const viewer = `<div class="viewer">${isMd ? `<div class="md" data-md="rendered" ${mode === 'raw' ? 'hidden' : ''}>${rendered}</div>` : ''}<pre data-md="raw" ${isMd && mode !== 'raw' ? 'hidden' : ''}>${esc(txt)}</pre></div>`;
+  if (isMd) FILE_SHOWN = mode;
   showDrawer(`${head}
-    <div class="viewbar"><span class="grow">${where}</span>${isMd ? `<span class="seg2" role="group" aria-label="View"><button type="button" data-mdview="rendered" aria-pressed="${mode === 'rendered'}">Rendered</button><button type="button" data-mdview="raw" aria-pressed="${mode === 'raw'}">Raw</button></span>` : ''}</div>
-    <div class="viewer">${isMd ? `<div class="md" data-md="rendered" ${mode === 'raw' ? 'hidden' : ''}>${rendered}</div>` : ''}<pre data-md="raw" ${isMd && mode !== 'raw' ? 'hidden' : ''}>${esc(txt)}</pre></div>
+    <div class="viewbar"><span class="grow">${where}</span>${isMd ? tabBar({ tabs: viewTabs, selected: mode, panel: 'peek-pane', size: 'sub' }).replace(/ data-tab="(rendered|raw)"/g, ' data-tab="$1" data-mdview="$1"') : ''}</div>
+    ${isMd ? tabPanel({ panel: 'peek-pane', tabs: viewTabs, selected: mode }, viewer) : viewer}
     ${tail}`);
+  if (FILE_FOCUS) { const to = FILE_FOCUS; FILE_FOCUS = null; $('drawer-body').querySelector(`[data-mdview="${to}"]`)?.focus(); }
 }
 // Mermaid fenced blocks in markdown render as diagrams. The library loads from the CDN only when a
 // document has one; offline, or on a diagram with an error, the source stays as a code block.
@@ -8142,13 +8179,45 @@ function leaveReview() { if (RV_FROM !== null) history.back(); else location.has
 // The tab is the route's (the lt state key, Observe when none): a click is a history entry, and
 // showTab only draws the tab the route gives.
 let TAB = 'observe';
+const LOOP_LABELS = { observe: 'Observe', orient: 'Orient', decide: 'Decide', act: 'Act' };
+// The bar (tabBar, its panel #loop-pane) with the counts, written only when its HTML changed; a tab that had the
+// focus has it again after a rewrite (a count change while it is focused)
+function loopBar() {
+  const box = $('loop-tabs');
+  if (!box) return;
+  const html = tabBar({ tabs: LOOP_TABS.map((id) => ({ id, label: LOOP_LABELS[id], count: LOOP_N[id] })), selected: TAB, panel: 'loop-pane' });
+  if (box.__html === html) return;
+  const had = box.contains(document.activeElement) ? document.activeElement.closest('[data-tab]')?.dataset.tab : null;
+  box.__html = html;
+  box.innerHTML = html;
+  if (had) box.querySelector(`[data-tab="${had}"]`)?.focus();
+}
 function showTab(tab) {
   TAB = tab;
-  document.querySelectorAll('#loop-tabs [data-tab]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === tab)));
+  loopBar();
+  $('loop-pane').setAttribute('aria-labelledby', `tab-loop-pane-${tabSelected(LOOP_TABS.map((id) => ({ id })), tab)}`);
   document.querySelectorAll('.loop-panel').forEach((p) => { p.hidden = p.dataset.panel !== tab; });
 }
-const loopTab = (tab) => goHead(tab && tab !== 'observe' ? `#loop?lt=${tab}` : '#loop');
-$('loop-tabs').addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) loopTab(b.dataset.tab); });
+const loopTab = (tab) => LOOP_TABS.includes(tab) && pageTabGo('loop', 'lt', tab, 'observe');
+// A page's tab choice (dashboard-shell@3 §7): the page head in force with key set to value (none for the default;
+// leaving Orient drops its Kind and Needs orienting, as filtersNow does). On a page head a new entry; under a peek
+// (a link or legacy head) the stamp's page is replaced in place, so the peek stays and Back closes it, as thGo
+// does for the panel. The address first, then the choice drawn at once from it, so the page's filters read the new
+// head and bindTabBar puts the focus on the new tab.
+function pageTabGo(page, key, value, dflt) {
+  const was = thHead();
+  const cur = parseHead(was, SHELL_ROUTES);
+  const state = cur.page === page ? { ...cur.state } : {};
+  if (value === dflt) delete state[key]; else state[key] = value;
+  if (page === 'loop' && value !== 'orient') { delete state.kind; delete state.orient; }
+  const next = headFor({ page, state });
+  if (next === was) return;
+  const at = parseHead(location.hash, SHELL_ROUTES);
+  if (at.link !== undefined || at.legacy) { history.replaceState(withPage(history.state, next), '', location.href); HERE = history.state; }
+  else goHead(next);
+  showHead(parseHead(next, SHELL_ROUTES));
+}
+bindTabBar($('loop-tabs'), { onSelect: (id) => loopTab(id) });
 showTab(TAB);
 
 // ---- presses: the page answers at once, the server catches up ----
@@ -9626,7 +9695,8 @@ function render(d) {
   count('n-knowledge', o.knowledge.filter(ownerLesson).length);
   // Self Improvement's tab counts are the rows each table draws (loopDraw sets each again, the same count): Orient's
   // its rows under the header's filter, as its table and card head count them
-  $('n-orient').textContent = LOOP_ROWS.orient(o).length || '';
+  LOOP_N.orient = LOOP_ROWS.orient(o).length || '';
+  loopBar();
   navCounts(d);
   renderOverview();
 
@@ -11205,8 +11275,6 @@ document.addEventListener('click', (e) => {
   // at 900px and below the panel covers the page: Pin closes it first, so there is a page to point at
   if (e.target.closest('#tl-pinbtn')) { if (!TL.pin && TH.th && innerWidth <= 900) thGo({}); return void tlPinMode(!TL.pin); }
   if (e.target.closest('#th-close')) return void thGo({ focus: true });
-  const thf = e.target.closest('[data-thf]');
-  if (thf) return void thGo({ th: thf.dataset.thf, focus: true });
   if (e.target.closest('[data-tl-close]')) return void tlClose();
   if (e.target.closest('[data-tl-send]')) return void tlSend();
 });
@@ -11330,12 +11398,14 @@ function thListHtml() {
   const open = TL.threads.filter((t) => t.status === 'open').sort((a, b) => b.activity_at.localeCompare(a.activity_at));
   const resolved = TL.threads.filter((t) => t.status === 'resolved').sort((a, b) => (b.resolved_at || '').localeCompare(a.resolved_at || '')).slice(0, 50);
   const nums = new Map(tPins(TL.threads).flatMap((g) => g.ids.map((id) => [id, g.n])));
-  const seg = `<div class="th-filter"><span class="seg" role="group" aria-label="Which threads">${[['open', 'Open', open.length], ['resolved', 'Resolved', resolved.length]].map(([k, w, n]) => `<button type="button" data-thf="${k}" aria-pressed="${k === which}">${w} <span class="n">${n}</span></button>`).join('')}</span></div>`;
+  // a sub tab bar (dashboard-shell@3), each tab keeping its data-thf hook; the list is its tab panel, th-list
+  const thfTabs = [{ id: 'open', label: 'Open', count: open.length }, { id: 'resolved', label: 'Resolved', count: resolved.length }];
+  const seg = `<div class="th-filter">${tabBar({ tabs: thfTabs, selected: which, panel: 'th-list', size: 'sub' }).replace(/ data-tab="(open|resolved)"/g, ' data-tab="$1" data-thf="$1"')}</div>`;
   const rows = which === 'open' ? open : resolved;
   const body = !TL.have ? '<p class="empty">Reading the threads…</p>'
     : rows.length ? `<ul class="thread-list" id="tl-list">${rows.map((t) => thRow(t, nums)).join('')}</ul>`
     : empty('None');
-  return `<div id="ask-threads"></div>${seg}${body}`;
+  return `<div id="ask-threads"></div>${seg}${tabPanel({ panel: 'th-list', tabs: thfTabs, selected: which }, body)}`;
 }
 // The Inbox tab (kit-100 spec §2.2), first: its count is the Inbox's (red, by a page rule: not `waiting`); its pane
 // is empty, since #th-inbox, which render() fills, is shown by thDraw, so a throw here can't hide the Inbox. In the
@@ -11378,12 +11448,16 @@ function thDraw({ view = false } = {}) {
   // refusal hides them); open and resolved, or none, Threads
   const off = termTabsOff();
   const sel = TH.th === 'inbox' || (isTermTab(TH.th) && !off) ? TH.th : 'threads';
-  const th = tabBar({ tabs: threadsTabs.list().filter((t) => !(off && isTermTab(t.id))).map((t) => ({ ...t, waiting: t.id === 'threads' })), selected: sel });
+  const list = threadsTabs.list().filter((t) => !(off && isTermTab(t.id))).map((t) => ({ ...t, waiting: t.id === 'threads' }));
+  const th = tabBar({ tabs: list, selected: sel, panel: 'th-body' });
   if (th !== TH.tabs && (view || !tlHeld(tabs))) {
     TH.tabs = th;
     tabs.innerHTML = th;
     for (const [id, title] of Object.entries(TH_TITLES)) tabs.querySelector(`[data-tab="${id}"]`)?.setAttribute('title', title);
   }
+  // #th-body (the pane, the card slot, the Inbox) is the bar's one tab panel: static, so labelled here on each draw
+  const body = $('th-body'), lab = `tab-th-body-${tabSelected(list, sel)}`;
+  if (body && body.getAttribute('aria-labelledby') !== lab) body.setAttribute('aria-labelledby', lab);
   let html = '';
   if (sel === 'threads') try { html = thListHtml(); } catch (e) { console.error(e); html = `error: ${e}`; }
   const key = `${sel}:${html}`;
@@ -11398,6 +11472,8 @@ function thDraw({ view = false } = {}) {
   // the terminal tabs follow: polling only the one shown, Wide and the hidden + (kit-614)
   termSync(TH.th && sel === TH.th && isTermTab(sel) ? sel : null);
 }
+// Open and Resolved (a sub bar in the pane): a choice is thGo's, a new entry, or under a peek the stamp's page replaced
+bindTabBar($('th-pane'), { onSelect: (id) => { thSync(); if ((id === 'open' || id === 'resolved') && id !== (TH.th === 'resolved' ? 'resolved' : 'open')) thGo({ th: id, focus: true }); } });
 // Choosing a tab is a Threads change (kit-100 spec §2.2): Inbox gives th=inbox, Threads th=open; an in-panel t is
 // dropped either way (thGo keeps a floating one).
 bindTabBar($('th-tabs'), { onSelect: (id) => { thSync(); const at = TH.th === 'inbox' || isTermTab(TH.th) ? TH.th : 'threads'; if (id !== at) thGo({ th: id === 'threads' ? 'open' : id, focus: 'tab' }); } });
@@ -12596,14 +12672,6 @@ document.addEventListener('click', async (ev) => {
     gm.closest('details')?.removeAttribute('open');
     const at = activeGoalOrder().indexOf(id);
     if (at >= 0) moveGoal(id, gm.dataset.goalMove === 'up' ? at - 1 : at + 1, 'menu');
-    return;
-  }
-  const mv = ev.target.closest('[data-mdview]');
-  if (mv) {
-    const v = mv.dataset.mdview;
-    try { localStorage.setItem('devteam.mdview', v); } catch {}
-    document.querySelectorAll('[data-mdview]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.mdview === v)));
-    document.querySelectorAll('#drawer-body [data-md]').forEach((el) => { el.hidden = el.dataset.md !== v; });
     return;
   }
   // a planner card opens its peek through the record cards' data-open handlers (kit-91), which leave its question link alone
