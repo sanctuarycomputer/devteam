@@ -341,21 +341,29 @@ test('the dashboard app end to end, in the tree', { skip: SKIP, timeout: 280000 
   })()`;
   const UPLOAD = "!!(typeof AV !== 'undefined' && AV && AV.upload)";
   const APP_UP = "typeof tlClose === 'function' && typeof TL === 'object' && !!TL && typeof DATA === 'object' && !!DATA";
+  // the page's reads all landed: render()'s later(tlRefresh) has answered and no read of the threads (TL.seq, begun;
+  // TL.have, landed) or of /api/data (loading) is in flight. Each one's tlDraw runs tlCard, which hides a card with no
+  // thread or draft behind it (views/thread/thread.ts), as K1's is: APP_UP alone is true while the first read is out
+  const READS_IN = "TL.have > 0 && TL.seq === TL.have && !loading";
 
   await sub('K1 Escape over an image and a floating card closes the image and keeps the card', async () => {
     await load('#overview');
     await soon(APP_UP, 'the threads layer and the data');
+    // the card below is shown by hand: a threads read landing in the case's 300 ms would hide it (the flake in 54c3a1d1)
+    await soon(READS_IN, "the page's reads landed, none in flight");
     // kit-1004's tp-chrome.mjs ESCAPE, as probe/kit1007-esc.mjs runs it on the app: the card shown with the focus in it,
     // the image opened over it, then a cancelable Escape at the focus
     const r = await p.ev(`(async () => {
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
       const card = document.getElementById('tl-card');
+      // a read begun since (the failure message's reads.seq past from) would have redrawn the card
+      const seq0 = TL.seq;
       card.hidden = false;
       const f = document.createElement('button'); f.type = 'button'; f.textContent = 'in the card'; card.appendChild(f); f.focus();
       const b = document.createElement('button'); b.type = 'button'; b.dataset.fileOpen = '/api/file?path=dot.png'; b.dataset.fileName = 'dot.png'; document.body.appendChild(b);
       b.click(); await wait(300);
       f.focus();
-      const before = { upload: ${UPLOAD}, focusInTl: !!document.activeElement.closest('#tl'), cardHidden: card.hidden };
+      const before = { upload: ${UPLOAD}, focusInTl: !!document.activeElement.closest('#tl'), cardHidden: card.hidden, reads: { seq: TL.seq, have: TL.have, from: seq0 } };
       const ok = document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
       await wait(300);
       const after = { defaultPrevented: !ok, upload: ${UPLOAD}, cardHidden: card.hidden };
