@@ -2183,7 +2183,7 @@ exit 0
       "key": "responder_command",
       "group": "Agents and sessions",
       "name": "Responder command",
-      "description": "what starts the thread responder; unset means the agent command",
+      "description": "what starts the thread responder; unset: the agent command in fast mode (dearer; set it to the agent command for standard speed)",
       "shown": "hidden",
       "value": null,
       "set": false,
@@ -2516,6 +2516,50 @@ exit 0
       "owner_only": null
     },
     {
+      "key": "reply_slow_seconds",
+      "group": "Questions and findings",
+      "name": "A reply slow after",
+      "description": "seconds to the responder's (or a session's) first reply to your turn before it counts as slow",
+      "shown": "value",
+      "value": 30,
+      "set": false,
+      "default": 30,
+      "owner_only": null
+    },
+    {
+      "key": "supervisor_reply_slow_seconds",
+      "group": "Questions and findings",
+      "name": "The supervisor's reply slow after",
+      "description": "seconds to the supervisor's first reply to your turn (every turn, with the responder off) before it counts as slow",
+      "shown": "value",
+      "value": 300,
+      "set": false,
+      "default": 300,
+      "owner_only": null
+    },
+    {
+      "key": "reply_slow_turns",
+      "group": "Questions and findings",
+      "name": "Slow replies allowed",
+      "description": "slow first replies of the last 50 before replies are flagged slow",
+      "shown": "value",
+      "value": 1,
+      "set": false,
+      "default": 1,
+      "owner_only": null
+    },
+    {
+      "key": "handoff_slow_minutes",
+      "group": "Questions and findings",
+      "name": "A hand-off slow after",
+      "description": "minutes the supervisor may take, at the median, to pick up the responder's hand-off",
+      "shown": "value",
+      "value": 2,
+      "set": false,
+      "default": 2,
+      "owner_only": null
+    },
+    {
       "key": "standing_high_hours",
       "group": "Questions and findings",
       "name": "A standing finding wakes again after",
@@ -2524,6 +2568,17 @@ exit 0
       "value": 4,
       "set": false,
       "default": 4,
+      "owner_only": null
+    },
+    {
+      "key": "owed_message_minutes",
+      "group": "Questions and findings",
+      "name": "An open message wakes again after",
+      "description": "minutes before a message or handoff to the supervisor still unanswered wakes it again",
+      "shown": "value",
+      "value": 30,
+      "set": false,
+      "default": 30,
       "owner_only": null
     },
     {
@@ -2751,24 +2806,36 @@ exit 0
         {
           "name": "retro",
           "every": "7d",
+          "next_due": null,
+          "state": null,
+          "overdue_days": null,
           "note": "A look back at what the team did since the last one.",
           "setting": "retro_every_days"
         },
         {
           "name": "research",
           "every": "7d",
+          "next_due": null,
+          "state": null,
+          "overdue_days": null,
           "note": "A spike on new tools and practice.",
           "setting": "research_every_days"
         },
         {
           "name": "kit-sync",
           "every": "24h",
+          "next_due": null,
+          "state": null,
+          "overdue_days": null,
           "note": "Adopts each new devteam release; you check for one every 24 hours.",
           "setting": "upstream_check_hours"
         },
         {
           "name": "sensors",
           "every": "each cycle",
+          "next_due": null,
+          "state": null,
+          "overdue_days": null,
           "note": "Production signals, read on every wait cycle.",
           "setting": null
         }

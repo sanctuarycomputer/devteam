@@ -148,8 +148,10 @@
   :where(.shell) .heartbeat i.l3:not(:where(.no-shell, .no-shell *)) { background: color-mix(in srgb, var(--series-1) 80%, var(--line-2)); } :where(.shell) .heartbeat i.l4:not(:where(.no-shell, .no-shell *)) { background: var(--series-1); } :where(.shell) .heartbeat i.bad:not(:where(.no-shell, .no-shell *)) { background: var(--red); }
   :where(.shell) .heartbeat i:hover:not(:where(.no-shell, .no-shell *)) { outline: 2px solid color-mix(in srgb, var(--series-1) 30%, transparent); outline-offset: 2px; }
   :where(.shell) .hb-labels:not(:where(.no-shell, .no-shell *)) { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--muted); margin: 8px 0 6px; }
-  /* the peek frame: it slides in with --ease, its header --bar-h tall, both panels padded --panel-pad; one backdrop */
-  :where(.shell) .scrim:not(:where(.no-shell, .no-shell *)) { position: fixed; inset: 0; background: var(--backdrop); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); z-index: 20; opacity: 0; pointer-events: none; transition: opacity var(--dur) var(--ease); }
+  /* the peek frame: it slides in with --ease, its header --bar-h tall, both panels padded --panel-pad; one backdrop.
+     The scrim's blur is written unprefixed only, as the pagebar's is: when a rule writes both, the build's CSS step
+     keeps the -webkit- one alone, and Chrome computes backdrop-filter as none (test/dashboard-peek.test.mjs, the scrim) */
+  :where(.shell) .scrim:not(:where(.no-shell, .no-shell *)) { position: fixed; inset: 0; background: var(--backdrop); backdrop-filter: blur(4px); z-index: 20; opacity: 0; pointer-events: none; transition: opacity var(--dur) var(--ease); }
   :where(.shell) .drawer:not(:where(.no-shell, .no-shell *)) { position: fixed; top: 0; bottom: 0; right: 0; width: min(720px, 100vw); box-sizing: border-box; background: var(--surface); border-left: 1px solid var(--line); z-index: 21; overflow-y: auto; box-shadow: -8px 0 32px rgba(0, 0, 0, .16); transform: translateX(104%); visibility: hidden; transition: transform var(--dur) var(--ease), right var(--dur) var(--ease), visibility 0s linear var(--dur); }
   :where(.shell).peek-open .scrim:not(:where(.no-shell, .no-shell *)) { opacity: 1; pointer-events: auto; }
   :where(.shell).peek-open .drawer:not(:where(.no-shell, .no-shell *)) { transform: none; visibility: visible; transition: transform var(--dur) var(--ease), right var(--dur) var(--ease), visibility 0s; }

@@ -21,7 +21,7 @@ import { $ } from '../shell/page';
 import { shell, viewer } from '../shell/state';
 import { askShown, tlCard, tlPins } from '../thread';
 import { threadState } from '../thread/state';
-import { inboxAt, inboxGo, inboxTyping, thDraw, thEscapePage, thFreshness, tlClose, tlFloating, tlOwn as layerField, tlRefresh } from '../threads-panel';
+import { inboxAt, inboxGo, inboxTyping, presStart, thDraw, thEscapePage, thFreshness, tlClose, tlFloating, tlOwn as layerField, tlRefresh } from '../threads-panel';
 import { threadsPanelState } from '../threads-panel/state';
 import { avFpSeen, leaveArtifact } from '../viewer';
 import { viewerState } from '../viewer/state';
@@ -33,6 +33,7 @@ import { render, showFailure } from './render';
 import { ROUTE_COLD, leaveReview, loopTab, route, showTab, stampEntry } from './router';
 import { dataState } from './state';
 import { viewerBoot } from './viewer';
+import { onPop } from '../shell/pop';
 // `Loose` is `any`: index.html's values have no declared types. A cast `(x as Loose)` or a `!` is a type only (SWC
 // strips it; spec A5). Many are there because another view's stub returns `never`: the compiler reads the code
 // after a call into one as unreachable and types its names `never`. That view's port makes them unneeded.
@@ -183,8 +184,8 @@ export function inboxTitle(d: Loose) {
 
 export function bootData() {
   window.addEventListener('hashchange', () => { if (shell.DATA) route(); else dataState.TH_CARRY = null; });
-  window.addEventListener('popstate', () => { thFreshness(); if (dataState.TH_CARRY && location.hash === dataState.TH_CARRY_FROM) dataState.TH_CARRY = null; });
-  window.addEventListener('popstate', () => { if (!ROUTE_COLD) stampEntry(); });
+  onPop(() => { thFreshness(); if (dataState.TH_CARRY && location.hash === dataState.TH_CARRY_FROM) dataState.TH_CARRY = null; });
+  onPop(() => { if (!ROUTE_COLD) stampEntry(); });
   $('drawer-close')?.addEventListener('click', closeDrawer);
   $('scrim')?.addEventListener('click', () => (viewerState.AV ? leaveArtifact() : reviewState.RV ? leaveReview() : closeDrawer()));
   document.addEventListener('keydown', (e: Loose) => {
@@ -201,8 +202,12 @@ export function bootData() {
   $('loop-tabs')?.addEventListener('click', (e: Loose) => { const b = e.target.closest('[data-tab]'); if (b) loopTab(b.dataset.tab); });
   showTab(dataState.TAB);
   addEventListener('beforeunload', (e: Loose) => { if (SAVING) { e.preventDefault(); e.returnValue = ''; } });
-  window.addEventListener('pointerdown', (e: Loose) => { PRESSED = Date.now(); if (picker(e)) PICKING = Date.now(); }, true);
-  for (const up of ['pointerup', 'pointercancel']) window.addEventListener(up, () => setTimeout(() => { PRESSED = 0; drawHeld(); }, 0), true);
+  // queued: index.html adds these after the threads panel's Shift loop (index.html:10274 before :12463), and the
+  // panel's boot, which runs before this one, queues that loop; a press the loop swallows is then never seen here
+  queueMicrotask(() => {
+    window.addEventListener('pointerdown', (e: Loose) => { PRESSED = Date.now(); if (picker(e)) PICKING = Date.now(); }, true);
+    for (const up of ['pointerup', 'pointercancel']) window.addEventListener(up, () => setTimeout(() => { PRESSED = 0; drawHeld(); }, 0), true);
+  });
   document.addEventListener('keydown', (e: Loose) => { if (picker(e)) PICKING = Date.now(); }, true);
   document.addEventListener('change', () => { PICKING = 0; letGo(); }, true);
   document.addEventListener('focusout', letGo, true);
@@ -566,5 +571,12 @@ export function bootData() {
   });
   if (viewer()) viewerBoot();
   else { later(loadSchemaDocs); load(); setInterval(load, POLL_MS); }
+  // presence, as index.html starts it after the first load, in a viewer tab too (index.html:13047)
+  presStart();
   installHubFleet();
 }
+// index.html's top-level `let PRESSED` (index.html:12451), read by test/dashboard.presses.test.mjs, the
+// dashboard.threads-*.test.mjs files, dashboard.loop-goals and supervisor-thread-new
+if (typeof window !== 'undefined') Object.defineProperty(window, 'PRESSED', { get: () => PRESSED, set: (v: any) => { PRESSED = v; }, configurable: false });
+// index.html's top-level `let loading` (index.html:12512), read by test/pull-refresh.test.mjs
+if (typeof window !== 'undefined') Object.defineProperty(window, 'loading', { get: () => loading, set: (v: any) => { loading = v; }, configurable: false });
