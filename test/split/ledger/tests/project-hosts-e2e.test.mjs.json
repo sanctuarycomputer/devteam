@@ -1,0 +1,6 @@
+{
+  "file": "test/project-hosts-e2e.test.mjs",
+  "ticket": "kit-1092-csp-in-the-tree",
+  "sha256": "e550717456d577ce96f08af2680697eec18208b498c5f6b942b0375d92ee97b2",
+  "source_sha256": "b8708e924687849840f22bd85df537642737fe163b7b094690775c714e34e715"
+}
