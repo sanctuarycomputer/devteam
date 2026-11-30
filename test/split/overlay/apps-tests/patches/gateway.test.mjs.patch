@@ -1,5 +1,5 @@
 diff --git a/test/gateway.test.mjs b/test/gateway.test.mjs
-index 75aafe4ad4e3c0b3fe16d7fd641dad61e98f5448..f5e0873a718b75a6c5a3978909fe8184e1050b63 100644
+index 75aafe4ad4e3c0b3fe16d7fd641dad61e98f5448..4339f55eb01cde1744a4e5fecfc8ecdc949db1cf 100644
 --- a/test/gateway.test.mjs
 +++ b/test/gateway.test.mjs
 @@ -389,7 +389,8 @@ test('behind the gateway the kit runs as on a laptop: hub, dashboard, owner acti
@@ -30,15 +30,24 @@ index 75aafe4ad4e3c0b3fe16d7fd641dad61e98f5448..f5e0873a718b75a6c5a3978909fe8184
  test('C45 in Chrome, the owner\'s visit lands on the hub\'s /w/ page, the viewer and the artifact render; a bad grant\'s frame is blocked', { skip: !canDrive, timeout: 90000 }, async () => {
    assert.ok(KIT_GUARD && KIT_GUARD.includes('window.frameElement'), 'the kit\'s own frame guard');
    const b = await box();
-@@ -3867,6 +3868,7 @@ test('C45 in Chrome, the owner\'s visit lands on the hub\'s /w/ page, the viewer
+@@ -3867,10 +3868,16 @@ test('C45 in Chrome, the owner\'s visit lands on the hub\'s /w/ page, the viewer
      const good = await page.ev('document.querySelector(\'iframe\').src');
      const badUrl = good.replace(/.$/, (c) => (c === 'A' ? 'B' : 'A'));
      assert.deepEqual(reports, [], 'the good grant\'s frame was refused nothing');
-+    page.spare((v) => v.directive === 'frame-ancestors' && v.blocked === `${b.origin('alpha')}/`); // kit-1007: the tree's harness (kit-986) fails a test on a refusal it didn't take; this one is the bad grant's, on purpose
++    // kit-1007: the tree's harness (kit-986) fails a test on a refusal it didn't take; the bad grant's is on purpose,
++    // so exactly that one (frame-ancestors at alpha's origin) is spared, and it must have come (m-20261130-143338390)
++    const spared = [];
++    page.spare((v) => { const ours = v.directive === 'frame-ancestors' && v.blocked === `${b.origin('alpha')}/`; if (ours) spared.push(v.blocked); return ours; });
      await page.ev(`(document.querySelector('iframe').src = ${JSON.stringify(badUrl)}, true)`);
      for (let i = 0; i < 100 && !reports.length; i++) await sleep(100);
      assert.deepEqual(reports.map((x) => [x['effective-directive'], x.disposition, x['blocked-uri']]), [['frame-ancestors', 'enforce', `${b.origin('alpha')}/`]], 'the bad grant\'s frame is blocked by the viewer\'s ancestors');
-@@ -3998,7 +4000,7 @@ on('C25 the viewer is no longer frameable from public.<box>', undefined, async (
+     assert.ok(b.seen.get(P).some((x) => badUrl.endsWith(x)), 'the viewer answered, and the browser refused to show it');
++    for (let i = 0; i < 100 && !spared.length; i++) await sleep(100);
++    assert.deepEqual(spared, [`${b.origin('alpha')}/`], 'the harness saw the bad grant\'s refusal, and it alone was spared');
+   } finally { await chrome.close(); reportSrv.closeAllConnections(); await new Promise((ok) => reportSrv.close(ok)); await b.close(); }
+ });
+ on('C15 a shared name gets no dashboard, and its stored page still answers signed out', { list: [row('twin', P), row('twin', P + 1, { root: '/srv/twin2' })], published: { twin: { root: '/srv/twin', port: P, artifacts: { 'twin-notes': art() } } } }, async (b) => {
+@@ -3998,7 +4005,7 @@ on('C25 the viewer is no longer frameable from public.<box>', undefined, async (
  // that runs and stopped when the second is done, so the ports it holds (the hub's, P, P + 1 and
  // P + 23) are free for every test after them.
  const DRAFT_SEG = 'ticket%2Fe2e-1';
