@@ -47,7 +47,7 @@ test('status says at a glance what a check-in needs, and reads no pane it needn\
     assert.match(st.stdout, /^machine: capacity 1 of 5 accounts with room THIN; active 9% week, 31% 5h; room runs out after the next reset; next reset 2026-11-16 21:00$/m);
     // the capacity line, as accounts-tick last wrote it: usage that can't be read is unknown, never NONE
     assert.match(st.stdout, new RegExp(`^machine: hub ${process.env.DEVTEAM_HUB_PORT} DOWN$`, 'm'));
-    assert.match(st.stdout, new RegExp(`^statused sup=up fleet=run kit=v0\\.1\\.0\\S* inbox=\\d+ missing=config/master\\.key tools=ok behind=v9\\.9\\.9 pane=${a.pane} state=ready dash=${portUp}/up wt=1/\\S+ new-questions=1 new-knowledge=2$`, 'm'));
+    assert.match(st.stdout, new RegExp(`^statused sup=up fleet=run kit=v0\\.1\\.0\\S* inbox=\\d+ missing=config/master\\.key tools=ok behind=v9\\.9\\.9 pane=${a.pane} state=ready dash=${portUp}/up wt=1/\\S+ new-questions=1 new-knowledge=2 duties=-$`, 'm'));
     assert.match(st.stdout, /^machine: daily review due \(last never\)$/m);
     const kn = status(['--knowledge']);
     assert.equal(kn.status, 0, kn.stderr);
