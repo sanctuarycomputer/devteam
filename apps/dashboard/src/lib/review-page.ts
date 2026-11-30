@@ -4,7 +4,7 @@
 // DOM at import: compiled to lib-dist/lib/review-page.js (a lib module that imports code fails in Turbopack or on
 // Node, spec S7, S8). What these lines use from outside them comes through wireReview(), which
 // src/views/review/wire.ts calls once with the real objects: six state objects (each rewritten name is shell.X,
-// reviewState.X, peeksState.X, viewerState.X, goalsState.X or wordsState.X) and 26 functions of other views and
+// reviewState.X, peeksState.X, viewerState.X, goalsState.X or wordsState.X) and 27 functions of other views and
 // modules, each a delegator below that throws until it is wired. index.html's colour-scheme and pagehide listeners'
 // handlers are themeChange and pageHide; src/views/review/client.tsx registers them.
 // `Loose` is `any`: the page's data has no fixed shape in index.html.
@@ -15,7 +15,7 @@ type Fn = (...a: Loose[]) => Loose;
 declare const marked: Loose, DOMPurify: Loose;
 let shell: Loose, reviewState: typeof ReviewState, peeksState: Loose, viewerState: Loose, goalsState: Loose, wordsState: Loose;
 const wired: { [k: string]: Fn } = {};
-const SEAMS = ["$","esc","subj","empty","cardHead","nextChip","nextTime","rankWhy","tlink","when","who","words","qplain","qinline","qblock","linkOf","rankRow","press","cardFields","putBackCard","answerPress","markAnswered","seenHash","peekHide","openFile","sha256Js"] as const;
+const SEAMS = ["$","esc","subj","empty","cardHead","nextChip","nextTime","rankWhy","tlink","when","who","words","qplain","qinline","qblock","linkOf","rankRow","press","cardFields","putBackCard","answerPress","markAnswered","seenHash","peekHide","openFile","sha256Js","compoundBox"] as const;
 export type ReviewWire = { shell: Loose; reviewState: typeof ReviewState; peeksState: Loose; viewerState: Loose; goalsState: Loose; wordsState: Loose } & { [k in (typeof SEAMS)[number]]: Fn };
 // each key given replaces that key; the rest keep theirs
 export function wireReview(w: Partial<ReviewWire>): void {
@@ -58,6 +58,7 @@ const seenHash = (...a: Loose[]) => need('seenHash')(...a);
 const peekHide = (...a: Loose[]) => need('peekHide')(...a);
 const openFile = (...a: Loose[]) => need('openFile')(...a);
 const sha256Js = (...a: Loose[]) => need('sha256Js')(...a);
+const compoundBox = (...a: Loose[]) => need('compoundBox')(...a);
 
 // ---- review questions: the agent's page in a sandboxed frame; the answer in the dashboard's own panel ----
 // The page may only propose a result. The panel below it shows that exact result, drawn by this
@@ -114,7 +115,7 @@ export function reviewCard(q?: Loose, o?: Loose, reasonText?: Loose) {
       ${(q.links || []).length ? `<div class="links"><span class="muted small">Look at:</span>${q.links.map(linkOf).join('')}</div>` : ''}
       ${nextTime(q, cls)}
       <div class="row-inline"><button data-open-review="${esc(q.id)}" ${ok ? '' : 'disabled'}>Open the review</button><button class="ghost" data-decline-open="${esc(q.id)}">Send it back</button><span class="err" id="e-${esc(q.id)}"></span></div>
-      <div data-decline-form="${esc(q.id)}" ${declineOpen ? '' : 'hidden'}><textarea data-q="${esc(q.id)}" placeholder="What should change?">${esc(shell.drafts[q.id] || '')}</textarea><div class="row-inline"><button class="ghost" data-decline="${esc(q.id)}">Send it back</button></div></div>
+      <div data-decline-form="${esc(q.id)}" ${declineOpen ? '' : 'hidden'}>${compoundBox({ field: `<textarea data-q="${esc(q.id)}" rows="1" placeholder="What should change?">${esc(shell.drafts[q.id] || '')}</textarea>`, button: `<button class="ghost" data-decline="${esc(q.id)}">Send it back</button>`, files: false })}</div>
       ${why ? `<div class="meta">${why}</div>` : ''}
     </div>`;
 }
@@ -353,7 +354,7 @@ export function renderReviewActions() {
     <button data-rv-answer disabled>Answer</button>
     <span class="rv-why" id="rv-why"></span>
     <button class="ghost" data-rv-decline-open ${reviewState.RV.preview ? 'disabled' : ''}>Send it back</button>
-    <div id="rv-decline-form" hidden><textarea id="rv-decline-note" placeholder="What should change?"></textarea><button class="ghost" data-rv-decline style="margin-top:6px">Send it back with this note</button></div>
+    <div id="rv-decline-form" hidden>${compoundBox({ field: '<textarea id="rv-decline-note" rows="1" placeholder="What should change?"></textarea>', button: '<button class="ghost" data-rv-decline>Send it back with this note</button>', files: false })}</div>
     <span class="err" id="e-rv"></span>`;
   updateAnswerButton();
 }
