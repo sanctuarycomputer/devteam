@@ -1,5 +1,5 @@
 diff --git a/test/dashboard.preview.test.mjs b/test/dashboard.preview.test.mjs
-index db4877dec7ce57fc0341382432ffebd6820894e9..368b0f0661485cd6f90804e04306f36a6bb0b023 100644
+index db4877dec7ce57fc0341382432ffebd6820894e9..30dc93028eed3f59c4967fc2ff8a63ff034cdd50 100644
 --- a/test/dashboard.preview.test.mjs
 +++ b/test/dashboard.preview.test.mjs
 @@ -67,6 +67,12 @@ test('Shift over a preview, through the relay: what the app has under the pointe
@@ -15,7 +15,7 @@ index db4877dec7ce57fc0341382432ffebd6820894e9..368b0f0661485cd6f90804e04306f36a
    await p.send('Page.enable');
    await p.send('Runtime.enable');
    await p.send('Emulation.setDeviceMetricsOverride', { width: 1200, height: 800, deviceScaleFactor: 1, mobile: false });
-@@ -85,9 +91,29 @@ test('Shift over a preview, through the relay: what the app has under the pointe
+@@ -85,9 +91,32 @@ test('Shift over a preview, through the relay: what the app has under the pointe
    const heard = () => p.ev(`window.__own.filter((m) => m.own === 'heard').map((m) => m.data)`);
    const aFrame = () => p.ev('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))');
    const frameMs = () => p.ev('new Promise((r) => { const t = performance.now(); requestAnimationFrame(() => r(performance.now() - t)); })');
@@ -25,6 +25,9 @@ index db4877dec7ce57fc0341382432ffebd6820894e9..368b0f0661485cd6f90804e04306f36a
 +  const KIT_1103 = "kit-1103-apps-compound-box: the app doesn't send on Ctrl+Enter yet (kit-711 moved it in index.html only)";
 +  const sent = async (f, what) => { const end = Date.now() + 30000; for (;;) { const v = await f(); if (v) return v; if (Date.now() > end) assert.fail(`${KIT_1103}; timed out waiting for ${what}`); await new Promise((r) => setTimeout(r, 100)); } };
 +  const aThread = () => { if (!threads().some((x) => x.subject?.kind === 'preview' && x.subject.route === '/')) assert.fail(`${KIT_1103}; the thread on / was never sent`); };
++  const SHIFT_CLICK = "a Shift+click on the app's button starts a thread on it: its name, route, viewport, errors and anchor";
++  const ANOTHER_ROUTE = 'another route: the pin goes; the thread from the dock goes back to its route, by go, and go goes nowhere else';
++  const after = (ok, name) => { if (!ok) assert.fail(`${KIT_1103}; after '${name}' failed`); };
  
    await t.test('the first look opens the relay, which the page loaded without: the stage says to reload', async () => {
      await p.send('Page.navigate', { url: `${B}/#preview/${name}` });
@@ -45,7 +48,7 @@ index db4877dec7ce57fc0341382432ffebd6820894e9..368b0f0661485cd6f90804e04306f36a
      await soon(`document.getElementById('av-note').textContent === 'Reload to view this preview' && !document.getElementById('av-note').hidden`, 'the note');
      assert.equal(await p.ev('TS.ready'), false, 'the lens is outside this page\'s policy');
      // only the lens's own refusal says to reload: another frame's is not this note's to say
-@@ -139,7 +165,7 @@ test('Shift over a preview, through the relay: what the app has under the pointe
+@@ -139,7 +168,7 @@ test('Shift over a preview, through the relay: what the app has under the pointe
      assert.deepEqual(s.errors, ['Failed at [link removed] on purpose']);
      await p.type('Make it green');
      await p.key('Enter', 2);
@@ -54,7 +57,15 @@ index db4877dec7ce57fc0341382432ffebd6820894e9..368b0f0661485cd6f90804e04306f36a
      assert.deepEqual([th.title, th.subject.name, th.subject.route, th.subject.anchor.selector, th.subject.errors], ['button "Buy now"', name, '/', '#buy', ['Failed at [link removed] on purpose']]);
      await soon(`!!document.querySelector('#av-pins .tl-pin')`, 'its pin');
      await p.ev('tlClose()');
-@@ -185,6 +211,7 @@ test('Shift over a preview, through the relay: what the app has under the pointe
+@@ -160,6 +189,7 @@ test('Shift over a preview, through the relay: what the app has under the pointe
+   });
+ 
+   await t.test('another route: the pin goes; the thread from the dock goes back to its route, by go, and go goes nowhere else', async () => {
++    after(threads().some((x) => x.subject?.kind === 'preview'), SHIFT_CLICK); // kit-1007 (ruling m-20261130-160918076)
+     const T = threads().find((x) => x.subject?.kind === 'preview').id;
+     await p.ev(`tsPost({ type: 'go', route: '/second' })`);
+     await soon(`TS.route === '/second' && !document.querySelector('#av-pins .tl-pin')`, 'no pin on another route');
+@@ -185,6 +215,7 @@ test('Shift over a preview, through the relay: what the app has under the pointe
      await say(own, { type: 'route', route: '/from-its-origin' });
      assert.equal(await p.ev('TS.route'), '/from-its-origin');
      await say(own, { type: 'route', route: '/' });
@@ -62,7 +73,7 @@ index db4877dec7ce57fc0341382432ffebd6820894e9..368b0f0661485cd6f90804e04306f36a
      await soon(`TS.route === '/' && !!document.querySelector('#av-pins .tl-pin')`, 'its route again');
    });
  
-@@ -218,6 +245,7 @@ test('Shift over a preview, through the relay: what the app has under the pointe
+@@ -218,6 +249,7 @@ test('Shift over a preview, through the relay: what the app has under the pointe
    });
  
    await t.test("an answer about somewhere else isn't believed: the point alone", async () => {
@@ -70,7 +81,7 @@ index db4877dec7ce57fc0341382432ffebd6820894e9..368b0f0661485cd6f90804e04306f36a
      await patient(2000);
      await tell({ own: 'mode', mode: 'far' });
      const at = await frameAt(100, 140);
-@@ -237,6 +265,7 @@ test('Shift over a preview, through the relay: what the app has under the pointe
+@@ -237,6 +269,7 @@ test('Shift over a preview, through the relay: what the app has under the pointe
    });
  
    await t.test('a question answered 5,000 times is answered once, 5,000 routes are drawn once, and the page keeps up', async () => {
@@ -78,7 +89,7 @@ index db4877dec7ce57fc0341382432ffebd6820894e9..368b0f0661485cd6f90804e04306f36a
      await tell({ own: 'mode', mode: 'flood' });
      const at = await frameAt(100, 140);
      await p.hold('Shift', true);
-@@ -278,6 +307,7 @@ test('Shift over a preview, through the relay: what the app has under the pointe
+@@ -278,6 +311,7 @@ test('Shift over a preview, through the relay: what the app has under the pointe
    });
  
    await t.test("its lies are its words: shown as text, cut of the box's capability and of bidi, and never markup", async () => {
@@ -86,7 +97,7 @@ index db4877dec7ce57fc0341382432ffebd6820894e9..368b0f0661485cd6f90804e04306f36a
      await patient(2000);
      const at = await frameAt(60, 60);
      await p.hold('Shift', true);
-@@ -296,7 +326,7 @@ test('Shift over a preview, through the relay: what the app has under the pointe
+@@ -296,7 +330,7 @@ test('Shift over a preview, through the relay: what the app has under the pointe
      assert.deepEqual(await p.ev(`[document.querySelectorAll('#tl img').length, window.__pwned ?? null]`), [0, null], "its markup never became the page's");
      await p.type('Who wrote this');
      await p.key('Enter', 2);
@@ -95,7 +106,16 @@ index db4877dec7ce57fc0341382432ffebd6820894e9..368b0f0661485cd6f90804e04306f36a
      assert.doesNotMatch(JSON.stringify(th), /1767225600000/, 'nothing written carries it');
      assert.equal(th.subject.anchor.text, 'Pay at [link removed] now');
      await p.ev('tlClose()');
-@@ -320,6 +350,7 @@ test('Shift over a preview, through the relay: what the app has under the pointe
+@@ -306,6 +340,8 @@ test('Shift over a preview, through the relay: what the app has under the pointe
+ 
+   await t.test("nothing sent to the preview's frame carries the owner's words: questions only, by ids the page minted", async () => {
+     const all = await heard();
++    after(all.some((m) => m.type === 'go'), ANOTHER_ROUTE); // kit-1007 (ruling m-20261130-160918076)
++    after(all.some((m) => m.type === 'resolve'), SHIFT_CLICK); // kit-1007 (ruling m-20261130-160918076)
+     assert.ok(all.some((m) => m.type === 'hello') && all.some((m) => m.type === 'hit') && all.some((m) => m.type === 'resolve') && all.some((m) => m.type === 'go'), JSON.stringify([...new Set(all.map((m) => m.type))]));
+     assert.deepEqual([...new Set(all.map((m) => m.type))].filter((k) => !['hello', 'hit', 'resolve', 'scroll-by', 'go'].includes(k)), [], 'only questions');
+     assert.deepEqual(all.filter((m) => m.id !== undefined && !(typeof m.id === 'string' && /^[hr]\d+$/.test(m.id))), [], 'string ids only');
+@@ -320,6 +356,7 @@ test('Shift over a preview, through the relay: what the app has under the pointe
    await t.test('the viewer tab for a preview: the same stage, the whole tab, its state from hello', async () => {
      await p.ev(`sessionStorage.__loads = '0'`);
      await p.send('Page.navigate', { url: `${B}/view/preview/${name}` });
@@ -103,7 +123,15 @@ index db4877dec7ce57fc0341382432ffebd6820894e9..368b0f0661485cd6f90804e04306f36a
      await soon(`TS.kind === 'preview' && TS.ready && !!document.querySelector('#av-pins .tl-pin')`, 'the viewer, the lens, the pin');
      assert.equal(await p.ev(`document.documentElement.classList.contains('viewer')`), true);
      await soon(`/ · live$/.test(document.getElementById('av-where').textContent)`, 'its state, from hello');
-@@ -362,6 +393,12 @@ test("the Library's preview card opens the stage here and the viewer in a tab; a
+@@ -339,6 +376,7 @@ test('Shift over a preview, through the relay: what the app has under the pointe
+   });
+ 
+   await t.test("an artifact's viewer never shows a preview: not by its route, not by a preview's thread", async () => {
++    after(threads().some((x) => x.subject?.kind === 'preview' && x.subject.route === '/'), SHIFT_CLICK); // kit-1007 (ruling m-20261130-160918076)
+     const T = threads().find((x) => x.subject?.kind === 'preview' && x.subject.route === '/').id;
+     await p.send('Page.navigate', { url: `${B}/view/artifact/some-mock#preview/${name}` });
+     await soon(`TS.kind === 'artifact' && TL.threads.some((x) => x.id === ${JSON.stringify(T)})`, 'the artifact viewer, with the threads');
+@@ -362,6 +400,12 @@ test("the Library's preview card opens the stage here and the viewer in a tab; a
    later(() => chrome.close());
    const p = await chrome.newPage();
    later(() => p.close());
