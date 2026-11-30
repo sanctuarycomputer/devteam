@@ -1,0 +1,64 @@
+diff --git a/test/dashboard-loop.test.mjs b/test/dashboard-loop.test.mjs
+index 33d1f654c..8ca9472e3 100644
+--- a/test/dashboard-loop.test.mjs
++++ b/test/dashboard-loop.test.mjs
+@@ -51,18 +51,43 @@ const cellsOf = (tab, col) => `${rowsOf(tab)}.map((tr) => tr.children[${col}]?.t
+ // The Loop's parts of index.html (its touches, the parts it adds, and the Loop's own styles), read with the kit's
+ // own parts reader, as dashboard-copy.test.mjs reads them.
+ const LOOP_PARTS = ['html-loop', 'ooda-learning', 'ooda-observe', 'ooda-orient', 'ooda-decide', 'ooda-act', 'renderDecisions', 'decideRows', 'DEC_KIND', 'howItChanges', 'openLesson', 'openAct', 'openDecision', 'loop-tables', 'css-loop-tables'];
++// kit-987: in the tree the page is the dashboard app (kit-package-apps): each of LOOP_PARTS is read where the same
++// reader finds it, in whichever file; html-loop, index.html's Loop markup, is the Loop view's <section id="loop">
++// … </section> lines (kit-996's port). JSX's className reads as class, and a {/* … */} is a comment.
++const LOOP_VIEW = 'views/loop/index.tsx';
++function loopSection(lines) {
++  const from = lines.findIndex((l) => /^\s*<section id="loop"/.test(l));
++  if (from === -1) return null;
++  const indent = lines[from].match(/^\s*/)[0];
++  const to = lines.findIndex((l, i) => i > from && l === `${indent}</section>`);
++  return to === -1 ? null : { from: from + 1, to: to + 1 };
++}
++const uncommented = (lines) => {
++  let open = false;
++  return lines.map((l) => {
++    if (open) { open = !l.includes('*/'); return ''; }
++    if (!/^\s*(\/\/|\/\*|\*|\{\/\*)/.test(l)) return l;
++    open = /^\s*\{?\/\*/.test(l) && !l.includes('*/');
++    return '';
++  });
++};
+ function loopText() {
+   const src = read('scripts/devteam.mjs');
+   const a = src.indexOf('/* parts start */'), b = src.indexOf('/* parts end */');
+   const fileParts = vm.runInContext(`${src.slice(a, b)}\n;({ fileParts })`, vm.createContext({})).fileParts;
+-  const text = read('dashboard/index.html');
+-  const P = fileParts(text, 'index.html');
+-  const out = [], missing = [];
+-  for (const name of LOOP_PARTS) {
+-    const places = P.places.get(name);
+-    if (!places?.length) { missing.push(name); continue; }
+-    for (const { from, to } of places) out.push(P.lines.slice(from - 1, to).map((l) => (/^\s*(\/\/|\/\*|\*)/.test(l) ? '' : l)).join('\n'));
++  const root = path.join(kit, '..', '..', 'apps', 'dashboard', 'src');
++  const walk = (dir) => fs.readdirSync(path.join(root, dir), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name).split(path.sep).join('/')]));
++  const files = walk('').filter((r) => /\.(?:tsx?|css)$/.test(r) && !r.endsWith('.specimens.tsx')).sort();
++  const out = [], found = new Set();
++  for (const file of files) {
++    const text = cliRead(fs.readFileSync, fs, path.join(root, file), 'utf8').replace(/\bclassName=/g, 'class=');
++    const P = fileParts(text, path.basename(file));
++    for (const name of LOOP_PARTS) {
++      const at = name === 'html-loop' ? (file === LOOP_VIEW ? [loopSection(P.lines)].filter(Boolean) : []) : P.places.get(name) ?? [];
++      for (const { from, to } of at) { found.add(name); out.push(uncommented(P.lines.slice(from - 1, to)).join('\n')); }
++    }
+   }
++  const missing = LOOP_PARTS.filter((name) => !found.has(name));
+   // tooltips are not copy on the page
+   return { text: out.join('\n').replace(/\btitle="[^"]*"/g, 'title=""').replace(/\.title = (['`])(?:(?!\1).)*\1/g, ".title = ''"), missing };
+ }
+@@ -86,7 +111,7 @@ test('the Loop\'s explanatory copy is gone (kit-95\'s list, on the Loop\'s parts
+   ];
+   assert.deepEqual(bad, []);
+   // every part read: a renamed part can't narrow what is checked
+-  assert.deepEqual(missing, [], 'index.html has each of the Loop\'s parts');
++  assert.deepEqual(missing, [], 'the dashboard has each of the Loop\'s parts');
+ });
+ 
+ test('Self Improvement: sortable record tables, Orient as knowledge, lessons you can follow, Correct as a thread', { skip: SKIP, timeout: 600000 }, async (t) => {
