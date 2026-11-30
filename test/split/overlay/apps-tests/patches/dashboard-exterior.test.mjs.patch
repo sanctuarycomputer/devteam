@@ -1,0 +1,21 @@
+diff --git a/test/dashboard-exterior.test.mjs b/test/dashboard-exterior.test.mjs
+index 1b99a84bb..913616cd5 100644
+--- a/test/dashboard-exterior.test.mjs
++++ b/test/dashboard-exterior.test.mjs
+@@ -252,9 +252,14 @@ test('self.md and exterior.md beside the strategy, as documents', { skip: canDri
+   });
+ 
+   // B4: worldBlocks is gone from the page
++  // (kit-987: in the tree the page is the dashboard app, kit-package-apps: every one of its sources is read)
+   await t.test('B4 worldBlocks is gone', async () => {
+-    const html = cliRead(fs.readFileSync, fs, new URL('../docs/devteam/dashboard/index.html', import.meta.url), 'utf8');
+-    assert.equal(html.split('worldBlocks').length - 1, 0, 'worldBlocks named in index.html');
++    const src = new URL('../apps/dashboard/src/', import.meta.url);
++    const walk = (dir) => fs.readdirSync(new URL(dir, src), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(`${dir}${e.name}/`) : [`${dir}${e.name}`]));
++    const files = walk('').filter((f) => /\.(?:tsx?|css)$/.test(f));
++    assert.ok(files.length > 50, `the dashboard app's sources are read (${files.length})`);
++    const named = files.filter((f) => cliRead(fs.readFileSync, fs, new URL(f, src), 'utf8').includes('worldBlocks'));
++    assert.deepEqual(named, [], 'worldBlocks named in the dashboard app');
+     assert.equal(await p.ev("typeof worldBlocks"), 'undefined', 'worldBlocks on the page');
+   });
+ 

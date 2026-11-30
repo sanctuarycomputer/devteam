@@ -153,9 +153,9 @@ test('the panel and its button', { skip: SKIP, timeout: 300000 }, async (t) => {
   assert.deepEqual([tabs[1].n, tabs[1].nt], ['n blue', '2'], 'Threads counts the two your-move threads, in blue');
   assert.match(tabs[1].text, /^Threads/);
 
-  // the split: Open 5 pressed, Resolved 2
-  assert.deepEqual(await p.ev("[...document.querySelectorAll('#th-pane [data-thf]')].map((b) => [b.dataset.thf, b.textContent.replace(/\\s+/g, ' ').trim(), b.getAttribute('aria-pressed')])"), [['open', 'Open 5', 'true'], ['resolved', 'Resolved 2', 'false']]);
-  assert.equal(await p.ev("document.querySelector('#th-pane .seg').getAttribute('role') + '|' + document.querySelector('#th-pane .seg').getAttribute('aria-label')"), 'group|Which threads');
+  // the split: Open 5 chosen, Resolved 2 (a sub tab bar whose tabs control the list, th-list; kit-615)
+  assert.deepEqual(await p.ev("[...document.querySelectorAll('#th-pane [data-thf]')].map((b) => [b.dataset.thf, b.textContent.replace(/\\s+/g, ' ').trim(), b.getAttribute('aria-selected')])"), [['open', 'Open 5', 'true'], ['resolved', 'Resolved 2', 'false']]);
+  assert.equal(await p.ev("(() => { const bar = document.querySelector('#th-pane .tabbar.sub'); return bar.getAttribute('role') + '|' + [...bar.querySelectorAll('[role=\"tab\"]')].map((t) => t.getAttribute('aria-controls')).join(); })()"), 'tablist|th-list,th-list');
 
   // the five rows, each with one mark
   assert.equal(await p.ev("document.querySelectorAll('#tl-list > li > button.th-row[data-tl-open]').length"), 5, 'five rows');
@@ -183,7 +183,7 @@ test('the panel and its button', { skip: SKIP, timeout: 300000 }, async (t) => {
   await soon(`location.hash === '#overview?th=resolved' && document.querySelectorAll('#tl-list button.th-row').length === 2`, 'the resolved rows');
   assert.deepEqual(await p.ev("[...document.querySelectorAll('#tl-list button.th-row')].map((r) => r.dataset.tlOpen).sort()"), [...R].sort());
   assert.equal(await p.ev("document.querySelectorAll('#tl-list .th-st, #tl-list .pinchip').length"), 0, 'no mark, no pin on a resolved row');
-  await soon("document.activeElement?.matches('[data-thf=\"resolved\"]') && document.activeElement.getAttribute('aria-pressed') === 'true'", 'the focus on Resolved');
+  await soon("document.activeElement?.matches('[data-thf=\"resolved\"]') && document.activeElement.getAttribute('aria-selected') === 'true'", 'the focus on Resolved');
   await p.click('#th-pane [data-thf="open"]');
   await soon(`location.hash === '#overview?th=open' && !!${row(A)}`, 'Open again');
 
