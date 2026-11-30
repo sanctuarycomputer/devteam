@@ -974,7 +974,8 @@ const settingNum = (v) => v === null || Number.isFinite(v);
 const settingName = (v) => v === null || (typeof v === 'string' && /^[A-Za-z0-9._/-]{1,100}$/.test(v));
 const settingLines = (v) => Array.isArray(v) && v.every((s) => typeof s === 'string' && s.length <= 100 && !UNSAFE_TEXT.test(s));
 const SETTING_SHAPES = Object.freeze({
-  final_review_minutes: (v) => typeof v === 'number' && v > 0,
+  // at most a day (a timer's limit is about 24.8 days; a reviewer past a day is stuck, not slow)
+  final_review_minutes: (v) => typeof v === 'number' && v > 0 && v <= 1440,
   ...Object.fromEntries(['max_active_tickets', 'max_active_per_component', 'max_active_planners', 'machine_memory_ceiling', 'browser_idle_minutes', 'tick_minutes', 'stale_after_minutes', 'dashboard_port', 'slow_gate_minutes', 'hold_review_days', 'question_default_after_hours', 'owner_absence_days', 'finding_ack_hours', 'ack_budget', 'next_move_owed_minutes', 'next_move_stall_hours', 'reply_slow_seconds', 'supervisor_reply_slow_seconds', 'reply_slow_turns', 'handoff_slow_minutes', 'standing_high_hours', 'owed_message_minutes', 'upstream_check_hours', 'incident_slots', 'retro_every_days', 'research_every_days'].map((k) => [k, settingNum])),
   merge_admin: (v) => typeof v === 'boolean',
   responder: (v) => typeof v === 'boolean',
@@ -6883,7 +6884,7 @@ function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: 
   // track (a later, named pass in the same track supersedes it).
   const superseded = (r) => reviews.some((o) => o !== r && o.stage === r.stage && o.variant === r.variant && o.pass > r.pass);
   for (const r of reviews) {
-    if (r.verdict && !r.shaValid) fails.push(`${r.file}: the verdict needs the full 40-character SHA`);
+    if (r.verdict && !r.shaValid && !superseded(r)) fails.push(`${r.file}: the verdict needs the full 40-character SHA`);
     if (r.verdict && !r.reviewer && !superseded(r)) fails.push(`${r.file}: no "- Reviewer:" line; an unnamed review does not count`);
   }
   // The latest record in every final track must say APPROVE at a commit that holds at this head.
@@ -7902,6 +7903,18 @@ function finalReviewClaims(id) {
   try { names = fs.readdirSync(dir).filter((f) => f.endsWith('.json')); } catch {}
   return names.map((f) => { try { return JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')); } catch { return null; } }).filter(Boolean);
 }
+// One ticket's claims change under one lock: a start, a run taking its claim, the tidy. Held through
+// stopping a dead run's reviewer (up to 10 s) and its messages, so it is stale only after 2 minutes;
+// a refusal inside it (die) throws, so the lock is let go before the process exits.
+function finalReviewLock(id, fn) {
+  fs.mkdirSync(finalReviewDir(id), { recursive: true });
+  const was = dieThrows;
+  let failed = null;
+  dieThrows = true;
+  try { return withLock(path.join(finalReviewDir(id), 'start'), fn, { staleMs: 120000, waitMs: 60000 }); } catch (e) { failed = e; } finally { dieThrows = was; }
+  if (was) throw failed;
+  return die(String(failed?.message ?? failed));
+}
 const writeClaim = (c) => { const f = finalReviewFiles(c.id, c.sha, c.pass, c.track).claim; fs.writeFileSync(`${f}.tmp`, `${JSON.stringify(c)}\n`); fs.renameSync(`${f}.tmp`, f); };
 // The mark every process of one run's reviewer carries in its environment, so the kit finds what is
 // left of it (an agent's own children too) and never takes another process for it.
@@ -7910,10 +7923,19 @@ const reviewerMark = (c) => `DEVTEAM_REVIEW_RUN=${c.id}/${finalReviewFiles(c.id,
 function reviewerProcs(c) {
   const mark = reviewerMark(c);
   if (!fs.existsSync('/proc/self/environ')) { const pg = Number(readText(finalReviewFiles(c.id, c.sha, c.pass, c.track).group)); return pg > 1 && pidAlive(-pg) ? [-pg] : []; }
+  // and by its session: the agent leads one of its own (the runner starts it detached), so a child
+  // that cleared its environment (env -i) is still found, unless it also left the session
+  const pg = Number(String(readText(finalReviewFiles(c.id, c.sha, c.pass, c.track).group) ?? '').split(' ')[0]);
+  // A live leader without the mark is some other process that has the pid now; a dead leader's
+  // session id is never handed out again while a member of it lives
+  const sessionOurs = pg > 1 && (() => { try { return fs.readFileSync(`/proc/${pg}/environ`, 'latin1').split('\0').includes(mark); } catch (e) { return e.code === 'ENOENT'; } })();
   const pids = [];
   for (const d of fs.readdirSync('/proc')) {
     if (!/^\d+$/.test(d) || Number(d) === process.pid) continue;
-    try { if (fs.readFileSync(`/proc/${d}/environ`, 'latin1').split('\0').includes(mark)) pids.push(Number(d)); } catch {}
+    try {
+      if (fs.readFileSync(`/proc/${d}/environ`, 'latin1').split('\0').includes(mark)) { pids.push(Number(d)); continue; }
+      if (pg > 1 && sessionOurs) { const t = fs.readFileSync(`/proc/${d}/stat`, 'utf8'); const f = t.slice(t.lastIndexOf(')') + 2).split(' '); if (f[0] !== 'Z' && Number(f[3]) === pg) pids.push(Number(d)); }
+    } catch {}
   }
   return pids;
 }
@@ -7995,23 +8017,50 @@ const criticals = (findings) => findings.filter((x) => /^critical$/i.test(x.seve
 // §3: the starter names only the ticket and the commit, and PATH, the API endpoint or the account
 // would steer the reviewer as surely as a prompt). Nothing is read from the starter's environment or
 // from a program its PATH would find: the user's own home and shell from the password database, the
-// system's directories, the user's ~/.local/bin, and last the directory of the node this kit runs on.
+// system's directories and the user's ~/.local/bin, then the box's own toolchain (reviewToolchain).
 // No CLAUDE_CONFIG_DIR or ANTHROPIC_*: the reviewer runs on the machine's active account, as cswap
-// keeps it.
-function reviewBaseEnv() {
+// keeps it. Its temp directory is one the kit makes (tmp), never the starter's TMPDIR.
+function reviewBaseEnv(R = null, tmp = null) {
   const u = os.userInfo();
-  return {
-    PATH: ['/usr/local/sbin', '/usr/local/bin', '/usr/sbin', '/usr/bin', '/sbin', '/bin', path.join(u.homedir, '.local', 'bin'), path.dirname(process.execPath)].join(':'),
-    HOME: u.homedir, USER: u.username, LOGNAME: u.username, SHELL: u.shell || '/bin/sh', LANG: 'C.UTF-8',
+  const base = { HOME: u.homedir, USER: u.username, LOGNAME: u.username, SHELL: u.shell || '/bin/sh', LANG: 'C.UTF-8',
     // the kit's own: no self-update mid-review, and mise answers yes rather than waiting on a prompt
-    DISABLE_AUTOUPDATER: '1', MISE_YES: '1',
-    // a temp directory, as the box keeps it (a restart wipes /tmp), when it is one
-    ...(path.isAbsolute(process.env.TMPDIR ?? '') && (() => { try { return fs.statSync(process.env.TMPDIR).isDirectory(); } catch { return false; } })() ? { TMPDIR: process.env.TMPDIR } : {}),
-  };
+    DISABLE_AUTOUPDATER: '1', MISE_YES: '1', ...(tmp ? { TMPDIR: tmp } : {}) };
+  return { ...base, ...reviewToolchain(u.homedir, base, R) };
 }
+// The project's toolchain, as the box installed it (a worktree_setup of bundle install needs the
+// project's ruby; a gate, its node): the tool managers' shims and Homebrew's bin, where they are,
+// under the user's home from the password database, after the system's directories; then, where mise
+// is on that PATH, what mise env says for the repo's main checkout (its own mise config, run with
+// that fixed PATH), less anything that names an account, the kit or tmux. Never the starter's PATH.
+const REVIEW_SYSTEM_PATH = ['/usr/local/sbin', '/usr/local/bin', '/usr/sbin', '/usr/bin', '/sbin', '/bin'];
+const REVIEW_ENV_DROP = /^(ANTHROPIC_|CLAUDE|DEVTEAM_|TMUX|HOME$|USER$|LOGNAME$|SHELL$|TMPDIR$|MISE_YES$|DISABLE_AUTOUPDATER$)/;
+function reviewToolchain(home, base, R) {
+  const isDir = (d) => { try { return fs.statSync(d).isDirectory(); } catch { return false; } };
+  const tools = [path.join(home, '.local', 'share', 'mise', 'shims'), path.join(home, '.asdf', 'shims'), '/home/linuxbrew/.linuxbrew/bin', '/opt/homebrew/bin'].filter(isDir);
+  const PATH = [...REVIEW_SYSTEM_PATH, path.join(home, '.local', 'bin'), ...tools].join(':');
+  const mise = binOnPath('mise', PATH);
+  if (!mise || !R?.root) return { PATH };
+  const r = spawnSync(mise, ['env', '--json'], { cwd: R.root, env: { ...base, PATH }, encoding: 'utf8', timeout: 60000, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'ignore'] });
+  let got = null;
+  try { got = r.status === 0 ? JSON.parse(r.stdout) : null; } catch {}
+  if (!isObj(got)) return { PATH };
+  const out = Object.fromEntries(Object.entries(got).filter(([k, v]) => typeof v === 'string' && !REVIEW_ENV_DROP.test(k) && k !== 'PATH'));
+  // only absolute directories: mise's own first, as mise activate orders them, then the fixed PATH
+  const fixed = PATH.split(':');
+  const dirs = typeof got.PATH === 'string' ? got.PATH.split(':').filter((d) => path.isAbsolute(d) && !fixed.includes(d)) : [];
+  return { ...out, PATH: [...new Set([...dirs, ...fixed])].join(':') };
+}
+// The first executable named bin on PATH (a ':' list), or null.
+const binOnPath = (bin, PATH) => PATH.split(':').filter((d) => path.isAbsolute(d)).map((d) => path.join(d, bin)).find((f) => { try { fs.accessSync(f, fs.constants.X_OK); return fs.statSync(f).isFile(); } catch { return false; } }) ?? null;
+// The node a kit review runs on: the toolchain's, not the one the starter's PATH found. Where the
+// toolchain has none, the node this kit runs on (it already runs review start itself).
+const reviewNode = (env) => binOnPath('node', env.PATH) ?? process.execPath;
+// A temp directory of the kit's for one run, outside every checkout (its parents hold no CLAUDE.md):
+// the reviewer's working directory and TMPDIR. Removed when the run ends.
+const reviewTmp = () => fs.mkdtempSync(path.join('/tmp', 'devteam-review-'));
 // How long a kit reviewer may run: final_review_minutes (an owner setting) as origin's main has it,
 // read by review run's own origin read; a value off its shape is the default 3 h; never the starter's.
-const finalReviewMs = () => { const m = loadSettings.originRead?.onMain?.final_review_minutes ?? loadSettings().final_review_minutes; return typeof m === 'number' && m > 0 ? m * 60000 : FINAL_REVIEW_MS; };
+const finalReviewMs = () => { const m = loadSettings.originRead?.onMain?.final_review_minutes ?? loadSettings().final_review_minutes; return SETTING_SHAPES.final_review_minutes(m) ? m * 60000 : FINAL_REVIEW_MS; };
 function cmdReviewStart() {
   const [, id, ref, ...extra] = positional;
   if (!id || !ref || extra.length) die('usage: review start <ticket-id> <sha>   (the worker\'s final review, started by the kit; quality.md §3)');
@@ -8039,7 +8088,7 @@ function cmdReviewStart() {
   const reviewsDir = R.projectInRepo && !recordsInHomeId(id, { at: sha }) ? `${R.projectRel}/tickets/${id}/reviews/` : null;
   const starts = [];
   fs.mkdirSync(finalReviewDir(id), { recursive: true });
-  withLock(path.join(finalReviewDir(id), 'start'), () => {
+  finalReviewLock(id, () => {
     const claims = finalReviewClaims(id);
     for (const track of finalReviewTracks(t)) {
       const mine = claims.filter((c) => c.track === track);
@@ -8048,17 +8097,9 @@ function cmdReviewStart() {
       // What a run that is gone left running (killed with it, or past its stop): the kit's own
       // reviewer, found by its mark, stopped before another starts; it counts until it is dead.
       for (const c of mine.filter((x) => !x.ended_at || x.stuck)) {
-        if (!stopMarked(c)) die(`the reviewer of final-${c.pass}${track}.md of ${id} is still being stopped; ask again in a minute`);
-        if (c.stuck) writeClaim({ ...c, stuck: undefined });
-        // a run killed before its verdict (a restart, an OOM kill): its pass is spent, and the
-        // worktree it left goes with it
-        if (!c.ended_at) {
-          const left2 = reviewWorktreePath(id, c.sha, `kit${track ? `-${track}` : ''}-p${c.pass}`);
-          dieThrows = true;
-          try { if (fs.existsSync(left2)) removeReviewWorktree(left2); } catch (e) { warn(`could not remove ${left2}: ${e.message}`); } finally { dieThrows = false; }
-          writeClaim({ ...c, ended_at: new Date().toISOString(), verdict: null, why: 'its run stopped before a verdict (killed or restarted)' });
-          c.ended_at = true;
-        }
+        const done1 = settleDeadRun(c);
+        if (!done1) die(`the reviewer of final-${c.pass}${track}.md of ${id} is still being stopped; ask again in a minute`);
+        Object.assign(c, done1);
       }
       // a verdict the kit handed over stays in the record, as the kit handed it: the next pass waits
       // until it is committed unchanged, so no verdict can be dropped, edited or asked for again
@@ -8076,10 +8117,13 @@ function cmdReviewStart() {
       }
       // every pass the kit ran counts, with a verdict or not: a pass number is never used twice, so
       // no run's record or copy is written over and a dissent can't be voided and asked for again
-      // a reviewer that keeps giving no verdict at one commit is the supervisor's to look at, not a
-      // re-roll for the worker (at most 3 runs with no verdict at a sha)
-      const blank = mine.filter((c) => c.sha === sha && c.ended_at && !c.verdict).length;
-      if (blank >= 3 && !sup) die(`${blank} final reviews of ${id} at ${sha.slice(0, 12)} in this track gave no verdict: the supervisor looks at why (their output is in ${path.relative(mainRoot, finalReviewDir(id))}) and starts the next one itself`);
+      // a reviewer that keeps giving no verdict is the supervisor's to look at, not a re-roll for the
+      // worker: at most 3 runs in a row with no verdict in a track, whatever commit each was at (a
+      // trivial commit resets nothing); the supervisor's start is its look
+      const sinceVerdict = mine.filter((c) => c.ended_at && c.pass > (prev?.pass ?? 0));
+      const lastSup = Math.max(0, ...sinceVerdict.filter((c) => writerClass(c.by) === 'supervisor').map((c) => c.pass));
+      const blank = sinceVerdict.filter((c) => !c.verdict && c.pass > lastSup).length;
+      if (blank >= 3 && !sup) die(`${blank} final reviews of ${id} in a row in this track gave no verdict: the supervisor looks at why (their output is in ${path.relative(mainRoot, finalReviewDir(id))}) and starts the next one itself`);
       const pass = 1 + Math.max(0, ...committed.filter((r) => r.stage === 'final' && r.variant === track).map((r) => r.pass), ...mine.map((c) => c.pass));
       starts.push({ id, sha, pass, track, by, at: new Date().toISOString(), forced: memFull ? memFull.words : undefined });
     }
@@ -8092,8 +8136,8 @@ function cmdReviewStart() {
     const f = finalReviewFiles(id, sha, c.pass, c.track);
     const script = 'if command -v setsid >/dev/null 2>&1; then setsid "$0" "$1" review run "$2" "$3" --pass "$4" --track "$5" </dev/null >>"$6" 2>&1 & else "$0" "$1" review run "$2" "$3" --pass "$4" --track "$5" </dev/null >>"$6" 2>&1 & fi';
     // the run's own environment is the box's too, with where this fleet's kit, run/ and tmux are
-    const runEnv = { ...reviewBaseEnv(), DEVTEAM_HOME: mainRoot, DEVTEAM_RUN: runDir, ...Object.fromEntries(['TMUX', 'TMUX_TMPDIR'].filter((k) => process.env[k]).map((k) => [k, process.env[k]])) };
-    const r = spawnSync('sh', ['-c', script, process.execPath, kit, id, sha, String(c.pass), c.track || '-', f.output], { cwd: mainRoot, env: runEnv, timeout: 10000, stdio: 'ignore' });
+    const runEnv = { ...reviewBaseEnv(R), DEVTEAM_HOME: mainRoot, DEVTEAM_RUN: runDir, ...Object.fromEntries(['TMUX', 'TMUX_TMPDIR'].filter((k) => process.env[k]).map((k) => [k, process.env[k]])) };
+    const r = spawnSync('sh', ['-c', script, reviewNode(runEnv), kit, id, sha, String(c.pass), c.track || '-', f.output], { cwd: mainRoot, env: runEnv, timeout: 10000, stdio: 'ignore' });
     if (r.status !== 0) { writeClaim({ ...c, ended_at: new Date().toISOString(), verdict: null, why: 'its run did not start' }); die(`the reviewer for ${f.file} did not start (sh exit ${r.status})`); }
     out(`started ${f.file} of ${id} at ${sha.slice(0, 12)}: a fresh headless reviewer the kit started; its verdict comes to ${id} and the supervisor as a message${c.forced ? ` (with --force while ${c.forced})` : ''}`);
   }
@@ -8104,7 +8148,7 @@ function finalReviewPrompt({ id, sha, pass, track, R, wt, record, recordsDir, mb
   const kitCmd = R.name === 'home' ? 'node docs/devteam/scripts/devteam.mjs' : `node ${shq(path.join(mainRoot, 'docs', 'devteam', 'scripts', 'devteam.mjs'))}`;
   return [
     `You are a final reviewer of ticket ${id}, pass ${pass}${track ? `, track ${track}` : ''}, at commit ${sha}. The kit started you as a fresh session: you are not the ticket's author, you have not seen its build, and nobody but the kit wrote this prompt.`,
-    `Your checkout, ${wt}, is detached at exactly that commit${R.name === 'home' ? '' : ` (a checkout of ${R.name})`}; run every devteam command as ${kitCmd}.`,
+    `Your checkout, ${wt}, is detached at exactly that commit${R.name === 'home' ? '' : ` (a checkout of ${R.name})`}. You start in a directory of the kit's outside it: cd into it for every command, and run every devteam command as ${kitCmd}.`,
     `Read ${path.join(mainRoot, 'docs', 'devteam', 'governance', 'quality.md')} section 3 (Review) and hold to it: adversarial, the default verdict is not approved, every finding cites a rule, severities as it defines them.`,
     `Read the ticket (${kitCmd} ticket show ${id}), its spec, plan and verification.md in ${recordsDir}, and the whole change: git diff $(git merge-base origin/${mb} ${sha}) ${sha}. Run its component's gates here (${kitCmd} gate). Where a test can't prove a property, mutate the code in a scratch copy and check a test fails.`,
     pass > 1 ? `This is pass ${pass}, a cold confirm: read the earlier final records in ${recordsDir}/reviews, check each blocking finding's fix in the diff since its verdict, and look for a new Critical.` : '',
@@ -8127,14 +8171,20 @@ function cmdReviewRun() {
   const pass = Number(flagStr('pass'));
   const track = flagStr('track') === '-' ? '' : flagStr('track') ?? '';
   const f = finalReviewFiles(id ?? '', sha ?? '', pass, track);
-  const claim = (() => { try { return JSON.parse(fs.readFileSync(f.claim, 'utf8')); } catch { return null; } })();
-  if (!claim || claim.ended_at || claim.pid) die('review run is the kit\'s own: review start runs it');
-  writeClaim({ ...claim, pid: process.pid });
+  // taken under review start's lock, so a start that finds the claim dead and this run never both have it
+  let claim = null;
+  finalReviewLock(id ?? '', () => {
+    try { claim = JSON.parse(fs.readFileSync(f.claim, 'utf8')); } catch {}
+    if (!claim || claim.ended_at || claim.pid) { claim = null; return; }
+    claim = { ...claim, pid: process.pid };
+    writeClaim(claim);
+  });
+  if (!claim) die('review run is the kit\'s own: review start runs it');
   // From here every kit failure answers: die throws, so the catch messages both sides and the
   // finally tidies, rather than the process exiting with the worker waiting on a verdict.
   dieThrows = true;
   const wtPath = reviewWorktreePath(id, sha, `kit${track ? `-${track}` : ''}-p${pass}`);
-  let verdict = null, why = null, handed = null, made = null;
+  let made = null, tmp = null;
   try {
     const R = repoOfTicketId(id);
     const s = loadSettings();
@@ -8150,63 +8200,41 @@ function cmdReviewRun() {
     const reviewed = `- Reviewed: ${sha} (the whole branch)`;
     fs.mkdirSync(path.dirname(record), { recursive: true });
     fs.writeFileSync(record, `# Final review, pass ${pass}${track ? ` (track ${track})` : ''}\n\n${head}\n- Date: ${new Date().toISOString().slice(0, 16)}Z\n${reviewed}\n${made.records ? `- Records: ${made.records.sha}\n` : ''}\n| Id | Severity | Rule | Where | Finding | Disposition |\n|---|---|---|---|---|---|\n`);
+    // where the record is, so whoever finds this run dead still reads what its reviewer wrote
+    claim = { ...claim, head, reviewed, record, rel: path.relative(made.records ? made.records.wt : made.wt, record), in_records: !!made.records || undefined };
+    writeClaim(claim);
     fs.mkdirSync(path.dirname(f.prompt), { recursive: true });
     fs.writeFileSync(f.prompt, `${finalReviewPrompt({ id, sha, pass, track, R, wt: made.wt, record, recordsDir, mb })}\n`);
+    // The reviewer works from a directory of the kit's outside the checkout, so the author's
+    // CLAUDE.md is no instruction file of its session (it reads it in the checkout, as data); the
+    // checkout and the records checkout are added directories.
+    tmp = reviewTmp();
+    claim = { ...claim, tmp };
+    writeClaim(claim);
+    trustWorktree(tmp, s, R);
     trustWorktree(made.wt, s, R);
     // headless: Claude Code's print mode, on the strong tier, with the workers' deny rules and no
-    // Stop hook (nobody answers it); any other agent command runs as it is, handed the pointer
+    // Stop hook (nobody answers it), and only the user's settings: the checkout's .claude/settings
+    // and its hooks are the author's, never loaded (--setting-sources user). Any other agent command
+    // runs as it is, handed the pointer.
     let cmd = s.agent_command;
-    if (/^claude(\s|$)/.test(cmd)) cmd = cmd.replace(/^claude/, `claude -p --model ${shq(model)} --settings '${claudePolicy(`review-${id}-${f.base}`, s, mb)}'`);
+    const claudeAt = /^(\S*\/)?claude(?=\s|$)/.exec(cmd);
+    if (claudeAt) cmd = `${claudeAt[0]} -p --model ${shq(model)} --setting-sources user --settings '${claudePolicy(`review-${id}-${f.base}`, s, mb)}' --add-dir ${shq(made.wt)}${made.records ? ` --add-dir ${shq(made.records.wt)}` : ''}${cmd.slice(claudeAt[0].length)}`;
     // The reviewer writes as no one with authority: refused every supervisor command and every log
     // line but its gates'. Nothing of the starter's environment reaches it (reviewBaseEnv): only the
     // box's, the kit's, and the mark its processes are found by.
-    const env = { ...reviewBaseEnv(), DEVTEAM_HOME: mainRoot, DEVTEAM_RUN: runDir, DEVTEAM_ROLE: 'reviewer', DEVTEAM_TICKET: id, DEVTEAM_REVIEW_RUN: reviewerMark(claim).slice('DEVTEAM_REVIEW_RUN='.length) };
+    const env = { ...reviewBaseEnv(R, tmp), DEVTEAM_HOME: mainRoot, DEVTEAM_RUN: runDir, DEVTEAM_ROLE: 'reviewer', DEVTEAM_TICKET: id, DEVTEAM_REVIEW_RUN: reviewerMark(claim).slice('DEVTEAM_REVIEW_RUN='.length) };
     const ms = finalReviewMs();
     try { fs.rmSync(f.group, { force: true }); } catch {}
-    const r = spawnSync(process.execPath, ['-e', REVIEW_GROUP_RUN, '--', String(ms), f.group, 'sh', '-c', `${cmd} ${shq(promptPointer(f.prompt))}`], { cwd: made.wt, env, stdio: 'inherit', timeout: ms + 300000, killSignal: 'SIGKILL' });
+    const r = spawnSync(reviewNode(env), ['-e', REVIEW_GROUP_RUN, '--', String(ms), f.group, 'sh', '-c', `${cmd} ${shq(promptPointer(f.prompt))}`], { cwd: tmp, env, stdio: 'inherit', timeout: ms + 300000, killSignal: 'SIGKILL' });
     const how = String(readText(f.group) ?? '').split(' ')[1]?.trim();
     // and every process that carries this run's mark, wherever it went (its own session too)
     const stuck = !stopMarked(claim) || how === 'stuck' || !!r.error;
-    if (stuck) { writeClaim({ ...claim, pid: process.pid, stuck: true }); why = 'the reviewer would not stop; it counts as running until it is gone'; }
-    else if (how === 'stopped') why = `the reviewer ran past ${+(ms / 60000).toFixed(1)} min and was stopped`;
-    const text = readText(record);
-    const rv = text === null ? null : parseReview(f.file, text);
-    // A dissent always counts: any record that says CHANGES is CHANGES, whatever else is wrong with
-    // it (its head, its sha, a stop part way). Only an APPROVE needs the kit's shape, at exactly
-    // this sha, from a reviewer that finished.
-    const offShape = !!rv && (!text.split('\n').includes(head) || !text.split('\n').includes(reviewed));
-    let note = '';
-    // a record with blocking findings and no verdict line is a dissent too
-    if (rv && !rv.verdict && rv.findings.some((x) => blocking(x.severity))) { rv.verdict = 'CHANGES'; rv.sha = null; why = why ?? 'it has blocking findings and no verdict line'; }
-    if (rv?.verdict === 'CHANGES') { verdict = 'CHANGES'; note = offShape || rv.sha !== sha || why ? `; it counts as CHANGES although ${why ?? (offShape ? 'its "- Reviewer:" or "- Reviewed:" line is not the kit\'s' : `its verdict names ${String(rv.sha).slice(0, 12)}`)}` : ''; why = null; }
-    else if (why) {}
-    else if (!rv) why = 'the reviewer wrote no record';
-    else if (offShape) why = 'the record\'s "- Reviewer:" or "- Reviewed:" line is not the kit\'s';
-    else if (!rv.verdict) why = 'the record has no verdict line';
-    else if (rv.sha !== sha) why = `the verdict names ${String(rv.sha).slice(0, 12)}, not ${sha.slice(0, 12)}`;
-    else verdict = rv.verdict;
-    if (text !== null) fs.writeFileSync(f.record, text);
-    // into the worker's checkout, for it to commit as it is: never over a file already there
-    if (verdict) {
-      const into = made.records ? recordsWorktreePath(id) : path.join(mainRoot, '.worktrees', id);
-      const dest = path.join(into, path.relative(made.records ? made.records.wt : made.wt, record));
-      if (fs.existsSync(into) && !fs.existsSync(dest)) { fs.mkdirSync(path.dirname(dest), { recursive: true }); fs.copyFileSync(record, dest); handed = dest; }
-    }
-    const blockers = verdict ? rv.findings.filter((x) => blocking(x.severity)).length : 0;
-    const crit = verdict ? criticals(rv.findings) : 0;
-    // Passes (quality.md §3): a Critical in pass 3 stops the ticket, and goes to the supervisor as blocked
-    const nth = 1 + finalReviewClaims(id).filter((c) => c.track === track && c.verdict && c.pass < pass).length;
-    const stops = verdict === 'CHANGES' && nth >= 3 && crit > 0;
-    const text1 = verdict
-      ? `kit final review ${f.file} of ${id} at ${sha.slice(0, 12)}: ${verdict}, ${plural(blockers, 'blocking finding')}; the record is ${handed ? `${path.relative(mainRoot, handed)}, to commit as it is` : `${path.relative(mainRoot, f.record)} (copy it to reviews/${f.file} and commit it as it is)`}${note}${stops ? `; a Critical in pass ${nth} stops the ticket (quality.md §3 Passes): the supervisor rules next` : ''}`
-      : `kit final review ${f.file} of ${id} at ${sha.slice(0, 12)}: no verdict (${why}); its output is ${path.relative(mainRoot, f.output)}; ask again with review start`;
-    writeClaim({ ...claim, pid: process.pid, ended_at: new Date().toISOString(), verdict, why: why ?? undefined, criticals: verdict ? crit : undefined, blocking: verdict ? blockers : undefined, record_sha256: verdict ? sha256(text) : undefined, stuck: stuck || undefined });
-    // Sent as the supervisor, the box's kit, never as the starter: no session's line can pass for
-    // one (integrity refuses a "kit final review" message from any other writer).
-    for (const to of [id, 'supervisor']) sendLine({ to, kind: stops && to === 'supervisor' ? 'blocked' : 'info', text: text1, sha, from: 'supervisor', ticket: id });
+    const why = stuck ? 'the reviewer would not stop; it counts as running until it is gone' : how === 'stopped' ? `the reviewer ran past ${+(ms / 60000).toFixed(1)} min and was stopped` : null;
+    kitSettle(claim, readText(record), { why, stuck });
   } catch (e) {
     // a run that broke still answers, so the worker never waits on a verdict that can't come
-    why = String(e.message ?? e).split('\n')[0].slice(0, 200);
+    const why = String(e.message ?? e).split('\n')[0].slice(0, 200);
     try { writeClaim({ ...claim, pid: process.pid, ended_at: new Date().toISOString(), verdict: null, why }); } catch {}
     const said = `kit final review ${f.file} of ${id} at ${sha.slice(0, 12)}: no verdict (the run failed: ${why}); its output is ${path.relative(mainRoot, f.output)}; ask again with review start`;
     for (const to of [id, 'supervisor']) try { sendLine({ to, kind: 'info', text: said, sha, from: 'supervisor', ticket: id }); } catch {}
@@ -8216,8 +8244,107 @@ function cmdReviewRun() {
     // nothing of its reviewer outlives the run, then this run's worktree goes, made or half made
     try { stopMarked(claim); } catch {}
     try { if (fs.existsSync(wtPath)) removeReviewWorktree(wtPath); } catch {}
+    try { if (tmp) fs.rmSync(tmp, { recursive: true, force: true }); } catch {}
     dieThrows = false;
   }
+}
+// The kit's ruling on what a run's reviewer wrote (text: its record, or null), why the run gave out
+// (why: null when the reviewer finished), and whether it is stuck: the kit's copy of the record, the
+// copy handed into the worker's checkout, the claim ended, and the verdict sent to both sides.
+// A dissent always counts: any record that says CHANGES is CHANGES, whatever else is wrong with it
+// (its head, its sha, a stop part way, a run killed after it was written). Only an APPROVE needs the
+// kit's shape, at exactly this sha, from a reviewer that finished.
+function kitSettle(claim, text, { why = null, stuck = false } = {}) {
+  const { id, sha, pass, track } = claim;
+  const f = finalReviewFiles(id, sha, pass, track);
+  let rv = text === null ? null : parseReview(f.file, text);
+  const lines = text === null ? [] : text.split('\n');
+  const offShape = !!rv && (!claim.head || !lines.includes(claim.head) || !lines.includes(claim.reviewed));
+  let verdict = null, note = '';
+  // a record with blocking findings and no verdict line is a dissent too
+  if (rv && !rv.verdict && rv.findings.some((x) => blocking(x.severity))) { rv.verdict = 'CHANGES'; rv.sha = null; why = why ?? 'it has blocking findings and no verdict line'; }
+  if (rv?.verdict === 'CHANGES') {
+    verdict = 'CHANGES';
+    note = offShape || rv.sha !== sha || why ? `; it counts as CHANGES although ${why ?? (offShape ? 'its "- Reviewer:" or "- Reviewed:" line is not the kit\'s' : `its verdict names ${String(rv.sha).slice(0, 12)}`)}` : '';
+    why = null;
+  } else if (why) {}
+  else if (!rv) why = 'the reviewer wrote no record';
+  else if (offShape) why = 'the record\'s "- Reviewer:" or "- Reviewed:" line is not the kit\'s';
+  else if (!rv.verdict) why = 'the record has no verdict line';
+  else if (rv.sha !== sha) why = `the verdict names ${String(rv.sha).slice(0, 12)}, not ${sha.slice(0, 12)}`;
+  else verdict = rv.verdict;
+  // the record the kit hands over is in the shape check-ticket and dispose read: its verdict line
+  // names the full sha, and every finding row is as wide as its header, its pipes escaped
+  if (verdict) { text = kitCanonical(text, sha, verdict); rv = parseReview(f.file, text); }
+  if (text !== null) fs.writeFileSync(f.record, text);
+  // into the worker's checkout, for it to commit as it is: never over a file already there
+  let handed = null;
+  if (verdict && claim.rel) {
+    const into = claim.in_records ? recordsWorktreePath(id) : path.join(mainRoot, '.worktrees', id);
+    const dest = path.join(into, claim.rel);
+    if (fs.existsSync(into) && !fs.existsSync(dest)) { fs.mkdirSync(path.dirname(dest), { recursive: true }); fs.writeFileSync(dest, text); handed = dest; }
+  }
+  const blockers = verdict ? rv.findings.filter((x) => blocking(x.severity)).length : 0;
+  const crit = verdict ? criticals(rv.findings) : 0;
+  // Passes (quality.md §3): a Critical in pass 3 stops the ticket, and goes to the supervisor as blocked
+  const nth = 1 + finalReviewClaims(id).filter((c) => c.track === track && c.verdict && c.pass < pass).length;
+  const stops = verdict === 'CHANGES' && nth >= 3 && crit > 0;
+  const text1 = verdict
+    ? `kit final review ${f.file} of ${id} at ${sha.slice(0, 12)}: ${verdict}, ${plural(blockers, 'blocking finding')}; the record is ${handed ? `${path.relative(mainRoot, handed)}, to commit as it is` : `${path.relative(mainRoot, f.record)} (copy it to reviews/${f.file} and commit it as it is)`}${note}${stops ? `; a Critical in pass ${nth} stops the ticket (quality.md §3 Passes): the supervisor rules next` : ''}`
+    : `kit final review ${f.file} of ${id} at ${sha.slice(0, 12)}: no verdict (${why}); its output is ${path.relative(mainRoot, f.output)}; ask again with review start`;
+  const ended = { ...claim, ended_at: new Date().toISOString(), verdict, why: why ?? undefined, criticals: verdict ? crit : undefined, blocking: verdict ? blockers : undefined, record_sha256: verdict ? sha256(text) : undefined, stuck: stuck || undefined };
+  writeClaim(ended);
+  // Sent as the supervisor, the box's kit, never as the starter: no session's line can pass for
+  // one (integrity refuses a "kit final review" message from any other writer).
+  for (const to of [id, 'supervisor']) try { sendLine({ to, kind: stops && to === 'supervisor' ? 'blocked' : 'info', text: text1, sha, from: 'supervisor', ticket: id }); } catch (e) { warn(`could not send ${f.file}'s verdict to ${to}: ${e.message}`); }
+  return ended;
+}
+// A record in the shape the kit hands over: every finding row as wide as its header, with its pipes
+// escaped (a reviewer leaves Disposition empty, so a row that runs past Finding had a pipe in its
+// Finding: the overflow goes back into it), and a CHANGES verdict line naming the full sha (the last
+// verdict line rewritten, or one added when the reviewer wrote none).
+function kitCanonical(text, sha, verdict) {
+  let disp = -1, width = 0, find = -1;
+  const rows = String(text).split('\n').map((row) => {
+    if (!row.trim().startsWith('|')) return row;
+    const cells = tableCells(row);
+    const lower = cells.map((c) => c.toLowerCase());
+    if (lower.includes('disposition')) { disp = lower.indexOf('disposition'); find = lower.indexOf('finding'); width = cells.length; return row; }
+    if (disp < 0 || !FINDING_ID.test(cells[0] ?? '')) return row;
+    let c = [...cells];
+    if (find >= 0 && find === disp - 1 && disp === width - 1 && (c.length > width || (c[disp] ?? '') !== '')) {
+      const tail = c.slice(find);
+      while (tail.length > 1 && tail.at(-1) === '') tail.pop();
+      c = [...c.slice(0, find), tail.join(' | '), ''];
+    }
+    while (c.length < width) c.push('');
+    return `| ${c.map((x) => x.replace(/\|/g, '\\|')).join(' | ')} |`;
+  });
+  if (verdict === 'CHANGES') {
+    const want = `Verdict: CHANGES ${sha}`;
+    const at = rows.map((r, i) => (/^Verdict:[ \t]*(APPROVE|CHANGES)[ \t]+(\S+)[ \t]*$/.test(r) ? i : -1)).filter((i) => i >= 0).pop();
+    if (at !== undefined) rows[at] = want;
+    else { while (rows.length && rows.at(-1).trim() === '') rows.pop(); rows.push('', want, ''); }
+  }
+  return rows.join('\n');
+}
+// A run that is gone (killed, a restart) or left its reviewer running: whatever carries its mark is
+// stopped, what its reviewer wrote is read before its worktree goes (a CHANGES it left counts), and
+// the claim ends with both sides told. Null while its reviewer is still being stopped; else the
+// claim as it now is. Review start and the tidy each settle the dead runs they find.
+function settleDeadRun(c) {
+  if (!stopMarked(c)) return null;
+  let now = c;
+  if (c.stuck) { now = { ...c, stuck: undefined }; writeClaim(now); }
+  if (now.ended_at) return now;
+  const text = now.record ? readText(now.record) : null;
+  const left = reviewWorktreePath(now.id, now.sha, `kit${now.track ? `-${now.track}` : ''}-p${now.pass}`);
+  const was = dieThrows;
+  dieThrows = true;
+  try { if (fs.existsSync(left)) removeReviewWorktree(left); } catch (e) { warn(`could not remove ${left}: ${e.message}`); } finally { dieThrows = was; }
+  // and its directory of the kit's, only one reviewTmp made
+  if (typeof now.tmp === 'string' && path.dirname(now.tmp) === '/tmp' && /^devteam-review-/.test(path.basename(now.tmp))) try { fs.rmSync(now.tmp, { recursive: true, force: true }); } catch {}
+  return kitSettle(now, text, { why: 'its run stopped before the reviewer finished (killed or restarted)' });
 }
 function cmdCheckPr() {
   const headRef = flagStr('head-ref') ?? die('check-pr needs --head-ref (and --sha, --title, --body-file; --approved <qid> for a PR changing the strategy, self.md or exterior.md)');
@@ -33981,6 +34108,17 @@ function tidyFinished(name, rec, R, gitdir) {
 function tidyFinalReviews() {
   let ids = [];
   try { ids = fs.readdirSync(runPath('final-reviews')); } catch { return; }
+  // a run that died without a word (a restart, an OOM kill) is settled here too: the worker and the
+  // supervisor hear it ended, and a CHANGES its reviewer had written counts
+  for (const id of ids) {
+    const was = dieThrows;
+    try {
+      dieThrows = true;
+      finalReviewLock(id, () => {
+        for (const c of finalReviewClaims(id)) if ((!c.ended_at && !reviewRunAlive(c)) || c.stuck) settleDeadRun(c);
+      });
+    } catch (e) { warn(`could not settle the final reviews of ${id}: ${e.message}`); } finally { dieThrows = was; }
+  }
   for (const id of ids.filter((x) => tickets().has(x) && mergeShaFor(x))) {
     if (finalReviewClaims(id).some((c) => !c.ended_at || c.stuck)) continue;
     try { fs.rmSync(finalReviewDir(id), { recursive: true, force: true }); } catch {}

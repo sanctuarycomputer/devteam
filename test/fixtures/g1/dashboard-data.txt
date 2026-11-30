@@ -126,6 +126,7 @@ exit 0
     "strategy-change": "Changing the strategy",
     "self-change": "Changing what the project is",
     "names-checked": "Checking the names in a draft before it is public",
+    "final-review-force": "Starting a final review at the memory ceiling",
     "exterior-change": "Changing what the project relates to",
     "goal-met": "Saying a goal is met",
     "registry-attest": "Confirming the registry is complete",

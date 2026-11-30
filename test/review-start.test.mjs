@@ -7,6 +7,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
+import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fleetFixture, json, write, until } from './lib/kit.mjs';
 import { runNode } from './lib/cli.mjs';
@@ -18,6 +20,8 @@ test('review start: the kit runs the reviewer, two on risk: high, and the starte
   const F = fleetFixture('review-start');
   const { old, ok, g } = F;
   const started = [];
+  // where mise is, the fixture's worktree_setup needs a tool only the repo's mise config names
+  const mise = ['/usr/local/bin/mise', '/usr/bin/mise', path.join(os.userInfo().homedir, '.local', 'bin', 'mise')].find((f) => fs.existsSync(f));
   try {
     // A stand-in agent, not claude: it records how it was started, reads the prompt it was pointed
     // at, and fills in the record that prompt names as the test's mode file says: APPROVE with a
@@ -31,18 +35,23 @@ test('review start: the kit runs the reviewer, two on risk: high, and the starte
     write(agent, `import fs from 'node:fs';
 import { spawn } from 'node:child_process';
 const args = process.argv.slice(2);
-const file = /in the file (\\S+?)\\. Read all/.exec(args[0] ?? '')?.[1];
+const file = /in the file (\\S+?)\\. Read all/.exec(args.at(-1) ?? '')?.[1];
 const prompt = fs.readFileSync(file, 'utf8');
 const record = /Write your record in the file (\\S+?)\\. /.exec(prompt)?.[1];
 const sha = /at commit ([0-9a-f]{40})/.exec(prompt)?.[1];
+const wt = /Your checkout, (\\S+), is detached/.exec(prompt)?.[1];
 const mode = fs.readFileSync(${JSON.stringify(modeFile)}, 'utf8').trim();
 const env = Object.keys(process.env).filter((k) => k.startsWith('DEVTEAM_')).sort();
-fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ cwd: fs.realpathSync(process.cwd()), role: process.env.DEVTEAM_ROLE, ticket: process.env.DEVTEAM_TICKET ?? null, env, leak: process.env.PROBE_LEAK ?? null, path: process.env.PATH, home: process.env.HOME, base: process.env.ANTHROPIC_BASE_URL ?? null, config: process.env.CLAUDE_CONFIG_DIR ?? null, mode, args, prompt, record, before: fs.readFileSync(record, 'utf8') }) + '\\n');
-if (mode === 'sleep') {
+fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ cwd: fs.realpathSync(process.cwd()), role: process.env.DEVTEAM_ROLE, ticket: process.env.DEVTEAM_TICKET ?? null, env, leak: process.env.PROBE_LEAK ?? null, path: process.env.PATH, home: process.env.HOME, base: process.env.ANTHROPIC_BASE_URL ?? null, config: process.env.CLAUDE_CONFIG_DIR ?? null, tmpdir: process.env.TMPDIR ?? null, wt, setup: fs.existsSync(wt + '/.toolchain-ok'), mode, args, prompt, record, before: fs.readFileSync(record, 'utf8') }) + '\\n');
+// a dissent written with a short sha and a pipe in its Finding, and then a reviewer that never ends
+if (mode === 'changes-sleep') fs.appendFileSync(record, '| F1 | Important | spec §1 | ch/a.txt:1 | defect: a | b |  |\\n\\nVerdict: CHANGES ' + sha.slice(0, 12) + '\\n');
+if (mode === 'sleep' || mode === 'changes-sleep') {
   // a child in its group, and one in a session of its own, as Claude Code runs each Bash call
   const child = spawn('sleep', ['600'], { stdio: 'ignore' });
   const own = spawn('sleep', ['601'], { stdio: 'ignore', detached: true });
-  fs.writeFileSync(${JSON.stringify(pidsFile)}, JSON.stringify([process.pid, child.pid, own.pid]));
+  // and one in a process group of its own that cleared its environment, so it carries no mark
+  const bare = spawn('python3', ['-c', 'import os; os.setpgid(0, 0); os.execvp("env", ["env", "-i", "sleep", "602"])'], { stdio: 'ignore' });
+  fs.writeFileSync(${JSON.stringify(pidsFile)}, JSON.stringify([process.pid, child.pid, own.pid, bare.pid]));
   setInterval(() => {}, 1000);
 } else if (mode === 'nodisp') fs.appendFileSync(record, '| F1 | Critical | spec §1 | ch/a.txt:1 | defect: it breaks |\\n\\nVerdict: CHANGES ' + sha + '\\n');
 else if (mode === 'critical-noverdict') fs.appendFileSync(record, '| F1 | Critical | spec §1 | ch/a.txt:1 | defect: it breaks |  |\\n'); else if (mode === 'critical') fs.appendFileSync(record, '| F1 | Critical | spec §1 | ch/a.txt:1 | defect: it breaks |  |\\n\\nVerdict: CHANGES ' + sha + '\\n');
@@ -51,11 +60,22 @@ else if (mode === 'no-reviewer') fs.writeFileSync(record, fs.readFileSync(record
 else if (mode === 'wrong-sha') fs.appendFileSync(record, '\\nVerdict: APPROVE ' + 'a'.repeat(40) + '\\n');
 else fs.appendFileSync(record, '| F1 | Minor | spec §1 | ch/a.txt:1 | other: a nit |  |\\n\\nVerdict: APPROVE ' + sha + '\\n');
 `);
+    // named claude, as the owner's agent_command is, so the kit starts it as it starts Claude Code
+    const claude = path.join(F.base, 'bin', 'claude');
+    write(claude, `#!/bin/sh\nexec ${process.execPath} ${agent} "$@"\n`);
+    fs.chmodSync(claude, 0o755);
+    // A worktree_setup that needs a tool on no system PATH, which only the repo's own mise config
+    // (mise.toml on main, read with the kit's fixed PATH) puts on the reviewer's: where mise is
+    const tools = path.join(F.base, 'tools');
+    write(path.join(tools, 'devteam-probe-tool'), '#!/bin/sh\necho ok > .toolchain-ok\n');
+    fs.chmodSync(path.join(tools, 'devteam-probe-tool'), 0o755);
     const sf = path.join(old, 'docs/devteam/project/settings.md');
     const was = fs.readFileSync(sf, 'utf8');
     assert.ok(was.includes('"agent_command": "true"'));
-    fs.writeFileSync(sf, was.replace('"agent_command": "true"', `"agent_command": ${JSON.stringify(`${process.execPath} ${agent}`)}`));
-    g(['commit', '-qm', 'stand-in agent', '--', 'docs/devteam/project/settings.md'], old);
+    fs.writeFileSync(sf, was.replace('"agent_command": "true"', `"agent_command": ${JSON.stringify(claude)}${mise ? ', "worktree_setup": "devteam-probe-tool"' : ''}`));
+    if (mise) write(path.join(old, 'mise.toml'), `[env]\n_.path = [${JSON.stringify(tools)}]\n`);
+    g(['add', 'docs/devteam/project/settings.md', ...(mise ? ['mise.toml'] : [])], old);
+    g(['commit', '-qm', 'stand-in agent'], old);
     g(['push', '-q', 'origin', 'HEAD:main'], old);
     const lines = () => (fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
     // a ticket with a worker's worktree and one commit of work on its branch
@@ -107,13 +127,29 @@ else fs.appendFileSync(record, '| F1 | Minor | spec §1 | ch/a.txt:1 | other: a 
       assert.notEqual(call.home, '/starter-home');
       assert.equal(call.base, null);
       assert.equal(call.config, null);
-      assert.equal(call.cwd, path.join(real(path.join(old, '.worktrees')), `review-ch-11-${sha.slice(0, 8)}-kit-p1`));
-      assert.notEqual(call.cwd, real(wt));
-      assert.equal(call.args.length, 1, 'handed only the pointer to its prompt file');
+      const reviewWt = path.join(real(path.join(old, '.worktrees')), `review-ch-11-${sha.slice(0, 8)}-kit-p1`);
+      assert.equal(path.join(real(path.dirname(call.wt)), path.basename(call.wt)), reviewWt);
+      // started as Claude Code headless with only the user's settings (the checkout's .claude/
+      // settings and hooks are the author's), the checkouts added, and only the pointer of its own
+      const [pointer, ...flags] = [call.args.at(-1), ...call.args.slice(0, -1)];
+      assert.match(pointer, /in the file \S+ch-11-a-final-1-[0-9a-f]{12}\.txt\. Read all/);
+      assert.equal(flags[0], '-p');
+      assert.equal(flags[flags.indexOf('--setting-sources') + 1], 'user');
+      assert.equal(flags[flags.indexOf('--add-dir') + 1], call.wt);
+      assert.ok(flags.includes('--settings'), call.args.join(' '));
+      // from a directory of the kit's outside every checkout, so the author's CLAUDE.md is no
+      // instruction file of the session; it is also its TMPDIR, never the starter's
+      assert.ok(!call.cwd.startsWith(`${real(old)}/`) && !call.cwd.startsWith(`${real(F.base)}/`), call.cwd);
+      assert.match(path.basename(call.cwd), /^devteam-review-/);
+      for (let d = call.cwd; d !== path.dirname(d); d = path.dirname(d)) assert.ok(!fs.existsSync(path.join(d, 'CLAUDE.md')), d);
+      assert.equal(call.tmpdir, call.cwd);
+      // the box's toolchain, not the starter's: the repo's mise config put the setup's tool on it
+      if (mise) assert.equal(call.setup, true, 'worktree_setup ran with the tool the repo\'s mise config names');
+      else t.diagnostic('no mise here: the worktree_setup toolchain check is skipped');
       // the kit's prompt, with the record it is to fill, pre-headed with the kit's reviewer line
       assert.match(call.prompt, new RegExp(`final reviewer of ticket ch-11-a, pass 1, at commit ${sha}`));
       assert.match(call.prompt, /nobody but the kit wrote this prompt/);
-      assert.ok(call.record.startsWith(`${call.cwd}/`) && call.record.endsWith('/tickets/ch-11-a/reviews/final-1.md'), call.record);
+      assert.ok(call.record.startsWith(`${call.wt}/`) && call.record.endsWith('/tickets/ch-11-a/reviews/final-1.md'), call.record);
       assert.match(call.before, /^- Reviewer: kit-reviewer-a \(a fresh headless session the kit started, /m);
       assert.match(call.before, new RegExp(`^- Reviewed: ${sha} `, 'm'));
       // the verdict to both, as the kit (the supervisor's writer), never the starter's own line
@@ -124,7 +160,7 @@ else fs.appendFileSync(record, '| F1 | Minor | spec §1 | ch/a.txt:1 | other: a 
       assert.equal(toSup.sha, sha);
       const handed = fs.readFileSync(rec(wt, 'ch-11-a', 'final-1.md'), 'utf8');
       assert.match(handed, new RegExp(`Verdict: APPROVE ${sha}\\n$`));
-      await until(() => !fs.existsSync(call.cwd), 'the review worktree removed');
+      await until(() => !fs.existsSync(call.wt) && !fs.existsSync(call.cwd), 'the review worktree and the kit\'s directory removed');
       // a verdict can't be dropped and asked for again: the next pass waits for this record's commit
       const again = runIn(wt, ['review', 'start', 'ch-11-a', sha], W);
       assert.notEqual(again.status, 0, again.said);
@@ -147,7 +183,7 @@ else fs.appendFileSync(record, '| F1 | Minor | spec §1 | ch/a.txt:1 | other: a 
       await until(() => verdictsTo('ch-12-h', 'ch-12-h').length === 2, 'both verdicts');
       const two = lines().slice(before);
       assert.equal(two.length, 2);
-      assert.deepEqual(two.map((c) => path.basename(c.cwd)).sort(), [`review-ch-12-${sha.slice(0, 8)}-kit-b-p1`, `review-ch-12-${sha.slice(0, 8)}-kit-p1`]);
+      assert.deepEqual(two.map((c) => path.basename(c.wt)).sort(), [`review-ch-12-${sha.slice(0, 8)}-kit-b-p1`, `review-ch-12-${sha.slice(0, 8)}-kit-p1`]);
       assert.deepEqual(two.map((c) => path.basename(c.record)).sort(), ['final-1.md', 'final-1b.md']);
       // different named reviewers, as check-ticket counts them for risk: high
       assert.deepEqual(two.map((c) => /^- Reviewer: (\S+)/m.exec(c.before)[1]).sort(), ['kit-reviewer-a', 'kit-reviewer-b']);
@@ -342,7 +378,12 @@ else fs.appendFileSync(record, '| F1 | Minor | spec §1 | ch/a.txt:1 | other: a 
       await reviewed(wt, 'ch-19-v', sha, W, 3);
       const capped = runIn(wt, ['review', 'start', 'ch-19-v', sha], W);
       assert.notEqual(capped.status, 0, capped.said);
-      assert.match(capped.said, /3 final reviews of ch-19-v at [0-9a-f]{12} in this track gave no verdict: the supervisor looks/);
+      assert.match(capped.said, /3 final reviews of ch-19-v in a row in this track gave no verdict: the supervisor looks/);
+      // a trivial commit resets nothing: the count is the track's, not the sha's
+      const shaT = work(wt, 'ch-19-v', 1);
+      const still = runIn(wt, ['review', 'start', 'ch-19-v', shaT], W);
+      assert.notEqual(still.status, 0, still.said);
+      assert.match(still.said, /3 final reviews of ch-19-v in a row in this track gave no verdict/);
       // a dissent with the head changed still counts, and holds the next pass like any other
       const { wt: wt2, sha: sha2, W: W2 } = ticket('ch-23-d', 'normal');
       write(modeFile, 'critical-off');
@@ -397,12 +438,46 @@ else fs.appendFileSync(record, '| F1 | Minor | spec §1 | ch/a.txt:1 | other: a 
       assert.ok(fs.existsSync(left), 'its worktree left behind');
       for (const p of pids) assert.ok(alive(p), 'its reviewer still running');
       write(modeFile, 'approve');
-      const v = await reviewed(wt, 'ch-21-k', sha, W, 1);
-      // the killed run's pass is spent: the next is pass 2
+      const v = await reviewed(wt, 'ch-21-k', sha, W, 2);
+      // the killed run answers too (no verdict), and its pass is spent: the next is pass 2
+      assert.match(verdictsTo('ch-21-k', 'ch-21-k')[0].text, /final-1\.md of ch-21-k at [0-9a-f]{12}: no verdict \(its run stopped before the reviewer finished/);
       assert.match(v.text, /final-2\.md of ch-21-k at [0-9a-f]{12}: APPROVE/);
-      assert.match(claimsOf('ch-21-k').find((x) => x.pass === 1).why, /its run stopped before a verdict/);
+      assert.match(claimsOf('ch-21-k').find((x) => x.pass === 1).why, /its run stopped before the reviewer finished/);
       for (const p of pids) assert.ok(!alive(p), `pid ${p} stopped`);
       await until(() => !fs.existsSync(left), 'the worktree removed');
+    });
+
+    await t.test('a run killed after its reviewer wrote CHANGES: the tidy settles it, the dissent counts, in the shape check-ticket reads', async () => {
+      const { wt, sha, W } = ticket('ch-24-c', 'normal');
+      write(modeFile, 'changes-sleep');
+      fs.rmSync(pidsFile, { force: true });
+      assert.equal(runIn(wt, ['review', 'start', 'ch-24-c', sha], W).status, 0);
+      await until(() => fs.existsSync(pidsFile), 'the reviewer up');
+      started.push(...JSON.parse(fs.readFileSync(pidsFile, 'utf8')));
+      const [c] = claimsOf('ch-24-c');
+      started.push(c.pid);
+      process.kill(c.pid, 'SIGKILL');
+      await until(() => !alive(c.pid), 'the run killed');
+      // nobody asks again: the tick's tidy finds the dead run
+      fs.rmSync(path.join(old, 'docs/devteam/run/worktree-tidy.json'), { force: true });
+      ok(old, ['observe-metrics'], SUP);
+      const [v] = verdictsTo('ch-24-c', 'ch-24-c');
+      assert.match(v.text, /final-1\.md of ch-24-c at [0-9a-f]{12}: CHANGES, 1 blocking finding; .*it counts as CHANGES although its run stopped before the reviewer finished/);
+      assert.ok(claimsOf('ch-24-c').every((x) => x.ended_at && x.verdict === 'CHANGES'));
+      assert.ok(!fs.existsSync(path.join(old, '.worktrees', `review-ch-24-${sha.slice(0, 8)}-kit-p1`)), 'its worktree gone');
+      // handed over with the full sha and the Finding's pipe escaped, so its Disposition is there to fill
+      const f1 = rec(wt, 'ch-24-c', 'final-1.md');
+      const handed = fs.readFileSync(f1, 'utf8');
+      assert.match(handed, new RegExp(`\\nVerdict: CHANGES ${sha}\\n`));
+      assert.match(handed, /^\| F1 \| Important \| spec §1 \| ch\/a\.txt:1 \| defect: a \\\| b \|  \|$/m);
+      fs.writeFileSync(f1, handed.replace('defect: a \\| b |  |', 'defect: a \\| b | fixed in the next commit |'));
+      commitRecords(wt, 'records as handed, disposed');
+      const sha2 = work(wt, 'ch-24-c', 1);
+      write(modeFile, 'approve');
+      await reviewed(wt, 'ch-24-c', sha2, W, 2);
+      commitRecords(wt, 'pass 2');
+      const ct = runIn(wt, ['check-ticket', 'ch-24-c'], W);
+      assert.doesNotMatch(ct.said, /40-character SHA|not the record the kit handed over|final-1\.md/, ct.said);
     });
 
     await t.test('a kit failure inside the run still messages both sides', async () => {
@@ -423,6 +498,8 @@ else fs.appendFileSync(record, '| F1 | Minor | spec §1 | ch/a.txt:1 | other: a 
     for (const p of started) try { process.kill(p, 'SIGKILL'); } catch {}
     // and anything else of this fixture's still running (a stand-in's child), by exact pid
     try { for (const d of fs.readdirSync('/proc').filter((x) => /^\d+$/.test(x) && Number(x) !== process.pid)) { try { if (fs.readFileSync(`/proc/${d}/cmdline`, 'latin1').includes(F.base) || fs.readFileSync(`/proc/${d}/environ`, 'latin1').includes(F.base)) process.kill(Number(d), 'SIGKILL'); } catch {} } } catch {}
+    // the trust the kit's mise env gave the fixture's mise.toml (MISE_YES) goes with the fixture
+    if (mise) try { spawnSync(mise, ['trust', '--untrust', path.join(old, 'mise.toml')], { stdio: 'ignore', timeout: 30000 }); } catch {}
     F.done();
   }
 });

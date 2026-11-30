@@ -601,10 +601,13 @@ const step = (name, fn) => { steps.push({ name, fn }); };
     commitAll('a wider row');
     assert.doesNotMatch(dt(['check-ticket', 'bill-01-card', '--sha', head(), ...pr]).out, /F1 \(Important\) has no disposition/, 'the disposition is read past the stray empty cell');
     git(['reset', '-q', '--hard', wide], wt('bill-01-card'));
+    // the kit handed final-2 over as it was; the author rewrites a finding in it
     kitFinal(path.join(tdir, 'reviews/final-2.md'), changes('reviewer-a', H2, 'fixed'));
-    kitFinal(path.join(tdir, 'reviews/final-2.md'), changes('reviewer-a', H2, 'fixed').replace('handles no error', 'fine really'));
+    write(path.join(tdir, 'reviews/final-2.md'), changes('reviewer-a', H2, 'fixed').replace('handles no error', 'fine really'));
     commitAll('rewrite a finding');
-    assert.match(dt(['check-ticket', 'bill-01-card', '--sha', head(), ...pr]).out, /final-3\.md: its verdict is at .* does not hold/, 'editing a finding voids the verdicts after it');
+    const rewritten = dt(['check-ticket', 'bill-01-card', '--sha', head(), ...pr]).out;
+    assert.match(rewritten, /final-3\.md: its verdict is at .* does not hold/, 'editing a finding voids the verdicts after it');
+    assert.match(rewritten, /final-2\.md: not the record the kit handed over/, 'and the edited record is not the kit\'s');
     git(['reset', '-q', '--hard', H2], wt('bill-01-card'));
     kitFinalDrop(path.join(tdir, 'reviews/final-2.md'));
     kitFinalDrop(path.join(tdir, 'reviews/final-3.md'));
