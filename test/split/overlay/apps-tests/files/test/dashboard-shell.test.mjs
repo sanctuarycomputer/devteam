@@ -76,6 +76,11 @@ const builtPage = (app) => {
   return { file: at, html: fs.readFileSync(at, 'utf8') };
 };
 const inlineScripts = (html) => [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)].filter((m) => !/\bsrc=/.test(m[1]) && !/\btype="(?!text\/javascript")/.test(m[1])).map((m) => m[2]);
+// the page's own inline scripts (kit-1007): Next writes its runtime's ahead of the page's in <body> (React's
+// $RT/$RB streaming, Turbopack's chunk list, the __next_f flight data), so index.html's first script is the first
+// of the rest
+const NEXT_RUNTIME = /^(?:requestAnimationFrame\(function\(\)\{\$RT=performance\.now\(\)\}\);|\$RB=\[\];|\(globalThis\["TURBOPACK"\] \|\| \(globalThis\["TURBOPACK"\] = \[\]\)\)\.push\(|\(?self\.__next_f\b)/;
+const ownScripts = (html) => inlineScripts(html).filter((x) => !NEXT_RUNTIME.test(x));
 const builtCss = (app) => {
   const { file, html } = builtPage(app);
   return [...html.matchAll(/<link\b[^>]*\brel="stylesheet"[^>]*>/g)].map((m) => /\bhref="(\/[^"/][^"]*)"/.exec(m[0])?.[1]).filter(Boolean)
@@ -198,7 +203,7 @@ test("every layout rule is scoped to .shell: index adopts it with its old region
   // the hub has no .shell until its own ticket (kit-94)
   // the markup is the built /; .shell goes on <body> in its first inline script, as the shell writes it
   const IDX = builtPage('dashboard').html;
-  assert.match(inlineScripts(IDX)[0] ?? '', /\bdocument\.body\.classList\.add\((['"])shell\1\)/, 'index.html adopts the shell on <body>');
+  assert.match(ownScripts(IDX)[0] ?? '', /\bdocument\.body\.classList\.add\((['"])shell\1\)/, 'index.html adopts the shell on <body>');
   // Goals and Overview are ported (kit-90), the Board and Progress (kit-91) and the Library (kit-92), so none is in the fenced list
   assert.doesNotMatch(IDX.match(/<[a-z]+\b[^>]*\bid="library"[^>]*>/)?.[0] ?? 'missing', /no-shell|missing/, '#library is there and carries no no-shell');
   // Trust is ported (kit-93)
@@ -537,9 +542,11 @@ test("the router's table: page ids and link kinds disjoint, and every legacy hea
   for (const k of kinds) assert.ok(Object.hasOwn(R.links, k), `the table has ${k}`);
   const HOME = { ticket: 'board', feature: 'board', story: 'board', release: 'board', wave: 'board', milestone: 'board', planner: 'board', thread: 'board', goal: 'goals', q: 'overview', act: 'loop', decision: 'loop', lesson: 'loop', problem: 'loop', signal: 'loop', learning: 'loop', observation: 'loop', sensor: 'sensors', retro: 'retros', artifact: 'library', preview: 'library', review: 'library', 'review-preview': 'library', talk: 'overview' };
   // what p may open (@2): every peek kind the dashboard draws (TYPE_META's) and the two viewers, all link kinds
-  const at = SRC.search(/const TYPE_META\b[^=\n]*= \{/);
+  // TYPE_META is a member of peeks' cross-view state (kit-989), views/peeks/state.ts's peeksState, to its `},` (kit-1007)
+  const META_SRC = srcOf('apps/dashboard/src/views/peeks/state.ts');
+  const at = META_SRC.search(/^ {2}TYPE_META: \{/m);
   assert.ok(at >= 0, "the dashboard's sources hold TYPE_META (peeks' port)");
-  const meta = SRC.slice(at, SRC.indexOf('\n};', at));
+  const meta = META_SRC.slice(at, META_SRC.indexOf('\n  },', at));
   const metaKinds = [...meta.matchAll(/(?:^|[{,\s])([a-z]+): \[/g)].map((m) => m[1]);
   assert.ok(metaKinds.length >= 20, 'the peek kinds were read');
   assert.deepEqual([...(R.peeks || [])].sort(), [...metaKinds, 'artifact', 'preview'].sort(), 'SHELL_ROUTES.peeks: every TYPE_META kind and the two viewers');

@@ -1,6 +1,6 @@
 {
   "file": "test/dashboard-shell.test.mjs",
-  "ticket": "kit-1008-hub-shell",
-  "sha256": "e3c7e93aedd9c32e19a10174a64c8b222bfd61e9dee26cc67a19d92328e022f0",
+  "ticket": "kit-1007-dashboard-e2e",
+  "sha256": "c817bab95b87d297570eb5250e5d65a3bc474cbafe1bdecf671ba588c73aa0ef",
   "source_sha256": "5c644be52247c582c0f952bf7b14c99f2abaa3d0e67b57b9c61dcb48be4439d9"
 }
