@@ -25,8 +25,12 @@ test('break glass', async (t) => {
   const trustRow = () => json(owner(['trust', '--json'])).find((r) => r.class === 'break-glass');
   const alert = () => json(owner(['hello', '--json'])).alert ?? '';
   // a line the sensors would have written (an http sensor's down or up), by the supervisor
+  // each at its own millisecond: the id is made from the time, and two lines can't share one
+  let lastAt = '';
   const sensorLine = (kind, name) => {
-    const at = new Date().toISOString();
+    let at = new Date().toISOString();
+    while (at <= lastAt) at = new Date().toISOString();
+    lastAt = at;
     const id = `o-${at.slice(0, 10).replace(/-/g, '')}-${at.slice(11, 23).replace(/[:.]/g, '')}-supervisor`;
     fs.appendFileSync(path.join(logDir, `supervisor-${at.slice(0, 7)}.jsonl`), `${JSON.stringify({ v: 1, op: 'new', type: 'observation', id, at, by: 'supervisor', source: name, subject: `sensor:${name}`, detector: 'sensor', kind, detail: `${name} is ${kind}`, severity: kind === 'down' ? 4 : 0, valence: kind === 'down' ? -2 : 1, source_key: `sensor:${name}:${kind}:${at}` })}\n`);
     return id;
@@ -437,7 +441,6 @@ console.log(JSON.stringify({ cursor: 'x' }));
       owner(['answer', q, 'no']);
       // the sensor coming up and going down again is the same outage for the count
       sensorLine('up', 'api');
-      for (const t = Date.now(); Date.now() < t + 5;);
       sensorLine('down', 'api');
       const r2 = run(['sensor', 'break-glass', 'sensor:api', '--because', 'api went down again']);
       assert.equal(r2.status, 3, r2.err);
