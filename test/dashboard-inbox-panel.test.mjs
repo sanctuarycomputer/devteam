@@ -530,7 +530,7 @@ test('the Inbox in the panel', { skip: SKIP, timeout: 600000 }, async (t) => {
     // at 1440: its right edge 10px left of the panel's (spec §2.6), within 1px
     const gap = await p.ev(`document.getElementById('threads').getBoundingClientRect().left - 10 - ${CARD}.getBoundingClientRect().right`);
     assert.ok(Math.abs(gap) <= 1, `the card's right edge is the panel's left less 10px (off by ${gap})`);
-    await p.click('#tl-card [data-tl-close]');
+    await soon(STEADY('#tl-card [data-tl-close]'), 'the × at rest'); await p.click('#tl-card [data-tl-close]');
     await soon(`${CARD}.hidden`, 'the card closed');
 
     // from #goals?th=open, Q's row: the panel on Inbox, the card in view, the floating card beside it
@@ -539,7 +539,7 @@ test('the Inbox in the panel', { skip: SKIP, timeout: 600000 }, async (t) => {
     await soon(`location.hash === '#goals?th=inbox' && ${ON_PAGE('goals')} && ${AT_REST} && !${ROW(Q)}`, "Goals, the panel on Inbox, no row for Q");
     await p.ev(`location.hash = '#goals?th=inbox&t=${Q}'`);
     await soon(`location.hash === '#goals?th=inbox&t=${Q}' && ${ON_PAGE('goals')} && ${ON_INBOX} && ${IN_BODY(`#q-${q1}`)} && ${FLOAT(Q)} && ${BESIDE}`, "Q's row: #goals?th=inbox&t=Q, the card in view, Q's card beside it");
-    await p.click('#tl-card [data-tl-close]');
+    await soon(STEADY('#tl-card [data-tl-close]'), 'the × at rest'); await p.click('#tl-card [data-tl-close]');
     await soon(`${CARD}.hidden && location.hash === '#goals?th=inbox'`, 'closed: t taken away');
 
     // P, an old Inbox spot: listed under Threads as "Inbox"; its row opens the Inbox tab and its card, no pin, no rewrite to open
@@ -555,7 +555,7 @@ test('the Inbox in the panel', { skip: SKIP, timeout: 600000 }, async (t) => {
     await p.ev(FRAMES);
     assert.equal(await p.ev('location.hash'), `#goals?th=inbox&t=${P}`, 'P stays on th=inbox');
     assert.equal(await p.ev(`!!document.querySelector('[data-tl-pin="${P}"]')`), false, 'P draws no pin');
-    await p.click('#tl-card [data-tl-close]');
+    await soon(STEADY('#tl-card [data-tl-close]'), 'the × at rest'); await p.click('#tl-card [data-tl-close]');
     await soon(`${CARD}.hidden && location.hash === '#goals?th=inbox'`, "P's card closed");
 
     // Shift held over the tab bar: no pin; a Shift+click on q2's card in the Inbox tab starts a draft beside it, sent a thread on q2
@@ -587,7 +587,7 @@ test('the Inbox in the panel', { skip: SKIP, timeout: 600000 }, async (t) => {
     // (kit-713: a thread on an open question is that question's chat: its subject question:<q2>, and no row of its own)
     await soon(`!${ROW(N)} && ${thread(N)}.subject.kind === 'item' && ${thread(N)}.subject.ref === 'question:${q2}'`, 'its subject question:<q2>, no row');
     await soon(`${CARD}.hidden || TL.open === '${N}'`, 'the card');
-    if (await p.ev(`!${CARD}.hidden`)) { await p.click('#tl-card [data-tl-close]'); await soon(`${CARD}.hidden`, 'closed'); }
+    if (await p.ev(`!${CARD}.hidden`)) { await soon(STEADY('#tl-card [data-tl-close]'), 'the × at rest'); await p.click('#tl-card [data-tl-close]'); await soon(`${CARD}.hidden`, 'closed'); }
 
     // a cold #talk/<Q> in a new tab, /api/data held back: nothing thrown; #overview?th=inbox&t=Q, the card in view, Q's card beside it
     const c = await chrome.newPage();
@@ -615,8 +615,11 @@ test('the Inbox in the panel', { skip: SKIP, timeout: 600000 }, async (t) => {
     await soon(`location.hash === '#goals?th=inbox' && ${AT_REST} && !${ROW(Q)}`, 'at 720, Inbox, no row for Q (its chat)');
     await p.ev(`location.hash = '#goals?th=inbox&t=${Q}'`);
     await soon(`location.hash === '#goals?th=inbox&t=${Q}' && ${ON_INBOX} && ${FLOAT(Q)} && (() => { const r = ${CARD}.getBoundingClientRect(); return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest('#tl-card') === ${CARD}; })()`, "at 720: the panel on Inbox, Q's card shown over it");
-    await p.click('#tl-card [data-tl-close]');
-    await soon(`${CARD}.hidden`, 'closed');
+    await soon(STEADY('#tl-card [data-tl-close]'), 'the × at rest'); await p.click('#tl-card [data-tl-close]');
+    try { await soon(`${CARD}.hidden`, 'closed'); } catch (e) {
+      e.message += `; state: ${await p.ev(`JSON.stringify({ open: TL.open, th: TH.th, feed: FEED.open, follow: FEED.follow, x: (() => { const b = document.querySelector('#tl-card [data-tl-close]'); if (!b) return null; const r = b.getBoundingClientRect(), u = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return { at: [r.left, r.top], under: u ? u.tagName + '#' + u.id + '.' + u.className : null }; })() })`)}`;
+      throw e;
+    }
 
     // at 720x800 on Goals with the panel on Inbox: G's pin stays under the panel
     await p.click('#th-close');
