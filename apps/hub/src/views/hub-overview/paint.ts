@@ -1,13 +1,13 @@
 // kit-1009: the Overview's paint, moved from hub.html (H:1927-1969 at 38e0ef29) statement for statement, with its
 // comments. Its changes: `export `, the types, the shell's variables through hubShellState, and its last call,
-// hub-threads' tlDraw, through others.ts's _tlDraw until kit-1011 ports the thread layer.
+// hub-threads' tlDraw, imported from that view (kit-1012 removed kit-1008's guard).
 import { hubShellState as hs } from '../hub-shell/state';
 import { machineMode, plural, relCmp, relNums } from '../../lib/hub-overview-rules';
 import * as A from '../../lib/hub-overview-alerts';
 import { hubOverviewState } from './state';
 import { STATES, closeMenu, el, menuPop, modeOf, overviewCard, pinOn, stateOf, steerable, switchEl } from './cards';
 import { memoryEl } from './memory';
-import { _tlDraw } from './others';
+import { tlDraw } from '../hub-threads';
 
 // The page's script is untyped JavaScript; a hello, a list entry or an element is any, as data's modules type it.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -57,5 +57,5 @@ export function paintOverview(): void {
   if (at) [...hs.ovEl.querySelectorAll('[data-k]')].find((e: Loose) => e.dataset.k === at && !e.disabled)?.focus({ preventScroll: true });
   else if (fromMenu !== null) [...hs.ovBody.querySelectorAll('.menu-btn')].find((b: Loose) => b.dataset.k === `${fromMenu}:menu`)?.focus({ preventScroll: true });
   // every card is new: the pins, the dock's "not on the Overview now" and an open card find their places again
-  _tlDraw();
+  tlDraw();
 }
