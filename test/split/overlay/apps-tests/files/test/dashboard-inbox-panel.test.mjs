@@ -131,6 +131,14 @@ const AT_REST = `(${IS_OPEN} && getComputedStyle(document.getElementById('thread
 // shown: a box, not display:none or visibility:hidden, and not hidden
 const SEEN = (sel) => `(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e || e.hidden) return false; const c = getComputedStyle(e); return c.display !== 'none' && c.visibility !== 'hidden' && e.getClientRects().length > 0; })()`;
 const TAB = (id) => `document.querySelector('#th-tabs [role="tab"][data-tab="${id}"]')`;
+// kit-712 (dashboard-shell@4): Threads is a button of the Inbox filter (#th-pane .seg), under the Inbox tab; it
+// writes th=threads. The tests reach it as the owner does: the Inbox tab (if not shown), then the filter's button.
+const THF = (f) => `#th-pane .seg [data-thf="${f}"]`;
+async function pickThreads(p, soon) {
+  if (!await p.ev(`${TAB('inbox')}?.getAttribute('aria-selected') === 'true'`)) await p.click('#th-tabs [role="tab"][data-tab="inbox"]');
+  await soon(`!!document.querySelector('${THF('threads')}')`, 'the Inbox filter');
+  await p.click(THF('threads'));
+}
 // an element inside #th-body's visible box (the panel's scroller), and so within the window
 const IN_BODY = (sel) => `(() => { const e = document.querySelector(${JSON.stringify(sel)}), b = document.getElementById('th-body'); if (!e || !b.contains(e)) return false;
   const r = e.getBoundingClientRect(), v = b.getBoundingClientRect(); return r.height > 0 && r.top >= v.top - 1 && r.bottom <= v.bottom + 1 && r.top >= 0 && r.bottom <= innerHeight; })()`;
@@ -195,17 +203,24 @@ test('the Inbox in the panel', { skip: SKIP, timeout: 600000 }, async (t) => {
 
   // AC1 (done-when 1)
   await t.test('the tab and the button', async () => {
-    assert.deepEqual(await p.ev('threadsTabs.list().map((t) => t.id)'), ['inbox', 'threads', 'supervisor', 'shell']);
-    // the first tab: Inbox, its count 10 (six open questions, the review, two lessons and the terminal's
-    // permission prompt, a red question too), in red
-    await soon("document.querySelector('#th-tabs [role=\"tab\"] .n')?.textContent === '10'", 'the Inbox count, 10');
-    const tab = await p.ev(`(() => { const b = document.querySelector('#th-tabs [role="tab"]'), n = b.querySelector('.n');
-      const probe = document.createElement('span'); probe.style.color = 'var(--red)'; b.append(probe); const red = getComputedStyle(probe).color; probe.remove();
-      return { id: b.dataset.tab, text: b.textContent, n: n.textContent, color: getComputedStyle(n).color, red }; })()`);
+    // kit-712: the tab list is Inbox | Terminal
+    assert.deepEqual(await p.ev('threadsTabs.list().map((t) => t.id)'), ['inbox', 'terminal']);
+    // kit-712 (A14, R2): the first tab, Inbox, counts what waits on the owner, q: the seven open questions (six, and
+    // the review) and the terminal's permission prompt, 8, in orange (inboxFixture asks no one-way door); the Inbox
+    // button's red count and the title keep inboxCount, q plus the two lessons, 10, as at main (asserted below)
+    await soon("document.querySelector('#th-tabs [data-tab=\"inbox\"] .n.qt-q')?.textContent === '8'", "the Inbox tab's q, 8");
+    const tab = await p.ev(`(() => { const b = document.querySelector('#th-tabs [role="tab"]'), n = b.querySelector('.n.qt-q');
+      const probe = document.createElement('span'); probe.style.color = 'var(--amber-fg)'; document.getElementById('threads').append(probe); const orange = getComputedStyle(probe).color; probe.remove();
+      return { id: b.dataset.tab, text: b.textContent, n: n.textContent, cls: n.className, color: getComputedStyle(n).color, orange }; })()`);
     assert.equal(tab.id, 'inbox');
     assert.match(tab.text, /^Inbox/);
-    assert.equal(tab.n, '10');
-    assert.equal(tab.color, tab.red, `the count is --red: ${JSON.stringify(tab)}`);
+    // kit-712: was the tab's red 10 (inboxCount); now q, 8, orange
+    assert.equal(tab.n, '8');
+    assert.match(tab.cls, /\borange\b/, `the q count is orange: ${JSON.stringify(tab)}`);
+    assert.equal(tab.color, tab.orange, `the count is --amber-fg: ${JSON.stringify(tab)}`);
+    // the button's red count and the page title: inboxCount (q plus the two owner lessons), 10, unchanged
+    assert.equal(await p.ev("document.querySelector('.pagebar .tt .n.q').textContent"), '10', "the button's red count");
+    assert.ok((await p.ev('document.title')).startsWith('(10) '), 'the title starts (10) ');
 
     // the button opens the panel on the Inbox tab, over the page in force
     assert.equal(await p.ev(IS_OPEN), false, 'closed at first');
@@ -225,13 +240,15 @@ test('the Inbox in the panel', { skip: SKIP, timeout: 600000 }, async (t) => {
     assert.ok(inbox.wrap, '#answered-wrap in #th-inbox');
     assert.equal(inbox.open, false, 'Answered collapsed');
     assert.equal(inbox.sum, `Answered (${inbox.answered})`);
-    // .tt's red count is the tab's
+    // .tt's red count stays inboxCount, 10 (kit-712: no longer the tab's, whose q is 8)
     assert.equal(await p.ev("document.querySelector('.pagebar .tt .n.q').textContent"), '10');
 
     // Threads, then Inbox again
-    await p.click('#th-tabs [role="tab"][data-tab="threads"]');
-    await soon(`location.hash.endsWith('th=open') && document.getElementById('th-inbox').hidden && ${TAB('threads')}.getAttribute('aria-selected') === 'true'`, 'Threads: th=open, #th-inbox hidden');
-    await p.click('#th-tabs [role="tab"][data-tab="inbox"]');
+    // kit-712: Threads through the Inbox filter (th=threads), pressed
+    await pickThreads(p, soon);
+    await soon(`location.hash.endsWith('th=threads') && document.getElementById('th-inbox').hidden && document.querySelector('${THF('threads')}')?.getAttribute('aria-pressed') === 'true'`, 'Threads: th=threads, #th-inbox hidden');
+    // kit-712: Inbox again is the filter's All (the Inbox tab, already shown, does nothing)
+    await p.click(THF('inbox'));
     await soon(`location.hash.endsWith('th=inbox') && ${SEEN('#th-inbox')} && ${TAB('inbox')}.getAttribute('aria-selected') === 'true'`, 'Inbox: th=inbox, #th-inbox shown');
 
     // a reload of #goals?th=inbox: Goals, the panel on Inbox
@@ -417,7 +434,9 @@ test('the Inbox in the panel', { skip: SKIP, timeout: 600000 }, async (t) => {
     // th=inbox with an in-panel t (S has no subject) is rewritten to th=open, so S's card shows on Threads (spec §2.3,
     // §4): by a hash change from another page, and cold in a new tab
     const { S } = fx;
-    const S_SHOWN = `${AT_REST} && ${TAB('threads')}?.getAttribute('aria-selected') === 'true' && document.getElementById('th-inbox').hidden && TL.open === '${S}' && ${SEEN('#th-card-slot .tl-card')}`;
+    // kit-712: the Threads filter is the one in force (panelFilter, as its button is pressed; a card shown in the panel
+    // draws the back row alone, no filter), where the Threads tab was selected
+    const S_SHOWN = `${AT_REST} && panelFilter(TH.th) === 'threads' && ${TAB('inbox')}.getAttribute('aria-selected') === 'true' && document.getElementById('th-inbox').hidden && TL.open === '${S}' && ${SEEN('#th-card-slot .tl-card')}`;
     await p.ev("location.hash = '#goals'");
     await soon(`location.hash === '#goals' && ${ON_PAGE('goals')} && !${IS_OPEN}`, 'Goals, the panel closed');
     await p.ev(`location.hash = '#overview?th=inbox&t=${S}'`);
@@ -509,8 +528,8 @@ test('the Inbox in the panel', { skip: SKIP, timeout: 600000 }, async (t) => {
     await soon(`${CARD}.hidden && location.hash === '#goals?th=inbox'`, 'closed: t taken away');
 
     // P, an old Inbox spot: listed under Threads as "Inbox"; its row opens the Inbox tab and its card, no pin, no rewrite to open
-    await p.click('#th-tabs [role="tab"][data-tab="threads"]');
-    await soon(`location.hash === '#goals?th=open' && !!${ROW(P)}`, "Threads, P's row");
+    await pickThreads(p, soon);
+    await soon(`location.hash === '#goals?th=threads' && !!${ROW(P)}`, "Threads, P's row");
     assert.equal(await p.ev(`${ROW(P)}.querySelector('.th-where').textContent`), 'Inbox', "P's subject line");
     await soon(STEADY(`#tl-list [data-tl-open="${P}"]`), "P's row at rest");
     await p.click(`#tl-list [data-tl-open="${P}"]`);
@@ -546,7 +565,7 @@ test('the Inbox in the panel', { skip: SKIP, timeout: 600000 }, async (t) => {
     await p.type('hello');
     await p.key('Enter', 2);
     const N = await soon(`TL.threads.find((x) => x.subject?.ref === 'question:${q2}' && !String(x.id).startsWith('pending-') && !x.pending)?.id`, 'the new thread read');
-    await p.click('#th-tabs [role="tab"][data-tab="threads"]');
+    await pickThreads(p, soon);
     await soon(`!!${ROW(N)} && ${thread(N)}.subject.kind === 'item'`, 'listed, its subject question:<q2>');
     await soon(`${CARD}.hidden || TL.open === '${N}'`, 'the card');
     if (await p.ev(`!${CARD}.hidden`)) { await p.click('#tl-card [data-tl-close]'); await soon(`${CARD}.hidden`, 'closed'); }
@@ -873,15 +892,21 @@ test('the Inbox in the panel', { skip: SKIP, timeout: 600000 }, async (t) => {
 
     // the button opens the panel on Threads (kit-89), not Inbox
     await v.click('#tt-peek');
-    await vs(`${AT_REST} && document.querySelector('#th-tabs [role="tab"][aria-selected="true"]')?.dataset.tab === 'threads'`, 'the panel open on Threads');
-    assert.deepEqual(await v.ev('threadsTabs.list().map((t) => t.id)'), ['inbox', 'threads', 'supervisor', 'shell']);
-    await vs("document.querySelector('#th-tabs [data-tab=\"inbox\"] .n')?.textContent === '1'", "the Inbox tab's count is hello's inbox");
+    // kit-712: Threads is the Inbox filter's, under the Inbox tab; the tab list is Inbox | Terminal
+    await vs(`${AT_REST} && document.querySelector('#th-tabs [role="tab"][aria-selected="true"]')?.dataset.tab === 'inbox' && document.querySelector('${THF('threads')}')?.getAttribute('aria-pressed') === 'true'`, 'the panel open on Threads');
+    assert.deepEqual(await v.ev('threadsTabs.list().map((t) => t.id)'), ['inbox', 'terminal']);
+    // kit-712 (spec: no data in /view/): the Inbox tab leaves q out (hello's inbox counts lessons and prompts too, so it is
+    // not q) and counts t over the open threads, of which this fixture has none: no number (was: hello's inbox, 1). The
+    // button, #tt-peek, keeps hello's 1 (asserted above)
+    await vs("!!document.querySelector('#th-tabs [data-tab=\"inbox\"]') && document.querySelector('#th-tabs [data-tab=\"inbox\"] .n') === null", "the Inbox tab has no count: no q without data, no thread");
     // the tab: one line to the dashboard's Inbox; #th-inbox stays hidden (no data here)
-    await v.click('#th-tabs [data-tab="inbox"]');
+    // kit-712: the Inbox tab is already shown, so All is the filter's button
+    await v.click(THF('inbox'));
     await vs(`document.querySelector('#th-tabs [data-tab="inbox"]')?.getAttribute('aria-selected') === 'true' && !!document.querySelector('#th-pane a')`, 'the Inbox tab chosen');
     const pane = await v.ev(`(() => { const as = [...document.querySelectorAll('#th-pane a')]; return { n: as.length, text: as[0]?.textContent, href: as[0]?.getAttribute('href'), cls: as[0]?.className, inbox: !!document.getElementById('th-inbox') && !document.getElementById('th-inbox').hidden && document.getElementById('th-inbox').getClientRects().length > 0 }; })()`);
     assert.deepEqual(pane, { n: 1, text: 'Answer questions on the dashboard.', href: '/#overview?th=inbox', cls: 'linkish', inbox: false });
-    assert.equal(await v.ev("document.querySelector('#th-tabs [data-tab=\"inbox\"] .n')?.textContent"), '1', 'the count stays');
+    assert.equal(await v.ev("document.querySelector('#th-tabs [data-tab=\"inbox\"] .n')"), null, 'the tab still has no count');
+    assert.equal(await v.ev("document.querySelector('#tt-peek .n.q')?.textContent"), '1', "the button's count stays hello's");
     assert.equal(await v.ev("location.pathname + location.hash"), '/view/artifact/viewer-mock', 'no route');
     assert.deepEqual(await v.ev("window.__asked.filter((u) => u.startsWith('/api/data'))"), [], '/api/data never asked');
   });
@@ -943,12 +968,14 @@ test('the Inbox in the panel', { skip: SKIP, timeout: 600000 }, async (t) => {
     // the pick goes as its own field, the note (none here) as the words (kit-313)
     assert.deepEqual([b1.answer, b1.choice], ['', 'Stripe']);
     assert.equal(b1.rule, 'Stripe: the standing answer to questions like “Which processor?”', 'the rule box rides on the answer');
-    const COUNTS = `[${TAB('inbox')}.querySelector('.n')?.textContent, document.querySelector('.pagebar .tt .n.q')?.textContent, document.title.match(/^\\((\\d+)\\)/)?.[1]]`;
+    // kit-712 (R2): the tab's count is q (the open questions and the prompt), the button's and the title's inboxCount
+    // (q plus the two lessons): 7 and 9, where all three read 9 when the tab took inboxCount
+    const COUNTS = `[${TAB('inbox')}.querySelector('.n.qt-q')?.textContent, document.querySelector('.pagebar .tt .n.q')?.textContent, document.title.match(/^\\((\\d+)\\)/)?.[1]]`;
     await soon(`window.__staleN > 0 && RAW.questions.some((q) => q.id === '${q1}') && !document.querySelector(${JSON.stringify(IN(`[data-qcard="${q1}"]`))})`, "a read with q1 still open, drawn")
       .catch(async (e) => assert.fail(`${e.message}: ${JSON.stringify(await p.ev(`[window.__staleN, ${COUNTS}]`))}`));
     await p.ev(FRAMES);
-    // 9: q1 gone, the terminal's prompt still up
-    assert.deepEqual(await p.ev(COUNTS), ['9', '9', '9'], 'the tab, .tt and the title say 9');
+    // q1 gone, the terminal's prompt still up: q 7 (five questions, the review and the prompt), .tt and the title 9
+    assert.deepEqual(await p.ev(COUNTS), ['7', '9', '9'], 'the tab says q, 7; .tt and the title say 9');
     await p.ev('window.__stale = false; void 0');
     await gone(q1);
     // one redraw after the data says q1 is answered: Q's subject is no longer in the Inbox, so no pin of Q's in the panel

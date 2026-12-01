@@ -633,6 +633,8 @@ The threads-panel view (index.html at 8ea96ace). Its 47 functions other views ca
 - `tsPins`: line 10486; called by attachments, thread, viewer
 - `tsWatch`: line 10473; called by thread
 
+kit-1110: `panelCounts` and `panelPair` (index.html's qt-tabs region, kit-712) and `thDraw` and `panelFilter` are also window globals, carry-overs registered by threads-panel's client (test/panel-tabs.test.mjs:206 and :221 call the first two in the page, :129 calls `thDraw`; test/dashboard-inbox-panel.test.mjs:439 calls `panelFilter`). The same client defines `TH_TITLES` (thread's state value) on window as a getter over `threadState.TH_TITLES`, a kit-1110 carry-over too (test/dashboard-threads-sidebar.test.mjs:155 reads it in the page). And data's client defines `HERE` (data's state value, the page's `let`) on window as a getter and setter over `dataState.HERE`, a kit-1110 carry-over (test/dashboard-tab-bars.test.mjs:210 reads it in the page).
+
 ### `apps/dashboard/src/views/viewer/index.tsx`
 
 The viewer view (index.html at 8ea96ace). Its 23 functions other views call:
