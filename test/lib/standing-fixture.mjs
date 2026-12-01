@@ -2,14 +2,17 @@
 // feature, risk normal tickets on their own branches, review records, and the worker's send.
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { threadsFixture, write, review } from './kit.mjs';
+import { threadsFixture, write } from './kit.mjs';
 
 export const TDIR = (wt, id) => path.join(wt, 'docs/devteam/project/tickets', id);
 export const PLAN = '# plan\n\n## TL;DR\n\n- add the page and its test\n\n## Tasks\n\n- T1 page\n';
 export const finding = (sev, disp) => `| F1 | ${sev} | spec §2 | spec.md | defect: the edge is missing | ${disp} |\n`;
 export const NO_PANE = 'no-such-session:0';
 // the spec and plan reviewer's word that it found no one-way door the ticket doesn't list (quality.md §3)
-export const DOORS = "- One-way doors: none beyond the ticket's\n\n";
+export const DOORS = "- One-way doors: none beyond the ticket's\n";
+// a review record in the kit's format (quality.md §3): its title, Reviewer and Date lines, the door
+// line, any more lines there (meta), the findings table with its rows (body), notes, the verdict
+export const recordText = ({ title = '# Spec review, pass 1', reviewer = 'reviewer-a', doors = DOORS, meta = '', body = '', notes = '', verdict = 'APPROVE', at }) => `${title}\n\n- Reviewer: ${reviewer}\n- Date: 2026-12-01\n${doors}${meta}\n| Id | Severity | Rule | Where | Finding | Disposition |\n|---|---|---|---|---|---|\n${body}\n${notes ? `## Notes\n\n${notes}\n` : ''}Verdict: ${verdict} ${at}\n`;
 
 export function setup(name) {
   const F = threadsFixture(name);
@@ -18,9 +21,9 @@ export function setup(name) {
   // a ticket's branch in its own worktree, and a commit there
   const branch = (id) => { const wt = path.join(F.base, `wt-${id}`); F.g(['worktree', 'add', '-q', '-b', `ticket/${id}`, wt, 'origin/main'], F.old); return wt; };
   const commit = (wt, msg) => { F.g(['add', '-A'], wt); F.g(['commit', '-qm', msg], wt); return F.g(['rev-parse', 'HEAD'], wt); };
-  // a review record of a stage at a commit: its findings (body), its verdict, lines above the verdict (extra)
-  const record = (id, wt, stage, at, { pass = 1, body = '', reviewer = 'reviewer-a', verdict = 'APPROVE', extra = '', doors = DOORS } = {}) => {
-    const text = review(reviewer, at).replace('|---|---|---|---|---|---|\n', `|---|---|---|---|---|---|\n${body}`).replace('Verdict: APPROVE', `${doors}${extra}Verdict: ${verdict}`);
+  // a review record of a stage at a commit: its findings (body), its verdict, its notes (extra), lines under the door line (meta)
+  const record = (id, wt, stage, at, { pass = 1, body = '', reviewer = 'reviewer-a', verdict = 'APPROVE', extra = '', meta = '', doors = DOORS } = {}) => {
+    const text = recordText({ title: `# ${stage[0].toUpperCase()}${stage.slice(1)} review, pass ${pass}`, reviewer, doors, meta, body, notes: extra, verdict, at });
     write(path.join(TDIR(wt, id), `reviews/${stage}-${pass}.md`), text);
     commit(wt, `${id}: ${stage} review ${pass}`);
   };

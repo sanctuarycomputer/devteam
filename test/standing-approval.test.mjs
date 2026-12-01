@@ -88,16 +88,17 @@ test('each guard leaves the request for the supervisor, and one failed check lea
       ['web-12-door', { one_way_doors: ['drops the old table'] }, {}, null, /one-way doors/],
       ['web-13-contract', { contracts: { provides: ['page-api'] } }, {}, null, /contract/],
       ['web-14-finding', {}, { body: finding('Important', '') }, null, /raised F1 \(Important\)/],
-      ['web-34-bold', {}, { body: finding('**Important**', '') }, null, /raised F1 \(\*\*Important\*\*\)/],
+      ['web-34-bold', {}, { body: finding('**Important**', '') }, null, /line \d+ rates F1 "\*\*Important\*\*"/],
       ['web-33-no-door-line', {}, { doors: '' }, null, /spec-1\.md has no "- One-way doors: none beyond the ticket's" line/],
       ['web-15-stale', {}, { stale: true }, null, /does not hold/],
       ['web-16-unsure', { size: 'M' }, {}, null, /uncertainty high/],
       ['web-17-changes', {}, { verdict: 'CHANGES', body: finding('Minor', '') }, null, /spec-1\.md is no named APPROVE/],
-      ['web-18-unnamed', {}, { reviewer: '<name>' }, null, /spec-1\.md is no named APPROVE/],
+      // a template's "<name>" left in: read as HTML, so the record is not in the format
+      ['web-18-unnamed', {}, { reviewer: '<name>' }, null, /spec-1\.md is not in the kit's review format .*: line 3 holds HTML/],
       ['web-19-held', {}, {}, (id) => S.F.sup(['ticket', 'hold', id, '--reason', 'waits on the vendor', '--for', 'external:the-vendor', '--until', new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10)]), /superseded, merged or held/],
       ['web-20-superseded', { superseded_by: 'web-11-high' }, {}, null, /superseded, merged or held/],
       ['web-21-trial', {}, {}, (id) => S.F.hand('supervisor', { type: 'act', class: 'improvement-trial', what: `lighter review depth: ${id}`, refs: [id], reversible: true, id: `a-${S.stamp()}-supervisor` }, 60000), /a trial's ticket/],
-      ['web-22-cites-door', {}, { extra: door }, null, /cites a one-way door/],
+      ['web-22-cites-door', {}, { extra: door }, null, /spec-1\.md is not in the kit's review format .*: line \d+ names "door" outside the findings table/],
       ['web-23-unreviewed', {}, { none: true }, null, /no spec review/],
       ['web-24-page', {}, {}, null, /owner review page/],
       ['web-25-blocked', {}, {}, (id) => S.send(id, 'blocked on the vendor key', 'blocked'), /its blocked message m-\S+ is open/],
@@ -340,6 +341,8 @@ test("send keeps a request the kit can approve out of the supervisor's pane, and
     assert.match(w.out(), new RegExp(quiet.id), `wait reports the request the kit left: ${w.out()}${w.err()}`);
     // and when it returns it names the standing approval it logged, so the supervisor hears of it without reading the log
     assert.match(w.out(), new RegExp(`standing approvals logged while waiting .*${id} approve-spec a-\\S+ \\(re ${sent.id}\\)`), w.out());
+    // and named it on stderr when it logged it, so a wait its caller kills has said it too
+    assert.match(w.err(), new RegExp(`standing approval logged: ${id} approve-spec a-\\S+ \\(re ${sent.id}\\)`), w.err());
     assert.equal(S.acts(later, 'approve-spec').length, 0);
   } finally { w.kill(); }
   // the wait returned when it reported that request, and took its mark with it

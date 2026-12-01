@@ -2382,7 +2382,7 @@
             "x-tip": "The link entry this act replaced."
           },
           "standing": {
-            "description": "On an approve-spec or approve-plan act: true when the kit logged it as the supervisor's standing approval (standing-approvals, from wait), on a risk normal ticket with no one-way door and no contract whose latest review of that stage approves at the head and raised no Critical or Important finding (quality.md §3). Absent on the supervisor's own approval.",
+            "description": "On an approve-spec or approve-plan act: true when the kit logged it as the supervisor's standing approval (standing-approvals, from wait), on a risk normal ticket with no one-way door and no contract whose records of that stage are whole in the kit's review format, the latest approving at the head with only Minor or Suggestion findings and every earlier Critical or Important one fixed (quality.md §3). Absent on the supervisor's own approval.",
             "type": "boolean",
             "const": true,
             "x-tip": "The kit approved it under the supervisor's standing approval."
