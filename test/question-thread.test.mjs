@@ -32,6 +32,7 @@ const LONG = (n) => `Choice ${n}: ${'a longer way to say what this choice does, 
 //   qD  a one-way door with no default; no thread yet
 //   q8  eight long choices
 //   qG  a goal approval on goal GA; qM a goal-met on goal GM; qR a review of a committed page; qS a secret to post
+//   qL  qA's three choices under a context of 40 lines (A7b)
 function fixture(root, env) {
   const dt = (args, role = 'supervisor') => {
     const r = spawnSync(process.execPath, [path.join(root, 'docs/devteam/scripts/devteam.mjs'), ...args], { cwd: root, env: role ? { ...env, DEVTEAM_ROLE: role } : env, encoding: 'utf8' });
@@ -62,10 +63,11 @@ function fixture(root, env) {
   const qM = dt(['ask', '--class', 'goal-met', '--goal', GM, '--recommendation', 'yes']);
   const qR = dt(['ask', '--kind', 'review', '--question', 'Does the page look right?', '--ref', 'main', '--page', 'review/page.html', ...RATE]);
   const qS = dt(['ask', '--kind', 'owner-action', '--question', 'Post the API key', '--secrets', JSON.stringify([{ name: 'KEY', sink: 'file:secrets/key.txt' }]), ...RATE]);
+  const qL = dt(['ask', '--question', 'Which processor, read in full?', '--context', Array.from({ length: 40 }, (_, k) => `Context line ${k + 1} of 40.`).join('\n'), '--choices', JSON.stringify([{ label: 'Stripe', detail: 'The one we know.' }, { label: 'Adyen', detail: 'Cheaper at volume.' }, { label: 'Mollie', detail: 'Strong in the EU.' }]), '--recommendation', 'Stripe', '--confidence', '0.8', '--default', 'Stripe', '--evidence', o, '--goal', G, ...RATE]);
   const Tq = own(['thread', 'new', 'Why Stripe over Adyen?', '--subject', JSON.stringify({ kind: 'item', ref: `question:${qA}` })]);
   dt(['thread', 'reply', Tq, 'Stripe is the one the team knows.']);
   const To = own(['thread', 'new', 'Is the build green?']);
-  return { o, G, GA, GM, qA, qD, q8, qG, qM, qR, qS, Tq, To, dt, own };
+  return { o, G, GA, GM, qA, qD, q8, qG, qM, qR, qS, qL, Tq, To, dt, own };
 }
 
 // The page's script first (its 10 s poll left as it is, so a card is not redrawn under a press): every POST to /api/ kept (url, body) in window.__posts; while
@@ -192,6 +194,25 @@ test('question view: its context open at the top, the whole answer pinned at the
     await p.ev(`document.getElementById('th-body').scrollTop = 1e6; ${card(fx.q8)}.querySelector('.qv-body').scrollTop = 1e6; void 0`);
     const ans2 = await p.ev(rectOf(`#q-${fx.q8} button[data-answer]`));
     assert.ok(ans2.top >= body.top && ans2.bottom <= body.bottom + 1, 'Answer still in view, scrolled');
+  });
+  await t.test('A7b a long context and its answer at 390×700: the context\'s last line reachable by scrolling, Answer in view', async () => {
+    await P.size(390, 700);
+    await fresh(P, fx.qL);
+    const body = await p.ev(rectOf('#th-body'));
+    const seen = (r) => !!r && r.top >= body.top && r.bottom <= body.bottom + 1;
+    // the context's last line, as a box (a text node of its own: qblock puts a <br> between lines)
+    const last = `(() => { const c = ${card(fx.qL)}?.querySelector('.qv-ctx .ctx'); if (!c) return null; const w = document.createTreeWalker(c, NodeFilter.SHOW_TEXT); for (let n; (n = w.nextNode());) if (n.textContent.trim() === 'Context line 40 of 40.') { const g = document.createRange(); g.selectNodeContents(n); const r = g.getBoundingClientRect(); return { top: r.top, bottom: r.bottom }; } return null; })()`;
+    const frame = 'new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))';
+    const bar0 = await p.ev(rectOf(`#q-${fx.qL} .qv-bar`)), last0 = await p.ev(last);
+    assert.ok(bar0 && last0 && last0.bottom > Math.min(bar0.top, body.bottom),`the last line (${JSON.stringify(last0)}) starts out of sight, under or past the answer (${JSON.stringify(bar0)})`);
+    const ans = await p.ev(rectOf(`#q-${fx.qL} button[data-answer]`));
+    assert.ok(seen(ans), `Answer in view at the top (${JSON.stringify(ans)}, the panel ${JSON.stringify(body)})`);
+    await p.ev(`document.getElementById('th-body').scrollTop = 1e6; void 0`);
+    await p.ev(frame);
+    const bar = await p.ev(rectOf(`#q-${fx.qL} .qv-bar`)), end = await p.ev(last);
+    assert.ok(end && end.top >= body.top && end.bottom <= bar.top + 1, `the last line (${JSON.stringify(end)}) shown above the answer (${JSON.stringify(bar)}), scrolled`);
+    const ans2 = await p.ev(rectOf(`#q-${fx.qL} button[data-answer]`));
+    assert.ok(seen(ans2), `Answer still in view while it is (${JSON.stringify(ans2)})`);
   });
 });
 

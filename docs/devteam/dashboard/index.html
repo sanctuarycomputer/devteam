@@ -1505,6 +1505,16 @@ html.th-term #th-pane { flex: 1; min-height: 0; display: flex; flex-direction: c
 .choice .qv-why { color: var(--fg-2); font-size: 12.5px; margin-top: 2px; }
 .qv-door { margin: 4px 0 8px; padding: 4px 10px; border-left: 2px solid var(--line-2); font-size: 12.5px; color: var(--fg-2); }
 .qv-door b { color: var(--fg); font-weight: 600; }
+/* pinned only in the panel's open view (.qv-open, feedDraw): #th-body a flex column and a size container, the open
+   card filling it, its answer stuck at the foot at most 60% of the panel, the middle scrolling inside; a thread's or
+   a peek's copy flows as before */
+#th-body:has(> #th-inbox:not([hidden]) > #questions > .qv-open:not([hidden])) { display: flex; flex-direction: column; container-type: size; }
+#th-body:has(> #th-inbox:not([hidden]) > #questions > .qv-open:not([hidden])) > #th-inbox,
+#th-inbox > #questions:has(> .qv-open:not([hidden])) { flex: 1 0 auto; display: flex; flex-direction: column; }
+#questions > .qv-open { flex: 1 0 auto; display: flex; flex-direction: column; }
+.qv-open > .qv-ctx { margin-bottom: 12px; }
+.qv-open > .qv-bar { position: sticky; bottom: 0; z-index: 1; max-height: 60cqh; margin-top: auto; }
+.qv-open > .qv-bar > .qv-body { overflow-y: auto; min-height: 0; }
 /* the standing rule inside the note box's bottom row, before the send key's hint: one line, cut with an ellipsis */
 .cbox > .cbar > .rulebox { flex: 0 1 auto; min-width: 0; margin: 0; align-items: center; gap: 6px; font-size: 12px; }
 .cbox > .cbar > .rulebox input { flex: none; margin: 0; }
@@ -12607,6 +12617,8 @@ function feedDraw(view = false) {
   const none = $('qt-none');
   if (none) none.hidden = !!FEED.open || rows.length > 0;
   for (const box of [$('questions'), $('answered')]) for (const c of box?.children || []) c.hidden = c.id !== FEED.open;
+  // the open question's view (kit-715): its answer pinned at the panel's foot (qt-question-css); no other card
+  for (const c of $('questions')?.children || []) c.classList.toggle('qv-open', c.id === FEED.open && c.id.startsWith('q-'));
 }
 // An open question's own card title, as its row has it.
 const feedQTitle = (el) => { const q = (FEED.d?.questions || []).find((x) => `q-${x.id}` === el); return q ? qplain(q.question, q.links) : ''; };
