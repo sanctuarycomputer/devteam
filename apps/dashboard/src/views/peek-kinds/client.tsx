@@ -3,9 +3,12 @@
 // two peek-kinds globals, openGoal and openQuestion, each the binding peek-kinds' own modules use. It defines the page's
 // GOAL_PEEK, GOAL_PEEK_SECTIONS and LINEAGE_FLIGHT on window as getters over the modules' consts, whose setters throw as
 // assigning to index.html's const does, and MERMAID over files.ts's let through MERMAID_SLOT (spec, Globals and values).
-// expose() registers nothing on the server, and the guarded block doesn't run there. PeekKindsClient renders nothing.
+// expose() registers nothing on the server, and the guarded block doesn't run there. PeekKindsClient renders nothing;
+// its one effect runs bootFilePeek() once, behind this module's flag, so a remount (development's double effect) adds no
+// second listener.
+import { useEffect } from 'react';
 import { expose } from '../../shared/compat';
-import { MERMAID_SLOT } from './files';
+import { MERMAID_SLOT, bootFilePeek } from './files';
 import { GOAL_PEEK, GOAL_PEEK_SECTIONS } from './goal-peek';
 import { openGoal } from './goals';
 import { LINEAGE_FLIGHT } from './lineage';
@@ -23,6 +26,13 @@ if (typeof window !== 'undefined') {
   Object.defineProperty(window, 'MERMAID', { get: () => MERMAID_SLOT.get(), set: (v: Loose) => { MERMAID_SLOT.set(v); }, configurable: false });
 }
 
+let booted = false; // bootFilePeek() has run
+
 export default function PeekKindsClient(): null {
+  useEffect(() => {
+    if (booted) return;
+    booted = true;
+    bootFilePeek();
+  }, []);
   return null;
 }
