@@ -39,7 +39,7 @@ const FILE_VIEWS = ['rendered', 'raw'];
 function fileView(params: Loose) {
   const v = params.get('view');
   if (FILE_VIEWS.includes(v)) return v;
-  try { const m = localStorage.getItem('devteam.mdview'); if (FILE_VIEWS.includes(m)) return m; } catch {}
+  try { const m: Loose = localStorage.getItem('devteam.mdview'); if (FILE_VIEWS.includes(m)) return m; } catch {}
   return 'rendered';
 }
 // the file head on screen with its view set to v, written last (any other view dropped)
