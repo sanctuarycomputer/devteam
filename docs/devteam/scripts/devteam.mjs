@@ -3314,7 +3314,7 @@ function questionView(q) {
     question: q.question, context: q.context ?? '', options: q.options ?? [], choices: q.choices ?? [], links: q.links ?? [], goal: q.goal ?? null, change: isObj(q.change) && Array.isArray(q.change.order) ? null : q.change ?? null, ...(isObj(q.change) && Array.isArray(q.change.order) ? { order: q.change.order } : {}), met: q.met ?? null, rule_scope: q.rule_scope ?? null, recommendation: q.recommendation ?? '', confidence: q.confidence ?? null,
     default: q.default ?? null, deadline: q.deadline ?? null, blocks: q.blocks ?? [], stake: ratingOf(q.stake), urgency: ratingOf(q.urgency), settles: Array.isArray(q.settles) ? q.settles.filter((x) => typeof x === 'string') : [], settles_if: typeof q.settles_if === 'string' ? q.settles_if : null, settles_label: [...(q.choices ?? []).map((c) => c?.label), ...(q.options ?? [])].find((l) => sameAnswer(l, q.settles_if)) ?? null, rating_history: ratingHistory(q), approves: q.approves ?? [], evidence: q.evidence ?? [], note: q.note ?? null, new_because: q.new_because ?? null, no_default: q.no_default ?? null, why_asked: q.why_asked ?? null,
     secrets: (q.secrets ?? []).map((x) => ({ ...x, to: sinkWords(x.sink), sink_type: SINK_RE.exec(x.sink ?? '')?.[1] ?? null, warning: sinkWarning(x.sink), ...(x.from !== undefined ? { from_words: sourceWords(x), from_repo: SOURCE_RE.exec(x.from)?.[1] ?? null } : {}) })), secrets_posted: q.updates.filter((u) => u.secrets_posted !== undefined && writerClass(u.by) === 'owner').pop()?.secrets_posted ?? [],
-    ...((q.secrets ?? []).some((x) => x.from !== undefined) ? { from_grant: (() => { const done = q.updates.filter((u) => u.secrets_posted !== undefined && writerClass(u.by) === 'owner').pop()?.secrets_posted ?? []; return copyGrant(q.id, (q.secrets ?? []).filter((x) => !done.some((p) => p.name === x.name))); })() } : {}),
+    ...((q.secrets ?? []).some((x) => x.from !== undefined) ? { from_grant: (() => { const done = q.updates.filter((u) => u.secrets_posted !== undefined && writerClass(u.by) === 'owner').pop()?.secrets_posted ?? []; const open = (q.secrets ?? []).filter((x) => !done.some((p) => p.name === x.name)); return open.some((x) => x.from !== undefined) ? copyGrant(q.id, open) : undefined; })() } : {}),
     status, answer, answered_by: answeredBy, answered_at: answeredAt, matched, hash, rewritten,
     // which of the box's people answered (kit-252): only a well-formed one (personOk), else nobody named
     answered_person: ans && personOk(ans.person) ? { id: ans.person.id, name: ans.person.name } : null,
@@ -16638,10 +16638,11 @@ function readSecretSource(x) {
     if (show.status !== 0) throw new Error(`${s.repo}'s bin/rails credentials:show failed (${show.error?.code ?? `exit ${show.status}`})`);
     // the keys go in the environment as JSON, never as arguments (a key is no option to ruby), and it
     // runs in the source repo, so a ruby that repo pins (a mise or rbenv shim) is the one that runs
-    const dig = spawnSync('ruby', ['-ryaml', '-rdate', '-rjson', '-e', 'd = YAML.safe_load($stdin.read, permitted_classes: [Date, Time, Symbol], aliases: true) || {}; v = d.is_a?(Hash) ? d.dig(*JSON.parse(ENV.fetch("DEVTEAM_SECRET_KEYS"))) : nil; exit 3 if v.nil?; exit 4 if v.is_a?(Hash) || v.is_a?(Array); exit 5 unless v.is_a?(String); print v', '--'], { cwd: root, input: show.stdout, encoding: 'utf8', env: { ...env, DEVTEAM_SECRET_KEYS: JSON.stringify(s.keys) }, timeout: 120000, killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024 });
+    const dig = spawnSync('ruby', ['-ryaml', '-rdate', '-rjson', '-e', 'd = YAML.safe_load($stdin.read, permitted_classes: [Date, Time, Symbol], aliases: true) || {}; v = d.is_a?(Hash) ? d.dig(*JSON.parse(ENV.fetch("DEVTEAM_SECRET_KEYS"))) : nil; exit 3 if v.nil?; exit 4 if v.is_a?(Hash) || v.is_a?(Array); exit 5 unless v.is_a?(String); exit 6 unless v.dup.force_encoding(Encoding::UTF_8).valid_encoding?; print v', '--'], { cwd: root, input: show.stdout, encoding: 'utf8', env: { ...env, DEVTEAM_SECRET_KEYS: JSON.stringify(s.keys) }, timeout: 120000, killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024 });
     if (dig.status === 3) throw new Error(`${s.repo}'s ${s.env} credentials have no ${keyPathWords(s.keys)}`);
     if (dig.status === 4) throw new Error(`${s.repo}'s ${s.env} credentials hold a group at ${keyPathWords(s.keys)}, not one value; name a key inside it`);
-    if (dig.status === 5) throw new Error(`${keyPathWords(s.keys)} in ${s.repo}'s ${s.env} credentials is an unquoted number or boolean, whose written form YAML doesn't keep (0x1F, 1_000, 1e3); quote it in the store`);
+    if (dig.status === 5) throw new Error(`${keyPathWords(s.keys)} in ${s.repo}'s ${s.env} credentials is not text (an unquoted number, boolean, date or symbol, whose written form YAML doesn't keep: 0x1F, 1_000, 1e3, 2024-01-02); quote it in the store`);
+    if (dig.status === 6) throw new Error(`${keyPathWords(s.keys)} in ${s.repo}'s ${s.env} credentials holds bytes that aren't text (a !binary value); copy it by hand with a file: sink`);
     if (dig.status !== 0) throw new Error(`reading ${keyPathWords(s.keys)} from ${s.repo}'s credentials failed (${dig.error?.code ?? `exit ${dig.status}`})`);
     if (!dig.stdout) throw new Error(`${keyPathWords(s.keys)} in ${s.repo}'s ${s.env} credentials is empty`);
     return Buffer.from(dig.stdout, 'utf8');
@@ -16665,6 +16666,9 @@ function readSecretSource(x) {
     // its written form by now (0x1F, 1_000, 1e3, digits past 2^53), so it is refused, never guessed
     if (typeof v !== 'string') throw new Error(`${keyPathWords(s.keys)} in ${s.repo}'s ${s.file} is an unquoted number or boolean, whose written form isn't kept; quote it in the store`);
     if (v === '') throw new Error(`${keyPathWords(s.keys)} in ${s.repo}'s ${s.file} is empty`);
+    // sops writes each byte of a !!binary value that isn't text as U+FFFD, the same type as text: such a
+    // value can't be copied whole, so any U+FFFD is refused rather than copied altered
+    if (v.includes('\ufffd')) throw new Error(`${keyPathWords(s.keys)} in ${s.repo}'s ${s.file} holds bytes that aren't text (a !!binary value, or U+FFFD); copy it by hand with a file: sink`);
     return Buffer.from(v, 'utf8');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
@@ -17022,7 +17026,7 @@ function confirmCopies(id, named) {
   try {
     // nothing in a name, folder or command can move the cursor or reorder what the owner reads
     const plain = (t) => t.replace(new RegExp(HIDDEN_CHARS.source, 'g'), '?');
-    fs.writeSync(fd, `${named.map((x) => plain(`${x.name}: copy from ${sourceWords(x)}\n  to ${sinkWords(x.sink)}`)).join('\n')}\nCopy ${named.length > 1 ? 'these' : 'it'}? Type yes: `);
+    fs.writeSync(fd, `${named.map((x) => `${plain(`${x.name}: copy from ${sourceWords(x)}`)}\n  to ${plain(sinkWords(x.sink))}`).join('\n')}\nCopy ${named.length > 1 ? 'these' : 'it'}? Type yes: `);
     const buf = Buffer.alloc(1);
     let line = '';
     while (fs.readSync(fd, buf, 0, 1, null) && buf[0] !== 10 && buf[0] !== 13 && line.length < 16) line += String.fromCharCode(buf[0]);
@@ -17033,7 +17037,7 @@ const MAX_SECRETS = 20;
 function cmdSecret() {
   const [sub, id] = positional;
   if (sub === 'sinks') return out('rails-credentials:<env|default>:<key.path>   sops:<file>:<key.path>   file:<gitignored path>   stdin:<command> <args…> (allowed in settings.secret_commands)\nfrom (copied by the owner from another repo on this machine): repo:<id>:rails-credentials:<env|default>:<key path>   repo:<id>:sops:<file>:<key path>   (key path: a.b, or ["localhost:3000","notion","token"])');
-  if (sub !== 'post' || !id) die('usage: secret post <qid> [--file NAME=path …] [--json] [--from-sources]   (owner: post a question\'s secrets; --json reads {"NAME": "value" | {"b64": "…"}} on stdin; --from-sources copies the ones it names a source for)');
+  if (sub !== 'post' || !id) die('usage: secret post <qid> [--file NAME=path …] [--json] [--from-sources [--grant <digest>]]   (owner: post a question\'s secrets; --json reads {"NAME": "value" | {"b64": "…"}} on stdin; --from-sources copies the ones it names a source for, after a typed yes, or with --grant the dashboard\'s digest of what it showed)');
   const fromSources = flags['from-sources'] !== undefined;
   if (fromSources && flags['from-sources'] !== true) die('--from-sources takes no value: secret post <qid> --from-sources');
   if (fromSources && (flags.json || flags.file !== undefined)) die('--from-sources copies the secrets that name a source; post pasted ones in a run of their own');
@@ -46279,7 +46283,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   ${BROWSER_USAGE}   supervisor: the supervisor's own Chrome (Node 22+), in a tmux window beside yours, with one private profile per project under ~/.devteam/browser/; profiles lists them as JSON, and forget removes one (every site in it signed out); a password or one-time code goes in on stdin, never as an argument (other local users can read a command line): browser type <ref> --stdin
   preview start <name>            run a kit-started preview again, on its name and port
   ask --question q [--kind k] [--class c] [--reasons r…] [--recommendation r] [--confidence 0-1] [--default d [--deadline 15m|2h|<time> (incident-fix)] | --no-default "<why silence can't be a yes>"] [--owner-said "<the owner's words, verbatim>"] [--choices '[{"label","detail","effect"}…]' | --options "a" "b"… (each choice its own value, or one JSON array)] [--rule-scope s] [--goal g-… (goal-approval, goal-met: the kit writes a goal-met question)] [--links '[{"title","path","ref"}|{"title","url"}|{"title","link"}…]' (link: a registry id)] [--blocks ids] [--evidence ids] [--ticket id] [--re m-…] [--note path] [--secrets '[{"name","kind":"string|file","sink"[,"from":"repo:<id>:rails-credentials|sops:…"]}…]' (owner-action; from: the owner grants a copy of a text value from another repo's store, quoted in it; secret sinks)]
-  secret post <qid> [--file NAME=path] [--json] [--from-sources]         owner: post a question's secrets straight to their sinks; never logged (secret sinks lists them; --from-sources copies those named from another repo's store)
+  secret post <qid> [--file NAME=path] [--json] [--from-sources [--grant <digest>]]   owner: post a question's secrets straight to their sinks; never logged (secret sinks lists them; --from-sources copies those named from another repo's store, after a typed yes or with the dashboard's --grant)
   ask --kind review --page <repo path> --ref <branch|sha> [--data <repo path>] [--result-schema <repo path>] [--allow-partial] --question q [--context c] [--class c] [--reasons r…] [--ticket id] [--blocks ids] [--re m-…]
                                   supervisor: an agent-drawn page for rows the owner decides; pins page, data and result schema to a commit and their sha256s
   review check <page.html> [--data d.json] [--result-schema s.json] [--json]   anyone: the static checks ask runs, with line numbers

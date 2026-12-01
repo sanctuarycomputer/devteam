@@ -50,13 +50,13 @@ cat config/plain-credentials.yml
   fs.chmodSync(path.join(store, 'bin/rails'), 0o755);
   write(path.join(store, 'config/credentials.yml.enc'), 'ciphertext stand-in\n');
   write(path.join(store, 'config/master.key'), 'stand-in key\n');
-  write(path.join(store, 'config/plain-credentials.yml'), `"localhost:3000":\n  notion:\n    token: ${VALUE}\n  group:\n    a: 1\nplain:\n  key: other-value-1\n  pem: |\n    tok-a\n  port: 0x1F\n`);
+  write(path.join(store, 'config/plain-credentials.yml'), `"localhost:3000":\n  notion:\n    token: ${VALUE}\n  group:\n    a: 1\nplain:\n  key: other-value-1\n  pem: |\n    tok-a\n  port: 0x1F\n  when: 2024-01-02\n  bin: !binary |\n    /wD+YWJj\n`);
   write(path.join(store, '.gitignore'), 'config/master.key\nconfig/plain-*.yml\n');
   F.g(['add', '-A'], store);
   F.g(['commit', '-qm', 'store'], store);
   const as = (role = {}) => ({ HOME: home, RAILS_MASTER_KEY: 'this-shell-key-for-another-repo', GH_TOKEN: 'owner-gh-token-1', AWS_SECRET_ACCESS_KEY: 'owner-aws-1', BUNDLE_GITHUB__COM: 'x-access-token:owner-1', MISE_GITHUB_TOKEN: 'owner-mise-1', GEM_HOST_API_KEY: 'owner-gem-1', ...role });
   const SUP = as({ DEVTEAM_ROLE: 'supervisor' });
-  const ask = (secrets, role = SUP) => F.run(F.old, ['ask', '--kind', 'owner-action', '--question', 'Copy the Notion key', '--secrets', JSON.stringify(secrets)], role);
+  const ask = (secrets, role = SUP, question = 'Copy the Notion key') => F.run(F.old, ['ask', '--kind', 'owner-action', '--question', question, '--secrets', JSON.stringify(secrets)], role);
   // everything the fleet wrote: the log, run/, and what the commands printed
   const leaked = (...outs) => {
     const hits = [];
@@ -132,7 +132,7 @@ test('ask checks a from source: its shape, its repo, the supervisor, and never t
 
 test('secret post --from-sources copies a Rails key with colons in its path, and the log keeps only names', () => {
   needRuby();
-  const { F, store, as, ask, leaked, grantOf, copy } = setup('secret-from-rails');
+  const { F, store, as, SUP, ask, leaked, grantOf, copy } = setup('secret-from-rails');
   try {
     const from = `repo:keystore:rails-credentials:default:${TOKEN_PATH}`;
     const asked = ask([{ name: 'NOTION_TOKEN', sink: 'file:config/dev.key', from }]);
@@ -149,6 +149,15 @@ test('secret post --from-sources copies a Rails key with colons in its path, and
     assert.notEqual(wrong.status, 0);
     assert.match(wrong.err, /not what the page showed/);
     assert.match(grantOf(q), /^[0-9a-f]{64}$/);
+    // a second question with the same name, source and sink: the first one's grant is not its own
+    const asked2 = ask([{ name: 'NOTION_TOKEN', sink: 'file:config/dev.key', from }], SUP, 'Copy the Notion key again');
+    assert.equal(asked2.status, 0, asked2.err);
+    const q2 = asked2.out.trim().split('\n').pop();
+    assert.notEqual(grantOf(q2), grantOf(q));
+    const other = F.run(F.old, ['secret', 'post', q2, '--from-sources', '--grant', grantOf(q)], as());
+    assert.notEqual(other.status, 0);
+    assert.match(other.err, /not what the page showed/);
+    assert.notEqual(fs.readFileSync(path.join(F.old, 'config/dev.key'), 'utf8'), VALUE);
     const r = copy(q);
     assert.equal(r.status, 0, r.err || r.out);
     assert.match(r.out, /posted NOTION_TOKEN; .* is answered/);
@@ -171,6 +180,8 @@ test('a copy that cannot read posts nothing and prints no value', () => {
       { name: 'GROUP', sink: 'file:config/dev.key', from: 'repo:keystore:rails-credentials:default:["localhost:3000","group"]' },
       { name: 'MISSING', sink: 'file:config/dev.key', from: 'repo:keystore:rails-credentials:default:plain.nothing' },
       { name: 'PORT', sink: 'file:config/dev.key', from: 'repo:keystore:rails-credentials:default:plain.port' },
+      { name: 'WHEN', sink: 'file:config/dev.key', from: 'repo:keystore:rails-credentials:default:plain.when' },
+      { name: 'BIN', sink: 'file:config/dev.key', from: 'repo:keystore:rails-credentials:default:plain.bin' },
     ]).out.trim().split('\n').pop();
     assert.match(q, /^q-/);
     const r = copy(q);
@@ -178,7 +189,9 @@ test('a copy that cannot read posts nothing and prints no value', () => {
     assert.match(r.err, /nothing was posted/);
     assert.match(r.err, /no plain\.nothing/);
     assert.match(r.err, /a group at \["localhost:3000","group"\]/);
-    assert.match(r.err, /plain\.port in keystore's default credentials is an unquoted number or boolean.*quote it in the store/);
+    assert.match(r.err, /plain\.port in keystore's default credentials is not text .*quote it in the store/);
+    assert.match(r.err, /plain\.when in keystore's default credentials is not text/);
+    assert.match(r.err, /plain\.bin in keystore's default credentials holds bytes that aren't text/);
     assert.notEqual(fs.readFileSync(path.join(F.old, 'config/dev.key'), 'utf8'), VALUE);
     assert.deepEqual(leaked(r.out, r.err), []);
     // a paste-only question has nothing to copy
@@ -194,7 +207,7 @@ test('secret post --from-sources copies from a SOPS store at the source repo\'s 
     const id = out.match(/AGE-SECRET-KEY-1[0-9A-Z]+/)[0];
     const pub = out.match(/age1[a-z0-9]+/)[0];
     const file = path.join(store, 'secrets/keys.enc.yaml');
-    write(file, `"localhost:3000":\n  notion:\n    token: ${VALUE}\nnumbers:\n  big19: 1234567890123456789\n  hex: 0x1F\n  quoted19: "1234567890123456789"\npem: |\n  tok-a\nends:\n  one: "abc\\n"\n  two: "abc\\n\\n"\n  crlf: "abc\\r\\n"\n`);
+    write(file, `"localhost:3000":\n  notion:\n    token: ${VALUE}\nnumbers:\n  big19: 1234567890123456789\n  hex: 0x1F\n  quoted19: "1234567890123456789"\npem: |\n  tok-a\nends:\n  one: "abc\\n"\n  two: "abc\\n\\n"\n  crlf: "abc\\r\\n"\nbin: !!binary /wD+YWJj\n`);
     const e = spawnSync('sops', ['-e', '-i', '--age', pub, file], { encoding: 'utf8', cwd: store });
     assert.equal(e.status, 0, e.stderr);
     F.g(['add', '-A'], store);
@@ -223,6 +236,11 @@ test('secret post --from-sources copies from a SOPS store at the source repo\'s 
       assert.equal(fs.readFileSync(path.join(F.old, 'config/dev.key'), 'utf8'), want, key);
     }
     // an unquoted number has lost its written form: refused, never guessed
+    const ba = ask([{ name: 'BINARY', sink: 'file:config/dev.key', from: 'repo:keystore:sops:secrets/keys.enc.yaml:bin' }]);
+    assert.equal(ba.status, 0, ba.err);
+    const bc = copy(ba.out.trim().split('\n').pop(), { SOPS_AGE_KEY: id });
+    assert.notEqual(bc.status, 0);
+    assert.match(bc.err, /holds bytes that aren't text/);
     for (const key of ['big19', 'hex']) {
       const a = ask([{ name: `NUMBER_${key.toUpperCase()}`, sink: 'file:config/dev.key', from: `repo:keystore:sops:secrets/keys.enc.yaml:numbers.${key}` }]);
       assert.equal(a.status, 0, a.err);
