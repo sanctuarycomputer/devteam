@@ -236,7 +236,7 @@ test('T1: in the tree, importing every lib module alone in a fresh node process 
 test("T2: the tree is written with the load-time area applied, nothing stale, and its checks refuse nothing in it", () => {
   assert.equal(made.status, 0, made.stderr);
   assert.deepEqual(J.stale, []);
-  assert.deepEqual((J.overlay?.applied ?? []).filter((a) => a.area === 'load-time').map((a) => `${a.kind} ${a.name}`), ['rule entry', 'rule init', 'rule dispatch', 'rule setters', 'check load-time', 'check shared-state']);
+  assert.deepEqual((J.overlay?.applied ?? []).filter((a) => a.area === 'load-time').map((a) => `${a.kind} ${a.name}`), ['rule entry', 'rule guard', 'rule init', 'rule dispatch', 'rule setters', 'rule restart-check', 'check load-time', 'check shared-state', 'file docs/devteam/scripts/cli.mjs']);
 });
 
 test('T3: the report lists each load-time statement --count finds moved into init() in lib/state.mjs, and the dispatch into dispatch()', () => {
@@ -254,8 +254,11 @@ test('T3: the report lists each load-time statement --count finds moved into ini
   const itemOf = (l) => S.statements.find((s) => norm(S.lines[s.line - 1]).startsWith(norm(l.slice(0, 40))))?.item;
   const dispatch = read(`${LIB}/dispatch.mjs`).split('export function dispatch() {')[1] ?? '';
   const left = [];
+  // the Node check and the re-exec guard go to the entry, files/cli.mjs (kit-892's guard rule), not init()
+  const toEntry = new Map([[norm("if (Number(process.versions.node.split('.')[0]) < 18) {"), 'the Node check'], ['{', 'the re-exec guard']]);
   for (const { m, l } of stmts) {
     const want = norm(l.slice(0, 40));
+    if (m === 'base' && toEntry.has(norm(l))) { if (!site('guard').includes(`${LIB}/base.mjs (head) ${toEntry.get(norm(l))} -> the entry (files/cli.mjs)`)) left.push(`${m}: ${l} (not listed as moved to the entry)`); continue; }
     if (m === 'dispatch') { if (!norm(dispatch).includes(want)) left.push(`${m}: ${l} (not in dispatch())`); continue; }
     // an assignment to another module's let reads through its setter there (T5)
     const set = want.replace(/^([\w$]+) = /, (x, n) => `set${n[0].toUpperCase()}${n.slice(1)}((`);
