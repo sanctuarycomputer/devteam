@@ -548,6 +548,9 @@ test('ask about this: the question\'s own thread in the panel, Back to the answe
     const gone = 'q-20260101-000000000-supervisor';
     await at(`#overview?th=inbox&i=${gone}`);
     await soon(`!/[?&]i=/.test(location.hash) && new URLSearchParams(location.hash.split('?')[1]).get('p') === 'q/${gone}'`, 'i replaced by p=q/<id>');
+    // stamped as a cold p head is (dashboard-shell §7): its page the head without p, depth 1, so closing the peek can leave it
+    const st = await p.ev('history.state');
+    assert.deepEqual([typeof st?.page === 'string' && !/[?&]p=/.test(st.page), st?.depth, st?.openedHere], [true, 1, false], `the entry stamped as a cold peek: ${JSON.stringify(st)}`);
   });
   // last of all: it answers qA. A question answered elsewhere while its view is open: the view closes, i becomes its peek
   await t.test('D11 the question answered elsewhere: its view closes and i becomes p=q/<id>', async () => {

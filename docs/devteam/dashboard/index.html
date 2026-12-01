@@ -11941,12 +11941,20 @@ function thDecide() {
   // that record's peek, p=lesson/<id> for a k-…, else p=q/<id> (dashboard-shell@5); a question whose answer is posting
   // here (ANSWERED) keeps it, so a refusal shows its view again
   if (s.i !== undefined && s.th !== 'inbox' && s.th !== 'questions') delete s.i;
+  let peek = false;
   if (s.i !== undefined && thReady() && FEED.d && !inboxCardOf(s.i) && !ANSWERED.has(s.i)) {
-    if (s.i) s.p = `${s.i.startsWith('k-') ? 'lesson' : 'q'}/${s.i}`;
+    if (s.i) { s.p = `${s.i.startsWith('k-') ? 'lesson' : 'q'}/${s.i}`; peek = true; }
     delete s.i;
   }
   const next = headFor({ page: p.page, state: s });
-  if (next !== head) thReplace(next);
+  if (next === head) return;
+  // the peek's head on a page head is stamped as a cold p head is (dashboard-shell §7: its page the head without p,
+  // depth 1, not opened here), so closing the peek leaves it for that page
+  const at = parseHead(location.hash, SHELL_ROUTES);
+  if (peek && at.link === undefined && !at.legacy) {
+    history.replaceState(stampFor({ hash: next, state: null }, HERE, true, SHELL_ROUTES), '', next);
+    HERE = history.state;
+  } else thReplace(next);
 }
 // Remembered (devteam.threads.open): th, and t with it only for a thread shown in the panel; nothing while the
 // threads are unread or the t is still being asked about. A throwing store does nothing.
