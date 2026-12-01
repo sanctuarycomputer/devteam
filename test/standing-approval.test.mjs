@@ -121,6 +121,10 @@ test('each guard leaves the request for the supervisor, and one failed check lea
   const S = setup('standing-left');
   try {
     const door = '- Goal-level door: q-20260101-000000000-supervisor covers this plan\n\n';
+    // a spec record written by hand (its findings part given), at the spec's commit
+    const own = (findings) => (id, wt) => { const at = S.F.g(['rev-parse', 'HEAD'], wt); write(path.join(TDIR(wt, id), 'reviews/spec-1.md'), `- Reviewer: reviewer-a\n\n${DOORS}${findings}\nVerdict: APPROVE ${at}\n`); S.commit(wt, `${id}: spec review`); };
+    // a clean second pass after the first
+    const again = (id, wt) => S.record(id, wt, 'spec', S.F.g(['rev-parse', 'HEAD'], wt), { pass: 2, reviewer: 'reviewer-b' });
     // [ticket, ticket fields, its spec review, what it asks first (setup), why it is left]
     const cases = [
       ['web-11-high', { risk: 'high' }, {}, null, /risk high/],
@@ -131,7 +135,7 @@ test('each guard leaves the request for the supervisor, and one failed check lea
       ['web-33-no-door-line', {}, { doors: '' }, null, /spec-1\.md has no "- One-way doors: none beyond the ticket's" line/],
       ['web-15-stale', {}, { stale: true }, null, /does not hold/],
       ['web-16-unsure', { size: 'M' }, {}, null, /uncertainty high/],
-      ['web-17-changes', {}, { verdict: 'CHANGES' }, null, /spec-1\.md is no named APPROVE/],
+      ['web-17-changes', {}, { verdict: 'CHANGES', body: finding('Minor', '') }, null, /spec-1\.md is no named APPROVE/],
       ['web-18-unnamed', {}, { reviewer: '<name>' }, null, /spec-1\.md is no named APPROVE/],
       ['web-19-held', {}, {}, (id) => S.F.sup(['ticket', 'hold', id, '--reason', 'waits on the vendor', '--for', 'external:the-vendor', '--until', new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10)]), /superseded, merged or held/],
       ['web-20-superseded', { superseded_by: 'web-11-high' }, {}, null, /superseded, merged or held/],
@@ -143,11 +147,30 @@ test('each guard leaves the request for the supervisor, and one failed check lea
       ['web-26-asked', {}, {}, (id) => S.F.sup(['ask', '--question', 'Should the page ship before the billing page?', '--ticket', id, '--recommendation', 'yes']), /the owner's question q-\S+ about it is open/],
       ['web-27-dies', {}, {}, null, /the check failed: the check died \(test, web-27-dies\)/],
       ['web-31-self', {}, { reviewer: 'web-31-self' }, null, /reviewer is the ticket itself/],
-      ['web-36-odd-id', {}, { body: '| F-1 | Important | spec §2 | spec.md | defect: the edge is missing | |\n' }, null, /a findings row the kit can't read \(id F-1\)/],
+      ['web-36-odd-id', {}, { body: '| F-1 | Important | spec §2 | spec.md | defect: the edge is missing | |\n' }, null, /spec-1\.md is not in the kit's review format \(quality\.md §3\): it has a findings row the kit can't read \(id F-1, line \d+\)/],
       // an earlier pass's dissent under an id the parser can't read, then a clean pass: still unread, so the supervisor's
-      ['web-37-earlier-odd', {}, { verdict: 'CHANGES', body: '| F-1 | Critical | spec §2 | spec.md | defect: the edge is missing | wrong |\n' }, (id, wt) => S.record(id, wt, 'spec', S.F.g(['rev-parse', 'HEAD'], wt), { pass: 2, reviewer: 'reviewer-b' }), /spec-1\.md has a findings row the kit can't read \(id F-1\)/],
+      ['web-37-earlier-odd', {}, { verdict: 'CHANGES', body: '| F-1 | Critical | spec §2 | spec.md | defect: the edge is missing | wrong |\n' }, (id, wt) => S.record(id, wt, 'spec', S.F.g(['rev-parse', 'HEAD'], wt), { pass: 2, reviewer: 'reviewer-b' }), /spec-1\.md is not in the kit's review format .*: it has a findings row the kit can't read \(id F-1, line \d+\)/],
       // a table with no Disposition column and a bold id
-      ['web-38-no-disposition', {}, { none: true }, (id, wt) => { const at = S.F.g(['rev-parse', 'HEAD'], wt); write(path.join(TDIR(wt, id), 'reviews/spec-1.md'), `- Reviewer: reviewer-a\n\n${DOORS}| Id | Severity | Finding |\n|---|---|---|\n| **F1** | Critical | defect: the edge is missing |\n\nVerdict: APPROVE ${at}\n`); S.commit(wt, `${id}: spec review`); }, /spec-1\.md has a findings row the kit can't read \(id \*\*F1\*\*\)/],
+      ['web-38-no-disposition', {}, { none: true }, own('| Id | Severity | Finding |\n|---|---|---|\n| **F1** | Critical | defect: the edge is missing |\n'), /spec-1\.md is not in the kit's review format .*: its table's header is not \| Id \| Severity/],
+      // Only the kit's own record format is read (quality.md §3); any other shape is the supervisor's, however harmless.
+      // An earlier CHANGES pass's Critical as a bullet, overruled, then a clean pass
+      ['web-91-bullet', {}, { verdict: 'CHANGES', body: finding('Minor', 'fixed'), extra: '- F1 (Critical, spec §2): the spec deletes the users table. Disposition: wrong, the reviewer misread.\n\n' }, again, /spec-1\.md is not in the kit's review format .*: line \d+ says "Critical" outside a finding row/],
+      // a numbered-list Important in an approving record, its table empty
+      ['web-92-numbered', {}, { extra: '1. **Important** (spec §2): no test for the edge.\n\n' }, null, /spec-1\.md is not in the kit's review format .*: line \d+ says "Important" outside a finding row/],
+      // a table without leading pipes (GitHub renders it), in the latest record
+      ['web-93-pipeless', {}, { none: true }, own('Id | Severity | Rule | Where | Finding | Disposition\n---|---|---|---|---|---\nF1 | Critical | spec §2 | spec.md | defect: drops data | wrong\n'), /spec-1\.md is not in the kit's review format .*: it has no findings table/],
+      // the same beside an empty canonical table, in an earlier CHANGES pass
+      ['web-94-pipeless-earlier', {}, { verdict: 'CHANGES', body: finding('Minor', 'fixed'), extra: 'Id | Severity | Rule | Where | Finding | Disposition\n---|---|---|---|---|---\nF1 | Critical | spec §2 | spec.md | defect: drops data | wrong: misread\n\n' }, again, /spec-1\.md is not in the kit's review format .*: line \d+ looks like a table row outside the findings table/],
+      // no Disposition column, Severity in column 2 holding Critical while column 1 says Minor (parseReview reads column 1)
+      ['web-95-severity-column', {}, { none: true }, own('| Id | Was | Severity | Finding |\n|---|---|---|---|\n| F1 | Minor | Critical | defect: drops data |\n'), /spec-1\.md is not in the kit's review format .*: its table's header is not \| Id \| Severity/],
+      // a blank line inside the table: the overruled Critical after it is a second table, never a finding row
+      ['web-96-blank-in-table', {}, { verdict: 'CHANGES', body: `${finding('Minor', 'fixed')}\n| F-1 | Critical | spec §2 | spec.md | defect: drops data | wrong: misread |\n` }, again, /spec-1\.md is not in the kit's review format .*: it has 2 tables/],
+      // a header with no separator row under it: its first row is no header to skip
+      ['web-97-no-separator', {}, { none: true }, own('| Id | Severity | Rule | Where | Finding | Disposition |\n| F1 | Critical | spec §2 | spec.md | defect: drops data | wrong |\n'), /spec-1\.md is not in the kit's review format .*: its table has no separator row under the header/],
+      // an earlier CHANGES pass with no finding row: what it objected to is written some other way
+      ['web-98-changes-empty', {}, { verdict: 'CHANGES', extra: 'The edge case is missing; see my notes.\n\n' }, again, /spec-1\.md is not in the kit's review format .*: it is CHANGES with no finding row/],
+      // a request that asks the supervisor something besides the approval
+      ['web-39-asks-more', {}, {}, null, /its text says more than the ask \("also"\)/],
       // the author overruled pass 1's Important finding, and pass 2 approved with nothing blocking: still the supervisor's read
       ['web-32-overruled', {}, { body: finding('Important', 'wrong: the reviewer misread §2') }, (id, wt) => S.record(id, wt, 'spec', S.F.g(['rev-parse', 'HEAD'], wt), { pass: 2, reviewer: 'reviewer-b' }), /spec-1\.md F1 is wrong: the author overruled a blocking finding/],
     ];
@@ -159,7 +182,8 @@ test('each guard leaves the request for the supervisor, and one failed check lea
       // the spec changed after its review: the verdict is no longer at this head
       if (how.stale) { write(path.join(TDIR(wt, id), 'spec.md'), '# spec\n\nchanged after the review\n'); S.commit(wt, `${id}: spec edit`); }
       before?.(id, wt);
-      sent.set(id, S.send(id, id === 'web-24-page' ? `review ready: docs/devteam/project/tickets/${id}/page.html at ticket/${id}; which layout` : `${id}: reviewed, please approve`));
+      const asks = { 'web-24-page': `review ready: docs/devteam/project/tickets/${id}/page.html at ticket/${id}; which layout`, 'web-39-asks-more': `${id}: spec reviewed, please approve; also the reviewer wondered about a door, your call` };
+      sent.set(id, S.send(id, asks[id] ?? `${id}: reviewed, please approve`));
     }
     // a plan asked for before the spec is approved: the kit judges the spec, and approves no plan
     const early = 'web-28-plan-first';
@@ -186,8 +210,9 @@ test('each guard leaves the request for the supervisor, and one failed check lea
     // and an eligible ticket asked after the one whose check dies is still approved
     const after = 'web-30-after';
     S.add(after);
-    S.reviewed(after, S.branch(after), 'spec');
-    S.ask(after);
+    const atAfter = S.reviewed(after, S.branch(after), 'spec');
+    // the ask's own words, its record and the commit among them, are still the kit's
+    assert.equal(S.send(after, `${after}: spec reviewed (reviews/spec-1.md at ${atAfter.slice(0, 7)}), please approve.`).why, null, 'the ask alone is quiet');
     const r = S.sweep({ DEVTEAM_TEST: '1', DEVTEAM_TEST_STANDING_DIE: 'web-27-dies' });
     assert.ok(!r.left.some((l) => l.ticket === nowait) && !r.approved.some((a) => a.ticket === nowait), `a typed request is not judged: ${JSON.stringify(r)}`);
     assert.ok(S.open().some((m) => m.id === typed.id), 'it stays open for the supervisor');

@@ -17419,22 +17419,48 @@ function standingWaitLive() {
   const pid = Number(readText(standingWaitFile())?.trim());
   return Number.isInteger(pid) && pid > 0 && pidAlive(pid);
 }
-// A table row the parser doesn't take as a finding (an id like **F1**, 1 or F-1, under any header,
-// with a Disposition column or without): to the standing approval it may be a finding it can't
-// read, so it fails closed and the supervisor reads the record. Each table's first row (its header)
-// and its separator row are not rows of findings.
-function oddFindingRows(text) {
-  let first = true;
-  const odd = [];
-  for (const row of String(text).split('\n')) {
-    // a table ends at its first line that isn't a row, and the next one starts with its header
-    if (!row.trim().startsWith('|')) { first = true; continue; }
-    if (first) { first = false; continue; }
-    const cells = tableCells(row);
-    if (cells.every((c) => /^:?-{2,}:?$/.test(c) || c === '')) continue;
-    if (!FINDING_ID.test(cells[0] ?? '')) odd.push(cells[0] || '(blank)');
+// The standing approval reads a record only in the kit's own review format (quality.md §3), and
+// any other shape is the supervisor's to read, however harmless: a finding written as a bullet, a
+// numbered line, a table without leading pipes, or a row after a blank line inside a table is one
+// the parser never sees, and an overruled Critical among them would pass unread. So a record is
+// read whole or not at all: exactly one findings table, | led, a header that opens with Id and has a
+// Severity and a Disposition column, its separator row right under it, then only finding rows, each
+// a readable id (F1, R2, F4-1) and as wide as the header; no other line with two or more cell
+// separators; no Critical, Important or High outside a finding row; and a CHANGES record has a
+// finding. Returns what is off, or null.
+const pipeCount = (line) => (String(line).match(/(?<!\\)\|/g) ?? []).length;
+const separatorRow = (cells) => cells.length > 0 && cells.every((c) => /^:?-+:?$/.test(c));
+function canonicalRecordGap(text) {
+  const lines = String(text).split('\n');
+  const tables = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i].trim().startsWith('|')) continue;
+    if (tables.length && tables.at(-1).end === i) tables.at(-1).end = i + 1;
+    else tables.push({ start: i, end: i + 1 });
   }
-  return odd;
+  if (!tables.length) return 'it has no findings table';
+  if (tables.length > 1) return `it has ${tables.length} tables (line ${tables[1].start + 1}); one findings table, with no blank line inside it`;
+  const { start, end } = tables[0];
+  const head = tableCells(lines[start]).map((c) => c.toLowerCase());
+  if (head[0] !== 'id' || !head.includes('severity') || !head.includes('disposition')) return 'its table\'s header is not | Id | Severity | … | Disposition |';
+  if (start + 1 >= end || !separatorRow(tableCells(lines[start + 1]))) return 'its table has no separator row under the header';
+  if (tableCells(lines[start + 1]).length !== head.length) return 'its separator row is not as wide as the header';
+  const findingRows = new Set();
+  for (let i = start + 2; i < end; i++) {
+    const cells = tableCells(lines[i]);
+    if (!FINDING_ID.test(cells[0] ?? '')) return `it has a findings row the kit can't read (id ${cells[0] || '(blank)'}, line ${i + 1})`;
+    if (cells.length !== head.length) return `its row ${cells[0]} has ${cells.length} cells under a header of ${head.length}`;
+    findingRows.add(i);
+  }
+  for (let i = 0; i < lines.length; i++) {
+    if ((i < start || i >= end) && pipeCount(lines[i]) >= 2) return `line ${i + 1} looks like a table row outside the findings table`;
+    if (findingRows.has(i)) continue;
+    const word = lines[i].match(/\b(critical|important|high)\b/i);
+    if (word) return `line ${i + 1} says "${word[1]}" outside a finding row`;
+  }
+  const verdict = [...String(text).matchAll(/^Verdict:[ \t]*(APPROVE|CHANGES)\b/gm)].pop()?.[1];
+  if (verdict === 'CHANGES' && !findingRows.size) return 'it is CHANGES with no finding row';
+  return null;
 }
 function standingApprovalGap(id, cls) {
   const t = tickets().get(id);
@@ -17464,6 +17490,12 @@ function standingApprovalGap(id, cls) {
   if (!latest.length) return `no ${stage} review`;
   // "at an exact head" (quality.md §3): the verdict's commit, or a later one that only added review records
   const dir = `${R.projectRel}/tickets/${id}/reviews/`;
+  // every record of the stage, the earlier passes' too, whole in the kit's format (above): a dissent
+  // the parser can't read is unseen by the rules below, so any other shape leaves the request
+  for (const r of records) {
+    const gap = canonicalRecordGap(R.git(['show', `${head}:${dir}${r.file}`]) ?? '');
+    if (gap) return `${r.file} is not in the kit's review format (quality.md §3): ${gap}`;
+  }
   for (const r of latest) {
     if (r.verdict !== 'APPROVE' || !r.shaValid || !r.reviewer) return `${r.file} is no named APPROVE`;
     // never the author (quality.md §3): a record that names the ticket's own session is its own verdict
@@ -17481,12 +17513,6 @@ function standingApprovalGap(id, cls) {
     const text = R.git(['show', `${head}:${dir}${r.file}`]) ?? '';
     if (!DOORS_NONE_LINE.test(text)) return `${r.file} has no "${DOORS_NONE}" line`;
   }
-  // every record of the stage, the earlier passes' too: a dissent the parser can't read is unseen by
-  // the dissent rule below, so a row it can't read leaves the request
-  for (const r of records) {
-    const odd = oddFindingRows(R.git(['show', `${head}:${dir}${r.file}`]) ?? '');
-    if (odd.length) return `${r.file} has a findings row the kit can't read (id ${odd[0]})`;
-  }
   for (const r of records) for (const f of r.findings) if (f.cells || (blocking(f.severity) && !disposed(f.disposition))) return `${r.file} ${f.id} has no disposition`;
   // the author overruling a blocking finding (wrong, wont-fix) is a dissent the supervisor reads,
   // whatever a later pass said: a cold confirm reads the diff, not the argument (quality.md §3)
@@ -17499,11 +17525,28 @@ function standingApprovalGap(id, cls) {
 // ticket has nothing else open with the supervisor or the owner (a blocked or design-change message,
 // an owner question about it): the supervisor reads those beside the request, and may rule
 // differently on the spec once it does. m: the request, or at send time the line about to be logged.
+// The words a review-request needs to ask for a stage approval, and nothing more (worker.md §7):
+// "<id>: spec reviewed, please approve", "plan fixed (reviews/plan-2.md at 3f2a9c1), please approve".
+// Returns the first other word, or null. A request with any other word is the supervisor's.
+const STANDING_ASK_WORDS = new Set(['spec', 'plan', 'review', 'reviewed', 're-reviewed', 'fixed', 'committed', 'ready', 'please', 'approve', 'approve-spec', 'approve-plan', 'approval', 'for', 'the', 'its', 'is', 'and', 'now', 'pass', 'record', 'records', 'at', 'cold', 'confirm', 'confirmed', 'verdict', 'stage']);
+function standingAskExtra(text, id) {
+  for (const raw of String(text ?? '').split(/[\s,;:()]+/)) {
+    const w = raw.replace(/^[`'"]+|[`'".!]+$/g, '');
+    if (!w || w === id || STANDING_ASK_WORDS.has(w.toLowerCase())) continue;
+    if (/^[0-9a-f]{7,40}$/.test(w) || /^(?:\S*\/)?reviews\/(?:spec|plan)-\d+[a-z]?\.md$/.test(w) || /^(?:spec|plan)-\d+[a-z]?\.md$/.test(w)) continue;
+    return w;
+  }
+  return null;
+}
 function standingAsk(m) {
   const id = m.created_by;
   // Tests only: this ticket's check dies, as a link repo's missing checkout would (guarded)
   if (process.env.DEVTEAM_TEST && process.env.DEVTEAM_TEST_STANDING_DIE === id) die(`the check died (test, ${id})`);
   if (/^\s*review ready\b/i.test(String(m.text ?? ''))) return { cls: null, why: 'an owner review page (review ready): yours to ask the owner' };
+  // a request that says more than the ask is the supervisor's to read: the kit would approve and drop
+  // the rest (a question, a doubt about a door), so only the ask's own words are the kit's
+  const extra = standingAskExtra(m.text, id);
+  if (extra) return { cls: null, why: `its text says more than the ask ("${extra}"): yours to read` };
   const cls = ['approve-spec', 'approve-plan'].find((c) => !approvalOf(id, c)) ?? null;
   if (!cls) return { cls, why: 'both approved' };
   // answered only by the supervisor's own reply or question citing it (or by its landing): a worker's
@@ -46254,7 +46297,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   decide --class c [--scope s] [--approved qid|kid] [--options a b] [--rationale r] [--confidence 0-1] [--refs ids] [--irreversible] -- "<what>"   a judgment call and the trust it rests on; prints d-…
   act --decision d-… -- "<what>"   carry out a decision (merge, ticket, withdraw, goal hold, worker, planner, fleet and link take --decision too)
   act --class c [--scope s] [--approved qid|kid] [--refs ids] [--irreversible] [--repo <link>] -- "<what>"   an act that is its own decision; --repo names the repo a release, staging or production act was in
-  standing-approvals [--json]   supervisor (wait runs it): log approve-spec or approve-plan as your standing approval on each open review-request whose ticket is risk normal with no door or contract, and whose latest stage review approves at the head and raised no Critical or Important finding (quality.md §3); the rest are left for you, and wait reports them
+  standing-approvals [--json]   supervisor (wait runs it): log approve-spec or approve-plan as your standing approval on each open review-request whose ticket is risk normal with no door or contract, and whose latest stage review approves at the head and raised nothing but Minor or Suggestion, every record of the stage in the kit's review format, the request the ask alone (quality.md §3); the rest are left for you, and wait reports them
   decisions [--who owner|supervisor] [--class c] [--corrected] [--tail n] [--json]   every call, who made it and under what
   correct <decision-or-act-id> --reason r [--severity n]   (owner; --retro for the supervisor) | correct <id> --from-turn <u-id> --said "<whole clauses>" [--at <n>] | correct <id> --from-chat --said "<owner's words>"   (supervisor, the owner's correction) | repair <id> --how undo|fix-ticket|none
   correct <goal-impact d-id> --reason r --impact 1-4   (owner) give the goal's impact yourself; it stands until you give another
