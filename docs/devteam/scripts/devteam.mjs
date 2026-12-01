@@ -11596,6 +11596,12 @@ function askLine({ thread, about } = {}) {
         if (!fs.existsSync(path.join(root, sourceStoreFile(src)))) die(`secret ${x.name}: ${src.repo} (${root}) has no ${sourceStoreFile(src)}`);
       }
     }
+    // a SOPS store takes a question's secrets in one post, and a copy is posted apart from a paste
+    const sopsFile = (x) => { const k = parseSink(x.sink); return k.type === 'sops' ? k.file : null; };
+    for (const file of new Set(secrets.map(sopsFile).filter(Boolean))) {
+      const group = secrets.filter((x) => sopsFile(x) === file);
+      if (group.some((x) => x.from !== undefined) && group.some((x) => x.from === undefined)) die(`${file}: its secrets here are all copied (from) or all pasted; ask for the others in a question of their own`);
+    }
   }
   // A question with no default stops the work behind it until the owner answers (supervisor.md §6,
   // Ask with a default where you can). Where a default is allowed, a clarification and an
@@ -16445,7 +16451,8 @@ function parseSecretSource(from, { soft = false } = {}) {
     if (k.startsWith('[')) {
       let a;
       try { a = JSON.parse(k); } catch { a = null; }
-      if (!Array.isArray(a) || !a.length || !a.every((x) => typeof x === 'string' && x !== '' && !/[\0\n]/.test(x))) fail(`from "${from}": a key path in brackets is a JSON array of non-empty keys (["localhost:3000","notion","token"])`);
+      // keys of letters, digits and _ . : - / @ only, never starting with - (nothing a tool could take for an option)
+      if (!Array.isArray(a) || !a.length || a.length > 16 || !a.every((x) => typeof x === 'string' && /^[A-Za-z0-9_.:@/][A-Za-z0-9_.:@/-]{0,127}$/.test(x))) fail(`from "${from}": a key path in brackets is a JSON array of keys made of letters, digits and _ . : - / @, none starting with - (["localhost:3000","notion","token"])`);
       return a;
     }
     if (!/^[A-Za-z0-9_][A-Za-z0-9_-]*(\.[A-Za-z0-9_][A-Za-z0-9_-]*)*$/.test(k)) fail(`from "${from}": the key path is dotted words (notion.token), or a JSON array for keys with dots or colons (["localhost:3000","notion","token"])`);
@@ -16486,7 +16493,16 @@ function secretSourceRoot(repoId) {
   throw new Error(`no repo ${repoId} on this machine (not a repo link, a project machine status knows, nor ~/code/${repoId})`);
 }
 const keyPathWords = (keys) => (keys.every((x) => /^[A-Za-z0-9_][A-Za-z0-9_-]*$/.test(x)) ? keys.join('.') : JSON.stringify(keys));
+// What a source reads, as the dashboard shows it: resolved at most once a minute per source
+const SOURCE_WORDS = new Map();
 function sourceWords(from) {
+  const hit = SOURCE_WORDS.get(from);
+  if (hit && Date.now() - hit.at < 60000) return hit.words;
+  const words = sourceWordsNow(from);
+  SOURCE_WORDS.set(from, { at: Date.now(), words });
+  return words;
+}
+function sourceWordsNow(from) {
   let s;
   try { s = parseSecretSource(from, { soft: true }); } catch { return `an unreadable source (${from})`; }
   const store = s.type === 'rails-credentials' ? `Rails credentials (${s.env})` : `${s.file} (SOPS)`;
@@ -16511,9 +16527,18 @@ function readSecretSource(from) {
     if (!fs.existsSync(path.join(root, enc))) throw new Error(`${s.repo} has no ${enc}`);
     if (!fs.existsSync(path.join(root, keyFile))) throw new Error(`${s.repo} has no ${keyFile}, so its ${s.env} credentials can't be opened here`);
     if (!fs.existsSync(path.join(root, 'bin', 'rails'))) throw new Error(`${s.repo} has no bin/rails`);
+    // Rails 7.1 and later open config/credentials/<Rails.env>.yml.enc when there is one, even with no
+    // --environment: for default, run as an environment that has no file of its own
+    if (s.env === 'default') {
+      const plain = ['development', 'production', 'test'].find((e) => !fs.existsSync(path.join(root, `config/credentials/${e}.yml.enc`)));
+      if (!plain) throw new Error(`${s.repo} has credentials for development, production and test, so its default ones can't be told apart: name the environment`);
+      if (plain !== 'development') env.RAILS_ENV = plain;
+    }
     const show = spawnSync(path.join(root, 'bin', 'rails'), ['credentials:show', ...(s.env === 'default' ? [] : ['--environment', s.env])], { cwd: root, env, encoding: 'utf8', timeout: 120000, killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024 });
     if (show.status !== 0) throw new Error(`${s.repo}'s bin/rails credentials:show failed (${show.error?.code ?? `exit ${show.status}`})`);
-    const dig = spawnSync('ruby', ['-ryaml', '-rdate', '-e', 'd = YAML.safe_load($stdin.read, permitted_classes: [Date, Time, Symbol], aliases: true) || {}; v = d.is_a?(Hash) ? d.dig(*ARGV) : nil; exit 3 if v.nil?; exit 4 if v.is_a?(Hash) || v.is_a?(Array); print v.to_s', ...s.keys], { input: show.stdout, encoding: 'utf8', env, timeout: 60000, killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024 });
+    // the keys go in the environment as JSON, never as arguments (a key is no option to ruby), and it
+    // runs in the source repo, so a ruby that repo pins (a mise or rbenv shim) is the one that runs
+    const dig = spawnSync('ruby', ['-ryaml', '-rdate', '-rjson', '-e', 'd = YAML.safe_load($stdin.read, permitted_classes: [Date, Time, Symbol], aliases: true) || {}; v = d.is_a?(Hash) ? d.dig(*JSON.parse(ENV.fetch("DEVTEAM_SECRET_KEYS"))) : nil; exit 3 if v.nil?; exit 4 if v.is_a?(Hash) || v.is_a?(Array); print v.to_s', '--'], { cwd: root, input: show.stdout, encoding: 'utf8', env: { ...env, DEVTEAM_SECRET_KEYS: JSON.stringify(s.keys) }, timeout: 60000, killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024 });
     if (dig.status === 3) throw new Error(`${s.repo}'s ${s.env} credentials have no ${keyPathWords(s.keys)}`);
     if (dig.status === 4) throw new Error(`${s.repo}'s ${s.env} credentials hold a group at ${keyPathWords(s.keys)}, not one value; name a key inside it`);
     if (dig.status !== 0) throw new Error(`reading ${keyPathWords(s.keys)} from ${s.repo}'s credentials failed (${dig.error?.code ?? `exit ${dig.status}`})`);
@@ -16902,14 +16927,14 @@ function cmdSecret() {
   const todo = declared.filter((x) => !posted.some((p) => p.name === x.name));
   if (!todo.length) die(`${id}: every secret is already posted`);
   const values = new Map();
-  const copied = new Set();
+  const copied = new Map(); // name → the folder it was copied from
   if (fromSources) {
     // the owner's grant: their process reads each source and pipes it on; an agent never holds it
     const fails = [];
     const named = todo.filter((x) => x.from !== undefined);
     if (!named.length) die(`${id}: no open secret names a source to copy from`);
     for (const x of named) {
-      try { values.set(x.name, readSecretSource(x.from)); copied.add(x.name); } catch (e) { fails.push(`${x.name} from ${x.from}: ${e.message}`); }
+      try { values.set(x.name, readSecretSource(x.from)); copied.set(x.name, secretSourceRoot(parseSecretSource(x.from, { soft: true }).repo)); } catch (e) { fails.push(`${x.name} from ${x.from}: ${e.message}`); }
     }
     if (fails.length) { for (const b of values.values()) b.fill(0); die(`nothing was posted; could not copy:\n  - ${fails.join('\n  - ')}`); }
   } else if (body) {
@@ -16956,7 +16981,7 @@ function cmdSecret() {
     if (mine) resolveQuestionThreads(id, mine.answer, by);
   });
 }
-function postSecretsNow(id, v, declared, posted, todo, values, by, copied = new Set()) {
+function postSecretsNow(id, v, declared, posted, todo, values, by, copied = new Map()) {
   const redact = redactor(values);
   const sinks = todo.filter((x) => values.has(x.name)).map((x) => ({ ...x, k: parseSink(x.sink) }));
   // Encrypted stores change in one chore worktree per question, committed together; it starts clean.
@@ -16975,7 +17000,7 @@ function postSecretsNow(id, v, declared, posted, todo, values, by, copied = new 
     for (const x of sinks) {
       const r = x.k.type === 'sops' ? sopsDone.get(x.name) : runSink(x.k, values.get(x.name), x.kind, x.k.commits ? wt : mainRoot, redact);
       // a copied secret's line names where it came from (never the value)
-      if (r.ok) { done.push({ name: x.name, at: nowIso(), ...(copied.has(x.name) ? { from: x.from } : {}) }); for (const f of r.files ?? []) files.add(f); }
+      if (r.ok) { done.push({ name: x.name, at: nowIso(), ...(copied.has(x.name) ? { from: x.from, from_root: copied.get(x.name) } : {}) }); for (const f of r.files ?? []) files.add(f); }
       else failures.push(`${x.name} → ${sinkWords(x.sink)}: ${r.out || 'failed'}`);
     }
   } finally {

@@ -9,7 +9,16 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fleetFixture, write } from './lib/kit.mjs';
 
-const ruby = spawnSync('ruby', ['-e', 'print 1'], { encoding: 'utf8' }).stdout === '1';
+// A ruby for the source repo: the one on PATH, or (where ruby is a version manager's shim with no
+// global version, as on a box) one the fixture store pins in .tool-versions, as a real store repo does.
+// The kit runs the dig in the source repo, so the pin is what makes it resolve.
+const rubyOn = (cwd) => spawnSync('ruby', ['-e', 'print 1'], { cwd, encoding: 'utf8' }).stdout === '1';
+const misePin = (() => {
+  if (rubyOn()) return null;
+  const v = (spawnSync('mise', ['ls', '--installed', 'ruby'], { encoding: 'utf8' }).stdout ?? '').match(/ruby\s+(\d[\w.]*)/)?.[1];
+  return v ? `ruby ${v}\n` : null;
+})();
+const ruby = rubyOn() || !!misePin;
 const has = (c) => spawnSync(c, ['--version'], { stdio: 'ignore' }).status === 0;
 const sopsReal = has('sops') && has('age-keygen');
 const VALUE = 'fixture-notion-token-7f3a9c';
@@ -23,19 +32,22 @@ function setup(name) {
   fs.mkdirSync(store, { recursive: true });
   F.g(['init', '-q', '-b', 'main'], store);
   for (const [k, v] of [['user.email', 't@t'], ['user.name', 't']]) F.g(['config', k, v], store);
+  if (misePin) write(path.join(store, '.tool-versions'), misePin);
   // a stand-in for the store repo's own bin/rails: it opens its credentials only with its own key file,
-  // and refuses a RAILS_MASTER_KEY from the caller's shell (another repo's key)
+  // refuses a RAILS_MASTER_KEY from the caller's shell (another repo's key), and, as Rails 7.1 does,
+  // opens config/credentials/<RAILS_ENV>.yml.enc with no --environment when there is one
   write(path.join(store, 'bin/rails'), `#!/bin/sh
 if [ -n "$RAILS_MASTER_KEY" ]; then echo "a master key from the environment" >&2; exit 9; fi
 [ "$1" = credentials:show ] || exit 2
 [ -f config/master.key ] || exit 5
+if [ -z "$2" ] && [ -f "config/credentials/\${RAILS_ENV:-development}.yml.enc" ]; then cat "config/plain-\${RAILS_ENV:-development}.yml"; exit 0; fi
 cat config/plain-credentials.yml
 `);
   fs.chmodSync(path.join(store, 'bin/rails'), 0o755);
   write(path.join(store, 'config/credentials.yml.enc'), 'ciphertext stand-in\n');
   write(path.join(store, 'config/master.key'), 'stand-in key\n');
   write(path.join(store, 'config/plain-credentials.yml'), `"localhost:3000":\n  notion:\n    token: ${VALUE}\n  group:\n    a: 1\nplain:\n  key: other-value-1\n`);
-  write(path.join(store, '.gitignore'), 'config/master.key\nconfig/plain-credentials.yml\n');
+  write(path.join(store, '.gitignore'), 'config/master.key\nconfig/plain-*.yml\n');
   F.g(['add', '-A'], store);
   F.g(['commit', '-qm', 'store'], store);
   const as = (role = {}) => ({ HOME: home, RAILS_MASTER_KEY: 'this-shell-key-for-another-repo', ...role });
@@ -70,6 +82,16 @@ test('ask checks a from source: its shape, its repo, the supervisor, and never t
     const self = ask([{ name: 'NOTION_TOKEN', sink: 'file:config/dev.key', from: 'repo:self:rails-credentials:default:notion.token' }]);
     assert.notEqual(self.status, 0);
     assert.match(self.err, /is this repo: its own store needs no copy/);
+    // a key a tool could take for an option, or anything outside the plain characters, is refused
+    for (const key of ['-eBEGIN{print $stdin.read; exit 0}', '-eBEGIN{File.write("/tmp/x", $stdin.read); exit 3}', '--version', 'a b', '']) {
+      const r = ask([{ name: 'NOTION_TOKEN', sink: 'file:config/dev.key', from: `repo:keystore:rails-credentials:default:${JSON.stringify(['localhost:3000', key])}` }]);
+      assert.notEqual(r.status, 0, key);
+      assert.match(r.err, /none starting with -/, key);
+    }
+    // a copied and a pasted secret for one SOPS store can't be posted together: asked apart
+    const mixed = ask([{ name: 'ONE', sink: 'sops:secrets/app.enc.env:ONE', from: `repo:keystore:rails-credentials:default:${TOKEN_PATH}` }, { name: 'TWO', sink: 'sops:secrets/app.enc.env:TWO' }]);
+    assert.notEqual(mixed.status, 0);
+    assert.match(mixed.err, /all copied \(from\) or all pasted/);
     const worker = ask([{ name: 'NOTION_TOKEN', sink: 'file:config/dev.key', from: `repo:keystore:rails-credentials:default:${TOKEN_PATH}` }], as({ DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: 'core-01-thing' }));
     assert.notEqual(worker.status, 0);
     assert.doesNotMatch(worker.out, /^q-/m, 'a worker asked nothing');
@@ -78,7 +100,7 @@ test('ask checks a from source: its shape, its repo, the supervisor, and never t
 });
 
 test('secret post --from-sources copies a Rails key with colons in its path, and the log keeps only names', { skip: !ruby }, () => {
-  const { F, as, ask, leaked } = setup('secret-from-rails');
+  const { F, store, as, ask, leaked } = setup('secret-from-rails');
   try {
     const from = `repo:keystore:rails-credentials:default:${TOKEN_PATH}`;
     const asked = ask([{ name: 'NOTION_TOKEN', sink: 'file:config/dev.key', from }]);
@@ -95,6 +117,7 @@ test('secret post --from-sources copies a Rails key with colons in its path, and
     const posted = fs.readdirSync(path.join(F.old, 'docs/devteam/run/log')).map((f) => fs.readFileSync(path.join(F.old, 'docs/devteam/run/log', f), 'utf8')).join('').split('\n').filter((l) => l.includes('secrets_posted'));
     assert.equal(posted.length, 1);
     assert.equal(JSON.parse(posted[0]).secrets_posted[0].from, from, 'the log names the source');
+    assert.equal(JSON.parse(posted[0]).secrets_posted[0].from_root, fs.realpathSync(store), 'and the folder it resolved to');
     assert.deepEqual(leaked(r.out, r.err, agent.out, agent.err), []);
     assert.equal(F.run(F.old, ['validate']).status, 0, 'the log still validates');
   } finally { F.done(); }
@@ -142,5 +165,17 @@ test('secret post --from-sources copies from a SOPS store at the source repo\'s 
     assert.equal(r.status, 0, r.err || r.out);
     assert.equal(fs.readFileSync(path.join(F.old, 'config/dev.key'), 'utf8'), VALUE);
     assert.deepEqual(leaked(r.out, r.err), []);
+  } finally { F.done(); }
+});
+
+test('a default copy reads config/credentials.yml.enc even where development has a file of its own', { skip: !ruby }, () => {
+  const { F, store, as, ask } = setup('secret-from-default');
+  try {
+    write(path.join(store, 'config/credentials/development.yml.enc'), 'ciphertext stand-in\n');
+    write(path.join(store, 'config/plain-development.yml'), '"localhost:3000":\n  notion:\n    token: the-development-one-11\n');
+    const q = ask([{ name: 'NOTION_TOKEN', sink: 'file:config/dev.key', from: `repo:keystore:rails-credentials:default:${TOKEN_PATH}` }]).out.trim().split('\n').pop();
+    const r = F.run(F.old, ['secret', 'post', q, '--from-sources'], as());
+    assert.equal(r.status, 0, r.err || r.out);
+    assert.equal(fs.readFileSync(path.join(F.old, 'config/dev.key'), 'utf8'), VALUE);
   } finally { F.done(); }
 });
