@@ -127,7 +127,11 @@ function install(checkout, v, { verified = true } = {}) {
 }
 const current = (checkout, folder) => { const c = path.join(kitOf(checkout), 'current'); fs.rmSync(c, { force: true }); if (folder) fs.symlinkSync(folder, c); };
 const unpin = (checkout) => {
-  if (git(checkout, 'ls-files', '--', ...PAIR).trim()) { git(checkout, 'rm', '-q', '--ignore-unmatch', '--', ...PAIR); git(checkout, 'commit', '-qm', 'unpin'); }
+  // tolerant of a pin that stopped halfway (the pair added, not committed): commit only what rm staged
+  if (gitq(checkout, 'ls-files', '--', ...PAIR).stdout.trim()) {
+    git(checkout, 'rm', '-qf', '--ignore-unmatch', '--', ...PAIR);
+    if (gitq(checkout, 'diff', '--cached', '--quiet').status === 1) git(checkout, 'commit', '-qm', 'unpin');
+  }
   for (const f of ['package.json', 'package-lock.json', '.kit']) fs.rmSync(path.join(DT(checkout), f), { recursive: true, force: true });
 };
 // main's cli.mjs as a stub: records each call; `package install` exits as L_STUB says (ok: current -> L_STUB_TO;
@@ -146,8 +150,7 @@ console.log('devteam-STUB <command>');
 function withStub(mode, to, f) {
   const cliFile = path.join(PROJ, SCRIPTS, 'cli.mjs'), was = fs.readFileSync(cliFile);
   const log = path.join(tmp, `stub-${++n}.log`);
-  fs.writeFileSync(cliFile, STUB);
-  try { return f({ L_STUB: mode, L_STUB_TO: to ?? '', L_STUB_KIT: kitOf(PROJ), L_STUB_LOG: log }, () => { try { return fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } }); } finally { fs.writeFileSync(cliFile, was); }
+  try { fs.writeFileSync(cliFile, STUB); return f({ L_STUB: mode, L_STUB_TO: to ?? '', L_STUB_KIT: kitOf(PROJ), L_STUB_LOG: log }, () => { try { return fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } }); } finally { fs.writeFileSync(cliFile, was); }
 }
 const inst = (v) => `proj/docs/devteam/.kit/${folderOf(v)}/node_modules/${NAME}/${SCRIPTS}/cli.mjs`;
 
@@ -250,7 +253,7 @@ test('L3a: the kit\'s own checkout, its worktree and a kit in no repo each run t
 });
 
 // main pinning 1.0.0, its install current: what DEVTEAM_OWN_KIT and bash-ok must not reach
-const withMainInstall = (f) => { pin(PROJ, '1.0.0'); install(PROJ, '1.0.0'); current(PROJ, folderOf('1.0.0')); try { return withStub('noop', null, f); } finally { unpin(PROJ); } };
+const withMainInstall = (f) => { try { pin(PROJ, '1.0.0'); install(PROJ, '1.0.0'); current(PROJ, folderOf('1.0.0')); return withStub('noop', null, f); } finally { unpin(PROJ); } };
 
 test('L3b: DEVTEAM_OWN_KIT set: a project\'s worktree runs its own cli.mjs, though main pins layout 2', { skip }, () => {
   withMainInstall((env) => {
@@ -299,13 +302,13 @@ test("L4i: what main's install starts again (node <its cli.mjs> <command>, from 
 
 test("L4j: main's committed pin is the pin: a working package.json that differs (main not yet pulled after a merge) is never read", { skip }, () => {
   withMainInstall((env, calls) => {
-    pinFiles(PROJ, '0.9.0');
     try {
+      pinFiles(PROJ, '0.9.0');
       const h = cli(launcher(PROJ), ['help'], env);
       assert.equal(h.status, 0, h.err);
       assert.deepEqual(h.trace, [`${S(PROJ, 'devteam.mjs')} -`, `${inst('1.0.0')} ${inst('1.0.0')}`], 'the committed pin\'s install, with no install run');
       assert.deepEqual(calls(), []);
-    } finally { git(PROJ, 'checkout', '--', ...PAIR); }
+    } finally { gitq(PROJ, 'checkout', '--', ...PAIR); }
   });
 });
 
@@ -325,14 +328,14 @@ test('L4k: neither origin/<main_branch> nor <main_branch> resolves: exit 1, noth
 
 test("L4l: origin/<main_branch> is read first: origin/main pinning 1.0.0 while local main and its checkout pin 0.9.0 (a merge fetched, main not pulled): the 1.0.0 install runs, with no install step", { skip }, () => {
   withMainInstall((env, calls) => {
-    git(PROJ, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
-    pin(PROJ, '0.9.0');
     try {
+      git(PROJ, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+      pin(PROJ, '0.9.0');
       const h = cli(launcher(PROJ), ['help'], env);
       assert.equal(h.status, 0, h.err);
       assert.deepEqual(h.trace, [`${S(PROJ, 'devteam.mjs')} -`, `${inst('1.0.0')} ${inst('1.0.0')}`], "origin/main's pin: its install, with no install run");
       assert.deepEqual(calls(), []);
-    } finally { git(PROJ, 'reset', '-q', '--keep', 'refs/remotes/origin/main'); git(PROJ, 'update-ref', '-d', 'refs/remotes/origin/main'); }
+    } finally { if (gitq(PROJ, 'rev-parse', '--verify', '--quiet', 'refs/remotes/origin/main').status === 0) { git(PROJ, 'reset', '-q', '--keep', 'refs/remotes/origin/main'); gitq(PROJ, 'update-ref', '-d', 'refs/remotes/origin/main'); } }
   });
 });
 
@@ -477,10 +480,10 @@ test('L4c: current missing, older or another version: main\'s cli.mjs package in
     ['another version', () => { install(PROJ, '2.0.0'); current(PROJ, folderOf('2.0.0')); }],
   ];
   for (const [what, set] of cases) {
-    pin(PROJ, '1.0.0');
-    install(PROJ, '1.0.0');
-    set();
     try {
+      pin(PROJ, '1.0.0');
+      install(PROJ, '1.0.0');
+      set();
       withStub('ok', folderOf('1.0.0'), (env, calls) => {
         const r = help(PROJ, env);
         assert.deepEqual(calls(), [{ argv: ['package', 'install'], cwd: PROJ }], `${what}: main's cli.mjs package install, once, in main's checkout`);
@@ -551,8 +554,8 @@ test('L5a: main pinning layout 1 or nothing, its devteam.mjs not a launcher (tod
   try {
     fs.writeFileSync(f, '#!/usr/bin/env node\nconsole.log(\'devteam-SINGLE <command>\');\n');
     for (const layout of [null, 1]) {
-      if (layout) pin(PROJ, '0.101.0', 1);
       try {
+        if (layout) pin(PROJ, '0.101.0', 1);
         const r = help(WT);
         assert.match(r.out, /devteam-SINGLE <command>/, `layout ${layout}: main's single file`);
         assert.deepEqual(r.trace, [`${S(WT, 'devteam.mjs')} -`, `${S(PROJ, 'devteam.mjs')} -`]);
@@ -564,8 +567,8 @@ test('L5a: main pinning layout 1 or nothing, its devteam.mjs not a launcher (tod
 
 test('L5b: main pinning layout 1 or nothing, its devteam.mjs a launcher: main\'s cli.mjs runs, its marker naming it', { skip }, () => {
   for (const layout of [null, 1]) {
-    if (layout) pin(PROJ, '0.101.0', 1);
     try {
+      if (layout) pin(PROJ, '0.101.0', 1);
       for (const c of [WT, PROJ]) {
         const r = help(c);
         assert.match(r.trace[1] ?? '', new RegExp(`^${S(PROJ).replace(/[.]/g, '\\.')} `), `layout ${layout}, from ${path.basename(c)}: main's cli.mjs ran second`);
