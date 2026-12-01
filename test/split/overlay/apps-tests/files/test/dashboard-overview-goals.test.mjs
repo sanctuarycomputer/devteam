@@ -7,7 +7,7 @@
 // lib-dist/lib/overview-hello.js (wired by wireHello with the globals the vm context held, a fresh module per
 // context) and the score-of block as lib-dist/lib/overview-score.js, each imported in place of slicing
 // index.html. Every other case is as before: the Chrome cases drive the page, and the shell blocks' case reads
-// index.html and hub.html.
+// the dashboard's blocks where index.html's moved, in the app's sources (kit-1007), and hub.html.
 import { test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -19,10 +19,10 @@ import { PORTS, bareProject, dashboardOnFreePort, line } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-// read only where it exists: the cutover tree has no docs/devteam/dashboard/, and a read here would fail the
-// whole file there, its module cases too; only the shell blocks' case reads it (and hub.html, in its body)
-const INDEX_FILE = path.join(here, '..', 'docs', 'devteam', 'dashboard', 'index.html');
-const INDEX = fs.existsSync(INDEX_FILE) ? fs.readFileSync(INDEX_FILE, 'utf8') : '';
+// the index half of the shell blocks' case (kit-1007): index.html's two blocks are the dashboard app's, in its
+// sources (dashboard-shell@2: src/shared/layout/layout.css and src/shared/shell/shell.ts), read in that case's body
+const APP_SRC = path.join(here, '..', 'apps', 'dashboard', 'src');
+const BLOCK_AT = { 'devteam-layout': ['shared', 'layout', 'layout.css'], 'devteam-shell-js': ['shared', 'shell', 'shell.ts'] };
 const LIB = path.join(here, '..', 'apps', 'dashboard', 'lib-dist', 'lib');
 const GOALS_BLOCK = path.join(LIB, 'goals-block.js'), HELLO = path.join(LIB, 'overview-hello.js'), SCORE = path.join(LIB, 'overview-score.js');
 // with no lib-dist/ build, the module cases skip locally; under CI the file fails
@@ -941,7 +941,9 @@ test('a tab press before the hashchange acts on the head in force', { ...CHROME,
   later(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   const { root, env } = goalsFixture(base, 'th-sync');
   const { p, soon, go } = await openOn(later, root, env, { init: { data: DATA_PATCH(), hello: { pulse: pulseFixture() } } });
-  const TAB = (id) => `document.querySelector('#th-tabs [role="tab"][data-tab="${id}"]')`;
+  // kit-712 (dashboard-shell@4): Threads is a button of the Inbox filter (#th-pane .seg), which writes th=threads; the
+  // press is the same one, a click in the same task as the hash change
+  const TAB = (id) => `document.querySelector('#th-pane .seg [data-thf="${id}"]')`;
   await go('#goals?th=open');
   await soon(`TH.th === 'open' && !!${TAB('threads')} && JSON.parse(localStorage.getItem('devteam.threads.open') || 'null')?.th === 'open'`, 'the panel open on Threads, remembered');
   // a fresh entry (a nav link), then a press in the same task: the panel stays as remembered, never closed or forgotten
@@ -950,7 +952,8 @@ test('a tab press before the hashchange acts on the head in force', { ...CHROME,
   assert.equal(await p.ev(`JSON.parse(localStorage.getItem('devteam.threads.open') || 'null')?.th`), 'open', 'the remembered panel is kept');
   // thGo's own entry, then a press in the same task: the press acts on th=inbox, so Threads is a change
   await p.ev(`thGo({ th: 'inbox' }); ${TAB('threads')}.click(); void 0`);
-  await soon(`location.hash === '#overview?th=open' && TH.th === 'open'`, 'the press acted on the new head: back on Threads');
+  // kit-712: the filter's press writes th=threads (was th=open from the tab)
+  await soon(`location.hash === '#overview?th=threads' && TH.th === 'threads'`, 'the press acted on the new head: back on Threads');
 });
 
 test('the Next chip', { ...CHROME, timeout: 300000 }, async (t) => {
@@ -998,6 +1001,8 @@ test('the Next chip', { ...CHROME, timeout: 300000 }, async (t) => {
 });
 
 test('the shell blocks are untouched', () => {
+  // the index half first: each block, once, in the app's source that holds it; then the hub's (kit-1012's half)
+  const index = Object.fromEntries(Object.entries(BLOCK_AT).map(([name, at]) => [name, block(fs.readFileSync(path.join(APP_SRC, ...at), 'utf8'), name)]));
   const HUB = fs.readFileSync(path.join(here, '..', 'docs', 'devteam', 'dashboard', 'hub.html'), 'utf8');
-  for (const name of ['devteam-layout', 'devteam-shell-js']) assert.equal(block(INDEX, name), block(HUB, name), `${name} is byte-identical in index.html and hub.html`);
+  for (const name of ['devteam-layout', 'devteam-shell-js']) assert.equal(index[name], block(HUB, name), `${name} is byte-identical in index.html and hub.html`);
 });

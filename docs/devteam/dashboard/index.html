@@ -1402,10 +1402,71 @@ html.th-term #th-pane { flex: 1; min-height: 0; display: flex; flex-direction: c
 .term-hint kbd { font: 11px var(--mono); border: 1px solid var(--line-2); border-radius: 4px; padding: 0 4px; color: var(--fg-2); }
 /* term-css end */
 /* qt-tabs-css start */
+/* Terminal's Supervisor | Shell (kit-712): a sub tab bar drawn as the segmented control (one border, 28px tabs
+   sharing the width, the selected one on --well, no underline, no transition); the tab panel under it a flex column
+   filling the pane, so html.th-term #th-pane still gives the box the panel's height */
+.th-term-bar { flex: none; margin: 0; padding: 8px var(--panel-pad); }
+.th-term-bar .tabbar.sub { gap: 0; border: 1px solid var(--line-2); border-radius: 7px; overflow: hidden; }
+.th-term-bar .tabbar.sub [role="tab"] { flex: 1; justify-content: center; height: 28px; box-sizing: border-box; padding: 0 10px; background: var(--surface); color: var(--fg-2); font: 500 12px/1 var(--sans); transition: none; }
+.th-term-bar .tabbar.sub [role="tab"] + [role="tab"] { border-left: 1px solid var(--line-2); }
+.th-term-bar .tabbar.sub [role="tab"]:hover { color: var(--fg); background: var(--hover); }
+.th-term-bar .tabbar.sub [role="tab"][aria-selected="true"] { background: var(--well); color: var(--fg); }
+.th-term-bar .tabbar.sub [role="tab"]::after { display: none; }
+#th-term { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+/* the Inbox tab's counts, q · t (kit-712, panelPair), in the tab bar and the filter: q amber, red with a one-way door;
+   t by the Inbox button's classes (as .tt .n.th.*); the dot muted. (1,3,0), over css-threads' red Inbox count (1,2,0) */
+#threads .qt-counts { display: inline-flex; gap: 3px; align-items: baseline; }
+#threads .qt-counts .sep-dot { color: var(--muted); }
+/* in the filter: the pair's numbers take only the pair's gap (not .th-filter .n's margin), the pair one margin off its word */
+#threads .qt-counts .n { margin-left: 0; }
+#threads .th-filter .qt-counts { margin-left: 4px; }
+#threads .n.qt-q.orange { color: var(--amber-fg); }
+#threads .n.qt-q.red { color: var(--red-fg); }
+#threads .n.th.ok { color: var(--green-fg); }
+#threads .n.th.you { color: var(--blue-fg); }
+#threads .n.th.wait { color: var(--muted); }
 /* qt-tabs-css end */
 /* qt-feed-css start */
 /* qt-feed-css end */
 /* qt-bar-css start */
+/* A thread's bottom bar (kit-714; design question-threads.md, A thread's bottom bar and chat; D3, D8, D11): the card's
+   composer block is its foot, the chat scrolling above it. Its head: the state line, Resolve or Reopen at its top right.
+   Then one side: the reply box (.tl-reply) or the resolve side (#tl-c-ready, the muted green .tl-ready panel). */
+.tl-compose.tl-bar { display: flex; flex-direction: column; gap: 4px; }
+.tl-bar-h { display: flex; align-items: center; gap: 8px; min-height: 28px; }
+.tl-bar-h .tl-st { flex: 1; min-width: 0; }
+.tl-bar-h #tl-c-acts { margin-left: auto; flex: none; }
+.tl-bar-h #tl-c-acts button { margin: 0; }
+.tl-bar-h .tl-prop { flex: none; color: var(--green-fg); font-size: 12px; }
+/* the resolve side keeps the state line (a live region, shown), and drops what belongs to the reply side */
+.tl-bar.res > .tl-reply, .tl-bar.res #tl-c-bytes, .tl-bar.res #tl-c-acts, .tl-bar.res #tl-c-prop, .tl-bar.res > .tl-bar-h:has(#tl-c-state:empty) { display: none; }
+.tl-bar #tl-c-ready:empty { display: none; }
+.tl-bar .tl-ready { margin: 0; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+.tl-ready .tl-res-h { display: flex; align-items: center; }
+.tl-ready .tl-res-h button { margin: 0; display: inline-flex; align-items: center; gap: 4px; }
+.tl-ready > .cb-row { margin-top: 0; }
+.tl-proposal { border: 1px solid color-mix(in srgb, var(--green) 40%, var(--line-2)); background: var(--surface); border-radius: 6px; padding: 6px 8px; overflow-wrap: anywhere; }
+.tl-proposal-by { font-size: 11px; color: var(--green-fg); font-weight: 500; }
+.tl-ready .cb-row > button[data-tl-resolve-go]:not(:disabled) { background: var(--green-fg); border-color: var(--green-fg); color: var(--surface); }
+#tl-res-bytes:empty { display: none; }
+/* in the side panel #th-body scrolls: the open card fills it at least, so a short chat still has the bar at the panel's
+   foot, and a long one scrolls under a bar that sticks there */
+.tl-card.in-panel > .tl-head { display: none; }
+.threads-body:has(> #th-card-slot > .tl-card.in-panel:not([hidden])) { display: flex; flex-direction: column; }
+.threads-body:has(> #th-card-slot > .tl-card.in-panel:not([hidden])) > #th-card-slot { flex: 1 0 auto; display: flex; flex-direction: column; }
+#th-card-slot > .tl-card.in-panel:not([hidden]) { flex: 1 0 auto; }
+.tl-card.in-panel > .tl-compose { position: sticky; bottom: 0; z-index: 1; background: var(--surface); border-top: 1px solid var(--line); padding: 8px 0 4px; margin-top: auto; }
+/* who and when, under each bubble, muted (D8) */
+.tl-turn > .meta { margin-top: 2px; color: var(--muted); }
+.tl-turn.owner > .meta { text-align: right; }
+/* the typing dot (D8): three dots ending the chat while a session responds */
+.tl-typing { align-self: flex-start; }
+.tl-dots { display: inline-flex; gap: 4px; padding: 6px 0; }
+.tl-dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); animation: tl-blink 1s infinite; }
+.tl-dots i:nth-child(2) { animation-delay: .15s; }
+.tl-dots i:nth-child(3) { animation-delay: .3s; }
+@keyframes tl-blink { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .tl-dots i { animation-duration: 2.5s; } }
 /* qt-bar-css end */
 /* qt-question-css start */
 /* qt-question-css end */
@@ -1907,8 +1968,8 @@ function parseHead(hash, routes) {
   const got = new URLSearchParams(q < 0 ? '' : h.slice(q + 1));
   const state = {};
   for (const k of stateKeys(page)) if (got.has(k)) state[k] = got.get(k);
-  // i is a card in the Inbox tab: only with th=inbox; p only a view routes.peeks names, as its canonical head
-  if (state.i !== undefined && state.th !== 'inbox') delete state.i;
+  // i is a card in the Inbox tab: only with th=inbox or th=questions; p only a view routes.peeks names, as its canonical head
+  if (state.i !== undefined && state.th !== 'inbox' && state.th !== 'questions') delete state.i;
   if (state.p !== undefined) { const p = peekHead(state.p, routes); if (p) state.p = p; else delete state.p; }
   return redirected ? { page, state, redirected } : { page, state };
 }
@@ -10776,9 +10837,11 @@ function tArtFpNow(s) {
   if (TS.kind === 'artifact' && TS.slug === s.slug && (TS.at === s.at || (tree && TS.mainFp))) return tree ? TS.mainFp : TS.fp;
   return (DATA?.library?.artifacts ?? []).find((a) => a.slug === s.slug && a.at === (tree ? 'main' : s.at))?.fp ?? null;
 }
-const tlCardFrame = () => `<div class="tl-head"><span class="tl-title" id="tl-c-title"></span><span class="grow"></span><span id="tl-c-acts"></span><button type="button" class="ghost" data-tl-close aria-label="Close">×</button></div>
-  <div id="tl-c-ready"></div><div id="tl-c-ask"></div><div id="tl-c-ctx"></div><div class="tl-turns" id="tl-c-turns"></div><div class="small muted"><span id="tl-c-spin" aria-hidden="true" hidden style="display:inline-block;width:10px;height:10px;margin-right:6px;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;vertical-align:-1px;animation:spin .9s linear infinite"></span><span id="tl-c-state" role="status" aria-live="polite"></span></div>
-  <div class="tl-compose">${compoundBox({ key: '', field: '<textarea id="tl-c-text" rows="1" placeholder="Message"></textarea>', button: '<button type="button" data-tl-send>Send</button>' })}<div class="row-inline"><span class="small dim" id="tl-c-bytes"></span><span class="grow"></span><span class="err" id="e-tl"></span></div></div>`;
+// The card: its head, then the chat, then the bar at its foot (kit-714): the bar's head (the state line, Resolve or
+// Reopen at its top right), the resolve side (#tl-c-ready) or the reply box, and the error line both sides share.
+const tlCardFrame = () => `<div class="tl-head"><span class="tl-title" id="tl-c-title"></span><span class="grow"></span><button type="button" class="ghost" data-tl-close aria-label="Close">×</button></div>
+  <div id="tl-c-ask"></div><div id="tl-c-ctx"></div><div class="tl-turns" id="tl-c-turns"></div>
+  <div class="tl-compose tl-bar" id="tl-c-bar"><div class="tl-bar-h"><div class="tl-st small muted"><span id="tl-c-state" role="status" aria-live="polite"></span></div><span id="tl-c-prop" class="tl-prop" hidden>An outcome is proposed</span><span id="tl-c-acts"></span></div><div id="tl-c-ready"></div><div class="tl-reply">${compoundBox({ key: '', field: '<textarea id="tl-c-text" rows="1" placeholder="Message"></textarea>', button: '<button type="button" data-tl-send>Send</button>' })}</div><div class="row-inline"><span class="small dim" id="tl-c-bytes"></span><span class="grow"></span><span class="err" id="e-tl"></span></div></div>`;
 // The subject as one tight line (an icon, its name, where it is), opening to what was captured.
 // Every value escaped: a subject's text is data, the log's (or, in a later kit's viewers, the page's).
 function tlCtx(s, title, note) {
@@ -10824,7 +10887,10 @@ function tlTurns(t) {
   // an owner turn a person on the box gave names them (kit-252); older lines, a laptop and a pending turn say You
   // a ticket's or planner's turn names its session (kit-109): who()'s words, capitalised
   const label = (w) => { const n = who(w); return esc(`${n.charAt(0).toUpperCase()}${n.slice(1)}`); };
-  return t.turns.map((u) => `<div class="tl-turn ${u.by}"><div class="meta">${u.by === 'owner' ? (u.person ? esc(u.person.name) : 'You') : typeof u.writer === 'string' && (ticketMap().has(u.writer) || /^plan-[a-z0-9]/.test(u.writer)) ? label(u.writer) : 'The supervisor'} · ${esc(when(u.at))}</div>${tlTurnBody(isFilled(u.text, u.files) ? { ...u, text: '' } : u, t)}${chipsHtml(u.files ?? [])}${u.refs.length ? `<div class="tl-refs">${u.refs.map(tlRef).join('')}</div>` : ''}</div>`).join('');
+  const name = (u) => (u.by === 'owner' ? (u.person ? esc(u.person.name) : 'You') : typeof u.writer === 'string' && (ticketMap().has(u.writer) || /^plan-[a-z0-9]/.test(u.writer)) ? label(u.writer) : 'Supervisor');
+  // who and when under each bubble (kit-714, D8): the age, kept current by tlCardBody, the time in its title; then,
+  // while a session responds, the typing dot (qt-stream)
+  return t.turns.map((u) => `<div class="tl-turn ${u.by}">${tlTurnBody(isFilled(u.text, u.files) ? { ...u, text: '' } : u, t)}${chipsHtml(u.files ?? [])}${u.refs.length ? `<div class="tl-refs">${u.refs.map(tlRef).join('')}</div>` : ''}<div class="meta">${name(u)} · <span data-age="${esc(u.at)}" title="${esc(when(u.at))}">${esc(thAgo(u.at) || 'now')}</span></div></div>`).join('') + tlTyping(t);
 }
 // The card's body, redrawn only when what it shows changed and never under the owner's hands (a
 // focused control in its turns, a question card mid-answer), so a pick or a note survives a poll.
@@ -10835,16 +10901,31 @@ function tlCardBody(t) {
   // Resolve or Reopen, drawn only when it changes: a press held across a poll still lands its click
   const acts = t ? (t.status === 'resolved' ? '<button type="button" class="ghost" data-tl-reopen>Reopen</button>' : '<button type="button" class="ghost" data-tl-resolve>Resolve</button>') : '';
   if (acts !== TL.acts) { TL.acts = acts; tlEl('tl-c-acts').innerHTML = acts; }
-  // the banner or the resolve form, redrawn only when it changes, so a half-typed outcome stays
-  const rk = !t ? '' : TL.resolving ? `form:${t.id}:${t.questions.filter((q) => q.status === 'open').length}` : t.ready && !(t.check && s?.kind === 'artifact') ? `ready:${t.id}:${t.ready.at}:${t.questions.filter((q) => q.status === 'open').length}` : '';
+  // the bar's side (kit-714, D11), chosen as the card opens on a thread (a new frame): the resolve side while the
+  // supervisor proposes an outcome, else the reply box. A proposal coming or going while it is open moves nothing
+  // (the reply side's head says one stands); Back and Resolve move it; a thread no longer open has none.
+  const live = !!t && t.status === 'open' && !!tlProposal(t);
+  const bar = tlEl('tl-c-bar');
+  if (t && TL.barEl !== bar) { TL.barEl = bar; TL.barSide = live ? 'resolve' : 'reply'; }
+  // the resolve side ends with the thread: reopened in the same card, it shows the reply box (final-1 F1)
+  if (t && t.status !== 'open') TL.barSide = 'reply';
+  const res = !!t && t.status === 'open' && (TL.resolving || TL.barSide === 'resolve');
+  // the resolve side, redrawn only when it changes, so a half-typed outcome stays
+  const rk = !res ? '' : `form:${t.id}:${live ? tlProposal(t).at : ''}:${t.questions.filter((q) => q.status === 'open').length}`;
   if (rk !== TL.readyKey) {
     // a question answered meanwhile changes the warning, never the words being typed or the caret
     const was = tlEl('tl-outcome'), kept = was?.value ?? '', focused = document.activeElement === was, caret = was?.selectionStart ?? 0;
     TL.readyKey = rk;
-    tlEl('tl-c-ready').innerHTML = !rk ? '' : TL.resolving ? tlResolveForm(t) : tlReady(t);
+    tlEl('tl-c-ready').innerHTML = !rk ? '' : tlResolveForm(t);
     const now = tlEl('tl-outcome');
     if (now && kept) { now.value = kept; if (focused) { now.focus(); now.setSelectionRange(caret, caret); } }
+    tlBarWatch(tlEl('tl-c-ready'));
   }
+  bar.classList.toggle('res', !!rk);
+  // on the reply side, a proposal standing is said in its head, beside Resolve (the artifact's "an outcome is proposed")
+  const prop = tlEl('tl-c-prop');
+  if (prop.hidden !== !live) prop.hidden = !live;
+  tlBarBtn();
   // a note on an artifact (kit-145): what there is to check (a session's mark or the supervisor's proposal, as
   // text), a mark withdrawn, and where the step that opened it landed; redrawn only when it changes. Resolve
   // sends the mark's time as drawn (TL.drawnAt); a pointer's press counts once it has sat still for a second
@@ -10854,7 +10935,7 @@ function tlCardBody(t) {
     box0 = document.createElement('div');
     box0.id = 'tl-c-note';
     box0.innerHTML = '<div></div><div></div>';
-    tlEl('tl-c-ready').after(box0);
+    tlEl('tl-c-ask').before(box0);
   }
   const check = s?.kind === 'artifact' && !!t && tNoteState(t) === 'check' && !TL.resolving && (t.check === 'addressed' ? t.addressed : t.check === 'ready' ? t.ready : null);
   const off = avStep.off && avStep.off.id === t?.id && avStep.off.av === AV ? avStep.off : null;
@@ -10878,7 +10959,7 @@ function tlCardBody(t) {
   // seen only when the owner can see it: a reply landing in a hidden tab still gets its dot
   if (t && document.visibilityState === 'visible') tlSeen(t);
   const turns = tlEl('tl-c-turns');
-  const sig = JSON.stringify([t, s, title, (t?.questions || []).map((q) => [q.id, (DATA?.questions || []).some((x) => x.id === q.id), !!dataAnswered(q.id), ANSWERED.has(q.id), REFUSED.get(q.id)?.n ?? null, (DATA?.questions || []).find((x) => x.id === q.id)?.links_moved ?? null, oaSig((DATA?.questions || []).find((x) => x.id === q.id))])]);
+  const sig = JSON.stringify([t, s, title, !!t && !!tlTyping(t), (t?.questions || []).map((q) => [q.id, (DATA?.questions || []).some((x) => x.id === q.id), !!dataAnswered(q.id), ANSWERED.has(q.id), REFUSED.get(q.id)?.n ?? null, (DATA?.questions || []).find((x) => x.id === q.id)?.links_moved ?? null, oaSig((DATA?.questions || []).find((x) => x.id === q.id))])]);
   if (sig !== TL.sig && !turns.contains(document.activeElement)) {
     TL.sig = sig;
     const now = t ? tlHome(s) ?? tlSuggOf(s)?.el ?? null : null;
@@ -10890,19 +10971,16 @@ function tlCardBody(t) {
     if (was) tlEl('tl-c-ctx').querySelector('details').open = true;
     turns.innerHTML = t ? tlTurns(t) : '';
     const box = tlEl('tl-c-text');
-    if (box) box.placeholder = check ? 'Not yet? Say what is still wrong' : t?.turns?.length ? 'Reply' : 'Message';
+    if (box) box.placeholder = check ? 'Not yet? Say what is still wrong' : live ? 'Not yet? Tell the supervisor what’s missing…' : t?.turns?.length ? 'Reply' : 'Message';
     turns.scrollTop = turns.scrollHeight;
   }
+  // each bubble's age, as of now, with no redraw of the chat
+  for (const a of turns.querySelectorAll('[data-age]')) { const w = thAgo(a.dataset.age) || 'now'; if (a.textContent !== w) a.textContent = w; }
   const said = !t ? '' : t.status === 'resolved' ? `Resolved${t.outcome ? `: ${t.outcome}` : ''}. Writing reopens it.` : tCardState(t, Date.now(), TL.typed[t.id] === 'held' && !askShown() ? true : TL.typed[t.id], TL.pane) ?? '';
   const line = said;
   // a live region: written only when the words change, so a poll with the same stage announces nothing
   const state = tlEl('tl-c-state');
   if (state.textContent !== line) state.textContent = line;
-  // the spinner only adds to the words while a session is responding, slowed as button.busy is
-  const spin = tlEl('tl-c-spin');
-  spin.hidden = !/ is responding…$/.test(line);
-  // '0.9s', not '': clearing the longhand also drops the duration the inline shorthand set, leaving 0s
-  spin.style.animationDuration = matchMedia('(prefers-reduced-motion: reduce)').matches ? '2.5s' : '.9s';
 }
 // Beside its pin, in page coordinates so it scrolls with the page; a thread whose home is the Inbox tab
 // (in-threads, kit-100 spec §2.6) in the window's coordinates instead, fixed as the panel is; in the dock when
@@ -11427,7 +11505,7 @@ function sendKey(e) {
 function submitOf(el) {
   const click = (btn) => (btn ? () => btn.click() : null);
   if (el?.id === 'tl-c-text') return click(document.querySelector('[data-tl-send]'));
-  if (el?.id === 'tl-outcome') return click(document.querySelector('[data-tl-resolve-go]'));
+  if (el?.id === 'tl-outcome') return click(document.querySelector('#tl-c-ready .cb-row > button'));
   if (el?.id === 'rv-decline-note') return click(document.querySelector('[data-rv-decline]'));
   if (el?.matches?.('textarea[data-overrule]')) return click(document.querySelector(`[data-overrule-send="${CSS.escape(el.dataset.overrule)}"]`));
   if (el?.matches?.('textarea[data-reason]')) return click(el.closest('[data-correct-form]')?.querySelector('[data-correct-send]'));
@@ -11546,7 +11624,9 @@ function tlPinsInto(box, pins, held) {
 // thread whose row 'row' means), the thread the route last opened (opened: a t gone closes it), a + draft's
 // thread waiting for its id in the threads (adopt), and an Inbox road's ask that the panel come on top once drawn (front).
 const TH = { th: null, t: null, tabs: null, pane: null, focus: null, focusRow: null, opened: null, adopt: null, ask: null, front: false };
-const TH_LISTS = ['open', 'resolved', 'inbox', 'supervisor', 'shell'];
+// the panel's th values (dashboard-shell@4): the Inbox filter's four, the terminal's two, and open, read as threads
+// (an old link or a remembered panel carries it, and the card openers still write it)
+const TH_LISTS = ['open', 'resolved', 'inbox', 'questions', 'threads', 'supervisor', 'shell'];
 const TH_TITLES = { supervisor: "The supervisor's own terminal", shell: "A shell at the project's root, in its own window" };
 // An open thread's one state, by kit-84's rule (the hub's threads: { you, waiting, ready }), so the button
 // here and the hub's tab agree: ready to accept, else your move (the supervisor spoke last, or no turns),
@@ -11591,35 +11671,26 @@ function thRow(t, nums) {
   const toCheck = t.subject?.kind === 'artifact' && tNoteState(t) === 'check' ? `<div class="th-check"><span class="badge">to check</span><span class="grow"></span>${tShot(t, true)}${avShowMe.to(t) ? `<button type="button" class="ghost" data-tl-show="${esc(t.id)}">Show me</button>` : ''}</div>` : '';
   return `<li><button type="button" class="th-row${st ? ` st-${st}` : ''}${on ? ' on' : ''}" data-tl-open="${esc(t.id)}"${on ? ' aria-current="true"' : ''}>${mark}<span class="th-s">${n ? `<span class="pinchip">${n}</span>` : ''}<span class="th-where">${esc(where)}</span></span><span class="th-tm">${esc(thAgo(t.activity_at))}</span><span class="th-w">${esc(t.title)}</span></button>${toCheck}</li>`;
 }
-// The Threads pane: what the terminal asks (#ask-threads, askDraw's), Open / Resolved, then the list: every
-// open thread, newest activity first, or the last 50 resolved, newest first.
+// The threads list, under the Inbox filter's Threads or Resolved (kit-712): what the terminal asks (#ask-threads,
+// askDraw's), then every open thread, newest activity first, or (th=resolved) the last 50 resolved, newest first.
 function thListHtml() {
-  // a thread shown in the panel: in place of the split and the list, the back arrow and its title (the card
+  // a thread shown in the panel: in place of the filter and the list, the back arrow and its title (the card
   // itself is in #th-card-slot, which no pane draw touches)
   const cur = thCurrent();
   if (cur) return `<div class="th-back"><button type="button" class="ghost icon-btn" data-tl-back aria-label="Back to the threads" title="Back to the threads"><i class="icon-arrow-left" aria-hidden="true"></i></button><span class="th-bt">${esc(cur.title)}</span></div>`;
-  const which = TH.th === 'resolved' ? 'resolved' : 'open';
-  const open = TL.threads.filter((t) => t.status === 'open').sort((a, b) => b.activity_at.localeCompare(a.activity_at));
-  const resolved = TL.threads.filter((t) => t.status === 'resolved').sort((a, b) => (b.resolved_at || '').localeCompare(a.resolved_at || '')).slice(0, 50);
+  const rows = TH.th === 'resolved'
+    ? TL.threads.filter((t) => t.status === 'resolved').sort((a, b) => (b.resolved_at || '').localeCompare(a.resolved_at || '')).slice(0, 50)
+    : TL.threads.filter((t) => t.status === 'open').sort((a, b) => b.activity_at.localeCompare(a.activity_at));
   const nums = new Map(tPins(TL.threads).flatMap((g) => g.ids.map((id) => [id, g.n])));
-  // a sub tab bar (dashboard-shell@3), each tab keeping its data-thf hook; the list is its tab panel, th-list
-  const thfTabs = [{ id: 'open', label: 'Open', count: open.length }, { id: 'resolved', label: 'Resolved', count: resolved.length }];
-  const seg = `<div class="th-filter">${tabBar({ tabs: thfTabs, selected: which, panel: 'th-list', size: 'sub' }).replace(/ data-tab="(open|resolved)"/g, ' data-tab="$1" data-thf="$1"')}</div>`;
-  const rows = which === 'open' ? open : resolved;
   const body = !TL.have ? '<p class="empty">Reading the threads…</p>'
     : rows.length ? `<ul class="thread-list" id="tl-list">${rows.map((t) => thRow(t, nums)).join('')}</ul>`
     : empty('None');
-  return `<div id="ask-threads"></div>${seg}${tabPanel({ panel: 'th-list', tabs: thfTabs, selected: which }, body)}`;
+  return `<div id="ask-threads"></div>${body}`;
 }
 /* th-tab-wiring start */
-// The Inbox tab (kit-100 spec §2.2), first: its count is the Inbox's (red, by a page rule: not `waiting`); its pane
-// is empty, since #th-inbox, which render() fills, is shown by thDraw, so a throw here can't hide the Inbox. In the
-// /view/ tab (no Inbox data, no render()) the pane is one line to the dashboard's Inbox; the count is hello's (kit-100 spec §2.8).
-threadsTabs.register({ id: 'inbox', label: 'Inbox', count: () => inboxCount() || null, render: (el) => { el.innerHTML = VIEWER ? '<p><a class="linkish" href="/#overview?th=inbox">Answer questions on the dashboard.</a></p>' : ''; } });
-threadsTabs.register({ id: 'threads', label: 'Threads', count: () => tCounts(TL.threads).you || null, render: (el) => { el.innerHTML = thListHtml(); } });
-// The terminal tabs (kit-614, terminal@1): each pane is its tab's box, drawn by #term-js; disabled in the /view/ tab
-threadsTabs.register({ id: 'supervisor', label: 'Supervisor', disabled: !!VIEWER, render: (el) => termRender('supervisor', el) });
-threadsTabs.register({ id: 'shell', label: 'Shell', disabled: !!VIEWER, render: (el) => termRender('shell', el) });
+threadsTabs.register({ id: 'inbox', label: 'Inbox', render: (el) => { el.innerHTML = inboxPaneHtml(); } });
+// Terminal (kit-614, terminal@1): Supervisor | Shell, then the shown one's box, drawn by #term-js; disabled in the /view/ tab
+threadsTabs.register({ id: 'terminal', label: 'Terminal', disabled: !!VIEWER, render: (el) => { const w = isTermTab(TH.th) ? TH.th : 'supervisor'; el.innerHTML = termBarHtml(w); termRender(w, $('th-term')); } });
 // The button: its thread count (none with no open thread) and its words, each written only when it changed,
 // so a press on it survives every poll. #tt-peek copies its content, label and title.
 function thButton() {
@@ -11649,39 +11720,49 @@ function thDraw({ view = false } = {}) {
   thButton();
   const tabs = $('th-tabs'), pane = $('th-pane');
   if (!tabs || !pane) return;
-  // th=inbox selects the Inbox tab, supervisor and shell their terminal tabs (none while termTabsOff: a View person's
-  // refusal hides them); open and resolved, or none, Threads
+  // th=supervisor and shell select Terminal (hidden while termTabsOff: a View person's refusal; then Inbox), anything
+  // else, none included, Inbox (panelTab)
   const off = termTabsOff();
-  const sel = TH.th === 'inbox' || (isTermTab(TH.th) && !off) ? TH.th : 'threads';
-  const list = threadsTabs.list().filter((t) => !(off && isTermTab(t.id))).map((t) => ({ ...t, waiting: t.id === 'threads' }));
-  const th = tabBar({ tabs: list, selected: sel, panel: 'th-body' });
-  if (th !== TH.tabs && (view || !tlHeld(tabs))) {
-    TH.tabs = th;
-    tabs.innerHTML = th;
-    for (const [id, title] of Object.entries(TH_TITLES)) tabs.querySelector(`[data-tab="${id}"]`)?.setAttribute('title', title);
-  }
+  const sel = panelTab(TH.th);
+  const list = threadsTabs.list().filter((t) => !(off && t.id === 'terminal'));
+  // the Inbox tab's counts (q · t, panelPair) in its button, before the compare: a count change redraws the bar
+  const pair = panelPair(panelNow());
+  const th = tabBar({ tabs: list, selected: sel, panel: 'th-body' }).replace(/(<button [^>]*data-tab="inbox"[^>]*>[^<]*)<\/button>/, (m, a) => (pair ? `${a} ${pair}</button>` : m));
+  if (th !== TH.tabs && (view || !tlHeld(tabs))) { TH.tabs = th; tabs.innerHTML = th; }
   // #th-body (the pane, the card slot, the Inbox) is the bar's one tab panel: static, so labelled here on each draw
   const body = $('th-body'), lab = `tab-th-body-${tabSelected(list, sel)}`;
   if (body && body.getAttribute('aria-labelledby') !== lab) body.setAttribute('aria-labelledby', lab);
+  // the pane by its tab, its th and its HTML (the box Terminal moves in isn't HTML), so any change of th redraws it
   let html = '';
-  if (sel === 'threads') try { html = thListHtml(); } catch (e) { console.error(e); html = `error: ${e}`; }
-  const key = `${sel}:${html}`;
+  try { html = sel === 'terminal' ? termBarHtml(TH.th) : inboxPaneHtml(); } catch (e) { console.error(e); html = `error: ${e}`; }
+  const key = `${sel}:${TH.th}:${html}`;
   if (key !== TH.pane && (view || !tlHeld(pane))) { TH.pane = key; threadsTabs.render(sel, pane); askDraw(); }
-  // the Inbox: shown only while the panel is open on its tab (a closed panel keeps its boxes, kit-100 spec §2.2)
-  const inbox = $('th-inbox'), noInbox = !TH.th || sel !== 'inbox' || !!VIEWER; // never in /view/: no data, its tab's pane says where to go
+  // a thread or a + draft shown in the panel wins on any filter: the card slot, not the Inbox
+  const cur = sel === 'inbox' && !!thCurrent(), f = panelFilter(TH.th);
+  // the Inbox: shown only while the panel is open on All or Questions (a closed panel keeps its boxes, kit-100 spec §2.2)
+  const inbox = $('th-inbox'), noInbox = !TH.th || sel !== 'inbox' || cur || (f !== 'inbox' && f !== 'questions') || !!VIEWER; // never in /view/: no data, its pane says where to go
   // shown or hidden, the pins and a floating card on its cards placed again (kit-100 spec §2.6)
   if (inbox && inbox.hidden !== noInbox) { inbox.hidden = noInbox; tlReplace(); }
-  // and no in-panel card beside it or a terminal: a + draft left on Threads waits there, hidden
-  const slot = $('th-card-slot');
-  if (slot && slot.hidden !== (sel !== 'threads')) slot.hidden = sel !== 'threads';
-  // the terminal tabs follow: polling only the one shown, Wide and the hidden + (kit-614)
-  termSync(TH.th && sel === TH.th && isTermTab(sel) ? sel : null);
+  // the in-panel card on Threads and Resolved, or over any filter; never beside a terminal: a + draft left there waits, hidden
+  const slot = $('th-card-slot'), noSlot = sel !== 'inbox' || !(cur || f === 'threads' || f === 'resolved');
+  if (slot && slot.hidden !== noSlot) slot.hidden = noSlot;
+  // the terminal follows: polling only the one shown, Wide and the hidden + (kit-614)
+  termSync(sel === 'terminal' ? TH.th : null);
 }
-// Open and Resolved (a sub bar in the pane): a choice is thGo's, a new entry, or under a peek the stamp's page replaced
-bindTabBar($('th-pane'), { onSelect: (id) => { thSync(); if ((id === 'open' || id === 'resolved') && id !== (TH.th === 'resolved' ? 'resolved' : 'open')) thGo({ th: id, focus: true }); } });
-// Choosing a tab is a Threads change (kit-100 spec §2.2): Inbox gives th=inbox, Threads th=open; an in-panel t is
-// dropped either way (thGo keeps a floating one).
-bindTabBar($('th-tabs'), { onSelect: (id) => { thSync(); const at = TH.th === 'inbox' || isTermTab(TH.th) ? TH.th : 'threads'; if (id !== at) thGo({ th: id === 'threads' ? 'open' : id, focus: 'tab' }); } });
+// Terminal's Supervisor | Shell (a sub bar in the pane): a click or an arrow key is thGo's, a new entry, or under a
+// peek the stamp's page replaced; bindTabBar focuses the tab after the draw
+bindTabBar($('th-pane'), { onSelect: (id) => { thSync(); if (isTermTab(id) && id !== TH.th) thGo({ th: id, focus: true }); } });
+// The Inbox filter (a segmented control in the pane): a press writes its own th (threads, never open), a new entry,
+// and thFocus('thf') puts the focus back on it after the draw; the pressed one does nothing
+$('th-pane')?.addEventListener('click', (e) => {
+  const b = e.target.closest?.('.seg [data-thf]');
+  if (!b || !$('th-pane').contains(b)) return;
+  thSync();
+  if (b.dataset.thf !== panelFilter(TH.th)) thGo({ th: b.dataset.thf, focus: true });
+});
+// Choosing a tab is a Threads change (kit-100 spec §2.2): Inbox gives th=inbox, Terminal th=supervisor; the tab
+// shown does nothing; an in-panel t is dropped either way (thGo keeps a floating one).
+bindTabBar($('th-tabs'), { onSelect: (id) => { thSync(); if (id !== panelTab(TH.th)) thGo({ th: id === 'terminal' ? 'supervisor' : 'inbox', focus: 'tab' }); } });
 /* th-tab-wiring end */
 // The page head in force: the entry's own, or under a link head (a peek, the viewer, a preview, a review,
 // talk/) the page head under it, history.state.page.
@@ -11743,6 +11824,9 @@ function thGo({ th = null, t, focus = false } = {}) {
 function thRoute() {
   if (VIEWER) return;
   thDecide();
+  // th=questions with an in-panel t names where its card shows: th=threads, as thDecide gives th=inbox th=open (kit-712)
+  const q = parseHead(thHead(), SHELL_ROUTES);
+  if (q.link === undefined && !q.legacy && q.state?.th === 'questions' && typeof q.state.t === 'string' && thReady() && thInPanelId(q.state.t)) thReplace(headFor({ page: q.page, state: { ...q.state, th: 'threads' } }));
   const p = parseHead(thHead(), SHELL_ROUTES);
   TH.th = TH_LISTS.includes(p.state?.th) ? p.state.th : null;
   TH.t = typeof p.state?.t === 'string' ? p.state.t : null;
@@ -11955,7 +12039,8 @@ function thCurrent() {
 // is becoming before the URL has it, let go in place; then the route's in-panel thread, if the + was pressed over
 // one, left by a new entry, the focus on its row; else the focus on the selected tab.
 function thBack() {
-  if (thCurrent() && TL.open !== TH.t) {
+  // a card that isn't the route's thread, or a + draft with no thread under it (TL.open and TH.t both none; kit-712)
+  if (thCurrent() && (TL.open !== TH.t || !TL.open)) {
     TL.draft = null;
     TL.open = null;
     TL.resolving = false;
@@ -12001,10 +12086,12 @@ document.addEventListener('toggle', () => tlPins(), true);
 $('loop-tabs').addEventListener('click', () => setTimeout(tlPins, 0));
 // Before resolving, by either button: a question asked in the thread and still open stays in the Inbox (§10).
 const tlOpenWarn = (t) => { const n = t.questions.filter((q) => q.status === 'open').length; return n ? `<div class="small err">${n} question${n > 1 ? 's' : ''} asked here ${n > 1 ? 'are' : 'is'} still open; ${n > 1 ? 'they stay' : 'it stays'} in the Inbox.</div>` : ''; };
-// The supervisor's proposal: one click accepts it; Not yet is a turn, which clears it.
-const tlReady = (t) => `<div class="tl-ready">Ready to resolve: <b>${esc(t.ready.outcome)}</b>${tlOpenWarn(t)}<div class="row-inline"><button type="button" data-tl-accept>Resolve</button><button type="button" class="ghost" data-tl-notyet>Not yet</button></div></div>`;
-// Resolving: an optional line for how it ended.
-const tlResolveForm = (t) => `<div class="tl-ready">${compoundBox({ key: `res:${t.id}`, field: '<textarea id="tl-outcome" rows="1" maxlength="300" placeholder="How it ended, in a line (optional)"></textarea>', button: '<button type="button" data-tl-resolve-go>Resolve</button>' })}${tlOpenWarn(t)}<div class="row-inline"><button type="button" class="ghost" data-tl-resolve-cancel>Cancel</button></div></div>`;
+// The supervisor's proposal, as the resolve side shows it above the outcome box (kit-714); none, nothing.
+const tlReady = (t) => { const p = tlProposal(t); return p ? `<div class="tl-proposal"><div class="tl-proposal-by">The supervisor proposes</div>${esc(p.outcome)}</div>` : ''; };
+// The resolve side (kit-714, D3, D11): Back at its top left, the proposal, the outcome box with one button to its
+// right and, under it, the bytes left. The button reads Accept (data-tl-accept) or Resolve (data-tl-resolve-go), as
+// tlBarBtn keeps it. Declining is Back, then a turn.
+const tlResolveForm = (t) => `<div class="tl-ready"><div class="tl-res-h"><button type="button" class="ghost" data-tl-resolve-cancel><i class="icon-arrow-left" aria-hidden="true"></i>Back</button></div>${tlReady(t)}${tlOpenWarn(t)}${compoundBox({ key: `res:${t.id}`, field: `<textarea id="tl-outcome" rows="1" placeholder="${tlProposal(t) ? 'Accept, or write your own outcome' : 'The outcome, in a line'}"></textarea>`, button: tlProposal(t) ? '<button type="button" data-tl-accept>Accept</button>' : '<button type="button" data-tl-resolve-go>Resolve</button>' })}<div class="small dim" id="tl-res-bytes"></div></div>`;
 // The outcome as the server takes it (lineOk: one line, at most 300 bytes): newlines to one space, trimmed, then cut
 // to 300 bytes of UTF-8 at a letter's boundary, so a multi-byte outcome under maxlength is never refused.
 function cutOutcome(s) {
@@ -12020,21 +12107,25 @@ function cutOutcome(s) {
 // Resolve: with files in the box, they go first as the owner's turn (thread-resolve takes none; ruling
 // m-20261130-011910780), and the thread is resolved only once the server took that turn. A refused turn resolves
 // nothing: the form opens again with what was typed and the files.
+// The resolve side's Resolve (kit-714; Accept is data-tl-accept's, threads-layer): past 300 bytes nothing is sent; files
+// with an empty box resolve with the proposal's words.
 async function tlResolve(t) {
   const key = `res:${t.id}`, typed = tlEl('tl-outcome')?.value ?? '', outcome = cutOutcome(typed);
+  if (tlOutBytes(typed) > TL_OUT_MAX) { const err = tlEl('e-tl'); if (err) err.textContent = `An outcome is at most ${TL_OUT_MAX} bytes: shorten it.`; return; }
   const s = sendable(key);
   if (s.why) { const err = tlEl('e-tl'); if (err) err.textContent = s.why; return; }
   if (!s.files.length) return void tlAct('thread-resolve', { id: t.id, outcome: outcome || undefined });
+  const proposed = tlProposal(t)?.outcome;
   const taken = takeAttach(key);
   const ok = await tlAct('thread-say', { id: t.id, text: outcome || filesWords(s.files.length), files: s.files });
-  if (ok) return void tlAct('thread-resolve', { id: t.id, outcome: outcome || undefined });
+  if (ok) return void tlAct('thread-resolve', { id: t.id, outcome: outcome || proposed || undefined });
   TL.resolving = true;
   tlDraw();
   const f = tlEl('tl-outcome');
   if (f) f.value = typed;
   putAttach(key, taken);
 }
-// One request at a time, as a send is: a double click resolves (or says Not yet) once.
+// One request at a time, as a send is: a double click resolves (or accepts) once.
 function tlAct(action, body) {
   const err = tlEl('e-tl');
   const t = TL.threads.find((x) => x.id === body.id);
@@ -12274,10 +12365,119 @@ window.addEventListener('message', (e) => {
 });
 /* threads-layer end */
 /* qt-tabs start */
+// ---- the side panel's two tabs (kit-712, dashboard-shell@4 §5): Inbox with its filter, Terminal with Supervisor | Shell ----
+// A head's tab: supervisor and shell Terminal's, unless termTabsOff hides it (then Inbox's); anything else, none
+// included, Inbox's.
+function panelTab(th) {
+  return isTermTab(th) && !termTabsOff() ? 'terminal' : 'inbox';
+}
+// Its filter under Inbox: open read as threads; inbox, questions, threads and resolved as named; none, or a terminal
+// tab while Terminal is hidden, All (inbox); a terminal tab shown: none (null).
+function panelFilter(th) {
+  if (th === 'open') return 'threads';
+  if (th === 'inbox' || th === 'questions' || th === 'threads' || th === 'resolved') return th;
+  return panelTab(th) === 'terminal' ? null : 'inbox';
+}
+// The Inbox filter: a segmented control (the shell's .seg, role=group), each button setting th; the pressed one is
+// panelFilter(TH.th). counts: the Inbox tab's counts, drawn into each label (kit-712 T3); null, plain labels.
+function inboxFilterHtml(counts = null) {
+  const at = panelFilter(TH.th);
+  // All the pair, Questions q, Threads t (the same counts as the tab); Resolved the resolved list's length (thListHtml's, at most 50)
+  const done = counts ? Math.min(50, TL.threads.filter((t) => t.status === 'resolved').length) : 0;
+  const n = counts ? { inbox: panelPair(counts), questions: panelPair(counts, 'q'), threads: panelPair(counts, 't'), resolved: done ? `<span class="n">${done}</span>` : '' } : {};
+  const btns = [['inbox', 'All'], ['questions', 'Questions'], ['threads', 'Threads'], ['resolved', 'Resolved']];
+  return `<div class="th-filter"><div class="seg" role="group" aria-label="Show">${btns.map(([id, w]) => `<button type="button" data-thf="${id}" aria-pressed="${id === at}">${w}${n[id] ? ` ${n[id]}` : ''}</button>`).join('')}</div></div>`;
+}
+// The Inbox tab's counts (kit-712, R2, the design's E3). q: the open questions and the permission prompts (prompts),
+// everything that waits on the owner; red when a question is a one-way door (kind or class), else orange, so prompts
+// alone are orange. t: the Inbox button's rule (tCounts, tButton) over the threads that are neither about a listed
+// question (subject { kind: 'item', ref: 'question:<id>' }) nor asking one (a listed question's thread): those are q's.
+function panelCounts(questions, threads, prompts = 0) {
+  const ids = new Set(questions.map((q) => `question:${q.id}`));
+  const asking = new Set(questions.map((q) => q.thread).filter(Boolean));
+  const n = questions.length + prompts;
+  const door = questions.some((q) => q.kind === 'one-way-door' || q.class === 'one-way-door');
+  const rest = threads.filter((t) => !(t.subject?.kind === 'item' && ids.has(t.subject.ref)) && !asking.has(t.id));
+  return { q: { n, cls: door ? 'red' : n > 0 ? 'orange' : null }, t: tButton(tCounts(rest)) };
+}
+// The counts as HTML: q, a dot, t (part 'all'); or one of them ('q', 't'). A part with nothing to count is left out,
+// and the dot with it; nothing to count at all: ''.
+function panelPair(c, part = 'all') {
+  const q = part !== 't' && c.q.n > 0 ? `<span class="n qt-q ${c.q.cls}">${c.q.n}</span>` : '';
+  const t = part !== 'q' && c.t.cls ? `<span class="n th ${c.t.cls}" title="${esc(c.t.title)}">${c.t.n}</span>` : '';
+  const both = q && t ? ' <span class="sep-dot">·</span> ' : '';
+  return q || t ? `<span class="qt-counts">${q}${both}${t}</span>` : '';
+}
+// The counts the page shows: the open questions the Inbox counts (INBOX_D ?? DATA, not ANSWERED), the threads and
+// the prompts; with no data (the /view/ tab, or before the first read) no q, and t over every open thread.
+function panelNow() {
+  const d = INBOX_D ?? DATA;
+  if (!d) return { q: { n: 0, cls: null }, t: tButton(tCounts(TL.threads)) };
+  return panelCounts((d.questions || []).filter((q) => !ANSWERED.has(q.id)), TL.threads, promptCount());
+}
+// Terminal's pane head: Supervisor | Shell, a sub tab bar (role=tablist, arrow keys), each tab with its data-thf hook
+// (thFocus('thf') finds it) and its title; then the tab panel the shown one's box is moved into (termRender).
+function termBarHtml(sel) {
+  const tabs = [{ id: 'supervisor', label: 'Supervisor' }, { id: 'shell', label: 'Shell' }];
+  const bar = tabBar({ tabs, selected: sel, panel: 'th-term', size: 'sub' }).replace(/ data-tab="(supervisor|shell)"/g, (m, id) => ` data-tab="${id}" data-thf="${id}" title="${escHtml(TH_TITLES[id])}"`);
+  return `<div class="th-filter th-term-bar">${bar}</div>${tabPanel({ panel: 'th-term', tabs, selected: sel }, '')}`;
+}
+// the pins on the Inbox's cards placed again with the page's scroll under Questions too (as under th=inbox), TH synced first (thSync, as every handler that compares with TH.th)
+addEventListener('scroll', () => { thSync(); if (TH.th === 'questions') tlReplaceSoon(); }, { passive: true });
+// The panel's two tabs (kit-712, dashboard-shell@4 §5). Inbox, first: its pane is the filter (All | Questions |
+// Threads | Resolved), then on Threads or Resolved the list; on All and Questions #th-inbox, which render() fills,
+// shows below it (thDraw), so a throw here can't hide the Inbox. In the /view/ tab (no Inbox data, no render()) All
+// and Questions say where to answer (kit-100 spec §2.8). A thread or a + draft shown in the panel: its back row alone.
+function inboxPaneHtml() {
+  if (thCurrent()) return thListHtml();
+  const f = panelFilter(TH.th);
+  const below = f === 'threads' || f === 'resolved' ? thListHtml() : VIEWER ? '<p><a class="linkish" href="/#overview?th=inbox">Answer questions on the dashboard.</a></p>' : '';
+  return `${inboxFilterHtml(panelNow())}${below}`;
+}
 /* qt-tabs end */
 /* qt-feed start */
 /* qt-feed end */
 /* qt-bar start */
+// The resolve side's one button (kit-714, D3): Accept while the supervisor proposes, the box is empty and no file is
+// added; Resolve otherwise. Under the box, the bytes left once 60 or fewer remain; past 300 (the server's lineOk, after
+// newlines become spaces) the button is off and tlResolve refuses.
+const TL_OUT_MAX = 300;
+// The proposal the bar offers: never an artifact note's mark to check, which has its own block (.tl-addr) and its own
+// Resolve, held until it has been read (kit-145)
+function tlProposal(t) { return t?.ready && !(t.check && t.subject?.kind === 'artifact') ? t.ready : null; }
+function tlOutBytes(s) { return tBytes(String(s ?? '').replace(/[\r\n]+/g, ' ').trim()); }
+function tlBarBtn() {
+  const f = tlEl('tl-outcome'), b = document.querySelector('#tl-c-ready .cb-row > button');
+  if (!f || !b) return;
+  const t = TL.threads.find((x) => x.id === TL.open);
+  const files = (ATTACH.get(`res:${t?.id}`) || []).length > 0;
+  const accept = !!tlProposal(t) && !f.value.trim() && !files;
+  if (b.textContent !== (accept ? 'Accept' : 'Resolve')) b.textContent = accept ? 'Accept' : 'Resolve';
+  // what a press does is threads-layer's: data-tl-accept posts thread-accept at the proposal's time, data-tl-resolve-go
+  // calls tlResolve
+  if (b.hasAttribute('data-tl-accept') !== accept) { b.toggleAttribute('data-tl-accept', accept); b.toggleAttribute('data-tl-resolve-go', !accept); }
+  const left = TL_OUT_MAX - tlOutBytes(f.value);
+  const say = left > 60 ? '' : left >= 0 ? `${left} bytes left` : `${-left} bytes over`;
+  const el = tlEl('tl-res-bytes');
+  if (el && el.textContent !== say) { el.textContent = say; el.classList.toggle('err', left < 0); }
+  if (b.disabled !== left < 0) b.disabled = left < 0;
+}
+document.addEventListener('input', (e) => { if (e.target.id === 'tl-outcome') tlBarBtn(); });
+// a file added or taken away redraws the side's pills: the words follow
+let tlBarObs = null;
+function tlBarWatch(el) {
+  if (!el || typeof MutationObserver !== 'function') return;
+  tlBarObs ??= new MutationObserver(() => tlBarBtn());
+  tlBarObs.disconnect();
+  tlBarObs.observe(el, { childList: true, subtree: true });
+}
+// Back (D11) is the reply box until the card opens again, its draft focused: set before the click's own handler
+// (threads-layer) redraws
+document.addEventListener('click', (e) => {
+  if (!e.target.closest?.('#tl-c-ready [data-tl-resolve-cancel]')) return;
+  TL.barSide = 'reply';
+  setTimeout(() => tlEl('tl-c-text')?.focus(), 0);
+}, true);
 /* qt-bar end */
 /* qt-question start */
 /* qt-question end */
@@ -12286,6 +12486,14 @@ window.addEventListener('message', (e) => {
 /* qt-subject start */
 /* qt-subject end */
 /* qt-stream start */
+// The typing dot (kit-714, D8): while /api/threads' working record says a session is responding to the thread's
+// newest owner turn (tCardState's words), the chat ends in three dots; the words stay the state line's, for a screen
+// reader. kit-718 fills it with the streamed words.
+function tlTyping(t) {
+  if (!t || t.status === 'resolved') return '';
+  const said = tCardState(t, Date.now(), TL.typed?.[t.id], TL.pane) ?? '';
+  return / is responding…$/.test(said) ? '<div class="tl-turn supervisor tl-typing" aria-hidden="true"><span class="tl-dots"><i></i><i></i><i></i></span></div>' : '';
+}
 /* qt-stream end */
 /* term-js start */
 // ---- the Supervisor and Shell tabs (kit-614; terminal@1, test/contracts/terminal.md) ----
@@ -12534,7 +12742,7 @@ function termMake(w, Terminal) {
   term.open(screen);
   s.term = term;
   term.attachCustomKeyEventHandler((e) => {
-    if (e.type === 'keydown' && e.ctrlKey && (e.key === ']' || e.code === 'BracketRight')) { term.blur(); document.querySelector('#th-tabs [role="tab"][aria-selected="true"]')?.focus(); return false; }
+    if (e.type === 'keydown' && e.ctrlKey && (e.key === ']' || e.code === 'BracketRight')) { term.blur(); document.querySelector('#th-pane .tabbar.sub [role="tab"][aria-selected="true"]')?.focus(); return false; }
     return true;
   });
   term.onData((d) => termKeys(w, termBytes(d)));

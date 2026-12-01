@@ -1285,7 +1285,7 @@ test('the peeks', { skip: SKIP, timeout: 600000 }, async (t) => {
       // a fresh load of the page; Rendered put back after
       for (const r of rs.filter((x) => x.custom)) {
         asserted++;
-        const view = "(() => { const b = document.getElementById('drawer-body'); const raw = b.querySelector('pre[data-md=\"raw\"]'), md = b.querySelector('.md[data-md=\"rendered\"]'); return { pressed: b.querySelector('[data-mdview=\"raw\"]')?.getAttribute('aria-pressed'), raw: !!raw && !raw.hidden, md: !!md && md.hidden, stored: localStorage.getItem('devteam.mdview') }; })()";
+        const view = "(() => { const b = document.getElementById('drawer-body'); const raw = b.querySelector('pre[data-md=\"raw\"]'), md = b.querySelector('.md[data-md=\"rendered\"]'); return { pressed: b.querySelector('[data-mdview=\"raw\"]')?.getAttribute('aria-selected'), raw: !!raw && !raw.hidden, md: !!md && md.hidden, stored: localStorage.getItem('devteam.mdview') }; })()";
         const want = { pressed: 'true', raw: true, md: true, stored: 'raw' };
         const seen = [];
         await p.ev("document.querySelector('#drawer-body [data-mdview=\"raw\"]').click(); void 0");
@@ -1665,9 +1665,12 @@ test('rows and cards: a dbTable row opens its record on the shell fixture', { sk
 test('every opener label has a tip in KEY_TIPS', async () => {
   const KEY_TIPS = (await import(pathToFileURL(path.join(LIB, 'views', 'peeks', 'state.js')).href)).peeksState.KEY_TIPS;
   // the sources the two cuts read: props.ts (ATTR_COMMON to the peeks block's comment), then autonomy's module that
-  // holds openSensor, from there on, and peek-kinds' modules in path order (to the Mermaid comment)
+  // holds openSensor, from there on, and peek-kinds' modules in path order but the one holding the Mermaid comment, which
+  // goes last (to that comment), as the comment came after every peek kind in index.html: in path order files.ts, which
+  // holds it, comes first, and the cut stopped there (kit-1007)
   const sensor = tsIn(path.join(APP_SRC, 'views', 'autonomy')).map(stripped).find((t) => t.includes('function openSensor('));
-  const html = [stripped(path.join(APP_SRC, 'views', 'peeks', 'props.ts')), sensor ? sensor.slice(sensor.indexOf('function openSensor(')) : '', ...tsIn(path.join(APP_SRC, 'views', 'peek-kinds')).map(stripped)].join('\n');
+  const kinds = tsIn(path.join(APP_SRC, 'views', 'peek-kinds')).map(stripped);
+  const html = [stripped(path.join(APP_SRC, 'views', 'peeks', 'props.ts')), sensor ? sensor.slice(sensor.indexOf('function openSensor(')) : '', ...kinds.filter((t) => !t.includes('// Mermaid fenced blocks')), ...kinds.filter((t) => t.includes('// Mermaid fenced blocks'))].join('\n');
   const cut = (from, to) => { const a = html.indexOf(from), b = html.indexOf(to, a); assert.ok(a >= 0 && b > a, `${from} … ${to}`); return html.slice(a, b); };
   const src = cut('const ATTR_COMMON = {', '// ---- peeks: one fetch per object') + cut('function openSensor(', '// Mermaid fenced blocks');
   const labels = new Set();

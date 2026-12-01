@@ -276,14 +276,6 @@ export function bootData() {
       if (at >= 0) moveGoal(id, gm.dataset.goalMove === 'up' ? at - 1 : at + 1, 'menu');
       return;
     }
-    const mv = ev.target.closest('[data-mdview]');
-    if (mv) {
-      const v = mv.dataset.mdview;
-      try { localStorage.setItem('devteam.mdview', v); } catch {}
-      document.querySelectorAll('[data-mdview]').forEach((b: Loose) => b.setAttribute('aria-pressed', String(b.dataset.mdview === v)));
-      document.querySelectorAll('#drawer-body [data-md]').forEach((el: Loose) => { el.hidden = el.dataset.md !== v; });
-      return;
-    }
     // a planner card opens its peek through the record cards' data-open handlers (kit-91), which leave its question link alone
     // Stop and Start on a preview: the kit's own actions, as an owner action
     const pvb = ev.target.closest('[data-preview-stop],[data-preview-start]');

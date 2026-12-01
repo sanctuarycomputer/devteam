@@ -1,10 +1,10 @@
 'use client';
 // kit-988: the shell's client code (spec, Server and client). Its top level runs once when its chunk loads in the
-// browser and registers the shell's 14 COMPAT globals (expose() registers nothing on the server). ShellClient
+// browser and registers the shell's 15 COMPAT globals (expose() registers nothing on the server). ShellClient
 // renders nothing; its one effect boots the glue once the markup is in the DOM.
 import { useEffect } from 'react';
 import { expose } from '../../shared/compat';
-import { bindDbTable, dbTable, fleetSwitch, goalSteps, heartbeat, props, shellPages, statusPill, tabBar, threadsTabs } from '../../shared/shell/shell';
+import { bindDbTable, dbTable, fleetSwitch, goalSteps, heartbeat, parseHead, props, shellPages, statusPill, tabBar, threadsTabs } from '../../shared/shell/shell';
 import { empty, esc, fmtDate } from '../../lib/shell-page';
 import { bootShell, viewOnly, viewToast } from './page';
 import { shell } from './state';
@@ -19,6 +19,7 @@ expose('fleetSwitch', fleetSwitch);
 expose('fmtDate', fmtDate);
 expose('goalSteps', goalSteps);
 expose('heartbeat', heartbeat);
+expose('parseHead', parseHead);
 expose('props', props);
 expose('shellPages', shellPages);
 expose('statusPill', statusPill);

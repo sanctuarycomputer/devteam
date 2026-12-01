@@ -22,8 +22,9 @@ const SKIP = canDrive ? false : 'needs Chrome and a Node with WebSocket';
 // True once an element's box reads the same twice running (until polls 100 ms apart): the page slides back over --dur
 // after the panel closes, and a click at a box read a moment before lands beside the button.
 const STEADY = (sel) => `(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return false; const r = e.getBoundingClientRect(), k = [r.left, r.top, r.width, r.height].join(); const was = (window.__steady ||= {})[${JSON.stringify(sel)}]; window.__steady[${JSON.stringify(sel)}] = k; return was === k; })()`;
-// the panel open and at rest, and the Threads tab still (a click takes its centre once: kit-100)
-const THREADS_TAB = '#th-tabs [role="tab"][data-tab="threads"]';
+// the panel open and at rest, and the Threads button still (a click takes its centre once: kit-100)
+// kit-712 (dashboard-shell@4): Threads is a button of the Inbox filter, under the Inbox tab the panel opens on
+const THREADS_TAB = '#th-pane .seg [data-thf="threads"]';
 const PANEL_STILL = `document.body.classList.contains('threads-open') && getComputedStyle(document.getElementById('threads')).transform === 'none' && ${STEADY(THREADS_TAB)}`;
 async function pagesFixture(t, name, { records = true } = {}) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), `devteam-dash-${name}-`));
@@ -164,7 +165,8 @@ test('pages and nav', { skip: SKIP, timeout: 600000 }, async (t) => {
     await p.click('#inbox-btn');
     await until(() => p.ev(`location.hash === '#overview?th=inbox' && ${PANEL_STILL}`), 'the panel over Overview on Inbox, at rest');
     await p.click(THREADS_TAB);
-    await until(() => p.ev("location.hash === '#overview?th=open' && document.body.classList.contains('threads-open') && getComputedStyle(document.getElementById('threads')).transform === 'none'"), 'the Threads panel over Overview, at rest');
+    // kit-712: the filter's Threads button writes th=threads
+    await until(() => p.ev("location.hash === '#overview?th=threads' && TH.th === 'threads' && document.body.classList.contains('threads-open') && getComputedStyle(document.getElementById('threads')).transform === 'none'"), 'the Threads panel over Overview, at rest');
     assert.deepEqual(await shown(), ['overview'], 'Overview still shown under the panel');
     await p.click('#th-close');
     await until(() => p.ev("!document.body.classList.contains('threads-open') && getComputedStyle(document.querySelector('.main')).marginRight === '0px'"), 'the panel closed, the page at rest');
@@ -477,15 +479,16 @@ test('threads on pages', { skip: SKIP, timeout: 600000 }, async (t) => {
   await until(() => p.ev(`document.body.classList.contains('threads-open') && getComputedStyle(document.getElementById('threads')).transform === 'none' && !!document.querySelector('#tl-list [data-tl-open="${TT}"]')`), 'the Threads panel, at rest, lists it');
   n = await len();
   await p.click(`#tl-list [data-tl-open="${TT}"]`);
+  // kit-712: the row keeps the th in force, th=threads from the filter's press (th=open was the Threads tab's)
   // since kit-89 (spec §2.4, §2.5) the row's entry is Board's head with the thread (t) and, above 900px, the
   // panel kept open (th); its × takes t away, a new entry, the panel staying on the list
-  await until(async () => await cardOn(TT) && await hash() === `#board?th=open&t=${TT}` && JSON.stringify(await shown()) === '["board"]', 'the panel row opens it over Board');
+  await until(async () => await cardOn(TT) && await hash() === `#board?th=threads&t=${TT}` && JSON.stringify(await shown()) === '["board"]', 'the panel row opens it over Board');
   assert.equal(await len(), n + 1, 'the row adds one entry');
   await until(async () => await gap() <= 400, 'the card beside the ticket');
   n = await len();
   await p.click('[data-tl-close]');
   await until(() => cardShut(), 'closed');
-  assert.equal(await hash(), '#board?th=open', 'closed on Board, t gone');
+  assert.equal(await hash(), '#board?th=threads', 'closed on Board, t gone');
   assert.equal(await len(), n + 1, 'one entry: t taken away');
   // closed by its × (kit-89 T3: a nav to a head without keys would carry the remembered panel)
   await p.click('#th-close');

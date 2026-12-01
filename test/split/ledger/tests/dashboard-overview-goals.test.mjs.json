@@ -1,6 +1,7 @@
 {
   "file": "test/dashboard-overview-goals.test.mjs",
-  "ticket": "kit-1103-apps-compound-box",
-  "sha256": "354d6f3ab0d1f5542935b5456a682455e1ce91a8a49b2505be4ee2aee1bfaf46",
-  "source_sha256": "1622eae3266bd98ba0251e7e6484b3e1b898782146913da825fc6833e308ef15"
+  "ticket": "kit-1110-apps-port-three-commits",
+  "sha256": "f26acd24ea5808daa8e5a6f1a2bdc3937445af93f44eed3f4e8fdc500b259dc8",
+  "source_sha256": "53a9e97d2d1625094fa00aae7fdc55bd059f4d321c2817379d4ca5e8361b7147",
+  "note": "kit-1110: kit-712's filter press (d5597321)."
 }

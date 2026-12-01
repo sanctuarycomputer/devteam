@@ -215,3 +215,9 @@ gh release create vX.Y.Z --target main --title vX.Y.Z --notes-file notes.md
 ```
 
 What a release changes decides its number. A patch (`vX.Y.Z`, Z above 0) changes nothing the box image runs or relies on since its minor `vX.Y.0`: the list is `IMAGE_RUNS` in `docs/devteam/scripts/devteam.mjs`, and `devteam.mjs box-pins changed --since vX.Y.0 --smoke`, run in a checkout of the release, says `kind: patch`. Anything else is a minor (`vX.Y.0`), whether it fixes or adds. A minor has a release-prep PR (`box-pins bump --release vX.Y.0`) and deploys the box; a patch keeps its minor's stamp, has none, and lands in place (the deploy gate, above).
+
+## License
+
+The documentation, every Markdown file (`*.md`) in this repository, is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Everything else, the code under `docs/devteam/` included, is licensed under the GNU Affero General Public License v3.0 (AGPL-3.0): see [LICENSE](LICENSE).
+
+Copyright © 2026 Hugh Francis, for both the AGPL-3.0 code and the CC BY 4.0 documentation.

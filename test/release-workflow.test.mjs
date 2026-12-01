@@ -176,13 +176,13 @@ test('R6 the newest Node 24 in every job but assets (which runs no npm), no cach
 });
 
 // ---- R7 to R12: package-check against fixtures ---------------------------------------------------
-// A fixture repo: this checkout's package.json, README.md and docs/devteam/ (the working tree's copies of
+// A fixture repo: this checkout's package.json, README.md, LICENSE and docs/devteam/ (the working tree's copies of
 // the tracked files), plus `apps` (an apps/<app>/package.json each) and `extra` files, committed and
 // tagged v1.2.3; `before(repo)` runs just before the commit.
 function fixtureRepo(name, { apps = [], extra = {}, before } = {}) {
   const d = scratch(name);
   const repo = path.join(d, 'repo');
-  const tracked = execFileSync('git', ['ls-files', '-z', '--', 'package.json', 'README.md', 'docs/devteam'], { cwd: REPO, encoding: 'utf8' }).split('\0').filter(Boolean);
+  const tracked = execFileSync('git', ['ls-files', '-z', '--', 'package.json', 'README.md', 'LICENSE', 'docs/devteam'], { cwd: REPO, encoding: 'utf8' }).split('\0').filter(Boolean);
   for (const f of tracked) { fs.mkdirSync(path.dirname(path.join(repo, f)), { recursive: true }); fs.copyFileSync(path.join(REPO, f), path.join(repo, f)); }
   for (const a of apps) extra[`apps/${a}/package.json`] = '{ "name": "app", "private": true }\n';
   for (const [f, text] of Object.entries(extra)) { fs.mkdirSync(path.dirname(path.join(repo, f)), { recursive: true }); fs.writeFileSync(path.join(repo, f), text); }
@@ -212,7 +212,7 @@ function check(fx, args, { cwd = fx.repo, extraEnv = {}, out = path.join(fx.d, '
   const r = spawnSync(process.execPath, [CHECK, '--tag', 'v1.2.3', '--out', out, ...args], { cwd, env: { ...env(fx.home), ...extraEnv }, encoding: 'utf8', timeout: 120_000 });
   return { status: r.status, out: r.stdout, err: r.stderr };
 }
-const treeList = (fx) => execFileSync('git', ['ls-files', '--', 'README.md', 'docs/devteam'], { cwd: fx.repo, encoding: 'utf8' }).split('\n').filter((f) => f && !path.posix.basename(f).startsWith('.'));
+const treeList = (fx) => execFileSync('git', ['ls-files', '--', 'LICENSE', 'README.md', 'docs/devteam'], { cwd: fx.repo, encoding: 'utf8' }).split('\n').filter((f) => f && !path.posix.basename(f).startsWith('.'));
 const alphaList = (a) => { const out = []; const walk = (dir, rel) => { for (const e of fs.readdirSync(dir, { withFileTypes: true })) { if (e.isDirectory()) walk(path.join(dir, e.name), `${rel}${e.name}/`); else out.push(`docs/devteam/alpha/${rel}${e.name}`); } }; walk(a, ''); return out; };
 
 test('R7 it refuses a package.json declaring any dependency', () => {
@@ -606,4 +606,24 @@ test('W6 on a pull request only build and check run: publish, assets and npm eac
   for (const name of ['publish', 'assets']) assert.match(w.jobs[name].if, /^github\.event_name == 'release' && /, `W6 ${name} needs a release event`);
   assert.match(w.jobs.npm.if, /^vars\.NPM_PUBLISH == 'true' && github\.event_name == 'release' && /, 'W6 npm needs a release event');
   assert.equal(w.jobs.check.if, "github.event_name == 'pull_request'", 'W6 check runs on a PR');
+});
+
+test('R16 a root LICENSE the tag holds is packed byte for byte (npm always packs one), and a changed or untagged one is refused', () => {
+  const fx = fixtureRepo('license', { extra: { LICENSE: 'the licence text\n' } });
+  const r = check(fx, []);
+  assert.equal(r.status, 0, `R16 packs with a LICENSE (${r.err})`);
+  assert.ok(read(path.join(fx.d, 'out', 'files.txt')).split('\n').includes('LICENSE'), 'R16 files.txt lists LICENSE');
+  assert.equal(untar(fs.readFileSync(path.join(fx.d, 'out', 'package.tgz'))).get('package/LICENSE').toString('utf8'), 'the licence text\n', 'R16 the tarball\'s LICENSE is the tag\'s');
+  for (const [what, change, says] of [
+    ['a changed LICENSE', (repo) => fs.appendFileSync(path.join(repo, 'LICENSE'), 'x'), /^package-check: refusing: the tarball's LICENSE differs from refs\/tags\/v1\.2\.3's tree$/m],
+    ['a LICENSE the tag lacks', (repo) => fs.writeFileSync(path.join(repo, 'LICENSE'), 'x'), /^package-check: refusing: the tarball holds LICENSE, which isn't in refs\/tags\/v1\.2\.3's tree$/m],
+  ]) {
+    // the tag holds a LICENSE for the first case, and none for the second (the fixture copies this checkout's)
+    const f = fixtureRepo(`license-${what.replaceAll(' ', '-')}`, what === 'a changed LICENSE' ? { extra: { LICENSE: 'the licence text\n' } } : { before: (repo) => fs.rmSync(path.join(repo, 'LICENSE'), { force: true }) });
+    change(f.repo);
+    const rr = check(f, []);
+    assert.equal(rr.status, 1, `R16 ${what}: refused (${rr.err})`);
+    assert.match(rr.err, says, `R16 ${what}: names it`);
+    assert.ok(!fs.existsSync(path.join(f.d, 'out', 'package.tgz')), `R16 ${what}: no tarball at the publish path`);
+  }
 });

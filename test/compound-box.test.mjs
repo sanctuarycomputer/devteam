@@ -420,19 +420,19 @@ test('compound box files: the paperclip and a drop add pills through upload; × 
     assert.equal(await P.p.ev(`TL.threads.find((x) => x.id === ${J(X.TR2)})?.status`), 'open', 'the thread still open');
   });
 
-  await t.test('compound box files: an outcome is cut to 300 bytes before it is posted, and the thread resolves', async () => {
+  await t.test('compound box files: past 300 bytes nothing is posted and #e-tl says why', async () => {
     await P.go(`#talk/${X.TR3}`, `!!document.getElementById('tl-c-text') && document.getElementById('tl-card')?.dataset.key === ${J(X.TR3)}`, "TR3's card");
     await P.p.ev(`document.querySelector('[data-tl-resolve]').click()`);
     await P.soon(`!!document.getElementById('tl-outcome')`, 'the resolve form');
-    // 200 two-byte letters: under the 300-character maxlength, 400 bytes
-    await P.p.ev(`(() => { const f = document.getElementById('tl-outcome'); f.focus(); f.value = 'é'.repeat(200); })()`);
-    await P.p.ev(`document.querySelector('[data-tl-resolve-go]').click()`);
-    await P.soon(`(window.__posts ?? []).some((x) => x.url === '/api/thread-resolve' && JSON.parse(x.body).id === ${J(X.TR3)})`, 'the resolve posted');
-    const body = (await posts('/api/thread-resolve')).find((b) => b.id === X.TR3);
-    assert.equal(body.outcome, 'é'.repeat(150), 'the outcome posted at most 300 bytes, on a letter boundary');
-    const end = Date.now() + 20000;
-    while (!X.log().some((l) => l.type === 'thread' && l.op === 'set' && l.id === X.TR3 && l.status === 'resolved' && l.outcome === 'é'.repeat(150)) && Date.now() < end) await new Promise((r) => setTimeout(r, 100));
-    assert.ok(X.log().some((l) => l.type === 'thread' && l.op === 'set' && l.id === X.TR3 && l.status === 'resolved' && l.outcome === 'é'.repeat(150)), 'the server resolved the thread');
+    // 200 two-byte letters: 400 bytes, and the box has no maxlength to stop them
+    await P.p.ev(`(() => { const f = document.getElementById('tl-outcome'); f.focus(); f.value = '\u00e9'.repeat(200); f.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    // the button is off past 300 bytes; the press itself refuses too, so it is turned on by hand
+    await P.p.ev(`(() => { const b = document.querySelector('[data-tl-resolve-go]'); b.disabled = false; b.click(); })()`);
+    await P.soon(`document.getElementById('e-tl')?.textContent === 'An outcome is at most 300 bytes: shorten it.'`, 'the error says why');
+    await new Promise((r) => setTimeout(r, 1500));
+    assert.deepEqual(await posts('/api/thread-resolve').then((l) => l.filter((b) => b.id === X.TR3)), [], 'no thread-resolve past 300 bytes');
+    assert.equal(await P.p.ev(`TL.threads.find((x) => x.id === ${J(X.TR3)})?.status`), 'open', 'the thread still open');
+    assert.equal(await P.p.ev(`document.getElementById('tl-outcome')?.value`), '\u00e9'.repeat(200), 'the words stay in the box');
   });
 
   await t.test('compound box files: at View, a paperclip in a box that takes files opens nothing', async () => {
@@ -582,7 +582,7 @@ test('compound box grows: one line when empty, to 160 px as lines are typed, the
 
 // The regions the rest of question-threads names (design: Regions for the rest of the feature), read with the
 // kit's own parts reader, as validate reads them.
-test('compound box regions: index.html marks the parts later tickets name, the qt- regions empty and inside no other region', () => {
+test('compound box regions: index.html marks the parts later tickets name, kit-712 fills qt-tabs and qt-tabs-css, kit-714 qt-bar, qt-bar-css and qt-stream, the other qt- regions are empty, and all are inside no other region', () => {
   const src = fs.readFileSync(new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8');
   const a = src.indexOf('/* parts start */'), b = src.indexOf('/* parts end */');
   const fileParts = vm.runInContext(`${src.slice(a, b)}\n;({ fileParts })`, vm.createContext({})).fileParts;
@@ -600,14 +600,19 @@ test('compound box regions: index.html marks the parts later tickets name, the q
   assert.match(lines.slice(regions.get('th-keys')[0], regions.get('th-keys')[1] - 1).join('\n'), /addEventListener\('keydown'/, 'th-keys holds the key listener');
   assert.match(lines.slice(regions.get('answer-clicks')[0], regions.get('answer-clicks')[1] - 1).join('\n'), /^document\.addEventListener\('click', async \(ev\) => \{$[\s\S]*\[data-answer\][\s\S]*\[data-correct-send\][\s\S]*^\}\);$/m, 'answer-clicks holds the whole answer click listener');
   const wiring = lines.slice(regions.get('th-tab-wiring')[0], regions.get('th-tab-wiring')[1] - 1).join('\n');
-  assert.equal((wiring.match(/^threadsTabs\.register\(/gm) || []).length, 4, "th-tab-wiring holds the panel's four register calls");
+  // kit-712 (dashboard-shell@4): the panel's two tabs, Inbox and Terminal
+  assert.equal((wiring.match(/^threadsTabs\.register\(/gm) || []).length, 2, "th-tab-wiring holds the panel's two register calls");
   assert.match(wiring, /^bindTabBar\(\$\('th-tabs'\)/m, 'and its bindTabBar call');
   const styleAt = lines.findIndex((l) => /^<style>/.test(l)) + 1, styleEnd = lines.findIndex((l) => /^<\/style>/.test(l)) + 1;
   for (const q of QT) {
     assert.deepEqual(inside(q), [], `${q} is inside no other region`);
     assert.deepEqual(inside(`${q}-css`), [], `${q}-css is inside no other region`);
-    assert.equal(regions.get(q)[1] - regions.get(q)[0], 1, `${q} is empty`);
-    assert.equal(regions.get(`${q}-css`)[1] - regions.get(`${q}-css`)[0], 1, `${q}-css is empty`);
+    // qt-tabs and qt-tabs-css: kit-712 fills its own two regions (a-20261130-152039886-supervisor); kit-714 fills qt-bar, qt-bar-css and qt-stream (m-20261201-011122700); qt-stream-css and the rest stay empty
+    if (!['qt-tabs', 'qt-bar', 'qt-stream'].includes(q)) {
+      assert.equal(regions.get(q)[1] - regions.get(q)[0], 1, `${q} is empty`);
+      assert.equal(regions.get(`${q}-css`)[1] - regions.get(`${q}-css`)[0], 1, `${q}-css is empty`);
+    }
+    if (q === 'qt-stream') assert.equal(regions.get('qt-stream-css')[1] - regions.get('qt-stream-css')[0], 1, 'qt-stream-css is empty');
     assert.ok(regions.get(q)[0] > regions.get('threads-layer')[1], `${q} is after threads-layer's end`);
     assert.ok(regions.get(`${q}-css`)[0] > styleAt && regions.get(`${q}-css`)[1] < styleEnd, `${q}-css is in the style`);
   }

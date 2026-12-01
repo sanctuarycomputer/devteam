@@ -1,6 +1,6 @@
 // kit-995: the Jobs page (index.html's settings lines): renderJobs.
 import { bindPageTables, pageTable } from '../autonomy';
-import { recEvery, recKind, recLast, recList, recNext, recProposals, recWord } from '../peek-kinds';
+import { recBuiltinNext, recEvery, recKind, recLast, recList, recNext, recProposals, recWord } from '../peek-kinds';
 import { peekKindsState } from '../peek-kinds/state';
 import { esc } from '../shell';
 import { $ } from '../shell/page';
@@ -39,8 +39,8 @@ export function renderJobs() {
     open: jobOpen(e),
   })));
   const builtinBody = pageTable('jobs:builtin', ['Job', 'Every', 'Last', 'Next'], (bs as Loose).map((b: Loose) => ({
-    cells: [esc(recWord(peekKindsState.REC_BUILTIN, b.name) ?? b.name), esc(recEvery({ every: b.every }, true)), esc(b.last_at ? when(b.last_at) : ''), esc(b.next_at ? when(b.next_at) : '')],
-    sort: [undefined, undefined, b.last_at ?? null, b.next_at ?? null],
+    cells: [esc(recWord(peekKindsState.REC_BUILTIN, b.name) ?? b.name), esc(recEvery({ every: b.every }, true)), esc(b.last_at ? when(b.last_at) : ''), recBuiltinNext(b)],
+    sort: [undefined, undefined, b.last_at ?? null, b.next_due ?? b.next_at ?? null],
     open: `builtin/${encodeURIComponent(b.name)}`,
   })));
   const proposalsBody = pageTable('jobs:proposals', ['Proposed job', 'Status', 'Asked'], (ps as Loose).map((x: Loose) => ({

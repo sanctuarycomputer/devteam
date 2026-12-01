@@ -161,3 +161,28 @@
   .tl-card .ask-q, #ask-threads .ask-q { max-height: 120px; }
   @media (pointer: coarse) { .threads-head .end .icon-btn { height: 36px; width: 36px; } }
 /* css-threads end */
+/* qt-tabs-css start */
+/* Terminal's Supervisor | Shell (kit-712): a sub tab bar drawn as the segmented control (one border, 28px tabs
+   sharing the width, the selected one on --well, no underline, no transition); the tab panel under it a flex column
+   filling the pane, so html.th-term #th-pane still gives the box the panel's height */
+.th-term-bar { flex: none; margin: 0; padding: 8px var(--panel-pad); }
+.th-term-bar .tabbar.sub { gap: 0; border: 1px solid var(--line-2); border-radius: 7px; overflow: hidden; }
+.th-term-bar .tabbar.sub [role="tab"] { flex: 1; justify-content: center; height: 28px; box-sizing: border-box; padding: 0 10px; background: var(--surface); color: var(--fg-2); font: 500 12px/1 var(--sans); transition: none; }
+.th-term-bar .tabbar.sub [role="tab"] + [role="tab"] { border-left: 1px solid var(--line-2); }
+.th-term-bar .tabbar.sub [role="tab"]:hover { color: var(--fg); background: var(--hover); }
+.th-term-bar .tabbar.sub [role="tab"][aria-selected="true"] { background: var(--well); color: var(--fg); }
+.th-term-bar .tabbar.sub [role="tab"]::after { display: none; }
+#th-term { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+/* the Inbox tab's counts, q · t (kit-712, panelPair), in the tab bar and the filter: q amber, red with a one-way door;
+   t by the Inbox button's classes (as .tt .n.th.*); the dot muted. (1,3,0), over css-threads' red Inbox count (1,2,0) */
+#threads .qt-counts { display: inline-flex; gap: 3px; align-items: baseline; }
+#threads .qt-counts .sep-dot { color: var(--muted); }
+/* in the filter: the pair's numbers take only the pair's gap (not .th-filter .n's margin), the pair one margin off its word */
+#threads .qt-counts .n { margin-left: 0; }
+#threads .th-filter .qt-counts { margin-left: 4px; }
+#threads .n.qt-q.orange { color: var(--amber-fg); }
+#threads .n.qt-q.red { color: var(--red-fg); }
+#threads .n.th.ok { color: var(--green-fg); }
+#threads .n.th.you { color: var(--blue-fg); }
+#threads .n.th.wait { color: var(--muted); }
+/* qt-tabs-css end */
