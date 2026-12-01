@@ -40,14 +40,29 @@ test('ask: within the supervisor\'s own authority it is decided, not asked', () 
     // a review-depth trial is the owner's each time (quality.md §3): asked as supervisor.md §9 says,
     // and with the reason quality.md gives
     const trialQ = asked(['--class', 'improvement-trial', '--no-default', 'a lighter review needs the owner\'s yes', '--question', 'Try a lighter review depth on the next five small tickets?', '--recommendation', 'yes'], 'a review-depth trial as supervisor.md §9 asks it');
-    asked(['--class', 'improvement-trial', '--reasons', 'owner-only', '--question', 'Try a lighter review on the next ten small tickets?', '--recommendation', 'yes'], 'a review-depth trial with owner-only');
+    const trialQ2 = asked(['--class', 'improvement-trial', '--reasons', 'owner-only', '--question', 'Try a lighter review on the next ten small tickets?', '--recommendation', 'yes'], 'a review-depth trial with owner-only');
     // and its act needs that yes; any other trial is the supervisor's own
     const act = (args) => run(old, ['act', '--class', 'improvement-trial', ...args], SUP);
     const noYes = act(['--', 'trial a lighter review depth on the next five small tickets']);
     assert.notEqual(noYes.status, 0, 'a review-depth trial with no owner answer');
     assert.match(noYes.err, /lowers review depth.*--approved <qid>/);
     assert.match(act(['--', 'skip the separate spec and plan reviews on small tickets']).err, /lowers review depth/, 'in other words');
-    ok(old, ['act', '--class', 'improvement-trial', '--', 'revise the errors probe thresholds, ignore rate from 62% to under 20%'], SUP);
+    const probeTrial = ok(old, ['act', '--class', 'improvement-trial', '--', 'revise the errors probe thresholds, ignore rate from 62% to under 20%'], SUP);
+    // decided first, the same: refused with no answer, and its act and decision then mark lighter tickets
+    const decide = (args) => run(old, ['decide', '--class', 'improvement-trial', ...args], SUP);
+    assert.match(decide(['--', 'trial a lighter review depth on the next ten small tickets']).err, /lowers review depth.*--approved <qid>/, 'a review-depth trial decided with no owner answer');
+    ok(old, ['answer', trialQ2.id, 'yes']);
+    const d = ok(old, ['decide', '--class', 'improvement-trial', '--approved', trialQ2.id, '--', 'trial a lighter review depth on the next ten small tickets'], SUP);
+    const started = ok(old, ['act', '--decision', d, '--', 'start the lighter review depth trial'], SUP);
+    ok(old, ['act', '--class', 'improvement-trial', '--refs', started, '--', 'bill-02 runs as a lighter ticket'], SUP);
+    ok(old, ['act', '--class', 'improvement-trial', '--refs', d, '--', 'bill-03 runs as a lighter ticket'], SUP);
+    // nor does one approved for another trial
+    const other = asked(['--class', 'improvement-trial', '--reasons', 'owner-only', '--question', 'Cache the test builds for a week?', '--recommendation', 'yes'], 'another trial');
+    ok(old, ['answer', other.id, 'yes']);
+    const cache = ok(old, ['act', '--class', 'improvement-trial', '--approved', other.id, '--', 'cache the test builds for a week'], SUP);
+    assert.match(act(['--refs', cache, '--', 'bill-05 runs as a lighter ticket']).err, /lowers review depth/, 'a mark citing an approved trial of something else');
+    // a trial no answer approved never covers a mark
+    assert.match(act(['--refs', probeTrial, '--', 'bill-04 runs as a lighter ticket']).err, /lowers review depth/, 'a mark citing an unapproved trial');
     ok(old, ['answer', trialQ.id, 'yes']);
     const trial = ok(old, ['act', '--class', 'improvement-trial', '--approved', trialQ.id, '--', 'trial a lighter review depth on the next five small tickets'], SUP);
     ok(old, ['act', '--class', 'improvement-trial', '--refs', trial, '--', 'export-01 runs as a lighter ticket'], SUP);
@@ -55,6 +70,8 @@ test('ask: within the supervisor\'s own authority it is decided, not asked', () 
     // a constitutional class is the supervisor's own call
     refused(['--class', 'add-ticket', '--question', 'Add a ticket for the export button?', '--recommendation', 'yes'], /add-ticket is constitutional.*this is yours to decide: log it as a decision or act \(devteam\.mjs decide --class add-ticket … or act --class add-ticket …\) and report it; the owner corrects it if wrong/, 'a constitutional class');
     refused(['--class', 'add-ticket', '--reasons', 'low-confidence', '--question', 'Add a ticket for the export button?', '--recommendation', 'yes'], /this is yours to decide.*low-confidence alone/, 'low-confidence alone');
+    // a single goal is parked only by asking the owner (planning.md §1): never refused as yours
+    asked(['--class', 'goal-hold', '--question', 'Park the exports goal while the API is rebuilt?', '--recommendation', 'yes'], 'parking a single goal');
     // the owner's own words asking for it pass, and are kept on the question
     const said = asked(['--class', 'add-ticket', '--owner-said', 'ask me before adding tickets', '--question', 'Add a ticket for the import button?', '--recommendation', 'yes'], '--owner-said');
     assert.equal(said.owner_said, 'ask me before adding tickets');
@@ -64,6 +81,10 @@ test('ask: within the supervisor\'s own authority it is decided, not asked', () 
     ok(old, ['answer', q, 'yes', '--autonomy', '3']);
     refused(['--class', 'new-feature', '--question', 'Start the reports feature?', '--recommendation', 'yes'], /new-feature is on rung 3 \(act and report\).*yours to decide/, 'a rung-3 class with no reason');
     refused(['--class', 'new-feature', '--reasons', 'below-rung', '--question', 'Start the reports feature?', '--recommendation', 'yes'], /yours to decide/, 'below-rung on rung 3');
+    // planning.md's stake-3 question for work that serves no goal is asked whatever the rung
+    const whether = run(old, ['ask', '--stake', '3', '--urgency', '1', '--class', 'new-feature', '--reasons', 'serves-no-goal', '--question', 'Should we build the reports feature at all?', '--recommendation', 'no', '--no-default', 'only the owner says whether it is built'], SUP);
+    assert.equal(whether.status, 0, `should we build this at all: ${whether.err}`);
+    refused(['--class', 'new-feature', '--question', 'Should we build the audit feature at all?', '--recommendation', 'no'], /--reasons serves-no-goal \(planning\.md/, 'the refusal names that route');
     // the kinds whose job is to ask stay untouched on rung 3
     asked(['--kind', 'one-way-door', '--class', 'new-feature', '--reasons', 'owner-only', '--question', 'Make the reports public?', '--recommendation', 'no'], 'a one-way door with owner-only');
     asked(['--kind', 'owner-action', '--class', 'new-feature', '--question', 'Please invite the reports reviewer', '--recommendation', 'invite them'], 'an owner-action on a rung-3 class');
@@ -107,5 +128,12 @@ test('ask: a worker\'s hold on an incident fix is asked on rung 3', () => {
     const mid = /m-\S+/.exec(m)?.[0] ?? m;
     const r = run(old, [...hold, '--reasons', 'escalated', '--re', mid], SUP);
     assert.equal(r.status, 0, r.err);
+    // a review-depth trial on the log with no owner answer (written by hand: the kit refuses to log one)
+    // never covers a lighter ticket's mark
+    const aid = `a-${at.slice(0, 10).replace(/-/g, '')}-${at.slice(11, 23).replace(/[:.]/g, '')}-supervisor`;
+    fs.appendFileSync(path.join(logDir, `supervisor-${at.slice(0, 7)}.jsonl`), line({ op: 'new', type: 'act', class: 'improvement-trial', what: 'trial a lighter review depth on every ticket', refs: [], reversible: true, id: aid, at, by: 'supervisor' }));
+    const mark = run(old, ['act', '--class', 'improvement-trial', '--refs', aid, '--', 'bill-06 runs as a lighter ticket'], SUP);
+    assert.notEqual(mark.status, 0, 'a mark citing an unapproved review-depth trial');
+    assert.match(mark.err, /lowers review depth/);
   } finally { F.done(); }
 });

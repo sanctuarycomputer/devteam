@@ -140,5 +140,8 @@ test('metrics records a chat quote that is not in an owner-typed line of the sup
     ok(old, ['answer', qno, 'no']);
     const again = ok(old, ['ask', '--class', 'production-remediation', '--blocks', 'remediation:restart-web', '--question', 'Restart again?', '--recommendation', 'restart it', '--owner-said', 'please restart it now'], SUP);
     assert.ok(findings().some((f) => f.subject === again), '--owner-said is checked against what the owner typed');
+    // or against what they wrote in a thread on the hub (an --owner-said may quote a thread turn)
+    ok(old, ['thread', 'new', '--title', 'Restart', '--', 'Please restart it now.']);
+    assert.ok(!findings().some((f) => f.subject === again), "an --owner-said quoting the owner's thread turn is theirs");
   } finally { F.done(); }
 });

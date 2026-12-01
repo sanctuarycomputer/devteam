@@ -62,6 +62,7 @@ Some owner decisions can be handed to the supervisor a step at a time, as eviden
     { "id": "missing-info", "means": "it needs a fact only the owner has" },
     { "id": "goal-ambiguity", "means": "a goal isn't defined well enough to plan from" },
     { "id": "escalated", "means": "a worker asked, and it is the owner's call" },
+    { "id": "serves-no-goal", "means": "the work serves no goal or How-it-wins line, or its point is in doubt: a question, not a default (§3)" },
     { "id": "trust-evidence", "means": "the owner keeps agreeing with the supervisor's recommendation in this class" }
   ],
   "promotion": { "agreement": 0.9, "agreement_window": 10 }
