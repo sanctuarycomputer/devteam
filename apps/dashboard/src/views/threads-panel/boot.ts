@@ -2,7 +2,7 @@
 // ThreadsPanelClient's effect runs once (APPS.md, apps-src@2: a view's module starts no work at its top level).
 import { inboxTyping, tlEl, tlOwn, tlShowing } from '../../lib/threads-panel-rules';
 import { threadsTabs } from '../../shared/shell/shell';
-import { inboxCount, typingIn } from '../data';
+import { typingIn } from '../data';
 import { bindTabBar } from '../shell';
 import { $ } from '../shell/page';
 import { viewer } from '../shell/state';
@@ -12,7 +12,7 @@ import { threadState } from '../thread/state';
 import { tCut, tLine } from '../threads-core';
 import { threadsCoreState } from '../threads-core/state';
 import { viewerState } from '../viewer/state';
-import { inboxGo, tCounts, thBack, thCurrent, thGo, thListHtml, thSync, tlClose, tlHide, tlHitAt, tlPinMode, tlReplaceSoon, tlShow, tlStart } from './panel';
+import { inboxGo, inboxPaneHtml, panelFilter, panelTab, termBarHtml, thBack, thCurrent, thGo, thSync, tlClose, tlHide, tlHitAt, tlPinMode, tlReplaceSoon, tlShow, tlStart } from './panel';
 import { threadsPanelState } from './state';
 // `Loose` is `any`: index.html's values have no declared types.
 type Loose = any;
@@ -108,22 +108,28 @@ export function bootThreadsPanel() {
     e.preventDefault();
     inboxGo();
   });
-  // The Inbox tab (kit-100 spec §2.2), first: its count is the Inbox's (red, by a page rule: not `waiting`); its pane
-  // is empty, since #th-inbox, which render() fills, is shown by thDraw, so a throw here can't hide the Inbox. In the
-  // /view/ tab (no Inbox data, no render()) the pane is one line to the dashboard's Inbox; the count is hello's (kit-100 spec §2.8).
-  threadsTabs.register({ id: 'inbox', label: 'Inbox', count: () => inboxCount() || null, render: (el: Loose) => { el.innerHTML = viewer() ? '<p><a class="linkish" href="/#overview?th=inbox">Answer questions on the dashboard.</a></p>' : ''; } });
-  threadsTabs.register({ id: 'threads', label: 'Threads', count: () => tCounts(threadsPanelState.TL.threads).you || null, render: (el: Loose) => { el.innerHTML = thListHtml(); } });
-  // The terminal tabs (kit-614, terminal@1): each pane is its tab's box, drawn by #term-js; disabled in the /view/ tab
-  threadsTabs.register({ id: 'supervisor', label: 'Supervisor', disabled: !!viewer(), render: (el: Loose) => termRender('supervisor', el) });
-  threadsTabs.register({ id: 'shell', label: 'Shell', disabled: !!viewer(), render: (el: Loose) => termRender('shell', el) });
-  // Choosing a tab is a Threads change (kit-100 spec §2.2): Inbox gives th=inbox, Threads th=open; an in-panel t is
-  // dropped either way (thGo keeps a floating one).
-  // the list's Open and Resolved, a sub tab bar (index.html at 0c02144e, kit-615): a choice is a Threads change
-  bindTabBar(($('th-pane') as Loose), { onSelect: (id: Loose) => { thSync(); if ((id === 'open' || id === 'resolved') && id !== (threadState.TH.th === 'resolved' ? 'resolved' : 'open')) thGo({ th: id, focus: true }); } });
-  bindTabBar(($('th-tabs') as Loose), { onSelect: (id: Loose) => { thSync(); const at = threadState.TH.th === 'inbox' || isTermTab(threadState.TH.th) ? threadState.TH.th : 'threads'; if (id !== at) thGo({ th: id === 'threads' ? 'open' : id, focus: 'tab' }); } });
+  threadsTabs.register({ id: 'inbox', label: 'Inbox', render: (el: Loose) => { el.innerHTML = inboxPaneHtml(); } });
+  // Terminal (kit-614, terminal@1): Supervisor | Shell, then the shown one's box, drawn by #term-js; disabled in the /view/ tab
+  threadsTabs.register({ id: 'terminal', label: 'Terminal', disabled: !!viewer(), render: (el: Loose) => { const w = isTermTab(threadState.TH.th) ? threadState.TH.th : 'supervisor'; el.innerHTML = termBarHtml(w); termRender(w, $('th-term')); } });
+  // Terminal's Supervisor | Shell (a sub bar in the pane): a click or an arrow key is thGo's, a new entry, or under a
+  // peek the stamp's page replaced; bindTabBar focuses the tab after the draw
+  bindTabBar(($('th-pane') as Loose), { onSelect: (id: Loose) => { thSync(); if (isTermTab(id) && id !== threadState.TH.th) thGo({ th: id, focus: true }); } });
+  // The Inbox filter (a segmented control in the pane): a press writes its own th (threads, never open), a new entry,
+  // and thFocus('thf') puts the focus back on it after the draw; the pressed one does nothing
+  $('th-pane')?.addEventListener('click', (e: Loose) => {
+    const b = e.target.closest?.('.seg [data-thf]');
+    if (!b || !($('th-pane') as Loose).contains(b)) return;
+    thSync();
+    if (b.dataset.thf !== panelFilter(threadState.TH.th)) thGo({ th: b.dataset.thf, focus: true });
+  });
+  // Choosing a tab is a Threads change (kit-100 spec §2.2): Inbox gives th=inbox, Terminal th=supervisor; the tab
+  // shown does nothing; an in-panel t is dropped either way (thGo keeps a floating one).
+  bindTabBar(($('th-tabs') as Loose), { onSelect: (id: Loose) => { thSync(); if (id !== panelTab(threadState.TH.th)) thGo({ th: id === 'terminal' ? 'supervisor' : 'inbox', focus: 'tab' }); } });
   // the page's slide beside the panel has ended: what sits on it (pins, a floating card) placed where it now is
   document.querySelector('.main')?.addEventListener('transitionend', (e: Loose) => { if (e.target === e.currentTarget && e.propertyName === 'margin-right') tlDraw(); });
   $('th-body')?.addEventListener('scroll', tlReplaceSoon, { passive: true });
   addEventListener('scroll', () => { if (threadState.TH.th === 'inbox') tlReplaceSoon(); }, { passive: true });
   $('threads')?.addEventListener('transitionend', (e: Loose) => { if (e.target === e.currentTarget) tlReplace(); });
+  // the pins on the Inbox's cards placed again with the page's scroll under Questions too (as under th=inbox), TH synced first (thSync, as every handler that compares with TH.th)
+  addEventListener('scroll', () => { thSync(); if (threadState.TH.th === 'questions') tlReplaceSoon(); }, { passive: true });
 }

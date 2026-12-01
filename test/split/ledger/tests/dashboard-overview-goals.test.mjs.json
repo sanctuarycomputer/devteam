@@ -1,6 +1,7 @@
 {
   "file": "test/dashboard-overview-goals.test.mjs",
-  "ticket": "kit-1007-dashboard-e2e",
-  "sha256": "d0164384c95b1199be4a2372fa241de909e097565ced07bde1ca26c6420ffa44",
-  "source_sha256": "53a9e97d2d1625094fa00aae7fdc55bd059f4d321c2817379d4ca5e8361b7147"
+  "ticket": "kit-1110-apps-port-three-commits",
+  "sha256": "f26acd24ea5808daa8e5a6f1a2bdc3937445af93f44eed3f4e8fdc500b259dc8",
+  "source_sha256": "53a9e97d2d1625094fa00aae7fdc55bd059f4d321c2817379d4ca5e8361b7147",
+  "note": "kit-1110: kit-712's filter press (d5597321)."
 }
