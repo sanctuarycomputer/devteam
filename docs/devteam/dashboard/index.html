@@ -1439,7 +1439,9 @@ html.th-term #th-pane { flex: 1; min-height: 0; display: flex; flex-direction: c
 .qt-feed .k.d { color: var(--red-fg); }
 .qt-feed .k.l { color: var(--green-fg); }
 .qt-feed .sj-chip { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.qt-feed .th-row .th-w { white-space: normal; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; font-weight: 600; }
+.qt-feed .th-row .th-w { white-space: normal; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+/* bold is the owner's move: an open question's or lesson's headline always; a thread's only on its move (.st-you, as the list had it) */
+.qt-feed .th-row[data-feed-el]:not(.done) .th-w { font-weight: 600; }
 .qt-feed .th-row.done .th-w { font-weight: 500; color: var(--fg-2); }
 .qt-feed .th-last { grid-column: 2 / span 2; grid-row: 3; min-width: 0; font-size: 12px; color: var(--fg-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .qt-feed .th-last.ask { color: var(--blue-fg); border-left: 0; } /* not the terminal ask card's bar (.ask) */
@@ -11686,14 +11688,14 @@ const thGone = (t) => (t.subject?.kind === 'item' && !tlHome(t.subject)) || tlRo
 // A row: one button. Its mark (open only), where its subject is with its pin's number (an open thread whose
 // subject is drawn), the time since, and its title. No line under it (spec §2.3). In the Inbox feed (kit-713, feed:
 // feedThread's), also its key, the kind "Thread", one line under the title (ask: the blue "Asks you" line), an open
-// ask's thread marked the owner's move, a resolved one a check.
+// ask's thread marked the owner's move; a resolved one has no mark, as without it.
 function thRow(t, nums, feed = null) {
   const st = t.status === 'open' ? (feed?.st ?? tState(t)) : null;
   const [cls, mw] = st ? TH_MARK[st] : [];
   const note = t.subject?.kind === 'artifact' && typeof tNoteState === 'function' ? tNoteState(t) : null;
   const wth = t.with ?? t.handed?.to;
   const words = st === 'with' && wth ? `With ${wth}` : mw;
-  const mark = !st ? (feed ? '<i class="th-st ok icon-check" role="img" aria-label="Resolved"></i>' : '') : st === 'ready' ? `<i class="th-st ok icon-check" role="img" aria-label="${words}" title="${words}"></i>` : `<span class="th-st ${cls}" role="img" aria-label="${words}" title="${words}"></span>`;
+  const mark = !st ? '' : st === 'ready' ? `<i class="th-st ok icon-check" role="img" aria-label="${words}" title="${words}"></i>` : `<span class="th-st ${cls}" role="img" aria-label="${words}" title="${words}"></span>`;
   const gone = thGone(t);
   const n = st && !gone ? nums.get(t.id) : null;
   // a thread the supervisor started (kit-108) says so first
@@ -11785,7 +11787,7 @@ function thDraw({ view = false } = {}) {
   const slot = $('th-card-slot'), noSlot = sel !== 'inbox' || !cur;
   if (slot && slot.hidden !== noSlot) slot.hidden = noSlot;
   // the feed's rows and cards (kit-713); back from an item, the feed where it was (feedBack)
-  if (!noInbox) { feedDraw(); if (view) feedBack(); }
+  if (!noInbox) { feedDraw(view); if (view) feedBack(); }
   // the terminal follows: polling only the one shown, Wide and the hidden + (kit-614)
   termSync(sel === 'terminal' ? TH.th : null);
 }
@@ -12078,8 +12080,14 @@ function thCurrent() {
 function thBack() {
   // a question, lesson or answered card open from the feed (kit-713): closed in place, the feed as it was
   if (FEED.open && !thCurrent()) {
-    // the card a question's own thread opened goes with that thread (its t dropped, a new entry)
-    if (FEED.follow && TH.t === FEED.follow) { FEED.open = null; FEED.follow = null; return void thGo({ th: TH.th || 'inbox', t: null, focus: true }); }
+    // a question's card with its own thread open beside it: Back closes both (the thread as its × does: a routed one's
+    // t dropped, a new entry), or feedFollow would open the card again for the thread still open
+    if (FEED.follow && TL.open === FEED.follow) {
+      const routed = !!TH.t && TH.t === TL.open;
+      FEED.open = null; FEED.follow = null; tlClose();
+      if (routed) return;
+      thDraw({ view: true }); if (!feedBack()) thFocus('tab'); return;
+    }
     FEED.open = null; thDraw({ view: true }); if (!feedBack()) thFocus('tab'); return;
   }
   // a card that isn't the route's thread, or a + draft with no thread under it (TL.open and TH.t both none; kit-712)
@@ -12542,7 +12550,8 @@ function feedThread(t, nums) {
 }
 function feedRowHtml(r) {
   if (r.html) return r.html;
-  const mark = r.mark ?? (r.done ? '<i class="th-st ok icon-check" role="img" aria-label="Resolved"></i>' : '');
+  // a mark says whose move it is: a resolved row has none (as the thread list's resolved rows had none)
+  const mark = r.mark ?? '';
   const inner = `${mark}<span class="th-s"><span class="k${r.kcls ?? ''}">${esc(r.k)}</span>${r.chip ? `<span class="sj-chip">${esc(r.chip)}</span>` : ''}</span><span class="th-tm">${esc(thAgo(r.at))}</span><span class="th-w">${esc(r.title)}</span>${r.last ? `<span class="th-last${r.ask ? ' ask' : ''}">${esc(r.last)}</span>` : ''}`;
   const cls = `th-row${r.st ? ` st-${r.st}` : ''}${r.done ? ' done' : ''}`;
   if (r.href) return `<li><a class="${cls}" href="${esc(r.href)}" data-feed="${esc(r.key)}">${inner}</a></li>`;
@@ -12550,7 +12559,9 @@ function feedRowHtml(r) {
 }
 // The feed under the filter in force, written only when its HTML changed and nothing in it is pressed or focused
 // (tlHeld); then the cards: every one hidden but the one open.
-function feedDraw() {
+// view: a draw for a route (thDraw's), which writes the rows even while one holds the focus, as the pane is written;
+// thFocus then puts the focus on the row drawn in its place
+function feedDraw(view = false) {
   const ul = $('tl-list');
   if (!ul || VIEWER) return;
   // a card opened under another th (a filter pressed, Back in history) is closed
@@ -12559,7 +12570,7 @@ function feedDraw() {
   if (FEED.open && !document.getElementById(FEED.open)) FEED.open = null;
   const rows = feedRows(panelFilter(TH.th) ?? 'inbox');
   const html = rows.map(feedRowHtml).join('');
-  if (html !== FEED.html && !tlHeld(ul)) { FEED.html = html; ul.innerHTML = html; }
+  if (html !== FEED.html && (view || !tlHeld(ul))) { FEED.html = html; ul.innerHTML = html; }
   ul.hidden = !!FEED.open || !rows.length;
   const none = $('qt-none');
   if (none) none.hidden = !!FEED.open || rows.length > 0;
