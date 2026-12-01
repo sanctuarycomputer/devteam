@@ -2434,8 +2434,14 @@
             "type": "string",
             "x-tip": "Why it broke glass."
           },
+          "continues": {
+            "description": "On a break-glass act declared while the last counted declaration on the same outage chain was still within its bound (the sensor flapped up and down, or the incident reopened on the same fingerprint): that declaration (a-...). It keeps its bound and doesn't count toward the declarations the owner extends.",
+            "type": "string",
+            "pattern": "^a-",
+            "x-tip": "The declaration a flap continues."
+          },
           "break_glass": {
-            "description": "On a production-remediation act done in an outage under break glass (act --break-glass, or remediate under a break-glass decision): the declaration (a-...) it rests on. Correcting it drops break-glass to rung 1.",
+            "description": "On a production-remediation act done in an outage under break glass (act --break-glass, or remediate under a break-glass decision), or a release-production act under a break-glass decision: the declaration (a-...) it rests on. Correcting it drops break-glass to rung 1.",
             "type": "string",
             "pattern": "^a-",
             "x-tip": "The break-glass declaration it was done under."

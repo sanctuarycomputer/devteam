@@ -3816,6 +3816,8 @@ function cmdLogCheck() {
   const standing = new Set();
   for (const c of calls()) if (voidDefaults.has(c.approved_by)) { standing.add(c.approved_by); fails.push(`${c.id} stands on ${c.approved_by}'s default, which approves nothing: ${voidDefaults.get(c.approved_by)}`); }
   for (const [id, why] of voidDefaults) if (!standing.has(id)) out(`warn: ${id}'s default approves nothing: ${why}`);
+  // a break-glass declaration is a claim checked against the log: one that doesn't check out declares nothing
+  for (const g of breakGlassActs()) { const why = declarationGap(g); if (why) fails.push(`${g.id} declares break glass on ${g.refs[0]} and doesn't check out, so it declares nothing: ${why}`); }
   report(fails, `${n} log line(s)`);
 }
 
@@ -10496,7 +10498,8 @@ function cmdMerge() {
       else if (d) {
         // under break glass the release act names its declaration (correcting the decision drops it),
         // and a release that runs migrations names its backup first, as any write does
-        const migs = d.authority === 'break-glass' ? deploys.filter((f) => MIGRATION_PATH.test(f)) : [];
+        // the whole diff, not only the paths that deploy: a migration runs wherever the release reads it
+        const migs = d.authority === 'break-glass' ? (R.git(['diff', '--name-only', '--no-renames', base, sha]) ?? '?').split('\n').filter((f) => f === '?' || MIGRATION_PATH.test(f)) : [];
         const glassAct = d.authority === 'break-glass' ? { break_glass: d.break_glass } : {};
         if (migs.length) glassAct.backup = breakGlassBackup(true, `releasing ${target} under break glass runs ${plural(migs.length, 'migration')} (${migs.slice(0, 2).join(', ')})`, outageOf(logGet(d.break_glass)?.refs?.[0]));
         release = { decision: d.id, target, act: glassAct };
@@ -17138,7 +17141,7 @@ function decisionFor(id) {
   // one made under break glass is carried out only while the declaration it was made under is still
   // the one in force: a later declaration doesn't revive it, so a call made before the owner's
   // correction (which ended that declaration) never runs after it
-  if (d.authority === 'break-glass') { const g = logGet(d.break_glass ?? ''); const on = g ? breakGlassOn(g.refs?.[0]) : null; if (!on || on.id !== g.id) die(`${id} was decided under break glass ${d.break_glass ?? 'nothing'} on ${g?.refs?.[0] ?? 'nothing'}, which is no longer in force (the outage closed, ${BREAK_GLASS_HOURS} h passed, a correction dropped it, or it was declared again since)${on ? `; ${on.id} is in force now: decide again under it` : ': declare again, or ask'}`); }
+  if (d.authority === 'break-glass') { const g = logGet(d.break_glass ?? ''); const on = g ? breakGlassOn(g.refs?.[0]) : null; if (!on || on.id !== g.id) die(`${id} was decided under break glass ${d.break_glass ?? 'nothing'} on ${g?.refs?.[0] ?? 'nothing'}, which is no longer in force (the outage closed or went quiet, ${BREAK_GLASS_HOURS} h passed, a correction or the owner's no ended it, or it was declared again since)${on ? `; ${on.id} is in force now: decide again under it` : ': declare again, or ask'}`); const cno = outageClassNo(on.outage, d.class); if (cno) die(`the owner said no to this step (${cno.id}, ${cno.cls}: "${String(cno.answer).slice(0, 80)}"): ${id} doesn't run under break glass past it; ask them`); }
   // The authority a decision records is checked against the log, not taken on its word: a decision
   // line is the supervisor's own, so one written by hand can't carry trust it never had.
   const why = decisionAuthorityGap(d);
@@ -17215,6 +17218,14 @@ function citeTargets() {
 // --decision on a command that logs its own act: checked before the command runs (see dispatch).
 const citing = () => flagStr('decision') ?? undefined;
 
+// The break glass a decision is made under, or null: in force on an outage it names, with no
+// --approved, the class below rung 3, and the owner's latest word on this step in the outage not a
+// no (a step they said no to stays theirs: it is asked).
+function decideGlass(cls, scope, approved, refs) {
+  if (approved || !BREAK_GLASS_CLASSES.includes(cls) || !ladder().classes[cls] || !(rungFor(cls, scope) < 3)) return null;
+  const g = breakGlassFor(refs);
+  return g && !outageClassNo(g.outage, cls) ? g : null;
+}
 function cmdDecide() {
   const what = rest ? rest.join(' ') : flagStr('what');
   const cls = flagStr('class');
@@ -17224,8 +17235,12 @@ function cmdDecide() {
   let scope = flagStr('scope') ?? null;
   const approved = flagStr('approved') ?? null;
   const refs = asList(flags.refs);
-  // an outage under break glass never waits on Upkeep's hold (the owner, 2026-11-30)
-  const glassNow = !approved && BREAK_GLASS_CLASSES.includes(cls) ? breakGlassFor(refs) : null;
+  // an outage under break glass never waits on Upkeep's hold (the owner, 2026-11-30): only a call
+  // break glass covers, the same test as below
+  // (an incident fix's scope is its incident's, as computed below)
+  const inc0 = cls === 'incident-fix' ? refs.map((r) => logGet(r)).filter(isIncident) : [];
+  const glass0 = decideGlass(cls, inc0.length === 1 ? sevScope(incidentSeverity(inc0[0])) : scope, approved, refs);
+  const glassNow = glass0 && !breakGlassTie(cls, refs, glass0) ? glass0 : null;
   // --on: the knowledge or problems the call rests on, a link for the lineage and the learning
   // record, apart from refs (an act stays within refs) and from approved_by (authorise reads only
   // that). Knowledge must be accepted: a candidate isn't the project's yet, and a retired one no
@@ -17288,7 +17303,7 @@ function cmdDecide() {
   // In an outage under break glass, a call that names it needs no answer where the class's rung would
   // ask (sensor break-glass; constitution.md §1). The owner's answer, when given, still counts as one.
   const L = ladder();
-  const glass = !approved && BREAK_GLASS_CLASSES.includes(cls) && L.classes[cls] && rungFor(cls, scope) < 3 ? breakGlassFor(refs) : null;
+  const glass = decideGlass(cls, scope, approved, refs);
   const tie = glass ? breakGlassTie(cls, refs, glass) : null;
   if (tie) die(`under break glass ${glass.id} on ${glass.outage.id}: ${tie}. Anything else is asked as usual`);
   const a = glass ? { rung: rungFor(cls, scope), ceiling: L.classes[cls].ceiling, authority: 'break-glass' } : authorise(cls, scope, approved, refs, 'decide');
@@ -17397,7 +17412,10 @@ function cmdAct() {
     const why = g.registry_precondition ? registryAttestGap(g.id) : null;
     if (why) die(`${g.id} has precondition ${g.registry_precondition} marked "the registry is complete", and has no owner's yes to a registry-attest question (${why}): ask --class registry-attest --goal ${g.id} --question "Does the registry list every repo, design file and doc this project depends on?" --recommendation yes, and log goal-readiness once the owner answers yes (planning.md §7)`);
   }
-  const line = appendLog({ type: 'act', class: cls, scope: scope ?? undefined, what, rung: auth.rung, refs, reversible: decision ? decision.reversible !== false && !flags.irreversible : !flags.irreversible, approved_by: decision ? undefined : approved ?? undefined, decision: decision?.id, repo: rid && rid !== 'home' ? rid : undefined }, 'supervisor');
+  // a release under break glass that isn't by merge names the commit it ships, checked to be the fix alone
+  const shipped = decision?.authority === 'break-glass' && cls === 'release-production' ? breakGlassShips(decision, outageOf(logGet(decision.break_glass)?.refs?.[0])) : null;
+  if (!shipped && flags.to !== undefined) die('--to names the commit a release under break glass ships; this act is none');
+  const line = appendLog({ type: 'act', class: cls, scope: scope ?? undefined, what: shipped ? `${what} (commit ${shipped.to})` : what, ...(shipped?.act ?? {}), rung: auth.rung, refs, reversible: decision ? decision.reversible !== false && !flags.irreversible : !flags.irreversible, approved_by: decision ? undefined : approved ?? undefined, decision: decision?.id, repo: rid && rid !== 'home' ? rid : undefined }, 'supervisor');
   out(line.id);
 }
 // A plan or design opens with '## TL;DR' and a few bullets: the approach, skimmable (quality.md §6).
@@ -40403,7 +40421,42 @@ function remediationDenied(q, rem, release) {
   return String(mine?.at ?? q.asked_at) < String(no.at) ? no : null;
 }
 const remediationDeniedWords = (name, rel, no) => `the owner said no to ${name}${rel ? ` (${rel})` : ''} (${no.id}: "${String(no.answer ?? '').slice(0, 80)}") after this: a default or an earlier yes never runs past it. Only a later yes from the owner lifts it: ask again with --owner-said "<their words, verbatim>", and get their answer`;
-const MIGRATION_PATH = /(^|\/)(db\/migrate|migrations?|alembic|prisma\/migrations)\//;
+// A file that changes a database's schema or data when it deploys: a migrations directory (Rails,
+// Django, Knex, Flyway, Alembic, Prisma, Drizzle, Liquibase, Rails data migrations) or a schema
+// file a deploy loads (db/schema.rb, db/structure.sql, schema.prisma).
+const MIGRATION_PATH = /(^|\/)((db\/(migrate|data|changelog)|migrations?|alembic|prisma\/migrations|drizzle|liquibase|flyway)\/|db\/(schema\.rb|structure\.sql)$|schema\.prisma$)/;
+// A fix ticket landed through merge, its reviews and gates: main has its merge, and merge logged
+// it. Its merge commit, or null.
+const fixLanded = (t) => { const sha = mergeShaFor(t); return sha && logObjects('act').some((a) => a.class === 'merge-word' && writerClass(a.created_by) === 'supervisor' && (a.refs ?? []).includes(t)) ? sha : null; };
+// the migration files a commit range (or one merge, against its first parent) changes
+const migrationFiles = (from, to) => (git(['diff', '--name-only', '--no-renames', from, to], mainRoot) ?? '').split('\n').filter((f) => MIGRATION_PATH.test(f));
+// the commit production runs, as the sensors saw it deployed last (a deploy naming its commit), or null
+const deployedCommit = () => { const d = logObjects('observation').filter((o) => fromSensor(o) && o.kind === 'deploy' && knownCommit(deployCommit(o))).sort((a, b) => deployAt(a) - deployAt(b)).pop(); return d ? deployCommit(d) : null; };
+// What a release under break glass ships when it isn't by merge (a tag, a deploy of a commit): from
+// the commit production runs to the one released, along main's first parents, its fix tickets'
+// merges (each landed through merge) and the kit's own record commits, nothing else. Its
+// migrations name the backup first. Returns the act's fields.
+function breakGlassShips(d, o) {
+  const to = flagStr('to') ?? die(`${d.id} is a release under break glass: name the commit it releases (--to <sha>), so the kit can check that it ships only the fix`);
+  const fixes = (d.refs ?? []).filter((r) => tickets().has(r));
+  const merges = fixes.map((t) => fixLanded(t) ?? die(`${t} isn't merged through its review and gates (merge ${t}): a release under break glass ships the fix as merged, nothing else`));
+  const from = deployedCommit() ?? die('no deploy a sensor saw names its commit, so the kit can\'t tell what production runs and what this release would ship: release by merge, or ask the owner');
+  const head = git(['rev-parse', '--verify', '--quiet', `${to}^{commit}`], mainRoot) ?? die(`no commit ${to} here`);
+  if (!isAncestor(from, head)) die(`${to} doesn't contain ${from.slice(0, 12)}, the commit production runs (the last deploy a sensor saw): release a commit on top of it`);
+  const shipped = (git(['rev-list', '--first-parent', `${from}..${head}`], mainRoot) ?? '').split('\n').filter(Boolean);
+  const isMerge = (c) => merges.some((m) => c.startsWith(m) || m.startsWith(c));
+  const missing = fixes.filter((t, i) => !shipped.some((c) => c.startsWith(merges[i]) || merges[i].startsWith(c)));
+  if (missing.length) die(`${to} doesn't ship ${missing.join(', ')}'s merge after ${from.slice(0, 12)}: release the commit that does`);
+  const kit = devteamLine();
+  for (const c of shipped) {
+    if (isMerge(c)) continue;
+    const files = (git(['diff', '--name-only', '--no-renames', `${c}^`, c], mainRoot) ?? '?').split('\n').filter(Boolean);
+    if (!files.length || files.some((f) => !kit.some((g) => pathMatches(g, f)))) die(`${to} ships ${c.slice(0, 12)} (${git(['log', '-1', '--format=%s', c], mainRoot) ?? '?'}) besides ${fixes.join(', ')}: under break glass a release ships the fix alone. Release ${merges.at(-1).slice(0, 12)}, or ask the owner`);
+  }
+  const migs = migrationFiles(from, head);
+  const backup = migs.length ? breakGlassBackup(true, `releasing ${to} under break glass runs ${plural(migs.length, 'migration')} (${migs.slice(0, 2).join(', ')})`, o) : null;
+  return { to: head, act: { break_glass: d.break_glass, ...(backup ? { backup } : {}) } };
+}
 function migrationsSince(release) {
   // A line the supervisor wrote into its own log looks the same as a sensor's, so a deploy line
   // alone can't be proven the sensors': the owner's answer naming the release is the check, and a
@@ -40544,6 +40597,8 @@ const BREAK_GLASS_MAX_DECLARATIONS = 4;
 // an incident's fatal error counts as an outage when the sensors saw it for this many minutes, the
 // last time this recently, and at least BREAK_GLASS_MIN_EVENTS times in this hour and the last
 const BREAK_GLASS_SUSTAINED_MIN = 5, BREAK_GLASS_CURRENT_MIN = 30, BREAK_GLASS_MIN_EVENTS = 3;
+// a backup file smaller than this holds no production database
+const BREAK_GLASS_BACKUP_MIN = 1024;
 const BREAK_GLASS_CLASSES = ['production-remediation', 'incident-fix', 'release-production'];
 const BREAK_GLASS_KINDS = ['restart', 'scale', 'rollback', 'health-check', 'config', 'env', 'deploy', 'db-read', 'db-write', 'other'];
 // What a hand action's own words show it writes to a database, whatever --kind it was given: SQL
@@ -40554,7 +40609,15 @@ const BREAK_GLASS_DB_WRITE = /\b(insert\s+into|update\s+\S+\s+set|delete\s+from|
 // sensor's down observation (o-…; sensor:<name> names its current one). open: break glass may hold;
 // closed: over (resolved, or its fix deployed and verifying), so its report is owed. An incident
 // below severity 4 is neither: not an outage. A
-// down counts only from an http sensor in settings now: one removed or renamed closes it.
+// down counts only from an http sensor in settings now: one removed or renamed closes it. And only
+// while the sensor still reads it: a down last polled longer ago than the sensor is due (3 times its
+// interval, or its backoff) is stale, so it isn't open either (stale: poll it first).
+const sensorFresh = (name) => {
+  const m = sensorList().find((x) => x.name === name);
+  const st = sensorState(name);
+  const last = Date.parse(st.last_at ?? '');
+  return !!m && !Number.isNaN(last) && Date.now() - last <= 3 * Math.max(m.every_minutes ?? 1, st.backoff_minutes ?? 0) * 60000;
+};
 function outageOf(id) {
   const x = logGet(id);
   if (isIncident(x)) {
@@ -40567,7 +40630,8 @@ function outageOf(id) {
     const st = sensorStateFromLog(x.source);
     const here = sensorList().some((m) => m.name === x.source && m.kind === 'http');
     const down = here && st.state === 'down' && st.down_id === x.id;
-    return { id: x.id, kind: 'down', title: `${x.source} down`, since: x.created_at, severity: x.severity ?? 4, open: down, closed: !down, sensor: x.source };
+    const stale = down && !sensorFresh(x.source);
+    return { id: x.id, kind: 'down', title: `${x.source} down`, since: x.created_at, severity: x.severity ?? 4, open: down && !stale, closed: !down, stale, sensor: x.source };
   }
   return null;
 }
@@ -40594,41 +40658,97 @@ function outageEvidence(o, after = null) {
   return null;
 }
 const outageId = (arg) => (String(arg ?? '').startsWith('sensor:') ? sensorStateFromLog(arg.slice('sensor:'.length)).down_id ?? die(`${arg} is not down`) : arg);
-// the supervisor's declarations, oldest first (a line anyone else wrote declares nothing)
+// the supervisor's declaration lines, oldest first (a line anyone else wrote declares nothing); a
+// line is only a claim: declarationGap checks it against the log before it counts
 const breakGlassActs = () => logObjects('act').filter((a) => a.class === 'break-glass' && writerClass(a.created_by) === 'supervisor' && a.refs?.[0] && a.until).sort(byTime);
 // the class dropped below rung 3 since: a correction, or the owner's answer lowering it ("no more break glass")
 const breakGlassDroppedAfter = (at) => rungHistory('break-glass').some((e) => e.rung < 3 && e.at > at);
-// The owner's answers since an outage began on breaking glass on it, on fixing it, or on releasing
-// its fix, oldest first, from their raw lines: whether each was a yes to its recommendation. The
-// owner granted "don't ask me", never "go ahead over my no".
+// the class's rung as it stood at a moment, from the same history rungFor reads
+const rungAt = (cls, at) => { const def = ladder().classes[cls]; if (!def) return null; let r = def.start; for (const e of rungHistory(cls)) if (e.at <= at) r = e.rung; return Math.min(r, def.ceiling); };
+// The outages one continues, within a week: incidents sharing a fingerprint with it (resolving one
+// and opening another on the same error doesn't start anything again), or downs of the same sensor
+// (one that comes up and goes down again is the same outage). The owner's no, the count of
+// declarations and the reasons given all run over this chain, never over one id.
+function outageChainIds(o) {
+  const week = Date.now() - 7 * 86400000;
+  const ids = new Set([o.id]);
+  const recent = (x) => Date.parse(x.created_at) > week;
+  if (o.kind === 'down') for (const x of logObjects('observation')) { if (x.kind === 'down' && fromSensor(x) && x.source === o.sensor && recent(x)) ids.add(x.id); }
+  else {
+    const fps = new Set(incidentFingerprintsEver(logGet(o.id)));
+    for (const x of logObjects('problem')) if (isIncident(x) && recent(x) && incidentFingerprintsEver(x).some((f) => fps.has(f))) ids.add(x.id);
+  }
+  return ids;
+}
+const outageChain = (o) => { const ids = outageChainIds(o); return breakGlassActs().filter((g) => ids.has(g.refs[0])); };
+// The owner's answers on breaking glass on an outage of its chain, on fixing one, or on releasing
+// a fix of one, oldest first, from their raw lines: whether each was a yes to its recommendation.
+// The owner granted "don't ask me", never "go ahead over my no".
 const BREAK_GLASS_ASKED = ['break-glass', 'incident-fix', 'release-production'];
 function outageAnswers(o) {
-  const fixes = o.kind === 'incident' ? new Set(incidentDecisions(o.id).flatMap((d) => d.refs ?? []).filter((r) => r !== o.id)) : new Set();
-  const about = (q) => [...(q.blocks ?? []), ...(q.approves ?? []), q.ticket].some((x) => x && (x === o.id || (q.class === 'release-production' && fixes.has(x))));
-  return readLog().lines.filter((l) => l.type === 'question' && l.op === 'set' && typeof l.answer === 'string' && writerClass(l.by) === 'owner' && String(l.at) >= String(o.since))
+  const ids = outageChainIds(o);
+  const since = new Date(Math.max(Date.now() - 7 * 86400000, Math.min(...[...ids].map((i) => Date.parse(logGet(i)?.created_at ?? o.since))))).toISOString();
+  // every fix decision naming one, uncorrected, read raw: a decision's own check reads these
+  // answers (breakGlassGap), and a no about any fix counts
+  const fixes = new Set(logObjects('decision').filter((d) => d.class === 'incident-fix' && (d.refs ?? []).some((r) => ids.has(r)) && !correctionOf(d)).flatMap((d) => d.refs ?? []).filter((r) => !ids.has(r)));
+  const about = (q) => [...(q.blocks ?? []), ...(q.approves ?? []), q.ticket].some((x) => x && (ids.has(x) || (q.class === 'release-production' && fixes.has(x))));
+  return readLog().lines.filter((l) => l.type === 'question' && l.op === 'set' && typeof l.answer === 'string' && writerClass(l.by) === 'owner' && String(l.at) >= since)
     .map((l) => ({ l, q: logGet(l.id) })).filter(({ q }) => q && BREAK_GLASS_ASKED.includes(q.class) && about(q))
     .map(({ l, q }) => ({ id: q.id, at: l.at, cls: q.class, answer: l.answer, yes: answerIsRun(q, l.answer) }))
     .sort((a, b) => String(a.at).localeCompare(String(b.at)));
 }
-// the owner's latest word on it, when it is a no: break glass ends, and isn't declared again until they say yes
-const outageNo = (o) => { const a = outageAnswers(o).pop(); return a && !a.yes ? a : null; };
-const outageNoWords = (o, no) => `the owner said no on ${o.id} (${no.id}, ${no.cls}: "${String(no.answer).replace(/\s+/g, ' ').slice(0, 80)}"): no break glass on it until they say yes`;
-// The outages one continues, within a week: incidents sharing a fingerprint with it (resolving one
-// and opening another on the same error doesn't start the count again), or downs of the same sensor.
-function outageChain(o) {
-  const week = Date.now() - 7 * 86400000;
-  const fps = o.kind === 'incident' ? new Set(incidentFingerprintsEver(logGet(o.id))) : null;
-  const same = (x) => (o.kind === 'down' ? x?.type === 'observation' && x.kind === 'down' && x.source === o.sensor : isIncident(x) && incidentFingerprintsEver(x).some((f) => fps.has(f)));
-  return breakGlassActs().filter((g) => g.refs[0] === o.id || (Date.parse(g.created_at) > week && same(logGet(g.refs[0]))));
+// The owner's no that stands, of these answers: their latest no with no yes to breaking glass
+// itself after it. A yes to one step (fixing it, releasing the fix) is a yes to that step, not to
+// break glass again: after a no, break glass needs the owner's yes to break glass.
+const activeNo = (ans) => { const no = ans.filter((a) => !a.yes).pop(); return no && !ans.some((a) => a.cls === 'break-glass' && a.yes && String(a.at) > String(no.at)) ? no : null; };
+const outageNo = (o) => activeNo(outageAnswers(o));
+// the owner's latest word in one class on the chain, when it is a no: that step stays theirs, under break glass or not
+const outageClassNo = (o, cls) => { const a = outageAnswers(o).filter((x) => x.cls === cls).pop(); return a && !a.yes ? a : null; };
+const outageNoWords = (o, no) => `the owner said no on ${o.id} (${no.id}, ${no.cls}: "${String(no.answer).replace(/\s+/g, ' ').slice(0, 80)}"): no break glass on it until they say yes to breaking glass`;
+// the owner's yes to breaking glass on the chain, as their answers stood before a moment: the latest answer to a break-glass question about it
+const glassYes = (ans, qid) => { const a = ans.filter((x) => x.id === qid).pop(); return !!a && a.cls === 'break-glass' && a.yes; };
+// A declaration line, checked against the log as it stands, never taken on its word: within its
+// bound, made in its outage, on rung 3 then or on the owner's yes, no no of theirs standing then,
+// a reason not given before in the chain, within the count of declarations (or on the owner's
+// yes), and a flap's continuation keeping the bound of the one it continues. Null when it holds.
+function declarationGap(g) {
+  const o = outageOf(g.refs?.[0]);
+  if (!o) return `${g.refs?.[0]} is no outage`;
+  const at = g.created_at;
+  if (!(Date.parse(g.until) <= Date.parse(at) + BREAK_GLASS_HOURS * 3600000 + 60000)) return `its bound (${g.until}) is past ${BREAK_GLASS_HOURS} h from ${at}`;
+  if (String(at) < String(o.since)) return `it was made before ${o.id} began`;
+  const ids = outageChainIds(o);
+  const all = breakGlassActs();
+  const at0 = all.findIndex((x) => x.id === g.id);
+  if (at0 < 0) return `${g.id} is no declaration of the supervisor's`;
+  const before = all.slice(0, at0).filter((x) => ids.has(x.refs[0]));
+  const ans = outageAnswers(o).filter((a) => String(a.at) < String(at));
+  const no = activeNo(ans);
+  if (no) return `the owner had said no (${no.id}, ${no.cls}) with no yes to break glass since`;
+  const yes = g.approved_by ? glassYes(ans, g.approved_by) : false;
+  if (g.approved_by && !yes) return `${g.approved_by} isn't the owner's yes to breaking glass on it`;
+  const rung = rungAt('break-glass', at);
+  if (!(rung >= 3) && !yes) return `break glass was on rung ${rung} then, and no answer of the owner's approved it`;
+  if (g.continues) {
+    const p = before.find((x) => x.id === g.continues);
+    if (!p || p.continues || g.until !== p.until || declarationGap(p)) return `it continues ${g.continues}, which is no counted declaration before it in its outage with the same bound`;
+    return null;
+  }
+  if (before.some((p) => String(p.because ?? '').trim().toLowerCase() === String(g.because ?? '').trim().toLowerCase())) return 'its reason was given already in its outage';
+  if (before.filter((p) => !p.continues).length >= BREAK_GLASS_MAX_DECLARATIONS && !yes) return `it is past ${BREAK_GLASS_MAX_DECLARATIONS} declarations in its outage without the owner's yes`;
+  return null;
 }
-// The declaration in force on an outage now, or null: the latest one naming it, within its bound,
-// not corrected, the class not dropped since, the owner's latest word on the outage not a no, while
-// the outage is open.
+// The declaration in force on an outage now, or null: the latest one naming it that checks out,
+// within its bound, not corrected, the class not dropped since, no no from the owner since it was
+// made (a later yes to one step doesn't bring it back: declare again), the outage open and its
+// evidence current (checked again on every call under it, not only when declared).
 function breakGlassOn(id) {
   const o = outageOf(id);
   if (!o?.open) return null;
-  const g = breakGlassActs().filter((a) => a.refs[0] === o.id).pop();
-  if (!g || correctionOf(g) || Date.now() >= Date.parse(g.until) || breakGlassDroppedAfter(g.created_at) || outageNo(o)) return null;
+  const g = breakGlassActs().filter((a) => a.refs[0] === o.id && !declarationGap(a)).pop();
+  if (!g || correctionOf(g) || Date.now() >= Date.parse(g.until) || breakGlassDroppedAfter(g.created_at)) return null;
+  if (outageAnswers(o).some((a) => !a.yes && String(a.at) > String(g.created_at))) return null;
+  if (!outageEvidence(o)) return null;
   return { ...g, outage: o };
 }
 // the one in force among a call's refs
@@ -40664,23 +40784,28 @@ function breakGlassTie(cls, refs, g, self = null) {
   return null;
 }
 // A decision under break glass, checked against the log as of when it was made: the declaration it
-// names is the supervisor's, uncorrected, names an outage the decision names, and was in force then;
-// and the decision names only that outage's own remedy (merge --decision and remediate check it again).
+// names is the supervisor's, uncorrected, checks out (declarationGap), names an outage the decision
+// names, and was in force then; and the decision names only that outage's own remedy (merge
+// --decision and remediate check it again).
 function breakGlassGap(d) {
   const g = logGet(d.break_glass ?? '');
   if (!(g?.type === 'act' && g.class === 'break-glass' && writerClass(g.created_by) === 'supervisor' && g.until)) return `${d.break_glass ?? 'nothing'} is no break-glass declaration`;
   if (!BREAK_GLASS_CLASSES.includes(d.class)) return `break glass covers ${BREAK_GLASS_CLASSES.join(', ')}, not ${d.class}`;
   if (!(d.refs ?? []).includes(g.refs?.[0])) return `${g.id} is about ${g.refs?.[0]}, which ${d.id} doesn't name`;
   if (correctionOf(g)) return `${g.id} was corrected`;
+  const bad = declarationGap(g);
+  if (bad) return `${g.id} doesn't check out against the log: ${bad}`;
   if (!(d.created_at >= g.created_at && d.created_at < g.until)) return `${d.id} wasn't made while ${g.id} was in force (${g.created_at} to ${g.until})`;
   const tie = breakGlassTie(d.class, d.refs, g, d.id);
   return tie ? `under ${g.id}, ${tie}` : null;
 }
 // What a write or an irreversible act names first: where the backup is, how to restore it, and how
-// it was seen to exist. A path on this machine (absolute, relative, or anything that exists here) the
-// kit checks itself: a file, not empty, taken since the outage began, and outside the project's
-// checkout and run dir, whose own files (the log, written all the time) could stand in for a backup
-// and which git could pick up. A directory isn't checked for what it holds: name the file in it.
+// it was seen to exist. A path on this machine (absolute, relative, a bare file name like web.dump,
+// or anything that exists here) the kit checks itself: a file of BREAK_GLASS_BACKUP_MIN bytes or
+// more, taken since the outage began, with no other name (a hard link can be any file of the
+// kit's), and outside the project's checkout and run dir, whose own files (the log, written all
+// the time) could stand in for a backup and which git could pick up. A directory isn't checked for
+// what it holds: name the file in it.
 // Anything else (a provider's snapshot, s3://…) is on the supervisor's word on the listing that shows
 // it, which the report shows the owner.
 function breakGlassBackup(need, why, o) {
@@ -40689,7 +40814,7 @@ function breakGlassBackup(need, why, o) {
   if (!at) { if (need) die(`${why} needs its backup first: take one, then --backup <where it is> --restore "<how to restore it>" (a provider's snapshot also --checked "<the listing that shows it>")`); if (restore) die('--restore goes with --backup <where>'); return null; }
   if (!restore) die('--backup goes with --restore "<how to restore it>"');
   const expanded = at.replace(/^~(?=\/|$)/, os.homedir());
-  const local = /^(\/|\.\.?(\/|$)|~(\/|$))/.test(at) || (!/^[a-z][a-z0-9+.-]*:/i.test(at) && (at.includes('/') || fs.existsSync(path.resolve(expanded))));
+  const local = /^(\/|\.\.?(\/|$)|~(\/|$))/.test(at) || (!/^[a-z][a-z0-9+.-]*:/i.test(at) && (at.includes('/') || /^[\w.-]+\.[a-z][a-z0-9]{0,7}$/i.test(at) || fs.existsSync(path.resolve(expanded))));
   if (local) {
     const f = path.resolve(expanded);
     let real = null, st = null;
@@ -40699,7 +40824,8 @@ function breakGlassBackup(need, why, o) {
     if (under(mainRoot) || under(runDir)) die(`backup ${at} is inside the project's checkout or run dir: keep a backup outside them (the kit's own files there are no backup, and git could pick it up)`);
     if (st.isDirectory()) die(`backup ${at} is a directory: name the backup file in it (the kit checks a file, not what a directory happens to hold)`);
     if (!st.isFile()) die(`backup ${at} is not a file`);
-    if (!st.size) die(`backup ${at} is empty`);
+    if (st.size < BREAK_GLASS_BACKUP_MIN) die(`backup ${at} is ${st.size ? `${st.size} bytes` : 'empty'}: no dump of a production database is under ${BREAK_GLASS_BACKUP_MIN} bytes`);
+    if (st.nlink > 1) die(`backup ${at} has ${st.nlink} names (a hard link): copy the backup to a file of its own`);
     const since = o?.since ? Date.parse(o.since) : 0;
     if (st.mtimeMs < since) die(`backup ${at} is from ${st.mtime.toISOString()}, before the outage began (${o.since}): take a fresh one`);
     return { at: real, restore, checked: `${st.size} bytes here, from ${st.mtime.toISOString()}` };
@@ -40731,39 +40857,47 @@ function cmdSensorBreakGlass() {
   if (!ladder().classes['break-glass']) die('this project\'s constitution has no break-glass class (governance/constitution.md §2): sync the kit\'s governance first, or ask');
   const id = outageId(arg);
   const o = outageOf(id) ?? die(`${arg} is neither an incident nor a sensor's down observation: break glass is for a production outage the kit's own sensors show (an incident at severity 4, or an http sensor down)`);
+  if (o.stale) die(`${o.sensor} was last polled ${sensorState(o.sensor).last_at ?? 'never'}, longer ago than it is due: a down it no longer reads is no evidence. Poll it first (sensor poll --name ${o.sensor})`);
   if (!o.open) die(o.kind === 'down' ? `${o.sensor} is up again since ${id}, or no longer an http sensor in settings: no outage to break glass on` : o.closed ? `${id} is ${logGet(id).status}: no outage to break glass on` : `${id} is severity ${o.severity}: break glass is for an outage (severity 4, a fatal error or crash the sensors keep seeing, or an http sensor down); fix this one as usual`);
   const because = (flagStr('because') ?? '').trim() || die('sensor break-glass needs --because "<what is down and what you will do>"');
-  const no = outageNo(o);
+  const ids = outageChainIds(o);
+  const ans = outageAnswers(o);
+  const no = activeNo(ans);
   if (no) die(`${outageNoWords(o, no)}: ask them again, if something changed (ask --class break-glass --blocks ${id} … --new-because "…")`);
   const live = breakGlassOn(id);
   if (live) die(`break glass is in force on ${id} until ${live.until} (${live.id})`);
-  // past the bound it is declared again with a new reason and fresh evidence: what is still wrong now,
-  // counted over the outages this one continues
+  // past the bound it is declared again with a new reason and fresh evidence: what is still wrong
+  // now, counted over the outages this one continues. A flap (the sensor up and down again, the
+  // incident reopened) while the last declaration's bound still runs continues it: the same bound,
+  // and it doesn't count again.
   const prevs = outageChain(o);
-  const chain = new Set([id, ...prevs.map((g) => g.refs[0])]);
   const prev = prevs.at(-1);
-  if (prevs.some((p) => String(p.because ?? '').trim().toLowerCase() === because.toLowerCase())) die(`${prevs.find((p) => String(p.because ?? '').trim().toLowerCase() === because.toLowerCase()).id} gave that reason already: say what is still wrong now`);
+  const counted = prevs.filter((p) => !p.continues);
+  const last = counted.at(-1);
+  const cont = last && Date.now() < Date.parse(last.until) && !correctionOf(last) && !declarationGap(last) && !breakGlassDroppedAfter(last.created_at) && !ans.some((a) => !a.yes && String(a.at) > String(last.created_at)) ? last : null;
+  const said = !cont && prevs.find((p) => String(p.because ?? '').trim().toLowerCase() === because.toLowerCase());
+  if (said) die(`${said.id} gave that reason already: say what is still wrong now`);
   const evidence = outageEvidence(o, prev?.created_at ?? null);
   if (!evidence) die(prev ? `the sensors have seen none of ${id}'s fatal errors since ${prev.id} (${prev.created_at.slice(0, 16)}): break glass is declared again only while the outage goes on` : `${id} is severity ${o.severity}, but no fatal error of it was seen by the sensors for ${BREAK_GLASS_SUSTAINED_MIN} min, ${BREAK_GLASS_MIN_EVENTS} times or more, the last within ${BREAK_GLASS_CURRENT_MIN} min: one error seen once is no outage`);
   const approved = flagStr('approved') ?? null;
-  // only the owner's yes about this outage approves one: a no approves nothing
+  // only the owner's yes to breaking glass on this outage approves one: a no approves nothing
   if (approved) {
     const q = logGet(approved);
     const v = q?.type === 'question' ? questionView(q) : null;
-    if (!v || v.status !== 'answered' || !answerIsRun(q, v.label ?? v.answer)) die(`${approved} isn't the owner's yes to breaking glass (${v ? `${v.status}${v.answer ? `: "${String(v.answer).slice(0, 80)}"` : ''}` : 'no such question'}): a no approves nothing`);
-    if (!(v.blocks ?? []).some((b) => chain.has(b))) die(`${approved} was asked about ${(v.blocks ?? []).join(', ') || 'nothing'}, not ${id}`);
+    if (!v || v.status !== 'answered' || !answerIsRun(q, v.label ?? v.answer) || !glassYes(ans, approved)) die(`${approved} isn't the owner's yes to breaking glass (${v ? `${v.class ?? 'no class'}, ${v.status}${v.answer ? `: "${String(v.answer).slice(0, 80)}"` : ''}` : 'no such question'}): a no approves nothing`);
+    if (!(v.blocks ?? []).some((b) => ids.has(b))) die(`${approved} was asked about ${(v.blocks ?? []).join(', ') || 'nothing'}, not ${id}`);
   }
   // a day of declarations on one outage is the owner's to extend
-  if (prevs.length >= BREAK_GLASS_MAX_DECLARATIONS && !approved) {
-    process.stderr.write(`devteam: break glass was declared ${prevs.length} times on ${id} (${prevs[0].created_at.slice(0, 16)} on): the next is the owner's answer. Ask first:\n  devteam.mjs ask --class break-glass --blocks ${id} --question "…" --recommendation "…" --no-default "an outage over a day"\nthen sensor break-glass ${arg} --because "…" --approved <qid>.\n`);
+  if (!cont && counted.length >= BREAK_GLASS_MAX_DECLARATIONS && !approved) {
+    process.stderr.write(`devteam: break glass was declared ${counted.length} times on ${id}'s outage (${counted[0].created_at.slice(0, 16)} on): the next is the owner's answer. Ask first:\n  devteam.mjs ask --class break-glass --blocks ${id} --question "…" --recommendation "…" --no-default "an outage over a day"\nthen sensor break-glass ${arg} --because "…" --approved <qid>.\n`);
     process.exit(3);
   }
   const a = authorise('break-glass', null, approved, [id], 'act');
-  const until = new Date(Date.now() + BREAK_GLASS_HOURS * 3600000).toISOString();
-  const act = appendLog({ type: 'act', class: 'break-glass', what: `broke glass on ${id} (${o.title}; ${evidence}) until ${until}: ${because}`, refs: [id], because, until, rung: a.authority === 'rung' ? a.rung : undefined, approved_by: approved ?? undefined, reversible: true }, 'supervisor');
+  const until = cont ? cont.until : new Date(Date.now() + BREAK_GLASS_HOURS * 3600000).toISOString();
+  const act = appendLog({ type: 'act', class: 'break-glass', what: `broke glass on ${id} (${o.title}; ${evidence}) until ${until}${cont ? `, continuing ${cont.id} (the same outage, flapping)` : ''}: ${because}`, refs: [id], because, until, continues: cont?.id, rung: a.authority === 'rung' ? a.rung : undefined, approved_by: approved ?? undefined, reversible: true }, 'supervisor');
   out(`${act.id}: break glass on ${id} until ${until}. The owner is alerted now and gets the report when it ends.`);
   out('  listed remediations: decide --class production-remediation --refs <outage> remediation:<action> -- "…" (no --approved), then remediate <action> --decision <d-id>');
-  out('  anything else: log it first, act --break-glass <outage> --kind <kind> [--backup <where> --restore "<how>"] -- "<what you will do>"; a db-write, rollback, other or --irreversible names its backup');
+  out('  anything else: log it first, act --break-glass <outage> --kind <kind> [--backup <where> --restore "<how>"] -- "<what you will do>"; a db-write, rollback, other, deploy across a migration or --irreversible names its backup');
   out(`  so far: sensor break-glass --report ${id}`);
 }
 // Every call under these declarations: decisions and acts that name one, and acts carrying those decisions out.
@@ -40785,16 +40919,40 @@ function cmdBreakGlassAct(what) {
   if (!BREAK_GLASS_KINDS.includes(kind)) die(`--kind is one of ${BREAK_GLASS_KINDS.join(', ')}`);
   if (!what) die('act --break-glass needs -- "<what you did>"');
   // a hand deploy redeploys what production already ran (a release a sensor saw deployed) or ships
-  // the outage's own fix ticket: never anything else, which goes through merge and its decision
+  // the outage's own fix ticket as merged (its reviews and gates): never anything else, which goes
+  // through merge and its decision. Across a migration it names its backup first, as a rollback does.
+  let deployWhy = null;
   if (kind === 'deploy') {
     const fixes = g.outage.kind === 'incident' ? new Set(incidentDecisions(g.outage.id).flatMap((d) => d.refs ?? []).filter((r) => tickets().get(r)?.kind === 'fix')) : new Set();
-    const ok = asList(flags.refs).some((r) => (String(r).startsWith('release:') && migrationsSince(r.slice('release:'.length))) || fixes.has(r));
-    if (!ok) die(`a hand deploy names what it deploys in --refs: release:<r> production already ran (a sensor saw it deployed), or ${g.outage.id}'s fix ticket${fixes.size ? ` (${[...fixes].join(', ')})` : ''}`);
+    const refs = asList(flags.refs);
+    const bad = refs.find((r) => !String(r).startsWith('release:') && !fixes.has(r));
+    if (!refs.length || bad) die(`a hand deploy names what it deploys in --refs, and only that: release:<r> production already ran (a sensor saw it deployed), or ${g.outage.id}'s fix ticket${fixes.size ? ` (${[...fixes].join(', ')})` : ''}${bad ? `, not ${bad}` : ''}`);
+    for (const r of refs) {
+      if (String(r).startsWith('release:')) {
+        const crossed = migrationsSince(r.slice('release:'.length)) ?? die(`no deploy of ${r} was seen by a sensor: a hand deploy redeploys a release production already ran`);
+        if (crossed.length) deployWhy = `a hand deploy of ${r} across ${crossed.map((x) => x.id).join(', ')} (production-migration)`;
+      } else {
+        const sha = fixLanded(r) ?? die(`${r} isn't merged through its review and gates (merge ${r} --decision <its release decision>): a hand deploy ships the fix as merged`);
+        const migs = migrationFiles(`${sha}^`, sha);
+        if (migs.length) deployWhy = `a hand deploy of ${r}, whose merge runs ${plural(migs.length, 'migration')} (${migs.slice(0, 2).join(', ')})`;
+      }
+    }
+  }
+  // a hand restart, scale or rollback is the owner's no to the listed one of that kind, if they said no in this outage
+  if (['restart', 'scale', 'rollback'].includes(kind)) {
+    const listed = Object.entries(loadSettings().remediations ?? {}).filter(([, r]) => r?.kind === kind).map(([n]) => remediationRef(n));
+    const said = readLog().lines.filter((l) => l.type === 'question' && l.op === 'set' && typeof l.answer === 'string' && writerClass(l.by) === 'owner' && String(l.at) >= String(g.outage.since))
+      .map((l) => ({ l, q: logGet(l.id) })).filter(({ q }) => q?.class === 'production-remediation').sort((x, y) => String(x.l.at).localeCompare(String(y.l.at)));
+    for (const ref of listed) {
+      const last = said.filter(({ q }) => (q.blocks ?? []).includes(ref)).pop();
+      if (last && !answerIsRun(last.q, last.l.answer)) die(`the owner said no to ${ref.slice('remediation:'.length)} in this outage (${last.q.id}: "${String(last.l.answer).slice(0, 80)}"): a hand ${kind} is the same call, held while ${g.outage.id} is open. Only their later yes lifts it`);
+    }
   }
   // by what it touches, not only the kind it was given: words that write to a database make it one
   const db = BREAK_GLASS_DB_WRITE.exec(what);
   const why = kind === 'db-write' ? 'a write to a production database'
     : flags.irreversible ? 'an irreversible action'
+    : deployWhy ? deployWhy
     : db ? `a ${kind} that writes to a database ("${db[0]}")`
     : kind === 'rollback' ? 'a hand rollback (the kit can\'t see whether it crosses a migration)'
     : kind === 'other' ? 'a --kind other (the kit can\'t tell what it touches)' : null;
@@ -46403,7 +46561,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   rate <qid> [--stake 1-3] [--urgency 1-3] [--settles <qid>… | --settles none] [--unsettles <qid>…] [--settles-if "<answer>"]   supervisor: rate an open question again; --settles adds to what it settles
   next [--json]   the owner's next best step: the top of the Inbox, and why it is there
   decide --class c [--scope s] [--approved qid|kid] [--options a b] [--rationale r] [--confidence 0-1] [--refs ids] [--irreversible] -- "<what>"   a judgment call and the trust it rests on; prints d-…
-  act --decision d-… -- "<what>"   carry out a decision (merge, ticket, withdraw, goal hold, worker, planner, fleet and link take --decision too)
+  act --decision d-… [--to <commit> [--backup <where> --restore "<how>"]] -- "<what>"   carry out a decision (merge, ticket, withdraw, goal hold, worker, planner, fleet and link take --decision too); a release under break glass that isn't by merge names the commit it ships (--to), which may hold only the fix's merge, and its migrations' backup
   act --class c [--scope s] [--approved qid|kid] [--refs ids] [--irreversible] [--repo <link>] -- "<what>"   an act that is its own decision; --repo names the repo a release, staging or production act was in
   decisions [--who owner|supervisor] [--class c] [--corrected] [--tail n] [--json]   every call, who made it and under what
   correct <decision-or-act-id> --reason r [--severity n]   (owner; --retro for the supervisor) | correct <id> --from-turn <u-id> --said "<whole clauses>" [--at <n>] | correct <id> --from-chat --said "<owner's words>"   (supervisor, the owner's correction) | repair <id> --how undo|fix-ticket|none
@@ -46451,7 +46609,7 @@ const HELP_LOG = `The log
   sensor show <fingerprint> | sensor discover [--record] [--json] | sensor stream <name> (wait runs it) | sensor scrub < text   a cached event (untrusted), what production is and can be seen, a stream's collector, the scrubber
   sensor triage [--all] [--peek] [--json] | sensor ignore|unignore <fingerprint> --reason r [--owner] | sensor incident <fingerprint…> --title t | sensor incident <p-id> --add <fingerprint…>   what changed since the last triage, ignores, incidents (supervisor)
   sensor break-glass [<p-id|o-id|sensor:name> --because "…" [--approved qid]] [--json] | sensor break-glass --report <outage>   declare break glass for ${BREAK_GLASS_HOURS} h on an outage the sensors show now (an http sensor down, or a severity-4 incident whose fatal error they keep seeing; supervisor), list declarations, or print an outage's report so far
-  act --break-glass <p-id|o-id|sensor:name> --kind restart|scale|rollback|health-check|config|env|deploy|db-read|db-write|other [--backup <where> --restore "<how>" [--checked "<listing>"] | --no-backup "<why>"] [--refs ids] [--irreversible] -- "<what>"   an outage action the kit doesn't run, under break glass; a db-write, a rollback, an other, one whose words write to a database, or --irreversible names its backup, so log it before doing it (one done already without one: --no-backup "<why>", which alerts the owner); a deploy names release:<r> production ran, or the fix ticket, in --refs
+  act --break-glass <p-id|o-id|sensor:name> --kind restart|scale|rollback|health-check|config|env|deploy|db-read|db-write|other [--backup <where> --restore "<how>" [--checked "<listing>"] | --no-backup "<why>"] [--refs ids] [--irreversible] -- "<what>"   an outage action the kit doesn't run, under break glass; a db-write, a rollback, an other, one whose words write to a database, or --irreversible names its backup, so log it before doing it (one done already without one: --no-backup "<why>", which alerts the owner); a deploy names only release:<r> production ran, or the fix ticket merge landed, in --refs, and a backup across a migration; a hand restart, scale or rollback is refused after the owner's no to the listed one of its kind
   remediate <action> --decision d-… [--to <release>] [--backup <where> --restore "<how>" [--checked "<listing>"]]   run a reviewed remediation from settings (production-remediation; a rollback across a production migration needs the owner's own answer, or, in an outage under break glass, its backup named first, as does a remediation of kind other)`;
 const HELP_DASHBOARD = `Dashboard and releases
   dashboard [--port p] [--host h] | dashboard-data | notes <from-tag> [<to>] [--repo <link>]
