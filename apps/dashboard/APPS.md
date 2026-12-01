@@ -633,6 +633,8 @@ The threads-panel view (index.html at 8ea96ace). Its 47 functions other views ca
 - `tsPins`: line 10486; called by attachments, thread, viewer
 - `tsWatch`: line 10473; called by thread
 
+kit-1110: `panelCounts` and `panelPair` (index.html's qt-tabs region, kit-712) are also window globals, carry-overs registered by threads-panel's client (test/panel-tabs.test.mjs:206 and :221 call them in the page).
+
 ### `apps/dashboard/src/views/viewer/index.tsx`
 
 The viewer view (index.html at 8ea96ace). Its 23 functions other views call:
