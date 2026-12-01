@@ -1,6 +1,6 @@
 {
   "file": "test/dashboard-library.viewer.test.mjs",
   "ticket": "kit-1007-dashboard-e2e",
-  "sha256": "1445a9934b8e78aca3fc399df5cbcbfa6dad21890e7252595a691329e96dc7bd",
-  "source_sha256": "1862cb36094cf252460f1b570a7ca75547b39aa2b27b0eb57e70fc315f588742"
+  "sha256": "7c6e31fd5925699c2f20327d0887bd246b88ecafba2fe06e87709cdf63977056",
+  "source_sha256": "75f012e373ea23ce1acd8fce74d620776f1501e5e28c5dd096d1f008fa96d066"
 }
