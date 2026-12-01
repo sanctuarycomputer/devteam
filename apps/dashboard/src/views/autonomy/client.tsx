@@ -9,6 +9,7 @@ import { bootAutonomy } from './boot';
 import { spark } from './efficiency';
 import { govListed, loadGovernance } from './governance';
 import { openSensor } from './sensors';
+import { autonomyState } from './state';
 
 expose('govListed', govListed);
 expose('loadGovernance', loadGovernance);
@@ -25,3 +26,5 @@ export default function AutonomyClient(): null {
   }, []);
   return null;
 }
+// index.html's top-level `const GOV` (index.html:2524), read by test/dashboard-autonomy.test.mjs; a const's assignment throws
+if (typeof window !== 'undefined') Object.defineProperty(window, 'GOV', { get: () => autonomyState.GOV, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });

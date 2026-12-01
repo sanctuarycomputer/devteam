@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { canDrive, openChrome } from './lib/chrome.mjs';
 import {
   PARTS, buildApps, childEnv, compare, differing, firstData, history, gitOf, isClean, judgeStartup, judgeTest as judgeTestOf, mainlineOf,
-  pageCommits, pageServer, parseArgs, parseTap, readEntry, sha256, summary, testEntryPath, unportedVm, weigh, report, build, runPart, FILES_PART, testPart } from './split/parity.mjs';
+  pageCommits, pageServer, parseArgs, parseTap, readEntry, sha256, summary, testEntryPath, unportedVm, readsOldPage, weigh, report, build, runPart, FILES_PART, testPart } from './split/parity.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tool = path.join(root, 'test', 'split', 'parity.mjs');
@@ -36,6 +36,15 @@ fs.mkdirSync(pSplit);
 for (const m of fs.readdirSync(path.join(root, 'test', 'split')).filter((f) => /^manifest.*\.json$/.test(f))) fs.copyFileSync(path.join(root, 'test', 'split', m), path.join(pSplit, m));
 const P = run(process.execPath, [tool, '--at', 'HEAD', '--repo', root, '--split-dir', pSplit, '--work', pWork, '--files', FAST.join(','), '--startup-runs', '3', '--json'], { cwd: tmp, env: { ...env, HOME: pHome, DEVTEAM_TEST_CONCURRENCY: '2' }, timeout: 240000 });
 const pr = (() => { try { return JSON.parse(P.stdout); } catch { return null; } })();
+// In a built tree (the kit in modules: package.json's devteam.layout is 2), P's run takes the tree as its
+// source, and a tree is not a split source (its gateway.mjs is already split), so P2 and C28 skip there,
+// saying why, and run unchanged at the source (layout 1). Ruling m-20261130-120918394-supervisor.
+const inTree = (dir) => {
+  let pkg = null;
+  try { pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')); } catch { return false; }
+  return pkg?.devteam?.layout === 2 ? 'a tree is not a split source; P2/C28 run at source' : false;
+};
+const TREE = inTree(root);
 
 test('P1: --at HEAD writes parity.json and parity.md with every field the summary names', () => {
   assert.ok(pr, `no JSON (exit ${P.status}): ${P.stderr.slice(-2000)}`);
@@ -54,8 +63,8 @@ test('P1: --at HEAD writes parity.json and parity.md with every field the summar
   assert.ok(md.includes('- Pages: no apps yet') || md.includes('- Page '), 'parity.md names the pages');
 });
 
-test('P2: both sides ran the named files, test by test, in the tree and at the source', () => {
-  assert.ok(pr?.split.ok, 'the tree was built');
+test('P2: both sides ran the named files, test by test, in the tree and at the source', { skip: TREE }, () => {
+  assert.ok(pr?.split.ok, `the tree was built: ${pr ? pr.split.error : `no JSON (exit ${P.status}): ${P.stderr.slice(-2000)}`}`);
   const part = JSON.parse(fs.readFileSync(path.join(pWork, 'parts', 'files.json'), 'utf8'));
   for (const side of ['source', 'tree']) {
     assert.deepEqual(part[side].files, FAST, side);
@@ -64,8 +73,8 @@ test('P2: both sides ran the named files, test by test, in the tree and at the s
   assert.deepEqual(pr.failing, []);
 });
 
-test('C28: the source and the tree are git repositories of one commit, so tests that ask git about the kit work', () => {
-  assert.ok(pr?.split.ok, 'the tree was built');
+test('C28: the source and the tree are git repositories of one commit, so tests that ask git about the kit work', { skip: TREE }, () => {
+  assert.ok(pr?.split.ok, `the tree was built: ${pr ? pr.split.error : `no JSON (exit ${P.status}): ${P.stderr.slice(-2000)}`}`);
   for (const [side, want] of [['source', 'test/run.mjs'], ['tree', 'docs/devteam/scripts/cli.mjs']]) {
     const r = run('git', ['-C', path.join(pWork, side), 'ls-files', '--', want]);
     assert.equal(r.status, 0, `git ls-files in ${side}: ${r.stderr}`);
@@ -78,6 +87,15 @@ test('C28: the source and the tree are git repositories of one commit, so tests 
     if (o.status === 0) assert.equal(r.stdout.trim(), o.stdout.trim(), `origin in ${side}`);
     else assert.notEqual(r.status, 0, `no origin in ${side}`);
   }
+});
+
+test('P4: P2 and C28 skip only in a built tree: package.json devteam.layout 2, not 1 and not none', () => {
+  const at = (pkg) => { const d = fs.mkdtempSync(path.join(tmp, 'layout-')); if (pkg !== undefined) write(path.join(d, 'package.json'), JSON.stringify(pkg)); return inTree(d); };
+  assert.equal(at({ devteam: { layout: 1 } }), false, 'the source runs P2 and C28');
+  assert.equal(at({ name: 'x' }), false, 'no layout: P2 and C28 run');
+  assert.equal(at(undefined), false, 'no package.json: P2 and C28 run');
+  assert.equal(at({ devteam: { layout: 2 } }), 'a tree is not a split source; P2/C28 run at source');
+  assert.equal(TREE, JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).devteam?.layout === 2 ? 'a tree is not a split source; P2/C28 run at source' : false, 'this checkout');
 });
 
 test('C29: start-up takes 50 runs a side unless told otherwise', () => {
@@ -332,6 +350,37 @@ test('C25: a node:vm page test stays unported while its tree text still evaluate
   assert.deepEqual(unportedVm({ source: src, tree: tr }), ['test/rewritten.test.mjs', 'test/same.test.mjs']);
 });
 
+test('A4: unportedVm counts a read of an old page, not a mention', () => {
+  const src = path.join(tmp, 'a4-src'), tr = path.join(tmp, 'a4-tree');
+  const files = {
+    'a-reads': "import vm from 'node:vm';\nconst page = fs.readFileSync(path.join(kit, 'docs/devteam/dashboard/index.html'), 'utf8');\n",
+    'b-comment': "import vm from 'node:vm';\n// the same rule as index.html's\nconst x = 1;\n",
+    'c-data': "import vm from 'node:vm';\nconst subject = { kind: 'artifact', path: 'index.html' };\n",
+    'd-writes': "import vm from 'node:vm';\nfs.writeFileSync(path.join(dir, 'docs/devteam/dashboard/index.html'), '<p>1</p>');\n",
+  };
+  for (const [f, text] of Object.entries(files)) for (const side of [src, tr]) write(path.join(side, `test/${f}.test.mjs`), text);
+  assert.deepEqual(unportedVm({ source: src, tree: tr }), ['test/a-reads.test.mjs']);
+});
+
+test('A4: readsOldPage is a page path given to a read call, outside comments and data', () => {
+  for (const text of [
+    'const html = fs.readFileSync(new URL(`../docs/devteam/dashboard/${p}`, import.meta.url), \'utf8\');',
+    "const hub = fs.readFileSync(path.join(x, 'dashboard', 'hub.html'), 'utf8');",
+    "const c = await cliRead('docs/devteam/dashboard/canvas.html');",
+    "const b = fs.readFileSync(path.join(kit, 'dashboard/browser.html'));",
+  ]) assert.equal(readsOldPage(text), true, text);
+  for (const text of [
+    '// see index.html',
+    "const s = { path: 'index.html' };",
+    "// fs.readFileSync(path.join(kit, 'dashboard', 'index.html'))",
+    "/* fs.readFileSync('docs/devteam/dashboard/index.html') */",
+    "fs.writeFileSync(path.join(L, 'docs/devteam/dashboard/index.html'), '<p>1</p>');",
+    'const a = fs.readFileSync(path.join(root, `apps/dashboard/${f}`));',
+    "const a = fs.readFileSync(path.join(root, 'apps', 'dashboard', 'index.html'));",
+    "const u = 'http://x/'; const i = fs.readFileSync('index.html');",
+  ]) assert.equal(readsOldPage(text), false, text);
+});
+
 test('C26: a ledger entry that is not JSON, too big, short of a field, or for another file is a bad entry', () => {
   const dir = path.join(tmp, 'c26');
   const put = (f, text) => write(path.join(dir, testEntryPath(f)), text);
@@ -572,7 +621,9 @@ test('HOME is fresh', () => {
   fs.writeFileSync(mark, 'written');
 });
 `;
-  for (const side of ['source', 'tree']) { write(path.join(work, side, 'test/home.test.mjs'), t); fs.copyFileSync(path.join(root, 'test', 'run.mjs'), path.join(work, side, 'test/run.mjs')); }
+  // run.mjs with what it imports: in the tree it reads through test/lib/cli-source.mjs (the tests area's cliRead)
+  const runFiles = ['test/run.mjs', 'test/lib/cli-source.mjs'].filter((f) => fs.existsSync(path.join(root, f)));
+  for (const side of ['source', 'tree']) { write(path.join(work, side, 'test/home.test.mjs'), t); for (const f of runFiles) { fs.mkdirSync(path.dirname(path.join(work, side, f)), { recursive: true }); fs.copyFileSync(path.join(root, f), path.join(work, side, f)); } }
   fs.mkdirSync(path.join(work, 'home'), { recursive: true }); // as build() makes it
   write(path.join(work, 'build.json'), JSON.stringify({ sha: 'a'.repeat(40), split: { ok: true }, files: ['test/home.test.mjs'] }));
   const res = testPart({ work, part: FILES_PART });

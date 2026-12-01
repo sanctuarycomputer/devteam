@@ -171,14 +171,14 @@ test("threads on the dashboard page: Shift and point, the card, the pins and the
     assert.equal(threads().length, 0);
   });
 
-  await t.test('Shift+Enter sends the first words: a thread on the goal, its turn in the card, the draft cleared', async () => {
+  await t.test('Ctrl+Enter sends the first words: a thread on the goal, its turn in the card, the draft cleared', async () => {
     // the supervisor last checked 37 minutes ago (and 20 s, for a slow runner: the card rounds)
     fs.writeFileSync(path.join(F.old, 'docs/devteam/run/host-claim.json'), JSON.stringify({ checked: Date.now() - 37 * 60000 - 20000 }));
     await p.type('Narrow this to the EU launch');
     // a read of the threads begun before the send, answering after it: the card must stay the thread's
     await p.ev(`window.__threadsRead = false; window.__threadsLanded = false; window.__threadsHold = new Promise((r) => { window.__threadsLet = r; }); tlRefresh(); void 0`);
     await soon('window.__threadsRead', 'a read begun before the send');
-    await p.key('Enter', 8);
+    await p.key('Enter', 2);
     const th = await until(() => threads().find((x) => x.turns[0]?.text === 'Narrow this to the EU launch'), 'the thread in the log');
     T = th.id;
     await soon(`document.getElementById('tl-card').dataset.key === '${T}'`, 'the card the thread');
@@ -229,7 +229,7 @@ test("threads on the dashboard page: Shift and point, the card, the pins and the
   await t.test('a turn over 2,000 bytes is refused in the card, counted in bytes', async () => {
     await p.ev(`(() => { const ta = document.getElementById('tl-c-text'); ta.focus(); ta.value = '日'.repeat(700); ta.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     assert.match(await p.ev(`document.getElementById('tl-c-bytes').textContent`), /2100 \/ 2000 bytes/);
-    await p.key('Enter', 8);
+    await p.key('Enter', 2);
     await soon(`/At most 2000 bytes/.test(document.getElementById('e-tl').textContent)`, 'the refusal');
     await p.ev(`(() => { const ta = document.getElementById('tl-c-text'); ta.value = ''; ta.dispatchEvent(new Event('input', { bubbles: true })); ta.blur(); })()`);
   });

@@ -1,6 +1,6 @@
 {
   "file": "test/components.test.mjs",
-  "ticket": "kit-987-text-tests",
-  "sha256": "f8397b28c0d48e2d53adc9cf39a60ca871027a8a6cba08adc4879ff599c36968",
-  "source_sha256": "6b6dcceecaba8069bc812eb8865efb11ab7ddb0d3d0b2c6c1e943e5863cabe11"
+  "ticket": "kit-1007-dashboard-e2e",
+  "sha256": "8379f7b5ba28d1dc3d94e41169cd4b34a061139d5ea5f1b8d33ca0ff8fb72e2c",
+  "source_sha256": "91f7e6654eee8aa5e0e10ee78b8d18a4913096afbf8ed8cc02e0abbac681ff83"
 }

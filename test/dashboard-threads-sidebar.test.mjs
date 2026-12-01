@@ -135,27 +135,36 @@ test('the panel and its button', { skip: SKIP, timeout: 300000 }, async (t) => {
   assert.deepEqual(await p.ev(`[getComputedStyle(${tt}).visibility, getComputedStyle(document.getElementById('tt-peek')).visibility]`), ['hidden', 'hidden'], '.tt and #tt-peek hidden');
   await soon("getComputedStyle(document.getElementById('threads')).transform === 'none'", 'slid in');
   assert.equal(await p.ev("document.activeElement?.closest('#th-tabs [role=\"tab\"]')?.dataset.tab"), 'inbox', 'the focus on the selected tab');
-  // the Threads tab: th=open
-  await p.click('#th-tabs [role="tab"][data-tab="threads"]');
-  await soon(`location.hash === '#overview?th=open' && ${isOpen} && !!document.querySelector('#th-pane [data-thf]')`, 'the panel on Threads, #overview?th=open');
+  // the Threads filter (kit-712: a button of the Inbox filter, not a tab): th=threads. The press sets the hash at once and
+  // the route draws on hashchange after: each wait after a press reads TH.th, set in the same task as the draw
+  await p.click('#th-pane .seg [data-thf="threads"]');
+  await soon(`location.hash === '#overview?th=threads' && TH.th === 'threads' && ${isOpen} && !!document.querySelector('#th-pane [data-thf]')`, 'the panel on Threads, #overview?th=threads');
 
   // its head: --bar-h tall, level with the page bar
   const head = await p.ev("(() => { const h = document.querySelector('#threads .threads-head').getBoundingClientRect(), b = document.querySelector('.pagebar').getBoundingClientRect(); return { h: h.height, hb: h.bottom, bb: b.bottom }; })()");
   assert.equal(head.h, 49, '.threads-head is 49px');
   assert.ok(Math.abs(head.hb - head.bb) <= 1, `level with .pagebar: ${JSON.stringify(head)}`);
 
-  // the tabs: Inbox (kit-100), Threads, then the terminal tabs (kit-614), with their titles
-  assert.deepEqual(await p.ev('threadsTabs.list().map((t) => [t.id, t.disabled])'), [['inbox', false], ['threads', false], ['supervisor', false], ['shell', false]]);
-  const tabs = await p.ev("[...document.querySelectorAll('#th-tabs [role=\"tab\"]')].map((b) => ({ id: b.dataset.tab, sel: b.getAttribute('aria-selected'), dis: b.getAttribute('aria-disabled'), title: b.getAttribute('title'), n: b.querySelector('.n')?.className ?? null, nt: b.querySelector('.n')?.textContent ?? null, text: b.textContent }))");
-  assert.deepEqual(tabs.map((x) => [x.id, x.sel, x.dis]), [['inbox', 'false', null], ['threads', 'true', null], ['supervisor', 'false', null], ['shell', 'false', null]]);
-  assert.equal(tabs[2].title, "The supervisor's own terminal");
-  assert.equal(tabs[3].title, "A shell at the project's root, in its own window");
-  assert.deepEqual([tabs[1].n, tabs[1].nt], ['n blue', '2'], 'Threads counts the two your-move threads, in blue');
-  assert.match(tabs[1].text, /^Threads/);
+  // the tabs (kit-712): Inbox | Terminal (the terminal tabs, kit-614, are Terminal's sub bar, their titles TH_TITLES).
+  // Not carried from main, by the design: the Open | Resolved sub tab bar (role=tablist, aria-controls th-list) is now
+  // the filter, a segmented control (role=group, aria-pressed, test/panel-tabs.test.mjs), and "Open 5" its Threads 2
+  // (t, below) and Resolved 2
+  assert.deepEqual(await p.ev('threadsTabs.list().map((t) => [t.id, t.disabled])'), [['inbox', false], ['terminal', false]]);
+  const tabs = await p.ev("[...document.querySelectorAll('#th-tabs [role=\"tab\"]')].map((b) => ({ id: b.dataset.tab, sel: b.getAttribute('aria-selected'), dis: b.getAttribute('aria-disabled'), title: b.getAttribute('title'), n: b.querySelector('.n.th')?.className ?? null, nt: b.querySelector('.n.th')?.textContent ?? null, text: b.textContent }))");
+  assert.deepEqual(tabs.map((x) => [x.id, x.sel, x.dis]), [['inbox', 'false', null], ['terminal', 'false', null]].map((x, i) => (i === 0 ? ['inbox', 'true', null] : x)));
+  assert.deepEqual(await p.ev('TH_TITLES'), { supervisor: "The supervisor's own terminal", shell: "A shell at the project's root, in its own window" });
+  // kit-712 (was: the Threads tab's blue 2, the two your-move threads A and G): the Inbox tab's t is the Inbox
+  // button's rule (tButton(tCounts)) over the threads that are not an open question's: A asks one (the question in
+  // it), so A is in q, not t. The rest are B (waiting), C (ready), G (your move), X (waiting): ready 1 + your move 1
+  // = 2, green ('n th ok', title '1 ready to accept, 1 your move'), where the button, over all five, reads 3
+  assert.deepEqual([tabs[0].n, tabs[0].nt], ['n th ok', '2'], "the Inbox tab's t: C ready and G your move (A asks a question: q's)");
+  assert.match(tabs[0].text, /^Inbox/);
 
-  // the split: Open 5 chosen, Resolved 2 (a sub tab bar whose tabs control the list, th-list; kit-615)
-  assert.deepEqual(await p.ev("[...document.querySelectorAll('#th-pane [data-thf]')].map((b) => [b.dataset.thf, b.textContent.replace(/\\s+/g, ' ').trim(), b.getAttribute('aria-selected')])"), [['open', 'Open 5', 'true'], ['resolved', 'Resolved 2', 'false']]);
-  assert.equal(await p.ev("(() => { const bar = document.querySelector('#th-pane .tabbar.sub'); return bar.getAttribute('role') + '|' + [...bar.querySelectorAll('[role=\"tab\"]')].map((t) => t.getAttribute('aria-controls')).join(); })()"), 'tablist|th-list,th-list');
+  // the filter (kit-712): All | Questions | Threads | Resolved, Threads pressed; Threads' count t (2), Resolved 2 (th-list; kit-615)
+  assert.deepEqual(await p.ev("[...document.querySelectorAll('#th-pane [data-thf]')].map((b) => [b.dataset.thf, b.getAttribute('aria-pressed')])"), [['inbox', 'false'], ['questions', 'false'], ['threads', 'true'], ['resolved', 'false']]);
+  assert.equal(await p.ev("document.querySelector('#th-pane .seg [data-thf=\"threads\"] .n.th')?.textContent"), '2', "Threads' count is t");
+  assert.equal(await p.ev("document.querySelector('#th-pane .seg [data-thf=\"resolved\"] .n')?.textContent"), '2', "Resolved's count");
+  assert.equal(await p.ev("document.querySelector('#th-pane .seg').getAttribute('role')"), 'group');
 
   // the five rows, each with one mark
   assert.equal(await p.ev("document.querySelectorAll('#tl-list > li > button.th-row[data-tl-open]').length"), 5, 'five rows');
@@ -183,9 +192,10 @@ test('the panel and its button', { skip: SKIP, timeout: 300000 }, async (t) => {
   await soon(`location.hash === '#overview?th=resolved' && document.querySelectorAll('#tl-list button.th-row').length === 2`, 'the resolved rows');
   assert.deepEqual(await p.ev("[...document.querySelectorAll('#tl-list button.th-row')].map((r) => r.dataset.tlOpen).sort()"), [...R].sort());
   assert.equal(await p.ev("document.querySelectorAll('#tl-list .th-st, #tl-list .pinchip').length"), 0, 'no mark, no pin on a resolved row');
-  await soon("document.activeElement?.matches('[data-thf=\"resolved\"]') && document.activeElement.getAttribute('aria-selected') === 'true'", 'the focus on Resolved');
-  await p.click('#th-pane [data-thf="open"]');
-  await soon(`location.hash === '#overview?th=open' && !!${row(A)}`, 'Open again');
+  await soon("document.activeElement?.matches('[data-thf=\"resolved\"]') && document.activeElement.getAttribute('aria-pressed') === 'true'", 'the focus on Resolved');
+  // kit-712: Open's button is Threads' (th=threads)
+  await p.click('#th-pane [data-thf="threads"]');
+  await soon(`location.hash === '#overview?th=threads' && !!${row(A)}`, 'Threads again');
 
   // × closes it
   await p.click('#th-close');
@@ -208,8 +218,8 @@ test('the panel and its button', { skip: SKIP, timeout: 300000 }, async (t) => {
   await soon(STEADY('.pagebar .tt'), 'the button at rest');
   await p.click('.pagebar .tt');
   await soon(`${isOpen} && getComputedStyle(document.getElementById('threads')).transform === 'none'`, 'open at 720');
-  await p.click('#th-tabs [role="tab"][data-tab="threads"]');
-  await soon(`location.hash.endsWith('th=open') && !!document.querySelector('#th-pane [data-thf]')`, 'on Threads at 720');
+  await p.click('#th-pane .seg [data-thf="threads"]');
+  await soon(`location.hash.endsWith('th=threads') && TH.th === 'threads' && !!document.querySelector('#th-pane [data-thf]')`, 'on Threads at 720');
   const mid = await p.ev("(() => { const r = document.getElementById('threads').getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()");
   await p.hold('Shift', true);
   await p.move(mid.x, mid.y, 8);
@@ -226,14 +236,17 @@ test('the panel and its button', { skip: SKIP, timeout: 300000 }, async (t) => {
   await size(1440, 900);
 
   // a count that changes doesn't take the focus off a tab
-  await soon("innerWidth === 1440 && !!document.querySelector('#th-tabs [data-tab=\"threads\"]')", 'wide again');
-  await p.ev("window.__tab = document.querySelector('#th-tabs [data-tab=\"threads\"]'); window.__tab.focus(); void 0");
+  await soon("innerWidth === 1440 && !!document.querySelector('#th-tabs [data-tab=\"inbox\"]')", 'wide again');
+  await p.ev("window.__tab = document.querySelector('#th-tabs [data-tab=\"inbox\"]'); window.__tab.focus(); void 0");
   F.sup(['thread', 'reply', B, 'Green.']);
   await soon(`TL.threads.find((x) => x.id === '${B}').waiting === 'owner' && ${tt}.querySelector('.n.th')?.textContent === '4'`, 'the reply read, the button counting it');
   await p.ev(FRAMES);
   assert.ok(await p.ev('document.activeElement === window.__tab && window.__tab.isConnected'), 'the focus still on the same tab');
   await p.ev('window.__tab.blur()');
-  await soon("document.querySelector('#th-tabs [data-tab=\"threads\"] .n')?.textContent === '3'", 'drawn once the focus left');
+  // kit-712 (was: the Threads tab's count, A, B and G your move, 3): the Inbox tab's t. After B's reply the threads
+  // are B (your move), C (ready), G (your move), X (waiting) beside A, which asks a question (q's, left out of t):
+  // ready 1 + your move 2 = 3, green (the button over all five reads 4)
+  await soon("document.querySelector('#th-tabs [data-tab=\"inbox\"] .n.th')?.textContent === '3' && document.querySelector('#th-tabs [data-tab=\"inbox\"] .n.th')?.className === 'n th ok'", 'drawn once the focus left');
   await p.click('#th-close');
   await soon(`!${isOpen}`, 'closed');
 
@@ -324,7 +337,7 @@ test('opening threads', { skip: SKIP, timeout: 600000 }, async (t) => {
   await p.hold('Shift', false);
   await soon(`TL.draft?.subject?.ref === 'goal:${G2}' && ${card}.parentElement?.id === 'tl' && !${card}.hidden && document.activeElement?.id === 'tl-c-text'`, 'a floating draft beside it');
   await p.type('hello');
-  await p.key('Enter', 8);
+  await p.key('Enter', 2);
   const N = await soon(`TL.threads.find((x) => x.subject?.ref === 'goal:${G2}' && !String(x.id).startsWith('pending-') && !x.pending)?.id`, 'the new thread read');
   await soon(`!!${row(N)}?.querySelector('.pinchip') && ${row(N)}.querySelector('.pinchip').textContent === String(tPins(TL.threads).find((g) => g.ids.includes('${N}')).n) && /Goals/.test(${row(N)}.querySelector('.th-where').textContent)`, 'listed with its pin number');
   await soon(`${floating(N)} && ${card}.getBoundingClientRect().right <= innerWidth - 380`, 'its card clear of the panel');
@@ -358,7 +371,8 @@ test('opening threads', { skip: SKIP, timeout: 600000 }, async (t) => {
   await go('#overview?th=open', 'the panel');
   await soon(`innerWidth === 1440 && ${atRest} && !!document.querySelector('#th-pane [data-thf="resolved"]')`, 'the list at 1440');
   await soon(STEADY('#threads [data-tl-new]'), '+ at rest');
-  const resolvedN = Number(await p.ev("document.querySelector('#th-pane [data-thf=\"resolved\"] .n').textContent"));
+  // kit-712: Resolved's count is drawn only when there is one (none: no number)
+  const resolvedN = Number(await p.ev("document.querySelector('#th-pane [data-thf=\"resolved\"] .n')?.textContent ?? 0"));
   await p.click('#threads [data-tl-new]');
   await soon(`document.activeElement?.id === 'tl-c-text' && !!document.querySelector('#th-card-slot > #tl-card.in-panel') && !${card}.hidden`, 'an in-panel draft, focused');
   assert.equal(await p.ev('location.hash'), '#overview?th=open', 'the URL unchanged');
@@ -366,7 +380,7 @@ test('opening threads', { skip: SKIP, timeout: 600000 }, async (t) => {
   assert.match(await p.ev("document.getElementById('th-pane').textContent"), /New thread/, 'its row says New thread');
   const len2 = await p.ev('history.length');
   await p.type('new one');
-  await p.key('Enter', 8);
+  await p.key('Enter', 2);
   await p.type('second');
   const N2 = await soon("(/[?&]t=([^&]+)/.exec(location.hash) || [])[1]", 't added');
   assert.equal(await p.ev('history.length'), len2 + 1, 'a new entry');
@@ -518,7 +532,7 @@ test('the counts as threads move', { skip: SKIP, timeout: 300000 }, async (t) =>
   await p.ev('window.__threadsQueue = []; void 0');
   await p.ev("document.getElementById('tl-c-text').focus()");
   await p.type('my answer');
-  await p.key('Enter', 8);
+  await p.key('Enter', 2);
   await soon(`${n('.ok')} === '2'`, 'green 2 with the reads held');
   await soon('window.__threadsQueue.length > 0 && TL.pend.length > 0', 'a read of the threads held, the send still pending on the page');
   assert.equal(await p.ev(n('.ok')), '2', 'still green 2: the count came before the read');
@@ -531,14 +545,22 @@ test('the counts as threads move', { skip: SKIP, timeout: 300000 }, async (t) =>
   // the ready one accepted: blue, counting the your-move ones
   F.owner(['thread', 'resolve', C2, '--accept']);
   await soon(`${n('.you')} === '1'`, 'blue 1');
-  // that one answered: grey, counting the open threads; Threads' tab has no number
+  // that one answered: grey, counting the open threads
   F.owner(['thread', 'say', Y2, 'Noted.']);
   await soon(`${n('.wait')} === '3'`, 'grey 3');
   await p.click('.pagebar .tt');
-  await soon("document.body.classList.contains('threads-open') && getComputedStyle(document.getElementById('threads')).transform === 'none' && !!document.querySelector('#th-tabs [data-tab=\"threads\"]')", 'the panel');
-  await p.click('#th-tabs [role="tab"][data-tab="threads"]');
-  await soon("location.hash.endsWith('th=open') && !!document.querySelector('#th-pane [data-thf]')", 'on Threads');
-  assert.equal(await p.ev("document.querySelector('#th-tabs [data-tab=\"threads\"] .n')"), null, 'no number on Threads');
+  await soon("document.body.classList.contains('threads-open') && getComputedStyle(document.getElementById('threads')).transform === 'none' && !!document.querySelector('#th-tabs [data-tab=\"inbox\"]')", 'the panel');
+  await p.click('#th-pane .seg [data-thf="threads"]');
+  await soon("location.hash.endsWith('th=threads') && TH.th === 'threads' && !!document.querySelector('#th-pane [data-thf]')", 'on Threads');
+  // kit-712: the focus is on the pressed filter button, in the pane, which a poll leaves as it is while held (tlHeld),
+  // so the empty line below (None) is drawn only once the owner moves off it; the tab's count needs no blur
+  // (the page's own focus lands first: thFocus('thf') after the draw; a blur before it would be undone)
+  await soon(`document.activeElement === document.querySelector('#th-pane .seg [data-thf="threads"]')`, 'the focus on the pressed Threads');
+  await p.ev('document.activeElement?.blur(); true');
+  await soon("!document.getElementById('threads').contains(document.activeElement)", 'the focus off the panel');
+  // kit-712 (was: no number on the Threads tab, none of the threads your move): the Inbox tab's t is the button's rule
+  // over every open thread here (no question is open): Y1, Y2 and W all waiting, grey 3 ('n th wait'), as the button's
+  assert.deepEqual(await p.ev("(() => { const n = document.querySelector('#th-tabs [data-tab=\"inbox\"] .n.th'); return [n?.className, n?.textContent]; })()"), ['n th wait', '3'], "the Inbox tab's t: grey 3");
   assert.equal(await p.ev("document.querySelector('.pagebar .tt').getAttribute('title')"), '3 waiting on the supervisor');
   // none open: no thread count
   for (const id of [Y1, Y2, W]) F.owner(['thread', 'resolve', id]);
@@ -580,37 +602,38 @@ test('a peek and a thread over a reload', { skip: SKIP, timeout: 300000 }, async
   await soon("getComputedStyle(document.getElementById('tt-peek')).visibility === 'visible'", '#tt-peek shown');
   await p.click('#tt-peek');
   await soon(`${AT_REST} && history.state?.page === '#board?th=inbox'`, 'the panel over the peek, on Inbox');
-  await p.click('#th-tabs [role="tab"][data-tab="threads"]');
-  await soon(`${AT_REST} && history.state?.page === '#board?th=open' && !!${ROW(A)}`, 'the panel over the peek');
+  // kit-712: the filter's Threads press writes th=threads, and a row opened from it keeps that th (th=open was the tab's)
+  await p.click('#th-pane .seg [data-thf="threads"]');
+  await soon(`${AT_REST} && history.state?.page === '#board?th=threads' && !!${ROW(A)}`, 'the panel over the peek');
   await p.click(`#tl-list [data-tl-open="${A}"]`);
-  await soon(`${IN_PANEL(A)} && history.state?.page === '#board?th=open&t=${A}'`, 'A in the panel, under the peek');
+  await soon(`${IN_PANEL(A)} && history.state?.page === '#board?th=threads&t=${A}'`, 'A in the panel, under the peek');
   assert.deepEqual(await p.ev(`[location.hash, history.length, ${PEEK}]`), [`#ticket/${TK}`, len, true], 'the peek still open, no entry added (Review Focus 2)');
-  assert.equal(await p.ev(STORE), JSON.stringify({ th: 'open', t: A }), 'remembered under the peek');
+  assert.equal(await p.ev(STORE), JSON.stringify({ th: 'threads', t: A }), 'remembered under the peek');
 
   // Back and Forward through it: the entry below shows its own keys; the peek's entry keeps th and t
   await p.ev('history.back()');
   await soon(`location.hash === '#board' && ${NO_PEEK} && !${IS_OPEN}`, 'Back: Board, its own keys');
   await p.ev('history.forward()');
-  await soon(`location.hash === '#ticket/${TK}' && ${PEEK} && ${IN_PANEL(A)} && history.state?.page === '#board?th=open&t=${A}'`, 'Forward: the peek, the panel on A');
+  await soon(`location.hash === '#ticket/${TK}' && ${PEEK} && ${IN_PANEL(A)} && history.state?.page === '#board?th=threads&t=${A}'`, 'Forward: the peek, the panel on A');
   assert.equal(await p.ev('history.length'), len, 'no entry stacked');
 
-  // AC6: a reload keeps the peek over Board and the panel on A; closing the peek leaves #board?th=open&t=<A>
+  // AC6: a reload keeps the peek over Board and the panel on A; closing the peek leaves #board?th=threads&t=<A>
   await reload();
   await soon(`location.hash === '#ticket/${TK}' && ${PEEK} && ${IN_PANEL(A)} && document.querySelector('main.page > section[data-page="board"]').classList.contains('on')`, 'reloaded: the peek over Board, A in the panel');
   await p.click('#drawer-close');
-  await soon(`${NO_PEEK} && location.hash === '#board?th=open&t=${A}' && ${IN_PANEL(A)}`, 'the peek closed, the panel still on A');
+  await soon(`${NO_PEEK} && location.hash === '#board?th=threads&t=${A}' && ${IN_PANEL(A)}`, 'the peek closed, the panel still on A');
 
   // opening a peek keeps the remembered panel
-  assert.equal(await p.ev(STORE), JSON.stringify({ th: 'open', t: A }));
+  assert.equal(await p.ev(STORE), JSON.stringify({ th: 'threads', t: A }));
   await p.ev(`location.hash = '#ticket/${TK}'; void 0`);
-  await soon(`${PEEK} && ${IN_PANEL(A)} && history.state?.page === '#board?th=open&t=${A}'`, 'the peek over the panel on A');
-  assert.equal(await p.ev(STORE), JSON.stringify({ th: 'open', t: A }), 'kept with a peek open');
+  await soon(`${PEEK} && ${IN_PANEL(A)} && history.state?.page === '#board?th=threads&t=${A}'`, 'the peek over the panel on A');
+  assert.equal(await p.ev(STORE), JSON.stringify({ th: 'threads', t: A }), 'kept with a peek open');
 
   // Escape with the focus in the in-panel composer: back to the list, the peek stays; again on the list: the
   // panel closes, the peek stays, the focus on #tt-peek
   await p.ev("document.getElementById('tl-c-text').focus()");
   await p.key('Escape');
-  await soon(`${PEEK} && history.state?.page === '#board?th=open' && document.activeElement === ${ROW(A)}`, "the list, the focus on A's row, the peek open");
+  await soon(`${PEEK} && history.state?.page === '#board?th=threads' && document.activeElement === ${ROW(A)}`, "the list, the focus on A's row, the peek open");
   await p.key('Escape');
   await soon(`${PEEK} && !${IS_OPEN} && history.state?.page === '#board' && document.activeElement === document.getElementById('tt-peek')`, 'the panel closed, the peek open, the focus on #tt-peek');
   assert.equal(await p.ev(STORE), null, 'closed is remembered');
@@ -618,12 +641,12 @@ test('a peek and a thread over a reload', { skip: SKIP, timeout: 300000 }, async
   // G's row under the peek: the peek closes, Goals with G's card
   await p.click('#tt-peek');
   await soon(AT_REST, 'the panel over the peek');
-  await p.click('#th-tabs [role="tab"][data-tab="threads"]');
+  await p.click('#th-pane .seg [data-thf="threads"]');
   await soon(`${AT_REST} && !!${ROW(G)}`, 'the panel over the peek, on Threads');
   await soon(STEADY(`#tl-list [data-tl-open="${G}"]`), 'the row at rest');
   await p.click(`#tl-list [data-tl-open="${G}"]`);
-  await soon(`location.hash === '#goals?th=open&t=${G}' && ${NO_PEEK} && ${FLOATING(G)}`, "Goals, the peek closed, G's card open");
-  assert.equal(await p.ev(STORE), JSON.stringify({ th: 'open' }), 'a floating t is not remembered');
+  await soon(`location.hash === '#goals?th=threads&t=${G}' && ${NO_PEEK} && ${FLOATING(G)}`, "Goals, the peek closed, G's card open");
+  assert.equal(await p.ev(STORE), JSON.stringify({ th: 'threads' }), 'a floating t is not remembered');
   await p.click('#th-close');
   await soon(`!${IS_OPEN} && ${STORE} === null`, 'closed');
 });
@@ -701,28 +724,29 @@ test('reload and Back', { skip: SKIP, timeout: 600000 }, async (t) => {
   await p.click('.pagebar .tt');
   await soon(`location.hash === '#goals?th=inbox' && ${AT_REST}`, 'the panel on Goals');
   assert.equal(await p.ev("document.activeElement?.closest('#th-tabs [role=\"tab\"]')?.getAttribute('aria-selected')"), 'true', 'the focus on the selected tab');
-  await p.click('#th-tabs [role="tab"][data-tab="threads"]');
-  await soon(`location.hash === '#goals?th=open' && ${AT_REST}`, 'the panel on Goals, on Threads');
+  // kit-712: the filter's Threads press (th=threads, which a nav click and a floating card then carry; was th=open)
+  await p.click('#th-pane .seg [data-thf="threads"]');
+  await soon(`location.hash === '#goals?th=threads' && ${AT_REST}`, 'the panel on Goals, on Threads');
   await nav('overview');
-  await soon(`location.hash === '#overview?th=open' && ${IS_OPEN}`, 'Overview with the panel');
-  // with a floating card open and the panel open, a nav click carries th=open only
+  await soon(`location.hash === '#overview?th=threads' && ${IS_OPEN}`, 'Overview with the panel');
+  // with a floating card open and the panel open, a nav click carries th=threads only
   await soon(`${AT_REST} && !!${ROW(G)}`, "G's row");
   await soon(STEADY(`#tl-list [data-tl-open="${G}"]`), 'the row at rest');
   await p.click(`#tl-list [data-tl-open="${G}"]`);
-  await soon(`location.hash === '#goals?th=open&t=${G}' && ${FLOATING(G)}`, "G's card on Goals");
-  assert.equal(await p.ev(STORE), JSON.stringify({ th: 'open' }));
+  await soon(`location.hash === '#goals?th=threads&t=${G}' && ${FLOATING(G)}`, "G's card on Goals");
+  assert.equal(await p.ev(STORE), JSON.stringify({ th: 'threads' }));
   await nav('overview');
-  await soon(`location.hash === '#overview?th=open' && ${IS_OPEN} && ${CARD}.hidden`, 'th=open only');
+  await soon(`location.hash === '#overview?th=threads' && ${IS_OPEN} && ${CARD}.hidden`, 'th=threads only');
 
   // + then Send, then Back: the list
   await soon(STEADY('#threads [data-tl-new]'), '+ at rest');
   await p.click('#threads [data-tl-new]');
   await soon("document.activeElement?.id === 'tl-c-text'", 'the draft');
   await p.type('a new one');
-  await p.key('Enter', 8);
+  await p.key('Enter', 2);
   await soon("/[?&]t=/.test(location.hash)", 't added');
   await p.ev('history.back()');
-  await soon(`location.hash === '#overview?th=open' && !!${ROW(A)} && ${CARD}.hidden`, 'Back: the list');
+  await soon(`location.hash === '#overview?th=threads' && !!${ROW(A)} && ${CARD}.hidden`, 'Back: the list');
 
   // bad values dropped; t without th for an in-panel thread gets th=open
   await soon(AT_REST, 'the panel at rest');
@@ -867,17 +891,18 @@ test('with the viewer', { skip: SKIP, timeout: 600000 }, async (t) => {
   // pressed: the panel above the viewer, the viewer still up, #artifact/… still the hash
   await p.click('#tt-peek');
   await soon(`${AT_REST} && history.state?.page === '#overview?th=inbox'`, 'the panel over the viewer, on Inbox');
-  await p.click('#th-tabs [role="tab"][data-tab="threads"]');
-  await soon(`${AT_REST} && history.state?.page === '#overview?th=open' && !!${ROW(A)}`, 'the panel over the viewer');
+  // kit-712: th=threads from the filter's press (was th=open from the tab), kept by the row opened from it
+  await p.click('#th-pane .seg [data-thf="threads"]');
+  await soon(`${AT_REST} && history.state?.page === '#overview?th=threads' && !!${ROW(A)}`, 'the panel over the viewer');
   assert.deepEqual(await p.ev(`[location.hash, ${VIEWER_UP}]`), [AV, true], 'the viewer still open');
   const inPanel = await p.ev("(() => { const r = document.getElementById('threads').getBoundingClientRect(); return !!document.elementFromPoint(r.left + 60, r.top + 300)?.closest('#threads'); })()");
   assert.ok(inPanel, 'a point in the panel is the panel');
   assert.equal(await p.ev(probe), 396, '--av-right: --threads-w + 16px while open above 900px');
   // a thread opened in the panel under the viewer, then the viewer closed: its page head keeps th and t (spec §2.5)
   await p.click(`#tl-list [data-tl-open="${A}"]`);
-  await soon(`${IN_PANEL(A)} && history.state?.page === '#overview?th=open&t=${A}' && location.hash === '${AV}'`, 'A in the panel, under the viewer');
+  await soon(`${IN_PANEL(A)} && history.state?.page === '#overview?th=threads&t=${A}' && location.hash === '${AV}'`, 'A in the panel, under the viewer');
   await p.clickAt(10, 450);
-  await soon(`document.getElementById('artifact-view').hidden && !document.body.classList.contains('av-open') && location.hash === '#overview?th=open&t=${A}' && ${IN_PANEL(A)}`, 'the viewer closed: the page head carries th and t, A still in the panel');
+  await soon(`document.getElementById('artifact-view').hidden && !document.body.classList.contains('av-open') && location.hash === '#overview?th=threads&t=${A}' && ${IN_PANEL(A)}`, 'the viewer closed: the page head carries th and t, A still in the panel');
   await soon(AT_REST, 'the panel at rest');
   await p.click('#th-close');
   await soon(`!${IS_OPEN} && location.hash === '#overview'`, 'the panel closed');
@@ -1008,8 +1033,8 @@ test('the gap-audit rows', { skip: SKIP, timeout: 300000 }, async (t) => {
   await p.click('.pagebar .tt');
   await soon(`${IS_OPEN} && getComputedStyle(document.getElementById('threads')).transform === 'none' && getComputedStyle(document.querySelector('.main')).marginRight === '380px'`, 'the panel at rest');
   // on its Threads tab (the button opens the Inbox tab, kit-100)
-  await p.click('#th-tabs [role="tab"][data-tab="threads"]');
-  await soon("location.hash.endsWith('th=open') && !!document.querySelector('#th-pane [data-thf]')", 'the panel on Threads');
+  await p.click('#th-pane .seg [data-thf="threads"]');
+  await soon("location.hash.endsWith('th=threads') && TH.th === 'threads' && !!document.querySelector('#th-pane [data-thf]')", 'the panel on Threads');
   await soon(STEADY('#tl-pinbtn'), 'Pin at rest');
   await p.click('#tl-pinbtn');
   await soon("TL.pin && document.getElementById('tl-pinbtn').getAttribute('aria-pressed') === 'true'", 'pin mode on');
@@ -1028,9 +1053,9 @@ test('the gap-audit rows', { skip: SKIP, timeout: 300000 }, async (t) => {
   assert.equal(await p.ev('!!TL.draft && !' + card + '.hidden'), true, 'the draft survives Esc');
   await p.ev("document.getElementById('tl-c-text').focus()");
 
-  // 2. Shift+Enter sends a new thread: listed in the panel, the composer empty
+  // 2. Ctrl+Enter sends a new thread: listed in the panel, the composer empty
   await p.type('from the pin');
-  await p.key('Enter', 8);
+  await p.key('Enter', 2);
   const N = await soon(`TL.threads.find((x) => x.subject?.ref === 'goal:${F.goal}' && !String(x.id).startsWith('pending-') && !x.pending)?.id`, 'the new thread read');
   await soon(`!!document.querySelector('#tl-list [data-tl-open="${N}"]')`, 'listed in the panel');
   assert.equal(await p.ev("document.getElementById('tl-c-text').value"), '', 'the composer is empty');
@@ -1038,12 +1063,12 @@ test('the gap-audit rows', { skip: SKIP, timeout: 300000 }, async (t) => {
   await p.click('#tl-card [data-tl-close]');
   await soon(`${card}.hidden`, 'the draft card closed');
 
-  // 3. Shift+Enter sends a reply: in an existing open thread's card
+  // 3. Ctrl+Enter sends a reply: in an existing open thread's card
   await p.click(`#tl-list [data-tl-open="${O}"]`);
   await soon(`${card}.dataset.key === '${O}' && !${card}.hidden && !!document.getElementById('tl-c-text')`, "O's card");
   await p.ev("document.getElementById('tl-c-text').focus()");
   await p.type('a reply');
-  await p.key('Enter', 8);
+  await p.key('Enter', 2);
   await soon("/a reply/.test(document.getElementById('tl-c-turns').textContent)", 'the turn shows in the card');
   await until(() => turns(O).includes('a reply'), 'the reply on the server');
   assert.ok((await (await fetch(`http://127.0.0.1:${(await p.ev('location.port'))}/api/threads`)).text()).includes('a reply'), '/api/threads has it');

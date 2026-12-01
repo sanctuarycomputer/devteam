@@ -7,7 +7,7 @@
 // lib-dist/lib/overview-hello.js (wired by wireHello with the globals the vm context held, a fresh module per
 // context) and the score-of block as lib-dist/lib/overview-score.js, each imported in place of slicing
 // index.html. Every other case is as before: the Chrome cases drive the page, and the shell blocks' case reads
-// index.html and hub.html.
+// the dashboard's blocks where index.html's moved, in the app's sources (kit-1007), and hub.html.
 import { test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -19,10 +19,10 @@ import { PORTS, bareProject, dashboardOnFreePort, line } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-// read only where it exists: the cutover tree has no docs/devteam/dashboard/, and a read here would fail the
-// whole file there, its module cases too; only the shell blocks' case reads it (and hub.html, in its body)
-const INDEX_FILE = path.join(here, '..', 'docs', 'devteam', 'dashboard', 'index.html');
-const INDEX = fs.existsSync(INDEX_FILE) ? fs.readFileSync(INDEX_FILE, 'utf8') : '';
+// the index half of the shell blocks' case (kit-1007): index.html's two blocks are the dashboard app's, in its
+// sources (dashboard-shell@2: src/shared/layout/layout.css and src/shared/shell/shell.ts), read in that case's body
+const APP_SRC = path.join(here, '..', 'apps', 'dashboard', 'src');
+const BLOCK_AT = { 'devteam-layout': ['shared', 'layout', 'layout.css'], 'devteam-shell-js': ['shared', 'shell', 'shell.ts'] };
 const LIB = path.join(here, '..', 'apps', 'dashboard', 'lib-dist', 'lib');
 const GOALS_BLOCK = path.join(LIB, 'goals-block.js'), HELLO = path.join(LIB, 'overview-hello.js'), SCORE = path.join(LIB, 'overview-score.js');
 // with no lib-dist/ build, the module cases skip locally; under CI the file fails
@@ -892,7 +892,7 @@ test('goal peek and Upkeep peek', { ...CHROME, timeout: 300000 }, async (t) => {
   // Why it matters: Wrong?, pick 2, a reason, Send: correct on the IMPACT DECISION's id (P15)
   await p.click(`[data-correct="${key}"]`);
   await soon(`!document.querySelector('[data-correct-form="${key}"]').hidden`, 'the correction form open');
-  await p.ev(`(() => { const s = document.querySelector('select[data-impact="${key}"]'); s.value = '2'; s.dispatchEvent(new Event('change', { bubbles: true })); const r = document.querySelector('input[data-reason="${key}"]'); r.focus(); r.value = 'only one admin pays'; r.dispatchEvent(new Event('input', { bubbles: true })); })(); void 0`);
+  await p.ev(`(() => { const s = document.querySelector('select[data-impact="${key}"]'); s.value = '2'; s.dispatchEvent(new Event('change', { bubbles: true })); const r = document.querySelector('textarea[data-reason="${key}"]'); r.focus(); r.value = 'only one admin pays'; r.dispatchEvent(new Event('input', { bubbles: true })); })(); void 0`);
   await p.click(`[data-correct-send="${key}"]`);
   await soon(`window.__posts.some((x) => x.url === '/api/correct')`, 'the correction posted');
   assert.deepEqual(await p.ev(`window.__posts.filter((x) => x.url === '/api/correct').map((x) => x.body)`), [{ id: dec, reason: 'only one admin pays', impact: 2 }], 'correct on g1\'s impact decision, with impact 2 and the reason');
@@ -998,6 +998,8 @@ test('the Next chip', { ...CHROME, timeout: 300000 }, async (t) => {
 });
 
 test('the shell blocks are untouched', () => {
+  // the index half first: each block, once, in the app's source that holds it; then the hub's (kit-1012's half)
+  const index = Object.fromEntries(Object.entries(BLOCK_AT).map(([name, at]) => [name, block(fs.readFileSync(path.join(APP_SRC, ...at), 'utf8'), name)]));
   const HUB = fs.readFileSync(path.join(here, '..', 'docs', 'devteam', 'dashboard', 'hub.html'), 'utf8');
-  for (const name of ['devteam-layout', 'devteam-shell-js']) assert.equal(block(INDEX, name), block(HUB, name), `${name} is byte-identical in index.html and hub.html`);
+  for (const name of ['devteam-layout', 'devteam-shell-js']) assert.equal(index[name], block(HUB, name), `${name} is byte-identical in index.html and hub.html`);
 });

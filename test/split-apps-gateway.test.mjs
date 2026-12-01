@@ -627,10 +627,19 @@ const EXPECT = {
       "  const g = G.createGateway({ publicUrl, dir, ttydPort: await freePort(), ttydPage, uploadsDir, hubApp: HUB_APP, log: (m) => logs.push(m), ...opts });"],
   },
   'org-access.view.test.mjs': {
+    // kit-1007's A14 lines on top of kit-1021's (rulings m-20261130-125309552 (1) and m-20261130-140514323), so its ledger entry is that ticket's
+    ticket: 'kit-1007-dashboard-e2e',
     minus: ["const HUB_PAGE = path.join(repo, 'docs', 'devteam', 'dashboard', 'hub.html');",
-      "  const g = G.createGateway({ publicUrl, dir, ttydPort: await freePort(), ttydPage, uploadsDir, hubPage: HUB_PAGE, log: (m) => logs.push(m), methodTypes: { stub }, ...opts });"],
+      "  const g = G.createGateway({ publicUrl, dir, ttydPort: await freePort(), ttydPage, uploadsDir, hubPage: HUB_PAGE, log: (m) => logs.push(m), methodTypes: { stub }, ...opts });",
+      "  const src = cliRead(fs.readFileSync, fs, fileURLToPath(new URL('../docs/devteam/dashboard/index.html', import.meta.url)), 'utf8');",
+      "  const js = /^const VIEW_WRITES = (\"[^\\n]*\");$/m.exec(src);",
+      "  const css = /^  body\\.view-only :is\\(([^\\n]*)\\) \\{ opacity: \\.45; cursor: not-allowed; \\}$/m.exec(src);"],
     plus: ["const HUB_APP = path.join(repo, 'docs', 'devteam', 'apps', 'hub');",
-      "  const g = G.createGateway({ publicUrl, dir, ttydPort: await freePort(), ttydPage, uploadsDir, hubApp: HUB_APP, log: (m) => logs.push(m), methodTypes: { stub }, ...opts });"],
+      "  const g = G.createGateway({ publicUrl, dir, ttydPort: await freePort(), ttydPage, uploadsDir, hubApp: HUB_APP, log: (m) => logs.push(m), methodTypes: { stub }, ...opts });",
+      "  // in the tree the two lists are the app's sources: VIEW_WRITES in lib/shell-view-only.ts, the CSS in views/shell/shell.css (kit-1007-dashboard-e2e, D)",
+      "  const app = (f) => cliRead(fs.readFileSync, fs, fileURLToPath(new URL(`../apps/dashboard/src/${f}`, import.meta.url)), 'utf8');",
+      "  const js = /^export const VIEW_WRITES = (\"[^\\n]*\");$/m.exec(app('lib/shell-view-only.ts'));",
+      "  const css = /^  body\\.view-only :is\\(([^\\n]*)\\) \\{ opacity: \\.45; cursor: not-allowed; \\}$/m.exec(app('views/shell/shell.css'));"],
   },
   'hub-tab-bar.test.mjs': {
     minus: ["const hubHtml = () => cliRead(fs.readFileSync, fs, path.join(kit, 'dashboard', 'hub.html'), 'utf8');"],
@@ -645,10 +654,29 @@ const EXPECT = {
       "      if (q.method === 'GET' && serveBuild(s, path.join(kit, 'apps', 'hub'), u.pathname)) return;"],
   },
   'hub-project-hosts.test.mjs': {
-    minus: ["const hubHtml = () => cliRead(fs.readFileSync, fs, path.join(kit, 'dashboard', 'hub.html'), 'utf8');"],
+    // kit-1092-csp-in-the-tree's patch (its hubPage's refused, C2.4's and C2.6's asserts), so its ledger entry is that ticket's
+    ticket: 'kit-1092-csp-in-the-tree',
+    minus: ["const hubHtml = () => cliRead(fs.readFileSync, fs, path.join(kit, 'dashboard', 'hub.html'), 'utf8');",
+      "// Chrome on the hub at hub.localhost: a page that can't load it fails the test (CI's chrome jobs can)",
+      "async function hubPage(t, url) {",
+      "  const p = await hubPage(t, F.hub('#beta-app'));",
+      "  const p = await hubPage(t, F.hub());"],
     plus: ["const hubHtml = () => cliRead(fs.readFileSync, fs, path.join(kit, 'apps', 'hub', 'index.html'), 'utf8');",
       ...SERVE_BUILD,
-      "      if (q.method === 'GET' && serveBuild(s, path.join(kit, 'apps', 'hub'), u.pathname)) return;"],
+      "      if (q.method === 'GET' && serveBuild(s, path.join(kit, 'apps', 'hub'), u.pathname)) return;",
+      "// Chrome on the hub at hub.localhost: a page that can't load it fails the test (CI's chrome jobs can).",
+      "// refused: the origin whose frame the box refuses on purpose (C2.4, C2.6). In the tree a CSP violation fails the",
+      "// test (lib/chrome.mjs, kit-986): each frame-src one that blocked exactly that origin is taken as it comes (spare)",
+      "// and counted in p.refusals, and any other stays and fails as before (kit-1092).",
+      "async function hubPage(t, url, { refused = null } = {}) {",
+      "  if (refused) {",
+      "    p.refusals = 0;",
+      "    p.spare((v) => { if (v.directive !== 'frame-src' || v.blocked !== refused) return false; p.refusals += 1; return true; });",
+      "  }",
+      "  const p = await hubPage(t, F.hub('#beta-app'), { refused: beta });",
+      "  assert.ok(p.refusals > 0, 'the frame was refused by the policy');",
+      "  const p = await hubPage(t, F.hub(), { refused: F.at('beta-app').replace(/\\/$/, '') });",
+      "  assert.ok(p.refusals > 0, 'the frame made to ask was refused by the policy');"],
   },
   'pull-refresh.test.mjs': {
     minus: ["    if (u.pathname === '/') { s.writeHead(200, { 'content-type': 'text/html' }); return s.end(cliRead(fs.readFileSync, fs, path.join(kit, 'dashboard', 'hub.html'), 'utf8')); }"],
@@ -658,6 +686,8 @@ const EXPECT = {
       "    if (q.method === 'GET' && serveBuild(s, path.join(kit, 'apps', 'hub'), u.pathname)) return;"],
   },
   'gateway.test.mjs': {
+    // kit-1007's lines on top of kit-1021's (KIT_GUARD and C43/C45/C5l/C5m on the exported page, C45's spare: rulings m-20261130-125309552 (1) and m-20261130-143338390), so its ledger entry is that ticket's
+    ticket: 'kit-1007-dashboard-e2e',
     minus: ["    assert.equal(hub.body, cliRead(fs.readFileSync, fs, path.join(kit, 'dashboard', 'hub.html'), 'utf8'), 'the gateway\\'s own copy of the page');",
       "    assert.equal(dash.headers['content-security-policy'], `frame-src 'self'; frame-ancestors 'self' ${gw.publicUrl}`);",
       "const KIT_GUARD = /<script>\\n\\/\\/ Framed by a page of its own origin[\\s\\S]*?<\\/script>/.exec(cliRead(fs.readFileSync, fs, path.join(kit, 'dashboard', 'index.html'), 'utf8'))?.[0];",
@@ -665,8 +695,14 @@ const EXPECT = {
     plus: ["    assert.equal(hub.body, cliRead(fs.readFileSync, fs, path.join(kit, 'apps', 'hub', 'index.html'), 'utf8'), 'the gateway\\'s own copy of the page');",
       "    assert.ok(hcsp.split('; ').includes(`script-src 'self'${JSON.parse(cliRead(fs.readFileSync, fs, path.join(kit, 'apps', 'hub', 'csp-hashes.json'), 'utf8')).pages['/'].map((h) => ` '${h}'`).join('')}`), hcsp);",
       "    assert.equal(dash.headers['content-security-policy'], `frame-src 'self'; frame-ancestors 'self' ${gw.publicUrl}; script-src 'self'${JSON.parse(cliRead(fs.readFileSync, fs, path.join(kit, 'apps', 'dashboard', 'csp-hashes.json'), 'utf8')).pages['/'].map((h) => ` '${h}'`).join('')} https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net`);",
-      "const KIT_GUARD = /<script>\\n\\/\\/ Framed by a page of its own origin[\\s\\S]*?<\\/script>/.exec(fs.existsSync(path.join(kit, 'dashboard', 'index.html')) ? cliRead(fs.readFileSync, fs, path.join(kit, 'dashboard', 'index.html'), 'utf8') : '')?.[0]; // no dashboard/index.html in the tree (pages-docs): C45 fails on its own assertion (kit-1021 carry-over)",
-      "const AV_SANDBOX = /<iframe id=\"av-frame\"[^>]*\\bsandbox=\"([^\"]+)\"/.exec(fs.existsSync(path.join(kit, 'dashboard', 'index.html')) ? cliRead(fs.readFileSync, fs, path.join(kit, 'dashboard', 'index.html'), 'utf8') : '')?.[1]; // no dashboard/index.html in the tree (pages-docs): C5l and C5m fail on their own assertion (kit-1021 carry-over)"],
+      "const KIT_GUARD = /<script>\\n\\/\\/ Framed by a page of its own origin[\\s\\S]*?<\\/script>/.exec(cliRead(fs.readFileSync, fs, path.join(kit, 'apps', 'dashboard', 'index.html'), 'utf8'))?.[0]; // kit-1007: the tree's page is its exported dashboard, docs/devteam/apps/dashboard/index.html, whose first script is the guard",
+      "    // kit-1007: the tree's harness (kit-986) fails a test on a refusal it didn't take; the bad grant's is on purpose,",
+      "    // so exactly that one (frame-ancestors at alpha's origin) is spared, and it must have come (m-20261130-143338390)",
+      "    const spared = [];",
+      "    page.spare((v) => { const ours = v.directive === 'frame-ancestors' && v.blocked === `${b.origin('alpha')}/`; if (ours) spared.push(v.blocked); return ours; });",
+      "    for (let i = 0; i < 100 && !spared.length; i++) await sleep(100);",
+      "    assert.deepEqual(spared, [`${b.origin('alpha')}/`], 'the harness saw the bad grant\\'s refusal, and it alone was spared');",
+      "const AV_SANDBOX = /<iframe id=\"av-frame\"[^>]*\\bsandbox=\"([^\"]+)\"/.exec(cliRead(fs.readFileSync, fs, path.join(kit, 'apps', 'dashboard', 'index.html'), 'utf8'))?.[1]; // kit-1007: the tree's page is its exported dashboard, docs/devteam/apps/dashboard/index.html, which draws the av-frame"],
   },
 };
 // a patch's removed and added lines, in its order, hunk by hunk, and the files its headers name
@@ -702,7 +738,7 @@ test("K1: this ticket's fourteen test patches apply, change only the lines the s
       const entry = path.join(root, 'test/split/ledger/tests', `${f}.json`);
       assert.ok(fs.existsSync(entry), `${f}: a ledger entry`);
       const head = run('git', ['-C', root, 'show', `${sha}:test/${f}`]).stdout;
-      assert.deepEqual(JSON.parse(fs.readFileSync(entry, 'utf8')), { file: `test/${f}`, ticket: 'kit-1021-hub-gateway-tree', sha256: hex(fs.readFileSync(path.join(TREE, 'test', f))), source_sha256: hex(head) }, `${f}: its ledger entry`);
+      assert.deepEqual(JSON.parse(fs.readFileSync(entry, 'utf8')), { file: `test/${f}`, ticket: EXPECT[f].ticket ?? 'kit-1021-hub-gateway-tree', sha256: hex(fs.readFileSync(path.join(TREE, 'test', f))), source_sha256: hex(head) }, `${f}: its ledger entry`);
     });
   }
 });

@@ -296,7 +296,11 @@ const listFlag = (k) => {
 const flagStr = (k) => (flags[k] === undefined || flags[k] === true ? undefined : Array.isArray(flags[k]) ? flags[k].join(' ') : String(flags[k]));
 const flagNum = (k) => (flagStr(k) === undefined ? undefined : Number(flagStr(k)));
 
+// While set, die throws instead of exiting: for a write that must never fail the command around it
+// (deliver's typed_at stamp), whose caller catches it. A lock it held is released (withLock's finally).
+let dieThrows = false;
 function die(msg, code = 1) {
+  if (dieThrows) throw new Error(msg);
   process.stderr.write(`devteam: ${msg}\n`);
   // a line already logged is still announced: a partly posted set of secrets dies after its nudge
   deliverNudges();
@@ -748,6 +752,11 @@ const SETTINGS_DEFAULTS = {
   // Minutes without a browser command before the supervisor's browser (devteam.mjs browser) stops
   // its Chrome; a whole number from 1 to 1440, and anything else counts as the default.
   browser_idle_minutes: 30,
+  // Minutes a worker or planner waits at its prompt, on something the log names, before accounts-tick
+  // suspends it (its agent ends and its window closes; worktree, branch and conversation stay; the
+  // next line sent to it resumes it): a whole number from 60 to 1440. null (the default) is off, and
+  // so is anything else: every idle session keeps its agent, and its memory, for as long as it waits.
+  suspend_idle_minutes: null,
   stale_after_minutes: 30,
   // A goal parked this long (not by a fleet op) is worth asking the owner about again.
   hold_review_days: 14,
@@ -762,9 +771,24 @@ const SETTINGS_DEFAULTS = {
   // hours (the next-move table, its flag); a value that isn't a number of zero or more counts as the default.
   next_move_owed_minutes: 60,
   next_move_stall_hours: 24,
+  // Reply budgets (metrics' latency, the reply-slow finding): a first reply to an owner's turn over
+  // its budget is slow, and more than reply_slow_turns slow ones in the last 50 is a finding; so is a
+  // median hand-off to the supervisor (its turn, or its reply naming it) over handoff_slow_minutes.
+  // The budget is reply_slow_seconds for a turn routed to the responder or a session, and
+  // supervisor_reply_slow_seconds for one the supervisor takes (every turn, with the responder off):
+  // it answers between steps of its tick, so a project without the responder isn't always slow.
+  // The supervisor's, like the timings above; a value that isn't a number of zero or more counts as the default.
+  reply_slow_seconds: 30,
+  supervisor_reply_slow_seconds: 300,
+  reply_slow_turns: 1,
+  handoff_slow_minutes: 2,
   // A high finding wait has already woken the supervisor on wakes it again after this many hours if
   // it is still open; a new one wakes it at once.
   standing_high_hours: 4,
+  // An open message or handoff to the supervisor that wait has already woken it on (or that is this
+  // old) wakes it again after this many minutes while it stays open: a message set aside in a busy
+  // hour is never just forgotten. An ack of its unanswered-message finding quiets it while the ack holds.
+  owed_message_minutes: 30,
   tick_minutes: 15,
   question_default_after_hours: 24,
   // Days a question only the owner can answer (no default) may hold up work before hello's alert
@@ -793,8 +817,9 @@ const SETTINGS_DEFAULTS = {
   ignored_checks: [],
   // Spend is measured from the agent harnesses' own session logs (built in: claude-code, codex);
   // usage_command adds any other harness (it prints usage records, see spend in the script); and
-  // model_prices ($ per million tokens: input, output, cache_read, cache_write) prices models the
-  // kit has no price for, or overrides one (a discount, a gateway). All three are the owner's.
+  // model_prices ($ per million tokens: input, output, cache_read, cache_write; fast_multiple for
+  // fast-mode responses) prices models the kit has no price for, or overrides one (a discount, a
+  // gateway). All three are the owner's.
   usage_sources: ['claude-code', 'codex'],
   usage_command: null,
   model_prices: {},
@@ -885,6 +910,7 @@ const SETTINGS_WORDS = Object.freeze({
   max_active_planners: ['Fleet and capacity', 'Planners at once', 'the most planners running together; none means no cap', 'value'],
   machine_memory_ceiling: ['Fleet and capacity', 'Memory ceiling', "share of the machine's memory at or above which a new worker or planner waits", 'value'],
   browser_idle_minutes: ['Fleet and capacity', 'Browser idle stop', "minutes without a browser command before the supervisor's browser stops", 'value'],
+  suspend_idle_minutes: ['Fleet and capacity', 'Suspend idle sessions', 'minutes a waiting worker or planner sits at its prompt before its agent is ended to free memory (a message resumes it); none means never', 'value'],
   tick_minutes: ['Fleet and capacity', 'Supervisor tick', 'how often the supervisor looks over everything when nothing wakes it', 'value'],
   stale_after_minutes: ['Fleet and capacity', 'Silent session after', 'minutes without a sign of life before a worker counts as stuck', 'value'],
   tmux_session: ['Fleet and capacity', 'Terminal session name', 'the tmux session the windows live in; none means one named after the project', 'value'],
@@ -892,7 +918,7 @@ const SETTINGS_WORDS = Object.freeze({
   agent_command: ['Agents and sessions', 'Agent command', 'what starts each worker, planner and the supervisor', 'hidden'],
   responder: ['Agents and sessions', 'Thread responder', 'a quick session that answers your thread messages at once; off sends them all to the supervisor', 'value'],
   session_threads: ['Agents and sessions', 'Threads to sessions', "a thread about a live worker's or planner's work goes straight to it; off sends those to the responder", 'value'],
-  responder_command: ['Agents and sessions', 'Responder command', 'what starts the thread responder; unset means the agent command', 'hidden'],
+  responder_command: ['Agents and sessions', 'Responder command', 'what starts the thread responder; unset: the agent command in fast mode (dearer; set it to the agent command for standard speed)', 'hidden'],
   resume_command: ['Agents and sessions', 'Resume command', 'what brings a stopped session back on its own conversation', 'hidden'],
   agent_trust_command: ['Agents and sessions', 'Folder-trust answer', 'a command run before each agent starts so it trusts its worktree; empty runs nothing', 'hidden'],
   worker_denied_commands: ['Agents and sessions', 'Commands workers may not run', 'patterns refused in every worker and planner', 'value'],
@@ -920,7 +946,12 @@ const SETTINGS_WORDS = Object.freeze({
   ack_budget: ['Questions and findings', 'Set-asides before the owner', "times a finding may be set aside before it is high again and only the owner may set it aside; 0: only the owner ever may", 'value'],
   next_move_owed_minutes: ['Questions and findings', 'A move owed after', "minutes a next move the supervisor holds may wait before it is owed", 'value'],
   next_move_stall_hours: ['Questions and findings', 'A move stalled after', 'hours any next move may stay the same before it is stalled, whoever holds it', 'value'],
+  reply_slow_seconds: ['Questions and findings', 'A reply slow after', "seconds to the responder's (or a session's) first reply to your turn before it counts as slow", 'value'],
+  supervisor_reply_slow_seconds: ['Questions and findings', "The supervisor's reply slow after", 'seconds to the supervisor\'s first reply to your turn (every turn, with the responder off) before it counts as slow', 'value'],
+  reply_slow_turns: ['Questions and findings', 'Slow replies allowed', 'slow first replies of the last 50 before replies are flagged slow', 'value'],
+  handoff_slow_minutes: ['Questions and findings', 'A hand-off slow after', "minutes the supervisor may take, at the median, to pick up the responder's hand-off", 'value'],
   standing_high_hours: ['Questions and findings', 'A standing finding wakes again after', 'hours before a high finding still open wakes the supervisor again', 'value'],
+  owed_message_minutes: ['Questions and findings', 'An open message wakes again after', 'minutes before a message or handoff to the supervisor still unanswered wakes it again', 'value'],
   upstream_repo: ['Upstream and releases', 'Kit source', 'where new devteam releases come from', 'hidden'],
   upstream_base: ['Upstream and releases', 'Kit release in use', 'the devteam release this project runs', 'value'],
   upstream_sync: ['Upstream and releases', 'Kit updates', 'adopt each release on its own, or ask you first', 'value'],
@@ -946,7 +977,7 @@ const settingNum = (v) => v === null || Number.isFinite(v);
 const settingName = (v) => v === null || (typeof v === 'string' && /^[A-Za-z0-9._/-]{1,100}$/.test(v));
 const settingLines = (v) => Array.isArray(v) && v.every((s) => typeof s === 'string' && s.length <= 100 && !UNSAFE_TEXT.test(s));
 const SETTING_SHAPES = Object.freeze({
-  ...Object.fromEntries(['max_active_tickets', 'max_active_per_component', 'max_active_planners', 'machine_memory_ceiling', 'browser_idle_minutes', 'tick_minutes', 'stale_after_minutes', 'dashboard_port', 'slow_gate_minutes', 'hold_review_days', 'question_default_after_hours', 'owner_absence_days', 'finding_ack_hours', 'ack_budget', 'next_move_owed_minutes', 'next_move_stall_hours', 'standing_high_hours', 'upstream_check_hours', 'incident_slots', 'retro_every_days', 'research_every_days'].map((k) => [k, settingNum])),
+  ...Object.fromEntries(['max_active_tickets', 'max_active_per_component', 'max_active_planners', 'machine_memory_ceiling', 'browser_idle_minutes', 'suspend_idle_minutes', 'tick_minutes', 'stale_after_minutes', 'dashboard_port', 'slow_gate_minutes', 'hold_review_days', 'question_default_after_hours', 'owner_absence_days', 'finding_ack_hours', 'ack_budget', 'next_move_owed_minutes', 'next_move_stall_hours', 'reply_slow_seconds', 'supervisor_reply_slow_seconds', 'reply_slow_turns', 'handoff_slow_minutes', 'standing_high_hours', 'owed_message_minutes', 'upstream_check_hours', 'incident_slots', 'retro_every_days', 'research_every_days'].map((k) => [k, settingNum])),
   merge_admin: (v) => typeof v === 'boolean',
   responder: (v) => typeof v === 'boolean',
   session_threads: (v) => typeof v === 'boolean',
@@ -3478,8 +3509,9 @@ const ownerRuleFor = (cls) => logObjects('knowledge').filter((k) => writerClass(
 // The supervisor's calls: its decisions, and the acts that are their own decision (no decision
 // field: mechanical acts, and acts logged before decisions existed). Trust is earned and lost on
 // these. An owner's act (artifact-publish) is a record of what the owner did, never a call, and
-// nor is the tick's tidy of a finished worktree (tidyFinishedWorktrees), which only follows a merge.
-const isTidyAct = (a) => a.class === 'worker-slots' && String(a.what ?? '').startsWith('removed worktree ');
+// nor is the tick's tidy of a finished worktree (tidyFinishedWorktrees), which only follows a merge,
+// nor its suspend of an idle session (suspendIdleSessions), which only follows a setting.
+const isTidyAct = (a) => a.class === 'worker-slots' && /^(?:removed worktree |suspended (?:worker|planner) )/.test(String(a.what ?? ''));
 const calls = () => [...logObjects('decision'), ...logObjects('act').filter((a) => !a.decision && a.created_by !== 'owner' && !isTidyAct(a))];
 const correctionOf = (a) => {
   const u = a.updates.filter((x) => x.corrected !== undefined).pop();
@@ -5141,6 +5173,14 @@ const paneKey = (target) => sh('tmux', ['display-message', '-p', '-t', target, '
 const heldFiles = (dir) => { try { return fs.readdirSync(dir).filter((n) => n.endsWith('.json')).sort(); } catch { return []; } };
 // when a held line's file says it was held: its name begins with the time
 const heldAge = (name) => Date.now() - Number(name.slice(0, 15));
+// A line held for a suspended session (holdForSuspended) is what wakes it: kept past a day, and past
+// its pane being gone (a wake whose agent is not up yet, or died: agent-exited says so), until it is
+// typed, since nothing else would bring that session back (suspended-not-woken says when it waits
+// long). Until the session is ended: then it is let go like any other. Read only for a line already
+// past the day, or whose pane is gone.
+const heldSessionEnded = (key) => { const name = key.slice(key.indexOf(':') + 1); const l = lastLaunches().get(name); return !!l && sessionEndedAt(name) >= l.at; };
+const heldKept = (file, key) => { try { return readJson(file)?.suspended === true && !heldSessionEnded(key); } catch { return false; } };
+const heldLive = (dir, n, key) => heldAge(n) < HELD_MAX_MS || heldKept(path.join(dir, n), key);
 const heldClaims = (key) => {
   const pre = `${encodeURIComponent(key)}.claim-`;
   let names = [];
@@ -5166,13 +5206,13 @@ function supervisorHeld(key) {
   } catch { return { count: 0, oldest_ms: 0 }; }
 }
 let heldSeq = 0;
-function holdLine(key, target, line, paste = null) {
+function holdLine(key, target, line, paste = null, extra = null) {
   const dir = heldDir(key);
   const name = `${String(Date.now()).padStart(15, '0')}-${String(process.pid).padStart(8, '0')}-${String(++heldSeq).padStart(5, '0')}`;
   try {
     fs.mkdirSync(dir, { recursive: true });
     // written whole, then named: a flush never reads half a line
-    fs.writeFileSync(path.join(dir, `${name}.tmp`), JSON.stringify({ line, target, at: nowIso(), ...(paste ? { paste } : {}) }));
+    fs.writeFileSync(path.join(dir, `${name}.tmp`), JSON.stringify({ line, target, at: nowIso(), ...(paste ? { paste } : {}), ...(extra ?? {}) }));
     fs.renameSync(path.join(dir, `${name}.tmp`), path.join(dir, `${name}.json`));
     return path.join(dir, `${name}.json`);
   } catch { return null; }
@@ -5209,21 +5249,22 @@ function dropHeld(key, file, why) {
 function tidyHeld(key) {
   const dir = heldDir(key);
   for (const c of heldClaims(key)) if (c.stale && c.pid !== process.pid) unclaimHeld(key, c.dir, dir);
-  for (const n of heldFiles(dir)) if (!(heldAge(n) < HELD_MAX_MS)) dropHeld(key, path.join(dir, n), 'held for over a day');
+  for (const n of heldFiles(dir)) if (!heldLive(dir, n, key)) dropHeld(key, path.join(dir, n), 'held for over a day');
 }
 // a line still worth typing waits, or someone is typing them now. Tests only
 // (DEVTEAM_HELD_CHECK_DELAY_MS): held open between the two reads, with a held-locks/<k>.checking
 // marker, so a put-back can be tried inside that window.
 function heldPending(key) {
-  const files = heldFiles(heldDir(key));
+  const dir = heldDir(key);
+  const files = heldFiles(dir);
   const delay = Number(process.env.DEVTEAM_HELD_CHECK_DELAY_MS ?? 0);
-  if (!(delay > 0)) return files.some((n) => heldAge(n) < HELD_MAX_MS) || heldClaims(key).some((c) => !c.stale);
+  if (!(delay > 0)) return files.some((n) => heldLive(dir, n, key)) || heldClaims(key).some((c) => !c.stale);
   const marker = path.join(runDir, 'held-locks', `${encodeURIComponent(key)}.checking`);
   fs.mkdirSync(path.dirname(marker), { recursive: true });
   fs.writeFileSync(marker, '');
   try {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
-    return files.some((n) => heldAge(n) < HELD_MAX_MS) || heldClaims(key).some((c) => !c.stale);
+    return files.some((n) => heldLive(dir, n, key)) || heldClaims(key).some((c) => !c.stale);
   } finally {
     fs.rmSync(marker, { force: true });
   }
@@ -5242,19 +5283,20 @@ function flushHeld(key) {
     try { took = heldLock(key, () => { if (heldClaims(key).length) return false; fs.renameSync(dir, claimed); return true; }); } catch {}
     if (!took) break;
     const names = heldFiles(claimed);
-    const live = names.filter((n) => heldAge(n) < HELD_MAX_MS);
+    const live = names.filter((n) => heldLive(claimed, n, key));
     // only lines nobody here may let go: left where they are for the supervisor's next look
     if (!live.length && !heldLogs()) { unclaimHeld(key, claimed, dir); break; }
     for (const n of names) {
       const f = path.join(claimed, n);
-      if (!(heldAge(n) < HELD_MAX_MS)) { dropHeld(key, f, 'held for over a day'); continue; }
+      if (!heldLive(claimed, n, key)) { dropHeld(key, f, 'held for over a day'); continue; }
       let rec = null;
       try { rec = readJson(f); } catch {}
       if (typeof rec?.line !== 'string') { try { fs.unlinkSync(f); } catch {} continue; }
       // the pane it was for, if that is still this window's; else the window's pane as it is now
       let pane = typeof rec.target === 'string' ? resolvePane(rec.target) : { problem: 'no pane recorded' };
       if (pane.problem || paneKey(pane.target) !== key) pane = resolvePane(key);
-      if (pane.problem) { if (heldAge(n) > HELD_GONE_MS && dropHeld(key, f, `its pane is gone: ${pane.problem}`)) continue; stopped = true; break; }
+      // a suspended session's pane is gone on purpose, and its held lines are what wake it: kept
+      if (pane.problem) { if (heldAge(n) > HELD_GONE_MS && !suspendedKey(key) && !(rec.suspended === true && !heldSessionEnded(key)) && dropHeld(key, f, `its pane is gone: ${pane.problem}`)) continue; stopped = true; break; }
       // a paste only as typeNow takes one, paths as text: anything else in the file is typed as a line alone
       const paste = Array.isArray(rec.paste) && rec.paste.length && rec.paste.every((p) => typeof p === 'string') ? rec.paste : null;
       // under the pane's typing lock (kit-618): the owner's floor first, so it holds the line even past
@@ -5675,6 +5717,7 @@ function cmdValidate() {
       }
     }
     { const p = memoryCeilingProblem(s.machine_memory_ceiling); if (p) errors.push(p); }
+    { const p = suspendIdleProblem(s.suspend_idle_minutes); if (p) errors.push(p); }
     warnings.push(...reg.warnings);
     // With lines, check-pr and merge judge the tree a PR would land, which takes git 2.38; say so
     // here, in the words merge refuses with, before the first PR meets it.
@@ -6159,7 +6202,9 @@ function cmdStatus() {
     const waitsOn = deps.length ? ` WAITING ON ${deps.join(', ')} TO MERGE` : ' WAITING ON SUPERVISOR';
     const flag = r.waiting ? ` WAITING ON A ${r.waiting.kind === 'limit' ? 'USAGE LIMIT' : 'PROMPT'}: ${r.waiting.line}` : held ? ` HELD: ${held}` : isStale ? ' STALE' : waiting && r.minutes_silent > stale ? waitsOn : '';
     const shown = r.not_started && !held && !r.waiting ? '  [not started: no window or worktree]' : `  [${r.phase}${r.task ? ` ${r.task}` : ''}, ${r.minutes_silent}m${flag}]`;
-    out(`${r.stage.padEnd(18)} ${r.id}${r.phase ? shown : ''}${r.records_landed ? `  [${RECORDS_ONLY_FIX(r.id)}]` : ''}`);
+    // suspended while it waits (suspend_idle_minutes): its agent is down on purpose
+    const asleep = r.phase && !r.merge_sha && !r.not_started && sessionSuspended(r.id) ? '  [suspended: a line sent to it resumes it]' : '';
+    out(`${r.stage.padEnd(18)} ${r.id}${r.phase ? shown : ''}${asleep}${r.records_landed ? `  [${RECORDS_ONLY_FIX(r.id)}]` : ''}`);
   }
   // each running goal, with its next move under it (next-move@1; moves lists every move)
   for (const m of nextMoves().filter((x) => x.subject.startsWith('goal:') && ['run', 'drain'].includes(goalMode(logGet(x.subject.slice('goal:'.length)))))) {
@@ -12295,7 +12340,7 @@ function threadViews(objects) {
 function threadView(t, ts, qs, ms = []) {
   // by: the display side (owner or supervisor), as the card and first_reply_ms read it; writer: who wrote it (owner, supervisor, responder)
   // person (kit-252): which of the box's people said an owner turn, when its line names a well-formed one
-  const turns = ts.map((u) => ({ id: u.id, by: u.created_by === 'owner' ? 'owner' : 'supervisor', writer: u.created_by, at: u.created_at, ...(u.created_by === 'owner' && personOk(u.person) ? { person: { id: u.person.id, name: u.person.name } } : {}), text: String(u.text ?? ''), refs: Array.isArray(u.refs) ? u.refs.filter((r) => typeof r === 'string') : [], question: typeof u.question === 'string' ? u.question : null, files: Array.isArray(u.files) ? u.files.filter(isObj).map((f) => ({ name: String(f.name ?? ''), path: String(f.path ?? ''), bytes: Number.isInteger(f.bytes) ? f.bytes : 0 })) : [], ...(u.created_by === 'owner' ? { routed_to: ['supervisor', 'responder', 'session'].includes(u.routed_to) ? u.routed_to : null, delivered: u.delivered === 'typed' || u.delivered === 'queued' ? u.delivered : null, ...(u.routed_to === 'session' && typeof u.routed_session === 'string' ? { routed_session: u.routed_session } : {}) } : {}) }));
+  const turns = ts.map((u) => ({ id: u.id, by: u.created_by === 'owner' ? 'owner' : 'supervisor', writer: u.created_by, at: u.created_at, ...(u.created_by === 'owner' && personOk(u.person) ? { person: { id: u.person.id, name: u.person.name } } : {}), text: String(u.text ?? ''), refs: Array.isArray(u.refs) ? u.refs.filter((r) => typeof r === 'string') : [], question: typeof u.question === 'string' ? u.question : null, files: Array.isArray(u.files) ? u.files.filter(isObj).map((f) => ({ name: String(f.name ?? ''), path: String(f.path ?? ''), bytes: Number.isInteger(f.bytes) ? f.bytes : 0 })) : [], ...(u.created_by === 'owner' ? { routed_to: ['supervisor', 'responder', 'session'].includes(u.routed_to) ? u.routed_to : null, delivered: u.delivered === 'typed' || u.delivered === 'queued' ? u.delivered : null, ...(u.routed_to === 'session' && typeof u.routed_session === 'string' ? { routed_session: u.routed_session } : {}), ...(typeof u.typed_at === 'string' ? { typed_at: u.typed_at } : {}) } : {}) }));
   // whose reply is owed (owedIn, kit-104): the supervisor's when a turn routed to it, or with no
   // route, is owed; else the responder's when one routed to it is; else the owner's move
   const owed = owedIn(ts, t);
@@ -12370,9 +12415,13 @@ function deliverOwnerTurn(t, text, files, pane = supervisorTarget()) {
   if (t.subject?.kind === 'artifact') return 'kept';
   const { target, problem } = resolvePane(pane);
   if (problem) return false;
+  return typeInto(target, ownerTurnLine(t, text, files), droppedPaths(files));
+}
+// The line an owner's turn is typed as (deliverOwnerTurn), also what is held for a suspended session.
+function ownerTurnLine(t, text, files) {
   const flat = text.replace(UNSAFE_TEXT_ALL, ' ').replace(/\s+/g, ' ').trim();
   const said = Buffer.byteLength(flat) > OWNER_TURN_TYPED ? `${capBytes(flat, OWNER_TURN_TYPED)}…` : `${flat} (whole)`;
-  return typeInto(target, `[devteam thread ${t.id} from owner${subjectWords(t.subject)}] ${said} — devteam.mjs thread show ${t.id}${droppedWords(files)}`, droppedPaths(files));
+  return `[devteam thread ${t.id} from owner${subjectWords(t.subject)}] ${said} — devteam.mjs thread show ${t.id}${droppedWords(files)}`;
 }
 // Never "supervisor's pane" (the page reads that as typed) nor "recorded and held" for a turn no
 // terminal took: it says so, and when the supervisor last checked.
@@ -12617,14 +12666,29 @@ function cmdThread() {
   // A turn routed to the responder (kit-104): typed into its pane when it was idle, else queued
   // (typed into neither pane); never recorded as undelivered, since responder-overdue reaches the
   // supervisor once it is RESPONDER_OVERDUE_MS old.
+  // typed_at (metrics' latency): when a turn reached a pane, stamped on it as it is typed at once, so a
+  // slow reply can be blamed on the kit's hop (the turn's at to here) or the agent's (here to the
+  // reply). A held or queued turn (typed later, by another process, or never) carries none. Written
+  // after the typing, so the agent never waits on it; a refusal or a lock timed out (die, thrown
+  // here) is dropped, so a stamp never fails the turn already written and typed.
+  const stamped = (u, typed) => {
+    if (typed === true) {
+      const at = nowIso();
+      dieThrows = true;
+      try { appendLog({ type: 'turn', op: 'set', id: u.id, typed_at: at }, u.by); } catch {} finally { dieThrows = false; }
+    }
+    return typed;
+  };
   const deliver = (t, u, words, files, route = { to: 'supervisor' }) => {
     words = redactClaimLinks(words);
     // A turn routed to a session (kit-109): typed into that session's pane alone, never recorded as
     // undelivered (session-overdue reaches the supervisor once it is SESSION_OVERDUE_MS old)
     if (route.to === 'session') {
       const who = sessionWords(route.session);
-      const typed = deliverOwnerTurn(t, words, files, tmuxTarget(route.session));
+      let typed = stamped(u, deliverOwnerTurn(t, words, files, tmuxTarget(route.session)));
       if (typed === true) return `sent to ${who}`;
+      // a suspended session: the turn's line is held for its window, which wakes it (accounts-tick)
+      if (!typed && holdForSuspended(route.session, ownerTurnLine(t, words, files), droppedPaths(files))) typed = 'held-suspended';
       // every hold names whose terminal it is, so the card can say which session has the turn
       if (typed) { const h = heldWords(typed, `${who}'s`); return h.includes(`${who}'s terminal`) ? h : `${h} (${who}'s terminal)`; }
       return `not delivered: ${who}'s terminal didn't take it; the turn stays with it, and the supervisor gets it if there's no reply in ${SESSION_OVERDUE_MS / 60000} minutes`;
@@ -12632,12 +12696,12 @@ function cmdThread() {
     if (route.to === 'responder') {
       if (route.delivered === 'queued') return 'the responder is busy; it takes this next';
       const pane = responderWindow().target;
-      const typed = deliverOwnerTurn(t, words, files, pane);
+      const typed = stamped(u, deliverOwnerTurn(t, words, files, pane));
       if (typed === true) return 'sent to the responder';
       if (typed) return heldWords(typed, "the responder's");
       return `not delivered to the responder: ${resolvePane(pane).problem ?? 'the typing failed'}; it stays owed, and the supervisor takes it once it is ${RESPONDER_OVERDUE_MS / 60000} minutes old`;
     }
-    const typed = deliverOwnerTurn(t, words, files);
+    const typed = stamped(u, deliverOwnerTurn(t, words, files));
     if (typed === 'kept') return 'kept with the note: Hand over sends it to the session drawing it';
     if (typed === false) withLock(UNDELIVERED_FILE, () => {
       const m = undeliveredTurns(Date.now(), { entries: true });
@@ -20037,6 +20101,115 @@ function retroDraft() {
     '## Roadmap', '', '```', roadmapText(collectRoadmap()), '```', '',
   ].join('\n');
 }
+// The kit starts a due retro itself (retro --auto, which wait starts in the background at most once
+// a tick): the draft `retro` writes, on chore-retro-<date>, committed and pushed, so a busy supervisor
+// is left finishing it (Why, What we will change, Summary) and not starting it. It writes only that
+// chore's worktree and branch, pushes only that branch, and only where origin has none (main is
+// never moved). It does nothing while Upkeep is held or the fleet is parked or moving (no --force
+// here: that is the supervisor's call), when no retro is due, or once a retro draft is in hand: a
+// retro chore started or merged since the last closed retro and dated after it (the kit's or the
+// supervisor's), a retro worktree holding its file, a retro on main newer than the last closed one,
+// or a retro branch dated after it with work of its own. One draft runs at a time, under its lock.
+// A line back says what it did or why not; one that failed, wait says to the supervisor.
+const RETRO_DRAFT_DIR = runPath('retro-draft');
+function retroAutoDraft() {
+  const um = goalMode(upkeepOrVirtual());
+  if (um !== 'run') return `no draft: Upkeep is ${holdWords(um)}`;
+  if (fleetMode() || movingFleet()) return 'no draft: the fleet is held';
+  if (!commonDir || !projectInRepo || repoRoot !== mainRoot) return 'no draft: not the main checkout of a git project';
+  const d = retroDue();
+  if (!d.due) return 'no draft: no retro is due';
+  const date = dateOnly(nowIso());
+  const slug = `retro-${date}`;
+  // the last closed retro's date: its file's, else the day it was closed
+  const lastDate = String(d.last?.file ?? '').match(/(\d{4}-\d{2}-\d{2})\.md$/)?.[1] ?? (d.last ? dateOnly(d.last.at) : '');
+  const dateOf = (ref) => String(ref ?? '').match(/^chore-retro-(\d{4}-\d{2}-\d{2})$/)?.[1] ?? null;
+  const inHand = () => {
+    const lastAt = d.last ? Date.parse(d.last.at) : 0;
+    // started or merged: a retro drafted by hand logs no chore-start, but its merge --chore logs a
+    // merge-chore. Only a retro dated after the last closed one: retro close takes a file still in
+    // its worktree, so the closed retro's own merge can come after the close
+    const started = logObjects('act').find((a) => ['chore-start', 'merge-chore'].includes(a.class) && (dateOf(a.refs?.[0]) ?? '') > lastDate && Date.parse(a.created_at) > lastAt);
+    if (started) return `${started.refs[0]} was ${started.class === 'merge-chore' ? 'merged' : 'started'} (${started.id})`;
+    // a worktree only once it holds its retro file: a draft that died before writing one (the
+    // worktree added, its seeding or the write failed) is no draft, and the next one writes it there
+    let wts = [];
+    try { wts = fs.readdirSync(path.join(mainRoot, '.worktrees')).filter((n) => /^chore-retro-/.test(n) && fs.existsSync(path.join(mainRoot, '.worktrees', n, projectRel, 'retros', `${n.slice('chore-retro-'.length)}.md`))); } catch {}
+    if (wts.length) return `.worktrees/${wts[0]} is there`;
+    // any retro on main newer than the last closed one: merged, but retro close not run yet (past
+    // midnight its date is not today's)
+    let onMain = [];
+    try { onMain = fs.readdirSync(path.join(projectDir, 'retros')); } catch {}
+    if (projectInRepo && mainRef()) onMain.push(...(git(['ls-tree', '--name-only', `${mainRef()}:${projectRel}/retros`]) ?? '').split('\n'));
+    const newer = onMain.map((f) => f.match(/^(\d{4}-\d{2}-\d{2})\.md$/)?.[1]).filter((x) => x && x > lastDate).sort().pop();
+    if (newer) return `retros/${newer}.md is on main`;
+    if (projectFileText(`retros/${date}.md`)) return `retros/${date}.md is on main`;
+    // a retro branch dated after the last closed retro, here or on origin, with work of its own (a
+    // plain retro pushed on an earlier day, its worktree gone): the one a dead draft's worktree add
+    // left at main is none
+    const names = (git(['for-each-ref', '--format=%(refname:lstrip=-1)', 'refs/heads/chore-retro-*', 'refs/remotes/origin/chore-retro-*']) ?? '').split('\n');
+    if (git(['config', '--get', 'remote.origin.url']) !== null) names.push(...(gitRun(['ls-remote', '--heads', 'origin', 'refs/heads/chore-retro-*']).out ?? '').split('\n').map((l) => l.split('refs/heads/')[1]));
+    for (const D of [...new Set([date, ...names.map(dateOf)])].filter((x) => x && x > lastDate).sort().reverse()) {
+      const b = choreBranch(`retro-${D}`);
+      if (b.tip && !choreTipMerged(`retro-${D}`, b.tip)) return `chore-retro-${D} is there at ${b.tip}`;
+    }
+    return null;
+  };
+  const held = inHand();
+  if (held) return `no draft: a retro is in hand (${held})`;
+  fs.mkdirSync(RETRO_DRAFT_DIR, { recursive: true });
+  // One draft at a time. A draft reads the metrics for 20 minutes and more, so the lock is its
+  // owner's, by pid and a token of this take's own, and held while that pid lives (or 3 hours, for a
+  // pid reused): never taken over by age from a draft still running. The holder checks it still owns
+  // it before it writes and before it commits, and releases only its own.
+  const lock = path.join(RETRO_DRAFT_DIR, 'draft.lock');
+  const me = `${process.pid}:${crypto.randomUUID()}`;
+  const owner = () => readText(path.join(lock, 'owner'))?.trim() || null;
+  const owns = () => owner() === me;
+  const take = () => {
+    for (let tries = 0; tries < 2; tries++) {
+      try { fs.mkdirSync(lock); fs.writeFileSync(path.join(lock, 'owner'), `${me}\n`); return true; } catch (e) {
+        if (e.code !== 'EEXIST') throw e;
+        const o = owner();
+        const age = Date.now() - (fs.statSync(lock, { throwIfNoEntry: false })?.mtimeMs ?? 0);
+        // no owner yet is a take under way, for a minute
+        if (tries || (o ? pidAlive(Number(o.split(':')[0])) && age < 3 * 3600000 : age < 60000)) return false;
+        fs.rmSync(lock, { recursive: true, force: true });
+      }
+    }
+    return false;
+  };
+  if (!take()) return 'no draft: another draft is running';
+  const lost = 'no draft: another draft took the lock over';
+  try {
+    // the slow part first, before anything is written
+    const text = `${retroDraft()}\n`;
+    if (!owns()) return lost;
+    logCache = null;
+    const again = inHand();
+    if (again) return `no draft: a retro is in hand (${again})`;
+    const wt = choreWorktree(slug);
+    const rel = path.join(projectRel, 'retros', `${date}.md`);
+    const file = path.join(wt, rel);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    // a test holds the draft here, as a slow one would be held, until the file it names appears
+    const pause = process.env.DEVTEAM_TEST_RETRO_DRAFT_PAUSE;
+    if (pause) { fs.writeFileSync(`${pause}.ready`, ''); for (let i = 0; i < 1200 && !fs.existsSync(pause); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100); }
+    // never over a file there: a hand retro written meanwhile is the supervisor's
+    try { fs.writeFileSync(file, text, { flag: 'wx' }); } catch (e) { if (e.code === 'EEXIST') return `no draft: a retro is in hand (${path.relative(mainRoot, file)} was written meanwhile)`; throw e; }
+    if (!owns()) { fs.rmSync(file, { force: true }); return lost; }
+    gitOrDie(['add', '--', rel], wt);
+    gitOrDie(['commit', '--quiet', '-m', `chore-${slug}: the kit's retro draft`, '--', rel], wt);
+    // recorded before the push: the branch is a normal chore whether or not origin took it
+    choreRecord(slug, `drafted the retro for ${date} (the kit, as it came due: ${d.reasons.join('; ')})`, []);
+    if (git(['config', '--get', 'remote.origin.url']) === null) return `drafted chore-${slug} (no origin to push to)`;
+    // only this branch, and only where origin has none: a lease on "absent"
+    const p = gitRun(['push', '--quiet', `--force-with-lease=chore-${slug}:`, 'origin', `chore-${slug}:chore-${slug}`], wt);
+    return p.status === 0 ? `drafted and pushed chore-${slug}` : `drafted chore-${slug}; the push failed (${firstLine(p.err) || `exit ${p.status}`}): chore pr ${slug} pushes it`;
+  } finally {
+    if (owns()) fs.rmSync(lock, { recursive: true, force: true });
+  }
+}
 function cmdRetro() {
   const [sub, arg] = positional;
   if (flags.due) {
@@ -20045,6 +20218,11 @@ function cmdRetro() {
     process.exit(d.due ? 0 : 1);
   }
   supervisorOnly('retro');
+  if (flags.auto) {
+    let said;
+    try { said = retroAutoDraft(); } catch (e) { die(`retro --auto failed: ${e?.message ?? e}`); }
+    return out(said);
+  }
   if (sub !== 'close' && !flags.print) upkeepAllows('a retro');
   if (sub === 'close') {
     const date = arg ?? die('usage: retro close <YYYY-MM-DD> --summary "<two lines>" [--refs ids]');
@@ -20115,25 +20293,33 @@ function gateStats(runs) {
 // $ per million tokens: [input, output, cache-read multiple of input]. Cache writes cost 1.25x input
 // (5-minute) or 2x (1-hour). Claude list prices; settings.model_prices overrides or adds models.
 const MODEL_PRICES = {
-  'claude-fable-5-1': [10, 50, 0.025], 'claude-mythos-5-1': [10, 50, 0.025], 'claude-fable-5': [10, 50, 0.1], 'claude-mythos-5': [10, 50, 0.1],
+  'claude-fable-5-2': [8, 40, 0.025], 'claude-mythos-5-2': [8, 40, 0.025], 'claude-fable-5-1': [10, 50, 0.025], 'claude-mythos-5-1': [10, 50, 0.025], 'claude-fable-5': [10, 50, 0.1], 'claude-mythos-5': [10, 50, 0.1],
   'claude-opus-5-5': [4, 20, 0.05], 'claude-opus-5': [5, 25, 0.1], 'claude-opus-4-8': [5, 25, 0.1], 'claude-opus-4-7': [5, 25, 0.1], 'claude-opus-4-6': [5, 25, 0.1],
   'claude-sonnet-5-5': [2, 10, 0.1], 'claude-sonnet-5': [2, 10, 0.1], 'claude-sonnet-4-6': [3, 15, 0.1],
   'claude-haiku-5-5': [0.1, 0.5, 0.1, { over: 100000, input: 0.5, output: 2.5 }], 'claude-haiku-4-5': [1, 5, 0.1],
 };
+// Fast mode (a response whose usage says "speed": "fast") costs a multiple of the standard rates,
+// cache rates included. A model with no multiple here or in its settings.model_prices entry
+// (fast_multiple) is unpriced when fast, so its fast spend is said, not counted at standard rates.
+const FAST_MULTIPLE = { 'claude-fable-5-2': 2, 'claude-mythos-5-2': 2, 'claude-opus-5-5': 2, 'claude-opus-5': 2, 'claude-opus-4-8': 2 };
 const modelKey = (m) => String(m ?? '').toLowerCase().replace(/\[.*$/, '').replace(/^(anthropic\.|us\.anthropic\.)/, '').replace(/[-@]\d{8}$/, '');
-function priceFor(model) {
+const byModelKey = (table, k) => table[k] ?? table[Object.keys(table).filter((x) => k.startsWith(x)).sort((a, b) => b.length - a.length)[0]];
+function priceFor(model, speed) {
   const k = modelKey(model);
   const own = loadSettings().model_prices?.[k] ?? loadSettings().model_prices?.[model];
-  if (own && typeof own.input === 'number' && typeof own.output === 'number') return { input: own.input, output: own.output, read: own.cache_read ?? own.input * 0.1, write: own.cache_write ?? own.input * 1.25, write1h: own.cache_write_1h ?? own.input * 2 };
-  const known = MODEL_PRICES[k] ?? MODEL_PRICES[Object.keys(MODEL_PRICES).filter((x) => k.startsWith(x)).sort((a, b) => b.length - a.length)[0]];
+  const x = speed === 'fast' ? (typeof own?.fast_multiple === 'number' ? own.fast_multiple : byModelKey(FAST_MULTIPLE, k)) : 1;
+  if (!x) return null;
+  const times = (p) => p && Object.fromEntries(Object.entries(p).map(([f, v]) => [f, f === 'over' ? v : f === 'tier' ? times(v) : v * x]));
+  if (own && typeof own.input === 'number' && typeof own.output === 'number') return times({ input: own.input, output: own.output, read: own.cache_read ?? own.input * 0.1, write: own.cache_write ?? own.input * 1.25, write1h: own.cache_write_1h ?? own.input * 2 });
+  const known = byModelKey(MODEL_PRICES, k);
   if (!known) return null;
   const [input, output, rf, tier] = known;
-  return { input, output, read: input * rf, write: input * 1.25, write1h: input * 2, tier: tier && { over: tier.over, input: tier.input, output: tier.output, read: tier.input * rf, write: tier.input * 1.25, write1h: tier.input * 2 } };
+  return times({ input, output, read: input * rf, write: input * 1.25, write1h: input * 2, tier: tier && { over: tier.over, input: tier.input, output: tier.output, read: tier.input * rf, write: tier.input * 1.25, write1h: tier.input * 2 } });
 }
-// One record: [atMs, model, input, output, cacheRead, cacheWrite5m, cacheWrite1h, usd|null].
+// One record: [atMs, model, input, output, cacheRead, cacheWrite5m, cacheWrite1h, usd|null, speed?].
 function recordUsd(r) {
   if (typeof r[7] === 'number') return r[7];
-  let p = priceFor(r[1]);
+  let p = priceFor(r[1], r[8]);
   if (!p) return null;
   if (p.tier && r[2] + r[4] + r[5] + r[6] > p.tier.over) p = p.tier;
   return (r[2] * p.input + r[3] * p.output + r[4] * p.read + r[5] * p.write + r[6] * p.write1h) / 1e6;
@@ -20169,7 +20355,8 @@ function usageCache() {
   // the box's operator only reads, so it parses again next time rather than write a cache
   return { data, save: () => { if (process.env.DEVTEAM_ROLE === 'operator') return; try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(data)); } catch {} } };
 }
-const USAGE_PARSE_V = 2;
+// 3: Claude Code records carry the response's speed
+const USAGE_PARSE_V = 3;
 function cachedParse(cache, f, parse) {
   let st;
   try { st = fs.statSync(f); } catch { return null; }
@@ -20214,7 +20401,7 @@ const USAGE_SOURCES = {
         seen.add(key);
         const w1h = u.cache_creation?.ephemeral_1h_input_tokens ?? 0;
         const w = u.cache_creation_input_tokens ?? 0;
-        (byCwd[cwdOf] ??= []).push([Date.parse(o.timestamp), m.model, u.input_tokens ?? 0, u.output_tokens ?? 0, u.cache_read_input_tokens ?? 0, Math.max(0, w - w1h), w1h, null]);
+        (byCwd[cwdOf] ??= []).push([Date.parse(o.timestamp), m.model, u.input_tokens ?? 0, u.output_tokens ?? 0, u.cache_read_input_tokens ?? 0, Math.max(0, w - w1h), w1h, null, ...(u.speed === 'fast' ? ['fast'] : [])]);
       }
       return { byCwd };
     })).filter(Boolean));
@@ -20292,8 +20479,10 @@ function measuredSpend() {
     if (!sp) continue;
     for (const r of rs) {
       const usd = recordUsd(r);
-      if (usd === null) unpriced.set(r[1] ?? 'unknown', (unpriced.get(r[1] ?? 'unknown') ?? 0) + r[2] + r[3] + r[4] + r[5] + r[6]);
-      recs.push({ ...sp, at: r[0], model: r[1], input: r[2], output: r[3], cache_read: r[4], cache_write: r[5] + r[6], usd: usd ?? 0, priced: usd !== null });
+      // an unpriced fast response is named so (unpriced-model), for the owner to add that model's fast_multiple
+      const name = usd === null && r[8] === 'fast' ? `${r[1] ?? 'unknown'} (fast)` : r[1];
+      if (usd === null) unpriced.set(name ?? 'unknown', (unpriced.get(name ?? 'unknown') ?? 0) + r[2] + r[3] + r[4] + r[5] + r[6]);
+      recs.push({ ...sp, at: r[0], model: name, input: r[2], output: r[3], cache_read: r[4], cache_write: r[5] + r[6], usd: usd ?? 0, priced: usd !== null });
     }
   }
   return (spendMemo = { recs, unpriced: Object.fromEntries(unpriced) });
@@ -20816,6 +21005,96 @@ function modelTierStats(items, now = Date.now()) {
 }
 // reviewsSince: only `metrics --since` windows first passes by their dates; every other caller (the
 // retro, the dashboard) keeps all-time review counts, as before review records were dated.
+// Reply latency, from the log alone (metrics' latency; the reply-slow finding). Each measure starts
+// at an owner's act and ends at the agents' answer to it, in seconds:
+// - first_reply_s: an owner's turn (the first of a run of them) to the next turn of anyone else, or
+//   to the thread's working mark while one names it and no turn has come yet (run/, live only);
+// - real_reply_s: the same turn to the next such turn that isn't pending (thread reply --pending);
+// - handoff_s: the responder's hand-off to the supervisor's next turn in that thread, or a line
+//   naming the hand-off (re), as settledByLanding and openHandoffs read it settled;
+// - note_round_s: the owner's Hand over of an artifact note to the first mark on it (addressed);
+// - answer_to_act_s: an Inbox answer to the asker's next line naming that question.
+// - to_pane_s and pane_to_first_s: a first reply split at the turn's typed_at, the kit's hop (the
+//   turn written to typed into a pane) and the agent's (typed to its first reply); only turns typed
+//   at once carry typed_at, never a held or queued one.
+// Each over the last 7 days and the last 24 hours, by when it started: p50 and p90 (nearest rank)
+// and how many. Artifact notes' turns go to nobody (Hand over sends them), so only note_round
+// times them. slow_turns: of the last 50 owner turns in 7 days, those whose first reply took over
+// their route's budget (budgetS(turn), seconds), or that still wait past it while owed (owedIn's
+// rule: written after the thread's last resolve); handoff_p50_s: the median of the last 50
+// hand-offs in 7 days, one still open (as openHandoffs reads it) counted at its age so far (a floor).
+// null when the window has none of any of them.
+function replyLatency(objects, lines, now, { budgetS, working = {} }) {
+  const since = now - 7 * DAY;
+  const at = (x) => Date.parse(x);
+  const samples = { first_reply_s: [], real_reply_s: [], to_pane_s: [], pane_to_first_s: [], handoff_s: [], note_round_s: [], answer_to_act_s: [] };
+  const turns = turnsByThread(objects);
+  const runs = [];
+  for (const [id, ts] of turns) {
+    const t = objects.get(id);
+    if (t?.type !== 'thread' || (isObj(t.subject) && t.subject.kind === 'artifact')) continue;
+    const resolvedAt = (t.updates ?? []).filter((x) => x.status === 'resolved').map((x) => String(x.at)).sort().pop() ?? '';
+    ts.forEach((u, i) => {
+      if (u.created_by !== 'owner' || ts[i - 1]?.created_by === 'owner' || at(u.created_at) < since) return;
+      const later = ts.slice(i + 1).filter((x) => x.created_by !== 'owner');
+      const w = working[id];
+      const mark = !later.length && isObj(w) && typeof w.at === 'string' && w.at >= u.created_at ? w.at : null;
+      const first = later[0]?.created_at ?? mark;
+      const real = later.find((x) => x.pending !== true)?.created_at ?? null;
+      if (first) samples.first_reply_s.push([at(u.created_at), at(first) - at(u.created_at)]);
+      if (real) samples.real_reply_s.push([at(u.created_at), at(real) - at(u.created_at)]);
+      const typed = typeof u.typed_at === 'string' && u.typed_at >= u.created_at ? u.typed_at : null;
+      if (typed) samples.to_pane_s.push([at(u.created_at), at(typed) - at(u.created_at)]);
+      if (typed && first && first >= typed) samples.pane_to_first_s.push([at(u.created_at), at(first) - at(typed)]);
+      const owed = String(u.created_at) > resolvedAt;
+      runs.push({ from: at(u.created_at), ms: first ? at(first) - at(u.created_at) : owed ? now - at(u.created_at) : null, open: !first, budget: budgetS(u) });
+    });
+  }
+  const supTurn = new Map();
+  for (const ts of turns.values()) for (const u of ts) if (u.created_by === 'supervisor') (supTurn.get(u.thread) ?? supTurn.set(u.thread, []).get(u.thread)).push(u.created_at);
+  // a hand-off is settled by the supervisor's re alone (handledMessages, ruling a-20261123-051656528):
+  // another session's line naming it settles nothing
+  const reOf = new Map();
+  for (const o of objects.values()) if ((o.type === 'message' || o.type === 'question') && o.created_by === 'supervisor' && typeof o.re === 'string' && !(reOf.get(o.re) <= o.created_at)) reOf.set(o.re, o.created_at);
+  const handoffs = [];
+  for (const h of objects.values()) {
+    if (h.type !== 'message' || h.kind !== 'handoff' || typeof h.thread !== 'string' || at(h.created_at) < since) continue;
+    const ends = [(supTurn.get(h.thread) ?? []).find((x) => x > h.created_at), reOf.get(h.id)].filter((x) => typeof x === 'string' && x > h.created_at).sort();
+    if (ends.length) samples.handoff_s.push([at(h.created_at), at(ends[0]) - at(h.created_at)]);
+    handoffs.push({ from: at(h.created_at), ms: ends.length ? at(ends[0]) - at(h.created_at) : now - at(h.created_at), open: !ends.length });
+  }
+  const marks = [...objects.values()].filter((o) => o.type === 'message' && o.kind === 'addressed' && typeof o.thread === 'string');
+  for (const t of objects.values()) {
+    if (t.type !== 'thread' || !isObj(t.subject) || t.subject.kind !== 'artifact') continue;
+    for (const h of t.updates ?? []) {
+      if (h.by !== 'owner' || !isObj(h.handed) || typeof h.handed.to !== 'string' || at(h.at) < since) continue;
+      const m = marks.filter((x) => x.thread === t.id && (x.created_by === h.handed.to || x.created_by === 'supervisor') && x.created_at > h.at).sort(byTime)[0];
+      if (m) samples.note_round_s.push([at(h.at), at(m.created_at) - at(h.at)]);
+    }
+  }
+  const answered = questions().filter((q) => q.status === 'answered' && typeof q.answered_at === 'string' && at(q.answered_at) >= since).map((q) => ({ id: q.id, answered_at: q.answered_at, created_by: objects.get(q.id)?.created_by }));
+  if (answered.length) {
+    const first = answered.map((q) => q.answered_at).sort()[0];
+    const askers = new Set(answered.map((q) => q.created_by));
+    const said = lines.filter((l) => askers.has(l.by) && typeof l.at === 'string' && l.at > first).map((l) => ({ l, text: JSON.stringify(l) })).sort((a, b) => a.l.at.localeCompare(b.l.at));
+    for (const q of answered) {
+      const next = said.find((x) => x.l.by === q.created_by && x.l.at > q.answered_at && (x.l.id === q.id || x.text.includes(q.id)));
+      if (next) samples.answer_to_act_s.push([at(q.answered_at), at(next.l.at) - at(q.answered_at)]);
+    }
+  }
+  const pct = (xs, p) => { if (!xs.length) return null; const a = [...xs].sort((x, y) => x - y); return a[Math.max(0, Math.ceil((p / 100) * a.length) - 1)]; };
+  const stats = (xs, from) => { const s = xs.filter(([t]) => t >= from).map(([, ms]) => Math.round(ms / 1000)); return { p50: pct(s, 50), p90: pct(s, 90), n: s.length }; };
+  if (!runs.length && !handoffs.length && !Object.values(samples).some((s) => s.length)) return null;
+  const last50 = (xs) => xs.filter((x) => x.ms !== null).sort((a, b) => b.from - a.from).slice(0, 50);
+  const recent = last50(runs);
+  const hand50 = last50(handoffs);
+  return {
+    ...Object.fromEntries(Object.entries(samples).map(([k, xs]) => [k, { d7: stats(xs, since), h24: stats(xs, now - DAY) }])),
+    slow_turns: { slow: recent.filter((x) => x.ms > x.budget * 1000).length, of: recent.length, waiting: recent.filter((x) => x.open).length },
+    handoff_p50_s: hand50.length ? Math.round(pct(hand50.map((x) => x.ms), 50) / 1000) : null,
+    handoffs_open: hand50.filter((x) => x.open).length,
+  };
+}
 function collectMetrics(since, reviewsSince = 0) {
   const settings = loadSettings();
   const now = Date.now();
@@ -20941,6 +21220,15 @@ function collectMetrics(since, reviewsSince = 0) {
     const replies = threadsNow.map((x) => x.first_reply_ms).filter((x) => x !== null);
     m.threads = { open: open.length, waiting_on_supervisor: open.filter((x) => x.waiting === 'supervisor').length, median_first_reply_minutes: replies.length ? +(median(replies) / 60000).toFixed(1) : null };
   }
+  // Reply latency against its budgets (replyLatency): only once there is something to time in 7 days
+  // (an owner turn, a hand-off, a note handed over or an Inbox answer), so a project with none reads as before.
+  // The working marks read as they are on disk: threadWorking's sweep writes, which the box
+  // operator's metrics must not
+  const budgets = { first_reply_s: moveSetting('reply_slow_seconds'), supervisor_first_reply_s: moveSetting('supervisor_reply_slow_seconds'), slow_turns: moveSetting('reply_slow_turns'), handoff_s: moveSetting('handoff_slow_minutes') * 60 };
+  // a turn's budget by its route, fixed when it was written: the responder's or a session's, else the supervisor's
+  const budgetS = (u) => (u.routed_to === 'responder' || u.routed_to === 'session' ? budgets.first_reply_s : budgets.supervisor_first_reply_s);
+  const latency = replyLatency(readLog().objects, readLog().lines, now, { budgetS, working: (() => { try { const w = JSON.parse(readText(THREAD_WORKING_FILE) ?? '{}'); return isObj(w) ? w : {}; } catch { return {}; } })() });
+  if (latency) m.latency = { budgets, ...latency };
 
   // Findings: blockers and inefficiencies, each with a next step.
   const f = [];
@@ -21058,7 +21346,14 @@ function collectMetrics(since, reviewsSince = 0) {
       const st = RC.state(name, entry, { mode });
       if (!st) continue;
       const subj = `recurring:${name}`;
-      if (st.due && !st.held) add('medium', st.overdue ? 'recurring-overdue' : 'recurring-due', subj, `${entry.title}: due since ${recurringFailures.isoSec(st.slot)}${st.overdue ? `, over its ${RC.grace(entry)} day(s) of grace` : ''} (a ${entry.by}'s chore)`, `recurring start ${name}`);
+      // a job main holds that no answered recurring-edit shows as it is: recurring start refuses it, so
+      // its step is to register it, and it is never pressed high (nothing the supervisor runs ends it)
+      const reg = st.due && !st.held ? recurringFailures.registered(name, entry) : null;
+      // a worker's chore past twice its grace is high, so wait wakes on it: a medium one let an
+      // owner-approved daily chore run on 2 of 6 days on a busy fleet. One of yours wakes wait through
+      // its duty move instead (dutyMoves, D2), so one late chore is one wake, not three
+      const late = !!reg && entry.by === 'worker' && st.overdue && Date.now() - Date.parse(st.due_since) > 2 * RC.grace(entry) * DAY;
+      if (st.due && !st.held) add(late ? 'high' : 'medium', st.overdue ? 'recurring-overdue' : 'recurring-due', subj, `${entry.title}: due since ${recurringFailures.isoSec(st.due_since)}${st.overdue ? `, over ${late ? 'twice ' : ''}its ${RC.grace(entry)} day(s) of grace` : ''} (a ${entry.by}'s chore)${reg ? '' : '; not registered through an answer'}`, reg ? `recurring start ${name}` : `register it first: ask a recurring-edit showing main's entry (supervisor.md, Registering or changing one); recurring start refuses a job the owner didn't approve through an answer`);
       if (st.stuck && !['park', 'let-go'].includes(mode)) add('medium', 'recurring-stuck', subj, `${entry.title}: started ${recurringFailures.isoSec(st.open.start)} as ${st.open.ref} and not finished in ${RC.grace(entry)} day(s)`, RC.isTicketRef(st.open.ref) ? `see to ${st.open.ref}: start or unstick its worker, or supersede it` : `land it (chore pr, then merge --chore ${st.open.ref.replace(/^chore-/, '')}), or recurring done ${name} --nothing "<why>" | --abandoned "<why>"; if its PR was closed unmerged, recurring start ${name} reads it as abandoned (it starts again when its next slot is due)`);
     }
   }
@@ -21119,7 +21414,7 @@ function collectMetrics(since, reviewsSince = 0) {
     const waitingOnSupervisor = openMsgs.some((m) => m.created_by === id);
     const exited = w && w.phase && !['done', 'parked'].includes(w.phase) && !mergeShaFor(id) ? agentExited(id) : null;
     if (exited) add('high', 'agent-exited', id, exited.replace(/; resume it first$/, ''), `resume it: worker ${id} --resume (supervisor.md, recovery)`);
-    else if (w && w.phase && !['done', 'parked', 'awaiting-word', 'blocked'].includes(w.phase) && !mergeShaFor(id) && !waitingOnOwner && !waitingOnSupervisor && w.minutes_silent > settings.stale_after_minutes && !isHeld(ts.get(id)) && !stoppedLaunch(id)) add('high', 'stale-worker', id, ...(windowGone(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}) and its tmux window is gone`, `resume it: worker ${id} --resume (supervisor.md, recovery)`] : [...(idleOnApiError(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}), stopped on an API or network error`, `nudge it: send ${id} "the network dropped; carry on from where you were"`] : idleWithShell(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}), idle at its prompt with a background shell still running`, `nudge it: send ${id} "check your background shell's result and carry on" (an agent can lose the result across a compaction)`] : [`silent for ${w.minutes_silent} min (phase ${w.phase})`, 'check its pane; resume it (supervisor.md, recovery)'])]));
+    else if (w && w.phase && !['done', 'parked', 'awaiting-word', 'blocked'].includes(w.phase) && !mergeShaFor(id) && !waitingOnOwner && !waitingOnSupervisor && w.minutes_silent > settings.stale_after_minutes && !isHeld(ts.get(id)) && !stoppedLaunch(id) && !(sessionSuspended(id) && heldPending(suspendedHeldKey(id)))) add('high', 'stale-worker', id, ...(windowGone(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}) and ${sessionSuspended(id) ? 'it is suspended with no line held to wake it' : 'its tmux window is gone'}`, `resume it: worker ${id} --resume (supervisor.md, recovery)`] : [...(idleOnApiError(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}), stopped on an API or network error`, `nudge it: send ${id} "the network dropped; carry on from where you were"`] : idleWithShell(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}), idle at its prompt with a background shell still running`, `nudge it: send ${id} "check your background shell's result and carry on" (an agent can lose the result across a compaction)`] : [`silent for ${w.minutes_silent} min (phase ${w.phase})`, 'check its pane; resume it (supervisor.md, recovery)'])]));
   }
   for (const p of planners()) {
     const who = `plan-${p.feature}`;
@@ -21334,11 +21629,14 @@ function collectMetrics(since, reviewsSince = 0) {
   const freshly = (min) => min != null && min * 60000 <= FLEET_IDLE_MS;
   const onOwner = (id) => openQs.some((q) => (q.blocks ?? []).includes(id) || q.ticket === id);
   const onSupervisor = (id) => openMsgs.some((m) => m.created_by === id) || (workerState(id)?.phase === 'awaiting-word' && !onOwner(id));
-  // a worker's window asked of tmux itself: windowGone reads a missing session as unknown, not gone
-  const aliveWorker = (t) => countsAsWorker(t) && (freshly(workerState(t.id)?.minutes_silent) || onSupervisor(t.id)) && !!resolvePane(tmuxTarget(t.id)).target;
+  // a worker's window asked of tmux itself: windowGone reads a missing session as unknown, not gone.
+  // A suspended one (suspend_idle_minutes) is there too: its window closed only to free memory while
+  // it waits, and the line sent to it brings it back, so the fleet waiting on you is not idle
+  const aliveWorker = (t) => countsAsWorker(t) && (freshly(workerState(t.id)?.minutes_silent) || onSupervisor(t.id)) && (!!resolvePane(tmuxTarget(t.id)).target || sessionSuspended(t.id));
   // a planner: plannerDown's alive (a window, and a sign of life within stale_after_minutes, a wait
-  // on the supervisor, its pane at work, or a prompt in it), less one waiting on the owner
-  const alivePlanner = (p) => !p.parked && p.window && !p.waiting_on_owner.length && !plannerDown(p);
+  // on the supervisor, its pane at work, or a prompt in it), less one waiting on the owner; a
+  // suspended one waiting on the supervisor as well (plannerDown reads it as down on purpose)
+  const alivePlanner = (p) => !p.parked && (p.window || sessionSuspended(`plan-${p.feature}`)) && !p.waiting_on_owner.length && !plannerDown(p);
   if (!drained && !fleetMode() && !spoken && ![...ts.values()].some(aliveWorker) && !planners().some(alivePlanner)) {
     const lines = readLog().lines;
     const stamps = lines.filter((l) => l.at && (ts.has(l.by) || String(l.by).startsWith('plan-'))).map((l) => l.at);
@@ -21414,6 +21712,18 @@ function collectMetrics(since, reviewsSince = 0) {
     if (t?.type !== 'thread' || (isObj(t.subject) && t.subject.kind === 'preview' && !readPreviews().some((r) => r.name === t.subject.name))) continue;
     for (const u of ts) if (['ticket', 'planner'].includes(writerClass(u.created_by)) && boundWriter(t.subject, logNow) !== u.created_by) add('medium', 'thread-turn-unbound', u.id, `${u.created_by} wrote turn ${u.id} in ${id}, a thread not about its work`, `read it (thread show ${id}); a session replies only in threads bound to it, so this line was written by hand`);
   }
+  // Replies over their budgets (m.latency; reply_slow_seconds, reply_slow_turns, handoff_slow_minutes):
+  // more than reply_slow_turns of the last 50 owner turns slow to a first reply, or the median
+  // hand-off to the supervisor over its budget. Medium: a trend to fix, never a turn to answer now
+  // (thread-waiting and responder-overdue are those); the hub's Overview names it (helloPulse).
+  const L = m.latency;
+  if (L) {
+    const why = [
+      L.slow_turns.slow > L.budgets.slow_turns && `${L.slow_turns.slow} of the last ${L.slow_turns.of} owner turns waited longer than their budget for a first reply (${L.budgets.first_reply_s} s, ${L.budgets.supervisor_first_reply_s} s when the supervisor takes it)${L.slow_turns.waiting ? ` (${L.slow_turns.waiting} still waiting)` : ''}`,
+      L.handoff_p50_s !== null && L.handoff_p50_s > L.budgets.handoff_s && `a hand-off to the supervisor waits ${Math.round(L.handoff_p50_s / 6) / 10} min at the median, over ${L.budgets.handoff_s / 60} min`,
+    ].filter(Boolean);
+    if (why.length) add('medium', 'reply-slow', 'threads', why.join('; '), "read metrics --json's latency: to_pane_s against pane_to_first_s says whether the kit's hop (the turn to its pane) or the agent's is slow, for turns typed at once (a held or queued turn has no typed_at); a slow hand-off waits on the supervisor's step, so take hand-offs before the tick's next step");
+  }
   for (const o of responderOverdue(logNow, now, turnsNow)) add('high', 'responder-overdue', o.thread, o.why === 'owed' ? `the owner's turn ${o.turn} went to the responder ${o.min} min ago and has no answer` : `the responder's pending reply ${o.turn} has had no follow-up for ${o.min} min`, `answer it in the thread (thread show ${o.thread}, then thread reply ${o.thread}), then look at the responder (responder --resume)`);
   // Down or stuck: only while settings.responder is on, the fleet's session is up and the fleet is
   // neither parked nor draining (a park stops it on purpose; a drain refuses its start), so a project
@@ -21440,6 +21750,19 @@ function collectMetrics(since, reviewsSince = 0) {
   if (accounts?.exhausted) add('high', 'accounts-exhausted', 'cswap', 'every cswap account is at a usage limit', 'wait for a reset or add an account (cswap add)');
   for (const a of accounts?.needs_login ?? []) add('medium', 'account-needs-login', a, 'cswap can no longer refresh this account', 'log in with it in Claude Code, then cswap add');
   for (const a of accounts?.restart_gave_up ?? []) add('high', 'restart-gave-up', a, `this session keeps needing a restart (a usage limit, or its window gone after the machine stopped): restarted ${RESTART_MAX} times in 6 hours, so it is left alone until those attempts age out`, `look at why: ${a === 'supervisor' ? 'its pane' : `tmux capture-pane -p -t '${tmuxTarget(a)}'`}, its account's usage (cswap list) and what it was doing. It is retried by itself once an attempt is 6 hours old`);
+  // a suspended session whose held line has not woken it: its resume refused, or a wait gone long
+  {
+    const refused = accounts?.wake_refused && typeof accounts.wake_refused === 'object' ? accounts.wake_refused : {};
+    for (const { name, launch, since } of suspendedToWake(kitLaunchOf)) {
+      // a claim alone pending names no file: its age is unknown, and only a refusal speaks then
+      const age = since ? Date.now() - Number(since.slice(0, 15)) : 0;
+      const why = typeof refused[name] === 'string' ? refused[name] : null;
+      if (!why && !(age >= SUSPENDED_WAKE_LATE_MS)) continue;
+      const v = accounts?.active_no_room ? { wait: `the active Claude account has no room (${String(accounts.active ?? 'unknown').slice(0, 80)}): nothing is woken, a park ruling's wake included, until it has` } : wakeVerdict(name, launch);
+      const mins = Math.max(0, Math.round(age / 60000));
+      add(why || age >= 4 * SUSPENDED_WAKE_LATE_MS ? 'high' : 'medium', 'suspended-not-woken', name, `suspended, with a line held for it ${mins} min, and not resumed: ${why ? `its resume was refused: ${why}` : v.wait ?? 'not woken yet'}`, why ? `see why in the dashboard's log, then ${launch[0]} ${launch[1]} --resume${v.force ? ' --force' : ''} (supervisor.md, recovery); the held line is typed once its input box shows` : v.wait ? `it is woken once what holds it ends (above); to resume it now anyway: ${launch[0]} ${launch[1]} --resume --force (it is logged)` : `resume it: ${launch[0]} ${launch[1]} --resume${v.force ? ' --force' : ''} (supervisor.md, recovery); the held line is typed once its input box shows`);
+    }
+  }
   if (accounts?.slot_held) {
     const since = accounts.slot_held_since ? Date.parse(accounts.slot_held_since) : Date.parse(accounts.at);
     const mins = Math.max(0, Math.round((Date.now() - since) / 60000));
@@ -21486,7 +21809,7 @@ function collectMetrics(since, reviewsSince = 0) {
   const mt = m.model_tiers;
   if (mt && mt.unrouted.length >= TIER_MIN_TICKETS()) add('medium', 'fast-tasks-unrouted', 'build', `${mt.unrouted.length} of ${mt.tickets} recent tickets planned fast tasks (${mt.unrouted.reduce((a, x) => a + x.fast_tasks, 0)} of ${mt.unrouted.reduce((a, x) => a + x.tasks, 0)}) but spent under 5% of their build on a cheaper model (a floor: a worker's own cheap subagents count toward it too): ${mt.unrouted.slice(0, 4).map((x) => x.id).join(', ')}${mt.unrouted.length > 4 ? ', …' : ''}`, `have workers hand each \`Model: fast\` task to a subagent on settings.model_tiers.fast (worker.md §3); building it in the worker's own session is the exception, with its reason in the plan. Model misses so far: ${mt.misses} of ${mt.fast_tasks} fast tasks`);
   const unpriced = Object.entries(m.cost.unpriced_models ?? {});
-  if (unpriced.length) add('low', 'unpriced-model', unpriced.map(([k]) => k).join(', '), `${unpriced.map(([k, n]) => `${k}: ${(n / 1e6).toFixed(1)}M tokens`).join('; ')} with no price, so spend undercounts`, 'the owner adds them to settings.model_prices ($ per million tokens: input, output, cache_read, cache_write)');
+  if (unpriced.length) add('low', 'unpriced-model', unpriced.map(([k]) => k).join(', '), `${unpriced.map(([k, n]) => `${k}: ${(n / 1e6).toFixed(1)}M tokens`).join('; ')} with no price, so spend undercounts`, 'the owner adds them to settings.model_prices ($ per million tokens: input, output, cache_read, cache_write; a "(fast)" one needs fast_multiple, its fast-mode multiple of those)');
   if (m.escaped_defects) add('high', 'escaped-defects', `${m.escaped_defects}`, 'defects found after merge', 'retro: which review or gate should have caught each one');
   // Component lines on main: a gap is a severity-4 observation.
   // One per repo: home, then each repo link this machine can read (link-unreachable covers the rest).
@@ -21678,7 +22001,7 @@ function cmdAck() {
   const line = appendLog({ ...fields, refs: fitRefs(fields, refs) }, by);
   // off the unattended list now, so hello, the hub and box-status drop it without waiting for the
   // next metrics run (which leaves an acked finding out anyway)
-  try { const u = readJson(UNATTENDED()); if (isObj(u) && Array.isArray(u.items)) writeJson(UNATTENDED(), { ...u, items: u.items.filter((x) => !(isObj(x) && x.kind === kind && x.subject === subject)) }); } catch {}
+  try { const u = readJson(UNATTENDED()); if (isObj(u) && Array.isArray(u.items)) { const { reply_slow, ...rest } = u; writeJson(UNATTENDED(), { ...(kind === 'reply-slow' ? rest : u), items: u.items.filter((x) => !(isObj(x) && x.kind === kind && x.subject === subject)) }); } } catch {}
   // a merge commit's ack never lapses (collectMetrics' lasting(), kit-348)
   const forGood = kind === 'merged-without-merge' && /^[^\s:]+:[0-9a-f]{12}$/.test(subject);
   out(`${line.id}: ${kind} ${subject} set aside ${forGood ? 'for good: a merge commit can\'t change' : `for ${loadSettings().finding_ack_hours}h`}`);
@@ -21769,6 +22092,7 @@ function cmdMetrics() {
     `messages: ${m.messages.still_open} of ${m.messages.expecting_reply} awaiting reply; median reply ${m.messages.median_reply_minutes ?? '-'} min`,
     `owner questions: ${m.owner_questions.open} open of ${m.owner_questions.asked}; median answer ${m.owner_questions.median_answer_hours ?? '-'}h; answer rate (14d) ${m.owner_questions.answer_rate_14d ?? '-'}`,
     `escaped defects: ${m.escaped_defects}`,
+    ...(m.latency ? [`reply latency, p50/p90 s (n), 7 days | 24 h: ${['first_reply_s', 'real_reply_s', 'to_pane_s', 'pane_to_first_s', 'handoff_s', 'note_round_s', 'answer_to_act_s'].map((k) => { const w = (x) => (x.n ? `${x.p50}/${x.p90} (${x.n})` : '-'); return `${k.replace(/_s$/, '').replace(/_/g, ' ')} ${w(m.latency[k].d7)} | ${w(m.latency[k].h24)}`; }).join('; ')}; slow first replies ${m.latency.slow_turns.slow} of the last ${m.latency.slow_turns.of} (over ${m.latency.budgets.first_reply_s} s, the supervisor's ${m.latency.budgets.supervisor_first_reply_s} s)`] : []),
     '',
     m.findings.length ? 'findings:' : 'findings: none',
     ...m.findings.map((x) => `  [${x.severity}] ${x.kind}: ${x.subject} (${x.detail}) -> ${x.ack_spent ? `set aside ${moveSetting('ack_budget')} time(s) already (ack_budget): act on it, hold it, or ask the owner; ` : ''}${x.suggestion}`),
@@ -21967,7 +22291,50 @@ function holdCauseWords(ref) {
 // values wait.state: open | resolved | failed
 function nextMoves() {
   movesReadAt();
-  return memo('next-moves', () => [...goalMovesNow(), ...ticketMoves().values(), ...planners().map(plannerMove)]);
+  return memo('next-moves', () => [...goalMovesNow(), ...ticketMoves().values(), ...planners().map(plannerMove), ...dutyMoves()]);
+}
+// The duty rows (D, designs/every-wait-names-its-cause-and-every-put.md): a duty fallen due is the
+// supervisor's move from when it fell due, so the owed and stalled rules press it as they press a
+// ticket. Without one a due retro showed only as a badge on the Retros tab, and on a busy fleet it
+// waited for a quiet tick that never came. Each is quiet while Upkeep is held: Upkeep starts nothing
+// new then (upkeepAllows), so the duty waits on purpose.
+//   D1 duty:retro: retroDue() says due; since its due_since; gone once `retro close` records it (the
+//      only record the due date reads: a merged retro chore not yet closed still owes the close).
+//   D2 duty:recurring:<name>: a supervisor's recurring chore due and not started, registered through an
+//      answer (recurring start refuses any other: its recurring-due names registering it); since the
+//      first slot it missed (its due_since); gone once `recurring start` logs its run. Never owed, only
+//      stalled: its one wake, recurring-due and -overdue staying medium beside it. A worker's chore is a
+//      ticket once started, with its own rows.
+// A fleet drain quiets them as it does the goal rows. Closing a drafted retro is finishing what was
+// started, which retro close allows under any hold, so only a park or let-go quiets close-retro.
+function dutyMoves() {
+  const mode = goalMode(upkeepOrVirtual());
+  const quiet = mode === 'run' ? (draining() ? 'drain' : null) : mode === 'drain' ? 'drain' : 'hold';
+  const res = [];
+  const r = retroDue();
+  if (r.due && r.due_since) {
+    // a draft already written since the last retro (its chore worktree, or its chore merged) that no
+    // retro close names: the move is to finish and close it. One begun before the retro fell due counts
+    const closed = new Set(r.all.map((x) => x.file));
+    const named = (d) => d && (!r.last || d >= dateOnly(r.last.at)) && !closed.has(`project/retros/${d}.md`);
+    const wts = (() => { try { return fs.readdirSync(path.join(mainRoot, '.worktrees')); } catch { return []; } })();
+    const drafts = [...wts, ...logObjects('act').filter((a) => a.class === 'merge-chore').map((a) => a.refs?.[0])]
+      .map((x) => /^chore-retro-(\d{4}-\d{2}-\d{2})$/.exec(x ?? '')?.[1]).filter(named).sort();
+    const d = drafts.at(-1);
+    res.push(newMove('duty:retro', 'The retro', d
+      ? { move: 'close-retro', words: `Finish the retro of ${d} and close it: ${r.reasons[0]}`, holder: 'supervisor', since: r.due_since, command: `retro close ${d} --summary "…" --refs <ids>`, quiet: quiet === 'hold' ? 'hold' : null }
+      : { move: 'hold-retro', words: `Hold the retro: ${r.reasons[0]}`, holder: 'supervisor', since: r.due_since, command: 'retro', quiet }));
+  }
+  if (projectInRepo && mainRef()) {
+    const RC = recurringChores;
+    const l = RC.list();
+    for (const { name, entry } of l.problem ? [] : l.chores.filter((c) => c.entry.by === 'supervisor')) {
+      const st = RC.state(name, entry);
+      if (!st?.due || !recurringFailures.registered(name, entry)) continue;
+      res.push(newMove(`duty:recurring:${name}`, entry.title, { move: 'start-recurring', words: `Start the chore: ${entry.title}`, holder: 'supervisor', since: st.due_since, command: `recurring start ${name}`, neverOwed: true, quiet }));
+    }
+  }
+  return res;
 }
 // The two thresholds, as numbers: a setting that isn't a number of zero or more counts as its default.
 const moveSetting = (key) => { const v = loadSettings()[key]; return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : SETTINGS_DEFAULTS[key]; };
@@ -22029,8 +22396,9 @@ function needsFeatures(g, c = goalCheck(g)) {
 // a planner with a window, or one whose whole tmux session is missing (a reboot: every planner is
 // windowless until recovery relaunches it, so it still holds its slot). A plan branch whose window
 // alone is gone, in a session that is up, runs nothing: counted, it filled max_active_planners and
-// queued every unplanned goal quietly behind dead branches (planner-gone speaks for those).
-const plannerSlots = (ps) => ps.filter((p) => p.window || plannerDown(p)?.sessionUp === false).length;
+// queued every unplanned goal quietly behind dead branches (planner-gone speaks for those). A
+// suspended planner (suspend_idle_minutes) keeps its slot: it comes back on the next line sent to it.
+const plannerSlots = (ps) => ps.filter((p) => p.window || plannerDown(p)?.sessionUp === false || (!plannerDown(p) && sessionSuspended(`plan-${p.feature}`))).length;
 function idlePlanningGoals(ps = planners()) {
   const busy = new Set(ps.flatMap((p) => p.goals));
   const waiting = logObjects('goal').filter((g) => {
@@ -22238,7 +22606,9 @@ function ticketMoves() {
       // for it waits until it is resumed, and a phase in flight is held by nobody (T8b).
       // (paneWaiting reads the pane once, and that read is what agentExited reports.)
       const down = !phase ? null : (paneWaiting(id), agentExited(id)) ? 'its agent exited' : windowGone(id) ? 'its window is gone' : null;
-      const resumeFirst = down ? `; resume it first, ${down}` : '';
+      // a suspended worker (suspend_idle_minutes) needs nothing special: the line sent to it resumes it
+      const asleep = down === 'its window is gone' && sessionSuspended(id);
+      const resumeFirst = asleep ? '; it is suspended, and the line you send resumes it' : down ? `; resume it first, ${down}` : '';
       if (phase === 'awaiting-word') return at({ move: 'give-word', words: `Give the word, or merge${resumeFirst}`, holder: 'supervisor', since: run, command: `send ${id} "…" --kind ruling${msg ? ` --re ${msg.id}` : ''}`, covered_by: [{ kind: 'waiting-on-supervisor', subject: id }] }); // T5
       const depOpen = (t.depends_on ?? []).find((d) => !mergeShaFor(d));
       if (msg || (phase === 'blocked' && !depOpen)) return at({ move: 'answer-message', words: `Answer its message${resumeFirst}`, holder: 'supervisor', ref: msg ? { kind: 'm', id: msg.id } : null, since: msg ? msg.created_at : run, command: `send ${id} "…" --kind ruling${msg ? ` --re ${msg.id}` : ''}`, covered_by: [{ kind: 'blocked', subject: id }, { kind: 'blocked-without-question', subject: id }, ...(msg ? [{ kind: 'unanswered-message', subject: msg.id }] : [])] }); // T6
@@ -22247,7 +22617,9 @@ function ticketMoves() {
       const job = t.feature === CHORES ? recurringChores.refJob(id) : null;
       const stuck = job ? [{ kind: 'recurring-stuck', subject: `recurring:${job}` }] : [];
       const notStarted = !phase || (phase === 'starting' && stoppedLaunch(id));
-      if (phase in PHASE_WORDS && !notStarted && down) return at({ move: 'resume-worker', words: `Resume the worker (${down})`, holder: 'supervisor', since: w.last_seen, command: `worker ${id} --resume` }); // T8b, uncovered: move-owed and move-stalled reach it
+      // suspended in a working phase and owed nothing now (its owner question answered): a line resumes it
+      if (phase in PHASE_WORDS && !notStarted && asleep && !heldPending(suspendedHeldKey(id))) return at({ move: 'send-next-step', words: 'Send it its next step (suspended: the line you send resumes it)', holder: 'supervisor', since: w.last_seen, command: `send ${id} "…"` }); // T8b, suspended
+      if (phase in PHASE_WORDS && !notStarted && down && !asleep) return at({ move: 'resume-worker', words: `Resume the worker (${down})`, holder: 'supervisor', since: w.last_seen, command: `worker ${id} --resume` }); // T8b, uncovered: move-owed and move-stalled reach it
       if (phase in PHASE_WORDS && !notStarted) return at({ move: phase === 'final-review' ? 'final-review' : phase, words: PHASE_WORDS[phase], holder: 'worker', since: run, covered_by: [...['stale-worker', 'agent-exited', 'blocked-prompt'].map((kind) => ({ kind, subject: id })), ...stuck] }); // T8
       if ((notStarted || phase === 'blocked') && depOpen) {
         const d = ts.get(depOpen);
@@ -22306,6 +22678,9 @@ const moveLine = (m) => `${m.holder}  ${m.words}  ${moveAge(m.since)}${m.flag ==
 // which the relaunch brings back (sessionsToRelaunch).
 function plannerDown(p) {
   if (p.parked || p.waiting) return null;
+  // suspended while it waits (suspend_idle_minutes): down on purpose for as long as what it waits on
+  // is open or a line is held to wake it; after that its window is simply gone, and planner-gone says so
+  if (!p.window && sessionSuspended(`plan-${p.feature}`) && (p.waiting_on_supervisor.length || p.waiting_on_owner.length || heldPending(suspendedHeldKey(`plan-${p.feature}`)))) return null;
   if (/no agent is running|has exited/.test(p.problem ?? '')) return { kind: 'agent-exited', why: 'its agent exited', sessionUp: true };
   if (!p.window) return { kind: 'planner-gone', why: 'its window is gone', sessionUp: /^no tmux window/.test(p.problem ?? '') };
   if (!p.waiting_on_supervisor.length && !p.waiting_on_owner.length && p.minutes_silent > loadSettings().stale_after_minutes && !paneBusy(`plan-${p.feature}`)) return { kind: 'stale-planner', why: `silent ${p.minutes_silent} min`, sessionUp: true };
@@ -22533,9 +22908,15 @@ function unattendedHigh(findings, now = Date.now(), { record = true } = {}) {
   const after = 2 * (Number(loadSettings().tick_minutes) > 0 ? Number(loadSettings().tick_minutes) : 15) * 60000;
   const items = findings.filter((x) => x.severity === 'high' && now - next[`${x.kind} ${x.subject}`] > after).map((x) => ({ kind: x.kind, subject: x.subject, detail: x.detail, since: new Date(next[`${x.kind} ${x.subject}`]).toISOString() }));
   if (record && process.env.DEVTEAM_ROLE !== 'operator') {
-    try { writeJson(HIGH_SEEN(), next); writeJson(UNATTENDED(), { at: new Date(now).toISOString(), after_minutes: after / 60000, items }); } catch {}
+    // and reply-slow, the one medium finding the Overview names (its detail), so hello reads it without a metrics run
+    const slow = findings.find((x) => x.kind === 'reply-slow');
+    try { writeJson(HIGH_SEEN(), next); writeJson(UNATTENDED(), { at: new Date(now).toISOString(), after_minutes: after / 60000, items, ...(slow ? { reply_slow: slow.detail } : {}) }); } catch {}
   }
   return items;
+}
+// reply-slow's detail as the last metrics run left it (unattendedHigh), or null, as old as readUnattended reads
+function readReplySlow(now = Date.now()) {
+  try { const j = readJson(UNATTENDED()); return isObj(j) && now - Date.parse(j.at) < 2 * 3600000 && typeof j.reply_slow === 'string' ? j.reply_slow : null; } catch { return null; }
 }
 // The unattended list as the last metrics run left it, for hello: none when that run is over two
 // hours old (no supervisor has run metrics since, which box-status says on its own lines).
@@ -23908,7 +24289,7 @@ function relaunchChild(launch, flag, budget) {
   const own = process.env.DEVTEAM_SETUP_DEADLINE ? Number(process.env.DEVTEAM_SETUP_DEADLINE) : NaN;
   const mine = now + budget - 5000;
   env.DEVTEAM_SETUP_DEADLINE = String(Number.isFinite(own) && own > now ? Math.min(own, mine) : mine);
-  return spawnSync(process.execPath, [process.argv[1], ...launch, '--resume', ...(flag ? [flag] : [])], { cwd: mainRoot, env, encoding: 'utf8', timeout: budget, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'pipe'] });
+  return spawnSync(process.execPath, [process.argv[1], ...launch, '--resume', ...[].concat(flag ?? [])], { cwd: mainRoot, env, encoding: 'utf8', timeout: budget, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'pipe'] });
 }
 // A session cswap's switch stopped while it waited on its limit: Claude Code says "Automatic continue
 // stopped · your login changed or ended · send a prompt to continue". Its process already has the new
@@ -24010,6 +24391,7 @@ function sessionsToRelaunch(launchOf, held) {
   const found = [];
   for (const [name, { role, at }] of lastLaunches()) {
     if (sessionEndedAt(name) >= at) continue; // ended since its last launch: it stays down until started again (kit-1081)
+    if (sessionSuspended(name)) continue; // suspended: a line held for it brings it back (wakeSuspended), not a restart of the machine
     const launch = launchOf(name);
     if (!launch || launch[0] !== role || windows.has(name) || !(age.missing || age.created > at)) continue;
     if (!fs.existsSync(path.join(mainRoot, '.worktrees', name)) || !sessionOf(name).readable || held(name)) continue;
@@ -24077,6 +24459,316 @@ function relaunchGone(name, launch, budget) {
   if (!ok) out(`could not relaunch ${name}: ${why}`);
   return ok ? 'relaunched' : 'failed';
 }
+// --- suspending idle sessions (suspend_idle_minutes) ---
+// A worker or planner that waits at its prompt keeps its agent's memory for as long as it waits (a
+// few hundred MB each: on a box running five fleets 30 sessions were up, two of them at work), and
+// that memory counts toward the ceiling a new session starts under. With suspend_idle_minutes set,
+// accounts-tick suspends a session that has waited that long: one worker-slots act, "suspended
+// <role> <name>: <why>", then its window closes, as --end closes it. Nothing else of it goes: its
+// worktree, its branch and its conversation stay, and it is neither ended (sessionEndedAt) nor gone.
+// The first line sent to it (send, a ruling, the owner's turn on its card) is held for its window,
+// and the hold is what wakes it: the next tick resumes it as `worker|planner <id> --resume` does,
+// on its own conversation, and types what was held once its input box shows. Never the supervisor,
+// the responder, or a window the kit did not launch.
+//
+// Each session's last launch, end and suspend, from the supervisor's worker-slots acts, once per
+// fold. Suspended: its newest suspend is at or after its last launch, with no end since.
+function sessionMarks() {
+  return memo('session-marks', () => {
+    const marks = new Map();
+    for (const a of logObjects('act')) {
+      if (a.class !== 'worker-slots' || a.created_by !== 'supervisor') continue;
+      const m = /^(made|resumed|ended|suspended) (?:worker|planner) (\S+?)( in |: |$)/.exec(String(a.what ?? ''));
+      const at = m ? Date.parse(a.created_at) : NaN;
+      // a launch says where (" in "), an end or a suspend says why or nothing, as their own readers hold
+      if (!Number.isFinite(at) || (m[3] === ' in ') !== ['made', 'resumed'].includes(m[1])) continue;
+      const k = m[1] === 'ended' || m[1] === 'suspended' ? m[1] : 'launched';
+      if (!marks.has(m[2])) marks.set(m[2], { launched: -Infinity, ended: -Infinity, suspended: -Infinity });
+      if (at >= marks.get(m[2])[k]) marks.get(m[2])[k] = at;
+    }
+    return marks;
+  });
+}
+function sessionSuspended(name) {
+  const m = sessionMarks().get(name);
+  return !!m && Number.isFinite(m.launched) && m.suspended >= m.launched && m.ended < m.suspended;
+}
+// A held-lines key (tmux's #S:#W) that is one of this project's suspended sessions.
+const suspendedKey = (key) => { const i = key.indexOf(':'); return i > 0 && key.slice(0, i) === tmuxSession() && sessionSuspended(key.slice(i + 1)); };
+const suspendedHeldKey = (name) => `${tmuxSession()}:${name}`;
+// A line for a session no pane took: held for its window when the session is suspended (true), so
+// the tick wakes it and types the line; false for any other session. The log is folded again first:
+// the suspend may be another process's, written since this one read it.
+function holdForSuspended(name, line, paste = null) {
+  if (!lastLaunches().has(name)) return false;
+  dropLogCache();
+  // one that can't be resumed (suspendedPastResume): not held, so the sender reads "not delivered"
+  if (!sessionSuspended(name) || !kitLaunchOf(name) || suspendedPastResume(name, kitLaunchOf(name))) return false;
+  const key = suspendedHeldKey(name);
+  try { return !!heldLock(key, () => holdLine(key, tmuxTarget(name), line, paste, { suspended: true })); } catch { return false; }
+}
+// suspend_idle_minutes in ms, or null when it is off (null, or any value validate refuses: a bad
+// value suspends nothing). DEVTEAM_SUSPEND_IDLE_MS stands in for the minutes once it is on (tests).
+function suspendIdleMs(s = loadSettings()) {
+  const v = s.suspend_idle_minutes;
+  if (v === null || v === undefined || suspendIdleProblem(v)) return null;
+  const t = process.env.DEVTEAM_SUSPEND_IDLE_MS === undefined ? NaN : Number(process.env.DEVTEAM_SUSPEND_IDLE_MS);
+  return Number.isFinite(t) && t >= 0 ? t : v * 60000;
+}
+// What a session waits on, as the log has it, in words; null when the log names nothing. Only a
+// session whose wait has a name is suspended: what it waits for arrives as a line sent to it, which
+// wakes it. One that is silent with nothing owed to it may be stuck, and the stale findings speak
+// for that; one that is done, parked or merged is ended, not suspended.
+function sessionWaitsOn(name, role) {
+  if (role === 'planner') {
+    const p = planners().find((x) => `plan-${x.feature}` === name);
+    if (!p || p.parked) return null;
+    return p.waiting_on_supervisor.length ? `the supervisor's reply to ${p.waiting_on_supervisor[0].id}` : p.waiting_on_owner.length ? `the owner's answer to ${p.waiting_on_owner[0]}` : null;
+  }
+  const w = workerState(name);
+  if (!w?.phase || ['done', 'parked'].includes(w.phase) || mergeShaFor(name)) return null;
+  const q = questions().find((x) => x.status === 'open' && ((x.blocks ?? []).includes(name) || x.ticket === name));
+  if (q) return `the owner's answer to ${q.id}`;
+  const replied = handledMessages();
+  const asked = logObjects('message').filter((m) => m.created_by === name && !['info', 'ruling', 'answer', 'addressed'].includes(m.kind) && !replied.has(m.id) && !settledByLanding(m)).sort(byTime).pop();
+  if (asked) return `the supervisor's reply to ${asked.id}`;
+  return w.phase === 'awaiting-word' ? "the supervisor's word" : w.phase === 'blocked' ? 'what blocks it' : null;
+}
+// How many processes the agent in a pane has started that still run (a background shell, a test
+// run, a watcher, a server of its own): the agent is the pane's own process, or the one child of
+// its shell. Null when that can't be said for sure, and nothing is decided on it.
+function paneAgentChildren(target) {
+  const pid = Number(sh('tmux', ['display-message', '-p', '-t', target, '#{pane_pid}']));
+  if (!Number.isInteger(pid) || pid <= 1) return null;
+  // pgrep exits 1 for none, which is an answer; anything else is not
+  const kidsOf = (p) => { const r = spawnSync('pgrep', ['-P', String(p)], { encoding: 'utf8', timeout: 10000, stdio: ['ignore', 'pipe', 'ignore'] }); return r.status === 0 ? r.stdout.split('\n').map(Number).filter((n) => Number.isInteger(n) && n > 1) : r.status === 1 ? [] : null; };
+  const own = processInfo(pid);
+  if (!own) return null;
+  let agent = pid;
+  if (SHELLS.has(path.basename(own.args[0] ?? '').replace(/^-/, ''))) {
+    const kids = kidsOf(pid);
+    if (kids?.length !== 1) return null;
+    [agent] = kids;
+  }
+  return kidsOf(agent)?.length ?? null;
+}
+// What the pane itself says of an idle agent that can be ended and resumed with nothing lost: its
+// input box is up and empty (nothing half-typed, nothing asked), nothing on it says the agent is at
+// work or has a background shell, and no prompt, limit banner or API error is what stopped it (each
+// of those has its own finding, and its own way back). Only a look: paneWaitingIn would press a lost
+// Enter or type a held line into a pane that is about to close.
+function paneIdleAtPrompt(target) {
+  const screen = paneScreen(target);
+  if (!paneReadyIn(screen) || paneDraftIn(screen) !== '') return false;
+  const lines = screen.map((l) => l.trim()).filter(Boolean);
+  if (lines.some((l) => PANE_BUSY.test(l) || PANE_SHELL.test(l))) return false;
+  const tail = lines.slice(-15);
+  if (tail.some((l) => !PANE_CODE.test(l) && (PANE_WAITS.some(([, re]) => re.test(l)) || PANE_TRUST.test(l)))) return false;
+  return !tail.slice(-8).some((l) => PANE_API_ERROR.test(l));
+}
+// When the kit last typed a line into this pane (recordSent, or its lost-Enter rescue's claim of that
+// record), in ms; -Infinity when it never did, NaN when the pane can't be named. typeNow records the
+// line right after its keys, before the agent has echoed anything, so a line typed a moment ago is
+// seen here while the window's activity still reads idle.
+function lastTypedMs(target) {
+  const key = paneKey(target);
+  if (!key) return NaN;
+  const file = sentFile(key);
+  let names = [];
+  try { names = fs.readdirSync(path.dirname(file)).filter((n) => n === path.basename(file) || n.startsWith(`${path.basename(file)}.claim-`)); } catch {}
+  let at = -Infinity;
+  for (const n of names) { try { const t = Date.parse(readJson(path.join(path.dirname(file), n))?.at); if (t > at) at = t; } catch {} }
+  return at;
+}
+// The time of a window's last output, in ms, as tmux has it; NaN when it doesn't say.
+const windowActivityMs = (target) => { const t = Number(sh('tmux', ['display-message', '-p', '-t', target, '#{window_activity}'])); return Number.isFinite(t) && t > 0 ? t * 1000 : NaN; };
+// Whether this session can be suspended now: { target, waits, idle_ms }, or null. Every test must
+// pass, and one that can't be read counts as failed: the log names what it waits on; it has written
+// nothing and its window has shown nothing for idleMs; the window is one the kit launched, with one
+// pane, nobody at it (a client that pressed a key lately, the owner's line) and no line held for it;
+// the pane shows an idle agent (paneIdleAtPrompt) whose process has no child still running; and a
+// restart is left for its wake (they share the caps, so a session never sleeps past its last one).
+function suspendable(name, role, idleMs, now = Date.now()) {
+  // one ended whose window would not close is ended, not waiting: a suspend would hold its lines for
+  // a wake --if-gone never gives it
+  const launched = lastLaunches().get(name);
+  if (!launched || sessionEndedAt(name) >= launched.at) return null;
+  const waits = sessionWaitsOn(name, role);
+  if (!waits) return null;
+  // nothing logged or written for the whole time either: a worker's lines, or a planner's lines,
+  // commits, plan file and uncommitted edits (planners' last_seen)
+  const seen = role === 'worker' ? workerState(name)?.last_seen : planners().find((p) => `plan-${p.feature}` === name)?.last_seen;
+  if (!(now - Date.parse(seen ?? '') >= idleMs)) return null;
+  const { target, problem } = resolvePane(tmuxTarget(name));
+  if (problem || !target || !launchedByKit(target, name, role)) return null;
+  const idle = now - windowActivityMs(target);
+  if (!(idle >= idleMs) || !(now - lastTypedMs(target) >= idleMs)) return null;
+  if ((sh('tmux', ['list-panes', '-t', target, '-F', '#{pane_id}']) ?? '').split('\n').filter(Boolean).length !== 1) return null;
+  // never the tmux session's last window: closing it ends the session, which the next tick would read
+  // as a restarted machine and relaunch every window closed by hand
+  if ((sh('tmux', ['list-windows', '-t', `=${tmuxSession()}`, '-F', '#{window_id}']) ?? '').split('\n').filter(Boolean).length < 2) return null;
+  if (clientActiveOn(target) || ownerLineOpen(target, { release: false }) || heldPending(suspendedHeldKey(name))) return null;
+  if ((restartTimes(now)[name] ?? []).length >= RESTART_MAX - 1) return null;
+  if (!paneIdleAtPrompt(target) || paneAgentChildren(target) !== 0) return null;
+  return { target, waits, idle_ms: idle };
+}
+// Suspend one: under its launch lock (no launch of it runs beside this) and its pane's typing lock
+// (no kit writer types between the last look and the close), the window's silence and the pane are
+// read once more; then the act, and only then the window closes, as --end's does. True when it closed.
+// A line sent in that moment finds no pane and the act already in the log, so it is held and wakes it.
+function suspendSession(name, role, { target, waits }, idleMs) {
+  try {
+    return withLock(path.join(runDir, `launch-${name}`), () => {
+      const held = typeLock.run(target, () => {
+        const idle = Date.now() - windowActivityMs(target);
+        // a line the kit typed lately, even one the pane hasn't echoed yet, means it is spoken to:
+        // its window stays, and the line with it
+        if (!(idle >= idleMs) || !(Date.now() - lastTypedMs(target) >= idleMs) || heldPending(suspendedHeldKey(name)) || !paneIdleAtPrompt(target) || paneAgentChildren(target) !== 0) return false;
+        // one already suspended whose window would not close gets no second line, only the close
+        if (!sessionSuspended(name)) appendLog({ type: 'act', class: 'worker-slots', what: `suspended ${role} ${name}: idle at its prompt for ${Math.round(idle / 60000)} min, waiting on ${waits}; a line sent to it resumes it`, refs: [role === 'worker' ? name : `plan/${name.slice('plan-'.length)}`], reversible: true }, 'supervisor');
+        return !!tmux(['kill-window', '-t', tmuxTarget(name)]);
+      });
+      return !held.busy && held.value === true;
+    });
+  } catch { return false; }
+}
+// The tick's suspends: at most SUSPEND_PER_TICK, of this project's own windows only, never one held
+// on purpose or finished (held: those are parked or ended by their own commands). The names suspended.
+const SUSPEND_PER_TICK = 3;
+function suspendIdleSessions(launchOf, held) {
+  const idleMs = suspendIdleMs();
+  if (idleMs === null) return [];
+  const did = [];
+  for (const { name } of ourWindows(tmuxSession())) {
+    if (did.length >= SUSPEND_PER_TICK) break;
+    const launch = launchOf(name);
+    if (!launch || held(name)) continue;
+    const can = suspendable(name, launch[0], idleMs);
+    if (can && suspendSession(name, launch[0], can, idleMs)) did.push(name);
+  }
+  return did;
+}
+// The suspended sessions with a line held for them, oldest hold first: the ones to wake.
+function suspendedToWake(launchOf) {
+  const found = [];
+  for (const name of sessionMarks().keys()) {
+    if (!sessionSuspended(name) || !launchOf(name) || suspendedPastResume(name, launchOf(name))) continue;
+    const key = suspendedHeldKey(name);
+    if (!heldPending(key)) continue;
+    found.push({ name, launch: launchOf(name), since: heldFiles(heldDir(key))[0] ?? '' });
+  }
+  return found.sort((a, b) => a.since.localeCompare(b.since));
+}
+// Whether a suspended session with a line held for it is woken now: { force } to wake it, or
+// { wait: words } to leave it, its line still held. A session its goal's park or let-go holds is
+// woken only to obey that hold (the park ruling sent to it: commit, write its handoff, park), and
+// with --force, the one way past the hold makeSession puts on every start; one held with no ruling
+// sent waits for it, so a parked fleet never resumes work. Otherwise as a relaunch: none at or over
+// the memory ceiling, and a planner only while fewer than max_active_planners have a window (a
+// suspended planner keeps its slot, plannerSlots). A park ruling goes through either way: a full
+// box or a full planner cap must not keep a fleet from parking. An old-style drain and a held ticket
+// keep it down, as they keep the relaunch after a restart.
+function wakeVerdict(name, launch, s = loadSettings()) {
+  // an old-style fleet drain holds every session with no goal hold, so no park ruling is ever sent
+  // for it: it waits for fleet unpark, which is the only way out of one
+  const legacy = draining();
+  if (legacy) return { wait: `the fleet is drained by an old drain (${legacy.id}): nothing resumes until fleet unpark` };
+  const mode = launch[0] === 'worker' ? ticketMode(tickets().get(name)) : sessionMode(name);
+  if (['park', 'let-go'].includes(mode)) {
+    const cause = currentCause(name);
+    if (cause && parkRulingSent(name, cause.marker)) return { force: true };
+    return { wait: `its goal is ${holdWords(mode)} and no park ruling was sent to it: goal park-sessions --all sends it one, which wakes it to park` };
+  }
+  // a held ticket stays down (a park still wakes it, above), as the relaunch after a restart keeps it: its line waits for the release
+  if (launch[0] === 'worker' && isHeld(tickets().get(name) ?? {})) return { wait: `its ticket is held (${String(tickets().get(name).held).trim().slice(0, 80)}): ticket release ${name} lets the next tick wake it` };
+  const full = memoryFull(s);
+  if (full) return { wait: `${full.words}: it is woken once there is room` };
+  const cap = s.max_active_planners;
+  if (launch[0] === 'planner' && cap != null && planners().filter((p) => p.window).length >= cap) return { wait: `${plural(cap, 'planner')} already run (max_active_planners): it is woken once one stops` };
+  return { force: false };
+}
+// Wake one: resumed in a new window, under the caps every restart shares. 'woken', 'failed' (why in
+// report.why), 'gave-up', 'slot-held', 'left' (its window is there after all: someone resumed it
+// first), or null when not due. Its "resumed …" act is the record, and ends the suspend
+// (sessionSuspended); one woken with --force says so in that act.
+function wakeSuspended(name, launch, budget, force = false, report = {}) {
+  const now = Date.now();
+  const verdict = claimRestart(name, budget, now);
+  if (verdict !== 'go') return verdict;
+  const r = relaunchChild(launch, force ? ['--if-gone', '--force'] : '--if-gone', budget);
+  if (r.status === IF_GONE_LEFT) { releaseRestart(name, now); return 'left'; }
+  if (r.status === setupSlots.SLOT_WAIT) { releaseRestart(name, now); return 'slot-held'; }
+  if (r.status !== 0) {
+    report.why = (r.stderr || r.error?.message || `exit ${r.status}`).trim().split('\n').filter(Boolean).pop()?.slice(0, 200) ?? `exit ${r.status}`;
+    out(`could not resume ${name}, suspended with a line held for it: ${report.why}`);
+  }
+  return r.status === 0 ? 'woken' : 'failed';
+}
+// A suspended session's worktree, which its resume runs in (home's .worktrees/<name>, for a linked
+// repo's ticket too).
+const suspendedWorktree = (name) => fs.existsSync(path.join(mainRoot, '.worktrees', name));
+// Why a suspended session can never be resumed, or null: its worktree is gone (the tidy took a
+// landed planner's, or it was removed by hand), its ticket merged or superseded, or its plan landed.
+// A merged ticket is resumable, and must be: the merge line wakes its worker to log phase done (its
+// final spend) and exit, as worker.md asks, and makeSession refuses no merged resume. A plan counts
+// as landed only on a positive sign (its plan file on main, or its branch merged into main), never
+// because a git read failed: unknown ends nothing.
+function suspendedPastResume(name, launch) {
+  if (!suspendedWorktree(name)) return 'its worktree is gone';
+  if (launch[0] === 'worker') {
+    const t = tickets().get(name);
+    return t?.superseded_by ? `its ticket is superseded by ${t.superseded_by}` : null;
+  }
+  const main = mainRef();
+  if (!main) return null;
+  if (hasPathAt(main, `${projectRel}/log/${name}.jsonl`)) return 'its plan has landed';
+  const tip = git(['rev-parse', '--verify', '-q', `refs/heads/plan/${launch[1]}`]);
+  return tip && git(['merge-base', '--is-ancestor', tip, main]) !== null && !mainLog().some((c) => c.sha === tip) ? 'its plan has landed' : null;
+}
+// The suspended sessions that can never be resumed, ended (endSession, its one act) with the lines
+// held for them let go (dropHeld says each in the log, where its recipient reads it): a resume would
+// be refused or start work that is over, every tick, for as long as a line was held. The names
+// ended, with why.
+function endPastResume() {
+  const ended = [];
+  for (const name of sessionMarks().keys()) {
+    const launch = kitLaunchOf(name);
+    if (!launch || !sessionSuspended(name)) continue;
+    const why = suspendedPastResume(name, launch);
+    if (!why) continue;
+    dieThrows = true;
+    try { endSession(launch[0], launch[1], `suspended, and ${why}: nothing can resume it`); } catch { continue; } finally { dieThrows = false; }
+    const key = suspendedHeldKey(name);
+    for (const n of heldFiles(heldDir(key))) dropHeld(key, path.join(heldDir(key), n), `its session was suspended and has ended: ${why}`);
+    ended.push({ name, why });
+  }
+  if (ended.length) dropLogCache();
+  return ended;
+}
+// A held park ruling (parkMessage: "Park: …" and its cause's marker) whose park was lifted, or
+// replaced by another, before the suspended session woke: let go, so an unparked session isn't
+// woken to park for nothing. The number let go.
+const PARK_RULING_HELD = /\] Park: .* \[((?:fleet|park|let-go):[^\]\s]+)\]$/;
+function dropLiftedParkRulings(name, launch) {
+  const mode = launch[0] === 'worker' ? ticketMode(tickets().get(name)) : sessionMode(name);
+  const now = ['park', 'let-go'].includes(mode) ? currentCause(name)?.marker ?? null : null;
+  const key = suspendedHeldKey(name);
+  let dropped = 0;
+  for (const n of heldFiles(heldDir(key))) {
+    const f = path.join(heldDir(key), n);
+    let line = '';
+    try { line = String(readJson(f)?.line ?? ''); } catch {}
+    const m = PARK_RULING_HELD.exec(line);
+    if (m && m[1] !== now && dropHeld(key, f, 'the park it carried was lifted before the session woke')) dropped += 1;
+  }
+  return dropped;
+}
+// The kit's own sessions as accounts-tick launches them: a planner by its plan-<feature> window, a
+// worker by its ticket.
+const kitLaunchOf = (name) => (name.startsWith('plan-') ? ['planner', name.slice('plan-'.length)] : tickets().has(name) ? ['worker', name] : null);
+// A suspended session's held line that has waited this long without a wake is a finding
+// (suspended-not-woken), as is any refused resume at once: nothing else would bring it back.
+const SUSPENDED_WAKE_LATE_MS = 30 * 60 * 1000;
 // makeSession --replace-agent: the pane's process becomes a shell in the worktree. respawn-pane -k
 // only sends SIGHUP, so the process and its direct children (the agent, under the pane's shell) are
 // noted first, and any still alive a moment later get a SIGTERM. Only those pids.
@@ -25924,6 +26616,11 @@ function machineMemory() {
 const GiB = (b) => (b / 1073741824).toFixed(1);
 const MEMORY_CEILING_DEFAULT = 0.8;
 const memoryCeilingProblem = (v) => (typeof v === 'number' && v >= 0.5 && v <= 0.95 ? null : `settings.machine_memory_ceiling is ${JSON.stringify(v) ?? String(v)}: it is the share of the machine's memory at which new workers stop starting, a number from 0.5 to 0.95 (default ${MEMORY_CEILING_DEFAULT}); until it is, ${MEMORY_CEILING_DEFAULT} applies`);
+// suspend_idle_minutes: null is off; else a whole number of minutes, an hour at least. Not less: an
+// agent's own timer (a wake-up it set for itself; Claude Code's is an hour at most) leaves nothing
+// on its pane and no process, so only a pane silent for longer is surely waiting on someone else.
+const SUSPEND_IDLE_MIN = 60, SUSPEND_IDLE_MAX = 1440;
+const suspendIdleProblem = (v) => (v === null || (Number.isInteger(v) && v >= SUSPEND_IDLE_MIN && v <= SUSPEND_IDLE_MAX) ? null : `settings.suspend_idle_minutes is ${JSON.stringify(v) ?? String(v)}: it is the minutes a waiting worker or planner sits at its prompt before it is suspended, a whole number from ${SUSPEND_IDLE_MIN} to ${SUSPEND_IDLE_MAX}, or null for never (the default); until it is, nothing is suspended`);
 // , 11.0 GB of it page cache: said wherever the kit counts the cache, so a number over the ceiling
 // on a quiet box reads as the cache it is
 const cacheWords = (m) => (m?.cache !== undefined ? `, ${GiB(m.cache)} GB of it page cache` : '');
@@ -28833,7 +29530,9 @@ async function machineStatus() {
     const idle = sup === 'up' && state === 'ready' && ['run', 'drain'].includes(hello.fleet?.mode) ? supervisorIdleMinutes(root) : null;
     if (idle !== null) flagged.push(`attention: ${n} supervisor idle, not ticking for ${idle}m`);
     const sib = siblingOf(root, roots);
-    out(`${n} sup=${sup} fleet=${hello.fleet?.mode ?? '?'}${partlyHeld(hello.fleet)} kit=${kit} inbox=${hello.inbox ?? '?'} missing=${missing.join(',') || '-'} tools=${tools}${behind}${p ? ` pane=${p} state=${state}` : ''} dash=${dash} wt=${wt} new-questions=${q} new-knowledge=${ks ? ks.length : '?'}${sib ? ` sibling-of=${path.basename(sib)}` : ''}`);
+    // its overdue built-in duties (hello's duties): retro:7d,research:12d, - for none, ? from a kit too old to say
+    const duties = Array.isArray(hello.duties) ? hello.duties.map((d) => `${/^[\w.-]{1,32}$/.test(String(d?.name)) ? d.name : '?'}:${Number.isSafeInteger(d?.overdue_days) ? d.overdue_days : '?'}d`).join(',') || '-' : '?';
+    out(`${n} sup=${sup} fleet=${hello.fleet?.mode ?? '?'}${partlyHeld(hello.fleet)} kit=${kit} inbox=${hello.inbox ?? '?'} missing=${missing.join(',') || '-'} tools=${tools}${behind}${p ? ` pane=${p} state=${state}` : ''} dash=${dash} wt=${wt} new-questions=${q} new-knowledge=${ks ? ks.length : '?'} duties=${duties}${sib ? ` sibling-of=${path.basename(sib)}` : ''}`);
   }
   // every agent's pane (never the owner's shell, never read): those stuck, and those that moved since the last reading
   const panes = (sh('tmux', ['list-panes', '-a', '-F', '#{pane_id}\t#{window_name}\t#{pane_current_command}\t#{session_name}']) ?? '').split('\n').filter(Boolean).map((l) => l.split('\t'));
@@ -29099,6 +29798,41 @@ function cmdAccountsTick() {
     if (state.memory_held && state.memory_held !== before?.memory_held) out(`${plural(state.memory_held, 'gone session')} wait${state.memory_held === 1 ? 's' : ''} for room to relaunch: ${said.words}`);
   }
   if (!responderLooked && state.relaunched.length) responderBack();
+  // Suspended sessions with a line held for them (suspend_idle_minutes), with or without the
+  // setting now: up to 3 a tick, as wakeVerdict allows (none at or over the memory ceiling, as the
+  // relaunch above; a park ruling always). On an account with no room one would only stop at its
+  // limit: it waits, its line still held. A refused resume is kept (wake_refused) until one goes
+  // through, and is a finding (suspended-not-woken).
+  // first, a suspended session that can never be resumed (suspendedPastResume) is ended, and the
+  // lines held for it let go, each said in the log, where its recipient reads it
+  try { for (const { name, why } of endPastResume()) out(`ended ${name}: it was suspended and ${why}, so nothing can resume it; any line held for it is let go (the log has it)`); } catch (e) { warn(`suspended sessions past resuming: ${e?.message ?? e}`); }
+  const woken = [];
+  const refusedBefore = before?.wake_refused && typeof before.wake_refused === 'object' ? before.wake_refused : {};
+  state.wake_refused = {};
+  state.wake_waiting = 0;
+  // on an account with no room nothing is woken, a park ruling's wake included: it would stop at its
+  // limit on its first turn. What was refused stays said
+  if (state.active_no_room) for (const [k, v] of Object.entries(refusedBefore)) if (typeof v === 'string') state.wake_refused[k] = v;
+  if (!state.active_no_room) {
+    const settings = loadSettings();
+    for (const { name, launch } of suspendedToWake(launchOf)) {
+      // a park ruling whose park was lifted meanwhile is not what wakes it
+      if (dropLiftedParkRulings(name, launch) && !heldPending(suspendedHeldKey(name))) continue;
+      const v = wakeVerdict(name, launch, settings);
+      const report = {};
+      const did = v.wait ? null : wakeSuspended(name, launch, budget(3, tries && tries < 3 && hasWorktreeSetup(name, launch) ? RESTART_CHILD_MS : RESTART_MIN_MS), v.force, report);
+      if (v.wait) state.wake_waiting += 1;
+      if (did === 'gave-up') state.restart_gave_up.push(name);
+      else if (did === 'slot-held') state.slot_held += 1;
+      else if (did && did !== 'left') tries += 1;
+      if (did === 'failed') state.wake_refused[name] = report.why;
+      else if (!['woken', 'left'].includes(did) && typeof refusedBefore[name] === 'string') state.wake_refused[name] = refusedBefore[name];
+      if (did === 'woken') { woken.push(name); out(`resumed ${name}: it was suspended and a line is held for it${v.force ? ', the park ruling its hold sent it (--force)' : ''}`); }
+    }
+    if (state.wake_waiting && state.wake_waiting !== before?.wake_waiting) out(`${plural(state.wake_waiting, 'suspended session')} with a line held wait${state.wake_waiting === 1 ? 's' : ''} to be resumed`);
+  }
+  // then the idle ones go; a failure here never stops the tick's own record
+  try { for (const name of suspendIdleSessions(launchOf, held)) out(`suspended ${name}: idle at its prompt past suspend_idle_minutes`); } catch (e) { warn(`suspend idle sessions: ${e?.message ?? e}`); }
   // since when any has waited, kept while some still do, so the wait is a finding, never silent
   if (state.slot_held) state.slot_held_since = (before?.slot_held && before.slot_held_since) || state.at;
   if (state.slot_held && state.slot_held !== before?.slot_held) out(`${plural(state.slot_held, 'gone session')} wait${state.slot_held === 1 ? 's' : ''} for a setup slot`);
@@ -29110,7 +29844,7 @@ function cmdAccountsTick() {
   // tick just restarted, whose agent is still coming up
   const session = tmuxSession();
   const supKey = (() => { const { target } = resolvePane(supervisorTarget()); return target ? paneKey(target) : null; })();
-  flushAllHeld([...(supervisorRestarted && supKey ? [supKey] : []), ...[...state.resumed.filter((n) => !(n === 'supervisor' && continued.has(n))), ...state.relaunched].map((n) => `${session}:${n}`)]);
+  flushAllHeld([...(supervisorRestarted && supKey ? [supKey] : []), ...[...state.resumed.filter((n) => !(n === 'supervisor' && continued.has(n))), ...state.relaunched, ...woken].map((n) => `${session}:${n}`)]);
   // an idle responder with turns queued for it is told so, once a minute (kit-104); a failure here
   // never stops the tick's own record
   try { nudgeResponder(); } catch (e) { warn(`responder nudge: ${e?.message ?? e}`); }
@@ -32339,10 +33073,13 @@ function writeOwnerCursor(c) {
   fs.writeFileSync(tmp, `${JSON.stringify(c)}\n`);
   fs.renameSync(tmp, ownerCursorFile());
 }
+// A turn's typed_at stamp (cmdThread's deliver): an owner line the kit writes as it types the turn,
+// which says nothing new, so it is never unread and never wakes a wait; the turn itself does.
+const typedStamp = (l) => l.type === 'turn' && l.op === 'set';
 function ownerLinesUnread() {
   const floor = ownerFloor();
   const acked = new Set(ownerCursor()?.acked ?? []);
-  return readLog().lines.filter((l) => l.by === 'owner' && typeof l.at === 'string' && typeof l.id === 'string' && l.at > floor && !acked.has(ownerLineKey(l))).sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.id < b.id ? -1 : 1));
+  return readLog().lines.filter((l) => l.by === 'owner' && !typedStamp(l) && typeof l.at === 'string' && typeof l.id === 'string' && l.at > floor && !acked.has(ownerLineKey(l))).sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.id < b.id ? -1 : 1));
 }
 const unreadWhat = (l) => {
   const text = [l.answer, l.text, l.verdict, l.note, l.outcome, l.status].find((x) => typeof x === 'string' && x);
@@ -32549,6 +33286,7 @@ const heldWords = (why, whose) => `recorded and held: ${{
   'held-queued': `${whose} terminal asks nothing now, but lines held for it earlier go first and it is not showing its input box yet. It is typed, in order, at the next look`,
   'held-floor': 'the owner is typing a line in that terminal, and typing now would join it. It is typed once they send or clear their line',
   'held-busy': 'another writer has been typing into that terminal for 10 s. It is typed, in order, at the next look',
+  'held-suspended': `${whose} session is suspended (it sat idle past suspend_idle_minutes, so its agent was ended to free memory). The next accounts-tick resumes it on its own conversation, and this is typed once its input box shows`,
 }[why]}`;
 // paste: the paths of files the owner dropped with it, pasted after the line (typeNow)
 function nudgeSupervisor(line, paste = null) {
@@ -32702,13 +33440,14 @@ function cmdSend() {
   if (from === 'owner' && kind !== 'info') die('the owner sends info messages; answers go through answer <qid>, rulings come from the supervisor');
   if (['ruling', 'answer'].includes(kind) && from !== 'supervisor') die(`only the supervisor sends ${kind} messages`);
   const sha = flagStr('sha') ?? (kind === 'merge-request' ? cwdGit(['rev-parse', 'HEAD']) : null);
-  const re = flagStr('re') ?? null;
+  let re = flagStr('re') ?? null;
   // responder-1: a reply's re closes what it names in every reader of open messages, so the
   // responder's never carries one (integrity refuses the line too; this says so before it is built)
   if (re && from === 'responder') die('the responder replies to no message (re): a reply would close what it names; send info, or hand the thread over with --kind handoff --thread <t-id>');
   // kit-109: a ticket or planner writer hands over a thread bound to it, and only the supervisor's
   // re closes a handoff (handledMessages), so a session's re naming one is refused before it is written
   const session = ['ticket', 'planner'].includes(writerClass(from));
+  if (re) re = knownMessageId(re, from);
   if (re && session && logGet(re)?.type === 'message' && logGet(re).kind === 'handoff') die('a handoff stays open until the supervisor answers it in its thread; say more there with thread reply, or send another handoff');
   if (kind === 'handoff') {
     if (!(from === 'responder' || session) || to !== 'supervisor') die('a handoff is the responder\'s: the responder hands threads to the supervisor (send supervisor "…" --kind handoff --thread <t-id>, run as the responder)');
@@ -32719,8 +33458,27 @@ function cmdSend() {
     if (t.status === 'resolved') die(`${thread} is resolved: the owner closed it, so a handoff on it could never be answered there; ask the owner to reopen it, or send --kind info`);
     if (session && boundWriter(t.subject) !== from) die("this thread isn't about your work; hand over only in a thread about your ticket or plan");
   }
-  if (re && logGet(re)?.type !== 'message') warn(`--re ${re} matches no logged message`);
   out(sendLine({ to, kind, text, re, sha, from, ticket: flagStr('ticket') ?? (from === 'owner' ? null : currentTicketId()), thread }).id);
+}
+// The message a --re names, by its whole id. A reply closes only the id it cites exactly
+// (handledMessages), so an id that names no message (cut short, mistyped) would log a reply that
+// closes nothing, and the message it meant stays open as unanswered. A prefix of exactly one
+// message's id is taken as that id, and said; anything else is refused, naming the nearest.
+function knownMessageId(re, from) {
+  if (logGet(re)?.type === 'message') return re;
+  const msgs = logObjects('message');
+  const hits = msgs.filter((m) => m.id.startsWith(re));
+  if (hits.length === 1) {
+    warn(`--re ${re} is short for ${hits[0].id}: replying to that`);
+    return hits[0].id;
+  }
+  const list = (xs) => xs.map((m) => `${m.id} (${m.kind} from ${m.created_by} to ${m.to})`).join('; ');
+  if (hits.length > 1) die(`--re ${re} names no message and starts ${hits.length} message ids: ${list(hits.slice(0, 5))}${hits.length > 5 ? '; …' : ''}. Give the whole id`);
+  // nearest: the longest shared start, messages to the sender first, newest first
+  const common = (a) => { let i = 0; while (i < a.length && i < re.length && a[i] === re[i]) i++; return i; };
+  const near = msgs.map((m) => ({ m, n: common(m.id), mine: m.to === from })).filter((x) => x.n > 2)
+    .sort((a, b) => b.n - a.n || b.mine - a.mine || b.m.created_at.localeCompare(a.m.created_at)).slice(0, 3).map((x) => x.m);
+  die(`--re ${re} names no logged message, so the reply would close nothing${near.length ? `; nearest: ${list(near)}` : ''}. \`messages --open\` lists what is waiting on you`);
 }
 // Log one message and type it into the recipient's pane. The log is the record; the pane is
 // delivery. A recipient whose pane is gone catches up with `messages`.
@@ -32737,7 +33495,10 @@ function sendLine({ to, kind, text, re = null, sha = null, from, ticket = null, 
   // thread only on a handoff's line, so every other message's line is as before
   const line = appendLog({ type: 'message', to, kind, text, re, sha, ticket: ticket ?? (tickets().has(to) ? to : null), ...(thread ? { thread } : {}) }, from);
   const said = `[devteam ${kind} ${line.id} from ${from}${re ? ` re ${re}` : ''}${sha ? ` @ ${sha}` : ''}] ${text}`;
-  const typed = problem ? false : typeInto(exact, said);
+  let typed = problem ? false : typeInto(exact, said);
+  // a suspended session's line is held for its window, and the hold is what wakes it (accounts-tick);
+  // asked only once no pane took the line, so a suspend that closed the window a moment ago is seen too
+  if (!typed && to !== 'supervisor' && holdForSuspended(to, said)) typed = 'held-suspended';
   if (report) Object.assign(report, { typed, line: said });
   if (!typed) warn(`${line.id} recorded but not delivered to "${to}": ${problem ?? `could not type into ${exact}`}; it shows in their \`messages\``);
   else if (typed !== true) warn(`${line.id} ${heldWords(typed, to === 'supervisor' ? "the supervisor's" : `${to}'s`)}`);
@@ -33048,9 +33809,11 @@ function removeWorkerWorktree(id) {
     out(`removed ${wt} (a worktree of ${R.name})`);
   }
   R.gitOrDie(['worktree', 'prune'], R.root);
-  if (!launched) return out(`pruned ${R.name}'s worktree list`);
+  // its sessions' scratch, once its window is closed; a process still in it keeps it, for prune-scratch
+  const scratch = () => { const gone = dropSessionScratch(id); return gone.length ? `; its session scratch removed (${gone.join(', ')})` : ''; };
+  if (!launched) return out(`pruned ${R.name}'s worktree list${scratch()}`);
   const end = endSession('worker', id, 'its worktree removed', { open });
-  out(`pruned ${R.name}'s worktree list; ${end.closed ? 'its window is closed' : end.already ? 'it was already ended' : 'it had no window'}`);
+  out(`pruned ${R.name}'s worktree list; ${end.closed ? 'its window is closed' : end.already ? 'it was already ended' : 'it had no window'}${scratch()}`);
 }
 // When a session was last ended: the newest worker-slots act by the supervisor whose what is
 // "ended <role> <name>" (alone or followed by ": <why>"), as ms, or -Infinity; with wantAct, { at, act }.
@@ -33138,7 +33901,8 @@ const tidyQuietMs = () => { const v = Number(process.env.DEVTEAM_WORKTREE_QUIET_
 // resolved; null when it can't be said (tmux or the process table didn't answer), and then nothing goes.
 function busyDirs({ processes = true } = {}) {
   const dirs = new Set();
-  const add = (p) => { if (p && p.startsWith('/')) { dirs.add(p); dirs.add(realPath(p)); } };
+  // a process still in a folder since removed reads as "<path> (deleted)": it is in that path still
+  const add = (p) => { p = p?.replace(/ \(deleted\)$/, ''); if (p && p.startsWith('/')) { dirs.add(p); dirs.add(realPath(p)); } };
   const t = spawnSync('tmux', ['list-panes', '-a', '-F', '#{pane_start_path}\t#{pane_current_path}'], { encoding: 'utf8', timeout: TMUX_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] });
   if (t.error?.code !== 'ENOENT') {
     if (t.status === 0) for (const l of t.stdout.split('\n')) l.split('\t').forEach(add);
@@ -33166,6 +33930,70 @@ function worktreeRecords(R) {
     recs.push({ path: realPath(at), head: field('HEAD')?.slice(5) ?? null, branch: field('branch')?.slice(7) ?? null, detached: !!field('detached'), locked: !!field('locked') });
   }
   return recs;
+}
+// Claude Code keeps each session's scratch (its scratchpad, background tasks' output) outside the
+// checkout, at <tmp>/claude-<uid>/<the session's folder, each character not a letter or digit as ->/,
+// tmp being os.tmpdir() as it is for Claude Code. Removing a worktree left that folder behind, and
+// clones and builds made there filled the disk until a fleet stopped. Only for Claude Code (another
+// harness keeps its own), and only that one folder directly under claude-<uid>: never anything else.
+const CLAUDE_KEY_MAX = 200; // past this Claude Code shortens the name and adds a hash, so it can't be matched
+const claudeHarness = () => { const s = loadSettings(); return [s.agent_command, s.resume_command].some((c) => /^claude(\s|$)/.test(c ?? '')); };
+const claudeScratchRoot = () => (typeof process.getuid === 'function' ? path.join(os.tmpdir(), `claude-${process.getuid()}`) : null);
+const claudeScratchKey = (dir) => { const k = dir.replace(/[^a-zA-Z0-9]/g, '-'); return k.length <= CLAUDE_KEY_MAX ? k : null; };
+// The worktree .worktrees/<name> as a session's folder may have named it: home's path as written and resolved.
+const worktreeSessionPaths = (name) => [...new Set([mainRoot, realPath(mainRoot)].map((r) => path.join(r, '.worktrees', name)))];
+// Is any busy folder (busyDirs) one of these paths or inside one? Not knowing (null) is yes.
+const busyIn = (busy, paths) => !busy || paths.some((p) => [...busy].some((d) => within(p, d)));
+// The scratch folder named exactly k under claude-<uid>, when it is a real folder there (no link), else null.
+function claudeScratchDir(k) {
+  const root = claudeScratchRoot();
+  if (!root || !k || !/^-[A-Za-z0-9-]+$/.test(k)) return null;
+  const rs = fs.lstatSync(root, { throwIfNoEntry: false });
+  if (!rs?.isDirectory() || rs.isSymbolicLink()) return null;
+  const dir = path.join(root, k);
+  const st = fs.lstatSync(dir, { throwIfNoEntry: false });
+  return st?.isDirectory() && !st.isSymbolicLink() && path.dirname(dir) === root ? dir : null;
+}
+// After .worktrees/<name> is removed: its sessions' scratch goes too, unless a pane or process is
+// still in that path (busy: busyDirs() as the caller read it, else read now). The folders removed.
+function dropSessionScratch(name, busy) {
+  if (!claudeHarness()) return [];
+  const paths = worktreeSessionPaths(name);
+  if (paths.some((p) => fs.existsSync(p))) return [];
+  const dirs = [...new Set(paths.map((p) => claudeScratchDir(claudeScratchKey(p))).filter(Boolean))];
+  if (!dirs.length || busyIn(busy === undefined ? busyDirs() : busy, paths)) return [];
+  const gone = [];
+  for (const d of dirs) { try { fs.rmSync(d, { recursive: true, force: true }); gone.push(d); } catch {} }
+  return gone;
+}
+// prune-scratch [--dry-run]: supervisor; the backlog from before worktree removals took their scratch
+// with them. Each scratch folder of a session in a worktree of home's .worktrees/ (or a folder inside
+// one) whose worktree is gone, and that no pane or process is in, is removed; --dry-run lists them.
+// A worktree there now keeps every folder its name could start (kit-100 keeps kit-100-sub, not kit-1000).
+function cmdPruneScratch() {
+  supervisorOnly('prune-scratch');
+  const dry = !!flags['dry-run'];
+  if (!claudeHarness()) return out('prune-scratch: the agent harness is not Claude Code, whose scratch this is; nothing to do');
+  const root = claudeScratchRoot();
+  const rs = root && fs.lstatSync(root, { throwIfNoEntry: false });
+  if (!rs?.isDirectory() || rs.isSymbolicLink()) return out(`no Claude Code scratch at ${root ?? 'claude-<uid> (no uid here)'}`);
+  const prefixes = [...new Set([mainRoot, realPath(mainRoot)].map((r) => `${claudeScratchKey(path.join(r, '.worktrees'))}-`))];
+  let names = [];
+  try { names = fs.readdirSync(path.join(mainRoot, '.worktrees')); } catch {}
+  const live = names.flatMap(worktreeSessionPaths).map(claudeScratchKey).filter(Boolean);
+  const busy = busyDirs();
+  if (!busy) return out("prune-scratch: tmux or the process table didn't answer, so nothing was removed; run it again");
+  // a process in that path, or in a folder inside it (the main checkout's own keeps nothing)
+  const busyKeys = [...busy].map(claudeScratchKey).filter(Boolean);
+  const dead = fs.readdirSync(root).sort().filter((k) => k.length <= CLAUDE_KEY_MAX && prefixes.some((p) => k.startsWith(p) && k.length > p.length)
+    && !live.some((l) => k === l || k.startsWith(`${l}-`)) && !busyKeys.some((b) => b === k || b.startsWith(`${k}-`)) && claudeScratchDir(k));
+  if (!dead.length) return out(`no scratch of removed worktrees under ${root}`);
+  const gone = [];
+  for (const k of dead) {
+    if (dry) { out(`would remove ${path.join(root, k)}`); continue; }
+    try { fs.rmSync(path.join(root, k), { recursive: true, force: true }); gone.push(k); out(`removed ${path.join(root, k)}`); } catch (e) { warn(`couldn't remove ${path.join(root, k)}: ${e.code ?? e.message}`); }
+  }
+  out(dry ? `--dry-run: ${dead.length} scratch folder(s) of removed worktrees, nothing removed` : `removed ${gone.length} scratch folder(s) of removed worktrees`);
 }
 // Was this exact commit merged (merge's act names the sha it verified and landed)?
 const mergedAtSha = (branch, sha) => logObjects('act').some((a) => String(a.what ?? '').startsWith(`merged ${branch} at ${sha}`));
@@ -33271,6 +34099,8 @@ function tidyFinishedWorktrees() {
       continue;
     }
     if (tickets().has(name) || name.startsWith('plan-')) stopPreviewsOf(name, { keepRecords: false });
+    // nothing is in it (busy, read above), so its sessions' scratch goes with it
+    dropSessionScratch(name, busy);
     appendLog({ type: 'act', class: 'worker-slots', what: `removed worktree .worktrees/${name}${R.name === 'home' ? '' : ` (a worktree of ${R.name})`}: ${why}`, refs: [tickets().has(name) ? name : branch ?? name], reversible: true }, 'supervisor');
     removed.push(name);
   }
@@ -33995,9 +34825,12 @@ function fleetStatus() {
       pushed: !!remote && (!local || local === remote), local, remote,
       clean: !dirty.length, uncommitted: dirty.slice(0, 20),
       handoff: !!handoffAt && (!cause || Date.parse(handoffAt) >= Date.parse(cause.at) - 60000), handoff_path: x.handoff, handoff_at: handoffAt,
+      // suspended (suspend_idle_minutes): not parked, and not running either until a line wakes it
+      ...(!(phase?.to === 'parked') && sessionSuspended(x.name) ? { suspended: true } : {}),
     };
+    const asleep = r.suspended ? ': it is suspended, and accounts-tick wakes it to obey the park ruling sent to it (goal park-sessions --all sends one)' : '';
     r.problems = [
-      !r.parked && (fm === 'drain' ? `still running (phase ${r.phase ?? 'none'}): a drain finishes in-flight work; wait for it to merge, or fleet park to stop it now` : `not parked (phase ${r.phase ?? 'none'})`),
+      !r.parked && (fm === 'drain' ? `still running (phase ${r.phase ?? 'none'}${r.suspended ? ', suspended' : ''}): a drain finishes in-flight work; wait for it to merge, or fleet park to stop it now` : `not parked (phase ${r.phase ?? 'none'})${asleep}`),
       !remote ? `${x.branch} is not on origin: push it` : !r.pushed && `${x.branch} here (${local.slice(0, 12)}) is not what origin has (${remote.slice(0, 12)}): push it`,
       !r.clean && `${dirty.length} uncommitted change(s) in its worktree`,
       r.parked && !r.handoff && (handoffAt ? 'its handoff on origin is older than the park that stopped it' : `no handoff commit on origin/${x.branch} (devteam.mjs handoff in its worktree)`),
@@ -34132,7 +34965,7 @@ function fleetStatus() {
   out(fm ? `${fm === 'park' ? 'parked' : 'draining'}${since ? ` since ${since}` : ''} (${r.fleet.op ?? 'every goal held one by one'}${r.fleet.host ? `, on ${r.fleet.host}` : ''})${r.fleet.reason ? `: ${r.fleet.reason}` : ''}` : 'neither parked nor drained');
   out(host.words);
   out(`\nsessions:${sessions.length ? '' : ' none'}`);
-  for (const x of sessions) out(x.readable === false ? `  ${x.name.padEnd(28)} ${x.parked ? 'parked' : `NOT PARKED (${x.phase ?? '-'})`}  ${x.repo}: NO CHECKOUT HERE` : `  ${x.name.padEnd(28)} ${x.parked ? 'parked' : fm === 'drain' ? `STILL RUNNING (${x.phase ?? '-'})` : `NOT PARKED (${x.phase ?? '-'})`}  ${x.pushed ? 'pushed' : 'NOT PUSHED'}  ${x.clean ? 'clean' : 'UNCOMMITTED'}  ${x.handoff ? 'handoff' : 'NO HANDOFF'}${x.repo ? `  (${x.repo})` : ''}`);
+  for (const x of sessions) out(x.readable === false ? `  ${x.name.padEnd(28)} ${x.parked ? 'parked' : `NOT PARKED (${x.phase ?? '-'})`}  ${x.repo}: NO CHECKOUT HERE` : `  ${x.name.padEnd(28)} ${x.parked ? 'parked' : fm === 'drain' ? `STILL RUNNING (${x.phase ?? '-'}${x.suspended ? ', suspended' : ''})` : `NOT PARKED (${x.phase ?? '-'}${x.suspended ? ', suspended' : ''})`}  ${x.pushed ? 'pushed' : 'NOT PUSHED'}  ${x.clean ? 'clean' : 'UNCOMMITTED'}  ${x.handoff ? 'handoff' : 'NO HANDOFF'}${x.repo ? `  (${x.repo})` : ''}`);
   if (repoLinks.length) { out('\nrepos:'); for (const x of repos) out(`  ${x.id.padEnd(28)} ${x.remote} at ${x.path}  ${x.readable ? 'found' : x.found ? 'WRONG CHECKOUT' : 'MISSING'}`); }
   out(`\nlog: ${unlanded.length ? `not landed (${unlanded.map((u) => u.file).join(', ')}): run log-sync, then merge --chore log` : `on ${s.main_branch}`}${leftBehind ? " (the log's own merge act stays behind; git keeps the merge)" : ''}`);
   out(`spend: ${spendOthers.length ? `not yet observed for ${spendOthers.map((x) => `${x.who} $${x.usd}`).join(', ')}` : 'observed up to now'}${supUsd ? `; the supervisor's own $${supUsd} since its last observe-spend` : ''}`);
@@ -36059,7 +36892,7 @@ function packagePin(kitDir, tag, { sync = null } = {}) {
 //    m-20261129-222112453), or an ack.
 // It reads only the log and main's settings, as package pin and merge read package_source
 // (settingsAt(mainRef()), a local git read): no npm, no network.
-function packagePinFindings(add, now = Date.now(), settings = (() => { const m = mainRef(); return (m && settingsAt(m, { orNull: true })) || {}; })()) {
+function packagePinFindings(add, now = Date.now(), settings = (() => { const m = mainRef(); return (m && settingsAt(m, { orNull: true })) || { ...SETTINGS_DEFAULTS }; })()) {
   const latest = new Map();
   let pinned = null, check = null;
   const written = new Map(), checks = new Map();
@@ -37396,6 +38229,28 @@ const recurringLock = Object.freeze({
   heldWords: (l) => (l && !l.bad ? `a runner holds the lock: pid ${l.pid} since ${l.start} (${Array.isArray(l.checks) ? l.checks.join(', ') : ''})` : `a runner holds the lock (${recurringLock.file()} reads as no lock the kit wrote)`),
 });
 
+// A kit command in the background of a shell that exits at once (under setsid where the machine has
+// it, so the child has a session of its own), output appended to logFile. spawnSync reaps the shell
+// and init the child, so wait, whose loop blocks in Atomics.wait and never reaps a child, holds no
+// zombie. True when the shell ran: the child's own failures are in logFile.
+function startDetached(self, args, logFile) {
+  fs.mkdirSync(path.dirname(logFile), { recursive: true });
+  fs.closeSync(fs.openSync(logFile, 'a'));
+  // its last 64 KB kept, so what children say there never grows without end (final-1b F3)
+  try {
+    const size = fs.statSync(logFile).size;
+    if (size > 65536) {
+      const buf = Buffer.alloc(65536);
+      const fd = fs.openSync(logFile, 'r');
+      try { fs.readSync(fd, buf, 0, 65536, size - 65536); } finally { fs.closeSync(fd); }
+      const nl = buf.indexOf(10);
+      fs.writeFileSync(logFile, nl >= 0 ? buf.subarray(nl + 1) : buf);
+    }
+  } catch {}
+  const script = 'log="$1"; shift; if command -v setsid >/dev/null 2>&1; then setsid "$@" </dev/null >>"$log" 2>&1 & else "$@" </dev/null >>"$log" 2>&1 & fi';
+  const r = spawnSync('sh', ['-c', script, 'sh', logFile, process.execPath, self, ...args], { cwd: mainRoot, env: process.env, timeout: 10000, stdio: 'ignore' });
+  return r.status === 0;
+}
 // Main's recurring checks, when each is due (recurringNextSlot over its landings and its results in
 // the log), and the runner that runs the due ones: each in an unseeded detached checkout of main, in
 // its own process group under timeout_s, judged by its fail rule, its output scrubbed, one
@@ -37602,30 +38457,11 @@ const recurringRunDue = Object.freeze({
     const files = fs.readdirSync(dir).filter((f) => f.endsWith('.txt')).map((f) => { try { return [f, fs.statSync(path.join(dir, f)).mtimeMs]; } catch { return [f, 0]; } }).sort((a, b) => b[1] - a[1]);
     for (const [f] of files.slice(recurringRunDue.TAILS)) try { fs.unlinkSync(path.join(dir, f)); } catch {}
   },
-  // Start `recurring run --due` for wait: in the background of a shell that exits at once (under
-  // setsid where the machine has it, so the runner has a session of its own), output appended to
-  // run/recurring/runner.log. spawnSync reaps the shell and init the runner, so wait, whose loop
-  // blocks in Atomics.wait and never reaps a child, holds no zombie; whether a runner is running is
-  // read from the lock alone. True when the shell ran: the runner's own failures are in runner.log.
+  // Start `recurring run --due` for wait, detached (startDetached), output appended to
+  // run/recurring/runner.log; whether a runner is running is read from the lock alone. True when
+  // the shell ran: the runner's own failures are in runner.log.
   start(self) {
-    const dir = runPath('recurring');
-    const logFile = path.join(dir, 'runner.log');
-    fs.mkdirSync(dir, { recursive: true });
-    fs.closeSync(fs.openSync(logFile, 'a'));
-    // its last 64 KB kept, so what runners say there never grows without end (final-1b F3)
-    try {
-      const size = fs.statSync(logFile).size;
-      if (size > 65536) {
-        const buf = Buffer.alloc(65536);
-        const fd = fs.openSync(logFile, 'r');
-        try { fs.readSync(fd, buf, 0, 65536, size - 65536); } finally { fs.closeSync(fd); }
-        const nl = buf.indexOf(10);
-        fs.writeFileSync(logFile, nl >= 0 ? buf.subarray(nl + 1) : buf);
-      }
-    } catch {}
-    const script = 'if command -v setsid >/dev/null 2>&1; then setsid "$0" "$1" recurring run --due </dev/null >>"$2" 2>&1 & else "$0" "$1" recurring run --due </dev/null >>"$2" 2>&1 & fi';
-    const r = spawnSync('sh', ['-c', script, process.execPath, self, logFile], { cwd: mainRoot, env: process.env, timeout: 10000, stdio: 'ignore' });
-    return r.status === 0;
+    return startDetached(self, ['recurring', 'run', '--due'], path.join(runPath('recurring'), 'runner.log'));
   },
   // a SIGTERM or SIGINT mid-check kills its group, removes its checkout and releases the lock
   onSignals(me) {
@@ -37936,23 +38772,31 @@ const recurringChores = Object.freeze({
     const s = recurringNextSlot(landings, runs.map((r) => ({ slot: r.slot, at: Math.min(Date.parse(r.start), Date.parse(r.at ?? r.start)) })), nowMs);
     return s ? { open, due: !open && s.due, slot: s.slot, next: s.next } : null;
   },
-  // one chore's state now: { runs, open (the started run not finished, or null), due, slot, next, overdue,
-  // stuck, held, state: started | due | overdue | held | never | passing }, or null when it has no schedule
+  // one chore's state now: { runs, open (the started run not finished, or null), due, slot, due_since, next,
+  // overdue, stuck, held, state: started | due | overdue | held | never | passing }, or null when it has no
+  // schedule
   state(name, entry, { nowMs = Date.now(), forge = false, mode = goalMode(upkeepOrVirtual()) } = {}) {
     const RC = recurringChores;
     const runs = RC.runs(name, { nowMs, forge });
-    const s = RC.schedule(recurringRunDue.landings(name, entry, mainRef()), runs, nowMs);
+    const landings = recurringRunDue.landings(name, entry, mainRef());
+    const s = RC.schedule(landings, runs, nowMs);
     if (!s) return null;
     const { open } = s;
     const graceMs = RC.grace(entry) * DAY;
     const held = mode !== 'run';
     const { due } = s;
-    const overdue = due && nowMs - Date.parse(s.slot) > graceMs;
+    // due_since: the first slot it missed, the slot due when its last run finished. An anchored chore's
+    // missed slots are one, due for the latest, so its slot alone never read more than a period late:
+    // a daily chore missed for days stayed recurring-due, never overdue
+    const lastMs = runs.length ? Math.max(...runs.map((r) => Date.parse(r.at ?? r.start)).filter(Number.isFinite)) : 0;
+    const first = due ? RC.schedule(landings, runs, Number.isFinite(lastMs) ? lastMs : 0) : null;
+    const dueSince = first && Date.parse(first.slot) < Date.parse(s.slot) ? first.slot : s.slot;
+    const overdue = due && nowMs - Date.parse(dueSince) > graceMs;
     // stuck grace_days after its start, or at once while its start is more than SKEW_MS ahead (kit-785 R1)
     const startMs = open ? Date.parse(open.start) : NaN;
     const stuck = !!open && (nowMs - startMs > graceMs || startMs - nowMs > RC.SKEW_MS);
     const state = open ? 'started' : due ? (held ? 'held' : overdue ? 'overdue' : 'due') : runs.length ? 'passing' : 'never';
-    return { runs, open, due, slot: s.slot, next: s.next, overdue, stuck, held, mode, state };
+    return { runs, open, due, slot: s.slot, due_since: dueSince, next: s.next, overdue, stuck, held, mode, state };
   },
   // the started line: as the supervisor, detector recurring, for the slot it was due for
   logStart(name, slot, ref, how) {
@@ -37973,6 +38817,72 @@ const recurringChores = Object.freeze({
   },
 });
 
+// A research spike (supervisor.md §9 Find) is a spike ticket named <component>-<NN>-research-<topic>,
+// its own component first: a feature's spike is planned work, and counting it as research would let a
+// busy fleet never research at all.
+const isResearchSpike = (t) => {
+  const id = String(t?.id ?? ''), c = String(t?.component ?? '');
+  return t?.kind === 'spike' && c !== '' && id.startsWith(`${c}-`) && /^\d{2,}-research(-|$)/.test(id.slice(c.length + 1));
+};
+// A duty's state from when it came or comes due: ok before, due on its first day, overdue after, by
+// whole days. Nothing forces these duties yet, so the state is what lets the owner and the operator
+// see one starving on a busy fleet. A duty with no due rule in code has no state (null).
+function dutyState(nextDue, nowMs = Date.now()) {
+  const at = nextDue ? Date.parse(nextDue) : NaN;
+  if (!Number.isFinite(at)) return { state: null, overdue_days: null };
+  const days = nowMs < at ? 0 : Math.floor((nowMs - at) / DAY);
+  return { state: nowMs < at ? 'ok' : days >= 1 ? 'overdue' : 'due', overdue_days: days };
+}
+// Upkeep's built-in duties (the Built in table, `duties`, hello's overdue line), every time ISO to the
+// second. next_at is the last run plus the interval, as before; next_due is when it is due: for the
+// retro, retroDue's due_since (a feature finished since the last one makes it due sooner), and for a
+// duty never run, the interval after work started (the first phase line), as retroDue counts it.
+// timed: only the duties with a due rule (retro, research), for hello, which runs every 30 s.
+function builtinDuties({ timed = false } = {}) {
+  const sec = (t) => (t === null || t === undefined || t === '' ? null : recurringFailures.isoSec(t));
+  const s = loadSettings();
+  const plus = (at, ms) => (at ? sec(Date.parse(at) + ms) : null);
+  const first = logObjects('phase').map((p) => p.created_at).filter(Boolean).sort()[0] ?? null;
+  const rd = retroDue();
+  const retroAt = sec(rd.last?.at);
+  const retroEvery = s.retro_every_days * DAY;
+  const retroDueAt = rd.due ? sec(rd.due_since) : plus(retroAt ?? first, retroEvery);
+  const spikes = logObjects('ticket').filter(isResearchSpike).map((t) => mergedAt(t.id)).filter((t) => t !== null && t !== undefined).map((t) => (typeof t === 'number' ? t : Date.parse(t))).filter(Number.isFinite);
+  const researchAt = spikes.length ? sec(Math.max(...spikes)) : null;
+  const researchEvery = s.research_every_days * DAY;
+  const researchDueAt = plus(researchAt ?? first, researchEvery);
+  const rows = [
+    { name: 'retro', every: `${s.retro_every_days}d`, last_at: retroAt, next_at: plus(retroAt, retroEvery), next_due: retroDueAt, ...dutyState(retroDueAt), note: 'A look back at what the team did since the last one.', setting: 'retro_every_days' },
+    { name: 'research', every: `${s.research_every_days}d`, last_at: researchAt, next_at: plus(researchAt, researchEvery), next_due: researchDueAt, ...dutyState(researchDueAt), note: 'A spike on new tools and practice.', setting: 'research_every_days' },
+  ];
+  if (timed) return rows;
+  const syncs = logObjects('act').filter((a) => a.class === 'merge-chore' && a.created_by === 'supervisor' && /^chore-devteam-sync-/.test(String(a.refs?.[0] ?? ''))).sort(byTime);
+  const sensorsAt = sensorStatus().map((m) => m.last_at).filter(Boolean).sort().at(-1) ?? null;
+  // a kit sync is due only when a release is out, and sensors run on every wait cycle: no due rule here
+  return [
+    ...rows,
+    { name: 'kit-sync', every: `${s.upstream_check_hours}h`, last_at: sec(syncs.at(-1)?.created_at), next_at: null, next_due: null, ...dutyState(null), note: `Adopts each new devteam release; you check for one every ${s.upstream_check_hours} hours.`, setting: 'upstream_check_hours' },
+    { name: 'sensors', every: 'each cycle', last_at: sec(sensorsAt), next_at: null, next_due: null, ...dutyState(null), note: 'Production signals, read on every wait cycle.', setting: null },
+  ];
+}
+// The overdue duties, [{ name, overdue_days }], for hello (its duties, which box-status shows, and a
+// line in its pulse's attention for the hub's card): none while Upkeep is drained or parked, which
+// holds them on purpose. Never in hello's alert: that is the hub's "!" and a push to the owner's
+// devices, and the day count would push again every day for the supervisor's own work. Worked out
+// once a process: cmdHello reads it twice.
+const overdueDuties = (() => {
+  let memo;
+  return () => (memo ??= goalMode(upkeepOrVirtual()) !== 'run' ? [] : builtinDuties({ timed: true }).filter((d) => d.state === 'overdue').map((d) => ({ name: d.name, overdue_days: d.overdue_days })));
+})();
+// them in one short line for the hub's card: "Overdue: retro 7 days, research 12 days", or null
+const overdueLine = (ds) => (ds.length ? `Overdue: ${ds.map((d) => `${d.name} ${plural(d.overdue_days, 'day')}`).join(', ')}` : null);
+// duties [--json]: the built-in duties with their state, for any role (the operator's included)
+function cmdDuties() {
+  const rows = builtinDuties();
+  if (flags.json) return json({ duties: rows, upkeep: goalMode(upkeepOrVirtual()) });
+  for (const d of rows) out(`${d.name.padEnd(9)} every ${d.every.padEnd(10)} last ${d.last_at ?? 'never'}  ${d.state ? `due ${d.next_due}  ${d.state === 'overdue' ? `overdue ${plural(d.overdue_days, 'day')}` : d.state}` : 'no due rule'}`);
+}
+
 // The dashboard's upkeep.recurring (kit-168), in test/fixtures/recurring/dashboard.json's shape: main's
 // checks with their state, then main's chores (kit-164), and the built-in schedules. Proposals come with
 // kit-165, signals with kit-175. Every time is ISO to the second.
@@ -37992,19 +38902,7 @@ function recurringDashboard() {
       next_at: sec(next), ticket: st.fixTicket, registered: reg ? { qid: reg.qid, at: sec(reg.at) } : null, signals: [],
     };
   });
-  const s = loadSettings();
-  const plus = (at, ms) => (at ? sec(Date.parse(at) + ms) : null);
-  const retroAt = sec(lastRetro()?.created_at);
-  const spikes = logObjects('ticket').filter((t) => t.kind === 'spike').map((t) => mergedAt(t.id)).filter((t) => t !== null && t !== undefined).map((t) => (typeof t === 'number' ? t : Date.parse(t))).filter(Number.isFinite);
-  const researchAt = spikes.length ? sec(Math.max(...spikes)) : null;
-  const syncs = logObjects('act').filter((a) => a.class === 'merge-chore' && a.created_by === 'supervisor' && /^chore-devteam-sync-/.test(String(a.refs?.[0] ?? ''))).sort(byTime);
-  const sensorsAt = sensorStatus().map((m) => m.last_at).filter(Boolean).sort().at(-1) ?? null;
-  const builtin = [
-    { name: 'retro', every: `${s.retro_every_days}d`, last_at: retroAt, next_at: plus(retroAt, s.retro_every_days * 86400000), note: 'A look back at what the team did since the last one.', setting: 'retro_every_days' },
-    { name: 'research', every: `${s.research_every_days}d`, last_at: researchAt, next_at: plus(researchAt, s.research_every_days * 86400000), note: 'A spike on new tools and practice.', setting: 'research_every_days' },
-    { name: 'kit-sync', every: `${s.upstream_check_hours}h`, last_at: sec(syncs.at(-1)?.created_at), next_at: null, note: `Adopts each new devteam release; you check for one every ${s.upstream_check_hours} hours.`, setting: 'upstream_check_hours' },
-    { name: 'sensors', every: 'each cycle', last_at: sec(sensorsAt), next_at: null, note: 'Production signals, read on every wait cycle.', setting: null },
-  ];
+  const builtin = builtinDuties();
   const mode = goalMode(upkeepOrVirtual());
   const lc = recurringChores.list();
   for (const { name, entry } of lc.chores) {
@@ -40098,7 +40996,8 @@ async function cmdSensor() {
 // It wakes on a new open message to the supervisor, any new line from the owner (an answer, a goal
 // decision, an ack, a message), a new high finding (a worker that stopped on an API error sends no
 // message), or the tick coming due. A high finding open when it starts returns at once if no wait
-// has woken on it in standing_high_hours: act on it, or ack it (supervisor.md §3).
+// has woken on it in standing_high_hours: act on it, or ack it (supervisor.md §3). A message or handoff
+// still open wakes it again every owed_message_minutes, said as "still owed", until it is settled.
 // Harness-agnostic: a blocking command, run in the
 // background where the harness can be woken by a finished command.
 // How long wait lets one kit child (messages, metrics) run before it is killed, so a hung child
@@ -40149,7 +41048,8 @@ function cmdWait() {
   // What arrived since the last wait woke the supervisor counts as new, though it is already in the
   // first snapshot: a worker's message that lands during the tick (or while metrics runs, which on a
   // long log takes a while) would otherwise wait out the whole next tick. A message the supervisor
-  // leaves open wakes it once, not every time.
+  // leaves open wakes it once as new, not every time; past owed_message_minutes it comes back as
+  // still owed (owed, below).
   const sinceFile = path.join(runDir, 'wait-since');
   // A failed metrics run wakes the supervisor at most once a tick for each kind of failure: the kind
   // last reported and when are kept here, and the same kind again within the tick (a repeat, or a
@@ -40213,7 +41113,7 @@ function cmdWait() {
     lastSnapAt = at;
     const key = logKey();
     let now;
-    if (last && last.key === key) now = { owner: last.owner, msgs: last.msgs };
+    if (last && last.key === key) now = { owner: last.owner, msgs: last.msgs, msgsKnown: true };
     else {
       // main's copy of the log as it is now: a wait can outlast many moves of main (and the old fold
       // is let go before the new one is built)
@@ -40223,7 +41123,7 @@ function cmdWait() {
       // first owner turn at or after it is (kit-104): those are the responder's, and an overdue one
       // comes back as responder-overdue. A thread line read before its turn is written wakes once.
       const { lines: all, objects } = readLog();
-      const ls = all.filter((l) => l.by === 'owner');
+      const ls = all.filter((l) => l.by === 'owner' && !typedStamp(l));
       const turnsOf = new Map();
       for (const l of ls) if (l.type === 'turn' && typeof l.thread === 'string') (turnsOf.get(l.thread) ?? turnsOf.set(l.thread, []).get(l.thread)).push(l);
       for (const us of turnsOf.values()) us.sort((a, b) => String(a.at).localeCompare(String(b.at)));
@@ -40235,9 +41135,9 @@ function cmdWait() {
       const owner = ls.filter((l) => !responders(l) && !noted(l)).map((l) => ({ k: l.id, at: Date.parse(l.at) }));
       lastObjects = objects;
       const got = sub(['messages', '--open', '--to', 'supervisor', '--json']);
-      const msgs = (got ?? []).map((m) => ({ k: `${m.id} [${m.kind}] from ${m.created_by}: ${String(m.text).slice(0, 160)}`, at: Date.parse(m.created_at) }));
+      const msgs = (got ?? []).map((m) => ({ k: `${m.id} [${m.kind}] from ${m.created_by}: ${String(m.text).slice(0, 160)}`, at: Date.parse(m.created_at), id: m.id, kind: m.kind, from: m.created_by }));
       last = got ? { key, owner, msgs } : null;
-      now = { owner, msgs };
+      now = { owner, msgs, msgsKnown: !!got };
     }
     // a metrics run that failed is not "no high findings": it is reported, at startup or mid-wait
     const m = sub(['metrics', '--json']);
@@ -40253,6 +41153,8 @@ function cmdWait() {
     now.high = hs.map((f) => `${f.kind} ${f.subject}: ${f.detail}`);
     // each line's key in run/wait-high: its kind and whole subject (a subject may hold ": ")
     now.highKey = new Map(hs.map((f) => [`${f.kind} ${f.subject}: ${f.detail}`, `${f.kind} ${f.subject}`]));
+    // the open messages whose unanswered-message finding is set aside (ack): not owed while the ack holds
+    now.setAside = new Set((m?.acknowledged ?? []).filter((f) => f.kind === 'unanswered-message').map((f) => f.subject));
     if (trace) {
       const r = readLog.reads ?? 0;
       try { fs.appendFileSync(trace, `${JSON.stringify({ cycle: cycle++, at, children: started.splice(0), log_reads: r - reads, peeked: [...new Set(peeked.splice(0))], key, rss: process.memoryUsage().rss })}\n`); } catch {}
@@ -40286,6 +41188,32 @@ function cmdWait() {
       if (!recurringRunDue.start(self)) recurWarn('the runner did not start (run/recurring/runner.log)');
     } catch (e) { recurWarn(`the runner did not start: ${e?.message ?? e}`); }
   };
+  // The retro draft (retroAutoDraft): `retro --auto` started detached at most once a tick across
+  // waits (run/retro-draft/started-at; an attempt that failed counts, so a broken start isn't
+  // retried every call), and only while a retro is due: read from the fold the snapshot just made,
+  // so a quiet cycle still starts only metrics and folds nothing (kit-594's budget). The child
+  // decides the rest (a hold, a draft in hand); what it did goes to run/retro-draft/draft.log, and
+  // the draft reaches the supervisor as an open chore, never by waking it.
+  const retroStamp = path.join(RETRO_DRAFT_DIR, 'started-at');
+  const tickMs = (Number(loadSettings().tick_minutes) || 15) * 60000;
+  // the last draft's line, when it failed (a death, or a push origin refused), told once a wait on
+  // stderr: draft.log alone reaches no one
+  let retroWarned = false;
+  const retroDraftDue = () => {
+    try {
+      if (!retroWarned) {
+        const last = (readText(path.join(RETRO_DRAFT_DIR, 'draft.log')) ?? '').trim().split('\n').pop() ?? '';
+        if (/^devteam: |the push failed/.test(last)) process.stderr.write(`devteam: the kit's retro draft failed: ${last.replace(/^devteam: /, '')} (run/retro-draft/draft.log; the next tick tries again)\n`);
+        retroWarned = true;
+      }
+      if (Date.now() - (Number(readText(retroStamp)) || 0) < tickMs) return;
+      fs.mkdirSync(RETRO_DRAFT_DIR, { recursive: true });
+      fs.writeFileSync(retroStamp, `${Date.now()}\n`);
+      if (!retroDue().due) return;
+      if (trace) started.push(['retro', '--auto']);
+      startDetached(self, ['retro', '--auto'], path.join(RETRO_DRAFT_DIR, 'draft.log'));
+    } catch {}
+  };
   // the heartbeat while the supervisor waits: at most every HOST_REFRESH_MS, so a long quiet wait
   // keeps its claim fresh, and another machine live on this repo ends the wait
   const hostBeat = () => { if (hostState().refused || !(Date.now() - (Number(hostState().checked) || 0) < HOST_REFRESH_MS)) { const hc = hostCheck(); if (hc.refused) hostRefusedWhileRunning(hc); } };
@@ -40294,6 +41222,7 @@ function cmdWait() {
   reads = readLog.reads ?? 0;
   const first = snap();
   recur(first.key);
+  retroDraftDue();
   const late = (xs) => (since ? xs.filter((x) => x.at > since && !said.has(x.k)) : []);
   // A high finding wakes the supervisor when a wait first sees it (a move newly stalled is one: its
   // move-stalled is a finding of its own), then at most every standing_high_hours while it stays
@@ -40322,6 +41251,33 @@ function cmdWait() {
     woke = next;
     return told;
   };
+  // An open message or handoff to the supervisor wakes it again once it is owed_message_minutes old and
+  // no wait has named it in that time (cause: one set aside in a busy hour stayed open for days, as a
+  // message wakes once and a medium unanswered-message wakes nothing), said as "still owed" apart from
+  // the findings, until a reply citing it, its landing or the supervisor's turn in its thread settles
+  // it (messages --open leaves those out, settledByLanding). An ack of its unanswered-message finding
+  // quiets it while the ack holds; 0 turns it off. Kept in run/wait-owed by id, when each was last
+  // named (as new too); after a messages read that worked, an entry for one no longer open goes, and
+  // one dated ahead of the clock wakes. From the snapshot's messages and metrics: no child of its own.
+  const owedFile = runPath('wait-owed');
+  const owedMs = moveSetting('owed_message_minutes') * 60000;
+  let named = {};
+  try { const j = JSON.parse(readText(owedFile) ?? '{}'); if (j && typeof j === 'object' && !Array.isArray(j)) named = j; } catch {}
+  const ageWords = (ms) => (ms < 2 * 3600000 ? `${Math.round(ms / 60000)} min` : `${Math.round(ms / 3600000)} h`);
+  // the snapshot's owed messages, marked as named, with the ids its report names as new (marked too)
+  const owed = (shot, shown = []) => {
+    if (!owedMs) return [];
+    const at = Date.now();
+    const nameRecent = (id) => { const age = at - (Number(named[id]) || 0); return age >= 0 && age < owedMs; };
+    const due = shot.msgs.filter((x) => at - x.at >= owedMs && !nameRecent(x.id) && !shown.includes(x.id) && !shot.setAside?.has(x.id));
+    const open = new Set(shot.msgs.map((x) => x.id));
+    const next = {};
+    for (const [k, t] of Object.entries(named)) if (!shot.msgsKnown || open.has(k)) next[k] = t;
+    for (const id of [...shown, ...due.map((x) => x.id)]) next[id] = at;
+    if (JSON.stringify(next) !== JSON.stringify(named)) { try { fs.mkdirSync(runDir, { recursive: true }); fs.writeFileSync(owedFile, `${JSON.stringify(next)}\n`); } catch {} }
+    named = next;
+    return due.map((x) => `still owed: ${x.id}, ${ageWords(at - x.at)} (${x.kind} from ${x.from}; reply with --re ${x.id}, or ack unanswered-message ${x.id} --reason "…")`);
+  };
   const base = { owner: first.owner.filter((x) => !late(first.owner).includes(x)).map((x) => x.k), msgs: first.msgs.filter((x) => !late(first.msgs).includes(x)).map((x) => x.k), high: firstAlerts.length ? first.high : surface(first) };
   // the owner's new lines, and a pointer to the threads when one of them is a thread or a turn
   const ownerSaid = (ks) => `${ks.length} new line(s) from the owner: ${ks.slice(-5).join(', ')} (questions --all, history --tail 20${ks.some((k) => /^[tu]-/.test(k)) ? '; a thread: thread list --waiting' : ''})`;
@@ -40346,9 +41302,11 @@ function cmdWait() {
   if (firstAlerts.length) return report('production needs you (sensor status; supervisor.md, Monitoring):', firstAlerts);
   const lateMsgs = late(first.msgs).map((x) => `message ${x.k}`);
   const lateOwner = late(first.owner).map((x) => x.k);
-  if (metricsFailed(first, [...lateMsgs, ...(lateOwner.length ? [ownerSaid(lateOwner)] : [])])) return;
-  if (base.high.length) { markSpent(first, base.high); return report('high findings are open; act on each, or ack it with a reason (ack <kind> <subject> --reason "…"):', base.high); }
-  if (lateMsgs.length || lateOwner.length) return report('something needs you:', [...lateMsgs, ...(lateOwner.length ? [ownerSaid(lateOwner)] : [])]);
+  const firstOwed = owed(first, late(first.msgs).map((x) => x.id));
+  if (metricsFailed(first, [...lateMsgs, ...(lateOwner.length ? [ownerSaid(lateOwner)] : []), ...firstOwed])) return;
+  // the new messages and the owed ones go with the findings: this report moves wait-since past them
+  if (base.high.length) { markSpent(first, base.high); return report('high findings are open; act on each, or ack it with a reason (ack <kind> <subject> --reason "…"):', [...base.high, ...lateMsgs, ...firstOwed]); }
+  if (lateMsgs.length || lateOwner.length || firstOwed.length) return report('something needs you:', [...lateMsgs, ...(lateOwner.length ? [ownerSaid(lateOwner)] : []), ...firstOwed]);
   // Between snapshots, every WAIT_PEEK_MS: a stat of the owner's and the supervisor's run/log files
   // (where the owner's lines, and the threads the supervisor starts, are written), and only the
   // bytes past what the last snapshot's key (taken before its read) or the last look saw, parsed as
@@ -40431,11 +41389,13 @@ function cmdWait() {
     const now = snap();
     seenFrom(now.key);
     recur(now.key);
+    retroDraftDue();
     const keys = { ...now, owner: now.owner.map((x) => x.k), msgs: now.msgs.map((x) => x.k), high: surface(now) };
     const fresh = (k) => keys[k].filter((x) => !base[k].includes(x));
     const said = [...fresh('msgs').map((x) => `message ${x}`), ...(fresh('owner').length ? [ownerSaid(fresh('owner'))] : [])];
-    if (metricsFailed(now, said)) return;
-    const lines = [...said, ...fresh('high').map((x) => `finding ${x}`)];
+    const still = owed(now, now.msgs.filter((x) => !base.msgs.includes(x.k)).map((x) => x.id));
+    if (metricsFailed(now, [...said, ...still])) return;
+    const lines = [...said, ...fresh('high').map((x) => `finding ${x}`), ...still];
     if (lines.length) { markSpent(now, lines); return report('something needs you:', lines); }
   }
   if (lastFail && !lastFail.ended) return report(`metrics still failing (${lastFail.why}): the tick is due; look at why (devteam.mjs metrics --json)`, []);
@@ -40670,6 +41630,8 @@ function helloPulse() {
     silent.length ? `${silent.length} worker${silent.length === 1 ? ' has' : 's have'} been silent for over an hour` : null,
     incidents ? `${incidents} open production incident${incidents === 1 ? '' : 's'}` : null,
     unattendedLine(readUnattended()),
+    (() => { const d = readReplySlow(); return d ? `Replies to you are slower than their budget: ${d}` : null; })(),
+    overdueLine(overdueDuties()),
     mode === 'drain' ? 'Draining: workers finish what they have, nothing new starts' : null,
     onHold && mode !== 'park' ? `${onHold} open ticket${onHold === 1 ? ' is' : 's are'} on hold with ${onHold === 1 ? 'its' : 'their'} goal` : null,
   ].filter(Boolean);
@@ -40687,7 +41649,7 @@ function cmdHello() {
   const workers = ourWindows(tmuxSession()).length;
   // --pane: whether the supervisor has a pane the kit can type into, for the dashboard's 10 s run of
   // this (its threads' "hasn't replied yet"), so the dashboard's own process never asks tmux itself
-  const r = { devteam: 1, root: fs.realpathSync(mainRoot), name: s.project ?? path.basename(mainRoot), kit: flags['no-kit'] ? null : kitVersion(), inbox, threads: threadCounts(), fleet: { mode: fleetMode() ?? 'run', workers, goals: goalModeCounts(), moving: movingFleet() }, ...(helloAlert() ? { alert: helloAlert() } : {}), ...(boxAlert() ? { box_alert: boxAlert() } : {}), pulse: helloPulse(), unattended: readUnattended(), ...(flags.pane ? { supervisor_pane: !resolvePane(supervisorTarget()).problem } : {}) };
+  const r = { devteam: 1, root: fs.realpathSync(mainRoot), name: s.project ?? path.basename(mainRoot), kit: flags['no-kit'] ? null : kitVersion(), inbox, threads: threadCounts(), fleet: { mode: fleetMode() ?? 'run', workers, goals: goalModeCounts(), moving: movingFleet() }, ...(helloAlert() ? { alert: helloAlert() } : {}), ...(boxAlert() ? { box_alert: boxAlert() } : {}), pulse: helloPulse(), unattended: readUnattended(), duties: overdueDuties(), ...(flags.pane ? { supervisor_pane: !resolvePane(supervisorTarget()).problem } : {}) };
   // and what its terminal is asking, if anything: the dashboard's card, and the hub's Overview
   if (flags.pane) {
     const a = supervisorAsk();
@@ -44725,11 +45687,11 @@ const bashOkHook = () => [{ matcher: 'Bash', hooks: [{ type: 'command', command:
 // A Claude Code policy file for one session, passed with --settings: the owner's worker deny rules,
 // naming the main branch of the repo it works in. A worker or planner also gets the Stop hook
 // (stop-ok); the responder doesn't. Its path.
-function claudePolicy(name, s, mb, { stopHook = false } = {}) {
+function claudePolicy(name, s, mb, { stopHook = false, fastMode = false } = {}) {
   const policy = path.join(runDir, 'agent', `${name}-claude.json`);
   fs.mkdirSync(path.dirname(policy), { recursive: true });
   const hooks = { PreToolUse: bashOkHook(), ...(stopHook ? { Stop: [{ hooks: [{ type: 'command', command: `node '${path.join(mainRoot, 'docs', 'devteam', 'scripts', 'devteam.mjs')}' stop-ok` }] }] } : {}) };
-  fs.writeFileSync(policy, `${JSON.stringify({ permissions: { deny: deniedFor(s.worker_denied_commands, mb).map((c) => `Bash(${c})`) }, hooks }, null, 2)}\n`);
+  fs.writeFileSync(policy, `${JSON.stringify({ permissions: { deny: deniedFor(s.worker_denied_commands, mb).map((c) => `Bash(${c})`) }, hooks, ...(fastMode ? { fastMode: true } : {}) }, null, 2)}\n`);
   return policy;
 }
 // The supervisor's: only the Stop hook (stop-ok), which sends an ask of the owner that names no Inbox
@@ -45140,7 +46102,8 @@ function cmdResponder() {
   // the owner's settings as origin's main has them: unset or blank responder_command means agent_command
   const { sha, settings: owned } = responderMain(s);
   const rc = owned.responder_command;
-  let cmd = typeof rc === 'string' && rc.trim() ? rc : owned.agent_command;
+  const ownCommand = typeof rc === 'string' && rc.trim();
+  let cmd = ownCommand ? rc : owned.agent_command;
   // its worktree, detached at that commit, moved there at each start. One that isn't its own is
   // refused before any git runs in it, and so is any local change (a refresh would keep what git
   // doesn't have to overwrite); ignored files, which git would keep too, are removed (final-1 F3).
@@ -45196,7 +46159,10 @@ function cmdResponder() {
       else if (!w.there && !tmux(['new-window', '-d', '-t', `=${session}`, '-n', RESPONDER_NAME, '-c', wt])) refuse(`could not open ${w.shown}`);
       const type = (line) => { if (!typeNow(w.target, line)) refuse(`could not type into ${w.shown}; responder --resume starts it`); };
       type(`export DEVTEAM_HOME=${shq(mainRoot)} DEVTEAM_RUN=${shq(runDir)} DEVTEAM_ROLE='responder'`);
-      if (/^claude(\s|$)/.test(cmd)) cmd = cmd.replace(/^claude/, `claude --settings '${claudePolicy(RESPONDER_NAME, owned, mb)}'`);
+      // the agent command runs in Claude Code's fast mode (fastMode in its settings file): replies to
+      // the owner are latency-bound, and fast mode is the same model at a higher speed, so the reply
+      // keeps the agent's quality. The owner's own responder_command is run as given, never sped up.
+      if (/^claude(\s|$)/.test(cmd)) cmd = cmd.replace(/^claude/, `claude --settings '${claudePolicy(RESPONDER_NAME, owned, mb, { fastMode: !ownCommand })}'`);
       // a ticket or feature from the tmux server's environment is never the responder's: env -u, which works in any shell
       type(`env -u DEVTEAM_TICKET -u DEVTEAM_FEATURE ${sessionMarkerPrefix(session)}${cmd} ${shq(promptPointer(promptFile))}`);
       writeJsonAtomic(RESPONDER_STATE_FILE, { started: nowIso() });
@@ -45385,7 +46351,8 @@ const HELP_SESSIONS = `Sessions (worker.md)
   phase <to> [--task t] [--note n] [--usd x --in n --out n]   phase change or liveness ping; phase supervisor --usd x
   gate <name> [--junit f] -- <cmd…>   run a gate and record it   |   gate --all: every settings gate here
   send <to> "<text>" [--kind k] [--re m-…] [--sha s] [--owner] | send supervisor "<text>" --kind handoff --thread <t-id> (the responder's) | messages [--open] [--to x] [--json]
-  stop-ok                         for a stop hook: refuses while the last commit is newer than the last phase line`;
+  stop-ok                         for a stop hook: refuses while the last commit is newer than the last phase line
+  prune-scratch [--dry-run]       supervisor: remove Claude Code's session scratch (<tmp>/claude-<uid>/…) of worktrees under .worktrees/ that are gone and nothing is in; --dry-run lists them`;
 const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   links [--json]                  the registry: home and each link, each repo's effective settings, the component lines and their coverage
   link add <id> --kind url --url u --title t [--for scope…] [--notes n] [--source id] | link set <id> <field> [--] <value> | link rm <id>   supervisor: a url link, written to settings.md and logged as registry-edit
@@ -45463,7 +46430,8 @@ const HELP_GOALS = `Goals and retros
   goal order <g-id> <g-id> …   owner: put the goals in order, 1..n; the goals left out keep their order after them (a line per goal named and per goal left out that moves, one goal-order act)
   goal order [<g-id> …] --approved <qid>   supervisor: apply an answered goal-change --order question, exactly the order it proposed
   goal reading <g-id> --run | --approved <qid> | --value n   a reading by the measure's source: --run runs a repo check on main or a prod check; --approved records an owner goal's yes from its answered goal-met question; --value only for a goal with no source, or the owner's own (--owner)
-  retro [--due | --print | close <date> --summary s --refs ids]
+  retro [--due | --print | --auto | close <date> --summary s --refs ids]
+  duties [--json]   Upkeep's built-in duties (retro, research, kit-sync, sensors): every, last run, next due, and state ok | due | overdue (by overdue_days); a research run is a merged spike whose slug starts research-; any role, the operator's included
   chore start <slug> [--what "…"] [--for <refs>] [--fresh] | chore adopt <slug> [--what "…"] [--for <refs>] | chore drop <slug> --reason "…" | chore pr <slug> --title t [--names-checked <word,…>]    a supervisor-written file (design, retro, architecture) and its PR; on a public or unknown repo it holds a self.md or exterior.md draft's unchecked names (capitalised words main's strategy.md and dependency files don't contain) until --names-checked names each, and an exterior.md naming an organisation or work main's strategy.md doesn't, which --names-checked never clears; chore start keeps an open branch's commits, refuses a dropped one unless --fresh, and records --what (the chore's title for the owner) and --for (the refs it serves); chore adopt records an existing branch; chore drop ends a chore and keeps its branch`;
 const HELP_RECURRING = `Jobs under Upkeep (supervisor.md, Recurring jobs)
   recurring list [--json]   main's jobs (project/recurring.json at main) in name order: kind, every, title, who registered each through an answered recurring-edit question (or not), the runs a day against the cap of 100, and the pending questions; a file on main that doesn't read prints its problem and exits 1. --json: { entries: [{ name, entry, runs_a_day, registered: { qid, at, by, act } | null, problems?: ["…"] }], runs_a_day, cap, pending: [{ qid, name, change, status }] }; problems is there only when an entry breaks the shape (validate says the same)
@@ -45475,7 +46443,7 @@ const HELP_RECURRING = `Jobs under Upkeep (supervisor.md, Recurring jobs)
   recurring ticket <name> --id <id> --touches <glob>… [--component <c>]   supervisor: a chores ticket to fix a failing check, cited by its add-ticket act (which clears recurring-failing); refused unless the check has failed fail_after runs in a row with no fix ticket
   recurring start <name>   supervisor: begin a due chore while Upkeep runs: yours opens .worktrees/chore-recurring-<name>-<yyyymmdd>, a worker's writes the chores ticket <component>-<NN>-recurring-<name>; logs a started run and prints the instructions headed with the approving question. It finishes when that chore PR or ticket merges
   recurring done <name> --nothing "<why>" | --abandoned "<why>"   supervisor: finish your started chore without a merge (--nothing removes its empty worktree); refused for a worker's chore, which ends only through its ticket (merged, or superseded)
-  metrics raises recurring-failing (a check failing fail_after runs in a row, no fix ticket), recurring-stale (not run in 3 intervals while wait runs), recurring-invalid (main's recurring.json doesn't read, breaks the shape, or is over the 100-runs-a-day cap), recurring-due and recurring-overdue (a chore due and not started, past its grace_days; neither raised while Upkeep is drained or parked) and recurring-stuck (a chore started grace_days ago and not finished); recurring run --due logs recurring-failed and recurring-recovered after each pass`;
+  metrics raises recurring-failing (a check failing fail_after runs in a row, no fix ticket), recurring-stale (not run in 3 intervals while wait runs), recurring-invalid (main's recurring.json doesn't read, breaks the shape, or is over the 100-runs-a-day cap), recurring-due and recurring-overdue (a chore due and not started, past its grace_days, high past twice them; neither raised while Upkeep is drained or parked) and recurring-stuck (a chore started grace_days ago and not finished); recurring run --due logs recurring-failed and recurring-recovered after each pass`;
 const HELP_LOG = `The log
   log [--type t] [--by w] [--id x] [--tail n] [--json] | log-check | log-sync [--dry-run] | history [<ticket-id>]
   record <id> [--json]   one record's stored fields, who created it and who set each field | peek <kind> <id> --json | --mermaid   what a dashboard sidepeek shows beyond the data: history, its kind's details and, for a record in the loop (observation, signal, lesson, problem, decision, act, learning), its lineage; --mermaid prints the lineage as Mermaid text
@@ -45502,7 +46470,7 @@ ${[HELP_SETUP, HELP_HOLDS, HELP_GRAPH, HELP_CHECKS, HELP_SESSIONS, HELP_DECIDE, 
 // recover, machine and operator-thread write, and are allowed by name below: bringing a supervisor
 // back, the machine's digest, word to a supervisor and alert, and its own replies to the owner are
 // what the operator's for (operator-thread holds each of its verbs to the owner or the operator).
-const OPERATOR_READS = new Set(['search', 'status', 'moves', 'ready', 'metrics', 'hello', 'settings', 'supervisor-session', 'prompt', 'validate', 'questions', 'next', 'unread', 'log', 'messages', 'knowledge', 'goal', 'goal list', 'goal show', 'fleet status', 'fleet host', 'trust', 'problem', 'sensor status', 'sensor series', 'peek', 'recurring list', 'recurring show']);
+const OPERATOR_READS = new Set(['search', 'status', 'moves', 'ready', 'metrics', 'hello', 'settings', 'supervisor-session', 'prompt', 'validate', 'questions', 'next', 'unread', 'log', 'messages', 'knowledge', 'goal', 'goal list', 'goal show', 'fleet status', 'fleet host', 'trust', 'problem', 'sensor status', 'sensor series', 'peek', 'recurring list', 'recurring show', 'duties']);
 const OPERATOR_SUBCOMMANDED = new Set(['fleet', 'goal', 'knowledge', 'problem', 'sensor', 'settings', 'unread', 'recurring']);
 /* commandGroups start */
 // The commands that read the whole project and change nothing: one answer per git question, and each
@@ -45519,7 +46487,7 @@ const COMMANDS_CHECKS = {
   'check-ticket': cmdCheckTicket, 'check-pr': cmdCheckPr, merge: cmdMerge, 'review-worktree': cmdReviewWorktree, package: cmdPackage,
 };
 const COMMANDS_SESSIONS = {
-  phase: cmdPhase, gate: cmdGate, send: cmdSend, messages: cmdMessages, 'stop-ok': cmdStopOk,
+  phase: cmdPhase, gate: cmdGate, send: cmdSend, messages: cmdMessages, 'stop-ok': cmdStopOk, 'prune-scratch': cmdPruneScratch,
 };
 const COMMANDS_DECIDE = {
   ask: cmdAsk, answer: cmdAnswer, unread: cmdUnread, thread: cmdThread, pane: cmdPane, 'owner-setting': cmdOwnerSetting, review: cmdReview, secret: cmdSecret, withdraw: cmdWithdraw, rate: cmdRate, next: cmdNext, questions: cmdQuestions, decide: cmdDecide, decisions: cmdDecisions, act: cmdAct, correct: cmdCorrect, repair: cmdRepair, trust: cmdTrust,
@@ -45528,7 +46496,7 @@ const COMMANDS_OBSERVE = {
   observe: cmdObserve, 'observe-link': cmdObserveLink, 'observe-metrics': cmdObserveMetrics, 'observe-spend': cmdObserveSpend, orient: cmdOrient, metrics: cmdMetrics, ack: cmdAck, timeline: cmdTimeline, governance: cmdGovernance, self: cmdSelf, exterior: cmdExterior, knowledge: cmdKnowledge, search: cmdSearch, problem: cmdProblem,
 };
 const COMMANDS_GOALS = {
-  goal: cmdGoal, retro: cmdRetro, chore: cmdChore,
+  goal: cmdGoal, retro: cmdRetro, chore: cmdChore, duties: cmdDuties,
 };
 const COMMANDS_LOG = {
   log: cmdLog, record: cmdRecord, peek: cmdPeek, sensor: cmdSensor, 'log-check': cmdLogCheck, remediate: cmdRemediate, 'accounts-tick': cmdAccountsTick, 'supervisor-session': cmdSupervisorSession, recover: cmdRecover, machine: cmdMachine, 'operator-thread': cmdOperatorThread, dispose: cmdDispose, 'log-sync': cmdLogSync, history: cmdHistory,

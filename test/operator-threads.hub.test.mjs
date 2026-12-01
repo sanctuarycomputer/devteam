@@ -225,7 +225,7 @@ test('the Overview in Chrome: the Threads dock, a pin on what it is about across
   assert.equal(await p.ev(`document.getElementById('tl-pinbtn').getAttribute('aria-pressed')`), 'false', 'Esc ends pin mode');
   await p.ev(`document.getElementById('tl-c-text').focus()`);
   await p.type('what is alpha doing?');
-  await p.key('Enter');
+  await p.key('Enter', 2); // Ctrl+Enter sends (kit-721)
   await page('the thread, its turn and its pin', `document.querySelectorAll('#tl-pins .tl-pin').length === 1 && String(TL.open).startsWith('ot-') && document.querySelector('.tl-turn.owner .tl-text')?.textContent === 'what is alpha doing?'`);
   const [th] = F.store();
   assert.deepEqual([th.title, th.subject], ['alpha', { kind: 'overview', root: fs.realpathSync(F.A), name: 'alpha', anchor: { selector: 'name', label: 'alpha' } }], 'anchored by the project\'s root and the part\'s name, never by where it was drawn');
@@ -255,7 +255,7 @@ test('the Overview in Chrome: the Threads dock, a pin on what it is about across
   // and the owner's next turn is typed into the operator's session
   await p.ev(`document.getElementById('tl-c-text').focus()`);
   await p.type('thanks');
-  await p.key('Enter');
+  await p.key('Enter', 2);
   await until(() => F.keys().includes('\r'), 'typed into the operator\'s pane');
   assert.ok(F.keys().startsWith(`[devteam operator thread ${id} from the owner, via the hub] thanks (`));
   await page('Sent', `document.getElementById('tl-c-state').textContent === 'Sent.'`);
@@ -287,7 +287,7 @@ test('the Overview in Chrome: the Threads dock, a pin on what it is about across
   await page('a draft about the headline', `!document.getElementById('tl-card').hidden && document.getElementById('tl-c-title').textContent === document.querySelector('[data-pin="headline"]').textContent && TL.draft?.subject?.root === null`);
   await p.ev(`document.getElementById('tl-c-text').focus()`);
   await p.type('all of it');
-  await p.key('Enter');
+  await p.key('Enter', 2);
   await page('two pins', `document.querySelectorAll('#tl-pins .tl-pin').length === 2`);
   await until(() => F.store().filter((l) => l.type === 'thread').length === 2, 'the second thread kept');
   await page('and read back', `TL.pend.length === 0 && TL.raw.length === 2`);

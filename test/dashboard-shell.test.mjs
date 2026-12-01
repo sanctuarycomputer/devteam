@@ -92,14 +92,14 @@ const S = load();
 const R = S.SHELL_ROUTES;
 
 test('shell.md says @3 and defines what the design lists', () => {
-  assert.match(SHELL_MD, /^Contract `dashboard-shell@3`\./m, 'shell.md is headed dashboard-shell@3');
+  assert.match(SHELL_MD, /^Contract `dashboard-shell@4`\./m, 'shell.md is headed dashboard-shell@4');
   assert.match(SHELL_MD, /^- \*\*@2\*\* \(`kit-267`\): /m, 'a @2 line in its History');
   assert.match(SHELL_MD, /^- \*\*@3\*\* \(`kit-611`\): /m, 'a @3 line in its History');
   // @3 (kit-611): the tab bar's panels and sub size, the terminal th values, a file peek's view, tab choices as history, §10 amended.
   // Read with the History section cut off, so a rule deleted from its section goes red even though the @3 line names it
   const body = SHELL_MD.split(/^## History$/m)[0];
   assert.ok(body.length < SHELL_MD.length, 'shell.md has a History section');
-  for (const n of ['aria-controls', 'aria-labelledby', 'role=tabpanel', "size: 'sub'", 'tabPanel', 'tabSelected', 'th=supervisor', 'th=shell', 'view=raw', "Every tab set's choice is a state key", 'it is a history entry', 'while a peek is open replaces the entry', 'history.state = { hub: 1, key }', 'only selects the tab', 'no `openAt`', "After a reload the marker isn't enough", '**`hub-route` still replaces**', "{ devteam: 'hub-visible', visible }", '**A file peek\'s view** is in its query', '`inbox`, `open`, `resolved`, `supervisor`, `shell`']) assert.ok(body.includes(n), `shell.md @3 says ${n} outside its History`);
+  for (const n of ['aria-controls', 'aria-labelledby', 'role=tabpanel', "size: 'sub'", 'tabPanel', 'tabSelected', 'th=supervisor', 'th=shell', 'view=raw', "Every tab set's choice is a state key", 'it is a history entry', 'while a peek is open replaces the entry', 'history.state = { hub: 1, key }', 'only selects the tab', 'no `openAt`', "After a reload the marker isn't enough", '**`hub-route` still replaces**', "{ devteam: 'hub-visible', visible }", '**A file peek\'s view** is in its query']) assert.ok(body.includes(n), `shell.md @3 says ${n} outside its History`);
   assert.match(SHELL_MD, /^## 10\. The hub frame$/m, 'a §10');
   // §6, §7, §8 and §10 name what the design's 'Contract dashboard-shell@2' section says
   for (const n of ['`p=q/<id>`', '`i`', '`u`', 'SHELL_ROUTES.peeks', 'peekHead', 'legacy: true', '`tree/<id>`', '`wt/<worktree>`', '`path`', '`route`', '`talk/<t-id>?u=<u-id>`', 'th=inbox&i=', 'URLSearchParams', 'artifactPathOk', 'reads its page from the head', '`hub-route`', '`hub-base`', '2,048', '`null`', 'postHead()', '`box: 2`', '#<key>/<head>', '`#overview?ot=<id>`', 'test/fixtures/hub-frame-fake.html', 'test/fixtures/dashboard-frame-fake.html', 'An empty value is a value']) assert.ok(SHELL_MD.includes(n), `shell.md says ${n}`);
@@ -580,7 +580,6 @@ test('@2 p of an unknown kind, or an artifact with a bad slug, is dropped', () =
 test('@2 i is kept only with th=inbox', () => {
   assert.deepEqual(plain2(S.parseHead('#board?th=open&i=q-1', R)), { page: 'board', state: { th: 'open' } });
   assert.deepEqual(plain2(S.parseHead('#board?i=q-1', R)), { page: 'board', state: {} });
-  assert.deepEqual(plain2(S.parseHead('#board?th=inbox&i=q-1', R)), { page: 'board', state: { th: 'inbox', i: 'q-1' } });
 });
 
 test("@2 an artifact's version: tree/<id> only with 40 or 64 lower-case hex, anything else but main and wt/<w> is main", () => {
@@ -885,4 +884,18 @@ test('the hub frame: hub-base on every load, the hub follows hub-route from its 
   await until(async () => (await p.ev("window.__log.filter((e) => e.why === 'load').length")) === 1 && (await p.ev("document.getElementById('f').contentWindow.location.hash")) === '#same', 'a same-origin hub has framed the dashboard fake and sent its base');
   await new Promise((r) => setTimeout(r, 300));
   assert.equal(await p.ev("document.getElementById('f').contentWindow.__bases.length"), 0, 'the dashboard fake keeps no hub-base from its own origin');
+});
+
+test('shell.md says @4 (kit-712): the side panel has two tabs, Inbox and Terminal, and th names the filter and the terminal', () => {
+  assert.match(SHELL_MD, /^Contract `dashboard-shell@4`\./m, 'shell.md is headed dashboard-shell@4');
+  assert.match(SHELL_MD, /^- \*\*@4\*\* \(`kit-712`\): /m, 'a @4 line in its History');
+  const body = SHELL_MD.split(/^## History$/m)[0];
+  for (const n of ['two tabs, Inbox and Terminal', '`inbox`, `questions`, `threads`, `resolved`, `supervisor`, `shell`', '`open` is read as `threads`', 'kept only with `th=inbox` or `th=questions`', 'its chat `t=<thread id>`', "an old `i` link opens the question's view", 'Each change of `th` is a history entry', 'The Inbox filter is a segmented control', "a `tabBar` of `size: 'sub'`"]) assert.ok(body.includes(n), `shell.md says ${n}`);
+});
+
+test('@4 i is kept with th=inbox or th=questions, and dropped with any other th', () => {
+  assert.deepEqual(plain2(S.parseHead('#board?th=questions&i=q-1', R)), { page: 'board', state: { th: 'questions', i: 'q-1' } });
+  assert.deepEqual(plain2(S.parseHead('#board?th=inbox&i=q-1', R)), { page: 'board', state: { th: 'inbox', i: 'q-1' } });
+  for (const th of ['threads', 'open', 'resolved', 'supervisor', 'shell']) assert.deepEqual(plain2(S.parseHead(`#board?th=${th}&i=q-1`, R)), { page: 'board', state: { th } }, th);
+  assert.equal(S.headFor(S.parseHead('#overview?th=questions&i=q-1', R)), '#overview?th=questions&i=q-1', 'it round-trips');
 });

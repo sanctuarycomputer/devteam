@@ -871,7 +871,7 @@ test('goal peek and Upkeep peek', { ...CHROME, timeout: 300000 }, async (t) => {
   // Why it matters: Wrong?, pick 2, a reason, Send: correct on the IMPACT DECISION's id (P15)
   await p.click(`[data-correct="${key}"]`);
   await soon(`!document.querySelector('[data-correct-form="${key}"]').hidden`, 'the correction form open');
-  await p.ev(`(() => { const s = document.querySelector('select[data-impact="${key}"]'); s.value = '2'; s.dispatchEvent(new Event('change', { bubbles: true })); const r = document.querySelector('input[data-reason="${key}"]'); r.focus(); r.value = 'only one admin pays'; r.dispatchEvent(new Event('input', { bubbles: true })); })(); void 0`);
+  await p.ev(`(() => { const s = document.querySelector('select[data-impact="${key}"]'); s.value = '2'; s.dispatchEvent(new Event('change', { bubbles: true })); const r = document.querySelector('textarea[data-reason="${key}"]'); r.focus(); r.value = 'only one admin pays'; r.dispatchEvent(new Event('input', { bubbles: true })); })(); void 0`);
   await p.click(`[data-correct-send="${key}"]`);
   await soon(`window.__posts.some((x) => x.url === '/api/correct')`, 'the correction posted');
   assert.deepEqual(await p.ev(`window.__posts.filter((x) => x.url === '/api/correct').map((x) => x.body)`), [{ id: dec, reason: 'only one admin pays', impact: 2 }], 'correct on g1\'s impact decision, with impact 2 and the reason');
@@ -920,7 +920,9 @@ test('a tab press before the hashchange acts on the head in force', { ...CHROME,
   later(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   const { root, env } = goalsFixture(base, 'th-sync');
   const { p, soon, go } = await openOn(later, root, env, { init: { data: DATA_PATCH(), hello: { pulse: pulseFixture() } } });
-  const TAB = (id) => `document.querySelector('#th-tabs [role="tab"][data-tab="${id}"]')`;
+  // kit-712 (dashboard-shell@4): Threads is a button of the Inbox filter (#th-pane .seg), which writes th=threads; the
+  // press is the same one, a click in the same task as the hash change
+  const TAB = (id) => `document.querySelector('#th-pane .seg [data-thf="${id}"]')`;
   await go('#goals?th=open');
   await soon(`TH.th === 'open' && !!${TAB('threads')} && JSON.parse(localStorage.getItem('devteam.threads.open') || 'null')?.th === 'open'`, 'the panel open on Threads, remembered');
   // a fresh entry (a nav link), then a press in the same task: the panel stays as remembered, never closed or forgotten
@@ -929,7 +931,8 @@ test('a tab press before the hashchange acts on the head in force', { ...CHROME,
   assert.equal(await p.ev(`JSON.parse(localStorage.getItem('devteam.threads.open') || 'null')?.th`), 'open', 'the remembered panel is kept');
   // thGo's own entry, then a press in the same task: the press acts on th=inbox, so Threads is a change
   await p.ev(`thGo({ th: 'inbox' }); ${TAB('threads')}.click(); void 0`);
-  await soon(`location.hash === '#overview?th=open' && TH.th === 'open'`, 'the press acted on the new head: back on Threads');
+  // kit-712: the filter's press writes th=threads (was th=open from the tab)
+  await soon(`location.hash === '#overview?th=threads' && TH.th === 'threads'`, 'the press acted on the new head: back on Threads');
 });
 
 test('the Next chip', { ...CHROME, timeout: 300000 }, async (t) => {

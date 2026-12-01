@@ -7,8 +7,10 @@ import { tlHide, tlPinMode, tlShowing } from '../threads-panel';
 import { threadsPanelState } from '../threads-panel/state';
 import { viewerState } from '../viewer/state';
 import { chipsGone, FILES_GONE } from './chips';
+import { secretRead } from './compound-box';
 import { showUpload, uploadClose, uploadRouted } from './image';
 import { addFiles, ATTACH, drawPills, dropOf } from './pills';
+import { onPop } from '../shell/pop';
 // `Loose` is `any`: events and elements as the listeners take them, untyped in index.html. A cast is a type only.
 type Loose = any;
 
@@ -28,6 +30,8 @@ export function bootAttachments() {
     if (!hasFiles(e)) return;
     // a file dropped anywhere is held, so the browser never opens it in place of the dashboard
     e.preventDefault();
+    const secret = e.target?.closest?.('.cbox[data-cb-secret]');
+    if (secret) { const file = e.dataTransfer.files?.[0]; if (file) secretRead(secret, file); return; }
     const b = dropOf(e);
     if (b && b.dataset.drop) addFiles(b.dataset.drop, [...(e.dataTransfer.files || [])]);
   });
@@ -80,6 +84,6 @@ export function bootAttachments() {
     if (tlShowing() || threadsPanelState.TL.pin || viewerState.TS.raised) { tlHide() as Loose; tsRaise(false) as Loose; if (threadsPanelState.TL.pin) tlPinMode(false) as Loose; return; }
     uploadClose();
   }, true);
-  window.addEventListener('popstate', uploadRouted, true);
+  onPop(uploadRouted);
   window.addEventListener('hashchange', uploadRouted, true);
 }

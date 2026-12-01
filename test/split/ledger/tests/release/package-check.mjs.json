@@ -1,6 +1,6 @@
 {
   "file": "test/release/package-check.mjs",
   "ticket": "kit-969-overlay-release",
-  "sha256": "bafbe963d48cd2d715fc54760d4d834a9dba75912177ffa3b05457e74b9df2f8",
-  "source_sha256": "394ff68c4410bf6ccac7058c70d8128a88801325dcf9791d061682d20d822c40"
+  "sha256": "5cc9c2458acaa63217d557bab78fa305be3c58a9735382b5c049a4bf17f08edc",
+  "source_sha256": "8cd8135232143dbfdcafb3a3b6dfc7a9b26d29e5427d9b9f650ff243bfb512a5"
 }

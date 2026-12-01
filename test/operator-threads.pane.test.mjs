@@ -7,6 +7,11 @@ import path from 'node:path';
 import { bareProject, hasTmux, until, write } from './lib/kit.mjs';
 import { agentProgram, bin, box, KIT, machine, nowhere, OP, prompt, seat, shown, stubShell, SUBJECT, tmp, tmuxSh } from './lib/operator-threads-fixture.mjs';
 
+// A laptop's start reads main from origin, here the kit checkout's own, in 30 s by default
+// (loadSettings). A CI runner reads it from GitHub, into a checkout of one commit: 22.7 s in a case
+// that passed, 30.5 s in one that ran out (kit-1101). This file's starts get 120 s, still a bound.
+process.env.DEVTEAM_LAUNCH_ORIGIN_MS ??= '120000';
+
 // A stand-in's record of how it was run: its file is there before its text (the shell opens it, then
 // writes), and a long record is several writes. All of it is there once it ends its line.
 const recorded = (f) => fs.existsSync(f) && fs.readFileSync(f, 'utf8').endsWith('\n');

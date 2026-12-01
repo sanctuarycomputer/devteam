@@ -674,6 +674,9 @@
       "every": "14d",
       "last_at": "2026-11-10T17:00:00Z",
       "next_at": "2026-11-24T17:00:00Z",
+      "next_due": "2026-11-24T17:00:00Z",
+      "state": "ok",
+      "overdue_days": 0,
       "note": "A look back over the last two weeks.",
       "setting": "retro_every_days"
     },
@@ -682,6 +685,9 @@
       "every": "30d",
       "last_at": "2026-10-28T10:00:00Z",
       "next_at": "2026-11-27T10:00:00Z",
+      "next_due": "2026-11-27T10:00:00Z",
+      "state": "ok",
+      "overdue_days": 0,
       "note": "A spike on new tools and practice.",
       "setting": "research_every_days"
     },
@@ -690,6 +696,9 @@
       "every": "24h",
       "last_at": "2026-11-19T03:00:00Z",
       "next_at": "2026-11-20T03:00:00Z",
+      "next_due": null,
+      "state": null,
+      "overdue_days": null,
       "note": "Checks for a newer kit upstream.",
       "setting": "upstream_check_hours"
     },
@@ -698,6 +707,9 @@
       "every": "each cycle",
       "last_at": "2026-11-19T11:58:00Z",
       "next_at": null,
+      "next_due": null,
+      "state": null,
+      "overdue_days": null,
       "note": "Production signals, read while Upkeep runs.",
       "setting": null
     }

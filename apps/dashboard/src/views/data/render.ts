@@ -1,6 +1,7 @@
 // kit-989: data's draw (index.html:9597-9713): every view's part of the page drawn from one /api/data read.
 import { ownerLesson } from '../../lib/data-inbox';
 import { later } from '../../lib/data-later';
+import { compoundBox } from '../attachments';
 import { attachmentsState } from '../attachments/state';
 import { loadGovernance, navCounts, renderAwareness, renderEfficiency, renderGovernance, renderMonitoring, renderTrust, retroCards } from '../autonomy';
 import { drawFilters, renderBoard, renderProgress } from '../board';
@@ -13,7 +14,7 @@ import { renderOverview } from '../overview';
 import { fetchPeek, focusBack, focusMark, peekKey, refreshDrawer } from '../peeks';
 import { peeksState } from '../peeks/state';
 import { drawSettings, loadFleet, renderJobs } from '../settings';
-import { empty, esc, subj, viewOnly } from '../shell';
+import { empty, esc, subj } from '../shell';
 import { $ } from '../shell/page';
 import { shell } from '../shell/state';
 import { tlOwn as layerField } from '../threads-panel';
@@ -26,6 +27,24 @@ import { wordsState } from '../words/state';
 type Loose = any;
 
 
+function inboxFill(d: Loose, o: Loose) {
+  const reasonText = Object.fromEntries((o.reasons || []).map((r: Loose) => [r.id, r.means]));
+  // only the lessons the supervisor sent you: the rest are about how the agents work, and its own to keep
+  const cands = o.knowledge.filter(ownerLesson);
+  const goalCards = cands.map((k: Loose) => `
+    <div class="card qcard trust"${subj('lesson', k.id, k.plain || k.statement)}>
+      ${cardHead('lightbulb', '<span class="badge good">Lesson to keep?</span>', { extra: `applies to ${esc(scopeWords(k.scope))}`, id: k.id, rows: [['Proposed', esc(when(k.created_at))], ['By', esc(who(k.created_by))]] })}
+      <h4 data-plain>${k.plain ? esc(k.plain) : linkify(k.statement)}</h4>
+      ${k.plain ? `<details data-technical><summary>The technical wording</summary><p>${linkify(k.statement)}</p></details>` : ''}
+      <p class="ctx">${esc(cap(who(k.created_by)))} proposes this as a ${esc(k.kind)}${k.confidence != null ? `, ${Math.round(k.confidence * 100)}% sure` : ''}, ${(k.evidence || []).length ? `based on ${k.evidence.map((e: Loose) => linkify(e)).join(', ')}` : 'with no evidence recorded'}. Kept, it goes into the instructions of every agent it applies to.</p>
+      ${compoundBox({ field: `<textarea data-know-note="${esc(k.id)}" rows="1" maxlength="600" placeholder="Add a note to refine it (optional): it goes with the lesson into every prompt">${esc(shell.drafts[`know:${k.id}`] || '')}</textarea>`, files: false })}
+      <div class="row-inline"><button data-know="${esc(k.id)}" data-status="accepted">Keep it</button><button class="ghost" data-know="${esc(k.id)}" data-status="retired">Retire it</button><span class="err" id="e-${esc(k.id)}"></span></div>
+    </div>`).join('');
+  // questions first, in the kit's order (the first is the next best step); lessons to keep after them
+  ($ as Loose)('questions').innerHTML = (d.questions.length ? d.questions.map((q: Loose) => questionCard(q, o, reasonText)).join('') : (cands as Loose).length ? '' : (empty as Loose)('None')) + goalCards;
+  ($ as Loose)('answered-sum').textContent = `Answered (${(o as Loose).answered.length})`;
+  ($ as Loose)('answered').innerHTML = (o as Loose).answered.length ? (o as Loose).answered.map((q: Loose) => answeredCard(q)).join('') : (empty as Loose)('None');
+}
 export function render(d: Loose) {
   shell.DATA = d;
   const focus = focusMark();
@@ -64,21 +83,9 @@ export function render(d: Loose) {
   document.querySelectorAll('textarea[data-q]').forEach((t: Loose) => { if (!layerField(t)) shell.drafts[t.dataset.q] = t.value; });
   document.querySelectorAll('textarea[data-know-note]').forEach((t: Loose) => { shell.drafts[`know:${t.dataset.knowNote}`] = t.value; });
   keepSecretDrafts();
-  const kept = [...document.querySelectorAll('input[data-reason], input[data-overrule]')].filter((el: Loose) => !layerField(el)).map((el: Loose) => [el.dataset.reason ? `input[data-reason="${el.dataset.reason}"]` : `input[data-overrule="${el.dataset.overrule}"]`, el.value]);
+  const kept = [...document.querySelectorAll('textarea[data-reason], textarea[data-overrule]')].filter((el: Loose) => !layerField(el)).map((el: Loose) => [el.dataset.reason ? `textarea[data-reason="${el.dataset.reason}"]` : `textarea[data-overrule="${el.dataset.overrule}"]`, el.value]);
   const keptChecks = [...document.querySelectorAll('input[data-rulebox]:checked, input[data-auto]:checked')].filter((el: Loose) => !layerField(el) && !el.closest('#drawer')).map((el: Loose) => el.dataset.rulebox ? `input[data-rulebox="${el.dataset.rulebox}"]` : `input[data-auto="${el.dataset.auto}"][value="${el.value}"]`);
   const openForms = [...document.querySelectorAll('[data-correct-form]')].filter((f: Loose) => !f.hidden).map((f: Loose) => f.dataset.correctForm);
-  const reasonText = Object.fromEntries((o.reasons || []).map((r: Loose) => [r.id, r.means]));
-  // only the lessons the supervisor sent you: the rest are about how the agents work, and its own to keep
-  const cands = o.knowledge.filter(ownerLesson);
-  const goalCards = cands.map((k: Loose) => `
-    <div class="card qcard trust"${subj('lesson', k.id, k.plain || k.statement)}>
-      ${cardHead('lightbulb', '<span class="badge good">Lesson to keep?</span>', { extra: `applies to ${esc(scopeWords(k.scope))}`, id: k.id, rows: [['Proposed', esc(when(k.created_at))], ['By', esc(who(k.created_by))]] })}
-      <h4 data-plain>${k.plain ? esc(k.plain) : linkify(k.statement)}</h4>
-      ${k.plain ? `<details data-technical><summary>The technical wording</summary><p>${linkify(k.statement)}</p></details>` : ''}
-      <p class="ctx">${esc(cap(who(k.created_by)))} proposes this as a ${esc(k.kind)}${k.confidence != null ? `, ${Math.round(k.confidence * 100)}% sure` : ''}, ${(k.evidence || []).length ? `based on ${k.evidence.map((e: Loose) => linkify(e)).join(', ')}` : 'with no evidence recorded'}. Kept, it goes into the instructions of every agent it applies to.</p>
-      <textarea data-know-note="${esc(k.id)}" rows="1" maxlength="600" placeholder="Add a note to refine it (optional): it goes with the lesson into every prompt">${esc(shell.drafts[`know:${k.id}`] || '')}</textarea>
-      <div class="row-inline"><button data-know="${esc(k.id)}" data-status="accepted">Keep it</button><button class="ghost" data-know="${esc(k.id)}" data-status="retired">Retire it</button><span class="err" id="e-${esc(k.id)}"></span></div>
-    </div>`).join('');
   // kept while a thread's copy still says open: a read of the threads begun before the answer can land after this
   for (const qid of [...attachmentsState.ANSWERED.keys()]) if (!(d as Loose).questions.some((q: Loose) => q.id === qid) && !(threadsPanelState as Loose).TL.threads.some((t: Loose) => t.questions?.some((q: Loose) => q.id === qid && q.status === 'open'))) (attachmentsState as Loose).ANSWERED.delete(qid);
   // a refusal goes with its question: once it is open in neither the Inbox nor a thread
@@ -86,14 +93,11 @@ export function render(d: Loose) {
   for (const qid of [...(wordsState as Loose).NOT_DONE.keys()]) if (!(d as Loose).questions.some((q: Loose) => q.id === qid)) (wordsState as Loose).NOT_DONE.delete(qid);
   for (const qid of [...(attachmentsState as Loose).REFUSED.keys()]) if (!(d as Loose).questions.some((q: Loose) => q.id === qid) && !(threadsPanelState as Loose).TL.threads.some((t: Loose) => t.questions?.some((q: Loose) => q.id === qid && q.status === 'open'))) (attachmentsState as Loose).REFUSED.delete(qid);
   d = { ...(d as Loose), questions: (d as Loose).questions.filter((q: Loose) => !attachmentsState.ANSWERED.has(q.id)) };
-  // questions first, in the kit's order (the first is the next best step); lessons to keep after them
-  ($ as Loose)('questions').innerHTML = (d.questions.length ? d.questions.map((q: Loose) => questionCard(q, o, reasonText)).join('') : (cands as Loose).length ? '' : (empty as Loose)('None')) + goalCards;
-  ($ as Loose)('answered-sum').textContent = `Answered (${(o as Loose).answered.length})`;
-  ($ as Loose)('answered').innerHTML = (o as Loose).answered.length ? (o as Loose).answered.map((q: Loose) => answeredCard(q)).join('') : (empty as Loose)('None');
+  inboxFill(d, o);
 
   (renderOoda as Loose)(o);
   (renderMonitoring as Loose)(d);
-  (renderJobs as Loose)();
+  renderJobs();
   // readiness is costly (git, gh, harness logs): asked for only while the fleet is held, or on Settings
   (drawFleet as Loose)();
   (drawSettings as Loose)();
@@ -123,7 +127,9 @@ export function render(d: Loose) {
   for (const [sel, v] of (kept as Loose)) { const el = (pageField as Loose)(sel); if (el) el.value = v; }
   for (const sel of (keptChecks as Loose)) { const el = [...(document as Loose).querySelectorAll(sel)].find((c: Loose) => !layerField(c) && !c.closest('#drawer')); if (el) el.checked = true; }
   (restoreSecretDrafts as Loose)();
-  (viewOnly as Loose)((d as Loose).viewer?.level ?? null);
+  // the page's global, as index.html calls it: expose() registers it and a test may wrap it (compat.ts), as trust.ts
+  // calls tlStart
+  (window as Loose).viewOnly((d as Loose).viewer?.level ?? null);
   (focusBack as Loose)(focus);
 }
 
