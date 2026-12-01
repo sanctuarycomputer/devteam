@@ -1674,13 +1674,15 @@ html.th-term #th-pane { flex: 1; min-height: 0; display: flex; flex-direction: c
 <!-- html-threads start -->
 <!-- the Threads panel (kit-89 spec §2.1): on <body>, outside .app, so the /view/ tab has it too. Its head: the
      tabs, then Pin, New thread and ×; its body: the selected tab's pane, the slot the in-panel card lives in, and
-     the Inbox (kit-100 spec §2.1: the one element, its children and ids kept, shown only on the Inbox tab) -->
+     the Inbox (kit-100 spec §2.1: the one element, shown on the Inbox tab): the terminal's ask card, the feed
+     (kit-713), and the question, lesson and answered cards, each shown only once opened from its row -->
 <aside class="threads" id="threads" aria-label="Threads">
   <div class="threads-head"><div id="th-tabs"></div><span class="end"><button type="button" class="ghost icon-btn" id="tl-pinbtn" aria-pressed="false" aria-label="Pin" title="Point at something to start a thread: for a phone, or for a long look around"><i class="icon-map-pin" aria-hidden="true"></i></button><button type="button" class="ghost icon-btn" data-tl-new aria-label="New thread" title="New thread"><i class="icon-plus" aria-hidden="true"></i></button><button type="button" class="ghost icon-btn" id="th-close" aria-label="Close Threads"><i class="icon-x" aria-hidden="true"></i></button></span></div>
   <div class="threads-body" id="th-body" role="tabpanel"><div id="th-pane"></div><div id="th-card-slot" class="no-shell"></div><div id="th-inbox" class="th-inbox" hidden>
     <div id="ask-inbox"></div>
+    <ul id="tl-list" class="thread-list qt-feed" aria-label="The Inbox"></ul><p class="empty" id="qt-none" hidden>None</p>
     <div id="questions"></div>
-    <details class="answered" id="answered-wrap"><summary id="answered-sum">Answered</summary><div id="answered"></div></details>
+    <div id="answered"></div>
   </div></div>
 </aside>
 <!-- html-threads end -->
@@ -9920,7 +9922,7 @@ function inboxFill(d, o) {
   // only the lessons the supervisor sent you: the rest are about how the agents work, and its own to keep
   const cands = o.knowledge.filter(ownerLesson);
   const goalCards = cands.map((k) => `
-    <div class="card qcard trust"${subj('lesson', k.id, k.plain || k.statement)}>
+    <div class="card qcard trust" id="k-${esc(k.id)}"${subj('lesson', k.id, k.plain || k.statement)}>
       ${cardHead('lightbulb', '<span class="badge good">Lesson to keep?</span>', { extra: `applies to ${esc(scopeWords(k.scope))}`, id: k.id, rows: [['Proposed', esc(when(k.created_at))], ['By', esc(who(k.created_by))]] })}
       <h4 data-plain>${k.plain ? esc(k.plain) : linkify(k.statement)}</h4>
       ${k.plain ? `<details data-technical><summary>The technical wording</summary><p>${linkify(k.statement)}</p></details>` : ''}
@@ -9928,10 +9930,14 @@ function inboxFill(d, o) {
       ${compoundBox({ field: `<textarea data-know-note="${esc(k.id)}" rows="1" maxlength="600" placeholder="Add a note to refine it (optional): it goes with the lesson into every prompt">${esc(drafts[`know:${k.id}`] || '')}</textarea>`, files: false })}
       <div class="row-inline"><button data-know="${esc(k.id)}" data-status="accepted">Keep it</button><button class="ghost" data-know="${esc(k.id)}" data-status="retired">Retire it</button><span class="err" id="e-${esc(k.id)}"></span></div>
     </div>`).join('');
-  // questions first, in the kit's order (the first is the next best step); lessons to keep after them
-  $('questions').innerHTML = (d.questions.length ? d.questions.map((q) => questionCard(q, o, reasonText)).join('') : cands.length ? '' : empty('None')) + goalCards;
-  $('answered-sum').textContent = `Answered (${o.answered.length})`;
-  $('answered').innerHTML = o.answered.length ? o.answered.map((q) => answeredCard(q)).join('') : empty('None');
+  // questions first, in the kit's order (the first is the next best step); lessons to keep after them; each shown
+  // only once opened from its feed row (kit-713), which says None when there are none
+  $('questions').innerHTML = d.questions.map((q) => questionCard(q, o, reasonText)).join('') + goalCards;
+  // the answered cards: each opened from its Resolved row (kit-713)
+  $('answered').innerHTML = o.answered.map((q) => answeredCard(q)).join('');
+  // the feed from this data: its rows, and every card hidden but the one open
+  FEED.d = d;
+  feedDraw();
 }
 function render(d) {
   DATA = d;
@@ -10567,15 +10573,14 @@ document.addEventListener('click', (e) => {
   tlStart({ subject: { kind: 'item', ref, quote: tCut(title, 300) }, title, x: r.left + r.width / 2, y: r.top + r.height / 2 });
 });
 // A defaulted question's How it changes: the panel's Inbox tab over the page shown (a peek it is in stays open),
-// its Answered list open, the question's card in view with its Overrule field focused (the target rides on the
+// the question's answered card open, in view, with its Overrule field focused (the target rides on the
 // click: the head keeps no such key).
 document.addEventListener('click', (e) => {
   const a = e.target.closest?.('[data-answered-go]');
   if (!a || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
   e.preventDefault();
   const qid = a.dataset.answeredGo;
-  // the list opened first, so the card has a box to scroll to (a render keeps it open)
-  $('answered-wrap').open = true;
+  // inboxAt opens the card (kit-713: answered cards show once opened)
   inboxGo({ scrollTo: `#a-${CSS.escape(qid)}`, then: (card) => card.querySelector('[data-overrule]')?.focus({ preventScroll: true }) });
 });
 // Any other in-page link to the Inbox (the Loop's "waiting for you in the Inbox", the lesson peek's "Keep or retire
@@ -11654,14 +11659,16 @@ function thAgo(iso) {
 // An item subject no longer drawn anywhere, or a Settings or Efficiency row that isn't.
 const thGone = (t) => (t.subject?.kind === 'item' && !tlHome(t.subject)) || tlRowOf(t.subject)?.el === null;
 // A row: one button. Its mark (open only), where its subject is with its pin's number (an open thread whose
-// subject is drawn), the time since, and its title. No line under it (spec §2.3).
-function thRow(t, nums) {
-  const st = t.status === 'open' ? tState(t) : null;
+// subject is drawn), the time since, and its title. No line under it (spec §2.3). In the Inbox feed (kit-713, feed:
+// feedThread's), also its key, the kind "Thread", one line under the title (ask: the blue "Asks you" line), an open
+// ask's thread marked the owner's move, a resolved one a check.
+function thRow(t, nums, feed = null) {
+  const st = t.status === 'open' ? (feed?.st ?? tState(t)) : null;
   const [cls, mw] = st ? TH_MARK[st] : [];
   const note = t.subject?.kind === 'artifact' && typeof tNoteState === 'function' ? tNoteState(t) : null;
   const wth = t.with ?? t.handed?.to;
   const words = st === 'with' && wth ? `With ${wth}` : mw;
-  const mark = !st ? '' : st === 'ready' ? `<i class="th-st ok icon-check" role="img" aria-label="${words}" title="${words}"></i>` : `<span class="th-st ${cls}" role="img" aria-label="${words}" title="${words}"></span>`;
+  const mark = !st ? (feed ? '<i class="th-st ok icon-check" role="img" aria-label="Resolved"></i>' : '') : st === 'ready' ? `<i class="th-st ok icon-check" role="img" aria-label="${words}" title="${words}"></i>` : `<span class="th-st ${cls}" role="img" aria-label="${words}" title="${words}"></span>`;
   const gone = thGone(t);
   const n = st && !gone ? nums.get(t.id) : null;
   // a thread the supervisor started (kit-108) says so first
@@ -11669,7 +11676,10 @@ function thRow(t, nums) {
   const on = TL.open === t.id;
   // a note on an artifact to check (kit-145): what it waits for, its picture and Show me, beside the row's button
   const toCheck = t.subject?.kind === 'artifact' && tNoteState(t) === 'check' ? `<div class="th-check"><span class="badge">to check</span><span class="grow"></span>${tShot(t, true)}${avShowMe.to(t) ? `<button type="button" class="ghost" data-tl-show="${esc(t.id)}">Show me</button>` : ''}</div>` : '';
-  return `<li><button type="button" class="th-row${st ? ` st-${st}` : ''}${on ? ' on' : ''}" data-tl-open="${esc(t.id)}"${on ? ' aria-current="true"' : ''}>${mark}<span class="th-s">${n ? `<span class="pinchip">${n}</span>` : ''}<span class="th-where">${esc(where)}</span></span><span class="th-tm">${esc(thAgo(t.activity_at))}</span><span class="th-w">${esc(t.title)}</span></button>${toCheck}</li>`;
+  const kind = feed ? '<span class="k tk">Thread</span>' : '';
+  const line = feed?.line ? `<span class="th-last${feed.ask ? ' ask' : ''}">${esc(feed.line)}</span>` : '';
+  const at = feed && !st ? t.resolved_at : t.activity_at;
+  return `<li><button type="button" class="th-row${st ? ` st-${st}` : ''}${feed && !st ? ' done' : ''}${on ? ' on' : ''}"${feed ? ` data-feed="thread:${esc(t.id)}"` : ''} data-tl-open="${esc(t.id)}"${on ? ' aria-current="true"' : ''}>${mark}<span class="th-s">${n ? `<span class="pinchip">${n}</span>` : ''}${kind}<span class="th-where${feed ? ' sj-chip' : ''}">${esc(where)}</span></span><span class="th-tm">${esc(thAgo(at))}</span><span class="th-w">${esc(t.title)}</span>${line}</button>${toCheck}</li>`;
 }
 // The threads list, under the Inbox filter's Threads or Resolved (kit-712): what the terminal asks (#ask-threads,
 // askDraw's), then every open thread, newest activity first, or (th=resolved) the last 50 resolved, newest first.
@@ -11739,13 +11749,16 @@ function thDraw({ view = false } = {}) {
   if (key !== TH.pane && (view || !tlHeld(pane))) { TH.pane = key; threadsTabs.render(sel, pane); askDraw(); }
   // a thread or a + draft shown in the panel wins on any filter: the card slot, not the Inbox
   const cur = sel === 'inbox' && !!thCurrent(), f = panelFilter(TH.th);
-  // the Inbox: shown only while the panel is open on All or Questions (a closed panel keeps its boxes, kit-100 spec §2.2)
-  const inbox = $('th-inbox'), noInbox = !TH.th || sel !== 'inbox' || cur || (f !== 'inbox' && f !== 'questions') || !!VIEWER; // never in /view/: no data, its pane says where to go
+  // the Inbox (its feed, kit-713): shown on every filter while the panel is open (a closed panel keeps its boxes,
+  // kit-100 spec §2.2), with no thread in the panel
+  const inbox = $('th-inbox'), noInbox = !TH.th || sel !== 'inbox' || cur || !f || !!VIEWER; // never in /view/: no data, its pane says where to go
   // shown or hidden, the pins and a floating card on its cards placed again (kit-100 spec §2.6)
   if (inbox && inbox.hidden !== noInbox) { inbox.hidden = noInbox; tlReplace(); }
-  // the in-panel card on Threads and Resolved, or over any filter; never beside a terminal: a + draft left there waits, hidden
-  const slot = $('th-card-slot'), noSlot = sel !== 'inbox' || !(cur || f === 'threads' || f === 'resolved');
+  // the in-panel card over any filter; never beside a terminal: a + draft left there waits, hidden
+  const slot = $('th-card-slot'), noSlot = sel !== 'inbox' || !cur;
   if (slot && slot.hidden !== noSlot) slot.hidden = noSlot;
+  // the feed's rows and cards (kit-713)
+  if (!noInbox) feedDraw();
   // the terminal follows: polling only the one shown, Wide and the hidden + (kit-614)
   termSync(sel === 'terminal' ? TH.th : null);
 }
@@ -12382,8 +12395,9 @@ function panelFilter(th) {
 // panelFilter(TH.th). counts: the Inbox tab's counts, drawn into each label (kit-712 T3); null, plain labels.
 function inboxFilterHtml(counts = null) {
   const at = panelFilter(TH.th);
-  // All the pair, Questions q, Threads t (the same counts as the tab); Resolved the resolved list's length (thListHtml's, at most 50)
-  const done = counts ? Math.min(50, TL.threads.filter((t) => t.status === 'resolved').length) : 0;
+  // All the pair, Questions q, Threads t (the same counts as the tab); Resolved its rows (the feed's, kit-713; in /view/
+  // the resolved thread list's, at most 50)
+  const done = !counts ? 0 : VIEWER ? Math.min(50, TL.threads.filter((t) => t.status === 'resolved').length) : feedRows('resolved').length;
   const n = counts ? { inbox: panelPair(counts), questions: panelPair(counts, 'q'), threads: panelPair(counts, 't'), resolved: done ? `<span class="n">${done}</span>` : '' } : {};
   const btns = [['inbox', 'All'], ['questions', 'Questions'], ['threads', 'Threads'], ['resolved', 'Resolved']];
   return `<div class="th-filter"><div class="seg" role="group" aria-label="Show">${btns.map(([id, w]) => `<button type="button" data-thf="${id}" aria-pressed="${id === at}">${w}${n[id] ? ` ${n[id]}` : ''}</button>`).join('')}</div></div>`;
@@ -12431,11 +12445,93 @@ addEventListener('scroll', () => { thSync(); if (TH.th === 'questions') tlReplac
 function inboxPaneHtml() {
   if (thCurrent()) return thListHtml();
   const f = panelFilter(TH.th);
-  const below = f === 'threads' || f === 'resolved' ? thListHtml() : VIEWER ? '<p><a class="linkish" href="/#overview?th=inbox">Answer questions on the dashboard.</a></p>' : '';
+  // the feed is #th-inbox's (kit-713); the /view/ tab, with no Inbox data, keeps the thread list under Threads and Resolved
+  const below = !VIEWER ? '' : f === 'threads' || f === 'resolved' ? thListHtml() : '<p><a class="linkish" href="/#overview?th=inbox">Answer questions on the dashboard.</a></p>';
   return `${inboxFilterHtml(panelNow())}${below}`;
 }
 /* qt-tabs end */
 /* qt-feed start */
+// ---- the Inbox feed (kit-713, design question-threads.md "The feed"; owner decisions D1, D6, D10, E3) ----
+// One list of rows under the filter, in #tl-list (#th-inbox, under the terminal's ask card): open questions in the
+// kit's rank, the owner's lessons, then the threads it's the owner's move on (or with a proposal), then the rest; no
+// group headers. Resolved: answered questions, kept lessons and resolved threads, newest first. A question, lesson or
+// answered row opens its card alone (the cards stay in #questions and #answered, hidden until opened); a thread row
+// opens the thread as thOpenRow does. FEED: the data inboxFill last drew (d: its questions less ANSWERED), the card
+// open (its element id: q-, k- or a-<id>; kit-715 gives it a route), its title, the th it was opened under, the
+// feed's last HTML, and where Back returns (back: the filter, #th-body's scroll and the row's key).
+const FEED = { d: null, open: null, title: '', th: null, html: null, back: null, follow: null };
+const feedAt = (x) => x.asked_at ?? x.created_at ?? '';
+// a thread's open asks (thread ask), oldest first, as the thread view lists them
+const feedAsks = (t) => (t.questions || []).filter((q) => q.status === 'open');
+function feedRows(f) {
+  const d = FEED.d, o = d?.ooda;
+  const threads = TL.threads || [], nums = feedNums();
+  if (f === 'resolved') {
+    const kept = (o?.knowledge || []).filter((k) => k.for_owner === true && k.status === 'accepted');
+    const rows = [
+      ...(o?.answered || []).map((q) => ({ key: `answered:${q.id}`, el: `a-${q.id}`, done: true, k: 'Question', at: q.answered_at, title: qplain(q.question, q.links), last: q.status === 'withdrawn' ? 'Withdrawn' : `Done: ${q.answer ?? ''}` })),
+      ...kept.map((k) => ({ key: `kept:${k.id}`, href: `#lesson/${encodeURIComponent(k.id)}`, done: true, k: 'Lesson', at: (k.updates || []).filter((u) => u.status !== undefined).pop()?.at ?? k.created_at, title: k.plain || k.statement, last: 'Kept' })),
+      ...threads.filter((t) => t.status === 'resolved').sort((a, b) => (b.resolved_at || '').localeCompare(a.resolved_at || '')).slice(0, 50).map((t) => ({ key: `thread:${t.id}`, at: t.resolved_at, html: thRow(t, nums, { line: t.outcome || 'Resolved' }) })),
+    ];
+    return rows.sort((a, b) => String(b.at ?? '').localeCompare(String(a.at ?? '')));
+  }
+  const open = new Set(threads.filter((t) => t.status === 'open').map((t) => t.id));
+  const qs = d?.questions || [];
+  // a question asked in an open thread shows there (D6); its thread resolved, it has a row of its own
+  const shown = qs.filter((q) => !(q.thread && open.has(q.thread)));
+  // a thread about an open question is that question's chat, reached from the question
+  const chats = new Set(qs.map((q) => `question:${q.id}`));
+  const ts = threads.filter((t) => t.status === 'open' && !(t.subject?.kind === 'item' && chats.has(t.subject.ref)));
+  const mine = (t) => feedAsks(t).length > 0 || tState(t) === 'ready' || tState(t) === 'you';
+  const byAct = (a, b) => b.activity_at.localeCompare(a.activity_at);
+  const tRows = [...ts.filter(mine).sort(byAct), ...ts.filter((t) => !mine(t)).sort(byAct)].map((t) => feedThread(t, nums));
+  const goals = new Map((o?.goals || []).map((g) => [g.id, g.title]));
+  const qRows = shown.map((q) => {
+    const door = q.kind === 'one-way-door' || q.class === 'one-way-door';
+    const rec = choicesOf(q).find((c) => c.rec);
+    return { key: `q:${q.id}`, el: `q-${q.id}`, mark: `<span class="th-st q${door ? ' door' : ''}" role="img" aria-label="${door ? 'A one-way door' : 'A question'}"></span>`, k: door ? 'Question · one-way' : 'Question', kcls: door ? ' d' : '', chip: goals.get(q.goal) ?? null, at: feedAt(q), title: qplain(q.question, q.links), last: rec ? `Recommended: ${rec.label}` : '' };
+  });
+  if (f === 'threads') return tRows;
+  if (f === 'questions') return [...qRows, ...tRows.filter((r) => r.asking)];
+  const lessons = (o?.knowledge || []).filter(ownerLesson).map((k) => ({ key: `lesson:${k.id}`, el: `k-${k.id}`, mark: '<i class="th-st lesson icon-lightbulb" role="img" aria-label="A lesson to keep"></i>', k: 'Lesson', kcls: ' l', at: k.created_at, title: k.plain || k.statement, last: '' }));
+  return [...qRows, ...lessons, ...tRows];
+}
+// The pins' numbers by thread (thRow shows an open thread's beside where its subject is).
+const feedNums = () => new Map(tPins(TL.threads).flatMap((g) => g.ids.map((id) => [id, g.n])));
+// An open thread's row: thRow's (its mark, where its subject is, a note to check), its mark the owner's move with an
+// open ask, and one line: the supervisor replying, else the ask (blue), else the supervisor's last words.
+function feedThread(t, nums) {
+  const asks = feedAsks(t), all = t.questions || [];
+  const st = asks.length && tState(t) !== 'ready' ? 'you' : tState(t);
+  const sup = [...(t.turns || [])].reverse().find((u) => u.by !== 'owner');
+  const last = tlTyping(t) ? 'Supervisor is replying…' : asks.length ? `Asks you (${all.indexOf(asks[0]) + 1} of ${all.length}): ${asks[0].question}` : sup ? `Supervisor: ${String(sup.text).replace(/\s+/g, ' ').trim()}` : '';
+  return { key: `thread:${t.id}`, at: t.activity_at, asking: asks.length > 0, html: thRow(t, nums, { st, line: last, ask: !tlTyping(t) && asks.length > 0 }) };
+}
+function feedRowHtml(r) {
+  if (r.html) return r.html;
+  const mark = r.mark ?? (r.done ? '<i class="th-st ok icon-check" role="img" aria-label="Resolved"></i>' : '');
+  const inner = `${mark}<span class="th-s"><span class="k${r.kcls ?? ''}">${esc(r.k)}</span>${r.chip ? `<span class="sj-chip">${esc(r.chip)}</span>` : ''}</span><span class="th-tm">${esc(thAgo(r.at))}</span><span class="th-w">${esc(r.title)}</span>${r.last ? `<span class="th-last${r.ask ? ' ask' : ''}">${esc(r.last)}</span>` : ''}`;
+  const cls = `th-row${r.st ? ` st-${r.st}` : ''}${r.done ? ' done' : ''}`;
+  if (r.href) return `<li><a class="${cls}" href="${esc(r.href)}" data-feed="${esc(r.key)}">${inner}</a></li>`;
+  return `<li><button type="button" class="${cls}" data-feed="${esc(r.key)}" data-feed-el="${esc(r.el)}">${inner}</button></li>`;
+}
+// The feed under the filter in force, written only when its HTML changed and nothing in it is pressed or focused
+// (tlHeld); then the cards: every one hidden but the one open.
+function feedDraw() {
+  const ul = $('tl-list');
+  if (!ul || VIEWER) return;
+  // a card opened under another th (a filter pressed, Back in history) is closed
+  if (FEED.open && FEED.th !== TH.th) FEED.open = null;
+  // an open card no longer drawn (answered, kept, from here or elsewhere): the feed again
+  if (FEED.open && !document.getElementById(FEED.open)) FEED.open = null;
+  const rows = feedRows(panelFilter(TH.th) ?? 'inbox');
+  const html = rows.map(feedRowHtml).join('');
+  if (html !== FEED.html && !tlHeld(ul)) { FEED.html = html; ul.innerHTML = html; }
+  ul.hidden = !!FEED.open || !rows.length;
+  const none = $('qt-none');
+  if (none) none.hidden = !!FEED.open || rows.length > 0;
+  for (const box of [$('questions'), $('answered')]) for (const c of box?.children || []) c.hidden = c.id !== FEED.open;
+}
 /* qt-feed end */
 /* qt-bar start */
 // The resolve side's one button (kit-714, D3): Accept while the supervisor proposes, the box is empty and no file is
