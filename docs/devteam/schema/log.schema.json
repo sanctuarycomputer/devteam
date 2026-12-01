@@ -1430,6 +1430,11 @@
                 "sink": {
                   "type": "string",
                   "pattern": "^(rails-credentials|sops|file|stdin):.+$"
+                },
+                "from": {
+                  "description": "Where the owner's process copies the value from, on their grant: a store in another repo on this machine (repo:<id>:rails-credentials:<env>:<key path> or repo:<id>:sops:<file>:<key path>). Never the value.",
+                  "type": "string",
+                  "pattern": "^repo:[A-Za-z0-9][A-Za-z0-9_.-]*:(rails-credentials|sops):.+$"
                 }
               },
               "required": [
@@ -1451,6 +1456,10 @@
                   "type": "string"
                 },
                 "at": {
+                  "type": "string"
+                },
+                "from": {
+                  "description": "The source it was copied from, when the owner granted a copy rather than pasting.",
                   "type": "string"
                 }
               },
