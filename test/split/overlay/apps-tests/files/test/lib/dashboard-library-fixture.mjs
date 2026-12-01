@@ -121,9 +121,9 @@ export async function closeTabs(dt, had) {
 // a page's origin with nothing kept from an earlier test on it
 export const freshOrigin = (p, origin) => p.send('Storage.clearDataForOrigin', { origin, storageTypes: 'all' });
 // a test's tab in the file's Chrome, for the dashboard on port: the page `page` gives, a box page (box: its
-// header, boxPage) or a plain one; its origin (at) cleared before anything loads. { p, at }
-export async function tabOn(chrome, port, { box = null, page = null } = {}) {
-  const p = page ? await page(chrome, port) : box ? await boxPage(chrome, port, { header: box }) : await chrome.newPage();
+// header, boxPage, at host label n) or a plain one; its origin (at) cleared before anything loads. { p, at }
+export async function tabOn(chrome, port, { box = null, page = null, n = 4321 } = {}) {
+  const p = page ? await page(chrome, port) : box ? await boxPage(chrome, port, { header: box, n }) : await chrome.newPage();
   const at = box ? p.origin : `http://127.0.0.1:${port}`;
   await freshOrigin(p, at);
   return { p, at };
@@ -132,7 +132,7 @@ export async function tabOn(chrome, port, { box = null, page = null } = {}) {
 // The box (kit-92 T3): a page whose requests to http://<n>.box.localhost:<port>/ (Chrome sends *.localhost to
 // loopback; the dashboard answers only its own Host) are paused over a second DevTools connection (the helper's
 // own drops events) and fulfilled from http://127.0.0.1:<port>, method, body, headers and status passed through,
-// with x-devteam-public: <header> added to /api/data's answer, as the gateway adds it. header is the gateway's
+// with x-devteam-public: <header> added to /api/data's and /api/view's answers, as the gateway adds it. header is the gateway's
 // served map, { [project]: { root, port, artifacts: { slug: tree } } }. Its close() closes both connections.
 export async function boxPage(chrome, port, { n = 4321, header }) {
   const dt = await devtoolsOf(chrome);
@@ -163,7 +163,7 @@ export async function boxPage(chrome, port, { n = 4321, header }) {
       const buf = Buffer.from(await r.arrayBuffer());
       // fetch has decoded the body: its encoding and length go
       const out = [...r.headers].filter(([k]) => !/^(content-encoding|content-length|transfer-encoding|connection)$/i.test(k)).map(([name, value]) => ({ name, value }));
-      if (u.pathname === '/api/data') out.push({ name: 'x-devteam-public', value: JSON.stringify(header) });
+      if (u.pathname === '/api/data' || u.pathname === '/api/view') out.push({ name: 'x-devteam-public', value: JSON.stringify(header) });
       quiet('Fetch.fulfillRequest', { requestId, responseCode: r.status, responseHeaders: out, body: buf.toString('base64') });
     } catch { quiet('Fetch.failRequest', { requestId, errorReason: 'Failed' }); }
   };
@@ -182,13 +182,14 @@ export const ERRORS = "window.__errors.filter((e) => !/presence|websocket/i.test
 
 // A bare project (every Library record comes from the patch), its env with its own HOME and every
 // DEVTEAM_* but the ports unset; the dashboard on it and Chrome with init: { p, soon, port, go }. box: the
-// gateway's served map, and the page is at http://4321.box.localhost:<port>/ through boxPage. page: a
+// gateway's served map, and the page is at http://<n>.box.localhost:<port>/ through boxPage (n: 4321, or a project's
+// name for its own host). page: a
 // function (chrome, port) giving the page instead (tapPage). setup(root, env): run on the bare project before
 // the dashboard starts, its result given back as made; box may then be a function (made, port) giving the header.
 // spare(v, port): a CSP violation it is true of is taken as it comes (lib/chrome.mjs's spare, kit-1092), from before
 // the page's first load: a refusal the page makes on purpose, named by its exact origin (liveThumb, below); any
 // other still fails the case (kit-1007).
-export async function libraryOn(t, { width = 1440, height = 900, init, box = null, page = null, setup = null, spare = null } = {}) {
+export async function libraryOn(t, { width = 1440, height = 900, init, box = null, page = null, setup = null, spare = null, n = 4321 } = {}) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-library-'));
   const later = cleanup(t);
   later(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
@@ -204,7 +205,7 @@ export async function libraryOn(t, { width = 1440, height = 900, init, box = nul
   const had = new Set(await tabsOf(dt));
   later(() => closeTabs(dt, had));
   if (typeof box === 'function') box = box(made, port);
-  const { p, at } = await tabOn(chrome, port, { box, page });
+  const { p, at } = await tabOn(chrome, port, { box, page, n });
   later(() => p.close());
   if (spare) p.spare((v) => spare(v, port));
   await p.send('Page.enable');
@@ -409,7 +410,7 @@ export function versProject(root, env) {
 }
 // the dataPatchInit pattern, merging instead of replacing (so the served vers-mock stays): window.__fx.previews
 // appended to the served library.previews, and window.__fx.published (when the key is there) put on vers-mock's
-// landed row; read on every answer, so a test changes it in the page
+// landed row, and on a viewer tab's /api/view answer for it; read on every answer, so a test changes it in the page
 export const libraryMergeInit = ({ previews = [], published } = {}) => `(() => {
   const si = window.setInterval;
   window.setInterval = (f, ms, ...a) => si(f, ms === 10000 ? 300 : ms, ...a);
@@ -423,6 +424,12 @@ export const libraryMergeInit = ({ previews = [], published } = {}) => `(() => {
     const method = String(o?.method || 'GET').toUpperCase();
     const r = await real(u, o);
     const fx = window.__fx;
+    // a viewer tab's /api/view answer carries the record too (it reads no /api/data)
+    if (method === 'GET' && r.ok && url.startsWith('/api/view') && 'published' in fx) {
+      const v = await r.json();
+      if (v.slug === ${JSON.stringify(VERS)}) v.published = fx.published;
+      return new Response(JSON.stringify(v), { status: r.status, statusText: r.statusText, headers: r.headers });
+    }
     if (method !== 'GET' || !r.ok || !url.startsWith('/api/data')) return r;
     const d = await r.json();
     const lib = d.library || {};
