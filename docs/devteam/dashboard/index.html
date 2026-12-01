@@ -1429,6 +1429,33 @@ html.th-term #th-pane { flex: 1; min-height: 0; display: flex; flex-direction: c
 /* qt-feed-css start */
 /* qt-feed-css end */
 /* qt-bar-css start */
+/* A thread's bottom bar (kit-714; design question-threads.md, A thread's bottom bar and chat; D3, D8, D11): the card's
+   composer block is its foot, the chat scrolling above it. Its head: the state line, Resolve or Reopen at its top right.
+   Then one side: the reply box (.tl-reply) or the resolve side (#tl-c-ready, the muted green .tl-ready panel). */
+.tl-compose.tl-bar { display: flex; flex-direction: column; gap: 4px; }
+.tl-bar-h { display: flex; align-items: center; gap: 8px; min-height: 28px; }
+.tl-bar-h .tl-st { flex: 1; min-width: 0; }
+.tl-bar-h #tl-c-acts { margin-left: auto; flex: none; }
+.tl-bar-h #tl-c-acts button { margin: 0; }
+.tl-bar-h .tl-prop { flex: none; color: var(--green-fg); font-size: 12px; }
+/* the resolve side keeps the state line (a live region, shown), and drops what belongs to the reply side */
+.tl-bar.res > .tl-reply, .tl-bar.res #tl-c-bytes, .tl-bar.res #tl-c-acts, .tl-bar.res #tl-c-prop, .tl-bar.res > .tl-bar-h:has(#tl-c-state:empty) { display: none; }
+.tl-bar #tl-c-ready:empty { display: none; }
+.tl-bar .tl-ready { margin: 0; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+.tl-ready .tl-res-h { display: flex; align-items: center; }
+.tl-ready .tl-res-h button { margin: 0; display: inline-flex; align-items: center; gap: 4px; }
+.tl-ready > .cb-row { margin-top: 0; }
+.tl-proposal { border: 1px solid color-mix(in srgb, var(--green) 40%, var(--line-2)); background: var(--surface); border-radius: 6px; padding: 6px 8px; overflow-wrap: anywhere; }
+.tl-proposal .l { font-size: 11px; color: var(--green-fg); font-weight: 500; }
+.tl-ready .cb-row > button[data-tl-resolve-go]:not(:disabled) { background: var(--green-fg); border-color: var(--green-fg); color: var(--surface); }
+#tl-res-bytes:empty { display: none; }
+/* in the side panel #th-body scrolls: the open card fills it at least, so a short chat still has the bar at the panel's
+   foot, and a long one scrolls under a bar that sticks there */
+.tl-card.in-panel > .tl-head { display: none; }
+.threads-body:has(> #th-card-slot > .tl-card.in-panel:not([hidden])) { display: flex; flex-direction: column; }
+.threads-body:has(> #th-card-slot > .tl-card.in-panel:not([hidden])) > #th-card-slot { flex: 1 0 auto; display: flex; flex-direction: column; }
+#th-card-slot > .tl-card.in-panel:not([hidden]) { flex: 1 0 auto; }
+.tl-card.in-panel > .tl-compose { position: sticky; bottom: 0; z-index: 1; background: var(--surface); border-top: 1px solid var(--line); padding: 8px 0 4px; margin-top: auto; }
 /* qt-bar-css end */
 /* qt-question-css start */
 /* qt-question-css end */
@@ -10799,9 +10826,11 @@ function tArtFpNow(s) {
   if (TS.kind === 'artifact' && TS.slug === s.slug && (TS.at === s.at || (tree && TS.mainFp))) return tree ? TS.mainFp : TS.fp;
   return (DATA?.library?.artifacts ?? []).find((a) => a.slug === s.slug && a.at === (tree ? 'main' : s.at))?.fp ?? null;
 }
-const tlCardFrame = () => `<div class="tl-head"><span class="tl-title" id="tl-c-title"></span><span class="grow"></span><span id="tl-c-acts"></span><button type="button" class="ghost" data-tl-close aria-label="Close">×</button></div>
-  <div id="tl-c-ready"></div><div id="tl-c-ask"></div><div id="tl-c-ctx"></div><div class="tl-turns" id="tl-c-turns"></div><div class="small muted"><span id="tl-c-spin" aria-hidden="true" hidden style="display:inline-block;width:10px;height:10px;margin-right:6px;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;vertical-align:-1px;animation:spin .9s linear infinite"></span><span id="tl-c-state" role="status" aria-live="polite"></span></div>
-  <div class="tl-compose">${compoundBox({ key: '', field: '<textarea id="tl-c-text" rows="1" placeholder="Message"></textarea>', button: '<button type="button" data-tl-send>Send</button>' })}<div class="row-inline"><span class="small dim" id="tl-c-bytes"></span><span class="grow"></span><span class="err" id="e-tl"></span></div></div>`;
+// The card: its head, then the chat, then the bar at its foot (kit-714): the bar's head (the state line, Resolve or
+// Reopen at its top right), the resolve side (#tl-c-ready) or the reply box, and the error line both sides share.
+const tlCardFrame = () => `<div class="tl-head"><span class="tl-title" id="tl-c-title"></span><span class="grow"></span><button type="button" class="ghost" data-tl-close aria-label="Close">×</button></div>
+  <div id="tl-c-ask"></div><div id="tl-c-ctx"></div><div class="tl-turns" id="tl-c-turns"></div>
+  <div class="tl-compose tl-bar" id="tl-c-bar"><div class="tl-bar-h"><div class="tl-st small muted"><span id="tl-c-state" role="status" aria-live="polite"></span></div><span id="tl-c-prop" class="tl-prop" hidden>An outcome is proposed</span><span id="tl-c-acts"></span></div><div id="tl-c-ready"></div><div class="tl-reply">${compoundBox({ key: '', field: '<textarea id="tl-c-text" rows="1" placeholder="Message"></textarea>', button: '<button type="button" data-tl-send>Send</button>' })}</div><div class="row-inline"><span class="small dim" id="tl-c-bytes"></span><span class="grow"></span><span class="err" id="e-tl"></span></div></div>`;
 // The subject as one tight line (an icon, its name, where it is), opening to what was captured.
 // Every value escaped: a subject's text is data, the log's (or, in a later kit's viewers, the page's).
 function tlCtx(s, title, note) {
@@ -10858,16 +10887,27 @@ function tlCardBody(t) {
   // Resolve or Reopen, drawn only when it changes: a press held across a poll still lands its click
   const acts = t ? (t.status === 'resolved' ? '<button type="button" class="ghost" data-tl-reopen>Reopen</button>' : '<button type="button" class="ghost" data-tl-resolve>Resolve</button>') : '';
   if (acts !== TL.acts) { TL.acts = acts; tlEl('tl-c-acts').innerHTML = acts; }
-  // the banner or the resolve form, redrawn only when it changes, so a half-typed outcome stays
-  const rk = !t ? '' : TL.resolving ? `form:${t.id}:${t.questions.filter((q) => q.status === 'open').length}` : t.ready && !(t.check && s?.kind === 'artifact') ? `ready:${t.id}:${t.ready.at}:${t.questions.filter((q) => q.status === 'open').length}` : '';
+  // the bar's side (kit-714, D11), chosen as the card opens on a thread (a new frame): the resolve side while the
+  // supervisor proposes an outcome, else the reply box. A proposal coming or going while it is open moves nothing
+  // (the reply side's head says one stands); Back and Resolve move it; a thread no longer open has none.
+  const live = !!t && t.status === 'open' && !!tlProposal(t);
+  const bar = tlEl('tl-c-bar');
+  if (t && TL.barEl !== bar) { TL.barEl = bar; TL.barSide = live ? 'resolve' : 'reply'; }
+  const res = !!t && t.status === 'open' && (TL.resolving || TL.barSide === 'resolve');
+  // the resolve side, redrawn only when it changes, so a half-typed outcome stays
+  const rk = !res ? '' : `form:${t.id}:${live ? tlProposal(t).at : ''}:${t.questions.filter((q) => q.status === 'open').length}`;
   if (rk !== TL.readyKey) {
     // a question answered meanwhile changes the warning, never the words being typed or the caret
     const was = tlEl('tl-outcome'), kept = was?.value ?? '', focused = document.activeElement === was, caret = was?.selectionStart ?? 0;
     TL.readyKey = rk;
-    tlEl('tl-c-ready').innerHTML = !rk ? '' : TL.resolving ? tlResolveForm(t) : tlReady(t);
+    tlEl('tl-c-ready').innerHTML = !rk ? '' : tlResolveForm(t);
     const now = tlEl('tl-outcome');
     if (now && kept) { now.value = kept; if (focused) { now.focus(); now.setSelectionRange(caret, caret); } }
   }
+  bar.classList.toggle('res', !!rk);
+  // on the reply side, a proposal standing is said in its head, beside Resolve (the artifact's "an outcome is proposed")
+  const prop = tlEl('tl-c-prop');
+  if (prop.hidden !== !live) prop.hidden = !live;
   // a note on an artifact (kit-145): what there is to check (a session's mark or the supervisor's proposal, as
   // text), a mark withdrawn, and where the step that opened it landed; redrawn only when it changes. Resolve
   // sends the mark's time as drawn (TL.drawnAt); a pointer's press counts once it has sat still for a second
@@ -10877,7 +10917,7 @@ function tlCardBody(t) {
     box0 = document.createElement('div');
     box0.id = 'tl-c-note';
     box0.innerHTML = '<div></div><div></div>';
-    tlEl('tl-c-ready').after(box0);
+    tlEl('tl-c-ask').before(box0);
   }
   const check = s?.kind === 'artifact' && !!t && tNoteState(t) === 'check' && !TL.resolving && (t.check === 'addressed' ? t.addressed : t.check === 'ready' ? t.ready : null);
   const off = avStep.off && avStep.off.id === t?.id && avStep.off.av === AV ? avStep.off : null;
@@ -10913,7 +10953,7 @@ function tlCardBody(t) {
     if (was) tlEl('tl-c-ctx').querySelector('details').open = true;
     turns.innerHTML = t ? tlTurns(t) : '';
     const box = tlEl('tl-c-text');
-    if (box) box.placeholder = check ? 'Not yet? Say what is still wrong' : t?.turns?.length ? 'Reply' : 'Message';
+    if (box) box.placeholder = check ? 'Not yet? Say what is still wrong' : live ? 'Not yet? Tell the supervisor what’s missing…' : t?.turns?.length ? 'Reply' : 'Message';
     turns.scrollTop = turns.scrollHeight;
   }
   const said = !t ? '' : t.status === 'resolved' ? `Resolved${t.outcome ? `: ${t.outcome}` : ''}. Writing reopens it.` : tCardState(t, Date.now(), TL.typed[t.id] === 'held' && !askShown() ? true : TL.typed[t.id], TL.pane) ?? '';
@@ -10921,11 +10961,6 @@ function tlCardBody(t) {
   // a live region: written only when the words change, so a poll with the same stage announces nothing
   const state = tlEl('tl-c-state');
   if (state.textContent !== line) state.textContent = line;
-  // the spinner only adds to the words while a session is responding, slowed as button.busy is
-  const spin = tlEl('tl-c-spin');
-  spin.hidden = !/ is responding…$/.test(line);
-  // '0.9s', not '': clearing the longhand also drops the duration the inline shorthand set, leaving 0s
-  spin.style.animationDuration = matchMedia('(prefers-reduced-motion: reduce)').matches ? '2.5s' : '.9s';
 }
 // Beside its pin, in page coordinates so it scrolls with the page; a thread whose home is the Inbox tab
 // (in-threads, kit-100 spec §2.6) in the window's coordinates instead, fixed as the panel is; in the dock when
@@ -12031,10 +12066,12 @@ document.addEventListener('toggle', () => tlPins(), true);
 $('loop-tabs').addEventListener('click', () => setTimeout(tlPins, 0));
 // Before resolving, by either button: a question asked in the thread and still open stays in the Inbox (§10).
 const tlOpenWarn = (t) => { const n = t.questions.filter((q) => q.status === 'open').length; return n ? `<div class="small err">${n} question${n > 1 ? 's' : ''} asked here ${n > 1 ? 'are' : 'is'} still open; ${n > 1 ? 'they stay' : 'it stays'} in the Inbox.</div>` : ''; };
-// The supervisor's proposal: one click accepts it; Not yet is a turn, which clears it.
-const tlReady = (t) => `<div class="tl-ready">Ready to resolve: <b>${esc(t.ready.outcome)}</b>${tlOpenWarn(t)}<div class="row-inline"><button type="button" data-tl-accept>Resolve</button><button type="button" class="ghost" data-tl-notyet>Not yet</button></div></div>`;
-// Resolving: an optional line for how it ended.
-const tlResolveForm = (t) => `<div class="tl-ready">${compoundBox({ key: `res:${t.id}`, field: '<textarea id="tl-outcome" rows="1" maxlength="300" placeholder="How it ended, in a line (optional)"></textarea>', button: '<button type="button" data-tl-resolve-go>Resolve</button>' })}${tlOpenWarn(t)}<div class="row-inline"><button type="button" class="ghost" data-tl-resolve-cancel>Cancel</button></div></div>`;
+// The supervisor's proposal, as the resolve side shows it above the outcome box (kit-714); none, nothing.
+const tlReady = (t) => { const p = tlProposal(t); return p ? `<div class="tl-proposal"><div class="l">The supervisor proposes</div>${esc(p.outcome)}</div>` : ''; };
+// The resolve side (kit-714, D3, D11): Back at its top left, the proposal, the outcome box with one button to its
+// right and, under it, the bytes left. The button reads Accept (data-tl-accept) or Resolve (data-tl-resolve-go), as
+// tlBarBtn keeps it. Declining is Back, then a turn.
+const tlResolveForm = (t) => `<div class="tl-ready"><div class="tl-res-h"><button type="button" class="ghost" data-tl-resolve-cancel><i class="icon-arrow-left" aria-hidden="true"></i>Back</button></div>${tlReady(t)}${tlOpenWarn(t)}${compoundBox({ key: `res:${t.id}`, field: `<textarea id="tl-outcome" rows="1" placeholder="${tlProposal(t) ? 'Accept, or write your own outcome' : 'The outcome, in a line'}"></textarea>`, button: tlProposal(t) ? '<button type="button" data-tl-accept>Accept</button>' : '<button type="button" data-tl-resolve-go>Resolve</button>' })}<div class="small dim" id="tl-res-bytes"></div></div>`;
 // The outcome as the server takes it (lineOk: one line, at most 300 bytes): newlines to one space, trimmed, then cut
 // to 300 bytes of UTF-8 at a letter's boundary, so a multi-byte outcome under maxlength is never refused.
 function cutOutcome(s) {
@@ -12377,6 +12414,16 @@ function inboxPaneHtml() {
 /* qt-feed start */
 /* qt-feed end */
 /* qt-bar start */
+// The proposal the bar offers: never an artifact note's mark to check, which has its own block (.tl-addr) and its own
+// Resolve, held until it has been read (kit-145)
+function tlProposal(t) { return t?.ready && !(t.check && t.subject?.kind === 'artifact') ? t.ready : null; }
+// Back (D11) is the reply box until the card opens again, its draft focused: set before the click's own handler
+// (threads-layer) redraws
+document.addEventListener('click', (e) => {
+  if (!e.target.closest?.('#tl-c-ready [data-tl-resolve-cancel]')) return;
+  TL.barSide = 'reply';
+  setTimeout(() => tlEl('tl-c-text')?.focus(), 0);
+}, true);
 /* qt-bar end */
 /* qt-question start */
 /* qt-question end */
