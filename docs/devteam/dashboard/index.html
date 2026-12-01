@@ -10903,11 +10903,13 @@ function tlCardBody(t) {
     tlEl('tl-c-ready').innerHTML = !rk ? '' : tlResolveForm(t);
     const now = tlEl('tl-outcome');
     if (now && kept) { now.value = kept; if (focused) { now.focus(); now.setSelectionRange(caret, caret); } }
+    tlBarWatch(tlEl('tl-c-ready'));
   }
   bar.classList.toggle('res', !!rk);
   // on the reply side, a proposal standing is said in its head, beside Resolve (the artifact's "an outcome is proposed")
   const prop = tlEl('tl-c-prop');
   if (prop.hidden !== !live) prop.hidden = !live;
+  tlBarBtn();
   // a note on an artifact (kit-145): what there is to check (a session's mark or the supervisor's proposal, as
   // text), a mark withdrawn, and where the step that opened it landed; redrawn only when it changes. Resolve
   // sends the mark's time as drawn (TL.drawnAt); a pointer's press counts once it has sat still for a second
@@ -11485,7 +11487,7 @@ function sendKey(e) {
 function submitOf(el) {
   const click = (btn) => (btn ? () => btn.click() : null);
   if (el?.id === 'tl-c-text') return click(document.querySelector('[data-tl-send]'));
-  if (el?.id === 'tl-outcome') return click(document.querySelector('[data-tl-resolve-go]'));
+  if (el?.id === 'tl-outcome') return click(document.querySelector('#tl-c-ready .cb-row > button'));
   if (el?.id === 'rv-decline-note') return click(document.querySelector('[data-rv-decline]'));
   if (el?.matches?.('textarea[data-overrule]')) return click(document.querySelector(`[data-overrule-send="${CSS.escape(el.dataset.overrule)}"]`));
   if (el?.matches?.('textarea[data-reason]')) return click(el.closest('[data-correct-form]')?.querySelector('[data-correct-send]'));
@@ -12087,21 +12089,25 @@ function cutOutcome(s) {
 // Resolve: with files in the box, they go first as the owner's turn (thread-resolve takes none; ruling
 // m-20261130-011910780), and the thread is resolved only once the server took that turn. A refused turn resolves
 // nothing: the form opens again with what was typed and the files.
+// The resolve side's Resolve (kit-714; Accept is data-tl-accept's, threads-layer): past 300 bytes nothing is sent; files
+// with an empty box resolve with the proposal's words.
 async function tlResolve(t) {
   const key = `res:${t.id}`, typed = tlEl('tl-outcome')?.value ?? '', outcome = cutOutcome(typed);
+  if (tlOutBytes(typed) > TL_OUT_MAX) { const err = tlEl('e-tl'); if (err) err.textContent = `An outcome is at most ${TL_OUT_MAX} bytes: shorten it.`; return; }
   const s = sendable(key);
   if (s.why) { const err = tlEl('e-tl'); if (err) err.textContent = s.why; return; }
   if (!s.files.length) return void tlAct('thread-resolve', { id: t.id, outcome: outcome || undefined });
+  const proposed = tlProposal(t)?.outcome;
   const taken = takeAttach(key);
   const ok = await tlAct('thread-say', { id: t.id, text: outcome || filesWords(s.files.length), files: s.files });
-  if (ok) return void tlAct('thread-resolve', { id: t.id, outcome: outcome || undefined });
+  if (ok) return void tlAct('thread-resolve', { id: t.id, outcome: outcome || proposed || undefined });
   TL.resolving = true;
   tlDraw();
   const f = tlEl('tl-outcome');
   if (f) f.value = typed;
   putAttach(key, taken);
 }
-// One request at a time, as a send is: a double click resolves (or says Not yet) once.
+// One request at a time, as a send is: a double click resolves (or accepts) once.
 function tlAct(action, body) {
   const err = tlEl('e-tl');
   const t = TL.threads.find((x) => x.id === body.id);
@@ -12414,9 +12420,39 @@ function inboxPaneHtml() {
 /* qt-feed start */
 /* qt-feed end */
 /* qt-bar start */
+// The resolve side's one button (kit-714, D3): Accept while the supervisor proposes, the box is empty and no file is
+// added; Resolve otherwise. Under the box, the bytes left once 60 or fewer remain; past 300 (the server's lineOk, after
+// newlines become spaces) the button is off and tlResolve refuses.
+const TL_OUT_MAX = 300;
 // The proposal the bar offers: never an artifact note's mark to check, which has its own block (.tl-addr) and its own
 // Resolve, held until it has been read (kit-145)
 function tlProposal(t) { return t?.ready && !(t.check && t.subject?.kind === 'artifact') ? t.ready : null; }
+function tlOutBytes(s) { return tBytes(String(s ?? '').replace(/[\r\n]+/g, ' ').trim()); }
+function tlBarBtn() {
+  const f = tlEl('tl-outcome'), b = document.querySelector('#tl-c-ready .cb-row > button');
+  if (!f || !b) return;
+  const t = TL.threads.find((x) => x.id === TL.open);
+  const files = (ATTACH.get(`res:${t?.id}`) || []).length > 0;
+  const accept = !!tlProposal(t) && !f.value.trim() && !files;
+  if (b.textContent !== (accept ? 'Accept' : 'Resolve')) b.textContent = accept ? 'Accept' : 'Resolve';
+  // what a press does is threads-layer's: data-tl-accept posts thread-accept at the proposal's time, data-tl-resolve-go
+  // calls tlResolve
+  if (b.hasAttribute('data-tl-accept') !== accept) { b.toggleAttribute('data-tl-accept', accept); b.toggleAttribute('data-tl-resolve-go', !accept); }
+  const left = TL_OUT_MAX - tlOutBytes(f.value);
+  const say = left > 60 ? '' : left >= 0 ? `${left} bytes left` : `${-left} bytes over`;
+  const el = tlEl('tl-res-bytes');
+  if (el && el.textContent !== say) { el.textContent = say; el.classList.toggle('err', left < 0); }
+  if (b.disabled !== left < 0) b.disabled = left < 0;
+}
+document.addEventListener('input', (e) => { if (e.target.id === 'tl-outcome') tlBarBtn(); });
+// a file added or taken away redraws the side's pills: the words follow
+let tlBarObs = null;
+function tlBarWatch(el) {
+  if (!el || typeof MutationObserver !== 'function') return;
+  tlBarObs ??= new MutationObserver(() => tlBarBtn());
+  tlBarObs.disconnect();
+  tlBarObs.observe(el, { childList: true, subtree: true });
+}
 // Back (D11) is the reply box until the card opens again, its draft focused: set before the click's own handler
 // (threads-layer) redraws
 document.addEventListener('click', (e) => {
