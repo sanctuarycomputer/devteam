@@ -499,7 +499,7 @@ else fs.appendFileSync(record, '| F1 | Minor | spec §1 | ch/a.txt:1 | other: a 
       const { wt, sha, W } = ticket('ch-25-u', 'normal');
       const sf3 = path.join(old, 'docs/devteam/project/settings.md');
       const keep = fs.readFileSync(sf3, 'utf8');
-      fs.writeFileSync(sf3, keep.replace(', "worktree_setup": "devteam-probe-tool"', '').replace('"agent_command": ', '"final_review_minutes": 0.1, "worktree_setup": "sleep 120", "agent_command": '));
+      fs.writeFileSync(sf3, keep.replace(', "worktree_setup": "devteam-probe-tool"', '').replace('"agent_command": ', `"final_review_minutes": 0.1, "worktree_setup": "sh -c 'sleep 120 & wait'", "agent_command": `));
       g(['commit', '-qm', 'a setup that hangs', '--', 'docs/devteam/project/settings.md'], old);
       g(['push', '-q', 'origin', 'HEAD:main'], old);
       const before = lines().length;
@@ -507,7 +507,8 @@ else fs.appendFileSync(record, '| F1 | Minor | spec §1 | ch/a.txt:1 | other: a 
         const v = await reviewed(wt, 'ch-25-u', sha, W, 1);
         assert.match(v.text, /final-1\.md of ch-25-u at [0-9a-f]{12}: no verdict \(the run failed: worktree_setup ran past 0\.1 min in \S+ and was stopped\)/);
         assert.equal(lines().length, before, 'no reviewer started');
-        // and what the setup started went with the run
+        // and what the setup started went with the run: its sleep is a grandchild the setup's timeout
+        // never reaches, found by the run's mark
         const sleeps = () => fs.readdirSync('/proc').filter((d) => /^\d+$/.test(d)).filter((d) => { try { return fs.readFileSync(`/proc/${d}/cmdline`, 'latin1') === 'sleep\x00120\x00' && fs.readFileSync(`/proc/${d}/environ`, 'latin1').includes(F.base); } catch { return false; } });
         await until(() => !sleeps().length, 'the setup\'s sleep gone');
       } finally {
@@ -515,6 +516,39 @@ else fs.appendFileSync(record, '| F1 | Minor | spec §1 | ch/a.txt:1 | other: a 
         g(['commit', '-qm', 'the setup back', '--', 'docs/devteam/project/settings.md'], old);
         g(['push', '-q', 'origin', 'HEAD:main'], old);
       }
+    });
+
+    await t.test('a run that hangs past its setup and its stop is stopped and settled, by the next start and by the tidy', async () => {
+      const overdue = async (id) => {
+        const { wt, sha, W } = ticket(id, 'normal');
+        write(modeFile, 'sleep');
+        fs.rmSync(pidsFile, { force: true });
+        assert.equal(runIn(wt, ['review', 'start', id, sha], W).status, 0);
+        await until(() => fs.existsSync(pidsFile), 'the reviewer up');
+        const pids = JSON.parse(fs.readFileSync(pidsFile, 'utf8'));
+        const [c] = claimsOf(id);
+        started.push(...pids, c.pid);
+        // it has run 6 hours: past its setup bound, its stop (stop_ms, 180 min) and 5 minutes more
+        const f = path.join(old, 'docs/devteam/run/final-reviews', id, fs.readdirSync(path.join(old, 'docs/devteam/run/final-reviews', id)).find((n) => n.endsWith('.json')));
+        fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), at: new Date(Date.now() - 6 * 3600000).toISOString() }));
+        assert.ok(alive(c.pid), 'the run is alive');
+        write(modeFile, 'approve');
+        return { wt, sha, W, pids, c };
+      };
+      const said = /final-1\.md of \S+ at [0-9a-f]{12}: no verdict \(its run ran past its setup and review time and was stopped\)/;
+      // the next start settles it, and starts the next pass
+      const a = await overdue('ch-26-o');
+      const v = await reviewed(a.wt, 'ch-26-o', a.sha, a.W, 2);
+      assert.match(verdictsTo('ch-26-o', 'ch-26-o')[0].text, said);
+      assert.match(v.text, /final-2\.md of ch-26-o at [0-9a-f]{12}: APPROVE/);
+      for (const p of [...a.pids, a.c.pid]) assert.ok(!alive(p), `pid ${p} stopped`);
+      // and so does the tick's tidy, with nobody asking
+      const b = await overdue('ch-27-t');
+      fs.rmSync(path.join(old, 'docs/devteam/run/worktree-tidy.json'), { force: true });
+      ok(old, ['observe-metrics'], SUP);
+      assert.match(verdictsTo('ch-27-t', 'ch-27-t')[0].text, said);
+      for (const p of [...b.pids, b.c.pid]) assert.ok(!alive(p), `pid ${p} stopped`);
+      assert.ok(claimsOf('ch-27-t').every((x) => x.ended_at));
     });
 
     await t.test('a run killed after its reviewer wrote CHANGES: the tidy settles it, the dissent counts, in the shape check-ticket reads', async () => {

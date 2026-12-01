@@ -8093,8 +8093,9 @@ function finalReviewMs({ quiet = false } = {}) {
 }
 // A review run's worktree_setup has the same bound as its reviewer (at most 30 min); a run still
 // alive past both and 5 minutes more is overdue: review start and the tidy stop and settle it.
-const reviewSetupMs = () => Math.min(finalReviewMs({ quiet: true }), 30 * 60000);
-const reviewOverdue = (c) => !c.ended_at && Date.now() - Date.parse(c.at) > reviewSetupMs() + finalReviewMs({ quiet: true }) + 5 * 60000;
+const reviewSetupMs = (stop = finalReviewMs({ quiet: true })) => Math.min(stop, 30 * 60000);
+// by the run's own stop (its claim's stop_ms), not the settings as they are now
+const reviewOverdue = (c) => { if (c.ended_at) return false; const stop = c.stop_ms > 0 ? c.stop_ms : finalReviewMs({ quiet: true }); return Date.now() - Date.parse(c.at) > reviewSetupMs(stop) + stop + 5 * 60000; };
 // How many runs in a row in a track gave no verdict: since its last verdict, and since the
 // supervisor's own last start (its start is its look). At 3 the worker asks no more.
 function blanksInRow(claims, track) {
@@ -8238,7 +8239,7 @@ function cmdReviewRun() {
     const ms = finalReviewMs();
     claim = { ...claim, stop_ms: ms };
     writeClaim(claim);
-    made = makeReviewWorktree(id, sha, R, `kit${track ? `-${track}` : ''}-p${pass}`, { setupMs: reviewSetupMs() });
+    made = makeReviewWorktree(id, sha, R, `kit${track ? `-${track}` : ''}-p${pass}`, { setupMs: reviewSetupMs(ms) });
     const recordsDir = made.records ? path.join(made.records.wt, projectRel, 'tickets', id) : path.join(made.wt, R.name === 'home' ? projectRel : R.projectRel, 'tickets', id);
     const record = path.join(recordsDir, 'reviews', f.file);
     const model = s.model_tiers?.strong ?? SETTINGS_DEFAULTS.model_tiers.strong;
@@ -8282,7 +8283,8 @@ function cmdReviewRun() {
     // a run that broke still answers, so the worker never waits on a verdict that can't come
     const why = String(e.message ?? e).split('\n')[0].slice(0, 200);
     let settled = false;
-    try { kitSettle({ ...claim, pid: process.pid }, null, { why: `the run failed: ${why}` }); settled = true; } catch {}
+    // what the reviewer wrote still counts as it would (a CHANGES is kept)
+    try { kitSettle({ ...claim, pid: process.pid }, claim.record ? readText(claim.record) : null, { why: `the run failed: ${why}` }); settled = true; } catch {}
     if (!settled) {
       try { writeClaim({ ...claim, pid: process.pid, ended_at: new Date().toISOString(), verdict: null, why }); } catch {}
       const said = `kit final review ${f.file} of ${id} at ${sha.slice(0, 12)}: no verdict (the run failed: ${why}); its output is ${path.relative(mainRoot, f.output)}; ask again with review start`;
@@ -8293,7 +8295,8 @@ function cmdReviewRun() {
   } finally {
     // nothing of its reviewer outlives the run, then this run's worktree goes, made or half made
     try { stopMarked(claim); } catch {}
-    try { if (fs.existsSync(wtPath)) removeReviewWorktree(wtPath); } catch {}
+    // and its records checkout, even when the code checkout went first
+    for (const p of [wtPath, `${wtPath}-records`]) try { if (fs.existsSync(p)) removeReviewWorktree(p); } catch {}
     try { if (tmp) fs.rmSync(tmp, { recursive: true, force: true }); } catch {}
     dieThrows = false;
   }
@@ -8307,6 +8310,8 @@ function cmdReviewRun() {
 function kitSettle(claim, text, { why = null, stuck = false } = {}) {
   const { id, sha, pass, track } = claim;
   const f = finalReviewFiles(id, sha, pass, track);
+  // once: a claim already ended (a start and the tidy, or a run and either) is as it is
+  try { const was = JSON.parse(fs.readFileSync(f.claim, 'utf8')); if (was.ended_at) return was; } catch {}
   let rv = text === null ? null : parseReview(f.file, text);
   const lines = text === null ? [] : text.split('\n');
   const offShape = !!rv && (!claim.head || !lines.includes(claim.head) || !lines.includes(claim.reviewed));
@@ -8401,7 +8406,7 @@ function settleDeadRun(c, why = 'its run stopped before the reviewer finished (k
   const left = reviewWorktreePath(now.id, now.sha, `kit${now.track ? `-${now.track}` : ''}-p${now.pass}`);
   const was = dieThrows;
   dieThrows = true;
-  try { if (fs.existsSync(left)) removeReviewWorktree(left); } catch (e) { warn(`could not remove ${left}: ${e.message}`); } finally { dieThrows = was; }
+  try { for (const p of [left, `${left}-records`]) if (fs.existsSync(p)) removeReviewWorktree(p); } catch (e) { warn(`could not remove ${left}: ${e.message}`); } finally { dieThrows = was; }
   // and its directory of the kit's, only one reviewTmp made
   if (typeof now.tmp === 'string' && path.dirname(now.tmp) === '/tmp' && /^devteam-review-/.test(path.basename(now.tmp))) try { fs.rmSync(now.tmp, { recursive: true, force: true }); } catch {}
   return kitSettle(now, text, { why });
@@ -34541,6 +34546,8 @@ function tidyFinished(name, rec, R, gitdir) {
   if (name.startsWith('review-') && rec.detached) {
     const short = /^review-(.+?-\d+)-[0-9a-f]{8}(-|$)/.exec(name)?.[1] ?? /^review-(.+)-[0-9a-f]{12}$/.exec(name)?.[1];
     const ids = short ? [...tickets().keys()].filter((id) => id === short || id.startsWith(`${short}-`)) : [];
+    // a kit review's checkout (or its records checkout) is the run's while its claim is open, however old
+    if (/-kit(-[a-z])?-p\d+(-records)?$/.test(name) && ids.some((id) => finalReviewClaims(id).some((c) => !c.ended_at && [path.basename(reviewWorktreePath(c.id, c.sha, `kit${c.track ? `-${c.track}` : ''}-p${c.pass}`))].some((b) => name === b || name === `${b}-records`)))) return null;
     if (ids.length === 1 && mergeShaFor(ids[0])) return `its ticket ${ids[0]} is merged`;
     // made when git wrote its admin folder's commondir, which nothing rewrites
     const made = fs.statSync(path.join(gitdir, 'commondir'), { throwIfNoEntry: false })?.mtimeMs;
@@ -34571,6 +34578,8 @@ function tidyFinalReviews() {
     if (finalReviewClaims(id).some((c) => !c.ended_at || c.stuck)) continue;
     try { fs.rmSync(finalReviewDir(id), { recursive: true, force: true }); } catch {}
     try { for (const p of fs.readdirSync(runPath('prompts')).filter((n) => n.startsWith(`review-${id}-final-`))) fs.rmSync(path.join(runPath('prompts'), p), { force: true }); } catch {}
+    // and each run's Claude Code policy file (claudePolicy, review-<id>-<base>-claude.json)
+    try { for (const p of fs.readdirSync(path.join(runDir, 'agent')).filter((n) => n.startsWith(`review-${id}-final-`) && n.endsWith('-claude.json'))) fs.rmSync(path.join(runDir, 'agent', p), { force: true }); } catch {}
   }
 }
 function tidyFinishedWorktrees() {
