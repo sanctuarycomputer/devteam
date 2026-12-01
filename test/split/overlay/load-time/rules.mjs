@@ -683,8 +683,9 @@ export function sharedWrites(list) {
 // guard (kit-892): the source's Node check and re-exec guard, each with the comment lines above it, leave the
 // modules; the entry (files/cli.mjs) holds them, rewritten to see every module. It runs after entry (whose
 // count of fileURLToPath(import.meta.url) uses then still holds the guard's). Pinned: the two texts as entry
-// leaves them, joined by a newline, hash to GUARD_PIN, or the rule refuses and changes nothing, so a guard
-// changed on main goes stale here instead of running twice or not at all.
+// leaves them, joined by a newline, hash to GUARD_PIN, or the rule refuses and changes nothing: a guard
+// changed on main makes the tree stale (and the split fail) instead of shipping a tree whose two guards would
+// re-run each other.
 export const GUARD_PIN = 'ea248e78e9490f0a4e85d2dd0e3bdc4ddbe7195164f4678c1784353211c94d0a';
 export const GUARD_HEADS = ["if (Number(process.versions.node.split('.')[0]) < 18) {", '{\n  const self = ENTRY;'];
 // each statement: its first line(s) at column 0 through the next line that is '}' alone, with the comment
@@ -728,12 +729,42 @@ function ruleGuard(t) {
   return { changed, refused: [] };
 }
 
+// restart-check (kit-892): the kit watch's check before a restart loads every module in a child process, in
+// place of `node --check` of the entry alone, which passes a tree whose lib module can't load.
+export const RESTART_CHECK = { file: `${LIB}/dashboard/server.mjs`, decl: 'cmdDashboard', from: "execFile(process.execPath, ['--check', self], ", said: 'kit files changed but scripts/devteam.mjs does not parse: ' };
+// the child: node --check of each .mjs beside the entry, then an import of every lib/**/*.mjs, sorted;
+// the first failure is its stderr's first line, naming the file
+export const LOAD_CHECK = [
+  "import { spawnSync } from 'node:child_process'; import fs from 'node:fs'; import path from 'node:path'; import { pathToFileURL } from 'node:url';",
+  'const dir = path.dirname(process.argv[1]);',
+  "const top = fs.readdirSync(dir, { withFileTypes: true }).filter((e) => !e.isDirectory() && e.name.endsWith('.mjs')).map((e) => e.name).sort();",
+  "for (const f of top) { const r = spawnSync(process.execPath, ['--check', path.join(dir, f)], { encoding: 'utf8' }); if (r.status !== 0) { process.stderr.write(`scripts/${f}: ${String(r.stderr).split('\\n').find((l) => /Error/.test(l)) ?? `exit ${r.status}`}\\n`); process.exit(1); } }",
+  "const lib = []; const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) { if (!e.name.startsWith('.') && e.name !== 'node_modules') walk(p); } else if (e.name.endsWith('.mjs')) lib.push(p); } };",
+  "walk(path.join(dir, 'lib')); lib.sort();",
+  // a link error (a missing export) is thrown importing the first module whose graph holds the bad one; its stack
+  // names the bad one's file, so that is the file said
+  "const rel = (f) => path.relative(dir, f).split(path.sep).join('/');",
+  "for (const f of lib) { try { await import(pathToFileURL(f).href); } catch (e) { const at = /^file:\\/\\/(\\/[^\\n]*?):\\d+$/m.exec(String(e?.stack ?? ''))?.[1]; process.stderr.write(`scripts/${rel(at ? decodeURIComponent(at) : f)}: ${String(e?.message ?? e).split('\\n')[0]}\\n`); process.exit(1); } }",
+].join('\n');
+function ruleRestartCheck(t) {
+  const { file, decl, from, said } = RESTART_CHECK;
+  const text = t.read(file);
+  const d = text && t.decl(decl);
+  if (!d || d.file !== file) return { changed: [], refused: [{ site: `${file} ${decl}`, why: 'not in the split' }] };
+  const count = (s) => d.text.split(s).length - 1;
+  const bad = [[from, 'the restart check'], [said, 'its message']].filter(([s]) => count(s) !== 1).map(([s, what]) => ({ site: `${file} ${decl}`, why: `${what} (${JSON.stringify(s)}) is there ${count(s)} times, not once` }));
+  if (bad.length) return { changed: [], refused: bad };
+  t.replace(decl, d.text.replace(from, `execFile(process.execPath, ['--input-type=module', '-e', ${JSON.stringify(LOAD_CHECK)}, self], `).replace(said, 'kit files changed but the kit does not load: '));
+  return { changed: [{ file, decl, site: 'the restart check loads every module in a child process (node --check of the entry alone before)' }], refused: [] };
+}
+
 export const rules = [
   { name: 'entry', apply: ruleEntry },
   { name: 'guard', apply: ruleGuard },
   { name: 'init', apply: ruleInit },
   { name: 'dispatch', apply: ruleDispatch },
   { name: 'setters', apply: ruleSetters },
+  { name: 'restart-check', apply: ruleRestartCheck },
 ];
 export const checks = [
   { name: 'load-time', run: (t) => ({ changed: [], refused: loadTimeProblems(libModules(t)).map((p) => ({ site: `${p.file} ${p.unit}`, why: p.why.join('; ') })) }) },

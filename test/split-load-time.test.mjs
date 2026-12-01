@@ -236,7 +236,7 @@ test('T1: in the tree, importing every lib module alone in a fresh node process 
 test("T2: the tree is written with the load-time area applied, nothing stale, and its checks refuse nothing in it", () => {
   assert.equal(made.status, 0, made.stderr);
   assert.deepEqual(J.stale, []);
-  assert.deepEqual((J.overlay?.applied ?? []).filter((a) => a.area === 'load-time').map((a) => `${a.kind} ${a.name}`), ['rule entry', 'rule guard', 'rule init', 'rule dispatch', 'rule setters', 'check load-time', 'check shared-state', 'file docs/devteam/scripts/cli.mjs']);
+  assert.deepEqual((J.overlay?.applied ?? []).filter((a) => a.area === 'load-time').map((a) => `${a.kind} ${a.name}`), ['rule entry', 'rule guard', 'rule init', 'rule dispatch', 'rule setters', 'rule restart-check', 'check load-time', 'check shared-state', 'file docs/devteam/scripts/cli.mjs']);
 });
 
 test('T3: the report lists each load-time statement --count finds moved into init() in lib/state.mjs, and the dispatch into dispatch()', () => {

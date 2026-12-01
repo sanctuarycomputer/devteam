@@ -51,6 +51,9 @@ if (process.env.DEVTEAM_LAUNCHED) { process.stderr.write('launcher: a target car
 const depth = Number(process.env.GUARD_DEPTH ?? 0);
 if (depth >= 2) { process.stderr.write(\`launcher: nested \${depth} deep\\n\`); process.exit(98); }
 // GUARD_HIDE: a module moved away for the first GUARD_HIDE_RUNS runs, as a pull caught halfway
+// GUARD_STRAY: a process main's kit started (under a main that keeps DEVTEAM_LOAD_RETRY) failed to load and
+// made the retry file; the command itself finished, exit 0
+if (process.env.GUARD_STRAY && process.env.DEVTEAM_LOAD_RETRY) { fs.writeFileSync(process.env.DEVTEAM_LOAD_RETRY, ''); process.exit(0); }
 const hide = process.env.GUARD_HIDE && runs < Number(process.env.GUARD_HIDE_RUNS ?? 1) ? path.join(here, process.env.GUARD_HIDE) : null;
 if (hide) fs.renameSync(hide, hide + '.away');
 const r = spawnSync(process.execPath, [cli, ...process.argv.slice(2)], { stdio: 'inherit', timeout: 60000, env: { ...process.env, DEVTEAM_LAUNCHED: cli, GUARD_DEPTH: String(depth + 1) } });
@@ -137,6 +140,12 @@ test('G3b: a load error that stays is retried once only, then printed, and the c
   assert.doesNotMatch(r.out, /devteam-(MAIN|WT)? ?<command>|devteam <command>/, 'no copy printed help');
 });
 
+test('G3c: the retry file alone, made by a process main\'s kit started, never re-runs a command that finished (exit 75 is needed too)', { skip }, () => {
+  const r = help(WT_OLD, { GUARD_STRAY: '1' });
+  assert.equal(r.status, 0, r.err);
+  assert.deepEqual(r.trace, ['launcher clean'], 'main\'s kit ran once');
+});
+
 test('G4: in a checkout with no project/ (the kit\'s own, a fixture), a worktree runs its own code', { skip }, () => {
   const r = help(WTK);
   assert.equal(r.status, 0, r.err);
@@ -212,6 +221,59 @@ test('G8: a marker naming any other path is ignored, and dropped: main\'s launch
     assert.deepEqual(r.trace, ['launcher clean'], `with ${other}: main's launcher ran, the marker not inherited`);
     assert.match(r.out, /devteam-MAIN <command>/);
   }
+});
+
+// ---- the kit watch, on a dashboard in PROJ's main checkout ----
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(f, what, ms = 30000) { const end = Date.now() + ms; for (;;) { if (await f()) return; if (Date.now() > end) throw new Error(`timed out waiting for ${what}`); await sleep(100); } }
+const dashLog = () => { try { return fs.readFileSync(path.join(PROJ, 'docs/devteam/run/dashboard.log'), 'utf8'); } catch { return ''; } };
+async function dashboard(t) {
+  const port = await freePort();
+  const from = dashLog().length;
+  const p = spawn(process.execPath, [path.join(PROJ, SCRIPTS, 'cli.mjs'), 'dashboard', '--port', String(port)], { cwd: PROJ, stdio: 'ignore', env: { PATH: process.env.PATH, HOME, DEVTEAM_HUB_PORT: String(ports.hub), DEVTEAM_PORT_BASE: String(ports.base), DEVTEAM_KIT_WATCH_MS: '200', DEVTEAM_DASHBOARD_RESTART: 'exit' } });
+  let exited = false;
+  p.on('exit', () => { exited = true; });
+  dashboards.add(p);
+  p.on('exit', () => dashboards.delete(p));
+  t.after(async () => { try { p.kill('SIGKILL'); } catch {} await sleep(200); });
+  const log = () => dashLog().slice(from);
+  await until(() => / started on http/.test(log()), 'the dashboard started');
+  await sleep(1000); // a few polls with the start's print
+  return { log, exited: () => exited };
+}
+const restore = (f, text) => fs.writeFileSync(f, text);
+
+test('G9: a change to one lib module restarts a running dashboard, naming the module', { skip, timeout: 90000 }, async (t) => {
+  const f = path.join(PROJ, WATCHED), was = fs.readFileSync(f, 'utf8');
+  t.after(() => restore(f, was));
+  const d = await dashboard(t);
+  fs.appendFileSync(f, '// a change\n');
+  await until(() => /restarting: kit files changed \(scripts\/lib\/help\.mjs\)/.test(d.log()), 'the restarting line');
+  await until(() => d.exited(), 'the dashboard exited to hand over');
+});
+
+test('G10: a lib module that parses but can\'t load blocks the restart, saying which; fixed, the restart goes ahead', { skip, timeout: 90000 }, async (t) => {
+  const f = path.join(PROJ, WATCHED), was = fs.readFileSync(f, 'utf8');
+  t.after(() => restore(f, was));
+  const d = await dashboard(t);
+  assert.ok(was.includes('/* imports start */\n'));
+  fs.writeFileSync(f, was.replace('/* imports start */\n', "/* imports start */\nimport { noSuchExport } from './base.mjs';\n"));
+  assert.equal(run(process.execPath, ['--check', f]).status, 0, 'node --check passes it');
+  await until(() => /kit files changed but the kit does not load: scripts\/lib\/help\.mjs: .*noSuchExport/.test(d.log()), 'the does-not-load line');
+  await sleep(1500);
+  assert.doesNotMatch(d.log(), /restarting:/, 'no restart');
+  assert.equal(d.exited(), false, 'the dashboard stays');
+  fs.writeFileSync(f, `${was}// fixed\n`);
+  await until(() => /restarting: kit files changed \(scripts\/lib\/help\.mjs\)/.test(d.log()), 'the restarting line once it loads');
+});
+
+test('G11: the tree is written with the guard and kit-watch items applied and nothing stale', { skip: made.status === 0 ? false : made.stderr }, () => {
+  assert.deepEqual(J.stale, []);
+  const applied = (J.overlay?.applied ?? []).map((a) => `${a.area} ${a.kind} ${a.name}`);
+  for (const x of ['guard override kitPrint', 'load-time rule guard', 'load-time rule restart-check', `load-time file ${SCRIPTS}/cli.mjs`]) assert.ok(applied.includes(x), `applied: ${x}`);
+  const site = (n) => J.overlay.applied.find((a) => a.area === 'load-time' && a.name === n).sites;
+  assert.deepEqual(site('guard'), [`${LIB}/base.mjs (head) the Node check -> the entry (files/cli.mjs)`, `${LIB}/base.mjs (head) the re-exec guard -> the entry (files/cli.mjs)`]);
+  assert.deepEqual(site('restart-check'), [`${LIB}/dashboard/server.mjs cmdDashboard the restart check loads every module in a child process (node --check of the entry alone before)`]);
 });
 
 test('G12: in sibling mode, a worktree with a module main lacks runs main\'s devteam.mjs, never its own copy', { skip }, () => {

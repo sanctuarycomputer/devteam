@@ -1,6 +1,6 @@
 # load-time (kit-891)
 
-In the tree, the CLI's modules do no work while they load (`cutover-tree@1`, then `cli-modules@1`). `cli.mjs` imports every module, then runs `await init();` and `dispatch();`. `rules.mjs` has five rules, applied in this order, each one seeing what the ones before it wrote:
+In the tree, the CLI's modules do no work while they load (`cutover-tree@1`, then `cli-modules@1`). `cli.mjs` runs the Node check and the re-exec guard (kit-892), then imports `lib/state.mjs` and `lib/dispatch.mjs` (and through them every module), then runs `await init();` and `dispatch();`. `rules.mjs` has six rules, applied in this order, each one seeing what the ones before it wrote:
 
 1. **`entry`:** every `fileURLToPath(import.meta.url)` in code under `lib/` becomes `ENTRY`, the path of `cli.mjs`, which `lib/state.mjs` exports. A comment or a string is left alone. Each item gets one site: `N uses of fileURLToPath(import.meta.url) -> ENTRY`, or `(head) N use -> ENTRY`.
 2. **`guard`** (kit-892): the source's Node check and re-exec guard, each with the comment lines above it, leave the modules: the entry (`files/docs/devteam/scripts/cli.mjs`) holds them, rewritten to see every module. It runs after `entry`. It is pinned (`GUARD_PIN`), so a guard changed on main refuses and goes stale here. `../guard/README.md` gives the original and the re-pin steps.
@@ -23,6 +23,7 @@ In the tree, the CLI's modules do no work while they load (`cutover-tree@1`, the
      - a let whose setter's name is already taken, by a top-level name or a global such as `setTimeout`;
      - a write through a renamed import of the let from its owner (`import { X as Q } from './a.mjs'`, then `Q = 1`). A renamed import from any other module is no write to that let.
    - If acorn can't be loaded, the rule is refused as a whole and says so (`node's acorn (--expose-internals) failed: …`). Any other failure of the child is named `the writes child failed: …`.
+6. **`restart-check`** (kit-892): in `lib/dashboard/server.mjs`'s `cmdDashboard`, the kit watch's check before a restart, `execFile(process.execPath, ['--check', self], …)`, becomes a child that runs `node --check` on each top-level `.mjs` and then imports every `lib/**/*.mjs`. A module that parses but can't load then blocks the restart. The message becomes `kit files changed but the kit does not load: scripts/<file>: <first line>`, with the file taken from the error's stack. The rule refuses if either text is not in `cmdDashboard` exactly once. `../guard/README.md` gives the kit watch.
 
 Then two checks run, after every area's rules. Whatever they refuse is reported stale, and the tree is still written.
 - **`load-time`:** refuses any initializer or statement under `lib/` that, while its module loads, does one of these, directly or through a function of its own module it calls:
