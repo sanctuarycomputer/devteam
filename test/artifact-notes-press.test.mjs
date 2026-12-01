@@ -299,7 +299,7 @@ test('the viewer: what a framed page cannot do to a press, the bar, the card', {
   // what VIEW_WRITES names, by whether the card or the viewer's bar draws it
   const DRAWN = ['[data-answer]', '[data-cant]', '[data-reply]', '[data-dontuse]', '[data-decline]', '[data-oa-know]', '[data-oa-goal]', '[data-tl-accept]', '[data-tl-notyet]', '[data-tl-resolve-go]', '[data-tl-reopen]', '[data-ask-option]', '[data-ask-esc]'];
   const BAR = ['#av-handover', '[data-preview-start]', '[data-preview-stop]'];
-  const NOT_DRAWN = ['[data-post-secrets]', '[data-overrule-send]', '[data-correct-send]', '[data-rv-answer]', '[data-rv-decline]', '[data-know]', '[data-hold-id]', '[data-met-id]', '[data-goal-move]', '[data-forget]', '[data-limit-save]', '[data-limit-none]', '[data-limit-step]', '.fleet-switch [data-fleet]', '[data-checknow]', '[data-goal-grip]'];
+  const NOT_DRAWN = ['[data-post-secrets]', '[data-copy-secrets]', '[data-overrule-send]', '[data-correct-send]', '[data-rv-answer]', '[data-rv-decline]', '[data-know]', '[data-hold-id]', '[data-met-id]', '[data-goal-move]', '[data-forget]', '[data-limit-save]', '[data-limit-none]', '[data-limit-step]', '.fleet-switch [data-fleet]', '[data-checknow]', '[data-goal-grip]'];
   const FREE = ['[data-tl-send]', 'a[href*="/public/"]', '.dropbox[data-drop] textarea', '.dropbox[data-drop] input', '#tl-c-text'];
   await sub('A24b: every decision press in the card and the bar is held until it has settled', async () => {
     const V = await byArrow();

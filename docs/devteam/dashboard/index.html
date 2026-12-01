@@ -1371,7 +1371,7 @@ try {
 /* css-overview end */
 /* css-view-only start */
   /* View only (kit-250): what the gateway refuses a view-only person looks it, and says why when pressed */
-  body.view-only :is([data-answer], [data-cant], [data-reply], [data-dontuse], [data-post-secrets], [data-overrule-send], [data-correct-send], [data-rv-answer], [data-decline], [data-rv-decline], [data-know], [data-oa-know], [data-oa-goal], [data-hold-id], [data-met-id], [data-goal-move], [data-preview-start], [data-preview-stop], [data-forget], [data-limit-save], [data-limit-none], [data-limit-step], .fleet-switch [data-fleet], [data-checknow], [data-tl-send], [data-tl-accept], [data-tl-notyet], [data-tl-resolve-go], [data-tl-reopen], [data-goal-grip], [data-ask-option], [data-ask-esc], #av-handover, a[href*="/public/"], .dropbox[data-drop] textarea, .dropbox[data-drop] input, #tl-c-text) { opacity: .45; cursor: not-allowed; }
+  body.view-only :is([data-answer], [data-cant], [data-reply], [data-dontuse], [data-post-secrets], [data-copy-secrets], [data-overrule-send], [data-correct-send], [data-rv-answer], [data-decline], [data-rv-decline], [data-know], [data-oa-know], [data-oa-goal], [data-hold-id], [data-met-id], [data-goal-move], [data-preview-start], [data-preview-stop], [data-forget], [data-limit-save], [data-limit-none], [data-limit-step], .fleet-switch [data-fleet], [data-checknow], [data-tl-send], [data-tl-accept], [data-tl-notyet], [data-tl-resolve-go], [data-tl-reopen], [data-goal-grip], [data-ask-option], [data-ask-esc], #av-handover, a[href*="/public/"], .dropbox[data-drop] textarea, .dropbox[data-drop] input, #tl-c-text) { opacity: .45; cursor: not-allowed; }
   .av-head #view-only { margin-left: 6px; }
   #view-only { color: var(--amber-fg); background: color-mix(in srgb, var(--amber) 16%, transparent); }
   #view-only-toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 60; max-width: min(90vw, 480px); padding: 8px 14px; border-radius: 8px; background: var(--fg); color: var(--bg); font-size: 13px; box-shadow: 0 4px 16px rgb(0 0 0 / .18); }
@@ -1434,6 +1434,27 @@ html.th-term #th-pane { flex: 1; min-height: 0; display: flex; flex-direction: c
 #threads .n.th.wait { color: var(--muted); }
 /* qt-tabs-css end */
 /* qt-feed-css start */
+/* the Inbox feed (kit-713): a row is today's .th-row with a kind, a chip and one line under the title (the design's
+   artifact, question-threads, .k, .sj-chip, .th-last) */
+.qt-feed { list-style: none; margin: 0; padding: 0; }
+.qt-feed > li + li { border-top: 1px solid var(--line); }
+.qt-feed a.th-row { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; gap: 2px 10px; align-items: start; padding: 10px 6px; color: var(--fg); text-decoration: none; }
+.qt-feed a.th-row:hover { background: var(--hover); }
+.qt-feed .th-row .th-s { display: flex; align-items: baseline; gap: 6px; }
+.qt-feed .k { flex: none; font: 500 10.5px/1 var(--mono); letter-spacing: .04em; text-transform: uppercase; color: var(--amber-fg); }
+.qt-feed .k.k-thread, .qt-feed .th-row.done .k { color: var(--muted); }
+.qt-feed .k.k-door { color: var(--red-fg); }
+.qt-feed .k.k-lesson { color: var(--green-fg); }
+.qt-feed .sj-chip { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qt-feed .th-row .th-w { white-space: normal; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+/* bold is the owner's move: an open question's or lesson's headline always; a thread's only on its move (.st-you, as the list had it) */
+.qt-feed .th-row[data-feed-el]:not(.done) .th-w { font-weight: 600; }
+.qt-feed .th-row.done .th-w { font-weight: 500; color: var(--fg-2); }
+.qt-feed .th-last { grid-column: 2 / span 2; grid-row: 3; min-width: 0; font-size: 12px; color: var(--fg-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qt-feed .th-last.ask { color: var(--blue-fg); border-left: 0; } /* not the terminal ask card's bar (.ask) */
+.qt-feed .th-st.q { display: block; width: 7px; height: 7px; margin-top: 5px; border-radius: 2px; background: var(--amber); }
+.qt-feed .th-st.q.door { background: var(--red); }
+.qt-feed .th-st.lesson { display: block; color: var(--green-fg); font-size: 12px; line-height: 1; margin-top: 2px; font-style: normal; }
 /* qt-feed-css end */
 /* qt-bar-css start */
 /* A thread's bottom bar (kit-714; design question-threads.md, A thread's bottom bar and chat; D3, D8, D11): the card's
@@ -1683,13 +1704,15 @@ html.th-term #th-pane { flex: 1; min-height: 0; display: flex; flex-direction: c
 <!-- html-threads start -->
 <!-- the Threads panel (kit-89 spec §2.1): on <body>, outside .app, so the /view/ tab has it too. Its head: the
      tabs, then Pin, New thread and ×; its body: the selected tab's pane, the slot the in-panel card lives in, and
-     the Inbox (kit-100 spec §2.1: the one element, its children and ids kept, shown only on the Inbox tab) -->
+     the Inbox (kit-100 spec §2.1: the one element, shown on the Inbox tab): the terminal's ask card, the feed
+     (kit-713), and the question, lesson and answered cards, each shown only once opened from its row -->
 <aside class="threads" id="threads" aria-label="Threads">
   <div class="threads-head"><div id="th-tabs"></div><span class="end"><button type="button" class="ghost icon-btn" id="tl-pinbtn" aria-pressed="false" aria-label="Pin" title="Point at something to start a thread: for a phone, or for a long look around"><i class="icon-map-pin" aria-hidden="true"></i></button><button type="button" class="ghost icon-btn" data-tl-new aria-label="New thread" title="New thread"><i class="icon-plus" aria-hidden="true"></i></button><button type="button" class="ghost icon-btn" id="th-close" aria-label="Close Threads"><i class="icon-x" aria-hidden="true"></i></button></span></div>
   <div class="threads-body" id="th-body" role="tabpanel"><div id="th-pane"></div><div id="th-card-slot" class="no-shell"></div><div id="th-inbox" class="th-inbox" hidden>
     <div id="ask-inbox"></div>
+    <ul id="tl-list" class="thread-list qt-feed" aria-label="The Inbox"></ul><p class="empty" id="qt-none" hidden>None</p>
     <div id="questions"></div>
-    <details class="answered" id="answered-wrap"><summary id="answered-sum">Answered</summary><div id="answered"></div></details>
+    <div id="answered"></div>
   </div></div>
 </aside>
 <!-- html-threads end -->
@@ -3509,11 +3532,21 @@ const movedOff = (q) => { const m = movedText(q); return m ? ` disabled title="$
 const SECRET_DRAFTS = new Map();
 // A SOPS store takes all of a question's secrets in one post: its inputs carry the store.
 const sopsStore = (x) => x.sink_type === 'sops' ? ` data-sops-store="${esc(String(x.sink).slice(5, String(x.sink).lastIndexOf(':')))}"` : '';
+// One click grants the copy: the owner's process reads each named source and pipes it on.
+function copyFrom(q) {
+  const open = (q.secrets || []).filter((x) => x.from && !(q.secrets_posted || []).some((p) => p.name === x.name));
+  if (!open.length) return '';
+  // the folder each copy reads, not only the repo's name
+  const repos = [...new Set(open.map((x) => `${x.from_repo || 'another repo'}${x.from_root ? ` (${x.from_root})` : ''}`))];
+  return `<button data-copy-secrets="${esc(q.id)}" data-copy-grant="${esc(q.from_grant || '')}" title="${esc(open.map((x) => `${x.name}: ${x.from_words || x.from} → ${x.to || x.sink}`).join('\n'))}">Copy from ${esc(repos.join(', '))}</button>`;
+}
 function secretsForm(q) {
   const posted = new Map((q.secrets_posted || []).map((p) => [p.name, p]));
   return `<div class="secrets">${q.secrets.map((x) => {
     const p = posted.get(x.name);
     const key = `${q.id}:${x.name}`;
+    // a secret the owner can grant as a copy from another repo's store: what is read from where, and where it goes, in place of a paste box
+    if (x.from && !p) return `<div class="secret"><span class="sname"><code>${esc(x.name)}</code> <span class="muted small">copied from ${esc(x.from_words || x.from)}, goes to ${esc(x.to || x.sink)}</span></span>${x.warning ? `<span class="err small" role="note">${esc(x.warning)}</span>` : ''}</div>`;
     const where = x.sink_type === 'stdin' ? `<div class="sink-cmd">Runs as you, with the value on its input:<pre>${esc(x.sink.slice('stdin:'.length))}</pre></div>` : `<span class="muted small">goes to ${esc(x.to || x.sink)}</span>`;
     return `<div class="secret"><span class="sname"><code>${esc(x.name)}</code> ${x.sink_type === 'stdin' ? '' : where}</span>${x.sink_type === 'stdin' ? where : ''}${x.warning && !p ? `<span class="err small" role="note">${esc(x.warning)}</span>` : ''}${p ? '<span class="badge good">posted</span>' : x.kind === 'file' ? compoundBox({ secret: 'file', field: `<input type="file" hidden data-secret="${esc(key)}"${sopsStore(x)} aria-label="${esc(x.name)}"><span class="cb-fname">${esc(SECRET_DRAFTS.get(key)?.name || 'None')}</span>` }) : compoundBox({ secret: 'text', field: `<textarea class="masked" rows="1" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-1p-ignore data-lpignore="true" data-form-type="other" data-secret="${esc(key)}"${sopsStore(x)} aria-label="${esc(x.name)}" placeholder="Paste the value (several lines are fine)"></textarea>` })}</div>`;
   }).join('')}<p class="meta">devteam doesn’t save what you post or show it to an agent: it goes from this page through your own process to the place named, and the log records only the name. Check where each one goes before you post.</p></div>`;
@@ -3607,7 +3640,7 @@ function questionCard(q, o, reasonText, copy = false) {
       ${q.default ? `<p class="meta">If you don’t answer${q.deadline ? ` by ${when(q.deadline)}` : ''}, the supervisor goes with: <b>${esc(q.default)}</b></p>` : ''}
       ${REFUSED.has(q.id) ? `<p class="err refused" data-refused="${esc(q.id)}"><span>Not saved: ${esc(REFUSED.get(q.id).reason)}</span><button class="ghost" data-dismiss-refused="${esc(q.id)}">Dismiss</button></p>` : ''}
       ${isOa(q) ? oaAnyway(q) : ''}
-      <div class="row-inline">${(q.secrets || []).length ? `<button data-post-secrets="${esc(q.id)}">Post</button>${q.sensor ? `<button class="ghost" data-dontuse="${esc(q.id)}">Don’t use this sensor</button>` : `<button class="ghost" data-reply="${esc(q.id)}">Reply</button><button class="ghost" data-cant="${esc(q.id)}">Can’t right now</button>`}` : ''}<span class="err" id="e-${pre}${esc(q.id)}"></span></div>
+      <div class="row-inline">${(q.secrets || []).length ? `${copyFrom(q)}${(q.secrets || []).some((x) => !x.from && !(q.secrets_posted || []).some((p) => p.name === x.name)) || !copyFrom(q) ? `<button data-post-secrets="${esc(q.id)}">Post</button>` : ''}${q.sensor ? `<button class="ghost" data-dontuse="${esc(q.id)}">Don’t use this sensor</button>` : `<button class="ghost" data-reply="${esc(q.id)}">Reply</button><button class="ghost" data-cant="${esc(q.id)}">Can’t right now</button>`}` : ''}<span class="err" id="e-${pre}${esc(q.id)}"></span></div>
       ${why ? `<div class="meta">${why}</div>` : ''}
     </div>`;
 }
@@ -9951,7 +9984,7 @@ function renderOverview() {
 // /api/hello's level for the viewer tab, which reads no /api/data), the page says "View only" beside the kit badge and greys the writes,
 // and a press on one shows why instead of sending it. The gateway refuses those writes anyway; this is
 // so nobody presses and waits. Navigation is left alone: tabs, filters, links, Back, peeks, copy.
-const VIEW_WRITES = "[data-answer], [data-cant], [data-reply], [data-dontuse], [data-post-secrets], [data-overrule-send], [data-correct-send], [data-rv-answer], [data-decline], [data-rv-decline], [data-know], [data-oa-know], [data-oa-goal], [data-hold-id], [data-met-id], [data-goal-move], [data-preview-start], [data-preview-stop], [data-forget], [data-limit-save], [data-limit-none], [data-limit-step], .fleet-switch [data-fleet], [data-checknow], [data-tl-send], [data-tl-accept], [data-tl-notyet], [data-tl-resolve-go], [data-tl-reopen], [data-goal-grip], [data-ask-option], [data-ask-esc], #av-handover, a[href*=\"/public/\"], .dropbox[data-drop] textarea, .dropbox[data-drop] input, #tl-c-text";
+const VIEW_WRITES = "[data-answer], [data-cant], [data-reply], [data-dontuse], [data-post-secrets], [data-copy-secrets], [data-overrule-send], [data-correct-send], [data-rv-answer], [data-decline], [data-rv-decline], [data-know], [data-oa-know], [data-oa-goal], [data-hold-id], [data-met-id], [data-goal-move], [data-preview-start], [data-preview-stop], [data-forget], [data-limit-save], [data-limit-none], [data-limit-step], .fleet-switch [data-fleet], [data-checknow], [data-tl-send], [data-tl-accept], [data-tl-notyet], [data-tl-resolve-go], [data-tl-reopen], [data-goal-grip], [data-ask-option], [data-ask-esc], #av-handover, a[href*=\"/public/\"], .dropbox[data-drop] textarea, .dropbox[data-drop] input, #tl-c-text";
 const VIEW_TOAST = 'View only: you can look, but not change anything';
 let viewToastAt = 0;
 function viewToast() {
@@ -10019,7 +10052,7 @@ function inboxFill(d, o) {
   // only the lessons the supervisor sent you: the rest are about how the agents work, and its own to keep
   const cands = o.knowledge.filter(ownerLesson);
   const goalCards = cands.map((k) => `
-    <div class="card qcard trust"${subj('lesson', k.id, k.plain || k.statement)}>
+    <div class="card qcard trust" id="k-${esc(k.id)}"${subj('lesson', k.id, k.plain || k.statement)}>
       ${cardHead('lightbulb', '<span class="badge good">Lesson to keep?</span>', { extra: `applies to ${esc(scopeWords(k.scope))}`, id: k.id, rows: [['Proposed', esc(when(k.created_at))], ['By', esc(who(k.created_by))]] })}
       <h4 data-plain>${k.plain ? esc(k.plain) : linkify(k.statement)}</h4>
       ${k.plain ? `<details data-technical><summary>The technical wording</summary><p>${linkify(k.statement)}</p></details>` : ''}
@@ -10027,10 +10060,14 @@ function inboxFill(d, o) {
       ${compoundBox({ field: `<textarea data-know-note="${esc(k.id)}" rows="1" maxlength="600" placeholder="Add a note to refine it (optional): it goes with the lesson into every prompt">${esc(drafts[`know:${k.id}`] || '')}</textarea>`, files: false })}
       <div class="row-inline"><button data-know="${esc(k.id)}" data-status="accepted">Keep it</button><button class="ghost" data-know="${esc(k.id)}" data-status="retired">Retire it</button><span class="err" id="e-${esc(k.id)}"></span></div>
     </div>`).join('');
-  // questions first, in the kit's order (the first is the next best step); lessons to keep after them
-  $('questions').innerHTML = (d.questions.length ? d.questions.map((q) => questionCard(q, o, reasonText)).join('') : cands.length ? '' : empty('None')) + goalCards;
-  $('answered-sum').textContent = `Answered (${o.answered.length})`;
-  $('answered').innerHTML = o.answered.length ? o.answered.map((q) => answeredCard(q)).join('') : empty('None');
+  // questions first, in the kit's order (the first is the next best step); lessons to keep after them; each shown
+  // only once opened from its feed row (kit-713), which says None when there are none
+  $('questions').innerHTML = d.questions.map((q) => questionCard(q, o, reasonText)).join('') + goalCards;
+  // the answered cards: each opened from its Resolved row (kit-713)
+  $('answered').innerHTML = o.answered.map((q) => answeredCard(q)).join('');
+  // the feed from this data: its rows, and every card hidden but the one open
+  FEED.d = d;
+  feedDraw();
 }
 function render(d) {
   DATA = d;
@@ -10666,15 +10703,14 @@ document.addEventListener('click', (e) => {
   tlStart({ subject: { kind: 'item', ref, quote: tCut(title, 300) }, title, x: r.left + r.width / 2, y: r.top + r.height / 2 });
 });
 // A defaulted question's How it changes: the panel's Inbox tab over the page shown (a peek it is in stays open),
-// its Answered list open, the question's card in view with its Overrule field focused (the target rides on the
+// the question's answered card open, in view, with its Overrule field focused (the target rides on the
 // click: the head keeps no such key).
 document.addEventListener('click', (e) => {
   const a = e.target.closest?.('[data-answered-go]');
   if (!a || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
   e.preventDefault();
   const qid = a.dataset.answeredGo;
-  // the list opened first, so the card has a box to scroll to (a render keeps it open)
-  $('answered-wrap').open = true;
+  // inboxAt opens the card (kit-713: answered cards show once opened)
   inboxGo({ scrollTo: `#a-${CSS.escape(qid)}`, then: (card) => card.querySelector('[data-overrule]')?.focus({ preventScroll: true }) });
 });
 // Any other in-page link to the Inbox (the Loop's "waiting for you in the Inbox", the lesson peek's "Keep or retire
@@ -10705,6 +10741,12 @@ function inboxAt({ rendered = false } = {}) {
   const el = box?.querySelector(at.sel);
   if (box && !box.hidden && TH.th === 'inbox' && el) {
     INBOX_AT = null;
+    // a question's or an answered card: opened first, as its feed row would (kit-713)
+    const card = el.closest('#questions > [id], #answered > [id]');
+    // a question asked in an open thread shows there (D6): the road opens that thread
+    const q = card ? (FEED.d?.questions || []).find((x) => `q-${x.id}` === card.id) : null;
+    if (q?.thread && TL.threads.some((x) => x.id === q.thread && x.status === 'open')) return void thOpenRow(q.thread);
+    if (card && FEED.open !== card.id) feedOpen(card.id);
     el.scrollIntoView({ block: 'center' });
     at.then?.(el);
   } else if (rendered) INBOX_AT = null;
@@ -11753,9 +11795,11 @@ function thAgo(iso) {
 // An item subject no longer drawn anywhere, or a Settings or Efficiency row that isn't.
 const thGone = (t) => (t.subject?.kind === 'item' && !tlHome(t.subject)) || tlRowOf(t.subject)?.el === null;
 // A row: one button. Its mark (open only), where its subject is with its pin's number (an open thread whose
-// subject is drawn), the time since, and its title. No line under it (spec §2.3).
-function thRow(t, nums) {
-  const st = t.status === 'open' ? tState(t) : null;
+// subject is drawn), the time since, and its title. No line under it (spec §2.3). In the Inbox feed (kit-713, feed:
+// feedThread's), also its key, the kind "Thread", one line under the title (ask: the blue "Asks you" line), an open
+// ask's thread marked the owner's move; a resolved one has no mark, as without it.
+function thRow(t, nums, feed = null) {
+  const st = t.status === 'open' ? (feed?.st ?? tState(t)) : null;
   const [cls, mw] = st ? TH_MARK[st] : [];
   const note = t.subject?.kind === 'artifact' && typeof tNoteState === 'function' ? tNoteState(t) : null;
   const wth = t.with ?? t.handed?.to;
@@ -11768,7 +11812,10 @@ function thRow(t, nums) {
   const on = TL.open === t.id;
   // a note on an artifact to check (kit-145): what it waits for, its picture and Show me, beside the row's button
   const toCheck = t.subject?.kind === 'artifact' && tNoteState(t) === 'check' ? `<div class="th-check"><span class="badge">to check</span><span class="grow"></span>${tShot(t, true)}${avShowMe.to(t) ? `<button type="button" class="ghost" data-tl-show="${esc(t.id)}">Show me</button>` : ''}</div>` : '';
-  return `<li><button type="button" class="th-row${st ? ` st-${st}` : ''}${on ? ' on' : ''}" data-tl-open="${esc(t.id)}"${on ? ' aria-current="true"' : ''}>${mark}<span class="th-s">${n ? `<span class="pinchip">${n}</span>` : ''}<span class="th-where">${esc(where)}</span></span><span class="th-tm">${esc(thAgo(t.activity_at))}</span><span class="th-w">${esc(t.title)}</span></button>${toCheck}</li>`;
+  const kind = feed ? '<span class="k k-thread">Thread</span>' : '';
+  const line = feed?.line ? `<span class="th-last${feed.ask ? ' ask' : ''}">${esc(feed.line)}</span>` : '';
+  const at = feed && !st ? t.resolved_at : t.activity_at;
+  return `<li><button type="button" class="th-row${st ? ` st-${st}` : ''}${feed && !st ? ' done' : ''}${on ? ' on' : ''}"${feed ? ` data-feed="thread:${esc(t.id)}"` : ''} data-tl-open="${esc(t.id)}"${on ? ' aria-current="true"' : ''}>${mark}<span class="th-s">${n ? `<span class="pinchip">${n}</span>` : ''}${kind}<span class="th-where${feed ? ' sj-chip' : ''}">${esc(where)}</span></span><span class="th-tm">${esc(thAgo(at))}</span><span class="th-w">${esc(t.title)}</span>${line}</button>${toCheck}</li>`;
 }
 // The threads list, under the Inbox filter's Threads or Resolved (kit-712): what the terminal asks (#ask-threads,
 // askDraw's), then every open thread, newest activity first, or (th=resolved) the last 50 resolved, newest first.
@@ -11823,6 +11870,8 @@ function thDraw({ view = false } = {}) {
   // else, none included, Inbox (panelTab)
   const off = termTabsOff();
   const sel = panelTab(TH.th);
+  // a question's own thread open: its question's card open in the feed (kit-713)
+  feedFollow();
   const list = threadsTabs.list().filter((t) => !(off && t.id === 'terminal'));
   // the Inbox tab's counts (q · t, panelPair) in its button, before the compare: a count change redraws the bar
   const pair = panelPair(panelNow());
@@ -11838,13 +11887,16 @@ function thDraw({ view = false } = {}) {
   if (key !== TH.pane && (view || !tlHeld(pane))) { TH.pane = key; threadsTabs.render(sel, pane); askDraw(); }
   // a thread or a + draft shown in the panel wins on any filter: the card slot, not the Inbox
   const cur = sel === 'inbox' && !!thCurrent(), f = panelFilter(TH.th);
-  // the Inbox: shown only while the panel is open on All or Questions (a closed panel keeps its boxes, kit-100 spec §2.2)
-  const inbox = $('th-inbox'), noInbox = !TH.th || sel !== 'inbox' || cur || (f !== 'inbox' && f !== 'questions') || !!VIEWER; // never in /view/: no data, its pane says where to go
+  // the Inbox (its feed, kit-713): shown on every filter while the panel is open (a closed panel keeps its boxes,
+  // kit-100 spec §2.2), with no thread in the panel
+  const inbox = $('th-inbox'), noInbox = !TH.th || sel !== 'inbox' || cur || !f || !!VIEWER; // never in /view/: no data, its pane says where to go
   // shown or hidden, the pins and a floating card on its cards placed again (kit-100 spec §2.6)
   if (inbox && inbox.hidden !== noInbox) { inbox.hidden = noInbox; tlReplace(); }
-  // the in-panel card on Threads and Resolved, or over any filter; never beside a terminal: a + draft left there waits, hidden
-  const slot = $('th-card-slot'), noSlot = sel !== 'inbox' || !(cur || f === 'threads' || f === 'resolved');
+  // the in-panel card over any filter; never beside a terminal: a + draft left there waits, hidden
+  const slot = $('th-card-slot'), noSlot = sel !== 'inbox' || !cur;
   if (slot && slot.hidden !== noSlot) slot.hidden = noSlot;
+  // the feed's rows and cards (kit-713); back from an item, the feed where it was (feedBack)
+  if (!noInbox) { feedDraw(view); if (view) feedBack(); }
   // the terminal follows: polling only the one shown, Wide and the hidden + (kit-614)
   termSync(sel === 'terminal' ? TH.th : null);
 }
@@ -11923,9 +11975,6 @@ function thGo({ th = null, t, focus = false } = {}) {
 function thRoute() {
   if (VIEWER) return;
   thDecide();
-  // th=questions with an in-panel t names where its card shows: th=threads, as thDecide gives th=inbox th=open (kit-712)
-  const q = parseHead(thHead(), SHELL_ROUTES);
-  if (q.link === undefined && !q.legacy && q.state?.th === 'questions' && typeof q.state.t === 'string' && thReady() && thInPanelId(q.state.t)) thReplace(headFor({ page: q.page, state: { ...q.state, th: 'threads' } }));
   const p = parseHead(thHead(), SHELL_ROUTES);
   TH.th = TH_LISTS.includes(p.state?.th) ? p.state.th : null;
   TH.t = typeof p.state?.t === 'string' ? p.state.t : null;
@@ -11964,8 +12013,8 @@ function thDecide() {
   if (s.t && !TL.have && TH.ask?.t !== s.t) TH.ask = { t: s.t, seq: 0 };
   if (s.t && thReady()) {
     const t = TL.threads.find((x) => x.id === s.t);
-    // an in-panel t is shown only on Threads: with none, or with th=inbox, th=open (kit-100 spec §2.3)
-    if (t) { TH.ask = null; if ((!s.th || s.th === 'inbox') && tlInPanel(t)) s.th = 'open'; }
+    // an in-panel t is shown over the Inbox filter it was opened on (kit-713: th stays the filter's value); with none, All
+    if (t) { TH.ask = null; if (!s.th && tlInPanel(t)) s.th = 'inbox'; }
     else if (thUnknown(s.t)) { TH.ask = null; delete s.t; }
   }
   const next = headFor({ page: p.page, state: s });
@@ -12087,12 +12136,12 @@ $('threads')?.addEventListener('transitionend', (e) => { if (e.target === e.curr
 const thSeen = (el) => { if (!el) return false; const c = getComputedStyle(el); return c.display !== 'none' && c.visibility !== 'hidden' && el.getClientRects().length > 0; };
 function thFocus(kind) {
   const tab = () => $('th-tabs').querySelector('[role="tab"][aria-selected="true"]')?.focus();
-  const rowOf = (id) => (id ? $('th-pane').querySelector(`[data-tl-open="${CSS.escape(id)}"]`) : null);
+  const rowOf = (id) => (id ? $('th-body').querySelector(`[data-tl-open="${CSS.escape(id)}"]`) : null);
   if (kind === 'tab') return void tab();
   if (kind === 'thf') return void $('th-pane').querySelector(`[data-thf="${TH.th}"]`)?.focus();
   if (kind === 'back') return void $('th-pane').querySelector('[data-tl-back]')?.focus();
   if (kind === 'composer') return void tlEl('tl-c-text')?.focus();
-  if (kind === 'row' || kind === 'current') { const r = rowOf(kind === 'row' ? TH.focusRow : TL.open); return void (r ? r.focus() : tab()); }
+  if (kind === 'row' || kind === 'current') { const r = rowOf(kind === 'row' ? TH.focusRow : TL.open); return void (r ? r.focus({ preventScroll: true }) : tab()); }
   thFocusBack();
 }
 // Escape with the focus on the page (outside the panel and the card), after the viewer, a review and a peek
@@ -12138,6 +12187,21 @@ function thCurrent() {
 // is becoming before the URL has it, let go in place; then the route's in-panel thread, if the + was pressed over
 // one, left by a new entry, the focus on its row; else the focus on the selected tab.
 function thBack() {
+  // a question, lesson or answered card open from the feed (kit-713): closed in place, the feed as it was
+  if (FEED.open && !thCurrent()) {
+    // the row's place (FEED.back): the route's draw below puts the focus on its row (feedBack), so the tab takes the
+    // focus only when no row did (final-1's task-4 review: Back left the focus on the tab)
+    const b = FEED.back, toRow = () => feedBack() || (!!b && document.activeElement?.dataset?.feed === b.key) || void thFocus('tab');
+    // a question's card with its own thread open beside it: Back closes both (the thread as its × does: a routed one's
+    // t dropped, a new entry), or feedFollow would open the card again for the thread still open
+    if (FEED.follow && TL.open === FEED.follow) {
+      const routed = !!TH.t && TH.t === TL.open;
+      FEED.open = null; FEED.follow = null; tlClose();
+      if (routed) return;
+      thDraw({ view: true }); toRow(); return;
+    }
+    FEED.open = null; thDraw({ view: true }); toRow(); return;
+  }
   // a card that isn't the route's thread, or a + draft with no thread under it (TL.open and TH.t both none; kit-712)
   if (thCurrent() && (TL.open !== TH.t || !TL.open)) {
     TL.draft = null;
@@ -12146,7 +12210,7 @@ function thBack() {
     TH.adopt = null;
     tlDraw();
   }
-  if (TH.t && thInPanelId(TH.t)) return void thGo({ th: TH.th || 'open', t: null, focus: true });
+  if (TH.t && thInPanelId(TH.t)) return void thGo({ th: TH.th || 'inbox', t: null, focus: true });
   thDraw({ view: true });
   thFocus('tab');
 }
@@ -12156,7 +12220,8 @@ function thBack() {
 function thOpenRow(id) {
   const t = TL.threads.find((x) => x.id === id);
   if (!t) return;
-  if (tlInPanel(t)) return void thGo({ th: TH.th || 'open', t: id, focus: true });
+  // the feed's place, for Back (kit-713), and th the filter's value
+  if (tlInPanel(t)) { FEED.back = { filter: TH.th, scroll: $('th-body')?.scrollTop ?? 0, key: `thread:${id}` }; return void thGo({ th: TH.th || 'inbox', t: id, focus: true }); }
   const s = t.subject;
   if (VIEWER || (s.kind !== 'item' && s.kind !== 'page')) return void tlOpen(id);
   const p = parseHead(subjectHead(s), SHELL_ROUTES);
@@ -12481,8 +12546,9 @@ function panelFilter(th) {
 // panelFilter(TH.th). counts: the Inbox tab's counts, drawn into each label (kit-712 T3); null, plain labels.
 function inboxFilterHtml(counts = null) {
   const at = panelFilter(TH.th);
-  // All the pair, Questions q, Threads t (the same counts as the tab); Resolved the resolved list's length (thListHtml's, at most 50)
-  const done = counts ? Math.min(50, TL.threads.filter((t) => t.status === 'resolved').length) : 0;
+  // All the pair, Questions q, Threads t (the same counts as the tab); Resolved its rows (the feed's, kit-713; in /view/
+  // the resolved thread list's, at most 50)
+  const done = !counts ? 0 : VIEWER ? Math.min(50, TL.threads.filter((t) => t.status === 'resolved').length) : feedRows('resolved').length;
   const n = counts ? { inbox: panelPair(counts), questions: panelPair(counts, 'q'), threads: panelPair(counts, 't'), resolved: done ? `<span class="n">${done}</span>` : '' } : {};
   const btns = [['inbox', 'All'], ['questions', 'Questions'], ['threads', 'Threads'], ['resolved', 'Resolved']];
   return `<div class="th-filter"><div class="seg" role="group" aria-label="Show">${btns.map(([id, w]) => `<button type="button" data-thf="${id}" aria-pressed="${id === at}">${w}${n[id] ? ` ${n[id]}` : ''}</button>`).join('')}</div></div>`;
@@ -12529,12 +12595,160 @@ addEventListener('scroll', () => { thSync(); if (TH.th === 'questions') tlReplac
 // and Questions say where to answer (kit-100 spec §2.8). A thread or a + draft shown in the panel: its back row alone.
 function inboxPaneHtml() {
   if (thCurrent()) return thListHtml();
+  // a card open from the feed (kit-713): Back, as for a thread
+  if (FEED.open && !VIEWER) return feedBackHtml();
   const f = panelFilter(TH.th);
-  const below = f === 'threads' || f === 'resolved' ? thListHtml() : VIEWER ? '<p><a class="linkish" href="/#overview?th=inbox">Answer questions on the dashboard.</a></p>' : '';
+  // the feed is #th-inbox's (kit-713); the /view/ tab, with no Inbox data, keeps the thread list under Threads and Resolved
+  const below = !VIEWER ? '' : f === 'threads' || f === 'resolved' ? thListHtml() : '<p><a class="linkish" href="/#overview?th=inbox">Answer questions on the dashboard.</a></p>';
   return `${inboxFilterHtml(panelNow())}${below}`;
 }
 /* qt-tabs end */
 /* qt-feed start */
+// ---- the Inbox feed (kit-713, design question-threads.md "The feed"; owner decisions D1, D6, D10, E3) ----
+// One list of rows under the filter, in #tl-list (#th-inbox, under the terminal's ask card): open questions in the
+// kit's rank, the owner's lessons, then the threads it's the owner's move on (or with a proposal), then the rest; no
+// group headers. Resolved: answered questions, kept lessons and resolved threads, newest first. A question, lesson or
+// answered row opens its card alone (the cards stay in #questions and #answered, hidden until opened); a thread row
+// opens the thread as thOpenRow does. FEED: the data inboxFill last drew (d: its questions less ANSWERED), the card
+// open (its element id: q-, k- or a-<id>; kit-715 gives it a route), its title, the th it was opened under, the
+// feed's last HTML, and where Back returns (back: the filter, #th-body's scroll and the row's key).
+const FEED = { d: null, open: null, title: '', th: null, html: null, back: null, follow: null, pressed: null, lost: null };
+// A row pressed holds the feed's redraw until the click it makes (a threads read between the press and the release
+// would replace the row under it, and the click land on nothing): the layer's own press hold (TL.pressed) leaves
+// #th-inbox to the page's, which holds render() but not the threads read's draw.
+window.addEventListener('pointerdown', (e) => { FEED.pressed = e.target?.closest?.('#tl-list') ? e.target : null; }, true);
+for (const up of ['pointerup', 'pointercancel']) window.addEventListener(up, () => setTimeout(() => { if (!FEED.pressed) return; FEED.pressed = null; if ($('th-inbox') && !$('th-inbox').hidden) feedDraw(); }, 0), true);
+const feedAt = (x) => x.asked_at ?? x.created_at ?? '';
+// a thread's open asks (thread ask), oldest first, as the thread view lists them
+const feedAsks = (t) => (t.questions || []).filter((q) => q.status === 'open');
+function feedRows(f) {
+  const d = FEED.d, o = d?.ooda;
+  const threads = TL.threads || [], nums = feedNums();
+  if (f === 'resolved') {
+    const kept = (o?.knowledge || []).filter((k) => k.for_owner === true && k.status === 'accepted');
+    const rows = [
+      ...(o?.answered || []).map((q) => ({ key: `answered:${q.id}`, el: `a-${q.id}`, done: true, k: 'Question', at: q.answered_at, title: qplain(q.question, q.links), last: q.status === 'withdrawn' ? 'Withdrawn' : `Done: ${q.answer ?? ''}` })),
+      ...kept.map((k) => ({ key: `kept:${k.id}`, href: `#lesson/${encodeURIComponent(k.id)}`, done: true, k: 'Lesson', at: (k.updates || []).filter((u) => u.status !== undefined).pop()?.at ?? k.created_at, title: k.plain || k.statement, last: 'Kept' })),
+      ...threads.filter((t) => t.status === 'resolved').sort((a, b) => (b.resolved_at || '').localeCompare(a.resolved_at || '')).slice(0, 50).map((t) => ({ key: `thread:${t.id}`, at: t.resolved_at, html: thRow(t, nums, { line: t.outcome || 'Resolved' }) })),
+    ];
+    return rows.sort((a, b) => String(b.at ?? '').localeCompare(String(a.at ?? '')));
+  }
+  const open = new Set(threads.filter((t) => t.status === 'open').map((t) => t.id));
+  const qs = d?.questions || [];
+  // a question asked in an open thread shows there (D6); its thread resolved, it has a row of its own
+  const shown = qs.filter((q) => !(q.thread && open.has(q.thread)));
+  // a thread about an open question with a row is that question's chat, reached from the question (one asked in an
+  // open thread has no row, so its chat keeps its own)
+  const chats = new Set(shown.map((q) => `question:${q.id}`));
+  const ts = threads.filter((t) => t.status === 'open' && !(t.subject?.kind === 'item' && chats.has(t.subject.ref)));
+  const mine = (t) => feedAsks(t).length > 0 || tState(t) === 'ready' || tState(t) === 'you';
+  const byAct = (a, b) => b.activity_at.localeCompare(a.activity_at);
+  const tRows = [...ts.filter(mine).sort(byAct), ...ts.filter((t) => !mine(t)).sort(byAct)].map((t) => feedThread(t, nums));
+  const goals = new Map((o?.goals || []).map((g) => [g.id, g.title]));
+  const qRows = shown.map((q) => {
+    const door = q.kind === 'one-way-door' || q.class === 'one-way-door';
+    const rec = choicesOf(q).find((c) => c.rec);
+    return { key: `q:${q.id}`, el: `q-${q.id}`, mark: `<span class="th-st q${door ? ' door' : ''}" role="img" aria-label="${door ? 'A one-way door' : 'A question'}"></span>`, k: door ? 'Question · one-way' : 'Question', kcls: door ? ' k-door' : '', chip: goals.get(q.goal) ?? null, at: feedAt(q), title: qplain(q.question, q.links), last: rec ? `Recommended: ${rec.label}` : '' };
+  });
+  if (f === 'threads') return tRows;
+  if (f === 'questions') return [...qRows, ...tRows.filter((r) => r.asking)];
+  const lessons = (o?.knowledge || []).filter(ownerLesson).map((k) => ({ key: `lesson:${k.id}`, el: `k-${k.id}`, mark: '<i class="th-st lesson icon-lightbulb" role="img" aria-label="A lesson to keep"></i>', k: 'Lesson', kcls: ' k-lesson', at: k.created_at, title: k.plain || k.statement, last: '' }));
+  return [...qRows, ...lessons, ...tRows];
+}
+// The pins' numbers by thread (thRow shows an open thread's beside where its subject is).
+const feedNums = () => new Map(tPins(TL.threads).flatMap((g) => g.ids.map((id) => [id, g.n])));
+// An open thread's row: thRow's (its mark, where its subject is, a note to check), its mark the owner's move with an
+// open ask, and one line: the supervisor replying, else the ask (blue), else the supervisor's last words.
+function feedThread(t, nums) {
+  const asks = feedAsks(t), all = t.questions || [];
+  const st = asks.length && tState(t) !== 'ready' ? 'you' : tState(t);
+  const sup = [...(t.turns || [])].reverse().find((u) => u.by !== 'owner');
+  const last = tlTyping(t) ? 'Supervisor is replying…' : asks.length ? `Asks you (${all.indexOf(asks[0]) + 1} of ${all.length}): ${asks[0].question}` : sup ? `Supervisor: ${String(sup.text).replace(/\s+/g, ' ').trim()}` : '';
+  return { key: `thread:${t.id}`, at: t.activity_at, asking: asks.length > 0, html: thRow(t, nums, { st, line: last, ask: !tlTyping(t) && asks.length > 0 }) };
+}
+function feedRowHtml(r) {
+  if (r.html) return r.html;
+  // a mark says whose move it is: a resolved row has none (as the thread list's resolved rows had none)
+  const mark = r.mark ?? '';
+  const inner = `${mark}<span class="th-s"><span class="k${r.kcls ?? ''}">${esc(r.k)}</span>${r.chip ? `<span class="sj-chip">${esc(r.chip)}</span>` : ''}</span><span class="th-tm">${esc(thAgo(r.at))}</span><span class="th-w">${esc(r.title)}</span>${r.last ? `<span class="th-last${r.ask ? ' ask' : ''}">${esc(r.last)}</span>` : ''}`;
+  const cls = `th-row${r.st ? ` st-${r.st}` : ''}${r.done ? ' done' : ''}`;
+  if (r.href) return `<li><a class="${cls}" href="${esc(r.href)}" data-feed="${esc(r.key)}">${inner}</a></li>`;
+  return `<li><button type="button" class="${cls}" data-feed="${esc(r.key)}" data-feed-el="${esc(r.el)}">${inner}</button></li>`;
+}
+// The feed under the filter in force, written only when its HTML changed and nothing in it is pressed or focused
+// (tlHeld); then the cards: every one hidden but the one open.
+// view: a draw for a route (thDraw's), which writes the rows even while one holds the focus, as the pane is written;
+// thFocus then puts the focus on the row drawn in its place
+function feedDraw(view = false) {
+  const ul = $('tl-list');
+  if (!ul || VIEWER) return;
+  // a card opened under another th (a filter pressed, Back in history) is closed
+  if (FEED.open && FEED.th !== TH.th) FEED.open = null;
+  // an open card no longer drawn (answered, kept, from here or elsewhere): the feed again. A question answered here
+  // leaves while its answer posts (ANSWERED): refused, its card is drawn again and opens again, the refusal on it, if
+  // nothing else was opened and the filter is the same (lost)
+  if (FEED.open && !document.getElementById(FEED.open)) {
+    FEED.lost = FEED.open.startsWith('q-') && ANSWERED.has(FEED.open.slice(2)) ? { el: FEED.open, th: FEED.th, title: FEED.title } : null;
+    FEED.open = null;
+  }
+  if (FEED.lost && (FEED.open || FEED.lost.th !== TH.th)) FEED.lost = null;
+  else if (FEED.lost && document.getElementById(FEED.lost.el)) {
+    if (REFUSED.has(FEED.lost.el.slice(2))) ({ el: FEED.open, th: FEED.th, title: FEED.title } = FEED.lost);
+    FEED.lost = null;
+  }
+  const rows = feedRows(panelFilter(TH.th) ?? 'inbox');
+  const html = rows.map(feedRowHtml).join('');
+  if (html !== FEED.html && (view || !(tlHeld(ul) || (FEED.pressed && ul.contains(FEED.pressed))))) { FEED.html = html; ul.innerHTML = html; }
+  ul.hidden = !!FEED.open || !rows.length;
+  const none = $('qt-none');
+  if (none) none.hidden = !!FEED.open || rows.length > 0;
+  for (const box of [$('questions'), $('answered')]) for (const c of box?.children || []) c.hidden = c.id !== FEED.open;
+}
+// An open question's own card title, as its row has it.
+const feedQTitle = (el) => { const q = (FEED.d?.questions || []).find((x) => `q-${x.id}` === el); return q ? qplain(q.question, q.links) : ''; };
+// A question's own thread open (its card floats beside the question's card, tlInboxHome): that card open in the feed,
+// so the thread sits beside something shown; the thread closed, the card it opened closes with it (follow).
+function feedFollow() {
+  const t = TL.open ? TL.threads.find((x) => x.id === TL.open) : null;
+  const ref = t?.subject?.kind === 'item' && String(t.subject.ref).startsWith('question:') ? `q-${t.subject.ref.slice(9)}` : null;
+  if (ref && document.getElementById(ref)) {
+    if (FEED.open !== ref) { FEED.open = ref; FEED.th = TH.th; FEED.title = feedQTitle(ref); }
+    FEED.follow = t.id;
+  } else if (FEED.follow && TL.open !== FEED.follow) { if (FEED.open && FEED.follow) FEED.open = null; FEED.follow = null; }
+}
+// A question, lesson or answered card opened from its row (or a road, inboxAt): the feed gives way to it, Back in the
+// pane; where Back returns is kept (row: its key, for the focus).
+function feedOpen(el, { row = null, title = null } = {}) {
+  const card = document.getElementById(el);
+  if (!card) return;
+  const body = $('th-body');
+  // (a road, with no row: no place to return to, and none left from an earlier row)
+  FEED.back = row ? { filter: TH.th, scroll: body?.scrollTop ?? 0, key: row } : null;
+  FEED.open = el;
+  FEED.th = TH.th;
+  FEED.title = title || card.querySelector('h4, h3')?.textContent.trim() || card.querySelector('a, b')?.textContent.trim() || '';
+  thDraw({ view: true });
+  if (body) body.scrollTop = 0;
+  $('th-pane').querySelector('[data-tl-back]')?.focus({ preventScroll: true });
+}
+// Back to the feed: the filter it was opened on, #th-body's scroll then, the focus on its row (once the feed shows).
+function feedBack() {
+  const b = FEED.back, body = $('th-body'), ul = $('tl-list');
+  if (!b || b.filter !== TH.th || !ul || ul.hidden || !body || $('th-inbox')?.hidden) return false;
+  FEED.back = null;
+  ul.querySelector(`[data-feed="${CSS.escape(b.key)}"]`)?.focus({ preventScroll: true });
+  body.scrollTop = b.scroll;
+  return true;
+}
+// The row Back shows in the pane while a card is open: as an open thread's (thListHtml), its title.
+const feedBackHtml = () => `<div class="th-back"><button type="button" class="ghost icon-btn" data-tl-back aria-label="Back to the Inbox" title="Back to the Inbox"><i class="icon-arrow-left" aria-hidden="true"></i></button><span class="th-bt">${esc(FEED.title)}</span></div>`;
+// a question, lesson or answered row: its card (a thread's row is data-tl-open's, threads-layer)
+document.addEventListener('click', (e) => {
+  const b = e.target.closest?.('#tl-list [data-feed-el]');
+  if (!b || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  thSync();
+  feedOpen(b.dataset.feedEl, { row: b.dataset.feed, title: b.querySelector('.th-w')?.textContent });
+});
 /* qt-feed end */
 /* qt-bar start */
 // The resolve side's one button (kit-714, D3): Accept while the supervisor proposes, the box is empty and no file is
@@ -13275,6 +13489,21 @@ document.addEventListener('click', async (ev) => {
     if (pick.value === '__other') pick.closest('[data-qcard]')?.querySelector('textarea[data-q]')?.focus();
     // another answer than Done: the not-done marks go, on every copy
     if (pick.value !== 'Done' && NOT_DONE.delete(pick.dataset.pick)) oaPaint();
+    return;
+  }
+  const cs = ev.target.closest('[data-copy-secrets]');
+  if (cs) {
+    const id = cs.dataset.copySecrets;
+    // the digest of what this card shows: the owner's process copies only if the question still says the same
+    const grant = cs.dataset.copyGrant;
+    const label = cs.textContent;
+    cs.disabled = true; cs.textContent = 'Copying…';
+    press(`q:${id}`, {
+      build: () => ({ action: 'secret', body: { id, from_sources: true, grant } }),
+      onOk: (out) => { if (/is answered/.test(out.out || '')) markAnswered(id, 'Posted'); },
+      restore: () => { const b = document.querySelector(`[data-copy-secrets="${CSS.escape(id)}"]`); if (b) { b.disabled = false; b.textContent = label; } },
+      errId: id,
+    });
     return;
   }
   const ps = ev.target.closest('[data-post-secrets]');

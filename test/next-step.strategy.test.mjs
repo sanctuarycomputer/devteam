@@ -238,7 +238,7 @@ test('the Inbox shows the order: the next best step on top with its reason, what
   const detail = ask('Round to cents?', '--goal', G, '--stake', '1', '--urgency', '2');
   const unrated = ask('Unrated one?');
   const gate = ask('Should we build it at all?', '--goal', G, ...yesNo, '--stake', '3', '--urgency', '1', '--settles', detail, '--settles-if', "Don't build it");
-  ok(old, ['knowledge', 'add', '--kind', 'lesson', '--statement', 'a lesson to keep', '--scope', 'project', '--evidence', detail, '--for-owner', '--plain', 'A lesson that would change how you set the goals.'], SUP);
+  const lesson = ok(old, ['knowledge', 'add', '--kind', 'lesson', '--statement', 'a lesson to keep', '--scope', 'project', '--evidence', detail, '--for-owner', '--plain', 'A lesson that would change how you set the goals.'], SUP);
   // the port freePort finds can be taken before the dashboard binds it (a pinned one then exits on
   // EADDRINUSE): dashboardOnFreePort starts it again on another, and resolves once it listens
   let dash, port, chrome, p;
@@ -252,7 +252,7 @@ test('the Inbox shows the order: the next best step on top with its reason, what
     const soon = (expr, what) => until(() => p.ev(expr), what);
     await soon(`!!document.querySelector('[id="q-${gate}"]')`, 'the question cards');
     const cards = await p.ev(`[...document.querySelectorAll('#questions > .card')].map((c) => ({ id: c.id.slice(2), top: c.classList.contains('top'), lead: c.querySelector('.top-why')?.textContent ?? null, why: [...c.querySelectorAll('.why span')].map((s) => s.textContent), closes: c.querySelector('.closes')?.textContent ?? null, lesson: /Lesson to keep/.test(c.textContent) }))`);
-    assert.deepEqual(cards.map((c) => c.id), [gate, detail, unrated, ''], 'the kit\'s order, and the lesson to keep after the questions');
+    assert.deepEqual(cards.map((c) => c.id), [gate, detail, unrated, lesson.match(/k-\S+/)[0]], 'the kit\'s order, and the lesson to keep after the questions');
     assert.deepEqual(cards.map((c) => c.top), [true, false, false, false]);
     assert.equal(cards[0].lead, 'Next best step. Would settle 1 other question; for Team billing (the supervisor\'s rating): moves a number the project watches; the supervisor\'s rating: decides whether the work goes ahead.');
     assert.equal(cards[0].closes, 'Would close 1 other question: Round to cents?', 'on the choice that settles it');
