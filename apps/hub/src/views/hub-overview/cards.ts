@@ -137,7 +137,7 @@ export function countsEl(x: Loose, stat = false): Loose {
 }
 // that project's dashboard, at a place in it: its frame pointed there, its tab chosen (a project
 // with no address shows its panel)
-export function openAt(root: string, hash: string): void {
+function openAtOwn(root: string, hash: string): void {
   const it = hs.items.get(root);
   if (!it) return;
   // kept as its head, so the hub's address names it at once (its hub-route then agrees)
@@ -152,6 +152,14 @@ export function openAt(root: string, hash: string): void {
   }
   select(root);
 }
+// kit-1012: hub.html's openAt was a top-level function, so a test could reassign the page's global and count the
+// shell's calls (hub-tab-bar A18). Here it is a value global (APPS.md's value form): client.tsx defines
+// window.openAt over getOpenAt and setOpenAt, and every call, the cards' and the shell's, goes through openAt to
+// whatever was assigned last.
+let openAtNow: (root: string, hash: string) => void = openAtOwn;
+export function getOpenAt(): (root: string, hash: string) => void { return openAtNow; }
+export function setOpenAt(f: (root: string, hash: string) => void): void { openAtNow = f; }
+export function openAt(root: string, hash: string): void { openAtNow(root, hash); }
 // a card's ⋯: its root and port, and two ways to open its dashboard
 export let menuPop: Loose = null;
 // closed, the keyboard goes back to the ⋯ it came from (Escape), found by its data-k after a redraw

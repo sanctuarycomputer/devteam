@@ -85,6 +85,24 @@ export const PAGES = [
   },
 ];
 
+// kit-1012 (d-20261201-154740833, within version 1): the carried globals, carry-overs a test after this scan's base
+// reads as the page's own (each port's ruling: kit-1008 items, urlOf, selected; kit-1010 OA; kit-1011 TL, tlSend,
+// ATTACH, drawPills; kit-1009 MEM; kit-1012 openAt). No base line declares them as the app does, so the scan infers
+// nothing for them: each renders in its page's Globals table with the kind, view and readers given here, and its
+// readers join no other section.
+export const CARRIED = [
+  { page: 'hub', name: 'items', kind: 'value', view: 'hub-shell', readers: ['test/hub-tab-bar.test.mjs'] },
+  { page: 'hub', name: 'urlOf', kind: 'value', view: 'hub-shell', readers: ['test/hub-tab-bar.test.mjs'] },
+  { page: 'hub', name: 'selected', kind: 'value', view: 'hub-shell', readers: ['test/hub-permalinks.test.mjs'] },
+  { page: 'hub', name: 'OA', kind: 'value', view: 'hub-settings', readers: ['test/org-access.people-page.test.mjs'] },
+  { page: 'hub', name: 'TL', kind: 'value', view: 'hub-threads', readers: ['test/operator-threads.hub.test.mjs', 'test/hub-text-box.test.mjs'] },
+  { page: 'hub', name: 'tlSend', kind: 'function', view: 'hub-threads', readers: ['test/hub-overview.test.mjs'] },
+  { page: 'hub', name: 'MEM', kind: 'value', view: 'hub-overview', readers: ['test/hub-memory-line.test.mjs'] },
+  { page: 'hub', name: 'ATTACH', kind: 'value', view: 'hub-threads', readers: ['test/hub-text-box.test.mjs'] },
+  { page: 'hub', name: 'drawPills', kind: 'function', view: 'hub-threads', readers: ['test/hub-text-box.test.mjs'] },
+  { page: 'hub', name: 'openAt', kind: 'value', view: 'hub-overview', readers: ['test/hub-tab-bar.test.mjs'] },
+];
+
 // What marks a test file (or a fixture it imports) as touching a page. Read from the file's text.
 // The file's hub port: HUB, and every expression it gives DEVTEAM_HUB_PORT (`DEVTEAM_HUB_PORT: String(PORTS + 0)`,
 // `process.env.DEVTEAM_HUB_PORT = String(GW_HUB)`). A template URL `${<that>}/` or `${<that>}/#…` ending the
@@ -484,13 +502,13 @@ export function render(res, app) {
   const rows = res.rows.filter((r) => [...r.opens, ...r.slices].some((k) => keys.has(k)) || (r.fixture && res.rows.some((t) => !t.fixture && t.uses.includes(r.file) && [...t.opens, ...t.slices].some((k) => keys.has(k)))));
   const L = [];
   L.push(`# COMPAT: apps/${app}`, '');
-  L.push(`The compatibility surface of \`apps/${app}\` (\`apps-src@1\`, \`apps/dashboard/APPS.md\`): what the kit's tests at kit \`${res.base}\` read of ${pages.map((p) => `\`${path.posix.basename(p.file)}\``).join(', ')}, which the app keeps until the cutover. Written once by \`node apps/dashboard/scripts/compat-scan.mjs --base ${res.base}\`, which \`--check\` re-runs; port tickets don't edit it, and an item a later test adds is a carry-over.`, '');
+  L.push(`The compatibility surface of \`apps/${app}\` (\`apps-src@1\`, \`apps/dashboard/APPS.md\`): what the kit's tests at kit \`${res.base}\` read of ${pages.map((p) => `\`${path.posix.basename(p.file)}\``).join(', ')}${pages.some((p) => CARRIED.some((c) => c.page === p.key)) ? ', and the carried globals a later test reads (`CARRIED`)' : ''}, which the app keeps until the cutover. Written once by \`node apps/dashboard/scripts/compat-scan.mjs --base ${res.base}\`, which \`--check\` re-runs; port tickets don't edit it, and an item a later test adds is a carry-over.`, '');
   L.push('A scan, not a parser. It reads each test\'s string, template and regex literals (code a test runs in the page is a string to it) and keeps only what the page itself has. Its limits: an id or class the page builds from a variable is matched by its fixed prefix only (listed as `prefix*`); a text is a literal of 4 or more characters, with a capital or a space, on a line that reads the page, found in the page\'s source; a name built at run time is not seen. A view is the port that owns the page lines where the item is written, by the line ranges in `apps/dashboard/scripts/compat-scan.mjs` (lines at kit `' + RANGES_AT + '`); an item more than one view writes belongs to the page\'s root view, which holds the shared parts.', '');
   // a test that opens the page in Chrome, or a fixture such a test uses: only these call window globals
   const opener = (r, k) => r.opens.includes(k) || (r.fixture && rows.some((t) => !t.fixture && t.uses.includes(r.file) && t.opens.includes(k)));
   L.push('## Counts', '', '| page | route | tests that open it | tests that slice it | globals | ids | classes | roles | texts |', '|---|---|---|---|---|---|---|---|---|');
   for (const p of pages) {
-    const c = (kind) => new Set(rows.filter((r) => kind !== 'globals' || opener(r, p.key)).flatMap((r) => [...r.got[kind]].filter((k) => k.startsWith(`${p.key}\0`)))).size;
+    const c = (kind) => new Set([...rows.filter((r) => kind !== 'globals' || opener(r, p.key)).flatMap((r) => [...r.got[kind]].filter((k) => k.startsWith(`${p.key}\0`))), ...(kind === 'globals' ? CARRIED.filter((x) => x.page === p.key).map((x) => `${p.key}\0${x.name}`) : [])]).size;
     L.push(`| \`${path.posix.basename(p.file)}\` | \`${p.route}\` | ${rows.filter((r) => !r.fixture && r.opens.includes(p.key)).length} | ${rows.filter((r) => !r.fixture && r.slices.includes(p.key)).length} | ${c('globals')} | ${c('ids')} | ${c('classes')} | ${c('roles')} | ${c('texts')} |`);
   }
   L.push('');
@@ -498,12 +516,14 @@ export function render(res, app) {
     for (const p of pages) {
       const items = new Map();
       for (const r of rows) for (const k of r.got[kind]) if (k.startsWith(`${p.key}\0`) && (kind !== 'globals' || opener(r, p.key))) { const n = k.slice(p.key.length + 1); if (!items.has(n)) items.set(n, new Set()); items.get(n).add(r.file); }
+      const carried = new Map(kind === 'globals' ? CARRIED.filter((x) => x.page === p.key).map((x) => [x.name, x]) : []);
+      for (const [n, x] of carried) { if (items.has(n)) throw new Error(`compat-scan: CARRIED ${n} is already one of ${p.key}'s globals`); items.set(n, new Set(x.readers)); }
       if (!items.size) continue;
       L.push(`## ${title}: \`${path.posix.basename(p.file)}\``, '');
       if (intro) L.push(intro, '');
       const kinds = kind === 'globals';
       L.push(kinds ? '| item | kind | view | read by |' : '| item | view | read by |', kinds ? '|---|---|---|---|' : '|---|---|---|');
-      for (const [n, fs_] of [...items].sort((a, b) => a[0].localeCompare(b[0]))) L.push(`| ${code(n)} |${kinds ? ` ${p.model.found.kinds.get(n) ?? 'function'} |` : ''} ${res.itemView(kind, `${p.key}\0${n}`)} | ${[...fs_].sort().map((f) => `\`${f}\``).join(', ')} |`);
+      for (const [n, fs_] of [...items].sort((a, b) => a[0].localeCompare(b[0]))) L.push(`| ${code(n)} |${kinds ? ` ${carried.get(n)?.kind ?? p.model.found.kinds.get(n) ?? 'function'} |` : ''} ${carried.get(n)?.view ?? res.itemView(kind, `${p.key}\0${n}`)} | ${[...fs_].sort().map((f) => `\`${f}\``).join(', ')} |`);
       L.push('');
     }
   };

@@ -1,6 +1,6 @@
 # COMPAT: apps/hub
 
-The compatibility surface of `apps/hub` (`apps-src@1`, `apps/dashboard/APPS.md`): what the kit's tests at kit `8ea96ace0c03ef1cbfe427e6255b9b142968f925` read of `hub.html`, which the app keeps until the cutover. Written once by `node apps/dashboard/scripts/compat-scan.mjs --base 8ea96ace0c03ef1cbfe427e6255b9b142968f925`, which `--check` re-runs; port tickets don't edit it, and an item a later test adds is a carry-over.
+The compatibility surface of `apps/hub` (`apps-src@1`, `apps/dashboard/APPS.md`): what the kit's tests at kit `8ea96ace0c03ef1cbfe427e6255b9b142968f925` read of `hub.html`, and the carried globals a later test reads (`CARRIED`), which the app keeps until the cutover. Written once by `node apps/dashboard/scripts/compat-scan.mjs --base 8ea96ace0c03ef1cbfe427e6255b9b142968f925`, which `--check` re-runs; port tickets don't edit it, and an item a later test adds is a carry-over.
 
 A scan, not a parser. It reads each test's string, template and regex literals (code a test runs in the page is a string to it) and keeps only what the page itself has. Its limits: an id or class the page builds from a variable is matched by its fixed prefix only (listed as `prefix*`); a text is a literal of 4 or more characters, with a capital or a space, on a line that reads the page, found in the page's source; a name built at run time is not seen. A view is the port that owns the page lines where the item is written, by the line ranges in `apps/dashboard/scripts/compat-scan.mjs` (lines at kit `3088ac1e`); an item more than one view writes belongs to the page's root view, which holds the shared parts.
 
@@ -8,7 +8,7 @@ A scan, not a parser. It reads each test's string, template and regex literals (
 
 | page | route | tests that open it | tests that slice it | globals | ids | classes | roles | texts |
 |---|---|---|---|---|---|---|---|---|
-| `hub.html` | `/` | 20 | 9 | 31 | 34 | 104 | 3 | 110 |
+| `hub.html` | `/` | 20 | 9 | 41 | 34 | 104 | 3 | 110 |
 
 ## Globals: `hub.html`
 
@@ -16,19 +16,25 @@ Each is on `window`, registered once by the view named: a function with `expose(
 
 | item | kind | view | read by |
 |---|---|---|---|
+| `ATTACH` | value | hub-threads | `test/hub-text-box.test.mjs` |
 | `box` | value | hub-shell | `test/hub-project-hosts.test.mjs` |
 | `closeMenu` | function | hub-overview | `test/hub-project-hosts.test.mjs`, `test/project-hosts-e2e.test.mjs` |
 | `dbTable` | function | hub-shell | `test/dashboard-shell.test.mjs` |
 | `draw` | function | hub-shell | `test/hub-memory-line.test.mjs`, `test/hub-overview.test.mjs`, `test/hub-permalinks.test.mjs` |
+| `drawPills` | function | hub-threads | `test/hub-text-box.test.mjs` |
 | `findBox` | function | hub-shell | `test/hub-overview.test.mjs` |
 | `fleetAsk` | function | hub-shell | `test/hub-project-hosts.test.mjs` |
 | `fleetSwitch` | function | hub-shell | `test/dashboard-shell.test.mjs` |
 | `goalSteps` | function | hub-shell | `test/dashboard-overview-goals.test.mjs`, `test/dashboard-shell.test.mjs` |
 | `heartbeat` | function | hub-shell | `test/dashboard-shell.test.mjs` |
+| `items` | value | hub-shell | `test/hub-tab-bar.test.mjs` |
 | `keyOf` | function | hub-shell | `test/hub-permalinks.test.mjs` |
+| `MEM` | value | hub-overview | `test/hub-memory-line.test.mjs` |
 | `memoryTick` | function | hub-overview | `test/hub-memory-line.test.mjs` |
+| `OA` | value | hub-settings | `test/org-access.people-page.test.mjs` |
 | `oaDrawPeople` | function | hub-settings | `test/org-access.people-page.test.mjs` |
 | `oaLoad` | function | hub-settings | `test/org-access.people-page.test.mjs` |
+| `openAt` | value | hub-overview | `test/hub-tab-bar.test.mjs` |
 | `overviewCard` | function | hub-overview | `test/hub-overview.test.mjs` |
 | `paintOverview` | function | hub-overview | `test/hub-memory-line.test.mjs`, `test/hub-overview.test.mjs`, `test/operator-threads.hub.test.mjs` |
 | `paintOvTab` | function | hub-shell | `test/hub-overview.test.mjs` |
@@ -36,15 +42,19 @@ Each is on `window`, registered once by the view named: a function with `expose(
 | `paintTab` | function | hub-shell | `test/hub-overview.test.mjs` |
 | `props` | function | hub-shell | `test/dashboard-shell.test.mjs` |
 | `select` | function | hub-shell | `test/hub-permalinks.test.mjs`, `test/hub-project-hosts.test.mjs`, `test/project-hosts-e2e.test.mjs` |
+| `selected` | value | hub-shell | `test/hub-permalinks.test.mjs` |
 | `statusPill` | function | hub-shell | `test/dashboard-overview-goals.test.mjs` |
 | `tabBar` | function | hub-shell | `test/dashboard-shell.test.mjs` |
 | `term` | value | hub-shell | `test/gateway.test.mjs` |
+| `TL` | value | hub-threads | `test/hub-text-box.test.mjs`, `test/operator-threads.hub.test.mjs` |
 | `tlDraw` | function | hub-threads | `test/operator-threads.hub.test.mjs` |
 | `tlOpen` | function | hub-threads | `test/hub-permalinks.test.mjs`, `test/org-access.attribution.test.mjs` |
 | `tlRefresh` | function | hub-threads | `test/artifact-close-ask.test.mjs` |
 | `tlRelay` | function | hub-threads | `test/operator-threads.hub.test.mjs` |
+| `tlSend` | function | hub-threads | `test/hub-overview.test.mjs` |
 | `tlStart` | function | hub-threads | `test/org-access.view.test.mjs` |
 | `tThread` | function | hub-threads | `test/operator-threads.hub.test.mjs` |
+| `urlOf` | value | hub-shell | `test/hub-tab-bar.test.mjs` |
 | `viewOnly` | function | hub-shell | `test/artifact-close-ask.test.mjs` |
 | `when` | function | hub-threads | `test/dashboard-overview-goals.test.mjs` |
 
