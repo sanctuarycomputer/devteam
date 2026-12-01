@@ -21,7 +21,9 @@
   #notify button.plain { color: inherit; border: 0; padding: 0; }
   main { flex: 1 1 auto; position: relative; }
   iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: var(--bg); }
-  iframe[hidden] { display: none; }
+  /* kit-1012: a hidden frame stays rendered, unseen and untouchable (panes.ts conceal: inert too); a dashboard in a
+  display:none frame never boots, since Chrome runs no animation frame there */
+  iframe[hidden] { display: block; position: fixed; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
   @media (max-width: 640px) { header { flex-wrap: wrap; } nav { order: 3; flex-basis: 100%; } }
   #drop-hint { position: fixed; left: 50%; top: 52px; transform: translateX(-50%); z-index: 10; padding: 8px 14px; border-radius: 6px; background: var(--fg); color: var(--bg); font-size: 13px; pointer-events: none; }
   #empty { margin: 48px auto; max-width: 520px; padding: 0 16px; color: var(--fg-2); text-align: center; }

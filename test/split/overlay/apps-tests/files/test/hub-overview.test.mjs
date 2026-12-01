@@ -1282,11 +1282,16 @@ test('the Overview in Chrome: Park by keyboard on a card, the machine switch\'s 
   defer(t, () => other.close());
   const q = await chrome.newPage();
   defer(t, () => q.close());
+  // kit-1012: beta's dashboard refuses the other page by frame-ancestors, as this step means it to; that refusal is
+  // taken, and only it, and must be seen before the step ends
+  const refusedHere = [];
+  q.spare((v) => v.directive === 'frame-ancestors' && v.blocked.startsWith(`http://127.0.0.1:${P + 1}`) && refusedHere.push(v) > 0);
   await q.send('Page.enable');
   await q.send('Runtime.enable');
   await q.send('Page.navigate', { url: `http://127.0.0.1:${PORTS + 90}/` });
   await until(() => q.ev(`document.getElementById('d') !== null`).catch(() => false), 'the other page');
   await quiet('a page that is not the hub frames no dashboard');
+  assert.ok(refusedHere.length > 0, "beta's dashboard refused the other page by frame-ancestors");
   // and a dashboard in a tab of its own hears nobody: it has no parent
   await q.send('Page.navigate', { url: `http://127.0.0.1:${P + 1}/` });
   await until(() => q.ev(`location.port === '${P + 1}' && document.readyState === 'complete' && typeof loadFleet === 'function'`).catch(() => false), "beta's dashboard on its own");

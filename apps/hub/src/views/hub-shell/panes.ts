@@ -18,6 +18,10 @@ type Loose = any;
 export const $ = (id: string): Loose => document.getElementById(id);
 // tabsEl, framesEl and empty, looked up at boot (step 2)
 export const dom = { tabsEl: null as Loose, framesEl: null as Loose, empty: null as Loose };
+// kit-1012: a pane out of sight is hidden and inert: no focus, no clicks, out of the accessibility tree. A hidden
+// frame stays rendered, unseen (hub-shell.css): a dashboard's export boots on an animation frame, which Chrome never
+// runs in a display:none frame, so a frame made only to ask it (fleetAsk) would never be answered.
+function conceal(pane: HTMLElement, hide: boolean) { pane.hidden = hide; pane.inert = hide; }
 export function lookUp() {
   dom.tabsEl = $('tabs');
   dom.framesEl = $('frames');
@@ -57,11 +61,11 @@ export function showOnly(key: string | null) {
   // the thread layer is the Overview's: its dock, its pins and its polls go with it
   $('tl').hidden = key !== OVERVIEW;
   if (key !== OVERVIEW) tlLeave();
-  if (term) { term.tab.setAttribute('aria-selected', String(key === TERM)); term.tab.tabIndex = key === TERM ? 0 : -1; if (term.frame) term.frame.hidden = key !== TERM; }
+  if (term) { term.tab.setAttribute('aria-selected', String(key === TERM)); term.tab.tabIndex = key === TERM ? 0 : -1; if (term.frame) conceal(term.frame, key !== TERM); }
   for (const [r, o] of hs.items) {
     o.tab.setAttribute('aria-selected', String(r === key));
     o.tab.tabIndex = r === key ? 0 : -1;
-    if (o.frame) o.frame.hidden = r !== key;
+    if (o.frame) conceal(o.frame, r !== key);
   }
   // the one tab panel, labelled by the selected tab (none under Settings)
   const on = key === TERM ? term?.tab : key === OVERVIEW ? ovTab : hs.items.get(key as string)?.tab;
@@ -122,7 +126,7 @@ export function frameFor(it: Loose) {
     it.frame = el('section', 'page');
     it.frame.setAttribute('role', 'tabpanel');
     it.frame.setAttribute('aria-label', String(it.x.name));
-    it.frame.hidden = hs.selected !== it.x.root;
+    conceal(it.frame, hs.selected !== it.x.root);
     const why = el('p');
     why.innerHTML = `This project has no address on this box: ${short} (${full(it.x.name)}).`;
     const fix = el('p');
@@ -138,7 +142,7 @@ export function frameFor(it: Loose) {
     it.frame = el('section', 'page');
     it.frame.setAttribute('role', 'tabpanel');
     it.frame.setAttribute('aria-label', String(it.x.name));
-    it.frame.hidden = hs.selected !== it.x.root;
+    conceal(it.frame, hs.selected !== it.x.root);
     const say = el('p', '', 'The hub doesn\'t know this project yet: the box hasn\'t caught up with it. Reload this page in a moment.');
     say.style.maxWidth = 'var(--measure)';
     it.frame.append(el('h2', '', it.x.name), say);
@@ -151,7 +155,7 @@ export function frameFor(it: Loose) {
     it.frame = document.createElement('iframe');
     it.frame.title = String(it.x.name);
     it.frame.className = 'no-shell';
-    it.frame.hidden = hs.selected !== it.x.root;
+    conceal(it.frame, hs.selected !== it.x.root);
     // A dashboard runs scripts, fetches its own origin, posts forms and opens links in new tabs; it
     // never navigates this page, whatever answers in the block. A nested frame can't gain what this
     // one lacks, so modals, pointer lock and fullscreen are here for the dashboard's artifact viewer.
