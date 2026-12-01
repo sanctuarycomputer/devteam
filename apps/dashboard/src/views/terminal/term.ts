@@ -232,7 +232,7 @@ export function termMake(w: Loose, Terminal: Loose) {
   term.open(screen);
   s.term = term;
   term.attachCustomKeyEventHandler((e: Loose) => {
-    if (e.type === 'keydown' && e.ctrlKey && (e.key === ']' || e.code === 'BracketRight')) { term.blur(); (document.querySelector('#th-tabs [role="tab"][aria-selected="true"]') as Loose)?.focus(); return false; }
+    if (e.type === 'keydown' && e.ctrlKey && (e.key === ']' || e.code === 'BracketRight')) { term.blur(); (document.querySelector('#th-pane .tabbar.sub [role="tab"][aria-selected="true"]') as Loose)?.focus(); return false; }
     return true;
   });
   term.onData((d: Loose) => termKeys(w, termBytes(d)));
