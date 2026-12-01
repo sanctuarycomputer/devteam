@@ -1757,7 +1757,7 @@
           },
           "owner_said": {
             "type": "string",
-            "description": "The owner's words, verbatim, when a question asks again after their no. Checked against the transcript like a chat answer's said."
+            "description": "The owner's words, verbatim, when a question asks again after their no or asks what would be the supervisor's own call because the owner asked for it (ask --owner-said). Checked against the transcript like a chat answer's said."
           },
           "re": {
             "type": "string",
