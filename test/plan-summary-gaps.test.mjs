@@ -10,7 +10,9 @@ import { kit } from './lib/kit.mjs';
 const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
 const i = src.indexOf('\nfunction planSummaryGaps(');
 assert.ok(i >= 0, 'planSummaryGaps is declared in devteam.mjs');
-const planSummaryGaps = vm.runInContext(`${src.slice(i + 1, src.indexOf('\n}\n', i) + 2)}\n;planSummaryGaps`, vm.createContext({}));
+const inVm = vm.runInContext(`${src.slice(i + 1, src.indexOf('\n}\n', i) + 2)}\n;planSummaryGaps`, vm.createContext({}));
+// out of the vm's realm, so deepEqual compares plain arrays
+const planSummaryGaps = (...a) => [...inVm(...a)];
 
 const plan = ({ tldr, tasks = 2, body = '' }) => `# Plan\n\n## TL;DR\n\n${tldr}\n\n## Plan\n\n${body}\n${Array.from({ length: tasks }, (_, n) => `### Task ${n + 1}: x\n\nFiles: \`src/a.js\`, \`test/a.test.mjs\`\n`).join('\n')}`;
 
