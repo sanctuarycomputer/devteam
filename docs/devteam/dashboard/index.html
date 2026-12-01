@@ -1490,6 +1490,25 @@ html.th-term #th-pane { flex: 1; min-height: 0; display: flex; flex-direction: c
 @media (prefers-reduced-motion: reduce) { .tl-dots i { animation-duration: 2.5s; } }
 /* qt-bar-css end */
 /* qt-question-css start */
+/* a question's view (kit-715): its context, then its whole answer in one bar (qAnswer) */
+.qv-subject { margin: 0 0 6px; font-size: 12px; }
+.qv-risk, .qv-age { margin-left: 8px; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.qv-chat-slot:empty { display: none; }
+.qv-bar { display: flex; flex-direction: column; margin-top: 12px; border-top: 1px solid var(--line); background: var(--surface); }
+.qv-head { flex: none; display: flex; align-items: center; gap: 8px; min-height: 40px; }
+.qv-head > b { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qv-head > [data-qv-ask] { flex: none; margin: 0; }
+.qv-body { min-height: 0; }
+.qv-body:empty { display: none; }
+.qv-body > .choices:first-child { margin-top: 0; }
+.qv-row { flex: none; }
+.choice .qv-why { color: var(--fg-2); font-size: 12.5px; margin-top: 2px; }
+.qv-door { margin: 4px 0 8px; padding: 4px 10px; border-left: 2px solid var(--line-2); font-size: 12.5px; color: var(--fg-2); }
+.qv-door b { color: var(--fg); font-weight: 600; }
+/* the standing rule inside the note box's bottom row, before the send key's hint: one line, cut with an ellipsis */
+.cbox > .cbar > .rulebox { flex: 0 1 auto; min-width: 0; margin: 0; align-items: center; gap: 6px; font-size: 12px; }
+.cbox > .cbar > .rulebox input { flex: none; margin: 0; }
+.cbox > .cbar > .rulebox span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* qt-question-css end */
 /* qt-asks-css start */
 /* qt-asks-css end */
@@ -3581,35 +3600,20 @@ const rankRow = (q) => [
 // on a thread's copy; Overview's first Needs you row carries the other.
 const nextChip = (q) => (q.id === NEXT_ID() ? '<span class="chip-next">Next</span>' : '');
 function questionCard(q, o, reasonText, copy = false) {
-  if (q.kind === 'review') return reviewCard(q, o, reasonText);
+  if (q.kind === 'review') return reviewCard(q, o, reasonText, copy);
   // copy: the same card in a thread (true, t-q-<id>) or a side peek ('peek', p-q-<id>): its own radio groups
   // and error line, so no copy answers for another; the controls find their card from themselves.
   const pre = copy === 'peek' ? 'p-' : copy ? 't-' : '';
-  const cls = q.class && o.classes[q.class];
   const kindCls = q.kind === 'one-way-door' ? 'door' : q.kind === 'trust' ? 'trust' : '';
-  const list = choicesOf(q);
-  const name = `${pre}pick-${q.id}`;
-  const sure = q.confidence != null ? ` · ${Math.round(q.confidence * 100)}% sure` : '';
-  // the answer the supervisor said would settle other open questions: say which, on that choice
-  const closes = (q.rank?.parts.settles || []).length ? `<div class="closes">Would close ${q.rank.parts.settles.length} other question${q.rank.parts.settles.length > 1 ? 's' : ''}: ${q.rank.parts.settles.map((id) => qlink(id)).join('; ')}</div>` : '';
-  const choiceHtml = list.map((c) => `
-      <label class="choice${c.rec ? ' rec' : ''}${picks[q.id] === c.label ? ' picked' : ''}">
-        <input type="radio" name="${esc(name)}" value="${esc(c.label)}" data-pick="${esc(q.id)}" ${picks[q.id] === c.label ? 'checked' : ''}>
-        <span><b>${esc(c.label)}</b>${c.rec ? `<span class="tag">Recommended${sure}</span>` : ''}${c.detail ? `<div class="d">${qblock(c.detail, q.links)}</div>` : ''}${c.effect ? `<div class="e">${qblock(c.effect, q.links)}</div>` : ''}${c.then ? `<div class="d">${esc(c.then)}</div>` : ''}${c.approves === true && !c.rec && (q.kind === 'one-way-door' || q.class === 'one-way-door') ? '<div class="d approves">Picked with no note, this also approves the plan built on it: the supervisor replans to it and won\u2019t ask this again.</div>' : ''}${closes && c.label === q.settles_label ? closes : ''}</span>
-      </label>`).join('') + (list.length && !['owner-action', 'goal-approval'].includes(q.kind) ? `
-      <label class="choice${picks[q.id] === '__other' ? ' picked' : ''}"><input type="radio" name="${esc(name)}" value="__other" data-pick="${esc(q.id)}" ${picks[q.id] === '__other' ? 'checked' : ''}><span><b>Something else</b><div class="d">Write your own answer in the box below.</div></span></label>` : '');
   const why = q.why_asked?.reasons?.length ? `Why you: ${q.why_asked.reasons.map((r) => esc(reasonText[r] || r)).join('; ')}.` : '';
-  const next = nextTime(q, cls, 'data-auto', pre);
   const goalAsk = q.kind === 'goal-approval';
-  const notePh = goalAsk ? 'Notes for the planner: taken into account whatever you choose (needed to refine)' : list.length ? 'Add a note (optional), or your own answer' : 'Your answer';
-  // the note takes dropped files on a card whose button posts an answer (not a goal approval; a secrets card
-  // keeps its own note, below)
-  const note = `<textarea data-q="${esc(q.id)}" rows="1" placeholder="${esc(notePh)}">${esc(drafts[q.id] || '')}</textarea>`;
-  const answerBtn = `<button data-answer="${esc(q.id)}" ${goalAsk ? `data-goal-ask="${esc(q.goal)}"` : ''}${movedOff(q)}>${q.kind === 'owner-action' || goalAsk ? 'Send' : 'Answer'}</button>`;
-  const noteBox = compoundBox({ key: `q:${q.id}`, field: note, button: answerBtn, files: !goalAsk });
+  // A question's view (kit-715): its context (.qv-ctx), the slot its own thread is drawn in (.qv-chat-slot), then
+  // its whole answer (qAnswer, qt-question), all inside the one [data-qcard] card
   return `
     <div class="card qcard ${kindCls}${q.rank?.top ? ' top' : ''}" id="${pre}q-${esc(q.id)}" data-qcard="${esc(q.id)}"${copy ? '' : subj('question', q.id, qplain(q.question, q.links))}>
-      ${cardHead(KIND_ICON[q.kind] || 'circle-help', `${copy ? '' : nextChip(q)}<span class="badge ${q.kind === 'one-way-door' ? 'high' : q.kind === 'trust' ? 'good' : q.kind === 'owner-action' ? 'low' : 'medium'}">${esc(KIND_WORDS[q.kind] || words(q.kind))}</span>${q.goal_hold === 'park' ? '<span class="badge">its goal is parked</span>' : ''}`, { extra: (q.blocks || []).length ? `${q.class === 'incident-fix' ? 'about the incident' : 'holds up'} ${q.blocks.map((b) => (/^p-/.test(b) ? linkify(b) : tlink(b))).join(', ')}` : q.ticket ? `about ${tlink(q.ticket)}` : '', id: q.id, rows: [['Asked', esc(when(q.asked_at))], ...(q.class ? [['Kind', esc(q.class)]] : []), ...rankRow(q)] })}
+      <div class="qv-ctx">
+      ${qSubject(q)}
+      ${cardHead(KIND_ICON[q.kind] || 'circle-help', `${copy ? '' : nextChip(q)}${qBadge(q)}${qRiskAge(q)}${q.goal_hold === 'park' ? '<span class="badge">its goal is parked</span>' : ''}`, { extra: (q.blocks || []).length ? `${q.class === 'incident-fix' ? 'about the incident' : 'holds up'} ${q.blocks.map((b) => (/^p-/.test(b) ? linkify(b) : tlink(b))).join(', ')}` : q.ticket ? `about ${tlink(q.ticket)}` : '', id: q.id, rows: [['Asked', esc(when(q.asked_at))], ...(q.class ? [['Kind', esc(q.class)]] : []), ...rankRow(q)] })}
       ${movedText(q) ? `<p class="moved" data-links-moved><i class="icon-triangle-alert" aria-hidden="true"></i> ${esc(movedText(q))}</p>` : ''}
       ${rankWhy(q)}
       ${q.thread && copy !== true ? `<div class="meta from-thread">From a thread: <a class="linkish" href="#talk/${encodeURIComponent(q.thread)}">${esc(q.thread_title || 'a conversation with the supervisor')}</a></div>` : ''}
@@ -3617,22 +3621,14 @@ function questionCard(q, o, reasonText, copy = false) {
       ${q.new_because ? `<p class="again"><b>Asked again because:</b> ${esc(q.new_because)}</p>` : ''}
       <h4>${qinline(q.question, q.links)}</h4>
       ${q.context ? `<div class="ctx">${qblock(q.context, q.links)}</div>` : ''}
-      ${q.no_default ? `<div class="meta"><b>No default, because:</b> ${esc(q.no_default)}</div>` : ''}
       ${(q.links || []).length ? `<div class="links"><span class="muted small">Look at:</span>${q.links.map(linkOf).join('')}</div>` : ''}
-      ${(q.approves || []).length ? `<div class="meta">Your answer approves each of these, once: ${q.approves.map((a) => !/^(chore|plan)-/.test(a) ? tlink(a) : `<code>${esc(a)}</code>`).join(', ')}</div>` : ''}
       ${q.change ? `<div class="meta">Approving sets on <a class="linkish" href="#goal/${encodeURIComponent(q.goal)}">${esc((DATA.ooda.goals.find((g) => g.id === q.goal) || {}).title || q.goal)}</a>:<ul>${Object.entries(q.change).map(([k, v]) => `<li><b>${esc(words(k))}</b>: ${Array.isArray(v) && v.length && typeof v[0] === 'object' ? `<ol>${v.map((m) => `<li>${esc(m.title || JSON.stringify(m))}${m.target != null ? ` → ${esc(m.target)}` : ''}</li>`).join('')}</ol>` : esc(typeof v === 'object' ? JSON.stringify(v) : v)}</li>`).join('')}</ul></div>` : ''}
       ${goalAsk ? (() => { const settled = (DATA.ooda.answered || []).filter((a) => a.goal === q.goal && a.kind !== 'goal-approval' && a.status === 'answered'); return settled.length ? `<div class="meta">Rests on your answers to: ${settled.map((a) => `${qlink(a.id, a.question)} (<b>${esc(a.answer)}</b>)`).join('; ')}</div>` : ''; })() : ''}
       ${isOa(q) ? oaSuggest(q) + oaRows(q, pre) : ''}
-      ${(q.secrets || []).length ? `${secretsForm(q)}
-      ${compoundBox({ field: `<textarea data-q="${esc(q.id)}" rows="1" placeholder="Add a note (optional)">${esc(drafts[q.id] || '')}</textarea>`, files: false })}` : `${goalSuggest(q, list)}${list.length ? `<div class="choices" role="radiogroup" aria-label="Choices">${choiceHtml}</div>` : ''}
-      ${noteBox}`}
-      ${goalAsk || ['owner-action', 'goal-definition'].includes(q.kind) ? '' : `<label class="rulebox"><input type="checkbox" data-rulebox="${esc(q.id)}"> Keep this answer as a standing rule for ${esc(scopeWords(q.rule_scope))}</label>`}
-      ${next}
-      ${q.default ? `<p class="meta">If you don’t answer${q.deadline ? ` by ${when(q.deadline)}` : ''}, the supervisor goes with: <b>${esc(q.default)}</b></p>` : ''}
-      ${REFUSED.has(q.id) ? `<p class="err refused" data-refused="${esc(q.id)}"><span>Not saved: ${esc(REFUSED.get(q.id).reason)}</span><button class="ghost" data-dismiss-refused="${esc(q.id)}">Dismiss</button></p>` : ''}
-      ${isOa(q) ? oaAnyway(q) : ''}
-      <div class="row-inline">${(q.secrets || []).length ? `${copyFrom(q)}${(q.secrets || []).some((x) => !x.from && !(q.secrets_posted || []).some((p) => p.name === x.name)) || !copyFrom(q) ? `<button data-post-secrets="${esc(q.id)}">Post</button>` : ''}${q.sensor ? `<button class="ghost" data-dontuse="${esc(q.id)}">Don’t use this sensor</button>` : `<button class="ghost" data-reply="${esc(q.id)}">Reply</button><button class="ghost" data-cant="${esc(q.id)}">Can’t right now</button>`}` : ''}<span class="err" id="e-${pre}${esc(q.id)}"></span></div>
       ${why ? `<div class="meta">${why}</div>` : ''}
+      </div>
+      <div class="qv-chat-slot"></div>
+      ${qAnswer(q, 'Your answer', { pre, ask: !copy, o, reasonText })}
     </div>`;
 }
 // A card's ⋯ menu: its ID and rows (k, v HTML), Copy ID, and Open in side peek when it has a peek
@@ -3877,17 +3873,20 @@ const canonical = (v) => (Array.isArray(v) ? `[${v.map(canonical).join(',')}]` :
 const pinsVerified = (info) => !!info && (info.reachable || info.landed) && (info.files || []).length > 0 && info.files.every((f) => f.status === 'verified');
 const PIN_WORDS = { page: 'page', data: 'data', result_schema: 'schema' };
 
-function reviewCard(q, o, reasonText) {
+function reviewCard(q, o, reasonText, copy = false) {
   const rv = q.review || {};
   const cls = q.class && o.classes[q.class];
   const local = lsGet(rvKey(q.id, rv.page?.sha256));
   const pr = local?.progress;
   const ok = q.result_status === 'verified';
   const why = q.why_asked?.reasons?.length ? `Why you: ${q.why_asked.reasons.map((r) => esc(reasonText[r] || r)).join('; ')}.` : '';
-  const declineOpen = !!drafts[q.id];
+  // a review's view (kit-715): its context with its pins and Next time, then its answer (qAnswer: Open the review,
+  // Send it back and the decline form); every copy keeps today's ids (q-<id>, e-<id>), as the decline press reads them
   return `
     <div class="card qcard review${q.rank?.top ? ' top' : ''}" id="q-${esc(q.id)}" data-qcard="${esc(q.id)}"${subj('question', q.id, qplain(q.question, q.links))}>
-      ${cardHead(KIND_ICON.review, `${nextChip(q)}<span class="badge low">Review</span>`, { extra: (q.blocks || []).length ? `holds up ${q.blocks.map(tlink).join(', ')}` : q.ticket ? `about ${tlink(q.ticket)}` : '', id: q.id, rows: [['Asked', esc(when(q.asked_at))], ...(q.class ? [['Kind', esc(q.class)]] : []), ...rankRow(q)] })}
+      <div class="qv-ctx">
+      ${qSubject(q)}
+      ${cardHead(KIND_ICON.review, `${nextChip(q)}<span class="badge low">Review</span>${qRiskAge(q)}`, { extra: (q.blocks || []).length ? `holds up ${q.blocks.map(tlink).join(', ')}` : q.ticket ? `about ${tlink(q.ticket)}` : '', id: q.id, rows: [['Asked', esc(when(q.asked_at))], ...(q.class ? [['Kind', esc(q.class)]] : []), ...rankRow(q)] })}
       ${rankWhy(q)}
       ${q.thread ? `<div class="meta from-thread">From a thread: <a class="linkish" href="#talk/${encodeURIComponent(q.thread)}">${esc(q.thread_title || 'a conversation with the supervisor')}</a></div>` : ''}
       ${q.rewritten ? '<p class="rewritten">This question changed after you answered it, so that answer no longer counts. Read it again before you answer: the supervisor\'s log was rewritten, which it should never do.</p>' : ''}
@@ -3898,9 +3897,10 @@ function reviewCard(q, o, reasonText) {
       ${ok ? '' : '<p class="err">The page or data changed since the supervisor asked, so it can’t be answered. Send it back, or tell the supervisor to ask again.</p>'}
       ${(q.links || []).length ? `<div class="links"><span class="muted small">Look at:</span>${q.links.map(linkOf).join('')}</div>` : ''}
       ${nextTime(q, cls)}
-      <div class="row-inline"><button data-open-review="${esc(q.id)}" ${ok ? '' : 'disabled'}>Open the review</button><button class="ghost" data-decline-open="${esc(q.id)}">Send it back</button><span class="err" id="e-${esc(q.id)}"></span></div>
-      <div data-decline-form="${esc(q.id)}" ${declineOpen ? '' : 'hidden'}>${compoundBox({ field: `<textarea data-q="${esc(q.id)}" rows="1" placeholder="What should change?">${esc(drafts[q.id] || '')}</textarea>`, button: `<button class="ghost" data-decline="${esc(q.id)}">Send it back</button>`, files: false })}</div>
       ${why ? `<div class="meta">${why}</div>` : ''}
+      </div>
+      <div class="qv-chat-slot"></div>
+      ${qAnswer(q, 'Your answer', { ask: !copy, o, reasonText })}
     </div>`;
 }
 
@@ -12694,10 +12694,89 @@ document.addEventListener('click', (e) => {
 }, true);
 /* qt-bar end */
 /* qt-question start */
+// A question's view (kit-715; design question-threads.md, "A question's view"): questionCard and reviewCard draw its
+// context, and its whole answer is one bar, drawn here: a head (the heading, Ask about this at its right), a middle
+// (the choices and the lines about them) and a last row (the note box with Answer to its right, and the error line).
+// The bar is a [data-qcard] of its own, id <pre>qa-<id>, holding every control the answer listeners read, so it
+// answers alone (kit-716 draws it in a thread) and qcardOf gives a control in it its copy's prefix and error line.
+// A one-way door, by its kind or its class
+function qDoor(q) { return q.kind === 'one-way-door' || q.class === 'one-way-door'; }
+// The view's badge: the design's words for a door and an owner's decision, else the kind's (Overview rows keep
+// KIND_WORDS)
+function qBadge(q) {
+  const tone = qDoor(q) ? 'high' : q.kind === 'trust' ? 'good' : q.kind === 'owner-action' ? 'low' : 'medium';
+  return `<span class="badge ${tone}">${esc(qDoor(q) ? 'One-way door' : q.kind === 'owner-decision' ? 'Your decision' : KIND_WORDS[q.kind] || words(q.kind))}</span>`;
+}
+// Its risk (the supervisor's stake: none when unrated) and how long ago it was asked
+function qRiskAge(q) {
+  const risk = { 3: 'high', 2: 'medium', 1: 'low' }[q.stake];
+  const ago = q.asked_at ? thAgo(q.asked_at) : '';
+  return `${risk ? `<span class="qv-risk">risk ${risk}</span>` : ''}${ago ? `<span class="qv-age">asked ${ago === 'now' ? 'now' : `${ago} ago`}</span>` : ''}`;
+}
+function qAnswer(q, heading, { pre = '', ask = false, o = null, reasonText = {} } = {}) {
+  const id = esc(q.id);
+  const err = `<span class="err" id="e-${pre}${id}"></span>`;
+  const bar = (body, row) => `<div class="qv-bar" id="${pre}qa-${id}" data-qcard="${id}"><div class="qv-head"><b>${esc(heading)}</b>${ask ? `<button type="button" class="ghost" data-qv-ask="${id}">Ask about this</button>` : ''}</div><div class="qv-body">${body}</div><div class="qv-row">${row}</div></div>`;
+  // a review: Open the review and Send it back, with the decline form (its pins and Next time are the context's)
+  if (q.kind === 'review') {
+    const ok = q.result_status === 'verified';
+    return bar('', `<div class="row-inline"><button data-open-review="${id}" ${ok ? '' : 'disabled'}>Open the review</button><button class="ghost" data-decline-open="${id}">Send it back</button>${err}</div>
+      <div data-decline-form="${id}" ${drafts[q.id] ? '' : 'hidden'}>${compoundBox({ field: `<textarea data-q="${id}" rows="1" placeholder="What should change?">${esc(drafts[q.id] || '')}</textarea>`, button: `<button class="ghost" data-decline="${id}">Send it back</button>`, files: false })}</div>`);
+  }
+  const cls = q.class && o?.classes?.[q.class];
+  const list = choicesOf(q);
+  const name = `${pre}pick-${q.id}`;
+  const sure = q.confidence != null ? ` · ${Math.round(q.confidence * 100)}% sure` : '';
+  // the answer the supervisor said would settle other open questions: say which, on that choice
+  const closes = (q.rank?.parts.settles || []).length ? `<div class="closes">Would close ${q.rank.parts.settles.length} other question${q.rank.parts.settles.length > 1 ? 's' : ''}: ${q.rank.parts.settles.map((x) => qlink(x)).join('; ')}</div>` : '';
+  // why the recommended choice: the records behind it, each linked (no field holds a reason in words)
+  const whyRec = (q.evidence || []).length ? `<div class="qv-why">Why recommended: ${linkify(q.evidence.join(', '))}</div>` : '';
+  const choiceHtml = list.map((c) => `
+      <label class="choice${c.rec ? ' rec' : ''}${picks[q.id] === c.label ? ' picked' : ''}">
+        <input type="radio" name="${esc(name)}" value="${esc(c.label)}" data-pick="${id}" ${picks[q.id] === c.label ? 'checked' : ''}>
+        <span><b>${esc(c.label)}</b>${c.rec ? `<span class="tag">Recommended${sure}</span>` : ''}${c.detail ? `<div class="d">${qblock(c.detail, q.links)}</div>` : ''}${c.effect ? `<div class="e">${qblock(c.effect, q.links)}</div>` : ''}${c.rec ? whyRec : ''}${c.then ? `<div class="d">${esc(c.then)}</div>` : ''}${c.approves === true && !c.rec && qDoor(q) ? '<div class="d approves">Picked with no note, this also approves the plan built on it: the supervisor replans to it and won\u2019t ask this again.</div>' : ''}${closes && c.label === q.settles_label ? closes : ''}</span>
+      </label>`).join('') + (list.length && !['owner-action', 'goal-approval'].includes(q.kind) ? `
+      <label class="choice${picks[q.id] === '__other' ? ' picked' : ''}"><input type="radio" name="${esc(name)}" value="__other" data-pick="${id}" ${picks[q.id] === '__other' ? 'checked' : ''}><span><b>Something else</b><div class="d">Write your own answer in the box below.</div></span></label>` : '');
+  // the door, what the answer approves, the default (or why there is none), Next time, the refusal, the not-done line
+  const door = `<p class="qv-door">${qDoor(q) ? '<b>One-way door.</b> Hard to undo once acted on.' : '<b>Two-way door.</b> You can change it later.'}</p>`;
+  const approves = (q.approves || []).length ? `<div class="meta qv-approves">Your answer approves each of these, once: ${q.approves.map((a) => !/^(chore|plan)-/.test(a) ? tlink(a) : `<code>${esc(a)}</code>`).join(', ')}</div>` : '';
+  const def = q.default ? `<p class="meta qv-default">If you don’t answer${q.deadline ? ` by ${when(q.deadline)}` : ''}, the supervisor goes with: <b>${esc(q.default)}</b></p>`
+    : q.no_default ? `<p class="meta qv-default"><b>No default, because:</b> ${esc(q.no_default)}</p>`
+    : qDoor(q) ? '<p class="meta qv-default"><b>No default, because:</b> a one-way door waits for you.</p>' : '';
+  const tail = `${door}${approves}${def}${nextTime(q, cls, 'data-auto', pre)}${REFUSED.has(q.id) ? `<p class="err refused" data-refused="${id}"><span>Not saved: ${esc(REFUSED.get(q.id).reason)}</span><button class="ghost" data-dismiss-refused="${id}">Dismiss</button></p>` : ''}${isOa(q) ? oaAnyway(q) : ''}`;
+  // a secrets card: its fields, then its note and Post, Reply and Can't right now (or Don't use this sensor)
+  if ((q.secrets || []).length) {
+    const post = (q.secrets || []).some((x) => !x.from && !(q.secrets_posted || []).some((p) => p.name === x.name)) || !copyFrom(q) ? `<button data-post-secrets="${id}">Post</button>` : '';
+    return bar(`${secretsForm(q)}${tail}`, `${compoundBox({ field: `<textarea data-q="${id}" rows="1" placeholder="Add a note (optional)">${esc(drafts[q.id] || '')}</textarea>`, files: false })}
+      <div class="row-inline">${copyFrom(q)}${post}${q.sensor ? `<button class="ghost" data-dontuse="${id}">Don’t use this sensor</button>` : `<button class="ghost" data-reply="${id}">Reply</button><button class="ghost" data-cant="${id}">Can’t right now</button>`}${err}</div>`);
+  }
+  const goalAsk = q.kind === 'goal-approval';
+  const notePh = goalAsk ? 'Notes for the planner: taken into account whatever you choose (needed to refine)' : list.length ? 'Add a note (optional), or your own answer' : 'Your answer';
+  // the note takes dropped files on a card whose button posts an answer (not a goal approval)
+  const note = `<textarea data-q="${id}" rows="1" placeholder="${esc(notePh)}">${esc(drafts[q.id] || '')}</textarea>`;
+  const answerBtn = `<button data-answer="${id}" ${goalAsk ? `data-goal-ask="${esc(q.goal)}"` : ''}${movedOff(q)}>${q.kind === 'owner-action' || goalAsk ? 'Send' : 'Answer'}</button>`;
+  // the standing rule sits inside the note box, in its bottom row before the send key's hint (compoundBox takes no
+  // extra content, so it goes into its output)
+  const scope = esc(scopeWords(q.rule_scope));
+  const rule = goalAsk || ['owner-action', 'goal-definition'].includes(q.kind) ? '' : `<label class="rulebox" title="Keep this answer as a standing rule for ${scope}"><input type="checkbox" data-rulebox="${id}"><span>Keep this answer as a standing rule for ${scope}</span></label>`;
+  const box = compoundBox({ key: `q:${q.id}`, field: note, button: answerBtn, files: !goalAsk }).replace('<span class="cb-hint"', () => `${rule}<span class="cb-hint"`);
+  return bar(`${goalSuggest(q, list)}${list.length ? `<div class="choices" role="radiogroup" aria-label="Choices">${choiceHtml}</div>` : ''}${tail}`, `${box}${err}`);
+}
+// Ask about this: the question's own thread opens from here, in the view (the chat side is drawn later)
+document.addEventListener('click', (e) => {
+  if (!e.target.closest?.('[data-qv-ask]')) return;
+});
 /* qt-question end */
 /* qt-asks start */
 /* qt-asks end */
 /* qt-subject start */
+// A question's subject line, at the top of its view (kit-715): its goal's title, else its ticket, else none
+// (kit-717 draws the subject card in its place)
+function qSubject(q) {
+  const g = q.goal ? (DATA?.ooda?.goals || []).find((x) => x.id === q.goal) : null;
+  const s = g ? `<a class="linkish" href="#goal/${encodeURIComponent(g.id)}">${esc(g.title || g.id)}</a>` : q.ticket ? tlink(q.ticket) : '';
+  return s ? `<div class="meta qv-subject">${s}</div>` : '';
+}
 /* qt-subject end */
 /* qt-stream start */
 // The typing dot (kit-714, D8): while /api/threads' working record says a session is responding to the thread's

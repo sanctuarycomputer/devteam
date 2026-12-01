@@ -359,6 +359,7 @@ test('question view kinds: each kind\'s own controls in the pinned bottom, posti
     await fresh(P, fx.qS);
     if (!RECORD) assert.equal(await inBar(fx.qS, 'textarea[data-secret]'), true, 'the secret field in the pinned bottom');
     if (!RECORD) assert.equal(await inBar(fx.qS, '[data-post-secrets]'), true, 'Post in the pinned bottom');
+    assert.equal(await p.ev(`${card(fx.qS)}.querySelector('.qv-bar input[data-pick]')`), null, 'no radio on a secrets bar');
     await tap(P, `#q-${fx.qS} textarea[data-secret]`);
     await p.type('sk-test-1');
     const k = await n(); await tap(P, `#q-${fx.qS} [data-post-secrets]`);
