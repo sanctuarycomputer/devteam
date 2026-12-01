@@ -2434,6 +2434,12 @@
             "type": "string",
             "x-tip": "Why it broke glass."
           },
+          "landed": {
+            "description": "On the merge-word act merge writes when it lands a ticket: the head it verified (reviews and gates) and merged. A fix ticket counts as merged through merge under break glass only with it; act --class merge-word never sets it.",
+            "type": "string",
+            "pattern": "^[0-9a-f]{7,40}$",
+            "x-tip": "The head merge verified."
+          },
           "continues": {
             "description": "On a break-glass act declared while the last counted declaration on the same outage chain was still within its bound (the sensor flapped up and down, or the incident reopened on the same fingerprint): that declaration (a-...). It keeps its bound and doesn't count toward the declarations the owner extends.",
             "type": "string",
