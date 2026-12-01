@@ -857,6 +857,12 @@
             "pattern": "^(?!main$)[A-Za-z0-9][A-Za-z0-9._-]{0,99}$",
             "x-tip": "Where the change can be seen."
           },
+          "standing": {
+            "description": "On a ticket's review-request to the supervisor: true when send logged it without typing it into the supervisor's pane, for the standing approval to judge (standing-approvals, from wait; quality.md §3). Only such a request is the kit's to judge; every other is the supervisor's.",
+            "type": "boolean",
+            "const": true,
+            "x-tip": "Logged quietly for the standing approval."
+          },
           "shot": {
             "description": "artifact-notes-1. The kit's picture of the marked spot (on the supervisor's ready, or on the marking session's addressed message), as the kit took it: stamp (the time form of a log id, and the file name's <stamp> in /api/shot/<t-id>/<stamp>-<light|dark>.png), its size in pixels (w, h), what it was taken from (src: main, a tree:<id> or a worktree name) at which commit (sha) and whether that tree had changes not committed (dirty), how the mark's element was found (anchor), whether a dark picture was taken too (dark, exactly when sum.dark is given), and each picture's sha256 (sum.light, sum.dark).",
             "type": "object",
@@ -2374,6 +2380,12 @@
             ],
             "pattern": "^sha256:[0-9a-f]{64}$",
             "x-tip": "The link entry this act replaced."
+          },
+          "standing": {
+            "description": "On an approve-spec or approve-plan act: true when the kit logged it as the supervisor's standing approval (standing-approvals, from wait), on a risk normal ticket with no one-way door and no contract whose latest review of that stage approves at the head and raised no Critical or Important finding (quality.md §3). Absent on the supervisor's own approval.",
+            "type": "boolean",
+            "const": true,
+            "x-tip": "The kit approved it under the supervisor's standing approval."
           },
           "repo": {
             "description": "The repo link the act was about (a merge, a release), when not home.",

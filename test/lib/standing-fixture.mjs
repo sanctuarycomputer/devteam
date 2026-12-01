@@ -1,0 +1,45 @@
+// The standing approval's tests share this fixture (test/standing-approval*.test.mjs): a fleet with a
+// feature, risk normal tickets on their own branches, review records, and the worker's send.
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { threadsFixture, write, review } from './kit.mjs';
+
+export const TDIR = (wt, id) => path.join(wt, 'docs/devteam/project/tickets', id);
+export const PLAN = '# plan\n\n## TL;DR\n\n- add the page and its test\n\n## Tasks\n\n- T1 page\n';
+export const finding = (sev, disp) => `| F1 | ${sev} | spec §2 | spec.md | defect: the edge is missing | ${disp} |\n`;
+export const NO_PANE = 'no-such-session:0';
+// the spec and plan reviewer's word that it found no one-way door the ticket doesn't list (quality.md §3)
+export const DOORS = "- One-way doors: none beyond the ticket's\n\n";
+
+export function setup(name) {
+  const F = threadsFixture(name);
+  F.sup(['feature', 'add', 'stand', '--json', JSON.stringify({ title: 'Stand', goals: [F.goal], stories: [{ id: 'ST-S1', text: 'approvals stand', release: 'v1.0.0' }] })]);
+  const add = (id, extra = {}) => F.sup(['ticket', 'add', id, '--json', JSON.stringify({ title: id, feature: 'stand', component: 'web', kind: 'build', size: 'S', risk: 'normal', serves: ['ST-S1'], depends_on: [], touches: [`src/${id}/**`], done_when: ['its test passes in CI'], ...extra })]);
+  // a ticket's branch in its own worktree, and a commit there
+  const branch = (id) => { const wt = path.join(F.base, `wt-${id}`); F.g(['worktree', 'add', '-q', '-b', `ticket/${id}`, wt, 'origin/main'], F.old); return wt; };
+  const commit = (wt, msg) => { F.g(['add', '-A'], wt); F.g(['commit', '-qm', msg], wt); return F.g(['rev-parse', 'HEAD'], wt); };
+  // a review record of a stage at a commit: its findings (body), its verdict, lines above the verdict (extra)
+  const record = (id, wt, stage, at, { pass = 1, body = '', reviewer = 'reviewer-a', verdict = 'APPROVE', extra = '', doors = DOORS } = {}) => {
+    const text = review(reviewer, at).replace('|---|---|---|---|---|---|\n', `|---|---|---|---|---|---|\n${body}`).replace('Verdict: APPROVE', `${doors}${extra}Verdict: ${verdict}`);
+    write(path.join(TDIR(wt, id), `reviews/${stage}-${pass}.md`), text);
+    commit(wt, `${id}: ${stage} review ${pass}`);
+  };
+  // the spec (or plan) written and committed, then its review at that commit (none: no review)
+  const reviewed = (id, wt, stage, { text = stage === 'plan' ? PLAN : `# spec\n\n${id}\n`, none = false, ...how } = {}) => {
+    write(path.join(TDIR(wt, id), `${stage}.md`), text);
+    const at = commit(wt, `${id}: ${stage}`);
+    if (!none) record(id, wt, stage, at, how);
+    return at;
+  };
+  // a wait is running (it marks run/standing-wait with its live pid each cycle; this test's own pid
+  // stands in), so send may leave a request to it
+  const waitRan = () => write(path.join(F.old, 'docs/devteam/run/standing-wait'), `${process.pid}\n`);
+  // the worker's send, as its own process makes it: what it printed, and the message id
+  const send = (id, text, kind = 'review-request', pane = NO_PANE, { wait = true } = {}) => { if (wait) waitRan(); const r = F.run(F.old, ['send', 'supervisor', text, '--kind', kind], { DEVTEAM_TICKET: id, DEVTEAM_SUPERVISOR: pane }); assert.equal(r.status, 0, r.err); return { id: r.out.trim(), err: r.err, why: r.err.match(/not the standing approval's: (.*)$/m)?.[1] ?? null }; };
+  const ask = (id, pane = NO_PANE) => send(id, `${id}: reviewed, please approve`, 'review-request', pane).id;
+  const sweep = (env = {}) => JSON.parse(F.sup(['standing-approvals', '--json'], env));
+  const acts = (id, cls) => JSON.parse(F.sup(['log', '--type', 'act', '--json'])).filter((a) => a.class === cls && (a.refs ?? [])[0] === id);
+  const open = () => JSON.parse(F.sup(['messages', '--open', '--to', 'supervisor', '--json', '--tail', '1000']));
+  const stamp = () => { const at = new Date(Date.now() - 60000).toISOString(); return `${at.slice(0, 10).replace(/-/g, '')}-${at.slice(11, 23).replace(/[:.]/g, '')}`; };
+  return { F, add, branch, commit, record, reviewed, send, ask, sweep, acts, open, stamp, waitRan };
+}
