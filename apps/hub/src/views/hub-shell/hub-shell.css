@@ -188,8 +188,31 @@
   #tl .btn.ghost:hover:not(:disabled) { background: var(--hover); opacity: 1; }
   #tl .btn.ghost[aria-pressed="true"] { border-color: var(--blue); color: var(--blue-fg); background: color-mix(in srgb, var(--blue) 10%, var(--surface)); }
   #tl .btn.x { width: 28px; padding: 0; font-size: 16px; line-height: 1; }
-  #tl textarea { font: inherit; font-size: 13px; color: var(--fg); background: var(--surface); border: 1px solid var(--line-2); border-radius: 6px; outline: none; width: 100%; min-height: 56px; margin-top: 6px; padding: 8px 10px; resize: vertical; }
-  #tl textarea:focus { border-color: var(--blue); box-shadow: 0 0 0 3px color-mix(in srgb, var(--blue) 18%, transparent); }
+  #tl textarea { font: inherit; font-size: 13px; color: var(--fg); outline: none; }
+/* hub-compound-box-css start */
+  /* the one box (kit-711's, on the hub: kit-721): one border holding the field (one line tall, growing to 160 px by
+     script), the file pills and a bottom row with the paperclip and the send key's hint; Send beside it, to its
+     right, bottom-aligned. A drag of files over it turns its border dashed blue */
+  #tl .cb-row { display: flex; align-items: flex-end; gap: 8px; margin-top: 6px; min-width: 0; }
+  #tl .cb-row > .cbox { flex: 1; min-width: 0; margin: 0; border: 1px solid var(--line-2); border-radius: 6px; background: var(--surface); }
+  #tl .cb-row > .btn { flex: none; margin: 0; }
+  #tl .cbox:focus-within { border-color: var(--blue); box-shadow: 0 0 0 3px color-mix(in srgb, var(--blue) 18%, transparent); }
+  #tl .cbox.drop-over { border: 1px dashed var(--blue); }
+  #tl .cbox > textarea { display: block; box-sizing: border-box; width: 100%; margin: 0; border: 0; border-radius: 6px; background: transparent; resize: none; padding: 8px 10px 4px; line-height: 1.45; min-height: 34px; max-height: 160px; overflow-y: hidden; }
+  #tl .cbox > textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #tl .cbox > .pills { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 8px; min-width: 0; }
+  #tl .cbox > .pills:not(:empty) { padding: 4px 8px; }
+  #tl .cbox > .cbar { display: flex; align-items: center; gap: 6px; padding: 0 6px 4px; min-width: 0; }
+  #tl .cbox > .cbar [data-cb-clip] { flex: none; display: inline-flex; align-items: center; justify-content: center; height: 24px; width: 26px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted); }
+  #tl .cbox > .cbar [data-cb-clip]:hover { background: var(--hover); color: var(--fg); }
+  #tl .cbox > .cbar .cb-hint { flex: none; margin-left: auto; padding: 0 4px; font-size: 11.5px; line-height: 24px; color: var(--muted); white-space: nowrap; }
+  #tl .att-pill { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; min-width: 0; font-size: 11px; font-weight: 500; line-height: 18px; padding: 0 2px 0 7px; border-radius: 999px; white-space: nowrap;
+    --c: var(--fg-2); color: var(--c); background: color-mix(in srgb, var(--c) 9%, transparent); border: 1px solid color-mix(in srgb, var(--c) 22%, transparent); }
+  #tl .att-pill .pill-name { min-width: 0; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); }
+  #tl .att-pill .pill-size, #tl .att-pill .pill-up { flex: none; color: var(--muted); }
+  #tl .att-pill button[data-pill-remove] { flex: none; height: 18px; width: 18px; margin: 0; padding: 0; border: 0; border-radius: 50%; background: none; color: inherit; line-height: 18px; font-size: 13px; }
+  #tl .att-pill button[data-pill-remove]:hover { background: var(--hover); }
+/* hub-compound-box-css end */
   #tl .muted { color: var(--fg-2); }
   #tl .small { font-size: 12px; }
   #tl .err { color: var(--red-fg); font-size: 12px; }
@@ -249,7 +272,7 @@
   @media (pointer: coarse) { #tl .btn { height: 36px; padding: 0 14px; } #tl .btn.x { width: 36px; padding: 0; } #tl .tl-pill { height: 40px; } }
 /* css-view-only start */
   /* View only (kit-250): the hub's writes greyed, the disabled Terminal tab, the badge and the line */
-  body.view-only :is(.fleet-switch [data-fleet], [data-tl-send], #tl-c-text, [data-tl-start], [data-tl-end], [data-tl-reopen], #view-notify) { opacity: .45; cursor: not-allowed; }
+  body.view-only :is(.fleet-switch [data-fleet], [data-tl-send], #tl-c-text, [data-cb-clip], [data-tl-start], [data-tl-end], [data-tl-reopen], #view-notify) { opacity: .45; cursor: not-allowed; }
   #tabs [role=tab][aria-disabled="true"] { opacity: .45; cursor: not-allowed; }
   #view-only { align-self: center; margin-bottom: 4px; flex: none; font-size: 11px; font-weight: 600; line-height: 18px; padding: 0 7px; border-radius: 999px; white-space: nowrap; color: var(--amber-fg, #a35200); background: color-mix(in srgb, var(--amber, #f5a623) 16%, transparent); }
   .view-line { font-size: 12.5px; color: var(--fg-2, inherit); margin: 4px 0 12px; }

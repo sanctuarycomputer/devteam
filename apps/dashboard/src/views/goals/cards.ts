@@ -3,6 +3,7 @@
 // planner cards. They read the page's data as shell.DATA, goals's state as goalsState.<name> and review's hold words
 // as reviewState.HOLD_STATE_WORDS; the goal-block is the lib's (src/lib/goals-block.ts).
 import { DAY } from '../../lib/shell-page';
+import { nextMoveLine } from '../../lib/next-move-line';
 import { goalBlock, heartbeatDays } from '../../lib/goals-block';
 import { attLine, needsAttention, pillsOf } from '../board';
 import { fleetMoveReady, holdState } from '../review';
@@ -16,9 +17,11 @@ import { goalsState } from './state';
 // into one as unreachable and types its names `never`. That view's port makes them unneeded.
 type Loose = any;
 
-// A held goal keeps its step; its label says the hold first.
+// A held goal keeps its step; its label says the hold first. A running goal's next line is its move
+// (nextMoveLine); a met or let-go goal keeps goalStateOf's own line.
 export function goalState(g: Loose, R: Loose, openQs: Loose) {
-  const s = goalStateOf(g, R, openQs);
+  const own = goalStateOf(g, R, openQs);
+  const s = ['met', 'abandoned'].includes(g.status) ? own : { ...own, next: nextMoveLine(g.next_move) };
   const h = g.hold_view;
   if (!h || h.mode === 'run' || h.mode === 'let-go') return s;
   const st = holdState(h) as Loose;
@@ -29,40 +32,35 @@ export function goalState(g: Loose, R: Loose, openQs: Loose) {
 }
 export function goalStateOf(g: Loose, R: Loose, openQs: Loose): Loose {
   const ask = openQs.find((q: Loose) => q.kind === 'goal-approval' && q.goal === g.id);
-  const defQ = openQs.find((q: Loose) => q.kind === 'goal-definition');
   if (g.status === 'met') return { key: 'met', label: 'Met', tone: 'good', step: 5, next: 'The measure reached its target.' };
   if (g.status === 'abandoned') return { key: 'let-go', label: 'Let go', tone: '', step: 0, next: g.decision?.notes ? `You let it go: ${esc(g.decision.notes)}` : 'You let it go.' };
   if (g.status === 'ready' && g.at_target) {
-    // the measure is at its target: only you mark it met, here or by answering the supervisor's question
-    const a = g.at_target;
-    const unit = g.measure?.unit ? ` ${g.measure.unit}` : '';
-    const said = g.measure?.source === 'owner' ? `You said it is met (${esc(when(a.at))}), but it was never marked met.` : `The measure reads ${esc(a.value)}${esc(unit)} (${esc(when(a.at))}), its target.`;
-    return { key: 'at-target', label: 'Reached its target', tone: 'good', step: 4, next: `${said} ${a.question ? `<b>Waiting on you:</b> ${qlink(a.question, 'say whether it is met')}, or mark it met below.` : 'Mark it met below if you agree; the supervisor asks you in the Inbox too.'}` };
+    // the measure is at its target: only you mark it met, on its card or by answering the supervisor's question
+    return { key: 'at-target', label: 'Reached its target', tone: 'good', step: 4 };
   }
   if (g.status === 'ready') {
     const r = R.goals.find((x: Loose) => x.id === g.id);
     const feats = (r?.features || []).map((f: Loose) => R.features[f]).filter(Boolean);
-    if (!feats.length) return { key: 'planning', label: 'Planning the work', tone: 'low', step: 3, next: 'Approved. The supervisor is turning the design into features and tickets.' };
+    if (!feats.length) return { key: 'planning', label: 'Planning the work', tone: 'low', step: 3 };
     const left = feats.reduce((a: Loose, v: Loose) => a + v.points_left, 0);
     const unplanned = r?.unplanned || [];
-    if (!left && unplanned.length) return { key: 'planning', label: 'Planning the rest', tone: 'low', step: 3, next: `What was planned is built. Still without a plan: ${esc(unplanned.map((u: Loose) => u.text).join('; '))}.` };
+    if (!left && unplanned.length) return { key: 'planning', label: 'Planning the rest', tone: 'low', step: 3 };
     const ms = r?.milestones || [];
     const cur = ms.find((m: Loose) => m.status === 'current');
     const after = ms.filter((m: Loose) => m.status === 'later').length;
-    if (!left && cur && after) return { key: 'measuring', label: g.track === 'behind' ? `Milestone ${cur.n} built, behind` : `Milestone ${cur.n} built, measuring`, tone: g.track === 'behind' ? 'high' : 'good', step: 3, next: `${esc(cur.title)} is built; once the measure reaches ${esc(cur.target)}${esc(g.measure?.unit ? ` ${g.measure.unit}` : '')}, the next milestone is planned (${after} to go).` };
-    if (!left) return { key: 'measuring', label: g.track === 'behind' ? 'Built, measure behind' : 'Built, measuring', tone: g.track === 'behind' ? 'high' : 'good', step: 4, next: 'Everything planned is built; the measure decides when it is met.' };
-    const waiting = feats.reduce((a: Loose, v: Loose) => a + v.blocked_by_questions.length, 0);
-    return { key: 'building', label: `${cur && ms.length > 1 ? `Milestone ${cur.n} of ${ms.length}: ` : ''}${g.track === 'behind' ? 'being built, behind' : 'being built'}`.replace(/^b/, 'B'), tone: g.track === 'behind' ? 'high' : 'low', step: 3, next: waiting ? `<b>Waiting on ${waiting} answer${waiting > 1 ? 's' : ''} from you</b> in the Inbox.` : '' };
+    if (!left && cur && after) return { key: 'measuring', label: g.track === 'behind' ? `Milestone ${cur.n} built, behind` : `Milestone ${cur.n} built, measuring`, tone: g.track === 'behind' ? 'high' : 'good', step: 3 };
+    if (!left) return { key: 'measuring', label: g.track === 'behind' ? 'Built, measure behind' : 'Built, measuring', tone: g.track === 'behind' ? 'high' : 'good', step: 4 };
+    return { key: 'building', label: `${cur && ms.length > 1 ? `Milestone ${cur.n} of ${ms.length}: ` : ''}${g.track === 'behind' ? 'being built, behind' : 'being built'}`.replace(/^b/, 'B'), tone: g.track === 'behind' ? 'high' : 'low', step: 3 };
   }
-  if (ask) return { key: 'awaiting', label: 'Waiting for your approval', tone: 'medium', step: 2, ask, next: `<b>Waiting on you:</b> ${qlink(ask.id, 'review the design and decide')}.` };
-  if (g.decision?.verdict === 'refine') return { key: 'refining', label: 'Being reworked', tone: 'medium', step: 1, next: `The design is being reworked with your notes: “${esc(g.decision.notes || '')}”` };
-  if (g.check.definition.length) return { key: 'defining', label: 'Being defined', tone: 'medium', step: 0, next: defQ ? `<b>Waiting on you:</b> ${qlink(defQ.id, 'answer the open questions')}.` : `Still open: ${esc(g.check.definition.slice(0, 3).join('; '))}${g.check.definition.length > 3 ? '…' : ''}.` };
+  if (ask) return { key: 'awaiting', label: 'Waiting for your approval', tone: 'medium', step: 2, ask };
+  if (g.decision?.verdict === 'refine') return { key: 'refining', label: 'Being reworked', tone: 'medium', step: 1 };
+  if (g.check.definition.length) return { key: 'defining', label: 'Being defined', tone: 'medium', step: 0 };
   // only say "being designed" when someone is: a planner in flight for it, or design questions open
   const designing = planningFor(g).length || openQs.some((q: Loose) => q.goal === g.id);
   const after = (g.plan_after || []).map((d: Loose) => ({ ...d, g: ((shell.DATA as Loose).ooda.goals || []).find((x: Loose) => x.id === d.goal) })).filter((d: Loose) => d.g && (d.g.status || 'draft') === 'draft');
-  if (!designing && after.length) return { key: 'designing', label: 'Waiting on another goal', tone: '', step: 1, next: after.map((d: Loose) => `Its design waits for <a class="linkish" href="#goal/${encodeURIComponent(d.goal)}">${esc(d.g?.title || d.goal)}</a>’s: ${esc(d.reason)}`).join('<br>') };
-  if (!designing) return { key: 'designing', label: 'Waiting for a planner', tone: 'medium', step: 1, next: 'Fully defined, but nobody is designing it yet. The supervisor starts a planner when a slot is free (Health says when one is).' };
-  return { key: 'designing', label: 'Approach being designed', tone: '', step: 1, next: 'Fully defined. The supervisor is writing and reviewing the design; you’ll approve it in the Inbox.' };
+  if (!designing && after.length) return { key: 'designing', label: 'Waiting on another goal', tone: '', step: 1 };
+  if (!designing) return { key: 'designing', label: 'Waiting for a planner', tone: 'medium', step: 1 };
+  return { key: 'designing', label: 'Approach being designed', tone: '', step: 1 };
 }
 // Where a goal is: the work merged (fills the Built step) and the outcome reached (fills Met).
 export function goalProgress(g: Loose, R: Loose) {
