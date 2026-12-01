@@ -760,10 +760,10 @@ console.log(JSON.stringify({ cursor: 'x' }));
       assert.match(fs.readFileSync(path.join(old, 'docs/devteam/run/break-glass', `${pid}.md`), 'utf8'), new RegExp(`db-write: cleared the stuck job rows \\[backup ${backupFile.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}; restore: pg_restore`));
       assert.match(first.detail, /Correct any of them as usual/);
       assert.equal(r.subject, pid);
-      assert.match(r.detail, /web crashing in a loop \(p-\S+\) closed\. Break glass a-\S+ at .*the crash fix, the health check left alone/);
+      assert.match(r.detail, /web crashing in a loop \(p-\S+\) closed\. Break glass a-\S+ at .*the crash fix, the third fix held/);
       assert.ok(!r.refs.includes(glass), 'each declaration is reported once');
       sup(['sensor', 'break-glass']);
-      assert.equal(lines().filter((l) => l.kind === 'break-glass-report').length, 8, 'once');
+      assert.equal(lines().filter((l) => l.kind === 'break-glass-report').length, 9, 'once');
       // the hub's alert points the owner to it
       assert.match(alert(), new RegExp(`Break glass ended on ${pid}: read what the supervisor did without asking`));
       // resolved, and opened again on its error: the same outage, however long ago it began (nine
