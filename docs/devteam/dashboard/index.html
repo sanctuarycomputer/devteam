@@ -10630,6 +10630,12 @@ function inboxAt({ rendered = false } = {}) {
   const el = box?.querySelector(at.sel);
   if (box && !box.hidden && TH.th === 'inbox' && el) {
     INBOX_AT = null;
+    // a question's or an answered card: opened first, as its feed row would (kit-713)
+    const card = el.closest('#questions > [id], #answered > [id]');
+    // a question asked in an open thread shows there (D6): the road opens that thread
+    const q = card ? (FEED.d?.questions || []).find((x) => `q-${x.id}` === card.id) : null;
+    if (q?.thread && TL.threads.some((x) => x.id === q.thread && x.status === 'open')) return void thOpenRow(q.thread);
+    if (card && FEED.open !== card.id) feedOpen(card.id);
     el.scrollIntoView({ block: 'center' });
     at.then?.(el);
   } else if (rendered) INBOX_AT = null;
@@ -11753,6 +11759,8 @@ function thDraw({ view = false } = {}) {
   // else, none included, Inbox (panelTab)
   const off = termTabsOff();
   const sel = panelTab(TH.th);
+  // a question's own thread open: its question's card open in the feed (kit-713)
+  feedFollow();
   const list = threadsTabs.list().filter((t) => !(off && t.id === 'terminal'));
   // the Inbox tab's counts (q · t, panelPair) in its button, before the compare: a count change redraws the bar
   const pair = panelPair(panelNow());
@@ -11776,8 +11784,8 @@ function thDraw({ view = false } = {}) {
   // the in-panel card over any filter; never beside a terminal: a + draft left there waits, hidden
   const slot = $('th-card-slot'), noSlot = sel !== 'inbox' || !cur;
   if (slot && slot.hidden !== noSlot) slot.hidden = noSlot;
-  // the feed's rows and cards (kit-713)
-  if (!noInbox) feedDraw();
+  // the feed's rows and cards (kit-713); back from an item, the feed where it was (feedBack)
+  if (!noInbox) { feedDraw(); if (view) feedBack(); }
   // the terminal follows: polling only the one shown, Wide and the hidden + (kit-614)
   termSync(sel === 'terminal' ? TH.th : null);
 }
@@ -11856,9 +11864,6 @@ function thGo({ th = null, t, focus = false } = {}) {
 function thRoute() {
   if (VIEWER) return;
   thDecide();
-  // th=questions with an in-panel t names where its card shows: th=threads, as thDecide gives th=inbox th=open (kit-712)
-  const q = parseHead(thHead(), SHELL_ROUTES);
-  if (q.link === undefined && !q.legacy && q.state?.th === 'questions' && typeof q.state.t === 'string' && thReady() && thInPanelId(q.state.t)) thReplace(headFor({ page: q.page, state: { ...q.state, th: 'threads' } }));
   const p = parseHead(thHead(), SHELL_ROUTES);
   TH.th = TH_LISTS.includes(p.state?.th) ? p.state.th : null;
   TH.t = typeof p.state?.t === 'string' ? p.state.t : null;
@@ -11897,8 +11902,8 @@ function thDecide() {
   if (s.t && !TL.have && TH.ask?.t !== s.t) TH.ask = { t: s.t, seq: 0 };
   if (s.t && thReady()) {
     const t = TL.threads.find((x) => x.id === s.t);
-    // an in-panel t is shown only on Threads: with none, or with th=inbox, th=open (kit-100 spec §2.3)
-    if (t) { TH.ask = null; if ((!s.th || s.th === 'inbox') && tlInPanel(t)) s.th = 'open'; }
+    // an in-panel t is shown over the Inbox filter it was opened on (kit-713: th stays the filter's value); with none, All
+    if (t) { TH.ask = null; if (!s.th && tlInPanel(t)) s.th = 'inbox'; }
     else if (thUnknown(s.t)) { TH.ask = null; delete s.t; }
   }
   const next = headFor({ page: p.page, state: s });
@@ -12020,12 +12025,12 @@ $('threads')?.addEventListener('transitionend', (e) => { if (e.target === e.curr
 const thSeen = (el) => { if (!el) return false; const c = getComputedStyle(el); return c.display !== 'none' && c.visibility !== 'hidden' && el.getClientRects().length > 0; };
 function thFocus(kind) {
   const tab = () => $('th-tabs').querySelector('[role="tab"][aria-selected="true"]')?.focus();
-  const rowOf = (id) => (id ? $('th-pane').querySelector(`[data-tl-open="${CSS.escape(id)}"]`) : null);
+  const rowOf = (id) => (id ? $('th-body').querySelector(`[data-tl-open="${CSS.escape(id)}"]`) : null);
   if (kind === 'tab') return void tab();
   if (kind === 'thf') return void $('th-pane').querySelector(`[data-thf="${TH.th}"]`)?.focus();
   if (kind === 'back') return void $('th-pane').querySelector('[data-tl-back]')?.focus();
   if (kind === 'composer') return void tlEl('tl-c-text')?.focus();
-  if (kind === 'row' || kind === 'current') { const r = rowOf(kind === 'row' ? TH.focusRow : TL.open); return void (r ? r.focus() : tab()); }
+  if (kind === 'row' || kind === 'current') { const r = rowOf(kind === 'row' ? TH.focusRow : TL.open); return void (r ? r.focus({ preventScroll: true }) : tab()); }
   thFocusBack();
 }
 // Escape with the focus on the page (outside the panel and the card), after the viewer, a review and a peek
@@ -12071,6 +12076,12 @@ function thCurrent() {
 // is becoming before the URL has it, let go in place; then the route's in-panel thread, if the + was pressed over
 // one, left by a new entry, the focus on its row; else the focus on the selected tab.
 function thBack() {
+  // a question, lesson or answered card open from the feed (kit-713): closed in place, the feed as it was
+  if (FEED.open && !thCurrent()) {
+    // the card a question's own thread opened goes with that thread (its t dropped, a new entry)
+    if (FEED.follow && TH.t === FEED.follow) { FEED.open = null; FEED.follow = null; return void thGo({ th: TH.th || 'inbox', t: null, focus: true }); }
+    FEED.open = null; thDraw({ view: true }); if (!feedBack()) thFocus('tab'); return;
+  }
   // a card that isn't the route's thread, or a + draft with no thread under it (TL.open and TH.t both none; kit-712)
   if (thCurrent() && (TL.open !== TH.t || !TL.open)) {
     TL.draft = null;
@@ -12079,7 +12090,7 @@ function thBack() {
     TH.adopt = null;
     tlDraw();
   }
-  if (TH.t && thInPanelId(TH.t)) return void thGo({ th: TH.th || 'open', t: null, focus: true });
+  if (TH.t && thInPanelId(TH.t)) return void thGo({ th: TH.th || 'inbox', t: null, focus: true });
   thDraw({ view: true });
   thFocus('tab');
 }
@@ -12089,7 +12100,8 @@ function thBack() {
 function thOpenRow(id) {
   const t = TL.threads.find((x) => x.id === id);
   if (!t) return;
-  if (tlInPanel(t)) return void thGo({ th: TH.th || 'open', t: id, focus: true });
+  // the feed's place, for Back (kit-713), and th the filter's value
+  if (tlInPanel(t)) { FEED.back = { filter: TH.th, scroll: $('th-body')?.scrollTop ?? 0, key: `thread:${id}` }; return void thGo({ th: TH.th || 'inbox', t: id, focus: true }); }
   const s = t.subject;
   if (VIEWER || (s.kind !== 'item' && s.kind !== 'page')) return void tlOpen(id);
   const p = parseHead(subjectHead(s), SHELL_ROUTES);
@@ -12463,6 +12475,8 @@ addEventListener('scroll', () => { thSync(); if (TH.th === 'questions') tlReplac
 // and Questions say where to answer (kit-100 spec §2.8). A thread or a + draft shown in the panel: its back row alone.
 function inboxPaneHtml() {
   if (thCurrent()) return thListHtml();
+  // a card open from the feed (kit-713): Back, as for a thread
+  if (FEED.open && !VIEWER) return feedBackHtml();
   const f = panelFilter(TH.th);
   // the feed is #th-inbox's (kit-713); the /view/ tab, with no Inbox data, keeps the thread list under Threads and Resolved
   const below = !VIEWER ? '' : f === 'threads' || f === 'resolved' ? thListHtml() : '<p><a class="linkish" href="/#overview?th=inbox">Answer questions on the dashboard.</a></p>';
@@ -12551,6 +12565,50 @@ function feedDraw() {
   if (none) none.hidden = !!FEED.open || rows.length > 0;
   for (const box of [$('questions'), $('answered')]) for (const c of box?.children || []) c.hidden = c.id !== FEED.open;
 }
+// An open question's own card title, as its row has it.
+const feedQTitle = (el) => { const q = (FEED.d?.questions || []).find((x) => `q-${x.id}` === el); return q ? qplain(q.question, q.links) : ''; };
+// A question's own thread open (its card floats beside the question's card, tlInboxHome): that card open in the feed,
+// so the thread sits beside something shown; the thread closed, the card it opened closes with it (follow).
+function feedFollow() {
+  const t = TL.open ? TL.threads.find((x) => x.id === TL.open) : null;
+  const ref = t?.subject?.kind === 'item' && String(t.subject.ref).startsWith('question:') ? `q-${t.subject.ref.slice(9)}` : null;
+  if (ref && document.getElementById(ref)) {
+    if (FEED.open !== ref) { FEED.open = ref; FEED.th = TH.th; FEED.title = feedQTitle(ref); }
+    FEED.follow = t.id;
+  } else if (FEED.follow && TL.open !== FEED.follow) { if (FEED.open && FEED.follow) FEED.open = null; FEED.follow = null; }
+}
+// A question, lesson or answered card opened from its row (or a road, inboxAt): the feed gives way to it, Back in the
+// pane; where Back returns is kept (row: its key, for the focus).
+function feedOpen(el, { row = null, title = null } = {}) {
+  const card = document.getElementById(el);
+  if (!card) return;
+  const body = $('th-body');
+  if (row) FEED.back = { filter: TH.th, scroll: body?.scrollTop ?? 0, key: row };
+  FEED.open = el;
+  FEED.th = TH.th;
+  FEED.title = title || card.querySelector('h4, h3')?.textContent.trim() || card.querySelector('a, b')?.textContent.trim() || '';
+  thDraw({ view: true });
+  if (body) body.scrollTop = 0;
+  $('th-pane').querySelector('[data-tl-back]')?.focus({ preventScroll: true });
+}
+// Back to the feed: the filter it was opened on, #th-body's scroll then, the focus on its row (once the feed shows).
+function feedBack() {
+  const b = FEED.back, body = $('th-body'), ul = $('tl-list');
+  if (!b || b.filter !== TH.th || !ul || ul.hidden || !body || $('th-inbox')?.hidden) return false;
+  FEED.back = null;
+  ul.querySelector(`[data-feed="${CSS.escape(b.key)}"]`)?.focus({ preventScroll: true });
+  body.scrollTop = b.scroll;
+  return true;
+}
+// The row Back shows in the pane while a card is open: as an open thread's (thListHtml), its title.
+const feedBackHtml = () => `<div class="th-back"><button type="button" class="ghost icon-btn" data-tl-back aria-label="Back to the Inbox" title="Back to the Inbox"><i class="icon-arrow-left" aria-hidden="true"></i></button><span class="th-bt">${esc(FEED.title)}</span></div>`;
+// a question, lesson or answered row: its card (a thread's row is data-tl-open's, threads-layer)
+document.addEventListener('click', (e) => {
+  const b = e.target.closest?.('#tl-list [data-feed-el]');
+  if (!b || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  thSync();
+  feedOpen(b.dataset.feedEl, { row: b.dataset.feed, title: b.querySelector('.th-w')?.textContent });
+});
 /* qt-feed end */
 /* qt-bar start */
 // The resolve side's one button (kit-714, D3): Accept while the supervisor proposes, the box is empty and no file is
