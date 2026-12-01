@@ -6850,8 +6850,8 @@ function recordsBranchFails(id, recSha) {
 }
 // Definition of done at an exact head, reading the files committed at that head. The forge's
 // check-pr passes approvals: false, because the supervisor's approval acts live in its log.
-function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: recordsArg, inHome }) {
-  const t = tickets().get(id);
+function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: recordsArg, inHome, ticket }) {
+  const t = ticket ?? tickets().get(id);
   if (!t) return [`no ticket ${id}`];
   const fails = [];
   if (t.superseded_by) fails.push(`ticket is superseded by ${t.superseded_by}`);
@@ -10603,6 +10603,8 @@ function cmdMerge() {
   // worktree of that repo seeded from that repo's settings.
   const gates = Object.entries(S.gates ?? {});
   const coveredNotes = []; // gates the forge's checks covered at this head, for the merge act
+  // under break glass a hotfix goes through its gates: there is no merging it past them
+  if (flags['no-gates'] && releaseDecision?.authority === 'break-glass') fails.push(`${releaseDecision.id} is a release under break glass: the fix goes through its gates, never --no-gates`);
   if (!gates.length && !flags['no-gates'] && !chore) fails.push(R.name === 'home' ? 'no gates in settings (gates: {name: command}); pass --no-gates to merge without running any' : `no gates in ${R.name}'s settings (links.${R.name}.gates); pass --no-gates to merge without running any`);
   if (!fails.length && gates.length && !chore && !flags['no-gates']) {
     // A gate with `paths` runs only when the PR changes a file matching one of them (a monorepo's
@@ -11082,9 +11084,21 @@ const OWNERS_REASONS = ['owner-only', 'one-way-door', 'missing-info', 'goals-con
 // them is never refused as the supervisor's own: a lighter review depth is tried only with the owner's
 // yes for that trial (quality.md §3, asked with reason owner-only), and a single goal is parked only
 // by asking the owner (planning.md §1; the engine refuses the supervisor's park).
-// Breaking glass is asked only when the owner's yes is what declares it: past four declarations on
-// one outage, after their no on it, or after a correction (constitution.md §1, Breaking glass).
-const OWNER_ASKED = { 'improvement-trial': 'quality.md §3, Review depth', 'goal-hold': 'planning.md §1, parking a single goal', 'break-glass': 'constitution.md §1, breaking glass after four declarations, the owner\'s no or a correction' };
+const OWNER_ASKED = { 'improvement-trial': 'quality.md §3, Review depth', 'goal-hold': 'planning.md §1, parking a single goal' };
+// Breaking glass is the owner's to answer only where their yes is what declares it (constitution.md
+// §1, Breaking glass): an outage it blocks whose chain has their no standing, four declarations
+// counted, or its last declaration ended by a correction. Anywhere else it is the supervisor's own
+// call at rung 3, never asked: the owner said not to be asked in an outage.
+function glassAskIsOwners(blocks) {
+  return blocks.some((b) => {
+    const o = isOutageLine(b) ? outageOf(b) : null;
+    if (!o) return false;
+    if (activeNo(outageAnswers(o))) return true;
+    const counted = outageChain(o).filter((g) => !g.continues);
+    const last = counted.at(-1);
+    return counted.length >= BREAK_GLASS_MAX_DECLARATIONS || (!!last && (!!correctionOf(last) || breakGlassDroppedAfter(last.created_at)));
+  });
+}
 // The kit can't tell a review-depth trial from any other improvement-trial by class, so it reads the
 // words: one that lowers review depth cites the owner's yes (--approved), or marks a lighter ticket
 // under a trial that did (--refs <that trial's decision or act>: one approved itself, or one carrying
@@ -11682,7 +11696,7 @@ function askLine({ thread, about } = {}) {
   const choreFiles = choreSlug ? choreOutside(choreSlug) : null;
   if (choreSlug && choreFiles === null) die(`--approves chore-${choreSlug}: no branch chore-${choreSlug} to read; push it first, so the question shows what it changes`);
   if (choreSlug && !choreFiles.length) die(`chore-${choreSlug} changes nothing outside project/, so merging it is yours: merge --chore ${choreSlug} (supervisor.md §5)`);
-  const ownKind = ['owner-decision', 'clarification'].includes(kind) && !OWNER_ASKED[cls] && !choreFiles?.length;
+  const ownKind = ['owner-decision', 'clarification'].includes(kind) && !OWNER_ASKED[cls] && !choreFiles?.length && !(cls === 'break-glass' && glassAskIsOwners(blocks));
   const ownClass = cls && ((L.constitutional ?? []).includes(cls) || rungNow >= 2);
   if (reasons.includes('owner-only') && ownKind && ownClass) die(`reason owner-only means the constitution reserves the call to the owner (owner_only: ${(L.owner_only ?? []).join(', ')}); ${cls}${scope ? ` (${scope})` : ''} isn't one, it is ${rungNow ? `on rung ${rungNow} (${RUNG[rungNow]})` : 'constitutional, the supervisor\'s own call'}. ${reasons.some((r) => r !== 'owner-only' && OWNERS_REASONS.includes(r)) ? 'Drop owner-only: your other reasons say why it is the owner\'s' : `Name what makes it the owner's instead: ${OWNERS_REASONS.filter((r) => r !== 'owner-only').join(', ')}`}${rungNow === 2 ? ', or below-rung with its --default (or --no-default "<why silence can\'t be a yes>")' : ''} (constitution.md §2, supervisor.md §6)`);
   // A constitutional class, or a ladder class on rung 3, is the supervisor's own call: decided,
@@ -17225,7 +17239,7 @@ function decisionFor(id) {
   // one made under break glass is carried out only while the declaration it was made under is still
   // the one in force: a later declaration doesn't revive it, so a call made before the owner's
   // correction (which ended that declaration) never runs after it
-  if (d.authority === 'break-glass') { const g = logGet(d.break_glass ?? ''); const on = g ? breakGlassOn(g.refs?.[0]) : null; if (!on || on.id !== g.id) die(`${id} was decided under break glass ${d.break_glass ?? 'nothing'} on ${g?.refs?.[0] ?? 'nothing'}, which is no longer in force (the outage closed or went quiet, ${BREAK_GLASS_HOURS} h passed, a correction or the owner's no ended it, or it was declared again since)${on ? `; ${on.id} is in force now: decide again under it` : ': declare again, or ask'}`); const cno = outageClassNo(on.outage, d.class); if (cno) die(`the owner said no to this step (${cno.id}, ${cno.cls}: "${String(cno.answer).slice(0, 80)}"): ${id} doesn't run under break glass past it; ask them`); }
+  if (d.authority === 'break-glass') { const g = logGet(d.break_glass ?? ''); const on = g ? breakGlassOn(g.refs?.[0]) : null; if (!on || on.id !== g.id) die(`${id} was decided under break glass ${d.break_glass ?? 'nothing'} on ${g?.refs?.[0] ?? 'nothing'}, which is no longer in force (the outage closed or went quiet, ${BREAK_GLASS_HOURS} h passed, a correction or the owner's no ended it, or it was declared again since)${on ? `; ${on.id} is in force now: decide again under it` : ': declare again, or ask'}`); }
   // The authority a decision records is checked against the log, not taken on its word: a decision
   // line is the supervisor's own, so one written by hand can't carry trust it never had.
   const why = decisionAuthorityGap(d);
@@ -21965,7 +21979,7 @@ function collectMetrics(since, reviewsSince = 0) {
       const strictSince = upgradeAt('merge-landed-witness');
       for (const t of ts.values()) {
         const at = mergedAt(t.id);
-        const witnessed = strictSince !== null && at >= strictSince && repoOfTicketLink(t) === 'home' ? !!fixLanded(t.id) : worded.has(t.id);
+        const witnessed = strictSince !== null && at >= strictSince && repoOfTicketLink(t) === 'home' ? !!fixLanded(t.id, { shipping: false }) : worded.has(t.id);
         if (!at || at < since || witnessed) continue;
         const sha = mergeShaFor(t.id);
         const name = repoOfTicketLink(t);
@@ -39884,6 +39898,8 @@ function ingestEvents(m, events, st, at = nowIso()) {
     const f = fps[fp];
     f.seen_at ??= at;
     f.ingested_at = at;
+    // the last polls that saw it, for break glass's "the sensors kept seeing it"
+    f.sightings = [...(Array.isArray(f.sightings) ? f.sightings.filter((x) => isStr(x) && x !== at) : []), at].slice(-12);
     f.level = level;
     f.last_seen = e.last_seen ?? at;
     f.total += n;
@@ -40496,7 +40512,7 @@ const saysRun = (text) => !REMEDIATION_NO_WORDS.test(String(text ?? ''));
 const answerIsRun = (q, answer) => { const norm = (s) => String(s ?? '').trim().toLowerCase(); return !!q?.recommendation && saysRun(answer) && saysRun(q.recommendation) && [norm(answer), norm(String(answer).split(' — ')[0])].includes(norm(q.recommendation)); };
 // Every answer the owner gave on this remediation and target, oldest first, from their raw lines:
 // what a question's hash says about them doesn't change what they said.
-const remediationAnswers = (rem, release, anyRelease = false) => readLog().lines.filter((l) => l.type === 'question' && l.op === 'set' && typeof l.answer === 'string' && writerClass(l.by) === 'owner').map((l) => ({ line: l, q: logGet(l.id) })).filter(({ q }) => q?.class === 'production-remediation' && (q.blocks ?? []).includes(rem) && (anyRelease || ((q.blocks ?? []).find((b) => b.startsWith('release:')) ?? null) === (release ?? null))).map(({ line, q }) => ({ id: q.id, at: line.at, answer: line.answer, blocks: q.blocks ?? [], run: answerIsRun(q, line.answer) })).sort((a, b) => String(a.at).localeCompare(String(b.at)));
+const remediationAnswers = (rem, release) => readLog().lines.filter((l) => l.type === 'question' && l.op === 'set' && typeof l.answer === 'string' && writerClass(l.by) === 'owner').map((l) => ({ line: l, q: logGet(l.id) })).filter(({ q }) => q?.class === 'production-remediation' && (q.blocks ?? []).includes(rem) && ((q.blocks ?? []).find((b) => b.startsWith('release:')) ?? null) === (release ?? null)).map(({ line, q }) => ({ id: q.id, at: line.at, answer: line.answer, blocks: q.blocks ?? [], run: answerIsRun(q, line.answer) })).sort((a, b) => String(a.at).localeCompare(String(b.at)));
 // Re-asking after a no waits: until the no's incident resolves, or valid_minutes. Only re-asking
 // has a time limit; see remediationDenied for what a no does to anything given before it.
 function remediationHold(rem, release, validMinutes) {
@@ -40527,22 +40543,44 @@ const MIGRATION_PATH = /(^|\/)((db\/(migrate|data|changelog)|migrations?|alembic
 // that merged onto main as it was gives the landing's tree; the ticket meets its definition of done
 // at that head (check-ticket: spec, plan, verification, approvals, a final APPROVE that holds there);
 // and no gate failed there. A line naming any other commit is no witness.
-function fixLanded(t) {
+function fixLanded(t, { shipping = true } = {}) {
   const M = mergeShaFor(t);
   if (!M) return null;
   const heads = [...new Set(logObjects('act').filter((a) => a.class === 'merge-word' && writerClass(a.created_by) === 'supervisor' && (a.refs ?? []).includes(t) && SHA_RE.test(a.landed ?? '')).map((a) => a.landed))];
-  const failedGate = (h) => logObjects('gate').some((x) => x.sha === h && x.ok === false && !x.preexisting);
+  const gatesAt = logObjects('gate').filter((x) => x.sha && heads.includes(x.sha));
+  const failedGate = (h) => gatesAt.some((x) => x.sha === h && x.ok === false && !x.preexisting);
+  // shipping under break glass: its gates ran there (merge --no-gates runs none), and passed
+  const ranGates = (h) => gatesAt.some((x) => x.sha === h && x.ok === true);
+  // the ticket as it stood when it landed: a later change to it (superseded, more done-whens) doesn't
+  // unmake a merge that met its definition of done then
+  const asOf = ticketAt(t, commitDateOf(M));
   // a head that met its definition of done there stays so: kept across processes, keyed by its commits
-  const done = (h) => { const k = `landed\0${t}\0${h}\0${M}`; if (factGet(k) === true) return true; const ok = !checkTicket(t, { sha: h }).length; if (ok) factSet(k, true); return ok; };
-  for (const h of heads) if (landedAs(h, M) && !failedGate(h) && done(h)) return M;
+  const done = (h) => { const k = `landed\0${t}\0${h}\0${M}`; if (factGet(k) === true) return true; const ok = !checkTicket(t, { sha: h, ticket: asOf }).length; if (ok) factSet(k, true); return ok; };
+  for (const h of heads) if (landedAs(h, M) && !failedGate(h) && (!shipping || ranGates(h)) && done(h)) return M;
   return null;
+}
+// a ticket as its log lines had it at a moment (ms): its fields as now, each one a line set after that
+// moment as it was before it (absent if none had)
+function ticketAt(id, ms) {
+  const now = tickets().get(id);
+  if (!now || !Number.isFinite(ms)) return now ?? null;
+  const meta = new Set(['v', 'op', 'type', 'id', 'at', 'by', '__file', '__line']);
+  const ls = readLog().lines.filter((l) => l.type === 'ticket' && l.id === id).sort((a, b) => String(a.at).localeCompare(String(b.at)));
+  const cut = new Date(ms).toISOString();
+  const then = {};
+  for (const l of ls.filter((x) => String(x.at) <= cut)) for (const [k, v] of Object.entries(l)) if (!meta.has(k)) then[k] = v;
+  const t = { ...now };
+  for (const l of ls.filter((x) => String(x.at) > cut)) for (const k of Object.keys(l)) if (!meta.has(k)) { if (Object.hasOwn(then, k)) t[k] = then[k]; else delete t[k]; }
+  return t;
 }
 // whether landing commit m is head h's change: m's second parent, or a tree merge-tree builds from h
 // and main before m (one commit before it for a squash, as many as h brings for a rebase)
 function landedAs(h, m) {
   const full = git(['rev-parse', '--verify', '--quiet', `${h}^{commit}`], mainRoot);
   const p2 = git(['rev-parse', '--verify', '--quiet', `${m}^2`], mainRoot);
-  if (p2) return p2 === full;
+  // a merge: its second parent is the head, and its tree is what merging the head onto its first
+  // parent gives (a hand merge that adds files of its own in the merge commit is no landing of it)
+  if (p2) { const t1 = git(['merge-tree', '--write-tree', `${m}^1`, full ?? h], mainRoot)?.split('\n')[0]; return p2 === full && !!t1 && t1 === git(['rev-parse', '--verify', '--quiet', `${m}^{tree}`], mainRoot); }
   const tree = git(['rev-parse', '--verify', '--quiet', `${m}^{tree}`], mainRoot);
   const base = git(['merge-base', h, m], mainRoot);
   const n = base ? Number(git(['rev-list', '--count', `${base}..${h}`], mainRoot)) : 0;
@@ -40622,10 +40660,6 @@ async function cmdRemediate() {
   if (glass) {
     const hold = remediationHold(remediationRef(action), qrel, r.valid_minutes);
     if (hold) die(remediationHoldWords(action, qrel, hold, r.valid_minutes));
-    // the owner's no given in this outage holds until it closes, not only for valid_minutes, and for
-    // every release, as a hand act reads it: only their later yes lifts it
-    const said = remediationAnswers(remediationRef(action), qrel, true).filter((x) => String(x.at) >= outageChainSince(glass.outage)).pop();
-    if (said && !said.run) die(`the owner said no to ${action}${said.blocks.find((b) => b.startsWith('release:')) ? ` (${said.blocks.find((b) => b.startsWith('release:'))})` : ''} in this outage (${said.id}: "${String(said.answer ?? '').slice(0, 80)}"): it stays held while ${glass.outage.id} is open, break glass or not. Only their later yes lifts it: ask again with --owner-said "<their words, verbatim>"`);
     // a decision is for the moment it was made, as an answer is
     if (Date.now() - Date.parse(d.created_at) > r.valid_minutes * 60000) die(`${d.id} was decided at ${d.created_at}, over ${r.valid_minutes} min ago (${action}'s valid_minutes): decide again`);
   } else {
@@ -40727,8 +40761,17 @@ const BREAK_GLASS_SUSTAINED_MIN = 5, BREAK_GLASS_CURRENT_MIN = 30, BREAK_GLASS_M
 // a backup file smaller than this holds no production database
 const BREAK_GLASS_BACKUP_MIN = 1024;
 const BREAK_GLASS_CLASSES = ['production-remediation', 'incident-fix', 'release-production'];
-// words that make a config or env change a deploy: an image or its tag, a deploy, a release
-const BREAK_GLASS_SHIP_WORDS = /\b(images?|image tag|docker tag|deploy(ed|s|ing)?|redeploy(ed|s|ing)?|releases?|released)\b/i;
+// words that make an act a deploy, read word by word inside identifiers too (WEB_IMAGE_TAG,
+// imageTag, web:v9): an image, a tag, a sha, a release, a version, a deploy, a commit's hex, or an
+// image reference (registry/name:tag)
+const SHIP_WORDS = /^(images?|tags?|tagged|sha|sha256|digest|releases?|released|versions?|deploy(s|ed|ing|ment)?|redeploy(s|ed|ing)?|rollout|build)$/;
+function shipWord(what) {
+  const text = String(what ?? '');
+  const ref = /\b[\w.-]+(\/[\w.-]+)+:[\w.-]+\b|\b(?=[0-9a-f]*[a-f])(?=[0-9a-f]*[0-9])[0-9a-f]{7,40}\b|@sha256:/i.exec(text);
+  if (ref) return ref[0];
+  for (const w of text.replace(/([a-z])([A-Z])/g, '$1 $2').split(/[^A-Za-z0-9]+|_/)) if (SHIP_WORDS.test(w.toLowerCase())) return w;
+  return null;
+}
 const BREAK_GLASS_KINDS = ['restart', 'scale', 'rollback', 'health-check', 'config', 'env', 'deploy', 'db-read', 'db-write', 'other'];
 // What a hand action's own words show it writes to a database, whatever --kind it was given: SQL
 // that writes, a migration or data task run, a restore. It then names its backup as a db-write does.
@@ -40775,9 +40818,10 @@ function outageOf(id) {
   return null;
 }
 // What shows the outage is happening now, in words, or null. A down is its own evidence while it
-// lasts. An incident needs one of its fatal fingerprints that the sensors kept seeing: across
-// BREAK_GLASS_SUSTAINED_MIN minutes, last within BREAK_GLASS_CURRENT_MIN, BREAK_GLASS_MIN_EVENTS
-// times in this hour and the last, and (declaring again) last seen after the previous declaration.
+// lasts. An incident needs one of its fatal fingerprints that the sensors kept seeing: two polls or
+// more in the last two hours that saw it, the first and last BREAK_GLASS_SUSTAINED_MIN minutes or
+// more apart, the last within BREAK_GLASS_CURRENT_MIN, BREAK_GLASS_MIN_EVENTS events in this hour and
+// the last, and (declaring again) last seen after the previous declaration.
 function outageEvidence(o, after = null) {
   if (!o?.open) return null;
   if (o.kind === 'down') return `${o.sensor} down since ${o.since.slice(0, 16)}`;
@@ -40786,13 +40830,15 @@ function outageEvidence(o, after = null) {
   for (const fp of incidentFingerprintsEver(logGet(o.id))) {
     const f = fpSummary(fp);
     if (!((LEVEL_SEV[f.level] ?? 0) >= 4)) continue;
-    const first = Date.parse(f.seen_at), last = Date.parse(f.ingested_at);
+    // the polls that saw it in the last two hours: the first and the last of them span the time
+    const seen = (f.sightings ?? []).map((x) => Date.parse(x)).filter((x) => now - x <= 2 * 3600000 && x <= now + 60000);
+    const first = seen.length >= 2 ? Math.min(...seen) : NaN, last = Date.parse(f.ingested_at);
     if (!(last - first >= BREAK_GLASS_SUSTAINED_MIN * 60000 && now - last <= BREAK_GLASS_CURRENT_MIN * 60000)) continue;
     if (after && !(last > Date.parse(after))) continue;
     const counts = jsonOr(path.join(sensorDir(f.sensor), 'counts.json'), {})[f.key] ?? {};
     const n = hours.reduce((s, h) => s + (Number(counts[h]) || 0), 0);
     if (n < BREAK_GLASS_MIN_EVENTS) continue;
-    return `${fp} fatal, ${n} event(s) in the last two hours, seen from ${f.seen_at.slice(0, 16)} to ${f.ingested_at.slice(0, 16)}`;
+    return `${fp} fatal, ${n} event(s) in the last two hours, seen by ${seen.length} polls from ${new Date(first).toISOString().slice(0, 16)} to ${f.ingested_at.slice(0, 16)}`;
   }
   return null;
 }
@@ -40824,11 +40870,13 @@ function outageChainIds(o, now = Date.now()) {
 // when the outage's chain began (the earliest of it within the week): the owner's word since then counts
 const outageChainSince = (o, now = Date.now()) => new Date(Math.max(now - 7 * 86400000, Math.min(...[...outageChainIds(o, now)].map((i) => Date.parse(logGet(i)?.created_at ?? o.since))))).toISOString();
 const outageChain = (o) => { const ids = outageChainIds(o); return breakGlassActs().filter((g) => ids.has(g.refs[0])); };
-// The owner's answers on breaking glass on an outage of its chain, on fixing one, or on releasing
-// a fix of one, or on a question of no class about one (pause its health check?), oldest first, from
-// their raw lines: whether each was a yes to its recommendation.
-// The owner granted "don't ask me", never "go ahead over my no".
-const BREAK_GLASS_ASKED = ['break-glass', 'incident-fix', 'release-production'];
+// The owner's answers about an outage of its chain, oldest first, from their raw lines: whether
+// each was a yes to its recommendation. Every question counts, of any class or none, that blocks,
+// approves or refs an outage of the chain or a fix ticket of one, and every production-remediation
+// question about no outage at all (restart web?) answered while the chain ran: production is the
+// outage's. The owner granted "don't ask me", never "go ahead over my no": any no of theirs here ends
+// break glass on the chain, and only their yes to breaking glass declares it again.
+const isOutageLine = (x) => { const y = logGet(x); return isIncident(y) || (y?.type === 'observation' && y.kind === 'down' && fromSensor(y)); };
 // (as of now, or for a past declaration as of its own time: a week on, its answers still read the same)
 function outageAnswers(o, now = Date.now()) {
   const ids = outageChainIds(o, now);
@@ -40836,9 +40884,10 @@ function outageAnswers(o, now = Date.now()) {
   // every fix decision naming one, uncorrected, read raw: a decision's own check reads these
   // answers (breakGlassGap), and a no about any fix counts
   const fixes = new Set(logObjects('decision').filter((d) => d.class === 'incident-fix' && (d.refs ?? []).some((r) => ids.has(r)) && !correctionOf(d)).flatMap((d) => d.refs ?? []).filter((r) => !ids.has(r)));
-  const about = (q) => [...(q.blocks ?? []), ...(q.approves ?? []), ...(q.refs ?? []), q.ticket].some((x) => x && (ids.has(x) || (q.class === 'release-production' && fixes.has(x))));
+  const named = (q) => [...(q.blocks ?? []), ...(q.approves ?? []), ...(q.refs ?? []), q.ticket].filter(Boolean);
+  const about = (q) => named(q).some((x) => ids.has(x) || fixes.has(x)) || (q.class === 'production-remediation' && !named(q).some(isOutageLine));
   return readLog().lines.filter((l) => l.type === 'question' && l.op === 'set' && typeof l.answer === 'string' && writerClass(l.by) === 'owner' && String(l.at) >= since)
-    .map((l) => ({ l, q: logGet(l.id) })).filter(({ q }) => q && (!q.class || BREAK_GLASS_ASKED.includes(q.class)) && about(q))
+    .map((l) => ({ l, q: logGet(l.id) })).filter(({ q }) => q && about(q))
     .map(({ l, q }) => ({ id: q.id, at: l.at, cls: q.class, answer: l.answer, yes: answerIsRun(q, l.answer) }))
     .sort((a, b) => String(a.at).localeCompare(String(b.at)));
 }
@@ -40870,14 +40919,15 @@ function declarationGap(g) {
   if (at0 < 0) return `${g.id} is no declaration of the supervisor's`;
   const before = all.slice(0, at0).filter((x) => ids.has(x.refs[0]));
   const ans = outageAnswers(o, Date.parse(at)).filter((a) => String(a.at) < String(at));
-  const no = activeNo(ans);
-  if (no) return `the owner had said no (${no.id}, ${no.cls ?? 'no class'}) with no yes to break glass since`;
-  // a yes approves one declaration, as the command takes it, and one given before the class was
-  // lowered (a correction, their answer) approves nothing after it
-  const yesAt = g.approved_by ? glassYesAt(ans, g.approved_by) : null;
-  if (g.approved_by && !yesAt) return `${g.approved_by} isn't the owner's yes to breaking glass on it`;
+  // a yes approves one declaration, as the command takes it (first: a reused yes is named as one,
+  // whatever came since), and one given before the class was lowered (a correction, their answer)
+  // approves nothing after it
   const used = g.approved_by ? all.slice(0, at0).find((x) => x.approved_by === g.approved_by) : null;
   if (used) return `${g.approved_by} approved ${used.id} already: a yes approves one declaration`;
+  const no = activeNo(ans);
+  if (no) return `the owner had said no (${no.id}, ${no.cls ?? 'no class'}) with no yes to break glass since`;
+  const yesAt = g.approved_by ? glassYesAt(ans, g.approved_by) : null;
+  if (g.approved_by && !yesAt) return `${g.approved_by} isn't the owner's yes to breaking glass on it`;
   const lowered = rungHistory('break-glass').filter((e) => e.rung < 3 && e.at <= at).pop();
   if (yesAt && lowered && String(yesAt) < String(lowered.at)) return `${g.approved_by} was given before break glass was lowered (${lowered.at}): it approves nothing after that`;
   const yes = !!yesAt;
@@ -40896,13 +40946,14 @@ function declarationGap(g) {
 // within its bound, not corrected, the class not dropped since, no no from the owner since it was
 // made (a later yes to one step doesn't bring it back: declare again), the outage open and its
 // evidence current (checked again on every call under it, not only when declared).
-function breakGlassOn(id) {
+// pastNo: as it would stand but for the owner's no since (a read-only look goes on after their no)
+function breakGlassOn(id, { pastNo = false } = {}) {
   const o = outageOf(id);
   if (!o?.open) return null;
   const g = breakGlassActs().filter((a) => a.refs[0] === o.id && !declarationGap(a)).pop();
   if (!g || correctionOf(g) || Date.now() >= Date.parse(g.until) || breakGlassDroppedAfter(g.created_at)) return null;
   if (!((ladder().classes['break-glass']?.ceiling ?? 0) >= 3)) return null;
-  if (outageAnswers(o).some((a) => !a.yes && String(a.at) > String(g.created_at))) return null;
+  if (!pastNo && outageAnswers(o).some((a) => !a.yes && String(a.at) > String(g.created_at))) return null;
   if (!outageEvidence(o)) return null;
   return { ...g, outage: o };
 }
@@ -40951,6 +41002,10 @@ function breakGlassGap(d) {
   const bad = declarationGap(g);
   if (bad) return `${g.id} doesn't check out against the log: ${bad}`;
   if (!(d.created_at >= g.created_at && d.created_at < g.until)) return `${d.id} wasn't made while ${g.id} was in force (${g.created_at} to ${g.until})`;
+  // a step the owner said no to stays theirs: their no in its class standing when it was made
+  const o = outageOf(g.refs[0]);
+  const cno = o ? outageAnswers(o, Date.parse(d.created_at)).filter((x) => x.cls === d.class && String(x.at) <= String(d.created_at)).pop() : null;
+  if (cno && !cno.yes) return `the owner had said no to this step (${cno.id}, ${d.class}: "${String(cno.answer).slice(0, 80)}")`;
   const tie = breakGlassTie(d.class, d.refs, g, d.id);
   return tie ? `under ${g.id}, ${tie}` : null;
 }
@@ -41074,13 +41129,17 @@ function cmdBreakGlassAct(what) {
   const id = outageId(flagStr('break-glass') ?? die('usage: act --break-glass <p-id|o-id|sensor:name> --kind <kind> -- "<what you did>"'));
   const stale = outageOf(id)?.stale ? outageOf(id) : null;
   if (stale) die(`${stale.sensor} was last polled ${sensorState(stale.sensor).last_at ?? 'never'}, longer ago than it is due: a down it no longer reads holds no break glass. Poll it first (sensor poll --name ${stale.sensor})`);
-  const g = breakGlassOn(id) ?? die(`no break glass in force on ${id}: sensor break-glass ${id} --because "…" first (or ask)`);
+  // after the owner's no only reading goes on: diagnosis changes nothing
+  const g = breakGlassOn(id) ?? (flagStr('kind') === 'db-read' ? breakGlassOn(id, { pastNo: true }) : null) ?? die(`no break glass in force on ${id}: sensor break-glass ${id} --because "…" first (or ask)`);
   const kind = flagStr('kind');
   if (!BREAK_GLASS_KINDS.includes(kind)) die(`--kind is one of ${BREAK_GLASS_KINDS.join(', ')}`);
   if (!what) die('act --break-glass needs -- "<what you did>"');
-  // a config or env change that ships code (a new image, a deploy) is a deploy, checked as one
-  const ships = ['config', 'env'].includes(kind) ? BREAK_GLASS_SHIP_WORDS.exec(what) : null;
-  if (ships) die(`${kind === 'env' ? 'an env' : 'a config'} change that ships code ("${ships[0]}") is a hand deploy: log it --kind deploy, naming what it ships`);
+  // an act of any other kind whose words ship code (an image, a tag, a sha, a release, a version, a
+  // deploy) is a deploy, checked as one. Its words are the supervisor's: this catches the honest case
+  const ships = kind !== 'deploy' ? shipWord(what) : null;
+  const acts = kind === 'db-read' ? /\b(restart\w*|roll(ed|ing)?[\s-]*back|rollback|scal(e|ed|ing)\b|redeploy\w*|purg\w*|flush\w*|kill\w*|paus(e|ed|ing)|resum(e|ed|ing)|delet\w*|restor\w*)\b/i.exec(what) : null;
+  if (acts) die(`--kind db-read is a read, and "${acts[0]}" changes production: log it as the kind it is`);
+  if (ships) die(`--kind ${kind} whose words ship code ("${ships}") is a hand deploy: log it --kind deploy, naming what it ships (--refs, --to), or say it without them`);
   // a hand deploy redeploys what production already ran (a release a sensor saw deployed) or ships
   // the outage's own fix ticket as merged (its reviews and gates): never anything else, which goes
   // through merge and its decision. Across a migration it names its backup first, as a rollback does.
@@ -41099,23 +41158,13 @@ function cmdBreakGlassAct(what) {
     }
     // the fix ships as a tag release does: the commit named, read from the one production runs
     const fixRefs = refs.filter((r) => fixes.has(r));
+    // a step the owner said no to stays theirs: releasing the fix, or the fix itself
+    const stepNo = fixRefs.length ? outageClassNo(g.outage, 'release-production') ?? outageClassNo(g.outage, 'incident-fix') : null;
+    if (stepNo) die(`the owner said no to this step (${stepNo.id}, ${stepNo.cls}: "${String(stepNo.answer).slice(0, 80)}"): a hand deploy of ${fixRefs.join(', ')} is that step; ask them`);
     if (fixRefs.length) {
       const r = shipRange(fixRefs, `a hand deploy of ${fixRefs.join(', ')}`);
       if (r.migs.length) deployWhy = `a hand deploy of ${r.to.slice(0, 12)} (${fixRefs.join(', ')}), whose range runs ${plural(r.migs.length, 'migration')} (${r.migs.slice(0, 2).join(', ')})`;
       deployTo = r.to;
-    }
-  }
-  // a hand restart, scale or rollback is the owner's no to the listed one of that kind, if they said no
-  // in this outage; any other hand act that changes production (other, config, env, health-check,
-  // db-write) may be what a listed remediation of kind other does, so a no to one of those holds it too
-  const listedKind = ['restart', 'scale', 'rollback'].includes(kind) ? kind : ['deploy', 'db-read'].includes(kind) ? null : 'other';
-  if (listedKind) {
-    const listed = Object.entries(loadSettings().remediations ?? {}).filter(([, r]) => (r?.kind ?? 'other') === listedKind).map(([n]) => remediationRef(n));
-    const said = readLog().lines.filter((l) => l.type === 'question' && l.op === 'set' && typeof l.answer === 'string' && writerClass(l.by) === 'owner' && String(l.at) >= outageChainSince(g.outage))
-      .map((l) => ({ l, q: logGet(l.id) })).filter(({ q }) => q?.class === 'production-remediation').sort((x, y) => String(x.l.at).localeCompare(String(y.l.at)));
-    for (const ref of listed) {
-      const last = said.filter(({ q }) => (q.blocks ?? []).includes(ref)).pop();
-      if (last && !answerIsRun(last.q, last.l.answer)) die(`the owner said no to ${ref.slice('remediation:'.length)} in this outage (${last.q.id}: "${String(last.l.answer).slice(0, 80)}"): a hand ${kind}${listedKind === 'other' ? ' may be the same call' : ' is the same call'}, held while ${g.outage.id} is open. Only their later yes lifts it`);
     }
   }
   // by what it touches, not only the kind it was given: words that write to a database make it one
