@@ -582,7 +582,7 @@ test('compound box grows: one line when empty, to 160 px as lines are typed, the
 
 // The regions the rest of question-threads names (design: Regions for the rest of the feature), read with the
 // kit's own parts reader, as validate reads them.
-test('compound box regions: index.html marks the parts later tickets name, the qt- regions empty and inside no other region', () => {
+test('compound box regions: index.html marks the parts later tickets name, kit-712 fills qt-tabs and qt-tabs-css, the other qt- regions are empty, and all are inside no other region', () => {
   const src = fs.readFileSync(new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8');
   const a = src.indexOf('/* parts start */'), b = src.indexOf('/* parts end */');
   const fileParts = vm.runInContext(`${src.slice(a, b)}\n;({ fileParts })`, vm.createContext({})).fileParts;
@@ -600,14 +600,18 @@ test('compound box regions: index.html marks the parts later tickets name, the q
   assert.match(lines.slice(regions.get('th-keys')[0], regions.get('th-keys')[1] - 1).join('\n'), /addEventListener\('keydown'/, 'th-keys holds the key listener');
   assert.match(lines.slice(regions.get('answer-clicks')[0], regions.get('answer-clicks')[1] - 1).join('\n'), /^document\.addEventListener\('click', async \(ev\) => \{$[\s\S]*\[data-answer\][\s\S]*\[data-correct-send\][\s\S]*^\}\);$/m, 'answer-clicks holds the whole answer click listener');
   const wiring = lines.slice(regions.get('th-tab-wiring')[0], regions.get('th-tab-wiring')[1] - 1).join('\n');
-  assert.equal((wiring.match(/^threadsTabs\.register\(/gm) || []).length, 4, "th-tab-wiring holds the panel's four register calls");
+  // kit-712 (dashboard-shell@4): the panel's two tabs, Inbox and Terminal
+  assert.equal((wiring.match(/^threadsTabs\.register\(/gm) || []).length, 2, "th-tab-wiring holds the panel's two register calls");
   assert.match(wiring, /^bindTabBar\(\$\('th-tabs'\)/m, 'and its bindTabBar call');
   const styleAt = lines.findIndex((l) => /^<style>/.test(l)) + 1, styleEnd = lines.findIndex((l) => /^<\/style>/.test(l)) + 1;
   for (const q of QT) {
     assert.deepEqual(inside(q), [], `${q} is inside no other region`);
     assert.deepEqual(inside(`${q}-css`), [], `${q}-css is inside no other region`);
-    assert.equal(regions.get(q)[1] - regions.get(q)[0], 1, `${q} is empty`);
-    assert.equal(regions.get(`${q}-css`)[1] - regions.get(`${q}-css`)[0], 1, `${q}-css is empty`);
+    // qt-tabs and qt-tabs-css: kit-712 fills its own two regions (a-20261130-152039886-supervisor); the rest stay empty
+    if (q !== 'qt-tabs') {
+      assert.equal(regions.get(q)[1] - regions.get(q)[0], 1, `${q} is empty`);
+      assert.equal(regions.get(`${q}-css`)[1] - regions.get(`${q}-css`)[0], 1, `${q}-css is empty`);
+    }
     assert.ok(regions.get(q)[0] > regions.get('threads-layer')[1], `${q} is after threads-layer's end`);
     assert.ok(regions.get(`${q}-css`)[0] > styleAt && regions.get(`${q}-css`)[1] < styleEnd, `${q}-css is in the style`);
   }

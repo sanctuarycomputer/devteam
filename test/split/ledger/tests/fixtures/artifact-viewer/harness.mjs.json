@@ -1,6 +1,6 @@
 {
   "file": "test/fixtures/artifact-viewer/harness.mjs",
-  "ticket": "kit-1092-csp-in-the-tree",
-  "sha256": "e9f8a5c46c57f86603a52f5d14dc0c0528234054268305e703e87f1d68e957f4",
+  "ticket": "kit-1007-dashboard-e2e",
+  "sha256": "27257793b85ab08e11c7b034698e395c8ae3815d043c80aba56ec5f238543824",
   "source_sha256": "eeabd584ede6a2561066a518f631e4f02740ab521fe5551fb4fbda9bee0c173b"
 }
