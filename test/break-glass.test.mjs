@@ -294,6 +294,8 @@ console.log(JSON.stringify({ cursor: 'x' }));
       g(['merge', '-q', '--ff-only', 'origin/main'], old);
       const merged = g(['rev-parse', 'HEAD'], old);
       // the ticket changed since it landed (a second done-when): what it met when it landed stands
+      // (a commit's date is in whole seconds, and a change in its second reads as at the landing: past it)
+      { const wait = Number(g(['log', '-1', '--format=%ct', merged], old)) * 1000 + 1000 - Date.now(); if (wait > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, wait + 5); }
       fs.appendFileSync(path.join(logDir, `supervisor-${new Date().toISOString().slice(0, 7)}.jsonl`), `${JSON.stringify({ v: 1, op: 'set', type: 'ticket', id: 'web-01-fix-crash', at: new Date().toISOString(), by: 'supervisor', done_when: ['the crash is gone', 'and it stays gone a week'] })}\n`);
       // merge's own act names the head it verified
       assert.equal(lines().filter((l) => l.type === 'act' && l.class === 'merge-word' && (l.refs ?? []).includes('web-01-fix-crash') && l.landed).pop().landed, r1.head);
