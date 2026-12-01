@@ -810,8 +810,8 @@ function parseHead(hash, routes) {
   const got = new URLSearchParams(q < 0 ? '' : h.slice(q + 1));
   const state = {};
   for (const k of stateKeys(page)) if (got.has(k)) state[k] = got.get(k);
-  // i is a card in the Inbox tab: only with th=inbox; p only a view routes.peeks names, as its canonical head
-  if (state.i !== undefined && state.th !== 'inbox') delete state.i;
+  // i is a card in the Inbox tab: only with th=inbox or th=questions; p only a view routes.peeks names, as its canonical head
+  if (state.i !== undefined && state.th !== 'inbox' && state.th !== 'questions') delete state.i;
   if (state.p !== undefined) { const p = peekHead(state.p, routes); if (p) state.p = p; else delete state.p; }
   return redirected ? { page, state, redirected } : { page, state };
 }
