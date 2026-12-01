@@ -50,7 +50,7 @@ console.log(JSON.stringify({ cursor: 'x' }));
     const txt = fs.readFileSync(sf, 'utf8');
     const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
     const j = JSON.parse(m[1]);
-    j.sensors = { errs: { kind: 'probe', probe: 'project/sensors/errs.mjs', triage: { min_level: 'warning' } }, web: { kind: 'http', url: 'http://127.0.0.1:9/health' }, api: { kind: 'http', url: 'http://127.0.0.1:9/api' } };
+    j.sensors = { errs: { kind: 'probe', probe: 'project/sensors/errs.mjs', triage: { min_level: 'warning' } }, web: { kind: 'http', url: 'http://127.0.0.1:9/health' }, api: { kind: 'http', url: 'http://127.0.0.1:9/api' }, jobs: { kind: 'http', url: 'http://127.0.0.1:9/jobs' } };
     const rem = (kind, extra = {}) => ({ kind, script: 'project/remediations/restart.mjs', sha, params: { out: outFile }, undo: null, ...extra });
     j.remediations = { 'restart-web': rem('restart'), 'restart-quick': rem('restart', { valid_minutes: 0.001 }), 'scale-web': rem('scale', { valid_minutes: 1 }), 'rollback-web': rem('rollback'), 'purge-cache': rem('other') };
     fs.writeFileSync(sf, txt.replace(m[1], () => JSON.stringify(j, null, 2)));
@@ -154,6 +154,50 @@ console.log(JSON.stringify({ cursor: 'x' }));
       assert.match(ask.err, /break glass a-\S+ is in force on .*: decide without --approved instead of asking/);
     });
 
+    await t.test('a release under break glass is the incident\'s own fix; its merge names the declaration, and a backup when it runs migrations', () => {
+      // the incident's fix ticket, under break glass
+      const fixD = sup(['decide', '--class', 'incident-fix', '--refs', pid, 'web-01-fix-crash', '--', 'fix the crash']).split('\n')[0];
+      const tk = (title) => JSON.stringify({ title, feature: 'chores', component: 'web', kind: 'fix', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: ['db/**', 'web/**'], done_when: ['the crash is gone'], notes: 'production incident' });
+      sup(['ticket', 'add', 'web-01-fix-crash', '--json', tk('fix the crash'), '--decision', fixD]);
+      // another incident's fix ticket, on the owner's answer
+      const q = sup(['ask', '--class', 'incident-fix', '--blocks', once, '--question', 'Fix the type error?', '--recommendation', 'fix it', '--default', 'fix it', '--deadline', '15m', '--stake', '1', '--urgency', '2']).split('\n')[0];
+      owner(['answer', q, 'fix it']);
+      const otherD = sup(['decide', '--class', 'incident-fix', '--approved', q, '--refs', once, 'web-02-fix-type', '--', 'fix the type error']).split('\n')[0];
+      sup(['ticket', 'add', 'web-02-fix-type', '--json', tk('fix the type error'), '--decision', otherD]);
+      // a fix ticket that exists but isn't this incident's doesn't release under its break glass
+      fails(['decide', '--class', 'release-production', '--refs', 'web-02-fix-type', pid, '--', 'release it'], /web-02-fix-type is not p-\S+'s fix: no incident-fix decision names both/);
+      const relD = sup(['decide', '--class', 'release-production', '--refs', 'web-01-fix-crash', pid, '--', 'release the fix']).split('\n')[0];
+      assert.equal(get(relD).authority, 'break-glass');
+      // merging deploys, and the fix carries a migration
+      const sf = path.join(old, 'docs/devteam/project/settings.md');
+      const before = fs.readFileSync(sf, 'utf8');
+      const mm = before.match(/```json devteam\s*\n([\s\S]*?)\n```/);
+      const jj = JSON.parse(mm[1]);
+      jj.release = 'merge';
+      fs.writeFileSync(sf, before.replace(mm[1], () => JSON.stringify(jj, null, 2)));
+      g(['commit', '-qam', 'release on merge'], old);
+      g(['push', '-q', 'origin', 'main'], old);
+      g(['checkout', '-qb', 'ticket/web-01-fix-crash'], old);
+      write(path.join(old, 'db/migrate/001_fix.sql'), 'ALTER TABLE jobs ADD COLUMN tries int;\n');
+      write(path.join(old, 'web/fix.js'), 'export const fixed = true;\n');
+      g(['add', 'db', 'web'], old);
+      g(['commit', '-qm', 'fix the crash'], old);
+      g(['push', '-q', 'origin', 'ticket/web-01-fix-crash'], old);
+      g(['checkout', '-q', 'main'], old);
+      const relBackup = path.join(F.base, 'release.dump');
+      fs.writeFileSync(relBackup, 'PGDMP');
+      try {
+        const bare = run(['merge', 'web-01-fix-crash', '--decision', relD, '--dry-run']);
+        assert.match(`${bare.err}\n${bare.out}`, /releasing web-01-fix-crash under break glass runs 1 migration \(db\/migrate\/001_fix\.sql\) needs its backup first/);
+        const withB = run(['merge', 'web-01-fix-crash', '--decision', relD, '--dry-run', '--backup', relBackup, '--restore', 'pg_restore -d web web.dump']);
+        assert.match(`${withB.err}\n${withB.out}`, new RegExp(`a release-production act will be logged \\(under ${relD}; break glass ${glass}; backup ${relBackup.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\)`));
+      } finally {
+        fs.writeFileSync(sf, before);
+        g(['commit', '-qam', 'release not on merge'], old);
+        g(['push', '-q', 'origin', 'main'], old);
+      }
+    });
+
     let backupFile;
     await t.test('an action the kit doesn\'t run is an act under it; a database write names its backup first', () => {
       const hc = sup(['act', '--break-glass', pid, '--kind', 'health-check', '--', 'paused the health check on web; undo: resume it in the dashboard']).split(':')[0];
@@ -183,19 +227,29 @@ console.log(JSON.stringify({ cursor: 'x' }));
       const snap = sup(['act', '--break-glass', pid, '--kind', 'db-write', '--backup', 'snapshot-123', '--restore', 'restore it in the console', '--checked', 'render postgres backups list shows snapshot-123', '--', 'ran the data fix']).split(':')[0];
       assert.equal(get(snap).backup.checked, 'render postgres backups list shows snapshot-123');
       // a directory backup holds a non-empty file written since the outage began
+      // a backup is a named file outside the checkout and run dir: the kit's own log is fresh and
+      // non-empty, and a directory holding it is no backup; a relative path is checked like any other
       const dir = path.join(F.base, 'dump-dir');
       fs.mkdirSync(dir);
-      fails(['act', '--break-glass', pid, '--kind', 'db-write', '--backup', dir, '--restore', 'restore it', '--', 'x'], /is a directory with no non-empty file in it/);
-      fs.writeFileSync(path.join(dir, 'empty.sql'), '');
-      fails(['act', '--break-glass', pid, '--kind', 'db-write', '--backup', dir, '--restore', 'restore it', '--', 'x'], /is a directory with no non-empty file in it/);
       fs.writeFileSync(path.join(dir, 'web.sql'), 'COPY users');
-      const dd = sup(['act', '--break-glass', pid, '--kind', 'db-write', '--backup', dir, '--restore', 'psql web < web.sql', '--', 'fixed the users rows']).split(':')[0];
-      assert.match(get(dd).backup.checked, /a directory here, 1 non-empty file since the outage began, the newest web\.sql \(10 bytes/);
+      fails(['act', '--break-glass', pid, '--kind', 'db-write', '--backup', dir, '--restore', 'restore it', '--', 'x'], /is a directory: name the backup file in it/);
+      fails(['act', '--break-glass', pid, '--kind', 'db-write', '--backup', './', '--restore', 'restore it', '--', 'x'], /inside the project's checkout or run dir/);
+      fails(['act', '--break-glass', pid, '--kind', 'db-write', '--backup', old, '--restore', 'restore it', '--', 'x'], /inside the project's checkout or run dir/);
+      const logFile = fs.readdirSync(logDir).find((x) => x.startsWith('supervisor-'));
+      fails(['act', '--break-glass', pid, '--kind', 'db-write', '--backup', `docs/devteam/run/log/${logFile}`, '--restore', 'restore it', '--', 'x'], /inside the project's checkout or run dir/);
+      fails(['act', '--break-glass', pid, '--kind', 'db-write', '--backup', 'backups/none.dump', '--restore', 'restore it', '--checked', 'ls', '--', 'x'], /backup backups\/none\.dump doesn't exist/);
+      const dd = sup(['act', '--break-glass', pid, '--kind', 'db-write', '--backup', path.join(dir, 'web.sql'), '--restore', 'psql web < web.sql', '--', 'fixed the users rows']).split(':')[0];
+      assert.match(get(dd).backup.checked, /^10 bytes here/);
       // the kind doesn't dodge the rule: words that write to a database, a hand rollback, an other
       fails(['act', '--break-glass', pid, '--kind', 'config', '--', 'ran DELETE FROM sessions'], /a config that writes to a database \("DELETE FROM"\) needs its backup first/);
       fails(['act', '--break-glass', pid, '--kind', 'db-read', '--', 'ran rails db:migrate'], /a db-read that writes to a database/);
       fails(['act', '--break-glass', pid, '--kind', 'rollback', '--', 'rolled back to v1 in the dashboard'], /a hand rollback .* needs its backup first/);
       fails(['act', '--break-glass', pid, '--kind', 'other', '--', 'flipped the flag'], /a --kind other .* needs its backup first/);
+      fails(['act', '--break-glass', pid, '--kind', 'config', '--', 'ran rake data:backfill_plans on prod'], /a config that writes to a database \("rake data:backfill_plans"\)/);
+      // a hand deploy names what it deploys: a release production ran, or the fix ticket
+      fails(['act', '--break-glass', pid, '--kind', 'deploy', '--', 'deployed main'], /a hand deploy names what it deploys in --refs/);
+      fails(['act', '--break-glass', pid, '--kind', 'deploy', '--refs', 'release:v9', '--', 'deployed v9'], /a hand deploy names what it deploys/);
+      sup(['act', '--break-glass', pid, '--kind', 'deploy', '--refs', 'release:v1', '--', 'redeployed v1']);
       // one done already without its backup is still logged, marked, and the owner is alerted
       fails(['act', '--break-glass', pid, '--kind', 'restart', '--no-backup', 'x', '--', 'restarted'], /--no-backup is for an act that needed a backup/);
       const nb = sup(['act', '--break-glass', pid, '--kind', 'other', '--no-backup', 'flipped before logging it', '--', 'flipped the maintenance flag']).split(':')[0];
@@ -231,10 +285,10 @@ console.log(JSON.stringify({ cursor: 'x' }));
 
     await t.test('the bound: after six hours it ends, and is declared again with a new reason', () => {
       const d2 = sup(['decide', '--class', 'production-remediation', '--refs', pid, 'remediation:restart-web', '--', 'restart web again']).split('\n')[0];
-      // six hours later: the declaration's own line says it ended a minute ago
+      // six hours later: the declaration's own line says it ended a second ago (decisions made under it before then stay its own)
       for (const f of fs.readdirSync(logDir).filter((x) => x.startsWith('supervisor-'))) {
         const p = path.join(logDir, f);
-        fs.writeFileSync(p, fs.readFileSync(p, 'utf8').split('\n').map((l) => (l.includes(`"id":"${glass}"`) ? JSON.stringify({ ...JSON.parse(l), until: new Date(Date.now() - 60000).toISOString() }) : l)).join('\n'));
+        fs.writeFileSync(p, fs.readFileSync(p, 'utf8').split('\n').map((l) => (l.includes(`"id":"${glass}"`) ? JSON.stringify({ ...JSON.parse(l), until: new Date(Date.now() - 1000).toISOString() }) : l)).join('\n'));
       }
       assert.doesNotMatch(alert(), /Break glass: the supervisor is fixing/);
       fails(['act', '--break-glass', pid, '--kind', 'restart', '--', 'restarted'], /no break glass in force/);
@@ -251,6 +305,27 @@ console.log(JSON.stringify({ cursor: 'x' }));
       const again = sup(['sensor', 'break-glass', pid, '--because', 'still crashing after the restart: roll back']).split(':')[0];
       assert.notEqual(again, glass);
       assert.match(alert(), /still crashing after the restart/);
+      const ask = (args) => sup(['ask', ...args, '--stake', '1', '--urgency', '3']).split('\n')[0];
+      const inForce = /Break glass: the supervisor is fixing/;
+      // the owner's no on the outage ends break glass at once: a no to fixing it
+      const qf = ask(['--class', 'incident-fix', '--blocks', pid, '--question', 'Should the fleet fix the crash?', '--recommendation', 'fix it', '--default', 'fix it', '--deadline', '15m']);
+      owner(['answer', qf, 'no, leave it, I will fix it myself']);
+      assert.doesNotMatch(alert(), inForce);
+      assert.equal(run(['decide', '--class', 'incident-fix', '--refs', pid, 'web-01-fix-crash', '--', 'fix the crash']).status, 3, 'it asks again');
+      fails(['act', '--break-glass', pid, '--kind', 'restart', '--', 'restarted'], /no break glass in force/);
+      fails(['sensor', 'break-glass', pid, '--because', 'still down after their no'], /the owner said no on p-\S+ \(q-\S+, incident-fix: "no, leave it/);
+      // their later yes lifts it
+      const qf2 = ask(['--class', 'incident-fix', '--blocks', pid, '--question', 'The crash is back after your look: shall the fleet take the fix over?', '--recommendation', 'fix it', '--default', 'fix it', '--deadline', '15m', '--new-because', 'the owner looked and it is back']);
+      owner(['answer', qf2, 'fix it']);
+      assert.match(alert(), inForce);
+      // a no to releasing its fix, the same
+      const qr = ask(['--class', 'release-production', '--ticket', 'web-01-fix-crash', '--question', 'Release the crash fix?', '--recommendation', 'release it', '--no-default', 'the owner decides releases']);
+      owner(['answer', qr, 'no, not tonight']);
+      assert.doesNotMatch(alert(), inForce);
+      assert.equal(run(['decide', '--class', 'release-production', '--refs', 'web-01-fix-crash', pid, '--', 'release the fix']).status, 3);
+      const qr2 = ask(['--class', 'release-production', '--ticket', 'web-01-fix-crash', '--question', 'The crash fix passed its review again: release it now?', '--recommendation', 'release it', '--no-default', 'the owner decides releases', '--new-because', 'it passed review again']);
+      owner(['answer', qr2, 'release it']);
+      assert.match(alert(), inForce);
     });
 
     await t.test('the report so far, as the outage runs', () => {
@@ -318,6 +393,29 @@ console.log(JSON.stringify({ cursor: 'x' }));
       for (let i = 0; i < 14; i++) assert.match(file, new RegExp(`step ${i}: raised`));
     });
 
+    await t.test('the owner\'s no to break glass, or their lowering it, ends it at once', () => {
+      const ask = (args) => sup(['ask', ...args, '--stake', '1', '--urgency', '3']).split('\n')[0];
+      const down = sensorLine('down', 'jobs');
+      const q = ask(['--class', 'break-glass', '--blocks', down, '--question', 'Jobs is down. Break glass and fix it?', '--recommendation', 'yes', '--no-default', 'the owner decides']);
+      owner(['answer', q, 'no, do not break glass, wait for me']);
+      fails(['sensor', 'break-glass', 'sensor:jobs', '--because', 'jobs is down'], /the owner said no on o-\S+ \(q-\S+, break-glass: "no, do not break glass/);
+      fails(['sensor', 'break-glass', 'sensor:jobs', '--because', 'jobs is down', '--approved', q], /the owner said no on|isn't the owner's yes/);
+      const q2 = ask(['--class', 'break-glass', '--blocks', down, '--question', 'Jobs is still down an hour on: break glass now?', '--recommendation', 'yes', '--no-default', 'the owner decides', '--new-because', 'an hour on, still down']);
+      owner(['answer', q2, 'yes']);
+      sup(['sensor', 'break-glass', 'sensor:jobs', '--because', 'jobs is down: restart the workers']);
+      sup(['act', '--break-glass', 'sensor:jobs', '--kind', 'restart', '--', 'restarted the job workers']);
+      // the owner lowers the class: break glass ends there, not 6 hours on
+      const q3 = ask(['--class', 'break-glass', '--question', 'Should break glass ask you first from now on?', '--recommendation', 'ask me first', '--no-default', 'the owner decides']);
+      owner(['answer', q3, 'ask me first', '--autonomy', '1']);
+      assert.equal(trustRow().rung, 1);
+      assert.doesNotMatch(alert(), /Break glass: the supervisor is fixing/);
+      fails(['act', '--break-glass', 'sensor:jobs', '--kind', 'restart', '--', 'restarted again'], /no break glass in force/);
+      assert.equal(run(['decide', '--class', 'production-remediation', '--refs', down, 'remediation:restart-web', '--', 'restart']).status, 3);
+      const q4 = ask(['--class', 'break-glass', '--question', 'Raise break glass back to acting on its own in an outage?', '--recommendation', 'yes', '--no-default', 'the owner decides']);
+      owner(['answer', q4, 'yes', '--autonomy', '3']);
+      sensorLine('up', 'jobs');
+    });
+
     await t.test('a day of declarations on one outage: the next is the owner\'s answer', () => {
       const down = sensorLine('down', 'api');
       // a declaration line anyone but the supervisor wrote declares nothing
@@ -334,6 +432,18 @@ console.log(JSON.stringify({ cursor: 'x' }));
       const r = run(['sensor', 'break-glass', 'sensor:api', '--because', 'api is still down']);
       assert.equal(r.status, 3, r.err);
       assert.match(r.err, /declared 4 times on o-\S+ .*the next is the owner's answer/);
+      // the owner's no to the question approves nothing
+      const q = sup(['ask', '--class', 'break-glass', '--blocks', down, '--question', 'Api keeps going down: break glass for another day?', '--recommendation', 'yes', '--no-default', 'the owner decides', '--stake', '1', '--urgency', '3']).split('\n')[0];
+      owner(['answer', q, 'no']);
+      // the sensor coming up and going down again is the same outage for the count
+      sensorLine('up', 'api');
+      for (const t = Date.now(); Date.now() < t + 5;);
+      sensorLine('down', 'api');
+      const r2 = run(['sensor', 'break-glass', 'sensor:api', '--because', 'api went down again']);
+      assert.equal(r2.status, 3, r2.err);
+      assert.match(r2.err, /declared 4 times on o-\S+/);
+      // that no came before this down began, so only the rule that a no approves nothing refuses it
+      fails(['sensor', 'break-glass', 'sensor:api', '--because', 'api went down again', '--approved', q], /isn't the owner's yes to breaking glass \(answered: "no"\): a no approves nothing/);
     });
 
     await t.test('correcting a release under break glass: the decision is corrected, and break glass drops', () => {
