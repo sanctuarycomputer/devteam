@@ -186,3 +186,43 @@
 #threads .n.th.you { color: var(--blue-fg); }
 #threads .n.th.wait { color: var(--muted); }
 /* qt-tabs-css end */
+/* qt-bar-css start */
+/* A thread's bottom bar (kit-714; design question-threads.md, A thread's bottom bar and chat; D3, D8, D11): the card's
+   composer block is its foot, the chat scrolling above it. Its head: the state line, Resolve or Reopen at its top right.
+   Then one side: the reply box (.tl-reply) or the resolve side (#tl-c-ready, the muted green .tl-ready panel). */
+.tl-compose.tl-bar { display: flex; flex-direction: column; gap: 4px; }
+.tl-bar-h { display: flex; align-items: center; gap: 8px; min-height: 28px; }
+.tl-bar-h .tl-st { flex: 1; min-width: 0; }
+.tl-bar-h #tl-c-acts { margin-left: auto; flex: none; }
+.tl-bar-h #tl-c-acts button { margin: 0; }
+.tl-bar-h .tl-prop { flex: none; color: var(--green-fg); font-size: 12px; }
+/* the resolve side keeps the state line (a live region, shown), and drops what belongs to the reply side */
+.tl-bar.res > .tl-reply, .tl-bar.res #tl-c-bytes, .tl-bar.res #tl-c-acts, .tl-bar.res #tl-c-prop, .tl-bar.res > .tl-bar-h:has(#tl-c-state:empty) { display: none; }
+.tl-bar #tl-c-ready:empty { display: none; }
+.tl-bar .tl-ready { margin: 0; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+.tl-ready .tl-res-h { display: flex; align-items: center; }
+.tl-ready .tl-res-h button { margin: 0; display: inline-flex; align-items: center; gap: 4px; }
+.tl-ready > .cb-row { margin-top: 0; }
+.tl-proposal { border: 1px solid color-mix(in srgb, var(--green) 40%, var(--line-2)); background: var(--surface); border-radius: 6px; padding: 6px 8px; overflow-wrap: anywhere; }
+.tl-proposal-by { font-size: 11px; color: var(--green-fg); font-weight: 500; }
+.tl-ready .cb-row > button[data-tl-resolve-go]:not(:disabled) { background: var(--green-fg); border-color: var(--green-fg); color: var(--surface); }
+#tl-res-bytes:empty { display: none; }
+/* in the side panel #th-body scrolls: the open card fills it at least, so a short chat still has the bar at the panel's
+   foot, and a long one scrolls under a bar that sticks there */
+.tl-card.in-panel > .tl-head { display: none; }
+.threads-body:has(> #th-card-slot > .tl-card.in-panel:not([hidden])) { display: flex; flex-direction: column; }
+.threads-body:has(> #th-card-slot > .tl-card.in-panel:not([hidden])) > #th-card-slot { flex: 1 0 auto; display: flex; flex-direction: column; }
+#th-card-slot > .tl-card.in-panel:not([hidden]) { flex: 1 0 auto; }
+.tl-card.in-panel > .tl-compose { position: sticky; bottom: 0; z-index: 1; background: var(--surface); border-top: 1px solid var(--line); padding: 8px 0 4px; margin-top: auto; }
+/* who and when, under each bubble, muted (D8) */
+.tl-turn > .meta { margin-top: 2px; color: var(--muted); }
+.tl-turn.owner > .meta { text-align: right; }
+/* the typing dot (D8): three dots ending the chat while a session responds */
+.tl-typing { align-self: flex-start; }
+.tl-dots { display: inline-flex; gap: 4px; padding: 6px 0; }
+.tl-dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); animation: tl-blink 1s infinite; }
+.tl-dots i:nth-child(2) { animation-delay: .15s; }
+.tl-dots i:nth-child(3) { animation-delay: .3s; }
+@keyframes tl-blink { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .tl-dots i { animation-duration: 2.5s; } }
+/* qt-bar-css end */
