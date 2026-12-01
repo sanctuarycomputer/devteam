@@ -12500,7 +12500,7 @@ function inboxPaneHtml() {
 // opens the thread as thOpenRow does. FEED: the data inboxFill last drew (d: its questions less ANSWERED), the card
 // open (its element id: q-, k- or a-<id>; kit-715 gives it a route), its title, the th it was opened under, the
 // feed's last HTML, and where Back returns (back: the filter, #th-body's scroll and the row's key).
-const FEED = { d: null, open: null, title: '', th: null, html: null, back: null, follow: null, pressed: null };
+const FEED = { d: null, open: null, title: '', th: null, html: null, back: null, follow: null, pressed: null, lost: null };
 // A row pressed holds the feed's redraw until the click it makes (a threads read between the press and the release
 // would replace the row under it, and the click land on nothing): the layer's own press hold (TL.pressed) leaves
 // #th-inbox to the page's, which holds render() but not the threads read's draw.
@@ -12571,8 +12571,18 @@ function feedDraw(view = false) {
   if (!ul || VIEWER) return;
   // a card opened under another th (a filter pressed, Back in history) is closed
   if (FEED.open && FEED.th !== TH.th) FEED.open = null;
-  // an open card no longer drawn (answered, kept, from here or elsewhere): the feed again
-  if (FEED.open && !document.getElementById(FEED.open)) FEED.open = null;
+  // an open card no longer drawn (answered, kept, from here or elsewhere): the feed again. A question answered here
+  // leaves while its answer posts (ANSWERED): refused, its card is drawn again and opens again, the refusal on it, if
+  // nothing else was opened and the filter is the same (lost)
+  if (FEED.open && !document.getElementById(FEED.open)) {
+    FEED.lost = FEED.open.startsWith('q-') && ANSWERED.has(FEED.open.slice(2)) ? { el: FEED.open, th: FEED.th, title: FEED.title } : null;
+    FEED.open = null;
+  }
+  if (FEED.lost && (FEED.open || FEED.lost.th !== TH.th)) FEED.lost = null;
+  else if (FEED.lost && document.getElementById(FEED.lost.el)) {
+    if (REFUSED.has(FEED.lost.el.slice(2))) ({ el: FEED.open, th: FEED.th, title: FEED.title } = FEED.lost);
+    FEED.lost = null;
+  }
   const rows = feedRows(panelFilter(TH.th) ?? 'inbox');
   const html = rows.map(feedRowHtml).join('');
   if (html !== FEED.html && (view || !(tlHeld(ul) || (FEED.pressed && ul.contains(FEED.pressed))))) { FEED.html = html; ul.innerHTML = html; }

@@ -115,6 +115,8 @@ test('answers: a refusal stays on its card, and a moved link disables Answer', {
     await soon(`window.__posts.some((x) => x.url === '/api/answer' && JSON.parse(x.body).id === ${JSON.stringify(Q1)})`, 'the answer posted (and recorded)');
     const re = /^Not saved: the mock <b>moved<\/b>/;
     assert.match(await soon(refusedLine(Q1), 'the refusal, on the card'), re);
+    // (kit-713: the card left while its answer posted; refused, it is open again, Back in the pane)
+    await soon(`!${card(Q1)}.hidden && ${card(Q1)}.getClientRects().length > 0 && !!document.querySelector('#th-pane [data-tl-back]')`, 'the refused card open again, Back in the pane');
     for (let i = 0; i < 3; i++) await p.ev('redrawNow(); void 0');
     assert.match(await p.ev(refusedLine(Q1)), re, 'still there after three forced redraws');
     // three ordinary polls, with nothing holding the draw: the card is rebuilt each time
@@ -128,7 +130,11 @@ test('answers: a refusal stays on its card, and a moved link disables Answer', {
     const dis = `#questions [data-qcard="${Q1}"] [data-dismiss-refused]`;
     await soon(`(() => { const e = document.querySelector('${dis}'); if (!e) return false; const r = e.getBoundingClientRect(), k = [r.left, r.top, r.width, r.height].join(); const was = window.__disAt; window.__disAt = k; return was === k; })()`, 'Dismiss at rest');
     await p.click(`#questions [data-qcard="${Q1}"] [data-dismiss-refused]`);
-    await soon(`document.querySelectorAll('[data-qcard="${Q1}"] [data-refused]').length === 0`, 'dismissed, on every copy');
+    try { await soon(`document.querySelectorAll('[data-qcard="${Q1}"] [data-refused]').length === 0`, 'dismissed, on every copy'); } catch (e) {
+      // what the page held when the dismiss didn't land: each copy, its refusal and button, and the press point
+      e.message += `; state: ${await p.ev(`JSON.stringify({ hash: location.hash, copies: [...document.querySelectorAll('[data-qcard="${Q1}"]')].map((c) => ({ in: c.parentElement?.id, hidden: c.hidden || !c.getClientRects().length, refused: !!c.querySelector('[data-refused]'), dismiss: !!c.querySelector('[data-dismiss-refused]') })), ae: document.activeElement?.tagName + '.' + (document.activeElement?.className || ''), posts: window.__posts.slice(-3).map((x) => x.url) })`)}`;
+      throw e;
+    }
     await polls(2);
     assert.equal(await p.ev(`document.querySelectorAll('[data-qcard="${Q1}"] [data-refused]').length`), 0, 'still gone after redraws');
     assert.equal(await p.ev(`${card(Q1)}.querySelector('textarea[data-q]').value`), 'not this week', 'the note kept after dismissing');

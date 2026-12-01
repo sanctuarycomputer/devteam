@@ -482,12 +482,16 @@ test('threads on pages', { skip: SKIP, timeout: 600000 }, async (t) => {
   await until(() => p.ev(`location.hash.endsWith('th=inbox') && ${PANEL_STILL}`), 'the panel on Inbox, at rest');
   await p.click(THREADS_TAB);
   await until(() => p.ev(`document.body.classList.contains('threads-open') && getComputedStyle(document.getElementById('threads')).transform === 'none' && !!document.querySelector('#tl-list [data-tl-open="${TT}"]')`), 'the Threads panel, at rest, lists it');
+  await until(() => p.ev(STEADY(`#tl-list [data-tl-open="${TT}"]`)), 'the row at rest');
   n = await len();
   await p.click(`#tl-list [data-tl-open="${TT}"]`);
   // kit-712: the row keeps the th in force, th=threads from the filter's press (th=open was the Threads tab's)
   // since kit-89 (spec §2.4, §2.5) the row's entry is Board's head with the thread (t) and, above 900px, the
   // panel kept open (th); its × takes t away, a new entry, the panel staying on the list
-  await until(async () => await cardOn(TT) && await hash() === `#board?th=threads&t=${TT}` && JSON.stringify(await shown()) === '["board"]', 'the panel row opens it over Board');
+  try { await until(async () => await cardOn(TT) && await hash() === `#board?th=threads&t=${TT}` && JSON.stringify(await shown()) === '["board"]', 'the panel row opens it over Board'); } catch (e) {
+    e.message += `; at ${await hash()}, card ${await cardOn(TT)}, shown ${JSON.stringify(await shown())}, entries ${await len()} of ${n}`;
+    throw e;
+  }
   assert.equal(await len(), n + 1, 'the row adds one entry');
   await until(async () => await gap() <= 400, 'the card beside the ticket');
   n = await len();
