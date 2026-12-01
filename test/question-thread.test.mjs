@@ -213,6 +213,9 @@ test('question view: its context open at the top, the whole answer pinned at the
     assert.ok(end && end.top >= body.top && end.bottom <= bar.top + 1, `the last line (${JSON.stringify(end)}) shown above the answer (${JSON.stringify(bar)}), scrolled`);
     const ans2 = await p.ev(rectOf(`#q-${fx.qL} button[data-answer]`));
     assert.ok(seen(ans2), `Answer still in view while it is (${JSON.stringify(ans2)})`);
+    // the answer never overflows sideways: nothing in it wider than it, and it ends inside the panel
+    const side = await p.ev(`(() => { const b = ${card(fx.qL)}.querySelector('.qv-bar'); return { sw: b.scrollWidth, cw: b.clientWidth, right: b.getBoundingClientRect().right }; })()`);
+    assert.ok(side.sw <= side.cw + 1 && side.right <= body.right + 1, `the answer fits the panel's width (${JSON.stringify(side)}, the panel's right ${body.right})`);
   });
 });
 
