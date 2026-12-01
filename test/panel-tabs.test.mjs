@@ -93,7 +93,7 @@ test('panel tabs: Inbox and Terminal; the Inbox filter is a segmented control an
     steps.push(hash);
   };
   steps.push('#overview?th=inbox');
-  await press('threads', '#overview?th=threads', 'Threads: th=threads, the open list', `!!document.querySelector('#tl-list .th-row') && document.getElementById('th-inbox').hidden`);
+  await press('threads', '#overview?th=threads', 'Threads: th=threads, the open list', `!!document.querySelector('#tl-list .th-row') && document.querySelector('#th-pane .seg [data-thf="threads"]').getAttribute('aria-pressed') === 'true'`);
   await press('resolved', '#overview?th=resolved', 'Resolved: th=resolved, the resolved list', `!!document.querySelector('#tl-list .th-row')`);
   await press('questions', '#overview?th=questions', 'Questions: th=questions, the Inbox shown', `!document.getElementById('th-inbox').hidden`);
   // Terminal: Supervisor | Shell, a sub tab bar
@@ -129,10 +129,10 @@ test('panel tabs: Inbox and Terminal; the Inbox filter is a segmented control an
   await p.ev('TH.pane = null; TH.tabs = null; thDraw(); true');
   await p.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...at, button: 'left', buttons: 0, clickCount: 1 });
   await soon(`location.hash === '#overview?th=questions' && ${pressed} === 'questions'`, 'a press across a forced thDraw() lands: th=questions');
-  // th=questions with an in-panel t: th=threads, the card in the panel's slot
+  // th=questions with an in-panel t: th=questions is kept, the card in the panel's slot
   const CARD_IN = (id) => `(!!document.querySelector('#th-card-slot > #tl-card.in-panel') && !document.getElementById('tl-card').hidden && document.getElementById('tl-card').dataset.key === ${J(id)} && !document.getElementById('th-card-slot').hidden)`;
   await p.ev(`location.hash = ${J(`#overview?th=questions&t=${B}`)}; true`);
-  await soon(`location.hash === ${J(`#overview?th=threads&t=${B}`)} && ${CARD_IN(B)}`, "th=questions&t=B: th=threads&t=B, B's card in #th-card-slot");
+  await soon(`location.hash === ${J(`#overview?th=questions&t=${B}`)} && ${CARD_IN(B)}`, "th=questions&t=B: th=questions&t=B kept, B's card in #th-card-slot");
   // + on Questions: its draft in the slot, the Inbox hidden; the draft's Back returns to Questions
   await p.ev(`location.hash = '#overview?th=questions'; true`);
   await soon(`location.hash === '#overview?th=questions' && ${pressed} === 'questions' && !document.getElementById('th-inbox').hidden && document.getElementById('th-card-slot').hidden`, 'Questions, the Inbox shown');

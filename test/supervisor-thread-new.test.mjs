@@ -474,7 +474,7 @@ test('kit-108 A17: in Chrome, a supervisor-started thread is labelled from the s
     if (await p.ev(`!document.querySelector('${tab}')`)) await click('#th-tabs [role="tab"][data-tab="inbox"]');
     await soon(`!!document.querySelector('${tab}')`, 'the Inbox filter');
     if (await p.ev(`document.querySelector('${tab}')?.getAttribute('aria-pressed') !== 'true'`)) await click(tab);
-    await soon(`document.querySelector('${tab}')?.getAttribute('aria-pressed') === 'true' && !!document.getElementById('th-inbox').hidden`, 'the panel on Threads');
+    await soon(`document.querySelector('${tab}')?.getAttribute('aria-pressed') === 'true'`, 'the panel on Threads');
   };
   await soon(`TL.threads.some((x) => x.id === '${T}')`, 'the page has the thread');
   await onThreads();

@@ -950,6 +950,18 @@ test('org-access A14: a dashboard served at View shows View only and sends no wr
     };
     const card = `#questions [data-qcard="${Q}"]`;
     const card2 = `#questions [data-qcard="${Q2}"]`;
+    // kit-713: a card of the feed is hidden until its row is pressed: pressed (the row's own click, again if a poll's redraw
+    // dropped it) until the card shows
+    const openCard = async (p, id) => {
+      const shown = `(() => { const c = document.getElementById('q-${id}'); return !!c && !c.hidden && c.getClientRects().length > 0; })()`;
+      const row = `#tl-list [data-feed="q:${id}"]`;
+      await until(p, `Boolean(document.querySelector(${JSON.stringify(row)}))`, `the row of ${id}`);
+      for (let i = 0; i < 20 && !await p.ev(shown); i++) {
+        await p.ev(`document.querySelector(${JSON.stringify(row)})?.click(); true`);
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      await until(p, shown, `the card of ${id}, opened from its row`);
+    };
     const pickYes = (p, c = card) => p.ev(`(() => { const r = document.querySelector(${JSON.stringify(`${c} input[data-pick][value="Yes"]`)}); r.click(); return r.checked; })()`);
     // served View: the class, the badge, no write, the toast; navigation still works
     const p = await at('view', '/#questions');
@@ -957,6 +969,7 @@ test('org-access A14: a dashboard served at View shows View only and sends no wr
     assert.equal(await p.ev(`document.body.classList.contains('view-only')`), true, 'body.view-only');
     assert.equal(await p.ev(`document.getElementById('view-only')?.textContent ?? null`), 'View only', 'the badge');
     assert.equal(await p.ev(`document.getElementById('view-only')?.title ?? null`), VIEW_LINE, "the badge's title");
+    await openCard(p, Q);
     await until(p, `Boolean(document.querySelector(${JSON.stringify(`${card} [data-answer]`)}))`, 'the question card');
     await new Promise((r) => setTimeout(r, 600));
     const look = (pg) => pg.ev(`(() => { const s = getComputedStyle(document.querySelector(${JSON.stringify(`${card} [data-answer]`)})); return [s.opacity, s.cursor]; })()`);
@@ -981,6 +994,7 @@ test('org-access A14: a dashboard served at View shows View only and sends no wr
     await until(p, `!document.body.classList.contains('view-only')`, 'the class goes on the next read', 40000);
     assert.equal(await p.ev(`document.getElementById('view-only').hidden`), true, 'the badge goes');
     await p.click('.side a[href="#questions"]').catch(() => p.ev(`location.hash = '#questions'`));
+    await openCard(p, Q2);
     await until(p, `Boolean(document.querySelector(${JSON.stringify(`${card2} [data-answer]`)}))`, 'the second question card');
     await new Promise((r) => setTimeout(r, 600));
     assert.equal(await pickYes(p, card2), true);
@@ -998,6 +1012,7 @@ test('org-access A14: a dashboard served at View shows View only and sends no wr
     await until(f, `/^updated/.test(document.getElementById('when')?.textContent ?? '')`, 'the first render (full)');
     assert.equal(await f.ev(`document.body.classList.contains('view-only')`), false, 'no class at Full');
     assert.equal(await f.ev(`Boolean(document.getElementById('view-only') && !document.getElementById('view-only').hidden)`), false, 'no badge at Full');
+    await openCard(f, Q);
     await until(f, `Boolean(document.querySelector(${JSON.stringify(`${card} [data-answer]`)}))`, 'the question card (full)');
     await new Promise((r) => setTimeout(r, 600));
     assert.deepEqual(await look(f), ['1', 'pointer'], 'Answer not greyed at Full');
