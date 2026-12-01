@@ -59,11 +59,12 @@ Some owner decisions can be handed to the supervisor a step at a time, as eviden
     { "id": "below-rung", "means": "the class is on the ladder and the supervisor isn't trusted to act alone yet" },
     { "id": "owner-only", "means": "the constitution reserves this to the owner" },
     { "id": "one-way-door", "means": "it can't be undone cheaply (§4)" },
-    { "id": "low-confidence", "means": "the supervisor could decide but isn't sure enough of its recommendation (under 0.7)" },
+    { "id": "low-confidence", "means": "on a call that isn't the supervisor's own (a ladder class below rung 3, an owner_only class, a call in no class), it isn't sure enough of its recommendation (under 0.7); on its own call it decides and says how sure it is" },
     { "id": "goals-conflict", "means": "two goals pull in different directions and only the owner can rank them" },
     { "id": "missing-info", "means": "it needs a fact only the owner has" },
     { "id": "goal-ambiguity", "means": "a goal isn't defined well enough to plan from" },
     { "id": "escalated", "means": "a worker asked, and it is the owner's call" },
+    { "id": "serves-no-goal", "means": "the work serves no goal or How-it-wins line, or its point is in doubt: a question, not a default (§3)" },
     { "id": "trust-evidence", "means": "the owner keeps agreeing with the supervisor's recommendation in this class" }
   ],
   "promotion": { "agreement": 0.9, "agreement_window": 10 }
