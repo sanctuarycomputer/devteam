@@ -3313,7 +3313,8 @@ function questionView(q) {
     id: q.id, kind: q.kind, class: q.class ?? null, scope: q.scope ?? null, ticket: q.ticket ?? null, re: q.re ?? null, sensor: q.sensor ?? null, thread: q.thread ?? null, asked_at: q.created_at,
     question: q.question, context: q.context ?? '', options: q.options ?? [], choices: q.choices ?? [], links: q.links ?? [], goal: q.goal ?? null, change: isObj(q.change) && Array.isArray(q.change.order) ? null : q.change ?? null, ...(isObj(q.change) && Array.isArray(q.change.order) ? { order: q.change.order } : {}), met: q.met ?? null, rule_scope: q.rule_scope ?? null, recommendation: q.recommendation ?? '', confidence: q.confidence ?? null,
     default: q.default ?? null, deadline: q.deadline ?? null, blocks: q.blocks ?? [], stake: ratingOf(q.stake), urgency: ratingOf(q.urgency), settles: Array.isArray(q.settles) ? q.settles.filter((x) => typeof x === 'string') : [], settles_if: typeof q.settles_if === 'string' ? q.settles_if : null, settles_label: [...(q.choices ?? []).map((c) => c?.label), ...(q.options ?? [])].find((l) => sameAnswer(l, q.settles_if)) ?? null, rating_history: ratingHistory(q), approves: q.approves ?? [], evidence: q.evidence ?? [], note: q.note ?? null, new_because: q.new_because ?? null, no_default: q.no_default ?? null, why_asked: q.why_asked ?? null,
-    secrets: (q.secrets ?? []).map((x) => ({ ...x, to: sinkWords(x.sink), sink_type: SINK_RE.exec(x.sink ?? '')?.[1] ?? null, warning: sinkWarning(x.sink) })), secrets_posted: q.updates.filter((u) => u.secrets_posted !== undefined && writerClass(u.by) === 'owner').pop()?.secrets_posted ?? [],
+    secrets: (q.secrets ?? []).map((x) => ({ ...x, to: sinkWords(x.sink), sink_type: SINK_RE.exec(x.sink ?? '')?.[1] ?? null, warning: sinkWarning(x.sink), ...(x.from !== undefined ? { from_words: sourceWords(x), from_repo: SOURCE_RE.exec(x.from)?.[1] ?? null } : {}) })), secrets_posted: q.updates.filter((u) => u.secrets_posted !== undefined && writerClass(u.by) === 'owner').pop()?.secrets_posted ?? [],
+    ...((q.secrets ?? []).some((x) => x.from !== undefined) ? { from_grant: (() => { const done = q.updates.filter((u) => u.secrets_posted !== undefined && writerClass(u.by) === 'owner').pop()?.secrets_posted ?? []; const open = (q.secrets ?? []).filter((x) => !done.some((p) => p.name === x.name)); return open.some((x) => x.from !== undefined) ? copyGrant(q.id, open) : undefined; })() } : {}),
     status, answer, answered_by: answeredBy, answered_at: answeredAt, matched, hash, rewritten,
     // which of the box's people answered (kit-252): only a well-formed one (personOk), else nobody named
     answered_person: ans && personOk(ans.person) ? { id: ans.person.id, name: ans.person.name } : null,
@@ -11638,6 +11639,23 @@ function askLine({ thread, about } = {}) {
       if (!['string', 'file'].includes(x.kind)) die(`secret ${x.name}: kind is string or file`);
       const k = parseSink(x.sink);
       if (k.type === 'stdin' && !allowedCommand(k.argv)) die(`secret ${x.name}: \`${k.argv.join(' ')}\` is not in settings.secret_commands, the commands the owner lets a secret be piped to`);
+      if (x.from_root !== undefined) die(`secret ${x.name}: from_root is the kit's, recorded from from`);
+      if (x.from !== undefined) {
+        if (x.kind !== 'string') die(`secret ${x.name}: a copied secret is a string, not a file`);
+        const src = parseSecretSource(x.from);
+        let root;
+        try { root = secretSourceRoot(src.repo); } catch (e) { die(`secret ${x.name}: ${e.message}`); }
+        if (!fs.existsSync(path.join(root, sourceStoreFile(src)))) die(`secret ${x.name}: ${src.repo} (${root}) has no ${sourceStoreFile(src)}`);
+        if (HIDDEN_CHARS.test(root)) die(`secret ${x.name}: ${src.repo}'s folder has a control or direction character in its name; move or link it under a plain name`);
+        // resolved once, here: the card shows this folder and the copy reads only from it
+        x.from_root = root;
+      }
+    }
+    // a SOPS store takes a question's secrets in one post, and a copy is posted apart from a paste
+    const sopsFile = (x) => { const k = parseSink(x.sink); return k.type === 'sops' ? k.file : null; };
+    for (const file of new Set(secrets.map(sopsFile).filter(Boolean))) {
+      const group = secrets.filter((x) => sopsFile(x) === file);
+      if (group.some((x) => x.from !== undefined) && group.some((x) => x.from === undefined)) die(`${file}: its secrets here are all copied (from) or all pasted; ask for the others in a question of their own`);
     }
   }
   // A question with no default stops the work behind it until the owner answers (supervisor.md §6,
@@ -16496,6 +16514,164 @@ function sinkWords(sink) {
   try { k = parseSink(sink, { soft: true }); } catch { return `an unreadable sink (${sink})`; }
   return k.type === 'rails-credentials' ? `Rails credentials (${k.env}) → ${k.keys.join('.')}` : k.type === 'sops' ? `${k.file} (SOPS) → ${k.keys.join('.')}` : k.type === 'file' ? `the file ${k.file} (gitignored, this machine only)` : `this command, on its stdin: ${k.argv.join(' ')}`;
 }
+// ---- a secret copied from another repo's store, on the owner's grant ----
+// The owner may keep keys in another repo on this machine (one they treat as the box's key store).
+// A secret may then name where its value is, instead of asking for a paste:
+//   "from": "repo:<id>:rails-credentials:<env|default>:<key path>"
+//   "from": "repo:<id>:sops:<file>:<key path>"
+// A key path is dotted words (notion.token), or a JSON array for keys that hold dots or colons
+// (["localhost:3000","notion","token"]). The repo is found as the machine knows it: a repo link of
+// this project, a project recorded on this machine (machine status), or ~/code/<id> on a box. Only
+// the owner's own process reads it (secret post --from-sources, or the dashboard's Copy), with that
+// repo's own tooling, and pipes the value to the sink as a pasted one; the log records the name, the
+// source and the sink. Nothing here reads a value for an agent.
+const SOURCE_RE = /^repo:([A-Za-z0-9][A-Za-z0-9_.-]{0,99}):(rails-credentials|sops):(.+)$/;
+function parseSecretSource(from, { soft = false } = {}) {
+  const fail = (msg) => { if (soft) throw new Error(msg); die(msg); };
+  const shape = 'repo:<id>:rails-credentials:<env|default>:<key path> or repo:<id>:sops:<file>:<key path>, the key path dotted words or a JSON array of keys';
+  const m = SOURCE_RE.exec(typeof from === 'string' ? from : '');
+  if (!m) fail(`from "${from}" is ${shape}`);
+  const [, repoId, type, rest] = m;
+  const keyPath = (k) => {
+    if (k.startsWith('[')) {
+      let a;
+      try { a = JSON.parse(k); } catch { a = null; }
+      // keys of letters, digits and _ . : - / @ only, never starting with - (nothing a tool could take for an option)
+      if (!Array.isArray(a) || !a.length || a.length > 16 || !a.every((x) => typeof x === 'string' && /^[A-Za-z0-9_.:@/][A-Za-z0-9_.:@/-]{0,127}$/.test(x))) fail(`from "${from}": a key path in brackets is a JSON array of keys made of letters, digits and _ . : - / @, none starting with - (["localhost:3000","notion","token"])`);
+      return a;
+    }
+    if (!/^[A-Za-z0-9_][A-Za-z0-9_-]*(\.[A-Za-z0-9_][A-Za-z0-9_-]*)*$/.test(k)) fail(`from "${from}": the key path is dotted words (notion.token), or a JSON array for keys with dots or colons (["localhost:3000","notion","token"])`);
+    return k.split('.');
+  };
+  if (type === 'rails-credentials') {
+    const i = rest.indexOf(':');
+    const env = i < 0 ? '' : rest.slice(0, i);
+    if (!/^[a-z][a-z0-9_]*$/.test(env)) fail(`from "${from}" is ${shape}`);
+    return { repo: repoId, type, env, keys: keyPath(rest.slice(i + 1)) };
+  }
+  // a file name may hold a colon; a bracketed key path starts at the first ":[", a dotted one after the last ":"
+  const i = rest.endsWith(']') ? rest.indexOf(':[') : rest.lastIndexOf(':');
+  if (i < 1) fail(`from "${from}" is ${shape}`);
+  const file = rest.slice(0, i);
+  // plain characters only: nothing on the card can hide or reorder what it names (control, escape or bidi)
+  if (!/^[A-Za-z0-9_.@+\/-]{1,255}$/.test(file) || file.split('/').some((seg) => seg === '..' || seg === '.' || seg === '' || seg.startsWith('-'))) fail(`from "${from}": the file is a path inside that repo, relative, of letters, digits and _ . @ + - /, no .. and no segment starting with -`);
+  // a store sops reads as a document: an unknown extension is a whole-file binary store, one value under "data"
+  if (!/\.(ya?ml|json|env|ini)$/.test(file)) fail(`from "${from}": a SOPS source is a .yaml, .yml, .json, .env or .ini store; a whole-file (binary) store is copied with a file: sink by hand`);
+  return { repo: repoId, type, file, keys: keyPath(rest.slice(i + 1)) };
+}
+// No character that could hide or reorder what the card shows: controls, escape, bidi marks.
+const HIDDEN_CHARS = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff]/;
+// The main checkout of a source repo, by id: a repo link of this project, then a project recorded on
+// this machine by its folder's name, then ~/code/<id>. Never this repo: its own store needs no copy.
+function secretSourceRoot(repoId) {
+  const found = [];
+  const l = ownEntry(loadSettings().links, repoId);
+  if (l && LINK_KINDS[l.kind]?.hostsComponents) found.push(linkLocation(repoId));
+  else {
+    const named = machineRepos().filter((r) => path.basename(r) === repoId);
+    if (named.length > 1) throw new Error(`two projects on this machine are named ${repoId} (${named.join(', ')}); link the one you mean in settings links`);
+    found.push(...named, path.join(os.homedir(), 'code', repoId));
+  }
+  const roots = [...new Set(found.filter((at) => fs.existsSync(at)).map((at) => commonOf(at)).filter(Boolean).map((c) => realPath(path.dirname(c))))];
+  // a record and ~/code/<id> that lead to different repos: never a silent pick
+  if (roots.length > 1) throw new Error(`${repoId} names more than one repo on this machine (${roots.join(', ')}); link the one you mean in settings links`);
+  if (roots.length) {
+    if (roots[0] === realPath(mainRoot)) throw new Error(`${repoId} is this repo: its own store needs no copy; read the credential where it is`);
+    return roots[0];
+  }
+  throw new Error(`no repo ${repoId} on this machine (not a repo link, a project machine status knows, nor ~/code/${repoId})`);
+}
+const keyPathWords = (keys) => (keys.every((x) => /^[A-Za-z0-9_][A-Za-z0-9_-]*$/.test(x)) ? keys.join('.') : JSON.stringify(keys));
+// What a copy reads, in the words the owner is shown, from what the question recorded (the folder
+// ask resolved): nothing is looked up to show it.
+function sourceWords(x) {
+  let s;
+  try { s = parseSecretSource(x.from, { soft: true }); } catch { return `an unreadable source (${x.from})`; }
+  return `${s.repo} at ${x.from_root ?? '(no folder recorded: ask again)'}: ${sourceStoreFile(s)}${s.type === 'rails-credentials' ? ` (Rails credentials, ${s.env})` : ' (SOPS)'} → ${keyPathWords(s.keys)}`;
+}
+// The grant: a digest of exactly what the owner is shown for each open copy (name, source, folder,
+// store, key path, sink). The dashboard's click and the terminal's yes carry it; a copy whose
+// question no longer says the same is refused.
+const copyGrant = (qid, open) => crypto.createHash('sha256').update(JSON.stringify([qid, ...open.filter((x) => x.from !== undefined).map((x) => [x.name, x.from, x.from_root ?? null, sourceWords(x), x.sink, sinkWords(x.sink)])])).digest('hex');
+// A source repo's tools run with the environment variables they need to start and find the ruby the
+// repo pins, by exact name: never a prefix, which would let a token through (BUNDLE_<HOST>,
+// MISE_GITHUB_TOKEN, GEM_HOST_API_KEY). HOME is passed, so files under it stay readable to that code.
+const SOURCE_TOOL_ENV = ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TMPDIR', 'TERM', 'TZ',
+  'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME',
+  'MISE_DATA_DIR', 'MISE_CONFIG_DIR', 'MISE_CACHE_DIR', 'MISE_STATE_DIR', 'RBENV_ROOT', 'ASDF_DIR', 'ASDF_DATA_DIR',
+  'GEM_HOME', 'GEM_PATH', 'BUNDLE_PATH', 'BUNDLE_APP_CONFIG', 'BUNDLE_USER_HOME', 'BUNDLE_WITHOUT', 'BUNDLE_DEPLOYMENT'];
+function sourceToolEnv(extra = []) {
+  const keep = new Set([...SOURCE_TOOL_ENV, ...extra]);
+  return Object.fromEntries(Object.entries(ownerProcessEnv()).filter(([k]) => keep.has(k)));
+}
+// The source store's file in its repo, for ask to check it is there (never opened).
+const sourceStoreFile = (s) => (s.type === 'sops' ? s.file : s.env === 'default' ? 'config/credentials.yml.enc' : `config/credentials/${s.env}.yml.enc`);
+// Reads one value, as the owner, with the source repo's own tools: its bin/rails credentials:show
+// with that repo's own key file (never a RAILS_MASTER_KEY of this shell, which is some other repo's),
+// or sops on a private copy of the store as that checkout's HEAD has it. What a tool prints is never
+// shown: a failure says only which step failed.
+function readSecretSource(x) {
+  const s = parseSecretSource(x.from, { soft: true });
+  // only the folder the question recorded, and only while the repo still resolves to it
+  const root = x.from_root;
+  if (!root) throw new Error('the question recorded no folder for it; ask again');
+  if (HIDDEN_CHARS.test(root)) throw new Error('its recorded folder has a control or direction character in its name');
+  let now;
+  try { now = secretSourceRoot(s.repo); } catch (e) { throw new Error(`${e.message}; it was ${root} when asked`); }
+  if (now !== root) throw new Error(`${s.repo} is ${now} now, not ${root} as asked; nothing was read, ask again`);
+  if (s.type === 'rails-credentials') {
+    const env = sourceToolEnv();
+    const enc = sourceStoreFile(s);
+    const keyFile = s.env === 'default' ? 'config/master.key' : `config/credentials/${s.env}.key`;
+    if (!fs.existsSync(path.join(root, enc))) throw new Error(`${s.repo} has no ${enc}`);
+    if (!fs.existsSync(path.join(root, keyFile))) throw new Error(`${s.repo} has no ${keyFile}, so its ${s.env} credentials can't be opened here`);
+    if (!fs.existsSync(path.join(root, 'bin', 'rails'))) throw new Error(`${s.repo} has no bin/rails`);
+    // Rails 7.1 and later open config/credentials/<Rails.env>.yml.enc when there is one, even with no
+    // --environment: for default, name an environment that has no file of its own, development or
+    // test (which boot with the least), production only when both have one
+    if (s.env === 'default') {
+      const plain = ['development', 'test', 'production'].find((e) => !fs.existsSync(path.join(root, `config/credentials/${e}.yml.enc`)));
+      if (!plain) throw new Error(`${s.repo} has credentials for development, test and production, so its default ones can't be told apart: name the environment`);
+      env.RAILS_ENV = plain;
+    }
+    const show = spawnSync(path.join(root, 'bin', 'rails'), ['credentials:show', ...(s.env === 'default' ? [] : ['--environment', s.env])], { cwd: root, env, encoding: 'utf8', timeout: 120000, killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024 });
+    if (show.status !== 0) throw new Error(`${s.repo}'s bin/rails credentials:show failed (${show.error?.code ?? `exit ${show.status}`})`);
+    // the keys go in the environment as JSON, never as arguments (a key is no option to ruby), and it
+    // runs in the source repo, so a ruby that repo pins (a mise or rbenv shim) is the one that runs
+    const dig = spawnSync('ruby', ['-ryaml', '-rdate', '-rjson', '-e', 'd = YAML.safe_load($stdin.read, permitted_classes: [Date, Time, Symbol], aliases: true) || {}; v = d.is_a?(Hash) ? d.dig(*JSON.parse(ENV.fetch("DEVTEAM_SECRET_KEYS"))) : nil; exit 3 if v.nil?; exit 4 if v.is_a?(Hash) || v.is_a?(Array); exit 5 unless v.is_a?(String); exit 6 unless v.dup.force_encoding(Encoding::UTF_8).valid_encoding?; print v', '--'], { cwd: root, input: show.stdout, encoding: 'utf8', env: { ...env, DEVTEAM_SECRET_KEYS: JSON.stringify(s.keys) }, timeout: 120000, killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024 });
+    if (dig.status === 3) throw new Error(`${s.repo}'s ${s.env} credentials have no ${keyPathWords(s.keys)}`);
+    if (dig.status === 4) throw new Error(`${s.repo}'s ${s.env} credentials hold a group at ${keyPathWords(s.keys)}, not one value; name a key inside it`);
+    if (dig.status === 5) throw new Error(`${keyPathWords(s.keys)} in ${s.repo}'s ${s.env} credentials is not text (an unquoted number, boolean, date or symbol, whose written form YAML doesn't keep: 0x1F, 1_000, 1e3, 2024-01-02); quote it in the store`);
+    if (dig.status === 6) throw new Error(`${keyPathWords(s.keys)} in ${s.repo}'s ${s.env} credentials holds bytes that aren't text (a !binary value); copy it by hand with a file: sink`);
+    if (dig.status !== 0) throw new Error(`reading ${keyPathWords(s.keys)} from ${s.repo}'s credentials failed (${dig.error?.code ?? `exit ${dig.status}`})`);
+    if (!dig.stdout) throw new Error(`${keyPathWords(s.keys)} in ${s.repo}'s ${s.env} credentials is empty`);
+    return Buffer.from(dig.stdout, 'utf8');
+  }
+  const blob = spawnSync('git', ['--no-replace-objects', 'show', `HEAD:${s.file}`], { cwd: root, maxBuffer: 16 * 1024 * 1024, timeout: 10000, killSignal: 'SIGKILL' });
+  if (blob.status !== 0) throw new Error(`${s.repo} has no ${s.file} at its HEAD`);
+  const { dir, config } = sopsPrivateDir();
+  try {
+    // in a folder of its own, so no store name can stand in for the private config beside it
+    fs.mkdirSync(path.join(dir, 'store'), { mode: 0o700 });
+    const copy = path.join(dir, 'store', path.basename(s.file));
+    fs.writeFileSync(copy, blob.stdout, { mode: 0o600 });
+    // the whole store as JSON, and the one key dug out here: a key naming a group is refused, as in Rails
+    const r = spawnSync('sops', ['--config', config, '-d', '--output-type', 'json', copy], { cwd: dir, encoding: 'utf8', env: sourceToolEnv(['SOPS_AGE_KEY', 'SOPS_AGE_KEY_FILE', 'SOPS_AGE_KEY_CMD', 'SOPS_AGE_SSH_PRIVATE_KEY_FILE']), timeout: 60000, killSignal: 'SIGKILL', maxBuffer: 16 * 1024 * 1024 });
+    if (r.status !== 0) throw new Error(`sops could not open ${s.repo}'s ${s.file} (${r.error?.code ?? `exit ${r.status}`}): is the store's age key in your environment or ~/.config/sops/age/? Only age keys reach sops here (SOPS_AGE_KEY, SOPS_AGE_KEY_FILE, SOPS_AGE_KEY_CMD, SOPS_AGE_SSH_PRIVATE_KEY_FILE); a PGP or cloud KMS store is not read`);
+    let v;
+    try { v = s.keys.reduce((o, k) => (o !== null && typeof o === 'object' && !Array.isArray(o) && Object.hasOwn(o, k) ? o[k] : undefined), JSON.parse(r.stdout)); } catch { throw new Error(`${s.repo}'s ${s.file} did not decrypt to a document`); }
+    if (v === undefined || v === null) throw new Error(`${s.repo}'s ${s.file} has no ${keyPathWords(s.keys)}`);
+    if (typeof v === 'object') throw new Error(`${s.repo}'s ${s.file} holds a group at ${keyPathWords(s.keys)}, not one value; name a key inside it`);
+    // only text, exactly as decoded (a trailing newline of a PEM kept): a number or boolean has lost
+    // its written form by now (0x1F, 1_000, 1e3, digits past 2^53), so it is refused, never guessed
+    if (typeof v !== 'string') throw new Error(`${keyPathWords(s.keys)} in ${s.repo}'s ${s.file} is an unquoted number or boolean, whose written form isn't kept; quote it in the store`);
+    if (v === '') throw new Error(`${keyPathWords(s.keys)} in ${s.repo}'s ${s.file} is empty`);
+    // sops writes each byte of a !!binary value that isn't text as U+FFFD, the same type as text: such a
+    // value can't be copied whole, so any U+FFFD is refused rather than copied altered
+    if (v.includes('\ufffd')) throw new Error(`${keyPathWords(s.keys)} in ${s.repo}'s ${s.file} holds bytes that aren't text (a !!binary value, or U+FFFD); copy it by hand with a file: sink`);
+    return Buffer.from(v, 'utf8');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
 // Every form a value might take in a tool's output, longest first, so none survives in what we print.
 function redactor(values) {
   const forms = [];
@@ -16841,11 +17017,31 @@ function readHidden(prompt) {
     bytes.fill(0);
   }
 }
+// The terminal's grant: each copy's source and sink printed on the owner's terminal, and a typed yes
+// read from it (not stdin), so the owner sees what is read. Like the click, it records the grant as
+// the owner's; it is no proof a person typed it (a pty can, and --grant skips it).
+function confirmCopies(id, named) {
+  let fd;
+  try { fd = fs.openSync('/dev/tty', 'r+'); } catch { die(`${id}: no terminal to confirm the copy on; press Copy from on the dashboard, or run this in your own terminal`); }
+  try {
+    // nothing in a name, folder or command can move the cursor or reorder what the owner reads
+    const plain = (t) => t.replace(new RegExp(HIDDEN_CHARS.source, 'g'), '?');
+    fs.writeSync(fd, `${named.map((x) => `${plain(`${x.name}: copy from ${sourceWords(x)}`)}\n  to ${plain(sinkWords(x.sink))}`).join('\n')}\nCopy ${named.length > 1 ? 'these' : 'it'}? Type yes: `);
+    const buf = Buffer.alloc(1);
+    let line = '';
+    while (fs.readSync(fd, buf, 0, 1, null) && buf[0] !== 10 && buf[0] !== 13 && line.length < 16) line += String.fromCharCode(buf[0]);
+    if (line.trim().toLowerCase() !== 'yes') die('not copied');
+  } finally { fs.closeSync(fd); }
+}
 const MAX_SECRETS = 20;
 function cmdSecret() {
   const [sub, id] = positional;
-  if (sub === 'sinks') return out('rails-credentials:<env|default>:<key.path>   sops:<file>:<key.path>   file:<gitignored path>   stdin:<command> <args…> (allowed in settings.secret_commands)');
-  if (sub !== 'post' || !id) die('usage: secret post <qid> [--file NAME=path …] [--json]   (owner: post a question\'s secrets; --json reads {"NAME": "value" | {"b64": "…"}} on stdin)');
+  if (sub === 'sinks') return out('rails-credentials:<env|default>:<key.path>   sops:<file>:<key.path>   file:<gitignored path>   stdin:<command> <args…> (allowed in settings.secret_commands)\nfrom (copied by the owner from another repo on this machine): repo:<id>:rails-credentials:<env|default>:<key path>   repo:<id>:sops:<file>:<key path>   (key path: a.b, or ["localhost:3000","notion","token"])');
+  if (sub !== 'post' || !id) die('usage: secret post <qid> [--file NAME=path …] [--json] [--from-sources [--grant <digest>]]   (owner: post a question\'s secrets; --json reads {"NAME": "value" | {"b64": "…"}} on stdin; --from-sources copies the ones it names a source for, after a typed yes, or with --grant the dashboard\'s digest of what it showed)');
+  const fromSources = flags['from-sources'] !== undefined;
+  if (fromSources && flags['from-sources'] !== true) die('--from-sources takes no value: secret post <qid> --from-sources');
+  if (fromSources && (flags.json || flags.file !== undefined)) die('--from-sources copies the secrets that name a source; post pasted ones in a run of their own');
+  if (flags.grant !== undefined && (!fromSources || !/^[0-9a-f]{64}$/.test(String(flags.grant)))) die('--grant <digest> goes with --from-sources: the digest of the copies the dashboard showed');
   const { by } = ownerWriter();
   // Drain stdin first, so a writer feeding it never blocks on a process that refused early.
   let body = null;
@@ -16862,7 +17058,20 @@ function cmdSecret() {
   const todo = declared.filter((x) => !posted.some((p) => p.name === x.name));
   if (!todo.length) die(`${id}: every secret is already posted`);
   const values = new Map();
-  if (body) {
+  const copied = new Map(); // name → the folder it was copied from
+  if (fromSources) {
+    // the owner's grant: their process reads each source and pipes it on; an agent never holds it
+    const fails = [];
+    const named = todo.filter((x) => x.from !== undefined);
+    if (!named.length) die(`${id}: no open secret names a source to copy from`);
+    // bound to what the owner saw: the dashboard's digest of its card, or their yes to this list in a terminal
+    if (flags.grant !== undefined) { if (flags.grant !== copyGrant(id, todo)) die(`${id}: what it copies is not what the page showed (reload it and look again); nothing was read`); }
+    else confirmCopies(id, named);
+    for (const x of named) {
+      try { values.set(x.name, readSecretSource(x)); copied.set(x.name, x.from_root); } catch (e) { fails.push(`${x.name} from ${x.from}: ${e.message}`); }
+    }
+    if (fails.length) { for (const b of values.values()) b.fill(0); die(`nothing was posted; could not copy:\n  - ${fails.join('\n  - ')}`); }
+  } else if (body) {
     for (const x of todo) {
       const val = body[x.name];
       if (val === undefined || val === '') continue;
@@ -16878,7 +17087,7 @@ function cmdSecret() {
     }
     for (const x of todo) if (!values.has(x.name)) {
       if (x.kind === 'file') { warn(`${x.name} is a file: pass --file ${x.name}=<path>`); continue; }
-      const val = readHidden(`${x.name} goes to ${sinkWords(x.sink)}.\nPaste it (hidden; Enter to skip): `);
+      const val = readHidden(`${x.name} goes to ${sinkWords(x.sink)}.\n${x.from !== undefined ? `It can be copied from ${sourceWords(x)}: Enter to skip it, then run secret post ${id} --from-sources. Or paste` : 'Paste'} it (hidden; Enter to skip): `);
       if (val.length) values.set(x.name, val);
     }
   }
@@ -16898,7 +17107,7 @@ function cmdSecret() {
     const now = openQuestion(id).secrets_posted ?? [];
     if (now.length !== posted.length) die(`${id} changed while you were posting; nothing was posted from this run. Look again and post what is still open`);
     const had = logGet(id).updates.filter(ownPost).length;
-    postSecretsNow(id, v, declared, posted, todo, values, by);
+    postSecretsNow(id, v, declared, posted, todo, values, by, copied);
     // the post that completes it answers the question, and that resolves its thread (kit-720): by this
     // post's own line, never an answer that came in meanwhile (a chat answer while a sink ran)
     dropLogCache();
@@ -16906,7 +17115,7 @@ function cmdSecret() {
     if (mine) resolveQuestionThreads(id, mine.answer, by);
   });
 }
-function postSecretsNow(id, v, declared, posted, todo, values, by) {
+function postSecretsNow(id, v, declared, posted, todo, values, by, copied = new Map()) {
   const redact = redactor(values);
   const sinks = todo.filter((x) => values.has(x.name)).map((x) => ({ ...x, k: parseSink(x.sink) }));
   // Encrypted stores change in one chore worktree per question, committed together; it starts clean.
@@ -16924,7 +17133,8 @@ function postSecretsNow(id, v, declared, posted, todo, values, by) {
     const sopsDone = sopsPostAll(id, sinks, declared, posted, values, wt, redact);
     for (const x of sinks) {
       const r = x.k.type === 'sops' ? sopsDone.get(x.name) : runSink(x.k, values.get(x.name), x.kind, x.k.commits ? wt : mainRoot, redact);
-      if (r.ok) { done.push({ name: x.name, at: nowIso() }); for (const f of r.files ?? []) files.add(f); }
+      // a copied secret's line names where it came from (never the value)
+      if (r.ok) { done.push({ name: x.name, at: nowIso(), ...(copied.has(x.name) ? { from: x.from, from_root: copied.get(x.name) } : {}) }); for (const f of r.files ?? []) files.add(f); }
       else failures.push(`${x.name} → ${sinkWords(x.sink)}: ${r.out || 'failed'}`);
     }
   } finally {
@@ -32121,6 +32331,14 @@ async function dashRoutesOwner(D, req, res, q) {
       let parsed;
       try { parsed = JSON.parse(body || '{}'); } catch { return send(res, 400, 'application/json', JSON.stringify({ error: 'bad json' })); }
       body = '';
+      // Copy from: the owner's process reads each named source itself; nothing of a value comes in here
+      if (ID.test(parsed.id ?? '') && parsed.from_sources === true && parsed.values === undefined) {
+        // with the digest of what the card showed: a copy that would read anything else is refused
+        if (!/^[0-9a-f]{64}$/.test(parsed.grant ?? '')) return send(res, 400, 'application/json', JSON.stringify({ error: 'missing or invalid fields: { id, from_sources, grant }' }));
+        const person = personOr400();
+        if (person === false) return;
+        return ownerChild(['secret', 'post', parsed.id, '--from-sources', '--grant', parsed.grant], null, person);
+      }
       if (!ID.test(parsed.id ?? '') || typeof parsed.values !== 'object' || !parsed.values) return send(res, 400, 'application/json', JSON.stringify({ error: 'missing or invalid fields' }));
       const person = personOr400();
       if (person === false) { parsed = null; return; }
@@ -46064,8 +46282,8 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   browser-guard [--port n]        the browser's egress guard on its own (browser serve starts it; for tests): a loopback forward proxy that refuses this machine's network; prints {"browser":1,"port":n}
   ${BROWSER_USAGE}   supervisor: the supervisor's own Chrome (Node 22+), in a tmux window beside yours, with one private profile per project under ~/.devteam/browser/; profiles lists them as JSON, and forget removes one (every site in it signed out); a password or one-time code goes in on stdin, never as an argument (other local users can read a command line): browser type <ref> --stdin
   preview start <name>            run a kit-started preview again, on its name and port
-  ask --question q [--kind k] [--class c] [--reasons r…] [--recommendation r] [--confidence 0-1] [--default d [--deadline 15m|2h|<time> (incident-fix)] | --no-default "<why silence can't be a yes>"] [--owner-said "<the owner's words, verbatim>"] [--choices '[{"label","detail","effect"}…]' | --options "a" "b"… (each choice its own value, or one JSON array)] [--rule-scope s] [--goal g-… (goal-approval, goal-met: the kit writes a goal-met question)] [--links '[{"title","path","ref"}|{"title","url"}|{"title","link"}…]' (link: a registry id)] [--blocks ids] [--evidence ids] [--ticket id] [--re m-…] [--note path] [--secrets '[{"name","kind":"string|file","sink"}…]' (owner-action)]
-  secret post <qid> [--file NAME=path] [--json]                          owner: post a question's secrets straight to their sinks; never logged (secret sinks lists them)
+  ask --question q [--kind k] [--class c] [--reasons r…] [--recommendation r] [--confidence 0-1] [--default d [--deadline 15m|2h|<time> (incident-fix)] | --no-default "<why silence can't be a yes>"] [--owner-said "<the owner's words, verbatim>"] [--choices '[{"label","detail","effect"}…]' | --options "a" "b"… (each choice its own value, or one JSON array)] [--rule-scope s] [--goal g-… (goal-approval, goal-met: the kit writes a goal-met question)] [--links '[{"title","path","ref"}|{"title","url"}|{"title","link"}…]' (link: a registry id)] [--blocks ids] [--evidence ids] [--ticket id] [--re m-…] [--note path] [--secrets '[{"name","kind":"string|file","sink"[,"from":"repo:<id>:rails-credentials|sops:…"]}…]' (owner-action; from: the owner grants a copy of a text value from another repo's store, quoted in it; secret sinks)]
+  secret post <qid> [--file NAME=path] [--json] [--from-sources [--grant <digest>]]   owner: post a question's secrets straight to their sinks; never logged (secret sinks lists them; --from-sources copies those named from another repo's store, after a typed yes or with the dashboard's --grant)
   ask --kind review --page <repo path> --ref <branch|sha> [--data <repo path>] [--result-schema <repo path>] [--allow-partial] --question q [--context c] [--class c] [--reasons r…] [--ticket id] [--blocks ids] [--re m-…]
                                   supervisor: an agent-drawn page for rows the owner decides; pins page, data and result schema to a commit and their sha256s
   review check <page.html> [--data d.json] [--result-schema s.json] [--json]   anyone: the static checks ask runs, with line numbers
