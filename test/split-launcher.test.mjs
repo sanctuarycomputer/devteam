@@ -34,6 +34,7 @@ process.on('exit', () => { fs.rmSync(tmp, { recursive: true, force: true }); });
 const sha = run('git', ['-C', root, 'rev-parse', 'HEAD']).stdout.trim();
 const HOME = path.join(tmp, 'home');
 fs.mkdirSync(HOME);
+const gitq = (cwd, ...a) => run('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { env: { ...env0, HOME } });
 const git = (cwd, ...a) => { const r = run('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { env: { ...env0, HOME } }); assert.equal(r.status, 0, `git ${a.join(' ')}: ${r.stderr}`); return r.stdout; };
 const DEPTH = path.join(tmp, 'depth.cjs');
 fs.writeFileSync(DEPTH, `const fs = require('fs');
@@ -182,10 +183,10 @@ test("L1e: the launcher's committedPin and pinUnreadable are the guard's, line f
 });
 
 test('L2a: a worktree\'s own pin, install and current are never read: main pinning nothing, main\'s cli.mjs runs', { skip }, () => {
-  pin(WT, '1.0.0');
-  install(WT, '1.0.0');
-  current(WT, folderOf('1.0.0'));
   try {
+    pin(WT, '1.0.0');
+    install(WT, '1.0.0');
+    current(WT, folderOf('1.0.0'));
     const a = help(WT);
     assert.match(a.out, /devteam-MAIN <command>/, 'main pins nothing: main\'s code, not the worktree\'s install');
     assert.deepEqual(a.trace, [`${S(WT, 'devteam.mjs')} -`, `${S(PROJ)} ${S(PROJ)}`]);
@@ -194,12 +195,12 @@ test('L2a: a worktree\'s own pin, install and current are never read: main pinni
 });
 
 test('L2b: main\'s layout-2 install runs from a worktree whose own .kit/current names another', { skip }, () => {
-  pin(PROJ, '1.0.0');
-  install(PROJ, '1.0.0');
-  current(PROJ, folderOf('1.0.0'));
-  fs.mkdirSync(kitOf(WT), { recursive: true });
-  current(WT, folderOf('0.9.0'));
   try {
+    pin(PROJ, '1.0.0');
+    install(PROJ, '1.0.0');
+    current(PROJ, folderOf('1.0.0'));
+    fs.mkdirSync(kitOf(WT), { recursive: true });
+    current(WT, folderOf('0.9.0'));
     withStub('noop', null, (env) => {
       const b = help(WT, env);
       assert.match(b.out, /devteam-INSTALL-1\.0\.0 <command>/, 'main\'s install ran');
@@ -211,8 +212,9 @@ test('L2b: main\'s layout-2 install runs from a worktree whose own .kit/current 
 
 test('L2c: main\'s cli.mjs carrying the marker is refused, and nothing runs', { skip }, () => {
   const cliFile = path.join(PROJ, SCRIPTS, 'cli.mjs'), was = fs.readFileSync(cliFile);
-  fs.writeFileSync(cliFile, LAUNCHER);
   try {
+    assert.ok(LAUNCHER, "the launcher's area is in the tree");
+    fs.writeFileSync(cliFile, LAUNCHER);
     const a = help(WT);
     assert.equal(a.status, 1, `exit 1: ${a.err}`);
     assert.match(a.err, /refused to run .*proj\/docs\/devteam\/scripts\/cli\.mjs: it carries the launcher's marker/);
@@ -222,11 +224,12 @@ test('L2c: main\'s cli.mjs carrying the marker is refused, and nothing runs', { 
 });
 
 test('L2d: an install\'s cli.mjs carrying the marker is refused, and no install is tried', { skip }, () => {
-  pin(PROJ, '1.0.0');
-  const target = install(PROJ, '1.0.0');
-  current(PROJ, folderOf('1.0.0'));
-  fs.writeFileSync(target, LAUNCHER);
   try {
+    assert.ok(LAUNCHER, "the launcher's area is in the tree");
+    pin(PROJ, '1.0.0');
+    const target = install(PROJ, '1.0.0');
+    current(PROJ, folderOf('1.0.0'));
+    fs.writeFileSync(target, LAUNCHER);
     withStub('ok', folderOf('1.0.0'), (env, calls) => {
       const b = help(WT, env);
       assert.equal(b.status, 1, `exit 1: ${b.err}`);
@@ -310,8 +313,8 @@ test('L4k: neither origin/<main_branch> nor <main_branch> resolves: exit 1, noth
   const f = path.join(DT(PROJ), 'project', 'settings.md');
   const was = fs.readFileSync(f, 'utf8');
   assert.match(was, /^```json devteam\n\{\n/m, 'settings has its block');
-  fs.writeFileSync(f, was.replace(/^```json devteam\n\{\n/m, (m) => `${m}  "main_branch": "nope",\n`));
   try {
+    fs.writeFileSync(f, was.replace(/^```json devteam\n\{\n/m, (m) => `${m}  "main_branch": "nope",\n`));
     const h = help(PROJ);
     assert.deepEqual(h.trace, [`${S(PROJ, 'devteam.mjs')} -`], 'the launcher alone');
     assert.equal(h.status, 1);
@@ -334,9 +337,9 @@ test("L4l: origin/<main_branch> is read first: origin/main pinning 1.0.0 while l
 });
 
 test('L4m: an install step that exits 2 (.kit switched, the hub refused) is checked again: current is now main\'s pin, so the install runs', { skip }, () => {
-  pin(PROJ, '1.0.0');
-  install(PROJ, '1.0.0');
   try {
+    pin(PROJ, '1.0.0');
+    install(PROJ, '1.0.0');
     withStub('switch2', folderOf('1.0.0'), (env, calls) => {
       const r = help(PROJ, env);
       assert.deepEqual(calls().map((c) => c.argv), [['package', 'install']]);
@@ -349,16 +352,16 @@ test('L4m: an install step that exits 2 (.kit switched, the hub refused) is chec
 
 test("L4n: a committed pin git can't read as a file (docs/devteam/package.json a folder at main) is refused, never taken for no pin", { skip }, () => {
   const p = path.join(DT(PROJ), 'package.json');
-  fs.mkdirSync(p);
-  fs.writeFileSync(path.join(p, 'x'), 'x\n');
-  git(PROJ, 'add', '--', 'docs/devteam/package.json');
-  git(PROJ, 'commit', '-qm', 'a folder for the pin');
   try {
+    fs.mkdirSync(p);
+    fs.writeFileSync(path.join(p, 'x'), 'x\n');
+    git(PROJ, 'add', '--', 'docs/devteam/package.json');
+    git(PROJ, 'commit', '-qm', 'a folder for the pin');
     const h = help(PROJ);
     assert.deepEqual(h.trace, [`${S(PROJ, 'devteam.mjs')} -`], 'the launcher alone');
     assert.equal(h.status, 1, h.err);
     assert.match(h.err, /can't read main's pin: main:docs\/devteam\/package\.json is not a file/);
-  } finally { git(PROJ, 'rm', '-rq', '--', 'docs/devteam/package.json'); git(PROJ, 'commit', '-qm', 'no folder'); fs.rmSync(p, { recursive: true, force: true }); }
+  } finally { if (gitq(PROJ, 'ls-files', '--', 'docs/devteam/package.json').stdout.trim()) { git(PROJ, 'rm', '-rq', '--', 'docs/devteam/package.json'); git(PROJ, 'commit', '-qm', 'no folder'); } fs.rmSync(p, { recursive: true, force: true }); }
 });
 
 // a copy of main's checkout (its files, not its history, no pin and no .kit) in a new repo: a fresh init on main,
@@ -406,15 +409,15 @@ test("L4p: main_branch is read from settings.md as committed (origin/HEAD's bran
   const f = path.join(DT(PROJ), 'project', 'settings.md');
   const was = fs.readFileSync(f, 'utf8');
   assert.match(was, /^```json devteam\n\{\n/m, 'settings has its block');
-  git(PROJ, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
-  git(PROJ, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
-  fs.writeFileSync(f, was.replace(/^```json devteam\n\{\n/m, (m) => `${m}  "main_branch": "nope",\n`));
   try {
+    git(PROJ, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+    git(PROJ, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
+    fs.writeFileSync(f, was.replace(/^```json devteam\n\{\n/m, (m) => `${m}  "main_branch": "nope",\n`));
     const h = help(PROJ);
     assert.doesNotMatch(h.err, /can't read main's pin/, 'the committed settings name main, so origin/main is read');
     assert.equal(h.status, 0, h.err);
     assert.deepEqual(h.trace, [`${S(PROJ, 'devteam.mjs')} -`, `${S(PROJ)} ${S(PROJ)}`], "main pins nothing there: main's cli.mjs");
-  } finally { fs.writeFileSync(f, was); git(PROJ, 'symbolic-ref', '--delete', 'refs/remotes/origin/HEAD'); git(PROJ, 'update-ref', '-d', 'refs/remotes/origin/main'); }
+  } finally { fs.writeFileSync(f, was); gitq(PROJ, 'symbolic-ref', '--delete', 'refs/remotes/origin/HEAD'); gitq(PROJ, 'update-ref', '-d', 'refs/remotes/origin/main'); }
 });
 
 test("L4q: a repo with no commit at all (a fresh init) has no pin: help runs main's cli.mjs, the layout-1 rule (d-20261201-163500836)", { skip }, () => {
@@ -441,15 +444,15 @@ test("L4s: a working main_branch the kit can't use (\"a b\") waits for the commi
   const f = path.join(DT(PROJ), 'project', 'settings.md');
   const was = fs.readFileSync(f, 'utf8');
   assert.match(was, /^```json devteam\n\{\n/m, 'settings has its block');
-  git(PROJ, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
-  git(PROJ, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
-  fs.writeFileSync(f, was.replace(/^```json devteam\n\{\n/m, (m) => `${m}  "main_branch": "a b",\n`));
   try {
+    git(PROJ, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+    git(PROJ, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
+    fs.writeFileSync(f, was.replace(/^```json devteam\n\{\n/m, (m) => `${m}  "main_branch": "a b",\n`));
     const h = help(PROJ);
     assert.doesNotMatch(h.err, /can't read main's pin/, 'the committed settings decide, as the kit');
     assert.equal(h.status, 0, h.err);
     assert.deepEqual(h.trace, [`${S(PROJ, 'devteam.mjs')} -`, `${S(PROJ)} ${S(PROJ)}`], "main pins nothing there: main's cli.mjs");
-  } finally { fs.writeFileSync(f, was); git(PROJ, 'symbolic-ref', '--delete', 'refs/remotes/origin/HEAD'); git(PROJ, 'update-ref', '-d', 'refs/remotes/origin/main'); }
+  } finally { fs.writeFileSync(f, was); gitq(PROJ, 'symbolic-ref', '--delete', 'refs/remotes/origin/HEAD'); gitq(PROJ, 'update-ref', '-d', 'refs/remotes/origin/main'); }
 });
 
 test("L4t: a git that fails reading HEAD (exit 128, not git's own exit 1 for no commit) is refused, never taken for no commit", { skip }, () => {
@@ -491,10 +494,10 @@ test('L4c: current missing, older or another version: main\'s cli.mjs package in
 });
 
 test('L4e: current naming main\'s pin but unverified is never run: the install is tried, and still unverified, nothing runs', { skip }, () => {
-  pin(PROJ, '1.0.0');
-  install(PROJ, '1.0.0', { verified: false });
-  current(PROJ, folderOf('1.0.0'));
   try {
+    pin(PROJ, '1.0.0');
+    install(PROJ, '1.0.0', { verified: false });
+    current(PROJ, folderOf('1.0.0'));
     withStub('ok', folderOf('1.0.0'), (env, calls) => {
       const r = help(PROJ, env);
       assert.equal(r.status, 1, `exit 1: ${r.err}`);
@@ -506,8 +509,8 @@ test('L4e: current naming main\'s pin but unverified is never run: the install i
 });
 
 test('L4f: a failed install exits non-zero, runs nothing, and names the version, the failure and the fix', { skip }, () => {
-  pin(PROJ, '1.0.0');
   try {
+    pin(PROJ, '1.0.0');
     withStub('fail', null, (env, calls) => {
       const r = help(WT, env);
       assert.equal(r.status, 1, `exit 1: ${r.err}`);
@@ -522,8 +525,8 @@ test('L4f: a failed install exits non-zero, runs nothing, and names the version,
 });
 
 test('L4g: the failed install\'s message names the break-glass fix, a git revert of R\'s sync', { skip }, () => {
-  pin(PROJ, '1.0.0');
   try {
+    pin(PROJ, '1.0.0');
     withStub('fail', null, (env) => {
       const r = help(PROJ, env);
       assert.match(r.err, /as break-glass, when the CLI can't run at all, revert R's sync on main with git/, 'the fix: break-glass');
@@ -532,8 +535,8 @@ test('L4g: the failed install\'s message names the break-glass fix, a git revert
 });
 
 test('L4h: an install that exits 0 but leaves no runnable current: exit 1, nothing runs', { skip }, () => {
-  pin(PROJ, '1.0.0');
   try {
+    pin(PROJ, '1.0.0');
     withStub('noop', null, (env) => {
       const r = help(PROJ, env);
       assert.match(r.err, /After the install, there is no install/, 'checked again after the install');
@@ -545,8 +548,8 @@ test('L4h: an install that exits 0 but leaves no runnable current: exit 1, nothi
 
 test('L5a: main pinning layout 1 or nothing, its devteam.mjs not a launcher (today\'s single file): that runs, with no marker', { skip }, () => {
   const f = path.join(PROJ, SCRIPTS, 'devteam.mjs'), was = fs.readFileSync(f);
-  fs.writeFileSync(f, '#!/usr/bin/env node\nconsole.log(\'devteam-SINGLE <command>\');\n');
   try {
+    fs.writeFileSync(f, '#!/usr/bin/env node\nconsole.log(\'devteam-SINGLE <command>\');\n');
     for (const layout of [null, 1]) {
       if (layout) pin(PROJ, '0.101.0', 1);
       try {
@@ -575,8 +578,8 @@ test('L5b: main pinning layout 1 or nothing, its devteam.mjs a launcher: main\'s
 });
 
 test('L5c: the cli.mjs main\'s launcher started never re-runs the launcher, where main pins layout 1', { skip }, () => {
-  pin(PROJ, '0.101.0', 1);
   try {
+    pin(PROJ, '0.101.0', 1);
     const r = help(WT);
     assert.deepEqual(r.trace, [`${S(WT, 'devteam.mjs')} -`, `${S(PROJ)} ${S(PROJ)}`], 'the launcher, then main\'s cli.mjs, and nothing after');
     assert.equal(r.status, 0, r.err);

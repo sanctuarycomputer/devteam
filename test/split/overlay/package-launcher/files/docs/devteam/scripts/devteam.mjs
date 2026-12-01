@@ -61,7 +61,7 @@ function run(target, launched) {
 // has settings.md. Returns { ref, pj, lk }, each file's text, or null where git
 // says it is missing there; { unborn } (no pin) when the repo has no commit at all (d-20261201-163500836); or
 // { branch, refs } when neither ref resolves; { bad } when a block or its main_branch can't be read; { ref, failed }
-// when git couldn't read the pin (it failed, timed out, or found no file there): never "no pin".
+// when git couldn't read the pin (it failed, timed out, or found something other than a file there): never "no pin".
 const committedPin = (kitMain, env) => {
   const root = path.dirname(path.dirname(kitMain));
   const git = (a, input) => spawnSync('git', a, { cwd: root, env, input, encoding: input === undefined ? 'utf8' : undefined, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'ignore'], maxBuffer: 64 << 20, timeout: 30000 });
