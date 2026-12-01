@@ -176,7 +176,8 @@ test('the panel and its button', { skip: SKIP, timeout: 300000 }, async (t) => {
     assert.equal(r.marks, 1, `${id}: one mark`);
     assert.ok(r.cls.split(' ').includes(cls), `${id}: .th-st.${cls} (${r.cls})`);
     assert.deepEqual([r.role, r.title, r.label], ['img', words, words], `${id}: the mark says ${words}`);
-    assert.deepEqual(r.parts, ['th-st', 'th-s', 'th-tm', 'th-w'], `${id}: no third line`);
+    // (kit-713: the feed's row may end in its one line, .th-last: the supervisor's last words or the ask; no subject line of its own)
+    assert.deepEqual(r.parts.filter((c) => c !== 'th-last'), ['th-st', 'th-s', 'th-tm', 'th-w'], `${id}: no third line`);
   }
   assert.ok(Number(rows[A].w) >= 600, `your move: a bold headline (${rows[A].w})`);
   assert.ok(Number(rows[B].w) < 600, `waiting: a regular headline (${rows[B].w})`);
@@ -564,7 +565,7 @@ test('the counts as threads move', { skip: SKIP, timeout: 300000 }, async (t) =>
   assert.equal(await p.ev("document.querySelector('.pagebar .tt').getAttribute('title')"), '3 waiting on the supervisor');
   // none open: no thread count
   for (const id of [Y1, Y2, W]) F.owner(['thread', 'resolve', id]);
-  await soon("!document.querySelector('.pagebar .tt .n.th') && [...document.querySelectorAll('#th-pane .empty')].some((e) => e.textContent === 'None')", 'no thread count, the empty line: None (kit-95)');
+  await soon("!document.querySelector('.pagebar .tt .n.th') && (() => { const e = document.getElementById('qt-none'); return !!e && !e.hidden && e.textContent === 'None'; })()", 'no thread count, the empty line: None (kit-95; kit-713: #qt-none)');
   await p.click('#th-close');
   await soon("!document.body.classList.contains('threads-open')", 'closed');
 });
@@ -748,14 +749,14 @@ test('reload and Back', { skip: SKIP, timeout: 600000 }, async (t) => {
   await p.ev('history.back()');
   await soon(`location.hash === '#overview?th=threads' && !!${ROW(A)} && ${CARD}.hidden`, 'Back: the list');
 
-  // bad values dropped; t without th for an in-panel thread gets th=open
+  // bad values dropped; t without th for an in-panel thread gets th=inbox (kit-713: was th=open)
   await soon(AT_REST, 'the panel at rest');
   await p.click('#th-close');
   await soon(`!${IS_OPEN} && ${STORE} === null && ${PANEL_SHUT}`, 'closed, at rest');
   await p.ev("location.hash = '#overview?th=bogus&t=BAD!'; void 0");
   await soon(`location.hash === '#overview' && !${IS_OPEN} && history.state?.page === '#overview'`, 'dropped: #overview, closed');
   await p.ev(`location.hash = '#overview?t=${A}'; void 0`);
-  await soon(`location.hash === '#overview?th=open&t=${A}' && ${IN_PANEL(A)} && history.state?.page === '#overview?th=open&t=${A}'`, 'th=open added, A in the panel');
+  await soon(`location.hash === '#overview?th=inbox&t=${A}' && ${IN_PANEL(A)} && history.state?.page === '#overview?th=inbox&t=${A}'`, 'th=inbox added, A in the panel');
 
   // Review Focus 3: a remembered t the threads don't have: the list, t dropped
   await soon(AT_REST, 'the panel at rest');
