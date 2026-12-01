@@ -37,6 +37,14 @@ export const recData = () => { const r = typeof shell.DATA === 'undefined' ? nul
 export const recList = (k: Loose) => { const v = recData()?.[k]; return Array.isArray(v) ? v.filter((x: Loose) => x && typeof x === 'object') : []; };
 // a job's row in upkeep.recurring.entries, by name: what Next, Fails in a row, the held state and the signals are read from
 export const recRow = (name: Loose) => recList('entries').find((e: Loose) => e.name === name) ?? null;
+// a built-in duty's Next: when it is due (next_due, else the older next_at), and a badge once it is due or
+// overdue, so a duty nothing forces still shows how late it is in Upkeep's Built in table
+export const recBuiltinNext = (b: Loose) => {
+  const at = b.next_due ?? b.next_at;
+  const n = Number(b.overdue_days);
+  const badge = b.state === 'overdue' && Number.isFinite(n) ? ` <span class="badge high">overdue ${n} day${n === 1 ? '' : 's'}</span>` : b.state === 'due' ? ' <span class="badge medium">due</span>' : '';
+  return `${esc(at ? when(at) : '')}${badge}`;
+};
 export const recResult = (st: Loose) => { const [w, tone] = recWord(REC_RESULT, st) ?? [String(st ?? ''), '']; return `<span class="badge${tone ? ` ${tone}` : ''}">${esc(w)}</span>`; };
 // Next: a chore waits while Upkeep is drained or parked (its row's state is held); a check never waits
 export const recNext = (row: Loose) => (!row ? '' : row.kind === 'chore' && row.state === 'held' ? 'waits for Upkeep' : row.next_at ? when(row.next_at) : '');
@@ -97,8 +105,8 @@ export const GOAL_PEEK_SECTIONS: Record<string, (g: Loose, c: Loose) => string> 
     if (!bs.length) return '';
     recBind();
     return gpCard('builtin', psect('Built in', pageTable('upkeep:builtin', ['Job', 'Every', 'Last', 'Next'], bs.map((b: Loose) => ({
-      cells: [esc(recWord(peekKindsState.REC_BUILTIN, b.name) ?? b.name), esc(recEvery({ every: b.every }, true)), esc(b.last_at ? when(b.last_at) : ''), esc(b.next_at ? when(b.next_at) : '')],
-      sort: [undefined, undefined, b.last_at ?? null, b.next_at ?? null],
+      cells: [esc(recWord(peekKindsState.REC_BUILTIN, b.name) ?? b.name), esc(recEvery({ every: b.every }, true)), esc(b.last_at ? when(b.last_at) : ''), recBuiltinNext(b)],
+      sort: [undefined, undefined, b.last_at ?? null, b.next_due ?? b.next_at ?? null],
       open: `builtin/${encodeURIComponent(b.name)}`,
     })))));
   },
@@ -220,6 +228,6 @@ export function openBuiltin(name: Loose) {
   showDrawer(`<h2 id="drawer-title">${esc(recWord(peekKindsState.REC_BUILTIN, b.name) ?? b.name)}</h2>
     ${attrs({ id: `builtin.${name}`, idTip: 'The kit’s own name for it.', noRecord: true, kind: 'builtin', front: front.map((r: Loose) => [r[0], r, true]), computed: [
       ['Last', esc(b.last_at ? when(b.last_at) : '')],
-      ['Next', esc(b.next_at ? when(b.next_at) : ''), 'When it next comes due.'],
+      ['Next', recBuiltinNext(b), 'When it next comes due.'],
     ] })}`);
 }
