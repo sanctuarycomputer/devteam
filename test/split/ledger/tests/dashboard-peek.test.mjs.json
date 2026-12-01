@@ -1,6 +1,6 @@
 {
   "file": "test/dashboard-peek.test.mjs",
-  "ticket": "kit-1103-apps-compound-box",
-  "sha256": "a5e05c5ab0b4fc5bfd7505be67770d71f9ed241f1bcf06fca076592491355ab5",
+  "ticket": "kit-1007-dashboard-e2e",
+  "sha256": "8c831c967968fdb65c140832d017f920b67d03a547ea4b41c3118deaf355b827",
   "source_sha256": "0ecec3ff9ce2647cd6f880a997db56a3c0c318842b77123c832a9c53f9601c8f"
 }

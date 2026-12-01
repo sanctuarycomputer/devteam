@@ -235,17 +235,76 @@ export function differing({ source, tree, checks = [] }) {
   }
   return out;
 }
-const PAGE_NAME = /\b(index|hub|canvas|browser)\.html\b/;
+// A file reads an old page when, outside its comments, a read call's argument names the page as a path
+// (spec §6): a string or template literal ending `dashboard/<page>.html`, a template literal ending
+// `dashboard/${…}`, or `path.join(…, 'dashboard', '<page>.html')`, with no `apps/` before `dashboard`.
+// A page named in a comment, in data or in a writeFileSync is not a read. Neither is a read through a
+// folder constant (`path.join(DASH, f)`): none of today's unported files reads that way (plan-1 F15).
+// The callees are fs's and the tests' own read helpers (`read` is the name they give theirs).
+const PAGE = '(?:index|hub|canvas|browser)\\.html';
+const READ_CALL = /(?<![\w$])(?:readFileSync|readFile|cliReadAsync|cliRead|fetch|read)\s*\(/g;
+const PAGE_LITERAL = new RegExp(`(?<![\\w-])(?<!apps/)dashboard/(?:${PAGE}|\\$\\{[^}]*\\})$`);
+const PAGE_JOIN = new RegExp(`(?<!['"\`]apps['"\`]\\s*,\\s*)['"\`]dashboard['"\`]\\s*,\\s*['"\`]${PAGE}['"\`]`);
+// the text with each comment blanked; strings, templates and regex literals kept as they are. With
+// mask, their insides are blanked too (same length), so a read call written inside a string isn't found.
+export function stripComments(text, { mask = false } = {}) {
+  let out = '', i = 0, prev = '';
+  const n = text.length;
+  while (i < n) {
+    const c = text[i], d = text[i + 1];
+    if (c === '/' && d === '/') { while (i < n && text[i] !== '\n') i++; continue; }
+    if (c === '/' && d === '*') { const e = text.indexOf('*/', i + 2); const end = e < 0 ? n : e + 2; out += text.slice(i, end).replace(/[^\n]/g, ' '); i = end; continue; }
+    if (c === '"' || c === "'" || c === '`' || (c === '/' && /[(,=:[!&|?{};+\-*%<>~^]|^$|\breturn$|\btypeof$/.test(prev))) {
+      let j = i + 1, cls = false;
+      while (j < n) {
+        const e = text[j];
+        if (e === '\\') { j += 2; continue; }
+        if (c === '/') { if (e === '[') cls = true; else if (e === ']') cls = false; else if (e === '/' && !cls) break; else if (e === '\n') break; }
+        else if (e === c) break;
+        else if (c !== '`' && e === '\n') break;
+        j++;
+      }
+      const lit = text.slice(i, j + 1);
+      out += mask ? c + lit.slice(1, -1).replace(/[^\n]/g, ' ') + lit.slice(-1) : lit;
+      i = j + 1; prev = 'x'; continue;
+    }
+    out += c; i++;
+    if (!/\s/.test(c)) prev = /[\w$]/.test(c) ? (/[\w$]/.test(prev.slice(-1)) ? prev + c : c).slice(-6) : c;
+  }
+  return out;
+}
+// the argument text of the call whose "(" is at open: up to its matching ")", strings skipped
+function callArgs(text, open) {
+  let depth = 0;
+  for (let j = open; j < text.length; j++) {
+    const c = text[j];
+    if (c === '"' || c === "'" || c === '`') { j++; while (j < text.length && text[j] !== c) { if (text[j] === '\\') j++; j++; } continue; }
+    if (c === '(') depth++;
+    else if (c === ')' && --depth === 0) return text.slice(open + 1, j);
+  }
+  return text.slice(open + 1);
+}
+// (Not counted: a read call written inside a template literal's ${…}, since the masking blanks the whole literal;
+// no test reads a page that way, kit-1007 task-1 F1.)
+export function readsOldPage(text) {
+  const code = stripComments(text), masked = stripComments(text, { mask: true });
+  for (const m of masked.matchAll(READ_CALL)) {
+    const args = callArgs(code, m.index + m[0].length - 1);
+    if (PAGE_JOIN.test(args)) return true;
+    for (const l of args.matchAll(/(['"`])((?:\\.|(?!\1)[^\\])*)\1/g)) if (PAGE_LITERAL.test(l[2])) return true;
+  }
+  return false;
+}
 export function unportedVm({ source, tree }) {
   const dir = path.join(source, 'test');
   if (!fs.existsSync(dir)) return [];
   return fs.readdirSync(dir).filter((f) => f.endsWith('.test.mjs')).sort().map((f) => `test/${f}`).filter((f) => {
     const a = fs.readFileSync(path.join(source, f), 'utf8');
-    if (!/\bnode:vm\b/.test(a) || !PAGE_NAME.test(a)) return false;
+    if (!/\bnode:vm\b/.test(a) || !readsOldPage(a)) return false;
     const b = path.join(tree, f);
     if (!fs.existsSync(b)) return false;
     const c = fs.readFileSync(b, 'utf8');
-    return /\bnode:vm\b/.test(c) && PAGE_NAME.test(c);
+    return /\bnode:vm\b/.test(c) && readsOldPage(c);
   });
 }
 
