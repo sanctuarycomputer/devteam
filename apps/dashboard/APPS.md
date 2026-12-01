@@ -554,6 +554,8 @@ The thread view (index.html at 8ea96ace). Its 18 functions other views call:
 
 kit-1103: `askSet` is also a window global, a carry-over (test/artifact-notes-viewer.test.mjs A28 wraps it), called through `window` by threads-panel; and thread exports `sendKey` for viewer. Two globals already registered are now called through `window` too, as index.html calls them by name, so a test's wrap sees the call (design-change 3, a-20261130-191806213): `tsPost` by viewer's stepper (views/viewer/notes; the artifact-notes-viewer fixture wraps it, A4, A5, A8e, A12b) and `tlRefresh` by thread's refusal restore (A12 wraps it).
 
+kit-1113: `tlProposal` and `tlTyping` (index.html's qt-bar and qt-stream regions, kit-714; `views/thread/bar.ts`) are also window globals, carry-overs registered by thread's client (test/thread-bar.test.mjs:311 calls `tlProposal` in the page, :330 reads `typeof tlTyping`). bar.ts's two listeners run from `bootThreadBar()`, which `bootThread()` runs last.
+
 ### `apps/dashboard/src/views/threads-core/index.tsx`
 
 The threads-core view (index.html at 8ea96ace). Its 22 functions other views call:
@@ -632,6 +634,8 @@ The threads-panel view (index.html at 8ea96ace). Its 47 functions other views ca
 - `tlVisible`: line 10304; called by thread
 - `tsPins`: line 10486; called by attachments, thread, viewer
 - `tsWatch`: line 10473; called by thread
+
+kit-1110: `panelCounts` and `panelPair` (index.html's qt-tabs region, kit-712) and `thDraw` and `panelFilter` are also window globals, carry-overs registered by threads-panel's client (test/panel-tabs.test.mjs:206 and :221 call the first two in the page, :129 calls `thDraw`; test/dashboard-inbox-panel.test.mjs:439 calls `panelFilter`). The same client defines `TH_TITLES` (thread's state value) on window as a getter over `threadState.TH_TITLES`, a kit-1110 carry-over too (test/dashboard-threads-sidebar.test.mjs:155 reads it in the page). And data's client defines `HERE` (data's state value, the page's `let`) on window as a getter and setter over `dataState.HERE`, a kit-1110 carry-over (test/dashboard-tab-bars.test.mjs:210 reads it in the page).
 
 ### `apps/dashboard/src/views/viewer/index.tsx`
 

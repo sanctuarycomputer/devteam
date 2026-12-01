@@ -11,8 +11,10 @@ export const threadState = {
   ASK_ARM_MS: 1000,
   // index.html:11170
   TH: { th: null as Loose, t: null as Loose, tabs: null as Loose, pane: null as Loose, focus: null as Loose, focusRow: null as Loose, opened: null as Loose, adopt: null as Loose, ask: null as Loose, front: false },
-  // index.html:11171
-  TH_LISTS: ['open', 'resolved', 'inbox', 'supervisor', 'shell'],
+  // index.html:11574 (kit-712)
+  // the panel's th values (dashboard-shell@4): the Inbox filter's four, the terminal's two, and open, read as threads
+  // (an old link or a remembered panel carries it, and the card openers still write it)
+  TH_LISTS: ['open', 'resolved', 'inbox', 'questions', 'threads', 'supervisor', 'shell'],
   // index.html:11172
   TH_TITLES: { supervisor: "The supervisor's own terminal", shell: "A shell at the project's root, in its own window" },
 };

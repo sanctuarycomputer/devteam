@@ -1,6 +1,7 @@
 {
   "file": "test/hub-overview.test.mjs",
-  "ticket": "kit-1009-hub-overview",
-  "sha256": "f6be51e36d5e01387eae602d55750f277f6d90f9db42dab5eb3550640cad3066",
-  "source_sha256": "b2ed057093b3ce5838e44d60dd6a6b53bccf76ab6c396bdfe0a9424d623235ef"
+  "ticket": "kit-1110-apps-port-three-commits",
+  "sha256": "3d6fde2a03a85ac4c53d2d65e0c7936d74013083ff9eff0ce229af14286e8105",
+  "source_sha256": "5bb79d7ccd3359ad4ad6cac2f9cc4a671c7eda51661156515275125f61f61ed4",
+  "note": "kit-1110: kit-721's six lines (090b7127): Ctrl+Enter in the composer, [data-cb-clip] among the hub's writes."
 }

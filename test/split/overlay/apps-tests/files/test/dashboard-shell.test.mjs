@@ -654,7 +654,6 @@ test('@2 p of an unknown kind, or an artifact with a bad slug, is dropped', () =
 test('@2 i is kept only with th=inbox', () => {
   assert.deepEqual(plain2(S.parseHead('#board?th=open&i=q-1', R)), { page: 'board', state: { th: 'open' } });
   assert.deepEqual(plain2(S.parseHead('#board?i=q-1', R)), { page: 'board', state: {} });
-  assert.deepEqual(plain2(S.parseHead('#board?th=inbox&i=q-1', R)), { page: 'board', state: { th: 'inbox', i: 'q-1' } });
 });
 
 test("@2 an artifact's version: tree/<id> only with 40 or 64 lower-case hex, anything else but main and wt/<w> is main", () => {
@@ -959,4 +958,18 @@ test('the hub frame: hub-base on every load, the hub follows hub-route from its 
   await until(async () => (await p.ev("window.__log.filter((e) => e.why === 'load').length")) === 1 && (await p.ev("document.getElementById('f').contentWindow.location.hash")) === '#same', 'a same-origin hub has framed the dashboard fake and sent its base');
   await new Promise((r) => setTimeout(r, 300));
   assert.equal(await p.ev("document.getElementById('f').contentWindow.__bases.length"), 0, 'the dashboard fake keeps no hub-base from its own origin');
+});
+
+test('shell.md says @4 (kit-712): the side panel has two tabs, Inbox and Terminal, and th names the filter and the terminal', () => {
+  assert.match(SHELL_MD, /^Contract `dashboard-shell@4`\./m, 'shell.md is headed dashboard-shell@4');
+  assert.match(SHELL_MD, /^- \*\*@4\*\* \(`kit-712`\): /m, 'a @4 line in its History');
+  const body = SHELL_MD.split(/^## History$/m)[0];
+  for (const n of ['two tabs, Inbox and Terminal', '`inbox`, `questions`, `threads`, `resolved`, `supervisor`, `shell`', '`open` is read as `threads`', 'kept only with `th=inbox` or `th=questions`', 'its chat `t=<thread id>`', "an old `i` link opens the question's view", 'Each change of `th` is a history entry', 'The Inbox filter is a segmented control', "a `tabBar` of `size: 'sub'`"]) assert.ok(body.includes(n), `shell.md says ${n}`);
+});
+
+test('@4 i is kept with th=inbox or th=questions, and dropped with any other th', () => {
+  assert.deepEqual(plain2(S.parseHead('#board?th=questions&i=q-1', R)), { page: 'board', state: { th: 'questions', i: 'q-1' } });
+  assert.deepEqual(plain2(S.parseHead('#board?th=inbox&i=q-1', R)), { page: 'board', state: { th: 'inbox', i: 'q-1' } });
+  for (const th of ['threads', 'open', 'resolved', 'supervisor', 'shell']) assert.deepEqual(plain2(S.parseHead(`#board?th=${th}&i=q-1`, R)), { page: 'board', state: { th } }, th);
+  assert.equal(S.headFor(S.parseHead('#overview?th=questions&i=q-1', R)), '#overview?th=questions&i=q-1', 'it round-trips');
 });

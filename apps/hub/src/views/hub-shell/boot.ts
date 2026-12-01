@@ -208,7 +208,7 @@ export async function draw() {
 // bar, after the tabs (the hub shows no person's name), the mock's line sits under it on every tab, and a capturing
 // listener stops a press on the hub's writes with the toast (oaToast's node). The gateway refuses those
 // writes anyway; this is so nobody presses and waits. Anything else is left alone.
-const HUB_WRITES = ".fleet-switch [data-fleet], [data-tl-send], #tl-c-text, [data-tl-start], [data-tl-end], [data-tl-reopen], #view-notify";
+const HUB_WRITES = ".fleet-switch [data-fleet], [data-tl-send], #tl-c-text, [data-cb-clip], [data-tl-start], [data-tl-end], [data-tl-reopen], #view-notify";
 let viewToastAt = 0;
 function viewStop(e: Event) {
   if (!document.body.classList.contains('view-only')) return;
@@ -325,8 +325,10 @@ export function bootHub() {
       clearTimeout(hide);
       hide = setTimeout(() => { hint.hidden = true; }, 1500);
     };
-    window.addEventListener('dragover', (e) => { e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = 'none'; say(); });
-    window.addEventListener('drop', (e) => { e.preventDefault(); say(); });
+    // the thread card's box takes files (hub-compound-box): its own listeners have them
+    const dropOnBox = (e: Loose) => !!e.target?.closest?.('#tl-card .cbox[data-drop]');
+    window.addEventListener('dragover', (e) => { if (dropOnBox(e)) return; e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = 'none'; say(); });
+    window.addEventListener('drop', (e) => { if (dropOnBox(e)) return; e.preventDefault(); say(); });
   }
   // 7. The Overview's tab: after the box's Terminal, before the projects.
   const ovTab = document.createElement('button');
