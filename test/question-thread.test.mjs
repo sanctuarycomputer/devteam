@@ -322,6 +322,18 @@ test('question view sends what it shows: the same POST /api/answer body as kit-1
     await soon(`(document.getElementById('e-p-${fx.qA}')?.textContent ?? '') !== ''`, "the refusal on the peek copy's error line");
     assert.equal(await p.ev(`document.getElementById('e-${fx.qA}')?.textContent ?? ''`), '', "the Inbox copy's error line stays empty");
   });
+  // two copies open at once: a pick on the peek is the pick both copies draw (Review focus 3)
+  await t.test('B8 a pick on the side peek\'s copy is checked on the Inbox copy after a redraw', async () => {
+    await fresh(P, fx.qA);
+    await p.ev(`location.hash = '#q/${fx.qA}'; void 0`);
+    await soon(`!!document.querySelector('#drawer-body [id="p-q-${fx.qA}"] input[data-pick][value="Mollie"]')`, "qA's peek copy");
+    await p.ev(`document.querySelector('#p-q-${fx.qA} input[data-pick][value="Mollie"]').click(); void 0`);
+    await soon(`document.querySelector('#p-q-${fx.qA} input[data-pick][value="Mollie"]')?.checked === true`, 'Mollie picked on the peek copy');
+    // both copies drawn again from the page's data, as a poll does
+    await p.ev('load({ force: true })');
+    if (RECORD) return;
+    assert.equal(await p.ev(`document.querySelector('#q-${fx.qA} input[data-pick][value="Mollie"]')?.checked ?? null`), true, 'Mollie checked on the Inbox copy');
+  });
 });
 
 test('question view kinds: each kind\'s own controls in the pinned bottom, posting what they post at main', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 300000 }, async (t) => {

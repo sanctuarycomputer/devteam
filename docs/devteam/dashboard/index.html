@@ -3607,6 +3607,9 @@ function questionCard(q, o, reasonText, copy = false) {
   const kindCls = q.kind === 'one-way-door' ? 'door' : q.kind === 'trust' ? 'trust' : '';
   const why = q.why_asked?.reasons?.length ? `Why you: ${q.why_asked.reasons.map((r) => esc(reasonText[r] || r)).join('; ')}.` : '';
   const goalAsk = q.kind === 'goal-approval';
+  // the recommended choice preselected, in picks too, so every copy draws it checked and Answer alone sends it
+  // (kit-715); never an owner-action's, and nothing when no choice is recommended
+  if (picks[q.id] === undefined && q.kind !== 'owner-action') { const rec = choicesOf(q).find((c) => c.rec); if (rec) picks[q.id] = rec.label; }
   // A question's view (kit-715): its context (.qv-ctx), the slot its own thread is drawn in (.qv-chat-slot), then
   // its whole answer (qAnswer, qt-question), all inside the one [data-qcard] card
   return `
@@ -13616,8 +13619,11 @@ document.addEventListener('click', async (ev) => {
     const id = btn.dataset.answer;
     const { card, errId } = qcardOf(btn);
     const note = (card?.querySelector('textarea[data-q]')?.value ?? '').trim();
-    // "Something else" is no pick: the words alone
-    const picked = picks[id] && picks[id] !== '__other' ? picks[id] : '';
+    // what is sent is the radio shown: this card's checked radio, none when none is checked; only a card with no
+    // radios reads the page's memory of the pick. "Something else" is no pick: the words alone
+    const radios = card?.querySelectorAll('input[data-pick]') ?? [];
+    const shown = radios.length ? ([...radios].find((r) => r.checked)?.value ?? '') : (picks[id] ?? '');
+    const picked = shown && shown !== '__other' ? shown : '';
     const answer = picked ? (note ? `${picked} — ${note}` : picked) : note;
     const err = $(`e-${errId}`);
     // the files dropped into the note go with it, or alone; none while one is uploading or refused
