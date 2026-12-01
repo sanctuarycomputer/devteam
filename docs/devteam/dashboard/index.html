@@ -10907,6 +10907,8 @@ function tlCardBody(t) {
   const live = !!t && t.status === 'open' && !!tlProposal(t);
   const bar = tlEl('tl-c-bar');
   if (t && TL.barEl !== bar) { TL.barEl = bar; TL.barSide = live ? 'resolve' : 'reply'; }
+  // the resolve side ends with the thread: reopened in the same card, it shows the reply box (final-1 F1)
+  if (t && t.status !== 'open') TL.barSide = 'reply';
   const res = !!t && t.status === 'open' && (TL.resolving || TL.barSide === 'resolve');
   // the resolve side, redrawn only when it changes, so a half-typed outcome stays
   const rk = !res ? '' : `form:${t.id}:${live ? tlProposal(t).at : ''}:${t.questions.filter((q) => q.status === 'open').length}`;

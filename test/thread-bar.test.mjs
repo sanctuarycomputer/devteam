@@ -301,6 +301,12 @@ test('thread bar: the chat scrolls above a bar pinned to the panel foot; Resolve
     F.owner(['thread', 'resolve', X.PX, '--outcome', 'Closed in the terminal']);
     await P.soon(`TL.threads.find((x) => x.id === ${J(X.PX)})?.status === 'resolved'`, 'resolved, read');
     await P.soon(`${SIDE} === 'reply' && /Resolved: Closed in the terminal/.test(document.getElementById('tl-c-state').textContent) && !!document.querySelector(${J(`${BAR} [data-tl-reopen]`)})`, 'the side gone; Resolved and Reopen in the bar');
+    // the owner writes, which reopens it (final-1 F1): the reply side stays, the resolve side ended with the thread
+    await P.type('#tl-c-text', 'Opening it again');
+    await P.p.click(`${BAR} [data-tl-send]`);
+    await P.soon(`TL.threads.find((x) => x.id === ${J(X.PX)})?.status === 'open'`, 'reopened by the turn, read');
+    await P.p.ev(FRAMES);
+    assert.equal(await P.p.ev(SIDE), 'reply', 'reopened by a turn: the reply side, not an empty resolve form');
     // an artifact note's mark to check is never the bar's proposal (it has its own block and Resolve, kit-145)
     assert.deepEqual(await P.p.ev(`[tlProposal({ ready: { outcome: 'x', at: 'a' }, check: 'ready', subject: { kind: 'artifact' } }), tlProposal({ ready: { outcome: 'x', at: 'a' }, subject: { kind: 'item' } })?.outcome]`), [null, 'x'], "an artifact note's check is no proposal");
   });
