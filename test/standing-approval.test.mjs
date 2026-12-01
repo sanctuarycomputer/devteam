@@ -11,48 +11,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { threadsFixture, write, review, until } from './lib/kit.mjs';
+import { write, until } from './lib/kit.mjs';
+import { setup, TDIR, finding, NO_PANE } from './lib/standing-fixture.mjs';
 import { startWait } from './lib/wait-trace.mjs';
-
-const TDIR = (wt, id) => path.join(wt, 'docs/devteam/project/tickets', id);
-const PLAN = '# plan\n\n## TL;DR\n\n- add the page and its test\n\n## Tasks\n\n- T1 page\n';
-const finding = (sev, disp) => `| F1 | ${sev} | spec §2 | spec.md | defect: the edge is missing | ${disp} |\n`;
-const NO_PANE = 'no-such-session:0';
-// the spec and plan reviewer's word that it found no one-way door the ticket doesn't list (quality.md §3)
-const DOORS = "- One-way doors: none beyond the ticket's\n\n";
-
-function setup(name) {
-  const F = threadsFixture(name);
-  F.sup(['feature', 'add', 'stand', '--json', JSON.stringify({ title: 'Stand', goals: [F.goal], stories: [{ id: 'ST-S1', text: 'approvals stand', release: 'v1.0.0' }] })]);
-  const add = (id, extra = {}) => F.sup(['ticket', 'add', id, '--json', JSON.stringify({ title: id, feature: 'stand', component: 'web', kind: 'build', size: 'S', risk: 'normal', serves: ['ST-S1'], depends_on: [], touches: [`src/${id}/**`], done_when: ['its test passes in CI'], ...extra })]);
-  // a ticket's branch in its own worktree, and a commit there
-  const branch = (id) => { const wt = path.join(F.base, `wt-${id}`); F.g(['worktree', 'add', '-q', '-b', `ticket/${id}`, wt, 'origin/main'], F.old); return wt; };
-  const commit = (wt, msg) => { F.g(['add', '-A'], wt); F.g(['commit', '-qm', msg], wt); return F.g(['rev-parse', 'HEAD'], wt); };
-  // a review record of a stage at a commit: its findings (body), its verdict, lines above the verdict (extra)
-  const record = (id, wt, stage, at, { pass = 1, body = '', reviewer = 'reviewer-a', verdict = 'APPROVE', extra = '', doors = DOORS } = {}) => {
-    const text = review(reviewer, at).replace('|---|---|---|---|---|---|\n', `|---|---|---|---|---|---|\n${body}`).replace('Verdict: APPROVE', `${doors}${extra}Verdict: ${verdict}`);
-    write(path.join(TDIR(wt, id), `reviews/${stage}-${pass}.md`), text);
-    commit(wt, `${id}: ${stage} review ${pass}`);
-  };
-  // the spec (or plan) written and committed, then its review at that commit (none: no review)
-  const reviewed = (id, wt, stage, { text = stage === 'plan' ? PLAN : `# spec\n\n${id}\n`, none = false, ...how } = {}) => {
-    write(path.join(TDIR(wt, id), `${stage}.md`), text);
-    const at = commit(wt, `${id}: ${stage}`);
-    if (!none) record(id, wt, stage, at, how);
-    return at;
-  };
-  // a wait is running (it marks run/standing-wait with its live pid each cycle; this test's own pid
-  // stands in), so send may leave a request to it
-  const waitRan = () => write(path.join(F.old, 'docs/devteam/run/standing-wait'), `${process.pid}\n`);
-  // the worker's send, as its own process makes it: what it printed, and the message id
-  const send = (id, text, kind = 'review-request', pane = NO_PANE, { wait = true } = {}) => { if (wait) waitRan(); const r = F.run(F.old, ['send', 'supervisor', text, '--kind', kind], { DEVTEAM_TICKET: id, DEVTEAM_SUPERVISOR: pane }); assert.equal(r.status, 0, r.err); return { id: r.out.trim(), err: r.err, why: r.err.match(/not the standing approval's: (.*)$/m)?.[1] ?? null }; };
-  const ask = (id, pane = NO_PANE) => send(id, `${id}: reviewed, please approve`, 'review-request', pane).id;
-  const sweep = (env = {}) => JSON.parse(F.sup(['standing-approvals', '--json'], env));
-  const acts = (id, cls) => JSON.parse(F.sup(['log', '--type', 'act', '--json'])).filter((a) => a.class === cls && (a.refs ?? [])[0] === id);
-  const open = () => JSON.parse(F.sup(['messages', '--open', '--to', 'supervisor', '--json']));
-  const stamp = () => { const at = new Date(Date.now() - 60000).toISOString(); return `${at.slice(0, 10).replace(/-/g, '')}-${at.slice(11, 23).replace(/[:.]/g, '')}`; };
-  return { F, add, branch, commit, record, reviewed, send, ask, sweep, acts, open, stamp, waitRan };
-}
 
 test('a risk normal ticket: the kit logs approve-spec, then approve-plan, as the standing approval, once each', () => {
   const S = setup('standing-normal');
@@ -121,10 +82,6 @@ test('each guard leaves the request for the supervisor, and one failed check lea
   const S = setup('standing-left');
   try {
     const door = '- Goal-level door: q-20260101-000000000-supervisor covers this plan\n\n';
-    // a spec record written by hand (its findings part given), at the spec's commit
-    const own = (findings) => (id, wt) => { const at = S.F.g(['rev-parse', 'HEAD'], wt); write(path.join(TDIR(wt, id), 'reviews/spec-1.md'), `- Reviewer: reviewer-a\n\n${DOORS}${findings}\nVerdict: APPROVE ${at}\n`); S.commit(wt, `${id}: spec review`); };
-    // a clean second pass after the first
-    const again = (id, wt) => S.record(id, wt, 'spec', S.F.g(['rev-parse', 'HEAD'], wt), { pass: 2, reviewer: 'reviewer-b' });
     // [ticket, ticket fields, its spec review, what it asks first (setup), why it is left]
     const cases = [
       ['web-11-high', { risk: 'high' }, {}, null, /risk high/],
@@ -146,31 +103,15 @@ test('each guard leaves the request for the supervisor, and one failed check lea
       ['web-25-blocked', {}, {}, (id) => S.send(id, 'blocked on the vendor key', 'blocked'), /its blocked message m-\S+ is open/],
       ['web-26-asked', {}, {}, (id) => S.F.sup(['ask', '--question', 'Should the page ship before the billing page?', '--ticket', id, '--recommendation', 'yes']), /the owner's question q-\S+ about it is open/],
       ['web-27-dies', {}, {}, null, /the check failed: the check died \(test, web-27-dies\)/],
-      ['web-31-self', {}, { reviewer: 'web-31-self' }, null, /reviewer is the ticket itself/],
-      ['web-36-odd-id', {}, { body: '| F-1 | Important | spec §2 | spec.md | defect: the edge is missing | |\n' }, null, /spec-1\.md is not in the kit's review format \(quality\.md §3\): it has a findings row the kit can't read \(id F-1, line \d+\)/],
-      // an earlier pass's dissent under an id the parser can't read, then a clean pass: still unread, so the supervisor's
-      ['web-37-earlier-odd', {}, { verdict: 'CHANGES', body: '| F-1 | Critical | spec §2 | spec.md | defect: the edge is missing | wrong |\n' }, (id, wt) => S.record(id, wt, 'spec', S.F.g(['rev-parse', 'HEAD'], wt), { pass: 2, reviewer: 'reviewer-b' }), /spec-1\.md is not in the kit's review format .*: it has a findings row the kit can't read \(id F-1, line \d+\)/],
-      // a table with no Disposition column and a bold id
-      ['web-38-no-disposition', {}, { none: true }, own('| Id | Severity | Finding |\n|---|---|---|\n| **F1** | Critical | defect: the edge is missing |\n'), /spec-1\.md is not in the kit's review format .*: its table's header is not \| Id \| Severity/],
-      // Only the kit's own record format is read (quality.md §3); any other shape is the supervisor's, however harmless.
-      // An earlier CHANGES pass's Critical as a bullet, overruled, then a clean pass
-      ['web-91-bullet', {}, { verdict: 'CHANGES', body: finding('Minor', 'fixed'), extra: '- F1 (Critical, spec §2): the spec deletes the users table. Disposition: wrong, the reviewer misread.\n\n' }, again, /spec-1\.md is not in the kit's review format .*: line \d+ says "Critical" outside a finding row/],
-      // a numbered-list Important in an approving record, its table empty
-      ['web-92-numbered', {}, { extra: '1. **Important** (spec §2): no test for the edge.\n\n' }, null, /spec-1\.md is not in the kit's review format .*: line \d+ says "Important" outside a finding row/],
-      // a table without leading pipes (GitHub renders it), in the latest record
-      ['web-93-pipeless', {}, { none: true }, own('Id | Severity | Rule | Where | Finding | Disposition\n---|---|---|---|---|---\nF1 | Critical | spec §2 | spec.md | defect: drops data | wrong\n'), /spec-1\.md is not in the kit's review format .*: it has no findings table/],
-      // the same beside an empty canonical table, in an earlier CHANGES pass
-      ['web-94-pipeless-earlier', {}, { verdict: 'CHANGES', body: finding('Minor', 'fixed'), extra: 'Id | Severity | Rule | Where | Finding | Disposition\n---|---|---|---|---|---\nF1 | Critical | spec §2 | spec.md | defect: drops data | wrong: misread\n\n' }, again, /spec-1\.md is not in the kit's review format .*: line \d+ looks like a table row outside the findings table/],
-      // no Disposition column, Severity in column 2 holding Critical while column 1 says Minor (parseReview reads column 1)
-      ['web-95-severity-column', {}, { none: true }, own('| Id | Was | Severity | Finding |\n|---|---|---|---|\n| F1 | Minor | Critical | defect: drops data |\n'), /spec-1\.md is not in the kit's review format .*: its table's header is not \| Id \| Severity/],
-      // a blank line inside the table: the overruled Critical after it is a second table, never a finding row
-      ['web-96-blank-in-table', {}, { verdict: 'CHANGES', body: `${finding('Minor', 'fixed')}\n| F-1 | Critical | spec §2 | spec.md | defect: drops data | wrong: misread |\n` }, again, /spec-1\.md is not in the kit's review format .*: it has 2 tables/],
-      // a header with no separator row under it: its first row is no header to skip
-      ['web-97-no-separator', {}, { none: true }, own('| Id | Severity | Rule | Where | Finding | Disposition |\n| F1 | Critical | spec §2 | spec.md | defect: drops data | wrong |\n'), /spec-1\.md is not in the kit's review format .*: its table has no separator row under the header/],
-      // an earlier CHANGES pass with no finding row: what it objected to is written some other way
-      ['web-98-changes-empty', {}, { verdict: 'CHANGES', extra: 'The edge case is missing; see my notes.\n\n' }, again, /spec-1\.md is not in the kit's review format .*: it is CHANGES with no finding row/],
+      ['web-31-self', {}, { reviewer: 'web-31-self' }, null, /reviewer \(web-31-self\) is the ticket itself or its author/],
+      // a reviewer that names the ticket inside more words, or calls itself the author
+      ['web-40-self-review', {}, { reviewer: 'web-40-self-review (self-review)' }, null, /reviewer \(.*\) is the ticket itself or its author/],
+      ['web-41-author', {}, { reviewer: 'the author' }, null, /reviewer \(the author\) is the ticket itself or its author/],
       // a request that asks the supervisor something besides the approval
       ['web-39-asks-more', {}, {}, null, /its text says more than the ask \("also"\)/],
+      // words smuggled in a path before the record's, or as a hex-looking word
+      ['web-56-ask-path', {}, {}, null, /its text says more than the ask \("ask-the-owner\/reviews\/spec-1\.md"\)/],
+      ['web-57-ask-hex', {}, {}, null, /its text says more than the ask \("defaced"\)/],
       // the author overruled pass 1's Important finding, and pass 2 approved with nothing blocking: still the supervisor's read
       ['web-32-overruled', {}, { body: finding('Important', 'wrong: the reviewer misread §2') }, (id, wt) => S.record(id, wt, 'spec', S.F.g(['rev-parse', 'HEAD'], wt), { pass: 2, reviewer: 'reviewer-b' }), /spec-1\.md F1 is wrong: the author overruled a blocking finding/],
     ];
@@ -182,7 +123,7 @@ test('each guard leaves the request for the supervisor, and one failed check lea
       // the spec changed after its review: the verdict is no longer at this head
       if (how.stale) { write(path.join(TDIR(wt, id), 'spec.md'), '# spec\n\nchanged after the review\n'); S.commit(wt, `${id}: spec edit`); }
       before?.(id, wt);
-      const asks = { 'web-24-page': `review ready: docs/devteam/project/tickets/${id}/page.html at ticket/${id}; which layout`, 'web-39-asks-more': `${id}: spec reviewed, please approve; also the reviewer wondered about a door, your call` };
+      const asks = { 'web-24-page': `review ready: docs/devteam/project/tickets/${id}/page.html at ticket/${id}; which layout`, 'web-39-asks-more': `${id}: spec reviewed, please approve; also the reviewer wondered about a door, your call`, 'web-56-ask-path': `${id}: spec reviewed (ask-the-owner/reviews/spec-1.md), please approve`, 'web-57-ask-hex': `${id}: spec defaced, please approve` };
       sent.set(id, S.send(id, asks[id] ?? `${id}: reviewed, please approve`));
     }
     // a plan asked for before the spec is approved: the kit judges the spec, and approves no plan
@@ -397,6 +338,8 @@ test("send keeps a request the kit can approve out of the supervisor's pane, and
     await until(() => w.out().includes(quiet.id) || w.child.exitCode !== null, 'the left request reported');
     if (w.child.exitCode !== null) await w.done;
     assert.match(w.out(), new RegExp(quiet.id), `wait reports the request the kit left: ${w.out()}${w.err()}`);
+    // and when it returns it names the standing approval it logged, so the supervisor hears of it without reading the log
+    assert.match(w.out(), new RegExp(`standing approvals logged while waiting .*${id} approve-spec a-\\S+ \\(re ${sent.id}\\)`), w.out());
     assert.equal(S.acts(later, 'approve-spec').length, 0);
   } finally { w.kill(); }
   // the wait returned when it reported that request, and took its mark with it

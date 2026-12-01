@@ -17422,46 +17422,122 @@ function standingWaitLive() {
 // The standing approval reads a record only in the kit's own review format (quality.md §3), and
 // any other shape is the supervisor's to read, however harmless: a finding written as a bullet, a
 // numbered line, a table without leading pipes, or a row after a blank line inside a table is one
-// the parser never sees, and an overruled Critical among them would pass unread. So a record is
-// read whole or not at all: exactly one findings table, | led, a header that opens with Id and has a
-// Severity and a Disposition column, its separator row right under it, then only finding rows, each
-// a readable id (F1, R2, F4-1) and as wide as the header; no other line with two or more cell
-// separators; no Critical, Important or High outside a finding row; and a CHANGES record has a
-// finding. Returns what is off, or null.
-const pipeCount = (line) => (String(line).match(/(?<!\\)\|/g) ?? []).length;
+// the parser never sees, and an overruled Critical among them would pass unread. So a record is read
+// whole, by this one parser, or not at all, and the standing approval takes its findings, verdict,
+// reviewer and door line from here, never from parseReview, so the two can't read a row two ways.
+// The format: exactly one findings table, | led, a header that opens with Id and has a Severity and
+// a Disposition column, its separator row right under it, then only finding rows, each a readable
+// id (F1, R2, F4-1) and as wide as the header; no other line with two or more cell separators; no
+// severity word (below) outside a finding row; one "- Reviewer:" line; a CHANGES record has a
+// finding; and no invisible or line-separator character anywhere (a zero-width space, a bidi mark,
+// U+2028), which would show a reader one thing and the parser another. Lines in a code fence
+// count for the table, word and separator rules, never as the verdict, reviewer or door line.
+// Returns { gap, findings, verdict, sha, reviewer, doorLines }; gap null when the record is whole.
+const RECORD_INVISIBLE = /[\u0085\u00AD\u061C\u115F\u1160\u180E\u200B-\u200F\u2028-\u202E\u2060-\u2069\u3164\uFEFF\uFFA0]/u;
+// Look-alike letters a reviewer's word may carry (Cyrillic and Greek), read as the Latin they show.
+const LOOKALIKE = { 'а': 'a', 'с': 'c', 'е': 'e', 'і': 'i', 'ј': 'j', 'к': 'k', 'м': 'm', 'н': 'h', 'о': 'o', 'р': 'p', 'т': 't', 'у': 'y', 'х': 'x', 'в': 'b', 'ѕ': 's', 'ԁ': 'd', 'ɡ': 'g', 'α': 'a', 'β': 'b', 'ε': 'e', 'ι': 'i', 'κ': 'k', 'ν': 'v', 'ο': 'o', 'ρ': 'p', 'τ': 't', 'υ': 'u', 'χ': 'x' };
+const HTML_ENTITY = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+// A line as a reader sees its words: NFKC, look-alikes as Latin, entities decoded, an HTML comment's
+// words kept and any tag dropped, emphasis and code marks gone.
+const plainWords = (line) => String(line).normalize('NFKC')
+  .replace(/&#x([0-9a-f]+);?/gi, (_, h) => String.fromCodePoint(parseInt(h, 16) || 32)).replace(/&#(\d+);?/g, (_, d) => String.fromCodePoint(Number(d) || 32)).replace(/&([a-z]+);/gi, (m, n) => HTML_ENTITY[n.toLowerCase()] ?? m)
+  .replace(new RegExp(RECORD_INVISIBLE.source, 'gu'), '').normalize('NFKC').toLowerCase().replace(/[^\x00-\x7F]/g, (c) => LOOKALIKE[c] ?? c)
+  .replace(/<!--|-->/g, ' ').replace(/<\/?[a-z][^>]*>/gi, ' ').replace(/[*_`~]/g, '')
+  // "non-blocking" says the opposite of the word it holds
+  .replace(/non-?blocking/g, 'nonblock');
+// a word that rates a finding above Minor, as reviewers write one: Critical1 and Sev-0 included
+const SEVERE_WORD = /(?<![a-z])(critical|important|high|blocker|blocking|major)(?![a-z])|(?<![a-z0-9])(p[01]|sev-?[01])(?![a-z0-9]|-\d)/;
+// A finding written outside the table: a line (a list item, a heading, a quote, or plain) that opens
+// with a severity word, or with a finding id and then one. A severity word inside a sentence
+// ("uncertainty high", "F2 confirmed fixed") is prose, not a finding.
+const LEAD_MARKS = /^(?:\s*(?:>|#{1,6}|[-*+]|\(?\d{1,3}[.)]|\[[ x]\])\s*)*/;
+const LEAD_ID = /^\(?[a-z]{1,4}\d+(?:-\d+)?[a-z]?\b[\s:.,;)\]—–-]*/;
+function findingLead(words) {
+  const lead = words.replace(LEAD_MARKS, '').replace(/^[\s(\[:,—–-]+/, '');
+  // a line that opens with a severity word or Sev-n; a bare P0 or P1 opening a line is as often a
+  // checklist's item (P1 harness-agnostic), so it counts only after a finding id ("F2 (P1)")
+  const first = lead.match(SEVERE_WORD);
+  if (first && first.index === 0 && !/^p[01]$/.test(first[2] ?? '')) return first[1] ?? first[2];
+  const id = lead.match(LEAD_ID);
+  const after = (id ? lead.slice(id[0].length) : lead).replace(/^[\s(\[:,/—–-]+/, '');
+  const sev = after.match(SEVERE_WORD);
+  return sev && sev.index === 0 ? sev[1] ?? sev[2] : null;
+}
+// cell separators a reader sees as a table: not inside an inline code span
+const pipeCount = (line) => (String(line).replace(/`[^`]*`/g, '').match(/(?<!\\)\|/g) ?? []).length;
+// a row that says the table is empty ("| - | - | … | none |", "| none | | |"): no finding at all
+const PLACEHOLDER_CELL = /^(?:|-+|—+|–+|none\.?|n\/a|no findings?\.?|nothing( found)?\.?)$/;
 const separatorRow = (cells) => cells.length > 0 && cells.every((c) => /^:?-+:?$/.test(c));
-function canonicalRecordGap(text) {
-  const lines = String(text).split('\n');
+const FENCE_LINE = /^ {0,3}(```|~~~)/;
+const DOOR_MENTION = /one-way doors?\s*:/;
+function canonicalRecord(text) {
+  const out = { gap: null, findings: [], verdict: null, sha: null, reviewer: null, doorLines: [] };
+  const fail = (gap) => ({ ...out, gap });
+  const bad = String(text).match(RECORD_INVISIBLE);
+  if (bad) return fail(`it holds an invisible or line-separator character (U+${bad[0].codePointAt(0).toString(16).toUpperCase().padStart(4, '0')})`);
+  const lines = String(text).split(/\r\n|\r|\n/);
+  const fenced = [];
+  let inFence = false;
+  for (const l of lines) { if (FENCE_LINE.test(l)) { fenced.push(true); inFence = !inFence; } else fenced.push(inFence); }
   const tables = [];
   for (let i = 0; i < lines.length; i++) {
-    if (!lines[i].trim().startsWith('|')) continue;
+    if (fenced[i] || !lines[i].trim().startsWith('|')) continue;
     if (tables.length && tables.at(-1).end === i) tables.at(-1).end = i + 1;
     else tables.push({ start: i, end: i + 1 });
   }
-  if (!tables.length) return 'it has no findings table';
-  if (tables.length > 1) return `it has ${tables.length} tables (line ${tables[1].start + 1}); one findings table, with no blank line inside it`;
-  const { start, end } = tables[0];
-  const head = tableCells(lines[start]).map((c) => c.toLowerCase());
-  if (head[0] !== 'id' || !head.includes('severity') || !head.includes('disposition')) return 'its table\'s header is not | Id | Severity | … | Disposition |';
-  if (start + 1 >= end || !separatorRow(tableCells(lines[start + 1]))) return 'its table has no separator row under the header';
-  if (tableCells(lines[start + 1]).length !== head.length) return 'its separator row is not as wide as the header';
+  // a pass with nothing to raise may say so instead of an empty table ("Findings: none.")
+  const saysNone = lines.some((l, i) => !fenced[i] && /^(?:findings?\s*:?\s*)?(?:none|no findings?|nothing (?:found|raised))\.?$/.test(plainWords(l).replace(LEAD_MARKS, '').trim()));
+  if (!tables.length && !saysNone) return fail('it has no findings table, nor a line that says it found nothing');
+  if (tables.length > 1) return fail(`it has ${tables.length} tables (line ${tables[1].start + 1}); one findings table, with no blank line inside it`);
+  const { start, end } = tables[0] ?? { start: lines.length, end: lines.length };
+  const head = tables.length ? tableCells(lines[start]).map((c) => c.toLowerCase()) : ['id', 'severity', 'disposition'];
+  const sevIdx = head.indexOf('severity');
+  const dispIdx = head.indexOf('disposition');
+  if (!['id', '#'].includes(head[0]) || sevIdx < 0 || dispIdx < 0 || head.filter((c) => c === 'severity' || c === 'disposition').length !== 2) return fail('its table\'s header is not | Id | Severity | … | Disposition |');
+  if (tables.length && (start + 1 >= end || !separatorRow(tableCells(lines[start + 1])))) return fail('its table has no separator row under the header');
+  if (tables.length && tableCells(lines[start + 1]).length !== head.length) return fail('its separator row is not as wide as the header');
   const findingRows = new Set();
-  for (let i = start + 2; i < end; i++) {
+  const placeholder = end - start === 3 && tableCells(lines[start + 2]).map(plainWords).every((c) => PLACEHOLDER_CELL.test(c.trim())) && !FINDING_ID.test(tableCells(lines[start + 2])[0]);
+  for (let i = start + 2; i < end && !placeholder; i++) {
     const cells = tableCells(lines[i]);
-    if (!FINDING_ID.test(cells[0] ?? '')) return `it has a findings row the kit can't read (id ${cells[0] || '(blank)'}, line ${i + 1})`;
-    if (cells.length !== head.length) return `its row ${cells[0]} has ${cells.length} cells under a header of ${head.length}`;
+    if (!FINDING_ID.test(cells[0] ?? '')) return fail(`it has a findings row the kit can't read (id ${cells[0] || '(blank)'}, line ${i + 1})`);
+    if (cells.length !== head.length) return fail(`its row ${cells[0]} has ${cells.length} cells under a header of ${head.length}`);
     findingRows.add(i);
+    out.findings.push({ id: cells[0], severity: cells[sevIdx], disposition: cells[dispIdx] });
   }
+  const reviewers = [];
+  const verdicts = [];
   for (let i = 0; i < lines.length; i++) {
-    if ((i < start || i >= end) && pipeCount(lines[i]) >= 2) return `line ${i + 1} looks like a table row outside the findings table`;
-    if (findingRows.has(i)) continue;
-    const word = lines[i].match(/\b(critical|important|high)\b/i);
-    if (word) return `line ${i + 1} says "${word[1]}" outside a finding row`;
+    if ((i < start || i >= end) && !fenced[i] && pipeCount(lines[i]) >= 2) return fail(`line ${i + 1} looks like a table row outside the findings table`);
+    if (i >= start && i < end) continue;
+    const words = plainWords(lines[i]);
+    const lead = findingLead(words);
+    if (lead) return fail(`line ${i + 1} reads as a finding outside the table ("${lead}")`);
+    if (/<\/?(table|tr|td|th)\b/i.test(lines[i])) return fail(`line ${i + 1} has an HTML table`);
+    if (DOOR_MENTION.test(words)) out.doorLines.push({ line: lines[i], fenced: fenced[i] });
+    if (fenced[i]) continue;
+    const rv = lines[i].match(/^-[ \t]*Reviewer:[ \t]*(.*)$/);
+    if (rv) reviewers.push(rv[1].trim());
+    const v = lines[i].match(/^Verdict:[ \t]*(APPROVE|CHANGES)[ \t]+([0-9a-f]{40})[ \t]*$/);
+    if (v) verdicts.push(v);
+    else if (/^\s*verdict\s*:/i.test(lines[i])) return fail(`line ${i + 1} is a Verdict line the kit can't read`);
   }
-  const verdict = [...String(text).matchAll(/^Verdict:[ \t]*(APPROVE|CHANGES)\b/gm)].pop()?.[1];
-  if (verdict === 'CHANGES' && !findingRows.size) return 'it is CHANGES with no finding row';
-  return null;
+  if (reviewers.length !== 1) return fail(`it has ${reviewers.length} "- Reviewer:" lines; one`);
+  out.reviewer = reviewers[0] && !reviewers[0].startsWith('<') ? reviewers[0] : null;
+  if (verdicts.length !== 1) return fail(`it has ${verdicts.length} Verdict lines outside a code fence; one`);
+  out.verdict = verdicts[0][1];
+  out.sha = verdicts[0][2];
+  if (out.verdict === 'CHANGES' && !findingRows.size) return fail('it is CHANGES with no finding row');
+  return out;
 }
+// A ticket's review folder holds only records the kit reads (quality.md §3's names): anything else,
+// a folder or a file under another name (spec-plan-1.md, spec_1.md, spec-1.txt), may hold a dissent
+// no rule here sees, so it is the supervisor's to read. Returns the first such entry, or null.
+// A reviewer line that names the ticket, or calls the reviewer the author or a self review, in any
+// clause that doesn't deny it ("fresh subagent; not the author" is a reviewer's usual word on itself).
+const reviewerIsAuthor = (name, id) => String(name).toLowerCase().includes(String(id).toLowerCase())
+  || String(name).toLowerCase().split(/[(),;]/).some((c) => /(?<![a-z])(author|self)(?![a-z])/.test(c) && !/(?<![a-z])(not|neither|nor|no)(?![a-z])/.test(c));
+const READ_RECORD_NAME = /^(?:(?:spec|plan|contract|final)-\d+[a-z]?|task-\d+(?:-\d+)?[a-z]?)\.md$/;
 function standingApprovalGap(id, cls) {
   const t = tickets().get(id);
   const stage = STANDING_STAGE[cls];
@@ -17485,38 +17561,51 @@ function standingApprovalGap(id, cls) {
   const doc = R.git(['show', `${head}:${R.projectRel}/tickets/${id}/${stage}.md`]);
   if (doc === null) return `no ${stage}.md at ${head.slice(0, 12)}`;
   if (stage === 'plan' && tldrGap(doc)) return `the plan ${tldrGap(doc)}`;
+  const dir = `${R.projectRel}/tickets/${id}/reviews/`;
+  // a file in reviews/ the kit doesn't read as a record is never format-checked: the supervisor's
+  const entries = R.git(['ls-tree', '--full-name', '--name-only', head, dir])?.split('\n').filter(Boolean).map((e) => e.slice(dir.length)) ?? [];
+  const unread = entries.find((e) => !READ_RECORD_NAME.test(e));
+  if (unread) return `reviews/${unread} is no record the kit reads (<stage>-<pass>[<track>].md, quality.md §3): yours to read`;
   const records = ticketReviews(id, R.name === 'home' ? { ref: head } : { ref: head, repo: R }).filter((r) => r.stage === stage);
   const latest = latestPerTrack(records, stage);
   if (!latest.length) return `no ${stage} review`;
-  // "at an exact head" (quality.md §3): the verdict's commit, or a later one that only added review records
-  const dir = `${R.projectRel}/tickets/${id}/reviews/`;
-  // every record of the stage, the earlier passes' too, whole in the kit's format (above): a dissent
-  // the parser can't read is unseen by the rules below, so any other shape leaves the request
+  // every record of the stage, the earlier passes' too, whole in the kit's format and read by that
+  // one parser (canonicalRecord): a dissent the parser can't read is unseen by the rules below, so
+  // any other shape leaves the request
+  const read = new Map();
   for (const r of records) {
-    const gap = canonicalRecordGap(R.git(['show', `${head}:${dir}${r.file}`]) ?? '');
-    if (gap) return `${r.file} is not in the kit's review format (quality.md §3): ${gap}`;
+    const c = canonicalRecord(R.git(['show', `${head}:${dir}${r.file}`]) ?? '');
+    if (c.gap) return `${r.file} is not in the kit's review format (quality.md §3): ${c.gap}`;
+    // and the kit's other reader (parseReview: check-ticket, metrics, merge) sees the same findings, so
+    // a row one of them drops (a cell reading "Disposition" made parseReview take it for a header) or
+    // any later disagreement between the two leaves the request
+    const ids = (fs) => fs.map((f) => f.id).join(' ');
+    if (ids(r.findings) !== ids(c.findings)) return `${r.file}: the kit reads its findings two ways (${ids(c.findings) || 'none'} / ${ids(r.findings) || 'none'})`;
+    read.set(r.file, c);
   }
   for (const r of latest) {
-    if (r.verdict !== 'APPROVE' || !r.shaValid || !r.reviewer) return `${r.file} is no named APPROVE`;
-    // never the author (quality.md §3): a record that names the ticket's own session is its own verdict
-    if (r.reviewer.trim().toLowerCase() === id.toLowerCase()) return `${r.file}'s reviewer is the ticket itself`;
+    const c = read.get(r.file);
+    if (c.verdict !== 'APPROVE' || !c.reviewer) return `${r.file} is no named APPROVE`;
+    // never the author (quality.md §3): a record that names the ticket's own session, or says it is
+    // the author's or a self review, is its own verdict
+    if (reviewerIsAuthor(c.reviewer, id)) return `${r.file}'s reviewer (${c.reviewer}) is the ticket itself or its author`;
     if (r.doors.length || r.doorPicks.length) return `${r.file} cites a one-way door`;
-    if (!verdictHolds(r.sha, head, dir, R)) return `${r.file}'s verdict does not hold at ${head.slice(0, 12)}`;
+    if (!verdictHolds(c.sha, head, dir, R)) return `${r.file}'s verdict does not hold at ${head.slice(0, 12)}`;
     // A pass that raised a Critical or Important finding is settled by a fresh pass, the cold
     // confirm (quality.md §3 Passes), never by the author's disposition alone: "fixed" is a cell the
     // author fills without changing anything, and the verdict still holds then.
-    const raised = r.findings.find((f) => !lightFinding(f.severity));
+    const raised = c.findings.find((f) => !lightFinding(f.severity));
     if (raised) return `${r.file} raised ${raised.id} (${raised.severity || 'no severity'}): a fresh pass decides it (the cold confirm), or you do`;
     // the reviewer's word that the spec or plan brings in no one-way door the ticket doesn't list
     // (constitution.md §4): the outside look the supervisor's read gave, so a record without it,
-    // one written before the rule among them, is the supervisor's to read
-    const text = R.git(['show', `${head}:${dir}${r.file}`]) ?? '';
-    if (!DOORS_NONE_LINE.test(text)) return `${r.file} has no "${DOORS_NONE}" line`;
+    // one written before the rule among them, is the supervisor's to read; exactly one such line,
+    // outside a code fence, so a second that names a door, or a template's copy, can't stand for it
+    if (c.doorLines.length !== 1 || c.doorLines[0].fenced || !DOORS_NONE_LINE.test(c.doorLines[0].line)) return `${r.file} has no "${DOORS_NONE}" line, or another line about doors`;
   }
-  for (const r of records) for (const f of r.findings) if (f.cells || (blocking(f.severity) && !disposed(f.disposition))) return `${r.file} ${f.id} has no disposition`;
+  for (const r of records) for (const f of read.get(r.file).findings) if (blocking(f.severity) && !disposed(f.disposition)) return `${r.file} ${f.id} has no disposition`;
   // the author overruling a blocking finding (wrong, wont-fix) is a dissent the supervisor reads,
   // whatever a later pass said: a cold confirm reads the diff, not the argument (quality.md §3)
-  for (const r of records) for (const f of r.findings) if (!lightFinding(f.severity) && !/^fixed/i.test(f.disposition ?? '')) return `${r.file} ${f.id} is ${String(f.disposition).split(/[\s:;,.]/)[0]}: the author overruled a blocking finding`;
+  for (const r of records) for (const f of read.get(r.file).findings) if (!lightFinding(f.severity) && !/^fixed/i.test(f.disposition ?? '')) return `${r.file} ${f.id} is ${String(f.disposition).split(/[\s:;,.]/)[0] || 'undisposed'}: the author overruled a blocking finding`;
   return null;
 }
 // A ticket's review-request, as the standing approval reads it: { cls, why }, why null when the kit
@@ -17533,7 +17622,8 @@ function standingAskExtra(text, id) {
   for (const raw of String(text ?? '').split(/[\s,;:()]+/)) {
     const w = raw.replace(/^[`'"]+|[`'".!]+$/g, '');
     if (!w || w === id || STANDING_ASK_WORDS.has(w.toLowerCase())) continue;
-    if (/^[0-9a-f]{7,40}$/.test(w) || /^(?:\S*\/)?reviews\/(?:spec|plan)-\d+[a-z]?\.md$/.test(w) || /^(?:spec|plan)-\d+[a-z]?\.md$/.test(w)) continue;
+    // a commit (hex with a digit: not a word like "defaced"), and the record as reviews/<file> or <file> alone
+    if (/^(?=[a-f]*\d)[0-9a-f]{7,40}$/.test(w) || /^(?:reviews\/)?(?:spec|plan)-\d+[a-z]?\.md$/.test(w)) continue;
     return w;
   }
   return null;
@@ -40999,6 +41089,7 @@ function cmdWait() {
   let last = null;
   let lastObjects = null; // the last fold's objects, for the threads peek() reads turns of
   const judged = new Set(); // the review-requests standing-approvals has looked at this wait
+  const standingDone = []; // the approvals it logged, named when this wait returns
   // the mark goes with this wait when it returns or calls process.exit; a signal or a kill skips
   // exit handlers, and then send's check that the mark's pid is alive is what stops a quiet request
   process.on('exit', () => { try { if (readText(standingWaitFile())?.trim() === String(process.pid)) fs.rmSync(standingWaitFile(), { force: true }); } catch {} });
@@ -41041,7 +41132,14 @@ function cmdWait() {
       const asks = [...objects.values()].filter((o) => o.type === 'message' && o.standing === true && o.kind === 'review-request' && o.to === 'supervisor' && writerClass(o.created_by ?? o.by ?? '') === 'ticket' && !judged.has(o.id) && !replied.has(o.id) && !settledByLanding(o, objects));
       // a sweep that failed or timed out judged nothing it could say: its requests are the
       // supervisor's (kept as judged), reported below, and no later sweep approves under it
-      if (asks.length) { for (const a of asks) judged.add(a.id); if (!sub(['standing-approvals', '--json'])) keepStandingLeft(asks.map((a) => a.id)); }
+      if (asks.length) {
+        for (const a of asks) judged.add(a.id);
+        const swept = sub(['standing-approvals', '--json']);
+        if (!swept) keepStandingLeft(asks.map((a) => a.id));
+        // each approval it logged is named when this wait returns (report), so the supervisor hears of
+        // it without reading the log, and without a turn of its own now
+        else standingDone.push(...(swept.approved ?? []));
+      }
       const got = sub(['messages', '--open', '--to', 'supervisor', '--json']);
       const msgs = (got ?? []).map((m) => ({ k: `${m.id} [${m.kind}] from ${m.created_by}: ${String(m.text).slice(0, 160)}`, at: Date.parse(m.created_at), id: m.id, kind: m.kind, from: m.created_by }));
       last = got ? { key, owner, msgs } : null;
@@ -41195,6 +41293,7 @@ function cmdWait() {
     try { if (ids.length) fs.writeFileSync(saidFile, `${JSON.stringify({ since: sinceAt, ids })}\n`); else fs.rmSync(saidFile, { force: true }); } catch {}
     out(why);
     for (const l of lines) out(`  ${l}`);
+    if (standingDone.length) out(`standing approvals logged while waiting (yours; correct one with correct <act> --retro): ${standingDone.map((d) => `${d.ticket} ${d.class} ${d.act} (re ${d.message})`).join(', ')}`);
     out('then: the tick (supervisor.md §3), and wait again');
   };
   // a new kind of failure, or one not reported this tick, is reported with what else the snapshot has
