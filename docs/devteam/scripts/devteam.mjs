@@ -40764,16 +40764,19 @@ const MIGRATION_PATH = /(^|\/)((db\/(migrate|data|changelog)|migrations?|alembic
 function fixLanded(t, { shipping = true } = {}) {
   const M = mergeShaFor(t);
   if (!M) return null;
-  const heads = [...new Set(logObjects('act').filter((a) => a.class === 'merge-word' && writerClass(a.created_by) === 'supervisor' && (a.refs ?? []).includes(t) && SHA_RE.test(a.landed ?? '')).map((a) => a.landed))];
+  const words = logObjects('act').filter((a) => a.class === 'merge-word' && writerClass(a.created_by) === 'supervisor' && (a.refs ?? []).includes(t) && SHA_RE.test(a.landed ?? ''));
+  const heads = [...new Set(words.map((a) => a.landed))];
   const gatesAt = logObjects('gate').filter((x) => x.sha && heads.includes(x.sha));
   const failedGate = (h) => gatesAt.some((x) => x.sha === h && x.ok === false && !x.preexisting);
   // shipping under break glass: its gates ran there (merge --no-gates runs none), and passed
   const ranGates = (h) => gatesAt.some((x) => x.sha === h && x.ok === true);
   // the ticket as it stood when it landed: a later change to it (superseded, more done-whens) doesn't
-  // unmake a merge that met its definition of done then
-  const asOf = ticketAt(t, commitDateOf(M));
+  // unmake a merge that met its definition of done then. Read at the first line naming the head
+  // landed (merge writes it as it lands): a commit's date is in whole seconds, too coarse to order the
+  // ticket's lines around it.
+  const landedAt = (h) => Math.min(...words.filter((a) => a.landed === h).map((a) => Date.parse(a.created_at)));
   // a head that met its definition of done there stays so: kept across processes, keyed by its commits
-  const done = (h) => { const k = `landed\0${t}\0${h}\0${M}`; if (factGet(k) === true) return true; const ok = !checkTicket(t, { sha: h, ticket: asOf }).length; if (ok) factSet(k, true); return ok; };
+  const done = (h) => { const k = `landed\0${t}\0${h}\0${M}`; if (factGet(k) === true) return true; const ok = !checkTicket(t, { sha: h, ticket: ticketAt(t, landedAt(h)) }).length; if (ok) factSet(k, true); return ok; };
   for (const h of heads) if (landedAs(h, M) && !failedGate(h) && (!shipping || ranGates(h)) && done(h)) return M;
   return null;
 }
