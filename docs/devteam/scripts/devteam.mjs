@@ -17384,6 +17384,52 @@ function tldrGap(text) {
   if (bullets > 7) return `has a TL;DR of ${bullets} bullets; seven at most, the rest belongs in the plan`;
   return null;
 }
+// What in a plan's TL;DR can be checked against the plan underneath without reading either: a file
+// it names that the plan never mentions, a count of tasks that isn't the plan's, a ticket it names
+// that the plan never does. The plan review's most common blocking finding is a TL;DR that says
+// something the plan doesn't do (quality.md §6); this catches the cases a script can see, before a
+// reviewer is spent. Returns a list of mismatches (empty: none found; it proves nothing more).
+function planSummaryGaps(text, { ticketIds = [] } = {}) {
+  const lines = text.split('\n');
+  const at = lines.findIndex((l) => /^##\s+TL;?DR\b/i.test(l.trim()));
+  if (at < 0) return [];
+  let end = lines.length;
+  for (let i = at + 1; i < lines.length; i++) if (/^#{1,2}\s/.test(lines[i].trim())) { end = i; break; }
+  const tldr = lines.slice(at + 1, end).join('\n');
+  const body = [...lines.slice(0, at), ...lines.slice(end)].join('\n');
+  const gaps = [];
+  const seen = new Set();
+  for (const m of tldr.matchAll(/`([^`\s]+)`/g)) {
+    const tok = m[1].replace(/[:,.;]+$/, '');
+    // a file or directory path: has a slash or a short extension, not a URL, flag or command
+    if (seen.has(tok) || /^(https?:|-)/.test(tok) || !/^[\w@.~-]*(?:\/[\w@.~+-]+)+\/?$|^[\w@~-][\w@.~-]*\.[a-z][a-z0-9]{0,4}$/i.test(tok)) continue;
+    seen.add(tok);
+    const base = tok.replace(/\/$/, '').split('/').pop();
+    if (!body.includes(tok) && !body.includes(base)) gaps.push(`the TL;DR names ${tok}, which the plan below never mentions`);
+  }
+  const WORDS = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve'];
+  const tasks = body.split('\n').filter((l) => /^#{2,4}\s+(?:\*\*)?task\s+\d+/i.test(l.trim())).length;
+  for (const m of tldr.matchAll(/\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s+(?:build\s+|small\s+)?tasks\b/gi)) {
+    const n = /^\d/.test(m[1]) ? Number(m[1]) : WORDS.indexOf(m[1].toLowerCase()) + 1;
+    if (tasks && n !== tasks) gaps.push(`the TL;DR says ${m[0]}, the plan has ${tasks} task heading${tasks === 1 ? '' : 's'}`);
+  }
+  for (const id of ticketIds) {
+    const re = new RegExp(`(^|[^\\w-])${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`);
+    if (re.test(tldr) && !re.test(body)) gaps.push(`the TL;DR names ticket ${id}, which the plan below never mentions`);
+  }
+  return gaps;
+}
+// check-plan [ticket-id]: the mechanical part of "the TL;DR matches the plan" (quality.md §6), run
+// by the worker before it asks for a plan review. Refuses on a mismatch, naming it.
+function cmdCheckPlan() {
+  const id = positional[0] ?? currentTicketId() ?? die('usage: check-plan [<ticket-id>]   (the id defaults to this session\'s ticket)');
+  const plan = projectFileText(`tickets/${id}/plan.md`) ?? die(`no project/tickets/${id}/plan.md here; write the plan first`);
+  const bad = tldrGap(plan);
+  if (bad) die(`${id}'s plan ${bad} (quality.md §6)`);
+  const gaps = planSummaryGaps(plan, { ticketIds: [...tickets().keys()].filter((k) => k !== id) });
+  if (gaps.length) die(`${id}'s plan does not match its TL;DR:\n${gaps.map((g) => `  - ${g}`).join('\n')}\nfix the TL;DR or the plan, then re-read the TL;DR line by line against the plan (worker.md §4) before the review request`);
+  out(`${id}'s plan: no mismatch a script can see; read the TL;DR against the plan yourself too (worker.md §4)`);
+}
 // A correction lands on the call that was wrong: a decision, or an act that was its own decision.
 // An act that carried out a decision sends you to the decision; if the decision was sound and the
 // act went wrong, that is a problem (or an escaped defect), not a trust drop (constitution.md §2).
@@ -33426,6 +33472,15 @@ function cmdSend() {
     if (t.status === 'resolved') die(`${thread} is resolved: the owner closed it, so a handoff on it could never be answered there; ask the owner to reopen it, or send --kind info`);
     if (session && boundWriter(t.subject) !== from) die("this thread isn't about your work; hand over only in a thread about your ticket or plan");
   }
+  // A plan's review request carries the same mismatches check-plan refuses on: a warning here, since
+  // the message may not be about the plan, and a reviewer read of a mismatched TL;DR is the cost.
+  if (kind === 'review-request' && session) {
+    const tid = currentTicketId();
+    const lastPhase = tid ? logObjects('phase').filter((p) => p.created_by === tid).sort(byTime).pop() : null;
+    const plan = lastPhase?.to === 'plan' ? projectFileText(`tickets/${tid}/plan.md`) : null;
+    const gaps = plan ? [tldrGap(plan), ...planSummaryGaps(plan, { ticketIds: [...tickets().keys()].filter((k) => k !== tid) })].filter(Boolean) : [];
+    if (gaps.length) warn(`${tid}'s plan does not match its TL;DR (a reviewer will block on it; devteam.mjs check-plan):\n${gaps.map((g) => `  - ${g}`).join('\n')}`);
+  }
   out(sendLine({ to, kind, text, re, sha, from, ticket: flagStr('ticket') ?? (from === 'owner' ? null : currentTicketId()), thread }).id);
 }
 // The message a --re names, by its whole id. A reply closes only the id it cites exactly
@@ -45941,6 +45996,7 @@ const HELP_GRAPH = `The graph (planning.md)
   moves [--json] [--holder owner|supervisor|planner|worker|nobody]   every running goal's, active ticket's, planner's and open chore's next move: what, who holds it, since when, owed or stalled marked (next-move@1)
   components check [--ref r] [--repo <link> [--path <checkout>]] [--count] [--json]   coverage: every tracked path at r (default main) owned by exactly one component line; exit 1 on any gap (--count: the Baseline's number); --repo checks another repo's tree under home's lines`;
 const HELP_CHECKS = `Checks and merging (quality.md)
+  check-plan [id]   the TL;DR against the plan: files, task counts, tickets it names (before a plan review)
   check-ticket <id> [--sha s] [--title t] [--body-file f] [--pr n]   definition of done at an exact head
   check-pr --head-ref r --sha s [--title t] [--body-file f] [--approved <qid>] [--repo <link> [--path <checkout>]]   what the forge's required check runs (optional; no gates, no approval acts; --approved holds a change to strategy.md, self.md or exterior.md to that owner answer, and without it such a change only warns); --repo checks a PR in another repo, in its checkout (--path names another one, such as a CI run's)
   merge <ticket-id> | merge --plan <feature> | merge --chore <slug> [--approved qid [qid …]] [--decision d-id] [--no-gates] [--dry-run]   supervisor: verify, run gates at the head, merge, log the act
@@ -46080,7 +46136,7 @@ const COMMANDS_GRAPH = {
   feature: cmdFeature, ticket: cmdTicket, components: cmdComponents, link: cmdLink, links: cmdLinks, artifact: cmdArtifact, artifacts: cmdArtifacts, preview: cmdPreview, validate: cmdValidate, waves: cmdWaves, ready: cmdReady, status: cmdStatus, moves: cmdMoves, roadmap: cmdRoadmap,
 };
 const COMMANDS_CHECKS = {
-  'check-ticket': cmdCheckTicket, 'check-pr': cmdCheckPr, merge: cmdMerge, 'review-worktree': cmdReviewWorktree, package: cmdPackage,
+  'check-ticket': cmdCheckTicket, 'check-plan': cmdCheckPlan, 'check-pr': cmdCheckPr, merge: cmdMerge, 'review-worktree': cmdReviewWorktree, package: cmdPackage,
 };
 const COMMANDS_SESSIONS = {
   phase: cmdPhase, gate: cmdGate, send: cmdSend, messages: cmdMessages, 'stop-ok': cmdStopOk, 'prune-scratch': cmdPruneScratch,
