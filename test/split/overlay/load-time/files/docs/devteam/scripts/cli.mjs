@@ -20,12 +20,12 @@ const self = fileURLToPath(import.meta.url);
 // only inside main's docs/devteam/.kit/ (an install). Read once and dropped, so nothing this process starts (a session in a worktree) inherits it.
 const launched = process.env.DEVTEAM_LAUNCHED;
 delete process.env.DEVTEAM_LAUNCHED;
-// Set by a guard that re-ran this kit: on a load error, create this file and exit 75, and that guard runs it
-// once more (a pull can catch main's modules half-written). The guard needs both, its child's own exit 75 and
+// Set by a guard that re-ran this kit: on a load error, create this file and exit 87, and that guard runs it
+// once more (a pull can catch main's modules half-written). The guard needs both, its child's own exit 87 and
 // the file: under a main that doesn't delete the variable (today's single file), a process it starts inherits
 // it, and that one's load error alone must not re-run a command that finished.
 const loadRetry = process.env.DEVTEAM_LOAD_RETRY;
-const LOAD_FAILED = 75; // EX_TEMPFAIL
+const LOAD_FAILED = 87; // used by nothing else in the kit (75 is the setup-slot wait's)
 delete process.env.DEVTEAM_LOAD_RETRY;
 
 // The *.mjs files under dir, recursively, by relative path (no dot folders, no node_modules).

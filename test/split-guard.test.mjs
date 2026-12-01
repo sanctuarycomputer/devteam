@@ -140,7 +140,7 @@ test('G3b: a load error that stays is retried once only, then printed, and the c
   assert.doesNotMatch(r.out, /devteam-(MAIN|WT)? ?<command>|devteam <command>/, 'no copy printed help');
 });
 
-test('G3c: the retry file alone, made by a process main\'s kit started, never re-runs a command that finished (exit 75 is needed too)', { skip }, () => {
+test('G3c: the retry file alone, made by a process main\'s kit started, never re-runs a command that finished (exit 87 is needed too)', { skip }, () => {
   const r = help(WT_OLD, { GUARD_STRAY: '1' });
   assert.equal(r.status, 0, r.err);
   assert.deepEqual(r.trace, ['launcher clean'], 'main\'s kit ran once');
@@ -227,10 +227,13 @@ test('G8: a marker naming any other path is ignored, and dropped: main\'s launch
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function until(f, what, ms = 30000) { const end = Date.now() + ms; for (;;) { if (await f()) return; if (Date.now() > end) throw new Error(`timed out waiting for ${what}`); await sleep(100); } }
 const dashLog = () => { try { return fs.readFileSync(path.join(PROJ, 'docs/devteam/run/dashboard.log'), 'utf8'); } catch { return ''; } };
+// the dashboards' tmux calls (previewTick) go to a socket folder of their own, never the box's server
+const tmuxDir = path.join(tmp, 'tmux');
 async function dashboard(t) {
+  fs.mkdirSync(tmuxDir, { recursive: true });
   const port = await freePort();
   const from = dashLog().length;
-  const p = spawn(process.execPath, [path.join(PROJ, SCRIPTS, 'cli.mjs'), 'dashboard', '--port', String(port)], { cwd: PROJ, stdio: 'ignore', env: { PATH: process.env.PATH, HOME, DEVTEAM_HUB_PORT: String(ports.hub), DEVTEAM_PORT_BASE: String(ports.base), DEVTEAM_KIT_WATCH_MS: '200', DEVTEAM_DASHBOARD_RESTART: 'exit' } });
+  const p = spawn(process.execPath, [path.join(PROJ, SCRIPTS, 'cli.mjs'), 'dashboard', '--port', String(port)], { cwd: PROJ, stdio: 'ignore', env: { PATH: process.env.PATH, HOME, DEVTEAM_HUB_PORT: String(ports.hub), DEVTEAM_PORT_BASE: String(ports.base), DEVTEAM_KIT_WATCH_MS: '200', DEVTEAM_DASHBOARD_RESTART: 'exit', TMUX_TMPDIR: tmuxDir } });
   let exited = false;
   p.on('exit', () => { exited = true; });
   dashboards.add(p);
@@ -265,6 +268,17 @@ test('G10: a lib module that parses but can\'t load blocks the restart, saying w
   assert.equal(d.exited(), false, 'the dashboard stays');
   fs.writeFileSync(f, `${was}// fixed\n`);
   await until(() => /restarting: kit files changed \(scripts\/lib\/help\.mjs\)/.test(d.log()), 'the restarting line once it loads');
+});
+
+test('G10b: a top-level file that doesn\'t parse blocks the restart with today\'s words, "does not parse", naming it', { skip, timeout: 90000 }, async (t) => {
+  const f = path.join(PROJ, SCRIPTS, 'devteam.mjs'), was = fs.readFileSync(f, 'utf8');
+  t.after(() => restore(f, was));
+  const d = await dashboard(t);
+  fs.writeFileSync(f, `${was}\n}}}\n`);
+  await until(() => /kit files changed but scripts\/devteam\.mjs does not parse: /.test(d.log()), 'the does-not-parse line');
+  await sleep(1500);
+  assert.doesNotMatch(d.log(), /restarting:|does not load/, 'no restart, and not called a load error');
+  assert.equal(d.exited(), false, 'the dashboard stays');
 });
 
 test('G11: the tree is written with the guard and kit-watch items applied and nothing stale', { skip: made.status === 0 ? false : made.stderr }, () => {
