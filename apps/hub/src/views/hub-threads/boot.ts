@@ -2,6 +2,7 @@
 // statement for statement from hub.html at 91c788ae by checks/gen.mjs (the ticket's records), in H's order and words.
 // client.tsx's effect runs bootThreads() once, before the shell's bootHub() (spec S14).
 import { $ } from '../hub-shell/panes';
+import { bootCompoundBox, sendKey } from './compound-box';
 import { tlDock, tlDraw, tlPins } from './card';
 import { tlActive, tlBytes, tlCan, tlDraftSet, tlHide, tlHitAt, tlOwn, tlPinMode, tlPlaceCard, tlShow, tlShowing, tlStart, typingIn } from './layer';
 import { presConnect, presVisibility } from './presence';
@@ -48,8 +49,15 @@ export function bootThreads() {
     if (hit) tlStart(hit);
   }, true);
   document.addEventListener('visibilitychange', presVisibility);
+  // H's hub-compound-box region's listeners (kit-721, 090b7127), where the region sits in H: before the card's input
+  bootCompoundBox();
   document.addEventListener('input', (e: Loose) => { if (e.target.id !== 'tl-c-text') return; tlDraftSet($('tl-card').dataset.key, e.target.value); tlBytes(); });
-  document.addEventListener('keydown', (e: Loose) => { if (e.target.id === 'tl-c-text' && e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); (window as Loose).tlSend(); } });
+  // Ctrl+Enter (Cmd+Enter on a Mac) sends; held down, only the first press does. Enter and Shift+Enter are new lines;
+  // another Ctrl or Cmd with Enter adds nothing.
+  document.addEventListener('keydown', (e: Loose) => {
+    if (e.target.id !== 'tl-c-text' || e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
+    if (sendKey(e)) { e.preventDefault(); if (!e.repeat) (window as Loose).tlSend(); } else if (e.ctrlKey || e.metaKey) e.preventDefault();
+  });
   document.addEventListener('click', (e: Loose) => {
     if (!tlOwn(e.target)) return;
     const t = TL.open ? TL.threads.find((x: Loose) => x.id === TL.open) : null;
