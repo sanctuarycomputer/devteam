@@ -140,6 +140,22 @@ const pasteIn = (text) => `(() => { const dt = new DataTransfer(); dt.setData('t
 const hex = (s) => Buffer.from(s, 'latin1').toString('hex');
 // ArrowUp, as a keyboard sends it (chrome.mjs's key() knows only a few named keys)
 const arrowUp = async (p) => { for (const type of ['rawKeyDown', 'keyUp']) await p.send('Input.dispatchKeyEvent', { type, key: 'ArrowUp', code: 'ArrowUp', windowsVirtualKeyCode: 38 }); };
+// kit-712 (dashboard-shell@4): the panel's tabs are Inbox | Terminal. Supervisor and Shell are Terminal's sub bar
+// (#th-pane .tabbar.sub), Threads a button of the Inbox filter (#th-pane .seg). The tests reach them as the owner
+// does: the top tab, then the sub bar's tab or the filter's button; what each test then asserts is as before.
+const SUB = (w) => `#th-pane .tabbar.sub [data-tab="${w}"]`;
+async function pickTerm(R, w) {
+  await R.p.click('#th-tabs [data-tab="terminal"]');
+  await R.soon(`!!document.querySelector(${JSON.stringify(SUB(w))})`, `Terminal's sub bar, with ${w}`);
+  await R.p.click(SUB(w));
+  await R.soon(`TH.th === ${JSON.stringify(w)}`, `${w} chosen`);
+}
+async function pickThreads(R) {
+  await R.p.click('#th-tabs [data-tab="inbox"]');
+  await R.soon(`!!document.querySelector('#th-pane .seg [data-thf="threads"]')`, 'the Inbox filter');
+  await R.p.click('#th-pane .seg [data-thf="threads"]');
+  await R.soon(`TH.th === 'threads'`, 'the Threads filter chosen');
+}
 
 // The router (dashboard-shell@3, th): th=supervisor and th=shell exclude t and u; opening a thread from a terminal tab
 // gives th=open. The fixture's own threads: one shown in the panel, one on its subject's page.
@@ -178,8 +194,11 @@ test("terminal A11: th=supervisor draws the fake's screen with xterm.js, loaded 
   assert.ok(s, 'xterm.js is loaded from jsdelivr at 5.5.0');
   assert.match(s.integrity, /^sha384-[A-Za-z0-9+/]{64}$/, 'with an integrity hash');
   assert.equal(s.cross, 'anonymous');
-  assert.equal(await R.p.ev(`document.querySelector('#th-tabs [data-tab="supervisor"]').getAttribute('aria-selected')`), 'true', 'the Supervisor tab is selected');
-  assert.equal(await R.p.ev(`document.querySelector('#th-tabs [data-tab="supervisor"]').hasAttribute('aria-disabled')`), false, 'and enabled');
+  // kit-712: the Supervisor tab is the sub bar's, under the Terminal tab; each selected and enabled
+  assert.equal(await R.p.ev(`document.querySelector('${SUB('supervisor')}').getAttribute('aria-selected')`), 'true', 'the Supervisor tab is selected');
+  assert.equal(await R.p.ev(`document.querySelector('${SUB('supervisor')}').hasAttribute('aria-disabled')`), false, 'and enabled');
+  assert.equal(await R.p.ev(`document.querySelector('#th-tabs [data-tab="terminal"]').getAttribute('aria-selected')`), 'true', 'under the Terminal tab, selected');
+  assert.equal(await R.p.ev(`document.querySelector('#th-tabs [data-tab="terminal"]').hasAttribute('aria-disabled')`), false, 'the Terminal tab enabled');
 });
 
 test("terminal A11: typing 'echo hi' and Enter posts the bytes, in order, and the echo shows", { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket' }, async (t) => {
@@ -303,10 +322,10 @@ test('terminal A11: the poll stops when another tab is chosen', { skip: canDrive
   const still = async (what) => { await sleep(400); const a = reads(); await sleep(1200); assert.equal(reads() - a, 0, `${what}: no reads`); };
   await R.soon(`!!document.querySelector('.term-box[data-term="supervisor"] .xterm')`, 'drawn');
   await polling('the tab shown');
-  // another tab
-  await R.p.click('#th-tabs [data-tab="threads"]');
+  // another tab (kit-712: Threads through Inbox and its filter; Supervisor again through Terminal and its sub bar)
+  await pickThreads(R);
   await still('the Threads tab chosen');
-  await R.p.click('#th-tabs [data-tab="supervisor"]');
+  await pickTerm(R, 'supervisor');
   await polling('Supervisor again');
 });
 
@@ -406,9 +425,9 @@ test("terminal A12: th=shell posts shell/open once and draws the shell; an ended
   await R.p.type('ls');
   await R.soon(`${screenText('shell')}.includes('ls')`, 'typed into the shell');
   assert.deepEqual(R.fake.typed('supervisor'), [], "nothing typed into the supervisor's pane");
-  // another tab and back: no second open
-  await R.p.click('#th-tabs [data-tab="supervisor"]');
-  await R.p.click('#th-tabs [data-tab="shell"]');
+  // another tab and back: no second open (kit-712: Supervisor and Shell on Terminal's sub bar)
+  await pickTerm(R, 'supervisor');
+  await pickTerm(R, 'shell');
   await sleep(600);
   const opens = R.term(/\/shell\/open$/);
   assert.equal(opens.length, 1, 'shell/open posted once');
@@ -485,8 +504,9 @@ for (const [why, words, how] of [
 
 test('terminal A13: the /view/ page keeps both slots disabled', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket' }, async (t) => {
   const R = await open(t, { path: '/view/artifact/nothing-here', hash: '', ready: false });
-  await R.soon(`!!document.querySelector('#th-tabs [data-tab="shell"]') || (typeof thDraw === 'function' && (thGo({ th: 'open' }), false))`, 'the panel drawn');
-  assert.deepEqual(await R.p.ev(`['supervisor', 'shell'].map((id) => document.querySelector('#th-tabs [data-tab="' + id + '"]').getAttribute('aria-disabled'))`), ['true', 'true']);
+  // kit-712: both terminals sit under the one Terminal tab, so the slot kept disabled is that tab
+  await R.soon(`!!document.querySelector('#th-tabs [data-tab="terminal"]') || (typeof thDraw === 'function' && (thGo({ th: 'open' }), false))`, 'the panel drawn');
+  assert.equal(await R.p.ev(`document.querySelector('#th-tabs [data-tab="terminal"]').getAttribute('aria-disabled')`), 'true');
   assert.equal(R.term(/./).length, 0, 'the /view/ page asks nothing of the terminal routes');
 });
 
@@ -571,8 +591,8 @@ test('terminal A14: Wide widens the panel to half the window on a terminal tab, 
   await R.soon(`document.body.classList.contains('peek-open') || document.querySelector('.shell.peek-open')`, 'a peek');
   await R.p.ev(`thGo({ th: 'supervisor' })`);
   await R.soon(`Math.round(document.querySelector('.drawer').getBoundingClientRect().right) === 720`, "the peek's right edge at the wide panel's left");
-  // not on Threads: back to 380, Wide hidden
-  await R.p.click('#th-tabs [data-tab="threads"]');
+  // not on Threads: back to 380, Wide hidden (kit-712: Threads through Inbox and its filter)
+  await pickThreads(R);
   await R.soon(`Math.round(${w}) === 380 && document.getElementById('th-wide').hidden`, 'Threads is the panel’s own width');
   // remembered across a reload
   await R.p.ev(`location.hash = '#overview?th=supervisor'; location.reload()`);
@@ -595,7 +615,8 @@ test('terminal A14: Ctrl+] releases focus; Escape goes to the pane; the + button
   await sleep(300);
   assert.equal(R.fake.typed('supervisor').join(''), '\x1b', 'Ctrl+] is not typed');
   assert.ok(await R.p.ev(`document.querySelector('.term-box[data-term="supervisor"] .term-hint').textContent.includes('to leave it')`), 'the hint says so');
-  await R.p.click('#th-tabs [data-tab="threads"]');
+  // kit-712: Threads through Inbox and its filter
+  await pickThreads(R);
   await R.soon(`${plus} !== 'none'`, 'the + back on Threads');
 });
 
@@ -622,10 +643,12 @@ test("terminal A14b: the page asks GET /api/term/token once on load, before any 
   for (const fo of [{ refuse: 'view' }, { gatewayView: true }]) {
     // the token's answer held 2 s: no terminal tab is ever drawn, before or after
     const V = await open(t, { hash: '#overview?th=open', fake: fo, setup: (p, fr) => { fr.hooks.delay = (path) => (path.endsWith('/token') ? 2000 : 0); } });
-    await V.soon(`!!document.querySelector('#th-tabs [data-tab="threads"]')`, 'the bar drawn');
-    assert.deepEqual(await V.p.ev(`[...document.querySelectorAll('#th-tabs [role="tab"]')].map((b) => b.dataset.tab)`), ['inbox', 'threads'], `${JSON.stringify(fo)}: no terminal tab while the token is asked`);
-    await V.soon(`!!document.querySelector('#th-tabs [data-tab="threads"]') && TERM.why === 'view'`, 'refused');
-    assert.deepEqual(await V.p.ev(`[...document.querySelectorAll('#th-tabs [role="tab"]')].map((b) => b.dataset.tab)`), ['inbox', 'threads'], `${JSON.stringify(fo)}: both terminal tabs hidden`);
+    // kit-712: the bar is Inbox | Terminal; with the terminal refused it holds Inbox alone (Terminal hidden, as
+    // Supervisor and Shell were)
+    await V.soon(`!!document.querySelector('#th-tabs [data-tab="inbox"]')`, 'the bar drawn');
+    assert.deepEqual(await V.p.ev(`[...document.querySelectorAll('#th-tabs [role="tab"]')].map((b) => b.dataset.tab)`), ['inbox'], `${JSON.stringify(fo)}: no terminal tab while the token is asked`);
+    await V.soon(`!!document.querySelector('#th-tabs [data-tab="inbox"]') && TERM.why === 'view'`, 'refused');
+    assert.deepEqual(await V.p.ev(`[...document.querySelectorAll('#th-tabs [role="tab"]')].map((b) => b.dataset.tab)`), ['inbox'], `${JSON.stringify(fo)}: both terminal tabs hidden`);
   }
 });
 
