@@ -56,12 +56,14 @@ const RECTS_DELAY = `(() => {
 // (views/viewer/stage.ts). Each is spared by its exact origin with lib/chrome.mjs's spare, taken as it comes; any
 // other violation stays and fails as before. The relay's origin is known only once the page has asked for it:
 // lookFirst(p, look) runs look() before each of the tab's calls until it has found the relay (it takes the first
-// look's refusal itself), and asks an evaluation refused (unsent) on it once more.
-function lookFirst(p, look) {
+// look's refusal itself), and asks an evaluation refused (unsent) on it once more. It wraps into a new object
+// and leaves p raw, so another wrapping of the same tab doesn't stack (kit-1007, kit-1092 final-1 F1).
+export function lookFirst(p, look) {
+  const w = { ...p };
   for (const k of Object.keys(p)) {
     const f = p[k];
     if (typeof f !== 'function' || k === 'violations' || k === 'spare' || k === 'close') continue;
-    p[k] = async (...a) => {
+    w[k] = async (...a) => {
       await look();
       try { return await f(...a); } catch (e) {
         if ((k === 'ev' || k === 'evIn') && /CSP violation/.test(e.message) && (await look()) > 0) return f(...a);
@@ -69,7 +71,7 @@ function lookFirst(p, look) {
       }
     };
   }
-  return p;
+  return w;
 }
 
 // A wait on a condition in the page (this file's own copy of dashboard.test.mjs's soonIn): an
