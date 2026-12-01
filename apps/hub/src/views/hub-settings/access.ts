@@ -5,7 +5,7 @@
 import { addedByLink, confirmDone, confirmText, newestNotice, OA_INTRO, OA_NAME_WORDS, INVITE_NAME_WORDS, oaDMon, oaFirst, oaInitials, oaPending, oaTypeName, oaWord, passkeyErrorText, peopleOf, RELOAD_CODES, removeRefusal } from '../../lib/hub-settings-words';
 import { createOptions, finishBody, postInit } from '../../lib/hub-settings-passkey';
 import { hubShellState as hs } from '../hub-shell/state';
-import { _agoText, _el, _plural } from './others';
+import { agoText, el, plural } from '../hub-overview';
 import { paintSettings } from './settings';
 import { hubSettingsState } from './state';
 
@@ -27,14 +27,14 @@ export const oaFresh = () => Date.now() < OA.freshUntil;
 let oaToastEl: Loose = null;
 let oaToastT: Loose = 0; // the toast's timer
 export function oaToast(text: string): void {
-  if (!oaToastEl) { oaToastEl = _el('div', 'oa-toast'); oaToastEl.setAttribute('role', 'status'); document.body.append(oaToastEl); }
+  if (!oaToastEl) { oaToastEl = el('div', 'oa-toast'); oaToastEl.setAttribute('role', 'status'); document.body.append(oaToastEl); }
   oaToastEl.textContent = text;
   oaToastEl.classList.add('on');
   clearTimeout(oaToastT);
   oaToastT = setTimeout(() => oaToastEl.classList.remove('on'), 2400);
 }
 // ui-candidate: button
-const oaButton = (words: string, cls: string, k: string, onclick: Loose) => { const b: Loose = _el('button', cls, words); b.type = 'button'; if (k) b.dataset.k = `settings:${k}`; b.onclick = onclick; return b; };
+const oaButton = (words: string, cls: string, k: string, onclick: Loose) => { const b: Loose = el('button', cls, words); b.type = 'button'; if (k) b.dataset.k = `settings:${k}`; b.onclick = onclick; return b; };
 // A redraw of a section's body: whatever had the keyboard in it keeps it, found again by its data-k.
 function oaReplace(body: Loose, parts: Loose[]) {
   const at = body.contains(document.activeElement) ? (document.activeElement as Loose).dataset.k : null;
@@ -42,9 +42,9 @@ function oaReplace(body: Loose, parts: Loose[]) {
   if (at) body.querySelector(`[data-k="${CSS.escape(at)}"]`)?.focus({ preventScroll: true });
 }
 function oaSec(name: string) {
-  const d: Loose = _el('div', 'sec oa-sec');
-  d.oaBody = _el('div', 'rows');
-  d.append(_el('div', 'lbl', name), d.oaBody);
+  const d: Loose = el('div', 'sec oa-sec');
+  d.oaBody = el('div', 'rows');
+  d.append(el('div', 'lbl', name), d.oaBody);
   return d;
 }
 async function oaGet(url: string) {
@@ -134,13 +134,13 @@ function oaNeedFresh() {
 }
 export function oaFreshNote() {
   if (!SEC.fresh) {
-    const n = SEC.fresh = _el('div', 'oa-note');
+    const n = SEC.fresh = el('div', 'oa-note');
     n.id = 'oa-fresh';
-    const go: Loose = _el('button', 'mini', 'Sign in again');
+    const go: Loose = el('button', 'mini', 'Sign in again');
     go.type = 'button';
     go.dataset.k = 'settings:sign-in-again';
     go.onclick = () => location.assign(`/auth/login?next=${encodeURIComponent(`${location.origin}/#settings`)}`);
-    n.append(_el('p', '', "Confirm it's you to change this. You signed in more than five minutes ago; sign in again with your passkey, then make the change again."), go);
+    n.append(el('p', '', "Confirm it's you to change this. You signed in more than five minutes ago; sign in again with your passkey, then make the change again."), go);
   }
   return SEC.fresh;
 }
@@ -157,22 +157,22 @@ export function oaDrawSignIn() {
   const ok = oaNoticeOk();
   const n = newestNotice(OA.notices, ok);
   if (n) {
-    const note = _el('div', 'oa-note');
+    const note = el('div', 'oa-note');
     note.id = 'oa-notice';
     const type = n.type === 'passkey' ? 'a passkey' : `a ${n.type}`;
-    note.append(_el('p', '', `A sign-in method (${type}) was added to your account on ${oaDMon(n.at)}, from a new link the box's owner sent. If you didn't ask for one, tell them.`), oaButton('OK', 'ghost mini', 'notice-ok', () => { try { localStorage.setItem(OA_NOTICE_KEY, n.at); } catch { /* the notice shows again */ } oaDrawSignIn(); }));
+    note.append(el('p', '', `A sign-in method (${type}) was added to your account on ${oaDMon(n.at)}, from a new link the box's owner sent. If you didn't ask for one, tell them.`), oaButton('OK', 'ghost mini', 'notice-ok', () => { try { localStorage.setItem(OA_NOTICE_KEY, n.at); } catch { /* the notice shows again */ } oaDrawSignIn(); }));
     parts.push(note);
   }
-  parts.push(_el('p', 'oa-intro', `Any of these signs you in to this box as you. Today a sign-in method is a passkey; other ways to sign in can be added here later. Keep at least one${owner ? ', and as the owner, at least one passkey' : ''}.`));
+  parts.push(el('p', 'oa-intro', `Any of these signs you in to this box as you. Today a sign-in method is a passkey; other ways to sign in can be added here later. Keep at least one${owner ? ', and as the owner, at least one passkey' : ''}.`));
   for (const m of methods) {
-    const row = _el('div', 'rowline set-row method');
+    const row = el('div', 'rowline set-row method');
     const byLink = addedByLink(OA.notices, m);
-    const r = _el('span', 'r');
-    r.append(_el('span', 'dim', `added ${oaDMon(m.added_at)}${byLink ? ' by a new link' : ''} · used ${m.last_used ? _agoText(m.last_used) : 'never'}`), oaButton('Remove', 'ghost mini', `remove-method:${m.id}`, () => oaRemoveMethod(m)));
-    row.append(_el('span', 't', `${oaTypeName(m.type)} · ${m.label}`), r);
+    const r = el('span', 'r');
+    r.append(el('span', 'dim', `added ${oaDMon(m.added_at)}${byLink ? ' by a new link' : ''} · used ${m.last_used ? agoText(m.last_used) : 'never'}`), oaButton('Remove', 'ghost mini', `remove-method:${m.id}`, () => oaRemoveMethod(m)));
+    row.append(el('span', 't', `${oaTypeName(m.type)} · ${m.label}`), r);
     parts.push(row);
   }
-  const tools = _el('div', 'oa-tools');
+  const tools = el('div', 'oa-tools');
   tools.append(oaButton('Add a passkey', 'ghost', 'add-passkey', oaAddPasskey));
   parts.push(tools);
   oaReplace(SEC.signIn.oaBody, parts);
@@ -215,21 +215,21 @@ async function oaAddPasskey() {
 const oaPeoplePath = (action: string) => hs.box.people.replace(/\/list$/, `/${action}`);
 // ui-candidate: badge
 function oaBadge(x: Loose) {
-  if (x.role === 'owner') return _el('span', 'badge green', 'Owner');
-  if (x.role === 'admin') return _el('span', 'badge blue', 'Admin');
-  if (oaPending(x)) return _el('span', 'badge', 'invited');
-  return x.level === 'view' ? _el('span', 'badge amber', 'View only') : _el('span', 'badge', 'Full');
+  if (x.role === 'owner') return el('span', 'badge green', 'Owner');
+  if (x.role === 'admin') return el('span', 'badge blue', 'Admin');
+  if (oaPending(x)) return el('span', 'badge', 'invited');
+  return x.level === 'view' ? el('span', 'badge amber', 'View only') : el('span', 'badge', 'Full');
 }
 function oaMeta(x: Loose) {
   const level = x.level === 'view' ? 'View only' : 'Full';
   if (oaPending(x)) {
     if (!x.link || x.link.expired) return `${level} · invite link expired`;
-    return `${level} · invite link not used yet · expires in ${_plural(Math.max(1, Math.round((x.link.expires - Date.now()) / 3600e3)), 'hour')}`;
+    return `${level} · invite link not used yet · expires in ${plural(Math.max(1, Math.round((x.link.expires - Date.now()) / 3600e3)), 'hour')}`;
   }
   // an expired new link stays on the row until it is revoked (kit-253 R3): Make admin and Make owner wait for that
   const newLink = x.link?.kind === 'new-link' ? (x.link.expired ? ' · a new link expired' : ' · a new link not used yet') : '';
   // your own row: you are signed in, reading it (a claim sets no last_seen), as the mock draws it
-  return `${_plural(x.methods, 'sign-in method')} · ${x.you ? 'signed in now' : x.last_seen ? `signed in ${_agoText(x.last_seen)}` : 'never signed in'}${newLink}`;
+  return `${plural(x.methods, 'sign-in method')} · ${x.you ? 'signed in now' : x.last_seen ? `signed in ${agoText(x.last_seen)}` : 'never signed in'}${newLink}`;
 }
 // the ⋯ menu: one at a time, closed by Escape, a click outside it, or a choice
 // The menu is placed on the body, fixed: Settings scrolling under it closes it, as a click outside does
@@ -246,11 +246,11 @@ function oaOpenMenu(btn: Loose, x: Loose) {
   const again = OA.menu?.dataset.person === x.id;
   oaCloseMenu();
   if (again) return;
-  const m = _el('div', 'menu-pop oa-menu');
+  const m = el('div', 'menu-pop oa-menu');
   m.dataset.person = x.id;
   m.setAttribute('role', 'menu');
   for (const a of x.actions.filter((a: string) => oaWord(x, a))) {
-    const b: Loose = _el('button', a === 'remove' || a === 'revoke' ? 'red' : '', oaWord(x, a));
+    const b: Loose = el('button', a === 'remove' || a === 'revoke' ? 'red' : '', oaWord(x, a));
     b.type = 'button';
     b.setAttribute('role', 'menuitem');
     b.onclick = () => { oaCloseMenu(); OA.open = { id: x.id, kind: a }; OA.openNode = null; OA.panel = null; OA.panelNode = null; oaDrawPeople(); SEC.people.querySelector('#oa-rename input, #oa-confirm button')?.focus({ preventScroll: true }); };
@@ -279,17 +279,17 @@ const oaDots = () => {
   return dots;
 };
 function oaPersonRow(x: Loose) {
-  const r = _el('div', 'person');
+  const r = el('div', 'person');
   r.dataset.id = x.id;
-  const who = _el('span', 'who');
-  const nm = _el('span', 'nm');
+  const who = el('span', 'who');
+  const nm = el('span', 'nm');
   nm.append(document.createTextNode(x.name));
-  if (x.you) nm.append(' ', _el('span', 'dim', '(you)'));
+  if (x.you) nm.append(' ', el('span', 'dim', '(you)'));
   nm.append(' ', oaBadge(x));
-  who.append(nm, _el('span', 'pmeta', oaMeta(x)));
-  r.append(_el('span', 'av', oaInitials(x.name)), who);
+  who.append(nm, el('span', 'pmeta', oaMeta(x)));
+  r.append(el('span', 'av', oaInitials(x.name)), who);
   if (x.actions.some((a: string) => oaWord(x, a))) {
-    const b: Loose = _el('button', 'menu-btn');
+    const b: Loose = el('button', 'menu-btn');
     b.type = 'button';
     b.dataset.k = `settings:menu:${x.id}`;
     b.setAttribute('aria-label', `Actions for ${x.name}`);
@@ -318,16 +318,16 @@ async function oaSending(d: Loose, fn: () => Promise<unknown>) {
   try { await fn(); } finally { d.oaSending = false; for (const b of bs) b.disabled = false; }
 }
 function oaRenameBox(x: Loose) {
-  const d = _el('div', 'oa-confirm');
+  const d = el('div', 'oa-confirm');
   d.id = 'oa-rename';
-  const inp: Loose = _el('input', 'oa-inp');
+  const inp: Loose = el('input', 'oa-inp');
   inp.type = 'text';
   inp.maxLength = 60;
   inp.autocomplete = 'off';
   inp.value = x.name;
   inp.dataset.k = 'settings:rename';
   inp.setAttribute('aria-label', 'New name');
-  const err = _el('div', 'oa-err');
+  const err = el('div', 'oa-err');
   err.setAttribute('role', 'alert');
   const save = () => oaSending(d, async () => {
     err.textContent = '';
@@ -340,9 +340,9 @@ function oaRenameBox(x: Loose) {
     oaLoad();
   });
   inp.onkeydown = (e: KeyboardEvent) => { if (e.key === 'Enter') save(); if (e.key === 'Escape') { e.stopPropagation(); oaCancel(); } };
-  const acts = _el('div', 'acts');
+  const acts = el('div', 'acts');
   acts.append(oaButton('Save', 'mini', 'rename-save', save), oaButton('Cancel', 'ghost mini', 'rename-cancel', oaCancel));
-  d.append(_el('p', '', x.you ? 'Your name, as others here see it:' : 'Their name, as everyone here sees it:'), inp, err, acts);
+  d.append(el('p', '', x.you ? 'Your name, as others here see it:' : 'Their name, as everyone here sees it:'), inp, err, acts);
   return d;
 }
 function oaCancel() { OA.open = null; OA.openNode = null; OA.panel = null; OA.panelNode = null; oaDrawPeople(); }
@@ -350,7 +350,7 @@ function oaConfirmBox(x: Loose, kind: string) {
   const f = oaFirst(x.name);
   const leave = kind === 'remove' && x.you;
   const { words, yes, extra } = confirmText(x, kind);
-  const d = _el('div', 'oa-confirm');
+  const d = el('div', 'oa-confirm');
   d.id = 'oa-confirm';
   const go = () => oaSending(d, async () => {
     const r = await oaPost(oaPeoplePath(kind), { id: x.id, rev: x.rev, ...extra });
@@ -365,9 +365,9 @@ function oaConfirmBox(x: Loose, kind: string) {
     if (kind === 'transfer') await refreshRole();
     oaLoad();
   });
-  const acts = _el('div', 'acts');
+  const acts = el('div', 'acts');
   acts.append(oaButton(yes, kind === 'remove' || kind === 'revoke' ? 'mini danger' : 'mini', `confirm-${kind}`, go), oaButton('Cancel', 'ghost mini', 'confirm-cancel', oaCancel));
-  d.append(_el('p', '', words), acts);
+  d.append(el('p', '', words), acts);
   return d;
 }
 function oaShowLink(head: string, text: string, url: unknown) {
@@ -378,33 +378,33 @@ function oaShowLink(head: string, text: string, url: unknown) {
   oaLoad();
 }
 function oaInviteCard() {
-  const d = _el('div', 'oa-card');
+  const d = el('div', 'oa-card');
   d.id = 'oa-invite';
-  const inp: Loose = _el('input', 'oa-inp');
+  const inp: Loose = el('input', 'oa-inp');
   inp.type = 'text';
   inp.maxLength = 60;
   inp.autocomplete = 'off';
   inp.placeholder = 'Their name';
   inp.dataset.k = 'settings:invite-name';
   inp.setAttribute('aria-label', 'Their name');
-  const pick = _el('fieldset', 'lvl-pick');
+  const pick = el('fieldset', 'lvl-pick');
   const card = (value: string, name: string, text: string) => {
-    const opt = _el('label', 'lvl-opt');
-    const radio: Loose = _el('input');
+    const opt = el('label', 'lvl-opt');
+    const radio: Loose = el('input');
     radio.type = 'radio';
     radio.name = 'oa-level';
     radio.value = value;
     radio.checked = value === 'full';
     radio.dataset.k = `settings:invite-${value}`;
-    const words = _el('span');
-    words.append(_el('b', '', name), _el('span', '', text));
+    const words = el('span');
+    words.append(el('b', '', name), el('span', '', text));
     opt.append(radio, words);
     return opt;
   };
-  pick.append(_el('legend', '', 'Level'),
+  pick.append(el('legend', '', 'Level'),
     card('full', 'Full', "Everything you can do here except People: answer questions, steer supervisors, open the terminal. The terminal reaches every repo and the box's GitHub and AI logins."),
     card('view', 'View only', 'Sees everything here: the hub, dashboards, artifacts, boards, goals and what agents print. Changes nothing and has no terminal. One exception: opening a running preview can set off what that app does when a page opens.'));
-  const err = _el('div', 'oa-err');
+  const err = el('div', 'oa-err');
   err.setAttribute('role', 'alert');
   const make = () => oaSending(d, async () => {
     err.textContent = '';
@@ -414,23 +414,23 @@ function oaInviteCard() {
     oaShowLink(`Send this link to ${oaFirst(inp.value)} yourself`, `It works once, for 24 hours. Whoever opens it first makes a passkey and joins as ${level === 'view' ? 'view only' : 'full'}.`, r.json.link);
   });
   inp.onkeydown = (e: KeyboardEvent) => { if (e.key === 'Enter') make(); };
-  const acts = _el('div', 'acts');
+  const acts = el('div', 'acts');
   acts.append(oaButton('Make the invite link', '', 'invite-make', make), oaButton('Cancel', 'ghost', 'invite-cancel', oaCancel));
-  d.append(_el('h3', '', 'Invite someone'), _el('p', '', 'They get a link that works once, for 24 hours. You send it to them yourself.'), inp, pick, err, acts);
+  d.append(el('h3', '', 'Invite someone'), el('p', '', 'They get a link that works once, for 24 hours. You send it to them yourself.'), inp, pick, err, acts);
   return d;
 }
 function oaLinkCard() {
-  const d = _el('div', 'oa-card');
+  const d = el('div', 'oa-card');
   d.id = 'oa-link';
-  const box_ = _el('div', 'linkbox');
+  const box_ = el('div', 'linkbox');
   const copy: Loose = oaButton('Copy', 'ghost mini', 'link-copy', () => { try { navigator.clipboard?.writeText(OA.link.url).catch(() => {}); } catch { /* no clipboard */ } copy.textContent = 'Copied'; });
-  box_.append(_el('code', '', OA.link.url), copy);
-  const warn = _el('div', 'oa-warn');
-  warn.append(_el('span', '', 'Send it privately, in a message to them, not in a thread on this box: whoever opens it first can use it. It is shown only now.'));
-  const acts = _el('div', 'acts');
+  box_.append(el('code', '', OA.link.url), copy);
+  const warn = el('div', 'oa-warn');
+  warn.append(el('span', '', 'Send it privately, in a message to them, not in a thread on this box: whoever opens it first can use it. It is shown only now.'));
+  const acts = el('div', 'acts');
   // Done drops the link: it was only ever in this card
   acts.append(oaButton('Done', '', 'link-done', () => { OA.link = null; oaCancel(); SEC.people?.querySelector('[data-k="settings:invite"]')?.focus({ preventScroll: true }); }));
-  d.append(_el('h3', '', OA.link.head), _el('p', '', OA.link.text), box_, warn, acts);
+  d.append(el('h3', '', OA.link.head), el('p', '', OA.link.text), box_, warn, acts);
   return d;
 }
 export function oaDrawPeople() {
@@ -439,8 +439,8 @@ export function oaDrawPeople() {
   if (!list) return;
   // an open box or card whose row went (removed in another tab, say) goes with it
   if (OA.open && !list.people.some((x: Loose) => x.id === OA.open.id)) { OA.open = null; OA.openNode = null; }
-  const parts: Loose[] = [_el('p', 'oa-intro', (OA_INTRO as Record<string, string>)[list.viewer.role] ?? OA_INTRO.admin)];
-  const rows = _el('div', 'oa-plist');
+  const parts: Loose[] = [el('p', 'oa-intro', (OA_INTRO as Record<string, string>)[list.viewer.role] ?? OA_INTRO.admin)];
+  const rows = el('div', 'oa-plist');
   rows.hidden = OA.panel === 'link';
   for (const x of list.people) {
     rows.append(oaPersonRow(x));
@@ -456,7 +456,7 @@ export function oaDrawPeople() {
     if (OA.panelNode?.oaKey !== OA.panel) { OA.panelNode = OA.panel === 'invite' ? oaInviteCard() : oaLinkCard(); OA.panelNode.oaKey = OA.panel; }
     parts.push(OA.panelNode);
   } else if (list.viewer.invite) {
-    const tools = _el('div', 'oa-tools');
+    const tools = el('div', 'oa-tools');
     tools.append(oaButton('Invite someone', '', 'invite', () => { OA.open = null; OA.openNode = null; OA.panel = 'invite'; OA.panelNode = null; oaDrawPeople(); SEC.people.querySelector('#oa-invite input')?.focus({ preventScroll: true }); }));
     parts.push(tools);
   }

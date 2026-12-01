@@ -620,11 +620,11 @@ test('publish on the card (box)', { ...CHROME, timeout: 300000 }, async (t) => {
   assert.ok((await text(ids.drift)).includes('changed on main since'), 'drift');
   // drift in amber: its computed colour is --amber-fg's (resolved on a probe beside it)
   assert.deepEqual(await p.ev(`(() => { const d = ${art(ids.drift)}.querySelector('.lib-drift'), x = document.createElement('span'); x.style.color = 'var(--amber-fg)'; d.after(x); const want = getComputedStyle(x).color; x.remove(); return [d.textContent, getComputedStyle(d).color === want, want !== getComputedStyle(${art(ids.drift)}).color]; })()`), ['changed on main since', true, true], 'drift in amber');
-  // not live: the badge, Restore (the gateway's publish page, a new tab), the error span, Forget in ⋯
+  // not live: the badge, Make public (the gateway's publish page, a new tab), the error span, Forget in ⋯
   const box = `http://box.localhost:${port}`;
   const nl = art(ids.notLive);
   assert.ok((await text(ids.notLive)).includes('not live on this box'));
-  assert.deepEqual(await p.ev(`(() => { const a = [...${nl}.querySelectorAll('a')].find((x) => x.textContent === 'Restore'); return a && [a.getAttribute('href'), a.target]; })()`), [`${box}/public/publish?port=4321&slug=${ids.notLive}`, '_blank']);
+  assert.deepEqual(await p.ev(`(() => { const a = [...${nl}.querySelectorAll('a')].find((x) => x.textContent === 'Make public'); return a && [a.getAttribute('href'), a.target]; })()`), [`${box}/public/publish?port=4321&slug=${ids.notLive}`, '_blank']);
   assert.equal(await p.ev(`${nl}.querySelector('#e-pub-${ids.notLive}') !== null`), true, 'its error span');
   assert.equal(await p.ev(`${nl}.querySelector('.card-head details.menu [data-forget="${ids.notLive}"]')?.textContent`), 'Forget', 'Forget in ⋯');
   assert.equal(await p.ev("[...document.querySelectorAll('#lib-top a')].some((a) => a.textContent === 'Restore all')"), true, 'Restore all above the grid');
@@ -644,10 +644,10 @@ test('no publish buttons on any card (box)', { ...CHROME, timeout: 300000 }, asy
   assert.ok((await badges(ids.notLive)).includes('not live on this box'));
   const WORDS = ['Start', 'Stop', "Review main's version"];
   assert.deepEqual(await p.ev(`[...document.querySelectorAll('#lib-grid *')].map((e) => e.textContent.trim()).filter((s) => ${JSON.stringify(WORDS)}.includes(s))`), [], 'none of the preview buttons, menus included');
-  // no control publishes by itself (kit-751): Publish, Update, Unpublish and Restore are only links, each the
+  // no control publishes by itself (kit-751): Make public, Update, Unpublish and Restore are only links, each the
   // gateway's own confirm page in a new tab, where the owner confirms. Every element whose text is one of those
   // words, with children or not (a button holding an icon and the word), is such a link, sits in one or holds one.
-  const PUB = ['Publish', 'Update', 'Unpublish', 'Restore'];
+  const PUB = ['Make public', 'Update', 'Unpublish', 'Restore'];
   const gw = JSON.stringify(`http://box.localhost:${port}/`);
   const gwSel = JSON.stringify(`a[href^="http://box.localhost:${port}/"]`);
   assert.deepEqual(await p.ev(`[...document.querySelectorAll('#lib-grid *')].filter((e) => ${JSON.stringify(PUB)}.includes(e.textContent.trim())).filter((e) => !(e.closest(${gwSel}) || e.querySelector(${gwSel}))).map((e) => e.outerHTML)`), [], 'every publish word a link to the gateway');

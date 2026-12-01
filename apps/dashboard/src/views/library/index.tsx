@@ -75,3 +75,7 @@ export function previewLinkHtml(...a: Loose[]): ReturnType<typeof Items.previewL
 export function renderLibrary(...a: Loose[]): ReturnType<typeof Render.renderLibrary> {
   return (Render.renderLibrary as (...x: Loose[]) => ReturnType<typeof Render.renderLibrary>)(...a);
 }
+// a viewer tab's /api/view answer, for the Public tile and ⋯'s Make public (the data view's viewerArtifact and its poll)
+export function viewerPublicFrom(...a: Loose[]): ReturnType<typeof Versions.viewerPublicFrom> {
+  return (Versions.viewerPublicFrom as (...x: Loose[]) => ReturnType<typeof Versions.viewerPublicFrom>)(...a);
+}

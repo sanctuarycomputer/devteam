@@ -58,12 +58,12 @@ export function avVerDraw() {
   b!.classList.toggle('plain', !!viewer());
   (b as Loose)!.disabled = !!viewer();
 }
-// a pop (the version list, the tile's menu) opened or closed, its pill saying so
+// a pop (the version list, the tile's menu, ⋯'s menu) opened or closed, its pill saying so
 export function avPop(el: Loose, open: Loose) {
   el.hidden = !open;
-  (el.id === 'av-vers' ? $('av-ver') : $('av-pub'))?.setAttribute('aria-expanded', String(open));
+  $(({ 'av-vers': 'av-ver', 'av-pub-menu': 'av-pub', 'av-more-menu': 'av-more' } as Loose)[el.id])?.setAttribute('aria-expanded', String(open));
 }
-export function avPopsClose() { for (const id of ['av-vers', 'av-pub-menu']) { const el = $(id); if (el && !el.hidden) avPop(el, false); } }
+export function avPopsClose() { for (const id of ['av-vers', 'av-pub-menu', 'av-more-menu']) { const el = $(id); if (el && !el.hidden) avPop(el, false); } }
 // the list: loading, then the versions in kit-172's order (drafts, landed, earlier), the shown one selected
 export async function avVersOpen() {
   const list = $('av-vers'), slug = viewerState.AV?.slug;
@@ -85,12 +85,32 @@ export function avPick(o: Loose) {
   const fp = earlier ? null : arts.find((x: Loose) => x.slug === slug && x.at === at)?.fp ?? null;
   showArtifact(slug, at, { fp, mainFp: arts.find((x: Loose) => x.slug === slug && x.at === 'main')?.fp ?? null, picked: { at, label: o.textContent, earlier } });
 }
-// The Public tile (an artifact, its landed version shown, in the dashboard): publicState's word and the gateway's page
-// for it, in a new tab (its owner-only confirm page); with an update, a menu of Update and Unpublish (so Unpublish stays
-// reachable). Off a box or with no project: the recorded state, disabled, saying why. '' where it is hidden.
+// A viewer tab reads no /api/data: its Library, for the Public tile and ⋯'s Make public, is what /api/view says of
+// the artifact (its landed tree, the log's publish record, this project and checkout: viewerPublicFrom); null until
+// the first answer. PUBLIC there is the gateway's x-devteam-public on that answer.
+let AV_LIB: Loose = null;
+// /api/view's answer r (its parsed body j) for the viewer tab's artifact: AV_LIB and PUBLIC from it, the tile and ⋯
+// drawn again
+export function viewerPublicFrom(r: Loose, j: Loose) {
+  const v = viewer();
+  if (!v || v.kind !== 'artifact' || !r?.ok || !j || j.slug !== v.name) return;
+  shell.PUBLIC = null;
+  try { if (r.headers.get('x-devteam-public')) shell.PUBLIC = JSON.parse(r.headers.get('x-devteam-public')); } catch {}
+  const row = typeof j.main_tree === 'string' ? [{ slug: j.slug, at: 'main', tree: j.main_tree, published: j.published ?? null, error: j.at === 'main' ? j.error ?? null : null }] : [];
+  // unread: the server couldn't read the record (it says why), so ⋯ says it can't tell rather than a wrong reason
+  AV_LIB = { public: j.public ?? null, artifacts: row, unread: typeof j.publish_error === 'string' ? j.publish_error : null };
+  avPubDraw();
+}
+// the Library the bar reads: the dashboard's data, or a viewer tab's own (AV_LIB)
+const avLib = () => (viewer() ? AV_LIB : (shell.DATA as Loose)?.library);
+// The Public tile (an artifact, its landed version shown, in the dashboard or a viewer tab): publicState's word and
+// the gateway's page for it, in a new tab (its owner-only confirm page); with an update, a menu of Update and Unpublish
+// (so Unpublish stays reachable). Off a box or with no project: the recorded state, disabled, saying why. '' where it
+// is hidden. ⋯ has the same links in words (avMoreItems).
 export function avPublicTile() {
-  if (viewer() || !viewerState.AV?.slug || viewerState.AV.at !== 'main' || viewerState.AV.picked?.earlier) return '';
-  const lib = (shell.DATA as Loose)?.library;
+  if (!viewerState.AV?.slug || viewerState.AV.at !== 'main' || viewerState.AV.picked?.earlier) return '';
+  const lib = avLib();
+  if (lib?.unread) return '';
   const a = (lib?.artifacts ?? []).find((x: Loose) => x.slug === viewerState.AV.slug && x.at === 'main' && !x.error);
   if (!a) return '';
   const me = shell.PUBLIC ? publicHere(location, lib) : null;
@@ -111,12 +131,75 @@ export function avPublicTile() {
   if (ps.state === 'not-live') return tile(' amber', L.publish([slug]), 'Not public', 'Published, but not live on this box: click to publish main\'s version again');
   return tile('', L.publish([slug]), 'Not public', 'Click to publish (the gateway shows what goes public and asks you to confirm)');
 }
-// drawn only when it changes, so a poll leaves an open menu alone
+// drawn only when it changes, so a poll leaves an open menu alone; ⋯ with it
 export function avPubDraw() {
+  avMoreDraw();
   const w = document.querySelector('.av-pub-wrap'), h = avPublicTile();
   if ((w as Loose)!._html === h) return;
   (w as Loose)!._html = h;
   w!.innerHTML = h;
+}
+// The viewer's ⋯ menu (the owner, 2026-11-30: "a Make public button in the right-hand ⋯"): for an artifact, the
+// publish links the tile has, in words: Make public, Update to main's version, Unpublish, each the gateway's own
+// confirm page in a new tab (the owner confirms there; nothing here publishes), and Copy public link. Where this page
+// can't publish (a draft, off the box, no project) a disabled Make public that says why, never nothing. [] for a
+// preview, an image, or before the artifact's row is read. Items: { label, href } | { label, copy } | { label, why }.
+export function avMoreItems(): Loose[] {
+  const AV = viewerState.AV;
+  if (!AV?.slug || AV.preview || AV.upload) return [];
+  const lib = avLib();
+  if (!lib) return [];
+  const off = (why: Loose) => [{ label: 'Make public', why }];
+  if (lib.unread) return off(`This page couldn't tell: ${lib.unread}. Reload to try again.`);
+  // an earlier version picked from the list (a tree too) is never what goes up; a published tree (the owner's wrapper
+  // frames one) is what is up already; a draft never goes up
+  if (AV.picked?.earlier) return off(viewer() ? 'Only the version landed on main can be made public: open it from the Library.' : 'Only the version landed on main can be made public: pick it in the versions list.');
+  // a tree a link opened (a viewer tab knows no pick): the published version only when the record or the box says so
+  if (String(AV.at).startsWith('tree:')) {
+    const t = String(AV.at).slice(5), row = (lib.artifacts ?? []).find((x: Loose) => x.slug === AV.slug && x.at === 'main');
+    // the box's copy counts only when it is this checkout's (its project, its root), as publicState judges it
+    const proj = lib.public?.project, e: Loose = proj && shell.PUBLIC && Object.hasOwn(shell.PUBLIC as Loose, proj) ? (shell.PUBLIC as Loose)[proj] : null;
+    const up = row?.published?.tree === t || (!!e && e.root === lib.public?.root && e.artifacts?.[AV.slug] === t);
+    return off(up ? "This is the published version: open main's version to update or unpublish it." : viewer() ? 'Only the version landed on main can be made public: open it from the Library.' : 'Only the version landed on main can be made public: pick it in the versions list.');
+  }
+  if (AV.at !== 'main') return off(viewer() ? 'Only the version landed on main can be made public: open it from the Library.' : 'Only the version landed on main can be made public: pick it in the versions list.');
+  const a = (lib.artifacts ?? []).find((x: Loose) => x.slug === AV.slug && x.at === 'main');
+  if (!a) return off('Only an artifact landed on main can be made public, and this one isn\'t yet.');
+  // the box's address (<port>.<box> or this project's <project>.<box>) is where the gateway's pages are, and the
+  // gateway's header is how this page knows it is behind one, as the tile does: a host that only looks like the box's
+  // (a first label that is the project's name) without it gets no link that leads nowhere
+  const me = shell.PUBLIC ? publicHere(location, lib) : null;
+  if (!me) return off("Publishing happens on the cloud box: open this page at the box's address to make it public.");
+  const L = publicLinks(me), slug = a.slug;
+  const noProject = off('Set project in settings.md to make it public from here: it is part of every public link.');
+  // broken on main: nothing new goes up, but a copy the box still serves can come down
+  if (a.error) return [...off(`It is broken on main, so it can't be made public: ${a.error}`), ...(me.project && shell.PUBLIC && publicState(a, shell.PUBLIC, me).state === 'public' ? [{ label: 'Unpublish', href: L.unpublish(slug) }] : [])];
+  // publicState's actions, as the Library card's ⋯ has them (a port host with no project can restore, as there);
+  // Unpublish and the public link name the project, so they need one
+  const items = publicState(a, shell.PUBLIC, me).actions.filter((x: Loose) => me.project || !['copy', 'unpublish'].includes(x)).map((x: Loose) => (({
+    publish: { label: 'Make public', href: L.publish([slug]) },
+    // published, not live on this box: it goes up again at main's version
+    restore: { label: 'Make public', href: L.publish([slug]) },
+    review: { label: 'Make public', href: L.publish([slug]) },
+    update: { label: 'Update to main\'s version', href: L.publish([slug]) },
+    copy: { label: 'Copy public link', copy: L.page(slug) },
+    unpublish: { label: 'Unpublish', href: L.unpublish(slug) },
+  }) as Loose)[x]).filter(Boolean);
+  return items.length ? items : noProject;
+}
+// drawn only when it changes (a poll leaves it open); hidden with nothing to offer
+export function avMoreDraw() {
+  const wrap = document.querySelector('.av-more-wrap') as Loose, menu = $('av-more-menu') as Loose;
+  if (!wrap || !menu) return;
+  const items = avMoreItems();
+  const h = items.map((x: Loose) => (x.href ? `<a role="menuitem" href="${esc(x.href)}" target="_blank" rel="noopener noreferrer">${esc(x.label)}</a>`
+    : x.copy ? `<button type="button" role="menuitem" data-copy="${esc(x.copy)}">${esc(x.label)}</button>`
+    : `<button type="button" role="menuitem" disabled aria-disabled="true">${esc(x.label)}</button><p class="av-pop-msg av-more-why">${esc(x.why)}</p>`)).join('');
+  if (!h && !menu.hidden) avPop(menu, false);
+  wrap.hidden = !h;
+  if (menu._html === h) return;
+  menu._html = h;
+  menu.innerHTML = h;
 }
 // a preview's Start and Stop (today's data-preview-start|stop buttons, so the page's handler presses them), from
 // previewState's actions on this poll's row; none in a viewer tab (no row)

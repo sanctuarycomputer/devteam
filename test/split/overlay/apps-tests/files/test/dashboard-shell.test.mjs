@@ -469,7 +469,8 @@ test('statusPill: every pulse state as the hub draws it, and the hub draws from 
   assert.deepEqual(JSON.parse(JSON.stringify(S.PULSE_STATES)), HUB_STATES_BEFORE, "the hub's table, moved unchanged");
   // the hub's card: el('span', `pill ${S.tone}`, S.label) with S = STATES[state], and STATES is the block's table
   const hubRest = HUB_SRC;
-  assert.match(hubRest, /^const STATES = PULSE_STATES;$/m);
+  // kit-1012: the port exports the line (cards.ts), so `export ` may lead it; the table is still the block's
+  assert.match(hubRest, /^(?:export )?const STATES = PULSE_STATES;$/m);
   assert.match(hubRest, /el\('span', `pill \$\{S\.tone\}`, S\.label\)/);
   for (const st of hubStates) {
     const { label, tone } = HUB_STATES_BEFORE[st];
