@@ -1446,7 +1446,7 @@ html.th-term #th-pane { flex: 1; min-height: 0; display: flex; flex-direction: c
 .tl-ready .tl-res-h button { margin: 0; display: inline-flex; align-items: center; gap: 4px; }
 .tl-ready > .cb-row { margin-top: 0; }
 .tl-proposal { border: 1px solid color-mix(in srgb, var(--green) 40%, var(--line-2)); background: var(--surface); border-radius: 6px; padding: 6px 8px; overflow-wrap: anywhere; }
-.tl-proposal .l { font-size: 11px; color: var(--green-fg); font-weight: 500; }
+.tl-proposal-by { font-size: 11px; color: var(--green-fg); font-weight: 500; }
 .tl-ready .cb-row > button[data-tl-resolve-go]:not(:disabled) { background: var(--green-fg); border-color: var(--green-fg); color: var(--surface); }
 #tl-res-bytes:empty { display: none; }
 /* in the side panel #th-body scrolls: the open card fills it at least, so a short chat still has the bar at the panel's
@@ -12085,7 +12085,7 @@ $('loop-tabs').addEventListener('click', () => setTimeout(tlPins, 0));
 // Before resolving, by either button: a question asked in the thread and still open stays in the Inbox (§10).
 const tlOpenWarn = (t) => { const n = t.questions.filter((q) => q.status === 'open').length; return n ? `<div class="small err">${n} question${n > 1 ? 's' : ''} asked here ${n > 1 ? 'are' : 'is'} still open; ${n > 1 ? 'they stay' : 'it stays'} in the Inbox.</div>` : ''; };
 // The supervisor's proposal, as the resolve side shows it above the outcome box (kit-714); none, nothing.
-const tlReady = (t) => { const p = tlProposal(t); return p ? `<div class="tl-proposal"><div class="l">The supervisor proposes</div>${esc(p.outcome)}</div>` : ''; };
+const tlReady = (t) => { const p = tlProposal(t); return p ? `<div class="tl-proposal"><div class="tl-proposal-by">The supervisor proposes</div>${esc(p.outcome)}</div>` : ''; };
 // The resolve side (kit-714, D3, D11): Back at its top left, the proposal, the outcome box with one button to its
 // right and, under it, the bytes left. The button reads Accept (data-tl-accept) or Resolve (data-tl-resolve-go), as
 // tlBarBtn keeps it. Declining is Back, then a turn.
