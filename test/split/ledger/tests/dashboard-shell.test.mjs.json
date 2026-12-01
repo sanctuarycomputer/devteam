@@ -1,7 +1,7 @@
 {
   "file": "test/dashboard-shell.test.mjs",
   "ticket": "kit-1110-apps-port-three-commits",
-  "sha256": "947ae3449660f994bf409e5dff97e6257ccca5293f05045b6e5a9044ed231c4f",
-  "source_sha256": "641dbcb84b6fc230de7255c26030a1b234849817722cca60eb8bfbb54f54f7f8",
-  "note": "kit-1110: kit-712's two @4 cases and its edit of '@2 i is kept only with th=inbox' (d5597321)."
+  "sha256": "35a5cd40028beb948d38b7cd3c1d2b776561fba77169afbdc8c545b599df5b1f",
+  "source_sha256": "c1e08aa5748f4db235fc4a931414470a6834ac8cb08b3329c4e871e83b4111d6",
+  "note": "kit-715: dashboard-shell@5"
 }
