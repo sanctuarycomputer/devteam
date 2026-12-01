@@ -406,7 +406,7 @@ test('the viewer: what a framed page cannot do to a press, the bar, the card', {
       $$('av-note').hidden = ${!tile}; $$('av-note').textContent = 'Its page changed since';
       const w = document.querySelector('.av-pub-wrap'), was = w.innerHTML;
       w.innerHTML = ${tile ? J('<button class="ghost av-pill amber" id="zz-pub"><i class="icon-globe"></i>Public · update available</button>') : J('')};
-      for (const id of ['av-prev', 'av-next', 'av-filter', 'av-handover', 'av-ver', 'av-reload', 'av-tab', 'av-close', ...(${!!tile} ? ['zz-pub'] : [])]) {
+      for (const id of ['av-prev', 'av-next', 'av-filter', 'av-handover', 'av-ver', 'av-reload', 'av-tab', 'av-more', 'av-close', ...(${!!tile} ? ['zz-pub'] : [])]) {
         const e = $$(id), r = e.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2, hit = document.elementFromPoint(x, y);
         if (!(r.width >= 10 && r.height >= 10)) out.push(id + ' has no size');
         else if (!e.contains(hit)) out.push(id + ' is under ' + (hit ? hit.id || hit.className || hit.tagName : 'nothing'));

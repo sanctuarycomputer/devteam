@@ -31798,7 +31798,7 @@ async function dashRoutesPage(D, req, res, q) {
 // /view/artifact/…, /view/preview/…, /api/artifact-fp, /api/view, /api/artifact-versions
 async function dashRoutesViewer(D, req, res, q) {
   const { u } = q;
-  const { pageCsp, run, describing, versioning, send, previewStage, remote } = D;
+  const { pageCsp, run, describing, versioning, send, previewStage, remote, publishRead } = D;
   // The viewer (spec §7): this page in viewer mode, one artifact on its stage. Its frames are this
   // dashboard's own pages. It may be framed by itself and the machine's hub, by policy alone and
   // never X-Frame-Options: on a box the gateway adds the public name to frame-ancestors for its
@@ -31866,11 +31866,36 @@ async function dashRoutesViewer(D, req, res, q) {
       return send(res, 200, 'application/json', JSON.stringify({ name: rec.name, label: rec.label, session: rec.session, project: rec.project, up: previewUp.get(rec.name) ?? null, origin, opened, lens: origin ? `${origin}/.devteam/lens` : null, served: previewServed() }));
     }
     if (u.searchParams.get('kind') !== 'artifact' || !LINK_ID.test(slug) || !ARTIFACT_AT.test(at)) return send(res, 400, 'application/json', JSON.stringify({ error: 'bad kind, slug or at' }));
+    // This process keeps the settings once read: they are read again here, at most every 5 s, so a project set later
+    // shows without a restart. A settings.md that doesn't read (bad JSON, a bad value) would end this process
+    // (loadSettings dies): here it throws instead, and the last good settings stay.
+    if (Date.now() - (dashRoutesViewer.fresh ?? 0) >= 5000) {
+      dashRoutesViewer.fresh = Date.now();
+      const was = settingsCache;
+      settingsCache = undefined;
+      dieThrows = true;
+      try { loadSettings(); } catch { settingsCache = was; } finally { dieThrows = false; }
+    }
     const key = `${slug}|${at}`;
     let job = describing.get(key);
     if (!job) { job = run(['artifact', 'describe', slug, `--at=${at}`, '--json'], { timeout: 12000 }).finally(() => describing.delete(key)); describing.set(key, job); }
     const r = await job;
-    if (r.ok) return send(res, 200, 'application/json', r.stdout);
+    if (r.ok) {
+      // a viewer tab reads no /api/data, so its ⋯ menu's Make public reads these here, as the Library has them: the
+      // owner's publish record (publishRead: never describe's tree-keyed cache, since a publish changes no byte, nor
+      // readLog's, which this process never clears) and this project and checkout (on a box the gateway adds what it
+      // serves, x-devteam-public, to this answer too)
+      let d;
+      try { d = JSON.parse(r.stdout); } catch { return send(res, 200, 'application/json', r.stdout); }
+      try {
+        const project = loadSettings().project;
+        d = { ...d, published: publishedView(publishRead().get(slug)), public: { project: typeof project === 'string' && PUBLIC_PROJECT.test(project) ? project : null, root: fs.realpathSync(mainRoot) } };
+      } catch (e) {
+        // the viewer then says it couldn't tell, never a wrong reason (no project)
+        d = { ...d, publish_error: `whether it is public could not be read (${firstLine(e?.message ?? String(e))})` };
+      }
+      return send(res, 200, 'application/json', JSON.stringify(d));
+    }
     return r.code === 3 ? send(res, 404, 'application/json', JSON.stringify({ error: `no artifact ${slug} at ${at}` })) : send(res, 500, 'application/json', JSON.stringify({ error: 'the artifact could not be read' }));
   }
   // The Library's fetch of origin (kit-750): when it last fetched, whether that failed (the Library
@@ -32862,6 +32887,30 @@ async function cmdDashboard() {
   // per file. Planners write no threads, so their plan files are left out.
   const threadFiles = new Map();
   let threadsMemo = { key: null, body: null };
+  // The owner's publish records, for /api/view (a viewer tab reads no /api/data, and its ⋯ offers Make public): read
+  // as threadsRead reads threads, for the same reason (readLog's cache would keep a record from before a publish),
+  // each log file parsed again only when its size or mtime, or main's commit, moved, and only its artifact-publish
+  // acts kept. As threadsRead, it reads this checkout's files (run/log's and project/log's), never main's copy through
+  // git, so a poll costs no git call. Each slug's newest owner act in fold order, as publishRecords gives it, a line
+  // reusing an id dropped as the fold drops it. A poll with nothing changed is a stat a file.
+  const publishFiles = new Map();
+  const publishRead = () => {
+    const names = new Set();
+    for (const dir of [liveLogDir(), durableLogDir()]) { try { for (const f of fs.readdirSync(dir)) if (f.endsWith('.jsonl') && !isPlanFile(f)) names.add(f); } catch {} }
+    const stat = (p) => { try { const s = fs.statSync(p); return `${s.size}:${s.mtimeMs}`; } catch { return '-'; } };
+    for (const f of [...publishFiles.keys()]) if (!names.has(f)) publishFiles.delete(f);
+    for (const f of names) {
+      const k = `${stat(path.join(liveLogDir(), f))}/${stat(path.join(durableLogDir(), f))}`;
+      if (publishFiles.get(f)?.k === k) continue;
+      const text = mergeLogText(readText(path.join(liveLogDir(), f)), readText(path.join(durableLogDir(), f)));
+      publishFiles.set(f, { k, lines: parseLines(text, f, { validate: false }).lines.filter((l) => l.type === 'act' && l.op === 'new' && l.by === 'owner' && l.class === 'artifact-publish' && typeof l.artifact === 'string') });
+    }
+    const m = new Map();
+    const all = [...publishFiles.values()].flatMap((x) => x.lines).sort((a, b) => a.at.localeCompare(b.at) || a.__file.localeCompare(b.__file) || a.__line - b.__line);
+    const seen = new Set();
+    for (const l of all) { if (seen.has(l.id)) continue; seen.add(l.id); m.set(l.artifact, { ...l, created_at: l.at, created_by: l.by }); }
+    return m;
+  };
   const threadsRead = () => {
     const names = new Set();
     for (const dir of [liveLogDir(), durableLogDir()]) { try { for (const f of fs.readdirSync(dir)) if (f.endsWith('.jsonl') && !isPlanFile(f)) names.add(f); } catch {} }
@@ -33009,7 +33058,7 @@ async function cmdDashboard() {
   // shows it from /api/threads: told the same way, so it shows when it is set, not at the next poll
   const workingWatch = presenceChanged(path.dirname(THREAD_WORKING_FILE), () => presence.changed(), { file: path.basename(THREAD_WORKING_FILE) });
   every(workingWatch.tick, 1000);
-  const D = dashContext({ log, page, pageCsp, run, describing, versioning, remote, runAction, ID, autonomyArgs, ACTIONS, ACTION_MS, ACTION_JSON, send, refreshHello, helloBody, previewStage, stageFrames, dashboardData, threadsRead, supervisorPane, supervisorAsks, sessionPrompts, paneToken, paneTokenOk, paneNonces, ownerSettingNonces, paneAnswer, logWatch, get port() { return port; }, get lastData() { return lastData; }, get lastAsOf() { return lastAsOf; }, get lastTook() { return lastTook; }, get building() { return build && build.finished === null ? build.started : null; }, get failedSince() { return failedSince; }, get lastEpoch() { return lastEpoch; }, get actedEpoch() { return actedEpoch; }, set actedEpoch(v) { actedEpoch = v; }, get dataEpoch() { return dataEpoch; }, set dataEpoch(v) { dataEpoch = v; }, get paneAnswering() { return paneAnswering; }, set paneAnswering(v) { paneAnswering = v; } });
+  const D = dashContext({ log, page, pageCsp, run, describing, versioning, remote, runAction, ID, autonomyArgs, ACTIONS, ACTION_MS, ACTION_JSON, send, refreshHello, helloBody, previewStage, stageFrames, dashboardData, threadsRead, publishRead, supervisorPane, supervisorAsks, sessionPrompts, paneToken, paneTokenOk, paneNonces, ownerSettingNonces, paneAnswer, logWatch, get port() { return port; }, get lastData() { return lastData; }, get lastAsOf() { return lastAsOf; }, get lastTook() { return lastTook; }, get building() { return build && build.finished === null ? build.started : null; }, get failedSince() { return failedSince; }, get lastEpoch() { return lastEpoch; }, get actedEpoch() { return actedEpoch; }, set actedEpoch(v) { actedEpoch = v; }, get dataEpoch() { return dataEpoch; }, set dataEpoch(v) { dataEpoch = v; }, get paneAnswering() { return paneAnswering; }, set paneAnswering(v) { paneAnswering = v; } });
   // A throw out of any route is that request's failure (dashRequestFailed), never the dashboard's
   // stop: a rejection out of this async handler would reach processLog, which exits.
   const server = http.createServer(async (req, res) => {
