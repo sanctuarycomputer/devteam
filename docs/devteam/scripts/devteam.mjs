@@ -3319,7 +3319,7 @@ function questionView(q) {
     answered_person: ans && personOk(ans.person) ? { id: ans.person.id, name: ans.person.name } : null,
     labels, choice, words, in_words: keyed ? choice === null : null, label, reading, read_by: reading ? 'supervisor' : null, agreed_by_owner: agreedByOwner,
     autonomy: ans ? (q.autonomy ?? null) : null, standing_rule: ans ? (q.standing_rule ?? null) : null, channel: ans?.channel ?? null, files: ans && Array.isArray(ans.files) ? ans.files.filter(isObj).map((f) => ({ name: String(f.name ?? ''), path: String(f.path ?? ''), bytes: Number.isInteger(f.bytes) ? f.bytes : 0 })) : [], said: ans?.said ?? null, turn: ans?.turn ?? null, said_at: ans?.said_at ?? null, answer_seen: ans?.answer_seen ?? null,
-    about_turn: q.about_turn ?? null, seen: q.seen ?? null, owner_said_turn: q.owner_said_turn ?? null, owner_said_at: q.owner_said_at ?? null,
+    about_turn: q.about_turn ?? null, seen: q.seen ?? null, owner_said: q.owner_said ?? null, owner_said_turn: q.owner_said_turn ?? null, owner_said_at: q.owner_said_at ?? null,
     review: review?.review ?? null, result: review?.result ?? null, declined: review ? review.declined : null, allow_partial: review ? review.allow_partial : null, result_status: review?.result_status ?? null,
   };
 }
@@ -6715,6 +6715,17 @@ function gitRun(args, cwd = HOME_CWD) {
   return { status: r.status ?? -1, out: (r.stdout ?? '').replace(/\n$/, ''), err: r.stderr || r.error?.message || '' };
 }
 const { changedFiles, treePaths, mergeTree } = gitFacts((args, cwd) => git(args, cwd), gitRun);
+// A chore's files outside project/ need the owner's answer to merge (merge --chore; quality.md §4).
+// merge reads them at the PR's head; ask reads them at the chore's branch, so a merge-chore question
+// about that chore is the owner's and is never refused as the supervisor's own (askLine). null: no
+// such branch.
+const outsideProject = (base, sha) => changedFiles(base, sha).filter((f) => !f.startsWith(`${projectRel}/`));
+function choreOutside(slug) {
+  git(['fetch', '--quiet', 'origin', `chore-${slug}`]);
+  const sha = resolveCommit(`origin/chore-${slug}`) ?? resolveCommit(`chore-${slug}`);
+  const base = sha && mainRef() ? git(['merge-base', mainRef(), sha]) : null;
+  return base ? outsideProject(base, sha) : null;
+}
 // merge-tree --write-tree is git 2.38's; an older git can't say what a PR would land.
 const gitVersion = () => memo('git-version', () => /(\d+\.\d+(\.\d+)?)/.exec(git(['--version']) ?? '')?.[1] ?? null);
 const gitTooOld = () => { const v = gitVersion(); const [a, b] = (v ?? '').split('.').map(Number); return v && (a < 2 || (a === 2 && b < 38)) ? `coverage needs git ≥ 2.38 (merge-tree --write-tree); found ${v}` : null; };
@@ -10500,7 +10511,7 @@ function cmdMerge() {
   }
   if (chore) {
     const base = mainRef() ? git(['merge-base', mainRef(), sha]) : null;
-    const outside = base ? changedFiles(base, sha).filter((f) => !f.startsWith(`${projectRel}/`)) : [];
+    const outside = base ? outsideProject(base, sha) : [];
     choreOutside = outside;
     // a recurring-edit answer approves the jobs it showed and nothing else: no file outside project/ beside them
     if ((jobsChanged || jobAnswer) && outside.length) fails.push(`changes files outside project/ (${outside.slice(0, 6).join(', ')}${outside.length > 6 ? ', …' : ''}) beside the jobs: a recurring-edit answer approves the jobs it showed and nothing else; land those in a PR of their own`);
@@ -11050,6 +11061,39 @@ function cmdAsk() { out(askLine().id); }
 // (goal-met, registry attestations, reviews, goal approvals, the stuck-work digest) are alike by
 // design and skipped.
 const KIT_WORDED = (cls, kind) => ['goal-met', 'registry-attest', 'stuck-work'].includes(cls) || ['review', 'goal-approval'].includes(kind);
+// The reasons (constitution.md's table) that make a call the owner's even where it would be the
+// supervisor's own (supervisor.md §6). low-confidence and below-rung aren't: on its own call the
+// supervisor decides and says how sure it is.
+const OWNERS_REASONS = ['owner-only', 'one-way-door', 'missing-info', 'goals-conflict', 'goal-ambiguity', 'escalated', 'serves-no-goal'];
+// Constitutional classes with a case a process doc keeps for the owner each time, so a question in
+// them is never refused as the supervisor's own: a lighter review depth is tried only with the owner's
+// yes for that trial (quality.md §3, asked with reason owner-only), and a single goal is parked only
+// by asking the owner (planning.md §1; the engine refuses the supervisor's park).
+const OWNER_ASKED = { 'improvement-trial': 'quality.md §3, Review depth', 'goal-hold': 'planning.md §1, parking a single goal' };
+// The kit can't tell a review-depth trial from any other improvement-trial by class, so it reads the
+// words: one that lowers review depth cites the owner's yes (--approved), or marks a lighter ticket
+// under a trial that did (--refs <that trial's decision or act>: one approved itself, or one carrying
+// out an approved decision). Every other trial stays the supervisor's own.
+const REVIEW_DEPTH = /review[- ]depth|lighter (review|depth|ticket)|skip(s|ping)? (the )?(separate )?(spec|plan|task)( and (spec|plan|task))*,? (and task )?reviews?/i;
+function reviewDepthNeedsYes(what, approved, refs, verbNow) {
+  if (!REVIEW_DEPTH.test(String(what ?? ''))) return;
+  // the owner's yes (their answer is the recommendation) to a question about a review-depth trial
+  const depthYes = (qid) => { const q = logGet(qid ?? ''); if (q?.type !== 'question' || !REVIEW_DEPTH.test(String(q.question ?? ''))) return false; const v = questionView(q); return v.status === 'answered' && !!v.matched; };
+  if (approved) {
+    if (!depthYes(approved)) die(`${approved} is not the owner's yes to a review-depth trial: a lighter review depth is tried only with their yes for that trial (quality.md §3, Review depth), so ask them about this one (ask --class improvement-trial --reasons owner-only --no-default "…")`);
+    return;
+  }
+  // a lighter ticket's mark: an act naming its ticket and the trial it runs under, a trial the owner
+  // said yes to (its decision, an act approved itself, or one carrying out such a decision) and has
+  // not corrected. A new trial citing an old one is never covered: a yes to one trial is never a yes
+  // to the next.
+  const trialOf = (o) => (o?.class !== 'improvement-trial' || correctionOf(o) ? null : o.type === 'decision' ? o : o.type === 'act' ? (o.decision ? trialOf(logGet(o.decision)) : o) : null);
+  const yesTrial = (o) => { const t = trialOf(o); return !!t && depthYes(t.approved_by) && (REVIEW_DEPTH.test(String(t.what ?? '')) || REVIEW_DEPTH.test(String(o.what ?? ''))); };
+  // a mark says what one ticket does, never that the trial grows or stays (that is a new question)
+  const widens = /\b(every|all|standing|keep|keeps|kept|extend|extends|widen|widens|permanent|for good)\b/i.test(String(what ?? ''));
+  if (verbNow === 'act' && !widens && refs.filter((r) => tickets().has(r)).length === 1 && refs.some((r) => yesTrial(logGet(r)))) return;
+  die('this improvement-trial lowers review depth, which the owner rules on for each trial (quality.md §3, Review depth): ask them first (ask --class improvement-trial --reasons owner-only --no-default "…"), then cite their answer with --approved <qid>; a lighter ticket\'s mark is an act naming the ticket and the approved trial\'s decision or act in --refs');
+}
 // A decision the owner has made is never put to them again (supervisor.md §6): ask refuses a
 // question as close as those above to one the owner answered (their own line, bound to the question
 // as asked; never a default or an open one) about the same work: a ticket or incident both name, or
@@ -11429,6 +11473,12 @@ function askLine({ thread, about } = {}) {
     if (String(c.label ?? '').trim().toLowerCase() === String(flagStr('recommendation') ?? '').trim().toLowerCase()) die(`--choices "${c.label}" is the recommendation, which approves already: leave "approves" off it`);
   }
   if (def !== null && (L.owner_only ?? []).includes(cls)) die(`${cls} is the owner's (constitution.md §1): no --default, only their answer approves it`);
+  // escalated is a worker's question that is the owner's call: it names the worker's (or planner's)
+  // message, so it is never a word that makes any call the owner's, nor a note the supervisor sent itself
+  if (reasons.includes('escalated')) {
+    const m = logGet(flagStr('re') ?? '');
+    if (m?.type !== 'message' || !['ticket', 'planner'].includes(writerClass(m.created_by ?? m.by))) die('reason escalated is a worker\'s question that is the owner\'s call: name the worker\'s (or planner\'s) message with --re <m-id>, so its words and the owner\'s answer are linked (supervisor.md §3)');
+  }
   const blocks = asList(flags.blocks);
   for (const b of blocks) if (!tickets().has(b) && !isIncident(logGet(b)) && !(cls === 'production-remediation' && /^(remediation|release):\S+$/.test(b))) die(`--blocks ${b}: no such ticket (or incident)`);
   // a remediation question names the remediation (and a rollback its release), so the answer
@@ -11437,7 +11487,7 @@ function askLine({ thread, about } = {}) {
   let remediationPin = null;
   // the owner's own words, recorded like a chat answer's --said; never a way to bring back a default
   if (flagStr('owner-said') !== undefined && !flagStr('owner-said').trim()) die('--owner-said is the owner\'s words, verbatim; it can\'t be blank');
-  if (flagStr('owner-said') && def) die('--owner-said goes without --default: after the owner\'s no, only their answer can start this again');
+  if (flagStr('owner-said') && def) die('--owner-said goes without --default: the owner asked to be asked (or said no before), so only their answer settles it');
   if (cls === 'production-remediation' && !['trust', 'proposal'].includes(kind)) {
     const rs = blocks.filter((b) => b.startsWith('remediation:'));
     if (rs.length !== 1) die('a production-remediation question names its remediation in --blocks remediation:<action> (and, for a rollback, release:<version>)');
@@ -11456,8 +11506,10 @@ function askLine({ thread, about } = {}) {
     // after the owner's no, not again for the same remediation and target, whichever incident is named
     const hold = remediationHold(rs[0], rel[0] ?? null, r.valid_minutes);
     if (hold && !flagStr('owner-said')) die(remediationHoldWords(r.name, rel[0] ?? null, hold, r.valid_minutes));
-    ownerSaid = about?.owner_said ?? (flagStr('owner-said')?.trim() || null);
   }
+  // kept on every question that gives them, so the daily review reads why it was asked and the
+  // chat-quote check holds them to what the owner typed
+  ownerSaid = about?.owner_said ?? (flagStr('owner-said')?.trim() || null);
   if (!orderAsked && cls !== 'browser-handover' && !flagStr('goal') && !flagStr('ticket') && !blocks.length && !['trust', 'proposal'].includes(kind)) warn('this question names no --goal, --ticket or --blocks: when it serves a goal, add --goal <g-id> so the goal shows it');
   // A question that asks about several acts names them up front; the owner's card lists them, and
   // the answer approves each once and nothing else (constitution.md §3, one answer, one act).
@@ -11469,7 +11521,7 @@ function askLine({ thread, about } = {}) {
   if (oneAct && (approves.length !== 1 || !/^chore-[a-z0-9][a-z0-9-]*$/.test(approves[0]))) die(`a ${cls} question approves exactly one act, the chore chore-<slug> whose branch holds the draft`);
   if (approves.length) {
     if (!['owner-decision', 'one-way-door'].includes(kind)) die(`--approves belongs on an owner-decision or one-way-door question, not ${kind}`);
-    if (approves.length < 2 && !oneAct) die('--approves names two or more acts; a question about one act needs no --approves');
+    if (approves.length < 2 && !oneAct && cls !== 'merge-chore') die('--approves names two or more acts; a question about one act needs no --approves');
     if (approves.length > 10) die('--approves names at most 10 acts; split the question');
     for (const a of approves) if (!(tickets().has(a) || /^chore-[a-z0-9][a-z0-9-]*$/.test(a) || /^plan-[a-z0-9][a-z0-9-]*$/.test(a))) die(`--approves ${a}: name a ticket id, chore-<slug> or plan-<feature>`);
   }
@@ -11599,7 +11651,37 @@ function askLine({ thread, about } = {}) {
   noDefault = noDefault?.trim();
   if (noDefault && def !== null) die('--default or --no-default, not both');
   const rungNow = onLadder ? rungFor(cls, scope) : null;
-  const silenceNeverYes = kind === 'one-way-door' || reasons.includes('one-way-door') || reasons.includes('owner-only') || (L.owner_only ?? []).includes(cls) || flagStr('owner-said') !== undefined || secrets !== undefined || KIT_WORDED(cls, kind);
+  // owner-only says the constitution reserves the call to the owner (its owner_only list, a one-way
+  // door, a class a process doc has the owner rule on each time: OWNER_ASKED). On an owner-decision
+  // or clarification in a constitutional class, or a ladder class on rung 2 or 3, it was a way past
+  // the default the rung needs or past deciding it (silenceNeverYes, below), so it is refused there.
+  // A classless question, a class nothing lists, rung 1, and the kinds whose job is to ask
+  // (owner-action, proposal, goal-*, one-way-door, …) keep it: it changes nothing for them.
+  // (The kit's own wordings, KIT_WORDED, are in no constitutional or ladder class, so they never meet this.)
+  // A chore merge is the owner's when the chore changes files outside project/ (choreOutside, what
+  // merge reads): asked naming the chore (--approves chore-<slug>), the answer merge --approved takes.
+  const choreSlug = cls === 'merge-chore' ? approves.map((a) => /^chore-([a-z0-9][a-z0-9-]*)$/.exec(a)?.[1]).find(Boolean) : null;
+  const choreFiles = choreSlug ? choreOutside(choreSlug) : null;
+  if (choreSlug && choreFiles === null) die(`--approves chore-${choreSlug}: no branch chore-${choreSlug} to read; push it first, so the question shows what it changes`);
+  if (choreSlug && !choreFiles.length) die(`chore-${choreSlug} changes nothing outside project/, so merging it is yours: merge --chore ${choreSlug} (supervisor.md §5)`);
+  const ownKind = ['owner-decision', 'clarification'].includes(kind) && !OWNER_ASKED[cls] && !choreFiles?.length;
+  const ownClass = cls && ((L.constitutional ?? []).includes(cls) || rungNow >= 2);
+  if (reasons.includes('owner-only') && ownKind && ownClass) die(`reason owner-only means the constitution reserves the call to the owner (owner_only: ${(L.owner_only ?? []).join(', ')}); ${cls}${scope ? ` (${scope})` : ''} isn't one, it is ${rungNow ? `on rung ${rungNow} (${RUNG[rungNow]})` : 'constitutional, the supervisor\'s own call'}. ${reasons.some((r) => r !== 'owner-only' && OWNERS_REASONS.includes(r)) ? 'Drop owner-only: your other reasons say why it is the owner\'s' : `Name what makes it the owner's instead: ${OWNERS_REASONS.filter((r) => r !== 'owner-only').join(', ')}`}${rungNow === 2 ? ', or below-rung with its --default (or --no-default "<why silence can\'t be a yes>")' : ''} (constitution.md §2, supervisor.md §6)`);
+  // A constitutional class, or a ladder class on rung 3, is the supervisor's own call: decided,
+  // logged and reported, and the owner corrects it (constitution.md §2, Three kinds of decision).
+  // It is asked only when something makes it the owner's (OWNERS_REASONS), or in the owner's own
+  // words asking for it (--owner-said, kept on the question). How sure the supervisor is goes in the
+  // decision, not a question. A worker's hold on an incident fix is escalated (supervisor.md §2).
+  const ownCall = ownKind && ownClass && ((L.constitutional ?? []).includes(cls) || rungNow === 3);
+  // serves-no-goal is planning.md's stake-3 "should we build this at all?": about a feature, or a
+  // strategy change, and never with a default (constitution §3: a question, not a default)
+  if (reasons.includes('serves-no-goal') && ((cls && !['new-feature', 'strategy-change'].includes(cls)) || def !== null || flagNum('stake') !== 3)) die('reason serves-no-goal is the stake-3 "should we build this at all?" question about work that serves no goal (planning.md, Goals serve the strategy): --class new-feature or strategy-change (or none), --stake 3, and no --default');
+  // a review-depth trial starts only on the owner's yes, never their silence (quality.md §3)
+  if (cls === 'improvement-trial' && def !== null && REVIEW_DEPTH.test(String(flagStr('question') ?? ''))) die('a review-depth trial is tried only with the owner\'s yes (quality.md §3, Review depth): no --default; --no-default "<why>" or none');
+  // the owner's words asking to be asked say so: a bare "ok" or "?" quotes nothing
+  if (ownCall && !reasons.some((r) => OWNERS_REASONS.includes(r)) && flagStr('owner-said') !== undefined && (flagStr('owner-said').match(/[\p{L}\p{N}]+/gu) ?? []).length < 3) die('--owner-said is the owner\'s own words asking for this, verbatim: at least three words of theirs, not an acknowledgement');
+  if (ownCall && !reasons.some((r) => OWNERS_REASONS.includes(r)) && flagStr('owner-said') === undefined) die(`${cls}${scope ? ` (${scope})` : ''} is ${rungNow === 3 ? `on rung 3 (${RUNG[3]})` : 'constitutional, the supervisor\'s own call'}, so this is yours to decide: log it as a decision or act (devteam.mjs decide --class ${cls} … or act --class ${cls} …) and report it; the owner corrects it if wrong. Ask only when something makes it the owner's: --reasons ${OWNERS_REASONS.filter((r) => r !== 'owner-only').join(', ')} (escalated with --re <the worker's m-id>), or --owner-said quoting the owner asking for it.${cls === 'incident-fix' ? ' A worker holding its fix for a person is asked as escalated: --reasons escalated --re <its blocked message> --no-default "…" (supervisor.md §2).' : ''}${cls === 'merge-chore' ? ' A chore that changes files outside project/ needs the owner\'s answer to merge: name it, --approves chore-<slug> (supervisor.md §5).' : ''}${cls === 'new-feature' ? ' Work that serves no goal or strategy line is asked as serves-no-goal: --stake 3 --reasons serves-no-goal (planning.md, Goals serve the strategy).' : ''}${reasons.includes('low-confidence') ? ' low-confidence alone is not one: decide, and say how sure you are (--confidence).' : ''} (supervisor.md §6)`);
+  const silenceNeverYes = kind === 'one-way-door' || reasons.includes('one-way-door') || reasons.includes('serves-no-goal') || reasons.includes('owner-only') || (L.owner_only ?? []).includes(cls) || flagStr('owner-said') !== undefined || secrets !== undefined || KIT_WORDED(cls, kind);
   const wantsDefault = !silenceNeverYes && (kind === 'clarification' ? !onLadder || rungNow >= 2 : kind === 'owner-decision' && onLadder && rungNow >= 2);
   if (wantsDefault && def === null && !noDefault) die(`${kind === 'clarification' ? 'a clarification' : `${cls}${scope ? ` (${scope})` : ''} is on rung ${rungNow} (${RUNG[rungNow]}), so this question`} needs --default: the choice you would act on if the owner hasn't answered by the deadline, so the work goes on. If silence can't be a yes here, say why: --no-default "<why it can't go ahead without the owner>" (supervisor.md §6)`);
   if (noDefault && !wantsDefault) { warn('--no-default is for a question that would otherwise need a --default; this one doesn\'t, so it is left off'); noDefault = undefined; }
@@ -17206,6 +17288,7 @@ function cmdDecide() {
   let scope = flagStr('scope') ?? null;
   const approved = flagStr('approved') ?? null;
   const refs = asList(flags.refs);
+  if (cls === 'improvement-trial') reviewDepthNeedsYes(what, approved, refs, 'decide');
   // --on: the knowledge or problems the call rests on, a link for the lineage and the learning
   // record, apart from refs (an act stays within refs) and from approved_by (authorise reads only
   // that). Knowledge must be accepted: a candidate isn't the project's yet, and a retired one no
@@ -17293,6 +17376,7 @@ function cmdAct() {
   const scope = decision ? decision.scope ?? null : flagStr('scope') ?? null;
   const approved = decision ? decision.approved_by ?? null : flagStr('approved') ?? null;
   const refs = flags.refs !== undefined ? asList(flags.refs) : decision?.refs ?? [];
+  if (cls === 'improvement-trial') reviewDepthNeedsYes(what, approved, refs, 'act');
   // An act carries out what its decision covered, nothing else.
   if (decision) {
     const outside = refs.filter((r) => !(decision.refs ?? []).includes(r));
@@ -20515,7 +20599,7 @@ const spendByWho = () => { if (spendWhoMemo) return spendWhoMemo; const m = new 
 const CHAT_QUOTE_WINDOW_MS = 7 * 24 * 3600000;
 function chatQuotesNotFound() {
   if (!/^claude(\s|$)/.test(loadSettings().resume_command)) return [];
-  const recent = [...questions().filter((q) => q.channel === 'chat' && q.said && Date.now() - Date.parse(q.answered_at) < CHAT_QUOTE_WINDOW_MS), ...logObjects('question').filter((q) => q.owner_said && !q.owner_said_turn && Date.now() - Date.parse(q.created_at) < CHAT_QUOTE_WINDOW_MS).map((q) => ({ id: q.id, said: q.owner_said, answered_at: q.created_at })),
+  const recent = [...questions().filter((q) => q.channel === 'chat' && q.said && Date.now() - Date.parse(q.answered_at) < CHAT_QUOTE_WINDOW_MS), ...logObjects('question').filter((q) => q.owner_said && !q.owner_said_turn && Date.now() - Date.parse(q.created_at) < CHAT_QUOTE_WINDOW_MS).map((q) => ({ id: q.id, said: q.owner_said, answered_at: q.created_at, turns_too: true })),
     // the owner's correction recorded from chat (correct --from-chat): its words, as an answer's (a hold
     // lifted from a turn is checked against its turn instead, in threadAnswersUnbound)
     ...[...logObjects('decision'), ...logObjects('act')].map((o) => ({ o, x: correctionOf(o) })).filter(({ x }) => x?.channel === 'chat' && typeof x.said === 'string' && writerClass(x.by) === 'owner' && Date.now() - Date.parse(x.at) < CHAT_QUOTE_WINDOW_MS).map(({ o, x }) => ({ id: o.id, said: x.said, answered_at: x.at }))];
@@ -20528,7 +20612,11 @@ function chatQuotesNotFound() {
   typed.push(...t.entries.filter((o) => o?.type === 'attachment' && o.attachment?.type === 'queued_command' && o.origin?.kind === 'human' && typeof o.attachment.prompt === 'string').map((o) => norm(o.attachment.prompt)));
   // what the box's operator typed in (box-tell) arrives the same way, and isn't the owner
   const owners = typed.filter((x) => !x.startsWith('from the operator ('));
-  return recent.filter((q) => { const said = norm(q.said).replace(/^["'\s]+|["'.!?\s]+$/g, ''); return Date.parse(q.answered_at) >= from && !owners.some((x) => x.includes(said)); });
+  // a question's --owner-said may quote what the owner wrote in a thread on the hub instead
+  // (the owner's own turns, said before the question and within the window, as the transcript's are)
+  const turns = logObjects('turn').filter((u) => u.created_by === 'owner' && typeof u.text === 'string');
+  const inTurns = (q, said) => turns.some((u) => u.created_at <= q.answered_at && Date.parse(q.answered_at) - Date.parse(u.created_at) < CHAT_QUOTE_WINDOW_MS && norm(u.text).includes(said));
+  return recent.filter((q) => { const said = norm(q.said).replace(/^["'\s]+|["'.!?\s]+$/g, ''); return Date.parse(q.answered_at) >= from && !owners.some((x) => x.includes(said)) && !(q.turns_too && inTurns(q, said)); });
 }
 // Everything the owner's words in a thread bound, checked after the fact for lines written some other
 // way than the writers (checkLine checks only their shape). Each line gives its first failing reason.
@@ -45976,7 +46064,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   browser-guard [--port n]        the browser's egress guard on its own (browser serve starts it; for tests): a loopback forward proxy that refuses this machine's network; prints {"browser":1,"port":n}
   ${BROWSER_USAGE}   supervisor: the supervisor's own Chrome (Node 22+), in a tmux window beside yours, with one private profile per project under ~/.devteam/browser/; profiles lists them as JSON, and forget removes one (every site in it signed out); a password or one-time code goes in on stdin, never as an argument (other local users can read a command line): browser type <ref> --stdin
   preview start <name>            run a kit-started preview again, on its name and port
-  ask --question q [--kind k] [--class c] [--reasons r…] [--recommendation r] [--confidence 0-1] [--default d [--deadline 15m|2h|<time> (incident-fix)]] [--choices '[{"label","detail","effect"}…]' | --options "a" "b"… (each choice its own value, or one JSON array)] [--rule-scope s] [--goal g-… (goal-approval, goal-met: the kit writes a goal-met question)] [--links '[{"title","path","ref"}|{"title","url"}|{"title","link"}…]' (link: a registry id)] [--blocks ids] [--evidence ids] [--ticket id] [--re m-…] [--note path] [--secrets '[{"name","kind":"string|file","sink"}…]' (owner-action)]
+  ask --question q [--kind k] [--class c] [--reasons r…] [--recommendation r] [--confidence 0-1] [--default d [--deadline 15m|2h|<time> (incident-fix)] | --no-default "<why silence can't be a yes>"] [--owner-said "<the owner's words, verbatim>"] [--choices '[{"label","detail","effect"}…]' | --options "a" "b"… (each choice its own value, or one JSON array)] [--rule-scope s] [--goal g-… (goal-approval, goal-met: the kit writes a goal-met question)] [--links '[{"title","path","ref"}|{"title","url"}|{"title","link"}…]' (link: a registry id)] [--blocks ids] [--evidence ids] [--ticket id] [--re m-…] [--note path] [--secrets '[{"name","kind":"string|file","sink"}…]' (owner-action)]
   secret post <qid> [--file NAME=path] [--json]                          owner: post a question's secrets straight to their sinks; never logged (secret sinks lists them)
   ask --kind review --page <repo path> --ref <branch|sha> [--data <repo path>] [--result-schema <repo path>] [--allow-partial] --question q [--context c] [--class c] [--reasons r…] [--ticket id] [--blocks ids] [--re m-…]
                                   supervisor: an agent-drawn page for rows the owner decides; pins page, data and result schema to a commit and their sha256s
