@@ -19,6 +19,7 @@
 //   shared-state  refuses every write left, in any form, to another module's let, in every lib module
 //                 and the entry (a write through a renamed import included): an import can't be assigned
 import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import { items } from '../../lib/js.mjs';
 import { readModule } from '../../lib/verify.mjs';
 
@@ -679,8 +680,57 @@ export function sharedWrites(list) {
   });
 }
 
+// guard (kit-892): the source's Node check and re-exec guard, each with the comment lines above it, leave the
+// modules; the entry (files/cli.mjs) holds them, rewritten to see every module. It runs after entry (whose
+// count of fileURLToPath(import.meta.url) uses then still holds the guard's). Pinned: the two texts as entry
+// leaves them, joined by a newline, hash to GUARD_PIN, or the rule refuses and changes nothing, so a guard
+// changed on main goes stale here instead of running twice or not at all.
+export const GUARD_PIN = 'ea248e78e9490f0a4e85d2dd0e3bdc4ddbe7195164f4678c1784353211c94d0a';
+export const GUARD_HEADS = ["if (Number(process.versions.node.split('.')[0]) < 18) {", '{\n  const self = ENTRY;'];
+// each statement: its first line(s) at column 0 through the next line that is '}' alone, with the comment
+// lines directly above it; [{ file, m, from, to, it }] (body line numbers, 1-based)
+export function guardStatements(t) {
+  const found = GUARD_HEADS.map(() => []);
+  for (const { file, text } of libModules(t)) {
+    const m = readModules([{ file, text }])[0];
+    GUARD_HEADS.forEach((head, h) => {
+      const first = head.split('\n');
+      for (let i = 0; i < m.body.length; i++) {
+        if (!first.every((l, k) => m.body[i + k] === l)) continue;
+        let end = i + first.length;
+        while (end < m.body.length && m.body[end] !== '}') end++;
+        let from = i;
+        while (from > 0 && /^\/\//.test(m.body[from - 1])) from--;
+        const it = m.T.items.find((x) => x.from <= i + 1 && i + 1 <= x.to);
+        found[h].push({ file, m, from: from + 1, to: end + 1, it });
+      }
+    });
+  }
+  return found;
+}
+export const guardText = (s) => s.m.body.slice(s.from - 1, s.to).join('\n');
+function ruleGuard(t) {
+  const found = guardStatements(t);
+  const names = ['the Node check', 'the re-exec guard'];
+  const refused = found.flatMap((f, h) => (f.length === 1 ? [] : [{ site: names[h], why: `the tool can't place it: it is in the split ${f.length} times` }]));
+  if (refused.length) return { changed: [], refused };
+  const [node, guard] = found.map((f) => f[0]);
+  const now = crypto.createHash('sha256').update(`${guardText(node)}\n${guardText(guard)}`).digest('hex');
+  if (now !== GUARD_PIN) return { changed: [], refused: [{ site: 'the Node check and the re-exec guard', why: `the original changed: it is now sha256:${now}, files/cli.mjs was written against sha256:${GUARD_PIN}` }] };
+  const changed = [];
+  for (const file of new Set([node.file, guard.file])) {
+    const mine = [node, guard].filter((s) => s.file === file);
+    const m = mine[0].m;
+    const gone = new Set(mine.flatMap((s) => Array.from({ length: s.to - s.from + 1 }, (_, k) => s.from + k)));
+    t.write(file, bodyText(m, m.body.filter((_, i) => !gone.has(i + 1))));
+    for (const s of mine) changed.push(s.it.kind === 'decl' ? { file, decl: s.it.names[0], site: `${names[[node, guard].indexOf(s)]} -> the entry (files/cli.mjs)` } : { file, item: s.it.kind === 'head' ? '(head)' : `marker ${s.it.names[0]}`, site: `${names[[node, guard].indexOf(s)]} -> the entry (files/cli.mjs)` });
+  }
+  return { changed, refused: [] };
+}
+
 export const rules = [
   { name: 'entry', apply: ruleEntry },
+  { name: 'guard', apply: ruleGuard },
   { name: 'init', apply: ruleInit },
   { name: 'dispatch', apply: ruleDispatch },
   { name: 'setters', apply: ruleSetters },

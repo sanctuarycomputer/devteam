@@ -1,17 +1,18 @@
 # load-time (kit-891)
 
-In the tree, the CLI's modules do no work while they load (`cutover-tree@1`, then `cli-modules@1`). `cli.mjs` imports every module, then runs `await init();` and `dispatch();`. `rules.mjs` has four rules, applied in this order, each one seeing what the ones before it wrote:
+In the tree, the CLI's modules do no work while they load (`cutover-tree@1`, then `cli-modules@1`). `cli.mjs` imports every module, then runs `await init();` and `dispatch();`. `rules.mjs` has five rules, applied in this order, each one seeing what the ones before it wrote:
 
 1. **`entry`:** every `fileURLToPath(import.meta.url)` in code under `lib/` becomes `ENTRY`, the path of `cli.mjs`, which `lib/state.mjs` exports. A comment or a string is left alone. Each item gets one site: `N uses of fileURLToPath(import.meta.url) -> ENTRY`, or `(head) N use -> ENTRY`.
-2. **`init`:** load-time work moves into `export async function init()` in `lib/state.mjs`, in source order. What moves:
+2. **`guard`** (kit-892): the source's Node check and re-exec guard, each with the comment lines above it, leave the modules: the entry (`files/docs/devteam/scripts/cli.mjs`) holds them, rewritten to see every module. It runs after `entry`. It is pinned (`GUARD_PIN`), so a guard changed on main refuses and goes stale here. `../guard/README.md` gives the original and the re-pin steps.
+3. **`init`:** load-time work moves into `export async function init()` in `lib/state.mjs`, in source order. What moves:
    - every top-level statement outside the dispatch;
    - the values the design names (`NAMED`: argv and its flags, `REPLY_FD`, and the locations `here` through `runDir`);
    - anything that spawns, writes, prints, exits or reads `process.argv` while it loads;
    - to a fixed point, anything that reads a moved name or reaches into another module while it loads.
 
    A moved declaration keeps its name: `export let X;` in state, assigned only by `init()`. The argv block (`argv` through `flagNum`) moves whole. `init()` is async because the `bash-ok` hook's fast path awaits its stdin. It runs synchronously up to its first `await`, and only that path reaches one.
-3. **`dispatch`:** the `dispatch start` region's statements become `export function dispatch()`. The entry gets its two imports, then `await init();` and `dispatch();`.
-4. **`setters`:** each top-level `let` that another module writes gets `export function setX(v) { return (X = v); }` beside it, and every such write becomes a call to it. `X = e` becomes `setX((e))`, `X op= e` becomes `setX(X op (e))`, `X ??= e` becomes `X ?? setX((e))`, and a destructuring statement goes through temporaries.
+4. **`dispatch`:** the `dispatch start` region's statements become `export function dispatch()`. The entry gets its two imports, then `await init();` and `dispatch();`.
+5. **`setters`:** each top-level `let` that another module writes gets `export function setX(v) { return (X = v); }` beside it, and every such write becomes a call to it. `X = e` becomes `setX((e))`, `X op= e` becomes `setX(X op (e))`, `X ??= e` becomes `X ?? setX((e))`, and a destructuring statement goes through temporaries.
    - Writes are found by a parse: node's own acorn (`--expose-internals`), in one child process, with every name resolved to its scope.
    - Some writes are refused at their site and left as written:
      - `++`/`--`;
@@ -32,7 +33,7 @@ Then two checks run, after every area's rules. Whatever they refuse is reported 
   Referencing an imported function declaration (the COMMANDS tables) is allowed.
 - **`shared-state`:** refuses every write left to another module's `let`, in any form, in every `lib/` module and in `cli.mjs`. A write through a renamed import names both the local and the let it is.
 
-**kit-892** (ruling `m-20261126-175631334-supervisor`): this ticket owns `cli.mjs` and `init()`. kit-892 changes the guard inside this area, and its touches include it. Until then, the guard runs from `init()` with `self` = `ENTRY` = `cli.mjs`. In a project, it re-runs main's `devteam.mjs`, so `test/split-load-time.test.mjs`'s T7b sets `DEVTEAM_OWN_KIT=1`.
+**kit-892** (ruling `m-20261126-175631334-supervisor`): the entry, `files/docs/devteam/scripts/cli.mjs`, is the Node check, the re-exec guard, then the modules' `import()`s, `await init();` and `dispatch();`. Its static imports are node built-ins only, so a module that can't load still reaches the guard. `init()` no longer holds the guard. Main's own `cli.mjs` runs its own code, so T7b's `DEVTEAM_OWN_KIT=1` is no longer needed in a main checkout. It is kept, because it does no harm.
 
 ## What the checks can't see
 
