@@ -19,6 +19,9 @@ const misePin = (() => {
   return v ? `ruby ${v}\n` : null;
 })();
 const ruby = rubyOn() || !!misePin;
+// the Rails tests fail, never skip, where no ruby can be found: a skip would read as a pass
+const needRuby = () => assert.ok(ruby, 'no ruby on PATH and none mise can pin: the Rails copy tests need one');
+const hasSetsid = spawnSync('setsid', ['--version'], { stdio: 'ignore' }).status === 0;
 const has = (c) => spawnSync(c, ['--version'], { stdio: 'ignore' }).status === 0;
 const sopsReal = has('sops') && has('age-keygen');
 const VALUE = 'fixture-notion-token-7f3a9c';
@@ -34,10 +37,11 @@ function setup(name) {
   for (const [k, v] of [['user.email', 't@t'], ['user.name', 't']]) F.g(['config', k, v], store);
   if (misePin) write(path.join(store, '.tool-versions'), misePin);
   // a stand-in for the store repo's own bin/rails: it opens its credentials only with its own key file,
-  // refuses a RAILS_MASTER_KEY from the caller's shell (another repo's key), and, as Rails 7.1 does,
+  // refuses a RAILS_MASTER_KEY or any other secret of the caller's shell, and, as Rails 7.1 does,
   // opens config/credentials/<RAILS_ENV>.yml.enc with no --environment when there is one
   write(path.join(store, 'bin/rails'), `#!/bin/sh
 if [ -n "$RAILS_MASTER_KEY" ]; then echo "a master key from the environment" >&2; exit 9; fi
+if [ -n "$GH_TOKEN$SOPS_AGE_KEY$AWS_SECRET_ACCESS_KEY" ]; then echo "the owner's other secrets" >&2; exit 8; fi
 [ "$1" = credentials:show ] || exit 2
 [ -f config/master.key ] || exit 5
 if [ -z "$2" ] && [ -f "config/credentials/\${RAILS_ENV:-development}.yml.enc" ]; then cat "config/plain-\${RAILS_ENV:-development}.yml"; exit 0; fi
@@ -50,7 +54,7 @@ cat config/plain-credentials.yml
   write(path.join(store, '.gitignore'), 'config/master.key\nconfig/plain-*.yml\n');
   F.g(['add', '-A'], store);
   F.g(['commit', '-qm', 'store'], store);
-  const as = (role = {}) => ({ HOME: home, RAILS_MASTER_KEY: 'this-shell-key-for-another-repo', ...role });
+  const as = (role = {}) => ({ HOME: home, RAILS_MASTER_KEY: 'this-shell-key-for-another-repo', GH_TOKEN: 'owner-gh-token-1', AWS_SECRET_ACCESS_KEY: 'owner-aws-1', ...role });
   const SUP = as({ DEVTEAM_ROLE: 'supervisor' });
   const ask = (secrets, role = SUP) => F.run(F.old, ['ask', '--kind', 'owner-action', '--question', 'Copy the Notion key', '--secrets', JSON.stringify(secrets)], role);
   // everything the fleet wrote: the log, run/, and what the commands printed
@@ -61,7 +65,10 @@ cat config/plain-credentials.yml
     if (outs.some((o) => o.includes(VALUE))) hits.push('output');
     return hits;
   };
-  return { F, home, store, as, SUP, ask, leaked };
+  // the dashboard's grant: the digest of the copies its card shows
+  const grantOf = (q) => JSON.parse(F.ok(F.old, ['questions', '--json', '--id', q], as()))[0].from_grant;
+  const copy = (q, role = {}) => F.run(F.old, ['secret', 'post', q, '--from-sources', '--grant', grantOf(q)], as(role));
+  return { F, home, store, as, SUP, ask, leaked, grantOf, copy };
 }
 
 test('ask checks a from source: its shape, its repo, the supervisor, and never this repo', () => {
@@ -95,12 +102,13 @@ test('ask checks a from source: its shape, its repo, the supervisor, and never t
     const worker = ask([{ name: 'NOTION_TOKEN', sink: 'file:config/dev.key', from: `repo:keystore:rails-credentials:default:${TOKEN_PATH}` }], as({ DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: 'core-01-thing' }));
     assert.notEqual(worker.status, 0);
     assert.doesNotMatch(worker.out, /^q-/m, 'a worker asked nothing');
-    assert.match(worker.err, /the supervisor does this|only the supervisor asks/);
+    assert.match(worker.err, /the supervisor does this/);
   } finally { F.done(); }
 });
 
-test('secret post --from-sources copies a Rails key with colons in its path, and the log keeps only names', { skip: !ruby }, () => {
-  const { F, store, as, ask, leaked } = setup('secret-from-rails');
+test('secret post --from-sources copies a Rails key with colons in its path, and the log keeps only names', () => {
+  needRuby();
+  const { F, store, as, ask, leaked, grantOf, copy } = setup('secret-from-rails');
   try {
     const from = `repo:keystore:rails-credentials:default:${TOKEN_PATH}`;
     const asked = ask([{ name: 'NOTION_TOKEN', sink: 'file:config/dev.key', from }]);
@@ -110,7 +118,14 @@ test('secret post --from-sources copies a Rails key with colons in its path, and
     const agent = F.run(F.old, ['secret', 'post', q, '--from-sources'], as({ DEVTEAM_ROLE: 'supervisor' }));
     assert.notEqual(agent.status, 0);
     assert.notEqual(fs.readFileSync(path.join(F.old, 'config/dev.key'), 'utf8'), VALUE);
-    const r = F.run(F.old, ['secret', 'post', q, '--from-sources'], as());
+    // the question recorded the folder, and the grant is bound to it
+    const asked1 = fs.readdirSync(path.join(F.old, 'docs/devteam/run/log')).map((f) => fs.readFileSync(path.join(F.old, 'docs/devteam/run/log', f), 'utf8')).join('').split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((o) => o.id === q && o.secrets);
+    assert.equal(asked1.secrets[0].from_root, fs.realpathSync(store));
+    const wrong = F.run(F.old, ['secret', 'post', q, '--from-sources', '--grant', '0'.repeat(64)], as());
+    assert.notEqual(wrong.status, 0);
+    assert.match(wrong.err, /not what the page showed/);
+    assert.match(grantOf(q), /^[0-9a-f]{64}$/);
+    const r = copy(q);
     assert.equal(r.status, 0, r.err || r.out);
     assert.match(r.out, /posted NOTION_TOKEN; .* is answered/);
     assert.equal(fs.readFileSync(path.join(F.old, 'config/dev.key'), 'utf8'), VALUE);
@@ -123,8 +138,9 @@ test('secret post --from-sources copies a Rails key with colons in its path, and
   } finally { F.done(); }
 });
 
-test('a copy that cannot read posts nothing and prints no value', { skip: !ruby }, () => {
-  const { F, as, ask, leaked } = setup('secret-from-miss');
+test('a copy that cannot read posts nothing and prints no value', () => {
+  needRuby();
+  const { F, as, ask, leaked, copy } = setup('secret-from-miss');
   try {
     const q = ask([
       { name: 'NOTION_TOKEN', sink: 'file:config/dev.key', from: `repo:keystore:rails-credentials:default:${TOKEN_PATH}` },
@@ -132,7 +148,7 @@ test('a copy that cannot read posts nothing and prints no value', { skip: !ruby 
       { name: 'MISSING', sink: 'file:config/dev.key', from: 'repo:keystore:rails-credentials:default:plain.nothing' },
     ]).out.trim().split('\n').pop();
     assert.match(q, /^q-/);
-    const r = F.run(F.old, ['secret', 'post', q, '--from-sources'], as());
+    const r = copy(q);
     assert.notEqual(r.status, 0);
     assert.match(r.err, /nothing was posted/);
     assert.match(r.err, /no plain\.nothing/);
@@ -146,7 +162,7 @@ test('a copy that cannot read posts nothing and prints no value', { skip: !ruby 
 });
 
 test('secret post --from-sources copies from a SOPS store at the source repo\'s HEAD', { skip: !sopsReal }, () => {
-  const { F, store, as, ask, leaked } = setup('secret-from-sops');
+  const { F, store, as, ask, leaked, copy } = setup('secret-from-sops');
   try {
     const out = spawnSync('age-keygen', { encoding: 'utf8' }).stdout;
     const id = out.match(/AGE-SECRET-KEY-1[0-9A-Z]+/)[0];
@@ -161,21 +177,51 @@ test('secret post --from-sources copies from a SOPS store at the source repo\'s 
     write(file, 'planted: plain\n');
     const q = ask([{ name: 'NOTION_TOKEN', sink: 'file:config/dev.key', from: `repo:keystore:sops:secrets/keys.enc.yaml:${TOKEN_PATH}` }]).out.trim().split('\n').pop();
     assert.match(q, /^q-/);
-    const r = F.run(F.old, ['secret', 'post', q, '--from-sources'], as({ SOPS_AGE_KEY: id }));
+    const r = copy(q, { SOPS_AGE_KEY: id });
     assert.equal(r.status, 0, r.err || r.out);
     assert.equal(fs.readFileSync(path.join(F.old, 'config/dev.key'), 'utf8'), VALUE);
     assert.deepEqual(leaked(r.out, r.err), []);
   } finally { F.done(); }
 });
 
-test('a default copy reads config/credentials.yml.enc even where development has a file of its own', { skip: !ruby }, () => {
-  const { F, store, as, ask } = setup('secret-from-default');
+test('a default copy reads config/credentials.yml.enc even where development has a file of its own', () => {
+  needRuby();
+  const { F, store, ask, copy } = setup('secret-from-default');
   try {
     write(path.join(store, 'config/credentials/development.yml.enc'), 'ciphertext stand-in\n');
     write(path.join(store, 'config/plain-development.yml'), '"localhost:3000":\n  notion:\n    token: the-development-one-11\n');
     const q = ask([{ name: 'NOTION_TOKEN', sink: 'file:config/dev.key', from: `repo:keystore:rails-credentials:default:${TOKEN_PATH}` }]).out.trim().split('\n').pop();
-    const r = F.run(F.old, ['secret', 'post', q, '--from-sources'], as());
+    const r = copy(q);
     assert.equal(r.status, 0, r.err || r.out);
     assert.equal(fs.readFileSync(path.join(F.old, 'config/dev.key'), 'utf8'), VALUE);
+  } finally { F.done(); }
+});
+
+test('a copy reads only the folder the question recorded, and the terminal needs a typed yes', () => {
+  const { F, home, store, as, ask, grantOf } = setup('secret-from-bound');
+  try {
+    // ~/code/keystore is a link, as the owner's might be; the question records where it led
+    const a = path.join(home, 'stores', 'a');
+    const b = path.join(home, 'stores', 'b');
+    fs.mkdirSync(path.dirname(a), { recursive: true });
+    fs.renameSync(store, a);
+    fs.cpSync(a, b, { recursive: true });
+    fs.symlinkSync(a, store);
+    const q = ask([{ name: 'NOTION_TOKEN', sink: 'file:config/dev.key', from: `repo:keystore:rails-credentials:default:${TOKEN_PATH}` }]).out.trim().split('\n').pop();
+    assert.match(q, /^q-/);
+    const grant = grantOf(q);
+    // with no terminal and no grant from the page, nothing is read (a piped yes is not one)
+    if (hasSetsid) {
+      const r = spawnSync('setsid', ['-w', process.execPath, path.join(F.old, 'docs/devteam/scripts/devteam.mjs'), 'secret', 'post', q, '--from-sources'], { cwd: F.old, env: F.env(as()), encoding: 'utf8', input: 'yes\n' });
+      assert.notEqual(r.status, 0);
+      assert.match(r.stderr, /no terminal to confirm the copy on/);
+    }
+    // the link now leads to another repo: refused, nothing read
+    fs.unlinkSync(store);
+    fs.symlinkSync(b, store);
+    const moved = F.run(F.old, ['secret', 'post', q, '--from-sources', '--grant', grant], as());
+    assert.notEqual(moved.status, 0);
+    assert.match(moved.err, /stores\/b now, not .*stores\/a as asked; nothing was read/);
+    assert.notEqual(fs.readFileSync(path.join(F.old, 'config/dev.key'), 'utf8'), VALUE);
   } finally { F.done(); }
 });

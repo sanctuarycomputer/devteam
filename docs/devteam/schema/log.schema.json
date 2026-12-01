@@ -1435,6 +1435,10 @@
                   "description": "Where the owner's process copies the value from, on their grant: a store in another repo on this machine (repo:<id>:rails-credentials:<env>:<key path> or repo:<id>:sops:<file>:<key path>). Never the value.",
                   "type": "string",
                   "pattern": "^repo:[A-Za-z0-9][A-Za-z0-9_.-]*:(rails-credentials|sops):.+$"
+                },
+                "from_root": {
+                  "description": "The source repo's folder, resolved once when asked: the card shows it and the copy reads only from it.",
+                  "type": "string"
                 }
               },
               "required": [
