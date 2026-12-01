@@ -2701,15 +2701,15 @@
             "x-tip": "The session it went to."
           },
           "planner_open": {
-            "description": "planner-asks-1. On the owner's turn in a thread about a planner's plan or one of its questions: that planner's open questions when the kit wrote the turn. What the turn can answer is judged from it, never from a time the planner wrote.",
+            "description": "planner-asks-1. On the owner's turn in a thread about a planner's plan or one of its questions: that planner's open questions when the kit wrote the turn, each as <qid>@<its question hash then>. What the turn can answer, and whether the question's words are still the ones the owner had, is judged from it, never from a time the planner wrote.",
             "type": "array",
             "maxItems": 50,
             "items": { "type": "string", "pattern": "^q-" }
           },
           "planner_named": {
-            "description": "planner-asks-1. With planner_open: the open question the newest turn there named when the kit wrote the owner's turn.",
+            "description": "planner-asks-1. With planner_open: the open question (anyone's) the newest turn there named when the kit wrote the owner's turn, ordered by when the kit first saw a planner's turn; empty when that turn named several, so the owner's words bind to none.",
             "type": "string",
-            "pattern": "^q-"
+            "pattern": "^(q-.*)?$"
           },
           "delivered": {
             "description": "responder-1. On the owner's turn routed to the responder only: typed into the responder's pane, or queued in the log while it was busy.",
