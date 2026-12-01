@@ -1298,6 +1298,9 @@ test('the Overview in Chrome: Park by keyboard on a card, the machine switch\'s 
   await q.ev(`window.postMessage(${ask('aaaaaaaa04')}, '*')`);
   await quiet('a dashboard opened on its own hears nobody');
   // the hub itself still is: the same ask from the page above beta's dashboard parks it
+  // kit-1012: the other page's tab came to the front, and a background tab runs no animation frame, on which a
+  // dashboard's export boots: the hub's tab comes back to the front first
+  await p.send('Page.bringToFront');
   await p.ev(`[...document.querySelectorAll('[role=tab]')].find((x) => x.textContent.startsWith('beta')).click()`);
   await until(() => p.evIn(`http://127.0.0.1:${P + 1}`, `location.pathname === '/' && document.readyState === 'complete' && typeof loadFleet === 'function'`).catch(() => false), "beta's dashboard under the hub");
   await p.ev(`[...document.querySelectorAll('iframe')].find((f) => f.title === 'beta').contentWindow.postMessage(${ask('aaaaaaaa05')}, 'http://127.0.0.1:${P + 1}')`);
