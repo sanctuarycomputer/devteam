@@ -35,3 +35,13 @@
   #goals .goal-next { max-width: var(--measure); }
   #goals > #unassigned { margin-top: 12px; }
 /* css-goals end */
+/* next-move-css start */
+  /* a goal's next move (nextMoveLine): its own line in the well, red when the kit flagged it, muted when it waits on purpose */
+  .next-move { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; margin-top: 2px; padding: 8px 10px; border-radius: 6px; background: var(--well); }
+  .next-move .k { font-weight: 600; }
+  .next-move .who { color: var(--fg-2); }
+  .next-move .age { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .next-move.flag { background: color-mix(in srgb, var(--red) 8%, transparent); box-shadow: inset 2px 0 0 var(--red); }
+  .next-move.flag .age { color: var(--red-fg); font-weight: 500; }
+  .next-move.quiet { opacity: .75; }
+/* next-move-css end */

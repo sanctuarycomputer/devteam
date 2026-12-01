@@ -372,3 +372,31 @@ test('the measure test lists the Jobs page; no label it draws says recurring (do
   assert.doesNotMatch(await p.ev("document.getElementById('jobs').textContent"), /recurring/i, 'no text on the page says recurring');
   assert.deepEqual(await p.ev('window.__errors'), []);
 });
+
+
+// kit-1110 (the tree's case for #836, 670d3cab): a built-in duty's Next says when it is due (next_due, else next_at)
+// and, once it is due or overdue, a badge: "overdue N days" (high) or "due" (medium); on time, no badge. On the
+// Jobs page's Built in table, on Upkeep's peek's Built in section, and in a built-in's drawer.
+test('Built in\'s Next carries a due or overdue badge, on the Jobs page, Upkeep\'s peek and a built-in\'s drawer (kit-1110, #836)', { ...CHROME, timeout: 300000 }, async (t) => {
+  const due = (r) => {
+    const x = clone(r);
+    Object.assign(x.builtin.find((b) => b.name === 'retro'), { state: 'overdue', overdue_days: 2, next_due: '2026-11-17T17:00:00Z' });
+    Object.assign(x.builtin.find((b) => b.name === 'research'), { state: 'due', overdue_days: 0 });
+    return x;
+  };
+  const { p, soon, go } = await openOn(t, { rec: due });
+  // each Built in row's Next cell: its badge's class and words, or null
+  const badges = (sect) => `[...(${sect})?.querySelectorAll('table.db-t tbody tr[data-row]') ?? []].map((tr) => { const b = tr.cells[3].querySelector('.badge'); return [tr.cells[0].textContent.trim(), b ? [b.className, b.textContent.trim()] : null]; })`;
+  const WANT = [['Retro', ['badge high', 'overdue 2 days']], ['Research', ['badge medium', 'due']], ['Kit sync', null], ['Sensors', null]];
+  await go('#jobs');
+  await soon(jobsReady(withRows('builtin')), 'the Jobs page with Built in');
+  assert.deepEqual(await p.ev(badges(PAGE.card('builtin'))), WANT, 'the Jobs page: overdue 2 days on Retro, due on Research, none on the rest');
+  await go('#goal/upkeep');
+  const UP = "document.querySelector('#drawer-body [data-gp=\"builtin\"]')";
+  await soon(`DRAWER.kind === 'goal' && !document.getElementById('drawer').hidden && !!${UP}?.querySelector('tbody tr[data-row]')`, 'Upkeep\'s peek with Built in');
+  assert.deepEqual(await p.ev(badges(UP)), WANT, 'Upkeep\'s peek: the same badges');
+  await go('#builtin/retro');
+  await soon("DRAWER.kind === 'builtin' && !document.getElementById('drawer').hidden", 'the retro\'s drawer');
+  assert.equal(await p.ev("document.querySelector('#drawer-body .badge.high')?.textContent.trim() ?? null"), 'overdue 2 days', 'the drawer\'s Next row');
+  assert.deepEqual(await p.ev('window.__errors'), []);
+});
