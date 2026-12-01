@@ -225,6 +225,7 @@ exit 0
       "answer_seen": null,
       "about_turn": null,
       "seen": null,
+      "owner_said": null,
       "owner_said_turn": null,
       "review": null,
       "result": null,
@@ -1607,7 +1608,7 @@ exit 0
       },
       {
         "id": "low-confidence",
-        "means": "the supervisor could decide but isn't sure enough of its recommendation (under 0.7)"
+        "means": "on a call that isn't the supervisor's own (a ladder class below rung 3, an owner_only class, a call in no class), it isn't sure enough of its recommendation (under 0.7); on its own call it decides and says how sure it is"
       },
       {
         "id": "goals-conflict",
@@ -1624,6 +1625,10 @@ exit 0
       {
         "id": "escalated",
         "means": "a worker asked, and it is the owner's call"
+      },
+      {
+        "id": "serves-no-goal",
+        "means": "the work serves no goal or How-it-wins line, or its point is in doubt: a question, not a default (§3)"
       },
       {
         "id": "trust-evidence",

@@ -1364,7 +1364,7 @@ try {
 /* css-overview end */
 /* css-view-only start */
   /* View only (kit-250): what the gateway refuses a view-only person looks it, and says why when pressed */
-  body.view-only :is([data-answer], [data-cant], [data-reply], [data-dontuse], [data-post-secrets], [data-overrule-send], [data-correct-send], [data-rv-answer], [data-decline], [data-rv-decline], [data-know], [data-oa-know], [data-oa-goal], [data-hold-id], [data-met-id], [data-goal-move], [data-preview-start], [data-preview-stop], [data-forget], [data-limit-save], [data-limit-none], [data-limit-step], .fleet-switch [data-fleet], [data-checknow], [data-tl-send], [data-tl-accept], [data-tl-notyet], [data-tl-resolve-go], [data-tl-reopen], [data-goal-grip], [data-ask-option], [data-ask-esc], #av-handover, a[href*="/public/"], .dropbox[data-drop] textarea, .dropbox[data-drop] input, #tl-c-text) { opacity: .45; cursor: not-allowed; }
+  body.view-only :is([data-answer], [data-cant], [data-reply], [data-dontuse], [data-post-secrets], [data-copy-secrets], [data-overrule-send], [data-correct-send], [data-rv-answer], [data-decline], [data-rv-decline], [data-know], [data-oa-know], [data-oa-goal], [data-hold-id], [data-met-id], [data-goal-move], [data-preview-start], [data-preview-stop], [data-forget], [data-limit-save], [data-limit-none], [data-limit-step], .fleet-switch [data-fleet], [data-checknow], [data-tl-send], [data-tl-accept], [data-tl-notyet], [data-tl-resolve-go], [data-tl-reopen], [data-goal-grip], [data-ask-option], [data-ask-esc], #av-handover, a[href*="/public/"], .dropbox[data-drop] textarea, .dropbox[data-drop] input, #tl-c-text) { opacity: .45; cursor: not-allowed; }
   .av-head #view-only { margin-left: 6px; }
   #view-only { color: var(--amber-fg); background: color-mix(in srgb, var(--amber) 16%, transparent); }
   #view-only-toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 60; max-width: min(90vw, 480px); padding: 8px 14px; border-radius: 8px; background: var(--fg); color: var(--bg); font-size: 13px; box-shadow: 0 4px 16px rgb(0 0 0 / .18); }
@@ -1429,6 +1429,44 @@ html.th-term #th-pane { flex: 1; min-height: 0; display: flex; flex-direction: c
 /* qt-feed-css start */
 /* qt-feed-css end */
 /* qt-bar-css start */
+/* A thread's bottom bar (kit-714; design question-threads.md, A thread's bottom bar and chat; D3, D8, D11): the card's
+   composer block is its foot, the chat scrolling above it. Its head: the state line, Resolve or Reopen at its top right.
+   Then one side: the reply box (.tl-reply) or the resolve side (#tl-c-ready, the muted green .tl-ready panel). */
+.tl-compose.tl-bar { display: flex; flex-direction: column; gap: 4px; }
+.tl-bar-h { display: flex; align-items: center; gap: 8px; min-height: 28px; }
+.tl-bar-h .tl-st { flex: 1; min-width: 0; }
+.tl-bar-h #tl-c-acts { margin-left: auto; flex: none; }
+.tl-bar-h #tl-c-acts button { margin: 0; }
+.tl-bar-h .tl-prop { flex: none; color: var(--green-fg); font-size: 12px; }
+/* the resolve side keeps the state line (a live region, shown), and drops what belongs to the reply side */
+.tl-bar.res > .tl-reply, .tl-bar.res #tl-c-bytes, .tl-bar.res #tl-c-acts, .tl-bar.res #tl-c-prop, .tl-bar.res > .tl-bar-h:has(#tl-c-state:empty) { display: none; }
+.tl-bar #tl-c-ready:empty { display: none; }
+.tl-bar .tl-ready { margin: 0; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+.tl-ready .tl-res-h { display: flex; align-items: center; }
+.tl-ready .tl-res-h button { margin: 0; display: inline-flex; align-items: center; gap: 4px; }
+.tl-ready > .cb-row { margin-top: 0; }
+.tl-proposal { border: 1px solid color-mix(in srgb, var(--green) 40%, var(--line-2)); background: var(--surface); border-radius: 6px; padding: 6px 8px; overflow-wrap: anywhere; }
+.tl-proposal-by { font-size: 11px; color: var(--green-fg); font-weight: 500; }
+.tl-ready .cb-row > button[data-tl-resolve-go]:not(:disabled) { background: var(--green-fg); border-color: var(--green-fg); color: var(--surface); }
+#tl-res-bytes:empty { display: none; }
+/* in the side panel #th-body scrolls: the open card fills it at least, so a short chat still has the bar at the panel's
+   foot, and a long one scrolls under a bar that sticks there */
+.tl-card.in-panel > .tl-head { display: none; }
+.threads-body:has(> #th-card-slot > .tl-card.in-panel:not([hidden])) { display: flex; flex-direction: column; }
+.threads-body:has(> #th-card-slot > .tl-card.in-panel:not([hidden])) > #th-card-slot { flex: 1 0 auto; display: flex; flex-direction: column; }
+#th-card-slot > .tl-card.in-panel:not([hidden]) { flex: 1 0 auto; }
+.tl-card.in-panel > .tl-compose { position: sticky; bottom: 0; z-index: 1; background: var(--surface); border-top: 1px solid var(--line); padding: 8px 0 4px; margin-top: auto; }
+/* who and when, under each bubble, muted (D8) */
+.tl-turn > .meta { margin-top: 2px; color: var(--muted); }
+.tl-turn.owner > .meta { text-align: right; }
+/* the typing dot (D8): three dots ending the chat while a session responds */
+.tl-typing { align-self: flex-start; }
+.tl-dots { display: inline-flex; gap: 4px; padding: 6px 0; }
+.tl-dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); animation: tl-blink 1s infinite; }
+.tl-dots i:nth-child(2) { animation-delay: .15s; }
+.tl-dots i:nth-child(3) { animation-delay: .3s; }
+@keyframes tl-blink { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .tl-dots i { animation-duration: 2.5s; } }
 /* qt-bar-css end */
 /* qt-question-css start */
 /* qt-question-css end */
@@ -3462,11 +3500,21 @@ const movedOff = (q) => { const m = movedText(q); return m ? ` disabled title="$
 const SECRET_DRAFTS = new Map();
 // A SOPS store takes all of a question's secrets in one post: its inputs carry the store.
 const sopsStore = (x) => x.sink_type === 'sops' ? ` data-sops-store="${esc(String(x.sink).slice(5, String(x.sink).lastIndexOf(':')))}"` : '';
+// One click grants the copy: the owner's process reads each named source and pipes it on.
+function copyFrom(q) {
+  const open = (q.secrets || []).filter((x) => x.from && !(q.secrets_posted || []).some((p) => p.name === x.name));
+  if (!open.length) return '';
+  // the folder each copy reads, not only the repo's name
+  const repos = [...new Set(open.map((x) => `${x.from_repo || 'another repo'}${x.from_root ? ` (${x.from_root})` : ''}`))];
+  return `<button data-copy-secrets="${esc(q.id)}" data-copy-grant="${esc(q.from_grant || '')}" title="${esc(open.map((x) => `${x.name}: ${x.from_words || x.from} → ${x.to || x.sink}`).join('\n'))}">Copy from ${esc(repos.join(', '))}</button>`;
+}
 function secretsForm(q) {
   const posted = new Map((q.secrets_posted || []).map((p) => [p.name, p]));
   return `<div class="secrets">${q.secrets.map((x) => {
     const p = posted.get(x.name);
     const key = `${q.id}:${x.name}`;
+    // a secret the owner can grant as a copy from another repo's store: what is read from where, and where it goes, in place of a paste box
+    if (x.from && !p) return `<div class="secret"><span class="sname"><code>${esc(x.name)}</code> <span class="muted small">copied from ${esc(x.from_words || x.from)}, goes to ${esc(x.to || x.sink)}</span></span>${x.warning ? `<span class="err small" role="note">${esc(x.warning)}</span>` : ''}</div>`;
     const where = x.sink_type === 'stdin' ? `<div class="sink-cmd">Runs as you, with the value on its input:<pre>${esc(x.sink.slice('stdin:'.length))}</pre></div>` : `<span class="muted small">goes to ${esc(x.to || x.sink)}</span>`;
     return `<div class="secret"><span class="sname"><code>${esc(x.name)}</code> ${x.sink_type === 'stdin' ? '' : where}</span>${x.sink_type === 'stdin' ? where : ''}${x.warning && !p ? `<span class="err small" role="note">${esc(x.warning)}</span>` : ''}${p ? '<span class="badge good">posted</span>' : x.kind === 'file' ? compoundBox({ secret: 'file', field: `<input type="file" hidden data-secret="${esc(key)}"${sopsStore(x)} aria-label="${esc(x.name)}"><span class="cb-fname">${esc(SECRET_DRAFTS.get(key)?.name || 'None')}</span>` }) : compoundBox({ secret: 'text', field: `<textarea class="masked" rows="1" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-1p-ignore data-lpignore="true" data-form-type="other" data-secret="${esc(key)}"${sopsStore(x)} aria-label="${esc(x.name)}" placeholder="Paste the value (several lines are fine)"></textarea>` })}</div>`;
   }).join('')}<p class="meta">devteam doesn’t save what you post or show it to an agent: it goes from this page through your own process to the place named, and the log records only the name. Check where each one goes before you post.</p></div>`;
@@ -3560,7 +3608,7 @@ function questionCard(q, o, reasonText, copy = false) {
       ${q.default ? `<p class="meta">If you don’t answer${q.deadline ? ` by ${when(q.deadline)}` : ''}, the supervisor goes with: <b>${esc(q.default)}</b></p>` : ''}
       ${REFUSED.has(q.id) ? `<p class="err refused" data-refused="${esc(q.id)}"><span>Not saved: ${esc(REFUSED.get(q.id).reason)}</span><button class="ghost" data-dismiss-refused="${esc(q.id)}">Dismiss</button></p>` : ''}
       ${isOa(q) ? oaAnyway(q) : ''}
-      <div class="row-inline">${(q.secrets || []).length ? `<button data-post-secrets="${esc(q.id)}">Post</button>${q.sensor ? `<button class="ghost" data-dontuse="${esc(q.id)}">Don’t use this sensor</button>` : `<button class="ghost" data-reply="${esc(q.id)}">Reply</button><button class="ghost" data-cant="${esc(q.id)}">Can’t right now</button>`}` : ''}<span class="err" id="e-${pre}${esc(q.id)}"></span></div>
+      <div class="row-inline">${(q.secrets || []).length ? `${copyFrom(q)}${(q.secrets || []).some((x) => !x.from && !(q.secrets_posted || []).some((p) => p.name === x.name)) || !copyFrom(q) ? `<button data-post-secrets="${esc(q.id)}">Post</button>` : ''}${q.sensor ? `<button class="ghost" data-dontuse="${esc(q.id)}">Don’t use this sensor</button>` : `<button class="ghost" data-reply="${esc(q.id)}">Reply</button><button class="ghost" data-cant="${esc(q.id)}">Can’t right now</button>`}` : ''}<span class="err" id="e-${pre}${esc(q.id)}"></span></div>
       ${why ? `<div class="meta">${why}</div>` : ''}
     </div>`;
 }
@@ -9815,7 +9863,7 @@ function renderOverview() {
 // /api/hello's level for the viewer tab, which reads no /api/data), the page says "View only" beside the kit badge and greys the writes,
 // and a press on one shows why instead of sending it. The gateway refuses those writes anyway; this is
 // so nobody presses and waits. Navigation is left alone: tabs, filters, links, Back, peeks, copy.
-const VIEW_WRITES = "[data-answer], [data-cant], [data-reply], [data-dontuse], [data-post-secrets], [data-overrule-send], [data-correct-send], [data-rv-answer], [data-decline], [data-rv-decline], [data-know], [data-oa-know], [data-oa-goal], [data-hold-id], [data-met-id], [data-goal-move], [data-preview-start], [data-preview-stop], [data-forget], [data-limit-save], [data-limit-none], [data-limit-step], .fleet-switch [data-fleet], [data-checknow], [data-tl-send], [data-tl-accept], [data-tl-notyet], [data-tl-resolve-go], [data-tl-reopen], [data-goal-grip], [data-ask-option], [data-ask-esc], #av-handover, a[href*=\"/public/\"], .dropbox[data-drop] textarea, .dropbox[data-drop] input, #tl-c-text";
+const VIEW_WRITES = "[data-answer], [data-cant], [data-reply], [data-dontuse], [data-post-secrets], [data-copy-secrets], [data-overrule-send], [data-correct-send], [data-rv-answer], [data-decline], [data-rv-decline], [data-know], [data-oa-know], [data-oa-goal], [data-hold-id], [data-met-id], [data-goal-move], [data-preview-start], [data-preview-stop], [data-forget], [data-limit-save], [data-limit-none], [data-limit-step], .fleet-switch [data-fleet], [data-checknow], [data-tl-send], [data-tl-accept], [data-tl-notyet], [data-tl-resolve-go], [data-tl-reopen], [data-goal-grip], [data-ask-option], [data-ask-esc], #av-handover, a[href*=\"/public/\"], .dropbox[data-drop] textarea, .dropbox[data-drop] input, #tl-c-text";
 const VIEW_TOAST = 'View only: you can look, but not change anything';
 let viewToastAt = 0;
 function viewToast() {
@@ -10800,9 +10848,11 @@ function tArtFpNow(s) {
   if (TS.kind === 'artifact' && TS.slug === s.slug && (TS.at === s.at || (tree && TS.mainFp))) return tree ? TS.mainFp : TS.fp;
   return (DATA?.library?.artifacts ?? []).find((a) => a.slug === s.slug && a.at === (tree ? 'main' : s.at))?.fp ?? null;
 }
-const tlCardFrame = () => `<div class="tl-head"><span class="tl-title" id="tl-c-title"></span><span class="grow"></span><span id="tl-c-acts"></span><button type="button" class="ghost" data-tl-close aria-label="Close">×</button></div>
-  <div id="tl-c-ready"></div><div id="tl-c-ask"></div><div id="tl-c-ctx"></div><div class="tl-turns" id="tl-c-turns"></div><div class="small muted"><span id="tl-c-spin" aria-hidden="true" hidden style="display:inline-block;width:10px;height:10px;margin-right:6px;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;vertical-align:-1px;animation:spin .9s linear infinite"></span><span id="tl-c-state" role="status" aria-live="polite"></span></div>
-  <div class="tl-compose">${compoundBox({ key: '', field: '<textarea id="tl-c-text" rows="1" placeholder="Message"></textarea>', button: '<button type="button" data-tl-send>Send</button>' })}<div class="row-inline"><span class="small dim" id="tl-c-bytes"></span><span class="grow"></span><span class="err" id="e-tl"></span></div></div>`;
+// The card: its head, then the chat, then the bar at its foot (kit-714): the bar's head (the state line, Resolve or
+// Reopen at its top right), the resolve side (#tl-c-ready) or the reply box, and the error line both sides share.
+const tlCardFrame = () => `<div class="tl-head"><span class="tl-title" id="tl-c-title"></span><span class="grow"></span><button type="button" class="ghost" data-tl-close aria-label="Close">×</button></div>
+  <div id="tl-c-ask"></div><div id="tl-c-ctx"></div><div class="tl-turns" id="tl-c-turns"></div>
+  <div class="tl-compose tl-bar" id="tl-c-bar"><div class="tl-bar-h"><div class="tl-st small muted"><span id="tl-c-state" role="status" aria-live="polite"></span></div><span id="tl-c-prop" class="tl-prop" hidden>An outcome is proposed</span><span id="tl-c-acts"></span></div><div id="tl-c-ready"></div><div class="tl-reply">${compoundBox({ key: '', field: '<textarea id="tl-c-text" rows="1" placeholder="Message"></textarea>', button: '<button type="button" data-tl-send>Send</button>' })}</div><div class="row-inline"><span class="small dim" id="tl-c-bytes"></span><span class="grow"></span><span class="err" id="e-tl"></span></div></div>`;
 // The subject as one tight line (an icon, its name, where it is), opening to what was captured.
 // Every value escaped: a subject's text is data, the log's (or, in a later kit's viewers, the page's).
 function tlCtx(s, title, note) {
@@ -10848,7 +10898,10 @@ function tlTurns(t) {
   // an owner turn a person on the box gave names them (kit-252); older lines, a laptop and a pending turn say You
   // a ticket's or planner's turn names its session (kit-109): who()'s words, capitalised
   const label = (w) => { const n = who(w); return esc(`${n.charAt(0).toUpperCase()}${n.slice(1)}`); };
-  return t.turns.map((u) => `<div class="tl-turn ${u.by}"><div class="meta">${u.by === 'owner' ? (u.person ? esc(u.person.name) : 'You') : typeof u.writer === 'string' && (ticketMap().has(u.writer) || /^plan-[a-z0-9]/.test(u.writer)) ? label(u.writer) : 'The supervisor'} · ${esc(when(u.at))}</div>${tlTurnBody(isFilled(u.text, u.files) ? { ...u, text: '' } : u, t)}${chipsHtml(u.files ?? [])}${u.refs.length ? `<div class="tl-refs">${u.refs.map(tlRef).join('')}</div>` : ''}</div>`).join('');
+  const name = (u) => (u.by === 'owner' ? (u.person ? esc(u.person.name) : 'You') : typeof u.writer === 'string' && (ticketMap().has(u.writer) || /^plan-[a-z0-9]/.test(u.writer)) ? label(u.writer) : 'Supervisor');
+  // who and when under each bubble (kit-714, D8): the age, kept current by tlCardBody, the time in its title; then,
+  // while a session responds, the typing dot (qt-stream)
+  return t.turns.map((u) => `<div class="tl-turn ${u.by}">${tlTurnBody(isFilled(u.text, u.files) ? { ...u, text: '' } : u, t)}${chipsHtml(u.files ?? [])}${u.refs.length ? `<div class="tl-refs">${u.refs.map(tlRef).join('')}</div>` : ''}<div class="meta">${name(u)} · <span data-age="${esc(u.at)}" title="${esc(when(u.at))}">${esc(thAgo(u.at) || 'now')}</span></div></div>`).join('') + tlTyping(t);
 }
 // The card's body, redrawn only when what it shows changed and never under the owner's hands (a
 // focused control in its turns, a question card mid-answer), so a pick or a note survives a poll.
@@ -10859,16 +10912,31 @@ function tlCardBody(t) {
   // Resolve or Reopen, drawn only when it changes: a press held across a poll still lands its click
   const acts = t ? (t.status === 'resolved' ? '<button type="button" class="ghost" data-tl-reopen>Reopen</button>' : '<button type="button" class="ghost" data-tl-resolve>Resolve</button>') : '';
   if (acts !== TL.acts) { TL.acts = acts; tlEl('tl-c-acts').innerHTML = acts; }
-  // the banner or the resolve form, redrawn only when it changes, so a half-typed outcome stays
-  const rk = !t ? '' : TL.resolving ? `form:${t.id}:${t.questions.filter((q) => q.status === 'open').length}` : t.ready && !(t.check && s?.kind === 'artifact') ? `ready:${t.id}:${t.ready.at}:${t.questions.filter((q) => q.status === 'open').length}` : '';
+  // the bar's side (kit-714, D11), chosen as the card opens on a thread (a new frame): the resolve side while the
+  // supervisor proposes an outcome, else the reply box. A proposal coming or going while it is open moves nothing
+  // (the reply side's head says one stands); Back and Resolve move it; a thread no longer open has none.
+  const live = !!t && t.status === 'open' && !!tlProposal(t);
+  const bar = tlEl('tl-c-bar');
+  if (t && TL.barEl !== bar) { TL.barEl = bar; TL.barSide = live ? 'resolve' : 'reply'; }
+  // the resolve side ends with the thread: reopened in the same card, it shows the reply box (final-1 F1)
+  if (t && t.status !== 'open') TL.barSide = 'reply';
+  const res = !!t && t.status === 'open' && (TL.resolving || TL.barSide === 'resolve');
+  // the resolve side, redrawn only when it changes, so a half-typed outcome stays
+  const rk = !res ? '' : `form:${t.id}:${live ? tlProposal(t).at : ''}:${t.questions.filter((q) => q.status === 'open').length}`;
   if (rk !== TL.readyKey) {
     // a question answered meanwhile changes the warning, never the words being typed or the caret
     const was = tlEl('tl-outcome'), kept = was?.value ?? '', focused = document.activeElement === was, caret = was?.selectionStart ?? 0;
     TL.readyKey = rk;
-    tlEl('tl-c-ready').innerHTML = !rk ? '' : TL.resolving ? tlResolveForm(t) : tlReady(t);
+    tlEl('tl-c-ready').innerHTML = !rk ? '' : tlResolveForm(t);
     const now = tlEl('tl-outcome');
     if (now && kept) { now.value = kept; if (focused) { now.focus(); now.setSelectionRange(caret, caret); } }
+    tlBarWatch(tlEl('tl-c-ready'));
   }
+  bar.classList.toggle('res', !!rk);
+  // on the reply side, a proposal standing is said in its head, beside Resolve (the artifact's "an outcome is proposed")
+  const prop = tlEl('tl-c-prop');
+  if (prop.hidden !== !live) prop.hidden = !live;
+  tlBarBtn();
   // a note on an artifact (kit-145): what there is to check (a session's mark or the supervisor's proposal, as
   // text), a mark withdrawn, and where the step that opened it landed; redrawn only when it changes. Resolve
   // sends the mark's time as drawn (TL.drawnAt); a pointer's press counts once it has sat still for a second
@@ -10878,7 +10946,7 @@ function tlCardBody(t) {
     box0 = document.createElement('div');
     box0.id = 'tl-c-note';
     box0.innerHTML = '<div></div><div></div>';
-    tlEl('tl-c-ready').after(box0);
+    tlEl('tl-c-ask').before(box0);
   }
   const check = s?.kind === 'artifact' && !!t && tNoteState(t) === 'check' && !TL.resolving && (t.check === 'addressed' ? t.addressed : t.check === 'ready' ? t.ready : null);
   const off = avStep.off && avStep.off.id === t?.id && avStep.off.av === AV ? avStep.off : null;
@@ -10902,7 +10970,7 @@ function tlCardBody(t) {
   // seen only when the owner can see it: a reply landing in a hidden tab still gets its dot
   if (t && document.visibilityState === 'visible') tlSeen(t);
   const turns = tlEl('tl-c-turns');
-  const sig = JSON.stringify([t, s, title, (t?.questions || []).map((q) => [q.id, (DATA?.questions || []).some((x) => x.id === q.id), !!dataAnswered(q.id), ANSWERED.has(q.id), REFUSED.get(q.id)?.n ?? null, (DATA?.questions || []).find((x) => x.id === q.id)?.links_moved ?? null, oaSig((DATA?.questions || []).find((x) => x.id === q.id))])]);
+  const sig = JSON.stringify([t, s, title, !!t && !!tlTyping(t), (t?.questions || []).map((q) => [q.id, (DATA?.questions || []).some((x) => x.id === q.id), !!dataAnswered(q.id), ANSWERED.has(q.id), REFUSED.get(q.id)?.n ?? null, (DATA?.questions || []).find((x) => x.id === q.id)?.links_moved ?? null, oaSig((DATA?.questions || []).find((x) => x.id === q.id))])]);
   if (sig !== TL.sig && !turns.contains(document.activeElement)) {
     TL.sig = sig;
     const now = t ? tlHome(s) ?? tlSuggOf(s)?.el ?? null : null;
@@ -10914,19 +10982,16 @@ function tlCardBody(t) {
     if (was) tlEl('tl-c-ctx').querySelector('details').open = true;
     turns.innerHTML = t ? tlTurns(t) : '';
     const box = tlEl('tl-c-text');
-    if (box) box.placeholder = check ? 'Not yet? Say what is still wrong' : t?.turns?.length ? 'Reply' : 'Message';
+    if (box) box.placeholder = check ? 'Not yet? Say what is still wrong' : live ? 'Not yet? Tell the supervisor what’s missing…' : t?.turns?.length ? 'Reply' : 'Message';
     turns.scrollTop = turns.scrollHeight;
   }
+  // each bubble's age, as of now, with no redraw of the chat
+  for (const a of turns.querySelectorAll('[data-age]')) { const w = thAgo(a.dataset.age) || 'now'; if (a.textContent !== w) a.textContent = w; }
   const said = !t ? '' : t.status === 'resolved' ? `Resolved${t.outcome ? `: ${t.outcome}` : ''}. Writing reopens it.` : tCardState(t, Date.now(), TL.typed[t.id] === 'held' && !askShown() ? true : TL.typed[t.id], TL.pane) ?? '';
   const line = said;
   // a live region: written only when the words change, so a poll with the same stage announces nothing
   const state = tlEl('tl-c-state');
   if (state.textContent !== line) state.textContent = line;
-  // the spinner only adds to the words while a session is responding, slowed as button.busy is
-  const spin = tlEl('tl-c-spin');
-  spin.hidden = !/ is responding…$/.test(line);
-  // '0.9s', not '': clearing the longhand also drops the duration the inline shorthand set, leaving 0s
-  spin.style.animationDuration = matchMedia('(prefers-reduced-motion: reduce)').matches ? '2.5s' : '.9s';
 }
 // Beside its pin, in page coordinates so it scrolls with the page; a thread whose home is the Inbox tab
 // (in-threads, kit-100 spec §2.6) in the window's coordinates instead, fixed as the panel is; in the dock when
@@ -11451,7 +11516,7 @@ function sendKey(e) {
 function submitOf(el) {
   const click = (btn) => (btn ? () => btn.click() : null);
   if (el?.id === 'tl-c-text') return click(document.querySelector('[data-tl-send]'));
-  if (el?.id === 'tl-outcome') return click(document.querySelector('[data-tl-resolve-go]'));
+  if (el?.id === 'tl-outcome') return click(document.querySelector('#tl-c-ready .cb-row > button'));
   if (el?.id === 'rv-decline-note') return click(document.querySelector('[data-rv-decline]'));
   if (el?.matches?.('textarea[data-overrule]')) return click(document.querySelector(`[data-overrule-send="${CSS.escape(el.dataset.overrule)}"]`));
   if (el?.matches?.('textarea[data-reason]')) return click(el.closest('[data-correct-form]')?.querySelector('[data-correct-send]'));
@@ -12032,10 +12097,12 @@ document.addEventListener('toggle', () => tlPins(), true);
 $('loop-tabs').addEventListener('click', () => setTimeout(tlPins, 0));
 // Before resolving, by either button: a question asked in the thread and still open stays in the Inbox (§10).
 const tlOpenWarn = (t) => { const n = t.questions.filter((q) => q.status === 'open').length; return n ? `<div class="small err">${n} question${n > 1 ? 's' : ''} asked here ${n > 1 ? 'are' : 'is'} still open; ${n > 1 ? 'they stay' : 'it stays'} in the Inbox.</div>` : ''; };
-// The supervisor's proposal: one click accepts it; Not yet is a turn, which clears it.
-const tlReady = (t) => `<div class="tl-ready">Ready to resolve: <b>${esc(t.ready.outcome)}</b>${tlOpenWarn(t)}<div class="row-inline"><button type="button" data-tl-accept>Resolve</button><button type="button" class="ghost" data-tl-notyet>Not yet</button></div></div>`;
-// Resolving: an optional line for how it ended.
-const tlResolveForm = (t) => `<div class="tl-ready">${compoundBox({ key: `res:${t.id}`, field: '<textarea id="tl-outcome" rows="1" maxlength="300" placeholder="How it ended, in a line (optional)"></textarea>', button: '<button type="button" data-tl-resolve-go>Resolve</button>' })}${tlOpenWarn(t)}<div class="row-inline"><button type="button" class="ghost" data-tl-resolve-cancel>Cancel</button></div></div>`;
+// The supervisor's proposal, as the resolve side shows it above the outcome box (kit-714); none, nothing.
+const tlReady = (t) => { const p = tlProposal(t); return p ? `<div class="tl-proposal"><div class="tl-proposal-by">The supervisor proposes</div>${esc(p.outcome)}</div>` : ''; };
+// The resolve side (kit-714, D3, D11): Back at its top left, the proposal, the outcome box with one button to its
+// right and, under it, the bytes left. The button reads Accept (data-tl-accept) or Resolve (data-tl-resolve-go), as
+// tlBarBtn keeps it. Declining is Back, then a turn.
+const tlResolveForm = (t) => `<div class="tl-ready"><div class="tl-res-h"><button type="button" class="ghost" data-tl-resolve-cancel><i class="icon-arrow-left" aria-hidden="true"></i>Back</button></div>${tlReady(t)}${tlOpenWarn(t)}${compoundBox({ key: `res:${t.id}`, field: `<textarea id="tl-outcome" rows="1" placeholder="${tlProposal(t) ? 'Accept, or write your own outcome' : 'The outcome, in a line'}"></textarea>`, button: tlProposal(t) ? '<button type="button" data-tl-accept>Accept</button>' : '<button type="button" data-tl-resolve-go>Resolve</button>' })}<div class="small dim" id="tl-res-bytes"></div></div>`;
 // The outcome as the server takes it (lineOk: one line, at most 300 bytes): newlines to one space, trimmed, then cut
 // to 300 bytes of UTF-8 at a letter's boundary, so a multi-byte outcome under maxlength is never refused.
 function cutOutcome(s) {
@@ -12051,21 +12118,25 @@ function cutOutcome(s) {
 // Resolve: with files in the box, they go first as the owner's turn (thread-resolve takes none; ruling
 // m-20261130-011910780), and the thread is resolved only once the server took that turn. A refused turn resolves
 // nothing: the form opens again with what was typed and the files.
+// The resolve side's Resolve (kit-714; Accept is data-tl-accept's, threads-layer): past 300 bytes nothing is sent; files
+// with an empty box resolve with the proposal's words.
 async function tlResolve(t) {
   const key = `res:${t.id}`, typed = tlEl('tl-outcome')?.value ?? '', outcome = cutOutcome(typed);
+  if (tlOutBytes(typed) > TL_OUT_MAX) { const err = tlEl('e-tl'); if (err) err.textContent = `An outcome is at most ${TL_OUT_MAX} bytes: shorten it.`; return; }
   const s = sendable(key);
   if (s.why) { const err = tlEl('e-tl'); if (err) err.textContent = s.why; return; }
   if (!s.files.length) return void tlAct('thread-resolve', { id: t.id, outcome: outcome || undefined });
+  const proposed = tlProposal(t)?.outcome;
   const taken = takeAttach(key);
   const ok = await tlAct('thread-say', { id: t.id, text: outcome || filesWords(s.files.length), files: s.files });
-  if (ok) return void tlAct('thread-resolve', { id: t.id, outcome: outcome || undefined });
+  if (ok) return void tlAct('thread-resolve', { id: t.id, outcome: outcome || proposed || undefined });
   TL.resolving = true;
   tlDraw();
   const f = tlEl('tl-outcome');
   if (f) f.value = typed;
   putAttach(key, taken);
 }
-// One request at a time, as a send is: a double click resolves (or says Not yet) once.
+// One request at a time, as a send is: a double click resolves (or accepts) once.
 function tlAct(action, body) {
   const err = tlEl('e-tl');
   const t = TL.threads.find((x) => x.id === body.id);
@@ -12378,6 +12449,46 @@ function inboxPaneHtml() {
 /* qt-feed start */
 /* qt-feed end */
 /* qt-bar start */
+// The resolve side's one button (kit-714, D3): Accept while the supervisor proposes, the box is empty and no file is
+// added; Resolve otherwise. Under the box, the bytes left once 60 or fewer remain; past 300 (the server's lineOk, after
+// newlines become spaces) the button is off and tlResolve refuses.
+const TL_OUT_MAX = 300;
+// The proposal the bar offers: never an artifact note's mark to check, which has its own block (.tl-addr) and its own
+// Resolve, held until it has been read (kit-145)
+function tlProposal(t) { return t?.ready && !(t.check && t.subject?.kind === 'artifact') ? t.ready : null; }
+function tlOutBytes(s) { return tBytes(String(s ?? '').replace(/[\r\n]+/g, ' ').trim()); }
+function tlBarBtn() {
+  const f = tlEl('tl-outcome'), b = document.querySelector('#tl-c-ready .cb-row > button');
+  if (!f || !b) return;
+  const t = TL.threads.find((x) => x.id === TL.open);
+  const files = (ATTACH.get(`res:${t?.id}`) || []).length > 0;
+  const accept = !!tlProposal(t) && !f.value.trim() && !files;
+  if (b.textContent !== (accept ? 'Accept' : 'Resolve')) b.textContent = accept ? 'Accept' : 'Resolve';
+  // what a press does is threads-layer's: data-tl-accept posts thread-accept at the proposal's time, data-tl-resolve-go
+  // calls tlResolve
+  if (b.hasAttribute('data-tl-accept') !== accept) { b.toggleAttribute('data-tl-accept', accept); b.toggleAttribute('data-tl-resolve-go', !accept); }
+  const left = TL_OUT_MAX - tlOutBytes(f.value);
+  const say = left > 60 ? '' : left >= 0 ? `${left} bytes left` : `${-left} bytes over`;
+  const el = tlEl('tl-res-bytes');
+  if (el && el.textContent !== say) { el.textContent = say; el.classList.toggle('err', left < 0); }
+  if (b.disabled !== left < 0) b.disabled = left < 0;
+}
+document.addEventListener('input', (e) => { if (e.target.id === 'tl-outcome') tlBarBtn(); });
+// a file added or taken away redraws the side's pills: the words follow
+let tlBarObs = null;
+function tlBarWatch(el) {
+  if (!el || typeof MutationObserver !== 'function') return;
+  tlBarObs ??= new MutationObserver(() => tlBarBtn());
+  tlBarObs.disconnect();
+  tlBarObs.observe(el, { childList: true, subtree: true });
+}
+// Back (D11) is the reply box until the card opens again, its draft focused: set before the click's own handler
+// (threads-layer) redraws
+document.addEventListener('click', (e) => {
+  if (!e.target.closest?.('#tl-c-ready [data-tl-resolve-cancel]')) return;
+  TL.barSide = 'reply';
+  setTimeout(() => tlEl('tl-c-text')?.focus(), 0);
+}, true);
 /* qt-bar end */
 /* qt-question start */
 /* qt-question end */
@@ -12386,6 +12497,14 @@ function inboxPaneHtml() {
 /* qt-subject start */
 /* qt-subject end */
 /* qt-stream start */
+// The typing dot (kit-714, D8): while /api/threads' working record says a session is responding to the thread's
+// newest owner turn (tCardState's words), the chat ends in three dots; the words stay the state line's, for a screen
+// reader. kit-718 fills it with the streamed words.
+function tlTyping(t) {
+  if (!t || t.status === 'resolved') return '';
+  const said = tCardState(t, Date.now(), TL.typed?.[t.id], TL.pane) ?? '';
+  return / is responding…$/.test(said) ? '<div class="tl-turn supervisor tl-typing" aria-hidden="true"><span class="tl-dots"><i></i><i></i><i></i></span></div>' : '';
+}
 /* qt-stream end */
 /* term-js start */
 // ---- the Supervisor and Shell tabs (kit-614; terminal@1, test/contracts/terminal.md) ----
@@ -13068,6 +13187,21 @@ document.addEventListener('click', async (ev) => {
     if (pick.value === '__other') pick.closest('[data-qcard]')?.querySelector('textarea[data-q]')?.focus();
     // another answer than Done: the not-done marks go, on every copy
     if (pick.value !== 'Done' && NOT_DONE.delete(pick.dataset.pick)) oaPaint();
+    return;
+  }
+  const cs = ev.target.closest('[data-copy-secrets]');
+  if (cs) {
+    const id = cs.dataset.copySecrets;
+    // the digest of what this card shows: the owner's process copies only if the question still says the same
+    const grant = cs.dataset.copyGrant;
+    const label = cs.textContent;
+    cs.disabled = true; cs.textContent = 'Copying…';
+    press(`q:${id}`, {
+      build: () => ({ action: 'secret', body: { id, from_sources: true, grant } }),
+      onOk: (out) => { if (/is answered/.test(out.out || '')) markAnswered(id, 'Posted'); },
+      restore: () => { const b = document.querySelector(`[data-copy-secrets="${CSS.escape(id)}"]`); if (b) { b.disabled = false; b.textContent = label; } },
+      errId: id,
+    });
     return;
   }
   const ps = ev.target.closest('[data-post-secrets]');

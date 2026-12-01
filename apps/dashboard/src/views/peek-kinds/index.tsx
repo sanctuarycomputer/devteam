@@ -106,6 +106,10 @@ export function openWave(...a: Parameters<typeof Goals.openWave>): ReturnType<ty
   return Goals.openWave(...a);
 }
 
+export function recBuiltinNext(...a: Parameters<typeof GoalPeek.recBuiltinNext>): ReturnType<typeof GoalPeek.recBuiltinNext> {
+  return GoalPeek.recBuiltinNext(...a);
+}
+
 export function recEvery(...a: Parameters<typeof Jobs.recEvery>): ReturnType<typeof Jobs.recEvery> {
   return Jobs.recEvery(...a);
 }

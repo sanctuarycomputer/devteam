@@ -3,7 +3,7 @@
 // (ANCHOR_CAPS, the artifact lens's CAPS, the dashboard page's T_ANCHOR_CAPS) stay as they are, and
 // every artifact-notes@1 fixture still passes log-check.
 // Run: node --test test/canvas-note-anchor.test.mjs
-import { test as nodeTest } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -11,14 +11,13 @@ import vm from 'node:vm';
 import { testDir, threadsFixture } from './lib/kit.mjs';
 import { cliSource } from './lib/cli-source.mjs';
 
-// kit-1003: threads-core runs as apps/dashboard/lib-dist/ modules, the port of the dashboard page's threads-core block;
-// with no lib-dist/, every test skips locally; under CI the file fails
+// kit-1003: threads-core runs as apps/dashboard/lib-dist/ modules, the port of the dashboard page's threads-core block.
+// The tree builds lib-dist/; without it the two cases that read it (A8, A12) fail, saying so. No skip: canvas-contract
+// A1's skip rule allows none of this form in a canvas-*.test.mjs (kit-1115).
 const LIB = new URL('../apps/dashboard/lib-dist/', import.meta.url);
-const UNBUILT = fs.existsSync(LIB) ? false : 'build apps/dashboard first (npm run build)';
-if (UNBUILT && process.env.CI) throw new Error(UNBUILT);
-const test = (name, o, fn) => { if (typeof o === 'function') { fn = o; o = {}; } return nodeTest(name, UNBUILT ? { ...o, skip: UNBUILT } : o, fn); };
 // the lib wired with threadsCoreState alone, as the block loaded by itself in vm: the names the vm context held
 const threadsCore = async () => {
+  assert.ok(fs.existsSync(LIB), 'build apps/dashboard first (npm run build): apps/dashboard/lib-dist/ is missing');
   const lib = await import(new URL('lib/threads-core-rules.js', LIB).href);
   const { threadsCoreState } = await import(new URL('views/threads-core/state.js', LIB).href);
   lib.wireThreadsCore({ threadsCoreState });
