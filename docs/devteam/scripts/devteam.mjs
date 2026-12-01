@@ -10674,7 +10674,7 @@ function cmdMerge() {
           preexisting = !baseOk;
         }
         // the gate line lands in home's live log, naming the repo it ran in when not home
-        appendLog({ type: 'gate', gate: name, ok, ms, sha, tests_total: tests.length, tests: keepTests(tests), preexisting: preexisting || undefined, ...onR }, 'supervisor');
+        appendLog({ type: 'gate', gate: name, ok, ms, sha, cmd_sha: gateCmdSha(cmd), tests_total: tests.length, tests: keepTests(tests), preexisting: preexisting || undefined, ...onR }, 'supervisor');
         if (preexisting) { warn(`gate ${name} fails at the merge base ${base.slice(0, 12)} too: pre-existing, allowed by ratchet mode`); continue; }
         if (!ok) fails.push(`gate ${name} failed at ${sha.slice(0, 12)}`);
       }
@@ -10692,7 +10692,7 @@ function cmdMerge() {
         const started = Date.now();
         let ok = true;
         try { execFileSync('sh', ['-c', typeof spec === 'string' ? spec : spec.cmd], { cwd: wt, stdio: 'inherit', env: gateEnv(null, R) }); } catch { ok = false; }
-        appendLog({ type: 'gate', gate: name, ok, ms: Date.now() - started, sha, tests_total: 0, tests: [], preexisting: !ok && spec.mode === 'ratchet' ? true : undefined }, 'supervisor');
+        appendLog({ type: 'gate', gate: name, ok, ms: Date.now() - started, sha, cmd_sha: gateCmdSha(typeof spec === 'string' ? spec : spec.cmd), tests_total: 0, tests: [], preexisting: !ok && spec.mode === 'ratchet' ? true : undefined }, 'supervisor');
         if (!ok && spec.mode !== 'ratchet') fails.push(`the gate ${name} this PR adds fails at ${sha.slice(0, 12)}: fix it, or add it with "mode": "ratchet", since a failing gate would refuse every merge after it`);
       }
     } finally {
@@ -33985,6 +33985,8 @@ function cmdPhase() {
 }
 
 // gate <name> [--junit report.xml] -- <command…>: run a gate and record its time, result and tests.
+// a gate run's command, as a short hash: a run counts as the settings' gate only when it ran the settings' command
+const gateCmdSha = (cmd) => crypto.createHash('sha256').update(String(cmd ?? '')).digest('hex').slice(0, 16);
 function cmdGate() {
   if (flags.all) return gateAll();
   const name = positional[0];
@@ -34000,7 +34002,7 @@ function cmdGate() {
     ok = false;
   }
   const tests = readJunit(flagStr('junit'));
-  appendLog({ type: 'gate', gate: name, ok, ms: Date.now() - started, ...repoField(cwdRepo()), sha: cwdGit(['rev-parse', 'HEAD']) ?? undefined, dirty: cwdGit(['status', '--porcelain']) ? true : undefined, tests_total: tests.length, tests: keepTests(tests) });
+  appendLog({ type: 'gate', gate: name, ok, ms: Date.now() - started, cmd_sha: gateCmdSha(rest.join(' ')), ...repoField(cwdRepo()), sha: cwdGit(['rev-parse', 'HEAD']) ?? undefined, dirty: cwdGit(['status', '--porcelain']) ? true : undefined, tests_total: tests.length, tests: keepTests(tests) });
   process.stderr.write(`devteam: gate ${name} ${ok ? 'passed' : 'FAILED'} in ${((Date.now() - started) / 1000).toFixed(1)}s\n`);
   process.exit(ok ? 0 : 1);
 }
@@ -34022,7 +34024,7 @@ function gateAll() {
     let ok = true;
     try { execFileSync('sh', ['-c', cmd], { stdio: ['ignore', 'ignore', 'inherit'], env: gateEnv(null, R) }); } catch { ok = false; }
     const ms = Date.now() - started;
-    appendLog({ type: 'gate', gate: name, ok, ms, ...repoField(R), sha: cwdGit(['rev-parse', 'HEAD']) ?? undefined, tests_total: 0, tests: [] });
+    appendLog({ type: 'gate', gate: name, ok, ms, cmd_sha: gateCmdSha(cmd), ...repoField(R), sha: cwdGit(['rev-parse', 'HEAD']) ?? undefined, tests_total: 0, tests: [] });
     rows.push({ name, ok, ms, mode: spec.mode ?? 'enforced' });
     out(`${ok ? 'pass' : 'FAIL'}  ${name.padEnd(20)} ${(ms / 1000).toFixed(1)}s  ${spec.mode ?? 'enforced'}`);
   }
@@ -39566,6 +39568,11 @@ async function pollSensorLocked(m, { rollupDay = null } = {}) {
 }
 async function pollHttp(m, st) {
   const sample = { at: nowIso(), ...(await httpCheck(m)) };
+  // a sensor pointed at another URL starts its "seen up" history again (sensorUpBefore): the old
+  // URL's ok checks say nothing of the new one
+  const urlSha = crypto.createHash('sha256').update(String(m.url ?? '')).digest('hex').slice(0, 16);
+  if (st.url_sha && st.url_sha !== urlSha) st.url_since = sample.at;
+  st.url_sha = urlSha;
   fs.appendFileSync(path.join(sensorDir(m.name), 'samples.jsonl'), `${JSON.stringify(sample)}\n`);
   SAMPLES.delete(m.name);
   const alerts = [];
@@ -40797,7 +40804,7 @@ function remediationHoldAny() {
     const ref = remediationRef(name);
     const rels = [null, ...new Set(remediationAnswersAny(ref).map((a) => a.blocks.find((b) => String(b).startsWith('release:'))).filter(Boolean))];
     const m = Number(r?.valid_minutes) > 0 ? Number(r.valid_minutes) : 60;
-    for (const rel of rels) { const hold = remediationHold(ref, rel, m); if (hold && !hold.incident) return { name, rel, hold, m }; }
+    for (const rel of rels) { const hold = remediationHold(ref, rel, m); if (hold && !hold.incident && !(logGet(hold.question.id)?.blocks ?? []).some(isOutageLine)) return { name, rel, hold, m }; }
   }
   return null;
 }
@@ -40836,8 +40843,9 @@ function fixLanded(t, { shipping = true } = {}) {
   // shipping under break glass: every gate in the settings ran there and passed (a gate the forge
   // covered, or one whose paths it didn't touch, has no line here: it doesn't ship, fail closed),
   // and no landing of it was made with --no-gates
-  const settingsGates = Object.keys(factsRepo(t)?.settings?.gates ?? {});
-  const ranGates = (h) => { const last = gatesAt(h); return settingsGates.length > 0 && settingsGates.every((n) => last.get(n)?.ok === true || (last.get(n)?.ok === false && last.get(n)?.preexisting === true)) && !words.some((a) => a.landed === h && a.no_gates); };
+  // (a run of the settings' command: a "gate <name> -- true" of the same name is no run of that gate)
+  const settingsGates = Object.entries(factsRepo(t)?.settings?.gates ?? {}).map(([n, spec]) => [n, gateCmdSha(typeof spec === 'string' ? spec : spec?.cmd)]);
+  const ranGates = (h) => { const runs = logObjects('gate').filter((y) => y.sha === h && writerClass(y.created_by) === 'supervisor').sort(byTime); const last = (n, c) => runs.filter((y) => y.gate === n && y.cmd_sha === c).pop(); return settingsGates.length > 0 && settingsGates.every(([n, c]) => last(n, c)?.ok === true || (last(n, c)?.ok === false && last(n, c)?.preexisting === true)) && !words.some((a) => a.landed === h && a.no_gates); };
   // the ticket as it stood when it landed: a later change to it (superseded, more done-whens) doesn't
   // unmake a merge that met its definition of done then. Read at the first line naming the head
   // landed (merge writes it as it lands, to the millisecond), never before the landing commit's own
@@ -40950,6 +40958,9 @@ async function cmdRemediate() {
   if (glass) {
     const hold = remediationHold(remediationRef(action), qrel, r.valid_minutes);
     if (hold) die(remediationHoldWords(action, qrel, hold, r.valid_minutes));
+    // a remediation the owner said no to on this chain stays theirs, with no time limit
+    const remNo = outageClassNo(glass.outage, 'production-remediation');
+    if (remNo) die(`the owner said no to this step (${remNo.id}, production-remediation: "${String(remNo.answer).slice(0, 80)}"): it stays theirs until they say yes to it`);
     // a decision is for the moment it was made, as an answer is
     if (Date.now() - Date.parse(d.created_at) > r.valid_minutes * 60000) die(`${d.id} was decided at ${d.created_at}, over ${r.valid_minutes} min ago (${action}'s valid_minutes): decide again`);
   } else {
@@ -41055,7 +41066,7 @@ const BREAK_GLASS_CLASSES = ['production-remediation', 'incident-fix', 'release-
 // imageTag, web:v9), and run together in one (IMAGETAG, WEBIMAGE, IMAGE2): an image, a tag, a sha,
 // a release, a version, a deploy, a commit or its hex, a branch or a ref, a container, an image
 // reference (registry/name:tag), and the commands that put code on a host (git pull, kubectl apply)
-const SHIP_WORDS = /^(images?|tags?|tagged|sha|sha256|digest|releases?|released|versions?|deploy(s|ed|ing|ment)?|redeploy(s|ed|ing)?|rollout|build|commits?|refs?|branch(es)?|hotfix(es)?|containers?|checkout)$/;
+const SHIP_WORDS = /^(images?|tags?|tagged|sha|sha256|digest|releases?|released|versions?|deploy(s|ed|ing|ment)?|redeploy(s|ed|ing)?|rollout|build|commits?|refs?|branch(es)?|hotfix(es)?|containers?|checkout|canary|canaries|staging)$/;
 const SHIP_IN_WORD = /^(image|commit|release|version|digest)|(image|tag|sha|digest|release|version|commit|ref|branch)\d*$/i;
 const SHIP_COMMANDS = /\bgit\s+(pull|checkout|switch|fetch|reset|merge|rebase|cherry-pick)\b|\bkubectl\s+(apply|replace|patch|set\s+image|rollout)\b|\bhelm\s+(upgrade|install|rollback)\b|\bdocker\s+(pull|run|compose\s+up)\b|\b(rsync|scp)\b|\bcherry-?pick\w*/i;
 function shipWord(what) {
@@ -41069,21 +41080,34 @@ function shipWord(what) {
   }
   return null;
 }
-// A db-read is read-only by its shape, not by a list of what it may not say: it names no backup and
-// nothing irreversible, no word of it writes to a database or changes production, and every part of
-// what it says (split at ";", "and", "then", a sentence's end) starts with a read. It is the one kind
-// that goes on after the owner's no, so anything else is refused, never weighed. Null when it holds.
-const DB_READ_VERBS = /^(read|reads|reading|re-?read|looked|look|looking|checked|check|checking|inspected|inspect|queried|query|querying|ran\s+(an?\s+)?(read-only\s+)?(select|explain|query|count)|selected|select|explained|explain|counted|count|listed|list|showed|show|viewed|view|examined|examine|described|describe|tailed|tail|grepped|grep|searched|search|compared|compare|measured|measure|sampled|sample|traced|trace|watched|watch|found|saw|seen|confirmed|confirm|verified|verify|explored|diagnosed|diagnose)\b/i;
-const DB_READ_CHANGES = /\b(restart(s|ed|ing)?|roll(s|ed|ing)?[\s-]*back|rollback|scal(e|ed|es|ing)|redeploy(s|ed|ing)?|purg(e|ed|es|ing)|flush(es|ed|ing)?|kill(s|ed|ing)?|paus(e|ed|es|ing)|resum(e|ed|es|ing)|delet(e|ed|es|ing)|restor(e|ed|es|ing)|updat(e|ed|es|ing)|insert(s|ed|ing)?|drop(s|ped|ping)?|truncat(e|ed|es|ing)|alter(s|ed|ing)?|migrat(e|ed|es|ing)|seed(s|ed|ing)?|clear(s|ed|ing)?|re-?queu(e|ed|es|ing)|enqueu(e|ed|es|ing)|retr(y|ied|ies|ying)|wrote|writ(e|es|ing)|turn(s|ed|ing)?\s+(off|on|down|up)|disabl(e|ed|es|ing)|enabl(e|ed|es|ing)|rais(e|ed|es|ing)|lower(s|ed|ing)?|grant(s|ed|ing)?|revok(e|ed|es|ing)|patch(es|ed|ing)?|appl(y|ied|ies|ying)|install(s|ed|ing)?|remov(e|ed|es|ing)|reset(s|ting)?|reindex(es|ed|ing)?|vacuum(s|ed|ing)?|terminat(e|ed|es|ing)|cancel(s|led|ed|ling|ing)?|evict(s|ed|ing)?|bump(s|ed|ing)?|renam(e|ed|es|ing)|swap(s|ped|ping)?|import(s|ed|ing)?|backfill(s|ed|ing)?|refresh(es|ed|ing)?)\b/i;
+// A db-read is read-only by construction, and when in doubt it is refused (the owner's yes to
+// breaking glass reopens everything else). It is one read, never a chain (no comma, semicolon,
+// pipe, "and", "or", "then", second sentence). It starts with a read: read, query, count, check,
+// look or inspect, or a statement that is SQL's SELECT, EXPLAIN or SHOW (bare, or after "ran").
+// Its SQL calls no function but a short list (count, sum, min, max, avg, now, coalesce and the
+// like) and has no INTO and no FOR UPDATE/SHARE. No word of it, read inside identifiers too
+// (deleteMany, destroy_all, pg_terminate_backend, FLUSHALL), writes or changes anything, and it
+// names no backup and nothing irreversible. It is the one kind that goes on after the owner's no.
+const DB_READ_FIRST = /^(read|reads|reading|quer(y|ies|ied|ying)|count(s|ed|ing)?|check(s|ed|ing)?|look(s|ed|ing)?|inspect(s|ed|ing)?)$/;
+const DB_READ_SQL = /^(?:(?:ran|run|running)\s+(?:an?\s+)?)?(select|explain|show)\b/i;
+const DB_READ_FUNCS = new Set(['count', 'sum', 'min', 'max', 'avg', 'now', 'coalesce', 'lower', 'upper', 'length', 'round', 'abs', 'greatest', 'least', 'nullif', 'date_trunc', 'extract', 'to_char', 'age', 'cast']);
+const DB_READ_CHANGE_STEMS = ['restart', 'roll', 'rollback', 'scale', 'redeploy', 'deploy', 'purge', 'flush', 'kill', 'pause', 'resume', 'delete', 'del', 'restore', 'update', 'upsert', 'insert', 'drop', 'truncate', 'alter', 'migrate', 'migration', 'seed', 'clear', 'requeue', 'enqueue', 'retry', 'write', 'wrote', 'set', 'unset', 'reset', 'disable', 'enable', 'raise', 'lower', 'grant', 'revoke', 'patch', 'apply', 'install', 'remove', 'reindex', 'vacuum', 'cluster', 'terminate', 'cancel', 'evict', 'expire', 'bump', 'rename', 'swap', 'import', 'backfill', 'refresh', 'create', 'call', 'exec', 'execute', 'lock', 'unlock', 'copy', 'load', 'stop', 'start', 'reboot', 'failover', 'promote', 'demote', 'destroy', 'unlink', 'replace', 'merge', 'move', 'edit', 'modify', 'change', 'fix', 'save', 'push', 'pop', 'publish', 'incr', 'decr', 'expire', 'persist', 'rotate', 'discard', 'notify', 'listen', 'prepare', 'commit', 'begin', 'abort', 'turn', 'switch', 'toggle', 'mark', 'add'];
+const DB_READ_CHANGE_TOKENS = new Set(['flushall', 'flushdb', 'setval', 'nextval', 'setex', 'hset', 'hdel', 'lpush', 'rpush', 'sadd', 'srem', 'zadd', 'zrem', 'fail', 'failing', 'failed', 'into', 'dropped', 'stopped', 'started', 'set', 'sets', 'setting']);
+const dbReadChange = (tok) => DB_READ_CHANGE_TOKENS.has(tok) || DB_READ_CHANGE_STEMS.some((st) => tok === st || (tok.startsWith(st) && /^(s|es|ed|d|ing|e|ped|ping|ted|ting|ion|ions|all|many|one|db|database|databases)$/.test(tok.slice(st.length))));
 function dbReadGap(what) {
-  const db = BREAK_GLASS_DB_WRITE.exec(what);
+  const text = String(what ?? '').trim();
+  if (/[,;|&`$\n]|\.\s+\S|\b(and|or|then|after|before|while|by)\b/i.test(text)) return `"${text.slice(0, 60)}" is more than one read: a db-read is a single read, said alone`;
+  const db = BREAK_GLASS_DB_WRITE.exec(text);
   if (db) return `"${db[0]}" writes to a database`;
-  const ch = DB_READ_CHANGES.exec(what);
-  if (ch) return `"${ch[0]}" changes production`;
+  const toks = text.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  const ch = toks.find(dbReadChange);
+  if (ch) return `"${ch}" writes or changes something`;
+  const sql = DB_READ_SQL.exec(text);
+  if (!sql && !DB_READ_FIRST.test(toks[0] ?? '')) return `"${text.slice(0, 40)}" doesn't start with a read (read, query, count, check, look, inspect, or SELECT, EXPLAIN or SHOW)`;
+  for (const m of text.matchAll(/([A-Za-z_][\w.]*)\s*\(/g)) if (!DB_READ_FUNCS.has(m[1].toLowerCase())) return `it calls ${m[1]}(): a read calls only ${[...DB_READ_FUNCS].slice(0, 7).join(', ')} and the like`;
+  if (/\bfor\s+(update|share|no\s+key|key\s+share)\b/i.test(text)) return 'FOR UPDATE or SHARE locks rows';
   if (flags.irreversible) return '--irreversible is no read';
   if (flags.backup !== undefined || flags['no-backup'] !== undefined) return 'a read names no backup (one that needs a backup is a write)';
-  const part = String(what).split(/[;\n]|\.\s|\band\b|\bthen\b/i).map((x) => x.trim().replace(/^[^A-Za-z]+/, '')).filter(Boolean).find((x) => !DB_READ_VERBS.test(x));
-  if (part !== undefined) return `"${part.slice(0, 40)}" doesn't start with a read (read, queried, counted, checked, looked at, ran a select or explain, …)`;
   return null;
 }
 const BREAK_GLASS_KINDS = ['restart', 'scale', 'rollback', 'health-check', 'config', 'env', 'deploy', 'db-read', 'db-write', 'other'];
@@ -41108,10 +41132,12 @@ const sensorFresh = (name) => {
 // that never once saw production up (a wrong URL, a service not yet deployed) shows no outage.
 const sensorUpBefore = (name, at) => {
   const t = Date.parse(at);
-  if (logObjects('observation').some((o) => o.kind === 'up' && fromSensor(o) && o.source === name && Date.parse(o.created_at) < t)) return true;
+  // (since its URL last changed: the evidence of up is the new URL's)
+  const since = Date.parse(sensorState(name).url_since ?? '') || -Infinity;
+  if (logObjects('observation').some((o) => o.kind === 'up' && fromSensor(o) && o.source === name && Date.parse(o.created_at) < t && Date.parse(o.created_at) >= since)) return true;
   let text = '';
   try { text = fs.readFileSync(path.join(sensorDir(name), 'samples.jsonl'), 'utf8'); } catch { return false; }
-  return text.split('\n').some((l) => { if (!l.includes('"ok":true')) return false; try { const x = JSON.parse(l); return x.ok === true && Date.parse(x.at) < t; } catch { return false; } });
+  return text.split('\n').some((l) => { if (!l.includes('"ok":true')) return false; try { const x = JSON.parse(l); return x.ok === true && Date.parse(x.at) < t && Date.parse(x.at) >= since; } catch { return false; } });
 };
 function outageOf(id) {
   const x = logGet(id);
@@ -41166,19 +41192,42 @@ const breakGlassDroppedAfter = (at) => rungHistory('break-glass').some((e) => e.
 // (under the constitution's ceiling: a project that lowers its own ceiling later ends what is in
 // force, breakGlassOn, and leaves what was declared before as it was)
 const rungAt = (cls, at) => { const L = ladder(); const def = L.classes[cls]; if (!def) return null; let r = def.start; for (const e of rungHistory(cls)) if (e.at <= at) r = e.rung; return Math.min(r, L.raw_ceilings?.[cls] ?? def.ceiling); };
-// The outages one continues, within a week: incidents sharing a fingerprint with it (resolving one
-// and opening another on the same error doesn't start anything again), or downs of the same sensor
-// (one that comes up and goes down again is the same outage). The owner's no, the count of
-// declarations and the reasons given all run over this chain, never over one id.
+// The outages one continues: incidents sharing a fingerprint with it (resolving one and opening
+// another on the same error doesn't start anything again), or downs of the same sensor (one that
+// comes up and goes down again is the same outage). A chain ends only once its outage has stayed
+// over for BREAK_GLASS_CHAIN_QUIET straight (the sensor up, the incidents resolved): until then a
+// flap, or a reopened incident, is the same outage, however long ago it began. The owner's no, the
+// count of declarations and the reasons given all run over this chain, never over one id.
+const BREAK_GLASS_CHAIN_QUIET = 7 * 86400000;
 function outageChainIds(o, now = Date.now()) {
-  const week = now - 7 * 86400000;
   const ids = new Set([o.id]);
-  const recent = (x) => Date.parse(x.created_at) > week;
-  if (o.kind === 'down') for (const x of logObjects('observation')) { if (x.kind === 'down' && fromSensor(x) && x.source === o.sensor && recent(x)) ids.add(x.id); }
-  else {
+  const nowIso = new Date(now).toISOString();
+  // each link: when it began, and when it was over (an up after a down; an incident resolved or
+  // its fix deployed), or now while it lasts
+  let links = [];
+  if (o.kind === 'down') {
+    const obs = logObjects('observation').filter((x) => ['down', 'up'].includes(x.kind) && fromSensor(x) && x.source === o.sensor && String(x.created_at) <= nowIso).sort(byTime);
+    for (const [k, x] of obs.entries()) if (x.kind === 'down') links.push({ id: x.id, start: x.created_at, end: obs.slice(k + 1).find((y) => y.kind === 'up')?.created_at ?? nowIso });
+  } else {
     const fps = new Set(incidentFingerprintsEver(logGet(o.id)));
-    for (const x of logObjects('problem')) if (isIncident(x) && recent(x) && incidentFingerprintsEver(x).some((f) => fps.has(f))) ids.add(x.id);
+    for (const x of logObjects('problem')) {
+      if (!isIncident(x) || String(x.created_at) > nowIso || !incidentFingerprintsEver(x).some((f) => fps.has(f))) continue;
+      const shut = (x.updates ?? []).filter((u) => u.status !== undefined && String(u.at) <= nowIso);
+      const last = shut.at(-1);
+      links.push({ id: x.id, start: x.created_at, end: last && ['resolved', 'verifying'].includes(last.status) ? last.at : nowIso });
+    }
   }
+  links = links.sort((a, b) => String(a.start).localeCompare(String(b.start)));
+  const me = links.findIndex((x) => x.id === o.id);
+  if (me < 0) { ids.links = []; return ids; }
+  // back from it, while the one before was over for less than the quiet time before the next began
+  let from = links[me].start;
+  for (let k = me - 1; k >= 0; k--) { if (Date.parse(from) - Date.parse(links[k].end) >= BREAK_GLASS_CHAIN_QUIET) break; ids.add(links[k].id); if (links[k].start < from) from = links[k].start; }
+  // and on from it, the same
+  let to = links[me].end;
+  for (let k = me + 1; k < links.length; k++) { if (Date.parse(links[k].start) - Date.parse(to) >= BREAK_GLASS_CHAIN_QUIET) break; ids.add(links[k].id); if (links[k].end > to) to = links[k].end; }
+  // (each link's span: an answer about no outage in particular counts while one of them ran)
+  ids.links = links.filter((x) => ids.has(x.id));
   return ids;
 }
 // when the outage's chain began (the earliest of it within the week): the owner's word since then counts
@@ -41197,13 +41246,21 @@ const isOutageLine = (x) => { const y = logGet(x); return isIncident(y) || (y?.t
 function outageAnswers(o, now = Date.now()) {
   const ids = outageChainIds(o, now);
   const since = outageChainSince(o, now);
-  // every fix decision naming one, uncorrected, read raw: a decision's own check reads these
-  // answers (breakGlassGap), and a no about any fix counts
-  const fixes = new Set(logObjects('decision').filter((d) => d.class === 'incident-fix' && (d.refs ?? []).some((r) => ids.has(r)) && !correctionOf(d)).flatMap((d) => d.refs ?? []).filter((r) => !ids.has(r)));
+  // every fix decision naming one, corrected or not, read raw: a decision's own check reads these
+  // answers (breakGlassGap), and a no about any fix counts. A correction never unties a no: only
+  // the owner's yes to breaking glass lifts it
+  const fixes = new Set(logObjects('decision').filter((d) => d.class === 'incident-fix' && (d.refs ?? []).some((r) => ids.has(r))).flatMap((d) => d.refs ?? []).filter((r) => !ids.has(r)));
   const named = (q) => [...(q.blocks ?? []), ...(q.approves ?? []), ...(q.refs ?? []), q.ticket].filter(Boolean);
-  const about = (q) => named(q).some((x) => ids.has(x) || fixes.has(x)) || (q.class === 'production-remediation' && !named(q).some(isOutageLine));
-  return readLog().lines.filter((l) => l.type === 'question' && l.op === 'set' && typeof l.answer === 'string' && writerClass(l.by) === 'owner' && String(l.at) >= since)
-    .map((l) => ({ l, q: logGet(l.id) })).filter(({ q }) => q && about(q))
+  // (a remediation about no outage in particular counts when it was answered while the outage was
+  // down or open, not while it was over)
+  const running = (at) => (ids.links ?? []).some((k) => String(at) >= String(k.start) && String(at) <= String(k.end));
+  const about = (q, at) => named(q).some((x) => ids.has(x) || fixes.has(x)) || (q.class === 'production-remediation' && !named(q).some(isOutageLine) && running(at));
+  // the owner's word on breaking glass itself, naming no outage ("break glass tonight without
+  // asking me?"): it is about every outage, whenever it began, and their no ends break glass on
+  // every chain until their yes to breaking glass
+  const general = (q) => q.class === 'break-glass' && !named(q).some(isOutageLine);
+  return readLog().lines.filter((l) => l.type === 'question' && l.op === 'set' && typeof l.answer === 'string' && writerClass(l.by) === 'owner' && String(l.at) <= new Date(now + 60000).toISOString())
+    .map((l) => ({ l, q: logGet(l.id) })).filter(({ l, q }) => q && ((String(l.at) >= since && about(q, l.at)) || general(q)))
     .map(({ l, q }) => ({ id: q.id, at: l.at, cls: q.class, answer: l.answer, yes: answerIsRun(q, l.answer) }))
     .sort((a, b) => String(a.at).localeCompare(String(b.at)));
 }
@@ -41455,6 +41512,13 @@ function cmdBreakGlassAct(what) {
   // deploy) is a deploy, checked as one. Its words are the supervisor's: this catches the honest case
   const ships = kind !== 'deploy' ? shipWord(what) : null;
   if (kind === 'db-read') { const gap = dbReadGap(what); if (gap) die(`--kind db-read is a read, and nothing else: ${gap}. Log it as the kind it is`); }
+  // a step the owner said no to stays theirs, after their yes to breaking glass too, with no time
+  // limit, until they say yes to that step: their latest word on a remediation of this outage's
+  // chain a no, every hand act but a read (and the fix's own deploy, read below as its release) is
+  // that step done another way
+  const fixOnly = kind === 'deploy' && asList(flags.refs).length > 0 && asList(flags.refs).every((r) => !String(r).startsWith('release:'));
+  const remNo = kind === 'db-read' || fixOnly ? null : outageClassNo(g.outage, 'production-remediation');
+  if (remNo) die(`the owner said no to this step (${remNo.id}, production-remediation: "${String(remNo.answer).slice(0, 80)}"): a hand ${kind} is that step; it stays theirs until they say yes to it. Ask them (ask --class production-remediation --blocks ${g.outage.id} …), or only read (--kind db-read)`);
   // the owner's no to a remediation naming no outage holds it (remediate refuses it for its
   // valid_minutes): while one stands, nothing but a read goes on by hand either
   const held = kind === 'db-read' ? null : remediationHoldAny();
@@ -47148,7 +47212,7 @@ const HELP_LOG = `The log
   sensor show <fingerprint> | sensor discover [--record] [--json] | sensor stream <name> (wait runs it) | sensor scrub < text   a cached event (untrusted), what production is and can be seen, a stream's collector, the scrubber
   sensor triage [--all] [--peek] [--json] | sensor ignore|unignore <fingerprint> --reason r [--owner] | sensor incident <fingerprint…> --title t | sensor incident <p-id> --add <fingerprint…>   what changed since the last triage, ignores, incidents (supervisor)
   sensor break-glass [<p-id|o-id|sensor:name> --because "…" [--approved qid]] [--json] | sensor break-glass --report <outage>   declare break glass for ${BREAK_GLASS_HOURS} h on an outage the sensors show now (an http sensor down, or a severity-4 incident whose fatal error they keep seeing; supervisor), list declarations, or print an outage's report so far
-  act --break-glass <p-id|o-id|sensor:name> --kind restart|scale|rollback|health-check|config|env|deploy|db-read|db-write|other [--backup <where> --restore "<how>" [--checked "<listing>"] | --no-backup "<why>"] [--refs ids] [--irreversible] -- "<what>"   an outage action the kit doesn't run, under break glass; a db-write, a rollback, an other, one whose words write to a database, or --irreversible names its backup, so log it before doing it (one done already without one: --no-backup "<why>", which alerts the owner); a deploy names only release:<r> production ran, or the fix ticket merge landed (with --to <commit>, checked as a tag release is), in --refs, and a backup across a migration; after the owner's no to any question about the outage's chain, and while their no to a listed remediation naming no outage holds it, only a db-read goes on, and a db-read is a read only (every part of it starts with a read; no backup, nothing irreversible, no write)
+  act --break-glass <p-id|o-id|sensor:name> --kind restart|scale|rollback|health-check|config|env|deploy|db-read|db-write|other [--backup <where> --restore "<how>" [--checked "<listing>"] | --no-backup "<why>"] [--refs ids] [--irreversible] -- "<what>"   an outage action the kit doesn't run, under break glass; a db-write, a rollback, an other, one whose words write to a database, or --irreversible names its backup, so log it before doing it (one done already without one: --no-backup "<why>", which alerts the owner); a deploy names only release:<r> production ran, or the fix ticket merge landed (with --to <commit>, checked as a tag release is), in --refs, and a backup across a migration; after the owner's no to any question about the outage's chain, and while their no to a listed remediation naming no outage holds it, only a db-read goes on, and a db-read is read-only by construction (one read, starting with read, query, count, check, look or inspect, or a SELECT, EXPLAIN or SHOW calling only count and the like; no write word, no backup, nothing irreversible; refused when in doubt); a remediation the owner said no to on the chain stays theirs, by hand and by remediate, until their yes to it
   remediate <action> --decision d-… [--to <release>] [--backup <where> --restore "<how>" [--checked "<listing>"]]   run a reviewed remediation from settings (production-remediation; a rollback across a production migration needs the owner's own answer, or, in an outage under break glass, its backup named first, as does a remediation of kind other)`;
 const HELP_DASHBOARD = `Dashboard and releases
   dashboard [--port p] [--host h] | dashboard-data | notes <from-tag> [<to>] [--repo <link>]

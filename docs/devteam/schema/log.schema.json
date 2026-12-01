@@ -741,6 +741,12 @@
             "description": "The commit it ran on.",
             "type": "string"
           },
+          "cmd_sha": {
+            "description": "A short hash of the command the gate ran (sha256, 16 hex). A run counts as the settings' gate only when it ran the settings' command.",
+            "type": "string",
+            "pattern": "^[0-9a-f]{16}$",
+            "x-tip": "Which command ran, as a hash."
+          },
           "dirty": {
             "description": "The run had uncommitted changes, so sha does not name what ran (a TDD red, then green). Not counted for flakiness.",
             "type": "boolean",
