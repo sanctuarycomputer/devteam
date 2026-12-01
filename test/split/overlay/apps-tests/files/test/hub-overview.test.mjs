@@ -327,10 +327,13 @@ test('the box line: the image\'s release, the hub\'s, and the tools; amber when 
 test('Settings draws the box line from box.json and the latest list; the Overview draws none', () => {
   const html = hubHtml();
   const body = srcBody;
-  assert.match(body('function paintSettings('), /boxLine\(box\?\.image \?\? null, hubSeen\)/, 'Settings draws it');
+  // kit-1012: the port reads the shell's box and list through hubShellState (hs), as kit-1009 ruled (m-20261129-120737016)
+  assert.match(body('function paintSettings('), /boxLine\(hs\.box\?\.image \?\? null, hs\.hubSeen\)/, 'Settings draws it');
   assert.doesNotMatch(body('function paintSettings('), /innerHTML/, 'no markup from the line');
   assert.doesNotMatch(body('function paintOverview('), /boxLine/, 'the Overview shows no box line (owner, thread t-20261115-204523188-owner)');
-  assert.match(body('async function findBox('), /image: b\.image/, 'findBox keeps the image');
+  // kit-1012: findBox reads box.json through boxFrom (lib/hub-shell-box.ts), which keeps the image
+  assert.match(body('async function findBox('), /\bboxFrom\(/, 'findBox reads box.json through boxFrom');
+  assert.match(body('function boxFrom('), /image: j\.image/, 'findBox keeps the image');
   const draw = body('async function draw(');
   assert.match(draw, /hubSeen = data;/, 'draw keeps the list it read');
   assert.match(draw, /if \(!data \|\| typeof data !== 'object'\) throw/, 'JSON that is no list (null, a number) is none');
@@ -1264,7 +1267,13 @@ test('the Overview in Chrome: Park by keyboard on a card, the machine switch\'s 
   await p.evIn(`http://127.0.0.1:${P}`, `window.postMessage(${ask('aaaaaaaa01')}, '*')`);
   // the viewer under the hub: the same page, but never the hub's to steer
   await p.ev(`(() => { const f = document.createElement('iframe'); f.id = 'viewer'; f.src = 'http://127.0.0.1:${P + 1}/view/artifact/some-page'; document.getElementById('frames').append(f); return new Promise((r) => f.addEventListener('load', r)); })()`);
-  await until(() => p.evIn(`http://127.0.0.1:${P + 1}`, `document.readyState === 'complete' && typeof VIEWER === 'object' && VIEWER !== null`).catch(() => false), "beta's viewer running");
+  // kit-1012: hub.html's wait read index.html's top-level VIEWER, which the dashboard app keeps module-private. The
+  // viewer's listeners are bootViewer()'s (views/viewer/stage.ts:365, run once by ViewerClient's effect), so the
+  // sign is one of them answering: bootViewerNotes()'s change listener on #av-filter writes devteam.notes.filter
+  // (lsSet), which nothing else does. Before the effect the dispatched change writes nothing; the key is removed
+  // after each look. showArtifact on window is no sign: it is there before the effect runs.
+  const VIEWER_UP = `location.pathname === '/view/artifact/some-page' && document.readyState === 'complete' && (() => { const f = document.getElementById('av-filter'); if (!f) return false; const k = 'devteam.notes.filter'; localStorage.removeItem(k); f.dispatchEvent(new Event('change')); const on = localStorage.getItem(k) !== null; localStorage.removeItem(k); return on; })()`;
+  await until(() => p.evIn(`http://127.0.0.1:${P + 1}`, VIEWER_UP).catch(() => false), "beta's viewer running");
   await p.ev(`document.getElementById('viewer').contentWindow.postMessage(${ask('aaaaaaaa02')}, '*')`);
   await quiet('the viewer does not listen');
   // another page on this machine can't hold a dashboard at all, so it has no frame to ask
