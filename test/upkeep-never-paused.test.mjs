@@ -349,7 +349,7 @@ test('the bound is the kit\'s 6 hours, and the test setting can only lower it', 
 // A-F1: the rest of the fleet must be held by the same move, not merely held: a move line on Upkeep
 // alone over goals the owner parked by hand, or under a drain pause, holds nothing
 test('a move line on Upkeep alone over goals held another way counts for nothing', () => {
-  for (const how of ['by hand', 'a pause']) {
+  for (const how of ['by hand', 'a pause', 'another op']) {
     const F = setup(`alone-${how.replace(' ', '-')}`);
     const { old, ok, G } = F;
     try {
@@ -358,11 +358,18 @@ test('a move line on Upkeep alone over goals held another way counts for nothing
       else F.owner(['fleet', 'drain']);
       const U = F.upkeep().id;
       const ownerFile = path.join(F.logDir, fs.readdirSync(F.logDir).find((f) => /^owner/.test(f)));
-      fs.appendFileSync(ownerFile, line({ id: U, type: 'goal', op: 'set', at: new Date(Date.now() + 100).toISOString(), by: 'owner', channel: 'cli', hold: { mode: 'park', reason: 'moving', fleet: 'f-20261201-000000003', move: true, prior: { mode: 'run' } } }));
+      const moveLine = (id, ms) => fs.appendFileSync(ownerFile, line({ id, type: 'goal', op: 'set', at: new Date(Date.now() + ms).toISOString(), by: 'owner', channel: 'cli', hold: { mode: 'park', reason: 'moving', fleet: 'f-20261201-000000003', move: true, prior: { mode: 'run' } } }));
+      if (how === 'another op') {
+        // one goal on the move, the other held by an older park op: still not the whole fleet's move
+        const B = F.owner(['goal', 'add', '--title', 'Beta']).split('\n')[0].trim();
+        fs.appendFileSync(ownerFile, line({ id: G, type: 'goal', op: 'set', at: new Date(Date.now() + 50).toISOString(), by: 'owner', channel: 'cli', hold: { mode: 'park', reason: 'quiet', fleet: 'f-20261201-000000002', prior: { mode: 'run' } } }));
+        moveLine(B, 60);
+      }
+      moveLine(U, 100);
       assert.equal(F.mode('upkeep'), 'run', `${how}: Upkeep is not held`);
       if (how === 'a pause') assert.equal(F.upkeep().hold.pause, 'drain', 'it reads as the pause marked on it, as before the line');
       assert.equal(json(ok(old, ['duties', '--json'])).upkeep, 'run');
-      assert.equal(json(ok(old, ['hello', '--json'])).fleet.moving, false, `${how}: no move`);
+      if (how !== 'another op') assert.equal(json(ok(old, ['hello', '--json'])).fleet.moving, false, `${how}: no move`);
       assert.match(ok(old, ['log-check']), /a move holds Upkeep only with the rest of the fleet, and 1 goal\(s\) are not on it/);
     } finally { F.done(); }
   }
