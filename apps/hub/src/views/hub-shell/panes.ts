@@ -93,6 +93,9 @@ export function selectTerminal() {
     term.frame = document.createElement('iframe');
     term.frame.title = 'Terminal';
     term.frame.className = 'no-shell';
+    // kit-1012: hidden, the terminal's frame stays display:none (hub-shell.css): its page needs no animation frame
+    // to start, and rendered at 1px it would size the shared tmux window to 1px
+    term.frame.dataset.term = '';
     term.frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals allow-pointer-lock');
     term.frame.setAttribute('allow', 'clipboard-read; clipboard-write');
     term.frame.src = hs.box.terminal;

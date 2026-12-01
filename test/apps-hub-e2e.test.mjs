@@ -36,6 +36,15 @@ const P = PORTS + 1;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const bounded = (f, ms = 15000) => Promise.race([Promise.resolve().then(f), sleep(ms)]);
 
+// H7's stand-in for ttyd's page: xterm's fit sends a size only once a character cell has been measured, and on
+// each window resize (which Chrome delivers in a frame's rendering steps: none for a display:none frame)
+const TTYD_STANDIN = `<!doctype html><html><body style="margin:0"><span id="cell" style="font: 14px monospace">W</span><script>
+window.__sent = [];
+const fit = () => { const w = document.getElementById('cell').getBoundingClientRect(); if (!(w.width > 0 && w.height > 0)) return; const s = Math.max(2, Math.floor(innerWidth / w.width)) + 'x' + Math.max(1, Math.floor(innerHeight / w.height)); if (window.__sent[window.__sent.length - 1] !== s) window.__sent.push(s); };
+addEventListener('resize', fit);
+fit();
+</script></body></html>`;
+
 // what went wrong in a document, from before its first script: errors, unhandled rejections, console.error and
 // CSP violations; installed in every document the tab loads, frames included, each keeping its own list
 const WATCH = `(() => {
@@ -110,7 +119,7 @@ async function walk(p, where, { origin }) {
   assert.deepEqual(p.cspTaken.map((v) => `${v.directive} ${v.blocked}`), [], `${where}: the harness saw no CSP violation`);
   // H6 (kit-1012 T3b) a shown frame renders as it always has: filling the pane, live to the pointer and the keyboard
   const shown = await frameAt(p, 'iframe:not([hidden])');
-  assert.deepEqual({ ...shown, focused: undefined }, { inert: false, display: 'block', position: 'absolute', opacity: '1', pe: 'auto', rect: shown.main, main: shown.main, focused: undefined, hit: true, axIgnored: false }, `${where}: alpha's shown frame fills the pane, takes the pointer and is in the accessibility tree`);
+  assert.deepEqual(shown, { inert: false, display: 'block', position: 'absolute', opacity: '1', pe: 'auto', rect: shown.main, main: shown.main, focused: true, hit: true, axIgnored: false }, `${where}: alpha's shown frame fills the pane, takes the pointer and the keyboard's focus, and is in the accessibility tree`);
   // a hidden one stays rendered, so its dashboard keeps running, but takes no focus or clicks and is out of the
   // accessibility tree
   await p.ev(`[...document.querySelectorAll('nav#tabs [role=tab]')].find((x) => x.textContent === 'Overview').click()`);
@@ -189,7 +198,9 @@ test('the hub app end to end: the laptop hub and the gateway each serve it; tabs
   const now = Date.now();
   fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ passkeys: [{ id: 'k1', name: 'k', rp: 'box.localhost', createdAt: new Date(now).toISOString() }], sessions: [{ hash: u(crypto.createHash('sha256').update(TOK).digest()), method: 'k1', at: now, expires: now + 3600e3 }], pushSubs: [] }), { mode: 0o600 });
   const ttyd = path.join(dir, 'ttyd.html');
-  fs.writeFileSync(ttyd, 'ttyd');
+  // H7: a stand-in for ttyd's page that does what its fit does: on load and on each resize, when a character cell
+  // has a width, the columns and rows it would send to the shared tmux window (kept in __sent, each change once)
+  fs.writeFileSync(ttyd, TTYD_STANDIN);
   const port = await freePort();
   assert.ok(port !== 4320 && (port < HUB || port > P + 24), 'the gateway is outside the hub and the instance block');
   const g = G.createGateway({ publicUrl: `http://box.localhost:${port}`, dir, ttydPort: await freePort(), ttydPage: ttyd, log: () => {} });
@@ -201,7 +212,8 @@ test('the hub app end to end: the laptop hub and the gateway each serve it; tabs
   const instAt = (n) => `http://${n}.box.localhost:${port}`;
   const q = await tab(chrome);
   stops.push(() => q.close());
-  for (const at of [hubAt, instAt('alpha'), instAt('beta')]) await q.send('Network.setCookie', { name: 'devteam_session', value: u(TOK), url: `${at}/` });
+  const termAt = `http://term.box.localhost:${port}`;
+  for (const at of [hubAt, instAt('alpha'), instAt('beta'), termAt]) await q.send('Network.setCookie', { name: 'devteam_session', value: u(TOK), url: `${at}/` });
   const viaNode = await new Promise((ok, no) => {
     const r = http.get({ host: '127.0.0.1', port, path: '/', headers: { host: `box.localhost:${port}`, cookie: `devteam_session=${u(TOK)}` } }, (s) => { let b2 = ''; s.on('data', (c) => { b2 += c; }); s.on('end', () => ok({ status: s.statusCode, csp: s.headers['content-security-policy'], body: b2 })); });
     r.on('error', no);
@@ -211,4 +223,15 @@ test('the hub app end to end: the laptop hub and the gateway each serve it; tabs
   hubPolicy(viaNode.csp, 'the gateway');
   await q.send('Page.navigate', { url: `${hubAt}/` });
   await walk(q, 'the gateway', { origin: instAt });
+  // H7 (kit-1012, d-20261201-201759723): hiding the Terminal tab never changes the size it gave the tmux window
+  await q.ev(`[...document.querySelectorAll('nav#tabs [role=tab]')].find((x) => x.textContent.startsWith('Terminal')).click()`);
+  await until(q, 'the gateway: the terminal shown', `document.querySelectorAll('iframe[data-term]:not([hidden])').length === 1`);
+  await untilNode(async () => (await q.evIn(termAt, 'JSON.stringify(window.__sent ?? [])').then(JSON.parse)).length > 0, "the gateway: the terminal's size sent");
+  const sentShown = JSON.parse(await q.evIn(termAt, 'JSON.stringify(window.__sent)'));
+  await q.ev(`[...document.querySelectorAll('nav#tabs [role=tab]')].find((x) => x.textContent === 'Overview').click()`);
+  await until(q, 'the gateway: the terminal hidden', `!document.getElementById('overview').hidden && document.querySelector('iframe[data-term]')?.hidden === true`);
+  // the frames a resize would come in: the hub's next few animation frames, then the terminal's own record
+  await q.ev('new Promise((r) => { let n = 0; const f = () => (++n < 10 ? requestAnimationFrame(f) : r(true)); requestAnimationFrame(f); })');
+  await sleep(500);
+  assert.deepEqual(JSON.parse(await q.evIn(termAt, 'JSON.stringify(window.__sent)')), sentShown, 'the gateway: hiding the Terminal tab sends the tmux window no new size');
 });

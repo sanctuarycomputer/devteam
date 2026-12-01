@@ -24,6 +24,9 @@
   /* kit-1012: a hidden frame stays rendered, unseen and untouchable (panes.ts conceal: inert too); a dashboard in a
   display:none frame never boots, since Chrome runs no animation frame there */
   iframe[hidden] { display: block; position: fixed; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+  /* but the terminal's: its page (ttyd) fits the shared tmux window to its frame on every resize, and a display:none
+  frame gets none, so the window keeps the size it had while shown */
+  iframe[hidden][data-term] { display: none; }
   @media (max-width: 640px) { header { flex-wrap: wrap; } nav { order: 3; flex-basis: 100%; } }
   #drop-hint { position: fixed; left: 50%; top: 52px; transform: translateX(-50%); z-index: 10; padding: 8px 14px; border-radius: 6px; background: var(--fg); color: var(--bg); font-size: 13px; pointer-events: none; }
   #empty { margin: 48px auto; max-width: 520px; padding: 0 16px; color: var(--fg-2); text-align: center; }
