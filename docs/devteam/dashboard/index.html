@@ -11678,7 +11678,8 @@ function tlPinsInto(box, pins, held) {
 // focus to go once the route has drawn (focus: 'tab' | 'thf' | 'inbox' | 'back' | 'row' | 'composer' | null; focusRow: the
 // thread whose row 'row' means), the thread the route last opened (opened: a t gone closes it), a + draft's
 // thread waiting for its id in the threads (adopt), and an Inbox road's ask that the panel come on top once drawn (front).
-const TH = { th: null, t: null, tabs: null, pane: null, focus: null, focusRow: null, opened: null, adopt: null, ask: null, front: false };
+// i: the route's Inbox card (dashboard-shell@5): an open question's id names its view (kit-715), or a lesson's
+const TH = { th: null, t: null, i: null, tabs: null, pane: null, focus: null, focusRow: null, opened: null, adopt: null, ask: null, front: false };
 // the panel's th values (dashboard-shell@4): the Inbox filter's four, the terminal's two, and open, read as threads
 // (an old link or a remembered panel carries it, and the card openers still write it)
 const TH_LISTS = ['open', 'resolved', 'inbox', 'questions', 'threads', 'supervisor', 'shell'];
@@ -11784,8 +11785,6 @@ function thDraw({ view = false } = {}) {
   // else, none included, Inbox (panelTab)
   const off = termTabsOff();
   const sel = panelTab(TH.th);
-  // a question's own thread open: its question's card open in the feed (kit-713)
-  feedFollow();
   const list = threadsTabs.list().filter((t) => !(off && t.id === 'terminal'));
   // the Inbox tab's counts (q · t, panelPair) in its button, before the compare: a count change redraws the bar
   const pair = panelPair(panelNow());
@@ -11794,6 +11793,8 @@ function thDraw({ view = false } = {}) {
   // #th-body (the pane, the card slot, the Inbox) is the bar's one tab panel: static, so labelled here on each draw
   const body = $('th-body'), lab = `tab-th-body-${tabSelected(list, sel)}`;
   if (body && body.getAttribute('aria-labelledby') !== lab) body.setAttribute('aria-labelledby', lab);
+  // the card open as the route has it, before the pane that shows its Back (only where the feed shows, as feedDraw)
+  if (sel === 'inbox' && TH.th) feedSync();
   // the pane by its tab, its th and its HTML (the box Terminal moves in isn't HTML), so any change of th redraws it
   let html = '';
   try { html = sel === 'terminal' ? termBarHtml(TH.th) : inboxPaneHtml(); } catch (e) { console.error(e); html = `error: ${e}`; }
@@ -11852,8 +11853,9 @@ function thSync() {
 // (the router draws it); under a link head the stamp's page changed in place (withPage), the link left open,
 // and the panel drawn. t left out: a floating thread's t is kept (its card is beside the page, not in the
 // panel), an in-panel one's dropped. focus: a press in the panel or on the Inbox button, so the focus follows
-// the change (or the kind of place to put it: 'composer').
-function thGo({ th = null, t, focus = false } = {}) {
+// the change (or the kind of place to put it: 'composer'). i (kit-715): left out, the head's i is kept; null drops it;
+// a question's id sets it (its view). replace: on a page head, the entry changed in place (an Inbox road), not a new one.
+function thGo({ th = null, t, i, focus = false, replace = false } = {}) {
   // a pending Inbox road's target is inboxGo's own: any Threads change drops it (inboxGo sets its own after)
   INBOX_AT = null;
   thSync();
@@ -11862,7 +11864,7 @@ function thGo({ th = null, t, focus = false } = {}) {
   TH.focus = typeof focus === 'string' ? focus : !focus ? null : !th ? 'inbox' : t && thInPanelId(t) ? 'back' : leaving ? 'row' : TH.th ? 'thf' : 'tab';
   TH.focusRow = TH.t;
   // the /view/ tab has no routes: the panel's state is in memory (spec §2.8)
-  if (VIEWER) { TH.th = th; TH.t = th ? t : null; return void thRouted(); }
+  if (VIEWER) { TH.th = th; TH.t = th ? t : null; if (i !== undefined) TH.i = th ? i : null; return void thRouted(); }
   const head = thHead();
   const p = parseHead(head, SHELL_ROUTES);
   const state = { ...p.state };
@@ -11870,6 +11872,7 @@ function thGo({ th = null, t, focus = false } = {}) {
   delete state.t;
   if (th) state.th = th;
   if (t) state.t = t;
+  if (i !== undefined) { delete state.i; if (i) state.i = i; }
   const next = headFor({ page: p.page, state });
   if (next === head) return void thRoute();
   const at = parseHead(location.hash, SHELL_ROUTES);
@@ -11880,6 +11883,7 @@ function thGo({ th = null, t, focus = false } = {}) {
     HERE = history.state;
     return void thRoute();
   }
+  if (replace) return void goHead(next, { replace: true });
   TH_MADE = next;
   goHead(next);
 }
@@ -11892,6 +11896,7 @@ function thRoute() {
   const p = parseHead(thHead(), SHELL_ROUTES);
   TH.th = TH_LISTS.includes(p.state?.th) ? p.state.th : null;
   TH.t = typeof p.state?.t === 'string' ? p.state.t : null;
+  TH.i = typeof p.state?.i === 'string' ? p.state.i : null;
   thRouted();
   thStore();
 }
@@ -11930,6 +11935,15 @@ function thDecide() {
     // an in-panel t is shown over the Inbox filter it was opened on (kit-713: th stays the filter's value); with none, All
     if (t) { TH.ask = null; if (!s.th && tlInPanel(t)) s.th = 'inbox'; }
     else if (thUnknown(s.t)) { TH.ask = null; delete s.t; }
+  }
+  // i only beside the Inbox's th (as parseHead keeps it), and once the threads and the data the Inbox draws are read:
+  // an i the Inbox has no card for (answered, defaulted or withdrawn since, a lesson decided, or no id at all) becomes
+  // that record's peek, p=lesson/<id> for a k-…, else p=q/<id> (dashboard-shell@5); a question whose answer is posting
+  // here (ANSWERED) keeps it, so a refusal shows its view again
+  if (s.i !== undefined && s.th !== 'inbox' && s.th !== 'questions') delete s.i;
+  if (s.i !== undefined && thReady() && FEED.d && !inboxCardOf(s.i) && !ANSWERED.has(s.i)) {
+    if (s.i) s.p = `${s.i.startsWith('k-') ? 'lesson' : 'q'}/${s.i}`;
+    delete s.i;
   }
   const next = headFor({ page: p.page, state: s });
   if (next !== head) thReplace(next);
@@ -12106,14 +12120,9 @@ function thBack() {
     // the row's place (FEED.back): the route's draw below puts the focus on its row (feedBack), so the tab takes the
     // focus only when no row did (final-1's task-4 review: Back left the focus on the tab)
     const b = FEED.back, toRow = () => feedBack() || (!!b && document.activeElement?.dataset?.feed === b.key) || void thFocus('tab');
-    // a question's card with its own thread open beside it: Back closes both (the thread as its × does: a routed one's
-    // t dropped, a new entry), or feedFollow would open the card again for the thread still open
-    if (FEED.follow && TL.open === FEED.follow) {
-      const routed = !!TH.t && TH.t === TL.open;
-      FEED.open = null; FEED.follow = null; tlClose();
-      if (routed) return;
-      thDraw({ view: true }); toRow(); return;
-    }
+    // a question's view (kit-715): its i dropped, a new entry, as an in-panel thread's t is; the route's draw puts the
+    // focus on the row (feedBack), else thShow on the tab
+    if (TH.i && FEED.open === `q-${TH.i}`) return void thGo({ th: TH.th || 'inbox', i: null });
     FEED.open = null; thDraw({ view: true }); toRow(); return;
   }
   // a card that isn't the route's thread, or a + draft with no thread under it (TL.open and TH.t both none; kit-712)
@@ -12524,9 +12533,12 @@ function inboxPaneHtml() {
 // group headers. Resolved: answered questions, kept lessons and resolved threads, newest first. A question, lesson or
 // answered row opens its card alone (the cards stay in #questions and #answered, hidden until opened); a thread row
 // opens the thread as thOpenRow does. FEED: the data inboxFill last drew (d: its questions less ANSWERED), the card
-// open (its element id: q-, k- or a-<id>; kit-715 gives it a route), its title, the th it was opened under, the
-// feed's last HTML, and where Back returns (back: the filter, #th-body's scroll and the row's key).
-const FEED = { d: null, open: null, title: '', th: null, html: null, back: null, follow: null, pressed: null, lost: null };
+// open (its element id: q-, k- or a-<id>; a question's is the route's i, kit-715), its title, the th it was opened
+// under, the feed's last HTML, and where Back returns (back: the filter, #th-body's scroll and the row's key).
+const FEED = { d: null, open: null, title: '', th: null, html: null, back: null, pressed: null, lost: null };
+// The Inbox's card for a route's i (dashboard-shell@5): a lesson's (k-…) or an open question's, in #questions; null when
+// it has none.
+const inboxCardOf = (i) => (typeof i === 'string' && i ? $('questions')?.querySelector(`:scope > [id="${CSS.escape(`${i.startsWith('k-') ? 'k' : 'q'}-${i}`)}"]`) ?? null : null);
 // A row pressed holds the feed's redraw until the click it makes (a threads read between the press and the release
 // would replace the row under it, and the click land on nothing): the layer's own press hold (TL.pressed) leaves
 // #th-inbox to the page's, which holds render() but not the threads read's draw.
@@ -12589,6 +12601,18 @@ function feedRowHtml(r) {
   if (r.href) return `<li><a class="${cls}" href="${esc(r.href)}" data-feed="${esc(r.key)}">${inner}</a></li>`;
   return `<li><button type="button" class="${cls}" data-feed="${esc(r.key)}" data-feed-el="${esc(r.el)}">${inner}</button></li>`;
 }
+// The card open as the route has it (thDraw's, before its pane, which shows Back while one is open; and the feed's): a
+// card opened under another th (a filter pressed, Back in history) closed; a question's view is the route's i (kit-715):
+// the card i names open, and no other question's; an i with no card here (answered elsewhere since: this read dropped
+// it) decided again, its peek in its place (thDecide).
+function feedSync() {
+  if (VIEWER) return;
+  if (FEED.open && FEED.th !== TH.th) FEED.open = null;
+  const iq = TH.i ? `q-${TH.i}` : null;
+  if (iq && inboxCardOf(TH.i)?.id === iq) { if (FEED.open !== iq) { FEED.open = iq; FEED.th = TH.th; FEED.title = feedQTitle(iq); } }
+  else if (FEED.open?.startsWith('q-') && FEED.open !== iq) FEED.open = null;
+  if (TH.i && !inboxCardOf(TH.i)) { thDecide(); const i = parseHead(thHead(), SHELL_ROUTES).state?.i; TH.i = typeof i === 'string' ? i : null; }
+}
 // The feed under the filter in force, written only when its HTML changed and nothing in it is pressed or focused
 // (tlHeld); then the cards: every one hidden but the one open.
 // view: a draw for a route (thDraw's), which writes the rows even while one holds the focus, as the pane is written;
@@ -12596,8 +12620,8 @@ function feedRowHtml(r) {
 function feedDraw(view = false) {
   const ul = $('tl-list');
   if (!ul || VIEWER) return;
-  // a card opened under another th (a filter pressed, Back in history) is closed
-  if (FEED.open && FEED.th !== TH.th) FEED.open = null;
+  const was = FEED.open;
+  feedSync();
   // an open card no longer drawn (answered, kept, from here or elsewhere): the feed again. A question answered here
   // leaves while its answer posts (ANSWERED): refused, its card is drawn again and opens again, the refusal on it, if
   // nothing else was opened and the filter is the same (lost)
@@ -12619,21 +12643,15 @@ function feedDraw(view = false) {
   for (const box of [$('questions'), $('answered')]) for (const c of box?.children || []) c.hidden = c.id !== FEED.open;
   // the open question's view (kit-715): its answer pinned at the panel's foot (qt-question-css); no other card
   for (const c of $('questions')?.children || []) c.classList.toggle('qv-open', c.id === FEED.open && c.id.startsWith('q-'));
+  // a view the route's i opened or closed on a data read (not thDraw's own): the pane follows (Back, or the filter)
+  if (!view && FEED.open !== was && (was?.startsWith('q-') || FEED.open?.startsWith('q-'))) thDraw();
 }
 // An open question's own card title, as its row has it.
 const feedQTitle = (el) => { const q = (FEED.d?.questions || []).find((x) => `q-${x.id}` === el); return q ? qplain(q.question, q.links) : ''; };
-// A question's own thread open (its card floats beside the question's card, tlInboxHome): that card open in the feed,
-// so the thread sits beside something shown; the thread closed, the card it opened closes with it (follow).
-function feedFollow() {
-  const t = TL.open ? TL.threads.find((x) => x.id === TL.open) : null;
-  const ref = t?.subject?.kind === 'item' && String(t.subject.ref).startsWith('question:') ? `q-${t.subject.ref.slice(9)}` : null;
-  if (ref && document.getElementById(ref)) {
-    if (FEED.open !== ref) { FEED.open = ref; FEED.th = TH.th; FEED.title = feedQTitle(ref); }
-    FEED.follow = t.id;
-  } else if (FEED.follow && TL.open !== FEED.follow) { if (FEED.open && FEED.follow) FEED.open = null; FEED.follow = null; }
-}
 // A question, lesson or answered card opened from its row (or a road, inboxAt): the feed gives way to it, Back in the
-// pane; where Back returns is kept (row: its key, for the focus).
+// pane; where Back returns is kept (row: its key, for the focus). A question's card is its view, in the address
+// (kit-715, dashboard-shell@5): i=<q-id>, a new entry from a row, the entry changed in place by a road. Its own
+// thread no longer opens it (kit-713's feedFollow): that thread is the view's chat.
 function feedOpen(el, { row = null, title = null } = {}) {
   const card = document.getElementById(el);
   if (!card) return;
@@ -12643,6 +12661,8 @@ function feedOpen(el, { row = null, title = null } = {}) {
   FEED.open = el;
   FEED.th = TH.th;
   FEED.title = title || card.querySelector('h4, h3')?.textContent.trim() || card.querySelector('a, b')?.textContent.trim() || '';
+  // (set after thGo, whose route may run first: the head it wrote is in force at once)
+  if (el.startsWith('q-') && card.parentElement?.id === 'questions') { thGo({ th: TH.th || 'inbox', i: el.slice(2), replace: !row }); TH.i = el.slice(2); }
   thDraw({ view: true });
   if (body) body.scrollTop = 0;
   $('th-pane').querySelector('[data-tl-back]')?.focus({ preventScroll: true });
