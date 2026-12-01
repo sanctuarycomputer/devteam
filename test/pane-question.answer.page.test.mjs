@@ -38,7 +38,8 @@ test("the dashboard page: the card at the top of the Inbox and in the dock, the 
   assert.ok(card.left >= 0 && card.right <= card.vw && card.page <= card.vw, `inside a phone's width: ${JSON.stringify(card)}`);
   // at the top of the Threads tab too, where the owner was talking (#inbox opened the panel on its Inbox tab, kit-100)
   await soon(`document.body.classList.contains('threads-open') && getComputedStyle(document.getElementById('threads')).transform === 'none'`, 'the panel open, at rest');
-  await p.click('#th-tabs [role="tab"][data-tab="threads"]');
+  // kit-712: the Threads tab is the Inbox filter's Threads button (th=threads)
+  await p.click('#th-pane .seg [data-thf="threads"]');
   await soon(`!!document.querySelector('#ask-threads [data-ask-option]')`, 'the card in the Threads tab');
   await p.click('#th-close');
   await soon(`!document.body.classList.contains('threads-open')`, 'the panel closed');

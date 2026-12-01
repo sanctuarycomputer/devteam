@@ -213,8 +213,9 @@ class Browser {
   }
   async shift(page, down) { await this.cdp.send('Input.dispatchKeyEvent', { type: down ? 'rawKeyDown' : 'keyUp', key: 'Shift', code: 'ShiftLeft', windowsVirtualKeyCode: 16, modifiers: down ? 8 : 0 }, page.sessionId); }
   async typeIn(page, text) { await this.cdp.send('Input.insertText', { text }, page.sessionId); }
-  // Shift+Enter: what sends the dashboard's thread box (plain Enter is a new line there)
-  async enter(page) { for (const type of ['keyDown', 'keyUp']) await this.cdp.send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, modifiers: 8, ...(type === 'keyDown' ? { text: '\r' } : {}) }, page.sessionId); }
+  // Cmd+Enter on a Mac, Ctrl+Enter elsewhere (modifiers 4, 2): what sends the dashboard's and the hub's thread box
+  // (kit-711, kit-721; Enter and Shift+Enter are new lines there). Chrome reports this machine's platform.
+  async enter(page) { for (const type of ['keyDown', 'keyUp']) await this.cdp.send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, modifiers: process.platform === 'darwin' ? 4 : 2 }, page.sessionId); }
   // Ask Chrome to quit, wait up to 5 s for it, then SIGKILL: a Chrome that ignores SIGTERM can't hang the cleanup.
   async kill() {
     const p = this.proc;
@@ -538,7 +539,7 @@ async function threads({ DASH, pane }) {
   const typed = await until(() => pane.typed().includes(T) && pane.typed(), "the turn in the supervisor's pane");
   assert.ok(typed.includes(`[devteam thread ${T} from owner on goal ${G}] Narrow this to the EU launch (whole) — devteam.mjs thread show ${T}`), typed);
   stepOk(`the turn reached the supervisor's pane as one line: ${typed.trim().split('\n').pop()}`);
-  dt(['thread', 'reply', T, 'That drops the measure to EU orders; want me to propose the change?'], SUP);
+  dt(['thread', 'reply', T, 'That drops the measure to EU orders.'], SUP);
   const t0 = Date.now();
   await until(() => browser.evalIn(dash, `document.querySelector('#tl-c-turns .tl-turn.supervisor')?.textContent.includes('drops the measure')`), 'the reply in the card', 10000);
   const ms = Date.now() - t0;
@@ -567,6 +568,9 @@ async function threads({ DASH, pane }) {
   assert.equal(await pinAt(), before);
   stepOk('the pin is on the goal again after the 10 s rebuild');
   dt(['thread', 'ready', T, '--outcome', 'Goal narrowed to EU orders'], SUP);
+  // a proposal arriving with the card open is said in its bar (kit-714): Resolve shows it, with Accept
+  await until(() => browser.evalIn(dash, `!!document.getElementById('tl-c-prop') && !document.getElementById('tl-c-prop').hidden`), 'an outcome is proposed', 10000);
+  await browser.click(dash, dash, '[data-tl-resolve]');
   await until(() => browser.evalIn(dash, `!!document.querySelector('[data-tl-accept]')`), 'the ready banner', 10000);
   await browser.click(dash, dash, '[data-tl-accept]');
   await until(() => JSON.parse(dt(['thread', 'show', T, '--json'])).status === 'resolved', 'resolved');

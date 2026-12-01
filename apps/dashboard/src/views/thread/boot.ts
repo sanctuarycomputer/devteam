@@ -8,8 +8,9 @@ import { thBack, thDraw, thGo, thOpenRow, tlClose, tlCursor, tlEl, tlFloating, t
 import { threadsPanelState } from '../threads-panel/state';
 import { avStep, leaveArtifact, tShot } from '../viewer';
 import { viewerState } from '../viewer/state';
+import { bootThreadBar } from './bar';
 import { threadState } from './state';
-import { askDraw, avFrameLoad, submitOf, tlAct, tlBytes, tlDraftSet, tlDraw, tlPins, tsAt, tsDrawSoon, tsFrame, tsPick, tsPost, tsRaise, tsRedraw } from './thread';
+import { askDraw, avFrameLoad, sendKey, submitOf, tlAct, tlBytes, tlDraftSet, tlDraw, tlPins, tlResolve, tsAt, tsDrawSoon, tsFrame, tsPick, tsPost, tsRaise, tsRedraw } from './thread';
 // `Loose` is `any`: index.html's values have no declared types.
 type Loose = any;
 
@@ -40,18 +41,18 @@ export function bootThread() {
   document.addEventListener('input', (e: Loose) => { if (e.target.id !== 'tl-c-text') return; tlDraftSet(tlEl('tl-card')!.dataset.key, e.target.value); tlBytes(); });
   document.addEventListener('keydown', (e: Loose) => {
     // 229: the Enter that ends an IME's composition, as Safari reports it after compositionend
-    if (e.key !== 'Enter' || !e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || e.isComposing || e.keyCode === 229) return;
+    if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
     const go = submitOf(e.target);
     if (!go) return;
-    e.preventDefault();
     // held down, the key repeats: the first press submits, the rest only keep the newline out
-    if (!e.repeat) go();
+    if (sendKey(e)) { e.preventDefault(); if (!e.repeat) go(); }
+    else if (e.ctrlKey || e.metaKey) e.preventDefault();
   });
   document.addEventListener('click', (e: Loose) => {
     const t = threadsPanelState.TL.open ? threadsPanelState.TL.threads.find((x: Loose) => x.id === threadsPanelState.TL.open) : null;
     if (e.target.closest('[data-tl-resolve]')) { threadsPanelState.TL.resolving = true; return void tlDraw(); }
     if (e.target.closest('[data-tl-resolve-cancel]')) { threadsPanelState.TL.resolving = false; return void tlDraw(); }
-    if (t && e.target.closest('[data-tl-resolve-go]')) return void tlAct('thread-resolve', { id: t.id, outcome: (tlEl('tl-outcome') as Loose)?.value.trim() || undefined });
+    if (t && e.target.closest('[data-tl-resolve-go]')) return void tlResolve(t);
     const accept = t && e.target.closest('[data-tl-accept]');
     if (accept && accept.closest('.tl-addr')) return void tlAct(t.check === 'addressed' ? 'thread-accept-addressed' : 'thread-accept', { id: t.id, at: (threadsPanelState.TL as Loose).drawnAt[t.id] });
     if (accept) return void tlAct('thread-accept', { id: t.id, at: t.ready?.at });
@@ -193,4 +194,6 @@ export function bootThread() {
       tsRedraw();
     }
   });
+  // the bar's two listeners (index.html's qt-bar region, kit-714), after threads-layer's as the page adds them
+  bootThreadBar();
 }

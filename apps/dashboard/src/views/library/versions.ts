@@ -97,7 +97,8 @@ export function viewerPublicFrom(r: Loose, j: Loose) {
   shell.PUBLIC = null;
   try { if (r.headers.get('x-devteam-public')) shell.PUBLIC = JSON.parse(r.headers.get('x-devteam-public')); } catch {}
   const row = typeof j.main_tree === 'string' ? [{ slug: j.slug, at: 'main', tree: j.main_tree, published: j.published ?? null, error: j.at === 'main' ? j.error ?? null : null }] : [];
-  AV_LIB = { public: j.public ?? null, artifacts: row };
+  // unread: the server couldn't read the record (it says why), so ⋯ says it can't tell rather than a wrong reason
+  AV_LIB = { public: j.public ?? null, artifacts: row, unread: typeof j.publish_error === 'string' ? j.publish_error : null };
   avPubDraw();
 }
 // the Library the bar reads: the dashboard's data, or a viewer tab's own (AV_LIB)
@@ -109,6 +110,7 @@ const avLib = () => (viewer() ? AV_LIB : (shell.DATA as Loose)?.library);
 export function avPublicTile() {
   if (!viewerState.AV?.slug || viewerState.AV.at !== 'main' || viewerState.AV.picked?.earlier) return '';
   const lib = avLib();
+  if (lib?.unread) return '';
   const a = (lib?.artifacts ?? []).find((x: Loose) => x.slug === viewerState.AV.slug && x.at === 'main' && !x.error);
   if (!a) return '';
   const me = shell.PUBLIC ? publicHere(location, lib) : null;
@@ -148,10 +150,16 @@ export function avMoreItems(): Loose[] {
   const lib = avLib();
   if (!lib) return [];
   const off = (why: Loose) => [{ label: 'Make public', why }];
+  if (lib.unread) return off(`This page couldn't tell: ${lib.unread}. Reload to try again.`);
   // an earlier version picked from the list (a tree too) is never what goes up; a published tree (the owner's wrapper
   // frames one) is what is up already; a draft never goes up
   if (AV.picked?.earlier) return off(viewer() ? 'Only the version landed on main can be made public: open it from the Library.' : 'Only the version landed on main can be made public: pick it in the versions list.');
-  if (String(AV.at).startsWith('tree:')) return off("This is the published version: open main's version to update or unpublish it.");
+  // a tree a link opened (a viewer tab knows no pick): the published version only when the record or the box says so
+  if (String(AV.at).startsWith('tree:')) {
+    const t = String(AV.at).slice(5), row = (lib.artifacts ?? []).find((x: Loose) => x.slug === AV.slug && x.at === 'main');
+    const up = row?.published?.tree === t || Object.values((shell.PUBLIC ?? {}) as Loose).some((e: Loose) => e?.artifacts?.[AV.slug] === t);
+    return off(up ? "This is the published version: open main's version to update or unpublish it." : viewer() ? 'Only the version landed on main can be made public: open it from the Library.' : 'Only the version landed on main can be made public: pick it in the versions list.');
+  }
   if (AV.at !== 'main') return off(viewer() ? 'Only the version landed on main can be made public: open it from the Library.' : 'Only the version landed on main can be made public: pick it in the versions list.');
   const a = (lib.artifacts ?? []).find((x: Loose) => x.slug === AV.slug && x.at === 'main');
   if (!a) return off('Only an artifact landed on main can be made public, and this one isn\'t yet.');

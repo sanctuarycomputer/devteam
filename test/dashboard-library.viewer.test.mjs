@@ -475,6 +475,13 @@ test("a viewer tab's ⋯: Make public, Update, Unpublish (box)", { ...CHROME, ti
   await p.send('Page.navigate', { url: `${at}/view/artifact/${VERS}?at=${VERS_WT}` });
   await soon(`${frameIs(`/artifact/wt/${VERS_WT}/${VERS}/`)} && ${moreIs([['Make public', null, null, true]])}`, '⋯ on a draft');
   assert.match((await p.ev(MORE_WHY))[0], /landed on main/);
+  // a tree a link opened: the published one says so (the box serves it), any other is only an earlier version
+  const oldest = made.versions[3];
+  for (const [tree, why] of [[mid.tree, /^This is the published version/], [oldest.tree, /^Only the version landed on main/]]) {
+    await p.send('Page.navigate', { url: `${at}/view/artifact/${VERS}?at=tree:${tree}` });
+    await soon(`${frameIs(`/artifact/tree/${tree}/${VERS}/`)} && ${moreIs([['Make public', null, null, true]])}`, `⋯ on tree ${tree.slice(0, 7)}`);
+    assert.match((await p.ev(MORE_WHY))[0], why);
+  }
   assert.deepEqual(await p.ev(ERRORS), []);
 });
 

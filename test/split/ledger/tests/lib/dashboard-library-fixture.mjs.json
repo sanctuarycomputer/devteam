@@ -1,6 +1,6 @@
 {
   "file": "test/lib/dashboard-library-fixture.mjs",
-  "ticket": "kit-1002-dashboard-library",
-  "sha256": "0245daeb514fac7332558e3c98b0040bf0cc55e19c86731b1f26249210e31ecd",
+  "ticket": "kit-1007-dashboard-e2e",
+  "sha256": "9a80d09199f002a7a6fb89fcbc118bd10dbfd4dd64dfc8dd40db5bc2eef72fbf",
   "source_sha256": "518808f65828fcc849cdb55c5c6ae74fb96d1cab308877e5d3ea8ac05fe4151d"
 }

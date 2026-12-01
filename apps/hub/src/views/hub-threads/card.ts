@@ -6,6 +6,7 @@ import { el } from '../hub-overview';
 import { $ } from '../hub-shell/panes';
 import { lsGet, lsSet, tlActive, tlBytes, tlDraftGet, tlPlaceCard, tlTarget } from './layer';
 import { presHere } from './presence';
+import { cbGrow, compoundBox } from './compound-box';
 import { tlRefresh } from './send';
 import { hubShellState as hs } from '../hub-shell/state';
 import { hubThreadsState } from './state';
@@ -41,19 +42,19 @@ export function tlCardFrame(card: Loose) {
   const compose = el('div', 'tl-compose');
   const ta = el('textarea');
   ta.id = 'tl-c-text';
-  ta.rows = 2;
+  ta.rows = 1;
   ta.placeholder = 'Message';
+  // ui-candidate: button
+  const send = el('button', 'btn', 'Send');
+  send.type = 'button';
+  send.dataset.tlSend = '';
   const row = el('div', 'row-inline');
   const bytes = el('span', 'small');
   bytes.id = 'tl-c-bytes';
   const err = el('span', 'err');
   err.id = 'e-tl';
-  // ui-candidate: button
-  const send = el('button', 'btn', 'Send');
-  send.type = 'button';
-  send.dataset.tlSend = '';
-  row.append(bytes, err, el('span', 'grow'), send);
-  compose.append(ta, row);
+  row.append(bytes, err);
+  compose.append(compoundBox(card.dataset.key, ta, send), row);
   card.replaceChildren(head, ctx, turns, state, note, compose);
 }
 // What the thread is about, as the page named it then: the project, the part, what it showed.
@@ -111,17 +112,22 @@ export function tlCard() {
   if (!t && !TL.draft) { card.hidden = true; card.dataset.key = ''; return; }
   // an unsent draft is kept per subject, so words left on one card don't appear on another
   const key = t ? t.id : `new:${tKey(TL.draft.subject) ?? 'none'}`;
+  // a box made or shown now takes the height of its words once it is laid out
+  let grow = card.hidden;
   if (card.dataset.key !== key) {
     // the first words make the draft a thread, and the card its own: the composer keeps the focus
     const writing = document.activeElement?.id === 'tl-c-text';
+    // its pills stay with their key: tlSend moves a pending card's when its send resolves (resolveAttach)
     card.dataset.key = key;
     tlCardFrame(card);
     $('tl-c-text').value = tlDraftGet(key);
     tlBytes();
     TL.turnsSig = '\u0000';
     if (writing) $('tl-c-text').focus();
+    grow = true;
   }
   card.hidden = false;
+  if (grow) cbGrow($('tl-c-text'));
   tlCardBody(t);
   tlPlaceCard();
   // one card poll at a time, and only while the Overview is what the owner is looking at
