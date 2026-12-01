@@ -1,10 +1,11 @@
 // kit-1110: the goal card's next move (index.html's next-move-line region): a goal's next_move as one line, as
-// index.html has it, with types. It imports only the shell's pure helpers (esc; the .js specifier is the one Node
-// resolves in lib-dist), so it has no DOM at import and
-// compiles to lib-dist/lib/next-move-line.js, which a test imports on Node.
+// index.html has it, with types. No imports and no DOM at import: compiled to lib-dist/lib/next-move-line.js, which
+// a test imports on Node. A lib module cannot import a sibling's value (Node resolves lib-dist's './shell-page'
+// to no file, and Turbopack resolves './shell-page.js' to none), so esc below is shell-page.ts's esc, the same body.
 // `Loose` is `any`: the goal view's next_move has no fixed shape in index.html.
-import { esc } from './shell-page.js';
 type Loose = any;
+const ESC: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+const esc = (s: unknown): string => String(s ?? '').replace(/[&<>"']/g, (c) => ESC[c]);
 
 /* next-move-line start */
 // A goal's next move (next-move@1: the goal view's next_move) as one line: Next, who holds it (You for the
