@@ -10969,9 +10969,9 @@ function tlCardBody(t) {
   const s = t ? t.subject : TL.draft.subject;
   const title = t ? t.title : TL.draft.title || 'A new thread';
   tlEl('tl-c-title').textContent = title;
-  // a question's own thread, or a draft from its Ask (kit-715): the chat inside its view (.qv-chat), Back for its acts,
-  // never the resolve side, a proposal drawn as a supervisor turn
-  const qv = !!(t ? qvOf(t) : qvRef(s));
+  // a question's own thread, or a draft about it, mounted in its view (kit-715, tlCard): the chat inside the view
+  // (.qv-chat), Back for its acts, never the resolve side, a proposal drawn as a supervisor turn
+  const qv = !!tlEl('tl-card').parentElement?.classList.contains('qv-chat-slot');
   tlEl('tl-card').classList.toggle('qv-chat', qv);
   // Resolve or Reopen, drawn only when it changes: a press held across a poll still lands its click
   const acts = qv ? '<button type="button" class="ghost" data-qv-back><i class="icon-arrow-left" aria-hidden="true"></i>Back</button>' : t ? (t.status === 'resolved' ? '<button type="button" class="ghost" data-tl-reopen>Reopen</button>' : '<button type="button" class="ghost" data-tl-resolve>Resolve</button>') : '';
@@ -11165,9 +11165,10 @@ function tlCard() {
   // a read begun after the send says it isn't there
   if (TL.open && !open) { if (TL.have <= TL.openAt) return; TL.open = null; }
   if (!open) { clearInterval(TL.polling); TL.polling = null; }
-  // a question's view open (kit-715): its slot; a draft from a question's Ask lives only in that question's view
+  // a question's view open (kit-715): its slot; a draft from a question's Ask (ask: its id) lives only in that view, any
+  // other draft about it (a peek's Start a thread, a pin) goes in the view while it is open, else floats as before
+  if (TL.draft?.ask && TL.draft.ask !== TH.i) TL.draft = null;
   const slot = qvSlot(), dq = TL.draft ? qvRef(TL.draft.subject) : null;
-  if (dq && dq !== TH.i) TL.draft = null;
   // on its answer side (no thread open, no draft) the view's own thread: its turns, its composer hidden, no poll
   const t = open ?? (!TL.draft && slot ? qvThread(TH.i) : null);
   const qid = t ? qvOf(t) : TL.draft ? dq : null;
@@ -11176,16 +11177,16 @@ function tlCard() {
   for (const c of $('questions')?.children || []) c.classList.toggle('qv-chatting', !!view && c.contains(view) && (!!open || !!TL.draft));
   const ask = slot?.parentElement?.querySelector(':scope > .qv-bar [data-qv-ask]');
   if (ask) { const w = qvAskWords(TH.i); if (ask.textContent !== w) ask.textContent = w; }
-  // a question thread whose view isn't open (yet: the route opens it) waits hidden in #tl
-  if ((!t && !TL.draft) || (qid && !view)) {
+  if (!t && !TL.draft) {
     card.hidden = true;
-    if (!t && !TL.draft) card.dataset.key = '';
+    card.dataset.key = '';
     if (card.parentElement?.classList.contains('qv-chat-slot')) { tlEl('tl').append(card); card.classList.remove('in-panel'); card.setAttribute('role', 'dialog'); }
     return;
   }
   // in a question's view, in the panel or floating (kit-89 spec §2.4), by its parent: the one card moved only when its
-  // place changes, since re-appending it would blur what it holds; in the panel it is part of the panel, not a dialog
-  const inPanel = !!view || (t ? tlInPanel(t) : !TL.draft.subject);
+  // place changes, since re-appending it would blur what it holds; in the panel it is part of the panel, not a dialog.
+  // A question's thread or draft whose view isn't open floats beside the Inbox, as before kit-715 (tlInboxHome)
+  const inPanel = !!view || (qid ? false : t ? tlInPanel(t) : !TL.draft.subject);
   const place = view ?? (inPanel ? $('th-card-slot') : tlEl('tl'));
   if (card.parentElement !== place) place.append(card);
   if (inPanel !== card.classList.contains('in-panel')) {
@@ -11549,9 +11550,9 @@ function tlSend() {
       ta.value = '';
       tlBytes();
       if (!t) { TL.draft = null; TL.open = p.thread; TL.openAt = TL.seq; }
-      // a + draft in the panel becomes its thread in the URL once the threads have it (thAdopt); so does a draft from
-      // a question's Ask, beside its view's i (kit-715)
-      if (!t && (!draft?.subject || qvRef(draft.subject))) TH.adopt = p.thread;
+      // a + draft in the panel becomes its thread in the URL once the threads have it (thAdopt); so does a draft in a
+      // question's view (its Ask's, or one about it started while the view is open), beside the view's i (kit-715)
+      if (!t && (!draft?.subject || draft.ask || (!!TH.i && qvRef(draft.subject) === TH.i))) TH.adopt = p.thread;
       tlRelay();
       tlDraw();
     },
@@ -12920,7 +12921,7 @@ document.addEventListener('click', (e) => {
   if (!q) return;
   TL.open = null;
   TL.resolving = false;
-  TL.draft = { subject: { kind: 'item', ref: `question:${qid}` }, title: tLine(qplain(q.question, q.links), T_TITLE_MAX) };
+  TL.draft = { subject: { kind: 'item', ref: `question:${qid}` }, title: tLine(qplain(q.question, q.links), T_TITLE_MAX), ask: qid };
   tlDraw();
   tlEl('tl-c-text')?.focus();
 });

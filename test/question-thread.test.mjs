@@ -583,6 +583,8 @@ test('ask about this: the question\'s own thread in the panel, Back to the answe
       await new Promise((r) => setTimeout(r, 200));
     }
     await soon(`TL.open === ${JSON.stringify(fx.Tq)} && ${inView(fx.qA)} && (${SEEN})(document.querySelector('#tl-c-bar [data-qv-back]'))`, 'the chat side, Tq resolved, Back shown');
+    // the chat side says the thread is resolved (task-6 F2)
+    assert.match(await p.ev("document.getElementById('tl-c-state')?.textContent ?? ''"), /^Resolved: done\./, 'the chat side shows Tq resolved');
     await p.click('#tl-c-bar [data-qv-back]');
     await soon(`(${SEEN})(${card(fx.qA)}?.querySelector('.qv-bar')) && TL.open === null`, 'the answer again');
     const h = await head();
@@ -596,6 +598,17 @@ test('ask about this: the question\'s own thread in the panel, Back to the answe
     // stamped as a cold p head is (dashboard-shell §7): its page the head without p, depth 1, so closing the peek can leave it
     const st = await p.ev('history.state');
     assert.deepEqual([typeof st?.page === 'string' && !/[?&]p=/.test(st.page), st?.depth, st?.openedHere], [true, 1, false], `the entry stamped as a cold peek: ${JSON.stringify(st)}`);
+  });
+  // task-6 F1: a question's side peek, Start a thread, with no thread and its view not open: a draft as before (kit-88)
+  await t.test('D18 a question peek\'s Start a thread opens a draft about it, its view not open', async () => {
+    await at('#overview?th=inbox');
+    await p.ev(`location.hash = '#q/${fx.q8}'; void 0`);
+    const btn = `#drawer-body [data-thread-on="question:${fx.q8}"]`;
+    await soon(`(${SEEN})(document.querySelector(${JSON.stringify(btn)}))`, "q8's peek with Start a thread");
+    // (pressed in the page: at 1440px the open panel lies over the peek's right edge, where the button may be)
+    await p.ev(`document.querySelector(${JSON.stringify(btn)}).click(); void 0`);
+    await soon(`TL.draft?.subject?.ref === 'question:${fx.q8}' && !document.getElementById('tl-card').hidden && (${SEEN})(document.getElementById('tl-c-text'))`, "a draft about q8, its composer shown");
+    assert.equal(await p.ev("document.activeElement?.id ?? null"), 'tl-c-text', 'its composer focused');
   });
   // task-5-2 F1 (dashboard-shell §7: a stamp's page never holds p): a question answered elsewhere while a talk/ link is
   // open over its view: the page under the link loses the i, with no p in its place (it answers q8)
