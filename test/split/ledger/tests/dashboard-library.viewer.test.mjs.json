@@ -1,6 +1,7 @@
 {
   "file": "test/dashboard-library.viewer.test.mjs",
-  "ticket": "kit-1007-dashboard-e2e",
-  "sha256": "c4f7feb08d1810b40efc8f0e3228b8959c1f14da1612fab096452d4beef77132",
-  "source_sha256": "0e91b14f32178710d5c6cdd87b7f3e352bbe3288799140a8a2876117bc75dc80"
+  "ticket": "kit-1119-apps-port-898-viewer",
+  "sha256": "cf47e480d057b9467bb368ff809a28ce57ff894d9af6b5e8a9aa9d7e2ab25fdb",
+  "source_sha256": "0e91b14f32178710d5c6cdd87b7f3e352bbe3288799140a8a2876117bc75dc80",
+  "note": "kit-1119: the viewer-tab case's first wait reads the page's path, where the source reads index.html's VIEWER global (the app keeps it as shell state, viewer()). Before: kit-1007-dashboard-e2e's"
 }
