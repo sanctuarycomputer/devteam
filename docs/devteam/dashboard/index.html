@@ -1498,6 +1498,9 @@ html.th-term #th-pane { flex: 1; min-height: 0; display: flex; flex-direction: c
 /* qt-bar-css end */
 /* qt-question-css start */
 /* a question's view (kit-715): its context, then its whole answer in one bar (qAnswer) */
+/* the context spans the card's padding, padded back, so its card head bleeds to the card's edges inside it as it did
+   inside the card (the head's -16px side margins expect the card's 16px padding) */
+.qcard > .qv-ctx { margin-left: -16px; margin-right: -16px; padding-left: 16px; padding-right: 16px; }
 .qv-subject { margin: 0 0 6px; font-size: 12px; }
 .qv-risk, .qv-age { margin-left: 8px; font-size: 12px; color: var(--muted); white-space: nowrap; }
 .qv-chat-slot:empty { display: none; }
@@ -12019,6 +12022,9 @@ function thGo({ th = null, t, i, focus = false, replace = false } = {}) {
   if (th) state.th = th;
   if (t) state.t = t;
   if (i !== undefined) { delete state.i; if (i) state.i = i; }
+  // the head carries i only with th=inbox or th=questions (dashboard-shell §6): any other th, or none (the panel
+  // closed), drops it
+  if (state.th !== 'inbox' && state.th !== 'questions') delete state.i;
   const next = headFor({ page: p.page, state });
   if (next === head) return void thRoute();
   const at = parseHead(location.hash, SHELL_ROUTES);
