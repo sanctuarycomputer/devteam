@@ -219,3 +219,5 @@ What a release changes decides its number. A patch (`vX.Y.Z`, Z above 0) changes
 ## License
 
 The documentation, every Markdown file (`*.md`) in this repository, is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Everything else, the code under `docs/devteam/` included, is licensed under the GNU Affero General Public License v3.0 (AGPL-3.0): see [LICENSE](LICENSE).
+
+Copyright © 2026 Hugh Francis, for both the AGPL-3.0 code and the CC BY 4.0 documentation.
