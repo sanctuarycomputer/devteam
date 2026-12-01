@@ -5,7 +5,7 @@
 - Inside: `apps@1` (the apps' place in the package) and `alpha-build@1` (what `npm run build` leaves in `out/`).
 - Checked by: `test/apps-build.test.mjs` (this file's parts, the layout, the build, `lib-dist/`) and `test/apps-compat.test.mjs` (`COMPAT.md` and the built pages).
 
-A change to anything below is a new version, `apps-src@2`, in a ticket of its own, with one exception: a shell ticket adds, within version 1, the export list of each view stub it creates (The view stubs' exports). Changing or removing an entry of a list already here is a new version.
+A change to anything below is a new version, `apps-src@2`, in a ticket of its own, with two exceptions: a shell ticket adds, within version 1, the export list of each view stub it creates (The view stubs' exports); and kit-1012 adds, within version 1, the carried globals (`CARRIED` in `scripts/compat-scan.mjs`) to the hub's COMPAT.md, with its new sha256 below (d-20261201-154740833). Changing or removing an entry of a list already here is a new version.
 
 ## Layout
 
@@ -159,7 +159,7 @@ One per app, `apps/dashboard/COMPAT.md` and `apps/hub/COMPAT.md`, written once b
 Port tickets don't edit it. An item a later regular test adds is a carry-over, named in that test's ticket. The files, as written (`test/apps-compat.test.mjs` checks each against its hash, so an edit is a new version of this contract):
 
 - `apps/dashboard/COMPAT.md`: sha256 `d8ebee942e52a127e0259ae5f58d0910fb6381cb454fc0ab383f899c971a9cff`
-- `apps/hub/COMPAT.md`: sha256 `5de826cc8444a7cd05d52532f5d30765e3392a13d7f33c5ef70247c072eb9282`
+- `apps/hub/COMPAT.md`: sha256 `0702b6bf207da372c3d41f2184664dcfe66a7c48b2bd4de159006a703f91389b`
 
 `--check` re-runs the scan at the same base and fails on any difference in either file, or in a root stub's exports as The view stubs says.
 
