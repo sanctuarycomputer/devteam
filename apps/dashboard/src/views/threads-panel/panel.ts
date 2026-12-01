@@ -875,7 +875,7 @@ export function panelNow() {
 // (thFocus('thf') finds it) and its title; then the tab panel the shown one's box is moved into (termRender).
 export function termBarHtml(sel: Loose) {
   const tabs = [{ id: 'supervisor', label: 'Supervisor' }, { id: 'shell', label: 'Shell' }];
-  const bar = tabBar({ tabs, selected: sel, panel: 'th-term', size: 'sub' }).replace(/ data-tab="(supervisor|shell)"/g, (m: Loose, id: Loose) => ` data-tab="${id}" data-thf="${id}" title="${escHtml(threadState.TH_TITLES[id])}"`);
+  const bar = tabBar({ tabs, selected: sel, panel: 'th-term', size: 'sub' }).replace(/ data-tab="(supervisor|shell)"/g, (m: Loose, id: 'supervisor' | 'shell') => ` data-tab="${id}" data-thf="${id}" title="${escHtml(threadState.TH_TITLES[id])}"`);
   return `<div class="th-filter th-term-bar">${bar}</div>${tabPanel({ panel: 'th-term', tabs, selected: sel }, '')}`;
 }
 // The panel's two tabs (kit-712, dashboard-shell@4 §5). Inbox, first: its pane is the filter (All | Questions |
