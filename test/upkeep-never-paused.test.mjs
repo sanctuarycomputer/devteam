@@ -238,7 +238,7 @@ test('a move holds Upkeep only with the rest of the fleet, and only while the fl
     assert.equal(F.mode('upkeep'), 'run', 'Upkeep is not held on its own');
     const ignored = ok(old, ['log-check']).split('\n').filter((l) => l.startsWith('ignored:') && l.includes(U));
     assert.equal(ignored.length, 1, ignored.join('\n'));
-    assert.match(ignored[0], /a move holds Upkeep only with the rest of the fleet, and 1 goal\(s\) still run/);
+    assert.match(ignored[0], /a move holds Upkeep only with the rest of the fleet, and 1 goal\(s\) are not on it \(\S+: running, or held by another op\)/);
     assert.equal(json(ok(old, ['hello', '--json'])).fleet.moving ?? false, false);
     // with the goal held by the same move, it holds Upkeep: fresh, no finding
     put(G, 200, { mode: 'park', reason: 'moving', fleet: M, move: true, prior: { mode: 'run' } });
@@ -253,7 +253,7 @@ test('a move holds Upkeep only with the rest of the fleet, and only while the fl
     const [f] = json(F.run(old, ['metrics', '--json'], STALE).out).findings.filter((x) => x.kind === 'upkeep-move-stale');
     assert.ok(f, 'upkeep-move-stale');
     assert.equal(f.severity, 'high');
-    assert.match(f.detail, /the fleet move f-20261103-000000000 has stood -?\d+ hours and the fleet hasn't moved: it no longer holds Upkeep, which runs again/);
+    assert.match(f.detail, /the fleet move f-20261103-000000000 has stood -?\d+ hours and the fleet hasn't moved: past the kit's bound it no longer holds Upkeep, which runs again, while the move itself stands/);
     assert.match(f.suggestion, new RegExp(`fleet unpark \\(it undoes ${M}, the move\\)`), 'it names the undo that ends the move');
     // and once the move is undone, none
     ok(old, ['fleet', 'unpark', '--owner']);
@@ -282,7 +282,88 @@ for (const [name, mid] of [['S-A: a goal run again mid-move', (F) => F.owner(['g
       assert.equal(json(ok(old, ['hello', '--json'])).fleet.mode, 'park');
       const ignored = ok(old, ['log-check']).split('\n').filter((l) => l.startsWith('ignored:'));
       assert.equal(ignored.length, 1, ignored.join('\n'));
-      assert.match(ignored[0], /a move holds Upkeep only with the rest of the fleet, and \d goal\(s\) ran during it/);
+      assert.match(ignored[0], /a move holds Upkeep only with the rest of the fleet, and \d goal\(s\) are not on it/);
     } finally { F.done(); }
   });
 }
+
+// Past the bound a move no longer holds Upkeep, but the move itself stands: the fleet still reads as
+// moving (its claim, fleet status, the prefaces), so a slow, real move still works (F2), and another
+// --move over it restarts nothing (F1): only an undo and a new move do.
+test('a stale move releases Upkeep and stays a move; a second --move over it holds Upkeep again for nothing', () => {
+  const F = setup('stale-move');
+  const { old, ok, run, G } = F;
+  try {
+    const STALE = { DEVTEAM_UPKEEP_MOVE_STALE_HOURS: '0.001' }; // 3.6 seconds
+    const wait = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+    const r = (args, env = {}) => run(old, args, { ...STALE, ...env });
+    const upMode = () => json(r(['goal', 'show', 'upkeep', '--json']).out).hold_view.mode;
+    assert.equal(r(['fleet', 'park', '--move', '--owner']).status, 0);
+    assert.equal(upMode(), 'park', 'a fresh move holds Upkeep');
+    wait(4000);
+    // F2: Upkeep runs again, the move stands
+    assert.equal(upMode(), 'run', 'past the bound the move no longer holds Upkeep');
+    assert.equal(json(r(['duties', '--json']).out).upkeep, 'run');
+    const h = json(r(['hello', '--json']).out).fleet;
+    assert.equal(h.mode, 'park', `still a parked fleet: ${JSON.stringify(h)}`);
+    assert.equal(h.moving, true, 'still moving');
+    const st = r(['fleet', 'status', '--no-fetch'], SUP).out;
+    assert.doesNotMatch(st, /neither parked nor drained|Upkeep runs through a pause/, 'fleet status still reads the move');
+    assert.match(r(['prompt', 'supervisor']).out, /This is the machine it was parked on/, 'the preface still says a move is under way');
+    const ra = r(['retro', '--auto'], SUP);
+    assert.doesNotMatch(`${ra.out}\n${ra.err}`, /no draft: the fleet is moving/, 'Upkeep running, its retro is drafted as due');
+    assert.equal(F.mode(G), 'park');
+    // F1: another --move writes nothing and holds Upkeep for nothing; the finding stays
+    const before = F.lines().length;
+    assert.match(r(['fleet', 'park', '--move', '--owner']).out, /already held as a move; nothing to do/);
+    assert.equal(F.lines().length, before, 'no new op written');
+    assert.equal(upMode(), 'run');
+    // and a move line on Upkeep alone over the stale move (an older kit, or by hand) is as stale as the move
+    const U = F.upkeep().id;
+    const ownerFile = path.join(F.logDir, fs.readdirSync(F.logDir).find((f) => /^owner/.test(f)));
+    fs.appendFileSync(ownerFile, line({ id: U, type: 'goal', op: 'set', at: new Date().toISOString(), by: 'owner', channel: 'cli', hold: { mode: 'park', reason: 'again', fleet: 'f-20261201-000000001', move: true, prior: { mode: 'run' } } }));
+    assert.equal(upMode(), 'run', 'its age is the move\'s oldest standing hold');
+    assert.equal(json(r(['metrics', '--json'], SUP).out).findings.filter((x) => x.kind === 'upkeep-move-stale').length, 1, 'still upkeep-move-stale');
+  } finally { F.done(); }
+});
+
+test('the bound is the kit\'s 6 hours, and the test setting can only lower it', () => {
+  const F = setup('stale-bound');
+  const { old, run, G } = F;
+  try {
+    // a move made 7 hours ago, as the log has it: Upkeep's line and the goal's
+    const ago = (h) => new Date(Date.now() - h * 3600000).toISOString();
+    const U = 'g-20261101-000000000-owner';
+    const ownerFile = path.join(F.logDir, `owner-${ago(0).slice(0, 7)}.jsonl`);
+    fs.appendFileSync(ownerFile, line({ id: U, type: 'goal', op: 'new', at: ago(8), by: 'owner', channel: 'cli', kind: 'upkeep', title: 'Upkeep' }));
+    for (const id of [U, G]) fs.appendFileSync(ownerFile, line({ id, type: 'goal', op: 'set', at: ago(7), by: 'owner', channel: 'cli', hold: { mode: 'park', reason: 'moving', fleet: 'f-20261101-000000002', move: true, prior: { mode: 'run' } } }));
+    for (const env of [{}, { DEVTEAM_UPKEEP_MOVE_STALE_HOURS: '99999' }]) {
+      const up = json(run(old, ['goal', 'show', 'upkeep', '--json'], env).out);
+      assert.equal(up.hold_view.mode, 'run', `7 hours past the move, it no longer holds Upkeep (${JSON.stringify(env)})`);
+      assert.equal(json(run(old, ['hello', '--json'], env).out).fleet.moving, true, 'the move stands');
+      assert.equal(json(run(old, ['metrics', '--json'], { ...SUP, ...env }).out).findings.filter((x) => x.kind === 'upkeep-move-stale').length, 1);
+    }
+  } finally { F.done(); }
+});
+
+// A-F1: the rest of the fleet must be held by the same move, not merely held: a move line on Upkeep
+// alone over goals the owner parked by hand, or under a drain pause, holds nothing
+test('a move line on Upkeep alone over goals held another way counts for nothing', () => {
+  for (const how of ['by hand', 'a pause']) {
+    const F = setup(`alone-${how.replace(' ', '-')}`);
+    const { old, ok, G } = F;
+    try {
+      ok(old, ['goal', 'hold', 'upkeep', 'run', '--owner']); // makes Upkeep's line
+      if (how === 'by hand') F.owner(['goal', 'hold', G, 'park', '--reason', 'later']);
+      else F.owner(['fleet', 'drain']);
+      const U = F.upkeep().id;
+      const ownerFile = path.join(F.logDir, fs.readdirSync(F.logDir).find((f) => /^owner/.test(f)));
+      fs.appendFileSync(ownerFile, line({ id: U, type: 'goal', op: 'set', at: new Date(Date.now() + 100).toISOString(), by: 'owner', channel: 'cli', hold: { mode: 'park', reason: 'moving', fleet: 'f-20261201-000000003', move: true, prior: { mode: 'run' } } }));
+      assert.equal(F.mode('upkeep'), 'run', `${how}: Upkeep is not held`);
+      if (how === 'a pause') assert.equal(F.upkeep().hold.pause, 'drain', 'it reads as the pause marked on it, as before the line');
+      assert.equal(json(ok(old, ['duties', '--json'])).upkeep, 'run');
+      assert.equal(json(ok(old, ['hello', '--json'])).fleet.moving, false, `${how}: no move`);
+      assert.match(ok(old, ['log-check']), /a move holds Upkeep only with the rest of the fleet, and 1 goal\(s\) are not on it/);
+    } finally { F.done(); }
+  }
+});
