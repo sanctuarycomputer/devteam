@@ -1,6 +1,7 @@
 {
   "file": "test/thread-responding.test.mjs",
-  "ticket": "kit-1003-threads-core",
-  "sha256": "b1f88570c03c9a4b4b863d3ec8a19aaf1787fbe9ec641eae4983c2e8534a0788",
-  "source_sha256": "ff0e57775b9f20565effb740008993a76a19e90baf0acee58257f3a0a77e4905"
+  "ticket": "kit-1113-apps-port-kit-714",
+  "sha256": "53716f0e94903473b417b3b9929aa31425a4c352346b2742986c4e447bed4de7",
+  "source_sha256": "c1cecbbaa375acd1726e7e73b8ab85016e1f96280d51b80937672f731975e7fa",
+  "note": "kit-1113: kit-714's hunks for this file (7aa5681a): the card case reads the three typing dots, not the spinner."
 }

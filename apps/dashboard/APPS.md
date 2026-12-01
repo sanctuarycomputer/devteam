@@ -554,6 +554,8 @@ The thread view (index.html at 8ea96ace). Its 18 functions other views call:
 
 kit-1103: `askSet` is also a window global, a carry-over (test/artifact-notes-viewer.test.mjs A28 wraps it), called through `window` by threads-panel; and thread exports `sendKey` for viewer. Two globals already registered are now called through `window` too, as index.html calls them by name, so a test's wrap sees the call (design-change 3, a-20261130-191806213): `tsPost` by viewer's stepper (views/viewer/notes; the artifact-notes-viewer fixture wraps it, A4, A5, A8e, A12b) and `tlRefresh` by thread's refusal restore (A12 wraps it).
 
+kit-1113: `tlProposal` and `tlTyping` (index.html's qt-bar and qt-stream regions, kit-714; `views/thread/bar.ts`) are also window globals, carry-overs registered by thread's client (test/thread-bar.test.mjs:311 calls `tlProposal` in the page, :330 reads `typeof tlTyping`). bar.ts's two listeners run from `bootThreadBar()`, which `bootThread()` runs last.
+
 ### `apps/dashboard/src/views/threads-core/index.tsx`
 
 The threads-core view (index.html at 8ea96ace). Its 22 functions other views call:
