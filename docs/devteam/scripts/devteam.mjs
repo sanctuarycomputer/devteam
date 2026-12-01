@@ -2080,6 +2080,20 @@ const planFeature = (by) => (writerClass(by) === 'planner' ? by.slice('plan-'.le
 // other one is the supervisor's to ask with or set later (a class, an owner's words, a thread), or the
 // owner's answer (autonomy, a standing rule), which an owner's plain answer would otherwise put in force.
 const PLANNER_QUESTION_FIELDS = ['kind', 'ticket', 're', 'new_because', 'question', 'context', 'goal', 'options', 'choices', 'links', 'recommendation', 'confidence', 'default', 'deadline', 'blocks', 'stake', 'urgency', 'evidence', 'note', 'from', 'why_asked'];
+// planner-asks-1: what a planner's question may point at without the log's other records: its links
+// are paths in the repo at main, its own plan branch or a ticket branch (no outside URL on the owner's
+// card), never another plan's branch; what it blocks is shaped as a ticket id, never a writer, a
+// goal, a question or a branch. Whose ticket it is, the fold judges (plannerQuestionScope).
+function plannerWorkRefs(o, f) {
+  for (const l of Array.isArray(o.links) ? o.links : []) {
+    if (!isObj(l)) continue;
+    if (l.url !== undefined) return `a link to ${l.url}: a planner links paths in the repo, artifacts and previews, not outside pages`;
+    const ref = String(l.ref ?? '').replace(/^refs\/heads\//, '');
+    if (ref.startsWith('plan/') && ref !== `plan/${f}`) return `a link at ${ref}, another plan's branch`;
+  }
+  for (const b of Array.isArray(o.blocks) ? o.blocks : []) if (!new RegExp(SCHEMA['x-id'].keyed.ticket).test(String(b)) || /^(plan|chore|review|tmp)-/.test(String(b))) return `${b} is no ticket`;
+  return null;
+}
 // The cheap checks every reader runs, so a line never grants more than its file's writer has: the
 // line says who wrote it and the file agrees; a new id names its writer; the authority table lets
 // this class create the type or set these fields; a planner stays inside its own feature.
@@ -2134,6 +2148,12 @@ function integrity(o, file) {
       const field = Object.keys(o).find((k) => !ENVELOPE.includes(k) && !k.startsWith('__') && !PLANNER_QUESTION_FIELDS.includes(k));
       if (field) return `a planner's question carries no ${field}: that is the supervisor's to ask, or set later`;
       if (Array.isArray(o.evidence) && o.evidence.length) return "a planner's question carries no evidence: that is the supervisor's to ask, or set later";
+      // each field in the shape the schema gives it: a reader runs no schema check, and one mistyped
+      // field (choices as a string) would stop every reader of questions, so the line goes whole
+      const shape = schemaErrors(SCHEMA.$defs.types.question, Object.fromEntries(Object.entries(o).filter(([k]) => !ENVELOPE.includes(k) && !k.startsWith('__'))), 'question');
+      if (shape.length) return `a planner's question has the wrong shape: ${shape[0]}`;
+      const why = plannerWorkRefs(o, planFeature(o.by));
+      if (why) return `a planner asks only about its own feature: ${why}`;
       if (Array.isArray(o.choices) && o.choices.some((c) => isObj(c) && c.approves !== undefined)) return "a planner's choices approve nothing";
       // a clarification always goes ahead on silence (ask: "a clarification needs --default"), so none
       // of a planner's is named on the hub's alert as holding work with no default
@@ -2142,6 +2162,8 @@ function integrity(o, file) {
       if (o.deadline === undefined) return "a planner's question has a deadline";
       if (o.deadline !== undefined && (o.default === undefined || !(Date.parse(o.deadline) - Date.parse(o.at) >= 15 * 60000 - 1000))) return "a planner's question has a deadline only with a default, at least 15 minutes after it was asked";
     }
+    // planner-asks-1: what the kit saw when the owner wrote is on the owner's turn alone
+    if (o.type === 'turn' && (o.planner_open !== undefined || o.planner_named !== undefined) && cls !== 'owner') return "planner_open and planner_named are on the owner's turns only";
     // responder-1, from anyone: the fields that decide who owes a reply, so no reader keeps a line that breaks them
     if (o.type === 'message' && o.kind === 'handoff' && typeof o.thread !== 'string') return 'a handoff names its thread';
     if (o.type === 'message' && o.kind === 'handoff' && o.to !== 'supervisor') return 'a handoff goes to the supervisor';
@@ -3163,6 +3185,11 @@ function threadParsed(names, skip) {
 // drafted on the planner's branch, not yet in this log, is ask's to judge (askWriter), not the reader's.
 function plannerQuestionScope(q, objects) {
   const f = planFeature(q.created_by);
+  for (const l of asList(q.links).filter(isObj)) {
+    const ref = String(l.ref ?? '').replace(/^refs\/heads\//, '');
+    const t = ref.startsWith('ticket/') ? objects.get(ref.slice('ticket/'.length)) : null;
+    if (t?.type === 'ticket' && t.feature !== f) return `a link at ${ref}, a ticket of ${t.feature}`;
+  }
   for (const id of [q.ticket, ...asList(q.blocks)].filter((x) => x !== undefined && x !== null)) {
     const t = objects.get(id);
     if (t?.type === 'ticket' && t.feature !== f) return `${id} is a ticket of ${t.feature}`;
@@ -3416,7 +3443,21 @@ function artifactLinksMoved(v, now = (v.links ?? []).filter(pinnedArtifact).map(
 // Once per read of the log (memo): a refresh asked for every question's view dozens of times. A new
 // array each call, so a caller's sort never reorders another's. links_moved: why answer would refuse
 // an open question (null otherwise, or when nothing moved), from the links resolved here.
-const questions = () => [...memo('questions', () => questionsNow())];
+const questions = () => [...memo('questions', () => { const v = questionsNow(); notePlannerSeen(v); return v; })];
+// planner-asks-1: when the supervisor's kit first saw each open question a planner asked, kept in the
+// run directory by the supervisor's own processes. A planner writes its question's time itself, so
+// its default's 15 minutes are counted from here (answer --defaulted), not from the line.
+const plannerSeenFile = () => path.join(runDir, 'planner-questions-seen.json');
+function plannerSeen() { try { const m = JSON.parse(fs.readFileSync(plannerSeenFile(), 'utf8')); return isObj(m) ? m : {}; } catch { return {}; } }
+function notePlannerSeen(views) {
+  if (process.env.DEVTEAM_ROLE !== 'supervisor' || logWriter() !== 'supervisor') return;
+  const fresh = views.filter((v) => v.asked_by && v.status === 'open').map((v) => v.id);
+  // only the open ones are kept, so the file stays as small as the Inbox
+  const m = plannerSeen();
+  if (fresh.every((id) => typeof m[id] === 'string') && Object.keys(m).length === fresh.length) return;
+  const now = new Date().toISOString();
+  try { writeJsonAtomic(plannerSeenFile(), Object.fromEntries(fresh.map((id) => [id, typeof m[id] === 'string' ? m[id] : now]))); } catch {}
+}
 const questionsNow = () => logObjects('question').map((q) => { const v = questionView(q); const links = resolveQuestionLinks(v.links, v.status === 'open'); return { ...v, links, links_moved: v.status === 'open' ? artifactLinksMoved(v, links) : null, goal_hold: questionHold(q), ...(v.thread ? { thread_title: logGet(v.thread)?.title ?? null } : {}), ...turnThread(v.turn) }; });
 // Where an answer from a thread was said: the cited turn's thread, which for an Inbox question is
 // none of its own, so the answered card can link the owner to the words it used.
@@ -5417,7 +5458,8 @@ function plannersNow() {
     const asking = msgs.filter((m) => m.by === by && !['info', 'ruling', 'answer', 'addressed'].includes(m.kind) && !replied.has(m.id));
     // Before its feature line exists (while designing), a planner's goal is the one its questions
     // name: a question whose links point at this plan branch.
-    const refQs = questions().filter((q) => (q.links ?? []).some((l) => l.ref === b || l.ref === `refs/heads/${b}`));
+    // another planner's question never names this one's goal or holds it (planner-asks-1)
+    const refQs = questions().filter((q) => (!q.asked_by || q.asked_by === by) && (q.links ?? []).some((l) => l.ref === b || l.ref === `refs/heads/${b}`));
     const goals = [...new Set([...(feat.goals ?? []), ...refQs.map((q) => q.goal).filter(Boolean), ...plannerLaunchGoals(feature)])];
     // A question on one of its goals is this planner's to wait on unless it plainly belongs to other
     // work on that goal: it names work (a plan branch linked or approved, a ticket named, blocked,
@@ -11296,6 +11338,12 @@ function askWriter(thread) {
   const goals = [...new Set([...(planners().find((p) => p.feature === f)?.goals ?? []), ...(logGet(f)?.type === 'feature' ? logGet(f).goals ?? [] : [])])];
   if (flagStr('goal') !== undefined && !goals.includes(flagStr('goal'))) die(`--goal ${flagStr('goal')}: you ask the owner only about your own feature's goals (${goals.join(', ') || 'none yet'}); send the supervisor what you need about other work`);
   for (const id of [flagStr('ticket'), ...asList(flags.blocks)].filter(Boolean)) if (tickets().get(id)?.feature !== f) die(`${id} is no ticket of ${f}: you ask the owner only about your own feature; send the supervisor what you need about other work`);
+  // its links point at its own work too: no other plan's branch, no other feature's ticket branch
+  for (const l of [].concat(jsonFlag('links') ?? []).filter(isObj)) {
+    const ref = String(l.ref ?? '').replace(/^refs\/heads\//, '');
+    if ((ref.startsWith('plan/') && ref !== `plan/${f}`) || (ref.startsWith('ticket/') && tickets().get(ref.slice('ticket/'.length))?.feature !== f)) die(`--links: ${ref} is no branch of ${f}'s work; link your own plan or tickets, and send the supervisor what you need about other work`);
+    if (l.url !== undefined) die('--links: a planner links paths in the repo, artifacts and previews, not outside pages (url)');
+  }
   return w;
 }
 // about (thread ask --turn): the owner's turn it asks about, the newest owner turn read, and a hold's
@@ -11897,32 +11945,37 @@ function chatAnswer(what) {
 // to anything, another question in it included.
 const questionNamed = (objects, thread, qid, before) => [...objects.values()].some((o) => o.type === 'turn' && o.thread === thread && o.created_by === 'supervisor' && o.created_at < before && (o.question === qid || (Array.isArray(o.refs) && o.refs.includes(`question:${qid}`))));
 // Or (planner-asks-1) it is a planner's clarification and the owner wrote in a thread about it: its
-// card's own (question:<qid>), or the planner's (planner:<feature>, Talk to the planner). A turn
-// before theirs naming another question unbinds it. In the planner's thread, where the owner may be
-// talking about anything of its plan, it binds only when a turn before theirs named this question
-// (the supervisor's or the planner's) or it was the planner's only open question then. A class-less
-// clarification approves nothing; every other question, the supervisor's one-way doors and owner-only
-// calls among them, still needs the supervisor's naming reply.
-const questionBound = (objects, thread, qid, before) => {
-  if (questionNamed(objects, thread, qid, before)) return true;
+// card's own (question:<qid>), or the planner's (planner:<feature>, Talk to the planner). What their
+// words answer is judged from what the kit saw when it wrote the owner's turn (plannerSaw, on the
+// turn: the planner's open questions then, and the one the newest turn naming one of them named),
+// never from a time a planner wrote: a question or a naming turn dated before the owner's words but
+// written after them binds nothing. The newest naming decides; with none, the card's own question,
+// or in the planner's thread its only open one. A class-less clarification approves nothing; every
+// other question, the supervisor's one-way doors and owner-only calls among them, needs the
+// supervisor's naming reply, as ever.
+const questionBound = (objects, thread, qid, before, u = null) => {
   const q = objects.get(qid);
-  if (q?.type !== 'question' || writerClass(q.created_by) !== 'planner') return false;
+  const planner = q?.type === 'question' && writerClass(q.created_by) === 'planner';
+  if (!planner || !Array.isArray(u?.planner_open)) return questionNamed(objects, thread, qid, before);
   const ref = objects.get(thread)?.subject?.ref;
   const card = ref === `question:${qid}`;
-  if (!card && ref !== `planner:${planFeature(q.created_by)}`) return false;
-  // what was said there since the question was asked (a planner's thread may be older than it)
-  const earlier = [...objects.values()].filter((o) => o.type === 'turn' && o.thread === thread && o.created_at > q.created_at && o.created_at < before);
-  // the newest turn before theirs that named a question decides what their words answer: this one
-  // (named by the planner, or by the supervisor above), or another, which unbinds it
-  const named = (o) => [...(typeof o.question === 'string' ? [o.question] : []), ...(Array.isArray(o.refs) ? o.refs.filter((r) => String(r).startsWith('question:')).map((r) => String(r).slice('question:'.length)) : [])];
-  const last = earlier.filter((o) => named(o).length).sort((a, b) => a.created_at.localeCompare(b.created_at)).pop();
-  if (last) return named(last).every((id) => id === qid) && (card || last.created_by === q.created_by || last.created_by === 'supervisor');
-  if (card) return true;
-  // none named: the planner's only question open when the owner wrote (asked before it, and neither
-  // answered, defaulted nor withdrawn before it), judged as of their turn, not as of the recording
-  const openThen = (o) => o.created_at < before && !(o.updates ?? []).some((u) => u.at < before && (u.status !== undefined || u.answer !== undefined));
-  return ![...objects.values()].some((o) => o.type === 'question' && o.id !== qid && o.created_by === q.created_by && openThen(o));
+  if (!card && ref !== `planner:${planFeature(q.created_by)}`) return questionNamed(objects, thread, qid, before);
+  if (typeof u.planner_named === 'string') return u.planner_named === qid;
+  return card || (u.planner_open.length === 1 && u.planner_open[0] === qid);
 };
+// What the kit saw when the owner wrote in a thread about a planner's work (its plan, or one of its
+// questions): the planner's open questions, and the newest turn there naming one of them. Written
+// on the owner's turn, so questionBound never orders a planner's lines by the times it wrote.
+function plannerSaw(t) {
+  const ref = isObj(t?.subject) && typeof t.subject.ref === 'string' ? t.subject.ref : '';
+  const { objects } = readLog();
+  const w = ref.startsWith('planner:') ? `plan-${ref.slice('planner:'.length)}` : ref.startsWith('question:') ? objects.get(ref.slice('question:'.length))?.created_by : null;
+  if (writerClass(w) !== 'planner') return {};
+  const open = [...objects.values()].filter((o) => o.type === 'question' && o.created_by === w && threadQuestion(o).status === 'open').map((o) => o.id);
+  const named = (o) => [...(typeof o.question === 'string' ? [o.question] : []), ...(Array.isArray(o.refs) ? o.refs.filter((r) => String(r).startsWith('question:')).map((r) => String(r).slice('question:'.length)) : [])].filter((id) => open.includes(id));
+  const last = [...objects.values()].filter((o) => o.type === 'turn' && o.thread === t.id && named(o).length).sort((a, b) => a.created_at.localeCompare(b.created_at)).pop();
+  return { planner_open: open, ...(last ? { planner_named: named(last)[0] } : {}) };
+}
 // --from-turn: the owner said it in a thread, in a turn already verbatim in the log, and the supervisor
 // records the decision it settles, as from chat but with the turn in place of a quote, so no
 // transcript check is needed. One turn settles one question, and only one it is bound to: asked in
@@ -11955,7 +12008,7 @@ function turnAnswer(what, v) {
   if (used) die(`--from-turn ${uid}: that turn already settled ${used.id}; one turn settles one question (the owner answers the other in the card, or says it again)`);
   if (v.thread && u.thread !== v.thread) die(`--from-turn ${uid}: ${v.id} was asked in ${v.thread}, and that turn is in ${u.thread}`);
   if (u.created_at <= v.asked_at) die(`--from-turn ${uid}: the turn is older than ${v.id}; words said before the question was asked don't answer it`);
-  if (!v.thread && !questionBound(readLog().objects, u.thread, v.id, u.created_at)) die(`--from-turn ${uid}: ${v.id} was asked in the Inbox, and no reply of yours in ${u.thread} named it before that turn; reply there first, quoting it, with --refs question:${v.id}, and record the owner's answer to that`);
+  if (!v.thread && !questionBound(readLog().objects, u.thread, v.id, u.created_at, u)) die(`--from-turn ${uid}: ${v.id} was asked in the Inbox, and no reply of yours in ${u.thread} named it before that turn; reply there first, quoting it, with --refs question:${v.id}, and record the owner's answer to that`);
   return { said: String(u.text), turn: uid };
 }
 // planner-asks-1: the owner's newest turn, after the planner's question was asked and after the turn
@@ -12046,6 +12099,12 @@ function cmdAnswer() {
     // planner's own, which may be their answer: read it and record it (--from-turn), or say you read it
     // and it isn't one (--seen-turn <their newest turn there>)
     const seenTurn = flagStr('seen-turn');
+    // a planner's default waits 15 minutes from when the supervisor's kit first saw the question
+    if (writerClass(logGet(id)?.created_by) === 'planner') {
+      questions();
+      const seen = Date.parse(plannerSeen()[id] ?? '');
+      if (!(Date.now() - seen >= 15 * 60000)) die(`${id} is a planner's question first seen here ${Number.isFinite(seen) ? new Date(seen).toISOString() : 'just now'}: its default waits 15 minutes from then, whatever time its line gives`);
+    }
     { const u = unreadOwnerWords(v); if (u) die(`the owner wrote in ${u.thread} (${u.id}) since ${id} was asked, and it may be their answer: read it (thread show ${u.thread}); record it with answer ${id} "<their answer>" --from-turn ${u.id}, or, if it isn't one, apply the default with --seen-turn ${u.id}`); }
     // a default never overrides the owner's later no on the same remediation and target
     if (v.class === 'production-remediation') {
@@ -13039,7 +13098,7 @@ function cmdThread() {
     // with the owner's name on both (kit-252) too, which only files made too long before
     if ((files || (by === 'owner' && envPerson())) && !(lineFits({ type: 'thread', title, subject, frame }, by) && lineFits({ type: 'turn', thread: `t-00000000-000000000-${by}`, text: words, files, ...routedFields(route) }, by))) die(files ? FILES_TOO_LONG : PERSON_TOO_LONG);
     const t = appendLog({ type: 'thread', title, subject, frame }, by);
-    const u = appendLog({ type: 'turn', thread: t.id, text: words, files, ...routedFields(route) }, by);
+    const u = appendLog({ type: 'turn', thread: t.id, text: words, files, ...routedFields(route), ...(by === 'owner' ? plannerSaw({ id: t.id, subject }) : {}) }, by);
     out(t.id);
     return out(deliver(t, u, words, files, route));
   }
@@ -13122,7 +13181,7 @@ function cmdThread() {
     // as appendLog will build it, checked here so the refusal says what to do about it
     // the owner's turn is routed before its line is written (kit-104), and the size check sees the route
     const route = by === 'owner' ? responderRoute(t, routeObjects(t.subject)) : null;
-    const line = { type: 'turn', thread: t.id, text: words, refs: refs.length ? refs : undefined, files, pending: by !== 'owner' && flags.pending ? true : undefined, ...(route ? routedFields(route) : {}), re, off_subject: off, no_ask: noAsk };
+    const line = { type: 'turn', thread: t.id, text: words, refs: refs.length ? refs : undefined, files, pending: by !== 'owner' && flags.pending ? true : undefined, ...(route ? routedFields(route) : {}), ...(by === 'owner' ? plannerSaw(t) : {}), re, off_subject: off, no_ask: noAsk };
     if ((refs.length || line.pending || re || off || noAsk) && !lineFits(line, by)) die('That reply is too long with its links; shorten it.');
     if (files && !lineFits(line, by)) die(FILES_TOO_LONG);
     // the owner's turn carries their name from a server (kit-252): a turn at the page's cap with a
@@ -13317,7 +13376,7 @@ function cmdThread() {
     // its words routed before either line is written (kit-104), as the thread will be once open
     const route = words ? responderRoute(t) : null;
     appendLog({ type: 'thread', op: 'set', id: t.id, status: 'open' }, by);
-    const u = words ? appendLog({ type: 'turn', thread: t.id, text: words, ...routedFields(route) }, by) : null;
+    const u = words ? appendLog({ type: 'turn', thread: t.id, text: words, ...routedFields(route), ...(by === 'owner' ? plannerSaw(t) : {}) }, by) : null;
     out(`reopened ${t.id}`);
     if (words) return out(deliver(t, u, words, undefined, route));
     return nudgeSupervisor(`[devteam thread ${t.id} reopened by owner] devteam.mjs thread show ${t.id}`);
@@ -18468,6 +18527,7 @@ function withLogAt(cut, fn) {
   try {
     const lines = full.lines.filter((l) => l.at <= cut);
     const { objects, ignored } = fold(lines);
+    plannerQuestionsOutside(lines, objects, ignored);
     const byType = new Map();
     for (const o of objects.values()) { if (!byType.has(o.type)) byType.set(o.type, []); byType.get(o.type).push(o); }
     logCache = { lines, objects, errors: full.errors, ignored, unknown: full.unknown, byType };
@@ -20741,7 +20801,7 @@ function threadAnswersUnbound() {
       why = w ?? (l.said !== u.text ? "gives words that aren't what the turn says"
         : q?.thread && u.thread !== q.thread ? 'cites a turn from another thread than the one the question was asked in'
           : q && u.created_at <= q.created_at ? 'cites a turn from before the question was asked'
-            : q && !q.thread && !questionBound(objects, u.thread, q.id, u.created_at) ? "cites a turn in a thread where the supervisor hadn't named the question before it"
+            : q && !q.thread && !questionBound(objects, u.thread, q.id, u.created_at, u) ? "cites a turn in a thread where the supervisor hadn't named the question before it"
               : clause ? `settles a whole turn that also has a clause binding (${clause.id})`
                 : whole ? `cites a turn that already settled ${whole.id}` : null);
     } else if (l.type === 'question' && l.op === 'new' && l.owner_said_turn !== undefined) {

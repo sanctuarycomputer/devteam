@@ -54,13 +54,17 @@ function fixture(name) {
   const pask = (q, more = []) => F.run(F.old, CLARIFY(q, ['--goal', F.goal, ...more]), PLANNER);
   // the question's deadline, moved into the past in whichever file holds it, with its asking two
   // days back (a planner's deadline is at least 15 minutes after it asked, on read)
-  const past = (qid) => {
+  // and the supervisor's kit's first sight of it two days back too (its default counts from there)
+  const seenFile = path.join(F.old, 'docs/devteam/run/planner-questions-seen.json');
+  const seenAgo = (qid, ms) => { let m = {}; try { m = JSON.parse(fs.readFileSync(seenFile, 'utf8')); } catch {} fs.writeFileSync(seenFile, JSON.stringify({ ...m, [qid]: new Date(Date.now() - ms).toISOString() })); };
+  const past = (qid, { seen = true } = {}) => {
+    if (seen) seenAgo(qid, 2 * 86400000);
     for (const f of fs.readdirSync(F.logDir)) {
       const p = path.join(F.logDir, f);
       fs.writeFileSync(p, fs.readFileSync(p, 'utf8').split('\n').map((l) => (l.includes(`"id":"${qid}"`) && l.includes('"deadline"') ? JSON.stringify({ ...JSON.parse(l), at: new Date(Date.now() - 2 * 86400000).toISOString(), deadline: new Date(Date.now() - 60000).toISOString() }) : l)).join('\n'));
     }
   };
-  return { ...F, pane, kill, lineOf, pask, past };
+  return { ...F, pane, kill, lineOf, pask, past, seenAgo };
 }
 
 test('planner-asks-1: who may ask, and what', async (t) => {
@@ -106,6 +110,14 @@ test('planner-asks-1: who may ask, and what', async (t) => {
     assert.notEqual(r.status, 0);
     assert.match(r.err, SAME, r.err);
   });
+  await t.test("A4b: a planner's links point at its own work: another plan's branch, or an outside page, is refused", () => {
+    const other = F.pask('Which plan names?', ['--links', JSON.stringify([{ title: 'the other plan', path: 'README.md', ref: 'plan/other' }])]);
+    assert.notEqual(other.status, 0);
+    assert.match(other.err, /--links: plan\/other is no branch of pricing's work/);
+    const out = F.pask('Which plan names?', ['--links', JSON.stringify([{ title: 'Sign in', url: 'https://example.com/x' }])]);
+    assert.notEqual(out.status, 0);
+    assert.match(out.err, /not outside pages/);
+  });
   await t.test("A4: a planner's clarification about another goal is refused", () => {
     const r = F.run(F.old, CLARIFY('Which plan names?', ['--goal', 'g-20260101-000000000-supervisor']), PLANNER);
     assert.notEqual(r.status, 0);
@@ -147,6 +159,13 @@ test('planner-asks-1: who may ask, and what', async (t) => {
       [{ answer: 'Yearly' }, /carries no answer/], [{ status: 'answered' }, /carries no status/],
       [{ goal: 'g-20260101-000000000-supervisor' }, /a planner asks only about its own feature: g-20260101-000000000-supervisor is no goal in the log/],
       [{ blocks: ['chore-other'] }, /a planner asks only about its own feature: chore-other is no ticket/],
+      [{ blocks: ['plan-other'] }, /a planner asks only about its own feature: plan-other is no ticket/],
+      [{ choices: 'x' }, /a planner's question has the wrong shape/], [{ options: 5 }, /a planner's question has the wrong shape/],
+      [{ links: 'x' }, /a planner's question has the wrong shape/], [{ deadline: ['2099-01-01T00:00:00.000Z'] }, /a planner's question has the wrong shape/],
+      [{ blocks: 'web-01-price' }, /a planner's question has the wrong shape/],
+      [{ links: [{ title: 'the other plan', path: 'README.md', ref: 'plan/other' }] }, /a link at plan\/other, another plan's branch/],
+      [{ links: [{ title: 'Sign in to approve', url: 'https://example.com/x' }] }, /not outside pages/],
+      [{ links: [{ title: 'its ticket', path: 'README.md', ref: 'ticket/web-02-else' }] }, /a link at ticket\/web-02-else, a ticket of other/],
       [{ default: '  ' }, /a planner's question has a default/],
       [{ goal: undefined, ticket: 'web-02-else' }, /a planner asks only about its own feature: web-02-else is a ticket of other/],
       [{ blocks: ['web-02-else'] }, /a planner asks only about its own feature: web-02-else is a ticket of other/],
@@ -332,6 +351,35 @@ test("planner-asks-1 e2e: the owner's answer and thread turns reach the planner'
     assert.match(r.err, /no reply of yours .* named it before that turn/);
     assert.match(F.sup(['answer', b, 'Yes', '--from-turn', U]), new RegExp(`answered ${b}`));
     F.sup(['withdraw', a, '--reason', 'test']);
+  });
+  await t.test("E13: what the owner's words answer is judged from what the kit saw when they wrote, never from a time the planner wrote", () => {
+    // (a) a question written after the owner's turn, dated two seconds before it
+    const U = F.owner(['thread', 'say', planT, 'Yes, go ahead'], OWN).split('\n')[0];
+    const late = F.hand(P, { type: 'question', kind: 'clarification', question: 'Should the plan drop the audit log?', context: 'c', options: [], goal: F.goal, default: 'No', deadline: new Date(Date.now() + 86400000).toISOString(), why_asked: {} }, 2000);
+    assert.equal(JSON.parse(F.owner(['questions', '--id', late, '--json']))[0]?.status, 'open', 'the line itself is a valid question');
+    const a = F.run(F.old, ['answer', late, 'Yes', '--from-turn', U], F.SUP);
+    assert.notEqual(a.status, 0, 'a question the owner never saw is not answered by their turn');
+    F.sup(['withdraw', late, '--reason', 'test']);
+    // (b) two open, a bare yes; a naming turn of the planner's written after it, dated before it
+    const qa = ask('Should the legacy price table stay?');
+    const qb = ask('Delete the legacy price table?');
+    const V = F.owner(['thread', 'say', planT, 'Yes'], OWN).split('\n')[0];
+    F.hand(P, { type: 'turn', thread: planT, text: 'Delete the legacy price table?', refs: [`question:${qb}`] }, 1500);
+    const b = F.run(F.old, ['answer', qb, 'Yes', '--from-turn', V], F.SUP);
+    assert.notEqual(b.status, 0, 'a naming written after the owner spoke binds nothing');
+    for (const q of [qa, qb]) F.sup(['withdraw', q, '--reason', 'test']);
+  });
+  await t.test("E14: a planner's default waits 15 minutes from the supervisor's first sight of it, not from its line's time", () => {
+    const q = ask('Should the price page show a comparison table?');
+    F.past(q, { seen: false });
+    F.sup(['questions']);
+    const r = F.run(F.old, ['answer', q, '--defaulted'], F.SUP);
+    assert.notEqual(r.status, 0);
+    assert.match(r.err, /its default waits 15 minutes from then, whatever time its line gives/);
+    F.seenAgo(q, 16 * 60000);
+    // (the owner's turns in the plan's thread, read: none answers it)
+    const newest = JSON.parse(F.owner(['thread', 'show', planT, '--json'])).turns.filter((x) => x.by === 'owner').pop().id;
+    assert.match(F.sup(['answer', q, '--defaulted', '--seen-turn', newest]), new RegExp(`defaulted ${q}`));
   });
   await t.test('E6: an answer the supervisor records from chat reaches the planner', () => {
     const q = ask('Should the free plan have a seat cap?');
