@@ -10848,23 +10848,29 @@ function cmdMergeQueue() {
   }
   if (sub === 'drop') {
     const arg0 = arg ?? die('usage: merge-queue drop <ticket-id|act-id>');
-    // From the log, not the file: every signature that still holds, for that ticket (or that act), so
-    // one whose entry is gone (taken out by hand) is voided too and can't land if the entry comes back
+    // From the log, not the file: a signature whose entry is gone (taken out by hand) is voided too,
+    // and can't land if the entry comes back. An act id voids that signature only; a ticket, every one
+    // of its signatures that still holds.
     const named = mergeQueue.acts().find((a) => a.id === arg0);
-    const id = named ? mergeQueue.read(named)?.ticket ?? die(`${arg0} is not a merge-queue signature`) : arg0;
-    const live = mergeQueue.acts().map((a) => mergeQueue.read(a)).filter((x) => x && x.ticket === id && !mergeQueue.holds({ act: x.act }).why);
-    if (!live.length) die(`${id} has no signature that still holds: nothing to drop`);
-    const R = tickets().has(id) ? repoOfTicket(tickets().get(id)) : null;
-    const n = R?.name ?? 'home';
-    // a drop voids every signature of the ticket before it (mergeQueue.holds), so it is logged before the entries go
-    const act = appendLog({ type: 'act', class: 'merge-queue', what: `took ticket/${id} at ${live[live.length - 1].sha} out of the merge queue (voids ${live.map((x) => x.act).join(', ')})${flagStr('reason') ? `: ${flagStr('reason')}` : ''}`, refs: [id], reversible: true, ...(n === 'home' ? {} : { repo: n }) }, 'supervisor');
-    const gone = new Set(live.map((x) => x.act));
+    const one = named ? mergeQueue.read(named) ?? die(`${arg0} is not a merge-queue signature`) : null;
+    const id = one ? one.ticket : arg0;
+    const live = one ? [one] : mergeQueue.acts().map((a) => mergeQueue.read(a)).filter((x) => x && x.ticket === id);
+    const holding = live.filter((x) => !mergeQueue.holds({ act: x.act }).why);
+    if (!holding.length) die(one ? `${arg0} no longer holds (${mergeQueue.holds({ act: arg0 }).why}): nothing to drop` : `${id} has no signature that still holds: nothing to drop`);
+    // the repo by name only (a linked checkout this machine lacks must not stop the drop being logged)
+    const n = tickets().has(id) ? repoOfTicketLink(tickets().get(id)) : 'home';
+    const reason = flagStr('reason') ? `: ${flagStr('reason')}` : '';
+    // logged before the entries go: a drop voids every signature of the ticket before it, a voiding the act it names (mergeQueue.holds)
+    const act = one
+      ? appendLog({ type: 'act', class: 'merge-queue', what: `voided ${one.act} (${one.branch} at ${one.sha}): dropped by the supervisor${reason}`, refs: [id], reversible: true, ...(n === 'home' ? {} : { repo: n }) }, 'supervisor')
+      : appendLog({ type: 'act', class: 'merge-queue', what: `took ticket/${id} at ${holding[holding.length - 1].sha} out of the merge queue (voids ${holding.map((x) => x.act).join(', ')})${reason}`, refs: [id], reversible: true, ...(n === 'home' ? {} : { repo: n }) }, 'supervisor');
+    const gone = new Set(holding.map((x) => x.act));
     for (const x of repos()) if (mergeQueue.entries(x).some((e) => gone.has(e.act))) mergeQueue.edit(x, (q) => q.filter((e) => !gone.has(e.act)));
     // A merge the runner has going reads the signature again after its gates, just before it lands, and
     // stops there; one already landing can't be taken back. The runner says which it was.
     const late = repos().map((x) => mergeQueue.holder(x)).find((h) => h?.on && gone.has(h.on));
     if (late) warn(`the runner is inside merge on ${late.on}: it reads the signature again just before it lands and stops there, unless it was landing already; you are told how it went`);
-    return out(`took ${id} out of the merge queue (${act.id})`);
+    return out(`took ${one ? one.act : id} out of the merge queue (${act.id})`);
   }
   die('usage: merge-queue [list] [--json] | merge-queue drop <ticket-id|act-id> [--reason r] | merge-queue run <repo>');
 }
@@ -10896,6 +10902,10 @@ const mergeQueue = Object.freeze({
   // past its next beat by this much, a runner's lock is stale (a look at a queue reads the forge once
   // per head, each read bounded)
   GRACE_MS: 10 * 60000,
+  // a queued ticket's move is quiet this long with no runner serving it; a runner that ends this many
+  // times in a row without finishing (it died) is not started again
+  UNSERVED_MS: 15 * 60000,
+  DEATHS: 3,
   RETRIES: 3,
   // the flags a signature carries to its landing, and nothing else reaches merge; a value is a
   // question or decision id, one word, so the act's line reads back exactly as it was signed
@@ -10933,7 +10943,11 @@ const mergeQueue = Object.freeze({
   holdPrint(id) {
     const t = tickets().get(id);
     const setBy = (g) => (g.updates ?? []).filter((u) => u.hold !== undefined).pop() ?? null;
-    const now = JSON.stringify([fleetMode() ?? null, ...ticketGoals(t).filter(Boolean).map((g) => [g.id, g.status ?? null, g.hold ?? null, g.hold_by ?? null, g.hold_for ?? null, g.hold_until ?? null, setBy(g)])]);
+    // the goals its mode is read from: its own, or for a ticket whose feature names none (it follows
+    // the fleet, ticketMode), every holdable goal, as fleetMode reads them
+    const own = ticketGoals(t).filter(Boolean);
+    const basis = own.length ? own : holdableGoals();
+    const now = JSON.stringify([fleetMode() ?? null, own.length ? 'goals' : 'fleet', ...basis.map((g) => [g.id, g.status ?? null, g.hold ?? null, g.hold_by ?? null, g.hold_for ?? null, g.hold_until ?? null, setBy(g)])]);
     return { mode: ticketMode(t), print: crypto.createHash('sha256').update(now).digest('hex').slice(0, 12) };
   },
   // the carried flags a command line gives, in CARRIED's order (sign, and merge checking a landing)
@@ -10960,6 +10974,10 @@ const mergeQueue = Object.freeze({
     if (s.force) {
       const h = mergeQueue.holdPrint(id);
       if (h.mode !== s.force.mode || h.print !== s.force.print) die(`--queued-act ${actId} forced the hold its goal had when it was signed (${s.force.mode}); the holds changed since (now ${h.mode}), so its --force covers nothing now: queue it again if you mean it`);
+    } else {
+      // a hold set since the signature (while the gates ran, too): an unforced one never lands over it
+      const mode = ticketMode(tickets().get(id));
+      if (['park', 'let-go'].includes(mode)) die(`--queued-act ${actId}: ${id}'s goal is ${holdWords(mode)} now, and the signature forced no hold: nothing landed; it merges when the goal runs again, or queue it again with --force`);
     }
     return s;
   },
@@ -11004,11 +11022,11 @@ const mergeQueue = Object.freeze({
     const m = new Map();
     let names = [];
     try { names = fs.readdirSync(mergeQueue.dir()).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5)); } catch { return m; }
-    for (const n of names) for (const e of mergeQueue.entries(n)) { const s = mergeQueue.holds(e); if (!s.why) m.set(s.ticket, s); }
+    for (const n of names) for (const e of mergeQueue.entries(n)) { const s = mergeQueue.holds(e); if (!s.why) m.set(s.ticket, { ...s, repo: n }); }
     return m;
   },
-  // the worker's newest merge request, which names the head it asks to land
-  request: (id) => logObjects('message').filter((m) => m.kind === 'merge-request' && m.to === 'supervisor' && (m.created_by === id || m.ticket === id)).sort(byTime).pop() ?? null,
+  // the worker's own newest merge request (never one another session sent naming it), which names the head it asks to land
+  request: (id) => logObjects('message').filter((m) => m.kind === 'merge-request' && m.to === 'supervisor' && m.created_by === id).sort(byTime).pop() ?? null,
   // The PR's head as the forge has it now, and the PR itself (GitHub); forge git: origin's branch.
   // A read that fails or doesn't answer is { problem, transient }; a merged PR is { merged }.
   head(R, branch) {
@@ -11140,14 +11158,42 @@ const mergeQueue = Object.freeze({
       if (hostCheck({ write: false }).refused) return false;
       fs.rmSync(mergeQueue.stoppedFile(name), { force: true });
     }
+    // a runner that ends without finishing (its own error, a die) clears nothing: after DEATHS starts
+    // in a row, no more, and the supervisor is told once (its move is owed again: ticketMoves)
+    const st = mergeQueue.starts(name);
+    if (st.n >= mergeQueue.DEATHS) {
+      if (!st.told) {
+        mergeQueue.tell(null, null, 'blocked', `the runner for ${name}'s merge queue ended ${st.n} times in a row without finishing, so it is not started again; see the end of run/merge-queue/${name}.log, fix what it says, then run merge-queue run ${name} from your session`, null);
+        fs.writeFileSync(mergeQueue.startsFile(name), `${JSON.stringify({ ...st, told: nowIso() })}\n`);
+      }
+      return false;
+    }
+    fs.writeFileSync(mergeQueue.startsFile(name), `${JSON.stringify({ n: st.n + 1, at: nowIso() })}\n`);
     const logFile = path.join(mergeQueue.dir(), `${name}.log`);
     try {
       const size = fs.statSync(logFile).size;
       if (size > 262144) fs.writeFileSync(logFile, fs.readFileSync(logFile).subarray(size - 262144));
     } catch {}
     const script = 'if command -v setsid >/dev/null 2>&1; then setsid "$0" "$1" merge-queue run "$3" </dev/null >>"$2" 2>&1 & else "$0" "$1" merge-queue run "$3" </dev/null >>"$2" 2>&1 & fi';
-    const r = spawnSync('sh', ['-c', script, process.execPath, fileURLToPath(import.meta.url), logFile, name], { cwd: mainRoot, env: mergeQueue.env(), timeout: 10000, stdio: 'ignore' });
+    const r = spawnSync('sh', ['-c', script, process.execPath, fileURLToPath(import.meta.url), logFile, name], { cwd: mainRoot, env: { ...mergeQueue.env(), DEVTEAM_MERGE_QUEUE_STARTED: '1' }, timeout: 10000, stdio: 'ignore' });
     return r.status === 0;
+  },
+  // starts without a finish since the last finish: { n, at, told }
+  startsFile: (name) => path.join(mergeQueue.dir(), `${name}.starts`),
+  starts(name) { try { const x = JSON.parse(fs.readFileSync(mergeQueue.startsFile(name), 'utf8')); return isObj(x) && Number.isInteger(x.n) ? x : { n: 0 }; } catch { return { n: 0 }; } },
+  dead: (name) => mergeQueue.starts(name).n >= mergeQueue.DEATHS,
+  // a merge of this act still running (a runner killed while merge ran leaves it going, in its own
+  // session): its pid, or null. /proc only; elsewhere none is found.
+  liveMerge(act) {
+    let pids = [];
+    try { pids = fs.readdirSync('/proc').filter((d) => /^\d+$/.test(d)); } catch { return null; }
+    for (const d of pids) {
+      let words = null;
+      try { words = fs.readFileSync(`/proc/${d}/cmdline`, 'utf8').split('\0'); } catch { continue; }
+      const i = words.indexOf('--queued-act');
+      if (i >= 0 && words[i + 1] === act && words.includes('merge') && Number(d) !== process.pid) return Number(d);
+    }
+    return null;
   },
   // what the queue says, to the supervisor and (unless null) to the worker. A head that didn't land is
   // a blocked message to the supervisor, open until it answers it (a ruling to the worker with --re)
@@ -11201,6 +11247,13 @@ const mergeQueue = Object.freeze({
     const pending = h.pr ? forgeCheckFails(h.pr, R.settings.ignored_checks, s.sha).some((f) => f.includes(' are still running at ')) : false;
     if (pending && !late) return 'wait';
     if (pending) return leave(`the forge's checks were still running ${Math.round(mergeQueue.waitMs() / 60000)} minutes after a runner first looked at it`);
+    // a dependency still in the queue (its checks running) lands first: this one waits for it rather
+    // than being refused for it and voided
+    const waitsOn = (tickets().get(id).depends_on ?? []).find((d) => mergeQueue.queued().has(d));
+    if (waitsOn && !late) return 'wait';
+    // a merge of this act still going from a runner that was killed: wait for it, never a second beside it
+    const going = mergeQueue.liveMerge(e.act);
+    if (going) { out(`${id}: a merge of ${e.act} is still running (pid ${going}); waiting for it`); return 'wait'; }
     // another machine supervising this repo now (a move): nothing lands from here, and the runner stops
     // with its queue as it is, for that machine's supervisor or this one's when it is back
     const hc = hostCheck({ write: false });
@@ -11239,7 +11292,9 @@ const mergeQueue = Object.freeze({
     // dropped (or signed again) while merge ran: merge refused it just before landing
     dropLogCache();
     if (mergeQueue.holds(e).why) return mergeQueue.attempt(name, e, me);
-    if (/ are still running at /.test(said) && !late) return 'wait';
+    // checks still running, and nothing else wrong: wait; a real failure beside them is said now
+    const failed = lines.filter((l) => l.startsWith('fail: ') || (l.startsWith('devteam: ') && !l.startsWith('devteam: warning:')));
+    if (/ are still running at /.test(said) && failed.every((l) => / are still running at /.test(l)) && !late) return 'wait';
     // main moved between merge's checks and its landing (or a landing it can't tell about): merge
     // says to run it again, and that is what the queue is for, a few times
     if ((/\brun merge\b[^\n]*\bagain\b/.test(said) || /did main move\?/.test(said)) && e.tries < mergeQueue.RETRIES) {
@@ -11276,6 +11331,13 @@ const mergeQueue = Object.freeze({
   },
   // merge-queue run <repo>: the runner, until its queue is empty
   run(name) {
+    // the supervisor running it by hand starts the count again
+    if (!process.env.DEVTEAM_MERGE_QUEUE_STARTED) fs.rmSync(mergeQueue.startsFile(name), { force: true });
+    mergeQueue.serve(name);
+    // it finished (an empty queue, a stop it chose): not a death
+    fs.rmSync(mergeQueue.startsFile(name), { force: true });
+  },
+  serve(name) {
     for (;;) {
       const me = mergeQueue.lock(name);
       if (!me) return out(`a runner for ${name}'s merge queue is going already`);
@@ -23022,6 +23084,10 @@ function ticketMoves() {
       // signed into the merge queue: the runner holds the landing, and says how it went (a refusal is a
       // blocked message, a move of its own), so nothing is owed meanwhile
       const inQueue = queuedNow.get(id);
+      // quiet only while a runner serves it, or for 15 minutes after the signature (the supervisor's
+      // wait starts one within a minute); a queue no runner serves, or whose runner keeps dying, is owed
+      const unserved = inQueue && !mergeQueue.holder(inQueue.repo) && (mergeQueue.dead(inQueue.repo) || Date.now() - Date.parse(inQueue.at) > mergeQueue.UNSERVED_MS);
+      if (inQueue && unserved) return at({ move: 'merge-queue-unserved', words: `Queued to merge at ${inQueue.sha.slice(0, 12)} (${inQueue.act}), but no runner serves ${inQueue.repo}'s queue${mergeQueue.dead(inQueue.repo) ? ': it died on every start' : ''}; see run/merge-queue/${inQueue.repo}.log, then run it from your session`, holder: 'supervisor', ref: { kind: 'a', id: inQueue.act }, since: inQueue.at, command: `merge-queue run ${inQueue.repo}` });
       if (inQueue) return at({ move: 'merge-queued', words: `Queued to merge at ${inQueue.sha.slice(0, 12)} (${inQueue.act}): the merge queue lands it`, holder: 'supervisor', ref: { kind: 'a', id: inQueue.act }, quiet: 'queue', since: inQueue.at, command: 'merge-queue list' });
       if (['done', 'merging'].includes(phase)) return at({ move: 'merge-it', words: 'Merge it', holder: 'supervisor', since: run, command: `merge ${id}` }); // T4
       // A worker whose window is gone, or whose agent exited, receives nothing: a word or an answer

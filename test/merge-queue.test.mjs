@@ -29,8 +29,8 @@ function park(F, bare, branch, file) {
 }
 // A ticket ready to merge (spec, plan, verification, a final review at the head, both approvals),
 // pushed from a worktree of `co` based on origin's `branch`; returns { sha, w }.
-function ready(F, id, co, branch, files) {
-  F.ticket(id, { touches: Object.keys(files).map((f) => `${f.split('/')[0]}/**`) });
+function ready(F, id, co, branch, files, extra = {}) {
+  F.ticket(id, { touches: Object.keys(files).map((f) => `${f.split('/')[0]}/**`), ...extra });
   const w = path.join(F.old, '.worktrees', id);
   F.g(['worktree', 'add', '-q', '-b', `ticket/${id}`, w, `origin/${branch}`], co);
   const tdir = path.join(w, `docs/devteam/project/tickets/${id}`);
@@ -186,12 +186,19 @@ test('drop voids a signature: the runner lands nothing for it', () => {
     assert.equal(tipOf(F, F.old, 'main'), main0, 'nothing landed');
     assert.deepEqual(mergeActs(F, id), []);
     assert.deepEqual(queue(F), []);
-    // a signature whose entry is gone from the file is still dropped, by its act, from the log
+    // a signature whose entry is gone from the file is still dropped, by its act, from the log; an
+    // older act that a newer signature replaced is refused, and dropping the newer one voids it alone
     F.okIn(F.old, ['merge', id, '--queue', '--sha', sha], SUP, FG);
+    const older = queueActs(F, id).filter((a) => a.what.startsWith('queued ')).pop();
+    F.okIn(F.old, ['merge', id, '--queue', '--sha', sha, '--no-gates'], SUP, FG);
     const again = queueActs(F, id).filter((a) => a.what.startsWith('queued ')).pop();
+    assert.notEqual(again.id, older.id);
     putQueue(F, []);
-    assert.match(F.okIn(F.old, ['merge-queue', 'drop', again.id], SUP, FG), /took api-01-a out of the merge queue/);
-    assert.ok(queueActs(F, id).some((a) => a.what.startsWith('took ') && a.what.includes(again.id)), 'the drop names the act it voids');
+    const stale = F.runIn(F.old, ['merge-queue', 'drop', older.id], SUP, FG);
+    assert.notEqual(stale.status, 0);
+    assert.match(stale.err, new RegExp(`${older.id} no longer holds \\(${again.id} signs ticket/${id} again\\)`));
+    assert.match(F.okIn(F.old, ['merge-queue', 'drop', again.id], SUP, FG), new RegExp(`took ${again.id} out of the merge queue`));
+    assert.ok(queueActs(F, id).some((a) => a.what.startsWith(`voided ${again.id} `) && /dropped by the supervisor/.test(a.what)), 'the drop voids the act it names');
     const none = F.runIn(F.old, ['merge-queue', 'drop', id], SUP, FG);
     assert.notEqual(none.status, 0, 'nothing left to drop');
     putQueue(F, [{ act: again.id, tries: 0 }]);
@@ -274,9 +281,21 @@ test('the queue file is only an index: flags written into it never reach merge, 
     putQueue(F, [{ act: spec.id, ticket: id, sha, args: ['--no-gates'], tries: 0 }]);
     assert.match(F.okIn(F.old, ['merge-queue', 'run', 'home'], SUP, FG), new RegExp(`${spec.id} no longer holds, so it left the queue and nothing landed for it: ${spec.id} is not a merge-queue signature`));
     assert.equal(tipOf(F, F.old, 'main'), main0, 'nothing landed');
-    putQueue(F, [{ act: sig.id, ticket: id, sha, args: ['--no-gates', '--force'], flags: ['--no-gates'], tries: 0 }]);
+    // an act the supervisor writes by hand in the class is no signature unless its words read back
+    // exactly: a flag the queue doesn't carry, --force without its hold, the hold without --force
+    for (const words of [`queued ticket/${id} at ${sha} to merge (--no-gates --frobnicate)`, `queued ticket/${id} at ${sha} to merge (--force)`, `queued ticket/${id} at ${sha} to merge forcing park held as 0123456789ab`, `queued ticket/${id} at ${sha} to merge  (--no-gates)`]) {
+      F.okIn(F.old, ['act', '--class', 'merge-queue', '--refs', id, '--', words], SUP);
+      const hand = queueActs(F, id).pop();
+      putQueue(F, [{ act: hand.id, tries: 0 }]);
+      assert.match(F.okIn(F.old, ['merge-queue', 'run', 'home'], SUP, FG), new RegExp(`${hand.id} no longer holds, so it left the queue and nothing landed for it: ${hand.id} is not a merge-queue signature`), words);
+    }
+    // the last hand-written act is newer than the signature, which it no longer is (it signs nothing)
+    F.okIn(F.old, ['merge', id, '--queue', '--sha', sha], SUP, FG);
+    const sig2 = queueActs(F, id).filter((a) => a.what.startsWith('queued ') && a.what === `queued ticket/${id} at ${sha} to merge`).pop();
+    putQueue(F, [{ act: sig2.id, ticket: id, sha, args: ['--no-gates', '--force'], flags: ['--no-gates'], tries: 0 }]);
     const run = F.okIn(F.old, ['merge-queue', 'run', 'home'], SUP, FG);
     assert.match(run, /did not land and left the queue: gate test failed/, 'the gate ran: --no-gates from the file never reached merge');
+    void sig;
     assert.equal(tipOf(F, F.old, 'main'), main0, 'nothing landed');
     assert.deepEqual(mergeActs(F, id), []);
     assert.deepEqual(queue(F), []);
@@ -441,6 +460,7 @@ test('the runner\'s lock: a live runner holds it; a stale beat or a pid that is 
   const F = multiFixture('mq-lock');
   const id = 'api-01-a';
   let sleeper = null;
+  let fake = null;
   try {
     homeGates(F, { test: 'true' });
     const { sha } = ready(F, id, F.old, 'main', { 'api/x.js': 'x\n' });
@@ -457,9 +477,16 @@ test('the runner\'s lock: a live runner holds it; a stale beat or a pid that is 
     sleeper = spawn('sleep', ['120'], { stdio: 'ignore' });
     write(lockFile(F), JSON.stringify({ pid: sleeper.pid, pstart: '1', start: iso(0), beat: iso(0), until: iso(600000), on: null }));
     assert.match(F.okIn(F.old, ['merge-queue', 'list'], SUP), new RegExp(`runner pid ${sleeper.pid} is stale`));
-    assert.match(F.okIn(F.old, ['merge-queue', 'run', 'home'], SUP, FG), new RegExp(`merged ticket/${id} at ${sha.slice(0, 12)}`), 'taken over, and landed');
+    // a merge of the same act still going (left by a killed runner): the new runner waits for it
+    const [sig] = queueActs(F, id);
+    fake = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 3000)', 'merge', id, '--queued-act', sig.id], { stdio: 'ignore' });
+    const t0 = Date.now();
+    const took = F.okIn(F.old, ['merge-queue', 'run', 'home'], SUP, FG);
+    assert.match(took, new RegExp(`a merge of ${sig.id} is still running \\(pid ${fake.pid}\\); waiting for it`));
+    assert.ok(Date.now() - t0 >= 2000, 'it waited for the other merge to end');
+    assert.match(took, new RegExp(`merged ticket/${id} at ${sha.slice(0, 12)}`), 'taken over, and landed');
     assert.equal(fs.existsSync(lockFile(F)), false);
-  } finally { if (sleeper) sleeper.kill('SIGKILL'); F.done(); }
+  } finally { if (sleeper) sleeper.kill('SIGKILL'); if (fake) fake.kill('SIGKILL'); F.done(); }
 });
 
 test('heads land in the order they were signed, whatever the file\'s order', () => {
@@ -515,7 +542,7 @@ function ghStandIn(F, sha, id) {
   const now = path.join(F.base, 'pr.json');
   write(path.join(bin, 'gh'), `#!/bin/sh\necho "$@" >> "${log}"\n[ "$1 $2" = "pr view" ] && exec cat "${now}"\n[ "$1 $2" = "pr merge" ] && exit 0\nexit 1\n`);
   fs.chmodSync(path.join(bin, 'gh'), 0o755);
-  return { set: (state, ci) => write(now, pr(state, ci)), env: { PATH: `${bin}${path.delimiter}${process.env.PATH}` }, merges: () => fs.readFileSync(log, 'utf8').split('\n').filter((c) => c.startsWith('pr merge ')) };
+  return { set: (state, ci) => write(now, pr(state, ci)), env: { PATH: `${bin}${path.delimiter}${process.env.PATH}` }, merges: () => fs.readFileSync(log, 'utf8').split('\n').filter((c) => c.startsWith('pr merge ')), views: () => fs.readFileSync(log, 'utf8').split('\n').filter((c) => c.startsWith('pr view ')).length };
 }
 test('forge github: checks still running after the wait bound give the head up as a refusal; a PR merged outside the queue is said as merged, not blocked', () => {
   const F = multiFixture('mq-github-giveup');
@@ -529,7 +556,12 @@ test('forge github: checks still running after the wait bound give the head up a
     const env = { ...FG, ...gh.env, DEVTEAM_TEST_MERGE_QUEUE_WAIT_MS: '1500' };
     F.okIn(F.old, ['merge', id, '--queue', '--sha', sha], SUP, env);
     const [sig] = queueActs(F, id);
+    // no runner past the bound: the wait counts from a runner's first look, not from the signature,
+    // so the runner looks several times before it gives up
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2500);
+    const views0 = gh.views();
     const run = F.okIn(F.old, ['merge-queue', 'run', 'console'], SUP, env);
+    assert.ok(gh.views() - views0 >= 5, `the runner looked ${gh.views() - views0} times before giving up`);
     assert.match(run, /did not land and left the queue: the forge's checks were still running 0 minutes after a runner first looked at it/);
     assert.equal(gh.merges().length, 0);
     assert.ok(queueActs(F, id).some((a) => a.what.startsWith(`voided ${sig.id} `)));
@@ -541,5 +573,141 @@ test('forge github: checks still running after the wait bound give the head up a
     assert.equal(toSupervisor(F).filter((m) => m.kind === 'blocked').length, 1, 'no second blocked message');
     assert.equal(gh.merges().length, 0);
     assert.deepEqual(queue(F), []);
+  } finally { F.done(); }
+});
+
+test('a runner whose lock another runner took stops after the merge it is in, and lands nothing more', () => {
+  const F = multiFixture('mq-lost-lock');
+  try {
+    const iso = (ms) => new Date(Date.now() + ms).toISOString();
+    // the gate, inside the first merge, hands the lock to another live runner (this test's process)
+    const theirs = JSON.stringify({ pid: process.pid, pstart: startOf(process.pid), start: iso(0), beat: iso(0), until: iso(600000), on: null });
+    write(path.join(F.base, 'theirs.json'), theirs);
+    homeGates(F, { test: script(F, 'steal', `cp '${path.join(F.base, 'theirs.json')}' '${lockFile(F)}'; exit 0`) });
+    const one = ready(F, 'api-01-a', F.old, 'main', { 'api/x.js': 'x\n' });
+    const two = ready(F, 'api-02-b', F.old, 'main', { 'api/y.js': 'y\n' });
+    F.okIn(F.old, ['merge', 'api-01-a', '--queue', '--sha', one.sha], SUP, FG);
+    F.okIn(F.old, ['merge', 'api-02-b', '--queue', '--sha', two.sha], SUP, FG);
+    const run = F.okIn(F.old, ['merge-queue', 'run', 'home'], SUP, FG);
+    assert.match(run, /merged ticket\/api-01-a/);
+    assert.match(run, /the lock on home's merge queue is another runner's now: this one stops/);
+    assert.deepEqual(mergeActs(F, 'api-02-b'), [], 'nothing more landed');
+    assert.deepEqual(queue(F).map((e) => e.ticket), ['api-02-b'], 'the second head is still queued, for the runner that holds the lock');
+    assert.equal(fs.readFileSync(lockFile(F), 'utf8'), theirs, 'and the other runner\'s lock is left as it is');
+  } finally { F.done(); }
+});
+
+test('an unforced signature never lands over a hold set while its merge runs', () => {
+  const F = multiFixture('mq-hold-during-gates');
+  const id = 'api-01-a';
+  try {
+    // the gate: the owner parks Upkeep (the chore's goal) while the merge runs, then the gate passes
+    homeGates(F, { test: script(F, 'park', `cd '${F.old}' && env -u DEVTEAM_ROLE '${process.execPath}' '${F.kitDT}' goal hold upkeep park --owner >&2; exit 0`) });
+    const { sha } = ready(F, id, F.old, 'main', { 'api/x.js': 'x\n' });
+    const main0 = tipOf(F, F.old, 'main');
+    F.okIn(F.old, ['merge', id, '--queue', '--sha', sha], SUP, FG);
+    const r = F.runIn(F.old, ['merge-queue', 'run', 'home'], SUP, FG);
+    assert.equal(r.status, 0, r.err || r.out);
+    assert.match(`${r.out}\n${r.err}`, /goal is parked now, and the signature forced no hold: nothing landed/);
+    assert.equal(tipOf(F, F.old, 'main'), main0, 'nothing landed');
+    assert.deepEqual(mergeActs(F, id), []);
+  } finally { F.done(); }
+});
+
+test('a signed --force on a ticket whose feature names no goal covers only the fleet park it was signed over', () => {
+  const F = multiFixture('mq-goalless');
+  const id = 'api-01-a';
+  try {
+    homeGates(F, { test: 'true' });
+    F.okIn(F.old, ['feature', 'add', 'legacy', '--json', JSON.stringify({ title: 'legacy', goals: [], stories: [{ id: 'L-S1', text: 'it works', release: 'v1.0.0' }] })], SUP);
+    const { sha } = ready(F, id, F.old, 'main', { 'api/x.js': 'x\n' }, { feature: 'legacy', kind: 'build' });
+    F.okIn(F.old, ['fleet', 'park', '--owner']);
+    F.okIn(F.old, ['merge', id, '--queue', '--sha', sha, '--force'], SUP, FG);
+    assert.match(queueActs(F, id)[0].what, /forcing park held as [0-9a-f]{12}$/);
+    // lifted and parked again the same way: a new hold
+    F.okIn(F.old, ['fleet', 'unpark', '--owner']);
+    F.okIn(F.old, ['fleet', 'park', '--owner']);
+    const main1 = tipOf(F, F.old, 'main');
+    const r = F.runIn(F.old, ['merge-queue', 'run', 'home'], SUP, FG);
+    assert.match(`${r.out}\n${r.err}`, /its --force covers nothing now/);
+    assert.equal(tipOf(F, F.old, 'main'), main1, 'nothing landed');
+    assert.deepEqual(mergeActs(F, id), []);
+  } finally { F.done(); }
+});
+
+test('a queued ticket waits for a dependency that is queued too, and lands after it', () => {
+  const F = multiFixture('mq-deps');
+  try {
+    homeGates(F, { test: 'true' });
+    const a = ready(F, 'api-01-a', F.old, 'main', { 'api/x.js': 'x\n' });
+    const b = ready(F, 'api-02-b', F.old, 'main', { 'api/y.js': 'y\n' }, { depends_on: ['api-01-a'] });
+    // the dependent signed first, so the runner comes to it first
+    F.okIn(F.old, ['merge', 'api-02-b', '--queue', '--sha', b.sha], SUP, FG);
+    F.okIn(F.old, ['merge', 'api-01-a', '--queue', '--sha', a.sha], SUP, FG);
+    const run = F.okIn(F.old, ['merge-queue', 'run', 'home'], SUP, FG);
+    assert.ok(run.indexOf('merged ticket/api-01-a') >= 0 && run.indexOf('merged ticket/api-01-a') < run.indexOf('merged ticket/api-02-b'), run);
+    assert.ok(!queueActs(F, 'api-02-b').some((x) => x.what.startsWith('voided ')), 'the dependent was never refused and voided');
+    assert.equal(toSupervisor(F).filter((m) => m.kind === 'blocked').length, 0);
+  } finally { F.done(); }
+});
+
+test('a runner that dies on every start is started three times, then left stopped: the supervisor is told once and the move is owed; drop still works without the checkout', async () => {
+  const F = multiFixture('mq-dies');
+  const id = 'console-01-a';
+  try {
+    const { sha } = ready(F, id, F.console, 'trunk', { 'src/main.js': 'changed\n' });
+    F.okIn(F.old, ['merge', id, '--queue', '--sha', sha], SUP, FG);
+    // the console checkout goes: the runner dies opening it
+    fs.renameSync(F.console, `${F.console}-gone`);
+    const log = path.join(F.old, 'docs/devteam/run/merge-queue/console.log');
+    const deaths = () => { try { return fs.readFileSync(log, 'utf8').split('\n').filter((l) => l.startsWith('devteam: ') && !l.startsWith('devteam: warning:')).length; } catch { return 0; } };
+    const env = { DEVTEAM_TEST: '1', DEVTEAM_TEST_MERGE_QUEUE_POLL_MS: '100' };
+    for (let k = 1; k <= 3; k++) {
+      F.runIn(F.old, ['wait', '--minutes', '0.05'], SUP, env);
+      for (let i = 0; i < 300 && deaths() < k; i++) await new Promise((r) => setTimeout(r, 100));
+      assert.equal(deaths(), k, `start ${k} died (${fs.existsSync(log) ? fs.readFileSync(log, 'utf8').slice(-400) : 'no log'})`);
+      for (let i = 0; i < 50; i++) { await new Promise((r) => setTimeout(r, 100)); let l = null; try { l = JSON.parse(fs.readFileSync(lockFile(F, 'console'), 'utf8')); } catch {} let up = false; try { if (l) { process.kill(l.pid, 0); up = true; } } catch {} if (!up) break; }
+    }
+    F.runIn(F.old, ['wait', '--minutes', '0.05'], SUP, env);
+    F.runIn(F.old, ['wait', '--minutes', '0.05'], SUP, env);
+    await new Promise((r) => setTimeout(r, 1500));
+    assert.equal(deaths(), 3, 'not started a fourth time');
+    const told = toSupervisor(F).filter((m) => m.kind === 'blocked' && /ended 3 times in a row without finishing/.test(m.text));
+    assert.equal(told.length, 1, 'told once');
+    const move = json(F.okIn(F.old, ['moves', '--json'])).moves.find((m) => m.subject === `ticket:${id}`);
+    assert.equal(move?.move, 'merge-queue-unserved', JSON.stringify(move));
+    assert.equal(move.quiet, null);
+    // the supervisor can still take it back on this machine
+    assert.match(F.okIn(F.old, ['merge-queue', 'drop', id], SUP, FG), new RegExp(`took ${id} out of the merge queue`));
+  } finally { try { fs.renameSync(`${F.console}-gone`, F.console); } catch {} F.done(); }
+});
+
+test('forge github: a merge that reports a real failure beside checks still running is refused at once, not at the wait bound', () => {
+  const F = multiFixture('mq-github-mixed');
+  const id = 'console-01-a';
+  try {
+    const links = json(F.okIn(F.old, ['settings'])).links;
+    F.lines({ ...F.STD, console: { link: 'console' }, companion: { link: 'companion' } }, { links: { ...links, console: { ...links.console, forge: 'github', gates: { test: 'true' } } } });
+    const r0 = ready(F, id, F.console, 'trunk', { 'src/main.js': 'changed\n' });
+    // a real failure: verification.md gone at the head that is signed
+    F.g(['rm', '-q', `docs/devteam/project/tickets/${id}/verification.md`], r0.w);
+    F.g(['commit', '-qm', 'drop verification'], r0.w); F.g(['push', '-q', 'origin', `ticket/${id}`], r0.w);
+    const sha = F.g(['rev-parse', 'HEAD'], r0.w);
+    // pr view: green for the signature and the runner's look, the checks running again for merge's own read
+    const bin = path.join(F.base, 'bin-gh');
+    const count = path.join(F.base, 'views');
+    const pr = (done) => JSON.stringify({ number: 7, headRefOid: sha, title: `${id}: work`, body: '## One-way doors\n\nNone.\n', isDraft: false, state: 'OPEN', mergeStateStatus: 'CLEAN', url: 'https://example.test/pr/7', statusCheckRollup: [{ __typename: 'CheckRun', name: 'ci', status: done ? 'COMPLETED' : 'IN_PROGRESS', conclusion: done ? 'SUCCESS' : '' }] });
+    write(path.join(F.base, 'green.json'), pr(true));
+    write(path.join(F.base, 'pending.json'), pr(false));
+    write(path.join(bin, 'gh'), `#!/bin/sh\nif [ "$1 $2" = "pr view" ]; then echo x >> "${count}"; n=$(wc -l < "${count}"); if [ "$n" -le 2 ]; then exec cat "${F.base}/green.json"; fi; exec cat "${F.base}/pending.json"; fi\n[ "$1 $2" = "pr merge" ] && exit 0\nexit 1\n`);
+    fs.chmodSync(path.join(bin, 'gh'), 0o755);
+    const env = { ...FG, PATH: `${bin}${path.delimiter}${process.env.PATH}`, DEVTEAM_TEST_MERGE_QUEUE_WAIT_MS: '120000' };
+    F.okIn(F.old, ['merge', id, '--queue', '--sha', sha], SUP, env);
+    const t0 = Date.now();
+    const run = F.okIn(F.old, ['merge-queue', 'run', 'console'], SUP, env);
+    assert.ok(Date.now() - t0 < 60000, 'refused at once');
+    assert.match(run, /did not land and left the queue: /);
+    assert.equal(toSupervisor(F).filter((m) => m.kind === 'blocked').length, 1);
+    assert.deepEqual(mergeActs(F, id), []);
   } finally { F.done(); }
 });
