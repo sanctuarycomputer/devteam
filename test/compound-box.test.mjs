@@ -117,7 +117,9 @@ async function page(chrome, later, port, ua) {
     if (await p.ev(shown(el))) return;
     const row = `#tl-list [data-feed="${key}"]`, FEED_UP = "!document.getElementById('tl-list').hidden";
     // the panel open on the filter, at rest (a press needs it on screen: a closed panel keeps its boxes, off to the right)
-    const AT_REST = "document.body.classList.contains('threads-open') && getComputedStyle(document.getElementById('threads')).transform === 'none'";
+    // (a second tab of the file's, the macOS one, can be given no frames, its slide in stuck at the start: the panel's own
+    // transform transition is finished, as the slide is not what this file is about)
+    const AT_REST = "(document.getElementById('threads').getAnimations().forEach((a) => a.transitionProperty === 'transform' && a.finish()), document.body.classList.contains('threads-open') && getComputedStyle(document.getElementById('threads')).transform === 'none')";
     await p.ev(`void (window.__hashes ||= (addEventListener('hashchange', () => window.__hashes.push(location.hash)), []))`);
     try { await go(`#overview?th=${th}`, `${AT_REST} && TH.th === ${J(th)} && !document.getElementById('th-inbox').hidden`, `the panel on ${th}, at rest`); } catch (e) { e.message += `; state: ${await p.ev("JSON.stringify({ open: document.body.classList.contains('threads-open'), tf: getComputedStyle(document.getElementById('threads')).transform, th: TH.th, inboxHidden: document.getElementById('th-inbox').hidden, vis: document.visibilityState, w: innerWidth, anims: document.getAnimations().map((a) => a.playState + ':' + (a.transitionProperty || a.animationName)) })")}`; throw e; }
     // Back out of any card open, to the filter's feed (a card opened under another filter closes on the filter's draw,
