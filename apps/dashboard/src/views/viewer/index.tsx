@@ -18,7 +18,8 @@ export default function View() {
     <>
       <div id="artifact-view" className="no-shell" role="dialog" aria-modal="true" aria-labelledby="av-title" hidden>
         {/* --head-h tall: the kind, the title, the version pill (its list under it) and what the page says at the left; one group of
-            20px pills at the right (kit-92): Reload, the Public tile, a preview's Start and Stop with its error beside them, ↗, close */}
+            20px pills at the right (kit-92): Reload, the Public tile, a preview's Start and Stop with its error beside them, ↗, ⋯ (its menu:
+            Make public and the rest, avMoreItems), close */}
         <div className="av-bar">
           <i className="av-kind icon-layout-dashboard" aria-hidden="true"></i>
           {/* ui-candidate: version-pill (apps-src@2: src/shared/ui/ has no component yet, so the port keeps index.html's markup) */}
@@ -30,6 +31,7 @@ export default function View() {
           <span className="av-pub-wrap"></span>
           <span id="av-run"></span><span className="err av-run-err"></span>
           <a className="av-btn" id="av-tab" target="_blank" rel="noopener noreferrer" title="Open in a tab of its own, with its threads" aria-label="Open in new tab"><i className="icon-external-link" aria-hidden="true"></i><span className="av-label">Open in new tab</span></a>
+          <span className="av-more-wrap" hidden><button type="button" className="ghost icon-btn" id="av-more" aria-haspopup="menu" aria-expanded="false" aria-label="More" title="More"><i className="icon-ellipsis" aria-hidden="true"></i></button><div id="av-more-menu" className="av-pop" role="menu" hidden></div></span>
           {/* ui-candidate: button (apps-src@2: src/shared/ui/ has no component yet, so the port keeps index.html's markup) */}
           <button className="ghost icon-btn" id="av-close" aria-label="Close"><i className="icon-x" aria-hidden="true"></i></button>
         </div>

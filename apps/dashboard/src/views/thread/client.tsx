@@ -7,12 +7,15 @@
 // what an assignment to one throws there (kit-1004's TL). expose() registers nothing on the server, and the
 // properties are defined only where a window exists. ThreadClient renders nothing; its one effect runs bootThread()
 // once, behind this module's flag, so a remount (development's double effect) adds no second listener (APPS.md,
-// apps-src@2). askSet is also registered, a carry-over (artifact-notes-viewer A28 wraps it; kit-1103).
+// apps-src@2). askSet is also registered, a carry-over (artifact-notes-viewer A28 wraps it; kit-1103), and tlProposal and
+// tlTyping, kit-1113 carry-overs (index.html's qt-bar and qt-stream regions, kit-714: test/thread-bar.test.mjs:311 and
+// :330 call them in the page; APPS.md).
 import './wire';
 import { useEffect } from 'react';
 import { expose } from '../../shared/compat';
 import { tlSend } from '../../lib/thread-send';
 import { askDraw, askSet, tState, tlAct, tlCardBody, tlDraw, tlPins, tlSeenAt, tsFrame, tsPost, tsSubject } from './thread';
+import { tlProposal, tlTyping } from './bar';
 import { bootThread } from './boot';
 import { threadState } from './state';
 
@@ -22,12 +25,14 @@ expose('tlAct', tlAct);
 expose('tlCardBody', tlCardBody);
 expose('tlDraw', tlDraw);
 expose('tlPins', tlPins);
+expose('tlProposal', tlProposal);
 expose('tlSeenAt', tlSeenAt);
 expose('tlSend', tlSend);
 expose('tsFrame', tsFrame);
 expose('tsPost', tsPost);
 expose('tsSubject', tsSubject);
 expose('tState', tState);
+expose('tlTyping', tlTyping);
 if (typeof window !== 'undefined') Object.defineProperty(window, 'TH', { get: () => threadState.TH, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
 if (typeof window !== 'undefined') Object.defineProperty(window, 'ASK', { get: () => threadState.ASK, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
 if (typeof window !== 'undefined') Object.defineProperty(window, 'ASK_ARM_MS', { get: () => threadState.ASK_ARM_MS, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });

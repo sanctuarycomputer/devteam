@@ -311,6 +311,33 @@ test('the viewer: its route and headers, what /api/view says of an artifact, and
   assert.equal(r.status, 200);
   let v = await r.json();
   assert.deepEqual([v.slug, v.at, v.title, v.summary, v.error, v.fp, v.main_fp, v.main_tree], ['viewer-mock', 'main', 'Viewer mock', 'A page to point at', null, lib.fp, lib.fp, T]);
+  // a viewer tab's ⋯ (Make public) reads the publish record and this project here, since it reads no /api/data; a
+  // record written after the dashboard started is the one it says, never a copy the server kept
+  assert.deepEqual([v.published, v.public], [null, { project: 'viewer-route', root: fs.realpathSync(F.old) }], 'no record yet; the fixture\'s project');
+  F.owner(['artifact', 'publish', 'viewer-mock', '--owner', '--tree', T]);
+  v = await (await view({ slug: 'viewer-mock', at: 'main' })).json();
+  assert.deepEqual([v.published?.tree, v.public?.project], [T, 'viewer-route'], 'published after the server started: the record as written');
+  F.owner(['artifact', 'unpublish', 'viewer-mock', '--owner']);
+  v = await (await view({ slug: 'viewer-mock', at: 'main' })).json();
+  assert.equal(v.published, null, 'and unpublished: no record');
+  // the settings are read again at most every 5 s: a project set later on main (owner settings count as main has
+  // them) shows without a restart, and a settings.md that doesn't read keeps the last good settings and the dashboard
+  // up (loadSettings would end the process)
+  const sf = path.join(F.old, 'docs/devteam/project/settings.md');
+  const good = fs.readFileSync(sf, 'utf8');
+  assert.ok(good.includes('"project": "viewer-route"'), 'settings.md names the fixture\'s project');
+  const projectNow = async (want) => until(async () => (await (await view({ slug: 'viewer-mock', at: 'main' })).json()).public?.project === want, `/api/view's project is ${want}`);
+  const land = (text) => { fs.writeFileSync(sf, text); F.g(['commit', '-qam', 'settings'], F.old); F.g(['push', '-q', 'origin', 'main'], F.old); };
+  land(good.replace('"project": "viewer-route"', '"project": "viewer-route-2"'));
+  await projectNow('viewer-route-2');
+  fs.writeFileSync(sf, good.replace('"project": "viewer-route"', '"project": "viewer-route-2", {'));
+  await new Promise((r) => setTimeout(r, 5500));
+  // describe (a CLI child) refuses that settings.md itself, so the answer is the route's 500; the server is the point
+  r = await view({ slug: 'viewer-mock', at: 'main' });
+  assert.deepEqual([r.status, await r.json()], [500, { error: 'the artifact could not be read' }], 'a settings.md that does not read: describe refuses it');
+  assert.equal((await fetch(`${B}/api/hello`)).status, 200, 'and the dashboard is still up');
+  land(good);
+  await projectNow('viewer-route');
   v = await (await view({ slug: 'viewer-mock', at: `tree:${T}` })).json();
   assert.deepEqual([v.at, v.fp, v.main_fp], [`tree:${T}`, lib.fp, lib.fp], 'the published tree, as main has it now');
   assert.equal((await view({ slug: 'viewer-mock', at: `tree:${'0'.repeat(40)}` })).status, 404, 'a tree the repository lacks: the viewer shows main instead');

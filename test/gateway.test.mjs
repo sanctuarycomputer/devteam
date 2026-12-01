@@ -1815,6 +1815,8 @@ test('x-devteam-public: a dashboard learns what the box serves, from the gateway
     assert.equal(r.status, 200);
     assert.match(r.headers['x-devteam-public'], /^[\x20-\x7e]+$/, 'ASCII, whatever a root holds');
     assert.deepEqual(JSON.parse(r.headers['x-devteam-public']), { alpha: { port: P + 17, root: '/srv/alpha', artifacts: { hello: 'a'.repeat(40) } }, zeta: { port: P + 3, root: '/srv/zéta', artifacts: { z: 'a'.repeat(40) } } });
+    // a viewer tab reads no /api/data: its /api/view answer carries the same map, for its ⋯ menu's Make public
+    assert.deepEqual(JSON.parse((await gw.req('GET', '/api/view?kind=artifact&slug=hello&at=main', { on: 'alpha' })).headers['x-devteam-public']), JSON.parse(r.headers['x-devteam-public']), 'on /api/view too');
     assert.equal((await gw.req('GET', '/api/fleet', { on: 'alpha' })).headers['x-devteam-public'], undefined, 'an upstream\'s own copy is dropped');
     assert.equal((await gw.req('GET', '/api/data', { on: 'alpha', cookie: '' })).status, 401, 'signed in only');
     // past 32 KB, only the asking instance's own projects

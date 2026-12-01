@@ -2,6 +2,6 @@
   "file": "test/dashboard-inbox-panel.test.mjs",
   "ticket": "kit-1110-apps-port-three-commits",
   "sha256": "8e64fe5751a9a9ad160a5930c61afa354bc8fd79c9da24b87a12867f815255a6",
-  "source_sha256": "524f1fb9c5cd50ee178f48044fa9dea434db0d2627ddf6701a27e85a3983923d",
+  "source_sha256": "bdb6e8d6210387955828d7dfb5889a7996eff80f201b59995f9b46e22980e6a1",
   "note": "kit-1110: kit-712's hunks for this file (d5597321): the Inbox filter, th=questions, the q and t counts. Before: kit-1103: kit-711's hunks for this file (Ctrl+Enter, the textareas, the 34 px composer) in the tree's copy; the cases the earlier note names (kit-1005's or kit-1003's) are unchanged. Before: askEscCancels gives paneEscCancels's answers fails until kit-1005 lands (ruling m-20261128-085239616-supervisor). a question's home is the Inbox tab fails until kit-1004 lands (ruling m-20261128-085239616-supervisor)."
 }

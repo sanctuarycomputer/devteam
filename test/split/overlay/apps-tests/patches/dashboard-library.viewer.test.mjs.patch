@@ -1,5 +1,5 @@
 diff --git a/test/dashboard-library.viewer.test.mjs b/test/dashboard-library.viewer.test.mjs
-index a45a7c5ac4b9614e73e65de4e395cc514666de98..605d8111f2bb19a12b698a98740a3f44ceef2e56 100644
+index 2aa1bec5d235a1fd76bdf797fe1e545c9f4861c2..38d8c3e697569c7c1ba2ceaffd5e9a5e0ac960ba 100644
 --- a/test/dashboard-library.viewer.test.mjs
 +++ b/test/dashboard-library.viewer.test.mjs
 @@ -7,7 +7,7 @@ import path from 'node:path';
@@ -11,8 +11,8 @@ index a45a7c5ac4b9614e73e65de4e395cc514666de98..605d8111f2bb19a12b698a98740a3f44
  
  // the file's one Chrome closes when the file ends
  after(() => FILE.chrome?.close());
-@@ -364,7 +364,12 @@ test('Reload: main loads a newer version by itself, and the pill is never outlin
- });
+@@ -381,7 +381,12 @@ async function moreOpen(p, soon) {
+ }
  
  test('the Public tile (box)', { ...CHROME, timeout: 300000 }, async (t) => {
 -  const { p, soon, go, made, port, box: header } = await versOn(t, { box: (m, port) => ({ kit92: { root: m.root, port, artifacts: {} } }) });
@@ -25,7 +25,29 @@ index a45a7c5ac4b9614e73e65de4e395cc514666de98..605d8111f2bb19a12b698a98740a3f44
    const [, landed, mid] = made.versions;
    const publish = `http://box.localhost:${port}/public/publish?port=4321&slug=${VERS}`;
    const unpublish = `http://box.localhost:${port}/public/unpublish?port=4321&project=kit92&slug=${VERS}`;
-@@ -412,7 +417,9 @@ test('the Public tile (box)', { ...CHROME, timeout: 300000 }, async (t) => {
+@@ -444,7 +449,9 @@ test('the Public tile (box)', { ...CHROME, timeout: 300000 }, async (t) => {
+ // publish: the tile was drawn only in the dashboard. Now /api/view carries the record and the project, the gateway its
+ // served map, and ⋯ has Make public; the tile is there too.
+ test("a viewer tab's ⋯: Make public, Update, Unpublish (box)", { ...CHROME, timeout: 300000 }, async (t) => {
+-  const { p, soon, at, made, port, box: header } = await versOn(t, { box: (m, port) => ({ kit92: { root: m.root, port, artifacts: {} } }) });
++  // kit-1007 (row B), as the Public tile's: the artifact's own frame-ancestors refusal by the box page's origin, spared
++  const { p, soon, at, made, port, box: header } = await versOn(t, { box: (m, port) => ({ kit92: { root: m.root, port, artifacts: {} } }),
++    spare: (v, port) => v.directive === 'frame-ancestors' && v.blocked === `http://4321.box.localhost:${port}/` });
+   const [, landed, mid] = made.versions;
+   const publish = `http://box.localhost:${port}/public/publish?port=4321&slug=${VERS}`;
+   const unpublish = `http://box.localhost:${port}/public/unpublish?port=4321&project=kit92&slug=${VERS}`;
+@@ -487,7 +494,9 @@ test("a viewer tab's ⋯: Make public, Update, Unpublish (box)", { ...CHROME, ti
+ 
+ // the owner's own case: a viewer tab on the project's host, <project>.<box>, where every link names the project
+ test("a viewer tab on the project's host: ⋯'s links name the project", { ...CHROME, timeout: 300000 }, async (t) => {
+-  const { p, soon, at, made, port, box: header } = await versOn(t, { n: 'kit92', box: (m, port) => ({ kit92: { root: m.root, port, artifacts: {} } }) });
++  // kit-1007 (row B), as the Public tile's: the artifact's own frame-ancestors refusal by the project host's origin, spared
++  const { p, soon, at, made, port, box: header } = await versOn(t, { n: 'kit92', box: (m, port) => ({ kit92: { root: m.root, port, artifacts: {} } }),
++    spare: (v, port) => v.directive === 'frame-ancestors' && v.blocked === `http://kit92.box.localhost:${port}/` });
+   assert.equal(new URL(at).hostname, 'kit92.box.localhost');
+   const publish = `http://box.localhost:${port}/public/publish?project=kit92&slug=${VERS}`;
+   const unpublish = `http://box.localhost:${port}/public/unpublish?project=kit92&slug=${VERS}`;
+@@ -523,7 +532,9 @@ test("a viewer tab off the box: ⋯'s Make public disabled, saying where publish
  
  test('a preview\'s Start and Stop', { ...CHROME, timeout: 300000 }, async (t) => {
    const { patch, ids } = libraryFixture();
