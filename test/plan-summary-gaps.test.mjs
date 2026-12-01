@@ -14,38 +14,33 @@ const inVm = vm.runInContext(`${src.slice(i + 1, src.indexOf('\n}\n', i) + 2)}\n
 // out of the vm's realm, so deepEqual compares plain arrays
 const planSummaryGaps = (...a) => [...inVm(...a)];
 
-const plan = ({ tldr, tasks = 2, body = '' }) => `# Plan\n\n## TL;DR\n\n${tldr}\n\n## Plan\n\n${body}\n${Array.from({ length: tasks }, (_, n) => `### Task ${n + 1}: x\n\nFiles: \`src/a.js\`, \`test/a.test.mjs\`\n`).join('\n')}`;
+const fixture = (name) => fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), 'fixtures', 'plan-summary', name), 'utf8');
 
-test('B1: a TL;DR that matches its plan has no gaps', () => {
-  assert.deepEqual(planSummaryGaps(plan({ tldr: '- Change `src/a.js` in two tasks, tested by `test/a.test.mjs`.' })), []);
+test('B1: plans that say what stays unchanged, name a gate, window.load, a versioned ref and a branch, and count tasks loosely, get no warning', () => {
+  assert.deepEqual(planSummaryGaps(fixture('unchanged-and-gate.md'), { ticketIds: ['widget-14-undo'] }), []);
 });
 
-test('B2: a file the TL;DR names and the plan never does', () => {
-  const g = planSummaryGaps(plan({ tldr: '- Rewrite `src/gone.js` and `src/a.js`.' }));
-  assert.equal(g.length, 1);
-  assert.match(g[0], /src\/gone\.js/);
+test('B2: a plan in another stack, its header fields under the bullets, gets none', () => {
+  assert.deepEqual(planSummaryGaps(fixture('rails-style.md')), []);
 });
 
-test('B3: a task count that is not the plan\'s, in digits or words', () => {
-  assert.match(planSummaryGaps(plan({ tldr: '- Done in 3 tasks.', tasks: 2 }))[0], /3 tasks.*2 task headings/);
-  assert.match(planSummaryGaps(plan({ tldr: '- Done in three tasks.', tasks: 4 }))[0], /three tasks.*4 task/);
-  assert.deepEqual(planSummaryGaps(plan({ tldr: '- Done in two tasks.', tasks: 2 })), []);
+test('B3: a bullet that changes a file no task names, and one naming a ticket the plan never does', () => {
+  const g = planSummaryGaps(fixture('mismatch.md'), { ticketIds: ['widget-14-undo', 'widget-99-x'] });
+  assert.equal(g.length, 2);
+  assert.match(g[0], /changes src\/lib\/legacy-parse\.ts/);
+  assert.match(g[1], /ticket widget-14-undo/);
 });
 
-test('B4: no task headings in the plan, no count to compare', () => {
-  assert.deepEqual(planSummaryGaps(plan({ tldr: '- Done in 5 tasks.', tasks: 0 })), []);
+test('B4: the header block is not the TL;DR: a file under **Goal:** is never read', () => {
+  const t = '# p\n\n## TL;DR\n\n- One task.\n\n**Goal:** rewrites `src/never.ts`.\n\n## Task 1\n\nFiles: `src/a.ts`\n';
+  assert.deepEqual(planSummaryGaps(t), []);
 });
 
-test('B5: a ticket the TL;DR names and the plan never does', () => {
-  const p = plan({ tldr: '- Also wires up kit-9 and kit-10.', body: 'Needs kit-10.' });
-  assert.deepEqual(planSummaryGaps(p, { ticketIds: ['kit-9', 'kit-10', 'kit-1'] }).map((x) => x.match(/kit-\d+/)[0]), ['kit-9']);
+test('B5: a changed file the plan names only by its basename or stem is named', () => {
+  const t = '# p\n\n## TL;DR\n\n- Edits `src/deep/View.tsx`.\n\n## Task 1\n\nTouch the View component.\n';
+  assert.deepEqual(planSummaryGaps(t), []);
 });
 
-test('B6: URLs, flags, commands and a bare word are not files; a basename match is enough', () => {
-  const tldr = '- Run `node test/run.mjs`, `--flag`, `https://x.dev/a.js`, `foo` and `lib/a.js`.';
-  assert.deepEqual(planSummaryGaps(plan({ tldr, body: 'node test/run.mjs' })), [], 'a.js is in the plan as src/a.js');
-});
-
-test('B7: a plan with no TL;DR is tldrGap\'s to refuse, not this one\'s', () => {
+test('B6: a plan with no TL;DR is tldrGap\'s, not this one\'s', () => {
   assert.deepEqual(planSummaryGaps('# Plan\n\nno summary'), []);
 });
