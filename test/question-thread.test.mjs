@@ -436,6 +436,12 @@ test('ask about this: the question\'s own thread in the panel, Back to the answe
     await soon(`TL.open === ${JSON.stringify(fx.To)} && document.getElementById('tl-card').parentElement.id === 'th-card-slot' && (${SEEN})(document.getElementById('tl-card'))`, "To's card in #th-card-slot");
     assert.equal(await p.ev(`(${SEEN})(document.querySelector('#tl-card [data-tl-resolve]'))`), true, 'Resolve, as today');
     assert.equal(await p.ev(`!!document.querySelector('#tl-card [data-qv-back]')`), false, 'no question Back');
+    // and opened over qA's view (i=qA): still #th-card-slot's, never the view's, after a read of the threads too
+    await at('#overview?th=inbox&i=${qA}&t=${To}');
+    await soon(`TL.open === ${JSON.stringify(fx.To)} && (${SEEN})(document.getElementById('tl-card'))`, "To's card over qA's view");
+    await p.ev('tlRefresh().then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))))');
+    assert.equal(await p.ev(`document.getElementById('tl-card').parentElement.id`), 'th-card-slot', "To's card in #th-card-slot over qA's view");
+    assert.equal(await p.ev(`(${SEEN})(document.querySelector('#tl-card [data-tl-resolve]'))`), true, 'Resolve, over the view too');
   });
   await t.test('D1 opening a question from the feed sets i=<q-id>, a new entry', async () => {
     await at('#overview?th=inbox');
@@ -531,6 +537,27 @@ test('ask about this: the question\'s own thread in the panel, Back to the answe
     assert.equal(await p.ev(`[...document.querySelectorAll('#tl-c-turns .tl-turn.supervisor')].some((e) => e.textContent.includes('Stripe, as recommended'))`), true, 'the proposal as a supervisor turn');
     assert.equal(await p.ev(`(${SEEN})(document.querySelector('#tl-c-ready .tl-ready'))`), false, 'no resolve side');
   });
+  // plan-1 F1, F6: a data read rebuilds #questions under the chat; the card goes back into the view with its words
+  await t.test('D16 a redraw under the chat side keeps the card in the view, its words, and its focus', async () => {
+    const frames = 'new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))';
+    await at('#overview?th=inbox&i=${qA}&t=${Tq}');
+    await soon(chat, "Tq's chat inside qA's view");
+    await p.click('#tl-c-text');
+    await p.type('draft words');
+    // (a) blurred: a threads read and a forced redraw
+    await p.ev('document.activeElement.blur(); void 0');
+    await p.ev('tlRefresh().then(() => true)');
+    await p.ev('redrawNow(); void 0');
+    await p.ev(frames);
+    assert.deepEqual(await p.ev(`[${inView(fx.qA)}, (${SEEN})(document.getElementById('tl-c-text')), document.getElementById('tl-c-text')?.value ?? null, TL.open]`), [true, true, 'draft words', fx.Tq], 'blurred: the card in the view, its composer shown, the words kept, Tq open');
+    // (b) focused: a forced redraw rebuilds #questions under the focused composer
+    await p.ev("document.getElementById('tl-c-text').focus(); void 0");
+    await p.ev('redrawNow(); void 0');
+    await p.ev(frames);
+    assert.deepEqual(await p.ev(`[document.getElementById('tl-c-text')?.value ?? null, document.activeElement?.id ?? null, ${inView(fx.qA)}]`), ['draft words', 'tl-c-text', true], 'focused: the words kept, the focus on the composer');
+    // the draft let go, so the next checks start with an empty box
+    await p.ev("(() => { const b = document.getElementById('tl-c-text'); b.value = ''; b.dispatchEvent(new Event('input', { bubbles: true })); b.blur(); })(); void 0");
+  });
   // dashboard-shell@5 (c): a question thread's talk/ link opens that question's view on its chat side
   await t.test('D14 a cold #talk/<thread> of a question thread opens its view on the chat side', async () => {
     await at(`#talk/${fx.Tq}`);
@@ -543,6 +570,24 @@ test('ask about this: the question\'s own thread in the panel, Back to the answe
     await at('#overview?th=inbox&t=${Tq}');
     await soon(`new URLSearchParams(location.hash.split('?')[1]).get('i') === ${JSON.stringify(fx.qA)} && ${chat}`, 'i added beside t, the chat inside the view');
   });
+  // review focus: the question's thread resolved elsewhere while its chat side is open; Back still returns to the answer
+  await t.test('D17 its thread resolved elsewhere while the chat side shows: Back still returns to the answer', async () => {
+    await at('#overview?th=inbox&i=${qA}&t=${Tq}');
+    await soon(chat, "Tq's chat inside qA's view");
+    fx.own(['thread', 'resolve', fx.Tq, '--outcome', 'done']);
+    const end = Date.now() + 30000;
+    for (;;) {
+      await p.ev('tlRefresh().then(() => true)');
+      if (await p.ev(`TL.threads.find((x) => x.id === ${JSON.stringify(fx.Tq)})?.status === 'resolved'`)) break;
+      assert.ok(Date.now() < end, 'timed out: Tq read as resolved');
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    await soon(`TL.open === ${JSON.stringify(fx.Tq)} && ${inView(fx.qA)} && (${SEEN})(document.querySelector('#tl-c-bar [data-qv-back]'))`, 'the chat side, Tq resolved, Back shown');
+    await p.click('#tl-c-bar [data-qv-back]');
+    await soon(`(${SEEN})(${card(fx.qA)}?.querySelector('.qv-bar')) && TL.open === null`, 'the answer again');
+    const h = await head();
+    assert.deepEqual([h.i, h.t], [fx.qA, undefined], 'i kept, t dropped');
+  });
   // dashboard-shell@4 (shell.md:133): an i the Inbox has no card for is replaced by that record's peek, p=q/<id>
   await t.test('D10 an i with no open question is replaced by p=q/<id>, in place', async () => {
     const gone = 'q-20260101-000000000-supervisor';
@@ -552,12 +597,27 @@ test('ask about this: the question\'s own thread in the panel, Back to the answe
     const st = await p.ev('history.state');
     assert.deepEqual([typeof st?.page === 'string' && !/[?&]p=/.test(st.page), st?.depth, st?.openedHere], [true, 1, false], `the entry stamped as a cold peek: ${JSON.stringify(st)}`);
   });
+  // task-5-2 F1 (dashboard-shell §7: a stamp's page never holds p): a question answered elsewhere while a talk/ link is
+  // open over its view: the page under the link loses the i, with no p in its place (it answers q8)
+  await t.test('D11b under a talk/ link, a question answered elsewhere leaves the page under it with no i and no p', async () => {
+    await at('#overview?th=inbox&i=${q8}');
+    await soon(`(${SEEN})(${card(fx.q8)}?.querySelector('.qv-bar'))`, "q8's view open");
+    await p.ev(`location.hash = '#talk/${fx.To}'; void 0`);
+    await soon(`TL.open === ${JSON.stringify(fx.To)} && location.hash.startsWith('#talk/') && /[?&]i=/.test(history.state?.page ?? '')`, "To's card over q8's view, i in the page under the link");
+    fx.own(['answer', fx.q8, 'Option 3']);
+    await soon(`!DATA.questions.some((q) => q.id === ${JSON.stringify(fx.q8)}) && !/[?&]i=/.test(history.state?.page ?? '')`, 'q8 answered, its i gone from the page under the link', 30000);
+    const st = await p.ev('({ hash: location.hash, page: history.state?.page ?? null })');
+    assert.ok(st.hash.startsWith('#talk/'), `the link left on screen: ${st.hash}`);
+    assert.equal(/[?&]p=/.test(st.page ?? ''), false, `no p in the page under a link: ${st.page}`);
+  });
   // last of all: it answers qA. A question answered elsewhere while its view is open: the view closes, i becomes its peek
   await t.test('D11 the question answered elsewhere: its view closes and i becomes p=q/<id>', async () => {
     await at('#overview?th=inbox&i=${qA}');
     await soon(`(${SEEN})(${card(fx.qA)}?.querySelector('.qv-bar'))`, "qA's view open");
     fx.own(['answer', fx.qA, 'Stripe']);
     await soon(`!DATA.questions.some((q) => q.id === ${JSON.stringify(fx.qA)}) && !/[?&]i=/.test(location.hash) && new URLSearchParams(location.hash.split('?')[1]).get('p') === 'q/${fx.qA}'`, 'the view closed, i become its peek', 30000);
+    // the thread card survived the read that emptied #questions of qA (tlCard put it back)
+    assert.equal(await p.ev("document.getElementById('tl-card')?.isConnected === true"), true, 'the thread card still in the page');
   });
 });
 
