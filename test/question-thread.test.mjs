@@ -205,6 +205,9 @@ test('question view: its context open at the top, the whole answer pinned at the
     const frame = 'new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))';
     const bar0 = await p.ev(rectOf(`#q-${fx.qL} .qv-bar`)), last0 = await p.ev(last);
     assert.ok(bar0 && last0 && last0.bottom > Math.min(bar0.top, body.bottom),`the last line (${JSON.stringify(last0)}) starts out of sight, under or past the answer (${JSON.stringify(bar0)})`);
+    // its answer is long too: at its cap, 60% of #th-body's content height, its middle scrolling inside
+    const cap = await p.ev(`(() => { const t = document.getElementById('th-body'), cs = getComputedStyle(t), b = ${card(fx.qL)}.querySelector('.qv-bar'), m = b.querySelector('.qv-body'); return { bar: b.getBoundingClientRect().height, content: t.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom), sh: m.scrollHeight, ch: m.clientHeight }; })()`);
+    assert.ok(Math.abs(cap.bar - 0.6 * cap.content) <= 0.02 * cap.content && cap.sh > cap.ch, `the answer at its cap, its middle scrolling (${JSON.stringify(cap)})`);
     const ans = await p.ev(rectOf(`#q-${fx.qL} button[data-answer]`));
     assert.ok(seen(ans), `Answer in view at the top (${JSON.stringify(ans)}, the panel ${JSON.stringify(body)})`);
     await p.ev(`document.getElementById('th-body').scrollTop = 1e6; void 0`);
