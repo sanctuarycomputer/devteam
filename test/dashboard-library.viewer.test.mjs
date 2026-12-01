@@ -509,6 +509,18 @@ test("a viewer tab on the project's host: ⋯'s links name the project", { ...CH
   assert.deepEqual(await p.ev(ERRORS), []);
 });
 
+// a host that only looks like the project's (its first label the project's name) with no gateway header: no live link
+test("a viewer tab on a project-like host without the gateway's header: ⋯'s Make public disabled", { ...CHROME, timeout: 300000 }, async (t) => {
+  const STRIP = `(() => { const f = window.fetch; window.fetch = async (u, o) => { const r = await f(u, o); if (!String(u && u.url ? u.url : u).startsWith('/api/view')) return r;
+    const h = new Headers(r.headers); h.delete('x-devteam-public'); return new Response(await r.arrayBuffer(), { status: r.status, statusText: r.statusText, headers: h }); }; })();`;
+  const { p, soon, at } = await versOn(t, { n: 'kit92', init: STRIP, box: (m, port) => ({ kit92: { root: m.root, port, artifacts: {} } }),
+    spare: (v, port) => v.directive === 'frame-ancestors' && v.blocked === `http://kit92.box.localhost:${port}/` });
+  await p.send('Page.navigate', { url: `${at}/view/artifact/${VERS}` });
+  await soon(`${frameIs(`/artifact/main/${VERS}/`)} && ${moreIs([['Make public', null, null, true]])}`, '⋯ disabled');
+  assert.match((await p.ev(MORE_WHY))[0], /cloud box/);
+  assert.equal(await p.ev('PUBLIC'), null, 'no header reached the page');
+});
+
 test("a viewer tab off the box: ⋯'s Make public disabled, saying where publishing works", { ...CHROME, timeout: 300000 }, async (t) => {
   const { p, soon, at } = await versOn(t);
   await p.send('Page.navigate', { url: `${at}/view/artifact/${VERS}` });

@@ -41,7 +41,8 @@ export async function viewerArtifact() {
 
 // The viewer's own start: the stage, the layer's threads every 5 s while the tab is seen, the
 // instance's hello (its name) every 30 s, and for an artifact on main its fingerprint every 10 s while
-// seen (/api/view: one artifact describe per ask, for the reload button's hint). A draft's is asked
+// seen (/api/view: one artifact describe per ask, for the reload button's hint, and with it the publish record,
+// the project and the gateway's served map, for the Public tile and ⋯: viewerPublicFrom). A draft's is asked
 // every 2 s by the stage's own poll (avLiveReload: /api/artifact-fp, stat-only), and a tree never changes.
 // Nothing else.
 export async function viewerBoot() {

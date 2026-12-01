@@ -320,6 +320,24 @@ test('the viewer: its route and headers, what /api/view says of an artifact, and
   F.owner(['artifact', 'unpublish', 'viewer-mock', '--owner']);
   v = await (await view({ slug: 'viewer-mock', at: 'main' })).json();
   assert.equal(v.published, null, 'and unpublished: no record');
+  // the settings are read again at most every 5 s: a project set later on main (owner settings count as main has
+  // them) shows without a restart, and a settings.md that doesn't read keeps the last good settings and the dashboard
+  // up (loadSettings would end the process)
+  const sf = path.join(F.old, 'docs/devteam/project/settings.md');
+  const good = fs.readFileSync(sf, 'utf8');
+  assert.ok(good.includes('"project": "viewer-route"'), 'settings.md names the fixture\'s project');
+  const projectNow = async (want) => until(async () => (await (await view({ slug: 'viewer-mock', at: 'main' })).json()).public?.project === want, `/api/view's project is ${want}`);
+  const land = (text) => { fs.writeFileSync(sf, text); F.g(['commit', '-qam', 'settings'], F.old); F.g(['push', '-q', 'origin', 'main'], F.old); };
+  land(good.replace('"project": "viewer-route"', '"project": "viewer-route-2"'));
+  await projectNow('viewer-route-2');
+  fs.writeFileSync(sf, good.replace('"project": "viewer-route"', '"project": "viewer-route-2", {'));
+  await new Promise((r) => setTimeout(r, 5500));
+  // describe (a CLI child) refuses that settings.md itself, so the answer is the route's 500; the server is the point
+  r = await view({ slug: 'viewer-mock', at: 'main' });
+  assert.deepEqual([r.status, await r.json()], [500, { error: 'the artifact could not be read' }], 'a settings.md that does not read: describe refuses it');
+  assert.equal((await fetch(`${B}/api/hello`)).status, 200, 'and the dashboard is still up');
+  land(good);
+  await projectNow('viewer-route');
   v = await (await view({ slug: 'viewer-mock', at: `tree:${T}` })).json();
   assert.deepEqual([v.at, v.fp, v.main_fp], [`tree:${T}`, lib.fp, lib.fp], 'the published tree, as main has it now');
   assert.equal((await view({ slug: 'viewer-mock', at: `tree:${'0'.repeat(40)}` })).status, 404, 'a tree the repository lacks: the viewer shows main instead');

@@ -9688,23 +9688,23 @@ function avMoreItems() {
   // a tree a link opened (a viewer tab knows no pick): the published version only when the record or the box says so
   if (String(AV.at).startsWith('tree:')) {
     const t = String(AV.at).slice(5), row = (lib.artifacts ?? []).find((x) => x.slug === AV.slug && x.at === 'main');
-    const up = row?.published?.tree === t || Object.values((PUBLIC ?? {})).some((e) => e?.artifacts?.[AV.slug] === t);
+    // the box's copy counts only when it is this checkout's (its project, its root), as publicState judges it
+    const proj = lib.public?.project, e = proj && PUBLIC && Object.hasOwn(PUBLIC, proj) ? (PUBLIC)[proj] : null;
+    const up = row?.published?.tree === t || (!!e && e.root === lib.public?.root && e.artifacts?.[AV.slug] === t);
     return off(up ? "This is the published version: open main's version to update or unpublish it." : VIEWER ? 'Only the version landed on main can be made public: open it from the Library.' : 'Only the version landed on main can be made public: pick it in the versions list.');
   }
   if (AV.at !== 'main') return off(VIEWER ? 'Only the version landed on main can be made public: open it from the Library.' : 'Only the version landed on main can be made public: pick it in the versions list.');
   const a = (lib.artifacts ?? []).find((x) => x.slug === AV.slug && x.at === 'main');
   if (!a) return off('Only an artifact landed on main can be made public, and this one isn\'t yet.');
-  // the box's address (<port>.<box> or this project's <project>.<box>) is where the gateway's pages are; the dashboard
-  // knows it is behind the gateway by its header, as the tile does (a viewer tab may have a gateway too old to send it)
-  const me = PUBLIC || VIEWER ? publicHere(location, lib) : null;
+  // the box's address (<port>.<box> or this project's <project>.<box>) is where the gateway's pages are, and the
+  // gateway's header is how this page knows it is behind one, as the tile does: a host that only looks like the box's
+  // (a first label that is the project's name) without it gets no link that leads nowhere
+  const me = PUBLIC ? publicHere(location, lib) : null;
   if (!me) return off("Publishing happens on the cloud box: open this page at the box's address to make it public.");
   const L = publicLinks(me), slug = a.slug;
   const noProject = off('Set project in settings.md to make it public from here: it is part of every public link.');
   // broken on main: nothing new goes up, but a copy the box still serves can come down
   if (a.error) return [...off(`It is broken on main, so it can't be made public: ${a.error}`), ...(me.project && PUBLIC && publicState(a, PUBLIC, me).state === 'public' ? [{ label: 'Unpublish', href: L.unpublish(slug) }] : [])];
-  // a gateway too old to say what it serves to a viewer tab: its confirm page says whether it is new, an update or
-  // already public, and the record says whether there is one to take down
-  if (!PUBLIC) return !me.project ? noProject : [{ label: 'Make public', href: L.publish([slug]) }, ...(a.published ? [{ label: 'Unpublish', href: L.unpublish(slug) }] : [])];
   // publicState's actions, as the Library card's ⋯ has them (a port host with no project can restore, as there);
   // Unpublish and the public link name the project, so they need one
   const items = publicState(a, PUBLIC, me).actions.filter((x) => me.project || !['copy', 'unpublish'].includes(x)).map((x) => (({
@@ -13551,7 +13551,8 @@ async function viewerArtifact() {
 }
 // The viewer's own start: the stage, the layer's threads every 5 s while the tab is seen, the
 // instance's hello (its name) every 30 s, and for an artifact on main its fingerprint every 10 s while
-// seen (/api/view: one artifact describe per ask, for the reload button's hint). A draft's is asked
+// seen (/api/view: one artifact describe per ask, for the reload button's hint, and with it the publish record,
+// the project and the gateway's served map, for the Public tile and ⋯: viewerPublicFrom). A draft's is asked
 // every 2 s by the stage's own poll (avLiveReload: /api/artifact-fp, stat-only), and a tree never changes.
 // Nothing else.
 async function viewerBoot() {

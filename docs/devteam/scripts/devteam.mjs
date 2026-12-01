@@ -31568,6 +31568,16 @@ async function dashRoutesViewer(D, req, res, q) {
       return send(res, 200, 'application/json', JSON.stringify({ name: rec.name, label: rec.label, session: rec.session, project: rec.project, up: previewUp.get(rec.name) ?? null, origin, opened, lens: origin ? `${origin}/.devteam/lens` : null, served: previewServed() }));
     }
     if (u.searchParams.get('kind') !== 'artifact' || !LINK_ID.test(slug) || !ARTIFACT_AT.test(at)) return send(res, 400, 'application/json', JSON.stringify({ error: 'bad kind, slug or at' }));
+    // This process keeps the settings once read: they are read again here, at most every 5 s, so a project set later
+    // shows without a restart. A settings.md that doesn't read (bad JSON, a bad value) would end this process
+    // (loadSettings dies): here it throws instead, and the last good settings stay.
+    if (Date.now() - (dashRoutesViewer.fresh ?? 0) >= 5000) {
+      dashRoutesViewer.fresh = Date.now();
+      const was = settingsCache;
+      settingsCache = undefined;
+      dieThrows = true;
+      try { loadSettings(); } catch { settingsCache = was; } finally { dieThrows = false; }
+    }
     const key = `${slug}|${at}`;
     let job = describing.get(key);
     if (!job) { job = run(['artifact', 'describe', slug, `--at=${at}`, '--json'], { timeout: 12000 }).finally(() => describing.delete(key)); describing.set(key, job); }
@@ -31577,9 +31587,6 @@ async function dashRoutesViewer(D, req, res, q) {
       // owner's publish record (publishRead: never describe's tree-keyed cache, since a publish changes no byte, nor
       // readLog's, which this process never clears) and this project and checkout (on a box the gateway adds what it
       // serves, x-devteam-public, to this answer too)
-      // This process keeps main's commit and the settings once read: both are read again here, at most every 5 s, so
-      // a project set, or a record that reached main, shows without a restart (as the browser's server does).
-      if (Date.now() - (dashRoutesViewer.fresh ?? 0) >= 5000) { mainRefCache = undefined; settingsCache = undefined; dashRoutesViewer.fresh = Date.now(); }
       let d;
       try { d = JSON.parse(r.stdout); } catch { return send(res, 200, 'application/json', r.stdout); }
       try {
@@ -32577,25 +32584,25 @@ async function cmdDashboard() {
   // The owner's publish records, for /api/view (a viewer tab reads no /api/data, and its ⋯ offers Make public): read
   // as threadsRead reads threads, for the same reason (readLog's cache would keep a record from before a publish),
   // each log file parsed again only when its size or mtime, or main's commit, moved, and only its artifact-publish
-  // acts kept. Each file's text is logFileText's, the fold's own (main's copy of it too, so a record that reached main
-  // from another clone counts). Each slug's newest owner act in fold order, as publishRecords gives it. A poll with
-  // nothing changed is a stat a file. The caller makes main current (/api/view, at most every 5 s).
+  // acts kept. As threadsRead, it reads this checkout's files (run/log's and project/log's), never main's copy through
+  // git, so a poll costs no git call. Each slug's newest owner act in fold order, as publishRecords gives it, a line
+  // reusing an id dropped as the fold drops it. A poll with nothing changed is a stat a file.
   const publishFiles = new Map();
   const publishRead = () => {
     const names = new Set();
     for (const dir of [liveLogDir(), durableLogDir()]) { try { for (const f of fs.readdirSync(dir)) if (f.endsWith('.jsonl') && !isPlanFile(f)) names.add(f); } catch {} }
     const stat = (p) => { try { const s = fs.statSync(p); return `${s.size}:${s.mtimeMs}`; } catch { return '-'; } };
     for (const f of [...publishFiles.keys()]) if (!names.has(f)) publishFiles.delete(f);
-    const main = mainSha() ?? '-';
     for (const f of names) {
-      const k = `${main}/${stat(path.join(liveLogDir(), f))}/${stat(path.join(durableLogDir(), f))}`;
+      const k = `${stat(path.join(liveLogDir(), f))}/${stat(path.join(durableLogDir(), f))}`;
       if (publishFiles.get(f)?.k === k) continue;
-      const text = logFileText(f);
+      const text = mergeLogText(readText(path.join(liveLogDir(), f)), readText(path.join(durableLogDir(), f)));
       publishFiles.set(f, { k, lines: parseLines(text, f, { validate: false }).lines.filter((l) => l.type === 'act' && l.op === 'new' && l.by === 'owner' && l.class === 'artifact-publish' && typeof l.artifact === 'string') });
     }
     const m = new Map();
     const all = [...publishFiles.values()].flatMap((x) => x.lines).sort((a, b) => a.at.localeCompare(b.at) || a.__file.localeCompare(b.__file) || a.__line - b.__line);
-    for (const l of all) m.set(l.artifact, { ...l, created_at: l.at, created_by: l.by });
+    const seen = new Set();
+    for (const l of all) { if (seen.has(l.id)) continue; seen.add(l.id); m.set(l.artifact, { ...l, created_at: l.at, created_by: l.by }); }
     return m;
   };
   const threadsRead = () => {

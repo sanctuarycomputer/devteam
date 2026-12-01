@@ -157,23 +157,23 @@ export function avMoreItems(): Loose[] {
   // a tree a link opened (a viewer tab knows no pick): the published version only when the record or the box says so
   if (String(AV.at).startsWith('tree:')) {
     const t = String(AV.at).slice(5), row = (lib.artifacts ?? []).find((x: Loose) => x.slug === AV.slug && x.at === 'main');
-    const up = row?.published?.tree === t || Object.values((shell.PUBLIC ?? {}) as Loose).some((e: Loose) => e?.artifacts?.[AV.slug] === t);
+    // the box's copy counts only when it is this checkout's (its project, its root), as publicState judges it
+    const proj = lib.public?.project, e: Loose = proj && shell.PUBLIC && Object.hasOwn(shell.PUBLIC as Loose, proj) ? (shell.PUBLIC as Loose)[proj] : null;
+    const up = row?.published?.tree === t || (!!e && e.root === lib.public?.root && e.artifacts?.[AV.slug] === t);
     return off(up ? "This is the published version: open main's version to update or unpublish it." : viewer() ? 'Only the version landed on main can be made public: open it from the Library.' : 'Only the version landed on main can be made public: pick it in the versions list.');
   }
   if (AV.at !== 'main') return off(viewer() ? 'Only the version landed on main can be made public: open it from the Library.' : 'Only the version landed on main can be made public: pick it in the versions list.');
   const a = (lib.artifacts ?? []).find((x: Loose) => x.slug === AV.slug && x.at === 'main');
   if (!a) return off('Only an artifact landed on main can be made public, and this one isn\'t yet.');
-  // the box's address (<port>.<box> or this project's <project>.<box>) is where the gateway's pages are; the dashboard
-  // knows it is behind the gateway by its header, as the tile does (a viewer tab may have a gateway too old to send it)
-  const me = shell.PUBLIC || viewer() ? publicHere(location, lib) : null;
+  // the box's address (<port>.<box> or this project's <project>.<box>) is where the gateway's pages are, and the
+  // gateway's header is how this page knows it is behind one, as the tile does: a host that only looks like the box's
+  // (a first label that is the project's name) without it gets no link that leads nowhere
+  const me = shell.PUBLIC ? publicHere(location, lib) : null;
   if (!me) return off("Publishing happens on the cloud box: open this page at the box's address to make it public.");
   const L = publicLinks(me), slug = a.slug;
   const noProject = off('Set project in settings.md to make it public from here: it is part of every public link.');
   // broken on main: nothing new goes up, but a copy the box still serves can come down
   if (a.error) return [...off(`It is broken on main, so it can't be made public: ${a.error}`), ...(me.project && shell.PUBLIC && publicState(a, shell.PUBLIC, me).state === 'public' ? [{ label: 'Unpublish', href: L.unpublish(slug) }] : [])];
-  // a gateway too old to say what it serves to a viewer tab: its confirm page says whether it is new, an update or
-  // already public, and the record says whether there is one to take down
-  if (!shell.PUBLIC) return !me.project ? noProject : [{ label: 'Make public', href: L.publish([slug]) }, ...(a.published ? [{ label: 'Unpublish', href: L.unpublish(slug) }] : [])];
   // publicState's actions, as the Library card's ⋯ has them (a port host with no project can restore, as there);
   // Unpublish and the public link name the project, so they need one
   const items = publicState(a, shell.PUBLIC, me).actions.filter((x: Loose) => me.project || !['copy', 'unpublish'].includes(x)).map((x: Loose) => (({
