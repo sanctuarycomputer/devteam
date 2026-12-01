@@ -50,7 +50,7 @@ cat config/plain-credentials.yml
   fs.chmodSync(path.join(store, 'bin/rails'), 0o755);
   write(path.join(store, 'config/credentials.yml.enc'), 'ciphertext stand-in\n');
   write(path.join(store, 'config/master.key'), 'stand-in key\n');
-  write(path.join(store, 'config/plain-credentials.yml'), `"localhost:3000":\n  notion:\n    token: ${VALUE}\n  group:\n    a: 1\nplain:\n  key: other-value-1\n`);
+  write(path.join(store, 'config/plain-credentials.yml'), `"localhost:3000":\n  notion:\n    token: ${VALUE}\n  group:\n    a: 1\nplain:\n  key: other-value-1\n  pem: |\n    tok-a\n  port: 0x1F\n`);
   write(path.join(store, '.gitignore'), 'config/master.key\nconfig/plain-*.yml\n');
   F.g(['add', '-A'], store);
   F.g(['commit', '-qm', 'store'], store);
@@ -105,6 +105,15 @@ test('ask checks a from source: its shape, its repo, the supervisor, and never t
       assert.notEqual(r.status, 0, JSON.stringify(bad));
       assert.match(r.err, /of letters, digits and _ \. @ \+ - \//, JSON.stringify(bad));
     }
+    // a repo whose folder's name holds a direction mark: refused, so the card can't be made to lie
+    const odd = path.join(home, 'stores', 'key\u202estore');
+    fs.mkdirSync(path.join(odd, 'config'), { recursive: true });
+    F.g(['init', '-q', '-b', 'main'], odd);
+    write(path.join(odd, 'config/credentials.yml.enc'), 'stand-in\n');
+    fs.symlinkSync(odd, path.join(home, 'code', 'oddstore'));
+    const hidden = ask([{ name: 'NOTION_TOKEN', sink: 'file:config/dev.key', from: 'repo:oddstore:rails-credentials:default:notion.token' }]);
+    assert.notEqual(hidden.status, 0);
+    assert.match(hidden.err, /control or direction character/);
     // a machine record and ~/code/<id> leading to two repos: refused, not picked
     const port = '47' + String(process.pid % 1000).padStart(3, '0');
     const other = path.join(home, 'elsewhere', 'keystore');
@@ -161,6 +170,7 @@ test('a copy that cannot read posts nothing and prints no value', () => {
       { name: 'NOTION_TOKEN', sink: 'file:config/dev.key', from: `repo:keystore:rails-credentials:default:${TOKEN_PATH}` },
       { name: 'GROUP', sink: 'file:config/dev.key', from: 'repo:keystore:rails-credentials:default:["localhost:3000","group"]' },
       { name: 'MISSING', sink: 'file:config/dev.key', from: 'repo:keystore:rails-credentials:default:plain.nothing' },
+      { name: 'PORT', sink: 'file:config/dev.key', from: 'repo:keystore:rails-credentials:default:plain.port' },
     ]).out.trim().split('\n').pop();
     assert.match(q, /^q-/);
     const r = copy(q);
@@ -168,6 +178,7 @@ test('a copy that cannot read posts nothing and prints no value', () => {
     assert.match(r.err, /nothing was posted/);
     assert.match(r.err, /no plain\.nothing/);
     assert.match(r.err, /a group at \["localhost:3000","group"\]/);
+    assert.match(r.err, /plain\.port in keystore's default credentials is an unquoted number or boolean.*quote it in the store/);
     assert.notEqual(fs.readFileSync(path.join(F.old, 'config/dev.key'), 'utf8'), VALUE);
     assert.deepEqual(leaked(r.out, r.err), []);
     // a paste-only question has nothing to copy
@@ -183,7 +194,7 @@ test('secret post --from-sources copies from a SOPS store at the source repo\'s 
     const id = out.match(/AGE-SECRET-KEY-1[0-9A-Z]+/)[0];
     const pub = out.match(/age1[a-z0-9]+/)[0];
     const file = path.join(store, 'secrets/keys.enc.yaml');
-    write(file, `"localhost:3000":\n  notion:\n    token: ${VALUE}\nnumbers:\n  big: 123456789012345678\n  big19: 1234567890123456789\n  ratio: 3.14159\n`);
+    write(file, `"localhost:3000":\n  notion:\n    token: ${VALUE}\nnumbers:\n  big19: 1234567890123456789\n  hex: 0x1F\n  quoted19: "1234567890123456789"\npem: |\n  tok-a\nends:\n  one: "abc\\n"\n  two: "abc\\n\\n"\n  crlf: "abc\\r\\n"\n`);
     const e = spawnSync('sops', ['-e', '-i', '--age', pub, file], { encoding: 'utf8', cwd: store });
     assert.equal(e.status, 0, e.stderr);
     F.g(['add', '-A'], store);
@@ -203,17 +214,26 @@ test('secret post --from-sources copies from a SOPS store at the source repo\'s 
     assert.equal(r.status, 0, r.err || r.out);
     assert.equal(fs.readFileSync(path.join(F.old, 'config/dev.key'), 'utf8'), VALUE);
     assert.deepEqual(leaked(r.out, r.err), []);
-    // numbers as the store holds them: past 2^53, and a float
-    for (const [key, want] of [['big', '123456789012345678'], ['big19', '1234567890123456789'], ['ratio', '3.14159']]) {
-      const a = ask([{ name: `NUMBER_${key.toUpperCase()}`, sink: 'file:config/dev.key', from: `repo:keystore:sops:secrets/keys.enc.yaml:numbers.${key}` }]);
+    // text exactly as the store holds it, a PEM's last newline and a quoted 19-digit number included
+    for (const [key, want] of [['pem', 'tok-a\n'], ['numbers.quoted19', '1234567890123456789'], ['ends.one', 'abc\n'], ['ends.two', 'abc\n\n'], ['ends.crlf', 'abc\r\n']]) {
+      const a = ask([{ name: `TEXT_${key.replace(/\W/g, '_').toUpperCase()}`, sink: 'file:config/dev.key', from: `repo:keystore:sops:secrets/keys.enc.yaml:${key}` }]);
       assert.equal(a.status, 0, a.err);
       const c = copy(a.out.trim().split('\n').pop(), { SOPS_AGE_KEY: id });
       assert.equal(c.status, 0, c.err || c.out);
       assert.equal(fs.readFileSync(path.join(F.old, 'config/dev.key'), 'utf8'), want, key);
     }
+    // an unquoted number has lost its written form: refused, never guessed
+    for (const key of ['big19', 'hex']) {
+      const a = ask([{ name: `NUMBER_${key.toUpperCase()}`, sink: 'file:config/dev.key', from: `repo:keystore:sops:secrets/keys.enc.yaml:numbers.${key}` }]);
+      assert.equal(a.status, 0, a.err);
+      const c = copy(a.out.trim().split('\n').pop(), { SOPS_AGE_KEY: id });
+      assert.notEqual(c.status, 0, key);
+      assert.match(c.err, /unquoted number or boolean.*quote it in the store/, key);
+    }
     // a store named as the private config beside it is read as a store, never taken for the config
     const cfg = path.join(store, 'secrets/.sops-config.yaml');
-    write(cfg, 'notion:\n  token: from-the-config-named-store-5\n');
+    // as a config this would not load (creation_rules is no list), so a copy that landed on the config fails
+    write(cfg, 'creation_rules: not-a-list\nnotion:\n  token: from-the-config-named-store-5\n');
     const e2 = spawnSync('sops', ['-e', '-i', '--age', pub, cfg], { encoding: 'utf8', cwd: store });
     assert.equal(e2.status, 0, e2.stderr);
     F.g(['add', '--', 'secrets/.sops-config.yaml'], store);
@@ -240,6 +260,12 @@ test('a default copy reads config/credentials.yml.enc even where development has
     const r = copy(q);
     assert.equal(r.status, 0, r.err || r.out);
     assert.equal(fs.readFileSync(path.join(F.old, 'config/dev.key'), 'utf8'), VALUE);
+    // a value ending in a newline (a PEM) keeps it
+    const pa = ask([{ name: 'PEM', sink: 'file:config/dev.key', from: 'repo:keystore:rails-credentials:default:plain.pem' }]);
+    assert.equal(pa.status, 0, pa.err);
+    const pc = copy(pa.out.trim().split('\n').pop());
+    assert.equal(pc.status, 0, pc.err || pc.out);
+    assert.equal(fs.readFileSync(path.join(F.old, 'config/dev.key'), 'utf8'), 'tok-a\n');
   } finally { F.done(); }
 });
 
@@ -285,7 +311,7 @@ test('a copy reads only the folder the question recorded, and the terminal needs
   } finally { F.done(); }
 });
 
-test('the dashboard copies through /api/secret only with the digest of what its card showed', async (t) => {
+test('the dashboard copies through /api/secret only with the digest of what its card showed', { timeout: 180000 }, async (t) => {
   needRuby();
   const { F, as, ask, grantOf, leaked } = setup('secret-from-api');
   t.after(() => F.done());
@@ -296,7 +322,7 @@ test('the dashboard copies through /api/secret only with the digest of what its 
   const d = startDashboard(F.old, F.env(as()), ['--port', String(port)]);
   t.after(() => d.stop());
   await until(() => new RegExp(`dashboard on http://127\\.0\\.0\\.1:${port}\\b`).test(d.out()), 'the dashboard');
-  const post = (body) => fetch(`${B}/api/secret`, { method: 'POST', headers: { 'content-type': 'application/json', origin: B, 'sec-fetch-site': 'same-origin' }, body: JSON.stringify(body) });
+  const post = (body) => fetch(`${B}/api/secret`, { signal: AbortSignal.timeout(120000), method: 'POST', headers: { 'content-type': 'application/json', origin: B, 'sec-fetch-site': 'same-origin' }, body: JSON.stringify(body) });
   let r = await post({ id: q, from_sources: true });
   assert.equal(r.status, 400, 'no grant, no copy');
   r = await post({ id: q, from_sources: true, grant: '0'.repeat(64) });
