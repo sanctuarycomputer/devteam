@@ -17384,56 +17384,6 @@ function tldrGap(text) {
   if (bullets > 7) return `has a TL;DR of ${bullets} bullets; seven at most, the rest belongs in the plan`;
   return null;
 }
-// What in a plan's TL;DR bullets a script can check against the plan underneath: a file a bullet
-// says it changes that no task in the plan names, and a ticket a bullet names that the plan never
-// does. Only a claim of a change counts, so "x stays unchanged", a CI gate or a piece of evidence
-// (the "what stays unchanged" lines quality.md §6 wants) is never flagged, and only the bullets
-// are read, never the header fields (Goal, Architecture, Spec) under them. It finds a few real
-// slips and proves nothing more; check-plan only warns, and the line-by-line read stays the
-// worker's. Returns the warnings (empty: none found).
-function planSummaryGaps(text, { ticketIds = [] } = {}) {
-  const lines = text.split('\n');
-  const at = lines.findIndex((l) => /^##\s+TL;?DR\b/i.test(l.trim()));
-  if (at < 0) return [];
-  let end = lines.length;
-  for (let i = at + 1; i < lines.length; i++) if (/^#{1,2}\s/.test(lines[i].trim())) { end = i; break; }
-  const HEADER_FIELD = /^\s{0,3}[-*+]\s+(?:\*\*|__)?(?:goal|architecture|tech[\s-]?stack|spec)(?:\*\*|__)?\s*:/i;
-  const bullets = lines.slice(at + 1, end).filter((l) => /^\s*[-*+]\s+\S/.test(l) && !HEADER_FIELD.test(l));
-  const body = [...lines.slice(0, at), ...lines.slice(end)].join('\n');
-  const CHANGES = /\b(?:add|adds|added|create|creates|edit|edits|change|changes|remove|removes|move|moves|delete|deletes|rename|renames|rewrite|rewrites|replace|replaces|modify|modifies|update|updates|extend|extends)\b/i;
-  const NOT_CHANGED = /\b(?:unchanged|untouched|not touched|no change|stays|stay|keeps|kept|gate|gates|ci|evidence|reads|read-only|only reads|unmodified|today|already)\b/i;
-  const FILE = /^[\w~.-]+(?:\/[\w~.+-]+)*\.(?:m?[jt]sx?|json|md|sh|css|html|ya?ml|py|rb|sql|toml|txt)$/i;
-  const gaps = [];
-  const seen = new Set();
-  for (const bullet of bullets) {
-    // one clause at a time, so a gate in one clause doesn't excuse a change in another
-    for (const clause of bullet.split(/[;.](?:\s|$)/)) {
-      if (!CHANGES.test(clause) || NOT_CHANGED.test(clause)) continue;
-      for (const m of clause.matchAll(/`([^`\s]+)`/g)) {
-        const tok = m[1];
-        if (seen.has(tok) || /[@:]|ticket\//.test(tok) || !FILE.test(tok)) continue;
-        seen.add(tok);
-        if (!body.includes(tok) && !body.includes(tok.split('/').pop().replace(/\.[^.]+$/, ''))) gaps.push(`a TL;DR bullet says it changes ${tok}, which no task in the plan names`);
-      }
-    }
-  }
-  const tldr = bullets.join('\n');
-  for (const id of ticketIds) {
-    const re = new RegExp(`(^|[^\\w-])${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`);
-    if (re.test(tldr) && !re.test(body)) gaps.push(`a TL;DR bullet names ticket ${id}, which the plan never mentions`);
-  }
-  return gaps;
-}
-// check-plan [ticket-id]: the mechanical part of "the TL;DR matches the plan" (quality.md §6), run
-// by the worker before it asks for a plan review. It only warns, and exits 0: read what it says
-// and fix what is a real mismatch; a clean run is not the review.
-function cmdCheckPlan() {
-  const id = positional[0] ?? currentTicketId() ?? die('usage: check-plan [<ticket-id>]   (the id defaults to this session\'s ticket)');
-  const plan = projectFileText(`tickets/${id}/plan.md`) ?? die(`no project/tickets/${id}/plan.md here; write the plan first`);
-  const warns = [tldrGap(plan), ...planSummaryGaps(plan, { ticketIds: [...tickets().keys()].filter((k) => k !== id) })].filter(Boolean);
-  if (warns.length) warn(`${id}'s plan, against its TL;DR:\n${warns.map((g) => `  - ${g}`).join('\n')}\nread each one against the plan; a file the plan really leaves unchanged is fine (worker.md §4)`);
-  out(`${id}'s plan: ${warns.length ? `${warns.length} warning${warns.length === 1 ? '' : 's'} above` : 'nothing a script can see'}; reading the TL;DR against the plan line by line is still yours (worker.md §4)`);
-}
 // A correction lands on the call that was wrong: a decision, or an act that was its own decision.
 // An act that carried out a decision sends you to the decision; if the decision was sound and the
 // act went wrong, that is a problem (or an escaped defect), not a trust drop (constitution.md §2).
@@ -33476,15 +33426,6 @@ function cmdSend() {
     if (t.status === 'resolved') die(`${thread} is resolved: the owner closed it, so a handoff on it could never be answered there; ask the owner to reopen it, or send --kind info`);
     if (session && boundWriter(t.subject) !== from) die("this thread isn't about your work; hand over only in a thread about your ticket or plan");
   }
-  // A plan's review request carries the same mismatches check-plan refuses on: a warning here, since
-  // the message may not be about the plan, and a reviewer read of a mismatched TL;DR is the cost.
-  if (kind === 'review-request' && session) {
-    const tid = currentTicketId();
-    const lastPhase = tid ? logObjects('phase').filter((p) => p.created_by === tid).sort(byTime).pop() : null;
-    const plan = lastPhase?.to === 'plan' ? projectFileText(`tickets/${tid}/plan.md`) : null;
-    const gaps = plan ? [tldrGap(plan), ...planSummaryGaps(plan, { ticketIds: [...tickets().keys()].filter((k) => k !== tid) })].filter(Boolean) : [];
-    if (gaps.length) warn(`${tid}'s plan, against its TL;DR (a reviewer may block on a real mismatch; devteam.mjs check-plan):\n${gaps.map((g) => `  - ${g}`).join('\n')}`);
-  }
   out(sendLine({ to, kind, text, re, sha, from, ticket: flagStr('ticket') ?? (from === 'owner' ? null : currentTicketId()), thread }).id);
 }
 // The message a --re names, by its whole id. A reply closes only the id it cites exactly
@@ -46000,7 +45941,6 @@ const HELP_GRAPH = `The graph (planning.md)
   moves [--json] [--holder owner|supervisor|planner|worker|nobody]   every running goal's, active ticket's, planner's and open chore's next move: what, who holds it, since when, owed or stalled marked (next-move@1)
   components check [--ref r] [--repo <link> [--path <checkout>]] [--count] [--json]   coverage: every tracked path at r (default main) owned by exactly one component line; exit 1 on any gap (--count: the Baseline's number); --repo checks another repo's tree under home's lines`;
 const HELP_CHECKS = `Checks and merging (quality.md)
-  check-plan [id]   warns where the TL;DR and the plan disagree (before a plan review)
   check-ticket <id> [--sha s] [--title t] [--body-file f] [--pr n]   definition of done at an exact head
   check-pr --head-ref r --sha s [--title t] [--body-file f] [--approved <qid>] [--repo <link> [--path <checkout>]]   what the forge's required check runs (optional; no gates, no approval acts; --approved holds a change to strategy.md, self.md or exterior.md to that owner answer, and without it such a change only warns); --repo checks a PR in another repo, in its checkout (--path names another one, such as a CI run's)
   merge <ticket-id> | merge --plan <feature> | merge --chore <slug> [--approved qid [qid …]] [--decision d-id] [--no-gates] [--dry-run]   supervisor: verify, run gates at the head, merge, log the act
@@ -46140,7 +46080,7 @@ const COMMANDS_GRAPH = {
   feature: cmdFeature, ticket: cmdTicket, components: cmdComponents, link: cmdLink, links: cmdLinks, artifact: cmdArtifact, artifacts: cmdArtifacts, preview: cmdPreview, validate: cmdValidate, waves: cmdWaves, ready: cmdReady, status: cmdStatus, moves: cmdMoves, roadmap: cmdRoadmap,
 };
 const COMMANDS_CHECKS = {
-  'check-ticket': cmdCheckTicket, 'check-plan': cmdCheckPlan, 'check-pr': cmdCheckPr, merge: cmdMerge, 'review-worktree': cmdReviewWorktree, package: cmdPackage,
+  'check-ticket': cmdCheckTicket, 'check-pr': cmdCheckPr, merge: cmdMerge, 'review-worktree': cmdReviewWorktree, package: cmdPackage,
 };
 const COMMANDS_SESSIONS = {
   phase: cmdPhase, gate: cmdGate, send: cmdSend, messages: cmdMessages, 'stop-ok': cmdStopOk, 'prune-scratch': cmdPruneScratch,
