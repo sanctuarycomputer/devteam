@@ -168,7 +168,7 @@ test('the panel and its button', { skip: SKIP, timeout: 300000 }, async (t) => {
 
   // the five rows, each with one mark
   assert.equal(await p.ev("document.querySelectorAll('#tl-list > li > button.th-row[data-tl-open]').length"), 5, 'five rows');
-  const rows = JSON.parse(await p.ev(`JSON.stringify(Object.fromEntries([...document.querySelectorAll('#tl-list button.th-row')].map((r) => { const m = r.querySelectorAll('.th-st'); return [r.dataset.tlOpen, { marks: m.length, cls: m[0]?.className ?? '', role: m[0]?.getAttribute('role'), title: m[0]?.getAttribute('title'), label: m[0]?.getAttribute('aria-label'), pin: r.querySelector('.pinchip')?.textContent ?? null, s: r.querySelector('.th-s')?.textContent ?? '', w: getComputedStyle(r.querySelector('.th-w')).fontWeight, parts: [...r.children].map((c) => c.classList[0]) }]; })))`));
+  const rows = JSON.parse(await p.ev(`JSON.stringify(Object.fromEntries([...document.querySelectorAll('#tl-list button.th-row')].map((r) => { const m = r.querySelectorAll('.th-st'); return [r.dataset.tlOpen, { marks: m.length, cls: m[0]?.className ?? '', role: m[0]?.getAttribute('role'), title: m[0]?.getAttribute('title'), label: m[0]?.getAttribute('aria-label'), pin: r.querySelector('.pinchip')?.textContent ?? null, s: r.querySelector('.th-s .th-where')?.textContent ?? '', w: getComputedStyle(r.querySelector('.th-w')).fontWeight, parts: [...r.children].map((c) => c.classList[0]) }]; })))`));
   const want = { [A]: ['you', 'Your move'], [B]: ['wait', 'Waiting on the supervisor'], [C]: ['ok', 'Ready to accept'], [G]: ['you', 'Your move'], [X]: ['wait', 'Waiting on the supervisor'] };
   for (const [id, [cls, words]] of Object.entries(want)) {
     const r = rows[id];
@@ -176,10 +176,12 @@ test('the panel and its button', { skip: SKIP, timeout: 300000 }, async (t) => {
     assert.equal(r.marks, 1, `${id}: one mark`);
     assert.ok(r.cls.split(' ').includes(cls), `${id}: .th-st.${cls} (${r.cls})`);
     assert.deepEqual([r.role, r.title, r.label], ['img', words, words], `${id}: the mark says ${words}`);
-    assert.deepEqual(r.parts, ['th-st', 'th-s', 'th-tm', 'th-w'], `${id}: no third line`);
+    // (kit-713: the feed's row may end in its one line, .th-last: the supervisor's last words or the ask; no subject line of its own)
+    assert.deepEqual(r.parts.filter((c) => c !== 'th-last'), ['th-st', 'th-s', 'th-tm', 'th-w'], `${id}: no third line`);
   }
   assert.ok(Number(rows[A].w) >= 600, `your move: a bold headline (${rows[A].w})`);
   assert.ok(Number(rows[B].w) < 600, `waiting: a regular headline (${rows[B].w})`);
+  // (kit-713: .th-s also holds the feed's kind, "Thread"; the subject is its .th-where)
   assert.equal(rows[A].s, '', 'no "no subject" line for a subjectless thread');
   const gPin = await p.ev(`String(tPins(TL.threads).find((g) => g.ids.includes('${G}')).n)`);
   assert.equal(rows[G].pin, gPin, "G's pin number");
@@ -281,6 +283,7 @@ test('opening threads', { skip: SKIP, timeout: 600000 }, async (t) => {
 
   // A's row: the thread in the panel, one #tl-card moved into the slot
   await soon(`${atRest} && !!${row(A)}`, 'the panel on the list');
+  await soon(STEADY(`#tl-list [data-tl-open="${A}"]`), `A's row at rest`);
   await p.click(`#tl-list [data-tl-open="${A}"]`);
   await soon(`location.hash === '#overview?th=open&t=${A}' && ${inPanel(A)}`, 'A in the panel');
   assert.match(await p.ev("document.getElementById('tl-c-turns').textContent"), /Here, I think\./, "A's turns");
@@ -295,6 +298,7 @@ test('opening threads', { skip: SKIP, timeout: 600000 }, async (t) => {
   await soon(`location.hash === '#overview?th=open' && !!${row(A)} && document.activeElement === ${row(A)} && ${card}.hidden`, "the list, the focus on A's row");
 
   // Review Focus 1: typing in the in-panel composer across the 10 s render and a threads poll
+  await soon(STEADY(`#tl-list [data-tl-open="${A}"]`), `A's row at rest`);
   await p.click(`#tl-list [data-tl-open="${A}"]`);
   await soon(`${inPanel(A)} && document.activeElement?.matches('[data-tl-back]')`, 'A again');
   await p.ev("document.getElementById('tl-c-text').focus()");
@@ -320,6 +324,7 @@ test('opening threads', { skip: SKIP, timeout: 600000 }, async (t) => {
   await soon(`location.hash === '#overview?th=open' && !!${row(X)}`, 'the list');
 
   // X (its subject gone) opens in the pane
+  await soon(STEADY(`#tl-list [data-tl-open="${X}"]`), `X's row at rest`);
   await p.click(`#tl-list [data-tl-open="${X}"]`);
   await soon(`location.hash === '#overview?th=open&t=${X}' && ${inPanel(X)}`, 'X in the panel');
   await p.click('#th-pane [data-tl-back]');
@@ -564,7 +569,7 @@ test('the counts as threads move', { skip: SKIP, timeout: 300000 }, async (t) =>
   assert.equal(await p.ev("document.querySelector('.pagebar .tt').getAttribute('title')"), '3 waiting on the supervisor');
   // none open: no thread count
   for (const id of [Y1, Y2, W]) F.owner(['thread', 'resolve', id]);
-  await soon("!document.querySelector('.pagebar .tt .n.th') && [...document.querySelectorAll('#th-pane .empty')].some((e) => e.textContent === 'None')", 'no thread count, the empty line: None (kit-95)');
+  await soon("!document.querySelector('.pagebar .tt .n.th') && (() => { const e = document.getElementById('qt-none'); return !!e && !e.hidden && e.textContent === 'None'; })()", 'no thread count, the empty line: None (kit-95; kit-713: #qt-none)');
   await p.click('#th-close');
   await soon("!document.body.classList.contains('threads-open')", 'closed');
 });
@@ -605,6 +610,7 @@ test('a peek and a thread over a reload', { skip: SKIP, timeout: 300000 }, async
   // kit-712: the filter's Threads press writes th=threads, and a row opened from it keeps that th (th=open was the tab's)
   await p.click('#th-pane .seg [data-thf="threads"]');
   await soon(`${AT_REST} && history.state?.page === '#board?th=threads' && !!${ROW(A)}`, 'the panel over the peek');
+  await soon(STEADY(`#tl-list [data-tl-open="${A}"]`), `A's row at rest`);
   await p.click(`#tl-list [data-tl-open="${A}"]`);
   await soon(`${IN_PANEL(A)} && history.state?.page === '#board?th=threads&t=${A}'`, 'A in the panel, under the peek');
   assert.deepEqual(await p.ev(`[location.hash, history.length, ${PEEK}]`), [`#ticket/${TK}`, len, true], 'the peek still open, no entry added (Review Focus 2)');
@@ -701,10 +707,13 @@ test('reload and Back', { skip: SKIP, timeout: 600000 }, async (t) => {
   // after opening a thread from the list, Back shows the list; Back after the back arrow reopens the thread
   await p.click('#th-pane [data-tl-back]');
   await soon(`location.hash === '#overview?th=open' && !!${ROW(A)}`, 'the list');
+  // (kit-713: Back draws the feed and puts its scroll back: the row is pressed once it is at rest)
+  await soon(STEADY(`#tl-list [data-tl-open="${A}"]`), "A's row at rest");
   await p.click(`#tl-list [data-tl-open="${A}"]`);
   await soon(`location.hash === '#overview?th=open&t=${A}' && ${IN_PANEL(A)}`, 'A from the list');
   await p.ev('history.back()');
   await soon(`location.hash === '#overview?th=open' && ${AT_REST} && !!${ROW(A)} && ${CARD}.hidden`, 'Back: the list');
+  await soon(STEADY(`#tl-list [data-tl-open="${A}"]`), `A's row at rest`);
   await p.click(`#tl-list [data-tl-open="${A}"]`);
   await soon(`${IN_PANEL(A)}`, 'A again');
   await p.click('#th-pane [data-tl-back]');
@@ -748,14 +757,14 @@ test('reload and Back', { skip: SKIP, timeout: 600000 }, async (t) => {
   await p.ev('history.back()');
   await soon(`location.hash === '#overview?th=threads' && !!${ROW(A)} && ${CARD}.hidden`, 'Back: the list');
 
-  // bad values dropped; t without th for an in-panel thread gets th=open
+  // bad values dropped; t without th for an in-panel thread gets th=inbox (kit-713: was th=open)
   await soon(AT_REST, 'the panel at rest');
   await p.click('#th-close');
   await soon(`!${IS_OPEN} && ${STORE} === null && ${PANEL_SHUT}`, 'closed, at rest');
   await p.ev("location.hash = '#overview?th=bogus&t=BAD!'; void 0");
   await soon(`location.hash === '#overview' && !${IS_OPEN} && history.state?.page === '#overview'`, 'dropped: #overview, closed');
   await p.ev(`location.hash = '#overview?t=${A}'; void 0`);
-  await soon(`location.hash === '#overview?th=open&t=${A}' && ${IN_PANEL(A)} && history.state?.page === '#overview?th=open&t=${A}'`, 'th=open added, A in the panel');
+  await soon(`location.hash === '#overview?th=inbox&t=${A}' && ${IN_PANEL(A)} && history.state?.page === '#overview?th=inbox&t=${A}'`, 'th=inbox added, A in the panel');
 
   // Review Focus 3: a remembered t the threads don't have: the list, t dropped
   await soon(AT_REST, 'the panel at rest');
@@ -799,6 +808,7 @@ test('reload and Back', { skip: SKIP, timeout: 600000 }, async (t) => {
   await soon(`${FLOATING(G)} && ${IS_OPEN} && history.state?.page === '#goals?th=open&t=${G}'`, "the talk/ card over Goals, the panel kept, t added");
   n = await p.ev('history.length');
   await soon(`${AT_REST} && !!${ROW(A)}`, 'the list beside it');
+  await soon(STEADY(`#tl-list [data-tl-open="${A}"]`), `A's row at rest`);
   await p.click(`#tl-list [data-tl-open="${A}"]`);
   await soon(`location.hash === '#goals?th=open&t=${A}' && ${IN_PANEL(A)}`, 'the talk/ entry replaced by A in the panel');
   assert.equal(await p.ev('history.length'), n, 'history.length unchanged');
@@ -899,6 +909,7 @@ test('with the viewer', { skip: SKIP, timeout: 600000 }, async (t) => {
   assert.ok(inPanel, 'a point in the panel is the panel');
   assert.equal(await p.ev(probe), 396, '--av-right: --threads-w + 16px while open above 900px');
   // a thread opened in the panel under the viewer, then the viewer closed: its page head keeps th and t (spec §2.5)
+  await soon(STEADY(`#tl-list [data-tl-open="${A}"]`), `A's row at rest`);
   await p.click(`#tl-list [data-tl-open="${A}"]`);
   await soon(`${IN_PANEL(A)} && history.state?.page === '#overview?th=threads&t=${A}' && location.hash === '${AV}'`, 'A in the panel, under the viewer');
   await p.clickAt(10, 450);
@@ -1003,6 +1014,7 @@ test('the /view/ tab', { skip: SKIP, timeout: 300000 }, async (t) => {
   // pressed: the panel with the list; A's row in the pane, G's (a dashboard item: no page here) in the pane too; × closes
   await p.click('#tt-peek');
   await soon(`${AT_REST} && !!${ROW(A)} && !!${ROW(G)}`, 'the panel with the list');
+  await soon(STEADY(`#tl-list [data-tl-open="${A}"]`), `A's row at rest`);
   await p.click(`#tl-list [data-tl-open="${A}"]`);
   await soon(IN_PANEL(A), 'A in the pane');
   await p.click('#th-pane [data-tl-back]');
@@ -1064,6 +1076,7 @@ test('the gap-audit rows', { skip: SKIP, timeout: 300000 }, async (t) => {
   await soon(`${card}.hidden`, 'the draft card closed');
 
   // 3. Ctrl+Enter sends a reply: in an existing open thread's card
+  await soon(STEADY(`#tl-list [data-tl-open="${O}"]`), `O's row at rest`);
   await p.click(`#tl-list [data-tl-open="${O}"]`);
   await soon(`${card}.dataset.key === '${O}' && !${card}.hidden && !!document.getElementById('tl-c-text')`, "O's card");
   await p.ev("document.getElementById('tl-c-text').focus()");
@@ -1079,6 +1092,7 @@ test('the gap-audit rows', { skip: SKIP, timeout: 300000 }, async (t) => {
   await soon(STEADY('#th-pane [data-thf="resolved"]'), 'the Resolved filter at rest');
   await p.click('#th-pane [data-thf="resolved"]');
   await soon(`!!document.querySelector('#tl-list [data-tl-open="${D}"]')`, 'the resolved thread listed');
+  await soon(STEADY(`#tl-list [data-tl-open="${D}"]`), `D's row at rest`);
   await p.click(`#tl-list [data-tl-open="${D}"]`);
   await soon(`${card}.dataset.key === '${D}' && !${card}.hidden && !!document.querySelector('#tl-c-acts [data-tl-reopen]')`, 'Reopen on the resolved thread');
 });
