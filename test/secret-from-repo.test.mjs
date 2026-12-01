@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fleetFixture, write } from './lib/kit.mjs';
+import { fleetFixture, freePort, startDashboard, until, write } from './lib/kit.mjs';
 
 // A ruby for the source repo: the one on PATH, or (where ruby is a version manager's shim with no
 // global version, as on a box) one the fixture store pins in .tool-versions, as a real store repo does.
@@ -41,7 +41,7 @@ function setup(name) {
   // opens config/credentials/<RAILS_ENV>.yml.enc with no --environment when there is one
   write(path.join(store, 'bin/rails'), `#!/bin/sh
 if [ -n "$RAILS_MASTER_KEY" ]; then echo "a master key from the environment" >&2; exit 9; fi
-if [ -n "$GH_TOKEN$SOPS_AGE_KEY$AWS_SECRET_ACCESS_KEY" ]; then echo "the owner's other secrets" >&2; exit 8; fi
+if [ -n "$GH_TOKEN$SOPS_AGE_KEY$AWS_SECRET_ACCESS_KEY$BUNDLE_GITHUB__COM$MISE_GITHUB_TOKEN$GEM_HOST_API_KEY" ]; then echo "the owner's other secrets" >&2; exit 8; fi
 [ "$1" = credentials:show ] || exit 2
 [ -f config/master.key ] || exit 5
 if [ -z "$2" ] && [ -f "config/credentials/\${RAILS_ENV:-development}.yml.enc" ]; then cat "config/plain-\${RAILS_ENV:-development}.yml"; exit 0; fi
@@ -54,7 +54,7 @@ cat config/plain-credentials.yml
   write(path.join(store, '.gitignore'), 'config/master.key\nconfig/plain-*.yml\n');
   F.g(['add', '-A'], store);
   F.g(['commit', '-qm', 'store'], store);
-  const as = (role = {}) => ({ HOME: home, RAILS_MASTER_KEY: 'this-shell-key-for-another-repo', GH_TOKEN: 'owner-gh-token-1', AWS_SECRET_ACCESS_KEY: 'owner-aws-1', ...role });
+  const as = (role = {}) => ({ HOME: home, RAILS_MASTER_KEY: 'this-shell-key-for-another-repo', GH_TOKEN: 'owner-gh-token-1', AWS_SECRET_ACCESS_KEY: 'owner-aws-1', BUNDLE_GITHUB__COM: 'x-access-token:owner-1', MISE_GITHUB_TOKEN: 'owner-mise-1', GEM_HOST_API_KEY: 'owner-gem-1', ...role });
   const SUP = as({ DEVTEAM_ROLE: 'supervisor' });
   const ask = (secrets, role = SUP) => F.run(F.old, ['ask', '--kind', 'owner-action', '--question', 'Copy the Notion key', '--secrets', JSON.stringify(secrets)], role);
   // everything the fleet wrote: the log, run/, and what the commands printed
@@ -72,7 +72,7 @@ cat config/plain-credentials.yml
 }
 
 test('ask checks a from source: its shape, its repo, the supervisor, and never this repo', () => {
-  const { F, home, ask, as } = setup('secret-from-ask');
+  const { F, home, ask, as, SUP } = setup('secret-from-ask');
   try {
     const bad = ask([{ name: 'NOTION_TOKEN', sink: 'file:config/dev.key', from: 'repo:keystore:rails-credentials:default:' }]);
     assert.notEqual(bad.status, 0);
@@ -99,6 +99,21 @@ test('ask checks a from source: its shape, its repo, the supervisor, and never t
     const mixed = ask([{ name: 'ONE', sink: 'sops:secrets/app.enc.env:ONE', from: `repo:keystore:rails-credentials:default:${TOKEN_PATH}` }, { name: 'TWO', sink: 'sops:secrets/app.enc.env:TWO' }]);
     assert.notEqual(mixed.status, 0);
     assert.match(mixed.err, /all copied \(from\) or all pasted/);
+    // a store file name with a character that could hide or reorder what the card says
+    for (const bad of ['secrets/a\u202e.yaml', 'secrets/a\u001b[2Jb.yaml', 'secrets/a\tb.yaml']) {
+      const r = ask([{ name: 'NOTION_TOKEN', sink: 'file:config/dev.key', from: `repo:keystore:sops:${bad}:notion.token` }]);
+      assert.notEqual(r.status, 0, JSON.stringify(bad));
+      assert.match(r.err, /of letters, digits and _ \. @ \+ - \//, JSON.stringify(bad));
+    }
+    // a machine record and ~/code/<id> leading to two repos: refused, not picked
+    const port = '47' + String(process.pid % 1000).padStart(3, '0');
+    const other = path.join(home, 'elsewhere', 'keystore');
+    fs.mkdirSync(other, { recursive: true });
+    F.g(['init', '-q', '-b', 'main'], other);
+    write(path.join(home, '.devteam', `repos-${port}`, 'r.json'), JSON.stringify({ root: other, at: '2026-12-01T00:00:00Z' }));
+    const two = ask([{ name: 'NOTION_TOKEN', sink: 'file:config/dev.key', from: `repo:keystore:rails-credentials:default:${TOKEN_PATH}` }], { ...SUP, DEVTEAM_HUB_PORT: port, DEVTEAM_HUB_RECORD: 'off' });
+    assert.notEqual(two.status, 0);
+    assert.match(two.err, /names more than one repo on this machine/);
     const worker = ask([{ name: 'NOTION_TOKEN', sink: 'file:config/dev.key', from: `repo:keystore:rails-credentials:default:${TOKEN_PATH}` }], as({ DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: 'core-01-thing' }));
     assert.notEqual(worker.status, 0);
     assert.doesNotMatch(worker.out, /^q-/m, 'a worker asked nothing');
@@ -177,6 +192,13 @@ test('secret post --from-sources copies from a SOPS store at the source repo\'s 
     write(file, 'planted: plain\n');
     const q = ask([{ name: 'NOTION_TOKEN', sink: 'file:config/dev.key', from: `repo:keystore:sops:secrets/keys.enc.yaml:${TOKEN_PATH}` }]).out.trim().split('\n').pop();
     assert.match(q, /^q-/);
+    // a key naming a group copies nothing of it
+    const g = ask([{ name: 'NOTION', sink: 'file:config/dev.key', from: 'repo:keystore:sops:secrets/keys.enc.yaml:["localhost:3000","notion"]' }]).out.trim().split('\n').pop();
+    const grp = copy(g, { SOPS_AGE_KEY: id });
+    assert.notEqual(grp.status, 0);
+    assert.match(grp.err, /holds a group at \["localhost:3000","notion"\]/);
+    assert.notEqual(fs.readFileSync(path.join(F.old, 'config/dev.key'), 'utf8').includes(VALUE), true);
+    assert.deepEqual(leaked(grp.out, grp.err), []);
     const r = copy(q, { SOPS_AGE_KEY: id });
     assert.equal(r.status, 0, r.err || r.out);
     assert.equal(fs.readFileSync(path.join(F.old, 'config/dev.key'), 'utf8'), VALUE);
@@ -216,6 +238,19 @@ test('a copy reads only the folder the question recorded, and the terminal needs
       assert.notEqual(r.status, 0);
       assert.match(r.stderr, /no terminal to confirm the copy on/);
     }
+    // what the question says changes after the page took its digest (its folder, then its key path):
+    // the page's digest no longer matches, so nothing is read
+    const logDir = path.join(F.old, 'docs/devteam/run/log');
+    const edit = (fn) => { for (const f of fs.readdirSync(logDir)) { const p = path.join(logDir, f); fs.writeFileSync(p, fs.readFileSync(p, 'utf8').split('\n').map((l) => { if (!l) return l; const o = JSON.parse(l); if (o.id !== q || !o.secrets) return l; fn(o.secrets[0]); return JSON.stringify(o); }).join('\n')); } };
+    const before = fs.readdirSync(logDir).map((f) => [f, fs.readFileSync(path.join(logDir, f))]);
+    for (const change of [(x) => { x.from_root = fs.realpathSync(b); }, (x) => { x.from = 'repo:keystore:rails-credentials:default:plain.key'; }]) {
+      edit(change);
+      const r = F.run(F.old, ['secret', 'post', q, '--from-sources', '--grant', grant], as());
+      assert.notEqual(r.status, 0);
+      assert.match(r.err, /not what the page showed/);
+      for (const [f, buf] of before) fs.writeFileSync(path.join(logDir, f), buf);
+    }
+    assert.equal(grantOf(q), grant, 'the log is as asked again');
     // the link now leads to another repo: refused, nothing read
     fs.unlinkSync(store);
     fs.symlinkSync(b, store);
@@ -224,4 +259,29 @@ test('a copy reads only the folder the question recorded, and the terminal needs
     assert.match(moved.err, /stores\/b now, not .*stores\/a as asked; nothing was read/);
     assert.notEqual(fs.readFileSync(path.join(F.old, 'config/dev.key'), 'utf8'), VALUE);
   } finally { F.done(); }
+});
+
+test('the dashboard copies through /api/secret only with the digest of what its card showed', async (t) => {
+  needRuby();
+  const { F, as, ask, grantOf, leaked } = setup('secret-from-api');
+  t.after(() => F.done());
+  const q = ask([{ name: 'NOTION_TOKEN', sink: 'file:config/dev.key', from: `repo:keystore:rails-credentials:default:${TOKEN_PATH}` }]).out.trim().split('\n').pop();
+  assert.match(q, /^q-/);
+  const port = await freePort();
+  const B = `http://127.0.0.1:${port}`;
+  const d = startDashboard(F.old, F.env(as()), ['--port', String(port)]);
+  t.after(() => d.stop());
+  await until(() => new RegExp(`dashboard on http://127\\.0\\.0\\.1:${port}\\b`).test(d.out()), 'the dashboard');
+  const post = (body) => fetch(`${B}/api/secret`, { method: 'POST', headers: { 'content-type': 'application/json', origin: B, 'sec-fetch-site': 'same-origin' }, body: JSON.stringify(body) });
+  let r = await post({ id: q, from_sources: true });
+  assert.equal(r.status, 400, 'no grant, no copy');
+  r = await post({ id: q, from_sources: true, grant: '0'.repeat(64) });
+  assert.equal(r.status, 400);
+  assert.match((await r.json()).error, /not what the page showed/);
+  r = await post({ id: q, from_sources: true, grant: grantOf(q) });
+  const body = await r.text();
+  assert.equal(r.status, 200, body);
+  assert.match(body, /is answered/);
+  assert.equal(fs.readFileSync(path.join(F.old, 'config/dev.key'), 'utf8'), VALUE);
+  assert.deepEqual(leaked(body, d.out()), []);
 });

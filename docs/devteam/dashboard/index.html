@@ -3466,7 +3466,8 @@ const sopsStore = (x) => x.sink_type === 'sops' ? ` data-sops-store="${esc(Strin
 function copyFrom(q) {
   const open = (q.secrets || []).filter((x) => x.from && !(q.secrets_posted || []).some((p) => p.name === x.name));
   if (!open.length) return '';
-  const repos = [...new Set(open.map((x) => x.from_repo || 'another repo'))];
+  // the folder each copy reads, not only the repo's name
+  const repos = [...new Set(open.map((x) => `${x.from_repo || 'another repo'}${x.from_root ? ` (${x.from_root})` : ''}`))];
   return `<button data-copy-secrets="${esc(q.id)}" data-copy-grant="${esc(q.from_grant || '')}" title="${esc(open.map((x) => `${x.name}: ${x.from_words || x.from} → ${x.to || x.sink}`).join('\n'))}">Copy from ${esc(repos.join(', '))}</button>`;
 }
 function secretsForm(q) {

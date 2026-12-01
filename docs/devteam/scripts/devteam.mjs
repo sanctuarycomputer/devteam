@@ -16470,7 +16470,8 @@ function parseSecretSource(from, { soft = false } = {}) {
   const i = rest.endsWith(']') ? rest.indexOf(':[') : rest.lastIndexOf(':');
   if (i < 1) fail(`from "${from}" is ${shape}`);
   const file = rest.slice(0, i);
-  if (path.isAbsolute(file) || /\s/.test(file) || file.split(/[\\/]/).some((seg) => seg === '..' || seg === '' || seg.startsWith('-'))) fail(`from "${from}": the file is a path inside that repo, relative, no .. and no segment starting with -`);
+  // plain characters only: nothing on the card can hide or reorder what it names (control, escape or bidi)
+  if (!/^[A-Za-z0-9_.@+\/-]{1,255}$/.test(file) || file.split('/').some((seg) => seg === '..' || seg === '.' || seg === '' || seg.startsWith('-'))) fail(`from "${from}": the file is a path inside that repo, relative, of letters, digits and _ . @ + - /, no .. and no segment starting with -`);
   return { repo: repoId, type, file, keys: keyPath(rest.slice(i + 1)) };
 }
 // The main checkout of a source repo, by id: a repo link of this project, then a project recorded on
@@ -16484,13 +16485,12 @@ function secretSourceRoot(repoId) {
     if (named.length > 1) throw new Error(`two projects on this machine are named ${repoId} (${named.join(', ')}); link the one you mean in settings links`);
     found.push(...named, path.join(os.homedir(), 'code', repoId));
   }
-  for (const at of found) {
-    if (!fs.existsSync(at)) continue;
-    const common = commonOf(at);
-    if (!common) continue;
-    const root = realPath(path.dirname(common));
-    if (root === realPath(mainRoot)) throw new Error(`${repoId} is this repo: its own store needs no copy; read the credential where it is`);
-    return root;
+  const roots = [...new Set(found.filter((at) => fs.existsSync(at)).map((at) => commonOf(at)).filter(Boolean).map((c) => realPath(path.dirname(c))))];
+  // a record and ~/code/<id> that lead to different repos: never a silent pick
+  if (roots.length > 1) throw new Error(`${repoId} names more than one repo on this machine (${roots.join(', ')}); link the one you mean in settings links`);
+  if (roots.length) {
+    if (roots[0] === realPath(mainRoot)) throw new Error(`${repoId} is this repo: its own store needs no copy; read the credential where it is`);
+    return roots[0];
   }
   throw new Error(`no repo ${repoId} on this machine (not a repo link, a project machine status knows, nor ~/code/${repoId})`);
 }
@@ -16506,13 +16506,16 @@ function sourceWords(x) {
 // store, key path, sink). The dashboard's click and the terminal's yes carry it; a copy whose
 // question no longer says the same is refused.
 const copyGrant = (open) => crypto.createHash('sha256').update(JSON.stringify(open.filter((x) => x.from !== undefined).map((x) => [x.name, x.from, x.from_root ?? null, sourceWords(x), x.sink, sinkWords(x.sink)]))).digest('hex');
-// A source repo's tools run with what they need to start and nothing of the owner's other secrets
-// (cloud, gh or age keys): the language managers' and bundler's own settings, the locale and the home.
+// A source repo's tools run with the environment variables they need to start and find the ruby the
+// repo pins, by exact name: never a prefix, which would let a token through (BUNDLE_<HOST>,
+// MISE_GITHUB_TOKEN, GEM_HOST_API_KEY). HOME is passed, so files under it stay readable to that code.
+const SOURCE_TOOL_ENV = ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TMPDIR', 'TERM', 'TZ',
+  'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME',
+  'MISE_DATA_DIR', 'MISE_CONFIG_DIR', 'MISE_CACHE_DIR', 'MISE_STATE_DIR', 'RBENV_ROOT', 'ASDF_DIR', 'ASDF_DATA_DIR',
+  'GEM_HOME', 'GEM_PATH', 'BUNDLE_PATH', 'BUNDLE_APP_CONFIG', 'BUNDLE_USER_HOME', 'BUNDLE_WITHOUT', 'BUNDLE_DEPLOYMENT'];
 function sourceToolEnv(extra = []) {
-  const keep = (k) => ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TMPDIR', 'TERM', 'TZ', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', ...extra].includes(k) || /^(MISE|RBENV|ASDF|RUBY|GEM|BUNDLE)_/.test(k);
-  const env = Object.fromEntries(Object.entries(ownerProcessEnv()).filter(([k]) => keep(k)));
-  for (const k of ['BUNDLE_GEMFILE', 'RUBYOPT', 'RUBYLIB']) delete env[k];
-  return env;
+  const keep = new Set([...SOURCE_TOOL_ENV, ...extra]);
+  return Object.fromEntries(Object.entries(ownerProcessEnv()).filter(([k]) => keep.has(k)));
 }
 // The source store's file in its repo, for ask to check it is there (never opened).
 const sourceStoreFile = (s) => (s.type === 'sops' ? s.file : s.env === 'default' ? 'config/credentials.yml.enc' : `config/credentials/${s.env}.yml.enc`);
@@ -16536,11 +16539,12 @@ function readSecretSource(x) {
     if (!fs.existsSync(path.join(root, keyFile))) throw new Error(`${s.repo} has no ${keyFile}, so its ${s.env} credentials can't be opened here`);
     if (!fs.existsSync(path.join(root, 'bin', 'rails'))) throw new Error(`${s.repo} has no bin/rails`);
     // Rails 7.1 and later open config/credentials/<Rails.env>.yml.enc when there is one, even with no
-    // --environment: for default, run as an environment that has no file of its own
+    // --environment: for default, name an environment that has no file of its own, development or
+    // test (which boot with the least), production only when both have one
     if (s.env === 'default') {
-      const plain = ['development', 'production', 'test'].find((e) => !fs.existsSync(path.join(root, `config/credentials/${e}.yml.enc`)));
-      if (!plain) throw new Error(`${s.repo} has credentials for development, production and test, so its default ones can't be told apart: name the environment`);
-      if (plain !== 'development') env.RAILS_ENV = plain;
+      const plain = ['development', 'test', 'production'].find((e) => !fs.existsSync(path.join(root, `config/credentials/${e}.yml.enc`)));
+      if (!plain) throw new Error(`${s.repo} has credentials for development, test and production, so its default ones can't be told apart: name the environment`);
+      env.RAILS_ENV = plain;
     }
     const show = spawnSync(path.join(root, 'bin', 'rails'), ['credentials:show', ...(s.env === 'default' ? [] : ['--environment', s.env])], { cwd: root, env, encoding: 'utf8', timeout: 120000, killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024 });
     if (show.status !== 0) throw new Error(`${s.repo}'s bin/rails credentials:show failed (${show.error?.code ?? `exit ${show.status}`})`);
@@ -16557,13 +16561,19 @@ function readSecretSource(x) {
   if (blob.status !== 0) throw new Error(`${s.repo} has no ${s.file} at its HEAD`);
   const { dir, config } = sopsPrivateDir();
   try {
-    const copy = path.join(dir, path.basename(s.file));
+    // in a folder of its own, so no store name can stand in for the private config beside it
+    fs.mkdirSync(path.join(dir, 'store'), { mode: 0o700 });
+    const copy = path.join(dir, 'store', path.basename(s.file));
     fs.writeFileSync(copy, blob.stdout, { mode: 0o600 });
-    const r = spawnSync('sops', ['--config', config, '-d', '--extract', s.keys.map((k) => `[${JSON.stringify(k)}]`).join(''), copy], { cwd: dir, encoding: 'utf8', env: sourceToolEnv(['SOPS_AGE_KEY', 'SOPS_AGE_KEY_FILE', 'SOPS_AGE_KEY_CMD', 'SOPS_AGE_SSH_PRIVATE_KEY_FILE']), timeout: 60000, killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024 });
-    if (r.status !== 0) throw new Error(`sops could not read ${keyPathWords(s.keys)} from ${s.repo}'s ${s.file} (${r.error?.code ?? `exit ${r.status}`}): is the key there, and the store's age key in your environment or ~/.config/sops/age/?`);
-    const v = r.stdout.replace(/\r?\n$/, '');
-    if (!v) throw new Error(`${keyPathWords(s.keys)} in ${s.repo}'s ${s.file} is empty`);
-    return Buffer.from(v, 'utf8');
+    // the whole store as JSON, and the one key dug out here: a key naming a group is refused, as in Rails
+    const r = spawnSync('sops', ['--config', config, '-d', '--output-type', 'json', copy], { cwd: dir, encoding: 'utf8', env: sourceToolEnv(['SOPS_AGE_KEY', 'SOPS_AGE_KEY_FILE', 'SOPS_AGE_KEY_CMD', 'SOPS_AGE_SSH_PRIVATE_KEY_FILE']), timeout: 60000, killSignal: 'SIGKILL', maxBuffer: 16 * 1024 * 1024 });
+    if (r.status !== 0) throw new Error(`sops could not open ${s.repo}'s ${s.file} (${r.error?.code ?? `exit ${r.status}`}): is the store's age key in your environment or ~/.config/sops/age/?`);
+    let v;
+    try { v = s.keys.reduce((o, k) => (o !== null && typeof o === 'object' && !Array.isArray(o) && Object.hasOwn(o, k) ? o[k] : undefined), JSON.parse(r.stdout)); } catch { throw new Error(`${s.repo}'s ${s.file} did not decrypt to a document`); }
+    if (v === undefined || v === null) throw new Error(`${s.repo}'s ${s.file} has no ${keyPathWords(s.keys)}`);
+    if (typeof v === 'object') throw new Error(`${s.repo}'s ${s.file} holds a group at ${keyPathWords(s.keys)}, not one value; name a key inside it`);
+    if (String(v) === '') throw new Error(`${keyPathWords(s.keys)} in ${s.repo}'s ${s.file} is empty`);
+    return Buffer.from(String(v), 'utf8');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 // Every form a value might take in a tool's output, longest first, so none survives in what we print.
@@ -16911,8 +16921,9 @@ function readHidden(prompt) {
     bytes.fill(0);
   }
 }
-// The terminal's grant: each copy's source and sink printed on the owner's terminal, and their typed
-// yes read from it. Never from stdin, so nothing can pipe the yes in.
+// The terminal's grant: each copy's source and sink printed on the owner's terminal, and a typed yes
+// read from it (not stdin), so the owner sees what is read. Like the click, it records the grant as
+// the owner's; it is no proof a person typed it (a pty can, and --grant skips it).
 function confirmCopies(id, named) {
   let fd;
   try { fd = fs.openSync('/dev/tty', 'r+'); } catch { die(`${id}: no terminal to confirm the copy on; press Copy from on the dashboard, or run this in your own terminal`); }
