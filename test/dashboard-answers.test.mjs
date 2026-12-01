@@ -10,6 +10,29 @@ import path from 'node:path';
 import { PORTS, bareProject, dashboardOnFreePort } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 
+// kit-713: a card is hidden until its row is pressed. Open it from the feed (Back from another card first, the Resolved
+// filter first for an answered one), pressing the row once it is at rest.
+async function showCard(p, soon, key, el, filter) {
+  const shown = `(() => { const c = document.getElementById('${el}'); return !!c && !c.hidden && c.getClientRects().length > 0; })()`;
+  if (await p.ev(shown)) return;
+  for (let i = 0; i < 3 && await p.ev("!!document.querySelector('#th-pane [data-tl-back]')"); i++) {
+    await p.click('#th-pane [data-tl-back]');
+    await p.ev('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))');
+  }
+  if (filter) {
+    const f = `#th-pane .seg [data-thf="${filter}"]`;
+    await soon(`!!document.querySelector('${f}')`, `the filter's ${filter}`);
+    if (await p.ev(`document.querySelector('${f}').getAttribute('aria-pressed') !== 'true'`)) await p.click(f);
+    await soon(`document.querySelector('${f}').getAttribute('aria-pressed') === 'true'`, `the filter on ${filter}`);
+  }
+  const row = `#tl-list [data-feed="${key}"]`;
+  await soon(`!document.getElementById('tl-list').hidden && !!document.querySelector('${row}')`, `the row ${key}`);
+  await p.ev(`document.querySelector('${row}').scrollIntoView({ block: 'center' }); void 0`);
+  await soon(`(() => { const e = document.querySelector('${row}'); if (!e) return false; const r = e.getBoundingClientRect(), k = [r.left, r.top, r.width, r.height].join(); const was = window.__rowAt; window.__rowAt = k; return was === k; })()`, `the row ${key} at rest`);
+  await p.click(row);
+  await soon(shown, `${key}: its card shown`);
+}
+
 const REASON = 'the mock <b>moved</b>';
 const MOVED_TITLE = 'The moving mock';
 
@@ -82,6 +105,7 @@ test('answers: a refusal stays on its card, and a moved link disables Answer', {
   await soon("document.body.classList.contains('threads-open') && getComputedStyle(document.getElementById('threads')).transform === 'none'", 'the panel on Inbox, at rest');
 
   await t.test('refused: the reason stays on the card across redraws, with the pick and the note, until dismissed', async () => {
+    await showCard(p, soon, `q:${Q1}`, `q-${Q1}`);
     await p.click(`#questions [data-qcard="${Q1}"] input[data-pick][value="No"]`);
     await p.click(`#questions [data-qcard="${Q1}"] textarea[data-q]`);
     await soon(`document.activeElement === ${card(Q1)}?.querySelector('textarea[data-q]')`, 'the note focused');
@@ -100,6 +124,9 @@ test('answers: a refusal stays on its card, and a moved link disables Answer', {
     assert.match(await p.ev(refusedLine(Q1)), re, 'still there after three polls');
     assert.equal(await p.ev(`${card(Q1)}.querySelector('input[data-pick][value="No"]').checked`), true, 'the pick still chosen');
     assert.equal(await p.ev(`${card(Q1)}.querySelector('textarea[data-q]').value`), 'not this week', 'the note still in its box');
+    // (kit-713: the card is open in the panel; press its button once it is at rest)
+    const dis = `#questions [data-qcard="${Q1}"] [data-dismiss-refused]`;
+    await soon(`(() => { const e = document.querySelector('${dis}'); if (!e) return false; const r = e.getBoundingClientRect(), k = [r.left, r.top, r.width, r.height].join(); const was = window.__disAt; window.__disAt = k; return was === k; })()`, 'Dismiss at rest');
     await p.click(`#questions [data-qcard="${Q1}"] [data-dismiss-refused]`);
     await soon(`document.querySelectorAll('[data-qcard="${Q1}"] [data-refused]').length === 0`, 'dismissed, on every copy');
     await polls(2);
@@ -113,6 +140,7 @@ test('answers: a refusal stays on its card, and a moved link disables Answer', {
     assert.equal(await p.ev(`${line}.textContent.trim()`), `${MOVED_TITLE} changed since this was asked; the supervisor will ask again`);
     assert.equal(await p.ev(`${card(Q2)}.querySelector('[data-answer]').disabled`), true, 'Answer disabled');
     assert.equal(await p.ev(`${card(Q1)}.querySelector('[data-answer]').disabled`), false, 'the other card\'s Answer is live');
+    await showCard(p, soon, `q:${Q2}`, `q-${Q2}`);
     await p.click(`#questions [data-qcard="${Q2}"] textarea[data-q]`);
     await soon(`document.activeElement === ${card(Q2)}?.querySelector('textarea[data-q]')`, 'the note focused');
     await p.type('later');
