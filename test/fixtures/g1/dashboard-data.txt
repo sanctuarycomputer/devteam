@@ -1608,7 +1608,7 @@ exit 0
       },
       {
         "id": "low-confidence",
-        "means": "on a call that isn't the supervisor's own (a ladder class below rung 3), it isn't sure enough of its recommendation (under 0.7); on its own call it decides and says how sure it is"
+        "means": "on a call that isn't the supervisor's own (a ladder class below rung 3, an owner_only class, a call in no class), it isn't sure enough of its recommendation (under 0.7); on its own call it decides and says how sure it is"
       },
       {
         "id": "goals-conflict",
