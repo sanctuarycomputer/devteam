@@ -196,11 +196,11 @@ test('a goal approval from the phone', { skip: canDrive ? false : 'needs Chrome 
 
   await t.test('a stale pick is refused on the page, and nothing is posted', async () => {
     let said = null;
-    // the click and the read in one still step: no read redraws the card's error line between them
-    await still(async () => { said = await p.ev(`(() => { picks['${GR.q}'] = 'Yes'; window.__posts = []; ${card(GR.q)}.querySelector('[data-answer]').click(); return document.getElementById('e-${GR.q}').textContent; })()`); });
+    // the click and the read in one still step: no read redraws the card's error line between them. kit-715: the press
+    // sends the card's checked radio, not picks, so the stale pick is a checked radio with the old value (put back after)
+    await still(async () => { said = await p.ev(`(() => { const r = ${card(GR.q)}.querySelector('input[data-pick]'), was = [r.value, r.checked]; r.value = 'Yes'; r.checked = true; window.__posts = []; ${card(GR.q)}.querySelector('[data-answer]').click(); [r.value, r.checked] = was; return document.getElementById('e-${GR.q}').textContent; })()`); });
     assert.equal(said, 'Choose Approve, Refine or Let go.');
     assert.deepEqual(JSON.parse(await p.ev('JSON.stringify(window.__posts)')), [], 'nothing posted');
-    await p.ev(`delete picks['${GR.q}']; void 0`);
   });
 
   await t.test('refused, said plainly, and pressed again: recorded once', async () => {

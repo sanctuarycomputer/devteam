@@ -321,7 +321,8 @@ test('history', { skip: SKIP, timeout: 600000 }, async (t) => {
 
   // 2e: an open question's link on Goals: the question's side peek with its card (kit-766), one new entry;
   // Back returns to Goals
-  const onInbox = (page) => until(async () => JSON.stringify(await shown()) === JSON.stringify([page]) && await p.ev(`location.hash === ${JSON.stringify(`#${page}?th=inbox`)} && document.body.classList.contains('threads-open') && document.querySelector('#th-tabs [role="tab"][data-tab="inbox"]')?.getAttribute('aria-selected') === 'true' && !document.getElementById('th-inbox').hidden && getComputedStyle(document.getElementById('threads')).transform === 'none'`), `${page} with the panel on Inbox, at rest`);
+  // (kit-715: i, a question's view open in the Inbox tab, in the head)
+  const onInbox = (page, i = null) => until(async () => JSON.stringify(await shown()) === JSON.stringify([page]) && await p.ev(`location.hash === ${JSON.stringify(`#${page}?th=inbox${i ? `&i=${i}` : ''}`)} && document.body.classList.contains('threads-open') && document.querySelector('#th-tabs [role="tab"][data-tab="inbox"]')?.getAttribute('aria-selected') === 'true' && !document.getElementById('th-inbox').hidden && getComputedStyle(document.getElementById('threads')).transform === 'none'`), `${page} with the panel on Inbox, at rest`);
   await go('#goals');
   await onPage('goals');
   n = await len();
@@ -348,7 +349,8 @@ test('history', { skip: SKIP, timeout: 600000 }, async (t) => {
   await until(() => p.ev("!!document.querySelector('#review-view [data-rv-close]')"), 'the review\'s close button');
   const nRv = await len();
   await p.click('#review-view [data-rv-close]');
-  await onInbox('overview');
+  // (kit-715: the review question's view, opened from its row, is the entry Back returns to)
+  await onInbox('overview', ids.review);
   assert.equal(await p.ev("document.querySelector('#review-view').hidden"), true);
   assert.equal(await len(), nRv, '× closes the review by Back: no entry added');
   await load(`#review/${ids.review}`);
