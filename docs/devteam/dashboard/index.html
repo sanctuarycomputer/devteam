@@ -12525,8 +12525,9 @@ function feedRows(f) {
   const qs = d?.questions || [];
   // a question asked in an open thread shows there (D6); its thread resolved, it has a row of its own
   const shown = qs.filter((q) => !(q.thread && open.has(q.thread)));
-  // a thread about an open question is that question's chat, reached from the question
-  const chats = new Set(qs.map((q) => `question:${q.id}`));
+  // a thread about an open question with a row is that question's chat, reached from the question (one asked in an
+  // open thread has no row, so its chat keeps its own)
+  const chats = new Set(shown.map((q) => `question:${q.id}`));
   const ts = threads.filter((t) => t.status === 'open' && !(t.subject?.kind === 'item' && chats.has(t.subject.ref)));
   const mine = (t) => feedAsks(t).length > 0 || tState(t) === 'ready' || tState(t) === 'you';
   const byAct = (a, b) => b.activity_at.localeCompare(a.activity_at);
@@ -12609,7 +12610,8 @@ function feedOpen(el, { row = null, title = null } = {}) {
   const card = document.getElementById(el);
   if (!card) return;
   const body = $('th-body');
-  if (row) FEED.back = { filter: TH.th, scroll: body?.scrollTop ?? 0, key: row };
+  // (a road, with no row: no place to return to, and none left from an earlier row)
+  FEED.back = row ? { filter: TH.th, scroll: body?.scrollTop ?? 0, key: row } : null;
   FEED.open = el;
   FEED.th = TH.th;
   FEED.title = title || card.querySelector('h4, h3')?.textContent.trim() || card.querySelector('a, b')?.textContent.trim() || '';

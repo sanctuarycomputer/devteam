@@ -31,9 +31,13 @@ const soonIn = (p, ms = 30000) => async (expr, what) => {
 //   L   a lesson sent to the owner; Lk one the owner kept
 //   Ta  a thread the supervisor asked qT in (qT has no row of its own; Ta says "Asks you (1 of 1): …")
 //   Tq  a thread on qA (qA's chat: no row of its own)
+//   Tc  a thread on qT, asked in Ta (qT has no row, so its chat has one, waiting; once Ta is resolved qT has a row and
+//       Tc none)
 //   Ty  the supervisor spoke last: the owner's move ("Supervisor: …")
 //   Tr  the supervisor proposed an outcome (a proposal: the resolve side)
-//   Tw  the owner spoke last, on goal G (its chip): waiting on the supervisor, which the page is told is responding
+//   Tw  the owner spoke last, on goal G (its chip): waiting on the supervisor, which the page is told is responding; the
+//       newest activity of all (made last), so activity order alone would put it first: only the
+//       owner's-move group puts it after Ta, Ty and Tr
 //   Td  resolved; ans answered Yes; dft defaulted to 8080 (Overrule)
 // A question's default deadline moved to ms from now, in the log as pastDeadline (lib/kit.mjs) moves it to the past.
 function deadlineIn(root, qid, ms) {
@@ -69,7 +73,6 @@ function feedFixture(root, env) {
   const thread = (text, subject) => own(['thread', 'new', text, ...(subject ? ['--subject', JSON.stringify(subject)] : [])]);
   const Td = thread('An old idea');
   own(['thread', 'resolve', Td, '--outcome', 'Dropped it']);
-  const Tw = thread('Check the receipts', { kind: 'item', ref: `goal:${G}` });
   const Tr = thread('Rename the button');
   dt(['thread', 'reply', Tr, 'Renamed it to Pay.']);
   dt(['thread', 'ready', Tr, '--outcome', 'The button reads Pay']);
@@ -78,7 +81,9 @@ function feedFixture(root, env) {
   const Tq = thread('About the processor', { kind: 'item', ref: `question:${qA}` });
   const Ta = thread('Plan the EU launch');
   const qT = dt(['thread', 'ask', Ta, '--question', 'Narrow the launch to EU orders?', '--choices', '[{"label":"Yes"},{"label":"No"}]', '--goal', G, '--stake', '1', '--urgency', '1']);
-  return { G, qA, qD, qT, L, Lk, Ta, Tq, Ty, Tr, Tw, Td, ans, dft, own };
+  const Tc = thread('About the EU orders', { kind: 'item', ref: `question:${qT}` });
+  const Tw = thread('Check the receipts', { kind: 'item', ref: `goal:${G}` });
+  return { G, qA, qD, qT, L, Lk, Ta, Tq, Tc, Ty, Tr, Tw, Td, ans, dft, own };
 }
 
 // The page's script first: the 10 s poll every 300 ms; every POST kept (url, body) in window.__posts; every
@@ -157,7 +162,7 @@ const pick = async ({ p, soon }, f) => {
 const settle = async ({ p, soon }, what) => {
   for (let prev = null; ;) {
     // after the page's data and its first threads read (TL.have: the read's number) are in: the fixture's threads drawn
-    const now = await soon(`(() => !!DATA && TL.have > 0 && TL.threads.length >= 6 ? JSON.stringify(${KEYS}) : null)()`, what);
+    const now = await soon(`(() => !!DATA && TL.have > 0 && TL.threads.length >= 7 ? JSON.stringify(${KEYS}) : null)()`, what);
     if (now === prev) return;
     prev = now;
     await new Promise((r) => setTimeout(r, 400));
@@ -165,6 +170,8 @@ const settle = async ({ p, soon }, what) => {
 };
 
 const SKIP = canDrive ? false : 'needs Chrome and a Node with WebSocket';
+// an element whose box is the same on two reads in a row (at rest, for a press)
+const STEADY = (sel) => `(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e || !e.getClientRects().length) return false; const r = e.getBoundingClientRect(), k = [r.left, r.top, r.width, r.height].join(); const was = (window.__steady ||= {})[${JSON.stringify(sel)}]; window.__steady[${JSON.stringify(sel)}] = k; return was === k; })()`;
 
 test('inbox feed: All lists questions in rank, the lesson, the owner\'s-move and proposal threads, then the waiting one', { skip: SKIP, timeout: 240000 }, async (t) => {
   const P = await open(t);
@@ -175,7 +182,9 @@ test('inbox feed: All lists questions in rank, the lesson, the owner\'s-move and
   // the owner's-move and proposal threads by latest activity, as the page has them
   const act = await p.ev(`Object.fromEntries(TL.threads.map((x) => [x.id, x.activity_at]))`);
   const byAct = (ids) => [...ids].sort((a, b) => act[b].localeCompare(act[a]));
-  const want = [...rank.map((q) => `q:${q}`), `lesson:${fx.L}`, ...byAct([fx.Ta, fx.Ty, fx.Tr]).map((x) => `thread:${x}`), `thread:${fx.Tw}`];
+  // fixture: Tw is the newest by activity, so the order below holds only with the owner's-move group first
+  assert.deepEqual(byAct([fx.Ta, fx.Ty, fx.Tr, fx.Tw])[0], fx.Tw, 'fixture: the waiting thread Tw has the newest activity');
+  const want = [...rank.map((q) => `q:${q}`), `lesson:${fx.L}`, ...byAct([fx.Ta, fx.Ty, fx.Tr]).map((x) => `thread:${x}`), ...byAct([fx.Tw, fx.Tc]).map((x) => `thread:${x}`)];
   assert.deepEqual(await p.ev(KEYS), want, 'All: questions in rank, lesson, your move and proposals, then waiting; no row for qT or Tq');
   // no group headers: the feed holds rows only
   assert.deepEqual(await p.ev("[...document.querySelectorAll('#tl-list > *')].filter((e) => !e.matches('li') || !e.querySelector(':scope > .th-row')).map((e) => e.outerHTML.slice(0, 80))"), [], 'nothing in the feed but rows');
@@ -211,6 +220,7 @@ test('inbox feed: a question asked in a thread, and a thread on a question, have
   const keys = await p.ev(KEYS);
   assert.equal(keys.includes(`q:${fx.qT}`), false, 'qT, asked in the open thread Ta, has no row');
   assert.equal(keys.includes(`thread:${fx.Tq}`), false, "Tq, qA's chat, has no row");
+  assert.equal(keys.includes(`thread:${fx.Tc}`), true, "Tc, the chat of qT (which has no row), has its own row");
   // the terminal's ask card above the feed, both shown
   const at = await p.ev(`(() => { const a = document.querySelector('#ask-inbox .card, #ask-inbox > *'), f = document.querySelector('#tl-list'); const seen = ${SEEN}; return a && f && seen(a) && seen(f) ? { ask: a.getBoundingClientRect().bottom, feed: f.getBoundingClientRect().top } : null; })()`);
   assert.ok(at && at.ask <= at.feed + 1, `the ask card above the feed: ${JSON.stringify(at)}`);
@@ -218,6 +228,7 @@ test('inbox feed: a question asked in a thread, and a thread on a question, have
   fx.own(['thread', 'resolve', fx.Ta, '--outcome', 'Planned it']);
   await soon(`${KEYS}.includes('q:${fx.qT}')`, 'qT has its own row once Ta is resolved');
   assert.equal((await p.ev(KEYS)).includes(`thread:${fx.Ta}`), false, 'Ta left the open feed');
+  assert.equal((await p.ev(KEYS)).includes(`thread:${fx.Tc}`), false, 'Tc, now the chat of a question with a row, has none');
 });
 
 test('inbox filter: Questions, Threads and Resolved list only their kind; Resolved newest first; no Answered list', { skip: SKIP, timeout: 240000 }, async (t) => {
@@ -237,6 +248,8 @@ test('inbox filter: Questions, Threads and Resolved list only their kind; Resolv
   assert.deepEqual(await p.ev(KEYS), all.filter((k) => k.startsWith('thread:')), 'Threads: the thread rows only');
   await pick(P, 'resolved');
   await settle(P, 'Resolved steady');
+  // the filter's count is its rows': the answered, defaulted, kept and resolved four (a resolved thread alone is one)
+  assert.equal(await p.ev(`document.querySelector('#th-pane [data-thf="resolved"] .n')?.textContent`), '4', 'Resolved counts its 4 rows');
   const rows = await p.ev(ROWS);
   const keys = rows.map((r) => r.key);
   assert.deepEqual([...keys].sort(), [`answered:${fx.ans}`, `answered:${fx.dft}`, `kept:${fx.Lk}`, `thread:${fx.Td}`].sort(), 'Resolved: the answered and defaulted questions, the kept lesson, the resolved thread');
@@ -314,4 +327,24 @@ test('inbox open: a question\'s own thread opens beside its card; a road to a qu
   await p.ev(`inboxGo({ scrollTo: '#q-${fx.qT}' }); void 0`);
   await soon(`TH.t === ${JSON.stringify(fx.Ta)} && TL.open === ${JSON.stringify(fx.Ta)}`, 'the road to qT opened Ta');
   assert.equal(await p.ev(`(${SEEN})(document.getElementById('q-${fx.qT}'))`), false, "qT has no card of its own shown");
+  // a road after a row: qA's row pressed at a scroll, then a road to qD's card, then Back. The feed comes back without
+  // qA's place (not its scroll): a road keeps no Back place, and leaves none from the row before it
+  await P.size(1440, 420);
+  await p.ev(`location.hash = '#overview?th=inbox'; void 0`);
+  await soon(`TL.open === null && (${SEEN})(document.querySelector('#tl-list [data-feed="q:${fx.qA}"]'))`, 'the feed again');
+  await settle(P, 'the feed steady');
+  const at = await p.ev(`(() => { const b = document.getElementById('th-body'), r = document.querySelector('#tl-list [data-feed="q:${fx.qA}"]');
+    const top = r.getBoundingClientRect().top - b.getBoundingClientRect().top + b.scrollTop; b.scrollTop = Math.max(30, top - 60);
+    const x = r.getBoundingClientRect(); return { scroll: b.scrollTop, x: x.left + x.width / 2, y: x.top + Math.min(12, x.height / 2) }; })()`);
+  assert.ok(at.scroll >= 30, `the feed scrolled (${at.scroll} px) before qA's row`);
+  await p.clickAt(at.x, at.y);
+  await soon(`(${SEEN})(document.getElementById('q-${fx.qA}'))`, "qA's card, from its row");
+  await p.ev(`inboxGo({ scrollTo: '#q-${fx.qD}' }); void 0`);
+  await soon(`(${SEEN})(document.getElementById('q-${fx.qD}')) && !(${SEEN})(document.getElementById('q-${fx.qA}'))`, "the road to qD: its card alone");
+  await soon(STEADY('#th-pane [data-tl-back]'), 'Back at rest');
+  await p.click('#th-pane [data-tl-back]');
+  await soon(`(${SEEN})(document.querySelector('#tl-list'))`, 'Back from the road: the feed');
+  await p.ev('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))');
+  const back = await p.ev("document.getElementById('th-body').scrollTop");
+  assert.ok(Math.abs(back - at.scroll) > 1, `Back from the road keeps no place of qA's row: the scroll ${back}, not qA's ${at.scroll}`);
 });

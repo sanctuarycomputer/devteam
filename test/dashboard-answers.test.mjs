@@ -49,7 +49,19 @@ const initScript = (moved) => `(() => {
     links: [{ name: 'moving', artifact: 'moving', title: ${JSON.stringify(MOVED_TITLE)}, sha256: 'a'.repeat(64), at: 'main', href: '#artifact/main/moving', changed: true }] }) });
   const real = window.fetch;
   const stub = async (u, o) => {
-    if (String(u).startsWith('/api/answer') && o?.method === 'POST') return new Response(JSON.stringify({ error: ${JSON.stringify(REASON)} }), { status: 409, headers: { 'content-type': 'application/json' } });
+    if (String(u).startsWith('/api/answer') && o?.method === 'POST') {
+      // (kit-713) the refusal's body held until the answered card has left the feed, at most 10 s: the response itself
+      // ends the send's hold on the page's draw, and a poll's draw before the page reads the body draws the card as
+      // answered; held, that draw happens every run, then the refusal brings the card back. Whether it left is recorded
+      const id = JSON.parse(o.body).id, gone = () => typeof FEED === 'object' && FEED.open === null && !document.getElementById('q-' + id);
+      const body = new ReadableStream({ async start(c) {
+        for (let i = 0; i < 200 && !gone(); i++) await new Promise((r) => setTimeout(r, 50));
+        (window.__left ||= {})[id] = gone();
+        c.enqueue(new TextEncoder().encode(JSON.stringify({ error: ${JSON.stringify(REASON)} })));
+        c.close();
+      } });
+      return new Response(body, { status: 409, headers: { 'content-type': 'application/json' } });
+    }
     const r = await real(u, o);
     if (String(u).startsWith('/api/data') && window.__rewrite && r.ok) return new Response(JSON.stringify(window.__rewrite(await r.json())), { status: r.status, statusText: r.statusText, headers: r.headers });
     return r;
@@ -113,6 +125,7 @@ test('answers: a refusal stays on its card, and a moved link disables Answer', {
     await soon(`${card(Q1)}?.querySelector('textarea[data-q]')?.value === 'not this week'`, 'the note typed');
     await p.click(`#questions [data-qcard="${Q1}"] [data-answer]`);
     await soon(`window.__posts.some((x) => x.url === '/api/answer' && JSON.parse(x.body).id === ${JSON.stringify(Q1)})`, 'the answer posted (and recorded)');
+    assert.equal(await soon(`window.__left?.[${JSON.stringify(Q1)}] !== undefined`, 'the refusal released') && await p.ev(`window.__left[${JSON.stringify(Q1)}]`), true, 'the card left the feed while its answer posted');
     const re = /^Not saved: the mock <b>moved<\/b>/;
     assert.match(await soon(refusedLine(Q1), 'the refusal, on the card'), re);
     // (kit-713: the card left while its answer posted; refused, it is open again, Back in the pane)
