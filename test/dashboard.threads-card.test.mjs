@@ -8,6 +8,29 @@ import { dashboardOnFreePort, until, threadsFixture } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 import { soonIn, POLL_FAST } from './lib/dashboard-page.mjs';
 
+
+// kit-713: a card is hidden until its row is pressed. Open it from the feed (Back from another card first, the Resolved
+// filter first for an answered one), pressing the row once it is at rest.
+async function showCard(p, soon, key, el, filter) {
+  const shown = `(() => { const c = document.getElementById('${el}'); return !!c && !c.hidden && c.getClientRects().length > 0; })()`;
+  if (await p.ev(shown)) return;
+  for (let i = 0; i < 3 && await p.ev("!!document.querySelector('#th-pane [data-tl-back]')"); i++) {
+    await p.click('#th-pane [data-tl-back]');
+    await p.ev('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))');
+  }
+  if (filter) {
+    const f = `#th-pane .seg [data-thf="${filter}"]`;
+    await soon(`!!document.querySelector('${f}')`, `the filter's ${filter}`);
+    if (await p.ev(`document.querySelector('${f}').getAttribute('aria-pressed') !== 'true'`)) await p.click(f);
+    await soon(`document.querySelector('${f}').getAttribute('aria-pressed') === 'true'`, `the filter on ${filter}`);
+  }
+  const row = `#tl-list [data-feed="${key}"]`;
+  await soon(`!document.getElementById('tl-list').hidden && !!document.querySelector('${row}')`, `the row ${key}`);
+  await p.ev(`document.querySelector('${row}').scrollIntoView({ block: 'center' }); void 0`);
+  await soon(`(() => { const e = document.querySelector('${row}'); if (!e) return false; const r = e.getBoundingClientRect(), k = [r.left, r.top, r.width, r.height].join(); const was = window.__rowAt; window.__rowAt = k; return was === k; })()`, `the row ${key} at rest`);
+  await p.click(row);
+  await soon(shown, `${key}: its card shown`);
+}
 // The threads page's setup, the one test's own before it was cut in parts (base :3177-3238: a fixture,
 // a dashboard, a Chrome page under POLL_FAST at #goals, and the steps its subtests share), for each
 // part; a part then builds the rest of the state its subtests read, through the kit's commands.
@@ -101,6 +124,7 @@ test("threads on the dashboard page: Shift and point, the card, the pins and the
     // the field is in the Inbox (the panel's Inbox tab, kit-100)
     await p.ev(`location.hash = '#inbox'`);
     await soon(`document.body.classList.contains('threads-open') && getComputedStyle(document.getElementById('threads')).transform === 'none' && !document.getElementById('th-inbox').hidden`, 'the Inbox in the panel, at rest');
+    await showCard(p, soon, `q:${Q0}`, `q-${Q0}`);
     await click(box);
     await p.hold('Shift', true);
     await p.key('A', 8);

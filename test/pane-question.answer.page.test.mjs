@@ -28,19 +28,19 @@ test("the dashboard page: the card at the top of the Inbox and in the dock, the 
   await new Promise((w) => setTimeout(w, 300));
   assert.equal(pane.typed(), '', 'a click in that second answers nothing');
   await soon(`!!document.querySelector('#ask-inbox [data-ask-option]:not([disabled])')`, 'its buttons live');
-  const card = await p.ev(`(() => { const c = document.querySelector('#ask-inbox .ask'); const r = c.getBoundingClientRect(); return { text: c.innerText, imgs: c.querySelectorAll('img').length, pwned: window.__pwned === 1, left: r.left, right: r.right, vw: innerWidth, page: document.documentElement.scrollWidth, buttons: [...c.querySelectorAll('[data-ask-option]')].map((b) => b.innerText.trim()), first: !c.parentElement.previousElementSibling && c.parentElement.nextElementSibling?.id === 'questions' }; })()`);
+  const card = await p.ev(`(() => { const c = document.querySelector('#ask-inbox .ask'); const r = c.getBoundingClientRect(); return { text: c.innerText, imgs: c.querySelectorAll('img').length, pwned: window.__pwned === 1, left: r.left, right: r.right, vw: innerWidth, page: document.documentElement.scrollWidth, buttons: [...c.querySelectorAll('[data-ask-option]')].map((b) => b.innerText.trim()), first: !c.parentElement.previousElementSibling && c.parentElement.nextElementSibling?.id === 'tl-list' }; })()`);
   assert.match(card.text, /The supervisor's terminal is asking/);
   assert.match(card.text, /Claude wants to read someone else's artifact at/);
   assert.match(card.text, /<img src=x onerror=window\.__pwned=1>/, "the terminal's words, as text");
   assert.deepEqual([card.imgs, card.pwned], [0, false], 'never markup');
   assert.deepEqual(card.buttons, ['1. Yes', '2. No']);
-  assert.ok(card.first, 'above the questions');
+  assert.ok(card.first, 'above the feed');
   assert.ok(card.left >= 0 && card.right <= card.vw && card.page <= card.vw, `inside a phone's width: ${JSON.stringify(card)}`);
   // at the top of the Threads tab too, where the owner was talking (#inbox opened the panel on its Inbox tab, kit-100)
   await soon(`document.body.classList.contains('threads-open') && getComputedStyle(document.getElementById('threads')).transform === 'none'`, 'the panel open, at rest');
   // kit-712: the Threads tab is the Inbox filter's Threads button (th=threads)
   await p.click('#th-pane .seg [data-thf="threads"]');
-  await soon(`!!document.querySelector('#ask-threads [data-ask-option]')`, 'the card in the Threads tab');
+  await soon(`!!document.querySelector('#ask-inbox [data-ask-option]')`, 'the card in the Threads tab');
   await p.click('#th-close');
   await soon(`!document.body.classList.contains('threads-open')`, 'the panel closed');
   // the Inbox's card is answered on the Inbox tab, the panel open on it again from the button

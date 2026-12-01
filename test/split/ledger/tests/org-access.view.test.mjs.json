@@ -1,6 +1,6 @@
 {
   "file": "test/org-access.view.test.mjs",
   "ticket": "kit-1007-dashboard-e2e",
-  "sha256": "bb998390064049bf544b07f1891bc588dafd2376f0e06a20e726a123700d948e",
-  "source_sha256": "000cfc3bdf5cfedb8e05d99f37a56561dcf1a0f2f4ceee7ecb785dd637bb2f03"
+  "sha256": "4659dba73e5e271c005fcb0ef75ca02c488012d3afdf5ab2123bdb2f0e244108",
+  "source_sha256": "b43f06be082f84b2e12e0bf127b47a1702dbe596f6558401c0c442bb9c3142de"
 }

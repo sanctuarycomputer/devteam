@@ -155,6 +155,22 @@ test('a goal approval from the phone', { skip: canDrive ? false : 'needs Chrome 
   // setTimeout draws what the press held back), as the presses test has it: a redraw can't replace
   // what is clicked between its press and its release
   const still = async (f) => { await p.ev('window.__still()'); try { await f(); await soon('PRESSED === 0', 'the release handled'); } finally { await p.ev('window.__stir()'); } };
+  // a card is hidden until its row is pressed, and a row is pressed once it is at rest (after a Back
+  // the feed redraws and puts its scroll back)
+  const showCard = async (q) => {
+    const shown = `(() => { const c = document.getElementById('q-${q}'); return !!c && !c.hidden && c.getClientRects().length > 0; })()`;
+    if (await p.ev(shown)) return;
+    for (let i = 0; i < 3 && await p.ev("!!document.querySelector('#th-pane [data-tl-back]')"); i++) {
+      await p.click('#th-pane [data-tl-back]');
+      await p.ev('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))');
+    }
+    const row = `#tl-list [data-feed="q:${q}"]`;
+    await soon(`!document.getElementById('tl-list').hidden && !!document.querySelector('${row}')`, `the row of ${q}`);
+    await p.ev(`document.querySelector('${row}').scrollIntoView({ block: 'center' }); void 0`);
+    await soon(`(() => { const e = document.querySelector('${row}'); if (!e) return false; const r = e.getBoundingClientRect(), k = [r.left, r.top, r.width, r.height].join(); const was = window.__rowAt; window.__rowAt = k; return was === k; })()`, `the row of ${q} at rest`);
+    await p.click(row);
+    await soon(shown, `${q}: its card shown`);
+  };
   await soon(`!!${card(GY.q)} && !!${card(GR.q)} && innerWidth === 390`, 'both approvals, on a phone');
   // kit-300: the cards are the Threads panel's Inbox tab (#th-inbox #questions), which slides in over
   // --dur. A click aims at where its target is, then presses there: aimed while the panel still moves
@@ -194,6 +210,7 @@ test('a goal approval from the phone', { skip: canDrive ? false : 'needs Chrome 
     // the pick pressed, and the note written as an input event (a focus from a phone's emulated tap
     // isn't certain on a loaded runner, and typing isn't what this checks), in one still step: no
     // read redraws the card between them
+    await showCard(GR.q);
     await still(async () => {
       await p.click(`#q-${GR.q} input[data-pick][value="Refine"]`);
       await p.ev(`(() => { const ta = ${card(GR.q)}.querySelector('textarea[data-q]'); ta.value = 'a smaller measure'; ta.dispatchEvent(new Event('input', { bubbles: true })); })()`);
@@ -225,6 +242,7 @@ test('a goal approval from the phone', { skip: canDrive ? false : 'needs Chrome 
   });
 
   await t.test('the recommended press is recorded once', async () => {
+    await showCard(GY.q);
     await still(() => p.click(`#q-${GY.q} .choice.rec input[data-pick]`));
     await soon(`${card(GY.q)}.querySelector('.choice.rec input[data-pick]').checked`, 'the recommended choice picked');
     // pressed as the owner presses it, whatever the recommended choice is called: before #337 it was
