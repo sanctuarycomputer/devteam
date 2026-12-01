@@ -6,6 +6,7 @@ import { hubAddr, tlHash } from '../hub-shell';
 import { $ } from '../hub-shell/panes';
 import { tlDock, tlDraw } from './card';
 import { lsDel, tlBytes, tlDraftSet, tlTarget } from './layer';
+import { cbGrow, filesWords, putAttach, resolveAttach, sendable, takeAttach } from './compound-box';
 import { hubShellState as hs } from '../hub-shell/state';
 import { hubThreadsState } from './state';
 
@@ -77,12 +78,16 @@ export function tlQueue(key: Loose, job: Loose) {
 export let tlFresh = 0;
 export const tHad = (t: Loose, text: Loose) => t.turns.filter((u: Loose) => u.by === 'owner' && u.text === text && !u.pending).length + TL.pend.filter((x: Loose) => !x.confirmed && x.turn?.text === text && tPendId(x) === t.id).length;
 // Send: the first words start the thread (its title what the pin showed, or the words themselves
-// from the dock), a word on a closed thread reopens it, anything else is a turn.
+// from the dock), a word on a closed thread reopens it, anything else is a turn. The box's files go
+// with the words (files alone with the words "1 file dropped"), once every one has uploaded.
 export function tlSend() {
   const ta = $('tl-c-text');
-  const text = ta.value.trim();
+  const typed = ta.value.trim();
   const err = $('e-tl');
-  if (!text) return;
+  const { why, files } = sendable($('tl-card').dataset.key);
+  if (!typed && !files.length) return;
+  if (why) { err.textContent = why; return; }
+  const text = typed || filesWords(files.length);
   if (tBytes(text) > T_TURN_MAX) { err.textContent = `At most ${T_TURN_MAX} bytes; this is ${tBytes(text)}. Characters outside plain English take two to four each.`; return; }
   if (tBytes(JSON.stringify(text)) - 2 > T_ENCODED_MAX) { err.textContent = 'This has too many quotation marks, backslashes or control characters to keep; shorten it.'; return; }
   const key = $('tl-card').dataset.key;
@@ -98,6 +103,8 @@ export function tlSend() {
   err.textContent = '';
   lsDel(tlDraftKey(key));
   ta.value = '';
+  cbGrow(ta);
+  const taken = files.length ? takeAttach(key) : null;
   tlBytes();
   if (!t) { TL.draft = null; TL.open = p.thread; TL.openAt = TL.seq; }
   tlRelay();
@@ -107,15 +114,25 @@ export function tlSend() {
     let r;
     // the first words were refused, so there is no thread to say this into
     if (!id && p.firstOf) r = { error: "the thread wasn't started (its first words weren't saved), so this wasn't sent either" };
-    else { if (id) p.real = id; r = await tlPost(id ? (closed ? 'thread-reopen' : 'thread-say') : 'thread-new', id ? { id, text } : { title: p.fresh.title, subject: tWire(p.fresh.subject), text }); }
+    else {
+      if (id) p.real = id;
+      const with_ = files.length ? { files } : {};
+      // a reopen keeps no files: the thread is reopened, then the words and files are said into it
+      if (id && closed && files.length) { r = await tlPost('thread-reopen', { id }); if (!r.error) r = await tlPost('thread-say', { id, text, files }); }
+      else r = await tlPost(id ? (closed ? 'thread-reopen' : 'thread-say') : 'thread-new', id ? { id, text, ...with_ } : { title: p.fresh.title, subject: tWire(p.fresh.subject), text, ...with_ });
+    }
     if (r.error) {
       TL.pend = TL.pend.filter((x: Loose) => x !== p);
+      // a first send's card was its own: what was added there goes back to the draft it came from
+      if (!t) resolveAttach(p.thread, key);
       if (!t && TL.open === p.thread) { TL.open = null; TL.draft = draft; }
       tlRelay();
       tlDraw();
       const box = $('tl-c-text');
-      // after the words an earlier refusal put back, never over them
-      if (box) { box.value = box.value.trim() ? `${box.value}\n${text}` : text; tlDraftSet($('tl-card').dataset.key, box.value); tlBytes(); }
+      // after the words an earlier refusal put back, never over them; the files back in the box, ahead of any added since
+      if (box && typed) { box.value = box.value.trim() ? `${box.value}\n${typed}` : typed; tlDraftSet($('tl-card').dataset.key, box.value); tlBytes(); cbGrow(box); }
+      // the files go back to the card they were sent from, whichever card shows now
+      putAttach(key, taken);
       if ($('e-tl')) $('e-tl').textContent = `Not sent: ${r.error}`;
       return;
     }
@@ -124,6 +141,8 @@ export function tlSend() {
     const [first, second = ''] = r.out.split('\n');
     p.confirmed = true;
     if (!p.real) p.real = first.trim();
+    // a first send's card: its pills, added while it was on its way, go with the thread it started
+    if (!t) resolveAttach(p.thread, p.real);
     TL.said[p.real] = /^sent to the operator's pane/.test(second) ? true : tLine(second, 300);
     if (TL.open === p.thread && p.real !== p.thread) TL.open = p.real;
     // drawn under its real name at once: a row or a pin pressed before the next read opens it
