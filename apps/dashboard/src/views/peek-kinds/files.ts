@@ -6,6 +6,7 @@ import { peeksState } from '../peeks/state';
 import { bindTabBar, esc, tabBar } from '../shell';
 import { tabPanel } from '../../shared/shell/shell';
 import { $ } from '../shell/page';
+import { replaceEntry } from '../shell/pop';
 // `Loose` is `any`: index.html's values have no declared types. A cast `(x as Loose)` or a `!` is a type only (SWC
 // strips it; spec A4). Many are there because another view's stub returns `never`: the compiler reads the code
 // after a call into one as unreachable and types its names `never`. That view's port makes them unneeded.
@@ -69,7 +70,7 @@ export function bootFilePeek() {
     // followed from the peek, not routed yet): nothing to choose on this bar
     const at = new URLSearchParams(location.hash.slice(6));
     if (at.get('view') === id || at.get('path') !== (peeksState.DRAWER as Loose).id) return;
-    history.replaceState(history.state, '', fileHead(FILE_SHOWN));
+    replaceEntry(history.state, '', fileHead(FILE_SHOWN));
     try { localStorage.setItem('devteam.mdview', id); } catch {}
     FILE_FOCUS = id;
     goHead(fileHead(id));
