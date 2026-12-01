@@ -1,0 +1,7 @@
+{
+  "file": "test/terminal-e2e.test.mjs",
+  "ticket": "kit-1012-hub-e2e",
+  "sha256": "203a5e81335475dffea9290ac55826dc7c2d10665e4152007246540a9e4d00be",
+  "source_sha256": "81dbee85ef6cb9e983c4967b4c468ef1f39e527335300587e38a45c9ab497fc9",
+  "note": "kit-1012: a new patch: the stand-in hub serves the hub app's built index.html at / and its other files through kit-1021's serveBuild (A21b, A22)."
+}
