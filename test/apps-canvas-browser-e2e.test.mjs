@@ -58,18 +58,20 @@ async function drawRect(ctx, p, x, y, what) {
   await within(ctx, async () => ofKind(p.rec.got, 'ops').some((f) => f.n > e.n && f.m.ack && f.m.ack.client === e.m.client && f.m.ack.seq === e.m.seq), `${what}: the add acked`);
   return e.m.ops.find((o) => o.op === 'add').node.id;
 }
-// The canvas route under the policy apps@1 gives a dashboard route (the design's "The policy", as apps-compat's
-// policyFor writes it): script-src 'self' and the route's own hashes from the build's csp-hashes.json, no
-// 'unsafe-inline'. The canvas has no production route, so the fake's page is served under it here.
+// The canvas route under the policy apps@1 gives a dashboard route (the design's "The policy"), as apps-compat's
+// policyFor writes it: policyFor's own text, cut from test/apps-compat.test.mjs and run on its own (kit-1115), for
+// '/view/canvas/' and the route's hashes from the build's csp-hashes.json. So a change to policyFor reaches this test.
+// The canvas has no production route, so the fake's page is served under it here.
 const CANVAS_HASHES = () => JSON.parse(fs.readFileSync(path.join(KIT, 'apps', 'dashboard', 'csp-hashes.json'), 'utf8')).pages['/view/canvas/'];
-const canvasPolicy = (hashes) => [
-  "default-src 'none'",
-  `script-src 'self' ${hashes.map((h) => `'${h}'`).join(' ')} https://cdn.jsdelivr.net`,
-  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net",
-  "img-src 'self' data:",
-  "font-src 'self' https://fonts.gstatic.com https://cdn.jsdelivr.net",
-  "connect-src 'self'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'",
-].join('; ');
+const COMPAT_TEST = path.join(ROOT, 'test', 'apps-compat.test.mjs');
+function compatPolicyFor() {
+  const text = /\nconst policyFor = (\(route, hashes, app\) => \[\n[\s\S]*?\n\]\.join\('; '\));\n/.exec(fs.readFileSync(COMPAT_TEST, 'utf8'))?.[1];
+  assert.ok(text, "test/apps-compat.test.mjs has const policyFor = (route, hashes, app) => [ … ].join('; ');");
+  return new Function(`return ${text};`)();
+}
+const canvasPolicy = (hashes) => compatPolicyFor()('/view/canvas/', hashes, 'dashboard');
+// a directive's sources, by name
+const sourcesOf = (csp, name) => (csp.split(';').map((d) => d.trim().split(/\s+/)).find((d) => d[0] === name) ?? []).slice(1);
 function underPolicy(policy) {
   return (req, res) => {
     if (req.method === 'GET' && req.url.split('?')[0].startsWith('/view/canvas/')) {
@@ -98,7 +100,12 @@ test('N: two clients edit one canvas at /view/canvas/<slug> and see each other\'
       assert.equal(await p.ev('location.pathname'), `/view/canvas/${SLUG}`, `${who}'s path`);
       assert.equal(await p.ev(`!!document.querySelector('script[src^="/_next/"]')`), true, `${who}: the export's scripts`);
       const r = await fetch(`${p.origin}/view/canvas/${SLUG}`);
-      assert.equal(r.headers.get('content-security-policy'), policy, `${who}: the route is served under its policy`);
+      const csp = r.headers.get('content-security-policy');
+      // read again from apps-compat, not the value handed to the server: the header is policyFor's for the route
+      assert.equal(csp, canvasPolicy(CANVAS_HASHES()), `${who}: the route is served under apps-compat's policyFor for /view/canvas/`);
+      // and, on the design's own terms (whatever policyFor says), nothing unsafe in script-src: the page booting
+      // under it (N2, N3) shows its hashes are there
+      assert.deepEqual(sourcesOf(csp, 'script-src').filter((s) => s.startsWith("'unsafe-")), [], `${who}: script-src has nothing unsafe: ${csp}`);
     }
   });
   await t.test('N2 an edit on either reaches the other', async () => {
