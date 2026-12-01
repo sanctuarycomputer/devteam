@@ -107,23 +107,35 @@ test("threads on the dashboard page: Shift and point, the card, the pins and the
     await soon(`!document.querySelector('#tl-c-turns a[href="#q/${Q}"]')`, 'answered, the link gone');
   });
 
-  await t.test('Ready to resolve: it warns of an open question, Not yet clears it, Resolve takes the proposal, unpins it and moves it to Resolved', async () => {
+  await t.test('Ready to resolve: Resolve opens the proposal and warns of an open question, Back and a turn clears it, Accept takes the proposal, unpins it and moves it to Resolved', async () => {
     const Q2 = F.sup(['thread', 'ask', T, '--question', 'Tell the US team?', '--goal', F.goal, '--stake', '1', '--urgency', '1']);
     F.sup(['thread', 'ready', T, '--outcome', 'Goal narrowed to EU orders']);
-    await soon(`document.querySelector('#tl-c-ready .tl-ready')?.textContent.includes('Goal narrowed to EU orders')`, 'the banner');
+    // the proposal arriving with the card open doesn't swap its sides (kit-714): the reply side's head says so, and Resolve opens the resolve side
+    await soon(`document.getElementById('tl-c-prop') && !document.getElementById('tl-c-prop').hidden`, 'an outcome is proposed');
+    await click('[data-tl-resolve]');
+    await soon(`document.querySelector('#tl-c-ready .tl-ready')?.textContent.includes('Goal narrowed to EU orders')`, 'the resolve side');
     assert.match(await p.ev(`document.querySelector('#tl-c-ready .tl-ready').textContent`), /1 question asked here is still open; it stays in the Inbox/);
     const notYets = () => threads().find((x) => x.id === T).turns.filter((u) => u.by === 'owner' && u.text === 'Not yet').length;
     const n0 = notYets();
-    // a double click says it once
-    await p.ev(`(() => { const b = document.querySelector('[data-tl-notyet]'); b.click(); b.click(); })()`);
-    await until(() => threads().find((x) => x.id === T).ready === null, "cleared by the owner's Not yet");
+    // no Not yet button: Back, then a turn from the reply box; a double click says it once
+    assert.equal(await p.ev(`!!document.querySelector('[data-tl-notyet]')`), false, 'no Not yet button');
+    await click('[data-tl-resolve-cancel]');
+    await soon(`!document.querySelector('#tl-c-ready .tl-ready') && !!document.querySelector('#tl-c-bar .tl-reply [data-tl-send]')`, 'the reply side');
+    await p.ev(`(() => { const t = document.getElementById('tl-c-text'); t.focus(); t.value = 'Not yet'; t.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    // the second click finds the box already emptied by the first send, so this shows one turn per press as the owner
+    // makes it; the old Not yet button's same-act dedupe in tlAct has no button left to test it
+    await p.ev(`(() => { const b = document.querySelector('[data-tl-send]'); b.click(); b.click(); })()`);
+    await until(() => threads().find((x) => x.id === T).ready === null, "cleared by the owner's Not yet turn");
     await soon('!TL.pend.length && !SAVING', 'the request back');
     const th = threads().find((x) => x.id === T);
     assert.deepEqual([th.turns[th.turns.length - 1].by, th.turns[th.turns.length - 1].text], ['owner', 'Not yet']);
     assert.equal(notYets(), n0 + 1, 'one Not yet for two clicks');
     await soon(`!document.querySelector('#tl-c-ready .tl-ready')`, 'the banner gone');
     F.sup(['thread', 'ready', T, '--outcome', 'EU only']);
-    await soon(`document.querySelector('#tl-c-ready .tl-ready')?.textContent.includes('EU only')`, 'proposed again');
+    await soon(`document.getElementById('tl-c-prop') && !document.getElementById('tl-c-prop').hidden`, 'proposed again');
+    await click('[data-tl-resolve]');
+    await soon(`document.querySelector('#tl-c-ready .tl-ready')?.textContent.includes('EU only')`, 'the proposal on the resolve side');
+    assert.equal(await p.ev(`!!document.querySelector('[data-tl-resolve-go]')`), false, 'one button: Accept, not Resolve, while a proposal stands');
     await click('[data-tl-accept]');
     await until(() => threads().find((x) => x.id === T).status === 'resolved', 'resolved');
     await soon(`!document.querySelector('[data-tl-pin="${T}"]') && document.getElementById('tl-card').hidden`, 'unpinned, the card closed');

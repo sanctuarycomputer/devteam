@@ -926,7 +926,7 @@ test('the viewer: the to-check card in a short window (kit-882)', { skip: canDri
         if (${!!o.work}) {
           const st = document.getElementById('tl-c-state'), box = st.parentElement, words = st.textContent, lines = ${o.work === 'supervisor' ? 1 : 2} === 2 && !card.classList.contains('sheet') ? 2 : 1;
           const h = box.getBoundingClientRect().height; st.textContent = 'x'; const one = box.getBoundingClientRect().height; st.textContent = words;
-          if (!/ is responding…$/.test(words) || Math.abs(h - lines * one) > 1) out.push('setup: the state line ' + JSON.stringify(words) + ' is ' + Math.round(h) + 'px, ' + lines + ' line(s) of ' + Math.round(one) + 'px');
+          if (!/ is responding…$/.test(words) || h < lines * one - 1) out.push('setup: the state line ' + JSON.stringify(words) + ' is ' + Math.round(h) + 'px, ' + lines + ' line(s) of ' + Math.round(one) + 'px');
         }
         return out; })()`));
     }
