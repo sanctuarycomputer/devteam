@@ -246,9 +246,35 @@ test('a move holds Upkeep only with the rest of the fleet, and one left standing
     assert.ok(f, 'upkeep-move-stale');
     assert.equal(f.severity, 'high');
     assert.match(f.detail ?? f.what ?? JSON.stringify(f), /has held Upkeep for 0 hours and the fleet hasn't moved/);
+    assert.match(f.suggestion, new RegExp(`fleet unpark \\(it undoes ${M}, the move\\)`), 'it names the undo that ends the move');
     // and once the move is undone, none
     ok(old, ['fleet', 'unpark', '--owner']);
     assert.equal(F.mode('upkeep'), 'run');
     assert.deepEqual(json(F.run(old, ['metrics', '--json'], { ...SUP, DEVTEAM_UPKEEP_MOVE_STALE_HOURS: '0' }).out).findings.filter((x) => x.kind === 'upkeep-move-stale'), []);
   } finally { F.done(); }
 });
+
+// A goal run again (S-A) or made (S-B) during a move ends the move for Upkeep as the log is read, so the
+// unpark that follows and a later pause meet the state fleet ops see: the old move never comes back.
+for (const [name, mid] of [['S-A: a goal run again mid-move', (F) => F.owner(['goal', 'hold', F.G, 'run'])], ['S-B: a goal added mid-move', (F) => F.owner(['goal', 'add', '--title', 'Beta'])]]) {
+  test(`${name}, then unpark and a supervisor's pause: Upkeep runs through the pause`, () => {
+    const F = setup(name.slice(0, 3).toLowerCase());
+    const { old, ok, run } = F;
+    try {
+      F.owner(['fleet', 'park', '--move']);
+      assert.equal(F.mode('upkeep'), 'park');
+      mid(F);
+      assert.equal(F.mode('upkeep'), 'run', 'a goal runs, so the move no longer holds Upkeep');
+      run(old, ['fleet', 'unpark', '--owner']);
+      assert.match(ok(old, ['fleet', 'park', '--reason', 'quiet'], SUP), /Upkeep keeps running/);
+      const u = F.upkeep();
+      assert.equal(u.hold_view.mode, 'run', `the old move doesn't come back: ${JSON.stringify(u.hold)}`);
+      assert.equal(u.hold.pause, 'park', 'the pause is marked on it');
+      assert.equal(json(ok(old, ['duties', '--json'])).upkeep, 'run');
+      assert.equal(json(ok(old, ['hello', '--json'])).fleet.mode, 'park');
+      const ignored = ok(old, ['log-check']).split('\n').filter((l) => l.startsWith('ignored:'));
+      assert.equal(ignored.length, 1, ignored.join('\n'));
+      assert.match(ignored[0], /a move holds Upkeep only with the rest of the fleet, and \d goal\(s\) ran during it/);
+    } finally { F.done(); }
+  });
+}

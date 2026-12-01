@@ -541,7 +541,7 @@ Record each as an `improvement-trial` act and read the stage's first-pass reject
 
 ## 12. Holding the fleet, and moving it
 
-Goal holds (`planning.md` §1) work one goal at a time; the fleet ops set every goal at once and record what each goal was, so undoing one puts back exactly what it changed. Upkeep is never paused (the owner's ruling of 2026-11-30, `constitution.md` §3): a pause leaves it running, so its duties keep their schedule, sensors keep watching and incidents still open; only `--move` holds it too, and only with every other goal (a move line on Upkeep alone counts for nothing), and only for the move: one still holding Upkeep 6 hours later is `upkeep-move-stale` (high; finish the move or undo it). `fleet status` won't say "ready to move" while it runs:
+Goal holds (`planning.md` §1) work one goal at a time; the fleet ops set every goal at once and record what each goal was, so undoing one puts back exactly what it changed. Upkeep is never paused (the owner's ruling of 2026-11-30, `constitution.md` §3): a pause leaves it running, so its duties keep their schedule, sensors keep watching and incidents still open; only `--move` holds it too, and only with every other goal (a move line on Upkeep alone counts for nothing, and a goal run again or added during a move ends the move for Upkeep), and only for the move: one still holding Upkeep 6 hours later is `upkeep-move-stale` (high; finish the move or undo it). `fleet status` won't say "ready to move" while it runs:
 
 - `fleet drain [--reason "…"] [--move]`: every running goal to drain. Nothing new starts; in-flight work finishes and merges.
 - `fleet park [--reason "…"] [--move]`: every goal not parked to park, and the park ruling to every running session.

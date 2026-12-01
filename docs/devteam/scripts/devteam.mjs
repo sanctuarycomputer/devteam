@@ -2318,9 +2318,30 @@ function fold(all) {
     // a goal's title as made, for its title at a given time (goalTitleAt); not copied into views or JSON
     if (body.type === 'goal') Object.defineProperty(objects.get(l.id), '__bornTitle', { value: body.title });
   }
+  // A move holds Upkeep only as part of a fleet op that holds the other goals too (the owner's
+  // 2026-11-30 ruling: Upkeep is never paused on its own). Checked as the log is read, before each goal
+  // line that isn't the move's own op or its undo, and at the end: once another goal runs (the owner
+  // ran it, or it was made, mid-move), the move is over for Upkeep, which reads as the hold it replaced
+  // (a pause marked on it at most), so the lines after it are judged against that, as fleet ops see it.
+  const goalObjs = [...objects.values()].filter((o) => o.type === 'goal');
+  const upObj = goalObjs.find((o) => o.kind === 'upkeep') ?? null;
+  const upkeepMoveCheck = (at, l) => {
+    const o = upObj;
+    if (!o?.hold?.move || o.hold.mode === 'run') return;
+    if (l && (l.hold?.fleet === o.hold.fleet || l.hold?.undoes === o.hold.fleet)) return;
+    const running = goalObjs.filter((g) => g !== o && !['met', 'abandoned'].includes(g.status) && (g.hold?.mode ?? 'run') === 'run' && (!at || (g.created_at ?? '') <= at));
+    if (!running.length) return;
+    const p = o.hold.prior ?? { mode: 'run' }, back = asPause(p);
+    // the move line counts for nothing: drop it from the history too (causeOf, since), as an ignored line is
+    const i = o.updates.findLastIndex((u) => u.hold === o.hold);
+    if (i >= 0) { const u = o.updates[i]; if (Object.keys(u).every((k) => ['at', 'by', 'channel', 'hold', 'hold_for', 'hold_until'].includes(k))) o.updates.splice(i, 1); else delete u.hold; }
+    o.hold = { mode: 'run', ...(back !== 'run' ? { fleet: p.fleet, pause: back, ...(p.reason ? { reason: p.reason } : {}) } : {}) };
+    ignored.push({ line: o.__holdLine, why: `a move holds Upkeep only with the rest of the fleet, and ${running.length} goal(s) ${at ? 'ran during it' : 'still run'} (${running.slice(0, 3).map((g) => g.id).join(', ')}): Upkeep is never paused on its own (the owner's 2026-11-30 ruling)` });
+  };
   for (const l of lines) {
     if (l.op !== 'set') continue;
     const obj = objects.get(aliases.get(l.id) ?? l.id);
+    if (obj?.type === 'goal' && l.type === 'goal') upkeepMoveCheck(l.at, l);
     if (!obj) {
       ignored.push({ line: l, why: 'set on an unknown id' });
       continue;
@@ -2431,17 +2452,7 @@ function fold(all) {
     else ignored.push({ line: l, why: 'overridden by a higher-ranked writer' });
     if (obj.type === 'goal' && changed.approved) goalApprovals.add(changed.approved);
   }
-  // A move holds Upkeep only as part of a fleet op that holds the other goals too: a move line on
-  // Upkeep while another goal still runs would be Upkeep held on its own, a pause by another name
-  // (the owner's 2026-11-30 ruling), so it reads as the hold it replaced, a pause marked on it at most.
-  for (const o of objects.values()) {
-    if (o.type !== 'goal' || o.kind !== 'upkeep' || !o.hold?.move || o.hold.mode === 'run') continue;
-    const running = [...objects.values()].filter((g) => g.type === 'goal' && g.kind !== 'upkeep' && !['met', 'abandoned'].includes(g.status) && (g.hold?.mode ?? 'run') === 'run');
-    if (!running.length) continue;
-    const p = o.hold.prior ?? { mode: 'run' }, back = asPause(p);
-    o.hold = { mode: 'run', ...(back !== 'run' ? { fleet: p.fleet, pause: back, ...(p.reason ? { reason: p.reason } : {}) } : {}) };
-    ignored.push({ line: o.__holdLine, why: `a move holds Upkeep only with the rest of the fleet, and ${running.length} goal(s) still run (${running.slice(0, 3).map((g) => g.id).join(', ')}): Upkeep is never paused on its own (the owner's 2026-11-30 ruling)` });
-  }
+  upkeepMoveCheck(null, null);
   for (const o of objects.values()) {
     delete o.__rank;
     delete o.__holdLine;
@@ -6157,7 +6168,7 @@ function holdFindings(add, settings) {
   if (goalMode(up) !== 'run' && up.hold?.move) {
     const since = holdView(up).since, hours = since ? (now - Date.parse(since)) / 3600000 : 0;
     const m = goalMode(up);
-    if (hours >= UPKEEP_MOVE_STALE_HOURS) add('high', 'upkeep-move-stale', 'upkeep', `a fleet move (${up.hold.fleet}) has held Upkeep for ${Math.floor(hours)} hours and the fleet hasn't moved: a move is the one thing that holds Upkeep, which is never paused (the owner's 2026-11-30 ruling)`, `finish the move (fleet status until it says "ready to move"; the new machine runs fleet un${m}), or end it here: fleet un${m}, then fleet ${m} without --move if the fleet should stay paused`);
+    if (hours >= UPKEEP_MOVE_STALE_HOURS) add('high', 'upkeep-move-stale', 'upkeep', `a fleet move (${up.hold.fleet}) has held Upkeep for ${Math.floor(hours)} hours and the fleet hasn't moved: a move is the one thing that holds Upkeep, which is never paused (the owner's 2026-11-30 ruling)`, `finish the move (fleet status until it says "ready to move"; the new machine runs fleet un${m}), or end it here: fleet un${m} (it undoes ${up.hold.fleet}, the move), then fleet ${m} without --move if the fleet should stay paused`);
   }
   for (const g of holdableGoals()) {
     const v = holdView(g);
