@@ -78,8 +78,11 @@ test('A9: worker.md §4 asks each plan TL;DR bullet to cite its task, and qualit
   assert.match(row, /each bullet ending with the task or tasks that do it \(`\(Task 3\)` or `\(no task: <why>\)`\)/, row);
   const b = lineOf(worker4(), "- **The plan's TL;DR says the approach and matches the plan.**");
   assert.match(b, /open the task it cites, and confirm that task does exactly what the bullet says/, b);
+  const sev = /Among citation problems, only a citation naming a task that doesn't do what the bullet says, or a claimed step no task does, is the §6 finding and blocks; a missing citation, or one in another form \(`\(T3\)`, several tasks, a citation on a nested bullet\), is Minor/;
+  assert.match(b, sev, b);
   assert.match(b, /the final review, opening the PR, cleanup or scratch teardown/, b);
   const q = lineOf(section(read('governance/quality.md'), '## 6. '), '**A TL;DR first.**');
-  assert.match(q, /the reviewer checks the citations\. Only a citation naming a task that doesn't do what the bullet says, or a claimed step no task does, is the §6 finding and blocks; a missing citation, or one in another form/, q);
+  assert.match(q, /the reviewer checks the citations\. /, q);
+  assert.match(q, sev, q);
   assert.match(q, /is Minor, and a plan drafted before this rule isn't marked down for lacking them/, q);
 });
