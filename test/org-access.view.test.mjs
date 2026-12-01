@@ -950,16 +950,24 @@ test('org-access A14: a dashboard served at View shows View only and sends no wr
     };
     const card = `#questions [data-qcard="${Q}"]`;
     const card2 = `#questions [data-qcard="${Q2}"]`;
-    // kit-713: a card of the feed is hidden until its row is pressed: pressed (the row's own click, again if a poll's redraw
-    // dropped it) until the card shows
+    // kit-713: a card of the feed is hidden until its row is pressed: pressed once it is at rest, then the card shown
     const openCard = async (p, id) => {
       const shown = `(() => { const c = document.getElementById('q-${id}'); return !!c && !c.hidden && c.getClientRects().length > 0; })()`;
       const row = `#tl-list [data-feed="q:${id}"]`;
-      await until(p, `Boolean(document.querySelector(${JSON.stringify(row)}))`, `the row of ${id}`);
-      for (let i = 0; i < 20 && !await p.ev(shown); i++) {
-        await p.ev(`document.querySelector(${JSON.stringify(row)})?.click(); true`);
-        await new Promise((r) => setTimeout(r, 150));
+      // Back from a card open (the feed is hidden under it), then the row
+      for (let i = 0; i < 3 && await p.ev("!!document.querySelector('#th-pane [data-tl-back]')"); i++) {
+        await p.click('#th-pane [data-tl-back]');
+        await new Promise((r) => setTimeout(r, 200));
       }
+      await until(p, `Boolean(document.querySelector(${JSON.stringify(row)})) && !document.getElementById('tl-list').hidden`, `the row of ${id}`);
+      await p.ev(`document.querySelector(${JSON.stringify(row)}).scrollIntoView({ block: 'center' }); void 0`);
+      for (let was = null; ;) {
+        const at = await p.ev(`JSON.stringify(document.querySelector(${JSON.stringify(row)})?.getBoundingClientRect())`);
+        if (at === was) break;
+        was = at;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      await p.click(row);
       await until(p, shown, `the card of ${id}, opened from its row`);
     };
     const pickYes = (p, c = card) => p.ev(`(() => { const r = document.querySelector(${JSON.stringify(`${c} input[data-pick][value="Yes"]`)}); r.click(); return r.checked; })()`);

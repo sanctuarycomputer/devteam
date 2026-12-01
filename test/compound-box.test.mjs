@@ -116,17 +116,24 @@ async function page(chrome, later, port, ua) {
     await p.send('Page.bringToFront');
     if (await p.ev(shown(el))) return;
     const row = `#tl-list [data-feed="${key}"]`, FEED_UP = "!document.getElementById('tl-list').hidden";
-    // Back out of any card open, to the filter's feed; a poll's redraw between the press and the release replaces
-    // the button or the row, and no click lands: pressed again
-    for (let i = 0; i < 6 && await p.ev('!!document.querySelector("#th-pane [data-tl-back]")'); i++) { await p.ev("document.querySelector('#th-pane [data-tl-back]').click()"); await p.ev(FRAMES); }
-    await go(`#overview?th=${th}`, `${FEED_UP} && !!document.querySelector(${J(row)}) && !document.getElementById('th-inbox').hidden`, `the row ${key}`);
-    for (let i = 0; i < 6 && !await p.ev(shown(el)); i++) {
-      await soon(STEADY(row), `${key}: its row at rest`);
-      await p.ev(`document.querySelector(${J(row)}).scrollIntoView({ block: 'center' }); void 0`);
-      await p.ev(`document.querySelector(${J(row)}).click()`);
+    // the panel open on the filter, at rest (a press needs it on screen: a closed panel keeps its boxes, off to the right)
+    const AT_REST = "document.body.classList.contains('threads-open') && getComputedStyle(document.getElementById('threads')).transform === 'none'";
+    await p.ev(`void (window.__hashes ||= (addEventListener('hashchange', () => window.__hashes.push(location.hash)), []))`);
+    try { await go(`#overview?th=${th}`, `${AT_REST} && TH.th === ${J(th)} && !document.getElementById('th-inbox').hidden`, `the panel on ${th}, at rest`); } catch (e) { e.message += `; state: ${await p.ev("JSON.stringify({ open: document.body.classList.contains('threads-open'), tf: getComputedStyle(document.getElementById('threads')).transform, th: TH.th, inboxHidden: document.getElementById('th-inbox').hidden, vis: document.visibilityState, w: innerWidth, anims: document.getAnimations().map((a) => a.playState + ':' + (a.transitionProperty || a.animationName)) })")}`; throw e; }
+    // Back out of any card open, to the filter's feed (a card opened under another filter closes on the filter's draw,
+    // its Back going with it: a Back that went is not pressed)
+    await p.ev(FRAMES);
+    for (let i = 0; i < 6 && await p.ev('!!document.querySelector("#th-pane [data-tl-back]")'); i++) {
+      try { await soon(STEADY('#th-pane [data-tl-back]'), 'Back at rest'); await p.click('#th-pane [data-tl-back]'); } catch (e) { if (await p.ev('!!document.querySelector("#th-pane [data-tl-back]")')) throw e; }
       await p.ev(FRAMES);
     }
-    await soon(shown(el), `${key}: its card shown`);
+    try { await soon(`${FEED_UP} && !!document.querySelector(${J(row)})`, `the row ${key}`); } catch (e) { e.message += `; hashes: ${await p.ev('JSON.stringify(window.__hashes.slice(-6))')}; TH.th ${await p.ev('TH.th')}; FEED.open ${await p.ev('FEED.open')}; rows ${await p.ev("JSON.stringify([...document.querySelectorAll('#tl-list [data-feed]')].map((r) => r.dataset.feed))")}`; throw e; }
+    await p.ev(`document.querySelector(${J(row)}).scrollIntoView({ block: 'center' }); void 0`);
+    await soon(STEADY(row), `${key}: its row at rest`);
+    // what is under the press, said if the card doesn't show
+    const under = await p.ev(`(() => { const r = document.querySelector(${J(row)}).getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2, e = document.elementFromPoint(x, y); return JSON.stringify({ at: [x, y], under: e ? e.tagName + '#' + e.id + '.' + [...e.classList].join('.') + ' ' + (e.textContent || '').slice(0, 40) : null, inRow: !!e?.closest(${J(row)}), w: innerWidth }); })()`);
+    await p.click(row);
+    await soon(shown(el), `${key}: its card shown (the press: ${under})`);
   };
   // the Enter key as a keyboard sends it (a new line where nothing takes it), with modifiers
   const enter = async (mods = 0, { repeat = false } = {}) => {

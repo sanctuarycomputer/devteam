@@ -283,13 +283,17 @@ test('E6 the owner opens the live view from the Inbox card\'s preview link', opt
   await until(() => dp.ev(`!!${card(qid)}?.querySelector('.links a')`), 30000, 'the handover card with its link');
   assert.equal(await dp.ev(`${card(qid)}.querySelector('.links a').textContent.trim()`), 'Open the browser');
   viewUrl = await dp.ev(`${card(qid)}.querySelector('.links a').href`);
-  // kit-713: the card is hidden until its row is pressed: pressed (again if a poll's redraw dropped it) until the card shows
+  // kit-713: the card is hidden until its row is pressed: pressed once it is at rest, then the card shown
   const shown = `(() => { const c = ${card(qid)}; return !!c && !c.hidden && c.getClientRects().length > 0; })()`;
   await until(() => dp.ev(`!!document.querySelector('#tl-list [data-feed="q:${qid}"]')`), 30000, "the card's row");
-  for (let i = 0; i < 20 && !await dp.ev(shown); i++) {
-    await dp.ev(`document.querySelector('#tl-list [data-feed="q:${qid}"]')?.click(); true`);
-    await sleep(150);
+  await dp.ev(`document.querySelector('#tl-list [data-feed="q:${qid}"]').scrollIntoView({ block: 'center' }); void 0`);
+  for (let was = null; ;) {
+    const at = await dp.ev(`JSON.stringify(document.querySelector('#tl-list [data-feed="q:${qid}"]')?.getBoundingClientRect())`);
+    if (at === was) break;
+    was = at;
+    await sleep(100);
   }
+  await dp.click(`#tl-list [data-feed="q:${qid}"]`);
   await until(() => dp.ev(shown), 10000, 'the card, opened from its row');
   // the owner presses the link: the tab it opens (target=_blank) is the view. A press that opened
   // nothing is pressed again, so a second tab never takes the view's one socket
