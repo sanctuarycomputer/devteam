@@ -1,6 +1,6 @@
 {
   "file": "test/gateway.test.mjs",
-  "ticket": "kit-1021-hub-gateway-tree",
-  "sha256": "fe8a4a9e76f2c0a3d798fc5862f272c4d48d7137f3f283093d3d8e7739f514ff",
+  "ticket": "kit-1007-dashboard-e2e",
+  "sha256": "be58703a429e5ae59425fde4fd31926023b2c8abb041a793da96e82fe7fdd154",
   "source_sha256": "63d1e046d2f800ee91077fbedef5a473e3fc04e4463082510372d5095875f99d"
 }

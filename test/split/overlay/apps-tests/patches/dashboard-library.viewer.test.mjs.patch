@@ -1,0 +1,38 @@
+diff --git a/test/dashboard-library.viewer.test.mjs b/test/dashboard-library.viewer.test.mjs
+index a45a7c5ac4b9614e73e65de4e395cc514666de98..605d8111f2bb19a12b698a98740a3f44ceef2e56 100644
+--- a/test/dashboard-library.viewer.test.mjs
++++ b/test/dashboard-library.viewer.test.mjs
+@@ -7,7 +7,7 @@ import path from 'node:path';
+ import { execFileSync } from 'node:child_process';
+ import { libraryFixture } from './lib/kit.mjs';
+ import './lib/chrome.mjs';
+-import { itemsOf, soonIn, backTo, FILE, ERRORS, libraryOn, CHROME, idsAre, READS_INIT, libraryAll, sleep, VIEW, libraryOnce, PEEK, LIB_ORDER, LINK_ORDER, PEEK_REQS_INIT, VERS, versFiles, putFiles, libraryMergeInit, START_INIT, versOn, shown, VIEWING, frameIs, OPTS, LIST_OPEN, BAR, tokenColor, polls, cardTitle, VERS_WT, VERS_TITLE, oneChrome } from './lib/dashboard-library-fixture.mjs';
++import { itemsOf, soonIn, backTo, FILE, ERRORS, libraryOn, CHROME, idsAre, READS_INIT, libraryAll, sleep, VIEW, libraryOnce, PEEK, LIB_ORDER, LINK_ORDER, PEEK_REQS_INIT, VERS, versFiles, putFiles, libraryMergeInit, START_INIT, versOn, shown, VIEWING, frameIs, OPTS, LIST_OPEN, BAR, tokenColor, polls, cardTitle, VERS_WT, VERS_TITLE, oneChrome, liveThumb } from './lib/dashboard-library-fixture.mjs';
+ 
+ // the file's one Chrome closes when the file ends
+ after(() => FILE.chrome?.close());
+@@ -364,7 +364,12 @@ test('Reload: main loads a newer version by itself, and the pill is never outlin
+ });
+ 
+ test('the Public tile (box)', { ...CHROME, timeout: 300000 }, async (t) => {
+-  const { p, soon, go, made, port, box: header } = await versOn(t, { box: (m, port) => ({ kit92: { root: m.root, port, artifacts: {} } }) });
++  // kit-1007 (row B): the box here is the fixture's proxy, which passes the dashboard's headers through as they are,
++  // where the gateway adds the public name to an artifact's frame-ancestors: so the artifact in the viewer's frame
++  // (sandboxed, an opaque origin) is refused by its own frame-ancestors, which Audits names by the box page's
++  // origin. That refusal, by exactly that origin and directive, is spared; any other still fails
++  const { p, soon, go, made, port, box: header } = await versOn(t, { box: (m, port) => ({ kit92: { root: m.root, port, artifacts: {} } }),
++    spare: (v, port) => v.directive === 'frame-ancestors' && v.blocked === `http://4321.box.localhost:${port}/` });
+   const [, landed, mid] = made.versions;
+   const publish = `http://box.localhost:${port}/public/publish?port=4321&slug=${VERS}`;
+   const unpublish = `http://box.localhost:${port}/public/unpublish?port=4321&project=kit92&slug=${VERS}`;
+@@ -412,7 +417,9 @@ test('the Public tile (box)', { ...CHROME, timeout: 300000 }, async (t) => {
+ 
+ test('a preview\'s Start and Stop', { ...CHROME, timeout: 300000 }, async (t) => {
+   const { patch, ids } = libraryFixture();
+-  const { p, soon, go } = await libraryOn(t, { init: `${libraryMergeInit({ previews: patch.library.previews })}\n${READS_INIT}\n${START_INIT}` });
++  // kit-1007 (row B): the Library behind the viewer frames the live preview's thumbnail, which the page refuses as
++  // it is built to: that one refusal, by its exact origin (liveThumb), is spared; any other still fails
++  const { p, soon, go } = await libraryOn(t, { init: `${libraryMergeInit({ previews: patch.library.previews })}\n${READS_INIT}\n${START_INIT}`, spare: liveThumb({ patch, ids }) });
+   const RUN = `(() => { const g = (id) => document.getElementById(id), r = (id) => g(id).getBoundingClientRect();
+     return { run: [...g('av-run').querySelectorAll('button')].map((b) => b.textContent.trim()), pub: ${shown('av-pub')}, ver: g('av-ver').disabled, plain: g('av-ver').classList.contains('plain'),
+       order: r('av-reload').right <= r('av-run').left && r('av-run').right <= r('av-tab').left && r('av-tab').right <= r('av-close').left }; })()`;

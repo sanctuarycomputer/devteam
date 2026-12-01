@@ -185,7 +185,10 @@ export const ERRORS = "window.__errors.filter((e) => !/presence|websocket/i.test
 // gateway's served map, and the page is at http://4321.box.localhost:<port>/ through boxPage. page: a
 // function (chrome, port) giving the page instead (tapPage). setup(root, env): run on the bare project before
 // the dashboard starts, its result given back as made; box may then be a function (made, port) giving the header.
-export async function libraryOn(t, { width = 1440, height = 900, init, box = null, page = null, setup = null } = {}) {
+// spare(v, port): a CSP violation it is true of is taken as it comes (lib/chrome.mjs's spare, kit-1092), from before
+// the page's first load: a refusal the page makes on purpose, named by its exact origin (liveThumb, below); any
+// other still fails the case (kit-1007).
+export async function libraryOn(t, { width = 1440, height = 900, init, box = null, page = null, setup = null, spare = null } = {}) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-library-'));
   const later = cleanup(t);
   later(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
@@ -203,6 +206,7 @@ export async function libraryOn(t, { width = 1440, height = 900, init, box = nul
   if (typeof box === 'function') box = box(made, port);
   const { p, at } = await tabOn(chrome, port, { box, page });
   later(() => p.close());
+  if (spare) p.spare((v) => spare(v, port));
   await p.send('Page.enable');
   await p.send('Runtime.enable');
   await p.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
@@ -242,11 +246,25 @@ export const card = (id) => `document.querySelector('#lib-grid > .lib-card[data-
 
 // ---- in Chrome (kit-92 T3): the card: head, badges, details, menu and actions; box states through boxPage ----
 
+// kit-1007 (row B): in the tree a CSP violation fails the case (lib/chrome.mjs, kit-986), and the Library refuses one
+// frame as it is built to: the live preview's thumbnail, framed at the preview's own port on 127.0.0.1, which the
+// page's frame-src never names, so views/library/thumbs.ts takes it out and keeps the icon ('a refused preview frame
+// is the icon'). liveThumb(fx) is true of that one refusal: frame-src, blocked at exactly the origin of fx's live
+// preview (ids.pvLive) in the records the page is given. Whether it comes before a case ends depends on when the
+// lazy frame goes in, so every page drawn from libraryFixture spares it (libraryAll, libraryOnce); a refusal of any
+// other origin, or of another directive, still fails.
+export const liveThumb = ({ patch, ids }) => {
+  const live = patch.library.previews.find((x) => x.name === ids.pvLive);
+  assert.ok(live && Number.isInteger(live.port), 'the live preview in the records, with its port');
+  const origin = `http://127.0.0.1:${live.port}`;
+  return (v) => v.directive === 'frame-src' && v.blocked === origin;
+};
+
 // the page at #library with every card drawn, localStorage cleared first
 export async function libraryAll(t, opts = {}) {
   const fx = opts.fx ?? libraryFixture();
   const { items } = itemsOf(fx.patch);
-  const on = await libraryOn(t, { ...opts, init: `${dataPatchInit(fx.patch)}${opts.init ? `\n${opts.init}` : ''}` });
+  const on = await libraryOn(t, { spare: liveThumb(fx), ...opts, init: `${dataPatchInit(fx.patch)}${opts.init ? `\n${opts.init}` : ''}` });
   await on.go('#library');
   await on.p.ev('localStorage.clear()');
   await on.go('#library');
@@ -334,7 +352,7 @@ export const VIEW = `(() => {
 // the page at #library once, every card drawn (a fresh profile: no remembered filter)
 export async function libraryOnce(t, fx, opts = {}) {
   const { items } = itemsOf(fx.patch);
-  const on = await libraryOn(t, { ...opts, init: `${dataPatchInit(fx.patch)}${opts.init ? `\n${opts.init}` : ''}` });
+  const on = await libraryOn(t, { spare: liveThumb(fx), ...opts, init: `${dataPatchInit(fx.patch)}${opts.init ? `\n${opts.init}` : ''}` });
   await on.go('#library');
   await on.soon(idsAre(items.map((x) => x.id)), 'a card per item');
   return { ...on, ...fx, items };

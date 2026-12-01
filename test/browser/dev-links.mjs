@@ -539,7 +539,7 @@ async function threads({ DASH, pane }) {
   const typed = await until(() => pane.typed().includes(T) && pane.typed(), "the turn in the supervisor's pane");
   assert.ok(typed.includes(`[devteam thread ${T} from owner on goal ${G}] Narrow this to the EU launch (whole) — devteam.mjs thread show ${T}`), typed);
   stepOk(`the turn reached the supervisor's pane as one line: ${typed.trim().split('\n').pop()}`);
-  dt(['thread', 'reply', T, 'That drops the measure to EU orders; want me to propose the change?'], SUP);
+  dt(['thread', 'reply', T, 'That drops the measure to EU orders.'], SUP);
   const t0 = Date.now();
   await until(() => browser.evalIn(dash, `document.querySelector('#tl-c-turns .tl-turn.supervisor')?.textContent.includes('drops the measure')`), 'the reply in the card', 10000);
   const ms = Date.now() - t0;
@@ -568,6 +568,9 @@ async function threads({ DASH, pane }) {
   assert.equal(await pinAt(), before);
   stepOk('the pin is on the goal again after the 10 s rebuild');
   dt(['thread', 'ready', T, '--outcome', 'Goal narrowed to EU orders'], SUP);
+  // a proposal arriving with the card open is said in its bar (kit-714): Resolve shows it, with Accept
+  await until(() => browser.evalIn(dash, `!!document.getElementById('tl-c-prop') && !document.getElementById('tl-c-prop').hidden`), 'an outcome is proposed', 10000);
+  await browser.click(dash, dash, '[data-tl-resolve]');
   await until(() => browser.evalIn(dash, `!!document.querySelector('[data-tl-accept]')`), 'the ready banner', 10000);
   await browser.click(dash, dash, '[data-tl-accept]');
   await until(() => JSON.parse(dt(['thread', 'show', T, '--json'])).status === 'resolved', 'resolved');
