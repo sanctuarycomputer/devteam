@@ -7,16 +7,17 @@
 // what an assignment to one throws there (kit-1004's TL). expose() registers nothing on the server, and the
 // properties are defined only where a window exists. ThreadClient renders nothing; its one effect runs bootThread()
 // once, behind this module's flag, so a remount (development's double effect) adds no second listener (APPS.md,
-// apps-src@2).
+// apps-src@2). askSet is also registered, a carry-over (artifact-notes-viewer A28 wraps it; kit-1103).
 import './wire';
 import { useEffect } from 'react';
 import { expose } from '../../shared/compat';
 import { tlSend } from '../../lib/thread-send';
-import { askDraw, tState, tlAct, tlCardBody, tlDraw, tlPins, tlSeenAt, tsFrame, tsPost, tsSubject } from './thread';
+import { askDraw, askSet, tState, tlAct, tlCardBody, tlDraw, tlPins, tlSeenAt, tsFrame, tsPost, tsSubject } from './thread';
 import { bootThread } from './boot';
 import { threadState } from './state';
 
 expose('askDraw', askDraw);
+expose('askSet', askSet);
 expose('tlAct', tlAct);
 expose('tlCardBody', tlCardBody);
 expose('tlDraw', tlDraw);

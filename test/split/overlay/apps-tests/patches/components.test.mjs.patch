@@ -1,8 +1,8 @@
 diff --git a/test/components.test.mjs b/test/components.test.mjs
-index f602cc699..cc2e67109 100644
+index f602cc699c1f5831ac66831a5cc0d120826ec255..fbe28af98483498e496f77566990db68f4ae10ee 100644
 --- a/test/components.test.mjs
 +++ b/test/components.test.mjs
-@@ -284,42 +284,97 @@ const INDEX_REGIONS = [
+@@ -284,42 +284,99 @@ const INDEX_REGIONS = [
    'html-viewer-bar', 'html-tl', 'html-threads', 'ooda-learning', 'ooda-observe', 'ooda-orient', 'ooda-trust',
    'ooda-decide', 'ooda-act',
  ];
@@ -105,8 +105,8 @@ index f602cc699..cc2e67109 100644
 +  assert.ok(R.get('html-side').to < R.get('html-pagebar').from, 'html-side comes before html-pagebar');
 +  const mainEnd = shell.indexOf('</main>');
 +  assert.ok(mainEnd > 0 && shell.indexOf('<Review />') > 0 && shell.indexOf('<Review />') < mainEnd, 'html-review (the review view) ends before </main>');
-+  // renderOoda's sub-regions, after renderGoals(), in order. renderOoda's own place ends above them, so each is a
-+  // part of its own (ruling m-20261129-130525087: kept as it was; ooda.ts nests them in renderOoda's body)
++  // renderOoda's sub-regions, after renderGoals(), in order. kit-1007: index.html's renderOoda place ended at its first
++  // column-0 </div>, the HTML region reader's limit; ooda.ts is read as TypeScript, so the place is the whole function
 +  const O = parts.get('views/loop/ooda.ts'), L = O.lines;
 +  const fn = L.findIndex((l) => /^export function renderOoda\(/.test(l)) + 1;
 +  assert.ok(fn > 0, 'ooda.ts declares renderOoda');
@@ -119,7 +119,9 @@ index f602cc699..cc2e67109 100644
 -  assert.deepEqual(JSON.parse(JSON.stringify(P.places.get('renderOoda'))), [{ from: fn, to: div - 1 }], "renderOoda's place ends above its sub-regions");
 +  const own = O.places.get('renderOoda');
 +  assert.equal(own?.length, 1, 'renderOoda: one place');
-+  assert.ok(own[0].from === fn && own[0].to < ooda[0].from, `renderOoda's place ends above its sub-regions (${own[0].from}-${own[0].to})`);
++  const close = L.findIndex((l, k) => k >= fn && l === '}') + 1;
++  assert.ok(close > fn, 'renderOoda closes at column 0');
++  assert.ok(own[0].from === fn && own[0].to >= close && ooda.every((r) => own[0].from < r.from && r.to <= own[0].to), `renderOoda's place is the whole function, its sub-regions inside it (${own[0].from}-${own[0].to})`);
  });
  
  // kit-315: the measure test's pages, one top-level list per page ticket, spread into PAGES, so

@@ -411,8 +411,31 @@
   #tl .btn.ghost:hover:not(:disabled) { background: var(--hover); opacity: 1; }
   #tl .btn.ghost[aria-pressed="true"] { border-color: var(--blue); color: var(--blue-fg); background: color-mix(in srgb, var(--blue) 10%, var(--surface)); }
   #tl .btn.x { width: 28px; padding: 0; font-size: 16px; line-height: 1; }
-  #tl textarea { font: inherit; font-size: 13px; color: var(--fg); background: var(--surface); border: 1px solid var(--line-2); border-radius: 6px; outline: none; width: 100%; min-height: 56px; margin-top: 6px; padding: 8px 10px; resize: vertical; }
-  #tl textarea:focus { border-color: var(--blue); box-shadow: 0 0 0 3px color-mix(in srgb, var(--blue) 18%, transparent); }
+  #tl textarea { font: inherit; font-size: 13px; color: var(--fg); outline: none; }
+/* hub-compound-box-css start */
+  /* the one box (kit-711's, on the hub: kit-721): one border holding the field (one line tall, growing to 160 px by
+     script), the file pills and a bottom row with the paperclip and the send key's hint; Send beside it, to its
+     right, bottom-aligned. A drag of files over it turns its border dashed blue */
+  #tl .cb-row { display: flex; align-items: flex-end; gap: 8px; margin-top: 6px; min-width: 0; }
+  #tl .cb-row > .cbox { flex: 1; min-width: 0; margin: 0; border: 1px solid var(--line-2); border-radius: 6px; background: var(--surface); }
+  #tl .cb-row > .btn { flex: none; margin: 0; }
+  #tl .cbox:focus-within { border-color: var(--blue); box-shadow: 0 0 0 3px color-mix(in srgb, var(--blue) 18%, transparent); }
+  #tl .cbox.drop-over { border: 1px dashed var(--blue); }
+  #tl .cbox > textarea { display: block; box-sizing: border-box; width: 100%; margin: 0; border: 0; border-radius: 6px; background: transparent; resize: none; padding: 8px 10px 4px; line-height: 1.45; min-height: 34px; max-height: 160px; overflow-y: hidden; }
+  #tl .cbox > textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #tl .cbox > .pills { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 8px; min-width: 0; }
+  #tl .cbox > .pills:not(:empty) { padding: 4px 8px; }
+  #tl .cbox > .cbar { display: flex; align-items: center; gap: 6px; padding: 0 6px 4px; min-width: 0; }
+  #tl .cbox > .cbar [data-cb-clip] { flex: none; display: inline-flex; align-items: center; justify-content: center; height: 24px; width: 26px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted); }
+  #tl .cbox > .cbar [data-cb-clip]:hover { background: var(--hover); color: var(--fg); }
+  #tl .cbox > .cbar .cb-hint { flex: none; margin-left: auto; padding: 0 4px; font-size: 11.5px; line-height: 24px; color: var(--muted); white-space: nowrap; }
+  #tl .att-pill { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; min-width: 0; font-size: 11px; font-weight: 500; line-height: 18px; padding: 0 2px 0 7px; border-radius: 999px; white-space: nowrap;
+    --c: var(--fg-2); color: var(--c); background: color-mix(in srgb, var(--c) 9%, transparent); border: 1px solid color-mix(in srgb, var(--c) 22%, transparent); }
+  #tl .att-pill .pill-name { min-width: 0; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); }
+  #tl .att-pill .pill-size, #tl .att-pill .pill-up { flex: none; color: var(--muted); }
+  #tl .att-pill button[data-pill-remove] { flex: none; height: 18px; width: 18px; margin: 0; padding: 0; border: 0; border-radius: 50%; background: none; color: inherit; line-height: 18px; font-size: 13px; }
+  #tl .att-pill button[data-pill-remove]:hover { background: var(--hover); }
+/* hub-compound-box-css end */
   #tl .muted { color: var(--fg-2); }
   #tl .small { font-size: 12px; }
   #tl .err { color: var(--red-fg); font-size: 12px; }
@@ -472,7 +495,7 @@
   @media (pointer: coarse) { #tl .btn { height: 36px; padding: 0 14px; } #tl .btn.x { width: 36px; padding: 0; } #tl .tl-pill { height: 40px; } }
 /* css-view-only start */
   /* View only (kit-250): the hub's writes greyed, the disabled Terminal tab, the badge and the line */
-  body.view-only :is(.fleet-switch [data-fleet], [data-tl-send], #tl-c-text, [data-tl-start], [data-tl-end], [data-tl-reopen], #view-notify) { opacity: .45; cursor: not-allowed; }
+  body.view-only :is(.fleet-switch [data-fleet], [data-tl-send], #tl-c-text, [data-cb-clip], [data-tl-start], [data-tl-end], [data-tl-reopen], #view-notify) { opacity: .45; cursor: not-allowed; }
   #tabs [role=tab][aria-disabled="true"] { opacity: .45; cursor: not-allowed; }
   #view-only { align-self: center; margin-bottom: 4px; flex: none; font-size: 11px; font-weight: 600; line-height: 18px; padding: 0 7px; border-radius: 999px; white-space: nowrap; color: var(--amber-fg, #a35200); background: color-mix(in srgb, var(--amber, #f5a623) 16%, transparent); }
   .view-line { font-size: 12.5px; color: var(--fg-2, inherit); margin: 4px 0 12px; }
@@ -787,8 +810,8 @@ function parseHead(hash, routes) {
   const got = new URLSearchParams(q < 0 ? '' : h.slice(q + 1));
   const state = {};
   for (const k of stateKeys(page)) if (got.has(k)) state[k] = got.get(k);
-  // i is a card in the Inbox tab: only with th=inbox; p only a view routes.peeks names, as its canonical head
-  if (state.i !== undefined && state.th !== 'inbox') delete state.i;
+  // i is a card in the Inbox tab: only with th=inbox or th=questions; p only a view routes.peeks names, as its canonical head
+  if (state.i !== undefined && state.th !== 'inbox' && state.th !== 'questions') delete state.i;
   if (state.p !== undefined) { const p = peekHead(state.p, routes); if (p) state.p = p; else delete state.p; }
   return redirected ? { page, state, redirected } : { page, state };
 }
@@ -2795,6 +2818,187 @@ function tlDraftPrune() {
   try { for (const k of Object.keys(localStorage)) if ([tlDraftKey('new:'), tlDraftKey('pending-')].some((x) => k.startsWith(x)) && !(Date.now() - (lsGet(k)?.at ?? 0) < 7 * 86400000)) lsDel(k); } catch {}
 }
 function tlBytes() { const n = tBytes($('tl-c-text').value.trim()); const b = $('tl-c-bytes'); b.textContent = n > T_TURN_MAX * 0.8 ? `${n} / ${T_TURN_MAX} bytes` : ''; b.classList.toggle('err', n > T_TURN_MAX); }
+/* hub-compound-box start */
+// The thread card's box is kit-711's one box (design question-threads.md, The text box; owner D5, E1): one border
+// holding the field, the file pills and a bottom row with the paperclip and the send key's hint, Send outside it to
+// its right. Files come by the paperclip, a drop or a paste; each uploads at once through POST /upload (kit-724: the
+// laptop hub's own, or on a box the gateway's) and is a pill until it goes with the words. A refused file gets no
+// pill: the box says why under it. The pills live here, per card key (a draft's new:…, a thread's id), so the
+// card's rebuild keeps them.
+const MAC = /Mac|iPhone|iPad|iPod/.test(navigator.platform || '') || /Mac OS X|iPhone|iPad/.test(navigator.userAgent || '');
+const SEND_HINT = MAC ? '⌘↵ to send' : 'Ctrl+↵ to send';
+// Ctrl+Enter (Cmd+Enter on a Mac) sends; Enter and Shift+Enter are new lines
+const sendKey = (e) => e.key === 'Enter' && (MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) && !e.shiftKey && !e.altKey && !e.isComposing && e.keyCode !== 229;
+// key -> [{ id, name, size, state: 'up'|'ok', path, bytes }]
+const ATTACH = new Map();
+const FILES_MAX = 10;
+let ATTACH_N = 0;
+const fileSize = (n) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / (1024 * 1024)).toFixed(1)} MB`);
+// a file's name as it is sent and shown: one plain line of at most 200 characters (the server's rule), else the stored file's
+const attName = (p) => tLine(p.name, 200) || (p.path ? String(p.path).split('/').pop() : 'file');
+const filesWords = (n) => (n === 1 ? '1 file dropped' : `${n} files dropped`);
+const CLIP_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>';
+function compoundBox(key, field, button) {
+  const row = el('div', 'cb-row');
+  const box = el('div', 'cbox');
+  box.dataset.drop = key;
+  const pills = el('div', 'pills');
+  pills.innerHTML = pillsHtml(key);
+  const bar = el('div', 'cbar');
+  const clip = el('button');
+  clip.type = 'button';
+  clip.dataset.cbClip = '';
+  clip.title = 'Attach files';
+  clip.setAttribute('aria-label', 'Attach files');
+  clip.innerHTML = CLIP_SVG;
+  const chooser = el('input');
+  chooser.type = 'file';
+  chooser.multiple = true;
+  chooser.hidden = true;
+  chooser.dataset.cbFile = '';
+  const hint = el('span', 'cb-hint', SEND_HINT);
+  hint.title = `${MAC ? 'Cmd' : 'Ctrl'}+Enter sends; Enter adds a line`;
+  bar.append(clip, chooser, hint);
+  box.append(field, pills, bar);
+  row.append(box, button);
+  return row;
+}
+function pillsHtml(key) {
+  return (ATTACH.get(key) || []).map((p) => {
+    const name = attName(p);
+    return `<span class="att-pill" data-pill-state="${escHtml(p.state)}" data-pill-id="${escHtml(p.id)}"><span class="pill-name" title="${escHtml(name)}">${escHtml(name)}</span><span class="pill-size">${escHtml(fileSize(p.size))}</span>${p.state === 'up' ? '<span class="pill-up">uploading…</span>' : ''}<button type="button" data-pill-remove aria-label="Remove ${escHtml(name)}">×</button></span>`;
+  }).join('');
+}
+function drawPills(key) {
+  const html = pillsHtml(key);
+  for (const b of document.querySelectorAll('#tl-card .cbox')) if (b.dataset.drop === key) { const ps = b.querySelector(':scope > .pills'); if (ps && ps.innerHTML !== html) ps.innerHTML = html; }
+}
+// why a file wasn't taken, under the box of the card showing now
+function attRefused(name, why) { const e = $('e-tl'); if (e) e.textContent = `${name} wasn't attached: ${why}`; }
+async function attReason(res) {
+  let text = '';
+  try { text = await res.text(); } catch {}
+  try { const j = JSON.parse(text); if (j && typeof j.error === 'string' && j.error.trim()) return j.error; } catch {}
+  return text.trim() || `the hub answered ${res.status}`;
+}
+async function attUpload(p, file) {
+  // the pill wherever it is now; one removed meanwhile is gone, and its answer changes nothing
+  const find = () => { for (const [key, list] of ATTACH) { const i = list.findIndex((x) => x.id === p.id); if (i >= 0) return { key, list, i }; } return null; };
+  const done = (why, o) => {
+    const at = find();
+    if (!at) return;
+    if (why) { at.list.splice(at.i, 1); if (!at.list.length) ATTACH.delete(at.key); attRefused(attName(p), why); } else Object.assign(at.list[at.i], o);
+    drawPills(at.key);
+  };
+  try {
+    const res = await fetch(`upload?name=${encodeURIComponent(file.name)}`, { method: 'POST', body: file });
+    if (res.status === 401) return void location.reload();
+    if (!res.ok) return void done(await attReason(res));
+    let j = null;
+    try { j = await res.json(); } catch {}
+    if (j && typeof j.path === 'string') done(null, { state: 'ok', path: j.path, bytes: typeof j.size === 'number' ? j.size : file.size });
+    else done(`the hub answered ${res.status}`);
+  } catch { done("the upload was cut off: the file may be over this machine's limit, or the hub stopped"); }
+}
+function addFiles(key, files) {
+  if (!files.length) return;
+  const e = $('e-tl');
+  if (e) e.textContent = '';
+  if (!ATTACH.has(key)) ATTACH.set(key, []);
+  const list = ATTACH.get(key);
+  for (const file of files) {
+    if (list.length >= FILES_MAX) { attRefused(tLine(file.name, 200) || 'file', `at most ${FILES_MAX} files go with one message`); continue; }
+    const p = { id: String(++ATTACH_N), name: file.name, size: file.size, state: 'up', path: null, bytes: null };
+    list.push(p);
+    attUpload(p, file);
+  }
+  if (!list.length) ATTACH.delete(key);
+  drawPills(key);
+}
+// what a send takes: its files as the hub's actions take them, or why it can't send yet
+function sendable(key) {
+  const list = ATTACH.get(key) || [];
+  return { why: list.some((p) => p.state === 'up') ? 'Wait for the files to finish uploading.' : '', files: list.map((p) => ({ name: attName(p), path: p.path, bytes: p.bytes })) };
+}
+function moveAttach(from, to) {
+  if (from === to || !ATTACH.has(from)) return;
+  ATTACH.set(to, [...(ATTACH.get(to) || []), ...ATTACH.get(from)]);
+  ATTACH.delete(from);
+}
+function takeAttach(key) { const list = ATTACH.get(key) || []; ATTACH.delete(key); drawPills(key); return list; }
+function putAttach(key, list) { if (!list?.length) return; key = attKey(key); ATTACH.set(key, [...list, ...(ATTACH.get(key) || [])]); drawPills(key); }
+// A first send's card is pending-N until the send resolves: then its pills go to the thread it started, or back
+// to its draft if it was refused, whichever card is showing; a later refusal on pending-N finds them there too.
+const ATT_MOVED = new Map();
+const attKey = (key) => { for (let i = 0; ATT_MOVED.has(key) && i < 20; i++) key = ATT_MOVED.get(key); return key; };
+function resolveAttach(from, to) {
+  if (!to || from === to) return;
+  ATT_MOVED.set(from, to);
+  moveAttach(from, to);
+  drawPills(to);
+}
+// The field's height follows its text: one line (34 px) empty, at most 160 px (its max-height), then it scrolls.
+// A hidden field (scrollHeight 0) is left: it gets its height when the card shows.
+const CB_MIN = 34;
+function cbGrow(t) {
+  if (!t?.scrollHeight) return;
+  const kept = [];
+  for (let x = t.parentElement; x; x = x.parentElement) if (x.scrollTop) kept.push([x, x.scrollTop]);
+  t.style.height = 'auto';
+  const full = t.scrollHeight, cap = parseFloat(getComputedStyle(t).maxHeight) || Infinity;
+  t.style.height = `${Math.min(cap, Math.max(CB_MIN, full))}px`;
+  const ov = full > cap ? 'auto' : 'hidden';
+  if (t.style.overflowY !== ov) t.style.overflowY = ov;
+  for (const [x, top] of kept) if (x.scrollTop !== top) x.scrollTop = top;
+}
+const viewOnlyHere = () => { if (!document.body.classList.contains('view-only')) return false; oaToast('View only: you can look, but not change anything'); return true; };
+const boxOf = (e) => e.target?.closest?.('#tl-card .cbox[data-drop]') ?? null;
+const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+document.addEventListener('click', (e) => {
+  const x = e.target.closest?.('#tl-card [data-pill-remove]');
+  if (x) {
+    const key = x.closest('.cbox')?.dataset.drop, id = x.closest('.att-pill')?.dataset.pillId;
+    const left = (ATTACH.get(key) || []).filter((p) => p.id !== id);
+    if (left.length) ATTACH.set(key, left); else ATTACH.delete(key);
+    return void drawPills(key);
+  }
+  if (e.target.closest?.('#tl-card [data-cb-clip]')) e.target.closest('.cbox').querySelector('input[data-cb-file]')?.click();
+});
+document.addEventListener('change', (e) => {
+  const f = e.target;
+  if (!f.matches?.('#tl-card .cbox input[data-cb-file]')) return;
+  addFiles(f.closest('.cbox').dataset.drop, [...(f.files || [])]);
+  f.value = '';
+});
+// Over the box a drag of files is taken; anywhere else the hub's own window listeners refuse it (#drop-hint),
+// and they leave the box alone (dropOnBox).
+for (const kind of ['dragenter', 'dragover']) {
+  document.addEventListener(kind, (e) => {
+    const b = boxOf(e);
+    if (!b || !hasFiles(e)) return;
+    e.preventDefault();
+    b.classList.add('drop-over');
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+  });
+}
+document.addEventListener('dragleave', (e) => { const b = boxOf(e); if (b && !b.contains(e.relatedTarget)) b.classList.remove('drop-over'); });
+document.addEventListener('drop', (e) => {
+  for (const b of document.querySelectorAll('#tl-card .cbox.drop-over')) b.classList.remove('drop-over');
+  const b = boxOf(e);
+  if (!b || !hasFiles(e)) return;
+  e.preventDefault();
+  if (!viewOnlyHere()) addFiles(b.dataset.drop, [...(e.dataTransfer.files || [])]);
+});
+// a paste that carries files, in the box, attaches them; any other paste is the browser's
+document.addEventListener('paste', (e) => {
+  const b = boxOf(e);
+  const files = [...(e.clipboardData?.files || [])];
+  if (!b || !files.length) return;
+  e.preventDefault();
+  if (!viewOnlyHere()) addFiles(b.dataset.drop, files);
+});
+document.addEventListener('input', (e) => { if (e.target.id === 'tl-c-text') cbGrow(e.target); });
+/* hub-compound-box end */
 // The card's frame, made once per thread (or draft) and kept, so its composer keeps what is typed
 // in it and the focus; tlCardBody fills it.
 function tlCardFrame(card) {
@@ -2820,18 +3024,18 @@ function tlCardFrame(card) {
   const compose = el('div', 'tl-compose');
   const ta = el('textarea');
   ta.id = 'tl-c-text';
-  ta.rows = 2;
+  ta.rows = 1;
   ta.placeholder = 'Message';
+  const send = el('button', 'btn', 'Send');
+  send.type = 'button';
+  send.dataset.tlSend = '';
   const row = el('div', 'row-inline');
   const bytes = el('span', 'small');
   bytes.id = 'tl-c-bytes';
   const err = el('span', 'err');
   err.id = 'e-tl';
-  const send = el('button', 'btn', 'Send');
-  send.type = 'button';
-  send.dataset.tlSend = '';
-  row.append(bytes, err, el('span', 'grow'), send);
-  compose.append(ta, row);
+  row.append(bytes, err);
+  compose.append(compoundBox(card.dataset.key, ta, send), row);
   card.replaceChildren(head, ctx, turns, state, note, compose);
 }
 // What the thread is about, as the page named it then: the project, the part, what it showed.
@@ -2888,17 +3092,22 @@ function tlCard() {
   if (!t && !TL.draft) { card.hidden = true; card.dataset.key = ''; return; }
   // an unsent draft is kept per subject, so words left on one card don't appear on another
   const key = t ? t.id : `new:${tKey(TL.draft.subject) ?? 'none'}`;
+  // a box made or shown now takes the height of its words once it is laid out
+  let grow = card.hidden;
   if (card.dataset.key !== key) {
     // the first words make the draft a thread, and the card its own: the composer keeps the focus
     const writing = document.activeElement?.id === 'tl-c-text';
+    // its pills stay with their key: tlSend moves a pending card's when its send resolves (resolveAttach)
     card.dataset.key = key;
     tlCardFrame(card);
     $('tl-c-text').value = tlDraftGet(key);
     tlBytes();
     TL.turnsSig = '\u0000';
     if (writing) $('tl-c-text').focus();
+    grow = true;
   }
   card.hidden = false;
+  if (grow) cbGrow($('tl-c-text'));
   tlCardBody(t);
   tlPlaceCard();
   // one card poll at a time, and only while the Overview is what the owner is looking at
@@ -3041,12 +3250,16 @@ function tlQueue(key, job) {
 let tlFresh = 0;
 const tHad = (t, text) => t.turns.filter((u) => u.by === 'owner' && u.text === text && !u.pending).length + TL.pend.filter((x) => !x.confirmed && x.turn?.text === text && tPendId(x) === t.id).length;
 // Send: the first words start the thread (its title what the pin showed, or the words themselves
-// from the dock), a word on a closed thread reopens it, anything else is a turn.
+// from the dock), a word on a closed thread reopens it, anything else is a turn. The box's files go
+// with the words (files alone with the words "1 file dropped"), once every one has uploaded.
 function tlSend() {
   const ta = $('tl-c-text');
-  const text = ta.value.trim();
+  const typed = ta.value.trim();
   const err = $('e-tl');
-  if (!text) return;
+  const { why, files } = sendable($('tl-card').dataset.key);
+  if (!typed && !files.length) return;
+  if (why) { err.textContent = why; return; }
+  const text = typed || filesWords(files.length);
   if (tBytes(text) > T_TURN_MAX) { err.textContent = `At most ${T_TURN_MAX} bytes; this is ${tBytes(text)}. Characters outside plain English take two to four each.`; return; }
   if (tBytes(JSON.stringify(text)) - 2 > T_ENCODED_MAX) { err.textContent = 'This has too many quotation marks, backslashes or control characters to keep; shorten it.'; return; }
   const key = $('tl-card').dataset.key;
@@ -3062,6 +3275,8 @@ function tlSend() {
   err.textContent = '';
   lsDel(tlDraftKey(key));
   ta.value = '';
+  cbGrow(ta);
+  const taken = files.length ? takeAttach(key) : null;
   tlBytes();
   if (!t) { TL.draft = null; TL.open = p.thread; TL.openAt = TL.seq; }
   tlRelay();
@@ -3071,15 +3286,25 @@ function tlSend() {
     let r;
     // the first words were refused, so there is no thread to say this into
     if (!id && p.firstOf) r = { error: "the thread wasn't started (its first words weren't saved), so this wasn't sent either" };
-    else { if (id) p.real = id; r = await tlPost(id ? (closed ? 'thread-reopen' : 'thread-say') : 'thread-new', id ? { id, text } : { title: p.fresh.title, subject: tWire(p.fresh.subject), text }); }
+    else {
+      if (id) p.real = id;
+      const with_ = files.length ? { files } : {};
+      // a reopen keeps no files: the thread is reopened, then the words and files are said into it
+      if (id && closed && files.length) { r = await tlPost('thread-reopen', { id }); if (!r.error) r = await tlPost('thread-say', { id, text, files }); }
+      else r = await tlPost(id ? (closed ? 'thread-reopen' : 'thread-say') : 'thread-new', id ? { id, text, ...with_ } : { title: p.fresh.title, subject: tWire(p.fresh.subject), text, ...with_ });
+    }
     if (r.error) {
       TL.pend = TL.pend.filter((x) => x !== p);
+      // a first send's card was its own: what was added there goes back to the draft it came from
+      if (!t) resolveAttach(p.thread, key);
       if (!t && TL.open === p.thread) { TL.open = null; TL.draft = draft; }
       tlRelay();
       tlDraw();
       const box = $('tl-c-text');
-      // after the words an earlier refusal put back, never over them
-      if (box) { box.value = box.value.trim() ? `${box.value}\n${text}` : text; tlDraftSet($('tl-card').dataset.key, box.value); tlBytes(); }
+      // after the words an earlier refusal put back, never over them; the files back in the box, ahead of any added since
+      if (box && typed) { box.value = box.value.trim() ? `${box.value}\n${typed}` : typed; tlDraftSet($('tl-card').dataset.key, box.value); tlBytes(); cbGrow(box); }
+      // the files go back to the card they were sent from, whichever card shows now
+      putAttach(key, taken);
       if ($('e-tl')) $('e-tl').textContent = `Not sent: ${r.error}`;
       return;
     }
@@ -3088,6 +3313,8 @@ function tlSend() {
     const [first, second = ''] = r.out.split('\n');
     p.confirmed = true;
     if (!p.real) p.real = first.trim();
+    // a first send's card: its pills, added while it was on its way, go with the thread it started
+    if (!t) resolveAttach(p.thread, p.real);
     TL.said[p.real] = /^sent to the operator's pane/.test(second) ? true : tLine(second, 300);
     if (TL.open === p.thread && p.real !== p.thread) TL.open = p.real;
     // drawn under its real name at once: a row or a pin pressed before the next read opens it
@@ -3123,7 +3350,12 @@ async function tlStartOperator(b) {
   tlDock();
 }
 document.addEventListener('input', (e) => { if (e.target.id !== 'tl-c-text') return; tlDraftSet($('tl-card').dataset.key, e.target.value); tlBytes(); });
-document.addEventListener('keydown', (e) => { if (e.target.id === 'tl-c-text' && e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); tlSend(); } });
+// Ctrl+Enter (Cmd+Enter on a Mac) sends; held down, only the first press does. Enter and Shift+Enter are new lines;
+// another Ctrl or Cmd with Enter adds nothing.
+document.addEventListener('keydown', (e) => {
+  if (e.target.id !== 'tl-c-text' || e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
+  if (sendKey(e)) { e.preventDefault(); if (!e.repeat) tlSend(); } else if (e.ctrlKey || e.metaKey) e.preventDefault();
+});
 document.addEventListener('click', (e) => {
   if (!tlOwn(e.target)) return;
   const t = TL.open ? TL.threads.find((x) => x.id === TL.open) : null;
@@ -3472,8 +3704,10 @@ tabsEl.addEventListener('keydown', (e) => {
     clearTimeout(hide);
     hide = setTimeout(() => { hint.hidden = true; }, 1500);
   };
-  window.addEventListener('dragover', (e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'none'; say(); });
-  window.addEventListener('drop', (e) => { e.preventDefault(); say(); });
+  // the thread card's box takes files (hub-compound-box): its own listeners have them
+  const dropOnBox = (e) => !!e.target?.closest?.('#tl-card .cbox[data-drop]');
+  window.addEventListener('dragover', (e) => { if (dropOnBox(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'none'; say(); });
+  window.addEventListener('drop', (e) => { if (dropOnBox(e)) return; e.preventDefault(); say(); });
 }
 // The hub on a laptop has no box.json (404); a devteam gateway answers it.
 /* viewOnly start */
@@ -3481,7 +3715,7 @@ tabsEl.addEventListener('keydown', (e) => {
 // bar, after the tabs (the hub shows no person's name), the mock's line sits under it on every tab, and a capturing
 // listener stops a press on the hub's writes with the toast (oaToast's node). The gateway refuses those
 // writes anyway; this is so nobody presses and waits. Anything else is left alone.
-const HUB_WRITES = ".fleet-switch [data-fleet], [data-tl-send], #tl-c-text, [data-tl-start], [data-tl-end], [data-tl-reopen], #view-notify";
+const HUB_WRITES = ".fleet-switch [data-fleet], [data-tl-send], #tl-c-text, [data-cb-clip], [data-tl-start], [data-tl-end], [data-tl-reopen], #view-notify";
 let viewToastAt = 0;
 function viewStop(e) {
   if (!document.body.classList.contains('view-only')) return;
