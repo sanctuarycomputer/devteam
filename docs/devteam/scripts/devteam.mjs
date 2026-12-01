@@ -11594,6 +11594,7 @@ function askLine({ thread, about } = {}) {
         let root;
         try { root = secretSourceRoot(src.repo); } catch (e) { die(`secret ${x.name}: ${e.message}`); }
         if (!fs.existsSync(path.join(root, sourceStoreFile(src)))) die(`secret ${x.name}: ${src.repo} (${root}) has no ${sourceStoreFile(src)}`);
+        if (HIDDEN_CHARS.test(root)) die(`secret ${x.name}: ${src.repo}'s folder has a control or direction character in its name; move or link it under a plain name`);
         // resolved once, here: the card shows this folder and the copy reads only from it
         x.from_root = root;
       }
@@ -16472,8 +16473,12 @@ function parseSecretSource(from, { soft = false } = {}) {
   const file = rest.slice(0, i);
   // plain characters only: nothing on the card can hide or reorder what it names (control, escape or bidi)
   if (!/^[A-Za-z0-9_.@+\/-]{1,255}$/.test(file) || file.split('/').some((seg) => seg === '..' || seg === '.' || seg === '' || seg.startsWith('-'))) fail(`from "${from}": the file is a path inside that repo, relative, of letters, digits and _ . @ + - /, no .. and no segment starting with -`);
+  // a store sops reads as a document: an unknown extension is a whole-file binary store, one value under "data"
+  if (!/\.(ya?ml|json|env|ini)$/.test(file)) fail(`from "${from}": a SOPS source is a .yaml, .yml, .json, .env or .ini store; a whole-file (binary) store is copied with a file: sink by hand`);
   return { repo: repoId, type, file, keys: keyPath(rest.slice(i + 1)) };
 }
+// No character that could hide or reorder what the card shows: controls, escape, bidi marks.
+const HIDDEN_CHARS = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
 // The main checkout of a source repo, by id: a repo link of this project, then a project recorded on
 // this machine by its folder's name, then ~/code/<id>. Never this repo: its own store needs no copy.
 function secretSourceRoot(repoId) {
@@ -16528,6 +16533,7 @@ function readSecretSource(x) {
   // only the folder the question recorded, and only while the repo still resolves to it
   const root = x.from_root;
   if (!root) throw new Error('the question recorded no folder for it; ask again');
+  if (HIDDEN_CHARS.test(root)) throw new Error('its recorded folder has a control or direction character in its name');
   let now;
   try { now = secretSourceRoot(s.repo); } catch (e) { throw new Error(`${e.message}; it was ${root} when asked`); }
   if (now !== root) throw new Error(`${s.repo} is ${now} now, not ${root} as asked; nothing was read, ask again`);
@@ -16572,8 +16578,13 @@ function readSecretSource(x) {
     try { v = s.keys.reduce((o, k) => (o !== null && typeof o === 'object' && !Array.isArray(o) && Object.hasOwn(o, k) ? o[k] : undefined), JSON.parse(r.stdout)); } catch { throw new Error(`${s.repo}'s ${s.file} did not decrypt to a document`); }
     if (v === undefined || v === null) throw new Error(`${s.repo}'s ${s.file} has no ${keyPathWords(s.keys)}`);
     if (typeof v === 'object') throw new Error(`${s.repo}'s ${s.file} holds a group at ${keyPathWords(s.keys)}, not one value; name a key inside it`);
-    if (String(v) === '') throw new Error(`${keyPathWords(s.keys)} in ${s.repo}'s ${s.file} is empty`);
-    return Buffer.from(String(v), 'utf8');
+    // the JSON only says it is one value: its text comes from sops itself, as the store holds it (a
+    // number past 2^53 or a float would not survive JSON.parse). The keys were checked, one argument.
+    const x = spawnSync('sops', ['--config', config, '-d', '--extract', s.keys.map((k) => `[${JSON.stringify(k)}]`).join(''), copy], { cwd: dir, encoding: 'utf8', env: sourceToolEnv(['SOPS_AGE_KEY', 'SOPS_AGE_KEY_FILE', 'SOPS_AGE_KEY_CMD', 'SOPS_AGE_SSH_PRIVATE_KEY_FILE']), timeout: 60000, killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024 });
+    if (x.status !== 0) throw new Error(`sops could not read ${keyPathWords(s.keys)} from ${s.repo}'s ${s.file} (${x.error?.code ?? `exit ${x.status}`})`);
+    const text = x.stdout.replace(/\r?\n$/, '');
+    if (text === '') throw new Error(`${keyPathWords(s.keys)} in ${s.repo}'s ${s.file} is empty`);
+    return Buffer.from(text, 'utf8');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 // Every form a value might take in a tool's output, longest first, so none survives in what we print.
@@ -16928,7 +16939,9 @@ function confirmCopies(id, named) {
   let fd;
   try { fd = fs.openSync('/dev/tty', 'r+'); } catch { die(`${id}: no terminal to confirm the copy on; press Copy from on the dashboard, or run this in your own terminal`); }
   try {
-    fs.writeSync(fd, `${named.map((x) => `${x.name}: copy from ${sourceWords(x)}\n  to ${sinkWords(x.sink)}`).join('\n')}\nCopy ${named.length > 1 ? 'these' : 'it'}? Type yes: `);
+    // nothing in a name, folder or command can move the cursor or reorder what the owner reads
+    const plain = (t) => t.replace(new RegExp(HIDDEN_CHARS.source, 'g'), '?');
+    fs.writeSync(fd, `${named.map((x) => plain(`${x.name}: copy from ${sourceWords(x)}\n  to ${sinkWords(x.sink)}`)).join('\n')}\nCopy ${named.length > 1 ? 'these' : 'it'}? Type yes: `);
     const buf = Buffer.alloc(1);
     let line = '';
     while (fs.readSync(fd, buf, 0, 1, null) && buf[0] !== 10 && buf[0] !== 13 && line.length < 16) line += String.fromCharCode(buf[0]);
@@ -46178,7 +46191,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   browser-guard [--port n]        the browser's egress guard on its own (browser serve starts it; for tests): a loopback forward proxy that refuses this machine's network; prints {"browser":1,"port":n}
   ${BROWSER_USAGE}   supervisor: the supervisor's own Chrome (Node 22+), in a tmux window beside yours, with one private profile per project under ~/.devteam/browser/; profiles lists them as JSON, and forget removes one (every site in it signed out); a password or one-time code goes in on stdin, never as an argument (other local users can read a command line): browser type <ref> --stdin
   preview start <name>            run a kit-started preview again, on its name and port
-  ask --question q [--kind k] [--class c] [--reasons r…] [--recommendation r] [--confidence 0-1] [--default d [--deadline 15m|2h|<time> (incident-fix)]] [--choices '[{"label","detail","effect"}…]' | --options "a" "b"… (each choice its own value, or one JSON array)] [--rule-scope s] [--goal g-… (goal-approval, goal-met: the kit writes a goal-met question)] [--links '[{"title","path","ref"}|{"title","url"}|{"title","link"}…]' (link: a registry id)] [--blocks ids] [--evidence ids] [--ticket id] [--re m-…] [--note path] [--secrets '[{"name","kind":"string|file","sink"}…]' (owner-action)]
+  ask --question q [--kind k] [--class c] [--reasons r…] [--recommendation r] [--confidence 0-1] [--default d [--deadline 15m|2h|<time> (incident-fix)]] [--choices '[{"label","detail","effect"}…]' | --options "a" "b"… (each choice its own value, or one JSON array)] [--rule-scope s] [--goal g-… (goal-approval, goal-met: the kit writes a goal-met question)] [--links '[{"title","path","ref"}|{"title","url"}|{"title","link"}…]' (link: a registry id)] [--blocks ids] [--evidence ids] [--ticket id] [--re m-…] [--note path] [--secrets '[{"name","kind":"string|file","sink"[,"from":"repo:<id>:rails-credentials|sops:…"]}…]' (owner-action; from: the owner grants a copy from another repo's store, secret sinks)]
   secret post <qid> [--file NAME=path] [--json] [--from-sources]         owner: post a question's secrets straight to their sinks; never logged (secret sinks lists them; --from-sources copies those named from another repo's store)
   ask --kind review --page <repo path> --ref <branch|sha> [--data <repo path>] [--result-schema <repo path>] [--allow-partial] --question q [--context c] [--class c] [--reasons r…] [--ticket id] [--blocks ids] [--re m-…]
                                   supervisor: an agent-drawn page for rows the owner decides; pins page, data and result schema to a commit and their sha256s

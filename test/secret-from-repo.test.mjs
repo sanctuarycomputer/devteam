@@ -183,7 +183,7 @@ test('secret post --from-sources copies from a SOPS store at the source repo\'s 
     const id = out.match(/AGE-SECRET-KEY-1[0-9A-Z]+/)[0];
     const pub = out.match(/age1[a-z0-9]+/)[0];
     const file = path.join(store, 'secrets/keys.enc.yaml');
-    write(file, `"localhost:3000":\n  notion:\n    token: ${VALUE}\n`);
+    write(file, `"localhost:3000":\n  notion:\n    token: ${VALUE}\nnumbers:\n  big: 123456789012345678\n  big19: 1234567890123456789\n  ratio: 3.14159\n`);
     const e = spawnSync('sops', ['-e', '-i', '--age', pub, file], { encoding: 'utf8', cwd: store });
     assert.equal(e.status, 0, e.stderr);
     F.g(['add', '-A'], store);
@@ -203,6 +203,30 @@ test('secret post --from-sources copies from a SOPS store at the source repo\'s 
     assert.equal(r.status, 0, r.err || r.out);
     assert.equal(fs.readFileSync(path.join(F.old, 'config/dev.key'), 'utf8'), VALUE);
     assert.deepEqual(leaked(r.out, r.err), []);
+    // numbers as the store holds them: past 2^53, and a float
+    for (const [key, want] of [['big', '123456789012345678'], ['big19', '1234567890123456789'], ['ratio', '3.14159']]) {
+      const a = ask([{ name: `NUMBER_${key.toUpperCase()}`, sink: 'file:config/dev.key', from: `repo:keystore:sops:secrets/keys.enc.yaml:numbers.${key}` }]);
+      assert.equal(a.status, 0, a.err);
+      const c = copy(a.out.trim().split('\n').pop(), { SOPS_AGE_KEY: id });
+      assert.equal(c.status, 0, c.err || c.out);
+      assert.equal(fs.readFileSync(path.join(F.old, 'config/dev.key'), 'utf8'), want, key);
+    }
+    // a store named as the private config beside it is read as a store, never taken for the config
+    const cfg = path.join(store, 'secrets/.sops-config.yaml');
+    write(cfg, 'notion:\n  token: from-the-config-named-store-5\n');
+    const e2 = spawnSync('sops', ['-e', '-i', '--age', pub, cfg], { encoding: 'utf8', cwd: store });
+    assert.equal(e2.status, 0, e2.stderr);
+    F.g(['add', '--', 'secrets/.sops-config.yaml'], store);
+    F.g(['commit', '-qm', 'a store named like the config'], store);
+    const na = ask([{ name: 'CONFIG_NAMED', sink: 'file:config/dev.key', from: 'repo:keystore:sops:secrets/.sops-config.yaml:notion.token' }]);
+    assert.equal(na.status, 0, na.err);
+    const nc = copy(na.out.trim().split('\n').pop(), { SOPS_AGE_KEY: id });
+    assert.equal(nc.status, 0, nc.err || nc.out);
+    assert.equal(fs.readFileSync(path.join(F.old, 'config/dev.key'), 'utf8'), 'from-the-config-named-store-5');
+    // a whole-file (binary) store is no source
+    const bin = ask([{ name: 'NUMBER', sink: 'file:config/dev.key', from: 'repo:keystore:sops:secrets/blob.enc:data' }]);
+    assert.notEqual(bin.status, 0);
+    assert.match(bin.err, /a SOPS source is a \.yaml/);
   } finally { F.done(); }
 });
 
