@@ -7647,7 +7647,7 @@ async function setupRunner(config, slots) {
 // A worktree of repo R is seeded from R's own settings and main checkout, never home's.
 // A session or chore worktree (session) runs its setup through the setup runner, in a machine-wide
 // slot and before DEVTEAM_SETUP_DEADLINE; a gate checkout runs it inline, as it always has.
-function seedWorktree(wt, { setup = true, repo: R = repo('home'), session = false } = {}) {
+function seedWorktree(wt, { setup = true, repo: R = repo('home'), session = false, setupMs = 0 } = {}) {
   const s = R.settings;
   for (const rel of s.worktree_files ?? []) {
     const from = path.join(R.root, rel);
@@ -7733,8 +7733,10 @@ function seedWorktree(wt, { setup = true, repo: R = repo('home'), session = fals
   }
   if (setup && s.worktree_setup) {
     try {
-      execFileSync('sh', ['-c', s.worktree_setup], { cwd: wt, stdio: ['ignore', 'inherit', 'inherit'], env: gateEnv(null, R) });
-    } catch {
+      // a kit review's setup has a bound (setupMs); what it started goes with the run (stopMarked)
+      execFileSync('sh', ['-c', s.worktree_setup], { cwd: wt, stdio: ['ignore', 'inherit', 'inherit'], env: gateEnv(null, R), ...(setupMs > 0 ? { timeout: setupMs, killSignal: 'SIGKILL' } : {}) });
+    } catch (e) {
+      if (setupMs > 0 && e.code === 'ETIMEDOUT') die(`worktree_setup ran past ${+(setupMs / 60000).toFixed(1)} min in ${wt} and was stopped`);
       const hint = pinsHint(missingPins(R.root), R.root);
       die(`worktree_setup failed in ${wt}${hint ? `; ${hint}` : ''}`);
     }
@@ -7855,12 +7857,12 @@ function cmdReviewWorktree() {
 // Short enough to name things after (a database identifier is 63 bytes in Postgres): the ticket's
 // component and number, not its slug, and 8 hex of the sha.
 const reviewWorktreePath = (id, sha, suffix) => path.join(mainRoot, '.worktrees', `review-${/^(.+?-\d+)(-|$)/.exec(id)?.[1] ?? id}-${sha.slice(0, 8)}${suffix ? `-${suffix}` : ''}`);
-function makeReviewWorktree(id, sha, R, suffix, { say = () => {} } = {}) {
+function makeReviewWorktree(id, sha, R, suffix, { say = () => {}, setupMs = 0 } = {}) {
   const wt = reviewWorktreePath(id, sha, suffix);
   if (fs.existsSync(wt)) die(`${wt} exists; give this reviewer its own --name, or remove it: devteam.mjs review-worktree --remove ${wt}`);
   // both checkouts with -c core.useReplaceRefs=false (kit-778): a replace ref or core.useReplaceRefs any session can set would otherwise swap the tree checked out
   worktreeAddOrDie(['-c', 'core.useReplaceRefs=false', 'worktree', 'add', '--quiet', '--detach', wt, sha], wt, { root: R.root, common: R.commonDir });
-  seedWorktree(wt, { repo: R });
+  seedWorktree(wt, { repo: R, setupMs });
   say(wt);
   // records in home: a detached checkout of home's ticket/<id> beside it, whose full sha the
   // reviewer writes in its record's "- Records:" line; decided at the sha reviewed
@@ -8080,7 +8082,26 @@ const reviewNode = (env) => binOnPath('node', env.PATH) ?? process.execPath;
 const reviewTmp = () => fs.mkdtempSync(path.join('/tmp', 'devteam-review-'));
 // How long a kit reviewer may run: final_review_minutes (an owner setting) as origin's main has it,
 // read by review run's own origin read; a value off its shape is the default 3 h; never the starter's.
-const finalReviewMs = () => { const m = loadSettings.originRead?.onMain?.final_review_minutes ?? loadSettings().final_review_minutes; return SETTING_SHAPES.final_review_minutes(m) ? m * 60000 : FINAL_REVIEW_MS; };
+// A value off its shape (0, over 1440, a string) is said, never silently swapped for the default.
+function finalReviewMs({ quiet = false } = {}) {
+  const m = loadSettings.originRead?.onMain?.final_review_minutes ?? loadSettings().final_review_minutes;
+  if (SETTING_SHAPES.final_review_minutes(m)) return m * 60000;
+  if (m !== undefined && m !== null && !quiet) warn(`final_review_minutes is ${JSON.stringify(m)}, not a number of minutes above 0 and at most 1440: a kit reviewer stops after the default ${FINAL_REVIEW_MS / 60000} min`);
+  return FINAL_REVIEW_MS;
+}
+// A review run's worktree_setup has the same bound as its reviewer (at most 30 min); a run still
+// alive past both and 5 minutes more is overdue: review start and the tidy stop and settle it.
+const reviewSetupMs = () => Math.min(finalReviewMs({ quiet: true }), 30 * 60000);
+const reviewOverdue = (c) => !c.ended_at && Date.now() - Date.parse(c.at) > reviewSetupMs() + finalReviewMs({ quiet: true }) + 5 * 60000;
+// How many runs in a row in a track gave no verdict: since its last verdict, and since the
+// supervisor's own last start (its start is its look). At 3 the worker asks no more.
+function blanksInRow(claims, track) {
+  const mine = claims.filter((c) => c.track === track);
+  const lastVerdict = Math.max(0, ...mine.filter((c) => c.verdict).map((c) => c.pass));
+  const since = mine.filter((c) => c.ended_at && c.pass > lastVerdict);
+  const lastSup = Math.max(0, ...since.filter((c) => writerClass(c.by) === 'supervisor').map((c) => c.pass));
+  return since.filter((c) => !c.verdict && c.pass > lastSup).length;
+}
 function cmdReviewStart() {
   const [, id, ref, ...extra] = positional;
   if (!id || !ref || extra.length) die('usage: review start <ticket-id> <sha>   (the worker\'s final review, started by the kit; quality.md §3)');
@@ -8100,6 +8121,8 @@ function cmdReviewStart() {
   if (!branches.some((b) => R.git(['merge-base', '--is-ancestor', sha, b], R.root) !== null)) die(`${sha.slice(0, 12)} is not on ticket/${id}: a final review is of a commit of the ticket's branch (push it, or name its head)`);
   // the owner's settings as origin has them, as for every start (kit-764): read before anything else
   loadSettings();
+  // a stop off its shape is said to the starter here, and again in the run's output
+  finalReviewMs();
   // Each reviewer is a session of its own (about 400 MB), so it counts against the machine's
   // memory ceiling like a worker's start (supervisor.md §5).
   const memFull = memoryFull();
@@ -8112,12 +8135,12 @@ function cmdReviewStart() {
     const claims = finalReviewClaims(id);
     for (const track of finalReviewTracks(t)) {
       const mine = claims.filter((c) => c.track === track);
-      const running = mine.find((c) => !c.ended_at && reviewRunAlive(c));
+      const running = mine.find((c) => !c.ended_at && reviewRunAlive(c) && !reviewOverdue(c));
       if (running) die(`final-${running.pass}${track}.md of ${id} at ${running.sha.slice(0, 12)} is still being reviewed: its verdict comes as a message`);
       // What a run that is gone left running (killed with it, or past its stop): the kit's own
       // reviewer, found by its mark, stopped before another starts; it counts until it is dead.
       for (const c of mine.filter((x) => !x.ended_at || x.stuck)) {
-        const done1 = settleDeadRun(c);
+        const done1 = settleDeadRun(c, reviewOverdue(c) && reviewRunAlive(c) ? 'its run ran past its setup and review time and was stopped' : undefined);
         if (!done1) die(`the reviewer of final-${c.pass}${track}.md of ${id} is still being stopped; ask again in a minute`);
         Object.assign(c, done1);
       }
@@ -8140,9 +8163,7 @@ function cmdReviewStart() {
       // a reviewer that keeps giving no verdict is the supervisor's to look at, not a re-roll for the
       // worker: at most 3 runs in a row with no verdict in a track, whatever commit each was at (a
       // trivial commit resets nothing); the supervisor's start is its look
-      const sinceVerdict = mine.filter((c) => c.ended_at && c.pass > (prev?.pass ?? 0));
-      const lastSup = Math.max(0, ...sinceVerdict.filter((c) => writerClass(c.by) === 'supervisor').map((c) => c.pass));
-      const blank = sinceVerdict.filter((c) => !c.verdict && c.pass > lastSup).length;
+      const blank = blanksInRow(mine, track);
       if (blank >= 3 && !sup) die(`${blank} final reviews of ${id} in a row in this track gave no verdict: the supervisor looks at why (their output is in ${path.relative(mainRoot, finalReviewDir(id))}) and starts the next one itself`);
       const pass = 1 + Math.max(0, ...committed.filter((r) => r.stage === 'final' && r.variant === track).map((r) => r.pass), ...mine.map((c) => c.pass));
       starts.push({ id, sha, pass, track, by, at: new Date().toISOString(), forced: memFull ? memFull.words : undefined });
@@ -8156,7 +8177,8 @@ function cmdReviewStart() {
     const f = finalReviewFiles(id, sha, c.pass, c.track);
     const script = 'if command -v setsid >/dev/null 2>&1; then setsid "$0" "$1" review run "$2" "$3" --pass "$4" --track "$5" </dev/null >>"$6" 2>&1 & else "$0" "$1" review run "$2" "$3" --pass "$4" --track "$5" </dev/null >>"$6" 2>&1 & fi';
     // the run's own environment is the box's too, with where this fleet's kit, run/ and tmux are
-    const runEnv = { ...reviewBaseEnv(R), DEVTEAM_HOME: mainRoot, DEVTEAM_RUN: runDir, ...Object.fromEntries(['TMUX', 'TMUX_TMPDIR'].filter((k) => process.env[k]).map((k) => [k, process.env[k]])) };
+    // marked, as its reviewer is, so a run that hangs (in its worktree_setup) and what it started are found and stopped
+    const runEnv = { ...reviewBaseEnv(R), DEVTEAM_HOME: mainRoot, DEVTEAM_RUN: runDir, DEVTEAM_REVIEW_RUN: reviewerMark(c).slice('DEVTEAM_REVIEW_RUN='.length), ...Object.fromEntries(['TMUX', 'TMUX_TMPDIR'].filter((k) => process.env[k]).map((k) => [k, process.env[k]])) };
     const r = spawnSync('sh', ['-c', script, reviewNode(runEnv), kit, id, sha, String(c.pass), c.track || '-', f.output], { cwd: mainRoot, env: runEnv, timeout: 10000, stdio: 'ignore' });
     if (r.status !== 0) { writeClaim({ ...c, ended_at: new Date().toISOString(), verdict: null, why: 'its run did not start' }); die(`the reviewer for ${f.file} did not start (sh exit ${r.status})`); }
     out(`started ${f.file} of ${id} at ${sha.slice(0, 12)}: a fresh headless reviewer the kit started; its verdict comes to ${id} and the supervisor as a message${c.forced ? ` (with --force while ${c.forced})` : ''}`);
@@ -8211,7 +8233,10 @@ function cmdReviewRun() {
     const mb = R.settings.main_branch;
     // a run that was killed left its worktree: it is this run's, so it goes before this one is made
     if (fs.existsSync(wtPath)) removeReviewWorktree(wtPath);
-    made = makeReviewWorktree(id, sha, R, `kit${track ? `-${track}` : ''}-p${pass}`);
+    const ms = finalReviewMs();
+    claim = { ...claim, stop_ms: ms };
+    writeClaim(claim);
+    made = makeReviewWorktree(id, sha, R, `kit${track ? `-${track}` : ''}-p${pass}`, { setupMs: reviewSetupMs() });
     const recordsDir = made.records ? path.join(made.records.wt, projectRel, 'tickets', id) : path.join(made.wt, R.name === 'home' ? projectRel : R.projectRel, 'tickets', id);
     const record = path.join(recordsDir, 'reviews', f.file);
     const model = s.model_tiers?.strong ?? SETTINGS_DEFAULTS.model_tiers.strong;
@@ -8244,7 +8269,6 @@ function cmdReviewRun() {
     // line but its gates'. Nothing of the starter's environment reaches it (reviewBaseEnv): only the
     // box's, the kit's, and the mark its processes are found by.
     const env = { ...reviewBaseEnv(R, tmp), DEVTEAM_HOME: mainRoot, DEVTEAM_RUN: runDir, DEVTEAM_ROLE: 'reviewer', DEVTEAM_TICKET: id, DEVTEAM_REVIEW_RUN: reviewerMark(claim).slice('DEVTEAM_REVIEW_RUN='.length) };
-    const ms = finalReviewMs();
     try { fs.rmSync(f.group, { force: true }); } catch {}
     const r = spawnSync(reviewNode(env), ['-e', REVIEW_GROUP_RUN, '--', String(ms), f.group, 'sh', '-c', `${cmd} ${shq(promptPointer(f.prompt))}`], { cwd: tmp, env, stdio: 'inherit', timeout: ms + 300000, killSignal: 'SIGKILL' });
     const how = String(readText(f.group) ?? '').split(' ')[1]?.trim();
@@ -8255,9 +8279,13 @@ function cmdReviewRun() {
   } catch (e) {
     // a run that broke still answers, so the worker never waits on a verdict that can't come
     const why = String(e.message ?? e).split('\n')[0].slice(0, 200);
-    try { writeClaim({ ...claim, pid: process.pid, ended_at: new Date().toISOString(), verdict: null, why }); } catch {}
-    const said = `kit final review ${f.file} of ${id} at ${sha.slice(0, 12)}: no verdict (the run failed: ${why}); its output is ${path.relative(mainRoot, f.output)}; ask again with review start`;
-    for (const to of [id, 'supervisor']) try { sendLine({ to, kind: 'info', text: said, sha, from: 'supervisor', ticket: id }); } catch {}
+    let settled = false;
+    try { kitSettle({ ...claim, pid: process.pid }, null, { why: `the run failed: ${why}` }); settled = true; } catch {}
+    if (!settled) {
+      try { writeClaim({ ...claim, pid: process.pid, ended_at: new Date().toISOString(), verdict: null, why }); } catch {}
+      const said = `kit final review ${f.file} of ${id} at ${sha.slice(0, 12)}: no verdict (the run failed: ${why}); its output is ${path.relative(mainRoot, f.output)}; ask again with review start`;
+      for (const to of [id, 'supervisor']) try { sendLine({ to, kind: 'info', text: said, sha, from: 'supervisor', ticket: id }); } catch {}
+    }
     process.stderr.write(`devteam: ${why}\n`);
     process.exitCode = 1;
   } finally {
@@ -8314,9 +8342,18 @@ function kitSettle(claim, text, { why = null, stuck = false } = {}) {
     : `kit final review ${f.file} of ${id} at ${sha.slice(0, 12)}: no verdict (${why}); its output is ${path.relative(mainRoot, f.output)}; ask again with review start`;
   const ended = { ...claim, ended_at: new Date().toISOString(), verdict, why: why ?? undefined, criticals: verdict ? crit : undefined, blocking: verdict ? blockers : undefined, record_sha256: verdict ? sha256(text) : undefined, stuck: stuck || undefined };
   writeClaim(ended);
+  // The third run in a row with no verdict ends the worker's asks (review start refuses it): the
+  // supervisor gets it as blocked, with what to do, and nobody is told to ask again.
+  const blanks = verdict ? 0 : blanksInRow(finalReviewClaims(id), track);
+  const capped = blanks >= 3;
+  const out1 = `${path.relative(mainRoot, finalReviewDir(id))}`;
+  const say = (to) => (!capped ? text1
+    : to === 'supervisor'
+      ? `kit final review ${f.file} of ${id} at ${sha.slice(0, 12)}: no verdict (${why}); that is ${blanks} in a row in this track with no verdict, so the worker can't ask again: look at why (each run's output is in ${out1}; a reviewer that fails at once is often the account at its limit, origin unreadable, or worktree_setup), fix it, and start the next one yourself with review start ${id} <sha>`
+      : `kit final review ${f.file} of ${id} at ${sha.slice(0, 12)}: no verdict (${why}); that is ${blanks} in a row in this track with no verdict, so the supervisor looks at why and starts the next one; wait for it`);
   // Sent as the supervisor, the box's kit, never as the starter: no session's line can pass for
   // one (integrity refuses a "kit final review" message from any other writer).
-  for (const to of [id, 'supervisor']) try { sendLine({ to, kind: stops && to === 'supervisor' ? 'blocked' : 'info', text: text1, sha, from: 'supervisor', ticket: id }); } catch (e) { warn(`could not send ${f.file}'s verdict to ${to}: ${e.message}`); }
+  for (const to of [id, 'supervisor']) try { sendLine({ to, kind: (stops || capped) && to === 'supervisor' ? 'blocked' : 'info', text: say(to), sha, from: 'supervisor', ticket: id }); } catch (e) { warn(`could not send ${f.file}'s verdict to ${to}: ${e.message}`); }
   return ended;
 }
 // A record in the shape the kit hands over: every finding row as wide as its header, with its pipes
@@ -8352,7 +8389,8 @@ function kitCanonical(text, sha, verdict) {
 // stopped, what its reviewer wrote is read before its worktree goes (a CHANGES it left counts), and
 // the claim ends with both sides told. Null while its reviewer is still being stopped; else the
 // claim as it now is. Review start and the tidy each settle the dead runs they find.
-function settleDeadRun(c) {
+function settleDeadRun(c, why = 'its run stopped before the reviewer finished (killed or restarted)') {
+  // an overdue run still alive carries the mark too (review start gave it), so it goes with the rest
   if (!stopMarked(c)) return null;
   let now = c;
   if (c.stuck) { now = { ...c, stuck: undefined }; writeClaim(now); }
@@ -8364,7 +8402,7 @@ function settleDeadRun(c) {
   try { if (fs.existsSync(left)) removeReviewWorktree(left); } catch (e) { warn(`could not remove ${left}: ${e.message}`); } finally { dieThrows = was; }
   // and its directory of the kit's, only one reviewTmp made
   if (typeof now.tmp === 'string' && path.dirname(now.tmp) === '/tmp' && /^devteam-review-/.test(path.basename(now.tmp))) try { fs.rmSync(now.tmp, { recursive: true, force: true }); } catch {}
-  return kitSettle(now, text, { why: 'its run stopped before the reviewer finished (killed or restarted)' });
+  return kitSettle(now, text, { why });
 }
 function cmdCheckPr() {
   const headRef = flagStr('head-ref') ?? die('check-pr needs --head-ref (and --sha, --title, --body-file; --approved <qid> for a PR changing the strategy, self.md or exterior.md)');
@@ -34520,7 +34558,10 @@ function tidyFinalReviews() {
     try {
       dieThrows = true;
       finalReviewLock(id, () => {
-        for (const c of finalReviewClaims(id)) if ((!c.ended_at && !reviewRunAlive(c)) || c.stuck) settleDeadRun(c);
+        for (const c of finalReviewClaims(id)) {
+          if (c.stuck || (!c.ended_at && !reviewRunAlive(c))) settleDeadRun(c);
+          else if (reviewOverdue(c)) settleDeadRun(c, 'its run ran past its setup and review time and was stopped');
+        }
       });
     } catch (e) { warn(`could not settle the final reviews of ${id}: ${e.message}`); } finally { dieThrows = was; }
   }

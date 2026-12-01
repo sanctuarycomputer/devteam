@@ -44,8 +44,10 @@ const mode = fs.readFileSync(${JSON.stringify(modeFile)}, 'utf8').trim();
 const env = Object.keys(process.env).filter((k) => k.startsWith('DEVTEAM_')).sort();
 fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ cwd: fs.realpathSync(process.cwd()), role: process.env.DEVTEAM_ROLE, ticket: process.env.DEVTEAM_TICKET ?? null, env, leak: process.env.PROBE_LEAK ?? null, path: process.env.PATH, home: process.env.HOME, base: process.env.ANTHROPIC_BASE_URL ?? null, config: process.env.CLAUDE_CONFIG_DIR ?? null, tmpdir: process.env.TMPDIR ?? null, wt, setup: fs.existsSync(wt + '/.toolchain-ok'), mode, args, prompt, record, before: fs.readFileSync(record, 'utf8') }) + '\\n');
 // a dissent written with a short sha and a pipe in its Finding, and then a reviewer that never ends
+// an APPROVE written, and then a reviewer that never ends: stopped or killed, it counts for nothing
+if (mode === 'approve-sleep') fs.appendFileSync(record, '\\nVerdict: APPROVE ' + sha + '\\n');
 if (mode === 'changes-sleep') fs.appendFileSync(record, '| F1 | Important | spec §1 | ch/a.txt:1 | defect: a | b |  |\\n\\nVerdict: CHANGES ' + sha.slice(0, 12) + '\\n');
-if (mode === 'sleep' || mode === 'changes-sleep') {
+if (mode === 'sleep' || mode === 'changes-sleep' || mode === 'approve-sleep') {
   // a child in its group, and one in a session of its own, as Claude Code runs each Bash call
   const child = spawn('sleep', ['600'], { stdio: 'ignore' });
   const own = spawn('sleep', ['601'], { stdio: 'ignore', detached: true });
@@ -384,6 +386,20 @@ else fs.appendFileSync(record, '| F1 | Minor | spec §1 | ch/a.txt:1 | other: a 
       const still = runIn(wt, ['review', 'start', 'ch-19-v', shaT], W);
       assert.notEqual(still.status, 0, still.said);
       assert.match(still.said, /3 final reviews of ch-19-v in a row in this track gave no verdict/);
+      // the third blank came to the supervisor as blocked, saying what to do, and told nobody to ask again
+      const third = verdictsTo('supervisor', 'ch-19-v')[2];
+      assert.equal(third.kind, 'blocked');
+      assert.match(third.text, /that is 3 in a row in this track with no verdict, so the worker can't ask again: look at why .* start the next one yourself with review start ch-19-v <sha>/);
+      assert.doesNotMatch(third.text, /ask again with review start/);
+      assert.match(verdictsTo('ch-19-v', 'ch-19-v')[2].text, /so the supervisor looks at why and starts the next one; wait for it/);
+      // the supervisor's own start is its look: after it, the worker may ask again
+      const supRun = runIn(old, ['review', 'start', 'ch-19-v', shaT], SUP);
+      assert.equal(supRun.status, 0, supRun.said);
+      await until(() => verdictsTo('ch-19-v', 'ch-19-v').length >= 4 && claimsOf('ch-19-v').every((c) => c.ended_at), 'the supervisor\'s run');
+      assert.equal(verdictsTo('supervisor', 'ch-19-v')[3].kind, 'info', 'one blank after the supervisor\'s start is no cap');
+      const after = runIn(wt, ['review', 'start', 'ch-19-v', shaT], W);
+      assert.equal(after.status, 0, after.said);
+      await until(() => verdictsTo('ch-19-v', 'ch-19-v').length >= 5 && claimsOf('ch-19-v').every((c) => c.ended_at), 'the worker\'s run after it');
       // a dissent with the head changed still counts, and holds the next pass like any other
       const { wt: wt2, sha: sha2, W: W2 } = ticket('ch-23-d', 'normal');
       write(modeFile, 'critical-off');
@@ -397,7 +413,8 @@ else fs.appendFileSync(record, '| F1 | Minor | spec §1 | ch/a.txt:1 | other: a 
 
     await t.test('a reviewer past its stop goes, its whole process group, and one run per track at a time', async () => {
       const { wt, sha, W } = ticket('ch-20-s', 'normal');
-      write(modeFile, 'sleep');
+      // it wrote an APPROVE before the stop: a stopped reviewer's APPROVE counts for nothing
+      write(modeFile, 'approve-sleep');
       fs.rmSync(pidsFile, { force: true });
       // the stop is main's settings' (final_review_minutes), as origin has them
       const sf2 = path.join(old, 'docs/devteam/project/settings.md');
@@ -413,9 +430,33 @@ else fs.appendFileSync(record, '| F1 | Minor | spec §1 | ch/a.txt:1 | other: a 
       const twice = runIn(wt, ['review', 'start', 'ch-20-s', sha], W);
       assert.notEqual(twice.status, 0, twice.said);
       assert.match(twice.said, /final-1\.md of ch-20-s at [0-9a-f]{12} is still being reviewed/);
+      // review run is the kit's own: a claim already taken is never taken twice
+      const taken = runIn(wt, ['review', 'run', 'ch-20-s', sha, '--pass', '1', '--track', '-'], W);
+      assert.notEqual(taken.status, 0, taken.said);
+      assert.match(taken.said, /review run is the kit's own: review start runs it/);
       const v = await until(() => verdictsTo('supervisor', 'ch-20-s')[0], 'the stop');
       assert.match(v.text, /no verdict \(the reviewer ran past 0\.1 min and was stopped\)/);
       for (const p of pids) assert.ok(!alive(p), `pid ${p} gone`);
+      assert.equal(claimsOf('ch-20-s')[0].verdict, null);
+      assert.ok(!fs.existsSync(rec(wt, 'ch-20-s', 'final-1.md')), 'nothing handed over');
+      // nor an ended one
+      const ended = runIn(wt, ['review', 'run', 'ch-20-s', sha, '--pass', '1', '--track', '-'], W);
+      assert.notEqual(ended.status, 0, ended.said);
+      assert.match(ended.said, /review run is the kit's own: review start runs it/);
+      // final_review_minutes off its shape (over 1440, a string, 0) is said, and the default stops it
+      for (const [n, bad] of [[2, '2000'], [3, '"180"'], [4, '0']]) {
+        fs.writeFileSync(sf2, keep.replace('"agent_command": ', `"final_review_minutes": ${bad}, "agent_command": `));
+        g(['commit', '-qm', `stop ${bad}`, '--', 'docs/devteam/project/settings.md'], old);
+        g(['push', '-q', 'origin', 'HEAD:main'], old);
+        write(modeFile, 'approve');
+        const shaN = work(wt, 'ch-20-s', n);
+        const said = runIn(wt, ['review', 'start', 'ch-20-s', shaN], W);
+        assert.equal(said.status, 0, said.said);
+        assert.match(said.said, new RegExp(`final_review_minutes is ${bad}, not a number of minutes above 0 and at most 1440: a kit reviewer stops after the default 180 min`));
+        await until(() => claimsOf('ch-20-s').length === n && claimsOf('ch-20-s').every((c) => c.ended_at), `run ${n}`);
+        assert.equal(claimsOf('ch-20-s').find((c) => c.pass === n).stop_ms, 180 * 60000);
+        commitRecords(wt, `records ${n}`);
+      }
       fs.writeFileSync(sf2, keep);
       g(['commit', '-qm', 'the stop back', '--', 'docs/devteam/project/settings.md'], old);
       g(['push', '-q', 'origin', 'HEAD:main'], old);
@@ -424,7 +465,7 @@ else fs.appendFileSync(record, '| F1 | Minor | spec §1 | ch/a.txt:1 | other: a 
 
     await t.test('a run killed mid-review: what it left running is stopped and its worktree goes, so the next start answers', async () => {
       const { wt, sha, W } = ticket('ch-21-k', 'normal');
-      write(modeFile, 'sleep');
+      write(modeFile, 'approve-sleep');
       fs.rmSync(pidsFile, { force: true });
       assert.equal(runIn(wt, ['review', 'start', 'ch-21-k', sha], W).status, 0);
       await until(() => fs.existsSync(pidsFile), 'the reviewer up');
@@ -445,6 +486,28 @@ else fs.appendFileSync(record, '| F1 | Minor | spec §1 | ch/a.txt:1 | other: a 
       assert.match(claimsOf('ch-21-k').find((x) => x.pass === 1).why, /its run stopped before the reviewer finished/);
       for (const p of pids) assert.ok(!alive(p), `pid ${p} stopped`);
       await until(() => !fs.existsSync(left), 'the worktree removed');
+    });
+
+    await t.test('a worktree_setup that hangs is stopped at the run\'s bound, and the run answers', async () => {
+      const { wt, sha, W } = ticket('ch-25-u', 'normal');
+      const sf3 = path.join(old, 'docs/devteam/project/settings.md');
+      const keep = fs.readFileSync(sf3, 'utf8');
+      fs.writeFileSync(sf3, keep.replace(', "worktree_setup": "devteam-probe-tool"', '').replace('"agent_command": ', '"final_review_minutes": 0.1, "worktree_setup": "sleep 120", "agent_command": '));
+      g(['commit', '-qm', 'a setup that hangs', '--', 'docs/devteam/project/settings.md'], old);
+      g(['push', '-q', 'origin', 'HEAD:main'], old);
+      const before = lines().length;
+      try {
+        const v = await reviewed(wt, 'ch-25-u', sha, W, 1);
+        assert.match(v.text, /final-1\.md of ch-25-u at [0-9a-f]{12}: no verdict \(the run failed: worktree_setup ran past 0\.1 min in \S+ and was stopped\)/);
+        assert.equal(lines().length, before, 'no reviewer started');
+        // and what the setup started went with the run
+        const sleeps = () => fs.readdirSync('/proc').filter((d) => /^\d+$/.test(d)).filter((d) => { try { return fs.readFileSync(`/proc/${d}/cmdline`, 'latin1') === 'sleep\x00120\x00' && fs.readFileSync(`/proc/${d}/environ`, 'latin1').includes(F.base); } catch { return false; } });
+        await until(() => !sleeps().length, 'the setup\'s sleep gone');
+      } finally {
+        fs.writeFileSync(sf3, keep);
+        g(['commit', '-qm', 'the setup back', '--', 'docs/devteam/project/settings.md'], old);
+        g(['push', '-q', 'origin', 'HEAD:main'], old);
+      }
     });
 
     await t.test('a run killed after its reviewer wrote CHANGES: the tidy settles it, the dissent counts, in the shape check-ticket reads', async () => {
