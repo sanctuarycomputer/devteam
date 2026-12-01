@@ -8,6 +8,7 @@ import { thBack, thDraw, thGo, thOpenRow, tlClose, tlCursor, tlEl, tlFloating, t
 import { threadsPanelState } from '../threads-panel/state';
 import { avStep, leaveArtifact, tShot } from '../viewer';
 import { viewerState } from '../viewer/state';
+import { bootThreadBar } from './bar';
 import { threadState } from './state';
 import { askDraw, avFrameLoad, sendKey, submitOf, tlAct, tlBytes, tlDraftSet, tlDraw, tlPins, tlResolve, tsAt, tsDrawSoon, tsFrame, tsPick, tsPost, tsRaise, tsRedraw } from './thread';
 // `Loose` is `any`: index.html's values have no declared types.
@@ -193,4 +194,6 @@ export function bootThread() {
       tsRedraw();
     }
   });
+  // the bar's two listeners (index.html's qt-bar region, kit-714), after threads-layer's as the page adds them
+  bootThreadBar();
 }
