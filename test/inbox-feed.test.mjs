@@ -289,6 +289,7 @@ test('inbox open: a row opens its item in the panel; Back returns to the same fi
     await p.click('#th-pane [data-tl-back]');
     await soon(`(${SEEN})(document.querySelector('#tl-list')) && TH.th === ${JSON.stringify(at.th)}`, `${what}: Back to the feed`);
     await soon(`Math.abs(document.getElementById('th-body').scrollTop - ${at.scroll}) <= 1`, `${what}: the same scroll (${at.scroll})`);
+    await soon(`document.activeElement?.dataset?.feed === ${JSON.stringify(key)}`, `${what}: the focus on its row again`);
   };
   const shownEl = (sel) => `(${SEEN})(document.querySelector(${JSON.stringify(sel)}))`;
   await openRow(`q:${fx.qA}`, `${shownEl(`#q-${fx.qA} [data-answer]`)} && !${shownEl(`#q-${fx.qD}`)}`, 'a question, on its answer');

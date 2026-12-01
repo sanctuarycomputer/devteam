@@ -12080,15 +12080,18 @@ function thCurrent() {
 function thBack() {
   // a question, lesson or answered card open from the feed (kit-713): closed in place, the feed as it was
   if (FEED.open && !thCurrent()) {
+    // the row's place (FEED.back): the route's draw below puts the focus on its row (feedBack), so the tab takes the
+    // focus only when no row did (final-1's task-4 review: Back left the focus on the tab)
+    const b = FEED.back, toRow = () => feedBack() || (!!b && document.activeElement?.dataset?.feed === b.key) || void thFocus('tab');
     // a question's card with its own thread open beside it: Back closes both (the thread as its × does: a routed one's
     // t dropped, a new entry), or feedFollow would open the card again for the thread still open
     if (FEED.follow && TL.open === FEED.follow) {
       const routed = !!TH.t && TH.t === TL.open;
       FEED.open = null; FEED.follow = null; tlClose();
       if (routed) return;
-      thDraw({ view: true }); if (!feedBack()) thFocus('tab'); return;
+      thDraw({ view: true }); toRow(); return;
     }
-    FEED.open = null; thDraw({ view: true }); if (!feedBack()) thFocus('tab'); return;
+    FEED.open = null; thDraw({ view: true }); toRow(); return;
   }
   // a card that isn't the route's thread, or a + draft with no thread under it (TL.open and TH.t both none; kit-712)
   if (thCurrent() && (TL.open !== TH.t || !TL.open)) {
