@@ -1070,7 +1070,9 @@ test('the Inbox in the panel', { skip: SKIP, timeout: 600000 }, async (t) => {
     await p.ev('new Promise((r) => setTimeout(() => r(true), 300))');
     assert.deepEqual(await p.ev(`[location.hash, peekIsOpen(), ${ON_INBOX}, document.activeElement === document.querySelector(${JSON.stringify(TA)}), document.activeElement?.value]`), [peekHash, true, true, true, 'half a thought'], 'Escape in the note box: the peek and the panel stay, the focus and words kept');
     await press('#drawer-close', "the peek's ×");
-    await soon("location.hash === '#overview?th=inbox' && document.getElementById('drawer').hidden", 'the peek closed');
+    // (kit-715: q2's view, open from its row, keeps its i in the head)
+    const VIEW_HEAD = (i) => `(location.hash.startsWith('#overview?th=inbox&') && new URLSearchParams(location.hash.split('?')[1]).get('i') === '${i}')`;
+    await soon(`${VIEW_HEAD(q2)} && document.getElementById('drawer').hidden`, 'the peek closed');
     await soon(`${ON_INBOX} && document.querySelector(${JSON.stringify(TA)})?.value === 'half a thought'`, 'the panel on Inbox, the words kept');
     // the note, sent (q2's Answer with no choice: the words as the answer)
     await press(IN(`[data-answer="${q2}"]`), "q2's Answer");
@@ -1176,7 +1178,8 @@ test('the Inbox in the panel', { skip: SKIP, timeout: 600000 }, async (t) => {
     await soon(STEADY('#review-view [data-rv-close]'), "the review's close at rest");
     assert.equal(await p.ev("(() => { const r = document.querySelector('#review-view [data-rv-close]').getBoundingClientRect(); return !!document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest('#review-view'); })()"), true, 'the review is above the panel');
     await p.click('#review-view [data-rv-close]');
-    await soon(`location.hash === '#overview?th=inbox' && ${ON_PAGE('overview')} && ${ON_INBOX} && document.getElementById('review-view').hidden`, 'closed: the page, the panel on Inbox');
+    // (kit-715: back to the review question's view, its i in the head)
+    await soon(`${VIEW_HEAD(fx.r)} && ${ON_PAGE('overview')} && ${ON_INBOX} && document.getElementById('review-view').hidden`, 'closed: the page, the panel on Inbox');
   });
 });
 
