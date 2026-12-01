@@ -633,7 +633,7 @@ The threads-panel view (index.html at 8ea96ace). Its 47 functions other views ca
 - `tsPins`: line 10486; called by attachments, thread, viewer
 - `tsWatch`: line 10473; called by thread
 
-kit-1110: `panelCounts` and `panelPair` (index.html's qt-tabs region, kit-712) and `thDraw` are also window globals, carry-overs registered by threads-panel's client (test/panel-tabs.test.mjs:206 and :221 call the first two in the page, :129 calls `thDraw`).
+kit-1110: `panelCounts` and `panelPair` (index.html's qt-tabs region, kit-712) and `thDraw` and `panelFilter` are also window globals, carry-overs registered by threads-panel's client (test/panel-tabs.test.mjs:206 and :221 call the first two in the page, :129 calls `thDraw`; test/dashboard-inbox-panel.test.mjs:439 calls `panelFilter`).
 
 ### `apps/dashboard/src/views/viewer/index.tsx`
 

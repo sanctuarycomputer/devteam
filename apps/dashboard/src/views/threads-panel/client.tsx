@@ -2,8 +2,8 @@
 // kit-1004: threads-panel's client code. Its top level runs once when its chunk loads in the browser: it wires the two
 // lib modules (./wire) and registers threads-panel's 24 COMPAT globals, each the binding threads-panel's own modules
 // use, and tlHide the same way (a carry-over COMPAT.md doesn't list: org-access.view:976 calls `tlHide?.()`;
-// APPS.md:158, kit-1095), and panelCounts, panelPair and thDraw, carry-overs (kit-1110: test/panel-tabs.test.mjs:206, :221, :129 call
-// them in the page; APPS.md, the threads-panel list), and TL, which 41 test files read in the page (`TL.have`, `TL.threads`, …; COMPAT's scan lists functions only):
+// APPS.md:158, kit-1095), and panelCounts, panelPair, thDraw and panelFilter, carry-overs (kit-1110: test/panel-tabs.test.mjs:206,
+// :221, :129 and test/dashboard-inbox-panel.test.mjs:439 call them in the page; APPS.md, the threads-panel list), and TL, which 41 test files read in the page (`TL.have`, `TL.threads`, …; COMPAT's scan lists functions only):
 // a value, so a getter over threadsPanelState.TL, as APPS.md's compatibility surface says; index.html's TL is a const,
 // so the setter throws what an assignment to it throws there (kit-1001's ATTACH, kit-997's DRAWER). expose() registers
 // nothing on the server, and the property is defined only where a window exists. ThreadsPanelClient renders nothing; its one effect runs
@@ -13,11 +13,12 @@ import './wire';
 import { useEffect } from 'react';
 import { expose } from '../../shared/compat';
 import { tButton, thWidth, tlHome, tlShowing } from '../../lib/threads-panel-rules';
-import { panelCounts, panelPair, tCounts, thDraw, thGo, thInPanelId, thRoute, thRow, tlClose, tlGoTo, tlHide, tlHitAt, tlInPanel, tlInboxHome, tlOpen, tlPinMode, tlRefresh, tlRelay, tlRowOf, tlStart, tlTargetRect, tsPins, tsRect, tsWatch } from './panel';
+import { panelCounts, panelFilter, panelPair, tCounts, thDraw, thGo, thInPanelId, thRoute, thRow, tlClose, tlGoTo, tlHide, tlHitAt, tlInPanel, tlInboxHome, tlOpen, tlPinMode, tlRefresh, tlRelay, tlRowOf, tlStart, tlTargetRect, tsPins, tsRect, tsWatch } from './panel';
 import { bootThreadsPanel } from './boot';
 import { threadsPanelState } from './state';
 
 expose('panelCounts', panelCounts);
+expose('panelFilter', panelFilter);
 expose('panelPair', panelPair);
 expose('tButton', tButton);
 expose('tCounts', tCounts);
