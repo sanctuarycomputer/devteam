@@ -385,7 +385,7 @@ test('the card: each stage live and accessible, quiet between changes, and after
   await p.send('Emulation.setDeviceMetricsOverride', { width: 1200, height: 800, deviceScaleFactor: 1, mobile: false });
   const state = `document.getElementById('tl-c-state')?.textContent`;
   // the three dots that end the chat while a session responds (kit-714): the last child of #tl-c-turns, shown
-  const spinOn = `(() => { const c = document.getElementById('tl-c-turns'), d = c?.querySelector('.tl-typing'); return !!d && c.lastElementChild === d && d.querySelectorAll('.tl-dots i').length === 3 && getComputedStyle(d).display !== 'none'; })()`;
+  const dotsOn = `(() => { const c = document.getElementById('tl-c-turns'), d = c?.querySelector('.tl-typing'); return !!d && c.lastElementChild === d && d.querySelectorAll('.tl-dots i').length === 3 && getComputedStyle(d).display !== 'none'; })()`;
   const ev = async (x) => { try { return await p.ev(x); } catch { return undefined; } };
   const opened = (what) => within(30000, () => ev(`typeof TL !== 'undefined' && TL.have > 0 && !document.getElementById('tl-card').hidden && document.getElementById('tl-card').dataset.key === '${T}' && !!document.querySelector('#tl-c-turns .tl-turn.owner')`), what);
   const reads = async (words, what) => {
@@ -396,15 +396,15 @@ test('the card: each stage live and accessible, quiet between changes, and after
   await p.send('Page.navigate', { url: `http://127.0.0.1:${port}/#talk/${T}` });
   await opened('the card on the thread');
   assert.notEqual(await p.ev(state), 'The supervisor picked it up.', 'not before the pickup');
-  assert.equal(await p.ev(spinOn), false, 'no dots before the session responds');
+  assert.equal(await p.ev(dotsOn), false, 'no dots before the session responds');
 
   F.sup(['thread', 'show', T]);
   await reads('The supervisor picked it up.', 'picked up, with no reload');
-  assert.equal(await p.ev(spinOn), false, 'no dots for a pickup');
+  assert.equal(await p.ev(dotsOn), false, 'no dots for a pickup');
 
   F.sup(['thread', 'working', T]);
   await reads('The supervisor is responding…', 'responding, with no reload');
-  assert.equal(await p.ev(spinOn), true, 'the dots while it responds');
+  assert.equal(await p.ev(dotsOn), true, 'the dots while it responds');
   assert.deepEqual(await p.ev(`(() => { const e = document.getElementById('tl-c-state'); return [e.getAttribute('role'), e.getAttribute('aria-live')]; })()`), ['status', 'polite']);
   assert.equal(await p.ev(`document.querySelector('#tl-c-turns .tl-typing').getAttribute('aria-hidden')`), 'true', 'the words carry it, not the dots');
 
@@ -432,9 +432,9 @@ test('the card: each stage live and accessible, quiet between changes, and after
   await within(30000, () => ev(`!window.__beforeReload`), 'a new document');
   await opened('the card again, after a reload');
   await reads('The supervisor is responding…', 'still responding after a reload');
-  assert.equal(await p.ev(spinOn), true, 'the dots after a reload');
+  assert.equal(await p.ev(dotsOn), true, 'the dots after a reload');
 
   F.sup(['thread', 'reply', T, 'done']);
   await within(4000, async () => (await ev(state)) === '' && (await ev(`document.querySelector('#tl-c-turns .tl-turn.supervisor')?.textContent.includes('done')`)), 'the line empty and the reply in the turns');
-  assert.equal(await p.ev(spinOn), false, 'the dots gone with the reply');
+  assert.equal(await p.ev(dotsOn), false, 'the dots gone with the reply');
 });

@@ -122,6 +122,8 @@ test("threads on the dashboard page: Shift and point, the card, the pins and the
     await click('[data-tl-resolve-cancel]');
     await soon(`!document.querySelector('#tl-c-ready .tl-ready') && !!document.querySelector('#tl-c-bar .tl-reply [data-tl-send]')`, 'the reply side');
     await p.ev(`(() => { const t = document.getElementById('tl-c-text'); t.focus(); t.value = 'Not yet'; t.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    // the second click finds the box already emptied by the first send, so this shows one turn per press as the owner
+    // makes it; the old Not yet button's same-act dedupe in tlAct has no button left to test it
     await p.ev(`(() => { const b = document.querySelector('[data-tl-send]'); b.click(); b.click(); })()`);
     await until(() => threads().find((x) => x.id === T).ready === null, "cleared by the owner's Not yet turn");
     await soon('!TL.pend.length && !SAVING', 'the request back');
