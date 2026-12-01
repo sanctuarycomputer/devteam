@@ -12500,7 +12500,12 @@ function inboxPaneHtml() {
 // opens the thread as thOpenRow does. FEED: the data inboxFill last drew (d: its questions less ANSWERED), the card
 // open (its element id: q-, k- or a-<id>; kit-715 gives it a route), its title, the th it was opened under, the
 // feed's last HTML, and where Back returns (back: the filter, #th-body's scroll and the row's key).
-const FEED = { d: null, open: null, title: '', th: null, html: null, back: null, follow: null };
+const FEED = { d: null, open: null, title: '', th: null, html: null, back: null, follow: null, pressed: null };
+// A row pressed holds the feed's redraw until the click it makes (a threads read between the press and the release
+// would replace the row under it, and the click land on nothing): the layer's own press hold (TL.pressed) leaves
+// #th-inbox to the page's, which holds render() but not the threads read's draw.
+window.addEventListener('pointerdown', (e) => { FEED.pressed = e.target?.closest?.('#tl-list') ? e.target : null; }, true);
+for (const up of ['pointerup', 'pointercancel']) window.addEventListener(up, () => setTimeout(() => { if (!FEED.pressed) return; FEED.pressed = null; if ($('th-inbox') && !$('th-inbox').hidden) feedDraw(); }, 0), true);
 const feedAt = (x) => x.asked_at ?? x.created_at ?? '';
 // a thread's open asks (thread ask), oldest first, as the thread view lists them
 const feedAsks = (t) => (t.questions || []).filter((q) => q.status === 'open');
@@ -12570,7 +12575,7 @@ function feedDraw(view = false) {
   if (FEED.open && !document.getElementById(FEED.open)) FEED.open = null;
   const rows = feedRows(panelFilter(TH.th) ?? 'inbox');
   const html = rows.map(feedRowHtml).join('');
-  if (html !== FEED.html && (view || !tlHeld(ul))) { FEED.html = html; ul.innerHTML = html; }
+  if (html !== FEED.html && (view || !(tlHeld(ul) || (FEED.pressed && ul.contains(FEED.pressed))))) { FEED.html = html; ul.innerHTML = html; }
   ul.hidden = !!FEED.open || !rows.length;
   const none = $('qt-none');
   if (none) none.hidden = !!FEED.open || rows.length > 0;
