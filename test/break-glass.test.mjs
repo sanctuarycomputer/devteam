@@ -73,7 +73,7 @@ console.log(JSON.stringify({ cursor: 'x' }));
     j.sensors = { errs: { kind: 'probe', probe: 'project/sensors/errs.mjs', triage: { min_level: 'warning' } }, web: { kind: 'http', url: 'http://127.0.0.1:9/health' }, api: { kind: 'http', url: 'http://127.0.0.1:9/api' }, jobs: { kind: 'http', url: 'http://127.0.0.1:9/jobs' }, cdn: { kind: 'http', url: 'http://127.0.0.1:9/cdn' }, mail: { kind: 'http', url: 'http://127.0.0.1:9/mail' }, beta: { kind: 'http', url: 'http://127.0.0.1:9/beta' } };
     const rem = (kind, extra = {}) => ({ kind, script: 'project/remediations/restart.mjs', sha, params: { out: outFile }, undo: null, ...extra });
     j.gates = { check: 'true' };
-    j.remediations = { 'restart-web': rem('restart'), 'restart-quick': rem('restart', { valid_minutes: 0.001 }), 'scale-web': rem('scale', { valid_minutes: 1 }), 'rollback-web': rem('rollback'), 'purge-cache': rem('other') };
+    j.remediations = { 'restart-web': rem('restart'), 'restart-quick': rem('restart', { valid_minutes: 0.001 }), 'scale-web': rem('scale', { valid_minutes: 1 }), 'rollback-web': rem('rollback'), 'purge-cache': rem('other'), 'restart-jobs': rem('restart', { valid_minutes: 3000 }) };
     fs.writeFileSync(sf, txt.replace(m[1], () => JSON.stringify(j, null, 2)));
     g(['commit', '-qam', 'settings'], old);
     g(['push', '-q', 'origin', 'main'], old);
@@ -321,6 +321,12 @@ console.log(JSON.stringify({ cursor: 'x' }));
       handLine('act', 'a', new Date().toISOString(), { class: 'merge-word', what: `merged ticket/web-03-fix-quick at ${r3.head}`, refs: ['web-03-fix-quick'], landed: r3.head, reversible: false });
       fails(both(squash(r3.head)), isMerged);
       reset();
+      // a gate the settings don't name passing there is no run of its gates
+      handLine('gate', 'r', new Date(Date.now() - 4).toISOString(), { gate: 'lint', ok: true, ms: 10, sha: r3.head, tests_total: 0, tests: [] });
+      fails(both(squash(r3.head)), isMerged);
+      reset();
+      // the settings' gate failed there, then passed (a flaky gate merge ran again): its latest run passed
+      handLine('gate', 'r', new Date(Date.now() - 2).toISOString(), { gate: 'check', ok: false, ms: 10, sha: r3.head, tests_total: 0, tests: [] });
       const gateAt = new Date().toISOString();
       handLine('gate', 'r', gateAt, { gate: 'check', ok: true, ms: 10, sha: r3.head, tests_total: 0, tests: [] });
       // a squash of the branch lands more than the reviewed head: lines naming its code, or the reviewed head
@@ -348,6 +354,15 @@ console.log(JSON.stringify({ cursor: 'x' }));
       g(['push', '-q', '-f', 'origin', 'main'], old);
       fails(both(g(['rev-parse', 'HEAD'], old)), isMerged);
       reset();
+      // the ticket raised to high risk (two final reviews) before it landed: a line dated before the
+      // raise reads no older ticket, the landing commit's own date bounds it
+      const tset = (fields) => fs.appendFileSync(path.join(logDir, `supervisor-${new Date().toISOString().slice(0, 7)}.jsonl`), `${JSON.stringify({ v: 1, op: 'set', type: 'ticket', id: 'web-03-fix-quick', at: new Date().toISOString(), by: 'supervisor', ...fields })}\n`);
+      tset({ risk: 'high' });
+      const high = squash(r3.head);
+      handLine('act', 'a', new Date(Date.now() - 3000).toISOString(), { class: 'merge-word', what: `merged ticket/web-03-fix-quick at ${r3.head}`, refs: ['web-03-fix-quick'], landed: r3.head, reversible: false });
+      fails(both(high), isMerged);
+      reset();
+      tset({ risk: 'normal' });
       // the reviewed head squashed, its gates run and passed there: landed
       const sq = squash(r3.head);
       sup(both(sq));
@@ -377,7 +392,14 @@ console.log(JSON.stringify({ cursor: 'x' }));
       fails(['act', '--break-glass', pid, '--kind', 'deploy', '--refs', 'release:v1', 'web-02-fix-type', '--', 'redeployed v1'], /and only that.*not web-02-fix-type/);
       // a gate that failed at the head merge verified: the fix is not landed, though the rest passed
       handLine('gate', 'r', new Date().toISOString(), { gate: 'lint', ok: false, ms: 10, sha: r1.head, tests_total: 0, tests: [] });
-      fails(['act', '--break-glass', pid, '--kind', 'deploy', '--refs', 'web-01-fix-crash', '--to', merged, '--backup', relDump, '--restore', 'pg_restore -d web tag.dump', '--', 'deployed the fix again'], /web-01-fix-crash isn't merged through its review and gates/);
+      const again = ['act', '--break-glass', pid, '--kind', 'deploy', '--refs', 'web-01-fix-crash', '--to', merged, '--backup', relDump, '--restore', 'pg_restore -d web tag.dump', '--', 'deployed the fix again'];
+      fails(again, /web-01-fix-crash isn't merged through its review and gates/);
+      // run again and passed there: each gate's latest run is what counts
+      handLine('gate', 'r', new Date(Date.now() + 2).toISOString(), { gate: 'lint', ok: true, ms: 10, sha: r1.head, tests_total: 0, tests: [] });
+      sup(again);
+      // a landing of that head made with --no-gates: it never ships under break glass
+      handLine('act', 'a', new Date(Date.now() + 4).toISOString(), { class: 'merge-word', what: `merged ticket/web-01-fix-crash at ${r1.head}`, refs: ['web-01-fix-crash'], landed: r1.head, no_gates: true, reversible: false });
+      fails(again, /web-01-fix-crash isn't merged through its review and gates/);
     });
 
     let backupFile;
@@ -390,7 +412,7 @@ console.log(JSON.stringify({ cursor: 'x' }));
       assert.deepEqual(a.refs, [pid, glass]);
       fails(['act', '--break-glass', pid, '--kind', 'reboot', '--', 'x'], /--kind is one of/);
       // a config or env change that ships code is a deploy, checked as one
-      for (const [k, w, said] of [['env', 'set WEB_IMAGE_TAG=v9', 'IMAGE'], ['config', 'pinned web to release v3', 'release'], ['restart', 'restarted web on the new image ghcr.io/x/web:deadbeef', 'ghcr.io/x/web:deadbeef'], ['health-check', 'pointed the check at web 4f3a2c1e', '4f3a2c1e'], ['scale', 'scaled up the canary rollout', 'rollout'], ['other', 'bumped webVersion', 'Version']]) fails(['act', '--break-glass', pid, '--kind', k, '--', w], new RegExp(`--kind ${k} whose words ship code \\("${said.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"\\) is a hand deploy: log it --kind deploy`));
+      for (const [k, w, said] of [['env', 'set WEB_IMAGE_TAG=v9', 'IMAGE'], ['config', 'pinned web to release v3', 'release'], ['restart', 'restarted web on the new image ghcr.io/x/web:deadbeef', 'ghcr.io/x/web:deadbeef'], ['health-check', 'pointed the check at web 4f3a2c1e', '4f3a2c1e'], ['scale', 'scaled up the canary rollout', 'rollout'], ['other', 'bumped webVersion', 'Version'], ['env', 'set IMAGETAG=web-9', 'IMAGETAG'], ['env', 'set WEBIMAGE=web-9', 'WEBIMAGE'], ['env', 'set IMAGE2=web-9', 'IMAGE2'], ['env', 'set GIT_REF=hotfix', 'REF'], ['env', 'set SOURCE_COMMIT=main', 'COMMIT'], ['config', 'switched web to the hotfix branch', 'hotfix'], ['config', 'pointed web at the new container web-9', 'container'], ['restart', 'ran git pull on the web host and restarted it', 'git pull'], ['other', 'ran kubectl apply -f web.yaml', 'kubectl apply']]) fails(['act', '--break-glass', pid, '--kind', k, '--', w], new RegExp(`--kind ${k} whose words ship code \\("${said.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"\\) is a hand deploy: log it --kind deploy`));
       fails(['act', '--break-glass', pid, '--kind', 'db-write', '--', 'fixed the stuck rows'], /a write to a production database needs its backup first/);
       fails(['act', '--break-glass', pid, '--kind', 'other', '--irreversible', '--', 'dropped the cache table'], /an irreversible action needs its backup first/);
       fails(['act', '--break-glass', pid, '--kind', 'db-write', '--backup', path.join(F.base, 'no-such.dump'), '--restore', 'pg_restore it', '--', 'x'], /doesn't exist: take it first/);
@@ -437,7 +459,7 @@ console.log(JSON.stringify({ cursor: 'x' }));
       assert.match(get(dd).backup.checked, /^2048 bytes here/);
       // the kind doesn't dodge the rule: words that write to a database, a hand rollback, an other
       fails(['act', '--break-glass', pid, '--kind', 'config', '--', 'ran DELETE FROM sessions'], /a config that writes to a database \("DELETE FROM"\) needs its backup first/);
-      fails(['act', '--break-glass', pid, '--kind', 'db-read', '--', 'ran rails db:migrate'], /a db-read that writes to a database/);
+      fails(['act', '--break-glass', pid, '--kind', 'db-read', '--', 'ran rails db:migrate'], /--kind db-read is a read, and nothing else: "db:migrate" writes to a database/);
       fails(['act', '--break-glass', pid, '--kind', 'rollback', '--', 'rolled back to v1 in the dashboard'], /a hand rollback .* needs its backup first/);
       fails(['act', '--break-glass', pid, '--kind', 'other', '--', 'flipped the flag'], /a --kind other .* needs its backup first/);
       fails(['act', '--break-glass', pid, '--kind', 'config', '--', 'ran rake data:backfill_plans on prod'], /a config that writes to a database \("rake data:backfill_plans"\)/);
@@ -574,6 +596,20 @@ console.log(JSON.stringify({ cursor: 'x' }));
       for (const [k, extra] of [['rollback', bk], ['deploy', ['--refs', 'release:v1', ...bk]], ['scale', []], ['restart', []], ['other', bk], ['config', []], ['env', []], ['health-check', []], ['db-write', bk]]) fails(['act', '--break-glass', pid, '--kind', k, ...extra, '--', 'did it by hand'], /no break glass in force/);
       // reading goes on: it changes nothing
       sup(['act', '--break-glass', pid, '--kind', 'db-read', '--', 'counted the stuck rows']);
+      sup(['act', '--break-glass', pid, '--kind', 'db-read', '--', 'queried pg_stat_activity and counted the locks; ran explain analyze on the slow query']);
+      // and only reading: a read is one by its shape, whatever backup it names
+      for (const [w, extra, why] of [
+        ['update users set locked = false where id = 8', bk, '"update users set" writes to a database'],
+        ['ran rails db:migrate', bk, '"db:migrate" writes to a database'],
+        ['dropped the sessions table', ['--irreversible', ...bk], '"dropped" changes production'],
+        ['truncate sessions', ['--no-backup', 'it was urgent'], '"truncate" writes to a database'],
+        ['turned off the health check and raised the timeout', [], '"turned off" changes production'],
+        ['requeued 4000 jobs and cleared the sessions table', [], '"requeued" changes production'],
+        ['counted the sessions', ['--irreversible'], '--irreversible is no read'],
+        ['counted the sessions', bk, 'a read names no backup'],
+        ['counted the sessions and set the pool to 20', [], '"set the pool to 20" doesn\'t start with a read'],
+        ['locked the users table', [], '"locked the users table" doesn\'t start with a read'],
+      ]) fails(['act', '--break-glass', pid, '--kind', 'db-read', ...extra, '--', w], new RegExp(`--kind db-read is a read, and nothing else: ${why.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
       sup(['sensor', 'poll', '--name', 'errs']);
       fails(['sensor', 'break-glass', pid, '--because', 'the crash fix, web on its release'], /the owner said no on p-\S+ \(q-\S+, production-remediation: "no, stay on this release"\)/);
       const qb4 = ask(['--class', 'break-glass', '--blocks', pid, '--question', 'Web stays on its release: break glass again for the fix?', '--recommendation', 'yes', '--no-default', 'the owner decides', '--new-because', 'they kept the release']);
@@ -591,7 +627,7 @@ console.log(JSON.stringify({ cursor: 'x' }));
       sup(['sensor', 'break-glass', pid, '--because', 'the crash fix, the health check left alone, the database untouched', '--approved', qb5]);
       assert.match(alert(), inForce);
       // a read whose words change production is no read
-      fails(['act', '--break-glass', pid, '--kind', 'db-read', '--', 'rolled back production to v1'], /--kind db-read is a read, and "rolled back" changes production/);
+      fails(['act', '--break-glass', pid, '--kind', 'db-read', '--', 'rolled back production to v1'], /--kind db-read is a read, and nothing else: "rolled back" changes production/);
       // a no to releasing the fix ends it too; declared again on their yes, the release stays theirs, by hand as well
       const qr4 = ask(['--class', 'release-production', '--ticket', 'web-01-fix-crash', '--question', 'Release the crash fix once more?', '--recommendation', 'release it', '--no-default', 'the owner decides releases', '--new-because', 'after the restore question']);
       owner(['answer', qr4, 'no, hold the release']);
@@ -632,7 +668,7 @@ console.log(JSON.stringify({ cursor: 'x' }));
       const r = reports.at(-1);
       assert.ok(first.refs.includes(glass) && first.refs.includes(pid));
       assert.match(first.detail, /ran restart-web/);
-      assert.match(first.detail, /health-check: paused the health check/);
+      assert.match(fs.readFileSync(path.join(old, 'docs/devteam/run/break-glass', `${pid}.md`), 'utf8'), /health-check: paused the health check/);
       // past what the observation holds, the full list is in its file
       assert.match(first.detail, /every call is in docs\/devteam\/run\/break-glass\/p-\S+\.md/);
       assert.match(fs.readFileSync(path.join(old, 'docs/devteam/run/break-glass', `${pid}.md`), 'utf8'), new RegExp(`db-write: cleared the stuck job rows \\[backup ${backupFile.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}; restore: pg_restore`));
@@ -693,6 +729,15 @@ console.log(JSON.stringify({ cursor: 'x' }));
       const q2 = ask(['--class', 'break-glass', '--blocks', down, '--question', 'Jobs is still down an hour on: break glass now?', '--recommendation', 'yes', '--no-default', 'the owner decides', '--new-because', 'an hour on, still down']);
       owner(['answer', q2, 'yes']);
       sup(['sensor', 'break-glass', 'sensor:jobs', '--because', 'jobs is down: restart the workers']);
+      // the owner's no to a remediation naming no outage, given before this one began (two days ago, held
+      // 50 hours): remediate holds it for its valid_minutes, and so does the hand path, all but a read
+      const qr = ask(['--class', 'production-remediation', '--blocks', 'remediation:restart-jobs', '--question', 'Restart the job workers?', '--recommendation', 'restart them', '--no-default', 'a remediation']);
+      owner(['answer', qr, 'no, not now']);
+      backdate(qr, 40 * 3600000);
+      fails(['act', '--break-glass', 'sensor:jobs', '--kind', 'restart', '--', 'restarted the job workers'], new RegExp(`the owner said no to restart-jobs \\(${qr}: "no, not now"\\): it stays held for 3000 min.*Under break glass only a read \\(--kind db-read\\) goes on while it stands`));
+      sup(['act', '--break-glass', 'sensor:jobs', '--kind', 'db-read', '--', 'counted the queued jobs']);
+      const qr2 = ask(['--class', 'production-remediation', '--blocks', 'remediation:restart-jobs', '--owner-said', 'restart the workers if you need to', '--question', 'Restart the job workers after all?', '--recommendation', 'restart them', '--no-default', 'a remediation']);
+      owner(['answer', qr2, 'restart them']);
       sup(['act', '--break-glass', 'sensor:jobs', '--kind', 'restart', '--', 'restarted the job workers']);
       // the owner lowers the class: break glass ends there, not 6 hours on
       const q3 = ask(['--class', 'break-glass', '--owner-said', 'should break glass ask me first', '--question', 'Should break glass ask you first from now on?', '--recommendation', 'ask me first', '--no-default', 'the owner decides']);
@@ -720,6 +765,14 @@ console.log(JSON.stringify({ cursor: 'x' }));
       owner(['answer', qc, 'no, leave it']);
       fails(['act', '--break-glass', 'sensor:jobs', '--kind', 'config', '--', 'raised it a third time'], /no break glass in force/);
       fails(['sensor', 'break-glass', 'sensor:jobs', '--because', 'jobs is still down after the timeout'], new RegExp(`the owner said no on o-\\S+ \\(${qc}, no class: "no, leave it"`));
+      // their no lasts as long as the outage, past a week: eight days on, the down still open and
+      // polled, a fresh reason declares nothing over it
+      const weekOn = new Date(Date.now() + 8 * 86400000).toISOString();
+      pollState('jobs', weekOn);
+      const late = spawnSync(process.execPath, [path.join(old, 'docs/devteam/scripts/devteam.mjs'), 'sensor', 'break-glass', 'sensor:jobs', '--because', 'jobs is still down a week on'], { cwd: old, encoding: 'utf8', env: { ...F.env(SUP), NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent('const now = Date.now; Date.now = () => now() + 8 * 86400000;')}` } });
+      assert.notEqual(late.status, 0, late.stdout);
+      assert.match(late.stderr, new RegExp(`the owner said no on o-\\S+ \\(${qc}, no class: "no, leave it"`));
+      pollState('jobs');
       sensorLine('up', 'jobs');
     });
 
@@ -830,6 +883,11 @@ console.log(JSON.stringify({ cursor: 'x' }));
       const over = decl({ because: 'cdn is down, declared anyway', until: new Date(Date.now() + 3600000).toISOString() });
       fails(['act', '--break-glass', 'sensor:cdn', '--kind', 'config', '--', 'x'], /no break glass in force/);
       assert.match(check(), new RegExp(`${over} declares break glass .*the owner had said no \\(${q}, no class\\)`));
+      // one dated at the very millisecond of their no: a tie goes to the no
+      const noAt = lines().find((l) => l.id === q && l.op === 'set' && typeof l.answer === 'string').at;
+      const tie = handLine('act', 'a', noAt, { class: 'break-glass', what: 'broke glass', refs: [down], because: 'cdn is down, as they answered', until: new Date(Date.now() + 3600000).toISOString(), rung: 3, reversible: true });
+      fails(['act', '--break-glass', 'sensor:cdn', '--kind', 'config', '--', 'x'], /no break glass in force/);
+      assert.match(check(), new RegExp(`${tie} declares break glass .*the owner had said no \\(${q}, no class\\)`));
       sensorLine('up', 'cdn');
     });
 

@@ -2451,6 +2451,11 @@
             "type": "string",
             "x-tip": "Why it broke glass."
           },
+          "no_gates": {
+            "description": "On the merge-word act merge writes when it lands a ticket with --no-gates: no gate ran at its head. A fix landed so never ships under break glass.",
+            "type": "boolean",
+            "x-tip": "Merged without its gates."
+          },
           "landed": {
             "description": "On the merge-word act merge writes when it lands a ticket: the head it verified (reviews and gates) and merged. A fix ticket counts as merged through merge under break glass only with it; act --class merge-word never sets it.",
             "type": "string",
