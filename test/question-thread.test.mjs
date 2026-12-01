@@ -151,7 +151,9 @@ test('question view: its context open at the top, the whole answer pinned at the
     assert.ok(got, 'the choices are in the pinned answer');
     assert.deepEqual(got.map((c) => [c.label, c.checked, c.tag]), [['Stripe', true, 'Recommended · 80% sure'], ['Adyen', false, null], ['Mollie', false, null], ['Something else', false, null]]);
     assert.deepEqual(got.slice(0, 3).map((c) => c.d), ['The one we know.', 'Cheaper at volume.', 'Strong in the EU.']);
-    assert.equal(got[0].why, `Why recommended: ${fx.o}`);
+    // the evidence ids linked as the page links ids (linkify's idLink: a shortened code text, the full id in the href)
+    assert.ok(got[0].why?.startsWith('Why recommended: '), `the why line: ${got[0].why}`);
+    assert.deepEqual(await p.ev(`[...${card(fx.qA)}.querySelectorAll('.qv-bar .qv-why a')].map((a) => a.getAttribute('href'))`), [`#observation/${encodeURIComponent(fx.o)}`], 'the why line links the evidence in full');
     assert.equal(await p.ev(`picks[${JSON.stringify(fx.qA)}] ?? null`), 'Stripe', 'the preselected pick is the one a press sends');
   });
   await t.test('A3 the door line opens with a bold Two-way door. or One-way door., and no Stakes label', async () => {
