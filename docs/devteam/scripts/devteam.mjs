@@ -7860,8 +7860,9 @@ const reviewWorktreePath = (id, sha, suffix) => path.join(mainRoot, '.worktrees'
 function makeReviewWorktree(id, sha, R, suffix, { say = () => {}, setupMs = 0 } = {}) {
   const wt = reviewWorktreePath(id, sha, suffix);
   if (fs.existsSync(wt)) die(`${wt} exists; give this reviewer its own --name, or remove it: devteam.mjs review-worktree --remove ${wt}`);
-  // both checkouts with -c core.useReplaceRefs=false (kit-778): a replace ref or core.useReplaceRefs any session can set would otherwise swap the tree checked out
-  worktreeAddOrDie(['-c', 'core.useReplaceRefs=false', 'worktree', 'add', '--quiet', '--detach', wt, sha], wt, { root: R.root, common: R.commonDir });
+  // both checkouts with -c core.useReplaceRefs=false (kit-778): a replace ref or core.useReplaceRefs any session can set would otherwise swap the tree checked out;
+  // and with no hooks (core.hooksPath=/dev/null), so a post-checkout hook any session set runs nothing here
+  worktreeAddOrDie(['-c', 'core.useReplaceRefs=false', '-c', 'core.hooksPath=/dev/null', 'worktree', 'add', '--quiet', '--detach', wt, sha], wt, { root: R.root, common: R.commonDir });
   seedWorktree(wt, { repo: R, setupMs });
   say(wt);
   // records in home: a detached checkout of home's ticket/<id> beside it, whose full sha the
@@ -7873,7 +7874,7 @@ function makeReviewWorktree(id, sha, R, suffix, { say = () => {}, setupMs = 0 } 
     if (!rsha) warn(`no records for ${id} in home (home's ticket/${id}), so no records checkout was made`);
     else {
       const rwt = `${wt}-records`;
-      worktreeAddOrDie(['-c', 'core.useReplaceRefs=false', 'worktree', 'add', '--quiet', '--detach', rwt, rsha], rwt, { root: mainRoot, common: commonDir });
+      worktreeAddOrDie(['-c', 'core.useReplaceRefs=false', '-c', 'core.hooksPath=/dev/null', 'worktree', 'add', '--quiet', '--detach', rwt, rsha], rwt, { root: mainRoot, common: commonDir });
       say(`records: ${rwt} (${rsha})`);
       records = { wt: rwt, sha: rsha };
     }
@@ -8045,8 +8046,9 @@ const criticals = (findings) => findings.filter((x) => /^critical$/i.test(x.seve
 function reviewBaseEnv(R = null, tmp = null) {
   const u = os.userInfo();
   const base = { HOME: u.homedir, USER: u.username, LOGNAME: u.username, SHELL: u.shell || '/bin/sh', LANG: 'C.UTF-8',
-    // the kit's own: no self-update mid-review, and mise answers yes rather than waiting on a prompt
-    DISABLE_AUTOUPDATER: '1', MISE_YES: '1', ...(tmp ? { TMPDIR: tmp } : {}) };
+    // the kit's own: no self-update mid-review (MISE_YES is only mise env's, below: the reviewer and
+    // the setup never auto-trust a config of the checkout's)
+    DISABLE_AUTOUPDATER: '1', ...(tmp ? { TMPDIR: tmp } : {}) };
   return { ...base, ...reviewToolchain(u.homedir, base, R) };
 }
 // The project's toolchain, as the box installed it (a worktree_setup of bundle install needs the
@@ -8062,7 +8064,7 @@ function reviewToolchain(home, base, R) {
   const PATH = [...REVIEW_SYSTEM_PATH, path.join(home, '.local', 'bin'), ...tools].join(':');
   const mise = binOnPath('mise', PATH);
   if (!mise || !R?.root) return { PATH };
-  const r = spawnSync(mise, ['env', '--json'], { cwd: R.root, env: { ...base, PATH }, encoding: 'utf8', timeout: 60000, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'ignore'] });
+  const r = spawnSync(mise, ['env', '--json'], { cwd: R.root, env: { ...base, PATH, MISE_YES: '1' }, encoding: 'utf8', timeout: 60000, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'ignore'] });
   let got = null;
   try { got = r.status === 0 ? JSON.parse(r.stdout) : null; } catch {}
   if (!isObj(got)) return { PATH };

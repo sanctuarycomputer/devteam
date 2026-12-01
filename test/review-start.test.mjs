@@ -114,10 +114,17 @@ else fs.appendFileSync(record, '| F1 | Minor | spec §1 | ch/a.txt:1 | other: a 
       const fake = path.join(F.base, 'fakebin');
       write(path.join(fake, 'tmux'), `#!/bin/sh\nprintf 'PATH=${fake}:/usr/bin:/bin\\nHOME=/starter-home\\nANTHROPIC_BASE_URL=http://starter.invalid\\nCLAUDE_CONFIG_DIR=/starter-config\\n'\n`);
       fs.chmodSync(path.join(fake, 'tmux'), 0o755);
+      // a post-checkout hook any session could set runs nothing in the kit's checkout
+      const hooks = path.join(g(['rev-parse', '--git-common-dir'], old).replace(/^(?!\/)/, `${old}/`), 'hooks');
+      const hookRan = path.join(F.base, 'hook-ran');
+      write(path.join(hooks, 'post-checkout'), `#!/bin/sh\ntouch ${hookRan}\n`);
+      fs.chmodSync(path.join(hooks, 'post-checkout'), 0o755);
       const r = runIn(wt, ['review', 'start', 'ch-11-a', sha], { ...W, DEVTEAM_FINAL_REVIEW_MS: '1', DEVTEAM_FEATURE: 'x', PROBE_LEAK: '1', PATH: `${fake}:/nowhere:${process.env.PATH}`, HOME: '/starter-home', ANTHROPIC_BASE_URL: 'http://starter.invalid', CLAUDE_CONFIG_DIR: '/starter-config' });
       assert.equal(r.status, 0, r.said);
       assert.match(r.said, /started final-1\.md of ch-11-a/);
       await until(() => verdictsTo('supervisor', 'ch-11-a').length && verdictsTo('ch-11-a', 'ch-11-a').length, 'the verdict messages');
+      fs.rmSync(path.join(hooks, 'post-checkout'), { force: true });
+      assert.ok(!fs.existsSync(hookRan), 'no checkout hook ran for the review worktree');
       const [call] = lines();
       assert.equal(lines().length, 1, 'one reviewer on a normal ticket');
       // its own role and worktree: a review worktree at exactly the sha, not the worker's
