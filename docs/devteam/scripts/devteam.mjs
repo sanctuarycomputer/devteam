@@ -11082,7 +11082,9 @@ const OWNERS_REASONS = ['owner-only', 'one-way-door', 'missing-info', 'goals-con
 // them is never refused as the supervisor's own: a lighter review depth is tried only with the owner's
 // yes for that trial (quality.md §3, asked with reason owner-only), and a single goal is parked only
 // by asking the owner (planning.md §1; the engine refuses the supervisor's park).
-const OWNER_ASKED = { 'improvement-trial': 'quality.md §3, Review depth', 'goal-hold': 'planning.md §1, parking a single goal' };
+// Breaking glass is asked only when the owner's yes is what declares it: past four declarations on
+// one outage, after their no on it, or after a correction (constitution.md §1, Breaking glass).
+const OWNER_ASKED = { 'improvement-trial': 'quality.md §3, Review depth', 'goal-hold': 'planning.md §1, parking a single goal', 'break-glass': 'constitution.md §1, breaking glass after four declarations, the owner\'s no or a correction' };
 // The kit can't tell a review-depth trial from any other improvement-trial by class, so it reads the
 // words: one that lowers review depth cites the owner's yes (--approved), or marks a lighter ticket
 // under a trial that did (--refs <that trial's decision or act>: one approved itself, or one carrying
