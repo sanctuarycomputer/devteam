@@ -1,8 +1,9 @@
 // kit-1110: the goal card's next move (index.html's next-move-line region): a goal's next_move as one line, as
-// index.html has it, with types. It imports only the shell's pure helpers (esc), so it has no DOM at import and
+// index.html has it, with types. It imports only the shell's pure helpers (esc; the .js specifier is the one Node
+// resolves in lib-dist), so it has no DOM at import and
 // compiles to lib-dist/lib/next-move-line.js, which a test imports on Node.
 // `Loose` is `any`: the goal view's next_move has no fixed shape in index.html.
-import { esc } from './shell-page';
+import { esc } from './shell-page.js';
 type Loose = any;
 
 /* next-move-line start */
