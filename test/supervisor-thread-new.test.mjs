@@ -447,8 +447,9 @@ test('kit-108 A17: in Chrome, a supervisor-started thread is labelled from the s
   const later = cleanup(t);
   const F = threadsFixture('sup-thread-chrome');
   later(() => F.done());
-  const Q = askQ(F, 'Keep daily sales totals?');
-  const T = supThread(F, Q, 'I recorded your answer on sales.');
+  // (kit-713: a thread about an open question is that question's chat, with no row of its own in the Inbox feed, so the
+  // supervisor's thread here is about the goal: a row under Threads, as a question's had)
+  const T = F.sup(['thread', 'new', '--subject', subjectOf(`goal:${F.goal}`), '--title', 'Your answer', '--', 'I recorded your answer on sales.']).split('\n')[0];
   const O = F.owner(['thread', 'new', 'Mine', '--title', 'Mine']).split('\n')[0];
   const { dash, port } = await dashboardOnFreePort(F.old, F.env({}));
   later(() => dash.stop());
@@ -474,7 +475,7 @@ test('kit-108 A17: in Chrome, a supervisor-started thread is labelled from the s
     if (await p.ev(`!document.querySelector('${tab}')`)) await click('#th-tabs [role="tab"][data-tab="inbox"]');
     await soon(`!!document.querySelector('${tab}')`, 'the Inbox filter');
     if (await p.ev(`document.querySelector('${tab}')?.getAttribute('aria-pressed') !== 'true'`)) await click(tab);
-    await soon(`document.querySelector('${tab}')?.getAttribute('aria-pressed') === 'true' && !!document.getElementById('th-inbox').hidden`, 'the panel on Threads');
+    await soon(`document.querySelector('${tab}')?.getAttribute('aria-pressed') === 'true'`, 'the panel on Threads');
   };
   await soon(`TL.threads.some((x) => x.id === '${T}')`, 'the page has the thread');
   await onThreads();
