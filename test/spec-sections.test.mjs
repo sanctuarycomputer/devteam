@@ -71,3 +71,15 @@ test('A6: the worker prompt names all three spec sections in its first-pass chec
     assert.match(first, /a Refusals and edges section in every spec/, first);
   } finally { F.done(); }
 });
+
+// The plan TL;DR's task citations (quality.md §6, worker.md §4): the rule and its severity stay together.
+test('A9: worker.md §4 asks each plan TL;DR bullet to cite its task, and quality.md §6 makes only a wrong citation or a missing step block', () => {
+  const row = lineOf(worker4(), '| plan |');
+  assert.match(row, /each bullet ending with the task or tasks that do it \(`\(Task 3\)` or `\(no task: <why>\)`\)/, row);
+  const b = lineOf(worker4(), "- **The plan's TL;DR says the approach and matches the plan.**");
+  assert.match(b, /open the task it cites, and confirm that task does exactly what the bullet says/, b);
+  assert.match(b, /the final review, opening the PR, cleanup or scratch teardown/, b);
+  const q = lineOf(section(read('governance/quality.md'), '## 6. '), '**A TL;DR first.**');
+  assert.match(q, /the reviewer checks the citations\. Only a citation naming a task that doesn't do what the bullet says, or a claimed step no task does, is the §6 finding and blocks; a missing citation, or one in another form/, q);
+  assert.match(q, /is Minor, and a plan drafted before this rule isn't marked down for lacking them/, q);
+});
