@@ -337,6 +337,11 @@ test('history', { skip: SKIP, timeout: 600000 }, async (t) => {
   const reviewing = (page) => until(async () => await p.ev("!document.querySelector('#review-view').hidden && document.querySelector('main').classList.contains('reviewing')") && JSON.stringify(await shown()) === JSON.stringify([page]), `the review over ${page}`);
   await go('#overview?th=inbox');
   await onInbox('overview');
+  // the question's card is hidden until its row is pressed, once the row is at rest
+  const qrow = `#tl-list [data-feed="q:${ids.review}"]`;
+  await until(() => p.ev(`(() => { const e = document.querySelector(${JSON.stringify(qrow)}); if (!e) return false; e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(), k = [r.left, r.top, r.width, r.height].join(); const was = window.__rowAt; window.__rowAt = k; return was === k; })()`), 'the review question\'s row at rest');
+  await p.click(qrow);
+  await until(() => p.ev(`!!document.querySelector('[data-open-review="${ids.review}"]') && document.querySelector('[data-open-review="${ids.review}"]').getClientRects().length > 0`), 'the review question\'s card shown');
   await p.click(`[data-open-review="${ids.review}"]`);
   await reviewing('overview');
   assert.equal(await p.ev('location.hash'), `#review/${ids.review}`);
