@@ -168,7 +168,7 @@ test('the panel and its button', { skip: SKIP, timeout: 300000 }, async (t) => {
 
   // the five rows, each with one mark
   assert.equal(await p.ev("document.querySelectorAll('#tl-list > li > button.th-row[data-tl-open]').length"), 5, 'five rows');
-  const rows = JSON.parse(await p.ev(`JSON.stringify(Object.fromEntries([...document.querySelectorAll('#tl-list button.th-row')].map((r) => { const m = r.querySelectorAll('.th-st'); return [r.dataset.tlOpen, { marks: m.length, cls: m[0]?.className ?? '', role: m[0]?.getAttribute('role'), title: m[0]?.getAttribute('title'), label: m[0]?.getAttribute('aria-label'), pin: r.querySelector('.pinchip')?.textContent ?? null, s: r.querySelector('.th-s')?.textContent ?? '', w: getComputedStyle(r.querySelector('.th-w')).fontWeight, parts: [...r.children].map((c) => c.classList[0]) }]; })))`));
+  const rows = JSON.parse(await p.ev(`JSON.stringify(Object.fromEntries([...document.querySelectorAll('#tl-list button.th-row')].map((r) => { const m = r.querySelectorAll('.th-st'); return [r.dataset.tlOpen, { marks: m.length, cls: m[0]?.className ?? '', role: m[0]?.getAttribute('role'), title: m[0]?.getAttribute('title'), label: m[0]?.getAttribute('aria-label'), pin: r.querySelector('.pinchip')?.textContent ?? null, s: r.querySelector('.th-s .th-where')?.textContent ?? '', w: getComputedStyle(r.querySelector('.th-w')).fontWeight, parts: [...r.children].map((c) => c.classList[0]) }]; })))`));
   const want = { [A]: ['you', 'Your move'], [B]: ['wait', 'Waiting on the supervisor'], [C]: ['ok', 'Ready to accept'], [G]: ['you', 'Your move'], [X]: ['wait', 'Waiting on the supervisor'] };
   for (const [id, [cls, words]] of Object.entries(want)) {
     const r = rows[id];
@@ -181,6 +181,7 @@ test('the panel and its button', { skip: SKIP, timeout: 300000 }, async (t) => {
   }
   assert.ok(Number(rows[A].w) >= 600, `your move: a bold headline (${rows[A].w})`);
   assert.ok(Number(rows[B].w) < 600, `waiting: a regular headline (${rows[B].w})`);
+  // (kit-713: .th-s also holds the feed's kind, "Thread"; the subject is its .th-where)
   assert.equal(rows[A].s, '', 'no "no subject" line for a subjectless thread');
   const gPin = await p.ev(`String(tPins(TL.threads).find((g) => g.ids.includes('${G}')).n)`);
   assert.equal(rows[G].pin, gPin, "G's pin number");
@@ -702,6 +703,8 @@ test('reload and Back', { skip: SKIP, timeout: 600000 }, async (t) => {
   // after opening a thread from the list, Back shows the list; Back after the back arrow reopens the thread
   await p.click('#th-pane [data-tl-back]');
   await soon(`location.hash === '#overview?th=open' && !!${ROW(A)}`, 'the list');
+  // (kit-713: Back draws the feed and puts its scroll back: the row is pressed once it is at rest)
+  await soon(STEADY(`#tl-list [data-tl-open="${A}"]`), "A's row at rest");
   await p.click(`#tl-list [data-tl-open="${A}"]`);
   await soon(`location.hash === '#overview?th=open&t=${A}' && ${IN_PANEL(A)}`, 'A from the list');
   await p.ev('history.back()');

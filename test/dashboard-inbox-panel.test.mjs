@@ -187,10 +187,15 @@ const armClick = (sel) => `(() => {
     },
   };
 })()`;
-const clickSaying = async (p, sel, wait) => {
+// firstLine: pressed in the middle of its first line box, for an inline link that wraps (its box's middle can be text
+// beside it, kit-713: the lesson card's evidence link at 390)
+const clickSaying = async (p, sel, wait, { firstLine = false } = {}) => {
   await p.ev(armClick(sel));
   try {
-    await p.click(sel);
+    if (firstLine) {
+      const at = await p.ev(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); e.scrollIntoView({ block: 'center' }); const r = e.getClientRects()[0]; return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+      await p.clickAt(at.x, at.y);
+    } else await p.click(sel);
     await wait();
   } catch (e) {
     const said = await p.ev('window.__click.said()').catch((x) => `not read: ${x.message}`);
@@ -764,7 +769,7 @@ test('the Inbox in the panel', { skip: SKIP, timeout: 600000 }, async (t) => {
       await showCard(p, soon, `lesson:${fx.L1}`, `k-${fx.L1}`);
       await p.ev(`document.querySelector(${JSON.stringify(LINK)}).scrollIntoView({ block: 'center' }); void 0`);
       await soon(STEADY(LINK), `${what}: the link at rest`);
-      await clickSaying(p, LINK, () => soon(`location.hash.startsWith('#observation/') && ${PEEK_AT_REST}`, `${what}: the peek open, at rest`));
+      await clickSaying(p, LINK, () => soon(`location.hash.startsWith('#observation/') && ${PEEK_AT_REST}`, `${what}: the peek open, at rest`), { firstLine: true });
       assert.equal(await p.ev(TOP('#drawer')), true, `${what}: the peek is on top at its centre, over the panel`);
     };
     for (const [w, h] of [[720, 800], [390, 844]]) {
