@@ -129,6 +129,9 @@ async function page(chrome, later, port, ua) {
       try { await soon(STEADY('#th-pane [data-tl-back]'), 'Back at rest'); await p.click('#th-pane [data-tl-back]'); } catch (e) { if (await p.ev('!!document.querySelector("#th-pane [data-tl-back]")')) throw e; }
       await p.ev(FRAMES);
     }
+    // a Back that went back in history can land on another filter (CI: #overview?th=resolved, then Back to th=inbox):
+    // the filter is gone to again
+    if (await p.ev(`TH.th !== ${J(th)}`)) await go(`#overview?th=${th}`, `${AT_REST} && TH.th === ${J(th)} && !document.getElementById('th-inbox').hidden && !document.querySelector('#th-pane [data-tl-back]')`, `the panel on ${th} again, at rest`);
     try { await soon(`${FEED_UP} && !!document.querySelector(${J(row)})`, `the row ${key}`); } catch (e) { e.message += `; hashes: ${await p.ev('JSON.stringify(window.__hashes.slice(-6))')}; TH.th ${await p.ev('TH.th')}; FEED.open ${await p.ev('FEED.open')}; rows ${await p.ev("JSON.stringify([...document.querySelectorAll('#tl-list [data-feed]')].map((r) => r.dataset.feed))")}`; throw e; }
     await p.ev(`document.querySelector(${J(row)}).scrollIntoView({ block: 'center' }); void 0`);
     await soon(STEADY(row), `${key}: its row at rest`);

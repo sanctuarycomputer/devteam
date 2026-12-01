@@ -1435,9 +1435,9 @@ html.th-term #th-pane { flex: 1; min-height: 0; display: flex; flex-direction: c
 .qt-feed a.th-row:hover { background: var(--hover); }
 .qt-feed .th-row .th-s { display: flex; align-items: baseline; gap: 6px; }
 .qt-feed .k { flex: none; font: 500 10.5px/1 var(--mono); letter-spacing: .04em; text-transform: uppercase; color: var(--amber-fg); }
-.qt-feed .k.tk, .qt-feed .th-row.done .k { color: var(--muted); }
-.qt-feed .k.d { color: var(--red-fg); }
-.qt-feed .k.l { color: var(--green-fg); }
+.qt-feed .k.k-thread, .qt-feed .th-row.done .k { color: var(--muted); }
+.qt-feed .k.k-door { color: var(--red-fg); }
+.qt-feed .k.k-lesson { color: var(--green-fg); }
 .qt-feed .sj-chip { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .qt-feed .th-row .th-w { white-space: normal; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 /* bold is the owner's move: an open question's or lesson's headline always; a thread's only on its move (.st-you, as the list had it) */
@@ -11703,7 +11703,7 @@ function thRow(t, nums, feed = null) {
   const on = TL.open === t.id;
   // a note on an artifact to check (kit-145): what it waits for, its picture and Show me, beside the row's button
   const toCheck = t.subject?.kind === 'artifact' && tNoteState(t) === 'check' ? `<div class="th-check"><span class="badge">to check</span><span class="grow"></span>${tShot(t, true)}${avShowMe.to(t) ? `<button type="button" class="ghost" data-tl-show="${esc(t.id)}">Show me</button>` : ''}</div>` : '';
-  const kind = feed ? '<span class="k tk">Thread</span>' : '';
+  const kind = feed ? '<span class="k k-thread">Thread</span>' : '';
   const line = feed?.line ? `<span class="th-last${feed.ask ? ' ask' : ''}">${esc(feed.line)}</span>` : '';
   const at = feed && !st ? t.resolved_at : t.activity_at;
   return `<li><button type="button" class="th-row${st ? ` st-${st}` : ''}${feed && !st ? ' done' : ''}${on ? ' on' : ''}"${feed ? ` data-feed="thread:${esc(t.id)}"` : ''} data-tl-open="${esc(t.id)}"${on ? ' aria-current="true"' : ''}>${mark}<span class="th-s">${n ? `<span class="pinchip">${n}</span>` : ''}${kind}<span class="th-where${feed ? ' sj-chip' : ''}">${esc(where)}</span></span><span class="th-tm">${esc(thAgo(at))}</span><span class="th-w">${esc(t.title)}</span>${line}</button>${toCheck}</li>`;
@@ -12535,11 +12535,11 @@ function feedRows(f) {
   const qRows = shown.map((q) => {
     const door = q.kind === 'one-way-door' || q.class === 'one-way-door';
     const rec = choicesOf(q).find((c) => c.rec);
-    return { key: `q:${q.id}`, el: `q-${q.id}`, mark: `<span class="th-st q${door ? ' door' : ''}" role="img" aria-label="${door ? 'A one-way door' : 'A question'}"></span>`, k: door ? 'Question · one-way' : 'Question', kcls: door ? ' d' : '', chip: goals.get(q.goal) ?? null, at: feedAt(q), title: qplain(q.question, q.links), last: rec ? `Recommended: ${rec.label}` : '' };
+    return { key: `q:${q.id}`, el: `q-${q.id}`, mark: `<span class="th-st q${door ? ' door' : ''}" role="img" aria-label="${door ? 'A one-way door' : 'A question'}"></span>`, k: door ? 'Question · one-way' : 'Question', kcls: door ? ' k-door' : '', chip: goals.get(q.goal) ?? null, at: feedAt(q), title: qplain(q.question, q.links), last: rec ? `Recommended: ${rec.label}` : '' };
   });
   if (f === 'threads') return tRows;
   if (f === 'questions') return [...qRows, ...tRows.filter((r) => r.asking)];
-  const lessons = (o?.knowledge || []).filter(ownerLesson).map((k) => ({ key: `lesson:${k.id}`, el: `k-${k.id}`, mark: '<i class="th-st lesson icon-lightbulb" role="img" aria-label="A lesson to keep"></i>', k: 'Lesson', kcls: ' l', at: k.created_at, title: k.plain || k.statement, last: '' }));
+  const lessons = (o?.knowledge || []).filter(ownerLesson).map((k) => ({ key: `lesson:${k.id}`, el: `k-${k.id}`, mark: '<i class="th-st lesson icon-lightbulb" role="img" aria-label="A lesson to keep"></i>', k: 'Lesson', kcls: ' k-lesson', at: k.created_at, title: k.plain || k.statement, last: '' }));
   return [...qRows, ...lessons, ...tRows];
 }
 // The pins' numbers by thread (thRow shows an open thread's beside where its subject is).

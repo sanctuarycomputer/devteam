@@ -2,5 +2,5 @@
   "file": "test/dashboard-peek.test.mjs",
   "ticket": "kit-1007-dashboard-e2e",
   "sha256": "8c831c967968fdb65c140832d017f920b67d03a547ea4b41c3118deaf355b827",
-  "source_sha256": "0ecec3ff9ce2647cd6f880a997db56a3c0c318842b77123c832a9c53f9601c8f"
+  "source_sha256": "a5ed02d53aa464aab363053208bc27bd995331778a67680de0ea7ccdefd07105"
 }
