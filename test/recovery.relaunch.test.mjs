@@ -94,14 +94,12 @@ test('held (a held ticket too), parked, done, merged and superseded sessions, an
     F.tick(OFF);
     assert.equal(F.state().relaunched.length, 0);
     assert.deepEqual(F.relaunched(), []);
-    // held by a drain in force: the same for every session, and it wears off with the hold
+    // an old drain act holds nothing now (the class is retired: Upkeep is held only by a bounded move),
+    // so the live one comes back
     F.worker('demo-17-live');
     F.logLine('supervisor', { type: 'act', class: 'drain', what: 'drained the fleet on host: moving', refs: [], reversible: true });
-    F.tick(OFF);
-    assert.deepEqual(F.relaunched(), [], 'held while the fleet is drained');
-    F.logLine('supervisor', { type: 'act', class: 'undrain', what: 'undrained the fleet', refs: [], reversible: true });
     assert.match(F.tick(OFF), /relaunched demo-17-live/);
-    await until(() => F.relaunched().length === 1, 'the live one comes back once the hold is lifted');
+    await until(() => F.relaunched().length === 1, 'the live one comes back: a drain act holds nothing');
     assert.deepEqual(F.relaunched(), ['demo-17-live']);
   } finally { F.done(); }
 });

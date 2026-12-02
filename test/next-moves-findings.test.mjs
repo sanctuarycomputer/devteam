@@ -40,8 +40,6 @@ const move = (o) => ({ subject: 'goal:g-1', move: 'ask-goal-met', words: 'Ask yo
 
 // A fixture project, with the settings given added to its settings block, and the steps the tests
 // take on it through the CLI (as test/next-moves-ticket-rows.test.mjs has them).
-// An old kit's fleet drain act still in force, as that kit wrote it.
-const oldDrain = (P) => { const at = new Date().toISOString(); fs.appendFileSync(path.join(P.F.old, 'docs/devteam/run/log', `supervisor-${at.slice(0, 7)}.jsonl`), `${JSON.stringify({ v: 1, id: `a-${at.slice(0, 10).replace(/-/g, '')}-${at.slice(11, 23).replace(/[:.]/g, '')}-supervisor`, op: 'new', at, by: 'supervisor', type: 'act', class: 'drain', what: 'drained the fleet on host: draining for a move', refs: [], reversible: true })}\n`); };
 function project(name, settings = {}) {
   const F = fleetFixture(`nmf-${name}`);
   const { old, ok, g } = F;
@@ -146,18 +144,21 @@ test('next-moves A8: quiet moves: holds, drains, the queue for a slot, never rai
     for (const s of [`goal:${parked}`, 'ticket:ch-05-letgo', `goal:${drained}`, 'ticket:ch-01-drained', 'ticket:ch-03-queued', `goal:${slotless}`]) assert.deepEqual(P.on(s, all), [], `${s} raises nothing`);
     assert.equal(P.on('ticket:ch-02-building', all).length, 1, `the building ticket, not quiet, raises one: ${JSON.stringify(all)}`);
   });
-  await t.test('a fleet drain: a goal with nothing running, a ticket not started and one parked are quiet and raise nothing', () => {
+  await t.test('a fleet drain: a goal with nothing running and a ticket not started are quiet and raise nothing; a parked one is to resume', () => {
     P.ticket('ch-04-parked', 'running');
     P.phase('ch-04-parked', 'build');
     P.phase('ch-04-parked', 'parked', ['--note', 'parked']);
-    // an old kit's drain act, by hand: act --class drain is refused now (only fleet drain --move moves)
-    oldDrain(P);
+    // a fleet drain (the old drain act is retired: only fleet drain --move moves)
     const fresh = P.ready('Fresh in a drain');
+    P.sup(['fleet', 'drain', '--move']);
     const all = P.raised();
-    for (const [s, q] of [[`goal:${fresh}`, 'drain'], ['ticket:ch-03-queued', 'drain'], ['ticket:ch-04-parked', 'drain']]) {
+    for (const [s, q] of [[`goal:${fresh}`, 'drain'], ['ticket:ch-03-queued', 'drain']]) {
       assert.equal(P.move(s).quiet, q, `${s} is quiet (${q})`);
       assert.deepEqual(P.on(s, all), [], `${s} raises nothing`);
     }
+    // a parked one under a fleet drain is no longer quiet (the old drain act parked everything): a
+    // draining goal finishes what it started, so it is to resume
+    assert.equal(P.move('ticket:ch-04-parked').quiet, null);
   });
   await t.test('the machine\'s memory full: a ready ticket and a defined draft wait in the queue, quiet, and raise nothing', () => {
     const Q = project('a8-memory', { next_move_owed_minutes: 0, next_move_stall_hours: 0 });

@@ -88,8 +88,6 @@ after(() => { for (const p of projects) p.F.done(); });
 
 // A fixture project, with the settings given added to its settings block, and the steps the tests
 // take on it through the CLI.
-// An old kit's fleet drain act still in force, as that kit wrote it.
-const oldDrain = (P) => { const at = new Date().toISOString(); fs.appendFileSync(path.join(P.F.old, 'docs/devteam/run/log', `supervisor-${at.slice(0, 7)}.jsonl`), `${JSON.stringify({ v: 1, id: `a-${at.slice(0, 10).replace(/-/g, '')}-${at.slice(11, 23).replace(/[:.]/g, '')}-supervisor`, op: 'new', at, by: 'supervisor', type: 'act', class: 'drain', what: 'drained the fleet on host: draining for a move', refs: [], reversible: true })}\n`); };
 function project(name, settings = {}) {
   const F = fleetFixture(`nm-${name}`);
   const { old, ok, g } = F;
@@ -836,9 +834,9 @@ test('next-moves: flags come from holder and age alone, with the two settings', 
   });
   await t.test('a fleet drain with nothing of the goal running: quiet (G3)', () => {
     const P = project('fleet-drain');
-    // an old kit's drain act, by hand: act --class drain is refused now (only fleet drain --move moves)
-    oldDrain(P);
+    // a fleet drain (the old drain act is retired: only fleet drain --move moves)
     const G = P.defined('Under a fleet drain');
+    P.sup(['fleet', 'drain', '--move']);
     const m = goalMove(P, G);
     assert.equal(m.move, 'draining');
     assert.equal(m.quiet, 'drain');
