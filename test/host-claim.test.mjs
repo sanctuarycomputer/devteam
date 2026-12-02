@@ -188,9 +188,10 @@ test('host claim: no remote, or no network, never blocks: one warning, then on',
   } finally { F.done(); }
 });
 
-// A fleet held only by the owner's per-goal holds has no fleet op to mark: --move says so and
-// changes nothing, and fleet status says how to make it a move.
-test('host claim: --move on goals held by their own holds marks nothing, and says what a move needs', () => {
+// A fleet held only by the owner's per-goal holds: a move never takes or changes a goal that holds
+// itself, so --move holds just Upkeep, a real move that releases the claim (review 12 N1), and the
+// undo puts back only what it wrote: the goals keep their own parks.
+test('host claim: --move on goals held by their own holds holds just Upkeep, a real move', () => {
   const F = fleetFixture('hostownholds');
   const { org, old, ok, g } = F;
   try {
@@ -198,12 +199,18 @@ test('host claim: --move on goals held by their own holds marks nothing, and say
     // a goal of the owner's, parked by its own hold; Upkeep takes no hold of its own (it is never paused)
     ok(old, ['goal', 'add', '--title', 'Alpha', '--owner'], BOX);
     const goals = json(ok(old, ['goal', '--json'], BOX)).filter((x) => !['met', 'abandoned'].includes(x.status)).map((x) => x.id);
-    for (const id of goals) ok(old, ['goal', 'hold', id, 'park', '--owner'], BOX);
+    for (const id of goals) ok(old, ['goal', 'hold', id, 'park', '--reason', 'later', '--owner'], BOX);
     const said = ok(old, ['fleet', 'park', '--move'], { ...SUP, ...BOX });
-    assert.match(said, /nothing marked: \d+ goal\(s\) are held by their own holds, not a fleet op/);
-    assert.doesNotMatch(said, /marked the held fleet a move/);
-    assert.equal(claimOf(g, org).fleet, null, 'the claim stays here');
-    assert.match(ok(old, ['fleet', 'status'], { ...SUP, ...BOX }), /held by their own holds, not a fleet op; make it a fleet op first \(the owner lifts each goal's own hold/);
-    assert.equal(json(ok(old, ['goal', 'show', 'upkeep', '--json'], BOX)).hold_view.mode, 'run', 'nor does Upkeep get a move of its own');
+    assert.match(said, /^parked the fleet \(f-\S+\): 1 goal\(s\) set to park, Upkeep included/m, said);
+    assert.equal(claimOf(g, org).fleet, 'park', 'a move releases the claim');
+    assert.equal(json(ok(old, ['goal', 'show', 'upkeep', '--json'], BOX)).hold_view.mode, 'park', 'the move holds Upkeep');
+    assert.equal(json(ok(old, ['hello', '--json'], BOX)).fleet.moving, true);
+    assert.equal(ok(old, ['log-check'], BOX).split('\n').filter((l) => l.startsWith('ignored:')).length, 0);
+    for (const id of goals) { const h = json(ok(old, ['goal', 'show', id, '--json'], BOX)).hold; assert.deepEqual([h.mode, h.reason, h.fleet ?? null, h.move ?? null], ['park', 'later', null, null], JSON.stringify(h)); }
+    assert.doesNotMatch(ok(old, ['fleet', 'status'], { ...SUP, ...BOX }), /neither parked nor drained|their own holds/);
+    ok(old, ['fleet', 'unpark', '--owner'], BOX);
+    assert.equal(json(ok(old, ['goal', 'show', 'upkeep', '--json'], BOX)).hold_view.mode, 'run');
+    assert.equal(json(ok(old, ['hello', '--json'], BOX)).fleet.moving, false);
+    for (const id of goals) { const h = json(ok(old, ['goal', 'show', id, '--json'], BOX)).hold; assert.deepEqual([h.mode, h.reason, h.fleet ?? null], ['park', 'later', null], JSON.stringify(h)); }
   } finally { F.done(); }
 });

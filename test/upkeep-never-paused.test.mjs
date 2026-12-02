@@ -357,7 +357,7 @@ test('the bound is the kit\'s 6 hours, and the test setting can only lower it', 
 
 // A-F1: the rest of the fleet must be held by the same move, not merely held: a move line on Upkeep
 // alone over goals the owner parked by hand, or under a drain pause, holds nothing
-test('a move line on Upkeep alone over goals held another way counts for nothing', () => {
+test('a move line on Upkeep alone over goals held by another op counts for nothing; over goals that hold themselves it is a real move', () => {
   for (const how of ['by hand', 'a pause', 'another op']) {
     const F = setup(`alone-${how.replace(' ', '-')}`);
     const { old, ok, G } = F;
@@ -375,10 +375,17 @@ test('a move line on Upkeep alone over goals held another way counts for nothing
         moveLine(B, 60);
       }
       moveLine(U, 100);
+      if (how === 'by hand') {
+        // the goal holds itself, so it is not running: the move holds Upkeep alone (the self-held rule)
+        assert.equal(F.mode('upkeep'), 'park', `${how}: the move holds Upkeep`);
+        assert.equal(json(ok(old, ['hello', '--json'])).fleet.moving, true);
+        assert.equal(ok(old, ['log-check']).split('\n').filter((l) => l.startsWith('ignored:')).length, 0);
+        continue;
+      }
       assert.equal(F.mode('upkeep'), 'run', `${how}: Upkeep is not held`);
       if (how === 'a pause') assert.equal(F.upkeep().hold.pause, 'drain', 'it reads as the pause marked on it, as before the line');
       assert.equal(json(ok(old, ['duties', '--json'])).upkeep, 'run');
-      if (how !== 'another op') assert.equal(json(ok(old, ['hello', '--json'])).fleet.moving, false, `${how}: no move`);
+      if (how === 'a pause') assert.equal(json(ok(old, ['hello', '--json'])).fleet.moving, false, `${how}: no move`);
       assert.match(ok(old, ['log-check']), /a move holds Upkeep only with the rest of the fleet, and 1 goal\(s\) are not on it/);
     } finally { F.done(); }
   }
@@ -548,7 +555,12 @@ test('a chain of moves is bounded from its first move, and a pause put back by a
     const STALE = { DEVTEAM_UPKEEP_MOVE_STALE_HOURS: '0.001' }; // 3.6 seconds
     const wait = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
     const up = () => json(run(old, ['goal', 'show', 'upkeep', '--json'], STALE).out);
+    // a goal the owner parked by hand rides through every step untouched (review 13: the self-held rule)
+    const H = F.owner(['goal', 'add', '--title', 'Held']).split('\n')[0].trim();
+    F.owner(['goal', 'hold', H, 'park', '--reason', 'later']);
+    const own = () => { const h = json(F.ok(old, ['goal', 'show', H, '--json'])).hold; return [h.mode, h.reason, h.fleet ?? null, h.move ?? null]; };
     const said = run(old, ['fleet', 'drain', '--move', '--owner'], STALE).out;
+    assert.deepEqual(own(), ['park', 'later', null, null], 'the drain move leaves the owner\'s park');
     const D = /\((f-\d{8}-\d{9})\)/.exec(said)[1];
     wait(4000);
     const p = run(old, ['fleet', 'park', '--move', '--owner'], STALE);
@@ -557,13 +569,21 @@ test('a chain of moves is bounded from its first move, and a pause put back by a
     assert.notEqual(P, D, 'a park move over a drain move is an op of its own');
     assert.equal(up().hold_view.mode, 'run', 'its bound runs from the drain move it tightened');
     assert.equal(json(run(old, ['hello', '--json'], STALE).out).fleet.moving, true, 'the move stands');
-    // undo the park move: the goal is back on the drain op, and the supervisor's drain --move marks it
-    // again, Upkeep included (no undo mark copied, so the fold takes the marking)
+    assert.deepEqual(own(), ['park', 'later', null, null], 'and so does the park move');
+    // undo the park move: the goal is back on the drain op as a pause, no move in force, and the
+    // supervisor's drain --move marks it again, Upkeep included (no undo mark copied, so the fold takes
+    // the marking), a new move that holds Upkeep afresh: its bound restarts after the undo
     run(old, ['fleet', 'unpark', '--owner'], STALE);
+    assert.equal(json(run(old, ['hello', '--json'], STALE).out).fleet.moving, false, 'after the undo nothing is moving');
+    assert.equal(up().hold_view.mode, 'run');
+    assert.deepEqual(own(), ['park', 'later', null, null], 'the undo leaves the owner\'s park');
     assert.match(run(old, ['fleet', 'drain', '--move'], { ...SUP, ...STALE }).out, /marked the held fleet a move/);
     const u = up();
     assert.equal(u.hold.fleet, D, JSON.stringify(u.hold));
     assert.equal(u.hold.move, true, `Upkeep is on the move again: ${JSON.stringify(u.hold)}`);
+    assert.equal(u.hold_view.mode, 'drain', 'the new move holds Upkeep afresh, not from the undone chain');
+    assert.equal(json(run(old, ['hello', '--json'], STALE).out).fleet.moving, true);
+    assert.deepEqual(own(), ['park', 'later', null, null]);
     assert.equal(json(F.ok(old, ['goal', 'show', G, '--json'])).hold.move, true);
     assert.doesNotMatch(F.ok(old, ['log-check']), /ignored: .*doesn't undo it/);
   } finally { F.done(); }
@@ -652,6 +672,7 @@ test('a --move over a pause makes the pause the move, Upkeep included', () => {
     assert.match(said, /^made the pause a move \(f-\S+\): 2 goal\(s\) set to park, Upkeep included/m);
     assert.equal(F.mode('upkeep'), 'park', 'the move holds Upkeep');
     assert.equal(F.mode(G), 'park');
+    assert.equal(json(ok(old, ['goal', 'show', G, '--json'])).hold.reason, 'moving the fleet to another machine', 'the move\'s reason, not the pause\'s');
     assert.deepEqual(json(ok(old, ['hello', '--json'])).fleet.moving, true);
     assert.equal(ok(old, ['log-check']).split('\n').filter((l) => l.startsWith('ignored:')).length, 0);
     F.owner(['fleet', 'unpark']);
@@ -676,12 +697,15 @@ test('a pause made a move after a goal ran mid-pause holds Upkeep too', () => {
     assert.equal(json(ok(old, ['hello', '--json'])).fleet.moving, true);
     assert.equal(ok(old, ['log-check']).split('\n').filter((l) => l.startsWith('ignored:')).length, 0);
     // the owner drains one by hand mid-move (a hold of its own, which leaves the move holding Upkeep):
-    // the re-move parks it, and doesn't say Upkeep, which it writes nothing for
+    // the re-move never changes a goal that holds itself, so it has nothing to write
     F.owner(['goal', 'hold', B, 'drain']);
     assert.equal(F.mode('upkeep'), 'park');
     const o = F.owner(['fleet', 'park', '--move']);
-    assert.match(o, /^extended the move \(f-\S+\): 1 goal\(s\) set to park; nothing new starts/m, o);
-    assert.equal(F.mode(B), 'park');
+    assert.match(o, /every goal is already held as a move; nothing to do/, o);
+    assert.equal(F.mode(B), 'drain');
+    F.owner(['fleet', 'unpark']);
+    assert.deepEqual([F.mode('upkeep'), F.mode(G), F.mode(B)], ['run', 'run', 'drain'], 'the undo puts back what the move wrote; B keeps its own drain');
+    assert.equal(json(ok(old, ['hello', '--json'])).fleet.moving, false);
   } finally { F.done(); }
 });
 
@@ -736,20 +760,20 @@ test('a --move over a pause that only Upkeep carries, its goals parked by hand, 
       else { F.owner(['fleet', 'park']); F.owner(['goal', 'hold', G, 'run']); F.owner(['goal', 'hold', G, 'park', '--reason', 'later']); }
       assert.equal(F.upkeep().hold.pause, 'park', `${route}: the pause is marked on Upkeep`);
       const said = ok(old, ['fleet', 'park', '--move'], SUP);
-      assert.match(said, /marked the held fleet a move: 2 goal\(s\), Upkeep included/, said);
+      assert.match(said, /marked the held fleet a move: 1 goal\(s\), Upkeep included/, said);
       assert.equal(F.mode('upkeep'), 'park', `${route}: the move holds Upkeep: ${JSON.stringify(F.upkeep().hold)}`);
-      const g = json(ok(old, ['goal', 'show', G, '--json'])).hold;
-      assert.deepEqual([g.mode, g.move, g.prior?.mode, g.prior?.reason], ['park', true, 'park', 'later'], JSON.stringify(g));
-      assert.equal(g.reason, 'moving the fleet to another machine', 'the move\'s reason, not the pause\'s');
+      // the move never takes a goal that holds itself: G keeps the owner's park, untouched
+      const own = () => { const h = json(ok(old, ['goal', 'show', G, '--json'])).hold; return [h.mode, h.reason, h.fleet ?? null, h.move ?? null]; };
+      assert.deepEqual(own(), ['park', 'later', null, null]);
       assert.equal(F.upkeep().hold.reason, 'moving the fleet to another machine');
       assert.equal(json(ok(old, ['hello', '--json'])).fleet.moving, true);
       assert.equal(ok(old, ['log-check']).split('\n').filter((l) => l.startsWith('ignored:')).length, 0, ok(old, ['log-check']));
       assert.match(ok(old, ['fleet', 'park', '--move'], SUP), /already held as a move; nothing to do/, 'a repeat writes nothing');
-      // the undo puts the owner's park back, and Upkeep runs
+      // the undo removes what the move wrote: Upkeep runs, G keeps its own park
       F.owner(['fleet', 'unpark']);
-      const back = json(ok(old, ['goal', 'show', G, '--json'])).hold;
-      assert.deepEqual([back.mode, back.reason, back.fleet ?? null], ['park', 'later', null], JSON.stringify(back));
+      assert.deepEqual(own(), ['park', 'later', null, null]);
       assert.equal(F.mode('upkeep'), 'run');
+      assert.equal(json(ok(old, ['hello', '--json'])).fleet.moving, false);
     } finally { F.done(); }
   }
 });
@@ -765,6 +789,15 @@ test("a goal added or restored mid-move on a goal-less fleet: the move stands", 
       const M = /\((f-\d{8}-\d{9})\)/.exec(F.owner(['fleet', 'park', '--move']))[1];
       assert.equal(F.mode('upkeep'), 'park');
       const B = how === 'added' ? F.owner(['goal', 'add', '--title', 'Beta']).split('\n')[0].trim() : (F.owner(['goal', 'decide', G, 'restore']), G);
+      if (how === 'restored') {
+        // a restore brings the goal back parked by its own hold: it holds itself, so the move still
+        // holds Upkeep, and a re-move has nothing to write (the self-held rule)
+        assert.equal(F.mode('upkeep'), 'park', `${how}: the move still holds Upkeep`);
+        assert.equal(json(ok(old, ['hello', '--json'])).fleet.moving, true);
+        assert.match(F.owner(['fleet', 'park', '--move']), /every goal is already held as a move; nothing to do/);
+        assert.equal(json(ok(old, ['goal', 'show', B, '--json'])).hold.fleet ?? null, null, 'the restored goal keeps its own park');
+        continue;
+      }
       assert.equal(F.mode('upkeep'), 'run', `${how}: Upkeep runs`);
       const h = json(ok(old, ['hello', '--json'])).fleet;
       assert.equal(h.moving, true, `${how}: the move stands ${JSON.stringify(h)}`);
@@ -792,5 +825,92 @@ test('moves holding Upkeep more than 12 hours in a day are a high finding', () =
     assert.ok(f, 'upkeep-moves-cycled');
     assert.equal(f.severity, 'high');
     assert.match(f.detail, /^3 fleet moves in the last day \(.*\), which could hold Upkeep 1[78]\.\d hours of it/);
+  } finally { F.done(); }
+});
+
+// Review 13 / review 12: a move never takes or changes a goal that holds itself (the owner's park, a
+// drain set by hand). It takes the goals under the fleet op, and Upkeep; the undo removes exactly what
+// it wrote, so after it nothing is moving and the self-held goals are as the owner left them.
+test('a drain move over a goal the owner parked: the park is untouched through the move and its undrain', () => {
+  for (const who of ['owner', 'supervisor']) {
+    const F = setup(`self-held-${who}`);
+    const { old, ok, G } = F;
+    try {
+      const B = F.owner(['goal', 'add', '--title', 'Beta']).split('\n')[0].trim();
+      F.owner(['goal', 'hold', G, 'park', '--reason', 'later']);
+      const own = () => { const h = json(ok(old, ['goal', 'show', G, '--json'])).hold; return [h.mode, h.reason, h.fleet ?? null, h.move ?? null]; };
+      const said = who === 'owner' ? F.owner(['fleet', 'drain', '--move']) : ok(old, ['fleet', 'drain', '--move'], SUP);
+      assert.match(said, /^draining the fleet \(f-\S+\): 2 goal\(s\) set to drain, Upkeep included/m, said);
+      assert.deepEqual(own(), ['park', 'later', null, null], `${who}: the owner's park is not taken`);
+      assert.deepEqual([F.mode(B), F.mode('upkeep')], ['drain', 'drain']);
+      assert.equal(json(ok(old, ['hello', '--json'])).fleet.moving, true);
+      assert.equal(ok(old, ['log-check']).split('\n').filter((l) => l.startsWith('ignored:')).length, 0, ok(old, ['log-check']));
+      if (who === 'owner') {
+        // a goal run mid-move lets Upkeep go while the move stands (it held the whole fleet: B on it, G
+        // holding itself), and extending the move holds Upkeep again; G is still untouched
+        F.owner(['goal', 'hold', B, 'run']);
+        assert.equal(F.mode('upkeep'), 'run');
+        assert.equal(json(ok(old, ['hello', '--json'])).fleet.moving, true, 'the move stands');
+        assert.match(F.owner(['fleet', 'drain', '--move']), /^extended the move \(f-\S+\): 2 goal\(s\) set to drain, Upkeep included/m);
+        assert.equal(F.mode('upkeep'), 'drain');
+        assert.deepEqual(own(), ['park', 'later', null, null]);
+      }
+      if (who === 'owner') F.owner(['fleet', 'undrain']); else ok(old, ['fleet', 'undrain'], SUP);
+      assert.deepEqual(own(), ['park', 'later', null, null], `${who}: the undrain leaves it too`);
+      assert.deepEqual([F.mode(B), F.mode('upkeep')], ['run', 'run']);
+      assert.equal(json(ok(old, ['hello', '--json'])).fleet.moving, false, `${who}: after the undo nothing is moving`);
+      // and a new move holds Upkeep afresh
+      F.owner(['fleet', 'park', '--move']);
+      assert.equal(F.mode('upkeep'), 'park');
+      assert.deepEqual(own(), ['park', 'later', null, null]);
+    } finally { F.done(); }
+  }
+});
+
+// Review 13 B-F2 / review 12 F1: the supervisor's drain --move over goals each drained by hand holds
+// Upkeep alone, a real move the fold honours (not reported and then ignored), and the undo leaves the
+// hand drains.
+test("the supervisor's drain --move over goals drained by hand holds just Upkeep, and the undo leaves the drains", () => {
+  const F = setup('self-held-drain');
+  const { old, ok, G } = F;
+  try {
+    F.owner(['goal', 'hold', G, 'drain', '--reason', 'wind down']);
+    const own = () => { const h = json(ok(old, ['goal', 'show', G, '--json'])).hold; return [h.mode, h.reason, h.fleet ?? null, h.move ?? null]; };
+    const said = ok(old, ['fleet', 'drain', '--move'], SUP);
+    assert.match(said, /^draining the fleet \(f-\S+\): 1 goal\(s\) set to drain, Upkeep included/m, said);
+    assert.equal(F.mode('upkeep'), 'drain', `the move holds Upkeep: ${JSON.stringify(F.upkeep().hold)}`);
+    assert.deepEqual(own(), ['drain', 'wind down', null, null]);
+    assert.equal(json(ok(old, ['hello', '--json'])).fleet.moving, true);
+    assert.equal(ok(old, ['log-check']).split('\n').filter((l) => l.startsWith('ignored:')).length, 0, ok(old, ['log-check']));
+    ok(old, ['fleet', 'undrain'], SUP);
+    assert.equal(F.mode('upkeep'), 'run');
+    assert.deepEqual(own(), ['drain', 'wind down', null, null]);
+    assert.equal(json(ok(old, ['hello', '--json'])).fleet.moving, false);
+  } finally { F.done(); }
+});
+
+// Review 12 F1, the during-move variant: a single-goal drain move; the owner runs the goal (the fold
+// lets Upkeep go and keeps the move marked on it), then drains it by hand. The goal now holds itself,
+// so extending the move holds Upkeep again, as it says.
+test('a goal run and then drained by hand mid-move: extending the move holds Upkeep, as it says', () => {
+  const F = setup('self-held-during');
+  const { old, ok, G } = F;
+  try {
+    F.owner(['fleet', 'drain', '--move']);
+    F.owner(['goal', 'hold', G, 'run']);
+    assert.equal(F.mode('upkeep'), 'run', 'a goal running mid-move lets Upkeep go');
+    F.owner(['goal', 'hold', G, 'drain']);
+    const o = F.owner(['fleet', 'drain', '--move']);
+    assert.match(o, /^extended the move \(f-\S+\): 1 goal\(s\) set to drain, Upkeep included/m, o);
+    assert.equal(F.mode('upkeep'), 'drain', `the move holds Upkeep: ${JSON.stringify(F.upkeep().hold)}`);
+    assert.equal(F.mode(G), 'drain');
+    assert.equal(json(ok(old, ['hello', '--json'])).fleet.moving, true);
+    // the only line set aside is the first move's on Upkeep, let go when G ran; the extension holds
+    const ign = ok(old, ['log-check']).split('\n').filter((l) => l.startsWith('ignored:'));
+    assert.equal(ign.length, 1, ign.join('\n'));
+    assert.match(ign[0], /1 goal\(s\) are not on it/);
+    F.owner(['fleet', 'undrain']);
+    assert.deepEqual([F.mode('upkeep'), F.mode(G)], ['run', 'drain']);
+    assert.equal(json(ok(old, ['hello', '--json'])).fleet.moving, false);
   } finally { F.done(); }
 });

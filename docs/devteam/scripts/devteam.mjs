@@ -2348,21 +2348,20 @@ function fold(all) {
     if (!o?.hold?.move || o.hold.mode === 'run') return;
     if (l && (l.hold?.fleet === o.hold.fleet || l.hold?.undoes === o.hold.fleet)) return;
     // the rest of the fleet as of this line: each live goal is held by this same move, or by its own
-    // hold (a goal the owner parked, which a move leaves as it is); and the move holds one of them,
-    // unless Upkeep is all there is. A goal running, or held by another op (a pause, an older move),
-    // means this is no move of the whole fleet.
+    // hold (a goal the owner parked or drained by hand, which a move never takes or changes: it is
+    // already not running). A goal running, or held by another op (a pause, an older move), means this
+    // is no move of the whole fleet. So over goals that each hold themselves, the move holds Upkeep alone.
     const live = goalObjs.filter((g) => g !== o && !['met', 'abandoned'].includes(g.status) && (!at || (g.created_at ?? '') <= at));
     const onMove = (g) => g.hold?.fleet === o.hold.fleet && g.hold.move && g.hold.mode !== 'run';
     const ownHold = (g) => !g.hold?.fleet && (g.hold?.mode ?? 'run') !== 'run';
     const running = live.filter((g) => !onMove(g) && !ownHold(g));
-    const alone = !running.length && live.length > 0 && !live.some(onMove);
     // the move's age, from its op's first move line on any goal (a re-move extends the same op), and a
     // move that starts in the future (or at an unreadable time) holds nothing
     const started = moveStart.get(o.hold.fleet) ?? Date.parse(o.__holdLine?.at ?? '');
     const future = !(started - Date.now() <= UPKEEP_MOVE_SKEW_MS);
     const hours = ((at ? Date.parse(at) : Date.now()) - started) / 3600000;
     const stale = hours >= UPKEEP_MOVE_STALE_HOURS;
-    if (!running.length && !alone && !stale && !future) return;
+    if (!running.length && !stale && !future) return;
     const p = o.hold.prior ?? { mode: 'run' }, back = asPause(p);
     // back to the hold the move line replaced (a pause or a stale move marked on Upkeep, or run), or, over
     // a move that held it, to what that move recorded as prior, read as Upkeep reads a pause
@@ -2371,7 +2370,7 @@ function fold(all) {
     // a stale move is over for Upkeep, not for the fleet: Upkeep runs, and its hold still carries the
     // move, as a pause marks a fleet op on it (upkeepFleetMode), so the fleet reads as moving (the
     // claim, fleet status, the new machine's unpark), with or without other goals
-    const staleOnly = !running.length && !alone && !future;
+    const staleOnly = !running.length && !future;
     // a goal run or added mid-move, on a move that held the whole fleet as it stood at the move's line
     // (every goal born by then on it, now or before, or held by its own hold): Upkeep runs, and the move
     // stays marked on it as past the bound, so the fleet still reads as moving, with or without other
@@ -2381,8 +2380,8 @@ function fold(all) {
     // (a goal restored, or otherwise brought back, after the line counts as born after it)
     const born = live.filter((g) => (g.created_at ?? '') <= lineIso && !(g.updates ?? []).some((u) => u.status !== undefined && u.at > lineIso));
     const wasOn = (g) => onMove(g) || (g.updates ?? []).some((u) => u.hold?.fleet === op && u.hold.move && u.hold.mode !== 'run');
-    const wasWhole = born.every((g) => wasOn(g) || ownHold(g)) && (!born.length || born.some(wasOn));
-    const keep = staleOnly || ((running.length > 0 || alone) && !future && wasWhole);
+    const wasWhole = born.every((g) => wasOn(g) || ownHold(g));
+    const keep = staleOnly || (running.length > 0 && !future && wasWhole);
     const released = keep ? { mode: 'run', fleet: op, pause: mode, move: true, ...(o.hold.reason ? { reason: o.hold.reason } : {}), ...(o.hold.host ? { host: o.hold.host } : {}), prior: o.hold.prior ?? { mode: 'run' } }
       : prev && prev.mode === 'run' ? { ...prev } : { mode: 'run', ...(back !== 'run' ? { fleet: p.fleet, pause: back, ...(p.reason ? { reason: p.reason } : {}) } : {}) };
     // and its history says so from the move line on (causeOf reads it), with the line itself kept
@@ -2394,7 +2393,7 @@ function fold(all) {
     const outside = running.length ? running : live;
     ignored.push({ line: o.__holdLine, why: future
       ? `the move ${op} starts ${Number.isFinite(started) ? new Date(started).toISOString() : 'at an unreadable time'}, ahead of this machine's clock: a wrong clock or a hand edit, so it holds nothing (upkeep-move-future)`
-      : running.length || alone
+      : running.length
       ? `a move holds Upkeep only with the rest of the fleet, and ${outside.length} goal(s) are not on it (${outside.slice(0, 3).map((g) => g.id).join(', ')}: running, or held by another op): Upkeep is never paused on its own (the owner's 2026-11-30 ruling)`
       : `a move holds Upkeep only while the fleet is being moved, and ${op} has stood ${Math.floor(hours)} hours (upkeep-move-stale): Upkeep runs again (the owner's 2026-11-30 ruling)` });
   };
@@ -2540,9 +2539,6 @@ function holdRefusal(h, cur, curBy, cls) {
     const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
     return h.mode === cur.mode && same(h.prior, cur.prior) ? null : 'marking a fleet op a move changes nothing else in its hold';
   }
-  // A move takes a goal parked by its own hold onto its op as it is: still parked, that hold recorded
-  // as prior, so undoing the move puts the goal's own park back. It changes nothing the goal does.
-  if (h.fleet && h.move && !h.undoes && !cur.fleet && cur.mode === 'park' && h.mode === 'park') return h.prior?.mode === 'park' && !h.prior.fleet && (h.prior.reason ?? null) === (cur.reason ?? null) ? null : 'a move records the park it takes as prior';
   // A fleet op only tightens (drain a running goal, park one not parked) and records what it replaced.
   if (h.fleet) {
     if (!['drain', 'park'].includes(h.mode)) return 'a fleet op drains or parks';
@@ -2564,14 +2560,20 @@ const UPKEEP_NEVER_PAUSED = "Upkeep is never paused: the owner ruled on 2026-11-
 // When each fleet move started, by op: its first move line on any goal, or, for a move made over
 // another move (a park --move over a drain move: its prior is that op), the start of the move it
 // tightened, back along the chain. A move's bound runs from there, so a chain of moves restarts
-// nothing. An unreadable time reads as NaN, which holds nothing.
+// nothing. An op put back as a pause by the undo of a move made over it starts afresh if it is made a
+// move again: only an undo and a new move restart the bound.
+// An unreadable time reads as NaN, which holds nothing.
 function moveStartsOf(lines) {
-  const first = new Map(), over = new Map();
-  for (const l of lines) {
-    if (l.op !== 'set' || l.type !== 'goal' || !l.hold?.fleet || !l.hold.move || l.hold.undoes) continue;
-    const op = l.hold.fleet;
+  const first = new Map(), over = new Map(), ended = new Set();
+  const sets = lines.filter((l) => l.op === 'set' && l.type === 'goal' && l.hold?.fleet);
+  for (const l of [...sets].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))) {
+    const h = l.hold, op = h.fleet;
+    // an undo that puts the op back on a goal as a pause (the undo of a move made over it) ends its move
+    if (h.undoes) { if (first.has(op)) ended.add(op); continue; }
+    if (!h.move) continue;
+    if (ended.delete(op)) { first.delete(op); over.delete(op); }
     first.set(op, Math.min(first.get(op) ?? Infinity, Date.parse(l.at)));
-    const q = l.hold.prior?.fleet;
+    const q = h.prior?.fleet;
     if (q && q !== op && !over.has(op)) over.set(op, q);
   }
   const memo = new Map();
@@ -35306,33 +35308,25 @@ function fleetOp(mode) {
   // Upkeep let go by the move it is on because a goal ran or was added mid-move (the fold keeps the move
   // marked on it) goes back on it when the move is extended
   const kept = (g) => isUpkeep(g) && extend && g.hold?.move && goalMode(g) === 'run' && g.hold.fleet === op && !g.hold.staleMove;
-  const changes = (g) => { if (kept(g)) return true; const m = fleetModeOf(g); return !(mode === 'drain' ? m !== 'run' : m === 'park'); };
+  // A move never takes or changes a goal that holds itself (the owner's park, or a drain set by hand):
+  // that goal is not running already, it keeps its hold through the move and its undo, and the move
+  // holds the rest. So over goals that each hold themselves, a move holds Upkeep alone, a real move.
+  const ownHold = (g) => !isUpkeep(g) && !g.hold?.fleet && goalMode(g) !== 'run';
+  const changes = (g) => { if (kept(g)) return true; if (move && ownHold(g)) return false; const m = fleetModeOf(g); return !(mode === 'drain' ? m !== 'run' : m === 'park'); };
   // What a --move writes for a goal it doesn't tighten, to put it on the move, or null: a fleet op's
-  // hold marked a move (any op in force when anyOp, else this op), Upkeep under the pause marked on it,
-  // and a goal held by its own park (or, the owner's move, its own drain under a drain move) taken onto
-  // the op as it is, its hold the prior, so the undo puts it back as the owner left it
+  // hold marked a move (any op in force when anyOp, else this op), and Upkeep under the pause marked on
+  // it. A goal's own hold has no op: it stays as it is
   const moveMark = (g, opId, anyOp) => {
     const h = g.hold;
-    if (!h || h.move) return null;
-    if (h.fleet && (anyOp || h.fleet === opId)) {
-      if (isUpkeep(g)) { if (goalMode(g) !== 'run' || fleetHoldMode(h) === 'run') return null; const { pause, undoes, ...rest } = h; return { ...rest, mode: pause, reason, move: true }; }
-      return goalMode(g) === 'run' ? null : markMove(h, reason);
-    }
-    if (isUpkeep(g) || h.fleet || !opId) return null;
-    const m = goalMode(g);
-    if (!(m === 'park' || (m === 'drain' && mode === 'drain' && by !== 'supervisor'))) return null;
-    return { mode: m, reason, fleet: opId, host, move: true, prior: { mode: m, ...(h.reason ? { reason: h.reason } : {}) } };
+    if (!h || h.move || !h.fleet || !(anyOp || h.fleet === opId)) return null;
+    if (isUpkeep(g)) { if (goalMode(g) !== 'run' || fleetHoldMode(h) === 'run') return null; const { pause, undoes, ...rest } = h; return { ...rest, mode: pause, reason, move: true }; }
+    return goalMode(g) === 'run' ? null : markMove(h, reason);
   };
-  // over goals each held by its own hold and no fleet op, a move that would change only a running
-  // Upkeep goes to the marking below, which says there is no fleet op to make a move (as before Upkeep
-  // ran through holds), rather than holding Upkeep alone
-  const ownHeld = holdableGoals().some((g) => !isUpkeep(g) && goalMode(g) !== 'run' && !g.hold?.fleet);
-  const onlyUpkeep = move && ownHeld && !fleetOpInForce() && !holdableGoals().some((g) => !isUpkeep(g) && changes(g));
   // a new op over another op of a different mode that would hold Upkeep alone, on a fleet with other
   // goals, counts for nothing (the fold releases it): say the way out rather than write it
   const im = inForce ? fleetHoldMode(inForce) : null;
   if (move && !extend && !overPause && inForce?.fleet && holdableGoals().some((g) => !isUpkeep(g)) && holdableGoals().some(changes) && holdableGoals().filter(changes).every(isUpkeep)) die(`the fleet is held by ${inForce.fleet} (${im}${inForce.move ? ', a move' : ', a pause'}), and a ${mode} --move over it would hold Upkeep alone, which holds nothing (Upkeep is held only with the rest of the fleet): run fleet ${im} --move (it ${inForce.move ? 'extends' : 'makes'} ${inForce.fleet} the move), or fleet un${im} first`);
-  for (const g of onlyUpkeep ? [] : holdableGoals()) {
+  for (const g of holdableGoals()) {
     if (!changes(g)) continue;
     const cur = g.hold ?? { mode: 'run' };
     const prior = { mode: cur.mode, ...(cur.reason ? { reason: cur.reason } : {}), ...(cur.fleet ? { fleet: cur.fleet } : {}), ...(cur.pause ? { pause: cur.pause } : {}) };
@@ -35344,8 +35338,7 @@ function fleetOp(mode) {
     changed.push(isUpkeep(g) ? 'upkeep' : g.id);
   }
   // the rest of the fleet joins the move: over a pause, the goals it holds are marked a move, under
-  // the same op, and so is Upkeep running under the pause marked on it; goals held by their own park
-  // are taken onto the op
+  // the same op, and so is Upkeep running under the pause marked on it
   if (changed.length && move) {
     for (const g of holdableGoals()) {
       if (changed.includes(isUpkeep(g) ? 'upkeep' : g.id)) continue;
@@ -35360,16 +35353,13 @@ function fleetOp(mode) {
   if (!changed.length && move) {
     const marked = [];
     // each fleet op's hold marked (Upkeep's pause marker becomes the move's hold; an undo's mark is not
-    // copied, or the fold reads the line as an undo), and, with a fleet op in force to carry the move,
-    // goals held by their own park taken onto it; with none, a goal's own hold has no op to carry it
+    // copied, or the fold reads the line as an undo); a goal's own hold has no op, and stays as it is
     for (const g of holdableGoals()) {
       const h = moveMark(g, inForce?.fleet ?? null, true);
       if (!h) continue;
       writeHold(g, h, by);
       marked.push(isUpkeep(g) ? 'upkeep' : g.id);
     }
-    const own = holdableGoals().filter((g) => goalMode(g) !== 'run' && !g.hold?.fleet).map((g) => (isUpkeep(g) ? 'upkeep' : g.id));
-    if (!marked.length && own.length && !fleetOpInForce()) return out(`nothing marked: ${own.length} goal(s) are held by their own holds, not a fleet op (${own.slice(0, 5).join(', ')}${own.length > 5 ? ', …' : ''}), so there is no fleet op to make a move. A move needs one: the owner lifts those holds (goal hold <id> run), then fleet ${mode} --move`);
     if (!marked.length) return out(`every goal is already held as a move; nothing to do`);
     dropLogCache();
     if (by === 'supervisor') { hostCheck(); appendLog({ type: 'act', decision: citing(), class: `fleet-${mode}`, what: `marked the held fleet on ${host} a move: ${reason}`, refs: marked.filter((x) => x !== 'upkeep'), reversible: true }, 'supervisor'); }
@@ -35437,9 +35427,7 @@ function fleetStatus() {
   const blockers = [...fetchFails];
   const warnings = [];
   // a move is what fleet status checks for, and only --move holds Upkeep, so that is the advice
-  // goals each held by their own hold, no fleet op: a move can't mark them (fleetOp says so), so say what it needs
-  const ownHeld = !fm && !fleetOpInForce() && holdableGoals().every((g) => isUpkeep(g) || goalMode(g) !== 'run') ? holdableGoals().filter((g) => !isUpkeep(g) && !g.hold?.fleet) : [];
-  if (!fm) blockers.push(`the fleet is neither parked nor drained (${holdableGoals().filter((g) => fleetModeOf(g) === 'run').map((g) => (isUpkeep(g) ? 'Upkeep' : `"${g.title}"`)).join(', ')} still running): ${ownHeld.length ? `${ownHeld.length} goal(s) are held by their own holds, not a fleet op; make it a fleet op first (the owner lifts each goal's own hold: goal hold <id> run), then fleet park --move or fleet drain --move` : fleetOpInForce()?.move ? `run fleet ${fleetHoldMode(fleetOpInForce())} --move (it extends ${fleetOpInForce().fleet} to the goals not on it)` : 'run fleet park --move or fleet drain --move first'}`);
+  if (!fm) blockers.push(`the fleet is neither parked nor drained (${holdableGoals().filter((g) => fleetModeOf(g) === 'run').map((g) => (isUpkeep(g) ? 'Upkeep' : `"${g.title}"`)).join(', ')} still running): ${fleetOpInForce()?.move ? `run fleet ${fleetHoldMode(fleetOpInForce())} --move (it extends ${fleetOpInForce().fleet} to the goals not on it)` : 'run fleet park --move or fleet drain --move first'}`);
   // a pause leaves Upkeep running (UPKEEP_NEVER_PAUSED), so its chores could start mid-move: a move holds it
   else if (!legacy && goalMode(upkeepOrVirtual()) === 'run' && !upkeepOrVirtual().hold?.move) blockers.push(`the fleet is ${fm === 'park' ? 'parked' : 'drained'} as a pause, and Upkeep runs through a pause: to move, fleet ${fm} --move (it holds Upkeep too)`);
   // past the bound (or let go mid-move), the move stands but Upkeep runs: its chores could start mid-move
