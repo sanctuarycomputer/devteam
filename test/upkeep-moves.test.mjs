@@ -172,15 +172,16 @@ test('one op made a move again after each undo counts every period of held hours
 });
 
 // Review 17 N1: an undo back to run ends a move period, so three short moves, each undone to run, count
-// only the time they stood (and three moves in a day are still medium)
+// only the time they stood (and three moves in a day are still medium). All three reuse one op id (by
+// hand), so the finding counts moves by period, not by op
 test('three short moves each undone to run count only the hours they stood', () => {
   const F = setup('cycled-short');
   const { old, run, G } = F;
   try {
     const ago = (h) => new Date(Date.now() - h * 3600000).toISOString();
     const ownerFile = path.join(F.logDir, `owner-${ago(0).slice(0, 7)}.jsonl`);
-    for (const [i, from] of [[1, 20], [2, 13], [3, 6.5]]) {
-      const op = `f-20261101-00000005${i}`;
+    for (const from of [20, 13, 6.5]) {
+      const op = 'f-20261101-000000051';
       fs.appendFileSync(ownerFile, line({ id: G, type: 'goal', op: 'set', at: ago(from), by: 'owner', channel: 'cli', hold: { mode: 'park', reason: 'moving', fleet: op, move: true, prior: { mode: 'run' } } }));
       fs.appendFileSync(ownerFile, line({ id: G, type: 'goal', op: 'set', at: ago(from - 0.2), by: 'owner', channel: 'cli', hold: { mode: 'run', undoes: op } }));
     }
