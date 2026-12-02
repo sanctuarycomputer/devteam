@@ -288,8 +288,9 @@ test('an answer posts the pick and the words on the first press, with no which-c
       await still(() => p.click(`#t-q-${D4} button[data-answer]`));
       assert.equal(await asks(), 0, 'no which-choice step on the thread copy or the Inbox copy');
       const q = await answered(D4);
-      assert.deepEqual([q.answer, q.choice, q.matched], ['fine', null, false]);
-      assert.deepEqual([(await posted()).answer, (await posted()).choice], ['fine', null]);
+      // kit-715 (its Call 5): the recommended Yes is preselected on every copy, so the words go with it
+      assert.deepEqual([q.answer, q.choice, q.matched], ['Yes — fine', 'Yes', true]);
+      assert.deepEqual([(await posted()).answer, (await posted()).choice], ['fine', 'Yes']);
       await polls(2);
       assert.equal(await asks(), 0, 'none after a redraw');
     } finally { await p.ev(`document.querySelector('[data-test-copy]')?.remove(); void 0`); }

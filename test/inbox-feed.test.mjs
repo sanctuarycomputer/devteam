@@ -313,11 +313,11 @@ test('inbox open: a row opens its item in the panel; Back returns to the same fi
   assert.deepEqual(body, { id: fx.dft, answer: '9090', choice: null, seen: hash }, "the overrule's body as at main");
 });
 
-test('inbox open: a question\'s own thread opens beside its card; a road to a question asked in a thread opens that thread', { skip: SKIP, timeout: 240000 }, async (t) => {
+test('inbox open: a question\'s own thread opens inside its view; a road to a question asked in a thread opens that thread', { skip: SKIP, timeout: 240000 }, async (t) => {
   const P = await open(t);
   const { p, soon, fx } = P;
   await settle(P, 'the feed steady');
-  // Tq, qA's chat, opened by its address: qA's card opens in the feed, and Tq's card floats beside it, both shown
+  // Tq, qA's chat, opened by its address: qA's view opens in the feed, and Tq's card is drawn inside it (kit-715), both shown
   await p.ev(`location.hash = '#overview?th=inbox&t=${fx.Tq}'; void 0`);
   await soon(`TL.open === ${JSON.stringify(fx.Tq)}`, 'Tq opened');
   await soon(`(${SEEN})(document.getElementById('q-${fx.qA}')) && (${SEEN})(document.getElementById('tl-card'))`, "qA's card and Tq's card both shown");
