@@ -2218,6 +2218,9 @@ function checkLine(o, file) {
   }
   // dropped files go with the owner's own answer, never words the supervisor recorded for them
   if (o.type === 'question' && ['chat', 'thread'].includes(o.channel) && o.files !== undefined) errs.push(`files are on the owner's own answer, never one recorded from ${o.channel}`);
+  // and with the owner's own lesson post or correction (kit-722): a correction's on its line, beside corrected
+  if (['knowledge', 'decision', 'act'].includes(o.type) && ['chat', 'thread'].includes(o.channel) && o.files !== undefined) errs.push(`files are on the owner's own post, never one recorded from ${o.channel}`);
+  if (['decision', 'act'].includes(o.type) && o.files !== undefined && !isObj(o.corrected)) errs.push(`files on a ${o.type} go with the owner's correction, on the line that sets corrected`);
   if (o.type === 'question' && (o.channel === 'thread') !== (o.turn !== undefined)) errs.push(o.turn === undefined ? "a thread answer names the owner's turn its words come from (turn)" : 'turn is on an answer recorded from a thread (channel thread) only');
   const t = SCHEMA.$defs.types[o.type];
   const body = Object.fromEntries(Object.entries(o).filter(([k]) => !ENVELOPE.includes(k)));
@@ -12243,9 +12246,9 @@ function cmdAnswer() {
   if (pickFlag) for (const f of ['defaulted', 'from-chat', 'from-turn', 'review-result', 'decline']) if (flags[f] !== undefined) die(`answer --${pickFlag} records the owner's own pick or words: not with --${f}`);
   if (inWords && !restWords.join(' ').trim() && flags.files === undefined) die('answer <qid> "<words>" --in-words: the words are the answer; give them');
   if (flags['review-result'] === true) die('answer <qid> --review-result <file|->: the result file, or - for stdin');
-  // dropped files go with the owner's own words, never with a default, a review's result or reason, or words the supervisor recorded
-  if (flags.files !== undefined && (flags.defaulted || flags['review-result'] !== undefined || decline || flags['from-chat'] || flags['from-turn'] !== undefined)) die("--files go with the owner's own answer");
-  if (!id || (!restWords.length && !flags.defaulted && !reviewResult && !decline && !picks && flags.files === undefined)) die('usage: answer <qid> "<answer>" [--files <json>] [--autonomy 1|2|3 [--scope s]] [--rule "<standing rule>" [--rule-scope s]]   |   answer <qid> --review-result <file|->   |   answer <qid> "<why>" --decline   |   answer <qid> "<answer>" --from-chat --said "<owner\'s words>" [--autonomy n] [--rule "<standing rule>"]   |   answer <qid> "<answer>" --from-turn <u-id> [--said "<whole clauses>" [--at <n>] [--seen-turn <u-id>]] [--autonomy n] [--rule "<standing rule>"]   |   answer <qid> ["<words>"] --choice "<label>"   |   answer <qid> "<words>" --in-words   |   answer <qid> --defaulted   (supervisor)   |   answer <qid> --read "<label>" --cite "<words>" --class <class>   (supervisor)');
+  // dropped files go with the owner's own answer (a review's result or reason too, kit-722), never with a default or words the supervisor recorded
+  if (flags.files !== undefined && (flags.defaulted || flags['from-chat'] || flags['from-turn'] !== undefined)) die("--files go with the owner's own answer");
+  if (!id || (!restWords.length && !flags.defaulted && !reviewResult && !decline && !picks && flags.files === undefined)) die('usage: answer <qid> "<answer>" [--files <json>] [--autonomy 1|2|3 [--scope s]] [--rule "<standing rule>" [--rule-scope s]]   |   answer <qid> --review-result <file|-> [--files <json>]   |   answer <qid> "<why>" --decline [--files <json>]   |   answer <qid> "<answer>" --from-chat --said "<owner\'s words>" [--autonomy n] [--rule "<standing rule>"]   |   answer <qid> "<answer>" --from-turn <u-id> [--said "<whole clauses>" [--at <n>] [--seen-turn <u-id>]] [--autonomy n] [--rule "<standing rule>"]   |   answer <qid> ["<words>"] --choice "<label>"   |   answer <qid> "<words>" --in-words   |   answer <qid> --defaulted   (supervisor)   |   answer <qid> --read "<label>" --cite "<words>" --class <class>   (supervisor)');
   if (flags.defaulted) {
     supervisorOnly('answer --defaulted');
     const v = openQuestion(id);
@@ -17944,7 +17947,9 @@ function tldrGap(text) {
 // act went wrong, that is a problem (or an escaped defect), not a trust drop (constitution.md §2).
 function cmdCorrect() {
   const [actId] = positional;
-  if (!actId) die('usage: correct <decision-or-act-id> --reason r [--severity 0-4] [--impact 1-4 (a goal-impact decision: the impact you give the goal)]   (owner; the supervisor at a retro adds --retro; the supervisor records the owner\'s words with --from-turn <u-id> --said "<whole clauses>" [--at <n>] or --from-chat --said "<words>")');
+  // files go with the owner's own correction (kit-722): a line recorded from their words, or the supervisor's retro, holds none
+  if (flags.files !== undefined && (flags['from-turn'] !== undefined || flags['from-chat'] !== undefined || flags.retro)) die(`correct --files goes with the owner's own correction: --${flags['from-turn'] !== undefined ? 'from-turn' : flags['from-chat'] !== undefined ? 'from-chat' : 'retro'} writes the supervisor's record of the owner's words, and the files would not be the owner's`);
+  if (!actId) die('usage: correct <decision-or-act-id> --reason r [--files <json>] [--severity 0-4] [--impact 1-4 (a goal-impact decision: the impact you give the goal)]   (owner; the supervisor at a retro adds --retro; the supervisor records the owner\'s words with --from-turn <u-id> --said "<whole clauses>" [--at <n>] or --from-chat --said "<words>")');
   // the owner's correction, said in a thread or in the supervisor's session: the supervisor records it,
   // the line is the owner's, and the reason is the owner's words, nothing else
   const heard = flags['from-turn'] !== undefined || flags['from-chat'] !== undefined;
@@ -17987,8 +17992,12 @@ function cmdCorrect() {
     if (clash) die(clash.span ? `--said: those words overlap what already ${clash.kind === 'answer' ? 'settled' : 'corrected'} ${clash.id} (offsets ${clash.span[0]} to ${clash.span[1]}); one span settles one thing` : `--from-turn ${uid}: that turn already settled ${clash.id} whole; it takes no more`);
     corrected = { reason: c.said, said: c.said, said_at: c.said_at, turn: uid };
   } else if (heard) corrected = { reason: flagStr('said').trim(), said: flagStr('said').trim() };
-  else corrected = { reason: flagStr('reason') ?? die('correct needs --reason'), severity: flagNum('severity'), impact };
-  appendLog({ type: act.type, op: 'set', id: actId, ...(heard ? { channel: flags['from-turn'] !== undefined ? 'thread' : 'chat' } : {}), corrected }, by);
+  // the reason one line, as a lesson's note is (kit-722)
+  else corrected = { reason: (flagStr('reason') ?? die('correct needs --reason')).replace(/\s+/g, ' ').trim() || die('correct needs --reason'), severity: flagNum('severity'), impact };
+  const files = filesFlag();
+  const line = { type: act.type, op: 'set', id: actId, ...(heard ? { channel: flags['from-turn'] !== undefined ? 'thread' : 'chat' } : {}), corrected, files };
+  if (files && !lineFits(line, by)) die(FILES_TOO_LONG);
+  appendLog(line, by);
   // the act of a supervisor's reading of the owner's words: the correction voids the reading (the
   // owner's, typed in their own terminal or Inbox) or withdraws it (the supervisor's: at a retro, or
   // the owner's words it recorded from chat or a turn, which its own process writes), so it no
@@ -18701,7 +18710,7 @@ function cmdKnowledge() {
     return out(line.id);
   }
   if (sub === 'set') {
-    if (!id || logGet(id)?.type !== 'knowledge') die('usage: knowledge set <k-id> [--status s] [--confidence c] [--statement s] [--scope s] [--kit [on|off]] [--for-owner --plain "<words>"] [--note "the owner\'s refinement"] [--owner]');
+    if (!id || logGet(id)?.type !== 'knowledge') die('usage: knowledge set <k-id> [--status s] [--confidence c] [--statement s] [--scope s] [--kit [on|off]] [--for-owner --plain "<words>"] [--note "the owner\'s refinement"] [--files <json>] [--owner]');
     const w = by();
     const kit = kitFlag(w);
     if (kit !== undefined && logGet(id).created_by !== 'supervisor') die(`${id} is the ${logGet(id).created_by}'s: --kit is the supervisor's tag on its own knowledge. The operator reads the owner's entries anyway, and judges each one itself`);
@@ -18714,7 +18723,12 @@ function cmdKnowledge() {
     const note = flagStr('note');
     if (note !== undefined && w !== 'owner') die('--note is the owner\'s refinement of a lesson: only the owner adds one (--owner)');
     if (note !== undefined && (!note.trim() || note.length > 600 || /[\r\n]/.test(note))) die('--note is one line of at most 600 characters');
-    appendLog({ type: 'knowledge', op: 'set', id, status: flagStr('status'), confidence: flagNum('confidence'), statement: flagStr('statement'), scope: flagStr('scope'), owner_note: note?.trim(), kit_lesson: kit, ...send }, w);
+    // files the owner dropped with the lesson (kit-722): for whoever reads its record, never in a prompt
+    if (flags.files !== undefined && w !== 'owner') die("--files go with the owner's own post on a lesson: only the owner adds them (--owner)");
+    const files = filesFlag();
+    const line = { type: 'knowledge', op: 'set', id, status: flagStr('status'), confidence: flagNum('confidence'), statement: flagStr('statement'), scope: flagStr('scope'), owner_note: note?.trim(), kit_lesson: kit, ...send, files };
+    if (files && !lineFits(line, w)) die(FILES_TOO_LONG);
+    appendLog(line, w);
     return out(`updated ${id}`);
   }
   if (flagStr('for')) {
@@ -19895,6 +19909,8 @@ function cmdGoal() {
   // (notes the planner must take into account; the supervisor reworks the design and asks again),
   // or let go (abandoned). It answers the open goal-approval question for the goal.
   if (sub === 'approve' || sub === 'decide') {
+    // dropped files go with the owner's own verdict, on its question's answer line (kit-722)
+    if (flags.files !== undefined && (flags['from-chat'] !== undefined || flags['from-turn'] !== undefined)) die("--files go with the owner's own answer: goal decide --from-chat or --from-turn records the owner's words, and the files would not be theirs");
     const said = flags['from-chat'] ? chatAnswer('goal decide') : null;
     const fromTurn = flags['from-turn'] !== undefined;
     // a goal is approved on its design, never on words said before it: the whole turn, newer than the question
@@ -19905,7 +19921,8 @@ function cmdGoal() {
     const g = logGet(id);
     if (g?.type !== 'goal') die(`no goal ${id}`);
     const verdict = sub === 'approve' ? 'approve' : positional[2];
-    if (!['approve', 'refine', 'let-go', 'restore'].includes(verdict)) die('usage: goal decide <g-id> approve|refine|let-go|restore [--notes "…"] [--question q-…] [--from-chat --said "…" | --from-turn <u-id>]');
+    if (!['approve', 'refine', 'let-go', 'restore'].includes(verdict)) die('usage: goal decide <g-id> approve|refine|let-go|restore [--notes "…"] [--files <json>] [--question q-…] [--from-chat --said "…" | --from-turn <u-id>]');
+    if (flags.files !== undefined && verdict === 'restore') die('goal decide restore answers no question, so no line would hold the files');
     if (said && verdict === 'restore') die('goal decide restore is the owner\'s undo of a let go, not an answer to a question; it doesn\'t come from chat');
     if (fromTurn && verdict === 'restore') die("goal decide restore is the owner's undo of a let go, not an answer to a question; it doesn't come from a thread");
     // Restore undoes a let go: the goal gets back the status it had, parked, and its questions return.
@@ -19926,15 +19943,19 @@ function cmdGoal() {
     if (flagStr('question') && (!ask || ask.kind !== 'goal-approval' || ask.goal !== id)) die(`${flagStr('question')} is not a goal-approval question for ${id}`);
     if ((said || fromTurn) && ask?.status !== 'open') die(`goal decide --from-${said ? 'chat' : 'turn'} answers ${id}'s open goal-approval question, and there is none`);
     const turn = fromTurn ? turnAnswer('goal decide', ask) : null;
+    if (flags.files !== undefined && ask?.status !== 'open') die(`goal decide --files: ${id} has no open goal-approval question, so no line would hold the files`);
+    const files = filesFlag();
     if (verdict === 'approve') {
       const c = goalCheck(g);
       if (c.definition.length && !flags.force) die(`${id} is not fully defined:\n  - ${c.definition.join('\n  - ')}\n(--force to approve anyway)`);
       if (!ask && !flags.force) die(`${id} has no design up for approval: the supervisor writes and reviews the design first, then asks (ask --kind goal-approval --goal ${id}); --force to approve without one`);
     }
     const status = { approve: 'ready', refine: undefined, 'let-go': 'abandoned' }[verdict];
+    const answerLine = ask?.status === 'open' ? { type: 'question', op: 'set', id: ask.id, answer: `${{ approve: 'Approve', refine: 'Refine', 'let-go': 'Let go' }[verdict]}${notes ? ` — ${notes}` : ''}`, ...chat, ...(said ? { said } : turn ? { said: turn.said, turn: turn.turn } : {}), files } : null;
+    if (files && !lineFits(answerLine, by)) die(FILES_TOO_LONG);
     appendLog({ type: 'goal', op: 'set', id, status, decision: { verdict, notes, question: ask?.id }, ...chat }, by);
-    if (ask?.status === 'open') appendLog({ type: 'question', op: 'set', id: ask.id, answer: `${{ approve: 'Approve', refine: 'Refine', 'let-go': 'Let go' }[verdict]}${notes ? ` — ${notes}` : ''}`, ...chat, ...(said ? { said } : turn ? { said: turn.said, turn: turn.turn } : {}) }, by);
-    if (!said && !turn) nudgeSupervisor(`[devteam goal ${verdict} ${id} from owner] read it with: devteam.mjs goal show ${id}${verdict === 'let-go' ? `; its sessions park: goal park-sessions ${id}` : ''}`);
+    if (answerLine) appendLog(answerLine, by);
+    if (!said && !turn) nudgeSupervisor(`[devteam goal ${verdict} ${id} from owner] read it with: devteam.mjs goal show ${id}${verdict === 'let-go' ? `; its sessions park: goal park-sessions ${id}` : ''}${droppedWords(files)}`, droppedPaths(files));
     out(`${id}: ${verdict}${status ? ` (${status})` : ''}${verdict === 'let-go' ? '; its sessions park and its questions leave the inbox (goal decide restore undoes it)' : ''}`);
     // its answer resolves the question's thread, as answer's does (kit-720)
     if (ask?.status === 'open' && turn) resolveQuestionThreads(ask.id, null, 'supervisor', { turn: { id: turn.turn, thread: logGet(turn.turn)?.thread, said: turn.said } });
@@ -31938,15 +31959,15 @@ function dashboardActions() {
       else if (b.rule != null && b.rule !== '') { if (!text(b.rule, 600)) return null; args.push(`--rule=${b.rule.trim()}`); }
       return [...args, ...(words ? ['--', words] : [])];
     },
-    correct: (b) => (ID.test(b.id ?? '') && text(b.reason, 600) && (b.impact === undefined || [1, 2, 3, 4].includes(b.impact)) ? ['correct', b.id, '--reason', b.reason.trim(), ...(b.impact !== undefined ? ['--impact', String(b.impact)] : [])] : null),
+    correct: (b) => { const files = b.files === undefined ? [] : filesArgs(b); return files && ID.test(b.id ?? '') && text(b.reason, 600) && (b.impact === undefined || [1, 2, 3, 4].includes(b.impact)) ? ['correct', b.id, `--reason=${b.reason.trim()}`, ...(b.impact !== undefined ? ['--impact', String(b.impact)] : []), ...files] : null; },
     'goal-hold': (b) => ((ID.test(b.id ?? '') || b.id === 'upkeep') && ['run', 'drain', 'park'].includes(b.mode) && (b.reason === undefined || b.reason === '' || text(b.reason, 300)) ? ['goal', 'hold', b.id, b.mode, '--owner', ...(b.reason ? ['--reason', b.reason.trim()] : [])] : null),
     fleet: (b) => (['drain', 'park', 'undrain', 'unpark', 'resume'].includes(b.op) && (b.reason === undefined || b.reason === '' || text(b.reason, 300)) && (b.move === undefined || typeof b.move === 'boolean') ? ['fleet', b.op, '--owner', ...(b.move === true && ['drain', 'park'].includes(b.op) ? ['--move'] : []), ...(b.reason && ['drain', 'park'].includes(b.op) ? ['--reason', b.reason.trim()] : [])] : null),
     // the card's Mark met: goal status met, which reads a repo or prod check again first
     'goal-met': (b) => (ID.test(b.id ?? '') ? ['goal', 'status', b.id, 'met'] : null),
     // the owner's goal order (kit-234's drag to reorder): the goals named, first to last
     'goal-order': (b) => (Array.isArray(b.ids) && b.ids.length >= 1 && b.ids.length <= 50 && b.ids.every((x) => typeof x === 'string' && ID.test(x)) ? ['goal', 'order', ...b.ids] : null),
-    'goal-decide': (b) => (ID.test(b.id ?? '') && ['approve', 'refine', 'let-go', 'restore'].includes(b.verdict) && (b.notes === undefined || text(b.notes, 4000)) ? ['goal', 'decide', b.id, b.verdict, ...(b.notes ? ['--notes', b.notes.trim()] : [])] : null),
-    knowledge: (b) => (ID.test(b.id ?? '') && ['accepted', 'retired', 'stale'].includes(b.status) && (b.note === undefined || b.note === '' || (text(b.note, 600) && !/[\r\n]/.test(b.note))) ? ['knowledge', 'set', b.id, '--status', b.status, ...(b.note?.trim() ? ['--note', b.note.trim()] : []), '--owner'] : null),
+    'goal-decide': (b) => { const files = b.files === undefined ? [] : filesArgs(b); return files && ID.test(b.id ?? '') && ['approve', 'refine', 'let-go', 'restore'].includes(b.verdict) && (b.notes === undefined || text(b.notes, 4000)) ? ['goal', 'decide', b.id, b.verdict, ...(b.notes ? [`--notes=${b.notes.trim()}`] : []), ...files] : null; },
+    knowledge: (b) => { const files = b.files === undefined ? [] : filesArgs(b); return files && ID.test(b.id ?? '') && ['accepted', 'retired', 'stale'].includes(b.status) && (b.note === undefined || b.note === '' || (text(b.note, 600) && !/[\r\n]/.test(b.note))) ? ['knowledge', 'set', b.id, '--status', b.status, ...(b.note?.trim() ? [`--note=${b.note.trim()}`] : []), ...files, '--owner'] : null; },
     ack: (b) => (/^[a-z][a-z-]*$/.test(b.kind ?? '') && text(b.subject, 200) && text(b.reason, 600) ? ['ack', b.kind, b.subject, '--reason', b.reason.trim(), '--owner'] : null),
     // Only the cloud gateway calls it, after the owner confirmed on its own page (and the Library's
     // Forget, for a record the owner doesn't want restored); the Library has no button that publishes.
@@ -32652,11 +32673,14 @@ async function dashRoutesOwner(D, req, res, q) {
       // The answer is the object the owner's preview rendered: its JSON text is hashed in the page
       // and here, and the owner's process reads exactly those bytes.
       if (!isObj(parsed.result) || !/^[0-9a-f]{64}$/.test(parsed.sha256 ?? '')) return send(res, 400, 'application/json', JSON.stringify({ error: 'missing or invalid fields: { id, result, sha256 }' }));
+      // the files dropped with the verdict (kit-722), passed on as /api/answer passes them
+      const files = dashboardActions().filesArgs(parsed);
+      if (!files) return send(res, 400, 'application/json', JSON.stringify({ error: 'missing or invalid fields: files is a list of dropped files' }));
       const textOut = JSON.stringify(parsed.result);
       if (sha256(Buffer.from(textOut)) !== parsed.sha256) return send(res, 400, 'application/json', JSON.stringify({ error: 'the result is not the one the preview showed (its sha256 differs); nothing was answered' }));
       const person = personOr400();
       if (person === false) return;
-      ownerChild(['answer', parsed.id, '--review-result', '-', ...autonomyArgs(parsed)], textOut, person);
+      ownerChild(['answer', parsed.id, '--review-result', '-', ...autonomyArgs(parsed), ...files], textOut, person);
     }));
   }
   req.on('end', async () => {

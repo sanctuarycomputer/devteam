@@ -1,7 +1,7 @@
 {
   "file": "test/dashboard-peek.test.mjs",
-  "ticket": "kit-1110-apps-port-three-commits",
-  "sha256": "a08fcc7821d4ae0aa584d9d3fd2ac218ec08e6fe60fbe4de96155e7d7567b44e",
-  "source_sha256": "a5ed02d53aa464aab363053208bc27bd995331778a67680de0ea7ccdefd07105",
-  "note": "kit-1110: 0c02144e's aria-selected on the file peek's Raw tab."
+  "ticket": "kit-1116-apps-port-kit-713",
+  "sha256": "1a0194b18c19bed431f94a62e2117ba95209dfe07cc5430c683a28f327d631b2",
+  "source_sha256": "cecd2a78ca3223c6e814eb69f72cf56dac27a13fa2e586029c37d0e9369405ae",
+  "note": "kit-1116: d-20261202-161035065: main's split source (kit-226) with only kit-997/kit-1007's app rewrites (the shell fixture from layout.css and lib-dist, KEY_TIPS from the app's sources); kit-713's hunk (3f3d465a) lives in dashboard-peek.actions, run from source."
 }
