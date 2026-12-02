@@ -370,6 +370,9 @@ function ruleInit(t) {
       // in state at its rank: it may read state's own consts above it, never a late name or another module's binding
       const rank = [order.get(m.file), u.idx];
       const why = unitProblems({ ...u, mod: { file: STATE } }, placed, (n) => decl.get(n), new Set([...late].filter((n) => n !== u.names[0])));
+      // literal data does nothing while it loads: work only init may do (the load-time check's own test) is refused
+      const work = unitWork(u, (n) => decl.get(n));
+      if (work) why.push(`does what only init may: ${work}`);
       for (const { name, call } of mentions(executed(u.code))) {
         // ENTRY and init are appended after every entry of state's, so after any kept const
         if (APPENDED.includes(name)) { why.push(`reads ${name}, which state declares after it`); continue; }

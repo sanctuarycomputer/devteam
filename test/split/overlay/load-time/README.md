@@ -15,7 +15,8 @@ In the tree, the CLI's modules do no work while they load (`cutover-tree@1`, the
    **What it keeps** (kit-1123): the names in `KEPT`, today `SETTINGS_DEFAULTS` alone. kit-978's reader (`ownerSettingsChanged`) reads that declaration as text and never runs it: `const` or `export const` literal data, in exactly one `scripts/**/*.mjs`. In the tree it reads `KIT_UPSTREAM`, a const of state's, so it would move. It goes to `lib/state.mjs` instead, as written, as `export const`, at the place its `export let` would have taken (the source's order, which `--verify` checks), with no line in `init()`. The fixed point still counts the name as one only init assigns, so whatever reads it while loading moves into `init()` as before. The rule is refused as a whole when a kept declaration:
    - is no `const` of one name (a destructuring is not one);
    - would read, from state, a name only init assigns, or any binding of another module, a function declaration's name included;
-   - would read a state name declared after its place: a later const, or `ENTRY` or `init`, which the rule appends after everything else.
+   - would read a state name declared after its place: a later const, or `ENTRY` or `init`, which the rule appends after everything else;
+   - does work only init may do while it loads (printing, exiting, spawning, writing a file, reading `process.argv`), as the load-time check finds it.
 
    A kept name that doesn't move (it reads nothing of another module) stays where the split put it.
 4. **`dispatch`:** the `dispatch start` region's statements become `export function dispatch()`. The entry gets its two imports, then `await init();` and `dispatch();`.
