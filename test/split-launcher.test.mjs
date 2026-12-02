@@ -165,7 +165,10 @@ test('L1b: the tree\'s docs/devteam/scripts/devteam.mjs is package-launcher\'s f
   assert.equal(tree, LAUNCHER, 'the tree\'s devteam.mjs is the area\'s file, byte for byte');
   const applied = (J.overlay?.applied ?? []).map((a) => `${a.area} ${a.kind} ${a.name}`);
   assert.ok(applied.includes(`package-launcher file ${SCRIPTS}/devteam.mjs`), `applied: ${applied.filter((a) => a.startsWith('package-')).join(', ')}`);
-  assert.deepEqual(fs.readdirSync(AREA).sort(), ['README.md', 'files'], 'the area holds its files/ and README.md only');
+  // and its one override, the hand-over with the launcher between (kit-1124)
+  assert.deepEqual(fs.readdirSync(AREA).sort(), ['README.md', 'files', 'overrides'], 'the area holds its files/, overrides/ and README.md only');
+  assert.deepEqual(fs.readdirSync(path.join(AREA, 'overrides')), ['kitHandOver.mjs'], 'its one override is kitHandOver');
+  assert.ok(applied.includes('package-launcher override kitHandOver'), `applied: ${applied.filter((a) => a.startsWith('package-')).join(', ')}`);
 });
 
 test('L1c: the launcher\'s line 2 is kit-install@1\'s marker', { skip: madeOk }, () => {
