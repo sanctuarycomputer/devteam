@@ -1,3 +1,4 @@
+
 // The measure check (dashboard-shell@1, test/contracts/shell.md): one function run in a page
 // in headless Chrome, returning what breaks the layout rules, each failure named by its check. The
 // owner's mock carries the same check (artifacts/dashboard-cleanup, measureCheck); this is it with the
@@ -133,3 +134,35 @@ export async function measureAt(p, url, { sizes = SIZES, ready = 'true', ...o } 
   }
   return res;
 }
+
+// kit-88: one peek of each kind (spec §2.6), on a second project seeded with test/lib/kit.mjs's
+// peekFixture, so the pages above keep their own data. Each opens over its kind's home page: header-pad
+// judges the page bar's title; inbox matches nothing, since the top-right button moves left of the peek
+// on purpose (dashboard-peek.test.mjs owns its place); prose, head-h and head-end judge the peek's own
+// text and card heads; overflow and uneven skip the drawer by design (it scrolls; uneven leaves out
+// .drawer cards).
+export const PEEK_READY = "!document.getElementById('drawer').hidden && !!document.querySelector('#drawer-body section.attrs') && document.body.classList.contains('peek-open') && getComputedStyle(document.getElementById('drawer')).transform === 'none'";
+
+// view matches nothing: the pages under the peek are unconverted until their own tickets, the same as the page entries above
+export const PEEK_OPTS = { view: '#no-such-view', inbox: '#no-such-inbox' };
+
+export const PEEKS_MEASURED = (ids) => {
+  const e = encodeURIComponent;
+  return [
+    ['ticket', ids.ticket], ['goal', ids.goal], ['feature', ids.feature], ['story', ids.story], ['release', ids.release], ['wave', ids.wave], ['milestone', ids.milestone],
+    ['act', ids.act], ['decision', ids.decision], ['lesson', ids.lesson], ['problem', ids.problem], ['signal', ids.signal], ['observation', ids.observation], ['learning', ids.learning],
+    ['retro', ids.retro], ['thread', ids.thread], ['planner', ids.planner], ['q', ids.qAnswered], ['sensor', ids.sensorHttp],
+  ].map(([kind, id]) => ({ hash: `#${kind}/${e(id)}`, ready: PEEK_READY, opts: PEEK_OPTS }))
+    .concat([{ hash: `#file?path=${e(ids.file)}`, ready: PEEK_READY, opts: PEEK_OPTS }]);
+};
+
+// kit-89: the Threads panel and a floating card (spec AC8), on a third project with a few threads
+// (threadsFixture, as dashboard-threads-sidebar.test.mjs seeds it), so the pages above keep their own
+// data. The panel and the card are overlays the measure leaves out by design (the panel is fixed to the
+// window and scrolls; the card floats at its pin), and the top-right button hides while the panel is
+// open: inbox matches nothing; view matches nothing, as for the pages above. What is judged is the page
+// under them and the panel's own text, in each of the three sizes. localStorage is cleared by a script
+// every load runs first, so no entry inherits another's open panel.
+export const goalArgs = (title, priority, from) => ['goal', 'add', '--title', title, '--outcome', 'admins pay alone', '--measure', 'self-serve share', '--target', '80', '--unit', '%', '--direction', 'up', '--source', 'prod', '--check', 'echo 5', '--horizon', '2027-03-31', '--non-goals', 'enterprise invoicing', '--preconditions', 'cards work', 'prices defined', '--priority', String(priority), '--from', from];
+
+export const idOf = (out) => out.split('\n')[0].trim();
