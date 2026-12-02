@@ -642,13 +642,12 @@ test('compound box regions: index.html marks the parts later tickets name, kit-7
     assert.deepEqual(inside(`${q}-css`), [], `${q}-css is inside no other region`);
     // qt-tabs and qt-tabs-css: kit-712 fills its own two regions (a-20261130-152039886-supervisor); kit-714 fills qt-bar, qt-bar-css and qt-stream (m-20261201-011122700); qt-stream-css and the rest stay empty
     // kit-713 fills qt-feed and qt-feed-css (the Inbox feed)
-    // kit-715 fills qt-question and qt-question-css (a question's view and its one answer, qAnswer) and qt-subject (qSubject); qt-subject-css stays empty
+    // kit-715 fills qt-question and qt-question-css (a question's view and its one answer, qAnswer) and qt-subject (qSubject)
     if (!['qt-tabs', 'qt-feed', 'qt-bar', 'qt-stream', 'qt-question', 'qt-subject'].includes(q)) {
       assert.equal(regions.get(q)[1] - regions.get(q)[0], 1, `${q} is empty`);
       assert.equal(regions.get(`${q}-css`)[1] - regions.get(`${q}-css`)[0], 1, `${q}-css is empty`);
     }
     if (q === 'qt-stream') assert.equal(regions.get('qt-stream-css')[1] - regions.get('qt-stream-css')[0], 1, 'qt-stream-css is empty');
-    if (q === 'qt-subject') assert.equal(regions.get('qt-subject-css')[1] - regions.get('qt-subject-css')[0], 1, 'qt-subject-css is empty');
     assert.ok(regions.get(q)[0] > regions.get('threads-layer')[1], `${q} is after threads-layer's end`);
     assert.ok(regions.get(`${q}-css`)[0] > styleAt && regions.get(`${q}-css`)[1] < styleEnd, `${q}-css is in the style`);
   }
