@@ -2,10 +2,12 @@
 // css-threads region, the html-tl and html-threads markup, and the script's threads-panel code; spec, Where each part
 // goes). A server module: its markup is exported once into the page, outside .app as index.html has it, and the script
 // writes into it. Below, every function another view calls from it (APPS.md, The view stubs' exports, and #827's three
-// presence functions): each a hoisted function that calls threads-panel's module at call time.
+// presence functions): each a hoisted function that calls threads-panel's module at call time; and FEED (kit-1116),
+// the one value, read from feed.ts when this module loads.
 import './threads-panel.css';
 import './wire';
 import * as Panel from './panel';
+import * as Feed from './feed';
 import * as Rules from '../../lib/threads-panel-rules';
 import * as Presence from '../../lib/threads-panel-presence';
 import ThreadsPanelClient from './client';
@@ -26,13 +28,15 @@ export default function View() {
       {/* html-threads start */}
       {/* the Threads panel (kit-89 spec §2.1): on <body>, outside .app, so the /view/ tab has it too. Its head: the
            tabs, then Pin, New thread and ×; its body: the selected tab's pane, the slot the in-panel card lives in, and
-           the Inbox (kit-100 spec §2.1: the one element, its children and ids kept, shown only on the Inbox tab) */}
+           the Inbox (kit-100 spec §2.1: the one element, shown on the Inbox tab): the terminal's ask card, the feed
+           (kit-713), and the question, lesson and answered cards, each shown only once opened from its row */}
       <aside className="threads" id="threads" aria-label="Threads">
         <div className="threads-head"><div id="th-tabs"></div><span className="end">{/* ui-candidate: button (apps-src@2: src/shared/ui/ has no component whose output is this markup, so the port keeps index.html's) */}<button type="button" className="ghost icon-btn" id="tl-pinbtn" aria-pressed="false" aria-label="Pin" title="Point at something to start a thread: for a phone, or for a long look around"><i className="icon-map-pin" aria-hidden="true"></i></button>{/* ui-candidate: button (apps-src@2: src/shared/ui/ has no component whose output is this markup, so the port keeps index.html's) */}<button type="button" className="ghost icon-btn" data-tl-new="" aria-label="New thread" title="New thread"><i className="icon-plus" aria-hidden="true"></i></button>{/* ui-candidate: button (apps-src@2: src/shared/ui/ has no component whose output is this markup, so the port keeps index.html's) */}<button type="button" className="ghost icon-btn" id="th-close" aria-label="Close Threads"><i className="icon-x" aria-hidden="true"></i></button></span></div>
         <div className="threads-body" id="th-body" role="tabpanel"><div id="th-pane"></div><div id="th-card-slot" className="no-shell"></div><div id="th-inbox" className="th-inbox" hidden>
           <div id="ask-inbox"></div>
+          <ul id="tl-list" className="thread-list qt-feed" aria-label="The Inbox"></ul><p className="empty" id="qt-none" hidden>None</p>
           <div id="questions"></div>
-          <details className="answered" id="answered-wrap"><summary id="answered-sum">Answered</summary><div id="answered"></div></details>
+          <div id="answered"></div>
         </div></div>
       </aside>
       {/* html-threads end */}
@@ -45,6 +49,11 @@ export function dataAnswered(...a: Parameters<typeof Panel.dataAnswered>): Retur
   return Panel.dataAnswered(...a);
 }
 
+// kit-1116: the Inbox feed's object (the same one feed.ts draws from) and its draw, which data's inboxFill runs (kit-713)
+export const FEED = Feed.FEED;
+export function feedDraw(...a: Parameters<typeof Feed.feedDraw>): ReturnType<typeof Feed.feedDraw> {
+  return Feed.feedDraw(...a);
+}
 export function inboxAt(...a: Parameters<typeof Panel.inboxAt>): ReturnType<typeof Panel.inboxAt> {
   return Panel.inboxAt(...a);
 }

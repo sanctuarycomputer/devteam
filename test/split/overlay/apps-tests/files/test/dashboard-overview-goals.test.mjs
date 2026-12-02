@@ -985,8 +985,12 @@ test('the Next chip', { ...CHROME, timeout: 300000 }, async (t) => {
   assert.ok(parts.textarea, 'its textarea');
   assert.ok(['Answer', 'Send'].includes(parts.answer), `its Answer: ${parts.answer}`);
   assert.ok(parts.head && parts.h4, 'its head and question');
-  // one column, the panel body's width
-  const w = await p.ev(`(() => { const b = document.getElementById('th-body'), cs = getComputedStyle(b); const inner = b.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight); const cards = [...document.querySelectorAll('#th-inbox #questions > .qcard')].map((c) => ({ w: c.getBoundingClientRect().width, left: c.getBoundingClientRect().left })); return { inner, cards }; })()`);
+  // one column, the panel body's width: a card is hidden until its row is pressed, once the row is at rest
+  const nrow = `#tl-list [data-feed="q:${next}"]`;
+  await soon(`(() => { const e = document.querySelector('${nrow}'); if (!e) return false; e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(), k = [r.left, r.top, r.width, r.height].join(); const was = window.__rowAt; window.__rowAt = k; return was === k; })()`, 'the next question\'s row at rest');
+  await p.click(nrow);
+  await soon(`(() => { const c = document.querySelector('#th-inbox [data-qcard="${next}"]'); return !!c && !c.hidden && c.getClientRects().length > 0; })()`, 'the next question\'s card shown');
+  const w = await p.ev(`(() => { const b = document.getElementById('th-body'), cs = getComputedStyle(b); const inner = b.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight); const cards = [...document.querySelectorAll('#th-inbox #questions > .qcard:not([hidden])')].map((c) => ({ w: c.getBoundingClientRect().width, left: c.getBoundingClientRect().left })); return { inner, cards }; })()`);
   for (const c of w.cards) assert.ok(Math.abs(c.w - w.inner) < 1, `a card is the panel body's width: ${c.w} of ${w.inner}`);
   assert.equal(new Set(w.cards.map((c) => Math.round(c.left))).size, 1, 'one column');
 
