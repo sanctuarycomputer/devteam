@@ -639,7 +639,7 @@ kit-1110: `panelCounts` and `panelPair` (index.html's qt-tabs region, kit-712) a
 
 kit-1116: threads-panel exports `FEED` (index.html's qt-feed region, kit-713; `views/threads-panel/feed.ts`), the one value, and `feedDraw`, both called by data's `inboxFill`. `FEED` is also a window global, a carry-over getter over feed.ts's object whose setter throws, as `TL`'s (test/compound-box.test.mjs:135, test/dashboard-answers.test.mjs:56, test/dashboard-measure.test.mjs:476 and test/dashboard-inbox-panel.test.mjs read `FEED.open` in the page); `panelNow` and `inboxGo`, registered by threads-panel's client, and `promptCount`, registered by data's, are carry-overs too (test/inbox-feed.test.mjs:243, :328, :343 call them in the page).
 
-kit-1128: threads-panel exports `qvAskWords` and `qvThread` (index.html's qt-question region, kit-715; `views/threads-panel/question.ts`, the region's view part); words reaches `qvAskWords` through its wire.
+kit-1128: threads-panel exports `qvAskWords`, `qvThread`, `qvRef`, `qvOf`, `qvSlot`, `qvChatting` and `qvBack` (index.html's qt-question region, kit-715; `views/threads-panel/question.ts`, the region's view part, whose four listeners `bootQuestion()` adds, run by `bootThreadsPanel()` after `bootFeed()`), and `inboxCardOf` and `feedSync` (its qt-feed lines, `views/threads-panel/feed.ts`, where `feedSync` replaces kit-713's `feedFollow`); words reaches `qvAskWords` through its wire, thread's `tlCard` calls `qvSlot`, `qvRef`, `qvOf`, `qvThread` and `qvAskWords`, and `lib/thread-send.ts`'s `tlSend` reaches `qvRef` through `wireThreadSend` (`views/thread/wire.ts`). `TL.cardEl` and `TL.cardFocus`, which kit-715 adds to `TL` by assignment, are cast where written; `TH` gains `i`.
 
 ### `apps/dashboard/src/views/viewer/index.tsx`
 
