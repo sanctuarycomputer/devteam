@@ -106,7 +106,7 @@ test('owner-action: the named records\' own controls, Done and Can\'t right now,
   const soon = soonIn(p, 20000, () => dash.out());
   const polls = async (n = 2) => { const at = await p.ev('window.__polls'); await soon(`window.__polls >= ${at + n}`, `${n} polls`); };
   const card = (q) => `document.querySelector('#questions [data-qcard="${q}"]')`;
-  const tcard = (q) => `document.querySelector('#t-q-${q}')`;
+  const tcard = (q) => `document.querySelector('#tl-c-bar #t-qa-${q}')`;
   const row = (q, id, c = card) => `${c(q)}?.querySelector('[data-oa-rec="${id}"]')`;
   const done = (q, id, c = card) => `(${row(q, id, c)}?.querySelector('[data-oa-done]')?.textContent.trim() ?? '')`;
   const marked = (q, id, c = card) => `!!${row(q, id, c)}?.querySelector('[data-oa-notdone]')`;
@@ -144,8 +144,8 @@ test('owner-action: the named records\' own controls, Done and Can\'t right now,
     // the web fonts in first: a monospace face asked for once the cards first draw swaps in and reflows them
     await soon(`document.fonts.status === 'loaded'`, 'the page\'s fonts');
     await inThread();
-    await p.click(`#t-q-${Q} input[data-pick][value="Done"]`);
-    await p.click(`#t-q-${Q} [data-answer]`);
+    await p.click(`#tl-c-bar #t-qa-${Q} input[data-pick][value="Done"]`);
+    await p.click(`#tl-c-bar #t-qa-${Q} [data-answer]`);
     await soon(`${marked(Q, KA)} && ${marked(Q, KO)} && ${marked(Q, G)} && ${marked(Q, GT)}`, 'not done yet on each unchanged record');
     assert.equal(await p.ev(`${marked(Q, KR)} || ${marked(Q, GL)}`), false, 'none on the done ones');
     assert.match(await p.ev(`${card(Q)}.querySelector('[data-oa-anyway]')?.textContent ?? ''`), /Not done yet/);
@@ -217,8 +217,8 @@ test('owner-action: the named records\' own controls, Done and Can\'t right now,
   await t.test('Done goes through once every record is done; never while one is unchanged', async () => {
     await soon(`[${[KA, KR, KO, G, GT, GL].map((id) => done(Q, id)).join(', ')}].every(Boolean)`, 'every record of Q done');
     await inThread();
-    await p.click(`#t-q-${Q} input[data-pick][value="Done"]`);
-    await p.click(`#t-q-${Q} [data-answer]`);
+    await p.click(`#tl-c-bar #t-qa-${Q} input[data-pick][value="Done"]`);
+    await p.click(`#tl-c-bar #t-qa-${Q} [data-answer]`);
     await soon(`window.__posts.some((x) => x.url === '/api/answer' && x.body.id === ${JSON.stringify(Q)})`, 'Q answered on the first press');
     assert.equal((await answers(Q))[0].body.answer, 'Done');
     await redrawnWithout(Q);

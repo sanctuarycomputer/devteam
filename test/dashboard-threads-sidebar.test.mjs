@@ -289,9 +289,13 @@ test('opening threads', { skip: SKIP, timeout: 600000 }, async (t) => {
   assert.match(await p.ev("document.getElementById('tl-c-turns').textContent"), /Here, I think\./, "A's turns");
   // kit-95: the composer says Reply once a thread has a turn (the mock's word), Message on a new one
   assert.equal(await p.ev("document.getElementById('tl-c-text').placeholder"), 'Reply', 'a thread with turns: Reply');
+  await soon("document.activeElement?.matches('#th-pane [data-tl-back]')", 'the focus on the back arrow');
+  // A asks: its question is in the bar, the composer and Resolve under Ask about this (kit-716)
+  await soon(`!!document.querySelector('#tl-c-bar #t-qa-${QA}')`, 'the question in the bar');
+  await p.click('#tl-c-bar [data-qa-chat]');
+  await soon(`${seen('#tl-c-text')}`, 'the reply side');
   assert.deepEqual(await p.ev(`[${seen('#tl-c-text')}, ${seen('#tl-c-title')}, ${seen('#tl-card [data-tl-close]')}, ${seen('#tl-c-acts [data-tl-resolve]')}, ${card}.getAttribute('role'), ${seen('#ask-threads')}, document.querySelectorAll('#tl-card').length]`),
     [true, false, false, true, null, false, 1], 'the composer and Resolve shown; its title, its × and the terminal ask hidden; no role; one card');
-  await soon("document.activeElement?.matches('#th-pane [data-tl-back]')", 'the focus on the back arrow');
   assert.equal(await p.ev("document.querySelector('#th-pane [data-tl-back]').getAttribute('aria-label')"), 'Back to the threads');
   assert.match(await p.ev("document.getElementById('th-pane').textContent"), /Where do we start\?/, "the pane's row carries the title");
   await p.click('#th-pane [data-tl-back]');
@@ -301,6 +305,8 @@ test('opening threads', { skip: SKIP, timeout: 600000 }, async (t) => {
   await soon(STEADY(`#tl-list [data-tl-open="${A}"]`), `A's row at rest`);
   await p.click(`#tl-list [data-tl-open="${A}"]`);
   await soon(`${inPanel(A)} && document.activeElement?.matches('[data-tl-back]')`, 'A again');
+  await soon(`!!document.querySelector('#tl-c-bar #t-qa-${QA}')`, 'the question in the bar');
+  await p.click('#tl-c-bar [data-qa-chat]');
   await p.ev("document.getElementById('tl-c-text').focus()");
   await p.type('half a thought');
   await p.ev("document.getElementById('tl-c-text').setSelectionRange(4, 4); window.__threadsRead = 0; void 0");
@@ -311,7 +317,9 @@ test('opening threads', { skip: SKIP, timeout: 600000 }, async (t) => {
   await p.ev("(() => { const ta = document.getElementById('tl-c-text'); ta.value = ''; ta.dispatchEvent(new Event('input', { bubbles: true })); ta.blur(); })()");
 
   // A's question in the panel: its words are its own, the Inbox's copy (in the panel's Inbox tab, kit-100) untouched
-  const qBox = `#tl-c-turns textarea[data-q="${QA}"]`;
+  // (Back from the chat to the question, kit-716)
+  await p.click('#tl-c-bar [data-qa-back]');
+  const qBox = `#tl-c-bar #t-qa-${QA} textarea[data-q="${QA}"]`;
   await soon(`!!document.querySelector('${qBox}') && !!document.querySelector('#th-inbox textarea[data-q="${QA}"]')`, 'both copies of the question');
   await p.ev(`document.querySelector('${qBox}').focus()`);
   await p.type('panel words');
@@ -470,6 +478,8 @@ test('opening threads', { skip: SKIP, timeout: 600000 }, async (t) => {
   // in an in-panel thread, Escape goes back to the list, the focus on its row
   await go(`#overview?th=open&t=${A}`, 'A in the panel');
   await soon(`${atRest} && ${inPanel(A)}`, 'A shown');
+  await soon(`!!document.querySelector('#tl-c-bar #t-qa-${QA}')`, 'the question in the bar');
+  await p.click('#tl-c-bar [data-qa-chat]');
   await p.ev("document.getElementById('tl-c-text').focus()");
   await p.key('Escape');
   await soon(`location.hash === '#overview?th=open' && document.activeElement === ${row(A)}`, "the list, the focus on A's row");
