@@ -11390,6 +11390,8 @@ function tlCard() {
     TL.sig = '';
     TL.readyKey = '';
     TL.acts = '';
+    // the frame is new: the supervisor's terminal question drawn in it now, not at the next read of the threads
+    askDraw();
     if (writing) tlEl('tl-c-text').focus();
   }
   card.hidden = false;
