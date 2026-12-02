@@ -479,9 +479,15 @@ export function bootData() {
       const auto = (card as Loose)?.querySelector('input[data-auto]:checked')?.value;
       const asRule = (card as Loose)?.querySelector('input[data-rulebox]')?.checked;
       if (asRule && !note && !picked) { if (err) err.textContent = 'Pick an answer or write the rule in the note to keep it as a standing rule.'; return; }
-      // the note is the rule's wording; without one, the chosen answer is the standing answer to questions like this
+      // the note is the rule's wording; without one, the chosen answer is the standing answer to questions like this.
+      // A rule is at most 600 characters, and the kit keeps 600 bytes for it beside a long pick: one built
+      // past that names the question and cuts the pick and the question, so the rule is never lost
+      if (asRule && note && note.length > 600) { if (err) err.textContent = 'A standing rule is at most 600 characters: shorten the note, or untick the rule.'; return; }
       const qText = qv?.question || '';
-      const rule = asRule ? (note || `${picked}: the standing answer to questions like “${qText}”`) : undefined;
+      const utf8 = (x: string) => new TextEncoder().encode(x).length;
+      const cutTo = (x: string, max: number) => { let o = ''; for (const c of x) { if (utf8(o + c) > max - 3) return `${o.trimEnd()}…`; o += c; } return o; };
+      const ruleOf = () => { const whole = `${picked}: the standing answer to questions like “${qText}”`; return utf8(whole) <= 600 ? whole : `The answer picked on ${id} (“${cutTo(picked, 250)}”): the standing answer to questions like “${cutTo(qText, 200)}”`; };
+      const rule = asRule ? (note || ruleOf()) : undefined;
       const seen = seenHash(id);
       // files alone: the card says what the server records (no pick, and no words of the owner's)
       answerPress(id, card, errId, goalId ? picked + (note ? ` — ${note}` : '') : answer || filesWords(files.length), () => (goalId

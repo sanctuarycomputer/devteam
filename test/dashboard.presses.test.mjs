@@ -192,6 +192,9 @@ test('an answer posts the pick and the words on the first press, with no which-c
   const D7 = door('Sweep the floor?');
   const D8 = door('Water the plants?');
   const D9 = dt(['ask', '--question', 'Which flag?', '--choices', '[{"label":"--all"},{"label":"none"}]', '--recommendation', 'none'], SUP);
+  // a recommendation no choice spells, far longer than a label: the card draws it as a choice of its own
+  const LONG = `Keep the sales data for seven years in the archive bucket, ${'with each month in its own folder, the exports checked against the ledger before they are moved, and the old copies removed only once the check passes, '.repeat(3)}so the auditors find it where they expect.`;
+  const D10 = dt(['ask', '--question', 'How long do we keep the sales data?', '--choices', '[{"label":"Yes"},{"label":"No"}]', '--recommendation', LONG], SUP);
   // a defaulted question, overruled in words from its answered card
   const Q5 = dt(['ask', '--question', 'Lights on?', '--choices', '[{"label":"Yes"},{"label":"No"}]', '--recommendation', 'Yes', '--default', 'No'], SUP);
   pastDeadline(root, Q5);
@@ -278,6 +281,27 @@ test('an answer posts the pick and the words on the first press, with no which-c
     assert.deepEqual([q.answer, q.choice, q.matched], ['Yes', 'Yes', true]);
     const sent = await posted();
     assert.deepEqual([sent.answer, sent.choice], ['', 'Yes'], 'no words, the pick');
+  });
+
+  // A long recommendation pressed with the standing-rule box and no note: the pick posted whole, and the rule the page
+  // builds names the question instead of repeating the pick, so it fits and is kept with the answer, never dropped
+  await t.test('a long recommendation with the rule box: the pick recorded whole, and its rule kept', async () => {
+    assert.ok(LONG.length > 400, `the recommendation is ${LONG.length} characters`);
+    await showCard(p, soon, `q:${D10}`, `q-${D10}`);
+    await still(async () => {
+      await p.ev(`[...document.querySelectorAll('${card(D10)} input[data-pick]')].find((x) => x.value === ${JSON.stringify(LONG)}).dataset.testLong = ''; void 0`);
+      await p.click(`${card(D10)} input[data-test-long]`);
+    });
+    await still(() => p.click(`${card(D10)} input[data-rulebox]`));
+    await p.ev('window.__posts = []; void 0');
+    await still(() => p.click(`${card(D10)} [data-answer]`));
+    const q = await answered(D10);
+    const sent = await posted();
+    assert.deepEqual([sent.answer, sent.choice], ['', LONG], 'no words, the long pick whole');
+    assert.ok(Buffer.byteLength(sent.rule) <= 600, `the built rule fits: ${sent.rule}`);
+    assert.match(sent.rule, new RegExp(`^The answer picked on ${D10} \\(“Keep the sales data .*…”\\): the standing answer to questions like “How long do we keep the sales data\\?”$`));
+    assert.deepEqual([q.answer, q.choice, q.matched, q.agreed_by_owner, q.standing_rule], [LONG, LONG, true, true, sent.rule], 'the owner picking the recommendation, with the rule');
+    assert.ok(dt(['knowledge', '--status', 'accepted']).includes(`The answer picked on ${D10}`), 'the rule kept as knowledge');
   });
 
   await t.test("a thread's copy: words with no pick posted at once, no step on either copy", async () => {
