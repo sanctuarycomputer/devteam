@@ -71,7 +71,9 @@ function fixture(root, env) {
   const Th = spot('Heading spot', { kind: 'artifact', slug: 'crop-mock', at: 'main', path: 'index.html', anchor: { selector: 'h1', tag: 'h1', text: 'Checkout', point: { x: 20, y: 10 }, rect: { x: 24, y: 21, w: 300, h: 37 } }, point: { x: 44, y: 31 } });
   // a page spot on the Library, whose thumbnails are live frames in the page (C10)
   const Tl = spot('Library spot', { kind: 'page', view: '#library', at: { x: 0.5, y: 0.5 } });
-  return { G, Tp, Ta, Tx, Tn, Tv, Th, Tl };
+  // the button again, by another selector (one open thread per subject): first opened in C9, so its first draw is fresh
+  const Tr = spot('Reopened spot', { kind: 'artifact', slug: 'crop-mock', at: 'main', path: 'index.html', anchor: { ...buy, selector: '.card #buy' }, point: { x: 70, y: 1310 } });
+  return { G, Tp, Ta, Tx, Tn, Tv, Th, Tl, Tr };
 }
 
 async function open(t) {
@@ -96,6 +98,10 @@ async function open(t) {
   // what the page sends that isn't a read (a stored crop would be a post), and what the artifact's own script says
   await p.send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__sent = []; window.__buys = [];
     const f = window.fetch; window.fetch = function (u, o) { const m = String(o?.method ?? 'GET').toUpperCase(); if (m !== 'GET' && m !== 'HEAD') window.__sent.push({ url: String(u), body: String(o?.body ?? '') }); return f.apply(this, arguments); };
+    const xo = XMLHttpRequest.prototype.open, xs = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.open = function (m, u) { this.__m = String(m).toUpperCase(); this.__u = String(u); return xo.apply(this, arguments); };
+    XMLHttpRequest.prototype.send = function (b) { if (this.__m !== 'GET' && this.__m !== 'HEAD') window.__sent.push({ url: this.__u, body: String(b ?? '') }); return xs.apply(this, arguments); };
+    if (navigator.sendBeacon) { const sb = navigator.sendBeacon.bind(navigator); navigator.sendBeacon = (u, b) => { window.__sent.push({ url: String(u), body: String(b ?? '') }); return sb(u, b); }; }
     addEventListener('message', (e) => { if (e.data && e.data.own === 'buy') window.__buys.push({ from: e.source, said: e.data }); });` });
   await p.send('Page.navigate', { url: `http://127.0.0.1:${port}/#goals?th=inbox` });
   const soon = soonIn(p);
@@ -134,7 +140,7 @@ const CROP = `(() => {
   // (the crop's own frame's word only: the stage may show the same artifact)
   const said = frame ? window.__buys.filter((b) => b.from === frame.contentWindow).pop()?.said : null;
   if (said) { const f = frame.getBoundingClientRect(), k = m.a, a = TL.threads.find((x) => x.id === TL.open).subject.anchor; spot = { x: f.left + (said.x + Math.min(a.point.x, said.w)) * k, y: f.top + (said.y + Math.min(a.point.y, said.h)) * k }; }
-  return { state: host.dataset.sjCrop ?? null, tag: host.localName, drawn: host.classList.contains('sj-crop'), icon: shown,
+  return { state: host.dataset.sjCrop ?? null, tag: host.localName, drawn: host.classList.contains('sj-crop'), icon: shown, contain: getComputedStyle(host).contain,
     box: { l: box.left, t: box.top, r: box.right, b: box.bottom, w: box.width, h: box.height },
     pin: pr ? { x: pr.left + pr.width / 2, y: pr.top + pr.height / 2, n: pin.textContent.trim() } : null,
     scale: m ? m.a : null, section: sec ? sec.id : null, copied: sec ? sec.textContent.replace(/\s+/g, ' ') : null, src: frame ? frame.getAttribute('src') : null, sandbox: frame ? frame.getAttribute('sandbox') : null, spot,
@@ -157,6 +163,8 @@ function iconKept(c, what) {
   assert.equal(c?.state, 'none', `${what}: the crop given up`);
   assert.equal(c.drawn, false, `${what}: no crop`);
   assert.equal(c.icon, true, `${what}: kit-717's icon shown`);
+  // (the icon's number hangs outside its box: nothing on the element may clip it)
+  assert.ok(!/strict|content|paint/.test(c.contain), `${what}: the icon's number not clipped (contain: ${c.contain})`);
 }
 
 test('pin crop: a page spot and an artifact spot show a crop of the spot; a spot that can no longer be found keeps the icon', { skip: SKIP, timeout: 600000 }, async (t) => {
@@ -229,7 +237,7 @@ test('pin crop: a page spot and an artifact spot show a crop of the spot; a spot
     // every crop frame in the page, in the shadow roots of the crop elements
     const FRAMES_NOW = `[...document.querySelectorAll('sj-crop')].flatMap((h) => [...(h.shadowRoot?.querySelectorAll('iframe') ?? [])]).length`;
     await home(P);
-    assert.equal(await p.ev(FRAMES_NOW), 0, 'no crop frame with no card open');
+    await soon(`${FRAMES_NOW} === 0`, 'no crop frame with no card open');
     await openThread(P, fx.Ta);
     await settled(soon, 'the artifact spot');
     const f = await p.ev(`(() => { const host = document.querySelector('#tl-c-ctx .sj-card .sj-ic'), sr = host.shadowRoot, fr = sr.querySelector('iframe');
@@ -251,18 +259,17 @@ test('pin crop: a page spot and an artifact spot show a crop of the spot; a spot
     await settled(soon, 'the artifact spot, rebuilt');
     assert.equal(await p.ev(FRAMES_NOW), 1, 'still one crop frame after a rebuild');
     await home(P);
-    assert.equal(await p.ev(FRAMES_NOW), 0, 'none once the card is closed');
+    await soon(`${FRAMES_NOW} === 0`, 'none once the card is closed');
   });
   await t.test('C9 reopened: drawn again, one frame', async () => {
     const FRAMES_NOW = `[...document.querySelectorAll('sj-crop')].flatMap((h) => [...(h.shadowRoot?.querySelectorAll('iframe') ?? [])]).length`;
     await home(P);
-    await openThread(P, fx.Ta);
+    await openThread(P, fx.Tr);
     await settled(soon, 'the artifact spot, first open');
     assert.equal((await p.ev(CROP))?.state, 'drawn', 'the artifact spot, first open: the crop drawn');
     await home(P);
-    await openThread(P, fx.Ta);
-    await settled(soon, 'the artifact spot, reopened');
-    assert.equal((await p.ev(CROP))?.state, 'drawn', 'C9: the reopened crop drawn');
+    await openThread(P, fx.Tr);
+    await soon(`document.querySelector('#tl-c-ctx .sj-card .sj-ic')?.dataset.sjCrop === 'drawn'`, 'C9: the reopened crop drawn');
     assert.equal(await p.ev(FRAMES_NOW), 1, 'C9: one frame after reopening');
     await home(P);
   });
