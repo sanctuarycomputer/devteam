@@ -12952,7 +12952,7 @@ function qAnswer(q, heading, { pre = '', ask = false, o = null, reasonText = {} 
   if (q.kind === 'review') {
     const ok = q.result_status === 'verified';
     return bar('', `<div class="row-inline"><button data-open-review="${id}" ${ok ? '' : 'disabled'}>Open the review</button><button class="ghost" data-decline-open="${id}">Send it back</button>${err}</div>
-      <div data-decline-form="${id}" ${drafts[q.id] ? '' : 'hidden'}>${compoundBox({ key: `q:${q.id}`, field: `<textarea data-q="${id}" rows="1" placeholder="What should change?">${esc(drafts[q.id] || '')}</textarea>`, button: `<button class="ghost" data-decline="${id}">Send it back</button>` })}</div>`);
+      <div data-decline-form="${id}" ${drafts[q.id] || ATTACH.get(`q:${q.id}`)?.length ? '' : 'hidden'}>${compoundBox({ key: `q:${q.id}`, field: `<textarea data-q="${id}" rows="1" placeholder="What should change?">${esc(drafts[q.id] || '')}</textarea>`, button: `<button class="ghost" data-decline="${id}">Send it back</button>` })}</div>`);
   }
   const cls = q.class && o?.classes?.[q.class];
   const list = choicesOf(q);

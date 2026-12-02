@@ -391,6 +391,9 @@ test('posts carry files boxes: the goal approval\'s notes, a review card\'s "Wha
   await P.soon(shown(rField), 'the send-back box');
   assert.deepEqual(await P.shape(rField), { ...want, key: `q:${rq}` }, "a review card's send-back box: paperclip, chooser, pills");
   await P.choose(rField, 'header.txt');
+  // a file in the box, no words yet: a redraw keeps the form open, the file in sight
+  await P.p.ev('redrawNow()');
+  assert.equal(await P.p.ev(`document.querySelector('[data-decline-form="${rq}"]').hidden`), false, 'a file in the send-back box keeps it open across a redraw');
   await P.p.ev(`(() => { document.querySelector(${J(rField)}).value = 'the header is wrong'; document.querySelector('[data-decline="${rq}"]').click(); })()`);
   await P.soon(`window.__posts.some((x) => x.url === '/api/answer' && x.body.decline === true)`, 'the send-back posted');
   const sb = (await P.posted('/api/answer')).find((b) => b.decline === true);
