@@ -1,6 +1,5 @@
 // kit-1004: bootThreadsPanel(), the statements index.html's threads-panel lines run at load, in its order, which
 // ThreadsPanelClient's effect runs once (APPS.md, apps-src@2: a view's module starts no work at its top level).
-import { bootFeed } from './feed';
 import { inboxTyping, tlEl, tlOwn, tlShowing } from '../../lib/threads-panel-rules';
 import { threadsTabs } from '../../shared/shell/shell';
 import { typingIn } from '../data';
@@ -14,6 +13,7 @@ import { tCut, tLine } from '../threads-core';
 import { threadsCoreState } from '../threads-core/state';
 import { viewerState } from '../viewer/state';
 import { inboxGo, inboxPaneHtml, panelFilter, panelTab, termBarHtml, thBack, thCurrent, thGo, thSync, tlClose, tlHide, tlHitAt, tlPinMode, tlReplaceSoon, tlShow, tlStart } from './panel';
+import { bootFeed } from './feed';
 import { threadsPanelState } from './state';
 // `Loose` is `any`: index.html's values have no declared types.
 type Loose = any;

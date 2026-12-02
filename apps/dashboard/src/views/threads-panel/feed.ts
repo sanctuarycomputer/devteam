@@ -27,13 +27,10 @@ type Loose = any;
 // kit's rank, the owner's lessons, then the threads it's the owner's move on (or with a proposal), then the rest; no
 // group headers. Resolved: answered questions, kept lessons and resolved threads, newest first. A question, lesson or
 // answered row opens its card alone (the cards stay in #questions and #answered, hidden until opened); a thread row
-// opens the thread as thOpenRow does. FEED: the data inboxFill last drew (d: its questions less attachmentsState.ANSWERED), the card
+// opens the thread as thOpenRow does. FEED: the data inboxFill last drew (d: its questions less ANSWERED), the card
 // open (its element id: q-, k- or a-<id>; kit-715 gives it a route), its title, the th it was opened under, the
 // feed's last HTML, and where Back returns (back: the filter, #th-body's scroll and the row's key).
 export const FEED: Loose = { d: null, open: null, title: '', th: null, html: null, back: null, follow: null, pressed: null, lost: null };
-// A row pressed holds the feed's redraw until the click it makes (a threads read between the press and the release
-// would replace the row under it, and the click land on nothing): the layer's own press hold (threadsPanelState.TL.pressed) leaves
-// #th-inbox to the page's, which holds render() but not the threads read's draw.
 export const feedAt = (x: Loose) => x.asked_at ?? x.created_at ?? '';
 // a thread's open asks (thread ask), oldest first, as the thread view lists them
 export const feedAsks = (t: Loose) => (t.questions || []).filter((q: Loose) => q.status === 'open');
@@ -101,7 +98,7 @@ export function feedDraw(view: Loose = false) {
   // a card opened under another th (a filter pressed, Back in history) is closed
   if (FEED.open && FEED.th !== threadState.TH.th) FEED.open = null;
   // an open card no longer drawn (answered, kept, from here or elsewhere): the feed again. A question answered here
-  // leaves while its answer posts (attachmentsState.ANSWERED): refused, its card is drawn again and opens again, the refusal on it, if
+  // leaves while its answer posts (ANSWERED): refused, its card is drawn again and opens again, the refusal on it, if
   // nothing else was opened and the filter is the same (lost)
   if (FEED.open && !document.getElementById(FEED.open)) {
     FEED.lost = FEED.open.startsWith('q-') && attachmentsState.ANSWERED.has(FEED.open.slice(2)) ? { el: FEED.open, th: FEED.th, title: FEED.title } : null;
@@ -161,6 +158,9 @@ export const feedBackHtml = () => `<div class="th-back"><button type="button" cl
 // The region's listeners (index.html adds them at load; here bootThreadsPanel() runs this where index.html's qt-feed
 // region sits, after the qt-tabs statements).
 export function bootFeed() {
+  // A row pressed holds the feed's redraw until the click it makes (a threads read between the press and the release
+  // would replace the row under it, and the click land on nothing): the layer's own press hold (TL.pressed) leaves
+  // #th-inbox to the page's, which holds render() but not the threads read's draw.
   window.addEventListener('pointerdown', (e: Loose) => { FEED.pressed = e.target?.closest?.('#tl-list') ? e.target : null; }, true);
   for (const up of ['pointerup', 'pointercancel']) window.addEventListener(up, () => setTimeout(() => { if (!FEED.pressed) return; FEED.pressed = null; if ($('th-inbox') && !$('th-inbox')!.hidden) feedDraw(); }, 0), true);
   // a question, lesson or answered row: its card (a thread's row is data-tl-open's, threads-layer)
