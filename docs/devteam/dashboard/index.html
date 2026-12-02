@@ -11214,6 +11214,9 @@ function tlPlaceCard(t) {
   // fixed before anything is measured: a card still absolute at its last place can widen the page, and the scrollbar
   // that brings moves the panel it is placed beside
   card.classList.toggle('in-threads', fixed);
+  // a page card parked at the window's top left first (kit-715 design change 5): left where it stood, uncapped, it can
+  // run past the page's end, and the scrollbar that brings moves the panel it is placed beside; placed below, in this task
+  if (!fixed) { card.style.left = `${scrollX}px`; card.style.top = `${scrollY}px`; }
   let r = null, el = null;
   if (t) { r = tlTargetRect(t.subject); el = r && t.subject?.kind === 'item' ? tlHome(t.subject) : null; }
   else if (TL.draft.el?.isConnected || fixed) { el = TL.draft.el?.isConnected ? TL.draft.el : tlHome(TL.draft.subject); r = tlVisible(el) ? el.getBoundingClientRect() : null; }
