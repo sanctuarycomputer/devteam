@@ -319,10 +319,10 @@ test('the viewer: Hand over, the stepper, the cards, the picture and Show me', {
     for (const id of ['field', 'plan-annual']) {
       // no card over the stage; the element pressed is the frame's, and the page says it has the focus
       await V.p.ev('tlClose(); void 0');
-      const at = await V.p.ev(`(() => { const m = window.__own.filter((m) => m.own === 'at' && m.rects && m.rects[${J(id)}]).pop(), f = tsFrame(), r = f.getBoundingClientRect(), e = m.rects[${J(id)}]; const x = r.left + f.clientLeft + e.x + e.w / 2, y = r.top + f.clientTop + e.y + e.h / 2; return { x, y, hit: document.elementFromPoint(x, y) === f }; })()`);
+      const at = await V.p.ev(`(() => { const m = window.__own.filter((m) => m.own === 'at' && m.rects && m.rects[${J(id)}] && window.__ownFrom.get(m) === tsFrame()).pop(), f = tsFrame(), r = f.getBoundingClientRect(), e = m.rects[${J(id)}]; const x = r.left + f.clientLeft + e.x + e.w / 2, y = r.top + f.clientTop + e.y + e.h / 2; return { x, y, hit: document.elementFromPoint(x, y) === f }; })()`);
       assert.ok(at.hit, `setup: #${id} is not covered`);
       await V.p.clickAt(at.x, at.y);
-      await V.soon(`window.__own.filter((m) => m.own === 'focus').pop()?.id === ${J(id)}`, `setup: the page's #${id} has the focus`);
+      await V.soon(`window.__own.filter((m) => m.own === 'focus' && window.__ownFrom.get(m) === tsFrame()).pop()?.id === ${J(id)}`, `setup: the page's #${id} has the focus`);
       const now = await V.p.ev('TL.open');
       assert.equal(now, null, 'setup: no card open');
       await V.p.key('ArrowRight');
