@@ -615,7 +615,7 @@ test('compound box grows: one line when empty, to 160 px as lines are typed, the
 
 // The regions the rest of question-threads names (design: Regions for the rest of the feature), read with the
 // kit's own parts reader, as validate reads them.
-test('compound box regions: index.html marks the parts later tickets name, kit-712 fills qt-tabs and qt-tabs-css, kit-713 qt-feed and qt-feed-css, kit-714 qt-bar, qt-bar-css and qt-stream, the other qt- regions are empty, and all are inside no other region', () => {
+test('compound box regions: index.html marks the parts later tickets name, kit-712 fills qt-tabs and qt-tabs-css, kit-713 qt-feed and qt-feed-css, kit-714 qt-bar, qt-bar-css and qt-stream, kit-715 qt-question, qt-question-css and qt-subject, the other qt- regions are empty, and all are inside no other region', () => {
   const src = fs.readFileSync(new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8');
   const a = src.indexOf('/* parts start */'), b = src.indexOf('/* parts end */');
   const fileParts = vm.runInContext(`${src.slice(a, b)}\n;({ fileParts })`, vm.createContext({})).fileParts;
@@ -642,14 +642,20 @@ test('compound box regions: index.html marks the parts later tickets name, kit-7
     assert.deepEqual(inside(`${q}-css`), [], `${q}-css is inside no other region`);
     // qt-tabs and qt-tabs-css: kit-712 fills its own two regions (a-20261130-152039886-supervisor); kit-714 fills qt-bar, qt-bar-css and qt-stream (m-20261201-011122700); qt-stream-css and the rest stay empty
     // kit-713 fills qt-feed and qt-feed-css (the Inbox feed)
-    if (!['qt-tabs', 'qt-feed', 'qt-bar', 'qt-stream'].includes(q)) {
+    // kit-715 fills qt-question and qt-question-css (a question's view and its one answer, qAnswer) and qt-subject (qSubject); qt-subject-css stays empty
+    if (!['qt-tabs', 'qt-feed', 'qt-bar', 'qt-stream', 'qt-question', 'qt-subject'].includes(q)) {
       assert.equal(regions.get(q)[1] - regions.get(q)[0], 1, `${q} is empty`);
       assert.equal(regions.get(`${q}-css`)[1] - regions.get(`${q}-css`)[0], 1, `${q}-css is empty`);
     }
     if (q === 'qt-stream') assert.equal(regions.get('qt-stream-css')[1] - regions.get('qt-stream-css')[0], 1, 'qt-stream-css is empty');
+    if (q === 'qt-subject') assert.equal(regions.get('qt-subject-css')[1] - regions.get('qt-subject-css')[0], 1, 'qt-subject-css is empty');
     assert.ok(regions.get(q)[0] > regions.get('threads-layer')[1], `${q} is after threads-layer's end`);
     assert.ok(regions.get(`${q}-css`)[0] > styleAt && regions.get(`${q}-css`)[1] < styleEnd, `${q}-css is in the style`);
   }
+  const body = (name) => lines.slice(regions.get(name)[0], regions.get(name)[1] - 1).join('\n');
+  assert.match(body('qt-question'), /^function qAnswer\(q, heading, /m, 'qt-question holds qAnswer');
+  assert.match(body('qt-question-css'), /\.qv-bar\b/, 'qt-question-css styles the answer bar');
+  assert.match(body('qt-subject'), /^function qSubject\(q\)/m, 'qt-subject holds qSubject');
   // inboxFill: what render did for #questions and #answered-wrap, called from render
   const fn = (name) => { const [pl] = P.places.get(name) ?? []; return pl ? lines.slice(pl.from - 1, pl.to).join('\n') : ''; };
   assert.match(fn('inboxFill'), /\$\('questions'\)\.innerHTML/, 'inboxFill fills #questions');

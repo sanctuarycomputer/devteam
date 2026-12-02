@@ -304,6 +304,16 @@ function ruleEntry(t) {
   return { changed, refused };
 }
 
+// Declarations a running kit reads as text, never runs: kit-978's reader (ownerSettingsChanged) reads
+// SETTINGS_DEFAULTS as `const` or `export const` literal data in exactly one scripts/**/*.mjs. One that
+// would move (it reads another module's const while it loads) goes to state instead, as the same
+// `export const`, where its `export let` would have stood (its rank: the source's order); it is no let
+// and init never assigns it. It may read only state's own consts declared above that place: no binding of
+// another module (a function declaration's name included), no name only init assigns.
+export const KEPT = ['SETTINGS_DEFAULTS'];
+// what the init rule declares in state after all its entries
+const APPENDED = ['ENTRY', 'init'];
+
 // init: move load-time work into init() in state. The names it makes init-assigned lets, for setters
 // to leave alone (only init assigns them, in their own module).
 let initNames = new Set(), initLets = new Set();
@@ -345,9 +355,39 @@ function ruleInit(t) {
   const lets = new Map(); // module file -> [{ idx, line }] export let lines to place in state, by rank
   const drop = new Map(); // module file -> Set of body line numbers taken out
   const take = (m, from, to) => { if (!drop.has(m.file)) drop.set(m.file, new Set()); for (let k = from; k <= to; k++) drop.get(m.file).add(k); };
+  // KEPT declarations that move: [{ rank, lines }], placed in state at their rank, as the lets are
+  const kept = [];
+  const placed = new Map(owner);
+  for (const n of late) placed.set(n, STATE);
   for (const u of moved) {
     const m = u.mod;
     const lines = linesOf(m, u.from, u.to);
+    if (u.kind === 'init' && u.names.some((n) => KEPT.includes(n))) {
+      const at = u.it.line - u.from;
+      const own = lines[at].replace(/^export\s+/, '');
+      const site = `${m.file} ${u.name}`;
+      if (u.names.length !== 1 || !/^const\s+[A-Za-z_$][\w$]*\s*=/.test(own)) { refused.push({ site, why: `${u.name} is read as literal data, as \`export const\` (kit-978), and this declaration is no const of one name` }); continue; }
+      // in state at its rank: it may read state's own consts above it, never a late name or another module's binding
+      const rank = [order.get(m.file), u.idx];
+      const why = unitProblems({ ...u, mod: { file: STATE } }, placed, (n) => decl.get(n), new Set([...late].filter((n) => n !== u.names[0])));
+      // literal data does nothing while it loads: work only init may do (the load-time check's own test) is refused
+      const work = unitWork(u, (n) => decl.get(n));
+      if (work) why.push(`does what only init may: ${work}`);
+      for (const { name, call } of mentions(executed(u.code))) {
+        // ENTRY and init are appended after every entry of state's, so after any kept const
+        if (APPENDED.includes(name)) { why.push(`reads ${name}, which state declares after it`); continue; }
+        const d = decl.get(name);
+        // a reference to another module's function declaration: unitProblems lets it pass (the COMMANDS tables), literal data has none
+        if (name !== u.names[0] && !call && d?.kind === 'function' && placed.get(name) !== STATE) { why.push(`reads ${name}, a binding of ${placed.get(name)}`); continue; }
+        if (name === u.names[0] || placed.get(name) !== STATE || late.has(name) || !d || d.mod.file !== STATE) continue;
+        if (order.get(STATE) > rank[0] || (order.get(STATE) === rank[0] && d.idx > rank[1])) why.push(`reads ${name}, which state declares after it`);
+      }
+      if (why.length) { refused.push({ site, why: `${u.name} is read as literal data, as \`export const\` (kit-978), and kept in state it ${[...new Set(why)].join('; ')}` }); continue; }
+      kept.push({ rank, lines: [...lines.slice(0, at), `export ${own}`, ...lines.slice(at + 1)] });
+      take(m, u.from, u.to);
+      changed.push({ file: STATE, decl: u.names[0], site: `from ${m.file}: export const ${u.names[0]}, kept as declared (literal data kit-978's reader reads)` });
+      continue;
+    }
     if (u.kind === 'statements') {
       initLines.push(...lines);
       take(m, u.from, u.to);
@@ -394,7 +434,7 @@ function ruleInit(t) {
     const entries = [];
     m.T.items.forEach((it, idx) => { const ls = linesOf(m, it.from, it.to).filter((_, k) => !gone.has(it.from + k)); if (ls.length) entries.push({ rank: [order.get(m.file), idx], lines: ls }); });
     for (const [, ls] of lets) for (const l of ls) entries.push({ rank: l.rank, lines: [l.line] });
-    entries.push(...carried);
+    entries.push(...carried, ...kept);
     entries.sort((a, b) => a.rank[0] - b.rank[0] || a.rank[1] - b.rank[1]);
     const body = entries.flatMap((e) => e.lines);
     body.push(
@@ -410,7 +450,7 @@ function ruleInit(t) {
     );
     t.write(m.file, bodyText(m, body));
   }
-  changed.push({ file: STATE, decl: 'ENTRY', site: 'the CLI\'s entry file' }, { file: STATE, decl: 'init', site: `${moved.length} load-time units, ${initLines.length} lines` });
+  changed.push({ file: STATE, decl: 'ENTRY', site: 'the CLI\'s entry file' }, { file: STATE, decl: 'init', site: `${moved.length - kept.length} load-time units, ${initLines.length} lines` });
   return { changed, refused };
 }
 
