@@ -31695,15 +31695,15 @@ function dashboardActions() {
       else if (text(b.rule, 600)) args.push(`--rule=${b.rule.trim()}`);
       return [...args, ...(words ? ['--', words] : [])];
     },
-    correct: (b) => (ID.test(b.id ?? '') && text(b.reason, 600) && (b.impact === undefined || [1, 2, 3, 4].includes(b.impact)) ? ['correct', b.id, '--reason', b.reason.trim(), ...(b.impact !== undefined ? ['--impact', String(b.impact)] : [])] : null),
+    correct: (b) => { const files = filesArgs(b); return files && ID.test(b.id ?? '') && text(b.reason, 600) && (b.impact === undefined || [1, 2, 3, 4].includes(b.impact)) ? ['correct', b.id, '--reason', b.reason.trim(), ...(b.impact !== undefined ? ['--impact', String(b.impact)] : []), ...files] : null; },
     'goal-hold': (b) => ((ID.test(b.id ?? '') || b.id === 'upkeep') && ['run', 'drain', 'park'].includes(b.mode) && (b.reason === undefined || b.reason === '' || text(b.reason, 300)) ? ['goal', 'hold', b.id, b.mode, '--owner', ...(b.reason ? ['--reason', b.reason.trim()] : [])] : null),
     fleet: (b) => (['drain', 'park', 'undrain', 'unpark', 'resume'].includes(b.op) && (b.reason === undefined || b.reason === '' || text(b.reason, 300)) && (b.move === undefined || typeof b.move === 'boolean') ? ['fleet', b.op, '--owner', ...(b.move === true && ['drain', 'park'].includes(b.op) ? ['--move'] : []), ...(b.reason && ['drain', 'park'].includes(b.op) ? ['--reason', b.reason.trim()] : [])] : null),
     // the card's Mark met: goal status met, which reads a repo or prod check again first
     'goal-met': (b) => (ID.test(b.id ?? '') ? ['goal', 'status', b.id, 'met'] : null),
     // the owner's goal order (kit-234's drag to reorder): the goals named, first to last
     'goal-order': (b) => (Array.isArray(b.ids) && b.ids.length >= 1 && b.ids.length <= 50 && b.ids.every((x) => typeof x === 'string' && ID.test(x)) ? ['goal', 'order', ...b.ids] : null),
-    'goal-decide': (b) => (ID.test(b.id ?? '') && ['approve', 'refine', 'let-go', 'restore'].includes(b.verdict) && (b.notes === undefined || text(b.notes, 4000)) ? ['goal', 'decide', b.id, b.verdict, ...(b.notes ? ['--notes', b.notes.trim()] : [])] : null),
-    knowledge: (b) => (ID.test(b.id ?? '') && ['accepted', 'retired', 'stale'].includes(b.status) && (b.note === undefined || b.note === '' || (text(b.note, 600) && !/[\r\n]/.test(b.note))) ? ['knowledge', 'set', b.id, '--status', b.status, ...(b.note?.trim() ? ['--note', b.note.trim()] : []), '--owner'] : null),
+    'goal-decide': (b) => { const files = filesArgs(b); return files && ID.test(b.id ?? '') && ['approve', 'refine', 'let-go', 'restore'].includes(b.verdict) && (b.notes === undefined || text(b.notes, 4000)) ? ['goal', 'decide', b.id, b.verdict, ...(b.notes ? ['--notes', b.notes.trim()] : []), ...files] : null; },
+    knowledge: (b) => { const files = filesArgs(b); return files && ID.test(b.id ?? '') && ['accepted', 'retired', 'stale'].includes(b.status) && (b.note === undefined || b.note === '' || (text(b.note, 600) && !/[\r\n]/.test(b.note))) ? ['knowledge', 'set', b.id, '--status', b.status, ...(b.note?.trim() ? ['--note', b.note.trim()] : []), ...files, '--owner'] : null; },
     ack: (b) => (/^[a-z][a-z-]*$/.test(b.kind ?? '') && text(b.subject, 200) && text(b.reason, 600) ? ['ack', b.kind, b.subject, '--reason', b.reason.trim(), '--owner'] : null),
     // Only the cloud gateway calls it, after the owner confirmed on its own page (and the Library's
     // Forget, for a record the owner doesn't want restored); the Library has no button that publishes.
@@ -32409,11 +32409,14 @@ async function dashRoutesOwner(D, req, res, q) {
       // The answer is the object the owner's preview rendered: its JSON text is hashed in the page
       // and here, and the owner's process reads exactly those bytes.
       if (!isObj(parsed.result) || !/^[0-9a-f]{64}$/.test(parsed.sha256 ?? '')) return send(res, 400, 'application/json', JSON.stringify({ error: 'missing or invalid fields: { id, result, sha256 }' }));
+      // the files dropped with the verdict (kit-722), passed on as /api/answer passes them
+      const files = dashboardActions().filesArgs(parsed);
+      if (!files) return send(res, 400, 'application/json', JSON.stringify({ error: 'missing or invalid fields: files is a list of dropped files' }));
       const textOut = JSON.stringify(parsed.result);
       if (sha256(Buffer.from(textOut)) !== parsed.sha256) return send(res, 400, 'application/json', JSON.stringify({ error: 'the result is not the one the preview showed (its sha256 differs); nothing was answered' }));
       const person = personOr400();
       if (person === false) return;
-      ownerChild(['answer', parsed.id, '--review-result', '-', ...autonomyArgs(parsed)], textOut, person);
+      ownerChild(['answer', parsed.id, '--review-result', '-', ...autonomyArgs(parsed), ...files], textOut, person);
     }));
   }
   req.on('end', async () => {
