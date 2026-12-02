@@ -32,6 +32,8 @@ import { PORTS, kit, bareProject, freePort } from './lib/kit.mjs';
 
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dt-switch-e2e-')));
 let reg = null;
+// each fake npm appends its PID here (below, after the registry starts), so after() can end it by PID
+const NPM_PIDS = path.join(tmp, 'npm-pids');
 const ends = [];
 after(async () => {
   for (const e of ends) await e();
@@ -42,6 +44,15 @@ after(async () => {
       try { if (fs.readlinkSync(`/proc/${pid}/cwd`).startsWith(tmp) && fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').includes('package\0install')) process.kill(Number(pid), 'SIGKILL'); } catch {}
     }
   } catch {}
+  // every fake npm this file's commands started, by the PID it wrote, if it is still that npm: a command killed at
+  // its timeout leaves its npm behind, its cwd outside this folder (final-1 F1)
+  if (reg) {
+    let pids = [];
+    try { pids = fs.readFileSync(NPM_PIDS, 'utf8').split('\n').filter(Boolean); } catch {}
+    for (const pid of pids) {
+      try { if (fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').includes(path.join(reg.bin, 'npm'))) process.kill(Number(pid), 'SIGKILL'); } catch {}
+    }
+  }
   if (reg) await reg.close();
   fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
@@ -142,6 +153,12 @@ const folderOf = (v) => `${v}-${Buffer.from(integrityOf(v).slice(7), 'base64').t
 // (spread: an object made in the vm's context has another prototype, which deepEqual tells apart)
 const pairOf = (v) => ({ ...packagePinPair({ name: NAME, version: v, integrity: integrityOf(v), resolved: `https://registry.npmjs.org/${NAME}/-/devteam-${v}.tgz`, layout: LAYOUT[v] }) });
 reg = await startFakeRegistry();
+{
+  // the fake npm's own first line after its #!: write its PID, so after() ends any a timed-out command left behind
+  const npm = path.join(reg.bin, 'npm');
+  const [bang, ...rest] = fs.readFileSync(npm, 'utf8').split('\n');
+  fs.writeFileSync(npm, [bang, `require('node:fs').appendFileSync(${JSON.stringify(NPM_PIDS)}, process.pid + '\\n');`, ...rest].join('\n'), { mode: 0o755 });
+}
 fs.writeFileSync(path.join(reg.home, '.gitconfig'), `[user]\n\temail = t@t\n\tname = t\n[commit]\n\tgpgsign = false\n[url "${UP.dir}"]\n\tinsteadOf = https://github.com/${REPO}.git\n`);
 const hubCurrent = () => { try { return fs.readlinkSync(path.join(reg.home, '.devteam', 'hub', 'current')); } catch { return null; } };
 
