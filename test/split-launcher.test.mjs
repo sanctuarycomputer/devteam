@@ -766,8 +766,8 @@ test('L6d: main\'s launcher with neither a loop nor its own pane around it: the 
   });
 });
 
-test('L6e: a dashboard not started by main\'s launcher is judged as before: under a loop it exits; started by another file it stays with today\'s words', { skip, timeout: 60000 }, async () => {
-  await withHarness(() => {
+test('L6e: a dashboard not started by main\'s launcher is judged as before: under a loop it exits; started by another file, or by main\'s launcher running another command, it stays with today\'s words', { skip, timeout: 60000 }, async () => {
+  await withHarness(async () => {
     const cliFile = path.join(kitOf(PROJ), folderOf('1.0.0'), 'node_modules', ...NAME.split('/'), SCRIPTS, 'cli.mjs');
     const h = hoEnv();
     const stop = path.join(h.dir, 'stop');
@@ -779,6 +779,15 @@ test('L6e: a dashboard not started by main\'s launcher is judged as before: unde
     const r2 = spawnSync(process.execPath, [launcher(WT), 'dashboard'], { cwd: WT, env: h2.env, encoding: 'utf8', timeout: 30000 });
     assert.equal(r2.status, 0, r2.stderr);
     assert.deepEqual(h2.said()?.said, { how: 'stay', why: 'no while loop runs it and it is not its own tmux pane' }, "a worktree's launcher is not main's: today's words");
+    // main's launcher running another command, as its own pane's process: only a launcher running dashboard stands
+    // where the dashboard stood, so this is judged as itself (its pane is the launcher's, not its own): today's words
+    const h3 = hoEnv(PANE);
+    const p3 = spawn(process.execPath, [launcher(PROJ), 'status'], { cwd: PROJ, env: h3.env, stdio: 'ignore' });
+    fs.writeFileSync(path.join(h3.dir, 'pane.pid'), String(p3.pid));
+    assert.equal(await exited(p3), 0);
+    assert.equal(h3.said()?.argv?.[0], 'status', 'the launcher ran status');
+    assert.deepEqual(h3.said()?.said, { how: 'stay', why: 'no while loop runs it and it is not its own tmux pane' }, "main's launcher running another command is not a dashboard's launcher: today's words");
+    assert.ok(!h3.calls().some((c) => c[0] === 'respawn-pane'), 'no pane respawned');
   });
 });
 
