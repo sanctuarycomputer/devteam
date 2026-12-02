@@ -1553,6 +1553,7 @@ a.sj-card:focus-visible { outline: 2px solid var(--blue-fg); outline-offset: 2px
 .sj-m { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* in a question's view the card is tighter, so the context still ends above the pinned answer at 900px high */
 .qv-ctx .sj-card.qv-subject { font-size: inherit; padding: 6px 10px; margin: 0 0 4px; }
+.th-row [data-sj-peek]:hover { text-decoration: underline; cursor: pointer; }
 /* qt-subject-css end */
 /* qt-stream-css start */
 /* qt-stream-css end */
@@ -11894,7 +11895,8 @@ function thRow(t, nums, feed = null) {
   const kind = feed ? '<span class="k k-thread">Thread</span>' : '';
   const line = feed?.line ? `<span class="th-last${feed.ask ? ' ask' : ''}">${esc(feed.line)}</span>` : '';
   const at = feed && !st ? t.resolved_at : t.activity_at;
-  return `<li><button type="button" class="th-row${st ? ` st-${st}` : ''}${feed && !st ? ' done' : ''}${on ? ' on' : ''}"${feed ? ` data-feed="thread:${esc(t.id)}"` : ''} data-tl-open="${esc(t.id)}"${on ? ' aria-current="true"' : ''}>${mark}<span class="th-s">${n ? `<span class="pinchip">${n}</span>` : ''}${kind}<span class="th-where${feed ? ' sj-chip' : ''}">${esc(where)}</span></span><span class="th-tm">${esc(thAgo(at))}</span><span class="th-w">${esc(t.title)}</span>${line}</button>${toCheck}</li>`;
+  const pk = t.subject ? sjPeek(t.subject, t) : null;
+  return `<li><button type="button" class="th-row${st ? ` st-${st}` : ''}${feed && !st ? ' done' : ''}${on ? ' on' : ''}"${feed ? ` data-feed="thread:${esc(t.id)}"` : ''} data-tl-open="${esc(t.id)}"${on ? ' aria-current="true"' : ''}>${mark}<span class="th-s">${n ? `<span class="pinchip">${n}</span>` : ''}${kind}<span class="th-where${feed ? ' sj-chip' : ''}"${pk ? ` data-sj-peek="${esc(pk)}"` : ''}>${esc(where)}</span></span><span class="th-tm">${esc(thAgo(at))}</span><span class="th-w">${esc(t.title)}</span>${line}</button>${toCheck}</li>`;
 }
 // The threads list, under the Inbox filter's Threads or Resolved (kit-712): what the terminal asks (#ask-threads,
 // askDraw's), then every open thread, newest activity first, or (th=resolved) the last 50 resolved, newest first.
@@ -12759,7 +12761,7 @@ function feedRows(f) {
   const qRows = shown.map((q) => {
     const door = q.kind === 'one-way-door' || q.class === 'one-way-door';
     const rec = choicesOf(q).find((c) => c.rec);
-    return { key: `q:${q.id}`, el: `q-${q.id}`, mark: `<span class="th-st q${door ? ' door' : ''}" role="img" aria-label="${door ? 'A one-way door' : 'A question'}"></span>`, k: door ? 'Question · one-way' : 'Question', kcls: door ? ' k-door' : '', chip: goals.get(q.goal) ?? null, at: feedAt(q), title: qplain(q.question, q.links), last: rec ? `Recommended: ${rec.label}` : '' };
+    return { key: `q:${q.id}`, el: `q-${q.id}`, mark: `<span class="th-st q${door ? ' door' : ''}" role="img" aria-label="${door ? 'A one-way door' : 'A question'}"></span>`, k: door ? 'Question · one-way' : 'Question', kcls: door ? ' k-door' : '', chip: goals.get(q.goal) ?? null, chipHref: goals.has(q.goal) ? `#goal/${encodeURIComponent(q.goal)}` : null, at: feedAt(q), title: qplain(q.question, q.links), last: rec ? `Recommended: ${rec.label}` : '' };
   });
   if (f === 'threads') return tRows;
   if (f === 'questions') return [...qRows, ...tRows.filter((r) => r.asking)];
@@ -12781,7 +12783,7 @@ function feedRowHtml(r) {
   if (r.html) return r.html;
   // a mark says whose move it is: a resolved row has none (as the thread list's resolved rows had none)
   const mark = r.mark ?? '';
-  const inner = `${mark}<span class="th-s"><span class="k${r.kcls ?? ''}">${esc(r.k)}</span>${r.chip ? `<span class="sj-chip">${esc(r.chip)}</span>` : ''}</span><span class="th-tm">${esc(thAgo(r.at))}</span><span class="th-w">${esc(r.title)}</span>${r.last ? `<span class="th-last${r.ask ? ' ask' : ''}">${esc(r.last)}</span>` : ''}`;
+  const inner = `${mark}<span class="th-s"><span class="k${r.kcls ?? ''}">${esc(r.k)}</span>${r.chip ? `<span class="sj-chip"${r.chipHref ? ` data-sj-peek="${esc(r.chipHref)}"` : ''}>${esc(r.chip)}</span>` : ''}</span><span class="th-tm">${esc(thAgo(r.at))}</span><span class="th-w">${esc(r.title)}</span>${r.last ? `<span class="th-last${r.ask ? ' ask' : ''}">${esc(r.last)}</span>` : ''}`;
   const cls = `th-row${r.st ? ` st-${r.st}` : ''}${r.done ? ' done' : ''}`;
   if (r.href) return `<li><a class="${cls}" href="${esc(r.href)}" data-feed="${esc(r.key)}">${inner}</a></li>`;
   return `<li><button type="button" class="${cls}" data-feed="${esc(r.key)}" data-feed-el="${esc(r.el)}">${inner}</button></li>`;
@@ -13123,6 +13125,8 @@ function qSubject(q) {
   const ref = q.goal && (DATA?.ooda?.goals ?? []).some((x) => x.id === q.goal) ? `goal:${q.goal}` : q.ticket ? `ticket:${q.ticket}` : '';
   return ref ? sjCard({ kind: 'item', ref }, null, { cls: 'qv-subject', step: q.rank?.top ? `Next best step ${q.rank.position} of ${q.rank.of}` : '' }) : '';
 }
+// The feed's chips open the subject's peek with the row shut; a modified press or a Shift-click pin goes on to the row.
+window.addEventListener('click', (e) => { const c = e.target.closest?.('.th-row [data-sj-peek]'); if (!c || VIEWER || e.button !== 0 || e.shiftKey || e.metaKey || e.ctrlKey || e.altKey || TL.pin) return; e.preventDefault(); e.stopPropagation(); location.hash = c.dataset.sjPeek; }, true);
 /* qt-subject end */
 /* qt-stream start */
 // The typing dot (kit-714, D8): while /api/threads' working record says a session is responding to the thread's
