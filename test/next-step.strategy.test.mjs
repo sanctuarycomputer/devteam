@@ -251,10 +251,13 @@ test('the Inbox shows the order: the next best step on top with its reason, what
     await p.send('Page.navigate', { url: `http://127.0.0.1:${port}/#questions` });
     const soon = (expr, what) => until(() => p.ev(expr), what);
     await soon(`!!document.querySelector('[id="q-${gate}"]')`, 'the question cards');
-    const cards = await p.ev(`[...document.querySelectorAll('#questions > .card')].map((c) => ({ id: c.id.slice(2), top: c.classList.contains('top'), lead: c.querySelector('.top-why')?.textContent ?? null, why: [...c.querySelectorAll('.why span')].map((s) => s.textContent), closes: c.querySelector('.closes')?.textContent ?? null, lesson: /Lesson to keep/.test(c.textContent) }))`);
+    const cards = await p.ev(`[...document.querySelectorAll('#questions > .card')].map((c) => ({ id: c.id.slice(2), top: c.classList.contains('top'), lead: c.querySelector('.top-why')?.textContent ?? null, step: c.querySelector('.qv-ctx .sj-card .sj-m')?.textContent ?? null, why: [...c.querySelectorAll('.why span')].map((s) => s.textContent), closes: c.querySelector('.closes')?.textContent ?? null, lesson: /Lesson to keep/.test(c.textContent) }))`);
     assert.deepEqual(cards.map((c) => c.id), [gate, detail, unrated, lesson.match(/k-\S+/)[0]], 'the kit\'s order, and the lesson to keep after the questions');
     assert.deepEqual(cards.map((c) => c.top), [true, false, false, false]);
-    assert.equal(cards[0].lead, 'Next best step. Would settle 1 other question; for Team billing (the supervisor\'s rating): moves a number the project watches; the supervisor\'s rating: decides whether the work goes ahead.');
+    // the next best step is on the goal's subject card (kit-717, D7), and the reason under it no longer says it again
+    assert.match(cards[0].step ?? '', /^Next best step 1 of 3 · /, 'the subject card says it is the next best step');
+    assert.deepEqual(cards.slice(1).map((c) => /^Next best step/.test(c.step ?? '')), [false, false, false], 'only the top one');
+    assert.equal(cards[0].lead, 'Would settle 1 other question; for Team billing (the supervisor\'s rating): moves a number the project watches; the supervisor\'s rating: decides whether the work goes ahead.');
     assert.equal(cards[0].closes, 'Would close 1 other question: Round to cents?', 'on the choice that settles it');
     assert.deepEqual(cards[1].why, ['for Team billing (the supervisor\'s rating): moves a number the project watches', 'the supervisor\'s rating: a detail', 'may be settled by Should we build it at all?']);
     assert.deepEqual(cards[2].why, ['not rated']);
