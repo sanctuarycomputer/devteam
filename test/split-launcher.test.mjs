@@ -12,12 +12,13 @@
 // hub port and every other DEVTEAM_* unset. CI runs it.
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -165,7 +166,10 @@ test('L1b: the tree\'s docs/devteam/scripts/devteam.mjs is package-launcher\'s f
   assert.equal(tree, LAUNCHER, 'the tree\'s devteam.mjs is the area\'s file, byte for byte');
   const applied = (J.overlay?.applied ?? []).map((a) => `${a.area} ${a.kind} ${a.name}`);
   assert.ok(applied.includes(`package-launcher file ${SCRIPTS}/devteam.mjs`), `applied: ${applied.filter((a) => a.startsWith('package-')).join(', ')}`);
-  assert.deepEqual(fs.readdirSync(AREA).sort(), ['README.md', 'files'], 'the area holds its files/ and README.md only');
+  // and its one override, the hand-over with the launcher between (kit-1124)
+  assert.deepEqual(fs.readdirSync(AREA).sort(), ['README.md', 'files', 'overrides'], 'the area holds its files/, overrides/ and README.md only');
+  assert.deepEqual(fs.readdirSync(path.join(AREA, 'overrides')), ['kitHandOver.mjs'], 'its one override is kitHandOver');
+  assert.ok(applied.includes('package-launcher override kitHandOver'), `applied: ${applied.filter((a) => a.startsWith('package-')).join(', ')}`);
 });
 
 test('L1c: the launcher\'s line 2 is kit-install@1\'s marker', { skip: madeOk }, () => {
@@ -647,4 +651,270 @@ test('L5c: the cli.mjs main\'s launcher started never re-runs the launcher, wher
     assert.deepEqual(r.trace, [`${S(WT, 'devteam.mjs')} -`, `${S(PROJ)} ${S(PROJ)}`], 'the launcher, then main\'s cli.mjs, and nothing after');
     assert.equal(r.status, 0, r.err);
   } finally { unpin(PROJ); }
+});
+
+// ---- the hand-over under the launcher (kit-1124): kitHandOver as the tree has it, judged in a process main's
+// launcher started for `dashboard`. The install's cli.mjs is a harness: it takes the tree's kitHandOver out of
+// lib/hub/image.mjs (findDecl, the split's own reading), runs it with mainRoot = PROJ, and writes what it says.
+// A stand-in tmux (first on PATH) answers display-message with the pid the test gave it, and respawn-pane by
+// hanging that pid up and starting the pane's command again; every call is noted. Never the box's tmux.
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(f, what, ms = 60000) { const end = Date.now() + ms; for (;;) { const v = await f(); if (v) return v; if (Date.now() > end) throw new Error(`timed out waiting for ${what}`); await sleep(100); } }
+const TMUXBIN = path.join(tmp, 'tmuxbin');
+fs.mkdirSync(TMUXBIN);
+fs.writeFileSync(path.join(TMUXBIN, 'tmux'), `#!/usr/bin/env node
+const fs = require('fs'), path = require('path'), { spawn } = require('child_process');
+const dir = process.env.L_TMUX_DIR, a = process.argv.slice(2);
+if (!dir) { process.stderr.write('no server running\\n'); process.exit(1); }
+fs.appendFileSync(path.join(dir, 'calls'), JSON.stringify(a) + '\\n');
+const pidFile = path.join(dir, 'pane.pid');
+const end = Date.now() + 5000;
+const pid = () => { for (;;) { try { const t = fs.readFileSync(pidFile, 'utf8').trim(); if (t) return Number(t); } catch {} if (Date.now() > end) return 0; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50); } };
+if (a[0] === 'display-message' && a.includes('#{pane_pid}')) { process.stdout.write(pid() + '\\n'); process.exit(0); }
+if (a[0] === 'respawn-pane' && a.includes('-k')) {
+  const old = pid();
+  try { process.kill(old, 'SIGHUP'); } catch {}
+  const c = JSON.parse(fs.readFileSync(path.join(dir, 'pane.json'), 'utf8'));
+  const p = spawn(c.argv[0], c.argv.slice(1), { cwd: c.cwd, env: c.env, detached: true, stdio: 'ignore' });
+  fs.writeFileSync(pidFile, String(p.pid));
+  fs.appendFileSync(path.join(dir, 'panes'), p.pid + '\\n');
+  p.unref();
+  process.exit(0);
+}
+process.stderr.write('no server running\\n');
+process.exit(1);
+`, { mode: 0o755 });
+const OVERLAY_LIB = path.join(root, 'test', 'split', 'lib', 'overlay.mjs');
+const HARNESS = `#!/usr/bin/env node
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+const { findDecl } = await import(pathToFileURL(process.env.L_HO_OVERLAY).href);
+const d = findDecl(fs.readFileSync(process.env.L_HO_IMAGE, 'utf8'), 'kitHandOver');
+const kitHandOver = new Function('execFileSync', 'fs', 'path', 'mainRoot', d.text.replace(/^export /, '') + '\\nreturn kitHandOver;')(execFileSync, fs, path, process.env.L_HO_MAIN);
+fs.writeFileSync(process.env.L_HO_OUT, JSON.stringify({ argv: process.argv.slice(2), said: kitHandOver() }));
+`;
+// main pins 1.0.0, its verified install current, the install's cli.mjs the harness
+async function withHarness(f) {
+  try {
+    pin(PROJ, '1.0.0');
+    const cliFile = install(PROJ, '1.0.0');
+    current(PROJ, folderOf('1.0.0'));
+    fs.writeFileSync(cliFile, HARNESS);
+    return await f();
+  } finally { unpin(PROJ); }
+}
+let ho = 0;
+// the env a hand-over case runs in; out: the harness's answer
+function hoEnv(extra = {}) {
+  const out = path.join(tmp, `handover-${++ho}.json`);
+  const dir = path.join(tmp, `tmux-${ho}`);
+  fs.mkdirSync(dir);
+  const env = { PATH: `${TMUXBIN}${path.delimiter}${NOBIN}${path.delimiter}${process.env.PATH}`, HOME, DEVTEAM_HUB_PORT: String(hubPort), L_TMUX_DIR: dir, L_HO_OVERLAY: OVERLAY_LIB, L_HO_IMAGE: path.join(TREE, SCRIPTS, 'lib', 'hub', 'image.mjs'), L_HO_MAIN: PROJ, L_HO_OUT: out, ...extra };
+  const said = () => { try { return JSON.parse(fs.readFileSync(out, 'utf8')); } catch { return null; } };
+  const calls = () => { try { return fs.readFileSync(path.join(dir, 'calls'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
+  return { env, dir, said, calls };
+}
+// a process's exit status, or null (and the process killed) past ms
+const exited = (p, ms = 30000) => new Promise((resolve) => { if (p.exitCode !== null || p.signalCode !== null) return resolve(p.exitCode); const k = setTimeout(() => { try { p.kill('SIGKILL'); } catch {} resolve(null); }, ms); p.on('exit', (c) => { clearTimeout(k); resolve(c); }); });
+const PANE = { TMUX: '/nonexistent/kit-1124,1,0', TMUX_PANE: '%42' };
+
+test('L6a: the box\'s loop around main\'s launcher, as the box\'s image runs it (node docs/devteam/scripts/devteam.mjs dashboard, relative, from main): the dashboard the launcher runs exits to hand over (kitHandOver judges the launcher\'s parent)', { skip, timeout: 60000 }, async () => {
+  await withHarness(() => {
+    const h = hoEnv();
+    const stop = path.join(h.dir, 'stop');
+    // the box's loop (cloud/Dockerfile): the launcher by its path relative to main's root, its cwd
+    const r = spawnSync('sh', ['-c', `while [ ! -e '${stop}' ]; do '${process.execPath}' ${SCRIPTS}/devteam.mjs dashboard --port 1; touch '${stop}'; done`], { cwd: PROJ, env: h.env, encoding: 'utf8', timeout: 30000 });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(h.said(), { argv: ['dashboard', '--port', '1'], said: { how: 'exit' } }, 'under the loop: exit, for the loop to start the launcher again');
+  });
+});
+
+test('L6b: main\'s launcher as its own tmux pane\'s process: the dashboard it runs respawns that pane', { skip, timeout: 60000 }, async () => {
+  await withHarness(async () => {
+    const h = hoEnv(PANE);
+    const p = spawn(process.execPath, [launcher(PROJ), 'dashboard'], { cwd: PROJ, env: h.env, stdio: 'ignore' });
+    fs.writeFileSync(path.join(h.dir, 'pane.pid'), String(p.pid));
+    assert.equal(await exited(p), 0);
+    assert.deepEqual(h.said()?.said, { how: 'respawn', pane: '%42' }, 'the pane whose process is the launcher is respawned');
+    assert.ok(h.calls().some((c) => c[0] === 'display-message' && c.includes('%42')), 'it asked the stand-in tmux for the pane\'s pid');
+  });
+});
+
+test('L6c: a shell running main\'s launcher as a tmux pane\'s process (sh -c \'… dashboard; …\'): the dashboard respawns that pane', { skip, timeout: 60000 }, async () => {
+  await withHarness(async () => {
+    const h = hoEnv(PANE);
+    const p = spawn('sh', ['-c', `'${process.execPath}' '${launcher(PROJ)}' dashboard; true`], { cwd: PROJ, env: h.env, stdio: 'ignore' });
+    fs.writeFileSync(path.join(h.dir, 'pane.pid'), String(p.pid));
+    assert.equal(await exited(p), 0);
+    assert.deepEqual(h.said()?.said, { how: 'respawn', pane: '%42' }, 'the pane whose process is the shell running the launcher is respawned');
+  });
+});
+
+test('L6d: main\'s launcher with neither a loop nor its own pane around it: the dashboard stays, saying the launcher runs it; a pane whose process is another is never respawned', { skip, timeout: 60000 }, async () => {
+  await withHarness(async () => {
+    for (const extra of [{}, PANE]) {
+      const h = hoEnv(extra);
+      // a pane whose process is this test, not the launcher
+      fs.writeFileSync(path.join(h.dir, 'pane.pid'), String(process.pid));
+      const r = spawnSync(process.execPath, [launcher(PROJ), 'dashboard'], { cwd: PROJ, env: h.env, encoding: 'utf8', timeout: 30000 });
+      assert.equal(r.status, 0, r.stderr);
+      assert.deepEqual(h.said()?.said, { how: 'stay', why: "main's launcher runs it, and no while loop runs the launcher and the launcher is not its own tmux pane" }, `${extra.TMUX ? 'in another\'s pane' : 'no pane'}: stay, naming the launcher`);
+      assert.ok(!h.calls().some((c) => c[0] === 'respawn-pane'), 'no pane respawned');
+    }
+  });
+});
+
+test('L6e: a dashboard not started by main\'s launcher is judged as before: under a loop it exits; started by another file, or by main\'s launcher running another command, it stays with today\'s words', { skip, timeout: 60000 }, async () => {
+  await withHarness(async () => {
+    const cliFile = path.join(kitOf(PROJ), folderOf('1.0.0'), 'node_modules', ...NAME.split('/'), SCRIPTS, 'cli.mjs');
+    const h = hoEnv();
+    const stop = path.join(h.dir, 'stop');
+    const r = spawnSync('sh', ['-c', `while [ ! -e '${stop}' ]; do '${process.execPath}' '${cliFile}' dashboard; touch '${stop}'; done`], { cwd: PROJ, env: h.env, encoding: 'utf8', timeout: 30000 });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(h.said()?.said, { how: 'exit' }, 'the harness right under the loop: exit');
+    // a launcher copy that is not main's (a worktree's) runs the dashboard: not main's launcher, so today's words
+    const h2 = hoEnv();
+    const r2 = spawnSync(process.execPath, [launcher(WT), 'dashboard'], { cwd: WT, env: h2.env, encoding: 'utf8', timeout: 30000 });
+    assert.equal(r2.status, 0, r2.stderr);
+    assert.deepEqual(h2.said()?.said, { how: 'stay', why: 'no while loop runs it and it is not its own tmux pane' }, "a worktree's launcher is not main's: today's words");
+    // main's launcher running another command, as its own pane's process: only a launcher running dashboard stands
+    // where the dashboard stood, so this is judged as itself (its pane is the launcher's, not its own): today's words
+    const h3 = hoEnv(PANE);
+    const p3 = spawn(process.execPath, [launcher(PROJ), 'status'], { cwd: PROJ, env: h3.env, stdio: 'ignore' });
+    fs.writeFileSync(path.join(h3.dir, 'pane.pid'), String(p3.pid));
+    assert.equal(await exited(p3), 0);
+    assert.equal(h3.said()?.argv?.[0], 'status', 'the launcher ran status');
+    assert.deepEqual(h3.said()?.said, { how: 'stay', why: 'no while loop runs it and it is not its own tmux pane' }, "main's launcher running another command is not a dashboard's launcher: today's words");
+    assert.ok(!h3.calls().some((c) => c[0] === 'respawn-pane'), 'no pane respawned');
+  });
+});
+
+test('L6f: the launcher passes HUP and TERM on to the kit it runs, and exits with its status', { skip, timeout: 60000 }, async () => {
+  await withHarness(async () => {
+    const cliFile = path.join(kitOf(PROJ), folderOf('1.0.0'), 'node_modules', ...NAME.split('/'), SCRIPTS, 'cli.mjs');
+    const got = path.join(tmp, 'signals');
+    fs.writeFileSync(cliFile, `#!/usr/bin/env node
+import fs from 'node:fs';
+const f = process.env.L_SIG;
+const seen = [];
+for (const s of ['SIGHUP', 'SIGTERM']) process.on(s, () => { seen.push(s); fs.appendFileSync(f, s + '\\n'); if (seen.length === 2) process.exit(7); });
+fs.appendFileSync(f, 'ready ' + process.pid + '\\n');
+setInterval(() => {}, 1000);
+`);
+    // its own process group, ended whole at the end: the kit too, even one that started late
+    const p = spawn(process.execPath, [launcher(PROJ), 'dashboard'], { cwd: PROJ, env: { ...hoEnv().env, L_SIG: got }, stdio: 'ignore', detached: true });
+    const lines = () => { try { return fs.readFileSync(got, 'utf8').split('\n').filter(Boolean).map((l) => l.replace(/^ready \d+$/, 'ready')); } catch { return []; } };
+    const kitPid = () => { try { return Number(/^ready (\d+)$/m.exec(fs.readFileSync(got, 'utf8'))?.[1]) || 0; } catch { return 0; } };
+    try {
+      await until(() => lines().includes('ready'), 'the kit started', 20000);
+      p.kill('SIGHUP');
+      await until(() => lines().includes('SIGHUP'), 'HUP reached the kit', 10000);
+      p.kill('SIGTERM');
+      assert.equal(await exited(p), 7, 'the launcher exits with the kit\'s status');
+      assert.deepEqual(lines(), ['ready', 'SIGHUP', 'SIGTERM']);
+    } finally { try { process.kill(-p.pid, 'SIGKILL'); } catch {} if (kitPid()) try { process.kill(kitPid(), 'SIGKILL'); } catch {} }
+  });
+});
+
+// ---- end to end (done-when 2): a real dashboard, main's install, started through main's launcher as a stand-in
+// tmux pane's process; main's pin moves to 1.0.1 and current switches to its install: the dashboard restarts by
+// respawning its pane, and the launcher the pane runs again starts the 1.0.1 install.
+const SRC = fs.readFileSync(path.join(root, SCRIPTS, 'devteam.mjs'), 'utf8');
+// read from the kit's source when first used, so a moved declaration fails only the cases that need it
+let pinPairOf = null;
+const packagePinPair = (pin) => (pinPairOf ??= (() => { const a = SRC.indexOf('\nfunction packagePinPair('); return vm.runInContext(`${SRC.slice(a, SRC.indexOf('\n}\n', a) + 2)}\npackagePinPair`, vm.createContext({})); })())(pin);
+// an install packageStatus counts verified: its folder holds the pair main's pin would be
+function realInstall(v) {
+  const cliFile = install(PROJ, v);
+  const pair = packagePinPair({ name: NAME, version: v, integrity: integrityOf(v), resolved: `https://registry.npmjs.org/${NAME}/-/devteam-${v}.tgz`, layout: 2 });
+  for (const [f, t] of Object.entries(pair)) fs.writeFileSync(path.join(kitOf(PROJ), folderOf(v), f), t);
+  return cliFile;
+}
+const dashLog = () => { try { return fs.readFileSync(path.join(PROJ, 'docs/devteam/run/dashboard.log'), 'utf8'); } catch { return ''; } };
+const argvOf = (pid) => { try { return fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean); } catch { return null; } };
+const childrenOf = (pid) => { try { return fs.readFileSync(`/proc/${pid}/task/${pid}/children`, 'utf8').trim().split(/\s+/).filter(Boolean).map(Number); } catch { return []; } };
+
+test('L7: end to end: a dashboard started through main\'s launcher in a tmux pane restarts once current switches to main\'s new pin, into that install', { skip: skip || (process.platform !== 'linux' && 'reads /proc'), timeout: 180000 }, async (t) => {
+  const h = hoEnv(PANE);
+  const port = await freePort();
+  const base = await freePort();
+  const env = { ...h.env, DEVTEAM_PORT_BASE: String(base), DEVTEAM_KIT_WATCH_MS: '300', TMUX_TMPDIR: h.dir };
+  const pane = { argv: [process.execPath, launcher(PROJ), 'dashboard', '--port', String(port)], cwd: PROJ, env };
+  fs.writeFileSync(path.join(h.dir, 'pane.json'), JSON.stringify(pane));
+  const from = dashLog().length;
+  const log = () => dashLog().slice(from);
+  const panes = () => { try { return fs.readFileSync(path.join(h.dir, 'panes'), 'utf8').split('\n').filter(Boolean).map(Number); } catch { return []; } };
+  let first = null;
+  t.after(async () => { for (const pid of [first?.pid, ...panes()].filter(Boolean)) { try { process.kill(-pid, 'SIGKILL'); } catch {} } await sleep(300); unpin(PROJ); });
+  pin(PROJ, '1.0.0');
+  realInstall('1.0.0');
+  current(PROJ, folderOf('1.0.0'));
+  first = spawn(pane.argv[0], pane.argv.slice(1), { cwd: pane.cwd, env: pane.env, detached: true, stdio: 'ignore' });
+  fs.writeFileSync(path.join(h.dir, 'pane.pid'), String(first.pid));
+  await until(() => / started on http/.test(log()), 'the dashboard started', 45000);
+  const dash0 = childrenOf(first.pid)[0];
+  assert.equal(argvOf(dash0)?.[1], path.join(fs.realpathSync(kitOf(PROJ)), folderOf('1.0.0'), 'node_modules', ...NAME.split('/'), SCRIPTS, 'cli.mjs'), 'the pane\'s launcher runs the 1.0.0 install');
+  await sleep(1500);
+  // main moves to 1.0.1 (the watcher's own install fails: npm is not in this test), then its install lands and current switches
+  pin(PROJ, '1.0.1');
+  realInstall('1.0.1');
+  current(PROJ, folderOf('1.0.1'));
+  await until(() => /restarting: |restart it to run them/.test(log()), 'the watch acting on the switch', 30000);
+  assert.doesNotMatch(log(), /restart it to run them/, `it never says it stays; its log:\n${log().slice(-1500)}`);
+  await until(() => /restarting: [^\n]*docs\/devteam\/\.kit\/current switched to 1\.0\.1-/.test(log()), 'the restarting line naming the switch', 15000);
+  await until(() => panes().length >= 1, 'the pane was respawned', 15000);
+  const again = panes()[0];
+  await until(() => childrenOf(again).length && argvOf(childrenOf(again)[0])?.[1]?.includes(folderOf('1.0.1')), "the respawned pane's launcher runs the 1.0.1 install", 30000);
+  await until(() => (log().match(/ started on http/g) ?? []).length >= 2, 'the restarted dashboard started', 30000);
+  assert.ok(h.calls().some((c) => c[0] === 'respawn-pane' && c.includes('%42')), 'it respawned its own pane');
+});
+
+// ---- end to end (done-when 3): a revert of R's sync, pulled, under the box's loop. A real dashboard on main's
+// 1.0.0 install, started by main's launcher under `sh -c 'while …'` (no DEVTEAM_DASHBOARD_RESTART); main then
+// pins layout 1 and its devteam.mjs is the single file again (a stand-in that notes its run and stays up). The
+// dashboard sees main's devteam.mjs change (guard's kitPrint), judges the launcher under the loop (kitHandOver)
+// and exits; the loop starts main's devteam.mjs, now the single file.
+test('L8: end to end: a pulled revert of R\'s sync restarts a dashboard on main\'s install, run by main\'s launcher under the box\'s loop, into main\'s single file', { skip: skip || (process.platform !== 'linux' && 'reads /proc'), timeout: 180000 }, async (t) => {
+  const h = hoEnv();
+  const port = await freePort();
+  const base = await freePort();
+  const single = path.join(h.dir, 'single');
+  const env = { ...h.env, DEVTEAM_PORT_BASE: String(base), DEVTEAM_KIT_WATCH_MS: '300', TMUX_TMPDIR: h.dir, L_SINGLE: single };
+  const main = launcher(PROJ), was = fs.readFileSync(main);
+  const from = dashLog().length;
+  const log = () => dashLog().slice(from);
+  const stop = path.join(h.dir, 'stop');
+  let loop = null;
+  t.after(async () => {
+    fs.writeFileSync(stop, '');
+    if (loop) { try { process.kill(-loop.pid, 'SIGKILL'); } catch {} }
+    await sleep(300);
+    fs.writeFileSync(main, was);
+    if (gitq(PROJ, 'diff', '--quiet', '--', `${SCRIPTS}/devteam.mjs`).status === 1) git(PROJ, 'commit', '-qm', 'the launcher again', '--', `${SCRIPTS}/devteam.mjs`);
+    unpin(PROJ);
+  });
+  pin(PROJ, '1.0.0');
+  realInstall('1.0.0');
+  current(PROJ, folderOf('1.0.0'));
+  loop = spawn('sh', ['-c', `while [ ! -e '${stop}' ] && kill -0 ${process.pid} 2>/dev/null; do '${process.execPath}' '${main}' dashboard --port ${port}; sleep 1; done`], { cwd: PROJ, env, detached: true, stdio: 'ignore' });
+  await until(() => / started on http/.test(log()), 'the dashboard started', 45000);
+  const dash0 = childrenOf(childrenOf(loop.pid)[0])[0];
+  assert.equal(argvOf(dash0)?.[1], path.join(fs.realpathSync(kitOf(PROJ)), folderOf('1.0.0'), 'node_modules', ...NAME.split('/'), SCRIPTS, 'cli.mjs'), 'under the loop, main\'s launcher runs the 1.0.0 install');
+  await sleep(1500);
+  // the revert, pulled: main pins layout 1, and its devteam.mjs is the single file
+  pinFiles(PROJ, '1.0.0', 1);
+  fs.writeFileSync(main, `#!/usr/bin/env node
+// the single file, as a revert of R's sync brings it back: it notes its run and serves on
+import fs from 'node:fs';
+fs.appendFileSync(process.env.L_SINGLE, process.argv.slice(2).join(' ') + '\\n');
+setInterval(() => {}, 1000);
+`);
+  git(PROJ, 'add', '--', ...PAIR, `${SCRIPTS}/devteam.mjs`);
+  git(PROJ, 'commit', '-qm', 'revert the sync: layout 1, the single file');
+  await until(() => /restarting: |restart it to run them/.test(log()), 'the watch acting on the revert', 30000);
+  assert.doesNotMatch(log(), /restart it to run them/, `it never says it stays; its log:\n${log().slice(-1500)}`);
+  assert.match(log(), /restarting: kit files changed \([^)]*scripts\/devteam\.mjs\)/, 'the restart names main\'s devteam.mjs');
+  await until(() => { try { return fs.readFileSync(single, 'utf8').includes(`dashboard --port ${port}`); } catch { return false; } }, 'the loop started main\'s single file', 30000);
 });

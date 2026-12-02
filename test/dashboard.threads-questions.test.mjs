@@ -171,11 +171,12 @@ test("threads on the dashboard page: Shift and point, the card, the pins and the
     const sent = await posts();
     await p.ev(`document.querySelector('#q-${Qa} textarea[data-q]').focus()`);
     await p.type('after the demo');
-    // words and no pick: posted at once as the words alone, with no step; held down, the key posts once
+    // words and no other pick: posted at once, with no step; held down, the key posts once (kit-715, its Call 5: the
+    // recommended Yes is preselected, so the words go with it)
     await enter({ ctrl: true });
     await enter({ ctrl: true, repeat: true });
     const qa = await until(() => { const x = qOf(Qa); return x.status === 'answered' && x; }, 'the words\' answer');
-    assert.deepEqual([qa.answer, qa.choice, qa.matched, qa.channel], ['after the demo', null, false, 'dashboard']);
+    assert.deepEqual([qa.answer, qa.choice, qa.matched, qa.channel], ['Yes — after the demo', 'Yes', true, 'dashboard']);
     assert.equal(await asks(), 0, 'no which-choice step');
     await ticks();
     assert.equal(await posts(), sent + 1, 'posted once');
