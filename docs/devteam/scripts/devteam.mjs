@@ -2940,6 +2940,19 @@ function logLineFor(fields, by, id, at = nowIso()) {
 // Whether these fields' line fits LINE_MAX, built as appendLog will, with a placeholder id of the
 // real shape (u-00000000-000000000-owner) where the log would mint one.
 const lineFits = (fields, by) => Buffer.byteLength(`${JSON.stringify(logLineFor(fields, by, `${SCHEMA['x-id'].prefix[fields.type]}-00000000-000000000-${by}`))}\n`) <= LINE_MAX;
+// The owner's pick of a label writes it twice on the answer line (choice, and answer as "<label> —
+// <words>"), so a recommendation the card draws as a choice is asked only when that line, at its
+// largest, fits LINE_MAX with room for the owner's note (PICK_NOTE_ROOM bytes) and a standing rule
+// (PICK_RULE_ROOM: the dashboard's rule box builds one within it) beside it.
+const PICK_NOTE_ROOM = 1000;
+const PICK_RULE_ROOM = 600;
+const pickLineBytes = (label, cls) => Buffer.byteLength(`${JSON.stringify({
+  v: 1, id: 'q-00000000-000000000-supervisor', type: 'question', op: 'set', at: '2026-01-01T00:00:00.000Z', by: 'owner', channel: 'dashboard',
+  answer: `${label} — ${'x'.repeat(PICK_NOTE_ROOM)}`, choice: label, autonomy: { class: cls ?? '', rung: 3, scope: 'x'.repeat(100) },
+  standing_rule: 'x'.repeat(PICK_RULE_ROOM), question_hash: '0'.repeat(16), person: { id: 'x'.repeat(64), name: 'x'.repeat(80) },
+})}\n`);
+// the most bytes a label may take, as JSON spells it, for pickLineBytes to fit
+const pickLabelMax = (cls) => Math.floor((LINE_MAX - pickLineBytes('', cls)) / 2);
 
 // A box's claim and invite links carry their token after the fragment (/auth/claim#<token>): one
 // pasted into a turn, an answer or a pane answer would sit in the log, in threads.jsonl and in a
@@ -11790,6 +11803,8 @@ function askLine({ thread, about } = {}) {
   // read before the no-from refusal, so a bad --change is refused for itself (kit-1088)
   const qChange = orderAsked ? { order: orderAsked } : recurringChange ?? goalChangeFlag(cls);
   if (rungC && !from) die("no --from: where this question came from is unknown; name the owner's turn, the relayed-ask record or the record it came from (--from <id>)");
+  // a recommendation the card draws as a choice can always be picked, with a note (pickLineBytes)
+  if (recommendation && !['goal-approval', 'owner-action', 'review'].includes(kind) && !(secrets ?? []).length && pickLineBytes(recommendation, cls) > LINE_MAX) die(`--recommendation is ${Buffer.byteLength(JSON.stringify(recommendation)) - 2} bytes as the log writes it: the owner picks it as a choice, and their answer line holds it twice beside their note and a standing rule, so keep it to ${pickLabelMax(cls)} bytes or less (the reasons go in --context)`);
   return appendLog({
     type: 'question', kind, class: cls ?? undefined, scope: scope ?? undefined, ticket: flagStr('ticket'), re: flagStr('re'), sensor: flagStr('sensor'), remediation: remediationPin ?? undefined, remediation_entries: remediationEntries, owner_said: ownerSaid ?? undefined, new_because: newBecause?.trim() || undefined, question: q, context: kind === 'goal-approval' ? [ownerText(flagStr('context')), forecastText(logGet(flagStr('goal')), goalForecast(logGet(flagStr('goal')))), registryAttestText(logGet(flagStr('goal')))].filter(Boolean).join('\n\n') : orderAsked ? [context, goalOrderText(orderAsked)].filter(Boolean).join('\n\n') : context,
     rule_scope: flagStr('rule-scope'), goal: flagStr('goal'), change: qChange, options: flags.options === undefined ? [] : listFlag('options'), choices: goalMet ? GOAL_MET_CHOICES : cls === 'recurring-edit' ? [{ label: 'Yes' }, { label: 'No' }] : jsonFlag('choices'), met: goalMet ? { basis: goalMet.basis, reading: goalMet.reading } : undefined, links, recommendation: recommendation || undefined, confidence: flagNum('confidence'), default: def ?? undefined, no_default: noDefault,
@@ -12086,6 +12101,8 @@ function cmdAnswer() {
   if (v.class === 'goal-met' && v.met && !GOAL_MET_CHOICES.some((c) => sameAnswer(answer, c.label))) die(`${id} is answered Yes or No (a note may follow " — ")`);
   const setLine = { type: 'question', op: 'set', id, answer, ...(pickFlag ? { choice: picked ?? null } : {}), autonomy, standing_rule: flagStr('rule'), ...reviewFields, ...(fromChat ? { channel: 'chat', said: flagStr('said').trim() } : turn ? { channel: 'thread', said: turn.said, turn: turn.turn, said_at: turn.said_at, answer_seen: turn.answer_seen } : {}), files };
   if (files && !lineFits(setLine, by)) die(FILES_TOO_LONG);
+  // a pick's label is on the line twice: what is too long beside it is the owner's own words
+  if (picked && !lineFits(setLine, by)) die(`That is too long with the choice it picks (the answer holds the choice as well as your words): shorten the note${flagStr('rule') ? ' or the standing rule' : ''}.`);
   // a goal-met yes reads a repo or prod check again first: a failed check writes nothing
   const metPlan = v.class === 'goal-met' ? goalMetPlan(v, answer) : null;
   appendLog(setLine, by);
@@ -31678,10 +31695,11 @@ function dashboardActions() {
     answer: (b) => {
       // choice, from a card with choices (kit-313): the label picked, the words in answer optional, or
       // null for the words alone. Without the key (an older page, a goal or owner-action card) the
-      // answer is the text as typed.
+      // answer is the text as typed. A label may be as long as a recommendation (the card draws one as
+      // a choice when no choice is it): the answer command takes only one of the question's own labels.
       const picked = Object.hasOwn(b, 'choice');
       if (!ID.test(b.id ?? '')) return null;
-      if (picked && (b.decline !== undefined || (b.choice !== null && !text(b.choice, 300)))) return null;
+      if (picked && (b.decline !== undefined || (b.choice !== null && !text(b.choice)))) return null;
       const words = text(b.answer) ? b.answer.trim() : '';
       if (!words && !((typeof b.choice === 'string' || hasFiles(b)) && (b.answer === undefined || (typeof b.answer === 'string' && !b.answer.trim())))) return null;
       if (b.decline !== undefined && b.decline !== true) return null;
@@ -31690,9 +31708,10 @@ function dashboardActions() {
       // the owner's words, and a label, go as values no flag can be read from: the words after "--",
       // the label and the rule inside their flag (--choice=<label>), so "--rule=…" typed is words
       const args = ['answer', b.id, ...(!picked ? [] : b.choice === null ? ['--in-words'] : [`--choice=${b.choice.trim()}`]), ...autonomyArgs(b), ...(/^[0-9a-f]{16}$/.test(b.seen ?? '') ? ['--seen', b.seen] : []), ...files];
-      // "Send it back" on a review: the owner's reason, no result
+      // "Send it back" on a review: the owner's reason, no result. A rule sent is kept or the answer
+      // refused: never the answer saved without the rule the owner ticked
       if (b.decline === true) args.push('--decline');
-      else if (text(b.rule, 600)) args.push(`--rule=${b.rule.trim()}`);
+      else if (b.rule != null && b.rule !== '') { if (!text(b.rule, 600)) return null; args.push(`--rule=${b.rule.trim()}`); }
       return [...args, ...(words ? ['--', words] : [])];
     },
     correct: (b) => { const files = b.files === undefined ? [] : filesArgs(b); return files && ID.test(b.id ?? '') && text(b.reason, 600) && (b.impact === undefined || [1, 2, 3, 4].includes(b.impact)) ? ['correct', b.id, `--reason=${b.reason.trim()}`, ...(b.impact !== undefined ? ['--impact', String(b.impact)] : []), ...files] : null; },

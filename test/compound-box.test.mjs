@@ -615,7 +615,7 @@ test('compound box grows: one line when empty, to 160 px as lines are typed, the
 
 // The regions the rest of question-threads names (design: Regions for the rest of the feature), read with the
 // kit's own parts reader, as validate reads them.
-test('compound box regions: index.html marks the parts later tickets name, kit-712 fills qt-tabs and qt-tabs-css, kit-713 qt-feed and qt-feed-css, kit-714 qt-bar, qt-bar-css and qt-stream, kit-715 qt-question, qt-question-css and qt-subject, the other qt- regions are empty, and all are inside no other region', () => {
+test('compound box regions: index.html marks the parts later tickets name, kit-712 fills qt-tabs and qt-tabs-css, kit-713 qt-feed and qt-feed-css, kit-714 qt-bar, qt-bar-css and qt-stream, kit-715 qt-question, qt-question-css and qt-subject, kit-716 qt-asks and qt-asks-css, the other qt- regions are empty, and all are inside no other region', () => {
   const src = fs.readFileSync(new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8');
   const a = src.indexOf('/* parts start */'), b = src.indexOf('/* parts end */');
   const fileParts = vm.runInContext(`${src.slice(a, b)}\n;({ fileParts })`, vm.createContext({})).fileParts;
@@ -643,7 +643,8 @@ test('compound box regions: index.html marks the parts later tickets name, kit-7
     // qt-tabs and qt-tabs-css: kit-712 fills its own two regions (a-20261130-152039886-supervisor); kit-714 fills qt-bar, qt-bar-css and qt-stream (m-20261201-011122700); qt-stream-css and the rest stay empty
     // kit-713 fills qt-feed and qt-feed-css (the Inbox feed)
     // kit-715 fills qt-question and qt-question-css (a question's view and its one answer, qAnswer) and qt-subject (qSubject)
-    if (!['qt-tabs', 'qt-feed', 'qt-bar', 'qt-stream', 'qt-question', 'qt-subject'].includes(q)) {
+    // kit-716 fills qt-asks and qt-asks-css (a thread's questions one at a time in its pinned bottom, d-20261202-084748041)
+    if (!['qt-tabs', 'qt-feed', 'qt-bar', 'qt-stream', 'qt-question', 'qt-subject', 'qt-asks'].includes(q)) {
       assert.equal(regions.get(q)[1] - regions.get(q)[0], 1, `${q} is empty`);
       assert.equal(regions.get(`${q}-css`)[1] - regions.get(`${q}-css`)[0], 1, `${q}-css is empty`);
     }
