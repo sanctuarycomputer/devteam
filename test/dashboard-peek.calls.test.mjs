@@ -1,10 +1,12 @@
 // The side peek (kit-88): every supervisor call's Correct in its peek, the 3rd of every 4 calls; every detail stays, the odd-numbered groups (split from test/dashboard-peek.test.mjs, kit-226).
-import { test } from 'node:test';
+import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { canDrive } from './lib/chrome.mjs';
-import { peekPage, peekHashes, peekDrawn, inventory, INV_HAS, peekFixtureCopy, half, quarter } from './lib/dashboard-peek-fixture.mjs';
+import { peekPage, peekHashes, peekDrawn, inventory, INV_HAS, peekFixtureBuild, peekFixtureCopy, half, quarter } from './lib/dashboard-peek-fixture.mjs';
 
 const SKIP = canDrive ? false : 'needs Chrome and a Node with WebSocket';
+// peekFixture's project, built once for this file's parts before the first starts (lib/dashboard-peek-fixture.mjs)
+before(() => { if (canDrive) peekFixtureBuild(); });
 
 test('the peeks (part 5 of 10: may correct, the 3rd of every 4 calls)', { skip: SKIP, timeout: 600000 }, async (t) => {
   const { p, ids, size, soon, load } = await peekPage(t, { fixture: peekFixtureCopy, name: 'peeks' });
