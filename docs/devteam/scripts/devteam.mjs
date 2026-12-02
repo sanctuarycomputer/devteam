@@ -2436,7 +2436,7 @@ function fold(all) {
       obj.hold = h;
       obj.__holdBy = cls;
       obj.__holdLine = l;
-      if (obj.type === 'goal' && l.hold?.fleet) holdLines.push(l);
+      if (obj.type === 'goal' && (l.hold?.fleet || l.hold?.undoes)) holdLines.push(l);
       for (const k of ['hold_for', 'hold_until']) if (l[k] !== undefined && l[k] !== null) obj[k] = l[k]; else delete obj[k];
       return { hold: h, ...(l.hold_for !== undefined ? { hold_for: l.hold_for } : {}), ...(l.hold_until !== undefined ? { hold_until: l.hold_until } : {}) };
     };
@@ -2576,11 +2576,12 @@ function moveStartsOf(lines) {
   // each period an op is a move, from its first move line (or the start of the move it tightened) to the
   // line that undoes it or puts it back as a pause; an op made a move again starts a new period
   const cur = new Map(), periods = [];
-  const sets = lines.filter((l) => l.op === 'set' && l.type === 'goal' && l.hold?.fleet);
+  const sets = lines.filter((l) => l.op === 'set' && l.type === 'goal' && (l.hold?.fleet || l.hold?.undoes));
   for (const l of [...sets].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))) {
     const h = l.hold, op = h.fleet, t = Date.parse(l.at);
     if (h.undoes) {
-      // an undo ends the op it undoes, and the op it puts back as a pause (the undo of a move made over it)
+      // an undo ends the op it undoes (back to run, or to what it replaced), and the op it puts back as a
+      // pause (the undo of a move made over it)
       for (const x of [h.undoes, op]) { const p = cur.get(x); if (p && p.end === undefined) p.end = t; }
       continue;
     }
@@ -2588,8 +2589,10 @@ function moveStartsOf(lines) {
     let p = cur.get(op);
     if (!p || p.end !== undefined) { p = { op, first: t, start: t, chained: false }; cur.set(op, p); periods.push(p); }
     p.start = Math.min(p.start, t);
+    // a move made over another move takes its start, only while that move is in force: one undone, or
+    // put back as a pause, is over, and a move made over its pause starts afresh
     const q = h.prior?.fleet, qp = q && q !== op ? cur.get(q) : null;
-    if (qp && !p.chained) { p.chained = true; p.start = Math.min(p.start, qp.start); }
+    if (qp && qp.end === undefined && !p.chained) { p.chained = true; p.start = Math.min(p.start, qp.start); }
   }
   const starts = new Map([...cur].map(([op, p]) => [op, p.start]));
   starts.periods = periods;
@@ -2636,6 +2639,11 @@ function upkeepHoldRead(h, cur, curBy, cls) {
     // marking the op in force a move (its pause on Upkeep becomes the move's hold) changes nothing else
     const marking = h.move && cur.fleet === h.fleet && !cur.move;
     const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+    // a move made over a newer pause takes Upkeep off an older pause's marker onto its op, the marker as
+    // prior (whether it holds Upkeep is the fold's call: only with the rest of the fleet on the move)
+    if (h.move && cur.fleet && cur.fleet !== h.fleet && !cur.move && cur.mode === 'run' && cur.pause) {
+      return cls === 'supervisor' && (h.prior?.fleet !== cur.fleet || asPause(h.prior) !== curMode) ? { why: 'a move records the pause marker it takes Upkeep off as prior' } : { hold: h };
+    }
     if (cls === 'supervisor' && marking && (mode !== curMode || !same(h.prior, cur.prior))) return { why: 'marking a fleet op a move changes nothing else in its hold' };
     if (cls === 'supervisor' && !marking && (mode === 'drain' ? curMode !== 'run' : curMode === 'park')) return { why: `a fleet ${mode} doesn't change a goal on ${curMode}` };
     // and records the hold it replaces as prior (an old kit's prior of a pause reads as that pause)
@@ -35335,8 +35343,12 @@ function fleetOp(mode) {
   // What a --move writes for a goal it doesn't tighten, to put it on the move, or null: a fleet op's
   // hold marked a move (any op in force when anyOp, else this op), and Upkeep under the pause marked on
   // it. A goal's own hold has no op: it stays as it is
+  // Upkeep under the marker of an older pause than the op being made the move (the fleet paused again
+  // after a goal ran: the goals went on the new op, the marker stayed) moves onto that op, its marker the
+  // prior, so the move holds it with the rest of the fleet and the undo puts the marker back
   const moveMark = (g, opId, anyOp) => {
     const h = g.hold;
+    if (isUpkeep(g) && h?.fleet && !h.move && opId && h.fleet !== opId && goalMode(g) === 'run' && fleetHoldMode(h) !== 'run') return { mode, reason, fleet: opId, host, move: true, prior: { mode: 'run', fleet: h.fleet, pause: h.pause, ...(h.reason ? { reason: h.reason } : {}) } };
     if (!h || h.move || !h.fleet || !(anyOp || h.fleet === opId)) return null;
     if (isUpkeep(g)) { if (goalMode(g) !== 'run' || fleetHoldMode(h) === 'run') return null; const { pause, undoes, ...rest } = h; return { ...rest, mode: pause, reason, move: true }; }
     return goalMode(g) === 'run' ? null : markMove(h, reason);
@@ -35345,11 +35357,19 @@ function fleetOp(mode) {
   // a drain --move over a park op (a pause or a move) can't be one move of the fleet: it would put only
   // the goals running on an op of its own, while the park op keeps the rest and Upkeep (a move the fold
   // never honours). Say the way out, and write nothing
-  if (move && mode === 'drain' && inForce?.fleet && im === 'park') die(`the fleet is held by ${inForce.fleet} (park${inForce.move ? ', a move' : ', a pause'}), and a drain --move over it can't cover the goals that op parks (a move holds Upkeep only with the rest of the fleet): run fleet park --move (it ${inForce.move ? 'extends' : 'makes'} ${inForce.fleet} the move), or fleet resume first, then fleet drain --move`);
+  const inForceOps = new Set(holdableGoals().filter((g) => !isUpkeep(g) && g.hold?.fleet).map((g) => g.hold.fleet));
+  const oneOp = inForceOps.size <= 1 && (!inForceOps.size || inForceOps.has(inForce?.fleet));
+  const resumeFirst = `run fleet resume first${oneOp ? '' : ' (again until fleet status shows no fleet op in force: each run undoes the newest park and drain)'}, then fleet ${mode} --move`;
+  if (move && mode === 'drain' && inForce?.fleet && im === 'park') die(`the fleet is held by ${inForce.fleet} (park${inForce.move ? ', a move' : ', a pause'}), and a drain --move over it can't cover the goals that op parks (a move holds Upkeep only with the rest of the fleet): ${oneOp ? `run fleet park --move (it ${inForce.move ? 'extends' : 'makes'} ${inForce.fleet} the move), or ` : ''}${resumeFirst}`);
   // and any --move that would leave a goal held by another op off the move (it neither tightens it nor
   // marks it) holds nothing, so it is refused the same way: only goals holding themselves stay off it
   const stray = move ? holdableGoals().filter((g) => !isUpkeep(g) && g.hold?.fleet && g.hold.fleet !== op && !changes(g)) : [];
-  if (stray.length) { const ops = [...new Set(stray.map((g) => g.hold.fleet))]; die(`a ${mode} --move would leave ${stray.length} goal(s) held by ${ops.join(', ')} off the move (${stray.slice(0, 5).map((g) => g.id).join(', ')}${stray.length > 5 ? ', …' : ''}), and a move holds Upkeep only with the rest of the fleet: run fleet ${im ?? mode} --move${inForce?.fleet ? ` (it ${inForce.move ? 'extends' : 'makes'} ${inForce.fleet} the move)` : ''}, or fleet resume first, then fleet ${mode} --move`); }
+  // (the way out never names a command that would refuse too: with more than one op in force, only
+  // fleet resume does, which undoes the newest park and drain each time it runs)
+  if (stray.length) {
+    const ops = [...new Set(stray.map((g) => g.hold.fleet))];
+    die(`a ${mode} --move would leave ${stray.length} goal(s) held by ${ops.join(', ')} off the move (${stray.slice(0, 5).map((g) => g.id).join(', ')}${stray.length > 5 ? ', …' : ''}), and a move holds Upkeep only with the rest of the fleet: ${oneOp && im && im !== mode ? `run fleet ${im} --move (it ${inForce.move ? 'extends' : 'makes'} ${inForce.fleet} the move), or ` : ''}${resumeFirst}`);
+  }
   for (const g of holdableGoals()) {
     if (!changes(g)) continue;
     const cur = g.hold ?? { mode: 'run' };

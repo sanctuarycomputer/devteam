@@ -666,7 +666,7 @@ test('a --move over a pause makes the pause the move, Upkeep included', () => {
     const before = F.lines().length;
     const d = run(old, ['fleet', 'drain', '--move', '--owner']);
     assert.notEqual(d.status, 0);
-    assert.match(d.err, /a drain --move over it can't cover the goals that op parks .*run fleet park --move \(it makes f-\S+ the move\), or fleet resume first, then fleet drain --move/);
+    assert.match(d.err, /a drain --move over it can't cover the goals that op parks .*run fleet park --move \(it makes f-\S+ the move\), or run fleet resume first, then fleet drain --move/);
     assert.equal(F.lines().length, before, 'nothing written');
     const said = F.owner(['fleet', 'park', '--move']);
     assert.match(said, /^made the pause a move \(f-\S+\): 2 goal\(s\) set to park, Upkeep included/m);

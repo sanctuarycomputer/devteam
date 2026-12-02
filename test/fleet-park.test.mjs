@@ -323,3 +323,28 @@ test('a park move over a goal drained by hand reads parked, and the new machine 
     void run;
   } finally { F.done(); }
 });
+
+// Review 16 F1: drain --move, park --move over it, unpark (the drain is a pause again), then past the
+// first move's bound park --move: a move made over the pause an undo put back starts afresh, so it holds
+// Upkeep and fleet status reaches "ready to move"
+test('a park move over the drain an unpark put back starts afresh and reaches ready to move', () => {
+  const F = fleetFixture('chainended');
+  const { old, run, ok } = F;
+  const SUP = { DEVTEAM_ROLE: 'supervisor', DEVTEAM_UPKEEP_MOVE_STALE_HOURS: '0.004' }; // 14.4 seconds
+  try {
+    ok(old, ['prompt', 'supervisor'], SUP);
+    ok(old, ['goal', 'add', '--title', 'Alpha', '--owner'], { DEVTEAM_UPKEEP_MOVE_STALE_HOURS: '0.004' });
+    ok(old, ['fleet', 'drain', '--move'], SUP);
+    ok(old, ['fleet', 'park', '--move'], SUP);
+    ok(old, ['fleet', 'unpark'], SUP);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15000);
+    ok(old, ['fleet', 'park', '--move'], SUP);
+    assert.equal(json(ok(old, ['goal', 'show', 'upkeep', '--json'], SUP)).hold_view.mode, 'park', 'the new move holds Upkeep');
+    ok(old, ['handoff', '--supervisor'], SUP, '# Supervisor handoff\n\nWaiting on: nothing.\n');
+    F.land();
+    const st = json(ok(old, ['fleet', 'status', '--json'], SUP));
+    assert.deepEqual(st.blockers, []);
+    assert.equal(st.ready, true);
+    void run;
+  } finally { F.done(); }
+});
