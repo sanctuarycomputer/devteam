@@ -238,6 +238,16 @@ test('thread asks: the oldest open question in the pinned bottom, each answer a 
     await soon(`${seen('#tl-c-ready .tl-ready')} && !document.querySelector('#tl-card .qv-bar')`, 'the resolve side after the last answer');
     assert.equal(await p.ev(text('#tl-c-ready .cb-row > button')), 'Accept');
   });
+  await t.test('A8 a question arriving while the owner is on the resolve side leaves it there, with Back to the question', async () => {
+    // TP is open on its resolve side (A6); the supervisor asks again (Call 2: the bar stays, and shows Back)
+    const Q = fx.dt(['thread', 'ask', fx.TP, '--question', 'Tag it today?', '--choices', CH3('Yes', 'No', 'Monday'), '--recommendation', 'Yes', '--goal', fx.G, '--stake', '1', '--urgency', '1', '--off-subject', 'the thread settles it']).match(/q-\S+/)[0];
+    await soon(`${seen('#tl-c-bar [data-qa-back]')} && (DATA?.questions || []).some((q) => q.id === '${Q}')`, 'Back to the arriving question');
+    assert.equal(await p.ev(seen('#tl-c-ready .tl-ready')), true, 'still the resolve side');
+    assert.equal(await p.ev(seen(BAR(Q))), false, 'the question waits behind Back');
+    await tap(P, '#tl-c-bar [data-qa-back]');
+    await soon(seen(BAR(Q)), 'the arriving question in the bottom');
+    assert.equal(await p.ev(heading(Q)), 'Question 2 of 2');
+  });
   await t.test('A7 a thread with no ask is as before: the reply box and Resolve', async () => {
     await toFeed(P);
     await openThread(P, fx.To);

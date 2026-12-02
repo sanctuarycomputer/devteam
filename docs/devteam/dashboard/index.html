@@ -1553,6 +1553,8 @@ html.th-term #th-pane { flex: 1; min-height: 0; display: flex; flex-direction: c
 #tl-c-qa .qv-head > [data-qa-chat] { flex: none; margin: 0; }
 .tl-bar-h > [data-qa-back] { flex: none; display: inline-flex; align-items: center; gap: 4px; margin: 0; }
 .tl-bar-h > [data-qa-back][hidden] { display: none; }
+/* the resolve side drops an empty state line's row; with Back to a question in it, the row stays (Call 2) */
+.tl-bar.res > .tl-bar-h:has(> #tl-c-qaback:not([hidden])) { display: flex; }
 /* a You picked card: the artifact's .turn.picked (S16); the question above, in smaller muted type */
 .tl-turn.qa { align-self: flex-end; max-width: 92%; }
 .qa-picked { border: 1px solid var(--line-2); border-left: 2px solid var(--green); border-radius: 8px; padding: 6px 10px; background: var(--surface); font-size: 12.5px; }
