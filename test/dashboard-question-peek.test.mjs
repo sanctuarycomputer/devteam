@@ -85,7 +85,8 @@ test('an open question is answered from its side peek, with the Inbox card', { s
   await t.test('AC2: every kind the Inbox answers is the same card in the peek', async () => {
     const diff = await p.ev(`(() => {
       const base = DATA.questions.find((x) => x.id === ${J(Q.card)}), reasons = {};
-      const norm = (h) => { const d = document.createElement('div'); d.innerHTML = h; d.querySelector('.chip-next')?.remove(); return d.firstElementChild.innerHTML.replace(/\\b(id|name)="(e-)?p-/g, '$1="$2'); };
+      // (kit-715: Ask about this, the question's own thread, is the Inbox copy's alone, as the Next chip is)
+      const norm = (h) => { const d = document.createElement('div'); d.innerHTML = h; d.querySelector('.chip-next')?.remove(); d.querySelector('[data-qv-ask]')?.remove(); return d.firstElementChild.innerHTML.replace(/\\b(id|name)="(e-)?p-/g, '$1="$2'); };
       const kinds = Object.keys(KIND_ICON).filter((k) => k !== 'review');
       return { n: kinds.length, off: kinds.filter((kind) => { const q = { ...base, kind }; return norm(questionCard(q, DATA.ooda, reasons, 'peek')) !== norm(questionCard(q, DATA.ooda, reasons)); }) };
     })()`);
