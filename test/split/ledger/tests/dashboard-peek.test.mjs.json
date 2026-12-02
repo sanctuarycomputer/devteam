@@ -1,0 +1,7 @@
+{
+  "file": "test/dashboard-peek.test.mjs",
+  "ticket": "kit-1116-apps-port-kit-713",
+  "sha256": "1a0194b18c19bed431f94a62e2117ba95209dfe07cc5430c683a28f327d631b2",
+  "source_sha256": "cecd2a78ca3223c6e814eb69f72cf56dac27a13fa2e586029c37d0e9369405ae",
+  "note": "kit-1116: kit-713's hunk for this file (3f3d465a): no #answered-wrap to close."
+}
