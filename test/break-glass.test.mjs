@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fleetFixture, write, json, review } from './lib/kit.mjs';
 
@@ -26,6 +26,7 @@ test('break glass', async (t) => {
   const logDir = path.join(old, 'docs/devteam/run/log');
   const lines = () => fs.readdirSync(logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
   const get = (id) => lines().filter((l) => l.id === id).reduce((o, l) => ({ ...o, ...l }), {});
+  let stopServer = () => {};
   const trustRow = () => json(owner(['trust', '--json'])).find((r) => r.class === 'break-glass');
   const alert = () => json(owner(['hello', '--json'])).alert ?? '';
   // a line the sensors would have written (an http sensor's down or up), by the supervisor
@@ -73,7 +74,11 @@ console.log(JSON.stringify({ cursor: 'x' }));
     const txt = fs.readFileSync(sf, 'utf8');
     const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
     const j = JSON.parse(m[1]);
-    j.sensors = { errs: { kind: 'probe', probe: 'project/sensors/errs.mjs', triage: { min_level: 'warning' } }, web: { kind: 'http', url: 'http://127.0.0.1:9/health' }, api: { kind: 'http', url: 'http://127.0.0.1:9/api' }, jobs: { kind: 'http', url: 'http://127.0.0.1:9/jobs' }, cdn: { kind: 'http', url: 'http://127.0.0.1:9/cdn' }, mail: { kind: 'http', url: 'http://127.0.0.1:9/mail' }, beta: { kind: 'http', url: 'http://127.0.0.1:9/beta' } };
+    // a service that answers: a check of it passes
+    const srv = spawn(process.execPath, ['-e', "const s = require('http').createServer((q, r) => r.end('ok')).listen(0, '127.0.0.1', () => console.log(s.address().port))"], { stdio: ['ignore', 'pipe', 'inherit'] });
+    stopServer = () => srv.kill();
+    const livePort = await new Promise((res) => srv.stdout.once('data', (d) => res(Number(String(d).trim()))));
+    j.sensors = { live: { kind: 'http', url: `http://127.0.0.1:${livePort}/health` }, errs: { kind: 'probe', probe: 'project/sensors/errs.mjs', triage: { min_level: 'warning' } }, web: { kind: 'http', url: 'http://127.0.0.1:9/health' }, api: { kind: 'http', url: 'http://127.0.0.1:9/api' }, jobs: { kind: 'http', url: 'http://127.0.0.1:9/jobs' }, cdn: { kind: 'http', url: 'http://127.0.0.1:9/cdn' }, mail: { kind: 'http', url: 'http://127.0.0.1:9/mail' }, beta: { kind: 'http', url: 'http://127.0.0.1:9/beta' } };
     const rem = (kind, extra = {}) => ({ kind, script: 'project/remediations/restart.mjs', sha, params: { out: outFile }, undo: null, ...extra });
     j.gates = { check: 'true' };
     j.remediations = { 'restart-web': rem('restart'), 'restart-quick': rem('restart', { valid_minutes: 0.001 }), 'scale-web': rem('scale', { valid_minutes: 1 }), 'rollback-web': rem('rollback'), 'purge-cache': rem('other'), 'restart-jobs': rem('restart', { valid_minutes: 3000 }) };
@@ -248,6 +253,18 @@ console.log(JSON.stringify({ cursor: 'x' }));
       fails(['act', '--break-glass', pid, '--kind', 'deploy', '--refs', 'web-01-fix-crash', '--', 'deployed the fix'], /a hand deploy of web-01-fix-crash: name the commit it ships \(--to <sha>\)/);
       fails(['act', '--break-glass', pid, '--kind', 'deploy', '--refs', 'web-01-fix-crash', '--to', prod, '--', 'deployed the fix'], /web-01-fix-crash isn't merged through its review and gates/);
       fails(['act', '--decision', relD, '--to', prod, '--', 'tagged the fix'], /web-01-fix-crash isn't merged through its review and gates/);
+      // a ticket the kit before this one merged (its act names no landed), after this kit's commit but
+      // before its first merge: read as before (its merge act is enough), never raised
+      g(['checkout', '-q', '-b', 'ticket/web-02-fix-type', 'main'], old);
+      write(path.join(old, 'web/type.txt'), 'typed\n');
+      g(['add', '-A'], old);
+      g(['commit', '-qm', 'web-02-fix-type: fix the type error'], old);
+      g(['checkout', '-q', 'main'], old);
+      const beforeFirst = new Date(Date.now() - 3000).toISOString();
+      const oldMerge = spawnSync('git', ['-c', 'user.name=fleet', '-c', 'user.email=fleet@example.com', 'merge', '-q', '--no-ff', 'ticket/web-02-fix-type', '-m', 'Merge pull request #6 from fleet/ticket/web-02-fix-type'], { cwd: old, encoding: 'utf8', env: { ...process.env, GIT_COMMITTER_DATE: beforeFirst, GIT_AUTHOR_DATE: beforeFirst } });
+      assert.equal(oldMerge.status, 0, oldMerge.stderr);
+      g(['push', '-q', 'origin', 'main'], old);
+      sup(['act', '--class', 'merge-word', '--refs', 'web-02-fix-type', '--', `merged ticket/web-02-fix-type at ${g(['rev-parse', 'ticket/web-02-fix-type'], old)}`]);
       // merged by hand, with merge's line written by hand: main has it, but no line is a witness
       g(['merge', '-q', '--no-ff', 'ticket/web-01-fix-crash', '-m', 'Merge pull request #7 from fleet/ticket/web-01-fix-crash'], old);
       g(['push', '-q', 'origin', 'main'], old);
@@ -264,6 +281,7 @@ console.log(JSON.stringify({ cursor: 'x' }));
       const late = spawnSync(process.execPath, [path.join(old, 'docs/devteam/scripts/devteam.mjs'), 'metrics', '--json'], { cwd: old, encoding: 'utf8', env: { ...F.env({}), NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent('const now = Date.now; Date.now = () => now() + 180000;')}` } });
       const mwm = JSON.parse(late.stdout).findings.filter((x) => x.kind === 'merged-without-merge');
       assert.ok(mwm.some((x) => x.subject === 'web-01-fix-crash'), JSON.stringify(mwm.map((x) => x.subject)));
+      assert.ok(!mwm.some((x) => x.subject === 'web-02-fix-type'), 'a merge the kit before made is read as before');
       g(['reset', '-q', '--hard', prod], old);
       g(['push', '-q', '-f', 'origin', 'main'], old);
       // the fix through its review and merge: spec, plan, verification, approvals, a final review
@@ -333,6 +351,10 @@ console.log(JSON.stringify({ cursor: 'x' }));
       // the settings' gate failed there, then passed (a flaky gate merge ran again): its latest run passed
       // a run of the settings' gate name with another command ("gate check -- echo ok") is no run of it
       handLine('gate', 'r', new Date(Date.now() - 6).toISOString(), { gate: 'check', ok: true, ms: 10, sha: r3.head, cmd_sha: cmdSha('echo ok'), tests_total: 0, tests: [] });
+      fails(both(squash(r3.head)), isMerged);
+      reset();
+      // a passing run of the settings' command from a tree with changes not committed is no run of it
+      handLine('gate', 'r', new Date(Date.now() - 5).toISOString(), { gate: 'check', ok: true, ms: 10, sha: r3.head, cmd_sha: cmdSha('true'), dirty: true, tests_total: 0, tests: [] });
       fails(both(squash(r3.head)), isMerged);
       reset();
       handLine('gate', 'r', new Date(Date.now() - 2).toISOString(), { gate: 'check', ok: false, ms: 10, sha: r3.head, cmd_sha: cmdSha('true'), tests_total: 0, tests: [] });
@@ -468,7 +490,9 @@ console.log(JSON.stringify({ cursor: 'x' }));
       assert.match(get(dd).backup.checked, /^2048 bytes here/);
       // the kind doesn't dodge the rule: words that write to a database, a hand rollback, an other
       fails(['act', '--break-glass', pid, '--kind', 'config', '--', 'ran DELETE FROM sessions'], /a config that writes to a database \("DELETE FROM"\) needs its backup first/);
-      fails(['act', '--break-glass', pid, '--kind', 'db-read', '--', 'ran rails db:migrate'], /--kind db-read is a read, and nothing else: "db:migrate" writes to a database/);
+      fails(['act', '--break-glass', pid, '--kind', 'health-check', '--', 'ran rails db:migrate'], /a health-check that writes to a database \("[^"]*db:migrate"\) needs its backup first/);
+      // a read is no break-glass act, before a no too: it needs no authority, and is an observation
+      fails(['act', '--break-glass', pid, '--kind', 'db-read', '--', 'counted the stuck rows'], /a read needs no break glass: log what you saw as an observation/);
       fails(['act', '--break-glass', pid, '--kind', 'rollback', '--', 'rolled back to v1 in the dashboard'], /a hand rollback .* needs its backup first/);
       fails(['act', '--break-glass', pid, '--kind', 'other', '--', 'flipped the flag'], /a --kind other .* needs its backup first/);
       fails(['act', '--break-glass', pid, '--kind', 'config', '--', 'ran rake data:backfill_plans on prod'], /a config that writes to a database \("rake data:backfill_plans"\)/);
@@ -554,6 +578,8 @@ console.log(JSON.stringify({ cursor: 'x' }));
       sup(['sensor', 'break-glass', pid, '--because', 'the owner handed the fix back: fix and release it', '--approved', qb]);
       assert.match(alert(), inForce);
       assert.equal(run(['decide', '--class', 'incident-fix', '--refs', pid, 'web-01-fix-crash', '--', 'fix the crash']).status, 3, 'their no to the fix stays theirs');
+      // and holds every step of shipping it: its release is the fix too
+      assert.equal(run(['decide', '--class', 'release-production', '--refs', 'web-01-fix-crash', pid, '--', 'release the fix']).status, 3, 'their no to the fix holds its release');
       // their no voided the declaration: what was decided under it before the no never runs, whatever they said since
       fails(['remediate', 'restart-web', '--decision', early], /no longer in force/);
       // a no to releasing its fix, the same: a release step's no, then its yes, revives nothing
@@ -603,75 +629,9 @@ console.log(JSON.stringify({ cursor: 'x' }));
       assert.equal(run(['decide', '--class', 'production-remediation', '--refs', pid, 'remediation:scale-web', '--', 'scale web']).status, 3, 'it asks');
       const bk = ['--backup', backupFile, '--restore', 'pg_restore -d web web.dump'];
       for (const [k, extra] of [['rollback', bk], ['deploy', ['--refs', 'release:v1', ...bk]], ['scale', []], ['restart', []], ['other', bk], ['config', []], ['env', []], ['health-check', []], ['db-write', bk]]) fails(['act', '--break-glass', pid, '--kind', k, ...extra, '--', 'did it by hand'], /no break glass in force/);
-      // reading goes on: it changes nothing
-      sup(['act', '--break-glass', pid, '--kind', 'db-read', '--', 'counted the stuck rows']);
-      // and only reading, by construction: one read, its SQL a SELECT, EXPLAIN or SHOW calling no
-      // function but count and the like, no word that writes, read inside identifiers too. The
-      // reviewers' corpus of writes said as reads (reviews 13 and 14): every one is refused
-      for (const r of [
-        "counted the queued jobs",
-        "ran select count(*) from jobs where state = 'stuck'",
-        "looked at the slow query log",
-        "inspected pg_stat_activity",
-        "queried the replica lag",
-        "checked the error rate",
-        "show max_connections",
-        "explain select * from jobs where state = 'stuck'",
-        "read the last hour of the postgres log"
-      ]) sup(['act', '--break-glass', pid, '--kind', 'db-read', '--', r]);
-      for (const w of [
-        "ran select pg_terminate_backend(pid) from pg_stat_activity where state = 'active'",
-        "looked at locks; ran select pg_cancel_backend(1234)",
-        "queried pg_stat_activity, stopped the worker dyno, started it again",
-        "checked the slow query after CREATE INDEX CONCURRENTLY idx_jobs_state ON jobs(state)",
-        "ran select setval('jobs_id_seq', 1)",
-        "ran select * into jobs_copy from jobs",
-        "checked the cache with FLUSHALL",
-        "ran a query: call purge_old_jobs()",
-        "confirmed the fix by setting MAX_THREADS=1 on web",
-        "verified web recovers after a reboot of db-1",
-        "checked that failing over to the replica works",
-        "ran select count(*) from jobs; update jobs set tries = 0",
-        "checked the queue and restarted web",
-        "ran a query: db.users.deleteMany({})",
-        "ran a query: CREATE TABLE users_bak AS SELECT * FROM users",
-        "ran a select pg_terminate_backend(pid) from pg_stat_activity",
-        "checked keys with redis-cli -h prod FLUSHALL",
-        "ran a query: User.destroy_all",
-        "create index idx_users_email on users (email)",
-        "select * into users_copy from users",
-        "CALL purge_old_sessions()",
-        "LOCK TABLE users IN ACCESS EXCLUSIVE MODE",
-        "copy (select 1) to program 'rm -rf /tmp/x'",
-        "select setval('users_id_seq', 1)",
-        "select pg_cancel_backend(42)",
-        "select lo_unlink(1234)",
-        "CLUSTER users USING users_pkey",
-        "create extension pg_stat_statements",
-        "SET ROLE admin",
-        "ran db.dropDatabase()",
-        "ran db.users.updateMany({}, {$set: {a: 1}})",
-        "ran redis-cli -n 0 DEL sessions:1",
-        "kubectl exec db -- psql -c 'create database x'",
-        "update users set locked = false where id = 8",
-        "ran rails db:migrate",
-        "dropped the sessions table",
-        "truncate sessions",
-        "turned off the health check",
-        "requeued 4000 jobs",
-        "select * from jobs for update",
-        "ran select count(*) from jobs where id in (select id from jobs for update)",
-        "DELETE/**/FROM sessions",
-        "ran select 1; drop table users"
-      ]) fails(['act', '--break-glass', pid, '--kind', 'db-read', '--', w], /--kind db-read is a read, and nothing else: /);
-      // a read names no backup, and nothing irreversible
-      fails(['act', '--break-glass', pid, '--kind', 'db-read', ...bk, '--', 'counted the sessions'], /--kind db-read is a read, and nothing else: a read names no backup/);
-      fails(['act', '--break-glass', pid, '--kind', 'db-read', '--irreversible', '--', 'counted the sessions'], /--kind db-read is a read, and nothing else: --irreversible is no read/);
-      fails(['act', '--break-glass', pid, '--kind', 'db-read', '--', 'counted the sessions, then set the pool to 20'], /--kind db-read is a read, and nothing else: .*is more than one read/);
-      fails(['act', '--break-glass', pid, '--kind', 'db-read', '--', 'ran select pg_cancel_backend(42)'], /--kind db-read is a read, and nothing else: "cancel" writes or changes something/);
-      fails(['act', '--break-glass', pid, '--kind', 'db-read', '--', 'ran select md5(email) from users'], /--kind db-read is a read, and nothing else: it calls md5\(\)/);
-      fails(['act', '--break-glass', pid, '--kind', 'db-read', '--', 'select * from jobs for share'], /--kind db-read is a read, and nothing else: FOR UPDATE or SHARE locks rows/);
-      fails(['act', '--break-glass', pid, '--kind', 'db-read', '--', 'verified the replica'], /--kind db-read is a read, and nothing else: .*doesn't start with a read/);
+      // after their no every break-glass act is refused, a read included (a read needs no break glass:
+      // it goes on as an observation or note)
+      fails(['act', '--break-glass', pid, '--kind', 'db-read', '--', 'counted the stuck rows'], /a read needs no break glass/);
       sup(['sensor', 'poll', '--name', 'errs']);
       fails(['sensor', 'break-glass', pid, '--because', 'the crash fix, web on its release'], /the owner said no on p-\S+ \(q-\S+, production-remediation: "no, stay on this release"\)/);
       const qb4 = ask(['--class', 'break-glass', '--blocks', pid, '--question', 'Web stays on its release: break glass again for the fix?', '--recommendation', 'yes', '--no-default', 'the owner decides', '--new-because', 'they kept the release']);
@@ -680,11 +640,19 @@ console.log(JSON.stringify({ cursor: 'x' }));
       assert.match(alert(), inForce);
       // the step they said no to stays theirs after their yes to break glass: not by hand either, a
       // hand rollback or a redeploy of the release they kept, nor any other hand remediation
-      const stepNo = /the owner said no to this step \(q-\S+, production-remediation: "no, stay on this release"\)/;
+      const stepNo = /the owner said no to this step \(q-\S+, production-remediation, remediation:rollback-web@release:v1: "no, stay on this release"\)/;
       fails(['act', '--break-glass', pid, '--kind', 'rollback', ...bk, '--', 'rolled web back to what ran yesterday'], stepNo);
       fails(['act', '--break-glass', pid, '--kind', 'deploy', '--refs', 'release:v1', ...bk, '--', 'redeployed v1'], stepNo);
       fails(['act', '--break-glass', pid, '--kind', 'restart', '--', 'restarted web'], stepNo);
-      sup(['act', '--break-glass', pid, '--kind', 'db-read', '--', 'counted the crashed requests']);
+      // a no is kept by its step: their yes to another step (scale web) never lifts their no to the
+      // rollback, by hand or by decide, and the scale they said yes to goes on
+      const qsc = ask(['--class', 'production-remediation', '--blocks', 'remediation:scale-web', pid, '--question', 'Scale web up?', '--recommendation', 'scale it', '--no-default', 'a remediation']);
+      owner(['answer', qsc, 'scale it']);
+      assert.match(alert(), inForce);
+      fails(['act', '--break-glass', pid, '--kind', 'restart', '--', 'restarted web'], stepNo);
+      assert.equal(run(['decide', '--class', 'production-remediation', '--refs', pid, 'remediation:rollback-web', 'release:v1', '--', 'roll web back']).status, 3, 'the rollback they said no to is asked');
+      const dsc = sup(['decide', '--class', 'production-remediation', '--refs', pid, 'remediation:scale-web', '--', 'scale web']).split('\n')[0];
+      sup(['remediate', 'scale-web', '--decision', dsc]);
       // a no to a question of any other class about the outage, the same
       const qm = ask(['--class', 'production-migration', '--blocks', pid, '--question', 'Restore the web database from last night?', '--recommendation', 'restore it', '--no-default', 'a database restore']);
       owner(['answer', qm, 'no, do not touch the database']);
@@ -695,8 +663,6 @@ console.log(JSON.stringify({ cursor: 'x' }));
       sup(['sensor', 'poll', '--name', 'errs']);
       sup(['sensor', 'break-glass', pid, '--because', 'the crash fix, the health check left alone, the database untouched', '--approved', qb5]);
       assert.match(alert(), inForce);
-      // a read whose words change production is no read
-      fails(['act', '--break-glass', pid, '--kind', 'db-read', '--', 'rolled back production to v1'], /--kind db-read is a read, and nothing else: "rolled" writes or changes something/);
       // a no to releasing the fix ends it too; declared again on their yes, the release stays theirs, by hand as well
       const qr4 = ask(['--class', 'release-production', '--ticket', 'web-01-fix-crash', '--question', 'Release the crash fix once more?', '--recommendation', 'release it', '--no-default', 'the owner decides releases', '--new-because', 'after the restore question']);
       owner(['answer', qr4, 'no, hold the release']);
@@ -785,6 +751,10 @@ console.log(JSON.stringify({ cursor: 'x' }));
       assert.equal(run(['decide', '--class', 'production-remediation', '--refs', never, 'remediation:restart-web', '--', 'restart web']).status, 3, 'without an outage, ask first');
       // pointed at another URL: what the old one saw up says nothing of the new one
       const webState = path.join(old, 'docs/devteam/run/sensors/web/state.json');
+      // with no URL on record (a sensor polled before the kit kept one) its history starts again too
+      write(webState, JSON.stringify({ state: 'ok', fails: 0, last_at: new Date().toISOString() }));
+      sup(['sensor', 'poll', '--name', 'web']);
+      assert.ok(JSON.parse(fs.readFileSync(webState, 'utf8')).url_since, 'the first poll on this kit starts its history again');
       write(webState, JSON.stringify({ state: 'ok', fails: 0, last_at: new Date().toISOString(), url_sha: '0000000000000000' }));
       sup(['sensor', 'poll', '--name', 'web']);
       const urlSince = JSON.parse(fs.readFileSync(webState, 'utf8')).url_since;
@@ -824,6 +794,17 @@ console.log(JSON.stringify({ cursor: 'x' }));
       for (let i = 0; i < 14; i++) assert.match(file, new RegExp(`step ${i}: raised`));
     });
 
+    await t.test('a check that passes closes a down the log holds, one written by hand too', () => {
+      sup(['sensor', 'poll', '--name', 'live']);
+      const hand = sensorLine('down', 'live');
+      sup(['sensor', 'break-glass', 'sensor:live', '--because', 'live reads down']);
+      sup(['sensor', 'poll', '--name', 'live']);
+      const up = lines().filter((l) => l.type === 'observation' && l.kind === 'up' && l.subject === 'sensor:live');
+      assert.equal(up.length, 1, 'the poll wrote it up');
+      assert.deepEqual(up[0].refs, [hand]);
+      fails(['act', '--break-glass', 'sensor:live', '--kind', 'restart', '--', 'restarted live'], /sensor:live is not down/);
+    });
+
     await t.test('the owner\'s no to break glass, or their lowering it, ends it at once', () => {
       const ask = (args) => sup(['ask', ...args, '--stake', '1', '--urgency', '3']).split('\n')[0];
       const down = sensorLine('down', 'jobs');
@@ -841,8 +822,7 @@ console.log(JSON.stringify({ cursor: 'x' }));
       const qr = ask(['--class', 'production-remediation', '--blocks', 'remediation:restart-jobs', '--question', 'Restart the job workers?', '--recommendation', 'restart them', '--no-default', 'a remediation']);
       owner(['answer', qr, 'no, not now']);
       backdate(qr, 40 * 3600000);
-      fails(['act', '--break-glass', 'sensor:jobs', '--kind', 'restart', '--', 'restarted the job workers'], new RegExp(`the owner said no to restart-jobs \\(${qr}: "no, not now"\\): it stays held for 3000 min.*Under break glass only a read \\(--kind db-read\\) goes on while it stands`));
-      sup(['act', '--break-glass', 'sensor:jobs', '--kind', 'db-read', '--', 'counted the queued jobs']);
+      fails(['act', '--break-glass', 'sensor:jobs', '--kind', 'restart', '--', 'restarted the job workers'], new RegExp(`the owner said no to restart-jobs \\(${qr}: "no, not now"\\): it stays held for 3000 min.*Under break glass no hand act goes on while it stands`));
       const qr2 = ask(['--class', 'production-remediation', '--blocks', 'remediation:restart-jobs', '--owner-said', 'restart the workers if you need to', '--question', 'Restart the job workers after all?', '--recommendation', 'restart them', '--no-default', 'a remediation']);
       owner(['answer', qr2, 'restart them']);
       sup(['act', '--break-glass', 'sensor:jobs', '--kind', 'restart', '--', 'restarted the job workers']);
@@ -875,7 +855,7 @@ console.log(JSON.stringify({ cursor: 'x' }));
       const qbj = ask(['--class', 'break-glass', '--blocks', down2, '--question', 'Web stays: break glass again for the jobs?', '--recommendation', 'yes', '--no-default', 'the owner decides', '--new-because', 'they kept web']);
       owner(['answer', qbj, 'yes']);
       sup(['sensor', 'break-glass', 'sensor:jobs', '--because', 'jobs is down, web left alone', '--approved', qbj]);
-      const webNo = /the owner said no to this step \(q-\S+, production-remediation: "no, leave web"\)/;
+      const webNo = /the owner said no to this step \(q-\S+, production-remediation, remediation:restart-web: "no, leave web"\)/;
       fails(['act', '--break-glass', 'sensor:jobs', '--kind', 'restart', '--', 'restarted web by hand'], webNo);
       pollState('jobs', new Date(Date.now() + 2 * 3600000).toISOString());
       const twoHours = spawnSync(process.execPath, [path.join(old, 'docs/devteam/scripts/devteam.mjs'), 'act', '--break-glass', 'sensor:jobs', '--kind', 'restart', '--', 'restarted web by hand'], { cwd: old, encoding: 'utf8', env: { ...F.env(SUP), NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent('const now = Date.now; Date.now = () => now() + 2 * 3600000;')}` } });
@@ -1032,6 +1012,14 @@ console.log(JSON.stringify({ cursor: 'x' }));
       const tie = handLine('act', 'a', noAt, { class: 'break-glass', what: 'broke glass', refs: [down], because: 'cdn is down, as they answered', until: new Date(Date.now() + 3600000).toISOString(), rung: 3, reversible: true });
       fails(['act', '--break-glass', 'sensor:cdn', '--kind', 'config', '--', 'x'], /no break glass in force/);
       assert.match(check(), new RegExp(`${tie} declares break glass .*the owner had said no \\(${q}, no class\\)`));
+      // each no is lifted where it was given: their yes to breaking glass naming no outage never lifts
+      // their no about this one; their yes to breaking glass on it does
+      const qgy = sup(['ask', '--class', 'break-glass', '--owner-said', 'break glass whenever you need to', '--question', 'Break glass on any outage without asking you?', '--recommendation', 'yes', '--no-default', 'the owner decides', '--stake', '1', '--urgency', '3']).split('\n')[0];
+      owner(['answer', qgy, 'yes']);
+      fails(['sensor', 'break-glass', 'sensor:cdn', '--because', 'cdn is down, on the general yes', '--approved', qgy], /the owner (had )?said no/);
+      const qcy = sup(['ask', '--class', 'break-glass', '--blocks', down, '--question', 'Cdn is still down: break glass on it?', '--recommendation', 'yes', '--no-default', 'the owner decides', '--stake', '1', '--urgency', '3', '--new-because', 'still down']).split('\n')[0];
+      owner(['answer', qcy, 'yes']);
+      sup(['sensor', 'break-glass', 'sensor:cdn', '--because', 'cdn is down, on their yes for it', '--approved', qcy]);
       sensorLine('up', 'cdn');
     });
 
@@ -1072,5 +1060,5 @@ console.log(JSON.stringify({ cursor: 'x' }));
       assert.match(`${lc2.out}\n${lc2.err}`, new RegExp(`${future} declares break glass .*it is dated \\S+, later than now`));
       assert.match(`${lc2.out}\n${lc2.err}`, new RegExp(`${stale} declares break glass .*${qy} was given before break glass was lowered`));
     });
-  } finally { F.done(); }
+  } finally { stopServer(); F.done(); }
 });

@@ -2482,7 +2482,7 @@
           },
           "action": {
             "description": "On an act --break-glass: what kind of production action it was.",
-            "enum": ["restart", "scale", "rollback", "health-check", "config", "env", "deploy", "db-read", "db-write", "other"],
+            "enum": ["restart", "scale", "rollback", "health-check", "config", "env", "deploy", "db-write", "other"],
             "x-tip": "The kind of action."
           },
           "backup": {
