@@ -551,14 +551,31 @@ test('a preview\'s Start and Stop', { ...CHROME, timeout: 300000 }, async (t) =>
   // refused: the error beside the buttons, the page's only element with that id, kept through polls
   // a press within a second of its coming up is refused with its words (kit-145); once it has settled, the same press goes
   const live = `(() => { const b = document.querySelector('${start}'); return !!b && performance.now() - avStep.press.last <= 250 && [...avStep.press.seen.values()].some((r) => r.el === b && avStep.settled(r)); })()`;
+  // kit-1127: a frame more than 250 ms after the guard's last sample starts every control's second again
+  // (avStep.sample), so a runner that stalls one between the test's "live" read and its press gets the press refused,
+  // as kit-145 means it to be. The two presses that must go through count the guard's stops and its stalled samples
+  // (each wrapper calls the page's own), read in the same evaluation as "live", and press again only when the press
+  // was refused with a stall after that read: a refusal with none, or a press neither taken nor refused, fails.
+  await p.ev('(() => { window.__held = 0; window.__stalls = 0; const s = avStep.stop, m = avStep.sample; avStep.stop = (e) => { window.__held++; s(e); }; avStep.sample = () => { if (performance.now() - avStep.press.last > 250) window.__stalls++; m(); }; return true; })()');
+  const liveNow = `(${live} && [window.__starts ?? 0, window.__held, window.__stalls])`;
+  const pressStart = async (what) => {
+    for (let k = 0; k < 6; k++) {
+      const [n, h, st] = await soon(liveNow, what);
+      await p.click(start);
+      await soon(`(window.__starts ?? 0) > ${n} || window.__held > ${h}`, `${what}: the press taken or refused`);
+      if (await p.ev(`(window.__starts ?? 0) > ${n}`)) return;
+      assert.ok(await p.ev(`window.__stalls > ${st}`), `${what}: the guard refused a press settled when read, with no stalled frame after the read`);
+      t.diagnostic(`${what}: a frame stalled between the read and the press, and the guard refused it: pressed again`);
+    }
+    assert.fail(`${what}: six presses, each settled when read, each refused after a stalled frame`);
+  };
   assert.equal(await p.ev('window.__starts ?? 0'), 0, 'nothing sent yet');
   // (begun again as the press's own move arrives, so a slow box can't let the second go by in between)
   await p.ev(`(window.addEventListener('mousemove', () => avStep.press.seen.clear(), { capture: true, once: true }), true)`);
   await p.click(start);
   await soon(`document.getElementById('av-held')?.textContent === 'That moved just now. Press again in a second.' && !document.getElementById('av-held').hidden`, 'the press refused, with its words');
   assert.equal(await p.ev('window.__starts ?? 0'), 0, 'refused: nothing sent');
-  await soon(live, 'Start is live');
-  await p.click(start);
+  await pressStart('Start is live');
   await soon(`document.getElementById('e-preview-${name}')?.textContent === 'Not saved: no'`, 'the refusal in the bar');
   assert.deepEqual(await p.ev(`[document.querySelectorAll('[id="e-preview-${name}"]').length, !!document.getElementById('e-preview-${name}').closest('.av-bar'), !!document.getElementById('e-preview-${name}').closest('#av-run')]`), [1, true, false]);
   await polls(p, soon);
@@ -572,8 +589,7 @@ test('a preview\'s Start and Stop', { ...CHROME, timeout: 300000 }, async (t) =>
   assert.deepEqual(await p.ev(`[document.querySelectorAll('[id="e-preview-${name}"]').length, document.getElementById('e-preview-${name}').textContent]`), [1, ''], 'its error span empty on the new opening');
   // taken: once the preview reads live, Stop alone, within two polls, the viewer still open
   await p.ev('window.__start = 200');
-  await soon(live, 'Start is live again');
-  await p.click(start);
+  await pressStart('Start is live again');
   await soon('window.__starts === 2', 'the second Start sent');
   await p.ev(`window.__fx.previews.find((x) => x.name === ${JSON.stringify(name)}).up = true`);
   await polls(p, soon);
