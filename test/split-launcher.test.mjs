@@ -12,7 +12,7 @@
 // hub port and every other DEVTEAM_* unset. CI runs it.
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -647,4 +647,158 @@ test('L5c: the cli.mjs main\'s launcher started never re-runs the launcher, wher
     assert.deepEqual(r.trace, [`${S(WT, 'devteam.mjs')} -`, `${S(PROJ)} ${S(PROJ)}`], 'the launcher, then main\'s cli.mjs, and nothing after');
     assert.equal(r.status, 0, r.err);
   } finally { unpin(PROJ); }
+});
+
+// ---- the hand-over under the launcher (kit-1124): kitHandOver as the tree has it, judged in a process main's
+// launcher started for `dashboard`. The install's cli.mjs is a harness: it takes the tree's kitHandOver out of
+// lib/hub/image.mjs (findDecl, the split's own reading), runs it with mainRoot = PROJ, and writes what it says.
+// A stand-in tmux (first on PATH) answers display-message with the pid the test gave it, and respawn-pane by
+// hanging that pid up and starting the pane's command again; every call is noted. Never the box's tmux.
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(f, what, ms = 60000) { const end = Date.now() + ms; for (;;) { const v = await f(); if (v) return v; if (Date.now() > end) throw new Error(`timed out waiting for ${what}`); await sleep(100); } }
+const TMUXBIN = path.join(tmp, 'tmuxbin');
+fs.mkdirSync(TMUXBIN);
+fs.writeFileSync(path.join(TMUXBIN, 'tmux'), `#!/usr/bin/env node
+const fs = require('fs'), path = require('path'), { spawn } = require('child_process');
+const dir = process.env.L_TMUX_DIR, a = process.argv.slice(2);
+if (!dir) { process.stderr.write('no server running\\n'); process.exit(1); }
+fs.appendFileSync(path.join(dir, 'calls'), JSON.stringify(a) + '\\n');
+const pidFile = path.join(dir, 'pane.pid');
+const end = Date.now() + 5000;
+const pid = () => { for (;;) { try { const t = fs.readFileSync(pidFile, 'utf8').trim(); if (t) return Number(t); } catch {} if (Date.now() > end) return 0; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50); } };
+if (a[0] === 'display-message' && a.includes('#{pane_pid}')) { process.stdout.write(pid() + '\\n'); process.exit(0); }
+if (a[0] === 'respawn-pane' && a.includes('-k')) {
+  const old = pid();
+  try { process.kill(old, 'SIGHUP'); } catch {}
+  const c = JSON.parse(fs.readFileSync(path.join(dir, 'pane.json'), 'utf8'));
+  const p = spawn(c.argv[0], c.argv.slice(1), { cwd: c.cwd, env: c.env, detached: true, stdio: 'ignore' });
+  fs.writeFileSync(pidFile, String(p.pid));
+  fs.appendFileSync(path.join(dir, 'panes'), p.pid + '\\n');
+  p.unref();
+  process.exit(0);
+}
+process.stderr.write('no server running\\n');
+process.exit(1);
+`, { mode: 0o755 });
+const OVERLAY_LIB = path.join(root, 'test', 'split', 'lib', 'overlay.mjs');
+const HARNESS = `#!/usr/bin/env node
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+const { findDecl } = await import(pathToFileURL(process.env.L_HO_OVERLAY).href);
+const d = findDecl(fs.readFileSync(process.env.L_HO_IMAGE, 'utf8'), 'kitHandOver');
+const kitHandOver = new Function('execFileSync', 'fs', 'path', 'mainRoot', d.text.replace(/^export /, '') + '\\nreturn kitHandOver;')(execFileSync, fs, path, process.env.L_HO_MAIN);
+fs.writeFileSync(process.env.L_HO_OUT, JSON.stringify({ argv: process.argv.slice(2), said: kitHandOver() }));
+`;
+// main pins 1.0.0, its verified install current, the install's cli.mjs the harness
+async function withHarness(f) {
+  try {
+    pin(PROJ, '1.0.0');
+    const cliFile = install(PROJ, '1.0.0');
+    current(PROJ, folderOf('1.0.0'));
+    fs.writeFileSync(cliFile, HARNESS);
+    return await f();
+  } finally { unpin(PROJ); }
+}
+let ho = 0;
+// the env a hand-over case runs in; out: the harness's answer
+function hoEnv(extra = {}) {
+  const out = path.join(tmp, `handover-${++ho}.json`);
+  const dir = path.join(tmp, `tmux-${ho}`);
+  fs.mkdirSync(dir);
+  const env = { PATH: `${TMUXBIN}${path.delimiter}${NOBIN}${path.delimiter}${process.env.PATH}`, HOME, DEVTEAM_HUB_PORT: String(hubPort), L_TMUX_DIR: dir, L_HO_OVERLAY: OVERLAY_LIB, L_HO_IMAGE: path.join(TREE, SCRIPTS, 'lib', 'hub', 'image.mjs'), L_HO_MAIN: PROJ, L_HO_OUT: out, ...extra };
+  const said = () => { try { return JSON.parse(fs.readFileSync(out, 'utf8')); } catch { return null; } };
+  const calls = () => { try { return fs.readFileSync(path.join(dir, 'calls'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
+  return { env, dir, said, calls };
+}
+// a process's exit status, or null (and the process killed) past ms
+const exited = (p, ms = 30000) => new Promise((resolve) => { if (p.exitCode !== null || p.signalCode !== null) return resolve(p.exitCode); const k = setTimeout(() => { try { p.kill('SIGKILL'); } catch {} resolve(null); }, ms); p.on('exit', (c) => { clearTimeout(k); resolve(c); }); });
+const PANE = { TMUX: '/nonexistent/kit-1124,1,0', TMUX_PANE: '%42' };
+
+test('L6a: the box\'s loop around main\'s launcher: the dashboard the launcher runs exits to hand over (kitHandOver judges the launcher\'s parent)', { skip, timeout: 60000 }, async () => {
+  await withHarness(() => {
+    const h = hoEnv();
+    const stop = path.join(h.dir, 'stop');
+    const r = spawnSync('sh', ['-c', `while [ ! -e '${stop}' ]; do '${process.execPath}' '${launcher(PROJ)}' dashboard --port 1; touch '${stop}'; done`], { cwd: PROJ, env: h.env, encoding: 'utf8', timeout: 30000 });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(h.said(), { argv: ['dashboard', '--port', '1'], said: { how: 'exit' } }, 'under the loop: exit, for the loop to start the launcher again');
+  });
+});
+
+test('L6b: main\'s launcher as its own tmux pane\'s process: the dashboard it runs respawns that pane', { skip, timeout: 60000 }, async () => {
+  await withHarness(async () => {
+    const h = hoEnv(PANE);
+    const p = spawn(process.execPath, [launcher(PROJ), 'dashboard'], { cwd: PROJ, env: h.env, stdio: 'ignore' });
+    fs.writeFileSync(path.join(h.dir, 'pane.pid'), String(p.pid));
+    assert.equal(await exited(p), 0);
+    assert.deepEqual(h.said()?.said, { how: 'respawn', pane: '%42' }, 'the pane whose process is the launcher is respawned');
+    assert.ok(h.calls().some((c) => c[0] === 'display-message' && c.includes('%42')), 'it asked the stand-in tmux for the pane\'s pid');
+  });
+});
+
+test('L6c: a shell running main\'s launcher as a tmux pane\'s process (sh -c \'… dashboard; …\'): the dashboard respawns that pane', { skip, timeout: 60000 }, async () => {
+  await withHarness(async () => {
+    const h = hoEnv(PANE);
+    const p = spawn('sh', ['-c', `'${process.execPath}' '${launcher(PROJ)}' dashboard; true`], { cwd: PROJ, env: h.env, stdio: 'ignore' });
+    fs.writeFileSync(path.join(h.dir, 'pane.pid'), String(p.pid));
+    assert.equal(await exited(p), 0);
+    assert.deepEqual(h.said()?.said, { how: 'respawn', pane: '%42' }, 'the pane whose process is the shell running the launcher is respawned');
+  });
+});
+
+test('L6d: main\'s launcher with neither a loop nor its own pane around it: the dashboard stays, saying the launcher runs it; a pane whose process is another is never respawned', { skip, timeout: 60000 }, async () => {
+  await withHarness(async () => {
+    for (const extra of [{}, PANE]) {
+      const h = hoEnv(extra);
+      // a pane whose process is this test, not the launcher
+      fs.writeFileSync(path.join(h.dir, 'pane.pid'), String(process.pid));
+      const r = spawnSync(process.execPath, [launcher(PROJ), 'dashboard'], { cwd: PROJ, env: h.env, encoding: 'utf8', timeout: 30000 });
+      assert.equal(r.status, 0, r.stderr);
+      assert.deepEqual(h.said()?.said, { how: 'stay', why: "main's launcher runs it, and no while loop runs the launcher and the launcher is not its own tmux pane" }, `${extra.TMUX ? 'in another\'s pane' : 'no pane'}: stay, naming the launcher`);
+      assert.ok(!h.calls().some((c) => c[0] === 'respawn-pane'), 'no pane respawned');
+    }
+  });
+});
+
+test('L6e: a dashboard not started by main\'s launcher is judged as before: under a loop it exits; started by another file it stays with today\'s words', { skip, timeout: 60000 }, async () => {
+  await withHarness(() => {
+    const cliFile = path.join(kitOf(PROJ), folderOf('1.0.0'), 'node_modules', ...NAME.split('/'), SCRIPTS, 'cli.mjs');
+    const h = hoEnv();
+    const stop = path.join(h.dir, 'stop');
+    const r = spawnSync('sh', ['-c', `while [ ! -e '${stop}' ]; do '${process.execPath}' '${cliFile}' dashboard; touch '${stop}'; done`], { cwd: PROJ, env: h.env, encoding: 'utf8', timeout: 30000 });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(h.said()?.said, { how: 'exit' }, 'the harness right under the loop: exit');
+    // a launcher copy that is not main's (a worktree's) runs the dashboard: not main's launcher, so today's words
+    const h2 = hoEnv();
+    const r2 = spawnSync(process.execPath, [launcher(WT), 'dashboard'], { cwd: WT, env: h2.env, encoding: 'utf8', timeout: 30000 });
+    assert.equal(r2.status, 0, r2.stderr);
+    assert.deepEqual(h2.said()?.said, { how: 'stay', why: 'no while loop runs it and it is not its own tmux pane' }, "a worktree's launcher is not main's: today's words");
+  });
+});
+
+test('L6f: the launcher passes HUP and TERM on to the kit it runs, and exits with its status', { skip, timeout: 60000 }, async () => {
+  await withHarness(async () => {
+    const cliFile = path.join(kitOf(PROJ), folderOf('1.0.0'), 'node_modules', ...NAME.split('/'), SCRIPTS, 'cli.mjs');
+    const got = path.join(tmp, 'signals');
+    fs.writeFileSync(cliFile, `#!/usr/bin/env node
+import fs from 'node:fs';
+const f = process.env.L_SIG;
+const seen = [];
+for (const s of ['SIGHUP', 'SIGTERM']) process.on(s, () => { seen.push(s); fs.appendFileSync(f, s + '\\n'); if (seen.length === 2) process.exit(7); });
+fs.appendFileSync(f, 'ready ' + process.pid + '\\n');
+setInterval(() => {}, 1000);
+`);
+    const p = spawn(process.execPath, [launcher(PROJ), 'dashboard'], { cwd: PROJ, env: { ...hoEnv().env, L_SIG: got }, stdio: 'ignore' });
+    const lines = () => { try { return fs.readFileSync(got, 'utf8').split('\n').filter(Boolean).map((l) => l.replace(/^ready \d+$/, 'ready')); } catch { return []; } };
+    const kitPid = () => { try { return Number(/^ready (\d+)$/m.exec(fs.readFileSync(got, 'utf8'))?.[1]) || 0; } catch { return 0; } };
+    try {
+      await until(() => lines().includes('ready'), 'the kit started', 20000);
+      p.kill('SIGHUP');
+      await until(() => lines().includes('SIGHUP'), 'HUP reached the kit', 10000);
+      p.kill('SIGTERM');
+      assert.equal(await exited(p), 7, 'the launcher exits with the kit\'s status');
+      assert.deepEqual(lines(), ['ready', 'SIGHUP', 'SIGTERM']);
+    } finally { try { p.kill('SIGKILL'); } catch {} if (kitPid()) try { process.kill(kitPid(), 'SIGKILL'); } catch {} }
+  });
 });
