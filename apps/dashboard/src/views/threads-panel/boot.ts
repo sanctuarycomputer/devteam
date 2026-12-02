@@ -1,5 +1,6 @@
 // kit-1004: bootThreadsPanel(), the statements index.html's threads-panel lines run at load, in its order, which
 // ThreadsPanelClient's effect runs once (APPS.md, apps-src@2: a view's module starts no work at its top level).
+import { bootFeed } from './feed';
 import { inboxTyping, tlEl, tlOwn, tlShowing } from '../../lib/threads-panel-rules';
 import { threadsTabs } from '../../shared/shell/shell';
 import { typingIn } from '../data';
@@ -88,15 +89,14 @@ export function bootThreadsPanel() {
     tlStart({ subject: { kind: 'item', ref, quote: tCut(title, 300) }, title, x: r.left + r.width / 2, y: r.top + r.height / 2 });
   });
   // A defaulted question's How it changes: the panel's Inbox tab over the page shown (a peek it is in stays open),
-  // its Answered list open, the question's card in view with its Overrule field focused (the target rides on the
+  // the question's answered card open, in view, with its Overrule field focused (the target rides on the
   // click: the head keeps no such key).
   document.addEventListener('click', (e: Loose) => {
     const a = e.target.closest?.('[data-answered-go]');
     if (!a || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     e.preventDefault();
     const qid = a.dataset.answeredGo;
-    // the list opened first, so the card has a box to scroll to (a render keeps it open)
-    ($('answered-wrap') as Loose)!.open = true;
+    // inboxAt opens the card (kit-713: answered cards show once opened)
     inboxGo({ scrollTo: `#a-${CSS.escape(qid)}`, then: (card: Loose) => card.querySelector('[data-overrule]')?.focus({ preventScroll: true }) });
   });
   // Any other in-page link to the Inbox (the Loop's "waiting for you in the Inbox", the lesson peek's "Keep or retire
@@ -132,4 +132,6 @@ export function bootThreadsPanel() {
   $('threads')?.addEventListener('transitionend', (e: Loose) => { if (e.target === e.currentTarget) tlReplace(); });
   // the pins on the Inbox's cards placed again with the page's scroll under Questions too (as under th=inbox), TH synced first (thSync, as every handler that compares with TH.th)
   addEventListener('scroll', () => { thSync(); if (threadState.TH.th === 'questions') tlReplaceSoon(); }, { passive: true });
+  // the Inbox feed's listeners (kit-713's qt-feed region, after qt-tabs in index.html)
+  bootFeed();
 }

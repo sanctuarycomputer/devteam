@@ -14,10 +14,10 @@ import { renderOverview } from '../overview';
 import { fetchPeek, focusBack, focusMark, peekKey, refreshDrawer } from '../peeks';
 import { peeksState } from '../peeks/state';
 import { drawSettings, loadFleet, renderJobs } from '../settings';
-import { empty, esc, subj } from '../shell';
+import { esc, subj } from '../shell';
 import { $ } from '../shell/page';
 import { shell } from '../shell/state';
-import { tlOwn as layerField } from '../threads-panel';
+import { FEED, feedDraw, tlOwn as layerField } from '../threads-panel';
 import { threadsPanelState } from '../threads-panel/state';
 import { answeredCard, cap, cardHead, keepSecretDrafts, linkify, questionCard, restoreSecretDrafts, scopeWords, when, who } from '../words';
 import { wordsState } from '../words/state';
@@ -32,7 +32,7 @@ function inboxFill(d: Loose, o: Loose) {
   // only the lessons the supervisor sent you: the rest are about how the agents work, and its own to keep
   const cands = o.knowledge.filter(ownerLesson);
   const goalCards = cands.map((k: Loose) => `
-    <div class="card qcard trust"${subj('lesson', k.id, k.plain || k.statement)}>
+    <div class="card qcard trust" id="k-${esc(k.id)}"${subj('lesson', k.id, k.plain || k.statement)}>
       ${cardHead('lightbulb', '<span class="badge good">Lesson to keep?</span>', { extra: `applies to ${esc(scopeWords(k.scope))}`, id: k.id, rows: [['Proposed', esc(when(k.created_at))], ['By', esc(who(k.created_by))]] })}
       <h4 data-plain>${k.plain ? esc(k.plain) : linkify(k.statement)}</h4>
       ${k.plain ? `<details data-technical><summary>The technical wording</summary><p>${linkify(k.statement)}</p></details>` : ''}
@@ -40,10 +40,14 @@ function inboxFill(d: Loose, o: Loose) {
       ${compoundBox({ field: `<textarea data-know-note="${esc(k.id)}" rows="1" maxlength="600" placeholder="Add a note to refine it (optional): it goes with the lesson into every prompt">${esc(shell.drafts[`know:${k.id}`] || '')}</textarea>`, files: false })}
       <div class="row-inline"><button data-know="${esc(k.id)}" data-status="accepted">Keep it</button><button class="ghost" data-know="${esc(k.id)}" data-status="retired">Retire it</button><span class="err" id="e-${esc(k.id)}"></span></div>
     </div>`).join('');
-  // questions first, in the kit's order (the first is the next best step); lessons to keep after them
-  ($ as Loose)('questions').innerHTML = (d.questions.length ? d.questions.map((q: Loose) => questionCard(q, o, reasonText)).join('') : (cands as Loose).length ? '' : (empty as Loose)('None')) + goalCards;
-  ($ as Loose)('answered-sum').textContent = `Answered (${(o as Loose).answered.length})`;
-  ($ as Loose)('answered').innerHTML = (o as Loose).answered.length ? (o as Loose).answered.map((q: Loose) => answeredCard(q)).join('') : (empty as Loose)('None');
+  // questions first, in the kit's order (the first is the next best step); lessons to keep after them; each shown
+  // only once opened from its feed row (kit-713), which says None when there are none
+  ($ as Loose)('questions').innerHTML = d.questions.map((q: Loose) => questionCard(q, o, reasonText)).join('') + goalCards;
+  // the answered cards: each opened from its Resolved row (kit-713)
+  ($ as Loose)('answered').innerHTML = (o as Loose).answered.map((q: Loose) => answeredCard(q)).join('');
+  // the feed from this data: its rows, and every card hidden but the one open
+  FEED.d = d;
+  feedDraw();
 }
 export function render(d: Loose) {
   shell.DATA = d;

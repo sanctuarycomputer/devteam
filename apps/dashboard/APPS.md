@@ -637,6 +637,8 @@ The threads-panel view (index.html at 8ea96ace). Its 47 functions other views ca
 
 kit-1110: `panelCounts` and `panelPair` (index.html's qt-tabs region, kit-712) and `thDraw` and `panelFilter` are also window globals, carry-overs registered by threads-panel's client (test/panel-tabs.test.mjs:206 and :221 call the first two in the page, :129 calls `thDraw`; test/dashboard-inbox-panel.test.mjs:439 calls `panelFilter`). The same client defines `TH_TITLES` (thread's state value) on window as a getter over `threadState.TH_TITLES`, a kit-1110 carry-over too (test/dashboard-threads-sidebar.test.mjs:155 reads it in the page). And data's client defines `HERE` (data's state value, the page's `let`) on window as a getter and setter over `dataState.HERE`, a kit-1110 carry-over (test/dashboard-tab-bars.test.mjs:210 reads it in the page).
 
+kit-1116: threads-panel exports `FEED` (index.html's qt-feed region, kit-713; `views/threads-panel/feed.ts`), the one value, and `feedDraw`, both called by data's `inboxFill`. `FEED` is also a window global, a carry-over getter over feed.ts's object whose setter throws, as `TL`'s (test/inbox-feed.test.mjs reads `FEED.open` and `FEED.back` in the page); `panelNow` and `inboxGo`, registered by threads-panel's client, and `promptCount`, registered by data's, are carry-overs too (test/inbox-feed.test.mjs:243, :328, :343 call them in the page).
+
 ### `apps/dashboard/src/views/viewer/index.tsx`
 
 The viewer view (index.html at 8ea96ace). Its 23 functions other views call:

@@ -22,6 +22,7 @@ import { avShowMe, tNoteState, tShot } from '../viewer';
 import { viewerState } from '../viewer/state';
 import { artHref, dlink, glink, qlink, tlink, words } from '../words';
 import { threadsPanelState } from './state';
+import { FEED, feedBack, feedBackHtml, feedDraw, feedFollow, feedOpen, feedRows } from './feed';
 import { replaceEntry } from '../shell/pop';
 // `Loose` is `any`: index.html's values have no declared types.
 type Loose = any;
@@ -103,6 +104,12 @@ export function inboxAt({ rendered = false }: Loose = {}) {
   const el = box?.querySelector(at.sel);
   if (box && !box.hidden && threadState.TH.th === 'inbox' && el) {
     INBOX_AT = null;
+    // a question's or an answered card: opened first, as its feed row would (kit-713)
+    const card = el.closest('#questions > [id], #answered > [id]');
+    // a question asked in an open thread shows there (D6): the road opens that thread
+    const q = card ? (FEED.d?.questions || []).find((x: Loose) => `q-${x.id}` === card.id) : null;
+    if (q?.thread && threadsPanelState.TL.threads.some((x: Loose) => x.id === q.thread && x.status === 'open')) return void thOpenRow(q.thread);
+    if (card && FEED.open !== card.id) feedOpen(card.id);
     el.scrollIntoView({ block: 'center' });
     at.then?.(el);
   } else if (rendered) INBOX_AT = null;
@@ -433,9 +440,11 @@ export function tCounts(threads: Loose) {
 // An item subject no longer drawn anywhere, or a Settings or Efficiency row that isn't.
 export const thGone = (t: Loose) => (t.subject?.kind === 'item' && !tlHome(t.subject)) || tlRowOf(t.subject)?.el === null;
 // A row: one button. Its mark (open only), where its subject is with its pin's number (an open thread whose
-// subject is drawn), the time since, and its title. No line under it (spec §2.3).
-export function thRow(t: Loose, nums: Loose) {
-  const st = t.status === 'open' ? tState(t) : null;
+// subject is drawn), the time since, and its title. No line under it (spec §2.3). In the Inbox feed (kit-713, feed:
+// feedThread's), also its key, the kind "Thread", one line under the title (ask: the blue "Asks you" line), an open
+// ask's thread marked the owner's move; a resolved one has no mark, as without it.
+export function thRow(t: Loose, nums: Loose, feed: { st?: ReturnType<typeof tState>; line?: string; ask?: boolean } | null = null) {
+  const st = t.status === 'open' ? (feed?.st ?? tState(t)) : null;
   const [cls, mw] = (st ? TH_MARK[st] : []) as Loose;
   const note = t.subject?.kind === 'artifact' && typeof tNoteState === 'function' ? tNoteState(t) : null;
   const wth = t.with ?? t.handed?.to;
@@ -448,7 +457,10 @@ export function thRow(t: Loose, nums: Loose) {
   const on = threadsPanelState.TL.open === t.id;
   // a note on an artifact to check (kit-145): what it waits for, its picture and Show me, beside the row's button
   const toCheck = t.subject?.kind === 'artifact' && tNoteState(t) === 'check' ? `<div class="th-check"><span class="badge">to check</span><span class="grow"></span>${tShot(t, true)}${(avShowMe as Loose).to(t) ? `<button type="button" class="ghost" data-tl-show="${esc(t.id)}">Show me</button>` : ''}</div>` : '';
-  return `<li><button type="button" class="th-row${st ? ` st-${st}` : ''}${on ? ' on' : ''}" data-tl-open="${esc(t.id)}"${on ? ' aria-current="true"' : ''}>${mark}<span class="th-s">${n ? `<span class="pinchip">${n}</span>` : ''}<span class="th-where">${esc(where)}</span></span><span class="th-tm">${esc(thAgo(t.activity_at))}</span><span class="th-w">${esc(t.title)}</span></button>${toCheck}</li>`;
+  const kind = feed ? '<span class="k k-thread">Thread</span>' : '';
+  const line = feed?.line ? `<span class="th-last${feed.ask ? ' ask' : ''}">${esc(feed.line)}</span>` : '';
+  const at = feed && !st ? t.resolved_at : t.activity_at;
+  return `<li><button type="button" class="th-row${st ? ` st-${st}` : ''}${feed && !st ? ' done' : ''}${on ? ' on' : ''}"${feed ? ` data-feed="thread:${esc(t.id)}"` : ''} data-tl-open="${esc(t.id)}"${on ? ' aria-current="true"' : ''}>${mark}<span class="th-s">${n ? `<span class="pinchip">${n}</span>` : ''}${kind}<span class="th-where${feed ? ' sj-chip' : ''}">${esc(where)}</span></span><span class="th-tm">${esc(thAgo(at))}</span><span class="th-w">${esc(t.title)}</span>${line}</button>${toCheck}</li>`;
 }
 // The threads list, under the Inbox filter's Threads or Resolved (kit-712): what the terminal asks (#ask-threads,
 // askDraw's), then every open thread, newest activity first, or (th=resolved) the last 50 resolved, newest first.
@@ -499,6 +511,8 @@ export function thDraw({ view = false }: Loose = {}) {
   // else, none included, Inbox (panelTab)
   const off = termTabsOff();
   const sel = panelTab(threadState.TH.th);
+  // a question's own thread open: its question's card open in the feed (kit-713)
+  feedFollow();
   const list = threadsTabs.list().filter((t: Loose) => !(off && t.id === 'terminal'));
   // the Inbox tab's counts (q · t, panelPair) in its button, before the compare: a count change redraws the bar
   const pair = panelPair(panelNow());
@@ -514,13 +528,16 @@ export function thDraw({ view = false }: Loose = {}) {
   if (key !== threadState.TH.pane && (view || !tlHeld(pane))) { threadState.TH.pane = key; threadsTabs.render(sel, pane); askDraw(); }
   // a thread or a + draft shown in the panel wins on any filter: the card slot, not the Inbox
   const cur = sel === 'inbox' && !!thCurrent(), f = panelFilter(threadState.TH.th);
-  // the Inbox: shown only while the panel is open on All or Questions (a closed panel keeps its boxes, kit-100 spec §2.2)
-  const inbox = $('th-inbox'), noInbox = !threadState.TH.th || sel !== 'inbox' || cur || (f !== 'inbox' && f !== 'questions') || !!viewer(); // never in /view/: no data, its pane says where to go
+  // the Inbox (its feed, kit-713): shown on every filter while the panel is open (a closed panel keeps its boxes,
+  // kit-100 spec §2.2), with no thread in the panel
+  const inbox = $('th-inbox'), noInbox = !threadState.TH.th || sel !== 'inbox' || cur || !f || !!viewer(); // never in /view/: no data, its pane says where to go
   // shown or hidden, the pins and a floating card on its cards placed again (kit-100 spec §2.6)
   if (inbox && inbox.hidden !== noInbox) { inbox.hidden = noInbox; tlReplace(); }
-  // the in-panel card on Threads and Resolved, or over any filter; never beside a terminal: a + draft left there waits, hidden
-  const slot = $('th-card-slot'), noSlot = sel !== 'inbox' || !(cur || f === 'threads' || f === 'resolved');
+  // the in-panel card over any filter; never beside a terminal: a + draft left there waits, hidden
+  const slot = $('th-card-slot'), noSlot = sel !== 'inbox' || !cur;
   if (slot && slot.hidden !== noSlot) slot.hidden = noSlot;
+  // the feed's rows and cards (kit-713); back from an item, the feed where it was (feedBack)
+  if (!noInbox) { feedDraw(view); if (view) feedBack(); }
   // the terminal follows: polling only the one shown, Wide and the hidden + (kit-614)
   termSync(sel === 'terminal' ? threadState.TH.th : null);
 }
@@ -584,9 +601,6 @@ export function thGo({ th = null, t, focus = false }: Loose = {}) {
 export function thRoute() {
   if (viewer()) return;
   thDecide();
-  // th=questions with an in-panel t names where its card shows: th=threads, as thDecide gives th=inbox th=open (kit-712)
-  const q: Loose = parseHead(thHead(), SHELL_ROUTES);
-  if (q.link === undefined && !q.legacy && q.state?.th === 'questions' && typeof q.state.t === 'string' && thReady() && thInPanelId(q.state.t)) thReplace(headFor({ page: q.page, state: { ...q.state, th: 'threads' } }));
   const p = parseHead(thHead(), SHELL_ROUTES);
   threadState.TH.th = threadState.TH_LISTS.includes((p as Loose).state?.th) ? (p as Loose).state.th : null;
   threadState.TH.t = typeof (p as Loose).state?.t === 'string' ? (p as Loose).state.t : null;
@@ -623,8 +637,8 @@ export function thDecide() {
   if (s.t && !threadsPanelState.TL.have && threadState.TH.ask?.t !== s.t) threadState.TH.ask = { t: s.t, seq: 0 };
   if (s.t && thReady()) {
     const t = threadsPanelState.TL.threads.find((x: Loose) => x.id === s.t);
-    // an in-panel t is shown only on Threads: with none, or with th=inbox, th=open (kit-100 spec §2.3)
-    if (t) { threadState.TH.ask = null; if ((!s.th || s.th === 'inbox') && tlInPanel(t)) s.th = 'open'; }
+    // an in-panel t is shown over the Inbox filter it was opened on (kit-713: th stays the filter's value); with none, All
+    if (t) { threadState.TH.ask = null; if (!s.th && tlInPanel(t)) s.th = 'inbox'; }
     else if (thUnknown(s.t)) { threadState.TH.ask = null; delete s.t; }
   }
   const next = headFor({ page: p.page, state: s });
@@ -740,12 +754,12 @@ export let TL_REPLACE_RAF = 0;
 export const tlReplaceSoon = () => { if (!TL_REPLACE_RAF) TL_REPLACE_RAF = requestAnimationFrame(() => { TL_REPLACE_RAF = 0; tlReplace(); }); };
 export function thFocus(kind: Loose) {
   const tab = () => ($('th-tabs')!.querySelector('[role="tab"][aria-selected="true"]') as Loose)?.focus();
-  const rowOf = (id: Loose) => (id ? $('th-pane')!.querySelector(`[data-tl-open="${CSS.escape(id)}"]`) : null);
+  const rowOf = (id: Loose) => (id ? $('th-body')!.querySelector(`[data-tl-open="${CSS.escape(id)}"]`) : null);
   if (kind === 'tab') return void tab();
   if (kind === 'thf') return void ($('th-pane')!.querySelector(`[data-thf="${threadState.TH.th}"]`) as Loose)?.focus();
   if (kind === 'back') return void ($('th-pane')!.querySelector('[data-tl-back]') as Loose)?.focus();
   if (kind === 'composer') return void tlEl('tl-c-text')?.focus();
-  if (kind === 'row' || kind === 'current') { const r = rowOf(kind === 'row' ? threadState.TH.focusRow : threadsPanelState.TL.open); return void (r ? (r as Loose).focus() : tab()); }
+  if (kind === 'row' || kind === 'current') { const r = rowOf(kind === 'row' ? threadState.TH.focusRow : threadsPanelState.TL.open); return void (r ? (r as Loose).focus({ preventScroll: true }) : tab()); }
   thFocusBack();
 }
 // Escape with the focus on the page (outside the panel and the card), after the viewer, a review and a peek
@@ -789,6 +803,21 @@ export function thCurrent() {
 // is becoming before the URL has it, let go in place; then the route's in-panel thread, if the + was pressed over
 // one, left by a new entry, the focus on its row; else the focus on the selected tab.
 export function thBack() {
+  // a question, lesson or answered card open from the feed (kit-713): closed in place, the feed as it was
+  if (FEED.open && !thCurrent()) {
+    // the row's place (FEED.back): the route's draw below puts the focus on its row (feedBack), so the tab takes the
+    // focus only when no row did (final-1's task-4 review: Back left the focus on the tab)
+    const b: Loose = FEED.back, toRow = () => feedBack() || (!!b && (document.activeElement as Loose)?.dataset?.feed === b.key) || void thFocus('tab');
+    // a question's card with its own thread open beside it: Back closes both (the thread as its × does: a routed one's
+    // t dropped, a new entry), or feedFollow would open the card again for the thread still open
+    if (FEED.follow && threadsPanelState.TL.open === FEED.follow) {
+      const routed = !!threadState.TH.t && threadState.TH.t === threadsPanelState.TL.open;
+      FEED.open = null; FEED.follow = null; tlClose();
+      if (routed) return;
+      thDraw({ view: true }); toRow(); return;
+    }
+    FEED.open = null; thDraw({ view: true }); toRow(); return;
+  }
   // a card that isn't the route's thread, or a + draft with no thread under it (TL.open and TH.t both none; kit-712)
   if (thCurrent() && (threadsPanelState.TL.open !== threadState.TH.t || !threadsPanelState.TL.open)) {
     threadsPanelState.TL.draft = null;
@@ -797,7 +826,7 @@ export function thBack() {
     threadState.TH.adopt = null;
     tlDraw();
   }
-  if (threadState.TH.t && thInPanelId(threadState.TH.t)) return void thGo({ th: threadState.TH.th || 'open', t: null, focus: true });
+  if (threadState.TH.t && thInPanelId(threadState.TH.t)) return void thGo({ th: threadState.TH.th || 'inbox', t: null, focus: true });
   thDraw({ view: true });
   thFocus('tab');
 }
@@ -807,7 +836,8 @@ export function thBack() {
 export function thOpenRow(id: Loose) {
   const t = threadsPanelState.TL.threads.find((x: Loose) => x.id === id);
   if (!t) return;
-  if (tlInPanel(t)) return void thGo({ th: threadState.TH.th || 'open', t: id, focus: true });
+  // the feed's place, for Back (kit-713), and th the filter's value
+  if (tlInPanel(t)) { FEED.back = { filter: threadState.TH.th, scroll: $('th-body')?.scrollTop ?? 0, key: `thread:${id}` }; return void thGo({ th: threadState.TH.th || 'inbox', t: id, focus: true }); }
   const s = t.subject;
   if (viewer() || (s.kind !== 'item' && s.kind !== 'page')) return void tlOpen(id);
   const p = parseHead(subjectHead(s), SHELL_ROUTES);
@@ -840,8 +870,9 @@ export function panelFilter(th: Loose) {
 // panelFilter(TH.th). counts: the Inbox tab's counts, drawn into each label (kit-712 T3); null, plain labels.
 export function inboxFilterHtml(counts: Loose = null) {
   const at = panelFilter(threadState.TH.th);
-  // All the pair, Questions q, Threads t (the same counts as the tab); Resolved the resolved list's length (thListHtml's, at most 50)
-  const done = counts ? Math.min(50, threadsPanelState.TL.threads.filter((t: Loose) => t.status === 'resolved').length) : 0;
+  // All the pair, Questions q, Threads t (the same counts as the tab); Resolved its rows (the feed's, kit-713; in /view/
+  // the resolved thread list's, at most 50)
+  const done = !counts ? 0 : viewer() ? Math.min(50, threadsPanelState.TL.threads.filter((t: Loose) => t.status === 'resolved').length) : feedRows('resolved').length;
   const n: Loose = counts ? { inbox: panelPair(counts), questions: panelPair(counts, 'q'), threads: panelPair(counts, 't'), resolved: done ? `<span class="n">${done}</span>` : '' } : {};
   const btns = [['inbox', 'All'], ['questions', 'Questions'], ['threads', 'Threads'], ['resolved', 'Resolved']];
   return `<div class="th-filter"><div class="seg" role="group" aria-label="Show">${btns.map(([id, w]: Loose) => `<button type="button" data-thf="${id}" aria-pressed="${id === at}">${w}${n[id] ? ` ${n[id]}` : ''}</button>`).join('')}</div></div>`;
@@ -886,8 +917,11 @@ export function termBarHtml(sel: Loose) {
 // and Questions say where to answer (kit-100 spec §2.8). A thread or a + draft shown in the panel: its back row alone.
 export function inboxPaneHtml() {
   if (thCurrent()) return thListHtml();
+  // a card open from the feed (kit-713): Back, as for a thread
+  if (FEED.open && !viewer()) return feedBackHtml();
   const f = panelFilter(threadState.TH.th);
-  const below = f === 'threads' || f === 'resolved' ? thListHtml() : viewer() ? '<p><a class="linkish" href="/#overview?th=inbox">Answer questions on the dashboard.</a></p>' : '';
+  // the feed is #th-inbox's (kit-713); the /view/ tab, with no Inbox data, keeps the thread list under Threads and Resolved
+  const below = !viewer() ? '' : f === 'threads' || f === 'resolved' ? thListHtml() : '<p><a class="linkish" href="/#overview?th=inbox">Answer questions on the dashboard.</a></p>';
   return `${inboxFilterHtml(panelNow())}${below}`;
 }
 // index.html's top-level `let INBOX_AT` (index.html:10341), read by test/dashboard-inbox-panel.test.mjs
