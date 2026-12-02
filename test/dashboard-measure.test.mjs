@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import * as lib from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
-import { SIZES, goalArgs, idOf, measureAt } from './lib/measure.mjs';
+import { SIZES, measureAt } from './lib/measure.mjs';
 
 // { hash, ready?, opts?, init? }: the page's head, what must be true before it is measured, measure
 // options, and a script run in each load before the page's own (Page.addScriptToEvaluateOnNewDocument),
@@ -281,6 +281,25 @@ const PAGES = [
   ...JOBS_PAGES,
 ];
 
+// kit-88: one peek of each kind (spec §2.6), on a second project seeded with test/lib/kit.mjs's
+// peekFixture, so the pages above keep their own data. Each opens over its kind's home page: header-pad
+// judges the page bar's title; inbox matches nothing, since the top-right button moves left of the peek
+// on purpose (dashboard-peek.test.mjs owns its place); prose, head-h and head-end judge the peek's own
+// text and card heads; overflow and uneven skip the drawer by design (it scrolls; uneven leaves out
+// .drawer cards).
+const PEEK_READY = "!document.getElementById('drawer').hidden && !!document.querySelector('#drawer-body section.attrs') && document.body.classList.contains('peek-open') && getComputedStyle(document.getElementById('drawer')).transform === 'none'";
+// view matches nothing: the pages under the peek are unconverted until their own tickets, the same as the page entries above
+const PEEK_OPTS = { view: '#no-such-view', inbox: '#no-such-inbox' };
+const PEEKS_MEASURED = (ids) => {
+  const e = encodeURIComponent;
+  return [
+    ['ticket', ids.ticket], ['goal', ids.goal], ['feature', ids.feature], ['story', ids.story], ['release', ids.release], ['wave', ids.wave], ['milestone', ids.milestone],
+    ['act', ids.act], ['decision', ids.decision], ['lesson', ids.lesson], ['problem', ids.problem], ['signal', ids.signal], ['observation', ids.observation], ['learning', ids.learning],
+    ['retro', ids.retro], ['thread', ids.thread], ['planner', ids.planner], ['q', ids.qAnswered], ['sensor', ids.sensorHttp],
+  ].map(([kind, id]) => ({ hash: `#${kind}/${e(id)}`, ready: PEEK_READY, opts: PEEK_OPTS }))
+    .concat([{ hash: `#file?path=${e(ids.file)}`, ready: PEEK_READY, opts: PEEK_OPTS }]);
+};
+
 // kit-95: every page the dashboard has (a data-page section) is on the list, but Self Improvement (the Loop),
 // whose entries are kit-96's; a page added without an entry fails here, with no browser needed
 test('the dashboard measure: every page but the Loop is listed', () => {
@@ -291,7 +310,7 @@ test('the dashboard measure: every page but the Loop is listed', () => {
   assert.deepEqual(pages.filter((id) => !listed(id)), []);
 });
 
-test('the dashboard measure: every listed page at three sizes (part 1 of 2: the first half of PAGES)', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 300000 }, async (t) => {
+test('the dashboard measure: every listed page at three sizes', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 300000 }, async (t) => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-dash-measure-'));
   const later = cleanup(t);
   later(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
@@ -320,7 +339,7 @@ test('the dashboard measure: every listed page at three sizes (part 1 of 2: the 
     for (const r of Object.values(res)) assert.ok(Array.isArray(r));
     return;
   }
-  for (const pg of PAGES.slice(0, PAGES.length / 2)) {
+  for (const pg of PAGES) {
     if (!pg.init) {
       const at = url(pg.hash.replace('<seeded>', encodeURIComponent(goalId))), o = { ready: pg.ready ?? 'true', ...(pg.opts || {}) };
       const res = pg.narrow ? { ...(await measureAt(p, at, { ...o, sizes: SIZES.slice(0, 1) })), ...(await measureAt(p, at, { ...o, ...pg.narrow, sizes: SIZES.slice(1) })) } : await measureAt(p, at, o);
@@ -348,19 +367,15 @@ test('the dashboard measure: every listed page at three sizes (part 1 of 2: the 
   }
 });
 
-test('the dashboard measure: every listed page at three sizes (part 2 of 2: the second half of PAGES)', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 300000 }, async (t) => {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-dash-measure-'));
+test('the dashboard measure: one peek of each kind at three sizes', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 600000 }, async (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-dash-measure-peeks-'));
   const later = cleanup(t);
   later(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   const env = { ...process.env, HOME: base, DEVTEAM_HUB_PORT: String(lib.PORTS + 2), DEVTEAM_PORT_BASE: String(lib.PORTS + 3), CLAUDE_CONFIG_DIR: path.join(base, 'claude'), CODEX_HOME: path.join(base, 'codex') };
   for (const k of ['DEVTEAM_ROLE', 'DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_RUN', 'DEVTEAM_SUPERVISOR', 'DEVTEAM_HOME', 'TMUX', 'TMUX_PANE']) delete env[k];
-  const root = lib.bareProject(base, 'measure');
-  // kit-90: one goal, so Goals' Active tab has a goal's card beside Upkeep's and its peek has a goal to open
-  const o = spawnSync(process.execPath, [path.join(root, 'docs/devteam/scripts/devteam.mjs'), 'observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from'], { cwd: root, env: { ...env, DEVTEAM_ROLE: 'supervisor' }, encoding: 'utf8' });
-  assert.equal(o.status, 0, o.stderr);
-  const g = spawnSync(process.execPath, [path.join(root, 'docs/devteam/scripts/devteam.mjs'), ...goalArgs('Self-serve billing', 1, idOf(o.stdout))], { cwd: root, env: { ...env, DEVTEAM_ROLE: 'supervisor' }, encoding: 'utf8' });
-  assert.equal(g.status, 0, g.stderr);
-  const goalId = idOf(g.stdout);
+  const t0 = Date.now();
+  const { root, ids } = lib.peekFixture(base, 'measure-peeks');
+  t.diagnostic(`peekFixture took ${Date.now() - t0} ms`);
   const { dash, port } = await lib.dashboardOnFreePort(root, env);
   later(() => dash.stop());
   const chrome = await openChrome();
@@ -370,37 +385,150 @@ test('the dashboard measure: every listed page at three sizes (part 2 of 2: the 
   await p.send('Page.enable');
   await p.send('Runtime.enable');
   const url = (hash) => `http://127.0.0.1:${port}/${hash}`;
-  if (!PAGES.length) {
-    // the plumbing, on today's Overview, which isn't on the shell yet: a result for each size, not a judgement
-    const res = await measureAt(p, url('#overview'), { ready: "!document.querySelector('main.waiting')" });
-    assert.deepEqual(Object.keys(res), SIZES.map(([w, h]) => `${w}x${h}`));
-    for (const r of Object.values(res)) assert.ok(Array.isArray(r));
-    return;
+  const peeks = PEEKS_MEASURED(ids);
+  // every peek kind the page draws is measured
+  assert.ok(peeks.every((pk) => !/undefined/.test(pk.hash)), `a fixture id is missing: ${peeks.map((pk) => pk.hash).join(' ')}`);
+  // every peek's failures, gathered, so one run names them all
+  const failed = {};
+  for (const pk of peeks) {
+    // each from a fresh document (about:blank first), so its first size is a cold load over its home
+    // page and the ready test can't be met by the previous peek still open; the other two sizes are
+    // the same hash in the same document. A fresh visit per peek also keeps each well under Chrome's
+    // navigation throttle (200 in 10 s).
+    await p.send('Page.navigate', { url: 'about:blank' });
+    for (let i = 0; i < 200 && (await p.ev('location.href').catch(() => '')) !== 'about:blank'; i++) await new Promise((r) => setTimeout(r, 50));
+    const res = await measureAt(p, url(pk.hash), { ready: pk.ready, ...pk.opts });
+    for (const [at, fails] of Object.entries(res)) if (fails.length) failed[`${pk.hash} at ${at}`] = fails;
   }
-  for (const pg of PAGES.slice(PAGES.length / 2)) {
-    if (!pg.init) {
-      const at = url(pg.hash.replace('<seeded>', encodeURIComponent(goalId))), o = { ready: pg.ready ?? 'true', ...(pg.opts || {}) };
-      const res = pg.narrow ? { ...(await measureAt(p, at, { ...o, sizes: SIZES.slice(0, 1) })), ...(await measureAt(p, at, { ...o, ...pg.narrow, sizes: SIZES.slice(1) })) } : await measureAt(p, at, o);
+  assert.deepEqual(failed, {});
+});
+
+// kit-89: the Threads panel and a floating card (spec AC8), on a third project with a few threads
+// (threadsFixture, as dashboard-threads-sidebar.test.mjs seeds it), so the pages above keep their own
+// data. The panel and the card are overlays the measure leaves out by design (the panel is fixed to the
+// window and scrolls; the card floats at its pin), and the top-right button hides while the panel is
+// open: inbox matches nothing; view matches nothing, as for the pages above. What is judged is the page
+// under them and the panel's own text, in each of the three sizes. localStorage is cleared by a script
+// every load runs first, so no entry inherits another's open panel.
+const goalArgs = (title, priority, from) => ['goal', 'add', '--title', title, '--outcome', 'admins pay alone', '--measure', 'self-serve share', '--target', '80', '--unit', '%', '--direction', 'up', '--source', 'prod', '--check', 'echo 5', '--horizon', '2027-03-31', '--non-goals', 'enterprise invoicing', '--preconditions', 'cards work', 'prices defined', '--priority', String(priority), '--from', from];
+const idOf = (out) => out.split('\n')[0].trim();
+const THREADS_OPTS = { view: '#no-such-view', inbox: '#no-such-inbox' };
+const PANEL_AT_REST = "document.body.classList.contains('threads-open') && getComputedStyle(document.getElementById('threads')).transform === 'none'";
+const THREADS_PAGES = (A, G) => [
+  { hash: '#overview?th=open', ready: `${PANEL_AT_REST} && !!document.querySelector('#tl-list .th-row')` },
+  { hash: `#overview?th=open&t=${A}`, ready: `${PANEL_AT_REST} && !!document.querySelector('#th-card-slot > #tl-card.in-panel') && !document.getElementById('tl-card').hidden` },
+  { hash: `#goals?t=${G}`, ready: `!document.getElementById('tl-card').hidden && document.getElementById('tl-card').parentElement.id === 'tl' && !document.body.classList.contains('threads-open')` },
+].map((pg) => ({ ...pg, opts: THREADS_OPTS }));
+
+test('the dashboard measure: the Threads panel and a card at three sizes', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 600000 }, async (t) => {
+  const F = lib.threadsFixture('measure-threads');
+  const later = cleanup(t);
+  later(() => F.done());
+  F.sup(goalArgs('Self-serve billing', 2, F.goal));
+  const A = idOf(F.owner(['thread', 'new', 'Where do we start?']));
+  F.sup(['thread', 'reply', A, 'Here, I think.']);
+  F.owner(['thread', 'new', 'Is the build green?']);
+  const G = idOf(F.owner(['thread', 'new', 'About this goal', '--subject', JSON.stringify({ kind: 'item', ref: `goal:${F.goal}` })]));
+  F.sup(['thread', 'reply', G, 'On it.']);
+  const { dash, port } = await lib.dashboardOnFreePort(F.old, F.env({}));
+  later(() => dash.stop());
+  const chrome = await openChrome();
+  later(() => chrome.close());
+  const p = await chrome.newPage();
+  later(() => p.close());
+  await p.send('Page.enable');
+  await p.send('Runtime.enable');
+  await p.send('Page.addScriptToEvaluateOnNewDocument', { source: "try { localStorage.removeItem('devteam.threads.open'); } catch {}" });
+  const url = (hash) => `http://127.0.0.1:${port}/${hash}`;
+  const failed = {};
+  for (const pg of THREADS_PAGES(A, G)) {
+    await p.send('Page.navigate', { url: 'about:blank' });
+    for (let i = 0; i < 200 && (await p.ev('location.href').catch(() => '')) !== 'about:blank'; i++) await new Promise((r) => setTimeout(r, 50));
+    const res = await measureAt(p, url(pg.hash), { ready: pg.ready, ...pg.opts });
+    for (const [at, fails] of Object.entries(res)) if (fails.length) failed[`${pg.hash} at ${at}`] = fails;
+  }
+  assert.deepEqual(failed, {});
+});
+
+// kit-100: the Inbox in the panel (spec AC6), on a fourth project seeded with test/lib/kit.mjs's
+// inboxFixture (as dashboard-inbox-panel.test.mjs seeds it), so the pages above keep their own data, plus
+// one question whose choice's detail is a 120-character unbroken link (a long string at 390 wide, Review
+// Focus 5). Over Settings, which is on the shell, so page-top and header-pad judge the page under the
+// panel; the Inbox button hides while the panel is open, so inbox matches nothing. #th-body scrolls, and
+// measure.mjs skips what a scrolling container holds, so ready fixes #th-body's width at its own (the
+// scrollbar's loss included) and makes it overflow visible: the Inbox's boxes are then judged at their real
+// width (prose, overflow, head-h, head-end; tab-motion the panel's tab bar). The width is reset before it is
+// read, since the three sizes are one document. The feed is judged under each filter, in both colour schemes, and with the long link's card and an answered card open. The
+// page under the panel is measured at rest: a resize from 1440 slides .main's margin-right (the panel's room)
+// to 0 below 900px, and a box read mid-slide is narrower than its page lays it out.
+// page-top runs at 1440x900 only. At 720x800 and 390x844 every shell page starts 104px below the bar on a
+// load at scrollY 0 (kit-87's nav row sits between the bar and the page at 900px and below:
+// o-20261116-110914358), and #settings?th=inbox names no element, so nothing scrolls it past the check as
+// #settings's own fragment does for the Settings entry above. There the view is a selector no element has,
+// as for the other entries facing that gap; every other check runs at all three sizes.
+const LONG_LINK = `https://example.com/${'a'.repeat(100)}`;
+// One pass's ready: the panel at rest, this pass's filter (TH.th and its pressed button, since a hash change
+// does not reload the page and the last pass's rows must not be taken for this one) and the feed's rows. A
+// card pass also presses the row `press` names, with that element's .click() in the ready expression (this is
+// a measure, not a press test), until the card its row opens is shown (the pane then holds Back, not the filter's buttons).
+const INBOX_READY = (filter, press = null) => `(() => {
+  if (!(${PANEL_AT_REST}) || document.getElementById('th-inbox').hidden) return false;
+  const shown = FEED.open && document.getElementById(FEED.open);
+  const cardOpen = ${press ? 'shown && !shown.hidden' : 'false'};
+  if (TH.th !== ${JSON.stringify(filter)}) return false;
+  if (!cardOpen && (document.querySelector('#th-pane .seg [data-thf="${filter}"]')?.getAttribute('aria-pressed') !== 'true' || !document.querySelector('#tl-list .th-row'))) return false;
+  getComputedStyle(document.querySelector('.main')).marginRight;
+  if (document.getAnimations().some((a) => a.transitionProperty === 'margin-right')) return false;
+  if (!document.getElementById('th-inbox').textContent.includes(${JSON.stringify(LONG_LINK)})) return false;
+  ${press ? `if (!cardOpen) { const row = document.querySelector(${JSON.stringify(press)}); if (row) row.click(); return false; }` : ''}
+  const b = document.getElementById('th-body');
+  b.style.width = ''; b.style.overflowY = '';
+  b.style.width = getComputedStyle(b).width; b.style.overflowY = 'visible';
+  return true;
+})()`;
+
+test('the dashboard measure: the Inbox in the panel at three sizes', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 300000 }, async (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-dash-measure-inbox-'));
+  const later = cleanup(t);
+  later(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  const env = { ...process.env, HOME: base, DEVTEAM_HUB_PORT: String(lib.PORTS + 2), DEVTEAM_PORT_BASE: String(lib.PORTS + 3), CLAUDE_CONFIG_DIR: path.join(base, 'claude'), CODEX_HOME: path.join(base, 'codex') };
+  for (const k of ['DEVTEAM_ROLE', 'DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_RUN', 'DEVTEAM_SUPERVISOR', 'DEVTEAM_HOME', 'TMUX', 'TMUX_PANE']) delete env[k];
+  const root = lib.bareProject(base, 'measure-inbox');
+  lib.inboxFixture(root, env);
+  const choices = [{ label: 'Keep the link', detail: LONG_LINK }, { label: 'Drop it' }];
+  const r = spawnSync(process.execPath, [path.join(root, 'docs/devteam/scripts/devteam.mjs'), 'ask', '--question', 'Keep the long link?', '--choices', JSON.stringify(choices), '--stake', '1', '--urgency', '1'], { cwd: root, env: { ...env, DEVTEAM_ROLE: 'supervisor' }, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const { dash, port } = await lib.dashboardOnFreePort(root, env);
+  later(() => dash.stop());
+  const chrome = await openChrome();
+  later(() => chrome.close());
+  const p = await chrome.newPage();
+  later(() => p.close());
+  await p.send('Page.enable');
+  await p.send('Runtime.enable');
+  await p.send('Page.addScriptToEvaluateOnNewDocument', { source: "try { localStorage.removeItem('devteam.threads.open'); } catch {}" });
+  await p.send('Page.navigate', { url: 'about:blank' });
+  for (let i = 0; i < 200 && (await p.ev('location.href').catch(() => '')) !== 'about:blank'; i++) await new Promise((r) => setTimeout(r, 50));
+  const qid = (r.stdout.match(/q-[\w-]+/) || [])[0];
+  assert.ok(qid, r.stdout);
+  const passes = [
+    ...['inbox', 'questions', 'threads', 'resolved'].map((f) => ({ name: f, filter: f, ready: INBOX_READY(f) })),
+    { name: 'the long link card', filter: 'questions', ready: INBOX_READY('questions', `#tl-list [data-feed="q:${qid}"]`) },
+    { name: 'an answered card', filter: 'resolved', ready: INBOX_READY('resolved', '#tl-list [data-feed^="answered:"]') },
+  ];
+  const failed = {};
+  for (const scheme of ['light', 'dark']) {
+    await p.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
+    for (const pass of passes) {
+      const url = `http://127.0.0.1:${port}/#settings?th=${pass.filter}`;
+      const res = {
+        ...(await measureAt(p, url, { sizes: SIZES.slice(0, 1), ready: pass.ready, inbox: '#no-such-button' })),
+        ...(await measureAt(p, url, { sizes: SIZES.slice(1), ready: pass.ready, inbox: '#no-such-button', view: '#no-such-view' })),
+      };
       assert.deepEqual(Object.keys(res), SIZES.map(([w, h]) => `${w}x${h}`));
-      for (const [size, fails] of Object.entries(res)) assert.deepEqual(fails, [], `${pg.hash} at ${size}`);
-      continue;
-    }
-    // with an init script: one new document (from about:blank; the dashboard serves only / and
-    // /index.html, so no query is added to force one), measured at the three sizes as a listed page
-    // is. Not a fresh document per size: on a fresh load at 720x800 every shell page fails page-top
-    // (kit-87's nav row sits between the bar and the page below 900px; o-20261116-110914358). In one
-    // document the narrow sizes are reached scrolled down, and measure.mjs skips page-top there, as
-    // it does for Settings. The script is removed after.
-    const { identifier } = await p.send('Page.addScriptToEvaluateOnNewDocument', { source: pg.init });
-    try {
-      await p.send('Page.navigate', { url: 'about:blank' });
-      for (let i = 0; i < 200 && (await p.ev('location.href').catch(() => '')) !== 'about:blank'; i++) await new Promise((r) => setTimeout(r, 50));
-      const o = { ready: pg.ready ?? 'true', ...(pg.opts || {}) };
-      const res = pg.narrow ? { ...(await measureAt(p, url(pg.hash), { ...o, sizes: SIZES.slice(0, 1) })), ...(await measureAt(p, url(pg.hash), { ...o, ...pg.narrow, sizes: SIZES.slice(1) })) } : await measureAt(p, url(pg.hash), o);
-      assert.deepEqual(Object.keys(res), SIZES.map(([w, h]) => `${w}x${h}`));
-      for (const [at, fails] of Object.entries(res)) assert.deepEqual(fails, [], `${pg.hash} at ${at}`);
-    } finally {
-      await p.send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+      for (const [at, fails] of Object.entries(res)) if (fails.length) failed[`${scheme}: #settings?th=${pass.filter} (${pass.name}) at ${at}`] = fails;
     }
   }
+  await p.send('Emulation.setEmulatedMedia', { features: [] });
+  assert.deepEqual(failed, {});
 });
