@@ -50,8 +50,65 @@ test('the owner presses a recommendation of 400+ characters on the dashboard, an
   assert.notEqual(rx.status, 200, 'a label that is not one of the choices is refused');
   assert.match(await rx.text(), /not one of .*choices/);
   assert.equal(answerLine(Qx), undefined, `${Qx} stays unanswered`);
-  // and nothing past the recommendation's own limit reaches the command
+  // and the action refuses a label past 4000 characters itself, before the command reads the question
   const huge = await post({ id: Qx, answer: '', choice: 'x'.repeat(4001) });
-  assert.notEqual(huge.status, 200);
+  assert.equal(huge.status, 400);
+  assert.deepEqual(await huge.json(), { error: 'missing or invalid fields' }, 'refused by the action, not the command');
   assert.equal(answerLine(Qx), undefined, `${Qx} stays unanswered`);
+  // a rule the action can't take refuses the answer: never the answer saved without the rule the owner ticked
+  const longRule = await post({ id: Qx, answer: '', choice: rec, rule: 'r'.repeat(601) });
+  assert.equal(longRule.status, 400);
+  assert.equal(answerLine(Qx), undefined, `${Qx} stays unanswered, with no rule lost`);
+});
+
+// The real bound: the answer line holds a pick twice and is at most 4096 bytes, so ask takes a recommendation drawn as
+// a choice only when its pick fits with a 1000-byte note and a 600-byte rule. At that bound, in ASCII and in
+// multibyte text, the owner's press with such a note and rule is recorded; one byte over, ask refuses it; and a note
+// past the room left is refused with words that say so, never saved in part.
+test('any recommendation ask takes can be picked with a note: the bound, in ASCII and multibyte text, and a note past it', async (t) => {
+  const F = threadsFixture('long-rec-bound');
+  t.after(() => F.done());
+  const lines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).sort((a, b) => a.at.localeCompare(b.at));
+  const answerLine = (q) => lines().filter((l) => l.id === q && l.op === 'set' && l.by === 'owner' && l.answer !== undefined).pop();
+  const view = (q) => JSON.parse(F.owner(['questions', '--id', q, '--json']))[0];
+  let n = 3;
+  const ask = (rec) => F.run(F.old, ['ask', '--question', TEXTS[n++], '--choices', YN, '--recommendation', rec, ...RATE], SUP);
+  const sentence = 'Move the invoices to the new ledger after the audit closes, and keep the old ledger readable for a year. ';
+  const ascii = (bytes) => sentence.repeat(Math.ceil(bytes / sentence.length)).slice(0, bytes).trimEnd().padEnd(bytes, '.');
+  // the bound, as ask says it
+  const over = ask(ascii(5000));
+  assert.notEqual(over.status, 0, 'a 5000-byte recommendation is refused');
+  const max = Number(/keep it to (\d+) bytes or less/.exec(`${over.err}\n${over.out}`)?.[1]);
+  assert.ok(max > 900 && max < 1300, `the bound: ${max} bytes (${over.err})`);
+  // one byte over: refused, in ASCII and in multibyte text
+  assert.notEqual(ask(ascii(max + 1)).status, 0, `${max + 1} ASCII bytes refused`);
+  assert.notEqual(ask('漢'.repeat(Math.floor(max / 3) + 1)).status, 0, 'one CJK character over refused');
+
+  const port = await freePort();
+  const B = `http://127.0.0.1:${port}`;
+  const d = startDashboard(F.old, F.env({}), ['--port', String(port)]);
+  t.after(() => d.stop());
+  await until(() => new RegExp(`dashboard on http://127\\.0\\.0\\.1:${port}\\b`).test(d.out()), 'the dashboard');
+  const post = (body) => fetch(`${B}/api/answer`, { method: 'POST', headers: { 'content-type': 'application/json', origin: B, 'sec-fetch-site': 'same-origin' }, body: JSON.stringify(body) });
+  const picks = async (rec, note, rule) => {
+    const r = ask(rec);
+    assert.equal(r.status, 0, r.err);
+    const q = firstId(r.out);
+    const res = await post({ id: q, answer: note, choice: rec, rule, seen: view(q).hash });
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.deepEqual([answerLine(q).choice, answerLine(q).answer, answerLine(q).standing_rule], [rec, `${rec} — ${note}`, rule]);
+    assert.deepEqual([view(q).matched, view(q).agreed_by_owner], [true, true], 'the owner picking the recommendation');
+  };
+  // at the bound, with a 1000-byte note and a 600-byte rule
+  await picks(ascii(max), 'n'.repeat(1000), 'r'.repeat(600));
+  // multibyte: three bytes a character, the note and rule too
+  await picks('漢'.repeat(Math.floor(max / 3)), '語'.repeat(333), '則'.repeat(200));
+
+  // a note past the room the line has left: refused with words saying so, nothing saved
+  const r = ask(ascii(max));
+  const Q = firstId(r.out);
+  const long = await post({ id: Q, answer: 'n'.repeat(2500), choice: ascii(max) });
+  assert.notEqual(long.status, 200);
+  assert.match(await long.text(), /too long with the choice it picks.*shorten the note/);
+  assert.equal(answerLine(Q), undefined, `${Q} stays unanswered`);
 });

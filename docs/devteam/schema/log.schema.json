@@ -2045,7 +2045,7 @@
             "x-tip": "Files you dropped with it."
           },
           "choice": {
-            "description": "On the owner's answer (answer --choice or --in-words): the label they picked, as the question's label set spells it (the recommendation among them, up to 4000 characters, when no choice is it), with their words after it in answer (\"<label> — <words>\"); null when they answered in words alone, which approve nothing until the supervisor reads them (reading). An answer line without this key is read by its leading label.",
+            "description": "On the owner's answer (answer --choice or --in-words): the label they picked, as the question's label set spells it (the recommendation among them when no choice is it), with their words after it in answer (\"<label> — <words>\"); null when they answered in words alone, which approve nothing until the supervisor reads them (reading). An answer line without this key is read by its leading label. The label is on the line twice, and a line is at most 4096 bytes: ask takes a recommendation drawn as a choice only when its answer line fits with room for a 1000-byte note and a 600-byte standing rule (pickLineBytes), and maxLength is only an outer bound.",
             "type": ["string", "null"],
             "maxLength": 4000,
             "x-tip": "The choice you picked; empty when you answered in your own words."
