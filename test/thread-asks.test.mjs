@@ -375,12 +375,11 @@ test('thread asks measure: Question 2 of 3 above two You picked cards, at three 
   await openThread(P, fx.TM);
   // measure.mjs skips .no-shell regions (the thread card is one) and what a scrolling or clipping container holds; as
   // compound-box's measure does, .no-shell is judged here, and each clipping ancestor of the bar and the chat is fixed
-  // at its own width with its overflow visible for the measure, then put back. Only the failures in what this ticket
-  // draws count (the bar, its question, the chat's turns): the rest of the card is no part of it
+  // at its own width with its overflow visible for the measure, then put back. What lies outside the thread card is
+  // marked out for the measure (task-6 review F1: every failure inside the card counts, not only named classes)
   const IGNORE = DEFAULTS.ignore.replace(', .no-shell', '');
   assert.notEqual(IGNORE, DEFAULTS.ignore, '.no-shell taken out of the ignore list');
-  const OPTS = JSON.stringify({ ...DEFAULTS, view: '#no-such-view', inbox: '#no-such-inbox', ignore: IGNORE });
-  const OURS = /\b(tl-c-qa|tl-c-bar|tl-c-turns|tl-bar(?:-h)?|tl-turn|qa-[a-z]+|qv-[a-z]+|ctx|qopts|opt)\b/;
+  const OPTS = JSON.stringify({ ...DEFAULTS, view: '#no-such-view', inbox: '#no-such-inbox', ignore: `${IGNORE}, .ta-out` });
   const expose = `(() => {
     window.__exposed = [];
     for (const from of ['#tl-c-bar', '#tl-c-turns']) for (let x = document.querySelector(from)?.parentElement; x && x !== document.body; x = x.parentElement) {
@@ -388,9 +387,10 @@ test('thread asks measure: Question 2 of 3 above two You picked cards, at three 
       window.__exposed.push([x, x.style.width, x.style.overflow]);
       x.style.width = getComputedStyle(x).width; x.style.overflow = 'visible';
     }
-    return window.__exposed.length;
+    for (let x = document.getElementById('tl-card'); x && x !== document.body; x = x.parentElement) for (const y of x.parentElement.children) if (y !== x) y.classList.add('ta-out');
+    return !!document.getElementById('tl-card');
   })()`;
-  const unexpose = '(() => { for (const [x, w, o] of window.__exposed ?? []) { x.style.width = w; x.style.overflow = o; } window.__exposed = []; })()';
+  const unexpose = '(() => { for (const [x, w, o] of window.__exposed ?? []) { x.style.width = w; x.style.overflow = o; } window.__exposed = []; document.querySelectorAll(\'.ta-out\').forEach((y) => y.classList.remove(\'ta-out\')); })()';
   const fails = [];
   for (const dark of [false, true]) {
     await p.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: dark ? 'dark' : 'light' }] });
@@ -400,10 +400,10 @@ test('thread asks measure: Question 2 of 3 above two You picked cards, at three 
       await soon(`${seen(BAR(fx.M2))} && ${PICKED}.length === 2`, `M2 in the bottom above two You picked cards at ${w}`);
       assert.equal(await p.ev(heading(fx.M2)), 'Question 2 of 3', 'M0 the heading');
       assert.equal(await p.ev(seen(`${BAR(fx.M2)} .ctx`)), true, 'M0 its context shown, so the prose check measures the bar');
-      await p.ev(expose);
+      assert.equal(await p.ev(expose), true, 'the thread card to measure');
       const got = await p.ev(`(${measureInPage.toString()})(${OPTS})`);
       await p.ev(unexpose);
-      for (const f of got.filter((x) => OURS.test(x))) fails.push(`${dark ? 'dark' : 'light'} ${w}x${h}: ${f}`);
+      for (const f of got) fails.push(`${dark ? 'dark' : 'light'} ${w}x${h}: ${f}`);
     }
   }
   assert.deepEqual(fails, [], 'M1 the measure check passes');
