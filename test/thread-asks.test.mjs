@@ -238,6 +238,18 @@ test('thread asks: the oldest open question in the pinned bottom, each answer a 
     await soon(`${seen('#tl-c-ready .tl-ready')} && !document.querySelector('#tl-card .qv-bar')`, 'the resolve side after the last answer');
     assert.equal(await p.ev(text('#tl-c-ready .cb-row > button')), 'Accept');
   });
+  await t.test('A9 an answered review or secrets question stays as the chat drew it, never a You picked card', async () => {
+    // once answered it leaves DATA.questions; its kind is read from the page's answered list
+    const r = await p.ev(`(() => {
+      const rows = [{ id: 'q-a9-review', kind: 'review', question: 'Review it?', answer: 'Approve', channel: 'dashboard', answered_at: new Date().toISOString() },
+        { id: 'q-a9-secret', kind: 'owner-action', secrets: ['TOKEN'], question: 'Set the token?', answer: 'Done', channel: 'dashboard', answered_at: new Date().toISOString() }];
+      DATA.ooda.answered = [...(DATA.ooda.answered || []), ...rows];
+      try {
+        return rows.map((x) => qaTurn({ questions: [{ id: x.id, kind: x.kind, question: x.question, status: 'answered', answer: x.answer, channel: 'dashboard', answered_at: x.answered_at }] }, { question: x.id }));
+      } finally { DATA.ooda.answered = DATA.ooda.answered.filter((x) => !rows.includes(x)); }
+    })()`);
+    assert.deepEqual(r, [null, null], 'drawn as today (tlQuestion), not folded');
+  });
   await t.test('A8 a question arriving while the owner is on the resolve side leaves it there, with Back to the question', async () => {
     // TP is open on its resolve side (A6); the supervisor asks again (Call 2: the bar stays, and shows Back)
     const Q = fx.dt(['thread', 'ask', fx.TP, '--question', 'Tag it today?', '--choices', CH3('Yes', 'No', 'Monday'), '--recommendation', 'Yes', '--goal', fx.G, '--stake', '1', '--urgency', '1', '--off-subject', 'the thread settles it']).match(/q-\S+/)[0];

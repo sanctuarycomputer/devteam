@@ -1557,6 +1557,8 @@ html.th-term #th-pane { flex: 1; min-height: 0; display: flex; flex-direction: c
 .tl-bar.res > .tl-bar-h:has(> #tl-c-qaback:not([hidden])) { display: flex; }
 /* a You picked card: the artifact's .turn.picked (S16); the question above, in smaller muted type */
 .tl-turn.qa { align-self: flex-end; max-width: 92%; }
+/* the card stands alone, as the artifact's picked turn: no owner bubble behind it */
+.tl-turn.owner.qa { background: none; padding: 0; }
 .qa-picked { border: 1px solid var(--line-2); border-left: 2px solid var(--green); border-radius: 8px; padding: 6px 10px; background: var(--surface); font-size: 12.5px; }
 .qa-pq { color: var(--muted); font-size: 11.5px; }
 .qa-pa { font-weight: 600; }
@@ -13133,9 +13135,10 @@ function qaTurn(t, u) {
   const q = (t.questions || []).find((x) => x.id === u.question);
   if (!q) return null;
   if (qaHere(q)) return '';
-  const d = (DATA?.questions || []).find((x) => x.id === q.id);
-  if (d && (d.kind === 'review' || (d.secrets || []).length)) return null;
+  // a review or secrets question stays as the chat drew it; answered, its kind is in the page's answered list
   const page = dataAnswered(q.id);
+  const d = (DATA?.questions || []).find((x) => x.id === q.id) ?? page;
+  if (d && (d.kind === 'review' || (d.secrets || []).length)) return null;
   if (!(ANSWERED.has(q.id) || q.status === 'answered' || page)) return null;
   const answer = ANSWERED.get(q.id) ?? q.answer ?? page?.answer ?? '';
   const channel = q.status === 'answered' ? q.channel : page?.channel;
