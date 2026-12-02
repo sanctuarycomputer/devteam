@@ -1553,6 +1553,11 @@ html.th-term #th-pane { flex: 1; min-height: 0; display: flex; flex-direction: c
 #tl-c-qa .qv-head > [data-qa-chat] { flex: none; margin: 0; }
 .tl-bar-h > [data-qa-back] { flex: none; display: inline-flex; align-items: center; gap: 4px; margin: 0; }
 .tl-bar-h > [data-qa-back][hidden] { display: none; }
+/* a You picked card: the artifact's .turn.picked (S16); the question above, in smaller muted type */
+.tl-turn.qa { align-self: flex-end; max-width: 92%; }
+.qa-picked { border: 1px solid var(--line-2); border-left: 2px solid var(--green); border-radius: 8px; padding: 6px 10px; background: var(--surface); font-size: 12.5px; }
+.qa-pq { color: var(--muted); font-size: 11.5px; }
+.qa-pa { font-weight: 600; }
 /* qt-asks-css end */
 /* qt-subject-css start */
 /* qt-subject-css end */
@@ -11076,11 +11081,14 @@ function tlTurns(t, fold = false) {
   // who and when under each bubble (kit-714, D8): the age, kept current by tlCardBody, the time in its title; then,
   // while a session responds, the typing dot (qt-stream)
   // with fold (any thread but a question's own, kit-716): a turn that asks is qt-asks' to draw, when it says so
-  return t.turns.map((u) => {
+  const drawn = t.turns.map((u) => {
     const own = fold && u.question ? qaTurn(t, u) : null;
-    if (own !== null) return own;
-    return `<div class="tl-turn ${u.by}">${tlTurnBody(isFilled(u.text, u.files) ? { ...u, text: '' } : u, t)}${chipsHtml(u.files ?? [])}${u.refs.length ? `<div class="tl-refs">${u.refs.map(tlRef).join('')}</div>` : ''}<div class="meta">${name(u)} · <span data-age="${esc(u.at)}" title="${esc(when(u.at))}">${esc(thAgo(u.at) || 'now')}</span></div></div>`;
-  }).join('') + tlTyping(t);
+    if (own !== null) return typeof own === 'string' ? { at: u.at, html: own } : own;
+    return { at: u.at, html: `<div class="tl-turn ${u.by}">${tlTurnBody(isFilled(u.text, u.files) ? { ...u, text: '' } : u, t)}${chipsHtml(u.files ?? [])}${u.refs.length ? `<div class="tl-refs">${u.refs.map(tlRef).join('')}</div>` : ''}<div class="meta">${name(u)} · <span data-age="${esc(u.at)}" title="${esc(when(u.at))}">${esc(thAgo(u.at) || 'now')}</span></div></div>` };
+  });
+  // a card sits at its answer's time among the turns; an array sort is stable, so equal times keep their order
+  if (fold) drawn.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  return drawn.map((d) => d.html).join('') + tlTyping(t);
 }
 // The card's body, redrawn only when what it shows changed and never under the owner's hands (a
 // focused control in its turns, a question card mid-answer), so a pick or a note survives a poll.
@@ -11176,7 +11184,7 @@ function tlCardBody(t) {
   // seen only when the owner can see it: a reply landing in a hidden tab still gets its dot
   if (t && document.visibilityState === 'visible') tlSeen(t);
   const turns = tlEl('tl-c-turns');
-  const sig = JSON.stringify([t, s, title, qv, !!t && !!tlTyping(t), (t?.questions || []).map((q) => [q.id, (DATA?.questions || []).some((x) => x.id === q.id), !!dataAnswered(q.id), ANSWERED.has(q.id), REFUSED.get(q.id)?.n ?? null, (DATA?.questions || []).find((x) => x.id === q.id)?.links_moved ?? null, oaSig((DATA?.questions || []).find((x) => x.id === q.id))])]);
+  const sig = JSON.stringify([t, s, title, qv, qa?.id ?? null, !!t && !!tlTyping(t), (t?.questions || []).map((q) => [q.id, (DATA?.questions || []).some((x) => x.id === q.id), !!dataAnswered(q.id), ANSWERED.has(q.id), REFUSED.get(q.id)?.n ?? null, (DATA?.questions || []).find((x) => x.id === q.id)?.links_moved ?? null, oaSig((DATA?.questions || []).find((x) => x.id === q.id))])]);
   if (sig !== TL.sig && !turns.contains(document.activeElement)) {
     TL.sig = sig;
     const now = t ? tlHome(s) ?? tlSuggOf(s)?.el ?? null : null;
@@ -13115,13 +13123,24 @@ function qaBar(t, q) {
   head.insertAdjacentHTML('beforeend', '<button type="button" class="ghost" data-qa-chat>Ask about this</button>');
   return bar.outerHTML;
 }
-// A turn that asks, as the chat draws it (tlTurns, with fold): nothing for a question answerable here (the bar's, or
-// one waiting its turn); null for any other, drawn as before
+// A turn that asks, as the chat draws it (tlTurns, with fold): '' for a question answerable here (the bar's, or one
+// waiting its turn); for an answered one (this page's ANSWERED, the thread's read, or the page's ooda.answered) the
+// You picked card and the time it sorts at ({ at, html }); null for any other, drawn as before. The answer is
+// ANSWERED's, else the thread's, else the page's; "answered <where>" is left out while only ANSWERED knows it.
 function qaTurn(t, u) {
   const q = (t.questions || []).find((x) => x.id === u.question);
   if (!q) return null;
   if (qaHere(q)) return '';
-  return null;
+  const d = (DATA?.questions || []).find((x) => x.id === q.id);
+  if (d && (d.kind === 'review' || (d.secrets || []).length)) return null;
+  const page = dataAnswered(q.id);
+  if (!(ANSWERED.has(q.id) || q.status === 'answered' || page)) return null;
+  const answer = ANSWERED.get(q.id) ?? q.answer ?? page?.answer ?? '';
+  const channel = q.status === 'answered' ? q.channel : page?.channel;
+  const at = (q.status === 'answered' ? q.answered_at : null) ?? page?.answered_at ?? new Date().toISOString();
+  const where = channel && CHANNEL_WORDS[channel] ? ` · answered ${CHANNEL_WORDS[channel]}` : '';
+  const html = `<div class="tl-turn owner qa"><div class="qa-picked"><div class="qa-pq">${esc(q.question)}</div><div class="qa-pa">${esc(`You picked: ${answer}`)}</div></div><div class="meta">You${esc(where)} · <span data-age="${esc(at)}" title="${esc(when(at))}">${esc(thAgo(at) || 'now')}</span></div></div>`;
+  return { at, html };
 }
 // Ask about this: the thread's chat (its reply side, never the resolve side), with Back to the question; Back: the
 // question again; an answer pressed in the bar: the card drawn again once the answer listener has marked it, so the
