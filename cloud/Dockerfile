@@ -19,11 +19,11 @@
 #
 # Render: New > Web Service > this repo (or a fork), Language: Docker, Dockerfile path:
 #   cloud/Dockerfile, build context: the repo root. Instance: Pro (4 GB) or larger; a free one
-#   sleeps, and sleeping stops every agent. Auto-Deploy: Off; the box deploys at each release
+#   sleeps, and sleeping stops every agent. Auto-Deploy: Off; the box deploys at each minor (vX.Y.0)
 #   instead (.github/workflows/box-deploy.yml, with the service's Deploy Hook as the secret
 #   RENDER_DEPLOY_HOOK of the GitHub environment "box", never a repo secret, and that environment
-#   accepting only v* tags, with no approval step: every release deploys by itself, the owner's
-#   choice; the README's "deploy gate" says why. Agents share the owner's gh
+#   accepting only v* tags, with no approval step: each minor deploys by itself, the owner's
+#   choice, and a patch lands in place; the README's "deploy gate" says why. Agents share the owner's gh
 #   login, so this raises the bar and isn't a hard boundary). A deploy restarts the box; each
 #   supervisor that was running comes back at boot (box-recover, ~/.box/recover.log), and brings back its
 #   fleet; the operator (window 0) checks it, and notes what couldn't start in ~/operator/NOTES.md. Disk: mounted at /data. Health check path: /healthz. Environment: DEVTEAM_PUBLIC_URL=https://box.example.com. Custom domains:
@@ -70,7 +70,7 @@ RUN curl -fsSL --retry 5 --retry-all-errors https://www.postgresql.org/media/key
  && rm -rf /var/lib/apt/lists/*
 
 # The box's tools, each pinned only in the ARGs just above the layer that installs it. Bumped by
-# `devteam.mjs box-pins bump` at each release (or by hand), and redeployed with it.
+# `devteam.mjs box-pins bump` at each minor (or by hand), and redeployed with it.
 #   Names: <TOOL>_VERSION, and for a downloaded binary <TOOL>_SHA256_X86_64 and <TOOL>_SHA256_AARCH64
 #   (the release's published sha256 for each arch). One ARG per line, the value unquoted, in that
 #   order, right above the tool's RUN; no version or sum is written anywhere else in this file.
@@ -93,9 +93,9 @@ RUN case "$(uname -m)" in \
 
 # gh, from its release tarball (only the binary; the image has no man). /usr/bin/gh stays, as a
 # link: `gh auth setup-git` wrote that path into ~/.gitconfig's credential helper, on the volume.
-ARG GH_VERSION=2.105.0
-ARG GH_SHA256_X86_64=79e7ab5db738c48777b696e374f8b428f0647debfb424f44d2f426370407fe2f
-ARG GH_SHA256_AARCH64=b1278c75107423d818f1937fd92cafc9e5e9b606631568f68d7fb816f5885a02
+ARG GH_VERSION=2.106.0
+ARG GH_SHA256_X86_64=a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033
+ARG GH_SHA256_AARCH64=5e8a0c51e1a8345f36bd0b8bb88604b6a5388df16f3ab3e3b9b6d794fa223a67
 RUN case "$(uname -m)" in \
       x86_64) arch=amd64; sum=$GH_SHA256_X86_64 ;; \
       aarch64) arch=arm64; sum=$GH_SHA256_AARCH64 ;; \
@@ -120,9 +120,9 @@ RUN case "$(uname -m)" in \
  && echo "$sum  /usr/local/bin/mise" | sha256sum -c - && chmod 755 /usr/local/bin/mise
 
 # uv, which brings claude-swap the Python 3.12 it needs (Debian's is older)
-ARG UV_VERSION=0.13.9
-ARG UV_SHA256_X86_64=a7fbaff2b9a271d85c1bdb540941090fd1ce011797b4abeb48e4dcd39c2471d5
-ARG UV_SHA256_AARCH64=0797542018e541a9288855df555c8077eed06f7a47d206362030480e8ecc9f3d
+ARG UV_VERSION=0.13.10
+ARG UV_SHA256_X86_64=bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c
+ARG UV_SHA256_AARCH64=14590f644805a6234ffe071154340669e38137f38e60aa9629690119704107d2
 RUN case "$(uname -m)" in \
       x86_64) sum=$UV_SHA256_X86_64 ;; \
       aarch64) sum=$UV_SHA256_AARCH64 ;; \
@@ -132,12 +132,12 @@ RUN case "$(uname -m)" in \
  && echo "$sum  /tmp/uv.tgz" | sha256sum -c - && tar -xzf /tmp/uv.tgz -C /usr/local/bin --strip-components=1 && rm /tmp/uv.tgz
 
 # claude-swap: with it devteam rotates this box's Claude accounts on its own; its logins land in $HOME, on the volume
-ARG CLAUDE_SWAP_VERSION=1.2.0
+ARG CLAUDE_SWAP_VERSION=1.3.0
 RUN UV_PYTHON_INSTALL_DIR=/opt/uv/python UV_TOOL_DIR=/opt/uv/tools UV_TOOL_BIN_DIR=/usr/local/bin uv tool install --python 3.12 "claude-swap==$CLAUDE_SWAP_VERSION" \
  && chmod -R a+rX /opt/uv
 
 # Claude Code (its own updater can't write to /usr/local)
-ARG CLAUDE_CODE_VERSION=2.1.330
+ARG CLAUDE_CODE_VERSION=2.1.333
 RUN npm install -g @anthropic-ai/claude-code@$CLAUDE_CODE_VERSION && npm cache clean --force
 
 # Two users. dev is the owner at the terminal, and every agent: home on the volume. gw runs only
@@ -151,8 +151,8 @@ RUN usermod -l dev -d /data/home node && groupmod -n dev node \
 RUN install -d -m 755 /opt/devteam
 COPY --chmod=644 cloud/gateway.mjs /opt/devteam/gateway.mjs
 COPY --chmod=644 docs/devteam/dashboard/hub.html /opt/devteam/hub.html
-# The kit, whole (it reads its schema beside it), as of the release this image was built for:
-# box-deploy.yml deploys every release, so a repo's kit can be newer than this one, or older. The box's
+# The kit, whole (it reads its schema beside it), as of the minor this image was built for:
+# box-deploy.yml deploys at each minor, so a repo's kit can be newer than this one, or older. The box's
 # own commands (box-status, box-tell, box-alert, box-thread, box-recover) run it against every repo, and need it
 # to be neither: what a repo says about itself comes from that repo's own kit (its help, hello,
 # questions, settings, recover), and this one only reads tmux and the plain files a kit leaves. A
@@ -515,6 +515,7 @@ devteam box. Window 0 (operator) looks after the box: tell it what you want. Clo
 Add a repo:  cd ~/code && gh repo clone <owner/repo> && cd <repo> && claude "Use github.com/sanctuarycomputer/devteam to set up a fleet in this repo"
 Tools: languages per project with mise (mise install; asdf works too). box-pg 16 starts another Postgres. ~/.box/boot.sh is what starts at boot.
 Figma: in Claude, /mcp, pick figma and log in once; new sessions then have it, with your Figma access. Use an account limited to the files the fleet needs.
+Context7: every session can look up current library docs (a lookup sends Context7 what the session writes). For more than its free rate: a key from context7.com alone on the first line of ~/.box/context7-key (chmod 600), then claude mcp remove -s user context7; rm ~/.box/context7-mcp; the next boot adds it. The key then sits in Claude Code's user config, readable by every agent here.
 Expo: npx expo start --tunnel for your phone; eas build for builds.
 Heroku: heroku login -i, with a token from heroku authorizations:create --expires-in <seconds> --scope <scopes> on your laptop as the password. It lands in ~/.netrc, readable by every agent here, so keep it narrow and short. (The browser login is refused from another IP.)
 tmux: C-b s lists every session (each repo's supervisor and its workers); C-b d leaves one. touch ~/.devteam-quiet hides this.
@@ -549,6 +550,36 @@ if [ ! -e .box/figma-mcp ]; then
   fi
 fi
 # figma-mcp end
+# context7-mcp start
+# Context7's MCP for new sessions on the box: current docs for the libraries a session uses, so it
+# looks an API up instead of writing it from memory. Its hosted server, so nothing to install or pin.
+# What a lookup sends is whatever query text the session writes (meant as a library name and a
+# topic; nothing here limits it), Context7 can change its tools at any time, and its replies go
+# into the session as a third party's text. Without a key it is limited per address, which every
+# session here shares: with a key on the first line of ~/.box/context7-key (the owner makes it at
+# context7.com/dashboard) it goes as a header, and so lands in Claude Code's user config, readable
+# by every agent on the box. A key file with no key on its first line is noted and nothing is
+# added, so it is not quietly added keyless. Once per disk, as Figma's: delete ~/.box/context7-mcp
+# to add it again. Nothing here may stop the boot.
+if [ ! -e .box/context7-mcp ]; then
+  c7key=$(head -n 1 .box/context7-key 2>/dev/null | tr -d '[:space:]')
+  if [ -e .box/context7-key ] && [ -z "$c7key" ]; then
+    note "~/.box/context7-key has no key on its first line: Context7's MCP not added; the next boot tries again"
+  elif timeout 30 claude mcp get context7 2>/dev/null | grep -q 'Scope: User config'; then
+    touch .box/context7-mcp 2>/dev/null || note "could not mark the Context7 MCP as added"
+  # the keyed add's output is dropped, not logged: what a CLI version echoes of its header is its own
+  elif if [ -n "$c7key" ]; then
+      timeout 30 claude mcp add --transport http --scope user context7 https://mcp.context7.com/mcp --header "CONTEXT7_API_KEY: $c7key" >/dev/null 2>&1
+    else
+      timeout 30 claude mcp add --transport http --scope user context7 https://mcp.context7.com/mcp >> box.log 2>&1
+    fi; then
+    touch .box/context7-mcp 2>/dev/null || note "could not mark the Context7 MCP as added"
+  else
+    note "could not add the Context7 MCP; the next boot tries again"
+  fi
+  unset c7key
+fi
+# context7-mcp end
 # Window 0 is the operator (operator.md): the first thing the Terminal shows, and what checks the restore.
 # A window named operator in home is how the box knows it is up: one closed, even on purpose, is back
 # within a minute (the minute loop), and one renamed is no longer seen, so a second starts.
@@ -819,11 +850,26 @@ ENV DEVTEAM_IMAGE_HUB=4320
 ENV DEVTEAM_MEMORY_COUNTS_CACHE=1
 
 # What this image is, for the gateway's /box.json and box-status: the kit release it was cut at (the
-# release-prep PR sets it, and box-pins verify checks it) and the tools' pins above. Last, so a new
-# stamp rebuilds nothing.
-ARG DEVTEAM_RELEASE=v0.83.0
+# release-prep PR sets it, and box-pins verify checks it) and the tools' pins above. Late, so a new
+# stamp rebuilds only what follows: the alpha's install for that release.
+ARG DEVTEAM_RELEASE=v0.112.0
 ENV DEVTEAM_KIT_RELEASE=$DEVTEAM_RELEASE \
     DEVTEAM_BOX_TOOLS="claude-code=$CLAUDE_CODE_VERSION claude-swap=$CLAUDE_SWAP_VERSION gh=$GH_VERSION ttyd=$TTYD_VERSION mise=$MISE_VERSION uv=$UV_VERSION"
+
+# The alpha hub (alpha@1): the stamped release's package, installed and checked by the kit's one install
+# step (kit-install@2) into /opt/devteam/alpha, which the gateway serves at the box's /next/ only while
+# its verified.json says both checks passed and names this stamp. It never fails the build: a release not
+# yet published (the release-prep PR's own build), a source that can't be reached or any refusal leaves
+# no folder, the install's line in the build log says why, and the gateway answers no-install. Run with no
+# DEVTEAM_HOME and outside any repo, so the package's name and upstream are the kit's own. Then root's and
+# readable by all, gw included; a folder that can't be made so is removed. After the stamp, so each stamp
+# installs its own release (a redeploy of the same stamp may reuse this layer: clear the build cache).
+# --source github (kit-install@2): until npm is set up, the package and its signed provenance come from the
+# release's GitHub files, checked by the kit as it checks npm's (the owner's one-way door names the box);
+# there is no fallback to npm. kit-1059 takes the flag out once npm has a release.
+RUN node /opt/devteam/kit/scripts/devteam.mjs package install --version "$DEVTEAM_RELEASE" --into /opt/devteam/alpha --source github \
+ || echo "alpha: not installed; the gateway answers no-install"; \
+ if [ -d /opt/devteam/alpha ]; then { chown -R root:root /opt/devteam/alpha && chmod -R u=rwX,go=rX /opt/devteam/alpha; } || rm -rf /opt/devteam/alpha; fi
 
 VOLUME /data
 EXPOSE 8080

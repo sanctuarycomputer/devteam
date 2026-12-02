@@ -1,0 +1,228 @@
+/* css-threads start */
+  /* threads: the layer over the page (Shift and point at anything), outside <main> */
+  .tl-aiming, .tl-aiming * { cursor: none !important; }
+  .tl-pinning { touch-action: none; }
+  .tl-cursor { position: fixed; left: 0; top: 0; z-index: 60; pointer-events: none; filter: drop-shadow(0 1px 2px rgba(0,0,0,.35)); }
+  .tl-cursor path { fill: var(--blue); stroke: #fff; stroke-width: 2; }
+  .tl-cursor circle { fill: #fff; }
+  .tl-hl { position: fixed; z-index: 58; pointer-events: none; border: 2px solid var(--blue); border-radius: 8px; background: color-mix(in srgb, var(--blue) 8%, transparent); }
+  .tl-hl.spot { border-radius: 50%; }
+  .tl-marked { outline: 2px solid var(--blue); outline-offset: 2px; border-radius: 4px; }
+  .tl-chip { position: fixed; z-index: 59; pointer-events: none; max-width: 260px; padding: 2px 8px; border-radius: 6px; background: var(--fg); color: var(--bg); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tl-card { position: absolute; z-index: 50; width: 360px; max-height: min(560px, 80vh); display: flex; flex-direction: column; background: var(--raised); border: 1px solid var(--line-2); border-radius: 10px; box-shadow: 0 8px 28px rgba(0,0,0,.18); padding: 10px 12px; }
+  /* a floating card whose subject has no box on screen: the bottom right corner (kit-89 spec §2.6) */
+  .tl-card.in-dock { position: fixed; right: 16px; bottom: 16px; }
+  .tl-card.sheet { position: fixed; left: 0; right: 0; bottom: 0; width: auto; max-height: 75vh; border-radius: 12px 12px 0 0; }
+  .tl-head { display: flex; align-items: center; gap: 6px; }
+  .tl-head .tl-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tl-head button { margin-top: 0; }
+  .tl-ctx { margin: 6px 0; border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; background: var(--well); font-size: 12px; }
+  .tl-ctx summary { display: flex; gap: 6px; align-items: center; cursor: pointer; list-style: none; }
+  .tl-ctx summary b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+  .tl-ctx .kv code { overflow-wrap: anywhere; }
+  .tl-turns { overflow-y: auto; flex: 1 100000 auto; min-height: 60px; display: flex; flex-direction: column; gap: 8px; padding: 4px 0; }
+  .tl-turn .tl-text { max-width: var(--av-measure); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .tl-turn.owner { align-self: flex-end; max-width: 88%; background: color-mix(in srgb, var(--blue) 10%, var(--surface)); border-radius: 8px; padding: 6px 8px; }
+  .tl-refs { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 2px; font-size: 12px; }
+  .tl-compose .row-inline { align-items: center; }
+  @media (max-width: 640px) { .tl-card:not(.sheet) { width: calc(100vw - 32px); } }
+  /* a short window (kit-882): the floating card's floors give way, the box to one line, the note's words to two */
+  @media (max-height: 480px) {
+    .tl-card:not(.in-panel) #tl-c-text { min-height: 34px; height: 34px; max-height: 34px; }
+    .tl-card:not(.in-panel) .tl-words { min-height: 40px; }
+  }
+  /* under the scrim (20) and what opens over it (the drawer, a review, an artifact), over the page's own (at most 6) */
+  .tl-pins { position: absolute; left: 0; top: 0; width: 0; height: 0; }
+  .tl-pin { position: absolute; z-index: 10; width: 22px; height: 22px; padding: 0; margin: 0; border-radius: 50%; border: 2px solid #fff; background: var(--blue); color: #fff; font: 600 11px/18px var(--sans); text-align: center; box-shadow: 0 1px 3px rgba(0,0,0,.3); }
+  .tl-pin.on { outline: 2px solid var(--blue); outline-offset: 2px; }
+  .tl-pin.handed { background: transparent; border: 2px solid var(--blue); color: var(--blue); }
+  .tl-pin.check::after { content: '\2713'; position: absolute; right: -7px; bottom: -6px; width: 13px; height: 13px; border-radius: 50%; background: var(--green); color: #fff; font: 700 9px/13px var(--sans); }
+  .tl-pin sup { font-size: 9px; margin-left: 1px; }
+  /* the in-panel thread (kit-89 spec §2.4): the one card, moved into #th-card-slot, static, the slot's width,
+     no frame of its own and no height of its own (the slot scrolls); its title and × are the pane's row and the
+     panel's ×, its Resolve / Reopen stay */
+  .tl-card.in-panel { position: static; z-index: auto; width: auto; max-height: none; border: 0; border-radius: 0; box-shadow: none; padding: 0; background: none; }
+  .tl-card.in-panel #tl-c-title, .tl-card.in-panel [data-tl-close] { display: none; }
+  .th-back { display: flex; align-items: center; gap: 6px; margin: 0 0 4px; }
+  .th-back .icon-btn { margin: 0; flex: none; }
+  .th-back .th-bt { min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* a floating card in the corner sits beside the open panel, never under it; at 900px and below, where the
+     open panel covers the page, every floating card hides until it closes (spec §2.6) */
+  @media (min-width: 901px) { .shell.threads-open .tl-card.in-dock { right: calc(var(--threads-w) + 16px); } }
+  @media (max-width: 900px) { .shell.threads-open #tl .tl-card:not(.in-threads) { display: none; } }
+  /* a thread whose home is the Inbox tab (kit-100 spec §2.6): its pin and floating card fixed, placed in the window's
+     coordinates (a page scroll doesn't move the panel), and above the panel (.threads: 22, 23 over the viewer); the
+     card's own z-index (50) already is. Each pin is its own layer (.tl-pins makes none), so only these are lifted */
+  .tl-pin.in-threads, .tl-card.in-threads { position: fixed; }
+  .tl-pin.in-threads { z-index: 24; }
+  /* the Threads panel (kit-89): the block's frame (.threads, .threads-head, .threads-body, .thread-list) styles
+     it; here only what the block leaves to the page. The tab bar fills the head up to its three buttons */
+  #th-tabs { display: flex; flex: 1; min-width: 0; }
+  /* the Inbox tab (kit-100 spec §2.1, §2.2): its count red (tabBar draws a waiting count blue, and this one isn't);
+     its element one column the slot's width, the cards --gap apart, a card's rows wrapping rather than overflowing */
+  #th-tabs [data-tab="inbox"] .n { color: var(--red); }
+  #th-inbox { display: flex; flex-direction: column; gap: var(--gap); }
+  #th-inbox .card { margin: 0; }
+  #th-inbox .qcard .why { flex-wrap: wrap; }
+  /* a closed ⋯ menu's pop out of layout: Chrome keeps a closed <details>' content boxed at the summary's width
+     (26px), so its 70px key column would stick out of it (the measure, kit-100 spec AC6; kit-90's goal cards) */
+  #th-inbox details.menu:not([open]) > .pop, #goals details.menu:not([open]) > .pop { display: none; }
+  /* at 900px and below the open panel is the whole window (--threads-w: 100vw): the page under it doesn't
+     scroll, so a page taller than the window (Overview) draws no scrollbar that would push the panel's
+     100vw 15px past the window's left edge */
+  @media (max-width: 900px) { html:has(> body.threads-open) { overflow: hidden; } }
+  .threads-head .end .icon-btn { margin: 0; }
+  .th-filter { margin: 0 0 6px; }
+  .th-filter .seg { display: flex; width: 100%; }
+  .th-filter .seg button { flex: 1; }
+  .th-filter .n { color: var(--muted); margin-left: 4px; font-variant-numeric: tabular-nums; }
+  .thread-list { list-style: none; margin: 0; padding: 0; }
+  /* a row (the mock's .titem): its mark, where its subject is with its pin's number, the time since, the headline */
+  button.th-row { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; gap: 2px 10px; align-items: start; width: 100%; height: auto; margin: 0; padding: 10px 6px; text-align: left; background: none; border: 0; border-radius: 0; color: var(--fg); font-weight: 400; }
+  button.th-row:hover { background: var(--hover); opacity: 1; }
+  button.th-row.on { background: color-mix(in srgb, var(--blue) 8%, transparent); }
+  .th-row .th-st { grid-column: 1; grid-row: 1; }
+  .th-row .th-s { grid-column: 2; grid-row: 1; min-width: 0; font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .th-row .th-tm { grid-column: 3; grid-row: 1 / span 2; font-size: 11.5px; color: var(--muted); }
+  .th-row .th-w { grid-column: 2; grid-row: 2; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
+  .th-row.st-you .th-w { font-weight: 600; }
+  /* the three states: ready to accept a green check, your move a filled blue dot, waiting a hollow grey one */
+  .th-st.you, .th-st.wait { display: block; width: 7px; height: 7px; margin-top: 5px; border-radius: 50%; box-sizing: border-box; }
+  .th-st.you { background: var(--blue); }
+  .th-st.wait { border: 1.5px solid var(--muted); }
+  .th-st.ok { display: block; color: var(--green-fg); font-size: 12px; line-height: 1; margin-top: 2px; font-style: normal; }
+  .pinchip { display: inline-block; width: 20px; height: 20px; margin-right: 6px; border-radius: 50%; background: var(--blue); color: #fff; font-size: 11px; line-height: 20px; text-align: center; vertical-align: middle; }
+  /* the Inbox button's thread count, coloured by the most pressing state; the button hides while the panel is open */
+  .tt .n.th.ok { color: var(--green-fg); }
+  .tt .n.th.you { color: var(--blue-fg); }
+  .tt .n.th.wait { color: var(--muted); }
+  :where(.shell).threads-open .pagebar .tt, :where(.shell).threads-open #tt-peek { visibility: hidden; }
+  /* with the artifact viewer up (kit-89 spec §2.7; av-open, set by openArtifact and openPreview): the Inbox button
+     floats above it at its own place (the window's top right, --header-pad in; its top .tt's, by ttPeekPlace), over
+     a peek too (the viewer is on top: after kit-88's rule, and more specific), and .tt is hidden; the panel opens
+     above the viewer and its scrim. At 900px and below the viewer (inset 8px) has its own bar there: no mirror */
+  .shell.av-open:not(.threads-open) #tt-peek, .shell.av-open.peek-open:not(.threads-open) #tt-peek { right: var(--header-pad); z-index: 24; visibility: visible; opacity: 1; pointer-events: auto; transition: opacity var(--dur) var(--ease), visibility 0s; }
+  @media (min-width: 901px) { .shell.av-open:not(.threads-open) .pagebar .tt { visibility: hidden; } }
+  @media (max-width: 900px) { .shell.av-open #tt-peek { display: none; } }
+  .shell.av-open .threads { z-index: 23; }
+  /* at 900px and below the panel and a peek or the viewer each take the full width, so the one opened last is on top
+     (kit-100 final-1 F1): a peek or the viewer opened over the open panel marks it (th-under-peek, th-under-av), and
+     while that one is up the panel goes under the scrim, its fixed pins and floating card with it. The panel opening
+     clears both marks, and so does an Inbox road taken from the peek (final-2 F2-1). Above 900px nothing changes: the
+     peek sits beside the panel, and the rule above stands */
+  @media (max-width: 900px) {
+    .shell.th-under-peek.peek-open .threads, .shell.th-under-av.av-open .threads { z-index: 19; }
+    .shell.th-under-peek.peek-open .tl-pin.in-threads, .shell.th-under-av.av-open .tl-pin.in-threads,
+    .shell.th-under-peek.peek-open .tl-card.in-threads, .shell.th-under-av.av-open .tl-card.in-threads { visibility: hidden; }
+  }
+  /* the viewer narrowed by the open panel above 900px is kit-141's; the page only sets how much */
+  @media (min-width: 901px) { :where(.shell).threads-open { --av-right: calc(var(--threads-w) + 16px); } }
+  /* the /view/ tab (spec §2.8): the button at the window's top right, centred in a --bar-h band above the stage,
+     at every width; the panel above the stage */
+  .viewer #tt-peek { display: inline-flex; top: calc(var(--bar-h) / 2); right: var(--header-pad); transform: translateY(-50%); z-index: 24; }
+  .viewer .shell:not(.threads-open) #tt-peek { visibility: visible; opacity: 1; pointer-events: auto; transition: opacity var(--dur) var(--ease), visibility 0s; }
+  .viewer .threads { z-index: 23; }
+  /* a note on an artifact (kit-145): what there is to check, a mark withdrawn, where a step landed */
+  /* on a capped card what can be long scrolls, down to a floor, and what is pressed never does: the note's words (with what
+     is said above and below them) over their row of presses, an open context, the terminal's ask. Each is the card's own
+     flex item, so none can fall under what it holds; the turns give way first */
+  #tl-c-note:has(.tl-addr), #tl-c-note:has(.tl-addr) > div:last-child, .tl-addr { display: contents; }
+  #tl-c-note:not(:has(.tl-addr)) { display: flex; flex-direction: column; flex: 0 1 auto; }
+  #tl-c-note:not(:has(.tl-addr)):has(> div:first-child:not(:empty)) { min-height: 36px; }
+  #tl-c-note > div:first-child:not(:empty) { flex: 0 1 auto; min-height: 36px; overflow-y: auto; }
+  .tl-words, .tl-addr > .row-inline { border: 1px solid color-mix(in srgb, var(--green) 45%, var(--line)); background: color-mix(in srgb, var(--green) 8%, var(--surface)); font-size: 12px; }
+  .tl-words { flex: 0 1 auto; min-height: 61px; margin-top: 6px; padding: 6px 8px 0; border-bottom: 0; border-radius: 6px 6px 0 0; overflow-y: auto; }
+  .tl-addr > .row-inline { flex: none; margin: 0 0 6px; padding: 8px 8px 6px; border-top: 0; border-radius: 0 0 6px 6px; }
+  #tl-c-ask:not(:empty), #tl-c-ctx:has(details[open]) { flex: 0 1 auto; min-height: 44px; overflow-y: auto; }
+  #tl-c-ctx:not(:has(details[open])), .tl-compose, .tl-head { flex: none; }
+  .tl-card:has(.tl-addr) .tl-turns, .tl-card:has(#tl-c-ask:not(:empty)) .tl-turns { min-height: 0; padding: 0; }
+  .tl-addr .by { color: var(--muted); }
+  .tl-addr [data-tl-accept].waiting { opacity: .55; }
+  #av-held { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 70; max-width: min(90vw, 480px); padding: 8px 14px; border-radius: 8px; background: var(--fg); color: var(--bg); font-size: 13px; pointer-events: none; }
+  #av-held[hidden] { display: none; }
+  .tl-addr .tx, .tl-wd .tx { max-width: var(--av-measure); overflow-wrap: anywhere; }
+  .tl-nview { max-width: var(--av-measure); }
+  button.tl-shot { display: block; width: auto; height: auto; margin: 6px 0 2px; padding: 0; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+  .tl-shot img { display: block; width: 160px; height: auto; max-height: 120px; object-fit: contain; }
+  .tl-shot-cap { font-size: 11.5px; color: var(--muted); overflow-wrap: anywhere; }
+  .th-check { display: flex; align-items: center; gap: 6px; padding: 0 6px 8px 26px; }
+  .th-check .badge, .th-check button { margin: 0; flex: none; }
+  .th-check button.th-shot { width: auto; height: auto; padding: 0; border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
+  .th-shot img { display: block; width: 48px; height: auto; max-height: 36px; object-fit: cover; }
+  .tl-wd, .tl-nview { margin: 6px 0; font-size: 12px; color: var(--muted); }
+  .tl-ready { margin: 6px 0; padding: 6px 8px; border-radius: 6px; border: 1px solid color-mix(in srgb, var(--green) 45%, var(--line)); background: color-mix(in srgb, var(--green) 8%, var(--surface)); font-size: 12px; }
+  /* what the supervisor's terminal asks: its words as the terminal has them, one button an option */
+  .ask { border-left: 4px solid var(--red); }
+  .ask-q { margin: 8px 0; padding: 8px 10px; max-height: 40vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; line-height: 1.5; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
+  .ask-hint { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 6px; }
+  .ask-opts { display: flex; flex-direction: column; gap: 6px; margin: 0 0 8px; }
+  .ask-opts button { margin: 0; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; min-height: 36px; }
+  .tl-card .ask, #ask-threads .ask { margin: 6px 0; padding: 8px 10px; flex: none; }
+  .tl-card .ask-q, #ask-threads .ask-q { max-height: 120px; }
+  @media (pointer: coarse) { .threads-head .end .icon-btn { height: 36px; width: 36px; } }
+/* css-threads end */
+/* qt-tabs-css start */
+/* Terminal's Supervisor | Shell (kit-712): a sub tab bar drawn as the segmented control (one border, 28px tabs
+   sharing the width, the selected one on --well, no underline, no transition); the tab panel under it a flex column
+   filling the pane, so html.th-term #th-pane still gives the box the panel's height */
+.th-term-bar { flex: none; margin: 0; padding: 8px var(--panel-pad); }
+.th-term-bar .tabbar.sub { gap: 0; border: 1px solid var(--line-2); border-radius: 7px; overflow: hidden; }
+.th-term-bar .tabbar.sub [role="tab"] { flex: 1; justify-content: center; height: 28px; box-sizing: border-box; padding: 0 10px; background: var(--surface); color: var(--fg-2); font: 500 12px/1 var(--sans); transition: none; }
+.th-term-bar .tabbar.sub [role="tab"] + [role="tab"] { border-left: 1px solid var(--line-2); }
+.th-term-bar .tabbar.sub [role="tab"]:hover { color: var(--fg); background: var(--hover); }
+.th-term-bar .tabbar.sub [role="tab"][aria-selected="true"] { background: var(--well); color: var(--fg); }
+.th-term-bar .tabbar.sub [role="tab"]::after { display: none; }
+#th-term { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+/* the Inbox tab's counts, q · t (kit-712, panelPair), in the tab bar and the filter: q amber, red with a one-way door;
+   t by the Inbox button's classes (as .tt .n.th.*); the dot muted. (1,3,0), over css-threads' red Inbox count (1,2,0) */
+#threads .qt-counts { display: inline-flex; gap: 3px; align-items: baseline; }
+#threads .qt-counts .sep-dot { color: var(--muted); }
+/* in the filter: the pair's numbers take only the pair's gap (not .th-filter .n's margin), the pair one margin off its word */
+#threads .qt-counts .n { margin-left: 0; }
+#threads .th-filter .qt-counts { margin-left: 4px; }
+#threads .n.qt-q.orange { color: var(--amber-fg); }
+#threads .n.qt-q.red { color: var(--red-fg); }
+#threads .n.th.ok { color: var(--green-fg); }
+#threads .n.th.you { color: var(--blue-fg); }
+#threads .n.th.wait { color: var(--muted); }
+/* qt-tabs-css end */
+/* qt-bar-css start */
+/* A thread's bottom bar (kit-714; design question-threads.md, A thread's bottom bar and chat; D3, D8, D11): the card's
+   composer block is its foot, the chat scrolling above it. Its head: the state line, Resolve or Reopen at its top right.
+   Then one side: the reply box (.tl-reply) or the resolve side (#tl-c-ready, the muted green .tl-ready panel). */
+.tl-compose.tl-bar { display: flex; flex-direction: column; gap: 4px; }
+.tl-bar-h { display: flex; align-items: center; gap: 8px; min-height: 28px; }
+.tl-bar-h .tl-st { flex: 1; min-width: 0; }
+.tl-bar-h #tl-c-acts { margin-left: auto; flex: none; }
+.tl-bar-h #tl-c-acts button { margin: 0; }
+.tl-bar-h .tl-prop { flex: none; color: var(--green-fg); font-size: 12px; }
+/* the resolve side keeps the state line (a live region, shown), and drops what belongs to the reply side */
+.tl-bar.res > .tl-reply, .tl-bar.res #tl-c-bytes, .tl-bar.res #tl-c-acts, .tl-bar.res #tl-c-prop, .tl-bar.res > .tl-bar-h:has(#tl-c-state:empty) { display: none; }
+.tl-bar #tl-c-ready:empty { display: none; }
+.tl-bar .tl-ready { margin: 0; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+.tl-ready .tl-res-h { display: flex; align-items: center; }
+.tl-ready .tl-res-h button { margin: 0; display: inline-flex; align-items: center; gap: 4px; }
+.tl-ready > .cb-row { margin-top: 0; }
+.tl-proposal { border: 1px solid color-mix(in srgb, var(--green) 40%, var(--line-2)); background: var(--surface); border-radius: 6px; padding: 6px 8px; overflow-wrap: anywhere; }
+.tl-proposal-by { font-size: 11px; color: var(--green-fg); font-weight: 500; }
+.tl-ready .cb-row > button[data-tl-resolve-go]:not(:disabled) { background: var(--green-fg); border-color: var(--green-fg); color: var(--surface); }
+#tl-res-bytes:empty { display: none; }
+/* in the side panel #th-body scrolls: the open card fills it at least, so a short chat still has the bar at the panel's
+   foot, and a long one scrolls under a bar that sticks there */
+.tl-card.in-panel > .tl-head { display: none; }
+.threads-body:has(> #th-card-slot > .tl-card.in-panel:not([hidden])) { display: flex; flex-direction: column; }
+.threads-body:has(> #th-card-slot > .tl-card.in-panel:not([hidden])) > #th-card-slot { flex: 1 0 auto; display: flex; flex-direction: column; }
+#th-card-slot > .tl-card.in-panel:not([hidden]) { flex: 1 0 auto; }
+.tl-card.in-panel > .tl-compose { position: sticky; bottom: 0; z-index: 1; background: var(--surface); border-top: 1px solid var(--line); padding: 8px 0 4px; margin-top: auto; }
+/* who and when, under each bubble, muted (D8) */
+.tl-turn > .meta { margin-top: 2px; color: var(--muted); }
+.tl-turn.owner > .meta { text-align: right; }
+/* the typing dot (D8): three dots ending the chat while a session responds */
+.tl-typing { align-self: flex-start; }
+.tl-dots { display: inline-flex; gap: 4px; padding: 6px 0; }
+.tl-dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); animation: tl-blink 1s infinite; }
+.tl-dots i:nth-child(2) { animation-delay: .15s; }
+.tl-dots i:nth-child(3) { animation-delay: .3s; }
+@keyframes tl-blink { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .tl-dots i { animation-duration: 2.5s; } }
+/* qt-bar-css end */

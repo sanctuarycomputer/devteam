@@ -40,7 +40,7 @@ test('an open question is answered from its side peek, with the Inbox card', { s
     trustBack: ask('Which way if it is refused?', '--choices', CHOICES, '--class', 'new-feature', '--default', 'Left'),
   };
   const K = F.sup(['knowledge', 'add', '--kind', 'fact', '--statement', 'Deploys wait for a green build']).split('\n')[0];
-  const G2 = F.sup(['goal', 'add', '--title', 'A side goal', '--outcome', 'it is done']).split('\n')[0];
+  const G2 = F.sup(['goal', 'add', '--title', 'A side goal', '--outcome', 'it is done', '--from', F.goal]).split('\n')[0];
   Q.act = F.sup(['ask', '--kind', 'owner-action', '--question', 'Tidy these two', '--context', `Retire ${K}. Let go ${G2}.`, '--goal', F.goal, ...RATE]);
   const T = F.owner(['thread', 'new', 'About the two copies', '--title', 'The two copies']).split('\n')[0];
   const inThread = F.sup(['thread', 'ask', T, '--kind', 'owner-decision', '--question', 'Which way in the thread?', '--choices', CHOICES, '--goal', F.goal, ...RATE]);
@@ -85,7 +85,8 @@ test('an open question is answered from its side peek, with the Inbox card', { s
   await t.test('AC2: every kind the Inbox answers is the same card in the peek', async () => {
     const diff = await p.ev(`(() => {
       const base = DATA.questions.find((x) => x.id === ${J(Q.card)}), reasons = {};
-      const norm = (h) => { const d = document.createElement('div'); d.innerHTML = h; d.querySelector('.chip-next')?.remove(); return d.firstElementChild.innerHTML.replace(/\\b(id|name)="(e-)?p-/g, '$1="$2'); };
+      // (kit-715: Ask about this, the question's own thread, is the Inbox copy's alone, as the Next chip is)
+      const norm = (h) => { const d = document.createElement('div'); d.innerHTML = h; d.querySelector('.chip-next')?.remove(); d.querySelector('[data-qv-ask]')?.remove(); return d.firstElementChild.innerHTML.replace(/\\b(id|name)="(e-)?p-/g, '$1="$2'); };
       const kinds = Object.keys(KIND_ICON).filter((k) => k !== 'review');
       return { n: kinds.length, off: kinds.filter((kind) => { const q = { ...base, kind }; return norm(questionCard(q, DATA.ooda, reasons, 'peek')) !== norm(questionCard(q, DATA.ooda, reasons)); }) };
     })()`);
@@ -111,7 +112,7 @@ test('an open question is answered from its side peek, with the Inbox card', { s
     await p.ev(`location.hash = '#board'`);
     await soon(`location.hash === '#board'`, 'Board');
     await p.ev(`TL.open = ${J(T)}; thGo({ th: 'open', t: ${J(T)} }); void 0`);
-    await soon(`!!${el(`t-q-${inThread}`)}`, "the thread's copy");
+    await soon(`!!document.querySelector('#tl-c-bar #t-qa-${inThread}')`, "the thread's copy");
     await p.ev(`openQuestion(${J(inThread)})`);
     await soon(cardIn(inThread), 'the peek over the thread');
     await p.ev(`document.querySelector(${J(`[id="p-q-${inThread}"] input[value="Left"]`)}).click()`);
@@ -126,10 +127,10 @@ test('an open question is answered from its side peek, with the Inbox card', { s
   });
 
   await t.test("AC5: the peek's controls never act for the Inbox's or a thread's copy", async () => {
-    await soon(`!!${el(`t-q-${apart}`)}`, "the thread's copy");
+    await soon(`!!document.querySelector('#tl-c-bar #t-qa-${apart}')`, "the thread's copy");
     await p.ev(`openQuestion(${J(apart)})`);
     await soon(cardIn(apart), 'the peek');
-    const names = await p.ev(`[${J(`q-${apart}`)}, ${J(`t-q-${apart}`)}, ${J(`p-q-${apart}`)}].map((c) => document.getElementById(c).querySelector('input[data-pick]').name)`);
+    const names = await p.ev(`[${J(`q-${apart}`)}, ${J(`t-qa-${apart}`)}, ${J(`p-q-${apart}`)}].map((c) => document.getElementById(c).querySelector('input[data-pick]').name)`);
     assert.equal(new Set(names).size, 3, `three radio groups: ${names}`);
     assert.equal(await p.ev(`!!document.querySelector(${J(`[id="p-q-${apart}"] .from-thread a`)})`), true, 'the peek says which thread it came from');
     await p.ev(`document.querySelector(${J(`[id="p-q-${apart}"] [data-answer]`)}).click()`);
@@ -139,18 +140,18 @@ test('an open question is answered from its side peek, with the Inbox card', { s
     await p.ev(`document.querySelector(${J(`[id="p-q-${apart}"] input[data-rulebox]`)}).click()`);
     await p.ev(`document.activeElement?.blur?.()`);
     await polls();
-    assert.deepEqual(await p.ev(`[${J(`p-q-${apart}`)}, ${J(`q-${apart}`)}, ${J(`t-q-${apart}`)}].map((c) => document.getElementById(c).querySelector('input[data-rulebox]').checked)`), [true, false, false], "the rule box is the peek's alone");
+    assert.deepEqual(await p.ev(`[${J(`p-q-${apart}`)}, ${J(`q-${apart}`)}, ${J(`t-qa-${apart}`)}].map((c) => document.getElementById(c).querySelector('input[data-rulebox]').checked)`), [true, false, false], "the rule box is the peek's alone");
     assert.equal(await p.ev(`qcardOf(document.querySelector(${J(`[id="p-q-${apart}"] [data-answer]`)})).errId`), `p-${apart}`);
     // and the Inbox's box stays the Inbox's: the peek is earlier in the page, so a redraw must not hand it this tick
     await p.ev(`document.querySelector(${J(`[id="p-q-${apart}"] input[data-rulebox]`)}).click()`);
     await p.ev(`document.querySelector(${J(`[id="q-${apart}"] input[data-rulebox]`)}).click()`);
     await p.ev(`document.activeElement?.blur?.()`);
     await polls();
-    assert.deepEqual(await p.ev(`[${J(`p-q-${apart}`)}, ${J(`q-${apart}`)}, ${J(`t-q-${apart}`)}].map((c) => document.getElementById(c).querySelector('input[data-rulebox]').checked)`), [false, true, false], "the Inbox's rule box is the Inbox's alone");
+    assert.deepEqual(await p.ev(`[${J(`p-q-${apart}`)}, ${J(`q-${apart}`)}, ${J(`t-qa-${apart}`)}].map((c) => document.getElementById(c).querySelector('input[data-rulebox]').checked)`), [false, true, false], "the Inbox's rule box is the Inbox's alone");
   });
 
   await t.test('AC11: a refused answer gives each copy back its own rule box', async () => {
-    const boxes = () => p.ev(`[${J(`p-q-${apart}`)}, ${J(`q-${apart}`)}, ${J(`t-q-${apart}`)}].map((c) => document.getElementById(c).querySelector('input[data-rulebox]').checked)`);
+    const boxes = () => p.ev(`[${J(`p-q-${apart}`)}, ${J(`q-${apart}`)}, ${J(`t-qa-${apart}`)}].map((c) => document.getElementById(c).querySelector('input[data-rulebox]').checked)`);
     const set = (c, on) => p.ev(`(() => { const b = document.querySelector(${J(`[id="${c}-q-${apart}"] input[data-rulebox]`.replace('"-q-', '"q-'))}); if (b.checked !== ${on}) b.click(); })()`);
     await p.ev(`document.querySelector(${J(`[id="p-q-${apart}"] input[value="Left"]`)}).click()`);
     await p.ev(`(() => { const f = window.fetch; window.__fetch1 = f; window.fetch = (u, o) => (String(u) === '/api/answer' ? Promise.resolve(new Response(JSON.stringify({ error: 'refused here' }), { status: 400 })) : f(u, o)); })()`);
@@ -212,8 +213,8 @@ test('an open question is answered from its side peek, with the Inbox card', { s
     await p.ev(`location.hash = ${J(`#goal/${encodeURIComponent(F.goal)}`)}`);
     await soon("!!document.querySelector('#drawer-body button[data-correct]')", "the goal peek's Wrong?");
     await p.ev("document.querySelector('#drawer-body button[data-correct]').click()");
-    await p.ev("(() => { const r = document.querySelector('#drawer-body input[data-reason]'); r.focus(); r.value = 'only one admin pays'; r.blur(); })()");
-    const at = await p.ev("(() => { const was = document.querySelector('#drawer-body input[data-reason]'); LAST_HTML = ''; render(DATA); const r = document.querySelector('#drawer-body input[data-reason]'); return { redrawn: r !== was, value: r.value }; })()");
+    await p.ev("(() => { const r = document.querySelector('#drawer-body textarea[data-reason]'); r.focus(); r.value = 'only one admin pays'; r.blur(); })()");
+    const at = await p.ev("(() => { const was = document.querySelector('#drawer-body textarea[data-reason]'); LAST_HTML = ''; render(DATA); const r = document.querySelector('#drawer-body textarea[data-reason]'); return { redrawn: r !== was, value: r.value }; })()");
     assert.deepEqual(at, { redrawn: true, value: 'only one admin pays' }, "the Wrong? form's words, right after a redraw");
   });
 
@@ -341,8 +342,8 @@ test('an open question is answered from its side peek, with the Inbox card', { s
     assert.equal(await p.ev(`${pc(q, 'input[value="Right"]')}.checked`), true, 'the pick on reopening');
   });
 
-  await t.test("AC16: Shift+Enter in the peek's field presses its Answer, once", async () => {
-    const q = ask('Shift enter?', '--choices', CHOICES);
+  await t.test("AC16: Ctrl+Enter in the peek's field presses its Answer, once; Enter, Shift+Enter, Ctrl+Shift+Enter and a held repeat post nothing", async () => {
+    const q = ask('Ctrl enter?', '--choices', CHOICES);
     await soon(`!!${el(`q-${q}`)}`, 'the Inbox has it');
     await open(q);
     await soon(cardIn(q), 'the card');
@@ -350,11 +351,16 @@ test('an open question is answered from its side peek, with the Inbox card', { s
     await p.ev(`${pc(q, 'input[data-rulebox]')}.click()`);
     assert.equal(await p.ev(`${ic(q, 'input[data-rulebox]')}.checked`), false, 'the rule ticked in the peek only');
     await p.ev(`${pc(q, 'textarea[data-q]')}.focus()`);
-    await keyOn('Enter', 'Enter', 13, 8);
+    // Enter and Shift+Enter are new lines, Ctrl+Shift+Enter is no send, and a held Ctrl+Enter's repeat sends nothing
+    for (const m of [0, 8, 10]) await keyOn('Enter', 'Enter', 13, m);
+    { const k = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, modifiers: 2 }; await p.send('Input.dispatchKeyEvent', { type: 'keyDown', ...k, autoRepeat: true }); await p.send('Input.dispatchKeyEvent', { type: 'keyUp', ...k }); }
+    await polls();
+    assert.equal(await posted(q), 0, 'Enter, Shift+Enter, Ctrl+Shift+Enter and a repeat post nothing');
+    await keyOn('Enter', 'Enter', 13, 2);
     await soon(`/Answered: Left/.test(document.getElementById('drawer-body').textContent)`, 'Answered: Left');
     await polls();
     assert.equal(await posted(q), 1, 'one post');
-    assert.equal(await p.ev(`JSON.parse(window.__posts.find((x) => x.url === '/api/answer' && JSON.parse(x.body).id === ${J(q)}).body).rule ?? null`), 'Left: the standing answer to questions like “Shift enter?”', "the post carries the peek's rule box");
+    assert.equal(await p.ev(`JSON.parse(window.__posts.find((x) => x.url === '/api/answer' && JSON.parse(x.body).id === ${J(q)}).body).rule ?? null`), 'Left: the standing answer to questions like “Ctrl enter?”', "the post carries the peek's rule box");
   });
 
   await t.test('AC17: a link inside the card opens that question, and Back returns with the words', async () => {

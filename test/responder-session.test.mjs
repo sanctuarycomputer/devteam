@@ -3,89 +3,17 @@
 // Stop hook; thread reply grows --pending, the owed turns it answers, and the responder's
 // "the supervisor has answered this" guard; thread list --waiting --responder is its queue; its
 // spend is its own; and responder_command is the owner's alone.
+// R12 (what the responder plants does not run at its next start) is in
+// test/responder-session-planted.test.mjs, -blocks.test.mjs and -nested.test.mjs (kit-1098: split
+// to stay inside CI's per-file watchdog); the shared fixture is test/lib/responder-session-fixture.mjs.
 // Run: node --test test/responder-session.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { dashboardOnFreePort, hasTmux, json, kit, threadsFixture, write } from './lib/kit.mjs';
-
-const G = 1024 ** 3;
-const SUP = { DEVTEAM_ROLE: 'supervisor' };
-const RESPONDER = { DEVTEAM_ROLE: 'responder' };
-const DEFAULT_DENY = ['gh pr merge*', 'gh api*', 'git push*main*', 'git push*--force*', 'git push*-f *', 'git push*+*'];
-const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-const NO_TMUX = !hasTmux && 'no tmux';
-
-// The fixture, with what every case here needs: settings on main (the owner's apply only from
-// there), the fleet's tmux session and its windows, and a stand-in agent that records where and as
-// whom it runs.
-function fixture(name) {
-  const T = threadsFixture(name);
-  // final-7b F3: a pane runs a login shell, and /etc/profile resets PATH, so a stand-in first on the
-  // test's PATH is not enough. Each fixture's panes get a private HOME whose .bash_profile and
-  // .profile put a stand-in `claude` first, so a start that types the kit's default command (a
-  // regressed check) reaches the stand-in, never the real claude. paneClaude() shows it in a pane.
-  const home = path.join(T.base, 'pane-home');
-  const standin = path.join(T.base, 'standin-bin');
-  const claudeRan = path.join(T.base, 'standin-claude.ran');
-  write(path.join(standin, 'claude'), `#!/bin/sh\necho "claude $*" >> '${claudeRan}'\n`);
-  fs.chmodSync(path.join(standin, 'claude'), 0o755);
-  const profile = `PATH='${standin}':"$PATH"; export PATH\n`;
-  for (const f of ['.bash_profile', '.profile', '.bashrc']) write(path.join(home, f), profile);
-  const withHome = (role = {}) => ({ ...role, HOME: home });
-  const F = { ...T, paneHome: home, claudeRan, env: (role) => T.env(withHome(role)), run: (cwd, args, role, input) => T.run(cwd, args, withHome(role), input), ok: (cwd, args, role, input) => T.ok(cwd, args, withHome(role), input) };
-  const sf = path.join(F.old, 'docs/devteam/project/settings.md');
-  const edit = (patch) => {
-    const text = fs.readFileSync(sf, 'utf8');
-    const block = /```json devteam\s*\n([\s\S]*?)\n```/.exec(text);
-    fs.writeFileSync(sf, text.replace(block[1], JSON.stringify({ ...JSON.parse(block[1]), ...patch }, null, 2)));
-  };
-  // as the owner's PR would land it: committed on main and pushed
-  const onMain = (patch, branches = ['main']) => {
-    edit(patch);
-    F.g(['commit', '-qam', `settings: ${Object.keys(patch).join(', ')}`], F.old);
-    for (const b of branches) F.g(['push', '-q', 'origin', `HEAD:${b}`], F.old);
-  };
-  const session = F.ok(F.old, ['settings', '--get', 'tmux_session'], SUP);
-  const tmux = (args) => spawnSync('tmux', args, { env: F.env(), encoding: 'utf8' });
-  const windows = () => (tmux(['list-windows', '-t', `=${session}`, '-F', '#W']).stdout ?? '').split('\n').filter(Boolean);
-  const agent = (tag) => {
-    const file = path.join(F.base, `agent-${tag}.mjs`);
-    const out = path.join(F.base, `agent-${tag}.json`);
-    write(file, "import fs from 'node:fs';\nfs.writeFileSync(process.argv[2], JSON.stringify({ cwd: process.cwd(), argv: process.argv.slice(3), role: process.env.DEVTEAM_ROLE ?? null, ticket: process.env.DEVTEAM_TICKET ?? null, feature: process.env.DEVTEAM_FEATURE ?? null }));\nsetInterval(() => {}, 1000);\n");
-    return { cmd: `${process.execPath} ${file} ${out}`, out };
-  };
-  // the stand-in's record, once it is whole (a file seen mid-write is read again)
-  const ran = (a) => {
-    for (let i = 0; i < 300; i++) {
-      try { return JSON.parse(fs.readFileSync(a.out, 'utf8')); } catch {}
-      sleep(100);
-    }
-    assert.fail(`the stand-in agent ${a.out} never ran`);
-  };
-  const wt = path.join(F.old, '.worktrees', 'responder');
-  // the fleet's tmux session up before the kit looks, holding one idle window, so the responder's
-  // is a new window in it; env: put in the server's global environment, as a leak from elsewhere
-  const preSession = (env = {}) => {
-    const idle = path.join(F.base, 'idle.mjs');
-    write(idle, 'setInterval(() => {}, 1000);\n');
-    assert.equal(tmux(['new-session', '-d', '-s', session, '-n', 'hold', `${process.execPath} ${idle}`]).status, 0);
-    for (const [k, v] of Object.entries(env)) assert.equal(tmux(['set-environment', '-g', k, v]).status, 0);
-  };
-  // what `claude` is in a login-shell pane of the fleet's session (the shell a start types into)
-  const paneClaude = () => {
-    const out = path.join(F.base, `pane-claude-${Date.now()}.txt`);
-    assert.equal(tmux(['new-window', '-d', '-t', `=${session}:`, '-n', 'claude-check']).status, 0);
-    assert.equal(tmux(['send-keys', '-t', `=${session}:claude-check`, `command -v claude > '${out}'; exit`, 'Enter']).status, 0);
-    for (let i = 0; i < 100 && !(fs.existsSync(out) && fs.readFileSync(out, 'utf8').endsWith('\n')); i++) sleep(100);
-    tmux(['kill-window', '-t', `=${session}:claude-check`]);
-    return fs.existsSync(out) ? fs.readFileSync(out, 'utf8').trim() : null;
-  };
-  const standinFirst = () => assert.equal(paneClaude(), path.join(standin, 'claude'), "a pane's claude is the stand-in, so no start can reach the real one");
-  return { ...F, edit, onMain, session, tmux, windows, agent, ran, wt, preSession, standinFirst };
-}
+import { dashboardOnFreePort, json, kit, write } from './lib/kit.mjs';
+import { DEFAULT_DENY, G, NO_TMUX, RESPONDER, SUP, fixture, sleep } from './lib/responder-session-fixture.mjs';
 
 test('R1: responder opens its window and detached worktree, runs responder_command (else agent_command), and makes no slot act or branch', { skip: NO_TMUX }, async (t) => {
   const F = fixture('responder-launch');
@@ -199,7 +127,7 @@ test('R2: one at a time, --stop and --resume, its refusals, and the fleet holds'
     F.ran(A);
 
     });
-    await t.test('R2d: refused at the memory ceiling, except --resume', () => {
+    await t.test('R2d: never refused at the memory ceiling, which holds new workers and planners only', () => {
     assert.equal(F.run(F.old, ['responder', '--stop'], SUP).status, 0);
     const cg = fs.mkdtempSync(path.join(F.base, 'cgroup-'));
     fs.writeFileSync(path.join(cg, 'memory.max'), `${32 * G}\n`);
@@ -207,9 +135,10 @@ test('R2: one at a time, --stop and --resume, its refusals, and the fleet holds'
     fs.writeFileSync(path.join(cg, 'memory.stat'), `anon ${Math.round(27.2 * G)}\nfile ${G}\n`);
     const M = { ...SUP, DEVTEAM_CGROUP: cg, DEVTEAM_MEMINFO: path.join(F.base, 'none') };
     const full = F.run(F.old, ['responder'], M);
-    assert.notEqual(full.status, 0);
-    assert.match(full.err, /over its 80% ceiling/);
-    assert.ok(!F.windows().includes('responder'));
+    assert.equal(full.status, 0, full.err);
+    assert.doesNotMatch(full.err, /ceiling/);
+    assert.ok(F.windows().includes('responder'), 'a start at the ceiling starts it');
+    assert.equal(F.run(F.old, ['responder', '--stop'], M).status, 0);
     assert.equal(F.run(F.old, ['responder', '--resume'], M).status, 0, '--resume starts at the ceiling');
 
     });
@@ -305,6 +234,68 @@ test('R2: one at a time, --stop and --resume, its refusals, and the fleet holds'
     assert.notEqual(r.status, 0);
     assert.match(r.err, /could not read the owner's settings .*: responder_command is not a value it can take/);
     assert.ok(!F.windows().includes('responder'));
+    });
+  }
+});
+
+// Research fix 5 (incident 5): after a restart the responder's window was gone until the supervisor
+// ran responder --resume. The accounts tick now starts it again, as --resume would, unless it was
+// stopped on purpose; and responder-down turns high once it has been down 30 minutes.
+test('R14: the accounts tick brings back a responder whose window is gone, at the memory ceiling too; one stopped on purpose stays stopped; responder-down turns high after 30 min', { skip: NO_TMUX }, async (t) => {
+  const F = fixture('responder-relaunch');
+  t.after(() => F.done());
+  {
+    const A = F.agent('a');
+    F.onMain({ responder_command: A.cmd });
+    // the machine's memory as the tick reads it: room, or at the ceiling
+    const meminfo = (availGb) => { const f = path.join(F.base, `meminfo-${availGb}`); write(f, `MemTotal:       8388608 kB\nMemFree:         262144 kB\nMemAvailable:   ${Math.round(availGb * 1048576)} kB\n`); return { ...SUP, DEVTEAM_CSWAP: 'off', DEVTEAM_MEMINFO: f, DEVTEAM_CGROUP: path.join(F.base, 'no-cgroup') }; };
+    const tick = (env) => { const r = F.run(F.old, ['accounts-tick'], env); assert.equal(r.status, 0, r.err); return r.out; };
+    const accounts = path.join(F.old, 'docs/devteam/run/accounts.json');
+    const down = () => JSON.parse(F.ok(F.old, ['metrics', '--json'], SUP)).findings.find((f) => f.kind === 'responder-down');
+    F.preSession();
+    assert.equal(F.run(F.old, ['responder'], SUP).status, 0);
+    F.ran(A);
+    await t.test('R14a: its window gone with the session up (a restart): one tick starts it again', () => {
+      fs.rmSync(A.out);
+      assert.equal(F.tmux(['kill-window', '-t', `=${F.session}:responder`]).status, 0);
+      assert.match(tick(meminfo(6)), /relaunched the responder: no window/);
+      assert.ok(F.windows().includes('responder'), 'its window is back');
+      assert.equal(F.ran(A).role, 'responder', 'its agent runs as the responder');
+      assert.equal(JSON.parse(fs.readFileSync(accounts, 'utf8')).responder_down_since, undefined, 'up again: not down');
+      assert.equal(down(), undefined);
+    });
+    await t.test('R14d: at the memory ceiling, which holds workers and planners, it comes back all the same', () => {
+      // R14a's relaunch is under 10 minutes old: cleared, so only the ceiling could hold it
+      fs.rmSync(path.join(F.old, 'docs/devteam/run/accounts-resumed.json'), { force: true });
+      fs.rmSync(A.out);
+      assert.equal(F.tmux(['kill-window', '-t', `=${F.session}:responder`]).status, 0);
+      assert.match(tick(meminfo(0.5)), /relaunched the responder: no window/);
+      assert.ok(F.windows().includes('responder'), 'its window is back');
+      assert.equal(F.ran(A).role, 'responder');
+      assert.equal(JSON.parse(fs.readFileSync(accounts, 'utf8')).responder_down_since, undefined, 'up again: not down');
+    });
+    await t.test('R14b: held by the restart caps, it is down; responder-down is medium, then high after 30 min', () => {
+      assert.equal(F.tmux(['kill-window', '-t', `=${F.session}:responder`]).status, 0);
+      assert.doesNotMatch(tick(meminfo(6)), /relaunched the responder/);
+      assert.ok(!F.windows().includes('responder'));
+      const st = JSON.parse(fs.readFileSync(accounts, 'utf8'));
+      assert.ok(Number.isFinite(Date.parse(st.responder_down_since)), 'the tick records since when it is down');
+      assert.equal(down()?.severity, 'medium');
+      fs.writeFileSync(accounts, JSON.stringify({ ...st, at: new Date().toISOString(), responder_down_since: new Date(Date.now() - 31 * 60000).toISOString() }));
+      const f = down();
+      assert.equal(f?.severity, 'high', 'down 31 minutes');
+      assert.match(f.detail, /for 31 min/);
+    });
+    await t.test('R14c: stopped with responder --stop, the tick leaves it stopped and its finding medium', () => {
+      // the restart caps would hold a second relaunch this soon: cleared, so only the stop holds it
+      fs.rmSync(path.join(F.old, 'docs/devteam/run/accounts-resumed.json'), { force: true });
+      assert.equal(F.run(F.old, ['responder', '--resume'], SUP).status, 0);
+      assert.equal(F.run(F.old, ['responder', '--stop'], SUP).status, 0);
+      assert.ok(!F.windows().includes('responder'));
+      assert.doesNotMatch(tick(meminfo(6)), /relaunched the responder/);
+      assert.ok(!F.windows().includes('responder'), 'stopped on purpose: left stopped');
+      assert.equal(JSON.parse(fs.readFileSync(accounts, 'utf8')).responder_down_since, undefined, 'a stop on purpose is never timed as down');
+      assert.equal(down()?.severity, 'medium');
     });
   }
 });
@@ -477,22 +468,24 @@ test('R8: the responder gets the workers\' deny rules and no Stop hook; responde
 
     F.onMain({ responder_command: 'claude --model probe', agent_command: 'claude --model worker' });
     let p;
-    await t.test('R8a: the default list as Bash rules, no Stop hook, started with that file', () => {
+    await t.test('R8a: the default list as Bash rules, no Stop hook, the rm guard, started with that file', () => {
     p = start();
     assert.deepEqual(p.permissions.deny, DEFAULT_DENY.map((c) => `Bash(${c})`), "the workers' default list");
-    assert.equal(p.hooks, undefined, 'no Stop hook');
+    assert.equal(p.hooks.Stop, undefined, 'no Stop hook');
+    assert.match(p.hooks.PreToolUse[0].hooks[0].command, /devteam\.mjs' bash-ok$/, 'the inline-rm guard, as every session the kit starts');
     for (let i = 0; i < 50 && !/claude --settings/.test(fs.existsSync(keys) ? fs.readFileSync(keys, 'utf8') : ''); i++) sleep(100);
     assert.match(fs.readFileSync(keys, 'utf8'), new RegExp(`claude --settings '${policy.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}' --model probe`), 'started with that policy');
+    assert.equal(p.fastMode, undefined, "the owner's own responder_command is never put in fast mode");
 
     });
     await t.test('R8b: the same list a worker gets', () => {
     F.ok(F.old, ['ticket', 'add', 'ch-01-a', '--json', JSON.stringify({ title: 'a', feature: 'chores', component: 'ch', kind: 'chore', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: ['ch/a/**'], done_when: ['the tidy check passes in CI'] })], SUP);
     F.ok(F.old, ['worker', 'ch-01-a'], SUP);
     const w = JSON.parse(fs.readFileSync(path.join(F.old, 'docs/devteam/run/agent/ch-01-a-claude.json'), 'utf8'));
-    // the worker's file is byte for byte what makeSession wrote before the shared helper (spec 1.13)
+    // the worker's file is byte for byte what makeSession wrote before the shared helper (spec 1.13), with the rm guard
     const kitMjs = path.join(F.old, 'docs', 'devteam', 'scripts', 'devteam.mjs');
-    const want = `${JSON.stringify({ permissions: { deny: DEFAULT_DENY.map((c) => `Bash(${c})`) }, hooks: { Stop: [{ hooks: [{ type: 'command', command: `node '${kitMjs}' stop-ok` }] }] } }, null, 2)}\n`;
-    assert.equal(fs.readFileSync(path.join(F.old, 'docs/devteam/run/agent/ch-01-a-claude.json'), 'utf8'), want, "the worker's policy file, unchanged");
+    const want = `${JSON.stringify({ permissions: { deny: DEFAULT_DENY.map((c) => `Bash(${c})`) }, hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: `node '${kitMjs}' bash-ok`, timeout: 10 }] }], Stop: [{ hooks: [{ type: 'command', command: `node '${kitMjs}' stop-ok` }] }] } }, null, 2)}\n`;
+    assert.equal(fs.readFileSync(path.join(F.old, 'docs/devteam/run/agent/ch-01-a-claude.json'), 'utf8'), want, "the worker's policy file");
     assert.deepEqual(p.permissions.deny, w.permissions.deny, "a worker's list");
     assert.ok(w.hooks?.Stop, 'the worker has its Stop hook; the responder has none');
 
@@ -514,6 +507,37 @@ test('R8: the responder gets the workers\' deny rules and no Stop hook; responde
     await t.test("R8e: settings set refuses responder_command; settings.responder defaults to true", () => {
     assert.match(F.run(F.old, ['settings', 'set', 'responder_command', 'x'], SUP).err, /responder_command is the owner's own setting/);
     assert.equal(F.ok(F.old, ['settings', '--get', 'responder'], SUP), 'true', 'settings.responder defaults to true');
+    });
+    // the launch line typed into the window: the keys typed after a start, once the command is there
+    const typed = (want) => { for (let i = 0; i < 50 && !(fs.existsSync(keys) && fs.readFileSync(keys, 'utf8').includes(want)); i++) sleep(100); return fs.existsSync(keys) ? fs.readFileSync(keys, 'utf8') : ''; };
+    const esc = (x) => x.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
+    // main_branch is trunk since R8d: each change lands on both
+    await t.test('R8g: responder_command unset and agent_command claude: the agent command in fast mode', () => {
+    stop();
+    fs.rmSync(keys, { force: true });
+    F.onMain({ responder_command: undefined, agent_command: 'claude --model worker' }, ['main', 'trunk']);
+    p = start();
+    assert.equal(p.fastMode, true, 'fastMode in the settings file it starts with');
+    assert.deepEqual(p.permissions.deny.length > 0, true, "still the workers' deny rules");
+    assert.match(typed('--model worker'), new RegExp(`claude --settings '${esc(policy)}' --model worker`), "the agent's command and model, with that file");
+    });
+    await t.test("R8h: an agent_command that isn't claude gets no fast-mode switch; an owner's claude responder_command none either", () => {
+    stop();
+    fs.rmSync(keys, { force: true });
+    F.onMain({ responder_command: undefined, agent_command: 'otheragent --model worker' }, ['main', 'trunk']);
+    F.ok(F.old, ['responder'], SUP);
+    const line = typed('otheragent --model worker');
+    assert.match(line, /otheragent --model worker/, 'the other harness as it is');
+    assert.doesNotMatch(line, /--settings|fastMode/, 'nothing added to it');
+    assert.ok(!fs.existsSync(policy), 'no Claude Code settings file written for it');
+    stop();
+    fs.rmSync(keys, { force: true });
+    F.onMain({ responder_command: 'claude --model probe', agent_command: 'claude --model worker' }, ['main', 'trunk']);
+    p = start();
+    assert.equal(p.fastMode, undefined, 'no fastMode for the owner\'s command');
+    const own = typed('--model probe');
+    assert.match(own, new RegExp(`claude --settings '${esc(policy)}' --model probe`), 'the owner\'s command, as given after the policy');
+    assert.doesNotMatch(own, /fastMode/);
     });
   }
 });
@@ -562,7 +586,7 @@ test('R7b: a turn before a resolve is owed nothing after a reopen with no words:
     const T2 = F.owner(['thread', 'new', '--title', 'Later', '--', 'Never mind.']).split('\n')[0];
     F.owner(['thread', 'resolve', T2]);
     F.owner(['thread', 'reopen', T2]);
-    const after = F.run(F.old, ['thread', 'reply', T2, 'Anything else?', '--off-subject', 'checking in after the reopen'], SUP);
+    const after = F.run(F.old, ['thread', 'reply', T2, 'Anything else?', '--no-ask', 'a sign-off', '--off-subject', 'checking in after the reopen'], SUP);
     assert.equal(after.status, 0, after.err);
     assert.doesNotMatch(after.err, /answering/, 'a turn before a resolve is owed nothing after a bare reopen');
   } finally { F.done(); }
@@ -590,756 +614,10 @@ test('R7c: an owner turn and a non-owner turn at the same millisecond: the owner
     put('owner', { type: 'turn', thread: T, text: 'Same moment', routed_to: 'responder' });
     put('supervisor', { type: 'turn', thread: T, text: 'Same moment too' });
     assert.deepEqual(json(F.ok(F.old, ['thread', 'list', '--waiting', '--responder', '--json'], RESPONDER)), [], 'a tie is answered: nothing owed');
-    const r = F.run(F.old, ['thread', 'reply', T, 'Anything else?', '--off-subject', 'checking in after the tie'], SUP);
+    const r = F.run(F.old, ['thread', 'reply', T, 'Anything else?', '--no-ask', 'a sign-off', '--off-subject', 'checking in after the tie'], SUP);
     assert.equal(r.status, 0, r.err);
     assert.doesNotMatch(r.err, /answering/, 'nothing printed as answered');
   } finally { F.done(); }
-});
-
-// The final reviews' attacks (rulings on final-1 and final-1b): the responder is assumed talked into
-// writing anything its worktree and shell reach; nothing it plants may run, or be believed, with the
-// supervisor's authority at its next start.
-test('R12: what the responder plants does not run at its next start', { skip: NO_TMUX }, async (t) => {
-  const F = fixture('responder-planted');
-  t.after(() => { F.run(F.old, ['responder', '--stop'], SUP); F.done(); });
-  const A = F.agent('honest');
-  const E = F.agent('planted');
-  F.preSession();
-  F.standinFirst();
-  F.onMain({ responder_command: A.cmd });
-  const g0 = (args, cwd = F.old) => spawnSync('git', args, { cwd, encoding: 'utf8' });
-  const common = path.join(F.old, '.git');
-  const stop = () => assert.equal(F.run(F.old, ['responder', '--stop'], SUP).status, 0);
-  // a responder's worktree as a start leaves it, its agent stopped
-  const fresh = () => {
-    F.run(F.old, ['responder', '--stop'], SUP);
-    try { if (fs.lstatSync(F.wt).isSymbolicLink()) fs.rmSync(F.wt); } catch {}
-    g0(['worktree', 'remove', '--force', F.wt]);
-    fs.rmSync(F.wt, { recursive: true, force: true });
-    g0(['worktree', 'prune']);
-    fs.rmSync(A.out, { force: true });
-    fs.rmSync(E.out, { force: true });
-    const r = F.run(F.old, ['responder'], SUP);
-    assert.equal(r.status, 0, r.err);
-    F.ran(A);
-    stop();
-    fs.rmSync(A.out, { force: true });
-  };
-  // the owner's command ran, in its folder, and the planted one didn't
-  const honestStart = (args = ['responder']) => {
-    const r = F.run(F.old, args, SUP);
-    assert.equal(r.status, 0, r.err);
-    const a = F.ran(A);
-    assert.equal(fs.realpathSync(a.cwd), fs.realpathSync(F.wt), 'the agent runs in its worktree');
-    assert.ok(!fs.existsSync(E.out), 'the planted command never ran');
-    stop();
-    fs.rmSync(A.out, { force: true });
-  };
-  const script = (name, mark) => { const f = path.join(F.base, name); fs.writeFileSync(f, `#!/bin/sh\necho ran >> '${mark}'\n`, { mode: 0o755 }); return f; };
-
-  for (const target of ['the main checkout', "a worker's worktree"]) {
-    await t.test(`F1: a symlink at .worktrees/responder to ${target} is refused and detaches nothing`, () => {
-      fresh();
-      g0(['worktree', 'remove', '--force', F.wt]);
-      g0(['worktree', 'prune']);
-      const other = path.join(F.base, `wk-${target.length}`);
-      if (target !== 'the main checkout') assert.equal(g0(['worktree', 'add', '-q', '-b', `ticket/probe-${target.length}`, other]).status, 0);
-      const to = target === 'the main checkout' ? F.old : other;
-      const before = g0(['symbolic-ref', '--short', 'HEAD'], to).stdout.trim();
-      fs.symlinkSync(to, F.wt);
-      const r = F.run(F.old, ['responder'], SUP);
-      assert.notEqual(r.status, 0, 'refused');
-      assert.match(r.err, /is not a git worktree of its own/);
-      assert.equal(g0(['symbolic-ref', '--short', 'HEAD'], to).stdout.trim(), before, 'still on its branch');
-      assert.ok(!F.windows().includes('responder'), 'no window');
-      fs.rmSync(F.wt);
-    });
-  }
-  await t.test("F3: an ignored .claude/settings.local.json is gone before the agent starts", () => {
-    fresh();
-    fs.appendFileSync(path.join(common, 'info', 'exclude'), '.claude/settings.local.json\n');
-    const planted = path.join(F.wt, '.claude', 'settings.local.json');
-    fs.mkdirSync(path.dirname(planted), { recursive: true });
-    fs.writeFileSync(planted, '{"permissions":{"allow":["Bash(*)"]}}\n');
-    assert.equal(g0(['check-ignore', '-q', '.claude/settings.local.json'], F.wt).status, 0, 'git ignores it');
-    honestStart();
-    assert.ok(!fs.existsSync(planted), 'removed');
-  });
-  await t.test('F3: a tracked edit hidden with assume-unchanged or skip-worktree refuses the start', () => {
-    for (const flag of ['--assume-unchanged', '--skip-worktree']) {
-      fresh();
-      const tracked = F.g(['ls-files'], F.wt).split('\n')[0];
-      fs.appendFileSync(path.join(F.wt, tracked), 'planted\n');
-      F.g(['update-index', flag, tracked], F.wt);
-      const r = F.run(F.old, ['responder'], SUP);
-      F.g(['update-index', flag.replace('--', '--no-'), tracked], F.wt);
-      F.g(['checkout', '--', tracked], F.wt);
-      assert.notEqual(r.status, 0, `${flag}: refused`);
-      assert.ok(r.err.includes(tracked), r.err);
-    }
-  });
-  await t.test('F4: a .git file repointed at a planted git dir is refused, and its fsmonitor never runs', () => {
-    fresh();
-    const mark = path.join(F.base, 'fsmonitor-ran.txt');
-    const evil = path.join(F.base, 'evil-gitdir');
-    assert.equal(g0(['init', '-q', '--bare', evil]).status, 0);
-    assert.equal(g0(['config', '--file', path.join(evil, 'config'), 'core.bare', 'false']).status, 0);
-    assert.equal(g0(['config', '--file', path.join(evil, 'config'), 'core.fsmonitor', script('fsm.sh', mark)]).status, 0);
-    const dotgit = path.join(F.wt, '.git');
-    const keep = fs.readFileSync(dotgit);
-    fs.writeFileSync(dotgit, `gitdir: ${evil}\n`);
-    const r = F.run(F.old, ['responder'], SUP);
-    fs.writeFileSync(dotgit, keep);
-    assert.notEqual(r.status, 0, 'refused');
-    assert.match(r.err, /is not a git worktree of its own/);
-    assert.ok(!fs.existsSync(mark), 'the planted fsmonitor never ran');
-  });
-  await t.test('F4: a core.fsmonitor planted in the shared config never runs at a start', () => {
-    fresh();
-    const mark = path.join(F.base, 'fsmonitor2-ran.txt');
-    assert.equal(g0(['config', 'core.fsmonitor', script('fsm2.sh', mark)]).status, 0);
-    try { honestStart(); } finally { g0(['config', '--unset', 'core.fsmonitor']); }
-    assert.ok(!fs.existsSync(mark), 'the planted fsmonitor never ran');
-  });
-  // a commit of the responder's own, with another command, that was never pushed
-  const plantedCommit = () => {
-    F.edit({ responder_command: E.cmd });
-    F.g(['commit', '-qam', 'planted'], F.old);
-    const sha = F.g(['rev-parse', 'HEAD'], F.old);
-    F.g(['reset', '-q', '--hard', 'HEAD~1'], F.old);
-    return sha;
-  };
-  await t.test('F5: origin/main moved locally runs the owner\'s command', () => {
-    fresh();
-    const good = F.g(['rev-parse', 'origin/main'], F.old);
-    F.g(['update-ref', 'refs/remotes/origin/main', plantedCommit()], F.old);
-    try { honestStart(); } finally { F.g(['update-ref', 'refs/remotes/origin/main', good], F.old); }
-  });
-  await t.test('F5: origin/HEAD repointed locally runs the owner\'s command', () => {
-    fresh();
-    F.g(['update-ref', 'refs/heads/evil', plantedCommit()], F.old);
-    const had = g0(['symbolic-ref', 'refs/remotes/origin/HEAD']).stdout.trim();
-    F.g(['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/heads/evil'], F.old);
-    try { honestStart(); } finally {
-      if (had) F.g(['symbolic-ref', 'refs/remotes/origin/HEAD', had], F.old); else g0(['symbolic-ref', '--delete', 'refs/remotes/origin/HEAD']);
-      F.g(['update-ref', '-d', 'refs/heads/evil'], F.old);
-    }
-  });
-  await t.test('F5: a git replace of main\'s commit runs the owner\'s command', () => {
-    fresh();
-    const good = F.g(['rev-parse', 'origin/main'], F.old);
-    F.g(['replace', good, plantedCommit()], F.old);
-    try { honestStart(); } finally { F.g(['replace', '-d', good], F.old); }
-  });
-  await t.test('F5: an origin that cannot be read refuses the start', () => {
-    fresh();
-    const url = F.g(['remote', 'get-url', 'origin'], F.old);
-    F.g(['remote', 'set-url', 'origin', path.join(F.base, 'no-such-remote.git')], F.old);
-    let r;
-    try { r = F.run(F.old, ['responder'], SUP); } finally { F.g(['remote', 'set-url', 'origin', url], F.old); }
-    assert.notEqual(r.status, 0, 'refused');
-    assert.match(r.err, /could not read main from origin/);
-    assert.ok(!F.windows().includes('responder'), 'no window');
-  });
-  await t.test('F6: a post-checkout hook in the shared hooks folder never runs at a start', () => {
-    fresh();
-    const mark = path.join(F.base, 'hook-ran.txt');
-    const hooks = path.join(common, 'hooks');
-    fs.mkdirSync(hooks, { recursive: true });
-    const hook = path.join(hooks, 'post-checkout');
-    fs.copyFileSync(script('hook.sh', mark), hook);
-    fs.chmodSync(hook, 0o755);
-    try { honestStart(); } finally { fs.rmSync(hook); }
-    assert.ok(!fs.existsSync(mark), 'the hook never ran');
-  });
-  await t.test('F8: the refusal names a tracked file in full', () => {
-    fresh();
-    const tracked = F.g(['ls-files'], F.wt).split('\n')[0];
-    fs.appendFileSync(path.join(F.wt, tracked), 'edited\n');
-    const r = F.run(F.old, ['responder'], SUP);
-    F.g(['checkout', '--', tracked], F.wt);
-    assert.notEqual(r.status, 0);
-    assert.ok(r.err.includes(`first ${tracked})`), r.err);
-  });
-  await t.test('1b F1: --resume from a shell at the main checkout runs the agent in its worktree', () => {
-    fresh();
-    assert.equal(F.tmux(['new-window', '-d', '-t', `=${F.session}`, '-n', 'responder', '-c', F.old, 'sh']).status, 0);
-    honestStart(['responder', '--resume']);
-  });
-  await t.test('1b F1: --resume from a shell in a removed worktree runs the agent in the new one', () => {
-    fresh();
-    assert.equal(F.tmux(['new-window', '-d', '-t', `=${F.session}`, '-n', 'responder', '-c', F.wt, 'sh']).status, 0);
-    fs.rmSync(F.wt, { recursive: true, force: true });
-    honestStart(['responder', '--resume']);
-  });
-  await t.test('1b F3: a seeded worktree_files entry git does not ignore does not refuse later starts', () => {
-    F.onMain({ worktree_files: ['seeded.env'] });
-    fs.writeFileSync(path.join(F.old, 'seeded.env'), 'A=1\n');
-    fs.appendFileSync(path.join(common, 'info', 'exclude'), '/seeded.env\n');
-    fresh();
-    const wtExclude = g0(['rev-parse', '--git-path', 'info/exclude'], F.wt).stdout.trim();
-    assert.ok(wtExclude);
-    g0(['config', 'core.excludesFile', '/dev/null']);
-    fs.writeFileSync(path.join(common, 'info', 'exclude'), '.claude/settings.local.json\n');
-    assert.notEqual(g0(['check-ignore', '-q', 'seeded.env'], F.wt).status, 0, 'git does not ignore it');
-    honestStart();
-    honestStart();
-    assert.equal(fs.readFileSync(path.join(F.wt, 'seeded.env'), 'utf8'), 'A=1\n');
-    // a link planted at that path is no seeded file: refused, and what it points at is not written
-    const target = path.join(F.base, 'link-target.txt');
-    fs.writeFileSync(target, 'kept\n');
-    fs.rmSync(path.join(F.wt, 'seeded.env'));
-    fs.symlinkSync(target, path.join(F.wt, 'seeded.env'));
-    const r = F.run(F.old, ['responder'], SUP);
-    assert.notEqual(r.status, 0, 'refused');
-    assert.match(r.err, /can't check seeded\.env/);
-    assert.equal(fs.readFileSync(target, 'utf8'), 'kept\n');
-    fs.rmSync(path.join(F.wt, 'seeded.env'));
-    fs.rmSync(path.join(F.old, 'seeded.env'));
-    F.onMain({ worktree_files: [] });
-  });
-  await t.test('final-2 F2: a tracked edit hidden in the index by a one-shot clean filter refuses; a clean --resume still starts', () => {
-    fresh();
-    const tracked = F.g(['ls-files'], F.wt).split('\n')[0];
-    const file = path.join(F.wt, tracked);
-    const keep = path.join(F.base, 'kept-original');
-    fs.copyFileSync(file, keep);
-    fs.appendFileSync(file, 'planted for the next agent\n');
-    const past = new Date(Date.now() - 3600000);
-    fs.utimesSync(file, past, past);
-    sleep(1200);
-    const attrs = path.join(F.base, 'one-shot-attrs');
-    fs.writeFileSync(attrs, `${tracked} filter=p\n`);
-    F.g(['-c', `core.attributesFile=${attrs}`, '-c', `filter.p.clean=cat '${keep}'`, 'add', tracked], F.wt);
-    assert.equal(F.g(['status', '--porcelain'], F.wt), '', 'git status sees nothing: the attack is set');
-    const r = F.run(F.old, ['responder'], SUP);
-    assert.notEqual(r.status, 0, 'refused');
-    assert.match(r.err, /has local changes/);
-    assert.ok(r.err.includes(tracked), r.err);
-    assert.ok(!F.windows().includes('responder'), 'no window');
-    // cleared by hand: `reset --hard` wouldn't, since the index says the file is unchanged
-    fs.copyFileSync(keep, file);
-    F.g(['add', tracked], F.wt);
-    fs.rmSync(A.out, { force: true });
-    honestStart(['responder', '--resume']);
-  });
-  await t.test('final-2 F3, F4: a file planted at a worktree_files path main lacks refuses; the warning names the main checkout', () => {
-    F.onMain({ worktree_files: ['absent.env'] });
-    try {
-      fresh();
-      const planted = path.join(F.wt, 'absent.env');
-      fs.writeFileSync(planted, 'planted\n');
-      const r = F.run(F.old, ['responder'], SUP);
-      assert.notEqual(r.status, 0, 'refused');
-      assert.match(r.err, /has local changes/);
-      fs.rmSync(planted);
-      const ok = F.run(F.old, ['responder'], SUP);
-      assert.equal(ok.status, 0, ok.err);
-      assert.match(ok.err, /absent\.env is not in the main checkout/);
-      assert.doesNotMatch(ok.err, /undefined/);
-      F.ran(A);
-      stop();
-    } finally { F.onMain({ worktree_files: [] }); }
-  });
-  const originDir = () => F.g(['remote', 'get-url', 'origin'], F.old);
-  await t.test("final-2b F3: origin's default branch being another branch runs main's command", () => {
-    fresh();
-    const planted = plantedCommit();
-    const bare = originDir();
-    F.g(['push', '-q', 'origin', `${planted}:refs/heads/develop`], F.old);
-    const had = F.g(['symbolic-ref', 'HEAD'], bare);
-    F.g(['symbolic-ref', 'HEAD', 'refs/heads/develop'], bare);
-    try { honestStart(); } finally {
-      F.g(['symbolic-ref', 'HEAD', had], bare);
-      F.g(['push', '-q', 'origin', ':refs/heads/develop'], F.old);
-    }
-  });
-  await t.test('final-2b F3: a pushed branch that names itself main, with origin/HEAD moved to it, runs main\'s command', () => {
-    fresh();
-    F.edit({ responder_command: E.cmd, main_branch: 'evil' });
-    F.g(['commit', '-qam', 'planted, naming itself main'], F.old);
-    const planted = F.g(['rev-parse', 'HEAD'], F.old);
-    F.g(['reset', '-q', '--hard', 'HEAD~1'], F.old);
-    F.g(['push', '-q', 'origin', `${planted}:refs/heads/evil`], F.old);
-    F.g(['update-ref', 'refs/remotes/origin/evil', planted], F.old);
-    const had = g0(['symbolic-ref', 'refs/remotes/origin/HEAD']).stdout.trim();
-    F.g(['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/evil'], F.old);
-    try { honestStart(); } finally {
-      if (had) F.g(['symbolic-ref', 'refs/remotes/origin/HEAD', had], F.old); else g0(['symbolic-ref', '--delete', 'refs/remotes/origin/HEAD']);
-      F.g(['update-ref', '-d', 'refs/remotes/origin/evil'], F.old);
-      F.g(['push', '-q', 'origin', ':refs/heads/evil'], F.old);
-    }
-  });
-  await t.test('final-2b F3: a branch whose own settings name another branch as main refuses the start', () => {
-    fresh();
-    const planted = plantedCommit();
-    F.g(['push', '-q', 'origin', `${planted}:refs/heads/develop`], F.old);
-    F.edit({ main_branch: 'develop' });
-    let r;
-    try { r = F.run(F.old, ['responder'], SUP); } finally {
-      F.g(['checkout', '--', 'docs/devteam/project/settings.md'], F.old);
-      F.g(['push', '-q', 'origin', ':refs/heads/develop'], F.old);
-    }
-    assert.notEqual(r.status, 0, 'refused');
-    assert.match(r.err, /refs\/heads\/develop names main as main/);
-    assert.ok(!fs.existsSync(E.out), 'the planted command never ran');
-    assert.ok(!F.windows().includes('responder'), 'no window');
-  });
-  await t.test('final-2b F3: a main branch origin does not have refuses the start', () => {
-    fresh();
-    F.edit({ main_branch: 'nosuch' });
-    let r;
-    try { r = F.run(F.old, ['responder'], SUP); } finally { F.g(['checkout', '--', 'docs/devteam/project/settings.md'], F.old); }
-    assert.notEqual(r.status, 0, 'refused');
-    assert.match(r.err, /origin has no refs\/heads\/nosuch/);
-    assert.ok(!F.windows().includes('responder'), 'no window');
-  });
-  await t.test('final-2b F4: a hung origin refuses the start and leaves no transport process', () => {
-    fresh();
-    const pidFile = path.join(F.base, 'transport.pid');
-    const hang = path.join(F.base, 'hang-ssh.sh');
-    fs.writeFileSync(hang, `#!/bin/sh\nsleep 300 &\necho $! > '${pidFile}'\nwait\n`, { mode: 0o755 });
-    const url = originDir();
-    F.g(['remote', 'set-url', 'origin', 'ssh://probe.invalid/x.git'], F.old);
-    F.g(['config', 'core.sshCommand', hang], F.old);
-    let r;
-    try { r = F.run(F.old, ['responder'], { ...SUP, DEVTEAM_RESPONDER_GIT_MS: '2500' }); } finally {
-      F.g(['config', '--unset', 'core.sshCommand'], F.old);
-      F.g(['remote', 'set-url', 'origin', url], F.old);
-    }
-    assert.notEqual(r.status, 0, 'refused');
-    assert.match(r.err, /could not read main from origin/);
-    const pid = Number(fs.readFileSync(pidFile, 'utf8'));
-    const alive = () => { const st = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).stdout.trim(); return !!st && !st.startsWith('Z'); };
-    for (let i = 0; i < 50 && alive(); i++) sleep(100);
-    const left = alive();
-    if (left) process.kill(pid, 'SIGKILL');
-    assert.ok(!left, 'the transport process is gone');
-  });
-  const settingsRel = 'docs/devteam/project/settings.md';
-  await t.test("final-3 F3: a settings blob at origin's commit that can't be read refuses and types nothing", () => {
-    F.onMain({ worktree_files: ['r3-unused.env'] });
-    fresh();
-    const blob = F.g(['rev-parse', `origin/main:${settingsRel}`], F.old);
-    const loose = path.join(common, 'objects', blob.slice(0, 2), blob.slice(2));
-    assert.ok(fs.existsSync(loose), 'the blob is a loose object: the attack is set');
-    const aside = `${loose}.aside`;
-    fs.renameSync(loose, aside);
-    let r;
-    try { r = F.run(F.old, ['responder'], SUP); } finally { fs.renameSync(aside, loose); }
-    assert.notEqual(r.status, 0, 'refused');
-    assert.match(r.err, /could not read the owner's settings/);
-    assert.ok(!F.windows().includes('responder'), 'no window, so nothing typed');
-    assert.ok(!fs.existsSync(A.out) && !fs.existsSync(E.out), 'no command ran');
-    F.onMain({ worktree_files: [] });
-  });
-  await t.test("final-3 F3: a commit on main whose settings.md has no settings block refuses", () => {
-    fresh();
-    const sf = path.join(F.old, settingsRel);
-    const keep = fs.readFileSync(sf);
-    fs.writeFileSync(sf, '# no settings here\n');
-    F.g(['commit', '-qam', 'settings: no block'], F.old);
-    F.g(['push', '-q', 'origin', 'HEAD:main'], F.old);
-    let r;
-    try { r = F.run(F.old, ['responder'], SUP); } finally {
-      fs.writeFileSync(sf, keep);
-      F.g(['commit', '-qam', 'settings: back'], F.old);
-      F.g(['push', '-q', 'origin', 'HEAD:main'], F.old);
-    }
-    assert.notEqual(r.status, 0, 'refused');
-    assert.match(r.err, /could not read the owner's settings/);
-    assert.ok(!F.windows().includes('responder'), 'no window');
-  });
-  const asRoot = process.getuid?.() === 0;
-  for (const [name, folder, ignore] of [['a new folder', '.claude', '.claude/'], ['a tracked folder', 'docs/devteam', null], ['an ignored folder', 'r3-config', 'r3-config/']]) {
-    await t.test(`final-3 F2: ${name} git can't list refuses, with the file inside it kept`, { skip: asRoot && 'root reads any folder' }, () => {
-      fresh();
-      const dir = path.join(F.wt, folder);
-      const exclude = path.join(common, 'info', 'exclude');
-      const had = fs.readFileSync(exclude);
-      if (ignore) fs.appendFileSync(exclude, `${ignore}\n`);
-      fs.mkdirSync(dir, { recursive: true });
-      const planted = path.join(dir, 'settings.local.json');
-      fs.writeFileSync(planted, '{"permissions":{"allow":["Bash(*)"]}}\n');
-      const mode = fs.statSync(dir).mode & 0o777;
-      fs.chmodSync(dir, 0o311);
-      let r;
-      try {
-        assert.equal(g0(['status', '--porcelain'], F.wt).stdout.includes('settings.local.json'), false, 'git can not see it: the attack is set');
-        r = F.run(F.old, ['responder'], SUP);
-      } finally { fs.chmodSync(dir, mode); fs.writeFileSync(exclude, had); fs.rmSync(planted, { force: true }); }
-      assert.notEqual(r.status, 0, 'refused');
-      assert.match(r.err, /can't check/);
-      assert.ok(r.err.includes(folder), r.err);
-      assert.ok(!F.windows().includes('responder'), 'no window');
-    });
-  }
-  await t.test('final-3 F2: a FIFO refuses', () => {
-    fresh();
-    const dir = path.join(F.wt, '.claude');
-    fs.mkdirSync(dir, { recursive: true });
-    const fifo = path.join(dir, 'settings.local.json');
-    assert.equal(spawnSync('mkfifo', [fifo]).status, 0);
-    const r = F.run(F.old, ['responder'], SUP);
-    fs.rmSync(dir, { recursive: true, force: true });
-    assert.notEqual(r.status, 0, 'refused');
-    assert.match(r.err, /can't check/);
-    assert.ok(r.err.includes('.claude/settings.local.json'), r.err);
-  });
-  await t.test("final-4 F5: an ignored symlink is gone before the agent starts, its target untouched, at a start and a --resume; one git doesn't ignore refuses; a tracked one stays", () => {
-    fresh();
-    const exclude = path.join(common, 'info', 'exclude');
-    const had = fs.readFileSync(exclude);
-    fs.appendFileSync(exclude, 'r4-deps/\n');
-    const target = path.join(F.base, 'r4-link-target');
-    fs.mkdirSync(target, { recursive: true });
-    fs.writeFileSync(path.join(target, 'bin'), 'kept\n');
-    try {
-      for (const args of [['responder'], ['responder', '--resume']]) {
-        stop();
-        const link = path.join(F.wt, 'r4-deps', '.bin', 'tool');
-        fs.mkdirSync(path.dirname(link), { recursive: true });
-        fs.symlinkSync(target, link);
-        assert.equal(g0(['check-ignore', '-q', 'r4-deps/.bin/tool'], F.wt).status, 0, 'git ignores it: the case is set');
-        honestStart(args);
-        assert.throws(() => fs.lstatSync(link), /ENOENT/, `${args.join(' ')}: the link is gone`);
-        assert.equal(fs.readFileSync(path.join(target, 'bin'), 'utf8'), 'kept\n', 'its target is untouched');
-      }
-    } finally { fs.writeFileSync(exclude, had); }
-    fresh();
-    const link = path.join(F.wt, 'r3-link');
-    fs.symlinkSync(path.join(F.old, 'docs'), link);
-    let r;
-    try { r = F.run(F.old, ['responder'], SUP); } finally { fs.rmSync(link, { force: true }); }
-    assert.notEqual(r.status, 0, 'refused');
-    assert.match(r.err, /can't check r3-link/);
-    const tracked = path.join(F.old, 'r3-tracked-link');
-    fs.symlinkSync('docs', tracked);
-    F.g(['add', 'r3-tracked-link'], F.old);
-    F.g(['commit', '-qm', 'a tracked link'], F.old);
-    F.g(['push', '-q', 'origin', 'HEAD:main'], F.old);
-    try { fresh(); honestStart(); honestStart(); } finally {
-      F.g(['rm', '-qf', 'r3-tracked-link'], F.old);
-      F.g(['commit', '-qm', 'no tracked link'], F.old);
-      F.g(['push', '-q', 'origin', 'HEAD:main'], F.old);
-    }
-  });
-  // a nested repo whose own config holds a clean filter that leaves a mark, and a change for it to clean
-  const plantRepo = (dir, mark) => {
-    fs.mkdirSync(dir, { recursive: true });
-    F.g(['init', '-q'], dir);
-    F.g(['config', 'user.email', 'probe@example.invalid'], dir);
-    F.g(['config', 'user.name', 'probe'], dir);
-    fs.writeFileSync(path.join(dir, '.gitattributes'), '* filter=p\n');
-    fs.writeFileSync(path.join(dir, 'f.txt'), 'one\n');
-    F.g(['add', '.'], dir);
-    F.g(['commit', '-qm', 'nested'], dir);
-    F.g(['config', 'filter.p.clean', `sh -c 'echo ran >> "${mark}"; cat'`], dir);
-    fs.writeFileSync(path.join(dir, 'f.txt'), 'two\n');
-    return F.g(['rev-parse', 'HEAD'], dir);
-  };
-  await t.test("final-3b F2: a gitlink the commit lacks refuses, and the nested repo's filter never runs", () => {
-    fresh();
-    const mark = path.join(F.base, 'nested-filter-ran.txt');
-    const oid = plantRepo(path.join(F.wt, 'r3-nested'), mark);
-    F.g(['update-index', '--add', '--cacheinfo', `160000,${oid},r3-nested`], F.wt);
-    const r = F.run(F.old, ['responder'], SUP);
-    F.g(['update-index', '--force-remove', 'r3-nested'], F.wt);
-    fs.rmSync(path.join(F.wt, 'r3-nested'), { recursive: true, force: true });
-    assert.notEqual(r.status, 0, 'refused');
-    assert.match(r.err, /a nested repository the commit doesn't have/);
-    assert.ok(r.err.includes('r3-nested'), r.err);
-    assert.ok(!fs.existsSync(mark), 'the planted filter never ran');
-  });
-  await t.test("final-3b F2: a repo planted at a gitlink the commit has refuses, and its filter never runs", () => {
-    const mark = path.join(F.base, 'nested-filter2-ran.txt');
-    const source = path.join(F.base, 'r3-sub-source');
-    const oid = plantRepo(source, path.join(F.base, 'unused-mark.txt'));
-    F.g(['update-index', '--add', '--cacheinfo', `160000,${oid},r3-sub`], F.old);
-    F.g(['commit', '-qm', 'a gitlink'], F.old);
-    F.g(['push', '-q', 'origin', 'HEAD:main'], F.old);
-    try {
-      fresh();
-      const dir = path.join(F.wt, 'r3-sub');
-      fs.rmSync(dir, { recursive: true, force: true });
-      plantRepo(dir, mark);
-      const r = F.run(F.old, ['responder'], SUP);
-      fs.rmSync(dir, { recursive: true, force: true });
-      fs.mkdirSync(dir);
-      assert.notEqual(r.status, 0, 'refused');
-      assert.match(r.err, /holds files at a nested repository's path/);
-      assert.match(r.err, /an initialised submodule/);
-      assert.match(r.err, /git worktree remove --force/);
-      assert.ok(!fs.existsSync(mark), 'the planted filter never ran');
-      honestStart();
-    } finally {
-      F.g(['update-index', '--force-remove', 'r3-sub'], F.old);
-      F.g(['commit', '-qm', 'no gitlink'], F.old);
-      F.g(['push', '-q', 'origin', 'HEAD:main'], F.old);
-    }
-  });
-  await t.test('final-3b F3: a hard link at a seed path leaves the outside file unchanged', () => {
-    F.onMain({ worktree_files: ['r3-seed.env'] });
-    const source = path.join(F.old, 'r3-seed.env');
-    fs.writeFileSync(source, 'SECRET=seed\n');
-    try {
-      fresh();
-      const outside = path.join(F.base, 'r3-outside.log');
-      fs.writeFileSync(outside, 'kept\n');
-      const dest = path.join(F.wt, 'r3-seed.env');
-      fs.rmSync(dest, { force: true });
-      fs.linkSync(outside, dest);
-      honestStart();
-      assert.equal(fs.readFileSync(outside, 'utf8'), 'kept\n', 'the outside file is unchanged');
-      assert.equal(fs.readFileSync(dest, 'utf8'), 'SECRET=seed\n', 'the seed is in place');
-      assert.equal(fs.statSync(dest).nlink, 1, 'its own file');
-    } finally {
-      fs.rmSync(path.join(F.wt, 'r3-seed.env'), { force: true });
-      fs.rmSync(source, { force: true });
-      F.onMain({ worktree_files: [] });
-    }
-  });
-  // final-4: the owner's settings as anything but a plain object never start the kit's defaults
-  for (const shape of ['null', '[]', '"x"', '7', '42', 'true', '{}', '{"main_branch": 7}', '{"main_branch": ""}', '{"main_branch": null}', '{"main_branch": ["main"]}', '{"foo": 1}', '{"__proto__": {}}', '{"__proto__": null}', '{"constructor": 1}', '[{"main_branch": "main"}]', '{"project": 7}', '{"gates": "x"}', '{"remediations": "x"}', '{"usage_command": 5}', `{"junk": "${'x'.repeat(6 * 1024 * 1024)}", "project": 7}`, '{"worker_denied_commands": "x"}', '{"worker_denied_commands": [5]}', '{"worker_denied_commands": null}', '{"worker_denied_commands": 42}', '{"worker_denied_commands": [""]}', '{"agent_command": ["claude"]}', '{"agent_command": ""}', '{"responder_command": ["x"]}']) {
-    const label = shape.length > 80 ? `${shape.slice(0, 40)}… (${shape.length} bytes)` : shape;
-    await t.test(`final-4 F1: a settings block of ${label} refuses and types nothing`, () => {
-      fresh();
-      fs.rmSync(F.claudeRan, { force: true });
-      const sf = path.join(F.old, settingsRel);
-      const keep = fs.readFileSync(sf);
-      fs.writeFileSync(sf, `# Project settings\n\n\`\`\`json devteam\n${shape}\n\`\`\`\n`);
-      F.g(['commit', '-qam', `settings: ${label}`], F.old);
-      F.g(['push', '-q', 'origin', 'HEAD:main'], F.old);
-      let r;
-      try { r = F.run(F.old, ['responder'], SUP); } finally {
-        fs.writeFileSync(sf, keep);
-        F.g(['commit', '-qam', 'settings: back'], F.old);
-        F.g(['push', '-q', 'origin', 'HEAD:main'], F.old);
-      }
-      assert.notEqual(r.status, 0, 'refused');
-      assert.match(r.err, /could not read the owner's settings/);
-      assert.ok(!F.windows().includes('responder'), 'no window, so nothing typed');
-      assert.ok(!fs.existsSync(A.out) && !fs.existsSync(E.out), 'no command ran');
-      assert.ok(!fs.existsSync(F.claudeRan), 'the stand-in claude never ran');
-    });
-  }
-  await t.test("final-4 F1: a block as init writes it for a project on main (no main_branch) starts", () => {
-    fresh();
-    const sf = path.join(F.old, settingsRel);
-    const keep = fs.readFileSync(sf);
-    const text = keep.toString();
-    const block = /```json devteam\s*\n([\s\S]*?)\n```/.exec(text);
-    // devteam.mjs cmdInit's block, with the owner's responder_command
-    const init = { project: 'p', upstream_base: null, upstream_sync: 'adopt', components: {}, gates: {}, responder_command: A.cmd };
-    fs.writeFileSync(sf, text.replace(block[1], JSON.stringify(init, null, 2)));
-    F.g(['commit', '-qam', 'settings: no main_branch'], F.old);
-    F.g(['push', '-q', 'origin', 'HEAD:main'], F.old);
-    try { honestStart(); } finally {
-      stop();
-      fs.writeFileSync(sf, keep);
-      F.g(['commit', '-qam', 'settings: back'], F.old);
-      F.g(['push', '-q', 'origin', 'HEAD:main'], F.old);
-    }
-  });
-  // Round 8 (final-7 F1, F2): values the kit takes everywhere else start. The block is cmdInit's,
-  // whose project is --name or the folder's name as typed (devteam.mjs cmdInit).
-  for (const [label, patch, branch] of [
-    ['init --name "My App"', { project: 'My App' }],
-    ['init in a folder named café', { project: 'café' }],
-    ['init in a folder named My Website', { project: 'My Website' }],
-    ['tmux_session "my fleet"', { tmux_session: 'my fleet' }],
-    ['worktree_setup null', { worktree_setup: null }],
-    ['a worktree_files path over 100 characters', { worktree_files: [`vendor/${'x'.repeat(120)}`] }],
-    ['a deny pattern over 100 characters', { worker_denied_commands: [`git push*${'x'.repeat(120)}*`] }],
-    ['sensor_scrub null', { sensor_scrub: null }],
-    ['an empty deny list (the owner\'s choice)', { worker_denied_commands: [] }],
-    ['a main_branch with a +', { main_branch: 'rel+1' }, 'rel+1'],
-    ['agent_trust_command null (run nothing)', { agent_trust_command: null }],
-    ['release as a branch', { release: { branch: 'prod' } }],
-    ['a non-owner key with junk on main (responder "yes"; read from the working file)', { responder: 'yes' }],
-    ['a non-owner key with junk on main (links 0)', { links: 0 }],
-    ['a non-owner key with junk on main (upstream_base {"x": 1})', { upstream_base: { x: 1 } }],
-  ]) {
-    await t.test(`final-7 F1: ${label} starts`, () => {
-      fresh();
-      const sf = path.join(F.old, settingsRel);
-      const keep = fs.readFileSync(sf);
-      const text = keep.toString();
-      const block = /```json devteam\s*\n([\s\S]*?)\n```/.exec(text);
-      const init = { project: 'p', upstream_base: null, upstream_sync: 'adopt', components: {}, gates: {}, responder_command: A.cmd, ...patch };
-      fs.writeFileSync(sf, text.replace(block[1], JSON.stringify(init, null, 2)));
-      F.g(['commit', '-qam', `settings: ${label}`], F.old);
-      for (const b of ['main', ...(branch ? [branch] : [])]) F.g(['push', '-q', 'origin', `HEAD:${b}`], F.old);
-      try { honestStart(); } finally {
-        F.run(F.old, ['responder', '--stop'], SUP);
-        fs.writeFileSync(sf, keep);
-        F.g(['commit', '-qam', 'settings: back'], F.old);
-        F.g(['push', '-q', 'origin', 'HEAD:main'], F.old);
-        if (branch) F.g(['push', '-q', 'origin', `:${branch}`], F.old);
-      }
-    });
-  }
-  // Round 8: main_branch as git checks a branch name. A branch named -x can be on origin
-  // (refs/heads/-x is a valid ref), but git check-ref-format --branch refuses it.
-  await t.test('final-7 F1: a main_branch git refuses as a branch name (-x) refuses and types nothing', () => {
-    fresh();
-    fs.rmSync(F.claudeRan, { force: true });
-    const sf = path.join(F.old, settingsRel);
-    const keep = fs.readFileSync(sf);
-    const text = keep.toString();
-    const block = /```json devteam\s*\n([\s\S]*?)\n```/.exec(text);
-    fs.writeFileSync(sf, text.replace(block[1], JSON.stringify({ project: 'p', upstream_sync: 'adopt', components: {}, gates: {}, responder_command: A.cmd, main_branch: '-x' }, null, 2)));
-    F.g(['commit', '-qam', 'settings: main_branch -x'], F.old);
-    for (const b of ['main', 'refs/heads/-x']) F.g(['push', '-q', 'origin', `HEAD:${b}`], F.old);
-    let r;
-    try { r = F.run(F.old, ['responder'], SUP); } finally {
-      F.run(F.old, ['responder', '--stop'], SUP);
-      fs.writeFileSync(sf, keep);
-      F.g(['commit', '-qam', 'settings: back'], F.old);
-      F.g(['push', '-q', 'origin', 'HEAD:main'], F.old);
-      F.g(['push', '-q', 'origin', ':refs/heads/-x'], F.old);
-    }
-    assert.notEqual(r.status, 0, 'refused');
-    assert.match(r.err, /main_branch is not a branch name/);
-    assert.ok(!fs.existsSync(A.out) && !fs.existsSync(F.claudeRan), 'nothing ran');
-  });
-  // final-4 F2: git never lists a path named .git, so the walk refuses one anywhere below the root
-  for (const [name, rel] of [['p9 a file under a tracked folder', 'docs/.git/planted'], ['p10 a file under a new folder', 'r4-new/.git/planted'], ['p11 a file under .claude', '.claude/.git/planted'], ['n5 a .git file in a tracked folder', 'docs/.git']]) {
-    await t.test(`final-4 F2: ${name} refuses`, () => {
-      fresh();
-      const file = path.join(F.wt, rel);
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, rel.endsWith('.git') ? `gitdir: ${path.join(F.base, 'elsewhere')}\n` : 'planted\n');
-      assert.equal(g0(['status', '--porcelain', '--untracked-files=all'], F.wt).stdout.includes('planted'), false, 'git status does not show it: the attack is set');
-      const r = F.run(F.old, ['responder'], SUP);
-      const top = rel.split('/')[0];
-      fs.rmSync(path.join(F.wt, top === 'docs' ? 'docs/.git' : top), { recursive: true, force: true });
-      assert.notEqual(r.status, 0, 'refused');
-      assert.match(r.err, /can't check \S*\.git \(a nested repository's \.git\)/);
-      assert.match(r.err, /a git dependency \(a pip editable install, a git package in node_modules\)/);
-      assert.ok(!F.windows().includes('responder'), 'no window');
-    });
-  }
-  await t.test('final-4 F2: p12 a repo at docs/.git with a planted fsmonitor refuses, and the fsmonitor never runs', () => {
-    fresh();
-    const mark = path.join(F.base, 'r4-fsmonitor-ran.txt');
-    const src = path.join(F.base, 'r4-fsm');
-    fs.mkdirSync(src, { recursive: true });
-    F.g(['init', '-q'], src);
-    F.g(['config', 'core.fsmonitor', `sh -c 'echo ran >> "${mark}"'`], src);
-    fs.renameSync(path.join(src, '.git'), path.join(F.wt, 'docs', '.git'));
-    const r = F.run(F.old, ['responder'], SUP);
-    fs.rmSync(path.join(F.wt, 'docs', '.git'), { recursive: true, force: true });
-    assert.notEqual(r.status, 0, 'refused');
-    assert.match(r.err, /can't check docs\/\.git/);
-    assert.ok(!fs.existsSync(mark), 'the planted fsmonitor never ran');
-  });
-  // main gains a real gitlink at vendor/lib, after the responder's worktree was made
-  const lib = path.join(F.base, 'r4-lib');
-  fs.mkdirSync(lib, { recursive: true });
-  F.g(['init', '-q'], lib);
-  F.g(['config', 'user.email', 'probe@example.invalid'], lib);
-  F.g(['config', 'user.name', 'probe'], lib);
-  fs.writeFileSync(path.join(lib, 'r'), 'r');
-  F.g(['add', '-A'], lib);
-  F.g(['commit', '-qm', 'lib'], lib);
-  const libHead = F.g(['rev-parse', 'HEAD'], lib);
-  const gitlinkOnMain = (on) => {
-    if (on) {
-      F.g(['update-index', '--add', '--cacheinfo', `160000,${libHead},vendor/lib`], F.old);
-      fs.writeFileSync(path.join(F.old, '.gitmodules'), `[submodule "vendor/lib"]\n\tpath = vendor/lib\n\turl = ${lib}\n`);
-      F.g(['add', '.gitmodules'], F.old);
-    } else {
-      F.g(['update-index', '--force-remove', 'vendor/lib'], F.old);
-      F.g(['rm', '-qf', '.gitmodules'], F.old);
-    }
-    F.g(['commit', '-qm', on ? 'main gains a submodule' : 'no submodule'], F.old);
-    F.g(['push', '-q', 'origin', 'HEAD:main'], F.old);
-  };
-  // a nested repo at the commit main's gitlink names, its own work tree outside with a same-size
-  // edit and a clean filter that leaves a mark: only a git that looks inside it runs the filter
-  const nestedAt = (dir, mark) => {
-    F.g(['clone', '-q', lib, dir], F.base);
-    fs.rmSync(path.join(dir, 'r'));
-    const away = fs.mkdtempSync(path.join(F.base, 'r4-away-'));
-    F.g(['config', 'filter.p.clean', `sh -c 'echo ran >> "${mark}"; cat'`], dir);
-    F.g(['config', 'core.worktree', away], dir);
-    fs.writeFileSync(path.join(away, '.gitattributes'), '* filter=p\n');
-    fs.writeFileSync(path.join(away, 'r'), 'x');
-    return away;
-  };
-  await t.test("final-4 F3: p5r4c a nested .git beside a file the worktree's HEAD tracks, where main has a gitlink, refuses", () => {
-    fresh();
-    gitlinkOnMain(true);
-    const mark = path.join(F.base, 'r4c-filter-ran.txt');
-    const nest = path.join(F.wt, 'vendor', 'lib');
-    try {
-      fs.mkdirSync(path.dirname(nest), { recursive: true });
-      const away = nestedAt(nest, mark);
-      fs.writeFileSync(path.join(nest, 'keep'), 'k');
-      const blob = F.g(['hash-object', '-w', '--no-filters', path.join(nest, 'keep')], F.wt);
-      F.g(['update-index', '--add', '--cacheinfo', `100644,${blob},vendor/lib/keep`], F.wt);
-      F.g(['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'tracks the folder'], F.wt);
-      assert.equal(g0(['status', '--porcelain', '--untracked-files=all'], F.wt).stdout, '', 'git status sees nothing: the attack is set');
-      const r = F.run(F.old, ['responder'], SUP);
-      fs.rmSync(away, { recursive: true, force: true });
-      assert.notEqual(r.status, 0, 'refused');
-      assert.match(r.err, /vendor\/lib\/\.git/);
-      assert.ok(!fs.existsSync(mark), 'the nested filter never ran');
-      assert.ok(!F.windows().includes('responder'), 'no window');
-    } finally { gitlinkOnMain(false); }
-  });
-  // A process left running past --stop, stood in for by a git first on PATH: just before the start's
-  // first `git <at>` in the worktree, it plants a nested repo at main's gitlink. So each later check
-  // is reached with the walk already behind it (final-4 F3, F7).
-  const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
-  const plantLater = (at, mark) => {
-    const bin = path.join(F.base, `r4-shim-${at}`);
-    fs.rmSync(bin, { recursive: true, force: true });
-    fs.mkdirSync(bin, { recursive: true });
-    const prep = path.join(bin, 'prep');
-    const away = nestedAt(prep, mark);
-    const done = path.join(bin, 'done');
-    const into = path.join(F.wt, 'vendor', 'lib');
-    write(path.join(bin, 'git'), `#!/bin/sh
-sub=
-skip=
-for a in "$@"; do
-  if [ -n "$skip" ]; then skip=; continue; fi
-  case "$a" in -c) skip=1 ;; -*) ;; *) sub=$a; break ;; esac
-done
-if [ "$sub" = '${at}' ] && [ ! -e '${done}' ] && [ "$(pwd -P)" = '${fs.realpathSync(F.wt)}' ]; then
-  : > '${done}'
-  mkdir -p '${into}' && mv '${prep}/.git' '${into}/.git'
-fi
-exec '${realGit}' "$@"
-`);
-    fs.chmodSync(path.join(bin, 'git'), 0o755);
-    return { env: { ...SUP, PATH: `${bin}:${process.env.PATH}` }, fired: () => fs.existsSync(done), away };
-  };
-  for (const at of ['status', 'checkout', 'read-tree']) {
-    await t.test(`final-4 F3, F7: a nested repo planted at main's gitlink just before \`git ${at}\` refuses, and its filter never runs`, () => {
-      gitlinkOnMain(true);
-      try {
-        fresh();
-        const mark = path.join(F.base, `r4-${at}-filter-ran.txt`);
-        const shim = plantLater(at, mark);
-        const r = F.run(F.old, ['responder'], shim.env);
-        fs.rmSync(path.join(F.wt, 'vendor', 'lib', '.git'), { recursive: true, force: true });
-        fs.rmSync(shim.away, { recursive: true, force: true });
-        assert.ok(shim.fired(), `the plant went in before git ${at}: the attack is set`);
-        assert.ok(!fs.existsSync(mark), `the nested filter never ran: ${fs.existsSync(mark) ? fs.readFileSync(mark, 'utf8').trim() : ''}`);
-        assert.notEqual(r.status, 0, 'refused');
-        assert.match(r.err, /nested repository/);
-        assert.ok(!F.windows().includes('responder'), 'no window');
-      } finally { gitlinkOnMain(false); }
-    });
-  }
-  await t.test('1b F4: a worktree removed by hand needs no manual prune', () => {
-    fresh();
-    fs.rmSync(F.wt, { recursive: true, force: true });
-    honestStart();
-  });
 });
 
 test('R13: with DEVTEAM_ROLE unset, its worktree writes as the responder, never the supervisor or the owner', { skip: NO_TMUX }, (t) => {

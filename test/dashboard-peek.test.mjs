@@ -84,7 +84,8 @@ function frameSeed({ root, dt, commit, ids }) {
   fs.mkdirSync(path.join(root, 'review'));
   fs.writeFileSync(path.join(root, 'review/page.html'), '<!doctype html><html><head><meta charset="utf-8"><title>Check it</title></head>\n<body>\n<p>Look.</p>\n</body></html>\n');
   commit();
-  ids.goal = dt(['goal', 'add', '--title', 'Launch checkout', '--outcome', 'admins pay alone']);
+  const origin = dt(['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from']).split('\n')[0].trim();
+  ids.goal = dt(['goal', 'add', '--title', 'Launch checkout', '--outcome', 'admins pay alone', '--from', origin]);
   dt(['feature', 'add', 'pay', '--json', JSON.stringify({ title: 'Pay', goals: [ids.goal], stories: [{ id: 'PAY-S1', text: 'admin adds a card', release: 'v0.2.0' }] })]);
   ids.ticket = 'pay-01-card';
   dt(['ticket', 'add', ids.ticket, '--json', JSON.stringify({ title: 'card capture', feature: 'pay', component: 'pay', kind: 'build', size: 'S', risk: 'high', serves: ['PAY-S1'], depends_on: [], touches: ['pay/**'], done_when: ['the card check passes in CI'] })]);
@@ -1210,10 +1211,10 @@ test('the peeks', { skip: SKIP, timeout: 600000 }, async (t) => {
     await open('qDefaulted');
     await soon(peekDrawn('q'), 'the defaulted question');
     await p.ev(`document.querySelector('#drawer-body [data-answered-go="${ids.qDefaulted}"]').click(); void 0`);
-    await soon(`document.body.classList.contains('threads-open') && document.querySelector('#th-tabs [role="tab"][data-tab="inbox"]')?.getAttribute('aria-selected') === 'true' && !document.getElementById('th-inbox').hidden && !!document.querySelector('#answered-wrap[open]') && document.activeElement === document.querySelector('input[data-overrule="${ids.qDefaulted}"]')`, 'the panel on Inbox, the Answered list open, the card\'s Overrule focused');
+    await soon(`document.body.classList.contains('threads-open') && document.querySelector('#th-tabs [role="tab"][data-tab="inbox"]')?.getAttribute('aria-selected') === 'true' && !document.getElementById('th-inbox').hidden && !document.getElementById('a-${ids.qDefaulted}').hidden && document.activeElement === document.querySelector('textarea[data-overrule="${ids.qDefaulted}"]')`, 'the panel on Inbox, the card open and its Overrule focused');
     assert.equal(await p.ev("document.body.classList.contains('peek-open')"), true, 'the peek stays open');
     assert.ok(await p.ev(`(() => { const r = document.getElementById('a-${ids.qDefaulted}').getBoundingClientRect(); return r.bottom > 0 && r.top < innerHeight; })()`), 'the card in view');
-    await p.ev("document.getElementById('answered-wrap').open = false; document.getElementById('th-close').click(); void 0");
+    await p.ev("document.getElementById('th-close').click(); void 0");
     await soon("!document.body.classList.contains('threads-open')", 'the panel closed');
 
     // an open question's link: the question's side peek, with its card; the panel stays closed
@@ -1267,7 +1268,7 @@ test('the peeks', { skip: SKIP, timeout: 600000 }, async (t) => {
       // a fresh load of the page; Rendered put back after
       for (const r of rs.filter((x) => x.custom)) {
         asserted++;
-        const view = "(() => { const b = document.getElementById('drawer-body'); const raw = b.querySelector('pre[data-md=\"raw\"]'), md = b.querySelector('.md[data-md=\"rendered\"]'); return { pressed: b.querySelector('[data-mdview=\"raw\"]')?.getAttribute('aria-pressed'), raw: !!raw && !raw.hidden, md: !!md && md.hidden, stored: localStorage.getItem('devteam.mdview') }; })()";
+        const view = "(() => { const b = document.getElementById('drawer-body'); const raw = b.querySelector('pre[data-md=\"raw\"]'), md = b.querySelector('.md[data-md=\"rendered\"]'); return { pressed: b.querySelector('[data-mdview=\"raw\"]')?.getAttribute('aria-selected'), raw: !!raw && !raw.hidden, md: !!md && md.hidden, stored: localStorage.getItem('devteam.mdview') }; })()";
         const want = { pressed: 'true', raw: true, md: true, stored: 'raw' };
         const seen = [];
         await p.ev("document.querySelector('#drawer-body [data-mdview=\"raw\"]').click(); void 0");

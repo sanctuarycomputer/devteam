@@ -118,8 +118,9 @@ test('a goal approval from the phone', { skip: canDrive ? false : 'needs Chrome 
   const root = bareProject(base, 'goal-phone');
   const dt = (args, role = { DEVTEAM_ROLE: 'supervisor' }) => { const r = spawnSync(process.execPath, [path.join(root, 'docs/devteam/scripts/devteam.mjs'), ...args], { cwd: root, env: { ...env, ...role }, encoding: 'utf8' }); assert.equal(r.status, 0, `${args.join(' ')}: ${r.stderr}`); return r.stdout.trim(); };
   // a goal defined in full, with a reading and milestones, and its design up for approval
+  const O = dt(['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from']).split('\n')[0].trim();
   const approval = (title, rec, priority) => {
-    const g = dt(['goal', 'add', '--title', title, '--outcome', `${title} holds`, '--measure', 'self-serve share', '--target', '80', '--unit', '%', '--direction', 'up', '--source', 'prod', '--check', 'echo 5', '--horizon', '2027-03-31', '--non-goals', 'enterprise invoicing', '--preconditions', 'cards work', 'prices defined', '--priority', String(priority)]).split('\n')[0].trim();
+    const g = dt(['goal', 'add', '--title', title, '--outcome', `${title} holds`, '--measure', 'self-serve share', '--target', '80', '--unit', '%', '--direction', 'up', '--source', 'prod', '--check', 'echo 5', '--horizon', '2027-03-31', '--non-goals', 'enterprise invoicing', '--preconditions', 'cards work', 'prices defined', '--priority', String(priority), '--from', O]).split('\n')[0].trim();
     dt(['goal', 'reading', g, '--run']);
     dt(['goal', 'set', g, '--milestones', JSON.stringify([{ title: 'Most admins pay alone', target: 80, preconditions: [1, 2], tickets: 2 }])]);
     const q = dt(['ask', '--kind', 'goal-approval', '--goal', g, '--question', `Approve the ${title} design?`, '--recommendation', rec, '--links', JSON.stringify([{ title: 'The design', path: 'docs/devteam/project/designs/x.md' }])]).split('\n')[0].trim();
@@ -154,6 +155,22 @@ test('a goal approval from the phone', { skip: canDrive ? false : 'needs Chrome 
   // setTimeout draws what the press held back), as the presses test has it: a redraw can't replace
   // what is clicked between its press and its release
   const still = async (f) => { await p.ev('window.__still()'); try { await f(); await soon('PRESSED === 0', 'the release handled'); } finally { await p.ev('window.__stir()'); } };
+  // a card is hidden until its row is pressed, and a row is pressed once it is at rest (after a Back
+  // the feed redraws and puts its scroll back)
+  const showCard = async (q) => {
+    const shown = `(() => { const c = document.getElementById('q-${q}'); return !!c && !c.hidden && c.getClientRects().length > 0; })()`;
+    if (await p.ev(shown)) return;
+    for (let i = 0; i < 3 && await p.ev("!!document.querySelector('#th-pane [data-tl-back]')"); i++) {
+      await p.click('#th-pane [data-tl-back]');
+      await p.ev('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))');
+    }
+    const row = `#tl-list [data-feed="q:${q}"]`;
+    await soon(`!document.getElementById('tl-list').hidden && !!document.querySelector('${row}')`, `the row of ${q}`);
+    await p.ev(`document.querySelector('${row}').scrollIntoView({ block: 'center' }); void 0`);
+    await soon(`(() => { const e = document.querySelector('${row}'); if (!e) return false; const r = e.getBoundingClientRect(), k = [r.left, r.top, r.width, r.height].join(); const was = window.__rowAt; window.__rowAt = k; return was === k; })()`, `the row of ${q} at rest`);
+    await p.click(row);
+    await soon(shown, `${q}: its card shown`);
+  };
   await soon(`!!${card(GY.q)} && !!${card(GR.q)} && innerWidth === 390`, 'both approvals, on a phone');
   // kit-300: the cards are the Threads panel's Inbox tab (#th-inbox #questions), which slides in over
   // --dur. A click aims at where its target is, then presses there: aimed while the panel still moves
@@ -179,11 +196,11 @@ test('a goal approval from the phone', { skip: canDrive ? false : 'needs Chrome 
 
   await t.test('a stale pick is refused on the page, and nothing is posted', async () => {
     let said = null;
-    // the click and the read in one still step: no read redraws the card's error line between them
-    await still(async () => { said = await p.ev(`(() => { picks['${GR.q}'] = 'Yes'; window.__posts = []; ${card(GR.q)}.querySelector('[data-answer]').click(); return document.getElementById('e-${GR.q}').textContent; })()`); });
+    // the click and the read in one still step: no read redraws the card's error line between them. kit-715: the press
+    // sends the card's checked radio, not picks, so the stale pick is a checked radio with the old value (put back after)
+    await still(async () => { said = await p.ev(`(() => { const r = ${card(GR.q)}.querySelector('input[data-pick]'), was = [r.value, r.checked]; r.value = 'Yes'; r.checked = true; window.__posts = []; ${card(GR.q)}.querySelector('[data-answer]').click(); [r.value, r.checked] = was; return document.getElementById('e-${GR.q}').textContent; })()`); });
     assert.equal(said, 'Choose Approve, Refine or Let go.');
     assert.deepEqual(JSON.parse(await p.ev('JSON.stringify(window.__posts)')), [], 'nothing posted');
-    await p.ev(`delete picks['${GR.q}']; void 0`);
   });
 
   await t.test('refused, said plainly, and pressed again: recorded once', async () => {
@@ -193,6 +210,7 @@ test('a goal approval from the phone', { skip: canDrive ? false : 'needs Chrome 
     // the pick pressed, and the note written as an input event (a focus from a phone's emulated tap
     // isn't certain on a loaded runner, and typing isn't what this checks), in one still step: no
     // read redraws the card between them
+    await showCard(GR.q);
     await still(async () => {
       await p.click(`#q-${GR.q} input[data-pick][value="Refine"]`);
       await p.ev(`(() => { const ta = ${card(GR.q)}.querySelector('textarea[data-q]'); ta.value = 'a smaller measure'; ta.dispatchEvent(new Event('input', { bubbles: true })); })()`);
@@ -224,6 +242,7 @@ test('a goal approval from the phone', { skip: canDrive ? false : 'needs Chrome 
   });
 
   await t.test('the recommended press is recorded once', async () => {
+    await showCard(GY.q);
     await still(() => p.click(`#q-${GY.q} .choice.rec input[data-pick]`));
     await soon(`${card(GY.q)}.querySelector('.choice.rec input[data-pick]').checked`, 'the recommended choice picked');
     // pressed as the owner presses it, whatever the recommended choice is called: before #337 it was

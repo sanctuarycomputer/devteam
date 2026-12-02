@@ -22,8 +22,9 @@ const SKIP = canDrive ? false : 'needs Chrome and a Node with WebSocket';
 // True once an element's box reads the same twice running (until polls 100 ms apart): the page slides back over --dur
 // after the panel closes, and a click at a box read a moment before lands beside the button.
 const STEADY = (sel) => `(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return false; const r = e.getBoundingClientRect(), k = [r.left, r.top, r.width, r.height].join(); const was = (window.__steady ||= {})[${JSON.stringify(sel)}]; window.__steady[${JSON.stringify(sel)}] = k; return was === k; })()`;
-// the panel open and at rest, and the Threads tab still (a click takes its centre once: kit-100)
-const THREADS_TAB = '#th-tabs [role="tab"][data-tab="threads"]';
+// the panel open and at rest, and the Threads button still (a click takes its centre once: kit-100)
+// kit-712 (dashboard-shell@4): Threads is a button of the Inbox filter, under the Inbox tab the panel opens on
+const THREADS_TAB = '#th-pane .seg [data-thf="threads"]';
 const PANEL_STILL = `document.body.classList.contains('threads-open') && getComputedStyle(document.getElementById('threads')).transform === 'none' && ${STEADY(THREADS_TAB)}`;
 async function pagesFixture(t, name, { records = true } = {}) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), `devteam-dash-${name}-`));
@@ -50,7 +51,8 @@ async function pagesFixture(t, name, { records = true } = {}) {
     execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 'the project'], { cwd: root });
     ids.ticket = 'ch-01-small';
     dt(['ticket', 'add', ids.ticket, '--json', JSON.stringify({ title: 'small', feature: 'chores', component: 'ch', kind: 'chore', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: ['small/**'], done_when: ['the small check passes'], notes: 'turns on small' })]);
-    ids.goal = dt(['goal', 'add', '--title', 'Launch checkout', '--outcome', 'admins pay alone']);
+    const origin = dt(['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from']).split('\n')[0].trim();
+    ids.goal = dt(['goal', 'add', '--title', 'Launch checkout', '--outcome', 'admins pay alone', '--from', origin]);
     ids.goalQ = dt(['ask', '--kind', 'goal-definition', '--goal', ids.goal, '--question', 'What is the measure?', ...rate]);
     ids.open = dt(['ask', '--question', 'Which way?', '--ticket', ids.ticket, '--choices', '[{"label":"Left"},{"label":"Right"}]', ...rate]);
     ids.answered = dt(['ask', '--question', 'Ship it?', '--ticket', ids.ticket, '--choices', '[{"label":"Yes"},{"label":"No"}]', ...rate]);
@@ -163,7 +165,8 @@ test('pages and nav', { skip: SKIP, timeout: 600000 }, async (t) => {
     await p.click('#inbox-btn');
     await until(() => p.ev(`location.hash === '#overview?th=inbox' && ${PANEL_STILL}`), 'the panel over Overview on Inbox, at rest');
     await p.click(THREADS_TAB);
-    await until(() => p.ev("location.hash === '#overview?th=open' && document.body.classList.contains('threads-open') && getComputedStyle(document.getElementById('threads')).transform === 'none'"), 'the Threads panel over Overview, at rest');
+    // kit-712: the filter's Threads button writes th=threads
+    await until(() => p.ev("location.hash === '#overview?th=threads' && TH.th === 'threads' && document.body.classList.contains('threads-open') && getComputedStyle(document.getElementById('threads')).transform === 'none'"), 'the Threads panel over Overview, at rest');
     assert.deepEqual(await shown(), ['overview'], 'Overview still shown under the panel');
     await p.click('#th-close');
     await until(() => p.ev("!document.body.classList.contains('threads-open') && getComputedStyle(document.querySelector('.main')).marginRight === '0px'"), 'the panel closed, the page at rest');
@@ -318,7 +321,8 @@ test('history', { skip: SKIP, timeout: 600000 }, async (t) => {
 
   // 2e: an open question's link on Goals: the question's side peek with its card (kit-766), one new entry;
   // Back returns to Goals
-  const onInbox = (page) => until(async () => JSON.stringify(await shown()) === JSON.stringify([page]) && await p.ev(`location.hash === ${JSON.stringify(`#${page}?th=inbox`)} && document.body.classList.contains('threads-open') && document.querySelector('#th-tabs [role="tab"][data-tab="inbox"]')?.getAttribute('aria-selected') === 'true' && !document.getElementById('th-inbox').hidden && getComputedStyle(document.getElementById('threads')).transform === 'none'`), `${page} with the panel on Inbox, at rest`);
+  // (kit-715: i, a question's view open in the Inbox tab, in the head)
+  const onInbox = (page, i = null) => until(async () => JSON.stringify(await shown()) === JSON.stringify([page]) && await p.ev(`location.hash === ${JSON.stringify(`#${page}?th=inbox${i ? `&i=${i}` : ''}`)} && document.body.classList.contains('threads-open') && document.querySelector('#th-tabs [role="tab"][data-tab="inbox"]')?.getAttribute('aria-selected') === 'true' && !document.getElementById('th-inbox').hidden && getComputedStyle(document.getElementById('threads')).transform === 'none'`), `${page} with the panel on Inbox, at rest`);
   await go('#goals');
   await onPage('goals');
   n = await len();
@@ -334,13 +338,19 @@ test('history', { skip: SKIP, timeout: 600000 }, async (t) => {
   const reviewing = (page) => until(async () => await p.ev("!document.querySelector('#review-view').hidden && document.querySelector('main').classList.contains('reviewing')") && JSON.stringify(await shown()) === JSON.stringify([page]), `the review over ${page}`);
   await go('#overview?th=inbox');
   await onInbox('overview');
+  // the question's card is hidden until its row is pressed, once the row is at rest
+  const qrow = `#tl-list [data-feed="q:${ids.review}"]`;
+  await until(() => p.ev(`(() => { const e = document.querySelector(${JSON.stringify(qrow)}); if (!e) return false; e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(), k = [r.left, r.top, r.width, r.height].join(); const was = window.__rowAt; window.__rowAt = k; return was === k; })()`), 'the review question\'s row at rest');
+  await p.click(qrow);
+  await until(() => p.ev(`!!document.querySelector('[data-open-review="${ids.review}"]') && document.querySelector('[data-open-review="${ids.review}"]').getClientRects().length > 0`), 'the review question\'s card shown');
   await p.click(`[data-open-review="${ids.review}"]`);
   await reviewing('overview');
   assert.equal(await p.ev('location.hash'), `#review/${ids.review}`);
   await until(() => p.ev("!!document.querySelector('#review-view [data-rv-close]')"), 'the review\'s close button');
   const nRv = await len();
   await p.click('#review-view [data-rv-close]');
-  await onInbox('overview');
+  // (kit-715: the review question's view, opened from its row, is the entry Back returns to)
+  await onInbox('overview', ids.review);
   assert.equal(await p.ev("document.querySelector('#review-view').hidden"), true);
   assert.equal(await len(), nRv, '× closes the review by Back: no entry added');
   await load(`#review/${ids.review}`);
@@ -474,17 +484,22 @@ test('threads on pages', { skip: SKIP, timeout: 600000 }, async (t) => {
   await until(() => p.ev(`location.hash.endsWith('th=inbox') && ${PANEL_STILL}`), 'the panel on Inbox, at rest');
   await p.click(THREADS_TAB);
   await until(() => p.ev(`document.body.classList.contains('threads-open') && getComputedStyle(document.getElementById('threads')).transform === 'none' && !!document.querySelector('#tl-list [data-tl-open="${TT}"]')`), 'the Threads panel, at rest, lists it');
+  await until(() => p.ev(STEADY(`#tl-list [data-tl-open="${TT}"]`)), 'the row at rest');
   n = await len();
   await p.click(`#tl-list [data-tl-open="${TT}"]`);
+  // kit-712: the row keeps the th in force, th=threads from the filter's press (th=open was the Threads tab's)
   // since kit-89 (spec §2.4, §2.5) the row's entry is Board's head with the thread (t) and, above 900px, the
   // panel kept open (th); its × takes t away, a new entry, the panel staying on the list
-  await until(async () => await cardOn(TT) && await hash() === `#board?th=open&t=${TT}` && JSON.stringify(await shown()) === '["board"]', 'the panel row opens it over Board');
+  try { await until(async () => await cardOn(TT) && await hash() === `#board?th=threads&t=${TT}` && JSON.stringify(await shown()) === '["board"]', 'the panel row opens it over Board'); } catch (e) {
+    e.message += `; at ${await hash()}, card ${await cardOn(TT)}, shown ${JSON.stringify(await shown())}, entries ${await len()} of ${n}`;
+    throw e;
+  }
   assert.equal(await len(), n + 1, 'the row adds one entry');
   await until(async () => await gap() <= 400, 'the card beside the ticket');
   n = await len();
   await p.click('[data-tl-close]');
   await until(() => cardShut(), 'closed');
-  assert.equal(await hash(), '#board?th=open', 'closed on Board, t gone');
+  assert.equal(await hash(), '#board?th=threads', 'closed on Board, t gone');
   assert.equal(await len(), n + 1, 'one entry: t taken away');
   // closed by its × (kit-89 T3: a nav to a head without keys would carry the remembered panel)
   await p.click('#th-close');
@@ -1003,7 +1018,7 @@ test('settings rows as thread targets', { skip: SKIP, timeout: 600000 }, async (
   assert.equal((await threads()).length, before, 'nothing written yet');
   // the first words: a thread on the row
   await p.type('Lower this to two');
-  await p.key('Enter', 8);
+  await p.key('Enter', 2);
   const th = await until(async () => (await threads()).find((x) => x.subject?.view === view(K)), 'the thread in /api/threads');
   assert.deepEqual(th.subject, { kind: 'page', view: view(K), quote: name });
   assert.equal(th.title, `Setting · ${name} (${K})`);

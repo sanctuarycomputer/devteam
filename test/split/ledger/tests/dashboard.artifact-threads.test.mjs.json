@@ -1,0 +1,7 @@
+{
+  "file": "test/dashboard.artifact-threads.test.mjs",
+  "ticket": "kit-711-compound-text-box",
+  "sha256": "f6f52def7ce968acfa55f3f5da6de6f3b455548f2ae61213b8b9f1be03c99a10",
+  "source_sha256": "a4a8a52f45c10aaf4b1c34dd36f2ce802b4b176778e81c76907e3de5efe24cac",
+  "note": "Patched by kit-1005 (thread). At its merge, its Shift+click and pins cases fail until kit-1086 lands (viewer-notes: avStep.land, avStep.stays; tlClose's viewer-notes call). Every other case passes on the box; in CI's tree \"the Library's Open \u2026\" is absent, as on main, until kit-1086 (the Shift case's hang takes the file's time). Hashes refreshed by kit-1007 to kit-711's text (ruling m-20261130-140514323); its first Shift+click and the 8 cases after it, red in the tree until kit-1103-apps-compound-box ported kit-711's compound box to the app (ruling m-20261130-140707756), pass since kit-1103 merged (#894)."
+}

@@ -147,7 +147,7 @@ test('the supervisor\'s pane gets a turn\'s or an answer\'s files as a bracketed
   const S = { ...BOX, DEVTEAM_SUPERVISOR: pane.target };
   // a turn with no files: exactly the line and Enter
   const tid = F.owner(['thread', 'new', '--title', 'Shots', '--', 'first words'], S).split('\n')[0];
-  const turnLine = (words) => `[devteam thread ${tid} from owner] ${words} — devteam.mjs thread show ${tid}`;
+  const turnLine = (words) => `[devteam thread ${tid} from owner] ${words} (whole) — devteam.mjs thread show ${tid}`;
   let at = 0;
   let got = await newBytes(pane, at, 1);
   assert.equal(got, `${turnLine('first words')}\r`, 'no files: no space, no paste');
@@ -194,7 +194,7 @@ test('a turn with files held while the pane shows a menu keeps its paste, and is
   await until(() => /\? for shortcuts/.test(pane.shows()), 'the input box');
   F.owner(['thread', 'say', tid, '--', 'and this'], S);
   const got = await newBytes(pane, 0, 2);
-  const turnLine = (words) => `[devteam thread ${tid} from owner] ${words} — devteam.mjs thread show ${tid}`;
+  const turnLine = (words) => `[devteam thread ${tid} from owner] ${words} (whole) — devteam.mjs thread show ${tid}`;
   assert.equal(got, `1${turnLine('look at these')} (2 files dropped) \x1b[200~${png.path} ${pdf.path}\x1b[201~ \r${turnLine('and this')}\r`);
 });
 

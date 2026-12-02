@@ -352,10 +352,11 @@ function goalsFixture(base, name = 'overview-goals') {
   const OWNER = null;
   const reading = path.join(base, `${name}-g3-reading`);
   fs.writeFileSync(reading, '5\n');
-  const full = (title, priority, check = 'echo 5', measure = 'self-serve share') => ['goal', 'add', '--title', title, '--outcome', `${title} holds`, '--measure', measure, '--target', '80', '--unit', '%', '--direction', 'up', '--source', 'prod', '--check', check, '--horizon', '2027-03-31', '--non-goals', 'enterprise invoicing', '--preconditions', 'cards work', 'prices defined', '--priority', String(priority)];
+  const O = mk(['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from']);
+  const full = (title, priority, check = 'echo 5', measure = 'self-serve share') => ['goal', 'add', '--title', title, '--outcome', `${title} holds`, '--measure', measure, '--target', '80', '--unit', '%', '--direction', 'up', '--source', 'prod', '--check', check, '--horizon', '2027-03-31', '--non-goals', 'enterprise invoicing', '--preconditions', 'cards work', 'prices defined', '--priority', String(priority), '--from', O];
   const ms = JSON.stringify([{ title: 'Most admins pay alone', target: 80, preconditions: [1, 2], tickets: 2 }]);
   const ids = {};
-  ids.g0 = mk(['goal', 'add', '--title', 'Faster onboarding', '--outcome', 'new admins set up alone']);
+  ids.g0 = mk(['goal', 'add', '--title', 'Faster onboarding', '--outcome', 'new admins set up alone', '--from', O]);
   ids.g1 = mk(full('Admins pay alone', 1));
   ids.g2 = mk(full('Receipts for every payment', 2));
   ids.g3 = mk(full('Invoices in one click', 3, `cat ${reading}`));
@@ -870,7 +871,7 @@ test('goal peek and Upkeep peek', { ...CHROME, timeout: 300000 }, async (t) => {
   // Why it matters: Wrong?, pick 2, a reason, Send: correct on the IMPACT DECISION's id (P15)
   await p.click(`[data-correct="${key}"]`);
   await soon(`!document.querySelector('[data-correct-form="${key}"]').hidden`, 'the correction form open');
-  await p.ev(`(() => { const s = document.querySelector('select[data-impact="${key}"]'); s.value = '2'; s.dispatchEvent(new Event('change', { bubbles: true })); const r = document.querySelector('input[data-reason="${key}"]'); r.focus(); r.value = 'only one admin pays'; r.dispatchEvent(new Event('input', { bubbles: true })); })(); void 0`);
+  await p.ev(`(() => { const s = document.querySelector('select[data-impact="${key}"]'); s.value = '2'; s.dispatchEvent(new Event('change', { bubbles: true })); const r = document.querySelector('textarea[data-reason="${key}"]'); r.focus(); r.value = 'only one admin pays'; r.dispatchEvent(new Event('input', { bubbles: true })); })(); void 0`);
   await p.click(`[data-correct-send="${key}"]`);
   await soon(`window.__posts.some((x) => x.url === '/api/correct')`, 'the correction posted');
   assert.deepEqual(await p.ev(`window.__posts.filter((x) => x.url === '/api/correct').map((x) => x.body)`), [{ id: dec, reason: 'only one admin pays', impact: 2 }], 'correct on g1\'s impact decision, with impact 2 and the reason');
@@ -919,7 +920,9 @@ test('a tab press before the hashchange acts on the head in force', { ...CHROME,
   later(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   const { root, env } = goalsFixture(base, 'th-sync');
   const { p, soon, go } = await openOn(later, root, env, { init: { data: DATA_PATCH(), hello: { pulse: pulseFixture() } } });
-  const TAB = (id) => `document.querySelector('#th-tabs [role="tab"][data-tab="${id}"]')`;
+  // kit-712 (dashboard-shell@4): Threads is a button of the Inbox filter (#th-pane .seg), which writes th=threads; the
+  // press is the same one, a click in the same task as the hash change
+  const TAB = (id) => `document.querySelector('#th-pane .seg [data-thf="${id}"]')`;
   await go('#goals?th=open');
   await soon(`TH.th === 'open' && !!${TAB('threads')} && JSON.parse(localStorage.getItem('devteam.threads.open') || 'null')?.th === 'open'`, 'the panel open on Threads, remembered');
   // a fresh entry (a nav link), then a press in the same task: the panel stays as remembered, never closed or forgotten
@@ -928,7 +931,8 @@ test('a tab press before the hashchange acts on the head in force', { ...CHROME,
   assert.equal(await p.ev(`JSON.parse(localStorage.getItem('devteam.threads.open') || 'null')?.th`), 'open', 'the remembered panel is kept');
   // thGo's own entry, then a press in the same task: the press acts on th=inbox, so Threads is a change
   await p.ev(`thGo({ th: 'inbox' }); ${TAB('threads')}.click(); void 0`);
-  await soon(`location.hash === '#overview?th=open' && TH.th === 'open'`, 'the press acted on the new head: back on Threads');
+  // kit-712: the filter's press writes th=threads (was th=open from the tab)
+  await soon(`location.hash === '#overview?th=threads' && TH.th === 'threads'`, 'the press acted on the new head: back on Threads');
 });
 
 test('the Next chip', { ...CHROME, timeout: 300000 }, async (t) => {
@@ -960,8 +964,12 @@ test('the Next chip', { ...CHROME, timeout: 300000 }, async (t) => {
   assert.ok(parts.textarea, 'its textarea');
   assert.ok(['Answer', 'Send'].includes(parts.answer), `its Answer: ${parts.answer}`);
   assert.ok(parts.head && parts.h4, 'its head and question');
-  // one column, the panel body's width
-  const w = await p.ev(`(() => { const b = document.getElementById('th-body'), cs = getComputedStyle(b); const inner = b.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight); const cards = [...document.querySelectorAll('#th-inbox #questions > .qcard')].map((c) => ({ w: c.getBoundingClientRect().width, left: c.getBoundingClientRect().left })); return { inner, cards }; })()`);
+  // one column, the panel body's width: a card is hidden until its row is pressed, once the row is at rest
+  const nrow = `#tl-list [data-feed="q:${next}"]`;
+  await soon(`(() => { const e = document.querySelector('${nrow}'); if (!e) return false; e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(), k = [r.left, r.top, r.width, r.height].join(); const was = window.__rowAt; window.__rowAt = k; return was === k; })()`, 'the next question\'s row at rest');
+  await p.click(nrow);
+  await soon(`(() => { const c = document.querySelector('#th-inbox [data-qcard="${next}"]'); return !!c && !c.hidden && c.getClientRects().length > 0; })()`, 'the next question\'s card shown');
+  const w = await p.ev(`(() => { const b = document.getElementById('th-body'), cs = getComputedStyle(b); const inner = b.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight); const cards = [...document.querySelectorAll('#th-inbox #questions > .qcard:not([hidden])')].map((c) => ({ w: c.getBoundingClientRect().width, left: c.getBoundingClientRect().left })); return { inner, cards }; })()`);
   for (const c of w.cards) assert.ok(Math.abs(c.w - w.inner) < 1, `a card is the panel body's width: ${c.w} of ${w.inner}`);
   assert.equal(new Set(w.cards.map((c) => Math.round(c.left))).size, 1, 'one column');
 

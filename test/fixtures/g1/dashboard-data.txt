@@ -90,6 +90,8 @@ exit 0
     "merge-word": "Merging a ticket",
     "approve-feature-plan": "Approving a feature's plan",
     "merge-chore": "Merging a chore",
+    "chore-start": "Starting a chore",
+    "chore-drop": "Dropping a chore",
     "worker-slots": "Starting and stopping workers",
     "replan-within-feature": "Replanning the tickets of a feature",
     "add-ticket": "Adding a ticket",
@@ -127,6 +129,7 @@ exit 0
     "exterior-change": "Changing what the project relates to",
     "goal-met": "Saying a goal is met",
     "registry-attest": "Confirming the registry is complete",
+    "stuck-work": "Work stuck past the supervisor",
     "new-dependency": "Adding a new dependency",
     "artifact-publish": "Publishing a page",
     "recurring-edit": "Adding, changing or stopping a job",
@@ -201,6 +204,7 @@ exit 0
       "matched": null,
       "hash": "<sha>",
       "rewritten": false,
+      "answered_person": null,
       "labels": [
         "yes",
         "no"
@@ -221,6 +225,7 @@ exit 0
       "answer_seen": null,
       "about_turn": null,
       "seen": null,
+      "owner_said": null,
       "owner_said_turn": null,
       "review": null,
       "result": null,
@@ -365,6 +370,7 @@ exit 0
         "sev": 3
       }
     ],
+    "unattended": [],
     "acknowledged": []
   },
   "efficiency": {
@@ -1602,7 +1608,7 @@ exit 0
       },
       {
         "id": "low-confidence",
-        "means": "the supervisor could decide but isn't sure enough of its recommendation (under 0.7)"
+        "means": "on a call that isn't the supervisor's own (a ladder class below rung 3, an owner_only class, a call in no class), it isn't sure enough of its recommendation (under 0.7); on its own call it decides and says how sure it is"
       },
       {
         "id": "goals-conflict",
@@ -1619,6 +1625,10 @@ exit 0
       {
         "id": "escalated",
         "means": "a worker asked, and it is the owner's call"
+      },
+      {
+        "id": "serves-no-goal",
+        "means": "the work serves no goal or How-it-wins line, or its point is in doubt: a question, not a default (§3)"
       },
       {
         "id": "trust-evidence",
@@ -2098,6 +2108,17 @@ exit 0
       "owner_only": null
     },
     {
+      "key": "suspend_idle_minutes",
+      "group": "Fleet and capacity",
+      "name": "Suspend idle sessions",
+      "description": "minutes a waiting worker or planner sits at its prompt before its agent is ended to free memory (a message resumes it); none means never",
+      "shown": "value",
+      "value": null,
+      "set": false,
+      "default": null,
+      "owner_only": null
+    },
+    {
       "key": "tick_minutes",
       "group": "Fleet and capacity",
       "name": "Supervisor tick",
@@ -2164,10 +2185,21 @@ exit 0
       "owner_only": null
     },
     {
+      "key": "session_threads",
+      "group": "Agents and sessions",
+      "name": "Threads to sessions",
+      "description": "a thread about a live worker's or planner's work goes straight to it; off sends those to the responder",
+      "shown": "value",
+      "value": true,
+      "set": false,
+      "default": true,
+      "owner_only": null
+    },
+    {
       "key": "responder_command",
       "group": "Agents and sessions",
       "name": "Responder command",
-      "description": "what starts the thread responder; unset means the agent command",
+      "description": "what starts the thread responder; unset: the agent command in fast mode (dearer; set it to the agent command for standard speed)",
       "shown": "hidden",
       "value": null,
       "set": false,
@@ -2445,6 +2477,17 @@ exit 0
       "owner_only": null
     },
     {
+      "key": "owner_absence_days",
+      "group": "Questions and findings",
+      "name": "Alert on a waiting question after",
+      "description": "days a question with no default may hold up work before the hub alerts you",
+      "shown": "value",
+      "value": 2,
+      "set": false,
+      "default": 2,
+      "owner_only": null
+    },
+    {
       "key": "finding_ack_hours",
       "group": "Questions and findings",
       "name": "A finding set aside for",
@@ -2453,6 +2496,17 @@ exit 0
       "value": 24,
       "set": false,
       "default": 24,
+      "owner_only": null
+    },
+    {
+      "key": "ack_budget",
+      "group": "Questions and findings",
+      "name": "Set-asides before the owner",
+      "description": "times a finding may be set aside before it is high again and only the owner may set it aside; 0: only the owner ever may",
+      "shown": "value",
+      "value": 3,
+      "set": false,
+      "default": 3,
       "owner_only": null
     },
     {
@@ -2475,6 +2529,72 @@ exit 0
       "value": 24,
       "set": false,
       "default": 24,
+      "owner_only": null
+    },
+    {
+      "key": "reply_slow_seconds",
+      "group": "Questions and findings",
+      "name": "A reply slow after",
+      "description": "seconds to the responder's (or a session's) first reply to your turn before it counts as slow",
+      "shown": "value",
+      "value": 30,
+      "set": false,
+      "default": 30,
+      "owner_only": null
+    },
+    {
+      "key": "supervisor_reply_slow_seconds",
+      "group": "Questions and findings",
+      "name": "The supervisor's reply slow after",
+      "description": "seconds to the supervisor's first reply to your turn (every turn, with the responder off) before it counts as slow",
+      "shown": "value",
+      "value": 300,
+      "set": false,
+      "default": 300,
+      "owner_only": null
+    },
+    {
+      "key": "reply_slow_turns",
+      "group": "Questions and findings",
+      "name": "Slow replies allowed",
+      "description": "slow first replies of the last 50 before replies are flagged slow",
+      "shown": "value",
+      "value": 1,
+      "set": false,
+      "default": 1,
+      "owner_only": null
+    },
+    {
+      "key": "handoff_slow_minutes",
+      "group": "Questions and findings",
+      "name": "A hand-off slow after",
+      "description": "minutes the supervisor may take, at the median, to pick up the responder's hand-off",
+      "shown": "value",
+      "value": 2,
+      "set": false,
+      "default": 2,
+      "owner_only": null
+    },
+    {
+      "key": "standing_high_hours",
+      "group": "Questions and findings",
+      "name": "A standing finding wakes again after",
+      "description": "hours before a high finding still open wakes the supervisor again",
+      "shown": "value",
+      "value": 4,
+      "set": false,
+      "default": 4,
+      "owner_only": null
+    },
+    {
+      "key": "owed_message_minutes",
+      "group": "Questions and findings",
+      "name": "An open message wakes again after",
+      "description": "minutes before a message or handoff to the supervisor still unanswered wakes it again",
+      "shown": "value",
+      "value": 30,
+      "set": false,
+      "default": 30,
       "owner_only": null
     },
     {
@@ -2520,6 +2640,39 @@ exit 0
       "set": false,
       "default": 24,
       "owner_only": null
+    },
+    {
+      "key": "package_name",
+      "group": "Upstream and releases",
+      "name": "Kit package",
+      "description": "the package devteam releases are published as and installed from",
+      "shown": "value",
+      "value": "@sanctuarycomputer/devteam",
+      "set": false,
+      "default": "@sanctuarycomputer/devteam",
+      "owner_only": "governance-edit"
+    },
+    {
+      "key": "package_source",
+      "group": "Upstream and releases",
+      "name": "Kit package source",
+      "description": "where kit releases are installed from: npm, or GitHub's release files until npm is set up",
+      "shown": "value",
+      "value": "npm",
+      "set": false,
+      "default": "npm",
+      "owner_only": "governance-edit"
+    },
+    {
+      "key": "alpha",
+      "group": "Upstream and releases",
+      "name": "Live alpha",
+      "description": "whether the new apps are served at /next/ beside the stable pages",
+      "shown": "value",
+      "value": true,
+      "set": false,
+      "default": true,
+      "owner_only": "governance-edit"
     },
     {
       "key": "release",
@@ -2669,24 +2822,36 @@ exit 0
         {
           "name": "retro",
           "every": "7d",
+          "next_due": null,
+          "state": null,
+          "overdue_days": null,
           "note": "A look back at what the team did since the last one.",
           "setting": "retro_every_days"
         },
         {
           "name": "research",
           "every": "7d",
+          "next_due": null,
+          "state": null,
+          "overdue_days": null,
           "note": "A spike on new tools and practice.",
           "setting": "research_every_days"
         },
         {
           "name": "kit-sync",
           "every": "24h",
+          "next_due": null,
+          "state": null,
+          "overdue_days": null,
           "note": "Adopts each new devteam release; you check for one every 24 hours.",
           "setting": "upstream_check_hours"
         },
         {
           "name": "sensors",
           "every": "each cycle",
+          "next_due": null,
+          "state": null,
+          "overdue_days": null,
           "note": "Production signals, read on every wait cycle.",
           "setting": null
         }

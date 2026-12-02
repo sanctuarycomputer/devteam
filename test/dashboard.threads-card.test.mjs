@@ -8,6 +8,29 @@ import { dashboardOnFreePort, until, threadsFixture } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 import { soonIn, POLL_FAST } from './lib/dashboard-page.mjs';
 
+
+// kit-713: a card is hidden until its row is pressed. Open it from the feed (Back from another card first, the Resolved
+// filter first for an answered one), pressing the row once it is at rest.
+async function showCard(p, soon, key, el, filter) {
+  const shown = `(() => { const c = document.getElementById('${el}'); return !!c && !c.hidden && c.getClientRects().length > 0; })()`;
+  if (await p.ev(shown)) return;
+  for (let i = 0; i < 3 && await p.ev("!!document.querySelector('#th-pane [data-tl-back]')"); i++) {
+    await p.click('#th-pane [data-tl-back]');
+    await p.ev('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))');
+  }
+  if (filter) {
+    const f = `#th-pane .seg [data-thf="${filter}"]`;
+    await soon(`!!document.querySelector('${f}')`, `the filter's ${filter}`);
+    if (await p.ev(`document.querySelector('${f}').getAttribute('aria-pressed') !== 'true'`)) await p.click(f);
+    await soon(`document.querySelector('${f}').getAttribute('aria-pressed') === 'true'`, `the filter on ${filter}`);
+  }
+  const row = `#tl-list [data-feed="${key}"]`;
+  await soon(`!document.getElementById('tl-list').hidden && !!document.querySelector('${row}')`, `the row ${key}`);
+  await p.ev(`document.querySelector('${row}').scrollIntoView({ block: 'center' }); void 0`);
+  await soon(`(() => { const e = document.querySelector('${row}'); if (!e) return false; const r = e.getBoundingClientRect(), k = [r.left, r.top, r.width, r.height].join(); const was = window.__rowAt; window.__rowAt = k; return was === k; })()`, `the row ${key} at rest`);
+  await p.click(row);
+  await soon(shown, `${key}: its card shown`);
+}
 // The threads page's setup, the one test's own before it was cut in parts (base :3177-3238: a fixture,
 // a dashboard, a Chrome page under POLL_FAST at #goals, and the steps its subtests share), for each
 // part; a part then builds the rest of the state its subtests read, through the kit's commands.
@@ -101,6 +124,7 @@ test("threads on the dashboard page: Shift and point, the card, the pins and the
     // the field is in the Inbox (the panel's Inbox tab, kit-100)
     await p.ev(`location.hash = '#inbox'`);
     await soon(`document.body.classList.contains('threads-open') && getComputedStyle(document.getElementById('threads')).transform === 'none' && !document.getElementById('th-inbox').hidden`, 'the Inbox in the panel, at rest');
+    await showCard(p, soon, `q:${Q0}`, `q-${Q0}`);
     await click(box);
     await p.hold('Shift', true);
     await p.key('A', 8);
@@ -143,7 +167,7 @@ test("threads on the dashboard page: Shift and point, the card, the pins and the
 
   await t.test('the card opens beside the goal, with the goal as its context, and nothing written yet', async () => {
     await soon(shown('tl-card'), 'the card');
-    assert.match(await p.ev(`document.querySelector('#tl-card .tl-ctx summary').textContent`), /Launch checkout[\s\S]*Goals/);
+    assert.match(await p.ev(`document.querySelector('#tl-card .sj-card').textContent`), /Launch checkout[\s\S]*horizon/);
     assert.equal(await p.ev(`document.activeElement.id`), 'tl-c-text', 'ready to write');
     assert.equal(threads().length, 0);
   });
@@ -171,14 +195,14 @@ test("threads on the dashboard page: Shift and point, the card, the pins and the
     assert.equal(threads().length, 0);
   });
 
-  await t.test('Shift+Enter sends the first words: a thread on the goal, its turn in the card, the draft cleared', async () => {
+  await t.test('Ctrl+Enter sends the first words: a thread on the goal, its turn in the card, the draft cleared', async () => {
     // the supervisor last checked 37 minutes ago (and 20 s, for a slow runner: the card rounds)
     fs.writeFileSync(path.join(F.old, 'docs/devteam/run/host-claim.json'), JSON.stringify({ checked: Date.now() - 37 * 60000 - 20000 }));
     await p.type('Narrow this to the EU launch');
     // a read of the threads begun before the send, answering after it: the card must stay the thread's
     await p.ev(`window.__threadsRead = false; window.__threadsLanded = false; window.__threadsHold = new Promise((r) => { window.__threadsLet = r; }); tlRefresh(); void 0`);
     await soon('window.__threadsRead', 'a read begun before the send');
-    await p.key('Enter', 8);
+    await p.key('Enter', 2);
     const th = await until(() => threads().find((x) => x.turns[0]?.text === 'Narrow this to the EU launch'), 'the thread in the log');
     T = th.id;
     await soon(`document.getElementById('tl-card').dataset.key === '${T}'`, 'the card the thread');
@@ -216,7 +240,7 @@ test("threads on the dashboard page: Shift and point, the card, the pins and the
   });
 
   await t.test("the supervisor's reply shows in the open card within two polls", async (st) => {
-    F.sup(['thread', 'reply', T, 'That drops the measure to EU orders; want me to propose the change?']);
+    F.sup(['thread', 'reply', T, 'That drops the measure to EU orders; want me to propose the change?', '--no-ask', 'a test of the page, not of asks']);
     const t0 = Date.now();
     await soon(`document.querySelector('#tl-c-turns .tl-turn.supervisor')?.textContent.includes('drops the measure')`, 'the reply');
     // the card polls every 2 s: two polls, and one more and a margin for a loaded machine
@@ -229,7 +253,7 @@ test("threads on the dashboard page: Shift and point, the card, the pins and the
   await t.test('a turn over 2,000 bytes is refused in the card, counted in bytes', async () => {
     await p.ev(`(() => { const ta = document.getElementById('tl-c-text'); ta.focus(); ta.value = '日'.repeat(700); ta.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     assert.match(await p.ev(`document.getElementById('tl-c-bytes').textContent`), /2100 \/ 2000 bytes/);
-    await p.key('Enter', 8);
+    await p.key('Enter', 2);
     await soon(`/At most 2000 bytes/.test(document.getElementById('e-tl').textContent)`, 'the refusal');
     await p.ev(`(() => { const ta = document.getElementById('tl-c-text'); ta.value = ''; ta.dispatchEvent(new Event('input', { bubbles: true })); ta.blur(); })()`);
   });

@@ -10,6 +10,29 @@ import { PORTS, bareProject, dashboardOnFreePort } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 import { AT_REST, soonIn, POLL_FAST } from './lib/dashboard-page.mjs';
 
+
+// kit-713: a card is hidden until its row is pressed. Open it from the feed (Back from another card first, the Resolved
+// filter first for an answered one), pressing the row once it is at rest.
+async function showCard(p, soon, key, el, filter) {
+  const shown = `(() => { const c = document.getElementById('${el}'); return !!c && !c.hidden && c.getClientRects().length > 0; })()`;
+  if (await p.ev(shown)) return;
+  for (let i = 0; i < 3 && await p.ev("!!document.querySelector('#th-pane [data-tl-back]')"); i++) {
+    await p.click('#th-pane [data-tl-back]');
+    await p.ev('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))');
+  }
+  if (filter) {
+    const f = `#th-pane .seg [data-thf="${filter}"]`;
+    await soon(`!!document.querySelector('${f}')`, `the filter's ${filter}`);
+    if (await p.ev(`document.querySelector('${f}').getAttribute('aria-pressed') !== 'true'`)) await p.click(f);
+    await soon(`document.querySelector('${f}').getAttribute('aria-pressed') === 'true'`, `the filter on ${filter}`);
+  }
+  const row = `#tl-list [data-feed="${key}"]`;
+  await soon(`!document.getElementById('tl-list').hidden && !!document.querySelector('${row}')`, `the row ${key}`);
+  await p.ev(`document.querySelector('${row}').scrollIntoView({ block: 'center' }); void 0`);
+  await soon(`(() => { const e = document.querySelector('${row}'); if (!e) return false; const r = e.getBoundingClientRect(), k = [r.left, r.top, r.width, r.height].join(); const was = window.__rowAt; window.__rowAt = k; return was === k; })()`, `the row ${key} at rest`);
+  await p.click(row);
+  await soon(shown, `${key}: its card shown`);
+}
 test('typing in the dashboard: a refresh never takes the field, the caret or the scroll, and holding it can\'t wedge', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 180000 }, async (t) => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-focus-'));
   // in t.after, each as it starts: they run on a failure and a timeout, where a finally may never be reached
@@ -47,6 +70,10 @@ test('typing in the dashboard: a refresh never takes the field, the caret or the
     // the Inbox is the panel's tab (kit-100), and it scrolls in #th-body: the card, in the panel at rest (a click
     // takes the field's centre once)
     await soon(`!!document.querySelector('${box}') && document.body.classList.contains('threads-open') && getComputedStyle(document.getElementById('threads')).transform === 'none'`, 'the question card');
+    // kit-713: the card is hidden until its row is pressed; it is the panel's one card, so a tall block after it gives #th-body the
+    // length the filler cards gave it, scrolled a little
+    await showCard(p, soon, `q:${Q}`, `q-${Q}`);
+    await p.ev(`(() => { const d = document.createElement('div'); d.id = 'probe-tall-panel'; d.style.height = '3000px'; document.getElementById('th-inbox').append(d); document.getElementById('th-body').scrollTop = 60; })()`);
     // Answered by polls actually arriving, however long /api/data takes.
     const polls = async (n = 2) => { const at = await p.ev('window.__polls'); await soon(`window.__polls >= ${at + n}`, `${n} polls`); };
     // jumped: a space on the page scrolls most of a screen; a pixel or two is a caret coming into view
@@ -187,6 +214,7 @@ test('typing in the dashboard: a refresh never takes the field, the caret or the
     });
 
     await t.test('Answer still works with a draft and held data: answered at once, and refreshes while it posts keep it so', async () => {
+      await showCard(p, soon, `q:${Q}`, `q-${Q}`);
       await p.click(box);
       await newQuestion('Before the answer?');
       // held by the test, not by a clock: on a loaded runner the polls below can outlast any fixed delay

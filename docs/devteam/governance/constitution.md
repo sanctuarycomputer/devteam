@@ -57,11 +57,12 @@ Some owner decisions can be handed to the supervisor a step at a time, as eviden
     { "id": "below-rung", "means": "the class is on the ladder and the supervisor isn't trusted to act alone yet" },
     { "id": "owner-only", "means": "the constitution reserves this to the owner" },
     { "id": "one-way-door", "means": "it can't be undone cheaply (§4)" },
-    { "id": "low-confidence", "means": "the supervisor could decide but isn't sure enough of its recommendation (under 0.7)" },
+    { "id": "low-confidence", "means": "on a call that isn't the supervisor's own (a ladder class below rung 3, an owner_only class, a call in no class), it isn't sure enough of its recommendation (under 0.7); on its own call it decides and says how sure it is" },
     { "id": "goals-conflict", "means": "two goals pull in different directions and only the owner can rank them" },
     { "id": "missing-info", "means": "it needs a fact only the owner has" },
     { "id": "goal-ambiguity", "means": "a goal isn't defined well enough to plan from" },
     { "id": "escalated", "means": "a worker asked, and it is the owner's call" },
+    { "id": "serves-no-goal", "means": "the work serves no goal or How-it-wins line, or its point is in doubt: a question, not a default (§3)" },
     { "id": "trust-evidence", "means": "the owner keeps agreeing with the supervisor's recommendation in this class" }
   ],
   "promotion": { "agreement": 0.9, "agreement_window": 10 }
@@ -103,7 +104,7 @@ A change is a one-way door if reverting it is expensive or impossible once shipp
 
 An additive change is not a one-way door: a new field, a new optional type or value, a new endpoint or tool beside the old ones, nothing existing removed or narrowed. Decide it yourself and log the act; don't ask the owner to confirm it. When the owner has already answered a one-way door for a goal, that answer covers the tickets that implement it (cite it); never ask the same decision again (`process/supervisor.md` §6).
 
-A one-way door needs an owner answer before the ticket's plan is approved (`act --class approve-plan` refuses without one), two independent final reviews, and `risk: high` on the ticket. The answer is a `one-way-door` question (`--kind one-way-door`, or any question asked in class `one-way-door`) asked for the ticket (`--ticket`), or one the owner already answered for a goal the ticket's feature serves (`--goal`, asked while designing): the supervisor cites that one with `act --class approve-plan --approved <qid>`, and the latest approving plan review must say the plan stays inside what the answer covered (`quality.md` §3). An answer for another goal never counts.
+A one-way door needs an owner answer before the ticket's plan is approved (`act --class approve-plan` refuses without one), two independent final reviews, and `risk: high` on the ticket. The answer is a `one-way-door` question (`--kind one-way-door`, or any question asked in class `one-way-door`) asked for the ticket (`--ticket`), or one the owner already answered for a goal the ticket's feature serves (`--goal`, asked while designing): the supervisor cites that one with `act --class approve-plan --approved <qid>`, and the latest approving plan review must say the plan stays inside what the answer covered (`quality.md` §3). An answer for another goal never counts. The answer approves the plan built on the recommendation, or on another of the question's choices that it marked `"approves": true` when it was asked (an option the owner may take instead; never one that declines: `ask` refuses one that plainly reads as a no, and the plan reviewer is the backstop for one that is a no in other words) and that the owner picked themselves, on the card or with `answer --choice`, with no words beside it, and with the same door not asked again since (for a pick, the owner's latest word on that door is the one that counts). Then the plan, and the plan review that approves it, each say so on the line `- One-way door <qid>: <choice>` (`quality.md` §3). Any other answer approves nothing: replan to it and ask about that. A pick of a marked choice is only ever the owner's own: one recorded from chat or a turn, or words a supervisor read, is no pick.
 
 ## 5. Changing the rules
 

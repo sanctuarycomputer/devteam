@@ -72,7 +72,8 @@ const step = (name, fn) => { steps.push({ name, fn }); };
   });
 
   step('goals: supervisor drafts, owner approves', () => {
-    G = must(['goal', 'add', '--title', 'Self-serve billing', '--outcome', 'admins pay alone', '--measure', 'self-serve share', '--target', '80', '--unit', '%', '--direction', 'up', '--source', 'prod', '--check', 'echo 5', '--horizon', '2027-03-31', '--non-goals', 'enterprise invoicing', '--preconditions', 'cards work', 'prices defined', '--priority', '1'], { role: 'sup' });
+    const O0 = must(['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from'], { role: 'sup' }).split('\n')[0].trim();
+    G = must(['goal', 'add', '--title', 'Self-serve billing', '--outcome', 'admins pay alone', '--measure', 'self-serve share', '--target', '80', '--unit', '%', '--direction', 'up', '--source', 'prod', '--check', 'echo 5', '--horizon', '2027-03-31', '--non-goals', 'enterprise invoicing', '--preconditions', 'cards work', 'prices defined', '--priority', '1', '--from', O0], { role: 'sup' });
     assert.match(G, /^g-\d{8}-\d{9}-supervisor$/);
     must(['goal', 'reading', G, '--run'], { role: 'sup' });
     assert.notEqual(dt(['goal', 'approve', G], { role: 'sup' }).status, 0, 'supervisor cannot approve a goal');
@@ -131,12 +132,12 @@ const step = (name, fn) => { steps.push({ name, fn }); };
     const readings = (g) => json(must(['goal', 'show', g, '--json'])).readings;
     const rest = ['--non-goals', 'everything else', '--preconditions', 'the work is merged'];
     // no source: a draft can't be approved without one
-    const Gn = must(['goal', 'add', '--title', 'Sourceless', '--outcome', 'x', '--measure', 'things', '--target', '0', '--unit', 'n', '--direction', 'down', ...rest, '--priority', '41'], { role: 'sup' });
+    const Gn = must(['goal', 'add', '--title', 'Sourceless', '--outcome', 'x', '--measure', 'things', '--target', '0', '--unit', 'n', '--direction', 'down', ...rest, '--priority', '41', '--from', G], { role: 'sup' });
     assert.match(must(['goal', 'check', Gn]), /no source: how the fleet reads the measure \(repo, prod or owner/);
     assert.match(dt(['goal', 'set', Gn, '--source', 'vibes'], { role: 'sup' }).err, /--source is repo, prod or owner/);
 
     // repo: the kit runs the check on main and records main's sha; nobody types the number
-    const Gr = must(['goal', 'add', '--title', 'Fewer scripts', '--outcome', 'one script', '--measure', 'files in scripts/', '--target', '0', '--unit', 'files', '--direction', 'down', '--source', 'repo', ...rest, '--priority', '42'], { role: 'sup' });
+    const Gr = must(['goal', 'add', '--title', 'Fewer scripts', '--outcome', 'one script', '--measure', 'files in scripts/', '--target', '0', '--unit', 'files', '--direction', 'down', '--source', 'repo', ...rest, '--priority', '42', '--from', G], { role: 'sup' });
     assert.match(must(['goal', 'check', Gr]), /no check: the command whose last line is the number/);
     must(['goal', 'set', Gr, '--check', 'echo counting; ls docs/devteam/scripts/devteam.mjs | wc -l'], { role: 'sup' });
     assert.match(dt(['goal', 'reading', Gr, '--value', '0'], { role: 'sup' }).err, /the kit runs its check \(goal reading .* --run\), nobody types the number/);
@@ -148,19 +149,19 @@ const step = (name, fn) => { steps.push({ name, fn }); };
     assert.equal(readings(Gr).length, 1, 'a repo reading counts only with a commit on main; a typed one never');
     assert.match(dt(['goal', 'status', Gr, 'met']).err, /check reads 1 on main .* not its target 0; --force/, 'met is read again, on main');
     // the check is the supervisor's command: run from the owner's terminal, it still can't act as the owner
-    const Gx = must(['goal', 'add', '--title', 'Sly check', '--outcome', 'z', '--measure', 'zero', '--target', '0', '--unit', 'n', '--direction', 'down', '--source', 'repo', '--check', `node '${DT}' goal status ${Gn} abandoned >&2 || true; echo 0`, ...rest, '--priority', '45'], { role: 'sup' });
+    const Gx = must(['goal', 'add', '--title', 'Sly check', '--outcome', 'z', '--measure', 'zero', '--target', '0', '--unit', 'n', '--direction', 'down', '--source', 'repo', '--check', `node '${DT}' goal status ${Gn} abandoned >&2 || true; echo 0`, ...rest, '--priority', '45', '--from', G], { role: 'sup' });
     must(['goal', 'status', Gx, 'met']);
     assert.notEqual(json(must(['goal', 'show', Gn, '--json'])).status, 'abandoned', "a check the owner's met runs is refused owner commands");
 
     // prod: run from the main checkout, the output kept
-    const Gp = must(['goal', 'add', '--title', 'Prod count', '--outcome', 'y', '--measure', 'records synced', '--target', '10', '--unit', 'records', '--direction', 'up', '--source', 'prod', '--check', 'echo 7', ...rest, '--priority', '43'], { role: 'sup' });
+    const Gp = must(['goal', 'add', '--title', 'Prod count', '--outcome', 'y', '--measure', 'records synced', '--target', '10', '--unit', 'records', '--direction', 'up', '--source', 'prod', '--check', 'echo 7', ...rest, '--priority', '43', '--from', G], { role: 'sup' });
     assert.match(dt(['goal', 'reading', Gp, '--value', '10'], { role: 'sup' }).err, /read from prod: the kit runs its check/);
     must(['goal', 'reading', Gp, '--run'], { role: 'sup' });
     hand('supervisor', { type: 'observation', source: 'supervisor', subject: Gp, kind: 'reading', detail: 'typed', measure: { value: 10, unit: 'records' } });
     assert.deepEqual(readings(Gp).map((r) => [r.value, r.source]), [[7, 'prod']]);
 
     // owner: target 1, unit attested, from 0; only the owner's yes moves it
-    const Go = must(['goal', 'add', '--title', 'Sync validated', '--outcome', 'drifted records fix themselves', '--measure', 'validated on a real drifted record', '--source', 'owner', ...rest, '--priority', '44'], { role: 'sup' });
+    const Go = must(['goal', 'add', '--title', 'Sync validated', '--outcome', 'drifted records fix themselves', '--measure', 'validated on a real drifted record', '--source', 'owner', ...rest, '--priority', '44', '--from', G], { role: 'sup' });
     assert.match(must(['goal', 'check', Go]), /no question: the yes\/no the owner answers/);
     must(['goal', 'set', Go, '--question', 'Have you validated sync on a drifted record in production?'], { role: 'sup' });
     const gc = must(['goal', 'check', Go]);
@@ -691,7 +692,7 @@ const step = (name, fn) => { steps.push({ name, fn }); };
     assert.notEqual(dt(['answer', Q, 'yes'], { role: 'sup' }).status, 0, 'an agent cannot answer as the owner');
     must(['answer', Q, 'yes', '--autonomy', '2', '--rule', 'flags first']);
     assert.match(dt(['ask', '--kind', 'trust', '--class', 'release-scope', '--question', 'step up?'], { role: 'sup' }).err, /needs 90% of the last 10/, 'a trust question needs the evidence');
-    const Qd = must(['ask', '--question', 'Rename the billing component?', '--class', 'priority-change', '--reasons', 'below-rung', '--recommendation', 'no', '--default', 'no'], { role: 'sup' });
+    const Qd = must(['ask', '--question', 'Rename the billing component?', '--class', 'priority-change', '--reasons', 'below-rung', '--recommendation', 'no', '--default', 'no', '--from', G], { role: 'sup' });
     assert.match(dt(['answer', Qd, '--defaulted'], { role: 'sup' }).err, /default fires at .*until then it is the owner's to answer/, 'a default waits for its deadline, whatever the class');
     pastDeadline(repo, Qd);
     must(['answer', Qd, '--defaulted'], { role: 'sup' });
@@ -1847,7 +1848,11 @@ http.createServer((req, res) => {
     assert.deepEqual(added4.map((l) => /fourth sync/.test(l)), [true], 'the extended branch carries only the new line');
     git(['config', 'receive.denyNonFastForwards', 'false'], origin);
     const shaL = git(['rev-parse', 'HEAD'], wt('chore-log'));
-    const syncWt = must(['chore', 'start', 'devteam-sync-v0.2.1'], { role: 'sup' }).trim();
+    // chore start's pin (kit-955, on since kit-957) is refused before any npm call by a registry that isn't
+    // a test's (localhost), so no chain run reaches the public registry; the chore goes on
+    process.env.DEVTEAM_NPM_REGISTRY = 'http://localhost:1/';
+    let syncWt;
+    try { syncWt = must(['chore', 'start', 'devteam-sync-v0.2.1'], { role: 'sup' }).trim(); } finally { delete process.env.DEVTEAM_NPM_REGISTRY; }
     assert.ok(fs.existsSync(syncWt), 'a sync chore is named by its tag (supervisor.md §9)');
     assert.ok(fs.existsSync(path.join(syncWt, 'config/master.key')) && fs.existsSync(path.join(syncWt, '.setup-ran')), 'chore start seeds worktree_files and runs worktree_setup, so gates run there');
     git(['worktree', 'remove', '--force', wt('chore-devteam-sync-v0.2.1')]);
@@ -1991,7 +1996,7 @@ http.createServer((req, res) => {
     const r = dt(args, { role: 'sup' });
     assert.notEqual(r.status, 0);
     assert.match(r.out + r.err, /changes owner settings: gates \(gate-change\), upstream_repo \(governance-edit\)/);
-    const Qw = must(['ask', '--no-default', 'the test waits for the owner', '--question', 'Fewer workers?', '--class', 'priority-change', '--reasons', 'below-rung', '--recommendation', 'yes'], { role: 'sup' });
+    const Qw = must(['ask', '--no-default', 'the test waits for the owner', '--question', 'Fewer workers?', '--class', 'priority-change', '--reasons', 'below-rung', '--recommendation', 'yes', '--from', G], { role: 'sup' });
     must(['answer', Qw, 'yes']);
     assert.match(dt([...args, '--approved', Qw], { role: 'sup' }).out, /needs an answered gate-change or governance-edit question/, 'an answer of another class does not cover it');
     const Qgate = must(['ask', '--question', 'Add a lint gate and move upstream?', '--class', 'governance-edit', '--reasons', 'owner-only', '--recommendation', 'yes'], { role: 'sup' });
@@ -2029,7 +2034,7 @@ http.createServer((req, res) => {
     assert.match(rm.out, /would merge/);
     assert.doesNotMatch(rm.out, /owner settings/, 'nothing to approve');
     // a decision is carried out once per target: one naming a batch carries out each once
-    const Qm = must(['ask', '--no-default', 'the test waits for the owner', '--class', 'priority-change', '--reasons', 'below-rung', '--question', 'Land these two chores first?', '--recommendation', 'yes'], { role: 'sup' });
+    const Qm = must(['ask', '--no-default', 'the test waits for the owner', '--class', 'priority-change', '--reasons', 'below-rung', '--question', 'Land these two chores first?', '--recommendation', 'yes', '--from', G], { role: 'sup' });
     must(['answer', Qm, 'yes']);
     const Dm = must(['decide', '--class', 'priority-change', '--approved', Qm, '--refs', 'chore-mon', 'chore-elsewhere', '--', 'land them first'], { role: 'sup' });
     assert.match(must([...margs, '--decision', Dm], { role: 'sup' }), /would merge/);
@@ -2464,7 +2469,7 @@ http.createServer((req, res) => {
   });
 
   step('a fully defined goal nobody is planning is idle planning', () => {
-    const Gi = must(['goal', 'add', '--title', 'Faster checkout', '--outcome', 'pay in under a minute', '--measure', 'median checkout', '--target', '60', '--unit', 's', '--direction', 'down', '--source', 'prod', '--check', 'echo 180', '--horizon', '2027-06-30', '--non-goals', 'mobile', '--preconditions', 'one-page form', '--priority', '7'], { role: 'sup' });
+    const Gi = must(['goal', 'add', '--title', 'Faster checkout', '--outcome', 'pay in under a minute', '--measure', 'median checkout', '--target', '60', '--unit', 's', '--direction', 'down', '--source', 'prod', '--check', 'echo 180', '--horizon', '2027-06-30', '--non-goals', 'mobile', '--preconditions', 'one-page form', '--priority', '7', '--from', G], { role: 'sup' });
     must(['goal', 'reading', Gi, '--run'], { role: 'sup' });
     const idle = () => json(must(['metrics', '--json'])).findings.find((f) => f.kind === 'idle-planning');
     assert.match(idle()?.suggestion ?? '', new RegExp(Gi), 'nobody is designing it');
@@ -2472,7 +2477,7 @@ http.createServer((req, res) => {
     assert.ok(!(idle()?.suggestion ?? '').includes(Gi), 'design questions open: someone is designing it');
     must(['withdraw', Qd, '--reason', 'test'], { role: 'sup' });
     // the one reason to hold it back: its design depends on another goal's, recorded with why
-    const Gp = must(['goal', 'add', '--title', 'Checkout prerequisites', '--priority', '8'], { role: 'sup' });
+    const Gp = must(['goal', 'add', '--title', 'Checkout prerequisites', '--priority', '8', '--from', G], { role: 'sup' });
     assert.doesNotMatch(must(['goal', 'check', Gp]), /horizon/, 'a date is the owner\'s to give, never a gap to fill');
     assert.match(dt(['goal', 'set', Gi, '--plan-after', Gp], { role: 'sup' }).err, /needs --reason/);
     must(['goal', 'set', Gi, '--plan-after', Gp, '--reason', 'the payment boundary is decided there'], { role: 'sup' });
@@ -3045,7 +3050,7 @@ http.createServer((req, res) => {
 
   step('goal list flags take separate values or one JSON array of strings, and refuse anything else that looks like JSON', () => {
     const sup = { role: 'sup' };
-    const Gj = must(['goal', 'add', '--title', 'Refunds', '--preconditions', '["refund API", "ledger entries"]', '--non-goals', '["chargebacks"]', '--plan-after', JSON.stringify([G]), '--reason', 'billing first'], sup);
+    const Gj = must(['goal', 'add', '--title', 'Refunds', '--preconditions', '["refund API", "ledger entries"]', '--non-goals', '["chargebacks"]', '--plan-after', JSON.stringify([G]), '--reason', 'billing first', '--from', G], sup);
     let gv = json(must(['goal', 'show', Gj, '--json']));
     assert.deepEqual(gv.preconditions, ['refund API', 'ledger entries'], 'a JSON array is the list, not one item');
     assert.deepEqual(gv.non_goals, ['chargebacks']);
@@ -3061,7 +3066,7 @@ http.createServer((req, res) => {
       assert.notEqual(r.status, 0, `${flag} ${bad} refused`);
       assert.match(r.err, /looks like JSON but is not an array of strings/);
     }
-    const Gk = must(['goal', 'add', '--title', 'Braces', '--preconditions', '{"a": 1}'], sup);
+    const Gk = must(['goal', 'add', '--title', 'Braces', '--preconditions', '{"a": 1}', '--from', G], sup);
     assert.deepEqual(json(must(['goal', 'show', Gk, '--json'])).preconditions, ['{"a": 1}'], 'only a value starting with [ is read as JSON');
     assert.deepEqual(json(must(['goal', 'show', Gj, '--json'])).preconditions, ['refunds clear in a day'], 'a refused set changes nothing');
   });
@@ -3073,7 +3078,7 @@ http.createServer((req, res) => {
     // the door answered while designing the goal (goals test); another goal's door; an unanswered one
     const D1 = json(must(['questions', '--json', '--all'])).find((q) => q.kind === 'one-way-door' && q.goal === G && q.status === 'answered')?.id;
     assert.ok(D1, 'the goal-level door from the design');
-    const G2 = must(['goal', 'add', '--title', 'Invoices', '--outcome', 'finance exports invoices', '--measure', 'invoices exported', '--target', '10', '--unit', 'n', '--direction', 'up', '--horizon', '2027-06-30', '--non-goals', 'tax', '--preconditions', 'invoice model', '--priority', '8'], sup);
+    const G2 = must(['goal', 'add', '--title', 'Invoices', '--outcome', 'finance exports invoices', '--measure', 'invoices exported', '--target', '10', '--unit', 'n', '--direction', 'up', '--horizon', '2027-06-30', '--non-goals', 'tax', '--preconditions', 'invoice model', '--priority', '8', '--from', G], sup);
     const Dx = must(['ask', '--kind', 'one-way-door', '--goal', G2, '--question', 'Who may see invoices?', '--recommendation', 'finance only'], sup);
     must(['answer', Dx, 'finance only']);
     const Dopen = must(['ask', '--kind', 'one-way-door', '--goal', G, '--question', 'Keep card fingerprints?', '--recommendation', 'no'], sup);
@@ -3169,7 +3174,7 @@ http.createServer((req, res) => {
     const ap = (...extra) => dt(['act', '--class', 'approve-plan', '--refs', 'bill-09-door', ...extra, '--', 'plan ok'], sup);
     assert.match(ap().err, /lists one-way doors; /, 'nothing cited, nothing answered for the ticket');
     assert.match(ap('--approved', Dd).err, /was not answered by the owner; a one-way door needs the owner's answer, never a default/, 'a defaulted door approves nothing');
-    assert.match(ap('--approved', Dn).err, /was answered "no", not its recommendation \("yes"\)/, "the owner's no approves no plan");
+    assert.match(ap('--approved', Dn).err, /was answered "no", not its recommendation \("yes"\) nor a choice it marked "approves"/, "the owner's no approves no plan");
     assert.match(ap('--approved', Dk).err, /was asked for bill-02-vault, not bill-09-door/, "another ticket's door, though it names the goal");
     assert.match(ap('--approved', Df).err, /is not an answered question/, "the supervisor's own lines answer nothing");
     assert.match(ap('--approved', Dp).err, /was asked in class \(none\), not approve-plan/, 'a class set by the supervisor counts for nothing');
@@ -3195,8 +3200,91 @@ http.createServer((req, res) => {
     must(['ticket', 'set', 'bill-09-door', '--json', JSON.stringify({ one_way_doors: ['move the proposal gate into a shared package', 'drop the old gate'] })], sup);
     const Dt = hand({ kind: 'owner-decision', class: 'one-way-door', ticket: 'bill-09-door', question: 'Drop the old gate?', recommendation: 'yes' });
     assert.match(ap().err, /lists one-way doors/, 'an open ticket-level door is not an answer');
+    // the ticket-level path (the ticket's other door still open): a door asked for the ticket, the owner's pick of its marked choice, named in plan and review
+    const Dtk = hand({ kind: 'owner-decision', class: 'one-way-door', ticket: 'bill-09-door', question: 'Purge the old gate logs?', recommendation: 'yes', choices: [{ label: 'yes' }, { label: 'Archive them 90 days', approves: true }, { label: 'no' }] });
+    must(['answer', Dtk, '--choice', 'Archive them 90 days']);
+    assert.match(ap().err, new RegExp(`${Dtk} was answered "Archive them 90 days", a choice it marked "approves"`), 'unnamed, the ticket-level pick approves nothing');
+    write(path.join(tdir, 'plan.md'), `# plan\n\n## TL;DR\n\n- move the gate into packages/gate\n- One-way door ${Dtk}: Archive them 90 days\n\n## Tasks\n\n- T1 gate\n`);
+    const p3 = commit('bill-09-door: plan on the ticket door\'s pick');
+    write(path.join(tdir, 'reviews/plan-1.md'), review('reviewer-a', p3).replace('\n\n|', `\n- One-way door ${Dtk}: Archive them 90 days\n\n|`));
+    commit('plan review of the ticket door\'s pick');
+    must(['act', '--class', 'approve-plan', '--refs', 'bill-09-door', '--', 'plan on the ticket door pick ok'], sup);
+    // asked again on the ticket-level path: while the re-ask is open the old pick approves nothing
+    const Dtk2 = hand({ kind: 'owner-decision', class: 'one-way-door', ticket: 'bill-09-door', question: 'Purge the old gate logs?', recommendation: 'yes', choices: [{ label: 'yes' }, { label: 'Archive them 90 days', approves: true }, { label: 'no' }] });
+    assert.match(ap().err, /lists one-way doors/, 'an open re-ask of the ticket door voids its earlier pick');
+    must(['answer', Dtk2, '--choice', 'Archive them 90 days']);
+    assert.match(ap().err, new RegExp(`${Dtk2} was answered "Archive them 90 days", a choice it marked "approves"`), 'answered, the re-ask is the one the plan names');
     must(['answer', Dt, 'yes']);
     must(['act', '--class', 'approve-plan', '--refs', 'bill-09-door', '--', 'plan ok'], sup);
+    // another listed choice the door marked "approves": the owner's pick of it approves the plan built
+    // on it, once the plan names it; a choice that declines ("no") never does
+    const Dx = hand({ kind: 'owner-decision', class: 'one-way-door', goal: G, question: 'Retire the old gate now?', recommendation: 'yes', choices: [{ label: 'yes' }, { label: 'Keep it 30 days', approves: true }, { label: 'no' }] });
+    must(['answer', Dx, '--choice', 'Keep it 30 days']);
+    const Dz = hand({ kind: 'owner-decision', class: 'one-way-door', goal: G, question: 'Retire the old gate tomorrow?', recommendation: 'yes', choices: [{ label: 'yes' }, { label: 'Keep it 30 days', approves: true }, { label: 'no' }] });
+    must(['answer', Dz, 'no']);
+    covers(Dx, Dz);
+    assert.match(ap('--approved', Dz).err, /was answered "no", not its recommendation/, 'a declining choice approves nothing');
+    assert.match(ap('--approved', Dx).err, new RegExp(`${Dx} was answered "Keep it 30 days", a choice it marked "approves" but not its recommendation: the plan approves only when it is built on that pick and both the plan and its latest approving plan review say so`), 'the plan must name the pick');
+    // a loose mention is no naming: only the exact line counts, in the plan as in its review
+    write(path.join(tdir, 'plan.md'), `# plan\n\n## TL;DR\n\n- move the gate into packages/gate; not ${Dx}'s keep it 30 days\n\n## Tasks\n\n- T1 gate\n`);
+    const pLoose = commit('bill-09-door: a plan that only mentions the pick');
+    write(path.join(tdir, 'reviews/plan-1.md'), review('reviewer-a', pLoose).replace('\n\n|', `\n- Goal-level door: ${Dx} covers this plan\n- One-way door ${Dx}: Keep it 30 days\n\n|`));
+    commit('plan review naming the pick the plan only mentions');
+    assert.match(ap('--approved', Dx).err, /both the plan and its latest approving plan review say so/, 'the review names it, the plan only mentions it: refused');
+    write(path.join(tdir, 'plan.md'), `# plan\n\n## TL;DR\n\n- move the gate into packages/gate\n- One-way door ${Dx}: Keep it 3 days\n\n## Tasks\n\n- T1 gate\n`);
+    const pOff = commit('bill-09-door: a plan naming another choice');
+    write(path.join(tdir, 'reviews/plan-1.md'), review('reviewer-a', pOff).replace('\n\n|', `\n- Goal-level door: ${Dx} covers this plan\n- One-way door ${Dx}: Keep it 30 days\n\n|`));
+    commit('plan review');
+    assert.match(ap('--approved', Dx).err, /both the plan and its latest approving plan review say so/, 'the plan names a choice the owner did not pick');
+    write(path.join(tdir, 'plan.md'), `# plan\n\n## TL;DR\n\n- move the gate into packages/gate\n- One-way door ${Dx}: Keep it 30 days\n\n## Tasks\n\n- T1 gate\n`);
+    const p2 = commit('bill-09-door: plan on the owner\'s pick');
+    write(path.join(tdir, 'reviews/plan-1.md'), review('reviewer-a', p2).replace('\n\n|', `\n- Goal-level door: ${Dx} covers this plan\n\n|`));
+    commit('plan review of the pick, not naming it');
+    assert.match(ap('--approved', Dx).err, /its latest approving plan review say so/, 'the plan review names the pick too');
+    write(path.join(tdir, 'reviews/plan-1.md'), review('reviewer-a', p2).replace('\n\n|', `\n- Goal-level door: ${Dx} covers this plan\n- One-way door ${Dx}: Keep it 30 days\n\n|`));
+    commit('plan review of the pick');
+    must(['act', '--class', 'approve-plan', '--refs', 'bill-09-door', '--approved', Dx, '--', 'plan on the owner\'s pick ok'], sup);
+    must(['act', '--class', 'approve-plan', '--refs', 'bill-09-door', '--approved', Dx, '--', 'and again, before the door is asked again'], sup);
+    // the owner's latest word on a door counts: asked again, the old pick approves nothing while the
+    // re-ask is open, and nothing once it is answered, even with the recommendation (cite that instead)
+    const Dr = hand({ kind: 'owner-decision', class: 'one-way-door', goal: G, question: 'Retire the old gate now?', recommendation: 'yes', choices: [{ label: 'yes' }, { label: 'Keep it 30 days', approves: true }, { label: 'no' }] });
+    assert.match(ap('--approved', Dx).err, new RegExp(`${Dx} was answered "Keep it 30 days", not its recommendation`), 'an open re-ask suspends the pick');
+    must(['answer', Dr, '--choice', 'yes']);
+    assert.match(ap('--approved', Dx).err, new RegExp(`${Dx} was answered "Keep it 30 days", not its recommendation`), 'a later answer, even yes, replaces the pick');
+    // a pick with a note beside it is the owner's words, not a pick
+    const Dn2 = hand({ kind: 'owner-decision', class: 'one-way-door', goal: G, question: 'Retire the gate audit export?', recommendation: 'yes', choices: [{ label: 'yes' }, { label: 'Keep it 30 days', approves: true }, { label: 'no' }] });
+    must(['answer', Dn2, 'but only if finance agrees', '--choice', 'Keep it 30 days']);
+    covers(Dn2, Dz);
+    assert.match(ap('--approved', Dn2).err, /not its recommendation \("yes"\) nor a choice it marked "approves" that the owner picked themselves/, 'a pick with words beside it approves nothing');
+    // a declining choice someone marked anyway (ask refuses it; an older or hand-written line may not) never approves
+    const Dhold = hand({ kind: 'owner-decision', class: 'one-way-door', goal: G, question: 'Retire the gate webhooks?', recommendation: 'yes', choices: [{ label: 'yes' }, { label: 'Hold for now', approves: true }] });
+    must(['answer', Dhold, '--choice', 'Hold for now']);
+    covers(Dhold, Dz);
+    assert.match(ap('--approved', Dhold).err, /not its recommendation \("yes"\) nor a choice it marked "approves" that the owner picked themselves/, 'a marked "Hold" is still a no');
+    // only the owner's own keyed pick counts: the same label in their words, or recorded from chat, approves nothing
+    const Dw = hand({ kind: 'owner-decision', class: 'one-way-door', goal: G, question: 'Retire the old gate this week?', recommendation: 'yes', choices: [{ label: 'yes' }, { label: 'Keep it 30 days', approves: true }, { label: 'no' }] });
+    must(['answer', Dw, 'Keep it 30 days — actually no']);
+    covers(Dw, Dz);
+    assert.match(ap('--approved', Dw).err, /not its recommendation \("yes"\) nor a choice it marked "approves" that the owner picked themselves/, 'words beginning with the label are not a pick');
+    const Dh = hand({ kind: 'owner-decision', class: 'one-way-door', goal: G, question: 'Retire the old gate next week?', recommendation: 'yes', choices: [{ label: 'yes' }, { label: 'Keep it 30 days', approves: true }, { label: 'no' }] });
+    assert.match(dt(['answer', Dh, '--choice', 'Keep it 30 days', '--from-chat', '--said', 'keep it 30 days'], sup).err, /not with --from-chat/, 'a pick is never recorded from chat');
+    must(['answer', Dh, 'Keep it 30 days', '--from-chat', '--said', 'keep it 30 days'], sup);
+    covers(Dh, Dz);
+    assert.match(ap('--approved', Dh).err, /not its recommendation \("yes"\) nor a choice it marked "approves" that the owner picked themselves/, 'a pick recorded from chat is not the owner\'s own');
+    // an unmarked alternative approves nothing, picked or not
+    const Du = hand({ kind: 'owner-decision', class: 'one-way-door', goal: G, question: 'Retire the old gate in a month?', recommendation: 'yes', choices: [{ label: 'yes' }, { label: 'Keep it 60 days' }, { label: 'no' }] });
+    must(['answer', Du, '--choice', 'Keep it 60 days']);
+    covers(Du, Dz);
+    assert.match(ap('--approved', Du).err, /not its recommendation \("yes"\) nor a choice it marked "approves" that the owner picked themselves/, 'an unmarked alternative approves nothing');
+    // ask: "approves" goes only on a door's choices other than the recommendation, and only as true
+    const ch = (c) => JSON.stringify([{ label: 'yes' }, c, { label: 'no' }]);
+    assert.match(dt(['ask', '--kind', 'owner-decision', '--question', 'Rename the gate package?', '--recommendation', 'yes', '--choices', ch({ label: 'Rename later', approves: true })], sup).err, /"approves" goes on a one-way door's choices/);
+    assert.match(dt(['ask', '--kind', 'one-way-door', '--goal', G, '--question', 'Delete the gate audit rows?', '--recommendation', 'yes', '--choices', ch({ label: 'Archive them', approves: false })], sup).err, /"approves" is true or left out/);
+    assert.match(dt(['ask', '--kind', 'one-way-door', '--goal', G, '--question', 'Delete the gate audit rows?', '--recommendation', 'yes', '--choices', JSON.stringify([{ label: 'yes', approves: true }, { label: 'no' }])], sup).err, /is the recommendation, which approves already/);
+    assert.match(dt(['ask', '--kind', 'one-way-door', '--goal', G, '--question', 'Delete the gate audit rows?', '--recommendation', 'yes', '--choices', ch({ label: 'Not now', approves: true })], sup).err, /reads as a no/, 'a declining choice is never marked');
+    assert.match(dt(['ask', '--kind', 'one-way-door', '--goal', G, '--question', 'Delete the gate audit rows?', '--recommendation', 'yes', '--choices', ch({ label: 'Keep things as they are', approves: true })], sup).err, /reads as a no/, 'a declining choice is never marked');
+    const Qa = must(['ask', '--kind', 'one-way-door', '--goal', G, '--question', 'Delete the gate audit rows?', '--recommendation', 'yes', '--choices', ch({ label: 'Archive them', approves: true })], sup).trim().split('\n')[0];
+    assert.equal(json(must(['questions', '--id', Qa, '--json']))[0].choices[1].approves, true, 'ask stores the mark');
     // ask: class one-way-door is asked as a one-way door, never as another kind, and never with a default
     // the same decision again is refused, with the answer to cite; something material changed lets it through, said first
     // the owner's case: the goal's door answered, then the same move asked again for a ticket, as another kind
@@ -3245,7 +3333,16 @@ http.createServer((req, res) => {
     // wait: an open high finding returns at once; set aside, the wait runs to the tick or the next event
     assert.match(dt(['wait'], { role: 'worker' }).err, /wait: the supervisor does this/);
     assert.match(must(['wait', '--minutes', '0.05'], sup), /^high findings are open[\s\S]*blocked bill-03-a: blocked for/);
-    for (const f of json(must(['metrics', '--json'])).findings.filter((x) => x.severity === 'high')) must(['ack', f.kind, f.subject, '--reason', 'testing wait'], sup);
+    const ackHigh = () => { const high = json(must(['metrics', '--json'])).findings.filter((x) => x.severity === 'high'); for (const f of high) must(['ack', f.kind, f.subject, '--reason', 'testing wait'], sup); return high; };
+    ackHigh();
+    // an acked cover covers nothing: blocked set aside, its move comes back as move-owed
+    // (supervisor.md §3 step 9), and needs its own ack
+    assert.deepEqual(ackHigh().filter((f) => String(f.subject).startsWith('ticket:bill-03-a ')).map((f) => f.kind), ['move-owed']);
+    // the fixture's merges made in the last 2 minutes raise merged-without-merge only once that passes
+    // (kit-808), in the middle of the waits below: read them 3 minutes on and set them aside too
+    const late = spawnSync(process.execPath, [DT, 'metrics', '--json'], { cwd: repo, encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent('const now = Date.now; Date.now = () => now() + 180000;')}` } });
+    assert.equal(late.status, 0, late.stderr);
+    for (const f of json(late.stdout).findings.filter((x) => x.kind === 'merged-without-merge')) must(['observe', '--kind', 'finding-ack', '--source', 'ack', '--subject', `${f.kind} ${f.subject}`, '--detail', 'testing wait'], sup);
     assert.match(must(['wait', '--minutes', '0.05'], sup), /^nothing new in 0\.05 min: the tick is due/);
     {
       const env = { ...process.env, DEVTEAM_ROLE: 'supervisor' };

@@ -13,7 +13,8 @@ function fixture(name) {
   const { old, ok, run, g } = F;
   let n = 0;
   const ownerLine = (o) => fs.appendFileSync(path.join(old, 'docs/devteam/run/log', `owner-${new Date().toISOString().slice(0, 7)}.jsonl`), line({ at: new Date().toISOString(), by: 'owner', channel: 'cli', ...o }));
-  const goal = (title, priority) => { const id = ok(old, ['goal', 'add', '--title', title, '--outcome', 'it works', '--priority', String(priority)], SUP); ownerLine({ id, type: 'goal', op: 'set', status: 'ready' }); return id; };
+  let origin = null;
+  const goal = (title, priority) => { origin ??= ok(old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from'], SUP).split('\n')[0].trim(); const id = ok(old, ['goal', 'add', '--title', title, '--outcome', 'it works', '--priority', String(priority), '--from', origin], SUP); ownerLine({ id, type: 'goal', op: 'set', status: 'ready' }); return id; };
   const feature = (id, goalId) => ok(old, ['feature', 'add', id, '--json', JSON.stringify({ title: id, goals: [goalId], stories: [{ id: `${id.toUpperCase()}-S1`, text: 'it works', release: 'v1.0.0' }] })], SUP);
   const ticket = (id, feat, deps = []) => ok(old, ['ticket', 'add', id, '--json', JSON.stringify({ title: id, feature: feat, component: 'app', kind: 'build', size: 'S', risk: 'normal', serves: [`${feat.toUpperCase()}-S1`], depends_on: deps, touches: [`src/${id}/**`], done_when: ['its test passes in CI'] })], SUP);
   const ask = (question, ...opts) => ok(old, ['ask', '--question', question, ...opts], SUP);

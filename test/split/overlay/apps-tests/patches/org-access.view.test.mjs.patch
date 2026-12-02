@@ -1,0 +1,36 @@
+diff --git a/test/org-access.view.test.mjs b/test/org-access.view.test.mjs
+index 296824422318da8474f3ea8878ed34a0932a1324..b5ac24a1b995280b0be6c58234e789d3493e5b2b 100644
+--- a/test/org-access.view.test.mjs
++++ b/test/org-access.view.test.mjs
+@@ -22,7 +22,7 @@ import { PORTS } from './lib/kit.mjs';
+ 
+ const here = path.dirname(fileURLToPath(import.meta.url));
+ const repo = path.resolve(here, '..');
+-const HUB_PAGE = path.join(repo, 'docs', 'devteam', 'dashboard', 'hub.html');
++const HUB_APP = path.join(repo, 'docs', 'devteam', 'apps', 'hub');
+ delete process.env.DEVTEAM_CLAIM_TOKEN;
+ // imported after lib/kit.mjs has set the ports the gateway reads at load
+ const G = await import(pathToFileURL(path.join(repo, 'cloud', 'gateway.mjs')).href);
+@@ -209,7 +209,7 @@ async function gateway(name, extra = {}) {
+   fs.mkdirSync(uploadsDir, { recursive: true, mode: 0o750 });
+   const logs = [];
+   const dir = opts.dir ?? path.join(tmp, tag);
+-  const g = G.createGateway({ publicUrl, dir, ttydPort: await freePort(), ttydPage, uploadsDir, hubPage: HUB_PAGE, log: (m) => logs.push(m), methodTypes: { stub }, ...opts });
++  const g = G.createGateway({ publicUrl, dir, ttydPort: await freePort(), ttydPage, uploadsDir, hubApp: HUB_APP, log: (m) => logs.push(m), methodTypes: { stub }, ...opts });
+   const conns = connectionsOf(g.server);
+   const close = () => closing(g.server, `${tag}'s gateway`, conns);
+   await listening(g.server, port, `${tag}'s gateway`);
+@@ -1013,9 +1013,10 @@ test('org-access A14: a dashboard served at View shows View only and sends no wr
+ });
+ 
+ test('org-access A14: the page greys exactly the writes it stops (one list, twice)', () => {
+-  const src = cliRead(fs.readFileSync, fs, fileURLToPath(new URL('../docs/devteam/dashboard/index.html', import.meta.url)), 'utf8');
+-  const js = /^const VIEW_WRITES = ("[^\n]*");$/m.exec(src);
+-  const css = /^  body\.view-only :is\(([^\n]*)\) \{ opacity: \.45; cursor: not-allowed; \}$/m.exec(src);
++  // in the tree the two lists are the app's sources: VIEW_WRITES in lib/shell-view-only.ts, the CSS in views/shell/shell.css (kit-1007-dashboard-e2e, D)
++  const app = (f) => cliRead(fs.readFileSync, fs, fileURLToPath(new URL(`../apps/dashboard/src/${f}`, import.meta.url)), 'utf8');
++  const js = /^export const VIEW_WRITES = ("[^\n]*");$/m.exec(app('lib/shell-view-only.ts'));
++  const css = /^  body\.view-only :is\(([^\n]*)\) \{ opacity: \.45; cursor: not-allowed; \}$/m.exec(app('views/shell/shell.css'));
+   assert.ok(js && css, 'both lists found');
+   assert.deepEqual(css[1].split(', '), JSON.parse(js[1]).split(', '));
+ });

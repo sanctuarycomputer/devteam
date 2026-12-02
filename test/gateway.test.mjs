@@ -391,7 +391,7 @@ test('behind the gateway the kit runs as on a laptop: hub, dashboard, owner acti
     assert.ok(!hcsp.includes('127.0.0.1'), hcsp);
     assert.deepEqual(list.map((x) => [x.name, x.port]).sort(), [['alpha', P], ['echo', P + 5]]);
     const boxJson = (await gw.req('GET', '/box.json')).json;
-    assert.deepEqual(boxJson, { box: 2, terminal: `${gw.term}/`, project: `http://{project}.box.localhost:${gw.port}/`, passkeys: `${gw.auth}/auth/passkeys`, previews: `${gw.auth}/dev/`, push: boxJson.push, image: null }, 'the hub learns where projects are');
+    assert.deepEqual(boxJson, { box: 2, terminal: `${gw.term}/`, project: `http://{project}.box.localhost:${gw.port}/`, passkeys: `${gw.auth}/auth/passkeys`, previews: `${gw.auth}/dev/`, push: boxJson.push, image: null, role: 'owner', level: 'full', people: `${gw.auth}/auth/people/list` }, 'the hub learns where projects are, who it is, its level, and where People are');
     assert.equal(Buffer.from(boxJson.push, 'base64url').length, 65, 'and the key that signs its notifications');
 
     // a dashboard on its own subdomain, exactly as the kit serves it, its policy pointed at the box
@@ -1220,7 +1220,7 @@ test('public.<box> serves artifacts with the kit\'s own type map, CDN list and p
   assert.ok(at > 0, 'the kit defines artifactCsp');
   const cspSrc = src.slice(at, src.indexOf('\n};\n', at) + 3);
   const ctx = vm.createContext({ HUB_PORT: 4320 });
-  vm.runInContext(`ARTIFACT_TYPES = ${one('ARTIFACT_TYPES')}; ARTIFACT_CDNS = ${one('ARTIFACT_CDNS')};\n${cspSrc}\nglobalThis.artifactCsp = artifactCsp;`, ctx);
+  vm.runInContext(`ARTIFACT_TYPES = ${one('ARTIFACT_TYPES')}; ARTIFACT_CDNS = ${one('ARTIFACT_CDNS')}; ARTIFACT_FONT_HOSTS = ${one('ARTIFACT_FONT_HOSTS')};\n${cspSrc}\nglobalThis.artifactCsp = artifactCsp;`, ctx);
   assert.deepEqual({ ...G.PUBLIC_TYPES }, { ...ctx.ARTIFACT_TYPES }, 'the type map');
   assert.deepEqual([...G.PUBLIC_CDNS], [...ctx.ARTIFACT_CDNS], 'the CDN list');
   const self = 'https://public.box.example.com/alpha/hello/';
@@ -1815,6 +1815,8 @@ test('x-devteam-public: a dashboard learns what the box serves, from the gateway
     assert.equal(r.status, 200);
     assert.match(r.headers['x-devteam-public'], /^[\x20-\x7e]+$/, 'ASCII, whatever a root holds');
     assert.deepEqual(JSON.parse(r.headers['x-devteam-public']), { alpha: { port: P + 17, root: '/srv/alpha', artifacts: { hello: 'a'.repeat(40) } }, zeta: { port: P + 3, root: '/srv/zéta', artifacts: { z: 'a'.repeat(40) } } });
+    // a viewer tab reads no /api/data: its /api/view answer carries the same map, for its ⋯ menu's Make public
+    assert.deepEqual(JSON.parse((await gw.req('GET', '/api/view?kind=artifact&slug=hello&at=main', { on: 'alpha' })).headers['x-devteam-public']), JSON.parse(r.headers['x-devteam-public']), 'on /api/view too');
     assert.equal((await gw.req('GET', '/api/fleet', { on: 'alpha' })).headers['x-devteam-public'], undefined, 'an upstream\'s own copy is dropped');
     assert.equal((await gw.req('GET', '/api/data', { on: 'alpha', cookie: '' })).status, 401, 'signed in only');
     // past 32 KB, only the asking instance's own projects
@@ -3030,14 +3032,18 @@ test('/.devteam/lens on a preview\'s name: the gateway\'s own page, for the owne
   const S = await previewSetup('preview-lens');
   const { gw, hub, instance, req } = S;
   const seen = [];
-  const devPort = await freePort();
+  // Both preview ports are listening servers' own, from devServer: freePort's port is closed when it
+  // returns, so the OS may hand it to the next free-port ask, the gateway's terminal port among them,
+  // and previewLinks drops a preview on that port (kit-1120: "Nothing is named cool-tiger", 503).
   const dev = http.createServer((q, s) => { seen.push(`${q.method} ${q.url}`); s.end('app'); });
-  await new Promise((r) => dev.listen(devPort, '127.0.0.1', r));
+  const devPort = await devServer(dev, S);
+  const otter = http.createServer((q, s) => s.end('otter'));
+  const otterPort = await devServer(otter, S);
   // who may hold the lens: the hub, and the project host of the instance that lists that preview
   const ancestors = `${gw.publicUrl} ${S.origin('alpha')}`;
   const framed = { 'sec-fetch-dest': 'iframe', 'sec-fetch-site': 'same-site', 'sec-fetch-mode': 'navigate' };
   try {
-    hub.list = [instance('/srv/alpha', P, [previewRow('cool-tiger', devPort)]), instance('/srv/beta', P + 1, [previewRow('calm-otter', await freePort())])];
+    hub.list = [instance('/srv/alpha', P, [previewRow('cool-tiger', devPort)]), instance('/srv/beta', P + 1, [previewRow('calm-otter', otterPort)])];
     await gw.g.pollPush();
     let r = await req('cool-tiger', 'GET', '/.devteam/lens', { cookie: '', headers: NAV });
     assert.equal(r.status, 401, 'no session: the signed-out page, the same on every name');
@@ -3060,7 +3066,7 @@ test('/.devteam/lens on a preview\'s name: the gateway\'s own page, for the owne
     await req('cool-tiger', 'GET', '/.devteam/lensx');
     await req('cool-tiger', 'HEAD', '/.devteam/lens');
     assert.deepEqual(seen, ['POST /.devteam/lens', 'GET /.devteam/lens/x', 'GET /.devteam/lensx', 'HEAD /.devteam/lens']);
-  } finally { await S.close(); dev.close(); }
+  } finally { await S.close(); dev.close(); otter.close(); }
 });
 
 test('<project>.<box>: the signed-in owner\'s own visit gets the viewer at the published version; anyone else, and any doubt, the plain bytes', async () => {
@@ -3211,7 +3217,7 @@ test('/box.json names the image: release and tools from the env the gateway is g
     assert.equal((await gw.claim(authenticator())).status, 200);
     const b = (await gw.req('GET', '/box.json')).json;
     assert.deepEqual(b.image, { release: 'v9.9.9', tools: { 'claude-code': '2.1.310', gh: '2.83.0' } });
-    assert.deepEqual(Object.keys(b), ['box', 'terminal', 'project', 'passkeys', 'previews', 'push', 'image'], 'every field box: 2 has, and image');
+    assert.deepEqual(Object.keys(b), ['box', 'terminal', 'project', 'passkeys', 'previews', 'push', 'image', 'role', 'level', 'people'], 'every field box: 2 has, image, and the owner\'s role, level and People');
     assert.equal(b.box, 2);
     assert.equal((await gw.req('GET', '/box.json', { cookie: '' })).status, 401, 'signed out: nothing');
   } finally { await gw.close(); }
@@ -3278,7 +3284,7 @@ test("a goal's approval pressed through the gateway is recorded once", { timeout
     const env = { ...cleared(), HOME: home, TMUX_TMPDIR: noTmux, DEVTEAM_PUBLIC_URL: 'https://box.example.com', DEVTEAM_GATEWAY_THREAD_KEY: keyFile };
     for (const k of ['DEVTEAM_ROLE', 'DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_RUN', 'DEVTEAM_SUPERVISOR', 'TMUX', 'TMUX_PANE']) delete env[k];
     const dt = (args) => { const r = spawnSync(process.execPath, [path.join(A, 'docs/devteam/scripts/devteam.mjs'), ...args], { cwd: A, env: { ...env, DEVTEAM_ROLE: 'supervisor' }, encoding: 'utf8' }); assert.equal(r.status, 0, `${args.join(' ')}: ${r.stderr}`); return r.stdout.trim(); };
-    const G1 = dt(['goal', 'add', '--title', 'Admins pay alone', '--outcome', 'admins pay alone', '--measure', 'self-serve share', '--target', '80', '--unit', '%', '--direction', 'up', '--source', 'prod', '--check', 'echo 5', '--horizon', '2027-03-31', '--non-goals', 'enterprise invoicing', '--preconditions', 'cards work', '--priority', '1']).split('\n')[0].trim();
+    const O = dt(['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from']).split('\n')[0].trim(); const G1 = dt(['goal', 'add', '--title', 'Admins pay alone', '--outcome', 'admins pay alone', '--measure', 'self-serve share', '--target', '80', '--unit', '%', '--direction', 'up', '--source', 'prod', '--check', 'echo 5', '--horizon', '2027-03-31', '--non-goals', 'enterprise invoicing', '--preconditions', 'cards work', '--priority', '1', '--from', O]).split('\n')[0].trim();
     dt(['goal', 'reading', G1, '--run']);
     dt(['goal', 'set', G1, '--milestones', JSON.stringify([{ title: 'Most admins pay alone', target: 80, preconditions: [1], tickets: 2 }])]);
     const Q = dt(['ask', '--kind', 'goal-approval', '--goal', G1, '--question', 'Approve the design?', '--recommendation', 'Yes', '--links', JSON.stringify([{ title: 'The design', path: 'docs/devteam/project/designs/x.md' }])]).split('\n')[0].trim();

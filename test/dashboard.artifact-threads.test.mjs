@@ -235,7 +235,7 @@ test('Shift over an artifact: the overlay, what the lens says is under the point
     assert.deepEqual([s.slug, s.at, s.path, s.fp, s.anchor.selector, s.anchor.tag, s.anchor.text, s.anchor.point.x, s.anchor.point.y, s.point], ['pin-mock', 'main', 'index.html', fp, '#buy', 'button', 'Buy now', 60, 20, { x: 100, y: 140 }]);
     assert.equal(await p.ev('TL.draft.title'), 'button "Buy now"');
     await p.type('Make it green');
-    await p.key('Enter', 8);
+    await p.key('Enter', 2);
     const th = await until(() => threads().find((x) => x.subject?.kind === 'artifact'), 'the thread');
     assert.deepEqual([th.title, th.subject.anchor.selector, th.turns[0].text], ['button "Buy now"', '#buy', 'Make it green']);
     await p.ev('tlClose()');
@@ -364,7 +364,7 @@ test('Shift over an artifact: the overlay, what the lens says is under the point
     await p.ev(`document.querySelector('#tl-card details')?.setAttribute('open', ''); true`);
     assert.deepEqual(await p.ev(`[document.querySelectorAll('#tl img').length, window.__pwned ?? null]`), [0, null], 'its markup never became the page\'s');
     await p.type('Who wrote this');
-    await p.key('Enter', 8);
+    await p.key('Enter', 2);
     const th = await until(() => threads().find((x) => x.subject?.slug === 'liar-mock'), 'the thread');
     assert.doesNotMatch(JSON.stringify(th), /1767225600000/, 'nothing written carries it');
     assert.equal(th.subject.anchor.text, 'Pay at [link removed] now');
@@ -542,6 +542,9 @@ test('pins on an artifact: where its lens says, following its scroll, the card b
     const T = threads().find((x) => x.subject?.kind === 'artifact' && x.subject.slug === 'pin-mock' && x.subject.anchor).id;
     await p.ev('tlClose()');
     await p.key('Escape'); // the stage: back to the Library
+    // its notes aren't handed over, so the stage asks first (kit-937); I'll come back closes it
+    await soon(`(() => { const d = document.getElementById('av-ask'); return !!d && !d.hidden && !document.getElementById('artifact-view').hidden; })()`, 'the ask, the stage still up');
+    await p.click('#av-ask-later');
     await soon(`document.getElementById('artifact-view').hidden && !document.querySelector('#av-pins .tl-pin')`, 'closed, no pins');
     await p.ev(`location.hash = '#talk/${T}'`);
     await soon(`!document.getElementById('artifact-view').hidden && !!document.querySelector('#av-pins .tl-pin')`, 'the stage, its pin');
