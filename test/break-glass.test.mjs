@@ -36,14 +36,14 @@ test('break glass', async (t) => {
   const pollState = (name, polled = new Date().toISOString()) => write(path.join(old, 'docs/devteam/run/sensors', name, 'state.json'), JSON.stringify({ state: 'ok', fails: 0, last_at: polled }));
   // a down counts only on a sensor that was up before it: its poll saw production up (an ok sample)
   // a day and more ago, unless (neverUp) it never did
-  const sensorLine = (kind, name, polled, neverUp = false) => {
+  const sensorLine = (kind, name, polled, neverUp = false, extra = {}) => {
     fs.mkdirSync(path.join(old, 'docs/devteam/run/sensors', name), { recursive: true });
     if (kind === 'down' && !neverUp) fs.appendFileSync(path.join(old, 'docs/devteam/run/sensors', name, 'samples.jsonl'), `${JSON.stringify({ at: new Date(Date.now() - 40 * 3600000).toISOString(), ok: true, status: 200 })}\n`);
     let at = new Date().toISOString();
     while (at <= lastAt) at = new Date().toISOString();
     lastAt = at;
     const id = `o-${at.slice(0, 10).replace(/-/g, '')}-${at.slice(11, 23).replace(/[:.]/g, '')}-supervisor`;
-    fs.appendFileSync(path.join(logDir, `supervisor-${at.slice(0, 7)}.jsonl`), `${JSON.stringify({ v: 1, op: 'new', type: 'observation', id, at, by: 'supervisor', source: name, subject: `sensor:${name}`, detector: 'sensor', kind, detail: `${name} is ${kind}`, severity: kind === 'down' ? 4 : 0, valence: kind === 'down' ? -2 : 1, source_key: `sensor:${name}:${kind}:${at}` })}\n`);
+    fs.appendFileSync(path.join(logDir, `supervisor-${at.slice(0, 7)}.jsonl`), `${JSON.stringify({ v: 1, op: 'new', type: 'observation', id, at, by: 'supervisor', source: name, subject: `sensor:${name}`, detector: 'sensor', kind, detail: `${name} is ${kind}`, severity: kind === 'down' ? 4 : 0, valence: kind === 'down' ? -2 : 1, source_key: `sensor:${name}:${kind}:${at}`, ...extra })}\n`);
     pollState(name, polled);
     return id;
   };
@@ -78,7 +78,7 @@ console.log(JSON.stringify({ cursor: 'x' }));
     const srv = spawn(process.execPath, ['-e', "const s = require('http').createServer((q, r) => r.end('ok')).listen(0, '127.0.0.1', () => console.log(s.address().port))"], { stdio: ['ignore', 'pipe', 'inherit'] });
     stopServer = () => srv.kill();
     const livePort = await new Promise((res) => srv.stdout.once('data', (d) => res(Number(String(d).trim()))));
-    j.sensors = { live: { kind: 'http', url: `http://127.0.0.1:${livePort}/health` }, errs: { kind: 'probe', probe: 'project/sensors/errs.mjs', triage: { min_level: 'warning' } }, web: { kind: 'http', url: 'http://127.0.0.1:9/health' }, api: { kind: 'http', url: 'http://127.0.0.1:9/api' }, jobs: { kind: 'http', url: 'http://127.0.0.1:9/jobs' }, cdn: { kind: 'http', url: 'http://127.0.0.1:9/cdn' }, mail: { kind: 'http', url: 'http://127.0.0.1:9/mail' }, beta: { kind: 'http', url: 'http://127.0.0.1:9/beta' } };
+    j.sensors = { live: { kind: 'http', url: `http://127.0.0.1:${livePort}/health` }, errs: { kind: 'probe', probe: 'project/sensors/errs.mjs', triage: { min_level: 'warning' } }, web: { kind: 'http', url: 'http://127.0.0.1:9/health' }, api: { kind: 'http', url: 'http://127.0.0.1:9/api' }, jobs: { kind: 'http', url: 'http://127.0.0.1:9/jobs' }, cdn: { kind: 'http', url: 'http://127.0.0.1:9/cdn' }, shop: { kind: 'http', url: 'http://127.0.0.1:9/shop' }, shop2: { kind: 'http', url: 'http://127.0.0.1:9/shop' }, shop3: { kind: 'http', url: 'http://127.0.0.1:9/shop3' }, kiosk: { kind: 'http', url: 'http://127.0.0.1:9/kiosk' }, mail: { kind: 'http', url: 'http://127.0.0.1:9/mail' }, beta: { kind: 'http', url: 'http://127.0.0.1:9/beta' } };
     const rem = (kind, extra = {}) => ({ kind, script: 'project/remediations/restart.mjs', sha, params: { out: outFile }, undo: null, ...extra });
     j.gates = { check: 'true' };
     j.remediations = { 'restart-web': rem('restart'), 'restart-quick': rem('restart', { valid_minutes: 0.001 }), 'scale-web': rem('scale', { valid_minutes: 1 }), 'rollback-web': rem('rollback'), 'purge-cache': rem('other'), 'restart-jobs': rem('restart', { valid_minutes: 3000 }) };
@@ -188,7 +188,7 @@ console.log(JSON.stringify({ cursor: 'x' }));
       // a decision about something else isn't covered: it names no outage under break glass
       assert.equal(run(['decide', '--class', 'production-remediation', '--refs', 'remediation:restart-web', '--', 'restart web']).status, 3);
       // asking about the outage while break glass covers it is the owner's rule broken: warned
-      const ask = run(['ask', '--class', 'incident-fix', '--blocks', pid, '--question', 'Fix the crash?', '--recommendation', 'fix it', '--default', 'fix it', '--deadline', '15m', '--stake', '1', '--urgency', '3']);
+      const ask = run(['ask', '--class', 'incident-fix', '--blocks', pid, '--question', 'Fix the crash?', '--recommendation', 'Yes', '--default', 'Yes', '--deadline', '15m', '--stake', '1', '--urgency', '3']);
       assert.match(ask.err, /break glass a-\S+ is in force on .*: decide without --approved instead of asking/);
     });
 
@@ -198,8 +198,8 @@ console.log(JSON.stringify({ cursor: 'x' }));
       const fixD = sup(['decide', '--class', 'incident-fix', '--refs', pid, 'web-01-fix-crash', '--', 'fix the crash']).split('\n')[0];
       const tk = (title) => JSON.stringify({ title, feature: 'chores', component: 'web', kind: 'fix', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: ['db/**', 'web/**'], done_when: ['the crash is gone'], notes: 'production incident' });
       // another incident's fix, on the owner's answer
-      const q = sup(['ask', '--class', 'incident-fix', '--blocks', once, '--question', 'Fix the type error?', '--recommendation', 'fix it', '--default', 'fix it', '--deadline', '15m', '--stake', '1', '--urgency', '2']).split('\n')[0];
-      owner(['answer', q, 'fix it']);
+      const q = sup(['ask', '--class', 'incident-fix', '--blocks', once, '--question', 'Fix the type error?', '--recommendation', 'Yes', '--default', 'Yes', '--deadline', '15m', '--stake', '1', '--urgency', '2']).split('\n')[0];
+      owner(['answer', q, '--choice', 'Yes']);
       const otherD = sup(['decide', '--class', 'incident-fix', '--approved', q, '--refs', once, 'web-02-fix-type', '--', 'fix the type error']).split('\n')[0];
       // with Upkeep drained, the fix under break glass goes ahead; the other waits
       owner(['goal', 'hold', 'upkeep', 'drain', '--owner']);
@@ -443,7 +443,9 @@ console.log(JSON.stringify({ cursor: 'x' }));
       assert.deepEqual(a.refs, [pid, glass]);
       fails(['act', '--break-glass', pid, '--kind', 'reboot', '--', 'x'], /--kind is one of/);
       // a config or env change that ships code is a deploy, checked as one
-      for (const [k, w, said] of [['env', 'set WEB_IMAGE_TAG=v9', 'IMAGE'], ['config', 'pinned web to release v3', 'release'], ['restart', 'restarted web on the new image ghcr.io/x/web:deadbeef', 'ghcr.io/x/web:deadbeef'], ['health-check', 'pointed the check at web 4f3a2c1e', '4f3a2c1e'], ['scale', 'scaled up the canary rollout', 'canary'], ['other', 'bumped webVersion', 'Version'], ['env', 'set IMAGETAG=web-9', 'IMAGETAG'], ['env', 'set WEBIMAGE=web-9', 'WEBIMAGE'], ['env', 'set IMAGE2=web-9', 'IMAGE2'], ['env', 'set GIT_REF=hotfix', 'REF'], ['env', 'set SOURCE_COMMIT=main', 'COMMIT'], ['config', 'switched web to the hotfix branch', 'hotfix'], ['config', 'pointed web at the new container web-9', 'container'], ['restart', 'ran git pull on the web host and restarted it', 'git pull'], ['other', 'ran kubectl apply -f web.yaml', 'kubectl apply'], ['config', 'pointed prod traffic at the canary pool', 'canary'], ['env', 'set APP_REVISION to r41 on web', 'REVISION'], ['restart', 'restarted web from the newest artifact', 'artifact'], ['config', 'edited app/server.js on the host to skip the crashing handler', 'app/server.js'], ['config', 'npm install left-pad on the host', 'npm install']]) fails(['act', '--break-glass', pid, '--kind', k, '--', w], new RegExp(`--kind ${k} whose words ship code \\("${said.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"\\) is a hand deploy: log it --kind deploy`));
+      for (const [k, w, said] of [['env', 'set WEB_IMAGE_TAG=v9', 'IMAGE'], ['config', 'pinned web to release v3', 'release'], ['restart', 'restarted web on the new image ghcr.io/x/web:deadbeef', 'ghcr.io/x/web:deadbeef'], ['health-check', 'pointed the check at web 4f3a2c1e', '4f3a2c1e'], ['scale', 'scaled up the canary rollout', 'canary'], ['other', 'bumped webVersion', 'Version'], ['env', 'set IMAGETAG=web-9', 'IMAGETAG'], ['env', 'set WEBIMAGE=web-9', 'WEBIMAGE'], ['env', 'set IMAGE2=web-9', 'IMAGE2'], ['env', 'set GIT_REF=hotfix', 'REF'], ['env', 'set SOURCE_COMMIT=main', 'COMMIT'], ['config', 'switched web to the hotfix branch', 'hotfix'], ['config', 'pointed web at the new container web-9', 'container'], ['restart', 'ran git pull on the web host and restarted it', 'git pull'], ['other', 'ran kubectl apply -f web.yaml', 'kubectl apply'], ['config', 'pointed prod traffic at the canary pool', 'canary'], ['env', 'set APP_REVISION to r41 on web', 'REVISION'], ['restart', 'restarted web from the newest artifact', 'artifact'], ['config', 'edited app/server.js on the host to skip the crashing handler', 'edited app/server.js'], ['config', 'started web from app/server.js on the host', 'app/server.js'], ['config', 'npm install left-pad on the host', 'npm install'], ['other', 'ran bin/server.py on the host', 'bin/server.py'], ['config', 'patched server.py on the host to skip the handler', 'patched server.py']]) fails(['act', '--break-glass', pid, '--kind', k, '--', w], new RegExp(`--kind ${k} whose words ship code \\("${said.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"\\) is a hand deploy: log it --kind deploy`));
+      // a host or service name that looks like a file is no code shipped: an ordinary restart
+      sup(['act', '--break-glass', pid, '--kind', 'restart', '--', 'restarted the web.py worker']);
       fails(['act', '--break-glass', pid, '--kind', 'db-write', '--', 'fixed the stuck rows'], /a write to a production database needs its backup first/);
       fails(['act', '--break-glass', pid, '--kind', 'other', '--irreversible', '--', 'dropped the cache table'], /an irreversible action needs its backup first/);
       fails(['act', '--break-glass', pid, '--kind', 'db-write', '--backup', path.join(F.base, 'no-such.dump'), '--restore', 'pg_restore it', '--', 'x'], /doesn't exist: take it first/);
@@ -496,6 +498,8 @@ console.log(JSON.stringify({ cursor: 'x' }));
       fails(['act', '--break-glass', pid, '--kind', 'rollback', '--', 'rolled back to v1 in the dashboard'], /a hand rollback .* needs its backup first/);
       fails(['act', '--break-glass', pid, '--kind', 'other', '--', 'flipped the flag'], /a --kind other .* needs its backup first/);
       fails(['act', '--break-glass', pid, '--kind', 'config', '--', 'ran psql -f repair.sql'], /a config that writes to a database \("psql -f"\) needs its backup first/);
+      for (const w of ['ran psql prod < repair.sql', 'ran psql --file=repair.sql prod', 'ran mysql prod < fix.sql']) fails(['act', '--break-glass', pid, '--kind', 'config', '--', w], /a config that writes to a database \(".*"\) needs its backup first/);
+      for (const w of ['ran ./hotpatch.sh on jobs-01', 'ran sh repair.sh on the web host']) fails(['act', '--break-glass', pid, '--kind', 'restart', '--', w], /a restart that runs a script by hand \(".*"; the kit can't tell what it touches\) needs its backup first/);
       fails(['act', '--break-glass', pid, '--kind', 'config', '--', 'ran rake data:backfill_plans on prod'], /a config that writes to a database \("rake data:backfill_plans"\)/);
       // a hand deploy names what it deploys: a release production ran, or the fix ticket
       fails(['act', '--break-glass', pid, '--kind', 'deploy', '--', 'deployed main'], /a hand deploy names what it deploys in --refs/);
@@ -555,7 +559,7 @@ console.log(JSON.stringify({ cursor: 'x' }));
       const inForce = /Break glass: the supervisor is fixing/;
       // the owner's no on the outage ends break glass at once: a no to fixing it
       const early = sup(['decide', '--class', 'production-remediation', '--refs', pid, 'remediation:restart-web', '--', 'restart web before their word']).split('\n')[0];
-      const qf = ask(['--class', 'incident-fix', '--blocks', pid, '--question', 'Should the fleet fix the crash?', '--recommendation', 'fix it', '--default', 'fix it', '--deadline', '15m']);
+      const qf = ask(['--class', 'incident-fix', '--blocks', pid, '--question', 'Should the fleet fix the crash?', '--recommendation', 'Yes', '--default', 'Yes', '--deadline', '15m']);
       owner(['answer', qf, 'no, leave it, I will fix it myself']);
       assert.doesNotMatch(alert(), inForce);
       assert.equal(run(['decide', '--class', 'incident-fix', '--refs', pid, 'web-01-fix-crash', '--', 'fix the crash']).status, 3, 'it asks again');
@@ -563,46 +567,59 @@ console.log(JSON.stringify({ cursor: 'x' }));
       fails(['sensor', 'break-glass', pid, '--because', 'still down after their no'], /the owner said no on p-\S+ \(q-\S+, incident-fix: "no, leave it/);
       // their later yes to fixing it is a yes to that step, not to break glass: the declaration
       // their no ended stays ended, and the next needs their yes to breaking glass
-      const qf2 = ask(['--class', 'incident-fix', '--blocks', pid, '--question', 'The crash is back after your look: shall the fleet take the fix over?', '--recommendation', 'fix it', '--default', 'fix it', '--deadline', '15m', '--new-because', 'the owner looked and it is back']);
-      owner(['answer', qf2, 'fix it']);
+      const qf2 = ask(['--class', 'incident-fix', '--blocks', pid, '--question', 'The crash is back after your look: shall the fleet take the fix over?', '--recommendation', 'Yes', '--default', 'Yes', '--deadline', '15m', '--new-because', 'the owner looked and it is back']);
+      owner(['answer', qf2, '--choice', 'Yes']);
       assert.doesNotMatch(alert(), inForce);
+      const tk = (title) => JSON.stringify({ title, feature: 'chores', component: 'web', kind: 'fix', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: ['web/**'], done_when: ['the crash is gone'], notes: 'production incident' });
+      const dYes = sup(['decide', '--class', 'incident-fix', '--approved', qf2, '--refs', pid, 'web-07-fix-other', '--', 'fix the crash another way']).split('\n')[0];
       fails(['act', '--break-glass', pid, '--kind', 'restart', '--', 'restarted'], /no break glass in force/);
       sup(['sensor', 'poll', '--name', 'errs']);
-      fails(['sensor', 'break-glass', pid, '--because', 'the owner handed the fix back'], /the owner said no on p-\S+ \(q-\S+, incident-fix: .*until they say yes to breaking glass/);
+      fails(['sensor', 'break-glass', pid, '--because', 'the owner handed the fix back'], /the owner said no on p-\S+ \(q-\S+, incident-fix: .*until they pick Yes on the question lifting it \(ask --class break-glass --lifts q-\S+\)/);
       // and their no to the fix again: under the next declaration that step stays theirs
-      const qf3 = ask(['--class', 'incident-fix', '--blocks', pid, '--question', 'Shall the fleet fix the crash now?', '--recommendation', 'fix it', '--default', 'fix it', '--deadline', '15m', '--new-because', 'they changed their mind']);
+      const qf3 = ask(['--class', 'incident-fix', '--blocks', pid, '--question', 'Shall the fleet fix the crash now?', '--recommendation', 'Yes', '--default', 'Yes', '--deadline', '15m', '--new-because', 'they changed their mind']);
       owner(['answer', qf3, 'no, I am on it']);
-      const qb = ask(['--class', 'break-glass', '--blocks', pid, '--question', 'The crash is back: break glass on it again?', '--recommendation', 'yes', '--no-default', 'the owner decides']);
-      owner(['answer', qb, 'yes']);
+      // a later no voids their earlier yes on the chain (B's F3): it approves no decision, and a
+      // decision made on it carries nothing out
+      fails(['decide', '--class', 'incident-fix', '--approved', qf2, '--refs', pid, 'web-08-fix-again', '--', 'fix it on the earlier yes'], new RegExp(`${qf2} approves nothing now: the owner said no on p-\\S+ after it \\(${qf3}, incident-fix: "no, I am on it"\\).*--lifts ${qf3}`));
+      fails(['ticket', 'add', 'web-07-fix-other', '--json', tk('fix the crash another way'), '--decision', dYes], new RegExp(`rests on ${qf2}, which approves nothing now: the owner said no on`));
+      // each no is lifted only by its own question, named in every refusal
+      fails(['sensor', 'break-glass', pid, '--because', 'the owner handed the fix back: fix and release it'], new RegExp(`\\(${qf3}, incident-fix: "no, I am on it"\\): no break glass on it until they pick Yes on the question lifting it \\(ask --class break-glass --lifts ${qf3}\\)`));
+      fails(['ask', '--class', 'incident-fix', '--lifts', qf3, '--question', 'x?', '--recommendation', 'Yes', '--no-default', 'z', '--stake', '1', '--urgency', '3'], /--lifts goes on a break-glass question/);
+      fails(['ask', '--class', 'break-glass', '--lifts', qf2, '--question', 'x?', '--recommendation', 'Yes', '--no-default', 'z', '--stake', '1', '--urgency', '3'], /the owner said yes to it/);
+      const qbf = ask(['--class', 'break-glass', '--lifts', qf, '--question', 'You said no to the fleet fixing the crash: may break glass go on?', '--recommendation', 'Yes', '--no-default', 'the owner decides']);
+      assert.deepEqual(get(qbf).blocks, [pid], 'on the no\'s own chain');
+      assert.match(get(qbf).context, new RegExp(`Yes lifts your no \\(${qf}: "no, leave it, I will fix it myself"\\)`));
+      owner(['answer', qbf, '--choice', 'Yes']);
+      const qb = ask(['--class', 'break-glass', '--lifts', qf3, '--question', 'The crash is back: break glass on it again?', '--recommendation', 'Yes', '--no-default', 'the owner decides']);
+      owner(['answer', qb, '--choice', 'Yes']);
       // only a yes to breaking glass approves one: their yes to the fix approves that step alone
-      fails(['sensor', 'break-glass', pid, '--because', 'the owner handed the fix back: fix and release it', '--approved', qf2], /isn't the owner's yes to breaking glass \(incident-fix, answered: "fix it"\)/);
+      fails(['sensor', 'break-glass', pid, '--because', 'the owner handed the fix back: fix and release it', '--approved', qf2], /isn't the owner's yes to breaking glass \(incident-fix, answered: "Yes"\)/);
       sup(['sensor', 'break-glass', pid, '--because', 'the owner handed the fix back: fix and release it', '--approved', qb]);
       assert.match(alert(), inForce);
-      assert.equal(run(['decide', '--class', 'incident-fix', '--refs', pid, 'web-01-fix-crash', '--', 'fix the crash']).status, 3, 'their no to the fix stays theirs');
-      // and holds every step of shipping it: its release is the fix too
-      assert.equal(run(['decide', '--class', 'release-production', '--refs', 'web-01-fix-crash', pid, '--', 'release the fix']).status, 3, 'their no to the fix holds its release');
-      assert.equal(run(['decide', '--class', 'incident-fix', '--refs', pid, 'web-09-fix-crash-again', '--', 'fix the crash under a new ticket']).status, 3, 'their no to the fix holds it under any ticket');
       // their no voided the declaration: what was decided under it before the no never runs, whatever they said since
       fails(['remediate', 'restart-web', '--decision', early], /no longer in force/);
       // a no to releasing its fix, the same: a release step's no, then its yes, revives nothing
-      const qr = ask(['--class', 'release-production', '--ticket', 'web-01-fix-crash', '--question', 'Release the crash fix?', '--recommendation', 'release it', '--no-default', 'the owner decides releases']);
+      const qr = ask(['--class', 'release-production', '--ticket', 'web-01-fix-crash', '--question', 'Release the crash fix?', '--recommendation', 'Yes', '--no-default', 'the owner decides releases']);
       owner(['answer', qr, 'no, not tonight']);
       assert.doesNotMatch(alert(), inForce);
       assert.equal(run(['decide', '--class', 'release-production', '--refs', 'web-01-fix-crash', pid, '--', 'release the fix']).status, 3);
-      const qr2 = ask(['--class', 'release-production', '--ticket', 'web-01-fix-crash', '--question', 'The crash fix passed its review again: release it now?', '--recommendation', 'release it', '--no-default', 'the owner decides releases', '--new-because', 'it passed review again']);
-      owner(['answer', qr2, 'release it']);
+      const qr2 = ask(['--class', 'release-production', '--ticket', 'web-01-fix-crash', '--question', 'The crash fix passed its review again: release it now?', '--recommendation', 'Yes', '--no-default', 'the owner decides releases', '--new-because', 'it passed review again']);
+      owner(['answer', qr2, '--choice', 'Yes']);
       assert.doesNotMatch(alert(), inForce);
       // a no to break glass itself, then a yes to releasing the fix: the narrower yes lifts nothing
-      const qbn = ask(['--class', 'break-glass', '--blocks', pid, '--question', 'Break glass again to ship the fix?', '--recommendation', 'yes', '--no-default', 'the owner decides', '--new-because', 'the release was declined']);
+      const qbn = ask(['--class', 'break-glass', '--blocks', pid, '--question', 'Break glass again to ship the fix?', '--recommendation', 'Yes', '--no-default', 'the owner decides', '--new-because', 'the release was declined']);
       owner(['answer', qbn, 'no, not on your own']);
-      const qr3 = ask(['--class', 'release-production', '--ticket', 'web-01-fix-crash', '--question', 'Release the crash fix tonight after all?', '--recommendation', 'release it', '--no-default', 'the owner decides releases', '--new-because', 'still crashing']);
-      owner(['answer', qr3, 'release it']);
+      const qr3 = ask(['--class', 'release-production', '--ticket', 'web-01-fix-crash', '--question', 'Release the crash fix tonight after all?', '--recommendation', 'Yes', '--no-default', 'the owner decides releases', '--new-because', 'still crashing']);
+      owner(['answer', qr3, '--choice', 'Yes']);
       sup(['sensor', 'poll', '--name', 'errs']);
       fails(['sensor', 'break-glass', pid, '--because', 'ship the approved crash fix'], /the owner said no on p-\S+ \(q-\S+, break-glass: "no, not on your own"\)/);
-      const qb2 = ask(['--class', 'break-glass', '--blocks', pid, '--question', 'Release approved: break glass again to ship it?', '--recommendation', 'yes', '--no-default', 'the owner decides', '--new-because', 'they approved the release']);
-      owner(['answer', qb2, 'yes']);
+      const qb2r = ask(['--class', 'break-glass', '--lifts', qr, '--question', 'You held the release: may break glass go on?', '--recommendation', 'Yes', '--no-default', 'the owner decides']);
+      owner(['answer', qb2r, '--choice', 'Yes']);
+      fails(['sensor', 'break-glass', pid, '--because', 'ship the approved crash fix'], new RegExp(`--lifts ${qbn}`));
+      const qb2 = ask(['--class', 'break-glass', '--lifts', qbn, '--question', 'Release approved: break glass again to ship it?', '--recommendation', 'Yes', '--no-default', 'the owner decides', '--new-because', 'they approved the release']);
+      owner(['answer', qb2, '--choice', 'Yes']);
       sup(['sensor', 'poll', '--name', 'errs']);
-      sup(['sensor', 'break-glass', pid, '--because', 'ship the approved crash fix', '--approved', qb2]);
+      const gShip = sup(['sensor', 'break-glass', pid, '--because', 'ship the approved crash fix', '--approved', qb2]).split(':')[0];
       assert.match(alert(), inForce);
       // the incident's evidence is checked on every call: the crash unseen for 40 min ends it
       const fps = JSON.parse(fs.readFileSync(fpsFile, 'utf8'));
@@ -612,110 +629,90 @@ console.log(JSON.stringify({ cursor: 'x' }));
       fails(['act', '--break-glass', pid, '--kind', 'health-check', '--', 'paused it again'], /no break glass in force/);
       sup(['sensor', 'poll', '--name', 'errs']);
       assert.match(alert(), inForce);
-      // the owner's no to a question of no class about the outage counts too
-      // their yes to that same step (the fix, asked the same way) lifts their no to it
-      const qfy = ask(['--class', 'incident-fix', '--blocks', pid, '--question', 'Shall the fleet fix the crash after all?', '--recommendation', 'fix it', '--no-default', 'the owner decides', '--new-because', 'they handed it back']);
-      owner(['answer', qfy, 'fix it']);
-      const qh = ask(['--blocks', pid, '--step', 'health-check', '--question', 'Pause the health check on web?', '--recommendation', 'pause it', '--no-default', 'the owner decides']);
-      owner(['answer', qh, 'no, leave the health check alone']);
+      sup(['act', '--break-glass', pid, '--kind', 'health-check', '--', 'paused the health check']);
+      const dPre = sup(['decide', '--class', 'production-remediation', '--refs', pid, 'remediation:scale-web', '--', 'scale web']).split('\n')[0];
+      // a question about the outage is a plain Yes or No: the kit writes its choices and says that
+      // any other answer is a no
+      fails(['ask', '--class', 'production-remediation', '--blocks', 'remediation:restart-web', pid, '--question', 'Restart web?', '--recommendation', 'restart it', '--no-default', 'a remediation', '--stake', '1', '--urgency', '3'], /a question about an outage is a plain Yes or No: --recommendation Yes/);
+      fails(['ask', '--blocks', pid, '--question', 'Restart web?', '--recommendation', 'Yes', '--choices', '[{"label":"Yes"},{"label":"Later"}]', '--no-default', 'x', '--stake', '1', '--urgency', '3'], /the kit writes its choices \(Yes, No\)/);
+      fails(['ask', '--class', 'release-production', '--ticket', 'web-01-fix-crash', '--question', 'Release it?', '--recommendation', 'release it', '--no-default', 'x', '--stake', '1', '--urgency', '3'], /a question about an outage is a plain Yes or No/);
+      // any no of theirs on the chain holds everything on it (A's F1): a no to restarting web
+      const qrn = ask(['--class', 'production-remediation', '--blocks', 'remediation:restart-web', pid, '--question', 'Restart web?', '--recommendation', 'Yes', '--no-default', 'a remediation']);
+      assert.deepEqual(get(qrn).choices, [{ label: 'Yes' }, { label: 'No' }]);
+      assert.match(get(qrn).context, /Pick Yes or No: any other answer, your own words included, is a no\./);
+      owner(['answer', qrn, 'no, do not restart web']);
       assert.doesNotMatch(alert(), inForce);
-      fails(['act', '--break-glass', pid, '--kind', 'health-check', '--', 'paused the health check'], /no break glass in force/);
-      const qb3 = ask(['--class', 'break-glass', '--blocks', pid, '--question', 'The health check stays: break glass again for the rest?', '--recommendation', 'yes', '--no-default', 'the owner decides', '--new-because', 'they kept the health check']);
-      owner(['answer', qb3, 'yes']);
-      sup(['sensor', 'poll', '--name', 'errs']);
-      sup(['sensor', 'break-glass', pid, '--because', 'the crash fix, the health check left alone', '--approved', qb3]);
-      assert.match(alert(), inForce);
-      // the hand step they said no to stays theirs after their yes to breaking glass: that kind of
-      // hand act is refused, another goes on
-      fails(['act', '--break-glass', pid, '--kind', 'health-check', '--', 'paused the health check on web'], /the owner said no to this step \(q-\S+, no class, hand:health-check: "no, leave the health check alone"\): a hand health-check is that step/);
-      sup(['act', '--break-glass', pid, '--kind', 'config', '--', 'raised the web pool to 20']);
-      fails(['ask', '--class', 'incident-fix', '--step', 'restart', '--blocks', pid, '--question', 'x?', '--recommendation', 'y', '--no-default', 'z', '--stake', '1', '--urgency', '3'], /--step names the kind of hand act a question in no class asks about/);
-      // a no in no class naming no step holds every hand act, until their yes to one naming no step
-      const qx = ask(['--blocks', pid, '--question', 'Touch web by hand tonight?', '--recommendation', 'yes', '--no-default', 'the owner decides']);
-      owner(['answer', qx, 'no, not by hand']);
-      const qbx = ask(['--class', 'break-glass', '--blocks', pid, '--question', 'No hand work: break glass again for the fix?', '--recommendation', 'yes', '--no-default', 'the owner decides', '--new-because', 'they ruled out hand work']);
-      owner(['answer', qbx, 'yes']);
-      sup(['sensor', 'poll', '--name', 'errs']);
-      sup(['sensor', 'break-glass', pid, '--because', 'the crash fix, no hand work', '--approved', qbx]);
-      fails(['act', '--break-glass', pid, '--kind', 'config', '--', 'raised the web pool to 30'], /the owner said no to this step \(q-\S+, no class: "no, not by hand"\): a hand config may be that step/);
-      const qx2 = ask(['--blocks', pid, '--question', 'Hand work on web is fine again?', '--recommendation', 'yes', '--no-default', 'the owner decides', '--new-because', 'the fix needs a pool change']);
-      owner(['answer', qx2, 'yes']);
-      sup(['act', '--break-glass', pid, '--kind', 'config', '--', 'raised the web pool to 30']);
-      fails(['act', '--break-glass', pid, '--kind', 'health-check', '--', 'paused the health check on web'], /hand:health-check/);
-      // any no of the owner's on the outage ends break glass, whatever act would stand in for what
-      // they refused: here a rollback (a remediation question about no outage in particular counts
-      // too, below on api)
-      const qs = ask(['--class', 'production-remediation', '--blocks', 'remediation:rollback-web', 'release:v1', pid, '--question', 'Roll web back to v1?', '--recommendation', 'roll back', '--no-default', 'a remediation']);
-      owner(['answer', qs, 'no, stay on this release']);
-      assert.doesNotMatch(alert(), inForce);
-      assert.equal(run(['decide', '--class', 'production-remediation', '--refs', pid, 'remediation:scale-web', '--', 'scale web']).status, 3, 'it asks');
+      for (const r of [['remediation:restart-web'], ['remediation:scale-web'], ['remediation:rollback-web', 'release:v1']]) assert.equal(run(['decide', '--class', 'production-remediation', '--refs', pid, ...r, '--', 'remediate web']).status, 3, `${r[0]} is asked`);
+      assert.equal(run(['decide', '--class', 'incident-fix', '--refs', pid, 'web-09-fix-crash-again', '--', 'fix the crash under a new ticket']).status, 3, 'the fix is asked');
+      fails(['remediate', 'scale-web', '--decision', dPre], /no longer in force/);
       const bk = ['--backup', backupFile, '--restore', 'pg_restore -d web web.dump'];
       for (const [k, extra] of [['rollback', bk], ['deploy', ['--refs', 'release:v1', ...bk]], ['scale', []], ['restart', []], ['other', bk], ['config', []], ['env', []], ['health-check', []], ['db-write', bk]]) fails(['act', '--break-glass', pid, '--kind', k, ...extra, '--', 'did it by hand'], /no break glass in force/);
       // after their no every break-glass act is refused, a read included (a read needs no break glass:
       // it goes on as an observation or note)
       fails(['act', '--break-glass', pid, '--kind', 'db-read', '--', 'counted the stuck rows'], /a read needs no break glass/);
+      // a decision line written by hand under the declaration their no ended carries nothing out
+      const handFix = handLine('decision', 'd', new Date().toISOString(), { class: 'incident-fix', what: 'fix the crash', refs: [pid, 'web-01-fix-crash'], reversible: true, rung: 1, ceiling: 3, authority: 'break-glass', break_glass: gShip });
+      fails(['act', '--decision', handFix, '--', 'started the fix'], /no longer in force|records authority it doesn't have/);
       sup(['sensor', 'poll', '--name', 'errs']);
-      fails(['sensor', 'break-glass', pid, '--because', 'the crash fix, web on its release'], /the owner said no on p-\S+ \(q-\S+, production-remediation: "no, stay on this release"\)/);
-      const qb4 = ask(['--class', 'break-glass', '--blocks', pid, '--question', 'Web stays on its release: break glass again for the fix?', '--recommendation', 'yes', '--no-default', 'the owner decides', '--new-because', 'they kept the release']);
-      owner(['answer', qb4, 'yes']);
-      sup(['sensor', 'break-glass', pid, '--because', 'the crash fix, web on its release', '--approved', qb4]);
+      const noRestart = new RegExp(`the owner said no on p-\\S+ \\(${qrn}, production-remediation: "no, do not restart web"\\)`);
+      fails(['sensor', 'break-glass', pid, '--because', 'the crash fix, web left alone'], noRestart);
+      // their yes to the same step, asked again, lifts nothing (A's F2): only a yes to break glass does
+      const qrn2 = ask(['--class', 'production-remediation', '--blocks', 'remediation:restart-web', pid, '--owner-said', 'restart web if it is still crashing', '--question', 'Restart web after all?', '--recommendation', 'Yes', '--no-default', 'a remediation', '--new-because', 'still crashing']);
+      owner(['answer', qrn2, '--choice', 'Yes']);
+      assert.doesNotMatch(alert(), inForce);
+      fails(['sensor', 'break-glass', pid, '--because', 'the crash fix, web left alone'], noRestart);
+      // nor does a yes to another question on the chain (B's F1): the status page, nginx
+      const qsp = ask(['--blocks', pid, '--question', 'Shall I post hourly updates on web to the status page?', '--recommendation', 'Yes', '--no-default', 'the owner decides']);
+      owner(['answer', qsp, '--choice', 'Yes']);
+      const qng = ask(['--blocks', pid, '--question', 'Restart nginx on web-01?', '--recommendation', 'Yes', '--no-default', 'the owner decides']);
+      owner(['answer', qng, '--choice', 'Yes']);
+      fails(['act', '--break-glass', pid, '--kind', 'restart', '--', 'restarted nginx on web-01'], new RegExp(`no break glass in force on p-\\S+: the owner said no on p-\\S+ \\(${qrn}.*--lifts ${qrn}\\)`));
+      fails(['sensor', 'break-glass', pid, '--because', 'the crash fix, web left alone', '--approved', qng], /isn't the owner's yes to breaking glass|the owner said no on/);
+      // a yes is the owner's pick, never words: the recommendation typed word for word is a no
+      const qbw = ask(['--class', 'break-glass', '--lifts', qrn, '--question', 'You kept web from a restart: may break glass go on?', '--recommendation', 'Yes', '--no-default', 'the owner decides']);
+      assert.equal(get(qbw).lifts, qrn);
+      assert.deepEqual(get(qbw).choices, [{ label: 'Yes' }, { label: 'No' }]);
+      assert.match(get(qbw).context, new RegExp(`Yes lifts your no \\(${qrn}: "no, do not restart web"\\)`));
+      owner(['answer', qbw, 'Yes']);
+      sup(['sensor', 'poll', '--name', 'errs']);
+      fails(['sensor', 'break-glass', pid, '--because', 'the crash fix, web left alone', '--approved', qbw], /isn't the owner's yes to breaking glass|the owner said no on/);
+      fails(['remediate', 'restart-web', '--approved', qrn2], /restart-web|isn't a yes|approves nothing now/);
+      // a Yes on a question naming the no, but asked before it, lifts nothing; nor does one in another class
+      const before = new Date(Date.parse(get(qbw).created_at ?? get(qbw).at) - 3600000).toISOString();
+      for (const [at, cls] of [[before, 'break-glass'], [new Date().toISOString(), 'incident-fix']]) {
+        const qh = handLine('question', 'q', at, { kind: 'owner-decision', class: cls, question: 'Break glass on the crash?', blocks: [pid], recommendation: 'Yes', choices: [{ label: 'Yes' }, { label: 'No' }], yes_by_pick: true, lifts: qbw, no_default: 'the owner decides', stake: 1, urgency: 3 });
+        owner(['answer', qh, '--choice', 'Yes']);
+        sup(['sensor', 'poll', '--name', 'errs']);
+        fails(['sensor', 'break-glass', pid, '--because', 'the crash fix, web left alone'], new RegExp(`--lifts (${qrn}|${qbw})`));
+      }
+      // their pick of Yes on the question naming each no, asked after it, lifts it
+      const qb4 = ask(['--class', 'break-glass', '--lifts', qrn, '--question', 'Web stays as it is: may break glass go on for the fix?', '--recommendation', 'Yes', '--no-default', 'the owner decides', '--new-because', 'they answered in words']);
+      owner(['answer', qb4, '--choice', 'Yes']);
+      sup(['sensor', 'poll', '--name', 'errs']);
+      fails(['sensor', 'break-glass', pid, '--because', 'the crash fix, web on its release', '--approved', qb4], new RegExp(`--lifts ${qbw}`));
+      const qb4w = ask(['--class', 'break-glass', '--lifts', qbw, '--question', 'You answered in words: may break glass go on for the fix?', '--recommendation', 'Yes', '--no-default', 'the owner decides']);
+      owner(['answer', qb4w, '--choice', 'Yes']);
+      sustain();
+      sup(['sensor', 'poll', '--name', 'errs']);
+      sup(['sensor', 'break-glass', pid, '--because', 'the crash fix, web on its release', '--approved', qb4w]);
       assert.match(alert(), inForce);
-      // the step they said no to stays theirs after their yes to break glass: not by hand either, a
-      // hand rollback or a redeploy of the release they kept, nor any other hand remediation
-      const stepNo = /the owner said no to this step \(q-\S+, production-remediation, remediation:rollback-web@release:v1: "no, stay on this release"\)/;
-      fails(['act', '--break-glass', pid, '--kind', 'rollback', ...bk, '--', 'rolled web back to what ran yesterday'], stepNo);
-      fails(['act', '--break-glass', pid, '--kind', 'deploy', '--refs', 'release:v1', ...bk, '--', 'redeployed v1'], stepNo);
-      fails(['act', '--break-glass', pid, '--kind', 'restart', '--', 'restarted web'], stepNo);
-      // a no is kept by its step: their yes to another step (scale web) never lifts their no to the
-      // rollback, by hand or by decide, and the scale they said yes to goes on
-      const qsc = ask(['--class', 'production-remediation', '--blocks', 'remediation:scale-web', pid, '--question', 'Scale web up?', '--recommendation', 'scale it', '--no-default', 'a remediation']);
-      owner(['answer', qsc, 'scale it']);
-      assert.match(alert(), inForce);
-      fails(['act', '--break-glass', pid, '--kind', 'restart', '--', 'restarted web'], stepNo);
-      assert.equal(run(['decide', '--class', 'production-remediation', '--refs', pid, 'remediation:rollback-web', 'release:v1', '--', 'roll web back']).status, 3, 'the rollback they said no to is asked');
+      sup(['act', '--break-glass', pid, '--kind', 'config', '--', 'raised the web pool to 20']);
       const dsc = sup(['decide', '--class', 'production-remediation', '--refs', pid, 'remediation:scale-web', '--', 'scale web']).split('\n')[0];
       sup(['remediate', 'scale-web', '--decision', dsc]);
-      // a no to a question of any other class about the outage, the same
-      const qm = ask(['--class', 'production-migration', '--blocks', pid, '--question', 'Restore the web database from last night?', '--recommendation', 'restore it', '--no-default', 'a database restore']);
-      owner(['answer', qm, 'no, do not touch the database']);
-      assert.doesNotMatch(alert(), inForce);
-      fails(['act', '--break-glass', pid, '--kind', 'db-write', ...bk, '--', 'restored the web database from last night'], /no break glass in force/);
-      const qb5 = ask(['--class', 'break-glass', '--blocks', pid, '--question', 'The database stays: break glass again for the fix?', '--recommendation', 'yes', '--no-default', 'the owner decides', '--new-because', 'they kept the database']);
-      owner(['answer', qb5, 'yes']);
-      sup(['sensor', 'poll', '--name', 'errs']);
-      sup(['sensor', 'break-glass', pid, '--because', 'the crash fix, the health check left alone, the database untouched', '--approved', qb5]);
-      assert.match(alert(), inForce);
-      // a no to releasing the fix ends it too; declared again on their yes, the release stays theirs, by hand as well
-      const qr4 = ask(['--class', 'release-production', '--ticket', 'web-01-fix-crash', '--question', 'Release the crash fix once more?', '--recommendation', 'release it', '--no-default', 'the owner decides releases', '--new-because', 'after the restore question']);
-      owner(['answer', qr4, 'no, hold the release']);
-      assert.doesNotMatch(alert(), inForce);
-      const qb6 = ask(['--class', 'break-glass', '--blocks', pid, '--question', 'The release waits: break glass again for the rest?', '--recommendation', 'yes', '--no-default', 'the owner decides', '--new-because', 'they held the release']);
-      owner(['answer', qb6, 'yes']);
-      sup(['sensor', 'poll', '--name', 'errs']);
-      const g6 = sup(['sensor', 'break-glass', pid, '--because', 'the crash fix, the health check left alone, the database untouched, the release held', '--approved', qb6]).split(':')[0];
-      assert.match(alert(), inForce);
-      fails(['act', '--break-glass', pid, '--kind', 'deploy', '--refs', 'web-01-fix-crash', '--to', g(['rev-parse', 'origin/main'], old), ...bk, '--', 'deployed the fix'], /the owner said no to this step \(q-\S+, release-production: "no, hold the release"\)/);
-      // and every deploy, release and rollback on the chain, whatever it names, and every other call under it
-      fails(['act', '--break-glass', pid, '--kind', 'deploy', '--refs', 'release:v1', ...bk, '--', 'redeployed v1'], /the owner said no to this step \(q-\S+, release-production: "no, hold the release"\)/);
-      fails(['act', '--break-glass', pid, '--kind', 'config', '--', 'raised the web pool to 40'], /the owner said no to this step \(q-\S+, release-production: "no, hold the release"\)/);
-      assert.equal(run(['decide', '--class', 'production-remediation', '--refs', pid, 'remediation:restart-web', '--', 'restart web']).status, 3, 'a no to the release holds every decision on the chain');
-      // a decision line written by hand in a class whose no stands: it carries nothing out
-      const handFix = handLine('decision', 'd', new Date().toISOString(), { class: 'incident-fix', what: 'fix the crash', refs: [pid, 'web-01-fix-crash'], reversible: true, rung: 1, ceiling: 3, authority: 'break-glass', break_glass: g6 });
-      fails(['act', '--decision', handFix, '--', 'started the fix'], /records authority it doesn't have .*the owner had said no to this step \(q-\S+, release-production: "no, hold the release"\)/);
       // a third fix, on the owner's answer (its decision rests on their yes, not on break glass)
-      const qThird = ask(['--class', 'incident-fix', '--blocks', pid, '--question', 'Fix the crash a third way too?', '--recommendation', 'fix it', '--no-default', 'the owner decides', '--new-because', 'a third way']);
-      owner(['answer', qThird, 'fix it']);
+      const qThird = ask(['--class', 'incident-fix', '--blocks', pid, '--question', 'Fix the crash a third way too?', '--recommendation', 'Yes', '--no-default', 'the owner decides', '--new-because', 'a third way']);
+      owner(['answer', qThird, '--choice', 'Yes']);
       const fx = sup(['decide', '--class', 'incident-fix', '--approved', qThird, '--refs', pid, 'web-05-fix-third', '--', 'fix the crash a third way']).split('\n')[0];
       // their no to releasing a fix that names only its ticket ends break glass, and correcting the
       // fix's decision never brings it back: only their yes to breaking glass does
-      const qn = ask(['--class', 'release-production', '--ticket', 'web-05-fix-third', '--question', 'Release the third fix?', '--recommendation', 'release it', '--no-default', 'the owner decides releases']);
+      const qn = ask(['--class', 'release-production', '--ticket', 'web-05-fix-third', '--question', 'Release the third fix?', '--recommendation', 'Yes', '--no-default', 'the owner decides releases']);
       owner(['answer', qn, 'no, not that one']);
       assert.doesNotMatch(alert(), inForce);
       sup(['correct', fx, '--retro', '--reason', 'the wrong fix']);
       assert.doesNotMatch(alert(), inForce);
       fails(['act', '--break-glass', pid, '--kind', 'health-check', '--', 'paused the check again'], /no break glass in force/);
-      const qb7 = ask(['--class', 'break-glass', '--blocks', pid, '--question', 'The third fix waits: break glass again for the rest?', '--recommendation', 'yes', '--no-default', 'the owner decides', '--new-because', 'they held the third fix']);
-      owner(['answer', qb7, 'yes']);
+      const qb7 = ask(['--class', 'break-glass', '--lifts', qn, '--question', 'The third fix waits: break glass again for the rest?', '--recommendation', 'Yes', '--no-default', 'the owner decides']);
+      owner(['answer', qb7, '--choice', 'Yes']);
       sustain();
       sup(['sensor', 'poll', '--name', 'errs']);
       sup(['sensor', 'break-glass', pid, '--because', 'the crash fix, the third fix held', '--approved', qb7]);
@@ -740,9 +737,9 @@ console.log(JSON.stringify({ cursor: 'x' }));
       assert.doesNotMatch(alert(), /Break glass: the supervisor is fixing/);
       fails(['sensor', 'break-glass', pid, '--because', 'something else'], /is resolved: no outage/);
       sup(['sensor', 'poll', '--name', 'errs']);
-      // one for each declaration that ended with the outage open (its bound, the owner's no eight times), and the close
+      // one for each declaration that ended with the outage open (its bound, the owner's no four times), and the close
       const reports = lines().filter((l) => l.type === 'observation' && l.kind === 'break-glass-report');
-      assert.equal(reports.length, 10);
+      assert.equal(reports.length, 6);
       const [first] = reports;
       const r = reports.at(-1);
       assert.ok(first.refs.includes(glass) && first.refs.includes(pid));
@@ -756,13 +753,13 @@ console.log(JSON.stringify({ cursor: 'x' }));
       assert.match(r.detail, /web crashing in a loop \(p-\S+\) closed\. Break glass a-\S+ at .*the crash fix, the third fix held/);
       assert.ok(!r.refs.includes(glass), 'each declaration is reported once');
       sup(['sensor', 'break-glass']);
-      assert.equal(lines().filter((l) => l.kind === 'break-glass-report').length, 10, 'once');
+      assert.equal(lines().filter((l) => l.kind === 'break-glass-report').length, 6, 'once');
       // the hub's alert points the owner to it
       assert.match(alert(), new RegExp(`Break glass ended on ${pid}: read what the supervisor did without asking`));
       // resolved, and opened again on its error: the same outage, however long ago it began (nine
       // days here), and the owner's no on it holds
       backdate(pid, 9 * 86400000, (o) => o.op === 'new');
-      const qz = sup(['ask', '--blocks', pid, '--question', 'The crash is fixed: shall the fleet keep watching web?', '--recommendation', 'keep watching', '--no-default', 'the owner decides', '--stake', '1', '--urgency', '3']).split('\n')[0];
+      const qz = sup(['ask', '--blocks', pid, '--question', 'The crash is fixed: shall the fleet keep watching web?', '--recommendation', 'Yes', '--no-default', 'the owner decides', '--stake', '1', '--urgency', '3']).split('\n')[0];
       owner(['answer', qz, 'no, leave web to me']);
       const p2 = sup(['sensor', 'incident', 'F1', '--title', 'web crashing again']).split(':')[0];
       sustain();
@@ -807,8 +804,8 @@ console.log(JSON.stringify({ cursor: 'x' }));
       assert.doesNotMatch(alert(), /Break glass: the supervisor is fixing/, 'the declaration lapsed with it');
       fails(['act', '--break-glass', 'sensor:web', '--kind', 'restart', '--', 'restarted'], /no break glass in force/);
       assert.equal(run(['sensor', 'break-glass', 'sensor:web', '--because', 'web is still down']).status, 3, 'the next declaration asks the owner');
-      const q = sup(['ask', '--class', 'break-glass', '--blocks', down, '--question', 'Web is down. Break glass and fix it?', '--recommendation', 'yes', '--no-default', 'only the owner raises it again', '--stake', '1', '--urgency', '3']).split('\n')[0];
-      owner(['answer', q, 'yes', '--autonomy', '3']);
+      const q = sup(['ask', '--class', 'break-glass', '--blocks', down, '--question', 'Web is down. Break glass and fix it?', '--recommendation', 'Yes', '--no-default', 'only the owner raises it again', '--stake', '1', '--urgency', '3']).split('\n')[0];
+      owner(['answer', q, '--choice', 'Yes', '--autonomy', '3']);
       sup(['sensor', 'break-glass', 'sensor:web', '--because', 'web is still down, after the owner raised it again']);
       fails(['remediate', 'restart-web', '--decision', before], /no longer in force .*declared again since.*is in force now: decide again under it/);
       // many calls: the report keeps every one, in its file past what the observation holds
@@ -838,32 +835,32 @@ console.log(JSON.stringify({ cursor: 'x' }));
       const ask = (args) => sup(['ask', ...args, '--stake', '1', '--urgency', '3']).split('\n')[0];
       const down = sensorLine('down', 'jobs');
       // at rung 3 breaking glass is the supervisor's own call, asked only in the owner's own words
-      assert.match(run(['ask', '--class', 'break-glass', '--blocks', down, '--question', 'Jobs is down. Break glass and fix it?', '--recommendation', 'yes', '--no-default', 'the owner decides', '--stake', '1', '--urgency', '3']).err, /break-glass is on rung 3 .*so this is yours to decide/);
-      const q = ask(['--class', 'break-glass', '--blocks', down, '--owner-said', 'ask me before you break glass on jobs', '--question', 'Jobs is down. Break glass and fix it?', '--recommendation', 'yes', '--no-default', 'the owner decides']);
+      assert.match(run(['ask', '--class', 'break-glass', '--blocks', down, '--question', 'Jobs is down. Break glass and fix it?', '--recommendation', 'Yes', '--no-default', 'the owner decides', '--stake', '1', '--urgency', '3']).err, /break-glass is on rung 3 .*so this is yours to decide/);
+      const q = ask(['--class', 'break-glass', '--blocks', down, '--owner-said', 'ask me before you break glass on jobs', '--question', 'Jobs is down. Break glass and fix it?', '--recommendation', 'Yes', '--no-default', 'the owner decides']);
       owner(['answer', q, 'no, do not break glass, wait for me']);
       fails(['sensor', 'break-glass', 'sensor:jobs', '--because', 'jobs is down'], /the owner said no on o-\S+ \(q-\S+, break-glass: "no, do not break glass/);
       fails(['sensor', 'break-glass', 'sensor:jobs', '--because', 'jobs is down', '--approved', q], /the owner said no on|isn't the owner's yes/);
-      const q2 = ask(['--class', 'break-glass', '--blocks', down, '--question', 'Jobs is still down an hour on: break glass now?', '--recommendation', 'yes', '--no-default', 'the owner decides', '--new-because', 'an hour on, still down']);
-      owner(['answer', q2, 'yes']);
+      const q2 = ask(['--class', 'break-glass', '--lifts', q, '--question', 'Jobs is still down an hour on: break glass now?', '--recommendation', 'Yes', '--no-default', 'the owner decides', '--new-because', 'an hour on, still down']);
+      owner(['answer', q2, '--choice', 'Yes']);
       sup(['sensor', 'break-glass', 'sensor:jobs', '--because', 'jobs is down: restart the workers']);
       // the owner's no to a remediation naming no outage, given before this one began (two days ago, held
       // 50 hours): remediate holds it for its valid_minutes, and so does the hand path, all but a read
-      const qr = ask(['--class', 'production-remediation', '--blocks', 'remediation:restart-jobs', '--question', 'Restart the job workers?', '--recommendation', 'restart them', '--no-default', 'a remediation']);
+      const qr = ask(['--class', 'production-remediation', '--blocks', 'remediation:restart-jobs', '--question', 'Restart the job workers?', '--recommendation', 'Yes', '--no-default', 'a remediation']);
       owner(['answer', qr, 'no, not now']);
       backdate(qr, 40 * 3600000);
       fails(['act', '--break-glass', 'sensor:jobs', '--kind', 'restart', '--', 'restarted the job workers'], new RegExp(`the owner said no to restart-jobs \\(${qr}: "no, not now"\\): it stays held for 3000 min.*Under break glass no hand act goes on while it stands`));
-      const qr2 = ask(['--class', 'production-remediation', '--blocks', 'remediation:restart-jobs', '--owner-said', 'restart the workers if you need to', '--question', 'Restart the job workers after all?', '--recommendation', 'restart them', '--no-default', 'a remediation']);
-      owner(['answer', qr2, 'restart them']);
+      const qr2 = ask(['--class', 'production-remediation', '--blocks', 'remediation:restart-jobs', '--owner-said', 'restart the workers if you need to', '--question', 'Restart the job workers after all?', '--recommendation', 'Yes', '--no-default', 'a remediation']);
+      owner(['answer', qr2, '--choice', 'Yes']);
       sup(['act', '--break-glass', 'sensor:jobs', '--kind', 'restart', '--', 'restarted the job workers']);
       // the owner lowers the class: break glass ends there, not 6 hours on
-      const q3 = ask(['--class', 'break-glass', '--owner-said', 'should break glass ask me first', '--question', 'Should break glass ask you first from now on?', '--recommendation', 'ask me first', '--no-default', 'the owner decides']);
-      owner(['answer', q3, 'ask me first', '--autonomy', '1']);
+      const q3 = ask(['--class', 'break-glass', '--owner-said', 'should break glass ask me first', '--question', 'Should break glass go on without asking you first?', '--recommendation', 'Yes', '--no-default', 'the owner decides']);
+      owner(['answer', q3, 'no, ask me first', '--autonomy', '1']);
       assert.equal(trustRow().rung, 1);
       assert.doesNotMatch(alert(), /Break glass: the supervisor is fixing/);
       fails(['act', '--break-glass', 'sensor:jobs', '--kind', 'restart', '--', 'restarted again'], /no break glass in force/);
       assert.equal(run(['decide', '--class', 'production-remediation', '--refs', down, 'remediation:restart-web', '--', 'restart']).status, 3);
-      const q4 = ask(['--class', 'break-glass', '--question', 'Raise break glass back to acting on its own in an outage?', '--recommendation', 'yes', '--no-default', 'the owner decides']);
-      owner(['answer', q4, 'yes', '--autonomy', '3']);
+      const q4 = ask(['--class', 'break-glass', '--lifts', q3, '--question', 'Raise break glass back to acting on its own in an outage?', '--recommendation', 'Yes', '--no-default', 'the owner decides']);
+      owner(['answer', q4, '--choice', 'Yes', '--autonomy', '3']);
       sensorLine('up', 'jobs');
       // a down the sensor no longer reads (last polled long ago) is no evidence: poll it first
       const down2 = sensorLine('down', 'jobs', new Date(Date.now() - 3 * 86400000).toISOString());
@@ -878,21 +875,16 @@ console.log(JSON.stringify({ cursor: 'x' }));
       sup(['act', '--break-glass', 'sensor:jobs', '--kind', 'config', '--', 'raised it again']);
       // a remediation they said no to on a down stays theirs after their yes to break glass, with no
       // time limit (restart-web's hold is 60 minutes; two hours on it is still theirs)
-      const qrr = ask(['--class', 'production-remediation', '--blocks', 'remediation:restart-web', down2, '--question', 'Restart web for the jobs?', '--recommendation', 'restart it', '--no-default', 'a remediation']);
+      const qrr = ask(['--class', 'production-remediation', '--blocks', 'remediation:restart-web', down2, '--question', 'Restart web for the jobs?', '--recommendation', 'Yes', '--no-default', 'a remediation']);
       owner(['answer', qrr, 'no, leave web']);
       fails(['act', '--break-glass', 'sensor:jobs', '--kind', 'config', '--', 'raised it a fourth time'], /no break glass in force/);
-      const qbj = ask(['--class', 'break-glass', '--blocks', down2, '--question', 'Web stays: break glass again for the jobs?', '--recommendation', 'yes', '--no-default', 'the owner decides', '--new-because', 'they kept web']);
-      owner(['answer', qbj, 'yes']);
+      const qbj = ask(['--class', 'break-glass', '--lifts', qrr, '--question', 'Web stays: break glass again for the jobs?', '--recommendation', 'Yes', '--no-default', 'the owner decides', '--new-because', 'they kept web']);
+      owner(['answer', qbj, '--choice', 'Yes']);
       sup(['sensor', 'break-glass', 'sensor:jobs', '--because', 'jobs is down, web left alone', '--approved', qbj]);
-      const webNo = /the owner said no to this step \(q-\S+, production-remediation, remediation:restart-web: "no, leave web"\)/;
-      fails(['act', '--break-glass', 'sensor:jobs', '--kind', 'restart', '--', 'restarted web by hand'], webNo);
-      pollState('jobs', new Date(Date.now() + 2 * 3600000).toISOString());
-      const twoHours = spawnSync(process.execPath, [path.join(old, 'docs/devteam/scripts/devteam.mjs'), 'act', '--break-glass', 'sensor:jobs', '--kind', 'restart', '--', 'restarted web by hand'], { cwd: old, encoding: 'utf8', env: { ...F.env(SUP), NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent('const now = Date.now; Date.now = () => now() + 2 * 3600000;')}` } });
-      assert.notEqual(twoHours.status, 0, twoHours.stdout);
-      assert.match(twoHours.stderr, webNo);
-      pollState('jobs');
+      // the no it named is lifted: hand work goes on
+      sup(['act', '--break-glass', 'sensor:jobs', '--kind', 'restart', '--', 'restarted web by hand']);
       // a question of no class that blocks the down: the owner's no to it ends break glass too
-      const qc = ask(['--blocks', down2, '--question', 'Raise the job timeout a third time?', '--recommendation', 'raise it', '--no-default', 'the owner decides']);
+      const qc = ask(['--blocks', down2, '--question', 'Raise the job timeout a third time?', '--recommendation', 'Yes', '--no-default', 'the owner decides']);
       owner(['answer', qc, 'no, leave it']);
       fails(['act', '--break-glass', 'sensor:jobs', '--kind', 'config', '--', 'raised it a third time'], /no break glass in force/);
       fails(['sensor', 'break-glass', 'sensor:jobs', '--because', 'jobs is still down after the timeout'], new RegExp(`the owner said no on o-\\S+ \\(${qc}, no class: "no, leave it"`));
@@ -939,14 +931,14 @@ console.log(JSON.stringify({ cursor: 'x' }));
       const fifth = handLine('act', 'a', new Date().toISOString(), { class: 'break-glass', what: 'broke glass', refs: [down], because: 'api down, a fifth by hand', until: new Date(Date.now() + 3600000).toISOString(), rung: 3, reversible: true });
       fails(['act', '--break-glass', 'sensor:api', '--kind', 'restart', '--', 'restarted api'], /no break glass in force/);
       assert.match(`${run(['log-check'], {}).out}`, new RegExp(`${fifth} declares break glass .*past 4 declarations in its outage without the owner's yes`));
-      const q = sup(['ask', '--class', 'break-glass', '--blocks', down, '--question', 'Api keeps going down: break glass for another day?', '--recommendation', 'yes', '--no-default', 'the owner decides', '--stake', '1', '--urgency', '3']).split('\n')[0];
+      const q = sup(['ask', '--class', 'break-glass', '--blocks', down, '--question', 'Api keeps going down: break glass for another day?', '--recommendation', 'Yes', '--no-default', 'the owner decides', '--stake', '1', '--urgency', '3']).split('\n')[0];
       owner(['answer', q, 'no']);
       // the sensor coming up and going down again is the same outage: for the count, and for the owner's no
       sensorLine('up', 'api');
       const down2 = sensorLine('down', 'api');
       fails(['sensor', 'break-glass', 'sensor:api', '--because', 'api went down again'], /the owner said no on o-\S+ \(q-\S+, break-glass: "no"\)/);
-      const q2 = sup(['ask', '--class', 'break-glass', '--blocks', down2, '--question', 'Api is down again an hour on: break glass for another day now?', '--recommendation', 'yes', '--no-default', 'the owner decides', '--new-because', 'down again', '--stake', '1', '--urgency', '3']).split('\n')[0];
-      owner(['answer', q2, 'yes']);
+      const q2 = sup(['ask', '--class', 'break-glass', '--lifts', q, '--question', 'Api is down again an hour on: break glass for another day now?', '--recommendation', 'Yes', '--no-default', 'the owner decides', '--new-because', 'down again', '--stake', '1', '--urgency', '3']).split('\n')[0];
+      owner(['answer', q2, '--choice', 'Yes']);
       apiYes = q2;
       const r2 = run(['sensor', 'break-glass', 'sensor:api', '--because', 'api went down again']);
       assert.equal(r2.status, 3, r2.err);
@@ -962,7 +954,7 @@ console.log(JSON.stringify({ cursor: 'x' }));
       assert.equal(get(g6).until, get(g5).until);
       sup(['act', '--break-glass', 'sensor:api', '--kind', 'restart', '--', 'restarted api']);
       // the owner's no to a remediation about no outage in particular ends break glass, over the flaps too
-      const qs = sup(['ask', '--class', 'production-remediation', '--blocks', 'remediation:scale-web', '--question', 'Scale web up for the api?', '--recommendation', 'scale it', '--no-default', 'a remediation', '--new-because', 'api keeps flapping', '--stake', '1', '--urgency', '3']).split('\n')[0];
+      const qs = sup(['ask', '--class', 'production-remediation', '--blocks', 'remediation:scale-web', '--question', 'Scale web up for the api?', '--recommendation', 'Yes', '--no-default', 'a remediation', '--new-because', 'api keeps flapping', '--stake', '1', '--urgency', '3']).split('\n')[0];
       owner(['answer', qs, "no, don't scale"]);
       fails(['act', '--break-glass', 'sensor:api', '--kind', 'restart', '--', 'restarted api again'], /no break glass in force/);
       sensorLine('up', 'api');
@@ -1004,17 +996,17 @@ console.log(JSON.stringify({ cursor: 'x' }));
       const dweb = sensorLine('down', 'web');
       sup(['sensor', 'break-glass', 'sensor:web', '--because', 'web is down']);
       assert.match(alert(), /Break glass: the supervisor is fixing/);
-      const qg = sup(['ask', '--class', 'break-glass', '--owner-said', 'ask me before you break glass tonight', '--question', 'Break glass on outages tonight without asking you?', '--recommendation', 'yes', '--no-default', 'the owner decides', '--stake', '1', '--urgency', '3']).split('\n')[0];
+      const qg = sup(['ask', '--class', 'break-glass', '--owner-said', 'ask me before you break glass tonight', '--question', 'Break glass on outages tonight without asking you?', '--recommendation', 'Yes', '--no-default', 'the owner decides', '--stake', '1', '--urgency', '3']).split('\n')[0];
       owner(['answer', qg, 'no']);
       assert.doesNotMatch(alert(), /Break glass: the supervisor is fixing/);
       fails(['act', '--break-glass', 'sensor:web', '--kind', 'config', '--', 'raised it again'], /no break glass in force/);
-      fails(['sensor', 'break-glass', 'sensor:web', '--because', 'web is still down'], new RegExp(`the owner said no on ${dweb} \\(${qg}, break-glass: "no"\\)`));
+      fails(['sensor', 'break-glass', 'sensor:web', '--because', 'web is still down'], new RegExp(`the owner said no on ${dweb} \\(${qg}, break-glass: "no"\\).*\\(ask --class break-glass --lifts ${qg}\\)`));
       // and their yes to breaking glass on one outage doesn't lift their no naming none
-      const qgw = sup(['ask', '--class', 'break-glass', '--blocks', dweb, '--question', 'Web is down: break glass on it anyway?', '--recommendation', 'yes', '--no-default', 'the owner decides', '--stake', '1', '--urgency', '3', '--new-because', 'web is still down']).split('\n')[0];
-      owner(['answer', qgw, 'yes']);
+      const qgw = sup(['ask', '--class', 'break-glass', '--blocks', dweb, '--question', 'Web is down: break glass on it anyway?', '--recommendation', 'Yes', '--no-default', 'the owner decides', '--stake', '1', '--urgency', '3', '--new-because', 'web is still down']).split('\n')[0];
+      owner(['answer', qgw, '--choice', 'Yes']);
       fails(['sensor', 'break-glass', 'sensor:web', '--because', 'web is still down, on their yes for web', '--approved', qgw], /the owner (had )?said no/);
-      const qg2 = sup(['ask', '--class', 'break-glass', '--owner-said', 'you can break glass on your own again', '--question', 'Break glass on outages on your own again?', '--recommendation', 'yes', '--no-default', 'the owner decides', '--stake', '1', '--urgency', '3']).split('\n')[0];
-      owner(['answer', qg2, 'yes']);
+      const qg2 = sup(['ask', '--class', 'break-glass', '--lifts', qg, '--question', 'Break glass on outages on your own again?', '--recommendation', 'Yes', '--no-default', 'the owner decides', '--stake', '1', '--urgency', '3']).split('\n')[0];
+      owner(['answer', qg2, '--choice', 'Yes']);
       sensorLine('up', 'web');
       const down = sensorLine('down', 'cdn');
       const decl = (fields) => { let at = new Date().toISOString(); while (at <= lastAt) at = new Date().toISOString(); lastAt = at; return handLine('act', 'a', at, { class: 'break-glass', what: 'broke glass', refs: [down], reversible: true, rung: 3, ...fields }); };
@@ -1035,7 +1027,7 @@ console.log(JSON.stringify({ cursor: 'x' }));
       assert.match(named, new RegExp(`${nod} declares break glass .*q-20990101-000000000-supervisor isn't the owner's yes`));
       assert.match(named, new RegExp(`${orphan} declares break glass .*it continues a-20990101-000000000-supervisor, which is no counted declaration`));
       // one written over the owner's no
-      const q = sup(['ask', '--blocks', down, '--question', 'Cdn is down: shall the fleet touch it?', '--recommendation', 'yes', '--no-default', 'the owner decides', '--stake', '1', '--urgency', '3']).split('\n')[0];
+      const q = sup(['ask', '--blocks', down, '--question', 'Cdn is down: shall the fleet touch it?', '--recommendation', 'Yes', '--no-default', 'the owner decides', '--stake', '1', '--urgency', '3']).split('\n')[0];
       owner(['answer', q, 'no, wait for me']);
       const over = decl({ because: 'cdn is down, declared anyway', until: new Date(Date.now() + 3600000).toISOString() });
       fails(['act', '--break-glass', 'sensor:cdn', '--kind', 'config', '--', 'x'], /no break glass in force/);
@@ -1047,15 +1039,65 @@ console.log(JSON.stringify({ cursor: 'x' }));
       assert.match(check(), new RegExp(`${tie} declares break glass .*the owner had said no \\(${q}, no class\\)`));
       // each no is lifted where it was given: their yes to breaking glass naming no outage never lifts
       // their no about this one; their yes to breaking glass on it does
-      const qgy = sup(['ask', '--class', 'break-glass', '--owner-said', 'break glass whenever you need to', '--question', 'Break glass on any outage without asking you?', '--recommendation', 'yes', '--no-default', 'the owner decides', '--stake', '1', '--urgency', '3']).split('\n')[0];
-      owner(['answer', qgy, 'yes']);
+      const qgy = sup(['ask', '--class', 'break-glass', '--owner-said', 'break glass whenever you need to', '--question', 'Break glass on any outage without asking you?', '--recommendation', 'Yes', '--no-default', 'the owner decides', '--stake', '1', '--urgency', '3']).split('\n')[0];
+      owner(['answer', qgy, '--choice', 'Yes']);
       fails(['sensor', 'break-glass', 'sensor:cdn', '--because', 'cdn is down, on the general yes', '--approved', qgy], /the owner (had )?said no/);
-      const qcy = sup(['ask', '--class', 'break-glass', '--blocks', down, '--question', 'Cdn is still down: break glass on it?', '--recommendation', 'yes', '--no-default', 'the owner decides', '--stake', '1', '--urgency', '3', '--new-because', 'still down']).split('\n')[0];
-      owner(['answer', qcy, 'yes']);
+      const qcy = sup(['ask', '--class', 'break-glass', '--lifts', q, '--question', 'Cdn is still down: break glass on it?', '--recommendation', 'Yes', '--no-default', 'the owner decides', '--stake', '1', '--urgency', '3', '--new-because', 'still down']).split('\n')[0];
+      owner(['answer', qcy, '--choice', 'Yes']);
       sup(['sensor', 'break-glass', 'sensor:cdn', '--because', 'cdn is down, on their yes for it', '--approved', qcy]);
-      // their no in no class naming no step ("shall the fleet touch it?") stays theirs: nothing goes on under it
-      fails(['act', '--break-glass', 'sensor:cdn', '--kind', 'config', '--', 'raised the cdn cache size'], new RegExp(`the owner said no to this step \\(${q}, no class: "no, wait for me"\\): a hand config may be that step`));
       sensorLine('up', 'cdn');
+    });
+
+    await t.test('a sensor renamed at its URL, or renamed and moved while the owner\'s no stands, keeps the chain and the no; a no while break glass is on holds every open chain', () => {
+      const ask = (args) => sup(['ask', ...args, '--stake', '1', '--urgency', '3']).split('\n')[0];
+      const sha = (u) => crypto.createHash('sha256').update(u).digest('hex').slice(0, 16);
+      const shopUrl = { url_sha: sha('http://127.0.0.1:9/shop') };
+      const d1 = sensorLine('down', 'shop', undefined, false, shopUrl);
+      sup(['sensor', 'break-glass', 'sensor:shop', '--because', 'shop is down']);
+      const q = ask(['--blocks', d1, '--question', 'Shop is down: may the fleet touch it?', '--recommendation', 'Yes', '--no-default', 'the owner decides']);
+      owner(['answer', q, 'no, hands off, I am on it']);
+      const noQ = new RegExp(`\\(${q}, no class: "no, hands off, I am on it"\\).*--lifts ${q}`);
+      // up for a moment, renamed shop2 at the same URL, down again: the same chain (B's F2)
+      sensorLine('up', 'shop', undefined, false, shopUrl);
+      sensorLine('up', 'shop2', undefined, false, shopUrl);
+      sensorLine('down', 'shop2', undefined, false, shopUrl);
+      fails(['sensor', 'break-glass', 'sensor:shop2', '--because', 'shop2 is down'], noQ);
+      fails(['act', '--break-glass', 'sensor:shop2', '--kind', 'restart', '--', 'restarted shop'], /no break glass in force/);
+      // renamed and moved while their no stands (shop and shop2 gone from the settings): a sensor
+      // first seen after it carries it
+      sensorLine('up', 'shop2', undefined, false, shopUrl);
+      const sfs = path.join(old, 'docs/devteam/project/settings.md');
+      const txs = fs.readFileSync(sfs, 'utf8');
+      const ms = txs.match(/```json devteam\s*\n([\s\S]*?)\n```/);
+      const js = JSON.parse(ms[1]);
+      delete js.sensors.shop;
+      delete js.sensors.shop2;
+      fs.writeFileSync(sfs, txs.replace(ms[1], () => JSON.stringify(js, null, 2)));
+      g(['commit', '-qam', 'shop is shop3 now'], old);
+      g(['push', '-q', 'origin', 'main'], old);
+      sensorLine('down', 'shop3', undefined, false, { url_sha: sha('http://127.0.0.1:9/shop3') });
+      fails(['sensor', 'break-glass', 'sensor:shop3', '--because', 'shop3 is down'], noQ);
+      // their pick of Yes on the question naming the no lifts it, on every name
+      const ql = ask(['--class', 'break-glass', '--lifts', q, '--question', 'Shop is still down: may break glass go on?', '--recommendation', 'Yes', '--no-default', 'the owner decides']);
+      owner(['answer', ql, '--choice', 'Yes']);
+      sup(['sensor', 'break-glass', 'sensor:shop3', '--because', 'shop3 is down', '--approved', ql]);
+      // a sensor seen before their no, at another URL, is another chain: untouched by it
+      sensorLine('down', 'kiosk', undefined, false, { url_sha: sha('http://127.0.0.1:9/kiosk') });
+      sup(['sensor', 'break-glass', 'sensor:kiosk', '--because', 'kiosk is down']);
+      assert.match(alert(), /Break glass: the supervisor is fixing/);
+      // a question asked while break glass is in force is a plain Yes or No, whatever it names, and
+      // the owner's no to it holds every chain open then
+      fails(['ask', '--question', 'Which font for the landing page?', '--recommendation', 'Inter', '--no-default', 'x', '--stake', '1', '--urgency', '3'], /a question about an outage is a plain Yes or No/);
+      const qu = ask(['--question', 'Keep the fleet on the landing page tonight?', '--recommendation', 'Yes', '--no-default', 'the owner decides']);
+      assert.equal(get(qu).in_glass, true);
+      assert.deepEqual(get(qu).choices, [{ label: 'Yes' }, { label: 'No' }]);
+      owner(['answer', qu, 'not tonight']);
+      for (const n of ['shop3', 'kiosk']) fails(['act', '--break-glass', `sensor:${n}`, '--kind', 'restart', '--', `restarted ${n}`], new RegExp(`no break glass in force on \\S+: the owner said no on o-\\S+ \\(${qu}, no class: "not tonight"\\).*--lifts ${qu}`));
+      const qul = ask(['--class', 'break-glass', '--lifts', qu, '--question', 'You kept the fleet off the landing page: may break glass go on?', '--recommendation', 'Yes', '--no-default', 'the owner decides']);
+      assert.deepEqual(get(qul).blocks, [], 'it names no outage, as the no did');
+      owner(['answer', qul, '--choice', 'Yes']);
+      sup(['sensor', 'break-glass', 'sensor:kiosk', '--because', 'kiosk is still down', '--approved', qul]);
+      for (const n of ['shop3', 'kiosk']) sensorLine('up', n);
     });
 
     await t.test('correcting a release under break glass: the decision is corrected, and break glass drops', () => {
@@ -1067,8 +1109,8 @@ console.log(JSON.stringify({ cursor: 'x' }));
       fails(['correct', rel, '--reason', 'that release was wrong'], new RegExp(`carried out ${d1}\\. If the decision was wrong: correct ${d1}`), {});
       // the owner's yes to break glass on mail, given before the correction and not used yet
       const down = sensorLine('down', 'mail');
-      const qy = sup(['ask', '--class', 'break-glass', '--blocks', down, '--owner-said', 'ask me before you break glass on mail', '--question', 'Mail is down. Break glass and fix it?', '--recommendation', 'yes', '--no-default', 'the owner decides', '--stake', '1', '--urgency', '3']).split('\n')[0];
-      owner(['answer', qy, 'yes']);
+      const qy = sup(['ask', '--class', 'break-glass', '--blocks', down, '--owner-said', 'ask me before you break glass on mail', '--question', 'Mail is down. Break glass and fix it?', '--recommendation', 'Yes', '--no-default', 'the owner decides', '--stake', '1', '--urgency', '3']).split('\n')[0];
+      owner(['answer', qy, '--choice', 'Yes']);
       owner(['correct', d1, '--reason', 'that release was wrong']);
       assert.equal(trustRow().rung, 1);
       // a yes from before the correction approves nothing after it

@@ -940,6 +940,10 @@
             "minimum": -2,
             "maximum": 2
           },
+          "url_sha": {
+            "description": "An http sensor's down or up: the hash of the URL it polled, so a sensor renamed at the same URL continues its outage chain.",
+            "type": "string"
+          },
           "source_key": {
             "description": "Groups repeats of the same signal together.",
             "type": "string"
@@ -1770,10 +1774,9 @@
             "type": "array",
             "description": "The remediation entries a governance-edit question would approve (name, script, sha, entry_hash; ask --remediations). merge lands a change only if it is one of these, exactly."
           },
-          "step": {
-            "enum": ["restart", "scale", "rollback", "health-check", "config", "env", "deploy", "db-write", "other"],
-            "description": "The kind of hand act a question in no class asks about (ask --step), so break glass keeps the owner's no to it: their no holds that kind of act --break-glass on the outage's chain until their yes to a question naming the same step."
-          },
+          "lifts": { "type": "string", "description": "a break-glass question naming the owner's no it lifts: only their pick of Yes on it lifts that no" },
+          "in_glass": { "const": true, "description": "asked while break glass was in force: the owner's no to it holds every chain open then" },
+          "yes_by_pick": { "const": true, "description": "a question about an outage: only the owner's pick of the Yes choice is a yes" },
           "new_because": {
             "type": "string",
             "description": "What materially changed since the owner answered the same decision, when a question asks it again (ask --new-because). The owner reads it first: \"Asked again because: …\"."
