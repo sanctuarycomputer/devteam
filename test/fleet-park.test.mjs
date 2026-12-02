@@ -291,3 +291,35 @@ test('a preview is gone with the worktree, stopped but kept on park, listed in t
     assert.ok(!windows().some((n) => n?.startsWith('dev~')));
   } finally { F.done(); }
 });
+
+// Review 15 F1: a park move over a goal the supervisor drained by hand (a hold of its own, which a move
+// never takes) reads as the park move it is, from the op's own mode: hello, fleet status and the claim
+// say parked, and the new machine is told fleet unpark, which ends the move and leaves the drain.
+test('a park move over a goal drained by hand reads parked, and the new machine unparks it', () => {
+  const F = fleetFixture('selfheld');
+  const { org, old, neu, run, ok, g, base } = F;
+  const SUP = { DEVTEAM_ROLE: 'supervisor' };
+  try {
+    ok(old, ['prompt', 'supervisor'], SUP);
+    const A = ok(old, ['goal', 'add', '--title', 'Alpha', '--owner']).split('\n')[0].trim();
+    const B = ok(old, ['goal', 'add', '--title', 'Beta', '--owner']).split('\n')[0].trim();
+    const until = new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10);
+    ok(old, ['goal', 'hold', B, 'drain', '--reason', 'waits', '--for', 'external:the vendor', '--until', until], SUP);
+    const said = ok(old, ['fleet', 'park', '--move'], SUP);
+    assert.match(said, new RegExp(`set to park, Upkeep included \\(a move holds it\\); left as they were, holding themselves: 1 goal\\(s\\) drained by hand \\(${B}\\)`), said);
+    assert.equal(json(ok(old, ['hello', '--json'])).fleet.mode, 'park', 'the op\'s own mode, not the hand drain');
+    assert.equal(json(ok(old, ['fleet', 'status', '--json', '--no-fetch'], SUP)).fleet?.mode, 'park');
+    assert.doesNotMatch(ok(old, ['prompt', 'supervisor'], SUP), /every goal is draining/);
+    F.land();
+    // the new machine
+    g(['clone', '-q', org, neu], base);
+    for (const [k, v] of [['user.email', 't@t'], ['user.name', 't']]) g(['config', k, v], neu);
+    assert.match(ok(neu, ['prompt', 'supervisor']), /^The fleet is parked .*This looks like the machine it moved to\. Before anything else: \(1\) DEVTEAM_ROLE=supervisor node docs\/devteam\/scripts\/devteam\.mjs fleet unpark/);
+    const up = ok(neu, ['fleet', 'unpark'], SUP);
+    assert.match(up, /unparked the fleet \(f-\d{8}-\d{9}\)/, up);
+    assert.equal(json(ok(neu, ['hello', '--json'])).fleet.moving, false, 'the move is over');
+    const mode = (id) => json(ok(neu, ['goal', 'show', id, '--json'])).hold_view?.mode ?? 'run';
+    assert.deepEqual([mode(A), mode('upkeep'), mode(B)], ['run', 'run', 'drain'], 'the unpark puts back what the move wrote, and leaves the hand drain');
+    void run;
+  } finally { F.done(); }
+});
