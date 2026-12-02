@@ -88,6 +88,7 @@ exit 0
     "incident-fix": "Fixing a production incident",
     "production-remediation": "Restarting, scaling or rolling back production",
     "merge-word": "Merging a ticket",
+    "merge-queue": "Queueing a ticket to merge",
     "approve-feature-plan": "Approving a feature's plan",
     "merge-chore": "Merging a chore",
     "chore-start": "Starting a chore",
