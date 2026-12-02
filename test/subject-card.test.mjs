@@ -107,8 +107,11 @@ const cardsIn = (root) => `(() => { const r = document.querySelector(${JSON.stri
       if (getComputedStyle(e).whiteSpace !== 'nowrap') out.push(sel + ' may wrap'); }
     return out; })(),
 })); })()`;
+// a thread opened from its feed row, as the owner would: beside its subject (at 900px and below the panel closes, so
+// its floating card shows)
 async function openThread({ p, soon }, id) {
-  await p.ev(`tlOpen(${JSON.stringify(id)}); void 0`);
+  await soon(`(${SEEN})(document.querySelector('#tl-list [data-feed="thread:${id}"]'))`, `thread ${id}'s row`);
+  await p.ev(`(() => { const r = document.querySelector('#tl-list [data-feed="thread:${id}"]'); r.scrollIntoView({ block: 'center' }); r.click(); })(); void 0`);
   await soon(`TL.open === ${JSON.stringify(id)} && (${SEEN})(document.getElementById('tl-card'))`, `thread ${id}'s card`);
   await frames(p);
 }
@@ -118,9 +121,11 @@ async function openQuestion({ p, soon }, qid) {
   await frames(p);
 }
 // back to the feed, nothing open
+// (a peek closed first, and its close's history move done, before the head is set: closing goes Back, to the view under it)
 async function home({ p, soon }) {
-  await p.ev(`(peekIsOpen() && closeDrawer(), tlClose?.(), location.hash = '#goals?th=inbox'); void 0`);
-  await soon(`!TL.open && (${SEEN})(document.getElementById('tl-list')) && document.getElementById('drawer').hidden`, 'the feed, nothing open');
+  if (await p.ev('peekIsOpen()')) { await p.ev('closeDrawer(); void 0'); await soon(`document.getElementById('drawer').hidden`, 'the peek closed'); await frames(p); }
+  // (a thread opened by a talk/ link closes on its own head's route: closed, then the head set, until both hold)
+  await soon(`(TL.open && tlClose(), location.hash !== '#goals?th=inbox' && (location.hash = '#goals?th=inbox'), !TL.open && location.hash === '#goals?th=inbox' && (${SEEN})(document.getElementById('tl-list')) && document.getElementById('drawer').hidden)`, 'the feed, nothing open');
 }
 // No type word, chevron or "About" on a card (D7; t-20261120-222426746-owner, t-20261120-222436352-owner)
 const TYPE_WORD = /\b(Goal|Ticket|Question|Thread|Pinned spot|Spot|Page|Subject)\b/;
@@ -211,14 +216,15 @@ test('subject card peek: a card opens its subject\'s side peek beside the panel 
     await openThread(P, fx.Ta);
     await press(AT.thread, 'the artifact thread');
     await peekAt('lib', 'artifact:frame-mock', 'the artifact thread');
-    assert.match(await p.ev(`document.getElementById('drawer-body').textContent`), /Frame mock/, 'the Library item');
+    assert.match(await p.ev(`document.getElementById('drawer').textContent`), /Frame mock/, 'the Library item');
     await home(P);
   });
   await t.test('A6b the Shift-click thread\'s card opens the thread beside its spot, no peek', async () => {
     await home(P);
     await openThread(P, fx.Tp);
     await press(AT.thread, 'the Shift-click thread');
-    await soon(`PAGE_NOW === 'board' && TL.open === ${JSON.stringify(fx.Tp)} && new URLSearchParams(location.hash.split('?')[1] ?? '').get('t') === ${JSON.stringify(fx.Tp)}`, 'the spot\'s page, the thread open on it');
+    // (#talk/ keeps its hash; the head it stands for is the entry's page, tlRoute's replaceState)
+    await soon(`PAGE_NOW === 'board' && TL.open === ${JSON.stringify(fx.Tp)} && new URLSearchParams(String(history.state?.page ?? '').split('?')[1] ?? '').get('t') === ${JSON.stringify(fx.Tp)}`, 'the spot\'s page, the thread open on it');
     await soon(`(${SEEN})(document.querySelector('#tl-pins [data-tl-pin="${fx.Tp}"]'))`, 'its pin on the page');
     assert.equal(await p.ev(`document.getElementById('drawer').hidden`), true, 'no peek');
     await home(P);
