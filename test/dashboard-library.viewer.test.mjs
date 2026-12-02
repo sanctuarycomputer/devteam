@@ -554,9 +554,10 @@ test('a preview\'s Start and Stop', { ...CHROME, timeout: 300000 }, async (t) =>
   // kit-1127: a frame more than 250 ms after the guard's last sample starts every control's second again
   // (avStep.sample), so a runner that stalls one between the test's "live" read and its press gets the press refused,
   // as kit-145 means it to be. The two presses that must go through count the guard's stops and its stalled samples
-  // (each wrapper calls the page's own), read in the same evaluation as "live", and press again only when the press
-  // was refused with a stall after that read: a refusal with none, or a press neither taken nor refused, fails.
-  await p.ev('(() => { window.__held = 0; window.__stalls = 0; const s = avStep.stop, m = avStep.sample; avStep.stop = (e) => { window.__held++; s(e); }; avStep.sample = () => { if (performance.now() - avStep.press.last > 250) window.__stalls++; m(); }; return true; })()');
+  // (each wrapper calls the page's own), read in the same evaluation as "live", and press again only when a stall
+  // came between that read and the refusal (the count as the stop saw it): a refusal with none, or a press neither
+  // taken nor refused, fails.
+  await p.ev('(() => { window.__held = 0; window.__stalls = 0; const s = avStep.stop, m = avStep.sample; avStep.stop = (e) => { window.__held++; window.__stallsAtStop = window.__stalls; s(e); }; avStep.sample = () => { if (performance.now() - avStep.press.last > 250) window.__stalls++; m(); }; return true; })()');
   const liveNow = `(${live} && [window.__starts ?? 0, window.__held, window.__stalls])`;
   const pressStart = async (what) => {
     for (let k = 0; k < 6; k++) {
@@ -564,7 +565,7 @@ test('a preview\'s Start and Stop', { ...CHROME, timeout: 300000 }, async (t) =>
       await p.click(start);
       await soon(`(window.__starts ?? 0) > ${n} || window.__held > ${h}`, `${what}: the press taken or refused`);
       if (await p.ev(`(window.__starts ?? 0) > ${n}`)) return;
-      assert.ok(await p.ev(`window.__stalls > ${st}`), `${what}: the guard refused a press settled when read, with no stalled frame after the read`);
+      assert.ok(await p.ev(`window.__stallsAtStop > ${st}`), `${what}: the guard refused a press settled when read, with no stalled frame after the read`);
       t.diagnostic(`${what}: a frame stalled between the read and the press, and the guard refused it: pressed again`);
     }
     assert.fail(`${what}: six presses, each settled when read, each refused after a stalled frame`);
