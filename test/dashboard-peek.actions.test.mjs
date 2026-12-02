@@ -8,7 +8,7 @@ const SKIP = canDrive ? false : 'needs Chrome and a Node with WebSocket';
 // peekFixture's project, built once for this file's parts before the first starts (lib/dashboard-peek-fixture.mjs)
 before(() => { if (canDrive) peekFixtureBuild(); });
 
-test('the peeks (part 5 of 8: no permanent action, its even-numbered peeks)', { skip: SKIP, timeout: 600000 }, async (t) => {
+test('the peeks (part 7 of 10: no permanent action, its even-numbered peeks)', { skip: SKIP, timeout: 600000 }, async (t) => {
   const { p, ids, size, soon, load } = await peekPage(t, { fixture: peekFixtureCopy, name: 'peeks' });
   await size(1440, 900);
   // Chrome throttles a page's navigations: past 200 in 10 s it drops the rest until the window ends
@@ -123,7 +123,7 @@ test('the peeks (part 5 of 8: no permanent action, its even-numbered peeks)', { 
   });
 });
 
-test('the peeks (part 6 of 8: no permanent action, its odd-numbered peeks; the lesson, the answered cards, the links)', { skip: SKIP, timeout: 600000 }, async (t) => {
+test('the peeks (part 8 of 10: no permanent action, its odd-numbered peeks; the lesson, the answered cards, the links)', { skip: SKIP, timeout: 600000 }, async (t) => {
   const { p, ids, size, soon, load } = await peekPage(t, { fixture: peekFixtureCopy, name: 'peeks' });
   await size(1440, 900);
   // Chrome throttles a page's navigations: past 200 in 10 s it drops the rest until the window ends

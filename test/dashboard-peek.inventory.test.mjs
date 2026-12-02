@@ -1,14 +1,15 @@
-// The side peek (kit-88): every supervisor call's Correct in its peek, the even-numbered calls; an answered card anchored once; every detail stays, the odd-numbered groups (split from test/dashboard-peek.test.mjs, kit-226).
+// The side peek (kit-88): every supervisor call's Correct in its peek, the 2nd of every 4 calls; an answered card anchored once; every detail stays, the even-numbered groups; How it changes; notFound and loading (split from test/dashboard-peek.test.mjs, kit-226).
 import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { kit } from './lib/kit.mjs';
 import { canDrive } from './lib/chrome.mjs';
-import { peekPage, peekHashes, peekDrawn, inventory, INV_HAS, peekFixtureBuild, peekFixtureCopy, half } from './lib/dashboard-peek-fixture.mjs';
+import { peekPage, peekHashes, peekDrawn, inventory, INV_HAS, peekFixtureBuild, peekFixtureCopy, half, quarter } from './lib/dashboard-peek-fixture.mjs';
 
 const SKIP = canDrive ? false : 'needs Chrome and a Node with WebSocket';
 // peekFixture's project, built once for this file's parts before the first starts (lib/dashboard-peek-fixture.mjs)
 before(() => { if (canDrive) peekFixtureBuild(); });
 
-test('the peeks (part 4 of 8: may correct, its even-numbered calls; an answered card)', { skip: SKIP, timeout: 600000 }, async (t) => {
+test('the peeks (part 4 of 10: may correct, the 2nd of every 4 calls; an answered card)', { skip: SKIP, timeout: 600000 }, async (t) => {
   const { p, ids, size, soon, load } = await peekPage(t, { fixture: peekFixtureCopy, name: 'peeks' });
   await size(1440, 900);
   // Chrome throttles a page's navigations: past 200 in 10 s it drops the rest until the window ends
@@ -65,7 +66,7 @@ test('the peeks (part 4 of 8: may correct, its even-numbered calls; an answered 
       await soon(peekDrawn(kind), `${id}: drawn`);
       return p.ev("[...document.querySelectorAll('#drawer-body dt')].find((x) => x.textContent.trim() === 'How it changes').nextElementSibling.innerHTML");
     };
-    for (const [i, [kind, id]] of half([...open.entries()], 2)) {
+    for (const [i, [kind, id]] of quarter([...open.entries()], 2)) {
       assert.match(await howOf(kind, id), new RegExp(`<button[^>]*class="ghost mini"[^>]*data-thread-on="${kind}:${id}"[^>]*>Correct</button>`), `call ${i} (${id}): Correct`);
     }
     assert.match(await howOf(done[0][0], done[0][1]), /Corrected/, 'a corrected call says Corrected');
@@ -88,7 +89,7 @@ test('the peeks (part 4 of 8: may correct, its even-numbered calls; an answered 
   });
 });
 
-test('the peeks (part 7 of 8: every detail stays, its odd-numbered groups of records)', { skip: SKIP, timeout: 600000 }, async (t) => {
+test('the peeks (part 10 of 10: every detail stays, its even-numbered groups; How it changes; notFound and loading)', { skip: SKIP, timeout: 600000 }, async (t) => {
   const { p, ids, size, soon, load } = await peekPage(t, { fixture: peekFixtureCopy, name: 'peeks' });
   await size(1440, 900);
   // Chrome throttles a page's navigations: past 200 in 10 s it drops the rest until the window ends
@@ -145,7 +146,7 @@ test('the peeks (part 7 of 8: every detail stays, its odd-numbered groups of rec
     }
     const failed = [];
     let asserted = 0;
-    for (const [on, rs] of half([...groups], 1)) {
+    for (const [on, rs] of half([...groups], 2)) {
       const kind = await open(on);
       await soon(peekDrawn(kind), `${on}: drawn`);
       for (const r of rs.filter((x) => !x.inject && !x.custom)) {
@@ -189,7 +190,74 @@ test('the peeks (part 7 of 8: every detail stays, its odd-numbered groups of rec
         await soon("localStorage.getItem('devteam.mdview') === 'rendered'", 'Rendered put back');
       }
     }
-    assert.equal(asserted, half([...groups], 1).flatMap(([, rs]) => rs).length, 'every row was read');
+    assert.equal(asserted, half([...groups], 2).flatMap(([, rs]) => rs).length, 'every row was read');
     assert.deepEqual(failed, [], `inventory items missing from their peek (${failed.length} of ${rows.length})`);
+  });
+
+  // How it changes where the dashboard's own rows don't say (spec §2.2, §5): a correction read from the
+  // peek's record, with and without who made it; a defaulted question past the Answered list.
+  await t.test('How it changes from the record, and past the Answered list', async () => {
+    const howText = "[...document.querySelectorAll('#drawer-body dt')].find((x) => x.textContent.trim() === 'How it changes')?.nextElementSibling.textContent.trim()";
+    // a corrected act the dashboard holds no row for (older than its acts): the correction is the
+    // record's own, and set_by names who made it
+    await open('actCorrected');
+    await soon(peekDrawn('act'), 'the corrected act');
+    const fromRecord = await p.ev(`(() => { DATA.ooda.acts = DATA.ooda.acts.filter((x) => x.id !== ${JSON.stringify(ids.actCorrected)}); redraw(); return ${howText}; })()`);
+    assert.equal(fromRecord, 'Corrected by you: the docs can wait', 'the correction, from the record');
+    // a record whose set_by doesn't name the corrector: the correction, without "by"
+    const noBy = await p.ev(`(() => { const k = peekKey('act', ${JSON.stringify(ids.actCorrected)}); const v = structuredClone(PEEKS.get(k)); delete v.record.set_by.corrected; PEEKS.set(k, v);
+      DATA.ooda.acts = DATA.ooda.acts.filter((x) => x.id !== ${JSON.stringify(ids.actCorrected)}); redraw(); return ${howText}; })()`);
+    assert.equal(noBy, 'Corrected: the docs can wait', 'no "by undefined" when the record does not say who');
+    await visit();
+    // a defaulted question past the Answered list's 80 (the list's length is the server's): it is in
+    // no row the Inbox draws, so the fixture's one defaulted question is taken out of the list here.
+    // Its peek is read-only and How it changes starts a thread on it, not a link to a card
+    // that isn't there.
+    await open('qDefaulted');
+    await soon(peekDrawn('q'), 'the defaulted question');
+    const past = await p.ev(`(() => { DATA.ooda.answered = DATA.ooda.answered.filter((x) => x.id !== ${JSON.stringify(ids.qDefaulted)}); redraw();
+      const dd = [...document.querySelectorAll('#drawer-body dt')].find((x) => x.textContent.trim() === 'How it changes')?.nextElementSibling;
+      const b = document.getElementById('drawer-body');
+      window.__w = []; const real = window.fetch; window.fetch = (u, o) => { const m = String(o?.method ?? 'GET').toUpperCase(); if (m !== 'GET' && m !== 'HEAD') window.__w.push(m + ' ' + (u?.url ?? u)); return real(u, o); };
+      const btn = dd?.querySelector('[data-thread-on]');
+      const r = { text: dd?.textContent.trim(), on: btn?.dataset.threadOn ?? null, go: !!dd?.querySelector('[data-answered-go]'),
+        writing: [...b.querySelectorAll('[data-overrule], [data-overrule-send], input, textarea, select, form')].map((x) => x.outerHTML.slice(0, 80)) };
+      btn?.click();
+      return r; })()`);
+    assert.match(past.text, /^Settled; to raise it again/, `How it changes: ${past.text}`);
+    assert.equal(past.on, `question:${ids.qDefaulted}`, 'a Start a thread on the question');
+    assert.equal(past.go, false, 'no link to an Answered card that isn\'t there');
+    assert.deepEqual(past.writing, [], 'read-only');
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(await p.ev('TL.draft?.subject?.ref ?? null'), `question:${ids.qDefaulted}`, 'Start a thread drafts a thread pinned to the question');
+    assert.deepEqual(await p.ev('window.__w'), [], 'and writes nothing');
+    await p.ev('tlClose(); void 0');
+    await visit();
+  });
+
+  await t.test('notFound and loading keep the frame', async () => {
+    const frame = (what, note) => p.ev(`(() => { const b = document.getElementById('drawer-body'), dts = [...b.querySelectorAll('section.attrs dl.props dt')].map((x) => x.textContent.trim()), last = b.lastElementChild;
+      return { first: b.firstElementChild?.matches('section.attrs'), id: dts[0], how: dts.includes('How it changes'), history: last?.matches('.psect') && last.querySelector('.card-head')?.textContent.trim() === 'History', note: last?.querySelector('.psect-body')?.textContent.trim() }; })()`).then((m) => {
+      assert.ok(m.first, `${what}: properties first`);
+      assert.equal(m.id, 'ID', `${what}: ID`);
+      assert.ok(m.how, `${what}: How it changes`);
+      assert.ok(m.history, `${what}: History last`);
+      assert.match(m.note, note, `${what}: History says so`);
+    });
+    // a record nobody logged: once its peek says so
+    await p.ev("location.hash = '#ticket/kit-nope'");
+    await soon(`!document.getElementById('drawer').hidden && DRAWER.id === 'kit-nope' && !!PEEKS.get(peekKey('ticket', 'kit-nope'))?.missing && /None$/.test(document.getElementById('drawer-body').lastElementChild?.textContent ?? '')`, 'the missing ticket');
+    await frame('a missing record', /None$/);
+    // a peek fetch held open: the frame while it loads
+    await load('#board');
+    await p.send('Fetch.enable', { patterns: [{ urlPattern: '*/api/peek*', requestStage: 'Request' }] });
+    try {
+      await p.ev(`location.hash = ${JSON.stringify(H.ticket[1])}`);
+      await soon("!document.getElementById('drawer').hidden && DRAWER.kind === 'ticket' && !!document.querySelector('#drawer-body section.attrs')", 'the ticket peek, loading');
+      await frame('a peek loading', /Loading/);
+    } finally {
+      await p.send('Fetch.disable');
+    }
+    await soon(peekDrawn('ticket'), 'the ticket peek, loaded');
   });
 });

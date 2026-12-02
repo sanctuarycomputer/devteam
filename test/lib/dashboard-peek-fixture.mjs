@@ -454,3 +454,9 @@ export function half(xs, k) {
   assert.ok(k === 1 || k === 2, `half: k is 1 or 2, not ${k}`);
   return xs.filter((_, i) => i % 2 === k - 1);
 }
+// A quarter of a list, in order: its items k, k + 4, k + 8, … (k = 1 to 4; kit-226 T7). quarter(xs, 1) and
+// quarter(xs, 3) are half(xs, 1) between them, 2 and 4 half(xs, 2): a loop split over four parts.
+export function quarter(xs, k) {
+  assert.ok([1, 2, 3, 4].includes(k), `quarter: k is 1 to 4, not ${k}`);
+  return xs.filter((_, i) => i % 4 === k - 1);
+}
