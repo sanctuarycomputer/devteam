@@ -35165,10 +35165,10 @@ function fleetOp(mode) {
   // ran through holds), rather than holding Upkeep alone
   const ownHeld = holdableGoals().some((g) => !isUpkeep(g) && goalMode(g) !== 'run' && !g.hold?.fleet);
   const onlyUpkeep = move && ownHeld && !fleetOpInForce() && !holdableGoals().some((g) => !isUpkeep(g) && changes(g));
-  // a new op over another op of a different mode that would hold Upkeep alone counts for nothing (the
-  // fold releases it): say the way out rather than write it
+  // a new op over another op of a different mode that would hold Upkeep alone, on a fleet with other
+  // goals, counts for nothing (the fold releases it): say the way out rather than write it
   const im = inForce ? fleetHoldMode(inForce) : null;
-  if (move && !extend && !overPause && inForce?.fleet && holdableGoals().some(changes) && holdableGoals().filter(changes).every(isUpkeep)) die(`the fleet is held by ${inForce.fleet} (${im}${inForce.move ? ', a move' : ', a pause'}), and a ${mode} --move over it would hold Upkeep alone, which holds nothing (Upkeep is held only with the rest of the fleet): run fleet ${im} --move (it ${inForce.move ? 'extends' : 'makes'} ${inForce.fleet} the move), or fleet un${im} first`);
+  if (move && !extend && !overPause && inForce?.fleet && holdableGoals().some((g) => !isUpkeep(g)) && holdableGoals().some(changes) && holdableGoals().filter(changes).every(isUpkeep)) die(`the fleet is held by ${inForce.fleet} (${im}${inForce.move ? ', a move' : ', a pause'}), and a ${mode} --move over it would hold Upkeep alone, which holds nothing (Upkeep is held only with the rest of the fleet): run fleet ${im} --move (it ${inForce.move ? 'extends' : 'makes'} ${inForce.fleet} the move), or fleet un${im} first`);
   for (const g of onlyUpkeep ? [] : holdableGoals()) {
     if (!changes(g)) continue;
     const cur = g.hold ?? { mode: 'run' };
