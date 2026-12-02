@@ -140,6 +140,13 @@ test("canvas A3: two pages of different sizes and zooms show each other's cursor
   // 67 * (n - 1) ms less what the first frame's offset exceeds the last's by, allowed two windows here.
   const span = (moves.at(-1).ts - moves[0].ts) * 1000;
   assert.ok(span >= 67 * (moves.length - 1) - 134, `${moves.length} moves in ${span.toFixed(1)} ms: more than one per 67 ms`);
+  // The span alone passes a page that now and then sends two moves back to back (a few near-0 ms gaps
+  // fit in its slack), so each neighbouring pair is also held to half a window: far under the 67 ms the
+  // page keeps, far over a doubled send (kit-1120 final-1 F1).
+  for (let i = 1; i < moves.length; i++) {
+    const gap = (moves[i].ts - moves[i - 1].ts) * 1000;
+    assert.ok(gap >= 33, `moves ${i - 1} and ${i} ${gap.toFixed(1)} ms apart: under half a window`);
+  }
 
   // C1.5: A's pointer leaves the stage: Ana's cursor is gone from B
   const layers = await A.ev("(() => { const r = document.getElementById('layers').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + 40 }; })()");
