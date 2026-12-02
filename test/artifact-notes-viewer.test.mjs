@@ -296,8 +296,13 @@ test('the viewer: Hand over, the stepper, the cards, the picture and Show me', {
     assert.ok(await V.settle(`TL.open !== ${J(first)}`, 3000), 'ArrowRight from the frame stepped');
     // the page's own field and radio keep their arrows (a real click focuses each, in the frame)
     for (const id of ['field', 'plan-annual']) {
-      // no card over the stage; the element pressed is the frame's, and the page says it has the focus
+      // no card over the stage; the element pressed is the frame's, and the page says it has the focus. The card is
+      // closed once its crop (kit-723) is drawn or given up, and the press waits until the close is drawn: a press
+      // sent while the card's crop frame is being let go reached the dashboard's iframe element, not the page in it,
+      // and the page's field never had the focus (kit-1132)
+      await V.soon(`document.getElementById('tl-card').hidden || [...document.querySelectorAll('#tl-card sj-crop')].every((c) => c.dataset.sjCrop !== 'wait')`, "setup: the card's crop drawn or given up");
       await V.p.ev('tlClose(); void 0');
+      await V.p.ev(FRAMES);
       const at = await V.p.ev(`(() => { const m = window.__own.filter((m) => m.own === 'at' && m.rects && m.rects[${J(id)}] && window.__ownFrom.get(m) === tsFrame()).pop(), f = tsFrame(), r = f.getBoundingClientRect(), e = m.rects[${J(id)}]; const x = r.left + f.clientLeft + e.x + e.w / 2, y = r.top + f.clientTop + e.y + e.h / 2; return { x, y, hit: document.elementFromPoint(x, y) === f }; })()`);
       assert.ok(at.hit, `setup: #${id} is not covered`);
       await V.p.clickAt(at.x, at.y);
