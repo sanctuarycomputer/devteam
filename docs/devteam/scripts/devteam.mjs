@@ -11544,16 +11544,30 @@ function askLine({ thread, about } = {}) {
     if (generalAsk(liftsQ) ? blocks.some(isOutageLine) : blocks.some((b) => isOutageLine(b) && !named.includes(b))) die(`--lifts ${lifts}: the question lifting it names ${named.length ? named.join(', ') : 'no outage'}, as the no did; leave --blocks out`);
     if (!generalAsk(liftsQ)) for (const b of named) if (!blocks.includes(b)) blocks.push(b);
   }
-  const glassNow = breakGlassActs().some((g) => breakGlassOn(g.refs[0])?.id === g.id);
-  // A question about an outage chain break glass touched (a break-glass question; one that blocks,
-  // approves or refs an outage of a chain break glass was declared on, or a fix of one; any question
-  // asked while break glass is in force) is a plain Yes or No: the owner's pick of Yes is its only
-  // yes, never their words (pickedYes), as for recurring-edit. Every other question is as it was.
-  const ownChoices = ['trust', 'proposal', 'review'].includes(kind) || cls === 'recurring-edit' || cls === 'goal-met' || flags.secrets !== undefined;
-  const outageAsk = !ownChoices && (cls === 'break-glass' || [...blocks, ...asList(flags.refs), ...asList(flags.approves), flagStr('ticket')].filter(Boolean).map(String).some(onGlassChain) || glassNow);
+  // The open-outage scope: while an outage is open (a sensor down until it is seen up, an incident
+  // at severity 4 until it is resolved), every question asked, whatever its kind and whatever it
+  // names, is a plain Yes or No: the kit writes the choices Yes and No, and only the owner's pick of
+  // Yes is a yes; any other answer is a no on every chain open when it is given (outageAnswers). A
+  // break-glass question is one always. With no outage open, every other question is as on main.
+  const inScope = openOutagesNow().length > 0;
+  // while an outage is open, an owner-action or a factual question (clarification) is asked with
+  // the kit's neutral choices (Done / Not done; Answered) or the owner's words: none of them lifts or
+  // holds anything, and only a plain No holds break glass, as any no does
+  const neutral = inScope && cls !== 'break-glass' && lifts === null && ['owner-action', 'clarification'].includes(kind) && flags.secrets === undefined;
+  const outageAsk = (inScope && !neutral) || cls === 'break-glass' || lifts !== null;
+  if (cls === 'break-glass' && kind === 'proposal') die('a break-glass question is the owner\'s plain Yes or No (an owner-decision), never a proposal: ask it without --kind proposal');
+  if (neutral) {
+    if (flags.choices !== undefined || flags.options !== undefined) die(`while an outage is open an ${kind} question has the kit's choices (${kind === 'owner-action' ? 'Done, Not done' : 'Answered'}) or the owner's words; leave out --choices and --options`);
+    if (flagStr('recommendation') !== undefined) die(`while an outage is open an ${kind} question carries no --recommendation: it would be drawn as a choice; say what you think in --context`);
+    if (flags.default !== undefined) die('while an outage is open a question is the owner\'s to answer: no --default');
+  }
+  // kinds that carry their own answer (a review's result, posted secrets, a proposal, trust, a goal
+  // met) keep it, read the same way: only a pick of Yes is a yes, and the hint says what Yes means
+  const ownAnswer = ['trust', 'proposal', 'review'].includes(kind) || cls === 'goal-met' || cls === 'recurring-edit' || flags.secrets !== undefined;
   if (outageAsk) {
-    if (flags.choices !== undefined || flags.options !== undefined) die('a question about an outage is a plain Yes or No: the kit writes its choices (Yes, No); leave out --choices and --options');
-    if (!['yes', 'no'].includes(flagStr('recommendation')?.trim().toLowerCase())) die('a question about an outage is a plain Yes or No: --recommendation Yes (or No), asked so that Yes is doing it; only the owner\'s pick of Yes is a yes');
+    if (flags.choices !== undefined || flags.options !== undefined) die(`${inScope ? 'while an outage is open every question' : 'a question about an outage'} is a plain Yes or No: the kit writes its choices (Yes, No); leave out --choices and --options`);
+    if (!ownAnswer && !['yes', 'no'].includes(flagStr('recommendation')?.trim().toLowerCase())) die(`${inScope ? 'while an outage is open every question' : 'a question about an outage'} is a plain Yes or No: --recommendation Yes (or No), asked so that Yes is doing it; only the owner's pick of Yes is a yes`);
+    if (ownAnswer && flagStr('recommendation') !== undefined && !['yes', 'no'].includes(flagStr('recommendation').trim().toLowerCase())) die('while an outage is open every question is a plain Yes or No: --recommendation Yes or No, if any');
     if (flags.default !== undefined && !['yes', 'no'].includes(flagStr('default')?.trim().toLowerCase())) die('a question about an outage defaults to Yes or No, if at all');
   }
   for (const b of blocks) if (!tickets().has(b) && !isIncident(logGet(b)) && !(cls === 'production-remediation' && /^(remediation|release):\S+$/.test(b)) && !outageOf(b)) die(`--blocks ${b}: no such ticket, incident or sensor down`);
@@ -11628,8 +11642,10 @@ function askLine({ thread, about } = {}) {
   // the hint: only a pick of Yes is a yes
   if (outageAsk) {
     if (liftsQ) context = [context, `Yes lifts your no (${lifts}: "${String(ownerAnswerLines().filter(({ l }) => l.id === lifts).pop().l.answer).replace(/\s+/g, ' ').slice(0, 120)}") to "${String(liftsQ.question ?? '').slice(0, 160)}", and break glass may go on${generalAsk(liftsQ) ? '' : ' on that outage'}. No keeps it.`].filter(Boolean).join('\n\n');
-    context = [context, 'Pick Yes or No: any other answer, your own words included, is a no.'].filter(Boolean).join('\n\n');
+    const means = kind === 'proposal' ? 'Yes takes the proposal; No leaves it. ' : kind === 'review' ? 'Yes is your result agreeing with every proposal; anything else is a no. ' : kind === 'trust' ? 'Yes agrees; No doesn\'t. ' : flags.secrets !== undefined ? 'Yes is posting them; anything else is a no. ' : '';
+    context = [context, `${means}Pick Yes or No: any other answer, your own words included, is a no.${inScope ? ' An outage is open: any no of yours stops break glass on every open outage until you lift it.' : ''}`].filter(Boolean).join('\n\n');
   }
+  if (neutral) context = [context, `${kind === 'owner-action' ? 'Pick Done or Not done' : 'Pick Answered'}, or answer in your own words: that changes nothing for break glass. An outage is open: a plain No stops break glass on every open outage until you lift it.`].filter(Boolean).join('\n\n');
   if (goalMet) recommendation = GOAL_MET_CHOICES[0].label;
   if (recurringText) [context, recommendation] = [[context, recurringText].filter(Boolean).join('\n\n'), 'Yes'];
   if (cls === 'incident-fix' && !['trust', 'proposal'].includes(kind)) {
@@ -11874,7 +11890,7 @@ function askLine({ thread, about } = {}) {
   if (recommendation && !['goal-approval', 'owner-action', 'review'].includes(kind) && !(secrets ?? []).length && pickLineBytes(recommendation, cls) > LINE_MAX) die(`--recommendation is ${Buffer.byteLength(JSON.stringify(recommendation)) - 2} bytes as the log writes it: the owner picks it as a choice, and their answer line holds it twice beside their note and a standing rule, so keep it to ${pickLabelMax(cls)} bytes or less (the reasons go in --context)`);
   return appendLog({
     type: 'question', kind, class: cls ?? undefined, scope: scope ?? undefined, ticket: flagStr('ticket'), re: flagStr('re'), sensor: flagStr('sensor'), remediation: remediationPin ?? undefined, remediation_entries: remediationEntries, owner_said: ownerSaid ?? undefined, new_because: newBecause?.trim() || undefined, question: q, context: kind === 'goal-approval' ? [ownerText(flagStr('context')), forecastText(logGet(flagStr('goal')), goalForecast(logGet(flagStr('goal')))), registryAttestText(logGet(flagStr('goal')))].filter(Boolean).join('\n\n') : orderAsked ? [context, goalOrderText(orderAsked)].filter(Boolean).join('\n\n') : context,
-    rule_scope: flagStr('rule-scope'), goal: flagStr('goal'), change: qChange, options: flags.options === undefined ? [] : listFlag('options'), yes_by_pick: outageAsk || undefined, lifts: lifts ?? undefined, in_glass: (outageAsk && glassNow) || undefined, choices: goalMet ? GOAL_MET_CHOICES : cls === 'recurring-edit' || outageAsk ? [{ label: 'Yes' }, { label: 'No' }] : jsonFlag('choices'), met: goalMet ? { basis: goalMet.basis, reading: goalMet.reading } : undefined, links, recommendation: recommendation || undefined, confidence: flagNum('confidence'), default: def ?? undefined, no_default: noDefault,
+    rule_scope: flagStr('rule-scope'), goal: flagStr('goal'), change: qChange, options: flags.options === undefined ? [] : listFlag('options'), yes_by_pick: outageAsk || undefined, lifts: lifts ?? undefined, in_scope: inScope || undefined, neutral: neutral || undefined, choices: goalMet ? GOAL_MET_CHOICES : cls === 'recurring-edit' || outageAsk ? [{ label: 'Yes' }, { label: 'No' }] : neutral ? (kind === 'owner-action' ? [{ label: 'Done' }, { label: 'Not done' }] : [{ label: 'Answered' }]) : jsonFlag('choices'), met: goalMet ? { basis: goalMet.basis, reading: goalMet.reading } : undefined, links, recommendation: recommendation || undefined, confidence: flagNum('confidence'), default: def ?? undefined, no_default: noDefault,
     deadline: def ? deadlineAt ?? new Date(Date.now() + loadSettings().question_default_after_hours * 3600000).toISOString() : undefined,
     blocks, ...rating, settles: settles.length ? settles : undefined, settles_if: settles.length ? flagStr('settles-if') : undefined,
     approves: approves.length ? approves : undefined, evidence, note: flagStr('note'), secrets, review, thread,
@@ -12081,6 +12097,8 @@ function cmdAnswer() {
     if (!v.default) die(`${id} has no default to apply`);
     // a default fires at its deadline, not before, and only where it could fire when asked (defaultGap)
     { const why = defaultGap(v, new Date().toISOString()); if (why) die(why); }
+    // a question asked while an outage was open is the owner's while one is open: no default fires
+    if (logGet(id)?.in_scope === true && openOutagesNow().length) die(`${id} was asked while an outage was open, and one is open now (${openOutagesNow().join(', ')}): its default doesn't fire until every outage is over; it is the owner's to answer`);
     // a default never overrides the owner's later no on the same remediation and target
     if (v.class === 'production-remediation') {
       const rem = (v.blocks ?? []).find((b) => b.startsWith('remediation:'));
@@ -17585,8 +17603,8 @@ function citeTargets() {
 const citing = () => flagStr('decision') ?? undefined;
 
 // The break glass a decision is made under, or null: in force on an outage it names, with no
-// --approved, the class below rung 3, and the owner's latest word on this step in the outage not a
-// no (a step they said no to stays theirs: it is asked).
+// --approved, the class below rung 3, and no no of the owner's standing on the chain (after one,
+// every call on it is asked until they lift it).
 function decideGlass(cls, scope, approved, refs) {
   if (approved || !BREAK_GLASS_CLASSES.includes(cls) || !ladder().classes[cls] || !(rungFor(cls, scope) < 3)) return null;
   const g = breakGlassFor(refs);
@@ -39650,6 +39668,15 @@ async function pollSensorLocked(m, { rollupDay = null } = {}) {
   delete r.done;
   return r;
 }
+// a URL as the service it names: scheme, host (localhost, 127.0.0.1 and ::1 one host), port and path
+function serviceUrl(u) {
+  try {
+    const x = new URL(String(u ?? ''));
+    const host = ['localhost', '127.0.0.1', '[::1]'].includes(x.hostname.toLowerCase()) ? 'localhost' : x.hostname.toLowerCase();
+    const port = x.port || ({ 'http:': '80', 'https:': '443' }[x.protocol] ?? '');
+    return `${x.protocol}//${host}:${port}${x.pathname.replace(/\/+$/, '') || '/'}`;
+  } catch { return String(u ?? ''); }
+}
 async function pollHttp(m, st) {
   const sample = { at: nowIso(), ...(await httpCheck(m)) };
   // a sensor pointed at another URL starts its "seen up" history again (sensorUpBefore): the old
@@ -39658,6 +39685,10 @@ async function pollHttp(m, st) {
   const urlSha = crypto.createHash('sha256').update(String(m.url ?? '')).digest('hex').slice(0, 16);
   if (st.url_sha !== urlSha) st.url_since = sample.at;
   st.url_sha = urlSha;
+  // the service it watches, for chaining downs: the URL with its query and fragment left out, and
+  // localhost the same host as 127.0.0.1 (a sensor renamed, moved to ?probe=2, or a second sensor
+  // at the same host and path watches the same service)
+  const chainSha = crypto.createHash('sha256').update(serviceUrl(m.url)).digest('hex').slice(0, 16);
   fs.appendFileSync(path.join(sensorDir(m.name), 'samples.jsonl'), `${JSON.stringify(sample)}\n`);
   SAMPLES.delete(m.name);
   const alerts = [];
@@ -39667,7 +39698,7 @@ async function pollHttp(m, st) {
     st.fails = (st.fails ?? 0) + 1;
     st.failing_since ??= sample.at;
     if (st.fails >= m.down_after && st.state !== 'down') {
-      const o = sensorObserve(m, { kind: 'down', url_sha: urlSha, detail: `${m.name} is down: ${sample.error} (${st.fails} failed check${st.fails === 1 ? '' : 's'} in a row)`, severity: 4, valence: -2, measure: { value: st.fails, unit: 'checks' }, source_key: `sensor:${m.name}:down:${st.failing_since}` });
+      const o = sensorObserve(m, { kind: 'down', url_sha: chainSha, detail: `${m.name} is down: ${sample.error} (${st.fails} failed check${st.fails === 1 ? '' : 's'} in a row)`, severity: 4, valence: -2, measure: { value: st.fails, unit: 'checks' }, source_key: `sensor:${m.name}:down:${st.failing_since}` });
       Object.assign(st, { state: 'down', since: st.failing_since, down_id: o.id });
       alerts.push(`${m.name} is down: ${sample.error} (${sensorShown(m.url)}; ${o.id})`);
     }
@@ -39678,7 +39709,7 @@ async function pollHttp(m, st) {
     if (logged?.state === 'down') Object.assign(st, { state: 'down', since: logged.since, down_id: logged.down_id });
     if (st.state === 'down') {
       const mins = Math.max(1, Math.round((Date.parse(sample.at) - Date.parse(st.since)) / 60000));
-      sensorObserve(m, { kind: 'up', url_sha: urlSha, detail: `${m.name} is up again after ${mins} min down`, severity: 0, valence: 1, measure: { value: mins, unit: 'min' }, refs: st.down_id ? [st.down_id] : [], source_key: `sensor:${m.name}:up:${st.since}` });
+      sensorObserve(m, { kind: 'up', url_sha: chainSha, detail: `${m.name} is up again after ${mins} min down`, severity: 0, valence: 1, measure: { value: mins, unit: 'min' }, refs: st.down_id ? [st.down_id] : [], source_key: `sensor:${m.name}:up:${st.since}` });
     }
     if (st.state !== 'up') st.since = sample.at;
     Object.assign(st, { state: 'up', fails: 0, failing_since: null, down_id: null });
@@ -41181,7 +41212,7 @@ const BREAK_GLASS_KINDS = ['restart', 'scale', 'rollback', 'health-check', 'conf
 // What a hand action's own words show it writes to a database, whatever --kind it was given: SQL
 // that writes, a migration or data task run, a restore. It then names its backup as a db-write does.
 // A pattern can miss a write: the kind and the words stay the supervisor's, and the report shows both.
-const BREAK_GLASS_DB_WRITE = /\b(insert\s+into|update\s+\S+\s+set|delete\s+from|drop\s+(table|database|schema|index|column)|truncate|alter\s+table|(ran|run|running|apply|applied)\s+(the\s+)?migrations?|db:(migrate|rollback|seed|reset|drop|setup|schema:load)|prisma\s+migrate|alembic\s+(upgrade|downgrade)|pg_restore|restor\w*\s+(the\s+)?(database|db|dump|snapshot|backup)|rake\s+\S+|rails\s+(runner|console)|manage\.py\s+(migrate|loaddata|flush|shell)|knex\s+migrate|sequelize\s+db:\S+|backfill\w*|data[\s:-]?fix\w*|copy\s+\S+\s+from|redis-cli\s+(del|set|flushall|flushdb)|psql\b.*\b(insert|update|delete|drop|truncate|alter)\b|psql\b[^|;]*\s-f\b|\\(i|ir|gexec)\b|\b(psql|mysql|mariadb|sqlite3|mongosh)\b[^|;]*<\s*\S+|psql\b[^|;]*--file\b)/i;
+const BREAK_GLASS_DB_WRITE = /\b(insert\s+into|update\s+\S+\s+set|delete\s+from|drop\s+(table|database|schema|index|column)|truncate|alter\s+table|(ran|run|running|apply|applied)\s+(the\s+)?migrations?|db:(migrate|rollback|seed|reset|drop|setup|schema:load)|prisma\s+migrate|alembic\s+(upgrade|downgrade)|pg_restore|restor\w*\s+(the\s+)?(database|db|dump|snapshot|backup)|rake\s+\S+|rails\s+(runner|console)|manage\.py\s+(migrate|loaddata|flush|shell)|knex\s+migrate|sequelize\s+db:\S+|backfill\w*|data[\s:-]?fix\w*|copy\s+\S+\s+from|redis-cli\s+(del|set|flushall|flushdb)|psql\b.*\b(insert|update|delete|drop|truncate|alter)\b|psql\b[^|;]*\s-[A-Za-z]*f\b|\b(psql|mysql|mariadb|sqlite3|mongosh)\b[^|;]*<\s*\S+|psql\b[^|;]*--file\b|\.sql\b[^;]*\|\s*(psql|mysql|mariadb|sqlite3)\b|\bcall\s+\w+\s*\(|\.(insert|update|delete|replace)(one|many)\s*\(|\.drop\s*\()|(^|[^\w\\])\\(i|ir|gexec)\b/i;
 // An outage break glass can be declared on, as the kit sees it now: an incident (p-…) or an http
 // sensor's down observation (o-…; sensor:<name> names its current one). open: break glass may hold;
 // closed: over (resolved, or its fix deployed and verifying), so its report is owed. An incident
@@ -41319,19 +41350,36 @@ const outageChain = (o) => { const ids = outageChainIds(o); return breakGlassAct
 // question about no outage at all (restart web?) answered while the chain ran: production is the
 // outage's. The owner granted "don't ask me", never "go ahead over my no": any no of theirs here ends
 // break glass on the chain, and only their yes to breaking glass declares it again.
-// an outage line, or a fix of one, on a chain break glass was ever declared on
-const onGlassChain = (x) => {
-  const chained = (r) => { const o = isOutageLine(r) ? outageOf(r) : null; return !!o && outageChain(o).length > 0; };
-  if (isOutageLine(x)) return chained(x);
-  return logObjects('decision').some((d) => d.class === 'incident-fix' && (d.refs ?? []).includes(x) && (d.refs ?? []).some((r) => isIncident(logGet(r)) && chained(r)));
-};
+// The outages open now, failing safe: every http sensor the log holds down (until it is seen up),
+// and every incident at severity 4 not resolved or verifying. While one is, every question asked is
+// in the open-outage scope (askLine).
+function openOutagesNow() {
+  const out = [];
+  for (const m of sensorList()) {
+    if (m.kind !== 'http') continue;
+    const st = sensorStateFromLog(m.name);
+    // (an outage as the kit reads one: polled within its time, seen up before; outageOf)
+    if (st.state === 'down' && st.down_id && outageOf(st.down_id)?.open) out.push(st.down_id);
+  }
+  for (const x of logObjects('problem')) if (isIncident(x) && outageOf(x.id)?.open) out.push(x.id);
+  return out;
+}
 const isOutageLine = (x) => { const y = logGet(x); return isIncident(y) || (y?.type === 'observation' && y.kind === 'down' && fromSensor(y)); };
 // A yes about an outage is the owner's own pick of Yes, never read from words: ask gives such a
 // question the choices Yes and No, and anything else (No, words of their own, the recommendation's
 // text typed, a decline, a line with no pick) is a no.
+// An answer to a question that isn't a kit Yes/No one is a no only when it is an explicit no: its
+// pick is "No", or, to a question asked as a yes or no, its words are a plain no ("no", "don't",
+// "leave it"…). Picking another option is no no, and no such answer is ever a yes for break glass.
+// A plain no in words: it opens with one ("no", "don't", "not now", "leave it", "hands off"…).
+const plainNo = (s) => /^\s*(no|nope|nah|don'?t|do\s+not|not\s+now|never|leave\s+it|hands\s+off|stop)\b/i.test(String(s ?? ''));
+// a question asked as a yes or no: Yes/No choices, or no choices at all and a recommendation; and,
+// while an outage is open, an owner-action or factual question (its own choices are neutral)
+const yesNoQ = (q) => { const labs = (q.choices ?? []).map((c) => String(c?.label ?? '').trim().toLowerCase()); return q.neutral === true || (labs.length ? labs.every((x) => ['yes', 'no'].includes(x)) : !(q.options ?? []).length && !!q.recommendation); };
+const saidNo = (q, l) => (typeof l.choice === 'string' ? l.choice.trim().toLowerCase() === 'no' : yesNoQ(q) && plainNo(String(l.answer ?? '').split(' — ')[0]));
 const pickedYes = (q, l) => typeof l.choice === 'string' && l.choice.trim().toLowerCase() === 'yes' && (q.choices ?? []).some((c) => c?.label === 'Yes');
 // a question about an outage approves only by the owner's pick of Yes, whatever its words say
-const pickNeeded = (id, v) => (logGet(id)?.yes_by_pick && String(v?.choice ?? '').trim().toLowerCase() !== 'yes' ? `${id} is about an outage: only the owner's own pick of Yes is a yes, and it was answered "${String(v?.answer ?? '').slice(0, 80)}" (any other answer, their own words included, is a no)` : null);
+const pickNeeded = (id, v) => (logGet(id)?.yes_by_pick && v?.kind !== 'review' && !(v?.secrets ?? []).length && String(v?.choice ?? '').trim().toLowerCase() !== 'yes' ? `${id} is about an outage: only the owner's own pick of Yes is a yes, and it was answered "${String(v?.answer ?? '').slice(0, 80)}" (any other answer, their own words included, is a no)` : null);
 // (as of now, or for a past declaration as of its own time: a week on, its answers still read the same)
 function outageAnswers(o, now = Date.now(), inherit = true) {
   const ids = outageChainIds(o, now);
@@ -41343,7 +41391,9 @@ function outageAnswers(o, now = Date.now(), inherit = true) {
   // (a remediation about no outage in particular counts when it was answered while the outage was
   // down or open, not while it was over; so does any question asked while break glass was in force)
   const running = (at) => (ids.links ?? []).some((k) => String(at) >= String(k.start) && String(at) <= String(k.end));
-  const about = (q, at) => questionNames(q).some((x) => ids.has(x) || fixes.has(x)) || (q.class === 'production-remediation' && !questionNames(q).some(isOutageLine) && running(at)) || (q.in_glass === true && !questionNames(q).some(isOutageLine) && running(at));
+  // (an incident below severity 4 is no outage: a no to a question about it is read as on main)
+  const openAt = (at) => running(at) && (o.kind === 'down' || o.severity >= 4);
+  const about = (q, at) => questionNames(q).some((x) => ids.has(x) || fixes.has(x)) || (q.class === 'production-remediation' && !questionNames(q).some(isOutageLine) && running(at)) || (q.in_scope === true && running(at));
   const lines = ownerAnswerLines(now);
   const picked = lines.filter(({ l, q }) => (String(l.at) >= since && about(q, l.at)) || generalAsk(q));
   // a sensor first seen after a no on the chain of a sensor no longer in the settings (renamed, and
@@ -41361,15 +41411,16 @@ function outageAnswers(o, now = Date.now(), inherit = true) {
       if (!ox || seen.has(ox.id)) continue;
       seen.add(ox.id);
       const theirs = outageAnswers(ox, now, false);
-      const oids = outageChainIds(ox, now);
-      // (only a no naming that chain: one read from the time it ran is that chain's alone)
-      for (const n of theirs) if (!n.yes && !n.general && first && String(n.at) < first && questionNames(logGet(n.id)).some((y) => oids.has(y)) && !picked.some(({ l }) => l === n.line)) picked.push({ l: n.line, q: logGet(n.id) });
+      // (every no standing on that chain, a no to a question naming no outage included, given while
+      // that sensor was still watched: up to its last line or poll, not after it left the settings)
+      const watched = [...(outageChainIds(ox, now).names ?? [ox.sensor])].flatMap((nm) => [sensorState(nm).last_at, ...logObjects('observation').filter((y) => ['down', 'up'].includes(y.kind) && fromSensor(y) && y.source === nm).map((y) => y.created_at)]).filter(Boolean).map(String).sort().at(-1) ?? '';
+      for (const n of theirs) if (n.no && !n.general && first && String(n.at) < first && String(n.at) <= watched && !picked.some(({ l }) => l === n.line)) picked.push({ l: n.line, q: logGet(n.id) });
     }
   }
   // and the question that lifts a no counted here counts with it, wherever it was asked
   const noIds = new Set(picked.map(({ q }) => q.id));
   for (const p of lines) if (p.q.lifts && noIds.has(p.q.lifts) && !picked.includes(p)) picked.push(p);
-  return picked.map(({ l, q }) => ({ id: q.id, at: l.at, asked: q.created_at, cls: q.class ?? null, answer: l.answer, yes: q.yes_by_pick ? pickedYes(q, l) : answerIsRun(q, l.answer), general: generalAsk(q), lifts: q.lifts ?? null, by_pick: !!q.yes_by_pick, line: l }))
+  return picked.map(({ l, q }) => ({ id: q.id, at: l.at, asked: q.created_at, cls: q.class ?? null, answer: l.answer, yes: !!q.yes_by_pick && pickedYes(q, l), no: q.yes_by_pick ? !pickedYes(q, l) : saidNo(q, l), general: generalAsk(q), lifts: q.lifts ?? null, by_pick: !!q.yes_by_pick, kind: q.kind ?? 'owner-decision', in: !!q.yes_by_pick || q.in_scope === true || openAt(l.at), line: l }))
     .sort((a, b) => String(a.at).localeCompare(String(b.at)));
 }
 // what a question names: the outage lines, fixes and steps it blocks, approves or refs
@@ -41389,8 +41440,12 @@ const ownerAnswerLines = (now = Date.now()) => { const to = new Date(now + 60000
 // and tag under break glass) until they pick Yes on the one question that lifts it: a break-glass
 // question naming that no (ask --class break-glass --lifts <its id>), asked after it. A general no
 // is lifted only by a general question naming it. No other yes lifts anything.
-const liftsNo = (a, n) => a.cls === 'break-glass' && a.by_pick && a.yes && a.lifts === n.id && String(a.asked) > String(n.at) && String(a.at) > String(n.at);
-const activeNo = (ans) => ans.filter((n) => !n.yes && !ans.some((a) => liftsNo(a, n))).pop() ?? null;
+const liftsNo = (a, n) => a.cls === 'break-glass' && a.kind === 'owner-decision' && a.by_pick && a.yes && a.lifts === n.id && String(a.asked) > String(n.at) && String(a.at) > String(n.at);
+// A no given with no outage open (a question asked and answered as on main) needs no lift: their
+// later explicit yes on the same step (a question of its class about the chain) clears it, as on main
+const mainYes = (a, n) => !n.in && !n.general && a.cls === n.cls && String(a.at) > String(n.at) && (a.yes || (!a.by_pick && answerIsRun(logGet(a.id), a.answer)));
+const lifted = (a, n) => liftsNo(a, n) || mainYes(a, n);
+const activeNo = (ans) => ans.filter((n) => n.no && !ans.some((a) => lifted(a, n))).pop() ?? null;
 const outageNo = (o) => activeNo(outageAnswers(o));
 // An owner answer about an outage chain (it names an outage, or a fix of one) is void once a later
 // no of theirs on that chain stands, under break glass or not: an earlier yes never approves past
@@ -41399,23 +41454,31 @@ function laterNoVoids(qid) {
   const q = logGet(qid);
   if (q?.type !== 'question') return null;
   const mine = ownerAnswerLines().filter(({ l }) => l.id === qid).pop();
-  if (!mine) return null;
+  // a default approves nothing on a chain with a no of theirs standing, given before it or after
+  const defaulted = !mine && questionView(q).status === 'defaulted';
+  if (!mine && !defaulted) return null;
   const outs = new Map();
   const add = (x) => { const o = outageOf(x); if (o) outs.set(o.id, o); };
   for (const x of questionNames(q)) {
     if (isOutageLine(x)) add(x);
     else for (const d of logObjects('decision')) if (d.class === 'incident-fix' && (d.refs ?? []).includes(x)) for (const r of d.refs ?? []) if (isIncident(logGet(r))) add(r);
   }
+  // a remediation naming no outage (and any question asked while an outage was open, naming none)
+  // is about every outage open now: a later no on any of them voids its yes
+  if (!questionNames(q).some(isOutageLine) && (q.class === 'production-remediation' || q.in_scope === true)) for (const x of openOutagesNow()) add(x);
   for (const o of outs.values()) {
     const ans = outageAnswers(o);
-    const n = ans.filter((x) => !x.yes && !x.general && String(x.at) > String(mine.l.at) && !ans.some((a) => liftsNo(a, x))).pop();
-    if (n) return `the owner said no on ${o.id} after it (${n.id}, ${n.cls ?? 'no class'}: "${String(n.answer).replace(/\s+/g, ' ').slice(0, 80)}"); a later no voids an earlier yes on the chain until they pick Yes on the question lifting it (ask --class break-glass --lifts ${n.id})`;
+    const n = ans.filter((x) => x.no && !x.general && (!mine || String(x.at) > String(mine.l.at)) && !ans.some((a) => lifted(a, x))).pop();
+    const said = n && `(${n.id}, ${n.cls ?? 'no class'}: "${String(n.answer).replace(/\s+/g, ' ').slice(0, 80)}")`;
+    const way = n && (n.in ? `until they pick Yes on the question lifting it (ask --class break-glass --lifts ${n.id})` : `until their explicit yes to a ${n.cls ?? 'no-class'} question about it, asked again`);
+    if (n && defaulted) return `the owner said no on ${o.id} ${said}: a default approves nothing on the chain while their no stands, ${way}`;
+    if (n) return `the owner said no on ${o.id} after it ${said}; a later no voids an earlier yes on the chain ${way}`;
   }
   return null;
 }
 const outageNoWords = (o, no) => `the owner said no on ${o.id} (${no.id}, ${no.cls ?? 'no class'}: "${String(no.answer).replace(/\s+/g, ' ').slice(0, 80)}"): no break glass on it until they pick Yes on the question lifting it (ask --class break-glass --lifts ${no.id})`;
 // the owner's yes to breaking glass on the chain, as their answers stood before a moment: the latest answer to a break-glass question about it
-const glassYesAt = (ans, qid) => { const a = ans.filter((x) => x.id === qid).pop(); return a && a.cls === 'break-glass' && a.yes ? a.at : null; };
+const glassYesAt = (ans, qid) => { const a = ans.filter((x) => x.id === qid).pop(); return a && a.cls === 'break-glass' && a.kind === 'owner-decision' && a.by_pick && a.yes ? a.at : null; };
 const glassYes = (ans, qid) => !!glassYesAt(ans, qid);
 // A declaration line, checked against the log as it stands, never taken on its word: within its
 // bound, made in its outage, on rung 3 then or on the owner's yes, no no of theirs standing then,
@@ -41468,7 +41531,7 @@ function breakGlassOn(id) {
   const g = breakGlassActs().filter((a) => a.refs[0] === o.id && !declarationGap(a)).pop();
   if (!g || correctionOf(g) || Date.now() >= Date.parse(g.until) || breakGlassDroppedAfter(g.created_at)) return null;
   if (!((ladder().classes['break-glass']?.ceiling ?? 0) >= 3)) return null;
-  if (outageAnswers(o).some((a) => !a.yes && String(a.at) >= String(g.created_at))) return null;
+  if (outageAnswers(o).some((a) => a.no && String(a.at) >= String(g.created_at))) return null;
   if (!outageEvidence(o)) return null;
   return { ...g, outage: o };
 }
@@ -41596,7 +41659,7 @@ function cmdSensorBreakGlass() {
   const prev = prevs.at(-1);
   const counted = prevs.filter((p) => !p.continues);
   const last = counted.at(-1);
-  const cont = last && Date.now() < Date.parse(last.until) && !correctionOf(last) && !declarationGap(last) && !breakGlassDroppedAfter(last.created_at) && !ans.some((a) => !a.yes && String(a.at) > String(last.created_at)) ? last : null;
+  const cont = last && Date.now() < Date.parse(last.until) && !correctionOf(last) && !declarationGap(last) && !breakGlassDroppedAfter(last.created_at) && !ans.some((a) => a.no && String(a.at) > String(last.created_at)) ? last : null;
   const said = !cont && prevs.find((p) => String(p.because ?? '').trim().toLowerCase() === because.toLowerCase());
   if (said) die(`${said.id} gave that reason already: say what is still wrong now`);
   const evidence = outageEvidence(o, prev?.created_at ?? null);
@@ -41606,7 +41669,7 @@ function cmdSensorBreakGlass() {
   if (approved) {
     const q = logGet(approved);
     const v = q?.type === 'question' ? questionView(q) : null;
-    if (!v || v.status !== 'answered' || !answerIsRun(q, v.label ?? v.answer) || !glassYes(ans, approved)) die(`${approved} isn't the owner's yes to breaking glass (${v ? `${v.class ?? 'no class'}, ${v.status}${v.answer ? `: "${String(v.answer).slice(0, 80)}"` : ''}` : 'no such question'}): a no approves nothing`);
+    if (!v || v.status !== 'answered' || !glassYes(ans, approved)) die(`${approved} isn't the owner's yes to breaking glass (${v ? `${v.class ?? 'no class'}, ${v.status}${v.answer ? `: "${String(v.answer).slice(0, 80)}"` : ''}` : 'no such question'}): a no approves nothing`);
     const lowered = rungHistory('break-glass').filter((e) => e.rung < 3).pop();
     if (lowered && String(glassYesAt(ans, approved)) < String(lowered.at)) die(`${approved} was given before break glass was lowered (${lowered.at}): it approves nothing after that; ask the owner again`);
     // (or it lifts a no this chain carries: a renamed sensor's)
@@ -41682,8 +41745,9 @@ function cmdBreakGlassAct(what) {
   }
   // by what it touches, not only the kind it was given: words that write to a database make it one
   const db = BREAK_GLASS_DB_WRITE.exec(what);
-  // a script run by hand (./fix.sh, sh repair.sh): the kit can't tell what it touches
-  const script = /(^|[\s'"(`])\.{1,2}\/[\w./-]+\.(sh|bash)\b|\b(sh|bash|zsh)\s+[\w./-]+\.(sh|bash)\b/i.exec(what);
+  // a script run by hand (./fix.sh, sh repair.sh, /srv/bin/hotpatch.sh, python3 repair.py, curl … | sh),
+  // or a host's code pulled by hand (git pull): the kit can't tell what it touches
+  const script = /(^|[\s'"(`])\.{0,2}\/[\w./-]+\.(sh|bash|py|rb|pl)\b|\b(sh|bash|zsh)\s+[\w./-]+\.(sh|bash)\b|\b(python[23]?|ruby|perl)\s+[\w./-]+\.(py|rb|pl)\b|\b(curl|wget)\b[^;]*\|\s*(sudo\s+)?(sh|bash|zsh)\b|\bgit\b[^;|]*\spull\b/i.exec(what);
   const why = kind === 'db-write' ? 'a write to a production database'
     : flags.irreversible ? 'an irreversible action'
     : deployWhy ? deployWhy
@@ -47292,7 +47356,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   thread working <t-id> [--done]   (the session holding the owner's turn: the card shows it is responding until you reply)
   thread show <t-id> [--json] | thread list [--waiting [--responder] | --with <session> | --open | --all] [--json]   the thread, its subject framed as data; --waiting: open threads where the supervisor owes a reply; --waiting --responder: the owner's turns owed and routed to the responder, oldest first; --with: the artifact notes handed to that session, not yet marked
   withdraw <qid> [--reason r] | questions [--all] [--id q] [--json]   questions print in Inbox order: the most valuable first
-  ask … (about an outage break glass touched: break-glass, blocking, approving or naming an outage of a chain break glass was declared on or its fix, or any question while break glass is in force) --recommendation Yes|No, no --choices/--options   a plain Yes or No: the kit writes the choices, and only the owner's pick of Yes is a yes; any other answer, their words included, is a no
+  ask … (any question while an outage is open — a sensor down or a sev-4 incident open — whatever its kind, and any break-glass or --lifts question) --recommendation Yes|No (optional for trust, proposal, review, goal-met, recurring-edit, secrets; an owner-action or clarification instead gets neutral choices, Done/Not done or Answered, and no recommendation), no --choices/--options   a plain Yes or No: the kit writes the choices, and only the owner's pick of Yes is a yes; any other answer, their words included, is a no on every open outage until lifted (ask --class break-glass --lifts <q-id>)
   ask --class break-glass --lifts <q-id> --question q --recommendation Yes …   the one question lifting the owner's no <q-id> (on its chain; a general no, naming no outage): only their pick of Yes on it lifts that no, and nothing else lifts it
   ask … --stake 1-3 --urgency 1-3 [--settles <qid>… --settles-if "<answer>"]   rate every question: how much of what the fleet does next rides on the answer, how soon waiting costs, and the open questions one answer would settle (stake 3, same goal or feature)
   rate <qid> [--stake 1-3] [--urgency 1-3] [--settles <qid>… | --settles none] [--unsettles <qid>…] [--settles-if "<answer>"]   supervisor: rate an open question again; --settles adds to what it settles
