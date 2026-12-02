@@ -216,7 +216,9 @@ test('subject card peek: a card opens its subject\'s side peek beside the panel 
     await openThread(P, fx.Ta);
     await press(AT.thread, 'the artifact thread');
     await peekAt('lib', 'artifact:frame-mock', 'the artifact thread');
-    assert.match(await p.ev(`document.getElementById('drawer').textContent`), /Frame mock/, 'the Library item');
+    // (showDrawer moves the peek's h2 to its bar)
+    assert.match(await p.ev(`document.getElementById('drawer-bar-title').textContent`), /Library item[\s\S]*Frame mock/, 'the Library item\'s peek, by its type and title');
+    assert.match(await p.ev(`document.getElementById('drawer-body').textContent`), /frame-mock/, 'its body names the item');
     await home(P);
   });
   await t.test('A6b the Shift-click thread\'s card opens the thread beside its spot, no peek', async () => {
