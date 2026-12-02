@@ -8,6 +8,7 @@ import './threads-panel.css';
 import './wire';
 import * as Panel from './panel';
 import * as Feed from './feed';
+import * as Question from './question';
 import * as Rules from '../../lib/threads-panel-rules';
 import * as Presence from '../../lib/threads-panel-presence';
 import ThreadsPanelClient from './client';
@@ -82,6 +83,13 @@ export function presVisibility(...a: Parameters<typeof Presence.presVisibility>)
   return Presence.presVisibility(...a);
 }
 
+// kit-1128: a question's view (kit-715): Ask about this's words and a question's own thread, which words reaches
+export function qvAskWords(...a: Parameters<typeof Question.qvAskWords>): ReturnType<typeof Question.qvAskWords> {
+  return Question.qvAskWords(...a);
+}
+export function qvThread(...a: Parameters<typeof Question.qvThread>): ReturnType<typeof Question.qvThread> {
+  return Question.qvThread(...a);
+}
 export function tArtFpNow(...a: Parameters<typeof Panel.tArtFpNow>): ReturnType<typeof Panel.tArtFpNow> {
   return Panel.tArtFpNow(...a);
 }
