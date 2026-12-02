@@ -10,6 +10,29 @@ import { PORTS, write, pastDeadline, bareProject, dashboardOnFreePort, until } f
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 import { soonIn, POLL_FAST } from './lib/dashboard-page.mjs';
 
+// kit-713: a card is hidden until its row is pressed. Open it from the feed (Back from another card first, the Resolved
+// filter first for an answered one), pressing the row once it is at rest.
+async function showCard(p, soon, key, el, filter) {
+  const shown = `(() => { const c = document.getElementById('${el}'); return !!c && !c.hidden && c.getClientRects().length > 0; })()`;
+  if (await p.ev(shown)) return;
+  for (let i = 0; i < 3 && await p.ev("!!document.querySelector('#th-pane [data-tl-back]')"); i++) {
+    await p.click('#th-pane [data-tl-back]');
+    await p.ev('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))');
+  }
+  if (filter) {
+    const f = `#th-pane .seg [data-thf="${filter}"]`;
+    await soon(`!!document.querySelector('${f}')`, `the filter's ${filter}`);
+    if (await p.ev(`document.querySelector('${f}').getAttribute('aria-pressed') !== 'true'`)) await p.click(f);
+    await soon(`document.querySelector('${f}').getAttribute('aria-pressed') === 'true'`, `the filter on ${filter}`);
+  }
+  const row = `#tl-list [data-feed="${key}"]`;
+  await soon(`!document.getElementById('tl-list').hidden && !!document.querySelector('${row}')`, `the row ${key}`);
+  await p.ev(`document.querySelector('${row}').scrollIntoView({ block: 'center' }); void 0`);
+  await soon(`(() => { const e = document.querySelector('${row}'); if (!e) return false; const r = e.getBoundingClientRect(), k = [r.left, r.top, r.width, r.height].join(); const was = window.__rowAt; window.__rowAt = k; return was === k; })()`, `the row ${key} at rest`);
+  await p.click(row);
+  await soon(shown, `${key}: its card shown`);
+}
+
 // Every press draws its result before the server has it, and a refusal puts back what was there.
 // The posts are held on the wire (__postHold), so each check is of what the page drew while the
 // server hadn't answered, never a stopwatch.
@@ -54,6 +77,7 @@ test('presses: the page answers before the server, and a refusal puts it back', 
   await soon(`!!${card(Q1)} && !!${card(Q2)} && document.body.classList.contains('threads-open') && getComputedStyle(document.getElementById('threads')).transform === 'none'`, 'the question cards');
 
   await t.test('an answer: the card says so at once; the server has it once the post goes through', async () => {
+    await showCard(p, soon, `q:${Q1}`, `q-${Q1}`);
     await hold();
     await still(() => p.click(`${'#questions'} [data-qcard="${Q1}"] input[data-pick][value="Left"]`));
     await still(() => p.click(`#questions [data-qcard="${Q1}"] [data-answer]`));
@@ -78,6 +102,7 @@ test('presses: the page answers before the server, and a refusal puts it back', 
       await soon('window.__quiet()', 'the reads already past the gate landed');
       await p.ev('drawHeld(); void 0');
       await soon('window.__quiet() && !HELD', 'nothing held back');
+      await showCard(p, soon, `q:${Q2}`, `q-${Q2}`);
       await p.click(`#questions [data-qcard="${Q2}"] input[data-pick][value="No"]`);
       await p.click(`#questions [data-qcard="${Q2}"] textarea[data-q]`);
       await soon(`document.activeElement === document.querySelector('#questions [data-qcard="${Q2}"] textarea[data-q]')`, 'the note focused');
@@ -97,6 +122,7 @@ test('presses: the page answers before the server, and a refusal puts it back', 
   await t.test('a lesson kept: it leaves at once and stays gone across refreshes', async () => {
     const lesson = `document.querySelector('[data-know="${K}"]')`;
     await soon(`!!${lesson}`, 'the lesson card');
+    await showCard(p, soon, `lesson:${K}`, `k-${K}`);
     // its plain line first, the technical wording folded under it; the agents' own lesson isn't here
     const kcard = `${lesson}.closest('.card')`;
     assert.equal(await p.ev(`${kcard}.querySelector('h4[data-plain]').textContent`), 'The project is built with one standard tool, so any machine can build it.');
@@ -115,7 +141,7 @@ test('presses: the page answers before the server, and a refusal puts it back', 
   });
 
   await t.test('an overrule is bound to the question as the page showed it, like every answer', async () => {
-    await p.ev(`document.getElementById('answered-wrap').open = true; void 0`);
+    await showCard(p, soon, `answered:${Q3}`, `a-${Q3}`, 'resolved');
     await soon(`!!document.querySelector('textarea[data-overrule="${Q3}"]')`, 'the overrule field');
     await p.ev(`(() => { const f = document.querySelector('textarea[data-overrule="${Q3}"]'); f.value = '9090'; window.__posts = []; document.querySelector('[data-overrule-send="${Q3}"]').click(); })()`);
     const sent = JSON.parse(await p.ev(`JSON.stringify(window.__posts.find((x) => x.url === '/api/answer'))`));
@@ -166,6 +192,9 @@ test('an answer posts the pick and the words on the first press, with no which-c
   const D7 = door('Sweep the floor?');
   const D8 = door('Water the plants?');
   const D9 = dt(['ask', '--question', 'Which flag?', '--choices', '[{"label":"--all"},{"label":"none"}]', '--recommendation', 'none'], SUP);
+  // a recommendation no choice spells, far longer than a label: the card draws it as a choice of its own
+  const LONG = `Keep the sales data for seven years in the archive bucket, ${'with each month in its own folder, the exports checked against the ledger before they are moved, and the old copies removed only once the check passes, '.repeat(3)}so the auditors find it where they expect.`;
+  const D10 = dt(['ask', '--question', 'How long do we keep the sales data?', '--choices', '[{"label":"Yes"},{"label":"No"}]', '--recommendation', LONG], SUP);
   // a defaulted question, overruled in words from its answered card
   const Q5 = dt(['ask', '--question', 'Lights on?', '--choices', '[{"label":"Yes"},{"label":"No"}]', '--recommendation', 'Yes', '--default', 'No'], SUP);
   pastDeadline(root, Q5);
@@ -210,6 +239,7 @@ test('an answer posts the pick and the words on the first press, with no which-c
   await soon(`!!document.querySelector('${card(D1)}') && !!document.querySelector('${card(D2)}') && !!document.querySelector('${card(D3)}') && document.body.classList.contains('threads-open') && getComputedStyle(document.getElementById('threads')).transform === 'none'`, 'the door cards, in the panel at rest');
 
   await t.test('Something else and words: the words posted at once, no pick, never the recommendation', async () => {
+    await showCard(p, soon, `q:${D1}`, `q-${D1}`);
     await still(() => p.click(`${card(D1)} input[data-pick][value="__other"]`));
     await write(`${card(D1)} textarea[data-q]`, 'agreed, keep it');
     await p.ev('window.__posts = []; void 0');
@@ -229,6 +259,7 @@ test('an answer posts the pick and the words on the first press, with no which-c
   });
 
   await t.test('a pick and words: "<label> — <words>", the pick recorded beside them', async () => {
+    await showCard(p, soon, `q:${D2}`, `q-${D2}`);
     await still(() => p.click(`${card(D2)} input[data-pick][value="No"]`));
     await write(`${card(D2)} textarea[data-q]`, 'not yet');
     await p.ev('window.__posts = []; void 0');
@@ -241,6 +272,7 @@ test('an answer posts the pick and the words on the first press, with no which-c
   });
 
   await t.test('a pick and no words: the pick alone, the recommendation matched', async () => {
+    await showCard(p, soon, `q:${D3}`, `q-${D3}`);
     await still(() => p.click(`${card(D3)} input[data-pick][value="Yes"]`));
     await p.ev('window.__posts = []; void 0');
     await still(() => p.click(`${card(D3)} [data-answer]`));
@@ -251,6 +283,27 @@ test('an answer posts the pick and the words on the first press, with no which-c
     assert.deepEqual([sent.answer, sent.choice], ['', 'Yes'], 'no words, the pick');
   });
 
+  // A long recommendation pressed with the standing-rule box and no note: the pick posted whole, and the rule the page
+  // builds names the question instead of repeating the pick, so it fits and is kept with the answer, never dropped
+  await t.test('a long recommendation with the rule box: the pick recorded whole, and its rule kept', async () => {
+    assert.ok(LONG.length > 400, `the recommendation is ${LONG.length} characters`);
+    await showCard(p, soon, `q:${D10}`, `q-${D10}`);
+    await still(async () => {
+      await p.ev(`[...document.querySelectorAll('${card(D10)} input[data-pick]')].find((x) => x.value === ${JSON.stringify(LONG)}).dataset.testLong = ''; void 0`);
+      await p.click(`${card(D10)} input[data-test-long]`);
+    });
+    await still(() => p.click(`${card(D10)} input[data-rulebox]`));
+    await p.ev('window.__posts = []; void 0');
+    await still(() => p.click(`${card(D10)} [data-answer]`));
+    const q = await answered(D10);
+    const sent = await posted();
+    assert.deepEqual([sent.answer, sent.choice], ['', LONG], 'no words, the long pick whole');
+    assert.ok(Buffer.byteLength(sent.rule) <= 600, `the built rule fits: ${sent.rule}`);
+    assert.match(sent.rule, new RegExp(`^The answer picked on ${D10} \\(“Keep the sales data .*…”\\): the standing answer to questions like “How long do we keep the sales data\\?”$`));
+    assert.deepEqual([q.answer, q.choice, q.matched, q.agreed_by_owner, q.standing_rule], [LONG, LONG, true, true, sent.rule], 'the owner picking the recommendation, with the rule');
+    assert.ok(dt(['knowledge', '--status', 'accepted']).includes(`The answer picked on ${D10}`), 'the rule kept as knowledge');
+  });
+
   await t.test("a thread's copy: words with no pick posted at once, no step on either copy", async () => {
     await p.ev(`(() => { const q = DATA.questions.find((x) => x.id === '${D4}'); const d = document.createElement('div'); d.dataset.testCopy = ''; d.innerHTML = questionCard(q, DATA.ooda, {}, true); $('tl').appendChild(d); })()`);
     try {
@@ -259,15 +312,16 @@ test('an answer posts the pick and the words on the first press, with no which-c
       await still(() => p.click(`#t-q-${D4} button[data-answer]`));
       assert.equal(await asks(), 0, 'no which-choice step on the thread copy or the Inbox copy');
       const q = await answered(D4);
-      assert.deepEqual([q.answer, q.choice, q.matched], ['fine', null, false]);
-      assert.deepEqual([(await posted()).answer, (await posted()).choice], ['fine', null]);
+      // kit-715 (its Call 5): the recommended Yes is preselected on every copy, so the words go with it
+      assert.deepEqual([q.answer, q.choice, q.matched], ['Yes — fine', 'Yes', true]);
+      assert.deepEqual([(await posted()).answer, (await posted()).choice], ['fine', 'Yes']);
       await polls(2);
       assert.equal(await asks(), 0, 'none after a redraw');
     } finally { await p.ev(`document.querySelector('[data-test-copy]')?.remove(); void 0`); }
   });
 
   await t.test("Overrule on a defaulted question: the owner's words, no pick, never the recommendation", async () => {
-    await p.ev(`document.getElementById('answered-wrap').open = true; void 0`);
+    await showCard(p, soon, `answered:${Q5}`, `a-${Q5}`, 'resolved');
     await soon(`!!document.querySelector('textarea[data-overrule="${Q5}"]')`, 'the overrule field');
     await p.ev(`(() => { const f = document.querySelector('textarea[data-overrule="${Q5}"]'); f.value = 'Yes'; window.__posts = []; document.querySelector('[data-overrule-send="${Q5}"]').click(); })()`);
     const sent = await posted();

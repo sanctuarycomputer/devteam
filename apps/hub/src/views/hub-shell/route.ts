@@ -1,7 +1,8 @@
 // kit-1008: the hub's address, its tabs and its history (hub.html 1292-1477: hubFrameRoute, hubTabs,
 // hubHistory, hubVisible). Nothing runs at import: bootHub() (boot.ts) calls installRoute() at steps 3-5.
 import { hubShellState as hs } from './state';
-import { _openAt, _tlOpen } from './others';
+import { openAt } from '../hub-overview';
+import { tlOpen } from '../hub-threads';
 import { TERM, byRoot, dom, getTerm, hexAt, keyOf, select, selectOverview } from './panes';
 import { hubOverviewState } from '../hub-overview/state';
 import { hubThreadsState } from '../hub-threads/state';
@@ -138,12 +139,12 @@ export function installRoute() {
     if (key === 'overview') {
       if (hs.selected !== hs.OVERVIEW) selectOverview();
       // then the address settles on the thread actually open (an ot naming no listed thread opens nothing)
-      if (ot) _tlOpen(ot).finally(() => { if (hs.selected === hs.OVERVIEW) hubAddr(tlHash()); });
+      if (ot) tlOpen(ot).finally(() => { if (hs.selected === hs.OVERVIEW) hubAddr(tlHash()); });
       return;
     }
     const it = hubFind(key);
     if (!it) return;
-    if (head) return void _openAt(it.x.root, head);
+    if (head) return void openAt(it.x.root, head);
     if (it.x.root !== hs.selected) select(it.x.root);
     else hubWrite(it);
   });
@@ -183,7 +184,7 @@ export function installRoute() {
     if (root === null) return;
     const { head } = hubHead(location.hash);
     // after a reload a project has no frame or kept head yet: it opens at the entry's head, as @2 says
-    if (it && head && (!it.frame || !keptHead(it.head))) _openAt(root, head);
+    if (it && head && (!it.frame || !keptHead(it.head))) openAt(root, head);
     else if (root !== hs.selected) select(root);
     nav.hubPopAt = location.hash;
   });

@@ -7,7 +7,7 @@
 // lib-dist/lib/overview-hello.js (wired by wireHello with the globals the vm context held, a fresh module per
 // context) and the score-of block as lib-dist/lib/overview-score.js, each imported in place of slicing
 // index.html. Every other case is as before: the Chrome cases drive the page, and the shell blocks' case reads
-// the dashboard's blocks where index.html's moved, in the app's sources (kit-1007), and hub.html.
+// the dashboard's blocks where index.html's moved, in the app's sources (kit-1007), and the hub's imports of them (kit-1012).
 import { test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -1006,6 +1006,16 @@ test('the Next chip', { ...CHROME, timeout: 300000 }, async (t) => {
 test('the shell blocks are untouched', () => {
   // the index half first: each block, once, in the app's source that holds it; then the hub's (kit-1012's half)
   const index = Object.fromEntries(Object.entries(BLOCK_AT).map(([name, at]) => [name, block(fs.readFileSync(path.join(APP_SRC, ...at), 'utf8'), name)]));
-  const HUB = fs.readFileSync(path.join(here, '..', 'docs', 'devteam', 'dashboard', 'hub.html'), 'utf8');
-  for (const name of ['devteam-layout', 'devteam-shell-js']) assert.equal(index[name], block(HUB, name), `${name} is byte-identical in index.html and hub.html`);
+  // kit-1012: the hub's half. hub.html held its own copy of each block; the hub app keeps none and imports the very
+  // file the index half reads, so the two can't differ: no hub source holds the block's start marker, and one
+  // imports its module (the specifier as the hub's tsconfig maps @shared to apps/dashboard/src/shared)
+  const HUB_DIR = path.join(here, '..', 'apps', 'hub', 'src');
+  const hubFiles = (d) => fs.readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name)).flatMap((e) => (e.isDirectory() ? hubFiles(path.join(d, e.name)) : /\.(ts|tsx|css)$/.test(e.name) ? [path.join(d, e.name)] : []));
+  const HUB = hubFiles(HUB_DIR).map((f) => fs.readFileSync(f, 'utf8')).join('\n');
+  const SPEC = { 'devteam-layout': /^import '@shared\/layout\/layout\.css';$/m, 'devteam-shell-js': /^import [^;]* from '@shared\/shell\/shell';$/m };
+  for (const name of ['devteam-layout', 'devteam-shell-js']) {
+    assert.ok(index[name].length > 0, `${name} is in the dashboard's source`);
+    assert.equal(HUB.indexOf(`/* ${name} start */`), -1, `${name}: no copy of its own in the hub's sources`);
+    assert.match(HUB, SPEC[name], `${name}: the hub imports ${BLOCK_AT[name].join('/')}, the file the index half reads`);
+  }
 });

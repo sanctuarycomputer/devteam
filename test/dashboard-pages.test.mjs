@@ -321,7 +321,8 @@ test('history', { skip: SKIP, timeout: 600000 }, async (t) => {
 
   // 2e: an open question's link on Goals: the question's side peek with its card (kit-766), one new entry;
   // Back returns to Goals
-  const onInbox = (page) => until(async () => JSON.stringify(await shown()) === JSON.stringify([page]) && await p.ev(`location.hash === ${JSON.stringify(`#${page}?th=inbox`)} && document.body.classList.contains('threads-open') && document.querySelector('#th-tabs [role="tab"][data-tab="inbox"]')?.getAttribute('aria-selected') === 'true' && !document.getElementById('th-inbox').hidden && getComputedStyle(document.getElementById('threads')).transform === 'none'`), `${page} with the panel on Inbox, at rest`);
+  // (kit-715: i, a question's view open in the Inbox tab, in the head)
+  const onInbox = (page, i = null) => until(async () => JSON.stringify(await shown()) === JSON.stringify([page]) && await p.ev(`location.hash === ${JSON.stringify(`#${page}?th=inbox${i ? `&i=${i}` : ''}`)} && document.body.classList.contains('threads-open') && document.querySelector('#th-tabs [role="tab"][data-tab="inbox"]')?.getAttribute('aria-selected') === 'true' && !document.getElementById('th-inbox').hidden && getComputedStyle(document.getElementById('threads')).transform === 'none'`), `${page} with the panel on Inbox, at rest`);
   await go('#goals');
   await onPage('goals');
   n = await len();
@@ -337,13 +338,19 @@ test('history', { skip: SKIP, timeout: 600000 }, async (t) => {
   const reviewing = (page) => until(async () => await p.ev("!document.querySelector('#review-view').hidden && document.querySelector('main').classList.contains('reviewing')") && JSON.stringify(await shown()) === JSON.stringify([page]), `the review over ${page}`);
   await go('#overview?th=inbox');
   await onInbox('overview');
+  // the question's card is hidden until its row is pressed, once the row is at rest
+  const qrow = `#tl-list [data-feed="q:${ids.review}"]`;
+  await until(() => p.ev(`(() => { const e = document.querySelector(${JSON.stringify(qrow)}); if (!e) return false; e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(), k = [r.left, r.top, r.width, r.height].join(); const was = window.__rowAt; window.__rowAt = k; return was === k; })()`), 'the review question\'s row at rest');
+  await p.click(qrow);
+  await until(() => p.ev(`!!document.querySelector('[data-open-review="${ids.review}"]') && document.querySelector('[data-open-review="${ids.review}"]').getClientRects().length > 0`), 'the review question\'s card shown');
   await p.click(`[data-open-review="${ids.review}"]`);
   await reviewing('overview');
   assert.equal(await p.ev('location.hash'), `#review/${ids.review}`);
   await until(() => p.ev("!!document.querySelector('#review-view [data-rv-close]')"), 'the review\'s close button');
   const nRv = await len();
   await p.click('#review-view [data-rv-close]');
-  await onInbox('overview');
+  // (kit-715: the review question's view, opened from its row, is the entry Back returns to)
+  await onInbox('overview', ids.review);
   assert.equal(await p.ev("document.querySelector('#review-view').hidden"), true);
   assert.equal(await len(), nRv, '× closes the review by Back: no entry added');
   await load(`#review/${ids.review}`);
@@ -477,12 +484,16 @@ test('threads on pages', { skip: SKIP, timeout: 600000 }, async (t) => {
   await until(() => p.ev(`location.hash.endsWith('th=inbox') && ${PANEL_STILL}`), 'the panel on Inbox, at rest');
   await p.click(THREADS_TAB);
   await until(() => p.ev(`document.body.classList.contains('threads-open') && getComputedStyle(document.getElementById('threads')).transform === 'none' && !!document.querySelector('#tl-list [data-tl-open="${TT}"]')`), 'the Threads panel, at rest, lists it');
+  await until(() => p.ev(STEADY(`#tl-list [data-tl-open="${TT}"]`)), 'the row at rest');
   n = await len();
   await p.click(`#tl-list [data-tl-open="${TT}"]`);
   // kit-712: the row keeps the th in force, th=threads from the filter's press (th=open was the Threads tab's)
   // since kit-89 (spec §2.4, §2.5) the row's entry is Board's head with the thread (t) and, above 900px, the
   // panel kept open (th); its × takes t away, a new entry, the panel staying on the list
-  await until(async () => await cardOn(TT) && await hash() === `#board?th=threads&t=${TT}` && JSON.stringify(await shown()) === '["board"]', 'the panel row opens it over Board');
+  try { await until(async () => await cardOn(TT) && await hash() === `#board?th=threads&t=${TT}` && JSON.stringify(await shown()) === '["board"]', 'the panel row opens it over Board'); } catch (e) {
+    e.message += `; at ${await hash()}, card ${await cardOn(TT)}, shown ${JSON.stringify(await shown())}, entries ${await len()} of ${n}`;
+    throw e;
+  }
   assert.equal(await len(), n + 1, 'the row adds one entry');
   await until(async () => await gap() <= 400, 'the card beside the ticket');
   n = await len();

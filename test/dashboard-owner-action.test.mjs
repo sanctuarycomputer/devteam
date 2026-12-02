@@ -11,6 +11,29 @@ import path from 'node:path';
 import { PORTS, bareProject, dashboardOnFreePort } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 
+// kit-713: a card is hidden until its row is pressed. Open it from the feed (Back from another card first, the Resolved
+// filter first for an answered one), pressing the row once it is at rest.
+async function showCard(p, soon, key, el, filter) {
+  const shown = `(() => { const c = document.getElementById('${el}'); return !!c && !c.hidden && c.getClientRects().length > 0; })()`;
+  if (await p.ev(shown)) return;
+  for (let i = 0; i < 3 && await p.ev("!!document.querySelector('#th-pane [data-tl-back]')"); i++) {
+    await p.click('#th-pane [data-tl-back]');
+    await p.ev('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))');
+  }
+  if (filter) {
+    const f = `#th-pane .seg [data-thf="${filter}"]`;
+    await soon(`!!document.querySelector('${f}')`, `the filter's ${filter}`);
+    if (await p.ev(`document.querySelector('${f}').getAttribute('aria-pressed') !== 'true'`)) await p.click(f);
+    await soon(`document.querySelector('${f}').getAttribute('aria-pressed') === 'true'`, `the filter on ${filter}`);
+  }
+  const row = `#tl-list [data-feed="${key}"]`;
+  await soon(`!document.getElementById('tl-list').hidden && !!document.querySelector('${row}')`, `the row ${key}`);
+  await p.ev(`document.querySelector('${row}').scrollIntoView({ block: 'center' }); void 0`);
+  await soon(`(() => { const e = document.querySelector('${row}'); if (!e) return false; const r = e.getBoundingClientRect(), k = [r.left, r.top, r.width, r.height].join(); const was = window.__rowAt; window.__rowAt = k; return was === k; })()`, `the row ${key} at rest`);
+  await p.click(row);
+  await soon(shown, `${key}: its card shown`);
+}
+
 // the 10 s refresh at 300 ms, a poll counter, and every POST to /api/ recorded
 const initScript = `(() => {
   const si = window.setInterval;
@@ -93,6 +116,11 @@ test('owner-action: the named records\' own controls, Done and Can\'t right now,
   // card stays as its note until a redraw of data without it removes it, moving every card below up,
   // and that data makes the next card the next best step: wait for that redraw before the next click.
   const redrawnWithout = (q) => soon(`!DATA.questions.some((x) => x.id === ${JSON.stringify(q)}) && !${card(q)}`, `the Inbox redrawn without ${q}`);
+  // kit-713: a question asked in an open thread has no row of its own (the thread is its chat), so its card is pressed in the thread's copy
+  const inThread = async () => {
+    await p.ev(`location.hash = '#talk/${T}'`);
+    await soon(`!document.getElementById('tl-card').hidden && !!${tcard(Q)} && ${tcard(Q)}.getClientRects().length > 0`, 'the thread, with its copy of the question');
+  };
   await soon(`!!${card(Q)} && !!${card(Q2)} && !!${card(Q3)}`, 'the owner-action cards');
 
   await t.test('answers: Done and Can\'t right now, the recommendation a line of text, a row per record its context names', async () => {
@@ -115,8 +143,9 @@ test('owner-action: the named records\' own controls, Done and Can\'t right now,
   await t.test('Done waits: not done yet beside each unchanged record, on both copies, and nothing posted', async () => {
     // the web fonts in first: a monospace face asked for once the cards first draw swaps in and reflows them
     await soon(`document.fonts.status === 'loaded'`, 'the page\'s fonts');
-    await p.click(`#questions [data-qcard="${Q}"] input[data-pick][value="Done"]`);
-    await p.click(`#questions [data-qcard="${Q}"] [data-answer]`);
+    await inThread();
+    await p.click(`#t-q-${Q} input[data-pick][value="Done"]`);
+    await p.click(`#t-q-${Q} [data-answer]`);
     await soon(`${marked(Q, KA)} && ${marked(Q, KO)} && ${marked(Q, G)} && ${marked(Q, GT)}`, 'not done yet on each unchanged record');
     assert.equal(await p.ev(`${marked(Q, KR)} || ${marked(Q, GL)}`), false, 'none on the done ones');
     assert.match(await p.ev(`${card(Q)}.querySelector('[data-oa-anyway]')?.textContent ?? ''`), /Not done yet/);
@@ -187,17 +216,20 @@ test('owner-action: the named records\' own controls, Done and Can\'t right now,
 
   await t.test('Done goes through once every record is done; never while one is unchanged', async () => {
     await soon(`[${[KA, KR, KO, G, GT, GL].map((id) => done(Q, id)).join(', ')}].every(Boolean)`, 'every record of Q done');
-    await p.click(`#questions [data-qcard="${Q}"] input[data-pick][value="Done"]`);
-    await p.click(`#questions [data-qcard="${Q}"] [data-answer]`);
+    await inThread();
+    await p.click(`#t-q-${Q} input[data-pick][value="Done"]`);
+    await p.click(`#t-q-${Q} [data-answer]`);
     await soon(`window.__posts.some((x) => x.url === '/api/answer' && x.body.id === ${JSON.stringify(Q)})`, 'Q answered on the first press');
     assert.equal((await answers(Q))[0].body.answer, 'Done');
     await redrawnWithout(Q);
     // naming no record, Done posts at once
+    await showCard(p, soon, `q:${Q2}`, `q-${Q2}`);
     await p.click(`#questions [data-qcard="${Q2}"] input[data-pick][value="Done"]`);
     await p.click(`#questions [data-qcard="${Q2}"] [data-answer]`);
     await soon(`window.__posts.some((x) => x.url === '/api/answer' && x.body.id === ${JSON.stringify(Q2)})`, 'Q2 answered');
     await redrawnWithout(Q2);
     // an unchanged record: Done never posts, however often Send is pressed; Can't right now is the way out
+    await showCard(p, soon, `q:${Q3}`, `q-${Q3}`);
     await p.click(`#questions [data-qcard="${Q3}"] input[data-pick][value="Done"]`);
     await p.click(`#questions [data-qcard="${Q3}"] [data-answer]`);
     await soon(marked(Q3, KC), 'not done yet');

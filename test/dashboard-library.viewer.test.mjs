@@ -264,6 +264,9 @@ test('the version pill: the versions, an earlier one read-only, Escape closes on
   await soon(frameIs(`/artifact/tree/${oldest.tree}/${VERS}/`), 'the oldest in the frame');
   const ro = { title: VERS_TITLE, where: opts[3].text, note: `Showing ${opts[3].text}, read-only`, reload: false, pub: false, list: false };
   assert.deepEqual(await p.ev(BAR), ro, 'read-only: the note, no Reload, no tile');
+  // ⋯ on an earlier version (a tree, never published): main's is what goes up, never "the published version"
+  assert.deepEqual(await p.ev(MORE), [['Make public', null, null, true]], '⋯ on an earlier version');
+  assert.match((await p.ev(MORE_WHY))[0], /^Only the version landed on main can be made public/);
   await polls(p, soon);
   assert.deepEqual(await p.ev(BAR), ro, 'two polls on, the title is still the artifact\'s');
   // the landed one: Reload again
@@ -363,6 +366,20 @@ test('Reload: main loads a newer version by itself, and the pill is never outlin
   assert.deepEqual(await p.ev('window.__errors'), []);
 });
 
+// the viewer's ⋯ menu (the owner's Make public, 2026-11-30): [label, href, target, disabled] per item, and each
+// disabled one's reason; null while ⋯ isn't drawn
+const MORE = `(() => { const b = document.getElementById('av-more'); if (!b || !b.getClientRects().length) return null;
+  return [...document.querySelectorAll('#av-more-menu > a, #av-more-menu > button')].map((e) => [e.textContent.trim(), e.getAttribute('href'), e.getAttribute('target'), !!e.disabled]); })()`;
+const MORE_WHY = "[...document.querySelectorAll('#av-more-menu > .av-more-why')].map((e) => e.textContent.trim())";
+const moreIs = (items) => `JSON.stringify(${MORE}) === ${JSON.stringify(JSON.stringify(items))}`;
+// ⋯ opened by a click, its items there and on top
+async function moreOpen(p, soon) {
+  if (await p.ev("document.getElementById('av-more-menu').hidden")) await p.click('#av-more');
+  await soon(`${shown('av-more-menu')} && document.getElementById('av-more').getAttribute('aria-expanded') === 'true'`, '⋯ open');
+  const hit = await p.ev(`[...document.querySelectorAll('#av-more-menu > a, #av-more-menu > button')].every((e) => { const r = e.getBoundingClientRect(); return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === e; })`);
+  assert.equal(hit, true, "⋯'s items are on top");
+}
+
 test('the Public tile (box)', { ...CHROME, timeout: 300000 }, async (t) => {
   const { p, soon, go, made, port, box: header } = await versOn(t, { box: (m, port) => ({ kit92: { root: m.root, port, artifacts: {} } }) });
   const [, landed, mid] = made.versions;
@@ -380,6 +397,9 @@ test('the Public tile (box)', { ...CHROME, timeout: 300000 }, async (t) => {
   await set({ [VERS]: landed.tree }, rec(landed.tree));
   await soon(`JSON.stringify(${TILE}) === ${JSON.stringify(JSON.stringify(link('Public', unpublish)))}`, 'public');
   assert.equal(await p.ev(tileColor), await tokenColor(p, '--green-fg'), 'green');
+  // ⋯ says it in words: no Make public while it is public at main's version
+  const pageUrl = `http://public.box.localhost:${port}/kit92/${VERS}/`;
+  await soon(moreIs([['Copy public link', null, null, false], ['Unpublish', unpublish, '_blank', false]]), '⋯: public');
   assert.equal(await p.ev("!!document.querySelector('#av-pub i.icon-globe')"), true, 'with a globe');
   // public, main moved on: the update menu
   await set({ [VERS]: mid.tree }, rec(landed.tree));
@@ -391,6 +411,8 @@ test('the Public tile (box)', { ...CHROME, timeout: 300000 }, async (t) => {
   await soon(shown('av-pub-menu'), 'its menu');
   const entries = "[...document.querySelectorAll('#av-pub-menu a')].map((a) => [a.textContent.trim(), a.getAttribute('href'), a.target])";
   assert.deepEqual(await p.ev(entries), [['Update to main\'s version', publish, '_blank'], ['Unpublish', unpublish, '_blank']]);
+  assert.deepEqual(await p.ev(MORE), [['Update to main\'s version', publish, '_blank', false], ['Copy public link', null, null, false], ['Unpublish', unpublish, '_blank', false]], '⋯: the same links');
+  assert.equal(await p.ev("document.querySelector('#av-more-menu [data-copy]').dataset.copy"), pageUrl, 'Copy public link copies the public address');
   await polls(p, soon);
   assert.equal(await p.ev(shown('av-pub-menu')), true, 'a poll leaves the open menu');
   await p.click('#av-title');
@@ -399,15 +421,116 @@ test('the Public tile (box)', { ...CHROME, timeout: 300000 }, async (t) => {
   await set({}, rec(landed.tree));
   await soon(`JSON.stringify(${TILE}) === ${JSON.stringify(JSON.stringify(link('Not public', publish)))}`, 'not live');
   assert.equal(await p.ev(tileColor), await tokenColor(p, '--amber-fg'), 'amber');
+  await soon(moreIs([['Make public', publish, '_blank', false]]), '⋯: not live, Make public puts it up again');
   // never published: Not public, the publish page
   await set({}, null);
   await soon(`JSON.stringify(${TILE}) === ${JSON.stringify(JSON.stringify(link('Not public', publish)))} && ${tileColor} !== ${JSON.stringify(await tokenColor(p, '--amber-fg'))}`, 'none');
+  await soon(moreIs([['Make public', publish, '_blank', false]]), '⋯: never published, Make public');
+  await moreOpen(p, soon);
+  await p.click('#av-title');
+  await soon(`!${shown('av-more-menu')}`, 'a click outside closes ⋯');
   // a draft has none
   await go(`#artifact/wt/${VERS_WT}/${VERS}`);
   await soon(`${frameIs(`/artifact/wt/${VERS_WT}/${VERS}/`)} && document.getElementById('av-title').textContent === ${JSON.stringify(VERS_TITLE)}`, 'the draft');
   await polls(p, soon);
   assert.equal(await p.ev(TILE), null, 'no tile on a draft');
+  // ⋯ keeps Make public, disabled, saying why
+  assert.deepEqual(await p.ev(MORE), [['Make public', null, null, true]], '⋯ on a draft');
+  assert.match((await p.ev(MORE_WHY))[0], /landed on main/);
   assert.deepEqual(await p.ev(ERRORS), []);
+});
+
+// The owner's ask (2026-11-30): on a viewer tab (/view/artifact/<slug>, which reads no /api/data) there was no way to
+// publish: the tile was drawn only in the dashboard. Now /api/view carries the record and the project, the gateway its
+// served map, and ⋯ has Make public; the tile is there too.
+test("a viewer tab's ⋯: Make public, Update, Unpublish (box)", { ...CHROME, timeout: 300000 }, async (t) => {
+  const { p, soon, at, made, port, box: header } = await versOn(t, { box: (m, port) => ({ kit92: { root: m.root, port, artifacts: {} } }) });
+  const [, landed, mid] = made.versions;
+  const publish = `http://box.localhost:${port}/public/publish?port=4321&slug=${VERS}`;
+  const unpublish = `http://box.localhost:${port}/public/unpublish?port=4321&project=kit92&slug=${VERS}`;
+  const rec = (tree) => ({ tree, at: new Date(Date.now() - 3600e3).toISOString(), channel: 'dashboard' });
+  await p.send('Page.navigate', { url: `${at}/view/artifact/${VERS}` });
+  await soon(`${frameIs(`/artifact/main/${VERS}/`)} && typeof VIEWER !== 'undefined' && !!VIEWER`, 'the viewer tab on main');
+  // the server's part: the record and this project and checkout, on /api/view
+  const view = await p.ev(`fetch('/api/view?kind=artifact&slug=${VERS}&at=main').then((r) => r.json()).then((j) => [j.public, 'published' in j, j.main_tree])`);
+  assert.deepEqual(view, [{ project: 'kit92', root: made.root }, true, landed.tree]);
+  // never published: Make public, the gateway's confirm page in a new tab; the tile beside it
+  await soon(moreIs([['Make public', publish, '_blank', false]]), '⋯: Make public');
+  assert.equal(await p.ev("document.getElementById('av-pub')?.textContent.trim()"), 'Not public', 'the tile');
+  await moreOpen(p, soon);
+  assert.equal(await p.ev("document.querySelector('#av-more-menu a').rel"), 'noopener noreferrer');
+  await p.click('#av-title');
+  await soon(`!${shown('av-more-menu')}`, 'a click outside closes ⋯');
+  // public at an older tree, recorded: Update to main's version and Unpublish
+  header.kit92.artifacts = { [VERS]: mid.tree };
+  await p.ev(`window.__fx.published = ${JSON.stringify(rec(mid.tree))}`);
+  await soon(moreIs([['Update to main\'s version', publish, '_blank', false], ['Copy public link', null, null, false], ['Unpublish', unpublish, '_blank', false]]), '⋯: an update');
+  // Escape closes only ⋯, never the viewer
+  await moreOpen(p, soon);
+  await p.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await p.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await soon(`!${shown('av-more-menu')}`, 'Escape closes ⋯');
+  assert.equal(await p.ev(VIEWING), true, 'the viewer stays');
+  // a draft: Make public disabled, saying why
+  await p.send('Page.navigate', { url: `${at}/view/artifact/${VERS}?at=${VERS_WT}` });
+  await soon(`${frameIs(`/artifact/wt/${VERS_WT}/${VERS}/`)} && ${moreIs([['Make public', null, null, true]])}`, '⋯ on a draft');
+  assert.match((await p.ev(MORE_WHY))[0], /landed on main/);
+  // a tree a link opened: the published one says so (the box serves it), any other is only an earlier version
+  const oldest = made.versions[3];
+  for (const [tree, why] of [[mid.tree, /^This is the published version/], [oldest.tree, /^Only the version landed on main/]]) {
+    await p.send('Page.navigate', { url: `${at}/view/artifact/${VERS}?at=tree:${tree}` });
+    await soon(`${frameIs(`/artifact/tree/${tree}/${VERS}/`)} && ${moreIs([['Make public', null, null, true]])}`, `⋯ on tree ${tree.slice(0, 7)}`);
+    assert.match((await p.ev(MORE_WHY))[0], why);
+  }
+  assert.deepEqual(await p.ev(ERRORS), []);
+});
+
+// the owner's own case: a viewer tab on the project's host, <project>.<box>, where every link names the project
+test("a viewer tab on the project's host: ⋯'s links name the project", { ...CHROME, timeout: 300000 }, async (t) => {
+  const { p, soon, at, made, port, box: header } = await versOn(t, { n: 'kit92', box: (m, port) => ({ kit92: { root: m.root, port, artifacts: {} } }) });
+  assert.equal(new URL(at).hostname, 'kit92.box.localhost');
+  const publish = `http://box.localhost:${port}/public/publish?project=kit92&slug=${VERS}`;
+  const unpublish = `http://box.localhost:${port}/public/unpublish?project=kit92&slug=${VERS}`;
+  await p.send('Page.navigate', { url: `${at}/view/artifact/${VERS}` });
+  await soon(`${frameIs(`/artifact/main/${VERS}/`)} && ${moreIs([['Make public', publish, '_blank', false]])}`, '⋯: Make public by the project');
+  assert.equal(await p.ev("document.getElementById('av-pub')?.getAttribute('href')"), publish, 'the tile, the same link');
+  const [, landed] = made.versions;
+  header.kit92.artifacts = { [VERS]: landed.tree };
+  await p.ev(`window.__fx.published = ${JSON.stringify({ tree: landed.tree, at: new Date().toISOString(), channel: 'dashboard' })}`);
+  await soon(moreIs([['Copy public link', null, null, false], ['Unpublish', unpublish, '_blank', false]]), '⋯: public');
+  assert.equal(await p.ev("document.querySelector('#av-more-menu [data-copy]').dataset.copy"), `http://kit92.box.localhost:${port}/${VERS}/`, 'the public address on the project host');
+  // Copy public link says what it did, and ⋯ opened again offers it afresh
+  await moreOpen(p, soon);
+  await p.click('#av-more-menu [data-copy]');
+  await soon(`!${shown('av-more-menu')}`, 'a pick closes ⋯');
+  await soon("document.querySelector('#av-more-menu [data-copy]').textContent !== 'Copy public link'", 'it said Copied (or Select and copy)');
+  await moreOpen(p, soon);
+  assert.equal(await p.ev("document.querySelector('#av-more-menu [data-copy]').textContent"), 'Copy public link', 'afresh on opening');
+  assert.deepEqual(await p.ev(ERRORS), []);
+});
+
+// a host that only looks like the project's (its first label the project's name) with no gateway header: no live link
+test("a viewer tab on a project-like host without the gateway's header: ⋯'s Make public disabled", { ...CHROME, timeout: 300000 }, async (t) => {
+  const STRIP = `(() => { const f = window.fetch; window.fetch = async (u, o) => { const r = await f(u, o); if (!String(u && u.url ? u.url : u).startsWith('/api/view')) return r;
+    const h = new Headers(r.headers); h.delete('x-devteam-public'); return new Response(await r.arrayBuffer(), { status: r.status, statusText: r.statusText, headers: h }); }; })();`;
+  const { p, soon, at } = await versOn(t, { n: 'kit92', init: STRIP, box: (m, port) => ({ kit92: { root: m.root, port, artifacts: {} } }),
+    spare: (v, port) => v.directive === 'frame-ancestors' && v.blocked === `http://kit92.box.localhost:${port}/` });
+  await p.send('Page.navigate', { url: `${at}/view/artifact/${VERS}` });
+  await soon(`${frameIs(`/artifact/main/${VERS}/`)} && ${moreIs([['Make public', null, null, true]])}`, '⋯ disabled');
+  assert.match((await p.ev(MORE_WHY))[0], /cloud box/);
+  assert.equal(await p.ev('PUBLIC'), null, 'no header reached the page');
+});
+
+test("a viewer tab off the box: ⋯'s Make public disabled, saying where publishing works", { ...CHROME, timeout: 300000 }, async (t) => {
+  const { p, soon, at } = await versOn(t);
+  await p.send('Page.navigate', { url: `${at}/view/artifact/${VERS}` });
+  await soon(`${frameIs(`/artifact/main/${VERS}/`)} && ${moreIs([['Make public', null, null, true]])}`, '⋯ disabled');
+  assert.match((await p.ev(MORE_WHY))[0], /cloud box/);
+  // a disabled item leaves ⋯ open
+  await moreOpen(p, soon);
+  await p.click('#av-more-menu > button');
+  assert.equal(await p.ev(shown('av-more-menu')), true, 'still open');
+  assert.equal(await p.ev("document.getElementById('av-pub')?.disabled"), true, 'the tile, disabled');
 });
 
 test('a preview\'s Start and Stop', { ...CHROME, timeout: 300000 }, async (t) => {
@@ -428,14 +551,32 @@ test('a preview\'s Start and Stop', { ...CHROME, timeout: 300000 }, async (t) =>
   // refused: the error beside the buttons, the page's only element with that id, kept through polls
   // a press within a second of its coming up is refused with its words (kit-145); once it has settled, the same press goes
   const live = `(() => { const b = document.querySelector('${start}'); return !!b && performance.now() - avStep.press.last <= 250 && [...avStep.press.seen.values()].some((r) => r.el === b && avStep.settled(r)); })()`;
+  // kit-1127: a frame more than 250 ms after the guard's last sample starts every control's second again
+  // (avStep.sample), so a runner that stalls one between the test's "live" read and its press gets the press refused,
+  // as kit-145 means it to be. The two presses that must go through count the guard's stops and its stalled samples
+  // (each wrapper calls the page's own), read in the same evaluation as "live", and press again only when a stall
+  // came between that read and the refusal (the count as the stop saw it): a refusal with none, or a press neither
+  // taken nor refused, fails.
+  await p.ev('(() => { window.__held = 0; window.__stalls = 0; const s = avStep.stop, m = avStep.sample; avStep.stop = (e) => { window.__held++; window.__stallsAtStop = window.__stalls; s(e); }; avStep.sample = () => { if (performance.now() - avStep.press.last > 250) window.__stalls++; m(); }; return true; })()');
+  const liveNow = `(${live} && [window.__starts ?? 0, window.__held, window.__stalls])`;
+  const pressStart = async (what) => {
+    for (let k = 0; k < 6; k++) {
+      const [n, h, st] = await soon(liveNow, what);
+      await p.click(start);
+      await soon(`(window.__starts ?? 0) > ${n} || window.__held > ${h}`, `${what}: the press taken or refused`);
+      if (await p.ev(`(window.__starts ?? 0) > ${n}`)) return;
+      assert.ok(await p.ev(`window.__stallsAtStop > ${st}`), `${what}: the guard refused a press settled when read, with no stalled frame after the read`);
+      t.diagnostic(`${what}: a frame stalled between the read and the press, and the guard refused it: pressed again`);
+    }
+    assert.fail(`${what}: six presses, each settled when read, each refused after a stalled frame`);
+  };
   assert.equal(await p.ev('window.__starts ?? 0'), 0, 'nothing sent yet');
   // (begun again as the press's own move arrives, so a slow box can't let the second go by in between)
   await p.ev(`(window.addEventListener('mousemove', () => avStep.press.seen.clear(), { capture: true, once: true }), true)`);
   await p.click(start);
   await soon(`document.getElementById('av-held')?.textContent === 'That moved just now. Press again in a second.' && !document.getElementById('av-held').hidden`, 'the press refused, with its words');
   assert.equal(await p.ev('window.__starts ?? 0'), 0, 'refused: nothing sent');
-  await soon(live, 'Start is live');
-  await p.click(start);
+  await pressStart('Start is live');
   await soon(`document.getElementById('e-preview-${name}')?.textContent === 'Not saved: no'`, 'the refusal in the bar');
   assert.deepEqual(await p.ev(`[document.querySelectorAll('[id="e-preview-${name}"]').length, !!document.getElementById('e-preview-${name}').closest('.av-bar'), !!document.getElementById('e-preview-${name}').closest('#av-run')]`), [1, true, false]);
   await polls(p, soon);
@@ -449,8 +590,7 @@ test('a preview\'s Start and Stop', { ...CHROME, timeout: 300000 }, async (t) =>
   assert.deepEqual(await p.ev(`[document.querySelectorAll('[id="e-preview-${name}"]').length, document.getElementById('e-preview-${name}').textContent]`), [1, ''], 'its error span empty on the new opening');
   // taken: once the preview reads live, Stop alone, within two polls, the viewer still open
   await p.ev('window.__start = 200');
-  await soon(live, 'Start is live again');
-  await p.click(start);
+  await pressStart('Start is live again');
   await soon('window.__starts === 2', 'the second Start sent');
   await p.ev(`window.__fx.previews.find((x) => x.name === ${JSON.stringify(name)}).up = true`);
   await polls(p, soon);

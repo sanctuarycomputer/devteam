@@ -109,6 +109,37 @@ async function page(chrome, later, port, ua) {
   const soon = soonIn(p);
   await soon(`document.readyState === 'complete' && !!document.querySelector('#th-inbox [data-qcard]') && document.body.classList.contains('threads-open')`, 'the Inbox drawn');
   const go = async (hash, ready, what) => { await p.send('Page.bringToFront'); await p.ev(`void (location.hash = ${J(hash)})`); await soon(ready, what); await p.ev(FRAMES); };
+  // kit-713: a card of the feed is hidden until its row is pressed. Opens the card: Back from any card open, the
+  // filter's feed, the row once it is at rest, then the card shown. A card already shown is left as it is.
+  const shown = (el) => `(() => { const c = document.getElementById(${J(el)}); return !!c && !c.hidden && c.getClientRects().length > 0; })()`;
+  const card = async (key, el, th = 'inbox') => {
+    await p.send('Page.bringToFront');
+    if (await p.ev(shown(el))) return;
+    const row = `#tl-list [data-feed="${key}"]`, FEED_UP = "!document.getElementById('tl-list').hidden";
+    // the panel open on the filter, at rest (a press needs it on screen: a closed panel keeps its boxes, off to the right)
+    // (a second tab of the file's, the macOS one, can be given no frames, its slide in stuck at the start: the panel's own
+    // transform transition is finished, as the slide is not what this file is about)
+    const AT_REST = "(document.getElementById('threads').getAnimations().forEach((a) => a.transitionProperty === 'transform' && a.finish()), document.body.classList.contains('threads-open') && getComputedStyle(document.getElementById('threads')).transform === 'none')";
+    await p.ev(`void (window.__hashes ||= (addEventListener('hashchange', () => window.__hashes.push(location.hash)), []))`);
+    try { await go(`#overview?th=${th}`, `${AT_REST} && TH.th === ${J(th)} && !document.getElementById('th-inbox').hidden`, `the panel on ${th}, at rest`); } catch (e) { e.message += `; state: ${await p.ev("JSON.stringify({ open: document.body.classList.contains('threads-open'), tf: getComputedStyle(document.getElementById('threads')).transform, th: TH.th, inboxHidden: document.getElementById('th-inbox').hidden, vis: document.visibilityState, w: innerWidth, anims: document.getAnimations().map((a) => a.playState + ':' + (a.transitionProperty || a.animationName)) })")}`; throw e; }
+    // Back out of any card open, to the filter's feed (a card opened under another filter closes on the filter's draw,
+    // its Back going with it: a Back that went is not pressed)
+    await p.ev(FRAMES);
+    for (let i = 0; i < 6 && await p.ev('!!document.querySelector("#th-pane [data-tl-back]")'); i++) {
+      try { await soon(STEADY('#th-pane [data-tl-back]'), 'Back at rest'); await p.click('#th-pane [data-tl-back]'); } catch (e) { if (await p.ev('!!document.querySelector("#th-pane [data-tl-back]")')) throw e; }
+      await p.ev(FRAMES);
+    }
+    // a Back that went back in history can land on another filter (CI: #overview?th=resolved, then Back to th=inbox):
+    // the filter is gone to again
+    if (await p.ev(`TH.th !== ${J(th)}`)) await go(`#overview?th=${th}`, `${AT_REST} && TH.th === ${J(th)} && !document.getElementById('th-inbox').hidden && !document.querySelector('#th-pane [data-tl-back]')`, `the panel on ${th} again, at rest`);
+    try { await soon(`${FEED_UP} && !!document.querySelector(${J(row)})`, `the row ${key}`); } catch (e) { e.message += `; hashes: ${await p.ev('JSON.stringify(window.__hashes.slice(-6))')}; TH.th ${await p.ev('TH.th')}; FEED.open ${await p.ev('FEED.open')}; rows ${await p.ev("JSON.stringify([...document.querySelectorAll('#tl-list [data-feed]')].map((r) => r.dataset.feed))")}`; throw e; }
+    await p.ev(`document.querySelector(${J(row)}).scrollIntoView({ block: 'center' }); void 0`);
+    await soon(STEADY(row), `${key}: its row at rest`);
+    // what is under the press, said if the card doesn't show
+    const under = await p.ev(`(() => { const r = document.querySelector(${J(row)}).getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2, e = document.elementFromPoint(x, y); return JSON.stringify({ at: [x, y], under: e ? e.tagName + '#' + e.id + '.' + [...e.classList].join('.') + ' ' + (e.textContent || '').slice(0, 40) : null, inRow: !!e?.closest(${J(row)}), w: innerWidth }); })()`);
+    await p.click(row);
+    await soon(shown(el), `${key}: its card shown (the press: ${under})`);
+  };
   // the Enter key as a keyboard sends it (a new line where nothing takes it), with modifiers
   const enter = async (mods = 0, { repeat = false } = {}) => {
     const k = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, modifiers: mods, autoRepeat: repeat };
@@ -124,8 +155,11 @@ async function page(chrome, later, port, ua) {
       try { return void await p.send('DOM.setFileInputFiles', { nodeId, files: paths }); } catch (e) { if (i >= 2 || !/Could not find node/.test(e.message)) throw e; }
     }
   };
-  return { p, soon, go, enter, setFiles };
+  return { p, soon, go, card, enter, setFiles };
 }
+
+// a box steady between two reads (no slide or scroll moving it)
+const STEADY = (sel) => `(() => { const e = document.querySelector(${J(sel)}); if (!e) return false; const r = e.getBoundingClientRect(), k = [r.left, r.top, r.width, r.height].join(); const was = (window.__steady ||= {})[${J(sel)}]; window.__steady[${J(sel)}] = k; return was === k; })()`;
 
 // A box's shape, as drawn: the field inside one .cbox, its pills, its bottom row, and the main button beside it.
 const shapeOf = (field, button) => `(() => {
@@ -154,10 +188,10 @@ const SAME_AS_REPLY = new Set(["a question's chat box", "a new thread's box (the
 
 // The places each box is opened, as one list the shape and key tests walk: [name, open(P), field, button, files]
 function boxes(X) {
-  const inbox = async (P) => { await P.go('#overview?th=inbox', `!!document.querySelector('#th-inbox [data-qcard]') && !document.getElementById('th-inbox').hidden`, 'the Inbox'); };
+  const inbox = async (P, key, el) => { if (key) return P.card(key, el); await P.go('#overview?th=inbox', `!!document.querySelector('#th-inbox [data-qcard]') && !document.getElementById('th-inbox').hidden`, 'the Inbox'); };
   const thread = (id) => async (P) => { await P.go(`#talk/${id}`, `!!document.getElementById('tl-c-text') && document.getElementById('tl-card')?.dataset.key === ${J(id)} && !document.getElementById('tl-card').hidden`, `${id}'s card`); };
   return [
-    ['the Inbox answer note', inbox, `#th-inbox [id="q-${X.Q.card}"] textarea[data-q]`, `[data-answer="${X.Q.card}"]`, true],
+    ['the Inbox answer note', (P) => inbox(P, `q:${X.Q.card}`, `q-${X.Q.card}`), `#th-inbox [id="q-${X.Q.card}"] textarea[data-q]`, `[data-answer="${X.Q.card}"]`, true],
     ["a question's side peek note", (P) => P.go(`#q/${X.Q.card}`, `!!document.querySelector('#drawer-body [id="p-q-${X.Q.card}"] textarea[data-q]') && getComputedStyle(document.getElementById('drawer')).transform === 'none'`, 'the peek'), `#drawer-body [id="p-q-${X.Q.card}"] textarea[data-q]`, `[data-answer="${X.Q.card}"]`, true],
     ['the thread reply box', thread(X.T), '#tl-c-text', '[data-tl-send]', true],
     ["a question's chat box", thread(X.TQ), '#tl-c-text', '[data-tl-send]', true],
@@ -177,18 +211,18 @@ function boxes(X) {
       await P.p.hold('Shift', false);
       await P.soon(`!!TL.draft?.subject && !!document.getElementById('tl-c-text') && !document.getElementById('tl-card').hidden`, 'a draft about the goal');
     }, '#tl-c-text', '[data-tl-send]', true],
-    ['the Overrule field', async (P) => { await inbox(P); await P.p.ev(`document.getElementById('answered-wrap').open = true`); await P.soon(`!!document.querySelector('[id="a-${X.Q.over}"] [data-overrule]')`, 'the defaulted card'); }, `[id="a-${X.Q.over}"] textarea[data-overrule="${X.Q.over}"]`, `[data-overrule-send="${X.Q.over}"]`, true],
-    ['the goal-approval notes', inbox, `#th-inbox [id="q-${X.Q.goal}"] textarea[data-q]`, `[data-answer="${X.Q.goal}"]`, false],
-    ["a review's notes (the card)", async (P) => { await inbox(P); await P.p.ev(`document.querySelector('[data-decline-form="${X.Q.review}"]').hidden && document.querySelector('[data-decline-open="${X.Q.review}"]').click()`); await P.soon(`!document.querySelector('[data-decline-form="${X.Q.review}"]').hidden`, 'the send-back form'); }, `[data-decline-form="${X.Q.review}"] textarea[data-q]`, `[data-decline="${X.Q.review}"]`, false],
+    ['the Overrule field', async (P) => { await P.card(`answered:${X.Q.over}`, `a-${X.Q.over}`, 'resolved'); await P.soon(`!!document.querySelector('[id="a-${X.Q.over}"] [data-overrule]')`, 'the defaulted card'); }, `[id="a-${X.Q.over}"] textarea[data-overrule="${X.Q.over}"]`, `[data-overrule-send="${X.Q.over}"]`, true],
+    ['the goal-approval notes', (P) => inbox(P, `q:${X.Q.goal}`, `q-${X.Q.goal}`), `#th-inbox [id="q-${X.Q.goal}"] textarea[data-q]`, `[data-answer="${X.Q.goal}"]`, false],
+    ["a review's notes (the card)", async (P) => { await inbox(P, `q:${X.Q.review}`, `q-${X.Q.review}`); await P.p.ev(`document.querySelector('[data-decline-form="${X.Q.review}"]').hidden && document.querySelector('[data-decline-open="${X.Q.review}"]').click()`); await P.soon(`!document.querySelector('[data-decline-form="${X.Q.review}"]').hidden`, 'the send-back form'); }, `[data-decline-form="${X.Q.review}"] textarea[data-q]`, `[data-decline="${X.Q.review}"]`, false],
     ["a review's notes (the review page)", async (P) => { await P.go(`#review/${encodeURIComponent(X.Q.review)}`, `!!document.querySelector('[data-rv-decline-open]')`, 'the review page'); await P.soon(`(() => { const f = document.getElementById('rv-decline-form'), b = document.querySelector('[data-rv-decline-open]'); if (f?.hidden && b?.offsetParent) b.click(); return !!f && !f.hidden && !!document.getElementById('rv-decline-note').offsetParent; })()`, 'its send-back form, shown (the panel is hidden while the review loads)'); }, '#rv-decline-note', '[data-rv-decline]', false],
-    ["a lesson's note", inbox, `textarea[data-know-note="${X.K}"]`, null, false, `[data-know="${X.K}"][data-status="accepted"]`],
+    ["a lesson's note", (P) => inbox(P, `lesson:${X.K}`, `k-${X.K}`), `textarea[data-know-note="${X.K}"]`, null, false, `[data-know="${X.K}"][data-status="accepted"]`],
     ["the impact correction's reason", async (P) => {
       await P.go(`#goal/${X.F.goal}`, `!!document.querySelector('[data-correct="imp:${X.D}"]') && !document.querySelector('#drawer-body .loading') && getComputedStyle(document.getElementById('drawer')).transform === 'none'`, "the goal's peek");
       await P.p.ev(`document.querySelector('[data-correct="imp:${X.D}"]').click()`);
       await P.soon(`!document.querySelector('[data-correct-form="imp:${X.D}"]').hidden`, 'the correction form');
     }, `textarea[data-reason="imp:${X.D}"]`, `[data-correct-send="imp:${X.D}"]`, false],
-    ["the secrets card's note", inbox, `#th-inbox [id="q-${X.Q.secret}"] textarea[data-q]`, null, false, `[data-reply="${X.Q.secret}"]`],
-    ['the text secret', inbox, `textarea[data-secret="${X.Q.secret}:KEY"]`, null, 'secret', `[data-post-secrets="${X.Q.secret}"]`],
+    ["the secrets card's note", (P) => inbox(P, `q:${X.Q.secret}`, `q-${X.Q.secret}`), `#th-inbox [id="q-${X.Q.secret}"] textarea[data-q]`, null, false, `[data-reply="${X.Q.secret}"]`],
+    ['the text secret', (P) => inbox(P, `q:${X.Q.secret}`, `q-${X.Q.secret}`), `textarea[data-secret="${X.Q.secret}:KEY"]`, null, 'secret', `[data-post-secrets="${X.Q.secret}"]`],
   ];
 }
 
@@ -294,10 +328,10 @@ test('compound box: every owner text field is one bordered box with its pills, p
     const [, open, field] = byName('the Overrule field');
     await open(P);
     const FOUR = 'one\ntwo\nthree\nfour';
-    assert.equal(await P.p.ev(`(() => { const f = document.querySelector(${J(field)}); if (!f) return false; f.focus(); f.value = ${J(FOUR)}; f.dispatchEvent(new Event('input', { bubbles: true })); f.blur(); window.__ovWas = f; document.getElementById('answered-wrap').open = false; document.getElementById('answered').hidden = true; return true; })()`), true, 'the Overrule box typed in');
+    assert.equal(await P.p.ev(`(() => { const f = document.querySelector(${J(field)}); if (!f) return false; f.focus(); f.value = ${J(FOUR)}; f.dispatchEvent(new Event('input', { bubbles: true })); f.blur(); window.__ovWas = f; document.getElementById('answered').hidden = true; return true; })()`), true, 'the Overrule box typed in');
     // a poll's redraw: a new box, with the draft put back, while the list is closed
-    await P.soon(`(() => { const f = document.querySelector(${J(field)}); return !!f && f !== window.__ovWas && f.value === ${J(FOUR)} && !document.getElementById('answered-wrap').open && f.scrollHeight === 0; })()`, 'the draft put back by a redraw, hidden');
-    await P.p.ev(`(() => { document.getElementById('answered').hidden = false; document.getElementById('answered-wrap').open = true; })()`);
+    await P.soon(`(() => { const f = document.querySelector(${J(field)}); return !!f && f !== window.__ovWas && f.value === ${J(FOUR)} && document.getElementById('answered').hidden && f.scrollHeight === 0; })()`, 'the draft put back by a redraw, hidden');
+    await P.p.ev(`(() => { document.getElementById('answered').hidden = false; })()`);
     await P.p.ev(FRAMES);
     const got = await P.p.ev(`(() => { const f = document.querySelector(${J(field)}); return { h: f.getBoundingClientRect().height, scrolls: f.scrollHeight > f.clientHeight + 1 }; })()`);
     assert.ok(got.h > 34 + 30 && !got.scrolls, `the Overrule box shown at its four lines: ${J(got)}`);
@@ -372,8 +406,7 @@ test('compound box files: the paperclip and a drop add pills through upload; × 
   });
 
   await t.test("compound box files: the Overrule field's files go with the owner's answer", async () => {
-    await P.go('#overview?th=inbox', `!!document.querySelector('#th-inbox [data-qcard]')`, 'the Inbox');
-    await P.p.ev(`document.getElementById('answered-wrap').open = true`);
+    await P.card(`answered:${X.Q.over}`, `a-${X.Q.over}`, 'resolved');
     const field = `[id="a-${X.Q.over}"] textarea[data-overrule="${X.Q.over}"]`, box = `[id="a-${X.Q.over}"] .cbox:has(textarea[data-overrule="${X.Q.over}"])`;
     await P.soon(`!!document.querySelector(${J(field)})`, 'the overrule box');
     await attach(field, `ov:${X.Q.over}`, box);
@@ -448,7 +481,7 @@ test('compound box files: the paperclip and a drop add pills through upload; × 
       await P.soon(toast, 'the View only toast');
       assert.equal(await P.p.ev('window.__choosers.length'), before, "the reply box's paperclip opens no chooser at View");
       // a secret's box reads its file in, like typing in the field
-      await P.go('#overview?th=inbox', `!!document.querySelector(${J(KEY)})`, "the Inbox's secrets card");
+      await P.card(`q:${X.Q.secret}`, `q-${X.Q.secret}`);
       await attach(KEY, `${X.Q.secret}:KEY`);
     } finally {
       await P.p.ev(`(viewOnly = () => window.__vo(null), viewOnly(), viewOnly = window.__vo, true)`);
@@ -458,7 +491,7 @@ test('compound box files: the paperclip and a drop add pills through upload; × 
   });
 
   await t.test("compound box files: a text paste into a secret is the browser's", async () => {
-    await P.go('#overview?th=inbox', `!!document.querySelector('#th-inbox [data-qcard]')`, 'the Inbox');
+    await P.card(`q:${X.Q.secret}`, `q-${X.Q.secret}`);
     const KEY = `textarea[data-secret="${X.Q.secret}:KEY"]`;
     const ups = await P.p.ev('window.__ups.length');
     const r = await P.p.ev(`(() => { const f = document.querySelector(${J(KEY)}); f.focus(); f.value = 'typed'; const dt = new DataTransfer(); dt.setData('text/plain', 'typed'); return { kinds: [...dt.types], files: dt.files.length, free: f.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt })) }; })()`);
@@ -469,7 +502,7 @@ test('compound box files: the paperclip and a drop add pills through upload; × 
   });
 
   await t.test('compound box files: a secret box reads the file into the field and never uploads (paperclip, drop, paste)', async () => {
-    await P.go('#overview?th=inbox', `!!document.querySelector('#th-inbox [data-qcard]')`, 'the Inbox');
+    await P.card(`q:${X.Q.secret}`, `q-${X.Q.secret}`);
     const ups = await P.p.ev('window.__ups.length');
     const KEY = `textarea[data-secret="${X.Q.secret}:KEY"]`, CERT = `input[type=file][data-secret="${X.Q.secret}:CERT"]`;
     const SECRET = X.file('key.txt', 's3cret-from-a-file');
@@ -515,7 +548,7 @@ test('compound box grows: one line when empty, to 160 px as lines are typed, the
   const size = (sel) => P.p.ev(`(() => { const f = document.querySelector(${J(sel)}); return { h: f.getBoundingClientRect().height, scrolls: f.scrollHeight > f.clientHeight + 1, overflow: getComputedStyle(f).overflowY }; })()`);
 
   await t.test('compound box grows: 34 px empty, 160 px at most, then scrolling', async () => {
-    for (const [field, open] of [[NOTE, () => P.go('#overview?th=inbox', `!!document.querySelector(${J(NOTE)})`, 'the Inbox')], ['#tl-c-text', () => P.go(`#talk/${X.T}`, `!!document.getElementById('tl-c-text') && document.getElementById('tl-card')?.dataset.key === ${J(X.T)}`, "T's card")]]) {
+    for (const [field, open] of [[NOTE, () => P.card(`q:${X.Q.card}`, `q-${X.Q.card}`)], ['#tl-c-text', () => P.go(`#talk/${X.T}`, `!!document.getElementById('tl-c-text') && document.getElementById('tl-card')?.dataset.key === ${J(X.T)}`, "T's card")]]) {
       await open();
       const empty = await size(field);
       assert.ok(Math.abs(empty.h - 34) <= 2, `${field} empty: ${empty.h} px, not 34`);
@@ -582,7 +615,7 @@ test('compound box grows: one line when empty, to 160 px as lines are typed, the
 
 // The regions the rest of question-threads names (design: Regions for the rest of the feature), read with the
 // kit's own parts reader, as validate reads them.
-test('compound box regions: index.html marks the parts later tickets name, kit-712 fills qt-tabs and qt-tabs-css, kit-714 qt-bar, qt-bar-css and qt-stream, the other qt- regions are empty, and all are inside no other region', () => {
+test('compound box regions: index.html marks the parts later tickets name, kit-712 fills qt-tabs and qt-tabs-css, kit-713 qt-feed and qt-feed-css, kit-714 qt-bar, qt-bar-css and qt-stream, kit-715 qt-question, qt-question-css and qt-subject, the other qt- regions are empty, and all are inside no other region', () => {
   const src = fs.readFileSync(new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8');
   const a = src.indexOf('/* parts start */'), b = src.indexOf('/* parts end */');
   const fileParts = vm.runInContext(`${src.slice(a, b)}\n;({ fileParts })`, vm.createContext({})).fileParts;
@@ -608,7 +641,9 @@ test('compound box regions: index.html marks the parts later tickets name, kit-7
     assert.deepEqual(inside(q), [], `${q} is inside no other region`);
     assert.deepEqual(inside(`${q}-css`), [], `${q}-css is inside no other region`);
     // qt-tabs and qt-tabs-css: kit-712 fills its own two regions (a-20261130-152039886-supervisor); kit-714 fills qt-bar, qt-bar-css and qt-stream (m-20261201-011122700); qt-stream-css and the rest stay empty
-    if (!['qt-tabs', 'qt-bar', 'qt-stream'].includes(q)) {
+    // kit-713 fills qt-feed and qt-feed-css (the Inbox feed)
+    // kit-715 fills qt-question and qt-question-css (a question's view and its one answer, qAnswer) and qt-subject (qSubject)
+    if (!['qt-tabs', 'qt-feed', 'qt-bar', 'qt-stream', 'qt-question', 'qt-subject'].includes(q)) {
       assert.equal(regions.get(q)[1] - regions.get(q)[0], 1, `${q} is empty`);
       assert.equal(regions.get(`${q}-css`)[1] - regions.get(`${q}-css`)[0], 1, `${q}-css is empty`);
     }
@@ -616,6 +651,10 @@ test('compound box regions: index.html marks the parts later tickets name, kit-7
     assert.ok(regions.get(q)[0] > regions.get('threads-layer')[1], `${q} is after threads-layer's end`);
     assert.ok(regions.get(`${q}-css`)[0] > styleAt && regions.get(`${q}-css`)[1] < styleEnd, `${q}-css is in the style`);
   }
+  const body = (name) => lines.slice(regions.get(name)[0], regions.get(name)[1] - 1).join('\n');
+  assert.match(body('qt-question'), /^function qAnswer\(q, heading, /m, 'qt-question holds qAnswer');
+  assert.match(body('qt-question-css'), /\.qv-bar\b/, 'qt-question-css styles the answer bar');
+  assert.match(body('qt-subject'), /^function qSubject\(q\)/m, 'qt-subject holds qSubject');
   // inboxFill: what render did for #questions and #answered-wrap, called from render
   const fn = (name) => { const [pl] = P.places.get(name) ?? []; return pl ? lines.slice(pl.from - 1, pl.to).join('\n') : ''; };
   assert.match(fn('inboxFill'), /\$\('questions'\)\.innerHTML/, 'inboxFill fills #questions');

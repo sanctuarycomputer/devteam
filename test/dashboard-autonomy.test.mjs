@@ -506,7 +506,7 @@ test('the Autonomy pages', { skip: canDrive ? false : 'needs Chrome and a Node w
     const id = await soon(`TL.threads.find((t) => t.subject?.view === ${JSON.stringify(subject.view)} && t.subject?.quote === ${JSON.stringify(quote)} && !String(t.id).startsWith('pending-'))?.id`, 'the thread read back');
     assert.equal(await p.ev(`thInPanelId(${JSON.stringify(id)})`), true, 'a Threads-panel thread');
     await p.ev("tlClose(); thGo({ th: 'open' }); void 0");
-    await soon(`!!document.querySelector('#th-pane [data-tl-open="${id}"]')`, 'listed in the Threads panel');
+    await soon(`!!document.querySelector('#tl-list [data-tl-open="${id}"]')`, 'listed in the Threads panel');
     await p.ev('thGo({}); void 0');
   };
 

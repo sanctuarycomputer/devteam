@@ -1,6 +1,7 @@
 {
   "file": "test/dashboard-library.viewer.test.mjs",
-  "ticket": "kit-1007-dashboard-e2e",
-  "sha256": "1445a9934b8e78aca3fc399df5cbcbfa6dad21890e7252595a691329e96dc7bd",
-  "source_sha256": "1862cb36094cf252460f1b570a7ca75547b39aa2b27b0eb57e70fc315f588742"
+  "ticket": "kit-1119-apps-port-898-viewer",
+  "sha256": "cf47e480d057b9467bb368ff809a28ce57ff894d9af6b5e8a9aa9d7e2ab25fdb",
+  "source_sha256": "0e91b14f32178710d5c6cdd87b7f3e352bbe3288799140a8a2876117bc75dc80",
+  "note": "kit-1119: the viewer-tab case's first wait reads the page's path, where the source reads index.html's VIEWER global (the app keeps it as shell state, viewer()). Before: kit-1007-dashboard-e2e, whose patch spares the artifact frame's own frame-ancestors refusal and the live preview thumbnail's (liveThumb)."
 }
