@@ -1,6 +1,6 @@
 # package-launcher (kit-966)
 
-From R, `docs/devteam/scripts/devteam.mjs` is the launcher (`kit-package@1`'s shim), the same bytes in the kit and in every instance. This area holds one file, `files/docs/devteam/scripts/devteam.mjs`, which the split writes over the tree's single file (kit-899's `files/`), and nothing else (kit-package-dist decision 11).
+From R, `docs/devteam/scripts/devteam.mjs` is the launcher (`kit-package@1`'s shim), the same bytes in the kit and in every instance. This area holds two files and nothing else (kit-package-dist decision 11): `files/docs/devteam/scripts/devteam.mjs`, which the split writes over the tree's single file (kit-899's `files/`), and `overrides/kitHandOver.mjs`, the dashboard's hand-over with the launcher between (below, kit-1124).
 
 **Line 2 is the marker**, exactly `// devteam-launcher: kit-package@1` (`kit-install@1`). Merge's launcher-tag rule reads it in a tag's `devteam.mjs`, and the launcher refuses to start any file that carries it.
 
@@ -19,4 +19,10 @@ From R, `docs/devteam/scripts/devteam.mjs` is the launcher (`kit-package@1`'s sh
 - The launcher has no timeout on the command it runs (a dashboard runs for days) and doesn't refuse nesting: a session a launched dashboard starts runs the launcher again, as it should. A guard that didn't honour the install it starts would bounce; `test/split-launcher.test.mjs` and `test/split-guard.test.mjs` stop any such chain at 8 processes deep.
 - An INT from a terminal reaches the whole group already, so the launcher ignores INT and leaves it to the kit.
 
-`test/split-launcher.test.mjs` checks all of it against a generated tree.
+**The hand-over** (`overrides/kitHandOver.mjs`, kit-1124). A dashboard whose kit changed asks `kitHandOver` how to hand over: exit for a while loop around it, respawn its own tmux pane, or stay. From R the box's loop and a laptop's pane run the launcher, and the dashboard is the launcher's child, so the tree's `kitHandOver` judges past it.
+- When this process's parent is main's launcher running `dashboard`, the launcher stands where the dashboard stood: its parent is judged for the loop (`sh -c '… while … dashboard …'`: exit), and its pid for the pane (`pane_pid` the launcher, or the shell running it: respawn). Otherwise it stays, saying "main's launcher runs it, and no while loop runs the launcher and the launcher is not its own tmux pane". Any other parent is judged as before, word for word.
+- Main's launcher is known by the parent's argv alone: after every leading `-` word, `<script> dashboard`, with `<script>` (resolved against this process's cwd, the launcher's) by real path main's `docs/devteam/scripts/devteam.mjs`. Read from `/proc/<pid>/cmdline`, else `ps -o args=` split on blanks (a path with spaces then fails safe: stay). Never from `DEVTEAM_LAUNCHED`, which the entry drops before any module loads, and never from that file's text: a pulled revert of R's sync turns it back into the single file under the running launcher, and that restart is one this must judge. The single file never starts a dashboard as its child (its guard re-runs main's file only from another file), so no other parent matches.
+- A worktree's launcher is not main's: a dashboard run from a worktree stays and says so.
+- It works because the launcher waits on the dashboard and exits with its status (the loop then starts the launcher again, which picks main's pin anew), and passes HUP and TERM on (tmux's respawn hangs the launcher up; the dashboard, already drained, ends with it).
+
+`test/split-launcher.test.mjs` checks all of it against a generated tree: L6a-L6f the hand-over (the tree's own `kitHandOver`, run in a process main's real launcher started, under a loop, as a stand-in pane, under neither) and the signals; L7 and L8 end to end, through a pane after a bump and through a loop after a revert.
