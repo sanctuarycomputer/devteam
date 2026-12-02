@@ -5,7 +5,10 @@
 // kit's tree at this checkout's HEAD (its base) once, with the real overlay, and check it: every module
 // imported alone does nothing, the report lists every rewritten site, a parse finds no write to an
 // import, --verify is clean, and the tree's cli.mjs prints what the source's devteam.mjs prints, in the
-// kit's own checkout (T7) and in a project (T7b). About 80-110 s; CI runs it.
+// kit's own checkout (T7) and in a project (T7b). L9 runs the init rule on fixture modules for SETTINGS_DEFAULTS,
+// which it keeps as `export const` literal data (kit-1123): T8 finds it so in the tree, and T9-T11 run kit-978's
+// reader on it through merge in an instance the source's init made: a sync into the tree (T9), one tree to tree
+// (T10), and one that moves an owner default, which it refuses (T11). About 100-250 s; CI runs it.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -152,6 +155,68 @@ test('L8: when node\'s acorn can\'t load, or the writes child fails otherwise, t
     const o = await settersOn(fixture());
     assert.deepEqual([o.refused, o.changed], [other, []]);
   } finally { ACORN.path = was; }
+});
+
+// the init rule over a view: a state module declaring every value the design names (argv through flagNum one
+// run) and UP, a literal const of its own; and a settings module with this body
+const STATE_FIXTURE = mod(["import { fileURLToPath } from 'node:url';"], [
+  'export const argv = process.argv.slice(2);', 'export const command = argv[0];', 'export const flags = {};', 'export const positional = [];', 'export const rest = [];', 'export const flagNum = () => 0;',
+  ...NAMED.filter((n) => !['argv', 'command', 'flags', 'positional', 'rest'].includes(n)).map((n) => `export const ${n} = 0;`),
+  "export const UP = 'up';", '',
+].join('\n'));
+// (the view lists modules in key order: settingsFirst puts settings before state); other.mjs is a third module
+const initOn = async (settings, settingsFirst = false) => {
+  const s = mod(["import { ENTRY } from './state.mjs';", "import { O } from './other.mjs';", "import { f } from './other.mjs';", "import { UP } from './state.mjs';", "import { runDir } from './state.mjs';"], settings);
+  const other = mod([], 'export const O = 1;\nexport function f() { return 1; }\n');
+  const mods = settingsFirst ? { 'settings.mjs': s, 'state.mjs': STATE_FIXTURE, 'other.mjs': other } : { 'state.mjs': STATE_FIXTURE, 'settings.mjs': s, 'other.mjs': other };
+  const r = await rules.find((x) => x.name === 'init').apply(view(mods));
+  return { ...r, mods };
+};
+
+test("L9: the init rule keeps SETTINGS_DEFAULTS that reads another module's const as export const in state, where its let would stand, never a let init assigns; one that can't be kept is refused, naming why", async () => {
+  const defaults = '// the defaults\nexport const SETTINGS_DEFAULTS = {\n  a: 1,\n  up: UP,\n};\n';
+  const { refused, changed, mods } = await initOn(defaults);
+  assert.deepEqual(refused, []);
+  const state = mods['state.mjs'];
+  assert.doesNotMatch(state, /^export let (?:[\w$]+, )*SETTINGS_DEFAULTS[,;]|^\s*SETTINGS_DEFAULTS = /m, 'no let, no assignment in init()');
+  const at = state.indexOf('// the defaults\nexport const SETTINGS_DEFAULTS = {\n  a: 1,\n  up: UP,\n};\n');
+  assert.ok(at > state.indexOf("export const UP = 'up';") && at < state.indexOf('export const ENTRY'), `kept as written, after UP and before ENTRY:\n${state}`);
+  assert.doesNotMatch(mods['settings.mjs'], /SETTINGS_DEFAULTS/, 'gone from settings');
+  assert.ok(changed.some((c) => c.decl === 'SETTINGS_DEFAULTS' && /export const SETTINGS_DEFAULTS, kept as declared/.test(c.site)), 'the report lists it');
+  // the state module loads, and holds the value before init() runs
+  const dir = fs.mkdtempSync(path.join(tmp, 'init-'));
+  for (const [f, text] of Object.entries(mods)) fs.writeFileSync(path.join(dir, f), text);
+  const s = await import(pathToFileURL(path.join(dir, 'state.mjs')).href);
+  assert.deepEqual(s.SETTINGS_DEFAULTS, { a: 1, up: 'up' });
+  // one that reads nothing of another module stays where it is, as it was
+  const still = await initOn("export const SETTINGS_DEFAULTS = { a: 1 };\n");
+  assert.deepEqual([still.refused, /^export const SETTINGS_DEFAULTS = \{ a: 1 \};$/m.test(still.mods['settings.mjs']), /SETTINGS_DEFAULTS/.test(still.mods['state.mjs'])], [[], true, false]);
+  // init's unit count leaves the kept one out: the same as when it never moves
+  const units = (r) => r.changed.find((c) => c.decl === 'init')?.site.match(/^(\d+) load-time units/)?.[1];
+  assert.ok(units(still), 'the init site counts its units');
+  assert.equal(units({ changed }), units(still), "init's unit count leaves out the kept declaration");
+  // refused: one that reads a value only init assigns (runDir, a value the design names), one declared above what it
+  // reads, and one that is no const
+  const late = await initOn('export const SETTINGS_DEFAULTS = { a: runDir };\n');
+  assert.deepEqual(late.refused.map((r) => `${r.site}: ${r.why}`), [`${LIB}/settings.mjs SETTINGS_DEFAULTS: SETTINGS_DEFAULTS is read as literal data, as \`export const\` (kit-978), and kept in state it reads runDir, which only init assigns`]);
+  const early = await initOn(defaults, true);
+  assert.deepEqual(early.refused.map((r) => `${r.site}: ${r.why}`), [`${LIB}/settings.mjs SETTINGS_DEFAULTS: SETTINGS_DEFAULTS is read as literal data, as \`export const\` (kit-978), and kept in state it reads UP, which state declares after it`]);
+  const entry = await initOn('export const SETTINGS_DEFAULTS = { up: UP, e: ENTRY };\n');
+  assert.deepEqual(entry.refused.map((r) => `${r.site}: ${r.why}`), [`${LIB}/settings.mjs SETTINGS_DEFAULTS: SETTINGS_DEFAULTS is read as literal data, as \`export const\` (kit-978), and kept in state it reads ENTRY, which state declares after it`]);
+  const fn = await initOn('export const SETTINGS_DEFAULTS = { up: UP, i: init };\n');
+  assert.deepEqual(fn.refused.map((r) => `${r.site}: ${r.why}`), [`${LIB}/settings.mjs SETTINGS_DEFAULTS: SETTINGS_DEFAULTS is read as literal data, as \`export const\` (kit-978), and kept in state it reads init, which state declares after it`]);
+  const third = await initOn('export const SETTINGS_DEFAULTS = { up: UP, o: O };\n');
+  assert.deepEqual(third.refused.map((r) => `${r.site}: ${r.why}`), [`${LIB}/settings.mjs SETTINGS_DEFAULTS: SETTINGS_DEFAULTS is read as literal data, as \`export const\` (kit-978), and kept in state it reads const O, imported from ${LIB}/other.mjs`]);
+  const ref = await initOn('export const SETTINGS_DEFAULTS = { up: UP, g: f };\n');
+  assert.deepEqual(ref.refused.map((r) => `${r.site}: ${r.why}`), [`${LIB}/settings.mjs SETTINGS_DEFAULTS: SETTINGS_DEFAULTS is read as literal data, as \`export const\` (kit-978), and kept in state it reads f, a binding of ${LIB}/other.mjs`]);
+  const work = await initOn('export const SETTINGS_DEFAULTS = { up: UP, w: console.log(1) };\n');
+  assert.deepEqual(work.refused.map((r) => `${r.site}: ${r.why}`), [`${LIB}/settings.mjs SETTINGS_DEFAULTS: SETTINGS_DEFAULTS is read as literal data, as \`export const\` (kit-978), and kept in state it does what only init may: console.`]);
+  const destructured = await initOn('export const { SETTINGS_DEFAULTS } = { SETTINGS_DEFAULTS: { up: UP } };\n');
+  assert.deepEqual(destructured.refused.map((r) => `${r.site}: ${r.why}`), [`${LIB}/settings.mjs SETTINGS_DEFAULTS: SETTINGS_DEFAULTS is read as literal data, as \`export const\` (kit-978), and this declaration is no const of one name`]);
+  const two = await initOn('export const SETTINGS_DEFAULTS = { up: UP }, B = 2;\n');
+  assert.deepEqual(two.refused.map((r) => `${r.site}: ${r.why}`), [`${LIB}/settings.mjs SETTINGS_DEFAULTS,B: SETTINGS_DEFAULTS,B is read as literal data, as \`export const\` (kit-978), and this declaration is no const of one name`]);
+  const asLet = await initOn('export let SETTINGS_DEFAULTS = { up: UP };\n');
+  assert.deepEqual(asLet.refused.map((r) => `${r.site}: ${r.why}`), [`${LIB}/settings.mjs SETTINGS_DEFAULTS: SETTINGS_DEFAULTS is read as literal data, as \`export const\` (kit-978), and this declaration is no const of one name`]);
 });
 
 // ---- T: the kit's tree at its base ----
@@ -334,6 +399,121 @@ test("T7b: in a project the source's init made, cli.mjs whoami, help, validate a
   assert.match(beforeProject['bash-ok (an rm of a variable)'].out, /"permissionDecision":"deny"/, 'bash-ok denies an rm of a variable');
   assert.deepEqual([beforeProject['bash-ok (ls)'].out, beforeProject['bash-ok (ls)'].status], ['', 0], 'bash-ok passes ls');
   assert.deepEqual(fs.readdirSync(HOME), [], 'nothing written in HOME');
+});
+
+// ---- kit-978's reader over the tree (kit-1123): SETTINGS_DEFAULTS stays literal `export const` data ----
+// every .mjs of the tree's scripts folder, the launcher and the entry included
+const scriptFiles = [];
+const walkAll = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) { const p = path.join(d, e.name); if (e.isDirectory()) walkAll(p); else if (e.name.endsWith('.mjs')) scriptFiles.push(path.relative(KIT, p).split(path.sep).join('/')); } };
+if (fs.existsSync(path.join(KIT, 'docs/devteam/scripts'))) walkAll(path.join(KIT, 'docs/devteam/scripts'));
+// a declaration's text, from its `const` to the `};` that closes it at the start of a line
+const literalOf = (text) => { const a = text.search(/^(?:export )?const SETTINGS_DEFAULTS = \{$/m); const b = a < 0 ? -1 : text.indexOf('\n};\n', a); return b < 0 ? null : text.slice(text.indexOf('const ', a), b + 3); };
+
+test("T8: in the tree, exactly one scripts/**/*.mjs declares SETTINGS_DEFAULTS, as export const holding the source's literal, and no module makes it a let init assigns", () => {
+  const holders = scriptFiles.filter((f) => /^(?:export )?const SETTINGS_DEFAULTS = /m.test(read(f)));
+  assert.deepEqual(holders.length, 1, `one module declares it: ${holders.join(', ') || 'none'}`);
+  assert.match(read(holders[0]), /^export const SETTINGS_DEFAULTS = \{$/m, 'as export const');
+  const asLet = scriptFiles.filter((f) => /^export let (?:[\w$]+, )*SETTINGS_DEFAULTS[,;]|^\s*SETTINGS_DEFAULTS = /m.test(read(f)));
+  assert.deepEqual(asLet, [], 'no let of it, and nothing assigns it');
+  const src = run('git', ['-C', root, 'show', `${sha}:docs/devteam/scripts/devteam.mjs`]).stdout;
+  assert.ok(literalOf(src), "the source declares it");
+  assert.equal(literalOf(read(holders[0])), literalOf(src), "the source's literal, byte for byte");
+  assert.ok(site('init').includes(`${holders[0]} SETTINGS_DEFAULTS from ${LIB}/settings.mjs: export const SETTINGS_DEFAULTS, kept as declared (literal data kit-978's reader reads)`), 'the report lists it');
+});
+
+// An instance on the source (R-1: the single file), its kit synced into the tree, then the tree synced to a tree
+// with one script changed: each sync is a chore PR merged --dry-run with a gate-change answer, as a kit change
+// needs, and neither is refused as unreadable or as a change to owner settings (governance-edit).
+const INST = path.join(tmp, 'instance');
+const IHOME = path.join(tmp, 'instance-home');
+const ienv = { PATH: process.env.PATH, HOME: IHOME, DEVTEAM_HUB_PORT: '4399' };
+const ig = (args) => { const r = run('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args], { cwd: INST, env: ienv }); assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`); return r.stdout.trim(); };
+const idt = (args, role = { DEVTEAM_ROLE: 'supervisor' }) => { const r = spawnSync(process.execPath, [path.join(INST, 'docs/devteam/scripts/devteam.mjs'), ...args], { cwd: INST, env: { ...ienv, ...role }, encoding: 'utf8', timeout: 120000 }); return { status: r.status, out: (r.stdout ?? '').trim(), text: `${r.stdout}\n${r.stderr}` }; };
+const kitOwn = (rel) => !/^(project|run)([\\/]|$)/.test(rel);
+// a chore branch off main with this edit, pushed, and its PR body where merge reads it (forge "git")
+const chore = (slug, edit) => {
+  ig(['checkout', '-q', '-b', `chore-${slug}`, 'main']);
+  edit();
+  ig(['add', '-A']);
+  ig(['commit', '-qm', slug]);
+  ig(['push', '-q', 'origin', `chore-${slug}`]);
+  ig(['checkout', '-q', 'main']);
+  fs.mkdirSync(path.join(INST, 'docs/devteam/run/pr'), { recursive: true });
+  fs.writeFileSync(path.join(INST, `docs/devteam/run/pr/chore-${slug}.md`), `# chore-${slug}: a kit sync\n\n## One-way doors\n\nNone.\n`);
+};
+let asked = 0;
+const gateChange = () => {
+  const q = idt(['ask', '--question', `Take the kit? (${++asked})`, '--recommendation', 'yes', '--class', 'gate-change', '--reasons', 'owner-only']);
+  assert.equal(q.status, 0, q.text);
+  const id = q.out;
+  const a = idt(['answer', id, 'yes'], {});
+  assert.equal(a.status, 0, a.text);
+  return id;
+};
+// The setup never throws at the top level (a throw there would end the file before ALONE and WRITTEN, below, are
+// set): what fails is kept, and T9 and T10 name it.
+const syncs = {};
+if (made.status === 0) try {
+  fs.mkdirSync(INST); fs.mkdirSync(IHOME);
+  const src = run('git', ['-C', root, 'archive', sha, 'docs/devteam'], { encoding: 'buffer' });
+  assert.equal(run('tar', ['-x', '-f', '-', '-C', INST], { input: src.stdout }).status, 0, 'the source kit extracts');
+  ig(['init', '-q', '-b', 'main']);
+  const made1 = idt(['init', '--name', 'instance'], {});
+  assert.equal(made1.status, 0, `the source's init makes the instance: ${made1.text}`);
+  const sf = path.join(INST, 'docs/devteam/project/settings.md');
+  // forge "git", and alpha left unset, so its default is what the instance runs (T11 moves it)
+  const st = fs.readFileSync(sf, 'utf8');
+  const m = st.match(/```json devteam\s*\n([\s\S]*?)\n```/);
+  const j = JSON.parse(m[1]);
+  j.forge = 'git';
+  delete j.alpha;
+  fs.writeFileSync(sf, st.replace(m[1], () => JSON.stringify(j, null, 2)));
+  assert.ok(run('git', ['init', '-q', '--bare', '-b', 'main', path.join(tmp, 'instance-origin.git')], { env: ienv }).status === 0, 'its origin');
+  ig(['remote', 'add', 'origin', path.join(tmp, 'instance-origin.git')]);
+  ig(['add', '-A']);
+  ig(['commit', '-qm', 'the instance on the single file']);
+  ig(['push', '-q', 'origin', 'main']);
+  // R: every kit file of the source gone, every kit file of the tree in
+  chore('sync-tree', () => {
+    for (const e of fs.readdirSync(path.join(INST, 'docs/devteam'))) if (kitOwn(e)) fs.rmSync(path.join(INST, 'docs/devteam', e), { recursive: true });
+    const from = path.join(KIT, 'docs/devteam');
+    for (const e of fs.readdirSync(from)) if (kitOwn(e)) fs.cpSync(path.join(from, e), path.join(INST, 'docs/devteam', e), { recursive: true });
+  });
+  syncs.intoTree = idt(['merge', '--chore', 'sync-tree', '--dry-run', '--approved', gateChange()]);
+  // as if it landed: main is the tree, and the tree's kit runs (its devteam.mjs, the launcher)
+  ig(['merge', '-q', '--ff-only', 'chore-sync-tree']);
+  ig(['push', '-q', 'origin', 'main']);
+  chore('tree-bump', () => fs.appendFileSync(path.join(INST, 'docs/devteam/scripts/lib/settings.mjs'), '\n// a later release\n'));
+  syncs.treeToTree = idt(['merge', '--chore', 'tree-bump', '--dry-run', '--approved', gateChange()]);
+  // the positive control: a tree whose kept const moves an owner default the instance leaves unset
+  chore('tree-alpha', () => {
+    // the one script holding the default, however the tree declares it (so T11 is red on its own assert at a let)
+    const fs1 = scriptFiles.filter((x) => read(x).includes('\n  alpha: true,\n'));
+    if (fs1.length !== 1) throw new Error(`one script holds alpha: true, not ${fs1.length}`);
+    const text = fs.readFileSync(path.join(INST, fs1[0]), 'utf8');
+    fs.writeFileSync(path.join(INST, fs1[0]), text.replace('\n  alpha: true,\n', '\n  alpha: false,\n'));
+  });
+  syncs.movesAlpha = idt(['merge', '--chore', 'tree-alpha', '--dry-run', '--approved', gateChange()]);
+} catch (e) { syncs.error = String(e?.message ?? e); }
+
+// a sync merged: exit 0, and nothing in what merge said is about owner settings or a side it can't read
+const notGovernance = (k) => {
+  const r = syncs[k];
+  assert.ok(r, `${k} ran${syncs.error ? ` (the setup failed: ${syncs.error})` : ''}`);
+  assert.doesNotMatch(r.text, /does not read at the (base|head) as literal data|changes owner settings|governance-edit/, k);
+  assert.equal(r.status, 0, `${k}: ${r.text}`);
+};
+
+test("T9: kit-978's reader in the single file (R-1) reads it and the tree as literal data and finds no owner-settings change: the sync into the tree is not refused for governance-edit", () => notGovernance('intoTree'));
+
+test("T10: once main is the tree, a tree-to-tree sync is read the same way and not refused for governance-edit", () => notGovernance('treeToTree'));
+
+test("T11: the reader compares the tree's defaults: a tree-to-tree sync that moves an owner default settings.md leaves unset is refused, naming it", () => {
+  const r = syncs.movesAlpha;
+  assert.ok(r, `movesAlpha ran${syncs.error ? ` (the setup failed: ${syncs.error})` : ''}`);
+  assert.match(r.text, /alpha's default changes from true to false, and settings\.md leaves it unset/);
+  assert.doesNotMatch(r.text, /does not read at the (base|head) as literal data/);
+  assert.notEqual(r.status, 0, r.text);
 });
 
 // Every write to an imported binding in the modules named, by a real parse (acorn, inside node: run
