@@ -4193,7 +4193,7 @@ function renderReviewActions() {
     <button data-rv-answer disabled>Answer</button>
     <span class="rv-why" id="rv-why"></span>
     <button class="ghost" data-rv-decline-open ${RV.preview ? 'disabled' : ''}>Send it back</button>
-    <div id="rv-decline-form" hidden>${compoundBox({ field: '<textarea id="rv-decline-note" rows="1" placeholder="What should change?"></textarea>', button: '<button class="ghost" data-rv-decline>Send it back with this note</button>', files: false })}</div>
+    <div id="rv-decline-form" hidden>${compoundBox({ key: `q:${info.id}`, field: '<textarea id="rv-decline-note" rows="1" placeholder="What should change?"></textarea>', button: '<button class="ghost" data-rv-decline>Send it back with this note</button>', files: !RV.preview })}</div>
     <span class="err" id="e-rv"></span>`;
   updateAnswerButton();
 }
@@ -4366,11 +4366,15 @@ async function reviewAnswer(btn) {
 async function reviewDecline(id, note, errId, btn) {
   if (!note) { const e = $(`e-${errId}`); if (e) e.textContent = 'Say what should change, so the supervisor can redraw it.'; return; }
   const auto = document.querySelector(errId === 'rv' ? '#rv-actions input[data-rv-auto]:checked' : `input[data-auto="${CSS.escape(id)}"]:checked`)?.value;
+  // the files dropped into the box go with the reason (kit-722); none while one is uploading or refused
+  const s = sendable(`q:${id}`);
+  if (s.why) { const e = $(`e-${errId}`); if (e) e.textContent = s.why; return; }
+  const files = s.files;
   const seen = seenHash(id);
   const me = errId === 'rv' && RV?.qid === id ? RV : null;
   // in the panel, at once: it says it was sent back and takes no second press
   if (me) $('rv-actions').innerHTML = '<div class="small"><b>Sent back</b> · saving…</div><span class="err" id="e-rv"></span>';
-  const ok = await answerPress(id, document.querySelector(`[data-qcard="${CSS.escape(id)}"]`), errId, `Sent back: ${note}`, () => ({ action: 'answer', body: { id, answer: note, decline: true, autonomy: auto ? Number(auto) : undefined, seen } }), { stays: false });
+  const ok = await answerPress(id, document.querySelector(`[data-qcard="${CSS.escape(id)}"]`), errId, `Sent back: ${note}`, () => ({ action: 'answer', body: { id, answer: note, decline: true, autonomy: auto ? Number(auto) : undefined, seen, ...(files.length ? { files } : {}) } }), { stays: false, files });
   if (!me || RV !== me) return;
   if (!ok) {
     const e = $('e-rv')?.textContent;
@@ -6159,7 +6163,7 @@ function impactBlock(g) {
   return `<b>${esc(cap(i.words))}</b> <span class="muted">(${esc(i.level)} of 4)</span>${i.rationale ? `<div>${linkify(i.rationale)}</div>` : ''}
     <div class="muted">${i.by === 'owner' ? 'You set it' : 'Judged by the supervisor'} ${esc(when(i.at))} · ${dlink(i.decision, 'the decision')} · <a class="linkish" href="#file?path=docs%2Fdevteam%2Fproject%2Fstrategy.md&amp;title=Strategy">the strategy</a>${i.rejudge ? ` · corrected (${esc(i.correction)}); the supervisor is judging it again` : ''}</div>
     <button class="ghost" data-correct="${esc(key)}">${i.by === 'owner' ? 'Change it' : 'Wrong?'}</button>
-    <div class="row-inline" hidden data-correct-form="${esc(key)}"><select data-impact="${esc(key)}" aria-label="What it is">${[4, 3, 2, 1].map((n) => `<option value="${n}"${n === i.level ? ' selected' : ''}>${n}: ${esc(DATA.ooda.impact_words[n])}</option>`).join('')}</select>${compoundBox({ field: `<textarea data-reason="${esc(key)}" rows="1" placeholder="Why (the supervisor keeps it as a lesson)"></textarea>`, button: `<button class="ghost" data-correct-send="${esc(key)}">Send</button>`, files: false })}<span class="err" id="e-${esc(key)}"></span></div>`;
+    <div class="row-inline" hidden data-correct-form="${esc(key)}"><select data-impact="${esc(key)}" aria-label="What it is">${[4, 3, 2, 1].map((n) => `<option value="${n}"${n === i.level ? ' selected' : ''}>${n}: ${esc(DATA.ooda.impact_words[n])}</option>`).join('')}</select>${compoundBox({ key: `c:${key}`, field: `<textarea data-reason="${esc(key)}" rows="1" placeholder="Why (the supervisor keeps it as a lesson)"></textarea>`, button: `<button class="ghost" data-correct-send="${esc(key)}">Send</button>` })}<span class="err" id="e-${esc(key)}"></span></div>`;
 }
 /* goal-peek start */
 // The section cards under a goal's properties, and under Upkeep's (kit-90 spec §5): GOAL_PEEK names them
@@ -10121,7 +10125,7 @@ function inboxFill(d, o) {
       <h4 data-plain>${k.plain ? esc(k.plain) : linkify(k.statement)}</h4>
       ${k.plain ? `<details data-technical><summary>The technical wording</summary><p>${linkify(k.statement)}</p></details>` : ''}
       <p class="ctx">${esc(cap(who(k.created_by)))} proposes this as a ${esc(k.kind)}${k.confidence != null ? `, ${Math.round(k.confidence * 100)}% sure` : ''}, ${(k.evidence || []).length ? `based on ${k.evidence.map((e) => linkify(e)).join(', ')}` : 'with no evidence recorded'}. Kept, it goes into the instructions of every agent it applies to.</p>
-      ${compoundBox({ field: `<textarea data-know-note="${esc(k.id)}" rows="1" maxlength="600" placeholder="Add a note to refine it (optional): it goes with the lesson into every prompt">${esc(drafts[`know:${k.id}`] || '')}</textarea>`, files: false })}
+      ${compoundBox({ key: `know:${k.id}`, field: `<textarea data-know-note="${esc(k.id)}" rows="1" maxlength="600" placeholder="Add a note to refine it (optional): it goes with the lesson into every prompt">${esc(drafts[`know:${k.id}`] || '')}</textarea>` })}
       <div class="row-inline"><button data-know="${esc(k.id)}" data-status="accepted">Keep it</button><button class="ghost" data-know="${esc(k.id)}" data-status="retired">Retire it</button><span class="err" id="e-${esc(k.id)}"></span></div>
     </div>`).join('');
   // questions first, in the kit's order (the first is the next best step); lessons to keep after them; each shown
@@ -11393,6 +11397,8 @@ function tlCard() {
     TL.sig = '';
     TL.readyKey = '';
     TL.acts = '';
+    // the frame is new: the supervisor's terminal question drawn in it now, not at the next read of the threads
+    askDraw();
     if (writing) tlEl('tl-c-text').focus();
   }
   card.hidden = false;
@@ -13003,7 +13009,7 @@ function qAnswer(q, heading, { pre = '', ask = false, o = null, reasonText = {} 
   if (q.kind === 'review') {
     const ok = q.result_status === 'verified';
     return bar('', `<div class="row-inline"><button data-open-review="${id}" ${ok ? '' : 'disabled'}>Open the review</button><button class="ghost" data-decline-open="${id}">Send it back</button>${err}</div>
-      <div data-decline-form="${id}" ${drafts[q.id] ? '' : 'hidden'}>${compoundBox({ field: `<textarea data-q="${id}" rows="1" placeholder="What should change?">${esc(drafts[q.id] || '')}</textarea>`, button: `<button class="ghost" data-decline="${id}">Send it back</button>`, files: false })}</div>`);
+      <div data-decline-form="${id}" ${drafts[q.id] || ATTACH.get(`q:${q.id}`)?.length ? '' : 'hidden'}>${compoundBox({ key: `q:${q.id}`, field: `<textarea data-q="${id}" rows="1" placeholder="What should change?">${esc(drafts[q.id] || '')}</textarea>`, button: `<button class="ghost" data-decline="${id}">Send it back</button>` })}</div>`);
   }
   const cls = q.class && o?.classes?.[q.class];
   const list = choicesOf(q);
@@ -13034,14 +13040,14 @@ function qAnswer(q, heading, { pre = '', ask = false, o = null, reasonText = {} 
   }
   const goalAsk = q.kind === 'goal-approval';
   const notePh = goalAsk ? 'Notes for the planner: taken into account whatever you choose (needed to refine)' : list.length ? 'Add a note (optional), or your own answer' : 'Your answer';
-  // the note takes dropped files on a card whose button posts an answer (not a goal approval)
+  // the note takes dropped files: they go with the answer, or with a goal approval's verdict (kit-722)
   const note = `<textarea data-q="${id}" rows="1" placeholder="${esc(notePh)}">${esc(drafts[q.id] || '')}</textarea>`;
   const answerBtn = `<button data-answer="${id}" ${goalAsk ? `data-goal-ask="${esc(q.goal)}"` : ''}${movedOff(q)}>${q.kind === 'owner-action' || goalAsk ? 'Send' : 'Answer'}</button>`;
   // the standing rule sits inside the note box, in its bottom row before the send key's hint (compoundBox takes no
   // extra content, so it goes into its output)
   const scope = esc(scopeWords(q.rule_scope));
   const rule = goalAsk || ['owner-action', 'goal-definition'].includes(q.kind) ? '' : `<label class="rulebox" title="Keep this answer as a standing rule for ${scope}"><input type="checkbox" data-rulebox="${id}"><span>Keep this answer as a standing rule for ${scope}</span></label>`;
-  const box = compoundBox({ key: `q:${q.id}`, field: note, button: answerBtn, files: !goalAsk }).replace('<span class="cb-hint"', () => `${rule}<span class="cb-hint"`);
+  const box = compoundBox({ key: `q:${q.id}`, field: note, button: answerBtn }).replace('<span class="cb-hint"', () => `${rule}<span class="cb-hint"`);
   return bar(`${goalSuggest(q, list)}${list.length ? `<div class="choices" role="radiogroup" aria-label="Choices">${choiceHtml}</div>` : ''}${tail}`, `${box}${err}`);
 }
 // The chat inside the view (kit-715; design question-threads.md, "A question's view"): a question's own thread is drawn
@@ -14352,8 +14358,8 @@ document.addEventListener('click', async (ev) => {
     const seen = seenHash(id);
     // files alone: the card says what the server records (no pick, and no words of the owner's)
     answerPress(id, card, errId, goalId ? picked + (note ? ` — ${note}` : '') : answer || filesWords(files.length), () => (goalId
-      ? { action: 'goal-decide', body: { id: goalId, verdict: GOAL_VERDICTS[picked], notes: note || undefined } }
-      : { action: 'answer', body: { id, answer: apart ? note : answer, ...(apart ? { choice: picked || null } : {}), autonomy: auto ? Number(auto) : undefined, rule: rule || undefined, seen, ...(files.length ? { files } : {}) } }), goalId ? { plain: GOAL_REFUSAL } : { files });
+      ? { action: 'goal-decide', body: { id: goalId, verdict: GOAL_VERDICTS[picked], notes: note || undefined, ...(files.length ? { files } : {}) } }
+      : { action: 'answer', body: { id, answer: apart ? note : answer, ...(apart ? { choice: picked || null } : {}), autonomy: auto ? Number(auto) : undefined, rule: rule || undefined, seen, ...(files.length ? { files } : {}) } }), goalId ? { plain: GOAL_REFUSAL, files } : { files });
     return;
   }
   // Keep it / Retire it on the Inbox's lesson card (a peek's Retire it starts a thread: kit-88 spec §2.3)
@@ -14363,13 +14369,19 @@ document.addEventListener('click', async (ev) => {
     const noteEl = document.querySelector(`textarea[data-know-note="${CSS.escape(kid)}"]`);
     const typed = noteEl?.value ?? '';
     const note = status === 'accepted' ? typed.replace(/\s+/g, ' ').trim() : '';
+    // the files dropped into its box go with Keep it or Retire it (kit-722); none while one is uploading or refused
+    const s = sendable(`know:${kid}`);
+    if (s.why) { const e = $(`e-${kid}`); if (e) e.textContent = s.why; return; }
+    const files = s.files;
+    let taken = null;
     // the lesson leaves the Inbox at once, and stays out until the data says it is kept or retired
     const pending = (k) => k.id === kid && k.status === 'candidate';
     press(`k:${kid}`, {
-      build: () => ({ action: 'knowledge', body: { id: kid, status, ...(note ? { note } : {}) } }),
+      build: () => ({ action: 'knowledge', body: { id: kid, status, ...(note ? { note } : {}), ...(files.length ? { files } : {}) } }),
       overlay: { data: (d) => ({ ...d, ooda: { ...d.ooda, knowledge: d.ooda.knowledge.filter((k) => !pending(k)) } }), agrees: (raw) => !raw.ooda.knowledge.some(pending) },
-      apply: () => { drafts[`know:${kid}`] = typed; know.closest('.card')?.remove(); },
-      onOk: () => { delete drafts[`know:${kid}`]; },
+      apply: () => { drafts[`know:${kid}`] = typed; if (files.length) taken = takeAttach(`know:${kid}`); know.closest('.card')?.remove(); },
+      undo: () => { putAttach(`know:${kid}`, taken); taken = null; },
+      onOk: () => { taken = null; delete drafts[`know:${kid}`]; },
       errId: kid,
     });
     return;
@@ -14421,9 +14433,16 @@ document.addEventListener('click', async (ev) => {
     // a goal's impact (keyed imp:<id>) goes with the value the owner gives it
     const level = document.querySelector(`select[data-impact="${id}"]`)?.value;
     const form = send.closest(`[data-correct-form]`) ?? document.querySelector(`[data-correct-form="${CSS.escape(id)}"]`);
+    // the files dropped into its box go with it (kit-722); none while one is uploading or refused
+    const s = sendable(`c:${id}`);
+    if (s.why) { const e = $(`e-${id}`); if (e) e.textContent = s.why; return; }
+    const files = s.files;
+    let taken = null;
     press(`correct:${id}`, {
-      build: () => ({ action: 'correct', body: { id: id.replace(/^(dec|imp):/, ''), reason, ...(level ? { impact: Number(level) } : {}) } }),
-      apply: () => { if (form) { form.hidden = true; form.insertAdjacentHTML('afterend', `<p class="small answered-note" data-correct-sent="${esc(id)}"><i class="icon-circle-check" aria-hidden="true"></i> Correction sent</p>`); } },
+      build: () => ({ action: 'correct', body: { id: id.replace(/^(dec|imp):/, ''), reason, ...(level ? { impact: Number(level) } : {}), ...(files.length ? { files } : {}) } }),
+      undo: () => { putAttach(`c:${id}`, taken); taken = null; },
+      onOk: () => { taken = null; },
+      apply: () => { if (files.length) taken = takeAttach(`c:${id}`); if (form) { form.hidden = true; form.insertAdjacentHTML('afterend', `<p class="small answered-note" data-correct-sent="${esc(id)}"><i class="icon-circle-check" aria-hidden="true"></i> Correction sent</p>`); } },
       restore: () => {
         document.querySelectorAll(`[data-correct-sent="${CSS.escape(id)}"]`).forEach((el) => el.remove());
         const f = document.querySelector(`[data-correct-form="${CSS.escape(id)}"]`);

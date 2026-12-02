@@ -150,6 +150,18 @@ const IN_BODY = (sel) => `(() => { const e = document.querySelector(${JSON.strin
 const FRAMES = 'new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))';
 // a box steady between two reads (no slide or scroll moving it)
 const STEADY = (sel) => `(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return false; const r = e.getBoundingClientRect(), k = [r.left, r.top, r.width, r.height].join(); const was = (window.__steady ||= {})[${JSON.stringify(sel)}]; window.__steady[${JSON.stringify(sel)}] = k; return was === k; })()`;
+// Every read of /api/data and of /api/threads held in the page until letReads (kit-1125), for a step that must be drawn
+// whole before the next read. In place once a data read waits (they run one at a time, load(), so none is in flight and
+// no draw is coming) and every read of the threads started has landed or is held (tlRefresh numbers each, TL.seq, and
+// TL.have is the last landed; a held one never lands): a data read in flight as the hold went in draws and starts a
+// threads read, which is held. The threads are read after each data draw and by an open card's poll, both held.
+const holdReads = async (p, soon) => {
+  await p.ev(`(() => { if (window.__held) return; const f = window.fetch; const h = window.__held = { f, on: true, data: 0, threads: 0 }; h.gate = new Promise((r) => { h.go = r; });
+    window.fetch = async (u, o) => { const url = String(u && u.url ? u.url : u), k = url.startsWith('/api/data') ? 'data' : url.startsWith('/api/threads') ? 'threads' : null;
+      if (k && h.on) { h[k]++; await h.gate; } return f(u, o); }; })()`);
+  await soon('window.__held.data > 0 && TL.seq - TL.have === window.__held.threads', 'a read of the data held, every read of the threads landed or held');
+};
+const letReads = (p) => p.ev('(() => { const h = window.__held; if (h) { h.on = false; window.fetch = h.f; delete window.__held; h.go(); } })()');
 const ON_PAGE = (id) => `!!document.querySelector('main.page > section[data-page="${id}"]')?.classList.contains('on')`;
 // A peek's lineage drawn (kit-1080): its list is the first paint and its Mermaid graph, once drawn, replaces it, and
 // showDrawer writes the whole #drawer-body again, so every link in the peek is a new node in the same place. A press
@@ -500,7 +512,23 @@ test('the Inbox in the panel', { skip: SKIP, timeout: 600000 }, async (t) => {
 
     // Q's pin on q1's card, over the panel (kit-713: the card shows once its row is pressed; Q, q1's chat, has no row)
     assert.equal(await p.ev(`!!${ROW(Q)}`), false, "Q, q1's chat, has no row in the feed");
+    // (kit-1125: with every read held, q1's view opens whole from its row: Q's card in it with the terminal's question,
+    // and a read later the card is the same height. A card that grew at the next read, the ask drawn only then, moved
+    // Back or the answer bar from under a press STEADY had placed: Back's press landed on the bar and t stayed in the
+    // head, the note box's on the view's body, about 1 run in 8 on main)
+    const DRAWN = "({ asked: !!document.querySelector('#tl-c-ask [data-ask]'), height: Math.round(document.getElementById('tl-card').getBoundingClientRect().height) })";
+    assert.equal(await p.ev(`!!document.querySelector('#q-${q1} > .qv-chat-slot > #tl-card:not([hidden])')`), false, "q1's view not open before the hold, so it opens under it");
+    await holdReads(p, soon);
     await showCard(p, soon, `q:${q1}`, `q-${q1}`);
+    await soon(`!!document.querySelector('#q-${q1} > .qv-chat-slot > #tl-card:not([hidden])')`, "q1's view, Q's card in it");
+    await p.ev(FRAMES);
+    const drawn = await p.ev(DRAWN);
+    const read = await p.ev('TL.have');
+    await letReads(p);
+    assert.equal(drawn.asked, true, `the terminal's question in q1's view as it opens, before any read: ${JSON.stringify(drawn)}`);
+    await soon(`TL.have > ${read}`, 'a read of the threads after the open');
+    await p.ev(FRAMES);
+    assert.deepEqual(await p.ev(DRAWN), drawn, "Q's card in q1's view a read later as it opened: nothing drawn into it after");
     await p.ev(`document.getElementById('q-${q1}').scrollIntoView({ block: 'center' }); void 0`);
     await soon(PIN_ON(Q, `#q-${q1}`), "Q's pin on q1's card");
     const top = await p.ev(`(() => { const r = ${PIN(Q)}.getBoundingClientRect(); return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest('[data-tl-pin]') === ${PIN(Q)}; })()`);
