@@ -6,8 +6,9 @@
 // :221, :129 and test/dashboard-inbox-panel.test.mjs:439 call them in the page; APPS.md, the threads-panel list), and
 // TH_TITLES, a kit-1110 carry-over value (test/dashboard-threads-sidebar.test.mjs:155 reads it in the page), a getter
 // over threadState.TH_TITLES as TL's below, and (kit-1116) panelNow and inboxGo, carry-overs test/inbox-feed.test.mjs
-// calls in the page (:243, :328, :343), and FEED, a getter over feed.ts's FEED as TL's (inbox-feed reads FEED.open and
-// FEED.back in the page), and TL, which 41 test files read in the page (`TL.have`, `TL.threads`, …; COMPAT's scan lists functions only):
+// calls in the page (:243, :328, :343), and FEED, a kit-1116 carry-over value, a getter over feed.ts's FEED as TL's
+// (test/compound-box.test.mjs:135, dashboard-answers:56, dashboard-measure:476 and dashboard-inbox-panel read FEED.open
+// in the page), and TL, which 41 test files read in the page (`TL.have`, `TL.threads`, …; COMPAT's scan lists functions only):
 // a value, so a getter over threadsPanelState.TL, as APPS.md's compatibility surface says; index.html's TL is a const,
 // so the setter throws what an assignment to it throws there (kit-1001's ATTACH, kit-997's DRAWER). expose() registers
 // nothing on the server, and the property is defined only where a window exists. ThreadsPanelClient renders nothing; its one effect runs
