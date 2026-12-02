@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { askQuestion, laptop, LAPTOP, logLineCount, newFolderName, newThread, ownerLogFile, questionOf, R, SUP, upload } from './lib/attachments-fixture.mjs';
@@ -161,13 +162,30 @@ test('files: the shape is checked, by the action and by the command, with nothin
     ['--defaulted', ['answer', qid, '--defaulted', '--files', json], SUP],
     ['--from-chat', ['answer', qid, 'Yes', '--from-chat', '--said', 'yes', '--files', json], SUP],
     ['--from-turn', ['answer', qid, 'Yes', '--from-turn', 'u-20261117-000000000-owner', '--files', json], SUP],
-    ['--decline', ['answer', qid, 'why', '--decline', '--files', json]],
-    ['--review-result', ['answer', qid, '--review-result', '-', '--files', json]],
   ]) {
     const r = L.dt(args, env);
     assert.notEqual(r.status, 0, what);
     assert.match(r.stderr, /--files go with the owner's own answer/, `${what}: ${r.stderr}`);
   }
+  assert.equal(logLineCount(L), before, 'the refusals: nothing written');
+  // a review's send-back and its verdict carry them (kit-722): once refused here, now taken onto the answer line
+  fs.mkdirSync(path.join(L.root, 'review'), { recursive: true });
+  fs.writeFileSync(path.join(L.root, 'review/page.html'), '<!doctype html><html><head><meta charset="utf-8"><title>Check it</title></head><body><p>Look.</p></body></html>\n');
+  for (const a of [['add', 'review/page.html'], ['commit', '-qm', 'a review page']]) assert.equal(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { cwd: L.root, encoding: 'utf8' }).status, 0, a.join(' '));
+  const reviewQ = (q) => { const r = L.dt(['ask', '--kind', 'review', '--question', q, '--ref', 'main', '--page', 'review/page.html', '--stake', '1', '--urgency', '1'], SUP); assert.equal(r.status, 0, r.stderr); return r.stdout.trim().split('\n')[0]; };
+  const real = [{ name: 'a.png', path: fs.realpathSync(stored), bytes: 3 }];
+  const sentBack = reviewQ('Send it back?');
+  const declined = L.dt(['answer', sentBack, 'why', '--decline', '--files', json]);
+  assert.equal(declined.status, 0, `--decline --files: ${declined.stderr}`);
+  assert.deepEqual(questionOf(L, sentBack).updates.find((u) => u.declined).files, real, 'the sent-back line has the file');
+  const verdict = reviewQ('The verdict?');
+  const v = JSON.parse(L.dt(['questions', '--id', verdict, '--json']).stdout)[0];
+  const res = path.join(L.base, 'result.json');
+  fs.writeFileSync(res, JSON.stringify({ v: 1, question: verdict, review_sha256: v.review.page.sha256 }));
+  const verdicted = L.dt(['answer', verdict, '--review-result', res, '--files', json]);
+  assert.equal(verdicted.status, 0, `--review-result --files: ${verdicted.stderr}`);
+  assert.deepEqual(questionOf(L, verdict).updates.find((u) => u.result).files, real, 'the verdict line has the file');
+  const taken = logLineCount(L);
   // the supervisor's reply carries none
   const reply = L.dt(['thread', 'reply', tid, '--files', json, '--', 'ok'], SUP);
   assert.notEqual(reply.status, 0);
@@ -176,7 +194,7 @@ test('files: the shape is checked, by the action and by the command, with nothin
   const bareReply = L.dt(['thread', 'reply', tid, '--files', '--', 'ok'], SUP);
   assert.notEqual(bareReply.status, 0);
   assert.match(bareReply.stderr, /--files go with the owner's own turn/);
-  assert.equal(logLineCount(L), before, 'nothing written');
+  assert.equal(logLineCount(L), taken, 'nothing written');
   // reopen carries none, and says so rather than dropping them (task review T5-4)
   assert.equal(L.dt(['thread', 'resolve', tid, '--outcome', 'done']).status, 0);
   const resolved = logLineCount(L);

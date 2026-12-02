@@ -475,10 +475,6 @@ test('the viewer: what a framed page cannot do to a press, the bar, the card', {
         await V.p.ev(`(() => {
           avStep.unseen = () => ${!!o.above}; avStep.off = ${o.above ? '{ id: TL.open, av: AV, gone: true }' : 'null'};
           tlDraw();
-          const d = document.querySelector('#tl-c-ctx details'); if (d) d.open = ${!!o.ctx};
-          // (as long as a captured one gets)
-          document.getElementById('zz-ctx')?.remove();
-          if (d && ${!!o.ctx}) d.insertAdjacentHTML('beforeend', '<div id="zz-ctx" style="height:220px">long</div>');
           const i = document.querySelector('#tl-card .tl-shot img');
           if (i) i.src = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="390" height="700"><rect width="390" height="700" fill="red"/></svg>');
           return true; })()`);
@@ -489,7 +485,7 @@ test('the viewer: what a framed page cannot do to a press, the bar, the card', {
           askDraw(); tlDraw();
           const card = document.getElementById('tl-card'), c = card.getBoundingClientRect(), out = [], $ = (s) => card.querySelector(s);
           if (card.querySelectorAll('.tl-nview').length !== ${o.above ? 2 : 0}) out.push('setup: the lines above');
-          if (!!$('#tl-c-ctx details')?.open !== ${!!o.ctx}) out.push('setup: the context');
+          if (!!$('#tl-c-ctx .sj-card') !== true) out.push('setup: the card');
           if (card.querySelectorAll('[data-ask-option]').length !== ${o.ask ? 3 : 0}) out.push('setup: the ask');
           if (card.querySelectorAll('.tl-turn').length !== ${row.turns.length}) out.push('setup: the turns');
           if (!!$('.tl-addr') === ${!!o.open}) out.push('setup: the block');
@@ -523,7 +519,7 @@ test('the viewer: what a framed page cannot do to a press, the bar, the card', {
     // and Resolve takes a real press there
     await V.size(1280, 800);
     await V.rows({ [N.onMain]: note(16) });
-    await V.p.ev(`(avStep.unseen = () => false, avStep.off = null, tlDraw(), document.querySelector('#tl-c-ctx details').open = true, true)`);
+    await V.p.ev(`(avStep.unseen = () => false, avStep.off = null, tlDraw(), true)`);
     await counts(V, '#tl-card [data-tl-accept]', `window.__posts.some((x) => x.action === 'thread-accept-addressed')`, 'a conversation, its context open: Resolve posts');
   });
 

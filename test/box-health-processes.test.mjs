@@ -27,9 +27,14 @@ const near = (a, b, msg) => assert.ok(Math.abs(a - b) < 1e-9, `${msg ?? ''}: ${a
 // The region with what it reads: fs counted (stat, cmdline, cwd and environ reads by kind, and each
 // async read by its folder's name). An async read in a folder named in hang (a pid, or a run/ folder)
 // doesn't settle until release(), as a /proc read doesn't while that process's memory is locked.
+// out.busy counts every async fs call the region has out (opens, a handle's read and close, readlink,
+// readdir, readFile), so settled() knows when a read has ended, not only its last open (kit-1129);
+// a listing of a folder named in slow waits 50 ms of real time first, as a busy thread pool's can.
 function load() {
   const reads = { stat: 0, cmdline: 0, cwd: 0, environ: 0, other: 0 };
-  const hang = new Set(), held = [], by = new Map(), out = { now: 0, most: 0 };
+  const hang = new Set(), slow = new Set(), held = [], by = new Map(), out = { now: 0, most: 0, busy: 0 };
+  const busy = (go) => { out.busy++; let p; try { p = Promise.resolve(go()); } catch (e) { p = Promise.reject(e); } return p.finally(() => { out.busy--; }); };
+  const handle = (fh) => new Proxy(fh, { get: (h, m) => (m === 'read' || m === 'close' ? (...a) => busy(() => h[m](...a)) : typeof h[m] === 'function' ? h[m].bind(h) : h[m]) });
   const kindOf = (p) => { const b = path.basename(String(p)); return b in reads ? b : 'other'; };
   const held1 = (p, go) => {
     const dir = path.basename(path.dirname(String(p)));
@@ -42,9 +47,10 @@ function load() {
   };
   const release = () => { hang.clear(); held.splice(0).forEach((res) => res()); };
   const promises = new Proxy(fs.promises, { get: (o, k) => {
-    if (k === 'open') return (p, ...a) => { reads[kindOf(p)]++; return held1(p, () => o.open(p, ...a)); };
-    if (k === 'readlink') return (p, ...a) => { reads[kindOf(p)]++; return held1(p, () => o.readlink(p, ...a)); };
-    if (k === 'readFile') return (p, ...a) => { reads[kindOf(p)]++; return o.readFile(p, ...a); };
+    if (k === 'open') return (p, ...a) => { reads[kindOf(p)]++; return busy(() => held1(p, () => o.open(p, ...a)).then(handle)); };
+    if (k === 'readlink') return (p, ...a) => { reads[kindOf(p)]++; return busy(() => held1(p, () => o.readlink(p, ...a))); };
+    if (k === 'readFile') return (p, ...a) => { reads[kindOf(p)]++; return busy(() => o.readFile(p, ...a)); };
+    if (k === 'readdir') return (p, ...a) => busy(async () => { if (slow.has(path.basename(String(p)))) await new Promise((res) => setTimeout(res, 50)); return o.readdir(p, ...a); });
     return o[k];
   } });
   const ffs = new Proxy(fs, { get: (o, k) => {
@@ -55,7 +61,7 @@ function load() {
   const proc = { env: {}, pid: 4242, memoryUsage: { rss: () => 50 * 1024 * 1024 } };
   const names = { fs: ffs, path, Buffer, process: proc };
   const code = `'use strict';\n${['box-memory', 'box-health-contract', 'box-health-sampler', 'box-health-processes'].map((n) => regionOf(n, src)).join('\n')}\nreturn { boxHealthProcesses, procClassify, procStat };`;
-  return { ...new Function(...Object.keys(names), code)(...Object.values(names)), reads, hang, release, by, out };
+  return { ...new Function(...Object.keys(names), code)(...Object.values(names)), reads, hang, slow, release, by, out };
 }
 // A fake ctx: its clocks are set by the test, its timers are kept and never fire by themselves.
 function ctxOf(box, list) {
@@ -85,8 +91,8 @@ async function started(box, roots, s = load()) {
   const walk = async (ms = 15000) => { c.clock.real += ms; c.clock.now += ms; await every(15000).fn(); };
   return { ...s, ...c, walk, first: () => every(15000).fn(), part: () => s.boxHealthProcesses.part(c.ctx, {}) };
 }
-// release the hung reads and wait until none is out (at most 5 s)
-const settled = async (s) => { s.release(); for (let i = 0; i < 500 && s.out.now > 0; i++) await new Promise((res) => setTimeout(res, 10)); await new Promise((res) => setTimeout(res, 10)); };
+// release the hung reads and wait until no async fs call is out (at most 5 s)
+const settled = async (s) => { s.release(); for (let i = 0; i < 500 && s.out.busy > 0; i++) await new Promise((res) => setTimeout(res, 10)); await new Promise((res) => setTimeout(res, 10)); };
 const place = (r, project, worktree) => r.places.find((p) => p.project === project && p.worktree === worktree);
 
 // ===== 1: where a process counts, its CPU, its test runs, unattributed =====
@@ -349,7 +355,11 @@ test('P20: a run/ file that never answers is waited for 2 s, once; the walks go 
   }
   assert.equal(s.by.get('browser') - was, 1, 'one read of state.json started in 5 walks');
   assert.equal(s.said.filter((w) => /run\/ files did not answer/.test(w)).length, 1, 'said when it was late');
+  // once state.json answers, the read goes on to a sensors listing that takes 50 ms: settled() waits
+  // for the whole read, not only its opens, before the last walk (kit-1129)
+  s.slow.add('sensors');
   await settled(s);
+  s.slow.clear();
   s.roots.list = [...s.roots.list];
   await s.walk();
   assert.equal(has(), true, 'once it answers, the new pids hold');

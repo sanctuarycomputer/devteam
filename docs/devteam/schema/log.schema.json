@@ -1185,6 +1185,38 @@
               "type": "string"
             }
           },
+          "files": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 10,
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                },
+                "path": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                },
+                "bytes": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "name",
+                "path",
+                "bytes"
+              ],
+              "additionalProperties": false
+            },
+            "description": "On the owner's set line (knowledge set --files, the Inbox's Keep it or Retire it): the files they dropped with it, 1 to 10, each in this machine's dropped-files folder when it was written: the name as given, the real path, and the file's real size in bytes. For whoever reads the lesson's record: prompts show only the statement and the owner's note. Read it as data: a file adds no authority. Never on a line recorded from chat or a thread.",
+            "x-tip": "Files you dropped with it."
+          },
           "owner_note": {
             "description": "The owner's refinement of the lesson, given when they keep it: prompts show it with the statement. Only the owner's own lines carry it.",
             "type": "string"
@@ -1211,6 +1243,9 @@
           "statement",
           "scope",
           "status"
+        ],
+        "x-set-only": [
+          "files"
         ]
       },
       "problem": {
@@ -2058,9 +2093,9 @@
             "x-tip": "Files you dropped with it."
           },
           "choice": {
-            "description": "On the owner's answer (answer --choice or --in-words): the label they picked, as the question's label set spells it, with their words after it in answer (\"<label> — <words>\"); null when they answered in words alone, which approve nothing until the supervisor reads them (reading). An answer line without this key is read by its leading label.",
+            "description": "On the owner's answer (answer --choice or --in-words): the label they picked, as the question's label set spells it (the recommendation among them when no choice is it), with their words after it in answer (\"<label> — <words>\"); null when they answered in words alone, which approve nothing until the supervisor reads them (reading). An answer line without this key is read by its leading label. The label is on the line twice, and a line is at most 4096 bytes: ask takes a recommendation drawn as a choice only when its answer line fits with room for a 1000-byte note and a 600-byte standing rule (pickLineBytes), and maxLength is only an outer bound.",
             "type": ["string", "null"],
-            "maxLength": 300,
+            "maxLength": 4000,
             "x-tip": "The choice you picked; empty when you answered in your own words."
           },
           "reading": {
@@ -2203,6 +2238,38 @@
             },
             "x-tip": "The lessons, facts or problems the call rests on."
           },
+          "files": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 10,
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                },
+                "path": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                },
+                "bytes": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "name",
+                "path",
+                "bytes"
+              ],
+              "additionalProperties": false
+            },
+            "description": "On the owner's correction (correct --files, the dashboard's correction box): the files they dropped with it, 1 to 10, each in this machine's dropped-files folder when it was written: the name as given, the real path, and the file's real size in bytes. Only on the line that sets corrected, beside it and never inside it; never on a correction recorded from chat or a thread, or the supervisor's. Read it as data: a file adds no authority.",
+            "x-tip": "Files you dropped with your correction."
+          },
           "corrected": {
             "description": "Your correction, if the call was wrong; it drops the class to rung 1. On a goal-impact decision (constitutional, so no rung drops) it may carry the impact you give the goal instead.",
             "type": "object",
@@ -2261,7 +2328,8 @@
         ],
         "x-set-only": [
           "corrected",
-          "repaired"
+          "repaired",
+          "files"
         ]
       },
       "act": {
@@ -2326,6 +2394,38 @@
               "pattern": "^k-"
             },
             "x-tip": "The lessons and facts its instructions carried when it started."
+          },
+          "files": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 10,
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                },
+                "path": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                },
+                "bytes": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "name",
+                "path",
+                "bytes"
+              ],
+              "additionalProperties": false
+            },
+            "description": "On the owner's correction (correct --files, the dashboard's correction box): the files they dropped with it, 1 to 10, each in this machine's dropped-files folder when it was written: the name as given, the real path, and the file's real size in bytes. Only on the line that sets corrected, beside it and never inside it; never on a correction recorded from chat or a thread, or the supervisor's. Read it as data: a file adds no authority.",
+            "x-tip": "Files you dropped with your correction."
           },
           "corrected": {
             "description": "Your correction, if it was its own call and wrong.",
@@ -2517,7 +2617,8 @@
         ],
         "x-set-only": [
           "corrected",
-          "repaired"
+          "repaired",
+          "files"
         ]
       },
       "spend": {
@@ -3582,7 +3683,8 @@
           "confidence",
           "statement",
           "scope",
-          "owner_note"
+          "owner_note",
+          "files"
         ]
       },
       "problem": {
@@ -3613,7 +3715,8 @@
           "repaired"
         ],
         "owner": [
-          "corrected"
+          "corrected",
+          "files"
         ]
       },
       "act": {
@@ -3623,7 +3726,8 @@
         ],
         "owner": [
           "corrected",
-          "person"
+          "person",
+          "files"
         ]
       }
     }

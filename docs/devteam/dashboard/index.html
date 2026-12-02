@@ -1541,8 +1541,45 @@ html.th-term #th-pane { flex: 1; min-height: 0; display: flex; flex-direction: c
 .qv-chat [data-qv-back] { display: inline-flex; align-items: center; gap: 4px; margin: 0; }
 /* qt-question-css end */
 /* qt-asks-css start */
+/* a thread's question in its pinned bar (kit-716): while it asks (.asks) the bar is the question alone, at most 60% of
+   the window, its middle scrolling inside; otherwise the slot gives way. Back to the question at the bar's top left */
+.tl-bar.asks > :not(#tl-c-qa) { display: none; }
+.tl-bar:not(.asks) > #tl-c-qa { display: none; }
+#tl-c-qa > .qv-bar { margin-top: 0; border-top: 0; max-height: 60vh; }
+#tl-c-qa .qv-head, #tl-c-qa .qv-row { flex: none; }
+#tl-c-qa .qv-body { overflow-y: auto; min-height: 0; }
+#tl-c-qa .qa-ctx { margin-bottom: 8px; }
+#tl-c-qa .qa-ctx h4 { margin-top: 0; }
+#tl-c-qa .qv-head > [data-qa-chat] { flex: none; margin: 0; }
+.tl-bar-h > [data-qa-back] { flex: none; display: inline-flex; align-items: center; gap: 4px; margin: 0; }
+.tl-bar-h > [data-qa-back][hidden] { display: none; }
+/* the resolve side drops an empty state line's row; with Back to a question in it, the row stays (Call 2) */
+.tl-bar.res > .tl-bar-h:has(> #tl-c-qaback:not([hidden])) { display: flex; }
+/* a You picked card: the artifact's .turn.picked (S16); the question above, in smaller muted type */
+.tl-turn.qa { align-self: flex-end; max-width: 92%; }
+/* the card stands alone, as the artifact's picked turn: no owner bubble behind it */
+.tl-turn.owner.qa { background: none; padding: 0; }
+.qa-picked { border: 1px solid var(--line-2); border-left: 2px solid var(--green); border-radius: 8px; padding: 6px 10px; background: var(--surface); font-size: 12.5px; }
+.qa-pq { color: var(--muted); font-size: 11.5px; }
+.qa-pa { font-weight: 600; }
 /* qt-asks-css end */
 /* qt-subject-css start */
+.sj-card { box-sizing: border-box; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; align-items: center; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: inherit; text-decoration: none; margin: 0 0 8px; }
+a.sj-card:hover { background: var(--hover); }
+a.sj-card:focus-visible { outline: 2px solid var(--blue-fg); outline-offset: 2px; }
+.sj-ic { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 6px; background: var(--well); color: var(--fg-2); }
+.sj-n { position: absolute; right: -4px; bottom: -4px; box-sizing: border-box; min-width: 16px; height: 16px; padding: 0 3px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; font-size: 10px; font-weight: 600; line-height: 1; color: var(--fg); background: var(--surface); border: 1px solid var(--line); }
+.sj-tx { min-width: 0; display: grid; }
+.sj-t { font-size: 13px; font-weight: 600; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sj-m { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* in a question's view the card is tighter, so the context still ends above the pinned answer at 900px high */
+.qv-ctx .sj-card.qv-subject { font-size: inherit; padding: 6px 10px; margin: 0 0 4px; }
+/* in a short window the card is tighter, so a thread card's controls stay inside it (360px high) */
+@media (max-height: 480px) { .sj-card { padding: 4px 8px; margin: 0 0 4px; gap: 8px; } .sj-ic { width: 26px; height: 26px; } }
+.th-row [data-sj-peek]:hover { text-decoration: underline; cursor: pointer; }
+/* the pin's crop (kit-723): the mock's small crop; in a short window as tall as the icon there */
+sj-crop.sj-ic.sj-crop { width: 64px; height: 44px; overflow: hidden; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; box-sizing: border-box; }
+@media (max-height: 480px) { sj-crop.sj-ic.sj-crop { width: 38px; height: 26px; } }
 /* qt-subject-css end */
 /* qt-stream-css start */
 /* qt-stream-css end */
@@ -3618,7 +3655,8 @@ function rankWhy(q) {
   const r = q.rank;
   if (!r) return '';
   const by = (r.parts.settled_by || []).map((id) => `<span>may be settled by ${qlink(id)}</span>`).join('');
-  if (r.top) return `<p class="top-why"><b>Next best step.</b>${r.chips.length ? ` ${esc(cap(r.chips.join('; ')))}.` : ''}</p>${by ? `<div class="why">${by}</div>` : ''}`;
+  // where the question's subject card shows, the card says it is the next best step (kit-717): the line keeps the reasons
+  if (r.top) return `${qHasSubject(q) ? (r.chips.length ? `<p class="top-why">${esc(cap(r.chips.join('; ')))}.</p>` : '') : `<p class="top-why"><b>Next best step.</b>${r.chips.length ? ` ${esc(cap(r.chips.join('; ')))}.` : ''}</p>`}${by ? `<div class="why">${by}</div>` : ''}`;
   const chips = r.chips.slice(0, 3).map((c) => `<span>${esc(c)}</span>`).join('') + by + (r.parts.rated ? '' : '<span class="muted" title="The supervisor has not rated this question, so it is ordered as a middling one.">not rated</span>');
   return chips ? `<div class="why">${chips}</div>` : '';
 }
@@ -4155,7 +4193,7 @@ function renderReviewActions() {
     <button data-rv-answer disabled>Answer</button>
     <span class="rv-why" id="rv-why"></span>
     <button class="ghost" data-rv-decline-open ${RV.preview ? 'disabled' : ''}>Send it back</button>
-    <div id="rv-decline-form" hidden>${compoundBox({ field: '<textarea id="rv-decline-note" rows="1" placeholder="What should change?"></textarea>', button: '<button class="ghost" data-rv-decline>Send it back with this note</button>', files: false })}</div>
+    <div id="rv-decline-form" hidden>${compoundBox({ key: `q:${info.id}`, field: '<textarea id="rv-decline-note" rows="1" placeholder="What should change?"></textarea>', button: '<button class="ghost" data-rv-decline>Send it back with this note</button>', files: !RV.preview })}</div>
     <span class="err" id="e-rv"></span>`;
   updateAnswerButton();
 }
@@ -4328,11 +4366,15 @@ async function reviewAnswer(btn) {
 async function reviewDecline(id, note, errId, btn) {
   if (!note) { const e = $(`e-${errId}`); if (e) e.textContent = 'Say what should change, so the supervisor can redraw it.'; return; }
   const auto = document.querySelector(errId === 'rv' ? '#rv-actions input[data-rv-auto]:checked' : `input[data-auto="${CSS.escape(id)}"]:checked`)?.value;
+  // the files dropped into the box go with the reason (kit-722); none while one is uploading or refused
+  const s = sendable(`q:${id}`);
+  if (s.why) { const e = $(`e-${errId}`); if (e) e.textContent = s.why; return; }
+  const files = s.files;
   const seen = seenHash(id);
   const me = errId === 'rv' && RV?.qid === id ? RV : null;
   // in the panel, at once: it says it was sent back and takes no second press
   if (me) $('rv-actions').innerHTML = '<div class="small"><b>Sent back</b> · saving…</div><span class="err" id="e-rv"></span>';
-  const ok = await answerPress(id, document.querySelector(`[data-qcard="${CSS.escape(id)}"]`), errId, `Sent back: ${note}`, () => ({ action: 'answer', body: { id, answer: note, decline: true, autonomy: auto ? Number(auto) : undefined, seen } }), { stays: false });
+  const ok = await answerPress(id, document.querySelector(`[data-qcard="${CSS.escape(id)}"]`), errId, `Sent back: ${note}`, () => ({ action: 'answer', body: { id, answer: note, decline: true, autonomy: auto ? Number(auto) : undefined, seen, ...(files.length ? { files } : {}) } }), { stays: false, files });
   if (!me || RV !== me) return;
   if (!ok) {
     const e = $('e-rv')?.textContent;
@@ -6121,7 +6163,7 @@ function impactBlock(g) {
   return `<b>${esc(cap(i.words))}</b> <span class="muted">(${esc(i.level)} of 4)</span>${i.rationale ? `<div>${linkify(i.rationale)}</div>` : ''}
     <div class="muted">${i.by === 'owner' ? 'You set it' : 'Judged by the supervisor'} ${esc(when(i.at))} · ${dlink(i.decision, 'the decision')} · <a class="linkish" href="#file?path=docs%2Fdevteam%2Fproject%2Fstrategy.md&amp;title=Strategy">the strategy</a>${i.rejudge ? ` · corrected (${esc(i.correction)}); the supervisor is judging it again` : ''}</div>
     <button class="ghost" data-correct="${esc(key)}">${i.by === 'owner' ? 'Change it' : 'Wrong?'}</button>
-    <div class="row-inline" hidden data-correct-form="${esc(key)}"><select data-impact="${esc(key)}" aria-label="What it is">${[4, 3, 2, 1].map((n) => `<option value="${n}"${n === i.level ? ' selected' : ''}>${n}: ${esc(DATA.ooda.impact_words[n])}</option>`).join('')}</select>${compoundBox({ field: `<textarea data-reason="${esc(key)}" rows="1" placeholder="Why (the supervisor keeps it as a lesson)"></textarea>`, button: `<button class="ghost" data-correct-send="${esc(key)}">Send</button>`, files: false })}<span class="err" id="e-${esc(key)}"></span></div>`;
+    <div class="row-inline" hidden data-correct-form="${esc(key)}"><select data-impact="${esc(key)}" aria-label="What it is">${[4, 3, 2, 1].map((n) => `<option value="${n}"${n === i.level ? ' selected' : ''}>${n}: ${esc(DATA.ooda.impact_words[n])}</option>`).join('')}</select>${compoundBox({ key: `c:${key}`, field: `<textarea data-reason="${esc(key)}" rows="1" placeholder="Why (the supervisor keeps it as a lesson)"></textarea>`, button: `<button class="ghost" data-correct-send="${esc(key)}">Send</button>` })}<span class="err" id="e-${esc(key)}"></span></div>`;
 }
 /* goal-peek start */
 // The section cards under a goal's properties, and under Upkeep's (kit-90 spec §5): GOAL_PEEK names them
@@ -10083,7 +10125,7 @@ function inboxFill(d, o) {
       <h4 data-plain>${k.plain ? esc(k.plain) : linkify(k.statement)}</h4>
       ${k.plain ? `<details data-technical><summary>The technical wording</summary><p>${linkify(k.statement)}</p></details>` : ''}
       <p class="ctx">${esc(cap(who(k.created_by)))} proposes this as a ${esc(k.kind)}${k.confidence != null ? `, ${Math.round(k.confidence * 100)}% sure` : ''}, ${(k.evidence || []).length ? `based on ${k.evidence.map((e) => linkify(e)).join(', ')}` : 'with no evidence recorded'}. Kept, it goes into the instructions of every agent it applies to.</p>
-      ${compoundBox({ field: `<textarea data-know-note="${esc(k.id)}" rows="1" maxlength="600" placeholder="Add a note to refine it (optional): it goes with the lesson into every prompt">${esc(drafts[`know:${k.id}`] || '')}</textarea>`, files: false })}
+      ${compoundBox({ key: `know:${k.id}`, field: `<textarea data-know-note="${esc(k.id)}" rows="1" maxlength="600" placeholder="Add a note to refine it (optional): it goes with the lesson into every prompt">${esc(drafts[`know:${k.id}`] || '')}</textarea>` })}
       <div class="row-inline"><button data-know="${esc(k.id)}" data-status="accepted">Keep it</button><button class="ghost" data-know="${esc(k.id)}" data-status="retired">Retire it</button><span class="err" id="e-${esc(k.id)}"></span></div>
     </div>`).join('');
   // questions first, in the kit's order (the first is the next best step); lessons to keep after them; each shown
@@ -11015,12 +11057,13 @@ function tArtFpNow(s) {
 const tlCardFrame = () => `<div class="tl-head"><span class="tl-title" id="tl-c-title"></span><span class="grow"></span><button type="button" class="ghost" data-tl-close aria-label="Close">×</button></div>
   <div id="tl-c-ask"></div><div id="tl-c-ctx"></div><div class="tl-turns" id="tl-c-turns"></div>
   <div class="tl-compose tl-bar" id="tl-c-bar"><div class="tl-bar-h"><div class="tl-st small muted"><span id="tl-c-state" role="status" aria-live="polite"></span></div><span id="tl-c-prop" class="tl-prop" hidden>An outcome is proposed</span><span id="tl-c-acts"></span></div><div id="tl-c-ready"></div><div class="tl-reply">${compoundBox({ key: '', field: '<textarea id="tl-c-text" rows="1" placeholder="Message"></textarea>', button: '<button type="button" data-tl-send>Send</button>' })}</div><div class="row-inline"><span class="small dim" id="tl-c-bytes"></span><span class="grow"></span><span class="err" id="e-tl"></span></div></div>`;
-// The subject as one tight line (an icon, its name, where it is), opening to what was captured.
+// The card's head: its subject as one card (sjCard, kit-717), or with no subject one plain line (its title, the note).
 // Every value escaped: a subject's text is data, the log's (or, in a later kit's viewers, the page's).
 function tlCtx(s, title, note) {
-  const icon = !s ? 'message-circle' : s.kind === 'item' ? 'mouse-pointer-click' : 'map-pin';
-  const rows = s ? Object.entries(s).filter(([k]) => k !== 'kind').map(([k, v]) => `<span>${esc(words(k))}</span><code>${esc(typeof v === 'string' ? v : JSON.stringify(v))}</code>`).join('') : '';
-  return `<details class="tl-ctx"><summary><i class="icon-${icon}" aria-hidden="true"></i><b>${esc(title)}</b><span class="muted small">${esc(tWhere(s))}${note ? ` · ${esc(note)}` : ''}</span></summary>${rows ? `<div class="kv">${rows}</div>` : ''}</details>`;
+  // inside a question's view the view's own card is above
+  if (tlEl('tl-card')?.parentElement?.classList.contains('qv-chat-slot')) return '';
+  if (s) return sjCard(s, TL.open ? TL.threads.find((x) => x.id === TL.open) ?? null : null, { note, fallback: title });
+  return `<div class="tl-ctx tl-ctx-line"><i class="icon-message-circle" aria-hidden="true"></i><b>${esc(title)}</b><span class="muted small">no subject${note ? ` · ${esc(note)}` : ''}</span></div>`;
 }
 // What a supervisor turn did, as links: "Goal Launch checkout", "Ticket …", "Act open it".
 function tlRef(r) {
@@ -11056,14 +11099,22 @@ function tlTurnBody(u, t) {
 }
 // Each turn's files as chips under its words; files sent alone (kit-171 §4) show their chips, not the words the
 // kit recorded for them, pending or posted.
-function tlTurns(t) {
+function tlTurns(t, fold = false) {
   // an owner turn a person on the box gave names them (kit-252); older lines, a laptop and a pending turn say You
   // a ticket's or planner's turn names its session (kit-109): who()'s words, capitalised
   const label = (w) => { const n = who(w); return esc(`${n.charAt(0).toUpperCase()}${n.slice(1)}`); };
   const name = (u) => (u.by === 'owner' ? (u.person ? esc(u.person.name) : 'You') : typeof u.writer === 'string' && (ticketMap().has(u.writer) || /^plan-[a-z0-9]/.test(u.writer)) ? label(u.writer) : 'Supervisor');
   // who and when under each bubble (kit-714, D8): the age, kept current by tlCardBody, the time in its title; then,
   // while a session responds, the typing dot (qt-stream)
-  return t.turns.map((u) => `<div class="tl-turn ${u.by}">${tlTurnBody(isFilled(u.text, u.files) ? { ...u, text: '' } : u, t)}${chipsHtml(u.files ?? [])}${u.refs.length ? `<div class="tl-refs">${u.refs.map(tlRef).join('')}</div>` : ''}<div class="meta">${name(u)} · <span data-age="${esc(u.at)}" title="${esc(when(u.at))}">${esc(thAgo(u.at) || 'now')}</span></div></div>`).join('') + tlTyping(t);
+  // with fold (any thread but a question's own, kit-716): a turn that asks is qt-asks' to draw, when it says so
+  const drawn = t.turns.map((u) => {
+    const own = fold && u.question ? qaTurn(t, u) : null;
+    if (own !== null) return typeof own === 'string' ? { at: u.at, html: own } : own;
+    return { at: u.at, html: `<div class="tl-turn ${u.by}">${tlTurnBody(isFilled(u.text, u.files) ? { ...u, text: '' } : u, t)}${chipsHtml(u.files ?? [])}${u.refs.length ? `<div class="tl-refs">${u.refs.map(tlRef).join('')}</div>` : ''}<div class="meta">${name(u)} · <span data-age="${esc(u.at)}" title="${esc(when(u.at))}">${esc(thAgo(u.at) || 'now')}</span></div></div>` };
+  });
+  // a card sits at its answer's time among the turns; an array sort is stable, so equal times keep their order
+  if (fold) drawn.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  return drawn.map((d) => d.html).join('') + tlTyping(t);
 }
 // The card's body, redrawn only when what it shows changed and never under the owner's hands (a
 // focused control in its turns, a question card mid-answer), so a pick or a note survives a poll.
@@ -11083,10 +11134,33 @@ function tlCardBody(t) {
   // (the reply side's head says one stands); Back and Resolve move it; a thread no longer open has none.
   const live = !!t && t.status === 'open' && !!tlProposal(t);
   const bar = tlEl('tl-c-bar');
-  if (t && TL.barEl !== bar) { TL.barEl = bar; TL.barSide = live && !qv ? 'resolve' : 'reply'; }
+  // the question the bar asks (kit-716, qt-asks): a card opening on a thread opens on it, over a live proposal
+  const qa = !qv && t?.status === 'open' ? qaOf(t) : null;
+  if (t && TL.barEl !== bar) { TL.barEl = bar; TL.barSide = live && !qv ? 'resolve' : 'reply'; TL.askChat = null; TL.asked = qa?.id ?? null; TL.wasAsking = false; }
   // the resolve side ends with the thread: reopened in the same card, it shows the reply box (final-1 F1)
   if (t && (t.status !== 'open' || qv)) TL.barSide = 'reply';
-  const res = !qv && !!t && t.status === 'open' && (TL.resolving || TL.barSide === 'resolve');
+  // a question arriving takes the bar, unless the owner is busy there (the resolve side, or typing in its boxes): the
+  // bar then stays, with Back to it (Call 2)
+  if (qa && TL.asked !== qa.id && TL.askChat !== t.id && (TL.resolving || TL.barSide === 'resolve' || ['tl-c-text', 'tl-outcome'].includes(document.activeElement?.id))) TL.askChat = t.id;
+  TL.asked = qa?.id ?? null;
+  if (!qa && t && TL.askChat === t.id) TL.askChat = null;
+  const asking = !!qa && TL.askChat !== t.id;
+  // the last one answered: a live proposal's resolve side (as the artifact draws it), else the reply box (Call 7)
+  if (TL.wasAsking && !qa) TL.barSide = live ? 'resolve' : 'reply';
+  TL.wasAsking = asking;
+  const res = !asking && !qv && !!t && t.status === 'open' && (TL.resolving || TL.barSide === 'resolve');
+  // the slot the question is drawn in, at the top of the bar, redrawn only when what it shows changes and never under
+  // the owner's hands; emptied (its key with it) while the bar shows anything else. Back, beside the state line,
+  // while the thread has a question and the bar is elsewhere
+  if (!tlEl('tl-c-qa')) bar.insertAdjacentHTML('afterbegin', '<div id="tl-c-qa"></div>');
+  const slot = tlEl('tl-c-qa');
+  const qd = asking ? (DATA?.questions || []).find((x) => x.id === qa.id) : null;
+  const qk = asking ? JSON.stringify([t.id, qa.id, qaHead(t, qa), REFUSED.get(qa.id)?.n ?? null, qd?.hash ?? null, qd?.links_moved ?? null, oaSig(qd)]) : '';
+  if (slot.said !== qk && (!qk || !slot.contains(document.activeElement))) { slot.said = qk; slot.innerHTML = qk ? qaBar(t, qa) : ''; }
+  bar.classList.toggle('asks', asking);
+  if (!tlEl('tl-c-qaback')) bar.querySelector(':scope > .tl-bar-h')?.insertAdjacentHTML('afterbegin', '<button type="button" class="ghost" id="tl-c-qaback" data-qa-back hidden><i class="icon-arrow-left" aria-hidden="true"></i>Back</button>');
+  const back = tlEl('tl-c-qaback');
+  if (back && back.hidden !== !(qa && !asking)) back.hidden = !(qa && !asking);
   // the resolve side, redrawn only when it changes, so a half-typed outcome stays
   const rk = !res ? '' : `form:${t.id}:${live ? tlProposal(t).at : ''}:${t.questions.filter((q) => q.status === 'open').length}`;
   if (rk !== TL.readyKey) {
@@ -11136,7 +11210,7 @@ function tlCardBody(t) {
   // seen only when the owner can see it: a reply landing in a hidden tab still gets its dot
   if (t && document.visibilityState === 'visible') tlSeen(t);
   const turns = tlEl('tl-c-turns');
-  const sig = JSON.stringify([t, s, title, qv, !!t && !!tlTyping(t), (t?.questions || []).map((q) => [q.id, (DATA?.questions || []).some((x) => x.id === q.id), !!dataAnswered(q.id), ANSWERED.has(q.id), REFUSED.get(q.id)?.n ?? null, (DATA?.questions || []).find((x) => x.id === q.id)?.links_moved ?? null, oaSig((DATA?.questions || []).find((x) => x.id === q.id))])]);
+  const sig = JSON.stringify([t, s, title, qv, qa?.id ?? null, !!t && !!tlTyping(t), (t?.questions || []).map((q) => [q.id, (DATA?.questions || []).some((x) => x.id === q.id), !!dataAnswered(q.id), ANSWERED.has(q.id), REFUSED.get(q.id)?.n ?? null, (DATA?.questions || []).find((x) => x.id === q.id)?.links_moved ?? null, oaSig((DATA?.questions || []).find((x) => x.id === q.id))])]);
   if (sig !== TL.sig && !turns.contains(document.activeElement)) {
     TL.sig = sig;
     const now = t ? tlHome(s) ?? tlSuggOf(s)?.el ?? null : null;
@@ -11147,7 +11221,7 @@ function tlCardBody(t) {
     tlEl('tl-c-ctx').innerHTML = tlCtx(s, title, [t?.started_by === 'supervisor' ? 'From the supervisor' : '', note].filter(Boolean).join(' · '));
     if (was) tlEl('tl-c-ctx').querySelector('details').open = true;
     // (a live proposal on a question's thread: its last turn, the supervisor's)
-    turns.innerHTML = t ? tlTurns(t) + (qv && live ? `<div class="tl-turn supervisor qv-prop"><div class="tl-text">Proposed: ${esc(tlProposal(t).outcome)}</div><div class="meta">Supervisor</div></div>` : '') : '';
+    turns.innerHTML = t ? tlTurns(t, !qv) + (qv && live ? `<div class="tl-turn supervisor qv-prop"><div class="tl-text">Proposed: ${esc(tlProposal(t).outcome)}</div><div class="meta">Supervisor</div></div>` : '') : '';
     const box = tlEl('tl-c-text');
     if (box) box.placeholder = qv ? 'Ask the supervisor about this question…' : check ? 'Not yet? Say what is still wrong' : live ? 'Not yet? Tell the supervisor what’s missing…' : t?.turns?.length ? 'Reply' : 'Message';
     turns.scrollTop = turns.scrollHeight;
@@ -11323,6 +11397,8 @@ function tlCard() {
     TL.sig = '';
     TL.readyKey = '';
     TL.acts = '';
+    // the frame is new: the supervisor's terminal question drawn in it now, not at the next read of the threads
+    askDraw();
     if (writing) tlEl('tl-c-text').focus();
   }
   card.hidden = false;
@@ -11882,7 +11958,9 @@ function thRow(t, nums, feed = null) {
   const kind = feed ? '<span class="k k-thread">Thread</span>' : '';
   const line = feed?.line ? `<span class="th-last${feed.ask ? ' ask' : ''}">${esc(feed.line)}</span>` : '';
   const at = feed && !st ? t.resolved_at : t.activity_at;
-  return `<li><button type="button" class="th-row${st ? ` st-${st}` : ''}${feed && !st ? ' done' : ''}${on ? ' on' : ''}"${feed ? ` data-feed="thread:${esc(t.id)}"` : ''} data-tl-open="${esc(t.id)}"${on ? ' aria-current="true"' : ''}>${mark}<span class="th-s">${n ? `<span class="pinchip">${n}</span>` : ''}${kind}<span class="th-where${feed ? ' sj-chip' : ''}">${esc(where)}</span></span><span class="th-tm">${esc(thAgo(at))}</span><span class="th-w">${esc(t.title)}</span>${line}</button>${toCheck}</li>`;
+  // the feed's chips open the subject's peek; the Threads and Resolved lists' rows open the thread (task-3 F1)
+  const pk = feed && t.subject ? sjPeek(t.subject, t) : null;
+  return `<li><button type="button" class="th-row${st ? ` st-${st}` : ''}${feed && !st ? ' done' : ''}${on ? ' on' : ''}"${feed ? ` data-feed="thread:${esc(t.id)}"` : ''} data-tl-open="${esc(t.id)}"${on ? ' aria-current="true"' : ''}>${mark}<span class="th-s">${n ? `<span class="pinchip">${n}</span>` : ''}${kind}<span class="th-where${feed ? ' sj-chip' : ''}"${pk ? ` data-sj-peek="${esc(pk)}"` : ''}>${esc(where)}</span></span><span class="th-tm">${esc(thAgo(at))}</span><span class="th-w">${esc(t.title)}</span>${line}</button>${toCheck}</li>`;
 }
 // The threads list, under the Inbox filter's Threads or Resolved (kit-712): what the terminal asks (#ask-threads,
 // askDraw's), then every open thread, newest activity first, or (th=resolved) the last 50 resolved, newest first.
@@ -12747,7 +12825,7 @@ function feedRows(f) {
   const qRows = shown.map((q) => {
     const door = q.kind === 'one-way-door' || q.class === 'one-way-door';
     const rec = choicesOf(q).find((c) => c.rec);
-    return { key: `q:${q.id}`, el: `q-${q.id}`, mark: `<span class="th-st q${door ? ' door' : ''}" role="img" aria-label="${door ? 'A one-way door' : 'A question'}"></span>`, k: door ? 'Question · one-way' : 'Question', kcls: door ? ' k-door' : '', chip: goals.get(q.goal) ?? null, at: feedAt(q), title: qplain(q.question, q.links), last: rec ? `Recommended: ${rec.label}` : '' };
+    return { key: `q:${q.id}`, el: `q-${q.id}`, mark: `<span class="th-st q${door ? ' door' : ''}" role="img" aria-label="${door ? 'A one-way door' : 'A question'}"></span>`, k: door ? 'Question · one-way' : 'Question', kcls: door ? ' k-door' : '', chip: goals.get(q.goal) ?? null, chipHref: !VIEWER && goals.has(q.goal) ? `#goal/${encodeURIComponent(q.goal)}` : null, at: feedAt(q), title: qplain(q.question, q.links), last: rec ? `Recommended: ${rec.label}` : '' };
   });
   if (f === 'threads') return tRows;
   if (f === 'questions') return [...qRows, ...tRows.filter((r) => r.asking)];
@@ -12769,7 +12847,7 @@ function feedRowHtml(r) {
   if (r.html) return r.html;
   // a mark says whose move it is: a resolved row has none (as the thread list's resolved rows had none)
   const mark = r.mark ?? '';
-  const inner = `${mark}<span class="th-s"><span class="k${r.kcls ?? ''}">${esc(r.k)}</span>${r.chip ? `<span class="sj-chip">${esc(r.chip)}</span>` : ''}</span><span class="th-tm">${esc(thAgo(r.at))}</span><span class="th-w">${esc(r.title)}</span>${r.last ? `<span class="th-last${r.ask ? ' ask' : ''}">${esc(r.last)}</span>` : ''}`;
+  const inner = `${mark}<span class="th-s"><span class="k${r.kcls ?? ''}">${esc(r.k)}</span>${r.chip ? `<span class="sj-chip"${r.chipHref ? ` data-sj-peek="${esc(r.chipHref)}"` : ''}>${esc(r.chip)}</span>` : ''}</span><span class="th-tm">${esc(thAgo(r.at))}</span><span class="th-w">${esc(r.title)}</span>${r.last ? `<span class="th-last${r.ask ? ' ask' : ''}">${esc(r.last)}</span>` : ''}`;
   const cls = `th-row${r.st ? ` st-${r.st}` : ''}${r.done ? ' done' : ''}`;
   if (r.href) return `<li><a class="${cls}" href="${esc(r.href)}" data-feed="${esc(r.key)}">${inner}</a></li>`;
   return `<li><button type="button" class="${cls}" data-feed="${esc(r.key)}" data-feed-el="${esc(r.el)}">${inner}</button></li>`;
@@ -12931,7 +13009,7 @@ function qAnswer(q, heading, { pre = '', ask = false, o = null, reasonText = {} 
   if (q.kind === 'review') {
     const ok = q.result_status === 'verified';
     return bar('', `<div class="row-inline"><button data-open-review="${id}" ${ok ? '' : 'disabled'}>Open the review</button><button class="ghost" data-decline-open="${id}">Send it back</button>${err}</div>
-      <div data-decline-form="${id}" ${drafts[q.id] ? '' : 'hidden'}>${compoundBox({ field: `<textarea data-q="${id}" rows="1" placeholder="What should change?">${esc(drafts[q.id] || '')}</textarea>`, button: `<button class="ghost" data-decline="${id}">Send it back</button>`, files: false })}</div>`);
+      <div data-decline-form="${id}" ${drafts[q.id] || ATTACH.get(`q:${q.id}`)?.length ? '' : 'hidden'}>${compoundBox({ key: `q:${q.id}`, field: `<textarea data-q="${id}" rows="1" placeholder="What should change?">${esc(drafts[q.id] || '')}</textarea>`, button: `<button class="ghost" data-decline="${id}">Send it back</button>` })}</div>`);
   }
   const cls = q.class && o?.classes?.[q.class];
   const list = choicesOf(q);
@@ -12962,14 +13040,14 @@ function qAnswer(q, heading, { pre = '', ask = false, o = null, reasonText = {} 
   }
   const goalAsk = q.kind === 'goal-approval';
   const notePh = goalAsk ? 'Notes for the planner: taken into account whatever you choose (needed to refine)' : list.length ? 'Add a note (optional), or your own answer' : 'Your answer';
-  // the note takes dropped files on a card whose button posts an answer (not a goal approval)
+  // the note takes dropped files: they go with the answer, or with a goal approval's verdict (kit-722)
   const note = `<textarea data-q="${id}" rows="1" placeholder="${esc(notePh)}">${esc(drafts[q.id] || '')}</textarea>`;
   const answerBtn = `<button data-answer="${id}" ${goalAsk ? `data-goal-ask="${esc(q.goal)}"` : ''}${movedOff(q)}>${q.kind === 'owner-action' || goalAsk ? 'Send' : 'Answer'}</button>`;
   // the standing rule sits inside the note box, in its bottom row before the send key's hint (compoundBox takes no
   // extra content, so it goes into its output)
   const scope = esc(scopeWords(q.rule_scope));
   const rule = goalAsk || ['owner-action', 'goal-definition'].includes(q.kind) ? '' : `<label class="rulebox" title="Keep this answer as a standing rule for ${scope}"><input type="checkbox" data-rulebox="${id}"><span>Keep this answer as a standing rule for ${scope}</span></label>`;
-  const box = compoundBox({ key: `q:${q.id}`, field: note, button: answerBtn, files: !goalAsk }).replace('<span class="cb-hint"', () => `${rule}<span class="cb-hint"`);
+  const box = compoundBox({ key: `q:${q.id}`, field: note, button: answerBtn }).replace('<span class="cb-hint"', () => `${rule}<span class="cb-hint"`);
   return bar(`${goalSuggest(q, list)}${list.length ? `<div class="choices" role="radiogroup" aria-label="Choices">${choiceHtml}</div>` : ''}${tail}`, `${box}${err}`);
 }
 // The chat inside the view (kit-715; design question-threads.md, "A question's view"): a question's own thread is drawn
@@ -13040,15 +13118,365 @@ document.addEventListener('focusin', (e) => { TL.cardFocus = e.target?.id === 't
 document.addEventListener('focusout', (e) => { const el = e.target; if (el?.id === 'tl-c-text') setTimeout(() => { if (document.activeElement !== el) TL.cardFocus = false; }, 0); }, true);
 /* qt-question end */
 /* qt-asks start */
+// Questions in any thread (kit-716; design question-threads.md, "Questions in any thread"; D6): a thread where the
+// supervisor asked questions (thread ask) shows the oldest one answerable here in its pinned bar, headed "Question k of
+// n"; the chat leaves out every question answerable here, and folds each answered one in as a You picked card.
+// Answerable here: open in the thread's read, not answered on this page, its Inbox data read, and not a review or a
+// secrets question (those stay in the chat, answered in the Inbox, as tlQuestion draws them)
+function qaHere(q) {
+  if (q.status !== 'open' || ANSWERED.has(q.id)) return false;
+  const d = (DATA?.questions || []).find((x) => x.id === q.id);
+  return !!d && d.kind !== 'review' && !(d.secrets || []).length;
+}
+// The question a thread's bar asks: the first answerable here, in the order asked; null for none
+function qaOf(t) { return (t?.questions || []).find(qaHere) ?? null; }
+// Its heading: its place among every question asked in the thread
+function qaHead(t, q) { const all = t.questions || []; return `Question ${all.indexOf(q) + 1} of ${all.length}`; }
+// The bar: the Inbox card's thread copy (questionCard with copy true: its t- ids) re-laid as one bar: its context, less
+// the subject line and the card head (the thread's head and the heading stand for them), at the top of the bar's
+// middle; the heading; and the bar's own Ask about this, which swaps to this thread's chat (qAnswer's would open the
+// question's own thread). The bar keeps its id t-qa-<id> and data-qcard, so the answer listeners find it alone.
+function qaBar(t, q) {
+  const d = (DATA?.questions || []).find((x) => x.id === q.id);
+  if (!d) return '';
+  const tpl = document.createElement('template');
+  tpl.innerHTML = questionCard(d, DATA.ooda, Object.fromEntries((DATA?.ooda?.reasons || []).map((r) => [r.id, r.means])), true).trim();
+  const card = tpl.content.firstElementChild, ctx = card?.querySelector(':scope > .qv-ctx'), bar = card?.querySelector(':scope > .qv-bar');
+  if (!bar) return '';
+  if (ctx) {
+    ctx.querySelectorAll(':scope > .qv-subject, :scope > .card-head').forEach((e) => e.remove());
+    ctx.classList.add('qa-ctx');
+    bar.querySelector(':scope > .qv-body')?.prepend(ctx);
+  }
+  const head = bar.querySelector(':scope > .qv-head');
+  head.querySelector(':scope > b').textContent = qaHead(t, q);
+  head.insertAdjacentHTML('beforeend', '<button type="button" class="ghost" data-qa-chat>Ask about this</button>');
+  return bar.outerHTML;
+}
+// A turn that asks, as the chat draws it (tlTurns, with fold): '' for a question answerable here (the bar's, or one
+// waiting its turn); for an answered one (this page's ANSWERED, the thread's read, or the page's ooda.answered) the
+// You picked card and the time it sorts at ({ at, html }); null for any other, drawn as before. The answer is
+// ANSWERED's, else the thread's, else the page's; "answered <where>" is left out while only ANSWERED knows it.
+function qaTurn(t, u) {
+  const q = (t.questions || []).find((x) => x.id === u.question);
+  if (!q) return null;
+  if (qaHere(q)) return '';
+  // a review or secrets question stays as the chat drew it; answered, its kind is in the page's answered list
+  const page = dataAnswered(q.id);
+  const d = (DATA?.questions || []).find((x) => x.id === q.id) ?? page;
+  if (d && (d.kind === 'review' || (d.secrets || []).length)) return null;
+  if (!(ANSWERED.has(q.id) || q.status === 'answered' || page)) return null;
+  const answer = ANSWERED.get(q.id) ?? q.answer ?? page?.answer ?? '';
+  const channel = q.status === 'answered' ? q.channel : page?.channel;
+  const at = (q.status === 'answered' ? q.answered_at : null) ?? page?.answered_at ?? new Date().toISOString();
+  const where = channel && CHANNEL_WORDS[channel] ? ` · answered ${CHANNEL_WORDS[channel]}` : '';
+  const html = `<div class="tl-turn owner qa"><div class="qa-picked"><div class="qa-pq">${esc(q.question)}</div><div class="qa-pa">${esc(`You picked: ${answer}`)}</div></div><div class="meta">You${esc(where)} · <span data-age="${esc(at)}" title="${esc(when(at))}">${esc(thAgo(at) || 'now')}</span></div></div>`;
+  return { at, html };
+}
+// Ask about this: the thread's chat (its reply side, never the resolve side), with Back to the question; Back: the
+// question again; an answer pressed in the bar: the card drawn again once the answer listener has marked it, so the
+// next question (or the reply side) shows at once
+document.addEventListener('click', (e) => {
+  if (e.target.closest?.('[data-qa-chat]')) {
+    TL.askChat = TL.open;
+    TL.barSide = 'reply';
+    TL.resolving = false;
+    tlDraw();
+    return void setTimeout(() => tlEl('tl-c-text')?.focus(), 0);
+  }
+  if (e.target.closest?.('[data-qa-back]')) {
+    TL.askChat = null;
+    TL.resolving = false;
+    return void tlDraw();
+  }
+  if (e.target.closest?.('#tl-c-qa [data-answer]')) setTimeout(() => tlDraw(), 0);
+});
 /* qt-asks end */
 /* qt-subject start */
-// A question's subject line, at the top of its view (kit-715): its goal's title, else its ticket, else none
-// (kit-717 draws the subject card in its place)
-function qSubject(q) {
-  const g = q.goal ? (DATA?.ooda?.goals || []).find((x) => x.id === q.goal) : null;
-  const s = g ? `<a class="linkish" href="#goal/${encodeURIComponent(g.id)}">${esc(g.title || g.id)}</a>` : q.ticket ? tlink(q.ticket) : '';
-  return s ? `<div class="meta qv-subject">${s}</div>` : '';
+// The subject card (kit-717): what a thread or question is about, one card at its top that opens the subject's side
+// peek (a page spot has none: its card opens its thread beside the spot). Titles come back raw, the meta line as
+// HTML already escaped (fmtDay's result is); sjCard escapes the rest. Every DATA read is guarded: the viewer has none.
+const SJ_PEEK_KINDS = { lesson: 'lesson', problem: 'problem', decision: 'decision', act: 'act', observation: 'observation', planner: 'planner', question: 'q' };
+function sjOf(s, t, fallback = '') {
+  if (!s) return null;
+  const enc = encodeURIComponent;
+  const pins = TL?.threads ? tPins(TL.threads) : [];
+  const n = t?.status === 'open' ? pins.find((g) => g.ids.includes(t.id))?.n ?? null : null;
+  const age = () => { const a = t?.created_at ? thAgo(t.created_at) : ''; return `Shift-clicked ${!a || a === 'now' ? 'now' : `${a} ago`}`; };
+  const spot = (icon, where, title, href) => ({ icon, n, title: title || fallback, meta: [esc(where), n ? `pin ${n}` : '', age()].filter(Boolean).join(' · '), href: VIEWER ? null : href });
+  const libHref = (id) => `#lib/${enc(id)}`;
+  if (s.kind === 'page') return spot('app-window', tWhere(s), s.quote, t?.id ? `#talk/${enc(t.id)}` : null);
+  if (s.kind === 'artifact') return spot('library', s.slug, s.anchor?.text, libHref(`artifact:${s.slug}`));
+  if (s.kind === 'preview') return spot('monitor', s.name, '', libHref(`preview:${s.name}`));
+  if (s.kind !== 'item') return null;
+  const ref = String(s.ref ?? '');
+  const kind = ref.split(':')[0], id = ref.slice(kind.length + 1);
+  const go = (href) => (VIEWER ? null : href);
+  const card = (icon, title, meta, href) => ({ icon, n: null, title: title || fallback, meta, href: go(href) });
+  if (kind === 'goal') {
+    const g = (DATA?.ooda?.goals ?? []).find((x) => x.id === id);
+    if (!g) return card('target', fallback, '', `#goal/${enc(id)}`);
+    const state = esc(goalStateOf(g, DATA.ooda.roadmap, DATA.questions || []).label);
+    return card('target', g.title || g.id, g.horizon ? `${state} · horizon ${fmtDay(g.horizon)}` : state, `#goal/${enc(id)}`);
+  }
+  if (kind === 'ticket') {
+    const tk = ticketMap().get(id);
+    return card('ticket', tk ? `${id} · ${tk.title}` : id, tk ? esc(cap(STAGE_WORDS[tk.stage] || tk.stage)) : '', `#ticket/${enc(id)}`);
+  }
+  if (kind === 'question') {
+    const q = (DATA?.questions ?? []).find((x) => x.id === id) ?? dataAnswered(id);
+    const a = q?.asked_at ? thAgo(q.asked_at) : '';
+    return card('circle-help', q ? qplain(q.question, q.links) : '', q ? esc(!a || a === 'now' ? 'asked now' : `asked ${a} ago`) : '', `#q/${enc(id)}`);
+  }
+  if (kind === 'artifact') {
+    const title = (DATA?.library?.artifacts ?? []).find((a) => a.slug === id && a.at === 'main')?.title ?? id;
+    return card('library', title, 'Library', libHref(`artifact:${id}`));
+  }
+  if (kind === 'preview') {
+    const title = (DATA?.library?.previews ?? []).find((x) => x.name === id)?.label ?? id;
+    return card('monitor', title, 'Library', libHref(`preview:${id}`));
+  }
+  if (kind === 'suggestion') return card('shield-check', fallback, 'Trust', null);
+  if (Object.hasOwn(SJ_PEEK_KINDS, kind)) {
+    const home = VIEWER ? null : tlHome(s);
+    return card(TYPE_META[kind === 'question' ? 'q' : kind]?.[0] ?? 'mouse-pointer-click', home?.dataset.title || fallback, esc(tWhere(s)), `#${SJ_PEEK_KINDS[kind]}/${enc(id)}`);
+  }
+  return card('mouse-pointer-click', fallback, esc(tWhere(s)), null);
 }
+// The peek a card opens (the feed's chips carry it), none for a page spot's thread link or no link.
+function sjPeek(s, t) {
+  const h = sjOf(s, t)?.href ?? null;
+  return h && !h.startsWith('#talk/') ? h : null;
+}
+function sjCard(s, t, { note = '', cls = '', step = '', fallback = '' } = {}) {
+  const c = sjOf(s, t, fallback);
+  if (!c) return '';
+  const meta = [step ? esc(step) : '', c.meta, note ? esc(note) : ''].filter(Boolean).join(' · ');
+  // a page or artifact spot on a thread shows its crop (kit-723) in place of the icon, outside the viewer
+  const tag = t?.id && (s.kind === 'page' || s.kind === 'artifact') && !VIEWER ? 'sj-crop' : 'span';
+  const inner = `<${tag} class="sj-ic"${tag === 'sj-crop' ? ` data-t="${esc(t.id)}"` : ''}><i class="icon-${c.icon}" aria-hidden="true"></i>${c.n ? `<span class="sj-n">${c.n}</span>` : ''}</${tag}><span class="sj-tx"><span class="sj-t">${esc(c.title)}</span><span class="sj-m">${meta}</span></span>`;
+  return c.href ? `<a class="sj-card ${cls}" href="${esc(c.href)}">${inner}</a>` : `<div class="sj-card ${cls}">${inner}</div>`;
+}
+// A question's goal is on the page, or it has a ticket: the cards qSubject draws.
+const qHasSubject = (q) => !!((q.goal && (DATA?.ooda?.goals ?? []).some((x) => x.id === q.goal)) || q.ticket);
+// A question's subject card, at the top of its view (kit-715, kit-717): its goal's, else its ticket's, else none
+function qSubject(q) {
+  const ref = q.goal && (DATA?.ooda?.goals ?? []).some((x) => x.id === q.goal) ? `goal:${q.goal}` : q.ticket ? `ticket:${q.ticket}` : '';
+  return ref ? sjCard({ kind: 'item', ref }, null, { cls: 'qv-subject', step: q.rank?.top ? `Next best step ${q.rank.position} of ${q.rank.of}` : '' }) : '';
+}
+// The feed's chips open the subject's peek with the row shut; a modified press or a Shift-click pin goes on to the row.
+window.addEventListener('click', (e) => { const c = e.target.closest?.('.th-row [data-sj-peek]'); if (!c || VIEWER || e.button !== 0 || e.shiftKey || e.metaKey || e.ctrlKey || e.altKey || TL.pin) return; e.preventDefault(); e.stopPropagation(); location.hash = c.dataset.sjPeek; }, true);
+// The pin's crop (kit-723, E2 "crop later"): a Shift-click thread's card shows the spot itself, scaled, its pin's
+// number on it, in place of the icon. Drawn, never stored: a page spot from the live page (its section copied into a
+// shadow root, so no id, class rule or query of the page's meets the copy), an artifact spot from that version of the
+// artifact in a small frame of its own, its lens finding the anchor. A spot that can't be found keeps the icon.
+const SJ_CROP = { k: 0.25, fw: 1280, fh: 800, wait: 8000 };
+// The threads whose crop was drawn: a card rebuilt (each turn, each typing dot) keeps the crop's box while it draws
+// again, so the card's height doesn't jump
+const SJ_KEPT = new Set();
+let SJ_SEQ = 0;
+// The page's own style sheets, once, for the copies (the font sheets are the page's links, copied)
+let SJ_SHEETS = null;
+function sjSheets() {
+  if (SJ_SHEETS) return SJ_SHEETS;
+  SJ_SHEETS = [];
+  for (const st of document.querySelectorAll('style')) { try { const c = new CSSStyleSheet(); c.replaceSync(st.textContent); SJ_SHEETS.push(c); } catch {} }
+  return SJ_SHEETS;
+}
+// The section a page spot is on, and the row it names (a Settings row, a suggestion), or null when the spot can't be
+// found: the old Inbox page, a view with no section, another Loop tab, a section whose heading isn't the pinned one.
+function sjSpotOn(s) {
+  if (s?.kind !== 'page' || typeof s.view !== 'string' || tlInboxHome({ subject: s })) return null;
+  const row = tlRowOf(s);
+  if (row) { const sec = row.el?.closest('main.page > section[data-page]'); return sec ? { sec, row: row.el } : null; }
+  const [id, tab] = s.view.slice(1).split('/');
+  const sec = document.getElementById(id);
+  if (!sec?.matches('main.page > section[data-page]')) return null;
+  if (sec.id === 'loop' && tab && tab !== TAB) return null;
+  const h = sec.querySelector('h2');
+  const heading = tCut(tLine((h?.firstChild?.textContent || h?.textContent || T_SECTIONS[sec.id] || '').trim(), 300), 300);
+  if (typeof s.quote === 'string' && s.quote && s.quote !== heading) return null;
+  return { sec, row: null };
+}
+// Place a layer in a crop of w by h so the point p (in the crop's coordinates, the layer at scale k from its corner)
+// is at its middle, kept inside the box [l, t, r, b] the layer shows; the point's place after, for the pin.
+function sjPlace(layer, p, [l, t, r, b], w, h) {
+  const fit = (want, lo, hi, size) => (hi - lo <= size ? size / 2 - (lo + hi) / 2 : Math.min(-lo, Math.max(size - hi, want)));
+  const dx = fit(w / 2 - p.x, l, r, w), dy = fit(h / 2 - p.y, t, b, h);
+  layer.style.transform = `translate(${dx}px, ${dy}px) scale(${SJ_CROP.k})`;
+  return { x: p.x + dx, y: p.y + dy };
+}
+// What a copy of the page must not do: load a page or media of its own (a Library thumbnail is a live frame), or
+// draw a crop in a crop. Each is an empty box of its size; a canvas gets its pixels.
+const SJ_INERT = 'iframe, frame, object, embed, video, audio, sj-crop';
+function sjQuiet(orig, copy) {
+  const os = orig.querySelectorAll(SJ_INERT), cs = copy.querySelectorAll(SJ_INERT);
+  cs.forEach((c, i) => { const r = os[i]?.getBoundingClientRect(), d = document.createElement('div'); d.className = c.className; d.style.cssText = `width: ${r?.width || 0}px; height: ${r?.height || 0}px;`; c.replaceWith(d); });
+  const ok = orig.querySelectorAll('canvas'), ck = copy.querySelectorAll('canvas');
+  ck.forEach((k, i) => { try { if (ok[i]?.width && ok[i]?.height) k.getContext('2d').drawImage(ok[i], 0, 0); } catch {} });
+}
+class SjCrop extends HTMLElement {
+  connectedCallback() {
+    if (this.shadowRoot) return;
+    const root = this.attachShadow({ mode: 'open' });
+    root.innerHTML = '<slot></slot>';
+    this.dataset.sjCrop = 'wait';
+    const id = this.dataset.t, t = TL.threads.find((x) => x.id === id), s = t?.subject;
+    // drawn before: the crop's box at once, empty, while it draws again
+    if (SJ_KEPT.has(id)) { root.querySelector('slot').remove(); this.classList.add('sj-crop'); }
+    let live = false;
+    const go = () => {
+      live = true;
+      if (s?.kind === 'page') { if (!this.page(root, s)) this.none(root); }
+      else if (s?.kind === 'artifact') this.artifact(root, s);
+      else this.none(root);
+    };
+    // drawn while the card has a box: a card drawn hidden (at 900px and below) waits until it shows, and a card hidden
+    // (its thread closed, the card kept for the next) lets its copy or frame go, drawing again if it shows again
+    const ro = new ResizeObserver(() => {
+      const has = this.getClientRects().length > 0;
+      if (has && !live) go();
+      else if (!has && live) { live = false; this.halt?.(); this.halt = null; root.querySelector('.layer')?.remove(); root.querySelector('.pin')?.remove(); this.dataset.sjCrop = 'wait'; }
+    });
+    ro.observe(this);
+    this.stop = () => { ro.disconnect(); this.halt?.(); this.halt = null; };
+    if (this.getClientRects().length) go();
+  }
+  disconnectedCallback() { this.stop?.(); }
+  // the box the crop fills, at its size (64 by 44, smaller in a short window: the CSS says)
+  size() { this.classList.add('sj-crop'); return { w: this.clientWidth, h: this.clientHeight }; }
+  // given up: kit-717's icon back
+  none(root) {
+    root.querySelector('.layer')?.remove();
+    if (!root.querySelector('slot')) root.prepend(document.createElement('slot'));
+    this.classList.remove('sj-crop');
+    SJ_KEPT.delete(this.dataset.t);
+    this.dataset.sjCrop = 'none';
+  }
+  // the crop shown: the copy, then the pin on it, with the pin's number
+  shown(root, at) {
+    let pin = root.querySelector('.pin');
+    if (!pin) { pin = document.createElement('span'); pin.className = 'pin'; root.append(pin); }
+    pin.textContent = this.querySelector('.sj-n')?.textContent ?? '';
+    pin.style.left = `${Math.round(at.x)}px`;
+    pin.style.top = `${Math.round(at.y)}px`;
+    root.querySelector('slot')?.remove();
+    SJ_KEPT.add(this.dataset.t);
+    this.dataset.sjCrop = 'drawn';
+  }
+  // (contained only while it shows a crop: the icon's number hangs outside the icon's box, kit-717)
+  frameCss() { return `:host(.sj-crop) { contain: strict; } .layer { position: absolute; left: 0; top: 0; transform-origin: 0 0; pointer-events: none; } .pin { position: absolute; width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 50%; background: var(--blue); color: #fff; border: 1.5px solid #fff; box-sizing: border-box; font: 600 7px/9px var(--sans); text-align: center; box-shadow: 0 1px 2px rgba(0,0,0,.3); }`; }
+  page(root, s) {
+    const on = sjSpotOn(s);
+    if (!on) return false;
+    const main = on.sec.parentElement, W = main.getBoundingClientRect().width;
+    if (!W) return false;
+    const own = new CSSStyleSheet();
+    own.replaceSync(this.frameCss() + ' .layer, .layer * { animation: none !important; transition: none !important; } .w { display: block !important; position: static !important; width: auto !important; height: auto !important; min-height: 0 !important; overflow: visible !important; margin: 0 !important; padding: 0 !important; }');
+    root.adoptedStyleSheets = [...sjSheets(), own];
+    if (!root.querySelector('link')) for (const l of document.querySelectorAll('link[rel="stylesheet"]')) root.append(l.cloneNode());
+    // the page's ancestors as plain blocks with their classes, so its rules hold; main at its width
+    const bs = getComputedStyle(document.body);
+    const layer = document.createElement('div');
+    layer.className = 'layer';
+    layer.style.cssText = `width: ${W}px; font: ${bs.font}; color: ${bs.color}; background: ${bs.backgroundColor};`;
+    let at = layer;
+    for (const a of [document.body, document.querySelector('body > .app'), main.parentElement]) {
+      if (!a) continue;
+      const d = document.createElement('div');
+      d.className = `${a.className} w`;
+      at.append(d);
+      at = d;
+    }
+    const m = main.cloneNode(false);
+    m.removeAttribute('id');
+    m.style.cssText = `width: ${W}px; box-sizing: border-box;`;
+    const c = on.sec.cloneNode(true);
+    c.classList.add('on');
+    c.removeAttribute('hidden');
+    sjQuiet(on.sec, c);
+    m.append(c);
+    at.append(m);
+    layer.inert = true;
+    layer.setAttribute('aria-hidden', 'true');
+    layer.style.transform = `scale(${SJ_CROP.k})`;
+    root.querySelector('.layer')?.remove();
+    root.prepend(layer);
+    // where the spot is in the copy, in the crop's coordinates
+    const { w, h } = this.size();
+    const box = this.getBoundingClientRect(), sr = c.getBoundingClientRect(), bl = this.clientLeft, bt = this.clientTop;
+    if (!sr.height) return false;
+    const rel = (x, y) => ({ x: x - box.left - bl, y: y - box.top - bt });
+    let p;
+    if (on.row) {
+      const key = on.row.dataset.setting != null ? `[data-setting="${CSS.escape(on.row.dataset.setting)}"]` : `[data-sugg="${CSS.escape(on.row.dataset.sugg)}"]`;
+      const r = c.querySelector(key)?.getBoundingClientRect();
+      if (!r?.height) return false;
+      p = rel(r.right, r.top);
+    } else p = rel(sr.left + (s.at?.x ?? 0) * sr.width, sr.top + (s.at?.y ?? 0) * sr.height);
+    const L = rel(sr.left, sr.top), R = rel(sr.right, sr.bottom);
+    this.shown(root, sjPlace(layer, p, [L.x, L.y, R.x, R.y], w, h));
+    return true;
+  }
+  artifact(root, s) {
+    const p = String(s.path || 'index.html'), i = p.indexOf('#');
+    const file = (i < 0 ? p : p.slice(0, i)) || 'index.html', hash = i < 0 ? '' : p.slice(i);
+    // a page in the artifact by its own path: no empty, '.' or '..' step
+    if (VIEWER || typeof s.slug !== 'string' || file.split('/').some((x) => x === '' || x === '.' || x === '..')) return void this.none(root);
+    const src = artSrc(s.slug, s.at) + file.split('/').map(encodeURIComponent).join('/') + hash;
+    const own = new CSSStyleSheet();
+    own.replaceSync(this.frameCss() + ` iframe { border: 0; width: ${SJ_CROP.fw}px; height: ${SJ_CROP.fh}px; background: #fff; visibility: hidden; } iframe.on { visibility: visible; }`);
+    root.adoptedStyleSheets = [own];
+    const layer = document.createElement('div');
+    layer.className = 'layer';
+    layer.style.transform = `scale(${SJ_CROP.k})`;
+    const f = document.createElement('iframe');
+    f.setAttribute('sandbox', 'allow-scripts');
+    f.setAttribute('loading', 'lazy');
+    f.style.pointerEvents = 'none';
+    f.setAttribute('referrerpolicy', 'no-referrer');
+    f.setAttribute('aria-hidden', 'true');
+    f.tabIndex = -1;
+    layer.inert = true;
+    layer.setAttribute('aria-hidden', 'true');
+    layer.append(f);
+    root.prepend(layer);
+    // asked as the stage asks (tsWatch): the anchor keyed by its thread's id, under an id the page minted
+    const key = this.dataset.t, rid = `r${++SJ_SEQ}`, minted = new Set([rid]);
+    const a = s.anchor && typeof s.anchor.selector === 'string' ? s.anchor : null;
+    const post = (m) => { try { f.contentWindow?.postMessage({ lens: 1, ...m }, '*'); } catch {} };
+    let done = false, scrolled = 0;
+    const inside = (x, y) => x >= 0 && y >= 0 && x <= SJ_CROP.fw && y <= SJ_CROP.fh;
+    const place = (x, y) => {
+      const k = SJ_CROP.k, { w, h } = this.size();
+      const at = sjPlace(layer, { x: x * k, y: y * k }, [0, 0, SJ_CROP.fw * k, SJ_CROP.fh * k], w, h);
+      f.classList.add('on');
+      done = true;
+      this.shown(root, at);
+    };
+    const onMsg = (e) => {
+      const m = tLensMessage(e, f.contentWindow, minted);
+      if (!m) return;
+      if (m.type === 'ready') {
+        if (a) post({ type: 'resolve', id: rid, anchors: [{ key, anchor: { selector: a.selector, tag: a.tag, text: a.text, rect: a.rect } }] });
+        else if (s.point && inside(s.point.x, s.point.y)) place(s.point.x, s.point.y);
+      } else if (m.type === 'rects' && a) {
+        const r = m.rects.find((x) => x.key === key)?.rect;
+        if (!r) return;
+        const x = r.x + Math.min(Math.max(0, a.point?.x ?? r.w), r.w), y = r.y + Math.min(Math.max(0, a.point?.y ?? 0), r.h);
+        if (inside(x, y)) return void place(x, y);
+        // outside the frame's view: the page scrolled to bring it to the middle (twice at most); its rects follow
+        if (scrolled++ < 2) post({ type: 'scroll-by', x, y, dx: Math.round(x - SJ_CROP.fw / 2), dy: Math.round(y - SJ_CROP.fh / 2) });
+      }
+    };
+    window.addEventListener('message', onMsg);
+    f.addEventListener('load', () => post({ type: 'hello' }));
+    const late = setTimeout(() => { if (!done) { this.halt?.(); this.halt = null; this.none(root); } }, SJ_CROP.wait);
+    this.halt = () => { clearTimeout(late); window.removeEventListener('message', onMsg); };
+    f.src = src;
+  }
+}
+if (typeof customElements === 'object' && !customElements.get('sj-crop')) customElements.define('sj-crop', SjCrop);
 /* qt-subject end */
 /* qt-stream start */
 // The typing dot (kit-714, D8): while /api/threads' working record says a session is responding to the thread's
@@ -13918,14 +14346,20 @@ document.addEventListener('click', async (ev) => {
     const auto = card?.querySelector('input[data-auto]:checked')?.value;
     const asRule = card?.querySelector('input[data-rulebox]')?.checked;
     if (asRule && !note && !picked) { if (err) err.textContent = 'Pick an answer or write the rule in the note to keep it as a standing rule.'; return; }
-    // the note is the rule's wording; without one, the chosen answer is the standing answer to questions like this
+    // the note is the rule's wording; without one, the chosen answer is the standing answer to questions like this.
+    // A rule is at most 600 characters, and the kit keeps 600 bytes for it beside a long pick: one built
+    // past that names the question and cuts the pick and the question, so the rule is never lost
+    if (asRule && note && note.length > 600) { if (err) err.textContent = 'A standing rule is at most 600 characters: shorten the note, or untick the rule.'; return; }
     const qText = qv?.question || '';
-    const rule = asRule ? (note || `${picked}: the standing answer to questions like “${qText}”`) : undefined;
+    const utf8 = (x) => new TextEncoder().encode(x).length;
+    const cutTo = (x, max) => { let o = ''; for (const c of x) { if (utf8(o + c) > max - 3) return `${o.trimEnd()}…`; o += c; } return o; };
+    const ruleOf = () => { const whole = `${picked}: the standing answer to questions like “${qText}”`; return utf8(whole) <= 600 ? whole : `The answer picked on ${id} (“${cutTo(picked, 250)}”): the standing answer to questions like “${cutTo(qText, 200)}”`; };
+    const rule = asRule ? (note || ruleOf()) : undefined;
     const seen = seenHash(id);
     // files alone: the card says what the server records (no pick, and no words of the owner's)
     answerPress(id, card, errId, goalId ? picked + (note ? ` — ${note}` : '') : answer || filesWords(files.length), () => (goalId
-      ? { action: 'goal-decide', body: { id: goalId, verdict: GOAL_VERDICTS[picked], notes: note || undefined } }
-      : { action: 'answer', body: { id, answer: apart ? note : answer, ...(apart ? { choice: picked || null } : {}), autonomy: auto ? Number(auto) : undefined, rule: rule || undefined, seen, ...(files.length ? { files } : {}) } }), goalId ? { plain: GOAL_REFUSAL } : { files });
+      ? { action: 'goal-decide', body: { id: goalId, verdict: GOAL_VERDICTS[picked], notes: note || undefined, ...(files.length ? { files } : {}) } }
+      : { action: 'answer', body: { id, answer: apart ? note : answer, ...(apart ? { choice: picked || null } : {}), autonomy: auto ? Number(auto) : undefined, rule: rule || undefined, seen, ...(files.length ? { files } : {}) } }), goalId ? { plain: GOAL_REFUSAL, files } : { files });
     return;
   }
   // Keep it / Retire it on the Inbox's lesson card (a peek's Retire it starts a thread: kit-88 spec §2.3)
@@ -13935,13 +14369,19 @@ document.addEventListener('click', async (ev) => {
     const noteEl = document.querySelector(`textarea[data-know-note="${CSS.escape(kid)}"]`);
     const typed = noteEl?.value ?? '';
     const note = status === 'accepted' ? typed.replace(/\s+/g, ' ').trim() : '';
+    // the files dropped into its box go with Keep it or Retire it (kit-722); none while one is uploading or refused
+    const s = sendable(`know:${kid}`);
+    if (s.why) { const e = $(`e-${kid}`); if (e) e.textContent = s.why; return; }
+    const files = s.files;
+    let taken = null;
     // the lesson leaves the Inbox at once, and stays out until the data says it is kept or retired
     const pending = (k) => k.id === kid && k.status === 'candidate';
     press(`k:${kid}`, {
-      build: () => ({ action: 'knowledge', body: { id: kid, status, ...(note ? { note } : {}) } }),
+      build: () => ({ action: 'knowledge', body: { id: kid, status, ...(note ? { note } : {}), ...(files.length ? { files } : {}) } }),
       overlay: { data: (d) => ({ ...d, ooda: { ...d.ooda, knowledge: d.ooda.knowledge.filter((k) => !pending(k)) } }), agrees: (raw) => !raw.ooda.knowledge.some(pending) },
-      apply: () => { drafts[`know:${kid}`] = typed; know.closest('.card')?.remove(); },
-      onOk: () => { delete drafts[`know:${kid}`]; },
+      apply: () => { drafts[`know:${kid}`] = typed; if (files.length) taken = takeAttach(`know:${kid}`); know.closest('.card')?.remove(); },
+      undo: () => { putAttach(`know:${kid}`, taken); taken = null; },
+      onOk: () => { taken = null; delete drafts[`know:${kid}`]; },
       errId: kid,
     });
     return;
@@ -13993,9 +14433,16 @@ document.addEventListener('click', async (ev) => {
     // a goal's impact (keyed imp:<id>) goes with the value the owner gives it
     const level = document.querySelector(`select[data-impact="${id}"]`)?.value;
     const form = send.closest(`[data-correct-form]`) ?? document.querySelector(`[data-correct-form="${CSS.escape(id)}"]`);
+    // the files dropped into its box go with it (kit-722); none while one is uploading or refused
+    const s = sendable(`c:${id}`);
+    if (s.why) { const e = $(`e-${id}`); if (e) e.textContent = s.why; return; }
+    const files = s.files;
+    let taken = null;
     press(`correct:${id}`, {
-      build: () => ({ action: 'correct', body: { id: id.replace(/^(dec|imp):/, ''), reason, ...(level ? { impact: Number(level) } : {}) } }),
-      apply: () => { if (form) { form.hidden = true; form.insertAdjacentHTML('afterend', `<p class="small answered-note" data-correct-sent="${esc(id)}"><i class="icon-circle-check" aria-hidden="true"></i> Correction sent</p>`); } },
+      build: () => ({ action: 'correct', body: { id: id.replace(/^(dec|imp):/, ''), reason, ...(level ? { impact: Number(level) } : {}), ...(files.length ? { files } : {}) } }),
+      undo: () => { putAttach(`c:${id}`, taken); taken = null; },
+      onOk: () => { taken = null; },
+      apply: () => { if (files.length) taken = takeAttach(`c:${id}`); if (form) { form.hidden = true; form.insertAdjacentHTML('afterend', `<p class="small answered-note" data-correct-sent="${esc(id)}"><i class="icon-circle-check" aria-hidden="true"></i> Correction sent</p>`); } },
       restore: () => {
         document.querySelectorAll(`[data-correct-sent="${CSS.escape(id)}"]`).forEach((el) => el.remove());
         const f = document.querySelector(`[data-correct-form="${CSS.escape(id)}"]`);

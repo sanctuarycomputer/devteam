@@ -298,10 +298,10 @@ test('the viewer: Hand over, the stepper, the cards, the picture and Show me', {
     for (const id of ['field', 'plan-annual']) {
       // no card over the stage; the element pressed is the frame's, and the page says it has the focus
       await V.p.ev('tlClose(); void 0');
-      const at = await V.p.ev(`(() => { const m = window.__own.filter((m) => m.own === 'at' && m.rects && m.rects[${J(id)}]).pop(), f = tsFrame(), r = f.getBoundingClientRect(), e = m.rects[${J(id)}]; const x = r.left + f.clientLeft + e.x + e.w / 2, y = r.top + f.clientTop + e.y + e.h / 2; return { x, y, hit: document.elementFromPoint(x, y) === f }; })()`);
+      const at = await V.p.ev(`(() => { const m = window.__own.filter((m) => m.own === 'at' && m.rects && m.rects[${J(id)}] && window.__ownFrom.get(m) === tsFrame()).pop(), f = tsFrame(), r = f.getBoundingClientRect(), e = m.rects[${J(id)}]; const x = r.left + f.clientLeft + e.x + e.w / 2, y = r.top + f.clientTop + e.y + e.h / 2; return { x, y, hit: document.elementFromPoint(x, y) === f }; })()`);
       assert.ok(at.hit, `setup: #${id} is not covered`);
       await V.p.clickAt(at.x, at.y);
-      await V.soon(`window.__own.filter((m) => m.own === 'focus').pop()?.id === ${J(id)}`, `setup: the page's #${id} has the focus`);
+      await V.soon(`window.__own.filter((m) => m.own === 'focus' && window.__ownFrom.get(m) === tsFrame()).pop()?.id === ${J(id)}`, `setup: the page's #${id} has the focus`);
       const now = await V.p.ev('TL.open');
       assert.equal(now, null, 'setup: no card open');
       await V.p.key('ArrowRight');
@@ -877,9 +877,6 @@ test('the viewer: the to-check card in a short window (kit-882)', { skip: canDri
         await V.p.ev(`(() => {
           avStep.unseen = () => ${corner}; avStep.off = ${corner ? '{ id: TL.open, av: AV, gone: true }' : 'null'};
           tlDraw();
-          const d = document.querySelector('#tl-c-ctx details'); if (d) d.open = ${!!o.ctx};
-          document.getElementById('zz-ctx')?.remove();
-          if (d && ${!!o.ctx}) d.insertAdjacentHTML('beforeend', '<div id="zz-ctx" style="height:220px">long</div>');
           const i = document.querySelector('#tl-card .tl-shot img');
           if (i) i.src = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="390" height="700"><rect width="390" height="700" fill="red"/></svg>');
           return true; })()`);
@@ -913,7 +910,7 @@ test('the viewer: the to-check card in a short window (kit-882)', { skip: canDri
       bad.push(...await each(w, h, (corner, o) => `(() => {
         const card = document.getElementById('tl-card'), out = [], $ = (s) => card.querySelector(s);
         if (card.querySelectorAll('[data-ask-option]').length !== ${o.ask ? 3 : 0}) out.push('setup: the ask');
-        if (!!$('#tl-c-ctx details')?.open !== ${!!o.ctx}) out.push('setup: the context');
+        if (!!$('#tl-c-ctx .sj-card') !== true) out.push('setup: the card');
         // (a held Resolve is see-through: asked as it is once settled)
         $('[data-tl-accept]')?.classList.remove('waiting');
         for (const s of ['.tl-addr [data-tl-show]', '.tl-addr [data-tl-accept]', '#tl-c-text', '[data-tl-send]']) {

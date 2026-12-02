@@ -212,15 +212,15 @@ function boxes(X) {
       await P.soon(`!!TL.draft?.subject && !!document.getElementById('tl-c-text') && !document.getElementById('tl-card').hidden`, 'a draft about the goal');
     }, '#tl-c-text', '[data-tl-send]', true],
     ['the Overrule field', async (P) => { await P.card(`answered:${X.Q.over}`, `a-${X.Q.over}`, 'resolved'); await P.soon(`!!document.querySelector('[id="a-${X.Q.over}"] [data-overrule]')`, 'the defaulted card'); }, `[id="a-${X.Q.over}"] textarea[data-overrule="${X.Q.over}"]`, `[data-overrule-send="${X.Q.over}"]`, true],
-    ['the goal-approval notes', (P) => inbox(P, `q:${X.Q.goal}`, `q-${X.Q.goal}`), `#th-inbox [id="q-${X.Q.goal}"] textarea[data-q]`, `[data-answer="${X.Q.goal}"]`, false],
-    ["a review's notes (the card)", async (P) => { await inbox(P, `q:${X.Q.review}`, `q-${X.Q.review}`); await P.p.ev(`document.querySelector('[data-decline-form="${X.Q.review}"]').hidden && document.querySelector('[data-decline-open="${X.Q.review}"]').click()`); await P.soon(`!document.querySelector('[data-decline-form="${X.Q.review}"]').hidden`, 'the send-back form'); }, `[data-decline-form="${X.Q.review}"] textarea[data-q]`, `[data-decline="${X.Q.review}"]`, false],
-    ["a review's notes (the review page)", async (P) => { await P.go(`#review/${encodeURIComponent(X.Q.review)}`, `!!document.querySelector('[data-rv-decline-open]')`, 'the review page'); await P.soon(`(() => { const f = document.getElementById('rv-decline-form'), b = document.querySelector('[data-rv-decline-open]'); if (f?.hidden && b?.offsetParent) b.click(); return !!f && !f.hidden && !!document.getElementById('rv-decline-note').offsetParent; })()`, 'its send-back form, shown (the panel is hidden while the review loads)'); }, '#rv-decline-note', '[data-rv-decline]', false],
-    ["a lesson's note", (P) => inbox(P, `lesson:${X.K}`, `k-${X.K}`), `textarea[data-know-note="${X.K}"]`, null, false, `[data-know="${X.K}"][data-status="accepted"]`],
+    ['the goal-approval notes', (P) => inbox(P, `q:${X.Q.goal}`, `q-${X.Q.goal}`), `#th-inbox [id="q-${X.Q.goal}"] textarea[data-q]`, `[data-answer="${X.Q.goal}"]`, true],
+    ["a review's notes (the card)", async (P) => { await inbox(P, `q:${X.Q.review}`, `q-${X.Q.review}`); await P.p.ev(`document.querySelector('[data-decline-form="${X.Q.review}"]').hidden && document.querySelector('[data-decline-open="${X.Q.review}"]').click()`); await P.soon(`!document.querySelector('[data-decline-form="${X.Q.review}"]').hidden`, 'the send-back form'); }, `[data-decline-form="${X.Q.review}"] textarea[data-q]`, `[data-decline="${X.Q.review}"]`, true],
+    ["a review's notes (the review page)", async (P) => { await P.go(`#review/${encodeURIComponent(X.Q.review)}`, `!!document.querySelector('[data-rv-decline-open]')`, 'the review page'); await P.soon(`(() => { const f = document.getElementById('rv-decline-form'), b = document.querySelector('[data-rv-decline-open]'); if (f?.hidden && b?.offsetParent) b.click(); return !!f && !f.hidden && !!document.getElementById('rv-decline-note').offsetParent; })()`, 'its send-back form, shown (the panel is hidden while the review loads)'); }, '#rv-decline-note', '[data-rv-decline]', true],
+    ["a lesson's note", (P) => inbox(P, `lesson:${X.K}`, `k-${X.K}`), `textarea[data-know-note="${X.K}"]`, null, true, `[data-know="${X.K}"][data-status="accepted"]`],
     ["the impact correction's reason", async (P) => {
       await P.go(`#goal/${X.F.goal}`, `!!document.querySelector('[data-correct="imp:${X.D}"]') && !document.querySelector('#drawer-body .loading') && getComputedStyle(document.getElementById('drawer')).transform === 'none'`, "the goal's peek");
       await P.p.ev(`document.querySelector('[data-correct="imp:${X.D}"]').click()`);
       await P.soon(`!document.querySelector('[data-correct-form="imp:${X.D}"]').hidden`, 'the correction form');
-    }, `textarea[data-reason="imp:${X.D}"]`, `[data-correct-send="imp:${X.D}"]`, false],
+    }, `textarea[data-reason="imp:${X.D}"]`, `[data-correct-send="imp:${X.D}"]`, true],
     ["the secrets card's note", (P) => inbox(P, `q:${X.Q.secret}`, `q-${X.Q.secret}`), `#th-inbox [id="q-${X.Q.secret}"] textarea[data-q]`, null, false, `[data-reply="${X.Q.secret}"]`],
     ['the text secret', (P) => inbox(P, `q:${X.Q.secret}`, `q-${X.Q.secret}`), `textarea[data-secret="${X.Q.secret}:KEY"]`, null, 'secret', `[data-post-secrets="${X.Q.secret}"]`],
   ];
@@ -615,7 +615,7 @@ test('compound box grows: one line when empty, to 160 px as lines are typed, the
 
 // The regions the rest of question-threads names (design: Regions for the rest of the feature), read with the
 // kit's own parts reader, as validate reads them.
-test('compound box regions: index.html marks the parts later tickets name, kit-712 fills qt-tabs and qt-tabs-css, kit-713 qt-feed and qt-feed-css, kit-714 qt-bar, qt-bar-css and qt-stream, kit-715 qt-question, qt-question-css and qt-subject, the other qt- regions are empty, and all are inside no other region', () => {
+test('compound box regions: index.html marks the parts later tickets name, kit-712 fills qt-tabs and qt-tabs-css, kit-713 qt-feed and qt-feed-css, kit-714 qt-bar, qt-bar-css and qt-stream, kit-715 qt-question, qt-question-css and qt-subject, kit-716 qt-asks and qt-asks-css, the other qt- regions are empty, and all are inside no other region', () => {
   const src = fs.readFileSync(new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8');
   const a = src.indexOf('/* parts start */'), b = src.indexOf('/* parts end */');
   const fileParts = vm.runInContext(`${src.slice(a, b)}\n;({ fileParts })`, vm.createContext({})).fileParts;
@@ -642,13 +642,13 @@ test('compound box regions: index.html marks the parts later tickets name, kit-7
     assert.deepEqual(inside(`${q}-css`), [], `${q}-css is inside no other region`);
     // qt-tabs and qt-tabs-css: kit-712 fills its own two regions (a-20261130-152039886-supervisor); kit-714 fills qt-bar, qt-bar-css and qt-stream (m-20261201-011122700); qt-stream-css and the rest stay empty
     // kit-713 fills qt-feed and qt-feed-css (the Inbox feed)
-    // kit-715 fills qt-question and qt-question-css (a question's view and its one answer, qAnswer) and qt-subject (qSubject); qt-subject-css stays empty
-    if (!['qt-tabs', 'qt-feed', 'qt-bar', 'qt-stream', 'qt-question', 'qt-subject'].includes(q)) {
+    // kit-715 fills qt-question and qt-question-css (a question's view and its one answer, qAnswer) and qt-subject (qSubject)
+    // kit-716 fills qt-asks and qt-asks-css (a thread's questions one at a time in its pinned bottom, d-20261202-084748041)
+    if (!['qt-tabs', 'qt-feed', 'qt-bar', 'qt-stream', 'qt-question', 'qt-subject', 'qt-asks'].includes(q)) {
       assert.equal(regions.get(q)[1] - regions.get(q)[0], 1, `${q} is empty`);
       assert.equal(regions.get(`${q}-css`)[1] - regions.get(`${q}-css`)[0], 1, `${q}-css is empty`);
     }
     if (q === 'qt-stream') assert.equal(regions.get('qt-stream-css')[1] - regions.get('qt-stream-css')[0], 1, 'qt-stream-css is empty');
-    if (q === 'qt-subject') assert.equal(regions.get('qt-subject-css')[1] - regions.get('qt-subject-css')[0], 1, 'qt-subject-css is empty');
     assert.ok(regions.get(q)[0] > regions.get('threads-layer')[1], `${q} is after threads-layer's end`);
     assert.ok(regions.get(`${q}-css`)[0] > styleAt && regions.get(`${q}-css`)[1] < styleEnd, `${q}-css is in the style`);
   }
