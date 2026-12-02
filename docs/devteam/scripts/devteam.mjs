@@ -11311,6 +11311,9 @@ function askLine({ thread, about } = {}) {
   // rules (no default, below; the Inbox's floor) hold. Refused, not rewritten: another kind given on purpose
   // (a review, an owner-action with secrets) has rules of its own a silent change would drop.
   const kind = flagStr('kind') ?? (cls === 'one-way-door' ? 'one-way-door' : 'owner-decision');
+  // --step: the kind of hand act a question in no class asks about, so break glass keeps the owner's no to it
+  const step = flagStr('step') ?? undefined;
+  if (step !== undefined && (cls || !BREAK_GLASS_KINDS.includes(step))) die(`--step names the kind of hand act a question in no class asks about: one of ${BREAK_GLASS_KINDS.join(', ')}`);
   // browser-handover (kit-67): the browser held for the owner's login until they answer. Only the
   // owner's Done hands it back, so it has no default; it is one owner-action about one instance's
   // browser (browser:<instance key>, BROWSER_KEY: initialised at load, long before this runs), and
@@ -11822,7 +11825,7 @@ function askLine({ thread, about } = {}) {
   const qChange = orderAsked ? { order: orderAsked } : recurringChange ?? goalChangeFlag(cls);
   if (rungC && !from) die("no --from: where this question came from is unknown; name the owner's turn, the relayed-ask record or the record it came from (--from <id>)");
   return appendLog({
-    type: 'question', kind, class: cls ?? undefined, scope: scope ?? undefined, ticket: flagStr('ticket'), re: flagStr('re'), sensor: flagStr('sensor'), remediation: remediationPin ?? undefined, remediation_entries: remediationEntries, owner_said: ownerSaid ?? undefined, new_because: newBecause?.trim() || undefined, question: q, context: kind === 'goal-approval' ? [ownerText(flagStr('context')), forecastText(logGet(flagStr('goal')), goalForecast(logGet(flagStr('goal')))), registryAttestText(logGet(flagStr('goal')))].filter(Boolean).join('\n\n') : orderAsked ? [context, goalOrderText(orderAsked)].filter(Boolean).join('\n\n') : context,
+    type: 'question', kind, class: cls ?? undefined, step, scope: scope ?? undefined, ticket: flagStr('ticket'), re: flagStr('re'), sensor: flagStr('sensor'), remediation: remediationPin ?? undefined, remediation_entries: remediationEntries, owner_said: ownerSaid ?? undefined, new_because: newBecause?.trim() || undefined, question: q, context: kind === 'goal-approval' ? [ownerText(flagStr('context')), forecastText(logGet(flagStr('goal')), goalForecast(logGet(flagStr('goal')))), registryAttestText(logGet(flagStr('goal')))].filter(Boolean).join('\n\n') : orderAsked ? [context, goalOrderText(orderAsked)].filter(Boolean).join('\n\n') : context,
     rule_scope: flagStr('rule-scope'), goal: flagStr('goal'), change: qChange, options: flags.options === undefined ? [] : listFlag('options'), choices: goalMet ? GOAL_MET_CHOICES : cls === 'recurring-edit' ? [{ label: 'Yes' }, { label: 'No' }] : jsonFlag('choices'), met: goalMet ? { basis: goalMet.basis, reading: goalMet.reading } : undefined, links, recommendation: recommendation || undefined, confidence: flagNum('confidence'), default: def ?? undefined, no_default: noDefault,
     deadline: def ? deadlineAt ?? new Date(Date.now() + loadSettings().question_default_after_hours * 3600000).toISOString() : undefined,
     blocks, ...rating, settles: settles.length ? settles : undefined, settles_if: settles.length ? flagStr('settles-if') : undefined,
@@ -17534,7 +17537,7 @@ const citing = () => flagStr('decision') ?? undefined;
 function decideGlass(cls, scope, approved, refs) {
   if (approved || !BREAK_GLASS_CLASSES.includes(cls) || !ladder().classes[cls] || !(rungFor(cls, scope) < 3)) return null;
   const g = breakGlassFor(refs);
-  return g && !callStepNo(outageAnswers(g.outage), cls, refs) ? g : null;
+  return g && !heldBy(outageAnswers(g.outage), { steps: stepKeys(cls, refs) }, cls) ? g : null;
 }
 function cmdDecide() {
   const what = rest ? rest.join(' ') : flagStr('what');
@@ -40976,8 +40979,8 @@ async function cmdRemediate() {
     const hold = remediationHold(remediationRef(action), qrel, r.valid_minutes);
     if (hold) die(remediationHoldWords(action, qrel, hold, r.valid_minutes));
     // a remediation the owner said no to on this chain stays theirs, with no time limit
-    const remNo = outageClassNo(glass.outage, 'production-remediation', [qrel ? `${remediationRef(action)}@${qrel}` : remediationRef(action)]);
-    if (remNo) die(`the owner said no to this step (${remNo.id}, production-remediation, ${remNo.key}: "${String(remNo.answer).slice(0, 80)}"): it stays theirs until they say yes to it`);
+    const remNo = heldBy(outageAnswers(glass.outage), { steps: [qrel ? `${remediationRef(action)}@${qrel}` : remediationRef(action)] }, 'production-remediation');
+    if (remNo) die(`${stepNoWords(remNo)}: it stays theirs until they say yes to it`);
     // a decision is for the moment it was made, as an answer is
     if (Date.now() - Date.parse(d.created_at) > r.valid_minutes * 60000) die(`${d.id} was decided at ${d.created_at}, over ${r.valid_minutes} min ago (${action}'s valid_minutes): decide again`);
   } else {
@@ -41083,9 +41086,9 @@ const BREAK_GLASS_CLASSES = ['production-remediation', 'incident-fix', 'release-
 // imageTag, web:v9), and run together in one (IMAGETAG, WEBIMAGE, IMAGE2): an image, a tag, a sha,
 // a release, a version, a deploy, a commit or its hex, a branch or a ref, a container, an image
 // reference (registry/name:tag), and the commands that put code on a host (git pull, kubectl apply)
-const SHIP_WORDS = /^(images?|tags?|tagged|sha|sha256|digest|releases?|released|versions?|deploy(s|ed|ing|ment)?|redeploy(s|ed|ing)?|rollout|build|commits?|refs?|branch(es)?|hotfix(es)?|containers?|checkout|canary|canaries|staging)$/;
+const SHIP_WORDS = /^(images?|tags?|tagged|sha|sha256|digest|releases?|released|versions?|revisions?|artifacts?|deploy(s|ed|ing|ment)?|redeploy(s|ed|ing)?|rollout|build|commits?|refs?|branch(es)?|hotfix(es)?|containers?|checkout|canary|canaries|staging)$/;
 const SHIP_IN_WORD = /^(image|commit|release|version|digest)|(image|tag|sha|digest|release|version|commit|ref|branch)\d*$/i;
-const SHIP_COMMANDS = /\bgit\s+(pull|checkout|switch|fetch|reset|merge|rebase|cherry-pick)\b|\bkubectl\s+(apply|replace|patch|set\s+image|rollout)\b|\bhelm\s+(upgrade|install|rollback)\b|\bdocker\s+(pull|run|compose\s+up)\b|\b(rsync|scp)\b|\bcherry-?pick\w*/i;
+const SHIP_COMMANDS = /\bgit\s+(pull|checkout|switch|fetch|reset|merge|rebase|cherry-pick)\b|\bkubectl\s+(apply|replace|patch|set\s+image|rollout)\b|\bhelm\s+(upgrade|install|rollback)\b|\bdocker\s+(pull|run|compose\s+up)\b|\b(rsync|scp)\b|\bcherry-?pick\w*|\b(npm|pnpm|yarn|pip3?|gem|bundle|composer|cargo|go)\s+(install|add|update|upgrade|get)\b|\bapt(-get)?\s+(install|upgrade)\b|\b[\w./-]+\.(js|mjs|cjs|ts|tsx|jsx|rb|py|go|php|java|kt|rs|ex|exs|jar|war|whl)\b/i;
 function shipWord(what) {
   const text = String(what ?? '');
   const ref = /\b[\w.-]+(\/[\w.-]+)+:[\w.-]+\b|\b(?=[0-9a-f]*[a-f])(?=[0-9a-f]*[0-9])[0-9a-f]{7,40}\b|@sha256:/i.exec(text) ?? SHIP_COMMANDS.exec(text);
@@ -41103,7 +41106,7 @@ const BREAK_GLASS_KINDS = ['restart', 'scale', 'rollback', 'health-check', 'conf
 // What a hand action's own words show it writes to a database, whatever --kind it was given: SQL
 // that writes, a migration or data task run, a restore. It then names its backup as a db-write does.
 // A pattern can miss a write: the kind and the words stay the supervisor's, and the report shows both.
-const BREAK_GLASS_DB_WRITE = /\b(insert\s+into|update\s+\S+\s+set|delete\s+from|drop\s+(table|database|schema|index|column)|truncate|alter\s+table|(ran|run|running|apply|applied)\s+(the\s+)?migrations?|db:(migrate|rollback|seed|reset|drop|setup|schema:load)|prisma\s+migrate|alembic\s+(upgrade|downgrade)|pg_restore|restor\w*\s+(the\s+)?(database|db|dump|snapshot|backup)|rake\s+\S+|rails\s+(runner|console)|manage\.py\s+(migrate|loaddata|flush|shell)|knex\s+migrate|sequelize\s+db:\S+|backfill\w*|data[\s:-]?fix\w*|copy\s+\S+\s+from|redis-cli\s+(del|set|flushall|flushdb)|psql\b.*\b(insert|update|delete|drop|truncate|alter)\b)/i;
+const BREAK_GLASS_DB_WRITE = /\b(insert\s+into|update\s+\S+\s+set|delete\s+from|drop\s+(table|database|schema|index|column)|truncate|alter\s+table|(ran|run|running|apply|applied)\s+(the\s+)?migrations?|db:(migrate|rollback|seed|reset|drop|setup|schema:load)|prisma\s+migrate|alembic\s+(upgrade|downgrade)|pg_restore|restor\w*\s+(the\s+)?(database|db|dump|snapshot|backup)|rake\s+\S+|rails\s+(runner|console)|manage\.py\s+(migrate|loaddata|flush|shell)|knex\s+migrate|sequelize\s+db:\S+|backfill\w*|data[\s:-]?fix\w*|copy\s+\S+\s+from|redis-cli\s+(del|set|flushall|flushdb)|psql\b.*\b(insert|update|delete|drop|truncate|alter)\b|psql\b[^|;]*\s-f\b|\\(i|ir|gexec)\b)/i;
 // An outage break glass can be declared on, as the kit sees it now: an incident (p-…) or an http
 // sensor's down observation (o-…; sensor:<name> names its current one). open: break glass may hold;
 // closed: over (resolved, or its fix deployed and verifying), so its report is owed. An incident
@@ -41250,47 +41253,58 @@ function outageAnswers(o, now = Date.now()) {
   const general = (q) => q.class === 'break-glass' && !named(q).some(isOutageLine);
   return readLog().lines.filter((l) => l.type === 'question' && l.op === 'set' && typeof l.answer === 'string' && writerClass(l.by) === 'owner' && String(l.at) <= new Date(now + 60000).toISOString())
     .map((l) => ({ l, q: logGet(l.id) })).filter(({ l, q }) => q && ((String(l.at) >= since && about(q, l.at)) || general(q)))
-    .map(({ l, q }) => ({ id: q.id, at: l.at, cls: q.class, answer: l.answer, yes: answerIsRun(q, l.answer), general: general(q), keys: questionSteps(q) }))
+    .map(({ l, q }) => ({ id: q.id, at: l.at, cls: q.class ?? null, answer: l.answer, yes: answerIsRun(q, l.answer), general: general(q), keys: questionSteps(q) }))
     .sort((a, b) => String(a.at).localeCompare(String(b.at)));
 }
 // The owner's no that stands, of these answers: their latest no with no yes to breaking glass
 // itself after it. A yes to one step (fixing it, releasing the fix) is a yes to that step, not to
 // break glass again: after a no, break glass needs the owner's yes to break glass. Their yes to
-// breaking glass naming no outage lifts only a no naming none: a no about this chain is lifted by
-// their yes to breaking glass on it, never by a general yes (each no is lifted where it was given).
-const activeNo = (ans) => ans.filter((n) => !n.yes && !ans.some((a) => a.cls === 'break-glass' && a.yes && String(a.at) > String(n.at) && (!a.general || n.general))).pop() ?? null;
+// breaking glass naming no outage lifts only a no naming none, and a no naming none is lifted only by
+// it: a no about this chain is lifted by their yes to breaking glass on it (each no is lifted where
+// it was given).
+const activeNo = (ans) => ans.filter((n) => !n.yes && !ans.some((a) => a.cls === 'break-glass' && a.yes && String(a.at) > String(n.at) && a.general === n.general)).pop() ?? null;
 const outageNo = (o) => activeNo(outageAnswers(o));
-// The steps a question asks about, so the owner's no to one is held for that step: a remediation
-// (with the release it names), else the tickets and releases it names. A question naming no step
-// is about every step of its class (q:<id>): a no to it holds them all until their yes to it.
+// The step a question asks about, so the owner's no to it is kept as theirs: a listed remediation
+// (with the release it names), the kind of hand act a question in no class names (ask --step), or
+// else what it names, in its class (the tickets, releases and other ids, its outage aside).
 const stepKeys = (cls, refs) => {
+  if (cls !== 'production-remediation') return [];
   const rs = (refs ?? []).filter(Boolean).map(String);
-  if (cls !== 'production-remediation') return rs.filter((r) => !r.startsWith('remediation:') && !isOutageLine(r));
   const rel = rs.find((r) => r.startsWith('release:'));
   return rs.filter((r) => r.startsWith('remediation:')).map((r) => (rel ? `${r}@${rel}` : r));
 };
-const questionSteps = (q) => { const k = stepKeys(q.class, [...(q.blocks ?? []), ...(q.approves ?? []), ...(q.refs ?? []), q.ticket]); return k.length ? k : ['*']; };
-// a no's step covers a step asked for: the same remediation (a release on only one side, or the
-// same on both), the same ticket or release, or any step when the no named none
+const questionSteps = (q) => {
+  if (q.step) return [`hand:${q.step}`];
+  const names = [...(q.blocks ?? []), ...(q.approves ?? []), ...(q.refs ?? []), q.ticket].filter(Boolean).map(String);
+  const k = stepKeys(q.class, names);
+  return k.length ? k : [`${q.class ?? 'no class'}|${[...new Set(names.filter((x) => !isOutageLine(x)))].sort().join(',')}`];
+};
+// a remediation's no covers a remediation asked for: the same one, a release on only one side or the same on both
 const stepCovers = (key, step) => {
-  if (key === '*') return true;
   const [k, kr] = key.split('@'), [st, sr] = String(step).split('@');
   return k === st && (!kr || !sr || kr === sr);
 };
-// The owner's nos that stand on one class's steps in the chain, each step's latest answer a no: a
-// step they said no to stays theirs, under break glass or not, with no time limit, until they say
-// yes to that same step. A yes to another step, or to breaking glass, never lifts it. With steps,
-// the first no covering one of them; without (a hand act, whose step can't be told), any.
-const standingStepNo = (ans, cls, steps = null) => {
+// The owner's nos that stand on the chain: every question of theirs about it in any class but
+// break-glass (whose no ends break glass: activeNo), each step's latest answer a no. A step they said
+// no to stays theirs, under break glass or not, with no time limit, until their later yes to that
+// same step: a yes to another step, or to breaking glass, never lifts it.
+const standingNos = (ans) => {
   const last = new Map();
-  for (const a of ans.filter((x) => x.cls === cls)) for (const k of a.keys) last.set(k, a);
-  const nos = [...last].filter(([, a]) => !a.yes).map(([key, a]) => ({ ...a, key }));
-  return nos.find((n) => !steps?.length || steps.some((st) => stepCovers(n.key, st))) ?? null;
+  for (const a of ans.filter((x) => x.cls !== 'break-glass')) for (const k of a.keys) last.set(k, a);
+  return [...last].filter(([, a]) => !a.yes).map(([key, a]) => ({ ...a, key }));
 };
-const outageClassNo = (o, cls, steps = null) => standingStepNo(outageAnswers(o), cls, steps);
-// the owner's no that holds a call of one class naming these refs: a no to its step, and, for a
-// release, a no to the fix it ships (releasing the fix is the fix: decide, merge, tag and act alike)
-const callStepNo = (ans, cls, refs) => standingStepNo(ans, cls, stepKeys(cls, refs)) ?? (cls === 'release-production' ? standingStepNo(ans, 'incident-fix', stepKeys('incident-fix', refs)) : null);
+// What a standing no holds: a no to a hand kind, hand acts of that kind; a no to a listed remediation,
+// that remediation (remediate, its decision) and every hand act, whose step can't be told from its
+// words (the fix's own deploy aside); any other no (the fix, a release, a deploy, a question in no
+// class naming no step, any class), everything on the chain: every hand act and every decision
+// under break glass, until their yes to it. act: { hand: kind, fixOnly } or { steps: remediations }.
+const noHolds = (key, act) => (key.startsWith('hand:') ? act.hand === key.slice('hand:'.length)
+  : key.startsWith('remediation:') ? (!!act.hand && !act.fixOnly) || (act.steps ?? []).some((st) => stepCovers(key, st))
+  : true);
+// (named: one in the call's own class, else their latest)
+const heldBy = (ans, act, cls = null) => { const nos = standingNos(ans).filter((n) => noHolds(n.key, act)).sort((a, b) => String(b.at).localeCompare(String(a.at))); return nos.find((n) => cls && n.cls === cls) ?? nos[0] ?? null; };
+const stepShown = (n) => (/^(hand|remediation):/.test(n.key) ? `, ${n.key}` : '');
+const stepNoWords = (n) => `the owner said no to this step (${n.id}, ${n.cls ?? 'no class'}${stepShown(n)}: "${String(n.answer).replace(/\s+/g, ' ').slice(0, 80)}")`;
 const outageNoWords = (o, no) => `the owner said no on ${o.id} (${no.id}, ${no.cls ?? 'no class'}: "${String(no.answer).replace(/\s+/g, ' ').slice(0, 80)}"): no break glass on it until they say yes to breaking glass`;
 // the owner's yes to breaking glass on the chain, as their answers stood before a moment: the latest answer to a break-glass question about it
 const glassYesAt = (ans, qid) => { const a = ans.filter((x) => x.id === qid).pop(); return a && a.cls === 'break-glass' && a.yes ? a.at : null; };
@@ -41397,8 +41411,8 @@ function breakGlassGap(d) {
   if (!(d.created_at >= g.created_at && d.created_at < g.until)) return `${d.id} wasn't made while ${g.id} was in force (${g.created_at} to ${g.until})`;
   // a step the owner said no to stays theirs: their no to this step standing when it was made
   const o = outageOf(g.refs[0]);
-  const cno = o ? callStepNo(outageAnswers(o, Date.parse(d.created_at)).filter((x) => String(x.at) <= String(d.created_at)), d.class, d.refs) : null;
-  if (cno) return `the owner had said no to this step (${cno.id}, ${cno.cls}: "${String(cno.answer).slice(0, 80)}")`;
+  const cno = o ? heldBy(outageAnswers(o, Date.parse(d.created_at)).filter((x) => String(x.at) <= String(d.created_at)), { steps: stepKeys(d.class, d.refs) }, d.class) : null;
+  if (cno) return stepNoWords(cno).replace('the owner said', 'the owner had said');
   const tie = breakGlassTie(d.class, d.refs, g, d.id);
   return tie ? `under ${g.id}, ${tie}` : null;
 }
@@ -41537,13 +41551,13 @@ function cmdBreakGlassAct(what) {
   // stands, every hand act (but the fix's own deploy, read below as its release) may be that step
   // done another way, since a hand act's step can't be told from its words
   const fixOnly = kind === 'deploy' && asList(flags.refs).length > 0 && asList(flags.refs).every((r) => !String(r).startsWith('release:'));
-  const remNo = fixOnly ? null : outageClassNo(g.outage, 'production-remediation');
-  if (remNo) die(`the owner said no to this step (${remNo.id}, production-remediation, ${remNo.key}: "${String(remNo.answer).slice(0, 80)}"): a hand ${kind} may be that step; it stays theirs until they say yes to it. Ask them (ask --class production-remediation --blocks ${g.outage.id} …)`);
+  const handNo = heldBy(outageAnswers(g.outage), { hand: kind, fixOnly });
+  if (handNo) die(`${stepNoWords(handNo)}: a hand ${kind} ${handNo.key === `hand:${kind}` ? 'is' : 'may be'} that step; it stays theirs until they say yes to it. Ask them (ask --blocks ${g.outage.id} …; a hand act in no class, --step ${kind})`);
   // the owner's no to a remediation naming no outage holds it (remediate refuses it for its
   // valid_minutes): while one stands, nothing goes on by hand either
   const held = remediationHoldAny();
   if (held) die(`${remediationHoldWords(held.name, held.rel, held.hold, held.m)}. Under break glass no hand act goes on while it stands`);
-  if (ships) die(`--kind ${kind} whose words ship code ("${ships}") is a hand deploy: log it --kind deploy, naming what it ships (--refs, --to), or say it without them`);
+  if (ships) die(`--kind ${kind} whose words ship code ("${ships}") is a hand deploy: log it --kind deploy, naming what it ships (--refs, --to)`);
   // a hand deploy redeploys what production already ran (a release a sensor saw deployed) or ships
   // the outage's own fix ticket as merged (its reviews and gates): never anything else, which goes
   // through merge and its decision. Across a migration it names its backup first, as a rollback does.
@@ -41562,10 +41576,6 @@ function cmdBreakGlassAct(what) {
     }
     // the fix ships as a tag release does: the commit named, read from the one production runs
     const fixRefs = refs.filter((r) => fixes.has(r));
-    // a step the owner said no to stays theirs: releasing the fix, or the fix itself
-    // (the fix keyed by its ticket; a release's no, its step not told from the fix's, holds any)
-    const stepNo = fixRefs.length ? outageClassNo(g.outage, 'release-production') ?? outageClassNo(g.outage, 'incident-fix', fixRefs) : null;
-    if (stepNo) die(`the owner said no to this step (${stepNo.id}, ${stepNo.cls}: "${String(stepNo.answer).slice(0, 80)}"): a hand deploy of ${fixRefs.join(', ')} is that step; ask them`);
     if (fixRefs.length) {
       const r = shipRange(fixRefs, `a hand deploy of ${fixRefs.join(', ')}`);
       if (r.migs.length) deployWhy = `a hand deploy of ${r.to.slice(0, 12)} (${fixRefs.join(', ')}), whose range runs ${plural(r.migs.length, 'migration')} (${r.migs.slice(0, 2).join(', ')})`;
@@ -47160,7 +47170,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   browser-guard [--port n]        the browser's egress guard on its own (browser serve starts it; for tests): a loopback forward proxy that refuses this machine's network; prints {"browser":1,"port":n}
   ${BROWSER_USAGE}   supervisor: the supervisor's own Chrome (Node 22+), in a tmux window beside yours, with one private profile per project under ~/.devteam/browser/; profiles lists them as JSON, and forget removes one (every site in it signed out); a password or one-time code goes in on stdin, never as an argument (other local users can read a command line): browser type <ref> --stdin
   preview start <name>            run a kit-started preview again, on its name and port
-  ask --question q [--kind k] [--class c] [--reasons r…] [--recommendation r] [--confidence 0-1] [--default d [--deadline 15m|2h|<time> (incident-fix)] | --no-default "<why silence can't be a yes>"] [--owner-said "<the owner's words, verbatim>"] [--choices '[{"label","detail","effect"}…]' | --options "a" "b"… (each choice its own value, or one JSON array)] [--rule-scope s] [--goal g-… (goal-approval, goal-met: the kit writes a goal-met question)] [--links '[{"title","path","ref"}|{"title","url"}|{"title","link"}…]' (link: a registry id)] [--blocks ids] [--evidence ids] [--ticket id] [--re m-…] [--note path] [--secrets '[{"name","kind":"string|file","sink"[,"from":"repo:<id>:rails-credentials|sops:…"]}…]' (owner-action; from: the owner grants a copy of a text value from another repo's store, quoted in it; secret sinks)]
+  ask --question q [--kind k] [--class c] [--reasons r…] [--recommendation r] [--confidence 0-1] [--default d [--deadline 15m|2h|<time> (incident-fix)] | --no-default "<why silence can't be a yes>"] [--owner-said "<the owner's words, verbatim>"] [--choices '[{"label","detail","effect"}…]' | --options "a" "b"… (each choice its own value, or one JSON array)] [--rule-scope s] [--goal g-… (goal-approval, goal-met: the kit writes a goal-met question)] [--links '[{"title","path","ref"}|{"title","url"}|{"title","link"}…]' (link: a registry id)] [--blocks ids] [--step <hand kind> (no class: the hand act asked about, kept under break glass)] [--evidence ids] [--ticket id] [--re m-…] [--note path] [--secrets '[{"name","kind":"string|file","sink"[,"from":"repo:<id>:rails-credentials|sops:…"]}…]' (owner-action; from: the owner grants a copy of a text value from another repo's store, quoted in it; secret sinks)]
   secret post <qid> [--file NAME=path] [--json] [--from-sources [--grant <digest>]]   owner: post a question's secrets straight to their sinks; never logged (secret sinks lists them; --from-sources copies those named from another repo's store, after a typed yes or with the dashboard's --grant)
   ask --kind review --page <repo path> --ref <branch|sha> [--data <repo path>] [--result-schema <repo path>] [--allow-partial] --question q [--context c] [--class c] [--reasons r…] [--ticket id] [--blocks ids] [--re m-…]
                                   supervisor: an agent-drawn page for rows the owner decides; pins page, data and result schema to a commit and their sha256s
@@ -47233,7 +47243,7 @@ const HELP_LOG = `The log
   sensor show <fingerprint> | sensor discover [--record] [--json] | sensor stream <name> (wait runs it) | sensor scrub < text   a cached event (untrusted), what production is and can be seen, a stream's collector, the scrubber
   sensor triage [--all] [--peek] [--json] | sensor ignore|unignore <fingerprint> --reason r [--owner] | sensor incident <fingerprint…> --title t | sensor incident <p-id> --add <fingerprint…>   what changed since the last triage, ignores, incidents (supervisor)
   sensor break-glass [<p-id|o-id|sensor:name> --because "…" [--approved qid]] [--json] | sensor break-glass --report <outage>   declare break glass for ${BREAK_GLASS_HOURS} h on an outage the sensors show now (an http sensor down, or a severity-4 incident whose fatal error they keep seeing; supervisor), list declarations, or print an outage's report so far
-  act --break-glass <p-id|o-id|sensor:name> --kind restart|scale|rollback|health-check|config|env|deploy|db-write|other [--backup <where> --restore "<how>" [--checked "<listing>"] | --no-backup "<why>"] [--refs ids] [--irreversible] -- "<what>"   an outage action the kit doesn't run, under break glass; a db-write, a rollback, an other, one whose words write to a database, or --irreversible names its backup, so log it before doing it (one done already without one: --no-backup "<why>", which alerts the owner); a deploy names only release:<r> production ran, or the fix ticket merge landed (with --to <commit>, checked as a tag release is), in --refs, and a backup across a migration; a read is no act under it (log it as an observation or note); after the owner's no to any question about the outage's chain, and while their no to a listed remediation naming no outage holds it, nothing goes on; a step the owner said no to on the chain stays theirs, by remediate and decide, until their yes to that same step, and no hand act goes on while a no to any remediation of the chain stands
+  act --break-glass <p-id|o-id|sensor:name> --kind restart|scale|rollback|health-check|config|env|deploy|db-write|other [--backup <where> --restore "<how>" [--checked "<listing>"] | --no-backup "<why>"] [--refs ids] [--irreversible] -- "<what>"   an outage action the kit doesn't run, under break glass; a db-write, a rollback, an other, one whose words write to a database, or --irreversible names its backup, so log it before doing it (one done already without one: --no-backup "<why>", which alerts the owner); a deploy names only release:<r> production ran, or the fix ticket merge landed (with --to <commit>, checked as a tag release is), in --refs, and a backup across a migration; a read is no act under it (log it as an observation or note); after the owner's no to any question about the outage's chain, and while their no to a listed remediation naming no outage holds it, nothing goes on; a step the owner said no to on the chain stays theirs until their yes to that same step: a no to a hand kind (ask --step) holds that kind, a no to a listed remediation holds it and every hand act, and any other no holds every call on the chain
   remediate <action> --decision d-… [--to <release>] [--backup <where> --restore "<how>" [--checked "<listing>"]]   run a reviewed remediation from settings (production-remediation; a rollback across a production migration needs the owner's own answer, or, in an outage under break glass, its backup named first, as does a remediation of kind other)`;
 const HELP_DASHBOARD = `Dashboard and releases
   dashboard [--port p] [--host h] | dashboard-data | notes <from-tag> [<to>] [--repo <link>]
