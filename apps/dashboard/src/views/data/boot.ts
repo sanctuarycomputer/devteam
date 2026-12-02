@@ -322,6 +322,21 @@ export function bootData() {
       if (pick.value !== 'Done' && wordsState.NOT_DONE.delete(pick.dataset.pick)) oaPaint();
       return;
     }
+    const cs = ev.target.closest('[data-copy-secrets]');
+    if (cs) {
+      const id = cs.dataset.copySecrets;
+      // the digest of what this card shows: the owner's process copies only if the question still says the same
+      const grant = cs.dataset.copyGrant;
+      const label = cs.textContent;
+      cs.disabled = true; cs.textContent = 'Copying…';
+      press(`q:${id}`, {
+        build: () => ({ action: 'secret', body: { id, from_sources: true, grant } }),
+        onOk: (out: Loose) => { if (/is answered/.test(out.out || '')) markAnswered(id, 'Posted'); },
+        restore: () => { const b = document.querySelector(`[data-copy-secrets="${CSS.escape(id)}"]`); if (b) { (b as Loose).disabled = false; b.textContent = label; } },
+        errId: id,
+      });
+      return;
+    }
     const ps = ev.target.closest('[data-post-secrets]');
     if (ps) {
       const id = ps.dataset.postSecrets;
