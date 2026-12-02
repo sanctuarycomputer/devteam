@@ -245,3 +245,45 @@ test('posts carry files: the schema holds the lines to the owner and to a correc
   fs.writeFileSync(schema, now);
 });
 
+
+// --- done-when 2: the actions --------------------------------------------------------------------------------------
+test('posts carry files actions: goal-decide, knowledge, correct and review-answer (verdict and send-back) take files as answer does, and pass them on', LAPTOP, async (t) => {
+  const L = await laptop(t);
+  const K = kitOf(L);
+  const a = await K.drop('Shot 1.png');
+  const want = [a.want];
+  const ok = async (name, body, what) => { const r = await L.api(name, body); assert.equal(r.status, 200, `${what}: ${r.text}`); return r; };
+  const no = async (name, body, what) => { const before = logLineCount(L); const r = await L.api(name, body); assert.equal(r.status, 400, `${what}: ${r.text}`); assert.ok(r.json?.error, `${what}: a reason`); assert.equal(logLineCount(L), before, `${what}: nothing written`); };
+  // P1: goal-decide, with notes and with files alone (notes are optional but to refine)
+  const G1 = K.approval();
+  await ok('goal-decide', { id: G1.g, verdict: 'refine', notes: 'smaller first', files: [a.given] }, 'goal-decide refine');
+  assert.deepEqual(K.answerOf(G1.q).files, want, 'goal-decide: the answer line has the files');
+  const G2 = K.approval();
+  await ok('goal-decide', { id: G2.g, verdict: 'let-go', files: [a.given] }, 'goal-decide with files and no notes');
+  assert.deepEqual([K.answerOf(G2.q).answer, K.answerOf(G2.q).files], ['Let go', want]);
+  // P2: knowledge, with files and no note
+  const k = K.sup(['knowledge', 'add', '--kind', 'fact', '--statement', 'The build uses make', '--for-owner', '--plain', 'The project is built with one standard tool.']).match(/k-\S+/)[0];
+  await ok('knowledge', { id: k, status: 'accepted', files: [a.given] }, 'knowledge with files and no note');
+  assert.deepEqual(K.setsOf(k).pop().files, want, 'knowledge: the set line has the files');
+  // P3: correct
+  const A = K.sup(['act', '--class', 'worker-slots', '--', 'tidied the slots']).split('\n')[0];
+  await ok('correct', { id: A, reason: 'too early\nreally', files: [a.given] }, 'correct');
+  assert.deepEqual([K.setsOf(A).pop().files, K.setsOf(A).pop().corrected.reason], [want, 'too early really'], 'correct: files beside corrected');
+  // P4: review-answer's verdict, and the send-back (POST /api/answer with decline, which the review page sends)
+  const R1 = K.review('Verdict?');
+  const text = J(R1.result);
+  await ok('review-answer', { id: R1.qid, result: R1.result, sha256: crypto.createHash('sha256').update(text).digest('hex'), files: [a.given] }, 'review-answer');
+  assert.deepEqual(K.answerOf(R1.qid).files, want, 'review-answer: the answer line has the files');
+  const R2 = K.review('Send it back?');
+  await ok('answer', { id: R2.qid, answer: 'the header is wrong', decline: true, files: [a.given] }, 'the send-back');
+  assert.deepEqual([K.answerOf(R2.qid).declined, K.answerOf(R2.qid).files], [true, want], 'the send-back: the line has the files');
+  // P5: no files, or an empty list, is as before; a list of the wrong shape is no action
+  const G3 = K.approval();
+  const R3 = K.review('Another?');
+  const D3 = A;
+  for (const [name, body] of [['goal-decide', { id: G3.g, verdict: 'refine', notes: 'n' }], ['knowledge', { id: k, status: 'accepted' }], ['correct', { id: D3, reason: 'r' }], ['review-answer', { id: R3.qid, result: R3.result, sha256: crypto.createHash('sha256').update(J(R3.result)).digest('hex') }], ['answer', { id: R3.qid, answer: 'why', decline: true }]]) {
+    for (const [what, files] of [['11 files', Array.from({ length: 11 }, () => a.given)], ['not a list', a.given], ['a string', 'a.png']]) await no(name, { ...body, files }, `${name}: ${what}`);
+  }
+  await ok('goal-decide', { id: G3.g, verdict: 'refine', notes: 'n', files: [] }, 'goal-decide, files: []');
+  assert.equal(K.answerOf(G3.q).files, undefined, 'files: [] is no files');
+});
