@@ -3032,14 +3032,18 @@ test('/.devteam/lens on a preview\'s name: the gateway\'s own page, for the owne
   const S = await previewSetup('preview-lens');
   const { gw, hub, instance, req } = S;
   const seen = [];
-  const devPort = await freePort();
+  // Both preview ports are listening servers' own, from devServer: freePort's port is closed when it
+  // returns, so the OS may hand it to the next free-port ask, the gateway's terminal port among them,
+  // and previewLinks drops a preview on that port (kit-1120: "Nothing is named cool-tiger", 503).
   const dev = http.createServer((q, s) => { seen.push(`${q.method} ${q.url}`); s.end('app'); });
-  await new Promise((r) => dev.listen(devPort, '127.0.0.1', r));
+  const devPort = await devServer(dev, S);
+  const otter = http.createServer((q, s) => s.end('otter'));
+  const otterPort = await devServer(otter, S);
   // who may hold the lens: the hub, and the project host of the instance that lists that preview
   const ancestors = `${gw.publicUrl} ${S.origin('alpha')}`;
   const framed = { 'sec-fetch-dest': 'iframe', 'sec-fetch-site': 'same-site', 'sec-fetch-mode': 'navigate' };
   try {
-    hub.list = [instance('/srv/alpha', P, [previewRow('cool-tiger', devPort)]), instance('/srv/beta', P + 1, [previewRow('calm-otter', await freePort())])];
+    hub.list = [instance('/srv/alpha', P, [previewRow('cool-tiger', devPort)]), instance('/srv/beta', P + 1, [previewRow('calm-otter', otterPort)])];
     await gw.g.pollPush();
     let r = await req('cool-tiger', 'GET', '/.devteam/lens', { cookie: '', headers: NAV });
     assert.equal(r.status, 401, 'no session: the signed-out page, the same on every name');
@@ -3062,7 +3066,7 @@ test('/.devteam/lens on a preview\'s name: the gateway\'s own page, for the owne
     await req('cool-tiger', 'GET', '/.devteam/lensx');
     await req('cool-tiger', 'HEAD', '/.devteam/lens');
     assert.deepEqual(seen, ['POST /.devteam/lens', 'GET /.devteam/lens/x', 'GET /.devteam/lensx', 'HEAD /.devteam/lens']);
-  } finally { await S.close(); dev.close(); }
+  } finally { await S.close(); dev.close(); otter.close(); }
 });
 
 test('<project>.<box>: the signed-in owner\'s own visit gets the viewer at the published version; anyone else, and any doubt, the plain bytes', async () => {
