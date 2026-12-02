@@ -308,7 +308,8 @@ function ruleEntry(t) {
 // SETTINGS_DEFAULTS as `const` or `export const` literal data in exactly one scripts/**/*.mjs. One that
 // would move (it reads another module's const while it loads) goes to state instead, as the same
 // `export const`, where its `export let` would have stood (its rank: the source's order); it is no let
-// and init never assigns it. It may read only state's own consts declared above that place.
+// and init never assigns it. It may read only state's own consts declared above that place: no binding of
+// another module (a function declaration's name included), no name only init assigns.
 export const KEPT = ['SETTINGS_DEFAULTS'];
 // what the init rule declares in state after all its entries
 const APPENDED = ['ENTRY', 'init'];
@@ -365,14 +366,16 @@ function ruleInit(t) {
       const at = u.it.line - u.from;
       const own = lines[at].replace(/^export\s+/, '');
       const site = `${m.file} ${u.name}`;
-      if (u.names.length !== 1 || !/^const\s/.test(own)) { refused.push({ site, why: `${u.name} is read as literal data, as \`export const\` (kit-978), and this declaration is no const of one name` }); continue; }
+      if (u.names.length !== 1 || !/^const\s+[A-Za-z_$][\w$]*\s*=/.test(own)) { refused.push({ site, why: `${u.name} is read as literal data, as \`export const\` (kit-978), and this declaration is no const of one name` }); continue; }
       // in state at its rank: it may read state's own consts above it, never a late name or another module's binding
       const rank = [order.get(m.file), u.idx];
       const why = unitProblems({ ...u, mod: { file: STATE } }, placed, (n) => decl.get(n), new Set([...late].filter((n) => n !== u.names[0])));
-      for (const { name } of mentions(executed(u.code))) {
+      for (const { name, call } of mentions(executed(u.code))) {
         // ENTRY and init are appended after every entry of state's, so after any kept const
         if (APPENDED.includes(name)) { why.push(`reads ${name}, which state declares after it`); continue; }
         const d = decl.get(name);
+        // a reference to another module's function declaration: unitProblems lets it pass (the COMMANDS tables), literal data has none
+        if (name !== u.names[0] && !call && d?.kind === 'function' && placed.get(name) !== STATE) { why.push(`reads ${name}, a binding of ${placed.get(name)}`); continue; }
         if (name === u.names[0] || placed.get(name) !== STATE || late.has(name) || !d || d.mod.file !== STATE) continue;
         if (order.get(STATE) > rank[0] || (order.get(STATE) === rank[0] && d.idx > rank[1])) why.push(`reads ${name}, which state declares after it`);
       }

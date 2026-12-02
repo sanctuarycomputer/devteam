@@ -166,8 +166,8 @@ const STATE_FIXTURE = mod(["import { fileURLToPath } from 'node:url';"], [
 ].join('\n'));
 // (the view lists modules in key order: settingsFirst puts settings before state); other.mjs is a third module
 const initOn = async (settings, settingsFirst = false) => {
-  const s = mod(["import { ENTRY } from './state.mjs';", "import { O } from './other.mjs';", "import { UP } from './state.mjs';", "import { runDir } from './state.mjs';"], settings);
-  const other = mod([], 'export const O = 1;\n');
+  const s = mod(["import { ENTRY } from './state.mjs';", "import { O } from './other.mjs';", "import { f } from './other.mjs';", "import { UP } from './state.mjs';", "import { runDir } from './state.mjs';"], settings);
+  const other = mod([], 'export const O = 1;\nexport function f() { return 1; }\n');
   const mods = settingsFirst ? { 'settings.mjs': s, 'state.mjs': STATE_FIXTURE, 'other.mjs': other } : { 'state.mjs': STATE_FIXTURE, 'settings.mjs': s, 'other.mjs': other };
   const r = await rules.find((x) => x.name === 'init').apply(view(mods));
   return { ...r, mods };
@@ -207,6 +207,10 @@ test("L9: the init rule keeps SETTINGS_DEFAULTS that reads another module's cons
   assert.deepEqual(fn.refused.map((r) => `${r.site}: ${r.why}`), [`${LIB}/settings.mjs SETTINGS_DEFAULTS: SETTINGS_DEFAULTS is read as literal data, as \`export const\` (kit-978), and kept in state it reads init, which state declares after it`]);
   const third = await initOn('export const SETTINGS_DEFAULTS = { up: UP, o: O };\n');
   assert.deepEqual(third.refused.map((r) => `${r.site}: ${r.why}`), [`${LIB}/settings.mjs SETTINGS_DEFAULTS: SETTINGS_DEFAULTS is read as literal data, as \`export const\` (kit-978), and kept in state it reads const O, imported from ${LIB}/other.mjs`]);
+  const ref = await initOn('export const SETTINGS_DEFAULTS = { up: UP, g: f };\n');
+  assert.deepEqual(ref.refused.map((r) => `${r.site}: ${r.why}`), [`${LIB}/settings.mjs SETTINGS_DEFAULTS: SETTINGS_DEFAULTS is read as literal data, as \`export const\` (kit-978), and kept in state it reads f, a binding of ${LIB}/other.mjs`]);
+  const destructured = await initOn('export const { SETTINGS_DEFAULTS } = { SETTINGS_DEFAULTS: { up: UP } };\n');
+  assert.deepEqual(destructured.refused.map((r) => `${r.site}: ${r.why}`), [`${LIB}/settings.mjs SETTINGS_DEFAULTS: SETTINGS_DEFAULTS is read as literal data, as \`export const\` (kit-978), and this declaration is no const of one name`]);
   const two = await initOn('export const SETTINGS_DEFAULTS = { up: UP }, B = 2;\n');
   assert.deepEqual(two.refused.map((r) => `${r.site}: ${r.why}`), [`${LIB}/settings.mjs SETTINGS_DEFAULTS,B: SETTINGS_DEFAULTS,B is read as literal data, as \`export const\` (kit-978), and this declaration is no const of one name`]);
   const asLet = await initOn('export let SETTINGS_DEFAULTS = { up: UP };\n');
