@@ -1,10 +1,14 @@
 // The dashboard's pages: the router's history, and threads on pages (split from test/dashboard-pages.test.mjs, kit-226).
-import { test } from 'node:test';
+import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { until } from './lib/kit.mjs';
 import { canDrive } from './lib/chrome.mjs';
+import { warmChrome } from './lib/chrome-warm.mjs';
 import { STEADY, THREADS_TAB, PANEL_STILL, pagesFixture } from './lib/dashboard-pages-fixture.mjs';
 const SKIP = canDrive ? false : 'needs Chrome and a Node with WebSocket';
+// this file can start among a chrome shard's first (run.mjs deals by test/timings.json): Chrome's cold first
+// start on a fresh runner is paid here, not by its first test (lib/chrome-warm.mjs)
+before(async () => { if (canDrive) console.log(`# Chrome warm-up, ms per launch: ${(await warmChrome()).join(', ')}`); });
 
 // The router's history (spec §4, done-whens 1d and 2a-2e, the Edge cases): every entry stamped
 // { page, depth, openedHere }, a peek over the page it was clicked on, closing by closeTarget.

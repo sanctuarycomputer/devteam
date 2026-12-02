@@ -13,7 +13,7 @@ import { warmChrome } from './lib/chrome-warm.mjs';
 import { peekPage, frameSeed, RECORD, drawerTransform, isOpen, atRest, isClosed } from './lib/dashboard-peek-fixture.mjs';
 
 const SKIP = canDrive ? false : 'needs Chrome and a Node with WebSocket';
-// this file starts among a chrome shard's first (its weight in test/timings.json): Chrome's cold first
+// this file can start among a chrome shard's first (run.mjs deals by test/timings.json): Chrome's cold first
 // start on a fresh runner is paid here, not by its first test (lib/chrome-warm.mjs)
 before(async () => { if (canDrive) console.log(`# Chrome warm-up, ms per launch: ${(await warmChrome()).join(', ')}`); });
 const TX = (m) => { const v = /^matrix\(([^)]+)\)$/.exec(m); return v ? Number(v[1].split(',')[4]) : NaN; };
