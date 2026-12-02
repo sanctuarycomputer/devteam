@@ -2045,9 +2045,9 @@
             "x-tip": "Files you dropped with it."
           },
           "choice": {
-            "description": "On the owner's answer (answer --choice or --in-words): the label they picked, as the question's label set spells it, with their words after it in answer (\"<label> — <words>\"); null when they answered in words alone, which approve nothing until the supervisor reads them (reading). An answer line without this key is read by its leading label.",
+            "description": "On the owner's answer (answer --choice or --in-words): the label they picked, as the question's label set spells it (the recommendation among them, up to 4000 characters, when no choice is it), with their words after it in answer (\"<label> — <words>\"); null when they answered in words alone, which approve nothing until the supervisor reads them (reading). An answer line without this key is read by its leading label.",
             "type": ["string", "null"],
-            "maxLength": 300,
+            "maxLength": 4000,
             "x-tip": "The choice you picked; empty when you answered in your own words."
           },
           "reading": {

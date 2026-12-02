@@ -31657,10 +31657,11 @@ function dashboardActions() {
     answer: (b) => {
       // choice, from a card with choices (kit-313): the label picked, the words in answer optional, or
       // null for the words alone. Without the key (an older page, a goal or owner-action card) the
-      // answer is the text as typed.
+      // answer is the text as typed. A label may be as long as a recommendation (the card draws one as
+      // a choice when no choice is it): the answer command takes only one of the question's own labels.
       const picked = Object.hasOwn(b, 'choice');
       if (!ID.test(b.id ?? '')) return null;
-      if (picked && (b.decline !== undefined || (b.choice !== null && !text(b.choice, 300)))) return null;
+      if (picked && (b.decline !== undefined || (b.choice !== null && !text(b.choice)))) return null;
       const words = text(b.answer) ? b.answer.trim() : '';
       if (!words && !((typeof b.choice === 'string' || hasFiles(b)) && (b.answer === undefined || (typeof b.answer === 'string' && !b.answer.trim())))) return null;
       if (b.decline !== undefined && b.decline !== true) return null;
