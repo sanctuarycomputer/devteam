@@ -280,10 +280,24 @@ test('posts carry files actions: goal-decide, knowledge, correct and review-answ
   // P5: no files, or an empty list, is as before; a list of the wrong shape is no action
   const G3 = K.approval();
   const R3 = K.review('Another?');
-  const D3 = A;
+  // an act not yet corrected: a wrong shape is refused by the action, never by the command's own "already corrected"
+  const D3 = K.sup(['act', '--class', 'worker-slots', '--', 'tidied the slots again']).split('\n')[0];
   for (const [name, body] of [['goal-decide', { id: G3.g, verdict: 'refine', notes: 'n' }], ['knowledge', { id: k, status: 'accepted' }], ['correct', { id: D3, reason: 'r' }], ['review-answer', { id: R3.qid, result: R3.result, sha256: crypto.createHash('sha256').update(J(R3.result)).digest('hex') }], ['answer', { id: R3.qid, answer: 'why', decline: true }]]) {
     for (const [what, files] of [['11 files', Array.from({ length: 11 }, () => a.given)], ['not a list', a.given], ['a string', 'a.png']]) await no(name, { ...body, files }, `${name}: ${what}`);
   }
   await ok('goal-decide', { id: G3.g, verdict: 'refine', notes: 'n', files: [] }, 'goal-decide, files: []');
   assert.equal(K.answerOf(G3.q).files, undefined, 'files: [] is no files');
+  await ok('knowledge', { id: k, status: 'accepted', note: 'kept', files: [] }, 'knowledge, files: []');
+  assert.deepEqual([K.setsOf(k).pop().owner_note, K.setsOf(k).pop().files], ['kept', undefined], 'knowledge: files: [] is no files');
+  await ok('correct', { id: D3, reason: 'r', files: [] }, 'correct, files: []');
+  assert.deepEqual([K.setsOf(D3).pop().corrected?.reason, K.setsOf(D3).pop().files], ['r', undefined], 'correct: files: [] is no files');
+  // P6: a note or a reason that reads as a flag ("--", "--owner") is the note, and the files still go with it
+  const G4 = K.approval();
+  await ok('goal-decide', { id: G4.g, verdict: 'refine', notes: '--', files: [a.given] }, 'goal-decide, notes "--"');
+  assert.deepEqual([K.answerOf(G4.q).answer, K.answerOf(G4.q).files], ['Refine — --', want], 'goal-decide: a note of "--" keeps its files');
+  await ok('knowledge', { id: k, status: 'accepted', note: '--owner', files: [a.given] }, 'knowledge, note "--owner"');
+  assert.deepEqual([K.setsOf(k).pop().by, K.setsOf(k).pop().owner_note, K.setsOf(k).pop().files], ['owner', '--owner', want], 'knowledge: a note of "--owner" keeps its files');
+  const A4 = K.sup(['act', '--class', 'worker-slots', '--', 'tidied the slots once more']).split('\n')[0];
+  await ok('correct', { id: A4, reason: '--impact', files: [a.given] }, 'correct, reason "--impact"');
+  assert.deepEqual([K.setsOf(A4).pop().corrected.reason, K.setsOf(A4).pop().files], ['--impact', want], 'correct: a reason of "--impact" keeps its files');
 });
