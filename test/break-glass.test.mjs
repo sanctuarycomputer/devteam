@@ -127,6 +127,10 @@ console.log(JSON.stringify({ cursor: 'x' }));
       fails(['act', '--break-glass', pid, '--kind', 'restart', '--', 'restarted web'], /no break glass in force on/);
       assert.equal(run(['decide', '--class', 'production-remediation', '--refs', pid, 'remediation:restart-web', '--', 'restart web']).status, 3, 'rung 1: ask first');
       assert.doesNotMatch(alert(), /Break glass: the supervisor is fixing/);
+      // and the fatal incident the sensors don't show yet opens no outage: a question is asked as on main
+      const qfont = sup(['ask', '--question', 'Which font for the status page?', '--recommendation', 'Inter', '--choices', '[{"label":"Inter"},{"label":"Lato"}]', '--no-default', 'the owner decides', '--stake', '1', '--urgency', '2']).split('\n')[0];
+      assert.equal(get(qfont).in_scope, undefined);
+      assert.deepEqual(get(qfont).choices.map((c) => c.label), ['Inter', 'Lato']);
     });
 
     let glass;
@@ -1204,7 +1208,7 @@ console.log(JSON.stringify({ cursor: 'x' }));
       poll('flip'); poll('flip');
       const fd = lines().filter((l) => l.type === 'observation' && l.kind === 'down' && l.source === 'flip').pop().id;
       // F1: a break-glass question is never a proposal, and every kind is a plain Yes or No
-      fails(['ask', '--kind', 'proposal', '--class', 'break-glass', '--blocks', fd, '--question', 'Web is down. I propose to stay out of production and leave web to you.', '--recommendation', 'Agreed, stay out', '--stake', '1', '--urgency', '3'], /never a proposal|plain Yes or No/);
+      fails(['ask', '--kind', 'proposal', '--class', 'break-glass', '--blocks', fd, '--question', 'Web is down. I propose to stay out of production and leave web to you.', '--recommendation', 'Agreed, stay out', '--stake', '1', '--urgency', '3'], /a break-glass question is the owner's plain Yes or No \(an owner-decision\), never a proposal/);
       fails(['ask', '--kind', 'proposal', '--reasons', 'owner-only', '--question', 'I propose to stay out of production.', '--recommendation', 'Agreed, stay out', '--stake', '1', '--urgency', '3'], /plain Yes or No: --recommendation Yes or No/);
       // F2: one asked before the declaration, with options of its own, is refused too
       fails(['ask', '--blocks', fd, '--question', 'Flip is down; the host reports an incident. What should I do?', '--recommendation', 'Do nothing until the host recovers', '--options', 'Do nothing until the host recovers', 'Restart flip now', '--stake', '1', '--urgency', '3'], /the kit writes its choices/);
