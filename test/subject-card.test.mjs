@@ -130,8 +130,11 @@ async function home({ p, soon }) {
 // No type word, chevron or "About" on a card (D7; t-20261120-222426746-owner, t-20261120-222436352-owner)
 const TYPE_WORD = /\b(Goal|Ticket|Question|Thread|Pinned spot|Spot|Page|Subject)\b/;
 function bare(c, what) {
-  assert.doesNotMatch(c.text, TYPE_WORD, `${what}: no type word`);
-  assert.doesNotMatch(c.text, /\babout\b/i, `${what}: no "About"`);
+  // each line on its own: the card's text runs the title into the meta with no space between
+  for (const line of [c.title, c.meta, c.text]) {
+    assert.doesNotMatch(line ?? '', TYPE_WORD, `${what}: no type word`);
+    assert.doesNotMatch(line ?? '', /\babout\b/i, `${what}: no "About"`);
+  }
   assert.equal(c.chevron, false, `${what}: no chevron`);
 }
 
