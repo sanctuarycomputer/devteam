@@ -341,7 +341,7 @@ export const movedOff = (q?: Loose) => { const m = movedText(q); return m ? ` di
 export const sopsStore = (x?: Loose) => x.sink_type === 'sops' ? ` data-sops-store="${esc(String(x.sink).slice(5, String(x.sink).lastIndexOf(':')))}"` : '';
 
 // One click grants the copy: the owner's process reads each named source and pipes it on.
-function copyFrom(q?: Loose) {
+export function copyFrom(q?: Loose) {
   const open = (q.secrets || []).filter((x?: Loose) => x.from && !(q.secrets_posted || []).some((p?: Loose) => p.name === x.name));
   if (!open.length) return '';
   // the folder each copy reads, not only the repo's name
