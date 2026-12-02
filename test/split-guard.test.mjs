@@ -9,6 +9,7 @@
 // and the pin. Every command runs with a scratch HOME, its own ports and every other DEVTEAM_* unset. About
 // 60-90 s; CI runs it.
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -513,4 +514,75 @@ test('G16: the guard rule takes both statements out when the source\'s match the
   assert.deepEqual(bad.changed, []);
   assert.match(bad.refused[0]?.why ?? '', new RegExp(`the original changed: it is now sha256:[0-9a-f]{64}, files/cli\\.mjs was written against sha256:${GUARD_PIN}`));
   assert.equal(before[`${LIB}/base.mjs`], text, 'nothing written');
+});
+
+// ---- kit-1124: a dashboard running main's install follows main's scripts/devteam.mjs (the file that picks what
+// runs), so a revert of R's sync, pulled, restarts it into main's single file ----
+test('G17: a dashboard running main\'s install restarts when main\'s devteam.mjs changes (a pulled revert of R\'s sync: main pins layout 1 and its devteam.mjs is the single file again)', { skip, timeout: 180000 }, async (t) => {
+  const kit = path.join(PROJ, 'docs/devteam/.kit');
+  const inst = path.join(kit, '9.9.9-0123456789ab', 'node_modules', ...NAME.split('/'));
+  copyKit(inst);
+  const main = path.join(PROJ, SCRIPTS, 'devteam.mjs'), was = fs.readFileSync(main, 'utf8');
+  const pin = 'docs/devteam/package.json';
+  fs.writeFileSync(path.join(PROJ, pin), PIN);
+  git(PROJ, 'add', '--', pin);
+  git(PROJ, 'commit', '-qm', 'pin 9.9.9 (layout 2)');
+  // the dashboard is ended first, then main's files are put back
+  let p = null;
+  t.after(async () => {
+    if (p) { try { p.kill('SIGKILL'); } catch {} await sleep(200); }
+    fs.writeFileSync(main, was);
+    fs.rmSync(kit, { recursive: true, force: true });
+    git(PROJ, 'rm', '-q', '-f', '--', pin);
+    git(PROJ, 'commit', '-qam', 'unpin');
+  });
+  fs.mkdirSync(tmuxDir, { recursive: true });
+  const port = await freePort();
+  const from = dashLog().length;
+  p = spawn(process.execPath, [path.join(inst, SCRIPTS, 'cli.mjs'), 'dashboard', '--port', String(port)], { cwd: PROJ, stdio: 'ignore', env: { PATH: process.env.PATH, HOME, DEVTEAM_HUB_PORT: String(ports.hub), DEVTEAM_PORT_BASE: String(ports.base), DEVTEAM_KIT_WATCH_MS: '200', DEVTEAM_DASHBOARD_RESTART: 'exit', TMUX_TMPDIR: tmuxDir, DEVTEAM_LAUNCHED: path.join(inst, SCRIPTS, 'cli.mjs') } });
+  let gone = false;
+  p.on('exit', () => { gone = true; });
+  dashboards.add(p);
+  p.on('exit', () => dashboards.delete(p));
+  const log = () => dashLog().slice(from);
+  await until(() => / started on http/.test(log()), "the install's dashboard started", 60000);
+  await sleep(1000);
+  // the revert, pulled: main pins layout 1 and its devteam.mjs is the single file
+  fs.writeFileSync(path.join(PROJ, pin), PIN.replace('"layout": 2', '"layout": 1'));
+  fs.writeFileSync(main, '#!/usr/bin/env node\n// the single file, as a revert of R\'s sync brings it back\nconsole.log(\'devteam-SINGLE <command>\');\n');
+  git(PROJ, 'commit', '-qam', 'revert the sync: layout 1, the single file');
+  await until(() => /restarting: kit files changed \([^)]*scripts\/devteam\.mjs\)/.test(log()), "the restarting line naming main's devteam.mjs", 30000);
+  await until(() => gone, 'the dashboard exited to hand over');
+});
+
+test('G17b: kitPrint prints main\'s devteam.mjs beside an install in main\'s .kit/ only: for any other self (main\'s cli.mjs, a worktree\'s, a copy in a worktree\'s .kit/, one in a .kit-x/ beside main\'s) its print is the one before kit-1124', { skip }, async () => {
+  const { findDecl } = await import(pathToFileURL(path.join(root, 'test', 'split', 'lib', 'overlay.mjs')).href);
+  const d = findDecl(fs.readFileSync(path.join(TREE, SCRIPTS, 'lib', 'hub', 'image.mjs'), 'utf8'), 'kitPrint');
+  const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
+  const kitPrint = new Function('fs', 'path', 'kitWatched', 'sha256', 'mainRoot', `${d.text.replace(/^export /, '')}\nreturn kitPrint;`)(fs, path, (s) => [s], sha, PROJ);
+  // the print before kit-1124: self, then every .mjs under self's scripts folder (no dot folders, no node_modules)
+  const before = (self) => {
+    const out = [];
+    const walk = (dir) => { for (const e of fs.readdirSync(dir, { withFileTypes: true })) { const f = path.join(dir, e.name); if (e.isDirectory()) { if (!e.name.startsWith('.') && e.name !== 'node_modules') walk(f); } else if (e.name.endsWith('.mjs')) out.push(f); } };
+    walk(path.dirname(self));
+    return [...new Set([self, ...out.sort()])];
+  };
+  const inMain = path.join(PROJ, 'docs/devteam/.kit', '9.9.9-0123456789ab', 'node_modules', ...NAME.split('/'));
+  const inWt = path.join(WT_SAME, 'docs/devteam/.kit', '9.9.9-0123456789ab', 'node_modules', ...NAME.split('/'));
+  // a folder beside main's .kit/ whose name only starts with .kit: not inside it
+  const beside = path.join(PROJ, 'docs/devteam/.kit-x', '9.9.9-0123456789ab', 'node_modules', ...NAME.split('/'));
+  copyKit(inMain);
+  copyKit(inWt);
+  copyKit(beside);
+  try {
+    for (const self of [path.join(PROJ, SCRIPTS, 'cli.mjs'), path.join(WT_OLD, SCRIPTS, 'cli.mjs'), path.join(inWt, SCRIPTS, 'cli.mjs'), path.join(beside, SCRIPTS, 'cli.mjs')]) {
+      assert.deepEqual([...kitPrint(self).keys()], before(self), `${path.relative(tmp, self)}: the print is unchanged`);
+    }
+    const self = path.join(inMain, SCRIPTS, 'cli.mjs');
+    assert.deepEqual([...kitPrint(self).keys()], [...before(self), path.join(PROJ, SCRIPTS, 'devteam.mjs')], "main's install: main's devteam.mjs is printed too");
+  } finally {
+    fs.rmSync(path.join(PROJ, 'docs/devteam/.kit'), { recursive: true, force: true });
+    fs.rmSync(path.join(WT_SAME, 'docs/devteam/.kit'), { recursive: true, force: true });
+    fs.rmSync(path.join(PROJ, 'docs/devteam/.kit-x'), { recursive: true, force: true });
+  }
 });
