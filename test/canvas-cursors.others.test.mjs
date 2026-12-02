@@ -111,7 +111,7 @@ test("canvas A3: two pages of different sizes and zooms show each other's cursor
   await within(ctx, async () => { const v = await view(B); return Math.abs(v.tx - v0.tx - 50) < 1 && Math.abs(v.ty - v0.ty - 30) < 1; }, 'B panned by (50, 30)', async () => JSON.stringify(await view(B)));
   await cursorAt(ctx, B, 'ana', '@p-main', emptyWant, "C1.4: Ana's cursor after B's pan");
 
-  // C1.8: 60 moves in about 1 s across n-card: moves at least 60 ms apart, the last position arrives
+  // C1.8: 60 moves in about 1 s across n-card: at most one move per 67 ms, the last position arrives
   const m0 = A.rec.order();
   const box = await nodeBox(A, 'n-card');
   let last = null;
@@ -134,9 +134,18 @@ test("canvas A3: two pages of different sizes and zooms show each other's cursor
   await cursorAt(ctx, B, 'ana', 'n-card', async () => at(await nodeBox(B, 'n-card'), lf.x, lf.y), "C1.8: Ana's cursor at her last position");
   const moves = ofKind(after(A.rec.psent, m0), 'move');
   assert.ok(moves.length >= 5, `A sent moves (${moves.length})`);
+  // The page sends at most one move per 67 ms by its own clock (flushMove). Each frame's ts is the
+  // browser's CDP stamp, not that clock, and neighbouring stamps have come under 67 ms apart (kit-1120:
+  // 58.9 ms on CI). Across the run only the two ends' offsets count: n moves span at least
+  // 67 * (n - 1) ms less what the first frame's offset exceeds the last's by, allowed two windows here.
+  const span = (moves.at(-1).ts - moves[0].ts) * 1000;
+  assert.ok(span >= 67 * (moves.length - 1) - 134, `${moves.length} moves in ${span.toFixed(1)} ms: more than one per 67 ms`);
+  // The span alone passes a page that now and then sends two moves back to back (a few near-0 ms gaps
+  // fit in its slack), so each neighbouring pair is also held to half a window: far under the 67 ms the
+  // page keeps, far over a doubled send (kit-1120 final-1 F1).
   for (let i = 1; i < moves.length; i++) {
     const gap = (moves[i].ts - moves[i - 1].ts) * 1000;
-    assert.ok(gap >= 60, `moves ${i - 1} and ${i} ${gap.toFixed(1)} ms apart`);
+    assert.ok(gap >= 33, `moves ${i - 1} and ${i} ${gap.toFixed(1)} ms apart: under half a window`);
   }
 
   // C1.5: A's pointer leaves the stage: Ana's cursor is gone from B
