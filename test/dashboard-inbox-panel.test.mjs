@@ -600,6 +600,29 @@ test('the Inbox in the panel', { skip: SKIP, timeout: 600000 }, async (t) => {
     await soon(`${CARD}.hidden || TL.open === '${N}'`, 'the card');
     if (await p.ev(`!${CARD}.hidden`)) { await soon(STEADY('#tl-card [data-tl-close]'), 'the × at rest'); await p.click('#tl-card [data-tl-close]'); await soon(`${CARD}.hidden`, 'closed'); }
 
+    // a Shift+click on L1's lesson card in the Inbox tab starts a draft floating beside the panel (kit-715: a question's
+    // thread is drawn inside its view, so the floating card beside an Inbox item is a lesson's draft)
+    const L1 = fx.L1;
+    await toFilter(p, soon, 'inbox');
+    await showCard(p, soon, `lesson:${L1}`, `k-${L1}`);
+    await again(async () => {
+      if (!shifted) { await p.hold('Shift', true); shifted = true; }
+      await p.ev(`document.getElementById('k-${L1}').scrollIntoView({ block: 'center' }); void 0`);
+      await p.ev(FRAMES);
+      const cL = await p.ev(`(() => { const r = document.getElementById('k-${L1}').getBoundingClientRect(); return { x: Math.round(r.left + 40), y: Math.round(r.top + 20) }; })()`);
+      await p.move(cL.x, cL.y, 8);
+      await p.move(cL.x + 2, cL.y + 2, 8);
+      await soon("!document.getElementById('tl-cursor').hidden", "the pin over L1's card");
+      await p.clickAt(cL.x + 2, cL.y + 2, 8);
+      await p.hold('Shift', false); shifted = false;
+    }, `TL.draft?.subject?.ref === 'lesson:${L1}' && ${CARD}.parentElement?.id === 'tl' && ${SHOWN(CARD)} && ${BESIDE}`, "a draft beside L1's card");
+    // at 1440, at rest: its right edge 10px left of the panel's (spec §2.6), within 1px
+    await soon(STEADY('#tl-card'), 'the draft at rest');
+    const gap = await p.ev(`document.getElementById('threads').getBoundingClientRect().left - 10 - ${CARD}.getBoundingClientRect().right`);
+    assert.ok(Math.abs(gap) <= 1, `the card's right edge is the panel's left less 10px (off by ${gap}; the card ${JSON.stringify(await p.ev(`[${CARD}.className, ${CARD}.getBoundingClientRect().toJSON(), document.getElementById('threads').getBoundingClientRect().left, TL.draft?.px, TL.draft?.py]`))})`);
+    await soon(STEADY('#tl-card [data-tl-close]'), 'the × at rest'); await p.click('#tl-card [data-tl-close]');
+    await soon(`${CARD}.hidden && !TL.draft`, "L1's draft let go");
+
     // a cold #talk/<Q> in a new tab, /api/data held back: nothing thrown; #overview?th=inbox&t=Q, the card in view, Q's card beside it
     // (kit-715, dashboard-shell@5 (c): q1's view on its chat side, i and t, Q inside the view)
     const c = await chrome.newPage();
