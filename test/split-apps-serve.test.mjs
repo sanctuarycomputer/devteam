@@ -17,7 +17,7 @@
 // conflict involving apps-serve or apps-tests, since every other check runs that tree (kit-1074).
 // A3 reads the overrides' text, not the split, and never skips (kit-1034).
 // Ports: +30/31 the hub and base, +32 the dashboard, +33 the browser view (the source's servers first,
-// stopped before the tree's start on the same ports); +60 the browser view of the tree's devteam.mjs (M3)
+// stopped before the tree's start on the same ports); +60 the browser view started through the tree's devteam.mjs (M3)
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -33,7 +33,8 @@ import { PORTS } from './lib/ports.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const splitSrc = path.join(root, 'test', 'split');
 const tool = path.join(splitSrc, 'split.mjs');
-const AREAS = ['load-time', 'pages-docs', 'apps-serve', 'apps-tests'];
+// package-launcher: the tree's devteam.mjs is the launcher (kit-966), which M1-M3 start
+const AREAS = ['load-time', 'pages-docs', 'apps-serve', 'apps-tests', 'package-launcher'];
 const MINE = ['apps-serve', 'apps-tests'];
 const AREA_DIR = path.join(splitSrc, 'overlay', 'apps-serve');
 const HUB_PORT = PORTS + 30, PORT_BASE = PORTS + 31, DASH_PORT = PORTS + 32, VIEW_PORT = PORTS + 33;
@@ -158,16 +159,14 @@ const READS = {
   W: () => driftBy('override', 'kitWatched') || LOAD_TIME_SKIP,
   I: () => driftBy('override', 'IMAGE_RUNS') || LOAD_TIME_SKIP,
   G1: () => driftBy('patch', 'gitignore.patch'),
-  W2: () => driftBy('patch', 'devteam-mjs-kitwatched.patch'),
-  // W3 and M read the tree's devteam.mjs patch and the three overrides it copies
-  W3: () => driftBy('patch', 'devteam-mjs-servepage.patch') || READS.D(),
   G2: () => driftBy('patch', 'box-image-yml.patch'),
   G3: () => driftBy('patch', 'test-yml.patch'),
   K: () => ['dashboard.kit-watch.test.mjs.patch', 'dashboard.kit-watch-pane.test.mjs.patch'].map((p) => driftBy('patch', p, 'apps-tests')).find(Boolean) ?? false,
 };
 // D, H, B, R, N, S all read the seam's three overrides and run the tree
 for (const k of ['H', 'B', 'R', 'N', 'S']) READS[k] = READS.D;
-READS.M = READS.W3;
+// M starts the tree's devteam.mjs, the launcher (kit-966), which runs cli.mjs and the seam's three overrides
+READS.M = READS.D;
 function skipFor(id) {
   if (MANIFEST_SKIP) return MANIFEST_SKIP;
   if (!treeMade) return false; // the test fails on it, naming the shared split's error (A1 and A3 don't call this)
@@ -413,7 +412,7 @@ test("A1: HEAD's split applies exactly apps-serve's items and, among apps-tests'
   assert.deepEqual(SHARED_CONFLICTS, [], "this file's split: a conflict names apps-serve or apps-tests");
   assert.equal(a1Run.status, 0, `A1's split: ${a1Run.stderr}`);
   const j = JSON.parse(a1Run.stdout);
-  assert.deepEqual(area('apps-serve', j).applied, ['override IMAGE_RUNS', 'override kitWatched', 'override pageVersion', 'override servePage', 'override servePageAsset', 'patch box-image-yml.patch', 'patch devteam-mjs-kitwatched.patch', 'patch devteam-mjs-servepage.patch', 'patch gitignore.patch', 'patch test-yml.patch']);
+  assert.deepEqual(area('apps-serve', j).applied, ['override IMAGE_RUNS', 'override kitWatched', 'override pageVersion', 'override servePage', 'override servePageAsset', 'patch box-image-yml.patch', 'patch gitignore.patch', 'patch test-yml.patch']);
   // apps-tests is shared: later ports add their own items, so A1 asks only for kit-984's
   for (const p of ['patch dashboard.kit-watch-pane.test.mjs.patch', 'patch dashboard.kit-watch.test.mjs.patch']) assert.ok(area('apps-tests', j).applied.includes(p), `apps-tests applies ${p}: ${area('apps-tests', j).applied.join(', ')}`);
   assert.deepEqual([...area('apps-serve', j).stale, ...area('apps-tests', j).stale], []);
@@ -776,31 +775,6 @@ test("W1: kitWatched watches self and each build's route index.html that exists"
   try { assert.deepEqual(rel(treeCall('hub/image.mjs', "kitWatched('/x/cli.mjs')")), ['apps/dashboard/index.html', 'apps/dashboard/browser/index.html']); } finally { fs.renameSync(`${hub}.aside`, hub); }
 });
 
-// The tree's devteam.mjs is still the whole script until the entry cutover, and the kit-watch tests run
-// it (ruling a-20261127-064041006): its kitWatched is the override's, so the watch follows the build there too
-test("W2: the tree's devteam.mjs declares kitWatched as the override does", { skip: skipFor('W2') }, () => {
-  const decl = (t, what) => {
-    const m = /^const kitWatched = \(self\) => [^\n]*\n/m.exec(t);
-    assert.ok(m, `${what} declares kitWatched on one line`);
-    return m[0];
-  };
-  assert.equal(decl(fs.readFileSync(path.join(TREE, 'docs/devteam/scripts/devteam.mjs'), 'utf8'), "the tree's devteam.mjs"), decl(fs.readFileSync(path.join(AREA_DIR, 'overrides/kitWatched.mjs'), 'utf8'), 'the override'));
-});
-
-// The tree's devteam.mjs serves the pages as cli.mjs does (kit-1035): until the entry cutover every test
-// that starts the tree's CLI runs it, so its servePage, pageVersion and servePageAsset are the overrides'
-// text, made so by devteam-mjs-servepage.patch
-const declOf = (t, name, what) => {
-  const all = t.match(new RegExp(`^function ${name}\\(`, 'gm')) ?? [];
-  assert.equal(all.length, 1, `${what} declares ${name} once`);
-  return new RegExp(`^function ${name}\\([^\\n]*\\n[\\s\\S]*?\\n\\}\\n`, 'm').exec(t)[0];
-};
-test("W3: the tree's devteam.mjs declares servePage, pageVersion and servePageAsset as the overrides do", { skip: skipFor('W3') }, () => {
-  assert.ok(area('apps-serve').applied.includes('patch devteam-mjs-servepage.patch'), `the split applies devteam-mjs-servepage.patch (stale: ${JSON.stringify(area('apps-serve').stale)}; conflicts: ${JSON.stringify(J.overlay?.conflicts ?? [])})`);
-  const tree = fs.readFileSync(path.join(TREE, 'docs/devteam/scripts/devteam.mjs'), 'utf8');
-  for (const n of SERVE) assert.equal(declOf(tree, n, "the tree's devteam.mjs"), declOf(fs.readFileSync(path.join(AREA_DIR, 'overrides', `${n}.mjs`), 'utf8'), n, `the ${n} override`), n);
-});
-
 test('I1: a commit to the hub app or the shared code it imports is a minor for the image', { skip: skipFor('I1') }, () => {
   const A = git(TREE, 'rev-parse', 'HEAD').stdout.trim();
   for (const f of ['apps/dashboard/src/shared/probe.ts', 'apps/hub/src/x.tsx']) {
@@ -905,7 +879,7 @@ test('K1: the tree changes only the kit-watch lines the spec names, and each tes
   }
 });
 
-// ---- the tree's devteam.mjs, which every test that starts the tree's CLI runs (kit-1035) ----
+// ---- the tree's devteam.mjs, the launcher (kit-966), which every test that starts the tree's CLI runs: it runs cli.mjs (kit-1035) ----
 // its dashboard and laptop hub on the same ports as cli.mjs's, which stop first; its browser daemon's
 // view on +60 (a preview's port may not be in the instance block). This block stays last: from M1 on,
 // the dashboard and hub ports are the tree's devteam.mjs's, not cli.mjs's.
@@ -922,6 +896,7 @@ const mjsDashboard = () => (mjsUp ??= (async () => { await stopTree(); const d =
 
 test("M1: the tree's devteam.mjs dashboard serves the build's index.html at / and /index.html under D1's policy, and pageVersion reads the build", { skip: skipFor('M1') }, async () => {
   started();
+  assert.equal(treeText(MJS).split('\n')[1], '// devteam-launcher: kit-package@1', "the tree's devteam.mjs is the launcher");
   await mjsDashboard();
   for (const p of ['/', '/index.html']) {
     const r = await req(DASH_PORT, p);
