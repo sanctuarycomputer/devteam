@@ -1553,6 +1553,8 @@ a.sj-card:focus-visible { outline: 2px solid var(--blue-fg); outline-offset: 2px
 .sj-m { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* in a question's view the card is tighter, so the context still ends above the pinned answer at 900px high */
 .qv-ctx .sj-card.qv-subject { font-size: inherit; padding: 6px 10px; margin: 0 0 4px; }
+/* in a short window the card is tighter, so a thread card's controls stay inside it (360px high) */
+@media (max-height: 480px) { .sj-card { padding: 4px 8px; margin: 0 0 4px; gap: 8px; } .sj-ic { width: 26px; height: 26px; } }
 .th-row [data-sj-peek]:hover { text-decoration: underline; cursor: pointer; }
 /* qt-subject-css end */
 /* qt-stream-css start */
@@ -11895,7 +11897,8 @@ function thRow(t, nums, feed = null) {
   const kind = feed ? '<span class="k k-thread">Thread</span>' : '';
   const line = feed?.line ? `<span class="th-last${feed.ask ? ' ask' : ''}">${esc(feed.line)}</span>` : '';
   const at = feed && !st ? t.resolved_at : t.activity_at;
-  const pk = t.subject ? sjPeek(t.subject, t) : null;
+  // the feed's chips open the subject's peek; the Threads and Resolved lists' rows open the thread (task-3 F1)
+  const pk = feed && t.subject ? sjPeek(t.subject, t) : null;
   return `<li><button type="button" class="th-row${st ? ` st-${st}` : ''}${feed && !st ? ' done' : ''}${on ? ' on' : ''}"${feed ? ` data-feed="thread:${esc(t.id)}"` : ''} data-tl-open="${esc(t.id)}"${on ? ' aria-current="true"' : ''}>${mark}<span class="th-s">${n ? `<span class="pinchip">${n}</span>` : ''}${kind}<span class="th-where${feed ? ' sj-chip' : ''}"${pk ? ` data-sj-peek="${esc(pk)}"` : ''}>${esc(where)}</span></span><span class="th-tm">${esc(thAgo(at))}</span><span class="th-w">${esc(t.title)}</span>${line}</button>${toCheck}</li>`;
 }
 // The threads list, under the Inbox filter's Threads or Resolved (kit-712): what the terminal asks (#ask-threads,
@@ -12761,7 +12764,7 @@ function feedRows(f) {
   const qRows = shown.map((q) => {
     const door = q.kind === 'one-way-door' || q.class === 'one-way-door';
     const rec = choicesOf(q).find((c) => c.rec);
-    return { key: `q:${q.id}`, el: `q-${q.id}`, mark: `<span class="th-st q${door ? ' door' : ''}" role="img" aria-label="${door ? 'A one-way door' : 'A question'}"></span>`, k: door ? 'Question · one-way' : 'Question', kcls: door ? ' k-door' : '', chip: goals.get(q.goal) ?? null, chipHref: goals.has(q.goal) ? `#goal/${encodeURIComponent(q.goal)}` : null, at: feedAt(q), title: qplain(q.question, q.links), last: rec ? `Recommended: ${rec.label}` : '' };
+    return { key: `q:${q.id}`, el: `q-${q.id}`, mark: `<span class="th-st q${door ? ' door' : ''}" role="img" aria-label="${door ? 'A one-way door' : 'A question'}"></span>`, k: door ? 'Question · one-way' : 'Question', kcls: door ? ' k-door' : '', chip: goals.get(q.goal) ?? null, chipHref: !VIEWER && goals.has(q.goal) ? `#goal/${encodeURIComponent(q.goal)}` : null, at: feedAt(q), title: qplain(q.question, q.links), last: rec ? `Recommended: ${rec.label}` : '' };
   });
   if (f === 'threads') return tRows;
   if (f === 'questions') return [...qRows, ...tRows.filter((r) => r.asking)];
