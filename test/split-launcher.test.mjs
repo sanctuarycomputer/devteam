@@ -716,11 +716,12 @@ function hoEnv(extra = {}) {
 const exited = (p, ms = 30000) => new Promise((resolve) => { if (p.exitCode !== null || p.signalCode !== null) return resolve(p.exitCode); const k = setTimeout(() => { try { p.kill('SIGKILL'); } catch {} resolve(null); }, ms); p.on('exit', (c) => { clearTimeout(k); resolve(c); }); });
 const PANE = { TMUX: '/nonexistent/kit-1124,1,0', TMUX_PANE: '%42' };
 
-test('L6a: the box\'s loop around main\'s launcher: the dashboard the launcher runs exits to hand over (kitHandOver judges the launcher\'s parent)', { skip, timeout: 60000 }, async () => {
+test('L6a: the box\'s loop around main\'s launcher, as the box\'s image runs it (node docs/devteam/scripts/devteam.mjs dashboard, relative, from main): the dashboard the launcher runs exits to hand over (kitHandOver judges the launcher\'s parent)', { skip, timeout: 60000 }, async () => {
   await withHarness(() => {
     const h = hoEnv();
     const stop = path.join(h.dir, 'stop');
-    const r = spawnSync('sh', ['-c', `while [ ! -e '${stop}' ]; do '${process.execPath}' '${launcher(PROJ)}' dashboard --port 1; touch '${stop}'; done`], { cwd: PROJ, env: h.env, encoding: 'utf8', timeout: 30000 });
+    // the box's loop (cloud/Dockerfile): the launcher by its path relative to main's root, its cwd
+    const r = spawnSync('sh', ['-c', `while [ ! -e '${stop}' ]; do '${process.execPath}' ${SCRIPTS}/devteam.mjs dashboard --port 1; touch '${stop}'; done`], { cwd: PROJ, env: h.env, encoding: 'utf8', timeout: 30000 });
     assert.equal(r.status, 0, r.stderr);
     assert.deepEqual(h.said(), { argv: ['dashboard', '--port', '1'], said: { how: 'exit' } }, 'under the loop: exit, for the loop to start the launcher again');
   });
@@ -789,7 +790,8 @@ for (const s of ['SIGHUP', 'SIGTERM']) process.on(s, () => { seen.push(s); fs.ap
 fs.appendFileSync(f, 'ready ' + process.pid + '\\n');
 setInterval(() => {}, 1000);
 `);
-    const p = spawn(process.execPath, [launcher(PROJ), 'dashboard'], { cwd: PROJ, env: { ...hoEnv().env, L_SIG: got }, stdio: 'ignore' });
+    // its own process group, ended whole at the end: the kit too, even one that started late
+    const p = spawn(process.execPath, [launcher(PROJ), 'dashboard'], { cwd: PROJ, env: { ...hoEnv().env, L_SIG: got }, stdio: 'ignore', detached: true });
     const lines = () => { try { return fs.readFileSync(got, 'utf8').split('\n').filter(Boolean).map((l) => l.replace(/^ready \d+$/, 'ready')); } catch { return []; } };
     const kitPid = () => { try { return Number(/^ready (\d+)$/m.exec(fs.readFileSync(got, 'utf8'))?.[1]) || 0; } catch { return 0; } };
     try {
@@ -799,6 +801,6 @@ setInterval(() => {}, 1000);
       p.kill('SIGTERM');
       assert.equal(await exited(p), 7, 'the launcher exits with the kit\'s status');
       assert.deepEqual(lines(), ['ready', 'SIGHUP', 'SIGTERM']);
-    } finally { try { p.kill('SIGKILL'); } catch {} if (kitPid()) try { process.kill(kitPid(), 'SIGKILL'); } catch {} }
+    } finally { try { process.kill(-p.pid, 'SIGKILL'); } catch {} if (kitPid()) try { process.kill(kitPid(), 'SIGKILL'); } catch {} }
   });
 });
