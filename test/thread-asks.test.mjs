@@ -13,7 +13,7 @@ import assert from 'node:assert/strict';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { PORTS, bareProject, dashboardOnFreePort } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
-import { measure } from './lib/measure.mjs';
+import { DEFAULTS, measureInPage } from './lib/measure.mjs';
 
 // A wait on a condition in the page: an evaluation that throws is "not yet"; timed out, it says what it waited for.
 const soonIn = (p, ms = 30000) => async (expr, what) => {
@@ -87,7 +87,7 @@ function fixture(root, env) {
   const GB = draft('Owners pay alone'), TB = thread('Draft the owners goal'), QB = approval(TB, GB, 'Owners pay alone');
   const TM = thread('Settle the launch');
   const M1 = ask(TM, 'Which processor?', CH3('Stripe', 'Adyen', 'Mollie'), 'Stripe');
-  const M2 = ask(TM, 'Which currency first?', CH3('EUR', 'USD', 'GBP'), 'EUR');
+  const M2 = ask(TM, 'Which currency first?', CH3('EUR', 'USD', 'GBP'), 'EUR', ['--context', 'Most early buyers pay in euros; the other two can follow a week later.']); // its context: the measured bar holds prose (.ctx)
   const M3 = ask(TM, 'Ship on Friday?', CH3('Yes', 'No', 'Next week'), 'Yes');
   own(['answer', M1, 'Adyen']);
   own(['answer', M3, 'Next week']);
@@ -373,6 +373,24 @@ test('thread asks measure: Question 2 of 3 above two You picked cards, at three 
   const P = await open(t);
   const { p, soon, fx } = P;
   await openThread(P, fx.TM);
+  // measure.mjs skips .no-shell regions (the thread card is one) and what a scrolling or clipping container holds; as
+  // compound-box's measure does, .no-shell is judged here, and each clipping ancestor of the bar and the chat is fixed
+  // at its own width with its overflow visible for the measure, then put back. Only the failures in what this ticket
+  // draws count (the bar, its question, the chat's turns): the rest of the card is no part of it
+  const IGNORE = DEFAULTS.ignore.replace(', .no-shell', '');
+  assert.notEqual(IGNORE, DEFAULTS.ignore, '.no-shell taken out of the ignore list');
+  const OPTS = JSON.stringify({ ...DEFAULTS, view: '#no-such-view', inbox: '#no-such-inbox', ignore: IGNORE });
+  const OURS = /\b(tl-c-qa|tl-c-bar|tl-c-turns|tl-bar(?:-h)?|tl-turn|qa-[a-z]+|qv-[a-z]+|ctx|qopts|opt)\b/;
+  const expose = `(() => {
+    window.__exposed = [];
+    for (const from of ['#tl-c-bar', '#tl-c-turns']) for (let x = document.querySelector(from)?.parentElement; x && x !== document.body; x = x.parentElement) {
+      if (!/auto|scroll|hidden|clip/.test(getComputedStyle(x).overflowX) || window.__exposed.some(([y]) => y === x)) continue;
+      window.__exposed.push([x, x.style.width, x.style.overflow]);
+      x.style.width = getComputedStyle(x).width; x.style.overflow = 'visible';
+    }
+    return window.__exposed.length;
+  })()`;
+  const unexpose = '(() => { for (const [x, w, o] of window.__exposed ?? []) { x.style.width = w; x.style.overflow = o; } window.__exposed = []; })()';
   const fails = [];
   for (const dark of [false, true]) {
     await p.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: dark ? 'dark' : 'light' }] });
@@ -381,8 +399,11 @@ test('thread asks measure: Question 2 of 3 above two You picked cards, at three 
       await p.ev('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))');
       await soon(`${seen(BAR(fx.M2))} && ${PICKED}.length === 2`, `M2 in the bottom above two You picked cards at ${w}`);
       assert.equal(await p.ev(heading(fx.M2)), 'Question 2 of 3', 'M0 the heading');
-      const got = await measure(p, { view: '#no-such-view', inbox: '#no-such-inbox' });
-      for (const f of got) fails.push(`${dark ? 'dark' : 'light'} ${w}x${h}: ${f}`);
+      assert.equal(await p.ev(seen(`${BAR(fx.M2)} .ctx`)), true, 'M0 its context shown, so the prose check measures the bar');
+      await p.ev(expose);
+      const got = await p.ev(`(${measureInPage.toString()})(${OPTS})`);
+      await p.ev(unexpose);
+      for (const f of got.filter((x) => OURS.test(x))) fails.push(`${dark ? 'dark' : 'light'} ${w}x${h}: ${f}`);
     }
   }
   assert.deepEqual(fails, [], 'M1 the measure check passes');
