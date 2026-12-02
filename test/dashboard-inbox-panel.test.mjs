@@ -696,11 +696,13 @@ test('the Inbox in the panel', { skip: SKIP, timeout: 600000 }, async (t) => {
 
     // the decision card: head and its ⋯ menu (ID, asked, kind), why chips, choices with Recommended / sure / effect
     assert.equal(await has(card(q1) + ' .card-head details.menu summary'), true, "q1's ⋯ menu");
-    await p.ev(`document.querySelector(${JSON.stringify(card(q1) + ' details.menu summary')}).scrollIntoView({ block: 'center' }); void 0`);
+    await p.ev(`document.querySelector(${JSON.stringify(card(q1) + ' details.menu summary')}).scrollIntoView({ block: 'start' }); void 0`);
     await soon(STEADY(card(q1) + ' details.menu summary'), 'the menu button at rest');
     const MENU_OPEN = `!!document.querySelector(${JSON.stringify(card(q1) + ' details.menu')})?.open`;
     // a click only when it is shut: a late open is not clicked shut again
-    await again(async () => { if (!(await p.ev(MENU_OPEN))) await p.click(card(q1) + ' details.menu summary'); }, MENU_OPEN, "q1's menu open");
+    // (pressed where it is, at the panel's top: p.click centres it first, under the pinned answer)
+    const MENU_AT = `(() => { const e = document.querySelector(${JSON.stringify(card(q1) + ' details.menu summary')}); e.scrollIntoView({ block: 'start' }); const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`;
+    await again(async () => { if (!(await p.ev(MENU_OPEN))) { const m = await p.ev(MENU_AT); await p.clickAt(m.x, m.y); } }, MENU_OPEN, "q1's menu open");
     const kv = await p.ev(`[...document.querySelectorAll(${JSON.stringify(card(q1) + ' details.menu .kv > *')})].map((e) => e.textContent)`);
     assert.deepEqual(kv.filter((x, i) => i % 2 === 0), ['ID', 'Asked', 'Kind', 'Order', 'Rated'], `the menu's rows: ${JSON.stringify(kv)}`);
     assert.equal(kv[1], q1, 'the ID');
