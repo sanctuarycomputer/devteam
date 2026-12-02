@@ -18,6 +18,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -806,4 +807,103 @@ setInterval(() => {}, 1000);
       assert.deepEqual(lines(), ['ready', 'SIGHUP', 'SIGTERM']);
     } finally { try { process.kill(-p.pid, 'SIGKILL'); } catch {} if (kitPid()) try { process.kill(kitPid(), 'SIGKILL'); } catch {} }
   });
+});
+
+// ---- end to end (done-when 2): a real dashboard, main's install, started through main's launcher as a stand-in
+// tmux pane's process; main's pin moves to 1.0.1 and current switches to its install: the dashboard restarts by
+// respawning its pane, and the launcher the pane runs again starts the 1.0.1 install.
+const SRC = fs.readFileSync(path.join(root, SCRIPTS, 'devteam.mjs'), 'utf8');
+const packagePinPair = (() => { const a = SRC.indexOf('\nfunction packagePinPair('); return vm.runInContext(`${SRC.slice(a, SRC.indexOf('\n}\n', a) + 2)}\npackagePinPair`, vm.createContext({})); })();
+// an install packageStatus counts verified: its folder holds the pair main's pin would be
+function realInstall(v) {
+  const cliFile = install(PROJ, v);
+  const pair = packagePinPair({ name: NAME, version: v, integrity: integrityOf(v), resolved: `https://registry.npmjs.org/${NAME}/-/devteam-${v}.tgz`, layout: 2 });
+  for (const [f, t] of Object.entries(pair)) fs.writeFileSync(path.join(kitOf(PROJ), folderOf(v), f), t);
+  return cliFile;
+}
+const dashLog = () => { try { return fs.readFileSync(path.join(PROJ, 'docs/devteam/run/dashboard.log'), 'utf8'); } catch { return ''; } };
+const argvOf = (pid) => { try { return fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean); } catch { return null; } };
+const childrenOf = (pid) => { try { return fs.readFileSync(`/proc/${pid}/task/${pid}/children`, 'utf8').trim().split(/\s+/).filter(Boolean).map(Number); } catch { return []; } };
+
+test('L7: end to end: a dashboard started through main\'s launcher in a tmux pane restarts once current switches to main\'s new pin, into that install', { skip: skip || (process.platform !== 'linux' && 'reads /proc'), timeout: 180000 }, async (t) => {
+  const h = hoEnv(PANE);
+  const port = await new Promise((resolve, reject) => { const v = net.createServer(); v.on('error', reject); v.listen(0, '127.0.0.1', () => { const { port: p } = v.address(); v.close(() => resolve(p)); }); });
+  const base = await new Promise((resolve, reject) => { const v = net.createServer(); v.on('error', reject); v.listen(0, '127.0.0.1', () => { const { port: p } = v.address(); v.close(() => resolve(p)); }); });
+  const env = { ...h.env, DEVTEAM_PORT_BASE: String(base), DEVTEAM_KIT_WATCH_MS: '300', TMUX_TMPDIR: h.dir };
+  const pane = { argv: [process.execPath, launcher(PROJ), 'dashboard', '--port', String(port)], cwd: PROJ, env };
+  fs.writeFileSync(path.join(h.dir, 'pane.json'), JSON.stringify(pane));
+  const from = dashLog().length;
+  const log = () => dashLog().slice(from);
+  const panes = () => { try { return fs.readFileSync(path.join(h.dir, 'panes'), 'utf8').split('\n').filter(Boolean).map(Number); } catch { return []; } };
+  let first = null;
+  t.after(async () => { for (const pid of [first?.pid, ...panes()].filter(Boolean)) { try { process.kill(-pid, 'SIGKILL'); } catch {} } await sleep(300); unpin(PROJ); });
+  pin(PROJ, '1.0.0');
+  realInstall('1.0.0');
+  current(PROJ, folderOf('1.0.0'));
+  first = spawn(pane.argv[0], pane.argv.slice(1), { cwd: pane.cwd, env: pane.env, detached: true, stdio: 'ignore' });
+  fs.writeFileSync(path.join(h.dir, 'pane.pid'), String(first.pid));
+  await until(() => / started on http/.test(log()), 'the dashboard started', 90000);
+  const dash0 = childrenOf(first.pid)[0];
+  assert.equal(argvOf(dash0)?.[1], path.join(fs.realpathSync(kitOf(PROJ)), folderOf('1.0.0'), 'node_modules', ...NAME.split('/'), SCRIPTS, 'cli.mjs'), 'the pane\'s launcher runs the 1.0.0 install');
+  await sleep(1500);
+  // main moves to 1.0.1 (the watcher's own install fails: npm is not in this test), then its install lands and current switches
+  pin(PROJ, '1.0.1');
+  realInstall('1.0.1');
+  current(PROJ, folderOf('1.0.1'));
+  await until(() => /restarting: |restart it to run them/.test(log()), 'the watch acting on the switch', 60000);
+  assert.doesNotMatch(log(), /restart it to run them/, `it never says it stays; its log:\n${log().slice(-1500)}`);
+  await until(() => /restarting: [^\n]*docs\/devteam\/\.kit\/current switched to 1\.0\.1-/.test(log()), 'the restarting line naming the switch', 30000);
+  await until(() => panes().length >= 1, 'the pane was respawned', 30000);
+  const again = panes()[0];
+  await until(() => childrenOf(again).length && argvOf(childrenOf(again)[0])?.[1]?.includes(folderOf('1.0.1')), "the respawned pane's launcher runs the 1.0.1 install", 60000);
+  await until(() => (log().match(/ started on http/g) ?? []).length >= 2, 'the restarted dashboard started', 60000);
+  assert.ok(h.calls().some((c) => c[0] === 'respawn-pane' && c.includes('%42')), 'it respawned its own pane');
+});
+
+// ---- end to end (done-when 3): a revert of R's sync, pulled, under the box's loop. A real dashboard on main's
+// 1.0.0 install, started by main's launcher under `sh -c 'while …'` (no DEVTEAM_DASHBOARD_RESTART); main then
+// pins layout 1 and its devteam.mjs is the single file again (a stand-in that notes its run and stays up). The
+// dashboard sees main's devteam.mjs change (guard's kitPrint), judges the launcher under the loop (kitHandOver)
+// and exits; the loop starts main's devteam.mjs, now the single file.
+test('L8: end to end: a pulled revert of R\'s sync restarts a dashboard on main\'s install, run by main\'s launcher under the box\'s loop, into main\'s single file', { skip: skip || (process.platform !== 'linux' && 'reads /proc'), timeout: 180000 }, async (t) => {
+  const h = hoEnv();
+  const port = await new Promise((resolve, reject) => { const v = net.createServer(); v.on('error', reject); v.listen(0, '127.0.0.1', () => { const { port: p } = v.address(); v.close(() => resolve(p)); }); });
+  const base = await new Promise((resolve, reject) => { const v = net.createServer(); v.on('error', reject); v.listen(0, '127.0.0.1', () => { const { port: p } = v.address(); v.close(() => resolve(p)); }); });
+  const single = path.join(h.dir, 'single');
+  const env = { ...h.env, DEVTEAM_PORT_BASE: String(base), DEVTEAM_KIT_WATCH_MS: '300', TMUX_TMPDIR: h.dir, L_SINGLE: single };
+  const main = launcher(PROJ), was = fs.readFileSync(main);
+  const from = dashLog().length;
+  const log = () => dashLog().slice(from);
+  const stop = path.join(h.dir, 'stop');
+  let loop = null;
+  t.after(async () => {
+    fs.writeFileSync(stop, '');
+    if (loop) { try { process.kill(-loop.pid, 'SIGKILL'); } catch {} }
+    await sleep(300);
+    fs.writeFileSync(main, was);
+    if (gitq(PROJ, 'diff', '--quiet', '--', `${SCRIPTS}/devteam.mjs`).status === 1) git(PROJ, 'commit', '-qm', 'the launcher again', '--', `${SCRIPTS}/devteam.mjs`);
+    unpin(PROJ);
+  });
+  pin(PROJ, '1.0.0');
+  realInstall('1.0.0');
+  current(PROJ, folderOf('1.0.0'));
+  loop = spawn('sh', ['-c', `while [ ! -e '${stop}' ] && kill -0 ${process.pid} 2>/dev/null; do '${process.execPath}' '${main}' dashboard --port ${port}; sleep 1; done`], { cwd: PROJ, env, detached: true, stdio: 'ignore' });
+  await until(() => / started on http/.test(log()), 'the dashboard started', 90000);
+  const dash0 = childrenOf(childrenOf(loop.pid)[0])[0];
+  assert.equal(argvOf(dash0)?.[1], path.join(fs.realpathSync(kitOf(PROJ)), folderOf('1.0.0'), 'node_modules', ...NAME.split('/'), SCRIPTS, 'cli.mjs'), 'under the loop, main\'s launcher runs the 1.0.0 install');
+  await sleep(1500);
+  // the revert, pulled: main pins layout 1, and its devteam.mjs is the single file
+  pinFiles(PROJ, '1.0.0', 1);
+  fs.writeFileSync(main, `#!/usr/bin/env node
+// the single file, as a revert of R's sync brings it back: it notes its run and serves on
+import fs from 'node:fs';
+fs.appendFileSync(process.env.L_SINGLE, process.argv.slice(2).join(' ') + '\\n');
+setInterval(() => {}, 1000);
+`);
+  git(PROJ, 'add', '--', ...PAIR, `${SCRIPTS}/devteam.mjs`);
+  git(PROJ, 'commit', '-qm', 'revert the sync: layout 1, the single file');
+  await until(() => /restarting: |restart it to run them/.test(log()), 'the watch acting on the revert', 60000);
+  assert.doesNotMatch(log(), /restart it to run them/, `it never says it stays; its log:\n${log().slice(-1500)}`);
+  assert.match(log(), /restarting: kit files changed \([^)]*scripts\/devteam\.mjs\)/, 'the restart names main\'s devteam.mjs');
+  await until(() => { try { return fs.readFileSync(single, 'utf8').includes(`dashboard --port ${port}`); } catch { return false; } }, 'the loop started main\'s single file', 60000);
 });
