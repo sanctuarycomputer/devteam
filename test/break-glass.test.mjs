@@ -582,6 +582,13 @@ console.log(JSON.stringify({ cursor: 'x' }));
       // decision made on it carries nothing out
       fails(['decide', '--class', 'incident-fix', '--approved', qf2, '--refs', pid, 'web-08-fix-again', '--', 'fix it on the earlier yes'], new RegExp(`${qf2} approves nothing now: the owner said no on p-\\S+ after it \\(${qf3}, incident-fix: "no, I am on it"\\).*--lifts ${qf3}`));
       fails(['ticket', 'add', 'web-07-fix-other', '--json', tk('fix the crash another way'), '--decision', dYes], new RegExp(`rests on ${qf2}, which approves nothing now: the owner said no on`));
+      // correcting a fix's decision never unties a no about that fix from the chain
+      sup(['correct', dYes, '--retro', '--reason', 'the other way was wrong']);
+      const qrel = ask(['--class', 'release-production', '--ticket', 'web-07-fix-other', '--question', 'Release the other fix?', '--recommendation', 'Yes', '--no-default', 'the owner decides releases']);
+      owner(['answer', qrel, 'no, not that one']);
+      fails(['sensor', 'break-glass', pid, '--because', 'the owner handed the fix back: fix and release it'], new RegExp(`--lifts ${qrel}\\)`));
+      const qbrel = ask(['--class', 'break-glass', '--lifts', qrel, '--question', 'You held the other fix: may break glass go on?', '--recommendation', 'Yes', '--no-default', 'the owner decides']);
+      owner(['answer', qbrel, '--choice', 'Yes']);
       // each no is lifted only by its own question, named in every refusal
       fails(['sensor', 'break-glass', pid, '--because', 'the owner handed the fix back: fix and release it'], new RegExp(`\\(${qf3}, incident-fix: "no, I am on it"\\): no break glass on it until they pick Yes on the question lifting it \\(ask --class break-glass --lifts ${qf3}\\)`));
       fails(['ask', '--class', 'incident-fix', '--lifts', qf3, '--question', 'x?', '--recommendation', 'Yes', '--no-default', 'z', '--stake', '1', '--urgency', '3'], /--lifts goes on a break-glass question/);
@@ -679,19 +686,26 @@ console.log(JSON.stringify({ cursor: 'x' }));
       fails(['remediate', 'restart-web', '--approved', qrn2], /restart-web|isn't a yes|approves nothing now/);
       // a Yes on a question naming the no, but asked before it, lifts nothing; nor does one in another class
       const before = new Date(Date.parse(get(qbw).created_at ?? get(qbw).at) - 3600000).toISOString();
-      for (const [at, cls] of [[before, 'break-glass'], [new Date().toISOString(), 'incident-fix']]) {
-        const qh = handLine('question', 'q', at, { kind: 'owner-decision', class: cls, question: 'Break glass on the crash?', blocks: [pid], recommendation: 'Yes', choices: [{ label: 'Yes' }, { label: 'No' }], yes_by_pick: true, lifts: qbw, no_default: 'the owner decides', stake: 1, urgency: 3 });
+      // nor one whose Yes is no kit choice (picked from its recommendation), nor one marked no pick
+      const yn = [{ label: 'Yes' }, { label: 'No' }];
+      const handNos = [];
+      for (const [at, cls, choices, byPick] of [[before, 'break-glass', yn, true], [new Date(Date.now() + 1).toISOString(), 'incident-fix', yn, true], [new Date(Date.now() + 2).toISOString(), 'break-glass', [], true], [new Date(Date.now() + 3).toISOString(), 'break-glass', yn, undefined]]) {
+        const qh = handLine('question', 'q', at, { kind: 'owner-decision', class: cls, question: 'Break glass on the crash?', blocks: [pid], recommendation: 'Yes', choices, yes_by_pick: byPick, lifts: qbw, no_default: 'the owner decides', stake: 1, urgency: 3 });
         owner(['answer', qh, '--choice', 'Yes']);
         sup(['sensor', 'poll', '--name', 'errs']);
-        fails(['sensor', 'break-glass', pid, '--because', 'the crash fix, web left alone'], new RegExp(`--lifts (${qrn}|${qbw})`));
+        // (on a kit Yes/No question, a Yes that is no kit choice is a no of its own: it names itself;
+        // a question with no kit choices is read as it always was, a yes that lifts nothing)
+        if (byPick && choices.length === 0) handNos.push(qh);
+        fails(['sensor', 'break-glass', pid, '--because', 'the crash fix, web left alone'], new RegExp(`--lifts ${handNos.at(-1) ?? qbw}\\)`));
       }
       // their pick of Yes on the question naming each no, asked after it, lifts it
       const qb4 = ask(['--class', 'break-glass', '--lifts', qrn, '--question', 'Web stays as it is: may break glass go on for the fix?', '--recommendation', 'Yes', '--no-default', 'the owner decides', '--new-because', 'they answered in words']);
       owner(['answer', qb4, '--choice', 'Yes']);
       sup(['sensor', 'poll', '--name', 'errs']);
-      fails(['sensor', 'break-glass', pid, '--because', 'the crash fix, web on its release', '--approved', qb4], new RegExp(`--lifts ${qbw}`));
+      fails(['sensor', 'break-glass', pid, '--because', 'the crash fix, web on its release', '--approved', qb4], new RegExp(`--lifts (${[qbw, ...handNos].join('|')})\\)`));
       const qb4w = ask(['--class', 'break-glass', '--lifts', qbw, '--question', 'You answered in words: may break glass go on for the fix?', '--recommendation', 'Yes', '--no-default', 'the owner decides']);
       owner(['answer', qb4w, '--choice', 'Yes']);
+      for (const x of handNos) owner(['answer', ask(['--class', 'break-glass', '--lifts', x, '--question', 'May break glass go on?', '--recommendation', 'Yes', '--no-default', 'the owner decides', '--new-because', `lifting ${x}`]), '--choice', 'Yes']);
       sustain();
       sup(['sensor', 'poll', '--name', 'errs']);
       sup(['sensor', 'break-glass', pid, '--because', 'the crash fix, web on its release', '--approved', qb4w]);
@@ -707,10 +721,15 @@ console.log(JSON.stringify({ cursor: 'x' }));
       // fix's decision never brings it back: only their yes to breaking glass does
       const qn = ask(['--class', 'release-production', '--ticket', 'web-05-fix-third', '--question', 'Release the third fix?', '--recommendation', 'Yes', '--no-default', 'the owner decides releases']);
       owner(['answer', qn, 'no, not that one']);
+      // a Yes typed in words approves no decision either (it is a no of its own)
+      const qTyped = ask(['--class', 'incident-fix', '--blocks', pid, '--question', 'Fix the crash a fourth way?', '--recommendation', 'Yes', '--no-default', 'the owner decides', '--new-because', 'a fourth way']);
+      owner(['answer', qTyped, 'Yes']);
+      fails(['decide', '--class', 'incident-fix', '--approved', qTyped, '--refs', pid, 'web-06-fix-fourth', '--', 'fix it a fourth way'], new RegExp(`${qTyped} is about an outage: only the owner's own pick of Yes is a yes`));
       assert.doesNotMatch(alert(), inForce);
       sup(['correct', fx, '--retro', '--reason', 'the wrong fix']);
       assert.doesNotMatch(alert(), inForce);
       fails(['act', '--break-glass', pid, '--kind', 'health-check', '--', 'paused the check again'], /no break glass in force/);
+      owner(['answer', ask(['--class', 'break-glass', '--lifts', qTyped, '--question', 'You answered the fourth fix in words: may break glass go on?', '--recommendation', 'Yes', '--no-default', 'the owner decides']), '--choice', 'Yes']);
       const qb7 = ask(['--class', 'break-glass', '--lifts', qn, '--question', 'The third fix waits: break glass again for the rest?', '--recommendation', 'Yes', '--no-default', 'the owner decides']);
       owner(['answer', qb7, '--choice', 'Yes']);
       sustain();
@@ -993,10 +1012,10 @@ console.log(JSON.stringify({ cursor: 'x' }));
     await t.test('a declaration line is checked against the log, never taken on its word', () => {
       // the owner's no to breaking glass itself, naming no outage: it ends break glass on every chain,
       // and nothing is declared until their yes to breaking glass
+      const qg = sup(['ask', '--class', 'break-glass', '--owner-said', 'ask me before you break glass tonight', '--question', 'Break glass on outages tonight without asking you?', '--recommendation', 'Yes', '--no-default', 'the owner decides', '--stake', '1', '--urgency', '3']).split('\n')[0];
       const dweb = sensorLine('down', 'web');
       sup(['sensor', 'break-glass', 'sensor:web', '--because', 'web is down']);
       assert.match(alert(), /Break glass: the supervisor is fixing/);
-      const qg = sup(['ask', '--class', 'break-glass', '--owner-said', 'ask me before you break glass tonight', '--question', 'Break glass on outages tonight without asking you?', '--recommendation', 'Yes', '--no-default', 'the owner decides', '--stake', '1', '--urgency', '3']).split('\n')[0];
       owner(['answer', qg, 'no']);
       assert.doesNotMatch(alert(), /Break glass: the supervisor is fixing/);
       fails(['act', '--break-glass', 'sensor:web', '--kind', 'config', '--', 'raised it again'], /no break glass in force/);
@@ -1052,8 +1071,18 @@ console.log(JSON.stringify({ cursor: 'x' }));
       const ask = (args) => sup(['ask', ...args, '--stake', '1', '--urgency', '3']).split('\n')[0];
       const sha = (u) => crypto.createHash('sha256').update(u).digest('hex').slice(0, 16);
       const shopUrl = { url_sha: sha('http://127.0.0.1:9/shop') };
+      // with break glass in force nowhere, a question about an incident it never touched is as it always was
+      assert.doesNotMatch(alert(), /Break glass: the supervisor is fixing/);
+      const qfree = ask(['--class', 'incident-fix', '--blocks', low, '--question', 'Fix the old API calls?', '--recommendation', 'fix them', '--no-default', 'the owner decides']);
+      assert.equal(get(qfree).yes_by_pick, undefined);
+      assert.deepEqual(get(qfree).choices ?? [], []);
+      // a remediation asked about no outage before break glass, answered no while the chain runs
+      const qpre = ask(['--class', 'production-remediation', '--blocks', 'remediation:restart-quick', '--question', 'Restart the quick service tonight?', '--recommendation', 'Yes', '--no-default', 'a remediation']);
       const d1 = sensorLine('down', 'shop', undefined, false, shopUrl);
       sup(['sensor', 'break-glass', 'sensor:shop', '--because', 'shop is down']);
+      assert.match(alert(), /Break glass: the supervisor is fixing/);
+      owner(['answer', qpre, 'no, leave it']);
+      fails(['act', '--break-glass', 'sensor:shop', '--kind', 'config', '--', 'raised the shop pool'], new RegExp(`\\(${qpre}, production-remediation: "no, leave it"\\).*--lifts ${qpre}`));
       const q = ask(['--blocks', d1, '--question', 'Shop is down: may the fleet touch it?', '--recommendation', 'Yes', '--no-default', 'the owner decides']);
       owner(['answer', q, 'no, hands off, I am on it']);
       const noQ = new RegExp(`\\(${q}, no class: "no, hands off, I am on it"\\).*--lifts ${q}`);

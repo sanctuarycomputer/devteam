@@ -11094,7 +11094,6 @@ const OWNER_ASKED = { 'improvement-trial': 'quality.md §3, Review depth', 'goal
 // counted, or its last declaration ended by a correction. Anywhere else it is the supervisor's own
 // call at rung 3, never asked: the owner said not to be asked in an outage.
 function glassAskIsOwners(blocks) {
-  if (!blocks.some(isOutageLine)) { const g = ownerAnswerLines().filter(({ q }) => generalAsk(q)).map(({ l, q }) => ({ id: q.id, at: l.at, asked: q.created_at, cls: q.class, yes: pickedYes(q, l), general: true, lifts: q.lifts ?? null })); return !!activeNo(g); }
   return blocks.some((b) => {
     const o = isOutageLine(b) ? outageOf(b) : null;
     if (!o) return false;
@@ -11530,11 +11529,12 @@ function askLine({ thread, about } = {}) {
     if (!generalAsk(liftsQ)) for (const b of named) if (!blocks.includes(b)) blocks.push(b);
   }
   const glassNow = breakGlassActs().some((g) => breakGlassOn(g.refs[0])?.id === g.id);
-  // A question about an outage (a break-glass question; one that blocks, approves or refs an outage
-  // or a fix of one; any question asked while break glass is in force) is a plain Yes or No: the
-  // owner's pick of Yes is its only yes, never their words (pickedYes), as for recurring-edit.
+  // A question about an outage chain break glass touched (a break-glass question; one that blocks,
+  // approves or refs an outage of a chain break glass was declared on, or a fix of one; any question
+  // asked while break glass is in force) is a plain Yes or No: the owner's pick of Yes is its only
+  // yes, never their words (pickedYes), as for recurring-edit. Every other question is as it was.
   const ownChoices = ['trust', 'proposal', 'review'].includes(kind) || cls === 'recurring-edit' || cls === 'goal-met' || flags.secrets !== undefined;
-  const outageAsk = !ownChoices && (cls === 'break-glass' || [...blocks, ...asList(flags.refs), ...asList(flags.approves), flagStr('ticket')].filter(Boolean).map(String).some((x) => isOutageLine(x) || isOutageFix(x)) || glassNow);
+  const outageAsk = !ownChoices && (cls === 'break-glass' || [...blocks, ...asList(flags.refs), ...asList(flags.approves), flagStr('ticket')].filter(Boolean).map(String).some(onGlassChain) || glassNow);
   if (outageAsk) {
     if (flags.choices !== undefined || flags.options !== undefined) die('a question about an outage is a plain Yes or No: the kit writes its choices (Yes, No); leave out --choices and --options');
     if (!['yes', 'no'].includes(flagStr('recommendation')?.trim().toLowerCase())) die('a question about an outage is a plain Yes or No: --recommendation Yes (or No), asked so that Yes is doing it; only the owner\'s pick of Yes is a yes');
@@ -17433,6 +17433,7 @@ function authorise(cls, scope, approved, refs, verb) {
     if (approval.status === 'defaulted') { const why = defaultGap(approval); if (why) die(`${why}: its default approves nothing; ask again`); }
     reviewApproves(approval, `${verb} --approved`);
     { const v = laterNoVoids(approved); if (v) die(`${approved} approves nothing now: ${v}`); }
+    if (approval.status === 'answered') { const p = pickNeeded(approved, approval); if (p) die(`${verb} --approved: ${p}`); }
   }
   // approve-plan may cite the owner's answer to a one-way door asked at goal level (constitution.md §4);
   // the act checks it against the ticket's goals and its plan review, not as an approve-plan answer.
@@ -41275,8 +41276,12 @@ const outageChain = (o) => { const ids = outageChainIds(o); return breakGlassAct
 // question about no outage at all (restart web?) answered while the chain ran: production is the
 // outage's. The owner granted "don't ask me", never "go ahead over my no": any no of theirs here ends
 // break glass on the chain, and only their yes to breaking glass declares it again.
-// a fix ticket of an incident: an incident-fix decision names both
-const isOutageFix = (x) => logObjects('decision').some((d) => d.class === 'incident-fix' && (d.refs ?? []).includes(x) && (d.refs ?? []).some((r) => isIncident(logGet(r))));
+// an outage line, or a fix of one, on a chain break glass was ever declared on
+const onGlassChain = (x) => {
+  const chained = (r) => { const o = isOutageLine(r) ? outageOf(r) : null; return !!o && outageChain(o).length > 0; };
+  if (isOutageLine(x)) return chained(x);
+  return logObjects('decision').some((d) => d.class === 'incident-fix' && (d.refs ?? []).includes(x) && (d.refs ?? []).some((r) => isIncident(logGet(r)) && chained(r)));
+};
 const isOutageLine = (x) => { const y = logGet(x); return isIncident(y) || (y?.type === 'observation' && y.kind === 'down' && fromSensor(y)); };
 // A yes about an outage is the owner's own pick of Yes, never read from words: ask gives such a
 // question the choices Yes and No, and anything else (No, words of their own, the recommendation's
@@ -41315,13 +41320,13 @@ function outageAnswers(o, now = Date.now(), inherit = true) {
       const theirs = outageAnswers(ox, now, false);
       const oids = outageChainIds(ox, now);
       // (only a no naming that chain: one read from the time it ran is that chain's alone)
-      if (theirs.some((n) => !n.yes && !n.general && first && String(n.at) < first && questionNames(logGet(n.id)).some((y) => oids.has(y)))) for (const e of theirs) if (!picked.some(({ l }) => l === e.line)) picked.push({ l: e.line, q: logGet(e.id) });
+      for (const n of theirs) if (!n.yes && !n.general && first && String(n.at) < first && questionNames(logGet(n.id)).some((y) => oids.has(y)) && !picked.some(({ l }) => l === n.line)) picked.push({ l: n.line, q: logGet(n.id) });
     }
   }
   // and the question that lifts a no counted here counts with it, wherever it was asked
   const noIds = new Set(picked.map(({ q }) => q.id));
   for (const p of lines) if (p.q.lifts && noIds.has(p.q.lifts) && !picked.includes(p)) picked.push(p);
-  return picked.map(({ l, q }) => ({ id: q.id, at: l.at, asked: q.created_at, cls: q.class ?? null, answer: l.answer, yes: pickedYes(q, l), general: generalAsk(q), lifts: q.lifts ?? null, line: l }))
+  return picked.map(({ l, q }) => ({ id: q.id, at: l.at, asked: q.created_at, cls: q.class ?? null, answer: l.answer, yes: q.yes_by_pick ? pickedYes(q, l) : answerIsRun(q, l.answer), general: generalAsk(q), lifts: q.lifts ?? null, by_pick: !!q.yes_by_pick, line: l }))
     .sort((a, b) => String(a.at).localeCompare(String(b.at)));
 }
 // what a question names: the outage lines, fixes and steps it blocks, approves or refs
@@ -41341,7 +41346,7 @@ const ownerAnswerLines = (now = Date.now()) => { const to = new Date(now + 60000
 // and tag under break glass) until they pick Yes on the one question that lifts it: a break-glass
 // question naming that no (ask --class break-glass --lifts <its id>), asked after it. A general no
 // is lifted only by a general question naming it. No other yes lifts anything.
-const liftsNo = (a, n) => a.cls === 'break-glass' && a.yes && a.lifts === n.id && String(a.asked) > String(n.at) && String(a.at) > String(n.at) && a.general === n.general;
+const liftsNo = (a, n) => a.cls === 'break-glass' && a.by_pick && a.yes && a.lifts === n.id && String(a.asked) > String(n.at) && String(a.at) > String(n.at);
 const activeNo = (ans) => ans.filter((n) => !n.yes && !ans.some((a) => liftsNo(a, n))).pop() ?? null;
 const outageNo = (o) => activeNo(outageAnswers(o));
 // An owner answer about an outage chain (it names an outage, or a fix of one) is void once a later
@@ -41469,10 +41474,6 @@ function breakGlassGap(d) {
   const bad = declarationGap(g);
   if (bad) return `${g.id} doesn't check out against the log: ${bad}`;
   if (!(d.created_at >= g.created_at && d.created_at < g.until)) return `${d.id} wasn't made while ${g.id} was in force (${g.created_at} to ${g.until})`;
-  // the owner's no since the declaration, before the decision, ended it then
-  const o = outageOf(g.refs[0]);
-  const cno = o ? outageAnswers(o, Date.parse(d.created_at)).find((x) => !x.yes && String(x.at) >= String(g.created_at) && String(x.at) <= String(d.created_at)) : null;
-  if (cno) return `the owner had said no (${cno.id}, ${cno.cls ?? 'no class'}: "${String(cno.answer).replace(/\s+/g, ' ').slice(0, 80)}") after ${g.id} and before it was made`;
   const tie = breakGlassTie(d.class, d.refs, g, d.id);
   return tie ? `under ${g.id}, ${tie}` : null;
 }
@@ -47248,7 +47249,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   thread working <t-id> [--done]   (the session holding the owner's turn: the card shows it is responding until you reply)
   thread show <t-id> [--json] | thread list [--waiting [--responder] | --with <session> | --open | --all] [--json]   the thread, its subject framed as data; --waiting: open threads where the supervisor owes a reply; --waiting --responder: the owner's turns owed and routed to the responder, oldest first; --with: the artifact notes handed to that session, not yet marked
   withdraw <qid> [--reason r] | questions [--all] [--id q] [--json]   questions print in Inbox order: the most valuable first
-  ask … (about an outage: break-glass, blocking, approving or naming an outage or its fix, or any question while break glass is in force) --recommendation Yes|No, no --choices/--options   a plain Yes or No: the kit writes the choices, and only the owner's pick of Yes is a yes; any other answer, their words included, is a no
+  ask … (about an outage break glass touched: break-glass, blocking, approving or naming an outage of a chain break glass was declared on or its fix, or any question while break glass is in force) --recommendation Yes|No, no --choices/--options   a plain Yes or No: the kit writes the choices, and only the owner's pick of Yes is a yes; any other answer, their words included, is a no
   ask --class break-glass --lifts <q-id> --question q --recommendation Yes …   the one question lifting the owner's no <q-id> (on its chain; a general no, naming no outage): only their pick of Yes on it lifts that no, and nothing else lifts it
   ask … --stake 1-3 --urgency 1-3 [--settles <qid>… --settles-if "<answer>"]   rate every question: how much of what the fleet does next rides on the answer, how soon waiting costs, and the open questions one answer would settle (stake 3, same goal or feature)
   rate <qid> [--stake 1-3] [--urgency 1-3] [--settles <qid>… | --settles none] [--unsettles <qid>…] [--settles-if "<answer>"]   supervisor: rate an open question again; --settles adds to what it settles
