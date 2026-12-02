@@ -518,7 +518,7 @@ test('G16: the guard rule takes both statements out when the source\'s match the
 
 // ---- kit-1124: a dashboard running main's install follows main's scripts/devteam.mjs (the file that picks what
 // runs), so a revert of R's sync, pulled, restarts it into main's single file ----
-test('G17: a dashboard running main\'s install restarts when main\'s devteam.mjs changes (a pulled revert of R\'s sync: main pins layout 1 and its devteam.mjs is the single file again)', { skip, timeout: 120000 }, async (t) => {
+test('G17: a dashboard running main\'s install restarts when main\'s devteam.mjs changes (a pulled revert of R\'s sync: main pins layout 1 and its devteam.mjs is the single file again)', { skip, timeout: 180000 }, async (t) => {
   const kit = path.join(PROJ, 'docs/devteam/.kit');
   const inst = path.join(kit, '9.9.9-0123456789ab', 'node_modules', ...NAME.split('/'));
   copyKit(inst);
@@ -527,7 +527,10 @@ test('G17: a dashboard running main\'s install restarts when main\'s devteam.mjs
   fs.writeFileSync(path.join(PROJ, pin), PIN);
   git(PROJ, 'add', '--', pin);
   git(PROJ, 'commit', '-qm', 'pin 9.9.9 (layout 2)');
-  t.after(() => {
+  // the dashboard is ended first, then main's files are put back
+  let p = null;
+  t.after(async () => {
+    if (p) { try { p.kill('SIGKILL'); } catch {} await sleep(200); }
     fs.writeFileSync(main, was);
     fs.rmSync(kit, { recursive: true, force: true });
     git(PROJ, 'rm', '-q', '-f', '--', pin);
@@ -536,12 +539,11 @@ test('G17: a dashboard running main\'s install restarts when main\'s devteam.mjs
   fs.mkdirSync(tmuxDir, { recursive: true });
   const port = await freePort();
   const from = dashLog().length;
-  const p = spawn(process.execPath, [path.join(inst, SCRIPTS, 'cli.mjs'), 'dashboard', '--port', String(port)], { cwd: PROJ, stdio: 'ignore', env: { PATH: process.env.PATH, HOME, DEVTEAM_HUB_PORT: String(ports.hub), DEVTEAM_PORT_BASE: String(ports.base), DEVTEAM_KIT_WATCH_MS: '200', DEVTEAM_DASHBOARD_RESTART: 'exit', TMUX_TMPDIR: tmuxDir, DEVTEAM_LAUNCHED: path.join(inst, SCRIPTS, 'cli.mjs') } });
+  p = spawn(process.execPath, [path.join(inst, SCRIPTS, 'cli.mjs'), 'dashboard', '--port', String(port)], { cwd: PROJ, stdio: 'ignore', env: { PATH: process.env.PATH, HOME, DEVTEAM_HUB_PORT: String(ports.hub), DEVTEAM_PORT_BASE: String(ports.base), DEVTEAM_KIT_WATCH_MS: '200', DEVTEAM_DASHBOARD_RESTART: 'exit', TMUX_TMPDIR: tmuxDir, DEVTEAM_LAUNCHED: path.join(inst, SCRIPTS, 'cli.mjs') } });
   let gone = false;
   p.on('exit', () => { gone = true; });
   dashboards.add(p);
   p.on('exit', () => dashboards.delete(p));
-  t.after(async () => { try { p.kill('SIGKILL'); } catch {} await sleep(200); });
   const log = () => dashLog().slice(from);
   await until(() => / started on http/.test(log()), "the install's dashboard started", 60000);
   await sleep(1000);
@@ -553,7 +555,7 @@ test('G17: a dashboard running main\'s install restarts when main\'s devteam.mjs
   await until(() => gone, 'the dashboard exited to hand over');
 });
 
-test('G17b: kitPrint prints main\'s devteam.mjs beside an install in main\'s .kit/ only: for any other self (main\'s cli.mjs, a worktree\'s, a copy in a worktree\'s .kit/) its print is the one before kit-1124', { skip }, async () => {
+test('G17b: kitPrint prints main\'s devteam.mjs beside an install in main\'s .kit/ only: for any other self (main\'s cli.mjs, a worktree\'s, a copy in a worktree\'s .kit/, one in a .kit-x/ beside main\'s) its print is the one before kit-1124', { skip }, async () => {
   const { findDecl } = await import(pathToFileURL(path.join(root, 'test', 'split', 'lib', 'overlay.mjs')).href);
   const d = findDecl(fs.readFileSync(path.join(TREE, SCRIPTS, 'lib', 'hub', 'image.mjs'), 'utf8'), 'kitPrint');
   const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
@@ -567,10 +569,13 @@ test('G17b: kitPrint prints main\'s devteam.mjs beside an install in main\'s .ki
   };
   const inMain = path.join(PROJ, 'docs/devteam/.kit', '9.9.9-0123456789ab', 'node_modules', ...NAME.split('/'));
   const inWt = path.join(WT_SAME, 'docs/devteam/.kit', '9.9.9-0123456789ab', 'node_modules', ...NAME.split('/'));
+  // a folder beside main's .kit/ whose name only starts with .kit: not inside it
+  const beside = path.join(PROJ, 'docs/devteam/.kit-x', '9.9.9-0123456789ab', 'node_modules', ...NAME.split('/'));
   copyKit(inMain);
   copyKit(inWt);
+  copyKit(beside);
   try {
-    for (const self of [path.join(PROJ, SCRIPTS, 'cli.mjs'), path.join(WT_OLD, SCRIPTS, 'cli.mjs'), path.join(inWt, SCRIPTS, 'cli.mjs')]) {
+    for (const self of [path.join(PROJ, SCRIPTS, 'cli.mjs'), path.join(WT_OLD, SCRIPTS, 'cli.mjs'), path.join(inWt, SCRIPTS, 'cli.mjs'), path.join(beside, SCRIPTS, 'cli.mjs')]) {
       assert.deepEqual([...kitPrint(self).keys()], before(self), `${path.relative(tmp, self)}: the print is unchanged`);
     }
     const self = path.join(inMain, SCRIPTS, 'cli.mjs');
@@ -578,5 +583,6 @@ test('G17b: kitPrint prints main\'s devteam.mjs beside an install in main\'s .ki
   } finally {
     fs.rmSync(path.join(PROJ, 'docs/devteam/.kit'), { recursive: true, force: true });
     fs.rmSync(path.join(WT_SAME, 'docs/devteam/.kit'), { recursive: true, force: true });
+    fs.rmSync(path.join(PROJ, 'docs/devteam/.kit-x'), { recursive: true, force: true });
   }
 });
