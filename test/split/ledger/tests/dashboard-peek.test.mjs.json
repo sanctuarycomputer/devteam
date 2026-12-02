@@ -1,7 +1,0 @@
-{
-  "file": "test/dashboard-peek.test.mjs",
-  "ticket": "kit-1116-apps-port-kit-713",
-  "sha256": "296341f9e930e75a2563df7dc4a6cbdd21c18be143cc3b519d47a0f6047fe4ef",
-  "source_sha256": "a5ed02d53aa464aab363053208bc27bd995331778a67680de0ea7ccdefd07105",
-  "note": "kit-1116: kit-713's hunk for this file (3f3d465a): no #answered-wrap to close. Before: kit-1110: 0c02144e's aria-selected on the file peek's Raw tab."
-}
