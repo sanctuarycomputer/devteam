@@ -112,7 +112,7 @@ test('an open question is answered from its side peek, with the Inbox card', { s
     await p.ev(`location.hash = '#board'`);
     await soon(`location.hash === '#board'`, 'Board');
     await p.ev(`TL.open = ${J(T)}; thGo({ th: 'open', t: ${J(T)} }); void 0`);
-    await soon(`!!${el(`t-q-${inThread}`)}`, "the thread's copy");
+    await soon(`!!document.querySelector('#tl-c-bar #t-qa-${inThread}')`, "the thread's copy");
     await p.ev(`openQuestion(${J(inThread)})`);
     await soon(cardIn(inThread), 'the peek over the thread');
     await p.ev(`document.querySelector(${J(`[id="p-q-${inThread}"] input[value="Left"]`)}).click()`);
@@ -127,10 +127,10 @@ test('an open question is answered from its side peek, with the Inbox card', { s
   });
 
   await t.test("AC5: the peek's controls never act for the Inbox's or a thread's copy", async () => {
-    await soon(`!!${el(`t-q-${apart}`)}`, "the thread's copy");
+    await soon(`!!document.querySelector('#tl-c-bar #t-qa-${apart}')`, "the thread's copy");
     await p.ev(`openQuestion(${J(apart)})`);
     await soon(cardIn(apart), 'the peek');
-    const names = await p.ev(`[${J(`q-${apart}`)}, ${J(`t-q-${apart}`)}, ${J(`p-q-${apart}`)}].map((c) => document.getElementById(c).querySelector('input[data-pick]').name)`);
+    const names = await p.ev(`[${J(`q-${apart}`)}, ${J(`t-qa-${apart}`)}, ${J(`p-q-${apart}`)}].map((c) => document.getElementById(c).querySelector('input[data-pick]').name)`);
     assert.equal(new Set(names).size, 3, `three radio groups: ${names}`);
     assert.equal(await p.ev(`!!document.querySelector(${J(`[id="p-q-${apart}"] .from-thread a`)})`), true, 'the peek says which thread it came from');
     await p.ev(`document.querySelector(${J(`[id="p-q-${apart}"] [data-answer]`)}).click()`);
@@ -140,18 +140,18 @@ test('an open question is answered from its side peek, with the Inbox card', { s
     await p.ev(`document.querySelector(${J(`[id="p-q-${apart}"] input[data-rulebox]`)}).click()`);
     await p.ev(`document.activeElement?.blur?.()`);
     await polls();
-    assert.deepEqual(await p.ev(`[${J(`p-q-${apart}`)}, ${J(`q-${apart}`)}, ${J(`t-q-${apart}`)}].map((c) => document.getElementById(c).querySelector('input[data-rulebox]').checked)`), [true, false, false], "the rule box is the peek's alone");
+    assert.deepEqual(await p.ev(`[${J(`p-q-${apart}`)}, ${J(`q-${apart}`)}, ${J(`t-qa-${apart}`)}].map((c) => document.getElementById(c).querySelector('input[data-rulebox]').checked)`), [true, false, false], "the rule box is the peek's alone");
     assert.equal(await p.ev(`qcardOf(document.querySelector(${J(`[id="p-q-${apart}"] [data-answer]`)})).errId`), `p-${apart}`);
     // and the Inbox's box stays the Inbox's: the peek is earlier in the page, so a redraw must not hand it this tick
     await p.ev(`document.querySelector(${J(`[id="p-q-${apart}"] input[data-rulebox]`)}).click()`);
     await p.ev(`document.querySelector(${J(`[id="q-${apart}"] input[data-rulebox]`)}).click()`);
     await p.ev(`document.activeElement?.blur?.()`);
     await polls();
-    assert.deepEqual(await p.ev(`[${J(`p-q-${apart}`)}, ${J(`q-${apart}`)}, ${J(`t-q-${apart}`)}].map((c) => document.getElementById(c).querySelector('input[data-rulebox]').checked)`), [false, true, false], "the Inbox's rule box is the Inbox's alone");
+    assert.deepEqual(await p.ev(`[${J(`p-q-${apart}`)}, ${J(`q-${apart}`)}, ${J(`t-qa-${apart}`)}].map((c) => document.getElementById(c).querySelector('input[data-rulebox]').checked)`), [false, true, false], "the Inbox's rule box is the Inbox's alone");
   });
 
   await t.test('AC11: a refused answer gives each copy back its own rule box', async () => {
-    const boxes = () => p.ev(`[${J(`p-q-${apart}`)}, ${J(`q-${apart}`)}, ${J(`t-q-${apart}`)}].map((c) => document.getElementById(c).querySelector('input[data-rulebox]').checked)`);
+    const boxes = () => p.ev(`[${J(`p-q-${apart}`)}, ${J(`q-${apart}`)}, ${J(`t-qa-${apart}`)}].map((c) => document.getElementById(c).querySelector('input[data-rulebox]').checked)`);
     const set = (c, on) => p.ev(`(() => { const b = document.querySelector(${J(`[id="${c}-q-${apart}"] input[data-rulebox]`.replace('"-q-', '"q-'))}); if (b.checked !== ${on}) b.click(); })()`);
     await p.ev(`document.querySelector(${J(`[id="p-q-${apart}"] input[value="Left"]`)}).click()`);
     await p.ev(`(() => { const f = window.fetch; window.__fetch1 = f; window.fetch = (u, o) => (String(u) === '/api/answer' ? Promise.resolve(new Response(JSON.stringify({ error: 'refused here' }), { status: 400 })) : f(u, o)); })()`);
