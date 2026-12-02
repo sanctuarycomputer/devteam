@@ -343,7 +343,7 @@ test('thread asks goal: a goal approval asked in a thread approves only by its o
     await tap(P, `${BAR(fx.QB)} input[data-pick][value="Approve"]`);
     await tap(P, `${BAR(fx.QB)} button[data-answer]`);
     await soon(`window.__posts.slice(${k}).some((x) => x.url === '/api/goal-decide' && x.body?.id === '${fx.GB}' && x.body.verdict === 'approve')`, 'goal decide posted');
-    await until(() => fx.goalStatus(fx.GB) !== fx.goalStatus(fx.GA2) && fx.goalStatus(fx.GB) === 'approved', 'GB approved');
+    await until(() => fx.goalStatus(fx.GB) !== fx.goalStatus(fx.GA2) && fx.goalStatus(fx.GB) === 'ready', 'GB approved (ready, devteam.mjs goal decide)');
   });
 });
 
