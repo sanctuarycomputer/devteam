@@ -11,6 +11,13 @@ In the tree, the CLI's modules do no work while they load (`cutover-tree@1`, the
    - to a fixed point, anything that reads a moved name or reaches into another module while it loads.
 
    A moved declaration keeps its name: `export let X;` in state, assigned only by `init()`. The argv block (`argv` through `flagNum`) moves whole. `init()` is async because the `bash-ok` hook's fast path awaits its stdin. It runs synchronously up to its first `await`, and only that path reaches one.
+
+   **What it keeps** (kit-1123): the names in `KEPT`, today `SETTINGS_DEFAULTS` alone. kit-978's reader (`ownerSettingsChanged`) reads that declaration as text and never runs it: `const` or `export const` literal data, in exactly one `scripts/**/*.mjs`. In the tree it reads `KIT_UPSTREAM`, a const of state's, so it would move. It goes to `lib/state.mjs` instead, as written, as `export const`, at the place its `export let` would have taken (the source's order, which `--verify` checks), with no line in `init()`. The fixed point still counts the name as one only init assigns, so whatever reads it while loading moves into `init()` as before. The rule is refused as a whole when a kept declaration:
+   - is no `const` of one name;
+   - would read, from state, a name only init assigns, or another module's binding;
+   - would read a state name declared after its place: a later const, or `ENTRY` or `init`, which the rule appends after everything else.
+
+   A kept name that doesn't move (it reads nothing of another module) stays where the split put it.
 4. **`dispatch`:** the `dispatch start` region's statements become `export function dispatch()`. The entry gets its two imports, then `await init();` and `dispatch();`.
 5. **`setters`:** each top-level `let` that another module writes gets `export function setX(v) { return (X = v); }` beside it, and every such write becomes a call to it. `X = e` becomes `setX((e))`, `X op= e` becomes `setX(X op (e))`, `X ??= e` becomes `X ?? setX((e))`, and a destructuring statement goes through temporaries.
    - Writes are found by a parse: node's own acorn (`--expose-internals`), in one child process, with every name resolved to its scope.
