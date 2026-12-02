@@ -1541,6 +1541,27 @@ html.th-term #th-pane { flex: 1; min-height: 0; display: flex; flex-direction: c
 .qv-chat [data-qv-back] { display: inline-flex; align-items: center; gap: 4px; margin: 0; }
 /* qt-question-css end */
 /* qt-asks-css start */
+/* a thread's question in its pinned bar (kit-716): while it asks (.asks) the bar is the question alone, at most 60% of
+   the window, its middle scrolling inside; otherwise the slot gives way. Back to the question at the bar's top left */
+.tl-bar.asks > :not(#tl-c-qa) { display: none; }
+.tl-bar:not(.asks) > #tl-c-qa { display: none; }
+#tl-c-qa > .qv-bar { margin-top: 0; border-top: 0; max-height: 60vh; }
+#tl-c-qa .qv-head, #tl-c-qa .qv-row { flex: none; }
+#tl-c-qa .qv-body { overflow-y: auto; min-height: 0; }
+#tl-c-qa .qa-ctx { margin-bottom: 8px; }
+#tl-c-qa .qa-ctx h4 { margin-top: 0; }
+#tl-c-qa .qv-head > [data-qa-chat] { flex: none; margin: 0; }
+.tl-bar-h > [data-qa-back] { flex: none; display: inline-flex; align-items: center; gap: 4px; margin: 0; }
+.tl-bar-h > [data-qa-back][hidden] { display: none; }
+/* the resolve side drops an empty state line's row; with Back to a question in it, the row stays (Call 2) */
+.tl-bar.res > .tl-bar-h:has(> #tl-c-qaback:not([hidden])) { display: flex; }
+/* a You picked card: the artifact's .turn.picked (S16); the question above, in smaller muted type */
+.tl-turn.qa { align-self: flex-end; max-width: 92%; }
+/* the card stands alone, as the artifact's picked turn: no owner bubble behind it */
+.tl-turn.owner.qa { background: none; padding: 0; }
+.qa-picked { border: 1px solid var(--line-2); border-left: 2px solid var(--green); border-radius: 8px; padding: 6px 10px; background: var(--surface); font-size: 12.5px; }
+.qa-pq { color: var(--muted); font-size: 11.5px; }
+.qa-pa { font-weight: 600; }
 /* qt-asks-css end */
 /* qt-subject-css start */
 .sj-card { box-sizing: border-box; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; align-items: center; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: inherit; text-decoration: none; margin: 0 0 8px; }
@@ -11071,14 +11092,22 @@ function tlTurnBody(u, t) {
 }
 // Each turn's files as chips under its words; files sent alone (kit-171 §4) show their chips, not the words the
 // kit recorded for them, pending or posted.
-function tlTurns(t) {
+function tlTurns(t, fold = false) {
   // an owner turn a person on the box gave names them (kit-252); older lines, a laptop and a pending turn say You
   // a ticket's or planner's turn names its session (kit-109): who()'s words, capitalised
   const label = (w) => { const n = who(w); return esc(`${n.charAt(0).toUpperCase()}${n.slice(1)}`); };
   const name = (u) => (u.by === 'owner' ? (u.person ? esc(u.person.name) : 'You') : typeof u.writer === 'string' && (ticketMap().has(u.writer) || /^plan-[a-z0-9]/.test(u.writer)) ? label(u.writer) : 'Supervisor');
   // who and when under each bubble (kit-714, D8): the age, kept current by tlCardBody, the time in its title; then,
   // while a session responds, the typing dot (qt-stream)
-  return t.turns.map((u) => `<div class="tl-turn ${u.by}">${tlTurnBody(isFilled(u.text, u.files) ? { ...u, text: '' } : u, t)}${chipsHtml(u.files ?? [])}${u.refs.length ? `<div class="tl-refs">${u.refs.map(tlRef).join('')}</div>` : ''}<div class="meta">${name(u)} · <span data-age="${esc(u.at)}" title="${esc(when(u.at))}">${esc(thAgo(u.at) || 'now')}</span></div></div>`).join('') + tlTyping(t);
+  // with fold (any thread but a question's own, kit-716): a turn that asks is qt-asks' to draw, when it says so
+  const drawn = t.turns.map((u) => {
+    const own = fold && u.question ? qaTurn(t, u) : null;
+    if (own !== null) return typeof own === 'string' ? { at: u.at, html: own } : own;
+    return { at: u.at, html: `<div class="tl-turn ${u.by}">${tlTurnBody(isFilled(u.text, u.files) ? { ...u, text: '' } : u, t)}${chipsHtml(u.files ?? [])}${u.refs.length ? `<div class="tl-refs">${u.refs.map(tlRef).join('')}</div>` : ''}<div class="meta">${name(u)} · <span data-age="${esc(u.at)}" title="${esc(when(u.at))}">${esc(thAgo(u.at) || 'now')}</span></div></div>` };
+  });
+  // a card sits at its answer's time among the turns; an array sort is stable, so equal times keep their order
+  if (fold) drawn.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  return drawn.map((d) => d.html).join('') + tlTyping(t);
 }
 // The card's body, redrawn only when what it shows changed and never under the owner's hands (a
 // focused control in its turns, a question card mid-answer), so a pick or a note survives a poll.
@@ -11098,10 +11127,33 @@ function tlCardBody(t) {
   // (the reply side's head says one stands); Back and Resolve move it; a thread no longer open has none.
   const live = !!t && t.status === 'open' && !!tlProposal(t);
   const bar = tlEl('tl-c-bar');
-  if (t && TL.barEl !== bar) { TL.barEl = bar; TL.barSide = live && !qv ? 'resolve' : 'reply'; }
+  // the question the bar asks (kit-716, qt-asks): a card opening on a thread opens on it, over a live proposal
+  const qa = !qv && t?.status === 'open' ? qaOf(t) : null;
+  if (t && TL.barEl !== bar) { TL.barEl = bar; TL.barSide = live && !qv ? 'resolve' : 'reply'; TL.askChat = null; TL.asked = qa?.id ?? null; TL.wasAsking = false; }
   // the resolve side ends with the thread: reopened in the same card, it shows the reply box (final-1 F1)
   if (t && (t.status !== 'open' || qv)) TL.barSide = 'reply';
-  const res = !qv && !!t && t.status === 'open' && (TL.resolving || TL.barSide === 'resolve');
+  // a question arriving takes the bar, unless the owner is busy there (the resolve side, or typing in its boxes): the
+  // bar then stays, with Back to it (Call 2)
+  if (qa && TL.asked !== qa.id && TL.askChat !== t.id && (TL.resolving || TL.barSide === 'resolve' || ['tl-c-text', 'tl-outcome'].includes(document.activeElement?.id))) TL.askChat = t.id;
+  TL.asked = qa?.id ?? null;
+  if (!qa && t && TL.askChat === t.id) TL.askChat = null;
+  const asking = !!qa && TL.askChat !== t.id;
+  // the last one answered: a live proposal's resolve side (as the artifact draws it), else the reply box (Call 7)
+  if (TL.wasAsking && !qa) TL.barSide = live ? 'resolve' : 'reply';
+  TL.wasAsking = asking;
+  const res = !asking && !qv && !!t && t.status === 'open' && (TL.resolving || TL.barSide === 'resolve');
+  // the slot the question is drawn in, at the top of the bar, redrawn only when what it shows changes and never under
+  // the owner's hands; emptied (its key with it) while the bar shows anything else. Back, beside the state line,
+  // while the thread has a question and the bar is elsewhere
+  if (!tlEl('tl-c-qa')) bar.insertAdjacentHTML('afterbegin', '<div id="tl-c-qa"></div>');
+  const slot = tlEl('tl-c-qa');
+  const qd = asking ? (DATA?.questions || []).find((x) => x.id === qa.id) : null;
+  const qk = asking ? JSON.stringify([t.id, qa.id, qaHead(t, qa), REFUSED.get(qa.id)?.n ?? null, qd?.hash ?? null, qd?.links_moved ?? null, oaSig(qd)]) : '';
+  if (slot.said !== qk && (!qk || !slot.contains(document.activeElement))) { slot.said = qk; slot.innerHTML = qk ? qaBar(t, qa) : ''; }
+  bar.classList.toggle('asks', asking);
+  if (!tlEl('tl-c-qaback')) bar.querySelector(':scope > .tl-bar-h')?.insertAdjacentHTML('afterbegin', '<button type="button" class="ghost" id="tl-c-qaback" data-qa-back hidden><i class="icon-arrow-left" aria-hidden="true"></i>Back</button>');
+  const back = tlEl('tl-c-qaback');
+  if (back && back.hidden !== !(qa && !asking)) back.hidden = !(qa && !asking);
   // the resolve side, redrawn only when it changes, so a half-typed outcome stays
   const rk = !res ? '' : `form:${t.id}:${live ? tlProposal(t).at : ''}:${t.questions.filter((q) => q.status === 'open').length}`;
   if (rk !== TL.readyKey) {
@@ -11151,7 +11203,7 @@ function tlCardBody(t) {
   // seen only when the owner can see it: a reply landing in a hidden tab still gets its dot
   if (t && document.visibilityState === 'visible') tlSeen(t);
   const turns = tlEl('tl-c-turns');
-  const sig = JSON.stringify([t, s, title, qv, !!t && !!tlTyping(t), (t?.questions || []).map((q) => [q.id, (DATA?.questions || []).some((x) => x.id === q.id), !!dataAnswered(q.id), ANSWERED.has(q.id), REFUSED.get(q.id)?.n ?? null, (DATA?.questions || []).find((x) => x.id === q.id)?.links_moved ?? null, oaSig((DATA?.questions || []).find((x) => x.id === q.id))])]);
+  const sig = JSON.stringify([t, s, title, qv, qa?.id ?? null, !!t && !!tlTyping(t), (t?.questions || []).map((q) => [q.id, (DATA?.questions || []).some((x) => x.id === q.id), !!dataAnswered(q.id), ANSWERED.has(q.id), REFUSED.get(q.id)?.n ?? null, (DATA?.questions || []).find((x) => x.id === q.id)?.links_moved ?? null, oaSig((DATA?.questions || []).find((x) => x.id === q.id))])]);
   if (sig !== TL.sig && !turns.contains(document.activeElement)) {
     TL.sig = sig;
     const now = t ? tlHome(s) ?? tlSuggOf(s)?.el ?? null : null;
@@ -11162,7 +11214,7 @@ function tlCardBody(t) {
     tlEl('tl-c-ctx').innerHTML = tlCtx(s, title, [t?.started_by === 'supervisor' ? 'From the supervisor' : '', note].filter(Boolean).join(' · '));
     if (was) tlEl('tl-c-ctx').querySelector('details').open = true;
     // (a live proposal on a question's thread: its last turn, the supervisor's)
-    turns.innerHTML = t ? tlTurns(t) + (qv && live ? `<div class="tl-turn supervisor qv-prop"><div class="tl-text">Proposed: ${esc(tlProposal(t).outcome)}</div><div class="meta">Supervisor</div></div>` : '') : '';
+    turns.innerHTML = t ? tlTurns(t, !qv) + (qv && live ? `<div class="tl-turn supervisor qv-prop"><div class="tl-text">Proposed: ${esc(tlProposal(t).outcome)}</div><div class="meta">Supervisor</div></div>` : '') : '';
     const box = tlEl('tl-c-text');
     if (box) box.placeholder = qv ? 'Ask the supervisor about this question…' : check ? 'Not yet? Say what is still wrong' : live ? 'Not yet? Tell the supervisor what’s missing…' : t?.turns?.length ? 'Reply' : 'Message';
     turns.scrollTop = turns.scrollHeight;
@@ -13057,6 +13109,79 @@ document.addEventListener('focusin', (e) => { TL.cardFocus = e.target?.id === 't
 document.addEventListener('focusout', (e) => { const el = e.target; if (el?.id === 'tl-c-text') setTimeout(() => { if (document.activeElement !== el) TL.cardFocus = false; }, 0); }, true);
 /* qt-question end */
 /* qt-asks start */
+// Questions in any thread (kit-716; design question-threads.md, "Questions in any thread"; D6): a thread where the
+// supervisor asked questions (thread ask) shows the oldest one answerable here in its pinned bar, headed "Question k of
+// n"; the chat leaves out every question answerable here, and folds each answered one in as a You picked card.
+// Answerable here: open in the thread's read, not answered on this page, its Inbox data read, and not a review or a
+// secrets question (those stay in the chat, answered in the Inbox, as tlQuestion draws them)
+function qaHere(q) {
+  if (q.status !== 'open' || ANSWERED.has(q.id)) return false;
+  const d = (DATA?.questions || []).find((x) => x.id === q.id);
+  return !!d && d.kind !== 'review' && !(d.secrets || []).length;
+}
+// The question a thread's bar asks: the first answerable here, in the order asked; null for none
+function qaOf(t) { return (t?.questions || []).find(qaHere) ?? null; }
+// Its heading: its place among every question asked in the thread
+function qaHead(t, q) { const all = t.questions || []; return `Question ${all.indexOf(q) + 1} of ${all.length}`; }
+// The bar: the Inbox card's thread copy (questionCard with copy true: its t- ids) re-laid as one bar: its context, less
+// the subject line and the card head (the thread's head and the heading stand for them), at the top of the bar's
+// middle; the heading; and the bar's own Ask about this, which swaps to this thread's chat (qAnswer's would open the
+// question's own thread). The bar keeps its id t-qa-<id> and data-qcard, so the answer listeners find it alone.
+function qaBar(t, q) {
+  const d = (DATA?.questions || []).find((x) => x.id === q.id);
+  if (!d) return '';
+  const tpl = document.createElement('template');
+  tpl.innerHTML = questionCard(d, DATA.ooda, Object.fromEntries((DATA?.ooda?.reasons || []).map((r) => [r.id, r.means])), true).trim();
+  const card = tpl.content.firstElementChild, ctx = card?.querySelector(':scope > .qv-ctx'), bar = card?.querySelector(':scope > .qv-bar');
+  if (!bar) return '';
+  if (ctx) {
+    ctx.querySelectorAll(':scope > .qv-subject, :scope > .card-head').forEach((e) => e.remove());
+    ctx.classList.add('qa-ctx');
+    bar.querySelector(':scope > .qv-body')?.prepend(ctx);
+  }
+  const head = bar.querySelector(':scope > .qv-head');
+  head.querySelector(':scope > b').textContent = qaHead(t, q);
+  head.insertAdjacentHTML('beforeend', '<button type="button" class="ghost" data-qa-chat>Ask about this</button>');
+  return bar.outerHTML;
+}
+// A turn that asks, as the chat draws it (tlTurns, with fold): '' for a question answerable here (the bar's, or one
+// waiting its turn); for an answered one (this page's ANSWERED, the thread's read, or the page's ooda.answered) the
+// You picked card and the time it sorts at ({ at, html }); null for any other, drawn as before. The answer is
+// ANSWERED's, else the thread's, else the page's; "answered <where>" is left out while only ANSWERED knows it.
+function qaTurn(t, u) {
+  const q = (t.questions || []).find((x) => x.id === u.question);
+  if (!q) return null;
+  if (qaHere(q)) return '';
+  // a review or secrets question stays as the chat drew it; answered, its kind is in the page's answered list
+  const page = dataAnswered(q.id);
+  const d = (DATA?.questions || []).find((x) => x.id === q.id) ?? page;
+  if (d && (d.kind === 'review' || (d.secrets || []).length)) return null;
+  if (!(ANSWERED.has(q.id) || q.status === 'answered' || page)) return null;
+  const answer = ANSWERED.get(q.id) ?? q.answer ?? page?.answer ?? '';
+  const channel = q.status === 'answered' ? q.channel : page?.channel;
+  const at = (q.status === 'answered' ? q.answered_at : null) ?? page?.answered_at ?? new Date().toISOString();
+  const where = channel && CHANNEL_WORDS[channel] ? ` · answered ${CHANNEL_WORDS[channel]}` : '';
+  const html = `<div class="tl-turn owner qa"><div class="qa-picked"><div class="qa-pq">${esc(q.question)}</div><div class="qa-pa">${esc(`You picked: ${answer}`)}</div></div><div class="meta">You${esc(where)} · <span data-age="${esc(at)}" title="${esc(when(at))}">${esc(thAgo(at) || 'now')}</span></div></div>`;
+  return { at, html };
+}
+// Ask about this: the thread's chat (its reply side, never the resolve side), with Back to the question; Back: the
+// question again; an answer pressed in the bar: the card drawn again once the answer listener has marked it, so the
+// next question (or the reply side) shows at once
+document.addEventListener('click', (e) => {
+  if (e.target.closest?.('[data-qa-chat]')) {
+    TL.askChat = TL.open;
+    TL.barSide = 'reply';
+    TL.resolving = false;
+    tlDraw();
+    return void setTimeout(() => tlEl('tl-c-text')?.focus(), 0);
+  }
+  if (e.target.closest?.('[data-qa-back]')) {
+    TL.askChat = null;
+    TL.resolving = false;
+    return void tlDraw();
+  }
+  if (e.target.closest?.('#tl-c-qa [data-answer]')) setTimeout(() => tlDraw(), 0);
+});
 /* qt-asks end */
 /* qt-subject start */
 // The subject card (kit-717): what a thread or question is about, one card at its top that opens the subject's side
