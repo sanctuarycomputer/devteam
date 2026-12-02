@@ -524,6 +524,28 @@ test('ask about this: the question\'s own thread in the panel, Back to the answe
     assert.deepEqual([post.body.subject, post.body.text], [{ kind: 'item', ref: `question:${fx.qD}` }, 'Why keep it?'], 'the question as subject');
     await soon(`/[?&]t=t-/.test(location.hash) && /[?&]i=${fx.qD}/.test(location.hash)`, 't pushed beside i');
   });
+  // final-1 F2: D7's adopt is for the view's own question only; a draft about another record (goal G, as a Shift+click
+  // on it starts one) sent while qA's view is open starts its thread with no t in the head
+  await t.test('D19 a goal\'s draft sent beside the view leaves t out of the head', async () => {
+    await at('#overview?th=inbox&i=${qA}');
+    await soon(`(${SEEN})(${card(fx.qA)}?.querySelector('.qv-bar'))`, "qA's view open");
+    // the draft as a Shift+click on G starts it (tlStart, the hit a Shift+click or a peek's Start a thread hands it): a
+    // cold head with i and p=g/<G> draws no peek beside the view, so its button can't be pressed here
+    await p.ev(`tlStart({ subject: { kind: 'item', ref: 'goal:${fx.G}', quote: 'Launch checkout' }, title: 'Launch checkout', x: 200, y: 200 }); void 0`);
+    await soon(`TL.draft?.subject?.ref === 'goal:${fx.G}' && TH.i === ${JSON.stringify(fx.qA)} && (${SEEN})(document.getElementById('tl-c-text'))`, "a draft about G, qA's view still open");
+    const k = await p.ev('window.__posts.length');
+    await p.click('#tl-c-text');
+    await p.type('Is G on track?');
+    await p.click('[data-tl-send]');
+    await soon(`window.__posts.slice(${k}).some((x) => x.url === '/api/thread-new')`, 'thread-new');
+    const post = await p.ev(`window.__posts.slice(${k}).find((x) => x.url === '/api/thread-new')`);
+    assert.equal(post.body.subject?.ref, `goal:${fx.G}`, 'the goal as subject');
+    // the threads read that has the new thread is where an adopt would push t (thAdopt)
+    await soon(`!!TL.open && !String(TL.open).startsWith('pending-') && TL.raw.some((x) => x.id === TL.open)`, 'the new thread read, open');
+    await p.ev('tlRefresh().then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))))');
+    const h = await head();
+    assert.deepEqual([h.t, h.i], [undefined, fx.qA], `no t in the head, the view's i kept: ${await p.ev('location.hash')}`);
+  });
   await t.test('D8 a cold load of i=<q-id> opens its view', async () => {
     await at('#overview?th=inbox&i=${qA}');
     await soon(`(${SEEN})(${card(fx.qA)}?.querySelector('.qv-bar')) && !(${SEEN})(document.getElementById('tl-list'))`, "qA's view from its address");
