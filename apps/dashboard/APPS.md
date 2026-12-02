@@ -723,7 +723,7 @@ The words view (index.html at 8ea96ace). Its 49 functions other views call:
 - `wlink`: line 3143; called by board, peek-kinds
 - `words`: line 3129; called by autonomy, board, goals, library, loop, overview, peek-kinds, peeks, review, shell, thread, threads-core, threads-panel, viewer
 
-kit-1128: words exports `qDoor`, `qBadge`, `qRiskAge`, `qAnswer` and `qSubject` (index.html's qt-question region's words part and its qt-subject region, kit-715; `lib/words-plain.ts`), called by review's `reviewCard`. Five seams carry kit-715's calls across a lib: words-plain's `qvAskWords` (threads-panel) and `thAgo` (`lib/threads-panel-rules`), wired by `views/words/wire.ts`; review-page's `qSubject`, `qRiskAge` and `qAnswer` (words), wired by `views/review/wire.ts`.
+kit-1128: words exports `qDoor`, `qBadge`, `qRiskAge`, `qAnswer` and `qSubject` (index.html's qt-question region's words part and its qt-subject region, kit-715; `lib/words-plain.ts`), called by review's `reviewCard`; `qSubject` is also a window global, a carry-over registered by words's client (test/question-thread.test.mjs:144 calls it in the page). Five seams carry kit-715's calls across a lib: words-plain's `qvAskWords` (threads-panel) and `thAgo` (`lib/threads-panel-rules`), wired by `views/words/wire.ts`; review-page's `qSubject`, `qRiskAge` and `qAnswer` (words), wired by `views/review/wire.ts`.
 
 ### `apps/dashboard/src/views/canvas/index.tsx`
 
