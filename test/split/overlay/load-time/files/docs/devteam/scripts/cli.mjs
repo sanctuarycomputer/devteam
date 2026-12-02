@@ -146,7 +146,10 @@ function guard() {
     if (c.failed) return `can't read main's pin: ${c.failed}; nothing ran. Fix: run the command again; if it fails again, see git -C ${root} cat-file -p ${c.ref}:docs/devteam/package.json`;
     return null;
   };
-  const pinRead = inProject ? committedPin(kitMain, scriptGit) : null;
+  // main's pin decides only for a file inside main's real .kit/ (an install, or a file refused there), so it is read
+  // only then: every other command in a project starts no git for it
+  const inMainKit = !!inProject && (() => { const r = path.relative(path.join(real(kitMain), '.kit'), me); return r !== '' && !path.isAbsolute(r) && r.split(path.sep)[0] !== '..'; })();
+  const pinRead = inMainKit ? committedPin(kitMain, scriptGit) : null;
   const pinName = (() => {
     if (typeof pinRead?.pj !== 'string') return null;
     try { const d = Object.keys(JSON.parse(pinRead.pj).dependencies ?? {}); return d.length === 1 && /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/.test(d[0]) ? d[0] : null; } catch { return null; }
@@ -161,7 +164,7 @@ function guard() {
   // a file inside main's .kit/ while main's pin can't be read (no ref, a bad main_branch, a failed read): the
   // launcher's refusal and its fix, never the copy rule below, whose fix (git init) would be wrong there
   const unreadable = pinRead && pinUnreadable(pinRead, kitMain);
-  const inKit = !!unreadable && (() => { const r = path.relative(path.join(real(kitMain), '.kit'), me); return r !== '' && !path.isAbsolute(r) && r.split(path.sep)[0] !== '..'; })();
+  const inKit = !!unreadable && inMainKit;
   if (!installed && inKit) {
     process.stderr.write(`devteam: ${unreadable}\n`);
     process.exit(1);

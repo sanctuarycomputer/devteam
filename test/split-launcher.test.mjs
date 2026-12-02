@@ -271,6 +271,20 @@ test('L3c: bash-ok runs the cli.mjs beside the launcher, as the guard lets a wor
   });
 });
 
+test("L3d: a launcher copy inside another checkout (not that checkout's own docs/devteam) runs the cli.mjs beside it, whose guard refuses the copy; main's kit never runs", { skip }, () => {
+  const v = path.join(PROJ, 'vendor', 'kit');
+  withMainInstall((env) => {
+    try {
+      const src = path.join(WT, 'docs/devteam');
+      fs.cpSync(src, path.join(v, 'docs/devteam'), { recursive: true, filter: (f) => !['project', '.kit', 'run'].includes(path.relative(src, f).split(path.sep)[0]) });
+      const r = cli(launcher(v), ['whoami'], env);
+      assert.deepEqual(r.trace, [`${S(v, 'devteam.mjs')} -`, `${S(v)} -`], "the copy's own cli.mjs, with no marker; never main's install");
+      assert.match(r.err, /not its checkout's own/, "the copy's own guard refuses it");
+      assert.equal(r.status, 1, r.err);
+    } finally { fs.rmSync(path.join(PROJ, 'vendor'), { recursive: true, force: true }); }
+  });
+});
+
 test('L4a: main pinning layout 2, current its verified install: it runs, from main or a worktree, with the marker naming it, and the launcher never runs again', { skip }, () => {
   withMainInstall((env) => {
     for (const c of [PROJ, WT]) {
@@ -547,6 +561,52 @@ test('L4h: an install that exits 0 but leaves no runnable current: exit 1, nothi
       assert.equal(r.out, '');
     });
   } finally { unpin(PROJ); }
+});
+
+// main pinning 1.0.0, its install current, then one thing about it changed: the install step (a stub that changes
+// nothing) is tried once, the install still isn't runnable, and nothing else runs
+let moved = 0;
+const notReady = (what, change, why) => {
+  try {
+    pin(PROJ, '1.0.0');
+    install(PROJ, '1.0.0');
+    current(PROJ, folderOf('1.0.0'));
+    change(path.join(kitOf(PROJ), folderOf('1.0.0')));
+    withStub('noop', null, (env, calls) => {
+      const r = help(PROJ, env);
+      assert.equal(r.status, 1, `${what}: exit 1, nothing ran: ${r.err}`);
+      assert.match(r.err, why, `${what}: says why`);
+      assert.deepEqual(calls().map((c) => c.argv), [['package', 'install']], `${what}: the install step was tried once`);
+      assert.deepEqual(r.trace, [`${S(PROJ, 'devteam.mjs')} -`, `${S(PROJ)} -`], `${what}: nothing ran but the install step`);
+      assert.equal(r.out, '', `${what}: nothing printed help`);
+    });
+  } finally { unpin(PROJ); }
+};
+const record = (dir, change) => { const f = path.join(dir, 'verified.json'); fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), ...change })); };
+const pkgOf = (dir) => path.join(dir, 'node_modules', ...NAME.split('/'));
+const pkgJson = (dir, change) => { const f = path.join(pkgOf(dir), 'package.json'); fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), ...change })); };
+const NOT_VERIFIED = /After the install, \.kit\/1\.0\.0-[0-9a-f]{12} is not verified/;
+const NOT_PKG = /After the install, \.kit\/1\.0\.0-[0-9a-f]{12}'s package isn't @sanctuarycomputer\/devteam@1\.0\.0 of layout 2/;
+const A_LINK = /After the install, \.kit\/1\.0\.0-[0-9a-f]{12}'s cli\.mjs is a link or under one/;
+
+test("L4u: an install whose verified.json doesn't record its integrity check passing for main's pin is never run: integrity_ok false, or another integrity", { skip }, () => {
+  notReady('integrity_ok false', (dir) => record(dir, { integrity_ok: false }), NOT_VERIFIED);
+  notReady('another integrity', (dir) => record(dir, { integrity: integrityOf('9.9.9') }), NOT_VERIFIED);
+});
+
+test("L4v: an install whose package.json isn't main's pin (another version, another name, layout 1) is never run", { skip }, () => {
+  notReady('another version', (dir) => pkgJson(dir, { version: '1.0.1' }), NOT_PKG);
+  notReady('another name', (dir) => pkgJson(dir, { name: '@someone/devteam' }), NOT_PKG);
+  notReady('layout 1', (dir) => pkgJson(dir, { devteam: { layout: 1 } }), NOT_PKG);
+});
+
+test("L4w: an install whose cli.mjs is a link, or sits under one (its package folder a link to a worktree's copy), is never run", { skip }, () => {
+  notReady('cli.mjs a link', (dir) => { const c = path.join(pkgOf(dir), SCRIPTS, 'cli.mjs'); fs.rmSync(c); fs.symlinkSync(path.join(WT, SCRIPTS, 'cli.mjs'), c); }, A_LINK);
+  notReady('its package folder a link', (dir) => { const to = path.join(tmp, `linked-${++moved}`); fs.renameSync(pkgOf(dir), to); fs.symlinkSync(to, pkgOf(dir)); }, A_LINK);
+});
+
+test("L4x: a .kit that is a symlink to a real folder holding a verified install is never run (kit-install@1: .kit is a real folder)", { skip }, () => {
+  notReady('.kit a link', () => { const k = kitOf(PROJ), to = path.join(tmp, `realkit-${++moved}`); fs.renameSync(k, to); fs.symlinkSync(to, k); }, /After the install, \.kit is not a real folder/);
 });
 
 test('L5a: main pinning layout 1 or nothing, its devteam.mjs not a launcher (today\'s single file): that runs, with no marker', { skip }, () => {

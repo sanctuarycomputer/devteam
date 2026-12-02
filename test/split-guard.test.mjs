@@ -38,6 +38,7 @@ fs.mkdirSync(HOME);
 const DEPTH = path.join(tmp, 'depth.cjs');
 fs.writeFileSync(DEPTH, "const n = Number(process.env.K966_DEPTH || 0) + 1; process.env.K966_DEPTH = String(n); if (n > 8) { process.stderr.write(`depth stop: ${n} node processes deep\\n`); process.exit(97); }\n");
 const NODE_OPTIONS = `--require ${DEPTH}`;
+const gitq = (cwd, ...a) => run('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { env: { ...env0, HOME } });
 const git = (cwd, ...a) => { const r = run('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { env: { ...env0, HOME } }); assert.equal(r.status, 0, `git ${a.join(' ')}: ${r.stderr}`); return r.stdout; };
 
 // the test launcher (main's devteam.mjs in each fixture)
@@ -284,6 +285,57 @@ test("G7r: main's pin unreadable (neither ref resolves): a file in main's .kit/ 
       assert.deepEqual(w.trace, [], 'nothing ran');
     });
   } finally { fs.writeFileSync(f, was); fs.rmSync(kit, { recursive: true, force: true }); }
+});
+
+test("G7s: main's pin unreadable for a bad setting (a working main_branch \"a b\" with no origin/HEAD, or a working block that isn't JSON): a file in main's .kit/ is refused with the launcher's fix, never the copy rule's git init", { skip }, () => {
+  const kit = path.join(PROJ, 'docs/devteam/.kit');
+  const inst = path.join(kit, '9.9.9-0123456789ab', 'node_modules', ...NAME.split('/'));
+  const f = path.join(PROJ, 'docs/devteam/project/settings.md');
+  const was = fs.readFileSync(f, 'utf8');
+  assert.match(was, /^```json devteam\n\{\n/m, 'settings has its block');
+  try {
+    copyKit(inst);
+    mark(inst, 'INSTALL');
+    pinned(() => {
+      for (const [what, line, why] of [
+        ['main_branch "a b"', '  "main_branch": "a b",\n', /can't read main's pin: main_branch in .*settings\.md is "a b", not a branch name/],
+        ["a block that isn't JSON", '  nope,\n', /can't read main's pin: .*settings\.md's json devteam block is not valid JSON/],
+      ]) {
+        fs.writeFileSync(f, was.replace(/^```json devteam\n\{\n/m, (m) => `${m}${line}`));
+        const w = cli(inst, ['whoami']);
+        assert.match(w.err, why, `${what}: the launcher's refusal`);
+        assert.doesNotMatch(w.err, /git init/, `${what}: not the copy rule's fix`);
+        assert.equal(w.status, 1, `${what}: ${w.err}`);
+        assert.deepEqual(w.trace, [], `${what}: nothing ran`);
+      }
+    });
+  } finally { fs.writeFileSync(f, was); fs.rmSync(kit, { recursive: true, force: true }); }
+});
+
+test("G7p: an install is honoured only under the one package main's pin names by npm's rule: a pin with two dependencies, or one whose name breaks the rule, honours none, so the copy is refused", { skip }, () => {
+  const kit = path.join(PROJ, 'docs/devteam/.kit');
+  const pinFile = path.join(PROJ, 'docs/devteam/package.json');
+  try {
+    for (const [what, deps, name] of [
+      ['two dependencies', { [NAME]: '9.9.9', 'left-pad': '1.3.0' }, NAME],
+      ["a name npm's rule refuses", { '@SanctuaryComputer/devteam': '9.9.9' }, '@SanctuaryComputer/devteam'],
+    ]) {
+      const inst = path.join(kit, '9.9.9-0123456789ab', 'node_modules', ...name.split('/'));
+      copyKit(inst);
+      try {
+        fs.writeFileSync(pinFile, JSON.stringify({ name: 'devteam-instance', private: true, dependencies: deps, devteam: { layout: 2 } }, null, 2) + '\n');
+        git(PROJ, 'add', '--', 'docs/devteam/package.json');
+        git(PROJ, 'commit', '-qm', `pin: ${what}`);
+        const w = cli(inst, ['whoami'], { DEVTEAM_LAUNCHED: path.join(inst, SCRIPTS, 'cli.mjs') });
+        assert.match(w.err, /not its checkout's own/, `${what}: no install is honoured, so a copy`);
+        assert.equal(w.status, 1, `${what}: ${w.err}`);
+      } finally {
+        if (gitq(PROJ, 'ls-files', '--', 'docs/devteam/package.json').stdout.trim()) { git(PROJ, 'rm', '-qf', '--', 'docs/devteam/package.json'); if (gitq(PROJ, 'diff', '--cached', '--quiet').status === 1) git(PROJ, 'commit', '-qm', 'unpin'); }
+        fs.rmSync(pinFile, { force: true });
+        fs.rmSync(kit, { recursive: true, force: true });
+      }
+    }
+  } finally { fs.rmSync(kit, { recursive: true, force: true }); }
 });
 
 test('G7c: a copy beside .kit/ whose path from .kit/ starts with .. (docs/devteam/node_modules/<name>/), its marker naming itself, is refused', { skip }, () => {
