@@ -167,7 +167,7 @@ test("threads on the dashboard page: Shift and point, the card, the pins and the
 
   await t.test('the card opens beside the goal, with the goal as its context, and nothing written yet', async () => {
     await soon(shown('tl-card'), 'the card');
-    assert.match(await p.ev(`document.querySelector('#tl-card .tl-ctx summary').textContent`), /Launch checkout[\s\S]*Goals/);
+    assert.match(await p.ev(`document.querySelector('#tl-card .sj-card').textContent`), /Launch checkout[\s\S]*horizon/);
     assert.equal(await p.ev(`document.activeElement.id`), 'tl-c-text', 'ready to write');
     assert.equal(threads().length, 0);
   });
