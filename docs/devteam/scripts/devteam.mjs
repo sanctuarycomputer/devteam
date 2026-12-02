@@ -41361,7 +41361,9 @@ function openOutagesNow() {
     // (an outage as the kit reads one: polled within its time, seen up before; outageOf)
     if (st.state === 'down' && st.down_id && outageOf(st.down_id)?.open) out.push(st.down_id);
   }
-  for (const x of logObjects('problem')) if (isIncident(x) && outageOf(x.id)?.open) out.push(x.id);
+  // an incident at severity 4 while the sensors show it now (the evidence a declaration needs), or
+  // while break glass is in force on it: one opened and left, its error no longer seen, is no outage
+  for (const x of logObjects('problem')) { if (!isIncident(x)) continue; const o = outageOf(x.id); if (o?.open && (outageEvidence(o) || breakGlassFor([x.id]))) out.push(x.id); }
   return out;
 }
 const isOutageLine = (x) => { const y = logGet(x); return isIncident(y) || (y?.type === 'observation' && y.kind === 'down' && fromSensor(y)); };
