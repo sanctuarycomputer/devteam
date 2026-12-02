@@ -547,19 +547,25 @@ async function threads({ DASH, pane }) {
   assert.ok(ms < 2 * 2000 + 1500, `the reply took ${ms} ms`);
   stepOk(`the supervisor's turn showed in the card after ${ms} ms`);
   const Q = dt(['thread', 'ask', T, '--question', 'Narrow the goal to EU orders?', '--choices', '[{"label":"Yes"},{"label":"Not yet"}]', '--recommendation', 'Yes', '--goal', G, '--stake', '2', '--urgency', '1'], SUP);
-  await until(() => browser.evalIn(dash, `!!document.getElementById('t-q-${Q}')`), 'the question in the card', 30000);
-  // the card rebuilds every 10 s, so each attempt finds its elements again; a click that lands on a rebuilt card is tried again
+  // the question asked in the thread takes the card's pinned bottom, one at a time (kit-716), with kit-715's answer layout
+  // asked while the owner is in the reply box: the chat stays, with Back to the question in its bar (kit-716), pressed here
+  const qbar = `#tl-card #tl-c-bar #t-qa-${Q}`;
+  await until(() => browser.evalIn(dash, `!!document.querySelector('${qbar}') || !!document.querySelector('#tl-c-bar [data-qa-back]')`), 'the question in the card\'s bottom, or Back to it', 30000);
+  if (await browser.evalIn(dash, `!document.querySelector('${qbar}')`)) await browser.click(dash, dash, '#tl-c-bar [data-qa-back]');
+  await until(() => browser.evalIn(dash, `!!document.querySelector('${qbar}') && document.querySelector('${qbar} .qv-head > b')?.textContent.trim() === 'Question 1 of 1'`), 'the question in the card\'s bottom, Question 1 of 1', 30000);
+  // the card redraws on its poll, so each attempt finds its elements again; a click that lands on a redrawn card is tried again
   const answered = () => JSON.parse(dt(['questions', '--id', Q, '--json']))[0].status === 'answered';
   await until(async () => {
     if (answered()) return true;
-    await browser.click(dash, dash, `#t-q-${Q} input[value="Yes"]`);
-    if (!(await browser.evalIn(dash, `!!document.querySelector('#t-q-${Q} input[value="Yes"]')?.checked`))) return false;
-    try { await browser.click(dash, dash, `#t-q-${Q} button[data-answer="${Q}"]`); } catch (e) { if (!/^no /.test(e.message)) throw e; }
+    await browser.click(dash, dash, `${qbar} input[value="Yes"]`);
+    if (!(await browser.evalIn(dash, `!!document.querySelector('${qbar} input[value="Yes"]')?.checked`))) return false;
+    try { await browser.click(dash, dash, `${qbar} button[data-answer="${Q}"]`); } catch (e) { if (!/^no /.test(e.message)) throw e; }
     await sleep(300);
     return answered();
   }, 'the answer in the log', 30000);
-  await until(() => browser.evalIn(dash, `!document.getElementById('q-${Q}') || document.getElementById('q-${Q}').classList.contains('done')`), 'the Inbox copy answered', 20000);
-  stepOk('a question asked in the thread, answered in the card, is answered in the Inbox');
+  // folded into the chat as a You picked card, and the reply box back
+  await until(() => browser.evalIn(dash, `[...document.querySelectorAll('#tl-c-turns .qa-picked .qa-pa')].some((e) => e.textContent.trim() === 'You picked: Yes') && !!document.getElementById('tl-c-text')`), 'a You picked card in the chat, the reply box back', 20000);
+  stepOk('a question asked in the thread, answered in its pinned bottom, folds into the chat as You picked: Yes');
   const pinAt = () => browser.evalIn(dash, `(() => { const p = document.querySelector('.tl-pin'), g = document.querySelector('${card}'); if (!p || !g) return null; const a = p.getBoundingClientRect(), b = g.getBoundingClientRect(); return Math.round(a.left + a.width / 2 - b.right) + ',' + Math.round(a.top + a.height / 2 - b.top); })()`);
   await browser.evalIn(dash, 'document.activeElement?.blur()');
   const before = await until(pinAt, 'the pin on the goal');
@@ -576,13 +582,18 @@ async function threads({ DASH, pane }) {
   await until(() => JSON.parse(dt(['thread', 'show', T, '--json'])).status === 'resolved', 'resolved');
   await until(() => browser.evalIn(dash, `!document.querySelector('.tl-pin')`), 'the pin gone');
   await browser.click(dash, dash, '.pagebar .tt');
-  // the button opens the panel on its Inbox tab (kit-100): the threads are the Threads tab's, clicked once the panel is at rest
+  // the button opens the panel on its Inbox tab (kit-100), clicked once the panel is at rest: two tabs, Inbox and Terminal (kit-712)
   await until(() => browser.evalIn(dash, `document.body.classList.contains('threads-open') && getComputedStyle(document.getElementById('threads')).transform === 'none'`), 'the panel open, at rest', 10000);
-  await browser.click(dash, dash, '#th-tabs [role="tab"][data-tab="threads"]');
-  await until(() => browser.evalIn(dash, `location.hash.endsWith('th=open') && !!document.querySelector('#th-pane [data-thf="resolved"]')`), 'the panel on Threads', 10000);
+  const tabs = await until(() => browser.evalIn(dash, `(() => { const t = [...document.querySelectorAll('#th-tabs [role="tab"]')].map((e) => e.dataset.tab).join(); return t || null; })()`), 'the panel\'s tabs');
+  assert.equal(tabs, 'inbox,terminal', 'two tabs: Inbox and Terminal');
+  await browser.click(dash, dash, '#th-tabs [role="tab"][data-tab="terminal"]');
+  await until(() => browser.evalIn(dash, `!!document.querySelector('#th-pane [data-thf="supervisor"]') && !!document.querySelector('#th-pane [data-thf="shell"]')`), 'Terminal: Supervisor and Shell', 10000);
+  await browser.click(dash, dash, '#th-tabs [role="tab"][data-tab="inbox"]');
+  // the Inbox's feed (kit-713): the goal's thread is gone from it, and listed under the Resolved filter
+  await until(() => browser.evalIn(dash, `!!document.querySelector('#th-pane [data-thf="resolved"]') && !document.querySelector('#tl-list [data-feed="thread:${T}"]')`), 'the Inbox\'s feed, the thread no longer in it', 10000);
   await browser.click(dash, dash, '#th-pane [data-thf="resolved"]');
-  await until(() => browser.evalIn(dash, `!!document.querySelector('#tl-list [data-tl-open="${T}"]')`), 'listed under Resolved');
-  stepOk('accepting the proposal resolved it: the pin went, and the panel lists it under Resolved');
+  await until(() => browser.evalIn(dash, `/[?&]th=resolved\\b/.test(location.hash) && !!document.querySelector('#tl-list [data-feed="thread:${T}"]')`), 'listed under Resolved');
+  stepOk('accepting the proposal resolved it: the pin went; the panel\'s tabs are Inbox and Terminal, and the Inbox lists it under Resolved');
   return G;
 }
 
