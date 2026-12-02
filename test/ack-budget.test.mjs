@@ -125,6 +125,7 @@ test('ack budget: the supervisor\'s fourth ack is refused, the owner\'s passes, 
     const err = fails(['ack', 'move-stalled', one, '--reason', 'still looking'], SUP);
     assert.match(err, /set aside 3 time\(s\) already \(ack_budget\)/);
     assert.match(err, /ack --owner/);
+    assert.match(err, /ask the owner in the Inbox \(ask --acks 'move-stalled ticket:ch-01-one build:'/, 'the Inbox path, the finding named');
     assert.match(err, /ticket hold ch-01-one /, 'a ticket\'s finding: its hold');
     assert.ok(open(one), 'still open');
   });
@@ -199,5 +200,155 @@ test('ack budget: 0 makes every set-aside the owner\'s and raises nothing nobody
     assert.doesNotMatch(`${r.err}${r.out}`, /ticket hold/, 'no hold is offered where none covers the finding');
     ok(old, ['ack', target.kind, String(target.subject), '--reason', 'the owner\'s', '--owner']);
     assert.ok(all().acknowledged.some((x) => x.kind === target.kind && x.subject === target.subject), 'set aside');
+  });
+});
+
+// The owner's ruling from the Inbox (ask --acks): ackFacts, ownerSaysYes and ownerRuling, alone,
+// over a question view given.
+function loadRuling(view) {
+  const ctx = vm.createContext({
+    DAY: 864e5, isObj: (x) => !!x && typeof x === 'object' && !Array.isArray(x), writerClass: (by) => by,
+    logGet: (id) => (id === view?.id ? { type: 'question', id } : null), questionView: () => view,
+  });
+  return vm.runInContext(`${constText('OWNER_ACK_DAYS', ';\n')}${constText('OWNER_ACK_DAYS_MAX', ';\n')}${constText('sameAnswer', '};\n')}${constText('ackFacts', ';\n')}${constText('ownerSaysYes', '\n};\n')}${fnText('ownerRuling')}\n;({ ackFacts, ownerSaysYes, ownerRuling })`, ctx);
+}
+const ACKS = { kind: 'production-key-in-worktrees', subject: 'config/master.key', detail: 'copies the key into 3 worktrees', days: 7 };
+const yesView = (over = {}) => ({ id: 'q-1', status: 'answered', answered_by: 'owner', answered_at: at(2 * H), rewritten: false, in_words: false, choice: 'Yes', answer: 'Yes', acks: ACKS, ...over });
+const ownerAck = (over = {}) => ({ kind: 'finding-ack', source: 'question', subject: `${ACKS.kind} ${ACKS.subject}`, refs: ['q-1'], created_at: at(2 * H), created_by: 'owner', ...over });
+
+test('owner ack from the Inbox: only the owner\'s own Yes counts (ownerSaysYes)', () => {
+  const yes = (over) => loadRuling(null).ownerSaysYes(yesView(over));
+  assert.equal(yes({}), true, 'a Yes pick');
+  assert.equal(yes({ choice: 'Yes', answer: 'Yes — keep it' }), true, 'a Yes pick with a note');
+  assert.equal(yes({ in_words: null, choice: null, answer: 'Yes — set it aside' }), true, 'no pick recorded (terminal, chat, thread): its leading label, as every answer is read');
+  assert.equal(yes({ choice: 'No', answer: 'No' }), false, 'a No pick');
+  assert.equal(yes({ in_words: true, choice: null, answer: 'Yes' }), false, 'words alone, never a reading of them, even a bare Yes');
+  assert.equal(yes({ in_words: null, choice: null, answer: 'Yesterday was fine' }), false, 'a leading word that only starts with yes');
+  assert.equal(yes({ status: 'defaulted', answered_by: 'supervisor (default)' }), false, 'a default');
+  assert.equal(yes({ rewritten: true }), false, 'an answer the question was rewritten after');
+  assert.equal(yes({ answered_by: 'supervisor' }), false, 'no one but the owner');
+});
+
+test('owner ack from the Inbox: a ruling lasts its days, from the owner\'s line, and cites its question (ownerRuling)', () => {
+  const r = (view, ack, t = now) => loadRuling(view).ownerRuling(ack, t);
+  const got = r(yesView(), ownerAck());
+  assert.ok(got, 'the owner\'s Yes holds');
+  assert.equal(got.question, 'q-1');
+  assert.equal(got.until, new Date(now - 2 * H + 7 * DAY).toISOString(), 'seven days from the ack');
+  assert.ok(r(yesView(), ownerAck(), now + 7 * DAY - 2 * H - 1), 'a moment before its days are up');
+  assert.equal(r(yesView(), ownerAck(), now + 7 * DAY - 2 * H), null, 'its days are up');
+  assert.equal(r(yesView({ acks: { ...ACKS, days: 365 } }), ownerAck(), now + 91 * DAY), null, 'a hand-written period is capped at 90 days');
+  assert.equal(r(yesView({ choice: 'No', answer: 'No' }), ownerAck()), null, 'a No behind it');
+  assert.equal(r(yesView({ rewritten: true }), ownerAck()), null, 'the question rewritten after the answer');
+  assert.equal(r(yesView(), ownerAck({ created_by: 'supervisor' })), null, 'the supervisor\'s line');
+  assert.equal(r(yesView(), ownerAck({ created_by: 'ticket' })), null, 'a worker\'s line');
+  assert.equal(r(yesView(), ownerAck({ source: 'ack' })), null, 'not from a question');
+  assert.equal(r(yesView(), ownerAck({ subject: 'production-key-in-worktrees other.key' })), null, 'another finding than the question asked about');
+  assert.equal(r(yesView(), ownerAck({ refs: ['q-2'] })), null, 'no such question');
+  assert.equal(r(yesView({ answered_at: at(H) }), ownerAck()), null, 'written before the owner answered');
+});
+
+test('owner ack from the Inbox: the facts are the detail, numbers aside (ackFacts)', () => {
+  const { ackFacts } = loadRuling(null);
+  assert.equal(ackFacts('answered 5h ago, 3 files'), ackFacts('answered 30h ago, 12 files'), 'an age or a count ticking over');
+  assert.equal(ackFacts('v1.2.3 is  out'), ackFacts('v1.10 is out'), 'numbers and spacing');
+  assert.notEqual(ackFacts('copies config/master.key into every worktree'), ackFacts('copies config/production.key into every worktree'), 'a changed word');
+});
+
+test('owner ack from the Inbox: ask --acks, and the owner\'s Yes sets the finding aside for its days', async (t) => {
+  const F = fleetFixture('owner-ack-inbox');
+  fixtures.push(F);
+  const { old, ok, g, run } = F;
+  const fails = (args, role) => { const r = run(old, args, role); assert.notEqual(r.status, 0, `${args.join(' ')} should fail: ${r.out}`); return `${r.err}\n${r.out}`; };
+  // a project's production key copied into every worktree: a standing high finding only the owner ends
+  const sf = path.join(old, 'docs/devteam/project/settings.md');
+  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"worktree_files": ["config/dev.key"]', '"worktree_files": ["config/dev.key", "config/master.key"], "question_default_after_hours": 0.0003'));
+  const enc = path.join(old, 'config/credentials.yml.enc');
+  fs.writeFileSync(enc, 'not real\n');
+  g(['add', '-A'], old); g(['commit', '-qm', 'settings'], old); g(['push', '-q', 'origin', 'main'], old);
+  const K = 'production-key-in-worktrees';
+  const S = 'config/master.key';
+  const sup = (args) => ok(old, args, SUP);
+  const metrics = () => json(ok(old, ['metrics', '--json']));
+  const open = () => metrics().findings.find((x) => x.kind === K && x.subject === S);
+  const acked = () => metrics().acknowledged.find((x) => x.kind === K && x.subject === S);
+  let n = 0;
+  const ask = (...extra) => sup(['ask', '--acks', `${K} ${S}`, '--question', `Keep the production key reminder set aside, round ${++n}?`, '--recommendation', 'Yes', '--stake', '1', '--urgency', '1', '--new-because', `round ${n}`, ...extra]).split('\n').pop().trim();
+  const view = (q) => json(ok(old, ['questions', '--id', q, '--json']))[0];
+  await t.test('ask refuses what a Yes can\'t set aside', () => {
+    assert.ok(open(), 'the finding is live');
+    assert.match(fails(['ask', '--acks', `${K} other.key`, '--question', 'Set it aside?', '--recommendation', 'Yes'], SUP), /no current finding/);
+    assert.match(fails(['ask', '--for-days', '7', '--question', 'Set it aside?'], SUP), /--for-days goes with --acks/);
+    for (const d of ['0', '91', '2.5']) assert.match(fails(['ask', '--acks', `${K} ${S}`, '--for-days', d, '--question', 'Set it aside?', '--recommendation', 'Yes'], SUP), /--for-days is a whole number of days, 1 to 90/);
+    assert.match(fails(['ask', '--acks', `${K} ${S}`, '--question', 'Set it aside?'], SUP), /--recommendation Yes or No/);
+    assert.match(fails(['ask', '--acks', `${K} ${S}`, '--question', 'Set it aside?', '--recommendation', 'Yes', '--options', 'a', 'b'], SUP), /kit writes its choices/);
+    assert.match(fails(['ask', '--acks', `${K} ${S}`, '--question', 'Set it aside?', '--recommendation', 'Yes', '--default', 'Yes'], SUP), /never their silence/);
+  });
+  await t.test('the question shows Yes and No and the period; one open question per finding', () => {
+    const q = ask('--for-days', '7');
+    const v = view(q);
+    assert.deepEqual(v.labels, ['Yes', 'No']);
+    assert.match(v.context, /If you answer Yes, this reminder is set aside for 7 days, or until what it says changes/);
+    assert.deepEqual({ ...v.acks, detail: undefined }, { kind: K, subject: S, days: 7, detail: undefined });
+    assert.match(fails(['ask', '--acks', `${K} ${S}`, '--question', 'Set it aside again?', '--recommendation', 'Yes'], SUP), new RegExp(`${q} already asks the owner`));
+    // the supervisor answering is no owner's answer
+    fails(['answer', q, '--choice', 'Yes'], SUP);
+    assert.ok(open(), 'still up');
+    // the owner's No keeps it up
+    ok(old, ['answer', q, '--choice', 'No']);
+    assert.ok(open() && !acked(), 'a No sets nothing aside');
+  });
+  await t.test('words alone, or a default, set nothing aside', () => {
+    const q1 = ask();
+    const said = ok(old, ['answer', q1, 'yes, keep it', '--in-words']);
+    assert.match(said, /stays up: only a Yes sets it aside/);
+    assert.ok(open() && !acked(), 'words alone');
+    const q2 = ask('--default', 'No');
+    sleep(1500);
+    sup(['answer', q2, '--defaulted']);
+    assert.equal(view(q2).status, 'defaulted');
+    assert.ok(open() && !acked(), 'a default');
+  });
+  await t.test('a finding gone by the time the owner says Yes is not set aside', () => {
+    const q = ask();
+    fs.rmSync(enc);
+    const said = ok(old, ['answer', q, '--choice', 'Yes']);
+    assert.match(said, /no longer a finding, so nothing was set aside/);
+    fs.writeFileSync(enc, 'not real\n');
+    assert.ok(open() && !acked(), 'back, and not set aside');
+  });
+  await t.test('the owner\'s Yes sets it aside for the days asked, citing the question', () => {
+    const q = ask('--for-days', '7');
+    const t0 = Date.now();
+    const said = ok(old, ['answer', q, '--choice', 'Yes', '--', 'keep it']);
+    assert.match(said, /set aside for 7 day\(s\)/);
+    assert.ok(!open(), 'out of the findings');
+    const a = acked();
+    assert.ok(a, 'acknowledged');
+    assert.equal(a.ack.by, 'owner');
+    assert.equal(a.ack.question, q);
+    const until = Date.parse(a.ack.until);
+    assert.ok(until >= t0 + 7 * DAY - 5000 && until <= Date.now() + 7 * DAY, `seven days on: ${a.ack.until}`);
+    // past finding_ack_hours (24h) it still holds: the hub, hello and box-status read the same metrics
+    assert.match(fails(['ask', '--acks', `${K} ${S}`, '--question', 'Set it aside once more?', '--recommendation', 'Yes'], SUP), /no current finding/, 'not asked again while it holds');
+  });
+  await t.test('it comes back once what it says changes', () => {
+    // agent-harness files tracked in git: the subject is the first three, the detail lists five
+    for (const f of ['.aider.a', '.aider.b', '.aider.c']) fs.writeFileSync(path.join(old, f), 'x\n');
+    g(['add', '-f', '.aider.a', '.aider.b', '.aider.c'], old);
+    const R = 'tracked-runtime-file';
+    const find = (m) => m.find((x) => x.kind === R);
+    const before = find(metrics().findings);
+    assert.ok(before, 'the finding is live');
+    const q = sup(['ask', '--acks', `${R} ${before.subject}`, '--question', 'Leave the tracked harness files as they are?', '--recommendation', 'Yes', '--stake', '1', '--urgency', '1']).split('\n').pop().trim();
+    ok(old, ['answer', q, '--choice', 'Yes']);
+    assert.ok(!find(metrics().findings) && find(metrics().acknowledged), 'set aside');
+    // a fourth: the same subject, another word in what it says
+    fs.writeFileSync(path.join(old, '.aider.d'), 'x\n');
+    g(['add', '-f', '.aider.d'], old);
+    const after = find(metrics().findings);
+    assert.ok(after, 'back');
+    assert.equal(after.subject, before.subject, 'the same subject');
+    assert.ok(!find(metrics().acknowledged), 'no longer set aside');
   });
 });

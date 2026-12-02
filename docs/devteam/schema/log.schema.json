@@ -1816,6 +1816,19 @@
             "description": "the worker message this question escalates",
             "x-tip": "The agent's message it escalates."
           },
+          "acks": {
+            "type": "object",
+            "description": "On a question asked with ask --acks (ask writes it): the metrics finding the owner's own Yes sets aside, as it was when asked: its kind, subject and detail, and the days the set-aside lasts (1 to 90). The answer writes the owner's finding-ack (source question, citing this question); it counts while the owner's answer stands (a Yes pick, or a leading Yes; never a default, words alone or an answer the question was rewritten after), for those days, and while the finding's detail reads as it did (numbers aside).",
+            "properties": {
+              "kind": { "type": "string" },
+              "subject": { "type": "string" },
+              "detail": { "type": "string" },
+              "days": { "type": "integer", "minimum": 1, "maximum": 90 }
+            },
+            "required": ["kind", "subject", "detail", "days"],
+            "additionalProperties": false,
+            "x-tip": "The finding a Yes sets aside, and for how long."
+          },
           "met": {
             "type": "object",
             "description": "On a goal-met question (ask writes it): the goal as asked, basis (a hash of its title, measure and milestones), and the reading the question shows (null for an owner-read goal, whose yes is the reading). The owner's yes marks the goal met only while its basis is still this, after a repo or prod check reads it again.",
