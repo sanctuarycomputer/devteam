@@ -12133,7 +12133,7 @@ function cmdAnswer() {
     // a default fires at its deadline, not before, and only where it could fire when asked (defaultGap)
     { const why = defaultGap(v, new Date().toISOString()); if (why) die(why); }
     // a question asked while an outage was open is the owner's while one is open: no default fires
-    if ((logGet(id)?.in_scope === true || outageOpenAt(logGet(id)?.created_at)) && openOutagesNow().length) die(`${id} was asked while an outage was open, and one is open now (${openOutagesNow().join(', ')}): its default doesn't fire until every outage is over; it is the owner's to answer`);
+    if (askedInOutage(id) && openOutagesNow().length) die(`${id} was asked while an outage was open, and one is open now (${openOutagesNow().join(', ')}): its default doesn't fire until every outage is over; it is the owner's to answer`);
     // a default never overrides the owner's later no on the same remediation and target
     if (v.class === 'production-remediation') {
       const rem = (v.blocks ?? []).find((b) => b.startsWith('remediation:'));
@@ -17588,8 +17588,12 @@ function defaultGap(v, now = null) {
   if (v.deadline && at && Date.parse(at) < Date.parse(v.deadline)) return now ? `${v.id}'s default fires at ${v.deadline}; until then it is the owner's to answer` : `${v.id} was defaulted before its deadline (${v.deadline})`;
   // asked while an outage was open and defaulted while one was (a line written by hand included):
   // answer --defaulted refuses it, and a default line written anyway approves nothing
-  const qq = logGet(v.id);
-  const openThen = !now && at && (qq?.in_scope === true || outageOpenAt(qq?.created_at)) ? outageOpenAt(at) : null;
+  // a default line is judged at its own date and at its place in its file (a line written by hand
+  // and dated back or ahead too): one dated later than now is no default; one written while an
+  // outage was open, on a question asked while one was, approves nothing
+  const dl = now ? null : readLog().lines.filter((l) => l.id === v.id && l.op === 'set' && l.status === 'defaulted').pop();
+  if (dl && Date.parse(dl.at) > Date.now() + 60000) return `${v.id}'s default line is dated ${dl.at}, later than now: a default is written when it fires`;
+  const openThen = dl && askedInOutage(v.id) ? openAtAny(placedAt(dl)) : null;
   if (openThen) return `${v.id} was asked while an outage was open and defaulted while ${openThen} was: a default approves nothing while one is open`;
   return null;
 }
@@ -41508,22 +41512,25 @@ const outageChain = (o) => { const ids = outageChainIds(o); return breakGlassAct
 // outage's. The owner granted "don't ask me", never "go ahead over my no": any no of theirs here ends
 // break glass on the chain, and only their yes to breaking glass declares it again.
 // One rule decides whether an outage is open at a moment, for ask's scope, answer --defaulted and
-// every default's check alike. An outage is open from its first down poll (polled lately or not)
-// until that sensor is seen up, for a sensor in the settings that was seen up before it (a sensor
-// gone from the settings, or never seen up, shows none), and at most a week past its last poll; or
-// from its incident reaching severity 4 (its evidence sustained or not) until it is resolved or its
-// fix deployed; and through every flap's gap while a declaration on it is within its bound.
+// every default's check alike, read from what the log held then, never from today's settings
+// (removing or renaming a sensor never rewrites a past moment, nor ends a live outage's scope). A
+// down is open from its first down poll (polled lately or not) until an up of the same sensor or of
+// the same service (its URL's key), for a sensor that was seen up before it, and at most a week past
+// the last sighting of that sensor; an incident from reaching severity 4 (its evidence sustained or
+// not) until it is resolved or its fix deployed; and a declaration's chain while it is within its bound.
 function outagesOpenAt(at = new Date().toISOString()) {
   const t = String(at);
   const out = [];
   const obs = logObjects('observation').filter((x) => ['down', 'up'].includes(x.kind) && fromSensor(x) && String(x.created_at) <= t).sort(byTime);
-  for (const m of sensorList()) {
-    if (m.kind !== 'http') continue;
-    const last = obs.filter((x) => x.source === m.name).pop();
-    if (last?.kind !== 'down' || !sensorUpBefore(m.name, last.created_at)) continue;
-    const seen = Math.max(Date.parse(last.created_at), Date.parse(sensorState(m.name).last_at ?? '') || 0);
+  for (const [k, d] of obs.entries()) {
+    if (d.kind !== 'down') continue;
+    const later = obs.slice(k + 1);
+    if (later.some((u) => u.kind === 'up' && (u.source === d.source || (d.url_sha && u.url_sha === d.url_sha)))) continue;
+    if (later.some((u) => u.kind === 'down' && u.source === d.source)) continue;
+    if (!sensorUpBefore(d.source, d.created_at)) continue;
+    const seen = Math.max(Date.parse(d.created_at), Math.min(Date.parse(t), Date.parse(sensorState(d.source).last_at ?? '') || 0));
     if (Date.parse(t) - seen > BREAK_GLASS_CHAIN_QUIET) continue;
-    out.push(last.id);
+    out.push(d.id);
   }
   for (const x of logObjects('problem')) {
     if (!isIncident(x) || String(x.created_at) > t || !(incidentSeverity(x) >= 4)) continue;
@@ -41533,6 +41540,35 @@ function outagesOpenAt(at = new Date().toISOString()) {
   for (const g of breakGlassActsBounded()) if (String(g.created_at) <= t && String(g.until) > t) out.push(g.refs[0]);
   return [...new Set(out)];
 }
+// When a line may have been appended, as its file holds it: its own date, and where that date is
+// out of place in its file, the latest date above it (a line dated back) or the earliest below it, or
+// now (a line dated ahead), so a line written by hand reads at its place whatever date it claims
+const placedMemo = new WeakMap();
+const placedAt = (l) => {
+  const all = readLog().lines;
+  if (!placedMemo.has(all)) {
+    const m = new Map();
+    const files = new Map();
+    for (const x of all) { if (!files.has(x.__file)) files.set(x.__file, []); files.get(x.__file).push(x); }
+    for (const xs of files.values()) {
+      xs.sort((a, b) => a.__line - b.__line);
+      let top = '';
+      for (const x of xs) { m.set(x, { lo: top }); if (String(x.at) > top) top = String(x.at); }
+      let bottom = null;
+      for (const x of xs.reverse()) { m.get(x).hi = bottom; if (bottom === null || String(x.at) < bottom) bottom = String(x.at); }
+    }
+    placedMemo.set(all, m);
+  }
+  const at = String(l?.at ?? '');
+  const { lo = '', hi = null } = placedMemo.get(all).get(l) ?? {};
+  const now = new Date().toISOString();
+  const top = hi !== null && hi < now ? hi : now;
+  return [at, ...(lo > at ? [lo] : []), ...(top < at ? [top] : [])];
+};
+const openAtAny = (ts) => { for (const t of ts) { const o = outageOpenAt(t); if (o) return o; } return null; };
+// whether a question was asked while an outage was open: by its line's own date and by its place in
+// its file, never by a flag on the line
+const askedInOutage = (id) => { const ql = readLog().lines.find((l) => l.id === id && l.op === 'new'); return ql ? openAtAny(placedAt(ql)) : null; };
 const openOutagesNow = () => outagesOpenAt();
 const outageOpenAt = (at) => (at ? outagesOpenAt(at)[0] ?? null : null);
 const isOutageLine = (x) => { const y = logGet(x); return isIncident(y) || (y?.type === 'observation' && y.kind === 'down' && fromSensor(y)); };
@@ -41574,7 +41610,10 @@ function outageAnswers(o, now = Date.now(), inherit = true) {
   const spans = [...(ids.links ?? []), ...breakGlassActsBounded().filter((g) => ids.has(g.refs[0]) && String(g.created_at) <= nowIso).map((g) => ({ start: g.created_at, end: String(g.until) < nowIso ? g.until : nowIso }))];
   const running = (at) => spans.some((k) => String(at) >= String(k.start) && String(at) <= String(k.end));
   // (an incident below severity 4 is no outage: a no to a question about it is read as on main)
-  const openAt = (at) => running(at) && (o.kind === 'down' || o.severity >= 4);
+  // (an incident below severity 4 is no outage: an answer about it is read as on main; on an
+  // outage's chain, every answer that counts on it is a no unless it is the owner's pick of Yes)
+  const outage = o.kind === 'down' || o.severity >= 4;
+  const openAt = (at) => running(at) && outage;
   // An owner's answer is about the chain when its question names an outage of it or a fix of one, or
   // was asked while the chain ran, or was answered while it ran (an incident below severity 4 is
   // no outage: read as on main): a no is counted by when the question was asked as well as when it
@@ -41600,13 +41639,13 @@ function outageAnswers(o, now = Date.now(), inherit = true) {
       // (every no standing on that chain, a no to a question naming no outage included, given while
       // that sensor was still watched: up to its last line or poll, not after it left the settings)
       const watched = [...(outageChainIds(ox, now).names ?? [ox.sensor])].flatMap((nm) => [sensorState(nm).last_at, ...logObjects('observation').filter((y) => ['down', 'up'].includes(y.kind) && fromSensor(y) && y.source === nm).map((y) => y.created_at)]).filter(Boolean).map(String).sort().at(-1) ?? '';
-      for (const n of theirs) if (n.no && !n.general && first && String(n.at) < first && String(n.at) <= watched && !picked.some(({ l }) => l === n.line)) picked.push({ l: n.line, q: logGet(n.id) });
+      for (const n of theirs) if (n.no && !n.general && first && String(n.at) < first && String(n.at) <= watched && !picked.some(({ l }) => l === n.line)) picked.push({ l: n.line, q: logGet(n.id), carried: true });
     }
   }
   // and the question that lifts a no counted here counts with it, wherever it was asked
   const noIds = new Set(picked.map(({ q }) => q.id));
   for (const p of lines) if (p.q.lifts && noIds.has(p.q.lifts) && !picked.includes(p)) picked.push(p);
-  return picked.map(({ l, q }) => ({ id: q.id, at: l.at, asked: q.created_at, cls: q.class ?? null, answer: l.answer, yes: !!q.yes_by_pick && pickedYes(q, l), no: ownYes(q, l) ? false : q.yes_by_pick || (q.neutral !== true && (q.in_scope === true || openAt(q.created_at) || openAt(l.at))) ? !pickedYes(q, l) : saidNo(q, l), named: questionNames(q).some((x) => ids.has(x) || fixes.has(x)), general: generalAsk(q), lifts: q.lifts ?? null, by_pick: !!q.yes_by_pick, neutral: q.neutral === true, kind: q.kind ?? 'owner-decision', in: !!q.yes_by_pick || q.in_scope === true || q.neutral === true || openAt(q.created_at) || openAt(l.at), line: l }))
+  return picked.map(({ l, q, carried }) => ({ id: q.id, at: l.at, asked: q.created_at, cls: q.class ?? null, answer: l.answer, yes: !!q.yes_by_pick && pickedYes(q, l), no: ownYes(q, l) ? false : q.neutral === true ? neutralNo(q, l) : outage ? !pickedYes(q, l) : saidNo(q, l), named: questionNames(q).some((x) => ids.has(x) || fixes.has(x)), general: generalAsk(q), lifts: q.lifts ?? null, by_pick: !!q.yes_by_pick, neutral: q.neutral === true, kind: q.kind ?? 'owner-decision', in: !!carried || !!q.yes_by_pick || q.in_scope === true || q.neutral === true || openAt(q.created_at) || openAt(l.at), line: l }))
     .sort((a, b) => String(a.at).localeCompare(String(b.at)));
 }
 // what a question names: the outage lines, fixes and steps it blocks, approves or refs

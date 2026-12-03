@@ -1313,7 +1313,7 @@ console.log(JSON.stringify({ cursor: 'x' }));
     const txt = fs.readFileSync(sf, 'utf8');
     const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
     const j = JSON.parse(m[1]);
-    j.sensors = { errs: { kind: 'probe', probe: 'project/sensors/errs.mjs', triage: { min_level: 'warning' } }, ...Object.fromEntries(['web', 'api', 'mail', 'cdn', 'raw', 'dock', 'pier'].map((n) => [n, { kind: 'http', url: `http://127.0.0.1:9/${n}` }])) };
+    j.sensors = { errs: { kind: 'probe', probe: 'project/sensors/errs.mjs', triage: { min_level: 'warning' } }, ...Object.fromEntries(['web', 'api', 'mail', 'cdn', 'raw', 'dock', 'pier', 'old1', 'new1'].map((n) => [n, { kind: 'http', url: `http://127.0.0.1:9/${n}` }])) };
     j.gates = { check: 'true' };
     fs.writeFileSync(sf, txt.replace(m[1], () => JSON.stringify(j, null, 2)));
     g(['add', '-A'], old);
@@ -1326,7 +1326,14 @@ console.log(JSON.stringify({ cursor: 'x' }));
     await t.test('with no outage open, a question is asked and read as on main', () => {
       // a down from a sensor gone from the settings, and one from a sensor never seen up, with no up
       // after either: neither is an outage, now or for any default later (review 26: F2)
-      sensorLine('down', 'gone');
+      // (review 29: the week cap) a down not seen since a week and more ago, from a sensor since gone
+      // from the settings: no outage now
+      { const back = (d) => new Date(Date.now() - d * 86400000).toISOString();
+        fs.mkdirSync(path.join(old, 'docs/devteam/run/sensors/gone'), { recursive: true });
+        fs.appendFileSync(path.join(old, 'docs/devteam/run/sensors/gone/samples.jsonl'), `${JSON.stringify({ at: back(9), ok: true, status: 200 })}\n`);
+        const at = back(8);
+        fs.appendFileSync(path.join(logDir, `supervisor-${at.slice(0, 7)}.jsonl`), `${JSON.stringify({ v: 1, op: 'new', type: 'observation', id: `o-${at.slice(0, 10).replace(/-/g, '')}-${at.slice(11, 23).replace(/[:.]/g, '')}-supervisor`, at, by: 'supervisor', source: 'gone', subject: 'sensor:gone', detector: 'sensor', kind: 'down', detail: 'gone is down', severity: 4, refs: [] })}\n`);
+        write(path.join(old, 'docs/devteam/run/sensors/gone/state.json'), JSON.stringify({ state: 'ok', fails: 0, last_at: back(8) })); }
       sensorLine('down', 'raw', undefined, true);
       const qd0 = ask(['--class', 'incident-fix', '--blocks', low, '--question', 'Fix the old API calls on Friday?', '--recommendation', 'Yes', '--default', 'Yes', '--deadline', '15m', '--new-because', 'Friday is quiet']);
       assert.equal(get(qd0).in_scope, undefined);
@@ -1390,11 +1397,15 @@ console.log(JSON.stringify({ cursor: 'x' }));
       const qr = ask(['--blocks', d1, '--question', 'May I restart dock if it drops again?', '--recommendation', 'Yes', '--choices', '[{"label":"Yes"},{"label":"No"}]', '--no-default', 'the owner decides']);
       assert.equal(get(qr).in_scope, undefined);
       owner(['answer', qr, '--choice', 'No']);
+      // one naming the chain with choices of its own, asked and answered in the gap: anything but a
+      // pick of Yes is a no on the chain (review 28: F1)
+      const qleave = ask(['--blocks', d1, '--question', 'If dock drops again, what should I do?', '--recommendation', 'Restart it', '--choices', '[{"label":"Restart it"},{"label":"Leave it alone"}]', '--no-default', 'the owner decides']);
+      owner(['answer', qleave, '--choice', 'Leave it alone']);
       const d2 = sensorLine('down', 'dock');
-      fails(['sensor', 'break-glass', 'sensor:dock', '--because', 'dock is down'], new RegExp(`\\(${qr}, `));
+      fails(['sensor', 'break-glass', 'sensor:dock', '--because', 'dock is down'], new RegExp(`\\(${qleave}, `));
       // the owner's yes to an unrelated question lifts nothing
       owner(['answer', ask(['--question', 'Use the new icons in the footer?', '--recommendation', 'Yes', '--no-default', 'the owner decides']), '--choice', 'Yes']);
-      fails(['sensor', 'break-glass', 'sensor:dock', '--because', 'dock is down'], new RegExp(`\\(${qr}, `));
+      fails(['sensor', 'break-glass', 'sensor:dock', '--because', 'dock is down'], new RegExp(`\\((${qr}|${qleave}), `));
       fails(['act', '--break-glass', 'sensor:dock', '--kind', 'restart', '--', 'restarted dock'], /no break glass in force/);
       // their yes to a question naming the chain does, as on main
       owner(['answer', ask(['--blocks', d2, '--question', 'Dock is down again: may I restart it now?', '--recommendation', 'Yes', '--no-default', 'the owner decides']), '--choice', 'Yes']);
@@ -1556,6 +1567,125 @@ console.log(JSON.stringify({ cursor: 'x' }));
       fs.appendFileSync(path.join(logDir, `supervisor-${new Date().toISOString().slice(0, 7)}.jsonl`), `${JSON.stringify({ v: 1, op: 'set', type: 'question', id: qd3, at: stamp(), by: 'supervisor', status: 'defaulted' })}\n`);
       fails(['decide', '--class', 'incident-fix', '--approved', qd3, '--refs', low, 'web-15-old-api', '--', 'fix the old API calls'], new RegExp(`${qd3} was asked while an outage was open and defaulted while \\S+ was`));
       assert.match(`${run(['log-check'], {}).out}`, new RegExp(qd3));
+      // a question line written by hand without the in_scope flag, asked while an outage is open, and
+      // a default line by hand: the asked time decides, never the flag (review 28: F3)
+      const qline = lines().find((l) => l.id === qd3 && l.op === 'new');
+      const at4 = stamp();
+      const qh = `q-${at4.slice(0, 10).replace(/-/g, '')}-${at4.slice(11, 23).replace(/[:.]/g, '')}-supervisor`;
+      const { in_scope: _flag, yes_by_pick: _pick, ...bare } = qline;
+      fs.appendFileSync(path.join(logDir, `supervisor-${new Date().toISOString().slice(0, 7)}.jsonl`), `${JSON.stringify({ ...bare, id: qh, at: at4, question: 'Fix the old API calls before the weekend?', deadline: new Date(Date.now() - 60000).toISOString() })}\n`);
+      assert.equal(get(qh).in_scope, undefined);
+      fails(['answer', qh, '--defaulted'], /its default doesn't fire until every outage is over/);
+      fs.appendFileSync(path.join(logDir, `supervisor-${new Date().toISOString().slice(0, 7)}.jsonl`), `${JSON.stringify({ v: 1, op: 'set', type: 'question', id: qh, at: stamp(), by: 'supervisor', status: 'defaulted' })}\n`);
+      fails(['decide', '--class', 'incident-fix', '--approved', qh, '--refs', low, 'web-16-old-api', '--', 'fix the old API calls'], new RegExp(`${qh} was asked while an outage was open and defaulted while \\S+ was`));
+      // a question line and a default line by hand, both dated back a month, before any outage (the
+      // default after the deadline): each is read at its place in its file
+      const ago = (d) => new Date(Date.now() - d * 86400000).toISOString();
+      const at6 = ago(30);
+      const qb = `q-${at6.slice(0, 10).replace(/-/g, '')}-${at6.slice(11, 23).replace(/[:.]/g, '')}-supervisor`;
+      fs.appendFileSync(path.join(logDir, `supervisor-${new Date().toISOString().slice(0, 7)}.jsonl`), `${JSON.stringify({ ...bare, id: qb, at: at6, question: 'Fix the old API calls in the archive?', deadline: ago(29.5) })}\n`);
+      fs.appendFileSync(path.join(logDir, `supervisor-${new Date().toISOString().slice(0, 7)}.jsonl`), `${JSON.stringify({ v: 1, op: 'set', type: 'question', id: qb, at: ago(29), by: 'supervisor', status: 'defaulted' })}\n`);
+      fails(['decide', '--class', 'incident-fix', '--approved', qb, '--refs', low, 'web-20-old-api', '--', 'fix the old API calls'], new RegExp(`${qb} was asked while an outage was open and defaulted while \\S+ was`));
     });
+
+    await t.test('a sensor removed from the settings rewrites no past moment, and carries its no to the sensor that replaces it (review 28: F2, review 29: F2)', () => {
+      const back = (id) => fs.appendFileSync(path.join(logDir, `supervisor-${new Date().toISOString().slice(0, 7)}.jsonl`), `${JSON.stringify({ v: 1, op: 'set', type: 'question', id, at: stamp(), by: 'supervisor', status: 'defaulted' })}\n`);
+      // a hand default written during cdn's down
+      const cdnDown = sensorLine('down', 'cdn');
+      const qc = ask(['--class', 'incident-fix', '--blocks', low, '--question', 'Fix the old API calls while cdn is down?', '--recommendation', 'Yes', '--default', 'Yes', '--deadline', '15m', '--new-because', 'cdn went down']);
+      waited(qc);
+      back(qc);
+      fails(['decide', '--class', 'incident-fix', '--approved', qc, '--refs', low, 'web-17-old-api', '--', 'fix the old API calls'], new RegExp(`${qc} was asked while an outage was open`));
+      // a question naming no outage, answered in the owner's own words during old1's down
+      const qo = ask(['--question', 'May I clear the old1 cache if it fails?', '--recommendation', 'Yes', '--no-default', 'the owner decides']);
+      sensorLine('down', 'old1');
+      owner(['answer', qo, "I'd rather you didn't touch it"]);
+      // old1 polled once more after it (still watched), then removed
+      write(path.join(old, 'docs/devteam/run/sensors/old1/state.json'), JSON.stringify({ state: 'ok', fails: 0, last_at: new Date().toISOString() }));
+      fails(['sensor', 'break-glass', 'sensor:old1', '--because', 'old1 is down'], new RegExp(`--lifts ${qo}\\)`));
+      // cdn and old1 removed from the settings; new1 (another URL) replaces old1
+      const sf = path.join(old, 'docs/devteam/project/settings.md');
+      const txt = fs.readFileSync(sf, 'utf8');
+      const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
+      const j = JSON.parse(m[1]);
+      delete j.sensors.cdn; delete j.sensors.old1;
+      fs.writeFileSync(sf, txt.replace(m[1], () => JSON.stringify(j, null, 2)));
+      g(['commit', '-qam', 'cdn and old1 gone'], old); g(['push', '-q', 'origin', 'main'], old);
+      // the default written during cdn's down still approves nothing, read from cdn's own down
+      fails(['decide', '--class', 'incident-fix', '--approved', qc, '--refs', low, 'web-17-old-api', '--', 'fix the old API calls'], new RegExp(`${qc} was asked while an outage was open and defaulted while ${cdnDown} was`));
+      // and the no carries to new1
+      sensorLine('down', 'new1');
+      fails(['sensor', 'break-glass', 'sensor:new1', '--because', 'new1 is down'], new RegExp(`--lifts ${qo}\\)`));
+      fails(['act', '--break-glass', 'sensor:new1', '--kind', 'restart', '--', 'restarted new1'], /no break glass in force/);
+      // a carried no stands until its lift: the owner's Yes to a question naming new1 doesn't clear it
+      owner(['answer', ask(['--blocks', lines().filter((l) => l.type === 'observation' && l.source === 'new1').pop().id, '--question', 'May I clear the new1 cache?', '--recommendation', 'Yes', '--no-default', 'the owner decides']), '--choice', 'Yes']);
+      fails(['sensor', 'break-glass', 'sensor:new1', '--because', 'new1 is down'], new RegExp(`--lifts ${qo}\\)`));
+      lift(qo, 'You left old1 alone: may break glass go on for new1?');
+      sup(['sensor', 'break-glass', 'sensor:new1', '--because', 'new1 is down']);
+      // a default line dated ahead is no default, and log-check names it (review 29: F1); written last,
+      // since a line dated ahead moves its file's clock
+      const qf = ask(['--class', 'incident-fix', '--blocks', low, '--question', 'Fix the old API calls after new1?', '--recommendation', 'Yes', '--default', 'Yes', '--deadline', '15m', '--new-because', 'new1 is up next']);
+      waited(qf);
+      const ahead = new Date(Date.now() + 8 * 86400000).toISOString();
+      fs.appendFileSync(path.join(logDir, `supervisor-${new Date().toISOString().slice(0, 7)}.jsonl`), `${JSON.stringify({ v: 1, op: 'set', type: 'question', id: qf, at: ahead, by: 'supervisor', status: 'defaulted' })}\n`);
+      fails(['decide', '--class', 'incident-fix', '--approved', qf, '--refs', low, 'web-18-old-api', '--', 'fix the old API calls'], new RegExp(`${qf}'s default line is dated \\S+, later than now`));
+      assert.match(`${run(['log-check'], {}).out}`, new RegExp(qf));
+      // a question line written by hand, with no flag and dated ahead past the week cap, then a default
+      // line by hand: read at its place in its file, it was asked while an outage was open
+      const fl = lines().find((l) => l.id === qf && l.op === 'new');
+      const { in_scope: _f2, yes_by_pick: _p2, ...bare2 } = fl;
+      const at5 = new Date(Date.now() + 9 * 86400000).toISOString();
+      const qa = `q-${at5.slice(0, 10).replace(/-/g, '')}-${at5.slice(11, 23).replace(/[:.]/g, '')}-supervisor`;
+      fs.appendFileSync(path.join(logDir, `supervisor-${new Date().toISOString().slice(0, 7)}.jsonl`), `${JSON.stringify({ ...bare2, id: qa, at: at5, question: 'Fix the old API calls next month?', deadline: new Date(Date.now() - 60000).toISOString() })}\n`);
+      back(qa);
+      fails(['decide', '--class', 'incident-fix', '--approved', qa, '--refs', low, 'web-19-old-api', '--', 'fix the old API calls'], new RegExp(`${qa} was asked while an outage was open`));
+    });
+  } finally { F.done(); }
+});
+
+// A no carried to a renamed and moved sensor, in a fresh fleet where nothing else is open: no
+// declaration's bound, no incident, no other down, so only the carry can hold it (review 29: F2)
+test('break glass: the owner\'s no on a sensor carries to the sensor that replaces it at another URL', () => {
+  const F = fleetFixture('break-glass-carry');
+  const { old, g } = F;
+  const run = (args, role = SUP) => F.run(old, args, role);
+  const sup = (args) => F.ok(old, args, SUP);
+  const owner = (args) => F.ok(old, args, {});
+  const fails = (args, why) => { const r = run(args); assert.notEqual(r.status, 0, `${args.join(' ')} should fail: ${r.out}`); assert.match(`${r.err}\n${r.out}`, why, args.join(' ')); };
+  const ask = (args) => sup(['ask', ...args, '--stake', '1', '--urgency', '3']).split('\n')[0];
+  const logDir = path.join(old, 'docs/devteam/run/log');
+  let last = '';
+  const stamp = () => { let at = new Date().toISOString(); while (at <= last) at = new Date().toISOString(); last = at; return at; };
+  const sensorLine = (kind, name) => {
+    const dir = path.join(old, 'docs/devteam/run/sensors', name);
+    fs.mkdirSync(dir, { recursive: true });
+    if (kind === 'down') fs.appendFileSync(path.join(dir, 'samples.jsonl'), `${JSON.stringify({ at: new Date(Date.now() - 40 * 3600000).toISOString(), ok: true, status: 200 })}\n`);
+    const at = stamp();
+    const id = `o-${at.slice(0, 10).replace(/-/g, '')}-${at.slice(11, 23).replace(/[:.]/g, '')}-supervisor`;
+    fs.appendFileSync(path.join(logDir, `supervisor-${at.slice(0, 7)}.jsonl`), `${JSON.stringify({ v: 1, op: 'new', type: 'observation', id, at, by: 'supervisor', source: name, subject: `sensor:${name}`, detector: 'sensor', kind, detail: `${name} is ${kind}`, severity: kind === 'down' ? 4 : 1, refs: [] })}\n`);
+    write(path.join(dir, 'state.json'), JSON.stringify({ state: 'ok', fails: 0, last_at: new Date().toISOString() }));
+    return id;
+  };
+  const sf = path.join(old, 'docs/devteam/project/settings.md');
+  const settings = (sensors, why) => { const txt = fs.readFileSync(sf, 'utf8'); const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/); const j = JSON.parse(m[1]); j.sensors = sensors; j.gates = { check: 'true' }; fs.writeFileSync(sf, txt.replace(m[1], () => JSON.stringify(j, null, 2))); g(['add', '-A'], old); g(['commit', '-qm', why], old); g(['push', '-q', 'origin', 'main'], old); };
+  try {
+    settings({ quay: { kind: 'http', url: 'http://127.0.0.1:9/quay' } }, 'quay');
+    // 1. asked with nothing open, choices of its own; the owner picks a non-Yes during quay's down
+    const qo = ask(['--question', 'If quay fails, what should I do?', '--recommendation', 'Restart it', '--choices', '[{"label":"Restart it"},{"label":"Leave it alone"}]', '--no-default', 'the owner decides']);
+    sensorLine('down', 'quay');
+    owner(['answer', qo, '--choice', 'Leave it alone']);
+    fails(['sensor', 'break-glass', 'sensor:quay', '--because', 'quay is down'], new RegExp(`--lifts ${qo}\\)`));
+    // 2. the outage closes (never declared)
+    sensorLine('up', 'quay');
+    // 3. quay renamed wharf and moved to another URL
+    settings({ wharf: { kind: 'http', url: 'http://127.0.0.1:9/wharf' } }, 'quay renamed wharf and moved');
+    // 4. wharf goes down: 5. break glass is refused on the carried no
+    const d = sensorLine('down', 'wharf');
+    fails(['sensor', 'break-glass', 'sensor:wharf', '--because', 'wharf is down'], new RegExp(`--lifts ${qo}\\)`));
+    // the owner's Yes to a question naming wharf's down doesn't clear it: only its lift does
+    owner(['answer', ask(['--blocks', d, '--question', 'May I clear the wharf cache?', '--recommendation', 'Yes', '--no-default', 'the owner decides']), '--choice', 'Yes']);
+    fails(['sensor', 'break-glass', 'sensor:wharf', '--because', 'wharf is down'], new RegExp(`--lifts ${qo}\\)`));
+    owner(['answer', ask(['--class', 'break-glass', '--lifts', qo, '--question', 'You left quay alone: may break glass go on for wharf?', '--recommendation', 'Yes', '--no-default', 'the owner decides']), '--choice', 'Yes']);
+    sup(['sensor', 'break-glass', 'sensor:wharf', '--because', 'wharf is down']);
   } finally { F.done(); }
 });
