@@ -18,7 +18,7 @@ export const SEND_HINT = MAC ? '⌘↵ to send' : 'Ctrl+↵ to send';
 export function compoundBox({ key = '', field, button = '', files = true, secret = null }: { key?: string; field: string; button?: string; files?: boolean; secret?: 'text' | 'file' | null }): string {
   const take = files && !secret;
   // the paperclip and the chooser are compoundBoxHtml's (a file secret's own input[data-secret] is its chooser)
-  return compoundBoxHtml({ dropKey: key, field, button, take, secret, pills: take ? pillsHtml(key) : '', hint: SEND_HINT, hintTitle: `${MAC ? 'Cmd' : 'Ctrl'}+Enter sends; Enter adds a line` });
+  return compoundBoxHtml({ dropKey: key, field, button, take, secret, pills: take ? pillsHtml(key) : '', hint: SEND_HINT, hintKey: MAC ? 'Cmd' : 'Ctrl' });
 }
 // A box's height follows its text: one line (34 px) empty, at most 160 px, then it scrolls inside. A hidden box
 // (scrollHeight 0) is left as it is: it gets its height when it shows. The scrolled containers above it keep their
