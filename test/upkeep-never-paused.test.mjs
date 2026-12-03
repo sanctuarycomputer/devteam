@@ -289,8 +289,8 @@ for (const [name, mid] of [['S-A: a goal run again mid-move', (F) => F.owner(['g
 
 // Past the bound a move no longer holds Upkeep, but the move itself stands: the fleet still reads as
 // moving (its claim, fleet status, the prefaces), so a slow, real move still works (F2), and another
-// --move over it restarts nothing (F1): only an undo and a new move do.
-test('a stale move releases Upkeep and stays a move; a second --move over it holds Upkeep again for nothing', () => {
+// --move over it restarts nothing (F1): it refuses; only an undo and a new move do.
+test('a stale move releases Upkeep and stays a move; another --move over it refuses', () => {
   const F = setup('stale-move');
   const { old, ok, run, G } = F;
   try {
@@ -315,16 +315,21 @@ test('a stale move releases Upkeep and stays a move; a second --move over it hol
     const ra = r(['retro', '--auto'], SUP);
     assert.doesNotMatch(`${ra.out}\n${ra.err}`, /no draft: the fleet is moving/, 'Upkeep running, its retro is drafted as due');
     assert.equal(F.mode(G), 'park');
-    // F1: another --move writes nothing and holds Upkeep for nothing; the finding stays
+    // F1: another --move restarts nothing: it refuses (a --move that exits 0 holds Upkeep, review 19 N1),
+    // writes nothing and names the way out (an undo and a new move); the finding stays
     const before = F.lines().length;
-    assert.match(r(['fleet', 'park', '--move', '--owner']).out, /already held as a move; nothing to do/);
+    const again = r(['fleet', 'park', '--move', '--owner']);
+    assert.notEqual(again.status, 0, again.out);
+    assert.match(again.err, /has stood past the kit's 0\.001-hour bound .*run fleet resume first, then fleet park --move/);
     assert.equal(F.lines().length, before, 'no new op written');
     assert.equal(upMode(), 'run');
-    // a goal added past the bound joins the move, and Upkeep, past the bound, is not put back on it
+    // and so with a goal added past the bound: the move isn't extended over it
     const late = F.owner(['goal', 'add', '--title', 'Late']).split('\n')[0].trim();
-    assert.match(r(['fleet', 'park', '--move', '--owner']).out, /^extended the move \(\S+\): 1 goal\(s\) set to park; nothing new starts/m);
-    assert.equal(F.mode(late), 'park');
+    assert.notEqual(r(['fleet', 'park', '--move', '--owner']).status, 0);
+    assert.equal(F.lines().length, before + 1, 'only the goal was written');
+    assert.equal(F.mode(late), 'run');
     assert.equal(upMode(), 'run', 'the re-move restarts nothing');
+    F.owner(['goal', 'hold', late, 'park', '--reason', 'late']);
     // and a move line on Upkeep alone over the stale move (an older kit, or by hand) is as stale as the move
     const U = F.upkeep().id;
     const ownerFile = path.join(F.logDir, fs.readdirSync(F.logDir).find((f) => /^owner/.test(f)));
@@ -420,21 +425,31 @@ test('the bound runs from the first move, not from a re-move that extends it', (
   const F = setup('extend-bound');
   const { old, run } = F;
   try {
-    const STALE = { DEVTEAM_UPKEEP_MOVE_STALE_HOURS: '0.001' }; // 3.6 seconds
-    const wait = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+    const STALE = { DEVTEAM_UPKEEP_MOVE_STALE_HOURS: '0.002' }; // 7.2 seconds
+    const wait = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(0, ms));
     const upMode = () => json(run(old, ['goal', 'show', 'upkeep', '--json'], STALE).out).hold_view.mode;
     const B = F.owner(['goal', 'add', '--title', 'Beta']).split('\n')[0].trim();
     assert.equal(run(old, ['fleet', 'park', '--move', '--owner'], STALE).status, 0);
+    const t0 = Date.now();
+    wait(3500);
     // the owner runs one goal mid-move, which releases Upkeep, then parks it by hand: the re-move's
     // line on Upkeep is taken, and that line's own date must not restart the bound
     F.owner(['goal', 'hold', B, 'run']);
     assert.equal(upMode(), 'run');
     // and parks it again by hand (a hold of its own, which a move leaves as it is)
     F.owner(['goal', 'hold', B, 'park', '--reason', 'later']);
-    wait(4000);
     assert.match(run(old, ['fleet', 'park', '--move', '--owner'], STALE).out, /^extended the move/m);
-    assert.equal(upMode(), 'run', 'the move is past its bound, from its first hold: the re-move holds Upkeep for nothing');
+    const t1 = Date.now();
+    assert.equal(upMode(), 'park', 'within the bound the re-move puts Upkeep back on the move');
+    // past the bound from the first move, well within it from the re-move
+    wait(t0 + 7700 - Date.now());
+    assert.ok(Date.now() - t1 < 6500, 'the box was too slow for this check');
+    assert.equal(upMode(), 'run', 'the move is past its bound, from its first hold, not the re-move\'s line');
     assert.equal(json(run(old, ['hello', '--json'], STALE).out).fleet.moving, true, 'the move stands');
+    // and a --move over it now refuses (review 19 N1), writing nothing
+    const n = F.lines().length;
+    assert.notEqual(run(old, ['fleet', 'park', '--move', '--owner'], STALE).status, 0);
+    assert.equal(F.lines().length, n);
   } finally { F.done(); }
 });
 
@@ -532,8 +547,14 @@ test('a drain move then a park move: the bound runs from the drain move', () => 
         for (const id of [U, G]) fs.appendFileSync(ownerFile, line({ id, type: 'goal', op: 'set', at: ago(1.5), by: 'owner', channel: 'cli', hold: { mode: 'park', reason: 'moving', fleet: P, move: true, prior: { mode: 'drain', fleet: D } } }));
       } else {
         assert.equal(F.mode('upkeep'), 'run', 'the drain move is past its bound');
+        // the command refuses a park move chained to a move past its bound (review 19 N1), writing nothing
+        const n = F.lines().length;
         const r = run(old, ['fleet', 'park', '--move', '--owner']);
-        assert.equal(r.status, 0, r.err);
+        assert.notEqual(r.status, 0, r.out);
+        assert.match(r.err, new RegExp(`the move ${D} has stood past the kit's 6-hour bound`));
+        assert.equal(F.lines().length, n);
+        // and the same park move written by hand (an older kit) is bounded from the drain move
+        for (const id of [U, G]) fs.appendFileSync(ownerFile, line({ id, type: 'goal', op: 'set', at: ago(0), by: 'owner', channel: 'cli', hold: { mode: 'park', reason: 'moving', fleet: P, move: true, prior: { mode: 'drain', fleet: D } } }));
         assert.equal(F.mode(G), 'park');
       }
       assert.equal(F.mode('upkeep'), 'run', `${how}: Upkeep runs`);
@@ -552,8 +573,8 @@ test('a chain of moves is bounded from its first move, and a pause put back by a
   const F = setup('chain');
   const { old, run, G } = F;
   try {
-    const STALE = { DEVTEAM_UPKEEP_MOVE_STALE_HOURS: '0.001' }; // 3.6 seconds
-    const wait = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+    const STALE = { DEVTEAM_UPKEEP_MOVE_STALE_HOURS: '0.002' }; // 7.2 seconds
+    const wait = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(0, ms));
     const up = () => json(run(old, ['goal', 'show', 'upkeep', '--json'], STALE).out);
     // a goal the owner parked by hand rides through every step untouched (review 13: the self-held rule)
     const H = F.owner(['goal', 'add', '--title', 'Held']).split('\n')[0].trim();
@@ -562,11 +583,17 @@ test('a chain of moves is bounded from its first move, and a pause put back by a
     const said = run(old, ['fleet', 'drain', '--move', '--owner'], STALE).out;
     assert.deepEqual(own(), ['park', 'later', null, null], 'the drain move leaves the owner\'s park');
     const D = /\((f-\d{8}-\d{9})\)/.exec(said)[1];
-    wait(4000);
+    const t0 = Date.now();
+    wait(3500);
     const p = run(old, ['fleet', 'park', '--move', '--owner'], STALE);
     assert.equal(p.status, 0, p.err);
+    const t1 = Date.now();
     const P = /\((f-\d{8}-\d{9})\)/.exec(p.out)[1];
     assert.notEqual(P, D, 'a park move over a drain move is an op of its own');
+    assert.equal(up().hold_view.mode, 'park', 'within the bound it holds Upkeep');
+    // past the bound from the drain move, well within it from the park move
+    wait(t0 + 7700 - Date.now());
+    assert.ok(Date.now() - t1 < 6500, 'the box was too slow for this check');
     assert.equal(up().hold_view.mode, 'run', 'its bound runs from the drain move it tightened');
     assert.equal(json(run(old, ['hello', '--json'], STALE).out).fleet.moving, true, 'the move stands');
     assert.deepEqual(own(), ['park', 'later', null, null], 'and so does the park move');
