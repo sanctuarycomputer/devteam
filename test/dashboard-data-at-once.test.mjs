@@ -61,17 +61,24 @@ let running = null;
 after(async () => { await running?.stop(); F.done(); });
 
 const setSleep = (ms) => fs.writeFileSync(files.sleep, String(ms));
+// A build killed with its dashboard never says it ended (SIGKILL: no exit hook runs). Once stop() has
+// ended the dashboard's group, each build with no end is one of those: it ended then, at the stop.
+// Left with no end, it held allEnded() false for good, and a later test's wait on it ran out at 60 s
+// (CI: "its own warm build", "its build to end").
+const gone = new Map(); // pid -> when its dashboard's stop ended it
 function builds() {
-  // paired by pid: a build killed with its dashboard never says it ended
+  // paired by pid
   const lines = fs.readFileSync(files.builds, 'utf8').split('\n').filter(Boolean).map((l) => l.split(' '));
   const ends = new Map(lines.filter(([e]) => e === 'end').map(([, pid, t]) => [pid, Number(t)]));
-  return lines.filter(([e]) => e === 'start').map(([, pid, t]) => ({ start: Number(t), end: ends.get(pid) ?? null }));
+  return lines.filter(([e]) => e === 'start').map(([, pid, t]) => ({ pid, start: Number(t), end: ends.get(pid) ?? gone.get(pid) ?? null }));
 }
 const allEnded = () => builds().every((b) => b.end !== null);
 async function start(extra = {}) {
   // never two at once, even after a test that failed with one running: after() stops only the last
   await running?.stop();
   const { dash, port } = await dashboardOnFreePort(F.old, { ...env, ...extra });
+  const stop = dash.stop;
+  dash.stop = async () => { await stop(); const at = Date.now(); for (const b of builds()) if (b.end === null) gone.set(b.pid, at); };
   running = dash;
   return `http://127.0.0.1:${port}`;
 }
