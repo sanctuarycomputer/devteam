@@ -256,3 +256,120 @@ test('a pause issued again after a goal ran, then a --move, holds Upkeep', () =>
     }
   }
 });
+
+// Review 18 F1: a move let go mid-move (the owner ran a goal: Upkeep keeps the move's mark), the fleet
+// paused again, then a --move: the move takes Upkeep off the old move's mark onto its op, so it holds
+// Upkeep; one undo ends it all (no old mark left for a second unpark), for drain and park, both writers
+test('a move let go mid-move, the fleet paused again, then a --move, holds Upkeep; one undo clears it', () => {
+  for (const mode of ['drain', 'park']) {
+    for (const who of ['supervisor', 'owner']) {
+      const F = setup(`remove-${mode}-${who}`);
+      const { old, ok, G } = F;
+      try {
+        const fleet = (...a) => (who === 'owner' ? F.owner(['fleet', ...a]) : ok(old, ['fleet', ...a], SUP));
+        fleet(mode, '--move');
+        F.owner(['goal', 'hold', G, 'run']);
+        assert.equal(F.mode('upkeep'), 'run', 'a goal run mid-move lets Upkeep go');
+        fleet(mode);
+        const ignored = () => ok(old, ['log-check']).split('\n').filter((l) => l.startsWith('ignored:'));
+        const ignoredBefore = ignored();
+        const said = fleet(mode, '--move');
+        assert.match(said, /Upkeep included/, said);
+        assert.equal(F.mode('upkeep'), mode, `${mode}/${who}: the move holds Upkeep: ${JSON.stringify(F.upkeep().hold)}`);
+        assert.equal(json(ok(old, ['hello', '--json'])).fleet.moving, true);
+        assert.deepEqual(ignored().filter((l) => !ignoredBefore.includes(l)), [], 'the fold takes every line the move wrote');
+        fleet(`un${mode}`);
+        assert.equal(F.mode('upkeep'), 'run');
+        assert.equal(F.upkeep().hold.fleet ?? null, null, `one undo leaves no old mark: ${JSON.stringify(F.upkeep().hold)}`);
+        assert.equal(json(ok(old, ['hello', '--json'])).fleet.moving, false);
+        assert.match(ok(old, ['fleet', 'resume'], SUP), /nothing to resume/);
+      } finally { F.done(); }
+    }
+  }
+});
+
+// Review 19 F1/F2: a hand-written new line that makes Upkeep with a hold (a repo with no Upkeep line yet)
+// holds nothing: Upkeep is born running, and every reader still works with a move hold on it
+test('a new line that makes Upkeep with a hold leaves it running, and every reader works', () => {
+  for (const hold of [{ mode: 'park', reason: 'x' }, { mode: 'drain' }, { mode: 'park', fleet: 'f-20261202-000000001' }, { mode: 'park', fleet: 'f-20261202-000000001', move: true, prior: { mode: 'run' } }]) {
+    const F = setup('new-held');
+    const { old, run, ok } = F;
+    try {
+      const at = new Date().toISOString();
+      fs.appendFileSync(path.join(F.logDir, `supervisor-${at.slice(0, 7)}.jsonl`), line({ id: 'g-20261202-000000001-supervisor', type: 'goal', op: 'new', at, by: 'supervisor', kind: 'upkeep', title: 'Upkeep', hold }));
+      const tag = JSON.stringify(hold);
+      assert.equal(F.mode('upkeep'), 'run', tag);
+      assert.equal(F.upkeep().hold ?? null, null, tag);
+      assert.equal(json(ok(old, ['duties', '--json'])).upkeep, 'run', tag);
+      for (const args of [['hello', '--json'], ['metrics', '--json'], ['goal', 'list']]) assert.equal(run(old, args, SUP).status, 0, `${tag}: ${args.join(' ')}`);
+      assert.equal(json(ok(old, ['hello', '--json'])).fleet.moving, false, tag);
+    } finally { F.done(); }
+  }
+});
+
+// Review 19 F3: the supervisor's line that takes Upkeep off an older mark onto a move counts only with
+// that mark (a pause's) or the old move's prior (a move's) recorded as prior; one with another prior is
+// set aside, so the undo can't lose what it should put back
+test("the supervisor's re-point line onto a move counts only with the right prior", () => {
+  const F = setup('repoint-prior');
+  const { old, ok } = F;
+  try {
+    ok(old, ['fleet', 'park'], SUP);
+    const up = F.upkeep();
+    const P1 = up.hold.fleet;
+    const file = path.join(F.logDir, `supervisor-${new Date().toISOString().slice(0, 7)}.jsonl`);
+    const put = (hold) => fs.appendFileSync(file, line({ id: up.id, type: 'goal', op: 'set', at: new Date().toISOString(), by: 'supervisor', hold }));
+    // a pause's marker: the prior must be that marker
+    // (either way it holds nothing: no goal is on that op, so the fold lets Upkeep go back to its marker;
+    // what differs is why the line is set aside)
+    put({ mode: 'park', reason: 'm', fleet: 'f-20261202-000000077', host: 'h', move: true, prior: { mode: 'run' } });
+    assert.match(ok(old, ['log-check']), /ignored: .*a move records the pause marker it takes Upkeep off as prior/);
+    assert.equal(F.upkeep().hold.fleet, P1, 'set aside: Upkeep keeps its marker');
+    put({ mode: 'park', reason: 'm', fleet: 'f-20261202-000000077', host: 'h', move: true, prior: { mode: 'run', fleet: P1, pause: 'park', reason: up.hold.reason } });
+    assert.equal((ok(old, ['log-check']).match(/a move records the pause marker it takes Upkeep off as prior/g) ?? []).length, 1, 'with the marker as prior the hold rule takes it');
+    assert.match(ok(old, ['log-check']), /ignored: .*a move holds Upkeep only with the rest of the fleet/, 'and the fold lets it go: no goal is on that op');
+    assert.equal(F.mode('upkeep'), 'run');
+  } finally { F.done(); }
+  const F2 = setup('repoint-prior-move');
+  try {
+    const { old, ok, G } = F2;
+    ok(old, ['fleet', 'park', '--move'], SUP);
+    F2.owner(['goal', 'hold', G, 'run']);
+    const up = F2.upkeep();
+    assert.equal(up.hold.move, true);
+    const file = path.join(F2.logDir, `supervisor-${new Date().toISOString().slice(0, 7)}.jsonl`);
+    const put = (hold) => fs.appendFileSync(file, line({ id: up.id, type: 'goal', op: 'set', at: new Date().toISOString(), by: 'supervisor', hold }));
+    // an older move's mark: the prior must be that move's own prior
+    const rest = () => (ok(old, ['log-check']).match(/a move holds Upkeep only with the rest of the fleet/g) ?? []).length;
+    const rest0 = rest();
+    put({ mode: 'park', reason: 'm', fleet: 'f-20261202-000000078', host: 'h', move: true, prior: { mode: 'drain' } });
+    assert.match(ok(old, ['log-check']), /ignored: .*a fleet park doesn't change a goal on park/);
+    assert.equal(F2.upkeep().hold.fleet, up.hold.fleet, 'set aside: Upkeep keeps the old mark');
+    assert.equal(rest(), rest0);
+    put({ mode: 'park', reason: 'm', fleet: 'f-20261202-000000078', host: 'h', move: true, prior: up.hold.prior ?? { mode: 'run' } });
+    assert.equal(rest(), rest0 + 1, "with the old move's prior the hold rule takes it, and the fold lets it go: no goal is on that op");
+  } finally { F2.done(); }
+});
+
+// Review 19 N1: a --move over a move already past the kit's bound (extending it, or a park move over a
+// drain move, which chains to its start) can't hold Upkeep, so it refuses, writes nothing, and names the
+// way out, which works
+test('a --move over a move past its bound refuses and names a way out that works', () => {
+  for (const [first, then] of [['drain', 'park'], ['park', 'park'], ['drain', 'drain']]) {
+    const F = setup(`stale-over-${first}-${then}`);
+    const { old, run, ok } = F;
+    try {
+      const STALE = { ...SUP, DEVTEAM_UPKEEP_MOVE_STALE_HOURS: '0.001' }; // 3.6 seconds
+      ok(old, ['fleet', first, '--move'], STALE);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 4000);
+      const before = F.lines().length;
+      const r = run(old, ['fleet', then, '--move'], STALE);
+      assert.notEqual(r.status, 0, `${first}/${then}: ${r.out}`);
+      assert.match(r.err, /has stood past the kit's 0\.001-hour bound .* can't hold Upkeep .*run fleet resume first, then fleet (park|drain) --move/, r.err);
+      assert.equal(F.lines().length, before, 'nothing written');
+      ok(old, ['fleet', 'resume'], STALE);
+      assert.match(ok(old, ['fleet', then, '--move'], STALE), /Upkeep included/);
+      assert.equal(json(ok(old, ['goal', 'show', 'upkeep', '--json'], STALE)).hold_view.mode, then);
+    } finally { F.done(); }
+  }
+});
