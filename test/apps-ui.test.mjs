@@ -698,8 +698,9 @@ const PAIRS = `((pairs) => {${DOM_DIFF}
 // names (its longhands, and the shorthands its cssText writes, which hold a value with var()) with
 // getPropertyValue and getPropertyPriority, sorted; so two keys are equal when the rules declare the same
 // properties with the same values, in any order. A grouping rule (@media) keys its head and its rules' keys;
-// any other rule its cssText.
-const RULE_KEY = `const ruleKey = (r) => {
+// any other rule its cssText. A pin [selector, property, value, token] (MINIFIED's, one side's value) puts token
+// in place of the property and its longhands when the rule has that selector and the property that value.
+const RULE_KEY = `const ruleKey = (r, pins = []) => {
     if (r.style && r.selectorText !== undefined) {
       const names = new Set([...r.style]);
       let depth = 0, at = 0;
@@ -710,21 +711,40 @@ const RULE_KEY = `const ruleKey = (r) => {
         else if (c === ')') depth--;
         else if ((c === ';' && depth === 0) || i === text.length) { const d = text.slice(at, i); const n = d.slice(0, d.indexOf(':')).trim(); if (n) names.add(n); at = i + 1; }
       }
-      const decls = [...names].sort().map((n) => n + ': ' + r.style.getPropertyValue(n) + (r.style.getPropertyPriority(n) ? ' !' + r.style.getPropertyPriority(n) : ''));
+      const pinned = [];
+      for (const [sel, prop, value, token] of pins) {
+        if (sel !== r.selectorText || r.style.getPropertyValue(prop) !== value) continue;
+        for (const n of [...names]) if (n === prop || n.startsWith(prop + '-')) names.delete(n);
+        pinned.push(prop + ': ' + token);
+      }
+      const decls = [...[...names].map((n) => n + ': ' + r.style.getPropertyValue(n) + (r.style.getPropertyPriority(n) ? ' !' + r.style.getPropertyPriority(n) : '')), ...pinned].sort();
       return r.selectorText + ' { ' + decls.join('; ') + ' }';
     }
-    if (r.cssRules) return r.cssText.slice(0, r.cssText.indexOf('{')).trim() + ' { ' + [...r.cssRules].map(ruleKey).join(' ') + ' }';
+    if (r.cssRules) return r.cssText.slice(0, r.cssText.indexOf('{')).trim() + ' { ' + [...r.cssRules].map((x) => ruleKey(x, pins)).join(' ') + ' }';
     return r.cssText;
   };`;
-const RULES = `((files) => {
+// page and sources: the keys with MINIFIED's pins (the page's with each built value, the sources' with each source
+// value); pagePlain and sourcesPlain: the keys without them.
+const RULES = `((files, minified) => {
   ${RULE_KEY}
-  const texts = (rules) => [...rules].map(ruleKey);
-  const page = [];
-  for (const s of document.styleSheets) { try { page.push(...texts(s.cssRules)); } catch {} }
-  const sources = {};
-  for (const [k, css] of Object.entries(files)) { const sheet = new CSSStyleSheet(); sheet.replaceSync(css); sources[k] = texts(sheet.cssRules); }
-  return { page, sources };
+  const builtPins = minified.map(([sel, prop, , built], i) => [sel, prop, built, '<minified ' + i + '>']);
+  const sourcePins = minified.map(([sel, prop, source], i) => [sel, prop, source, '<minified ' + i + '>']);
+  const texts = (rules, pins) => [...rules].map((r) => ruleKey(r, pins));
+  const page = [], pagePlain = [];
+  for (const s of document.styleSheets) { try { page.push(...texts(s.cssRules, builtPins)); pagePlain.push(...texts(s.cssRules)); } catch {} }
+  const sources = {}, sourcesPlain = {};
+  for (const [k, css] of Object.entries(files)) { const sheet = new CSSStyleSheet(); sheet.replaceSync(css); sources[k] = texts(sheet.cssRules, sourcePins); sourcesPlain[k] = texts(sheet.cssRules); }
+  return { page, sources, pagePlain, sourcesPlain };
 })`;
+// The build's minifier rewrites `background: none` or `transparent` to `0 0` in these four moved rules, the same
+// bytes it wrote before the move: [selector, property, source value, built value], as Chrome reports them. U9
+// allows a value difference only where it is one of these, exactly.
+export const MINIFIED = [
+  ['.att-pill button[data-pill-remove]', 'background', 'none', '0px 0px'],
+  ['.cb-row > .cbox > textarea', 'background', 'transparent', '0px 0px'],
+  ['.cbox > .cbar [data-cb-clip]', 'background', 'none', '0px 0px'],
+  ['.dropbox textarea, .tl-compose .dropbox textarea', 'background', 'transparent', '0px 0px'],
+];
 // the classes a specimens file passes in (its className literals): a view's own, on the elements it gives
 const passedClasses = (n) => {
   const f = path.join(UI, `${n}.specimens.tsx`);
@@ -877,7 +897,7 @@ test('U9 in the tree: on /, every rule of every component\'s own CSS loads after
   await p.ev('window.__u9before = true');
   await p.send('Page.navigate', { url: `http://127.0.0.1:${port}/` });
   await until(() => p.ev('!window.__u9before && document.readyState === \'complete\' && document.styleSheets.length > 0'), 'the page at / loaded with its stylesheets');
-  const { page, sources } = await p.ev(`${RULES}(${JSON.stringify(files)})`);
+  const { page, sources, pagePlain, sourcesPlain } = await p.ev(`${RULES}(${JSON.stringify(files)}, ${JSON.stringify(MINIFIED)})`);
   // shell.css's rules in the page, in order (a rule the build dropped or merged is passed over): its last one's index
   let shellEnd = -1;
   for (const r of sources['views/shell/shell.css']) { const i = page.indexOf(r, shellEnd + 1); if (i >= 0) shellEnd = i; }
@@ -899,6 +919,12 @@ test('U9 in the tree: on /, every rule of every component\'s own CSS loads after
       if (i < 0) wrong.push(`${n}.css's ${JSON.stringify(r.slice(0, 60))} ${page.includes(r) ? 'loads before shell.css\'s last rule' : `is not on /${like.length ? `; / has its selector as ${like.map((x) => JSON.stringify(x)).join(', ')}` : ''}`}`);
       else if (i > end) wrong.push(`${n}.css's ${JSON.stringify(r.slice(0, 60))} loads after the first rule of views/${from}, which it moved from`);
     }
+  }
+  // each MINIFIED entry is still needed: its rule, in a component's own CSS, is not on / as it is without the entry
+  for (const [sel, prop, source, built] of MINIFIED) {
+    const plain = own.flatMap((n) => sourcesPlain[`ui/${n}.css`]).filter((x) => x.startsWith(`${sel} { `));
+    if (!plain.length) wrong.push(`MINIFIED's ${sel} names no rule of a component's own CSS`);
+    for (const r of plain) if (pagePlain.includes(r)) wrong.push(`MINIFIED's ${sel} (${prop}: ${source} -> ${built}) is not needed: the rule is on / as it is`);
   }
   assert.deepEqual(wrong, [], 'every component rule loads on / after shell.css and before the view CSS it left');
 });
