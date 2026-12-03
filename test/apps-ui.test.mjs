@@ -692,10 +692,33 @@ const PAIRS = `((pairs) => {${DOM_DIFF}
   for (const [k, [a, b]] of Object.entries(pairs)) out[k] = list(edge(kids(parsed(a))), edge(kids(parsed(b))), '');
   return out;
 })`;
-// U9, in the page: the cssText of every rule of the page's stylesheets, in order; and each named source parsed
-// by the page (new CSSStyleSheet().replaceSync), so both sides are the browser's own serialisation.
+// U9, in the page: a key for every rule of the page's stylesheets, in order; and each named source parsed by the
+// page (new CSSStyleSheet().replaceSync), so both sides are the browser's own serialisation. A style rule's key is
+// its selectorText and its declarations as a set (the build's minifier reorders them): each property its style
+// names (its longhands, and the shorthands its cssText writes, which hold a value with var()) with
+// getPropertyValue and getPropertyPriority, sorted; so two keys are equal when the rules declare the same
+// properties with the same values, in any order. A grouping rule (@media) keys its head and its rules' keys;
+// any other rule its cssText.
+const RULE_KEY = `const ruleKey = (r) => {
+    if (r.style && r.selectorText !== undefined) {
+      const names = new Set([...r.style]);
+      let depth = 0, at = 0;
+      const text = r.style.cssText;
+      for (let i = 0; i <= text.length; i++) {
+        const c = text[i];
+        if (c === '(') depth++;
+        else if (c === ')') depth--;
+        else if ((c === ';' && depth === 0) || i === text.length) { const d = text.slice(at, i); const n = d.slice(0, d.indexOf(':')).trim(); if (n) names.add(n); at = i + 1; }
+      }
+      const decls = [...names].sort().map((n) => n + ': ' + r.style.getPropertyValue(n) + (r.style.getPropertyPriority(n) ? ' !' + r.style.getPropertyPriority(n) : ''));
+      return r.selectorText + ' { ' + decls.join('; ') + ' }';
+    }
+    if (r.cssRules) return r.cssText.slice(0, r.cssText.indexOf('{')).trim() + ' { ' + [...r.cssRules].map(ruleKey).join(' ') + ' }';
+    return r.cssText;
+  };`;
 const RULES = `((files) => {
-  const texts = (rules) => [...rules].map((r) => r.cssText);
+  ${RULE_KEY}
+  const texts = (rules) => [...rules].map(ruleKey);
   const page = [];
   for (const s of document.styleSheets) { try { page.push(...texts(s.cssRules)); } catch {} }
   const sources = {};
@@ -871,7 +894,9 @@ test('U9 in the tree: on /, every rule of every component\'s own CSS loads after
     if (from && end < 0) { wrong.push(`views/${from}'s rules are not on / after shell.css`); continue; }
     for (const r of sources[`ui/${n}.css`]) {
       const i = page.indexOf(r, shellEnd + 1);
-      if (i < 0) wrong.push(`${n}.css's ${JSON.stringify(r.slice(0, 60))} ${page.includes(r) ? 'loads before shell.css\'s last rule' : 'is not on /'}`);
+      // not on / as it is: a rule of / with its selector names what the build made of it (merged, split, changed)
+      const like = page.filter((x) => x.startsWith(`${r.slice(0, r.indexOf(' { '))} { `));
+      if (i < 0) wrong.push(`${n}.css's ${JSON.stringify(r.slice(0, 60))} ${page.includes(r) ? 'loads before shell.css\'s last rule' : `is not on /${like.length ? `; / has its selector as ${like.map((x) => JSON.stringify(x)).join(', ')}` : ''}`}`);
       else if (i > end) wrong.push(`${n}.css's ${JSON.stringify(r.slice(0, 60))} loads after the first rule of views/${from}, which it moved from`);
     }
   }
