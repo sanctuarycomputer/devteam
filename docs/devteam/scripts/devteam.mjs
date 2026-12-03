@@ -2165,6 +2165,7 @@ function integrity(o, file) {
   if (o.type === 'thread' && o.shot !== undefined && o.noshot !== undefined) return 'shot and noshot never go together';
   // innovation-goal (constitution.md §2): the supervisor sets a goal's status only to ready, starting
   // an innovation goal, and names the decision that started it; started goes with nothing else
+  if (o.type === 'goal' && cls === 'supervisor' && o.status !== undefined && o.status !== 'ready') return 'supervisor may not set goal.status';
   if (o.type === 'goal' && cls === 'supervisor' && (o.status !== undefined || o.started !== undefined) && !(o.status === 'ready' && typeof o.started === 'string')) return "the supervisor sets a goal's status only to ready when it starts an innovation goal, naming the decision in started";
   const allowed = auth.set[o.type]?.[cls];
   if (!allowed) return `${cls} may not change ${o.type} lines`;
