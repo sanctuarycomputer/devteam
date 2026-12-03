@@ -23332,11 +23332,13 @@ function cmdMoves() {
 // cover while the move is owed (rung 1) and never once it is stalled (rung 2), so it reaches wait
 // then. raised holds no acked finding (collectMetrics): an ack is on the cover, not on the move. By
 // the move's flag: none (no row knew the state: G20, T14) raises no-next-move, owed (rung 1)
-// move-owed, stalled (rung 2) move-stalled. Each is high, so wait wakes on it, but for a stalled
-// held ticket (T2b) still inside its --until date (wait.until): a known wait, medium; with no date,
-// or past it, high, since nothing else says a hold has lapsed or its causes are done. The finding's
-// subject is "<subject> <move>:<ref id>", so an ack sets aside one move with one ref, and a new move
-// or a new ref is a new finding.
+// move-owed, stalled (rung 2) move-stalled; waiting (a valid wait: a hold in its window, a place in
+// line behind healthy roots) raises none. Each is high, so wait wakes on it. A hold whose date has
+// gone by or whose causes ended is owed at once (review-hold, release), so it still wakes wait. The
+// finding's subject is "<subject> <move>:<ref id>", so an ack sets aside one move with one ref, and a
+// new move or a new ref is a new finding. A stuck root's finding names the goals stalled behind it
+// (their chain's stuck roots, or a goal copying the root's own move): one finding for them all,
+// keyed on the root, since the goals' copies (via) raise none.
 function moveFindings(moves, raised, now = Date.now()) {
   const covers = (m, c, f) => f.kind === c.kind && (c.subject === '*' ? m.flag !== 'stalled' : f.severity === 'high' && String(f.subject) === c.subject);
   const covered = (m) => (m.covered_by ?? []).some((c) => raised.some((f) => covers(m, c, f)));
@@ -23345,21 +23347,42 @@ function moveFindings(moves, raised, now = Date.now()) {
   const stalledHint = (m) => (m.holder === 'owner' ? 'remind the owner what it holds up; a question that needn\'t be the owner\'s is withdrawn and decided (W1)'
     : m.holder === 'supervisor' ? `${m.command ? `${m.command}: ` : ''}do it, or record why it waits (ack with a reason)`
       : 'look at its pane (capture it), and unstick it or record why it waits');
+  const behind = new Map();
+  for (const g of moves) {
+    if (!g.subject.startsWith('goal:') || g.flag !== 'stalled' || !g.via) continue;
+    const roots = g.chain ? g.chain.roots.filter((r) => r.stuck).map((r) => `ticket:${r.id}`) : [g.via];
+    for (const r of roots) behind.set(r, [...(behind.get(r) ?? []), g.title]);
+  }
   const out = [];
   for (const m of moves) {
     const kind = KIND[m.flag];
     if (!kind || m.quiet || m.via || covered(m)) continue;
     const subject = `${m.subject} ${m.move}:${m.ref?.id ?? ''}`;
-    const detail = `${m.title}: ${m.words} (${m.holder === 'nobody' ? 'no row knows this state' : `held by the ${m.holder}`}, ${ageOf(m.since)})`;
+    const goals = behind.get(m.subject) ?? [];
+    const detail = `${m.title}: ${m.words} (${m.holder === 'nobody' ? 'no row knows this state' : `held by the ${m.holder}`}, ${ageOf(m.since)})${goals.length ? `; ${goals.length === 1 ? 'a goal waits' : `${goals.length} goals wait`} on it: ${goals.map((x) => `"${x}"`).join(', ')}` : ''}`;
     const suggestion = kind === 'no-next-move' ? 'work out the move by hand, and file the missing row as a kit lesson (knowledge add --kit)'
       : kind === 'move-owed' ? (m.command ?? 'do it, or record why it waits (ack with a reason)') : stalledHint(m);
-    // a hold with a review date (ticket hold --until, T2b's wait.until) is a known wait: stalled, it is
-    // medium until that day is over (UTC), so high stays for what wants acting on now (the unattended
-    // check reads high findings only). A hold with no date, or past it, stays high: nothing else
-    // wakes the supervisor for a hold whose causes are done or whose date has lapsed
-    const until = m.wait?.until;
-    const inWindow = typeof until === 'string' && until >= new Date(now).toISOString().slice(0, 10);
-    out.push({ severity: kind === 'move-stalled' && m.move === 'held' && inWindow ? 'medium' : 'high', kind, subject, detail, suggestion });
+    out.push({ severity: 'high', kind, subject, detail, suggestion });
+  }
+  return out;
+}
+// A long wait still shows, apart from stuck work: a goal waiting (every root healthy) for more than
+// LONG_WAIT_DAYS, or behind a line LONG_CHAIN_DEPTH or more deep, is a planning finding, medium
+// (long-chain, on the goal): a healthy but slow queue, which wait doesn't wake on. Pure, as
+// moveFindings is; why(goal move) may add what makes the line long (the edges whole-file touches
+// cause), else the suggestion names supervisor.md §5's parts.
+const LONG_WAIT_DAYS = 7, LONG_CHAIN_DEPTH = 8;
+function longChainFindings(moves, now = Date.now(), why = () => null) {
+  const out = [];
+  for (const m of moves) {
+    if (!m.subject.startsWith('goal:') || m.flag !== 'waiting') continue;
+    const days = (now - Date.parse(m.since)) / 86400000;
+    const depth = m.chain?.depth ?? 0;
+    if (!(days > LONG_WAIT_DAYS) && depth < LONG_CHAIN_DEPTH) continue;
+    const age = days >= 2 ? `${Math.floor(days)} d` : `${Math.floor(days * 24)} h`;
+    const line = m.chain ? `, ${m.chain.ahead} ticket${m.chain.ahead === 1 ? '' : 's'} ahead in a line ${depth} deep` : '';
+    const w = why(m);
+    out.push({ severity: 'medium', kind: 'long-chain', subject: m.subject.slice('goal:'.length), detail: `${m.title}: waiting ${age}${line} (${m.words})${w ? `; ${w}` : ''}`, suggestion: 'shorten the line: read graph --shape for its best cuts; name the parts each ticket changes (path#name) where whole-file touches order them, split the file, or re-plan (supervisor.md §5)' });
   }
   return out;
 }
@@ -23374,8 +23397,9 @@ function moveFindings(moves, raised, now = Date.now()) {
 // the dashboard's writes it, never the operator's, which only reads; the supervisor can't ask or
 // withdraw it (though the thresholds, next_move_stall_hours and standing_high_hours, are settings).
 // Left out: copied and quiet moves, as in moveFindings, the owner's own moves (their Inbox already
-// holds those questions), and holds still inside their --until date. A list that only shrinks isn't
-// asked again: the owner has seen every item in it.
+// holds those questions), and every valid wait (waiting: a hold, a place in line behind healthy
+// roots), so only a stuck root reaches it. A list that only shrinks isn't asked again: the owner has
+// seen every item in it.
 const STUCK_CLASS = 'stuck-work';
 // the items the digest names one by one; the rest are counted
 const STUCK_SHOWN = 10;
@@ -23384,9 +23408,7 @@ const STUCK_SHOWN = 10;
 const moveAgeWords = (since, now = Date.now()) => { const t = Date.parse(since); if (Number.isNaN(t)) return 'since ?'; const min = Math.max(0, Math.floor((now - t) / 60000)); return min < 120 ? `${min} min` : min < 2880 ? `${Math.floor(min / 60)} h` : `${Math.floor(min / 1440)} d`; };
 function stuckItems(moves, now = Date.now()) {
   const over = 2 * moveSetting('next_move_stall_hours') * 3600000;
-  // a hold whose --until day isn't over (UTC) is a known wait, medium in moveFindings: not stuck yet
-  const known = (m) => m.move === 'held' && typeof m.wait?.until === 'string' && m.wait.until >= new Date(now).toISOString().slice(0, 10);
-  return moves.filter((m) => m.flag === 'stalled' && !m.quiet && !m.via && m.holder !== 'owner' && !known(m) && now - Date.parse(m.since) > over)
+  return moves.filter((m) => m.flag === 'stalled' && !m.quiet && !m.via && m.holder !== 'owner' && now - Date.parse(m.since) > over)
     .sort((a, b) => a.since.localeCompare(b.since) || a.subject.localeCompare(b.subject));
 }
 const stuckLine = (m, at) => `- ${m.title}: ${m.words} (held by the ${m.holder}, unchanged for ${moveAgeWords(m.since, at)})`;
