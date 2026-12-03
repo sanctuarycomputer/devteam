@@ -1,5 +1,7 @@
 // kit-998: a goal's, a feature's, a story's, a release's, a wave's and a milestone's peek (index.html's peek-kinds
 // lines 6197-6331).
+import { badgeHtml } from '../../shared/ui/badge';
+import { gateDotHtml } from '../../shared/ui/gate-dot';
 import { filterTickets } from '../board';
 import { ago, goalState, holdControl, planningFor } from '../goals';
 import { PEEK_ART_CTX, peekArtSection, peekArtifacts } from '../library';
@@ -17,7 +19,6 @@ import { impactBlock } from './tickets';
 type Loose = any;
 
 
-// ui-candidate: badge (apps-src@2: openGoal writes HTML strings and src/shared/ui/'s components are React, so no component renders it)
 export function openGoal(id: Loose) {
   if (id === 'upkeep') return openUpkeep();
   drawerFor('goal', id);
@@ -59,13 +60,13 @@ export function openGoal(id: Loose) {
   const ctx = { s, R, p, feats, items, readings, marks, unit, problems, calls };
   showDrawer(`<h2 id="drawer-title">${esc(g.title)}</h2>
     ${attrs({ id, peek: p, type: 'goal', rename: { Created: 'Opened' }, front, ctx: { unplanned: g.status === 'ready' ? (r?.unplanned || []).map((u: Loose) => u.n) : [] }, computed: [
-      ['State', `<span class="badge ${s.tone}">${esc(s.label)}</span>`, 'Where the goal is: defining, waiting for your approval, planning, building, measuring, met, held or let go.'],
+      ['State', badgeHtml({ tone: s.tone, html: esc(s.label) }), 'Where the goal is: defining, waiting for your approval, planning, building, measuring, met, held or let go.'],
       ['Design', design ? `<a href="${esc(fileHref({ ...design, title: design.title || 'The design' }))}">${esc(design.title || 'The design')}</a>` : '', 'The design document its features implement.'],
-      ['Forecast', (g.forecast?.milestones || []).length ? `<ol>${g.forecast.milestones.map((m: Loose) => `<li>${mlink(g.id, m.n, m.title)}: ${esc(m.target)}${unitOf(g.measure?.unit)}${m.by ? ` by ${esc(m.by)}` : ''} <span class="badge ${m.status === 'met' ? 'good' : m.late ? 'high' : m.status === 'current' ? 'low' : 'medium'}">${esc(m.status === 'met' ? 'met' : m.late ? 'late' : m.status)}</span><br><span class="muted">${m.status === 'met' ? 'reached' : `${m.features.length ? `${esc(m.points_left)} points left` : `about ${esc(m.estimate_tickets)} tickets, not planned yet`}${m.eta ? ` · ETA ${esc(m.eta)}` : ''}`}</span></li>`).join('')}</ol>${g.forecast.past_horizon ? '<span class="badge high">forecast after the horizon</span>' : ''}${g.forecast.rate_points_per_day > 0 ? '' : '<div class="muted">No measured rate yet</div>'}` : '', 'Each milestone: points left and an ETA at the recent rate.'],
+      ['Forecast', (g.forecast?.milestones || []).length ? `<ol>${g.forecast.milestones.map((m: Loose) => `<li>${mlink(g.id, m.n, m.title)}: ${esc(m.target)}${unitOf(g.measure?.unit)}${m.by ? ` by ${esc(m.by)}` : ''} ${badgeHtml({ tone: m.status === 'met' ? 'good' : m.late ? 'high' : m.status === 'current' ? 'low' : 'medium', html: esc(m.status === 'met' ? 'met' : m.late ? 'late' : m.status) })}<br><span class="muted">${m.status === 'met' ? 'reached' : `${m.features.length ? `${esc(m.points_left)} points left` : `about ${esc(m.estimate_tickets)} tickets, not planned yet`}${m.eta ? ` · ETA ${esc(m.eta)}` : ''}`}</span></li>`).join('')}</ol>${g.forecast.past_horizon ? badgeHtml({ tone: 'high', html: 'forecast after the horizon' }) : ''}${g.forecast.rate_points_per_day > 0 ? '' : '<div class="muted">No measured rate yet</div>'}` : '', 'Each milestone: points left and an ETA at the recent rate.'],
       ['Features', feats.length ? `<ul>${feats.map((v: Loose) => `<li>${flink(v.feature)}: ${v.points_total - v.points_left} of ${v.points_total} points${v.done ? ', done' : ''}</li>`).join('')}</ul>` : '', 'The features planned for it, and how far each is.'],
       ['Planners', planningFor(g).length ? planningFor(g).map((x: Loose) => `<a href="#planner/${encodeURIComponent(x.feature)}">${esc(x.title)}</a> (${esc(ago(x.minutes_silent))})`).join(', ') : '', 'Planners working on its features now.'],
       ['Your verdicts', verdicts.length ? `<ul>${verdicts.map((d: Loose) => `<li><b>${esc(words(d.verdict))}</b>${d.notes ? `: ${esc(d.notes)}` : ''}</li>`).join('')}</ul>` : '', 'Every verdict you gave on its design, oldest first.'],
-      ['Questions', asks.length ? `<ul>${asks.map((q: Loose) => `<li>${qlink(q.id, q.question)}${q.status === 'open' ? ' <span class="badge medium">open</span>' : ''}</li>`).join('')}</ul>` : '', 'Questions asked for it, or about its tickets.'],
+      ['Questions', asks.length ? `<ul>${asks.map((q: Loose) => `<li>${qlink(q.id, q.question)}${q.status === 'open' ? ` ${badgeHtml({ tone: 'medium', html: 'open' })}` : ''}</li>`).join('')}</ul>` : '', 'Questions asked for it, or about its tickets.'],
     ] })}
     ${GOAL_PEEK.goal.map((sid: Loose) => GOAL_PEEK_SECTIONS[sid](g, ctx)).join('')}
     ${peekArtSection(peekArtifacts(shell.DATA, `goal:${id}`, PEEK_ART_CTX()))}
@@ -106,7 +107,6 @@ export function openStory(sid: Loose) {
     attr: { docType: 'feature', prefix: 'stories[].', pick: (fs: Loose) => { const x = (fs.stories || []).find((y: Loose) => y.id === sid); if (!x) return null; const { id: _, ...rest } = x; return rest; }, idTip: 'The story\'s id, stored on its feature.' },
     computed: [['Feature', st.feature ? flink(st.feature) : '', 'The feature the story belongs to.']] });
 }
-// ui-candidate: badge, gate-dot (apps-src@2: openRelease writes HTML strings and src/shared/ui/'s components are React, so no component renders it)
 export function openRelease(r: Loose) {
   const pr = (shell.DATA as Loose).progress;
   const items = pr.tickets.filter((t: Loose) => t.target_release === r);
@@ -119,12 +119,12 @@ export function openRelease(r: Loose) {
   const gates = p?.gates || [];
   openTicketSet({ kind: 'release', id: r, title: `Release ${esc(r)}`, items, attr: { idTip: 'The release\'s name; it is tagged once every story in it is done.', noRecord: true }, computed: [
     ['Tagged', tagged ? 'yes' : 'not yet', 'Whether the release has been tagged.'],
-    ['Stories', stories.map((x: Loose) => `${slink(x)} ${esc(String(pr.stories[x].text ?? '').slice(0, 90))}${storyDone(x) ? ' <span class="badge good">done</span>' : ''}`).join('<br>'), 'Stories that target it.'],
+    ['Stories', stories.map((x: Loose) => `${slink(x)} ${esc(String(pr.stories[x].text ?? '').slice(0, 90))}${storyDone(x) ? ` ${badgeHtml({ tone: 'good', html: 'done' })}` : ''}`).join('<br>'), 'Stories that target it.'],
     ['Features', uniq([...items.map((t: Loose) => t.feature), ...stories.map((x: Loose) => pr.stories[x].feature)]).map(flink).join(', '), 'Features with work in it.'],
   ], extra: `${psect('Readiness', `<ul>
       <li>${open.length ? `${open.length} of ${stories.length} stor${stories.length === 1 ? 'y' : 'ies'} still open: ${open.map(slink).join(', ')}` : stories.length ? `every story is done${tagged ? '' : ': ready to tag'}` : 'no stories target it'}</li>
       <li>${items.filter((t: Loose) => !isDone(t)).length} ticket${items.filter((t: Loose) => !isDone(t)).length === 1 ? '' : 's'} not merged</li>
-      ${gates.length && !tagged ? `<li>checks at the last merge into it (${p.last_merge?.ticket ? tlink(p.last_merge.ticket) : 'a ticket'}, <code>${esc(String(p.last_merge?.sha ?? '').slice(0, 12))}</code>): ${gates.map((g: Loose) => `<span class="gate-dot ${g.ok ? 'ok' : 'fail'}">${g.ok ? '✓' : '✗'}</span> ${esc(g.gate)}`).join(' · ')}</li>` : ''}
+      ${gates.length && !tagged ? `<li>checks at the last merge into it (${p.last_merge?.ticket ? tlink(p.last_merge.ticket) : 'a ticket'}, <code>${esc(String(p.last_merge?.sha ?? '').slice(0, 12))}</code>): ${gates.map((g: Loose) => `${gateDotHtml({ state: g.ok ? 'ok' : 'fail' })} ${esc(g.gate)}`).join(' · ')}</li>` : ''}
     </ul>`)}
     ${psect('Changelog', merged.length ? `<ul>${merged.map((t: Loose) => `<li>${tlink(t.id)} <span class="muted">· merged ${esc(when(t.merged_at))}</span></li>`).join('')}</ul>` : empty('None'))}` });
 }
@@ -136,7 +136,6 @@ export function openWave(w: Loose) {
     ['Waiting on', before.length ? list(before.map((t: Loose) => t.id), tlink) : '', 'Unmerged tickets in earlier waves.'],
   ] });
 }
-// ui-candidate: badge (apps-src@2: openMilestone writes HTML strings and src/shared/ui/'s components are React, so no component renders it)
 export function openMilestone(key: Loose) {
   const i = key.lastIndexOf(':');
   const gid = key.slice(0, i), n = Number(key.slice(i + 1));
@@ -150,7 +149,7 @@ export function openMilestone(key: Loose) {
     computed: [
       ['Goal', glink(gid), 'The goal it is a milestone of.'],
       ['Status', esc(m.status ?? ''), 'met, current or later, from the goal\'s measure and its features.'],
-      ['Forecast', m.eta ? `${esc(fmtDate(Date.parse(m.eta)))}${m.late ? ' <span class="badge high">late</span>' : ''}` : '', 'When it should be reached at the recent rate.'],
+      ['Forecast', m.eta ? `${esc(fmtDate(Date.parse(m.eta)))}${m.late ? ` ${badgeHtml({ tone: 'high', html: 'late' })}` : ''}` : '', 'When it should be reached at the recent rate.'],
       ['Features', [...fs].map(flink).join(', '), 'Features planned toward it.'],
     ],
     extra: readings.length ? psect('Readings', lineChart([{ name: g.measure?.description || 'the measure', points: readings }], { marks: [{ value: m.target, label: `this milestone (${m.target}${unit})`, strong: true }], unit })) : '' });
