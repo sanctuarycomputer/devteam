@@ -12,19 +12,21 @@ import * as Question from './question';
 import * as Rules from '../../lib/threads-panel-rules';
 import * as Presence from '../../lib/threads-panel-presence';
 import ThreadsPanelClient from './client';
+import Button from '../../shared/ui/button';
+import NoShell from '../../shared/ui/no-shell';
 
 export default function View() {
   return (
     <>
       {/* html-tl start */}
       {/* the thread layer: outside <main>, which the 10 s refresh rebuilds */}
-      <div id="tl" className="no-shell">
+      <NoShell id="tl">
         <div id="tl-pins" className="tl-pins"></div>
         <div id="tl-hl" className="tl-hl" hidden></div>
         <div id="tl-chip" className="tl-chip" hidden></div>
         <div id="tl-cursor" className="tl-cursor" hidden aria-hidden="true"><svg viewBox="0 0 28 36" width="28" height="36"><path d="M14 35C14 35 2 21 2 13a12 12 0 0 1 24 0c0 8-12 22-12 22z"/><circle cx="14" cy="13" r="4.5"/></svg></div>
         <div id="tl-card" className="tl-card" role="dialog" aria-label="A thread with the supervisor" hidden></div>
-      </div>
+      </NoShell>
       {/* html-tl end */}
       {/* html-threads start */}
       {/* the Threads panel (kit-89 spec §2.1): on <body>, outside .app, so the /view/ tab has it too. Its head: the
@@ -32,8 +34,8 @@ export default function View() {
            the Inbox (kit-100 spec §2.1: the one element, shown on the Inbox tab): the terminal's ask card, the feed
            (kit-713), and the question, lesson and answered cards, each shown only once opened from its row */}
       <aside className="threads" id="threads" aria-label="Threads">
-        <div className="threads-head"><div id="th-tabs"></div><span className="end">{/* ui-candidate: button (apps-src@2: src/shared/ui/ has no component whose output is this markup, so the port keeps index.html's) */}<button type="button" className="ghost icon-btn" id="tl-pinbtn" aria-pressed="false" aria-label="Pin" title="Point at something to start a thread: for a phone, or for a long look around"><i className="icon-map-pin" aria-hidden="true"></i></button>{/* ui-candidate: button (apps-src@2: src/shared/ui/ has no component whose output is this markup, so the port keeps index.html's) */}<button type="button" className="ghost icon-btn" data-tl-new="" aria-label="New thread" title="New thread"><i className="icon-plus" aria-hidden="true"></i></button>{/* ui-candidate: button (apps-src@2: src/shared/ui/ has no component whose output is this markup, so the port keeps index.html's) */}<button type="button" className="ghost icon-btn" id="th-close" aria-label="Close Threads"><i className="icon-x" aria-hidden="true"></i></button></span></div>
-        <div className="threads-body" id="th-body" role="tabpanel"><div id="th-pane"></div><div id="th-card-slot" className="no-shell"></div><div id="th-inbox" className="th-inbox" hidden>
+        <div className="threads-head"><div id="th-tabs"></div><span className="end"><Button type="button" kind="ghost" icon id="tl-pinbtn" pressed={false} label="Pin" title="Point at something to start a thread: for a phone, or for a long look around"><i className="icon-map-pin" aria-hidden="true"></i></Button><Button type="button" kind="ghost" icon data={{ 'tl-new': '' }} label="New thread" title="New thread"><i className="icon-plus" aria-hidden="true"></i></Button><Button type="button" kind="ghost" icon id="th-close" label="Close Threads"><i className="icon-x" aria-hidden="true"></i></Button></span></div>
+        <div className="threads-body" id="th-body" role="tabpanel"><div id="th-pane"></div><NoShell id="th-card-slot"></NoShell><div id="th-inbox" className="th-inbox" hidden>
           <div id="ask-inbox"></div>
           <ul id="tl-list" className="thread-list qt-feed" aria-label="The Inbox"></ul><p className="empty" id="qt-none" hidden>None</p>
           <div id="questions"></div>

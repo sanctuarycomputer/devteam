@@ -1,4 +1,5 @@
 // kit-998: a file's peek and its Mermaid diagrams (index.html's peek-kinds lines 6757-6884).
+import { loadingHtml } from '../../shared/ui/loading';
 import { autonomyState } from '../autonomy/state';
 import { goHead } from '../data';
 import { attrs, drawerFor, historySection, peekOf, redraw, showDrawer } from '../peeks';
@@ -76,7 +77,6 @@ export function bootFilePeek() {
     goHead(fileHead(id));
   } });
 }
-// ui-candidate: loading (apps-src@2: openFile writes HTML strings and src/shared/ui/'s components are React, so no component renders it)
 export function openFile(params: Loose) {
   FILE_SHOWN = null;
   const path = params.get('path'), title = params.get('title') || path, ref = params.get('ref'), repo = params.get('repo');
@@ -97,7 +97,7 @@ export function openFile(params: Loose) {
     ? autonomyState.GOV.files.some((f: Loose) => f?.group === 'project' && f.path === path) && (path === `${k}.md` || path.endsWith(`/${k}.md`))
     : path === `docs/devteam/project/${k}.md`));
   const txt = FILES.get(url);
-  if (txt === undefined) { refetchFile(url); return showDrawer(`${head}<p class="loading">Loading…</p>${tail}`); }
+  if (txt === undefined) { refetchFile(url); return showDrawer(`${head}${loadingHtml({ html: 'Loading…' })}${tail}`); }
   if (typeof txt !== 'string') {
     // The server answers `not found:` both for a file main lacks and for one over its read cap (kit-909). For the
     // project's Self or Exterior, main's listing of the file's folder (git show of a tree lists its names) tells
@@ -109,7 +109,7 @@ export function openFile(params: Loose) {
       line = `The ${name} is not drafted yet: main has no ${wk}.md.`;
       const durl = dir && `/api/file?${new URLSearchParams({ path: dir })}`;
       const ls = durl ? FILES.get(durl) : '';
-      if (ls === undefined) { refetchFile(durl); return showDrawer(`${head}<p class="loading">Loading…</p>${tail}`); }
+      if (ls === undefined) { refetchFile(durl); return showDrawer(`${head}${loadingHtml({ html: 'Loading…' })}${tail}`); }
       if (typeof ls === 'string' && ls.split('\n').includes(`${wk}.md`)) line = `The ${name} is too big to show here: main's ${wk}.md is larger than the dashboard reads.`;
       else if (typeof ls !== 'string' && !/^not found: /.test(String(ls.error))) line = null;
     }

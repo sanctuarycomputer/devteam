@@ -1,4 +1,6 @@
 // kit-997: a peek's history (index.html's peeks lines 5536-5595): the words for each change and the History section.
+import { loadingHtml } from '../../shared/ui/loading';
+import { timelineHtml } from '../../shared/ui/timeline';
 import { emptyVal } from '../review';
 import { empty, esc } from '../shell';
 import { actView, cap, dlink, flink, glink, linkify, qlink, tlink, when, who, words } from '../words';
@@ -56,16 +58,15 @@ export function lineView(l: Loose, self: Loose) {
   }
 }
 // Always the last card of a peek, a missing or failed one's too (kit-88 spec §2.2).
-// ui-candidate: timeline (apps-src@2: src/shared/ui/ has no component yet, so the port keeps index.html's markup)
 export function historySection(peek: Loose, self: Loose) {
   const card = (html: Loose) => psect('History', html);
-  if (peek === undefined) return card('<p class="loading">Loading…</p>');
+  if (peek === undefined) return card(loadingHtml({ html: 'Loading…' }));
   if (peek?.transient) return card(empty('Could not load it just now.'));
   if (!peek || peek.error) return card(empty('None'));
   if (peeksState.DRAWER.kind === 'file') {
     const cs = peek.history || [];
-    return card(cs.length ? `<ol class="tl">${cs.map((c: Loose) => `<li><time>${esc(when(c.at))}</time>${esc(c.subject)} <span class="muted">· ${esc(c.author)} · <code>${esc(c.sha.slice(0, 12))}</code></span></li>`).join('')}</ol>` : empty('None'));
+    return card(cs.length ? timelineHtml({ html: cs.map((c: Loose) => `<li><time>${esc(when(c.at))}</time>${esc(c.subject)} <span class="muted">· ${esc(c.author)} · <code>${esc(c.sha.slice(0, 12))}</code></span></li>`).join('') }) : empty('None'));
   }
   const items = (peek.history || []).map((l: Loose) => [l, lineView(l, self)]).filter(([, x]: Loose) => x);
-  return card(items.length ? `<ol class="tl">${items.map(([l, [c, h]]: Loose) => `<li class="${c}"><time>${when(l.at)}</time>${h}</li>`).join('')}</ol>` : empty('None'));
+  return card(items.length ? timelineHtml({ html: items.map(([l, [c, h]]: Loose) => `<li class="${c}"><time>${when(l.at)}</time>${h}</li>`).join('') }) : empty('None'));
 }

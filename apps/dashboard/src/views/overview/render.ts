@@ -4,6 +4,12 @@
 // lib's (src/lib/overview-score.ts, src/lib/overview-hello.ts).
 import { AUTONOMY_SCORE_TIP, BUGS_MERGED_TIP, ovAgo, ovMosaic } from '../../lib/overview-hello';
 import { SCORE_TILES, scoreAt, scoreOf } from '../../lib/overview-score';
+import { badgeHtml } from '../../shared/ui/badge';
+import { emptyHtml } from '../../shared/ui/empty';
+import { rowLineHtml } from '../../shared/ui/row-line';
+import { rowsHtml } from '../../shared/ui/rows';
+import { sectionHtml } from '../../shared/ui/section';
+import { statHtml } from '../../shared/ui/stat';
 import { attachmentsState } from '../attachments/state';
 import { effNum, spark } from '../autonomy';
 import { forecast } from '../board';
@@ -26,12 +32,9 @@ export const NEXT_ID = () => (shell.DATA as Loose)?.questions?.[0]?.id ?? null;
 // Autonomy, Goals, Needs you, Commit history. Each part is written only when it changed.
 const OV_DRAWN = new WeakMap();
 const ovSet = (el: Loose, html: Loose) => { if (el && OV_DRAWN.get(el) !== html) { OV_DRAWN.set(el, html); el.innerHTML = html; } };
-// ui-candidate: section (apps-src@2: renderOverview writes HTML strings and src/shared/ui/'s components are React, so no component's output is this markup; the port keeps index.html's)
-const ovSec = (label: Loose, body: Loose) => `<section class="sec"><div class="lbl">${esc(label)}</div><div class="sec-b">${body}</div></section>`;
-// ui-candidate: stat (apps-src@2: renderOverview writes HTML strings and src/shared/ui/'s components are React, so no component's output is this markup; the port keeps index.html's)
-const ovTile = (span: Loose, label: Loose, value: Loose, tip = '', extra = '') => `<div class="${span} stat"${tip ? ` title="${esc(tip)}"` : ''}><span class="k">${esc(label)}${tip ? ' <i class="icon-info" aria-hidden="true"></i>' : ''}</span><b>${esc(value)}</b>${extra}</div>`;
-// ui-candidate: row-line (apps-src@2: renderOverview writes HTML strings and src/shared/ui/'s components are React, so no component's output is this markup; the port keeps index.html's)
-const ovRow = (dot: Loose, t: Loose, r: Loose) => `<div class="rowline"><span class="dot${dot ? ` ${dot}` : ''}"></span><span class="t">${esc(t)}</span><span class="r">${esc(r)}</span></div>`;
+const ovSec = (label: Loose, body: Loose) => sectionHtml({ label, html: `<div class="sec-b">${body}</div>` });
+const ovTile = (span: Loose, label: Loose, value: Loose, tip = '', extra = '') => statHtml({ className: span, title: tip ? tip : undefined, html: `<span class="k">${esc(label)}${tip ? ' <i class="icon-info" aria-hidden="true"></i>' : ''}</span><b>${esc(value)}</b>${extra}` });
+const ovRow = (dot: Loose, t: Loose, r: Loose) => rowLineHtml({ html: `<span class="dot${dot ? ` ${dot}` : ''}"></span><span class="t">${esc(t)}</span><span class="r">${esc(r)}</span>` });
 export function renderOverview() {
   const d = shell.DATA as Loose;
   if (!d) return;
@@ -83,17 +86,15 @@ export function renderOverview() {
   // Goals: every active goal (not Upkeep, met or let go) in priority order, the step bar Goals draws
   const pri = (g: Loose) => (typeof g.priority === 'number' ? g.priority : Infinity);
   const live = o.goals.filter((g: Loose) => !['met', 'abandoned'].includes(g.status)).sort((a: Loose, b: Loose) => pri(a) - pri(b));
-  // ui-candidate: badge, empty (apps-src@2: renderOverview writes HTML strings and src/shared/ui/'s components are React, so no component's output is this markup; the port keeps index.html's)
   const goals = live.length ? `<div class="g12 ov-goals">${live.map((g: Loose) => {
     const s = goalState(g, R, d.questions || []) as Loose;
     const blk = goalBlock(g, d);
-    return `<a class="c6 ov-goal${blk ? ` blk-${blk}` : ''}" href="#goal/${esc(encodeURIComponent(g.id))}" data-goal="${esc(g.id)}"><span class="rowline"><span class="badge ${s.tone}" title="${esc(s.label)}">${esc(s.label)}</span><span class="t">${esc(g.title)}</span></span>${goalStepsOf(g, s, R)}</a>`;
-  }).join('')}</div>` : '<p class="empty">None</p>';
+    return `<a class="c6 ov-goal${blk ? ` blk-${blk}` : ''}" href="#goal/${esc(encodeURIComponent(g.id))}" data-goal="${esc(g.id)}"><span class="rowline">${badgeHtml({ tone: s.tone, title: s.label, html: esc(s.label) })}<span class="t">${esc(g.title)}</span></span>${goalStepsOf(g, s, R)}</a>`;
+  }).join('')}</div>` : emptyHtml({ html: 'None' });
 
   // Needs you: the open questions in rank order; the one next names carries the chip; a row opens it in the Inbox
   const next = NEXT_ID();
-  // ui-candidate: rows, empty (apps-src@2: renderOverview writes HTML strings and src/shared/ui/'s components are React, so no component's output is this markup; the port keeps index.html's)
-  const needs = qs.length ? `<div class="rows">${qs.map((q: Loose) => `<a class="rowline" href="#q/${esc(encodeURIComponent(q.id))}"><span class="dot ${q.kind === 'one-way-door' ? 'red' : 'amber'}"></span>${q.id === next ? '<span class="chip-next">Next</span>' : ''}<span class="t">${esc(q.question)}</span><span class="r">${esc(q.kind ? (wordsState.KIND_WORDS as Loose)[q.kind] || words(q.kind) : 'Question')}</span></a>`).join('')}</div>` : '<p class="empty">None</p>';
+  const needs = qs.length ? rowsHtml({ html: qs.map((q: Loose) => rowLineHtml({ href: `#q/${encodeURIComponent(q.id)}`, html: `<span class="dot ${q.kind === 'one-way-door' ? 'red' : 'amber'}"></span>${q.id === next ? '<span class="chip-next">Next</span>' : ''}<span class="t">${esc(q.question)}</span><span class="r">${esc(q.kind ? (wordsState.KIND_WORDS as Loose)[q.kind] || words(q.kind) : 'Question')}</span>` })).join('') }) : emptyHtml({ html: 'None' });
 
   ovSet($('ov-secs'), ovSec('Status', status) + ovSec('Numbers', numbers) + ovSec('Autonomy', autonomy) + ovSec('Goals', goals) + ovSec('Needs you', needs) + ovSec('Commit history', ovMosaic(overviewState.HELLO?.pulse?.activity)));
 }
