@@ -17,8 +17,8 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const SRC = fs.readFileSync(path.join(here, '..', 'docs', 'devteam', 'scripts', 'devteam.mjs'), 'utf8');
 const cut = (head) => { const i = SRC.indexOf(`\n${head}`); assert.ok(i > 0, head); const j = SRC.indexOf('\n}\n', i); return SRC.slice(i, j + 2); };
 const line = (head) => { const i = SRC.indexOf(`\n${head}`); assert.ok(i > 0, head); return SRC.slice(i, SRC.indexOf('\n', i + 1)); };
-const R = vm.runInContext(`${line('const PARALLEL_RATIO')}${line('const LONG_WAIT_DAYS')}${cut('function depCycles(')}${cut('function graphShape(')}${cut('function parallelismFinding(')}${cut('function longChainFindings(')}${cut('function moveFindings(')}${cut('function rootStuck(')}
-;({ depCycles, graphShape, parallelismFinding, longChainFindings, moveFindings, rootStuck })`, vm.createContext({}));
+const R = vm.runInContext(`${line('const PARALLEL_RATIO')}${line('const LONG_WAIT_DAYS')}${cut('function depCycles(')}${cut('function graphShape(')}${cut('function parallelismFinding(')}${cut('function longChainFindings(')}${cut('function moveFindings(')}${cut('function rootStuck(')}${cut('function staleGoals(')}
+;({ depCycles, graphShape, parallelismFinding, longChainFindings, moveFindings, rootStuck, staleGoals })`, vm.createContext({}));
 // the context's own objects are plain JSON again here, so deepEqual compares values
 const plain = (x) => (x === undefined ? x : JSON.parse(JSON.stringify(x)));
 const P = {
@@ -34,14 +34,22 @@ test('depCycles: every id in a cyclic component maps to its least id and one cyc
   assert.deepEqual(c.get('e').cycle, ['e', 'e']);
 });
 
-test('rootStuck: stuck only when its own move is owed, stalled or has none, or its worker is stale', () => {
+test('rootStuck: stuck when its own move is stalled or has none, owed where the move says it is broken, or its worker is stale; owed only is a wait', () => {
   const m = (o) => ({ holder: 'supervisor', quiet: null, flag: null, ...o });
   assert.equal(P.rootStuck(m({ flag: 'waiting' })), false, 'a hold');
   assert.equal(P.rootStuck(m({ quiet: 'queue' })), false, 'queued for a slot');
   assert.equal(P.rootStuck(m({ holder: 'owner', flag: 'stalled' })), false, 'the owner\'s question is a known wait');
   assert.equal(P.rootStuck(m({ holder: 'worker' })), false, 'in flight');
   assert.equal(P.rootStuck(m({ holder: 'worker' }), true), true, 'in flight, silent');
-  for (const flag of ['owed', 'stalled', 'none']) assert.equal(P.rootStuck(m({ flag })), true, flag);
+  for (const flag of ['stalled', 'none']) assert.equal(P.rootStuck(m({ flag })), true, flag);
+  for (const move of ['start-worker', 'give-word', 'merge-it', 'answer-message']) assert.equal(P.rootStuck(m({ flag: 'owed', move })), false, `${move}, owed only: the line waits`);
+  for (const move of ['resume', 'resume-worker', 'release', 'review-hold', 'fix-dependency', 'break-cycle']) assert.equal(P.rootStuck(m({ flag: 'owed', move })), true, `${move}: broken, stuck at once`);
+});
+
+test('staleGoals: a silent worker root names the stalled goals behind it; a root with its own flagged move is moveFindings\', not this', () => {
+  const g = (id, roots) => ({ subject: `goal:${id}`, title: `Goal ${id}`, flag: 'stalled', chain: { ahead: 1, depth: 1, roots } });
+  const gs = R.staleGoals([{ subject: 'ticket:w', flag: null }, { subject: 'ticket:r', flag: 'stalled' }, g('a', [{ id: 'w', stuck: true }]), g('b', [{ id: 'w', stuck: true }, { id: 'r', stuck: true }]), { ...g('c', [{ id: 'w', stuck: true }]), flag: 'waiting' }]);
+  assert.deepEqual(plain([...gs]), [['w', ['Goal a', 'Goal b']]]);
 });
 
 test('moveFindings: a stuck root raises one finding naming the goals behind it; a wait raises none', () => {
@@ -59,6 +67,9 @@ test('longChainFindings: a waiting goal past a week, or behind a line 8 deep, is
   const xs = P.longChainFindings([g('old', '2026-01-10T00:00:00Z', 2), g('deep', '2026-01-19T00:00:00Z', 8), g('fine', '2026-01-19T00:00:00Z', 7), g('stuck', '2026-01-01T00:00:00Z', 9, 'stalled')], now, (m) => (m.subject === 'goal:deep' ? 'whole-file edges' : null));
   assert.deepEqual(xs.map((x) => [x.severity, x.kind, x.subject]), [['medium', 'long-chain', 'old'], ['medium', 'long-chain', 'deep']]);
   assert.match(xs[1].detail, /8 tickets ahead in a line 8 deep .*; whole-file edges$/);
+  const asked = { ...g('asked', '2026-01-01T00:00:00Z', 9), holder: 'owner' };
+  const behindAsk = { ...g('behind', '2026-01-01T00:00:00Z', 9), holder: 'supervisor', chain: { ahead: 9, depth: 9, roots: [{ id: 'q', holder: 'owner', stuck: false }] } };
+  assert.deepEqual(P.longChainFindings([asked, behindAsk], now), [], 'waiting on the owner: the question names it, no cut helps');
 });
 
 // the oracle: by enumeration, apart from graphShape's code
@@ -126,6 +137,12 @@ const G = first(sup(['goal', 'add', '--title', 'The line', '--outcome', 'it hold
 sup(['goal', 'set', G, '--milestones', JSON.stringify([{ title: 'all of it', target: 1, preconditions: [1, 2], tickets: 2 }])]);
 ok(old, ['goal', 'decide', G, 'approve', '--force']);
 sup(['feature', 'add', 'line', '--json', JSON.stringify({ title: 'Feature line', goals: [G], preconditions: [`${G}#1`, `${G}#2`], stories: [{ id: 'LINE-S1', text: 'it works', release: 'v1.0.0' }] })]);
+// a second goal, parked by the owner: its tickets are held by the park
+const G2 = first(sup(['goal', 'add', '--title', 'The parked line', '--outcome', 'it holds too', '--measure', 'the owner says it holds', '--target', '1', '--unit', 'attested', '--direction', 'up', '--source', 'owner', '--question', 'Does it hold too?', '--non-goals', 'none', '--preconditions', 'first part', 'second part', '--priority', '2', '--from', origin]));
+sup(['goal', 'set', G2, '--milestones', JSON.stringify([{ title: 'all of it', target: 1, preconditions: [1, 2], tickets: 2 }])]);
+ok(old, ['goal', 'decide', G2, 'approve', '--force']);
+sup(['feature', 'add', 'parked', '--json', JSON.stringify({ title: 'Feature parked', goals: [G2], preconditions: [`${G2}#1`, `${G2}#2`], stories: [{ id: 'PARK-S1', text: 'it works', release: 'v1.0.0' }] })]);
+ok(old, ['goal', 'hold', G2, 'park', '--owner', '--reason', 'not now']);
 const LOG = path.join(old, 'docs/devteam/run/log');
 const base = Object.fromEntries(fs.readdirSync(LOG).map((f) => [f, fs.readFileSync(path.join(LOG, f), 'utf8')]));
 // the log as it was, plus these ticket lines, ago ms back: { id, deps, touches, held, phase, superseded }
@@ -137,10 +154,12 @@ function world(ts, ago = 3 * 24 * H) {
   const sv = Object.keys(base).find((f) => f.startsWith('supervisor'));
   const add = (f, o) => fs.appendFileSync(path.join(LOG, f), `${JSON.stringify({ v: 1, at, ...o })}\n`);
   for (const t of ts) {
-    add(sv, { id: t.id, type: 'ticket', op: 'new', by: 'supervisor', title: `Ticket ${t.id}`, feature: 'line', component: 'ch', kind: 'build', size: 'S', risk: 'normal', serves: [], depends_on: t.deps ?? [], touches: t.touches ?? [`${t.id}/**`], done_when: ['its check passes in CI'] });
+    add(sv, { id: t.id, type: 'ticket', op: 'new', by: 'supervisor', title: `Ticket ${t.id}`, feature: t.feature ?? 'line', component: 'ch', kind: 'build', size: 'S', risk: 'normal', serves: [], depends_on: t.deps ?? [], touches: t.touches ?? [`${t.id}/**`], done_when: ['its check passes in CI'] });
     if (t.held) add(sv, { id: t.id, type: 'ticket', op: 'set', by: 'supervisor', held: t.held });
     if (t.superseded) add(sv, { id: t.id, type: 'ticket', op: 'set', by: 'supervisor', superseded_by: t.superseded });
     if (t.phase) add(`${t.id}.jsonl`, { id: `h-20260101-000000001-${t.id}`, type: 'phase', op: 'new', by: t.id, from: null, to: t.phase });
+    // a live worker: a ping in its phase a minute ago
+    if (t.live) fs.appendFileSync(path.join(LOG, `${t.id}.jsonl`), `${JSON.stringify({ v: 1, at: new Date(Date.now() - 60000).toISOString(), id: `h-20260101-000000002-${t.id}`, type: 'phase', op: 'new', by: t.id, from: t.phase, to: t.phase })}\n`);
   }
 }
 const moves = () => new Map(json(ok(old, ['moves', '--json'], SUP)).moves.map((m) => [m.subject, m]));
@@ -161,9 +180,8 @@ test('a line behind a held root is waiting, days on: no stalled flag, no finding
 });
 
 test('a line behind a parked worker is stalled: one finding, on the root, naming the goal; the line ahead of it says why', () => {
-  world([{ id: 'ch-01-root', phase: 'parked' }, { id: 'ch-02-mid', deps: ['ch-01-root'], phase: 'parked' }, { id: 'ch-03-end', deps: ['ch-02-mid'] }]);
+  world([{ id: 'ch-01-root', phase: 'parked' }, { id: 'ch-02-mid', deps: ['ch-01-root'] }, { id: 'ch-03-end', deps: ['ch-02-mid'] }]);
   const m = moves();
-  assert.deepEqual([m.get('ticket:ch-02-mid').move, m.get('ticket:ch-02-mid').flag], ['waits-for-ticket', 'stalled'], 'parked with a dependency open: in line, not a resume');
   const end = m.get('ticket:ch-03-end');
   assert.deepEqual([end.flag, end.rung, end.chain.roots[0].stuck], ['stalled', 2, true]);
   assert.match(end.words, /^Stalled behind ch-01-root \(resume it\): 2 tickets ahead/);
@@ -209,4 +227,55 @@ test('moveFlag: a waiting move stays waiting however old (the watchdog re-checks
   assert.deepEqual({ ...moveFlag({ ...m, flag: 'waiting' }) }, { flag: 'waiting', rung: 0 });
   assert.deepEqual({ ...moveFlag({ ...m, flag: null }) }, { flag: 'stalled', rung: 2 });
   assert.deepEqual({ ...moveFlag({ ...m, flag: 'waiting', quiet: 'hold' }) }, { flag: null, rung: 0 }, 'quiet wins');
+  const fresh = { ...m, since: new Date().toISOString() };
+  assert.deepEqual({ ...moveFlag({ ...fresh, flag: 'stalled' }) }, { flag: 'stalled', rung: 2 }, 'stalled at once (T9b, T9c, behind a stuck root) stays stalled read back from the cache');
+  assert.deepEqual({ ...moveFlag({ ...fresh, flag: null }) }, { flag: null, rung: 0 });
+});
+
+test('a silent worker in flight is a stuck root before any move stalls: the line is stalled and its stale-worker finding names the goal', () => {
+  world([{ id: 'ch-01-quiet', phase: 'build' }, { id: 'ch-02-after', deps: ['ch-01-quiet'] }], 2 * H);
+  const m = moves();
+  assert.deepEqual([m.get('ticket:ch-01-quiet').move, m.get('ticket:ch-01-quiet').flag], ['build', null], 'its own move is not flagged yet');
+  const after = m.get('ticket:ch-02-after');
+  assert.deepEqual([after.flag, after.chain.roots.map((r) => [r.id, r.stuck])], ['stalled', [['ch-01-quiet', true]]]);
+  assert.equal(m.get(`goal:${G}`).flag, 'stalled');
+  const st = findings().find((x) => x.kind === 'stale-worker' && x.subject === 'ch-01-quiet');
+  assert.ok(st, 'stale-worker');
+  assert.match(st.detail, /a goal waits on it: "The line"$/);
+});
+
+test('a parked plan-ahead worker with a dependency open owes a resume (T7), a stuck root with its own finding, never a place in line', () => {
+  world([{ id: 'ch-01-first', phase: 'build', live: true }, { id: 'ch-02-ahead', deps: ['ch-01-first'], phase: 'parked' }, { id: 'ch-03-end', deps: ['ch-02-ahead'] }]);
+  const m = moves();
+  assert.deepEqual([m.get('ticket:ch-02-ahead').move, m.get('ticket:ch-02-ahead').words], ['resume', 'Resume it']);
+  assert.ok(['owed', 'stalled'].includes(m.get('ticket:ch-02-ahead').flag));
+  assert.deepEqual(m.get('ticket:ch-03-end').chain.roots.map((r) => [r.id, r.stuck]), [['ch-02-ahead', true]]);
+  assert.ok(findings().some((x) => /^move-/.test(x.kind) && x.subject === 'ticket:ch-02-ahead resume:'), 'its own finding');
+});
+
+test('a cycle whose least id is in a parked goal is still named: break-cycle on it, the running line stalled behind it', () => {
+  world([{ id: 'ch-03-ca', deps: ['ch-04-cb'], feature: 'parked' }, { id: 'ch-04-cb', deps: ['ch-03-ca'] }, { id: 'ch-05-after', deps: ['ch-04-cb'] }], H);
+  const m = moves();
+  assert.deepEqual([m.get('ticket:ch-03-ca').move, m.get('ticket:ch-03-ca').flag], ['break-cycle', 'stalled']);
+  assert.deepEqual([m.get('ticket:ch-05-after').flag, m.get('ticket:ch-05-after').chain.roots.map((r) => r.id)], ['stalled', ['ch-03-ca']]);
+  assert.ok(findings().some((x) => x.subject === 'ticket:ch-03-ca break-cycle:ch-04-cb'), 'its finding');
+});
+
+test('a parked goal\'s tickets are not the graph: graph --shape leaves them out and parallelism-low stays quiet', () => {
+  world(Array.from({ length: 8 }, (_, i) => ({ id: `ch-0${i + 1}-p${i}`, deps: i ? [`ch-0${i}-p${i - 1}`] : [], feature: 'parked' })), 10 * 60000);
+  const sh = json(ok(old, ['graph', '--shape', '--json'], SUP));
+  assert.deepEqual([sh.open, sh.depth], [0, 0]);
+  assert.ok(!findings().some((x) => x.kind === 'parallelism-low'));
+});
+
+test('graph reads git as status does (GIT_READ_ONLY), and the dashboard keeps the shape a minute', () => {
+  assert.match(SRC, /\nconst GIT_READ_ONLY = new Set\(\[[^\]]*'graph'[^\]]*\]\);/);
+  let calls = 0;
+  const kept = vm.runInContext(`${line('const GRAPH_SHAPE_KEEP_MS')}\nconst graphShapeSeen = new Map();\n${cut('function graphShapeKept(')}\n;graphShapeKept`, vm.createContext({ process: { env: {}, cwd: () => '/p' }, graphShapeNow: () => { calls++; return { open: 3, depth: 2, width: 2 }; } }));
+  const t0 = 1e12;
+  assert.deepEqual({ ...kept(t0) }, { open: 3, depth: 2, width: 2 });
+  kept(t0 + 30000);
+  assert.equal(calls, 1, 'read again within the minute: kept');
+  kept(t0 + 61000);
+  assert.equal(calls, 2, 'after it: worked out again');
 });

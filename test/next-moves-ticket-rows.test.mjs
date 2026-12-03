@@ -208,9 +208,10 @@ test('next-moves A13: ticket rows: waits, start, the owner, merge, resume, block
     const dep = ticketMove(P, 'ch-01-first');
     const m = ticketMove(P, 'ch-02-after');
     assert.equal(m.move, 'waits-for-ticket');
-    // next_move_owed_minutes is 0 here: the start is owed at once, so its root is stuck and the line stalled
-    assert.equal(m.words, 'Stalled behind ch-01-first (start a worker): 1 ticket ahead');
-    assert.deepEqual([m.flag, m.rung, m.chain.ahead, m.chain.depth, m.chain.roots.map((r) => [r.id, r.stuck])], ['stalled', 2, 1, 1, [['ch-01-first', true]]]);
+    // next_move_owed_minutes is 0 here: the start is owed at once, but owed only is not stuck: the
+    // line waits (the root's own move-owed names it) until the root stalls
+    assert.equal(m.words, 'Waiting in line: 1 ticket ahead, root ch-01-first (start a worker)');
+    assert.deepEqual([m.flag, m.rung, m.chain.ahead, m.chain.depth, m.chain.roots.map((r) => [r.id, r.stuck])], ['waiting', 0, 1, 1, [['ch-01-first', false]]]);
     assert.equal(m.via, 'ticket:ch-01-first');
     assert.deepEqual(m.ref, { kind: 'ticket', id: 'ch-01-first' });
     assert.equal(m.holder, dep.holder);

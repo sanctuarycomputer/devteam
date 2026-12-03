@@ -6322,7 +6322,8 @@ function edgeWhy(ts) {
 function graphShapeNow() {
   return memo('graph-shape', () => {
     const ts = tickets();
-    const open = [...ts.values()].filter((t) => isActive(t) && !mergeShaFor(t.id));
+    // a parked or let-go goal's tickets are held by the park, not by the graph: left out
+    const open = [...ts.values()].filter((t) => isActive(t) && !mergeShaFor(t.id) && !['park', 'let-go'].includes(ticketMode(t)));
     const ids = new Set(open.map((t) => t.id));
     const moves = ticketMoves();
     const nodes = open.map((t) => {
@@ -6335,6 +6336,19 @@ function graphShapeNow() {
     const slotWait = [...moves.values()].some((m) => m.move === 'waits-for-slot' && /worker slot/.test(m.words));
     return { ...sh, cap: Number.isFinite(capOf(s.max_active_tickets)) ? s.max_active_tickets : null, slot_wait: slotWait };
   });
+}
+// The dashboard's copy of the shape's three numbers, kept GRAPH_SHAPE_KEEP_MS per project, so a page
+// polling /api/data doesn't work the graph out again on each read. null when it can't be read.
+const GRAPH_SHAPE_KEEP_MS = 60000;
+const graphShapeSeen = new Map();
+function graphShapeKept(now = Date.now()) {
+  const key = `${process.env.DEVTEAM_HOME ?? ''}|${process.cwd()}`;
+  const k = graphShapeSeen.get(key);
+  if (k && now - k.at < GRAPH_SHAPE_KEEP_MS) return k.v;
+  let v = null;
+  try { const g = graphShapeNow(); v = { open: g.open, depth: g.depth, width: g.width }; } catch {}
+  graphShapeSeen.set(key, { at: now, v });
+  return v;
 }
 // graph --shape [--json]: the open graph's shape (graphShapeNow). It only reads.
 function cmdGraph() {
@@ -22472,6 +22486,9 @@ function collectMetrics(since, reviewsSince = 0) {
   // not by a finding set aside: that ack is on the cover, never on the move.
   const moves = nextMoves();
   for (const x of moveFindings(moves, f.filter((x) => !ackOf(x)), now)) add(x.severity, x.kind, x.subject, x.detail, x.suggestion);
+  // a silent worker that is a stuck root: its stale-worker finding is the one that names the goals
+  // behind it (its own move is unflagged, so moveFindings has none to name them on)
+  { const gs = staleGoals(moves); for (const x of f) if (x.kind === 'stale-worker' && gs.has(String(x.subject))) x.detail += `; ${gs.get(String(x.subject)).length === 1 ? 'a goal waits' : `${gs.get(String(x.subject)).length} goals wait`} on it: ${gs.get(String(x.subject)).map((t) => `"${t}"`).join(', ')}`; }
   // the queue's shape: a long line names what makes it long, and a graph that can't use the fleet's
   // capacity says so (parallelism-low), with its best cuts
   const why = edgeWhy(ts);
@@ -23038,6 +23055,8 @@ function moveFlag(m) {
   if (m.quiet) return { flag: null, rung: 0 };
   // a valid wait (a hold, a place in line behind healthy roots) is never aged into stalled
   if (m.flag === 'waiting') return { flag: 'waiting', rung: 0 };
+  // stalled at once (T9b, T9c, a line behind a stuck root) stays stalled when read back from the cache
+  if (m.flag === 'stalled') return { flag: 'stalled', rung: 2 };
   if (m.holder === 'nobody') return { flag: 'none', rung: 0 };
   const age = Date.now() - Date.parse(m.since);
   if (age > moveSetting('next_move_stall_hours') * 3600000) return { flag: 'stalled', rung: 2 };
@@ -23073,14 +23092,18 @@ const copiedMove = (subject, title, src, o = {}) => { const { wait, ...rest } = 
 // Waiting or stalled (one rule, wherever a wait shows). A move that waits on tickets is resolved down
 // to its roots: the tickets in its line that wait on no other (in flight, held, asking the owner,
 // ready, or stuck). It is waiting while every root is healthy, and stalled only when one is stuck:
-// its own move owed, stalled or with no next move (a worker exited or gone, a resume or a start
-// owed, a hold past its date or whose causes ended, a broken edge, T9b, or a cycle, T9c), or a
-// worker in flight silent past stale_after_minutes. A root waiting on the owner (T3, P1) is a known
+// its own move stalled or with no next move, or owed where the move says it is broken (a worker
+// exited, gone or parked to resume, a hold past its date or whose causes ended, a broken edge, T9b,
+// or a cycle, T9c), or a worker in flight silent past stale_after_minutes. A root only owed (a start
+// with a free slot, a word, a merge) keeps its line waiting until it stalls; its own finding names it. A root waiting on the owner (T3, P1) is a known
 // wait, never stuck: the question names it.
 function rootStuck(m, stale = false) {
   if (stale) return true;
   if (!m || m.quiet || m.holder === 'owner') return !m;
-  return ['owed', 'stalled', 'none'].includes(m.flag);
+  if (m.flag === 'stalled' || m.flag === 'none') return true;
+  // owed only (a start, a word, a merge not yet given) keeps the line waiting until it stalls; a
+  // move that says the root is broken is stuck at once: a worker to resume, a hold that has ended
+  return m.flag === 'owed' && ['resume', 'resume-worker', 'release', 'review-hold', 'fix-dependency', 'break-cycle'].includes(m.move);
 }
 // A wait's move from its line ({ ahead: Set of ids, depth, roots: Map id -> { id, m, stuck } }):
 // a copy of its lead root's move (a stuck one first, then the oldest), waiting at rung 0 or stalled
@@ -23359,15 +23382,15 @@ function ticketMoves() {
       const title = t.title ?? id;
       const at = (o) => newMove(`ticket:${id}`, title, o);
       if (!isActive(t) || mergeShaFor(id)) return null; // T1
+      // a dependency cycle never moves, whatever its goals' park (unparking can't free it): its least id holds the one move that names it, stuck at once
+      const loop = cyc.get(id);
+      if (loop?.key === id) return at({ move: 'break-cycle', words: `Break the dependency cycle: ${loop.cycle.join(' → ')}`, holder: 'supervisor', ref: { kind: 'ticket', id: loop.cycle[1] }, since: loop.cycle.map((x) => (ts.get(x).updates ?? []).at(-1)?.at ?? ts.get(x).created_at).sort().at(-1), command: `ticket set ${id} --json '{"depends_on": […]}'`, stalledNow: true }); // T9c
       const mode = ticketMode(t);
       if (mode === 'park' || mode === 'let-go') {
         const g = ticketGoals(t).find((x) => ['park', 'let-go'].includes(goalMode(x)));
         const hv = g ? holdView(g) : null;
         return at({ move: 'held-by-goal', words: `Held: ${hv?.reason ?? (mode === 'let-go' ? 'its goal is let go' : 'its goal is parked')}`, holder: hv?.by === 'owner' ? 'owner' : 'supervisor', quiet: 'hold', since: hv?.since ?? (t.updates ?? []).at(-1)?.at ?? t.created_at }); // T2
       }
-      // a dependency cycle never moves: its least id holds the one move that names it, stuck at once
-      const loop = cyc.get(id);
-      if (loop?.key === id) return at({ move: 'break-cycle', words: `Break the dependency cycle: ${loop.cycle.join(' → ')}`, holder: 'supervisor', ref: { kind: 'ticket', id: loop.cycle[1] }, since: loop.cycle.map((x) => (ts.get(x).updates ?? []).at(-1)?.at ?? ts.get(x).created_at).sort().at(-1), command: `ticket set ${id} --json '{"depends_on": […]}'`, stalledNow: true }); // T9c
       const q = openQs.find((x) => x.ticket === id || (x.blocks ?? []).includes(id));
       if (q) return at({ ...askedMove(q), covered_by: [{ kind: 'blocked-on-owner', subject: id }, { kind: 'owner-question-waiting', subject: q.id }] }); // T3
       if (isHeld(t)) {
@@ -23398,8 +23421,9 @@ function ticketMoves() {
       if (phase === 'awaiting-word') return at({ move: 'give-word', words: `Give the word, or merge${resumeFirst}`, holder: 'supervisor', since: run, command: `send ${id} "…" --kind ruling${msg ? ` --re ${msg.id}` : ''}`, covered_by: [{ kind: 'waiting-on-supervisor', subject: id }] }); // T5
       const depOpen = (t.depends_on ?? []).find((d) => !mergeShaFor(d));
       if (msg || (phase === 'blocked' && !depOpen)) return at({ move: 'answer-message', words: `Answer its message${resumeFirst}`, holder: 'supervisor', ref: msg ? { kind: 'm', id: msg.id } : null, since: msg ? msg.created_at : run, command: `send ${id} "…" --kind ruling${msg ? ` --re ${msg.id}` : ''}`, covered_by: [{ kind: 'blocked', subject: id }, { kind: 'blocked-without-question', subject: id }, ...(msg ? [{ kind: 'unanswered-message', subject: msg.id }] : [])] }); // T6
-      // parked with a dependency still open: it waits in line for it (T9), not on a resume
-      if (phase === 'parked' && ['run', 'drain'].includes(mode) && !fleetDrain && !depOpen) return at({ move: 'resume', words: 'Resume it', holder: 'supervisor', since: run, command: `worker ${id} --resume`, covered_by: [{ kind: 'parked-under-run', subject: id }] }); // T7
+      // parked under a running goal: owed a resume, a dependency open or not (plan-ahead specs and
+      // plans beside it), so a stuck root, never a place in line
+      if (phase === 'parked' && ['run', 'drain'].includes(mode) && !fleetDrain) return at({ move: 'resume', words: 'Resume it', holder: 'supervisor', since: run, command: `worker ${id} --resume`, covered_by: [{ kind: 'parked-under-run', subject: id }] }); // T7
       // an Upkeep chore ticket runs a recurring job: recurring-stuck on that job covers its move too
       const job = t.feature === CHORES ? recurringChores.refJob(id) : null;
       const stuck = job ? [{ kind: 'recurring-stuck', subject: `recurring:${job}` }] : [];
@@ -23410,7 +23434,7 @@ function ticketMoves() {
       // silent past stale_after_minutes (stale-worker's rule): a root that is stuck, not one in line
       if (phase in PHASE_WORDS && !notStarted && w.minutes_silent > (s.stale_after_minutes ?? SETTINGS_DEFAULTS.stale_after_minutes) && !(sessionSuspended(id) && heldPending(suspendedHeldKey(id)))) stale.add(id);
       if (phase in PHASE_WORDS && !notStarted) return at({ move: phase === 'final-review' ? 'final-review' : phase, words: PHASE_WORDS[phase], holder: 'worker', since: run, covered_by: [...['stale-worker', 'agent-exited', 'blocked-prompt'].map((kind) => ({ kind, subject: id })), ...stuck] }); // T8
-      if ((notStarted || phase === 'blocked' || (phase === 'parked' && !fleetDrain)) && depOpen) {
+      if ((notStarted || phase === 'blocked') && depOpen) {
         const since = isoOf(readySince(t));
         const open = openDeps(t);
         const bad = open.filter((d) => !ts.get(d) || !isActive(ts.get(d)));
@@ -23597,6 +23621,17 @@ function moveFindings(moves, raised, now = Date.now()) {
   }
   return out;
 }
+// The goals stalled behind each stuck root that is a silent worker (a chain root marked stuck whose
+// own move is unflagged): ticket id -> goal titles, for its stale-worker finding.
+function staleGoals(moves) {
+  const own = new Map(moves.map((m) => [m.subject, m]));
+  const out = new Map();
+  for (const g of moves) {
+    if (!g.subject.startsWith('goal:') || g.flag !== 'stalled' || !g.chain) continue;
+    for (const r of g.chain.roots) if (r.stuck && !own.get(`ticket:${r.id}`)?.flag) out.set(r.id, [...(out.get(r.id) ?? []), g.title]);
+  }
+  return out;
+}
 // A long wait still shows, apart from stuck work: a goal waiting (every root healthy) for more than
 // LONG_WAIT_DAYS, or behind a line LONG_CHAIN_DEPTH or more deep, is a planning finding, medium
 // (long-chain, on the goal): a healthy but slow queue, which wait doesn't wake on. Pure, as
@@ -23607,6 +23642,8 @@ function longChainFindings(moves, now = Date.now(), why = () => null) {
   const out = [];
   for (const m of moves) {
     if (!m.subject.startsWith('goal:') || m.flag !== 'waiting') continue;
+    // waiting on the owner (its own move, or a root's): the question names it, no cut can help
+    if (m.holder === 'owner' || (m.chain?.roots ?? []).some((r) => r.holder === 'owner')) continue;
     const days = (now - Date.parse(m.since)) / 86400000;
     const depth = m.chain?.depth ?? 0;
     if (!(days > LONG_WAIT_DAYS) && depth < LONG_CHAIN_DEPTH) continue;
@@ -23929,7 +23966,7 @@ function dashboardDataRead() {
     // next-move@1: every move the table names (the comment above nextMoves())
     next_moves: nextMoves(),
     // the open graph's shape (graph --shape), its two numbers: the critical path's depth and the width
-    graph_shape: (() => { try { const g = graphShapeNow(); return { open: g.open, depth: g.depth, width: g.width }; } catch { return null; } })(),
+    graph_shape: graphShapeKept(),
     ooda: collectOoda(),
     self: selfDashboard(),
     exterior: (() => { const m = exteriorOnMain(); const d = m && exteriorDoc(m.text); return d?.block ? exteriorDashboard(d.block) : null; })(),
@@ -47019,7 +47056,7 @@ const OPERATOR_SUBCOMMANDED = new Set(['fleet', 'goal', 'knowledge', 'problem', 
 // The commands that read the whole project and change nothing: one answer per git question, and each
 // ticket's reviews read once, as a dashboard refresh has it (a status on a big project was thousands
 // of git processes). A command that writes never runs this way.
-const GIT_READ_ONLY = new Set(['status', 'ready', 'metrics']);
+const GIT_READ_ONLY = new Set(['status', 'ready', 'metrics', 'graph']);
 const COMMANDS_SETUP = {
   init: cmdInit, prompt: cmdPrompt, worker: () => makeSession('worker'), planner: () => makeSession('planner'), responder: cmdResponder, whoami: cmdWhoami, hello: cmdHello, settings: cmdSettings,
 };
