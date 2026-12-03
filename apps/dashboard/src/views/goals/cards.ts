@@ -138,13 +138,14 @@ export function goalCardHtml(g: Loose, R: Loose, openQs: Loose, pos: Loose = nul
   const lead = ro ? `<button type="button" class="goal-grip" data-goal-grip="${esc(g.id)}" aria-label="Reorder ${esc(g.title)}" title="Drag to reorder; or ↑ and ↓"><i class="icon-grip-vertical" aria-hidden="true"></i></button>` : '';
   const menuExtra = ro ? `<button type="button" class="ghost" data-goal-move="up" data-goal-id="${esc(g.id)}"${pos.i === 0 ? ' disabled' : ''}>Move up</button><button type="button" class="ghost" data-goal-move="down" data-goal-id="${esc(g.id)}"${pos.i === pos.n - 1 ? ' disabled' : ''}>Move down</button>` : '';
   // the card's data-subject and data-title are subj('goal', g.id, g.title)'s
+  // the Mark met bar below stays a literal holdbar template: test/dashboard.goals.test.mjs matches its source text
   return cardHtml({ className: `c6 goal goal-${s.key}${blk ? ` blk-${blk}` : ''}`, data: { subject: `goal:${g.id}`, title: String(g.title ?? '').replace(/\s+/g, ' ').trim().slice(0, 120), ...(ro ? { 'goal-card': g.id } : {}), open: `goal/${encodeURIComponent(g.id)}` }, role: 'button', tabIndex: 0, html: `
     ${cardHead('target', badgeHtml({ tone: s.tone, title: s.label, html: esc(s.label) }), { extra: [g.priority ? `priority ${esc(g.priority)}` : '', g.impact ? esc(g.impact.words) : ''].filter(Boolean).join(' · '), id: g.id, rows: [['Opened', esc(when(g.created_at))]], open: `goal/${g.id}`, lead, menuExtra })}
     <h4>${titleLinkHtml({ href: `#goal/${encodeURIComponent(g.id)}`, html: esc(g.title) })}</h4>
     ${goalStepsOf(g, s, R)}
     ${s.next ? `<p class="goal-next">${s.next}</p>` : ''}
     ${registryAttestLine(g)}
-    ${g.status === 'ready' && g.at_target ? holdBarHtml({ html: `<button type="button" data-met-id="${esc(g.id)}">Mark met</button><span class="muted small">${['repo', 'prod'].includes(g.measure?.source) ? 'its check runs again first' : 'your yes marks it met'}</span><span class="err" id="e-met-${esc(g.id)}"></span>` }) : ''}
+    ${g.status === 'ready' && g.at_target ? `<div class="holdbar"><button type="button" data-met-id="${esc(g.id)}">Mark met</button><span class="muted small">${['repo', 'prod'].includes(g.measure?.source) ? 'its check runs again first' : 'your yes marks it met'}</span><span class="err" id="e-met-${esc(g.id)}"></span></div>` : ''}
     ${meta ? `<div class="meta">${meta}</div>` : ''}
   ` });
 }
