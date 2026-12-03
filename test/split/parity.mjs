@@ -25,8 +25,8 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 // test.yml's Node 24 parts, in its order (the test checks them against the file)
 export const PARTS = [
   { part: 'chain', key: 'chain', groups: 'chain', shard: '' },
-  ...[1, 2, 3, 4, 5, 6, 7, 8].map((i) => ({ part: `rest ${i}/8`, key: `rest-${i}`, groups: 'rest', shard: `${i}/8`, ...(i === 1 ? { alone: true } : {}) })),
-  ...[1, 2, 3].map((i) => ({ part: `chrome ${i}/3`, key: `chrome-${i}`, groups: 'chrome', shard: `${i}/3` })),
+  ...[1, 2, 3, 4, 5, 6, 7].map((i) => ({ part: `rest ${i}/7`, key: `rest-${i}`, groups: 'rest', shard: `${i}/7`, ...(i === 1 ? { alone: true } : {}) })),
+  ...[1, 2, 3, 4].map((i) => ({ part: `chrome ${i}/4`, key: `chrome-${i}`, groups: 'chrome', shard: `${i}/4` })),
 ];
 export const FILES_PART = { part: 'files', key: 'files', groups: '', shard: '' };
 export const OLD_PAGES = ['index.html', 'hub.html', 'canvas.html', 'browser.html', 'devteam-ui.js', 'devteam-ui.css'].map((f) => `docs/devteam/dashboard/${f}`);
