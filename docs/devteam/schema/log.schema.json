@@ -378,6 +378,32 @@
             "type": "boolean",
             "description": "On a supervisor's set with approved: the answer was given before goal-change questions recorded their change, and the supervisor carries it forward (a carry-answer act the owner can correct).",
             "x-tip": "The supervisor carried an older answer of yours forward to make this change."
+          },
+          "words_part": {
+            "type": "object",
+            "description": "On the owner's own line only: one part of the owner's decision notes too long for one log line, written before the line that names it (words_whole): its text, part n of of, and the sha256 of the whole words. It changes nothing by itself.",
+            "properties": {
+              "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+              "n": { "type": "integer", "minimum": 1 },
+              "of": { "type": "integer", "minimum": 1 },
+              "text": { "type": "string", "minLength": 1 }
+            },
+            "required": ["sha256", "n", "of", "text"],
+            "additionalProperties": false,
+            "x-tip": "A part of your words, kept whole."
+          },
+          "words_whole": {
+            "type": "object",
+            "description": "On the owner's own line only: decision.notes holds the words' start, cut with an ellipsis, and the whole words are its parts (words_part lines on the same record by the same writer, n from 1 to parts), which readers join and check against sha256 and bytes before they read them in the field's place.",
+            "properties": {
+              "field": { "enum": ["decision.notes"] },
+              "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+              "bytes": { "type": "integer", "minimum": 1 },
+              "parts": { "type": "integer", "minimum": 1 }
+            },
+            "required": ["field", "sha256", "bytes", "parts"],
+            "additionalProperties": false,
+            "x-tip": "Your words are kept whole in parts."
           }
         },
         "additionalProperties": false,
@@ -389,7 +415,9 @@
           "carried",
           "hold",
           "hold_for",
-          "hold_until"
+          "hold_until",
+          "words_part",
+          "words_whole"
         ]
       },
       "feature": {
@@ -2123,6 +2151,32 @@
             "description": "The supervisor's own correction of a reading (correct <act> --retro): the act id of the reading it withdraws.",
             "type": "string",
             "x-tip": "A reading of your words the supervisor took back."
+          },
+          "words_part": {
+            "type": "object",
+            "description": "On the owner's own line only: one part of the owner's answer too long for one log line, written before the line that names it (words_whole): its text, part n of of, and the sha256 of the whole words. It changes nothing by itself.",
+            "properties": {
+              "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+              "n": { "type": "integer", "minimum": 1 },
+              "of": { "type": "integer", "minimum": 1 },
+              "text": { "type": "string", "minLength": 1 }
+            },
+            "required": ["sha256", "n", "of", "text"],
+            "additionalProperties": false,
+            "x-tip": "A part of your words, kept whole."
+          },
+          "words_whole": {
+            "type": "object",
+            "description": "On the owner's own line only: answer holds the words' start, cut with an ellipsis, and the whole words are its parts (words_part lines on the same record by the same writer, n from 1 to parts), which readers join and check against sha256 and bytes before they read them in the field's place.",
+            "properties": {
+              "field": { "enum": ["answer"] },
+              "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+              "bytes": { "type": "integer", "minimum": 1 },
+              "parts": { "type": "integer", "minimum": 1 }
+            },
+            "required": ["field", "sha256", "bytes", "parts"],
+            "additionalProperties": false,
+            "x-tip": "Your words are kept whole in parts."
           }
         },
         "additionalProperties": false,
@@ -2142,7 +2196,9 @@
           "choice",
           "reading",
           "reading_void",
-          "reading_withdrawn"
+          "reading_withdrawn",
+          "words_part",
+          "words_whole"
         ]
       },
       "decision": {
@@ -3464,7 +3520,9 @@
           "plan_after",
           "hold",
           "hold_for",
-          "hold_until"
+          "hold_until",
+          "words_part",
+          "words_whole"
         ]
       },
       "feature": {
@@ -3584,7 +3642,9 @@
           "answer_seen",
           "choice",
           "reading_void",
-          "person"
+          "person",
+          "words_part",
+          "words_whole"
         ]
       },
       "turn": {
