@@ -994,3 +994,43 @@ test('pruneCompileCache trims the shared compile cache, oldest first, once it pa
     fs.rmSync(S, { recursive: true, force: true });
   }
 });
+
+// kit-1200: "cpu busy: <n>%", the machine's busy share of CPU time over the run, from /proc/stat
+const STAT = (user, nice, system, idle, iowait, irq = 0, softirq = 0, steal = 0) => `cpu  ${user} ${nice} ${system} ${idle} ${iowait} ${irq} ${softirq} ${steal} 0 0\ncpu0 1 2 3 4 5 6 7 8 0 0\nintr 1 2 3\n`;
+test('cpuSample reads /proc/stat\'s first cpu line; null off Linux, or unreadable, or unparsed', (t) => {
+  const d = fresh('stat');
+  t.after(() => fs.rmSync(d, { recursive: true, force: true }));
+  const f = path.join(d, 'stat');
+  fs.writeFileSync(f, STAT(100, 10, 50, 700, 40, 5, 5, 0));
+  assert.deepEqual(R.cpuSample(f, 'linux'), { total: 910, idle: 740 });
+  assert.equal(R.cpuSample(f, 'darwin'), null, 'off Linux: no sample');
+  assert.equal(R.cpuSample(path.join(d, 'none'), 'linux'), null, 'unreadable: no sample');
+  fs.writeFileSync(f, 'cpu0 1 2 3 4 5\n');
+  assert.equal(R.cpuSample(f, 'linux'), null, 'no aggregate cpu line: no sample');
+});
+
+test('cpuBusyLine: the busy share between two samples, idle and iowait not busy', () => {
+  // 800 ticks pass: 200 user and system, 400 idle, 200 iowait: 25% busy
+  assert.equal(R.cpuBusyLine({ total: 1000, idle: 800 }, { total: 1800, idle: 1400 }), 'cpu busy: 25%');
+  assert.equal(R.cpuBusyLine({ total: 1000, idle: 800 }, { total: 1000, idle: 800 }), null, 'no time passed: no line');
+  assert.equal(R.cpuBusyLine(null, { total: 1800, idle: 1400 }), null, 'no first sample: no line');
+  assert.equal(R.cpuBusyLine({ total: 1000, idle: 800 }, null), null, 'no last sample: no line');
+});
+
+test('the summary ends with "cpu busy: <n>%" on Linux, on a failing run too', { skip: process.platform !== 'linux' && 'not Linux: run.mjs prints no cpu busy line' }, async (t) => {
+  const { env } = fixtureEnv(t);
+  for (const files of [[fx('pass.mjs')], [fx('pass.mjs'), fx('fail.mjs')]]) {
+    const r = await runRunner(files, { env });
+    const lines = r.stdout.trimEnd().split('\n');
+    assert.match(lines.at(-1), /^cpu busy: (?:\d|[1-9]\d|100)%$/, `${files.join(' ')}: ${r.stdout}`);
+    assert.equal(lines.filter((l) => l.startsWith('cpu busy: ')).length, 1, 'once');
+  }
+});
+
+test('no cpu busy line when /proc/stat is unreadable', async (t) => {
+  const { env } = fixtureEnv(t, { DEVTEAM_TEST_PROC_STAT: '/nonexistent/devteam-proc-stat' });
+  const r = await runRunner([fx('pass.mjs')], { env });
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /^summary: 1 file, concurrency 2$/m);
+  assert.doesNotMatch(r.stdout, /cpu busy/);
+});
