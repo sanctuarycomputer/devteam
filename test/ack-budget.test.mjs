@@ -10,6 +10,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { fleetFixture, json } from './lib/kit.mjs';
+import { scanTemplates, variants } from './lib/finding-templates.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SRC = fs.readFileSync(path.join(here, '..', 'docs', 'devteam', 'scripts', 'devteam.mjs'), 'utf8');
@@ -259,7 +260,7 @@ function loadRuling(view, others = []) {
     logGet: (id) => (id === view?.id ? asked : null), questionView: (q) => (q.id === view?.id ? view : q.view),
     logObjects: (type) => (type === 'question' ? [asked, ...others] : []),
   });
-  return vm.runInContext(`${constText('OWNER_ACK_DAYS', ';\n')}${constText('OWNER_ACK_DAYS_MAX', ';\n')}${constText('sameAnswer', '};\n')}${constText('MEASURED_DURATION', ';\n')}${constText('ackFacts', ';\n')}${constText('SEV_RANK', ';\n')}${constText('rulingHolds', '\n};\n')}${constText('ownerSaysYes', '\n};\n')}${fnText('ownerRuling')}\n;({ ackFacts, rulingHolds, ownerSaysYes, ownerRuling })`, ctx);
+  return vm.runInContext(`${constText('OWNER_ACK_DAYS', ';\n')}${constText('OWNER_ACK_DAYS_MAX', ';\n')}${constText('sameAnswer', '};\n')}${constText('MEASURED_DURATION', ';\n')}${constText('COUNTDOWN', ';\n')}${constText('ackFacts', ';\n')}${constText('SEV_RANK', ';\n')}${constText('rulingHolds', '\n};\n')}${constText('ownerSaysYes', '\n};\n')}${fnText('ownerRuling')}\n;({ ackFacts, rulingHolds, ownerSaysYes, ownerRuling })`, ctx);
 }
 const ACKS = { kind: 'production-key-in-worktrees', subject: 'config/master.key', detail: 'copies the key into 3 worktrees', severity: 'medium', sev: 2, days: 7 };
 const yesView = (over = {}) => ({ id: 'q-1', status: 'answered', answered_by: 'owner', answered_at: at(2 * H), rewritten: false, in_words: false, choice: 'Yes', answer: 'Yes', acks: ACKS, ...over });
@@ -322,6 +323,12 @@ test('owner ack from the Inbox: a ruling holds while the detail reads the same, 
   // a cert counting down: its days left tick, and its own threshold (3 days) shows as high
   assert.ok(rulingHolds(asked('the certificate for a.example expires in 20 day(s)', 'medium'), x('the certificate for a.example expires in 14 day(s)', 'medium')), 'a cert: fewer days left, under its threshold');
   assert.ok(!rulingHolds(asked('the certificate for a.example expires in 20 day(s)', 'medium'), x('the certificate for a.example expires in 1 day(s)', 'high')), 'a cert: crossing into high');
+  // asked at high already, no threshold is left to show: its days left are a fact then
+  const certHigh = (d0, d1) => rulingHolds({ facts: ackFacts(d0, 'cert-expiring', 'high'), severity: 'high' }, { kind: 'cert-expiring', detail: d1, severity: 'high' });
+  assert.ok(!certHigh('the certificate for a.example expires in 2 day(s)', 'the certificate for a.example expires in 0 day(s)'), 'a cert asked at high: down to 0');
+  assert.ok(certHigh('the certificate for a.example expires in 2 day(s)', 'the certificate for a.example expires in 2 day(s)'), 'a cert asked at high: unchanged');
+  // a one-letter unit is lower case: "M" tokens are a count
+  assert.notEqual(ackFacts('3 models unpriced (1.2M tokens)'), ackFacts('3 models unpriced (950.0M tokens)'), 'M tokens are no minutes');
   // a sensor's severity, in its words and its sev
   assert.ok(!rulingHolds(asked('severity 3 from the error sensor', 'medium', 3), x('severity 5 from the error sensor', 'medium', 5)), 'a sensor escalating 3 to 5');
   assert.ok(!rulingHolds(asked('the same words', 'medium', 3), x('the same words', 'medium', 5)), 'its sev rising alone');
@@ -371,7 +378,7 @@ const CLOCKS = {
   'no-next-move': ['Odd: no row (no row knows this state, 5 min)', 'Odd: no row (no row knows this state, 47 h)'],
 };
 // the ones whose duration is a measurement: a change in it ends the ruling
-const MEASURED = { 'slow-gate': ['median 2.0 min over 10 runs', 'median 4.5 min over 10 runs'], 'slow-test': ['a.test: median 30s', 'a.test: median 95s'] };
+const MEASURED = { 'slow-gate': ['median 2.0 min over 10 runs', 'median 4.5 min over 10 runs'], 'slow-test': ['a.test: median 30s', 'a.test: median 95s'], 'reply-slow': ['a hand-off to the supervisor waits 2.1 min at the median, over 2 min', 'a hand-off to the supervisor waits 47.5 min at the median, over 2 min'], 'probe-costly': ['mean run 4.2s over its 4s budget', 'mean run 58.0s over its 4s budget'] };
 
 test('owner ack from the Inbox: every finding\'s clock is masked, so the owner\'s Yes holds as it ticks; a measured duration is a fact', async (t) => {
   const { ackFacts, rulingHolds } = loadRuling(null);
@@ -394,6 +401,43 @@ test('owner ack from the Inbox: every finding\'s clock is masked, so the owner\'
     assert.deepEqual(missing, [], 'a finding writes a clock: add it to CLOCKS (masked) or MEASURED (a fact), with its template\'s words');
     assert.ok(SRC.includes("return min < 120 ? `${min} min` : min < 2880 ? `${Math.floor(min / 60)} h` : `${Math.floor(min / 1440)} d`;"), 'moveFindings\' ageOf writes min, h and d, as CLOCKS has them');
   });
+});
+
+// The reviewers' probe, for every finding the kit writes: each template's clock moved alone reads the
+// same (but where its duration is a measurement), and its measurement moved alone reads otherwise.
+// A detail built elsewhere (a probe's error, a question's words) carries no clock of the kit's: named here.
+const OPAQUE = {
+  // the text index (textOf), not findings
+  goal: 'index', feature: 'index', ticket: 'index', observation: 'index', knowledge: 'index', problem: 'index', question: 'index', decision: 'index', thread: 'index', phase: 'index',
+  'recurring-invalid': 'the registry check\'s problem', 'agent-exited': 'the pane check\'s words', 'owner-question-waiting': 'the question\'s words', 'question-unrated': 'the question\'s words',
+  'question-link-changed': 'the moved links', 'link-unreachable': 'the probe\'s problem', 'repo-unreachable': 'git\'s problem', 'link-behind-auth': 'the probe\'s note',
+  'package-source-npm-ready': 'the package check\'s words', 'package-source-differs': 'the package check\'s words', 'package-pin-skipped': 'the package check\'s words',
+};
+const MEASURED_KINDS = ['slow-gate', 'slow-test', 'reply-slow', 'probe-costly'];
+test('owner ack from the Inbox: every finding template, clock moved alone and measurement moved alone (the reviewers\' probe)', () => {
+  const { ackFacts } = loadRuling(null);
+  const calls = scanTemplates(SRC);
+  assert.ok(calls.length >= 120, `the scan reads the add( calls: ${calls.length}`);
+  const unclassified = calls.filter((c) => !c.templates.length && !c.plain && !OPAQUE[c.kind]).map((c) => `${c.kind} (line ${c.line}): ${c.detail.slice(0, 60)}`);
+  assert.deepEqual(unclassified, [], 'a detail built off the add( line: name where its templates are (a list joined into it is followed) or add it to OPAQUE');
+  for (const k of ['reply-slow', 'probe-costly']) assert.ok(calls.some((c) => c.kind === k && c.templates.length), `${k}'s why list is followed`);
+  let probes = 0;
+  const wrong = [];
+  for (const c of calls) for (const tpl of c.templates) {
+    const v = variants(tpl);
+    if (v.roles.some((r) => r !== 'measure')) {
+      probes++;
+      const same = ackFacts(v.base, c.kind) === ackFacts(v.clock, c.kind);
+      if (same === MEASURED_KINDS.includes(c.kind)) wrong.push(`${c.kind}: clock moved, "${v.base}" vs "${v.clock}" read ${same ? 'the same' : 'otherwise'}`);
+    }
+    for (const m of v.measures) {
+      probes++;
+      if (ackFacts(v.base, c.kind) === ackFacts(m, c.kind)) wrong.push(`${c.kind}: one measurement moved, "${v.base}" vs "${m}" read the same`);
+    }
+  }
+  assert.deepEqual(wrong, []);
+  assert.ok(probes >= 250, `probes: ${probes}`);
+  console.log(`# owner-ack probes: ${probes} over ${calls.length} add( calls`);
 });
 
 test('owner ack from the Inbox: ask --acks, and the owner\'s Yes sets the finding aside for its days', async (t) => {

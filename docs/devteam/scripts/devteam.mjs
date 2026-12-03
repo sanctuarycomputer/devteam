@@ -22334,17 +22334,21 @@ const OWNER_ACK_DAYS = 30;
 const OWNER_ACK_DAYS_MAX = 90;
 // The facts: the detail as it reads, but for its clock: every number with a time unit ("5 min", "3 h",
 // "5.3h", "2 d", "4 days", "1 day(s)", "12 minutes") is an age or a wait that ticks, and is masked. On
-// the findings whose duration is a measurement (MEASURED_DURATION) nothing is masked. Every other number
-// (a count, a percentage, a severity, an id) is a fact. Where a finding's age is its risk, its own
-// threshold shows as a rise in severity (a certificate at 3 days, fleet-idle at twice its limit), which
-// ends the ruling (rulingHolds). test/ack-budget.test.mjs reads every finding's template for its clock.
-const MEASURED_DURATION = new Set(['slow-gate', 'slow-test']);
-const ackFacts = (d, kind) => { const t = String(d ?? '').replace(/\s+/g, ' ').trim(); return MEASURED_DURATION.has(kind) ? t : t.replace(/\b\d+(?:\.\d+)?\s?(?:s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?|w|weeks?|months?)(?:\(s\))?(?![\w%])/gi, '#t'); };
+// the findings whose duration is a measurement (MEASURED_DURATION: a gate's or a test's median, a reply's
+// latency, a probe's mean run) nothing is masked. A one-letter unit is lower case only, so "1.2M tokens"
+// stays a count. Every other number (a count, a percentage, a severity, an id) is a fact. Where a
+// finding's age is its risk, its own threshold shows as a rise in severity (a certificate at 3 days,
+// fleet-idle at twice its limit), which ends the ruling (rulingHolds); a countdown asked at its last
+// threshold already (COUNTDOWN, asked high) has none left, so its clock is a fact then.
+// test/ack-budget.test.mjs probes every finding template the kit writes, clock against measurement.
+const MEASURED_DURATION = new Set(['slow-gate', 'slow-test', 'reply-slow', 'probe-costly']);
+const COUNTDOWN = new Set(['cert-expiring']);
+const ackFacts = (d, kind, severity) => { const t = String(d ?? '').replace(/\s+/g, ' ').trim(); return MEASURED_DURATION.has(kind) || (COUNTDOWN.has(kind) && severity === 'high') ? t : t.replace(/\b\d+(?:\.\d+)?\s?(?:ms|s|m|h|d|w|[Ss]ecs?|[Ss]econds?|[Mm]ins?|[Mm]inutes?|[Hh]rs?|[Hh]ours?|[Dd]ays?|[Ww]eeks?|[Mm]onths?)(?:\(s\))?(?![\w%])/g, '#t'); };
 const SEV_RANK = { low: 0, medium: 1, high: 2 };
 // A finding as the owner's ruling still covers it: what it says reads the same (ackFacts), and its
 // severity (as raised, before the ack budget's raise: x.base) is no higher than when asked.
 const rulingHolds = (r, x) => {
-  if (!r || r.facts !== ackFacts(x.detail, x.kind)) return false;
+  if (!r || r.facts !== ackFacts(x.detail, x.kind, r.severity)) return false;
   const now = x.base ?? x;
   if ((SEV_RANK[now.severity] ?? 2) > (SEV_RANK[r.severity] ?? 0)) return false;
   return !(typeof now.sev === 'number' && typeof r.sev === 'number' && now.sev > r.sev);
@@ -22371,7 +22375,7 @@ function ownerRuling(o, now = Date.now()) {
   // only the owner's latest word counts: a later --acks question on the same finding, open or answered
   // (a No to a worse reading included), undoes this one; a later Yes writes its own ack
   if (logObjects('question').some((x) => x.id !== q.id && isObj(x.acks) && x.acks.kind === a.kind && x.acks.subject === a.subject && String(x.created_at) > String(q.created_at) && ['open', 'answered'].includes(questionView(x).status))) return null;
-  return { until: new Date(until).toISOString(), facts: ackFacts(a.detail, a.kind), severity: a.severity, ...(typeof a.sev === 'number' ? { sev: a.sev } : {}), question: q.id };
+  return { until: new Date(until).toISOString(), facts: ackFacts(a.detail, a.kind, a.severity), severity: a.severity, ...(typeof a.sev === 'number' ? { sev: a.sev } : {}), question: q.id };
 }
 // ask --acks "<finding-kind> <subject>" [--for-days n]: the question's acks field, checked: the finding
 // is live now and no other open question asks about it.
@@ -22402,7 +22406,7 @@ function ackFromAnswer(id, by) {
   const m = collectMetrics(0);
   const live = [...m.findings, ...m.acknowledged].find((x) => x.kind === a.kind && String(x.subject) === a.subject);
   if (!live) return `${what} is no longer a finding, so nothing was set aside`;
-  if (!rulingHolds({ facts: ackFacts(a.detail, a.kind), severity: a.severity, ...(typeof a.sev === 'number' ? { sev: a.sev } : {}) }, live)) return `${what} changed since it was asked (now ${live.base?.severity ?? live.severity}: ${live.detail}), so nothing was set aside: it is asked about again as it is now`;
+  if (!rulingHolds({ facts: ackFacts(a.detail, a.kind, a.severity), severity: a.severity, ...(typeof a.sev === 'number' ? { sev: a.sev } : {}) }, live)) return `${what} changed since it was asked (now ${live.base?.severity ?? live.severity}: ${live.detail}), so nothing was set aside: it is asked about again as it is now`;
   const key = `metrics:${a.kind}:${a.subject}`;
   const fields = { type: 'observation', source: 'question', kind: 'finding-ack', subject: what, detail: `the owner's Yes to ${id}`, source_ref: key };
   // the question first, always: ownerRuling reads it there
