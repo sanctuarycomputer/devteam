@@ -19239,8 +19239,14 @@ function cmdOrient() {
   // lessons waiting to be kept: the agents' own are the supervisor's to accept or retire, oldest first
   const mine = logObjects('knowledge').filter((k) => k.status === 'candidate' && !forOwner(k));
   const theirs = logObjects('knowledge').filter(forOwner).length;
-  if (!cl.length && !inc.length && !lk.length && !mine.length) return out(`nothing recurring that is unexplained${theirs ? `; ${theirs} lesson${theirs > 1 ? 's wait' : ' waits'} for the owner` : ''}`);
+  // what a job could do (kit-165): printed only when there is one, so an orient with none reads as before
+  const cands = recurringCandidates();
+  if (!cl.length && !cands.length && !inc.length && !lk.length && !mine.length) return out(`nothing recurring that is unexplained${theirs ? `; ${theirs} lesson${theirs > 1 ? 's wait' : ' waits'} for the owner` : ''}`);
   for (const c of cl) out(`${c.key}  x${c.count}  valence ${c.valence}\n  latest: ${c.latest}\n  evidence: ${c.ids.join(' ')}`);
+  if (cands.length) {
+    out('recurring candidates (a job could do this; judge it, edit the entry, then ask):');
+    for (const c of cands) out(`  ${c.name}: ${c.seen}\n    ${recurringDraftLine(c)}`);
+  }
   for (const x of inc) out(`${x.id} was fixed and verified (${x.title}): what did it teach? ${x.explain[0]} or ${x.explain[1]}`);
   if (inc.length) out('  (once a lesson is accepted, a decision it informs cites it: decide … --on <k-…>)');
   if (mine.length) {
@@ -36882,7 +36888,8 @@ const RECURRING_SAYS_NO = /^\s*no(?![a-z])/i;
 // The declines, each { qid, at, change (the change it showed, from its first line), adds (the names it
 // declined as additions: an entry shown, and the kit's "recurring.<n>: add " line after the header),
 // evidence }; a question at most once, at its earlier D.
-function recurringDeclines() {
+const recurringDeclines = () => memo('recurringDeclines', recurringDeclinesRead);
+function recurringDeclinesRead() {
   const R = recurringRegistry;
   const { lines } = readLog();
   const first = new Map();
@@ -36918,11 +36925,16 @@ function recurringDeclines() {
 }
 // The newest owner reopen of name n (the kind recurring reopen writes, in the owner's own line), or ''.
 function recurringReopenedAt(n) {
-  let newest = '';
-  for (const L of readLog().lines) {
-    if (L.type === 'observation' && L.op === 'new' && L.by === 'owner' && L.source === 'owner' && L.kind === 'recurring-reopen' && L.subject === `recurring:${n}` && String(L.at) > newest) newest = String(L.at);
-  }
-  return newest;
+  const newest = memo('recurringReopens', () => {
+    const m = new Map();
+    for (const L of readLog().lines) {
+      if (L.type !== 'observation' || L.op !== 'new' || L.by !== 'owner' || L.source !== 'owner' || L.kind !== 'recurring-reopen' || typeof L.subject !== 'string' || !L.subject.startsWith('recurring:')) continue;
+      const name = L.subject.slice('recurring:'.length);
+      if (String(L.at) > (m.get(name) ?? '')) m.set(name, String(L.at));
+    }
+    return m;
+  });
+  return newest.get(n) ?? '';
 }
 // A decline of name n, lifted when the owner reopened n after it.
 const recurringLifted = (d, n) => recurringReopenedAt(n) > d.at;
@@ -37086,6 +37098,112 @@ function cmdRecurringPropose(name) {
   }
   out(askLine().id);
 }
+// Orient's recurring candidates (spec §1): what a job could do, for the supervisor to judge, edit and
+// ask. Signals on 3 or more UTC days that nothing covers, and chores done 3 or more times in 60 days
+// (a slug stem, or chore tickets sharing their first five title words), each with a draft line. Not
+// listed: a name that is a job on main, a pending question's name, a declined addition's name, a
+// signal whose ids are a pending question's evidence, and a declined signal key (§3).
+const RECURRING_WINDOW_DAYS = 60;
+// A job name from a key or stem, or null: lowercased, runs outside [a-z0-9] one "-", at most 40.
+function recurringCandidateName(s) {
+  const cut = (x) => x.slice(0, 40).replace(/^-+|-+$/g, '');
+  let n = cut(String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, ''));
+  if (!/^[a-z]/.test(n)) n = cut(`job-${n}`);
+  return /^[a-z][a-z0-9-]{1,39}$/.test(n) && RECURRING_ENTRY_SHAPE.name.test(n) ? n : null;
+}
+// How often a draft runs: the median gap, in whole days (at least 1), between the items' distinct UTC days.
+function recurringCadence(days) {
+  const ds = [...new Set(days)].sort().map((d) => Date.parse(`${d}T00:00:00Z`));
+  const gaps = ds.slice(1).map((d, i) => Math.round((d - ds[i]) / DAY)).sort((a, b) => a - b);
+  const mid = gaps.length ? (gaps.length % 2 ? gaps[(gaps.length - 1) / 2] : (gaps[gaps.length / 2 - 1] + gaps[gaps.length / 2]) / 2) : 1;
+  const n = Math.max(1, Math.round(mid));
+  return n % 7 === 0 && n / 7 <= RECURRING_ENTRY_SHAPE.every_max.w ? `${n / 7}w` : `${Math.min(n, RECURRING_ENTRY_SHAPE.every_max.d)}d`;
+}
+function recurringCandidates(now = Date.now()) {
+  const R = recurringRegistry;
+  const ref = mainRef();
+  const mainRead = ref ? R.read(ref) : { jobs: {} };
+  const onMain = !mainRead.failed && isObj(mainRead.jobs) ? mainRead.jobs : {};
+  const pend = R.pending();
+  const pendNames = new Set(pend.flatMap((p) => Object.keys(p.change)));
+  const pendIds = new Set(pend.map((p) => p.qid));
+  const pendEvidence = new Set(R.questions().filter((v) => pendIds.has(v.id)).flatMap((v) => (Array.isArray(v.evidence) ? v.evidence : [])));
+  const declines = recurringDeclines();
+  const declinedKeys = recurringDeclinedKeys(declines);
+  const addDeclined = (n) => declines.some((d) => d.adds.has(n) && !recurringLifted(d, n));
+  const taken = (n) => Object.hasOwn(onMain, n) || pendNames.has(n) || addDeclined(n);
+  const since = new Date(now - RECURRING_WINDOW_DAYS * DAY).toISOString();
+  const res = [];
+  // signals
+  for (const c of orientClusters()) {
+    const group = signalGroups().get(c.key);
+    const items = (group?.items ?? []).filter((i) => c.ids.includes(i.id));
+    const days = [...new Set(items.map((i) => dateOnly(i.at)))].sort();
+    if (days.length < 3) continue;
+    const objs = c.ids.map((id) => logGet(id));
+    if (objs.some((o) => o?.type === 'observation' && (fromSensor(o) || /^(sensor|recurring):/.test(String(o.subject ?? ''))))) continue;
+    const name = recurringCandidateName(c.key);
+    if (!name || taken(name) || c.ids.some((id) => pendEvidence.has(id)) || declinedKeys.has(c.key)) continue;
+    res.push({
+      source: 'signal', name, key: c.key, ids: c.ids,
+      seen: `${c.key} on ${days.length} days since ${days[0]} (${c.ids.length} lines)`,
+      entry: { kind: 'check', title: '<what passing means>', what: '<one plain line>', every: recurringCadence(days), run: '<a command that fails when this happens>' },
+    });
+  }
+  // chore slug stems: merge-chore and chore-start acts in the window, each slug at its first act
+  const slugs = new Map();
+  for (const a of logObjects('act')) {
+    if (!['merge-chore', 'chore-start'].includes(a.class)) continue;
+    const m = /^chore-([a-z0-9][a-z0-9-]*)$/.exec(String(a.refs?.[0] ?? ''));
+    if (!m || String(a.created_at ?? '') < since) continue;
+    const had = slugs.get(m[1]);
+    if (!had) slugs.set(m[1], { at: a.created_at, ids: [a.id] });
+    else { had.ids.push(a.id); if (a.created_at < had.at) had.at = a.created_at; }
+  }
+  const stems = new Map();
+  for (const [slug, s] of slugs) {
+    const m = /^(.+)-(\d{8}|\d{4}-\d{2}-\d{2})$/.exec(slug);
+    if (!m || m[1].startsWith('recurring') || isRecordKeeping(slug) || isRecordKeeping(m[1])) continue;
+    const g = stems.get(m[1]) ?? stems.set(m[1], { slugs: [], ids: [], days: [] }).get(m[1]);
+    g.slugs.push(slug); g.ids.push(...s.ids); g.days.push(dateOnly(s.at));
+  }
+  for (const [stem, g] of stems) {
+    if (g.slugs.length < 3) continue;
+    const name = recurringCandidateName(stem);
+    if (!name || taken(name)) continue;
+    const days = [...new Set(g.days)].sort();
+    res.push({
+      source: 'chore', name, key: `chore-${stem}`, ids: g.ids,
+      seen: `chore-${stem}-… started ${g.slugs.length} times since ${days[0]}`,
+      entry: { kind: 'chore', by: 'supervisor', title: '<what it keeps true>', what: '<one plain line>', every: recurringCadence(days), prompt: '<what to do each time>' },
+    });
+  }
+  // chore tickets sharing their first five title words; none a job already makes
+  const madeByJobs = new Set(logObjects('act').filter((a) => a.class === 'add-ticket' && (a.refs ?? []).some((r) => typeof r === 'string' && r.startsWith('recurring:'))).map((a) => a.refs[0]));
+  const byWords = new Map();
+  for (const t of tickets().values()) {
+    if (t.feature !== 'chores' || String(t.created_at ?? '') < since || t.id.includes('-recurring-') || madeByJobs.has(t.id)) continue;
+    const words = String(t.title ?? '').toLowerCase().match(/[a-z0-9]+/g) ?? [];
+    if (words.length < 5) continue;
+    const k = words.slice(0, 5).join(' ');
+    (byWords.get(k) ?? byWords.set(k, []).get(k)).push(t);
+  }
+  for (const [k, ts] of byWords) {
+    if (ts.length < 3) continue;
+    const name = recurringCandidateName(k);
+    if (!name || taken(name)) continue;
+    const newest = [...ts].sort((a, b) => String(a.created_at).localeCompare(String(b.created_at))).pop();
+    const days = [...new Set(ts.map((t) => dateOnly(String(t.created_at))))].sort();
+    res.push({
+      source: 'tickets', name, key: k, ids: ts.map((t) => t.id),
+      seen: `${ts.length} chore tickets titled "${k} …" since ${days[0]}`,
+      entry: { kind: 'chore', by: 'worker', title: '<what it keeps true>', what: '<one plain line>', every: recurringCadence(days), prompt: '<what to do each time>', component: newest.component, touches: newest.touches, done_when: newest.done_when },
+    });
+  }
+  return res;
+}
+// The draft line orient prints for a candidate: every value single-quoted, so it pastes as printed.
+const recurringDraftLine = (c) => `recurring propose ${c.name} --json ${shq(JSON.stringify(c.entry))} --why ${shq('<why, in plain words>')} --evidence ${c.ids.map(shq).join(' ')}`;
 // recurringPropose end
 
 // kit-install@1 (feature kit-package-dist): an instance pins the kit's npm package in two files, installs
