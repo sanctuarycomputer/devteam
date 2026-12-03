@@ -23684,6 +23684,18 @@ const movesReadAt = () => memo('next-moves-at', () => {
   return newest > now ? newest : now;
 });
 const MOVES_CACHE = () => path.join(runPath('cache'), 'next-moves.json');
+// The running goals' moves as the last metrics run cached them, counted: stalled (stuck behind a
+// root, and those roots' ids) and waiting (a valid wait in line), for hello's pulse, machine status
+// and fleet status. null when there is no cache. Flags as moveFlag works them out again by age.
+function goalMoveCounts() {
+  let c = null;
+  try { c = readJson(MOVES_CACHE()); } catch {}
+  if (!Array.isArray(c?.moves)) return null;
+  const ms = c.moves.filter((m) => isObj(m) && typeof m.since === 'string');
+  const stalled = ms.filter((m) => moveFlag(m).flag === 'stalled');
+  const roots = [...new Set(stalled.flatMap((m) => (Array.isArray(m.chain?.roots) ? m.chain.roots.filter((r) => r?.stuck).map((r) => String(r.id)) : typeof m.via === 'string' ? [m.via.replace(/^ticket:/, '')] : [])))].sort();
+  return { stalled: stalled.length, waiting: ms.filter((m) => moveFlag(m).flag === 'waiting').length, roots };
+}
 // High findings nobody has acted on: open (not acked) for longer than two ticks (tick_minutes, so 30
 // minutes by default). A finding that is acted on goes away (a nudged planner shows life, a fixed
 // gate passes); one that can wait is acked with its reason. Either way it leaves this list. When each
@@ -30328,7 +30340,7 @@ async function machineStatus() {
     const sib = siblingOf(root, roots);
     // its overdue built-in duties (hello's duties): retro:7d,research:12d, - for none, ? from a kit too old to say
     const duties = Array.isArray(hello.duties) ? hello.duties.map((d) => `${/^[\w.-]{1,32}$/.test(String(d?.name)) ? d.name : '?'}:${Number.isSafeInteger(d?.overdue_days) ? d.overdue_days : '?'}d`).join(',') || '-' : '?';
-    out(`${n} sup=${sup} fleet=${hello.fleet?.mode ?? '?'}${partlyHeld(hello.fleet)} kit=${kit} inbox=${hello.inbox ?? '?'} missing=${missing.join(',') || '-'} tools=${tools}${behind}${p ? ` pane=${p} state=${state}` : ''} dash=${dash} wt=${wt} new-questions=${q} new-knowledge=${ks ? ks.length : '?'} duties=${duties}${sib ? ` sibling-of=${path.basename(sib)}` : ''}`);
+    out(`${n} sup=${sup} fleet=${hello.fleet?.mode ?? '?'}${partlyHeld(hello.fleet)} kit=${kit} inbox=${hello.inbox ?? '?'} missing=${missing.join(',') || '-'} tools=${tools}${behind}${p ? ` pane=${p} state=${state}` : ''} goals=${Number.isSafeInteger(hello.pulse?.goal_moves?.stalled) ? `${hello.pulse.goal_moves.stalled}stalled/${Number(hello.pulse.goal_moves.waiting) || 0}waiting` : '?'} dash=${dash} wt=${wt} new-questions=${q} new-knowledge=${ks ? ks.length : '?'} duties=${duties}${sib ? ` sibling-of=${path.basename(sib)}` : ''}`);
   }
   // every agent's pane (never the owner's shell, never read): those stuck, and those that moved since the last reading
   const panes = (sh('tmux', ['list-panes', '-a', '-F', '#{pane_id}\t#{window_name}\t#{pane_current_command}\t#{session_name}']) ?? '').split('\n').filter(Boolean).map((l) => l.split('\t'));
@@ -35818,8 +35830,10 @@ function fleetStatus() {
   const host = hostHolder({ fetch: !flags['no-fetch'] });
   if (fm && host.holder?.mine && !host.holder.fleet) warnings.push(`the claim on origin doesn't say this fleet is ${fm === 'park' ? 'parked' : 'drained'} yet (it couldn't be written), so the new machine waits until it lapses, 45 minutes after this one was last seen: run fleet ${fm} again once origin answers`);
   const r = { parity, ...(host.holder ? { host: host.holder } : {}), supervisor_handoff: sh0 ? { at: sh0.at, current: handoffOk } : null, fleet: fm ? { mode: fm, op: op?.fleet ?? legacy?.id ?? null, at: since, host: legacy ? drainHost(legacy) : op?.host ?? null, reason: legacy ? drainReason(legacy) : op?.reason ?? null } : null, sessions, log: { landed: !unlanded.length, unlanded, left_behind: leftBehind }, spend: { unobserved: spendOthers, supervisor_usd: supUsd }, reviews: { uncommitted, drafts }, open_prs: prs ?? [], open_questions: openQs, ...(repoLinks.length ? { repos } : {}), blockers, warnings, ready, checklist, ...(recovery ? { recovery } : {}), ...(fetchError ? { fetch_error: fetchError } : {}) };
+  r.goal_moves = goalMoveCounts();
   if (flags.json) return json(r);
   if (r.recovery) out(`recovery (to bring the supervisor back, from the main checkout): ${r.recovery}`);
+  if (r.goal_moves) out(`goals: ${r.goal_moves.stalled} stalled${r.goal_moves.roots.length ? ` (stuck roots: ${r.goal_moves.roots.slice(0, 5).join(', ')}${r.goal_moves.roots.length > 5 ? ', …' : ''})` : ''}, ${r.goal_moves.waiting} waiting in line`);
   out(fm ? `${fm === 'park' ? 'parked' : 'draining'}${since ? ` since ${since}` : ''} (${r.fleet.op ?? 'every goal held one by one'}${r.fleet.host ? `, on ${r.fleet.host}` : ''})${r.fleet.reason ? `: ${r.fleet.reason}` : ''}` : 'neither parked nor drained');
   out(host.words);
   out(`\nsessions:${sessions.length ? '' : ' none'}`);
@@ -42126,7 +42140,7 @@ function helloPulse() {
   const top = goals[0] ?? null;
   const topTs = top ? goalTs(top) : [];
   const goal = top ? { title: String(top.title ?? top.id).slice(0, 120), done: topTs.filter((t) => mergeShaFor(t.id)).length, total: topTs.length, mode: goalMode(top) } : null;
-  return { state, blocking, blocked_tickets: held.size, goal, goals_open: goals.length, activity_of: 'commits', last_activity: last ? new Date(last).toISOString() : null, working: working.length, open_tickets: open, done_tickets: done, holding: holdingQs.length, attention, activity };
+  return { state, blocking, blocked_tickets: held.size, goal, goals_open: goals.length, activity_of: 'commits', last_activity: last ? new Date(last).toISOString() : null, working: working.length, open_tickets: open, done_tickets: done, holding: holdingQs.length, attention, activity, goal_moves: goalMoveCounts() };
 }
 function cmdHello() {
   // read-only, and the pulse asks whether each open ticket has merged: every ref in one git call
