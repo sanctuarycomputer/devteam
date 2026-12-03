@@ -17,4 +17,5 @@ export const specimens: Specimen[] = [
       </PeekSection>
     ),
   },
+  { title: 'Text to escape', note: 'its title holds & " and \'', render: () => <PeekSection title={'Fish & "chips", it\'s on'}><Empty>None</Empty></PeekSection> },
 ];

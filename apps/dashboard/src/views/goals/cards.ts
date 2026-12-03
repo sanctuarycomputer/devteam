@@ -5,6 +5,11 @@
 import { DAY } from '../../lib/shell-page';
 import { nextMoveLine } from '../../lib/next-move-line';
 import { goalBlock, heartbeatDays } from '../../lib/goals-block';
+import { badgeHtml } from '../../shared/ui/badge';
+import { cardHtml } from '../../shared/ui/card';
+import { holdBarHtml } from '../../shared/ui/hold-bar';
+import { segmentedHtml } from '../../shared/ui/segmented';
+import { titleLinkHtml } from '../../shared/ui/title-link';
 import { attLine, needsAttention, pillsOf } from '../board';
 import { fleetMoveReady, holdState } from '../review';
 import { reviewState } from '../review/state';
@@ -95,57 +100,56 @@ export const goalStepsOf = (g: Loose, s: Loose, R: Loose) => { const d = goalSte
 // The toggle: Run, Drain, Park, and Let go (Restore once let go). Let go asks to confirm in place; the
 // confirm is page memory (id → until when), so a redraw of the peek draws it again rather than dropping it.
 export const holdConfirming = (id: Loose) => (goalsState.HOLD_CONFIRM.get(id) ?? 0) > Date.now();
-// ui-candidate: hold-bar, segmented (apps-src@2: holdControl writes HTML strings and src/shared/ui/'s components are React, so no component's output is this markup; the port keeps index.html's)
 export function holdControl(id: Loose, h: Loose, { letGo = true, status = null as Loose, restoring = false } = {}) {
   if (status === 'met') return '';
-  if (restoring) return `<div class="holdbar"><span class="muted small">Restoring: it comes back parked…</span><span class="err" id="e-hold-${esc(id)}"></span></div>`;
-  if (status === 'abandoned') return `<div class="holdbar"><span class="seg2" role="group" aria-label="Hold"><button type="button" data-hold-id="${esc(id)}" data-mode="restore">Restore (parked)</button></span><span class="err" id="e-hold-${esc(id)}"></span></div>`;
+  if (restoring) return holdBarHtml({ html: `<span class="muted small">Restoring: it comes back parked…</span><span class="err" id="e-hold-${esc(id)}"></span>` });
+  if (status === 'abandoned') return holdBarHtml({ html: `${segmentedHtml({ label: 'Hold', compact: true, html: `<button type="button" data-hold-id="${esc(id)}" data-mode="restore">Restore (parked)</button>` })}<span class="err" id="e-hold-${esc(id)}"></span>` });
   const cur = h?.mode || 'run';
   const fleet = (shell.DATA as Loose)?.fleet?.mode ? '<span class="muted small">set for the whole fleet: use the fleet switch in the sidebar to resume it</span>' : '';
   const btn = (m: Loose, label: Loose, cls = '') => `<button type="button"${cls ? ` class="${cls}"` : ''} data-hold-id="${esc(id)}" data-mode="${m}" aria-pressed="${cur === m}">${label}</button>`;
   const sure = holdConfirming(id);
-  return `<div class="holdbar"><span class="seg2" role="group" aria-label="Hold">${btn('run', 'Run')}${btn('drain', 'Drain')}${btn('park', 'Park')}${letGo ? btn('let-go', sure ? 'Confirm let go' : 'Let go', sure ? 'confirm' : '') : ''}</span>${fleet}<span class="err" id="e-hold-${esc(id)}"></span></div>`;
+  return holdBarHtml({ html: `${segmentedHtml({ label: 'Hold', compact: true, html: `${btn('run', 'Run')}${btn('drain', 'Drain')}${btn('park', 'Park')}${letGo ? btn('let-go', sure ? 'Confirm let go' : 'Let go', sure ? 'confirm' : '') : ''}` })}${fleet}<span class="err" id="e-hold-${esc(id)}"></span>` });
 }
 // Upkeep's card on Goals: its hold word, always on (held only while the fleet moves), the last days' heartbeat,
 // the chores in flight; it has no hold control (Upkeep is never paused, the owner's 2026-11-30 ruling).
-// ui-candidate: card, badge, title-link (apps-src@2: upkeepCardHtml writes HTML strings and src/shared/ui/'s components are React, so no component's output is this markup; the port keeps index.html's)
 export function upkeepCardHtml(u: Loose, days: Loose) {
   const words = (reviewState.HOLD_STATE_WORDS as Loose)[holdState(u) as Loose] || u.state;
   const held = u.mode === 'park' ? 'parked' : u.mode === 'drain' ? 'draining' : null;
   const chores = u.chores || [];
-  return `<div class="c6 card goal upkeep"${subj('goal', 'upkeep', 'Upkeep')} role="button" tabindex="0" data-open="goal/upkeep">
-    ${cardHead('repeat', `<span class="badge ${u.mode === 'run' ? 'good' : u.mode === 'park' ? 'high' : 'medium'}">${esc(words)}</span>`, { extra: held ? (u.fleet ? `the fleet is ${held}` : held) : 'always on', id: u.id || 'upkeep', open: 'goal/upkeep' })}
-    <h4><a class="title-link" href="#goal/upkeep">Upkeep</a></h4>
+  // the card's data-subject and data-title are subj('goal', 'upkeep', 'Upkeep')'s
+  return cardHtml({ className: 'c6 goal upkeep', data: { subject: 'goal:upkeep', title: 'Upkeep', open: 'goal/upkeep' }, role: 'button', tabIndex: 0, html: `
+    ${cardHead('repeat', badgeHtml({ tone: u.mode === 'run' ? 'good' : u.mode === 'park' ? 'high' : 'medium', html: esc(words) }), { extra: held ? (u.fleet ? `the fleet is ${held}` : held) : 'always on', id: u.id || 'upkeep', open: 'goal/upkeep' })}
+    <h4>${titleLinkHtml({ href: '#goal/upkeep', html: 'Upkeep' })}</h4>
     ${Array.isArray(days) && days.length ? heartbeat(heartbeatDays(days)) : ''}
     ${chores.length ? `<p class="goal-next">In flight: ${chores.slice(0, 6).map((c: Loose) => `<a class="linkish" href="#ticket/${encodeURIComponent(c.id)}">${esc(c.id)}</a>`).join(', ')}${chores.length > 6 ? '…' : ''}</p>` : ''}
-  </div>`;
+  ` });
 }
 // A goal's card on Goals' Active tab: its head, title, step bar, next line, attestation, Mark met and
 // links; outlined when its work waits (goalBlock). Its hold control is in its peek. pos ({ i, n }: its index
 // among the Active tab's goal cards, and their count) draws its reorder controls: a drag handle before the
 // icon and Move up / Move down in its ⋯ (not in the viewer; none without pos: Overview, Met, Let go).
-// ui-candidate: card, badge, title-link, hold-bar (apps-src@2: goalCardHtml writes HTML strings and src/shared/ui/'s components are React, so no component's output is this markup; the port keeps index.html's)
 export function goalCardHtml(g: Loose, R: Loose, openQs: Loose, pos: Loose = null) {
   const s = goalState(g, R, openQs);
   const design = s.ask?.links?.[0] ?? (['ready', 'met'].includes(g.status) && g.check.design ? { title: 'The design', path: `docs/devteam/${g.check.design}` } : null);
   const blk = goalBlock(g, shell.DATA);
   // the card opens its peek (a click on it, Enter on it, its title, Open in side peek in its ⋯); no Open link
-  const meta = [design ? `<a href="${esc(fileHref({ ...design, title: design.title || 'The design' }))}">Read the design</a>` : '', planningFor(g).map((p: Loose) => `<a href="#planner/${encodeURIComponent(p.feature)}">planner on ${esc(p.title)}</a>${p.waiting ? ' <span class="badge high">stuck on a prompt</span>' : ''}`).join(', ')].filter(Boolean).join(' · ');
+  const meta = [design ? `<a href="${esc(fileHref({ ...design, title: design.title || 'The design' }))}">Read the design</a>` : '', planningFor(g).map((p: Loose) => `<a href="#planner/${encodeURIComponent(p.feature)}">planner on ${esc(p.title)}</a>${p.waiting ? ` ${badgeHtml({ tone: 'high', html: 'stuck on a prompt' })}` : ''}`).join(', ')].filter(Boolean).join(' · ');
   const ro = pos && !viewer();
   const lead = ro ? `<button type="button" class="goal-grip" data-goal-grip="${esc(g.id)}" aria-label="Reorder ${esc(g.title)}" title="Drag to reorder; or ↑ and ↓"><i class="icon-grip-vertical" aria-hidden="true"></i></button>` : '';
   const menuExtra = ro ? `<button type="button" class="ghost" data-goal-move="up" data-goal-id="${esc(g.id)}"${pos.i === 0 ? ' disabled' : ''}>Move up</button><button type="button" class="ghost" data-goal-move="down" data-goal-id="${esc(g.id)}"${pos.i === pos.n - 1 ? ' disabled' : ''}>Move down</button>` : '';
-  return `<div class="c6 card goal goal-${s.key}${blk ? ` blk-${blk}` : ''}"${subj('goal', g.id, g.title)}${ro ? ` data-goal-card="${esc(g.id)}"` : ''} role="button" tabindex="0" data-open="goal/${esc(encodeURIComponent(g.id))}">
-    ${cardHead('target', `<span class="badge ${s.tone}" title="${esc(s.label)}">${esc(s.label)}</span>`, { extra: [g.priority ? `priority ${esc(g.priority)}` : '', g.impact ? esc(g.impact.words) : ''].filter(Boolean).join(' · '), id: g.id, rows: [['Opened', esc(when(g.created_at))]], open: `goal/${g.id}`, lead, menuExtra })}
-    <h4><a class="title-link" href="#goal/${encodeURIComponent(g.id)}">${esc(g.title)}</a></h4>
+  // the card's data-subject and data-title are subj('goal', g.id, g.title)'s
+  // the Mark met bar below stays a literal holdbar template: test/dashboard.goals.test.mjs matches its source text
+  return cardHtml({ className: `c6 goal goal-${s.key}${blk ? ` blk-${blk}` : ''}`, data: { subject: `goal:${g.id}`, title: String(g.title ?? '').replace(/\s+/g, ' ').trim().slice(0, 120), ...(ro ? { 'goal-card': g.id } : {}), open: `goal/${encodeURIComponent(g.id)}` }, role: 'button', tabIndex: 0, html: `
+    ${cardHead('target', badgeHtml({ tone: s.tone, title: s.label, html: esc(s.label) }), { extra: [g.priority ? `priority ${esc(g.priority)}` : '', g.impact ? esc(g.impact.words) : ''].filter(Boolean).join(' · '), id: g.id, rows: [['Opened', esc(when(g.created_at))]], open: `goal/${g.id}`, lead, menuExtra })}
+    <h4>${titleLinkHtml({ href: `#goal/${encodeURIComponent(g.id)}`, html: esc(g.title) })}</h4>
     ${goalStepsOf(g, s, R)}
     ${s.next ? `<p class="goal-next">${s.next}</p>` : ''}
     ${registryAttestLine(g)}
     ${g.status === 'ready' && g.at_target ? `<div class="holdbar"><button type="button" data-met-id="${esc(g.id)}">Mark met</button><span class="muted small">${['repo', 'prod'].includes(g.measure?.source) ? 'its check runs again first' : 'your yes marks it met'}</span><span class="err" id="e-met-${esc(g.id)}"></span></div>` : ''}
     ${meta ? `<div class="meta">${meta}</div>` : ''}
-  </div>`;
+  ` });
 }
 // A met or let-go goal's card: its badge, title, when, and the reason (let go) or the measure (met).
-// ui-candidate: card, badge, title-link (apps-src@2: closedGoalCardHtml writes HTML strings and src/shared/ui/'s components are React, so no component's output is this markup; the port keeps index.html's)
 export function closedGoalCardHtml(g: Loose, R: Loose, openQs: Loose) {
   const s = goalStateOf(g, R, openQs);
   const met = g.status === 'met';
@@ -153,11 +157,12 @@ export function closedGoalCardHtml(g: Loose, R: Loose, openQs: Loose) {
   const at = [...(g.updates || [])].reverse().find((u: Loose) => u.status === g.status)?.at ?? null;
   const rs = g.readings || [], m = g.measure || {};
   const measure = met && rs.length && typeof m.target === 'number' ? ` ${esc(cap(m.description || 'the measure'))}: ${esc(rs[rs.length - 1].value)}${esc(m.unit ? ` ${m.unit}` : '')}, target ${esc(m.target)}${esc(m.unit ? ` ${m.unit}` : '')}.` : '';
-  return `<div class="c6 card goal goal-closed"${subj('goal', g.id, g.title)} role="button" tabindex="0" data-open="goal/${esc(encodeURIComponent(g.id))}">
-    ${cardHead('target', `<span class="badge ${met ? 'good' : ''}">${met ? 'Met' : 'Let go'}</span>`, { extra: at ? `${met ? 'met' : 'let go'} ${esc(when(at))}` : '', id: g.id, open: `goal/${g.id}` })}
-    <h4><a class="title-link" href="#goal/${encodeURIComponent(g.id)}">${esc(g.title)}</a></h4>
+  // the card's data-subject and data-title are subj('goal', g.id, g.title)'s
+  return cardHtml({ className: 'c6 goal goal-closed', data: { subject: `goal:${g.id}`, title: String(g.title ?? '').replace(/\s+/g, ' ').trim().slice(0, 120), open: `goal/${encodeURIComponent(g.id)}` }, role: 'button', tabIndex: 0, html: `
+    ${cardHead('target', badgeHtml({ tone: met ? 'good' : undefined, html: met ? 'Met' : 'Let go' }), { extra: at ? `${met ? 'met' : 'let go'} ${esc(when(at))}` : '', id: g.id, open: `goal/${g.id}` })}
+    <h4>${titleLinkHtml({ href: `#goal/${encodeURIComponent(g.id)}`, html: esc(g.title) })}</h4>
     <p class="goal-next">${s.next}${measure}</p>
-  </div>`;
+  ` });
 }
 // The goal's registry attestation (planning.md §7), when it marks a precondition as the registry being complete.
 export const registryAttestLine = (g: Loose) => { const r = g.registry_attest; return r ? `<div class="meta">Registry attestation: precondition ${esc(r.precondition)}, ${esc(r.status)}${r.question ? ` (${qlink(r.question, r.answer ? `answered “${r.answer}”` : 'the question')})` : ''}</div>` : ''; };
