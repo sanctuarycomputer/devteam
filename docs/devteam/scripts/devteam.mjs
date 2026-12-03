@@ -20362,6 +20362,8 @@ function cmdChore() {
 
 // --- retros ---
 
+// how far back the escaped-defects finding looks when the last retro is older, or there is none
+const ESCAPED_WINDOW_DAYS = 14;
 const lastRetro = () => logObjects('observation').filter((o) => o.kind === 'retro' && o.created_by === 'supervisor').sort(byTime).pop() ?? null;
 function finishedFeatures() {
   const res = [];
@@ -22157,7 +22159,19 @@ function collectMetrics(since, reviewsSince = 0) {
   if (mt && mt.unrouted.length >= TIER_MIN_TICKETS()) add('medium', 'fast-tasks-unrouted', 'build', `${mt.unrouted.length} of ${mt.tickets} recent tickets planned fast tasks (${mt.unrouted.reduce((a, x) => a + x.fast_tasks, 0)} of ${mt.unrouted.reduce((a, x) => a + x.tasks, 0)}) but spent under 5% of their build on a cheaper model (a floor: a worker's own cheap subagents count toward it too): ${mt.unrouted.slice(0, 4).map((x) => x.id).join(', ')}${mt.unrouted.length > 4 ? ', …' : ''}`, `have workers hand each \`Model: fast\` task to a subagent on settings.model_tiers.fast (worker.md §3); building it in the worker's own session is the exception, with its reason in the plan. Model misses so far: ${mt.misses} of ${mt.fast_tasks} fast tasks`);
   const unpriced = Object.entries(m.cost.unpriced_models ?? {});
   if (unpriced.length) add('low', 'unpriced-model', unpriced.map(([k]) => k).join(', '), `${unpriced.map(([k, n]) => `${k}: ${(n / 1e6).toFixed(1)}M tokens`).join('; ')} with no price, so spend undercounts`, 'the owner adds them to settings.model_prices ($ per million tokens: input, output, cache_read, cache_write; a "(fast)" one needs fast_multiple, its fast-mode multiple of those)');
-  if (m.escaped_defects) add('high', 'escaped-defects', `${m.escaped_defects}`, 'defects found after merge', 'retro: which review or gate should have caught each one');
+  // The escaped-defects finding counts a window, not all time: defects since the last retro (where
+  // each is worked through), or in the last ESCAPED_WINDOW_DAYS when that is shorter or there is no
+  // retro. Counted all time, one old defect kept it firing every day, acked every day for nothing.
+  // m.escaped_defects, the metric, is not windowed: it counts metrics' own --since (all time by default).
+  {
+    const retro = lastRetro();
+    const retroAt = retro ? Date.parse(retro.created_at) : null;
+    const byRetro = retroAt !== null && retroAt > now - ESCAPED_WINDOW_DAYS * DAY;
+    const from = byRetro ? retroAt : now - ESCAPED_WINDOW_DAYS * DAY;
+    const n = logObjects('observation').filter((o) => o.kind === 'escaped-defect' && Date.parse(o.created_at) > from).length;
+    const window = byRetro ? `since the last retro (${dateOnly(retro.created_at)})` : `in the last ${ESCAPED_WINDOW_DAYS} days${retro ? '' : ' (no retro yet)'}`;
+    if (n) add('high', 'escaped-defects', `${n}`, `${plural(n, 'defect')} found after merge ${window}; ${m.escaped_defects} ${m.since ? `since ${dateOnly(m.since)}` : 'all time'}`, 'retro: which review or gate should have caught each one');
+  }
   // Component lines on main: a gap is a severity-4 observation.
   // One per repo: home, then each repo link this machine can read (link-unreachable covers the rest).
   for (const name of ['home', ...Object.entries(settings.links ?? {}).filter(([, l]) => LINK_KINDS[l?.kind]?.hostsComponents).map(([id]) => id)]) {
