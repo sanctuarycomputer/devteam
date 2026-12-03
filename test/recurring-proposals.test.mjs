@@ -151,6 +151,9 @@ test('A5: a name with an open or landing question is refused; a declined change 
     T.onMain(() => ({ 'ci-main': check() }));
     const edit = declined(T, { recurring: { 'ci-main': check({ every: '12h' }) } });
     refused(askChange(T, { recurring: { 'ci-main': check({ every: '12h' }) } }, ['--new-because', 'more runs failed']), new RegExp(`${edit}[^\\n]*declined`));
+    // a default spelled out is the same job: the declined edit, and disk's declined entry under a new name (final-1b F1)
+    refused(askChange(T, { recurring: { 'ci-main': check({ every: '12h', timeout_s: 120 }) } }), new RegExp(`${edit}[^\\n]*declined`));
+    refused(propose(T, 'disk-defaults', ['--json', JSON.stringify({ ...DISK, timeout_s: 120, fail: { exit: 'nonzero' }, fail_after: 1, severity: 2 }), '--why', 'The disk keeps filling up']), new RegExp(`${no}[^\\n]*declined`));
     // the declined edit with its keys in another order: an edit, so only the value compare refuses it (C9)
     refused(askChange(T, { recurring: { 'ci-main': Object.fromEntries(Object.entries(check({ every: '12h' })).reverse()) } }), new RegExp(`${edit}[^\\n]*declined`));
     const other = propose(T, 'ci-main', ['--json', JSON.stringify(check({ every: '24h' })), '--why', 'Once a day is enough']);

@@ -36965,7 +36965,20 @@ function recurringReopenedAt(n) {
 // A decline of name n, lifted when the owner reopened n after it.
 const recurringLifted = (d, n) => recurringReopenedAt(n) > d.at;
 // An entry without its words: the same job under another name, or reworded, is the same job.
-const recurringSansWords = (e) => (isObj(e) ? canonical(Object.fromEntries(Object.entries(e).filter(([k]) => k !== 'title' && k !== 'what'))) : canonical(e));
+// An entry as the kit runs it: each field its kind leaves out set to the shape's default (grace_days by who
+// does it), so spelling a default out is the same job (final-1b F1). Not an object: as it is.
+function recurringFilled(e) {
+  if (!isObj(e)) return e;
+  const f = { ...e };
+  for (const [k, spec] of Object.entries(RECURRING_ENTRY_SHAPE.fields)) {
+    if (f[k] !== undefined || spec.default === undefined || !spec.kinds.includes(e.kind)) continue;
+    const d = isObj(spec.default) && k === 'grace_days' ? spec.default[e.by] : spec.default;
+    if (d !== undefined) f[k] = d;
+  }
+  return f;
+}
+const recurringSame = (a, b) => canonical(recurringFilled(a)) === canonical(recurringFilled(b));
+const recurringSansWords = (e) => { const f = recurringFilled(e); return isObj(f) ? canonical(Object.fromEntries(Object.entries(f).filter(([k]) => k !== 'title' && k !== 'what'))) : canonical(f); };
 // What blocks a change, as [{ name, decline, lift }], each name judged on its own: an unlifted decline
 // that showed this exact value for it; for an addition (main has no job n), an unlifted addition
 // decline of n, or of any other name m whose entry, words aside, is this one. lift is the name whose
@@ -36975,7 +36988,7 @@ function recurringBlocks(change, onMain, declines = recurringDeclines()) {
   for (const [n, e] of Object.entries(change)) {
     const adding = isObj(e) && !Object.hasOwn(onMain, n);
     for (const d of declines) {
-      if ((Object.hasOwn(d.change, n) && canonical(d.change[n]) === canonical(e) && !recurringLifted(d, n)) || (adding && d.adds.has(n) && !recurringLifted(d, n))) { out.push({ name: n, decline: d, lift: n }); continue; }
+      if ((Object.hasOwn(d.change, n) && recurringSame(d.change[n], e) && !recurringLifted(d, n)) || (adding && d.adds.has(n) && !recurringLifted(d, n))) { out.push({ name: n, decline: d, lift: n }); continue; }
       const m = adding ? [...d.adds].find((x) => x !== n && recurringSansWords(d.change[x]) === recurringSansWords(e) && !recurringLifted(d, x)) : undefined;
       if (m !== undefined) out.push({ name: n, decline: d, lift: m });
     }
