@@ -66,6 +66,10 @@ test('A3: orient lists a chore slug stem started 3 times in 60 days, and chore t
     // kit-296's chore start record counts as a start too: its refs[0] is chore-<slug>
     const started = (slug, at) => raw(T, 'supervisor', { type: 'act', class: 'chore-start', what: 'Sweep the merged branches', refs: [`chore-${slug}`], reversible: true }, at);
     for (const k of [30, 15, 2]) started(`sweep-${iso(now - k * DAY).slice(0, 10)}`, now - k * DAY);
+    // a slug counts by its first act: trim's oldest started 70 days ago, so its merge 5 days ago doesn't bring it in (task-5 review F4)
+    started(`trim-${ymd(now - 70 * DAY)}`, now - 70 * DAY);
+    merged(`trim-${ymd(now - 70 * DAY)}`, now - 5 * DAY);
+    for (const k of [20, 10]) merged(`trim-${ymd(now - k * DAY)}`, now - k * DAY);
     const t = (id, title, dir) => T.ok(['ticket', 'add', id, '--json', JSON.stringify({ title, feature: 'chores', component: 'api', kind: 'chore', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: [`api/${dir}/**`], done_when: ['the api suite passes in CI'] })]);
     t('api-01-deps', 'Bump the api dependencies to latest, November', 'a');
     t('api-02-deps', 'Bump the api dependencies to latest, again', 'b');
@@ -74,6 +78,7 @@ test('A3: orient lists a chore slug stem started 3 times in 60 days, and chore t
     assert.match(c, /recurring propose tidy --json '\{[^']*"kind":"chore"[^']*\}'/, `three tidy chores in 60 days:\n${c}`);
     assert.doesNotMatch(c, /propose clean\b/, 'two starts are not enough');
     assert.doesNotMatch(c, /propose prune\b/, 'one of the three is older than 60 days');
+    assert.doesNotMatch(c, /propose trim\b/, 'one of the three was first started before the 60 days');
     assert.match(c, /recurring propose sweep --json '\{[^']*"kind":"chore"[^']*\}'/, `three chore-start acts in 60 days:\n${c}`);
     assert.match(c, /recurring propose bump-the-api-dependencies-to --json '\{[^']*"by":"worker"[^']*\}'/, `three chore tickets sharing their first five words:\n${c}`);
   } finally { T.done(); }
@@ -271,7 +276,8 @@ test('A9: dashboard-data upkeep.recurring.proposals lists open, registering and 
   const T = setup('dash');
   try {
     T.onMain(() => ({ 'ci-main': check() }));
-    const open = qidOf(askChange(T, { recurring: { disk: DISK } }));
+    // two names, asked in reverse name order: rows are by name within a question (task-6-2 F1)
+    const open = qidOf(askChange(T, { recurring: { disk: DISK, backup: check({ title: 'Backups run', run: 'make backup' }) } }));
     const reg = qidOf(askChange(T, { recurring: { tidy: chore() } }));
     T.answer(reg, 'Yes');
     const stop = qidOf(askChange(T, { recurring: { 'ci-main': null } }));
@@ -280,6 +286,7 @@ test('A9: dashboard-data upkeep.recurring.proposals lists open, registering and 
     const p = props();
     const at = (q) => question(T, q).created_at.replace(/\.\d{3}Z$/, 'Z');
     assert.deepEqual(p.map((x) => [x.qid, x.name, x.title, x.asked_at, x.status]), [
+      [open, 'backup', 'Backups run', at(open), 'open'],
       [open, 'disk', DISK.title, at(open), 'open'],
       [reg, 'tidy', chore().title, at(reg), 'registering'],
       [stop, 'ci-main', check().title, at(stop), 'stopping'],
@@ -376,7 +383,7 @@ test('A13: supervisor.md documents candidates, proposals and reopening in the Or
   assert.match(orient, /recurring propose/);
   assert.match(orient, /recurring reopen/);
   const jobs = md.slice(md.indexOf('## Recurring jobs'), md.indexOf('## 4.'));
-  for (const w of [/recurring propose <name> --json/, /--stop/, /--thread <t-id> --turn <u-id>/, /recurring reopen <name>/, /recurring-landing-stalled/]) assert.match(jobs, w);
+  for (const w of [/recurring propose <name> --json/, /--stop/, /--thread <t-id> --turn <u-id>/, /recurring reopen <name>/, /recurring-landing-stalled/, /doesn't record/, /don't withdraw and re-ask/]) assert.match(jobs, w);
 });
 
 test('A14: a No is remembered however the kit can record it: an answer starting with No, a No said in its thread before a withdraw, and an answer a later line voided; other words are no decline', () => {
