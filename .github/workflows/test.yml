@@ -84,7 +84,7 @@ jobs:
       # 1.5 x nproc, 4 is 2 x nproc, rounded down (chrome for the chrome shards, rest for every other job;
       # the chain is one file). kit-1200 measures each setting, two full runs each, by its summed
       # job-minutes and run.mjs's "cpu busy" line, and keeps the one that wins.
-      CONCURRENCY_HALVES: ${{ matrix.groups == 'chrome' && '2' || '2' }}
+      CONCURRENCY_HALVES: ${{ matrix.groups == 'chrome' && '3' || '3' }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
