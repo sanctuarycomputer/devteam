@@ -1360,6 +1360,9 @@ out({ cursor: 'x' });
       must(['withdraw', q2, '--reason', 'test'], sup);
     } finally {
       for (const q of json(must(['questions', '--json'])).filter((x) => x.status === 'open')) dt(['withdraw', q.id, '--reason', 'test over'], sup);
+      // its incidents resolved: an open severity-4 incident is an open outage, and every question
+      // asked while one is open is a plain Yes or No (break glass)
+      for (const x of json(must(['problem', '--json']))) if ((x.fingerprints ?? []).length && !['resolved', 'verifying'].includes(x.status)) dt(['problem', 'set', x.id, '--status', 'resolved'], sup);
       for (const x of [tid, tid2, tid3]) if (x && dt(['ticket', 'show', x]).status === 0) must(['ticket', 'set', x, '--json', JSON.stringify({ superseded_by: 'bill-01-card' })], sup);
       landSettings(() => settingsBefore);
       if (git(['ls-files', 'billing/oom.js'])) { git(['rm', '-q', 'billing/oom.js']); git(['commit', '-qm', 'no oom']); git(['push', '-q', 'origin', 'HEAD:main']); }
