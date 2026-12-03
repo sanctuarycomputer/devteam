@@ -1,0 +1,331 @@
+// kit-655: canvas new, edit, land, show and check, in a scratch project with a bare remote (gh
+// stubbed where a PR is opened). A canvas is an artifact folder holding canvas.json on its own chore
+// branch, chore-canvas-<slug>, in .worktrees/chore-canvas-<slug> (design-canvas, "Where a canvas
+// lives, who commits it"). No test here is a measured canvas test (contracts/canvas.md §13): their
+// names are C<n>, never the measure's.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fleetFixture, write } from './lib/kit.mjs';
+import { validate, staticPage } from '../docs/devteam/scripts/canvas.mjs';
+
+const SUP = { DEVTEAM_ROLE: 'supervisor' };
+const ART = 'docs/devteam/project/artifacts';
+const BR = 'chore-canvas-demo';
+
+// a project, the supervisor's commands from its main checkout, and gh stubbed: it logs each call,
+// answers pr list from a file (empty: no open PR) and pr create with a URL
+function project(name, { forge = 'github' } = {}) {
+  const F = fleetFixture(name);
+  const { old, g } = F;
+  const sf = path.join(old, 'docs/devteam/project/settings.md');
+  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"forge": "git"', `"forge": "${forge}"`));
+  g(['add', '-A'], old);
+  g(['commit', '-qm', `forge ${forge}`], old);
+  g(['push', '-q', 'origin', 'main'], old);
+  const bin = path.join(F.base, 'bin');
+  const ghLog = path.join(F.base, 'gh.log');
+  const openPr = path.join(F.base, 'open-pr');
+  write(openPr, '');
+  write(path.join(bin, 'gh'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${ghLog}'\nif [ "$1 $2" = "pr list" ]; then cat '${openPr}'; exit 0; fi\nif [ "$1 $2" = "pr create" ]; then echo https://github.com/acme/demo/pull/7; exit 0; fi\nexit 1\n`);
+  fs.chmodSync(path.join(bin, 'gh'), 0o755);
+  const ENV = { ...SUP, PATH: `${bin}${path.delimiter}${process.env.PATH}` };
+  const run = (args, cwd = old, role = ENV) => { const r = F.run(cwd, args, role); return { ...r, text: `${r.out}\n${r.err}` }; };
+  const wt = path.join(old, '.worktrees', BR);
+  const dir = path.join(wt, ART, 'demo');
+  const doc = () => JSON.parse(fs.readFileSync(path.join(dir, 'canvas.json'), 'utf8'));
+  const remoteTip = () => g(['ls-remote', 'origin', `refs/heads/${BR}`], old).split('\t')[0] || null;
+  const mainTip = () => { g(['fetch', '-q', 'origin', 'main'], old); return g(['rev-parse', 'origin/main'], old); };
+  const head = () => g(['rev-parse', 'HEAD'], wt);
+  const ghCalls = () => { try { return fs.readFileSync(ghLog, 'utf8'); } catch { return ''; } };
+  const landedMark = path.join(old, 'docs/devteam/run/canvas/demo.landed');
+  const make = () => { const r = run(['canvas', 'new', 'demo', '--title', 'Demo canvas', '--summary', 'A canvas to test with']); assert.equal(r.status, 0, `canvas new\n${r.text}`); return r; };
+  // a session's edit: the page renamed, written, committed and pushed on the branch
+  const sessionEdit = (n) => { const d = doc(); d.rev += 1; d.pages[0].name = `Page ${n}`; fs.writeFileSync(path.join(dir, 'canvas.json'), `${JSON.stringify(d, null, 2)}\n`); g(['commit', '-qam', `canvas demo: rev ${d.rev}`], wt); g(['push', '-q', 'origin', BR], wt); };
+  // main merges the branch as merge --chore does: a merge commit, or a squash
+  const mergeIn = (how) => {
+    g(['fetch', '-q', 'origin'], old);
+    if (how === 'merge') g(['merge', '-q', '--no-ff', '-m', `Merge ${BR}`, `origin/${BR}`], old);
+    else { g(['merge', '-q', '--squash', `origin/${BR}`], old); g(['commit', '-qm', `${BR} (squashed)`], old); }
+    g(['push', '-q', 'origin', 'main'], old);
+  };
+  const tidy = () => g(['worktree', 'remove', '--force', wt], old);
+  return { ...F, ENV, run, wt, dir, doc, remoteTip, mainTip, head, ghCalls, openPr, landedMark, make, sessionEdit, mergeIn, tidy };
+}
+
+// a valid canvas-doc@1 whose static page passes 8 MB: a nesting chain of components, each holding an
+// instance of the next and then ten texts of 10,000 quotes (kit-654 final-2 F2-1); 2 MB as JSON
+function bigDoc() {
+  const doc = { canvas: 1, rev: 3, tokens: {}, pages: [{ id: 'p1', name: 'Page 1', children: [] }], nodes: {} };
+  for (let k = 0; k < 10; k++) {
+    const id = `K${k}`;
+    doc.pages[0].children.push(id);
+    const kids = [];
+    if (k + 1 < 10) { doc.nodes[`i${k}`] = { type: 'instance', parent: id, component: `K${k + 1}` }; kids.push(`i${k}`); }
+    for (let t = 0; t < 10; t++) { doc.nodes[`t${k}-${t}`] = { type: 'text', parent: id, text: '"'.repeat(10000) }; kids.push(`t${k}-${t}`); }
+    doc.nodes[id] = { type: 'component', parent: 'p1', children: kids };
+  }
+  return doc;
+}
+
+test('C1: canvas new makes chore-canvas-<slug> and its worktree with canvas.json, artifact.json and index.html, commits and pushes; artifact check and canvas check pass on it', () => {
+  const P = project('canvas-new');
+  try {
+    const r = P.make();
+    assert.ok(fs.existsSync(P.wt), `C1a .worktrees/${BR} is there\n${r.text}`);
+    assert.equal(P.g(['rev-parse', '--abbrev-ref', 'HEAD'], P.wt), BR, `C1a the worktree is on ${BR}`);
+    for (const f of ['canvas.json', 'artifact.json', 'index.html']) assert.ok(fs.existsSync(path.join(P.dir, f)), `C1a ${f} in ${ART}/demo`);
+    const d = P.doc();
+    assert.deepEqual(validate(d), [], 'C1b canvas.json is a valid canvas-doc@1');
+    assert.equal(d.rev, 0, 'C1b at rev 0');
+    assert.equal(fs.readFileSync(path.join(P.dir, 'index.html'), 'utf8'), staticPage(d).html, 'C1b index.html is the static page of canvas.json');
+    const m = JSON.parse(fs.readFileSync(path.join(P.dir, 'artifact.json'), 'utf8'));
+    assert.deepEqual([m.title, m.summary, m.by], ['Demo canvas', 'A canvas to test with', 'supervisor'], 'C1b artifact.json carries the title and summary');
+    assert.equal(P.g(['status', '--porcelain'], P.wt), '', 'C1c nothing left uncommitted');
+    assert.deepEqual(P.g(['show', '--name-only', '--format=', 'HEAD'], P.wt).split('\n').sort(), ['artifact.json', 'canvas.json', 'index.html'].map((f) => `${ART}/demo/${f}`), 'C1c the commit holds the three files');
+    assert.equal(P.remoteTip(), P.head(), `C1c ${BR} is pushed at the worktree's head`);
+    const ac = P.run(['artifact', 'check', 'demo'], P.wt);
+    assert.equal(ac.status, 0, `C1d artifact check passes in the worktree\n${ac.text}`);
+    const cc = P.run(['canvas', 'check', 'demo']);
+    assert.equal(cc.status, 0, `C1d canvas check passes\n${cc.text}`);
+    const again = P.run(['canvas', 'new', 'demo', '--title', 'Demo canvas', '--summary', 'Again']);
+    assert.notEqual(again.status, 0, 'C1e a second canvas new is refused');
+    assert.match(again.text, /is there already/, `C1e it says the worktree is there\n${again.text}`);
+    const worker = P.run(['canvas', 'new', 'other', '--title', 't', '--summary', 's'], P.old, { DEVTEAM_ROLE: 'worker' });
+    assert.notEqual(worker.status, 0, 'C1e a worker can\'t make a canvas');
+    assert.ok(!fs.existsSync(path.join(P.old, '.worktrees', 'chore-canvas-other')), 'C1e and nothing is made');
+  } finally { P.done(); }
+});
+
+test('C2: canvas edit refuses while the worktree is there or the branch is unmerged, and resets it from main with -B after a merge commit and after a squash merge', () => {
+  const P = project('canvas-edit');
+  try {
+    P.make();
+    const open = P.run(['canvas', 'edit', 'demo']);
+    assert.notEqual(open.status, 0, 'C2a edit is refused while the worktree is there');
+    assert.match(open.text, /open for editing already/, `C2a it says so\n${open.text}`);
+    // landed and merged with a merge commit, then tidied: edit opens it afresh from main
+    P.mergeIn('merge');
+    P.tidy();
+    const e1 = P.run(['canvas', 'edit', 'demo']);
+    assert.equal(e1.status, 0, `C2c edit after a merge commit\n${e1.text}`);
+    const m1 = P.mainTip();
+    assert.equal(P.head(), m1, 'C2c the worktree is at main');
+    assert.equal(P.g(['rev-parse', '--abbrev-ref', 'HEAD'], P.wt), BR, `C2c on ${BR}`);
+    assert.equal(P.remoteTip(), m1, `C2c ${BR} pushed at main (forced over its merged tip)`);
+    // two edits on the branch, then the worktree gone: unmerged, so edit is refused
+    P.sessionEdit(2);
+    P.sessionEdit(3);
+    const tip = P.head();
+    P.tidy();
+    const unmerged = P.run(['canvas', 'edit', 'demo']);
+    assert.notEqual(unmerged.status, 0, 'C2b edit is refused while the branch is unmerged');
+    assert.match(unmerged.text, /is not merged/, `C2b it says the branch is not merged\n${unmerged.text}`);
+    assert.ok(!fs.existsSync(P.wt), 'C2b and no worktree is made');
+    // squashed into main: two commits, so git cherry doesn't see it; merge --chore's act names the tip
+    P.mergeIn('squash');
+    const still = P.run(['canvas', 'edit', 'demo']);
+    assert.notEqual(still.status, 0, 'C2d without merge\'s act, a squash of two commits is not yet known as merged');
+    assert.match(still.text, /is not merged/, `C2d refused as unmerged\n${still.text}`);
+    const act = P.run(['act', '--class', 'merge-chore', '--refs', BR, '--', `merged ${BR} at ${tip} (squash)`]);
+    assert.equal(act.status, 0, `C2d the merge act\n${act.text}`);
+    const e2 = P.run(['canvas', 'edit', 'demo']);
+    assert.equal(e2.status, 0, `C2d edit after a squash merge\n${e2.text}`);
+    const m2 = P.mainTip();
+    assert.equal(P.head(), m2, 'C2d the worktree is at main, the squash included');
+    assert.equal(P.doc().pages[0].name, 'Page 3', 'C2d with the squashed edit');
+    assert.equal(P.remoteTip(), m2, `C2d ${BR} pushed at main`);
+  } finally { P.done(); }
+});
+
+test('C3: canvas land makes the last commit, pushes and opens the PR through chore pr; edit refuses until merged; --reopen reopens a landed branch whose PR was closed', () => {
+  const P = project('canvas-land');
+  try {
+    P.make();
+    // an edit not yet committed, as an open session leaves one
+    const d = P.doc();
+    d.rev = 1;
+    d.pages[0].name = 'Landing';
+    fs.writeFileSync(path.join(P.dir, 'canvas.json'), `${JSON.stringify(d, null, 2)}\n`);
+    const before = P.head();
+    const land = P.run(['canvas', 'land', 'demo', '--title', 'the demo canvas']);
+    assert.equal(land.status, 0, `C3a canvas land\n${land.text}`);
+    assert.notEqual(P.head(), before, 'C3a a last commit is made');
+    assert.equal(P.g(['status', '--porcelain'], P.wt), '', 'C3a nothing left uncommitted');
+    assert.equal(JSON.parse(P.g(['show', `HEAD:${ART}/demo/canvas.json`], P.wt)).pages[0].name, 'Landing', 'C3a the last commit holds the edit');
+    assert.equal(P.g(['show', `HEAD:${ART}/demo/index.html`], P.wt), staticPage(d).html.replace(/\n$/, ''), 'C3a and its page, written again');
+    assert.equal(P.remoteTip(), P.head(), 'C3a pushed');
+    assert.match(P.ghCalls(), new RegExp(`^pr create --head ${BR} --base main --title chore-canvas-demo: the demo canvas`, 'm'), `C3b the PR is opened through chore pr\n${P.ghCalls()}`);
+    assert.ok(fs.existsSync(P.landedMark), 'C3b marked landed');
+    assert.equal(JSON.parse(fs.readFileSync(P.landedMark, 'utf8')).head, P.head(), 'C3b marked landed at the head');
+    const show = JSON.parse(P.run(['canvas', 'show', 'demo', '--json']).out);
+    assert.equal(show.state, 'landed', 'C3b show says landed');
+    // edit refuses until merged: with the worktree, then without it
+    const e1 = P.run(['canvas', 'edit', 'demo']);
+    assert.notEqual(e1.status, 0, 'C3c edit is refused after land');
+    assert.match(e1.text, /landed/, `C3c it says it is landed\n${e1.text}`);
+    const tip = P.head();
+    P.tidy();
+    const e2 = P.run(['canvas', 'edit', 'demo']);
+    assert.notEqual(e2.status, 0, 'C3c and refused once the worktree is gone, unmerged');
+    assert.match(e2.text, /is not merged/, `C3c it says the branch is not merged\n${e2.text}`);
+    // --reopen: refused while the PR is open, then reopens the branch as it stands
+    fs.writeFileSync(P.openPr, 'https://github.com/acme/demo/pull/7\n');
+    const r1 = P.run(['canvas', 'edit', 'demo', '--reopen']);
+    assert.notEqual(r1.status, 0, 'C3d --reopen is refused while the PR is open');
+    assert.match(r1.text, /PR is open/, `C3d it says the PR is open\n${r1.text}`);
+    assert.ok(!fs.existsSync(P.wt), 'C3d and makes no worktree');
+    fs.writeFileSync(P.openPr, '');
+    const r2 = P.run(['canvas', 'edit', 'demo', '--reopen']);
+    assert.equal(r2.status, 0, `C3d --reopen once the PR is closed\n${r2.text}`);
+    assert.equal(P.head(), tip, 'C3d the worktree is at the landed tip, as it stands');
+    assert.ok(!fs.existsSync(P.landedMark), 'C3d no longer marked landed');
+    assert.equal(JSON.parse(P.run(['canvas', 'show', 'demo', '--json']).out).state, 'editing', 'C3d show says editing');
+    // landed again and merged: edit opens it afresh
+    assert.equal(P.run(['canvas', 'land', 'demo', '--title', 'again']).status, 0, 'C3e land again');
+    P.mergeIn('merge');
+    const notYet = P.run(['canvas', 'edit', 'demo']);
+    assert.notEqual(notYet.status, 0, 'C3e merged, the worktree still there: refused');
+    assert.match(notYet.text, /is merged at .* once \.worktrees\/chore-canvas-demo is gone/, `C3e it says it is merged and waits for the worktree to go\n${notYet.text}`);
+    P.tidy();
+    // the owner's form, as the Library's Edit runs it: refused in an agent session, the owner's act outside one
+    const asWorker = P.run(['canvas', 'edit', 'demo', '--owner'], P.old, { PATH: P.ENV.PATH, DEVTEAM_ROLE: 'worker' });
+    assert.notEqual(asWorker.status, 0, 'C3e --owner is refused in an agent session');
+    assert.ok(!fs.existsSync(P.wt), 'C3e and makes no worktree');
+    const logDir = path.join(P.old, 'docs/devteam/run/log');
+    const opened = () => fs.readdirSync(logDir).flatMap((f) => fs.readFileSync(path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.type === 'act' && /^canvas demo: open for editing/.test(l.what ?? '')).length;
+    const acts = opened();
+    const e3 = P.run(['canvas', 'edit', 'demo', '--owner'], P.old, { PATH: P.ENV.PATH });
+    assert.equal(e3.status, 0, `C3e the owner's edit once merged\n${e3.text}`);
+    assert.equal(opened(), acts, 'C3e the owner\'s edit logs no supervisor act');
+    assert.equal(P.head(), P.mainTip(), 'C3e afresh from main');
+  } finally { P.done(); }
+});
+
+test('C4: canvas land refuses a page over 8 MB and a change outside the canvas folder, pushing nothing', () => {
+  const P = project('canvas-land-refuse');
+  try {
+    P.make();
+    const tip = P.remoteTip();
+    fs.writeFileSync(path.join(P.dir, 'canvas.json'), `${JSON.stringify(bigDoc(), null, 2)}\n`);
+    const big = P.run(['canvas', 'land', 'demo']);
+    assert.notEqual(big.status, 0, 'C4a land refuses a page over 8 MB');
+    assert.match(big.text, /over the artifact limit of 8 MB/, `C4a it says why\n${big.text}`);
+    assert.equal(P.remoteTip(), tip, 'C4a nothing pushed');
+    assert.ok(!fs.existsSync(P.landedMark), 'C4a not marked landed');
+    assert.ok(!/pr create/.test(P.ghCalls()), 'C4a no PR');
+    P.g(['checkout', '--', `${ART}/demo/canvas.json`], P.wt);
+    write(path.join(P.wt, 'stray.txt'), 'not the canvas\n');
+    const stray = P.run(['canvas', 'land', 'demo']);
+    assert.notEqual(stray.status, 0, 'C4b land refuses a change outside the folder');
+    assert.match(stray.text, /changes outside .*stray\.txt/, `C4b it names it\n${stray.text}`);
+    assert.equal(P.remoteTip(), tip, 'C4b nothing pushed');
+  } finally { P.done(); }
+});
+
+test('C6: canvas new starts again over a branch left at main, refuses an unmerged branch, an artifact on main and one landed since main was read; canvas land puts the mark back when chore pr fails', () => {
+  const P = project('canvas-again');
+  try {
+    // a new cut short before its push: the worktree removed, the branch here left at main, none on origin
+    P.make();
+    P.tidy();
+    P.g(['push', '-q', 'origin', '--delete', BR], P.old);
+    P.g(['branch', '-f', BR, 'main'], P.old);
+    const again = P.run(['canvas', 'new', 'demo', '--title', 'Demo canvas', '--summary', 'Again']);
+    assert.equal(again.status, 0, `C6a canvas new over a branch left at main\n${again.text}`);
+    assert.equal(P.remoteTip(), P.head(), 'C6a pushed');
+    // unmerged work on the branch, the worktree gone: new is refused
+    P.sessionEdit(2);
+    P.tidy();
+    const unmerged = P.run(['canvas', 'new', 'demo', '--title', 'Demo canvas', '--summary', 'Again']);
+    assert.notEqual(unmerged.status, 0, 'C6b canvas new over an unmerged branch is refused');
+    assert.match(unmerged.text, /not merged/, `C6b it says the branch is not merged\n${unmerged.text}`);
+    // an artifact (not a canvas) landed under the slug
+    write(path.join(P.old, ART, 'mock', 'artifact.json'), `${JSON.stringify({ v: 1, title: 'A mock', summary: 'A page', by: 'supervisor', for: [] }, null, 2)}\n`);
+    write(path.join(P.old, ART, 'mock', 'index.html'), '<!doctype html><title>mock</title>\n');
+    P.g(['add', '-A'], P.old);
+    P.g(['commit', '-qm', 'a mock lands'], P.old);
+    P.g(['push', '-q', 'origin', 'main'], P.old);
+    const onMain = P.run(['canvas', 'new', 'mock', '--title', 'Mock', '--summary', 'Mock']);
+    assert.notEqual(onMain.status, 0, 'C6c canvas new of a slug on main is refused');
+    assert.match(onMain.text, /an artifact, not a canvas/, `C6c it says so\n${onMain.text}`);
+    assert.ok(!fs.existsSync(path.join(P.old, '.worktrees', 'chore-canvas-mock')), 'C6c and makes nothing');
+    // land when chore pr refuses (origin's branch carries a commit this head lacks): no mark left
+    P.run(['canvas', 'edit', 'demo', '--reopen']);
+    P.g(['checkout', '-q', '-b', 'elsewhere', 'origin/main'], P.old);
+    write(path.join(P.old, 'elsewhere.txt'), 'pushed from elsewhere\n');
+    P.g(['add', 'elsewhere.txt'], P.old);
+    P.g(['commit', '-qm', 'pushed from elsewhere'], P.old);
+    P.g(['push', '-q', '--force', 'origin', `elsewhere:refs/heads/${BR}`], P.old);
+    P.g(['checkout', '-q', 'main'], P.old);
+    const failed = P.run(['canvas', 'land', 'demo']);
+    assert.notEqual(failed.status, 0, 'C6d land fails when chore pr refuses');
+    assert.match(failed.text, /chore pr failed/, `C6d it says chore pr failed\n${failed.text}`);
+    assert.ok(!fs.existsSync(P.landedMark), 'C6d the mark is taken away again');
+    // a slug that landed on origin's main since this checkout last read it (origin/main pointed back):
+    // the folder is in the made worktree, so nothing is written over it (approve-spec's condition)
+    const stale = P.g(['rev-parse', 'origin/main'], P.old);
+    write(path.join(P.old, ART, 'late', 'artifact.json'), `${JSON.stringify({ v: 1, title: 'Late', summary: 'Landed meanwhile', by: 'supervisor', for: [] }, null, 2)}\n`);
+    write(path.join(P.old, ART, 'late', 'index.html'), '<!doctype html><title>late</title>\n');
+    P.g(['add', '-A'], P.old);
+    P.g(['commit', '-qm', 'late lands'], P.old);
+    P.g(['push', '-q', 'origin', 'main'], P.old);
+    const landedTree = P.g(['rev-parse', `origin/main:${ART}/late`], P.old);
+    P.g(['reset', '-q', '--hard', stale], P.old);
+    P.g(['update-ref', 'refs/remotes/origin/main', stale], P.old);
+    const late = P.run(['canvas', 'new', 'late', '--title', 'Late', '--summary', 'Late']);
+    assert.notEqual(late.status, 0, 'C6e canvas new of a slug landed since main was read is refused');
+    assert.match(late.text, /is on main now \(it landed meanwhile\): nothing written/, `C6e it says it landed meanwhile\n${late.text}`);
+    const lateWt = path.join(P.old, '.worktrees', 'chore-canvas-late');
+    assert.equal(P.g(['status', '--porcelain'], lateWt), '', 'C6e nothing written over the landed folder');
+    assert.ok(!fs.existsSync(path.join(lateWt, ART, 'late', 'canvas.json')), 'C6e no canvas.json in it');
+    assert.equal(P.g(['ls-remote', 'origin', 'refs/heads/chore-canvas-late'], P.old), '', 'C6e nothing pushed');
+    assert.equal(P.g(['rev-parse', `origin/main:${ART}/late`], P.old), landedTree, 'C6e main\'s folder as it landed');
+  } finally { P.done(); }
+});
+
+test('C5: canvas show --json gives the document, its rev and where it is; canvas check, and artifact check through it, refuse a broken document and a page over 8 MB', () => {
+  const P = project('canvas-show');
+  try {
+    P.make();
+    const s = P.run(['canvas', 'show', 'demo', '--json']);
+    assert.equal(s.status, 0, `C5a show --json\n${s.text}`);
+    const j = JSON.parse(s.out);
+    assert.deepEqual([j.slug, j.state, j.branch, j.rev, j.worktree], ['demo', 'editing', BR, 0, P.wt], 'C5a slug, state, branch, rev and worktree');
+    assert.deepEqual(j.doc, P.doc(), 'C5a the document as the file has it');
+    assert.equal(j.tip, P.head(), 'C5a the branch tip');
+    // a node, and one that isn't there
+    const d = P.doc();
+    d.nodes['n-1'] = { type: 'rect', parent: d.pages[0].id };
+    d.pages[0].children.push('n-1');
+    fs.writeFileSync(path.join(P.dir, 'canvas.json'), `${JSON.stringify(d, null, 2)}\n`);
+    const nr = P.run(['canvas', 'show', 'demo', '--node', 'n-1']);
+    assert.equal(nr.status, 0, `C5b show --node\n${nr.text}`);
+    assert.match(nr.out, /^\{/, `C5b --node prints the node as JSON\n${nr.out}`);
+    assert.deepEqual(JSON.parse(nr.out), { id: 'n-1', type: 'rect', parent: d.pages[0].id }, 'C5b --node prints the node');
+    assert.notEqual(P.run(['canvas', 'show', 'demo', '--node', 'nope']).status, 0, 'C5b --node of a missing id is refused');
+    assert.equal(P.run(['canvas', 'show', 'nothing']).status, 3, 'C5b show of no canvas exits 3');
+    // stale page: a warning, never a refusal
+    const stale = P.run(['canvas', 'check', 'demo']);
+    assert.equal(stale.status, 0, `C5c a stale index.html still passes\n${stale.text}`);
+    assert.match(stale.text, /index\.html is not the page canvas\.json makes/, 'C5c with a warning');
+    // broken: a node whose parent isn't there
+    d.nodes['n-2'] = { type: 'rect', parent: 'gone' };
+    fs.writeFileSync(path.join(P.dir, 'canvas.json'), `${JSON.stringify(d, null, 2)}\n`);
+    const broken = P.run(['canvas', 'check', 'demo']);
+    assert.notEqual(broken.status, 0, 'C5d canvas check refuses a broken document');
+    assert.match(broken.text, /demo\/canvas\.json: tree/, `C5d naming the rule\n${broken.text}`);
+    const ab = P.run(['artifact', 'check', 'demo'], P.wt);
+    assert.notEqual(ab.status, 0, 'C5d artifact check refuses it too');
+    assert.match(ab.text, /demo\/canvas\.json: tree/, `C5d through the canvas check\n${ab.text}`);
+    // too big a page
+    fs.writeFileSync(path.join(P.dir, 'canvas.json'), `${JSON.stringify(bigDoc(), null, 2)}\n`);
+    const big = P.run(['canvas', 'check', 'demo']);
+    assert.notEqual(big.status, 0, 'C5e canvas check refuses a page over 8 MB');
+    assert.match(big.text, /over the artifact limit of 8 MB/, `C5e it says why\n${big.text}`);
+    const ag = P.run(['artifact', 'check', 'demo'], P.wt);
+    assert.notEqual(ag.status, 0, 'C5e artifact check refuses it too');
+    assert.match(ag.text, /over the artifact limit of 8 MB/, `C5e through the canvas check\n${ag.text}`);
+  } finally { P.done(); }
+});
