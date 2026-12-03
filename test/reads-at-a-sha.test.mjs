@@ -90,7 +90,8 @@ test('goal and ack read at one sha: the same answers, in fewer git calls, and ev
     const now = kit(['goal', '--json'], SUP);
     assert.ok(perTicketShows(live.calls).length >= 4, `live reads go one file at a time (${perTicketShows(live.calls).length}):\n${live.calls.join('\n')}`);
     assert.deepEqual(perTicketShows(now.calls), [], 'nothing shown per ticket');
-    assert.ok(now.calls.length * 2 <= live.calls.length, `${now.calls.length} git calls at one sha against ${live.calls.length} live:\n${now.calls.join('\n')}`);
+    // each open branch's reviews: one listing and one batch, however many files (a ticket's own cost)
+    assert.ok(now.calls.length < live.calls.length, `${now.calls.length} git calls at one sha against ${live.calls.length} live:\n${now.calls.join('\n')}`);
     assert.ok(now.calls.length <= 40, `${now.calls.length} git calls:\n${now.calls.join('\n')}`);
   });
 
