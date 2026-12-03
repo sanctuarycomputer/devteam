@@ -69,9 +69,8 @@ test('a 5,000- and a 20,000-character answer on a no-choice question are kept wh
     assert.equal(mine.filter((l) => l.words_part).length, ans.words_whole.parts);
     // search finds a word only the end of the answer has
     assert.ok(F.owner(['search', tail, '--type', 'question']).includes(Q), `${n} characters: search finds the end of the answer`);
-    // the dashboard's data carries it whole
-    const data = await (await fetch(`${B}/api/data`)).text();
-    assert.ok(data.includes(tail), `${n} characters: the dashboard's data has the end of the answer`);
+    // the dashboard's data carries it whole, once a build after the answer is read
+    await until(async () => (await (await fetch(`${B}/api/data`)).text()).includes(tail), `${n} characters: the dashboard's data with the end of the answer`);
   }
   const check = F.run(F.old, ['log-check']);
   assert.equal(check.status, 0, `log-check: ${check.err}\n${check.out}`);
