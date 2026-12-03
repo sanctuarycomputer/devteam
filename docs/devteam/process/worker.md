@@ -136,7 +136,7 @@ Your prompt says when your ticket is stacked: its branch started from its one un
 - Your own work is `<base sha>..HEAD`: that is what your task and final reviews read, and what the PR body summarises. Don't change the base's files beyond your own `touches`.
 - Until the base merges, skip step 1 (don't merge `origin/main`) and step 5: `check-ticket` and `merge` refuse while the base is unmerged. Once your final review approves, push, `phase blocked --note "waits for <base> to merge"`, and offer review capacity with an `info` message.
 - When the supervisor says the base moved or was sent back, merge the base's new head into your branch (or stop, if it says the base was declined, and wait for its ruling); when it says the base merged, merge `origin/main`. Either way, run your reviews again at the new head, then finish from step 1.
-- When the base is replaced (superseded, or your ticket re-pointed), rebase your own commits onto `origin/main` or the replacement so none of the old base's commits stay in your branch (`git rebase --onto <new base> <old base sha>`), push, and run your reviews again: `merge` refuses a branch that still holds them.
+- When the base is replaced (superseded, or your ticket re-pointed), put your own commits alone on `origin/main` or the replacement (`git rebase --onto <new base> <old base sha>`, or cherry-pick them), so none of the old base's content stays in your branch, push, and run your reviews again. `merge` compares content, not commits: a plain `git rebase origin/main` or a squash copies the old base's lines and is refused just as its commits are, until they are out.
 
 ## 9. When you are told to park
 
