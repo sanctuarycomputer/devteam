@@ -308,8 +308,9 @@ test('A9: dashboard-data upkeep.recurring.proposals lists open, registering and 
     // no clock in its words (ruling d-20261203-184428568): the owner's ack holds as it waits
     assert.equal(f[0].detail, `answered Yes on ${iso(now - 2.5 * DAY).slice(0, 10)}; ci-main not landed after more than 2 days of Upkeep running`);
     assert.equal(f[0].suggestion, `recurring apply ${stop}; chore pr recurring --title "…"; merge --chore recurring --approved ${stop}`);
-    passes(T.run(['goal', 'hold', 'upkeep', 'park', '--owner'], OWNER));
-    passes(T.run(['goal', 'hold', 'upkeep', 'run', '--owner'], OWNER));
+    // Upkeep is held only by a fleet move (PR #892): park --move, then resume
+    passes(T.run(['fleet', 'park', '--move'], SUP));
+    passes(T.run(['fleet', 'resume'], SUP));
     const holds = json(T.ok(['log', '--type', 'goal', '--json'])).find((g) => g.kind === 'upkeep');
     const sets = holds.updates.filter((x) => x.hold).map((x) => x.at);
     backdate(T, (o) => o.type === 'goal' && o.op !== 'set' && o.id === holds.id, now - 2.5 * DAY + HOUR);
