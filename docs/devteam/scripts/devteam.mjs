@@ -754,6 +754,9 @@ const SETTINGS_DEFAULTS = {
   // ticket ready and stable. The supervisor's own, like the caps; off by default, as a start is the
   // supervisor's call until a project turns this on. Anything else counts as off.
   auto_start_ready: 'off',
+  // The 5-minute load average at or above which auto-start starts nothing and room doesn't count as
+  // freed: null (the default) is 1.5 times the machine's CPUs (cgroup cpu.max, else nproc).
+  auto_start_max_load: null,
   // Minutes without a browser command before the supervisor's browser (devteam.mjs browser) stops
   // its Chrome; a whole number from 1 to 1440, and anything else counts as the default.
   browser_idle_minutes: 30,
@@ -914,6 +917,7 @@ const SETTINGS_WORDS = Object.freeze({
   max_active_per_component: ['Fleet and capacity', 'Workers at once, per component', 'the most workers at the same time within one component', 'value'],
   max_active_planners: ['Fleet and capacity', 'Planners at once', 'the most planners running together; none means no cap', 'value'],
   machine_memory_ceiling: ['Fleet and capacity', 'Memory ceiling', "share of the machine's memory at or above which a new worker or planner waits", 'value'],
+  auto_start_max_load: ['Fleet and capacity', 'Load ceiling for starting by itself', "5-minute load average at or above which the kit starts nothing by itself and room doesn't count as freed; none is 1.5 a CPU", 'value'],
   auto_start_ready: ['Fleet and capacity', 'Start ready work by itself', 'off; when-freed: the kit starts a ticket that waited for room once there is room; always: any ticket ready a few minutes with room', 'value'],
   browser_idle_minutes: ['Fleet and capacity', 'Browser idle stop', "minutes without a browser command before the supervisor's browser stops", 'value'],
   suspend_idle_minutes: ['Fleet and capacity', 'Suspend idle sessions', 'minutes a waiting worker or planner sits at its prompt before its agent is ended to free memory (a message resumes it); none means never', 'value'],
@@ -983,7 +987,7 @@ const settingNum = (v) => v === null || Number.isFinite(v);
 const settingName = (v) => v === null || (typeof v === 'string' && /^[A-Za-z0-9._/-]{1,100}$/.test(v));
 const settingLines = (v) => Array.isArray(v) && v.every((s) => typeof s === 'string' && s.length <= 100 && !UNSAFE_TEXT.test(s));
 const SETTING_SHAPES = Object.freeze({
-  ...Object.fromEntries(['max_active_tickets', 'max_active_per_component', 'max_active_planners', 'machine_memory_ceiling', 'browser_idle_minutes', 'suspend_idle_minutes', 'tick_minutes', 'stale_after_minutes', 'dashboard_port', 'slow_gate_minutes', 'hold_review_days', 'question_default_after_hours', 'owner_absence_days', 'finding_ack_hours', 'ack_budget', 'next_move_owed_minutes', 'next_move_stall_hours', 'reply_slow_seconds', 'supervisor_reply_slow_seconds', 'reply_slow_turns', 'handoff_slow_minutes', 'standing_high_hours', 'owed_message_minutes', 'upstream_check_hours', 'incident_slots', 'retro_every_days', 'research_every_days'].map((k) => [k, settingNum])),
+  ...Object.fromEntries(['max_active_tickets', 'max_active_per_component', 'max_active_planners', 'machine_memory_ceiling', 'auto_start_max_load', 'browser_idle_minutes', 'suspend_idle_minutes', 'tick_minutes', 'stale_after_minutes', 'dashboard_port', 'slow_gate_minutes', 'hold_review_days', 'question_default_after_hours', 'owner_absence_days', 'finding_ack_hours', 'ack_budget', 'next_move_owed_minutes', 'next_move_stall_hours', 'reply_slow_seconds', 'supervisor_reply_slow_seconds', 'reply_slow_turns', 'handoff_slow_minutes', 'standing_high_hours', 'owed_message_minutes', 'upstream_check_hours', 'incident_slots', 'retro_every_days', 'research_every_days'].map((k) => [k, settingNum])),
   merge_admin: (v) => typeof v === 'boolean',
   responder: (v) => typeof v === 'boolean',
   session_threads: (v) => typeof v === 'boolean',
@@ -5743,6 +5747,7 @@ function cmdValidate() {
     }
     { const p = memoryCeilingProblem(s.machine_memory_ceiling); if (p) errors.push(p); }
     { const p = autoStartProblem(s.auto_start_ready); if (p) errors.push(p); }
+    { const p = autoStartLoadProblem(s.auto_start_max_load); if (p) errors.push(p); }
     { const p = suspendIdleProblem(s.suspend_idle_minutes); if (p) errors.push(p); }
     warnings.push(...reg.warnings);
     // With lines, check-pr and merge judge the tree a PR would land, which takes git 2.38; say so
@@ -27119,12 +27124,17 @@ const autoStartProblem = (v) => (v === undefined || v === null || AUTO_START_MOD
 // the machine's memory must be this far under the ceiling (a share of the machine). retry: a start
 // that failed is not tried again for this long.
 const AUTO_START = Object.freeze({ stable_ms: 3 * 60000, gap_ms: 150000, quiet_ms: 5 * 60000, per_hour: 4, spacing_ms: 55000, margin: 0.05, retry_ms: 30 * 60000, wakes_kept: 20 });
+// auto_start_max_load: null (the default) is 1.5 times the machine's CPUs (the cgroup's cpu.max, else
+// every CPU the process may use); a positive number sets it. Anything else counts as the default.
+const AUTO_START_LOAD_PER_CPU = 1.5;
+const autoStartMaxLoad = (v, cpus) => (typeof v === 'number' && v > 0 && Number.isFinite(v) ? v : AUTO_START_LOAD_PER_CPU * cpus);
+const autoStartLoadProblem = (v) => (v === undefined || v === null || (typeof v === 'number' && v > 0 && Number.isFinite(v)) ? null : `settings.auto_start_max_load is ${JSON.stringify(v) ?? String(v)}: it is a load average above 0, or null for ${AUTO_START_LOAD_PER_CPU} times the machine's CPUs (the default); until it is, the default applies`);
 const autoStartCap = (v) => (typeof v === 'number' && v > 0 ? v : Infinity);
 const autoStartPct = (x) => Math.round(x * 100);
 // The rows that could start but for room: build rows with no running ticket overlapping their touches.
 const autoStartEligible = (ready) => (ready ?? []).filter((r) => r && r.mode === 'build' && !(r.overlaps_active ?? []).length);
-// Why a ready row has no room now, or null: max_active_tickets, max_active_per_component, and the
-// machine's memory, at the ceiling less margin (margin 0 is the kit's own rule, which an unread
+// Why a ready row has no room now, or null: max_active_tickets, max_active_per_component, the
+// machine's CPU load (auto_start_max_load), and the machine's memory, at the ceiling less margin (margin 0 is the kit's own rule, which an unread
 // reading never blocks; with a margin an unread reading is no room: auto-start never starts blind).
 function autoStartNoRoom(row, input, margin) {
   const caps = input.caps ?? {};
@@ -27134,6 +27144,11 @@ function autoStartNoRoom(row, input, margin) {
   const inC = (input.perComponent ?? {})[row.component] ?? 0;
   const capC = autoStartCap(caps.max_active_per_component);
   if (inC >= capC) return `${inC}/${capC} workers in ${row.component}, at max_active_per_component`;
+  // CPU: the 5-minute load average under auto_start_max_load (by default 1.5 a CPU), for a start and
+  // for room freed alike; an unread load blocks a start, as unread memory does, and never the wake
+  const l = input.load;
+  if (!l || !Number.isFinite(l.avg5) || !(l.max > 0)) { if (margin > 0) return "the machine's load can't be read"; }
+  else if (l.avg5 >= l.max) return `load ${l.avg5.toFixed(1)} (5-minute average), at or over auto_start_max_load ${+l.max.toFixed(1)}`;
   const m = input.memory;
   if (!m || !(m.max > 0) || !Number.isFinite(m.inUse)) return margin > 0 ? "the machine's memory can't be read" : null;
   const at = m.ceiling - margin;
@@ -27162,6 +27177,7 @@ function autoStartRefusal(id, input) {
 //   active        the workers that count (ready's active); perComponent their count by component
 //   caps          { max_active_tickets, max_active_per_component }
 //   memory        { inUse, max, ceiling } (bytes, and the ceiling as a share), or null where unread
+//   load          { avg5, max }: the 5-minute load average and auto_start_max_load, or null where unread
 //   fleet         words when the fleet is parked, drained or under an old drain, else null
 //   launched      ticket ids ever launched (a worker-slots act, or a phase line)
 //   supervisorAt  ms of the newest start, end, hold or release not the kit's own, or null
@@ -27205,7 +27221,7 @@ function autoStartDecide(input) {
       const n = (input.active ?? []).length;
       const m = input.memory;
       const cap = autoStartCap((input.caps ?? {}).max_active_tickets);
-      start = { id: r.id, why: `ready ${Math.floor((now - t.first) / 60000)} min${t.waited ? ', after it waited for room' : ''}; ${n + 1}/${Number.isFinite(cap) ? cap : 'no cap'} workers with it; memory at ${autoStartPct(m.inUse / m.max)}%, under its ${autoStartPct(m.ceiling)}% ceiling` };
+      start = { id: r.id, why: `ready ${Math.floor((now - t.first) / 60000)} min${t.waited ? ', after it waited for room' : ''}; ${n + 1}/${Number.isFinite(cap) ? cap : 'no cap'} workers with it; load ${input.load.avg5.toFixed(1)}, under ${+input.load.max.toFixed(1)}; memory at ${autoStartPct(m.inUse / m.max)}%, under its ${autoStartPct(m.ceiling)}% ceiling` };
       break;
     }
     if (!start) idle = eligible.length ? 'no ready ticket has been ready and stable with room' : 'nothing ready';
@@ -30450,6 +30466,24 @@ const WAIT_AUTO_START_FILE = runPath('wait-auto-start');
 function autoStartState() {
   try { const j = JSON.parse(readText(AUTO_START_FILE) ?? 'null'); return j && typeof j === 'object' && !Array.isArray(j) ? j : null; } catch { return null; }
 }
+// The machine's CPUs as its cgroup allows (cpu.max's quota over its period), else every CPU this
+// process may use; and its 5-minute load average (/proc/loadavg, else os.loadavg), or null.
+function machineCpus() {
+  try {
+    const [quota, period] = (readText(path.join(process.env.DEVTEAM_CGROUP ?? '/sys/fs/cgroup', 'cpu.max')) ?? '').trim().split(/\s+/);
+    const q = Number(quota), p = Number(period);
+    if (quota !== 'max' && q > 0 && p > 0) return q / p;
+  } catch {}
+  return typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length || 1;
+}
+function machineLoad5() {
+  const t = readText(process.env.DEVTEAM_LOADAVG ?? '/proc/loadavg');
+  const v = Number((t ?? '').trim().split(/\s+/)[1]);
+  if (t !== null && Number.isFinite(v) && v >= 0) return v;
+  if (process.env.DEVTEAM_LOADAVG) return null;
+  const o = os.loadavg()[1];
+  return Number.isFinite(o) && os.platform() !== 'win32' ? o : null;
+}
 // What autoStartDecide and autoStartRefusal read, from the log, ready, the settings and the machine.
 function autoStartInputs(now = Date.now()) {
   const { rows, active, perComponent, settings: s } = readyData();
@@ -30476,6 +30510,7 @@ function autoStartInputs(now = Date.now()) {
     now, mode: s.auto_start_ready, ready: rows, active, perComponent,
     caps: { max_active_tickets: s.max_active_tickets, max_active_per_component: s.max_active_per_component },
     memory: m ? { inUse: m.inUse, max: m.max, ceiling } : null,
+    load: (() => { const avg5 = machineLoad5(); return avg5 === null ? null : { avg5, max: autoStartMaxLoad(s.auto_start_max_load, machineCpus()) }; })(),
     fleet: legacy ? `the fleet is drained by an old drain (${legacy.id})` : fm ? `the fleet is ${holdWords(fm)}` : null,
     launched: [...launched], supervisorAt, startsAt,
   };

@@ -14,20 +14,20 @@ import { fileURLToPath } from 'node:url';
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const src = fs.readFileSync(path.join(root, 'docs', 'devteam', 'scripts', 'devteam.mjs'), 'utf8');
 const cut = (a, b) => { const i = src.indexOf(a), j = src.indexOf(b); assert.ok(i >= 0 && j > i, `${a} … ${b} marks a block in devteam.mjs`); return src.slice(i, j); };
-const R = vm.runInContext(`${cut('/* auto-start start */', '/* auto-start end */')}\n;({ autoStartDecide, autoStartRefusal, autoStartProblem, autoStartMode, AUTO_START, AUTO_START_MODES })`, vm.createContext({}));
+const R = vm.runInContext(`${cut('/* auto-start start */', '/* auto-start end */')}\n;({ autoStartDecide, autoStartRefusal, autoStartProblem, autoStartMode, autoStartMaxLoad, autoStartLoadProblem, AUTO_START, AUTO_START_MODES })`, vm.createContext({}));
 const { autoStartDecide: decide, autoStartRefusal: refusal, AUTO_START: K } = R;
 
 const G = 1024 ** 3;
 const MIN = 60000;
 const T0 = Date.parse('2026-12-03T12:00:00Z');
 const row = (id, extra = {}) => ({ id, component: 'api', kind: 'feature', mode: 'build', ...extra });
-// a fleet with room: 1 worker of no cap, memory at 50% of 48 GB under an 80% ceiling, the supervisor
+// a fleet with room: 1 worker of no cap, load 6 under 18 (12 CPUs), memory at 50% of 48 GB under an 80% ceiling, the supervisor
 // last moved an hour ago, nothing auto-started, every ready ticket seen ready on every tick for 10 min
 const base = (over = {}) => {
   const now = over.now ?? T0;
   const ready = over.ready ?? [row('a-01')];
   const tickets = Object.fromEntries(ready.map((r) => [r.id, { first: now - 10 * MIN, last: now - MIN, waited: true }]));
-  return { now, mode: 'always', ready, active: ['x-09'], perComponent: { api: 1 }, caps: { max_active_tickets: null, max_active_per_component: null }, memory: { inUse: 24 * G, max: 48 * G, ceiling: 0.8 }, fleet: null, launched: ['x-09'], supervisorAt: now - 60 * MIN, startsAt: [], state: { at: now - MIN, blocked: false, tickets }, ...over };
+  return { now, mode: 'always', ready, active: ['x-09'], perComponent: { api: 1 }, caps: { max_active_tickets: null, max_active_per_component: null }, memory: { inUse: 24 * G, max: 48 * G, ceiling: 0.8 }, load: { avg5: 6, max: 18 }, fleet: null, launched: ['x-09'], supervisorAt: now - 60 * MIN, startsAt: [], state: { at: now - MIN, blocked: false, tickets }, ...over };
 };
 const started = (input) => decide(input).start?.id ?? null;
 // the region's objects are another realm's: compared as plain data
@@ -36,7 +36,7 @@ const plain = (x) => JSON.parse(JSON.stringify(x));
 test('the control: room, stable, quiet, on: the first ready ticket starts, with why in words', () => {
   const d = decide(base({ ready: [row('a-01'), row('a-02')] }));
   assert.equal(d.start.id, 'a-01');
-  assert.match(d.start.why, /^ready 10 min, after it waited for room; 2\/no cap workers with it; memory at 50%, under its 80% ceiling$/);
+  assert.match(d.start.why, /^ready 10 min, after it waited for room; 2\/no cap workers with it; load 6\.0, under 18; memory at 50%, under its 80% ceiling$/);
   assert.equal(d.idle, null);
   assert.deepEqual(plain(d.wake), { at: T0, ready: 2, freed: false, why: 'auto-start' });
 });
@@ -209,4 +209,30 @@ test('the wake: room freed while ready work waits, once, whatever the setting', 
   const on = decide(base({ memory: { inUse: 30 * G, max: 48 * G, ceiling: 0.8 }, state: { ...full.state, tickets: base().state.tickets } }));
   assert.equal(on.start.id, 'a-01');
   assert.equal(on.wake.freed, true);
+});
+
+test('CPU: the 5-minute load under auto_start_max_load, for a start and for room freed; an unread load starts nothing', () => {
+  assert.equal(started(base({ load: { avg5: 17.9, max: 18 } })), 'a-01');
+  assert.equal(started(base({ load: { avg5: 18, max: 18 } })), null);
+  assert.match(refusal('a-01', base({ load: { avg5: 41.2, max: 18 } })), /load 41\.2 \(5-minute average\), at or over auto_start_max_load 18/);
+  assert.equal(started(base({ load: null })), null);
+  assert.match(refusal('a-01', base({ load: null })), /load can't be read/);
+  // the wake: blocked while the load is high, freed once it is under, never freed while it stays high
+  const hot = decide(base({ mode: 'off', load: { avg5: 40, max: 18 } }));
+  assert.equal(hot.state.blocked, true);
+  assert.match(hot.state.blocked_why, /^load 40\.0/);
+  assert.equal(decide(base({ mode: 'off', load: { avg5: 30, max: 18 }, memory: { inUse: 10 * G, max: 48 * G, ceiling: 0.8 }, state: hot.state })).wake, null);
+  assert.equal(decide(base({ mode: 'off', load: { avg5: 10, max: 18 }, state: hot.state })).wake.freed, true);
+  // memory freed while the load stays high is no room freed
+  const full = decide(base({ mode: 'off', memory: { inUse: 40 * G, max: 48 * G, ceiling: 0.8 } }));
+  assert.equal(decide(base({ mode: 'off', load: { avg5: 40, max: 18 }, state: full.state })).wake, null);
+  // an unread load never blocks the wake (the kit's own rule for an unread reading)
+  assert.equal(decide(base({ mode: 'off', load: null, state: full.state })).wake.freed, true);
+  // the setting: null is 1.5 a CPU; a positive number sets it
+  assert.equal(R.autoStartMaxLoad(null, 12), 18);
+  assert.equal(R.autoStartMaxLoad(undefined, 4), 6);
+  assert.equal(R.autoStartMaxLoad(24, 12), 24);
+  assert.equal(R.autoStartMaxLoad(-1, 12), 18);
+  assert.equal(R.autoStartLoadProblem(null), null);
+  assert.match(R.autoStartLoadProblem('lots'), /auto_start_max_load is "lots": it is a load average above 0/);
 });

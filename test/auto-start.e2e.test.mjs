@@ -20,7 +20,12 @@ test('auto-start: off starts nothing; on, a stable ready ticket starts once ther
     fs.writeFileSync(path.join(cg, 'memory.current'), `${Math.round(inUse + G)}\n`);
     fs.writeFileSync(path.join(cg, 'memory.stat'), `anon ${Math.round(inUse)}\nfile ${G}\n`);
   };
-  const M = { ...SUP, DEVTEAM_CGROUP: cg, DEVTEAM_MEMINFO: path.join(F.base, 'none') };
+  // 12 CPUs by the cgroup's cpu.max, and a load average the test sets (/proc/loadavg's form)
+  fs.writeFileSync(path.join(cg, 'cpu.max'), '1200000 100000\n');
+  const loadFile = path.join(F.base, 'loadavg');
+  const load = (five) => fs.writeFileSync(loadFile, `${five} ${five} ${five} 3/900 12345\n`);
+  load(6);
+  const M = { ...SUP, DEVTEAM_CGROUP: cg, DEVTEAM_MEMINFO: path.join(F.base, 'none'), DEVTEAM_LOADAVG: loadFile };
   const ticket = (id, extra = {}) => ok(old, ['ticket', 'add', id, '--json', JSON.stringify({ title: id, feature: 'chores', component: 'ch', kind: 'chore', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: [`ch/${id}/**`], done_when: ['the tidy check passes in CI'], ...extra })], SUP);
   const settings = (patch) => {
     const sf = path.join(old, 'docs/devteam/project/settings.md');
@@ -63,10 +68,17 @@ test('auto-start: off starts nothing; on, a stable ready ticket starts once ther
     use(40 * G);
     assert.equal(ok(old, ['auto-start-tick'], M), '');
     assert.equal(state().blocked, true);
+    // memory back under while the load is at its default ceiling (1.5 x 12 CPUs): no room freed, nothing starts
+    use(33 * G);
+    load(18);
+    assert.equal(ok(old, ['auto-start-tick'], M), '');
+    assert.equal(state().blocked, true);
+    assert.match(state().blocked_why, /^load 18\.0 \(5-minute average\), at or over auto_start_max_load 18/);
+    load(6);
     // memory back under: room freed, ch-01-a starts (it waited), never the held one or the one whose dep isn't merged
     use(33 * G);
     const said = ok(old, ['auto-start-tick'], M);
-    assert.match(said, /^started ch-01-a: ready 1\d min, after it waited for room; 1\/no cap workers with it; memory at 69%, under its 80% ceiling$/m);
+    assert.match(said, /^started ch-01-a: ready 1\d min, after it waited for room; 1\/no cap workers with it; load 6\.0, under 18; memory at 69%, under its 80% ceiling$/m);
     assert.match(said, /^room freed: 1 ready; started ch-01-a$/m);
     const [a] = autoActs();
     assert.match(a.what, /^made worker ch-01-a in \S+, by the kit's auto-start: ready 1\d min, after it waited for room/);
