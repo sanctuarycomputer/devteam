@@ -141,3 +141,23 @@ test('a run line carrying move holds no chain, and fleet resume clears what a re
     } finally { B.done(); }
   }
 });
+
+// Found by the review-25 probe: a pause made over a drain move, past that move's bound. A drain --move
+// over it refuses (it can't cover the park), and its way out names no park --move: that would mark the
+// pause a move in the stale chain and refuse too. fleet resume, which it names, clears it.
+test('a refusal over a pause made over a stale move names no --move that would refuse', () => {
+  const F = setup('pause-over-stale');
+  try {
+    F.ok(F.old, ['fleet', 'drain', '--move'], SUP);
+    F.shift(3.1);
+    F.ok(F.old, ['fleet', 'park'], SUP);
+    F.shift(3.5);
+    const r = F.fleet(['drain', '--move']);
+    assert.notEqual(r.status, 0, r.out);
+    assert.doesNotMatch(r.err, /run fleet park --move/, r.err);
+    assert.match(r.err, /run fleet resume first/, r.err);
+    const p = F.fleet(['park', '--move']);
+    assert.notEqual(p.status, 0, 'park --move joins the stale chain and refuses too');
+    F.wayOut('drain');
+  } finally { F.done(); }
+});

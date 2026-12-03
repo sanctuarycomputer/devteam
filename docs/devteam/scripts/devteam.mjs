@@ -35639,7 +35639,9 @@ function fleetOp(mode) {
   const resumeFirst = `run fleet resume first${oneOp ? '' : ' (again until fleet status shows no fleet op in force: each run undoes the newest park and drain)'}, then fleet ${mode} --move`;
   // (a park --move is no way out once the chain in force is past the bound: it would refuse too)
   // (the chain Upkeep stands on, or the one of the op in force, which a park --move would extend)
-  const chainAt = move ? Math.min(...[moveChainStart(readLog().holdLines ?? []), inForce?.fleet ? moveStartsOf(readLog().holdLines ?? []).live(inForce.fleet) : NaN].filter(Number.isFinite)) : Infinity;
+  // (and a pause in force made over a move still in force: a --move marking that pause joins the move's chain)
+  const inForceStarts = move && inForce?.fleet ? moveStartsOf(readLog().holdLines ?? []) : null;
+  const chainAt = move ? Math.min(...[moveChainStart(readLog().holdLines ?? []), inForceStarts ? inForceStarts.live(inForce.fleet) : NaN, inForceStarts && inForce.prior?.fleet ? inForceStarts.live(inForce.prior.fleet) : NaN].filter(Number.isFinite)) : Infinity;
   // (a move in force whose period has ended, a goal brought back on it, is past any --move too)
   const endedInForce = !!(move && inForce?.fleet && inForce.move && moveStartsOf(readLog().holdLines ?? []).ended(inForce.fleet));
   const chainPast = endedInForce || Date.now() - chainAt >= UPKEEP_MOVE_STALE_HOURS * 3600000;
@@ -35651,7 +35653,7 @@ function fleetOp(mode) {
   // fleet resume does, which undoes the newest park and drain each time it runs)
   if (stray.length) {
     const ops = [...new Set(stray.map((g) => g.hold.fleet))];
-    die(`a ${mode} --move would leave ${stray.length} goal(s) held by ${ops.join(', ')} off the move (${stray.slice(0, 5).map((g) => g.id).join(', ')}${stray.length > 5 ? ', …' : ''}), and a move holds Upkeep only with the rest of the fleet: ${oneOp && im && im !== mode ? `run fleet ${im} --move (it ${inForce.move ? 'extends' : 'makes'} ${inForce.fleet} the move), or ` : ''}${resumeFirst}`);
+    die(`a ${mode} --move would leave ${stray.length} goal(s) held by ${ops.join(', ')} off the move (${stray.slice(0, 5).map((g) => g.id).join(', ')}${stray.length > 5 ? ', …' : ''}), and a move holds Upkeep only with the rest of the fleet: ${oneOp && !chainPast && im && im !== mode ? `run fleet ${im} --move (it ${inForce.move ? 'extends' : 'makes'} ${inForce.fleet} the move), or ` : ''}${resumeFirst}`);
   }
   // What the command writes, planned before anything is: the goals it tightens, then (a --move) the rest
   // of the fleet joining the move, or (nothing to tighten) the held fleet marked a move
