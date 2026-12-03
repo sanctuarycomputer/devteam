@@ -276,7 +276,8 @@ test('A10: plain ask and thread ask apply the same rules: a declined change and 
     assert.match(threadAsk(T, supT, { recurring: { 'tidy-two': chore() } }, ['--turn', supU]).text, /the supervisor started|started by the supervisor/);
     // --turn with nothing declined stays refused (kit-162 final-12b F1)
     const plainT = ownerThread(T, 'A new job please');
-    refused(threadAsk(T, plainT.t, { recurring: { fresh: chore({ title: 'Fresh' }) } }, ['--turn', plainT.u]), /--turn/);
+    // an entry of its own: tidy-two's declined chore() with a new title would be the same job (C28)
+    refused(threadAsk(T, plainT.t, { recurring: { fresh: chore({ title: 'Fresh', every: '2w' }) } }, ['--turn', plainT.u]), /--turn/);
   } finally { T.done(); }
 });
 

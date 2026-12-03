@@ -11420,7 +11420,9 @@ function askLine({ thread, about, reask } = {}) {
     // only once they reopen it, or in a thread they started after the decline (thread ask … --turn)
     const declines = recurringDeclines();
     const blocks = recurringBlocks(change, onMain, declines);
-    if (blocks.length) die(blocks.map((b) => recurringDeclinedText(b.name, b.decline)).join('\n'));
+    if (blocks.length && reask === undefined) die(blocks.map((b) => recurringDeclinedText(b.name, b.decline)).join('\n'));
+    if (reask !== undefined && !blocks.length) die('thread ask --turn: a recurring-edit question is never asked about an earlier turn: only the owner\'s Yes after the question, to the exact change it shows, approves it; ask it in the thread without --turn (final-12b F1). --turn only cites the owner\'s turn when asking a declined job again, and nothing here is declined');
+    if (reask !== undefined) recurringReask(thread, reask, blocks);
     // one pending question per job
     for (const p of R.pending()) {
       const n = Object.keys(change).find((x) => Object.hasOwn(p.change, x));
@@ -11580,6 +11582,8 @@ function askLine({ thread, about, reask } = {}) {
   }
   const open = questions().filter((x) => x.status === 'open');
   let evidence = asList(flags.evidence);
+  // the owner's turn a declined job was asked again on (kit-165): evidence, never about_turn, so it answers nothing
+  if (reask !== undefined && cls === 'recurring-edit') evidence = [...new Set([...evidence, reask])];
   let recommendation = flagStr('recommendation') ?? '';
   if (kind === 'trust') {
     if (open.some((x) => x.kind === 'trust' && x.class === cls)) die(`a trust question for ${cls} is already open`);
@@ -13185,10 +13189,15 @@ function cmdThread() {
     // --owner-said with it lifts a held remediation with a whole clause of that turn, said after the no.
     let about = null;
     let lead = '';
-    if (flags.turn !== undefined) {
+    // kit-165: a recurring-edit question cites the owner's turn only to ask a declined job again in a
+    // thread they started after the decline; askLine runs that exception's checks (reask, never about)
+    const reask = flags.turn !== undefined && flagStr('class') === 'recurring-edit' ? flagStr('turn') : undefined;
+    if (reask !== undefined) {
+      if (!TURN_ID.test(reask ?? '')) die("thread ask --turn <u-id>: the owner's turn the question is about");
+      for (const k of ['seen-turn', 'at', 'owner-said']) if (flags[k] !== undefined) die(`thread ask --${k}: a recurring-edit question cites the owner's turn with --turn alone`);
+    } else if (flags.turn !== undefined) {
       const uid = flagStr('turn');
       if (!TURN_ID.test(uid ?? '')) die("thread ask --turn <u-id>: the owner's turn the question is about");
-      if (flagStr('class') === 'recurring-edit') die('thread ask --turn: a recurring-edit question is never asked about an earlier turn: only the owner\'s Yes after the question, to the exact change it shows, approves it; ask it in the thread without --turn (final-12b F1)');
       const u = logGet(uid);
       if (u?.type !== 'turn') die(`--turn ${uid}: no such turn`);
       if (u.created_by !== 'owner') die(`--turn ${uid}: that turn is the ${u.created_by}'s; a question is about the owner's words`);
@@ -13212,7 +13221,7 @@ function cmdThread() {
     if (encodedBytes(capBytes(`${lead}${flagStr('question') ?? ''}`, TURN_MAX)) > TURN_ENCODED_MAX) die('this question has too many quotation marks, backslashes or control characters to keep in one log line; ask it with fewer');
     // whether the question was asked for, once its own words are known to fit (kit-108)
     askedFor(t, 'supervisor', readLog().objects, { off, goal: flagStr('goal'), asks: true });
-    const q = askLine({ thread: t.id, about });
+    const q = askLine({ thread: t.id, about, reask });
     // the question's turn answers every owed owner turn before it, as a reply does (final-1b F1): named
     // on stderr before it is written, so the supervisor sees each one, the responder's included
     for (const o of owedTurns(t.id).filter((o) => answersTurn(o, 'supervisor'))) process.stderr.write(`answering ${o.id}: "${turnGist(o.text)}"\n`);
@@ -36957,6 +36966,24 @@ function cmdRecurringReopen(name) {
   const now = nowIso();
   appendLog({ type: 'observation', kind: 'recurring-reopen', subject: `recurring:${name}`, source: 'owner', detail: `reopened ${name}${reason ? `: ${reason}` : ''}`, source_key: `recurring-reopen:${name}:${now}` }, by);
   out(`reopened ${name}: the supervisor may ask about it again`);
+}
+// The thread exception (ruling a-20261122-223316699): a declined change is asked again in thread tid,
+// citing the owner's turn uid, only when, against the newest blocking decline at D, the thread is the
+// owner's and started after D, and uid is the owner's turn in it, written after D. Dies with the first
+// part that fails. The turn lifts the decline only: askLine puts it in evidence, and only the owner's
+// fresh Yes after the question approves it.
+function recurringReask(tid, uid, blocks) {
+  const d = blocks.map((b) => b.decline).sort((a, b) => a.at.localeCompare(b.at)).pop();
+  const when = `${d.qid} (${d.at.slice(0, 10)})`;
+  const t = tid ? logGet(tid) : null;
+  if (t?.type !== 'thread') die(`--turn cites the owner's turn in a thread: ask it with thread ask <t-id> … --turn <u-id>`);
+  if (t.created_by !== 'owner') die(`${tid}: the ${typeof t.created_by === 'string' ? t.created_by : 'unknown'} started this thread; a declined job is asked again only in a thread the owner started`);
+  if (!(String(t.created_at ?? '') > d.at)) die(`${tid} was started before the owner declined ${when}; a declined job is asked again only in a thread they start after that`);
+  const u = logGet(uid);
+  if (u?.type !== 'turn') die(`--turn ${uid}: no such turn`);
+  if (u.created_by !== 'owner') die(`${uid} is the ${typeof u.created_by === 'string' ? u.created_by : 'unknown'}'s turn, not the owner's`);
+  if (u.thread !== tid) die(`${uid} is in ${u.thread}, not ${tid}`);
+  if (!(String(u.created_at ?? '') > d.at)) die(`${uid} was written before the owner declined ${when}`);
 }
 // recurringPropose end
 
