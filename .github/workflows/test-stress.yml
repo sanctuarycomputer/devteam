@@ -233,16 +233,18 @@ jobs:
       matrix:
         include:
           - { part: chain, key: chain }
-          - { part: rest 1/6, key: rest-1, gitleaks: true }
-          - { part: rest 2/6, key: rest-2, gitleaks: true }
-          - { part: rest 3/6, key: rest-3, gitleaks: true }
-          - { part: rest 4/6, key: rest-4, gitleaks: true }
-          - { part: rest 5/6, key: rest-5, gitleaks: true }
-          - { part: rest 6/6, key: rest-6, gitleaks: true }
-          - { part: chrome 1/4, key: chrome-1 }
-          - { part: chrome 2/4, key: chrome-2 }
-          - { part: chrome 3/4, key: chrome-3 }
-          - { part: chrome 4/4, key: chrome-4 }
+          - { part: rest 1/7, key: rest-1, gitleaks: true }
+          - { part: rest 2/7, key: rest-2, gitleaks: true }
+          - { part: rest 3/7, key: rest-3, gitleaks: true }
+          - { part: rest 4/7, key: rest-4, gitleaks: true }
+          - { part: rest 5/7, key: rest-5, gitleaks: true }
+          - { part: rest 6/7, key: rest-6, gitleaks: true }
+          - { part: rest 7/7, key: rest-7, gitleaks: true }
+          - { part: chrome 1/5, key: chrome-1 }
+          - { part: chrome 2/5, key: chrome-2 }
+          - { part: chrome 3/5, key: chrome-3 }
+          - { part: chrome 4/5, key: chrome-4 }
+          - { part: chrome 5/5, key: chrome-5 }
     env:
       SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       PART: ${{ matrix.part }}
