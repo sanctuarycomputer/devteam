@@ -38,7 +38,10 @@ test('every --move that succeeds is a real move holding Upkeep; one that cannot 
     // the log as it stands now, put back before each case
     const base = new Map(fs.readdirSync(F.logDir).map((f) => [f, fs.readFileSync(path.join(F.logDir, f))]));
     const reset = () => { for (const f of fs.readdirSync(F.logDir)) if (!base.has(f)) fs.rmSync(path.join(F.logDir, f)); for (const [f, b] of base) fs.writeFileSync(path.join(F.logDir, f), b); };
-    let refused = 0, moved = 0;
+    let refused = 0, moved = 0, aged = 0;
+    // time passing (review 20/21): the whole log moved back past the 6-hour bound, between the ops in
+    // force and the --move, in a third of the cases
+    const advance = (h) => { for (const f of fs.readdirSync(F.logDir).filter((x) => x.endsWith('.jsonl'))) { const p = path.join(F.logDir, f); fs.writeFileSync(p, fs.readFileSync(p, 'utf8').split('\n').map((l) => { if (!l.trim()) return l; const o = JSON.parse(l); if (o.at) o.at = new Date(Date.parse(o.at) - h * 3600000).toISOString(); return JSON.stringify(o); }).join('\n')); } };
     // the op(s) in force: none, a pause, a move, or a pause issued again after a goal ran (review 17 F1:
     // the goals go on the new op, Upkeep's marker stays on the first)
     const priors = ['none', 'park', 'drain', 'park --move', 'drain --move', 'park/run/park', 'drain/run/drain', 'park/run/drain', 'drain/run/park'];
@@ -50,7 +53,8 @@ test('every --move that succeeds is a real move holding Upkeep; one that cannot 
             reset();
             // the supervisor's or the owner's, mixed over the cases
             const owner = (n++ >> 1) % 2 === 1;
-            const tag = `${prior} / ran ${ran} / self ${self} / ${mode} --move by ${owner ? 'owner' : 'supervisor'}`;
+            const old6 = n % 3 === 2;
+            const tag = `${prior} / ran ${ran} / self ${self}${old6 ? ' / 6.5h later' : ''} / ${mode} --move by ${owner ? 'owner' : 'supervisor'}`;
             if (prior.includes('/')) {
               const [a, , c] = prior.split('/');
               ok(old, ['fleet', a], SUP);
@@ -58,6 +62,7 @@ test('every --move that succeeds is a real move holding Upkeep; one that cannot 
               const again = run(old, ['fleet', c], SUP);
               assert.equal(again.status, 0, `${tag}: ${again.err}`);
             } else if (prior !== 'none') ok(old, ['fleet', ...prior.split(' ')], SUP);
+            if (old6) { advance(6.5); aged++; }
             if (ran) F.owner(['goal', 'hold', G, 'run']);
             if (self !== 'none') F.owner(['goal', 'hold', C, self, '--reason', 'by hand']);
             const before = F.lines().length;
