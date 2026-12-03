@@ -7,7 +7,7 @@
 // moved into a component's own <name>.css (MOVED), and the string forms (STRING_FORMS, ruling
 // d-20261203-032557515). kit-1043 (the hub's sweep) adds menu-pop, the hub's sites of the components
 // (HUB_SWEEP, and per site the base's text that built it, HUB_GONE), and the hub's moved rules (HUB_MOVED).
-// Always (main's CI too, nothing built): the components are the 42, each specimens file's titles are its
+// Always (main's CI too, nothing built): the components are the 41, each specimens file's titles are its
 // EXPECT keys (U1); every entry is its helper's output or matches its template (U2); each component keeps the
 // conventions: typed props, imports from react, a sibling or its own ./<name>.css only, no data, no API, no
 // effect (U3); every class-like word it holds is styled by kit-988's shell CSS, by a component's own CSS, or by
@@ -46,7 +46,7 @@ const INDEX = path.join(ROOT, 'docs', 'devteam', 'dashboard', 'index.html');
 const HUB = path.join(ROOT, 'docs', 'devteam', 'dashboard', 'hub.html');
 const read = (f) => fs.readFileSync(f, 'utf8');
 
-export const NAMES = ['badge', 'banner', 'button', 'card', 'card-head', 'card-menu', 'context', 'dot', 'empty', 'fleet-switch', 'gate-dot', 'heartbeat', 'hold-bar', 'loading', 'peek-section', 'pill', 'props-table', 'row-inline', 'row-line', 'rows', 'section', 'segmented', 'select', 'stat', 'table', 'tab-bar', 'text-area', 'text-field', 'timeline', 'title-link', 'attachment-pill', 'compound-box', 'down-banner', 'drawer-head', 'drop-box', 'file-chip', 'legend', 'meter', 'no-shell', 'phase-strip', 'stepper', 'menu-pop'].sort();
+export const NAMES = ['badge', 'banner', 'button', 'card', 'card-head', 'card-menu', 'context', 'dot', 'empty', 'fleet-switch', 'gate-dot', 'heartbeat', 'hold-bar', 'loading', 'peek-section', 'pill', 'props-table', 'row-inline', 'row-line', 'rows', 'section', 'segmented', 'select', 'stat', 'table', 'tab-bar', 'text-area', 'timeline', 'title-link', 'attachment-pill', 'compound-box', 'down-banner', 'drawer-head', 'drop-box', 'file-chip', 'legend', 'meter', 'no-shell', 'phase-strip', 'stepper', 'menu-pop'].sort();
 
 // [component, specimen title, { html, helper?, args?, from?, prefix?, show?, fill? }]
 // A template entry: `from` is the template, a substring of index.html. The html must match it whole, with each
@@ -124,8 +124,6 @@ const ROWS = [
   ['text-area', 'With a draft', { html: '<textarea data-q="q-1" rows="1" placeholder="Add a note (optional)">Ship it on Friday, after the release.</textarea>', from: '<textarea data-q="${esc(q.id)}" rows="1" placeholder="Add a note (optional)">${esc(drafts[q.id] || \'\')}</textarea>' }],
   ['text-area', 'Rows and a limit', { html: '<textarea data-know-note="k-1" rows="1" maxlength="600" placeholder="Add a note to refine it (optional): it goes with the lesson into every prompt"></textarea>', from: '<textarea data-know-note="${esc(k.id)}" rows="1" maxlength="600" placeholder="Add a note to refine it (optional): it goes with the lesson into every prompt">', prefix: true }],
   ['text-area', 'With an id', { html: '<textarea id="tl-c-text" rows="1" placeholder="Message"></textarea>', from: '<textarea id="tl-c-text" rows="1" placeholder="Message"></textarea>' }],
-  ['text-field', 'Default', { html: '<input type="text" data-overrule="q-1" placeholder="Your answer instead">', from: '<input type="text" data-overrule="${esc(q.id)}" placeholder="Your answer instead">', todo: 'index.html holds no one-line text field since kit-711; retired in kit-1106' }],
-  ['text-field', 'With an id and a limit', { html: '<input type="text" id="tl-outcome" maxlength="300" placeholder="How it ended, in a line (optional)">', from: '<input type="text" id="tl-outcome" maxlength="300" placeholder="How it ended, in a line (optional)">', todo: 'index.html holds no one-line text field since kit-711; retired in kit-1106' }],
   ['timeline', 'Default', { html: '<ol class="tl"><li class="q"><time>Nov 26</time>Asked which release to cut</li><li class="act"><time>Nov 27</time>Released v0.107.0</li></ol>', from: '<ol class="tl">${items.map(([l, [c, h]]) => `<li class="${c}"><time>${when(l.at)}</time>${h}</li>`).join(\'\')}</ol>' }],
   ['timeline', 'Commits', { html: '<ol class="tl"><li><time>Nov 27</time>Merge kit-1040 <span class="muted">· reviewer · <code>a1f984fc0fc5</code></span></li></ol>', from: '<ol class="tl">${cs.map((c) => `<li><time>${esc(when(c.at))}</time>${esc(c.subject)} <span class="muted">· ${esc(c.author)} · <code>${esc(c.sha.slice(0, 12))}</code></span></li>`).join(\'\')}</ol>' }],
   ['title-link', 'Default', { html: '<a class="title-link" href="#goal/upkeep">Upkeep</a>', from: '<a class="title-link" href="#goal/upkeep">Upkeep</a>' }],
