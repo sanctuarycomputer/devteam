@@ -166,6 +166,30 @@ test('ack budget: the supervisor\'s fourth ack is refused, the owner\'s passes, 
     sup(['ack', 'move-stalled', one, '--reason', 'a new run']);
     assert.ok(!open(one), 'set aside');
   });
+  await t.test('the owner\'s Yes from the Inbox to a move finding holds as its clock ticks', () => {
+    back(two);
+    const q = sup(['ask', '--acks', `move-stalled ${two}`, '--question', 'Leave the second build as it is for now?', '--recommendation', 'Yes', '--stake', '1', '--urgency', '1']).split('\n').pop().trim();
+    const asked = json(ok(old, ['questions', '--id', q, '--json']))[0].acks.detail;
+    assert.match(ok(old, ['answer', q, '--choice', 'Yes']), /set aside for 30 day\(s\)/);
+    sleep(61000);
+    const m = json(ok(old, ['metrics', '--json']));
+    const a = m.acknowledged.find((x) => x.kind === 'move-stalled' && x.subject === two);
+    assert.ok(a && !m.findings.some((x) => x.kind === 'move-stalled' && x.subject === two), 'still set aside a minute on');
+    assert.notEqual(a.detail, asked, `its clock ticked: "${asked}" then "${a.detail}"`);
+    assert.equal(a.ack.question, q);
+  });
+  await t.test('a held move (medium inside its date) spent by the budget is asked at medium, not the budget\'s high', () => {
+    sup(['ticket', 'hold', 'ch-02-two', '--reason', 'waits on the vendor', '--for', 'external:the-vendor', '--until', new Date(Date.now() + 7 * DAY).toISOString().slice(0, 10)]);
+    const held = () => json(ok(old, ['metrics', '--json'])).findings.find((x) => x.kind === 'move-stalled' && x.subject.startsWith('ticket:ch-02-two held'));
+    const wait = () => { const end = Date.now() + 60000; let x; while (!(x = held())) { assert.ok(Date.now() < end, 'the held move is stalled within a minute'); sleep(1000); } return x; };
+    let x = wait();
+    assert.equal(x.severity, 'medium', 'a hold inside its date is medium');
+    for (let i = 0; i < 3; i++) { sup(['ack', 'move-stalled', x.subject, '--reason', `waiting, ${i + 1}`]); x = wait(); }
+    assert.equal(x.ack_spent, true);
+    assert.equal(x.severity, 'high', 'the budget raised it');
+    const q = sup(['ask', '--acks', `move-stalled ${x.subject}`, '--question', 'Leave the second ticket held for the vendor?', '--recommendation', 'Yes', '--stake', '1', '--urgency', '1']).split('\n').pop().trim();
+    assert.equal(json(ok(old, ['questions', '--id', q, '--json']))[0].acks.severity, 'medium', 'its severity as raised, before the budget');
+  });
 });
 
 test('ack budget: 0 makes every set-aside the owner\'s and raises nothing nobody acked', async (t) => {
@@ -173,7 +197,7 @@ test('ack budget: 0 makes every set-aside the owner\'s and raises nothing nobody
   fixtures.push(F);
   const { old, ok, g, run } = F;
   const sf = path.join(old, 'docs/devteam/project/settings.md');
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"forge": "git"', '"forge": "git", "ack_budget": 0'));
+  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"forge": "git"', '"forge": "git", "ack_budget": 0, "finding_ack_hours": 0.003'));
   g(['add', '-A'], old); g(['commit', '-qm', 'settings'], old); g(['push', '-q', 'origin', 'main'], old);
   // a running goal with a ticket nobody starts: its own findings, none of them acked
   const sup = (args) => ok(old, args, SUP);
@@ -201,16 +225,41 @@ test('ack budget: 0 makes every set-aside the owner\'s and raises nothing nobody
     ok(old, ['ack', target.kind, String(target.subject), '--reason', 'the owner\'s', '--owner']);
     assert.ok(all().acknowledged.some((x) => x.kind === target.kind && x.subject === target.subject), 'set aside');
   });
+  await t.test('asked once the budget raised it to high, the question records its own severity, and a real rise still ends the Yes', () => {
+    // back once the owner's ack lapses (about eleven seconds), spent: high only by the budget
+    const live = () => all().findings.find((x) => x.kind === target.kind && x.subject === target.subject);
+    const end = Date.now() + 60000;
+    while (!live()) { assert.ok(Date.now() < end, 'back within a minute'); sleep(1000); }
+    const spent = live();
+    assert.equal(spent.ack_spent, true);
+    assert.equal(spent.severity, 'high');
+    const q = sup(['ask', '--acks', `${target.kind} ${target.subject}`, '--question', 'Leave this one as it is for now?', '--recommendation', 'Yes', '--stake', '1', '--urgency', '1']).split('\n').pop().trim();
+    const v = json(ok(old, ['questions', '--id', q, '--json']))[0];
+    assert.equal(v.acks.severity, target.severity, `its severity as raised (${target.severity}), not the budget's high`);
+    assert.match(v.context, /shown high now only because it has been set aside often/);
+    ok(old, ['answer', q, '--choice', 'Yes']);
+    // the budget counts the owner's own ack too (high still), and the Yes holds
+    assert.ok(!live() && all().acknowledged.some((x) => x.kind === target.kind && x.subject === target.subject), 'set aside, though the budget shows it high');
+    // a real rise (to high, as raised) ends what it recorded
+    const { rulingHolds, ackFacts } = loadRuling(null);
+    const ruling = { facts: ackFacts(v.acks.detail, target.kind), severity: v.acks.severity };
+    const rose = { kind: target.kind, detail: v.acks.detail, severity: 'high' };
+    Object.defineProperty(rose, 'base', { value: { severity: 'high' }, enumerable: false });
+    assert.ok(!rulingHolds(ruling, rose), 'a rise from its own severity to high ends it');
+  });
 });
 
 // The owner's ruling from the Inbox (ask --acks): ackFacts, ownerSaysYes and ownerRuling, alone,
 // over a question view given.
-function loadRuling(view) {
+// others: later or earlier --acks questions, each { id, acks, created_at, view: { status } }
+function loadRuling(view, others = []) {
+  const asked = { type: 'question', id: view?.id, acks: view?.acks, created_at: at(3 * H) };
   const ctx = vm.createContext({
     DAY: 864e5, isObj: (x) => !!x && typeof x === 'object' && !Array.isArray(x), writerClass: (by) => by,
-    logGet: (id) => (id === view?.id ? { type: 'question', id } : null), questionView: () => view,
+    logGet: (id) => (id === view?.id ? asked : null), questionView: (q) => (q.id === view?.id ? view : q.view),
+    logObjects: (type) => (type === 'question' ? [asked, ...others] : []),
   });
-  return vm.runInContext(`${constText('OWNER_ACK_DAYS', ';\n')}${constText('OWNER_ACK_DAYS_MAX', ';\n')}${constText('sameAnswer', '};\n')}${constText('ackFacts', ';\n')}${constText('SEV_RANK', ';\n')}${constText('rulingHolds', '\n};\n')}${constText('ownerSaysYes', '\n};\n')}${fnText('ownerRuling')}\n;({ ackFacts, rulingHolds, ownerSaysYes, ownerRuling })`, ctx);
+  return vm.runInContext(`${constText('OWNER_ACK_DAYS', ';\n')}${constText('OWNER_ACK_DAYS_MAX', ';\n')}${constText('sameAnswer', '};\n')}${constText('MEASURED_DURATION', ';\n')}${constText('ackFacts', ';\n')}${constText('SEV_RANK', ';\n')}${constText('rulingHolds', '\n};\n')}${constText('ownerSaysYes', '\n};\n')}${fnText('ownerRuling')}\n;({ ackFacts, rulingHolds, ownerSaysYes, ownerRuling })`, ctx);
 }
 const ACKS = { kind: 'production-key-in-worktrees', subject: 'config/master.key', detail: 'copies the key into 3 worktrees', severity: 'medium', sev: 2, days: 7 };
 const yesView = (over = {}) => ({ id: 'q-1', status: 'answered', answered_by: 'owner', answered_at: at(2 * H), rewritten: false, in_words: false, choice: 'Yes', answer: 'Yes', acks: ACKS, ...over });
@@ -249,6 +298,14 @@ test('owner ack from the Inbox: a ruling lasts its days, from the owner\'s line,
   assert.equal(r(yesView(), ownerAck({ subject: 'production-key-in-worktrees other.key' })), null, 'another finding than the question asked about');
   assert.equal(r(yesView(), ownerAck({ refs: ['q-2'] })), null, 'no such question');
   assert.equal(r(yesView({ answered_at: at(H) }), ownerAck()), null, 'written before the owner answered');
+  // only the owner's latest word counts (doorPickUndone's rule): a later question on the same finding undoes it
+  const later = (status, over = {}) => ({ type: 'question', id: 'q-2', acks: { ...ACKS, detail: 'copies the key into 9 worktrees' }, created_at: at(H), view: { status }, ...over });
+  const r2 = (others) => loadRuling(yesView(), others).ownerRuling(ownerAck(), now);
+  assert.equal(r2([later('answered')]), null, 'a later No (to a worse reading) undoes it');
+  assert.equal(r2([later('open')]), null, 'a later question still open');
+  assert.ok(r2([later('withdrawn')]), 'a later question withdrawn leaves it');
+  assert.ok(r2([later('answered', { created_at: at(4 * H) })]), 'an earlier question leaves it');
+  assert.ok(r2([later('answered', { acks: { ...ACKS, subject: 'other.key' } })]), 'another finding\'s question leaves it');
 });
 
 test('owner ack from the Inbox: a ruling holds while the detail reads the same, but for an age, and the severity has not risen (ackFacts, rulingHolds)', () => {
@@ -257,10 +314,13 @@ test('owner ack from the Inbox: a ruling holds while the detail reads the same, 
   const x = (detail, severity, sev, base) => { const f = { detail, severity, ...(sev !== undefined ? { sev } : {}) }; if (base) Object.defineProperty(f, 'base', { value: base, enumerable: false }); return f; };
   assert.equal(ackFacts('answered 5h ago'), ackFacts('answered 30h ago'), 'an age');
   assert.equal(ackFacts('seen 1 day(s)  ago'), ackFacts('seen 12 days ago'), 'an age in days, and spacing');
+  assert.notEqual(ackFacts('median 2.0 min over 10 runs', 'slow-gate'), ackFacts('median 9.5 min over 10 runs', 'slow-gate'), 'a measured duration is a fact');
+  assert.notEqual(ackFacts('up 99.5% of 5 runs'), ackFacts('up 12% of 5 runs'), 'a percentage is no clock');
   assert.ok(rulingHolds(asked('answered 5h ago', 'medium'), x('answered 30h ago', 'medium')), 'an age ticking over keeps it');
   assert.ok(rulingHolds(asked('the same', 'high'), x('the same', 'medium')), 'a lower severity keeps it');
   // a cert counting down: its days left are a fact, and it turns high at 3 days or less
-  assert.ok(!rulingHolds(asked('the certificate for a.example expires in 20 day(s)', 'medium'), x('the certificate for a.example expires in 14 day(s)', 'medium')), 'a cert: fewer days left');
+  // a cert counting down: its days left tick, and its own threshold (3 days) shows as high
+  assert.ok(rulingHolds(asked('the certificate for a.example expires in 20 day(s)', 'medium'), x('the certificate for a.example expires in 14 day(s)', 'medium')), 'a cert: fewer days left, under its threshold');
   assert.ok(!rulingHolds(asked('the certificate for a.example expires in 20 day(s)', 'medium'), x('the certificate for a.example expires in 1 day(s)', 'high')), 'a cert: crossing into high');
   // a sensor's severity, in its words and its sev
   assert.ok(!rulingHolds(asked('severity 3 from the error sensor', 'medium', 3), x('severity 5 from the error sensor', 'medium', 5)), 'a sensor escalating 3 to 5');
@@ -273,6 +333,67 @@ test('owner ack from the Inbox: a ruling holds while the detail reads the same, 
   // the ack budget raising a spent finding (counting the owner's own ack) is no rise: the severity as raised counts
   assert.ok(rulingHolds(asked('the same', 'medium', 2), x('the same', 'high', 3, { severity: 'medium', sev: 2 })), 'the budget\'s raise');
   assert.ok(!rulingHolds(null, x('the same', 'low')), 'no ruling');
+});
+
+// Every finding whose detail carries a clock, as its template writes it (asked, then later), and the
+// severity it keeps: the owner's Yes holds as the clock ticks. The scan below reads the templates.
+const CLOCKS = {
+  blocked: ['waiting 1.2h, and no open question', 'waiting 30.5h, and no open question'],
+  'blocked-on-owner': ['1.0h on the owner', '49.0h on the owner'],
+  'blocked-without-question': ['45 min with no open question', '600 min with no open question'],
+  'held-long': ['parked for 15 days (waiting on the vendor)', 'parked for 40 days (waiting on the vendor)'],
+  'link-prs-unread': ['2 PRs unread for 3 h', '2 PRs unread for 70 h'],
+  'owner-unread': ['unread over 10 minutes, the oldest u-1', 'unread over 10 minutes, the oldest u-1'],
+  'park-unsettled': ['parked 3 min ago (cause x)', 'parked 400 min ago (cause x)'],
+  'recurring-stale': ['no run in 2 day(s) of grace', 'no run in 2 day(s) of grace'],
+  'recurring-stuck': ['stuck past 1 day(s)', 'stuck past 1 day(s)'],
+  'release-due': ['waiting 2 h', 'waiting 26 h'],
+  'responder-overdue': ['the owner wrote 4 min ago and has no reply', 'the owner wrote 95 min ago and has no reply'],
+  'review-unlanded': ['answered 2h ago; the owner\'s result is not on main', 'answered 50h ago; the owner\'s result is not on main'],
+  'sensor-failing': ['backing off 5 min', 'backing off 5 min'],
+  'session-overdue': ['overdue 12 min with nothing', 'overdue 300 min with nothing'],
+  'stale-planner': ['silent for 31 min', 'silent for 400 min'],
+  'stale-worker': ['silent for 20 min (phase build)', 'silent for 95 min (phase build)'],
+  'thread-undelivered': ['written 3 min ago and no pane took it', 'written 61 min ago and no pane took it'],
+  'thread-waiting': ['the owner wrote 5 min ago and has no reply', 'the owner wrote 70 min ago and has no reply'],
+  'unanswered-message': ['m-1 is 12 min old', 'm-1 is 600 min old'],
+  'waiting-on-supervisor': ['waiting 0.5h', 'waiting 12.0h'],
+  'worktree-orphaned': ['untouched for 30h', 'untouched for 300h'],
+  'fleet-idle': ['no worker or planner has run for 1.1h (last sign of life 2026-12-02T10:00:00Z)', 'no worker or planner has run for 1.9h (last sign of life 2026-12-02T10:00:00Z)'],
+  'cert-expiring': ['the certificate for a.example expires in 20 day(s)', 'the certificate for a.example expires in 9 day(s)'],
+  'review-churn': ['4 final review passes in the last 14 days', '4 final review passes in the last 14 days'],
+  'responder-down': ['the responder isn\'t running (for 3 min): no window; the owner\'s turns go to the supervisor meanwhile', 'the responder isn\'t running (for 9 min): no window; the owner\'s turns go to the supervisor meanwhile'],
+  'suspended-not-woken': ['suspended, with a line held for it 6 min, and not resumed: not woken yet', 'suspended, with a line held for it 14 min, and not resumed: not woken yet'],
+  'setup-slot-wait': ['2 gone sessions have waited 4 min for a machine-wide setup slot', '2 gone sessions have waited 25 min for a machine-wide setup slot'],
+  // moveFindings' ageOf: min, then h, then d
+  'move-stalled': ['Build: it builds (held by the worker, 0 min)', 'Build: it builds (held by the worker, 3 d)'],
+  'move-owed': ['Answer: answer m-1 (held by the supervisor, 119 min)', 'Answer: answer m-1 (held by the supervisor, 2 h)'],
+  'no-next-move': ['Odd: no row (no row knows this state, 5 min)', 'Odd: no row (no row knows this state, 47 h)'],
+};
+// the ones whose duration is a measurement: a change in it ends the ruling
+const MEASURED = { 'slow-gate': ['median 2.0 min over 10 runs', 'median 4.5 min over 10 runs'], 'slow-test': ['a.test: median 30s', 'a.test: median 95s'] };
+
+test('owner ack from the Inbox: every finding\'s clock is masked, so the owner\'s Yes holds as it ticks; a measured duration is a fact', async (t) => {
+  const { ackFacts, rulingHolds } = loadRuling(null);
+  for (const [kind, [d0, d1]] of Object.entries(CLOCKS)) {
+    await t.test(kind, () => assert.ok(rulingHolds({ facts: ackFacts(d0, kind), severity: 'medium' }, { kind, detail: d1, severity: 'medium' }), `${kind}: "${d0}" then "${d1}"`));
+  }
+  for (const [kind, [d0, d1]] of Object.entries(MEASURED)) {
+    await t.test(`${kind} (measured)`, () => assert.ok(!rulingHolds({ facts: ackFacts(d0, kind), severity: 'medium' }, { kind, detail: d1, severity: 'medium' }), kind));
+  }
+  await t.test('every finding template with a clock is in one table or the other', () => {
+    // add(<severity>, '<kind>', … `…${…}<time unit>…` …) on one line, as collectMetrics writes them
+    const unit = String.raw`\}\s?(?:s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?|w|weeks?|months?)(?:\(s\))?(?![\w%])`;
+    const found = new Set();
+    for (const line of SRC.split('\n')) {
+      const m = /\badd\([^,]+, '([a-z][a-z-]+)'/.exec(line);
+      if (m && new RegExp(unit).test(line.slice(m.index))) found.add(m[1]);
+    }
+    assert.ok(found.size >= 15, `the scan finds the templates: ${[...found]}`);
+    const missing = [...found].filter((k) => !CLOCKS[k] && !MEASURED[k]);
+    assert.deepEqual(missing, [], 'a finding writes a clock: add it to CLOCKS (masked) or MEASURED (a fact), with its template\'s words');
+    assert.ok(SRC.includes("return min < 120 ? `${min} min` : min < 2880 ? `${Math.floor(min / 60)} h` : `${Math.floor(min / 1440)} d`;"), 'moveFindings\' ageOf writes min, h and d, as CLOCKS has them');
+  });
 });
 
 test('owner ack from the Inbox: ask --acks, and the owner\'s Yes sets the finding aside for its days', async (t) => {
