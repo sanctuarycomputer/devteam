@@ -14,6 +14,7 @@ import { threadsCoreState } from '../threads-core/state';
 import { viewerState } from '../viewer/state';
 import { inboxGo, inboxPaneHtml, panelFilter, panelTab, termBarHtml, thBack, thCurrent, thGo, thSync, tlClose, tlHide, tlHitAt, tlPinMode, tlReplaceSoon, tlShow, tlStart } from './panel';
 import { bootFeed } from './feed';
+import { bootQuestion } from './question';
 import { threadsPanelState } from './state';
 // `Loose` is `any`: index.html's values have no declared types.
 type Loose = any;
@@ -134,4 +135,6 @@ export function bootThreadsPanel() {
   addEventListener('scroll', () => { thSync(); if (threadState.TH.th === 'questions') tlReplaceSoon(); }, { passive: true });
   // the Inbox feed's listeners (kit-713's qt-feed region, after qt-tabs in index.html)
   bootFeed();
+  // kit-1128: a question's view's listeners (kit-715's qt-question region, after qt-feed and qt-bar in index.html)
+  bootQuestion();
 }

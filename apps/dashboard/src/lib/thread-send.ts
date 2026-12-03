@@ -2,12 +2,14 @@
 // slice `function tlSend(` from the one lib-dist/lib/ module that holds it (ruling m-20261128-085239616-supervisor).
 // It imports nothing: each name it reads from another module is a binding views/thread/wire.ts sets once
 // (wireThreadSend).
+// kit-1128: kit-715's adopt (36c3fc12, index.html:11658-11660): a draft in a question's view becomes its thread in the
+// URL beside the view's i; qvRef (threads-panel's views/threads-panel/question.ts) is a binding wireThreadSend sets.
 // `Loose` is `any`: index.html's values have no declared types.
 type Loose = any;
 
 // the bindings wireThreadSend sets: each starts as nothing, so a call before the wiring fails as a stub's does
-let filesWords: Loose = undefined, lsDel: Loose = undefined, moveAttach: Loose = undefined, press: Loose = undefined, putAttach: Loose = undefined, sendable: Loose = undefined, tBytes: Loose = undefined, tHad: Loose = undefined, tLine: Loose = undefined, tPendId: Loose = undefined, tPendingTurn: Loose = undefined, takeAttach: Loose = undefined, threadState: Loose = {}, threadsCoreState: Loose = {}, threadsPanelState: Loose = {}, tlBytes: Loose = undefined, tlDraftKey: Loose = undefined, tlDraftSet: Loose = undefined, tlDraw: Loose = undefined, tlEl: Loose = undefined, tlRefresh: Loose = undefined, tlRelay: Loose = undefined, tsFrame: Loose = undefined, viewerState: Loose = {};
-const WIRED = new Set(['filesWords', 'lsDel', 'moveAttach', 'press', 'putAttach', 'sendable', 'tBytes', 'tHad', 'tLine', 'tPendId', 'tPendingTurn', 'takeAttach', 'threadState', 'threadsCoreState', 'threadsPanelState', 'tlBytes', 'tlDraftKey', 'tlDraftSet', 'tlDraw', 'tlEl', 'tlRefresh', 'tlRelay', 'tsFrame', 'viewerState']);
+let filesWords: Loose = undefined, lsDel: Loose = undefined, moveAttach: Loose = undefined, press: Loose = undefined, putAttach: Loose = undefined, sendable: Loose = undefined, tBytes: Loose = undefined, tHad: Loose = undefined, tLine: Loose = undefined, tPendId: Loose = undefined, tPendingTurn: Loose = undefined, takeAttach: Loose = undefined, threadState: Loose = {}, threadsCoreState: Loose = {}, threadsPanelState: Loose = {}, tlBytes: Loose = undefined, tlDraftKey: Loose = undefined, tlDraftSet: Loose = undefined, tlDraw: Loose = undefined, tlEl: Loose = undefined, tlRefresh: Loose = undefined, tlRelay: Loose = undefined, tsFrame: Loose = undefined, viewerState: Loose = {}, qvRef: Loose = undefined;
+const WIRED = new Set(['filesWords', 'lsDel', 'moveAttach', 'press', 'putAttach', 'sendable', 'tBytes', 'tHad', 'tLine', 'tPendId', 'tPendingTurn', 'takeAttach', 'threadState', 'threadsCoreState', 'threadsPanelState', 'tlBytes', 'tlDraftKey', 'tlDraftSet', 'tlDraw', 'tlEl', 'tlRefresh', 'tlRelay', 'tsFrame', 'viewerState', 'qvRef']);
 // each own key of w that names a binding sets it (even to undefined); any other key throws
 export function wireThreadSend(w: { [k: string]: Loose }) {
   for (const k of Object.keys(w)) if (!WIRED.has(k)) throw new Error(`thread: ${k} is not a wire key`);
@@ -35,6 +37,7 @@ export function wireThreadSend(w: { [k: string]: Loose }) {
   if (Object.hasOwn(w, 'tlRelay')) tlRelay = w.tlRelay;
   if (Object.hasOwn(w, 'tsFrame')) tsFrame = w.tsFrame;
   if (Object.hasOwn(w, 'viewerState')) viewerState = w.viewerState;
+  if (Object.hasOwn(w, 'qvRef')) qvRef = w.qvRef;
 }
 
 export function tlSend() {
@@ -86,8 +89,9 @@ export function tlSend() {
       ta.value = '';
       tlBytes();
       if (!t) { threadsPanelState.TL.draft = null; threadsPanelState.TL.open = p.thread; threadsPanelState.TL.openAt = threadsPanelState.TL.seq; }
-      // a + draft in the panel becomes its thread in the URL once the threads have it (thAdopt)
-      if (!t && !draft?.subject) threadState.TH.adopt = p.thread;
+      // a + draft in the panel becomes its thread in the URL once the threads have it (thAdopt); so does a draft in a
+      // question's view (its Ask's, or one about it started while the view is open), beside the view's i (kit-715)
+      if (!t && (!draft?.subject || draft.ask || (!!threadState.TH.i && qvRef(draft.subject) === threadState.TH.i))) threadState.TH.adopt = p.thread;
       tlRelay();
       tlDraw();
     },

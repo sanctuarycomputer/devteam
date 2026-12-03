@@ -467,8 +467,11 @@ export function bootData() {
       const id = btn.dataset.answer;
       const { card, errId } = qcardOf(btn);
       const note = ((card as Loose)?.querySelector('textarea[data-q]')?.value ?? '').trim();
-      // "Something else" is no pick: the words alone
-      const picked = wordsState.picks[id] && wordsState.picks[id] !== '__other' ? wordsState.picks[id] : '';
+      // what is sent is the radio shown: this card's checked radio, none when none is checked; only a card with no
+      // radios reads the page's memory of the pick. "Something else" is no pick: the words alone
+      const radios = (card as Loose)?.querySelectorAll('input[data-pick]') ?? [];
+      const shown = radios.length ? ([...radios].find((r: Loose) => r.checked)?.value ?? '') : (wordsState.picks[id] ?? '');
+      const picked = shown && shown !== '__other' ? shown : '';
       const answer = picked ? (note ? `${picked} — ${note}` : picked) : note;
       const err = $(`e-${errId}`);
       // the files dropped into the note go with it, or alone; none while one is uploading or refused
