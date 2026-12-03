@@ -12,7 +12,7 @@ import { PAGE, FROM_SERVER, SMALL, BIG, sleep, until, startServer, open, shut, c
 const QID = FROM_SERVER.find((m) => m.t === 'held' && m.qid).qid;
 
 // CI's Node 22 and 24 jobs have Chrome: there the test must run, never skip.
-const mustRun = !!process.env.CI && Number(process.versions.node.split('.')[0]) >= 22;
+const mustRun = !!process.env.CI && Number(process.versions.node.split('.')[0]) >= 22 && process.env.DEVTEAM_TEST_CHROME !== 'off';
 const skip = canDrive ? false : 'needs Chrome and a Node with WebSocket';
 viewPageFile();
 

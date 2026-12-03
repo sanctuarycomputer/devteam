@@ -10,7 +10,7 @@ import { SMALL, BIG, sleep, until, startServer, shut, canvasState, drawn, text, 
 const near = (m, want, what) => { assert.ok(Math.abs(m.x - want.fx) <= 1 && Math.abs(m.y - want.fy) <= 1, `${what}: (${m.x}, ${m.y}) is (${want.fx}, ${want.fy})`); };
 
 // CI's Node 22 and 24 jobs have Chrome: there the test must run, never skip.
-const mustRun = !!process.env.CI && Number(process.versions.node.split('.')[0]) >= 22;
+const mustRun = !!process.env.CI && Number(process.versions.node.split('.')[0]) >= 22 && process.env.DEVTEAM_TEST_CHROME !== 'off';
 const skip = canDrive ? false : 'needs Chrome and a Node with WebSocket';
 viewPageFile();
 

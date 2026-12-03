@@ -15,7 +15,7 @@ import { handoverFile, project, kit, browser, owner, appendLine, site, CHOICES, 
 handoverFile();
 
 // CI's Node 22 and 24 jobs have Chrome: there the file must run, never skip.
-const mustRun = !!process.env.CI && Number(process.versions.node.split('.')[0]) >= 22;
+const mustRun = !!process.env.CI && Number(process.versions.node.split('.')[0]) >= 22 && process.env.DEVTEAM_TEST_CHROME !== 'off';
 const skip = canDrive ? false : 'needs Chrome and Node 22+';
 // The checks run as four chains at once, one per project (each its own daemon), checks in order within
 // a chain: cA's (C23, C15, C20, W1, C21, RF3, KD2, KD5, KD3, KD4, KD9, KD10, KD11), cB's (C18, C19, PC1, PC4, PC5, RF4, T4-1, T4-3, KD6, PC3, T4-2),

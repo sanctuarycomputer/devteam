@@ -14,7 +14,11 @@ const found = () => {
   return null;
 };
 export const chromePath = found();
-export const canDrive = !!chromePath && typeof WebSocket === 'function';
+// DEVTEAM_TEST_CHROME=off: no test drives Chrome itself here, as on a Node before 22 (CI's Node 18, 20
+// and 22 jobs: those tests run on Node 24 alone). What needs Chrome only through the kit (its
+// screenshots, by chromePath) still runs.
+export const chromeOff = process.env.DEVTEAM_TEST_CHROME === 'off';
+export const canDrive = !!chromePath && typeof WebSocket === 'function' && !chromeOff;
 
 // 'an alert', 'a confirm': a dialog's type with its article
 const an = (w) => `${/^[aeiou]/.test(w) ? 'an' : 'a'} ${w}`;

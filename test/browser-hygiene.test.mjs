@@ -19,7 +19,7 @@ import { validate } from './fixtures/browser/check.mjs';
 import { tmp, site, own, cli, alive, readState, started, statusJson, stopped, h, opened, hygieneFile, noSecretPrinted } from './lib/browser-fixture.mjs';
 
 // CI's Node 22 and 24 jobs have Chrome: there the file must run, never skip.
-const mustRun = !!process.env.CI && Number(process.versions.node.split('.')[0]) >= 22;
+const mustRun = !!process.env.CI && Number(process.versions.node.split('.')[0]) >= 22 && process.env.DEVTEAM_TEST_CHROME !== 'off';
 const skip = canDrive ? false : 'needs Chrome and Node 22+';
 if (mustRun && !canDrive) test('Chrome is needed on CI\'s Node 22+', () => assert.fail('Chrome is needed on CI\'s Node 22+: this file must run there, not skip'));
 hygieneFile();
