@@ -60,6 +60,20 @@ test('S1 the source: early.ts is a use of instrumentation-client that only keeps
   assert.match(client, /useEffect\(\(\) => \{\s*if \(booted\) return;\s*booted = true;\s*bootTerminal\(\);/, 'bootTerminal() still runs once, from the effect');
 });
 
+// kit-1215: what S1 doesn't pin, each harmless to lose today and invisible to C1 (kit-1079's finals: final-1 F1,
+// final-2 1 and 2): takeEarly() stops keeping and removes the keeper's listener before it returns, so no dead
+// listener stays on every page (the `!kept` guard alone would leave it inert); and bootTerminal() takes the kept
+// events before its `if (!viewer())`, so a viewer page stops keeping too.
+test('S2 the source: takeEarly() removes the keeper\'s listener, and bootTerminal() takes the kept events before its viewer gate', () => {
+  const early = code(read(DASH, 'src', 'views', 'terminal', 'early.ts'));
+  const take = early.match(/^export function takeEarly\(\): MessageEvent\[\] \{\n([\s\S]*?)^\}$/m);
+  assert.ok(take, 'early.ts has its takeEarly()');
+  assert.match(take[1], /^  kept = null;$/m, 'takeEarly() stops keeping');
+  assert.match(take[1], /\n  if \(typeof window !== 'undefined'\) window\.removeEventListener\('message', keep\);\n  return k;\n$/, 'takeEarly() removes the keeper\'s message listener, before it returns');
+  const boot = code(read(DASH, 'src', 'views', 'terminal', 'boot.ts'));
+  assert.match(boot, /^export function bootTerminal\(\) \{\n  const early = takeEarly\(\);\n  if \(!viewer\(\)\) \{$/m, 'bootTerminal() takes the kept events first, outside if (!viewer()), so a viewer page stops keeping too');
+});
+
 // ---- on a built dashboard, in Chrome ----
 
 const inTree = fs.existsSync(path.join(KIT, 'scripts', 'cli.mjs')) && fs.existsSync(path.join(KIT, 'apps', 'dashboard', 'csp-hashes.json'));
