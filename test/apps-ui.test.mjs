@@ -15,7 +15,7 @@
 // each moved rule is in its component's CSS byte for byte and in no view's (U7); no hub view or shared module holds a
 // marker, and each hub site renders its component (U10); each hub moved rule is in its component's CSS and not
 // in hub-shell.css (U11). In the tree, with Chrome, one
-// project, dashboard server and Chrome for the three: the tree's built dashboard at /#design-system, where each
+// project, dashboard server and Chrome for the four (U12 too): the tree's built dashboard at /#design-system, where each
 // specimen's DOM equals its EXPECT markup, parsed in the same page, node by node, and every class on it is
 // kit-988's, an icon, a word of a component's source, or its specimen's (U5); every specimen of every component
 // with a string form renders, through it, the DOM its React form does, and an exact one its EXPECT bytes (U8,
@@ -836,7 +836,7 @@ const passedClasses = (n) => {
 const WATCHDOG = 300000, U5_TIMEOUT = 150000, U8_TIMEOUT = 60000, U9_TIMEOUT = 30000, U12_TIMEOUT = 15000, TEARDOWN_MAX = 15000;
 const budget = () => assert.ok(U5_TIMEOUT + U8_TIMEOUT + U9_TIMEOUT + U12_TIMEOUT + TEARDOWN_MAX < WATCHDOG, 'U5, U8, U9, U12 and their teardown fit the file watchdog');
 
-// One harness for U5, U8 and U9, started once by the first of them to run: the tree's kit in a project of its
+// One harness for U5, U8, U9 and U12, started once by the first of them to run: the tree's kit in a project of its
 // own, its dashboard server, and Chrome with one page. Torn down once, after the file's tests, newest first,
 // within TEARDOWN_MAX; every step runs, the first error is thrown.
 const TEARDOWN = [];
