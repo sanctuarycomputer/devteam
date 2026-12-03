@@ -90,10 +90,12 @@ jobs:
       #              session-start-from-origin and split-gateway
       #           4: 181.35 min (9.7, cpu 85-100%): out, base timeouts in 10 files
       #   chrome  2: 59.45 min (8.9 min, cpu 60-88%)
-      #           3: 55.35 min (9.4 min, cpu 82-99%)
-      #           4: 50 min (8 min, cpu 80-99%)   chosen: its one failure a fitted timeout, which rules out no setting
-      # choice: rest 2, chrome 4 (kit-1200's verification.md has every attempt's table)
-      CONCURRENCY_HALVES: ${{ matrix.groups == 'chrome' && '4' || '2' }}
+      #           3: 55.35 min (9.4 min, cpu 82-99%)   chosen
+      #           4: 50 min (8 min, cpu 80-99%): least, but out: its two runs at the chosen settings
+      #              (the weights run) hit a base timeout and a test failure no main run had shown, as an
+      #              earlier series' run on another main had; 3 of its 6 runs on any main were red
+      # choice: rest 2, chrome 3 (kit-1200's verification.md has every run's table, and the ruling)
+      CONCURRENCY_HALVES: ${{ matrix.groups == 'chrome' && '3' || '2' }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5

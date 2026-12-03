@@ -75,7 +75,7 @@ jobs:
           # test.yml's CONCURRENCY_HALVES, per group (kit-1200): rest files run at REST_HALVES halves of
           # nproc and chrome files at CHROME_HALVES; run.test.mjs holds the two workflows to the same values
           REST_HALVES: '2'
-          CHROME_HALVES: '4'
+          CHROME_HALVES: '3'
         run: |
           set -euo pipefail
           # --- inputs ---
