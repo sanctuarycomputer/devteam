@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { monoFixture, json, line, kit, freePort, startDashboard, until } from './lib/kit.mjs';
+import { monoFixture, json, line, kit, dashboardOnFreePort } from './lib/kit.mjs';
 import { ownerSettingSignature, paneSignature } from '../cloud/gateway.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
@@ -238,13 +238,14 @@ function dashFixture(t, name, remove = (F) => F.done()) {
 // from run/dashboard.log), and posts as the page's own; its fixture's cleanup stops it.
 async function dashFor(R, env = {}) {
   const { F } = R;
-  const port = await freePort();
-  const B = `http://127.0.0.1:${port}`;
-  const d = startDashboard(F.old, F.env(env), ['--port', String(port)]);
+  // dashboardOnFreePort: a port freePort found can be taken before the dashboard binds it, and a
+  // dashboard that lost it exits; started again on another, not waited on for 2 min
+  const { dash: d, port } = await dashboardOnFreePort(F.old, F.env(env));
   R.dashes.push(d);
-  await until(() => new RegExp(`dashboard on http://127\\.0\\.0\\.1:${port}\\b`).test(d.out()), 'the dashboard');
+  const B = `http://127.0.0.1:${port}`;
   const own = { origin: B, 'sec-fetch-site': 'same-origin' };
-  const post = (body, headers = own, type = 'application/json') => fetch(`${B}/api/owner-setting`, { method: 'POST', headers: { 'content-type': type, ...headers }, body: typeof body === 'string' ? body : JSON.stringify(body) });
+  // a request that never answers fails here in 60 s, by name, not at the file's watchdog
+  const post = (body, headers = own, type = 'application/json') => fetch(`${B}/api/owner-setting`, { signal: AbortSignal.timeout(60000), method: 'POST', headers: { 'content-type': type, ...headers }, body: typeof body === 'string' ? body : JSON.stringify(body) });
   return { B, port, own, post };
 }
 const settingActs = (F) => logLines(F).filter((l) => l.type === 'act' && l.class === 'owner-setting');
