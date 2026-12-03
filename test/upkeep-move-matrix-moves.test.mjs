@@ -34,7 +34,7 @@ test('from a move let go mid-move and a pause again, every --move that succeeds 
     // the log as it stands now, put back before each case
     const base = new Map(fs.readdirSync(F.logDir).map((f) => [f, fs.readFileSync(path.join(F.logDir, f))]));
     const reset = () => { for (const f of fs.readdirSync(F.logDir)) if (!base.has(f)) fs.rmSync(path.join(F.logDir, f)); for (const [f, b] of base) fs.writeFileSync(path.join(F.logDir, f), b); };
-    let refused = 0, moved = 0, aged = 0;
+    let refused = 0, moved = 0, aged = 0, undone = 0, staleHeld = 0;
     // time passing (review 20/21): the whole log moved back past the 6-hour bound, between the ops in
     // force and the --move, in a third of the cases
     const advance = (h) => { for (const f of fs.readdirSync(F.logDir).filter((x) => x.endsWith('.jsonl'))) { const p = path.join(F.logDir, f); fs.writeFileSync(p, fs.readFileSync(p, 'utf8').split('\n').map((l) => { if (!l.trim()) return l; const o = JSON.parse(l); if (o.at) o.at = new Date(Date.parse(o.at) - h * 3600000).toISOString(); return JSON.stringify(o); }).join('\n')); } };
@@ -48,21 +48,38 @@ test('from a move let go mid-move and a pause again, every --move that succeeds 
             // the supervisor's or the owner's, mixed over the cases
             const owner = (n++ >> 1) % 2 === 1;
             const old6 = n % 3 === 2;
-            const tag = `${prior} / ran ${ran} / self ${self}${old6 ? ' / 6.5h later' : ''} / ${mode} --move by ${owner ? 'owner' : 'supervisor'}`;
+            const tag = `${prior} / ran ${ran} / self ${self}${old6 ? ' / 6.5h later' : ''} / undo ${['none', 'goal', 'upkeep'][Math.floor(n / 3) % 3]} / ${mode} --move by ${owner ? 'owner' : 'supervisor'}`;
+            let firstOp = null;
             if (prior.includes('/')) {
               const [a, , c] = prior.split('/');
-              ok(old, ['fleet', ...a.split(' ')], SUP);
+              firstOp = /\((f-\d{8}-\d{9})\)/.exec(ok(old, ['fleet', ...a.split(' ')], SUP))?.[1];
               F.owner(['goal', 'hold', B, 'run']);
               const again = run(old, ['fleet', c], SUP);
               assert.equal(again.status, 0, `${tag}: ${again.err}`);
-            } else if (prior !== 'none') ok(old, ['fleet', ...prior.split(' ')], SUP);
+            } else if (prior !== 'none') firstOp = /\((f-\d{8}-\d{9})\)/.exec(ok(old, ['fleet', ...prior.split(' ')], SUP))?.[1];
             if (old6) { advance(6.5); aged++; }
+            // reviews 22/23: in two thirds of the cases, a hand undo line on one goal (Alpha or Beta) or on
+            // Upkeep alone, by this case's writer, taking it off the op it stands on: that ends no chain
+            // while the op stands anywhere else (Beta or Upkeep, at least, here)
+            const undo = ['none', 'goal', 'upkeep'][Math.floor(n / 3) % 3];
+            if (undo !== 'none') {
+              const id = undo === 'upkeep' ? F.upkeep().id : [G, B][n % 2];
+              const h = (undo === 'upkeep' ? F.upkeep() : json(ok(old, ['goal', 'show', id, '--json']))).hold ?? {};
+              const by = owner ? 'owner' : 'supervisor';
+              if (id && h.fleet) { fs.appendFileSync(path.join(F.logDir, `${by}-${new Date().toISOString().slice(0, 7)}.jsonl`), line({ id, type: 'goal', op: 'set', at: new Date().toISOString(), by, ...(owner ? { channel: 'cli' } : {}), hold: { mode: 'run', undoes: h.fleet, host: 'h' } })); undone++; }
+            }
             if (ran) F.owner(['goal', 'hold', G, 'run']);
             if (self !== 'none') F.owner(['goal', 'hold', C, self, '--reason', 'by hand']);
+            const X = prior.includes('--move') ? firstOp : null;
+            const stillOn = !!X && [G, B, C, 'upkeep'].some((id) => { const h = json(ok(old, ['goal', 'show', id, '--json'])).hold ?? {}; return (h.fleet === X && h.move && !h.undoes) || h.prior?.fleet === X; });
             const before = F.lines().length;
             const ignored = () => ok(old, ['log-check']).split('\n').filter((l) => l.startsWith('ignored:'));
             const ignoredBefore = ignored();
             const r = owner ? run(old, ['fleet', mode, '--move', '--owner']) : run(old, ['fleet', mode, '--move'], SUP);
+            // a move 6.5 hours old that some hold still names as a move (a goal or Upkeep on it, or a pause
+            // made over it): its chain is past the bound, so no --move holds
+            if (old6 && X && stillOn) staleHeld++;
+            if (old6 && X && stillOn) assert.notEqual(r.status, 0, `${tag}: the chain is past the bound\n${r.out}`);
             if (r.status !== 0) {
               refused++;
               assert.equal(F.lines().length, before, `${tag}: a refusal writes nothing: ${r.err}`);
@@ -78,6 +95,8 @@ test('from a move let go mid-move and a pause again, every --move that succeeds 
         }
       }
     }
+    assert.ok(undone > 0 && aged > 0 && staleHeld > 0, `${undone} undone, ${aged} aged, ${staleHeld} past the bound with the move still held`);
+    console.log(`matrix: ${n} cases, ${moved} moved, ${refused} refused, ${aged} aged, ${undone} hand undo lines, ${staleHeld} refused past the bound`);
     assert.ok(moved > 0, `${moved} moved, ${refused} refused`);
   } finally { F.done(); }
 });

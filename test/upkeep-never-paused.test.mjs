@@ -425,7 +425,7 @@ test('the bound runs from the first move, not from a re-move that extends it', (
   const F = setup('extend-bound');
   const { old, run } = F;
   try {
-    const STALE = { DEVTEAM_UPKEEP_MOVE_STALE_HOURS: '0.002' }; // 7.2 seconds
+    const STALE = { DEVTEAM_UPKEEP_MOVE_STALE_HOURS: '0.004' }; // 14.4 seconds (room for a loaded box)
     const wait = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(0, ms));
     const upMode = () => json(run(old, ['goal', 'show', 'upkeep', '--json'], STALE).out).hold_view.mode;
     const B = F.owner(['goal', 'add', '--title', 'Beta']).split('\n')[0].trim();
@@ -442,8 +442,8 @@ test('the bound runs from the first move, not from a re-move that extends it', (
     const t1 = Date.now();
     assert.equal(upMode(), 'park', 'within the bound the re-move puts Upkeep back on the move');
     // past the bound from the first move, well within it from the re-move
-    wait(t0 + 7700 - Date.now());
-    assert.ok(Date.now() - t1 < 6500, 'the box was too slow for this check');
+    wait(t0 + 15000 - Date.now());
+    assert.ok(Date.now() - t1 < 14000, 'the box was too slow for this check');
     assert.equal(upMode(), 'run', 'the move is past its bound, from its first hold, not the re-move\'s line');
     assert.equal(json(run(old, ['hello', '--json'], STALE).out).fleet.moving, true, 'the move stands');
     // and a --move over it now refuses (review 19 N1), writing nothing
