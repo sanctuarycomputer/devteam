@@ -21768,6 +21768,32 @@ function collectMetrics(since, reviewsSince = 0) {
       if (st.stuck && !['park', 'let-go'].includes(mode)) add('medium', 'recurring-stuck', subj, `${entry.title}: started ${recurringFailures.isoSec(st.open.start)} as ${st.open.ref} and not finished in ${RC.grace(entry)} day(s)`, RC.isTicketRef(st.open.ref) ? `see to ${st.open.ref}: start or unstick its worker, or supersede it` : `land it (chore pr, then merge --chore ${st.open.ref.replace(/^chore-/, '')}), or recurring done ${name} --nothing "<why>" | --abandoned "<why>"; if its PR was closed unmerged, recurring start ${name} reads it as abandoned (it starts again when its next slot is due)`);
     }
   }
+  // kit-165: a job change the owner said Yes to and that hasn't landed after 2 days of Upkeep running
+  // (its hold lines replayed from run; held days don't count, and no Upkeep goal means always running)
+  {
+    const R = recurringRegistry;
+    const up = upkeepGoal();
+    const holds = up ? readLog().lines.filter((L) => L.type === 'goal' && L.id === up.id && L.op === 'set' && isObj(L.hold) && typeof L.hold.mode === 'string').map((L) => ({ at: Date.parse(L.at), mode: L.hold.mode })).filter((h) => Number.isFinite(h.at)).sort((a, b) => a.at - b.at) : [];
+    const running = (from) => {
+      let mode = 'run';
+      let t = from;
+      let ms = 0;
+      for (const h of holds) {
+        if (h.at > t) { if (mode === 'run') ms += Math.min(h.at, now) - t; t = Math.min(h.at, now); }
+        mode = h.mode;
+      }
+      return mode === 'run' ? ms + Math.max(0, now - t) : ms;
+    };
+    const asked = new Map(R.questions().map((v) => [v.id, v]));
+    for (const p of R.pending()) {
+      if (p.status === 'open') continue;
+      const from = Date.parse(asked.get(p.qid)?.answered_at ?? '');
+      if (!Number.isFinite(from)) continue;
+      const days = running(from) / DAY;
+      if (days <= 2) continue;
+      add('medium', 'recurring-landing-stalled', p.qid, `answered Yes on ${new Date(from).toISOString().slice(0, 10)}; ${Object.keys(p.change).join(', ')} not landed after ${Math.floor(days)} days of Upkeep running`, `recurring apply ${p.qid}; chore pr recurring --title "…"; merge --chore recurring --approved ${p.qid}`);
+    }
+  }
   // A flake is a finding while it's recent: one that hasn't flipped for a week was fixed or
   // explained, and its history stays in gates.flaky_gates without raising it again every day.
   const flakyRecent = (at) => !!at && now - Date.parse(at) < 7 * 24 * 3600000;
@@ -39828,7 +39854,20 @@ function recurringDashboard() {
       next_at: sec(st.next), ticket: null, registered: reg ? { qid: reg.qid, at: sec(reg.at) } : null, signals: [],
     });
   }
-  return { entries, builtin, proposals: [] };
+  // proposals (kit-165): one row per name of each pending recurring-edit question, as the owner was
+  // asked it: open, or answered Yes and not landed (registering; stopping for a stop). A row drops out
+  // once merge --chore recurring --approved <qid> lands it (R.live excludes a landed question).
+  const R = recurringRegistry;
+  const mainJobs = (() => { const ref = mainRef(); const r = ref ? R.read(ref) : null; return r && !r.failed && isObj(r.jobs) ? r.jobs : {}; })();
+  const asked = new Map(R.questions().map((v) => [v.id, v]));
+  const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+  const proposals = R.pending().flatMap((p) => Object.entries(p.change).map(([name, e]) => ({
+    qid: p.qid, name,
+    title: (isObj(e) && typeof e.title === 'string' && e.title) || (typeof mainJobs[name]?.title === 'string' && mainJobs[name].title) || name,
+    asked_at: sec(asked.get(p.qid)?.asked_at),
+    status: p.status === 'open' ? 'open' : e === null ? 'stopping' : 'registering',
+  }))).sort((a, b) => cmp(String(a.asked_at), String(b.asked_at)) || cmp(a.qid, b.qid) || cmp(a.name, b.name));
+  return { entries, builtin, proposals };
 }
 
 // ===== sensors: production signals into the loop =====
