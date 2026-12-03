@@ -35416,8 +35416,9 @@ function fleetOp(mode) {
   // a --move over a move in force past the kit's bound (extending it, or a park move over a drain move,
   // which chains to its start) can't hold Upkeep: the bound runs from the first move line of the chain.
   // Say so and write nothing, rather than print a move that holds nothing
-  // (a move put back as a pause by an undo is over: one made over it starts afresh, as the fold reads it)
-  const inStart = move && inForce?.move ? moveStartsOf(readLog().holdLines ?? []).periods.findLast((p) => p.op === inForce.fleet && p.end === undefined)?.start ?? NaN : NaN;
+  // (the start the fold reads: a move put back as a pause by an undo is no move in force, and once made a
+  // move again it starts a new period)
+  const inStart = move && inForce?.move ? moveStartsOf(readLog().holdLines ?? []).get(inForce.fleet) ?? NaN : NaN;
   if (Date.now() - inStart >= UPKEEP_MOVE_STALE_HOURS * 3600000) die(`the move ${inForce.fleet} has stood past the kit's ${UPKEEP_MOVE_STALE_HOURS}-hour bound (from ${new Date(inStart).toISOString()}), so a ${mode} --move over it can't hold Upkeep (a move is for moving machines): ${resumeFirst}`);
   if (move && mode === 'drain' && inForce?.fleet && im === 'park') die(`the fleet is held by ${inForce.fleet} (park${inForce.move ? ', a move' : ', a pause'}), and a drain --move over it can't cover the goals that op parks (a move holds Upkeep only with the rest of the fleet): ${oneOp ? `run fleet park --move (it ${inForce.move ? 'extends' : 'makes'} ${inForce.fleet} the move), or ` : ''}${resumeFirst}`);
   // and any --move that would leave a goal held by another op off the move (it neither tightens it nor
