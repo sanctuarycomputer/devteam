@@ -1,5 +1,7 @@
 // kit-998: a thread's, a planner's and a question's peek (index.html's peek-kinds lines 6674-6756).
 import { DAY } from '../../lib/shell-page';
+import { badgeHtml } from '../../shared/ui/badge';
+import { cardHtml } from '../../shared/ui/card';
 import { attachmentsState } from '../attachments/state';
 import { boardCols } from '../board';
 import { ago } from '../goals';
@@ -17,7 +19,6 @@ import { allQuestions, answeredCard, cap, choicesOf, dlink, flink, glink, linkOf
 type Loose = any;
 
 
-// ui-candidate: card (apps-src@2: openThread writes HTML strings and src/shared/ui/'s components are React, so no component renders it)
 export async function openThread(mid: Loose) {
   drawerFor('thread', mid);
   const by = mid.replace(/^m-\d{8}-\d{9}-/, '');
@@ -34,11 +35,10 @@ export async function openThread(mid: Loose) {
   const thread = root ? msgs.filter(inThread).sort((a: Loose, b: Loose) => a.at.localeCompare(b.at)) : [];
   showDrawer(`<h2 id="drawer-title">${ticket ? `Thread on ${tlink(ticket)}` : 'Message'}</h2>
     ${attrs({ id: mid, peek: p, type: 'message', computed: [['From', esc(who(by)), 'Who sent it.']] })}
-    ${!ticket ? '<p class="muted">Its thread is on the ticket\'s timeline.</p>' : tp === undefined ? '<p class="muted">Loading the thread…</p>' : tp.error ? `<p class="err">Could not load the thread: ${esc(tp.error)}</p>` : thread.length ? psect('The thread', thread.map((m: Loose) => `<div class="card small ${m.id === mid ? 'qcard' : ''}"><div class="meta">${esc(who(m.by))} → ${esc(who(m.to))} · ${esc(words(m.kind || 'message'))} · ${esc(when(m.at))}</div><div>${linkify(m.text)}</div></div>`).join('')) : `<p class="muted">Not on ${esc(ticket)}'s timeline.</p>`}
+    ${!ticket ? '<p class="muted">Its thread is on the ticket\'s timeline.</p>' : tp === undefined ? '<p class="muted">Loading the thread…</p>' : tp.error ? `<p class="err">Could not load the thread: ${esc(tp.error)}</p>` : thread.length ? psect('The thread', thread.map((m: Loose) => cardHtml({ small: true, className: m.id === mid ? 'qcard' : undefined, html: `<div class="meta">${esc(who(m.by))} → ${esc(who(m.to))} · ${esc(words(m.kind || 'message'))} · ${esc(when(m.at))}</div><div>${linkify(m.text)}</div>` })).join('')) : `<p class="muted">Not on ${esc(ticket)}'s timeline.</p>`}
     ${ticket ? peekArtSection(peekArtifacts(shell.DATA, `ticket:${ticket}`, PEEK_ART_CTX())) : ''}
     ${historySection(p, mid)}`);
 }
-// ui-candidate: badge (apps-src@2: openPlanner writes HTML strings and src/shared/ui/'s components are React, so no component renders it)
 export function openPlanner(feature: Loose) {
   drawerFor('planner', feature);
   const pl = ((shell.DATA as Loose).planners || []).find((x: Loose) => x.feature === feature);
@@ -48,7 +48,7 @@ export function openPlanner(feature: Loose) {
   const draft = (p?.draft || []).map((t: Loose) => ({ ...t, stage: 'planned', depends_on: t.depends_on || [] }));
   showDrawer(`<h2 id="drawer-title">Planning ${esc(pl.title)}</h2>
     ${attrs({ id: `plan-${pl.feature}`, idTip, peek: p, noRecord: true, rec: { id: feature }, computed: [
-      ['Status', `${esc(cap(ago(pl.minutes_silent)))}${pl.waiting ? ` · <span class="badge high">${pl.waiting.kind === 'limit' ? 'usage limit' : 'waiting on a prompt'}</span> ${esc(pl.waiting.line)}` : ''}${!pl.window ? ` · <span class="badge medium">window gone</span> ${esc(pl.problem || '')}` : ''}`, 'How long since it last did anything, and whether it is stuck.'],
+      ['Status', `${esc(cap(ago(pl.minutes_silent)))}${pl.waiting ? ` · ${badgeHtml({ tone: 'high', html: pl.waiting.kind === 'limit' ? 'usage limit' : 'waiting on a prompt' })} ${esc(pl.waiting.line)}` : ''}${!pl.window ? ` · ${badgeHtml({ tone: 'medium', html: 'window gone' })} ${esc(pl.problem || '')}` : ''}`, 'How long since it last did anything, and whether it is stuck.'],
       ['Feature', flink(pl.feature), 'The feature it is planning.'],
       ['For goal', pl.goals.map(glink).join(', '), 'The goals the feature serves.'],
       ['Tickets so far', esc(pl.tickets), 'Tickets it has written into its plan.'],
@@ -61,7 +61,6 @@ export function openPlanner(feature: Loose) {
     ${draft.length ? psect('Its draft', `<div class="board board-peek" style="--cols:1">${boardCols(draft, new Set(), { only: true, inert: true })}</div>${draft.length > 1 ? depGraph(draft) : ''}`) : ''}
     ${historySection(p, `plan-${feature}`)}`);
 }
-// ui-candidate: card (apps-src@2: openQuestion writes HTML strings and src/shared/ui/'s components are React, so no component renders it)
 export function openQuestion(id: Loose) {
   const q = allQuestions().find((x: Loose) => x.id === id);
   drawerFor('q', id);
@@ -75,7 +74,7 @@ export function openQuestion(id: Loose) {
   // answer it. Pressed, it says so until the data does.
   const open = q.status === 'open';
   const here = open && q.kind !== 'review' && !(q.secrets || []).length && !attachmentsState.ANSWERED.has(id);
-  const said = open && attachmentsState.ANSWERED.has(id) ? `<div class="card small done"><div class="answered-note"><i class="icon-circle-check" aria-hidden="true"></i> Answered: <b>${esc(attachmentsState.ANSWERED.get(id))}</b></div></div>` : '';
+  const said = open && attachmentsState.ANSWERED.has(id) ? cardHtml({ small: true, className: 'done', html: `<div class="answered-note"><i class="icon-circle-check" aria-hidden="true"></i> Answered: <b>${esc(attachmentsState.ANSWERED.get(id))}</b></div>` }) : '';
   const answer = !open ? answeredCard(q, { inPeek: true }) : said || (here ? questionCard(q, (shell.DATA as Loose).ooda, Object.fromEntries(((shell.DATA as Loose).ooda.reasons || []).map((r: Loose) => [r.id, r.means])), 'peek') : `<p class="meta"><a class="linkish" href="#inbox" data-q-inbox="${esc(id)}">Answer it in the Inbox</a>${q.kind === 'review' ? ', where its page is' : ', where its form is'}.</p>`);
   // the card's rule and trust boxes aren't in its HTML: a redraw puts them back
   const was = $('drawer-body')!.querySelector(`#p-q-${CSS.escape(id)}`);

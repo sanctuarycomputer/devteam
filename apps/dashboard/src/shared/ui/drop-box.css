@@ -1,0 +1,8 @@
+/* drop-box: its rules, moved unchanged from views/attachments/attachments.css (kit-1042) */
+.dropbox { margin-top: 8px; border: 1px solid var(--line-2); border-radius: 6px; background: var(--surface); min-width: 0; }
+.dropbox textarea, .tl-compose .dropbox textarea { display: block; margin: 0; border: 0; border-radius: 6px; background: transparent; }
+.dropbox textarea:focus { box-shadow: none; border: 0; }
+.dropbox:focus-within { border-color: var(--blue); box-shadow: 0 0 0 3px color-mix(in srgb, var(--blue) 18%, transparent); }
+.dropbox.drop-over { border: 1px dashed var(--blue); }
+.dropbox > .pills { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 8px; min-width: 0; }
+.dropbox > .pills:not(:empty) { padding-bottom: 8px; }

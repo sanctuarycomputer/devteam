@@ -1,5 +1,11 @@
 // kit-997: the pieces peeks draw with (index.html's peeks lines 5597-5625 and 5723-5785): the diagram, the dependency
 // graph, the design and review lists, progress, the phase strip, the gate table and spend.
+import { cardHtml } from '../../shared/ui/card';
+import { gateDotHtml } from '../../shared/ui/gate-dot';
+import { legendHtml } from '../../shared/ui/legend';
+import { noShellHtml } from '../../shared/ui/no-shell';
+import { phaseStripHtml } from '../../shared/ui/phase-strip';
+import { tableHtml } from '../../shared/ui/table';
 import { boardCols, burnup, columnOf, forecast, meterRow } from '../board';
 import { boardState } from '../board/state';
 import { lineChart } from '../loop';
@@ -51,7 +57,6 @@ export function designBlock(d: Loose, label: Loose = 'Design') {
 }
 export const reviewList = (rs: Loose) => (rs?.length ? `<ul>${rs.map((r: Loose) => `<li>${esc(words(r.stage))} review, pass ${esc(r.pass)}: <b>${r.verdict === 'APPROVE' ? 'approved' : r.verdict === 'CHANGES' ? 'changes asked' : esc(r.verdict || 'not done')}</b>${r.reviewer ? ` by ${esc(r.reviewer)}` : ''}</li>`).join('')}</ul>` : '');
 // A set's progress: its meter and forecast, its burn-up, then its tickets as the board.
-// ui-candidate: meter, chart (apps-src@2: src/shared/ui/ has no component yet, so the port keeps index.html's markup)
 export function progressBlock(items: Loose) {
   const now = Date.parse((shell.DATA as Loose).progress.now);
   const fc = forecast(items, now);
@@ -61,15 +66,14 @@ export function progressBlock(items: Loose) {
   const usd = live.reduce((a: Loose, t: Loose) => a + (ticketMap().get(t.id)?.usd || 0), 0);
   if (live.length) peeksState.AFTER.push(() => { if ($('peek-burnup')) burnup(items, now, { el: $('peek-burnup'), legend: $('peek-legend'), tip: $('peek-tip'), card: $('peek-card'), forecast: null }); });
   // no-shell: the page's markup (ticket cards, their pills), fenced from the block's rules in a peek
-  return `<div class="no-shell">${meterRow(`${fc.done} of ${fc.scope} points done`, fc.done, fc.scope)}
+  return noShellHtml({ html: `${meterRow(`${fc.done} of ${fc.scope} points done`, fc.done, fc.scope)}
     <p class="small muted">${esc(eta)} · ${left.length} of ${live.length} ticket${live.length === 1 ? '' : 's'} left${usd ? ` · $${usd.toFixed(2)} spent` : ''}</p>
-    ${live.length ? `<div class="card chart peek-chart" id="peek-card"><div class="legend" id="peek-legend"><span><i class="done"></i>done</span><span><i class="scope"></i>scope</span><span><i class="fc"></i>forecast</span><span class="dim">points: S = 1, M = 2</span></div><div id="peek-burnup"></div><div class="tip" id="peek-tip"></div></div>` : ''}
-    <h3>Tickets</h3>${live.length ? `<div class="board board-peek" style="--cols:${new Set(live.map(columnOf)).size}">${boardCols(live, new Set((shell.DATA as Loose).critical_path), { only: true })}</div>` : empty('None')}</div>`;
+    ${live.length ? cardHtml({ className: 'chart peek-chart', id: 'peek-card', html: `${legendHtml({ id: 'peek-legend', html: '<span><i class="done"></i>done</span><span><i class="scope"></i>scope</span><span><i class="fc"></i>forecast</span><span class="dim">points: S = 1, M = 2</span>' })}<div id="peek-burnup"></div><div class="tip" id="peek-tip"></div>` }) : ''}
+    <h3>Tickets</h3>${live.length ? `<div class="board board-peek" style="--cols:${new Set(live.map(columnOf)).size}">${boardCols(live, new Set((shell.DATA as Loose).critical_path), { only: true })}</div>` : empty('None')}` });
 }
 export const uniq = (xs: Loose) => [...new Set(xs.filter((x: Loose) => x !== undefined && x !== null && x !== ''))];
 export const notFound = (kind: Loose, id: Loose, peek: Loose, text: Loose, { noRecord = false, rec = null }: Loose = {}) => showDrawer(`<h2 id="drawer-title">${esc(id)}</h2>${attrs({ id, peek, type: kind, noRecord, rec })}${peek?.transient ? `<p class="err">Could not load it just now (${esc(peek.error)}); trying again.</p>` : text ? `<p class="muted">${text}</p>` : ''}${historySection(peek, id)}`);
 // How long each phase took, as one bar: from each phase line to the next (or to the merge, or now).
-// ui-candidate: phase-strip (apps-src@2: src/shared/ui/ has no component yet, so the port keeps index.html's markup)
 export function phaseStrip(lines: Loose, endAt: Loose) {
   const ps = lines.filter((l: Loose) => l.type === 'phase' && l.to !== 'supervisor').sort((a: Loose, b: Loose) => a.at.localeCompare(b.at));
   if (!ps.length) return '';
@@ -85,12 +89,11 @@ export function phaseStrip(lines: Loose, endAt: Loose) {
   const tone = (p: Loose) => (['blocked', 'parked'].includes(p) ? 'stop' : ['spec', 'plan', 'contract'].includes(p) ? 'think' : ['build', 'verify'].includes(p) ? 'make' : ['final-review', 'awaiting-word', 'merging'].includes(p) ? 'wait' : 'other');
   const hrs = (ms: Loose) => (ms < 3600e3 ? `${Math.round(ms / 60e3)}m` : `${(ms / 3600e3).toFixed(ms < 36000e3 ? 1 : 0)}h`);
   const segs = [...spans].map(([p, ms]: Loose) => ({ p, ms, w: (100 * ms) / total }));
-  return psect(`Time per phase${endAt ? '' : ' so far'}`, `<div class="phase-strip" role="img" aria-label="${esc(segs.map((s: Loose) => `${(boardState.PHASE_SHORT as Loose)[s.p] || s.p} ${hrs(s.ms)}`).join(', '))}">${segs.map((s: Loose) => `<span class="ph ph-${tone(s.p)}" style="width:${s.w.toFixed(2)}%" title="${esc(`${(boardState.PHASE_SHORT as Loose)[s.p] || words(s.p)}: ${hrs(s.ms)}`)}"></span>`).join('')}</div>
-    <div class="legend phase-legend">${segs.map((s: Loose) => `<span><i class="ph-${tone(s.p)}"></i>${esc((boardState.PHASE_SHORT as Loose)[s.p] || words(s.p))} ${esc(hrs(s.ms))}</span>`).join('')}</div>`);
+  return psect(`Time per phase${endAt ? '' : ' so far'}`, `${phaseStripHtml({ label: segs.map((s: Loose) => `${(boardState.PHASE_SHORT as Loose)[s.p] || s.p} ${hrs(s.ms)}`).join(', '), html: segs.map((s: Loose) => `<span class="ph ph-${tone(s.p)}" style="width:${s.w.toFixed(2)}%" title="${esc(`${(boardState.PHASE_SHORT as Loose)[s.p] || words(s.p)}: ${hrs(s.ms)}`)}"></span>`).join('') })}
+    ${legendHtml({ className: 'phase-legend', html: segs.map((s: Loose) => `<span><i class="ph-${tone(s.p)}"></i>${esc((boardState.PHASE_SHORT as Loose)[s.p] || words(s.p))} ${esc(hrs(s.ms))}</span>`).join('') })}`);
 }
 // Every check at every commit it ran on: passed or failed, flaky where one commit saw both, slow
 // where it took over twice the project's usual time for that check.
-// ui-candidate: table (apps-src@2: src/shared/ui/ has no component yet, so the port keeps index.html's markup)
 export function gateTable(lines: Loose) {
   const gs = lines.filter((l: Loose) => l.type === 'gate');
   if (!gs.length) return '';
@@ -105,9 +108,9 @@ export function gateTable(lines: Loose) {
     const ok = sha !== 'uncommitted' && runs.some((r: Loose) => r.ok), bad = sha !== 'uncommitted' && runs.some((r: Loose) => !r.ok);
     const last = runs.sort((a: Loose, b: Loose) => a.at.localeCompare(b.at)).pop();
     const slow = median[name] && last.ms && last.ms / 1000 > 2 * median[name];
-    return `<td title="${esc(`${name} at ${sha.slice(0, 12)}: ${last.ok ? 'passed' : 'failed'}${last.ms ? `, ${(last.ms / 1000).toFixed(1)}s` : ''}${runs.length > 1 ? `, ${runs.length} runs` : ''}`)}"><span class="gate-dot ${ok && bad ? 'flaky' : last.ok ? 'ok' : 'fail'}">${ok && bad ? '≈' : last.ok ? '✓' : '✗'}</span>${slow ? ' <span class="badge medium">slow</span>' : ''}${ok && bad ? ' <span class="badge high">flaky</span>' : ''}</td>`;
+    return `<td title="${esc(`${name} at ${sha.slice(0, 12)}: ${last.ok ? 'passed' : 'failed'}${last.ms ? `, ${(last.ms / 1000).toFixed(1)}s` : ''}${runs.length > 1 ? `, ${runs.length} runs` : ''}`)}">${gateDotHtml({ state: ok && bad ? 'flaky' : last.ok ? 'ok' : 'fail' })}${slow ? ' <span class="badge medium">slow</span>' : ''}${ok && bad ? ' <span class="badge high">flaky</span>' : ''}</td>`;
   };
-  return psect('Gate runs', `<div class="scroll"><table class="gates-table"><tr><th>Commit</th>${names.map((n: Loose) => `<th>${esc(n)}</th>`).join('')}</tr>${shas.slice(0, 12).map((s: Loose) => `<tr><td><code>${esc(s.slice(0, 12))}</code></td>${names.map((n: Loose) => cell(s, n)).join('')}</tr>`).join('')}</table></div>`);
+  return psect('Gate runs', tableHtml({ kind: 'gates-table', head: ['Commit', ...names.map((n: Loose) => esc(n))], html: shas.slice(0, 12).map((s: Loose) => `<tr><td><code>${esc(s.slice(0, 12))}</code></td>${names.map((n: Loose) => cell(s, n)).join('')}</tr>`).join('') }));
 }
 export function spendChart(spend: Loose) {
   if (!spend?.length) return '';

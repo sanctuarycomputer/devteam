@@ -3,8 +3,6 @@
   /* the Settings page (kit-87 spec §8), as the mock at main draws it */
   .badge.amber { --c: var(--amber-fg); }
   button.mini { height: 22px; padding: 0 8px; margin: 0; }
-  .stepper { display: inline-flex; align-items: center; } .seg .stepper { border-left: 1px solid var(--line-2); }
-  .stepper button { height: 28px; width: 28px; padding: 0; margin: 0; border: 0; border-radius: 0; }
   .limit { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; } .limit .stepper b { min-width: 18px; text-align: center; display: inline-block; font-variant-numeric: tabular-nums; font-weight: 600; }
   .set-key { font: 11px var(--mono); color: var(--muted); margin-left: 6px; } .set-desc { font-size: 12px; margin: -2px 0 8px; max-width: var(--measure); } .set-row .r { text-align: right; max-width: 55%; min-width: 0; white-space: normal; overflow-wrap: anywhere; } .set-row .t { flex: 1 1 auto; min-width: 0; }
   @media (max-width: 700px) { .set-row { flex-wrap: wrap; } .set-row .t { flex-basis: 100%; white-space: normal; } .set-row .r { flex-basis: 100%; max-width: none; text-align: left; white-space: normal; overflow-wrap: anywhere; margin-top: 2px; } .limit { justify-content: flex-start; } }
