@@ -13222,6 +13222,24 @@ function cmdThread() {
     const outcome = (flagStr('outcome') ?? '').replace(UNSAFE_TEXT_ALL, ' ').replace(/\s+/g, ' ').trim();
     if (!outcome) die('thread ready needs --outcome "<one line: how it ended>"');
     if (Buffer.byteLength(outcome) > OUTCOME_MAX) die(`--outcome is at most ${OUTCOME_MAX} bytes`);
+    // kit-239: --no-change "<why>" proposes an artifact note that needed no change to its page; the
+    // reason joins the outcome, which is what the owner's card shows, and the line says noshot
+    let why = null;
+    if (flags['no-change'] !== undefined) {
+      if (!(isObj(t.subject) && t.subject.kind === 'artifact')) die(`--no-change is for a thread on an artifact; ${t.id} isn't one, so propose it without`);
+      why = (flagStr('no-change') ?? '').replace(UNSAFE_TEXT_ALL, ' ').replace(/\s+/g, ' ').trim();
+      if (!why) die('--no-change "<why>": say why the note needed no change to the page');
+      const said = `${outcome} (no change to the page: ${why})`;
+      if (Buffer.byteLength(said) > OUTCOME_MAX) die(`--outcome with --no-change's reason is at most ${OUTCOME_MAX} bytes`);
+      // nothing to picture: the page is as the owner saw it (kit-147's picture never runs for it)
+      appendLog({ type: 'thread', op: 'set', id: t.id, ready: { outcome: said, at: nowIso() }, noshot: 'no-change' }, 'supervisor');
+      out(`proposed resolving ${t.id}: ${said}`);
+      spoke(t);
+      return;
+    }
+    // kit-239: an artifact note is proposed only once main shows the change, before any picture is taken
+    const still = artifactUnchangedOnMain(t.subject);
+    if (still) die(`${t.id} is a note on the artifact ${still}, and main's copy is still the one the owner noted: the change isn't on main yet. Land it first, then propose; if the note needed no change to the page, thread ready ${t.id} --outcome "<line>" --no-change "<why>"`);
     // an artifact note's proposal carries the kit's picture of the spot: no picture, no line (kit-147)
     if (t.subject?.kind === 'artifact') return (async () => {
       const before = threadViewOf(t.id);
@@ -13418,7 +13436,7 @@ function cmdThread() {
     for (const x of vs) out(row(x, x.status === 'open' ? (x.waiting === 'session' ? `with ${x.with}` : waitingWords(x)) : '') + where(x));
     return;
   }
-  die('usage: thread new "<first words>" [--title "<line>"] [--subject \'<json>\'] [--files <json>]   |   thread say <t-id> "<words>" [--files <json>]   (the owner\'s)   |   thread new --subject \'{"kind":"item","ref":"question:q-…"}\' [--title "<line>"] [--no-ask "<why>"] -- "<words>"   (the supervisor\'s own, about a question or goal)   |   thread reply <t-id> "<words>" [--refs <type>:<id>…] [--pending] [--re <u-id>] [--off-subject "<why>"] [--no-ask "<why>"] [--anyway]   (the supervisor\'s or the responder\'s; --anyway the responder\'s)   |   thread reply <t-id> --part <n> "<words>"   then   thread reply <t-id> --after-parts ["<last words>"] [reply\'s flags]   (a reply a paragraph at a time, from the replying session)   |   thread ask <t-id> [--turn <u-id> [--seen-turn <u-id>] [--owner-said "<whole clauses>" [--at <n>]]] --question "…" [--off-subject "<why>"] <ask\'s flags>   |   thread ready <t-id> --outcome "<line>"   |   thread resolve <t-id> [--outcome "<line>" | --accept [--at <when it was proposed>] | --accept-addressed --at <when it was marked>]   |   thread reopen <t-id> ["<words>"]   |   thread working <t-id> [--done]   (the session holding the owner\'s turn)   |   thread show <t-id> [--json]   |   thread list [--waiting [--responder] | --with <session> | --open | --all] [--json]   (words may also follow --)');
+  die('usage: thread new "<first words>" [--title "<line>"] [--subject \'<json>\'] [--files <json>]   |   thread say <t-id> "<words>" [--files <json>]   (the owner\'s)   |   thread new --subject \'{"kind":"item","ref":"question:q-…"}\' [--title "<line>"] [--no-ask "<why>"] -- "<words>"   (the supervisor\'s own, about a question or goal)   |   thread reply <t-id> "<words>" [--refs <type>:<id>…] [--pending] [--re <u-id>] [--off-subject "<why>"] [--no-ask "<why>"] [--anyway]   (the supervisor\'s or the responder\'s; --anyway the responder\'s)   |   thread reply <t-id> --part <n> "<words>"   then   thread reply <t-id> --after-parts ["<last words>"] [reply\'s flags]   (a reply a paragraph at a time, from the replying session)   |   thread ask <t-id> [--turn <u-id> [--seen-turn <u-id>] [--owner-said "<whole clauses>" [--at <n>]]] --question "…" [--off-subject "<why>"] <ask\'s flags>   |   thread ready <t-id> --outcome "<line>" [--no-change "<why>"]   |   thread resolve <t-id> [--outcome "<line>" | --accept [--at <when it was proposed>] | --accept-addressed --at <when it was marked>]   |   thread reopen <t-id> ["<words>"]   |   thread working <t-id> [--done]   (the session holding the owner\'s turn)   |   thread show <t-id> [--json]   |   thread list [--waiting [--responder] | --with <session> | --open | --all] [--json]   (words may also follow --)');
 }
 
 // ===== review questions: an agent-drawn page the owner answers with a result =====
@@ -15732,6 +15750,27 @@ function artifactSubjectNow(s) {
   if (!src) return `the artifact ${s.slug} is no longer ${tree ? 'on main' : `at ${quoteData(s.at)}`}`;
   if (fingerprint(src.entries) === s.fp) return null;
   return tree ? `main has changed ${s.slug} since this published version` : `the artifact ${s.slug} has changed since this thread began`;
+}
+// kit-239: an artifact note's slug while main's copy of it still has the fingerprint the note
+// recorded (subject.fp, fixed when the owner wrote it), else null: no artifact subject, no
+// fingerprint, or nothing of it on main proposes as before. Main as last fetched first; only an
+// unchanged answer fetches origin's main once (a failed fetch keeps that answer), so a change
+// merged since the last fetch is never refused.
+function artifactUnchangedOnMain(s) {
+  if (!isObj(s) || s.kind !== 'artifact' || !LINK_ID.test(s.slug ?? '') || typeof s.fp !== 'string') return null;
+  const same = () => { const src = artifactAt('main', s.slug); return !!src && fingerprint(src.entries) === s.fp; };
+  if (!same()) return null;
+  if (commonDir && git(['config', '--get', 'remote.origin.url']) !== null) {
+    // bounded and never prompting: a stalled network or a credential prompt keeps the last-fetched answer
+    const f = spawnSync('git', ['fetch', '--quiet', 'origin', loadSettings().main_branch], { cwd: HOME_CWD, stdio: 'ignore', timeout: 20000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
+    if (f.status === 0) {
+      // main's ref is re-resolved; git()'s read cache, when a command turned it on, would answer from before
+      mainRefCache = undefined;
+      gitReadCache?.clear();
+      if (!same()) return null;
+    }
+  }
+  return s.slug;
 }
 /* artifactNotes start */
 // The notes on one copy of an artifact (artifact-notes-1; supervisor.md, Artifact notes): the open
@@ -46540,7 +46579,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   settings set <key> <1..20|none> [--for <act-id>]   (the supervisor sets max_active_tickets or max_active_per_component in its settings chore, .worktrees/chore-settings; none is no limit; --for names the owner's owner-setting act it lands, which must be the latest for the key with this value. It applies once merge --chore settings lands it)
   owner-setting <key> <1..20|none>   (the owner asks for one of the supervisor's own settings, max_active_tickets or max_active_per_component; none is no limit. The dashboard's Settings page runs it on Save; the supervisor lands it with settings set in its settings chore)
   pane question [--json]   (what the supervisor's terminal is asking; the owner answers it on the dashboard's card, which sends that option's digit key and nothing else: no command answers it)
-  thread reply <t-id> "<words>" [--refs <type>:<id>…] [--pending] [--re <u-id>] [--off-subject "<why>"] [--no-ask "<why>"] [--anyway] | thread reply <t-id> --part <n> "<words>", then thread reply <t-id> --after-parts ["<last words>"] [reply's flags] | thread ask <t-id> --question "…" [--off-subject "<why>"] <ask's flags> | thread ask <t-id> --turn <u-id> [--seen-turn <u-id>] [--owner-said "<whole clauses>" [--at <n>]] --question "…" <ask's flags> | thread ready <t-id> --outcome "<line>" | thread unready <t-id> --reason "<line>"   (supervisor; the responder replies too)   reply, ask an Inbox question in it, propose resolving it (on an artifact note it takes a picture of the spot: look at it), withdraw a proposal or a session's mark; a turn nothing waits on (no owner turn owed, no open handoff) names its --refs on the thread's subject, or follows up your --pending turn with --re <that turn>, or says --off-subject "<why>"
+  thread reply <t-id> "<words>" [--refs <type>:<id>…] [--pending] [--re <u-id>] [--off-subject "<why>"] [--no-ask "<why>"] [--anyway] | thread reply <t-id> --part <n> "<words>", then thread reply <t-id> --after-parts ["<last words>"] [reply's flags] | thread ask <t-id> --question "…" [--off-subject "<why>"] <ask's flags> | thread ask <t-id> --turn <u-id> [--seen-turn <u-id>] [--owner-said "<whole clauses>" [--at <n>]] --question "…" <ask's flags> | thread ready <t-id> --outcome "<line>" [--no-change "<why>"] | thread unready <t-id> --reason "<line>"   (supervisor; the responder replies too)   reply, ask an Inbox question in it, propose resolving it (on an artifact note only once the change is on main, or with --no-change "<why>" when the page needed none; it takes a picture of the spot: look at it), withdraw a proposal or a session's mark; a turn nothing waits on (no owner turn owed, no open handoff) names its --refs on the thread's subject, or follows up your --pending turn with --re <that turn>, or says --off-subject "<why>"
   thread working <t-id> [--done]   (the session holding the owner's turn: the card shows it is responding until you reply)
   thread show <t-id> [--json] | thread list [--waiting [--responder] | --with <session> | --open | --all] [--json]   the thread, its subject framed as data; --waiting: open threads where the supervisor owes a reply; --waiting --responder: the owner's turns owed and routed to the responder, oldest first; --with: the artifact notes handed to that session, not yet marked
   withdraw <qid> [--reason r] | questions [--all] [--id q] [--json]   questions print in Inbox order: the most valuable first
