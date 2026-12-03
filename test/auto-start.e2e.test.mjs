@@ -78,8 +78,8 @@ test('auto-start: off starts nothing; on, a stable ready ticket starts once ther
     // memory back under: room freed, ch-01-a starts (it waited), never the held one or the one whose dep isn't merged
     use(33 * G);
     const said = ok(old, ['auto-start-tick'], M);
-    assert.match(said, /^started ch-01-a: ready 1\d min, after it waited for room; 1\/no cap workers with it; load 6\.0, under 18; memory at 69%, under its 80% ceiling$/m);
-    assert.match(said, /^room freed: 1 ready; started ch-01-a$/m);
+    assert.match(said, /^auto-start: started ch-01-a: ready 1\d min, after it waited for room; 1\/no cap workers with it; load 6\.0, under 18; memory at 69%, under its 80% ceiling$/m);
+    assert.match(said, /^auto-start: room freed: 1 ready; started ch-01-a$/m);
     const [a] = autoActs();
     assert.match(a.what, /^made worker ch-01-a in \S+, by the kit's auto-start: ready 1\d min, after it waited for room/);
     assert.deepEqual(a.refs, ['ch-01-a']);

@@ -6191,7 +6191,8 @@ function readyData({ planAhead = false } = {}) {
   return { ts, rows, held, waiting, active, perComponent, settings: s };
 }
 function cmdReady() {
-  const { ts, rows, held, waiting, active, perComponent, settings: s } = readyData({ planAhead: !!flags['plan-ahead'] });
+  const ts = tickets();
+  const { rows, held, waiting, active, perComponent, settings: s } = readyData({ planAhead: !!flags['plan-ahead'] });
   // both caps read the same way: a positive number is a cap, anything else (null, 0) is none
   const capped = (r) => (perComponent[r.component] ?? 0) >= capOf(s.max_active_per_component);
   if (flags.json) return json({ ready: rows, held, waiting, active, active_per_component: perComponent, caps: { max_active_tickets: s.max_active_tickets, max_active_per_component: s.max_active_per_component, incident_slots: s.incident_slots } });
@@ -27108,12 +27109,14 @@ function memoryFull(s = loadSettings()) {
 }
 /* auto-start start */
 // auto_start_ready (supervisor.md §5, Auto-start): whether the kit starts a ready ticket by itself
-// when there is room for it, on the dashboard's minute tick (auto-start-tick), as worker <id> would.
+// when there is room for it, on the dashboard's minute tick (accounts-tick's last step), as worker <id> would.
 // 'off' (the default) starts nothing; 'when-freed' starts only a ticket that waited for room (the
 // machine's memory at its ceiling, or a cap at its limit) while it was ready; 'always' any ticket
 // ready and stable. Anything else counts as off. Whatever it says, the tick wakes the supervisor's
 // wait when room frees while ready work waits. Pure here, so a test runs it by itself.
 const AUTO_START_MODES = ['off', 'when-freed', 'always'];
+// what an auto-start's worker-slots act carries as its for
+const AUTO_START_FOR = 'auto-start';
 const AUTO_START_DEFAULT = 'off';
 const autoStartMode = (v) => (AUTO_START_MODES.includes(v) ? v : AUTO_START_DEFAULT);
 const autoStartProblem = (v) => (v === undefined || v === null || AUTO_START_MODES.includes(v) ? null : `settings.auto_start_ready is ${JSON.stringify(v) ?? String(v)}: it is "off", "when-freed" or "always"; until it is, off applies`);
@@ -30451,6 +30454,10 @@ function cmdAccountsTick() {
   if (!state.supervisor_limit && !supervisorRestarted) {
     try { state.supervisor_quiet = quietSupervisor(before); } catch (e) { warn(`supervisor watchdog: ${e?.message ?? e}`); }
   }
+  // auto-start (auto_start_ready, and the room-freed wake), with what is left of the tick; a failure
+  // here never stops the tick's own record
+  // Not a session's own dashboard (its tick runs with the hub record off): only the project's starts work.
+  if (!hubRecordOff()) try { autoStartTick(Math.max(0, RESTART_TICK_MS - (Date.now() - began))); } catch (e) { warn(`auto-start: ${e?.message ?? e}`); }
   fs.mkdirSync(runDir, { recursive: true });
   const tmp = `${ACCOUNTS_FILE}.${process.pid}`;
   fs.writeFileSync(tmp, JSON.stringify(state));
@@ -30463,6 +30470,8 @@ function cmdAccountsTick() {
 const AUTO_START_FILE = runPath('auto-start.json');
 // wait's own mark: the newest wake seq it has reported
 const WAIT_AUTO_START_FILE = runPath('wait-auto-start');
+// one tick at a time (autoStartTick)
+const AUTO_START_LOCK = runPath('auto-start.lock');
 function autoStartState() {
   try { const j = JSON.parse(readText(AUTO_START_FILE) ?? 'null'); return j && typeof j === 'object' && !Array.isArray(j) ? j : null; } catch { return null; }
 }
@@ -30515,11 +30524,32 @@ function autoStartInputs(now = Date.now()) {
     launched: [...launched], supervisorAt, startsAt,
   };
 }
-// auto-start-tick: the dashboard's, once a minute, as the supervisor (as accounts-tick). It decides
-// (autoStartDecide), starts at most one ticket as worker <id> --for auto-start would, and leaves at
-// most one wake for wait. What it says goes to the dashboard's log once, however many ticks repeat it.
+// auto-start-tick: one tick by hand; the dashboard runs it each minute as accounts-tick's last step,
+// as the supervisor. It decides (autoStartDecide), starts at most one ticket as worker <id> --for
+// auto-start would, and leaves at most one wake for wait. What it says goes to the dashboard's log
+// once, however many ticks repeat it.
 function cmdAutoStartTick() {
   if (logWriter() !== 'supervisor' || ['worker', 'planner'].includes(process.env.DEVTEAM_ROLE)) die('auto-start-tick: the supervisor does this');
+  autoStartTick();
+}
+// One auto-start tick: accounts-tick's last step each minute (in its child, so a quiet minute starts
+// no other node process), or auto-start-tick by hand. budget: ms a start may take (0: decide and wake,
+// start nothing this tick). Its lines start "auto-start:" in the dashboard's log.
+function autoStartTick(budget = RESTART_CHILD_MS) {
+  const say = (l) => out(`auto-start: ${l}`);
+  // one tick at a time across a project's dashboards: a lock file, taken over once its holder is gone
+  // or it is older than a tick can run
+  const lock = AUTO_START_LOCK;
+  fs.mkdirSync(runDir, { recursive: true });
+  try { fs.writeFileSync(lock, `${process.pid}\n`, { flag: 'wx' }); } catch {
+    let stale = true;
+    try { const pid = Number(readText(lock)); stale = !pidAlive(pid) || Date.now() - fs.statSync(lock).mtimeMs > 3 * 60000; } catch {}
+    if (!stale) return;
+    try { fs.writeFileSync(lock, `${process.pid}\n`); } catch { return; }
+  }
+  try { autoStartTickHeld(budget, say); } finally { try { if (Number(readText(lock)) === process.pid) fs.rmSync(lock, { force: true }); } catch {} }
+}
+function autoStartTickHeld(budget, say) {
   const now = Date.now();
   const before = autoStartState();
   const input = autoStartInputs(now);
@@ -30528,23 +30558,24 @@ function cmdAutoStartTick() {
   let seq = Number.isFinite(before?.seq) ? before.seq : 0;
   const started = [];
   const failed = [];
+  if (d.start && budget < RESTART_MIN_MS) { d.start = null; d.idle = "accounts-tick's minute had no time left for a start: the next tick"; }
   if (d.start) {
     const { id, why } = d.start;
     const env = { ...process.env, DEVTEAM_ROLE: 'supervisor' };
     for (const k of ['TMUX_PANE', 'DEVTEAM_TICKET', 'DEVTEAM_FEATURE']) delete env[k];
-    const r = spawnSync(process.execPath, [process.argv[1], 'worker', id, '--for', 'auto-start', '--why', why], { cwd: mainRoot, env, encoding: 'utf8', timeout: RESTART_CHILD_MS, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'pipe'] });
-    if (r.status === 0) { started.push({ id, why }); out(`started ${id}: ${why}`); }
+    const r = spawnSync(process.execPath, [process.argv[1], 'worker', id, '--for', 'auto-start', '--why', why], { cwd: mainRoot, env, encoding: 'utf8', timeout: Math.min(RESTART_CHILD_MS, budget), killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'pipe'] });
+    if (r.status === 0) { started.push({ id, why }); say(`started ${id}: ${why}`); }
     else {
       const err = (r.stderr || r.error?.message || `exit ${r.status}`).trim().split('\n').pop().replace(/^devteam: /, '').slice(0, 200);
       failed.push({ id, why: err });
       if (d.state.tickets[id]) d.state.tickets[id].failed_at = now;
-      out(`could not start ${id}: ${err}`);
+      say(`could not start ${id}: ${err}`);
     }
   }
   if (d.wake || started.length) {
     const w = { seq: ++seq, at: new Date(now).toISOString(), ready: d.wake?.ready ?? 0, freed: !!d.wake?.freed, why: d.wake?.why ?? 'auto-start', started, failed };
     wakes.push(w);
-    if (w.freed) out(`room freed: ${w.ready} ready${started.length ? `; started ${started.map((x) => x.id).join(', ')}` : ''}`);
+    if (w.freed) say(`room freed: ${w.ready} ready${started.length ? `; started ${started.map((x) => x.id).join(', ')}` : ''}`);
   }
   const state = { ...d.state, mode: autoStartMode(input.mode), idle: d.idle, seq, wakes: wakes.slice(-AUTO_START.wakes_kept) };
   fs.mkdirSync(runDir, { recursive: true });
@@ -33243,24 +33274,6 @@ async function cmdDashboard() {
       accountsSaid = said;
     }));
   };
-  // Auto-start (auto_start_ready), one run at a time, as the supervisor, on the same minute: it starts
-  // at most one ready ticket and leaves wait its wake when room frees. Never from a session's own
-  // dashboard: only the project's starts work. What it says goes to the log once, as accounts' does.
-  let autoRunning = false;
-  let autoSaid = '';
-  const autoStartTick = () => {
-    if (autoRunning || sessionRun()) return;
-    autoRunning = true;
-    const env = { ...process.env, DEVTEAM_ROLE: 'supervisor' };
-    for (const k of ['DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_CHANNEL']) delete env[k];
-    if (hubRecordOff()) env.DEVTEAM_HUB_RECORD = 'off';
-    trackChild(execFile(process.execPath, [self, 'auto-start-tick'], { cwd: mainRoot, env, timeout: RESTART_TICK_MS + 60000, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024 }, (err, stdout, stderr) => {
-      autoRunning = false;
-      const said = `${stdout}${err ? ` ${stderr || err.message}` : ''}`.trim();
-      if (said && said !== autoSaid) log(`auto-start: ${said}`);
-      autoSaid = said;
-    }));
-  };
   // One dashboard-data run at a time, shared by every page waiting on it, stopped once it runs well past a good one (buildLimit) (a page
   // with data already waits DATA_WAIT_MS for it, then has that data, marked stale): each
   // refresh used to start its own, and on a slow machine they piled up (one ran for an hour).
@@ -33579,7 +33592,7 @@ async function cmdDashboard() {
   // the hub, unless the box's image serves it; again after a respawn that failed
   let hubHandle = null;
   const startHubOnce = () => { hubHandle = dashboardHub(log); };
-  server.once('listening', () => { log(`started on http://${host}:${port} (node ${process.version})`); out(`devteam dashboard on http://${host}:${port}`); startHubOnce(); every(accountsTick, accountsEveryMs()); every(autoStartTick, accountsEveryMs());
+  server.once('listening', () => { log(`started on http://${host}:${port} (node ${process.version})`); out(`devteam dashboard on http://${host}:${port}`); startHubOnce(); every(accountsTick, accountsEveryMs());
     // warm (kit-595, from kit PR #305): one build as it starts listening, so a tab first opened within
     // DATA_REUSE_MS of its end is answered from it at once; one opened during it shares it
     void dashboardData();
@@ -34926,6 +34939,8 @@ function makeSession(role) {
   // worker, and only while every auto-start rule holds as read now (autoStartRefusal, the supervisor's
   // quiet time and the rate), so a start the tick decided a while ago is never one the fleet has since ruled out.
   const autoWhy = flags.for !== undefined ? flagStr('why')?.split('\n')[0].trim().slice(0, 300) : null;
+  // the act's for (not a class: kept off the act's own line)
+  const autoFor = autoWhy ? AUTO_START_FOR : undefined;
   if (flags.for !== undefined) {
     if (flagStr('for') !== 'auto-start') die('--for takes auto-start: the kit\'s own start of a ready ticket (auto-start-tick)');
     if (role !== 'worker' || flags.resume || flags.force) die('--for auto-start starts a new worker: no --resume or --force, and no planner');
@@ -35280,7 +35295,7 @@ function makeSession(role) {
     if (role === 'worker' && !resume) appendLog({ type: 'phase', from: null, to: 'starting', note: `started in ${shown}` }, id);
     // a planner parked by a park is running again
     if (role === 'planner' && lastPhaseOf(name)?.to === 'parked') appendLog({ type: 'phase', from: 'parked', to: 'starting', note: `started in ${shown}` }, name);
-    appendLog({ type: 'act', decision: citing(), class: 'worker-slots', what: `${resume ? 'resumed' : 'made'} ${role} ${name} in ${shown}${block ? `, ticket numbers ${padNN(block.from)}-${padNN(block.to)}` : ''}${refused || memFull ? ` while ${[refused && `its goal is ${holdWords(mode)}`, memFull?.words].filter(Boolean).join(' and ')}, with --force` : memNow && !resume ? `, a resume that started fresh while ${memNow.words}` : ''}${keptWords}${autoWhy ? `, by the kit's auto-start: ${autoWhy}` : ''}`, refs: role === 'worker' ? [id] : goalIds, reversible: true, id_block: block ?? undefined, knowledge: given.length ? given : undefined, for: autoWhy ? 'auto-start' : undefined }, 'supervisor');
+    appendLog({ type: 'act', decision: citing(), class: 'worker-slots', what: `${resume ? 'resumed' : 'made'} ${role} ${name} in ${shown}${block ? `, ticket numbers ${padNN(block.from)}-${padNN(block.to)}` : ''}${refused || memFull ? ` while ${[refused && `its goal is ${holdWords(mode)}`, memFull?.words].filter(Boolean).join(' and ')}, with --force` : memNow && !resume ? `, a resume that started fresh while ${memNow.words}` : ''}${keptWords}${autoWhy ? `, by the kit's auto-start: ${autoWhy}` : ''}`, refs: role === 'worker' ? [id] : goalIds, reversible: true, id_block: block ?? undefined, knowledge: given.length ? given : undefined, for: autoFor }, 'supervisor');
     out(`${resume ? 'resumed' : 'made'} ${role} ${name} in ${shown} at ${wt}${block ? `; ticket numbers ${padNN(block.from)}-${padNN(block.to)} reserved` : ''}`);
     });
   } catch (e) {
