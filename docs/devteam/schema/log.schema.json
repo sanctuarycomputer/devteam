@@ -2501,6 +2501,12 @@
             "pattern": "^[0-9a-f]{40,64}$",
             "x-tip": "The commit a stacked worker started from."
           },
+          "unstacked_from": {
+            "description": "On the act unstack writes (worker-slots): the base ticket the first ref was stacked on, which the owner's answer in approved_by ends; that ticket stands on main again. Only this act, or the base's merge, ends a stack; a launch act without stacked_on never does.",
+            "type": "string",
+            "minLength": 1,
+            "x-tip": "The base a stacked ticket was taken off, on the owner's answer."
+          },
           "entry_hash": {
             "description": "On a registry-edit act (link add|set|rm), or a governance-edit or gate-change act from link … --approved: the link entry it wrote, as sha256:<hex> of its canonical JSON, or null when it removed the link. merge lands a change to a url link only when an act naming the link recorded exactly the entry that lands, and a change to a repo link only when an act of the --approved answer naming the link did. An act without it (written before it existed) never matches.",
             "type": [
