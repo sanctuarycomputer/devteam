@@ -4,6 +4,7 @@
 // calls from it (APPS.md, The view stubs' exports), each a hoisted function that calls settings' module at call time.
 // Settings' modules import other views, so a call made while the cycle is still loading can find its target unbound:
 // call these from a function another view runs later, never at its top level.
+import '../../shared/ui/stepper';
 import './settings.css';
 import * as Fleet from './fleet';
 import * as Jobs from './jobs';

@@ -13,6 +13,8 @@ import * as Pieces from './pieces';
 import * as History from './history';
 import * as Cache from '../../lib/peeks-cache';
 import PeeksClient from './client';
+import Button from '../../shared/ui/button';
+import DrawerHead from '../../shared/ui/drawer-head';
 // `Loose` is `any`: index.html's values have no declared types.
 type Loose = any;
 
@@ -21,8 +23,7 @@ export default function View() {
     <>
       <div className="scrim" id="scrim" hidden></div>
       <aside className="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-bar-title" hidden>
-        {/* ui-candidate: card (apps-src@2: src/shared/ui/ has no component yet, so the port keeps index.html's markup) */}
-        <div className="drawer-head"><h2 id="drawer-bar-title"></h2><span className="end">{/* ui-candidate: button (apps-src@2: src/shared/ui/ has no component yet, so the port keeps index.html's markup) */}<button className="ghost icon-btn" id="drawer-close" aria-label="Close"><i className="icon-x" aria-hidden="true"></i></button></span></div>
+        <DrawerHead titleId="drawer-bar-title" end={<Button kind="ghost" icon id="drawer-close" label="Close"><i className="icon-x" aria-hidden="true"></i></Button>} />
         <div className="drawer-body" id="drawer-body"></div>
       </aside>
       {/* the page bar's top-right button, mirrored above the scrim beside an open peek (kit-88 spec §2.1) */}

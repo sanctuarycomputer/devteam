@@ -15,6 +15,7 @@ import module from 'node:module';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { uiForms } from './lib/ui-forms.mjs';
 
 const read = (rel) => fs.readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8');
 const MOVES = JSON.parse(read('test/fixtures/next-moves/moves.json')).moves;
@@ -31,6 +32,10 @@ const test = (name, o, fn) => { if (typeof o === 'function') { fn = o; o = {}; }
 const lib = (...p) => import(pathToFileURL(path.join(LIB, ...p)).href);
 const { nextMoveLine } = UNBUILT ? {} : await lib('lib', 'next-move-line.js');
 const { esc } = UNBUILT ? {} : await lib('lib', 'shell-page.js');
+// kit-1042: the string forms of src/shared/ui/ (badgeHtml, peekSectionHtml…), which the views' sources call, compiled by
+// test/lib/ui-forms.mjs and put in the sandbox; imported once, so its scratch folder goes at once
+const UI = UNBUILT ? null : await uiForms(path.join(ROOT, 'apps', 'dashboard'));
+UI?.close();
 
 // a module's declaration by name, types stripped: `export function <name>(` to its closing `}` at column 0, or
 // `export const <name>` to the line that ends it (`;` on its own line's end at column 0's statement)
@@ -48,6 +53,7 @@ function page() {
   const cards = stripped('views/goals/cards.ts'), peek = stripped('views/peek-kinds/goal-peek.ts');
   const code = [decl(cards, 'goalState'), decl(cards, 'goalStateOf'), decl(cards, 'goalCardHtml'), decl(peek, 'gpCard'), decl(peek, 'GOAL_PEEK_SECTIONS')].join('\n');
   const ctx = vm.createContext({
+    ...UI?.forms,
     esc, nextMoveLine: (mv, now = NOW) => nextMoveLine(mv, now),
     shell: { DATA: { ooda: { goals: [] } } }, viewer: () => false, goalsState: { FLEET: { data: null } }, peeksState: { KEY_TIPS: {} },
     reviewState: { HOLD_STATE_WORDS: { parked: 'Parked', draining: 'Draining' } }, holdState: (h) => (h.mode === 'park' ? 'parked' : 'draining'), fleetMoveReady: () => true,

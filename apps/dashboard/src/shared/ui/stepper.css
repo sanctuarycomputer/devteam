@@ -1,0 +1,3 @@
+/* stepper: its rules, moved unchanged from views/settings/settings.css (kit-1042) */
+.stepper { display: inline-flex; align-items: center; } .seg .stepper { border-left: 1px solid var(--line-2); }
+.stepper button { height: 28px; width: 28px; padding: 0; margin: 0; border: 0; border-radius: 0; }

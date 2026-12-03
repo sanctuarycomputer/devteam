@@ -1,0 +1,13 @@
+/* file-chip: its rules, moved unchanged from views/attachments/attachments.css (kit-1042) */
+.file-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; min-width: 0; }
+.file-chip { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; min-width: 0; height: auto; margin: 0; padding: 0 7px; border-radius: 999px; font: inherit; font-size: 11px; font-weight: 500; line-height: 18px; white-space: nowrap; text-decoration: none; cursor: pointer;
+    --c: var(--fg-2); color: var(--c); background: color-mix(in srgb, var(--c) 9%, transparent); border: 1px solid color-mix(in srgb, var(--c) 22%, transparent); }
+.file-chip:hover { opacity: 1; background: color-mix(in srgb, var(--c) 16%, transparent); }
+span.file-chip { cursor: default; }
+span.file-chip:hover { background: color-mix(in srgb, var(--c) 9%, transparent); }
+.file-chip i { flex: none; }
+.file-chip .chip-name { min-width: 0; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); }
+.file-chip .chip-size { flex: none; color: var(--muted); }
+.file-chip.gone { --c: var(--red-fg); cursor: default; }
+.file-chip.gone .chip-name { color: var(--muted); text-decoration: line-through; }
+.file-chip .chip-gone { flex: none; }

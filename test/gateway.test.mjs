@@ -87,8 +87,17 @@ const freePort = () => new Promise((resolve, reject) => { const v = net.createSe
 // the image's variables gets them only where a test means it to.
 const BOX_VARS = ['DEVTEAM_IMAGE_HUB', 'DEVTEAM_KIT_RELEASE', 'DEVTEAM_BOX_TOOLS'];
 const cleared = (extra = {}) => { const e = { ...process.env }; for (const k of BOX_VARS) delete e[k]; return Object.assign(e, extra); };
+// A port freePort found is anyone's until the gateway binds it (another file's listen(0), a
+// connection's own end): a gateway that lost it (EADDRINUSE) is made again, afresh, on another.
 async function gateway(name, extra = {}) {
-  const port = await freePort();
+  for (let i = 0; ; i++) {
+    try { return await gatewayOn(await freePort(), name, extra); } catch (e) {
+      if (e.code !== 'EADDRINUSE' || i >= 4) throw e;
+      for (const d of [name, `${name}-uploads`]) fs.rmSync(path.join(tmp, d), { recursive: true, force: true });
+    }
+  }
+}
+async function gatewayOn(port, name, extra) {
   const publicUrl = `http://box.localhost:${port}`;
   const inst = (p) => `http://${p}.box.localhost:${port}`;
   const auth = publicUrl;
@@ -102,7 +111,7 @@ async function gateway(name, extra = {}) {
   const uploadsDir = path.join(tmp, `${name}-uploads`);
   fs.mkdirSync(uploadsDir, { recursive: true, mode: 0o750 });
   const g = G.createGateway({ publicUrl, dir, ttydPort, ttydPage, uploadsDir, log: (m) => logs.push(m), ...extra });
-  await new Promise((r) => g.server.listen(port, '127.0.0.1', r));
+  await new Promise((resolve, reject) => { g.server.once('error', reject); g.server.listen(port, '127.0.0.1', () => { g.server.off('error', reject); resolve(); }); });
   const token = /claim#([A-Za-z0-9_-]+)/.exec(logs.join('\n'))?.[1];
   let jar = '';
   let flowJar = ''; // the flow cookie of a passkey ceremony, sent to the box's own name beside the session
@@ -590,7 +599,7 @@ test('on https: the cookie is Secure and SameSite=None for every name, and HSTS 
   const dir = path.join(tmp, 'https');
   const logs = [];
   const g = G.createGateway({ publicUrl: 'https://box.localhost', dir, ttydPort: await freePort(), log: (m) => logs.push(m) });
-  await new Promise((r) => g.server.listen(port, '127.0.0.1', r));
+  await new Promise((resolve, reject) => { g.server.once('error', reject); g.server.listen(port, '127.0.0.1', () => { g.server.off('error', reject); resolve(); }); });
   const token = /claim#([\w-]+)/.exec(logs.join(' '))[1];
   let flowJar = '';
   const call = (host, method, route, body, headers = {}) => new Promise((resolve, reject) => {

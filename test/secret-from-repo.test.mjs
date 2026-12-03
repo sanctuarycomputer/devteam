@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fleetFixture, freePort, startDashboard, until, write } from './lib/kit.mjs';
+import { dashboardOnFreePort, fleetFixture, write } from './lib/kit.mjs';
 
 // A ruby for the source repo: the one on PATH, or (where ruby is a version manager's shim with no
 // global version, as on a box) one the fixture store pins in .tool-versions, as a real store repo does.
@@ -362,10 +362,8 @@ test('a dashboard fixture stops its dashboards before it goes, and a failed remo
   });
   // added after dashCleanup's hook, so it runs after it: the fixture's own hook removed it
   t.after(() => assert.equal(fs.existsSync(F.base), false, "dashCleanup's own after hook removed the fixture"));
-  const port = await freePort();
-  const d = startDashboard(F.old, F.env({}), ['--port', String(port)]);
+  const { dash: d } = await dashboardOnFreePort(F.old, F.env({}));
   R.dashes.push(d);
-  await until(() => new RegExp(`dashboard on http://127\\.0\\.0\\.1:${port}\\b`).test(d.out()), 'the dashboard');
   await assert.rejects(R.cleanup(), /^Error: secret-from-cleanup: removing the fixture failed after its dashboards stopped \(ENOTEMPTY\); left: \S/);
   assert.deepEqual(atRemove, [{ exited: true, closed: true }], 'every dashboard stopped, its pipes closed, before the removal');
 });
@@ -376,11 +374,10 @@ test('the dashboard copies through /api/secret only with the digest of what its 
   const R = dashCleanup(t, 'secret-from-api', F);
   const q = ask([{ name: 'NOTION_TOKEN', sink: 'file:config/dev.key', from: `repo:keystore:rails-credentials:default:${TOKEN_PATH}` }]).out.trim().split('\n').pop();
   assert.match(q, /^q-/);
-  const port = await freePort();
-  const B = `http://127.0.0.1:${port}`;
-  const d = startDashboard(F.old, F.env(as()), ['--port', String(port)]);
+  // dashboardOnFreePort: a dashboard that lost its port to another process is started again on another
+  const { dash: d, port } = await dashboardOnFreePort(F.old, F.env(as()));
   R.dashes.push(d);
-  await until(() => new RegExp(`dashboard on http://127\\.0\\.0\\.1:${port}\\b`).test(d.out()), 'the dashboard');
+  const B = `http://127.0.0.1:${port}`;
   const post = (body) => fetch(`${B}/api/secret`, { signal: AbortSignal.timeout(120000), method: 'POST', headers: { 'content-type': 'application/json', origin: B, 'sec-fetch-site': 'same-origin' }, body: JSON.stringify(body) });
   let r = await post({ id: q, from_sources: true });
   assert.equal(r.status, 400, 'no grant, no copy');
