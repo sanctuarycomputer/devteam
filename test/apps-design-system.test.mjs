@@ -18,7 +18,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
-import { PORTS, bareProject } from './lib/kit.mjs';
+import { PORTS, bareProject, startDashboard } from './lib/kit.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(here, '..');
@@ -286,10 +286,26 @@ const WATCH = `(() => {
   const ES = window.EventSource;
   window.EventSource = function (...a) { w.sockets.push(String(a[0])); return new ES(...a); };
 })();`;
+// A watcher for a process group: it holds the read end of a pipe from this process, and when the pipe ends
+// (the kernel closes the write end on any death of this process, SIGTERM and SIGKILL too, and Node opens it
+// close-on-exec, so nothing this process starts holds it) it SIGKILLs the group. test/lib/kit.mjs's DASH_WATCH,
+// byte for byte (startDashboard's watcher), which kit.mjs doesn't export.
+const GROUP_WATCH = `const g = Number(process.argv[1]); const end = () => { try { process.kill(-g, 'SIGKILL'); } catch {} process.exit(0); };
+process.stdin.on('end', end); process.stdin.on('close', end); process.stdin.on('error', end); process.stdin.resume();`;
 // A command in a process group of its own, ended whole (TERM, then KILL) when it outlives ms or the test
-// ends first: a build's workers never outlive it. Resolves { status, out, timedOut }.
+// ends first: a build's workers never outlive it. A test process killed outright runs neither its timer nor
+// its teardown, so a GROUP_WATCH watcher ends the group then. On close the group is killed first, then the
+// watcher, so the group never outlives its watcher. Resolves { status, out, timedOut }.
 const inGroup = (cmd, args, opts, ms, later) => new Promise((resolve) => {
   const c = spawn(cmd, args, { ...opts, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+  let watcher = null;
+  if (c.pid) {
+    watcher = spawn(process.execPath, ['-e', GROUP_WATCH, String(c.pid)], { detached: true, stdio: ['pipe', 'ignore', 'ignore'] });
+    watcher.on('error', () => {});
+    watcher.stdin.on('error', () => {});
+    watcher.unref();
+    watcher.stdin.unref();
+  }
   let out = '', timedOut = false;
   c.stdout.on('data', (d) => { out += d; });
   c.stderr.on('data', (d) => { out += d; });
@@ -297,7 +313,14 @@ const inGroup = (cmd, args, opts, ms, later) => new Promise((resolve) => {
   const timer = setTimeout(() => { timedOut = true; end(); }, ms);
   later(() => { if (c.exitCode === null && c.signalCode === null) end(); });
   c.on('error', (e) => { clearTimeout(timer); resolve({ status: null, out: `${out}\n${e.message}`, timedOut }); });
-  c.on('close', (status) => { clearTimeout(timer); try { process.kill(-c.pid, 'SIGKILL'); } catch {} resolve({ status, out, timedOut }); });
+  // close follows a failed spawn too, with no pid and so no watcher
+  c.on('close', (status) => {
+    clearTimeout(timer);
+    try { process.kill(-c.pid, 'SIGKILL'); } catch {}
+    try { watcher?.kill('SIGKILL'); } catch {}
+    watcher?.stdin.destroy();
+    resolve({ status, out, timedOut });
+  });
 });
 const freePort = () => new Promise((resolve, reject) => { const s = net.createServer(); s.on('error', reject); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); }); });
 const until = async (f, what, ms = 30000) => {
@@ -327,10 +350,12 @@ const procs = () => {
   return out;
 };
 // The file's time, under test.yml's 300 s watchdog for a file (which would end the test without its
-// teardown): F1's own bound, its teardown's (the server's 3 s, Chrome's close at most 8 s, the scratch
-// folder), F2's wait, and 20 s for the rest of the file. And what F1 started (its children and their
-// process groups), read once its server and Chrome are up, for F2.
-const WATCHDOG = 300000, F1_TIMEOUT = 240000, TEARDOWN_MAX = 15000, F2_WAIT = 10000, REST = 20000;
+// teardown): F1's own bound, its teardown's (Chrome's close at most 8 s, the server's stop() at most 20 s:
+// 10 s to exit, 10 s for its group, a little over when its timers drift under load; the scratch folder),
+// F2's wait, and 20 s for the rest of the file. Each is a worst case its own timer bounds, and together they
+// fill the watchdog with no slack. And what F1 started (its children and their process groups), read once
+// its server and Chrome are up, for F2.
+const WATCHDOG = 300000, F1_TIMEOUT = 240000, TEARDOWN_MAX = 30000, F2_WAIT = 10000, REST = 20000;
 let f1Started = null;
 
 test('F1 in the tree: /#design-system from the dashboard server, light and dark: tokens, every entry under its anchor, the filter, the event list, nothing fetched, no socket, no poll, no error, no violation; an anchor scrolls to its entry; / mounts the shell, and so do /#design-systemx and /index.html#design-system', { skip: skipChrome, timeout: F1_TIMEOUT }, async (t) => {
@@ -365,26 +390,21 @@ test('F1 in the tree: /#design-system from the dashboard server, light and dark:
   fs.cpSync(path.join(copy, 'out'), served, { recursive: true });
   const port = await freePort();
   live('the dashboard server');
-  const dash = spawn(process.execPath, [path.join(root, 'docs', 'devteam', 'scripts', 'cli.mjs'), 'dashboard', '--port', String(port)], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
-  let said = '';
-  dash.stdout.on('data', (d) => { said += d; });
-  dash.stderr.on('data', (d) => { said += d; });
-  // its whole process group, by the PID it started, and waited for
-  later(() => new Promise((r) => {
-    if (dash.exitCode !== null || dash.signalCode !== null) { try { process.kill(-dash.pid, 'SIGKILL'); } catch {} return r(); }
-    const hard = setTimeout(() => { try { process.kill(-dash.pid, 'SIGKILL'); } catch {} }, 3000);
-    dash.once('exit', () => { clearTimeout(hard); try { process.kill(-dash.pid, 'SIGKILL'); } catch {} r(); });
-    try { process.kill(-dash.pid, 'SIGTERM'); } catch { r(); }
-  }));
-  await until(() => /dashboard on http/.test(said) || dash.exitCode !== null, 'the dashboard server', 120000);
-  assert.match(said, /dashboard on http/, `the dashboard server started: ${said.slice(-600)}`);
+  // through the kit's launcher (DEVTEAM_OWN_KIT: the cli.mjs beside it), in a process group of its own, as
+  // startDashboard starts every test's dashboard: its watcher ends that group when this process dies by any
+  // means, a run killed at its timeout (TERM, then KILL) too, so no dashboard outlives the run
+  const dash = startDashboard(root, env, ['--port', String(port)]);
+  // the group, by the PID it started, ended and waited for
+  later(() => dash.stop());
+  await until(() => /dashboard on http/.test(dash.out()) || dash.p.exitCode !== null, 'the dashboard server', 120000);
+  assert.match(dash.out(), /dashboard on http/, `the dashboard server started: ${dash.out().slice(-600)}`);
   live('Chrome');
   const chrome = await openChrome();
   if (t.signal.aborted) { await chrome.close(); live('a page'); }
   later(() => chrome.close());
   const kids = HAS_PROC ? procs().filter((p) => p.ppid === process.pid) : null;
   if (kids) f1Started = { pids: kids.map((p) => p.pid), groups: [...new Set(kids.map((p) => p.pgid))].filter((g) => g !== procs().find((p) => p.pid === process.pid)?.pgid) };
-  if (kids) assert.ok(f1Started.pids.includes(dash.pid), 'F1 sees the server it started');
+  if (kids) assert.ok(f1Started.pids.includes(dash.p.pid), 'F1 sees the server it started');
   const url = (hash) => `http://127.0.0.1:${port}/${hash}`;
   const open = async (hash, scheme) => {
     live('a page');

@@ -13,8 +13,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const lib = path.join(testDir, 'lib');
 const fresh = (name) => fs.mkdtempSync(path.join(os.tmpdir(), `dtr-test-${name}-`));
+// CI's DEVTEAM_TEST_FIT_TIMEOUTS would change the watchdogs a runner here prints: a test sets it itself
 const nodeEnv = (extra) => {
-  const env = { ...process.env, ...extra };
+  const env = { ...process.env, DEVTEAM_TEST_FIT_TIMEOUTS: undefined, ...extra };
   for (const [k, v] of Object.entries(env)) if (v === undefined) delete env[k];
   return env;
 };
@@ -276,7 +277,10 @@ test('parseArgs', () => {
 test('timeouts and rows', () => {
   assert.equal(R.timeoutOf('test/kit.test.mjs', 'chain', null), 600);
   assert.equal(R.timeoutOf('test/dashboard.instances.test.mjs', 'rest', null), 300);
-  assert.equal(Object.keys(R.LONG).filter((f) => f.startsWith('test/dashboard')).length, 0);
+  // kit-210: none of dashboard.test.mjs's split pieces needs a long watchdog (dashboard-data-at-once,
+  // a separate file on real builds, is LONG as it is load-sensitive)
+  assert.equal(Object.keys(R.LONG).filter((f) => f.startsWith('test/dashboard.')).length, 0);
+  assert.equal(R.timeoutOf('test/dashboard-data-at-once.test.mjs', 'rest', null, 162.8), 600);
   assert.equal(R.timeoutOf('test/search.test.mjs', 'rest', null), 300);
   assert.equal(R.timeoutOf('test/kit.test.mjs', 'chain', 7), 7);
   assert.equal(R.nearTimeout(251, 300), true);
@@ -284,6 +288,38 @@ test('timeouts and rows', () => {
   assert.match(R.rowFor({ file: 'test/a.test.mjs', run: 1, seconds: 251, result: 'ok', timeout: 300, repeat: 1 }), /^test\/a\.test\.mjs\s+251\.0\s+ok, near timeout$/);
   assert.doesNotMatch(R.rowFor({ file: 'test/a.test.mjs', run: 1, seconds: 249, result: 'ok', timeout: 300, repeat: 1 }), /near timeout|run/);
   assert.match(R.rowFor({ file: 'test/a.test.mjs', run: 2, seconds: 1, result: 'failed (exit 1)', timeout: 300, repeat: 3 }), /failed \(exit 1\) \(run 2\)$/);
+});
+
+// DEVTEAM_TEST_FIT_TIMEOUTS (test.yml): a watchdog of 3 times the file's time in test/timings.json,
+// 120 s at least, the base at most; --file-timeout still wins, and a file with no time keeps the base
+test('fitted watchdogs', (t) => {
+  assert.equal(R.fitTimeout(300, 1.3), 120, 'a file of seconds: the floor');
+  assert.equal(R.fitTimeout(300, 82.2), 247);
+  assert.equal(R.fitTimeout(300, 162.5), 300, 'never past the base');
+  assert.equal(R.fitTimeout(600, 250), 600);
+  for (const none of [null, undefined, -1, 'x', NaN]) assert.equal(R.fitTimeout(300, none), 300, String(none));
+  assert.equal(R.timeoutOf('test/a.test.mjs', 'rest', null, 10), 120);
+  // finals F1: the chain and the LONG files are never fitted below their 600 s
+  assert.equal(R.timeoutOf('test/kit.test.mjs', 'chain', null, 10), 600);
+  for (const f of Object.keys(R.LONG)) assert.equal(R.timeoutOf(f, 'rest', null, 86.3), R.LONG[f], f);
+  assert.ok(R.LONG['test/ack-budget.test.mjs'] >= 600, 'ack-budget (about 230 s on CI) stays LONG');
+  // a passing file far over its recorded time says so
+  assert.equal(R.isStale(130, 86.3), true);
+  assert.equal(R.isStale(129, 86.3), false, 'within 1.5 times');
+  assert.equal(R.isStale(39, 10), false, 'under 40 s: the 120 s floor covers it');
+  assert.equal(R.isStale(500, null), false, 'no recorded time');
+  assert.match(R.staleLine('test/a.test.mjs', 130, 86.3), /^STALE TIME: test\/a\.test\.mjs took 130\.0 s, 1\.5 times its 86\.3 s in test\/timings\.json: refresh test\/timings\.json/);
+  assert.equal(R.timeoutOf('test/a.test.mjs', 'rest', 7, 10), 7, '--file-timeout wins');
+  assert.equal(R.parseArgs([], { DEVTEAM_TEST_FIT_TIMEOUTS: '1' }, root).fit, true);
+  assert.equal(R.parseArgs([], {}, root).fit, false);
+  const dir = weightsRoot(t, { files: T({ a: 10, b: 200 }) });
+  const plan = (o) => Object.fromEntries(R.planRun({ files: L('a', 'b', 'c'), groups: null, shard: null, ...o }, dir).map((p) => [p.file, p.timeout]));
+  assert.deepEqual(plan({ fit: true }), T({ a: 120, b: 300, c: 300 }));
+  const fitted = R.planRun({ files: L('a', 'c'), groups: null, shard: null, fit: true }, dir);
+  assert.deepEqual(fitted.map((p) => p.recorded), [10, undefined], 'the time a fitted watchdog stands on, for its timeout line and the stale check');
+  assert.deepEqual(plan({ fit: false }), T({ a: 300, b: 300, c: 300 }));
+  assert.deepEqual(plan({ fit: true, fileTimeout: 50 }), T({ a: 50, b: 50, c: 50 }));
+  assert.match(src('.github/workflows/test.yml'), /^      DEVTEAM_TEST_FIT_TIMEOUTS: '1'$/m, 'CI fits them');
 });
 
 test('lastFinished', () => {

@@ -11292,6 +11292,8 @@ function tlPlaceCard(t) {
   // a page card parked at the window's top left first (kit-715 design change 5): left where it stood, uncapped, it can
   // run past the page's end, and the scrollbar that brings moves the panel it is placed beside; placed below, in this task
   if (!fixed) { card.style.left = `${scrollX}px`; card.style.top = `${scrollY}px`; }
+  // a draft's Inbox card that a redraw replaced (a data read rewrites #questions and #answered): the same card again, by its id there
+  if (TL.draft?.el && !TL.draft.el.isConnected && TL.draft.el.id) TL.draft.el = [$('questions'), $('answered')].map((b) => b?.querySelector(`:scope > [id="${CSS.escape(TL.draft.el.id)}"]`)).find(Boolean) ?? TL.draft.el;
   let r = null, el = null;
   if (t) { r = tlTargetRect(t.subject); el = r && t.subject?.kind === 'item' ? tlHome(t.subject) : null; }
   else if (TL.draft.el?.isConnected || fixed) { el = TL.draft.el?.isConnected ? TL.draft.el : tlHome(TL.draft.subject); r = tlVisible(el) ? el.getBoundingClientRect() : null; }

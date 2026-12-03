@@ -22,6 +22,13 @@
 //                        "timed out: <file> after <s> s (last test finished: <name>)". A file that
 //                        took over 5/6 of its timeout is flagged "near timeout" in the summary.
 //                        No --test-timeout is passed to node: the watchdog is the hang guard.
+//                        With DEVTEAM_TEST_FIT_TIMEOUTS=1 (CI's test.yml sets it) and no --file-timeout,
+//                        a file with a time in test/timings.json ("files", its slowest major) gets
+//                        3 times that, 120 s to 300 s: a file that takes 5 s and hangs is stopped at
+//                        120 s, not 300. The chain and LONG's files keep their 600 s. Its timeout line
+//                        says it was fitted; and a file that passes in over STALE times its recorded
+//                        time (and 40 s or more) prints "STALE TIME: …", so the times are refreshed
+//                        before a watchdog fitted to them kills a passing file.
 //   --group g[,g…]       only files in these groups, read from the files themselves:
 //                          chain   test/kit.test.mjs
 //                          alone   the files in ALONE below
@@ -44,6 +51,14 @@
 // weighs 1. A sharded run prints its shard's files with no time once, after the summary rows:
 // "unweighed on Node N …".
 //
+// test/flaky.json: the known flaky files, at most FLAKY_MAX, each { "reason", "cause", "until" }: why
+// it is listed, what is known of the cause, and the last day (YYYY-MM-DD, UTC) its entry counts. A
+// listed file that fails (or times out) runs once more, after the run's other files; passing then,
+// it counts as passed, and the run prints "FLAKY: <file> …" with its first result and the entry's
+// reason, in its row and after the summary. Failing again, it fails as any file does. A file not in
+// the list, an entry past its day or missing a field, a list over FLAKY_MAX, and any run with
+// --repeat over 1 (which looks for flakes) never retry anything.
+//
 // Each file runs with TMPDIR set to a scratch folder of its own (under /tmp/dtr- where /tmp is
 // writable), removed when the file ends, and DEVTEAM_TEST_SHARED_TMP naming the shared temp dir
 // (port locks, the compile cache, and this runner's own tmux shim, which refuses tmux to any
@@ -62,8 +77,34 @@ export const ALONE = ['test/bounds.test.mjs', 'test/browser-handover.close.test.
 // Files known to run longer than 300 s get a longer watchdog here (kit-210 split dashboard.test.mjs).
 // recurring-registry nears 300 s on CI's slowest runner (281 s on Node 18; kit-162 final-11 F2).
 // ack-budget waits on real clocks (ack windows, a move's minute ticking over): about 310 s here.
-export const LONG = { 'test/recurring-registry.test.mjs': 600, 'test/ack-budget.test.mjs': 600, 'test/upkeep-move-matrix.test.mjs': 600, 'test/upkeep-move-matrix-moves.test.mjs': 600 };
+// dashboard-data-at-once waits on real builds and is load-sensitive: about 163 s on CI, up to 249 s
+// on a loaded box, with a worst case near 280 s (its moving-log subtest alone may take 300 s).
+export const LONG = { 'test/recurring-registry.test.mjs': 600, 'test/ack-budget.test.mjs': 600, 'test/dashboard-data-at-once.test.mjs': 600, 'test/upkeep-move-matrix.test.mjs': 600, 'test/upkeep-move-matrix-moves.test.mjs': 600 };
 export const GROUPS = ['chain', 'alone', 'chrome', 'rest'];
+// test/flaky.json (above): the files a failure retries once, by name. Never more than this many.
+export const FLAKY_MAX = 20;
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const said = (v) => typeof v === 'string' && v.trim().length > 0;
+// The list's entries that retry today, by file: { reason, cause, until }. An entry missing a field,
+// or past its day, is left out, and so is every entry of a list over FLAKY_MAX. `skipped` says why.
+export function flakyList(json, today = new Date().toISOString().slice(0, 10)) {
+  const files = json && typeof json === 'object' && !Array.isArray(json) ? json.files : null;
+  if (!files || typeof files !== 'object' || Array.isArray(files)) return { retry: new Map(), skipped: [] };
+  const names = Object.keys(files);
+  if (names.length > FLAKY_MAX) return { retry: new Map(), skipped: [`test/flaky.json lists ${names.length} files, over ${FLAKY_MAX}: no file is retried`] };
+  const retry = new Map();
+  const skipped = [];
+  for (const f of names) {
+    const e = files[f];
+    if (!e || !said(e.reason) || !said(e.cause) || !DAY.test(e.until ?? '') || Number.isNaN(Date.parse(e.until))) skipped.push(`${f}: its test/flaky.json entry needs reason, cause and until (YYYY-MM-DD): not retried`);
+    else if (e.until < today) skipped.push(`${f}: its test/flaky.json entry ran out on ${e.until}: not retried`);
+    else retry.set(f, { reason: e.reason, cause: e.cause, until: e.until });
+  }
+  return { retry, skipped };
+}
+export const readFlaky = (root) => { try { return JSON.parse(fs.readFileSync(path.join(root, 'test', 'flaky.json'), 'utf8')); } catch { return null; } };
+// The line a retried pass prints: never quiet, so a flake stays in sight.
+export const flakyLine = (file, first, entry) => `FLAKY: ${file} ${first}, then passed on its one retry (test/flaky.json: ${entry.reason})`;
 export class UsageError extends Error {}
 
 const posInt = (flag, v, min = 1, max = Number.MAX_SAFE_INTEGER) => {
@@ -79,7 +120,7 @@ const relOf = (root, abs) => {
 export const isCI = (env) => !!env.CI && !/^(0|false)$/i.test(env.CI);
 
 export function parseArgs(argv, env, root = ROOT) {
-  const o = { files: [], groups: null, shard: null, list: false, repeat: 1, timings: null, concurrency: null, chromeConcurrency: null, fileTimeout: null };
+  const o = { files: [], groups: null, shard: null, list: false, repeat: 1, timings: null, concurrency: null, chromeConcurrency: null, fileTimeout: null, fit: env.DEVTEAM_TEST_FIT_TIMEOUTS === '1' };
   for (let k = 0; k < argv.length; k++) {
     const a = argv[k];
     const val = () => { if (k + 1 >= argv.length) throw new UsageError(`${a} wants a value`); return argv[++k]; };
@@ -125,9 +166,26 @@ export function groupOf(rel, src) {
   return 'rest';
 }
 
-export function timeoutOf(rel, group, override) {
+export function timeoutOf(rel, group, override, seconds = null) {
   if (override) return override;
-  return group === 'chain' ? 600 : LONG[rel] ?? 300;
+  // the chain and the LONG files are long on purpose (real clocks, many tests): never fitted below
+  if (group === 'chain') return 600;
+  if (LONG[rel]) return LONG[rel];
+  return fitTimeout(300, seconds);
+}
+// DEVTEAM_TEST_FIT_TIMEOUTS: a file's watchdog from its time in test/timings.json, so a hung file
+// that runs in seconds wastes 2 min, not 5. Three times its slowest major's time leaves room for a
+// slow runner; 120 s at least, for the files that take seconds; the base (300 or 600) at most.
+export const FIT = { factor: 3, floor: 120 };
+// A passing file over STALE times its recorded time (and at least STALE_MIN s: below that the 120 s
+// floor is 3 times it anyway) is said loudly: its fitted watchdog stands on an old time.
+export const STALE = 1.5;
+export const STALE_MIN = 40;
+export const isStale = (seconds, recorded) => typeof recorded === 'number' && recorded >= 0 && seconds >= STALE_MIN && seconds > STALE * recorded;
+export const staleLine = (file, seconds, recorded) => `STALE TIME: ${file} took ${seconds.toFixed(1)} s, ${(seconds / recorded).toFixed(1)} times its ${recorded} s in test/timings.json: refresh test/timings.json (its fitted watchdog is 3 times the old time)`;
+export function fitTimeout(base, seconds) {
+  if (typeof seconds !== 'number' || !(seconds >= 0)) return base;
+  return Math.min(base, Math.max(FIT.floor, Math.ceil(FIT.factor * seconds)));
 }
 export const nearTimeout = (seconds, timeout) => seconds > (timeout * 5) / 6;
 
@@ -167,9 +225,14 @@ export const nodeMajor = (version = process.versions.node) => Number(version.spl
 const readTimings = (root) => { try { return JSON.parse(fs.readFileSync(path.join(root, 'test', 'timings.json'), 'utf8')); } catch { return {}; } };
 export function planRun(opts, root = ROOT, major = nodeMajor()) {
   const files = opts.files?.length ? opts.files : fs.readdirSync(path.join(root, 'test')).filter((f) => f.endsWith('.test.mjs')).sort().map((f) => `test/${f}`);
+  const fitTimes = opts.fit && !opts.fileTimeout ? readTimings(root).files : null;
+  const fitted = isMap(fitTimes) ? fitTimes : {};
   let chosen = files.map((file) => {
     const group = groupOf(file, fs.readFileSync(path.isAbsolute(file) ? file : path.join(root, file), 'utf8'));
-    return { file, group, timeout: timeoutOf(file, group, opts.fileTimeout ?? null) };
+    const recorded = isWeight(fitted[file]) ? fitted[file] : null;
+    const timeout = timeoutOf(file, group, opts.fileTimeout ?? null, recorded);
+    // fitted: what the timeout line and the stale check read; only where the fit set the watchdog
+    return { file, group, timeout, ...(recorded !== null && opts.fit && !opts.fileTimeout && group !== 'chain' && !LONG[file] ? { recorded } : {}) };
   }).filter((p) => !opts.groups || opts.groups.includes(p.group));
   if (opts.shard) {
     const times = timingsFor(readTimings(root), major);
@@ -204,8 +267,8 @@ export function unweighedLine(plan, major = nodeMajor()) {
   return names.length ? `unweighed on Node ${major} (no time in test/timings.json; dealt by an estimate): ${names.join(', ')}` : `unweighed on Node ${major}: none`;
 }
 
-export function rowFor({ file, run, seconds, result, timeout, repeat }) {
-  return `${file}  ${seconds.toFixed(1)}  ${result}${nearTimeout(seconds, timeout) ? ', near timeout' : ''}${repeat > 1 ? ` (run ${run})` : ''}`;
+export function rowFor({ file, run, seconds, result, timeout, repeat, flaky = null }) {
+  return `${file}  ${seconds.toFixed(1)}  ${result}${flaky ? `, FLAKY (first run ${flaky})` : ''}${nearTimeout(seconds, timeout) ? ', near timeout' : ''}${repeat > 1 ? ` (run ${run})` : ''}`;
 }
 
 export function isEntry(argv1, metaUrl) {
@@ -465,7 +528,7 @@ function startFile(p, run, ctx) {
   entry.timer = setTimeout(() => {
     if (entry.exited || ctx.stopping) return;
     entry.result = 'timed out';
-    entry.line = `timed out: ${entry.file} after ${entry.timeout} s (last test finished: ${lastFinished(Buffer.concat(entry.out).toString(), entry.file) ?? 'none'})`;
+    entry.line = `timed out: ${entry.file} after ${entry.timeout} s (last test finished: ${lastFinished(Buffer.concat(entry.out).toString(), entry.file) ?? 'none'})${p.recorded !== undefined ? `; its watchdog fitted from its ${p.recorded} s in test/timings.json (DEVTEAM_TEST_FIT_TIMEOUTS)` : ''}`;
     say(`${entry.line}\n`);
     cleanup(entry);
   }, entry.timeout * 1000);
@@ -483,7 +546,7 @@ function startFile(p, run, ctx) {
       entry.seconds = (Date.now() - entry.start) / 1000;
       entry.result ??= error ? `failed (${error.message})` : code === 0 ? 'ok' : code !== null ? `failed (exit ${code})` : `failed (signal ${signal})`;
       ctx.running.delete(entry);
-      say(`# ${entry.file}${ctx.repeat > 1 ? ` (run ${run})` : ''}\n${Buffer.concat(entry.out).toString()}`);
+      say(`# ${entry.file}${ctx.repeat > 1 ? ` (run ${run})` : ''}${p.retry ? ' (retry: it failed once, and test/flaky.json lists it)' : ''}\n${Buffer.concat(entry.out).toString()}`);
       if (!/\n$/.test(Buffer.concat(entry.out).toString()) && entry.out.length) say('\n');
       resolve(entry);
     };
@@ -619,6 +682,22 @@ async function runFiles(opts, plan, ctx) {
       results.push(...await runPool(st.files.map((p) => [p, run]), st.limit, ctx, st.caps));
     }
   }
+  // test/flaky.json's files that failed: once more each, after the rest (never with --repeat)
+  const flaky = opts.repeat > 1 ? { retry: new Map(), skipped: [] } : flakyList(readFlaky(ROOT));
+  const again = results.filter((r) => r.result !== 'ok' && flaky.retry.has(r.file));
+  if (again.length && !ctx.stopping) {
+    const byFile = new Map(plan.map((p) => [p.file, p]));
+    for (const st of schedule(again.map((r) => ({ ...byFile.get(r.file), retry: true })), opts.concurrency, opts.chromeConcurrency)) {
+      if (ctx.stopping) break;
+      for (const second of await runPool(st.files.map((p) => [p, 1]), st.limit, ctx, st.caps)) {
+        const first = results.find((r) => r.file === second.file && r.result !== 'ok' && !r.retried);
+        first.retried = true;
+        // the retry's own time: the failed run's would inflate the weights --timings writes
+        if (second.result === 'ok') Object.assign(first, { result: 'ok', flaky: first.result, seconds: second.seconds, line: null });
+        else first.result = `${first.result}, and on its retry ${second.result}`;
+      }
+    }
+  }
   // interrupted: no summary and no timings, only what stopAll prints before it exits
   if (ctx.stopped) await ctx.stopped;
   if (!plan.length) say('no files\n');
@@ -626,6 +705,13 @@ async function runFiles(opts, plan, ctx) {
     say(`\nsummary: ${plan.length} file${plan.length === 1 ? '' : 's'}, concurrency ${opts.concurrency}\n`);
     for (const r of results) say(`${rowFor({ ...r, repeat: opts.repeat })}\n`);
     if (opts.shard) say(`${unweighedLine(plan)}\n`);
+    // a passing file far over its recorded time: the time its watchdog was fitted from is stale
+    const recordedOf = new Map(plan.filter((p) => p.recorded !== undefined).map((p) => [p.file, p.recorded]));
+    for (const r of results) if (r.result === 'ok' && isStale(r.seconds, recordedOf.get(r.file))) { const l = staleLine(r.file, r.seconds, recordedOf.get(r.file)); say(`${l}\n${process.env.GITHUB_ACTIONS === 'true' ? `::warning title=STALE TIME::${l}\n` : ''}`); }
+    // on GitHub also a warning, so the run's page shows it beside a green check
+    for (const r of results) if (r.flaky) { const l = flakyLine(r.file, r.flaky, flaky.retry.get(r.file)); say(`${l}\n${process.env.GITHUB_ACTIONS === 'true' ? `::warning title=FLAKY::${l}\n` : ''}`); }
+    // what of the list doesn't count: the whole list, or an entry for a file this run ran
+    for (const why of flaky.skipped) { const f = /^(\S+\.test\.mjs):/.exec(why)?.[1]; if (!f || plan.some((p) => p.file === f)) say(`${why}\n`); }
   }
   const bad = results.filter((r) => r.result !== 'ok');
   for (const r of bad) if (r.line) say(`${r.line}\n`);

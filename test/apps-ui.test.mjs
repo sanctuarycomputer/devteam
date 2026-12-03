@@ -5,19 +5,23 @@
 // (its `from` is the template in index.html, and the html must match it with each ${…} as a wildcard).
 // kit-1042 (the dashboard's sweep) adds 11 components, the views' renders of them (SWEEP), the CSS rules that
 // moved into a component's own <name>.css (MOVED), and the string forms (STRING_FORMS, ruling
-// d-20261203-032557515).
+// d-20261203-032557515). kit-1043 (the hub's sweep) adds menu-pop, the hub's sites of the components
+// (HUB_SWEEP, and per site the base's text that built it, HUB_GONE), and the hub's moved rules (HUB_MOVED).
 // Always (main's CI too, nothing built): the components are the 41, each specimens file's titles are its
 // EXPECT keys (U1); every entry is its helper's output or matches its template (U2); each component keeps the
 // conventions: typed props, imports from react, a sibling or its own ./<name>.css only, no data, no API, no
 // effect (U3); every class-like word it holds is styled by kit-988's shell CSS, by a component's own CSS, or by
 // no CSS at all (U4); each site file of the sweep imports and renders its components and holds no marker (U6);
-// each moved rule is in its component's CSS byte for byte and in no view's (U7). In the tree, with Chrome, one
-// project, dashboard server and Chrome for the three: the tree's built dashboard at /#design-system, where each
+// each moved rule is in its component's CSS byte for byte and in no view's (U7); no hub view or shared module holds a
+// marker, and each hub site renders its component (U10); each hub moved rule is in its component's CSS and not
+// in hub-shell.css (U11). In the tree, with Chrome, one
+// project, dashboard server and Chrome for the four (U12 too): the tree's built dashboard at /#design-system, where each
 // specimen's DOM equals its EXPECT markup, parsed in the same page, node by node, and every class on it is
 // kit-988's, an icon, a word of a component's source, or its specimen's (U5); every specimen of every component
 // with a string form renders, through it, the DOM its React form does, and an exact one its EXPECT bytes (U8,
 // the ui folder compiled by test/lib/ui-forms.mjs); on /, every rule of every component's own CSS loads after
-// shell.css and before the view CSS it moved from (U9).
+// shell.css and before the view CSS it moved from (U9); on the hub's built page, every copy of each hub moved rule
+// loads after layout.css and before hub-shell.css (U12).
 // When index.html changes on main after kit-1041's base, an entry whose helper or template changed is a todo
 // that names it (the sweeps, kit-1042/1043, reconcile), never a failure, and the file always loads.
 import { after, test } from 'node:test';
@@ -42,7 +46,7 @@ const INDEX = path.join(ROOT, 'docs', 'devteam', 'dashboard', 'index.html');
 const HUB = path.join(ROOT, 'docs', 'devteam', 'dashboard', 'hub.html');
 const read = (f) => fs.readFileSync(f, 'utf8');
 
-export const NAMES = ['badge', 'banner', 'button', 'card', 'card-head', 'card-menu', 'context', 'dot', 'empty', 'fleet-switch', 'gate-dot', 'heartbeat', 'hold-bar', 'loading', 'peek-section', 'pill', 'props-table', 'row-inline', 'row-line', 'rows', 'section', 'segmented', 'select', 'stat', 'table', 'tab-bar', 'text-area', 'text-field', 'timeline', 'title-link', 'attachment-pill', 'compound-box', 'down-banner', 'drawer-head', 'drop-box', 'file-chip', 'legend', 'meter', 'no-shell', 'phase-strip', 'stepper'].sort();
+export const NAMES = ['badge', 'banner', 'button', 'card', 'card-head', 'card-menu', 'context', 'dot', 'empty', 'fleet-switch', 'gate-dot', 'heartbeat', 'hold-bar', 'loading', 'peek-section', 'pill', 'props-table', 'row-inline', 'row-line', 'rows', 'section', 'segmented', 'select', 'stat', 'table', 'tab-bar', 'text-area', 'timeline', 'title-link', 'attachment-pill', 'compound-box', 'down-banner', 'drawer-head', 'drop-box', 'file-chip', 'legend', 'meter', 'no-shell', 'phase-strip', 'stepper', 'menu-pop'].sort();
 
 // [component, specimen title, { html, helper?, args?, from?, prefix?, show?, fill? }]
 // A template entry: `from` is the template, a substring of index.html. The html must match it whole, with each
@@ -88,6 +92,9 @@ const ROWS = [
   ['loading', 'Default', { html: '<p class="loading">Loading…</p>', from: '<p class="loading">Loading…</p>' }],
   ['loading', 'With its id', { html: '<p class="loading" id="loading">Loading…</p>', from: '<p class="loading" id="loading">Loading…</p>' }],
   ['loading', 'Other words', { html: '<p class="loading">Loading the review…</p>', from: '<p class="loading">Loading the review…</p>' }],
+  ['menu-pop', "The card's menu", { html: '<div class="menu-pop" data-root="/srv/beta" role="menu"><div class="mi"><div><span>root</span><b>/srv/beta</b></div><div><span>port</span><b>4321</b></div></div><button type="button" role="menuitem">Open its dashboard</button><button type="button" role="menuitem">Open in a new tab</button></div>', hub: "const m = el('div', 'menu-pop');", frame: '<div class="menu-pop-frame">' }],
+  ['menu-pop', "A person's menu", { html: '<div class="menu-pop oa-menu" data-person="p-2" role="menu"><button type="button" role="menuitem">Rename</button><button type="button" class="red" role="menuitem">Remove</button></div>', hub: "const m = el('div', 'menu-pop oa-menu');", frame: '<div class="menu-pop-frame">' }],
+  ['menu-pop', 'Text to escape', { html: '<div class="menu-pop" data-root="Fish &amp; &quot;chips&quot;, it&#39;s on" role="menu"><button type="button" role="menuitem">Open its dashboard</button></div>', hub: "const m = el('div', 'menu-pop');", frame: '<div class="menu-pop-frame">' }],
   ['pill', 'A card\'s pill, with a title', { html: '<span class="badge pill medium" title="Waiting on the owner since Nov 26">waiting</span>', from: '<span class="badge pill${tone ? ` ${tone}` : \'\'}" title="${esc(tip || label)}">${icon ? `<i class="icon-${icon}" aria-hidden="true"></i>` : \'\'}${esc(label)}</span>' }],
   ['pill', 'A card\'s pill, with an icon', { html: '<span class="badge pill good" title="Verified on Nov 27"><i class="icon-check" aria-hidden="true"></i>verified</span>', from: '<span class="badge pill${tone ? ` ${tone}` : \'\'}" title="${esc(tip || label)}">${icon ? `<i class="icon-${icon}" aria-hidden="true"></i>` : \'\'}${esc(label)}</span>' }],
   ['pill', 'A card\'s pill, no tone', { html: '<span class="badge pill">merged, not yet verified</span>', from: '<span class="badge pill">merged, not yet verified</span>' }],
@@ -117,8 +124,6 @@ const ROWS = [
   ['text-area', 'With a draft', { html: '<textarea data-q="q-1" rows="1" placeholder="Add a note (optional)">Ship it on Friday, after the release.</textarea>', from: '<textarea data-q="${esc(q.id)}" rows="1" placeholder="Add a note (optional)">${esc(drafts[q.id] || \'\')}</textarea>' }],
   ['text-area', 'Rows and a limit', { html: '<textarea data-know-note="k-1" rows="1" maxlength="600" placeholder="Add a note to refine it (optional): it goes with the lesson into every prompt"></textarea>', from: '<textarea data-know-note="${esc(k.id)}" rows="1" maxlength="600" placeholder="Add a note to refine it (optional): it goes with the lesson into every prompt">', prefix: true }],
   ['text-area', 'With an id', { html: '<textarea id="tl-c-text" rows="1" placeholder="Message"></textarea>', from: '<textarea id="tl-c-text" rows="1" placeholder="Message"></textarea>' }],
-  ['text-field', 'Default', { html: '<input type="text" data-overrule="q-1" placeholder="Your answer instead">', from: '<input type="text" data-overrule="${esc(q.id)}" placeholder="Your answer instead">', todo: 'index.html holds no one-line text field since kit-711; retired in kit-1106' }],
-  ['text-field', 'With an id and a limit', { html: '<input type="text" id="tl-outcome" maxlength="300" placeholder="How it ended, in a line (optional)">', from: '<input type="text" id="tl-outcome" maxlength="300" placeholder="How it ended, in a line (optional)">', todo: 'index.html holds no one-line text field since kit-711; retired in kit-1106' }],
   ['timeline', 'Default', { html: '<ol class="tl"><li class="q"><time>Nov 26</time>Asked which release to cut</li><li class="act"><time>Nov 27</time>Released v0.107.0</li></ol>', from: '<ol class="tl">${items.map(([l, [c, h]]) => `<li class="${c}"><time>${when(l.at)}</time>${h}</li>`).join(\'\')}</ol>' }],
   ['timeline', 'Commits', { html: '<ol class="tl"><li><time>Nov 27</time>Merge kit-1040 <span class="muted">· reviewer · <code>a1f984fc0fc5</code></span></li></ol>', from: '<ol class="tl">${cs.map((c) => `<li><time>${esc(when(c.at))}</time>${esc(c.subject)} <span class="muted">· ${esc(c.author)} · <code>${esc(c.sha.slice(0, 12))}</code></span></li>`).join(\'\')}</ol>' }],
   ['title-link', 'Default', { html: '<a class="title-link" href="#goal/upkeep">Upkeep</a>', from: '<a class="title-link" href="#goal/upkeep">Upkeep</a>' }],
@@ -352,6 +357,7 @@ export const STRING_FORMS = {
   'attachment-pill': { markup: [], exact: true },
   'file-chip': { markup: [], exact: true },
   'compound-box': { markup: ['field', 'button', 'pills'], exact: true },
+  'menu-pop': { markup: [], exact: true },
 };
 
 const VIEWS = path.join(DASH, 'src', 'views');
@@ -384,6 +390,68 @@ test('U7 each rule MOVED names is in its component\'s own <name>.css byte for by
     for (const [f, css] of viewCss) if (css.includes(text)) wrong.push(`views/${f} still holds ${JSON.stringify(text.slice(0, 60))} (from ${from})`);
   }
   assert.deepEqual(wrong, [], 'every moved rule is in its component\'s CSS and in no view\'s');
+});
+
+// kit-1043: the hub's sweep (ruling d-20261203-092153998). HUB_SWEEP: each hub site file (under apps/hub/src/views/)
+// with the components it renders from @shared/ui/ (htmlEl(<camel>Html(…)) in a .ts, <Pascal in a .tsx); the PR body
+// lists the same (U10). HUB_MOVED: each rule the sweep moved, unchanged, from the hub's CSS into a component's own
+// <name>.css, as [component, from (under apps/hub/src/views/), its text at the base] (U11, U12).
+const HUB_SRC = path.join(ROOT, 'apps', 'hub', 'src');
+const HUB_VIEWS = path.join(HUB_SRC, 'views');
+export const HUB_SWEEP = {
+  'hub-overview/cards.ts': ['button', 'menu-pop'],
+  'hub-settings/access.ts': ['badge', 'button', 'menu-pop'],
+  'hub-shell/index.tsx': ['button'],
+  'hub-threads/card.ts': ['button'],
+};
+// HUB_GONE: per site, the text that built it at the base (e2db8b5d), which must be gone from its file: so each site,
+// not only each file, renders its component (spec-1 F2)
+export const HUB_GONE = {
+  'hub-overview/cards.ts': ["el('div', 'menu-pop')", "el('button', '', 'Open its dashboard')", "el('button', '', 'Open in a new tab')"],
+  'hub-settings/access.ts': ["el('button', cls, words)", "el('span', 'badge green', 'Owner')", "el('span', 'badge blue', 'Admin')", "el('span', 'badge', 'invited')", "el('span', 'badge amber', 'View only')", "el('span', 'badge', 'Full')", "el('div', 'menu-pop oa-menu')", "el('button', a === 'remove' || a === 'revoke' ? 'red' : '', oaWord(x, a))"],
+  'hub-shell/index.tsx': ['<button type="button" className="btn ghost" id="tl-pinbtn"', '<button type="button" className="btn ghost" id="tl-new">', '<button type="button" id="tl-pill"'],
+  'hub-threads/card.ts': ["el('button', 'btn ghost x', '×')", "el('button', 'btn', 'Send')", "el('button', 'btn ghost', acts)", "b = document.createElement('button')", "el('button', 'btn ghost', 'Start the operator')", "el('button', 'tl-row')"],
+};
+export const HUB_MOVED = [
+  ["menu-pop", "hub-shell/hub-shell.css", ".menu-pop { position: fixed; z-index: 45; min-width: 200px; max-width: calc(100vw - 16px); background: var(--raised); border: 1px solid var(--line-2); border-radius: 8px; box-shadow: 0 8px 28px rgba(0,0,0,.18); padding: 4px; display: flex; flex-direction: column; }"],
+  ["menu-pop", "hub-shell/hub-shell.css", ".menu-pop .mi { padding: 6px 10px 8px; border-bottom: 1px solid var(--line); margin-bottom: 4px; font-size: 12px; display: grid; gap: 2px; }"],
+  ["menu-pop", "hub-shell/hub-shell.css", ".menu-pop .mi div { display: flex; justify-content: space-between; gap: 12px; }"],
+  ["menu-pop", "hub-shell/hub-shell.css", ".menu-pop .mi span { color: var(--muted); font-family: var(--mono); font-size: 11px; }"],
+  ["menu-pop", "hub-shell/hub-shell.css", ".menu-pop .mi b { font-weight: 500; overflow-wrap: anywhere; text-align: right; }"],
+  ["menu-pop", "hub-shell/hub-shell.css", ".menu-pop button { all: unset; padding: 6px 10px; border-radius: 6px; font-size: 12.5px; cursor: pointer; }"],
+  ["menu-pop", "hub-shell/hub-shell.css", ".menu-pop button:hover, .menu-pop button:focus-visible { background: var(--hover); }"],
+];
+
+test('U10 no ui-candidate marker is left under apps/hub/src/ or apps/dashboard/src/shared/, and each hub site file imports each of its components from @shared/ui/ and renders it (htmlEl(<camel>Html( in a .ts, <Pascal in a .tsx)', () => {
+  const wrong = [];
+  for (const d of [HUB_SRC, path.join(DASH, 'src', 'shared')]) {
+    for (const f of filesUnder(d)) if (/\.(?:tsx?|css)$/.test(f) && /ui-candidate/.test(read(f))) wrong.push(`${path.relative(ROOT, f).split(path.sep).join('/')} still holds a ui-candidate marker`);
+  }
+  for (const [rel, names] of Object.entries(HUB_SWEEP)) {
+    const f = path.join(HUB_VIEWS, rel);
+    if (!fs.existsSync(f)) { wrong.push(`hub views/${rel} is missing`); continue; }
+    const c = noComments(read(f));
+    for (const n of names) {
+      if (!NAMES.includes(n)) wrong.push(`HUB_SWEEP's ${n} is no component`);
+      if (!new RegExp(`\\bfrom\\s+['"]@shared/ui/${n}['"]`).test(c)) wrong.push(`hub views/${rel} imports no @shared/ui/${n}`);
+      const call = rel.endsWith('.tsx') ? new RegExp(`<${pascal(n)}[\\s/>]`) : new RegExp(`\\bhtmlEl\\(\\s*${camel(n)}Html\\(`);
+      if (!call.test(c)) wrong.push(`hub views/${rel} renders no ${n} (${rel.endsWith('.tsx') ? `<${pascal(n)}` : `htmlEl(${camel(n)}Html(`})`);
+    }
+    for (const g of HUB_GONE[rel] ?? []) if (c.includes(g)) wrong.push(`hub views/${rel} still builds a site as at the base: ${g}`);
+  }
+  for (const rel of Object.keys(HUB_GONE)) if (!HUB_SWEEP[rel]) wrong.push(`HUB_GONE's ${rel} is not in HUB_SWEEP`);
+  assert.deepEqual(wrong, [], 'no marker left, and every hub site file renders each of its components from @shared/ui/');
+});
+
+test('U11 each rule HUB_MOVED names is in its component\'s own <name>.css byte for byte, and in no CSS of the hub\'s views', () => {
+  const hubCss = filesUnder(HUB_VIEWS).filter((f) => f.endsWith('.css')).map((f) => [path.relative(HUB_VIEWS, f).split(path.sep).join('/'), read(f)]);
+  const wrong = [];
+  for (const [n, from, text] of HUB_MOVED) {
+    const own = path.join(UI, `${n}.css`);
+    if (!fs.existsSync(own) || !read(own).includes(text)) wrong.push(`${n}.css lacks ${JSON.stringify(text.slice(0, 60))}`);
+    for (const [f, css] of hubCss) if (css.includes(text)) wrong.push(`hub views/${f} still holds ${JSON.stringify(text.slice(0, 60))} (from ${from})`);
+  }
+  assert.deepEqual(wrong, [], 'every moved rule is in its component\'s CSS and in no hub view\'s');
 });
 
 // A template, as a pattern: its literal text exact, each ${…} (braces balanced) a lazy wildcard. Inside an
@@ -485,6 +553,16 @@ test('U2 each helper entry is its helper\'s output, and each template entry matc
       const why = reached === null ? 'is gone' : sha(reached) !== PINNED[e.helper] ? 'or what it calls changed' : typeof fn !== 'function' ? `no longer runs on its own (${helpers.error?.message ?? 'not defined'})` : null;
       await t.test(`${c} · ${title}: ${e.helper}`, { todo: why ? `index.html's ${e.helper} ${why} since ${BASE}: the sweeps reconcile ${c}` : false }, () => {
         assert.equal(fn?.(...e.args), e.html, `${c} · ${title}: the html is ${e.helper}'s output`);
+      });
+    } else if (e.hub) {
+      // kit-1043: a hub component's row: its source is the hub.html line that builds it (no template there), so
+      // the line gone is a failure, not a todo; the row's html holds the element the line's el('<tag>', '<class>')
+      // builds (a specimen's frame, if it has one, is the row's frame, not its html)
+      await t.test(`${c} · ${title}: its hub.html line`, () => {
+        assert.ok(fs.existsSync(HUB) && read(HUB).includes(e.hub), `${c} · ${title}: hub.html holds its line ${e.hub}`);
+        const m = e.hub.match(/el\('([a-z]+)', '([^']*)'\)/);
+        assert.ok(m, `${c} · ${title}: its line builds an element with el('<tag>', '<class>')`);
+        assert.ok(e.html.startsWith(`<${m[1]} class="${m[2]}"`), `${c} · ${title}: the html opens with <${m[1]} class="${m[2]}", the element its line builds`);
       });
     } else {
       const there = typeof e.from === 'string' && src.includes(e.from);
@@ -752,11 +830,11 @@ const passedClasses = (n) => {
 };
 
 // The file's time, under test.yml's 300 s watchdog for a file: U5's bound (the harness's start included), U8's,
-// U9's, and the shared teardown's. main's CI time for the file, nothing built, is under a second (test/timings.json).
-const WATCHDOG = 300000, U5_TIMEOUT = 150000, U8_TIMEOUT = 60000, U9_TIMEOUT = 30000, TEARDOWN_MAX = 15000;
-const budget = () => assert.ok(U5_TIMEOUT + U8_TIMEOUT + U9_TIMEOUT + TEARDOWN_MAX < WATCHDOG, 'U5, U8, U9 and their teardown fit the file watchdog');
+// U9's, U12's, and the shared teardown's. main's CI time for the file, nothing built, is under a second (test/timings.json).
+const WATCHDOG = 300000, U5_TIMEOUT = 150000, U8_TIMEOUT = 60000, U9_TIMEOUT = 30000, U12_TIMEOUT = 15000, TEARDOWN_MAX = 15000;
+const budget = () => assert.ok(U5_TIMEOUT + U8_TIMEOUT + U9_TIMEOUT + U12_TIMEOUT + TEARDOWN_MAX < WATCHDOG, 'U5, U8, U9, U12 and their teardown fit the file watchdog');
 
-// One harness for U5, U8 and U9, started once by the first of them to run: the tree's kit in a project of its
+// One harness for U5, U8, U9 and U12, started once by the first of them to run: the tree's kit in a project of its
 // own, its dashboard server, and Chrome with one page. Torn down once, after the file's tests, newest first,
 // within TEARDOWN_MAX; every step runs, the first error is thrown.
 const TEARDOWN = [];
@@ -801,7 +879,8 @@ test('U5 in the tree: on /#design-system every specimen renders exactly its EXPE
   const { port, p } = await harness(t, 'U5');
   await p.send('Page.navigate', { url: `http://127.0.0.1:${port}/#design-system` });
   await until(() => p.ev("document.querySelectorAll('[data-view=\"design-system\"] [data-ds-component]').length > 0"), 'the design-system view drawn with its components');
-  const expect = Object.fromEntries(Object.entries(EXPECT).map(([c, s]) => [c, Object.fromEntries(Object.entries(s).map(([title, e]) => [title, e.html]))]));
+  // a framed row (kit-1043, d-20261203-095116036): the specimen draws its component inside one element, `frame`
+  const expect = Object.fromEntries(Object.entries(EXPECT).map(([c, s]) => [c, Object.fromEntries(Object.entries(s).map(([title, e]) => [title, e.frame ? `${e.frame}${e.html}</${e.frame.match(/^<([a-z]+)/)[1]}>` : e.html]))]));
   const ok = { shared: [...sharedClasses()], words: [...new Set(componentsIn(UI).flatMap((n) => literalWords(read(path.join(UI, `${n}.tsx`)))))], passed: Object.fromEntries(NAMES.map((n) => [n, passedClasses(n)])) };
   const got = await p.ev(`${COMPARE}(${JSON.stringify(expect)}, ${JSON.stringify(ok)})`);
   assert.deepEqual(got.__unexpected, [], 'every specimen on the page has an EXPECT entry');
@@ -857,7 +936,9 @@ test('U8 in the tree: every specimen of every component with a string form rende
     for (const s of ui.specimens[n] ?? []) {
       const k = `${n} · ${s.title}`;
       try {
-        const el = s.render(() => () => {});
+        const drawn = s.render(() => () => {});
+        // a framed specimen (its row's `frame`): the component is the frame's one child
+        const el = EXPECT[n]?.[s.title]?.frame ? drawn?.props?.children : drawn;
         if (el?.type !== ui.components[n]) { wrong.push(`${k}: render returns no <${pascal(n)}> element`); continue; }
         const html = form(formProps(n, el.props, toMarkup));
         if (typeof html !== 'string') { wrong.push(`${k}: ${camel(n)}Html returns no string`); continue; }
@@ -882,7 +963,8 @@ test('U8 in the tree: every specimen of every component with a string form rende
 
 test('U9 in the tree: on /, every rule of every component\'s own CSS loads after shell.css, and before the first rule of the view CSS it moved from', { skip: skipChrome, timeout: U9_TIMEOUT }, async (t) => {
   budget();
-  const own = (fs.existsSync(UI) ? fs.readdirSync(UI) : []).filter((f) => f.endsWith('.css')).map((f) => f.slice(0, -4)).sort();
+  // the hub's moved components aside (kit-1043): their rules' order is the hub page's, U12's
+  const own = (fs.existsSync(UI) ? fs.readdirSync(UI) : []).filter((f) => f.endsWith('.css')).map((f) => f.slice(0, -4)).filter((n) => !HUB_MOVED.some(([c]) => c === n)).sort();
   const fromOf = Object.fromEntries(MOVED.map(([n, from]) => [n, from]));
   const files = { 'views/shell/shell.css': read(path.join(VIEWS, 'shell', 'shell.css')) };
   for (const n of own) files[`ui/${n}.css`] = read(path.join(UI, `${n}.css`));
@@ -921,4 +1003,55 @@ test('U9 in the tree: on /, every rule of every component\'s own CSS loads after
     for (const r of plain) if (pagePlain.includes(r)) wrong.push(`MINIFIED's ${sel} (${prop}: ${source} -> ${built}) is not needed: the rule is on / as it is`);
   }
   assert.deepEqual(wrong, [], 'every component rule loads on / after shell.css and before the view CSS it left');
+});
+
+// kit-1043: the hub's built page, docs/devteam/apps/hub/index.html in the tree: its stylesheets, in document order,
+// each a file of the hub's export (its href's path, the base path aside)
+const HUB_OUT = path.join(KIT, 'apps', 'hub');
+const hubSheets = () => {
+  const html = read(path.join(HUB_OUT, 'index.html'));
+  const out = [];
+  for (const m of html.matchAll(/<link\b[^>]*>/g)) {
+    if (!/\brel="stylesheet"/.test(m[0])) continue;
+    const href = m[0].match(/\bhref="([^"]+)"/)?.[1];
+    if (!href) continue;
+    const parts = new URL(href, 'http://h/').pathname.split('/').filter(Boolean);
+    let file = null;
+    for (let i = 0; i < parts.length && !file; i++) { const f = path.join(HUB_OUT, ...parts.slice(i)); if (fs.existsSync(f)) file = f; }
+    assert.ok(file, `the hub's stylesheet ${href} is a file of its export`);
+    out.push(read(file));
+  }
+  return out;
+};
+
+test('U12 in the tree: on the hub\'s built page, every copy of every rule HUB_MOVED names loads after layout.css\'s last rule and before hub-shell.css\'s first', { skip: skipChrome, timeout: U12_TIMEOUT }, async (t) => {
+  budget();
+  const sheets = hubSheets();
+  assert.ok(sheets.length > 0, 'the hub\'s built index.html links its stylesheets');
+  const files = {};
+  sheets.forEach((css, i) => { files[`built:${String(i).padStart(3, '0')}`] = css; });
+  files['layout.css'] = read(path.join(DASH, 'src', 'shared', 'layout', 'layout.css'));
+  files['hub-shell.css'] = read(path.join(HUB_SRC, 'views', 'hub-shell', 'hub-shell.css'));
+  HUB_MOVED.forEach(([, , rule], i) => { files[`moved:${i}`] = rule; });
+  const { p } = await harness(t, 'U12');
+  const { sources } = await p.ev(`${RULES}(${JSON.stringify(files)}, [])`);
+  // the page: the built sheets' rules, in order
+  const page = Object.keys(sources).filter((k) => k.startsWith('built:')).sort().flatMap((k) => sources[k]);
+  let layoutEnd = -1;
+  for (const r of sources['layout.css']) { const i = page.indexOf(r, layoutEnd + 1); if (i >= 0) layoutEnd = i; }
+  assert.ok(layoutEnd >= 0, 'layout.css\'s rules are on the hub\'s page');
+  let hubStart = -1;
+  for (const r of sources['hub-shell.css']) { const i = page.indexOf(r, layoutEnd + 1); if (i >= 0 && (hubStart < 0 || i < hubStart)) hubStart = i; }
+  assert.ok(hubStart >= 0, 'hub-shell.css\'s rules are on the hub\'s page after layout.css');
+  const wrong = [];
+  HUB_MOVED.forEach(([n, from], j) => {
+    for (const r of sources[`moved:${j}`]) {
+      const at = page.flatMap((x, i) => (x === r ? [i] : []));
+      const sel = r.slice(0, r.indexOf(' { '));
+      const like = page.filter((x) => x.startsWith(`${sel} { `));
+      if (!at.length) wrong.push(`${n}.css's ${JSON.stringify(r.slice(0, 60))} is not on the hub's page${like.length ? `; the page has its selector as ${like.map((x) => JSON.stringify(x)).join(', ')}` : ''}`);
+      for (const i of at) if (i <= layoutEnd || i >= hubStart) wrong.push(`${n}.css's ${JSON.stringify(r.slice(0, 60))} has a copy at rule ${i}, not after layout.css's last (${layoutEnd}) and before ${from}'s first (${hubStart})`);
+    }
+  });
+  assert.deepEqual(wrong, [], 'every copy of every hub moved rule loads between layout.css and hub-shell.css');
 });

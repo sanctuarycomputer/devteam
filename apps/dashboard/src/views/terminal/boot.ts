@@ -3,6 +3,7 @@
 import { TERM_IDS } from '../../lib/terminal-defs';
 import { viewer } from '../shell/state';
 import { presVisibility } from '../threads-panel';
+import { takeEarly } from './early';
 import { TERM, termPaint, termSync, termTab, termTheme, termToken } from './term';
 // `Loose` is `any`: index.html's values have no declared types. A cast `(x as Loose)` or a `!` is a type only (SWC
 // strips it; spec A4). Many are there because another view's stub returns `never`: the compiler reads the code
@@ -11,6 +12,7 @@ type Loose = any;
 
 
 export function bootTerminal() {
+  const early = takeEarly();
   if (!viewer()) {
     termToken();
     document.addEventListener('visibilitychange', () => termSync());
@@ -19,7 +21,7 @@ export function bootTerminal() {
     // devteam 'hub-visible'; a boolean visible. The hub-base's origin is kept here by @3's own rule for a hub-base:
     // from the parent, an origin not the page's and not 'null', a base that is an http(s) URL of at most 2,048
     // characters with no user name or password.
-    window.addEventListener('message', (ev: Loose) => {
+    const onHub = (ev: Loose) => {
       if (ev.source !== window.parent || window.parent === window) return;
       const m = ev.data;
       if (m && typeof m === 'object' && m.devteam === 'hub-base') {
@@ -35,7 +37,9 @@ export function bootTerminal() {
       termSync();
       // presence hears the frame's visibility too (index.html:12435)
       presVisibility();
-    });
+    };
+    window.addEventListener('message', onHub);
+    for (const ev of early) try { onHub(ev); } catch (e) { reportError(e); }
     addEventListener('resize', () => { for (const w of TERM_IDS) if (termTab(w).term) termPaint(w); });
     matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => { for (const w of TERM_IDS) if (termTab(w).term) termTab(w).term.options.theme = termTheme(); });
   }
