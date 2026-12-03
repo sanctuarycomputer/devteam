@@ -1,0 +1,7 @@
+{
+  "file": "test/question-thread.test.mjs",
+  "ticket": "kit-1128-apps-port-kit-715",
+  "sha256": "c629e97d12bc3d73b05c16b4dfe206d769f601a5cb7fd795359a2ddfdfaf2d7d",
+  "source_sha256": "646a4df2a1ad12ad7b862d47b870926b65088626f8dc85146f8c41b9285908ce",
+  "note": "kit-1128: kit-715's new test (36c3fc12) with only E1's reads changed (d-20261202-215223642): qAnswer's definition from lib/words-plain.ts, questionCard's body from lib/words-plain.ts and reviewCard's from lib/review-page.ts, types stripped, where the source reads index.html."
+}
