@@ -15,19 +15,20 @@ test('a supervisor that can\'t be restarted: the finding and fleet status give t
     F.tick(OFF);
     const f = findings(F).find((x) => x.kind === 'supervisor-at-limit');
     assert.ok(f);
-    assert.ok(f.suggestion.includes(`claude --resume ${SID}`), f.suggestion);
-    // a read writes nothing: the line only names the Stop hook's file once a start has written it
+    // a read writes nothing: until a start has written the guards' file, the line writes it first
     const hook = path.join(F.root, 'docs/devteam/run/agent/supervisor-claude.json');
+    const first = `devteam.mjs' supervisor-policy && DEVTEAM_ROLE=supervisor claude --settings '${path.join(fs.realpathSync(F.root), 'docs/devteam/run/agent/supervisor-claude.json')}' --resume ${SID}`;
+    assert.ok(f.suggestion.includes(first), f.suggestion);
     assert.ok(!fs.existsSync(hook), 'the finding wrote no file');
     assert.doesNotMatch(f.suggestion, /dangerously-skip-permissions/, 'no running process to take it from: left out');
     assert.ok(f.suggestion.includes('DEVTEAM_ROLE=supervisor'), f.suggestion);
     // a dead machine, not at a limit: fleet status still says how to bring the supervisor back
     F.writeTranscript(SID, [{ type: 'user', message: { content: SUP } }, { type: 'assistant', timestamp: new Date().toISOString(), message: { content: [{ type: 'text', text: 'working' }] } }]);
     const shown = F.run(['fleet', 'status', '--no-fetch'], { DEVTEAM_ROLE: '' });
-    assert.match(shown.stdout, new RegExp(`recovery .*claude --resume ${SID}`), shown.stderr);
-    assert.ok(json(F.run(['fleet', 'status', '--no-fetch', '--json'], { DEVTEAM_ROLE: '' }).stdout).recovery.endsWith(`claude --resume ${SID}`));
+    assert.match(shown.stdout, new RegExp(`recovery .*supervisor-claude\\.json' --resume ${SID}`), shown.stderr);
+    assert.ok(json(F.run(['fleet', 'status', '--no-fetch', '--json'], { DEVTEAM_ROLE: '' }).stdout).recovery.endsWith(first));
     assert.ok(!fs.existsSync(hook), 'nor did fleet status');
-    // once a start has written it, the by-hand line carries it too (supervisor.md §6, Every ask is an Inbox question)
+    // once a start has written it, the by-hand line names it alone (supervisor.md §6, Every ask is an Inbox question)
     write(hook, '{}\n');
     assert.ok(F.run(['fleet', 'status', '--no-fetch'], { DEVTEAM_ROLE: '' }).stdout.includes(`claude --settings '${path.join(fs.realpathSync(F.root), 'docs/devteam/run/agent/supervisor-claude.json')}' --resume ${SID}`));
     assert.ok(json(F.run(['fleet', 'status', '--no-fetch', '--json'], { DEVTEAM_ROLE: '' }).stdout).recovery.endsWith(`supervisor-claude.json' --resume ${SID}`));

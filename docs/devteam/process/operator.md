@@ -61,11 +61,11 @@ The same rules hold as on a box: the chain is the owner's and the supervisors', 
 - The routine below (Checking in, The daily review, Pull requests upstream) is a box's, where you are ticked. On a laptop do a check-in or a review when the owner asks for one, with the commands here in place of the `box-*` ones, and `~/.devteam/operator` in place of `~/operator`. Adding a repo and When a repo can't start or run here are about a box's disk and image: on a laptop the owner clones and sets up their own projects, and you tell them what is missing.
 
 ## Adding a repo
-On a box. `cd ~/code && gh repo clone <owner/repo>`, and its siblings, each where its `repo` link says (default `../<id>`). If it has devteam, `box-recover --force --only <repo>`. If it doesn't, adopt it in its own window, because the session doing the setup becomes the supervisor (README, Setup):
+On a box. `cd ~/code && gh repo clone <owner/repo>`, and its siblings, each where its `repo` link says (default `../<id>`). If it has devteam, `box-recover --force --only <repo>`. If it doesn't, adopt it in its own window; the session doing the setup ends by starting the supervisor with `recover --force`, the kit's guarded start, and never becomes the supervisor itself (README, Setup, step 9):
 ```
 pane=$(tmux new-window -dP -F '#{pane_id}' -t home -n sup-<repo> -c ~/code/<repo>)
 ```
-then start it there with `tmux send-keys -t "$pane" 'export DEVTEAM_ROLE=supervisor; claude "Use github.com/sanctuarycomputer/devteam to set up a fleet in this repo"' Enter`. Don't do the setup yourself.
+then start it there with `tmux send-keys -t "$pane" 'export DEVTEAM_ROLE=supervisor; claude "Use github.com/sanctuarycomputer/devteam to set up a fleet in this repo, then start its supervisor as step 9 says for a box"' Enter`. Don't do the setup yourself. Once `machine status` shows the repo's supervisor up, close that setup window: it has none of the kit's guards. If it ended without starting one, `box-recover --force --only <repo>`.
 
 A repo you just brought in will often stop at Claude Code's folder-trust dialog (`state=dialog` in `box-status`). If the owner asked you to bring in that repo, that covers the trust dialog for it, and only it: answer it and say you did. Any other dialog, tell the owner. A fresh clone needs `mise install` in it first; a repo with `tools=` still missing has no Ruby or Node to run with.
 
