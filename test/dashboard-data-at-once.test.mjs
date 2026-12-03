@@ -198,7 +198,11 @@ test('a moving log with builds slower than DATA_WAIT_MS shows no stale note whil
   const n0 = builds().length;
   const url = await start();
   await until(() => builds().length > n0 && allEnded(), 'its own warm build');
-  await sleep(500);
+  // the warm build has said it ended, but its output reaches the dashboard a moment later: until
+  // then a read has no good build to answer from and waits for a new 7 s one. A fixed 500 ms was
+  // short on a loaded runner (CI: "answered at once (6758 ms)"), so the reads below start once one
+  // is answered at once
+  await until(async () => (await data(url)).took < 1500, 'a read answered at once from the warm build', 60000);
   const appends = setInterval(append, 1000);
   try {
     const seen = [];
