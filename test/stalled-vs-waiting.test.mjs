@@ -46,10 +46,10 @@ test('rootStuck: stuck when its own move is stalled or has none, owed where the 
   for (const move of ['resume', 'resume-worker', 'release', 'review-hold', 'fix-dependency', 'break-cycle']) assert.equal(P.rootStuck(m({ flag: 'owed', move })), true, `${move}: broken, stuck at once`);
 });
 
-test('staleGoals: a silent worker root names the stalled goals behind it; a root with its own flagged move is moveFindings\', not this', () => {
+test('staleGoals: each stuck root names the stalled goals behind it (its own move flagged or not: a silent worker\'s stale-worker covers it)', () => {
   const g = (id, roots) => ({ subject: `goal:${id}`, title: `Goal ${id}`, flag: 'stalled', chain: { ahead: 1, depth: 1, roots } });
   const gs = R.staleGoals([{ subject: 'ticket:w', flag: null }, { subject: 'ticket:r', flag: 'stalled' }, g('a', [{ id: 'w', stuck: true }]), g('b', [{ id: 'w', stuck: true }, { id: 'r', stuck: true }]), { ...g('c', [{ id: 'w', stuck: true }]), flag: 'waiting' }]);
-  assert.deepEqual(plain([...gs]), [['w', ['Goal a', 'Goal b']]]);
+  assert.deepEqual(plain([...gs]), [['w', ['Goal a', 'Goal b']], ['r', ['Goal b']]]);
 });
 
 test('moveFindings: a stuck root raises one finding naming the goals behind it; a wait raises none', () => {

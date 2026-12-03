@@ -23621,14 +23621,13 @@ function moveFindings(moves, raised, now = Date.now()) {
   }
   return out;
 }
-// The goals stalled behind each stuck root that is a silent worker (a chain root marked stuck whose
-// own move is unflagged): ticket id -> goal titles, for its stale-worker finding.
+// The goals stalled behind each stuck root: ticket id -> goal titles, for a silent worker's
+// stale-worker finding (its own move is unflagged, or covered by that finding once it ages).
 function staleGoals(moves) {
-  const own = new Map(moves.map((m) => [m.subject, m]));
   const out = new Map();
   for (const g of moves) {
     if (!g.subject.startsWith('goal:') || g.flag !== 'stalled' || !g.chain) continue;
-    for (const r of g.chain.roots) if (r.stuck && !own.get(`ticket:${r.id}`)?.flag) out.set(r.id, [...(out.get(r.id) ?? []), g.title]);
+    for (const r of g.chain.roots) if (r.stuck) out.set(r.id, [...(out.get(r.id) ?? []), g.title]);
   }
   return out;
 }
