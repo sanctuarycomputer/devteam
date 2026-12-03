@@ -63,7 +63,9 @@ test('a goal set back to draft reopens no ended move', () => {
       assert.match(r.err, new RegExp(`the move ${X} has ended .*can't reopen it: run fleet resume first`), r.err);
       assert.equal(F.lines().length, n, 'nothing written');
       assert.equal(F.upMode(), 'run');
-      // a hand line putting Upkeep back on X holds nothing either, and log-check says why
+      // a hand line putting Upkeep back on X holds nothing either, and log-check says why. Within the
+      // bound, Beta parked by hand holds itself, so every goal is on X or holds itself: still nothing
+      if (hours < 6) F.ok(F.old, ['goal', 'hold', F.B, 'park', '--owner', '--reason', 'later']);
       F.hand('owner', { id: F.show('upkeep').id, hold: { mode, reason: 'by hand', fleet: X, host: 'h', move: true, prior: { mode: 'run' } } });
       assert.equal(F.upMode(), 'run', 'a line on an ended move reopens nothing');
       assert.match(F.ok(F.old, ['log-check']), new RegExp(`the move ${X} has ended`));
