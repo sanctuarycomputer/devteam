@@ -199,7 +199,7 @@ Setting up a fleet needs none of this, and a project never copies it: `cloud/` s
 Changes land on `main` through PRs, and the kit's tests in `test/` must pass. Run them with `node test/run.mjs [options] [file…]` (no files: every `test/*.test.mjs`), the runner CI uses: each file runs in a process of its own under a watchdog, and `test/bounds.test.mjs`, which times code against a bound, runs alone before the rest. Its options (the file's header has the rest, such as `--list`):
 
 - `--concurrency n`: files at once (default `DEVTEAM_TEST_CONCURRENCY`, else 2).
-- `--file-timeout s`: each file's watchdog, in seconds (default 300; 600 for `test/kit.test.mjs` and the files the runner lists as long).
+- `--file-timeout s`: each file's watchdog, in seconds (default 300; 600 for `test/kit.test.mjs` and the files the runner lists as long). With `DEVTEAM_TEST_FIT_TIMEOUTS=1`, as CI sets it, a file with a time in `test/timings.json` gets 3 times that instead, at least 120 s and never more than its default.
 - `--group g[,g…]`: only files in these groups: `chain` (`test/kit.test.mjs`), `alone` (`test/bounds.test.mjs`), `chrome` (files that drive Chrome), `rest`.
 - `--shard i/n`: the i-th of n shards (n from 1 to 8), balanced by the running Node major's weights in `test/timings.json`.
 - `--repeat n`: run every chosen file n times; a failure on any run fails the run.

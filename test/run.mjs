@@ -22,6 +22,10 @@
 //                        "timed out: <file> after <s> s (last test finished: <name>)". A file that
 //                        took over 5/6 of its timeout is flagged "near timeout" in the summary.
 //                        No --test-timeout is passed to node: the watchdog is the hang guard.
+//                        With DEVTEAM_TEST_FIT_TIMEOUTS=1 (CI's test.yml sets it) and no --file-timeout,
+//                        a file with a time in test/timings.json ("files", its slowest major) gets
+//                        3 times that, at least 120 s, never more than the above: a file that takes
+//                        5 s and hangs is stopped at 120 s, not 300.
 //   --group g[,g…]       only files in these groups, read from the files themselves:
 //                          chain   test/kit.test.mjs
 //                          alone   the files in ALONE below
@@ -79,7 +83,7 @@ const relOf = (root, abs) => {
 export const isCI = (env) => !!env.CI && !/^(0|false)$/i.test(env.CI);
 
 export function parseArgs(argv, env, root = ROOT) {
-  const o = { files: [], groups: null, shard: null, list: false, repeat: 1, timings: null, concurrency: null, chromeConcurrency: null, fileTimeout: null };
+  const o = { files: [], groups: null, shard: null, list: false, repeat: 1, timings: null, concurrency: null, chromeConcurrency: null, fileTimeout: null, fit: env.DEVTEAM_TEST_FIT_TIMEOUTS === '1' };
   for (let k = 0; k < argv.length; k++) {
     const a = argv[k];
     const val = () => { if (k + 1 >= argv.length) throw new UsageError(`${a} wants a value`); return argv[++k]; };
@@ -125,9 +129,17 @@ export function groupOf(rel, src) {
   return 'rest';
 }
 
-export function timeoutOf(rel, group, override) {
+export function timeoutOf(rel, group, override, seconds = null) {
   if (override) return override;
-  return group === 'chain' ? 600 : LONG[rel] ?? 300;
+  return fitTimeout(group === 'chain' ? 600 : LONG[rel] ?? 300, seconds);
+}
+// DEVTEAM_TEST_FIT_TIMEOUTS: a file's watchdog from its time in test/timings.json, so a hung file
+// that runs in seconds wastes 2 min, not 5. Three times its slowest major's time leaves room for a
+// slow runner; 120 s at least, for the files that take seconds; the base (300 or 600) at most.
+export const FIT = { factor: 3, floor: 120 };
+export function fitTimeout(base, seconds) {
+  if (typeof seconds !== 'number' || !(seconds >= 0)) return base;
+  return Math.min(base, Math.max(FIT.floor, Math.ceil(FIT.factor * seconds)));
 }
 export const nearTimeout = (seconds, timeout) => seconds > (timeout * 5) / 6;
 
@@ -167,9 +179,11 @@ export const nodeMajor = (version = process.versions.node) => Number(version.spl
 const readTimings = (root) => { try { return JSON.parse(fs.readFileSync(path.join(root, 'test', 'timings.json'), 'utf8')); } catch { return {}; } };
 export function planRun(opts, root = ROOT, major = nodeMajor()) {
   const files = opts.files?.length ? opts.files : fs.readdirSync(path.join(root, 'test')).filter((f) => f.endsWith('.test.mjs')).sort().map((f) => `test/${f}`);
+  const fitTimes = opts.fit && !opts.fileTimeout ? readTimings(root).files : null;
+  const fitted = isMap(fitTimes) ? fitTimes : {};
   let chosen = files.map((file) => {
     const group = groupOf(file, fs.readFileSync(path.isAbsolute(file) ? file : path.join(root, file), 'utf8'));
-    return { file, group, timeout: timeoutOf(file, group, opts.fileTimeout ?? null) };
+    return { file, group, timeout: timeoutOf(file, group, opts.fileTimeout ?? null, fitted[file] ?? null) };
   }).filter((p) => !opts.groups || opts.groups.includes(p.group));
   if (opts.shard) {
     const times = timingsFor(readTimings(root), major);

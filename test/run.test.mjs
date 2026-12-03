@@ -286,6 +286,26 @@ test('timeouts and rows', () => {
   assert.match(R.rowFor({ file: 'test/a.test.mjs', run: 2, seconds: 1, result: 'failed (exit 1)', timeout: 300, repeat: 3 }), /failed \(exit 1\) \(run 2\)$/);
 });
 
+// DEVTEAM_TEST_FIT_TIMEOUTS (test.yml): a watchdog of 3 times the file's time in test/timings.json,
+// 120 s at least, the base at most; --file-timeout still wins, and a file with no time keeps the base
+test('fitted watchdogs', (t) => {
+  assert.equal(R.fitTimeout(300, 1.3), 120, 'a file of seconds: the floor');
+  assert.equal(R.fitTimeout(300, 82.2), 247);
+  assert.equal(R.fitTimeout(300, 162.5), 300, 'never past the base');
+  assert.equal(R.fitTimeout(600, 250), 600);
+  for (const none of [null, undefined, -1, 'x', NaN]) assert.equal(R.fitTimeout(300, none), 300, String(none));
+  assert.equal(R.timeoutOf('test/a.test.mjs', 'rest', null, 10), 120);
+  assert.equal(R.timeoutOf('test/a.test.mjs', 'rest', 7, 10), 7, '--file-timeout wins');
+  assert.equal(R.parseArgs([], { DEVTEAM_TEST_FIT_TIMEOUTS: '1' }, root).fit, true);
+  assert.equal(R.parseArgs([], {}, root).fit, false);
+  const dir = weightsRoot(t, { files: T({ a: 10, b: 200 }) });
+  const plan = (o) => Object.fromEntries(R.planRun({ files: L('a', 'b', 'c'), groups: null, shard: null, ...o }, dir).map((p) => [p.file, p.timeout]));
+  assert.deepEqual(plan({ fit: true }), T({ a: 120, b: 300, c: 300 }));
+  assert.deepEqual(plan({ fit: false }), T({ a: 300, b: 300, c: 300 }));
+  assert.deepEqual(plan({ fit: true, fileTimeout: 50 }), T({ a: 50, b: 50, c: 50 }));
+  assert.match(src('.github/workflows/test.yml'), /^      DEVTEAM_TEST_FIT_TIMEOUTS: '1'$/m, 'CI fits them');
+});
+
 test('lastFinished', () => {
   const tap = [
     'TAP version 13',

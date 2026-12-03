@@ -75,6 +75,9 @@ jobs:
       # machine of their own (or none), never the runner's
       DEVTEAM_CGROUP: /nonexistent/devteam-cgroup
       DEVTEAM_MEMINFO: /nonexistent/devteam-meminfo
+      # each file's watchdog 3 times its time in test/timings.json (120 s at least, 300 or 600 at
+      # most): a hung file of a few seconds is stopped in 2 min, not 5 (run.mjs)
+      DEVTEAM_TEST_FIT_TIMEOUTS: '1'
       # Chrome driven only where this job runs the chrome group on its own (Node 24's chrome jobs)
       DEVTEAM_TEST_CHROME: ${{ (matrix.node != 24 && 'off') || '' }}
       # this job's files, for both its --list and its run, so what the tests job checks is what ran
