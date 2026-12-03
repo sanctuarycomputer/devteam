@@ -372,6 +372,10 @@ const CLOCKS = {
   'responder-down': ['the responder isn\'t running (for 3 min): no window; the owner\'s turns go to the supervisor meanwhile', 'the responder isn\'t running (for 9 min): no window; the owner\'s turns go to the supervisor meanwhile'],
   'suspended-not-woken': ['suspended, with a line held for it 6 min, and not resumed: not woken yet', 'suspended, with a line held for it 14 min, and not resumed: not woken yet'],
   'setup-slot-wait': ['2 gone sessions have waited 4 min for a machine-wide setup slot', '2 gone sessions have waited 25 min for a machine-wide setup slot'],
+  // a fleet move past its bound, and the hours moves could hold Upkeep in the last day (past 12 it is high,
+  // which ends the ruling anyway)
+  'upkeep-move-stale': ['the fleet move f-20261201-000000001 has stood 6 hours and the fleet hasn\'t moved', 'the fleet move f-20261201-000000001 has stood 30 hours and the fleet hasn\'t moved'],
+  'upkeep-moves-cycled': ['3 fleet moves in the last day (f-1, f-2, f-3), which could hold Upkeep 1.2 hours of it', '3 fleet moves in the last day (f-1, f-2, f-3), which could hold Upkeep 4.8 hours of it'],
   // moveFindings' ageOf: min, then h, then d
   'move-stalled': ['Build: it builds (held by the worker, 0 min)', 'Build: it builds (held by the worker, 3 d)'],
   'move-owed': ['Answer: answer m-1 (held by the supervisor, 119 min)', 'Answer: answer m-1 (held by the supervisor, 2 h)'],
