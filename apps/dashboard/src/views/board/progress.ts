@@ -1,6 +1,7 @@
 // kit-993: the Progress page (index.html's board lines): its views and scope, the forecast, the widgets and renderProgress.
 import { progressShown } from '../../lib/board-filter';
 import { DAY } from '../../lib/shell-page';
+import { meterHtml } from '../../shared/ui/meter';
 import { peekFor } from '../peeks';
 import { empty, esc, isDone, pct } from '../shell';
 import { $ } from '../shell/page';
@@ -67,7 +68,7 @@ export function forecast(items: Loose, now: Loose) {
 // ---- widgets ----
 // open: the peek of the record the row stands for (peekFor's hash): a click or Enter on the row opens it
 export function meterRow(label: Loose, done: Loose, total: Loose, note: Loose = '', open: Loose = null) {
-  return `<div class="row"${open ? ` data-open="${esc(open.slice(1))}" tabindex="0" role="link"` : ''}><span>${label}</span><span class="muted">${note || `${done}/${total} · ${pct(done, total)}%`}</span><div class="meter"><span style="width:${pct(done, total)}%"></span></div></div>`;
+  return `<div class="row"${open ? ` data-open="${esc(open.slice(1))}" tabindex="0" role="link"` : ''}><span>${label}</span><span class="muted">${note || `${done}/${total} · ${pct(done, total)}%`}</span>${meterHtml({ pct: pct(done, total) })}</div>`;
 }
 // p: Progress's data scoped to the page's items (scopeProgress). show: Progress's Show, each row of Features,
 // Stories, Releases and Waves kept by progressShown (done: every one of its tickets merged); an empty list says

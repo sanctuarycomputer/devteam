@@ -5,6 +5,7 @@
 // the fleet box's listeners, the goal order's, and the tab bar's binding. It lives here because those listeners
 // assign this module's lets (an import can't be assigned).
 import { SHELL_ROUTES } from '../../lib/shell-routes';
+import { emptyHtml } from '../../shared/ui/empty';
 import { press, redrawNow } from '../data';
 import { bindTabBar, empty, esc, headFor, parseHead, tabBar } from '../shell';
 import { $ } from '../shell/page';
@@ -25,7 +26,6 @@ export function activeGoalsOf(goals: Loose) {
   const pri = (g: Loose) => (typeof g.priority === 'number' ? g.priority : Infinity);
   return goals.filter((g: Loose) => !['met', 'abandoned'].includes(g.status)).sort((a: Loose, b: Loose) => pri(a) - pri(b));
 }
-// ui-candidate: empty (apps-src@2: renderGoals writes HTML strings and src/shared/ui/'s components are React, so no component's output is this markup; the port keeps index.html's)
 export function renderGoals() {
   // a drag moves the cards itself; its drop or cancel draws again once it is over
   if (!shell.DATA || GOAL_DRAG) return;
@@ -37,10 +37,10 @@ export function renderGoals() {
   let body;
   if (goalsState.GOALS_TAB === 'active') {
     const cards = [(shell.DATA as Loose).upkeep ? upkeepCardHtml((shell.DATA as Loose).upkeep, (shell.DATA as Loose).upkeep_days) : '', ...live.map((g: Loose, i: Loose) => goalCardHtml(g, R, openQs, { i, n: live.length }))].filter(Boolean);
-    body = (cards.length ? grid(cards) : '') + (o.goals.length ? live.length ? '' : '<p class="empty">None</p>' : empty('None'));
+    body = (cards.length ? grid(cards) : '') + (o.goals.length ? live.length ? '' : emptyHtml({ html: 'None' }) : empty('None'));
   } else {
     const list = goalsState.GOALS_TAB === 'met' ? met : gone;
-    body = list.length ? grid(list.map((g: Loose) => closedGoalCardHtml(g, R, openQs))) : '<p class="empty">None</p>';
+    body = list.length ? grid(list.map((g: Loose) => closedGoalCardHtml(g, R, openQs))) : emptyHtml({ html: 'None' });
   }
   // the Active tab's reorder error (GOAL_ORDER_ERR, kept in page memory so every redraw keeps it), right under the tab bar
   const html = tabs + (goalsState.GOALS_TAB === 'active' ? `<span class="err" id="e-goal-order">${esc(GOAL_ORDER_ERR)}</span>` : '') + body;

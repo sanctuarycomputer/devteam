@@ -5,6 +5,10 @@
 // functions from client code; it renders AttachmentsClient, which registers the globals and the listeners. Below, every function another view calls from it (APPS.md, The view
 // stubs' exports), each a hoisted function that calls attachments' module at call time. Attachments' modules
 // import other views, so call these from a function another view runs later, never at its top level.
+import '../../shared/ui/drop-box';
+import '../../shared/ui/attachment-pill';
+import '../../shared/ui/file-chip';
+import '../../shared/ui/compound-box';
 import './attachments.css';
 import * as Files from '../../lib/attachments-files';
 import * as Answers from './answers';

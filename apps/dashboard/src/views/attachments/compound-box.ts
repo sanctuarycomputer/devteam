@@ -7,7 +7,7 @@
 // hint; the field's main button sits outside it, to its right, bottom-aligned. A box that takes files is still
 // .dropbox[data-drop=key], so drawPills, moveAttach and the drop listener find it. A secret's box is marked
 // data-cb-secret (never data-secret, which stays the field's) and takes no files: its file is read into the field.
-import { esc } from '../shell';
+import { compoundBoxHtml } from '../../shared/ui/compound-box';
 import { addFiles, pillsHtml } from './pills';
 // `Loose` is `any`: index.html's values have no declared types. A cast `(x as Loose)` is a type only (SWC strips it).
 type Loose = any;
@@ -15,13 +15,10 @@ type Loose = any;
 // guarded: the prerender on Node has no navigator
 export const MAC = typeof navigator !== 'undefined' && (/Mac|iPhone|iPad|iPod/.test(navigator.platform || '') || /Mac OS X|iPhone|iPad/.test(navigator.userAgent || ''));
 export const SEND_HINT = MAC ? '⌘↵ to send' : 'Ctrl+↵ to send';
-// ui-candidate: compound-box (the box is page markup strings; a sweep may take it)
 export function compoundBox({ key = '', field, button = '', files = true, secret = null }: { key?: string; field: string; button?: string; files?: boolean; secret?: 'text' | 'file' | null }): string {
   const take = files && !secret;
-  const clip = take || secret ? `<button type="button" class="ghost icon-btn" data-cb-clip="${esc(key || secret || 'files')}" aria-label="Attach files" title="Attach files"><i class="icon-paperclip" aria-hidden="true"></i></button>` : '';
-  // a file secret's own input[data-secret] is its chooser
-  const chooser = take ? '<input type="file" multiple hidden data-cb-file>' : secret === 'text' ? '<input type="file" hidden data-cb-file>' : '';
-  return `<div class="cb-row"><div class="dropbox cbox"${take ? ` data-drop="${esc(key)}"` : ''}${secret ? ` data-cb-secret="${esc(secret)}"` : ''}>${field}${take ? `<div class="pills">${pillsHtml(key)}</div>` : ''}<div class="cbar">${clip}${chooser}<span class="cb-hint" title="${MAC ? 'Cmd' : 'Ctrl'}+Enter sends; Enter adds a line">${SEND_HINT}</span></div></div>${button}</div>`;
+  // the paperclip and the chooser are compoundBoxHtml's (a file secret's own input[data-secret] is its chooser)
+  return compoundBoxHtml({ dropKey: key, field, button, take, secret, pills: take ? pillsHtml(key) : '', hint: SEND_HINT, hintTitle: `${MAC ? 'Cmd' : 'Ctrl'}+Enter sends; Enter adds a line` });
 }
 // A box's height follows its text: one line (34 px) empty, at most 160 px, then it scrolls inside. A hidden box
 // (scrollHeight 0) is left as it is: it gets its height when it shows. The scrolled containers above it keep their

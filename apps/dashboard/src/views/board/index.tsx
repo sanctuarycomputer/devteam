@@ -5,6 +5,8 @@
 // sevBadge and columnOf, which other views use though no stub exported them (spec S14): each a hoisted function that
 // calls board's module at call time. Board's modules import other views, so call these from a function another view
 // runs later, never at its top level.
+import '../../shared/ui/legend';
+import '../../shared/ui/meter';
 import './board.css';
 import * as Burnup from './burnup';
 import * as Cards from './cards';
