@@ -11544,15 +11544,15 @@ function askLine({ thread, about } = {}) {
     if (generalAsk(liftsQ) ? blocks.some(isOutageLine) : blocks.some((b) => isOutageLine(b) && !named.includes(b))) die(`--lifts ${lifts}: the question lifting it names ${named.length ? named.join(', ') : 'no outage'}, as the no did; leave --blocks out`);
     if (!generalAsk(liftsQ)) for (const b of named) if (!blocks.includes(b)) blocks.push(b);
   }
-  // The open-outage scope: while an outage is open (a sensor down until it is seen up, an incident
-  // at severity 4 until it is resolved), every question asked, whatever its kind and whatever it
+  // The open-outage scope: while an outage is open (openOutagesNow: from a sensor's first down until
+  // it is seen up, an incident at severity 4 until resolved, through a flap's gap under a declaration), every question asked, whatever its kind and whatever it
   // names, is a plain Yes or No: the kit writes the choices Yes and No, and only the owner's pick of
   // Yes is a yes; any other answer is a no on every chain open when it is given (outageAnswers). A
   // break-glass question is one always. With no outage open, every other question is as on main.
   const inScope = openOutagesNow().length > 0;
   // while an outage is open, an owner-action or a factual question (clarification) is asked with
-  // the kit's neutral choices (Done / Not done; Answered) or the owner's words: none of them lifts or
-  // holds anything, and only a plain No holds break glass, as any no does
+  // the kit's neutral choices (Done / Not done; Answered): it never lifts anything, only its exact
+  // neutral pick (Done; Answered) leaves break glass as it was, and any other answer is a no
   const neutral = inScope && cls !== 'break-glass' && lifts === null && ['owner-action', 'clarification'].includes(kind) && flags.secrets === undefined;
   const outageAsk = (inScope && !neutral) || cls === 'break-glass' || lifts !== null;
   if (cls === 'break-glass' && kind === 'proposal') die('a break-glass question is the owner\'s plain Yes or No (an owner-decision), never a proposal: ask it without --kind proposal');
@@ -11563,7 +11563,7 @@ function askLine({ thread, about } = {}) {
   }
   // kinds that carry their own answer (a review's result, posted secrets, a proposal, trust, a goal
   // met) keep it, read the same way: only a pick of Yes is a yes, and the hint says what Yes means
-  const ownAnswer = ['trust', 'proposal', 'review'].includes(kind) || cls === 'goal-met' || cls === 'recurring-edit' || flags.secrets !== undefined;
+  const ownAnswer = ['trust', 'proposal', 'review', 'goal-approval'].includes(kind) || cls === 'goal-met' || cls === 'recurring-edit' || flags.secrets !== undefined;
   if (outageAsk) {
     if (flags.choices !== undefined || flags.options !== undefined) die(`${inScope ? 'while an outage is open every question' : 'a question about an outage'} is a plain Yes or No: the kit writes its choices (Yes, No); leave out --choices and --options`);
     if (!ownAnswer && !['yes', 'no'].includes(flagStr('recommendation')?.trim().toLowerCase())) die(`${inScope ? 'while an outage is open every question' : 'a question about an outage'} is a plain Yes or No: --recommendation Yes (or No), asked so that Yes is doing it; only the owner's pick of Yes is a yes`);
@@ -11642,10 +11642,10 @@ function askLine({ thread, about } = {}) {
   // the hint: only a pick of Yes is a yes
   if (outageAsk) {
     if (liftsQ) context = [context, `Yes lifts your no (${lifts}: "${String(ownerAnswerLines().filter(({ l }) => l.id === lifts).pop().l.answer).replace(/\s+/g, ' ').slice(0, 120)}") to "${String(liftsQ.question ?? '').slice(0, 160)}", and break glass may go on${generalAsk(liftsQ) ? '' : ' on that outage'}. No keeps it.`].filter(Boolean).join('\n\n');
-    const means = kind === 'proposal' ? 'Yes takes the proposal; No leaves it. ' : kind === 'review' ? 'Yes is your result agreeing with every proposal; anything else is a no. ' : kind === 'trust' ? 'Yes agrees; No doesn\'t. ' : flags.secrets !== undefined ? 'Yes is posting them; anything else is a no. ' : '';
+    const means = kind === 'proposal' ? 'Yes takes the proposal; No leaves it. ' : kind === 'review' ? 'Yes is your result agreeing with every proposal; anything else is a no. ' : kind === 'trust' ? 'Yes agrees; No doesn\'t. ' : flags.secrets !== undefined ? 'Yes is posting them; anything else is a no. ' : kind === 'goal-approval' ? 'Yes is approving the goal; anything else is a no. ' : '';
     context = [context, `${means}Pick Yes or No: any other answer, your own words included, is a no.${inScope ? ' An outage is open: any no of yours stops break glass on every open outage until you lift it.' : ''}`].filter(Boolean).join('\n\n');
   }
-  if (neutral) context = [context, `${kind === 'owner-action' ? 'Pick Done or Not done' : 'Pick Answered'}, or answer in your own words: that changes nothing for break glass. An outage is open: a plain No stops break glass on every open outage until you lift it.`].filter(Boolean).join('\n\n');
+  if (neutral) context = [context, `An outage is open: ${kind === 'owner-action' ? 'Done' : 'Answered'} (a note may follow) leaves break glass as it was; any other answer${kind === 'owner-action' ? ', Not done included,' : ''} or your own words alone are a no, and stop break glass on every open outage until you lift it.`].filter(Boolean).join('\n\n');
   if (goalMet) recommendation = GOAL_MET_CHOICES[0].label;
   if (recurringText) [context, recommendation] = [[context, recurringText].filter(Boolean).join('\n\n'), 'Yes'];
   if (cls === 'incident-fix' && !['trust', 'proposal'].includes(kind)) {
@@ -17543,6 +17543,10 @@ function defaultGap(v, now = null) {
   if (typeof rung === 'number' && rung < 2) return `${v.id} was asked on rung ${rung} (${RUNG[rung] ?? '?'}), where a default never stands in for the owner`;
   const at = now ?? v.answered_at;
   if (v.deadline && at && Date.parse(at) < Date.parse(v.deadline)) return now ? `${v.id}'s default fires at ${v.deadline}; until then it is the owner's to answer` : `${v.id} was defaulted before its deadline (${v.deadline})`;
+  // asked while an outage was open and defaulted while one was (a line written by hand included):
+  // answer --defaulted refuses it, and a default line written anyway approves nothing
+  const openThen = !now && at && logGet(v.id)?.in_scope === true ? outageOpenAt(at) : null;
+  if (openThen) return `${v.id} was asked while an outage was open and defaulted while ${openThen} was: a default approves nothing while one is open`;
   return null;
 }
 function decisionAuthorityGap(d) {
@@ -41284,6 +41288,9 @@ const outageId = (arg) => (String(arg ?? '').startsWith('sensor:') ? sensorState
 // the supervisor's declaration lines, oldest first (a line anyone else wrote declares nothing); a
 // line is only a claim: declarationGap checks it against the log before it counts
 const breakGlassActs = () => logObjects('act').filter((a) => a.class === 'break-glass' && writerClass(a.created_by) === 'supervisor' && a.refs?.[0] && a.until).sort(byTime);
+// those within the bound a declaration may have, not corrected: what keeps a chain's scope open
+// through a flap's gap (the bound alone, so reading them never reads the owner's answers again)
+const breakGlassActsBounded = () => breakGlassActs().filter((g) => Date.parse(g.until) <= Date.parse(g.created_at) + BREAK_GLASS_HOURS * 3600000 + 60000 && !correctionOf(g));
 // the class dropped below rung 3 since: a correction, or the owner's answer lowering it ("no more break glass")
 const breakGlassDroppedAfter = (at) => rungHistory('break-glass').some((e) => e.rung < 3 && e.at > at);
 // the class's rung as it stood at a moment, from the same history rungFor reads
@@ -41350,21 +41357,36 @@ const outageChain = (o) => { const ids = outageChainIds(o); return breakGlassAct
 // question about no outage at all (restart web?) answered while the chain ran: production is the
 // outage's. The owner granted "don't ask me", never "go ahead over my no": any no of theirs here ends
 // break glass on the chain, and only their yes to breaking glass declares it again.
-// The outages open now, failing safe: every http sensor the log holds down (until it is seen up),
-// and every incident at severity 4 not resolved or verifying. While one is, every question asked is
-// in the open-outage scope (askLine).
+// The outages open now, failing safe. An outage is open from its first down poll (polled lately or
+// not) or its incident reaching severity 4 (its evidence sustained or not), through every flap's
+// gap while a declaration on it is within its bound, until it is seen up or resolved. While one
+// is, every question asked is in the open-outage scope (askLine). (A down of a sensor never seen up
+// is no outage: the kit reads it as the sensor's own fault, and break glass is never declared on it.)
 function openOutagesNow() {
-  const out = [];
+  const out = new Set();
   for (const m of sensorList()) {
     if (m.kind !== 'http') continue;
     const st = sensorStateFromLog(m.name);
-    // (an outage as the kit reads one: polled within its time, seen up before; outageOf)
-    if (st.state === 'down' && st.down_id && outageOf(st.down_id)?.open) out.push(st.down_id);
+    const o = st.state === 'down' && st.down_id ? outageOf(st.down_id) : null;
+    if (o && !o.closed && !o.never_up) out.add(st.down_id);
   }
-  // an incident at severity 4 while the sensors show it now (the evidence a declaration needs), or
-  // while break glass is in force on it: one opened and left, its error no longer seen, is no outage
-  for (const x of logObjects('problem')) { if (!isIncident(x)) continue; const o = outageOf(x.id); if (o?.open && (outageEvidence(o) || breakGlassFor([x.id]))) out.push(x.id); }
-  return out;
+  for (const x of logObjects('problem')) if (isIncident(x) && outageOf(x.id)?.open) out.add(x.id);
+  const now = new Date().toISOString();
+  for (const g of breakGlassActsBounded()) if (String(g.until) > now) out.add(g.refs[0]);
+  return [...out];
+}
+// The outage open at a moment, as the log holds it now (any down until its up, an incident at
+// severity 4 until resolved or verifying), or null: a default written then approves nothing
+function outageOpenAt(at) {
+  const t = String(at);
+  const obs = logObjects('observation').filter((x) => ['down', 'up'].includes(x.kind) && fromSensor(x)).sort(byTime);
+  for (const [k, x] of obs.entries()) if (x.kind === 'down' && String(x.created_at) <= t && !obs.slice(k + 1).some((y) => y.kind === 'up' && y.source === x.source && String(y.created_at) <= t)) return x.id;
+  for (const x of logObjects('problem')) {
+    if (!isIncident(x) || String(x.created_at) > t || !(incidentSeverity(x) >= 4)) continue;
+    const shut = (x.updates ?? []).filter((u) => u.status !== undefined && String(u.at) <= t).at(-1);
+    if (!shut || !['resolved', 'verifying'].includes(shut.status)) return x.id;
+  }
+  return null;
 }
 const isOutageLine = (x) => { const y = logGet(x); return isIncident(y) || (y?.type === 'observation' && y.kind === 'down' && fromSensor(y)); };
 // A yes about an outage is the owner's own pick of Yes, never read from words: ask gives such a
@@ -41374,11 +41396,18 @@ const isOutageLine = (x) => { const y = logGet(x); return isIncident(y) || (y?.t
 // pick is "No", or, to a question asked as a yes or no, its words are a plain no ("no", "don't",
 // "leave it"…). Picking another option is no no, and no such answer is ever a yes for break glass.
 // A plain no in words: it opens with one ("no", "don't", "not now", "leave it", "hands off"…).
-const plainNo = (s) => /^\s*(no|nope|nah|don'?t|do\s+not|not\s+now|never|leave\s+it|hands\s+off|stop)\b/i.test(String(s ?? ''));
-// a question asked as a yes or no: Yes/No choices, or no choices at all and a recommendation; and,
-// while an outage is open, an owner-action or factual question (its own choices are neutral)
-const yesNoQ = (q) => { const labs = (q.choices ?? []).map((c) => String(c?.label ?? '').trim().toLowerCase()); return q.neutral === true || (labs.length ? labs.every((x) => ['yes', 'no'].includes(x)) : !(q.options ?? []).length && !!q.recommendation); };
-const saidNo = (q, l) => (typeof l.choice === 'string' ? l.choice.trim().toLowerCase() === 'no' : yesNoQ(q) && plainNo(String(l.answer ?? '').split(' — ')[0]));
+const plainNo = (s) => /^\s*(no|nope|nah|don'?t|do\s+not|not\s+now|not\s+yet|never|leave\s+it|hands\s+off|stop|wait|hold|absolutely\s+not|please\s+(don'?t|do\s+not|wait|hold|leave|stop))\b/i.test(String(s ?? ''));
+// a question asked as a yes or no: Yes/No choices, or no choices at all and a recommendation
+const yesNoQ = (q) => { const labs = (q.choices ?? []).map((c) => String(c?.label ?? '').trim().toLowerCase()); return labs.length ? labs.every((x) => ['yes', 'no'].includes(x)) : !(q.options ?? []).length && !!q.recommendation; };
+// An owner-action or factual question asked while an outage was open (neutral) never lifts
+// anything: only its exact neutral pick (Done; Answered), with no words of a no after it, leaves
+// break glass as it was. Any other answer is a no: Not done, a plain No, words of their own.
+const NEUTRAL_PICKS = { 'owner-action': 'Done', clarification: 'Answered' };
+const neutralNo = (q, l) => { const pick = NEUTRAL_PICKS[q.kind]; const [head, ...rest] = String(l.answer ?? '').split(' — '); return !(pick && l.choice === pick && head.trim() === pick && !plainNo(rest.join(' — '))); };
+const saidNo = (q, l) => (q.neutral === true ? neutralNo(q, l) : typeof l.choice === 'string' ? l.choice.trim().toLowerCase() === 'no' : yesNoQ(q) && plainNo(String(l.answer ?? '').split(' — ')[0]));
+// A kind answered its own way: the owner's act matching what it asked (the secrets posted in full,
+// the goal approved) is what the card calls Yes, never a no
+const ownYes = (q, l) => ((q.secrets ?? []).length > 0 && /^Posted \d+ secrets?$/.test(String(l.answer ?? ''))) || (q.kind === 'goal-approval' && /^Approve( — |$)/.test(String(l.answer ?? '')));
 const pickedYes = (q, l) => typeof l.choice === 'string' && l.choice.trim().toLowerCase() === 'yes' && (q.choices ?? []).some((c) => c?.label === 'Yes');
 // a question about an outage approves only by the owner's pick of Yes, whatever its words say
 const pickNeeded = (id, v) => (logGet(id)?.yes_by_pick && v?.kind !== 'review' && !(v?.secrets ?? []).length && String(v?.choice ?? '').trim().toLowerCase() !== 'yes' ? `${id} is about an outage: only the owner's own pick of Yes is a yes, and it was answered "${String(v?.answer ?? '').slice(0, 80)}" (any other answer, their own words included, is a no)` : null);
@@ -41392,10 +41421,18 @@ function outageAnswers(o, now = Date.now(), inherit = true) {
   const fixes = new Set(logObjects('decision').filter((d) => d.class === 'incident-fix' && (d.refs ?? []).some((r) => ids.has(r))).flatMap((d) => d.refs ?? []).filter((r) => !ids.has(r)));
   // (a remediation about no outage in particular counts when it was answered while the outage was
   // down or open, not while it was over; so does any question asked while break glass was in force)
-  const running = (at) => (ids.links ?? []).some((k) => String(at) >= String(k.start) && String(at) <= String(k.end));
+  // The chain runs from its first down (stale or not) or its incident's opening, through each
+  // flap's gap while a declaration on it is within its bound, to its last up or resolution
+  const nowIso = new Date(now).toISOString();
+  const spans = [...(ids.links ?? []), ...breakGlassActsBounded().filter((g) => ids.has(g.refs[0]) && String(g.created_at) <= nowIso).map((g) => ({ start: g.created_at, end: String(g.until) < nowIso ? g.until : nowIso }))];
+  const running = (at) => spans.some((k) => String(at) >= String(k.start) && String(at) <= String(k.end));
   // (an incident below severity 4 is no outage: a no to a question about it is read as on main)
   const openAt = (at) => running(at) && (o.kind === 'down' || o.severity >= 4);
-  const about = (q, at) => questionNames(q).some((x) => ids.has(x) || fixes.has(x)) || (q.class === 'production-remediation' && !questionNames(q).some(isOutageLine) && running(at)) || (q.in_scope === true && running(at));
+  // An owner's answer is about the chain when its question names an outage of it or a fix of one, or
+  // was asked while the chain ran, or was answered while it ran (an incident below severity 4 is
+  // no outage: read as on main): a no is counted by when the question was asked as well as when it
+  // was answered, whether or not the outage came up since
+  const about = (q, at) => questionNames(q).some((x) => ids.has(x) || fixes.has(x)) || openAt(q.created_at) || openAt(at);
   const lines = ownerAnswerLines(now);
   const picked = lines.filter(({ l, q }) => (String(l.at) >= since && about(q, l.at)) || generalAsk(q));
   // a sensor first seen after a no on the chain of a sensor no longer in the settings (renamed, and
@@ -41422,7 +41459,7 @@ function outageAnswers(o, now = Date.now(), inherit = true) {
   // and the question that lifts a no counted here counts with it, wherever it was asked
   const noIds = new Set(picked.map(({ q }) => q.id));
   for (const p of lines) if (p.q.lifts && noIds.has(p.q.lifts) && !picked.includes(p)) picked.push(p);
-  return picked.map(({ l, q }) => ({ id: q.id, at: l.at, asked: q.created_at, cls: q.class ?? null, answer: l.answer, yes: !!q.yes_by_pick && pickedYes(q, l), no: q.yes_by_pick ? !pickedYes(q, l) : saidNo(q, l), general: generalAsk(q), lifts: q.lifts ?? null, by_pick: !!q.yes_by_pick, kind: q.kind ?? 'owner-decision', in: !!q.yes_by_pick || q.in_scope === true || openAt(l.at), line: l }))
+  return picked.map(({ l, q }) => ({ id: q.id, at: l.at, asked: q.created_at, cls: q.class ?? null, answer: l.answer, yes: !!q.yes_by_pick && pickedYes(q, l), no: ownYes(q, l) ? false : q.yes_by_pick ? !pickedYes(q, l) : saidNo(q, l), general: generalAsk(q), lifts: q.lifts ?? null, by_pick: !!q.yes_by_pick, neutral: q.neutral === true, kind: q.kind ?? 'owner-decision', in: !!q.yes_by_pick || q.in_scope === true || q.neutral === true || openAt(q.created_at) || openAt(l.at), line: l }))
     .sort((a, b) => String(a.at).localeCompare(String(b.at)));
 }
 // what a question names: the outage lines, fixes and steps it blocks, approves or refs
@@ -41445,7 +41482,7 @@ const ownerAnswerLines = (now = Date.now()) => { const to = new Date(now + 60000
 const liftsNo = (a, n) => a.cls === 'break-glass' && a.kind === 'owner-decision' && a.by_pick && a.yes && a.lifts === n.id && String(a.asked) > String(n.at) && String(a.at) > String(n.at);
 // A no given with no outage open (a question asked and answered as on main) needs no lift: their
 // later explicit yes on the same step (a question of its class about the chain) clears it, as on main
-const mainYes = (a, n) => !n.in && !n.general && a.cls === n.cls && String(a.at) > String(n.at) && (a.yes || (!a.by_pick && answerIsRun(logGet(a.id), a.answer)));
+const mainYes = (a, n) => !n.in && !n.general && !a.neutral && a.cls === n.cls && String(a.at) > String(n.at) && (a.yes || (!a.by_pick && answerIsRun(logGet(a.id), a.answer)));
 const lifted = (a, n) => liftsNo(a, n) || mainYes(a, n);
 const activeNo = (ans) => ans.filter((n) => n.no && !ans.some((a) => lifted(a, n))).pop() ?? null;
 const outageNo = (o) => activeNo(outageAnswers(o));
@@ -47358,7 +47395,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   thread working <t-id> [--done]   (the session holding the owner's turn: the card shows it is responding until you reply)
   thread show <t-id> [--json] | thread list [--waiting [--responder] | --with <session> | --open | --all] [--json]   the thread, its subject framed as data; --waiting: open threads where the supervisor owes a reply; --waiting --responder: the owner's turns owed and routed to the responder, oldest first; --with: the artifact notes handed to that session, not yet marked
   withdraw <qid> [--reason r] | questions [--all] [--id q] [--json]   questions print in Inbox order: the most valuable first
-  ask … (any question while an outage is open — a sensor down or a sev-4 incident open — whatever its kind, and any break-glass or --lifts question) --recommendation Yes|No (optional for trust, proposal, review, goal-met, recurring-edit, secrets; an owner-action or clarification instead gets neutral choices, Done/Not done or Answered, and no recommendation), no --choices/--options   a plain Yes or No: the kit writes the choices, and only the owner's pick of Yes is a yes; any other answer, their words included, is a no on every open outage until lifted (ask --class break-glass --lifts <q-id>)
+  ask … (any question while an outage is open — a sensor down or a sev-4 incident open — whatever its kind, and any break-glass or --lifts question) --recommendation Yes|No (optional for trust, proposal, review, goal-approval, goal-met, recurring-edit, secrets; an owner-action or clarification instead gets neutral choices, Done/Not done or Answered, and no recommendation: only that exact pick, Done or Answered, is no no), no --choices/--options   a plain Yes or No: the kit writes the choices, and only the owner's pick of Yes is a yes; any other answer, their words included, is a no on every open outage until lifted (ask --class break-glass --lifts <q-id>)
   ask --class break-glass --lifts <q-id> --question q --recommendation Yes …   the one question lifting the owner's no <q-id> (on its chain; a general no, naming no outage): only their pick of Yes on it lifts that no, and nothing else lifts it
   ask … --stake 1-3 --urgency 1-3 [--settles <qid>… --settles-if "<answer>"]   rate every question: how much of what the fleet does next rides on the answer, how soon waiting costs, and the open questions one answer would settle (stake 3, same goal or feature)
   rate <qid> [--stake 1-3] [--urgency 1-3] [--settles <qid>… | --settles none] [--unsettles <qid>…] [--settles-if "<answer>"]   supervisor: rate an open question again; --settles adds to what it settles

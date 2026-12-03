@@ -1810,8 +1810,8 @@
             "description": "The remediation entries a governance-edit question would approve (name, script, sha, entry_hash; ask --remediations). merge lands a change only if it is one of these, exactly."
           },
           "lifts": { "type": "string", "description": "a break-glass question naming the owner's no it lifts: only their pick of Yes on it lifts that no" },
-          "in_scope": { "const": true, "description": "asked while an outage was open: a plain Yes or No (or neutral), and the owner's no to it holds every chain open when it is given; its default doesn't fire while an outage is open" },
-          "neutral": { "const": true, "description": "an owner-action or factual question asked while an outage was open: the kit's neutral choices (Done / Not done; Answered) or the owner's words; only a plain No holds break glass" },
+          "in_scope": { "const": true, "description": "asked while an outage was open: a plain Yes or No (or neutral), and the owner's no to it holds every chain open when it was asked or answered; its default doesn't fire while an outage is open" },
+          "neutral": { "const": true, "description": "an owner-action or factual question asked while an outage was open: the kit's neutral choices (Done / Not done; Answered); it never lifts anything, only its exact neutral pick (Done; Answered) leaves break glass as it was, and any other answer is a no" },
           "yes_by_pick": { "const": true, "description": "a question about an outage: only the owner's pick of the Yes choice is a yes" },
           "new_because": {
             "type": "string",
