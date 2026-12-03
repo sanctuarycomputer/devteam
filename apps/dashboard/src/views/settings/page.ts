@@ -1,5 +1,7 @@
 // kit-995: the Settings page (index.html's settings lines): the limits, the owner settings, the fleet's ready card, drawSettings, saveLimit, and bootSettings.
 import { LIMIT_NAMES, LIMITS, SET_SAVED_LABEL, settingText } from '../../lib/settings-text';
+import { cardHtml } from '../../shared/ui/card';
+import { stepperHtml } from '../../shared/ui/stepper';
 import { press, redrawNow } from '../data';
 import { drawFleet, fleetStateLine } from '../goals';
 import { goalsState } from '../goals/state';
@@ -25,11 +27,10 @@ export function limitAsked(key: Loose) {
   return a.act && String(a.label ?? '').toLowerCase() === SET_SAVED_LABEL ? a.asked ?? null : a.value ?? null;
 }
 export const limitShown = (key: Loose) => (SET_UI[key].pending !== undefined ? SET_UI[key].pending : limitAsked(key));
-// ui-candidate: stepper
 // the No limit / number control, then Save while the value differs from the one asked for (the mock's limitControl)
 export function limitControl(key: Loose) {
   const u = SET_UI[key], v = limitShown(key), dis = u.busy ? ' disabled' : '';
-  return `<span class="limit" data-limit="${key}"><span class="seg" role="group" aria-label="Limit"><button type="button" aria-pressed="${v === null}" data-limit-none="${key}"${dis}>No limit</button><span class="stepper"><button type="button" class="ghost" data-limit-step="-1" data-k="${key}" aria-label="Fewer"${dis}>−</button><b>${v ?? '–'}</b><button type="button" class="ghost" data-limit-step="1" data-k="${key}" aria-label="More"${dis}>+</button></span></span><button type="button" class="mini" data-limit-save="${key}"${v === limitAsked(key) ? ' hidden' : ''}${dis}>Save</button>${u.busy ? '<span class="msg dim">saving…</span>' : ''}${u.error ? `<span class="err" role="alert">${esc(u.error)}</span>` : ''}</span>`;
+  return `<span class="limit" data-limit="${key}"><span class="seg" role="group" aria-label="Limit"><button type="button" aria-pressed="${v === null}" data-limit-none="${key}"${dis}>No limit</button>${stepperHtml({ setting: key, html: `${v ?? '–'}`, disabled: u.busy })}</span><button type="button" class="mini" data-limit-save="${key}"${v === limitAsked(key) ? ' hidden' : ''}${dis}>Save</button>${u.busy ? '<span class="msg dim">saving…</span>' : ''}${u.error ? `<span class="err" role="alert">${esc(u.error)}</span>` : ''}</span>`;
 }
 // One setting's row (data-setting: a thread target, marked while its thread's card is open), and its
 // description under it. A limit's description adds the value in force and the server's label for it.
@@ -39,7 +40,6 @@ export function settingRowHtml(e: Loose) {
   const desc = [e.description ? esc(e.description) : '', a ? `in force: ${esc(a.shown ?? '')}` : '', a?.label ? `<span class="set-label">${esc(a.label)}</span>` : ''].filter(Boolean).join(' · ');
   return `<div class="rowline set-row${e.key === settingsState.SET_MARK ? ' tl-marked' : ''}" data-setting="${esc(e.key)}"><span class="t"><span class="set-name">${esc(e.name)}</span> <code class="set-key">${esc(e.key)}</code></span><span class="r">${limit ? limitControl(e.key) : `<span class="set-val">${esc(settingText(e))}</span>`}${e.owner_only ? ` <span class="badge amber" title="${esc(e.owner_only)}">yours to change</span>` : ''}</span></div><div class="set-desc dim" data-setting-desc="${esc(e.key)}">${desc}</div>`;
 }
-// ui-candidate: card
 // Ready to move? (fleet status), at all times (ruling m-20261116-095757248): ready or not, each blocker,
 // the parity, and Check now (fetch from origin and check again), disabled while a read is out. On a
 // running fleet with nothing checked yet, the words are today's strip's. Until the first answer the
@@ -63,7 +63,7 @@ export function readyCard(d: Loose) {
     if (!(st.blockers || []).length) rows.push(`<div class="rowline"><span class="dot green"></span><span class="t">Nothing left before a move</span></div>`);
     if (st.parity) rows.push(`<div class="rowline"><span class="t">Parity</span><span class="r"><code>${esc(st.parity.hash)}</code></span></div>`);
   }
-  return `<div class="card ready-card"><div class="card-head"><i class="icon-truck" aria-hidden="true"></i>Ready to move?<span class="grow">${badge}</span><button type="button" class="ghost mini" data-checknow title="Fetch from origin and check again"${goalsState.FLEET.busy ? ' disabled' : ''}>Check now</button></div><div class="rows">${rows.join('')}</div></div>`;
+  return cardHtml({ className: 'ready-card', html: `<div class="card-head"><i class="icon-truck" aria-hidden="true"></i>Ready to move?<span class="grow">${badge}</span><button type="button" class="ghost mini" data-checknow title="Fetch from origin and check again"${goalsState.FLEET.busy ? ' disabled' : ''}>Check now</button></div><div class="rows">${rows.join('')}</div>` });
 }
 // The page, drawn from DATA on every render, on arriving and when fleet status comes back. It is
 // written only when its HTML changed, and focus goes back to the same control.

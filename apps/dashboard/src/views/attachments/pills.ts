@@ -5,7 +5,8 @@
 // once through POST /upload and is a pill inside the box. The pills live here, per key, and every box with that
 // key is drawn from it, so the Inbox's redraw and the card's rebuild keep them; the textarea is never redrawn.
 import { ATT_CUT, ATT_TOO_MANY, FILES_MAX, fileIcon, fileSize } from '../../lib/attachments-files';
-import { esc } from '../shell';
+import { attachmentPillHtml } from '../../shared/ui/attachment-pill';
+import { dropBoxHtml } from '../../shared/ui/drop-box';
 import { tLine } from '../threads-core';
 // `Loose` is `any`: index.html's values have no declared types. A cast `(x as Loose)` is a type only (SWC strips
 // it). Some are there because threads-core's tLine is a stub returning `never` until its port.
@@ -19,16 +20,14 @@ export const attPlainHttp = () => `This browser doesn't say which page an upload
 // spaces, cut to the 200 characters the server's attachedFiles takes), else the stored file's name (the raw
 // name until the upload answers).
 export const attName = (p: Loose) => (tLine(p.name, 200) as Loose) || (p.path ? String(p.path).split('/').pop() : String(p.name ?? ''));
-// ui-candidate: pill (the pills are page markup strings; a sweep may take them)
 export function pillsHtml(key: Loose) {
   return (ATTACH.get(key) || []).map((p: Loose) => {
     const name = attName(p);
-    return `<span class="att-pill${p.state === 'refused' ? ' refused' : ''}" data-pill-state="${esc(p.state)}" data-pill-id="${esc(p.id)}"><i class="${fileIcon(p.name)}" aria-hidden="true"></i><span class="pill-name" title="${esc(name)}">${esc(name)}</span><span class="pill-size">${esc(fileSize(p.size))}</span>${p.state === 'up' ? '<span class="pill-up">uploading…</span>' : ''}<button type="button" data-pill-remove aria-label="Remove ${esc(name)}">×</button>${p.state === 'refused' ? `<span class="pill-why">${esc(p.why)}</span>` : ''}</span>`;
+    return attachmentPillHtml({ state: p.state, id: p.id, name, icon: fileIcon(p.name), size: fileSize(p.size), why: p.why });
   }).join('');
 }
 // A box: the textarea, then its pills under it, inside one border.
-// ui-candidate: text-field (the drop box wraps a text area in page markup strings; a sweep may take it)
-export const dropBox = (key: Loose, textareaHtml: Loose) => `<div class="dropbox" data-drop="${esc(key)}">${textareaHtml}<div class="pills">${pillsHtml(key)}</div></div>`;
+export const dropBox = (key: Loose, textareaHtml: Loose) => dropBoxHtml({ dropKey: key, field: textareaHtml, pills: pillsHtml(key) });
 export function drawPills(key: Loose) {
   const html = pillsHtml(key);
   for (const b of document.querySelectorAll('.dropbox[data-drop]') as Loose) {

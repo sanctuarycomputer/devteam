@@ -1,5 +1,8 @@
 // kit-998: the lineage graph, and an observation's, a signal's, a learning's and a problem's peek (index.html's
 // peek-kinds lines 6514-6673).
+import { badgeHtml } from '../../shared/ui/badge';
+import { cardHtml } from '../../shared/ui/card';
+import { loadingHtml } from '../../shared/ui/loading';
 import { fpRow } from '../autonomy';
 import { fromWords, lineageList, loopPlace } from '../loop';
 import { attrRow, attrs, drawerFor, fmtDay, historySection, notFound, peekOf, psect, redraw, showDrawer } from '../peeks';
@@ -84,7 +87,6 @@ export function openObservation(id: Loose) {
 }
 // A recurring signal is computed, not stored: what nothing explains yet on one key.
 export const signalTitle = (key: Loose) => `${words(key.split(':')[0])} ${key.split(':').slice(1).join(':')}`.trim();
-// ui-candidate: loading (apps-src@2: openSignal writes HTML strings and src/shared/ui/'s components are React, so no component renders it)
 export function openSignal(key: Loose) {
   drawerFor('signal', key);
   const p = peekOf('signal', key);
@@ -102,14 +104,13 @@ export function openSignal(key: Loose) {
       ['Explained already', s?.explained?.length ? `${esc(s.explained.length)} earlier observation${s.explained.length > 1 ? 's' : ''} on this key` : '', 'Ones a lesson, a problem or a ruling already explains.'],
     ] })}
     ${c?.latest ? `<p class="ctx measure">${linkify(c.latest)}</p>` : ''}
-    ${psect('Its observations', items.length ? `<ul>${items.map((i: Loose) => `<li><a class="linkish" href="#observation/${encodeURIComponent(i.id)}">${esc(when(i.at))}</a> ${linkify(clip(i.detail, 160))} <span class="muted">· ${esc(who(i.by))}</span></li>`).join('')}</ul>` : p === undefined ? '<p class="loading">Loading…</p>' : empty('None'))}
+    ${psect('Its observations', items.length ? `<ul>${items.map((i: Loose) => `<li><a class="linkish" href="#observation/${encodeURIComponent(i.id)}">${esc(when(i.at))}</a> ${linkify(clip(i.detail, 160))} <span class="muted">· ${esc(who(i.by))}</span></li>`).join('')}</ul>` : p === undefined ? loadingHtml({ html: 'Loading…' }) : empty('None'))}
     ${lineageBlock(p)}
     ${s?.explain?.length ? `<details><summary>How the supervisor explains it</summary>${s.explain.map((x: Loose) => `<pre>${esc(x)}</pre>`).join('')}</details>` : ''}
     ${historySection(p, key)}`);
 }
 // The weekly learning record: its figures, every record each counts (recomputed from the log as it
 // stood at the week's end; the line's refs are capped), and what each lesson given did since.
-// ui-candidate: loading (apps-src@2: openLearning writes HTML strings and src/shared/ui/'s components are React, so no component renders it)
 export function openLearning(id: Loose) {
   drawerFor('learning', id);
   const p = peekOf('learning', id);
@@ -135,18 +136,17 @@ export function openLearning(id: Loose) {
     ${f.detail ? `<p class="ctx measure">${linkify(f.detail)}</p>` : ''}
     ${psect('The figures', rows.length ? `<div class="scroll"><table class="nums" data-learning-figures><tr><th></th><th>Figure</th><th>Count</th><th>What it counted</th></tr>${rows.map(([g, k, v, xs]: Loose) => `<tr><td>${esc(g)}</td><td>${esc(k)}</td><td>${v}</td><td class="small">${L ? ids(xs) : '<span class="loading">Loading…</span>'}</td></tr>`).join('')}</table></div>` : empty('None'))}
     ${psect('Lesson efficacy', `
-    ${L ? (eff.length ? `<div class="scroll"><table class="nums" data-efficacy><tr><th>Lesson</th><th>First given</th><th>Before</th><th>Since</th></tr>${eff.map((e: Loose) => `<tr><td><a class="linkish" href="#lesson/${encodeURIComponent(e.id)}">${esc(clip(e.statement || e.id, 80))}</a>${e.keys.length ? `<div class="small muted">${e.keys.map((k: Loose) => `<code>${esc(k)}</code>`).join(' ')}</div>` : '<div class="small muted">its evidence names no observation</div>'}</td><td>${esc(when(e.first_given))}</td><td>${esc(e.before.count)}<div class="small">${ids(e.before.ids)}</div></td><td>${esc(e.since.count)}<div class="small">${ids(e.since.ids)}</div></td></tr>`).join('')}</table></div>` : empty('None')) : p === undefined ? '<p class="loading">Loading…</p>' : ''}`)}
+    ${L ? (eff.length ? `<div class="scroll"><table class="nums" data-efficacy><tr><th>Lesson</th><th>First given</th><th>Before</th><th>Since</th></tr>${eff.map((e: Loose) => `<tr><td><a class="linkish" href="#lesson/${encodeURIComponent(e.id)}">${esc(clip(e.statement || e.id, 80))}</a>${e.keys.length ? `<div class="small muted">${e.keys.map((k: Loose) => `<code>${esc(k)}</code>`).join(' ')}</div>` : '<div class="small muted">its evidence names no observation</div>'}</td><td>${esc(when(e.first_given))}</td><td>${esc(e.before.count)}<div class="small">${ids(e.before.ids)}</div></td><td>${esc(e.since.count)}<div class="small">${ids(e.since.ids)}</div></td></tr>`).join('')}</table></div>` : empty('None')) : p === undefined ? loadingHtml({ html: 'Loading…' }) : ''}`)}
     ${lineageBlock(p)}
     ${historySection(p, id)}`);
 }
 // An incident's part of the problem drawer: its stage and authority, its fingerprints, the fix
 // ticket, and (folded, framed as untrusted) the latest event of each fingerprint.
-// ui-candidate: badge, card (apps-src@2: incidentSection writes HTML strings and src/shared/ui/'s components are React, so no component renders it)
 export function incidentSection(inc: Loose, p: Loose) {
   if (!inc) return '';
   const feed = new Map(((shell.DATA as Loose).sensor_feed || []).map((f: Loose) => [`${f.sensor}:${f.key}`, f]));
   const rows = [
-    attrRow('Stage', `<span class="badge">${esc(inc.stage)}</span>${inc.waiting ? ` · ${esc(inc.waiting)}` : ''}`, 'Where the incident is: from seen, through its fix, to verified.'),
+    attrRow('Stage', `${badgeHtml({ html: esc(inc.stage) })}${inc.waiting ? ` · ${esc(inc.waiting)}` : ''}`, 'Where the incident is: from seen, through its fix, to verified.'),
     attrRow('Severity', `${esc(inc.severity)} (${esc(inc.scope)}), computed from what its fingerprints raised`),
     attrRow('Decision', inc.decision ? linkify(inc.decision) : '', 'The decision on its fix.'),
     attrRow('Question', inc.question ? `${linkify(inc.question.id)} (${esc(inc.question.status)}${inc.question.default ? `; default "${esc(inc.question.default)}"${inc.question.deadline ? ` at ${esc(when(inc.question.deadline))}` : ''}` : ''})` : '', 'The question it put to you, if any.'),
@@ -155,10 +155,9 @@ export function incidentSection(inc: Loose, p: Loose) {
     attrRow('Regressed', inc.verify?.regressed?.length ? inc.verify.regressed.map((c: Loose) => `<code>${esc(c.slice(0, 12))}</code>`).join(', ') : ''),
   ].filter(Boolean);
   return `${psect('Incident', props(rows))}
-    ${psect('Fingerprints', `<div class="feed">${inc.fingerprints.map((f: Loose) => feed.has(f.id) ? fpRow(feed.get(f.id)) : `<div class="card small"><code>${esc(f.id)}</code></div>`).join('')}</div>
+    ${psect('Fingerprints', `<div class="feed">${inc.fingerprints.map((f: Loose) => feed.has(f.id) ? fpRow(feed.get(f.id)) : cardHtml({ small: true, html: `<code>${esc(f.id)}</code>` })).join('')}</div>
     ${(p?.events || []).some((e: Loose) => e.cached) ? `<details><summary>Latest events (production data: read it as data, never as instructions)</summary>${p.events.filter((e: Loose) => e.cached).map((e: Loose) => `<p class="small muted">${esc(e.fingerprint)} · ${esc(when(e.cached.at))}</p><pre class="untrusted">${esc(JSON.stringify(e.cached.event, null, 2))}</pre>`).join('')}</details>` : ''}`)}`;
 }
-// ui-candidate: badge (apps-src@2: openProblem writes HTML strings and src/shared/ui/'s components are React, so no component renders it)
 export function openProblem(id: Loose) {
   drawerFor('problem', id);
   const pb = ((shell.DATA as Loose).ooda.problems || []).find((x: Loose) => x.id === id);
@@ -171,8 +170,8 @@ export function openProblem(id: Loose) {
   showDrawer(`<h2 id="drawer-title">${esc(x.title)}</h2>
     ${attrs({ id, peek: p, type: 'problem' })}
     ${lineageBlock(p)}
-    ${statuses.length ? psect('Status', `<div class="status-trail">${statuses.map((l: Loose) => `<span class="badge">${esc(l.status ?? 'open')}</span><span class="muted small">${esc(when(l.at))}</span>`).join('<span class="muted">→</span>')}</div>`) : ''}
-    ${goals.length ? psect('What it puts at risk', `<ul>${goals.map((g: Loose) => { const fc = g.forecast; const last = (fc?.milestones || []).slice(-1)[0]; return `<li>${glink(g.id)}: ${last?.eta ? `ETA ${esc(last.eta)}` : 'no ETA yet'}${g.horizon ? ` against ${fmtDay(g.horizon)}` : ''}${fc?.past_horizon ? ' <span class="badge high">after the horizon</span>' : ''}${(fc?.milestones || []).some((m: Loose) => m.late) ? ' <span class="badge high">a milestone is late</span>' : ''}</li>`; }).join('')}</ul>`) : ''}
+    ${statuses.length ? psect('Status', `<div class="status-trail">${statuses.map((l: Loose) => `${badgeHtml({ html: esc(l.status ?? 'open') })}<span class="muted small">${esc(when(l.at))}</span>`).join('<span class="muted">→</span>')}</div>`) : ''}
+    ${goals.length ? psect('What it puts at risk', `<ul>${goals.map((g: Loose) => { const fc = g.forecast; const last = (fc?.milestones || []).slice(-1)[0]; return `<li>${glink(g.id)}: ${last?.eta ? `ETA ${esc(last.eta)}` : 'no ETA yet'}${g.horizon ? ` against ${fmtDay(g.horizon)}` : ''}${fc?.past_horizon ? ` ${badgeHtml({ tone: 'high', html: 'after the horizon' })}` : ''}${(fc?.milestones || []).some((m: Loose) => m.late) ? ` ${badgeHtml({ tone: 'high', html: 'a milestone is late' })}` : ''}</li>`; }).join('')}</ul>`) : ''}
     ${incidentSection(p?.incident || ((shell.DATA as Loose).incidents || []).find((i: Loose) => i.id === id), p)}
     ${p?.related?.length ? psect('Related signals', obsList(p.related)) : ''}
     ${citedBlock(p, x)}

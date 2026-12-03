@@ -1,4 +1,6 @@
 // kit-998: an act's, a decision's, a retro's and a lesson's peek (index.html's peek-kinds lines 6332-6466).
+import { badgeHtml } from '../../shared/ui/badge';
+import { loadingHtml } from '../../shared/ui/loading';
 import { pageTable } from '../autonomy';
 import { sevBadge } from '../board';
 import { ownerLesson } from '../data';
@@ -16,7 +18,6 @@ import { lineageBlock } from './lineage';
 type Loose = any;
 
 
-// ui-candidate: badge (apps-src@2: openAct writes HTML strings and src/shared/ui/'s components are React, so no component renders it)
 export function openAct(id: Loose) {
   drawerFor('act', id);
   const a = ((shell.DATA as Loose).ooda.acts || []).find((x: Loose) => x.id === id);
@@ -31,7 +32,7 @@ export function openAct(id: Loose) {
     ${v.detail ? `<p class="ctx measure">${v.detail}</p>` : ''}
     ${lineageBlock(p)}
     ${knowledgeCited(p, 'What its instructions carried')}
-    ${d ? psect('The decision it carried out', `<div>${dlink(d.id, d.what)}</div>${d.rationale ? `<div class="act-detail">${linkify(d.rationale)}</div>` : ''}<div class="meta">${authorityWords(d.under)} · ${esc(when(d.at))}${d.correction ? ` · <span class="badge high">corrected</span> ${esc(d.correction.reason)}` : ''}</div>`) : ''}
+    ${d ? psect('The decision it carried out', `<div>${dlink(d.id, d.what)}</div>${d.rationale ? `<div class="act-detail">${linkify(d.rationale)}</div>` : ''}<div class="meta">${authorityWords(d.under)} · ${esc(when(d.at))}${d.correction ? ` · ${badgeHtml({ tone: 'high', html: 'corrected' })} ${esc(d.correction.reason)}` : ''}</div>`) : ''}
     ${citedBlock(p, a)}
     ${historySection(p, id)}`);
 }
@@ -117,9 +118,7 @@ export function whoGets(k: Loose) {
   if (sc.startsWith('chore:')) return `the worker on the ${esc(sc.slice(6))} chore`;
   return esc(sc);
 }
-// ui-candidate: badge (apps-src@2: obsList writes HTML strings and src/shared/ui/'s components are React, so no component renders it)
-export const obsList = (os: Loose) => (os?.length ? `<ul>${os.map((o: Loose) => `<li>${o.severity != null ? `<span class="badge ${sevBadge(o.severity)}">${esc(o.severity)}</span> ` : ''}${linkify(o.detail)} <span class="muted">· ${esc(words(o.kind))} · ${esc(who(o.by))} · ${esc(when(o.at))}</span></li>`).join('')}</ul>` : '');
-// ui-candidate: loading (apps-src@2: openLesson writes HTML strings and src/shared/ui/'s components are React, so no component renders it)
+export const obsList = (os: Loose) => (os?.length ? `<ul>${os.map((o: Loose) => `<li>${o.severity != null ? `${badgeHtml({ tone: sevBadge(o.severity), html: esc(o.severity) })} ` : ''}${linkify(o.detail)} <span class="muted">· ${esc(words(o.kind))} · ${esc(who(o.by))} · ${esc(when(o.at))}</span></li>`).join('')}</ul>` : '');
 export function openLesson(id: Loose) {
   drawerFor('lesson', id);
   const k = ((shell.DATA as Loose).ooda.knowledge || []).find((x: Loose) => x.id === id);
@@ -136,7 +135,7 @@ export function openLesson(id: Loose) {
       : { cells: [esc(eid), '', ''], open: recordHref(eid) };
   }));
   const since = (n: Loose) => (n == null ? 'no signal to follow' : n === 0 ? 'not seen since' : `seen again ${n} time${n === 1 ? '' : 's'} since`);
-  const given = p === undefined ? '<p class="loading">Loading…</p>' : p?.error ? '' : pageTable('lesson:given', ['Session', 'Given', 'What changed after'], (p?.given_to || []).map((g: Loose) => ({
+  const given = p === undefined ? loadingHtml({ html: 'Loading…' }) : p?.error ? '' : pageTable('lesson:given', ['Session', 'Given', 'What changed after'], (p?.given_to || []).map((g: Loose) => ({
     cells: [esc(g.session), esc(g.at ? when(g.at) : ''), esc(since(g.since))], sort: [undefined, g.at ?? null, g.since ?? null], open: `#act/${encodeURIComponent(g.act)}`,
   })));
   recBind();
