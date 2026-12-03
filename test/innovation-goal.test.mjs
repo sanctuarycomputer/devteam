@@ -46,6 +46,9 @@ test('innovation-goal: five tests fail closed, the rung decides, a correction dr
   try {
     const g = (args) => execFileSync('git', args, { cwd: old, encoding: 'utf8' }).trim();
     fs.writeFileSync(path.join(old, 'docs/devteam/project/strategy.md'), STRATEGY);
+    // a default may fire a second after it is asked, so the default path runs here
+    const sf = path.join(old, 'docs/devteam/project/settings.md');
+    fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"gates": {}', '"gates": {}, "question_default_after_hours": 0.0003'));
     g(['add', '-A']); g(['commit', '-qm', 'strategy']); g(['push', '-q', 'origin', 'main']);
 
     let n = 0;
@@ -107,13 +110,16 @@ test('innovation-goal: five tests fail closed, the rung decides, a correction dr
     const s0 = run(old, ['goal', 'start', G1], SUP);
     assert.equal(s0.status, 3, `rung 2 asks first: ${s0.err}`);
     assert.match(s0.err, /--default/);
-    const ask = (G, extra) => ok(old, ['ask', ...RATE, '--class', 'innovation-goal', '--goal', G, '--question', `Start the innovation goal ${G}?`, '--recommendation', 'Start it', '--reasons', 'below-rung', ...extra], SUP).split('\n').pop().trim();
+    let asked = 0;
+    const ask = (G, extra) => ok(old, ['ask', ...RATE, '--class', 'innovation-goal', '--goal', G, '--question', `Start the checkout goal, try ${++asked}?`, '--recommendation', 'Start it', '--reasons', 'below-rung', ...extra], SUP).split('\n').pop().trim();
     refused(['ask', ...RATE, '--class', 'innovation-goal', '--goal', G1, '--question', 'Start it?', '--recommendation', 'Start it', '--reasons', 'below-rung'], /needs --default/, 'rung 2 needs a default');
     refused(['ask', ...RATE, '--class', 'innovation-goal', '--question', 'Start it?', '--recommendation', 'Start it', '--default', 'Start it', '--reasons', 'below-rung'], /names its innovation goal/, 'no goal named');
     // the owner's no starts nothing
-    const qNo = ask(G1, ['--default', 'Start it']);
+    const G5 = add();
+    ok(old, ['goal', 'reading', G5, '--run'], SUP);
+    const qNo = ask(G5, ['--default', 'Start it']);
     ok(old, ['answer', qNo, 'No, not now']);
-    refused(['goal', 'start', G1, '--approved', qNo], /the owner said no/, "the owner's no");
+    refused(['goal', 'start', G5, '--approved', qNo], /the owner said no/, "the owner's no");
     // the owner's yes starts it, once
     const qYes = ask(G1, ['--default', 'Start it']);
     ok(old, ['answer', qYes, 'Start it']);
@@ -129,6 +135,7 @@ test('innovation-goal: five tests fail closed, the rung decides, a correction dr
     refused(['goal', 'start', G1, '--approved', qYes], /not a draft/, 'started once');
     // a default, past its time, starts the next one
     const qDef = ask(G2, ['--default', 'Start it']);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000);
     ok(old, ['answer', qDef, '--defaulted'], SUP);
     ok(old, ['goal', 'start', G2, '--approved', qDef], SUP);
     assert.equal(json(ok(old, ['log', '--id', json(ok(old, ['goal', 'show', G2])).started, '--json']))[0].authority, 'default');
@@ -141,7 +148,7 @@ test('innovation-goal: five tests fail closed, the rung decides, a correction dr
     // M4: a correction of a start drops the class to rung 1, where a default never stands in
     ok(old, ['correct', g1.started, '--reason', 'this one needed me']);
     assert.equal(json(ok(old, ['trust', '--json'])).find((r) => r.class === 'innovation-goal').rung, 1);
-    refused(['ask', ...RATE, '--class', 'innovation-goal', '--goal', G3, '--question', `Start ${G3}?`, '--recommendation', 'Start it', '--default', 'Start it', '--reasons', 'below-rung'], /on rung 1 .*no --default/, 'rung 1 asks with no default');
+    refused(['ask', ...RATE, '--class', 'innovation-goal', '--goal', G3, '--question', 'Start the third checkout goal?', '--recommendation', 'Start it', '--default', 'Start it', '--reasons', 'below-rung'], /on rung 1 .*no --default/, 'rung 1 asks with no default');
     const s1 = run(old, ['goal', 'start', G3], SUP);
     assert.equal(s1.status, 3, 'rung 1 asks first');
     assert.doesNotMatch(s1.err, /--default/, 'and its hint has no default');
@@ -152,7 +159,7 @@ test('innovation-goal: five tests fail closed, the rung decides, a correction dr
     // rung 3 (the owner put it there): act and report, with no question
     const G4 = add();
     ok(old, ['goal', 'reading', G4, '--run'], SUP);
-    refused(['ask', ...RATE, '--class', 'innovation-goal', '--goal', G4, '--question', `Start ${G4}?`, '--recommendation', 'Start it'], /yours to decide/, 'rung 3 is the supervisor\'s call');
+    refused(['ask', ...RATE, '--class', 'innovation-goal', '--goal', G4, '--question', 'Start the fourth checkout goal?', '--recommendation', 'Start it'], /yours to decide/, 'rung 3 is the supervisor\'s call');
     ok(old, ['goal', 'start', G4], SUP);
     const d4 = json(ok(old, ['log', '--id', json(ok(old, ['goal', 'show', G4])).started, '--json']))[0];
     assert.equal(d4.authority, 'rung');
