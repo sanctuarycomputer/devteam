@@ -1,4 +1,4 @@
-/* kit-995: the Settings, Jobs and Retros pages' CSS, index.html's css-settings region, byte for byte; then 7 shell rules it would otherwise override, restated (spec, rulings Q3). */
+/* kit-995: the Settings, Jobs and Retros pages' CSS, index.html's css-settings region, byte for byte. shell/regions.css loads it where index.html has it (kit-1075). */
 /* css-settings start */
   /* the Settings page (kit-87 spec §8), as the mock at main draws it */
   .badge.amber { --c: var(--amber-fg); }
@@ -35,17 +35,3 @@
   }
 
 /* css-settings end */
-/* restated from index.html:363 (css-common), which settings.css would otherwise override; kit-1075's @layer removes it (m-20261128-050743089-supervisor). A cascade-order copy of shell.css:119's rule, its home; each selector prefixed :where(html) only to keep apps-ui U4's sweep rule, same elements and specificity (m-20261128-080243911-supervisor) */
-  :where(html) button.ghost, :where(html) button.opt { background: var(--surface); color: var(--fg); border: 1px solid var(--line-2); margin-top: 0; }
-/* restated from index.html:364 (css-common), which settings.css would otherwise override; kit-1075's @layer removes it (m-20261128-050743089-supervisor). A cascade-order copy of shell.css:120's rule, its home; each selector prefixed :where(html) only to keep apps-ui U4's sweep rule, same elements and specificity (m-20261128-080243911-supervisor) */
-  :where(html) button.ghost:hover, :where(html) button.opt:hover { background: var(--hover); opacity: 1; }
-/* restated from index.html:365 (css-common), which settings.css would otherwise override; kit-1075's @layer removes it (m-20261128-050743089-supervisor) */
-  button.opt { margin: 6px 6px 0 0; }
-/* restated from index.html:374 (css-common), which settings.css would otherwise override; kit-1075's @layer removes it (m-20261128-050743089-supervisor) */
-  .row-inline > button { margin: 0; }
-/* restated from index.html:699 (css-chrome), which settings.css would otherwise override; kit-1075's @layer removes it (m-20261128-050743089-supervisor) */
-  .pop button { height: 22px; font-size: 11px; margin: 6px 0 0; }
-/* restated from index.html:818 (css-misc), which settings.css would otherwise override; kit-1075's @layer removes it (m-20261128-050743089-supervisor) */
-  .seg2 button { margin: 0; height: 24px; border: 0; border-radius: 0; background: var(--surface); color: var(--fg-2); font-weight: 500; padding: 0 10px; }
-/* restated from index.html:819 (css-misc), which settings.css would otherwise override; kit-1075's @layer removes it (m-20261128-050743089-supervisor) */
-  .seg2 button[aria-pressed="true"] { background: var(--well); color: var(--fg); }

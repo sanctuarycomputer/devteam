@@ -7,7 +7,7 @@
 // moved into a component's own <name>.css (MOVED), and the string forms (STRING_FORMS, ruling
 // d-20261203-032557515). kit-1043 (the hub's sweep) adds menu-pop, the hub's sites of the components
 // (HUB_SWEEP, and per site the base's text that built it, HUB_GONE), and the hub's moved rules (HUB_MOVED).
-// Always (main's CI too, nothing built): the components are the 42, each specimens file's titles are its
+// Always (main's CI too, nothing built): the components are the 41, each specimens file's titles are its
 // EXPECT keys (U1); every entry is its helper's output or matches its template (U2); each component keeps the
 // conventions: typed props, imports from react, a sibling or its own ./<name>.css only, no data, no API, no
 // effect (U3); every class-like word it holds is styled by kit-988's shell CSS, by a component's own CSS, or by
@@ -20,7 +20,7 @@
 // kit-988's, an icon, a word of a component's source, or its specimen's (U5); every specimen of every component
 // with a string form renders, through it, the DOM its React form does, and an exact one its EXPECT bytes (U8,
 // the ui folder compiled by test/lib/ui-forms.mjs); on /, every rule of every component's own CSS loads after
-// shell.css and before the view CSS it moved from (U9); on the hub's built page, every copy of each hub moved rule
+// shell.css and before the view CSS it moved from, or, for compound-box (AFTER_VIEW), after its last rule (U9); on the hub's built page, every copy of each hub moved rule
 // loads after layout.css and before hub-shell.css (U12).
 // When index.html changes on main after kit-1041's base, an entry whose helper or template changed is a todo
 // that names it (the sweeps, kit-1042/1043, reconcile), never a failure, and the file always loads.
@@ -46,7 +46,7 @@ const INDEX = path.join(ROOT, 'docs', 'devteam', 'dashboard', 'index.html');
 const HUB = path.join(ROOT, 'docs', 'devteam', 'dashboard', 'hub.html');
 const read = (f) => fs.readFileSync(f, 'utf8');
 
-export const NAMES = ['badge', 'banner', 'button', 'card', 'card-head', 'card-menu', 'context', 'dot', 'empty', 'fleet-switch', 'gate-dot', 'heartbeat', 'hold-bar', 'loading', 'peek-section', 'pill', 'props-table', 'row-inline', 'row-line', 'rows', 'section', 'segmented', 'select', 'stat', 'table', 'tab-bar', 'text-area', 'text-field', 'timeline', 'title-link', 'attachment-pill', 'compound-box', 'down-banner', 'drawer-head', 'drop-box', 'file-chip', 'legend', 'meter', 'no-shell', 'phase-strip', 'stepper', 'menu-pop'].sort();
+export const NAMES = ['badge', 'banner', 'button', 'card', 'card-head', 'card-menu', 'context', 'dot', 'empty', 'fleet-switch', 'gate-dot', 'heartbeat', 'hold-bar', 'loading', 'peek-section', 'pill', 'props-table', 'row-inline', 'row-line', 'rows', 'section', 'segmented', 'select', 'stat', 'table', 'tab-bar', 'text-area', 'timeline', 'title-link', 'attachment-pill', 'compound-box', 'down-banner', 'drawer-head', 'drop-box', 'file-chip', 'legend', 'meter', 'no-shell', 'phase-strip', 'stepper', 'menu-pop'].sort();
 
 // [component, specimen title, { html, helper?, args?, from?, prefix?, show?, fill? }]
 // A template entry: `from` is the template, a substring of index.html. The html must match it whole, with each
@@ -124,8 +124,6 @@ const ROWS = [
   ['text-area', 'With a draft', { html: '<textarea data-q="q-1" rows="1" placeholder="Add a note (optional)">Ship it on Friday, after the release.</textarea>', from: '<textarea data-q="${esc(q.id)}" rows="1" placeholder="Add a note (optional)">${esc(drafts[q.id] || \'\')}</textarea>' }],
   ['text-area', 'Rows and a limit', { html: '<textarea data-know-note="k-1" rows="1" maxlength="600" placeholder="Add a note to refine it (optional): it goes with the lesson into every prompt"></textarea>', from: '<textarea data-know-note="${esc(k.id)}" rows="1" maxlength="600" placeholder="Add a note to refine it (optional): it goes with the lesson into every prompt">', prefix: true }],
   ['text-area', 'With an id', { html: '<textarea id="tl-c-text" rows="1" placeholder="Message"></textarea>', from: '<textarea id="tl-c-text" rows="1" placeholder="Message"></textarea>' }],
-  ['text-field', 'Default', { html: '<input type="text" data-overrule="q-1" placeholder="Your answer instead">', from: '<input type="text" data-overrule="${esc(q.id)}" placeholder="Your answer instead">', todo: 'index.html holds no one-line text field since kit-711; retired in kit-1106' }],
-  ['text-field', 'With an id and a limit', { html: '<input type="text" id="tl-outcome" maxlength="300" placeholder="How it ended, in a line (optional)">', from: '<input type="text" id="tl-outcome" maxlength="300" placeholder="How it ended, in a line (optional)">', todo: 'index.html holds no one-line text field since kit-711; retired in kit-1106' }],
   ['timeline', 'Default', { html: '<ol class="tl"><li class="q"><time>Nov 26</time>Asked which release to cut</li><li class="act"><time>Nov 27</time>Released v0.107.0</li></ol>', from: '<ol class="tl">${items.map(([l, [c, h]]) => `<li class="${c}"><time>${when(l.at)}</time>${h}</li>`).join(\'\')}</ol>' }],
   ['timeline', 'Commits', { html: '<ol class="tl"><li><time>Nov 27</time>Merge kit-1040 <span class="muted">· reviewer · <code>a1f984fc0fc5</code></span></li></ol>', from: '<ol class="tl">${cs.map((c) => `<li><time>${esc(when(c.at))}</time>${esc(c.subject)} <span class="muted">· ${esc(c.author)} · <code>${esc(c.sha.slice(0, 12))}</code></span></li>`).join(\'\')}</ol>' }],
   ['title-link', 'Default', { html: '<a class="title-link" href="#goal/upkeep">Upkeep</a>', from: '<a class="title-link" href="#goal/upkeep">Upkeep</a>' }],
@@ -603,14 +601,19 @@ const selectorClasses = (css) => {
   const sel = [...css.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/:not\((?:[^()]|\([^()]*\))*\)/g, '').matchAll(/([^{}]+)\{/g)].map((m) => m[1]).join(' ');
   return new Set([...sel.matchAll(/\.(-?[_a-zA-Z][\w-]*)/g)].map((m) => m[1]));
 };
-// kit-988's shell CSS (ruling m-20261127-202634922): layout.css, and shell.css's shared regions
+// the shell's stylesheets: kit-1075 split shell.css's regions over these five, which views/shell/regions.css loads
+// where index.html has each region
+const SHELL_FILES = ['shell.css', 'common.css', 'chrome.css', 'misc.css', 'view-only.css'].map((f) => path.join(DASH, 'src', 'views', 'shell', f));
+// kit-988's shell CSS (ruling m-20261127-202634922): layout.css, and the shared regions of the shell's stylesheets
 export const sharedClasses = () => {
-  const shellCss = read(path.join(DASH, 'src', 'views', 'shell', 'shell.css'));
+  const texts = SHELL_FILES.map(read);
   const parts = [read(path.join(DASH, 'src', 'shared', 'layout', 'layout.css'))];
   for (const r of SHARED_REGIONS) {
-    const a = shellCss.indexOf(`/* ${r} start */`), b = shellCss.indexOf(`/* ${r} end */`);
-    assert.ok(a >= 0 && b > a, `shell.css holds its ${r} region`);
-    parts.push(shellCss.slice(a, b));
+    const holders = texts.filter((t) => t.includes(`/* ${r} start */`));
+    assert.equal(holders.length, 1, `exactly one of the shell's stylesheets holds its ${r} region`);
+    const t = holders[0], a = t.indexOf(`/* ${r} start */`), b = t.indexOf(`/* ${r} end */`);
+    assert.ok(a >= 0 && b > a, `the shell's ${r} region is closed`);
+    parts.push(t.slice(a, b));
   }
   return selectorClasses(parts.join('\n'));
 };
@@ -624,7 +627,7 @@ export const anyCssClasses = () => {
 };
 // The classes a base rule of another region styles (spec-3 F3-3): a rule of one class alone (`:where()` and
 // pseudos dropped; no combinator, no id, no second class) in a region of index.html's <style> blocks that isn't
-// kit-988's (devteam-layout and the five), or in a .css of the dashboard's views but shell.css's shared regions
+// kit-988's (devteam-layout and the five), or in a .css of the dashboard's views but the shell stylesheets' shared regions
 // (and but the browser and canvas views, out of the sweeps).
 // Such a class (`.dropbox`, `.qcard`) belongs to its view's sweep even where kit-988's CSS names it in passing.
 // (The hub's own <style> isn't read: the hub renders neither of the two it restyles, `.badge` and `a.pill`, S14.)
@@ -658,9 +661,9 @@ export const foreignClasses = () => {
   const add = (css) => { for (const c of baseRuleClasses(css)) out.add(c); };
   if (fs.existsSync(INDEX)) for (const [r, css] of regionsOfCss([...read(INDEX).matchAll(/<style>([\s\S]*?)<\/style>/g)].map((m) => m[1]).join('\n'))) if (r !== null && !OURS.has(r)) add(css);
   const walk = (d) => (fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : e.name.endsWith('.css') ? [path.join(d, e.name)] : [])) : []);
-  const shellCss = path.join(DASH, 'src', 'views', 'shell', 'shell.css'), layoutCss = path.join(DASH, 'src', 'shared', 'layout', 'layout.css');
+  const layoutCss = path.join(DASH, 'src', 'shared', 'layout', 'layout.css');
   for (const f of walk(path.join(DASH, 'src', 'views'))) {
-    if (f === shellCss) { for (const [r, css] of regionsOfCss(read(f))) if (r !== null && !OURS.has(r)) add(css); continue; }
+    if (SHELL_FILES.includes(f)) { for (const [r, css] of regionsOfCss(read(f))) if (r !== null && !OURS.has(r)) add(css); continue; }
     // the browser and canvas views are their own routes with their own stylesheets, out of the sweeps (the design)
     if (/[\\/]views[\\/](?:browser|canvas)[\\/]/.test(f)) continue;
     if (f !== layoutCss) add(read(f));
@@ -963,7 +966,10 @@ test('U8 in the tree: every specimen of every component with a string form rende
   assert.deepEqual(wrong, [], 'every string form renders its React form\'s DOM for every specimen');
 });
 
-test('U9 in the tree: on /, every rule of every component\'s own CSS loads after shell.css, and before the first rule of the view CSS it moved from', { skip: skipChrome, timeout: U9_TIMEOUT }, async (t) => {
+// a component whose rules close its region after the view CSS it moved from, so they load after that file's last
+// rule, not before its first (kit-1075): compound-box-css follows css-attachments in index.html (1255, 1290-)
+const AFTER_VIEW = { 'compound-box': 'compound-box-css closes after css-attachments in index.html, so its rules load after attachments.css\'s last rule (kit-1075, spec S6)' };
+test('U9 in the tree: on /, every rule of every component\'s own CSS loads after shell.css, and before the first rule of the view CSS it moved from, or, for compound-box (AFTER_VIEW), after its last rule', { skip: skipChrome, timeout: U9_TIMEOUT }, async (t) => {
   budget();
   // the hub's moved components aside (kit-1043): their rules' order is the hub page's, U12's
   const own = (fs.existsSync(UI) ? fs.readdirSync(UI) : []).filter((f) => f.endsWith('.css')).map((f) => f.slice(0, -4)).filter((n) => !HUB_MOVED.some(([c]) => c === n)).sort();
@@ -986,16 +992,23 @@ test('U9 in the tree: on /, every rule of every component\'s own CSS loads after
     for (const r of (sources[`views/${from}`] ?? []).filter((x) => !ownRules.has(x))) { const i = page.indexOf(r, shellEnd + 1); if (i >= 0) return i; }
     return -1;
   };
+  // a view file's last rule on the page after shell.css (its rules that are a component's own aside)
+  const viewEnd = (from) => {
+    let last = -1;
+    for (const r of (sources[`views/${from}`] ?? []).filter((x) => !ownRules.has(x))) { const i = page.indexOf(r, shellEnd + 1); if (i > last) last = i; }
+    return last;
+  };
   const wrong = [];
   for (const n of own) {
-    const from = fromOf[n], end = from ? viewStart(from) : Infinity;
+    const from = fromOf[n], after = from && AFTER_VIEW[n];
+    const end = from ? (after ? viewEnd(from) : viewStart(from)) : Infinity;
     if (from && end < 0) { wrong.push(`views/${from}'s rules are not on / after shell.css`); continue; }
     for (const r of sources[`ui/${n}.css`]) {
       const i = page.indexOf(r, shellEnd + 1);
       // not on / as it is: a rule of / with its selector names what the build made of it (merged, split, changed)
       const like = page.filter((x) => x.startsWith(`${r.slice(0, r.indexOf(' { '))} { `));
       if (i < 0) wrong.push(`${n}.css's ${JSON.stringify(r.slice(0, 60))} ${page.includes(r) ? 'loads before shell.css\'s last rule' : `is not on /${like.length ? `; / has its selector as ${like.map((x) => JSON.stringify(x)).join(', ')}` : ''}`}`);
-      else if (i > end) wrong.push(`${n}.css's ${JSON.stringify(r.slice(0, 60))} loads after the first rule of views/${from}, which it moved from`);
+      else if (after ? i < end : i > end) wrong.push(`${n}.css's ${JSON.stringify(r.slice(0, 60))} loads ${after ? 'before the last' : 'after the first'} rule of views/${from}, which it moved from${after ? ` (${AFTER_VIEW[n]})` : ''}`);
     }
   }
   // each MINIFIED entry is still needed: its rule, in a component's own CSS, is not on / as it is without the entry
@@ -1004,7 +1017,7 @@ test('U9 in the tree: on /, every rule of every component\'s own CSS loads after
     if (!plain.length) wrong.push(`MINIFIED's ${sel} names no rule of a component's own CSS`);
     for (const r of plain) if (pagePlain.includes(r)) wrong.push(`MINIFIED's ${sel} (${prop}: ${source} -> ${built}) is not needed: the rule is on / as it is`);
   }
-  assert.deepEqual(wrong, [], 'every component rule loads on / after shell.css and before the view CSS it left');
+  assert.deepEqual(wrong, [], 'every component rule loads on / after shell.css and before the view CSS it left (after it, for AFTER_VIEW\'s)');
 });
 
 // kit-1043: the hub's built page, docs/devteam/apps/hub/index.html in the tree: its stylesheets, in document order,

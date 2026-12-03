@@ -27,10 +27,10 @@ index 296824422318da8474f3ea8878ed34a0932a1324..b5ac24a1b995280b0be6c58234e789d3
 -  const src = cliRead(fs.readFileSync, fs, fileURLToPath(new URL('../docs/devteam/dashboard/index.html', import.meta.url)), 'utf8');
 -  const js = /^const VIEW_WRITES = ("[^\n]*");$/m.exec(src);
 -  const css = /^  body\.view-only :is\(([^\n]*)\) \{ opacity: \.45; cursor: not-allowed; \}$/m.exec(src);
-+  // in the tree the two lists are the app's sources: VIEW_WRITES in lib/shell-view-only.ts, the CSS in views/shell/shell.css (kit-1007-dashboard-e2e, D)
++  // in the tree the two lists are the app's sources: VIEW_WRITES in lib/shell-view-only.ts, the CSS in views/shell/view-only.css (kit-1007-dashboard-e2e, D; kit-1075 moved css-view-only there)
 +  const app = (f) => cliRead(fs.readFileSync, fs, fileURLToPath(new URL(`../apps/dashboard/src/${f}`, import.meta.url)), 'utf8');
 +  const js = /^export const VIEW_WRITES = ("[^\n]*");$/m.exec(app('lib/shell-view-only.ts'));
-+  const css = /^  body\.view-only :is\(([^\n]*)\) \{ opacity: \.45; cursor: not-allowed; \}$/m.exec(app('views/shell/shell.css'));
++  const css = /^  body\.view-only :is\(([^\n]*)\) \{ opacity: \.45; cursor: not-allowed; \}$/m.exec(app('views/shell/view-only.css'));
    assert.ok(js && css, 'both lists found');
    assert.deepEqual(css[1].split(', '), JSON.parse(js[1]).split(', '));
  });
