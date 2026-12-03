@@ -46,7 +46,3 @@
   @media (prefers-reduced-motion: reduce) { button.busy::after { animation-duration: 2.5s; } }
 
 /* css-inbox end */
-/* kit-990: css-misc's .drawer ul (index.html:808), which index.html's order let win over .ctx ul for a question's
-   context list in the side peek; words.css loads after shell.css, so it is restated here, scoped to that list only
-   (an unscoped one would beat css-misc's later .md ul for markdown lists in the drawer: spec S18) */
-.drawer .ctx ul { margin: 4px 0; padding-left: 18px; }
