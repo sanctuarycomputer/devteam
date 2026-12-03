@@ -29,6 +29,15 @@ export const specimens: Specimen[] = [
     ),
   },
   {
+    title: 'Text to escape',
+    note: 'its data value holds & " and \'',
+    render: () => (
+      <Table kind="nums" data={{ figures: 'Fish & "chips", it\'s on' }} head={['', 'Count']}>
+        <tr><td>1</td><td>14</td></tr>
+      </Table>
+    ),
+  },
+  {
     title: 'A head cell with markup',
     render: () => (
       <Table kind="gates-table" head={['Commit', <code>test</code>]}>
