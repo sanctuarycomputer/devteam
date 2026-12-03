@@ -11291,7 +11291,7 @@ function askClassCheck(cls) {
 }
 // about (thread ask --turn): the owner's turn it asks about, the newest owner turn read, and a hold's
 // lift from a clause of that turn (owner_said as the raw slice), all checked by cmdThread first.
-function askLine({ thread, about } = {}) {
+function askLine({ thread, about, reask } = {}) {
   supervisorOnly('ask');
   // --from (kit-1084): the one log record this question came from, checked before anything is written
   const from = (() => {
@@ -11302,7 +11302,8 @@ function askLine({ thread, about } = {}) {
     if (!logGet(v)) die(`--from ${v}: no record ${v} in the log`);
     return v;
   })() ?? about?.about_turn;
-  if (!about) for (const k of ['turn', 'seen-turn', 'at']) if (flags[k] !== undefined) die(`ask --${k}: a question about the owner's turn is asked in its thread: thread ask <t-id> --turn <u-id>`);
+  // a recurring-edit question asked again in the owner's thread cites their turn as reask (kit-165), never about
+  if (!about) for (const k of ['turn', 'seen-turn', 'at']) if (flags[k] !== undefined && !(k === 'turn' && reask && flagStr('class') === 'recurring-edit')) die(`ask --${k}: a question about the owner's turn is asked in its thread: thread ask <t-id> --turn <u-id>`);
   // a goal-met question's words are the kit's (below)
   let q = ownerText(flagStr('question') ?? (flagStr('class') === 'goal-met' ? null : die('ask needs --question')));
   const cls = flagStr('class') ?? null;
@@ -11415,6 +11416,11 @@ function askLine({ thread, about } = {}) {
     if (flagStr('recommendation')?.trim().toLowerCase() !== 'yes') die('a recurring-edit question recommends Yes (--recommendation Yes): only the owner\'s Yes approves a job change');
     if (flags.choices !== undefined || flags.options !== undefined) die('a recurring-edit question is a plain yes or no: the kit writes its choices (Yes, No); leave out --choices and --options');
     if (kind !== 'owner-decision' || flags.secrets !== undefined) die('a recurring-edit question is a plain yes or no: --kind owner-decision and no --secrets (only the owner\'s Yes approves a job change)');
+    // a no is remembered (kit-165, design C4): a change the owner declined, per name, is asked again
+    // only once they reopen it, or in a thread they started after the decline (thread ask … --turn)
+    const declines = recurringDeclines();
+    const blocks = recurringBlocks(change, onMain, declines);
+    if (blocks.length) die(blocks.map((b) => recurringDeclinedText(b.name, b.decline)).join('\n'));
     // one pending question per job
     for (const p of R.pending()) {
       const n = Object.keys(change).find((x) => Object.hasOwn(p.change, x));
@@ -11423,7 +11429,8 @@ function askLine({ thread, about } = {}) {
     // asked again: the decision is the change, not the words (ask's check on words is skipped below),
     // so exactly this change, answered other than a Yes and not superseded, needs --new-because
     if (!flagStr('new-because')?.trim()) {
-      const before = R.questions().find((v) => v.status === 'answered' && v.matched !== true && R.shown(v) && canonical(R.shown(v)) === canonical(change) && !R.superseded(v));
+      const declined = new Set(declines.map((d) => d.qid));
+      const before = R.questions().find((v) => v.status === 'answered' && v.matched !== true && R.shown(v) && canonical(R.shown(v)) === canonical(change) && !R.superseded(v) && !declined.has(v.id));
       if (before) die(`${before.id} already asked exactly this change and the owner answered ${JSON.stringify(String(before.answer))}; ask again only with --new-because "<what changed>"`);
     }
     // the cap, worst case: each job at the most it could run, whichever way the counted questions go
@@ -18652,7 +18659,10 @@ function signalGroups() {
 // Recurring signals: three or more of one group that spreads.
 function orientClusters() {
   const res = [];
-  for (const { key, items, spread } of signalGroups().values()) {
+  for (const { key, items: all } of signalGroups().values()) {
+    // an owner's recurring reopen line is never a signal, whatever key it carries (kit-165)
+    const items = all.filter((i) => logGet(i.id)?.kind !== 'recurring-reopen');
+    const spread = new Set(items.map((i) => i.who)).size >= 2 || new Set(items.map((i) => dateOnly(i.at))).size >= 2;
     if (items.length < 3 || !spread) continue;
     const v = items.reduce((s, i) => s + i.valence, 0) / items.length;
     res.push({ key, count: items.length, valence: +v.toFixed(1), ids: items.map((i) => i.id), latest: items.map((i) => i.detail).pop() });
@@ -18731,7 +18741,7 @@ const authorityOfCall = (c) => (c.type === 'decision' ? c.authority : actAuthori
 function recurringGroups() {
   const groups = new Map();
   const add = (key, item) => (groups.get(key) ?? groups.set(key, { key, items: [], formed_at: null }).get(key)).items.push(item);
-  for (const o of logObjects('observation')) if (!['reading', 'retro', 'outcome', 'link', 'learning', 'recurring-run', 'recurring-recovered'].includes(o.kind)) add(signalKeyOf(o), { id: o.id, at: o.created_at, who: o.created_by });
+  for (const o of logObjects('observation')) if (!['reading', 'retro', 'outcome', 'link', 'learning', 'recurring-run', 'recurring-recovered', 'recurring-reopen'].includes(o.kind)) add(signalKeyOf(o), { id: o.id, at: o.created_at, who: o.created_by });
   for (const a of calls()) { const c = correctionOf(a); if (c) add(`correction:${a.class}:${a.scope ?? 'any'}`, { id: a.id, at: c.at, who: c.by }); }
   for (const g of groups.values()) {
     g.items.sort((a, b) => a.at.localeCompare(b.at) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
@@ -36589,7 +36599,7 @@ function recurringBindingFails(main, landed, approved) {
 function cmdRecurring() {
   const R = recurringRegistry;
   const [sub, arg] = positional;
-  const usage = 'usage: recurring list [--json] | recurring show <name> [--json] | recurring apply <qid> | recurring run --due | recurring run <name> --draft | recurring due [--json] | recurring ticket <name> --id <id> --touches <glob>… [--component <c>] | recurring start <name> | recurring done <name> --nothing "<why>" | --abandoned "<why>"';
+  const usage = 'usage: recurring list [--json] | recurring show <name> [--json] | recurring apply <qid> | recurring run --due | recurring run <name> --draft | recurring due [--json] | recurring ticket <name> --id <id> --touches <glob>… [--component <c>] | recurring start <name> | recurring done <name> --nothing "<why>" | --abandoned "<why>" | recurring reopen <name> [--reason "<words>"]';
   const P = R.path();
   // main's jobs, as read(ref) reads them: a problem (a broken file, or git failing) stops here
   const mainJobs = () => {
@@ -36599,6 +36609,7 @@ function cmdRecurring() {
     if (r.problem) die(r.problem);
     return r.jobs;
   };
+  if (sub === 'reopen') return cmdRecurringReopen(arg);
   if (sub === 'list' || sub === 'show') {
     if (sub === 'show' && !arg) die('usage: recurring show <name> [--json]');
     if (!projectInRepo) {
@@ -36848,6 +36859,106 @@ function cmdRecurring() {
     `  devteam.mjs merge --chore recurring --approved ${arg}`,
   ].join('\n'));
 }
+// recurringPropose start
+// kit-165 (design recurring-checks-and-chores-under-upkeep, C4 and "Proposals"): a no is remembered.
+// A recurring-edit question is declined, at time D, when the owner's own line said No: an answer line
+// of theirs on it whose choice (or, with none, whose words before " — ") starts with the word No, D
+// that line's at, whatever happened after (a rewritten question voiding the answer, a withdraw, a
+// later question); or when it was withdrawn after the owner wrote a turn starting with No in a thread
+// that showed it, D the withdraw's at (the kit records a Yes from a turn, never a No, so the
+// withdraw is that No). Read from the log's lines, never from the fold's current status. Other words
+// ("maybe", "Yes, but hourly") are no decline: the kit reads the leading word only, as it does Yes.
+const RECURRING_SAYS_NO = /^\s*no(?![a-z])/i;
+// The declines, each { qid, at, change (the change it showed, from its first line), adds (the names it
+// declined as additions: an entry shown, and the kit's "recurring.<n>: add " line after the header),
+// evidence }; a question at most once, at its earlier D.
+function recurringDeclines() {
+  const R = recurringRegistry;
+  const { lines } = readLog();
+  const first = new Map();
+  for (const L of lines) if (L.type === 'question' && L.op === 'new' && L.class === 'recurring-edit' && !first.has(L.id)) first.set(L.id, L);
+  const when = new Map();
+  const at = (qid, t) => { if (!when.has(qid) || String(t) < when.get(qid)) when.set(qid, String(t)); };
+  // 1. the owner's answer line that says No
+  for (const L of lines) {
+    if (L.type !== 'question' || L.op !== 'set' || L.by !== 'owner' || !first.has(L.id) || !Object.hasOwn(L, 'answer')) continue;
+    const said = typeof L.choice === 'string' ? L.choice : String(L.answer ?? '').split(' — ')[0];
+    if (RECURRING_SAYS_NO.test(said)) at(L.id, L.at);
+  }
+  // 2. withdrawn after the owner's No in a thread that showed it
+  const shows = (L, qid) => L.question === qid || (Array.isArray(L.refs) && L.refs.includes(`question:${qid}`));
+  for (const v of R.questions()) {
+    if (v.status !== 'withdrawn' || !first.has(v.id)) continue;
+    const w = lines.filter((L) => L.type === 'question' && L.op === 'set' && L.id === v.id && L.status === 'withdrawn' && L.by === 'supervisor').pop();
+    if (!w) continue;
+    const shown = new Map();
+    for (const L of lines) if (L.type === 'turn' && L.op === 'new' && typeof L.thread === 'string' && shows(L, v.id) && (!shown.has(L.thread) || String(L.at) < shown.get(L.thread))) shown.set(L.thread, String(L.at));
+    const no = lines.some((L) => L.type === 'turn' && L.op === 'new' && L.by === 'owner' && shown.has(L.thread) && String(L.at) > shown.get(L.thread) && String(L.at) < String(w.at) && RECURRING_SAYS_NO.test(String(L.text ?? '')));
+    if (no) at(v.id, w.at);
+  }
+  return [...when].map(([qid, d]) => {
+    const L = first.get(qid);
+    const change = isObj(L.change) && isObj(L.change.recurring) ? L.change.recurring : {};
+    const after = String(L.context ?? '').split(/\r\n|\r|\n/);
+    const h = after.indexOf(R.HEADER);
+    const kit = h < 0 ? [] : after.slice(h + 1);
+    const adds = new Set(Object.entries(change).filter(([n, e]) => isObj(e) && kit.some((x) => x.startsWith(`recurring.${n}: add `))).map(([n]) => n));
+    return { qid, at: d, change, adds, evidence: Array.isArray(L.evidence) ? L.evidence : [] };
+  }).sort((a, b) => a.at.localeCompare(b.at) || (a.qid < b.qid ? -1 : 1));
+}
+// The newest owner reopen of name n (the kind recurring reopen writes, in the owner's own line), or ''.
+function recurringReopenedAt(n) {
+  let newest = '';
+  for (const L of readLog().lines) {
+    if (L.type === 'observation' && L.op === 'new' && L.by === 'owner' && L.source === 'owner' && L.kind === 'recurring-reopen' && L.subject === `recurring:${n}` && String(L.at) > newest) newest = String(L.at);
+  }
+  return newest;
+}
+// A decline of name n, lifted when the owner reopened n after it.
+const recurringLifted = (d, n) => recurringReopenedAt(n) > d.at;
+// An entry without its words: the same job under another name, or reworded, is the same job.
+const recurringSansWords = (e) => (isObj(e) ? canonical(Object.fromEntries(Object.entries(e).filter(([k]) => k !== 'title' && k !== 'what'))) : canonical(e));
+// What blocks a change, as [{ name, decline }], each name judged on its own: an unlifted decline that
+// showed this exact value for it; for an addition (main has no job n), an unlifted addition decline
+// of n, or of any other name whose entry, words aside, is this one.
+function recurringBlocks(change, onMain, declines = recurringDeclines()) {
+  const out = [];
+  for (const [n, e] of Object.entries(change)) {
+    const adding = isObj(e) && !Object.hasOwn(onMain, n);
+    const by = declines.filter((d) => (Object.hasOwn(d.change, n) && canonical(d.change[n]) === canonical(e) && !recurringLifted(d, n))
+      || (adding && d.adds.has(n) && !recurringLifted(d, n))
+      || (adding && [...d.adds].some((m) => m !== n && recurringSansWords(d.change[m]) === recurringSansWords(e) && !recurringLifted(d, m))));
+    for (const d of by) out.push({ name: n, decline: d });
+  }
+  return out;
+}
+const recurringDeclinedText = (n, d) => `recurring.${n}: ${d.qid} (${d.at.slice(0, 10)}): the owner declined this; ask again only in a thread they start after that, citing their turn there (thread ask <t-id> … --turn <u-id>), or once they run recurring reopen ${n}`;
+// The signal keys a decline's evidence names, unless lifted for every name it showed: orient lists them no more.
+function recurringDeclinedKeys(declines = recurringDeclines()) {
+  const keys = new Set();
+  for (const d of declines) {
+    if (Object.keys(d.change).every((n) => recurringLifted(d, n))) continue;
+    for (const id of d.evidence) { const o = logGet(id); if (o?.type === 'observation') keys.add(signalKeyOf(o)); }
+  }
+  return keys;
+}
+// recurring reopen <name> [--reason "<words>"]: the owner's own way back (C2's shape). One owner
+// observation, kind recurring-reopen, on recurring:<name>, with a key of its own, so no two group.
+function cmdRecurringReopen(name) {
+  const { by } = ownerWriter('the owner reopens a declined job in their own terminal');
+  const usage = 'usage: recurring reopen <name> [--reason "<words>"]';
+  if (!name) die(usage);
+  const probs = recurringEntryProblems(name, null).filter((p) => !p.startsWith(`recurring.json ${name}: an object`));
+  if (probs.length) die(`recurring reopen: ${probs.join('; ')}`);
+  const reason = flags.reason === undefined ? undefined : String(flagStr('reason') ?? '').trim();
+  if (reason !== undefined && (!reason || /[\r\n]/.test(reason) || reason.length > 300)) die('--reason is one plain line of 1 to 300 characters');
+  const declines = recurringDeclines().filter((d) => (Object.hasOwn(d.change, name) || [...d.adds].includes(name)) && !recurringLifted(d, name));
+  if (!declines.length) die(`nothing declined for ${name}: it can be asked about now`);
+  const now = nowIso();
+  appendLog({ type: 'observation', kind: 'recurring-reopen', subject: `recurring:${name}`, source: 'owner', detail: `reopened ${name}${reason ? `: ${reason}` : ''}`, source_key: `recurring-reopen:${name}:${now}` }, by);
+  out(`reopened ${name}: the supervisor may ask about it again`);
+}
+// recurringPropose end
 
 // kit-install@1 (feature kit-package-dist): an instance pins the kit's npm package in two files, installs
 // it verified beside the copy it runs, and from layout 2 runs it. The rules every package, merge, chore,

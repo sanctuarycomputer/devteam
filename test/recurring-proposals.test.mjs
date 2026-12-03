@@ -11,8 +11,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { json } from './lib/kit.mjs';
-import { SUP, QID, check, chore, setup, refused, passes } from './fixtures/recurring-registry/shared.mjs';
-import { DAY, HOUR, HEADER, LOG, OWNER, TID, UID, ANY_ID, A_FLAG, DISK, DISK2, iso, raw, backdate, obs, question, observations, qidOf, plainOf, candidates, propose, ownerThread, askChange, threadAsk, declined, supervisorThread } from './fixtures/recurring-proposals/helpers.mjs';
+import { SUP, check, chore, setup, refused, passes } from './fixtures/recurring-registry/shared.mjs';
+import { DAY, HOUR, LOG, OWNER, UID, ANY_ID, A_FLAG, DISK, DISK2, iso, raw, backdate, obs, question, observations, qidOf, plainOf, candidates, propose, ownerThread, askChange, threadAsk, declined, supervisorThread } from './fixtures/recurring-proposals/helpers.mjs';
 
 test('A2: orient lists a signal on 3 distinct days that no job or sensor covers as a recurring candidate, with a draft propose line', () => {
   const T = setup('cand-signal');
@@ -58,7 +58,7 @@ test('A3: orient lists a chore slug stem started 3 times in 60 days, and chore t
     for (const k of [20, 5]) merged(`clean-${ymd(now - k * DAY)}`, now - k * DAY);
     for (const k of [70, 20, 5]) merged(`prune-${ymd(now - k * DAY)}`, now - k * DAY);
     // kit-296's chore start record counts as a start too: its refs[0] is chore-<slug>
-    const started = (slug, at) => raw(T, 'supervisor', { type: 'act', class: 'chore-start', what: `started chore-${slug}`, refs: [`chore-${slug}`], reversible: true }, at);
+    const started = (slug, at) => raw(T, 'supervisor', { type: 'act', class: 'chore-start', what: 'Sweep the merged branches', refs: [`chore-${slug}`], reversible: true }, at);
     for (const k of [30, 15, 2]) started(`sweep-${iso(now - k * DAY).slice(0, 10)}`, now - k * DAY);
     const t = (id, title, dir) => T.ok(['ticket', 'add', id, '--json', JSON.stringify({ title, feature: 'chores', component: 'api', kind: 'chore', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: [`api/${dir}/**`], done_when: ['the api suite passes in CI'] })]);
     t('api-01-deps', 'Bump the api dependencies to latest, November', 'a');
