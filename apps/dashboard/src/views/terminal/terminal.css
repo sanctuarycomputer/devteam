@@ -1,4 +1,4 @@
-/* kit-1006: index.html's term-css region, byte for byte (the Supervisor and Shell tabs). The app loads it last, as index.html has it. */
+/* kit-1006: index.html's term-css region, byte for byte (the Supervisor and Shell tabs). shell/regions.css loads it after css-view-only, as index.html has it (kit-1075). */
 /* term-css start */
 /* the Supervisor and Shell tabs (kit-614): on a terminal tab the panel's + hides (html.th-term) and Wide widens the
    panel to half the window above 900px (html.th-wide, over the layout's --threads-w, so the page and a peek move
