@@ -767,6 +767,10 @@
                 },
                 "failed": {
                   "type": "boolean"
+                },
+                "timeout": {
+                  "type": "boolean",
+                  "description": "The failure said the test ran out of time (present only then)."
                 }
               },
               "required": [
@@ -788,6 +792,33 @@
             "type": "string",
             "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$",
             "x-tip": "The repo this check ran in, when not this one."
+          },
+          "cores": {
+            "description": "The cores the run could use (its cgroup's cpu.max, else the host's).",
+            "type": "integer",
+            "minimum": 1
+          },
+          "load": {
+            "description": "The 1-minute load average at the run's start and at its end; metrics' gates.load_vs_failure compares runs above 2x cores with the rest.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "minimum": 0
+            },
+            "minItems": 2,
+            "maxItems": 2,
+            "x-tip": "How busy the machine was when the check started and ended."
+          },
+          "jobs": {
+            "description": "The processes the run was told it may start (JOBS, MAKEFLAGS and the like; absent: none was passed).",
+            "type": "integer",
+            "minimum": 1
+          },
+          "nice": {
+            "description": "The niceness added to the run (absent: normal priority).",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 19
           }
         },
         "additionalProperties": false,
