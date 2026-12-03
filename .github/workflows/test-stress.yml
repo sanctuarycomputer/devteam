@@ -72,6 +72,10 @@ jobs:
           REPEAT: ${{ inputs.repeat || '3' }}
           LOAD: ${{ inputs.load || '0' }}
           NODE: ${{ inputs.node || '24' }}
+          # test.yml's CONCURRENCY_HALVES, per group (kit-1200): rest files run at REST_HALVES halves of
+          # nproc and chrome files at CHROME_HALVES; run.test.mjs holds the two workflows to the same values
+          REST_HALVES: '2'
+          CHROME_HALVES: '4'
         run: |
           set -euo pipefail
           # --- inputs ---
@@ -169,10 +173,15 @@ jobs:
           done
           # --- end burners ---
           # --- run ---
-          export STRESS_TITLE="test-stress: ${SEL[*]}, repeat $REPEAT, load $LOAD, concurrency 4, node $NODE"
-          echo "+ node test/run.mjs ${SEL[*]} --repeat $REPEAT --concurrency 4 (burners: $LOAD)"
+          # files at once as test.yml runs them: chrome capped at CHROME's count within ALL, the larger of the
+          # two, so rest files fill up to it (when chrome's is the larger, more load than test.yml, never less)
+          REST=$(( $(nproc) * REST_HALVES / 2 ))
+          CHROME=$(( $(nproc) * CHROME_HALVES / 2 ))
+          ALL=$(( REST > CHROME ? REST : CHROME ))
+          export STRESS_TITLE="test-stress: ${SEL[*]}, repeat $REPEAT, load $LOAD, concurrency $ALL, chrome $CHROME, node $NODE"
+          echo "+ node test/run.mjs ${SEL[*]} --repeat $REPEAT --concurrency $ALL --chrome-concurrency $CHROME (burners: $LOAD)"
           set +e
-          node test/run.mjs "${SEL[@]}" --repeat "$REPEAT" --concurrency 4 2>&1 | tee "$RUNNER_TEMP/stress.log"
+          node test/run.mjs "${SEL[@]}" --repeat "$REPEAT" --concurrency "$ALL" --chrome-concurrency "$CHROME" 2>&1 | tee "$RUNNER_TEMP/stress.log"
           rc=${PIPESTATUS[0]}
           set -e
           n=${#BURNERS[@]}

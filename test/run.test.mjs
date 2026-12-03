@@ -1039,3 +1039,31 @@ test('no cpu busy line when /proc/stat is unreadable', async (t) => {
   assert.match(r.stdout, /^summary: 1 file, concurrency 2$/m);
   assert.doesNotMatch(r.stdout, /cpu busy/);
 });
+
+// kit-1200: test-stress.yml's stress step runs at the halves test.yml runs at: REST_HALVES and
+// CHROME_HALVES are test.yml's rest and chrome values, and its run line takes --concurrency from the
+// larger and --chrome-concurrency from chrome's, never a literal count
+test('the stress step runs at test.yml\'s halves: --concurrency the larger, --chrome-concurrency chrome\'s', { skip: process.platform === 'win32' ? 'bash' : false }, () => {
+  const yml = (f) => fs.readFileSync(path.join(root, '.github', 'workflows', f), 'utf8');
+  const main = /CONCURRENCY_HALVES: \$\{\{ matrix\.groups == 'chrome' && '(\d)' \|\| '(\d)' \}\}/.exec(yml('test.yml'));
+  assert.ok(main, 'test.yml has CONCURRENCY_HALVES with a chrome and a rest value');
+  const stress = yml('test-stress.yml');
+  const step = stress.slice(stress.indexOf('      - name: stress\n'), stress.indexOf('\n      - ', stress.indexOf('      - name: stress\n') + 1));
+  assert.equal(/REST_HALVES: '(\d)'/.exec(step)?.[1], main[2], 'the stress step\'s REST_HALVES is test.yml\'s rest value');
+  assert.equal(/CHROME_HALVES: '(\d)'/.exec(step)?.[1], main[1], 'the stress step\'s CHROME_HALVES is test.yml\'s chrome value');
+  assert.doesNotMatch(step, /--(?:chrome-)?concurrency \d/, 'no literal count');
+  const lines = step.split('\n').map((l) => l.trim());
+  const pick = (re) => { const l = lines.filter((x) => re.test(x)); assert.equal(l.length, 1, `one line for ${re}`); return l[0]; };
+  const run = pick(/^node test\/run\.mjs /).replace(/ 2>&1 .*$/, '');
+  const script = ['set -euo pipefail', 'nproc() { echo 4; }', "node() { printf '%s\\n' \"$@\"; }", "SEL=(--group 'chrome,rest')", 'REPEAT=1', 'LOAD=0', 'NODE=24',
+    pick(/^REST=/), pick(/^CHROME=/), pick(/^ALL=/), pick(/^export STRESS_TITLE=/), 'echo "title: $STRESS_TITLE"', run].join('\n');
+  for (const [rest, chrome, all, cap] of [[2, 2, 4, 4], [4, 2, 8, 4], [2, 4, 8, 8]]) {
+    const r = spawnSync('bash', ['-c', script], { env: { PATH: process.env.PATH, REST_HALVES: String(rest), CHROME_HALVES: String(chrome) }, encoding: 'utf8', timeout: 10000 });
+    assert.equal(r.status, 0, r.stderr);
+    const args = r.stdout.split('\n');
+    assert.equal(args[args.indexOf('--concurrency') + 1], String(all), `halves ${rest}/${chrome}: --concurrency\n${r.stdout}`);
+    assert.equal(args[args.indexOf('--chrome-concurrency') + 1], String(cap), `halves ${rest}/${chrome}: --chrome-concurrency\n${r.stdout}`);
+    assert.ok(args.indexOf('--concurrency') > 0 && args.indexOf('--chrome-concurrency') > 0, r.stdout);
+    assert.match(r.stdout, new RegExp(`^title: .*concurrency ${all}, chrome ${cap}\\b`, 'm'), 'the title names both');
+  }
+});
