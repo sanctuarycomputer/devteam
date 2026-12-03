@@ -20,6 +20,8 @@ export default function WordsClient(): null {
 }
 // index.html's `function choicesOf` (:3264), read by test/goal-approval-choices.test.mjs
 expose('choicesOf', choicesOf as never);
+// kit-1128: index.html's `function qSubject` (its qt-subject region, kit-715), a carry-over: test/question-thread.test.mjs:144 calls it in the page
+expose('qSubject', W.qSubject);
 // index.html's top-level `const picks` (index.html:3380), read by test/dashboard.goals.test.mjs; a const's assignment throws
 if (typeof window !== 'undefined') Object.defineProperty(window, 'picks', { get: () => wordsState.picks, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
 // index.html's top-level `const KIND_ICON` (index.html:3516), read by test/dashboard-question-peek.test.mjs; a const's assignment throws

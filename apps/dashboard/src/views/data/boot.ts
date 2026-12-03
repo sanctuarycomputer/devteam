@@ -322,6 +322,21 @@ export function bootData() {
       if (pick.value !== 'Done' && wordsState.NOT_DONE.delete(pick.dataset.pick)) oaPaint();
       return;
     }
+    const cs = ev.target.closest('[data-copy-secrets]');
+    if (cs) {
+      const id = cs.dataset.copySecrets;
+      // the digest of what this card shows: the owner's process copies only if the question still says the same
+      const grant = cs.dataset.copyGrant;
+      const label = cs.textContent;
+      cs.disabled = true; cs.textContent = 'Copying…';
+      press(`q:${id}`, {
+        build: () => ({ action: 'secret', body: { id, from_sources: true, grant } }),
+        onOk: (out: Loose) => { if (/is answered/.test(out.out || '')) markAnswered(id, 'Posted'); },
+        restore: () => { const b = document.querySelector(`[data-copy-secrets="${CSS.escape(id)}"]`); if (b) { (b as Loose).disabled = false; b.textContent = label; } },
+        errId: id,
+      });
+      return;
+    }
     const ps = ev.target.closest('[data-post-secrets]');
     if (ps) {
       const id = ps.dataset.postSecrets;
@@ -452,8 +467,11 @@ export function bootData() {
       const id = btn.dataset.answer;
       const { card, errId } = qcardOf(btn);
       const note = ((card as Loose)?.querySelector('textarea[data-q]')?.value ?? '').trim();
-      // "Something else" is no pick: the words alone
-      const picked = wordsState.picks[id] && wordsState.picks[id] !== '__other' ? wordsState.picks[id] : '';
+      // what is sent is the radio shown: this card's checked radio, none when none is checked; only a card with no
+      // radios reads the page's memory of the pick. "Something else" is no pick: the words alone
+      const radios = (card as Loose)?.querySelectorAll('input[data-pick]') ?? [];
+      const shown = radios.length ? ([...radios].find((r: Loose) => r.checked)?.value ?? '') : (wordsState.picks[id] ?? '');
+      const picked = shown && shown !== '__other' ? shown : '';
       const answer = picked ? (note ? `${picked} — ${note}` : picked) : note;
       const err = $(`e-${errId}`);
       // the files dropped into the note go with it, or alone; none while one is uploading or refused
