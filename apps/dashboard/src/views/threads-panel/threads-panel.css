@@ -249,3 +249,47 @@
 @keyframes tl-blink { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .tl-dots i { animation-duration: 2.5s; } }
 /* qt-bar-css end */
+/* qt-question-css start */
+/* a question's view (kit-715): its context, then its whole answer in one bar (qAnswer) */
+/* the context spans the card's padding, padded back, so its card head bleeds to the card's edges inside it as it did
+   inside the card (the head's -16px side margins expect the card's 16px padding) */
+.qcard > .qv-ctx { margin-left: -16px; margin-right: -16px; padding-left: 16px; padding-right: 16px; }
+.qv-subject { margin: 0 0 6px; font-size: 12px; }
+.qv-risk, .qv-age { margin-left: 8px; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.qv-chat-slot:empty { display: none; }
+.qv-bar { display: flex; flex-direction: column; margin-top: 12px; border-top: 1px solid var(--line); background: var(--surface); }
+.qv-head { flex: none; display: flex; align-items: center; gap: 8px; min-height: 40px; }
+.qv-head > b { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qv-head > [data-qv-ask] { flex: none; margin: 0; }
+.qv-body { min-height: 0; }
+.qv-body:empty { display: none; }
+.qv-body > .choices:first-child { margin-top: 0; }
+.qv-row { flex: none; }
+.choice .qv-why { color: var(--fg-2); font-size: 12.5px; margin-top: 2px; }
+.qv-door { margin: 4px 0 8px; padding: 4px 10px; border-left: 2px solid var(--line-2); font-size: 12.5px; color: var(--fg-2); }
+.qv-door b { color: var(--fg); font-weight: 600; }
+/* pinned only in the panel's open view (.qv-open, feedDraw): #th-body a flex column and a size container, the open
+   card filling it, its answer stuck at the foot at most 60% of the panel, the middle scrolling inside; a thread's or
+   a peek's copy flows as before */
+#th-body:has(> #th-inbox:not([hidden]) > #questions > .qv-open:not([hidden])) { display: flex; flex-direction: column; container-type: size; }
+#th-body:has(> #th-inbox:not([hidden]) > #questions > .qv-open:not([hidden])) > #th-inbox,
+#th-inbox > #questions:has(> .qv-open:not([hidden])) { flex: 1 0 auto; display: flex; flex-direction: column; }
+#questions > .qv-open { flex: 1 0 auto; display: flex; flex-direction: column; }
+.qv-open > .qv-ctx { margin-bottom: 12px; }
+.qv-open > .qv-bar { position: sticky; bottom: 0; z-index: 1; max-height: 60cqh; margin-top: auto; }
+.qv-open > .qv-bar > .qv-body { overflow-y: auto; min-height: 0; }
+/* the standing rule inside the note box's bottom row, before the send key's hint: one line, cut with an ellipsis */
+.cbox > .cbar > .rulebox { flex: 0 1 auto; min-width: 0; margin: 0; align-items: center; gap: 6px; font-size: 12px; }
+.cbox > .cbar > .rulebox input { flex: none; margin: 0; }
+.cbox > .cbar > .rulebox span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* the question's own thread inside its view (tlCard, in .qv-chat-slot under the context): on the answer side its turns
+   show and its composer doesn't, the answer bar being the pinned bar; on the chat side (.qv-chatting) the answer bar gives
+   way and the card's composer is the pinned bar, under the same cap, Back at its top left */
+.qv-open:not(.qv-chatting) #tl-c-bar { display: none; }
+.qv-chatting > .qv-bar { display: none; }
+.qv-chatting > .qv-chat-slot { flex: 1 0 auto; display: flex; flex-direction: column; }
+.qv-chatting > .qv-chat-slot > #tl-card { flex: 1 0 auto; }
+.qv-open #tl-card.in-panel > #tl-c-bar { max-height: 60cqh; overflow-y: auto; }
+.qv-chat .tl-bar-h #tl-c-acts { order: -1; margin-left: 0; }
+.qv-chat [data-qv-back] { display: inline-flex; align-items: center; gap: 4px; margin: 0; }
+/* qt-question-css end */

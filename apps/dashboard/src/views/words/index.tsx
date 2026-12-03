@@ -143,6 +143,27 @@ export function qinline(...a: Parameters<typeof W.qinline>): ReturnType<typeof W
   return W.qinline(...a);
 }
 
+// kit-1128: kit-715's question view, its words part (reviewCard draws with qSubject, qRiskAge and qAnswer)
+export function qAnswer(...a: Parameters<typeof W.qAnswer>): ReturnType<typeof W.qAnswer> {
+  return W.qAnswer(...a);
+}
+
+export function qBadge(...a: Parameters<typeof W.qBadge>): ReturnType<typeof W.qBadge> {
+  return W.qBadge(...a);
+}
+
+export function qDoor(...a: Parameters<typeof W.qDoor>): ReturnType<typeof W.qDoor> {
+  return W.qDoor(...a);
+}
+
+export function qRiskAge(...a: Parameters<typeof W.qRiskAge>): ReturnType<typeof W.qRiskAge> {
+  return W.qRiskAge(...a);
+}
+
+export function qSubject(...a: Parameters<typeof W.qSubject>): ReturnType<typeof W.qSubject> {
+  return W.qSubject(...a);
+}
+
 export function qlink(...a: Parameters<typeof W.qlink>): ReturnType<typeof W.qlink> {
   return W.qlink(...a);
 }

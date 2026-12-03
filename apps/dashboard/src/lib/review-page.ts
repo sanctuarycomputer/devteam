@@ -4,9 +4,11 @@
 // DOM at import: compiled to lib-dist/lib/review-page.js (a lib module that imports code fails in Turbopack or on
 // Node, spec S7, S8). What these lines use from outside them comes through wireReview(), which
 // src/views/review/wire.ts calls once with the real objects: six state objects (each rewritten name is shell.X,
-// reviewState.X, peeksState.X, viewerState.X, goalsState.X or wordsState.X) and 27 functions of other views and
+// reviewState.X, peeksState.X, viewerState.X, goalsState.X or wordsState.X) and the functions of other views and
 // modules, each a delegator below that throws until it is wired. index.html's colour-scheme and pagehide listeners'
 // handlers are themeChange and pageHide; src/views/review/client.tsx registers them.
+// kit-1128: reviewCard is kit-715's (36c3fc12): its context in .qv-ctx, then qAnswer (lib/words-plain.ts, wired as
+// seams with qSubject and qRiskAge) in place of its own answer row and decline form; 30 functions in all.
 // `Loose` is `any`: the page's data has no fixed shape in index.html.
 import type { reviewState as ReviewState } from '../views/review/state';
 type Loose = any;
@@ -15,7 +17,7 @@ type Fn = (...a: Loose[]) => Loose;
 declare const marked: Loose, DOMPurify: Loose;
 let shell: Loose, reviewState: typeof ReviewState, peeksState: Loose, viewerState: Loose, goalsState: Loose, wordsState: Loose;
 const wired: { [k: string]: Fn } = {};
-const SEAMS = ["$","esc","subj","empty","cardHead","nextChip","nextTime","rankWhy","tlink","when","who","words","qplain","qinline","qblock","linkOf","rankRow","press","cardFields","putBackCard","answerPress","markAnswered","seenHash","peekHide","openFile","sha256Js","compoundBox"] as const;
+const SEAMS = ["$","esc","subj","empty","cardHead","nextChip","nextTime","rankWhy","tlink","when","who","words","qplain","qinline","qblock","linkOf","rankRow","press","cardFields","putBackCard","answerPress","markAnswered","seenHash","peekHide","openFile","sha256Js","compoundBox","qSubject","qRiskAge","qAnswer"] as const;
 export type ReviewWire = { shell: Loose; reviewState: typeof ReviewState; peeksState: Loose; viewerState: Loose; goalsState: Loose; wordsState: Loose } & { [k in (typeof SEAMS)[number]]: Fn };
 // each key given replaces that key; the rest keep theirs
 export function wireReview(w: Partial<ReviewWire>): void {
@@ -58,6 +60,9 @@ const seenHash = (...a: Loose[]) => need('seenHash')(...a);
 const peekHide = (...a: Loose[]) => need('peekHide')(...a);
 const openFile = (...a: Loose[]) => need('openFile')(...a);
 const sha256Js = (...a: Loose[]) => need('sha256Js')(...a);
+const qSubject = (...a: Loose[]) => need('qSubject')(...a);
+const qRiskAge = (...a: Loose[]) => need('qRiskAge')(...a);
+const qAnswer = (...a: Loose[]) => need('qAnswer')(...a);
 const compoundBox = (...a: Loose[]) => need('compoundBox')(...a);
 
 // ---- review questions: the agent's page in a sandboxed frame; the answer in the dashboard's own panel ----
@@ -93,17 +98,20 @@ export const pinsVerified = (info?: Loose) => !!info && (info.reachable || info.
 export const PIN_WORDS = { page: 'page', data: 'data', result_schema: 'schema' };
 
 // ui-candidate: review-card (apps-src@2: src/shared/ui/ has no component yet, so the port keeps index.html's markup)
-export function reviewCard(q?: Loose, o?: Loose, reasonText?: Loose) {
+export function reviewCard(q?: Loose, o?: Loose, reasonText?: Loose, copy: Loose = false) {
   const rv = q.review || {};
   const cls = q.class && o.classes[q.class];
   const local = lsGet(rvKey(q.id, rv.page?.sha256));
   const pr = local?.progress;
   const ok = q.result_status === 'verified';
   const why = q.why_asked?.reasons?.length ? `Why you: ${q.why_asked.reasons.map((r?: Loose) => esc(reasonText[r] || r)).join('; ')}.` : '';
-  const declineOpen = !!shell.drafts[q.id];
+  // a review's view (kit-715): its context with its pins and Next time, then its answer (qAnswer: Open the review,
+  // Send it back and the decline form); every copy keeps today's ids (q-<id>, e-<id>), as the decline press reads them
   return `
     <div class="card qcard review${q.rank?.top ? ' top' : ''}" id="q-${esc(q.id)}" data-qcard="${esc(q.id)}"${subj('question', q.id, qplain(q.question, q.links))}>
-      ${cardHead(wordsState.KIND_ICON.review, `${nextChip(q)}<span class="badge low">Review</span>`, { extra: (q.blocks || []).length ? `holds up ${q.blocks.map(tlink).join(', ')}` : q.ticket ? `about ${tlink(q.ticket)}` : '', id: q.id, rows: [['Asked', esc(when(q.asked_at))], ...(q.class ? [['Kind', esc(q.class)]] : []), ...rankRow(q)] })}
+      <div class="qv-ctx">
+      ${qSubject(q)}
+      ${cardHead(wordsState.KIND_ICON.review, `${nextChip(q)}<span class="badge low">Review</span>${qRiskAge(q)}`, { extra: (q.blocks || []).length ? `holds up ${q.blocks.map(tlink).join(', ')}` : q.ticket ? `about ${tlink(q.ticket)}` : '', id: q.id, rows: [['Asked', esc(when(q.asked_at))], ...(q.class ? [['Kind', esc(q.class)]] : []), ...rankRow(q)] })}
       ${rankWhy(q)}
       ${q.thread ? `<div class="meta from-thread">From a thread: <a class="linkish" href="#talk/${encodeURIComponent(q.thread)}">${esc(q.thread_title || 'a conversation with the supervisor')}</a></div>` : ''}
       ${q.rewritten ? '<p class="rewritten">This question changed after you answered it, so that answer no longer counts. Read it again before you answer: the supervisor\'s log was rewritten, which it should never do.</p>' : ''}
@@ -114,9 +122,10 @@ export function reviewCard(q?: Loose, o?: Loose, reasonText?: Loose) {
       ${ok ? '' : '<p class="err">The page or data changed since the supervisor asked, so it can’t be answered. Send it back, or tell the supervisor to ask again.</p>'}
       ${(q.links || []).length ? `<div class="links"><span class="muted small">Look at:</span>${q.links.map(linkOf).join('')}</div>` : ''}
       ${nextTime(q, cls)}
-      <div class="row-inline"><button data-open-review="${esc(q.id)}" ${ok ? '' : 'disabled'}>Open the review</button><button class="ghost" data-decline-open="${esc(q.id)}">Send it back</button><span class="err" id="e-${esc(q.id)}"></span></div>
-      <div data-decline-form="${esc(q.id)}" ${declineOpen ? '' : 'hidden'}>${compoundBox({ field: `<textarea data-q="${esc(q.id)}" rows="1" placeholder="What should change?">${esc(shell.drafts[q.id] || '')}</textarea>`, button: `<button class="ghost" data-decline="${esc(q.id)}">Send it back</button>`, files: false })}</div>
       ${why ? `<div class="meta">${why}</div>` : ''}
+      </div>
+      <div class="qv-chat-slot"></div>
+      ${qAnswer(q, 'Your answer', { ask: !copy, o, reasonText })}
     </div>`;
 }
 

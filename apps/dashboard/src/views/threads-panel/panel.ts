@@ -1,6 +1,9 @@
 // kit-1004: the threads panel (index.html's threads-panel lines): the layer's pointing and pin mode, a thread
 // started, the Inbox tab's routing, where a subject is and how it is reached, the threads read and relayed, a card
 // opened and closed, the list, its rows and tabs, the panel's place in the URL, the in-panel thread and Back.
+// kit-1128: kit-715's lines (36c3fc12, index.html:10872-12298): the route's i (a question's view) in subjectHead, tlRoute,
+// thDraw, thGo, thRoute, thDecide, tlInPanel, thCurrent and thBack; feed.ts and question.ts are read only inside
+// functions.
 import { SHELL_ROUTES } from '../../lib/shell-routes';
 import { THREADS_KEY, TH_ID, TH_MARK, inInbox, settingRow, tButton, thAgo, thSeen, tlCursor, tlEl, tlHome, tlMark, tlOwn, tlVisible } from '../../lib/threads-panel-rules';
 import { escHtml, tabPanel, tabSelected, threadsTabs } from '../../shared/shell/shell';
@@ -10,7 +13,7 @@ import { govBlockAt, suggPageOf } from '../autonomy';
 import { goHead, inboxCount, inboxTitle, showHead, typingIn } from '../data';
 import { promptCount } from '../data/boot';
 import { dataState } from '../data/state';
-import { closeTarget, empty, esc, headFor, parseHead, sectionPage, tabBar, withPage } from '../shell';
+import { closeTarget, empty, esc, headFor, parseHead, sectionPage, stampFor, tabBar, withPage } from '../shell';
 import { $ } from '../shell/page';
 import { shell, viewer } from '../shell/state';
 import { isTermTab, termSync, termTabsOff } from '../terminal';
@@ -22,7 +25,8 @@ import { avShowMe, tNoteState, tShot } from '../viewer';
 import { viewerState } from '../viewer/state';
 import { artHref, dlink, glink, qlink, tlink, words } from '../words';
 import { threadsPanelState } from './state';
-import { FEED, feedBack, feedBackHtml, feedDraw, feedFollow, feedOpen, feedRows } from './feed';
+import { FEED, feedBack, feedBackHtml, feedDraw, feedOpen, feedRows, feedSync, inboxCardOf } from './feed';
+import { qvBack, qvChatting, qvOf, qvRef } from './question';
 import { replaceEntry } from '../shell/pop';
 // `Loose` is `any`: index.html's values have no declared types.
 type Loose = any;
@@ -193,6 +197,9 @@ export function subjectHead(s: Loose) {
     const p = parseHead(thHead(), SHELL_ROUTES);
     const state = { ...(p as Loose).state, th: 'inbox' };
     delete state.t;
+    // an open question's: its view, i=<q-id> (kit-715)
+    const qid = qvRef(s);
+    if (qid) state.i = qid;
     return headFor({ page: (p as Loose).page, state });
   }
   if (s?.kind === 'item') {
@@ -236,6 +243,9 @@ export async function tlRoute(id: Loose) {
   if (!t) return;
   // a spot in a framed page (an artifact, a preview): today's, the stage opened on it by its own head
   if (t.subject?.kind === 'artifact' || t.subject?.kind === 'preview') return void tlOpen(id);
+  // an open question's own thread (kit-715, dashboard-shell@5 (c)): that question's view on its chat side, the talk/
+  // entry replaced by the page head its subject gives (th=inbox and i) with t, as thGo replaces it for a change of t
+  if (qvOf(t)) { const sp: Loose = parseHead(subjectHead(t.subject), SHELL_ROUTES); return void goHead(headFor({ page: sp.page, state: { ...sp.state, t: id } }), { replace: true }); }
   // a thread with no subject drawn (kit-89 spec §2.5): the panel open on it, over the page the link was
   // clicked on (cold: talk's home), the recorded page head given th and t; the router's part draws it
   if (tlInPanel(t)) {
@@ -511,8 +521,6 @@ export function thDraw({ view = false }: Loose = {}) {
   // else, none included, Inbox (panelTab)
   const off = termTabsOff();
   const sel = panelTab(threadState.TH.th);
-  // a question's own thread open: its question's card open in the feed (kit-713)
-  feedFollow();
   const list = threadsTabs.list().filter((t: Loose) => !(off && t.id === 'terminal'));
   // the Inbox tab's counts (q · t, panelPair) in its button, before the compare: a count change redraws the bar
   const pair = panelPair(panelNow());
@@ -521,6 +529,8 @@ export function thDraw({ view = false }: Loose = {}) {
   // #th-body is the bar's tab panel (index.html at 0c02144e), labelled by the chosen tab
   const body = $('th-body'), lab = `tab-th-body-${tabSelected(list, sel)}`;
   if (body && body.getAttribute('aria-labelledby') !== lab) body.setAttribute('aria-labelledby', lab);
+  // the card open as the route has it, before the pane that shows its Back (only where the feed shows, as feedDraw)
+  if (sel === 'inbox' && threadState.TH.th) feedSync();
   // the pane by its tab, its th and its HTML (the box Terminal moves in isn't HTML), so any change of th redraws it
   let html = '';
   try { html = sel === 'terminal' ? termBarHtml(threadState.TH.th) : inboxPaneHtml(); } catch (e) { console.error(e); html = `error: ${e}`; }
@@ -564,8 +574,9 @@ export function thSync() {
 // (the router draws it); under a link head the stamp's page changed in place (withPage), the link left open,
 // and the panel drawn. t left out: a floating thread's t is kept (its card is beside the page, not in the
 // panel), an in-panel one's dropped. focus: a press in the panel or on the Inbox button, so the focus follows
-// the change (or the kind of place to put it: 'composer').
-export function thGo({ th = null, t, focus = false }: Loose = {}) {
+// the change (or the kind of place to put it: 'composer'). i (kit-715): left out, the head's i is kept; null drops it;
+// a question's id sets it (its view). replace: on a page head, the entry changed in place (an Inbox road), not a new one.
+export function thGo({ th = null, t, i, focus = false, replace = false }: Loose = {}) {
   // a pending Inbox road's target is inboxGo's own: any Threads change drops it (inboxGo sets its own after)
   INBOX_AT = null;
   thSync();
@@ -574,7 +585,7 @@ export function thGo({ th = null, t, focus = false }: Loose = {}) {
   threadState.TH.focus = typeof focus === 'string' ? focus : !focus ? null : !th ? 'inbox' : t && thInPanelId(t) ? 'back' : leaving ? 'row' : threadState.TH.th ? 'thf' : 'tab';
   threadState.TH.focusRow = threadState.TH.t;
   // the /view/ tab has no routes: the panel's state is in memory (spec §2.8)
-  if (viewer()) { threadState.TH.th = th; threadState.TH.t = th ? t : null; return void thRouted(); }
+  if (viewer()) { threadState.TH.th = th; threadState.TH.t = th ? t : null; if (i !== undefined) threadState.TH.i = th ? i : null; return void thRouted(); }
   const head = thHead();
   const p = parseHead(head, SHELL_ROUTES);
   const state = { ...(p as Loose).state };
@@ -582,6 +593,10 @@ export function thGo({ th = null, t, focus = false }: Loose = {}) {
   delete state.t;
   if (th) state.th = th;
   if (t) state.t = t;
+  if (i !== undefined) { delete state.i; if (i) state.i = i; }
+  // the head carries i only with th=inbox or th=questions (dashboard-shell §6): any other th, or none (the panel
+  // closed), drops it
+  if (state.th !== 'inbox' && state.th !== 'questions') delete state.i;
   const next = headFor({ page: (p as Loose).page, state });
   if (next === head) return void thRoute();
   const at = parseHead(location.hash, SHELL_ROUTES);
@@ -592,6 +607,7 @@ export function thGo({ th = null, t, focus = false }: Loose = {}) {
     dataState.HERE = history.state;
     return void thRoute();
   }
+  if (replace) return void goHead(next, { replace: true });
   dataState.TH_MADE = next;
   goHead(next);
 }
@@ -604,6 +620,7 @@ export function thRoute() {
   const p = parseHead(thHead(), SHELL_ROUTES);
   threadState.TH.th = threadState.TH_LISTS.includes((p as Loose).state?.th) ? (p as Loose).state.th : null;
   threadState.TH.t = typeof (p as Loose).state?.t === 'string' ? (p as Loose).state.t : null;
+  threadState.TH.i = typeof (p as Loose).state?.i === 'string' ? (p as Loose).state.i : null;
   thRouted();
   thStore();
 }
@@ -641,8 +658,31 @@ export function thDecide() {
     if (t) { threadState.TH.ask = null; if (!s.th && tlInPanel(t)) s.th = 'inbox'; }
     else if (thUnknown(s.t)) { threadState.TH.ask = null; delete s.t; }
   }
+  // a t that is an open question's own thread comes with that question's i (dashboard-shell@5 (b), kit-715), and with
+  // th=inbox when its th isn't one i is kept with: its chat is drawn inside the view
+  const qt = s.t && thReady() ? threadsPanelState.TL.threads.find((x: Loose) => x.id === s.t) : null, qid = qt ? qvOf(qt) : null;
+  if (qid) { if (s.th !== 'inbox' && s.th !== 'questions') s.th = 'inbox'; s.i = qid; }
+  // i only beside the Inbox's th (as parseHead keeps it), and once the threads and the data the Inbox draws are read:
+  // an i the Inbox has no card for (answered, defaulted or withdrawn since, a lesson decided, or no id at all) becomes
+  // that record's peek, p=lesson/<id> for a k-…, else p=q/<id> (dashboard-shell@5); a question whose answer is posting
+  // here (ANSWERED) keeps it, so a refusal shows its view again
+  if (s.i !== undefined && s.th !== 'inbox' && s.th !== 'questions') delete s.i;
+  // Under a link head (talk/, review/, a legacy head) the head in force is the stamp's page, which never holds p
+  // (dashboard-shell §7): there the i is dropped alone, the link left on screen (task-5-2 F1)
+  const at = parseHead(location.hash, SHELL_ROUTES), link = at.link !== undefined || !!at.legacy;
+  let peek = false;
+  if (s.i !== undefined && thReady() && FEED.d && !inboxCardOf(s.i) && !attachmentsState.ANSWERED.has(s.i)) {
+    if (s.i && !link) { s.p = `${s.i.startsWith('k-') ? 'lesson' : 'q'}/${s.i}`; peek = true; }
+    delete s.i;
+  }
   const next = headFor({ page: p.page, state: s });
-  if (next !== head) thReplace(next);
+  if (next === head) return;
+  // the peek's head on a page head is stamped as a cold p head is (dashboard-shell §7: its page the head without p,
+  // depth 1, not opened here), so closing the peek leaves it for that page
+  if (peek) {
+    replaceEntry(stampFor({ hash: next, state: null }, dataState.HERE, true, SHELL_ROUTES), '', next);
+    dataState.HERE = history.state;
+  } else thReplace(next);
 }
 // Remembered (devteam.threads.open): th, and t with it only for a thread shown in the panel; nothing while the
 // threads are unread or the t is still being asked about. A throwing store does nothing.
@@ -785,6 +825,8 @@ export function thFocusBack() {
 export function tlInPanel(t: Loose) {
   const s = t?.subject;
   if (!s) return true;
+  // an open question's own thread is drawn inside that question's view, in the panel (kit-715): it never floats
+  if (qvOf(t)) return true;
   // a thread whose home is the Inbox tab floats beside it (kit-100 spec §2.6): no #inbox section exists to judge by
   if (tlInboxHome(t)) return false;
   if (viewer()) return !(s.kind === viewer()!.kind && (s.kind === 'artifact' ? s.slug : s.name) === viewer()!.name);
@@ -796,7 +838,8 @@ export const thInPanelId = (id: Loose) => { const t = threadsPanelState.TL.threa
 // What the panel shows in place of its list: an in-panel thread open, or a + draft (titled New thread).
 export function thCurrent() {
   const t = threadsPanelState.TL.open ? threadsPanelState.TL.threads.find((x: Loose) => x.id === threadsPanelState.TL.open) : null;
-  if (t) return tlInPanel(t) ? t : null;
+  // (a question's own thread is its view's, in #th-inbox, which a current thread would hide: kit-715)
+  if (t) return tlInPanel(t) && !qvOf(t) ? t : null;
   return !threadsPanelState.TL.open && threadsPanelState.TL.draft && !threadsPanelState.TL.draft.subject ? { id: null, title: 'New thread' } : null;
 }
 // The back arrow (and Escape in the panel), one press to the list: a + draft (never an entry), or the thread it
@@ -808,14 +851,10 @@ export function thBack() {
     // the row's place (FEED.back): the route's draw below puts the focus on its row (feedBack), so the tab takes the
     // focus only when no row did (final-1's task-4 review: Back left the focus on the tab)
     const b: Loose = FEED.back, toRow = () => feedBack() || (!!b && (document.activeElement as Loose)?.dataset?.feed === b.key) || void thFocus('tab');
-    // a question's card with its own thread open beside it: Back closes both (the thread as its × does: a routed one's
-    // t dropped, a new entry), or feedFollow would open the card again for the thread still open
-    if (FEED.follow && threadsPanelState.TL.open === FEED.follow) {
-      const routed = !!threadState.TH.t && threadState.TH.t === threadsPanelState.TL.open;
-      FEED.open = null; FEED.follow = null; tlClose();
-      if (routed) return;
-      thDraw({ view: true }); toRow(); return;
-    }
+    // a question's view (kit-715): from its chat side, back to its answer (qvBack: its t dropped, a new entry, the i
+    // kept); from its answer side, its i dropped, a new entry, as an in-panel thread's t is; the route's draw puts the
+    // focus on the row (feedBack), else thShow on the tab
+    if (threadState.TH.i && FEED.open === `q-${threadState.TH.i}`) return void (qvChatting() ? qvBack() : thGo({ th: threadState.TH.th || 'inbox', i: null }));
     FEED.open = null; thDraw({ view: true }); toRow(); return;
   }
   // a card that isn't the route's thread, or a + draft with no thread under it (TL.open and TH.t both none; kit-712)
