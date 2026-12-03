@@ -146,6 +146,8 @@ test('A5: a name with an open or landing question is refused; a declined change 
     T.onMain(() => ({ 'ci-main': check() }));
     const edit = declined(T, { recurring: { 'ci-main': check({ every: '12h' }) } });
     refused(askChange(T, { recurring: { 'ci-main': check({ every: '12h' }) } }, ['--new-because', 'more runs failed']), new RegExp(`${edit}[^\\n]*declined`));
+    // the declined edit with its keys in another order: an edit, so only the value compare refuses it (C9)
+    refused(askChange(T, { recurring: { 'ci-main': Object.fromEntries(Object.entries(check({ every: '12h' })).reverse()) } }), new RegExp(`${edit}[^\\n]*declined`));
     const other = propose(T, 'ci-main', ['--json', JSON.stringify(check({ every: '24h' })), '--why', 'Once a day is enough']);
     passes(other);
     // a stop after the declined edit (spec-1 F3), once the other edit is out of the way
