@@ -124,6 +124,23 @@ const ROWS = [
   ['timeline', 'Commits', { html: '<ol class="tl"><li><time>Nov 27</time>Merge kit-1040 <span class="muted">· reviewer · <code>a1f984fc0fc5</code></span></li></ol>', from: '<ol class="tl">${cs.map((c) => `<li><time>${esc(when(c.at))}</time>${esc(c.subject)} <span class="muted">· ${esc(c.author)} · <code>${esc(c.sha.slice(0, 12))}</code></span></li>`).join(\'\')}</ol>' }],
   ['title-link', 'Default', { html: '<a class="title-link" href="#goal/upkeep">Upkeep</a>', from: '<a class="title-link" href="#goal/upkeep">Upkeep</a>' }],
   ['title-link', 'A bold title', { html: '<a class="title-link" href="#ticket/kit-1041"><b>The first shared components</b></a>', from: '<a class="title-link" href="${esc(peekFor(\'ticket\', t.id))}"><b>${esc(t.title)}</b></a>' }],
+  // kit-1042: the new optional props, markup in a markup prop, and a text prop holding & " ' (escaped as esc() does)
+  ['button', 'Menu, expanded', { html: '<button type="button" class="ghost icon-btn" id="av-more" aria-haspopup="menu" aria-expanded="false" aria-label="More" title="More"><i class="icon-ellipsis" aria-hidden="true"></i></button>', from: '<button type="button" class="ghost icon-btn" id="av-more" aria-haspopup="menu" aria-expanded="false" aria-label="More" title="More"><i class="icon-ellipsis" aria-hidden="true"></i></button>' }],
+  ['button', 'Text to escape', { html: '<button type="button" class="goal-grip" data-goal-grip="g-12" aria-label="Reorder Fish &amp; &quot;chips&quot;, it&#39;s on" title="Drag to reorder; or ↑ and ↓"><i class="icon-grip-vertical" aria-hidden="true"></i></button>', from: '<button type="button" class="goal-grip" data-goal-grip="${esc(g.id)}" aria-label="Reorder ${esc(g.title)}" title="Drag to reorder; or ↑ and ↓"><i class="icon-grip-vertical" aria-hidden="true"></i></button>' }],
+  ['badge', 'Text to escape', { html: '<span class="badge good" title="Fish &amp; &quot;chips&quot;, it&#39;s on">Fish &amp; &quot;chips&quot;, it&#39;s on</span>', from: '<span class="badge ${s.tone}" title="${esc(s.label)}">${esc(s.label)}</span>' }],
+  ['card', 'With markup', { html: '<div class="card c12 inc-card"><div class="card-head"><i class="icon-siren" aria-hidden="true"></i>Incidents<span class="grow"><span class="muted">2 open</span></span></div><div id="incidents"><p class="empty">None</p></div></div>', from: '<div class="card c12 inc-card">${cardHead(\'siren\', \'Incidents\', { extra: open ? `<span class="muted">${open} open</span>` : \'\' })}<div id="incidents">${incidentBoard(incs)}</div></div>' }],
+  ['card', 'Text to escape', { html: '<div class="card c6 sensor-card" data-open="sensor/disk" tabindex="0" role="button" aria-label="Open the sensor Fish &amp; &quot;chips&quot;, it&#39;s on"><div class="card-head"><i class="icon-activity" aria-hidden="true"></i>disk<span class="grow"></span></div></div>', from: '<div class="card c6 sensor-card" data-open="sensor/${esc(encodeURIComponent(m.name))}" tabindex="0" role="button" aria-label="Open the sensor ${esc(m.name)}">${cardHead(\'activity\', esc(m.name), { extra: `<span class="badge ${tone}">${esc(label)}</span>` })}', prefix: true }],
+  ['stat', 'With its grid span', { html: '<div class="c3 stat" title="Tickets merged in the last 7 days"><span class="k">Merged <i class="icon-info" aria-hidden="true"></i></span><b>12</b></div>', from: '<div class="${span} stat"${tip ? ` title="${esc(tip)}"` : \'\'}><span class="k">${esc(label)}${tip ? \' <i class="icon-info" aria-hidden="true"></i>\' : \'\'}</span><b>${esc(value)}</b>${extra}</div>' }],
+  ['stat', 'Text to escape', { html: '<div class="stat" title="Fish &amp; &quot;chips&quot;, it&#39;s on"><span class="k">Cost</span><b>$4.10</b><span class="dim">per point</span></div>', from: '<div class="stat"${tip(t)}><span class="k">${k}</span><b>${v}</b><span class="dim">${esc(s)}</span></div>' }],
+  ['row-line', 'A link', { html: '<a class="rowline" href="#q/q-1"><span class="dot amber"></span><span class="t">Which release to cut?</span><span class="r">Question</span></a>', from: '<a class="rowline" href="#q/${esc(encodeURIComponent(q.id))}"><span class="dot ${q.kind === \'one-way-door\' ? \'red\' : \'amber\'}"></span>${q.id === next ? \'<span class="chip-next">Next</span>\' : \'\'}<span class="t">${esc(q.question)}</span><span class="r">${esc(q.kind ? KIND_WORDS[q.kind] || words(q.kind) : \'Question\')}</span></a>' }],
+  ['row-line', 'Text to escape', { html: '<div class="rowline" data-open="note/Fish &amp; &quot;chips&quot;, it&#39;s on" tabindex="0" role="link"><span class="dot blue"></span><span class="t">A note</span><span class="r">Nov 27</span></div>', from: '<div class="rowline" data-open="${esc(open)}" tabindex="0" role="link"><span class="dot ${dot}"></span><span class="t">${esc(t)}</span><span class="r">${esc(r)}</span></div>' }],
+  ['section', 'With markup', { html: '<section class="sec"><div class="lbl">Needs you</div><div class="sec-b"><div class="rows"><a class="rowline" href="#q/q-1"><span class="dot amber"></span><span class="t">Which release to cut?</span><span class="r">Question</span></a></div></div></section>', from: '<section class="sec"><div class="lbl">${esc(label)}</div><div class="sec-b">${body}</div></section>' }],
+  ['section', 'Text to escape', { html: '<section class="sec"><div class="lbl">Fish &amp; &quot;chips&quot;, it&#39;s on</div><div class="sec-b"><p class="empty">None</p></div></section>', from: '<section class="sec"><div class="lbl">${esc(label)}</div><div class="sec-b">${body}</div></section>' }],
+  ['segmented', 'Text to escape', { html: '<span class="seg" role="group" aria-label="Fish &amp; &quot;chips&quot;, it&#39;s on: run, drain or park"><button type="button" data-fleet="run" aria-pressed="true">Run</button></span>', from: '<span class="seg" role="group" aria-label="${scope === \'machine\' ? \'Every fleet on this machine\' : scope === \'row\' ? \'This project\' : \'The whole fleet\'}: run, drain or park">${btns}</span>' }],
+  ['title-link', 'Text to escape', { html: '<a class="title-link" href="#find/Fish &amp; &quot;chips&quot;, it&#39;s on"><b>Fish &amp; &quot;chips&quot;, it&#39;s on</b></a>', from: '<a class="title-link" href="${esc(peekFor(\'ticket\', t.id))}"><b>${esc(t.title)}</b></a>' }],
+  ['table', 'A head cell with markup', { html: '<div class="scroll"><table class="gates-table"><tr><th>Commit</th><th><code>test</code></th></tr><tr><td><code>a1f984fc0fc5</code></td><td title="test at a1f984fc0fc5: passed, 41.2s"><span class="gate-dot ok">✓</span></td></tr></table></div>', from: '<div class="scroll"><table class="gates-table"><tr><th>Commit</th>${names.map((n) => `<th>${esc(n)}</th>`).join(\'\')}</tr>${shas.slice(0, 12).map((s) => `<tr><td><code>${esc(s.slice(0, 12))}</code></td>${names.map((n) => cell(s, n)).join(\'\')}</tr>`).join(\'\')}</table></div>' }],
+  // Loop's tab bar, as the view writes it (views/loop/index.tsx; index.html draws it with tabBar since)
+  ['tab-bar', 'Plain, with count ids', { html: '<div class="tabbar" role="tablist" id="loop-tabs"><button type="button" role="tab" data-tab="observe">Observe<span class="n" id="n-observe"></span></button><button type="button" role="tab" data-tab="orient">Orient<span class="n" id="n-orient"></span></button><button type="button" role="tab" data-tab="decide">Decide<span class="n" id="n-decide"></span></button><button type="button" role="tab" data-tab="act">Act<span class="n" id="n-act"></span></button></div>', from: '<div class="tabbar" role="tablist" id="loop-tabs"><button type="button" role="tab" data-tab="observe">Observe<span class="n" id="n-observe"></span></button><button type="button" role="tab" data-tab="orient">Orient<span class="n" id="n-orient"></span></button><button type="button" role="tab" data-tab="decide">Decide<span class="n" id="n-decide"></span></button><button type="button" role="tab" data-tab="act">Act<span class="n" id="n-act"></span></button></div>' }],
   // the shared helpers' output (checks/helper-html.mjs wrote these; U2 checks each against its helper)
   ['card-head', 'Default', { helper: 'cardHead', args: ['target', 'Ship the hub', {}], html: '<div class="card-head"><i class="icon-target" aria-hidden="true"></i>Ship the hub<span class="grow"></span></div>' }],
   ['card-head', 'With extra', { helper: 'cardHead', args: ['activity', 'disk', { extra: '<span class="badge good">ok</span>' }], html: '<div class="card-head"><i class="icon-activity" aria-hidden="true"></i>disk<span class="grow"><span class="badge good">ok</span></span></div>' }],
@@ -162,6 +179,11 @@ const ROWS = [
   ['tab-bar', 'A disabled tab', { helper: 'tabBar', args: [{ tabs: [{ id: 'active', label: 'Active' }, { id: 'blocked', label: 'Blocked', disabled: true }], selected: 'blocked' }], html: '<div class="tabbar" role="tablist"><button type="button" role="tab" data-tab="active" aria-selected="true" tabindex="0">Active</button><button type="button" role="tab" data-tab="blocked" aria-selected="false" tabindex="-1" aria-disabled="true">Blocked</button></div>' }],
   ['tab-bar', 'Sub', { helper: 'tabBar', args: [{ tabs: [{ id: 'day', label: 'Day' }, { id: 'week', label: 'Week' }], selected: 'week', size: 'sub' }], html: '<div class="tabbar sub" role="tablist"><button type="button" role="tab" data-tab="day" aria-selected="false" tabindex="-1">Day</button><button type="button" role="tab" data-tab="week" aria-selected="true" tabindex="0">Week</button></div>' }],
   ['tab-bar', 'No tabs', { helper: 'tabBar', args: [{ tabs: [] }], html: '<div class="tabbar" role="tablist"></div>' }],
+  // kit-1042: markup in a markup prop, and a text prop holding & " '
+  ['empty', 'With markup', { helper: 'empty', args: ['Nothing yet: <a href="#goals">set a goal</a>.'], html: '<p class="empty">Nothing yet: <a href="#goals">set a goal</a>.</p>' }],
+  ['props-table', 'A markup value', { helper: 'props', args: [[['Ticket', '<code>kit-1042</code>']]], html: '<dl class="props"><dt>Ticket</dt><dd><code>kit-1042</code></dd></dl>' }],
+  ['props-table', 'Text to escape', { helper: 'props', args: [[['Fish & "chips", it\'s on', 'yes', 'Fish & "chips", it\'s on']]], html: '<dl class="props"><dt title="Fish &amp; &quot;chips&quot;, it&#39;s on" tabindex="0">Fish &amp; &quot;chips&quot;, it&#39;s on</dt><dd>yes</dd></dl>' }],
+  ['peek-section', 'Text to escape', { helper: 'psect', args: ['Fish & "chips", it\'s on', '<p class="empty">None</p>'], html: '<div class="card psect"><div class="card-head"><span class="grow">Fish &amp; &quot;chips&quot;, it&#39;s on</span></div><div class="psect-body"><p class="empty">None</p></div></div>' }],
 ];
 export const EXPECT = {};
 for (const [c, t, e] of ROWS) (EXPECT[c] ??= {})[t] = e;
@@ -741,11 +763,12 @@ test('U8 in the tree: every specimen of every component with a string form rende
   later(() => ui.close());
   const { renderToStaticMarkup } = createRequire(path.join(DASH, 'package.json'))('react-dom/server');
   const toMarkup = (v) => renderToStaticMarkup(v);
-  const wrong = [], pairs = {};
+  const wrong = [], pairs = {}, compared = {};
   for (const n of Object.keys(ui.components).sort()) {
     const form = ui.forms[`${camel(n)}Html`];
     if (!form) continue;
     if (!STRING_FORMS[n]) { wrong.push(`${n} has ${camel(n)}Html but no STRING_FORMS entry`); continue; }
+    compared[n] = 0;
     for (const s of ui.specimens[n] ?? []) {
       const k = `${n} · ${s.title}`;
       try {
@@ -754,12 +777,16 @@ test('U8 in the tree: every specimen of every component with a string form rende
         const html = form(formProps(n, el.props, toMarkup));
         if (typeof html !== 'string') { wrong.push(`${k}: ${camel(n)}Html returns no string`); continue; }
         pairs[k] = [html, renderToStaticMarkup(el)];
+        compared[n]++;
         // an exact form's bytes: its EXPECT row's html (a specimen without its row yet: U1 names it)
         const row = EXPECT[n]?.[s.title];
         if (STRING_FORMS[n].exact && row && html !== row.html) wrong.push(`${k}: ${camel(n)}Html writes ${JSON.stringify(html)}, not its template's bytes ${JSON.stringify(row.html)}`);
       } catch (e) { wrong.push(`${k}: ${e.message}`); }
     }
   }
+  // every string form is compared on at least one specimen: none compared is a failure, never a silent pass
+  for (const [n, c] of Object.entries(compared)) if (!c) wrong.push(`${n}: ${camel(n)}Html is compared on no specimen`);
+  if (!Object.keys(compared).length) wrong.push('no component exports a string form');
   if (Object.keys(pairs).length) {
     const { p } = await harness(t, 'U8');
     const got = await p.ev(`${PAIRS}(${JSON.stringify(pairs)})`);
