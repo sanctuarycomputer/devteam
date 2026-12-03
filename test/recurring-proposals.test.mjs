@@ -24,14 +24,20 @@ test('A2: orient lists a signal on 3 distinct days that no job or sensor covers 
     for (const at of [now - 2 * DAY, now - DAY, now - DAY + HOUR]) raw(T, 'supervisor', obs('slow-login', 'web'), at);
     // covered: a job's own subject, and a sensor's line
     for (const k of [3, 2, 1]) raw(T, 'supervisor', obs('job-slow', 'recurring:ci-main'), now - k * DAY);
-    for (const k of [3, 2, 1]) raw(T, 'supervisor', obs('slow', 'sensor:web', { detector: 'sensor', source: 'sensor' }), now - k * DAY);
+    for (const k of [3, 2, 1]) raw(T, 'supervisor', obs('latency', 'web', { detector: 'sensor', source: 'sensor' }), now - k * DAY);
+    for (const k of [3, 2, 1]) raw(T, 'supervisor', obs('errors', 'sensor:api'), now - k * DAY);
     const c = candidates(T);
     assert.match(c, /^recurring candidates/, `orient has a Recurring candidates section:\n${T.ok(['orient'])}`);
     assert.match(c, /recurring propose disk-full-box --json '\{[^']*"kind":"check"[^']*\}' --why '[^']+' --evidence /, c);
     for (const id of disk) assert.ok(c.includes(id), `the draft cites ${id}:\n${c}`);
     assert.doesNotMatch(c, /slow-login/, 'two distinct days are not enough');
     assert.doesNotMatch(c, /job-slow|ci-main/, 'a job covers its own subject');
-    assert.doesNotMatch(c, /sensor/, 'a sensor covers its own line');
+    assert.doesNotMatch(c, /latency/, 'a sensor covers its own line');
+    assert.doesNotMatch(c, /errors/, 'a sensor: subject is a sensor\'s');
+    // the draft as printed is never asked: its placeholders are the supervisor's to replace
+    const draft = /propose disk-full-box --json '([^']*)'/.exec(c)[1];
+    refused(propose(T, 'disk-full-box', ['--json', draft, '--why', 'The disk fills up']), /placeholder/);
+    refused(propose(T, 'disk-full-box', ['--json', JSON.stringify(DISK), '--why', '<why, in plain words>']), /--why/);
     // already covered (spec-1 F11): its drafted name is a job on main, or a pending question's name,
     // or its ids are a pending question's evidence
     for (const k of [3, 2, 1]) raw(T, 'supervisor', obs('queue-stuck', 'jobs'), now - k * DAY);
@@ -96,6 +102,29 @@ test('A4: recurring propose asks one recurring-edit question: Yes and No, recomm
     // the --why is the owner's to read: plain words only
     refused(propose(T, 'disk2', ['--json', JSON.stringify(DISK2), '--why', 'see o-20261101-000000000-supervisor']), /--why/);
     refused(propose(T, 'disk3', ['--json', JSON.stringify(DISK2), '--why', 'run it with --force']), /--why/);
+    // the title and what are the owner's to read too (task-4 review F2)
+    refused(propose(T, 'disk4', ['--json', JSON.stringify({ ...DISK2, title: 'Run make --force' }), '--why', 'The disk fills']), /title is plain words/);
+    refused(propose(T, 'disk5', ['--json', JSON.stringify({ ...DISK2, what: 'like o-20261101-000000000-supervisor' }), '--why', 'The disk fills']), /what is plain words/);
+    // the guards (task-4 review F3)
+    refused(propose(T, 'disk6', ['--json', JSON.stringify(DISK2), '--stop', '--why', 'Both']), /usage: recurring propose/);
+    refused(propose(T, 'disk7', ['--why', 'Neither']), /usage: recurring propose/);
+    refused(propose(T, 'disk8', ['--json', JSON.stringify(DISK2), '--why', 'A turn', '--turn', 'u-20261101-000000000-owner']), /--turn goes with --thread/);
+    refused(propose(T, 'disk9', ['--json', '{"kind":"check","kind":"chore"}', '--why', 'Twice']), /appears twice/);
+    refused(propose(T, 'gone', ['--stop', '--why', 'Not there']), /main has no such job/);
+    // each template's words (task-4 review F3)
+    const asked = (name, entry) => { const x = propose(T, name, ['--json', JSON.stringify(entry), '--why', 'Plain reasons']); passes(x); return question(T, qidOf(x)); };
+    const daily = asked('load', check({ title: 'Load is low', what: 'the load stays low', every: '1d', at: '02:00', run: 'make load', fail: { last_line: { above: 90 } }, fail_after: 3, timeout_s: 60 }));
+    assert.match(daily.question, /^Should I add a job that checks this every day at 02:00 UTC: Load is low\?$/, daily.question);
+    for (const w of [/the last line it prints is a number above 90, or it runs out of time or can't run/, /after 3 failing runs in a row, I get a finding/, /stops it after 60 seconds/]) assert.match(plainOf(daily), w, plainOf(daily));
+    assert.match(plainOf(asked('low', check({ title: 'Free', what: 'free space', every: '1w', on: 'mon', run: 'make free', fail: { last_line: { below: 5 } } }))), /every week on Monday[^]*a number below 5/);
+    assert.match(plainOf(asked('word', check({ title: 'Word', what: 'it says ok', every: '1mo', on: 15, run: 'make ok', fail: { last_line: { is_not: 'ok' } } }))), /every month on day 15[^]*its last line is not "ok"/);
+    const sweep = asked('sweep', chore({ title: 'Sweep the branches', what: 'merged branches are gone', every: '1w', by: 'worker', component: 'ops', touches: ['ops/**'], done_when: ['no merged branches'] }));
+    assert.match(sweep.question, /^Should I add a job that does this every week: Sweep the branches\?$/, sweep.question);
+    assert.match(plainOf(sweep), /A worker does it as a chore ticket every week: merged branches are gone\. If it isn't started within 3 days of being due, I get a finding\./, plainOf(sweep));
+    T.onMain(() => ({ 'ci-main': check() }));
+    const edit = asked('ci-main', check({ every: '12h' }));
+    assert.match(edit.question, /^Should I change the job that checks "CI on main"\?$/, edit.question);
+    assert.match(plainOf(edit), /^[^]*\nIt would change how often\. It runs "gh run list --limit 1" in a fresh copy of main every 12 hours/, plainOf(edit));
   } finally { T.done(); }
 });
 
@@ -132,7 +161,11 @@ test('A5: a name with an open or landing question is refused; a declined change 
     // its way back is disk's reopen, the name the owner declined (task-2 review F1)
     assert.match(twin.text, /recurring reopen disk(?![a-z-])/, twin.text);
     assert.doesNotMatch(twin.text, /reopen disk-check/, twin.text);
-    assert.doesNotMatch(T.run(['recurring', 'reopen', 'disk-check'], OWNER).text, /asked about now/);
+    const wrong = T.run(['recurring', 'reopen', 'disk-check'], OWNER);
+    refused(wrong, /nothing declined for disk-check/);
+    assert.doesNotMatch(wrong.text, /asked about now/);
+    passes(T.run(['recurring', 'reopen', 'disk'], OWNER));
+    passes(propose(T, 'disk-check', ['--json', JSON.stringify(DISK), '--why', 'The disk keeps filling up']));
     // a decline of several jobs is per name (F9): aa an edit of a job on main, bb an addition
     T.onMain(() => ({ 'ci-main': check(), aa: check({ title: 'A job', run: 'make a' }) }));
     const both = declined(T, { recurring: { aa: check({ title: 'A job', run: 'make a', every: '12h' }), bb: chore({ title: 'B job' }) } });
@@ -208,6 +241,15 @@ test('A8: a declined name or signal key is not a candidate until reopened; a sto
     assert.doesNotMatch(candidates(T), /disk-full-box|disk-full/, 'the declined name and its signal key are not listed');
     passes(T.run(['recurring', 'reopen', 'disk-full-box'], OWNER));
     assert.match(candidates(T), /propose disk-full-box /, 'listed again once reopened');
+    // a signal declined under a name of its own: only its key keeps it out (task-5 review F2)
+    const mail = [3, 2, 1].map((k) => raw(T, 'supervisor', obs('mail-bounce', 'smtp'), now - k * DAY));
+    assert.match(candidates(T), /propose mail-bounce-smtp /);
+    const mw = propose(T, 'mail-watch', ['--json', JSON.stringify(check({ title: 'Mail', run: 'make mail' })), '--why', 'Mail keeps bouncing', '--evidence', ...mail]);
+    passes(mw);
+    T.answer(qidOf(mw), 'No');
+    assert.doesNotMatch(candidates(T), /mail-bounce/, 'its key is declined');
+    passes(T.run(['recurring', 'reopen', 'mail-watch'], OWNER));
+    assert.match(candidates(T), /propose mail-bounce-smtp /, 'listed again once its name is reopened');
     // a stop
     T.onMain(() => ({ 'ci-main': check() }));
     const s = propose(T, 'ci-main', ['--stop', '--why', 'It has passed every run for a year']);
@@ -235,11 +277,11 @@ test('A9: dashboard-data upkeep.recurring.proposals lists open, registering and 
     const props = () => json(T.ok(['dashboard-data'])).upkeep.recurring.proposals;
     const p = props();
     const at = (q) => question(T, q).created_at.replace(/\.\d{3}Z$/, 'Z');
-    assert.deepEqual(p.map((x) => [x.qid, x.name, x.title, x.asked_at, x.status]).sort(), [
+    assert.deepEqual(p.map((x) => [x.qid, x.name, x.title, x.asked_at, x.status]), [
       [open, 'disk', DISK.title, at(open), 'open'],
       [reg, 'tidy', chore().title, at(reg), 'registering'],
       [stop, 'ci-main', check().title, at(stop), 'stopping'],
-    ].sort());
+    ], 'in the order asked');
     T.jobsChore('recurring', (j) => { j.tidy = chore(); });
     passes(T.merge('recurring', ['--approved', reg]));
     assert.ok(!props().some((x) => x.qid === reg), 'dropped once its chore PR merged');
@@ -247,16 +289,19 @@ test('A9: dashboard-data upkeep.recurring.proposals lists open, registering and 
     const findings = () => json(T.ok(['metrics', '--json'])).findings.filter((f) => f.kind === 'recurring-landing-stalled');
     assert.deepEqual(findings(), [], 'nothing yet');
     const now = Date.now();
-    backdate(T, (o) => o.id === stop && o.op !== 'set', now - 3 * DAY - HOUR);
-    backdate(T, (o) => o.id === stop && o.op === 'set' && o.by === 'owner', now - 3 * DAY);
+    backdate(T, (o) => o.id === stop && o.op !== 'set', now - 2.5 * DAY - HOUR);
+    backdate(T, (o) => o.id === stop && o.op === 'set' && o.by === 'owner', now - 2.5 * DAY);
     const f = findings();
     assert.deepEqual(f.map((x) => [x.severity, x.subject]), [['medium', stop]], JSON.stringify(f));
+    // no clock in its words (ruling d-20261203-184428568): the owner's ack holds as it waits
+    assert.equal(f[0].detail, `answered Yes on ${iso(now - 2.5 * DAY).slice(0, 10)}; ci-main not landed after more than 2 days of Upkeep running`);
+    assert.equal(f[0].suggestion, `recurring apply ${stop}; chore pr recurring --title "…"; merge --chore recurring --approved ${stop}`);
     passes(T.run(['goal', 'hold', 'upkeep', 'park', '--owner'], OWNER));
     passes(T.run(['goal', 'hold', 'upkeep', 'run', '--owner'], OWNER));
     const holds = json(T.ok(['log', '--type', 'goal', '--json'])).find((g) => g.kind === 'upkeep');
     const sets = holds.updates.filter((x) => x.hold).map((x) => x.at);
-    backdate(T, (o) => o.type === 'goal' && o.op !== 'set' && o.id === holds.id, now - 3 * DAY + HOUR);
-    backdate(T, (o) => o.type === 'goal' && o.op === 'set' && o.at === sets[0], now - 3 * DAY + 2 * HOUR);
+    backdate(T, (o) => o.type === 'goal' && o.op !== 'set' && o.id === holds.id, now - 2.5 * DAY + HOUR);
+    backdate(T, (o) => o.type === 'goal' && o.op === 'set' && o.at === sets[0], now - 2.5 * DAY + 2 * HOUR);
     backdate(T, (o) => o.type === 'goal' && o.op === 'set' && o.at === sets[1], now - 1.5 * DAY);
     assert.deepEqual(findings(), [], 'the parked days are not counted');
   } finally { T.done(); }

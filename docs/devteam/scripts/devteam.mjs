@@ -21791,7 +21791,7 @@ function collectMetrics(since, reviewsSince = 0) {
       if (!Number.isFinite(from)) continue;
       const days = running(from) / DAY;
       if (days <= 2) continue;
-      add('medium', 'recurring-landing-stalled', p.qid, `answered Yes on ${new Date(from).toISOString().slice(0, 10)}; ${Object.keys(p.change).join(', ')} not landed after ${Math.floor(days)} days of Upkeep running`, `recurring apply ${p.qid}; chore pr recurring --title "…"; merge --chore recurring --approved ${p.qid}`);
+      add('medium', 'recurring-landing-stalled', p.qid, `answered Yes on ${new Date(from).toISOString().slice(0, 10)}; ${Object.keys(p.change).join(', ')} not landed after more than 2 days of Upkeep running`, `recurring apply ${p.qid}; chore pr recurring --title "…"; merge --chore recurring --approved ${p.qid}`);
     }
   }
   // A flake is a finding while it's recent: one that hasn't flipped for a week was fixed or
@@ -37089,6 +37089,10 @@ function recurringProposeWords(entry, onMainEntry, why) {
 // [--thread <t-id> [--turn <u-id>]] [--stake n] [--urgency n]: one recurring-edit question in plain
 // words the kit writes from the entry, asked through ask's own askLine, or with --thread through
 // thread ask's code, so every rule of the class holds as it does there (spec §2).
+// A draft's placeholder (orient prints "<what passing means>" and the like): a whole value in angle brackets.
+const RECURRING_DRAFT_HOLE = /^\s*<[^<>\n]*>\s*$/;
+// Why words the owner reads aren't plain (null when they are): a --flag or a log id.
+const recurringNotPlain = (s) => (/(^|\s)--[a-z]/i.test(s) ? 'a --flag' : /\b[a-z]-\d{8}-\d{9}\b/.test(s) ? 'a log id' : null);
 function cmdRecurringPropose(name) {
   supervisorOnly('recurring propose');
   const S = RECURRING_ENTRY_SHAPE;
@@ -37098,7 +37102,7 @@ function cmdRecurringPropose(name) {
   const stop = flags.stop !== undefined;
   if (hasJson === stop || (stop && flags.stop !== true) || (hasJson && typeof flags.json !== 'string')) die(usage);
   const why = typeof flags.why === 'string' ? flags.why.trim() : '';
-  if (!why || why.length > 300 || /[\r\n]/.test(why) || /(^|\s)--[a-z]/i.test(why) || /\b[a-z]-\d{8}-\d{9}\b/.test(why)) die('--why is plain words for the owner: one line of 1 to 300 characters, with no --flags and no log ids (name records with --evidence)');
+  if (!why || why.length > 300 || /[\r\n]/.test(why) || recurringNotPlain(why) || RECURRING_DRAFT_HOLE.test(why)) die('--why is plain words for the owner: one line of 1 to 300 characters, with no --flags, no log ids (name records with --evidence) and not the draft\'s placeholder');
   if (flags.turn !== undefined && flags.thread === undefined) die('--turn goes with --thread <t-id>: the owner\'s turn is cited in their thread');
   let entry = null;
   if (hasJson) {
@@ -37114,6 +37118,13 @@ function cmdRecurringPropose(name) {
   // the entry is askLine's to judge (its problems are named there); words need its fields to read
   const probs = entry === null ? [] : recurringEntryProblems(name, entry);
   if (probs.length) die(`--json for recurring.${name}:\n  - ${probs.join('\n  - ')}`);
+  if (entry !== null) {
+    // an unedited draft is never asked: each placeholder is the supervisor's to replace (spec §1, Draft)
+    const holes = ['title', 'what', 'run', 'prompt', 'component', 'done_when'].filter((k) => typeof entry[k] === 'string' && RECURRING_DRAFT_HOLE.test(entry[k]));
+    if (holes.length) die(`--json for recurring.${name}: ${holes.join(', ')} still ${holes.length > 1 ? 'hold' : 'holds'} the draft's placeholder; write what the job really ${entry.kind === 'chore' ? 'does' : 'checks'}`);
+    // the owner reads the title and what as written: plain words, as --why
+    for (const k of ['title', 'what']) { const p = typeof entry[k] === 'string' ? recurringNotPlain(entry[k]) : null; if (p) die(`--json for recurring.${name}: ${k} is plain words for the owner, with no --flags and no log ids (it has ${p})`); }
+  }
   const words = recurringProposeWords(entry, Object.hasOwn(onMain, name) ? onMain[name] : null, why);
   // the parsed flags, in place, as ask and thread ask read them
   for (const k of ['json', 'stop', 'why']) delete flags[k];
@@ -37183,13 +37194,15 @@ function recurringCandidates(now = Date.now()) {
   for (const a of logObjects('act')) {
     if (!['merge-chore', 'chore-start'].includes(a.class)) continue;
     const m = /^chore-([a-z0-9][a-z0-9-]*)$/.exec(String(a.refs?.[0] ?? ''));
-    if (!m || String(a.created_at ?? '') < since) continue;
+    if (!m) continue;
     const had = slugs.get(m[1]);
     if (!had) slugs.set(m[1], { at: a.created_at, ids: [a.id] });
     else { had.ids.push(a.id); if (a.created_at < had.at) had.at = a.created_at; }
   }
   const stems = new Map();
   for (const [slug, s] of slugs) {
+    // a slug counts by its first act: one first started before the window is not in it (task-5 review F4)
+    if (String(s.at ?? '') < since) continue;
     const m = /^(.+)-(\d{8}|\d{4}-\d{2}-\d{2})$/.exec(slug);
     if (!m || m[1].startsWith('recurring') || isRecordKeeping(slug) || isRecordKeeping(m[1])) continue;
     const g = stems.get(m[1]) ?? stems.set(m[1], { slugs: [], ids: [], days: [] }).get(m[1]);
