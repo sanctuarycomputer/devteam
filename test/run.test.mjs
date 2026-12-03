@@ -13,8 +13,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const lib = path.join(testDir, 'lib');
 const fresh = (name) => fs.mkdtempSync(path.join(os.tmpdir(), `dtr-test-${name}-`));
+// CI's DEVTEAM_TEST_FIT_TIMEOUTS would change the watchdogs a runner here prints: a test sets it itself
 const nodeEnv = (extra) => {
-  const env = { ...process.env, ...extra };
+  const env = { ...process.env, DEVTEAM_TEST_FIT_TIMEOUTS: undefined, ...extra };
   for (const [k, v] of Object.entries(env)) if (v === undefined) delete env[k];
   return env;
 };

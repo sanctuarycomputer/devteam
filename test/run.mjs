@@ -689,7 +689,8 @@ async function runFiles(opts, plan, ctx) {
     if (opts.shard) say(`${unweighedLine(plan)}\n`);
     // on GitHub also a warning, so the run's page shows it beside a green check
     for (const r of results) if (r.flaky) { const l = flakyLine(r.file, r.flaky, flaky.retry.get(r.file)); say(`${l}\n${process.env.GITHUB_ACTIONS === 'true' ? `::warning title=FLAKY::${l}\n` : ''}`); }
-    for (const why of flaky.skipped) if (plan.some((p) => why.startsWith(`${p.file}:`)) || !why.startsWith('test/')) say(`${why}\n`);
+    // what of the list doesn't count: the whole list, or an entry for a file this run ran
+    for (const why of flaky.skipped) { const f = /^(\S+\.test\.mjs):/.exec(why)?.[1]; if (!f || plan.some((p) => p.file === f)) say(`${why}\n`); }
   }
   const bad = results.filter((r) => r.result !== 'ok');
   for (const r of bad) if (r.line) say(`${r.line}\n`);
