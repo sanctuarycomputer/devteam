@@ -48,6 +48,14 @@
 // weighs 1. A sharded run prints its shard's files with no time once, after the summary rows:
 // "unweighed on Node N …".
 //
+// test/flaky.json: the known flaky files, at most FLAKY_MAX, each { "reason", "cause", "until" }: why
+// it is listed, what is known of the cause, and the last day (YYYY-MM-DD, UTC) its entry counts. A
+// listed file that fails (or times out) runs once more, after the run's other files; passing then,
+// it counts as passed, and the run prints "FLAKY: <file> …" with its first result and the entry's
+// reason, in its row and after the summary. Failing again, it fails as any file does. A file not in
+// the list, an entry past its day or missing a field, a list over FLAKY_MAX, and any run with
+// --repeat over 1 (which looks for flakes) never retry anything.
+//
 // Each file runs with TMPDIR set to a scratch folder of its own (under /tmp/dtr- where /tmp is
 // writable), removed when the file ends, and DEVTEAM_TEST_SHARED_TMP naming the shared temp dir
 // (port locks, the compile cache, and this runner's own tmux shim, which refuses tmux to any
@@ -68,6 +76,30 @@ export const ALONE = ['test/bounds.test.mjs', 'test/browser-handover.close.test.
 // ack-budget waits on real clocks (ack windows, a move's minute ticking over): about 310 s here.
 export const LONG = { 'test/recurring-registry.test.mjs': 600, 'test/ack-budget.test.mjs': 600 };
 export const GROUPS = ['chain', 'alone', 'chrome', 'rest'];
+// test/flaky.json (above): the files a failure retries once, by name. Never more than this many.
+export const FLAKY_MAX = 20;
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const said = (v) => typeof v === 'string' && v.trim().length > 0;
+// The list's entries that retry today, by file: { reason, cause, until }. An entry missing a field,
+// or past its day, is left out, and so is every entry of a list over FLAKY_MAX. `skipped` says why.
+export function flakyList(json, today = new Date().toISOString().slice(0, 10)) {
+  const files = json && typeof json === 'object' && !Array.isArray(json) ? json.files : null;
+  if (!files || typeof files !== 'object' || Array.isArray(files)) return { retry: new Map(), skipped: [] };
+  const names = Object.keys(files);
+  if (names.length > FLAKY_MAX) return { retry: new Map(), skipped: [`test/flaky.json lists ${names.length} files, over ${FLAKY_MAX}: no file is retried`] };
+  const retry = new Map();
+  const skipped = [];
+  for (const f of names) {
+    const e = files[f];
+    if (!e || !said(e.reason) || !said(e.cause) || !DAY.test(e.until ?? '') || Number.isNaN(Date.parse(e.until))) skipped.push(`${f}: its test/flaky.json entry needs reason, cause and until (YYYY-MM-DD): not retried`);
+    else if (e.until < today) skipped.push(`${f}: its test/flaky.json entry ran out on ${e.until}: not retried`);
+    else retry.set(f, { reason: e.reason, cause: e.cause, until: e.until });
+  }
+  return { retry, skipped };
+}
+export const readFlaky = (root) => { try { return JSON.parse(fs.readFileSync(path.join(root, 'test', 'flaky.json'), 'utf8')); } catch { return null; } };
+// The line a retried pass prints: never quiet, so a flake stays in sight.
+export const flakyLine = (file, first, entry) => `FLAKY: ${file} ${first}, then passed on its one retry (test/flaky.json: ${entry.reason})`;
 export class UsageError extends Error {}
 
 const posInt = (flag, v, min = 1, max = Number.MAX_SAFE_INTEGER) => {
@@ -218,8 +250,8 @@ export function unweighedLine(plan, major = nodeMajor()) {
   return names.length ? `unweighed on Node ${major} (no time in test/timings.json; dealt by an estimate): ${names.join(', ')}` : `unweighed on Node ${major}: none`;
 }
 
-export function rowFor({ file, run, seconds, result, timeout, repeat }) {
-  return `${file}  ${seconds.toFixed(1)}  ${result}${nearTimeout(seconds, timeout) ? ', near timeout' : ''}${repeat > 1 ? ` (run ${run})` : ''}`;
+export function rowFor({ file, run, seconds, result, timeout, repeat, flaky = null }) {
+  return `${file}  ${seconds.toFixed(1)}  ${result}${flaky ? `, FLAKY (first run ${flaky})` : ''}${nearTimeout(seconds, timeout) ? ', near timeout' : ''}${repeat > 1 ? ` (run ${run})` : ''}`;
 }
 
 export function isEntry(argv1, metaUrl) {
@@ -497,7 +529,7 @@ function startFile(p, run, ctx) {
       entry.seconds = (Date.now() - entry.start) / 1000;
       entry.result ??= error ? `failed (${error.message})` : code === 0 ? 'ok' : code !== null ? `failed (exit ${code})` : `failed (signal ${signal})`;
       ctx.running.delete(entry);
-      say(`# ${entry.file}${ctx.repeat > 1 ? ` (run ${run})` : ''}\n${Buffer.concat(entry.out).toString()}`);
+      say(`# ${entry.file}${ctx.repeat > 1 ? ` (run ${run})` : ''}${p.retry ? ' (retry: it failed once, and test/flaky.json lists it)' : ''}\n${Buffer.concat(entry.out).toString()}`);
       if (!/\n$/.test(Buffer.concat(entry.out).toString()) && entry.out.length) say('\n');
       resolve(entry);
     };
@@ -633,6 +665,21 @@ async function runFiles(opts, plan, ctx) {
       results.push(...await runPool(st.files.map((p) => [p, run]), st.limit, ctx, st.caps));
     }
   }
+  // test/flaky.json's files that failed: once more each, after the rest (never with --repeat)
+  const flaky = opts.repeat > 1 ? { retry: new Map(), skipped: [] } : flakyList(readFlaky(ROOT));
+  const again = results.filter((r) => r.result !== 'ok' && flaky.retry.has(r.file));
+  if (again.length && !ctx.stopping) {
+    const byFile = new Map(plan.map((p) => [p.file, p]));
+    for (const st of schedule(again.map((r) => ({ ...byFile.get(r.file), retry: true })), opts.concurrency, opts.chromeConcurrency)) {
+      if (ctx.stopping) break;
+      for (const second of await runPool(st.files.map((p) => [p, 1]), st.limit, ctx, st.caps)) {
+        const first = results.find((r) => r.file === second.file && r.result !== 'ok' && !r.retried);
+        first.retried = true;
+        if (second.result === 'ok') Object.assign(first, { result: 'ok', flaky: first.result, seconds: first.seconds + second.seconds, line: null });
+        else first.result = `${first.result}, and on its retry ${second.result}`;
+      }
+    }
+  }
   // interrupted: no summary and no timings, only what stopAll prints before it exits
   if (ctx.stopped) await ctx.stopped;
   if (!plan.length) say('no files\n');
@@ -640,6 +687,9 @@ async function runFiles(opts, plan, ctx) {
     say(`\nsummary: ${plan.length} file${plan.length === 1 ? '' : 's'}, concurrency ${opts.concurrency}\n`);
     for (const r of results) say(`${rowFor({ ...r, repeat: opts.repeat })}\n`);
     if (opts.shard) say(`${unweighedLine(plan)}\n`);
+    // on GitHub also a warning, so the run's page shows it beside a green check
+    for (const r of results) if (r.flaky) { const l = flakyLine(r.file, r.flaky, flaky.retry.get(r.file)); say(`${l}\n${process.env.GITHUB_ACTIONS === 'true' ? `::warning title=FLAKY::${l}\n` : ''}`); }
+    for (const why of flaky.skipped) if (plan.some((p) => why.startsWith(`${p.file}:`)) || !why.startsWith('test/')) say(`${why}\n`);
   }
   const bad = results.filter((r) => r.result !== 'ok');
   for (const r of bad) if (r.line) say(`${r.line}\n`);

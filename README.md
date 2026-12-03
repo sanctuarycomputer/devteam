@@ -204,6 +204,8 @@ Changes land on `main` through PRs, and the kit's tests in `test/` must pass. Ru
 - `--shard i/n`: the i-th of n shards (n from 1 to 8), balanced by the running Node major's weights in `test/timings.json`.
 - `--repeat n`: run every chosen file n times; a failure on any run fails the run.
 
+`test/flaky.json` lists the known flaky files, at most 20, each with the evidence it is a flake, what is known of its cause, and the last day it counts. A listed file that fails runs once more after the others; if that passes, the run passes and prints `FLAKY: <file> …` (on GitHub also as a warning). Nothing else is ever retried, a file that fails twice fails the run, and `--repeat` retries nothing. Fixing a listed file's cause takes it off the list.
+
 A release is a `vX.Y.Z` tag on `main` with a GitHub Release whose notes have three sections, because projects' supervisors read them to decide what to fold in:
 
 - **What** changed, by file or area;
