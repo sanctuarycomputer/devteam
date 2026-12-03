@@ -1357,6 +1357,29 @@ const grantClientUrl = (id) => typeof id === 'string' && /^https:\/\/[\x21-\x7e]
 // Each gateway's codes and consent records, in memory, by the opts object it was made with, so the
 // save below (which runs before the server exists, at start) can drop them too.
 const GRANT_MEMORY = new WeakMap();
+// Every save in createGateway goes through this. In that very write: a grant not yet ended whose stamp
+// is not the state's ends `passkeys changed` (the claim, the owner's passkey add and remove, the
+// start-up reset: §14), else one whose person has no row ends `person removed` (a removal: §10); and
+// the codes and consent records of either kind are dropped, so re-adding no one revives them.
+export function hubGrantSave(opts, s) {
+  const mem = GRANT_MEMORY.get(opts);
+  const people = Array.isArray(s?.people) ? new Set(s.people.map((p) => p.id)) : null;
+  const why = (x) => (x.stamp !== s.peopleStamp ? 'passkeys changed' : people && !people.has(x.person) ? 'person removed' : null);
+  if (mem) for (const m of [mem.codes, mem.consents]) for (const [k, x] of m) if (why(x)) m.delete(k);
+  if (!Array.isArray(s?.grants) || !s.grants.some((g) => !g.ended && why(g))) return s;
+  const at = (opts?.grantNow ?? Date.now)();
+  return { ...s, grants: s.grants.map((g) => (!g.ended && why(g) ? { ...g, ended: { at, reason: why(g) } } : g)) };
+}
+// An owner transfer re-stamps (transferTo), but it is this gateway's own write by the signed-in
+// owner, not a reset: the live grants of the old stamp move to the new one in the same write
+// (kit-71 spec D1), and each person's standing is read at its next use (§10).
+// Only a grant whose person still has a row is carried; its scopes are never copied or widened, and
+// each use reads them against the person's standing then (ruling d-20261203-185414579-supervisor).
+export function hubGrantCarry(fromStamp, s) {
+  if (!Array.isArray(s?.grants)) return s;
+  const people = new Set((s.people ?? []).map((p) => p.id));
+  return { ...s, grants: s.grants.map((g) => (!g.ended && g.stamp === fromStamp && people.has(g.person) ? { ...g, stamp: s.peopleStamp } : g)) };
+}
 
 export function createHubGrant(opts, deps) {
   const { PUB, store, sessionOf, asserted, holderOf, loginAt, doc, send, json, redirect, page, log } = deps;
@@ -1689,6 +1712,53 @@ export function createHubGrant(opts, deps) {
     return oauthError(res, 'unsupported_grant_type', 'authorization_code or refresh_token');
   }
 
+  // --- revoke and the list (§9, §14) --------------------------------------------------------------
+  async function revokeRoute(req, res) {
+    if (req.method !== 'POST') return send(res, 405, 'text/plain', 'POST only');
+    const type = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
+    if (type !== 'application/json' && type !== 'application/x-www-form-urlencoded') return send(res, 415, 'text/plain', 'a form (RFC 7009) or JSON (the hub)');
+    if (type === 'application/json') {
+      if (!originOk(req, true)) return send(res, 403, 'text/plain; charset=utf-8', 'only from this box\'s own pages');
+      const s0 = store.load();
+      const who = s0.passkeys.length ? sessionOf(req) : null;
+      if (!who) return json(res, 401, { error: 'sign in with your passkey' });
+      const body = await readBody(req, GRANT.formBytes);
+      if (body === null) return oauthError(res, 'invalid_request', 'the request is over 16 KB', 413);
+      let id;
+      try { id = JSON.parse(body)?.id; } catch {}
+      const s = store.load();
+      const viewer = s.passkeys.length ? sessionOf(req) : null;
+      if (!viewer) return json(res, 401, { error: 'sign in with your passkey' });
+      const g = typeof id === 'string' ? (s.grants ?? []).find((x) => x.id === id && (viewer.person.role === 'owner' || x.person === viewer.person.id)) : null;
+      if (!g) return json(res, 404, { error: 'no such sign-in' });
+      if (!g.ended) saveGrants(s, withGrant(s, end(g, 'revoked')));
+      return json(res, 200, { ok: true });
+    }
+    if (!originOk(req, false)) return send(res, 403, 'text/plain; charset=utf-8', 'not from another site\'s page');
+    const body = await readBody(req, GRANT.formBytes);
+    if (body === null) return oauthError(res, 'invalid_request', 'the request is over 16 KB', 413);
+    const f = grantGroup(grantPairs(body));
+    const tok = f.get('token')?.[0];
+    if (typeof tok !== 'string') return oauthError(res, 'invalid_request', 'token is required');
+    const s = store.load();
+    const h = grantHash(tok);
+    const g = (s.grants ?? []).find((x) => x.refresh_hash === h || x.refresh_spent.includes(h) || x.access.some((a) => a.hash === h));
+    if (g && !g.ended) saveGrants(s, withGrant(s, end(g, 'revoked')));
+    return send(res, 200, 'text/plain', '');
+  }
+  function listRoute(req, res) {
+    if (req.method !== 'GET') return send(res, 405, 'text/plain', 'GET only');
+    const s = store.load();
+    const who = s.passkeys.length ? sessionOf(req) : null;
+    if (!who) return json(res, 401, { error: 'sign in with your passkey' });
+    const rows = (s.grants ?? []).filter((g) => who.person.role === 'owner' || g.person === who.person.id).map((g) => {
+      const why = deadWhy(s, g);
+      const p = personOf(s, g.person);
+      return { id: g.id, person: { id: g.person, name: p?.name ?? null }, client_id: g.client_id, client_name: g.client_name, label: g.label, scopes: g.scopes, resources: g.resources, created_at: g.created_at, last_used: g.last_used, ended: g.ended ?? (why ? { at: now(), reason: why } : null) };
+    }).reverse();
+    return json(res, 200, { grants: rows });
+  }
+
   // --- the lookup, for the bearer routes (kit-73) -------------------------------------------------
   // null when the token opens nothing: malformed, unknown, expired, or its grant not live (ended
   // here, with its reason, when its person is gone or its refresh has expired). Otherwise who it is
@@ -1737,6 +1807,8 @@ export function createHubGrant(opts, deps) {
       if (p === '/auth/grant/consent/options') return await consentRoute(req, res, 'options');
       if (p === '/auth/grant/consent') return await consentRoute(req, res, 'decide');
       if (p === '/auth/grant/token') return await tokenRoute(req, res);
+      if (p === '/auth/grant/revoke') return await revokeRoute(req, res);
+      if (p === '/auth/grant/list') return listRoute(req, res);
       return send(res, 404, 'text/plain', 'not found');
     } catch (e) {
       if (!e?.unreadable) log(`hub-grant: ${e?.message ?? e}`);
@@ -1801,7 +1873,7 @@ export function createGateway(opts = {}) {
   const stored = stateStore(dir);
   // every write is followed by a look at the open presence and canvas sockets (endPresence), in the same turn
   let afterSave = () => {};
-  const store = { load: stored.load, save: (s) => { stored.save(s); afterSave(); } };
+  const store = { load: stored.load, save: (s) => { stored.save(hubGrantSave(opts, s)); afterSave(); } };
   const hubPage = gatewayHubPage(opts);
   const ttydPage = () => fs.readFileSync(opts.ttydPage ?? env.DEVTEAM_TTYD_PAGE ?? path.join(here, 'ttyd.html'));
   const log = opts.log ?? ((m) => process.stdout.write(`gateway: ${m}\n`));
@@ -2401,7 +2473,7 @@ export function createGateway(opts = {}) {
     if (!joined(s, row)) return refuse(res, 409, 'not-joined', 'They haven\'t joined yet');
     if (linkOut(s, row.id)) return refuse(res, 409, 'link-outstanding', 'Revoke their link first');
     if (!hasPasskey(s, row)) return refuse(res, 409, 'no-passkey', 'They need a passkey first: the box\'s owner always has one');
-    store.save(transferTo(s, person, row));
+    store.save(hubGrantCarry(s.peopleStamp, transferTo(s, person, row)));
     log('the box was handed to another person; the old owner is an admin');
     return json(res, 200, { ok: true });
   };

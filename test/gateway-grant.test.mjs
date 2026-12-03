@@ -471,6 +471,126 @@ test('C9: state.json keeps grants with only hashes, in §14\'s shape', async () 
   } finally { await gw.close(); }
 });
 
+// --- C10, C11, C12: the stamp -----------------------------------------------------------------------------
+test('C10: a grant whose stamp is not the current peopleStamp is dead', async () => {
+  const gw = await box('stamp');
+  try {
+    const g = await grant(gw);
+    const s = gw.state();
+    gw.write({ ...s, grants: s.grants.map((x) => ({ ...x, stamp: 'an older stamp' })) });
+    assert.equal(lookup(gw, g.access), null);
+    assert.equal((await refresh(gw, g.refresh)).json.error, 'invalid_grant');
+    assert.equal((await list(gw, 'p-owner')).json.grants[0].ended.reason, 'passkeys changed');
+  } finally { await gw.close(); }
+});
+test('C11: the owner\'s passkey add and remove each end every grant in the same write; a member\'s add ends none', async () => {
+  const gw = await box('writes');
+  try {
+    const cookie = gw.people['p-owner'].cookie;
+    const owner = await grant(gw);
+    const sam = await grant(gw, 'p-sam');
+    // a member adds a passkey of his own: nothing ends
+    const sa = await addPasskey(gw, gw.people['p-sam'].cookie, authenticator());
+    assert.equal(sa.status, 200, sa.body);
+    assert.ok(grantsIn(gw).every((x) => x.ended === null), 'a member\'s passkey: nothing ends');
+    // the owner adds one: in that write, every grant ends
+    const second = authenticator();
+    const oa = await addPasskey(gw, cookie, second);
+    assert.equal(oa.status, 200, oa.body);
+    const after = gw.state();
+    assert.ok(after.grants.length === 2 && after.grants.every((x) => x.ended?.reason === 'passkeys changed'), 'every grant ended in the add\'s write');
+    assert.equal(lookup(gw, owner.access), null);
+    assert.equal(lookup(gw, sam.access), null);
+    // the owner removes one: the grants made since end in that write
+    const again = await grant(gw);
+    const pkId = gw.state().passkeys.find((x) => x.id === u(second.id)).id;
+    const methods = (await gw.raw('GET', '/auth/method/list', { cookie })).json.methods;
+    const mid = methods.find((m) => m.key === pkId)?.id ?? pkId;
+    const rm = await gw.raw('POST', '/auth/passkeys/remove', { cookie, body: { id: mid } });
+    assert.equal(rm.status, 200, rm.body);
+    assert.equal(gw.state().grants.find((x) => x.refresh_hash === u(sha(again.refresh))).ended?.reason, 'passkeys changed', 'ended in the remove\'s write');
+  } finally { await gw.close(); }
+});
+test('C12: grants, then an older gateway\'s reclaim on the folder, then this gateway and a claim: every earlier grant is refused', async () => {
+  const gw = await box('rollback');
+  const dir = gw.dir;
+  const g = await grant(gw);
+  await gw.close();
+  // the reclaim an older gateway runs is this file's reclaim, unchanged by kit-71
+  const env = { ...process.env, DEVTEAM_GATEWAY_DIR: dir, DEVTEAM_PUBLIC_URL: gw.publicUrl };
+  for (const k of Object.keys(env)) if (k.startsWith('DEVTEAM_') && !['DEVTEAM_GATEWAY_DIR', 'DEVTEAM_PUBLIC_URL', 'DEVTEAM_HUB_PORT', 'DEVTEAM_PORT_BASE'].includes(k)) delete env[k];
+  const r = spawnSync(process.execPath, [GATEWAY, 'reclaim'], { env, encoding: 'utf8', timeout: 60e3 });
+  assert.equal(r.status, 0, r.stderr);
+  const claimToken = /claim#([\w-]+)/.exec(r.stdout)?.[1];
+  assert.ok(claimToken, `reclaim printed a claim link: ${r.stdout}`);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')).grants.length, 1, 'the older code kept grants unread');
+  const gw2 = await gateway('rollback-2', { dir });
+  try {
+    // before any new claim: the reclaim's stamp alone refuses them (the file still has them unended)
+    assert.equal(gw2.state().grants[0].ended, null, 'nothing of this gateway has written them yet');
+    assert.equal(gw2.g.hubGrant.lookup(g.access), null, 'the access token, by the stamp');
+    assert.equal((await post(gw2, '/auth/grant/token', [['grant_type', 'refresh_token'], ['refresh_token', g.refresh], ['client_id', 'devteam'], ['resource', gw2.root]])).json.error, 'invalid_grant', 'the refresh, by the stamp');
+    await claimed({ ...gw2, token: claimToken }, authenticator());
+    assert.equal(gw2.state().grants[0].ended?.reason, 'passkeys changed', 'ended in the claim\'s write');
+    assert.equal(gw2.g.hubGrant.lookup(g.access), null);
+    const rr = await post(gw2, '/auth/grant/token', [['grant_type', 'refresh_token'], ['refresh_token', g.refresh], ['client_id', 'devteam'], ['resource', gw2.root]]);
+    assert.equal(rr.json.error, 'invalid_grant');
+  } finally { await gw2.close(); }
+});
+
+// --- C13, C14, C15: list, revoke, last used --------------------------------------------------------------
+test('C13: the list shows a person their own grants and the owner everyone\'s, newest first, in §14\'s fields', async () => {
+  const gw = await box('list');
+  try {
+    await grant(gw, 'p-owner');
+    gw.clock.t += MIN;
+    await grant(gw, 'p-sam');
+    const mine = (await list(gw, 'p-sam')).json.grants;
+    assert.deepEqual(mine.map((x) => x.person.id), ['p-sam']);
+    const all = (await list(gw, 'p-owner')).json.grants;
+    assert.deepEqual(all.map((x) => x.person.id), ['p-sam', 'p-owner'], 'everyone\'s, newest first');
+    for (const row of all) assert.deepEqual(Object.keys(row).sort(), ['client_id', 'client_name', 'created_at', 'ended', 'id', 'label', 'last_used', 'person', 'resources', 'scopes'].sort());
+    assert.deepEqual(all[1].person, { id: 'p-owner', name: 'Alex Rivera' });
+    assert.equal(all[1].label, 'Alex\'s MacBook');
+    assert.equal((await gw.raw('GET', '/auth/grant/list')).status, 401, 'a session only');
+  } finally { await gw.close(); }
+});
+test('C14: the hub\'s revoke (session, same origin) and RFC 7009 revoke end a grant; its tokens are refused after', async () => {
+  const gw = await box('revoke');
+  try {
+    const owner = await grant(gw, 'p-owner');
+    const sam = await grant(gw, 'p-sam');
+    const ids = Object.fromEntries((await list(gw, 'p-owner')).json.grants.map((x) => [x.person.id, x.id]));
+    const json = (who, id, headers = {}) => gw.raw('POST', '/auth/grant/revoke', { cookie: gw.people[who].cookie, body: { id }, headers });
+    assert.equal((await json('p-sam', ids['p-owner'])).status, 404, 'not Sam\'s to revoke');
+    assert.notEqual(lookup(gw, owner.access), null, 'and it stays live');
+    assert.equal((await json('p-owner', ids['p-sam'], { origin: 'https://evil.example' })).status, 403, 'same origin only');
+    assert.equal((await json('p-owner', ids['p-sam'])).status, 200, 'the owner revokes Sam\'s');
+    assert.equal(lookup(gw, sam.access), null);
+    assert.equal((await refresh(gw, sam.refresh)).json.error, 'invalid_grant');
+    const r = await post(gw, '/auth/grant/revoke', [['token', owner.refresh]]);
+    assert.equal(r.status, 200);
+    assert.equal(lookup(gw, owner.access), null, 'RFC 7009 by the refresh token');
+    assert.equal((await refresh(gw, owner.refresh)).json.error, 'invalid_grant');
+    assert.equal((await post(gw, '/auth/grant/revoke', [['token', 'x'.repeat(43)]])).status, 200, 'an unknown token: 200 all the same');
+    assert.equal((await gw.raw('POST', '/auth/grant/revoke', { body: 'token=x', type: 'text/plain', headers: { origin: undefined } })).status, 415);
+  } finally { await gw.close(); }
+});
+test('C15: last_used is written at most once a minute', async () => {
+  const gw = await box('used');
+  try {
+    const g = await grant(gw);
+    const used = () => grantsIn(gw)[0].last_used;
+    const first = used();
+    gw.clock.t += 30e3;
+    assert.ok(lookup(gw, g.access));
+    assert.equal(used(), first, 'not written at 30 s');
+    gw.clock.t += 31e3;
+    assert.ok(lookup(gw, g.access));
+    assert.equal(used(), gw.clock.t, 'written at 61 s');
+  } finally { await gw.close(); }
+});
+
 // --- C17: the clock moved ---------------------------------------------------------------------------------
 test('C17: an access token is refused after 1 h; a refresh token unused 30 days is refused', async () => {
   const gw = await box('clock');
@@ -508,6 +628,44 @@ test('C18: the consent page names the client, the computer, the redirect host an
     // Vee: posting is left out, and the page says so
     assert.ok((await authorize(gw, 'p-vee', kitPairs(gw))).page.includes('Posting to threads isn'));
   } finally { await gw.close(); }
+});
+
+// --- C19: standing at each use ------------------------------------------------------------------------------
+test('C19: standing is read at each use: View loses threads:write; removed ends; after a transfer the old owner keeps the rest', async () => {
+  const gw = await box('standing');
+  try {
+    const sam = await grant(gw, 'p-sam');
+    assert.equal(sam.json.scope, 'hub:read threads:write');
+    let s = gw.state();
+    gw.write({ ...s, people: s.people.map((p) => (p.id === 'p-sam' ? { ...p, level: 'view' } : p)) });
+    assert.deepEqual(lookup(gw, sam.access).scopes, ['hub:read'], 'the lookup cuts it at once');
+    const r = await refresh(gw, sam.refresh);
+    assert.equal(r.json.scope, 'hub:read', 'View loses threads:write at the next refresh');
+    s = gw.state();
+    gw.write({ ...s, people: s.people.filter((p) => p.id !== 'p-sam'), peopleSessions: s.peopleSessions.filter((x) => x.person !== 'p-sam') });
+    assert.equal((await refresh(gw, r.json.refresh_token)).json.error, 'invalid_grant', 'a removed person\'s grant ends');
+    assert.equal(lookup(gw, r.json.access_token), null);
+    assert.equal((await list(gw, 'p-owner')).json.grants.find((x) => x.person.id === 'p-sam').ended.reason, 'person removed');
+  } finally { await gw.close(); }
+  // the real transfer: the owner hands the box to Sam
+  const gw2 = await box('transfer');
+  try {
+    const old = await grant(gw2, 'p-owner', { scope: 'hub:read threads:write mcp owner:act bridge' });
+    const sam = await grant(gw2, 'p-sam');
+    const row = gw2.state().people.find((p) => p.id === 'p-sam');
+    const t = await gw2.raw('POST', '/auth/people/transfer', { cookie: gw2.people['p-owner'].cookie, body: { id: 'p-sam', rev: row.rev } });
+    assert.equal(t.status, 200, t.body);
+    const r = await refresh(gw2, old.refresh);
+    assert.equal(r.status, 200, `the old owner's grant lives on: ${r.body}`);
+    assert.equal(r.json.scope, 'hub:read threads:write', 'without owner:act and bridge');
+    const l = lookup(gw2, r.json.access_token);
+    assert.equal(l.ownerAct, false);
+    assert.ok(!l.scopes.includes('bridge') && !l.scopes.includes('owner:act'), 'the carried grant reaches neither');
+    assert.equal((await refresh(gw2, r.json.refresh_token, { scope: 'owner:act' })).json.error, 'invalid_scope', 'nor by asking for owner:act alone');
+    assert.equal(gw2.state().grants.find((x) => x.person === 'p-owner').scopes.includes('owner:act'), true, 'the grant itself is not rewritten: standing cuts it at each use');
+    const rs = await refresh(gw2, sam.refresh);
+    assert.equal(rs.json.scope, 'hub:read threads:write', 'the new owner\'s old grant gains nothing');
+  } finally { await gw2.close(); }
 });
 
 // --- C20: labels.json --------------------------------------------------------------------------------------
@@ -550,6 +708,24 @@ test('C20: labels.json at authorize: a bad label refused with words and no redir
   } finally { await gw.close(); }
 });
 
+// --- C22: the start-up reset, after an older gateway changed the owner's passkeys -------------------------
+test('C22: a gateway started on a folder whose passkeys an older gateway changed ends every grant in the reset\'s write', async () => {
+  const gw = await box('reset');
+  const g = await grant(gw);
+  await gw.close();
+  // an older gateway adds a passkey and writes no stamp (people@1: only this gateway writes it)
+  const s = JSON.parse(fs.readFileSync(gw.file, 'utf8'));
+  const p = s.passkeys[0];
+  fs.writeFileSync(gw.file, JSON.stringify({ ...s, passkeys: [...s.passkeys, { ...p, id: u(crypto.randomBytes(16)) }] }, null, 2));
+  const gw2 = await gateway('reset-2', { dir: gw.dir });
+  try {
+    const after = gw2.state();
+    assert.notEqual(after.peopleStamp, s.peopleStamp, 'the reset wrote a new stamp');
+    assert.equal(after.grants[0].ended?.reason, 'passkeys changed', 'ended in the reset\'s write');
+    assert.equal(gw2.g.hubGrant.lookup(g.access), null);
+  } finally { await gw2.close(); }
+});
+
 // --- C23: a throw inside the grant server is answered in words, and the gateway goes on --------------------
 test('C23: a save that fails answers 500 in words, never a stack, and the next request is served', { skip: process.getuid?.() === 0 ? 'root writes through a read-only folder' : false }, async () => {
   const gw = await box('save-fails');
@@ -565,4 +741,19 @@ test('C23: a save that fails answers 500 in words, never a stack, and the next r
     assert.equal((await gw.raw('GET', '/.well-known/oauth-authorization-server')).status, 200, 'still serving');
     assert.equal((await trade(gw, (await signIn(gw, 'p-owner', kitPairs(gw))).location.searchParams.get('code'))).status, 200, 'and granting');
   } finally { await gw.close(); }
+});
+
+// --- C24: the transfer's carry, alone: only grants of people still on the hub, scopes untouched -------------
+test('C24: hubGrantCarry moves only live grants of the old stamp whose person has a row, and copies no scope', () => {
+  const row = (id, stamp, extra = {}) => ({ id, person: id.slice(2), stamp, scopes: ['hub:read', 'owner:act'], ended: null, ...extra });
+  const s = {
+    peopleStamp: 'new',
+    people: [{ id: 'p-owner' }, { id: 'p-sam' }],
+    grants: [row('g-p-owner', 'old'), row('g-p-sam', 'old'), row('g-p-gone', 'old'), row('g-p-sam2', 'older'), row('g-p-owner2', 'old', { ended: { at: 1, reason: 'revoked' } })],
+  };
+  s.grants[3].person = 'p-sam';
+  s.grants[4].person = 'p-owner';
+  const out = G.hubGrantCarry('old', s).grants;
+  assert.deepEqual(out.map((g) => g.stamp), ['new', 'new', 'old', 'older', 'old'], 'a member\'s live grant of the old stamp only');
+  for (const [i, g] of out.entries()) assert.deepEqual(g.scopes, s.grants[i].scopes, 'scopes never rewritten');
 });
