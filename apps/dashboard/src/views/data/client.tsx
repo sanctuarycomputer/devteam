@@ -4,10 +4,11 @@
 // passes to setInterval). expose() registers nothing on the server. DataClient renders nothing; its one effect runs
 // bootData() once, behind this module's flag, so a remount (development's double effect) adds no second listener. Below,
 // the page's lets the tests read, each a window getter and setter over dataState; HERE is a kit-1110 carry-over
-// (test/dashboard-tab-bars.test.mjs:210; APPS.md, the threads-panel list's kit-1110 line).
+// (test/dashboard-tab-bars.test.mjs:210; APPS.md, the threads-panel list's kit-1110 line). promptCount is a kit-1116
+// carry-over (test/inbox-feed.test.mjs:243 calls it in the page; APPS.md, the kit-1116 line).
 import { useEffect } from 'react';
 import { expose } from '../../shared/compat';
-import { bootData, drawHeld, inboxCount, load } from './boot';
+import { bootData, drawHeld, inboxCount, load, promptCount } from './boot';
 import { press, redrawNow } from './press';
 import { render } from './render';
 import { hideDrawer, route, showTab } from './router';
@@ -19,6 +20,7 @@ expose('hideDrawer', hideDrawer);
 expose('inboxCount', inboxCount);
 expose('load', load);
 expose('press', press);
+expose('promptCount', promptCount);
 expose('redrawNow', redrawNow);
 expose('render', render);
 expose('route', route);

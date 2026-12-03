@@ -340,12 +340,23 @@ export const movedOff = (q?: Loose) => { const m = movedText(q); return m ? ` di
 
 export const sopsStore = (x?: Loose) => x.sink_type === 'sops' ? ` data-sops-store="${esc(String(x.sink).slice(5, String(x.sink).lastIndexOf(':')))}"` : '';
 
+// One click grants the copy: the owner's process reads each named source and pipes it on.
+export function copyFrom(q?: Loose) {
+  const open = (q.secrets || []).filter((x?: Loose) => x.from && !(q.secrets_posted || []).some((p?: Loose) => p.name === x.name));
+  if (!open.length) return '';
+  // the folder each copy reads, not only the repo's name
+  const repos = [...new Set(open.map((x?: Loose) => `${x.from_repo || 'another repo'}${x.from_root ? ` (${x.from_root})` : ''}`))];
+  return `<button data-copy-secrets="${esc(q.id)}" data-copy-grant="${esc(q.from_grant || '')}" title="${esc(open.map((x?: Loose) => `${x.name}: ${x.from_words || x.from} → ${x.to || x.sink}`).join('\n'))}">Copy from ${esc(repos.join(', '))}</button>`;
+}
+
 // ui-candidate: secrets (apps-src@2: src/shared/ui/ has no component yet, so the port keeps index.html's markup)
 export function secretsForm(q?: Loose) {
   const posted = new Map((q.secrets_posted || []).map((p?: Loose) => [p.name, p]));
   return `<div class="secrets">${q.secrets.map((x?: Loose) => {
     const p = posted.get(x.name);
     const key = `${q.id}:${x.name}`;
+    // a secret the owner can grant as a copy from another repo's store: what is read from where, and where it goes, in place of a paste box
+    if (x.from && !p) return `<div class="secret"><span class="sname"><code>${esc(x.name)}</code> <span class="muted small">copied from ${esc(x.from_words || x.from)}, goes to ${esc(x.to || x.sink)}</span></span>${x.warning ? `<span class="err small" role="note">${esc(x.warning)}</span>` : ''}</div>`;
     const where = x.sink_type === 'stdin' ? `<div class="sink-cmd">Runs as you, with the value on its input:<pre>${esc(x.sink.slice('stdin:'.length))}</pre></div>` : `<span class="muted small">goes to ${esc(x.to || x.sink)}</span>`;
     return `<div class="secret"><span class="sname"><code>${esc(x.name)}</code> ${x.sink_type === 'stdin' ? '' : where}</span>${x.sink_type === 'stdin' ? where : ''}${x.warning && !p ? `<span class="err small" role="note">${esc(x.warning)}</span>` : ''}${p ? '<span class="badge good">posted</span>' : x.kind === 'file' ? compoundBox({ secret: 'file', field: `<input type="file" hidden data-secret="${esc(key)}"${sopsStore(x)} aria-label="${esc(x.name)}"><span class="cb-fname">${esc(wordsState.SECRET_DRAFTS.get(key)?.name || 'None')}</span>` }) : compoundBox({ secret: 'text', field: `<textarea class="masked" rows="1" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-1p-ignore data-lpignore="true" data-form-type="other" data-secret="${esc(key)}"${sopsStore(x)} aria-label="${esc(x.name)}" placeholder="Paste the value (several lines are fine)"></textarea>` })}</div>`;
   }).join('')}<p class="meta">devteam doesn’t save what you post or show it to an agent: it goes from this page through your own process to the place named, and the log records only the name. Check where each one goes before you post.</p></div>`;
@@ -442,7 +453,7 @@ export function questionCard(q?: Loose, o?: Loose, reasonText?: Loose, copy: Loo
       ${q.default ? `<p class="meta">If you don’t answer${q.deadline ? ` by ${when(q.deadline)}` : ''}, the supervisor goes with: <b>${esc(q.default)}</b></p>` : ''}
       ${attachmentsState.REFUSED.has(q.id) ? `<p class="err refused" data-refused="${esc(q.id)}"><span>Not saved: ${esc(attachmentsState.REFUSED.get(q.id).reason)}</span><button class="ghost" data-dismiss-refused="${esc(q.id)}">Dismiss</button></p>` : ''}
       ${isOa(q) ? oaAnyway(q) : ''}
-      <div class="row-inline">${(q.secrets || []).length ? `<button data-post-secrets="${esc(q.id)}">Post</button>${q.sensor ? `<button class="ghost" data-dontuse="${esc(q.id)}">Don’t use this sensor</button>` : `<button class="ghost" data-reply="${esc(q.id)}">Reply</button><button class="ghost" data-cant="${esc(q.id)}">Can’t right now</button>`}` : ''}<span class="err" id="e-${pre}${esc(q.id)}"></span></div>
+      <div class="row-inline">${(q.secrets || []).length ? `${copyFrom(q)}${(q.secrets || []).some((x?: Loose) => !x.from && !(q.secrets_posted || []).some((p?: Loose) => p.name === x.name)) || !copyFrom(q) ? `<button data-post-secrets="${esc(q.id)}">Post</button>` : ''}${q.sensor ? `<button class="ghost" data-dontuse="${esc(q.id)}">Don’t use this sensor</button>` : `<button class="ghost" data-reply="${esc(q.id)}">Reply</button><button class="ghost" data-cant="${esc(q.id)}">Can’t right now</button>`}` : ''}<span class="err" id="e-${pre}${esc(q.id)}"></span></div>
       ${why ? `<div class="meta">${why}</div>` : ''}
     </div>`;
 }

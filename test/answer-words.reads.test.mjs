@@ -184,7 +184,7 @@ test("trust counts the owner's own agreement: a pick counts, words read or unrea
 test('asking again what the owner answered in their own words says to read them', () => {
   const F = threadsFixture('answer-words-reask');
   try {
-    const args = ['ask', '--class', 'owner-decision', '--question', TEXTS[3], '--recommendation', 'Yes', '--choices', YN, ...RATE];
+    const args = ['ask', '--question', TEXTS[3], '--recommendation', 'Yes', '--choices', YN, ...RATE];
     const Q16 = firstId(F.sup(args));
     F.owner(['answer', Q16, 'sure, fine', '--in-words']);
     const r = F.run(F.old, args, SUP);

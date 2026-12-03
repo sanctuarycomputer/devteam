@@ -151,7 +151,7 @@ test('one goal-change question proposes a whole order, and goal order --approved
     assert.match(qv.context, /^You said Delta first\./, "the supervisor's own context first");
     assert.match(ask([D, C], ['--goal', D]).err, /--order .*no --goal/);
     assert.match(ask([D, C], ['--change', '{"priority":1}']).err, /--order .*no --change|--change belongs/);
-    assert.match(run(old, ['ask', '--class', 'goal-definition', '--question', 'Order?', '--order', JSON.stringify([D, C]), '--recommendation', 'Yes', '--stake', '1', '--urgency', '1'], SUP).err, /--order belongs on a goal-change question/);
+    assert.match(run(old, ['ask', '--class', 'priority-change', '--question', 'Order?', '--order', JSON.stringify([D, C]), '--recommendation', 'Yes', '--stake', '1', '--urgency', '1'], SUP).err, /--order belongs on a goal-change question/);
     assert.match(ask([D]).err, /at least two goals/);
     assert.match(ask([D, M]).err, new RegExp(`${M} is met`));
     assert.match(ask([D, D]).err, /more than once/);
