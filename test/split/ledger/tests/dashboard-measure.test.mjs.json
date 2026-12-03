@@ -1,6 +1,7 @@
 {
   "file": "test/dashboard-measure.test.mjs",
-  "ticket": "kit-987-text-tests",
-  "sha256": "6cb262b6f9039f15a08ba6e13534f3bad53eb75bb25dac45d065fdfd9ee01995",
-  "source_sha256": "b50cdc83b27e4e5c8dc739cd9d20fb7d6092d0d424d10514baf0ec5609b1e826"
+  "ticket": "kit-1131-dashboard-files-split-rest",
+  "sha256": "ac2ab7da79a702c6c60291d5523abf4a737a055a0dfa26d0e5161f1d7c06eb95",
+  "source_sha256": "d26136adad7466c28b7ba545e5699e00b7b70aee5d4139f69e97a88830b67876",
+  "note": "kit-1131-dashboard-files-split-rest: the tests left in dashboard-measure.test.mjs after its split, cut from the tree's copy by the kit's own layout; no line of a test changed. Before: kit-987-text-tests"
 }

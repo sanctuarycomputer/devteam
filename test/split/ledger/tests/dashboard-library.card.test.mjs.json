@@ -1,0 +1,7 @@
+{
+  "file": "test/dashboard-library.card.test.mjs",
+  "ticket": "kit-1131-dashboard-files-split-rest",
+  "sha256": "843655300e0fd7ff2bcae296c7d392ebb54cdbaf2c54654fe4061d252a47376d",
+  "source_sha256": "cc29326885cc6449b31a0fa15724430c59e4545986cdb5a8cad1cf0376068abe",
+  "note": "kit-1131-dashboard-files-split-rest: split from dashboard-library.test.mjs, cut from the tree's copy by the kit's own layout; no line of a test changed. Before: kit-1002-dashboard-library"
+}

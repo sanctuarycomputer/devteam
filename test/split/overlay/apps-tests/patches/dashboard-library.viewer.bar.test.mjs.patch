@@ -1,17 +1,17 @@
-diff --git a/test/dashboard-library.viewer.test.mjs b/test/dashboard-library.viewer.test.mjs
-index 7ceddd33ed852d82766fdc2595b58a10ae98afa5..8197e6046d51bc74e71f8010dd8f8aef8b7b79a3 100644
---- a/test/dashboard-library.viewer.test.mjs
-+++ b/test/dashboard-library.viewer.test.mjs
-@@ -7,7 +7,7 @@ import path from 'node:path';
- import { execFileSync } from 'node:child_process';
+diff --git a/test/dashboard-library.viewer.bar.test.mjs b/test/dashboard-library.viewer.bar.test.mjs
+index 35ab16d..c9683b6 100644
+--- a/test/dashboard-library.viewer.bar.test.mjs
++++ b/test/dashboard-library.viewer.bar.test.mjs
+@@ -2,7 +2,7 @@ import { after, test } from 'node:test';
+ import assert from 'node:assert/strict';
  import { libraryFixture } from './lib/kit.mjs';
  import './lib/chrome.mjs';
--import { itemsOf, soonIn, backTo, FILE, ERRORS, libraryOn, CHROME, idsAre, READS_INIT, libraryAll, sleep, VIEW, libraryOnce, PEEK, LIB_ORDER, LINK_ORDER, PEEK_REQS_INIT, VERS, versFiles, putFiles, libraryMergeInit, START_INIT, versOn, shown, VIEWING, frameIs, OPTS, LIST_OPEN, BAR, tokenColor, polls, cardTitle, VERS_WT, VERS_TITLE, oneChrome } from './lib/dashboard-library-fixture.mjs';
-+import { itemsOf, soonIn, backTo, FILE, ERRORS, libraryOn, CHROME, idsAre, READS_INIT, libraryAll, sleep, VIEW, libraryOnce, PEEK, LIB_ORDER, LINK_ORDER, PEEK_REQS_INIT, VERS, versFiles, putFiles, libraryMergeInit, START_INIT, versOn, shown, VIEWING, frameIs, OPTS, LIST_OPEN, BAR, tokenColor, polls, cardTitle, VERS_WT, VERS_TITLE, oneChrome, liveThumb } from './lib/dashboard-library-fixture.mjs';
+-import { BAR, CHROME, ERRORS, FILE, LIST_OPEN, OPTS, READS_INIT, START_INIT, VERS, VERS_TITLE, VERS_WT, VIEWING, backTo, cardTitle, frameIs, libraryMergeInit, libraryOn, polls, shown, sleep, tokenColor, versOn } from './lib/dashboard-library-fixture.mjs';
++import { BAR, CHROME, ERRORS, FILE, LIST_OPEN, OPTS, READS_INIT, START_INIT, VERS, VERS_TITLE, VERS_WT, VIEWING, backTo, cardTitle, frameIs, libraryMergeInit, libraryOn, liveThumb, polls, shown, sleep, tokenColor, versOn } from './lib/dashboard-library-fixture.mjs';
  
  // the file's one Chrome closes when the file ends
  after(() => FILE.chrome?.close());
-@@ -381,7 +381,12 @@ async function moreOpen(p, soon) {
+@@ -137,7 +137,12 @@ async function moreOpen(p, soon) {
  }
  
  test('the Public tile (box)', { ...CHROME, timeout: 300000 }, async (t) => {
@@ -25,7 +25,7 @@ index 7ceddd33ed852d82766fdc2595b58a10ae98afa5..8197e6046d51bc74e71f8010dd8f8aef
    const [, landed, mid] = made.versions;
    const publish = `http://box.localhost:${port}/public/publish?port=4321&slug=${VERS}`;
    const unpublish = `http://box.localhost:${port}/public/unpublish?port=4321&project=kit92&slug=${VERS}`;
-@@ -444,13 +449,17 @@ test('the Public tile (box)', { ...CHROME, timeout: 300000 }, async (t) => {
+@@ -200,13 +205,17 @@ test('the Public tile (box)', { ...CHROME, timeout: 300000 }, async (t) => {
  // publish: the tile was drawn only in the dashboard. Now /api/view carries the record and the project, the gateway its
  // served map, and ⋯ has Make public; the tile is there too.
  test("a viewer tab's ⋯: Make public, Update, Unpublish (box)", { ...CHROME, timeout: 300000 }, async (t) => {
@@ -45,7 +45,7 @@ index 7ceddd33ed852d82766fdc2595b58a10ae98afa5..8197e6046d51bc74e71f8010dd8f8aef
    // the server's part: the record and this project and checkout, on /api/view
    const view = await p.ev(`fetch('/api/view?kind=artifact&slug=${VERS}&at=main').then((r) => r.json()).then((j) => [j.public, 'published' in j, j.main_tree])`);
    assert.deepEqual(view, [{ project: 'kit92', root: made.root }, true, landed.tree]);
-@@ -487,7 +496,9 @@ test("a viewer tab's ⋯: Make public, Update, Unpublish (box)", { ...CHROME, ti
+@@ -243,7 +252,9 @@ test("a viewer tab's ⋯: Make public, Update, Unpublish (box)", { ...CHROME, ti
  
  // the owner's own case: a viewer tab on the project's host, <project>.<box>, where every link names the project
  test("a viewer tab on the project's host: ⋯'s links name the project", { ...CHROME, timeout: 300000 }, async (t) => {
@@ -56,7 +56,7 @@ index 7ceddd33ed852d82766fdc2595b58a10ae98afa5..8197e6046d51bc74e71f8010dd8f8aef
    assert.equal(new URL(at).hostname, 'kit92.box.localhost');
    const publish = `http://box.localhost:${port}/public/publish?project=kit92&slug=${VERS}`;
    const unpublish = `http://box.localhost:${port}/public/unpublish?project=kit92&slug=${VERS}`;
-@@ -535,7 +546,9 @@ test("a viewer tab off the box: ⋯'s Make public disabled, saying where publish
+@@ -291,7 +302,9 @@ test("a viewer tab off the box: ⋯'s Make public disabled, saying where publish
  
  test('a preview\'s Start and Stop', { ...CHROME, timeout: 300000 }, async (t) => {
    const { patch, ids } = libraryFixture();

@@ -1,8 +1,18 @@
 diff --git a/test/dashboard-measure.test.mjs b/test/dashboard-measure.test.mjs
-index 99c5ea843..57fa4623c 100644
+index caad5b5..4d4c7c8 100644
 --- a/test/dashboard-measure.test.mjs
 +++ b/test/dashboard-measure.test.mjs
-@@ -304,8 +304,11 @@ const PEEKS_MEASURED = (ids) => {
+@@ -10,8 +10,8 @@ import os from 'node:os';
+ import path from 'node:path';
+ import * as lib from './lib/kit.mjs';
+ import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
+-import { SIZES, goalArgs, idOf, measureAt } from './lib/measure.mjs';
+ import { cliRead } from './lib/cli-source.mjs';
++import { SIZES, goalArgs, idOf, measureAt } from './lib/measure.mjs';
+ 
+ // { hash, ready?, opts?, init? }: the page's head, what must be true before it is measured, measure
+ // options, and a script run in each load before the page's own (Page.addScriptToEvaluateOnNewDocument),
+@@ -285,8 +285,11 @@ const PAGES = [
  // kit-95: every page the dashboard has (a data-page section) is on the list, but Self Improvement (the Loop),
  // whose entries are kit-96's; a page added without an entry fails here, with no browser needed
  test('the dashboard measure: every page but the Loop is listed', () => {

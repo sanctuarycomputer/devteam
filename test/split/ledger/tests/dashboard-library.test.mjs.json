@@ -1,6 +1,7 @@
 {
   "file": "test/dashboard-library.test.mjs",
-  "ticket": "kit-1002-dashboard-library",
-  "sha256": "bb27f1f9d8229c10b6fade6e70c57e04f39e8e2431c97f2fd4fd8993e23a6b6b",
-  "source_sha256": "e800556636354d43341a8877941cb37c1187b3c5e50ff17a75c0ad7678843b01"
+  "ticket": "kit-1131-dashboard-files-split-rest",
+  "sha256": "60dfe36a721e05748b96b22dd353e1a75e053b9334dc9a773d320a1ac72a1424",
+  "source_sha256": "85ce76e961692384dcd75bc9a7d6f0ca7586eedfd698ed2e0f5aabb6e3666128",
+  "note": "kit-1131-dashboard-files-split-rest: the tests left in dashboard-library.test.mjs after its split, cut from the tree's copy by the kit's own layout; no line of a test changed. Before: kit-1002-dashboard-library"
 }
