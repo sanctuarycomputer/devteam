@@ -11,6 +11,6 @@ export default function Empty({ children }: EmptyProps) {
   return <p className="empty">{children}</p>;
 }
 
-export function emptyHtml({ html }: { html?: string }): string {
-  return `<p class="empty">${html ?? ''}</p>`;
+export function emptyHtml({ html = '' }: { html?: string }): string {
+  return `<p class="empty">${html}</p>`;
 }
