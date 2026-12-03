@@ -6183,6 +6183,174 @@ function cmdReady() {
   for (const r of rows) out(`${r.mode.padEnd(10)} ${r.id}  (${r.kind}, ${r.size}, ${r.risk})${r.blocks ? `  (blocks p${r.blocks.priority})` : ''}${r.overlaps_active ? `  (touches overlap ${r.overlaps_active.join(', ')}: start it once that merges)` : ''}${capped(r) ? '  (component at cap)' : ''}`);
 }
 
+/* graph-shape start */
+// The graph's shape (graph --shape): why the fleet can or can't run more at once, from the open
+// tickets alone. Pure: nodes are [{ id, deps: [open ids it waits on], ready, in_flight, held }],
+// why(from, to) classes an edge { class: real | collision | hand | unknown, files }. Edges inside a
+// dependency cycle are left out of the numbers (cycles counts them; T9c names each). Counts tickets:
+//   depth         the critical path's length, the longest line of unmerged dependencies
+//   critical_path its ids, the first to merge first
+//   width         the most tickets that could run at once with unlimited capacity (the largest set
+//                 no two of which depend on each other, however far down: Dilworth, n - a matching)
+//   frontier      how many could run in each round if each took one round and all ran at once
+//   path_edges    the critical path's edges, each with its class
+//   best_cuts     up to 3 edges whose removal shortens the critical path most, with what it falls to
+//   collision_files the files that order the most open edges by collision
+function graphShape(nodes, why = () => ({ class: 'unknown', files: [] })) {
+  const ids = nodes.map((n) => n.id).sort();
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const raw = new Map(ids.map((id) => [id, [...new Set(byId.get(id).deps)].filter((d) => byId.has(d)).sort()]));
+  const cyc = depCycles(raw);
+  const deps = new Map(ids.map((id) => [id, raw.get(id).filter((d) => !(cyc.has(id) && cyc.has(d) && cyc.get(id).key === cyc.get(d).key))]));
+  const longest = (g) => {
+    const best = new Map();
+    const order = [];
+    const seen = new Set();
+    for (const s0 of ids) {
+      const st = [[s0, false]];
+      while (st.length) {
+        const [v, done] = st.pop();
+        if (done) { order.push(v); continue; }
+        if (seen.has(v)) continue;
+        seen.add(v);
+        st.push([v, true]);
+        for (const d of g.get(v)) if (!seen.has(d)) st.push([d, false]);
+      }
+    }
+    for (const v of order) {
+      let top = null;
+      for (const d of g.get(v)) if (!top || best.get(d).len > top.len || (best.get(d).len === top.len && d < top.id)) top = { len: best.get(d).len, id: d };
+      best.set(v, { len: (top?.len ?? 0) + 1, prev: top?.id ?? null });
+    }
+    let end = null;
+    for (const v of ids) if (!end || best.get(v).len > best.get(end).len) end = v;
+    const path = [];
+    for (let x = end; x; x = best.get(x).prev) path.unshift(x);
+    return { len: end ? best.get(end).len : 0, path, best };
+  };
+  const L = longest(deps);
+  const edges = [];
+  for (const a of ids) for (const b of deps.get(a)) edges.push([a, b]);
+  const classed = new Map(edges.map(([a, b]) => [`${a}>${b}`, why(a, b) ?? { class: 'unknown', files: [] }]));
+  const edgeOf = (a, b) => ({ from: a, to: b, ...classed.get(`${a}>${b}`) });
+  // the critical path's edges: each ticket on it waits on the one before it
+  const pathEdges = L.path.slice(1).map((a, i) => edgeOf(a, L.path[i]));
+  const cuts = pathEdges.map((e) => {
+    const g = new Map(deps);
+    g.set(e.from, deps.get(e.from).filter((d) => d !== e.to));
+    const after = longest(g).len;
+    return { ...e, depth_after: after, gain: L.len - after };
+  }).filter((c) => c.gain > 0).sort((x, y) => y.gain - x.gain || (y.class === 'collision') - (x.class === 'collision') || x.from.localeCompare(y.from)).slice(0, 3);
+  // reach: what each ticket waits on, however far down
+  const reach = new Map();
+  for (const v of [...ids].sort((x, y) => L.best.get(x).len - L.best.get(y).len)) {
+    const r = new Set();
+    for (const d of deps.get(v)) { r.add(d); for (const x of reach.get(d)) r.add(x); }
+    reach.set(v, r);
+  }
+  // the largest antichain: n less a maximum matching of u -> v (v reached from u)
+  const match = new Map();
+  const tryKuhn = (u, seen) => {
+    for (const v of reach.get(u)) {
+      if (seen.has(v)) continue;
+      seen.add(v);
+      if (!match.has(v) || tryKuhn(match.get(v), seen)) { match.set(v, u); return true; }
+    }
+    return false;
+  };
+  let matched = 0;
+  for (const u of ids) if (tryKuhn(u, new Set())) matched++;
+  const frontier = [];
+  for (const v of ids) { const k = L.best.get(v).len - 1; frontier[k] = (frontier[k] ?? 0) + 1; }
+  const files = new Map();
+  for (const [k, c] of classed) if (c.class === 'collision') for (const f of c.files ?? []) files.set(f, (files.get(f) ?? 0) + 1);
+  return {
+    open: ids.length, ready: nodes.filter((n) => n.ready).length, in_flight: nodes.filter((n) => n.in_flight).length, held: nodes.filter((n) => n.held).length,
+    depth: L.len, critical_path: L.path, width: ids.length - matched, frontier: [...frontier].map((x) => x ?? 0),
+    cycles: new Set([...cyc.values()].map((c) => c.key)).size,
+    path_edges: pathEdges, best_cuts: cuts,
+    collision_files: [...files].sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0])).slice(0, 5).map(([file, n]) => ({ file, edges: n })),
+  };
+}
+// parallelism-low: the graph, not capacity, is what keeps the fleet from running more. Open work is
+// at least PARALLEL_RATIO times what is in flight and ready together, nothing ready waits for a slot
+// (a cap or memory would be the limit then), and the critical path is PARALLEL_DEPTH or more deep.
+const PARALLEL_RATIO = 3, PARALLEL_DEPTH = 4;
+function parallelismFinding(sh, capFull) {
+  const running = sh.in_flight + sh.ready;
+  if (capFull || sh.open < PARALLEL_RATIO * Math.max(1, running) || sh.depth < PARALLEL_DEPTH) return null;
+  const cuts = sh.best_cuts.map((c) => `${c.from} on ${c.to} (${c.class}${c.files?.length ? `: ${c.files.slice(0, 2).join(', ')}` : ''}; depth ${sh.depth} to ${c.depth_after})`);
+  const files = sh.collision_files.map((f) => `${f.file} (${f.edges})`);
+  return { severity: 'medium', kind: 'parallelism-low', subject: 'graph', detail: `${sh.open} open tickets, ${sh.in_flight} in flight and ${sh.ready} ready: the critical path is ${sh.depth} deep and at most ${sh.width} could run at once${cuts.length ? `; best cuts: ${cuts.join('; ')}` : ''}${files.length ? `; collision files: ${files.join(', ')}` : ''}`, suggestion: 'make the best cut: name the parts each ticket changes (path#name) where whole-file touches order them, split the file, drop a collision edge after a review, or re-plan; or record why not (supervisor.md §5; graph --shape)' };
+}
+/* graph-shape end */
+// An open edge's class (graphShape's why): real when the plan says it uses the dependency's output
+// (the dependency is a contract ticket, provides a contract this one consumes, or adds a part,
+// path#+name, this one names), collision when their touches overlap in one repo (D4; files: the
+// paths they share), hand when a line not a planner's added it (ticket set), else unknown.
+function edgeWhy(ts) {
+  const adder = memo('edge-adders', () => {
+    const m = new Map();
+    const lines = readLog().lines.filter((l) => l.type === 'ticket' && Array.isArray(l.depends_on)).sort((a, b) => String(a.at).localeCompare(String(b.at)));
+    const prev = new Map();
+    for (const l of lines) {
+      const was = prev.get(l.id) ?? new Set();
+      for (const d of l.depends_on) if (!was.has(d)) m.set(`${l.id}>${d}`, l);
+      prev.set(l.id, new Set(l.depends_on));
+    }
+    return m;
+  });
+  return (from, to) => {
+    const a = ts.get(from), b = ts.get(to);
+    if (!a || !b) return { class: 'unknown', files: [] };
+    const provides = new Set(b.contracts?.provides ?? []);
+    const adds = new Set((b.touches ?? []).filter((g) => touchPart(g)?.added).map((g) => `${trimSlash(touchPath(g))}#${touchPart(g).name}`));
+    const names = (a.touches ?? []).some((g) => touchPart(g) && adds.has(`${trimSlash(touchPath(g))}#${touchPart(g).name}`));
+    if (b.kind === 'contract' || (a.contracts?.consumes ?? []).some((c) => provides.has(c)) || names) return { class: 'real', files: [] };
+    const repo = repoOfTicketLink(a);
+    if (repo === repoOfTicketLink(b)) {
+      const files = new Set();
+      for (const ga of a.touches ?? []) for (const gb of b.touches ?? []) if (touchesOverlap(ga, gb, repo)) files.add(trimSlash(touchPath(hasWild(touchPath(ga)) ? gb : ga)));
+      if (files.size) return { class: 'collision', files: [...files].sort() };
+    }
+    const l = adder.get(`${from}>${to}`);
+    if (l && l.op === 'set' && !String(l.by).startsWith('plan-')) return { class: 'hand', files: [] };
+    return { class: 'unknown', files: [] };
+  };
+}
+// The open graph's shape now, for graph --shape, metrics and the dashboard.
+function graphShapeNow() {
+  return memo('graph-shape', () => {
+    const ts = tickets();
+    const open = [...ts.values()].filter((t) => isActive(t) && !mergeShaFor(t.id));
+    const ids = new Set(open.map((t) => t.id));
+    const moves = ticketMoves();
+    const nodes = open.map((t) => {
+      const m = moves.get(t.id);
+      return { id: t.id, deps: (t.depends_on ?? []).filter((d) => ids.has(d)), ready: !!m && ['start-worker', 'waits-for-slot'].includes(m.move), in_flight: countsAsWorker(t), held: isHeld(t) };
+    });
+    const sh = graphShape(nodes, edgeWhy(ts));
+    const s = loadSettings();
+    // a cap or memory is the limit when a ready ticket waits for a slot, not for the graph
+    const slotWait = [...moves.values()].some((m) => m.move === 'waits-for-slot' && /worker slot/.test(m.words));
+    return { ...sh, cap: Number.isFinite(capOf(s.max_active_tickets)) ? s.max_active_tickets : null, slot_wait: slotWait };
+  });
+}
+// graph --shape [--json]: the open graph's shape (graphShapeNow). It only reads.
+function cmdGraph() {
+  if (!flags.shape) die('graph takes --shape [--json]');
+  const sh = graphShapeNow();
+  if (flags.json) return json(sh);
+  const e = (c) => `${c.from} on ${c.to} (${c.class}${c.files?.length ? `: ${c.files.slice(0, 3).join(', ')}` : ''})`;
+  out(`open ${sh.open}  ready ${sh.ready}  in flight ${sh.in_flight}  held ${sh.held}  cap ${sh.cap ?? 'none'}${sh.slot_wait ? '  (ready work waits for a slot: capacity is the limit)' : ''}`);
+  out(`critical path: ${sh.depth} deep: ${sh.critical_path.join(' -> ') || '-'}`);
+  out(`width: ${sh.width} at most at once; by round: ${sh.frontier.join(' ') || '-'}${sh.cycles ? `; ${sh.cycles} dependency cycle(s) left out (moves names them)` : ''}`);
+  const by = {};
+  for (const x of sh.path_edges) by[x.class] = (by[x.class] ?? 0) + 1;
+  out(`its edges: ${Object.entries(by).map(([k, n]) => `${n} ${k}`).join(', ') || 'none'}`);
+  out(`best cuts: ${sh.best_cuts.map((c) => `${e(c)}: ${sh.depth} to ${c.depth_after}`).join('; ') || 'none shortens it alone'}`);
+  out(`collision files: ${sh.collision_files.map((f) => `${f.file} (${f.edges})`).join(', ') || 'none'}`);
+}
 function cmdWaves() {
   const f = flagStr('feature');
   const sub = new Map([...activeTickets()].filter(([, t]) => !f || t.feature === f));
@@ -22265,6 +22433,30 @@ function collectMetrics(since, reviewsSince = 0) {
   // not by a finding set aside: that ack is on the cover, never on the move.
   const moves = nextMoves();
   for (const x of moveFindings(moves, f.filter((x) => !ackOf(x)), now)) add(x.severity, x.kind, x.subject, x.detail, x.suggestion);
+  // the queue's shape: a long line names what makes it long, and a graph that can't use the fleet's
+  // capacity says so (parallelism-low), with its best cuts
+  const why = edgeWhy(ts);
+  const openTs = new Map([...ts.values()].filter((t) => isActive(t) && !mergeShaFor(t.id)).map((t) => [t.id, t]));
+  const lineWhy = (m) => {
+    if (m.ref?.kind !== 'ticket' || !openTs.has(m.ref.id)) return null;
+    const seen = new Set(), files = new Map(), st = [m.ref.id];
+    let edges = 0, hits = 0;
+    while (st.length) {
+      const a = st.pop();
+      if (seen.has(a)) continue;
+      seen.add(a);
+      for (const d of (openTs.get(a).depends_on ?? []).filter((x) => openTs.has(x))) {
+        edges++;
+        const c = why(a, d);
+        if (c.class === 'collision') { hits++; for (const f of c.files) files.set(f, (files.get(f) ?? 0) + 1); }
+        st.push(d);
+      }
+    }
+    const top = [...files].sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0])).slice(0, 3).map(([f, n]) => `${f} (${n})`);
+    return hits ? `${hits} of the ${edges} edges in its line only keep touches apart (D4), most over ${top.join(', ')}` : null;
+  };
+  for (const x of longChainFindings(moves, now, lineWhy)) add(x.severity, x.kind, x.subject, x.detail, x.suggestion);
+  { const sh = graphShapeNow(); const x = parallelismFinding(sh, sh.slot_wait || !!memoryFull(settings)); if (x) add(x.severity, x.kind, x.subject, x.detail, x.suggestion); }
   writeMovesCache(moves);
   // The ack budget (next-move@1's rung 2 from acks): an ack renewed every day would set a finding aside
   // for good. One set aside ack_budget times in its current run is spent: high, marked ack_spent, and
@@ -23685,6 +23877,8 @@ function dashboardDataRead() {
     planners: planners().map((p) => ({ ...p, held_by: H.get(`plan-${p.feature}`) ?? null })),
     // next-move@1: every move the table names (the comment above nextMoves())
     next_moves: nextMoves(),
+    // the open graph's shape (graph --shape), its two numbers: the critical path's depth and the width
+    graph_shape: (() => { try { const g = graphShapeNow(); return { open: g.open, depth: g.depth, width: g.width }; } catch { return null; } })(),
     ooda: collectOoda(),
     self: selfDashboard(),
     exterior: (() => { const m = exteriorOnMain(); const d = m && exteriorDoc(m.text); return d?.block ? exteriorDashboard(d.block) : null; })(),
@@ -46634,6 +46828,7 @@ const HELP_GRAPH = `The graph (planning.md)
   ticket release <id> [--reason r]       supervisor or planner: lift a ticket's hold
   validate [--strict] [--plan <feature>]  graph rules D1-D11, reviews, goals, log health (--plan: the feature a detached plan head plans)
   waves [--feature f] | ready [--plan-ahead] | status [--json] | roadmap [--json]   status also prints each running goal with its next move under it
+  graph --shape [--json]   the open graph's shape: critical path, width, its edges by why they exist, the best cuts, collision files
   moves [--json] [--holder owner|supervisor|planner|worker|nobody]   every running goal's, active ticket's, planner's and open chore's next move: what, who holds it, since when, owed or stalled marked (next-move@1)
   components check [--ref r] [--repo <link> [--path <checkout>]] [--count] [--json]   coverage: every tracked path at r (default main) owned by exactly one component line; exit 1 on any gap (--count: the Baseline's number); --repo checks another repo's tree under home's lines`;
 const HELP_CHECKS = `Checks and merging (quality.md)
@@ -46763,7 +46958,7 @@ ${[HELP_SETUP, HELP_HOLDS, HELP_GRAPH, HELP_CHECKS, HELP_SESSIONS, HELP_DECIDE, 
 // recover, machine and operator-thread write, and are allowed by name below: bringing a supervisor
 // back, the machine's digest, word to a supervisor and alert, and its own replies to the owner are
 // what the operator's for (operator-thread holds each of its verbs to the owner or the operator).
-const OPERATOR_READS = new Set(['search', 'status', 'moves', 'ready', 'metrics', 'hello', 'settings', 'supervisor-session', 'prompt', 'validate', 'questions', 'next', 'unread', 'log', 'messages', 'knowledge', 'goal', 'goal list', 'goal show', 'fleet status', 'fleet host', 'trust', 'problem', 'sensor status', 'sensor series', 'peek', 'recurring list', 'recurring show', 'duties']);
+const OPERATOR_READS = new Set(['search', 'status', 'moves', 'graph', 'ready', 'metrics', 'hello', 'settings', 'supervisor-session', 'prompt', 'validate', 'questions', 'next', 'unread', 'log', 'messages', 'knowledge', 'goal', 'goal list', 'goal show', 'fleet status', 'fleet host', 'trust', 'problem', 'sensor status', 'sensor series', 'peek', 'recurring list', 'recurring show', 'duties']);
 const OPERATOR_SUBCOMMANDED = new Set(['fleet', 'goal', 'knowledge', 'problem', 'sensor', 'settings', 'unread', 'recurring']);
 /* commandGroups start */
 // The commands that read the whole project and change nothing: one answer per git question, and each
@@ -46774,7 +46969,7 @@ const COMMANDS_SETUP = {
   init: cmdInit, prompt: cmdPrompt, worker: () => makeSession('worker'), planner: () => makeSession('planner'), responder: cmdResponder, whoami: cmdWhoami, hello: cmdHello, settings: cmdSettings,
 };
 const COMMANDS_GRAPH = {
-  feature: cmdFeature, ticket: cmdTicket, components: cmdComponents, link: cmdLink, links: cmdLinks, artifact: cmdArtifact, artifacts: cmdArtifacts, preview: cmdPreview, validate: cmdValidate, waves: cmdWaves, ready: cmdReady, status: cmdStatus, moves: cmdMoves, roadmap: cmdRoadmap,
+  feature: cmdFeature, ticket: cmdTicket, components: cmdComponents, link: cmdLink, links: cmdLinks, artifact: cmdArtifact, artifacts: cmdArtifacts, preview: cmdPreview, validate: cmdValidate, waves: cmdWaves, graph: cmdGraph, ready: cmdReady, status: cmdStatus, moves: cmdMoves, roadmap: cmdRoadmap,
 };
 const COMMANDS_CHECKS = {
   'check-ticket': cmdCheckTicket, 'check-pr': cmdCheckPr, merge: cmdMerge, 'review-worktree': cmdReviewWorktree, package: cmdPackage,
