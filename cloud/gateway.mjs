@@ -1431,6 +1431,180 @@ export function createHubGrant(opts, deps) {
     return { id, name: typeof d.client_name === 'string' ? d.client_name : null, doc: d, kit: false };
   }
 
+  // --- authorize (§4) -------------------------------------------------------------------------
+  async function authorize(req, res, rawQuery) {
+    const s = store.load();
+    const who = s.passkeys.length ? sessionOf(req) : null;
+    // 0. no live session: sign in, and back only to this path on the box; nothing else read first
+    if (!who) return redirect(res, s.passkeys.length ? loginAt(`${PUB}/auth/grant/authorize${rawQuery === null ? '' : `?${rawQuery}`}`) : loginAt());
+    const query = rawQuery ?? '';
+    if (Buffer.byteLength(query) > GRANT.queryBytes) return errorPage(res, 'This sign-in request is too long.');
+    const person = who.person;
+    if (person.id === null) return errorPage(res, 'Restart the box first, then sign in again.');
+    const q = grantGroup(grantPairs(query));
+    const one = (k) => (q.get(k)?.length === 1 ? q.get(k)[0] : undefined);
+    // 1. to 4. never redirected
+    const clientId = one('client_id');
+    if (typeof clientId !== 'string') return errorPage(res, 'This sign-in names no app, or more than one.');
+    const client = await clientOf(clientId);
+    if (!client) return errorPage(res, `This app can't sign in: ${GRANT_NO_DETAILS}.`);
+    const redirectUri = one('redirect_uri');
+    if (typeof redirectUri !== 'string' || !grantRedirectAllowed(client.doc, redirectUri)) return errorPage(res, 'This app may not send you back to that address.');
+    let label;
+    if (q.has('label')) {
+      if (q.get('label').length !== 1) return errorPage(res, 'The computer\'s label is given more than once.');
+      label = one('label');
+      const bad = label === null ? 'the label is not valid UTF-8' : grantLabelProblem(label);
+      if (bad) return errorPage(res, `The computer's label can't be used: ${bad}.`);
+    } else if (client.kit) return errorPage(res, 'devteam login sends the computer\'s label; this sign-in has none.');
+    else label = grantLabelFromClientName(client.name);
+    const s2 = store.load();
+    if (liveCount(s2, person.id) >= GRANT.liveGrants) return errorPage(res, `You have ${GRANT.liveGrants} computers and apps signed in: ${GRANT_TOO_MANY}.`);
+    // from here every error goes back to the redirect, with iss
+    const state = one('state');
+    const goodState = typeof state === 'string' && state.length >= 1 && state.length <= GRANT.stateChars ? state : undefined;
+    const back = (params) => {
+      const u = new URL(redirectUri);
+      for (const [k, v] of Object.entries(params)) if (v !== undefined) u.searchParams.append(k, v);
+      return u.toString();
+    };
+    const fail = (error, description) => redirect(res, back({ error, error_description: description, state: goodState, iss: PUB }));
+    for (const [k, v] of q) if (k === null || v.includes(null)) return fail('invalid_request', 'a parameter is not valid UTF-8');
+    for (const [k, v] of q) if (k !== 'resource' && GRANT_AUTHORIZE_PARAMS.has(k) && v.length > 1) return fail('invalid_request', `${k} is given more than once`);
+    if (one('response_type') !== 'code') return fail('unsupported_response_type', 'only response_type=code');
+    if (one('code_challenge_method') !== 'S256') return fail('invalid_request', 'code_challenge_method must be S256');
+    if (!/^[A-Za-z0-9_-]{43}$/.test(one('code_challenge') ?? '')) return fail('invalid_request', 'code_challenge must be a base64url SHA-256');
+    if (state !== undefined && !goodState) return fail('invalid_request', 'state must be 1 to 512 characters');
+    const resources = q.get('resource') ?? [];
+    if (!resources.length) return fail('invalid_request', 'at least one resource is required');
+    if (new Set(resources).size !== resources.length || !resources.every(audienceKey)) return fail('invalid_target', 'an unknown or repeated resource');
+    if (!client.kit && resources.some((r) => audienceKey(r) !== 'mcp')) return fail('invalid_target', 'an app signs in for the MCP server alone');
+    const keys = resources.map(audienceKey);
+    let scopes;
+    const asked = one('scope');
+    if (asked === undefined) scopes = [...(keys.includes('root') ? ['hub:read'] : []), ...(keys.includes('mcp') ? ['mcp'] : [])];
+    else {
+      scopes = asked.split(' ');
+      if (scopes.some((x) => !GRANT_SCOPES.includes(x)) || new Set(scopes).size !== scopes.length) return fail('invalid_scope', 'an unknown or repeated scope');
+      if (scopes.some((x) => GRANT_AUDIENCE[x] !== 'either' && !keys.includes(GRANT_AUDIENCE[x]))) return fail('invalid_scope', 'a scope whose audience was not asked for');
+      if (!client.kit && scopes.some((x) => x !== 'mcp')) return fail('invalid_scope', 'an app may ask only for mcp');
+    }
+    if (scopes.some((x) => (x === 'bridge' || x === 'owner:act') && !grantMayHold(person, x))) return fail('access_denied', 'only the owner may allow bridge or owner:act');
+    // threads:write for a View person is left out, never refused
+    const granted = scopes.filter((x) => grantMayHold(person, x));
+    if (!granted.length) return fail('access_denied', 'nothing you asked for is yours to allow');
+    const id = grantToken();
+    keep(consents, id, {
+      id, session: who.session.hash, person: person.id, stamp: s2.peopleStamp, client: { id: client.id, name: client.name, kit: client.kit },
+      redirect: redirectUri, resources, scopes: granted, left: scopes.filter((x) => !granted.includes(x)), label, challenge: one('code_challenge'),
+      state: goodState, expires: now() + GRANT.consentMs, challengeAt: null, assertionChallenge: null,
+      loopbackOnly: client.kit || client.doc.redirect_uris.every((u) => grantListedLoopback(u)),
+    });
+    return page(res, consentPage(consents.get(id), person));
+  }
+
+  // --- the consent page (§4, "The consent"); the words follow the hub-login mock's scene B ------
+  const CAN = {
+    'hub:read': 'Read everything you can read on this hub',
+    'threads:write': 'Post to threads as you, with files, marked with this computer',
+    mcp: 'Connect MCP clients as you, at your level',
+    bridge: 'Hold the bridge\'s connection to your browser. Only you can allow this, and only because the app asked by name.',
+    'owner:act': 'Answer your questions and press owner buttons, as you. Only you can allow this, and only because the app asked by name.',
+  };
+  function consentPage(rec, person) {
+    const host = (u) => { try { return new URL(u).host; } catch { return u; } };
+    const app = rec.client.kit
+      ? `<p>App: <b>devteam</b>, devteam's own app, built in to this hub.</p>`
+      : `<p>App: <b>${grantEsc(rec.client.name ?? 'an app')}</b>, from <b>${grantEsc(new URL(rec.client.id).hostname)}</b>, which is all that vouches for the name.</p>`;
+    const warn = rec.loopbackOnly ? `<p class="warn">Only a program on this computer will get the key. Any program on ${grantEsc(rec.label)} can call itself "${grantEsc(rec.client.kit ? 'devteam' : rec.client.name ?? 'an app')}". Allow it only if you started it yourself, just now.</p>` : '';
+    const left = rec.left.includes('threads:write') ? '<p>Posting to threads isn\'t included: you can read this hub, not post.</p>' : '';
+    const body = `<h1>Let ${grantEsc(rec.client.kit ? 'devteam' : rec.client.name ?? 'an app')} sign in to your hub as you?</h1>
+<p>Signed in here as <b>${grantEsc(person.name ?? 'Owner')}</b>${person.role === 'owner' ? ', the owner' : ''}.</p>${warn}${app}
+<p>Sends you back to: <b>${grantEsc(host(rec.redirect))}</b></p>
+<p>Computer: <b>${grantEsc(rec.label)}</b> (the name it gave)</p>
+<p>It will be able to:</p><ul>${rec.scopes.map((x) => `<li>${grantEsc(CAN[x])}</li>`).join('')}</ul>${left}
+<p><button id="allow">Allow with passkey</button> <button id="deny">Deny</button></p><p id="err"></p>
+<p>You can take it back any time, on the People page under Your computers and apps.</p>`;
+    return `${doc('Allow sign-in', body)}<script>
+  const consent = ${JSON.stringify(rec.id)};
+  const go = async (decision) => {
+  let assertion;
+  if (decision === 'allow') {
+    const o = await post('/auth/grant/consent/options', { consent });
+    o.challenge = b(o.challenge); o.allowCredentials = o.allowCredentials.map((c) => ({ ...c, id: b(c.id) }));
+    const c = await navigator.credentials.get({ publicKey: o });
+    assertion = { rawId: s(c.rawId), clientDataJSON: s(c.response.clientDataJSON), authenticatorData: s(c.response.authenticatorData), signature: s(c.response.signature), userHandle: c.response.userHandle ? s(c.response.userHandle) : null };
+  }
+  const r = await post('/auth/grant/consent', { consent, decision, assertion });
+  location.assign(r.redirect);
+  };
+  document.getElementById('allow').onclick = run(() => go('allow'));
+  document.getElementById('deny').onclick = run(() => go('deny'));
+</script></body></html>`;
+  }
+
+  // the person's own passkeys, as asserted() looks them up: the owner's top-level ones, else their row's
+  const ownPasskey = (s, personId, key) => {
+    const h = holderOf(s, 'passkey', key);
+    if (!h || h.person.id !== personId) return null;
+    return { userId: h.method.data.userId, jwk: h.method.data.jwk, alg: h.method.data.alg, signCount: h.method.data.signCount, top: h.top, methodId: h.method.id };
+  };
+  const ownKeys = (s, personId) => [...(personOf(s, personId)?.role === 'owner' ? s.passkeys.map((p) => p.id) : []), ...((personOf(s, personId)?.methods ?? []).filter((m) => m.type === 'passkey').map((m) => m.key))];
+
+  // the consent record this session may use now, or the words why not
+  const consentFor = (s, who, id) => {
+    const rec = typeof id === 'string' ? consents.get(id) : null;
+    if (!rec || rec.expires <= now()) return { why: 'This sign-in request has expired or was already used. Start it again from the app.' };
+    if (rec.session !== who.session.hash || rec.person !== who.person.id) return { why: 'This sign-in request belongs to another session.' };
+    if (rec.stamp !== s.peopleStamp) return { why: 'The passkeys on this hub changed since this sign-in started. Start it again from the app.' };
+    return { rec };
+  };
+  async function consentRoute(req, res, step) {
+    if (req.method !== 'POST') return send(res, 405, 'text/plain', 'POST only');
+    if (!originOk(req, true)) return send(res, 403, 'text/plain; charset=utf-8', 'only from this box\'s own pages');
+    const s = store.load();
+    const who = s.passkeys.length ? sessionOf(req) : null;
+    if (!who) return json(res, 401, { error: 'sign in with your passkey' });
+    const body = await readJsonBody(req);
+    if (!body) return json(res, 400, { error: 'This request can\'t be read.' });
+    const s2 = store.load();
+    const got = consentFor(s2, who, body.consent);
+    if (step === 'options') {
+      if (!got.rec) return json(res, 400, { error: got.why });
+      got.rec.assertionChallenge = grantToken();
+      got.rec.challengeAt = now();
+      return json(res, 200, { challenge: got.rec.assertionChallenge, rpId: new URL(PUB).hostname, userVerification: 'required', timeout: GRANT.assertionMs, allowCredentials: ownKeys(s2, who.person.id).map((id) => ({ type: 'public-key', id })) });
+    }
+    // the record ends here, whatever happens
+    if (got.rec) consents.delete(got.rec.id);
+    if (!got.rec) return json(res, 400, { error: got.why });
+    const rec = got.rec;
+    if (body.decision === 'deny') return json(res, 200, { redirect: backTo(rec, { error: 'access_denied', error_description: 'the person said no', state: rec.state, iss: PUB }) });
+    if (body.decision !== 'allow') return json(res, 400, { error: 'Allow or Deny.' });
+    if (!rec.assertionChallenge || now() - rec.challengeAt > GRANT.assertionMs) return json(res, 400, { error: 'Allowing needs your passkey, just now. Press Allow again.' });
+    let used;
+    try {
+      used = asserted(body.assertion, rec.assertionChallenge, (key) => ownPasskey(s2, rec.person, key));
+    } catch (e) {
+      return json(res, 400, { error: `Your passkey wasn't accepted: ${e.message}.` });
+    }
+    // the counter back, as a sign-in writes it
+    const pk = ownPasskey(s2, rec.person, used.key);
+    const iso = new Date().toISOString();
+    const next = pk.top
+      ? { ...s2, passkeys: s2.passkeys.map((x) => (x.id === used.key ? { ...x, signCount: used.data.signCount, usedAt: iso } : x)) }
+      : { ...s2, people: s2.people.map((p) => (p.id !== rec.person ? p : { ...p, methods: p.methods.map((m) => (m.id === pk.methodId ? { ...m, data: { ...m.data, signCount: used.data.signCount }, last_used: iso } : m)) })) };
+    store.save(next);
+    const code = grantToken();
+    keep(codes, grantHash(code), { ...rec, expires: now() + GRANT.codeMs, used: false, grant: null });
+    return json(res, 200, { redirect: backTo(rec, { code, state: rec.state, iss: PUB }) });
+  }
+  const backTo = (rec, params) => {
+    const u = new URL(rec.redirect);
+    for (const [k, v] of Object.entries(params)) if (v !== undefined) u.searchParams.append(k, v);
+    return u.toString();
+  };
+
   const metadata = () => ({
     issuer: PUB, authorization_endpoint: `${PUB}/auth/grant/authorize`, token_endpoint: `${PUB}/auth/grant/token`, revocation_endpoint: `${PUB}/auth/grant/revoke`,
     response_types_supported: ['code'], grant_types_supported: ['authorization_code', 'refresh_token'], code_challenge_methods_supported: ['S256'],
@@ -1445,6 +1619,9 @@ export function createHubGrant(opts, deps) {
     const rawQuery = i < 0 ? null : req.url.slice(i + 1);
     try {
       if (p === '/.well-known/oauth-authorization-server') return req.method === 'GET' ? json(res, 200, metadata()) : send(res, 405, 'text/plain', 'GET only');
+      if (p === '/auth/grant/authorize') return req.method === 'GET' ? await authorize(req, res, rawQuery) : send(res, 405, 'text/plain', 'GET only');
+      if (p === '/auth/grant/consent/options') return await consentRoute(req, res, 'options');
+      if (p === '/auth/grant/consent') return await consentRoute(req, res, 'decide');
       return send(res, 404, 'text/plain', 'not found');
     } catch (e) {
       if (!e?.unreadable) log(`hub-grant: ${e?.message ?? e}`);
