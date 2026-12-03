@@ -75,6 +75,9 @@ jobs:
       # machine of their own (or none), never the runner's
       DEVTEAM_CGROUP: /nonexistent/devteam-cgroup
       DEVTEAM_MEMINFO: /nonexistent/devteam-meminfo
+      # each file's watchdog 3 times its time in test/timings.json, 120 s to 300 s; the chain and the
+      # LONG files keep their 600: a hung file of a few seconds is stopped in 2 min, not 5 (run.mjs)
+      DEVTEAM_TEST_FIT_TIMEOUTS: '1'
       # this job's files, for both its --list and its run, so what the tests job checks is what ran
       RUN_ARGS: --group ${{ matrix.groups }}${{ matrix.shard && format(' --shard {0}', matrix.shard) || '' }}
     steps:

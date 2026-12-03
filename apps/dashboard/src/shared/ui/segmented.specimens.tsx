@@ -22,4 +22,5 @@ export const specimens: Specimen[] = [
     ),
   },
   { title: 'One button', render: (on) => <Segmented label="Hold" compact><Button type="button" data={{ 'hold-id': 'g-12', mode: 'restore' }} onClick={on('restore')}>Restore (parked)</Button></Segmented> },
+  { title: 'Text to escape', note: 'its label holds & " and \'', render: (on) => <Segmented label={'Fish & "chips", it\'s on: run, drain or park'}><Button type="button" data={{ fleet: 'run' }} pressed onClick={on('run')}>Run</Button></Segmented> },
 ];
