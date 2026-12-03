@@ -36608,7 +36608,7 @@ function recurringBindingFails(main, landed, approved) {
 function cmdRecurring() {
   const R = recurringRegistry;
   const [sub, arg] = positional;
-  const usage = 'usage: recurring list [--json] | recurring show <name> [--json] | recurring apply <qid> | recurring run --due | recurring run <name> --draft | recurring due [--json] | recurring ticket <name> --id <id> --touches <glob>… [--component <c>] | recurring start <name> | recurring done <name> --nothing "<why>" | --abandoned "<why>" | recurring reopen <name> [--reason "<words>"]';
+  const usage = 'usage: recurring list [--json] | recurring show <name> [--json] | recurring apply <qid> | recurring run --due | recurring run <name> --draft | recurring due [--json] | recurring ticket <name> --id <id> --touches <glob>… [--component <c>] | recurring start <name> | recurring done <name> --nothing "<why>" | --abandoned "<why>" | recurring propose <name> (--json \'<entry>\' | --stop) --why "<plain words>" [--evidence <id>…] [--thread <t-id> [--turn <u-id>]] | recurring reopen <name> [--reason "<words>"]';
   const P = R.path();
   // main's jobs, as read(ref) reads them: a problem (a broken file, or git failing) stops here
   const mainJobs = () => {
@@ -36619,6 +36619,7 @@ function cmdRecurring() {
     return r.jobs;
   };
   if (sub === 'reopen') return cmdRecurringReopen(arg);
+  if (sub === 'propose') return cmdRecurringPropose(arg);
   if (sub === 'list' || sub === 'show') {
     if (sub === 'show' && !arg) die('usage: recurring show <name> [--json]');
     if (!projectInRepo) {
@@ -36984,6 +36985,106 @@ function recurringReask(tid, uid, blocks) {
   if (u.created_by !== 'owner') die(`${uid} is the ${typeof u.created_by === 'string' ? u.created_by : 'unknown'}'s turn, not the owner's`);
   if (u.thread !== tid) die(`${uid} is in ${u.thread}, not ${tid}`);
   if (!(String(u.created_at ?? '') > d.at)) die(`${uid} was written before the owner declined ${when}`);
+}
+// The plain words of a job, for the owner (spec §2): how often, what failing means, which fields an edit changes.
+const RECURRING_UNIT_WORDS = Object.freeze({ h: 'hour', d: 'day', w: 'week', mo: 'month' });
+const RECURRING_DAY_WORDS = Object.freeze({ mon: 'Monday', tue: 'Tuesday', wed: 'Wednesday', thu: 'Thursday', fri: 'Friday', sat: 'Saturday', sun: 'Sunday' });
+function recurringOftenWords(e) {
+  const m = RECURRING_ENTRY_SHAPE.every.exec(String(e?.every ?? ''));
+  if (!m) return 'on its schedule';
+  const n = Number(m[1]);
+  const unit = RECURRING_UNIT_WORDS[m[2]];
+  const on = m[2] === 'w' && RECURRING_DAY_WORDS[e.on] ? ` on ${RECURRING_DAY_WORDS[e.on]}` : m[2] === 'mo' && Number.isInteger(e.on) ? ` on day ${e.on}` : '';
+  const at = typeof e.at === 'string' && m[2] !== 'h' ? ` at ${e.at} UTC` : '';
+  return `${n === 1 ? `every ${unit}` : `every ${n} ${unit}s`}${on}${at}`;
+}
+function recurringFailWords(e) {
+  const f = isObj(e?.fail) ? e.fail : { exit: 'nonzero' };
+  const rule = isObj(f.last_line) ? Object.entries(f.last_line)[0] : null;
+  const what = !rule ? 'its command exits with an error'
+    : rule[0] === 'above' ? `the last line it prints is a number above ${rule[1]}`
+      : rule[0] === 'below' ? `the last line it prints is a number below ${rule[1]}`
+        : `its last line is not "${rule[1]}"`;
+  return `${what}, or it runs out of time or can't run`;
+}
+const RECURRING_FIELD_WORDS = Object.freeze({
+  kind: 'what kind of job it is', title: 'its title', what: 'what it keeps true', every: 'how often', on: 'which day', at: 'what time',
+  run: 'the command', timeout_s: 'the time limit', fail: 'what failing means', fail_after: 'how many failing runs make a finding',
+  severity: 'how serious a failure is', by: 'who does it', prompt: 'the instructions', component: 'the chore ticket\'s component',
+  touches: 'what the chore ticket may change', done_when: 'when the chore ticket is done', grace_days: 'how long it may wait once due',
+});
+const recurringAnd = (xs) => (xs.length <= 1 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}`);
+// The question and context recurring propose asks (spec §2), from the entry (null: a stop), main's entry
+// for the name (an edit or a stop), and the --why. The run command and a fail text are the entry's
+// own words; every other word is the kit's or the why.
+function recurringProposeWords(entry, onMainEntry, why) {
+  const verb = (e) => (e?.kind === 'chore' ? 'does' : 'checks');
+  if (entry === null) {
+    const e = onMainEntry;
+    return {
+      question: `Should I stop the job that ${verb(e)} this ${recurringOftenWords(e)}: ${e.title}?`,
+      context: `Yes would stop the job that ${verb(e)} "${e.title}"; it would no longer run. Why: ${why}`,
+    };
+  }
+  const often = recurringOftenWords(entry);
+  const body = entry.kind === 'chore'
+    ? (() => {
+      const grace = entry.grace_days ?? RECURRING_ENTRY_SHAPE.fields.grace_days.default[entry.by] ?? 1;
+      return `${entry.by === 'worker' ? 'A worker does it as a chore ticket' : 'I do it'} ${often}: ${entry.what}. If it isn't started within ${grace} ${grace === 1 ? 'day' : 'days'} of being due, I get a finding. Why: ${why}`;
+    })()
+    : (() => {
+      const after = (entry.fail_after ?? 1) > 1 ? `after ${entry.fail_after} failing runs in a row, ` : '';
+      return `It runs "${entry.run}" in a fresh copy of main ${often}, and stops it after ${entry.timeout_s ?? RECURRING_ENTRY_SHAPE.fields.timeout_s.default} seconds. It fails when ${recurringFailWords(entry)}; ${after}I get a finding and open a ticket to fix it. It only looks; it never changes production. Why: ${why}`;
+    })();
+  if (onMainEntry) {
+    const fields = Object.keys(RECURRING_FIELD_WORDS).filter((k) => canonical(onMainEntry[k]) !== canonical(entry[k]));
+    return {
+      question: `Should I change the job that ${verb(onMainEntry)} "${onMainEntry.title}"?`,
+      context: `It would change ${recurringAnd(fields.map((k) => RECURRING_FIELD_WORDS[k]))}. ${body}`,
+    };
+  }
+  return { question: `Should I add a job that ${entry.kind === 'chore' ? 'does' : 'checks'} this ${often}: ${entry.title}?`, context: body };
+}
+// recurring propose <name> (--json '<entry>' | --stop) --why "<plain words>" [--evidence <id>…]
+// [--thread <t-id> [--turn <u-id>]] [--stake n] [--urgency n]: one recurring-edit question in plain
+// words the kit writes from the entry, asked through ask's own askLine, or with --thread through
+// thread ask's code, so every rule of the class holds as it does there (spec §2).
+function cmdRecurringPropose(name) {
+  supervisorOnly('recurring propose');
+  const S = RECURRING_ENTRY_SHAPE;
+  const usage = 'usage: recurring propose <name> (--json \'<entry>\' | --stop) --why "<plain words>" [--evidence <id>…] [--thread <t-id> [--turn <u-id>]] [--stake n] [--urgency n]';
+  if (!name || !S.name.test(name) || name.length < S.name_length[0] || name.length > S.name_length[1]) die(usage);
+  const hasJson = flags.json !== undefined;
+  const stop = flags.stop !== undefined;
+  if (hasJson === stop || (stop && flags.stop !== true) || (hasJson && typeof flags.json !== 'string')) die(usage);
+  const why = typeof flags.why === 'string' ? flags.why.trim() : '';
+  if (!why || why.length > 300 || /[\r\n]/.test(why) || /(^|\s)--[a-z]/i.test(why) || /\b[a-z]-\d{8}-\d{9}\b/.test(why)) die('--why is plain words for the owner: one line of 1 to 300 characters, with no --flags and no log ids (name records with --evidence)');
+  if (flags.turn !== undefined && flags.thread === undefined) die('--turn goes with --thread <t-id>: the owner\'s turn is cited in their thread');
+  let entry = null;
+  if (hasJson) {
+    try { entry = JSON.parse(flags.json); } catch { die('--json is one job entry, a JSON object'); }
+    if (!isObj(entry)) die('--json is one job entry, a JSON object');
+    const dup = (jsonDuplicateKeys(flags.json) ?? [])[0];
+    if (dup) die(`--json: ${JSON.stringify(String(dup.at(-1)))} appears twice in one object (${dup.join('.')}): JSON keeps only the last`);
+  }
+  const mainRead = recurringRegistry.read(mainRef());
+  if (mainRead.failed) die(`recurring.json: couldn't read main's jobs (${mainRead.problem}); try again`);
+  const onMain = isObj(mainRead.jobs) ? mainRead.jobs : {};
+  if (entry === null && !Object.hasOwn(onMain, name)) die(`recurring.${name}: main has no such job; there is nothing to stop`);
+  // the entry is askLine's to judge (its problems are named there); words need its fields to read
+  const probs = entry === null ? [] : recurringEntryProblems(name, entry);
+  if (probs.length) die(`--json for recurring.${name}:\n  - ${probs.join('\n  - ')}`);
+  const words = recurringProposeWords(entry, Object.hasOwn(onMain, name) ? onMain[name] : null, why);
+  // the parsed flags, in place, as ask and thread ask read them
+  for (const k of ['json', 'stop', 'why']) delete flags[k];
+  Object.assign(flags, { class: 'recurring-edit', kind: 'owner-decision', recommendation: 'Yes', question: words.question, context: words.context, change: JSON.stringify({ recurring: { [name]: entry } }) });
+  if (flags.thread !== undefined) {
+    const tid = flagStr('thread');
+    delete flags.thread;
+    positional.splice(0, positional.length, 'ask', tid);
+    return cmdThread();
+  }
+  out(askLine().id);
 }
 // recurringPropose end
 
