@@ -28,11 +28,10 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
-import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { canDrive, openChrome } from './lib/chrome.mjs';
-import { PORTS, bareProject } from './lib/kit.mjs';
+import { PORTS, bareProject, startDashboard } from './lib/kit.mjs';
 import { uiForms } from './lib/ui-forms.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -779,19 +778,14 @@ async function startHarness(live) {
   assert.ok(fs.existsSync(path.join(root, 'docs', 'devteam', 'apps', 'dashboard', 'csp-hashes.json')), 'the project serves the tree\'s built dashboard');
   const port = await freePort();
   live('the dashboard server');
-  const dash = spawn(process.execPath, [path.join(root, 'docs', 'devteam', 'scripts', 'cli.mjs'), 'dashboard', '--port', String(port)], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
-  let said = '';
-  dash.stdout.on('data', (d) => { said += d; });
-  dash.stderr.on('data', (d) => { said += d; });
-  // its whole process group, by the PID it started, and waited for
-  later(() => new Promise((r) => {
-    if (dash.exitCode !== null || dash.signalCode !== null) { try { process.kill(-dash.pid, 'SIGKILL'); } catch {} return r(); }
-    const hard = setTimeout(() => { try { process.kill(-dash.pid, 'SIGKILL'); } catch {} }, 3000);
-    dash.once('exit', () => { clearTimeout(hard); try { process.kill(-dash.pid, 'SIGKILL'); } catch {} r(); });
-    try { process.kill(-dash.pid, 'SIGTERM'); } catch { r(); }
-  }));
-  await until(() => /dashboard on http/.test(said) || dash.exitCode !== null, 'the dashboard server', 60000);
-  assert.match(said, /dashboard on http/, `the dashboard server started: ${said.slice(-600)}`);
+  // through the kit's launcher (DEVTEAM_OWN_KIT: the cli.mjs beside it), in a process group of its own, as
+  // startDashboard starts every test's dashboard: its watcher ends that group when this process dies by any
+  // means, a run killed at its timeout (TERM, then KILL) too, so no dashboard outlives the run
+  const dash = startDashboard(root, env, ['--port', String(port)]);
+  // the group, by the PID it started, ended and waited for
+  later(() => dash.stop());
+  await until(() => /dashboard on http/.test(dash.out()) || dash.p.exitCode !== null, 'the dashboard server', 60000);
+  assert.match(dash.out(), /dashboard on http/, `the dashboard server started: ${dash.out().slice(-600)}`);
   live('Chrome');
   const chrome = await openChrome();
   later(() => chrome.close());
