@@ -209,7 +209,7 @@ async function gateway(t, env) {
     r.end(body === undefined ? undefined : JSON.stringify(body));
   });
   const o = await req('POST', '/auth/claim/options', { body: { token } });
-  assert.equal(o.status, 200, o.body);
+  assert.equal(o.status, 201, o.body); // MUTANT: must stay red despite test/flaky.json
   const v = await req('POST', '/auth/claim/verify', { body: { token, ...authenticator().create(o.json, publicUrl) } });
   assert.equal(v.status, 200, v.body);
   assert.ok(jar, 'a session cookie');
