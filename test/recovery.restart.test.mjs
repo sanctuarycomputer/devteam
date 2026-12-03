@@ -193,8 +193,11 @@ test('the restart keeps the permissions the running supervisor had: no flag it w
     const pane = supervisorPane(flagged, MENU, { prefix: 'DEVTEAM_ROLE=supervisor ', shell: true, args: SKIP });
     await until(() => pane.shows().includes('Esc to cancel'), 'the menu');
     flagged.tick(withCswap(flagged));
-    assert.ok(findings(flagged).find((x) => x.kind === 'supervisor-at-limit').suggestion.includes(`claude --resume ${SID}${SKIP}`), 'printed only: no Stop hook file is written, and none was yet');
-    assert.match(flagged.run(['fleet', 'status', '--no-fetch'], { DEVTEAM_ROLE: '' }).stdout, new RegExp(`recovery .*claude --resume ${SID}${SKIP}`));
+    // printed only: no Stop hook file is written, and none was yet, so the line writes it before it starts
+    const guarded = `supervisor-policy && DEVTEAM_ROLE=supervisor claude --settings '${path.join(fs.realpathSync(flagged.root), 'docs/devteam/run/agent/supervisor-claude.json')}' --resume ${SID}${SKIP}`;
+    assert.ok(findings(flagged).find((x) => x.kind === 'supervisor-at-limit').suggestion.includes(guarded), 'the guarded line, with the flag it ran with');
+    assert.ok(!fs.existsSync(path.join(flagged.root, 'docs/devteam/run/agent/supervisor-claude.json')), 'printed only: nothing written');
+    assert.ok(flagged.run(['fleet', 'status', '--no-fetch'], { DEVTEAM_ROLE: '' }).stdout.includes(guarded));
     assert.match(flagged.tick(withCswap(flagged)), /restarted the supervisor/);
     await until(() => flagged.claudeCalls().length === 1, 'the stand-in claude ran');
     assert.ok(hooked(flagged.claudeCalls()[0]).startsWith(`supervisor|--resume ${SID}${SKIP} `), flagged.claudeCalls()[0]);
