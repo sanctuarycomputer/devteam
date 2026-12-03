@@ -407,8 +407,9 @@ const waitFor = async (f, ms) => { for (let i = 0; i < ms / 100; i++) { if (fs.e
 function runRunner(args, { env, cwd = root, deadline = 60000, umask, script = runMjs } = {}) {
   const argv = umask ? ['sh', ['-c', `umask ${umask}; exec "$0" "$@"`, process.execPath, script, ...args]] : [process.execPath, [script, ...args]];
   // the caller's DEVTEAM_TEST_CONCURRENCY would change what the runner prints, and its CI (GitHub's
-  // CI=true) or DEVTEAM_TEST_CHROME_CONCURRENCY the chrome group's cap; a test sets its own
-  const child = spawn(argv[0], argv[1], { cwd, env: nodeEnv({ DEVTEAM_TEST_CONCURRENCY: undefined, DEVTEAM_TEST_CHROME_CONCURRENCY: undefined, CI: undefined, ...env }), detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  // CI=true) or DEVTEAM_TEST_CHROME_CONCURRENCY the chrome group's cap, and its DEVTEAM_TEST_PROC_STAT
+  // the cpu busy line; a test sets its own
+  const child = spawn(argv[0], argv[1], { cwd, env: nodeEnv({ DEVTEAM_TEST_CONCURRENCY: undefined, DEVTEAM_TEST_CHROME_CONCURRENCY: undefined, DEVTEAM_TEST_PROC_STAT: undefined, CI: undefined, ...env }), detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
   const out = [], err = [];
   child.stdout.on('data', (b) => out.push(b));
   child.stderr.on('data', (b) => err.push(b));
@@ -996,13 +997,14 @@ test('pruneCompileCache trims the shared compile cache, oldest first, once it pa
 });
 
 // kit-1200: "cpu busy: <n>%", the machine's busy share of CPU time over the run, from /proc/stat
-const STAT = (user, nice, system, idle, iowait, irq = 0, softirq = 0, steal = 0) => `cpu  ${user} ${nice} ${system} ${idle} ${iowait} ${irq} ${softirq} ${steal} 0 0\ncpu0 1 2 3 4 5 6 7 8 0 0\nintr 1 2 3\n`;
+const STAT = (user, nice, system, idle, iowait, irq = 0, softirq = 0, steal = 0, guest = 0, guestNice = 0) => `cpu  ${user} ${nice} ${system} ${idle} ${iowait} ${irq} ${softirq} ${steal} ${guest} ${guestNice}\ncpu0 1 2 3 4 5 6 7 8 0 0\nintr 1 2 3\n`;
 test('cpuSample reads /proc/stat\'s first cpu line; null off Linux, or unreadable, or unparsed', (t) => {
   const d = fresh('stat');
   t.after(() => fs.rmSync(d, { recursive: true, force: true }));
   const f = path.join(d, 'stat');
-  fs.writeFileSync(f, STAT(100, 10, 50, 700, 40, 5, 5, 0));
-  assert.deepEqual(R.cpuSample(f, 'linux'), { total: 910, idle: 740 });
+  // steal counts; guest and guest_nice are inside user and nice already: 100+10+50+700+40+5+5+7, not 941 or 910
+  fs.writeFileSync(f, STAT(100, 10, 50, 700, 40, 5, 5, 7, 11, 13));
+  assert.deepEqual(R.cpuSample(f, 'linux'), { total: 917, idle: 740 });
   assert.equal(R.cpuSample(f, 'darwin'), null, 'off Linux: no sample');
   assert.equal(R.cpuSample(path.join(d, 'none'), 'linux'), null, 'unreadable: no sample');
   fs.writeFileSync(f, 'cpu0 1 2 3 4 5\n');

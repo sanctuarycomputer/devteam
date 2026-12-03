@@ -44,7 +44,7 @@
 //
 // On Linux the summary's last line is "cpu busy: <n>%": the share of the machine's CPU time, between
 // the run's start and its end, that was neither idle nor waiting on I/O, from /proc/stat (or the file
-// DEVTEAM_TEST_PROC_STAT names). CI's test.yml chose its --concurrency by it (kit-1200). Off Linux,
+// DEVTEAM_TEST_PROC_STAT names), for choosing CI's --concurrency (kit-1200). Off Linux,
 // or with the file unreadable, there is no such line.
 //
 // test/timings.json: { "run", "source", "files": { "<file>": <seconds> }, "majors": { "18": { … },
