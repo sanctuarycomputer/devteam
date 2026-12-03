@@ -2,8 +2,10 @@
 // markup (hub.html 484-505) is rendered once into the export and never redrawn; client.tsx boots the glue.
 // Below it, typed, is every function another view of the page calls from it (APPS.md, The view stubs).
 import '@shared/layout/layout.css';
+import '@shared/ui/menu-pop.css';
 import './hub-shell.css';
 import * as S from '@shared/shell/shell';
+import Button from '@shared/ui/button';
 import HubShellClient from './client';
 import * as Panes from './panes';
 import * as Fleet from './fleet';
@@ -44,13 +46,11 @@ export default function HubShell() {
         <div id="tl-card" className="tl-card" role="dialog" aria-label="A thread with the operator" hidden></div>
         <div id="tl-dock" className="tl-dock">
           <div id="tl-panel" className="tl-panel" hidden>
-            {/* ui-candidate: button */}
-            <div className="tl-dock-head"><b>Threads</b><span className="grow"></span><button type="button" className="btn ghost" id="tl-pinbtn" aria-pressed="false" title="Point at something on the Overview to start a thread about it: for a phone, or for a long look around">Pin</button><button type="button" className="btn ghost" id="tl-new">New thread</button></div>
+            <div className="tl-dock-head"><b>Threads</b><span className="grow"></span><Button type="button" className="btn ghost" id="tl-pinbtn" pressed={false} title="Point at something on the Overview to start a thread about it: for a phone, or for a long look around">Pin</Button><Button type="button" className="btn ghost" id="tl-new">New thread</Button></div>
             <div id="tl-op" className="tl-op" hidden></div>
             <div id="tl-list"></div>
           </div>
-          {/* ui-candidate: button */}
-          <button type="button" id="tl-pill" className="btn ghost tl-pill" aria-expanded="false"></button>
+          <Button type="button" id="tl-pill" className="btn ghost tl-pill" expanded={false} />
         </div>
       </div>
       {/* the hub's other views, mounted once and kept out of the layout until each is ported (kit-1008 A16) */}

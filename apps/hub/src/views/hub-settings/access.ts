@@ -5,7 +5,11 @@
 import { addedByLink, confirmDone, confirmText, newestNotice, OA_INTRO, OA_NAME_WORDS, INVITE_NAME_WORDS, oaDMon, oaFirst, oaInitials, oaPending, oaTypeName, oaWord, passkeyErrorText, peopleOf, RELOAD_CODES, removeRefusal } from '../../lib/hub-settings-words';
 import { createOptions, finishBody, postInit } from '../../lib/hub-settings-passkey';
 import { hubShellState as hs } from '../hub-shell/state';
-import { agoText, el, plural } from '../hub-overview';
+import { escHtml } from '@shared/shell/shell';
+import { badgeHtml } from '@shared/ui/badge';
+import { buttonHtml } from '@shared/ui/button';
+import { menuPopHtml } from '@shared/ui/menu-pop';
+import { agoText, el, htmlEl, plural } from '../hub-overview';
 import { paintSettings } from './settings';
 import { hubSettingsState } from './state';
 
@@ -33,8 +37,7 @@ export function oaToast(text: string): void {
   clearTimeout(oaToastT);
   oaToastT = setTimeout(() => oaToastEl.classList.remove('on'), 2400);
 }
-// ui-candidate: button
-const oaButton = (words: string, cls: string, k: string, onclick: Loose) => { const b: Loose = el('button', cls, words); b.type = 'button'; if (k) b.dataset.k = `settings:${k}`; b.onclick = onclick; return b; };
+const oaButton = (words: string, cls: string, k: string, onclick: Loose) => { const b: Loose = htmlEl(buttonHtml({ type: 'button', className: cls, data: k ? { k: `settings:${k}` } : undefined, html: escHtml(words) })); b.onclick = onclick; return b; };
 // A redraw of a section's body: whatever had the keyboard in it keeps it, found again by its data-k.
 function oaReplace(body: Loose, parts: Loose[]) {
   const at = body.contains(document.activeElement) ? (document.activeElement as Loose).dataset.k : null;
@@ -213,12 +216,11 @@ async function oaAddPasskey() {
 // and the one-time link card. The open box, card and link are nodes kept in OA (`openNode`,
 // `panelNode`) so a redraw re-inserts them, typed text and all; the link lives only in its card.
 const oaPeoplePath = (action: string) => hs.box.people.replace(/\/list$/, `/${action}`);
-// ui-candidate: badge
 function oaBadge(x: Loose) {
-  if (x.role === 'owner') return el('span', 'badge green', 'Owner');
-  if (x.role === 'admin') return el('span', 'badge blue', 'Admin');
-  if (oaPending(x)) return el('span', 'badge', 'invited');
-  return x.level === 'view' ? el('span', 'badge amber', 'View only') : el('span', 'badge', 'Full');
+  if (x.role === 'owner') return htmlEl(badgeHtml({ className: 'green', html: 'Owner' }));
+  if (x.role === 'admin') return htmlEl(badgeHtml({ className: 'blue', html: 'Admin' }));
+  if (oaPending(x)) return htmlEl(badgeHtml({ html: 'invited' }));
+  return x.level === 'view' ? htmlEl(badgeHtml({ className: 'amber', html: 'View only' })) : htmlEl(badgeHtml({ html: 'Full' }));
 }
 function oaMeta(x: Loose) {
   const level = x.level === 'view' ? 'View only' : 'Full';
@@ -241,18 +243,13 @@ export function oaCloseMenu(back = false) {
   OA.menu = null;
   if (back) SEC.people?.querySelector(`[data-k="settings:menu:${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
 }
-// ui-candidate: card-menu
 function oaOpenMenu(btn: Loose, x: Loose) {
   const again = OA.menu?.dataset.person === x.id;
   oaCloseMenu();
   if (again) return;
-  const m = el('div', 'menu-pop oa-menu');
-  m.dataset.person = x.id;
-  m.setAttribute('role', 'menu');
+  const m = htmlEl(menuPopHtml({ className: 'oa-menu', role: 'menu', data: { person: x.id } }));
   for (const a of x.actions.filter((a: string) => oaWord(x, a))) {
-    const b: Loose = el('button', a === 'remove' || a === 'revoke' ? 'red' : '', oaWord(x, a));
-    b.type = 'button';
-    b.setAttribute('role', 'menuitem');
+    const b: Loose = htmlEl(buttonHtml({ type: 'button', className: a === 'remove' || a === 'revoke' ? 'red' : '', role: 'menuitem', html: escHtml(oaWord(x, a)) }));
     b.onclick = () => { oaCloseMenu(); OA.open = { id: x.id, kind: a }; OA.openNode = null; OA.panel = null; OA.panelNode = null; oaDrawPeople(); SEC.people.querySelector('#oa-rename input, #oa-confirm button')?.focus({ preventScroll: true }); };
     m.append(b);
   }
