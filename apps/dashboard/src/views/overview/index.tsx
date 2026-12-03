@@ -11,14 +11,14 @@ import './wire';
 import * as Hello from '../../lib/overview-hello';
 import * as Render from './render';
 import OverviewClient from './client';
+import DownBanner from '../../shared/ui/down-banner';
 
 export default function View() {
   return (
     <>
       <section id="overview" data-page="overview">
         <div id="ov-head" className="ov-head"></div>
-        {/* ui-candidate: banner (shared/ui's Banner renders class="banner …", this one is class="down-banner") */}
-        <div id="down-banner" className="down-banner" role="alert" hidden></div>
+        <DownBanner id="down-banner" hidden />
         <div id="ov-secs"></div>
       </section>
       <OverviewClient />

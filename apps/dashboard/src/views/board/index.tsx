@@ -13,6 +13,9 @@ import * as Progress from './progress';
 import * as Columns from '../../lib/board-columns';
 import * as Filter from '../../lib/board-filter';
 import BoardClient from './client';
+import Card from '../../shared/ui/card';
+import CardHead from '../../shared/ui/card-head';
+import Legend from '../../shared/ui/legend';
 
 export default function View() {
   return (
@@ -20,27 +23,19 @@ export default function View() {
       <section id="progress" data-page="progress">
         <div className="g12">
           <div className="c8 pg-col">
-            {/* ui-candidate: card */}
-            <div className="card chart" id="burnup-card">
-              {/* ui-candidate: card-head */}
-              <div className="card-head"><i className="icon-chart-line" aria-hidden="true"></i><span className="grow">Burn-up</span><span className="end" id="forecast"></span></div>
-              {/* ui-candidate: legend */}
-              <div className="legend" id="legend"><span><i className="done"></i>done</span><span><i className="scope"></i>scope</span><span><i className="fc"></i>forecast</span><span className="dim">points: S = 1, M = 2</span></div>
+            <Card className="chart" id="burnup-card">
+              <CardHead icon="chart-line" extra="Burn-up" end={<span className="end" id="forecast"></span>} />
+              <Legend id="legend"><span><i className="done"></i>done</span><span><i className="scope"></i>scope</span><span><i className="fc"></i>forecast</span><span className="dim">points: S = 1, M = 2</span></Legend>
               <div id="burnup"></div>
               <div className="tip" id="tip"></div>
-            </div>
-            {/* ui-candidate: card */}
-            <div className="card"><div className="card-head"><i className="icon-book-open" aria-hidden="true"></i><span className="grow">Stories</span></div><div id="w-stories"></div></div>
+            </Card>
+            <Card><CardHead icon="book-open" extra="Stories" /><div id="w-stories"></div></Card>
           </div>
           <div className="c4 pg-col">
-            {/* ui-candidate: card */}
-            <div className="card"><div className="card-head"><i className="icon-layers" aria-hidden="true"></i><span className="grow">Features</span></div><div id="w-features"></div><div className="nogoal" id="w-nogoal"></div></div>
-            {/* ui-candidate: card */}
-            <div className="card"><div className="card-head"><i className="icon-tag" aria-hidden="true"></i><span className="grow">Releases</span></div><div id="w-releases"></div></div>
-            {/* ui-candidate: card */}
-            <div className="card"><div className="card-head"><i className="icon-waves" aria-hidden="true"></i><span className="grow">Waves</span></div><div id="w-waves"></div></div>
-            {/* ui-candidate: card */}
-            <div className="card"><div className="card-head"><i className="icon-chart-column" aria-hidden="true"></i><span className="grow">Points per week</span></div><div className="throughput" id="w-throughput"></div><div className="dim small" id="w-throughput-note" style={{ marginTop: '4px' }}></div></div>
+            <Card><CardHead icon="layers" extra="Features" /><div id="w-features"></div><div className="nogoal" id="w-nogoal"></div></Card>
+            <Card><CardHead icon="tag" extra="Releases" /><div id="w-releases"></div></Card>
+            <Card><CardHead icon="waves" extra="Waves" /><div id="w-waves"></div></Card>
+            <Card><CardHead icon="chart-column" extra="Points per week" /><div className="throughput" id="w-throughput"></div><div className="dim small" id="w-throughput-note" style={{ marginTop: '4px' }}></div></Card>
           </div>
         </div>
       </section>
