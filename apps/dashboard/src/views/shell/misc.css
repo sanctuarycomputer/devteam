@@ -1,0 +1,92 @@
+/* kit-1075: index.html's css-misc region, moved as is from shell.css; regions.css loads it where index.html has it. */
+/* css-misc start */
+  /* a key's tooltip on keyboard focus (the mouse has its title); Escape blurs it */
+  .props dt[title] { position: relative; }
+  /* the fleet line's what-is-left, on focus or a tap (the mouse has its title): one box on the page's top layer, placed by fleetLeftPlace, so no strip clips it and nothing moves */
+  .fleet-state .fleet-left { cursor: help; text-decoration: underline dotted; }
+  #fleet-left-pop { position: fixed; z-index: 1000; box-sizing: border-box; width: min(280px, calc(100vw - 16px)); max-height: calc(100vh - 16px); overflow-y: auto; padding: 7px 9px; border-radius: 6px; background: var(--raised); color: var(--fg); border: 1px solid var(--line); box-shadow: var(--shadow); font: 400 12px/1.45 var(--sans); }
+  #fleet-left-pop[hidden] { display: none; }
+  .props dt[title]:focus-visible::after { content: attr(title); position: absolute; left: 0; top: calc(100% + 4px); z-index: 5; width: 280px; padding: 7px 9px; border-radius: 6px; background: var(--raised); color: var(--fg); border: 1px solid var(--line); box-shadow: var(--shadow); font: 400 12px/1.45 var(--sans); white-space: normal; }
+  .drawer-body .psect { margin: 0 0 12px; }
+  .drawer-body .psect-body > :first-child { margin-top: 0; }
+  .drawer-body .psect-body > :last-child { margin-bottom: 0; }
+  .drawer h3 { margin: 18px 0 6px; }
+  .mini-chart svg { width: 100%; height: auto; display: block; }
+  .learning { margin-bottom: 14px; }
+  .learn-cols { display: grid; gap: 12px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  @media (max-width: 860px) { .learn-cols { grid-template-columns: minmax(0, 1fr); } }
+  .learn-chart h4 { font-size: 12px; font-weight: 500; margin: 0 0 4px; color: var(--fg-2); }
+  .learn-chart .card { margin-bottom: 2px; padding: 8px 10px; }
+  .learn-chart p { margin: 0 0 10px; }
+  .diagram-wrap { overflow-x: auto; margin: 4px 0 8px; }
+  .diagram-wrap figure { margin: 0; }
+  .md.tldr { font-size: 13px; }
+  .md.tldr ul { margin: 2px 0; }
+  .phase-strip { display: flex; height: 12px; border-radius: 6px; overflow: hidden; background: var(--well); }
+  .phase-strip .ph { display: block; height: 100%; }
+  .ph-think { background: var(--blue); } .ph-make { background: var(--green); } .ph-wait { background: var(--amber); } .ph-stop { background: var(--red); } .ph-other { background: var(--muted); }
+  .phase-legend { margin-top: 6px; } .phase-legend i { border-top: 0; height: 8px; width: 8px; border-radius: 2px; }
+  .gates-table { border-collapse: collapse; font-size: 12px; } .gates-table th, .gates-table td { padding: 3px 10px 3px 0; text-align: left; white-space: nowrap; }
+  .gate-dot.ok { color: var(--green-fg); } .gate-dot.fail { color: var(--red-fg); } .gate-dot.flaky { color: var(--amber-fg); }
+  .nums { border-collapse: collapse; font-size: 12.5px; } .nums th, .nums td { padding: 3px 14px 3px 0; text-align: left; vertical-align: top; }
+  .status-trail { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .handoff pre { white-space: pre-wrap; margin: 0; font-size: 12px; }
+  .tcard.inert { cursor: default; }
+  .down-banner { margin: 0 0 12px; padding: 10px 14px; border-radius: 8px; background: color-mix(in srgb, var(--red) 14%, var(--surface)); border: 1px solid color-mix(in srgb, var(--red) 45%, var(--line)); color: var(--red-fg); font-weight: 500; }
+  .down-banner a { color: inherit; }
+  .mon-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); gap: 12px; }
+  .mon-card h4 { margin: 0; display: flex; align-items: center; gap: 8px; }
+  .mon-card .mon-url { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; margin: 2px 0 8px; }
+  .mon-stats { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12px; margin-bottom: 6px; }
+  .mon-stats b { font-weight: 600; }
+  .fp-row { display: flex; align-items: center; gap: 12px; justify-content: space-between; }
+  .fp-row > div { min-width: 0; overflow-wrap: anywhere; }
+  .spark { flex: none; fill: var(--series-1); }
+  .board.inc { grid-template-columns: repeat(7, minmax(132px, 1fr)); }
+  dl.kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 4px 0 8px; }
+  dl.kv dt { color: var(--muted); }
+  pre.untrusted { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow: auto; border-left: 3px solid var(--amber); padding: 6px 10px; font-size: 12px; }
+  .drawer dl:not(.props) dd { margin: 0; }
+  .drawer ul { margin: 4px 0; padding-left: 18px; }
+  .tl { list-style: none; padding: 0; margin: 8px 0; border-left: 1px solid var(--line-2); }
+  .tl li { position: relative; padding: 4px 0 10px 16px; font-size: 12.5px; max-width: var(--measure); }
+  .tl li::before { content: ""; position: absolute; left: -4px; top: 9px; width: 7px; height: 7px; border-radius: 50%; background: var(--line-2); }
+  .tl li.q::before { background: var(--amber); } .tl li.act::before { background: var(--blue); } .tl li.msg::before { background: var(--green); } .tl li.gate.fail::before { background: var(--red); }
+  .tl time { color: var(--muted); font-size: 11.5px; margin-right: 6px; }
+  .viewer pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12.5px/1.6 var(--mono); max-width: var(--measure); }
+  .viewbar { display: flex; align-items: center; gap: 10px; margin: 0 0 12px; font-size: 12px; color: var(--muted); }
+  .viewbar .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .seg2 { display: inline-flex; border: 1px solid var(--line-2); border-radius: 7px; overflow: hidden; }
+  .seg2 button { margin: 0; height: 24px; border: 0; border-radius: 0; background: var(--surface); color: var(--fg-2); font-weight: 500; padding: 0 10px; }
+  .seg2 button[aria-pressed="true"] { background: var(--well); color: var(--fg); }
+  .holdbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 8px 0 2px; }
+  .holdbar .seg2 button[data-mode="drain"][aria-pressed="true"] { background: color-mix(in srgb, var(--amber, #c98a00) 18%, var(--surface)); }
+  .holdbar .seg2 button[data-mode="park"][aria-pressed="true"], .holdbar .seg2 button[data-mode="let-go"][aria-pressed="true"] { background: color-mix(in srgb, var(--red) 14%, var(--surface)); }
+  .holdbar .seg2 button.confirm { color: var(--red); }
+  .holdbar button[data-met-id].confirm { color: var(--green-fg); }
+  /* --measure is in ch, so it would grow with .md's larger type: --body-measure is it resolved once, at
+     the body's 13px (a registered length inherits as px), so rendered markdown keeps the body's measure.
+     Where @property is unsupported, --body-measure inherits unresolved and .md takes the older width (its
+     own ch, about 26px wider): harmless */
+  @property --body-measure { syntax: '<length>'; inherits: true; initial-value: 0px; }
+  body { --body-measure: var(--measure); }
+  .md { max-width: var(--body-measure); font-size: 13.5px; line-height: 1.65; }
+  .md h1 { font-size: 19px; margin: 6px 0 12px; } .md h2 { font-size: 16px; margin: 22px 0 8px; display: block; } .md h3 { font-size: 14px; margin: 18px 0 6px; color: var(--fg); }
+  .md p, .md ul, .md ol { margin: 8px 0; } .md li { margin: 3px 0; }
+  .md code { background: var(--well); padding: 1px 4px; border-radius: 4px; }
+  .md pre { background: var(--well); padding: 10px 12px; border-radius: 8px; overflow-x: auto; }
+  .md pre code { background: none; padding: 0; }
+  .md table { font-size: 12.5px; margin: 10px 0; display: block; overflow-x: auto; }
+  .md blockquote { margin: 8px 0; padding: 2px 12px; border-left: 2px solid var(--line-2); color: var(--fg-2); }
+  .md a { color: var(--blue-fg); text-decoration: underline; }
+  .secrets { display: grid; gap: 10px; margin: 10px 0; }
+  .secret { display: grid; gap: 4px; }
+  .secret textarea.masked { font: 13px var(--mono); -webkit-text-security: disc; text-security: disc; min-height: 0; resize: vertical; }
+  .sink-cmd pre { background: var(--well); padding: 6px 8px; border-radius: 6px; font: 12px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; margin: 4px 0 0; }
+  .md figure.diagram { margin: 12px 0; padding: 12px; background: var(--well); border-radius: 8px; overflow-x: auto; }
+  .md figure.diagram svg { max-width: 100%; height: auto; display: block; margin: 0 auto; }
+  div.viewer iframe { width: 100%; height: 70vh; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+  .viewer img { max-width: 100%; border: 1px solid var(--line); border-radius: 8px; }
+  @media (max-width: 900px) { .drawer dl:not(.props) { grid-template-columns: 1fr; } }
+
+/* css-misc end */
