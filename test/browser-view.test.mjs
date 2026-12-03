@@ -14,7 +14,7 @@ import { until } from './lib/kit.mjs';
 import { PAGE, sleep, site, a, dash, browser, ok, alive, tmuxOf, devWindows, readRec, get, frameOf, ws, isFrame, BUTTON, within, view, s1, standIn, running, dashboard, viewer, onRecord, viewFile } from './lib/browser-view-fixture.mjs';
 
 // CI's Node 22 and 24 jobs have Chrome: there the file must run, never skip.
-const mustRun = !!process.env.CI && Number(process.versions.node.split('.')[0]) >= 22 && process.env.DEVTEAM_TEST_CHROME !== 'off';
+const mustRun = !!process.env.CI && Number(process.versions.node.split('.')[0]) >= 22;
 const skip = canDrive ? false : 'needs Chrome and Node 22+';
 const opts = { skip, timeout: 120000 };
 if (mustRun && !canDrive) test('Chrome is needed on CI\'s Node 22+', () => assert.fail('Chrome is needed on CI\'s Node 22+: this file must run there, not skip'));

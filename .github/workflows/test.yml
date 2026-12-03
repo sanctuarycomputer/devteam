@@ -20,12 +20,8 @@ jobs:
     # named with the last test that finished, so no node flag caps a file or a test here.
     # Groups (run.mjs reads them from the files): chain is kit.test.mjs; alone runs before anything
     # else in its job; chrome is every file that imports lib/chrome.mjs; rest is the others. Shards
-    # are dealt by the weights in test/timings.json. The tests that drive Chrome themselves run on one
-    # Node, 24, in its chrome jobs: on 18, 20 and 22 the chrome files join the rest shards with
-    # DEVTEAM_TEST_CHROME=off (test/lib/chrome.mjs), so their other tests (the CLI, the servers, the
-    # kit's own screenshots) still run on every major, and those three majors run the same files the
-    # same way: a flake that leads on 18 or 20 against 22 is the Node, not the load. (Node 18 and 20
-    # have no WebSocket, so they never drove Chrome; 22's chrome jobs repeated 24's.)
+    # are dealt by the weights in test/timings.json. Before Node 22 the Chrome-driven tests skip
+    # themselves (no WebSocket), so there the chrome files join the rest shards.
     # Every job comes from this include list (no cross product), so none is ever excluded or
     # skipped: scripts that gate on "every job green" count a skipped one as not green.
     strategy:
@@ -49,13 +45,17 @@ jobs:
           - { node: 20, part: rest 6/7, key: rest-6, groups: 'rest,chrome', shard: 6/7, gitleaks: true }
           - { node: 20, part: rest 7/7, key: rest-7, groups: 'rest,chrome', shard: 7/7, gitleaks: true }
           - { node: 22, part: chain, key: chain, groups: chain, shard: '' }
-          - { node: 22, part: rest 1/7, key: rest-1, groups: 'rest,chrome', shard: 1/7, alone: true, gitleaks: true }
-          - { node: 22, part: rest 2/7, key: rest-2, groups: 'rest,chrome', shard: 2/7, gitleaks: true }
-          - { node: 22, part: rest 3/7, key: rest-3, groups: 'rest,chrome', shard: 3/7, gitleaks: true }
-          - { node: 22, part: rest 4/7, key: rest-4, groups: 'rest,chrome', shard: 4/7, gitleaks: true }
-          - { node: 22, part: rest 5/7, key: rest-5, groups: 'rest,chrome', shard: 5/7, gitleaks: true }
-          - { node: 22, part: rest 6/7, key: rest-6, groups: 'rest,chrome', shard: 6/7, gitleaks: true }
-          - { node: 22, part: rest 7/7, key: rest-7, groups: 'rest,chrome', shard: 7/7, gitleaks: true }
+          - { node: 22, part: rest 1/7, key: rest-1, groups: rest, shard: 1/7, alone: true, gitleaks: true }
+          - { node: 22, part: rest 2/7, key: rest-2, groups: rest, shard: 2/7, gitleaks: true }
+          - { node: 22, part: rest 3/7, key: rest-3, groups: rest, shard: 3/7, gitleaks: true }
+          - { node: 22, part: rest 4/7, key: rest-4, groups: rest, shard: 4/7, gitleaks: true }
+          - { node: 22, part: rest 5/7, key: rest-5, groups: rest, shard: 5/7, gitleaks: true }
+          - { node: 22, part: rest 6/7, key: rest-6, groups: rest, shard: 6/7, gitleaks: true }
+          - { node: 22, part: rest 7/7, key: rest-7, groups: rest, shard: 7/7, gitleaks: true }
+          - { node: 22, part: chrome 1/4, key: chrome-1, groups: chrome, shard: 1/4 }
+          - { node: 22, part: chrome 2/4, key: chrome-2, groups: chrome, shard: 2/4 }
+          - { node: 22, part: chrome 3/4, key: chrome-3, groups: chrome, shard: 3/4 }
+          - { node: 22, part: chrome 4/4, key: chrome-4, groups: chrome, shard: 4/4 }
           - { node: 24, part: chain, key: chain, groups: chain, shard: '' }
           - { node: 24, part: rest 1/7, key: rest-1, groups: rest, shard: 1/7, alone: true, gitleaks: true }
           - { node: 24, part: rest 2/7, key: rest-2, groups: rest, shard: 2/7, gitleaks: true }
@@ -75,11 +75,9 @@ jobs:
       # machine of their own (or none), never the runner's
       DEVTEAM_CGROUP: /nonexistent/devteam-cgroup
       DEVTEAM_MEMINFO: /nonexistent/devteam-meminfo
-      # each file's watchdog 3 times its time in test/timings.json (120 s at least, 300 or 600 at
-      # most): a hung file of a few seconds is stopped in 2 min, not 5 (run.mjs)
+      # each file's watchdog 3 times its time in test/timings.json, 120 s to 300 s; the chain and the
+      # LONG files keep their 600: a hung file of a few seconds is stopped in 2 min, not 5 (run.mjs)
       DEVTEAM_TEST_FIT_TIMEOUTS: '1'
-      # Chrome driven only where this job runs the chrome group on its own (Node 24's chrome jobs)
-      DEVTEAM_TEST_CHROME: ${{ (matrix.node != 24 && 'off') || '' }}
       # this job's files, for both its --list and its run, so what the tests job checks is what ran
       RUN_ARGS: --group ${{ matrix.groups }}${{ matrix.shard && format(' --shard {0}', matrix.shard) || '' }}
     steps:
