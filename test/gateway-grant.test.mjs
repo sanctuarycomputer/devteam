@@ -307,6 +307,16 @@ test('C4: Allow without a fresh passkey assertion of this consent, by its person
     c = await consent();
     const o5 = await gw.raw('POST', '/auth/grant/consent/options', { cookie: gw.people['p-owner'].cookie, body: { consent: c } });
     await refused(await decide(gw, 'p-owner', c, 'allow', { cookie: gw.people['p-sam'].cookie, assertion: gw.people['p-owner'].key.get(o5.json, gw.publicUrl) }), 'another session');
+    // the same person in another session of their own (a second top-level session of the owner's), with their own fresh assertion
+    const tok = crypto.randomBytes(32);
+    const s0 = gw.state();
+    gw.write({ ...s0, sessions: [...s0.sessions, { hash: u(sha(tok)), method: null, at: Date.now(), expires: Date.now() + 3600e3 }] });
+    const second = `devteam_session=${u(tok)}`;
+    c = await consent();
+    await refused(await gw.raw('POST', '/auth/grant/consent/options', { cookie: second, body: { consent: c } }), 'options from the person\'s other session');
+    c = await consent();
+    const o6 = await gw.raw('POST', '/auth/grant/consent/options', { cookie: gw.people['p-owner'].cookie, body: { consent: c } });
+    await refused(await decide(gw, 'p-owner', c, 'allow', { cookie: second, assertion: gw.people['p-owner'].key.get(o6.json, gw.publicUrl) }), 'Allow from the person\'s other session');
     // Origin not the box's own
     c = await consent();
     const x = await gw.raw('POST', '/auth/grant/consent', { cookie: gw.people['p-owner'].cookie, body: { consent: c, decision: 'deny' }, headers: { origin: 'https://evil.example' } });
@@ -565,6 +575,8 @@ test('C14: the hub\'s revoke (session, same origin) and RFC 7009 revoke end a gr
     assert.equal((await json('p-sam', ids['p-owner'])).status, 404, 'not Sam\'s to revoke');
     assert.notEqual(lookup(gw, owner.access), null, 'and it stays live');
     assert.equal((await json('p-owner', ids['p-sam'], { origin: 'https://evil.example' })).status, 403, 'same origin only');
+    assert.equal((await json('p-owner', ids['p-sam'], { origin: undefined })).status, 403, 'no Origin at all: refused too');
+    assert.notEqual(lookup(gw, sam.access), null, 'and Sam\'s stays live');
     assert.equal((await json('p-owner', ids['p-sam'])).status, 200, 'the owner revokes Sam\'s');
     assert.equal(lookup(gw, sam.access), null);
     assert.equal((await refresh(gw, sam.refresh)).json.error, 'invalid_grant');
@@ -572,6 +584,11 @@ test('C14: the hub\'s revoke (session, same origin) and RFC 7009 revoke end a gr
     assert.equal(r.status, 200);
     assert.equal(lookup(gw, owner.access), null, 'RFC 7009 by the refresh token');
     assert.equal((await refresh(gw, owner.refresh)).json.error, 'invalid_grant');
+    // RFC 7009 by an access token ends its grant too
+    const third = await grant(gw, 'p-owner');
+    assert.equal((await post(gw, '/auth/grant/revoke', [['token', third.access]])).status, 200);
+    assert.equal(lookup(gw, third.access), null, 'RFC 7009 by the access token');
+    assert.equal((await refresh(gw, third.refresh)).json.error, 'invalid_grant', 'and its refresh with it');
     assert.equal((await post(gw, '/auth/grant/revoke', [['token', 'x'.repeat(43)]])).status, 200, 'an unknown token: 200 all the same');
     assert.equal((await gw.raw('POST', '/auth/grant/revoke', { body: 'token=x', type: 'text/plain', headers: { origin: undefined } })).status, 415);
   } finally { await gw.close(); }
@@ -592,7 +609,7 @@ test('C15: last_used is written at most once a minute', async () => {
 });
 
 // --- C17: the clock moved ---------------------------------------------------------------------------------
-test('C17: an access token is refused after 1 h; a refresh token unused 30 days is refused', async () => {
+test('C17: an access token is refused after 1 h; a refresh token unused 30 days is refused; an ended grant is dropped 90 days after it ended', async () => {
   const gw = await box('clock');
   try {
     const g = await grant(gw);
@@ -604,6 +621,14 @@ test('C17: an access token is refused after 1 h; a refresh token unused 30 days 
     assert.equal(r.status, 200, r.body);
     gw.clock.t += 30 * DAY;
     assert.equal((await refresh(gw, r.json.refresh_token)).json.error, 'invalid_grant', 'idle 30 days');
+    const ended = grantsIn(gw).find((x) => x.id === grantsIn(gw)[0].id);
+    assert.equal(ended.ended?.reason, 'expired', 'ended at that refresh');
+    gw.clock.t += 90 * DAY - 1;
+    await grant(gw);
+    assert.ok(grantsIn(gw).some((x) => x.id === ended.id), 'kept until 90 days after it ended');
+    gw.clock.t += 1;
+    await grant(gw);
+    assert.ok(!grantsIn(gw).some((x) => x.id === ended.id), 'dropped at the first write 90 days after it ended');
   } finally { await gw.close(); }
 });
 
