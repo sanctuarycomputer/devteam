@@ -172,6 +172,18 @@ const IN_BODY = (sel) => `(() => { const e = document.querySelector(${JSON.strin
 const FRAMES = 'new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))';
 // a box steady between two reads (no slide or scroll moving it)
 const STEADY = (sel) => `(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return false; const r = e.getBoundingClientRect(), k = [r.left, r.top, r.width, r.height].join(); const was = (window.__steady ||= {})[${JSON.stringify(sel)}]; window.__steady[${JSON.stringify(sel)}] = k; return was === k; })()`;
+// Every read of /api/data and of /api/threads held in the page until letReads (kit-1125), for a step that must be drawn
+// whole before the next read. In place once a data read waits (they run one at a time, load(), so none is in flight and
+// no draw is coming) and every read of the threads started has landed or is held (tlRefresh numbers each, TL.seq, and
+// TL.have is the last landed; a held one never lands): a data read in flight as the hold went in draws and starts a
+// threads read, which is held. The threads are read after each data draw and by an open card's poll, both held.
+const holdReads = async (p, soon) => {
+  await p.ev(`(() => { if (window.__held) return; const f = window.fetch; const h = window.__held = { f, on: true, data: 0, threads: 0 }; h.gate = new Promise((r) => { h.go = r; });
+    window.fetch = async (u, o) => { const url = String(u && u.url ? u.url : u), k = url.startsWith('/api/data') ? 'data' : url.startsWith('/api/threads') ? 'threads' : null;
+      if (k && h.on) { h[k]++; await h.gate; } return f(u, o); }; })()`);
+  await soon('window.__held.data > 0 && TL.seq - TL.have === window.__held.threads', 'a read of the data held, every read of the threads landed or held');
+};
+const letReads = (p) => p.ev('(() => { const h = window.__held; if (h) { h.on = false; window.fetch = h.f; delete window.__held; h.go(); } })()');
 const ON_PAGE = (id) => `!!document.querySelector('main.page > section[data-page="${id}"]')?.classList.contains('on')`;
 // A peek's lineage drawn (kit-1080): its list is the first paint and its Mermaid graph, once drawn, replaces it, and
 // showDrawer writes the whole #drawer-body again, so every link in the peek is a new node in the same place. A press
@@ -263,7 +275,8 @@ test('the Inbox in the panel', { skip: SKIP, timeout: 600000 }, async (t) => {
     // what the terminal asks, every open question's card with the review's, the lessons, the secrets form, Answered
     await soon("!!document.querySelector('#th-inbox #ask-inbox .ask')", "the terminal's card in #ask-inbox");
     const inbox = await p.ev(`(() => { const box = document.getElementById('th-inbox');
-      return { cards: box.querySelectorAll('#questions [data-qcard]').length, review: !!box.querySelector('#questions [data-qcard="${fx.r}"]'), lesson: !!box.querySelector('#questions [data-know="${fx.L1}"]') && !!box.querySelector('#questions [data-know="${fx.L2}"]'),
+      // (kit-715: a card's answer bar carries the card's data-qcard too: the cards are #questions' own children)
+      return { cards: box.querySelectorAll('#questions > [data-qcard]').length, review: !!box.querySelector('#questions [data-qcard="${fx.r}"]'), lesson: !!box.querySelector('#questions [data-know="${fx.L1}"]') && !!box.querySelector('#questions [data-know="${fx.L2}"]'),
         secret: !!box.querySelector('[data-secret]'), gone: !document.getElementById('answered-wrap') && !document.getElementById('answered-sum'), shut: [...box.querySelectorAll('#questions > *, #answered > *')].every((c) => c.hidden), answered: DATA.ooda.answered.length }; })()`);
     assert.equal(inbox.cards, 7, 'six open questions and the review');
     assert.ok(inbox.review, 'the review card');
@@ -503,19 +516,42 @@ test('the Inbox in the panel', { skip: SKIP, timeout: 600000 }, async (t) => {
     const BESIDE = `(() => { const c = ${CARD}.getBoundingClientRect(), l = document.getElementById('threads').getBoundingClientRect().left; return c.right <= l + 0.5 && c.top >= 0 && c.top <= innerHeight; })()`;
     const ROW = (id) => `document.querySelector('#tl-list [data-tl-open="${id}"]')`;
     const thread = (id) => `TL.threads.find((x) => x.id === '${id}')`;
+    // kit-715: a question's own thread is drawn inside that question's view (its card in the view's .qv-chat-slot), never
+    // floating: its chat side shown, the composer with it
+    // (the view is taller than the panel, so the part of it in #th-body's box on the chat side is the pinned composer: IN_BODY('#tl-c-text'))
+    const IN_VIEW = (q, id) => `(TL.open === '${id}' && !!${CARD}.closest('#q-${q} > .qv-chat-slot') && ${SHOWN(CARD)} && ${SHOWN("document.getElementById('tl-c-text')")})`;
+    // a head (location.hash, or another expression's) as a page and exactly these keys, in any order
+    const HEAD = (pg, kv, src = 'location.hash') => `(() => { const [a, q = ''] = String(${src} ?? '').split('?'), u = new URLSearchParams(q); return a === '${pg}' && [...u.keys()].length === ${Object.keys(kv).length} && Object.entries(${JSON.stringify(kv).replace(/"/g, "'")}).every(([k, v]) => u.get(k) === v); })()`;
     // the tab in front (an earlier subtest's cold tab took it): a tab behind runs no animation frames
     await p.send('Page.bringToFront');
 
-    // on Overview with the panel on Inbox: Q's home is q1's card in #th-inbox, so Q floats; P's is the Inbox too; G's isn't
+    // on Overview with the panel on Inbox: Q's home is q1's card in #th-inbox; P's is the Inbox too, so P floats; G's isn't
+    // (kit-715: Q is q1's own thread, drawn inside q1's view in the panel, so it never floats)
     await p.ev("location.hash = '#overview?th=inbox'");
     await soon(`location.hash === '#overview?th=inbox' && ${ON_PAGE('overview')} && ${ON_INBOX} && !!document.getElementById('q-${q1}')`, 'Overview, the panel on Inbox');
     assert.equal(await p.ev(`!!tlHome({ kind: 'item', ref: 'question:${q1}' })?.closest('#th-inbox')`), true, 'tlHome: inside #th-inbox');
     assert.equal(await p.ev(`tlHome({ kind: 'item', ref: 'question:${q1}' }) === document.getElementById('q-${q1}')`), true, "tlHome: q1's open card");
-    assert.deepEqual(await p.ev(`[${thread(Q)}, ${thread(P)}, ${thread(G)}].map((t) => [tlInboxHome(t), tlInPanel(t)])`), [[true, false], [true, false], [false, false]], 'tlInboxHome and tlInPanel for Q, P and G');
+    assert.deepEqual(await p.ev(`[${thread(Q)}, ${thread(P)}, ${thread(G)}].map((t) => [tlInboxHome(t), tlInPanel(t)])`), [[true, true], [true, false], [false, false]], 'tlInboxHome and tlInPanel for Q, P and G');
 
     // Q's pin on q1's card, over the panel (kit-713: the card shows once its row is pressed; Q, q1's chat, has no row)
     assert.equal(await p.ev(`!!${ROW(Q)}`), false, "Q, q1's chat, has no row in the feed");
+    // (kit-1125: with every read held, q1's view opens whole from its row: Q's card in it with the terminal's question,
+    // and a read later the card is the same height. A card that grew at the next read, the ask drawn only then, moved
+    // Back or the answer bar from under a press STEADY had placed: Back's press landed on the bar and t stayed in the
+    // head, the note box's on the view's body, about 1 run in 8 on main)
+    const DRAWN = "({ asked: !!document.querySelector('#tl-c-ask [data-ask]'), height: Math.round(document.getElementById('tl-card').getBoundingClientRect().height) })";
+    assert.equal(await p.ev(`!!document.querySelector('#q-${q1} > .qv-chat-slot > #tl-card:not([hidden])')`), false, "q1's view not open before the hold, so it opens under it");
+    await holdReads(p, soon);
     await showCard(p, soon, `q:${q1}`, `q-${q1}`);
+    await soon(`!!document.querySelector('#q-${q1} > .qv-chat-slot > #tl-card:not([hidden])')`, "q1's view, Q's card in it");
+    await p.ev(FRAMES);
+    const drawn = await p.ev(DRAWN);
+    const read = await p.ev('TL.have');
+    await letReads(p);
+    assert.equal(drawn.asked, true, `the terminal's question in q1's view as it opens, before any read: ${JSON.stringify(drawn)}`);
+    await soon(`TL.have > ${read}`, 'a read of the threads after the open');
+    await p.ev(FRAMES);
+    assert.deepEqual(await p.ev(DRAWN), drawn, "Q's card in q1's view a read later as it opened: nothing drawn into it after");
     await p.ev(`document.getElementById('q-${q1}').scrollIntoView({ block: 'center' }); void 0`);
     await soon(PIN_ON(Q, `#q-${q1}`), "Q's pin on q1's card");
     const top = await p.ev(`(() => { const r = ${PIN(Q)}.getBoundingClientRect(); return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest('[data-tl-pin]') === ${PIN(Q)}; })()`);
@@ -547,23 +583,25 @@ test('the Inbox in the panel', { skip: SKIP, timeout: 600000 }, async (t) => {
     await p.ev(`document.getElementById('q-${q1}').scrollIntoView({ block: 'center' }); void 0`);
     await soon(PIN_ON(Q, `#q-${q1}`), 'the pin back on the card');
 
-    // the pin opens Q's card beside the panel
+    // the pin opens Q (kit-715: inside q1's view, on its chat side, i and t in the head; its Back gives the answer side)
     await p.click(`#tl-pins [data-tl-pin="${Q}"]`);
-    await soon(`${FLOAT(Q)} && ${BESIDE}`, "Q's card open, beside the panel");
-    // at 1440: its right edge 10px left of the panel's (spec §2.6), within 1px
-    const gap = await p.ev(`document.getElementById('threads').getBoundingClientRect().left - 10 - ${CARD}.getBoundingClientRect().right`);
-    assert.ok(Math.abs(gap) <= 1, `the card's right edge is the panel's left less 10px (off by ${gap})`);
-    await soon(STEADY('#tl-card [data-tl-close]'), 'the × at rest'); await p.click('#tl-card [data-tl-close]');
-    await soon(`${CARD}.hidden`, 'the card closed');
+    await soon(`${IN_VIEW(q1, Q)} && ${HEAD('#overview', { th: 'inbox', i: q1, t: Q })}`, "Q open inside q1's view");
+    await soon(STEADY('#tl-c-bar [data-qv-back]'), 'Back at rest'); await p.click('#tl-c-bar [data-qv-back]');
+    await soon(`TL.open === null && ${HEAD('#overview', { th: 'inbox', i: q1 })}`, 'Q closed: t taken away, the view kept');
 
     // from #goals?th=open, Q's row: the panel on Inbox, the card in view, the floating card beside it
     // (kit-713: Q is q1's chat and has no row, under any filter: its route is the hash its row used to make)
+    // (kit-715: the view's Back first; its route gets q1's i, and Q opens inside q1's view)
+    await backToFeed(p);
     await p.ev("location.hash = '#goals?th=inbox'");
     await soon(`location.hash === '#goals?th=inbox' && ${ON_PAGE('goals')} && ${AT_REST} && !${ROW(Q)}`, "Goals, the panel on Inbox, no row for Q");
     await p.ev(`location.hash = '#goals?th=inbox&t=${Q}'`);
-    await soon(`location.hash === '#goals?th=inbox&t=${Q}' && ${ON_PAGE('goals')} && ${ON_INBOX} && ${IN_BODY(`#q-${q1}`)} && ${FLOAT(Q)} && ${BESIDE}`, "Q's row: #goals?th=inbox&t=Q, the card in view, Q's card beside it");
-    await soon(STEADY('#tl-card [data-tl-close]'), 'the × at rest'); await p.click('#tl-card [data-tl-close]');
-    await soon(`${CARD}.hidden && location.hash === '#goals?th=inbox'`, 'closed: t taken away');
+    await soon(`${HEAD('#goals', { th: 'inbox', i: q1, t: Q })} && ${ON_PAGE('goals')} && ${ON_INBOX} && ${IN_BODY('#tl-c-text')} && ${IN_VIEW(q1, Q)}`, "Q's row: #goals?th=inbox&t=Q, q1's i added, the card in view, Q inside it")
+      .catch(async (e) => assert.fail(`${e.message}; [head, page, inbox, in body, in view]: ${JSON.stringify(await p.ev(`[${HEAD('#goals', { th: 'inbox', i: q1, t: Q })}, ${ON_PAGE('goals')}, ${ON_INBOX}, ${IN_BODY('#tl-c-text')}, ${IN_VIEW(q1, Q)}, document.getElementById('q-${q1}').getBoundingClientRect().toJSON(), document.getElementById('th-body').getBoundingClientRect().toJSON()]`))}`));
+    await soon(STEADY('#tl-c-bar [data-qv-back]'), 'Back at rest'); await p.click('#tl-c-bar [data-qv-back]');
+    await soon(`TL.open === null && ${HEAD('#goals', { th: 'inbox', i: q1 })}`, 'closed: t taken away');
+    await backToFeed(p);
+    await soon("location.hash === '#goals?th=inbox'", "q1's view closed");
 
     // P, an old Inbox spot: listed under Threads as "Inbox"; its row opens the Inbox tab and its card, no pin, no rewrite to open
     await pickThreads(p, soon);
@@ -602,7 +640,8 @@ test('the Inbox in the panel', { skip: SKIP, timeout: 600000 }, async (t) => {
       await soon("!document.getElementById('tl-cursor').hidden", 'the pin over q2\'s card');
       await p.clickAt(c2.x + 2, c2.y + 2, 8);
       await p.hold('Shift', false); shifted = false;
-    }, `TL.draft?.subject?.ref === 'question:${q2}' && ${CARD}.parentElement?.id === 'tl' && ${SHOWN(CARD)} && ${BESIDE} && document.activeElement?.id === 'tl-c-text'`, 'a draft beside q2\'s card');
+      // (kit-715: q2's view is open, so a draft about q2 is drawn inside it, not beside it)
+    }, `TL.draft?.subject?.ref === 'question:${q2}' && !!${CARD}.closest('#q-${q2} > .qv-chat-slot') && ${SHOWN(CARD)} && document.activeElement?.id === 'tl-c-text'`, 'a draft inside q2\'s view');
     await p.type('hello');
     await p.key('Enter', 2);
     const N = await soon(`TL.threads.find((x) => x.subject?.ref === 'question:${q2}' && !String(x.id).startsWith('pending-') && !x.pending)?.id`, 'the new thread read');
@@ -612,7 +651,31 @@ test('the Inbox in the panel', { skip: SKIP, timeout: 600000 }, async (t) => {
     await soon(`${CARD}.hidden || TL.open === '${N}'`, 'the card');
     if (await p.ev(`!${CARD}.hidden`)) { await soon(STEADY('#tl-card [data-tl-close]'), 'the × at rest'); await p.click('#tl-card [data-tl-close]'); await soon(`${CARD}.hidden`, 'closed'); }
 
+    // a Shift+click on L1's lesson card in the Inbox tab starts a draft floating beside the panel (kit-715: a question's
+    // thread is drawn inside its view, so the floating card beside an Inbox item is a lesson's draft)
+    const L1 = fx.L1;
+    await toFilter(p, soon, 'inbox');
+    await showCard(p, soon, `lesson:${L1}`, `k-${L1}`);
+    await again(async () => {
+      if (!shifted) { await p.hold('Shift', true); shifted = true; }
+      await p.ev(`document.getElementById('k-${L1}').scrollIntoView({ block: 'center' }); void 0`);
+      await p.ev(FRAMES);
+      const cL = await p.ev(`(() => { const r = document.getElementById('k-${L1}').getBoundingClientRect(); return { x: Math.round(r.left + 40), y: Math.round(r.top + 20) }; })()`);
+      await p.move(cL.x, cL.y, 8);
+      await p.move(cL.x + 2, cL.y + 2, 8);
+      await soon("!document.getElementById('tl-cursor').hidden", "the pin over L1's card");
+      await p.clickAt(cL.x + 2, cL.y + 2, 8);
+      await p.hold('Shift', false); shifted = false;
+    }, `TL.draft?.subject?.ref === 'lesson:${L1}' && ${CARD}.parentElement?.id === 'tl' && ${SHOWN(CARD)} && ${BESIDE}`, "a draft beside L1's card");
+    // at 1440, at rest: its right edge 10px left of the panel's (spec §2.6), within 1px
+    await soon(STEADY('#tl-card'), 'the draft at rest');
+    const gap = await p.ev(`document.getElementById('threads').getBoundingClientRect().left - 10 - ${CARD}.getBoundingClientRect().right`);
+    assert.ok(Math.abs(gap) <= 1, `the card's right edge is the panel's left less 10px (off by ${gap}; the card ${JSON.stringify(await p.ev(`[${CARD}.className, ${CARD}.getBoundingClientRect().toJSON(), document.getElementById('threads').getBoundingClientRect().left, TL.draft?.px, TL.draft?.py]`))})`);
+    await soon(STEADY('#tl-card [data-tl-close]'), 'the × at rest'); await p.click('#tl-card [data-tl-close]');
+    await soon(`${CARD}.hidden && !TL.draft`, "L1's draft let go");
+
     // a cold #talk/<Q> in a new tab, /api/data held back: nothing thrown; #overview?th=inbox&t=Q, the card in view, Q's card beside it
+    // (kit-715, dashboard-shell@5 (c): q1's view on its chat side, i and t, Q inside the view)
     const c = await chrome.newPage();
     later(() => c.close());
     await c.send('Page.enable');
@@ -627,19 +690,19 @@ test('the Inbox in the panel', { skip: SKIP, timeout: 600000 }, async (t) => {
     })()` });
     await c.send('Page.navigate', { url: `http://127.0.0.1:${port}/#talk/${Q}` });
     const soonC = soonIn(c, 30000);
-    await soonC(`history.state?.page === '#overview?th=inbox&t=${Q}' && ${ON_INBOX} && ${IN_BODY(`#q-${q1}`)} && ${FLOAT(Q)} && ${BESIDE}`, 'cold #talk/Q: #overview?th=inbox&t=Q, the card in view, Q\'s card beside it');
+    await soonC(`${HEAD('#overview', { th: 'inbox', i: q1, t: Q }, 'history.state?.page')} && ${ON_INBOX} && ${IN_BODY('#tl-c-text')} && ${IN_VIEW(q1, Q)}`, 'cold #talk/Q: #overview?th=inbox&i=q1&t=Q, the card in view, Q inside it');
     assert.deepEqual(await c.ev('window.__thrown'), [], 'nothing thrown');
     await p.send('Page.bringToFront');
 
-    // at 720x800: Q's row keeps the panel open on Inbox, and Q's card shows over it
+    // at 720x800: Q's row keeps the panel open on Inbox, and Q's card shows over it (kit-715: inside q1's view, in the panel)
     await size(720, 800);
     await soon('innerWidth === 720', 'at 720');
     await p.ev("location.hash = '#goals?th=inbox'");
     await soon(`location.hash === '#goals?th=inbox' && ${AT_REST} && !${ROW(Q)}`, 'at 720, Inbox, no row for Q (its chat)');
     await p.ev(`location.hash = '#goals?th=inbox&t=${Q}'`);
-    await soon(`location.hash === '#goals?th=inbox&t=${Q}' && ${ON_INBOX} && ${FLOAT(Q)} && (() => { const r = ${CARD}.getBoundingClientRect(); return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest('#tl-card') === ${CARD}; })()`, "at 720: the panel on Inbox, Q's card shown over it");
-    await soon(STEADY('#tl-card [data-tl-close]'), 'the × at rest'); await p.click('#tl-card [data-tl-close]');
-    try { await soon(`${CARD}.hidden`, 'closed'); } catch (e) {
+    await soon(`${HEAD('#goals', { th: 'inbox', i: q1, t: Q })} && ${ON_INBOX} && ${IN_VIEW(q1, Q)} && ${IN_BODY('#tl-c-text')} && (() => { const r = document.getElementById('tl-c-text').getBoundingClientRect(); return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest('#tl-card') === ${CARD}; })()`, "at 720: the panel on Inbox, Q's card shown in it (its composer on top)");
+    await soon(STEADY('#tl-c-bar [data-qv-back]'), 'Back at rest'); await p.click('#tl-c-bar [data-qv-back]');
+    try { await soon(`TL.open === null && ${HEAD('#goals', { th: 'inbox', i: q1 })}`, 'closed'); } catch (e) {
       e.message += `; state: ${await p.ev(`JSON.stringify({ open: TL.open, th: TH.th, feed: FEED.open, follow: FEED.follow, x: (() => { const b = document.querySelector('#tl-card [data-tl-close]'); if (!b) return null; const r = b.getBoundingClientRect(), u = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return { at: [r.left, r.top], under: u ? u.tagName + '#' + u.id + '.' + u.className : null }; })() })`)}`;
       throw e;
     }
@@ -695,7 +758,8 @@ test('the Inbox in the panel', { skip: SKIP, timeout: 600000 }, async (t) => {
     assert.equal(await has(card(q1) + ' details.menu [data-copy]'), true, 'Copy ID');
     await again(async () => { if (await p.ev(MENU_OPEN)) await p.click(card(q1) + ' details.menu summary'); }, `!${MENU_OPEN}`, "q1's menu closed again");
     assert.ok((await texts(card(q1) + ' .why span')).some((c) => /Launch checkout/.test(c)), 'the why-ranked chips');
-    assert.match(await text(card(q1) + ' .card-head .badge'), /Decision/);
+    // kit-715 (its Call 3): the view's badge reads "Your decision" for an owner-decision
+    assert.match(await text(card(q1) + ' .card-head .badge'), /^Your decision$/);
     assert.match(await text(card(q1) + ' .tag'), /^Recommended · 80% sure$/, 'Recommended with the sure percentage');
     assert.equal(await has(card(q1) + ' .choice.rec input[value="Stripe"]'), true, 'the recommended choice marked');
     assert.equal(await text(card(q1) + ' .choice .e'), 'Buyers pay with the cards they already use.', "a choice's effect for users");
@@ -1049,17 +1113,20 @@ test('the Inbox in the panel', { skip: SKIP, timeout: 600000 }, async (t) => {
     await soon(`TL.have > ${seq}`, 'a threads poll landed');
     await p.ev(FRAMES);
     assert.deepEqual(await p.ev('(() => { const a = document.activeElement; return [a?.__mine === 1, a?.value, a?.selectionStart]; })()'), [true, 'half a thought', 4], 'the same field focused, its words and caret kept');
-    // Escape there is the field's: the panel stays open, on Inbox
+    // Escape there is the field's: the panel stays open, on Inbox, the head as it was (kit-715: q2's view open from its row,
+    // its i in the head; q1, answered while its view was open, left its peek p=q/<q1> there, Call 7)
+    const Q2_HEAD = await p.ev('location.hash');
+    assert.match(Q2_HEAD, new RegExp(`^#overview\\?th=inbox&i=${q2}(&|$)`), "q2's view in the head");
     await p.key('Escape');
     await p.ev(FRAMES);
-    assert.equal(await p.ev(`${ON_INBOX} && location.hash === '#overview?th=inbox'`), true, 'Escape in the note box leaves the panel open');
+    assert.deepEqual(await p.ev(`[${ON_INBOX}, location.hash]`), [true, Q2_HEAD], 'Escape in the note box leaves the panel open');
     assert.equal(await p.ev('document.activeElement?.__mine === 1'), true, 'the focus still in the note box');
     // pin mode on, the focus still in the note box: Escape leaves pin mode, and nothing else
     await p.ev('tlPinMode(true); void 0');
     assert.equal(await p.ev('TL.pin'), true, 'pin mode on');
     await p.key('Escape');
     await p.ev(FRAMES);
-    assert.deepEqual(await p.ev(`[TL.pin, ${ON_INBOX}, location.hash, document.activeElement?.__mine === 1, document.activeElement?.value]`), [false, true, '#overview?th=inbox', true, 'half a thought'], 'Escape leaves pin mode; the panel open, the focus and words kept');
+    assert.deepEqual(await p.ev(`[TL.pin, ${ON_INBOX}, location.hash, document.activeElement?.__mine === 1, document.activeElement?.value]`), [false, true, Q2_HEAD, true, 'half a thought'], 'Escape leaves pin mode; the panel open, the focus and words kept');
     // blurred: the held draw lands, and the redrawn box keeps the words
     await p.ev('document.activeElement.blur(); void 0');
     await soon('HELD === null', 'the held draw landed');
@@ -1077,7 +1144,11 @@ test('the Inbox in the panel', { skip: SKIP, timeout: 600000 }, async (t) => {
     await p.ev('new Promise((r) => setTimeout(() => r(true), 300))');
     assert.deepEqual(await p.ev(`[location.hash, peekIsOpen(), ${ON_INBOX}, document.activeElement === document.querySelector(${JSON.stringify(TA)}), document.activeElement?.value]`), [peekHash, true, true, true, 'half a thought'], 'Escape in the note box: the peek and the panel stay, the focus and words kept');
     await press('#drawer-close', "the peek's ×");
-    await soon("location.hash === '#overview?th=inbox' && document.getElementById('drawer').hidden", 'the peek closed');
+    // (kit-715: q2's view, open from its row, keeps its i in the head.) The head exactly: Overview, th=inbox and the view's i,
+    // and nothing else but the peek of the last question answered with its view open (p=q/<left>, Call 7), if it is still there
+    const VIEW_HEAD = (i, left) => `(() => { const [a, q = ''] = location.hash.split('?'), u = new URLSearchParams(q), keys = [...u.keys()].sort().join();
+      return a === '#overview' && u.get('th') === 'inbox' && u.get('i') === '${i}' && (keys === 'i,th' || (keys === 'i,p,th' && u.get('p') === 'q/${left}')); })()`;
+    await soon(`${VIEW_HEAD(q2, q1)} && document.getElementById('drawer').hidden`, 'the peek closed');
     await soon(`${ON_INBOX} && document.querySelector(${JSON.stringify(TA)})?.value === 'half a thought'`, 'the panel on Inbox, the words kept');
     // the note, sent (q2's Answer with no choice: the words as the answer)
     await press(IN(`[data-answer="${q2}"]`), "q2's Answer");
@@ -1183,7 +1254,9 @@ test('the Inbox in the panel', { skip: SKIP, timeout: 600000 }, async (t) => {
     await soon(STEADY('#review-view [data-rv-close]'), "the review's close at rest");
     assert.equal(await p.ev("(() => { const r = document.querySelector('#review-view [data-rv-close]').getBoundingClientRect(); return !!document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest('#review-view'); })()"), true, 'the review is above the panel');
     await p.click('#review-view [data-rv-close]');
-    await soon(`location.hash === '#overview?th=inbox' && ${ON_PAGE('overview')} && ${ON_INBOX} && document.getElementById('review-view').hidden`, 'closed: the page, the panel on Inbox');
+    // (kit-715: back to the review question's view, its i in the head)
+    // (q6, answered last with its view open, its peek left)
+    await soon(`${VIEW_HEAD(fx.r, q6)} && ${ON_PAGE('overview')} && ${ON_INBOX} && document.getElementById('review-view').hidden`, 'closed: the page, the panel on Inbox');
   });
 });
 

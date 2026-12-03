@@ -8,6 +8,7 @@ import './threads-panel.css';
 import './wire';
 import * as Panel from './panel';
 import * as Feed from './feed';
+import * as Question from './question';
 import * as Rules from '../../lib/threads-panel-rules';
 import * as Presence from '../../lib/threads-panel-presence';
 import ThreadsPanelClient from './client';
@@ -54,6 +55,13 @@ export const FEED = Feed.FEED;
 export function feedDraw(...a: Parameters<typeof Feed.feedDraw>): ReturnType<typeof Feed.feedDraw> {
   return Feed.feedDraw(...a);
 }
+// kit-1128: the card open as the route's i has it, and the Inbox's card for an i (kit-715)
+export function feedSync(...a: Parameters<typeof Feed.feedSync>): ReturnType<typeof Feed.feedSync> {
+  return Feed.feedSync(...a);
+}
+export function inboxCardOf(...a: Parameters<typeof Feed.inboxCardOf>): ReturnType<typeof Feed.inboxCardOf> {
+  return Feed.inboxCardOf(...a);
+}
 export function inboxAt(...a: Parameters<typeof Panel.inboxAt>): ReturnType<typeof Panel.inboxAt> {
   return Panel.inboxAt(...a);
 }
@@ -82,6 +90,29 @@ export function presVisibility(...a: Parameters<typeof Presence.presVisibility>)
   return Presence.presVisibility(...a);
 }
 
+// kit-1128: a question's view (kit-715): Ask about this's words and a question's own thread, which words reaches; the
+// open question a subject is about (thread's tlCard, tlSend's wire), the view's slot, its chat side and Back
+export function qvAskWords(...a: Parameters<typeof Question.qvAskWords>): ReturnType<typeof Question.qvAskWords> {
+  return Question.qvAskWords(...a);
+}
+export function qvThread(...a: Parameters<typeof Question.qvThread>): ReturnType<typeof Question.qvThread> {
+  return Question.qvThread(...a);
+}
+export function qvRef(...a: Parameters<typeof Question.qvRef>): ReturnType<typeof Question.qvRef> {
+  return Question.qvRef(...a);
+}
+export function qvOf(...a: Parameters<typeof Question.qvOf>): ReturnType<typeof Question.qvOf> {
+  return Question.qvOf(...a);
+}
+export function qvSlot(...a: Parameters<typeof Question.qvSlot>): ReturnType<typeof Question.qvSlot> {
+  return Question.qvSlot(...a);
+}
+export function qvChatting(...a: Parameters<typeof Question.qvChatting>): ReturnType<typeof Question.qvChatting> {
+  return Question.qvChatting(...a);
+}
+export function qvBack(...a: Parameters<typeof Question.qvBack>): ReturnType<typeof Question.qvBack> {
+  return Question.qvBack(...a);
+}
 export function tArtFpNow(...a: Parameters<typeof Panel.tArtFpNow>): ReturnType<typeof Panel.tArtFpNow> {
   return Panel.tArtFpNow(...a);
 }
