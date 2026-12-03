@@ -2398,13 +2398,12 @@ function fold(all) {
     const wasWhole = born.every((g) => wasOn(g) || ownHold(g));
     const keep = staleOnly || (running.length > 0 && !future && wasWhole);
     const released = keep ? { mode: 'run', fleet: op, pause: mode, move: true, ...(o.hold.reason ? { reason: o.hold.reason } : {}), ...(o.hold.host ? { host: o.hold.host } : {}), prior: o.hold.prior ?? { mode: 'run' } }
-      : prev && prev.mode === 'run' ? Object.defineProperties({}, Object.getOwnPropertyDescriptors(prev)) : { mode: 'run', ...(back !== 'run' ? { fleet: p.fleet, pause: back, ...(p.reason ? { reason: p.reason } : {}) } : {}) };
+      : prev && prev.mode === 'run' ? { ...prev } : { mode: 'run', ...(back !== 'run' ? { fleet: p.fleet, pause: back, ...(p.reason ? { reason: p.reason } : {}) } : {}) };
     // and its history says so from the move line on (causeOf reads it), with the line itself kept
     const i = o.updates.findLastIndex((u) => u.hold === o.hold);
     if (i >= 0) o.updates[i] = { ...o.updates[i], hold: released };
-    // (a mark put back keeps its own staleMove: the move it marks is past its bound too)
-    if (stale && !future && !('staleMove' in released)) Object.defineProperty(released, 'staleMove', { value: { fleet: op, mode } });
-    if (future && !('futureMove' in released)) Object.defineProperty(released, 'futureMove', { value: { fleet: op, at: Number.isFinite(started) ? new Date(started).toISOString() : o.__holdLine.at } });
+    if (stale && !future) Object.defineProperty(released, 'staleMove', { value: { fleet: op, mode } });
+    if (future) Object.defineProperty(released, 'futureMove', { value: { fleet: op, at: Number.isFinite(started) ? new Date(started).toISOString() : o.__holdLine.at } });
     o.hold = released;
     const outside = running.length ? running : live;
     ignored.push({ line: o.__holdLine, why: future
@@ -35688,13 +35687,16 @@ function fleetStatus() {
   const main = mainRef();
   const blockers = [...fetchFails];
   const warnings = [];
-  // a move is what fleet status checks for, and only --move holds Upkeep, so that is the advice
-  if (!fm) blockers.push(`the fleet is neither parked nor drained (${holdableGoals().filter((g) => fleetModeOf(g) === 'run').map((g) => (isUpkeep(g) ? 'Upkeep' : `"${g.title}"`)).join(', ')} still running): ${fleetOpInForce()?.move ? `run fleet ${fleetHoldMode(fleetOpInForce())} --move (it extends ${fleetOpInForce().fleet} to the goals not on it)` : 'run fleet park --move or fleet drain --move first'}`);
+  // a move is what fleet status checks for, and only --move holds Upkeep, so that is the advice; but a
+  // --move joining a chain past the bound refuses (moveChainStart), so then the advice is to end it first
+  const chainStale = Date.now() - moveChainStart(readLog().holdLines ?? []) >= UPKEEP_MOVE_STALE_HOURS * 3600000;
+  const afresh = (m) => `the move chain in force is past the kit's 6-hour bound, so a --move can't hold Upkeep: run fleet resume (until fleet status shows no fleet op in force), then fleet ${m} --move`;
+  if (!fm) blockers.push(`the fleet is neither parked nor drained (${holdableGoals().filter((g) => fleetModeOf(g) === 'run').map((g) => (isUpkeep(g) ? 'Upkeep' : `"${g.title}"`)).join(', ')} still running): ${chainStale ? afresh('park') : fleetOpInForce()?.move ? `run fleet ${fleetHoldMode(fleetOpInForce())} --move (it extends ${fleetOpInForce().fleet} to the goals not on it)` : 'run fleet park --move or fleet drain --move first'}`);
   // a pause leaves Upkeep running (UPKEEP_NEVER_PAUSED), so its chores could start mid-move: a move holds it
   else if (!legacy && goalMode(upkeepOrVirtual()) === 'run' && !upkeepOrVirtual().hold?.move) blockers.push(`the fleet is ${fm === 'park' ? 'parked' : 'drained'} as a pause, and Upkeep runs through a pause: to move, fleet ${fm} --move (it holds Upkeep too)`);
   // past the bound (or let go mid-move), the move stands but Upkeep runs: its chores could start mid-move
-  else if (!legacy && goalMode(upkeepOrVirtual()) === 'run') blockers.push(upkeepOrVirtual().hold?.staleMove
-    ? `Upkeep runs again: the move ${op?.fleet ?? ''} is past the kit's 6-hour bound, so its chores and fix tickets may start here mid-move. Finish now with what is left, or end it and move afresh: fleet un${fm} (it undoes the move), then fleet ${fm} --move`
+  else if (!legacy && goalMode(upkeepOrVirtual()) === 'run') blockers.push(upkeepOrVirtual().hold?.staleMove || chainStale
+    ? `Upkeep runs again: the move ${op?.fleet ?? ''} is past the kit's 6-hour bound, so its chores and fix tickets may start here mid-move. Finish now with what is left, or end it and move afresh: fleet un${fm} (it undoes the move; fleet resume until fleet status shows no fleet op in force), then fleet ${fm} --move`
     : `Upkeep runs: a goal joined the fleet mid-move, off the move, so the move no longer holds Upkeep: run fleet ${fm} --move (it extends ${op?.fleet ?? 'the move'} to the goals not on it)`);
 
   const sessions = liveSessions().map((x) => {

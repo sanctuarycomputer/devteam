@@ -84,8 +84,11 @@ test('a --move joining a chain past its bound refuses, by every path; no line re
     for (const by of ['supervisor', 'owner', 'supervisor', 'owner']) {
       for (const prior of [up().hold.prior ?? { mode: 'run' }, { mode: 'drain' }]) {
         const file = path.join(F.logDir, `${by}-${new Date().toISOString().slice(0, 7)}.jsonl`);
+        const was = up().hold.fleet;
         fs.appendFileSync(file, line({ id: U, type: 'goal', op: 'set', at: new Date().toISOString(), by, ...(by === 'owner' ? { channel: 'cli' } : {}), hold: { mode: 'park', reason: 'again', fleet: `f-20261203-00000009${i++}`, host: 'h', move: true, prior } }));
         assert.equal(up().hold_view.mode, 'run', `${by} ${JSON.stringify(prior)}: no line starts the chain afresh`);
+        // the supervisor's is not even taken: a re-point never takes Upkeep off a move past its bound
+        if (by === 'supervisor') assert.equal(up().hold.fleet, was, `${JSON.stringify(prior)}: set aside, Upkeep keeps its mark`);
       }
     }
   } finally { F.done(); }
@@ -107,5 +110,50 @@ test('a park move over a re-drain after a mid-move run holds Upkeep, and its und
     assert.notEqual(F.upkeep().hold.fleet ?? null, Y, `no mark of the old move: ${JSON.stringify(F.upkeep().hold)}`);
     for (let i = 0; i < 4 && !/no fleet park or drain in force/.test(ok(old, ['fleet', 'resume'], SUP)); i++);
     assert.equal(F.upkeep().hold.fleet ?? null, null, `nothing left: ${JSON.stringify(F.upkeep().hold)}`);
+  } finally { F.done(); }
+});
+
+// The chain is the one Upkeep's hold belongs to: once nothing is on a stale move any more (the owner ran
+// Upkeep and every goal by hand), no move is in force, so a --move starts a fresh chain and holds
+test('a --move after a stale move that nothing holds any more starts afresh', () => {
+  const F = setup('chain-gone');
+  const { old, ok, G } = F;
+  try {
+    const STALE = { DEVTEAM_UPKEEP_MOVE_STALE_HOURS: '0.002' }; // 7.2 seconds
+    ok(old, ['fleet', 'park', '--move'], { ...SUP, ...STALE });
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 7700);
+    ok(old, ['goal', 'hold', G, 'run', '--owner'], STALE);
+    ok(old, ['goal', 'hold', 'upkeep', 'run', '--owner'], STALE);
+    assert.equal(json(ok(old, ['goal', 'show', 'upkeep', '--json'], STALE)).hold.fleet ?? null, null, 'nothing is on the old move');
+    assert.match(ok(old, ['fleet', 'park', '--move'], { ...SUP, ...STALE }), /Upkeep included/);
+    assert.equal(json(ok(old, ['goal', 'show', 'upkeep', '--json'], STALE)).hold_view.mode, 'park', 'a fresh chain holds Upkeep');
+  } finally { F.done(); }
+});
+
+// Review 21 (minor): after a hand line the fold lets go, fleet status still says the move chain is past
+// its bound (read by moveChainStart, not from the mark put back), and its way out names no --move over
+// the stale chain, which would refuse
+test('past the bound, fleet status names the bound and a way out that works', () => {
+  const F = setup('stale-put-back');
+  const { old, ok, G } = F;
+  try {
+    const STALE = { DEVTEAM_UPKEEP_MOVE_STALE_HOURS: '0.002' }; // 7.2 seconds
+    ok(old, ['fleet', 'park', '--move'], { ...SUP, ...STALE });
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 7700);
+    ok(old, ['goal', 'hold', G, 'run', '--owner'], STALE);
+    const U = json(ok(old, ['goal', 'show', 'upkeep', '--json'], STALE)).id;
+    fs.appendFileSync(path.join(F.logDir, `owner-${new Date().toISOString().slice(0, 7)}.jsonl`), line({ id: U, type: 'goal', op: 'set', at: new Date().toISOString(), by: 'owner', channel: 'cli', hold: { mode: 'park', reason: 'by hand', fleet: 'f-20261203-000000099', host: 'h', move: true, prior: { mode: 'run' } } }));
+    // the fold puts back the old move's mark
+    const u = json(ok(old, ['goal', 'show', 'upkeep', '--json'], STALE)).hold;
+    assert.equal(u.fleet !== 'f-20261203-000000099' && u.move, true, JSON.stringify(u));
+    // with Alpha running the fleet is no move of the whole; the way out names no --move that would refuse
+    const st = F.run(old, ['fleet', 'status', '--no-fetch'], { ...SUP, ...STALE }).out;
+    assert.match(st, /the move chain in force is past the kit's 6-hour bound, so a --move can't hold Upkeep: run fleet resume/, st);
+    assert.doesNotMatch(st, /it extends/);
+    // the owner parks Alpha by hand: the fleet reads parked, Upkeep runs, and status says why: the bound
+    ok(old, ['goal', 'hold', G, 'park', '--owner', '--reason', 'later'], STALE);
+    const st2 = F.run(old, ['fleet', 'status', '--no-fetch'], { ...SUP, ...STALE }).out;
+    assert.match(st2, /Upkeep runs again: the move \S+ is past the kit's 6-hour bound/, st2);
+    assert.doesNotMatch(st2, /a goal joined the fleet mid-move/);
   } finally { F.done(); }
 });

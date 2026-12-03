@@ -62,7 +62,7 @@ export const ALONE = ['test/bounds.test.mjs', 'test/browser-handover.close.test.
 // Files known to run longer than 300 s get a longer watchdog here (kit-210 split dashboard.test.mjs).
 // recurring-registry nears 300 s on CI's slowest runner (281 s on Node 18; kit-162 final-11 F2).
 // ack-budget waits on real clocks (ack windows, a move's minute ticking over): about 310 s here.
-export const LONG = { 'test/recurring-registry.test.mjs': 600, 'test/ack-budget.test.mjs': 600 };
+export const LONG = { 'test/recurring-registry.test.mjs': 600, 'test/ack-budget.test.mjs': 600, 'test/upkeep-move-matrix.test.mjs': 600, 'test/upkeep-move-matrix-moves.test.mjs': 600 };
 export const GROUPS = ['chain', 'alone', 'chrome', 'rest'];
 export class UsageError extends Error {}
 
