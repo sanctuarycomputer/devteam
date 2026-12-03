@@ -644,10 +644,27 @@ test('the Inbox in the panel', { skip: SKIP, timeout: 600000 }, async (t) => {
       await p.clickAt(cL.x + 2, cL.y + 2, 8);
       await p.hold('Shift', false); shifted = false;
     }, `TL.draft?.subject?.ref === 'lesson:${L1}' && ${CARD}.parentElement?.id === 'tl' && ${SHOWN(CARD)} && ${BESIDE}`, "a draft beside L1's card");
+    // (kit-1130: a data read redraws the Inbox tab's cards, every 300 ms here, and the draft's card follows L1's card
+    // redrawn. Placed from the click point instead, it moved 2px at the next redraw, 690 to 692, and the gap read -2 in
+    // CI whenever that redraw landed before the read. So the gap is read after the page's own next redraw of L1's card)
+    await p.ev(`document.getElementById('k-${L1}').__old = 1; void 0`);
+    await soon(`!!document.getElementById('k-${L1}') && !document.getElementById('k-${L1}').__old`, "the page's next redraw of L1's card");
+    await p.ev(FRAMES);
     // at 1440, at rest: its right edge 10px left of the panel's (spec §2.6), within 1px
     await soon(STEADY('#tl-card'), 'the draft at rest');
     const gap = await p.ev(`document.getElementById('threads').getBoundingClientRect().left - 10 - ${CARD}.getBoundingClientRect().right`);
     assert.ok(Math.abs(gap) <= 1, `the card's right edge is the panel's left less 10px (off by ${gap}; the card ${JSON.stringify(await p.ev(`[${CARD}.className, ${CARD}.getBoundingClientRect().toJSON(), document.getElementById('threads').getBoundingClientRect().left, TL.draft?.px, TL.draft?.py]`))})`);
+    // (kit-1130: the draft finds its card again only among the Inbox's own cards: a copy with the same id elsewhere in the
+    // page, here one planted in the peek's body, which comes before #questions, is never taken)
+    // (the planted copy is taken out however the step ends, so nothing after subtest 5 sees it)
+    let kept = false;
+    try {
+      await p.ev(`(() => { const c = document.createElement('div'); c.id = 'k-${L1}'; c.dataset.planted = '1'; c.hidden = true; document.getElementById('drawer-body').prepend(c); document.querySelector('#questions > [id="k-${L1}"]').__old = 1; })()`);
+      await soon(`!!document.querySelector('#questions > [id="k-${L1}"]') && !document.querySelector('#questions > [id="k-${L1}"]').__old`, "the page's next redraw of L1's card, a copy of its id in the peek");
+      await p.ev(FRAMES);
+      kept = await p.ev(`TL.draft?.el === document.querySelector('#questions > [id="k-${L1}"]')`);
+    } finally { await p.ev("document.querySelector('#drawer-body > [data-planted]')?.remove(); void 0").catch(() => {}); }
+    assert.equal(kept, true, "L1's draft keeps its card in #questions, not the copy of its id in the peek");
     await soon(STEADY('#tl-card [data-tl-close]'), 'the × at rest'); await p.click('#tl-card [data-tl-close]');
     await soon(`${CARD}.hidden && !TL.draft`, "L1's draft let go");
 

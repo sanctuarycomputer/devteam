@@ -34,6 +34,10 @@ export function el(...a: Parameters<typeof Cards.el>): ReturnType<typeof Cards.e
   return Cards.el(...a);
 }
 
+export function htmlEl(...a: Parameters<typeof Cards.htmlEl>): ReturnType<typeof Cards.htmlEl> {
+  return Cards.htmlEl(...a);
+}
+
 export function hubKey(...a: Parameters<typeof Rules.hubKey>): ReturnType<typeof Rules.hubKey> {
   return Rules.hubKey(...a);
 }
