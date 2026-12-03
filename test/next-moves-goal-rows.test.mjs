@@ -17,14 +17,14 @@ const DT = path.join(here, '..', 'docs', 'devteam', 'scripts', 'devteam.mjs');
 const SRC = fs.readFileSync(DT, 'utf8');
 
 /* the next-move@1 checker, as test/next-moves.test.mjs has it */
-const FIELDS = ['subject', 'move', 'words', 'holder', 'ref', 'title', 'since', 'command', 'covered_by', 'quiet', 'via', 'flag', 'rung', 'chore', 'wait'];
+const FIELDS = ['subject', 'move', 'words', 'holder', 'ref', 'title', 'since', 'command', 'covered_by', 'quiet', 'via', 'flag', 'rung', 'chore', 'wait', 'chain'];
 const HOLDERS = ['owner', 'supervisor', 'planner', 'worker', 'nobody'];
 const REF_KINDS = ['q', 'm', 'ticket', 'goal', 'chore', 'pr', 'o', 't', 'a'];
 const QUIET = [null, 'hold', 'drain', 'queue'];
 const VIA_KINDS = [null, 'ticket:', 'planner:', 'goal:', 'chore:'];
-const FLAGS = [null, 'owed', 'stalled', 'none'];
+const FLAGS = [null, 'owed', 'stalled', 'none', 'waiting'];
 const RUNGS = [0, 1, 2];
-const ALWAYS = FIELDS.filter((f) => f !== 'chore' && f !== 'wait');
+const ALWAYS = FIELDS.filter((f) => f !== 'chore' && f !== 'wait' && f !== 'chain');
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
 const isIso = (s) => typeof s === 'string' && ISO.test(s) && !Number.isNaN(Date.parse(s));
 const KEBAB = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -806,11 +806,11 @@ test('next-moves: flags come from holder and age alone, with the two settings', 
     const s = P.raw(`goal:${S}`);
     assert.equal(s.flag, 'owed');
     assert.equal(s.rung, 1);
-    assert.equal(P.raw(`goal:${O}`).flag, null, 'the owner never owes');
+    assert.equal(P.raw(`goal:${O}`).flag, 'waiting', 'the owner never owes: an open question is a known wait');
     assert.equal(P.raw(`goal:${H}`).flag, null, 'quiet');
     P.moves();
   });
-  await t.test('past next_move_stall_hours: any holder\'s move is stalled, a quiet one never', () => {
+  await t.test('past next_move_stall_hours: an owner\'s question is waiting (a known wait), a quiet move unflagged', () => {
     const P = project('flag-stalled', { next_move_stall_hours: 0 });
     const O = P.gappy('Asked long ago');
     P.ask(['--kind', 'goal-definition', '--goal', O, '--question', 'What is it for?']);
@@ -818,8 +818,8 @@ test('next-moves: flags come from holder and age alone, with the two settings', 
     P.owner(['goal', 'hold', H, 'park', '--owner']);
     const o = P.raw(`goal:${O}`);
     assert.equal(o.holder, 'owner');
-    assert.equal(o.flag, 'stalled');
-    assert.equal(o.rung, 2);
+    assert.equal(o.flag, 'waiting');
+    assert.equal(o.rung, 0);
     assert.equal(P.raw(`goal:${H}`).flag, null, 'quiet');
     P.moves();
   });
