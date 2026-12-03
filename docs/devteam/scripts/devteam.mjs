@@ -749,6 +749,11 @@ const SETTINGS_DEFAULTS = {
   // shared with other fleets, so this is the supervisor's, like the caps above: 0.5 to 0.95, and
   // an invalid value counts as the default.
   machine_memory_ceiling: 0.8,
+  // Whether the kit starts ready work by itself when there is room (supervisor.md §5, Auto-start):
+  // 'off' never; 'when-freed' only a ticket that waited for room while it was ready; 'always' any
+  // ticket ready and stable. The supervisor's own, like the caps; off by default, as a start is the
+  // supervisor's call until a project turns this on. Anything else counts as off.
+  auto_start_ready: 'off',
   // Minutes without a browser command before the supervisor's browser (devteam.mjs browser) stops
   // its Chrome; a whole number from 1 to 1440, and anything else counts as the default.
   browser_idle_minutes: 30,
@@ -909,6 +914,7 @@ const SETTINGS_WORDS = Object.freeze({
   max_active_per_component: ['Fleet and capacity', 'Workers at once, per component', 'the most workers at the same time within one component', 'value'],
   max_active_planners: ['Fleet and capacity', 'Planners at once', 'the most planners running together; none means no cap', 'value'],
   machine_memory_ceiling: ['Fleet and capacity', 'Memory ceiling', "share of the machine's memory at or above which a new worker or planner waits", 'value'],
+  auto_start_ready: ['Fleet and capacity', 'Start ready work by itself', 'off; when-freed: the kit starts a ticket that waited for room once there is room; always: any ticket ready a few minutes with room', 'value'],
   browser_idle_minutes: ['Fleet and capacity', 'Browser idle stop', "minutes without a browser command before the supervisor's browser stops", 'value'],
   suspend_idle_minutes: ['Fleet and capacity', 'Suspend idle sessions', 'minutes a waiting worker or planner sits at its prompt before its agent is ended to free memory (a message resumes it); none means never', 'value'],
   tick_minutes: ['Fleet and capacity', 'Supervisor tick', 'how often the supervisor looks over everything when nothing wakes it', 'value'],
@@ -985,6 +991,7 @@ const SETTING_SHAPES = Object.freeze({
   forge: (v) => ['github', 'git'].includes(v),
   merge_method: (v) => ['merge', 'squash', 'rebase'].includes(v),
   upstream_sync: (v) => ['adopt', 'ask'].includes(v),
+  auto_start_ready: (v) => AUTO_START_MODES.includes(v),
   release: (v) => v !== undefined && releaseProblem(v) === null,
   alpha: (v) => typeof v === 'boolean',
   // a scoped npm name, by a stricter rule than npm's own: @scope/name, each part lower-case letters,
@@ -5735,6 +5742,7 @@ function cmdValidate() {
       }
     }
     { const p = memoryCeilingProblem(s.machine_memory_ceiling); if (p) errors.push(p); }
+    { const p = autoStartProblem(s.auto_start_ready); if (p) errors.push(p); }
     { const p = suspendIdleProblem(s.suspend_idle_minutes); if (p) errors.push(p); }
     warnings.push(...reg.warnings);
     // With lines, check-pr and merge judge the tree a PR would land, which takes git 2.38; say so
@@ -27086,6 +27094,119 @@ function memoryFull(s = loadSettings()) {
   if (!m || m.inUse < ceiling * m.max) return null;
   return { ...m, ceiling, words: `the machine's memory is at ${GiB(m.inUse)} of ${GiB(m.max)} GB (${Math.round((m.inUse * 100) / m.max)}%${cacheWords(m)}), at or over its ${Math.round(ceiling * 100)}% ceiling` };
 }
+/* auto-start start */
+// auto_start_ready (supervisor.md §5, Auto-start): whether the kit starts a ready ticket by itself
+// when there is room for it, on the dashboard's minute tick (auto-start-tick), as worker <id> would.
+// 'off' (the default) starts nothing; 'when-freed' starts only a ticket that waited for room (the
+// machine's memory at its ceiling, or a cap at its limit) while it was ready; 'always' any ticket
+// ready and stable. Anything else counts as off. Whatever it says, the tick wakes the supervisor's
+// wait when room frees while ready work waits. Pure here, so a test runs it by itself.
+const AUTO_START_MODES = ['off', 'when-freed', 'always'];
+const AUTO_START_DEFAULT = 'off';
+const autoStartMode = (v) => (AUTO_START_MODES.includes(v) ? v : AUTO_START_DEFAULT);
+const autoStartProblem = (v) => (v === undefined || v === null || AUTO_START_MODES.includes(v) ? null : `settings.auto_start_ready is ${JSON.stringify(v) ?? String(v)}: it is "off", "when-freed" or "always"; until it is, off applies`);
+// The rules' numbers. stable: a ticket ready this long, seen by every tick in between (a tick
+// further than gap from the last one that saw it starts the count again), may start. quiet: nothing
+// starts within this long of the supervisor's own start, end, hold or release, so the kit never races
+// a supervisor mid-decision. per_hour: starts an hour, and spacing between two (one a tick). margin:
+// the machine's memory must be this far under the ceiling (a share of the machine). retry: a start
+// that failed is not tried again for this long.
+const AUTO_START = Object.freeze({ stable_ms: 3 * 60000, gap_ms: 150000, quiet_ms: 5 * 60000, per_hour: 4, spacing_ms: 55000, margin: 0.05, retry_ms: 30 * 60000, wakes_kept: 20 });
+const autoStartCap = (v) => (typeof v === 'number' && v > 0 ? v : Infinity);
+const autoStartPct = (x) => Math.round(x * 100);
+// The rows that could start but for room: build rows with no running ticket overlapping their touches.
+const autoStartEligible = (ready) => (ready ?? []).filter((r) => r && r.mode === 'build' && !(r.overlaps_active ?? []).length);
+// Why a ready row has no room now, or null: max_active_tickets, max_active_per_component, and the
+// machine's memory, at the ceiling less margin (margin 0 is the kit's own rule, which an unread
+// reading never blocks; with a margin an unread reading is no room: auto-start never starts blind).
+function autoStartNoRoom(row, input, margin) {
+  const caps = input.caps ?? {};
+  const n = (input.active ?? []).length;
+  const capAll = autoStartCap(caps.max_active_tickets);
+  if (n >= capAll) return `${n}/${capAll} workers, at max_active_tickets`;
+  const inC = (input.perComponent ?? {})[row.component] ?? 0;
+  const capC = autoStartCap(caps.max_active_per_component);
+  if (inC >= capC) return `${inC}/${capC} workers in ${row.component}, at max_active_per_component`;
+  const m = input.memory;
+  if (!m || !(m.max > 0) || !Number.isFinite(m.inUse)) return margin > 0 ? "the machine's memory can't be read" : null;
+  const at = m.ceiling - margin;
+  if (m.inUse >= at * m.max) return `memory at ${autoStartPct(m.inUse / m.max)}%, ${margin > 0 ? `not ${autoStartPct(margin)} points under` : 'at or over'} its ${autoStartPct(m.ceiling)}% ceiling`;
+  return null;
+}
+// Whether the kit may start this ticket now, by every rule but the clocks (stable, quiet, the rate):
+// null, or why not. The tick picks with it and worker --for auto-start checks it again just before
+// it starts, from what it reads then.
+function autoStartRefusal(id, input) {
+  const mode = autoStartMode(input.mode);
+  if (mode === 'off') return 'auto_start_ready is off';
+  if (input.fleet) return `${input.fleet}: nothing starts`;
+  const row = (input.ready ?? []).find((r) => r && r.id === id);
+  if (!row) return `${id} is not on ready's list (held, parked, waiting on a dependency, or its goal held)`;
+  if (row.mode !== 'build') return `${id} is not ready to build`;
+  if ((row.overlaps_active ?? []).length) return `${id}'s touches overlap ${row.overlaps_active.join(', ')}, still running`;
+  if ((input.launched ?? []).includes(id)) return `${id} was started before: only the supervisor starts it again`;
+  return autoStartNoRoom(row, input, AUTO_START.margin);
+}
+// One tick: what it starts (one at most), what it wakes the supervisor with (once at most), and
+// the state the next tick reads. input, as auto-start-tick reads it:
+//   now           ms
+//   mode          auto_start_ready as written
+//   ready         ready's rows, in its order: { id, component, kind, mode, overlaps_active? }
+//   active        the workers that count (ready's active); perComponent their count by component
+//   caps          { max_active_tickets, max_active_per_component }
+//   memory        { inUse, max, ceiling } (bytes, and the ceiling as a share), or null where unread
+//   fleet         words when the fleet is parked, drained or under an old drain, else null
+//   launched      ticket ids ever launched (a worker-slots act, or a phase line)
+//   supervisorAt  ms of the newest start, end, hold or release not the kit's own, or null
+//   startsAt      ms of each auto-start in the log
+//   state         the last tick's state, or null
+// returns { state, start: { id, why } | null, wake: { at, ready, freed, why } | null, idle: words | null }
+function autoStartDecide(input) {
+  const now = input.now;
+  const before = input.state && typeof input.state === 'object' ? input.state : {};
+  const seen = before.tickets && typeof before.tickets === 'object' ? before.tickets : {};
+  const eligible = autoStartEligible(input.ready);
+  const tickets = {};
+  // room by the kit's own rule (no margin): what the supervisor's worker <id> would do
+  const roomNow = eligible.filter((r) => !autoStartNoRoom(r, input, 0));
+  for (const r of eligible) {
+    const p = seen[r.id];
+    const fresh = !p || !(now - p.last <= AUTO_START.gap_ms) || !(p.first <= now);
+    tickets[r.id] = { first: fresh ? now : p.first, last: now, waited: (!fresh && !!p.waited) || !roomNow.includes(r), ...(p && Number.isFinite(p.failed_at) && now - p.failed_at < AUTO_START.retry_ms ? { failed_at: p.failed_at } : {}) };
+  }
+  const blocked = eligible.length > 0 && roomNow.length === 0;
+  const blockedWhy = blocked ? autoStartNoRoom(eligible[0], input, 0) : null;
+  const freed = !!before.blocked && !blocked && eligible.length > 0;
+  const state = { at: now, blocked, ...(blocked ? { blocked_why: blockedWhy } : {}), tickets };
+  const mode = autoStartMode(input.mode);
+  let start = null;
+  let idle = null;
+  const hour = (input.startsAt ?? []).filter((t) => now - t < 3600000 && t <= now);
+  const lastStart = Math.max(-Infinity, ...(input.startsAt ?? []).filter((t) => t <= now));
+  if (mode === 'off') idle = 'auto_start_ready is off';
+  else if (input.fleet) idle = `${input.fleet}: nothing starts`;
+  else if (Number.isFinite(input.supervisorAt) && now - input.supervisorAt < AUTO_START.quiet_ms) idle = `the supervisor started, ended, held or released something ${Math.max(0, Math.round((now - input.supervisorAt) / 60000))} min ago: it is deciding`;
+  else if (hour.length >= AUTO_START.per_hour) idle = `${hour.length} auto-starts in the last hour, its limit`;
+  else if (now - lastStart < AUTO_START.spacing_ms) idle = 'an auto-start this tick already';
+  else {
+    for (const r of eligible) {
+      const t = tickets[r.id];
+      if (now - t.first < AUTO_START.stable_ms) continue;
+      if (t.failed_at !== undefined) continue;
+      if (mode === 'when-freed' && !t.waited) continue;
+      if (autoStartRefusal(r.id, input)) continue;
+      const n = (input.active ?? []).length;
+      const m = input.memory;
+      const cap = autoStartCap((input.caps ?? {}).max_active_tickets);
+      start = { id: r.id, why: `ready ${Math.floor((now - t.first) / 60000)} min${t.waited ? ', after it waited for room' : ''}; ${n + 1}/${Number.isFinite(cap) ? cap : 'no cap'} workers with it; memory at ${autoStartPct(m.inUse / m.max)}%, under its ${autoStartPct(m.ceiling)}% ceiling` };
+      break;
+    }
+    if (!start) idle = eligible.length ? 'no ready ticket has been ready and stable with room' : 'nothing ready';
+  }
+  const wake = freed || start ? { at: now, ready: eligible.length, freed, why: freed ? `room freed${before.blocked_why ? ` (it was: ${before.blocked_why})` : ''}` : 'auto-start' } : null;
+  return { state, start, wake, idle };
+}
+/* auto-start end */
 /* box-memory start */
 // The memory reading's names, here so its check reads nothing outside this region (a test runs it
 // alone). The ceiling's bounds are memoryCeilingProblem's; the test holds the two equal.
