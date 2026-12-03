@@ -56,34 +56,9 @@
       "cause": "P3 waits a fixed 30 s for a child hub and takes ports freePort let go of; on a loaded runner the hub isn't running from A in time. Not confirmed",
       "until": "2027-01-03"
     },
-    "test/operator-threads.pane.test.mjs": {
-      "reason": "10 older failures on all four majors",
-      "cause": "'a laptop's operator is started once: by the first words or by start': a timing window between two starts. Not found",
-      "until": "2027-01-03"
-    },
-    "test/exterior-plain.test.mjs": {
-      "reason": "11 older failures, all on Node 18 and 20",
-      "cause": "P1t bounds a hostile or large text's read at under 2 s each: a wall-clock bound on a loaded runner. Not found whether Node 18/20 are slower or their shards busier",
-      "until": "2027-01-03"
-    },
-    "test/split-apps-try.test.mjs": {
-      "reason": "12 older failures on all four majors",
-      "cause": "B4 mostly ('a change to the shared code or the build scripts rebuilds both apps'), B1, B6, L1: rebuild detection by file times. Not found",
-      "until": "2027-01-03"
-    },
-    "test/chrome-no-answer.test.mjs": {
-      "reason": "7 older failures",
-      "cause": "'processesOf: a read that never ends keeps its place': a held /proc read and its timer race. Not found",
-      "until": "2027-01-03"
-    },
     "test/artifact-notes-responder.test.mjs": {
       "reason": "1 of 77 fresh flaky jobs, 7 older",
       "cause": "'artifact notes on main go to the responder while it can take them' and the drawing case: a wait on the responder session. Not found",
-      "until": "2027-01-03"
-    },
-    "test/org-access.people-page.test.mjs": {
-      "reason": "5 older failures, 4 of them timeouts on Node 18 and 20",
-      "cause": "hangs on Node 18 and 20 (the file takes about 6 s there): a request with no timeout. Not found which",
       "until": "2027-01-03"
     }
   }
