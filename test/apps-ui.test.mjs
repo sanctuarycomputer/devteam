@@ -3,16 +3,24 @@
 // COMPAT.md item it covers. EXPECT holds, for every specimen of every component, the markup it must render:
 // a shared helper's output (U2 runs the helper from index.html, in node:vm, and compares), or a template's
 // (its `from` is the template in index.html, and the html must match it with each ${…} as a wildcard).
-// Always (main's CI too, nothing built): the components are the 30, each specimens file's titles are its
+// kit-1042 (the dashboard's sweep) adds 11 components, the views' renders of them (SWEEP), the CSS rules that
+// moved into a component's own <name>.css (MOVED), and the string forms (STRING_FORMS, ruling
+// d-20261203-032557515).
+// Always (main's CI too, nothing built): the components are the 41, each specimens file's titles are its
 // EXPECT keys (U1); every entry is its helper's output or matches its template (U2); each component keeps the
-// conventions: typed props, react imports only, no data, no API, no effect (U3); every class-like word it
-// holds is styled by kit-988's shell CSS or by no CSS at all (U4). In the tree, with Chrome (U5): the tree's
-// built dashboard at /#design-system, where each specimen's DOM equals its EXPECT markup, parsed in the same
-// page, node by node, and every class on it is kit-988's, an icon, a word of a component's source, or its
-// specimen's.
+// conventions: typed props, imports from react, a sibling or its own ./<name>.css only, no data, no API, no
+// effect (U3); every class-like word it holds is styled by kit-988's shell CSS, by a component's own CSS, or by
+// no CSS at all (U4); each site file of the sweep imports and renders its components and holds no marker (U6);
+// each moved rule is in its component's CSS byte for byte and in no view's (U7). In the tree, with Chrome, one
+// project, dashboard server and Chrome for the three: the tree's built dashboard at /#design-system, where each
+// specimen's DOM equals its EXPECT markup, parsed in the same page, node by node, and every class on it is
+// kit-988's, an icon, a word of a component's source, or its specimen's (U5); every specimen of every component
+// with a string form renders, through it, the DOM its React form does, and an exact one its EXPECT bytes (U8,
+// the ui folder compiled by test/lib/ui-forms.mjs); on /, every rule of every component's own CSS loads after
+// shell.css and before the view CSS it moved from (U9).
 // When index.html changes on main after kit-1041's base, an entry whose helper or template changed is a todo
 // that names it (the sweeps, kit-1042/1043, reconcile), never a failure, and the file always loads.
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -21,9 +29,11 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { spawn } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
+import { canDrive, openChrome } from './lib/chrome.mjs';
 import { PORTS, bareProject } from './lib/kit.mjs';
+import { uiForms } from './lib/ui-forms.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(here, '..');
@@ -33,7 +43,7 @@ const INDEX = path.join(ROOT, 'docs', 'devteam', 'dashboard', 'index.html');
 const HUB = path.join(ROOT, 'docs', 'devteam', 'dashboard', 'hub.html');
 const read = (f) => fs.readFileSync(f, 'utf8');
 
-export const NAMES = ['badge', 'banner', 'button', 'card', 'card-head', 'card-menu', 'context', 'dot', 'empty', 'fleet-switch', 'gate-dot', 'heartbeat', 'hold-bar', 'loading', 'peek-section', 'pill', 'props-table', 'row-inline', 'row-line', 'rows', 'section', 'segmented', 'select', 'stat', 'table', 'tab-bar', 'text-area', 'text-field', 'timeline', 'title-link'].sort();
+export const NAMES = ['badge', 'banner', 'button', 'card', 'card-head', 'card-menu', 'context', 'dot', 'empty', 'fleet-switch', 'gate-dot', 'heartbeat', 'hold-bar', 'loading', 'peek-section', 'pill', 'props-table', 'row-inline', 'row-line', 'rows', 'section', 'segmented', 'select', 'stat', 'table', 'tab-bar', 'text-area', 'text-field', 'timeline', 'title-link', 'attachment-pill', 'compound-box', 'down-banner', 'drawer-head', 'drop-box', 'file-chip', 'legend', 'meter', 'no-shell', 'phase-strip', 'stepper'].sort();
 
 // [component, specimen title, { html, helper?, args?, from?, prefix?, show?, fill? }]
 // A template entry: `from` is the template, a substring of index.html. The html must match it whole, with each
@@ -173,6 +183,140 @@ test(`U1 the components in src/shared/ui/ are the ${NAMES.length}, each with its
   }
 });
 
+// kit-1042: the dashboard's sweep. SWEEP: each site file of the sweep (under src/views/) with the components it
+// renders from src/shared/ui/; the PR body lists the same (U6). MOVED: each CSS rule the sweep moved, unchanged,
+// from a view's CSS into the component's own <name>.css, as [component, from (under src/views/), its text at the
+// base] (U7).
+export const SWEEP = {
+  'attachments/chips.ts': ['file-chip'],
+  'attachments/compound-box.ts': ['compound-box'],
+  'attachments/pills.ts': ['attachment-pill', 'drop-box'],
+  'board/index.tsx': ['card', 'card-head', 'legend'],
+  'board/progress.ts': ['meter'],
+  'goals/cards.ts': ['badge', 'card', 'hold-bar', 'segmented', 'title-link'],
+  'goals/order.ts': ['empty'],
+  'loop/index.tsx': ['card', 'tab-bar'],
+  'overview/index.tsx': ['down-banner'],
+  'overview/render.ts': ['badge', 'empty', 'row-line', 'rows', 'section', 'stat'],
+  'peek-kinds/files.ts': ['loading'],
+  'peek-kinds/goal-peek.ts': ['badge', 'card', 'loading', 'peek-section', 'timeline'],
+  'peek-kinds/goals.ts': ['badge', 'gate-dot'],
+  'peek-kinds/lineage.ts': ['badge', 'card', 'loading'],
+  'peek-kinds/messages.ts': ['badge', 'card'],
+  'peek-kinds/records.ts': ['badge', 'loading'],
+  'peek-kinds/tickets.ts': ['badge'],
+  'peeks/history.ts': ['loading', 'timeline'],
+  'peeks/index.tsx': ['button', 'drawer-head'],
+  'peeks/pieces.ts': ['card', 'gate-dot', 'legend', 'no-shell', 'phase-strip', 'table'],
+  'peeks/props.ts': ['button', 'peek-section', 'props-table'],
+  'review/index.tsx': ['no-shell'],
+  'settings/jobs.ts': ['card'],
+  'settings/page.ts': ['card', 'stepper'],
+  'threads-panel/index.tsx': ['button', 'no-shell'],
+  'viewer/index.tsx': ['button', 'no-shell'],
+};
+export const MOVED = [
+  ["legend", "board/board.css", ".legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12px; color: var(--fg-2); margin-bottom: 6px; }"],
+  ["legend", "board/board.css", ".legend i { display: inline-block; width: 18px; height: 0; border-top: 2px solid var(--muted); vertical-align: middle; margin-right: 6px; }"],
+  ["legend", "board/board.css", ".legend i.done { border-top-color: var(--series-1); } .legend i.scope { border-top-style: dashed; } .legend i.fc { border-top-color: var(--series-1); border-top-style: dotted; }"],
+  ["meter", "board/board.css", ".meter { height: 6px; background: var(--well); border-radius: 3px; overflow: hidden; }"],
+  ["meter", "board/board.css", ".meter span { display: block; height: 100%; background: var(--series-1); border-radius: 3px; }"],
+  ["stepper", "settings/settings.css", ".stepper { display: inline-flex; align-items: center; } .seg .stepper { border-left: 1px solid var(--line-2); }"],
+  ["stepper", "settings/settings.css", ".stepper button { height: 28px; width: 28px; padding: 0; margin: 0; border: 0; border-radius: 0; }"],
+  ["drop-box", "attachments/attachments.css", ".dropbox { margin-top: 8px; border: 1px solid var(--line-2); border-radius: 6px; background: var(--surface); min-width: 0; }"],
+  ["drop-box", "attachments/attachments.css", ".dropbox textarea, .tl-compose .dropbox textarea { display: block; margin: 0; border: 0; border-radius: 6px; background: transparent; }"],
+  ["drop-box", "attachments/attachments.css", ".dropbox textarea:focus { box-shadow: none; border: 0; }"],
+  ["drop-box", "attachments/attachments.css", ".dropbox:focus-within { border-color: var(--blue); box-shadow: 0 0 0 3px color-mix(in srgb, var(--blue) 18%, transparent); }"],
+  ["drop-box", "attachments/attachments.css", ".dropbox.drop-over { border: 1px dashed var(--blue); }"],
+  ["drop-box", "attachments/attachments.css", ".dropbox > .pills { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 8px; min-width: 0; }"],
+  ["drop-box", "attachments/attachments.css", ".dropbox > .pills:not(:empty) { padding-bottom: 8px; }"],
+  ["attachment-pill", "attachments/attachments.css", ".att-pill { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; max-width: 100%; min-width: 0; font-size: 11px; font-weight: 500; line-height: 18px; padding: 0 2px 0 7px; border-radius: 999px; white-space: nowrap;\n    --c: var(--fg-2); color: var(--c); background: color-mix(in srgb, var(--c) 9%, transparent); border: 1px solid color-mix(in srgb, var(--c) 22%, transparent); }"],
+  ["attachment-pill", "attachments/attachments.css", ".att-pill i { flex: none; }"],
+  ["attachment-pill", "attachments/attachments.css", ".att-pill .pill-name { min-width: 0; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); }"],
+  ["attachment-pill", "attachments/attachments.css", ".att-pill .pill-size, .att-pill .pill-up { flex: none; color: var(--muted); }"],
+  ["attachment-pill", "attachments/attachments.css", ".att-pill button[data-pill-remove] { flex: none; height: 18px; width: 18px; margin: 0; padding: 0; border: 0; border-radius: 50%; background: none; color: inherit; line-height: 18px; font-size: 13px; }"],
+  ["attachment-pill", "attachments/attachments.css", ".att-pill button[data-pill-remove]:hover { background: var(--hover); opacity: 1; }"],
+  ["attachment-pill", "attachments/attachments.css", ".att-pill.refused { --c: var(--red-fg); white-space: normal; border-radius: 9px; padding-right: 7px; }"],
+  ["attachment-pill", "attachments/attachments.css", ".att-pill.refused .pill-why { flex: 1 0 100%; min-width: 0; overflow-wrap: anywhere; padding-bottom: 2px; }"],
+  ["file-chip", "attachments/attachments.css", ".file-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; min-width: 0; }"],
+  ["file-chip", "attachments/attachments.css", ".file-chip { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; min-width: 0; height: auto; margin: 0; padding: 0 7px; border-radius: 999px; font: inherit; font-size: 11px; font-weight: 500; line-height: 18px; white-space: nowrap; text-decoration: none; cursor: pointer;\n    --c: var(--fg-2); color: var(--c); background: color-mix(in srgb, var(--c) 9%, transparent); border: 1px solid color-mix(in srgb, var(--c) 22%, transparent); }"],
+  ["file-chip", "attachments/attachments.css", ".file-chip:hover { opacity: 1; background: color-mix(in srgb, var(--c) 16%, transparent); }"],
+  ["file-chip", "attachments/attachments.css", "span.file-chip { cursor: default; }"],
+  ["file-chip", "attachments/attachments.css", "span.file-chip:hover { background: color-mix(in srgb, var(--c) 9%, transparent); }"],
+  ["file-chip", "attachments/attachments.css", ".file-chip i { flex: none; }"],
+  ["file-chip", "attachments/attachments.css", ".file-chip .chip-name { min-width: 0; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); }"],
+  ["file-chip", "attachments/attachments.css", ".file-chip .chip-size { flex: none; color: var(--muted); }"],
+  ["file-chip", "attachments/attachments.css", ".file-chip.gone { --c: var(--red-fg); cursor: default; }"],
+  ["file-chip", "attachments/attachments.css", ".file-chip.gone .chip-name { color: var(--muted); text-decoration: line-through; }"],
+  ["file-chip", "attachments/attachments.css", ".file-chip .chip-gone { flex: none; }"],
+  ["compound-box", "attachments/attachments.css", ".cb-row { display: flex; align-items: flex-end; gap: 8px; margin-top: 8px; min-width: 0; }"],
+  ["compound-box", "attachments/attachments.css", ".cb-row > .cbox { flex: 1; min-width: 0; margin: 0; }"],
+  ["compound-box", "attachments/attachments.css", ".cb-row > button { flex: none; margin: 0; }"],
+  ["compound-box", "attachments/attachments.css", ".cb-row > .cbox > textarea { display: block; box-sizing: border-box; width: 100%; margin: 0; border: 0; border-radius: 6px; background: transparent; resize: none; padding: 8px 10px 4px; line-height: 1.45; min-height: 34px; max-height: 160px; overflow-y: hidden; }"],
+  ["compound-box", "attachments/attachments.css", ".cb-row > .cbox > textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }"],
+  ["compound-box", "attachments/attachments.css", ".cbox > .cbar { display: flex; align-items: center; gap: 6px; padding: 0 6px 4px; min-width: 0; }"],
+  ["compound-box", "attachments/attachments.css", ".cbox > .cbar [data-cb-clip] { flex: none; height: 24px; width: 26px; font-size: 14px; border: 0; background: none; color: var(--muted); }"],
+  ["compound-box", "attachments/attachments.css", ".cbox > .cbar [data-cb-clip]:hover { background: var(--hover); color: var(--fg); }"],
+  ["compound-box", "attachments/attachments.css", ".cbox > .cbar .cb-hint { flex: none; margin-left: auto; padding: 0 4px; font-size: 11.5px; line-height: 24px; color: var(--muted); white-space: nowrap; }"],
+  ["compound-box", "attachments/attachments.css", ".cbox > .cb-fname { display: block; padding: 8px 10px 4px; font-size: 13px; line-height: 1.45; min-width: 0; overflow-wrap: anywhere; color: var(--fg-2); }"],
+];
+// The string forms (ruling d-20261203-032557515; the spec's string-forms table): each component a .ts view
+// renders exports `<camel>Html` beside its default. `children` is always markup, as `html`; `markup` names the
+// other props the string form writes as given (markup), every other prop being text (escaped by the form). A
+// markup entry is a prop name, then `[]` for each item of an array and `.<key>` for an item's field (`head[]`:
+// each head cell; `rows[].1`: each row's value), then `:<name>` where the string form takes it under another name
+// (`value:html`). `exact`: the string form writes its template's bytes exactly (S11, S22), so U8 compares it,
+// byte for byte, with the specimen's EXPECT html too.
+export const STRING_FORMS = {
+  badge: { markup: [] }, button: { markup: [] }, card: { markup: [] }, loading: { markup: [] }, empty: { markup: [] },
+  stat: { markup: [] }, 'row-line': { markup: [] }, rows: { markup: [] }, 'hold-bar': { markup: [] }, timeline: { markup: [] },
+  'no-shell': { markup: [] }, legend: { markup: [] },
+  section: { markup: [] }, segmented: { markup: [] }, 'title-link': { markup: [] },
+  'gate-dot': { markup: [] },
+  table: { markup: ['head[]'] },
+  'props-table': { markup: ['rows[].1'] },
+  'peek-section': { markup: [], exact: true },
+  'phase-strip': { markup: [] },
+  meter: { markup: [] },
+  stepper: { markup: ['value:html'] },
+  'drop-box': { markup: ['field', 'pills'], exact: true },
+  'attachment-pill': { markup: [], exact: true },
+  'file-chip': { markup: [] },
+  'compound-box': { markup: ['field', 'button', 'pills'], exact: true },
+};
+
+const VIEWS = path.join(DASH, 'src', 'views');
+const filesUnder = (d) => (fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? filesUnder(path.join(d, e.name)) : [path.join(d, e.name)])) : []);
+const camel = (n) => n.replace(/-([a-z0-9])/g, (_, c) => c.toUpperCase());
+
+test('U6 each site file of the sweep imports each of its components from src/shared/ui/ and renders it (JSX <Pascal in a .tsx, <camel>Html( in a .ts), and holds no marker', () => {
+  const wrong = [];
+  for (const [rel, names] of Object.entries(SWEEP)) {
+    const f = path.join(VIEWS, rel);
+    if (!fs.existsSync(f)) { wrong.push(`views/${rel} is missing`); continue; }
+    const src = read(f), c = noComments(src);
+    if (/ui-candidate/.test(src)) wrong.push(`views/${rel} still holds a ui-candidate marker`);
+    for (const n of names) {
+      if (!NAMES.includes(n)) wrong.push(`SWEEP's ${n} is no component`);
+      if (!new RegExp(`\\bfrom\\s+['"](?:\\.\\./)+shared/ui/${n}['"]`).test(c)) wrong.push(`views/${rel} imports no shared/ui/${n}`);
+      const call = rel.endsWith('.tsx') ? new RegExp(`<${pascal(n)}[\\s/>]`) : new RegExp(`\\b${camel(n)}Html\\(`);
+      if (!call.test(c)) wrong.push(`views/${rel} renders no ${n} (${rel.endsWith('.tsx') ? `<${pascal(n)}` : `${camel(n)}Html(`})`);
+    }
+  }
+  assert.deepEqual(wrong, [], 'every site file renders each of its components from src/shared/ui/');
+});
+
+test('U7 each rule MOVED names is in its component\'s own <name>.css byte for byte, and in no CSS of the views', () => {
+  const viewCss = filesUnder(VIEWS).filter((f) => f.endsWith('.css')).map((f) => [path.relative(VIEWS, f).split(path.sep).join('/'), read(f)]);
+  const wrong = [];
+  for (const [n, from, text] of MOVED) {
+    const own = path.join(UI, `${n}.css`);
+    if (!fs.existsSync(own) || !read(own).includes(text)) wrong.push(`${n}.css lacks ${JSON.stringify(text.slice(0, 60))}`);
+    for (const [f, css] of viewCss) if (css.includes(text)) wrong.push(`views/${f} still holds ${JSON.stringify(text.slice(0, 60))} (from ${from})`);
+  }
+  assert.deepEqual(wrong, [], 'every moved rule is in its component\'s CSS and in no view\'s');
+});
+
 // A template, as a pattern: its literal text exact, each ${…} (braces balanced) a lazy wildcard. Inside an
 // attribute's quoted value the wildcard holds no quote and no angle bracket, so it can't add an attribute or a
 // tag (spec-2 F2-5); elsewhere in a tag (a template's `${dis}>`, which adds its own attributes) it holds no angle
@@ -287,12 +431,13 @@ const noComments = (src) => src.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/(^|[^
 const code = (src) => noComments(src).replace(/'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"/g, (q) => `${q[0]}${q.slice(1, -1).replace(/./g, ' ')}${q[0]}`);
 const FORBIDDEN = ['fetch', 'XMLHttpRequest', 'WebSocket', 'EventSource', 'setInterval', 'setTimeout', 'localStorage', 'sessionStorage', 'document', 'window', 'location', 'useEffect', 'useLayoutEffect', 'useInsertionEffect', 'useState', 'useReducer', 'useSyncExternalStore', 'useTransition', 'useOptimistic', 'useActionState', 'requestAnimationFrame', 'requestIdleCallback', 'queueMicrotask', 'navigator', 'self', 'globalThis'];
 
-test('U3 every component: its props type exported and its default export typed by it, imports from react (or a sibling component) alone, no any, no data, no API, no effect', () => {
+test('U3 every component: its props type exported and its default export typed by it, imports from react (or a sibling component, or its own ./<name>.css) alone, no any, no data, no API, no effect', () => {
   for (const n of componentsIn(UI)) {
     const f = path.join(UI, `${n}.tsx`), src = read(f), c = code(src), P = `${pascal(n)}Props`;
     assert.match(src, new RegExp(`^export (?:type ${P} = \\{|interface ${P} \\{)`, 'm'), `${n}.tsx: export type ${P} = { … }`);
     assert.match(src, new RegExp(`^export default function ${pascal(n)}\\(\\{[^)]*\\}: ${P}\\)`, 'm'), `${n}.tsx: export default function ${pascal(n)}({ … }: ${P})`);
-    for (const m of src.matchAll(/^import\s[^'"]*['"]([^'"]+)['"]/gm)) assert.ok(m[1] === 'react' || (/^\.\/[a-z][a-z0-9-]*$/.test(m[1]) && NAMES.includes(m[1].slice(2))), `${n}.tsx imports from react or a sibling component only: ${m[1]}`);
+    // kit-1042: a component's own CSS (`import './<name>.css';`), in its own file only
+    for (const m of src.matchAll(/^import\s[^'"]*['"]([^'"]+)['"]/gm)) assert.ok(m[1] === 'react' || m[1] === `./${n}.css` || (/^\.\/[a-z][a-z0-9-]*$/.test(m[1]) && NAMES.includes(m[1].slice(2))), `${n}.tsx imports from react, a sibling component or its own ./${n}.css only: ${m[1]}`);
     assert.doesNotMatch(c, /\bany\b/, `${n}.tsx: no any`);
     for (const w of FORBIDDEN) assert.doesNotMatch(c, new RegExp(`\\b${w}\\b`), `${n}.tsx uses ${w}`);
     assert.doesNotMatch(c, /\buse[A-Z]\w*\s*\(/, `${n}.tsx calls a hook (a component holds no state and no effect)`);
@@ -384,13 +529,17 @@ export const literalWords = (src) => {
   return [...new Set(lits.filter((l) => /^\s*[a-z][a-z0-9-]*(?:\s+[a-z][a-z0-9-]*)*\s*$/.test(l)).flatMap((l) => l.trim().split(/\s+/)))];
 };
 
-test('U4 every class-like word a component holds is styled by kit-988\'s shell CSS (layout.css and shell.css\'s shared regions), or by no CSS at all, and by no base rule of another region', () => {
-  const known = sharedClasses(), any = anyCssClasses(), foreign = foreignClasses();
+// kit-1042: every class a selector of a component's own CSS (src/shared/ui/*.css) names: its base rule moved
+// with it (U7), so it is the component's, not another region's
+export const uiCssClasses = () => selectorClasses(fs.existsSync(UI) ? fs.readdirSync(UI).filter((f) => f.endsWith('.css')).map((f) => read(path.join(UI, f))).join('\n') : '');
+
+test('U4 every class-like word a component holds is styled by kit-988\'s shell CSS (layout.css and shell.css\'s shared regions), by a component\'s own CSS, or by no CSS at all, and by no base rule of another region', () => {
+  const known = sharedClasses(), any = anyCssClasses(), foreign = foreignClasses(), own = uiCssClasses();
   for (const n of componentsIn(UI)) {
     const words = literalWords(read(path.join(UI, `${n}.tsx`))).filter((w) => !Object.hasOwn(NOT_CLASS[n] ?? {}, w));
-    const bad = words.filter((w) => !known.has(w) && any.has(w));
-    assert.deepEqual(bad, [], `${n}.tsx holds ${bad.map((w) => `.${w}`).join(', ')}, which a CSS other than kit-988's styles`);
-    const theirs = words.filter((w) => foreign.has(w));
+    const bad = words.filter((w) => !known.has(w) && !own.has(w) && any.has(w));
+    assert.deepEqual(bad, [], `${n}.tsx holds ${bad.map((w) => `.${w}`).join(', ')}, which a CSS other than kit-988's or a component's own styles`);
+    const theirs = words.filter((w) => foreign.has(w) && !own.has(w));
     assert.deepEqual(theirs, [], `${n}.tsx holds ${theirs.map((w) => `.${w}`).join(', ')}, which a base rule of another region styles (its view's sweep moves it)`);
   }
 });
@@ -412,14 +561,11 @@ const until = async (f, what, ms = 30000) => {
   }
 };
 
-// In the page: each node of a specimen's stage, against its expected markup parsed by a <template>, node by
-// node, after normalize() joins adjacent text nodes. An element by its name and attributes (class as a set,
-// style by declaration, and value, checked and selected by property on a form control); a text node exactly,
-// whitespace too; only whitespace-only text at the stage's own edge is dropped. And every class on the stage's
-// elements is kit-988's, an icon, a class-like word of a component's own source (which U4 vets where index.html
-// is: the tree has no index.html, so no CSS of the views), or one the specimen passed in (args.ok).
-// Returns, per entry, null or the first difference with its path.
-const COMPARE = `((expect, ok) => {
+// In the page: two node lists compared node by node, after normalize() joins adjacent text nodes. An element by
+// its name and attributes (class as a set, style by declaration, and value, checked and selected by property on
+// a form control); a text node exactly, whitespace too; only whitespace-only text at a list's own edge is
+// dropped. `list` returns null or the first difference with its path. (U5 and U8 share it.)
+const DOM_DIFF = `
   const FORM = new Set(['value', 'checked', 'selected']);
   const kids = (n) => { n.normalize(); return [...n.childNodes].filter((k) => k.nodeType === 1 || k.nodeType === 3); };
   const edge = (ks) => ks.filter((k, i) => !(k.nodeType === 3 && k.data.trim() === '' && (i === 0 || i === ks.length - 1)));
@@ -450,19 +596,41 @@ const COMPARE = `((expect, ok) => {
     }
     return null;
   };
+  const parsed = (html) => { const t = document.createElement('template'); t.innerHTML = html; return t.content; };
+`;
+// U5, in the page: each node of a specimen's stage against its expected markup parsed by a <template> (DOM_DIFF).
+// And every class on the stage's elements is kit-988's, an icon, a class-like word of a component's own source
+// (which U4 vets where index.html is: the tree has no index.html, so no CSS of the views), or one the specimen
+// passed in (args.ok). Returns, per entry, null or the first difference with its path.
+const COMPARE = `((expect, ok) => {${DOM_DIFF}
   const out = {}, classes = {};
   for (const [c, specimens] of Object.entries(expect)) for (const [title, html] of Object.entries(specimens)) {
     const stage = document.querySelector('[data-ds-component="' + c + '"] [data-ds-specimen="' + CSS.escape(title) + '"] .ds-stage');
     if (!stage) { out[c + ' · ' + title] = 'no specimen on the page'; continue; }
-    const t = document.createElement('template');
-    t.innerHTML = html;
-    out[c + ' · ' + title] = list(edge(kids(stage)), edge(kids(t.content)), '');
+    out[c + ' · ' + title] = list(edge(kids(stage)), edge(kids(parsed(html))), '');
     const bad = [...new Set([...stage.querySelectorAll('[class]')].flatMap((e) => [...e.classList]))].filter((w) => !/^icon-/.test(w) && !ok.shared.includes(w) && !ok.words.includes(w) && !(ok.passed[c] || []).includes(w));
     if (bad.length) classes[c + ' · ' + title] = bad;
   }
   out.__classes = classes;
   out.__unexpected = [...document.querySelectorAll('[data-ds-component]')].flatMap((e) => [...e.querySelectorAll('[data-ds-specimen]')].map((f) => e.dataset.dsComponent + ' · ' + f.dataset.dsSpecimen)).filter((k) => { const [c, ...t] = k.split(' · '); return !(expect[c] && Object.hasOwn(expect[c], t.join(' · '))); });
   return out;
+})`;
+// U8, in the page: per key, [string form's html, React's html], both parsed by a <template> and compared
+// (DOM_DIFF); null or the first difference.
+const PAIRS = `((pairs) => {${DOM_DIFF}
+  const out = {};
+  for (const [k, [a, b]] of Object.entries(pairs)) out[k] = list(edge(kids(parsed(a))), edge(kids(parsed(b))), '');
+  return out;
+})`;
+// U9, in the page: the cssText of every rule of the page's stylesheets, in order; and each named source parsed
+// by the page (new CSSStyleSheet().replaceSync), so both sides are the browser's own serialisation.
+const RULES = `((files) => {
+  const texts = (rules) => [...rules].map((r) => r.cssText);
+  const page = [];
+  for (const s of document.styleSheets) { try { page.push(...texts(s.cssRules)); } catch {} }
+  const sources = {};
+  for (const [k, css] of Object.entries(files)) { const sheet = new CSSStyleSheet(); sheet.replaceSync(css); sources[k] = texts(sheet.cssRules); }
+  return { page, sources };
 })`;
 // the classes a specimens file passes in (its className literals): a view's own, on the elements it gives
 const passedClasses = (n) => {
@@ -471,13 +639,24 @@ const passedClasses = (n) => {
   return [...new Set([...s.matchAll(/className=(?:\{)?(["'`])([^"'`]*)\1/g)].flatMap((m) => m[2].split(/\s+/)).filter(Boolean))];
 };
 
-// The file's time, under test.yml's 300 s watchdog for a file: U5's bound and its teardown's.
-const WATCHDOG = 300000, U5_TIMEOUT = 150000, TEARDOWN_MAX = 15000;
+// The file's time, under test.yml's 300 s watchdog for a file: U5's bound (the harness's start included), U8's,
+// U9's, and the shared teardown's. main's CI time for the file, nothing built, is under a second (test/timings.json).
+const WATCHDOG = 300000, U5_TIMEOUT = 150000, U8_TIMEOUT = 60000, U9_TIMEOUT = 30000, TEARDOWN_MAX = 15000;
+const budget = () => assert.ok(U5_TIMEOUT + U8_TIMEOUT + U9_TIMEOUT + TEARDOWN_MAX < WATCHDOG, 'U5, U8, U9 and their teardown fit the file watchdog');
 
-test('U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988\'s, an icon, a word of a component\'s source or its specimen\'s, and every specimen has an entry', { skip: skipChrome, timeout: U5_TIMEOUT }, async (t) => {
-  assert.ok(U5_TIMEOUT + TEARDOWN_MAX < WATCHDOG, 'U5 and its teardown fit the file watchdog');
-  const later = cleanup(t);
-  const live = (what) => { if (t.signal.aborted) throw new Error(`U5 is out of time: not starting ${what}`); };
+// One harness for U5, U8 and U9, started once by the first of them to run: the tree's kit in a project of its
+// own, its dashboard server, and Chrome with one page. Torn down once, after the file's tests, newest first,
+// within TEARDOWN_MAX; every step runs, the first error is thrown.
+const TEARDOWN = [];
+const later = (f) => { TEARDOWN.push(f); };
+after(async () => {
+  let first = null;
+  for (const f of TEARDOWN.splice(0).reverse()) { try { await f(); } catch (e) { first ??= e; } }
+  if (first) throw first;
+}, { timeout: TEARDOWN_MAX });
+let HARNESS = null;
+const harness = (t, who) => (HARNESS ??= startHarness((what) => { if (t.signal.aborted) throw new Error(`${who} is out of time: not starting ${what}`); }));
+async function startHarness(live) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'apps-ui-u5-'));
   later(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('DEVTEAM_') && !['TMUX', 'TMUX_PANE'].includes(k)));
@@ -507,6 +686,12 @@ test('U5 in the tree: on /#design-system every specimen renders exactly its EXPE
   later(() => p.close());
   await p.send('Page.enable');
   await p.send('Runtime.enable');
+  return { port, p };
+}
+
+test('U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988\'s, an icon, a word of a component\'s source or its specimen\'s, and every specimen has an entry', { skip: skipChrome, timeout: U5_TIMEOUT }, async (t) => {
+  budget();
+  const { port, p } = await harness(t, 'U5');
   await p.send('Page.navigate', { url: `http://127.0.0.1:${port}/#design-system` });
   await until(() => p.ev("document.querySelectorAll('[data-view=\"design-system\"] [data-ds-component]').length > 0"), 'the design-system view drawn with its components');
   const expect = Object.fromEntries(Object.entries(EXPECT).map(([c, s]) => [c, Object.fromEntries(Object.entries(s).map(([title, e]) => [title, e.html]))]));
@@ -518,4 +703,102 @@ test('U5 in the tree: on /#design-system every specimen renders exactly its EXPE
   delete got.__classes;
   const differ = Object.entries(got).filter(([, d]) => d !== null).map(([k, d]) => `${k}: ${d}`);
   assert.deepEqual(differ, [], 'every specimen renders exactly its expected markup');
+});
+
+// A specimen's props as its string form takes them (the spec's string-forms table): handlers dropped; `children`
+// to static markup, as `html`; each STRING_FORMS markup prop (or its items, or their field) to static markup,
+// under its string-form name; every other prop as it is (text: an element there fails U8).
+export const formProps = (n, props, toMarkup) => {
+  const out = {};
+  for (const [k, v] of Object.entries(props ?? {})) {
+    if (typeof v === 'function') continue;
+    if (k === 'children') { if (v !== undefined) out.html = toMarkup(v); continue; }
+    out[k] = v;
+  }
+  const at = (v, steps) => {
+    if (!steps.length) return toMarkup(v);
+    if (v === null || v === undefined) return v;
+    const [s, ...rest] = steps;
+    if (s === '[]') return Array.isArray(v) ? v.map((x) => at(x, rest)) : v;
+    const copy = Array.isArray(v) ? [...v] : { ...v };
+    copy[s] = at(v[s], rest);
+    return copy;
+  };
+  for (const m of STRING_FORMS[n]?.markup ?? []) {
+    const [, prop, path_, as] = m.match(/^([A-Za-z_$][\w$]*)((?:\[\]|\.\w+)*)(?::([A-Za-z_$][\w$]*))?$/) ?? [];
+    if (!prop) throw new Error(`STRING_FORMS ${n}: a markup entry ${JSON.stringify(m)} is no prop path`);
+    if (!Object.hasOwn(out, prop)) continue;
+    const v = at(out[prop], [...path_.matchAll(/\[\]|\.(\w+)/g)].map((x) => (x[0] === '[]' ? '[]' : x[1])));
+    if (as && as !== prop) delete out[prop];
+    out[as ?? prop] = v;
+  }
+  return out;
+};
+
+test('U8 in the tree: every specimen of every component with a string form renders, through <camel>Html, the DOM its React form does, and an exact one its EXPECT bytes', { skip: skipChrome, timeout: U8_TIMEOUT }, async (t) => {
+  budget();
+  const ui = await uiForms(DASH);
+  later(() => ui.close());
+  const { renderToStaticMarkup } = createRequire(path.join(DASH, 'package.json'))('react-dom/server');
+  const toMarkup = (v) => renderToStaticMarkup(v);
+  const wrong = [], pairs = {};
+  for (const n of Object.keys(ui.components).sort()) {
+    const form = ui.forms[`${camel(n)}Html`];
+    if (!form) continue;
+    if (!STRING_FORMS[n]) { wrong.push(`${n} has ${camel(n)}Html but no STRING_FORMS entry`); continue; }
+    for (const s of ui.specimens[n] ?? []) {
+      const k = `${n} · ${s.title}`;
+      try {
+        const el = s.render(() => () => {});
+        if (el?.type !== ui.components[n]) { wrong.push(`${k}: render returns no <${pascal(n)}> element`); continue; }
+        const html = form(formProps(n, el.props, toMarkup));
+        if (typeof html !== 'string') { wrong.push(`${k}: ${camel(n)}Html returns no string`); continue; }
+        pairs[k] = [html, renderToStaticMarkup(el)];
+        // an exact form's bytes: its EXPECT row's html (a specimen without its row yet: U1 names it)
+        const row = EXPECT[n]?.[s.title];
+        if (STRING_FORMS[n].exact && row && html !== row.html) wrong.push(`${k}: ${camel(n)}Html writes ${JSON.stringify(html)}, not its template's bytes ${JSON.stringify(row.html)}`);
+      } catch (e) { wrong.push(`${k}: ${e.message}`); }
+    }
+  }
+  if (Object.keys(pairs).length) {
+    const { p } = await harness(t, 'U8');
+    const got = await p.ev(`${PAIRS}(${JSON.stringify(pairs)})`);
+    for (const [k, d] of Object.entries(got)) if (d !== null) wrong.push(`${k}: the string form's DOM differs from React's: ${d}`);
+  }
+  assert.deepEqual(wrong, [], 'every string form renders its React form\'s DOM for every specimen');
+});
+
+test('U9 in the tree: on /, every rule of every component\'s own CSS loads after shell.css, and before the first rule of the view CSS it moved from', { skip: skipChrome, timeout: U9_TIMEOUT }, async (t) => {
+  budget();
+  const own = (fs.existsSync(UI) ? fs.readdirSync(UI) : []).filter((f) => f.endsWith('.css')).map((f) => f.slice(0, -4)).sort();
+  const fromOf = Object.fromEntries(MOVED.map(([n, from]) => [n, from]));
+  const files = { 'views/shell/shell.css': read(path.join(VIEWS, 'shell', 'shell.css')) };
+  for (const n of own) files[`ui/${n}.css`] = read(path.join(UI, `${n}.css`));
+  for (const from of new Set(Object.values(fromOf))) if (fs.existsSync(path.join(VIEWS, from))) files[`views/${from}`] = read(path.join(VIEWS, from));
+  const { port, p } = await harness(t, 'U9');
+  await p.ev('window.__u9before = true');
+  await p.send('Page.navigate', { url: `http://127.0.0.1:${port}/` });
+  await until(() => p.ev('!window.__u9before && document.readyState === \'complete\' && document.styleSheets.length > 0'), 'the page at / loaded with its stylesheets');
+  const { page, sources } = await p.ev(`${RULES}(${JSON.stringify(files)})`);
+  // shell.css's rules in the page, in order (a rule the build dropped or merged is passed over): its last one's index
+  let shellEnd = -1;
+  for (const r of sources['views/shell/shell.css']) { const i = page.indexOf(r, shellEnd + 1); if (i >= 0) shellEnd = i; }
+  assert.ok(shellEnd >= 0, 'shell.css\'s rules are on /');
+  const ownRules = new Set(own.flatMap((n) => sources[`ui/${n}.css`]));
+  // a view file's first rule on the page after shell.css (its rules that are a component's own aside)
+  const viewStart = (from) => {
+    for (const r of (sources[`views/${from}`] ?? []).filter((x) => !ownRules.has(x))) { const i = page.indexOf(r, shellEnd + 1); if (i >= 0) return i; }
+    return -1;
+  };
+  const wrong = [];
+  for (const n of own) {
+    const from = fromOf[n], end = from ? viewStart(from) : Infinity;
+    if (from && end < 0) { wrong.push(`views/${from}'s rules are not on / after shell.css`); continue; }
+    for (const r of sources[`ui/${n}.css`]) {
+      const i = page.indexOf(r, shellEnd + 1);
+      if (i < 0) wrong.push(`${n}.css's ${JSON.stringify(r.slice(0, 60))} ${page.includes(r) ? 'loads before shell.css\'s last rule' : 'is not on /'}`);
+      else if (i > end) wrong.push(`${n}.css's ${JSON.stringify(r.slice(0, 60))} loads after the first rule of views/${from}, which it moved from`);
+    }
+  }
+  assert.deepEqual(wrong, [], 'every component rule loads on / after shell.css and before the view CSS it left');
 });
