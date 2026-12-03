@@ -1,0 +1,68 @@
+/* kit-1075: index.html's css-common region, moved as is from shell.css; regions.css loads it where index.html has it. */
+/* css-common start */
+  /* sections */
+  section { margin-top: 36px; scroll-margin-top: 16px; }
+  section:first-of-type { margin-top: 0; }
+  h2 { font-size: 15px; font-weight: 600; margin: 0 0 12px; letter-spacing: -.01em; display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; }
+  h2 .sub { font-size: 12px; font-weight: 400; color: var(--muted); }
+  h3 { font-size: 12px; font-weight: 600; margin: 0 0 8px; color: var(--fg-2); }
+  .grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+  .stat { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; box-shadow: var(--shadow); }
+  .stat span { display: block; font-size: 12px; color: var(--fg-2); }
+  .stat b { display: block; font-size: 20px; font-weight: 600; letter-spacing: -.02em; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  :where(.no-shell) .card { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; margin-bottom: 8px; box-shadow: var(--shadow); }
+  :where(.no-shell) .card.small { padding: 10px 12px; }
+  .card[data-open] { cursor: pointer; }
+  .card[data-open]:hover { background: var(--hover); }
+  .card[data-open]:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
+  .card a.title-link:not(.linkish):hover { text-decoration: underline; text-underline-offset: 3px; }
+  .place { font-size: 12px; color: var(--fg-2); margin-top: 3px; }
+  .lineage .diagram svg { max-width: 100%; height: auto; }
+  .lineage a.lineage-node { cursor: pointer; }
+  .lineage a.lineage-node:focus-visible { outline: 2px solid var(--blue-fg); outline-offset: 2px; }
+  .lineage-list h4 { margin: 8px 0 2px; font-size: 12px; color: var(--fg-2); }
+  .lineage-list ul { margin: 0 0 4px; }
+  .card p { margin: 6px 0; }
+  .two { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); }
+
+  /* badges: a tint of the status colour; the word is always in the badge, never colour alone */
+  .badge { display: inline-flex; align-items: center; font-size: 11px; font-weight: 500; line-height: 18px; padding: 0 7px; border-radius: 999px; margin-right: 6px; vertical-align: middle; white-space: nowrap;
+    --c: var(--fg-2); color: var(--c); background: color-mix(in srgb, var(--c) 9%, transparent); border: 1px solid color-mix(in srgb, var(--c) 22%, transparent); }
+  .badge.high, .badge.critical, .badge.important { --c: var(--red-fg); } .badge.medium, .badge.minor { --c: var(--amber-fg); } .badge.low { --c: var(--blue-fg); } .badge.good { --c: var(--green-fg); }
+
+  /* controls */
+  button { font: inherit; font-size: 12px; font-weight: 500; height: 28px; padding: 0 10px; border-radius: 6px; border: 1px solid var(--fg); background: var(--fg); color: var(--bg); cursor: pointer; margin-top: 6px; transition: opacity .12s, background .12s; }
+  button:hover { opacity: .88; }
+  button:disabled { opacity: .5; cursor: default; }
+  button.ghost, button.opt { background: var(--surface); color: var(--fg); border: 1px solid var(--line-2); margin-top: 0; }
+  button.ghost:hover, button.opt:hover { background: var(--hover); opacity: 1; }
+  button.opt { margin: 6px 6px 0 0; }
+  textarea, input[type=text], select { font: inherit; font-size: 13px; color: var(--fg); background: var(--surface); border: 1px solid var(--line-2); border-radius: 6px; outline: none; }
+  textarea { width: 100%; min-height: 56px; margin-top: 8px; padding: 8px 10px; resize: vertical; }
+  input[type=text] { height: 28px; padding: 0 10px; }
+  select { height: 28px; padding: 0 8px; max-width: 100%; }
+  textarea:focus, input[type=text]:focus, select:focus { border-color: var(--blue); box-shadow: 0 0 0 3px color-mix(in srgb, var(--blue) 18%, transparent); }
+  .row-inline { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; font-size: 12px; color: var(--fg-2); }
+  .row-inline input[type=text] { flex: 1; min-width: 180px; }
+  /* the row spaces its buttons; a solid button's own top margin would sit it lower than an outlined one */
+  .row-inline > button { margin: 0; }
+  a.card.retro-row { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: 12px; color: var(--fg); text-decoration: none; margin-bottom: 8px; font-size: 12.5px; }
+  a.card.retro-row:hover { background: var(--hover); }
+  a.card.retro-row span { color: var(--fg-2); }
+  label { display: inline-flex; align-items: center; gap: 6px; }
+
+  /* tables */
+  .scroll { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 11px; color: var(--muted); font-weight: 500; letter-spacing: .02em; background: var(--well); }
+  tr:last-child td { border-bottom: 0; }
+  td { font-variant-numeric: tabular-nums; }
+
+  /* bars (hours and cost by phase) */
+  .bars { padding: 10px 14px; }
+  .bars div { display: grid; grid-template-columns: 96px 1fr 64px; gap: 10px; align-items: center; margin: 6px 0; font-size: 12px; }
+  .bars div span:last-child { text-align: right; color: var(--fg-2); font-variant-numeric: tabular-nums; }
+  .bars span.b { height: 6px; background: var(--series-1); border-radius: 3px; min-width: 2px; }
+
+/* css-common end */
