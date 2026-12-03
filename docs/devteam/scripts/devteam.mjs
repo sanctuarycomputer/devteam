@@ -11271,6 +11271,22 @@ function asksGoalApproval({ goal, kind, question, choices, options, recommendati
   const labels = Array.isArray(choices) ? choices.map((c) => c?.label) : [];
   return [...labels, ...[].concat(options ?? []), recommendation, def].some((a) => typeof a === 'string' && bare.test(a));
 }
+// ask --class names the class of call the owner's answer approves, and the kit's gates (merge,
+// approve-plan, decide --approved) look up an answer by that class. A question kind given as the class
+// (--class owner-decision) approves nothing a gate checks, so the owner would be asked again in the
+// right class: refused, with --kind <it>. one-way-door is both a kind and an owner_only class, so it
+// passes. Any other class no one knows (not the constitution's, not the kit's own: CLASS_WORDS lists
+// every class the kit writes) is the supervisor's word for its own records: warned, not refused.
+const QUESTION_KINDS = SCHEMA.$defs.types.question.properties.kind.enum;
+function askClassCheck(cls) {
+  if (cls == null) return;
+  const L = ladder();
+  const ownerOnly = (L.owner_only ?? []).join(', ');
+  const k = String(cls).toLowerCase();
+  if (k !== 'one-way-door' && QUESTION_KINDS.includes(k)) die(`--class ${cls} is a question kind, not a class: ask it with --kind ${k} instead. --class names the change the owner's answer approves, and the kit checks answers by it: give one only when the question asks an owner-only change (${ownerOnly}) or a call on the trust ladder (${Object.keys(L.classes ?? {}).join(', ')}); otherwise no --class (supervisor.md §6)`);
+  const known = [...Object.keys(L.classes ?? {}), ...(L.constitutional ?? []), ...(L.owner_only ?? []), ...Object.keys(CLASS_WORDS)];
+  if (!known.includes(cls)) warn(`--class ${cls} is no class the constitution or the kit knows: the owner's answer approves no ladder or owner-only act. If it must approve an owner-only change, use its class (${ownerOnly}); otherwise drop --class (supervisor.md §6)`);
+}
 // about (thread ask --turn): the owner's turn it asks about, the newest owner turn read, and a hold's
 // lift from a clause of that turn (owner_said as the raw slice), all checked by cmdThread first.
 function askLine({ thread, about } = {}) {
@@ -11288,6 +11304,7 @@ function askLine({ thread, about } = {}) {
   // a goal-met question's words are the kit's (below)
   let q = ownerText(flagStr('question') ?? (flagStr('class') === 'goal-met' ? null : die('ask needs --question')));
   const cls = flagStr('class') ?? null;
+  askClassCheck(cls);
   // the stuck-work digest is the kit's word to the owner over the supervisor's head: only metrics writes it
   if (cls === STUCK_CLASS) die(`--class ${STUCK_CLASS} is the kit's own question (metrics asks it, and withdraws it once nothing is stuck); act on what it lists instead`);
   // A question in the owner-only class one-way-door is a one-way door: left without --kind it is
