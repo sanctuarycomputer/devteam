@@ -1605,6 +1605,120 @@ export function createHubGrant(opts, deps) {
     return u.toString();
   };
 
+  // --- token (§9) -------------------------------------------------------------------------------
+  function issue(res, s, g, resource, narrow) {
+    const t = now();
+    const a = grantToken();
+    const r = grantToken();
+    const own = narrow ?? g.scopes;
+    const next = {
+      ...g,
+      access: [...g.access.filter((x) => x.expires > t), { hash: grantHash(a), resource, scopes: own, expires: t + GRANT.accessMs }],
+      refresh_hash: grantHash(r),
+      refresh_expires: Math.min(t + GRANT.refreshIdleMs, g.created_at + GRANT.refreshMaxMs),
+      last_used: g.last_used !== null && t - g.last_used < GRANT.lastUsedMs ? g.last_used : t,
+    };
+    const exists = (s.grants ?? []).some((x) => x.id === g.id);
+    saveGrants(s, exists ? withGrant(s, next) : [...(s.grants ?? []), next]);
+    const p = personOf(s, g.person);
+    return json(res, 200, { access_token: a, token_type: 'Bearer', expires_in: GRANT.accessMs / 1000, refresh_token: r, scope: scopesNow(s, next, resource, own).join(' '), person: { id: p.id, name: p.name } });
+  }
+  async function tokenRoute(req, res) {
+    if (req.method !== 'POST') return send(res, 405, 'text/plain', 'POST only');
+    if (!originOk(req, false)) return send(res, 403, 'text/plain; charset=utf-8', 'not from another site\'s page');
+    const body = await readBody(req, GRANT.formBytes);
+    if (body === null) return oauthError(res, 'invalid_request', 'the request is over 16 KB', 413);
+    const f = grantGroup(grantPairs(body));
+    for (const [k, v] of f) if (k === null || v.includes(null) || (GRANT_TOKEN_PARAMS.has(k) && v.length > 1)) return oauthError(res, 'invalid_request', 'a parameter is repeated or not valid UTF-8');
+    const one = (k) => f.get(k)?.[0];
+    const s = store.load();
+    const pick = (resources) => {
+      const r = one('resource');
+      if (r === undefined) return resources.length === 1 ? { r: resources[0] } : { error: ['invalid_request', 'name the resource: this sign-in has two'] };
+      return resources.includes(r) ? { r } : { error: ['invalid_target', 'not a resource of this sign-in'] };
+    };
+    if (one('grant_type') === 'authorization_code') {
+      const c = codes.get(grantHash(one('code') ?? ''));
+      if (!c) return oauthError(res, 'invalid_grant', 'that code is unknown');
+      // spent by the first request that names it, whatever its answer
+      const used = c.used;
+      c.used = true;
+      if (used) {
+        const made = c.grant && (s.grants ?? []).find((x) => x.id === c.grant);
+        if (made && !made.ended) saveGrants(s, withGrant(s, end(made, 'code reused')));
+        return oauthError(res, 'invalid_grant', 'that code was used before');
+      }
+      if (c.expires <= now()) return oauthError(res, 'invalid_grant', 'that code has expired');
+      if (c.stamp !== s.peopleStamp) return oauthError(res, 'invalid_grant', 'the passkeys changed since this code was made: sign in again');
+      if (!personOf(s, c.person)) return oauthError(res, 'invalid_grant', 'this person is no longer on the hub');
+      const verifier = one('code_verifier');
+      if (verifier === undefined || !/^[A-Za-z0-9\-._~]{43,128}$/.test(verifier)) return oauthError(res, 'invalid_request', 'code_verifier is missing or malformed');
+      if (one('client_id') !== c.client.id || one('redirect_uri') !== c.redirect) return oauthError(res, 'invalid_grant', 'the client or redirect differs from the authorize request');
+      if (b64u(sha256(verifier)) !== c.challenge) return oauthError(res, 'invalid_grant', 'the verifier does not match');
+      if (liveCount(s, c.person) >= GRANT.liveGrants) return oauthError(res, 'invalid_grant', `${GRANT_TOO_MANY}: this person has ${GRANT.liveGrants} computers and apps signed in`);
+      const r = pick(c.resources);
+      if (r.error) return oauthError(res, ...r.error);
+      const g = { id: `g-${b64u(crypto.randomBytes(12))}`, person: c.person, client_id: c.client.id, client_name: c.client.name, label: c.label, scopes: c.scopes, resources: c.resources, stamp: s.peopleStamp, refresh_hash: null, refresh_expires: 0, refresh_spent: [], access: [], created_at: now(), last_used: null, ended: null };
+      c.grant = g.id;
+      return issue(res, s, g, r.r, null);
+    }
+    if (one('grant_type') === 'refresh_token') {
+      const h = grantHash(one('refresh_token') ?? '');
+      const g = (s.grants ?? []).find((x) => x.refresh_hash === h);
+      if (!g) {
+        const reused = (s.grants ?? []).find((x) => x.refresh_spent.includes(h));
+        if (reused && !reused.ended) saveGrants(s, withGrant(s, end(reused, 'refresh reused')));
+        return oauthError(res, 'invalid_grant', reused ? 'that refresh token was used before: the sign-in has ended' : 'that refresh token is unknown');
+      }
+      const why = deadWhy(s, g);
+      if (why) {
+        if (!g.ended && g.stamp === s.peopleStamp) saveGrants(s, withGrant(s, end(g, why)));
+        return oauthError(res, 'invalid_grant', 'this sign-in has ended or expired');
+      }
+      if (one('client_id') !== g.client_id) return oauthError(res, 'invalid_grant', 'another app\'s refresh token');
+      const r = pick(g.resources);
+      if (r.error) return oauthError(res, ...r.error);
+      let narrow = null;
+      if (one('scope') !== undefined) {
+        narrow = one('scope').split(' ');
+        if (narrow.some((x) => !g.scopes.includes(x))) return oauthError(res, 'invalid_scope', 'a refresh never widens the sign-in');
+        if (!scopesNow(s, g, r.r, narrow).length) return oauthError(res, 'invalid_scope', 'nothing in that scope is for the resource named');
+      }
+      return issue(res, s, { ...g, refresh_spent: [...g.refresh_spent, g.refresh_hash].slice(-GRANT.spentKept) }, r.r, narrow);
+    }
+    return oauthError(res, 'unsupported_grant_type', 'authorization_code or refresh_token');
+  }
+
+  // --- the lookup, for the bearer routes (kit-73) -------------------------------------------------
+  // null when the token opens nothing: malformed, unknown, expired, or its grant not live (ended
+  // here, with its reason, when its person is gone or its refresh has expired). Otherwise who it is
+  // and what it may do now. last_used is written when a minute or more old.
+  function lookup(tokenValue) {
+    if (typeof tokenValue !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(tokenValue)) return null;
+    const s = store.load();
+    const h = grantHash(tokenValue);
+    const g = (s.grants ?? []).find((x) => x.access.some((a) => a.hash === h));
+    if (!g) return null;
+    const a = g.access.find((x) => x.hash === h);
+    const t = now();
+    if (a.expires <= t) return null;
+    const why = deadWhy(s, g);
+    if (why) {
+      if (!g.ended && g.stamp === s.peopleStamp) saveGrants(s, withGrant(s, end(g, why)));
+      return null;
+    }
+    if (g.last_used === null || t - g.last_used >= GRANT.lastUsedMs) saveGrants(s, withGrant(s, { ...g, last_used: t }));
+    const p = personOf(s, g.person);
+    const scopes = scopesNow(s, g, a.resource, a.scopes);
+    return { grant: { id: g.id, label: g.label, client_id: g.client_id }, person: { id: p.id, name: p.name, role: p.role, level: p.level }, resource: a.resource, scopes, ownerAct: scopes.includes('owner:act') };
+  }
+  // whether a token is one of this gateway's, live or ended (§8: never forwarded to a preview)
+  function isGrantToken(tokenValue) {
+    if (typeof tokenValue !== 'string') return false;
+    const h = grantHash(tokenValue);
+    return (store.load().grants ?? []).some((g) => g.refresh_hash === h || g.refresh_spent.includes(h) || g.access.some((a) => a.hash === h));
+  }
+
   const metadata = () => ({
     issuer: PUB, authorization_endpoint: `${PUB}/auth/grant/authorize`, token_endpoint: `${PUB}/auth/grant/token`, revocation_endpoint: `${PUB}/auth/grant/revoke`,
     response_types_supported: ['code'], grant_types_supported: ['authorization_code', 'refresh_token'], code_challenge_methods_supported: ['S256'],
@@ -1622,6 +1736,7 @@ export function createHubGrant(opts, deps) {
       if (p === '/auth/grant/authorize') return req.method === 'GET' ? await authorize(req, res, rawQuery) : send(res, 405, 'text/plain', 'GET only');
       if (p === '/auth/grant/consent/options') return await consentRoute(req, res, 'options');
       if (p === '/auth/grant/consent') return await consentRoute(req, res, 'decide');
+      if (p === '/auth/grant/token') return await tokenRoute(req, res);
       return send(res, 404, 'text/plain', 'not found');
     } catch (e) {
       if (!e?.unreadable) log(`hub-grant: ${e?.message ?? e}`);
@@ -1629,7 +1744,7 @@ export function createHubGrant(opts, deps) {
       res.destroy();
     }
   }
-  return { owns, handle };
+  return { owns, handle, lookup, isGrantToken };
 }
 /* hub-grant end */
 

@@ -228,7 +228,7 @@ test('C16: /.well-known/oauth-authorization-server is as-metadata.json for this 
 });
 
 // --- C1: the kit's client signs in ------------------------------------------------------------------
-test('C1: devteam with PKCE S256 and both resources gets a code at a loopback redirect on any port, with iss (the authorize half: the trade is task 3\'s)', async () => {
+test('C1: devteam with PKCE S256 and both resources gets a code at a loopback redirect on any port, with iss, and one token per audience', async () => {
   const gw = await box('kit');
   try {
     for (const redirect of ['http://127.0.0.1:1/cb', 'http://127.0.0.1:53682/cb', 'http://127.0.0.1:65535/cb?x=1', 'http://localhost:4242/']) {
@@ -238,6 +238,19 @@ test('C1: devteam with PKCE S256 and both resources gets a code at a loopback re
       assert.match(a.location.searchParams.get('code') ?? '', /^[A-Za-z0-9_-]{43}$/);
       assert.equal(a.location.searchParams.get('state'), 's1');
       assert.equal(a.location.searchParams.get('iss'), gw.publicUrl, 'iss (RFC 9207)');
+      const t = await trade(gw, a.location.searchParams.get('code'), { redirect_uri: redirect });
+      assert.equal(t.status, 200, t.body);
+      assert.equal(t.headers['cache-control'], 'no-store');
+      assert.equal(t.json.token_type, 'Bearer');
+      assert.equal(t.json.expires_in, 3600);
+      assert.equal(t.json.scope, 'hub:read threads:write');
+      assert.deepEqual(t.json.person, { id: 'p-owner', name: 'Alex Rivera' });
+      const m = await refresh(gw, t.json.refresh_token, { resource: gw.mcp });
+      assert.equal(m.status, 200, m.body);
+      assert.equal(m.json.scope, 'mcp');
+      assert.notEqual(m.json.refresh_token, t.json.refresh_token, 'a new refresh token');
+      assert.equal(lookup(gw, t.json.access_token).resource, gw.root);
+      assert.equal(lookup(gw, m.json.access_token).resource, gw.mcp);
     }
   } finally { await gw.close(); }
 });
@@ -367,15 +380,110 @@ test('C6: no code_challenge, a plain or missing method, no resource: invalid_req
   } finally { await gw.close(); }
 });
 
+// --- C7: codes and refresh ----------------------------------------------------------------------------
+test('C7: a code works once and for 60 s; the verifier must match; refresh rotates, never widens; reuse ends the grant; 90 days from the grant', async () => {
+  const gw = await box('codes');
+  try {
+    // once, and the replay ends the grant it made
+    const a = await signIn(gw, 'p-owner', kitPairs(gw));
+    const code = a.location.searchParams.get('code');
+    const t1 = await trade(gw, code);
+    assert.equal(t1.status, 200, t1.body);
+    const again = await trade(gw, code);
+    assert.equal(again.status, 400);
+    assert.equal(again.json.error, 'invalid_grant');
+    assert.equal(lookup(gw, t1.json.access_token), null, 'a replayed code ends the grant it made');
+    assert.equal(grantsIn(gw)[0].ended.reason, 'code reused');
+    // 60 s
+    const b = await signIn(gw, 'p-owner', kitPairs(gw));
+    gw.clock.t += 60e3;
+    assert.equal((await trade(gw, b.location.searchParams.get('code'))).json.error, 'invalid_grant', 'a code at 60 s');
+    // the verifier
+    const c = await signIn(gw, 'p-owner', kitPairs(gw));
+    assert.equal((await trade(gw, c.location.searchParams.get('code'), { verifier: `${VERIFIER.slice(0, -1)}A` })).json.error, 'invalid_grant', 'a wrong verifier');
+    // rotation, no widening
+    const g = await grant(gw, 'p-owner', { scope: 'hub:read mcp' });
+    const r2 = await refresh(gw, g.refresh);
+    assert.equal(r2.status, 200, r2.body);
+    assert.equal(r2.json.scope, 'hub:read');
+    const wide = await refresh(gw, r2.json.refresh_token, { scope: 'hub:read threads:write' });
+    assert.equal(wide.json.error, 'invalid_scope', 'never widens');
+    // reuse of the spent first refresh ends the grant: the newest refresh and access go too
+    const reuse = await refresh(gw, g.refresh);
+    assert.equal(reuse.json.error, 'invalid_grant');
+    assert.equal((await refresh(gw, r2.json.refresh_token)).json.error, 'invalid_grant', 'the newest refresh is refused');
+    assert.equal(lookup(gw, r2.json.access_token), null, 'the newest access token is refused');
+    const row = grantsIn(gw).find((x) => x.scopes.join(' ') === 'hub:read mcp');
+    assert.equal(row.ended.reason, 'refresh reused');
+    // 90 days from the grant, though used every 20 days
+    const h = await grant(gw);
+    let rt = h.refresh;
+    for (let i = 0; i < 4; i++) { gw.clock.t += 20 * DAY; const x = await refresh(gw, rt); assert.equal(x.status, 200, `day ${20 * (i + 1)}: ${x.body}`); rt = x.json.refresh_token; }
+    gw.clock.t += 10 * DAY;
+    assert.equal((await refresh(gw, rt)).json.error, 'invalid_grant', 'refused 90 days after the grant');
+  } finally { await gw.close(); }
+});
+
 // --- C8: who may hold what ----------------------------------------------------------------------------
-test('C8: owner:act and bridge only for the owner; threads:write alone refused for View (the authorize half: the grants and the cap are task 3\'s)', async () => {
+test('C8: owner:act only for the owner and only by name; bridge only the owner; threads:write left out for View; the 21st live grant', async () => {
   const gw = await box('who');
   try {
     const redir = async (who, over) => (await authorize(gw, who, kitPairs(gw, over))).location?.searchParams.get('error') ?? null;
     assert.equal(await redir('p-sam', { scope: 'hub:read owner:act' }), 'access_denied', 'owner:act by a member');
     assert.equal(await redir('p-sam', { scope: 'hub:read bridge' }), 'access_denied', 'bridge by a member');
+    const named = await grant(gw, 'p-owner', { scope: 'hub:read owner:act' });
+    assert.equal(named.json.scope, 'hub:read owner:act', 'the owner, by name');
+    assert.equal(lookup(gw, named.access).ownerAct, true);
+    const plain = await grant(gw, 'p-owner', { scope: null });
+    assert.equal(plain.json.scope, 'hub:read', 'no scope asked: never owner:act');
+    assert.equal(lookup(gw, plain.access).ownerAct, false);
+    const vee = await grant(gw, 'p-vee');
+    assert.equal(vee.json.scope, 'hub:read', 'threads:write left out for View');
     assert.equal(await redir('p-vee', { scope: 'threads:write', resource: gw.root }), 'access_denied', 'nothing left for View');
-    assert.equal((await authorize(gw, 'p-owner', kitPairs(gw, { scope: 'hub:read owner:act' }))).status, 200, 'the owner, by name: the consent page');
+    // Sam's 19, then two consent pages open at once: the first traded is the 20th, the second is refused at the trade
+    for (let i = 0; i < 19; i++) await grant(gw, 'p-sam');
+    const two = [await authorize(gw, 'p-sam', kitPairs(gw)), await authorize(gw, 'p-sam', kitPairs(gw))];
+    const codes = [];
+    for (const a of two) { const d = await decide(gw, 'p-sam', a.consent); codes.push(new URL(d.json.redirect).searchParams.get('code')); }
+    assert.equal((await trade(gw, codes[0])).status, 200, 'the 20th grant');
+    const at = await trade(gw, codes[1]);
+    assert.equal(at.json.error, 'invalid_grant', 'the cap again at the trade');
+    assert.match(at.json.error_description, /revoke one on your People page/);
+    const p = await authorize(gw, 'p-sam', kitPairs(gw));
+    assert.equal(p.status, 400, 'the 21st at authorize: the error page');
+    assert.ok(p.page.includes('revoke one on your People page'));
+  } finally { await gw.close(); }
+});
+
+// --- C9: only hashes ------------------------------------------------------------------------------------
+test('C9: state.json keeps grants with only hashes, in §14\'s shape', async () => {
+  const gw = await box('hashes');
+  try {
+    const g = await grant(gw);
+    const r = await refresh(gw, g.refresh, { resource: gw.mcp });
+    const text = fs.readFileSync(gw.file, 'utf8');
+    for (const v of [g.code, g.access, g.refresh, r.json.access_token, r.json.refresh_token, VERIFIER]) assert.ok(!text.includes(v), 'no token, code or verifier in the file');
+    const [row] = grantsIn(gw);
+    for (const k of ['id', 'person', 'client_id', 'client_name', 'label', 'scopes', 'resources', 'stamp', 'refresh_hash', 'refresh_expires', 'refresh_spent', 'access', 'created_at', 'last_used', 'ended']) assert.ok(k in row, k);
+    assert.equal(row.stamp, gw.state().peopleStamp);
+    assert.equal(row.refresh_hash, u(sha(r.json.refresh_token)));
+    assert.deepEqual(row.refresh_spent, [u(sha(g.refresh))]);
+  } finally { await gw.close(); }
+});
+
+// --- C17: the clock moved ---------------------------------------------------------------------------------
+test('C17: an access token is refused after 1 h; a refresh token unused 30 days is refused', async () => {
+  const gw = await box('clock');
+  try {
+    const g = await grant(gw);
+    gw.clock.t += HOUR - 1;
+    assert.ok(lookup(gw, g.access), 'live just before the hour');
+    gw.clock.t += 1;
+    assert.equal(lookup(gw, g.access), null, 'refused at 1 h');
+    const r = await refresh(gw, g.refresh);
+    assert.equal(r.status, 200, r.body);
+    gw.clock.t += 30 * DAY;
+    assert.equal((await refresh(gw, r.json.refresh_token)).json.error, 'invalid_grant', 'idle 30 days');
   } finally { await gw.close(); }
 });
 
@@ -403,7 +511,7 @@ test('C18: the consent page names the client, the computer, the redirect host an
 });
 
 // --- C20: labels.json --------------------------------------------------------------------------------------
-test('C20: labels.json at authorize: a bad label refused with words and no redirect; a good one and a client_name shown (the authorize half: storing is task 3\'s)', async (t) => {
+test('C20: labels.json at authorize: a bad label refused with words and no redirect; a good one shown and stored; client_name cut', async (t) => {
   const gw = await box('labels');
   try {
     for (const c of fx('labels.json').cases) {
@@ -418,7 +526,12 @@ test('C20: labels.json at authorize: a bad label refused with words and no redir
             return;
           }
           assert.equal(a.status, 200, a.page.slice(0, 300));
-          assert.ok(a.page.includes(c.label.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`)), 'shown on the consent page');
+          const esc = c.label.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
+          assert.ok(a.page.includes(esc), 'shown on the consent page');
+          const d = await decide(gw, 'p-owner', a.consent);
+          const tr = await trade(gw, new URL(d.json.redirect).searchParams.get('code'));
+          assert.equal(tr.status, 200, tr.body);
+          assert.equal(grantsIn(gw).at(-1).label, c.label, 'stored');
           return;
         }
         const id = `https://app.example.com/${crypto.randomBytes(4).toString('hex')}/client.json`;
@@ -426,7 +539,30 @@ test('C20: labels.json at authorize: a bad label refused with words and no redir
         const a = await authorize(gw, 'p-owner', [['response_type', 'code'], ['client_id', id], ['redirect_uri', 'http://127.0.0.1:9/cb'], ['code_challenge', CHALLENGE], ['code_challenge_method', 'S256'], ['resource', gw.mcp]]);
         assert.equal(a.status, 200, a.page.slice(0, 300));
         assert.ok(a.page.includes(c.expect.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`)), 'shown');
+        const d = await decide(gw, 'p-owner', a.consent);
+        const tr = await trade(gw, new URL(d.json.redirect).searchParams.get('code'), { client_id: id, redirect_uri: 'http://127.0.0.1:9/cb', resource: gw.mcp });
+        assert.equal(tr.status, 200, tr.body);
+        assert.equal(grantsIn(gw).at(-1).label, c.expect, 'stored');
       });
     }
+    assert.equal((await authorize(gw, 'p-owner', kitPairs(gw, { label: ['a', 'b'] }))).status, 400, 'a repeated label');
+    assert.equal((await authorize(gw, 'p-owner', kitPairs(gw, { label: null }))).status, 400, 'devteam with no label');
+  } finally { await gw.close(); }
+});
+
+// --- C23: a throw inside the grant server is answered in words, and the gateway goes on --------------------
+test('C23: a save that fails answers 500 in words, never a stack, and the next request is served', { skip: process.getuid?.() === 0 ? 'root writes through a read-only folder' : false }, async () => {
+  const gw = await box('save-fails');
+  try {
+    const a = await authorize(gw, 'p-owner', kitPairs(gw));
+    const d = await decide(gw, 'p-owner', a.consent);
+    const code = new URL(d.json.redirect).searchParams.get('code');
+    fs.chmodSync(gw.dir, 0o500);
+    let r;
+    try { r = await trade(gw, code); } finally { fs.chmodSync(gw.dir, 0o700); }
+    assert.equal(r.status, 500, r.body);
+    assert.ok(!/at |Error:|EACCES/.test(r.body), `words, not a stack: ${r.body}`);
+    assert.equal((await gw.raw('GET', '/.well-known/oauth-authorization-server')).status, 200, 'still serving');
+    assert.equal((await trade(gw, (await signIn(gw, 'p-owner', kitPairs(gw))).location.searchParams.get('code'))).status, 200, 'and granting');
   } finally { await gw.close(); }
 });
