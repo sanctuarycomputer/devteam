@@ -57,8 +57,8 @@ export function renderOverview() {
   const status = `<div class="rows">${[
     ovRow(sup[0], 'Supervisor', sup[1]),
     ovRow(active ? 'green' : '', 'Workers', typeof cap === 'number' ? `${active} of ${cap}` : `${active} active, no cap`),
-    // the graph's shape (graph --shape): how deep the longest line is and how many could run at once
-    ...(d.graph_shape && Number.isFinite(d.graph_shape.depth) ? [ovRow('', 'Queue', `${plural(d.graph_shape.open, 'open ticket')}, critical path ${d.graph_shape.depth} deep, ${d.graph_shape.width} at most at once`)] : []),
+    // the graph's shape (graph --shape): open tickets, how deep the longest line is, how many could run at once
+    ...(d.graph_shape && Number.isFinite(d.graph_shape.depth) ? [ovRow('', 'Queue', `${d.graph_shape.open} open, ${d.graph_shape.depth} deep, ${d.graph_shape.width} wide`)] : []),
     ovRow(stopped ? 'red' : pl.length ? 'blue' : '', 'Planners', pl.length ? `${pl.length} planning${stopped ? `, ${stopped} stopped` : ''}` : 'none'),
     ovRow(down ? 'red' : sn.length && up === sn.length ? 'green' : sn.length ? 'amber' : '', 'Sensors', sn.length ? `${up} of ${sn.length} up` : 'none'),
   ].join('')}</div>`;
