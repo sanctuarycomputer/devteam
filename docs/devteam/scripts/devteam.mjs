@@ -22698,18 +22698,26 @@ function holdCauseWords(ref) {
 //               queue for a slot or memory); shown, never raises a finding
 //   via         null, or "ticket:<id>" | "planner:<feature>" | "goal:<g-id>" | "chore:<slug>": a copied
 //               move (a goal's lead ticket's, planner's, chore's or plan_after goal's; a ticket's
-//               dependency's); it shows its source's flag, and findings are raised only on the source
-//   flag        null | owed | stalled | none, set by age and holder alone (a covering finding never
+//               dependency's); it shows its source's flag (a wait on tickets shows its line's: chain),
+//               and findings are raised only on the source
+//   flag        null | owed | stalled | none | waiting, set by age and holder (a covering finding never
 //               clears it): owed when the supervisor holds it past next_move_owed_minutes; a chore with
 //               no PR yet (C4) is never owed, it goes straight to stalled; a hold whose causes are all
 //               done or whose date has gone by (T2b's release and review-hold, G3's) is owed at once;
 //               stalled when unchanged past
 //               next_move_stall_hours, whatever the holder; none for the rows with no next move (G20,
-//               T14), held by nobody; null otherwise, and always null when quiet
+//               T14), held by nobody; null otherwise, and always null when quiet. Waiting is a valid
+//               wait, never aged into stalled: a ticket hold (T2b's held), and a wait on tickets (T9,
+//               and the goals that copy it) whose roots are all healthy (rootStuck); such a wait is
+//               stalled, at once, only when a root is stuck, and a broken graph (T9b, T9c) is too
 //   rung        0 | 1 | 2 on the age ladder: 0 fresh, 1 owed, 2 stuck (stalled, or its finding or a
 //               covering finding on a subject of its own acked ack_budget times (default 3) on one
 //               subject since `since`, moveAcked()); so an owed move is at
 //               rung 1 or 2, a stalled one at 2, a quiet one stays 0
+//   chain       on a wait on tickets only (T9's waits-for-ticket, and a goal's copy of it), absent on
+//               every other: { "ahead": the tickets in line before it, "depth": its longest line,
+//               "roots": [ { "id", "move", "words", "holder", "stuck" } ] }: the tickets at the line's
+//               end that wait on no other, each its own move, stuck by rootStuck()
 //   chore       on a chore: move only (absent on every other): { branch: "chore-<slug>", ahead: the
 //               commits main lacks, pr: null | { number, url }, for: [ the refs from chore start --for ] }
 //   wait        on a ticket move whose hold names its causes (held_for) only, absent on every other:
@@ -22717,7 +22725,7 @@ function holdCauseWords(ref) {
 //               as held_for gives it (ref), in words, and its state open | resolved | failed
 //               (waitCause()); until the hold's held_until. A page shows what the hold waits on from it
 //               without a second read
-// Every field but chore and wait is always present; ref, command, quiet, via and flag carry null,
+// Every field but chore, wait and chain is always present; ref, command, quiet, via and flag carry null,
 // never go missing.
 //
 // Its five places:
@@ -22732,13 +22740,13 @@ function holdCauseWords(ref) {
 // test/fixtures/next-moves/, and for the waits goal's additions (its subjects, ref kinds o, t and a, and
 // wait) test/fixtures/waits/. via gains no values: the new rows copy moves from tickets and chores.
 // The closed lists, one per line (test/next-moves.test.mjs reads them):
-// values fields: subject | move | words | holder | ref | title | since | command | covered_by | quiet | via | flag | rung | chore | wait
+// values fields: subject | move | words | holder | ref | title | since | command | covered_by | quiet | via | flag | rung | chore | wait | chain
 // values subject: goal: | ticket: | planner: | chore: | follow-up: | thread: | answer: | duty: | record:
 // values holder: owner | supervisor | planner | worker | nobody
 // values ref.kind: q | m | ticket | goal | chore | pr | o | t | a
 // values quiet: null | hold | drain | queue
 // values via: null | ticket: | planner: | goal: | chore:
-// values flag: null | owed | stalled | none
+// values flag: null | owed | stalled | none | waiting
 // values rung: 0 | 1 | 2
 // values chore: branch | ahead | pr | for
 // values wait.state: open | resolved | failed
@@ -22797,6 +22805,8 @@ const isoOf = (t) => new Date(t).toISOString();
 // supervisor does. Rung 2 from acks (moveAcked) is newMove's.
 function moveFlag(m) {
   if (m.quiet) return { flag: null, rung: 0 };
+  // a valid wait (a hold, a place in line behind healthy roots) is never aged into stalled
+  if (m.flag === 'waiting') return { flag: 'waiting', rung: 0 };
   if (m.holder === 'nobody') return { flag: 'none', rung: 0 };
   const age = Date.now() - Date.parse(m.since);
   if (age > moveSetting('next_move_stall_hours') * 3600000) return { flag: 'stalled', rung: 2 };
@@ -22810,6 +22820,9 @@ function newMove(subject, title, o) {
   // causes done or its date gone by) is owed at once, not after next_move_owed_minutes
   if (o.owedNow && m.holder === 'supervisor' && !f.flag) Object.assign(m, { flag: 'owed', rung: 1 });
   else Object.assign(m, o.neverOwed && f.flag === 'owed' ? { flag: null, rung: 0 } : f);
+  // a valid wait is waiting however old (T2b's hold); a broken graph (T9b, T9c) is stuck at once
+  if (!m.quiet && o.waiting) Object.assign(m, { flag: 'waiting', rung: 0 });
+  if (!m.quiet && o.stalledNow) Object.assign(m, { flag: 'stalled', rung: 2 });
   // an owed move whose finding has been acked through the budget is stuck, as a stalled one is
   if (m.rung === 1 && moveAcked(m)) m.rung = 2;
   return m;
@@ -22826,8 +22839,85 @@ function moveAcked(m) {
 // A copied move: its source's holder, since, flag and rung (and what it is, unless the row says),
 // on this subject, via the source. Never its wait: that is the held ticket's own (next-move@1).
 const copiedMove = (subject, title, src, o = {}) => { const { wait, ...rest } = src; return { ...rest, ...o, subject, title, via: src.subject }; };
+// Waiting or stalled (one rule, wherever a wait shows). A move that waits on tickets is resolved down
+// to its roots: the tickets in its line that wait on no other (in flight, held, asking the owner,
+// ready, or stuck). It is waiting while every root is healthy, and stalled only when one is stuck:
+// its own move owed, stalled or with no next move (a worker exited or gone, a resume or a start
+// owed, a hold past its date or whose causes ended, a broken edge, T9b, or a cycle, T9c), or a
+// worker in flight silent past stale_after_minutes. A root waiting on the owner (T3, P1) is a known
+// wait, never stuck: the question names it.
+function rootStuck(m, stale = false) {
+  if (stale) return true;
+  if (!m || m.quiet || m.holder === 'owner') return !m;
+  return ['owed', 'stalled', 'none'].includes(m.flag);
+}
+// A wait's move from its line ({ ahead: Set of ids, depth, roots: Map id -> { id, m, stuck } }):
+// a copy of its lead root's move (a stuck one first, then the oldest), waiting at rung 0 or stalled
+// at rung 2, never quiet (waiting is the calm state), with chain: { ahead: how many tickets are in
+// line before it, depth: the longest line, roots: [ { id, move, words, holder, stuck } ] }.
+function waitMove(subject, title, ch, o) {
+  const roots = [...ch.roots.values()].sort((a, b) => b.stuck - a.stuck || a.m.since.localeCompare(b.m.since) || a.id.localeCompare(b.id));
+  if (!roots.length) return newMove(subject, title, { move: 'no-next-move', words: 'No next move: what it waits on has none', holder: 'nobody', since: o.since });
+  const stuck = roots.filter((r) => r.stuck);
+  const n = ch.ahead.size;
+  const lower = (w) => `${w.charAt(0).toLowerCase()}${w.slice(1)}`;
+  const one = (r) => `${r.id} (${lower(r.m.words)})`;
+  const ahead = `${n} ticket${n === 1 ? '' : 's'} ahead`;
+  const words = stuck.length ? `Stalled behind ${one(stuck[0])}${stuck.length > 1 ? ` and ${stuck.length - 1} more stuck` : ''}: ${ahead}`
+    : `Waiting in line: ${ahead}, root ${one(roots[0])}${roots.length > 1 ? ` and ${roots.length - 1} more` : ''}`;
+  const chain = { ahead: n, depth: ch.depth, roots: roots.map((r) => ({ id: r.id, move: r.m.move, words: r.m.words, holder: r.m.holder, stuck: r.stuck })) };
+  return { ...copiedMove(subject, title, roots[0].m, { move: 'waits-for-ticket', words, ...o, chain }), quiet: null, flag: stuck.length ? 'stalled' : 'waiting', rung: stuck.length ? 2 : 0 };
+}
+// The cycles in a dependency graph (Map id -> [ids it depends on]): every id in a strongly connected
+// component with a cycle (two or more ids, or one on itself) maps to { key: the component's least id,
+// cycle: one cycle through the key, the key first and last }. Tarjan's, without recursion.
+function depCycles(g) {
+  const index = new Map(), low = new Map(), on = new Set(), stack = [], out = new Map();
+  let n = 0;
+  for (const start of g.keys()) {
+    if (index.has(start)) continue;
+    const work = [[start, 0]];
+    index.set(start, n); low.set(start, n); n++; stack.push(start); on.add(start);
+    while (work.length) {
+      const top = work.at(-1);
+      const [v, i] = top;
+      const ds = (g.get(v) ?? []).filter((d) => g.has(d));
+      if (i < ds.length) {
+        top[1]++;
+        const d = ds[i];
+        if (!index.has(d)) { index.set(d, n); low.set(d, n); n++; stack.push(d); on.add(d); work.push([d, 0]); }
+        else if (on.has(d)) low.set(v, Math.min(low.get(v), index.get(d)));
+        continue;
+      }
+      work.pop();
+      if (work.length) { const u = work.at(-1)[0]; low.set(u, Math.min(low.get(u), low.get(v))); }
+      if (low.get(v) !== index.get(v)) continue;
+      const comp = [];
+      for (let x; x !== v;) { x = stack.pop(); on.delete(x); comp.push(x); }
+      if (comp.length === 1 && !(g.get(v) ?? []).includes(v)) continue;
+      const inC = new Set(comp);
+      const key = [...comp].sort()[0];
+      // the shortest way round from the key back to it, inside the component
+      const prev = new Map();
+      const q = [key];
+      let end = null;
+      for (let k = 0; k < q.length && !end; k++) for (const d of g.get(q[k]) ?? []) {
+        if (!inC.has(d)) continue;
+        if (d === key) { end = q[k]; break; }
+        if (!prev.has(d)) { prev.set(d, q[k]); q.push(d); }
+      }
+      const path = [key];
+      for (let x = end; x !== key; x = prev.get(x)) path.splice(1, 0, x);
+      path.push(key);
+      for (const x of comp) out.set(x, { key, cycle: path });
+    }
+  }
+  return out;
+}
 const qRef = (q) => ({ kind: 'q', id: q.id });
-const askedMove = (q) => ({ move: 'answer-question', words: `Answer: ${q.question}`, holder: 'owner', ref: qRef(q), since: q.asked_at, covered_by: [{ kind: 'owner-question-waiting', subject: q.id }] });
+// an open owner question is a known wait that names it: waiting, never stalled (owner-question-waiting
+// is its reminder)
+const askedMove = (q) => ({ move: 'answer-question', words: `Answer: ${q.question}`, holder: 'owner', ref: qRef(q), since: q.asked_at, covered_by: [{ kind: 'owner-question-waiting', subject: q.id }], waiting: true });
 const PLANNING_COVER = [{ kind: 'idle-planning', subject: '*' }, { kind: 'memory-full', subject: '*' }];
 // goal-at-target's quiet rule: a goal-met question about the goal open, or one answered after this
 // reading, or a No about the same value and basis, which stands until the value moves or the goal
@@ -23001,9 +23091,11 @@ function openAsksBy() {
     return by;
   });
 }
-// The ticket rows, T1 to T14 (T2b after T3), first match wins: one move per active, unmerged
-// ticket, by id (designs/every-goal-always-has-a-next-move.md). A ticket waiting on a dependency
-// copies that dependency's move (T9, via).
+// The ticket rows, T1 to T14 (T9c after T2, T2b after T3, T9b before T9), first match wins: one move
+// per active, unmerged ticket, by id (designs/every-goal-always-has-a-next-move.md). A ticket waiting
+// on dependencies copies its line's lead root's move (T9, via; waitMove), waiting or stalled; one
+// with a dependency that doesn't exist or was closed unmerged has its own move to fix it (T9b), and
+// the least id of a dependency cycle one to break it (T9c), both stalled at once.
 function ticketMoves() {
   return memo('ticket-moves', () => {
     const ts = tickets();
@@ -23024,6 +23116,13 @@ function ticketMoves() {
       if (!done.has(t.id)) { visiting.add(t.id); done.set(t.id, ticketRow(t)); visiting.delete(t.id); }
       return done.get(t.id);
     };
+    // the open graph: each active, unmerged ticket's unmerged dependencies that are themselves open
+    // (a missing or closed one is T9b's), and its cycles (depCycles)
+    const openDeps = (t) => (t.depends_on ?? []).filter((d) => !mergeShaFor(d));
+    const cyc = depCycles(new Map([...ts.values()].filter((t) => isActive(t) && !mergeShaFor(t.id)).map((t) => [t.id, openDeps(t).filter((d) => ts.get(d) && isActive(ts.get(d)))])));
+    // a waiting ticket's line (T9): { ahead, depth, roots }; and the workers in flight gone silent
+    const chains = new Map();
+    const stale = new Set();
     function ticketRow(t) {
       const id = t.id;
       const title = t.title ?? id;
@@ -23035,6 +23134,9 @@ function ticketMoves() {
         const hv = g ? holdView(g) : null;
         return at({ move: 'held-by-goal', words: `Held: ${hv?.reason ?? (mode === 'let-go' ? 'its goal is let go' : 'its goal is parked')}`, holder: hv?.by === 'owner' ? 'owner' : 'supervisor', quiet: 'hold', since: hv?.since ?? (t.updates ?? []).at(-1)?.at ?? t.created_at }); // T2
       }
+      // a dependency cycle never moves: its least id holds the one move that names it, stuck at once
+      const loop = cyc.get(id);
+      if (loop?.key === id) return at({ move: 'break-cycle', words: `Break the dependency cycle: ${loop.cycle.join(' → ')}`, holder: 'supervisor', ref: { kind: 'ticket', id: loop.cycle[1] }, since: loop.cycle.map((x) => (ts.get(x).updates ?? []).at(-1)?.at ?? ts.get(x).created_at).sort().at(-1), command: `ticket set ${id} --json '{"depends_on": […]}'`, stalledNow: true }); // T9c
       const q = openQs.find((x) => x.ticket === id || (x.blocks ?? []).includes(id));
       if (q) return at({ ...askedMove(q), covered_by: [{ kind: 'blocked-on-owner', subject: id }, { kind: 'owner-question-waiting', subject: q.id }] }); // T3
       if (isHeld(t)) {
@@ -23046,7 +23148,7 @@ function ticketMoves() {
         // a hold ends when what it waits on does, or when its date goes by: then it is owed at once
         const e = holdEnd(t.held_for, t.held_until, heldAt);
         const m = e ? at({ move: e.move, words: holdEndWords(e), holder: 'supervisor', since: e.since, command: `ticket release ${id}`, owedNow: true }) // T2b, its causes ended or its date gone by
-          : at({ move: 'held', words: `Held: ${t.held.trim()}. Release it, or ask`, holder: 'supervisor', since: heldAt, command: `ticket release ${id} --reason "…"`, neverOwed: true }); // T2b
+          : at({ move: 'held', words: `Held: ${t.held.trim()}. Release it, or ask`, holder: 'supervisor', since: heldAt, command: `ticket release ${id} --reason "…"`, waiting: true }); // T2b, a valid wait: waiting, never stalled
         if (wait) m.wait = wait;
         return m;
       }
@@ -23065,7 +23167,8 @@ function ticketMoves() {
       if (phase === 'awaiting-word') return at({ move: 'give-word', words: `Give the word, or merge${resumeFirst}`, holder: 'supervisor', since: run, command: `send ${id} "…" --kind ruling${msg ? ` --re ${msg.id}` : ''}`, covered_by: [{ kind: 'waiting-on-supervisor', subject: id }] }); // T5
       const depOpen = (t.depends_on ?? []).find((d) => !mergeShaFor(d));
       if (msg || (phase === 'blocked' && !depOpen)) return at({ move: 'answer-message', words: `Answer its message${resumeFirst}`, holder: 'supervisor', ref: msg ? { kind: 'm', id: msg.id } : null, since: msg ? msg.created_at : run, command: `send ${id} "…" --kind ruling${msg ? ` --re ${msg.id}` : ''}`, covered_by: [{ kind: 'blocked', subject: id }, { kind: 'blocked-without-question', subject: id }, ...(msg ? [{ kind: 'unanswered-message', subject: msg.id }] : [])] }); // T6
-      if (phase === 'parked' && ['run', 'drain'].includes(mode) && !fleetDrain) return at({ move: 'resume', words: 'Resume it', holder: 'supervisor', since: run, command: `worker ${id} --resume`, covered_by: [{ kind: 'parked-under-run', subject: id }] }); // T7
+      // parked with a dependency still open: it waits in line for it (T9), not on a resume
+      if (phase === 'parked' && ['run', 'drain'].includes(mode) && !fleetDrain && !depOpen) return at({ move: 'resume', words: 'Resume it', holder: 'supervisor', since: run, command: `worker ${id} --resume`, covered_by: [{ kind: 'parked-under-run', subject: id }] }); // T7
       // an Upkeep chore ticket runs a recurring job: recurring-stuck on that job covers its move too
       const job = t.feature === CHORES ? recurringChores.refJob(id) : null;
       const stuck = job ? [{ kind: 'recurring-stuck', subject: `recurring:${job}` }] : [];
@@ -23073,13 +23176,33 @@ function ticketMoves() {
       // suspended in a working phase and owed nothing now (its owner question answered): a line resumes it
       if (phase in PHASE_WORDS && !notStarted && asleep && !heldPending(suspendedHeldKey(id))) return at({ move: 'send-next-step', words: 'Send it its next step (suspended: the line you send resumes it)', holder: 'supervisor', since: w.last_seen, command: `send ${id} "…"` }); // T8b, suspended
       if (phase in PHASE_WORDS && !notStarted && down && !asleep) return at({ move: 'resume-worker', words: `Resume the worker (${down})`, holder: 'supervisor', since: w.last_seen, command: `worker ${id} --resume` }); // T8b, uncovered: move-owed and move-stalled reach it
+      // silent past stale_after_minutes (stale-worker's rule): a root that is stuck, not one in line
+      if (phase in PHASE_WORDS && !notStarted && w.minutes_silent > (s.stale_after_minutes ?? SETTINGS_DEFAULTS.stale_after_minutes) && !(sessionSuspended(id) && heldPending(suspendedHeldKey(id)))) stale.add(id);
       if (phase in PHASE_WORDS && !notStarted) return at({ move: phase === 'final-review' ? 'final-review' : phase, words: PHASE_WORDS[phase], holder: 'worker', since: run, covered_by: [...['stale-worker', 'agent-exited', 'blocked-prompt'].map((kind) => ({ kind, subject: id })), ...stuck] }); // T8
-      if ((notStarted || phase === 'blocked') && depOpen) {
-        const d = ts.get(depOpen);
-        const src = d && !visiting.has(depOpen) ? moveOf(d) : null;
+      if ((notStarted || phase === 'blocked' || (phase === 'parked' && !fleetDrain)) && depOpen) {
         const since = isoOf(readySince(t));
-        if (src) return copiedMove(`ticket:${id}`, title, src, { move: 'waits-for-ticket', words: `Waits for ${depOpen} to merge`, ref: { kind: 'ticket', id: depOpen }, since }); // T9
-        return at({ move: 'no-next-move', words: `No next move: it waits for ${depOpen}, which has none`, holder: 'nobody', since: readySince(t) }); // T14, a dependency with no move
+        const open = openDeps(t);
+        const bad = open.filter((d) => !ts.get(d) || !isActive(ts.get(d)));
+        if (bad.length) return at({ move: 'fix-dependency', words: `Fix its dependency: ${bad.map((d) => (ts.get(d) ? `${d} was closed unmerged (superseded by ${ts.get(d).superseded_by})` : `${d} doesn't exist`)).join('; ')}`, holder: 'supervisor', ref: { kind: 'ticket', id: bad[0] }, since, command: `ticket set ${id} --json '{"depends_on": […]}'`, stalledNow: true }); // T9b
+        // the line: every open dependency down to its roots, the tickets that don't wait on one (a
+        // dependency in a cycle stands for its cycle's least id, whose move names the cycle)
+        const ch = { ahead: new Set(), depth: 0, roots: new Map() };
+        for (const d0 of open) {
+          const d = cyc.get(d0) && cyc.get(d0).key !== id ? cyc.get(d0).key : d0;
+          const m = visiting.has(d) ? null : moveOf(ts.get(d));
+          ch.ahead.add(d);
+          const sub = chains.get(d);
+          if (sub) {
+            for (const x of sub.ahead) ch.ahead.add(x);
+            for (const [k, r] of sub.roots) ch.roots.set(k, r);
+            ch.depth = Math.max(ch.depth, sub.depth + 1);
+          } else if (m) {
+            ch.roots.set(d, { id: d, m, stuck: rootStuck(m, stale.has(d)) });
+            ch.depth = Math.max(ch.depth, 1);
+          }
+        }
+        chains.set(id, ch);
+        return waitMove(`ticket:${id}`, title, ch, { ref: { kind: 'ticket', id: depOpen }, since }); // T9
       }
       if (notStarted) {
         const why = notSchedulable(t);
@@ -23114,12 +23237,16 @@ function leadTicketMove(open) {
   const all = ticketMoves();
   const ms = open.map((t) => all.get(t.id)).filter(Boolean);
   const oldest = (xs) => xs.sort((a, b) => a.since.localeCompare(b.since))[0];
-  const loud = ms.filter((m) => !m.quiet);
+  // a valid wait (waiting) holds nothing up, as a quiet move doesn't; a stalled line leads after the
+  // moves the owner or supervisor hold
+  const loud = ms.filter((m) => !m.quiet && m.flag !== 'waiting');
   const idOf = (m) => m.subject.slice('ticket:'.length);
   return oldest(loud.filter((m) => m.holder === 'supervisor'))
     ?? oldest(loud.filter((m) => m.holder === 'owner'))
+    ?? oldest(loud.filter((m) => m.via && m.flag === 'stalled'))
     ?? loud.filter((m) => !m.via && m.holder === 'worker').sort((a, b) => PHASE_RANK.indexOf(b.move) - PHASE_RANK.indexOf(a.move) || a.since.localeCompare(b.since))[0]
     ?? ((prio) => ms.filter((m) => ['start-worker', 'waits-for-slot'].includes(m.move)).map((m) => ({ m, kind: tickets().get(idOf(m))?.kind, severity: 0, priority: prio.get(idOf(m))?.priority })).sort(readyOrder)[0]?.m)(effectivePriorities(tickets()))
+    ?? oldest(ms.filter((m) => m.flag === 'waiting'))
     ?? ms[0] ?? null;
 }
 // One move on a line: who holds it, what, how long, and owed, stalled or quiet.
