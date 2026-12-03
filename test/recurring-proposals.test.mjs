@@ -127,7 +127,12 @@ test('A5: a name with an open or landing question is refused; a declined change 
     // a later question for the name supersedes the declined one, and lifts nothing (F4)
     refused(askChange(T, { recurring: { 'ci-main': check({ every: '12h' }) } }, ['--new-because', 'superseded since']), new RegExp(`${edit}[^\\n]*declined`));
     // the same declined entry under another name (F2)
-    refused(propose(T, 'disk-check', ['--json', JSON.stringify(DISK), '--why', 'The disk keeps filling up']), new RegExp(`${no}[^\\n]*declined`));
+    const twin = propose(T, 'disk-check', ['--json', JSON.stringify(DISK), '--why', 'The disk keeps filling up']);
+    refused(twin, new RegExp(`${no}[^\\n]*declined`));
+    // its way back is disk's reopen, the name the owner declined (task-2 review F1)
+    assert.match(twin.text, /recurring reopen disk(?![a-z-])/, twin.text);
+    assert.doesNotMatch(twin.text, /reopen disk-check/, twin.text);
+    assert.doesNotMatch(T.run(['recurring', 'reopen', 'disk-check'], OWNER).text, /asked about now/);
     // a decline of several jobs is per name (F9): aa an edit of a job on main, bb an addition
     T.onMain(() => ({ 'ci-main': check(), aa: check({ title: 'A job', run: 'make a' }) }));
     const both = declined(T, { recurring: { aa: check({ title: 'A job', run: 'make a', every: '12h' }), bb: chore({ title: 'B job' }) } });
@@ -277,7 +282,7 @@ test('A10: plain ask and thread ask apply the same rules: a declined change and 
     // --turn with nothing declined stays refused (kit-162 final-12b F1)
     const plainT = ownerThread(T, 'A new job please');
     // an entry of its own: tidy-two's declined chore() with a new title would be the same job (C28)
-    refused(threadAsk(T, plainT.t, { recurring: { fresh: chore({ title: 'Fresh', every: '2w' }) } }, ['--turn', plainT.u]), /--turn/);
+    refused(threadAsk(T, plainT.t, { recurring: { fresh: chore({ title: 'Fresh', every: '2w' }) } }, ['--turn', plainT.u]), /--turn only cites the owner's turn when asking a declined job again, and nothing here is declined/);
   } finally { T.done(); }
 });
 

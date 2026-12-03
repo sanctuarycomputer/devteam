@@ -11420,7 +11420,7 @@ function askLine({ thread, about, reask } = {}) {
     // only once they reopen it, or in a thread they started after the decline (thread ask … --turn)
     const declines = recurringDeclines();
     const blocks = recurringBlocks(change, onMain, declines);
-    if (blocks.length && reask === undefined) die(blocks.map((b) => recurringDeclinedText(b.name, b.decline)).join('\n'));
+    if (blocks.length && reask === undefined) die(blocks.map(recurringDeclinedText).join('\n'));
     if (reask !== undefined && !blocks.length) die('thread ask --turn: a recurring-edit question is never asked about an earlier turn: only the owner\'s Yes after the question, to the exact change it shows, approves it; ask it in the thread without --turn (final-12b F1). --turn only cites the owner\'s turn when asking a declined job again, and nothing here is declined');
     if (reask !== undefined) recurringReask(thread, reask, blocks);
     // one pending question per job
@@ -36966,21 +36966,23 @@ function recurringReopenedAt(n) {
 const recurringLifted = (d, n) => recurringReopenedAt(n) > d.at;
 // An entry without its words: the same job under another name, or reworded, is the same job.
 const recurringSansWords = (e) => (isObj(e) ? canonical(Object.fromEntries(Object.entries(e).filter(([k]) => k !== 'title' && k !== 'what'))) : canonical(e));
-// What blocks a change, as [{ name, decline }], each name judged on its own: an unlifted decline that
-// showed this exact value for it; for an addition (main has no job n), an unlifted addition decline
-// of n, or of any other name whose entry, words aside, is this one.
+// What blocks a change, as [{ name, decline, lift }], each name judged on its own: an unlifted decline
+// that showed this exact value for it; for an addition (main has no job n), an unlifted addition
+// decline of n, or of any other name m whose entry, words aside, is this one. lift is the name whose
+// reopen lifts the block: n, or m for the same job under another name (task-2 review F1).
 function recurringBlocks(change, onMain, declines = recurringDeclines()) {
   const out = [];
   for (const [n, e] of Object.entries(change)) {
     const adding = isObj(e) && !Object.hasOwn(onMain, n);
-    const by = declines.filter((d) => (Object.hasOwn(d.change, n) && canonical(d.change[n]) === canonical(e) && !recurringLifted(d, n))
-      || (adding && d.adds.has(n) && !recurringLifted(d, n))
-      || (adding && [...d.adds].some((m) => m !== n && recurringSansWords(d.change[m]) === recurringSansWords(e) && !recurringLifted(d, m))));
-    for (const d of by) out.push({ name: n, decline: d });
+    for (const d of declines) {
+      if ((Object.hasOwn(d.change, n) && canonical(d.change[n]) === canonical(e) && !recurringLifted(d, n)) || (adding && d.adds.has(n) && !recurringLifted(d, n))) { out.push({ name: n, decline: d, lift: n }); continue; }
+      const m = adding ? [...d.adds].find((x) => x !== n && recurringSansWords(d.change[x]) === recurringSansWords(e) && !recurringLifted(d, x)) : undefined;
+      if (m !== undefined) out.push({ name: n, decline: d, lift: m });
+    }
   }
   return out;
 }
-const recurringDeclinedText = (n, d) => `recurring.${n}: ${d.qid} (${d.at.slice(0, 10)}): the owner declined this; ask again only in a thread they start after that, citing their turn there (thread ask <t-id> … --turn <u-id>), or once they run recurring reopen ${n}`;
+const recurringDeclinedText = (b) => `recurring.${b.name}: ${b.decline.qid} (${b.decline.at.slice(0, 10)}): the owner declined this${b.lift === b.name ? '' : ` (as ${b.lift}, the same job)`}; ask again only in a thread they start after that, citing their turn there (thread ask <t-id> … --turn <u-id>), or once they run recurring reopen ${b.lift}`;
 // The signal keys a decline's evidence names, unless lifted for every name it showed: orient lists them no more.
 function recurringDeclinedKeys(declines = recurringDeclines()) {
   const keys = new Set();
@@ -37001,7 +37003,7 @@ function cmdRecurringReopen(name) {
   const reason = flags.reason === undefined ? undefined : String(flagStr('reason') ?? '').trim();
   if (reason !== undefined && (!reason || /[\r\n]/.test(reason) || reason.length > 300)) die('--reason is one plain line of 1 to 300 characters');
   const declines = recurringDeclines().filter((d) => (Object.hasOwn(d.change, name) || [...d.adds].includes(name)) && !recurringLifted(d, name));
-  if (!declines.length) die(`nothing declined for ${name}: it can be asked about now`);
+  if (!declines.length) die(`nothing declined for ${name}: if a refusal named it, reopen the name the refusal's "recurring reopen" names`);
   const now = nowIso();
   appendLog({ type: 'observation', kind: 'recurring-reopen', subject: `recurring:${name}`, source: 'owner', detail: `reopened ${name}${reason ? `: ${reason}` : ''}`, source_key: `recurring-reopen:${name}:${now}` }, by);
   out(`reopened ${name}: the supervisor may ask about it again`);
