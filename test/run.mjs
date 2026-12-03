@@ -24,8 +24,11 @@
 //                        No --test-timeout is passed to node: the watchdog is the hang guard.
 //                        With DEVTEAM_TEST_FIT_TIMEOUTS=1 (CI's test.yml sets it) and no --file-timeout,
 //                        a file with a time in test/timings.json ("files", its slowest major) gets
-//                        3 times that, at least 120 s, never more than the above: a file that takes
-//                        5 s and hangs is stopped at 120 s, not 300.
+//                        3 times that, 120 s to 300 s: a file that takes 5 s and hangs is stopped at
+//                        120 s, not 300. The chain and LONG's files keep their 600 s. Its timeout line
+//                        says it was fitted; and a file that passes in over STALE times its recorded
+//                        time (and 40 s or more) prints "STALE TIME: …", so the times are refreshed
+//                        before a watchdog fitted to them kills a passing file.
 //   --group g[,g…]       only files in these groups, read from the files themselves:
 //                          chain   test/kit.test.mjs
 //                          alone   the files in ALONE below
@@ -163,12 +166,21 @@ export function groupOf(rel, src) {
 
 export function timeoutOf(rel, group, override, seconds = null) {
   if (override) return override;
-  return fitTimeout(group === 'chain' ? 600 : LONG[rel] ?? 300, seconds);
+  // the chain and the LONG files are long on purpose (real clocks, many tests): never fitted below
+  if (group === 'chain') return 600;
+  if (LONG[rel]) return LONG[rel];
+  return fitTimeout(300, seconds);
 }
 // DEVTEAM_TEST_FIT_TIMEOUTS: a file's watchdog from its time in test/timings.json, so a hung file
 // that runs in seconds wastes 2 min, not 5. Three times its slowest major's time leaves room for a
 // slow runner; 120 s at least, for the files that take seconds; the base (300 or 600) at most.
 export const FIT = { factor: 3, floor: 120 };
+// A passing file over STALE times its recorded time (and at least STALE_MIN s: below that the 120 s
+// floor is 3 times it anyway) is said loudly: its fitted watchdog stands on an old time.
+export const STALE = 1.5;
+export const STALE_MIN = 40;
+export const isStale = (seconds, recorded) => typeof recorded === 'number' && recorded >= 0 && seconds >= STALE_MIN && seconds > STALE * recorded;
+export const staleLine = (file, seconds, recorded) => `STALE TIME: ${file} took ${seconds.toFixed(1)} s, ${(seconds / recorded).toFixed(1)} times its ${recorded} s in test/timings.json: refresh test/timings.json (its fitted watchdog is 3 times the old time)`;
 export function fitTimeout(base, seconds) {
   if (typeof seconds !== 'number' || !(seconds >= 0)) return base;
   return Math.min(base, Math.max(FIT.floor, Math.ceil(FIT.factor * seconds)));
@@ -215,7 +227,10 @@ export function planRun(opts, root = ROOT, major = nodeMajor()) {
   const fitted = isMap(fitTimes) ? fitTimes : {};
   let chosen = files.map((file) => {
     const group = groupOf(file, fs.readFileSync(path.isAbsolute(file) ? file : path.join(root, file), 'utf8'));
-    return { file, group, timeout: timeoutOf(file, group, opts.fileTimeout ?? null, fitted[file] ?? null) };
+    const recorded = isWeight(fitted[file]) ? fitted[file] : null;
+    const timeout = timeoutOf(file, group, opts.fileTimeout ?? null, recorded);
+    // fitted: what the timeout line and the stale check read; only where the fit set the watchdog
+    return { file, group, timeout, ...(recorded !== null && opts.fit && !opts.fileTimeout && group !== 'chain' && !LONG[file] ? { recorded } : {}) };
   }).filter((p) => !opts.groups || opts.groups.includes(p.group));
   if (opts.shard) {
     const times = timingsFor(readTimings(root), major);
@@ -511,7 +526,7 @@ function startFile(p, run, ctx) {
   entry.timer = setTimeout(() => {
     if (entry.exited || ctx.stopping) return;
     entry.result = 'timed out';
-    entry.line = `timed out: ${entry.file} after ${entry.timeout} s (last test finished: ${lastFinished(Buffer.concat(entry.out).toString(), entry.file) ?? 'none'})`;
+    entry.line = `timed out: ${entry.file} after ${entry.timeout} s (last test finished: ${lastFinished(Buffer.concat(entry.out).toString(), entry.file) ?? 'none'})${p.recorded !== undefined ? `; its watchdog fitted from its ${p.recorded} s in test/timings.json (DEVTEAM_TEST_FIT_TIMEOUTS)` : ''}`;
     say(`${entry.line}\n`);
     cleanup(entry);
   }, entry.timeout * 1000);
@@ -675,7 +690,8 @@ async function runFiles(opts, plan, ctx) {
       for (const second of await runPool(st.files.map((p) => [p, 1]), st.limit, ctx, st.caps)) {
         const first = results.find((r) => r.file === second.file && r.result !== 'ok' && !r.retried);
         first.retried = true;
-        if (second.result === 'ok') Object.assign(first, { result: 'ok', flaky: first.result, seconds: first.seconds + second.seconds, line: null });
+        // the retry's own time: the failed run's would inflate the weights --timings writes
+        if (second.result === 'ok') Object.assign(first, { result: 'ok', flaky: first.result, seconds: second.seconds, line: null });
         else first.result = `${first.result}, and on its retry ${second.result}`;
       }
     }
@@ -687,6 +703,9 @@ async function runFiles(opts, plan, ctx) {
     say(`\nsummary: ${plan.length} file${plan.length === 1 ? '' : 's'}, concurrency ${opts.concurrency}\n`);
     for (const r of results) say(`${rowFor({ ...r, repeat: opts.repeat })}\n`);
     if (opts.shard) say(`${unweighedLine(plan)}\n`);
+    // a passing file far over its recorded time: the time its watchdog was fitted from is stale
+    const recordedOf = new Map(plan.filter((p) => p.recorded !== undefined).map((p) => [p.file, p.recorded]));
+    for (const r of results) if (r.result === 'ok' && isStale(r.seconds, recordedOf.get(r.file))) { const l = staleLine(r.file, r.seconds, recordedOf.get(r.file)); say(`${l}\n${process.env.GITHUB_ACTIONS === 'true' ? `::warning title=STALE TIME::${l}\n` : ''}`); }
     // on GitHub also a warning, so the run's page shows it beside a green check
     for (const r of results) if (r.flaky) { const l = flakyLine(r.file, r.flaky, flaky.retry.get(r.file)); say(`${l}\n${process.env.GITHUB_ACTIONS === 'true' ? `::warning title=FLAKY::${l}\n` : ''}`); }
     // what of the list doesn't count: the whole list, or an entry for a file this run ran
