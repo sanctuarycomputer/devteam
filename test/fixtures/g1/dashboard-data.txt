@@ -2097,6 +2097,17 @@ exit 0
       "owner_only": null
     },
     {
+      "key": "auto_start_ready",
+      "group": "Fleet and capacity",
+      "name": "Start ready work by itself",
+      "description": "off; when-freed: the kit starts a ticket that waited for room once there is room; always: any ticket ready a few minutes with room",
+      "shown": "value",
+      "value": "off",
+      "set": false,
+      "default": "off",
+      "owner_only": null
+    },
+    {
       "key": "browser_idle_minutes",
       "group": "Fleet and capacity",
       "name": "Browser idle stop",
