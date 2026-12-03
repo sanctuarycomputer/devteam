@@ -328,8 +328,18 @@ const DAY = 864e5;
 /* git reads start */
 // A read-only command (dashboard-data, timeline) caches identical git reads for the rest of the
 // process: one refresh asked git the same questions hundreds of times. Commands that write never
-// turn this on, so they always read live.
+// turn this on, so they always read live, except in a read phase readsAtOneSha brackets.
 let gitReadCache = null;
+// The read phase of a command that also writes (ack's finding lookup, goal's list and show forms):
+// its git reads asked once each, at one sha, and every review folder read once (reviewMemo), as a
+// read-only command reads. Both are dropped before the command writes, so nothing it writes is
+// decided on a read from before. Already on (a read-only command): left as it is.
+// DEVTEAM_TEST_LIVE_READS=1 reads live instead, for a test comparing the two answers.
+function readsAtOneSha(fn) {
+  if (gitReadCache || process.env.DEVTEAM_TEST_LIVE_READS === '1') return fn();
+  gitReadCache = new Map(); reviewMemo = new Map();
+  try { return fn(); } finally { gitReadCache = null; reviewMemo = null; }
+}
 // Where a git call with no cwd runs: home's main checkout when this command runs outside home (a
 // worker in another repo's worktree), else undefined, the cwd, as always (set in section 2).
 let HOME_CWD;
@@ -2975,6 +2985,8 @@ function redactClaimLinks(v, depth = 0) {
 function appendLog(fields, by = logWriter()) {
   fields = redactClaimLinks(fields);
   const type = fields.type;
+  // tests only: whether this write came while a read phase's caches were still on (readsAtOneSha)
+  if (process.env.DEVTEAM_TEST_READ_CACHE_TRACE) process.stderr.write(`log write ${type}: read cache ${gitReadCache || reviewMemo ? 'on' : 'off'}\n`);
   // the supervisor's first line on a machine with no owner cursor would move the no-cursor floor past
   // what the owner wrote before it: pin the floor first (seedOwnerCursor)
   if (by === 'supervisor') seedOwnerCursor();
@@ -19881,7 +19893,8 @@ function cmdGoal() {
     if (flags.json) return json(f);
     return out(f ? forecastText(g, f) : `${id} has no milestones yet`);
   }
-  if (sub === 'show') { const g = goalArg(id) ?? die(`no goal ${id}`); return json(isUpkeep(g) ? { ...g, hold_view: holdView(g) } : goalView(g)); }
+  // the read forms (show, and the list below) read at one sha; every form above writes, and reads live
+  if (sub === 'show') return readsAtOneSha(() => { const g = goalArg(id) ?? die(`no goal ${id}`); return json(isUpkeep(g) ? { ...g, hold_view: holdView(g) } : goalView(g)); });
   // goal impact: the supervisor's judgment of how much a goal matters to the project, against
   // project/strategy.md. A constitutional decision (no rung, no --approved): the owner sees it on
   // the goal and corrects it with the value they give (correct <d-id> --impact n), which stands.
@@ -19947,6 +19960,10 @@ function cmdGoal() {
     if (gaps && flags.strict) process.exit(1);
     return;
   }
+  return readsAtOneSha(goalList);
+}
+// goal [list] [--json]: every goal, in priority order (a read form: cmdGoal runs it at one sha)
+function goalList() {
   const gs = logObjects('goal').map(goalView).sort((a, b) => (a.priority ?? 99) - (b.priority ?? 99));
   if (flags.json) return json(gs);
   const u = holdView(upkeepOrVirtual());
@@ -22482,7 +22499,8 @@ function cmdAck() {
   // ack would be recorded as the owner's, and one of a merge commit would never lapse
   const session = ['DEVTEAM_TICKET', 'DEVTEAM_FEATURE'].find((k) => process.env[k]);
   if (flags.owner && session) die(`ack --owner is the owner's: it doesn't run in a worker's or planner's session (${session}=${process.env[session]}); send the supervisor what can wait`);
-  const live = collectMetrics(0).findings.find((x) => x.kind === kind && x.subject === subject);
+  // the finding looked up at one sha, in a few git calls; the caches go before anything is written
+  const live = readsAtOneSha(() => collectMetrics(0).findings.find((x) => x.kind === kind && x.subject === subject));
   if (!live) die(`no current finding ${kind} "${subject}" (devteam.mjs metrics lists them)`);
   const by = flags.owner ? ownerWriter().by : (supervisorOnly('ack'), 'supervisor');
   // the ack budget (collectMetrics): past it, the supervisor acts, holds or asks the owner. Counted
