@@ -2355,7 +2355,8 @@ function fold(all) {
   const holdLines = [];
   let moveStartMemo = null, moveStartLen = -1;
   // (the live start, as fleetOp's plan and fleet status read it: moveChainStart is the same over these lines)
-  const moveStart = { get: (op) => { if (moveStartLen !== holdLines.length) { moveStartMemo = moveStartsOf(holdLines); moveStartLen = holdLines.length; } return moveStartMemo.live(op); } };
+  const moveMemo = () => { if (moveStartLen !== holdLines.length) { moveStartMemo = moveStartsOf(holdLines); moveStartLen = holdLines.length; } return moveStartMemo; };
+  const moveStart = { get: (op) => moveMemo().live(op), ended: (op) => moveMemo().ended(op), endedStart: (op) => moveMemo().endedStart(op) };
   const upkeepMoveCheck = (at, l) => {
     const o = upObj;
     if (!o?.hold?.move || o.hold.mode === 'run') return;
@@ -2368,16 +2369,20 @@ function fold(all) {
     // already not running). A goal running, or held by another op (a pause, an older move), means this
     // is no move of the whole fleet. So over goals that each hold themselves, the move holds Upkeep alone.
     const live = goalObjs.filter((g) => g !== o && !['met', 'abandoned'].includes(g.status) && (!at || (g.created_at ?? '') <= at));
-    const onMove = (g) => g.hold?.fleet === o.hold.fleet && g.hold.move && g.hold.mode !== 'run';
+    // (the one reading of a hold on the move, as moveStartsOf and fleet resume read it: onMoveHold)
+    const onMove = (g) => onMoveHold(g.hold, o.hold.fleet);
     const ownHold = (g) => !g.hold?.fleet && (g.hold?.mode ?? 'run') !== 'run';
     const running = live.filter((g) => !onMove(g) && !ownHold(g));
     // the move's age, from its op's first move line on any goal (a re-move extends the same op), and a
     // move that starts in the future (or at an unreadable time) holds nothing
     const liveStart = moveStart.get(o.hold.fleet);
-    const started = Number.isFinite(liveStart) ? liveStart : Date.parse(o.__holdLine?.at ?? '');
-    const future = !(started - Date.now() <= UPKEEP_MOVE_SKEW_MS);
+    // a move whose period has ended (its last hold undone or let go) never holds Upkeep again: a goal
+    // brought back on it, or a line on it, reopens nothing (moveStartsOf), so it reads as past its bound
+    const ended = !Number.isFinite(liveStart) && moveStart.ended(o.hold.fleet);
+    const started = Number.isFinite(liveStart) ? liveStart : ended ? moveStart.endedStart(o.hold.fleet) : Date.parse(o.__holdLine?.at ?? '');
+    const future = !ended && !(started - Date.now() <= UPKEEP_MOVE_SKEW_MS);
     const hours = ((at ? Date.parse(at) : Date.now()) - started) / 3600000;
-    const stale = hours >= UPKEEP_MOVE_STALE_HOURS;
+    const stale = ended || hours >= UPKEEP_MOVE_STALE_HOURS;
     if (!running.length && !stale && !future) return;
     const p = o.hold.prior ?? { mode: 'run' }, back = asPause(p);
     // back to the hold the move line replaced (a pause or a stale move marked on Upkeep, or run), or, over
@@ -2396,7 +2401,7 @@ function fold(all) {
     const lineIso = o.__holdLine?.at ?? '';
     // (a goal restored, or otherwise brought back, after the line counts as born after it)
     const born = live.filter((g) => (g.created_at ?? '') <= lineIso && !(g.updates ?? []).some((u) => u.status !== undefined && u.at > lineIso));
-    const wasOn = (g) => onMove(g) || (g.updates ?? []).some((u) => u.hold?.fleet === op && u.hold.move && u.hold.mode !== 'run');
+    const wasOn = (g) => onMove(g) || (g.updates ?? []).some((u) => onMoveHold(u.hold, op));
     const wasWhole = born.every((g) => wasOn(g) || ownHold(g));
     const keep = staleOnly || (running.length > 0 && !future && wasWhole);
     const released = keep ? { mode: 'run', fleet: op, pause: mode, move: true, ...(o.hold.reason ? { reason: o.hold.reason } : {}), ...(o.hold.host ? { host: o.hold.host } : {}), prior: o.hold.prior ?? { mode: 'run' } }
@@ -2414,6 +2419,7 @@ function fold(all) {
     const outside = running.length ? running : live;
     ignored.push({ line: o.__holdLine, why: future
       ? `the move ${op} starts ${Number.isFinite(started) ? new Date(started).toISOString() : 'at an unreadable time'}, ahead of this machine's clock: a wrong clock or a hand edit, so it holds nothing (upkeep-move-future)`
+      : ended ? `the move ${op} has ended (its last hold was undone or let go), and an ended move never holds Upkeep again: a goal brought back on it, or a line on it, reopens nothing (upkeep-move-stale)`
       : running.length
       ? `a move holds Upkeep only with the rest of the fleet, and ${outside.length} goal(s) are not on it (${outside.slice(0, 3).map((g) => g.id).join(', ')}: running, or held by another op): Upkeep is never paused on its own (the owner's 2026-11-30 ruling)`
       : `a move holds Upkeep only while the fleet is being moved, and ${op} has stood ${Math.floor(hours)} hours (upkeep-move-stale): Upkeep runs again (the owner's 2026-11-30 ruling)` });
@@ -2460,9 +2466,12 @@ function fold(all) {
     }
     if (obj.type === 'goal' && l.hold) {
       const cur = obj.hold ?? { mode: 'run' };
+      // a line no fleet op could write (a move that holds nothing, an undo that puts back a move) is set
+      // aside by any writer, the owner included, before whose it is (holdShapeProblem)
+      const shape = holdShapeProblem(l.hold, obj.kind === 'upkeep');
       // Upkeep's line is read as what it may be (upkeepHoldRead): never a pause of Upkeep itself
-      const up = obj.kind === 'upkeep' ? upkeepHoldRead(l.hold, cur, obj.__holdBy ?? null, cls) : null;
-      const why = up ? up.why : holdRefusal(l.hold, cur, obj.__holdBy ?? null, cls);
+      const up = !shape && obj.kind === 'upkeep' ? upkeepHoldRead(l.hold, cur, obj.__holdBy ?? null, cls) : null;
+      const why = shape ?? (up ? up.why : holdRefusal(l.hold, cur, obj.__holdBy ?? null, cls));
       if (why) {
         ignored.push({ line: l, why });
         if (onlyHold()) continue;
@@ -2545,6 +2554,22 @@ function fold(all) {
   }
   return { objects, ignored, holdLines };
 }
+// One reading of "this hold is on the move op": the op with move, held (drain or park, or a pause marked
+// on Upkeep), and no undo mark. The fold (Upkeep's check), moveStartsOf (the chain state) and fleet
+// resume (fleetHoldMode) all read a hold this one way, so no hold is on a move one of them can't see.
+const onMoveHold = (h, op) => !!h && !!op && h.fleet === op && !!h.move && !h.undoes && upkeepFleetMode(h) !== 'run';
+// Why the fold sets aside a hold line by its shape alone, whoever wrote it (the owner too), or null. A
+// move holds the goals it is on, so its mode is drain or park: a run line carrying move holds no goal,
+// and fleet unpark|undrain|resume (which find a hold by its mode) could never undo it, while the chain
+// state would read it as a move in force (review 25 F1). An undo puts back the hold its op replaced,
+// and no fleet op records a move as that (a move made over a pause records the pause): an undo line on
+// a goal carrying move would put the goal on a move no move line made (review 24 F2). On Upkeep an
+// undo reads as run, whatever it carries (upkeepHoldRead), so its move flag holds nothing there.
+function holdShapeProblem(h, upkeep) {
+  if (h.undoes) return h.move && !upkeep ? `an undo puts back the hold ${h.undoes} replaced, never a move: this line would put the goal on ${h.fleet ? `${h.fleet} as a move` : 'a move'} that no move line made (fleet resume puts it back)` : null;
+  if (h.move && !['drain', 'park'].includes(h.mode)) return `a move holds the goals it is on (drain or park): a ${h.mode ?? 'run'} line carrying move holds nothing, and fleet resume could never find it to undo`;
+  return null;
+}
 // Why the fold ignores a hold line, or null when it counts. cur is the hold in force (run when
 // none), curBy who set it. A supervisor never parks a single goal or releases the owner's hold.
 function holdRefusal(h, cur, curBy, cls) {
@@ -2606,7 +2631,7 @@ function moveStartsOf(lines) {
   const refs = (h) => [h?.fleet, h?.prior?.fleet].filter(Boolean);
   // a hold of the op as a move: its own move line, or a pause made over the move (which suspends it, and
   // whose undo puts it back); an op put back as a plain pause is a move nowhere on that id
-  const asMove = (h, op) => (h?.fleet === op && h.move && !h.undoes) || h?.prior?.fleet === op;
+  const asMove = (h, op) => onMoveHold(h, op) || (!!op && h?.prior?.fleet === op);
   const holding = (op) => { for (const [id, h] of holds) if (!gone.has(id) && asMove(h, op)) return true; return false; };
   const sets = lines.filter((l) => l.op === 'set' && l.type === 'goal' && (l.hold || l.__status !== undefined));
   for (const l of [...sets].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))) {
@@ -2615,13 +2640,20 @@ function moveStartsOf(lines) {
     if (l.__status !== undefined) { if (['met', 'abandoned'].includes(l.__status)) gone.add(id); else gone.delete(id); }
     if (l.hold) {
       const h = l.hold, op = h.fleet;
-      if (h.move && op && !h.undoes) {
+      if (onMoveHold(h, op)) {
         let p = cur.get(op);
-        if (!p || p.end !== undefined) { p = { op, first: t, start: t, chained: false }; cur.set(op, p); periods.push(p); }
-        p.start = Math.min(p.start, t);
-        for (const q of [h.prior?.fleet, up?.fleet, up?.prior?.fleet]) {
-          const qp = q && q !== op ? cur.get(q) : null;
-          if (qp && qp.end === undefined) { p.chained = true; p.start = Math.min(p.start, qp.start); }
+        // an ended period never reopens (review 24 F1): a move line on its op starts a new period only
+        // once no hold, a met or abandoned goal's included, still holds the op as a move (the op was put
+        // back as a plain pause, or undone, everywhere). A goal brought back on the move, and a line by
+        // the kit or by hand while one is, leaves the op ended, so it holds nothing
+        if (p && p.end !== undefined && [...holds.values()].some((k) => asMove(k, op))) p = null;
+        else if (!p || p.end !== undefined) { p = { op, first: t, start: t, chained: false }; cur.set(op, p); periods.push(p); }
+        if (p) {
+          p.start = Math.min(p.start, t);
+          for (const q of [h.prior?.fleet, up?.fleet, up?.prior?.fleet]) {
+            const qp = q && q !== op ? cur.get(q) : null;
+            if (qp && qp.end === undefined) { p.chained = true; p.start = Math.min(p.start, qp.start); }
+          }
         }
       }
       holds.set(id, h);
@@ -2635,6 +2667,9 @@ function moveStartsOf(lines) {
   const starts = new Map([...cur].filter(([, p]) => p.end === undefined).map(([op, p]) => [op, p.start]));
   starts.periods = periods;
   starts.live = (op) => starts.get(op) ?? NaN;
+  // an op whose last period has ended (it holds nothing again: a --move on it refuses), and that period's start
+  starts.ended = (op) => !starts.has(op) && periods.some((p) => p.op === op);
+  starts.endedStart = (op) => periods.findLast((p) => p.op === op)?.start ?? NaN;
   starts.upkeep = up;
   return starts;
 }
@@ -2645,7 +2680,7 @@ function moveStartsOf(lines) {
 function moveChainStart(lines, t = Date.now()) {
   const s = moveStartsOf(lines.filter((l) => !(Date.parse(l.at) > t)));
   const u = s.upkeep;
-  return u?.move && u.fleet && !u.undoes ? s.live(u.fleet) : NaN;
+  return onMoveHold(u, u?.fleet) ? s.live(u.fleet) : NaN;
 }
 // What a hold line on Upkeep counts as: { hold } (the hold to apply) or { why } (ignored). Read the
 // same whenever it was written, so no old line keeps Upkeep paused:
@@ -6390,8 +6425,15 @@ function holdFindings(add, settings) {
   if (recentMoves.length >= 3 || heldHours > 12) add(heldHours > 12 ? 'high' : 'medium', 'upkeep-moves-cycled', 'upkeep', `${recentMoves.length} fleet moves in the last day (${[...new Set(recentMoves)].slice(-3).join(', ')}), which could hold Upkeep ${heldHours.toFixed(1)} hours of it: each holds Upkeep afresh, and a move is for moving machines`, 'finish the move, or pause without --move (Upkeep runs through a pause)');
   const mop = fleetOpInForce();
   // its age, as the fold reads it: from the first move line of the chain of moves it ends
-  const mAt = mop?.move ? moveStartsOf(readLog().holdLines ?? []).live(mop.fleet) : NaN;
+  const mStarts = mop?.move ? moveStartsOf(readLog().holdLines ?? []) : null;
+  const mAt = mStarts ? mStarts.live(mop.fleet) : NaN;
   const mHours = (now - mAt) / 3600000;
+  // a move in force whose period has ended (a goal brought back on it): it holds nothing, and a --move
+  // over it refuses, so it is a finding with its way out
+  if (mStarts && !Number.isFinite(mAt) && mStarts.ended(mop.fleet)) {
+    const m = fleetHoldMode(mop);
+    add('high', 'upkeep-move-stale', 'upkeep', `the fleet move ${mop.fleet} has ended (its last hold was undone or let go), yet a goal brought back is on it still: an ended move never holds Upkeep again, and a --move over it is refused`, `end it here: fleet un${m} (it undoes ${mop.fleet}; fleet resume until fleet status shows no fleet op in force), then fleet ${m} --move if the fleet is to move`);
+  }
   if (Number.isFinite(mHours) && mHours >= UPKEEP_MOVE_STALE_HOURS) {
     const m = fleetHoldMode(mop);
     add('high', 'upkeep-move-stale', 'upkeep', `the fleet move ${mop.fleet} has stood ${Math.floor(mHours)} hours and the fleet hasn't moved: past the kit's bound it no longer holds Upkeep, which runs again, while the move itself stands (Upkeep is held only while a move is in progress; the owner's 2026-11-30 ruling). Another --move over it is refused (its chain is past the bound): only an undo and a new move start afresh`, `finish the move (fleet status until it says "ready to move"; the new machine runs fleet un${m}), or end it here: fleet un${m} (it undoes ${mop.fleet}, the move), then fleet ${m} without --move if the fleet should stay paused`);
@@ -35598,7 +35640,9 @@ function fleetOp(mode) {
   // (a park --move is no way out once the chain in force is past the bound: it would refuse too)
   // (the chain Upkeep stands on, or the one of the op in force, which a park --move would extend)
   const chainAt = move ? Math.min(...[moveChainStart(readLog().holdLines ?? []), inForce?.fleet ? moveStartsOf(readLog().holdLines ?? []).live(inForce.fleet) : NaN].filter(Number.isFinite)) : Infinity;
-  const chainPast = Date.now() - chainAt >= UPKEEP_MOVE_STALE_HOURS * 3600000;
+  // (a move in force whose period has ended, a goal brought back on it, is past any --move too)
+  const endedInForce = !!(move && inForce?.fleet && inForce.move && moveStartsOf(readLog().holdLines ?? []).ended(inForce.fleet));
+  const chainPast = endedInForce || Date.now() - chainAt >= UPKEEP_MOVE_STALE_HOURS * 3600000;
   if (move && mode === 'drain' && inForce?.fleet && im === 'park') die(`the fleet is held by ${inForce.fleet} (park${inForce.move ? ', a move' : ', a pause'}), and a drain --move over it can't cover the goals that op parks (a move holds Upkeep only with the rest of the fleet): ${oneOp && !chainPast ? `run fleet park --move (it ${inForce.move ? 'extends' : 'makes'} ${inForce.fleet} the move), or ` : ''}${resumeFirst}`);
   // and any --move that would leave a goal held by another op off the move (it neither tightens it nor
   // marks it) holds nothing, so it is refused the same way: only goals holding themselves stay off it
@@ -35648,6 +35692,9 @@ function fleetOp(mode) {
     const cs = moveChainStart(sim, Date.parse(at));
     if (!(Date.parse(at) - cs < UPKEEP_MOVE_STALE_HOURS * 3600000)) {
       const root = Number.isFinite(cs) ? moveStartsOf(sim).periods.find((p) => p.first === cs)?.op ?? op : null;
+      // an ended move a goal was brought back on: no --move reopens it (review 24 F1)
+      const gone = !root ? [op, inForce?.fleet].find((x) => x && moveStartsOf(sim).ended(x)) : null;
+      if (gone) die(`the move ${gone} has ended (its last hold was undone or let go), and a goal brought back is on it still: an ended move never holds Upkeep again, so a ${mode} --move can't reopen it: ${resumeFirst}`);
       die(root ? `the move ${root} has stood past the kit's ${UPKEEP_MOVE_STALE_HOURS}-hour bound (from ${new Date(cs).toISOString()}), and a ${mode} --move now joins its chain, so it can't hold Upkeep (a move holds Upkeep only within ${UPKEEP_MOVE_STALE_HOURS} hours of the first move of a chain still in force): ${resumeFirst}` : `a ${mode} --move here would not put Upkeep on a move, so it would hold nothing: ${resumeFirst}`);
     }
   }
@@ -35724,7 +35771,9 @@ function fleetStatus() {
   const warnings = [];
   // a move is what fleet status checks for, and only --move holds Upkeep, so that is the advice; but a
   // --move joining a chain past the bound refuses (moveChainStart), so then the advice is to end it first
-  const chainStale = Date.now() - moveChainStart(readLog().holdLines ?? []) >= UPKEEP_MOVE_STALE_HOURS * 3600000;
+  // (and so is a move in force whose period has ended: a goal brought back on it reopens nothing)
+  const endedOp = fleetOpInForce()?.move && moveStartsOf(readLog().holdLines ?? []).ended(fleetOpInForce().fleet);
+  const chainStale = endedOp || Date.now() - moveChainStart(readLog().holdLines ?? []) >= UPKEEP_MOVE_STALE_HOURS * 3600000;
   const afresh = (m) => `the move chain in force is past the kit's 6-hour bound, so a --move can't hold Upkeep: run fleet resume (until fleet status shows no fleet op in force), then fleet ${m} --move`;
   if (!fm) blockers.push(`the fleet is neither parked nor drained (${holdableGoals().filter((g) => fleetModeOf(g) === 'run').map((g) => (isUpkeep(g) ? 'Upkeep' : `"${g.title}"`)).join(', ')} still running): ${chainStale ? afresh('park') : fleetOpInForce()?.move ? `run fleet ${fleetHoldMode(fleetOpInForce())} --move (it extends ${fleetOpInForce().fleet} to the goals not on it)` : 'run fleet park --move or fleet drain --move first'}`);
   // a pause leaves Upkeep running (UPKEEP_NEVER_PAUSED), so its chores could start mid-move: a move holds it
