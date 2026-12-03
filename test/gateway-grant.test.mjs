@@ -708,6 +708,110 @@ test('C20: labels.json at authorize: a bad label refused with words and no redir
   } finally { await gw.close(); }
 });
 
+// --- C2: token-requests.json against the gateway --------------------------------------------------------------
+const sub = (v, vars) => (typeof v === 'string' && v.startsWith('$') ? vars[v.slice(1)] : v);
+const subPairs = (pairs, vars) => pairs.map(([k, v]) => [k, sub(v, vars)]);
+// test/hub-grant-contract.test.mjs's query(), as it builds a step's authorize query
+function queryOf(spec, vars) {
+  let pairs = spec.use === 'kit' ? TR.kit.map((x) => [...x]) : [];
+  for (const k of spec.drop ?? []) pairs = pairs.filter(([n]) => n !== k);
+  for (const [k, v] of Object.entries(spec.set ?? {})) pairs = pairs.some(([n]) => n === k) ? pairs.map(([n, x]) => [n, n === k ? v : x]) : [...pairs, [k, v]];
+  pairs.push(...(spec.add ?? []));
+  return form(pairs.map(([k, v]) => [k, sub(v, vars)]));
+}
+// a subset match, as test/hub-grant-contract.test.mjs's like()
+function like(got, want, where) {
+  if (want === null || typeof want !== 'object' || Array.isArray(want)) return assert.deepEqual(got, want, where);
+  assert.ok(got && typeof got === 'object', `${where}: an object`);
+  for (const [k, v] of Object.entries(want)) like(got[k], v, `${where}.${k}`);
+}
+async function runSteps(gw, steps, vars, as) {
+  for (const [i, step] of steps.entries()) {
+    const at = `step ${i}`;
+    if (step.repeat) { for (let n = 0; n < step.repeat; n++) as = await runSteps(gw, step.steps, vars, as); continue; }
+    if ('advance' in step) { gw.clock.t += step.advance; continue; }
+    if (step.as) { as = step.as; continue; }
+    if (step.people) {
+      const s = gw.state();
+      const keep = new Map(s.people.map((p) => [p.id, p]));
+      gw.writeAsGateway({ ...s, people: step.people.map((p) => ({ ...(keep.get(p.id) ?? { methods: [], pushSubs: [], added_at: new Date().toISOString(), last_seen: null, notices: [], rev: 1 }), ...p })) });
+      continue;
+    }
+    if (step.stamp) { const s = gw.state(); gw.write({ ...s, peopleStamp: `stamp ${step.stamp}` }); continue; }
+    if (step.metadata) { const doc = JSON.parse(fs.readFileSync(path.join(FX, step.metadata), 'utf8')); gw.metadata.set(doc.client_id, doc); continue; }
+    if (step.grants) {
+      const g = grantsIn(gw);
+      assert.equal(g.length, step.grants.count, `${at}: grants`);
+      const text = JSON.stringify(g);
+      for (const v of Object.values(vars)) if (typeof v === 'string' && v.length === 43) assert.ok(!text.includes(v), `${at}: only hashes`);
+      continue;
+    }
+    if (step.list) {
+      const r = await list(gw, step.list);
+      assert.equal(r.status, 200);
+      assert.deepEqual(r.json.grants.map((g) => g.ended?.reason ?? null).filter(Boolean), step.expect.ended, `${at}: ended reasons`);
+      continue;
+    }
+    if (step.authorize) {
+      const r = await signIn(gw, as, queryOf(step.authorize, vars));
+      const e = step.expect;
+      if (e.page) {
+        assert.equal(r.status, 400, `${at}: an error page`);
+        assert.equal(r.location, null, `${at}: never a redirect`);
+        if (typeof e.page === 'string') assert.ok(r.page.includes(e.page.replace(/'/g, '&#39;')), `${at}: the page says ${e.page}`);
+      } else {
+        assert.equal(r.status, 302, `${at}: a redirect (${r.page?.slice(0, 300)})`);
+        const sp = r.location.searchParams;
+        assert.equal(`${r.location.origin}${r.location.pathname}`, sub('$redirect', vars).split('?')[0], `${at}: to the redirect`);
+        const w = e.redirect;
+        if (w.code) assert.match(sp.get('code') ?? '', /^[A-Za-z0-9_-]{43}$/, `${at}: a code`);
+        if (w.error) assert.equal(sp.get('error'), w.error, `${at}: ${sp.get('error_description')}`);
+        if (w.error) assert.equal(sp.get('code'), null, `${at}: no code with an error`);
+        if (w.state) assert.equal(sp.get('state'), w.state);
+        if (w.no_state) assert.equal(sp.get('state'), null, `${at}: a bad state is not sent back`);
+        if (w.iss || w.code) assert.equal(sp.get('iss'), gw.publicUrl, `${at}: iss`);
+        if (step.save) vars[step.save] = sp.get('code');
+      }
+      continue;
+    }
+    if (step.token || step.revoke) {
+      const p = step.token ? '/auth/grant/token' : '/auth/grant/revoke';
+      const r = await post(gw, p, subPairs(step.token ?? step.revoke, vars));
+      assert.equal(r.status, step.expect.status, `${at}: ${r.body}`);
+      if (step.revoke) continue;
+      assert.equal(r.headers['cache-control'], 'no-store');
+      like(r.json, Object.fromEntries(Object.entries(step.expect).filter(([k]) => k !== 'status')), at);
+      for (const [k, name] of Object.entries(step.save ?? {})) vars[name] = r.json[k];
+      continue;
+    }
+    if (step.mark) {
+      const l = lookup(gw, sub(step.mark, vars));
+      assert.equal(l?.ownerAct ?? null, step.expect.ownerAct, `${at}: owner-act`);
+      continue;
+    }
+    if (step.mcp) {
+      // /mcp itself is kit-73's; here, what the lookup says that route would answer
+      const l = lookup(gw, sub(step.mcp.token, vars));
+      const status = !l ? 401 : l.resource === gw.mcp && l.scopes.includes('mcp') ? 200 : 403;
+      assert.equal(status, step.expect.status, `${at}: /mcp by the lookup`);
+      continue;
+    }
+    assert.fail(`${at}: an unknown step ${JSON.stringify(step)}`);
+  }
+  return as;
+}
+test('C2: token-requests.json, each case run against the gateway', async (t) => {
+  for (const c of TR.cases) {
+    await t.test(c.name, async () => {
+      const gw = await box('tr');
+      try {
+        const vars = { verifier: VERIFIER, challenge: CHALLENGE, redirect: c.redirect ?? REDIRECT, root: gw.root, mcp: gw.mcp, origin: gw.publicUrl };
+        await runSteps(gw, c.steps, vars, 'p-owner');
+      } finally { await gw.close(); }
+    });
+  }
+});
+
 // --- C22: the start-up reset, after an older gateway changed the owner's passkeys -------------------------
 test('C22: a gateway started on a folder whose passkeys an older gateway changed ends every grant in the reset\'s write', async () => {
   const gw = await box('reset');
