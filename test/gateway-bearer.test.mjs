@@ -5,7 +5,7 @@
 // consent page and token endpoint (test/gateway-grant.test.mjs's helpers), with two more people seeded
 // (Sam, Full; Vee, View). A fake hub on the hub's port lists a project `alpha` (a recording stand-in
 // dashboard), a name `twin` two projects share, and a preview `cool-tiger` (a recording stand-in dev
-// server); B5 runs a real dashboard behind it. Run: node --test test/gateway-bearer.test.mjs
+// server). Run: node --test test/gateway-bearer.test.mjs
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -261,6 +261,14 @@ test('B1: a token opens exactly the routes its scopes name (routes.json); every 
       }
       if (!c.expect) assert.equal(dash.seen.length + dev.seen.length, 0, `${c.name}: nothing behind the gateway got it`);
     }
+    // /healthz with a token is a bearer request like any other (spec D1): 403 for a good one, 401 for a bad one
+    for (const on of ['box', 'alpha']) {
+      clear();
+      assert.equal((await send(gw, 'GET', '/healthz', on, t.root)).status, 403, `/healthz on ${on} with a good token: no route`);
+      assert.equal((await send(gw, 'GET', '/healthz', on, u(crypto.randomBytes(32)))).status, 401, `/healthz on ${on} with a bad token`);
+      assert.equal(dash.seen.length + dev.seen.length, 0, `/healthz on ${on}: nothing behind`);
+    }
+    assert.equal((await gw.call('GET', '/healthz', {})).body, 'ok', '/healthz without one: as today');
     // a cookie and a token: refused on each host, /mcp included; the cookie alone answers as today
     const cookie = gw.people['p-owner'].cookie;
     clear();
@@ -446,6 +454,13 @@ test('B6: Authorization is stripped from what reaches the hub and a dashboard; a
     assert.equal((await gw.call('GET', '/', { on: 'cool-tiger', token: ended.root })).status, 401, 'an ended one: 401');
     for (const on of ['cool-tiger', 'alpha', 'nosuchname', 'twin']) assert.equal((await gw.call('GET', '/api/data', { on, token: u(crypto.randomBytes(32)) })).status, 401, `a bad token on ${on}: 401 alike`);
     assert.equal((await gw.call('GET', '/api/data', { on: 'nosuchname', token: t.root })).status, 404, 'a good token on a name nothing lists: 404');
+    // a good token on a name two projects share: the shared-name answer, as a session gets, and nothing forwarded
+    clear();
+    const shared = await gw.call('GET', '/api/data', { on: 'twin', token: t.root });
+    const bySession = await gw.call('GET', '/api/data', { on: 'twin', cookie: gw.people['p-owner'].cookie });
+    assert.equal(shared.status, 503, `a good token on a shared name: the shared-name answer (${shared.status} ${shared.body})`);
+    assert.deepEqual([shared.status, shared.body], [bySession.status, bySession.body], 'the same as a session gets');
+    assert.equal(dash.seen.length, 0, 'neither twin got it');
     assert.equal(dev.seen.length, 0, 'the preview got none of them');
   } finally { await gw.close(); }
 });
@@ -471,6 +486,17 @@ test('B7: a revoked grant\'s access token is refused at its next request; no Web
     assert.equal(await gw.upgrade('/canvas', { on: 'alpha', headers: { authorization: 'Basic dXNlcjpwYXNz', cookie } }), 400, 'any Authorization on a project\'s host');
     assert.equal(await gw.upgrade('/ws', { on: 'cool-tiger', headers: { authorization: `Bearer ${live.root}`, cookie } }), 400, 'a gateway token to a preview\'s socket');
     assert.equal(await gw.upgrade('/ws', { on: 'term', headers: { authorization: `Bearer ${live.root}`, cookie } }), 400, 'or the terminal\'s');
+    assert.equal(await gw.upgrade('/presence', { on: 'box', headers: { authorization: 'Basic dXNlcjpwYXNz', cookie } }), 400, 'any Authorization on the box\'s socket, with a session');
+    // an unreadable state.json in the gate: 503 in words, on a request and a socket, never a stack (spec Refusals)
+    fs.writeFileSync(gw.file, '{not json');
+    clear();
+    for (const [route, on] of [['/api/data', 'alpha'], ['/box.json', 'box']]) {
+      const r = await gw.call('GET', route, { on, token: live.root });
+      assert.equal(r.status, 503, `${route} with state.json unreadable: 503 (${r.status} ${r.body.slice(0, 200)})`);
+      assert.doesNotMatch(r.body, /at .*\.mjs/, 'no stack');
+    }
+    assert.equal(await gw.upgrade('/presence', { on: 'alpha', headers: { authorization: `Bearer ${live.root}` } }), 503, 'a socket with state.json unreadable: 503');
+    assert.equal(dash.seen.length, 0, 'nothing forwarded');
   } finally { await gw.close(); }
 });
 
