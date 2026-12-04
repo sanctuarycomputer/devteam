@@ -11315,7 +11315,7 @@ function askClassCheck(cls) {
 }
 // about (thread ask --turn): the owner's turn it asks about, the newest owner turn read, and a hold's
 // lift from a clause of that turn (owner_said as the raw slice), all checked by cmdThread first.
-function askLine({ thread, about } = {}) {
+function askLine({ thread, about, reask } = {}) {
   supervisorOnly('ask');
   // --from (kit-1084): the one log record this question came from, checked before anything is written
   const from = (() => {
@@ -11326,7 +11326,8 @@ function askLine({ thread, about } = {}) {
     if (!logGet(v)) die(`--from ${v}: no record ${v} in the log`);
     return v;
   })() ?? about?.about_turn;
-  if (!about) for (const k of ['turn', 'seen-turn', 'at']) if (flags[k] !== undefined) die(`ask --${k}: a question about the owner's turn is asked in its thread: thread ask <t-id> --turn <u-id>`);
+  // a recurring-edit question asked again in the owner's thread cites their turn as reask (kit-165), never about
+  if (!about) for (const k of ['turn', 'seen-turn', 'at']) if (flags[k] !== undefined && !(k === 'turn' && reask && flagStr('class') === 'recurring-edit')) die(`ask --${k}: a question about the owner's turn is asked in its thread: thread ask <t-id> --turn <u-id>`);
   // a goal-met question's words are the kit's (below)
   let q = ownerText(flagStr('question') ?? (flagStr('class') === 'goal-met' ? null : die('ask needs --question')));
   const cls = flagStr('class') ?? null;
@@ -11439,6 +11440,13 @@ function askLine({ thread, about } = {}) {
     if (flagStr('recommendation')?.trim().toLowerCase() !== 'yes') die('a recurring-edit question recommends Yes (--recommendation Yes): only the owner\'s Yes approves a job change');
     if (flags.choices !== undefined || flags.options !== undefined) die('a recurring-edit question is a plain yes or no: the kit writes its choices (Yes, No); leave out --choices and --options');
     if (kind !== 'owner-decision' || flags.secrets !== undefined) die('a recurring-edit question is a plain yes or no: --kind owner-decision and no --secrets (only the owner\'s Yes approves a job change)');
+    // a no is remembered (kit-165, design C4): a change the owner declined, per name, is asked again
+    // only once they reopen it, or in a thread they started after the decline (thread ask … --turn)
+    const declines = recurringDeclines();
+    const blocks = recurringBlocks(change, onMain, declines);
+    if (blocks.length && reask === undefined) die(blocks.map(recurringDeclinedText).join('\n'));
+    if (reask !== undefined && !blocks.length) die('thread ask --turn: a recurring-edit question is never asked about an earlier turn: only the owner\'s Yes after the question, to the exact change it shows, approves it; ask it in the thread without --turn (final-12b F1). --turn only cites the owner\'s turn when asking a declined job again, and nothing here is declined');
+    if (reask !== undefined) recurringReask(thread, reask, blocks);
     // one pending question per job
     for (const p of R.pending()) {
       const n = Object.keys(change).find((x) => Object.hasOwn(p.change, x));
@@ -11447,7 +11455,8 @@ function askLine({ thread, about } = {}) {
     // asked again: the decision is the change, not the words (ask's check on words is skipped below),
     // so exactly this change, answered other than a Yes and not superseded, needs --new-because
     if (!flagStr('new-because')?.trim()) {
-      const before = R.questions().find((v) => v.status === 'answered' && v.matched !== true && R.shown(v) && canonical(R.shown(v)) === canonical(change) && !R.superseded(v));
+      const declined = new Set(declines.map((d) => d.qid));
+      const before = R.questions().find((v) => v.status === 'answered' && v.matched !== true && R.shown(v) && canonical(R.shown(v)) === canonical(change) && !R.superseded(v) && !declined.has(v.id));
       if (before) die(`${before.id} already asked exactly this change and the owner answered ${JSON.stringify(String(before.answer))}; ask again only with --new-because "<what changed>"`);
     }
     // the cap, worst case: each job at the most it could run, whichever way the counted questions go
@@ -11597,6 +11606,8 @@ function askLine({ thread, about } = {}) {
   }
   const open = questions().filter((x) => x.status === 'open');
   let evidence = asList(flags.evidence);
+  // the owner's turn a declined job was asked again on (kit-165): evidence, never about_turn, so it answers nothing
+  if (reask !== undefined && cls === 'recurring-edit') evidence = [...new Set([...evidence, reask])];
   let recommendation = flagStr('recommendation') ?? '';
   if (kind === 'trust') {
     if (open.some((x) => x.kind === 'trust' && x.class === cls)) die(`a trust question for ${cls} is already open`);
@@ -13202,10 +13213,15 @@ function cmdThread() {
     // --owner-said with it lifts a held remediation with a whole clause of that turn, said after the no.
     let about = null;
     let lead = '';
-    if (flags.turn !== undefined) {
+    // kit-165: a recurring-edit question cites the owner's turn only to ask a declined job again in a
+    // thread they started after the decline; askLine runs that exception's checks (reask, never about)
+    const reask = flags.turn !== undefined && flagStr('class') === 'recurring-edit' ? flagStr('turn') : undefined;
+    if (reask !== undefined) {
+      if (!TURN_ID.test(reask ?? '')) die("thread ask --turn <u-id>: the owner's turn the question is about");
+      for (const k of ['seen-turn', 'at', 'owner-said']) if (flags[k] !== undefined) die(`thread ask --${k}: a recurring-edit question cites the owner's turn with --turn alone`);
+    } else if (flags.turn !== undefined) {
       const uid = flagStr('turn');
       if (!TURN_ID.test(uid ?? '')) die("thread ask --turn <u-id>: the owner's turn the question is about");
-      if (flagStr('class') === 'recurring-edit') die('thread ask --turn: a recurring-edit question is never asked about an earlier turn: only the owner\'s Yes after the question, to the exact change it shows, approves it; ask it in the thread without --turn (final-12b F1)');
       const u = logGet(uid);
       if (u?.type !== 'turn') die(`--turn ${uid}: no such turn`);
       if (u.created_by !== 'owner') die(`--turn ${uid}: that turn is the ${u.created_by}'s; a question is about the owner's words`);
@@ -13229,7 +13245,7 @@ function cmdThread() {
     if (encodedBytes(capBytes(`${lead}${flagStr('question') ?? ''}`, TURN_MAX)) > TURN_ENCODED_MAX) die('this question has too many quotation marks, backslashes or control characters to keep in one log line; ask it with fewer');
     // whether the question was asked for, once its own words are known to fit (kit-108)
     askedFor(t, 'supervisor', readLog().objects, { off, goal: flagStr('goal'), asks: true });
-    const q = askLine({ thread: t.id, about });
+    const q = askLine({ thread: t.id, about, reask });
     // the question's turn answers every owed owner turn before it, as a reply does (final-1b F1): named
     // on stderr before it is written, so the supervisor sees each one, the responder's included
     for (const o of owedTurns(t.id).filter((o) => answersTurn(o, 'supervisor'))) process.stderr.write(`answering ${o.id}: "${turnGist(o.text)}"\n`);
@@ -18676,7 +18692,10 @@ function signalGroups() {
 // Recurring signals: three or more of one group that spreads.
 function orientClusters() {
   const res = [];
-  for (const { key, items, spread } of signalGroups().values()) {
+  for (const { key, items: all } of signalGroups().values()) {
+    // an owner's recurring reopen line is never a signal, whatever key it carries (kit-165)
+    const items = all.filter((i) => logGet(i.id)?.kind !== 'recurring-reopen');
+    const spread = new Set(items.map((i) => i.who)).size >= 2 || new Set(items.map((i) => dateOnly(i.at))).size >= 2;
     if (items.length < 3 || !spread) continue;
     const v = items.reduce((s, i) => s + i.valence, 0) / items.length;
     res.push({ key, count: items.length, valence: +v.toFixed(1), ids: items.map((i) => i.id), latest: items.map((i) => i.detail).pop() });
@@ -18755,7 +18774,7 @@ const authorityOfCall = (c) => (c.type === 'decision' ? c.authority : actAuthori
 function recurringGroups() {
   const groups = new Map();
   const add = (key, item) => (groups.get(key) ?? groups.set(key, { key, items: [], formed_at: null }).get(key)).items.push(item);
-  for (const o of logObjects('observation')) if (!['reading', 'retro', 'outcome', 'link', 'learning', 'recurring-run', 'recurring-recovered'].includes(o.kind)) add(signalKeyOf(o), { id: o.id, at: o.created_at, who: o.created_by });
+  for (const o of logObjects('observation')) if (!['reading', 'retro', 'outcome', 'link', 'learning', 'recurring-run', 'recurring-recovered', 'recurring-reopen'].includes(o.kind)) add(signalKeyOf(o), { id: o.id, at: o.created_at, who: o.created_by });
   for (const a of calls()) { const c = correctionOf(a); if (c) add(`correction:${a.class}:${a.scope ?? 'any'}`, { id: a.id, at: c.at, who: c.by }); }
   for (const g of groups.values()) {
     g.items.sort((a, b) => a.at.localeCompare(b.at) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
@@ -19244,8 +19263,14 @@ function cmdOrient() {
   // lessons waiting to be kept: the agents' own are the supervisor's to accept or retire, oldest first
   const mine = logObjects('knowledge').filter((k) => k.status === 'candidate' && !forOwner(k));
   const theirs = logObjects('knowledge').filter(forOwner).length;
-  if (!cl.length && !inc.length && !lk.length && !mine.length) return out(`nothing recurring that is unexplained${theirs ? `; ${theirs} lesson${theirs > 1 ? 's wait' : ' waits'} for the owner` : ''}`);
+  // what a job could do (kit-165): printed only when there is one, so an orient with none reads as before
+  const cands = recurringCandidates();
+  if (!cl.length && !cands.length && !inc.length && !lk.length && !mine.length) return out(`nothing recurring that is unexplained${theirs ? `; ${theirs} lesson${theirs > 1 ? 's wait' : ' waits'} for the owner` : ''}`);
   for (const c of cl) out(`${c.key}  x${c.count}  valence ${c.valence}\n  latest: ${c.latest}\n  evidence: ${c.ids.join(' ')}`);
+  if (cands.length) {
+    out('recurring candidates (a job could do this; judge it, edit the entry, then ask):');
+    for (const c of cands) out(`  ${c.name}: ${c.seen}\n    ${recurringDraftLine(c)}`);
+  }
   for (const x of inc) out(`${x.id} was fixed and verified (${x.title}): what did it teach? ${x.explain[0]} or ${x.explain[1]}`);
   if (inc.length) out('  (once a lesson is accepted, a decision it informs cites it: decide … --on <k-…>)');
   if (mine.length) {
@@ -21765,6 +21790,32 @@ function collectMetrics(since, reviewsSince = 0) {
       const late = !!reg && entry.by === 'worker' && st.overdue && Date.now() - Date.parse(st.due_since) > 2 * RC.grace(entry) * DAY;
       if (st.due && !st.held) add(late ? 'high' : 'medium', st.overdue ? 'recurring-overdue' : 'recurring-due', subj, `${entry.title}: due since ${recurringFailures.isoSec(st.due_since)}${st.overdue ? `, over ${late ? 'twice ' : ''}its ${RC.grace(entry)} day(s) of grace` : ''} (a ${entry.by}'s chore)${reg ? '' : '; not registered through an answer'}`, reg ? `recurring start ${name}` : `register it first: ask a recurring-edit showing main's entry (supervisor.md, Registering or changing one); recurring start refuses a job the owner didn't approve through an answer`);
       if (st.stuck && !['park', 'let-go'].includes(mode)) add('medium', 'recurring-stuck', subj, `${entry.title}: started ${recurringFailures.isoSec(st.open.start)} as ${st.open.ref} and not finished in ${RC.grace(entry)} day(s)`, RC.isTicketRef(st.open.ref) ? `see to ${st.open.ref}: start or unstick its worker, or supersede it` : `land it (chore pr, then merge --chore ${st.open.ref.replace(/^chore-/, '')}), or recurring done ${name} --nothing "<why>" | --abandoned "<why>"; if its PR was closed unmerged, recurring start ${name} reads it as abandoned (it starts again when its next slot is due)`);
+    }
+  }
+  // kit-165: a job change the owner said Yes to and that hasn't landed after 2 days of Upkeep running
+  // (its hold lines replayed from run; held days don't count, and no Upkeep goal means always running)
+  {
+    const R = recurringRegistry;
+    const up = upkeepGoal();
+    const holds = up ? readLog().lines.filter((L) => L.type === 'goal' && L.id === up.id && L.op === 'set' && isObj(L.hold) && typeof L.hold.mode === 'string').map((L) => ({ at: Date.parse(L.at), mode: L.hold.mode })).filter((h) => Number.isFinite(h.at)).sort((a, b) => a.at - b.at) : [];
+    const running = (from) => {
+      let mode = 'run';
+      let t = from;
+      let ms = 0;
+      for (const h of holds) {
+        if (h.at > t) { if (mode === 'run') ms += Math.min(h.at, now) - t; t = Math.min(h.at, now); }
+        mode = h.mode;
+      }
+      return mode === 'run' ? ms + Math.max(0, now - t) : ms;
+    };
+    const asked = new Map(R.questions().map((v) => [v.id, v]));
+    for (const p of R.pending()) {
+      if (p.status === 'open') continue;
+      const from = Date.parse(asked.get(p.qid)?.answered_at ?? '');
+      if (!Number.isFinite(from)) continue;
+      const days = running(from) / DAY;
+      if (days <= 2) continue;
+      add('medium', 'recurring-landing-stalled', p.qid, `answered Yes on ${new Date(from).toISOString().slice(0, 10)}; ${Object.keys(p.change).join(', ')} not landed after more than 2 days of Upkeep running`, `recurring apply ${p.qid}; chore pr recurring --title "…"; merge --chore recurring --approved ${p.qid}`);
     }
   }
   // A flake is a finding while it's recent: one that hasn't flipped for a week was fixed or
@@ -29999,7 +30050,7 @@ async function machineStatus() {
   // the operator's own PRs on the kit (operator.md, Pull requests upstream): one gh call, ? when it can't.
   // The search keeps the reply to PRs whose body has the operator's line (no fleet or owner PRs and
   // their comments); operatorPrsLine checks the line exactly, since search matches words, not lines
-  if (flagStr('notes')) out(`machine: ${operatorPrsLine(sh('gh', ['pr', 'list', '-R', KIT_UPSTREAM, '--author', '@me', '--state', 'open', '--search', `"${OPERATOR_PR_MARK}" in:body`, '--limit', '100', '--json', 'number,headRefName,body,isDraft,headRefOid,createdAt,latestReviews,comments,statusCheckRollup'], { timeout: 15000, maxBuffer: 16 * 1024 * 1024 }))}`); // gh-direct: the kit's own repo, which no project here speaks for
+  if (flagStr('notes')) out(`machine: ${operatorPrsLine(sh('gh', ['pr', 'list', '-R', KIT_UPSTREAM, '--author', '@me', '--state', 'open', '--search', `"${OPERATOR_PR_MARK}" in:body`, '--limit', '100', '--json', 'number,headRefName,body,isDraft,headRefOid,createdAt,latestReviews,comments,statusCheckRollup'], { timeout: 15000, maxBuffer: 16 * 1024 * 1024 }), Date.now(), sh('gh', ['api', 'user', '--jq', '.login'], { timeout: 15000 }))}`); // gh-direct: the kit's own repo and this machine's own login, which no project here speaks for
   const flagged = [];
   const latest = new Map();
   for (const root of roots) {
@@ -30083,9 +30134,15 @@ async function machineStatus() {
 // it on the PR. Branches the fleets and the kit's own releases push (ticket/, plan/, chore-,
 // release-prep-) aren't the operator's even so. gh gives a PR's first 100 comments: a longer
 // thread's latest verdict is unread.
+// Whose word counts: the kit's repo is public, so anyone can comment "Verdict: APPROVE <sha>" on an
+// operator PR. Only reviews and comments by this machine's own gh login (me: gh api user, asked once
+// a run) are verdicts, or restart the wait; with no login known (gh missing, logged out or offline,
+// or an answer that isn't a login), none is: fail closed, the line says so, and a PR waits as one
+// with no review.
 const OPERATOR_PR_MARK = 'Opened by the box operator.';
 const OPERATOR_PR_WAIT_MS = 15 * 60000;
-function operatorPrsLine(text, now = Date.now()) {
+function operatorPrsLine(text, now = Date.now(), login = null) {
+  const me = typeof login === 'string' && /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(login.trim()) ? login.trim() : null;
   let prs;
   try { prs = JSON.parse(text); } catch { return 'operator PRs: ?'; }
   if (!Array.isArray(prs)) return 'operator PRs: ?';
@@ -30099,17 +30156,20 @@ function operatorPrsLine(text, now = Date.now()) {
     const v = [...String(body ?? '').matchAll(/^Verdict:[ \t]*(APPROVE|CHANGES)[ \t]+([0-9a-fA-F]{7,40})(?![0-9a-zA-Z])[^\n]*$/gm)].pop();
     return v ? { v: v[1], sha: v[2], at: String(at ?? '') } : null;
   };
+  // GitHub logins ignore case; no login known, no one's word counts
+  const own = (x) => me !== null && typeof x?.author?.login === 'string' && x.author.login.toLowerCase() === me.toLowerCase();
   const need = [];
   for (const p of mine) {
     const verdicts = [];
-    for (const r of Array.isArray(p.latestReviews) ? p.latestReviews : []) {
-      if (!r) continue;
+    const reviews = (Array.isArray(p.latestReviews) ? p.latestReviews : []).filter(own);
+    const comments = (Array.isArray(p.comments) ? p.comments : []).filter(own);
+    for (const r of reviews) {
       const v = verdictIn(r.body, r.submittedAt);
       if (v) verdicts.push(v);
       else if (r.state === 'CHANGES_REQUESTED' || r.state === 'APPROVED') verdicts.push({ v: r.state === 'APPROVED' ? 'APPROVE' : 'CHANGES', sha: r.commit?.oid, at: String(r.submittedAt ?? '') });
     }
-    for (const c of Array.isArray(p.comments) ? p.comments : []) {
-      const v = c && verdictIn(c.body, c.createdAt);
+    for (const c of comments) {
+      const v = verdictIn(c.body, c.createdAt);
       if (v) verdicts.push(v);
     }
     const last = verdicts.sort((x, y) => x.at.localeCompare(y.at)).pop();
@@ -30119,15 +30179,15 @@ function operatorPrsLine(text, now = Date.now()) {
     if (checks.some((c) => c && (RED.has(c.conclusion) || RED.has(c.state)))) why.push('CI red');
     if (!last || !atHead(last.sha, p.headRefOid)) {
       // from its newest word: the operator comments what it changed when it pushes (operator.md); any
-      // comment restarts the wait, so a thread kept busy without a verdict waits longer to be flagged
-      const said = [p.createdAt, ...(Array.isArray(p.comments) ? p.comments.map((c) => c?.createdAt) : []), ...(Array.isArray(p.latestReviews) ? p.latestReviews.map((r) => r?.submittedAt) : [])];
+      // comment of the box login's restarts the wait, so a thread kept busy without a verdict waits longer to be flagged
+      const said = [p.createdAt, ...comments.map((c) => c.createdAt), ...reviews.map((r) => r.submittedAt)];
       const since = Math.max(0, ...said.map((t) => Date.parse(t) || 0));
       const waited = since ? now - since : 0;
       if (waited > OPERATOR_PR_WAIT_MS) why.push(`${last ? 'no review of its head' : 'no review'} ${waited < 3600000 ? `${Math.floor(waited / 60000)}min` : `${Math.floor(waited / 3600000)}h`}`);
     }
     if (why.length) need.push(`#${p.number} ${why.join(' and ')}`);
   }
-  return `operator PRs: ${mine.length} open, ${need.length ? `${need.length} need you (${need.join(', ')})` : 'none need you'}`;
+  return `operator PRs: ${mine.length} open, ${need.length ? `${need.length} need you (${need.join(', ')})` : 'none need you'}${me ? '' : '; verdicts unread: the gh login is unknown'}`;
 }
 function accountsState() {
   try {
@@ -36613,7 +36673,7 @@ function recurringBindingFails(main, landed, approved) {
 function cmdRecurring() {
   const R = recurringRegistry;
   const [sub, arg] = positional;
-  const usage = 'usage: recurring list [--json] | recurring show <name> [--json] | recurring apply <qid> | recurring run --due | recurring run <name> --draft | recurring due [--json] | recurring ticket <name> --id <id> --touches <glob>… [--component <c>] | recurring start <name> | recurring done <name> --nothing "<why>" | --abandoned "<why>"';
+  const usage = 'usage: recurring list [--json] | recurring show <name> [--json] | recurring apply <qid> | recurring run --due | recurring run <name> --draft | recurring due [--json] | recurring ticket <name> --id <id> --touches <glob>… [--component <c>] | recurring start <name> | recurring done <name> --nothing "<why>" | --abandoned "<why>" | recurring propose <name> (--json \'<entry>\' | --stop) --why "<plain words>" [--evidence <id>…] [--thread <t-id> [--turn <u-id>]] | recurring reopen <name> [--reason "<words>"]';
   const P = R.path();
   // main's jobs, as read(ref) reads them: a problem (a broken file, or git failing) stops here
   const mainJobs = () => {
@@ -36623,6 +36683,8 @@ function cmdRecurring() {
     if (r.problem) die(r.problem);
     return r.jobs;
   };
+  if (sub === 'reopen') return cmdRecurringReopen(arg);
+  if (sub === 'propose') return cmdRecurringPropose(arg);
   if (sub === 'list' || sub === 'show') {
     if (sub === 'show' && !arg) die('usage: recurring show <name> [--json]');
     if (!projectInRepo) {
@@ -36872,6 +36934,364 @@ function cmdRecurring() {
     `  devteam.mjs merge --chore recurring --approved ${arg}`,
   ].join('\n'));
 }
+// recurringPropose start
+// kit-165 (design recurring-checks-and-chores-under-upkeep, C4 and "Proposals"): a no is remembered.
+// A recurring-edit question is declined, at time D, when the owner's own line said No: an answer line
+// of theirs on it whose choice (or, with none, whose words before " — ") starts with the word No, D
+// that line's at, whatever happened after (a rewritten question voiding the answer, a withdraw, a
+// later question); or when it was withdrawn after the owner wrote a turn starting with No in a thread
+// that showed it, D the withdraw's at (the kit records a Yes from a turn, never a No, so the
+// withdraw is that No). Read from the log's lines, never from the fold's current status. Other words
+// ("maybe", "Yes, but hourly") are no decline: the kit reads the leading word only, as it does Yes.
+const RECURRING_SAYS_NO = /^\s*no(?![a-z])/i;
+// The declines, each { qid, at, change (the change it showed, from its first line), adds (the names it
+// declined as additions: an entry shown, and the kit's "recurring.<n>: add " line after the header),
+// evidence }; a question at most once, at its earlier D.
+const recurringDeclines = () => memo('recurringDeclines', recurringDeclinesRead);
+function recurringDeclinesRead() {
+  const R = recurringRegistry;
+  const { lines } = readLog();
+  const first = new Map();
+  for (const L of lines) if (L.type === 'question' && L.op === 'new' && L.class === 'recurring-edit' && !first.has(L.id)) first.set(L.id, L);
+  const when = new Map();
+  const at = (qid, t) => { if (!when.has(qid) || String(t) < when.get(qid)) when.set(qid, String(t)); };
+  // 1. the owner's answer line that says No
+  for (const L of lines) {
+    if (L.type !== 'question' || L.op !== 'set' || L.by !== 'owner' || !first.has(L.id) || !Object.hasOwn(L, 'answer')) continue;
+    const said = typeof L.choice === 'string' ? L.choice : String(L.answer ?? '').split(' — ')[0];
+    if (RECURRING_SAYS_NO.test(said)) at(L.id, L.at);
+  }
+  // 2. withdrawn after the owner's No in a thread that showed it
+  const shows = (L, qid) => L.question === qid || (Array.isArray(L.refs) && L.refs.includes(`question:${qid}`));
+  for (const v of R.questions()) {
+    if (v.status !== 'withdrawn' || !first.has(v.id)) continue;
+    const w = lines.filter((L) => L.type === 'question' && L.op === 'set' && L.id === v.id && L.status === 'withdrawn' && L.by === 'supervisor').pop();
+    if (!w) continue;
+    const shown = new Map();
+    for (const L of lines) if (L.type === 'turn' && L.op === 'new' && typeof L.thread === 'string' && shows(L, v.id) && (!shown.has(L.thread) || String(L.at) < shown.get(L.thread))) shown.set(L.thread, String(L.at));
+    const no = lines.some((L) => L.type === 'turn' && L.op === 'new' && L.by === 'owner' && shown.has(L.thread) && String(L.at) > shown.get(L.thread) && String(L.at) < String(w.at) && RECURRING_SAYS_NO.test(String(L.text ?? '')));
+    if (no) at(v.id, w.at);
+  }
+  return [...when].map(([qid, d]) => {
+    const L = first.get(qid);
+    const change = isObj(L.change) && isObj(L.change.recurring) ? L.change.recurring : {};
+    const after = String(L.context ?? '').split(/\r\n|\r|\n/);
+    const h = after.indexOf(R.HEADER);
+    const kit = h < 0 ? [] : after.slice(h + 1);
+    const adds = new Set(Object.entries(change).filter(([n, e]) => isObj(e) && kit.some((x) => x.startsWith(`recurring.${n}: add `))).map(([n]) => n));
+    return { qid, at: d, change, adds, evidence: Array.isArray(L.evidence) ? L.evidence : [] };
+  }).sort((a, b) => a.at.localeCompare(b.at) || (a.qid < b.qid ? -1 : 1));
+}
+// The newest owner reopen of name n (the kind recurring reopen writes, in the owner's own line), or ''.
+function recurringReopenedAt(n) {
+  const newest = memo('recurringReopens', () => {
+    const m = new Map();
+    for (const L of readLog().lines) {
+      if (L.type !== 'observation' || L.op !== 'new' || L.by !== 'owner' || L.source !== 'owner' || L.kind !== 'recurring-reopen' || typeof L.subject !== 'string' || !L.subject.startsWith('recurring:')) continue;
+      const name = L.subject.slice('recurring:'.length);
+      if (String(L.at) > (m.get(name) ?? '')) m.set(name, String(L.at));
+    }
+    return m;
+  });
+  return newest.get(n) ?? '';
+}
+// A decline of name n, lifted when the owner reopened n after it.
+const recurringLifted = (d, n) => recurringReopenedAt(n) > d.at;
+// An entry without its words: the same job under another name, or reworded, is the same job.
+// An entry as the kit runs it: each field its kind leaves out set to the shape's default (grace_days by who
+// does it), so spelling a default out is the same job (final-1b F1). Not an object: as it is.
+function recurringFilled(e) {
+  if (!isObj(e)) return e;
+  const f = { ...e };
+  for (const [k, spec] of Object.entries(RECURRING_ENTRY_SHAPE.fields)) {
+    if (f[k] !== undefined || spec.default === undefined || !spec.kinds.includes(e.kind)) continue;
+    const d = isObj(spec.default) && k === 'grace_days' ? spec.default[e.by] : spec.default;
+    if (d !== undefined) f[k] = d;
+  }
+  return f;
+}
+const recurringSame = (a, b) => canonical(recurringFilled(a)) === canonical(recurringFilled(b));
+const recurringSansWords = (e) => { const f = recurringFilled(e); return isObj(f) ? canonical(Object.fromEntries(Object.entries(f).filter(([k]) => k !== 'title' && k !== 'what'))) : canonical(f); };
+// What blocks a change, as [{ name, decline, lift }], each name judged on its own: an unlifted decline
+// that showed this exact value for it; for an addition (main has no job n), an unlifted addition
+// decline of n, or of any other name m whose entry, words aside, is this one. lift is the name whose
+// reopen lifts the block: n, or m for the same job under another name (task-2 review F1).
+function recurringBlocks(change, onMain, declines = recurringDeclines()) {
+  const out = [];
+  for (const [n, e] of Object.entries(change)) {
+    const adding = isObj(e) && !Object.hasOwn(onMain, n);
+    for (const d of declines) {
+      if ((Object.hasOwn(d.change, n) && recurringSame(d.change[n], e) && !recurringLifted(d, n)) || (adding && d.adds.has(n) && !recurringLifted(d, n))) { out.push({ name: n, decline: d, lift: n }); continue; }
+      const m = adding ? [...d.adds].find((x) => x !== n && recurringSansWords(d.change[x]) === recurringSansWords(e) && !recurringLifted(d, x)) : undefined;
+      if (m !== undefined) out.push({ name: n, decline: d, lift: m });
+    }
+  }
+  return out;
+}
+const recurringDeclinedText = (b) => `recurring.${b.name}: ${b.decline.qid} (${b.decline.at.slice(0, 10)}): the owner declined this${b.lift === b.name ? '' : ` (as ${b.lift}, the same job)`}; ask again only in a thread they start after that, citing their turn there (thread ask <t-id> … --turn <u-id>), or once they run recurring reopen ${b.lift}`;
+// The signal keys a decline's evidence names, unless lifted for every name it showed: orient lists them no more.
+function recurringDeclinedKeys(declines = recurringDeclines()) {
+  const keys = new Set();
+  for (const d of declines) {
+    if (Object.keys(d.change).every((n) => recurringLifted(d, n))) continue;
+    for (const id of d.evidence) { const o = logGet(id); if (o?.type === 'observation') keys.add(signalKeyOf(o)); }
+  }
+  return keys;
+}
+// recurring reopen <name> [--reason "<words>"]: the owner's own way back (C2's shape). One owner
+// observation, kind recurring-reopen, on recurring:<name>, with a key of its own, so no two group.
+function cmdRecurringReopen(name) {
+  const { by } = ownerWriter('the owner reopens a declined job in their own terminal');
+  const usage = 'usage: recurring reopen <name> [--reason "<words>"]';
+  if (!name) die(usage);
+  const probs = recurringEntryProblems(name, null).filter((p) => !p.startsWith(`recurring.json ${name}: an object`));
+  if (probs.length) die(`recurring reopen: ${probs.join('; ')}`);
+  const reason = flags.reason === undefined ? undefined : String(flagStr('reason') ?? '').trim();
+  if (reason !== undefined && (!reason || /[\r\n]/.test(reason) || reason.length > 300)) die('--reason is one plain line of 1 to 300 characters');
+  const declines = recurringDeclines().filter((d) => (Object.hasOwn(d.change, name) || [...d.adds].includes(name)) && !recurringLifted(d, name));
+  if (!declines.length) die(`nothing declined for ${name}: if a refusal named it, reopen the name the refusal's "recurring reopen" names`);
+  const now = nowIso();
+  appendLog({ type: 'observation', kind: 'recurring-reopen', subject: `recurring:${name}`, source: 'owner', detail: `reopened ${name}${reason ? `: ${reason}` : ''}`, source_key: `recurring-reopen:${name}:${now}` }, by);
+  out(`reopened ${name}: the supervisor may ask about it again`);
+}
+// The thread exception (ruling a-20261122-223316699): a declined change is asked again in thread tid,
+// citing the owner's turn uid, only when, against the newest blocking decline at D, the thread is the
+// owner's and started after D, and uid is the owner's turn in it, written after D. Dies with the first
+// part that fails. The turn lifts the decline only: askLine puts it in evidence, and only the owner's
+// fresh Yes after the question approves it.
+function recurringReask(tid, uid, blocks) {
+  const d = blocks.map((b) => b.decline).sort((a, b) => a.at.localeCompare(b.at)).pop();
+  const when = `${d.qid} (${d.at.slice(0, 10)})`;
+  const t = tid ? logGet(tid) : null;
+  if (t?.type !== 'thread') die(`--turn cites the owner's turn in a thread: ask it with thread ask <t-id> … --turn <u-id>`);
+  if (t.created_by !== 'owner') die(`${tid}: the ${typeof t.created_by === 'string' ? t.created_by : 'unknown'} started this thread; a declined job is asked again only in a thread the owner started`);
+  if (!(String(t.created_at ?? '') > d.at)) die(`${tid} was started before the owner declined ${when}; a declined job is asked again only in a thread they start after that`);
+  const u = logGet(uid);
+  if (u?.type !== 'turn') die(`--turn ${uid}: no such turn`);
+  if (u.created_by !== 'owner') die(`${uid} is the ${typeof u.created_by === 'string' ? u.created_by : 'unknown'}'s turn, not the owner's`);
+  if (u.thread !== tid) die(`${uid} is in ${u.thread}, not ${tid}`);
+  if (!(String(u.created_at ?? '') > d.at)) die(`${uid} was written before the owner declined ${when}`);
+}
+// The plain words of a job, for the owner (spec §2): how often, what failing means, which fields an edit changes.
+const RECURRING_UNIT_WORDS = Object.freeze({ h: 'hour', d: 'day', w: 'week', mo: 'month' });
+const RECURRING_DAY_WORDS = Object.freeze({ mon: 'Monday', tue: 'Tuesday', wed: 'Wednesday', thu: 'Thursday', fri: 'Friday', sat: 'Saturday', sun: 'Sunday' });
+function recurringOftenWords(e) {
+  const m = RECURRING_ENTRY_SHAPE.every.exec(String(e?.every ?? ''));
+  if (!m) return 'on its schedule';
+  const n = Number(m[1]);
+  const unit = RECURRING_UNIT_WORDS[m[2]];
+  const on = m[2] === 'w' && RECURRING_DAY_WORDS[e.on] ? ` on ${RECURRING_DAY_WORDS[e.on]}` : m[2] === 'mo' && Number.isInteger(e.on) ? ` on day ${e.on}` : '';
+  const at = typeof e.at === 'string' && m[2] !== 'h' ? ` at ${e.at} UTC` : '';
+  return `${n === 1 ? `every ${unit}` : `every ${n} ${unit}s`}${on}${at}`;
+}
+function recurringFailWords(e) {
+  const f = isObj(e?.fail) ? e.fail : { exit: 'nonzero' };
+  const rule = isObj(f.last_line) ? Object.entries(f.last_line)[0] : null;
+  const what = !rule ? 'its command exits with an error'
+    : rule[0] === 'above' ? `the last line it prints is a number above ${rule[1]}`
+      : rule[0] === 'below' ? `the last line it prints is a number below ${rule[1]}`
+        : `its last line is not "${rule[1]}"`;
+  return `${what}, or it runs out of time or can't run`;
+}
+const RECURRING_FIELD_WORDS = Object.freeze({
+  kind: 'what kind of job it is', title: 'its title', what: 'what it keeps true', every: 'how often', on: 'which day', at: 'what time',
+  run: 'the command', timeout_s: 'the time limit', fail: 'what failing means', fail_after: 'how many failing runs make a finding',
+  severity: 'how serious a failure is', by: 'who does it', prompt: 'the instructions', component: 'the chore ticket\'s component',
+  touches: 'what the chore ticket may change', done_when: 'when the chore ticket is done', grace_days: 'how long it may wait once due',
+});
+const recurringAnd = (xs) => (xs.length <= 1 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}`);
+// The question and context recurring propose asks (spec §2), from the entry (null: a stop), main's entry
+// for the name (an edit or a stop), and the --why. The run command and a fail text are the entry's
+// own words; every other word is the kit's or the why.
+function recurringProposeWords(entry, onMainEntry, why) {
+  const verb = (e) => (e?.kind === 'chore' ? 'does' : 'checks');
+  if (entry === null) {
+    const e = onMainEntry;
+    return {
+      question: `Should I stop the job that ${verb(e)} this ${recurringOftenWords(e)}: ${e.title}?`,
+      context: `Yes would stop the job that ${verb(e)} "${e.title}"; it would no longer run. Why: ${why}`,
+    };
+  }
+  const often = recurringOftenWords(entry);
+  const body = entry.kind === 'chore'
+    ? (() => {
+      const grace = entry.grace_days ?? RECURRING_ENTRY_SHAPE.fields.grace_days.default[entry.by] ?? 1;
+      return `${entry.by === 'worker' ? 'A worker does it as a chore ticket' : 'I do it'} ${often}: ${entry.what}. If it isn't started within ${grace} ${grace === 1 ? 'day' : 'days'} of being due, I get a finding. Why: ${why}`;
+    })()
+    : (() => {
+      const after = (entry.fail_after ?? 1) > 1 ? `after ${entry.fail_after} failing runs in a row, ` : '';
+      return `It runs "${entry.run}" in a fresh copy of main ${often}, and stops it after ${entry.timeout_s ?? RECURRING_ENTRY_SHAPE.fields.timeout_s.default} seconds. It fails when ${recurringFailWords(entry)}; ${after}I get a finding and open a ticket to fix it. It only looks; it never changes production. Why: ${why}`;
+    })();
+  if (onMainEntry) {
+    const fields = Object.keys(RECURRING_FIELD_WORDS).filter((k) => canonical(onMainEntry[k]) !== canonical(entry[k]));
+    return {
+      question: `Should I change the job that ${verb(onMainEntry)} "${onMainEntry.title}"?`,
+      context: `It would change ${recurringAnd(fields.map((k) => RECURRING_FIELD_WORDS[k]))}. ${body}`,
+    };
+  }
+  return { question: `Should I add a job that ${entry.kind === 'chore' ? 'does' : 'checks'} this ${often}: ${entry.title}?`, context: body };
+}
+// recurring propose <name> (--json '<entry>' | --stop) --why "<plain words>" [--evidence <id>…]
+// [--thread <t-id> [--turn <u-id>]] [--stake n] [--urgency n]: one recurring-edit question in plain
+// words the kit writes from the entry, asked through ask's own askLine, or with --thread through
+// thread ask's code, so every rule of the class holds as it does there (spec §2).
+// A draft's placeholder (orient prints "<what passing means>" and the like): a whole value in angle brackets.
+const RECURRING_DRAFT_HOLE = /^\s*<[^<>\n]*>\s*$/;
+// Why words the owner reads aren't plain (null when they are): a --flag or a log id.
+const recurringNotPlain = (s) => (/(^|\s)--[a-z]/i.test(s) ? 'a --flag' : /\b[a-z]-\d{8}-\d{9}\b/.test(s) ? 'a log id' : null);
+function cmdRecurringPropose(name) {
+  supervisorOnly('recurring propose');
+  const S = RECURRING_ENTRY_SHAPE;
+  const usage = 'usage: recurring propose <name> (--json \'<entry>\' | --stop) --why "<plain words>" [--evidence <id>…] [--thread <t-id> [--turn <u-id>]] [--stake n] [--urgency n]';
+  if (!name || !S.name.test(name) || name.length < S.name_length[0] || name.length > S.name_length[1]) die(usage);
+  const hasJson = flags.json !== undefined;
+  const stop = flags.stop !== undefined;
+  if (hasJson === stop || (stop && flags.stop !== true) || (hasJson && typeof flags.json !== 'string')) die(usage);
+  const why = typeof flags.why === 'string' ? flags.why.trim() : '';
+  if (!why || why.length > 300 || /[\r\n]/.test(why) || recurringNotPlain(why) || RECURRING_DRAFT_HOLE.test(why)) die('--why is plain words for the owner: one line of 1 to 300 characters, with no --flags, no log ids (name records with --evidence) and not the draft\'s placeholder');
+  if (flags.turn !== undefined && flags.thread === undefined) die('--turn goes with --thread <t-id>: the owner\'s turn is cited in their thread');
+  let entry = null;
+  if (hasJson) {
+    try { entry = JSON.parse(flags.json); } catch { die('--json is one job entry, a JSON object'); }
+    if (!isObj(entry)) die('--json is one job entry, a JSON object');
+    const dup = (jsonDuplicateKeys(flags.json) ?? [])[0];
+    if (dup) die(`--json: ${JSON.stringify(String(dup.at(-1)))} appears twice in one object (${dup.join('.')}): JSON keeps only the last`);
+  }
+  const mainRead = recurringRegistry.read(mainRef());
+  if (mainRead.failed) die(`recurring.json: couldn't read main's jobs (${mainRead.problem}); try again`);
+  const onMain = isObj(mainRead.jobs) ? mainRead.jobs : {};
+  if (entry === null && !Object.hasOwn(onMain, name)) die(`recurring.${name}: main has no such job; there is nothing to stop`);
+  // the entry is askLine's to judge (its problems are named there); words need its fields to read
+  const probs = entry === null ? [] : recurringEntryProblems(name, entry);
+  if (probs.length) die(`--json for recurring.${name}:\n  - ${probs.join('\n  - ')}`);
+  if (entry !== null) {
+    // an unedited draft is never asked: each placeholder is the supervisor's to replace (spec §1, Draft)
+    const holes = ['title', 'what', 'run', 'prompt', 'component', 'done_when'].filter((k) => typeof entry[k] === 'string' && RECURRING_DRAFT_HOLE.test(entry[k]));
+    if (holes.length) die(`--json for recurring.${name}: ${holes.join(', ')} still ${holes.length > 1 ? 'hold' : 'holds'} the draft's placeholder; write what the job really ${entry.kind === 'chore' ? 'does' : 'checks'}`);
+    // the owner reads the title and what as written: plain words, as --why
+    for (const k of ['title', 'what']) { const p = typeof entry[k] === 'string' ? recurringNotPlain(entry[k]) : null; if (p) die(`--json for recurring.${name}: ${k} is plain words for the owner, with no --flags and no log ids (it has ${p})`); }
+  }
+  const words = recurringProposeWords(entry, Object.hasOwn(onMain, name) ? onMain[name] : null, why);
+  // the parsed flags, in place, as ask and thread ask read them
+  for (const k of ['json', 'stop', 'why']) delete flags[k];
+  Object.assign(flags, { class: 'recurring-edit', kind: 'owner-decision', recommendation: 'Yes', question: words.question, context: words.context, change: JSON.stringify({ recurring: { [name]: entry } }) });
+  if (flags.thread !== undefined) {
+    const tid = flagStr('thread');
+    delete flags.thread;
+    positional.splice(0, positional.length, 'ask', tid);
+    return cmdThread();
+  }
+  out(askLine().id);
+}
+// Orient's recurring candidates (spec §1): what a job could do, for the supervisor to judge, edit and
+// ask. Signals on 3 or more UTC days that nothing covers, and chores done 3 or more times in 60 days
+// (a slug stem, or chore tickets sharing their first five title words), each with a draft line. Not
+// listed: a name that is a job on main, a pending question's name, a declined addition's name, a
+// signal whose ids are a pending question's evidence, and a declined signal key (§3).
+const RECURRING_WINDOW_DAYS = 60;
+// A job name from a key or stem, or null: lowercased, runs outside [a-z0-9] one "-", at most 40.
+function recurringCandidateName(s) {
+  const cut = (x) => x.slice(0, 40).replace(/^-+|-+$/g, '');
+  let n = cut(String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, ''));
+  if (!/^[a-z]/.test(n)) n = cut(`job-${n}`);
+  return /^[a-z][a-z0-9-]{1,39}$/.test(n) && RECURRING_ENTRY_SHAPE.name.test(n) ? n : null;
+}
+// How often a draft runs: the median gap, in whole days (at least 1), between the items' distinct UTC days.
+function recurringCadence(days) {
+  const ds = [...new Set(days)].sort().map((d) => Date.parse(`${d}T00:00:00Z`));
+  const gaps = ds.slice(1).map((d, i) => Math.round((d - ds[i]) / DAY)).sort((a, b) => a - b);
+  const mid = gaps.length ? (gaps.length % 2 ? gaps[(gaps.length - 1) / 2] : (gaps[gaps.length / 2 - 1] + gaps[gaps.length / 2]) / 2) : 1;
+  const n = Math.max(1, Math.round(mid));
+  return n % 7 === 0 && n / 7 <= RECURRING_ENTRY_SHAPE.every_max.w ? `${n / 7}w` : `${Math.min(n, RECURRING_ENTRY_SHAPE.every_max.d)}d`;
+}
+function recurringCandidates(now = Date.now()) {
+  const R = recurringRegistry;
+  const ref = mainRef();
+  const mainRead = ref ? R.read(ref) : { jobs: {} };
+  const onMain = !mainRead.failed && isObj(mainRead.jobs) ? mainRead.jobs : {};
+  const pend = R.pending();
+  const pendNames = new Set(pend.flatMap((p) => Object.keys(p.change)));
+  const pendIds = new Set(pend.map((p) => p.qid));
+  const pendEvidence = new Set(R.questions().filter((v) => pendIds.has(v.id)).flatMap((v) => (Array.isArray(v.evidence) ? v.evidence : [])));
+  const declines = recurringDeclines();
+  const declinedKeys = recurringDeclinedKeys(declines);
+  const addDeclined = (n) => declines.some((d) => d.adds.has(n) && !recurringLifted(d, n));
+  const taken = (n) => Object.hasOwn(onMain, n) || pendNames.has(n) || addDeclined(n);
+  const since = new Date(now - RECURRING_WINDOW_DAYS * DAY).toISOString();
+  const res = [];
+  // signals
+  for (const c of orientClusters()) {
+    const group = signalGroups().get(c.key);
+    const items = (group?.items ?? []).filter((i) => c.ids.includes(i.id));
+    const days = [...new Set(items.map((i) => dateOnly(i.at)))].sort();
+    if (days.length < 3) continue;
+    const objs = c.ids.map((id) => logGet(id));
+    if (objs.some((o) => o?.type === 'observation' && (fromSensor(o) || /^(sensor|recurring):/.test(String(o.subject ?? ''))))) continue;
+    const name = recurringCandidateName(c.key);
+    if (!name || taken(name) || c.ids.some((id) => pendEvidence.has(id)) || declinedKeys.has(c.key)) continue;
+    res.push({
+      source: 'signal', name, key: c.key, ids: c.ids,
+      seen: `${c.key} on ${days.length} days since ${days[0]} (${c.ids.length} lines)`,
+      entry: { kind: 'check', title: '<what passing means>', what: '<one plain line>', every: recurringCadence(days), run: '<a command that fails when this happens>' },
+    });
+  }
+  // chore slug stems: merge-chore and chore-start acts in the window, each slug at its first act
+  const slugs = new Map();
+  for (const a of logObjects('act')) {
+    if (!['merge-chore', 'chore-start'].includes(a.class)) continue;
+    const m = /^chore-([a-z0-9][a-z0-9-]*)$/.exec(String(a.refs?.[0] ?? ''));
+    if (!m) continue;
+    const had = slugs.get(m[1]);
+    if (!had) slugs.set(m[1], { at: a.created_at, ids: [a.id] });
+    else { had.ids.push(a.id); if (a.created_at < had.at) had.at = a.created_at; }
+  }
+  const stems = new Map();
+  for (const [slug, s] of slugs) {
+    // a slug counts by its first act: one first started before the window is not in it (task-5 review F4)
+    if (String(s.at ?? '') < since) continue;
+    const m = /^(.+)-(\d{8}|\d{4}-\d{2}-\d{2})$/.exec(slug);
+    if (!m || m[1].startsWith('recurring') || isRecordKeeping(slug) || isRecordKeeping(m[1])) continue;
+    const g = stems.get(m[1]) ?? stems.set(m[1], { slugs: [], ids: [], days: [] }).get(m[1]);
+    g.slugs.push(slug); g.ids.push(...s.ids); g.days.push(dateOnly(s.at));
+  }
+  for (const [stem, g] of stems) {
+    if (g.slugs.length < 3) continue;
+    const name = recurringCandidateName(stem);
+    if (!name || taken(name)) continue;
+    const days = [...new Set(g.days)].sort();
+    res.push({
+      source: 'chore', name, key: `chore-${stem}`, ids: g.ids,
+      seen: `chore-${stem}-… started ${g.slugs.length} times since ${days[0]}`,
+      entry: { kind: 'chore', by: 'supervisor', title: '<what it keeps true>', what: '<one plain line>', every: recurringCadence(days), prompt: '<what to do each time>' },
+    });
+  }
+  // chore tickets sharing their first five title words; none a job already makes
+  const madeByJobs = new Set(logObjects('act').filter((a) => a.class === 'add-ticket' && (a.refs ?? []).some((r) => typeof r === 'string' && r.startsWith('recurring:'))).map((a) => a.refs[0]));
+  const byWords = new Map();
+  for (const t of tickets().values()) {
+    if (t.feature !== 'chores' || String(t.created_at ?? '') < since || t.id.includes('-recurring-') || madeByJobs.has(t.id)) continue;
+    const words = String(t.title ?? '').toLowerCase().match(/[a-z0-9]+/g) ?? [];
+    if (words.length < 5) continue;
+    const k = words.slice(0, 5).join(' ');
+    (byWords.get(k) ?? byWords.set(k, []).get(k)).push(t);
+  }
+  for (const [k, ts] of byWords) {
+    if (ts.length < 3) continue;
+    const name = recurringCandidateName(k);
+    if (!name || taken(name)) continue;
+    const newest = [...ts].sort((a, b) => String(a.created_at).localeCompare(String(b.created_at))).pop();
+    const days = [...new Set(ts.map((t) => dateOnly(String(t.created_at))))].sort();
+    res.push({
+      source: 'tickets', name, key: k, ids: ts.map((t) => t.id),
+      seen: `${ts.length} chore tickets titled "${k} …" since ${days[0]}`,
+      entry: { kind: 'chore', by: 'worker', title: '<what it keeps true>', what: '<one plain line>', every: recurringCadence(days), prompt: '<what to do each time>', component: newest.component, touches: newest.touches, done_when: newest.done_when },
+    });
+  }
+  return res;
+}
+// The draft line orient prints for a candidate: every value single-quoted, so it pastes as printed.
+const recurringDraftLine = (c) => `recurring propose ${c.name} --json ${shq(JSON.stringify(c.entry))} --why ${shq('<why, in plain words>')} --evidence ${c.ids.map(shq).join(' ')}`;
+// recurringPropose end
 
 // kit-install@1 (feature kit-package-dist): an instance pins the kit's npm package in two files, installs
 // it verified beside the copy it runs, and from layout 2 runs it. The rules every package, merge, chore,
@@ -39495,7 +39915,20 @@ function recurringDashboard() {
       next_at: sec(st.next), ticket: null, registered: reg ? { qid: reg.qid, at: sec(reg.at) } : null, signals: [],
     });
   }
-  return { entries, builtin, proposals: [] };
+  // proposals (kit-165): one row per name of each pending recurring-edit question, as the owner was
+  // asked it: open, or answered Yes and not landed (registering; stopping for a stop). A row drops out
+  // once merge --chore recurring --approved <qid> lands it (R.live excludes a landed question).
+  const R = recurringRegistry;
+  const mainJobs = (() => { const ref = mainRef(); const r = ref ? R.read(ref) : null; return r && !r.failed && isObj(r.jobs) ? r.jobs : {}; })();
+  const asked = new Map(R.questions().map((v) => [v.id, v]));
+  const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+  const proposals = R.pending().flatMap((p) => Object.entries(p.change).map(([name, e]) => ({
+    qid: p.qid, name,
+    title: (isObj(e) && typeof e.title === 'string' && e.title) || (typeof mainJobs[name]?.title === 'string' && mainJobs[name].title) || name,
+    asked_at: sec(asked.get(p.qid)?.asked_at),
+    status: p.status === 'open' ? 'open' : e === null ? 'stopping' : 'registering',
+  }))).sort((a, b) => cmp(String(a.asked_at), String(b.asked_at)) || cmp(a.qid, b.qid) || cmp(a.name, b.name));
+  return { entries, builtin, proposals };
 }
 
 // ===== sensors: production signals into the loop =====
@@ -46656,6 +47089,9 @@ const HELP_RECURRING = `Jobs under Upkeep (supervisor.md, Recurring jobs)
   recurring ticket <name> --id <id> --touches <glob>… [--component <c>]   supervisor: a chores ticket to fix a failing check, cited by its add-ticket act (which clears recurring-failing); refused unless the check has failed fail_after runs in a row with no fix ticket
   recurring start <name>   supervisor: begin a due chore while Upkeep runs: yours opens .worktrees/chore-recurring-<name>-<yyyymmdd>, a worker's writes the chores ticket <component>-<NN>-recurring-<name>; logs a started run and prints the instructions headed with the approving question. It finishes when that chore PR or ticket merges
   recurring done <name> --nothing "<why>" | --abandoned "<why>"   supervisor: finish your started chore without a merge (--nothing removes its empty worktree); refused for a worker's chore, which ends only through its ticket (merged, or superseded)
+  recurring propose <name> (--json '<entry>' | --stop) --why "<plain words>" [--evidence <id>…] [--thread <t-id> [--turn <u-id>]]   supervisor: ask one recurring-edit question in plain words the kit writes from the entry (orient's Recurring candidates print a draft line); refused for a change the owner declined, unless asked in a thread they started after it citing their turn there, or after their recurring reopen
+  recurring reopen <name> [--reason "<words>"]   the owner, in their own terminal: let the supervisor ask about a declined job again
+  metrics raises recurring-landing-stalled (an answered recurring-edit not landed after 2 days of Upkeep running: recurring apply, chore pr recurring, merge --chore recurring --approved <qid>)
   metrics raises recurring-failing (a check failing fail_after runs in a row, no fix ticket), recurring-stale (not run in 3 intervals while wait runs), recurring-invalid (main's recurring.json doesn't read, breaks the shape, or is over the 100-runs-a-day cap), recurring-due and recurring-overdue (a chore due and not started, past its grace_days, high past twice them; neither raised while Upkeep is drained or parked) and recurring-stuck (a chore started grace_days ago and not finished); recurring run --due logs recurring-failed and recurring-recovered after each pass`;
 const HELP_LOG = `The log
   log [--type t] [--by w] [--id x] [--tail n] [--json] | log-check | log-sync [--dry-run] | history [<ticket-id>]
