@@ -43,7 +43,30 @@ const sha = r.stdout.trim();
 const manifests = fs.readdirSync(splitDir).filter((f) => /^manifest.*\.json$/.test(f)).sort()
   .map((f) => ({ name: f, M: JSON.parse(fs.readFileSync(path.join(splitDir, f), 'utf8')) }));
 if (!manifests.length) refuse(`no manifest*.json in ${splitDir}`);
-const show = (file) => { const x = git(repo, ['show', `${sha}:${file}`], { encoding: 'utf8' }); return x.status === 0 ? x.stdout : null; };
+// every blob at the commit, read once (git ls-tree + one git cat-file --batch); a path that is no blob there
+// (a folder, a missing file) is asked of git show, as before, so each caller gets what it got (kit-1203)
+const show = (() => {
+  let blobs = null;
+  const readBlobs = () => {
+    const m = new Map();
+    const ls = git(repo, ['ls-tree', '-r', '-z', '--full-tree', sha], { encoding: 'utf8' });
+    if (ls.status !== 0) return m;
+    const ents = ls.stdout.split('\0').filter(Boolean).map((l) => { const t = l.indexOf('\t'); const [, type, id] = l.slice(0, t).split(' '); return { type, id, p: l.slice(t + 1) }; }).filter((e) => e.type === 'blob');
+    const out = git(repo, ['cat-file', '--batch'], { input: `${ents.map((e) => e.id).join('\n')}\n` });
+    if (out.status !== 0) return m;
+    const buf = out.stdout; let at = 0;
+    for (const e of ents) {
+      const nl = buf.indexOf(10, at); const size = Number(buf.toString('utf8', at, nl).split(' ')[2]);
+      m.set(e.p, buf.toString('utf8', nl + 1, nl + 1 + size)); at = nl + 1 + size + 1;
+    }
+    return m;
+  };
+  return (file) => {
+    blobs ??= readBlobs();
+    if (blobs.has(file)) return blobs.get(file);
+    const x = git(repo, ['show', `${sha}:${file}`], { encoding: 'utf8' }); return x.status === 0 ? x.stdout : null;
+  };
+})();
 const sources = manifests.map(({ name, M }) => {
   const src = show(M.source);
   if (src === null) refuse(`${name}: ${M.source} is not in ${sha}`);
