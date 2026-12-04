@@ -90,20 +90,8 @@ async function linkFixture(t, name) {
   return { p, port, origin, root, ids, dt, soon, load, evNav, later };
 }
 
-// the page shown, alone
-const SHOWN = "[...document.querySelectorAll('main > section[data-page]')].filter((s) => getComputedStyle(s).display !== 'none').map((s) => s.dataset.page).join()";
 // a peek of that kind open and at rest
 const PEEK = (kind) => `(!document.getElementById('drawer').hidden && document.body.classList.contains('peek-open') && DRAWER.kind === ${JSON.stringify(kind)} && getComputedStyle(document.getElementById('drawer')).transform === 'none' && !document.getElementById('drawer').getAnimations().some((a) => a.transitionProperty === 'transform'))`;
-const NO_PEEK = "(document.getElementById('drawer').hidden && !document.body.classList.contains('peek-open'))";
-const THREADS_OPEN = "document.body.classList.contains('threads-open')";
-const at = (hash) => `location.hash === ${JSON.stringify(hash)}`;
-const stamped = "typeof history.state?.page === 'string'";
-// a link on the page shown, clicked as the owner would (a hash assigned by a click on an <a>)
-const linkOn = async (p, page, href) => {
-  await p.ev(`(() => { document.querySelector('#t-link')?.remove(); const a = document.createElement('a'); a.id = 't-link'; a.href = ${JSON.stringify(href)}; a.textContent = 'a link'; document.querySelector(${JSON.stringify(`#${page}`)}).prepend(a); })()`);
-  await p.click('#t-link');
-};
-const closePeek = (p) => p.ev("document.getElementById('drawer-close').click()");
 
 // The hub's fake, served on the hub's loopback origin (the dashboard's frame-ancestors names it), and a page of
 // the test's own that records what a top window receives.
@@ -147,6 +135,15 @@ test('hub-route: framed by the hub, after its first hub-base, for every change o
     assert.equal(await p.ev("window.__log.find((x) => x.got === 'hub-route').accepted"), true, 'accepted: from the frame, at its origin');
     // the target is the hub-base message's origin, kept beside the base: never '*'
     assert.equal(await inFrame('HUB_ORIGIN'), hubO, "posted to the hub-base message's origin");
+  });
+  await t.test('an early hub-base: the canonical head follows, and is the last', async () => {
+    // no hold: the fake sends hub-base on the frame's load, which may come before the first route rewrites the old
+    // head. The head at once may then be the old one (it is posted as it is), but the canonical one follows it
+    const tk = `#board?p=${enc(`ticket/${T}`)}`;
+    await open(`#ticket/${T}`);
+    await until(async () => (await routes()).at(-1) === tk, 'the canonical head');
+    await p.ev('new Promise((r) => setTimeout(r, 600))');
+    assert.equal((await routes()).at(-1), tk, 'the hub is left holding the canonical head');
   });
   await t.test('one for each change: a peek, Threads opened and closed, a thread changed under the peek, the peek closed', async () => {
     await open('#board');

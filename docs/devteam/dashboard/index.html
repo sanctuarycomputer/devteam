@@ -14630,6 +14630,53 @@ if (!VIEWER && window.parent === window.top) {
     } catch (e) { reply({ ok: false, error: String(e?.message ?? e).slice(0, 300) }); }
   });
 }
+/* hubRoutePost start */
+// The dashboard's half of dashboard-shell@2 §10 (kit-268): framed by the hub, it tells the hub where it is
+// (hub-route) so the hub's own address names the view on screen, and it keeps the base the hub gives it (hub-base),
+// which Copy link reads (kit-271). HUB_BASE is the last base accepted, HUB_ORIGIN the origin of the message that
+// brought it: every hub-route goes to that origin alone, never '*', since a head may carry a file path. Only straight
+// under the top window, by a parent on another origin, and never in the artifact viewer: anywhere else nothing is
+// accepted, so nothing is posted. term-js keeps its own copy of the hub's origin for hub-visible.
+let HUB_BASE = null, HUB_ORIGIN = null;
+let HUB_SENT;
+// the head as it is now, once a base has been accepted: null over 2,048 characters (the hub then shows its bare
+// key); nothing for an empty hash, or for the head last sent
+function postHead() {
+  if (HUB_BASE === null || !HUB_ORIGIN || !location.hash) return;
+  const head = location.hash.length > 2048 ? null : location.hash;
+  if (head === HUB_SENT) return;
+  HUB_SENT = head;
+  try { window.parent.postMessage({ devteam: 'hub-route', head }, HUB_ORIGIN); } catch {}
+}
+if (!VIEWER && window.parent === window.top && window.parent !== window) {
+  // a hub-base, in §10's order: from the parent; an origin not this page's and not 'null'; the message; a base
+  // that is a string of at most 2,048 characters, an http(s) URL with no user name or password. Anything else
+  // leaves the last good base. The first one accepted posts the head at once.
+  window.addEventListener('message', (ev) => {
+    if (ev.source !== window.parent || ev.origin === location.origin || ev.origin === 'null') return;
+    const m = ev.data;
+    if (!m || typeof m !== 'object' || m.devteam !== 'hub-base') return;
+    if (typeof m.base !== 'string' || m.base.length > 2048) return;
+    let u;
+    try { u = new URL(m.base); } catch { return; }
+    if (!/^https?:$/.test(u.protocol) || u.username || u.password) return;
+    const first = HUB_BASE === null;
+    HUB_BASE = m.base;
+    HUB_ORIGIN = ev.origin;
+    if (first) postHead();
+  });
+  // every change of the hash: an assignment (after the router's own listener, so a legacy head it rewrites in
+  // place is sent once, canonical), and every replaceState that passes a URL, by this one wrapper: so every site
+  // that rewrites the hash posts, its own code unchanged. A call without a URL leaves it and posts nothing.
+  addEventListener('hashchange', () => postHead());
+  const replaceState = history.replaceState;
+  history.replaceState = function (...args) {
+    const r = replaceState.apply(this, args);
+    if (args.length > 2) postHead();
+    return r;
+  };
+}
+/* hubRoutePost end */
 // Pull to refresh on a touch screen (kit-759), as iOS does it: at the very top of the page a finger
 // dragged down brings a spinner down after it, slower than the finger and slower still the further it
 // goes; let go once the finger has come PULL_AT px, the page reads its data again at once
