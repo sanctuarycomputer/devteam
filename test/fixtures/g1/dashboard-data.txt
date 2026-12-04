@@ -2118,6 +2118,28 @@ exit 0
       "owner_only": null
     },
     {
+      "key": "auto_start_max_load",
+      "group": "Fleet and capacity",
+      "name": "Load ceiling for starting by itself",
+      "description": "5-minute load average at or above which the kit starts nothing by itself and room doesn't count as freed; none is 1.5 a CPU",
+      "shown": "value",
+      "value": null,
+      "set": false,
+      "default": null,
+      "owner_only": null
+    },
+    {
+      "key": "auto_start_ready",
+      "group": "Fleet and capacity",
+      "name": "Start ready work by itself",
+      "description": "off; when-freed: the kit starts a ticket that waited for room once there is room; always: any ticket ready a few minutes with room",
+      "shown": "value",
+      "value": "off",
+      "set": false,
+      "default": "off",
+      "owner_only": null
+    },
+    {
       "key": "browser_idle_minutes",
       "group": "Fleet and capacity",
       "name": "Browser idle stop",
