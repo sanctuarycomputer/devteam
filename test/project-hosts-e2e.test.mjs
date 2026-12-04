@@ -44,15 +44,6 @@ async function poll(f, what, ms = 60000) {
 }
 const waitFor = (page, expr, what, ms) => poll(() => page.ev(expr), what, ms);
 const waitIn = (page, origin, expr, what, ms) => poll(() => page.evIn(origin, expr), what, ms);
-// a wait whose failure says what the page showed instead (state: an expression giving a JSON-able value)
-async function waitSaying(page, expr, what, state, ms) {
-  try { return await waitFor(page, expr, what, ms); } catch (e) {
-    let now;
-    try { now = JSON.stringify(await page.ev(state)); } catch (x) { now = `unreadable: ${x.message}`; }
-    e.message = `${e.message}; the page showed ${now}`;
-    throw e;
-  }
-}
 const VIRTUAL = { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true };
 
 // The published page tries what a page must not be able to do, and says what happened.
@@ -286,6 +277,15 @@ const onHub = async (r, hash = '#overview') => {
   await waitFor(r.page, `typeof select === 'function' && ['alpha', 'beta', 'www', 'twin'].every((n) => [...document.querySelectorAll('#tabs [role=tab]')].some((x) => x.textContent === n))`, 'the hub with its projects');
 };
 const shownFrame = `(() => { const f = [...document.querySelectorAll('#frames iframe')].filter((x) => !x.hidden); return f.length === 1 ? f[0].getAttribute('src') : null; })()`;
+// a wait whose failure says what the page showed instead (state: an expression giving a JSON-able value)
+async function waitSaying(page, expr, what, state, ms) {
+  try { return await waitFor(page, expr, what, ms); } catch (e) {
+    let now;
+    try { now = JSON.stringify(await page.ev(state)); } catch (x) { now = `unreadable: ${x.message}`; }
+    e.message = `${e.message}; the page showed ${now}`;
+    throw e;
+  }
+}
 const dashboardOf = async (r, name) => {
   await go(r.page, `${r.at(name)}/`);
   await waitFor(r.page, `location.host === ${JSON.stringify(`${name}.box.localhost:${r.port}`)} && document.title === ${JSON.stringify(`devteam · ${name}`)}`, `${name}'s dashboard`);
