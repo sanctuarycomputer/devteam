@@ -225,9 +225,10 @@ test('an open question is answered from its side peek, with the Inbox card', { s
     await p.ev(`document.getElementById('th-close').click(); void 0`);
     await soon(`!document.body.classList.contains('threads-open')`, 'the panel closed');
     await p.ev(`(() => { document.getElementById('probe-q')?.remove(); const a = document.createElement('a'); a.id = 'probe-q'; a.href = ${J(`#q/${Q.link}`)}; a.textContent = 'the probe'; document.querySelector('main.page > section[data-page="board"]').prepend(a); })()`);
+    // a legacy head clicked on Board: the address is Board's head plus the peek's p (kit-268)
     await p.click('#probe-q');
     await soon(cardIn(Q.link), 'the peek with its card');
-    assert.equal(await p.ev('location.hash'), `#q/${Q.link}`, 'the link stays the peek');
+    assert.equal(await p.ev('location.hash'), `#board?p=${encodeURIComponent(`q/${Q.link}`)}`, 'the link stays the peek, over Board');
     assert.equal(await p.ev(`document.body.classList.contains('threads-open')`), false, 'the Inbox tab did not open');
     await p.ev('history.back()');
     await soon(`location.hash === '#board' && !document.body.classList.contains('peek-open')`, 'Back: Board, the peek closed');
