@@ -431,12 +431,13 @@ test('text from the data that holds HTML is shown as text, never drawn (done-whe
 });
 
 test('the measure test lists Upkeep\'s peek with its jobs and a job\'s peek, in JOBS_PAGES spread into PAGES (done-when 9)', () => {
-  const src = fs.readFileSync(path.join(here, 'dashboard-measure.test.mjs'), 'utf8');
-  const a = src.indexOf('\nconst JOBS_PAGES = ');
+  // kit-1131: the measure test's page lists are in test/lib/measure.mjs, exported
+  const src = fs.readFileSync(path.join(here, 'lib', 'measure.mjs'), 'utf8');
+  const a = src.indexOf('\nexport const JOBS_PAGES = ');
   assert.ok(a >= 0, 'a top-level JOBS_PAGES');
   const body = src.slice(a, src.indexOf('\n];', a));
   for (const h of ["'#goal/upkeep'", "'#recurring/ci-main'", "'#recurring/deps-bump'", "'#builtin/retro'"]) assert.ok(body.includes(h), `JOBS_PAGES has ${h}`);
   assert.match(body, /fixtures\/recurring\/dashboard\.json|DASH_FX/, 'measured with the jobs fixture');
-  const pages = src.slice(src.indexOf('\nconst PAGES = ['), src.indexOf('\n];', src.indexOf('\nconst PAGES = [')));
+  const pages = src.slice(src.indexOf('\nexport const PAGES = ['), src.indexOf('\n];', src.indexOf('\nexport const PAGES = [')));
   assert.match(pages, /\.\.\.JOBS_PAGES\b/, 'spread into PAGES');
 });
