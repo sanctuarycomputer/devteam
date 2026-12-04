@@ -1,4 +1,4 @@
-// kit-1207: browser-handover.close.test.mjs's checks, moved here whole so its six parts can run in three
+// kit-1207: browser-handover.close.test.mjs's checks, moved here whole so its seven parts can run in three
 // files (browser-handover.close, .close.mid, .close.end). The check registrations (onA..onD) and their
 // helpers are the base's, byte for byte; the file's hooks run when a file calls closeFile(); slices() runs
 // one part: a slice of each chain at once, each check then its ledger, and on a file's last part each
