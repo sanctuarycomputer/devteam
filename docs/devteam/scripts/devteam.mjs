@@ -41872,6 +41872,20 @@ function kitVersion() {
   return tag;
 }
 function cmdWhoami() {
+  // --hub [<host>]: this computer's sign-ins to hubs (devteam login), each renewed first if it must be
+  if (flags.hub !== undefined) {
+    return (async () => {
+      const named = flags.hub === true ? positional[0] : flags.hub;
+      const hosts = named === undefined ? hubHosts() : [hubNamed('whoami --hub', named)];
+      if (!hosts.length) { out('not signed in to any hub: devteam login <host> signs this computer in'); process.exitCode = 1; return; }
+      for (const host of hosts) {
+        let s;
+        try { s = await hubSignedIn(host); } catch (e) { out(`${host}: ${e.message}`); process.exitCode = 1; continue; }
+        if (!s) { out(`not signed in to ${host}: devteam login ${host} signs this computer in`); process.exitCode = 1; continue; }
+        out(`${host}: signed in as ${hubShow(s.person.name)} (${hubShow(s.person.id)}), labelled "${hubShow(s.label)}"\n  it can ${hubCan(s.scopes)}`);
+      }
+    })();
+  }
   const id = currentTicketId();
   const s = loadSettings();
   out([`DEVTEAM_TICKET=${id ?? ''}`, `DEVTEAM_FEATURE=${process.env.DEVTEAM_FEATURE ?? ''}`, `DEVTEAM_ROLE=${process.env.DEVTEAM_ROLE ?? (id ? 'worker' : logWriter().startsWith('plan-') ? 'planner' : 'supervisor')}`, `DEVTEAM_RUN=${runDir}`, `DEVTEAM_SUPERVISOR=${supervisorTarget() ?? ''}`, `# writer=${logWriter()} home=${mainRoot} repo=${repoRoot} main_checkout=${mainRoot} project=${projectDir} tmux_session=${tmuxSession()}`].join('\n'));
@@ -42213,20 +42227,31 @@ async function cmdLogin() {
   // a sign-in this computer had before is ended at the hub once the new one is kept
   let unread = false;
   let old;
+  let saved = false;
   try {
     old = await hubLock(host, async () => {
       let was = null;
       try { was = hubRead(host); } catch { unread = true; }
       hubWrite(host, s);
+      saved = true;
       return was;
     });
   } catch (e) {
+    // saved, then the lock's release failed: the file holds the grant, so it stays live
+    if (saved) die(`signed in to ${host} and saved to ${hubFile(host)}, but ${hubScrub(e.message, secrets)}`);
     // a grant made but not saved is ended like one not kept
     await endMade(`couldn't save ${hubFile(host)}: ${hubScrub(e.message, secrets)}`, s.tokens['/'].access_token);
   }
   const oldLeft = old && !(await hubRevoke(origin, old.refresh_token));
   const left = scopes.filter((x) => !s.scopes.includes(x));
   out(`Signed in to ${host} as ${hubShow(s.person.name)}, labelled "${label}". This computer can ${hubCan(s.scopes)}.${left.length ? `\nNot included (not yours to allow): ${left.join(', ')}.` : ''}\nKept in ${hubFile(host)} (mode 600); devteam logout ${host} ends it.${oldLeft ? `\nThis computer's earlier sign-in, labelled "${hubShow(old.label)}", wasn't confirmed ended at the hub: revoke it on your People page.` : ''}${unread ? `\nThe file this replaced was one this devteam couldn't read (another version's, or damaged): the sign-in it named may still be live, so revoke it on your People page.` : ''}`);
+}
+// devteam logout [<host>]: the hub ends this computer's sign-in (RFC 7009), then its file is deleted.
+async function cmdLogout() {
+  const host = hubNamed('logout', positional[0]);
+  if (!host) return out('not signed in to any hub: nothing to end');
+  if (!(await hubSignOut(host))) return out(`not signed in to ${host}: nothing to end`);
+  out(`Signed out of ${host}: the hub ended this computer's sign-in, and ${hubFile(host)} is deleted.`);
 }
 // One top-level key of a settings.md's json devteam block set to value, as a text edit: the rest of
 // the block (gate order, every other key) stays byte for byte. Refused, writing nothing, when the
@@ -47013,7 +47038,7 @@ const OPERATOR_SUBCOMMANDED = new Set(['fleet', 'goal', 'knowledge', 'problem', 
 // of git processes). A command that writes never runs this way.
 const GIT_READ_ONLY = new Set(['status', 'ready', 'metrics']);
 const COMMANDS_SETUP = {
-  init: cmdInit, prompt: cmdPrompt, worker: () => makeSession('worker'), planner: () => makeSession('planner'), responder: cmdResponder, whoami: cmdWhoami, login: cmdLogin, hello: cmdHello, settings: cmdSettings,
+  init: cmdInit, prompt: cmdPrompt, worker: () => makeSession('worker'), planner: () => makeSession('planner'), responder: cmdResponder, whoami: cmdWhoami, login: cmdLogin, logout: cmdLogout, hello: cmdHello, settings: cmdSettings,
 };
 const COMMANDS_GRAPH = {
   feature: cmdFeature, ticket: cmdTicket, components: cmdComponents, link: cmdLink, links: cmdLinks, artifact: cmdArtifact, artifacts: cmdArtifacts, preview: cmdPreview, validate: cmdValidate, waves: cmdWaves, ready: cmdReady, status: cmdStatus, moves: cmdMoves, roadmap: cmdRoadmap,
