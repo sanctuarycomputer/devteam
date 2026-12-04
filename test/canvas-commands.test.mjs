@@ -381,7 +381,15 @@ test('C4: canvas land refuses a page over 8 MB and a change outside the canvas f
     assert.match(harness.text, /changes outside .*\.claude\/settings\.local\.json/, `C4i it names it\n${harness.text}`);
     assert.match(harness.text, /remove it, or ignore it in \.git\/info\/exclude, or on main and then bring main into chore-canvas-demo\)/, `C4i it says how\n${harness.text}`);
     assert.equal(Q.remoteTip(), qtip, 'C4i nothing pushed');
-    fs.rmSync(path.join(Q.wt, '.claude'), { recursive: true });
+    // committed on the branch, it is refused all the same (task-5 F3)
+    Q.g(['add', '.claude/settings.local.json'], Q.wt);
+    Q.g(['commit', '-qm', 'a harness file committed'], Q.wt);
+    const harnessCommitted = Q.run(['canvas', 'land', 'demo']);
+    assert.notEqual(harnessCommitted.status, 0, 'C4n land refuses a harness file committed on the branch');
+    assert.match(harnessCommitted.text, /changes outside .*\.claude\/settings\.local\.json/, `C4n it names it\n${harnessCommitted.text}`);
+    assert.equal(Q.remoteTip(), qtip, 'C4n nothing pushed');
+    Q.g(['reset', '-q', '--hard', 'HEAD~1'], Q.wt);
+    fs.rmSync(path.join(Q.wt, '.claude'), { recursive: true, force: true });
     // land builds the commit it pushes from main's tree and the folder alone, and refuses when a git
     // read fails (final-4b F1): a git stub on PATH fails land's status read (fail) or answers it with
     // nothing (lie)
@@ -421,6 +429,36 @@ test('C4: canvas land refuses a page over 8 MB and a change outside the canvas f
     assert.equal(fs.readFileSync(hard, 'utf8'), 'outside, hard\n', 'C4m the other link of a hardlinked page is unchanged');
     assert.equal(linkedHard.status, 0, `C4m land\n${linkedHard.text}`);
     assert.equal(fs.readFileSync(qpage, 'utf8'), staticPage(Q.doc()).html, 'C4m the page is written');
+    // main moves on after the branch left it: the commit land builds has main as its second parent,
+    // so the PR's diff is still the folder alone
+    write(path.join(Q.old, 'docs/devteam/project/later-on-main.md'), 'main moved on\n');
+    Q.g(['add', '-A'], Q.old);
+    Q.g(['commit', '-qm', 'main moves on'], Q.old);
+    Q.g(['push', '-q', 'origin', 'main'], Q.old);
+    const qd2 = Q.doc();
+    qd2.rev += 1;
+    qd2.pages[0].name = 'After main moved';
+    fs.writeFileSync(path.join(Q.dir, 'canvas.json'), `${JSON.stringify(qd2, null, 2)}\n`);
+    const afterMain = Q.run(['canvas', 'land', 'demo']);
+    assert.equal(afterMain.status, 0, `C4o land after main moved on\n${afterMain.text}`);
+    Q.g(['fetch', '-q', 'origin', 'main', BR], Q.old);
+    const moved = Q.g(['rev-parse', `origin/${BR}`], Q.old);
+    assert.equal(Q.g(['rev-parse', `${moved}^2`], Q.old), Q.g(['rev-parse', 'origin/main'], Q.old), 'C4o main is the second parent');
+    const movedDiff = Q.g(['diff', '--name-only', `origin/main...${moved}`], Q.old).split('\n').filter(Boolean);
+    assert.ok(movedDiff.length && movedDiff.every((f) => f.startsWith(`${ART}/demo/`)), `C4o the PR's diff is the folder alone\n${movedDiff.join('\n')}`);
+    // a push origin refuses: nothing marked landed
+    const hook = path.join(Q.base, 'origin.git', 'hooks', 'pre-receive');
+    write(hook, '#!/bin/sh\necho refused by the test >&2\nexit 1\n');
+    fs.chmodSync(hook, 0o755);
+    fs.rmSync(Q.landedMark, { force: true });
+    const qd3 = Q.doc();
+    qd3.rev += 1;
+    fs.writeFileSync(path.join(Q.dir, 'canvas.json'), `${JSON.stringify(qd3, null, 2)}\n`);
+    const refused = Q.run(['canvas', 'land', 'demo']);
+    assert.notEqual(refused.status, 0, 'C4p land fails when origin refuses the push');
+    assert.match(refused.text, /the push failed/, `C4p it says so\n${refused.text}`);
+    assert.ok(!fs.existsSync(Q.landedMark), 'C4p the mark is taken away again');
+    assert.equal(Q.remoteTip(), moved, 'C4p origin is as it was');
   } finally { Q.done(); }
 });
 
