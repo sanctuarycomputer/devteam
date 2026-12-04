@@ -139,7 +139,7 @@ test('C2: canvas edit refuses while the worktree is there or the branch is unmer
   } finally { P.done(); }
 });
 
-test('C3: canvas land makes the last commit, pushes and opens the PR through chore pr; edit refuses until merged; --reopen reopens a landed branch whose PR was closed', () => {
+test('C3: canvas land makes the last commit, pushes and opens the PR through chore pr; edit refuses until merged, and land on a merged branch; --reopen reopens a landed branch whose PR was closed', () => {
   const P = project('canvas-land');
   try {
     P.make();
@@ -161,6 +161,15 @@ test('C3: canvas land makes the last commit, pushes and opens the PR through cho
     assert.equal(JSON.parse(fs.readFileSync(P.landedMark, 'utf8')).head, P.head(), 'C3b marked landed at the head');
     const show = JSON.parse(P.run(['canvas', 'show', 'demo', '--json']).out);
     assert.equal(show.state, 'landed', 'C3b show says landed');
+    // the text form: the landing's commit, and never "at null" while chore pr hasn't made it (final-1 F3)
+    const shown = P.run(['canvas', 'show', 'demo']);
+    assert.match(shown.out, new RegExp(`^landed \\S+ at ${P.head()}: read-only until merged`, 'm'), `C3b show's text names the landing's commit\n${shown.text}`);
+    const mark = fs.readFileSync(P.landedMark, 'utf8');
+    fs.writeFileSync(P.landedMark, `${JSON.stringify({ at: JSON.parse(mark).at, head: null })}\n`);
+    const pending = P.run(['canvas', 'show', 'demo']);
+    assert.match(pending.out, /^landed \S+ \(its commit not made yet/m, `C3b with no commit yet it says so\n${pending.text}`);
+    assert.doesNotMatch(pending.out, /null/, `C3b and never prints null\n${pending.text}`);
+    fs.writeFileSync(P.landedMark, mark);
     // edit refuses until merged: with the worktree, then without it
     const e1 = P.run(['canvas', 'edit', 'demo']);
     assert.notEqual(e1.status, 0, 'C3c edit is refused after land');
@@ -188,7 +197,24 @@ test('C3: canvas land makes the last commit, pushes and opens the PR through cho
     const notYet = P.run(['canvas', 'edit', 'demo']);
     assert.notEqual(notYet.status, 0, 'C3e merged, the worktree still there: refused');
     assert.match(notYet.text, /is merged at .* once \.worktrees\/chore-canvas-demo is gone/, `C3e it says it is merged and waits for the worktree to go\n${notYet.text}`);
+    // merged and nothing changed since: land again would only propose merged work (final-1b F2)
+    const creates = (P.ghCalls().match(/^pr create/gm) ?? []).length;
+    const mergedTip = P.remoteTip();
+    const again = P.run(['canvas', 'land', 'demo']);
+    assert.notEqual(again.status, 0, 'C3f land on a merged branch with nothing changed is refused');
+    assert.match(again.text, /is on main already: nothing to land/, `C3f it says so\n${again.text}`);
+    assert.equal((P.ghCalls().match(/^pr create/gm) ?? []).length, creates, 'C3f no second PR');
+    assert.equal(P.remoteTip(), mergedTip, 'C3f nothing pushed');
     P.tidy();
+    // merged and tidied, its resting state: show reads main's tree, and check with no slug finds it (final-1 F3)
+    const onMain = JSON.parse(P.run(['canvas', 'show', 'demo', '--json']).out);
+    assert.equal(onMain.state, 'on main', 'C3g show says on main');
+    assert.equal(onMain.at, 'main', 'C3g read from main');
+    assert.equal(onMain.worktree, null, 'C3g no worktree');
+    assert.deepEqual(onMain.doc, JSON.parse(P.g(['show', `origin/main:${ART}/demo/canvas.json`], P.old)), 'C3g the document main holds');
+    const all = P.run(['canvas', 'check']);
+    assert.equal(all.status, 0, `C3g canvas check with no slug\n${all.text}`);
+    assert.match(all.out, /^1 canvas pass$/m, `C3g it checks this checkout's one canvas\n${all.text}`);
     // the owner's form, as the Library's Edit runs it: refused in an agent session, the owner's act outside one
     const asWorker = P.run(['canvas', 'edit', 'demo', '--owner'], P.old, { PATH: P.ENV.PATH, DEVTEAM_ROLE: 'worker' });
     assert.notEqual(asWorker.status, 0, 'C3e --owner is refused in an agent session');
@@ -203,7 +229,7 @@ test('C3: canvas land makes the last commit, pushes and opens the PR through cho
   } finally { P.done(); }
 });
 
-test('C4: canvas land refuses a page over 8 MB and a change outside the canvas folder, pushing nothing', () => {
+test('C4: canvas land refuses a page over 8 MB and a change outside the canvas folder (uncommitted, either side of a rename, or committed on the branch), pushing nothing', () => {
   const P = project('canvas-land-refuse');
   try {
     P.make();
@@ -221,6 +247,24 @@ test('C4: canvas land refuses a page over 8 MB and a change outside the canvas f
     assert.notEqual(stray.status, 0, 'C4b land refuses a change outside the folder');
     assert.match(stray.text, /changes outside .*stray\.txt/, `C4b it names it\n${stray.text}`);
     assert.equal(P.remoteTip(), tip, 'C4b nothing pushed');
+    fs.rmSync(path.join(P.wt, 'stray.txt'));
+    // a file outside moved into the folder: both sides of the rename are judged (final-1b F1a)
+    P.g(['mv', 'docs/devteam/project/settings.md', `${ART}/demo/settings-copy.md`], P.wt);
+    const moved = P.run(['canvas', 'land', 'demo']);
+    assert.notEqual(moved.status, 0, 'C4c land refuses a rename from outside into the folder');
+    assert.match(moved.text, /changes outside .*docs\/devteam\/project\/settings\.md/, `C4c it names the side outside\n${moved.text}`);
+    assert.equal(P.remoteTip(), tip, 'C4c nothing pushed');
+    P.g(['reset', '-q', '--hard'], P.wt);
+    // a change outside already committed on the branch: the branch's diff from main is judged too (final-1b F1b)
+    write(path.join(P.wt, 'README-outside.md'), 'committed, not the canvas\n');
+    P.g(['add', 'README-outside.md'], P.wt);
+    P.g(['commit', '-qm', 'outside'], P.wt);
+    const committed = P.run(['canvas', 'land', 'demo']);
+    assert.notEqual(committed.status, 0, 'C4d land refuses a committed change outside the folder');
+    assert.match(committed.text, /changes outside .*README-outside\.md/, `C4d it names it\n${committed.text}`);
+    assert.equal(P.remoteTip(), tip, 'C4d nothing pushed');
+    assert.ok(!fs.existsSync(P.landedMark), 'C4d not marked landed');
+    assert.ok(!/pr create/.test(P.ghCalls()), 'C4d no PR');
   } finally { P.done(); }
 });
 

@@ -16274,8 +16274,10 @@ function cmdArtifact() {
 // for each folder holding canvas.json, and gets { errors, warnings } back.
 async function cmdCanvas(ask = null) {
   // by the scripts folder's path, which the cutover tree's split rewrites (a relative specifier would
-  // resolve against the module cmdCanvas lands in there: plan-1 P1-1)
-  const C = await import(path.join(path.dirname(fileURLToPath(import.meta.url)), 'canvas.mjs'));
+  // resolve against the module cmdCanvas lands in there: plan-1 P1-1), as a file URL, so a checkout
+  // path holding # or % is not read as a fragment or an escape (final-1 F2)
+  const { pathToFileURL } = await import('node:url');
+  const C = await import(pathToFileURL(path.join(path.dirname(fileURLToPath(import.meta.url)), 'canvas.mjs')).href);
   const branchOf = (s) => `chore-canvas-${s}`;
   const wtOf = (s) => path.join(mainRoot, '.worktrees', branchOf(s));
   const folderIn = (root, s) => path.join(root, ARTIFACTS_REL, s);
@@ -16356,7 +16358,7 @@ async function cmdCanvas(ask = null) {
     const nodes = isObj(doc?.nodes) ? Object.keys(doc.nodes).length : 0;
     out(`canvas ${s}: ${state}${there ? ` in .worktrees/${branchOf(s)}` : ' (read-only; canvas edit opens it)'}, rev ${r.rev ?? '?'}, ${pages} page${pages === 1 ? '' : 's'}, ${nodes} node${nodes === 1 ? '' : 's'}`);
     if (b.tip) out(`${branchOf(s)} at ${b.tip}: ${r.merged ? 'merged' : 'not merged'}`);
-    if (landed) out(`landed ${landed.at} at ${landed.head}: read-only until merged (or canvas edit --reopen ${s} once its PR is closed)`);
+    if (landed) out(`landed ${landed.at}${landed.head ? ` at ${landed.head}` : ' (its commit not made yet: chore pr is running, or stopped)'}: read-only until merged (or canvas edit --reopen ${s} once its PR is closed)`);
     for (const e of errs) out(`problem: ${e}`);
     return;
   }
@@ -16446,13 +16448,24 @@ async function cmdCanvas(ask = null) {
   // pushes and opens the PR; marked landed first, so nothing is taken after the commit reviewed
   if (!fs.existsSync(wt)) die(`no .worktrees/${branchOf(s)}: canvas ${s} isn't open for editing, so there is nothing to land`);
   const dir = folderIn(wt, s);
+  // a branch already on main with nothing changed since would only propose merged work again (final-1b F2)
+  const wtHead = gitOrDie(['rev-parse', 'HEAD'], wt);
+  if (choreTipMerged(`canvas-${s}`, wtHead) && !workLines(git(['status', '--porcelain', '--untracked-files=all'], wt)).length) die(`canvas land: ${branchOf(s)} at ${wtHead} is on main already: nothing to land; canvas edit ${s} opens it afresh once .worktrees/${branchOf(s)} is gone`);
   const p = problems(dir, s);
   if (p.errors.length) die(`canvas land: ${p.errors.join('; ')}; nothing landed`);
   fs.writeFileSync(path.join(dir, 'index.html'), p.html);
   const a = artifactProblems(s, diskEntries(dir));
   if (a.errors.length) die(`canvas land: ${a.errors.join('; ')}; nothing landed`);
   const own = `${ARTIFACTS_REL}/${s}/`;
-  const stray = workLines(git(['status', '--porcelain', '--untracked-files=all'], wt)).map((l) => l.slice(3).replace(/^"|"$/g, '').split(' -> ').pop()).filter((f) => !f.startsWith(own));
+  // every path the landing would carry: uncommitted ones with renames split into their two sides
+  // (each side judged), and those the branch already committed since it left main (final-1b F1)
+  const fork = git(['merge-base', mainRef() ?? 'origin/main', 'HEAD'], wt);
+  if (!fork) die(`canvas land: can't find where ${branchOf(s)} left main (git merge-base); nothing landed`);
+  const unq = (f) => f.replace(/^"|"$/g, '');
+  const stray = [...new Set([
+    ...workLines(git(['status', '--porcelain', '--untracked-files=all', '--no-renames'], wt)).map((l) => unq(l.slice(3))),
+    ...(git(['diff', '--name-only', '--no-renames', fork, 'HEAD'], wt) ?? '').split('\n').filter(Boolean).map(unq).filter((f) => !isHarnessRuntime(f)),
+  ])].filter((f) => !f.startsWith(own));
   if (stray.length) die(`canvas land: .worktrees/${branchOf(s)} has changes outside ${own}: ${stray.slice(0, 5).join(', ')}${stray.length > 5 ? ', …' : ''}; a canvas lands its own folder alone. Nothing landed`);
   const title = flagStr('title') ?? `canvas ${s}`;
   fs.mkdirSync(path.dirname(landedFile(s)), { recursive: true });
