@@ -20,6 +20,9 @@ const INIT = `(() => {
   const si = window.setInterval;
   window.setInterval = (f, ms, ...a) => si(f, ms === 10000 ? 300 : ms, ...a);
   window.__posts = [];
+  // every navigation the page makes (a hash set, a traversal, each replaceState): Chrome's throttle counts them
+  window.__navn = 0;
+  navigation.addEventListener('navigate', () => { window.__navn++; });
   const rf = window.fetch;
   window.fetch = (u, o) => { if (String(o?.method || 'GET').toUpperCase() === 'POST') window.__posts.push(String(u && u.url ? u.url : u)); return rf(u, o); };
 })()`;
@@ -141,11 +144,18 @@ test('Self Improvement: sortable record tables, Orient as knowledge, lessons you
   // the head a peek link opened from the head at makes (kit-268): at's page and state with the link's p, by the page's
   // own parseHead and headFor
   const withPeek = (at, link) => `headFor((() => { const h = parseHead(${JSON.stringify(at)}, SHELL_ROUTES), l = parseHead(${JSON.stringify(link)}, SHELL_ROUTES); return { page: h.page, state: { ...h.state, p: l.state.p } }; })())`;
+  const NAV_BUDGET = 120;
   const closePeek = async () => { await p.ev("document.getElementById('drawer-close')?.click(); void 0"); await soon("document.getElementById('drawer').hidden", 'the peek closed'); };
-  await p.send('Page.navigate', { url: `http://127.0.0.1:${port}/#loop` });
-  // and loaded (kit-784): until the load event, Chrome makes a script's hash change with no user gesture (every
-  // p.ev here) replace the entry rather than add one, so a Back or a close after it would land off the page
-  await soonIn(p, 120000)('document.readyState === "complete" && !!DATA && !document.querySelector("main.waiting")', 'the first data drawn');
+  // a visit: about:blank first, so the page is a new document even when only its hash would differ, and loaded
+  // (kit-784): until the load event, Chrome makes a script's hash change with no user gesture (every p.ev here)
+  // replace the entry rather than add one, so a Back or a close after it would land off the page
+  const visit = async (hash) => {
+    await p.send('Page.navigate', { url: 'about:blank' });
+    await soon("location.href === 'about:blank'", 'about:blank');
+    await p.send('Page.navigate', { url: `http://127.0.0.1:${port}/${hash}` });
+    await soonIn(p, 120000)('document.readyState === "complete" && !!DATA && !document.querySelector("main.waiting")', `${hash} drawn`);
+  };
+  await visit('#loop');
 
   await t.test('Observe, Orient, Decide and Act are dbTables with sortable headers and no type column', async () => {
     for (const tab of ['observe', 'orient', 'decide', 'act']) {
@@ -244,6 +254,13 @@ test('Self Improvement: sortable record tables, Orient as knowledge, lessons you
       const n = await p.ev(`${rowsOf(tab)}.length`);
       for (let i = 0; i < n; i++) {
         for (const how of ['click', 'Enter']) {
+          // Chrome throttles a page's navigations: past 200 in 10 s it drops the rest until the window ends
+          // ("Throttling navigation to prevent the browser from hanging" on the console). Each click or Enter here
+          // costs 4 (the row's hash set, the router's stamp and its rewrite of the legacy head to p, the close's
+          // Back), so a walk done inside 10 s passes 200 near decide row 5: its Enter's hash set lands, the stamp and
+          // the rewrite are dropped, and the peek never opens. Past NAV_BUDGET the walk goes on from a fresh visit,
+          // as the peek tests' does (kit-88).
+          if (await p.ev('window.__navn') > NAV_BUDGET) await visit(head);
           await go(head);
           await soon(`${rowsOf(tab)}.length === ${n}`, `${tab}'s rows again`);
           const at = await p.ev('location.hash');
