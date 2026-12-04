@@ -1092,7 +1092,7 @@ const READ = (P, limit, extra = {}) => ({ DEVTEAM_TEST_BROWSER_IDLE_MS: '120000'
 const UNREADABLE = /can't read its log/;
 
 onC('RL0 the limit on failed reads is 10 s', () => {
-  const src = fs.readFileSync(new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8');
+  const src = fs.readFileSync(new URL('../../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8');
   assert.match(src, /const BROWSER_READ_FAIL_MS = 10000;/);
 });
 
