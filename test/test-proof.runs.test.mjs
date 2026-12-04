@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { fleetFixture, review, write } from './lib/kit.mjs';
 import { runNode } from './lib/cli.mjs';
 
@@ -300,4 +301,62 @@ test('old log runs and other commands\' runs cost no git; a newer failing run at
   // the committed proofs at earlier commits, each once, and the newer run: nothing that grows with the log
   const committed = new Set(v.proofs.map((x) => x.sha).filter((s) => s !== v.head));
   assert.ok(probes.length <= committed.size + 1, `${probes.length} probes for ${committed.size} earlier proof commits`);
+});
+
+// b4 N1: every ticket's full proof runs the same command (the test gate at the root), so other
+// tickets' runs made after this ticket's proof pass the cheap filter. Their commits are asked about
+// together, in a fixed number of git calls however many there are, not a call or two each; and the
+// answer is the one asking one by one would give.
+test('hundreds of newer runs of the same command by other tickets cost a fixed number of git calls', () => {
+  assert.equal(prove().status, 0);
+  const real = readJson(newest('.json'));
+  const at = head();
+  commit('a pass for the fleet run');
+  const live = path.join(F.old, `docs/devteam/run/log/${ID}.jsonl`);
+  const line = fs.readFileSync(live, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((l) => l.id === real.log);
+  assert.ok(line, 'the real run\'s line');
+  // 200 real commits of other code, in one fast-import, and 200 not in this clone
+  const n = 200;
+  let fi = '';
+  for (let i = 0; i < n; i++) {
+    const body = `export const a = ${1000 + i};\n`;
+    fi += `commit refs/test/fleet\nmark :${i + 1}\ncommitter t <t@t> ${1700000000 + i} +0000\ndata 1\nx\n${i ? `from :${i}` : `from ${at}`}\nM 100644 inline src/a.mjs\ndata ${Buffer.byteLength(body)}\n${body}\n`;
+  }
+  const imp = spawnSync('git', ['fast-import', '--quiet', `--export-marks=${path.join(F.old, '.git', 'fleet-marks')}`], { cwd: F.old, input: fi, encoding: 'utf8' });
+  assert.equal(imp.status, 0, imp.stderr);
+  const real200 = fs.readFileSync(path.join(F.old, '.git', 'fleet-marks'), 'utf8').trim().split('\n').map((l) => l.split(' ')[1]);
+  assert.equal(real200.length, n);
+  const gone = Array.from({ length: n }, (_, i) => crypto.createHash('sha1').update(`gone-${i}`).digest('hex'));
+  // written by another ticket, in its own log file, each newer than the pass and failing
+  const OTHER = 'kit-02-other';
+  const t0 = Date.now() + 1000;
+  const otherLine = (sha, a, proof) => JSON.stringify({ ...line, id: line.id.replace(/-\d{8}-\d{9}-.*$/, `-${a.slice(0, 10).replace(/-/g, '')}-${a.slice(11, 23).replace(/[:.]/g, '')}-${OTHER}`), at: a, by: OTHER, ...('created_by' in line ? { created_by: OTHER } : {}), sha, ok: false, proof_passed: false, proof: hash(proof) });
+  const lines = [...real200, ...gone].map((sha, i) => otherLine(sha, new Date(t0 + i).toISOString(), `fleet${i}`));
+  fs.writeFileSync(path.join(F.old, `docs/devteam/run/log/${OTHER}.jsonl`), `${lines.join('\n')}\n`);
+  const r = F.run(F.old, ['test-proof', 'verify', ID, '--json'], { ...WORKER, DEVTEAM_TEST_PROOF_TRACE: '1' });
+  const v = JSON.parse(r.out);
+  const p = byFile(v, path.join(proofs, path.basename(newest('.json'))));
+  assert.equal(p.citable, true, `failing runs at other code supersede nothing: ${p.superseded_by}`);
+  assert.equal(v.ok, true);
+  const probes = new Set(r.err.split('\n').filter((l) => l.startsWith('proof code probe ')).map((l) => l.slice(17)));
+  assert.ok([...real200, ...gone].every((s) => probes.has(s)), 'the other tickets\' runs pass the cheap filter: their commits are asked about');
+  const calls = r.err.split('\n').filter((l) => l.startsWith('proof code git '));
+  const one = calls.filter((l) => l === 'proof code git one').length;
+  const batched = calls.filter((l) => l !== 'proof code git one');
+  // one call per earlier committed proof's commit (judged one by one), and two for the log's runs
+  const committed = new Set(v.proofs.map((x) => x.sha).filter((s) => s !== v.head));
+  assert.ok(one <= committed.size, `${one} single probes for ${committed.size} earlier proof commits: the log's runs were asked about one by one`);
+  // (two calls, each for at least these runs' commits: earlier tests' runs may be recent enough too)
+  assert.equal(batched.length, 2, `the log's runs, in two calls: ${batched.slice(0, 5).join('; ')}`);
+  const [, catN] = batched[0].match(/^proof code git cat-file (\d+)$/) ?? [];
+  const [, diffN] = batched[1].match(/^proof code git diff-tree (\d+)$/) ?? [];
+  assert.ok(Number(catN) >= 2 * n && Number(diffN) >= n && Number(diffN) < Number(catN), batched.join('; '));
+  // the batch answers as one by one would: another ticket's failing run at another commit with this
+  // very code (an empty commit on the head) supersedes the pass
+  const same = spawnSync('git', ['commit-tree', `${v.head}^{tree}`, '-p', v.head, '-m', 'same code'], { cwd: F.old, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } }).stdout.trim();
+  assert.match(same, /^[0-9a-f]{40}$/);
+  fs.appendFileSync(path.join(F.old, `docs/devteam/run/log/${OTHER}.jsonl`), `${otherLine(same, new Date(t0 + 5000).toISOString(), 'fleet-same')}\n`);
+  const w = verifyJson();
+  assert.equal(byFile(w, path.join(proofs, path.basename(newest('.json')))).citable, false, 'another ticket\'s failing run at this code supersedes the pass');
+  assert.equal(w.ok, false);
 });

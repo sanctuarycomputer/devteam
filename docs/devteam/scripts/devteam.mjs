@@ -35701,17 +35701,42 @@ function proofProblem(id, file, read, { landedOnly = false } = {}) {
 // ticket's review records and proofs, 'changed', or 'missing' (not in this clone). Kept per process
 // for each head and commit, so a check-ticket judging many cites asks git once a commit.
 const codeSinceMemo = new Map();
+const codeSinceKey = (ctx, sha) => `${ctx.codeR.name}\0${ctx.codeHead}\0${ctx.codeExclude ?? ''}\0${sha}`;
+const codeSinceSpec = (ctx) => ['--', '.', ...(ctx.codeExclude ? [`:(exclude)${ctx.codeExclude}`] : [])];
+// tests only: each commit git is asked about, and each git call that asks
+const proofTrace = (l) => { if (process.env.DEVTEAM_TEST_PROOF_TRACE) process.stderr.write(`${l}\n`); };
 function codeSince(ctx, sha) {
   if (sha === ctx.codeHead) return 'same';
   if (!FULL_SHA.test(sha ?? '')) return 'missing';
-  const k = `${ctx.codeR.name}\0${ctx.codeHead}\0${ctx.codeExclude ?? ''}\0${sha}`;
+  const k = codeSinceKey(ctx, sha);
   if (!codeSinceMemo.has(k)) {
-    // tests only: each commit git is asked about
-    if (process.env.DEVTEAM_TEST_PROOF_TRACE) process.stderr.write(`proof code probe ${sha}\n`);
+    proofTrace(`proof code probe ${sha}`);
+    proofTrace('proof code git one');
     codeSinceMemo.set(k, ctx.codeR.git(['cat-file', '-e', `${sha}^{commit}`]) === null ? 'missing'
-      : ctx.codeR.git(['diff', '--quiet', sha, ctx.codeHead, '--', '.', ...(ctx.codeExclude ? [`:(exclude)${ctx.codeExclude}`] : [])]) !== null ? 'same' : 'changed');
+      : ctx.codeR.git(['diff', '--quiet', sha, ctx.codeHead, ...codeSinceSpec(ctx)]) !== null ? 'same' : 'changed');
   }
   return codeSinceMemo.get(k);
+}
+// codeSince for many commits at once, in two git calls whatever their number (the log's runs of
+// other tickets at their own commits can be hundreds): which are in this clone (cat-file
+// --batch-check, a line per commit in order), then which of those differ from the head under the
+// same pathspec (diff-tree --stdin prints a pair's first commit only when something differs). A
+// call that fails leaves its commits unknown, for codeSince to ask one by one.
+function codeSinceAll(ctx, shas) {
+  const ask = [...new Set(shas)].filter((s) => s !== ctx.codeHead && FULL_SHA.test(s ?? '') && !codeSinceMemo.has(codeSinceKey(ctx, s)));
+  if (!ask.length || !FULL_SHA.test(ctx.codeHead ?? '')) return;
+  for (const s of ask) proofTrace(`proof code probe ${s}`);
+  const run = (args, input) => { proofTrace(`proof code git ${args[0]} ${input.split('\n').length - 1}`); return spawnSync('git', args, { cwd: ctx.codeR.root, input, encoding: 'utf8', maxBuffer: 1 << 30, stdio: ['pipe', 'pipe', 'ignore'] }); };
+  const have = run(['cat-file', '--batch-check=%(objecttype)'], ask.map((s) => `${s}^{commit}\n`).join(''));
+  const types = have.status === 0 ? (have.stdout ?? '').split('\n') : [];
+  if (types.length < ask.length) return;
+  const here = ask.filter((s, i) => types[i] === 'commit');
+  for (const [i, s] of ask.entries()) if (types[i] !== 'commit') codeSinceMemo.set(codeSinceKey(ctx, s), 'missing');
+  if (!here.length) return;
+  const d = run(['diff-tree', '--stdin', '-r', '--name-only', ...codeSinceSpec(ctx)], here.map((s) => `${s} ${ctx.codeHead}\n`).join(''));
+  if (d.status !== 0) return;
+  const changed = new Set((d.stdout ?? '').split('\n'));
+  for (const s of here) codeSinceMemo.set(codeSinceKey(ctx, s), changed.has(s) ? 'changed' : 'same');
 }
 // One proof judged: its own consistency first, then whether the code head is the code it tested,
 // what it showed (passed: exit 0, TAP, no failure or cancellation, at least one pass; failed;
@@ -35745,12 +35770,15 @@ function judgeProof(ctx, file) {
   return code === 'same' ? { ...view, status: 'current', why: `tested ${p.sha.slice(0, 12)}; only review records changed since` } : { ...view, status: 'stale', why: `tested ${p.sha.slice(0, 12)}; the code changed since` };
 }
 // Every proof committed at the records head, judged. A current proof is superseded by a newer run
-// of the same command (proofRunKey) at the same code that disagrees with it: a pass by a newer
-// failure, a failure by a newer pass. A newer run that agrees supersedes nothing (a second
-// reviewer's pass, a worker's rerun). The runs are the committed proofs and every proof-bearing gate
-// line in the log for this repo and gate, committed or not, so a failing run whose files were thrown
-// away or deleted still counts (a dirty run tested no commit, and counts for nothing). Citable:
-// current, not superseded, passed and full. ok: one is citable and none is broken.
+// of the same command (proofRunKey: argv and folder) at the same code that did not agree with it: a
+// pass by a newer run that did not pass (failed or inconclusive), a failure by a newer pass. A newer
+// run that agrees supersedes nothing (a second reviewer's pass, a worker's rerun). The runs are the
+// committed proofs and every proof-bearing gate line in the log for this repo and command, committed
+// or not and whoever wrote it, so a failing run whose files were thrown away or deleted still counts
+// (a dirty run tested no commit, and counts for nothing). A committed proof is ordered by its ended,
+// a log-only run by its line's created_at (written after the run), so a run that ended just before a
+// pass can count as newer when only its line is left: that fails closed. Citable: current, not
+// superseded, passed and full. ok: one is citable and none is broken.
 function proofVerdict(ctx) {
   const files = (ctx.recR.git(['ls-tree', '--name-only', `${ctx.recHead}:${ctx.dir}`]) ?? '').split('\n').filter((f) => PROOF_FILE.test(f)).sort();
   const proofs = files.map((f) => judgeProof(ctx, f));
@@ -35760,9 +35788,13 @@ function proofVerdict(ctx) {
   const since = new Map();
   for (const r of runs) if (typeof r.at === 'string' && !(since.get(r.key) <= r.at)) since.set(r.key, r.at);
   const seen = new Set(proofs.map((p) => p.log).filter(Boolean));
-  for (const l of readLog().byType.get('gate') ?? []) {
-    if (!l.proof || !l.proof_cmd || seen.has(l.id) || l.dirty || (l.repo ?? 'home') !== ctx.codeR.name) continue;
-    if (!since.has(l.proof_cmd) || typeof l.created_at !== 'string' || !(l.created_at > since.get(l.proof_cmd)) || codeSince(ctx, l.sha) !== 'same') continue;
+  const recent = (readLog().byType.get('gate') ?? []).filter((l) => l.proof && l.proof_cmd && !seen.has(l.id) && !l.dirty && (l.repo ?? 'home') === ctx.codeR.name
+    && since.has(l.proof_cmd) && typeof l.created_at === 'string' && l.created_at > since.get(l.proof_cmd));
+  // every ticket's full proof runs the same command, so other tickets' recent runs pass the filter
+  // above: their commits are asked about together, not one git call each
+  codeSinceAll(ctx, recent.map((l) => l.sha));
+  for (const l of recent) {
+    if (codeSince(ctx, l.sha) !== 'same') continue;
     runs.push({ key: l.proof_cmd, at: l.created_at, passed: l.proof_passed === true, name: `run ${l.id} (in the log; its proof is not committed here)`, log: l.id });
   }
   for (const p of proofs) {
