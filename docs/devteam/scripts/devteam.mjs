@@ -16448,14 +16448,15 @@ async function cmdCanvas(ask = null) {
   // pushes and opens the PR; marked landed first, so nothing is taken after the commit reviewed
   if (!fs.existsSync(wt)) die(`no .worktrees/${branchOf(s)}: canvas ${s} isn't open for editing, so there is nothing to land`);
   const dir = folderIn(wt, s);
-  // a branch already on main with nothing changed since would only propose merged work again (final-1b F2)
-  const wtHead = gitOrDie(['rev-parse', 'HEAD'], wt);
-  if (choreTipMerged(`canvas-${s}`, wtHead) && !workLines(git(['status', '--porcelain', '--untracked-files=all'], wt)).length) die(`canvas land: ${branchOf(s)} at ${wtHead} is on main already: nothing to land; canvas edit ${s} opens it afresh once .worktrees/${branchOf(s)} is gone`);
   const p = problems(dir, s);
   if (p.errors.length) die(`canvas land: ${p.errors.join('; ')}; nothing landed`);
   fs.writeFileSync(path.join(dir, 'index.html'), p.html);
   const a = artifactProblems(s, diskEntries(dir));
   if (a.errors.length) die(`canvas land: ${a.errors.join('; ')}; nothing landed`);
+  // a head already on main with nothing changed, the page written again included, would only propose
+  // merged work again (final-1b F2; after the page, so a page gone stale still lands: task-5 F2)
+  const wtHead = gitOrDie(['rev-parse', 'HEAD'], wt);
+  if (choreTipMerged(`canvas-${s}`, wtHead) && !workLines(git(['status', '--porcelain', '--untracked-files=all'], wt)).length) die(`canvas land: ${branchOf(s)} at ${wtHead} is on main already: nothing to land, as nothing in .worktrees/${branchOf(s)} has changed since; edit the canvas there first`);
   const own = `${ARTIFACTS_REL}/${s}/`;
   // every path the landing would carry: uncommitted ones with renames split into their two sides
   // (each side judged), and those the branch already committed since it left main (final-1b F1)
@@ -16464,7 +16465,7 @@ async function cmdCanvas(ask = null) {
   const unq = (f) => f.replace(/^"|"$/g, '');
   const stray = [...new Set([
     ...workLines(git(['status', '--porcelain', '--untracked-files=all', '--no-renames'], wt)).map((l) => unq(l.slice(3))),
-    ...(git(['diff', '--name-only', '--no-renames', fork, 'HEAD'], wt) ?? '').split('\n').filter(Boolean).map(unq).filter((f) => !isHarnessRuntime(f)),
+    ...(git(['diff', '--name-only', '--no-renames', fork, 'HEAD'], wt) ?? '').split('\n').filter(Boolean).map(unq),
   ])].filter((f) => !f.startsWith(own));
   if (stray.length) die(`canvas land: .worktrees/${branchOf(s)} has changes outside ${own}: ${stray.slice(0, 5).join(', ')}${stray.length > 5 ? ', …' : ''}; a canvas lands its own folder alone. Nothing landed`);
   const title = flagStr('title') ?? `canvas ${s}`;

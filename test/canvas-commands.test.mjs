@@ -229,6 +229,30 @@ test('C3: canvas land makes the last commit, pushes and opens the PR through cho
     assert.equal(e3.status, 0, `C3e the owner's edit once merged\n${e3.text}`);
     assert.equal(opened(), acts, 'C3e the owner\'s edit logs no supervisor act');
     assert.equal(P.head(), P.mainTip(), 'C3e afresh from main');
+    // the usual re-edit: opened at main's tip, changed, landed; the merged refusal is for nothing changed only (task-5 F1)
+    const prs = (P.ghCalls().match(/^pr create/gm) ?? []).length;
+    const d2 = P.doc();
+    d2.rev += 1;
+    d2.pages[0].name = 'Edited again';
+    fs.writeFileSync(path.join(P.dir, 'canvas.json'), `${JSON.stringify(d2, null, 2)}\n`);
+    const reland = P.run(['canvas', 'land', 'demo', '--title', 'edited again']);
+    assert.equal(reland.status, 0, `C3h land after an edit on a branch opened at main's tip\n${reland.text}`);
+    assert.equal(P.remoteTip(), P.head(), 'C3h pushed');
+    assert.notEqual(P.head(), P.mainTip(), 'C3h a commit past main');
+    assert.equal((P.ghCalls().match(/^pr create/gm) ?? []).length, prs + 1, 'C3h its PR is opened');
+    // a page gone stale on main (as a renderer change leaves it) with canvas.json unchanged: land writes
+    // the page again, which is a change, so it lands (task-5 F2)
+    P.mergeIn('merge');
+    P.tidy();
+    write(path.join(P.old, ART, 'demo', 'index.html'), '<!doctype html><title>stale</title>\n');
+    P.g(['commit', '-qam', 'a stale page'], P.old);
+    P.g(['push', '-q', 'origin', 'main'], P.old);
+    const reopen = P.run(['canvas', 'edit', 'demo']);
+    assert.equal(reopen.status, 0, `C3i edit after the merge\n${reopen.text}`);
+    const stalePage = P.run(['canvas', 'land', 'demo', '--title', 'page again']);
+    assert.equal(stalePage.status, 0, `C3i land with only the page stale\n${stalePage.text}`);
+    assert.equal(P.g(['show', `HEAD:${ART}/demo/index.html`], P.wt), staticPage(P.doc()).html.replace(/\n$/, ''), 'C3i the page written again is landed');
+    assert.equal(P.remoteTip(), P.head(), 'C3i pushed');
   } finally { P.done(); }
 });
 
