@@ -225,6 +225,7 @@ A component whose props type it can't find lists no props (not a refusal).
 **Uses.** Each use is a line here, ``- `./<module>` (<ticket>): <why it must run first>``, added by the ticket that adds its import, within version 3. One module per line, each named once and imported once.
 
 - `./views/shell/pop` (kit-1100-dashboard-behaviour): the popstate gate, whose listener must be added before Next's app router's, which reloads the page on a Back onto an entry the page stamped; it adds that listener and nothing else: no fetch, poll, socket or other work.
+- `./views/terminal/early` (kit-1079-terminal-early-boot): the terminal's keeper of the hub's first messages, whose listener must be added before the frame's load event, on which the hub posts `hub-base` and `hub-visible`, since the terminal's own module can run after it; it keeps a framed page's `hub-base` and `hub-visible` events from its parent (at most 64, the oldest dropped) until `bootTerminal()`, in the terminal's effect, takes them once and runs each through its own listener and guards; it adds that listener and nothing else: no fetch, poll, socket or other work, on any page.
 
 ## The view stubs' exports
 

@@ -1,0 +1,35 @@
+/* kit-1075: the dashboard's CSS, in index.html's region order: the shell's module imports this first, so a view's
+   rules and the shell's meet in one flat cascade, as in index.html. Only @imports; a component's own CSS just before
+   the view file it moved from (apps-ui U9), but compound-box.css, whose rules close compound-box-css after css-attachments.
+   attachment-pill.css before drop-box.css: no rule of one meets the other's, and it is the order next.config.mjs's
+   cssChunking 'graph' emits (apps-css-order O5). A new region's file goes here, at its index.html place (apps-css-order O1). */
+@import "../../shared/layout/layout.css";
+@import "./shell.css";
+@import "../../shared/ui/stepper.css";
+@import "../settings/settings.css";
+@import "./common.css";
+@import "../autonomy/autonomy.css";
+@import "../../shared/ui/legend.css";
+@import "../../shared/ui/meter.css";
+@import "../board/board.css";
+@import "../loop/loop.css";
+@import "../words/words.css";
+@import "../loop/loop-tabs.css";
+@import "../goals/goals-old.css";
+@import "./chrome.css";
+@import "../peeks/peeks.css";
+@import "./misc.css";
+@import "../review/review.css";
+@import "../library/library.css";
+@import "../viewer/viewer.css";
+@import "../threads-panel/threads-panel.css";
+@import "../../shared/ui/attachment-pill.css";
+@import "../../shared/ui/drop-box.css";
+@import "../../shared/ui/file-chip.css";
+@import "../attachments/attachments.css";
+@import "../../shared/ui/compound-box.css";
+@import "../goals/goals.css";
+@import "../overview/overview.css";
+@import "./view-only.css";
+@import "../terminal/terminal.css";
+@import "../threads-panel/qt.css";

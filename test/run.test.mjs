@@ -277,7 +277,10 @@ test('parseArgs', () => {
 test('timeouts and rows', () => {
   assert.equal(R.timeoutOf('test/kit.test.mjs', 'chain', null), 600);
   assert.equal(R.timeoutOf('test/dashboard.instances.test.mjs', 'rest', null), 300);
-  assert.equal(Object.keys(R.LONG).filter((f) => f.startsWith('test/dashboard')).length, 0);
+  // kit-210: none of dashboard.test.mjs's split pieces needs a long watchdog (dashboard-data-at-once,
+  // a separate file on real builds, is LONG as it is load-sensitive)
+  assert.equal(Object.keys(R.LONG).filter((f) => f.startsWith('test/dashboard.')).length, 0);
+  assert.equal(R.timeoutOf('test/dashboard-data-at-once.test.mjs', 'rest', null, 162.8), 600);
   assert.equal(R.timeoutOf('test/search.test.mjs', 'rest', null), 300);
   assert.equal(R.timeoutOf('test/kit.test.mjs', 'chain', 7), 7);
   assert.equal(R.nearTimeout(251, 300), true);
