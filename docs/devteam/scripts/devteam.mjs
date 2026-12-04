@@ -16503,13 +16503,14 @@ function cmdArtifact() {
   }
   die('usage: artifact new <slug> --title t --summary s [--for json] [--kind mock|diagram|docs] | artifact check [<slug>…] | artifact manifest <slug> [--json] | artifact describe <slug> [--at <where>] [--json] | artifact versions <slug> [--json] | artifact publish <slug> --owner --tree <t> | artifact unpublish <slug> --owner | artifact handoff <slug> [--at <where>] [--json] | artifact notes <slug> [--at <where>] [--json] | artifact addressed <t-id> --note "<what changed>" [--sha <commit>] [--draft <worktree>] | artifact archivable <goal-id> [--at <time>] [--json] | artifact archive|restore <slug> [--reason "<why>"] [--owner]');
 }
-// canvas new|edit|land|show|check (kit-655; design-canvas "Where a canvas lives, who commits it"). A
+// canvas new|edit|show|check (kit-655; design-canvas "Where a canvas lives, who commits it"). A
 // canvas is an artifact folder holding canvas.json (canvas-doc@1), edited on its own chore branch,
 // chore-canvas-<slug>, in .worktrees/chore-canvas-<slug>, so the chore machinery (merge --chore
-// canvas-<slug>, the tick's tidy) works on it unchanged; land makes its own commit and PR. index.html is the document's static
-// page (canvas.mjs staticPage), written by new and land, and refused past the artifact check's 8 MB a
-// file (kit-654 final-2 F2-1: a nesting chain can make one). A landed canvas is marked in
-// run/canvas/<slug>.landed ({ at, head }) from land until edit --reopen; the session tickets read it.
+// canvas-<slug>, the tick's tidy) works on it unchanged; landing is kit-1240's (canvas land).
+// index.html is the document's static page (canvas.mjs staticPage), written by new, and refused
+// past the artifact check's 8 MB a file (kit-654 final-2 F2-1: a nesting chain can make one). A
+// landed canvas is marked in run/canvas/<slug>.landed ({ at, head }) by land (kit-1240) until edit
+// --reopen; edit and show read it, and so do the session tickets.
 // Merged: the branch's tip in main, or merged at its head (choreTipMerged: git cherry, or merge
 // --chore's act), so a merge commit and a squash merge both count. The canvas module is loaded here,
 // not at the top, so no other command pays for it. artifact check calls this with { check: dir, slug }
@@ -16547,14 +16548,14 @@ async function cmdCanvas(ask = null) {
     else {
       let have = null;
       try { have = fs.readFileSync(path.join(dir, 'index.html'), 'utf8'); } catch {}
-      if (have !== page.html) warnings.push(`${s}/index.html is not the page canvas.json makes; canvas land writes it again`);
+      if (have !== page.html) warnings.push(`${s}/index.html is not the page canvas.json makes`);
     }
     return { errors, warnings, doc, html: bytes > ARTIFACT_FILE_MAX ? null : page.html };
   };
   if (ask?.check) return problems(ask.check, ask.slug);
   const [sub, s] = positional;
-  const usage = 'usage: canvas new <slug> --title t --summary s [--for json] | canvas edit <slug> [--reopen] [--owner] | canvas land <slug> [--title t] | canvas show <slug> [--json] [--node <id>] | canvas check [<slug>…]';
-  if (!['new', 'edit', 'land', 'show', 'check'].includes(sub)) die(usage);
+  const usage = 'usage: canvas new <slug> --title t --summary s [--for json] | canvas edit <slug> [--reopen] [--owner] | canvas show <slug> [--json] [--node <id>] | canvas check [<slug>…]';
+  if (!['new', 'edit', 'show', 'check'].includes(sub)) die(usage);
   if (sub === 'check') {
     const here = path.join(repoRoot, ARTIFACTS_REL);
     let slugs = positional.slice(1);
@@ -16693,141 +16694,6 @@ async function cmdCanvas(ask = null) {
     if (push.status !== 0) die(`canvas ${s}: open in .worktrees/${branchOf(s)} at ${head}, but the push failed (${firstLine(push.err) || `exit ${push.status}`}); the next commit's push carries it`);
     return out(`${made}\ncanvas ${s}: open for editing, ${branchOf(s)} from main at ${head}`);
   }
-  // land: the page written again; the commit pushed is built here, from origin's main and the
-  // canvas's folder alone, and any git read that fails refuses (final-4b); marked landed first, so
-  // nothing is taken after the commit reviewed
-  if (!fs.existsSync(wt)) die(`no .worktrees/${branchOf(s)}: canvas ${s} isn't open for editing, so there is nothing to land`);
-  const dir = folderIn(wt, s);
-  const own = `${ARTIFACTS_REL}/${s}/`;
-  // every read takes git's real objects: a replace ref would show the history read other commits
-  // than the push sends (the boundary attack, d-20261204-112441374)
-  const rd = (args, what = args[0]) => {
-    const r = gitRun(['--no-replace-objects', ...args], wt);
-    if (r.status !== 0) die(`canvas land: git ${what} failed (${firstLine(r.err) || `exit ${r.status}`}); nothing landed`);
-    return r.out;
-  };
-  const listed = (o) => o.split('\0').filter(Boolean);
-  // nothing is read or written through a link out of the folder (final-2b F1)
-  if (!draftDirOk(wt, s)) die(`canvas land: ${ARTIFACTS_REL}/${s} in .worktrees/${branchOf(s)} is a link or not a folder; a canvas lands its own folder alone. Nothing landed`);
-  const pageStat = (() => { try { return fs.lstatSync(path.join(dir, 'index.html')); } catch { return null; } })();
-  if (pageStat && !pageStat.isFile()) die(`canvas land: ${ARTIFACTS_REL}/${s}/index.html is not a plain file (a link?); land writes the page there. Nothing landed`);
-  // the head judged is the branch land pushes: the worktree must be on it (final-3b F1)
-  const onRef = gitRun(['symbolic-ref', '-q', 'HEAD'], wt);
-  if (onRef.status !== 0 && onRef.status !== 1) die(`canvas land: git symbolic-ref failed (${firstLine(onRef.err) || `exit ${onRef.status}`}); nothing landed`);
-  const ref = onRef.status === 0 ? onRef.out.trim() : null;
-  if (ref !== `refs/heads/${branchOf(s)}`) die(`canvas land: .worktrees/${branchOf(s)} is on ${ref ? ref.replace(/^refs\/heads\//, '') : 'a detached HEAD'}, not ${branchOf(s)}: land pushes ${branchOf(s)}, so it judges it only from there; check it out in the worktree first. Nothing landed`);
-  // main as origin has it now: the branch is judged against it, and the commit built on it (final-2b F2)
-  fetchMain();
-  if (!mainRef()) die('canvas land: no main to build on (origin/main, or main, not found); nothing landed');
-  const mainTip = rd(['rev-parse', '--verify', `${mainRef()}^{commit}`], 'rev-parse main');
-  const p = problems(dir, s);
-  if (p.errors.length) die(`canvas land: ${p.errors.join('; ')}; nothing landed`);
-  // the page by a new file renamed over it: the folder's entry is replaced, never an inode another
-  // link shares (final-4b F2)
-  const pageTmp = path.join(dir, `.index.html.${process.pid}.tmp`);
-  let pageMade = false;
-  try {
-    fs.writeFileSync(pageTmp, p.html, { flag: 'wx' });
-    pageMade = true;
-    fs.renameSync(pageTmp, path.join(dir, 'index.html'));
-  } catch (e) {
-    if (pageMade) fs.rmSync(pageTmp, { force: true });
-    die(`canvas land: couldn't write ${ARTIFACTS_REL}/${s}/index.html (${e.code ?? e.message}${pageMade ? '' : `; is ${path.basename(pageTmp)} there?`}); nothing landed`);
-  }
-  const a = artifactProblems(s, diskEntries(dir));
-  if (a.errors.length) die(`canvas land: ${a.errors.join('; ')}; nothing landed`);
-  const head = rd(['rev-parse', '--verify', 'HEAD^{commit}'], 'rev-parse HEAD');
-  // a grafts file rewrites the history every read sees, --no-replace-objects or not, while the push
-  // sends the real parents
-  const grafts = path.resolve(wt, rd(['rev-parse', '--git-common-dir'], 'rev-parse'), 'info', 'grafts');
-  if (fs.existsSync(grafts)) die(`canvas land: ${grafts} rewrites the history land reads, so it can't judge what the push would send: remove it (or git replace --convert-graft-file, which land doesn't follow either). Nothing landed`);
-  // every path outside the folder is refused, uncommitted (each side of a rename), committed since
-  // the branch left main (final-1b F1, final-3b F2), or touched by any commit since main, even one
-  // taken out again, as the pushed history carries each (task-8 F1; a root commit's files too,
-  // whatever log.showRoot says: final-5b F1); the tree built below can't
-  // carry one anyway
-  const fork = rd(['merge-base', mainTip, head], 'merge-base');
-  const stray = [...new Set([
-    ...listed(rd(['status', '--porcelain', '-z', '--untracked-files=all', '--no-renames'], 'status')).map((l) => l.slice(3)),
-    ...listed(rd(['diff', '--name-only', '-z', '--no-renames', fork, head], 'diff')),
-    ...listed(rd(['log', '-z', '--root', '--format=', '--name-only', '--no-renames', '--cc', `${mainTip}..${head}`], 'log')),
-  ])].filter((f) => !f.startsWith(own));
-  if (stray.length) die(`canvas land: .worktrees/${branchOf(s)} has changes outside ${own}: ${stray.slice(0, 5).join(', ')}${stray.length > 5 ? ', …' : ''}; a canvas lands its own folder alone${stray.some(isHarnessRuntime) ? ' (a harness file git doesn\'t ignore would be committed: remove it, or ignore it in .git/info/exclude, or on main and then bring main into ' + branchOf(s) + ')' : ''}. Nothing landed`);
-  // the commit: main's tree with the folder replaced by the worktree's folder, each a plain file
-  rd(['add', '-A', '--', own], 'add');
-  const entries = listed(rd(['ls-files', '-s', '-z', '--', own], 'ls-files'));
-  const odd = entries.filter((e) => !/^100(644|755) [0-9a-f]+ 0\t/.test(e));
-  if (odd.length) die(`canvas land: ${own} holds what isn't a plain file (${odd.slice(0, 3).map((e) => e.split('\t')[1]).join(', ')}); nothing landed`);
-  // the index's folder is the folder judged on disk: git add -A leaves an assume-unchanged or
-  // skip-worktree entry as it is, and never takes an ignored file (final-5 F1)
-  const flagged = listed(rd(['ls-files', '-v', '-z', '--', own], 'ls-files')).filter((l) => l[0] !== 'H').map((l) => l.slice(2));
-  if (flagged.length) die(`canvas land: ${flagged.slice(0, 3).join(', ')}${flagged.length > 3 ? ', …' : ''} marked assume-unchanged or skip-worktree in .worktrees/${branchOf(s)}'s index, so the commit wouldn't hold what is on disk: git update-index --no-assume-unchanged --no-skip-worktree -- <file> first. Nothing landed`);
-  const inIndex = new Set(entries.map((e) => e.split('\t')[1]));
-  const onDisk = new Set(diskEntries(dir).map((e) => `${own}${e.path}`));
-  const apart = [...[...onDisk].filter((f) => !inIndex.has(f)), ...[...inIndex].filter((f) => !onDisk.has(f))];
-  // and each file's content as on disk: a clean filter (.gitattributes) makes git add store other bytes
-  const indexOid = new Map(entries.map((e) => [e.split('\t')[1], e.split(' ')[1]]));
-  const changedByAdd = apart.length ? [] : diskEntries(dir).filter((e) => rd(['hash-object', '--no-filters', '--', e.abs], 'hash-object') !== indexOid.get(`${own}${e.path}`)).map((e) => `${own}${e.path}`);
-  if (changedByAdd.length) die(`canvas land: git add stored other content than the folder holds on disk for ${changedByAdd.slice(0, 3).join(', ')}${changedByAdd.length > 3 ? ', …' : ''} (a filter in .gitattributes?), so the commit wouldn't hold what was judged. Nothing landed`);
-  if (apart.length) die(`canvas land: the index and the folder on disk differ in .worktrees/${branchOf(s)} (${apart.slice(0, 3).join(', ')}${apart.length > 3 ? ', …' : ''}: an ignored file?), so the commit wouldn't hold what was judged. Nothing landed`);
-  const onMain = listed(rd(['ls-tree', '-r', '-z', '--name-only', mainTip, '--', own], 'ls-tree'));
-  const idxDir = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-land-'));
-  const ti = (args, input) => {
-    const r = spawnSync('git', ['--no-replace-objects', ...args], { cwd: wt, input, encoding: 'utf8', env: { ...process.env, GIT_INDEX_FILE: path.join(idxDir, 'index') }, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
-    if (r.status !== 0) {
-      fs.rmSync(idxDir, { recursive: true, force: true });
-      die(`canvas land: git ${args[0]} failed (${firstLine(r.stderr || r.error?.message) || `exit ${r.status}`}); nothing landed`);
-    }
-    return (r.stdout ?? '').trim();
-  };
-  ti(['read-tree', mainTip]);
-  ti(['update-index', '-z', '--index-info'], [...onMain.map((f) => `0 ${'0'.repeat(mainTip.length)}\t${f}`), ...entries].map((e) => `${e}\0`).join(''));
-  const tree = ti(['write-tree']);
-  fs.rmSync(idxDir, { recursive: true, force: true });
-  // the tree is main's with the folder alone changed: a file or link main holds on the way to the
-  // folder would be replaced by it (final-5 F2)
-  const beyond = listed(rd(['diff-tree', '-r', '--no-renames', '--name-only', '-z', mainTip, tree], 'diff-tree')).filter((f) => !f.startsWith(own));
-  if (beyond.length) die(`canvas land: the commit built would change ${beyond.slice(0, 3).join(', ')}${beyond.length > 3 ? ', …' : ''}, outside ${own} (main holds a file or link on the way to the folder?). Nothing landed`);
-  // a head already on main with nothing changed, the page written again included, would only propose
-  // merged work again (final-1b F2; after the page, so a page gone stale still lands: task-5 F2)
-  if (tree === rd(['rev-parse', `${mainTip}^{tree}`], 'rev-parse')) die(`canvas land: ${branchOf(s)} at ${head} is on main already: nothing to land, as ${own} in .worktrees/${branchOf(s)} is as main has it; edit the canvas there first`);
-  const mainIn = gitRun(['merge-base', '--is-ancestor', mainTip, head], wt);
-  if (mainIn.status !== 0 && mainIn.status !== 1) die(`canvas land: git merge-base failed (${firstLine(mainIn.err) || `exit ${mainIn.status}`}); nothing landed`);
-  // the folder replaces main's whole: a change main made to it since the branch left is brought in
-  // first, never reverted unseen (task-8 F2)
-  if (mainIn.status === 1) {
-    const mainMoved = listed(rd(['diff', '--name-only', '-z', '--no-renames', fork, mainTip, '--', own], 'diff'));
-    if (mainMoved.length) die(`canvas land: main changed ${own} since ${branchOf(s)} left it (${mainMoved.slice(0, 3).join(', ')}${mainMoved.length > 3 ? ', …' : ''}): bring main in first (git -C .worktrees/${branchOf(s)} merge ${mainRef()}); nothing landed`);
-  }
-  const title = flagStr('title') ?? `canvas ${s}`;
-  // main as a second parent when the head lacks it, so the PR's diff is the folder alone
-  const commit = mainIn.status === 0 && tree === rd(['rev-parse', `${head}^{tree}`], 'rev-parse')
-    ? head
-    : rd(['commit-tree', tree, '-p', head, ...(mainIn.status === 0 ? [] : ['-p', mainTip]), '-m', `${branchOf(s)}: ${title}`], 'commit-tree');
-  // a drop that still holds (nothing new since it) (task-8 F4)
-  const dropped = choreTipMerged(`canvas-${s}`, commit) ? null : choreDropHolding(`canvas-${s}`, commit);
-  if (dropped) die(`canvas land: ${choreDropWords(`canvas-${s}`, commit, dropped, true)}; nothing landed`);
-  // origin's branch with commits this head lacks is open work a push would overwrite, unless merged
-  const there = choreBranch(`canvas-${s}`).origin;
-  if (there && there !== head && ancestorOf(there, head) !== true && !choreTipMerged(`canvas-${s}`, there)) die(`canvas land: ${branchOf(s)} on origin is at ${there} and has commits this head (${head}) lacks: bring them in first (git -C .worktrees/${branchOf(s)} pull --rebase origin ${branchOf(s)}); nothing landed`);
-  fs.mkdirSync(path.dirname(landedFile(s)), { recursive: true });
-  const was = landedMark(s);
-  fs.writeFileSync(landedFile(s), `${JSON.stringify({ at: nowIso(), head: null })}\n`);
-  const undo = (why) => {
-    if (was) fs.writeFileSync(landedFile(s), `${JSON.stringify(was)}\n`); else fs.rmSync(landedFile(s), { force: true });
-    die(`canvas land: ${why}; ${s} is open for editing as it was`);
-  };
-  if (commit !== head) {
-    const ff = gitRun(['merge', '--ff-only', '--quiet', commit], wt);
-    if (ff.status !== 0) undo(`couldn't move .worktrees/${branchOf(s)} to ${commit} (${firstLine(ff.err) || `exit ${ff.status}`})`);
-  }
-  // forced, but only over the origin tip read above: a push from elsewhere since then is refused
-  const push = gitRun(['push', '--quiet', `--force-with-lease=refs/heads/${branchOf(s)}:${there ?? ''}`, 'origin', `${commit}:refs/heads/${branchOf(s)}`], wt);
-  if (push.status !== 0) undo(`the push failed (${firstLine(push.err) || `exit ${push.status}`}); ${branchOf(s)} is at ${commit} here`);
-  const pr = openPr(wt, branchOf(s), `${branchOf(s)}: ${title}`, flagStr('body') ?? title);
-  fs.writeFileSync(landedFile(s), `${JSON.stringify({ at: nowIso(), head: commit })}\n`);
-  out(`pushed ${branchOf(s)}${pr ? `: ${pr}` : ''}`);
-  return out(`canvas ${s}: landed at ${commit}; read-only until merged (merge --chore canvas-${s}), then canvas edit ${s} opens it again`);
 }
 function cmdArtifacts() {
   gitReadCache = new Map();
@@ -48899,7 +48765,6 @@ const HELP_GRAPH = `The graph (planning.md)
   components check [--ref r] [--repo <link> [--path <checkout>]] [--count] [--json]   coverage: every tracked path at r (default main) owned by exactly one component line; exit 1 on any gap (--count: the Baseline's number); --repo checks another repo's tree under home's lines
   canvas new <slug> --title t --summary s [--for json]   supervisor: a canvas (canvas-doc@1) on its own branch chore-canvas-<slug>, in .worktrees/chore-canvas-<slug>: canvas.json, artifact.json, index.html, committed and pushed
   canvas edit <slug> [--owner] | canvas edit <slug> --reopen   open a landed canvas for editing again, its branch afresh from main (refused while its worktree is there or its branch is unmerged); --reopen: a landed branch whose PR was closed, as it stands
-  canvas land <slug> [--title t]   supervisor: write its page again, then commit main's tree plus its folder, push it and open the PR; read-only until merged
   canvas show <slug> [--json] [--node <id>]   where a canvas is (editing, landed, on main), its rev, the document or one node
   canvas check [<slug>…]          the document against canvas-doc@1 and its page within 8 MB (artifact check runs it on each canvas)`;
 const HELP_CHECKS = `Checks and merging (quality.md)
