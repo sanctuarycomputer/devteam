@@ -413,6 +413,10 @@ const OPAQUE = {
   'package-source-npm-ready': 'the package check\'s words', 'package-source-differs': 'the package check\'s words', 'package-pin-skipped': 'the package check\'s words',
 };
 const MEASURED_KINDS = ['slow-gate', 'slow-test', 'reply-slow', 'probe-costly'];
+// a finding whose subject carries what it measures, so its detail reads the same whatever moves in it:
+// escaped-defects' subject is the all-time total, and its detail's window count and retro date move with
+// time alone (escaped-defects-window.test.mjs)
+const SUBJECT_FACTS = ['escaped-defects'];
 test('owner ack from the Inbox: every finding template, clock moved alone and measurement moved alone (the reviewers\' probe)', () => {
   const { ackFacts } = loadRuling(null);
   const calls = scanTemplates(SRC);
@@ -431,6 +435,7 @@ test('owner ack from the Inbox: every finding template, clock moved alone and me
     }
     for (const m of v.measures) {
       probes++;
+      if (SUBJECT_FACTS.includes(c.kind)) { if (ackFacts(v.base, c.kind) !== ackFacts(m, c.kind)) wrong.push(`${c.kind}: its subject carries the facts, yet "${v.base}" vs "${m}" read otherwise`); continue; }
       if (ackFacts(v.base, c.kind) === ackFacts(m, c.kind)) wrong.push(`${c.kind}: one measurement moved, "${v.base}" vs "${m}" read the same`);
     }
   }
