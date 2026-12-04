@@ -18,3 +18,22 @@ export function familyText(url, parts) {
   if (fs.existsSync(lib)) texts.push(fs.readFileSync(lib, 'utf8'));
   return texts.join('\n');
 }
+
+// Moves every "at" in every docs/devteam/run/log/*.jsonl under `old` back by `ms`, as if that long had passed, so a
+// test of a time threshold need not wait on the clock. Everything else on a line is left as it was.
+export function elapse(old, ms) {
+  const dir = path.join(old, 'docs/devteam/run/log');
+  let n = 0;
+  for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.jsonl'))) {
+    const p = path.join(dir, f);
+    const out = fs.readFileSync(p, 'utf8').split('\n').map((l) => {
+      if (!l.trim()) return l;
+      const o = JSON.parse(l);
+      n++;
+      return l.replace(`"at":"${o.at}"`, `"at":"${new Date(Date.parse(o.at) - ms).toISOString()}"`);
+    }).join('\n');
+    fs.writeFileSync(p, out);
+  }
+  assert.ok(n > 0, 'elapse moved no line');
+  return n;
+}
