@@ -300,6 +300,14 @@ test('B2: an /mcp token is refused on the hub\'s reads and the turn post; a / to
     assert.equal(r.status, 403, 'the / token at /mcp');
     assert.equal(authOf(r), 'Bearer error="insufficient_scope", scope="mcp"');
     assert.equal(dash.seen.length + hub.seen.filter((x) => !x.url.startsWith('/instances.json')).length, 0, 'nothing went on');
+    // /mcp's scope half: an /mcp token narrowed past mcp (to owner:act alone) is refused there too
+    const s2 = await signIn(gw, 'p-owner', { scope: 'hub:read threads:write mcp owner:act bridge' });
+    const narrowed = await refresh(gw, s2.refresh, gw.mcp, 'owner:act');
+    assert.equal(narrowed.scope, 'owner:act', 'the /mcp token holds owner:act alone');
+    clear();
+    const nr = await send(gw, 'POST', '/mcp', 'box', narrowed.access);
+    assert.equal(nr.status, 403, `an /mcp token without mcp at /mcp (${nr.status} ${nr.body.slice(0, 80)})`);
+    assert.equal(authOf(nr), 'Bearer error="insufficient_scope", scope="mcp"');
   } finally { await gw.close(); }
 });
 
