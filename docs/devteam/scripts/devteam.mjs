@@ -6333,18 +6333,24 @@ function writeHold(g, hold, by, extra = {}) {
 // the file's last, so its own lines would be dated ahead too, and a move dated ahead holds nothing (review
 // 26 F1). The way out is the clock, or the other writer's file, which that line doesn't end
 function fleetFutureTail(by, cmd) {
-  const file = logFileFor(by, 'goal');
-  const texts = [readText(path.join(liveLogDir(), file)), durableText(file)];
-  let last = null;
-  for (const t of texts) {
-    const rows = (t ?? '').split('\n').filter(Boolean);
-    let o = null;
-    try { o = rows.length ? JSON.parse(rows.at(-1)) : null; } catch { o = null; }
-    if (o && typeof o.at === 'string' && (!last || o.at > last.o.at)) last = { o, n: rows.length };
-  }
-  if (!last || !(Date.parse(last.o.at) - Date.now() > UPKEEP_MOVE_SKEW_MS)) return;
-  const other = by === 'owner' ? `the supervisor runs fleet ${cmd} (it writes to its own file)` : `the owner runs fleet ${cmd} --owner (it writes to the owner's own file)`;
-  die(`${file}:${last.n}${last.o.id ? ` (${last.o.id})` : ''} is dated ${last.o.at}, ahead of this machine's clock (a wrong clock or a hand edit): a line written after it would be dated after it, so fleet ${cmd} would date its own lines ahead${/--move/.test(cmd) ? ', and a move dated ahead holds nothing' : ''}. Nothing was written. Check this machine's clock (date -u); a line written ahead by hand comes out of the live log by hand; or ${other}`);
+  // the last line of a writer's file a fleet command writes to, if it is dated ahead of the clock
+  const aheadTail = (w) => {
+    const file = logFileFor(w, 'goal');
+    let last = null;
+    for (const t of [readText(path.join(liveLogDir(), file)), durableText(file)]) {
+      const rows = (t ?? '').split('\n').filter(Boolean);
+      let o = null;
+      try { o = rows.length ? JSON.parse(rows.at(-1)) : null; } catch { o = null; }
+      if (o && typeof o.at === 'string' && (!last || o.at > last.o.at)) last = { o, n: rows.length };
+    }
+    return last && Date.parse(last.o.at) - Date.now() > UPKEEP_MOVE_SKEW_MS ? { file, ...last } : null;
+  };
+  const mine = aheadTail(by);
+  if (!mine) return;
+  const otherBy = by === 'owner' ? 'supervisor' : 'owner';
+  // the other writer's file, if no line dated ahead ends it too, takes the same command
+  const other = aheadTail(otherBy) ? '' : `; or ${by === 'owner' ? `the supervisor runs fleet ${cmd} (it writes to its own file)` : `the owner runs fleet ${cmd} --owner (it writes to the owner's own file)`}`;
+  die(`${mine.file}:${mine.n}${mine.o.id ? ` (${mine.o.id})` : ''} is dated ${mine.o.at}, ahead of this machine's clock (a wrong clock or a hand edit): a line written after it would be dated after it, so fleet ${cmd} would date its own lines ahead${/--move/.test(cmd) ? ', and a move dated ahead holds nothing' : ''}. Nothing was written. Check this machine's clock (date -u); a line written ahead by hand comes out of the live log by hand, then run fleet ${cmd}${by === 'owner' ? ' --owner' : ''} again${other}`);
 }
 const holdWords = (m) => ({ run: 'running', drain: 'draining', park: 'parked', 'let-go': 'let go' }[m] ?? m);
 // The mode label a goal shows: drain splits into draining (work still running) and drained.
