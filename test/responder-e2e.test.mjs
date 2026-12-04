@@ -114,7 +114,10 @@ test('the responder end to end (kit-110)', { skip: NO_TMUX, timeout: 280000 }, a
       assert.ok(h, `the stub's handoff is open after the responder's turn; stub log:\n${stubLog()}`);
       // its report writes wait-since as it wakes: the wake's own time, whenever the test sees the exit
       const left = Date.parse(h.created_at) + 60000 - Date.now();
-      const done = await Promise.race([exited, new Promise((resolve) => setTimeout(() => resolve(false), Math.max(left, 0) + 5000))]);
+      // its timer is cleared once the race settles, or it would hold the file open after the last case (kit-1208)
+      let timer;
+      const done = await Promise.race([exited, new Promise((resolve) => { timer = setTimeout(() => resolve(false), Math.max(left, 0) + 5000); })]);
+      clearTimeout(timer);
       const at = done ? Number(fs.readFileSync(sinceFile, 'utf8')) : null;
       assert.ok(at && at - Date.parse(h.created_at) <= 60000, `wait returned within 60 s of the handoff (${at ? at - Date.parse(h.created_at) : 'no'} ms): ${out}`);
       assert.match(out, new RegExp(`something needs you:\\n\\s+message ${h.id}`), 'it woke on the handoff');
