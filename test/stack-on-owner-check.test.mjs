@@ -1,0 +1,223 @@
+// Building on work that waits only on the owner's check (the owner, 2026-12-03, in the operator's
+// terminal: "yes you can should start building off of work that hasnt passed my check yet"). A ticket
+// whose one unmerged dependency is finished (its worker at awaiting-word, its final review APPROVE at
+// its head) and waits for nothing but an open owner question starts on that dependency's head:
+// ready shows it as stacked, status marks it, it can't merge before its base, and a base that moves,
+// is sent back, is declined or lands flags it. Run with TMUX unset unless tmux is here.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { hasTmux, write, review } from './lib/kit.mjs';
+import { fleet } from './lib/stack-fleet.mjs';
+import { readyInHome, recordsFixture } from './lib/multirepo-home-fixture.mjs';
+
+test('a dependent stacks only on a finished dependency that waits on nothing but an open owner question', () => {
+  const S = fleet('stack-ready');
+  const { F } = S;
+  try {
+    const head = S.branch('b-01-base', 'origin/main', { 'web/a/x.js': 'x\n' });
+    S.phase('b-01-base', null, 'starting'); S.phase('b-01-base', 'starting', 'build'); S.phase('b-01-base', 'build', 'awaiting-word');
+    S.approve('b-01-base');
+    assert.equal(S.row('s-02-stacked'), null, 'finished, but nothing of the owner holds it: it waits on the supervisor\'s merge, so no stack');
+    const q = S.ask('b-01-base');
+    const r = S.row('s-02-stacked');
+    assert.ok(r, 'ready lists it once the base waits on the owner');
+    assert.equal(r.mode, 'stacked');
+    assert.equal(r.stacked_on, 'b-01-base');
+    assert.equal(r.base, head, 'on the base\'s approved head');
+    assert.deepEqual(r.owner_check, [q]);
+    assert.equal(r.overlaps_active, undefined, 'its base\'s overlap never holds it: it starts on the base\'s files');
+    assert.match(F.sup(['ready']), new RegExp(`stacked +s-02-stacked .*on ticket/b-01-base at ${head.slice(0, 8)}, which waits only on the owner: ${q}`));
+    assert.equal(S.row('x-04-two'), null, 'two unmerged dependencies: never stacked (one base per worktree)');
+    assert.equal(S.row('d-05-deep'), null, 'behind the stacked ticket: depth 1, never a stack on a stack');
+    S.branch('g-06-mid', 'origin/main', { 'web/g/z.js': 'z\n' });
+    S.approve('g-06-mid');
+    S.phase('g-06-mid', null, 'starting'); S.phase('g-06-mid', 'starting', 'build'); S.phase('g-06-mid', 'build', 'awaiting-word');
+    F.sup(['ask', '--kind', 'owner-action', '--ticket', 'g-06-mid', '--stake', '2', '--urgency', '2', '--question', 'Open the settings screen on your tablet: do the new toggles show?']);
+    assert.equal(S.row('h-07-top'), null, 'a finished base waiting on the owner, itself on an unmerged ticket: past STACK_DEPTH 1');
+    // idle capacity offers it, and its next move is a start
+    const all = JSON.parse(F.sup(['metrics', '--json'])).findings;
+    if (!all.some((f) => f.kind === 'memory-full')) assert.match(all.find((f) => f.kind === 'idle-capacity' && /ready$/.test(f.subject))?.suggestion ?? '', /s-02-stacked/);
+    // a held base: an open question qualifies, anything else does not
+    const hold = (...causes) => F.sup(['ticket', 'hold', 'b-01-base', '--reason', 'the owner checks it', '--for', ...causes, '--whole', 'the check is of the whole ticket']);
+    hold(q);
+    assert.equal(S.row('s-02-stacked')?.mode, 'stacked', 'held only for the owner\'s open question');
+    hold(q, 'c-03-other');
+    assert.equal(S.row('s-02-stacked'), null, 'held for a ticket too: not only the owner\'s');
+    F.sup(['ticket', 'release', 'b-01-base']);
+    assert.equal(S.row('s-02-stacked')?.mode, 'stacked');
+    // a CHANGES at the head, or a review behind it: not finished
+    S.finalReview('b-01-base', 'CHANGES', 2);
+    assert.equal(S.row('s-02-stacked'), null, 'a CHANGES final review never qualifies');
+    S.finalReview('b-01-base', 'APPROVE', 3);
+    assert.equal(S.row('s-02-stacked')?.mode, 'stacked');
+    S.commit('b-01-base', 'web/a/x.js', 'changed after its review\n');
+    assert.equal(S.row('s-02-stacked'), null, 'a head past its approving review is not finished');
+    const h4 = S.finalReview('b-01-base', 'APPROVE', 4);
+    assert.equal(S.row('s-02-stacked')?.base, h4);
+    // the merge gate's own review rules (checkTicket): what check-ticket refuses never stacks
+    const checks = () => F.run(F.old, ['check-ticket', 'b-01-base'], S.SUP).status === 0;
+    assert.ok(checks());
+    F.sup(['ticket', 'set', 'b-01-base', '--json', JSON.stringify({ risk: 'high' })]);
+    assert.ok(!checks());
+    assert.equal(S.row('s-02-stacked'), null, 'a high-risk base with one named approver: check-ticket wants two');
+    const w = S.wts['b-01-base'];
+    write(path.join(w, 'docs/devteam/project/tickets/b-01-base/reviews/final-4b.md'), review('reviewer-c', h4));
+    F.g(['add', '-A'], w); F.g(['commit', '-qm', 'review 4b'], w); F.g(['push', '-q', 'origin', 'ticket/b-01-base'], w);
+    assert.ok(checks());
+    assert.equal(S.row('s-02-stacked')?.mode, 'stacked', 'two named approvers: it stacks');
+    F.sup(['ticket', 'set', 'b-01-base', '--json', JSON.stringify({ risk: 'normal' })]);
+    const h5 = F.g(['rev-parse', 'HEAD'], w);
+    write(path.join(w, 'docs/devteam/project/tickets/b-01-base/reviews/final-5.md'), `| Id | Severity | Rule | Where | Finding | Disposition |\n|---|---|---|---|---|---|\n\nVerdict: APPROVE ${h5}\n`);
+    F.g(['add', '-A'], w); F.g(['commit', '-qm', 'review 5, unnamed'], w); F.g(['push', '-q', 'origin', 'ticket/b-01-base'], w);
+    assert.ok(!checks());
+    assert.equal(S.row('s-02-stacked'), null, 'the latest review unnamed: it counts for nothing');
+    const h6 = F.g(['rev-parse', 'HEAD'], w);
+    write(path.join(w, 'docs/devteam/project/tickets/b-01-base/reviews/final-6.md'), `- Reviewer: reviewer-b\n\n| Id | Severity | Rule | Where | Finding | Disposition |\n|---|---|---|---|---|---|\n| F1 | Important | r | w | a real gap | |\n\nVerdict: APPROVE ${h6}\n`);
+    F.g(['add', '-A'], w); F.g(['commit', '-qm', 'review 6, open finding'], w); F.g(['push', '-q', 'origin', 'ticket/b-01-base'], w);
+    assert.ok(!checks());
+    assert.equal(S.row('s-02-stacked'), null, 'an Important finding with no disposition');
+    write(path.join(w, 'docs/devteam/project/tickets/b-01-base/reviews/final-6.md'), fs.readFileSync(path.join(w, 'docs/devteam/project/tickets/b-01-base/reviews/final-6.md'), 'utf8').replace('a real gap | |', 'a real gap | fixed |'));
+    F.g(['add', '-A'], w); F.g(['commit', '-qm', 'dispose F1'], w); F.g(['push', '-q', 'origin', 'ticket/b-01-base'], w);
+    S.finalReview('b-01-base', 'APPROVE', 7);
+    assert.ok(checks());
+    assert.equal(S.row('s-02-stacked')?.mode, 'stacked');
+    // back to building: not finished
+    S.phase('b-01-base', 'awaiting-word', 'build');
+    assert.equal(S.row('s-02-stacked'), null, 'a base sent back to build never qualifies');
+    S.phase('b-01-base', 'build', 'awaiting-word');
+    // the owner answers: no open question, so nothing new stacks (it waits on the supervisor's merge)
+    S.pass(q);
+    assert.equal(S.row('s-02-stacked'), null, 'answered: no longer waiting on the owner');
+    // a non-pass since it last asked for the word holds a new stack back, even with a new question open
+    const q2 = S.ask('b-01-base');
+    assert.equal(S.row('s-02-stacked')?.mode, 'stacked');
+    S.words(q2, 'The audio still drops when I lock the phone, please fix it');
+    S.ask('b-01-base');
+    assert.equal(S.row('s-02-stacked'), null, 'the owner\'s words since it asked: never stacked on');
+  } finally { F.done(); }
+});
+
+test('a stacked ticket shows in status, can\'t merge before its base, and is flagged when its base moves, is declined, is sent back or lands', () => {
+  const S = fleet('stack-flags');
+  const { F } = S;
+  try {
+    const base = S.branch('b-01-base', 'origin/main', { 'web/a/x.js': 'x\n' });
+    S.phase('b-01-base', null, 'starting'); S.phase('b-01-base', 'starting', 'build'); S.phase('b-01-base', 'build', 'awaiting-word');
+    S.approve('b-01-base');
+    const q = S.ask('b-01-base');
+    assert.equal(S.row('s-02-stacked')?.base, base);
+    // the stacked worker, started on the base's head, finishes its own work
+    S.madeStacked('s-02-stacked', 'b-01-base', base);
+    S.branch('s-02-stacked', base, { 'web/s/y.js': 'y\n' });
+    S.phase('s-02-stacked', null, 'starting'); S.phase('s-02-stacked', 'starting', 'build');
+    S.approve('s-02-stacked');
+    const st = S.statusRow('s-02-stacked');
+    assert.deepEqual(st.stacked_on, { ticket: 'b-01-base', base, flags: [] });
+    assert.equal(st.stage, 'in-review');
+    assert.match(F.sup(['status']).split('\n').find((l) => / s-02-stacked /.test(l)), /\[stacked on b-01-base\]/);
+    assert.equal(S.statusRow('b-01-base').stacked_on, undefined, 'the key only on a stacked row');
+    assert.deepEqual(S.findings('s-02-stacked'), []);
+    // it can't merge before its base: refused, nothing lands
+    const m = F.run(F.old, ['merge', 's-02-stacked', '--no-gates'], S.SUP);
+    assert.notEqual(m.status, 0);
+    assert.match(`${m.out}\n${m.err}`, /depends on b-01-base, which is not merged/);
+    // the base moves (a review record only: still finished), so the stacked one must take it in
+    const moved = S.finalReview('b-01-base', 'APPROVE', 2);
+    assert.deepEqual(S.findings('s-02-stacked'), ['stacked-base-moved']);
+    assert.deepEqual(S.statusRow('s-02-stacked').stacked_on.flags, ['stacked-base-moved']);
+    F.g(['merge', '-q', '--no-edit', moved], S.wts['s-02-stacked']);
+    S.finalReview('s-02-stacked', 'APPROVE', 2);
+    assert.deepEqual(S.findings('s-02-stacked'), [], 'holding the new head clears it');
+    // sent back to build with no word from the owner: no longer finished, so flagged; back to the
+    // owner unchanged, it is finished again and the flag clears
+    S.phase('b-01-base', 'awaiting-word', 'build');
+    assert.deepEqual(S.findings('s-02-stacked'), ['stacked-base-rejected']);
+    S.phase('b-01-base', 'build', 'awaiting-word');
+    assert.deepEqual(S.findings('s-02-stacked'), []);
+    // the owner's words that aren't their pass: flagged at once, whatever they say, and merge refuses
+    S.words(q, 'The audio still drops when I lock the phone, please fix it');
+    assert.deepEqual(S.findings('s-02-stacked'), ['stacked-base-rejected']);
+    const said = (r) => `${r.out}\n${r.err}`;
+    assert.match(said(F.run(F.old, ['merge', 's-02-stacked', '--dry-run', '--no-gates'], S.SUP)), /stacked on b-01-base: stacked-base-rejected/);
+    // the base asks for the word again with nothing changed: the owner's no still stands
+    S.phase('b-01-base', 'awaiting-word', 'build'); S.phase('b-01-base', 'build', 'awaiting-word');
+    assert.deepEqual(S.findings('s-02-stacked'), ['stacked-base-rejected'], 'the same head asking again spends no no');
+    // the base is sent back to build: still rejected; reworked, re-asked and finished again, the old
+    // no is spent, and only the move is left to take in
+    S.phase('b-01-base', 'awaiting-word', 'build');
+    assert.deepEqual(S.findings('s-02-stacked'), ['stacked-base-rejected']);
+    S.commit('b-01-base', 'web/a/x.js', 'fixed\n');
+    const fixed = S.finalReview('b-01-base', 'APPROVE', 3);
+    S.phase('b-01-base', 'build', 'awaiting-word');
+    const q2 = S.ask('b-01-base');
+    assert.deepEqual(S.findings('s-02-stacked'), ['stacked-base-moved']);
+    assert.match(said(F.run(F.old, ['merge', 's-02-stacked', '--dry-run', '--no-gates'], S.SUP)), /stacked on b-01-base: stacked-base-moved/);
+    F.g(['merge', '-q', '--no-edit', fixed], S.wts['s-02-stacked']);
+    S.finalReview('s-02-stacked', 'APPROVE', 3);
+    assert.deepEqual(S.findings('s-02-stacked'), []);
+    // the owner's pass: the base merges, and the stacked one must hold that merge before it can
+    S.pass(q2);
+    assert.deepEqual(S.findings('s-02-stacked'), [], 'the pass flags nothing');
+    F.sup(['merge', 'b-01-base', '--no-gates']);
+    assert.deepEqual(S.findings('s-02-stacked'), ['stacked-base-landed']);
+    const again = F.run(F.old, ['merge', 's-02-stacked', '--dry-run', '--no-gates'], S.SUP);
+    assert.notEqual(again.status, 0);
+    assert.match(`${again.out}\n${again.err}`, /stacked on b-01-base, which has merged, and [0-9a-f]{12} doesn't hold that merge/);
+    // finished and waiting on the owner, but not holding its own base's merge: nothing stacks on it
+    S.phase('s-02-stacked', 'starting', 'awaiting-word');
+    F.sup(['ask', '--kind', 'owner-action', '--ticket', 's-02-stacked', '--stake', '2', '--urgency', '2', '--choices', JSON.stringify([{ label: 'Done' }, { label: 'Still broken' }]), '--recommendation', 'Done', '--question', 'Open the queue page on your phone: does the new list show?']);
+    assert.equal(S.row('d-05-deep'), null, 'a once-stacked base that hasn\'t taken its base\'s merge in is not finished');
+    F.g(['fetch', '-q', 'origin'], S.wts['s-02-stacked']);
+    F.g(['merge', '-q', '--no-edit', 'origin/main'], S.wts['s-02-stacked']);
+    S.finalReview('s-02-stacked', 'APPROVE', 4);
+    assert.deepEqual(S.findings('s-02-stacked'), []);
+    assert.equal(S.row('d-05-deep')?.mode, 'stacked', 'holding it, it is a base like any other');
+    assert.equal(S.statusRow('s-02-stacked').stacked_on.flags.length, 0);
+    F.sup(['merge', 's-02-stacked', '--no-gates']);
+    assert.ok(S.statusRow('s-02-stacked').merge_sha, 'it lands after its base');
+  } finally { F.done(); }
+});
+
+test('worker <id> starts a stacked ticket from its base\'s head, not main, and says so', { skip: !hasTmux && 'no tmux' }, () => {
+  const S = fleet('stack-start');
+  const { F } = S;
+  try {
+    const base = S.branch('b-01-base', 'origin/main', { 'web/a/x.js': 'x\n' });
+    S.phase('b-01-base', null, 'starting'); S.phase('b-01-base', 'starting', 'build'); S.phase('b-01-base', 'build', 'awaiting-word');
+    S.approve('b-01-base');
+    const q = S.ask('b-01-base');
+    const said = F.sup(['worker', 's-02-stacked']);
+    assert.match(said, /made worker s-02-stacked/);
+    const wt = path.join(F.old, '.worktrees', 's-02-stacked');
+    assert.equal(F.g(['rev-parse', 'HEAD'], wt), base, 'its worktree starts at the base\'s head');
+    const act = JSON.parse(F.sup(['log', '--type', 'act', '--json'])).filter((a) => a.class === 'worker-slots' && /^made worker s-02-stacked /.test(a.what)).pop();
+    assert.equal(act.stacked_on, 'b-01-base');
+    assert.equal(act.stack_base, base);
+    assert.match(act.what, new RegExp(`stacked on ticket/b-01-base at ${base.slice(0, 8)} \\(waits only on the owner: ${q}\\)`));
+    assert.match(fs.readFileSync(path.join(F.old, 'docs/devteam/run/prompts/s-02-stacked.txt'), 'utf8'), /Stacked: this ticket's branch starts from ticket\/b-01-base/);
+    assert.equal(S.statusRow('s-02-stacked').stacked_on.ticket, 'b-01-base');
+    // an unstacked ticket still starts from main
+    F.sup(['worker', 'c-03-other']);
+    assert.equal(F.g(['rev-parse', 'HEAD'], path.join(F.old, '.worktrees', 'c-03-other')), F.g(['rev-parse', 'origin/main'], F.old));
+  } finally { F.done(); }
+});
+
+// A base whose records are in home is refused (its records and its code are two heads): check-ticket
+// passes it, and still nothing stacks on it.
+test('a base whose records are in home is never stacked on', () => {
+  const F = recordsFixture('stack-records-home');
+  const SUP = { DEVTEAM_ROLE: 'supervisor' };
+  try {
+    const id = 'console-01-base';
+    readyInHome(F, id);
+    F.ticket('console-02-top', { depends_on: [id], touches: ['src/other/**'] });
+    const w = path.join(F.old, '.worktrees', id);
+    for (const to of ['build', 'awaiting-word']) F.okIn(w, ['phase', to], { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: id });
+    F.okIn(F.old, ['ask', '--kind', 'owner-action', '--ticket', id, '--stake', '2', '--urgency', '2', '--choices', JSON.stringify([{ label: 'Done' }, { label: 'Still broken' }]), '--recommendation', 'Done', '--question', 'Open the console on your laptop: does the new panel load?'], SUP);
+    assert.equal(F.runIn(F.old, ['check-ticket', id], SUP).status, 0, 'check-ticket passes it');
+    const r = JSON.parse(F.okIn(F.old, ['ready', '--json'], SUP)).ready.find((x) => x.id === 'console-02-top');
+    assert.equal(r, undefined, 'records in home: not a stack base');
+  } finally { F.done(); }
+});
