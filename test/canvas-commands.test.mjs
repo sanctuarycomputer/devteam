@@ -185,6 +185,11 @@ test('C3: a canvas marked landed (run/canvas/<slug>.landed, written here by hand
     assert.notEqual(notYet.status, 0, 'C3e merged, the worktree still there: refused');
     assert.match(notYet.text, /is merged at .* once \.worktrees\/chore-canvas-demo is gone/, `C3e it says it is merged and waits for the worktree to go\n${notYet.text}`);
     P.tidy();
+    // --reopen of a merged branch: refused, so its old tip is never opened over main (final-7b F3)
+    const r3 = P.run(['canvas', 'edit', 'demo', '--reopen']);
+    assert.notEqual(r3.status, 0, 'C3f --reopen of a merged branch is refused');
+    assert.match(r3.text, /is merged at .*: canvas edit demo \(without --reopen\) opens it again from main/, `C3f it says it is merged and edit opens it from main\n${r3.text}`);
+    assert.ok(!fs.existsSync(P.wt), 'C3f and makes no worktree');
     // merged and tidied, its resting state: show reads main's tree, and check with no slug finds it (final-1 F3)
     const onMainRun = P.run(['canvas', 'show', 'demo', '--json']);
     assert.equal(onMainRun.status, 0, `C3g show reads a canvas that is only on main\n${onMainRun.text}`);
@@ -208,6 +213,9 @@ test('C3: a canvas marked landed (run/canvas/<slug>.landed, written here by hand
     assert.equal(e3.status, 0, `C3e the owner's edit once merged\n${e3.text}`);
     assert.equal(opened(), acts, 'C3e the owner\'s edit logs no supervisor act');
     assert.equal(P.head(), P.mainTip(), 'C3e afresh from main');
+    // the mark written before the merge is stale now: plain edit clears it (final-7b F2)
+    assert.ok(!fs.existsSync(P.landedMark), 'C3e plain edit clears the stale landed mark');
+    assert.equal(JSON.parse(P.run(['canvas', 'show', 'demo', '--json']).out).state, 'editing', 'C3e show says editing');
   } finally { P.done(); }
 });
 
@@ -277,6 +285,43 @@ test('C6: canvas new starts again over a branch left at main, refuses an unmerge
     assert.match(linked.text, /is under a link/, `C6f it says why\n${linked.text}`);
     assert.equal(R.remoteTip(), null, 'C6f nothing pushed');
   } finally { R.done(); }
+});
+
+test('C7: canvas new and canvas edit start from origin\'s main read by sha: a forged origin/main under a blank remote.origin.fetch never reaches origin (final-7 F1)', () => {
+  const P = project('canvas-forged');
+  try {
+    const realMain = () => P.g(['ls-remote', 'origin', 'refs/heads/main'], P.old).split('\t')[0];
+    const secret = 'docs/devteam/project/secret-forged.txt';
+    // a local commit origin never had, set as origin/main by hand, with the refspec blanked so a fetch leaves it
+    const forge = () => {
+      const was = P.g(['rev-parse', 'HEAD'], P.old);
+      fs.writeFileSync(path.join(P.old, secret), 'never pushed\n');
+      P.g(['add', secret], P.old);
+      P.g(['commit', '-qm', 'forged'], P.old);
+      const forged = P.g(['rev-parse', 'HEAD'], P.old);
+      P.g(['reset', '-q', '--hard', was], P.old);
+      P.g(['config', '--unset-all', 'remote.origin.fetch'], P.old);
+      P.g(['update-ref', 'refs/remotes/origin/main', forged], P.old);
+      return forged;
+    };
+    const pushed = () => { const tip = P.remoteTip(); return tip ? P.g(['ls-tree', '-r', '--name-only', tip], P.old).split('\n') : []; };
+    const forged1 = forge();
+    const n = P.run(['canvas', 'new', 'demo', '--title', 'Demo canvas', '--summary', 'A canvas to test with']);
+    assert.ok(!pushed().includes(secret), `C7a canvas new pushes nothing of the forged main\n${n.text}`);
+    assert.equal(n.status, 0, `C7a canvas new starts on origin's real main\n${n.text}`);
+    assert.equal(P.g(['rev-parse', `${P.remoteTip()}^`], P.old), realMain(), 'C7a its commit sits on origin\'s main');
+    assert.notEqual(P.g(['rev-parse', 'refs/remotes/origin/main'], P.old), forged1, 'C7a origin/main is set back to origin\'s');
+    // merged and tidied, then the same forgery before canvas edit
+    P.g(['config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*'], P.old);
+    P.mergeIn('merge');
+    P.tidy();
+    forge();
+    const e = P.run(['canvas', 'edit', 'demo']);
+    assert.ok(!pushed().includes(secret), `C7b canvas edit pushes nothing of the forged main\n${e.text}`);
+    assert.equal(e.status, 0, `C7b canvas edit opens it from origin's real main\n${e.text}`);
+    assert.equal(P.remoteTip(), realMain(), 'C7b the branch pushed is origin\'s main');
+    assert.equal(P.head(), realMain(), 'C7b the worktree is at origin\'s main');
+  } finally { P.done(); }
 });
 
 test('C5: canvas show --json gives the document, its rev and where it is; canvas check, and artifact check through it, refuse a broken document and a page over 8 MB', () => {

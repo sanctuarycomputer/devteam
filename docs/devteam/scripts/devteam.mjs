@@ -16631,7 +16631,9 @@ async function cmdCanvas(ask = null) {
     if (b.diverged) die(`${branchOf(s)} differs here (${b.local}) and on origin (${b.origin}): bring them together first; canvas new changed nothing`);
     if (b.tip && !choreTipMerged(`canvas-${s}`, b.tip)) die(`${branchOf(s)} is there already at ${b.tip}, not merged: it is another canvas's work (canvas edit ${s} --reopen opens it, once its PR is closed)`);
     const doc = { canvas: 1, rev: 0, tokens: {}, pages: [{ id: `${crypto.randomBytes(4).readUInt32BE(0).toString(36).padStart(6, '0').slice(-6)}-1`, name: 'Page 1', children: [] }], nodes: {} };
-    const made = choreWorktree(`canvas-${s}`);
+    // from origin's main read by sha (final-7 F1): origin/main is any session's to set, and a fetch
+    // under a blanked remote.origin.fetch leaves it, so the pushed branch could carry a commit origin never had
+    const made = choreWorktree(`canvas-${s}`, { start: fetchLinkMain(repo('home'), 'refusing to start a canvas on a stale main', { start: branchOf(s) }).main });
     const dir = folderIn(made, s);
     // nothing written through a link on the way to the folder (final-4b F3): the nearest thing there
     // is its own real path
@@ -16688,9 +16690,11 @@ async function cmdCanvas(ask = null) {
     const b = choreBranch(`canvas-${s}`);
     if (b.diverged) die(`${branchOf(s)} differs here (${b.local}) and on origin (${b.origin}): bring them together first; canvas edit changed nothing`);
     if (b.tip && !choreTipMerged(`canvas-${s}`, b.tip)) die(`${branchOf(s)} at ${b.tip} is not merged: its PR is open or was closed; canvas edit --reopen ${s} reopens it as it stands once its PR is closed`);
+    // origin's main by sha, as canvas new reads it (final-7 F1), before main's canvas is looked for
+    const at = fetchLinkMain(repo('home'), 'refusing to open a canvas on a stale main', { start: branchOf(s) });
     if (!mainHasCanvas()) die(`no canvas ${s} on main: canvas new ${s} makes one`);
     // afresh from main (-B), pushed over the merged tip
-    const made = choreWorktree(`canvas-${s}`);
+    const made = choreWorktree(`canvas-${s}`, { start: at.main });
     const head = gitOrDie(['rev-parse', 'HEAD'], made);
     const push = gitRun(['push', '--quiet', `--force-with-lease=${branchOf(s)}:${b.origin ?? ''}`, 'origin', `${branchOf(s)}:${branchOf(s)}`], made);
     try { fs.rmSync(landedFile(s), { force: true }); } catch {}
