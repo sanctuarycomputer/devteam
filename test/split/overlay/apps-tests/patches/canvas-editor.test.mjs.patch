@@ -1,8 +1,8 @@
 diff --git a/test/canvas-editor.test.mjs b/test/canvas-editor.test.mjs
-index 570f820395353f896b2af67ba0d4f74fab6fe7d2..41c4da1bbeef5800344f7829bc7a5f730878d1d5 100644
+index 3a5fe3ff3b4408c67220f16451d16692744ff18b..eae4212b1cfc09de0157eae009de52d7e1404ff8 100644
 --- a/test/canvas-editor.test.mjs
 +++ b/test/canvas-editor.test.mjs
-@@ -9,6 +9,7 @@
+@@ -10,6 +10,7 @@
  import { test } from 'node:test';
  import assert from 'node:assert/strict';
  import fs from 'node:fs';
@@ -10,7 +10,7 @@ index 570f820395353f896b2af67ba0d4f74fab6fe7d2..41c4da1bbeef5800344f7829bc7a5f73
  import path from 'node:path';
  import { fileURLToPath } from 'node:url';
  import { canDrive } from './lib/chrome.mjs';
-@@ -16,7 +17,8 @@ import { fixture, IMG_FILE, IMG, EVERY, canvasHarness } from './lib/kit-1207-can
+@@ -17,7 +18,8 @@ import { fixture, IMG_FILE, IMG, EVERY, canvasHarness } from './lib/kit-1207-can
  import { cliRead } from './lib/cli-source.mjs';
  
  const here = path.dirname(fileURLToPath(import.meta.url));
@@ -20,7 +20,7 @@ index 570f820395353f896b2af67ba0d4f74fab6fe7d2..41c4da1bbeef5800344f7829bc7a5f73
  const MINIMAL = fixture('doc-minimal.json');
  
  // The page, read once (on the first request for it): a missing file is a 404, as an unknown path is.
-@@ -31,6 +33,27 @@ function serve(req, res) {
+@@ -32,6 +34,27 @@ function serve(req, res) {
        return;
      }
    }

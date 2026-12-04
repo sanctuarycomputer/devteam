@@ -1,8 +1,8 @@
 diff --git a/test/canvas-editor.draw.test.mjs b/test/canvas-editor.draw.test.mjs
-index e4408e2a7996550d4dd5504bbb6076b44d799b3e..adcfa5ba392a43a008eab38bab790c910744a805 100644
+index 56c98203a6310efbeda49bf81bccb99a57ff6627..2cfe9ed62d62db0833dc78545293c60a596513e7 100644
 --- a/test/canvas-editor.draw.test.mjs
 +++ b/test/canvas-editor.draw.test.mjs
-@@ -8,6 +8,7 @@
+@@ -9,6 +9,7 @@
  import { test } from 'node:test';
  import assert from 'node:assert/strict';
  import fs from 'node:fs';
@@ -10,7 +10,7 @@ index e4408e2a7996550d4dd5504bbb6076b44d799b3e..adcfa5ba392a43a008eab38bab790c91
  import path from 'node:path';
  import { fileURLToPath } from 'node:url';
  import { resolve } from './lib/canvas-fake.mjs';
-@@ -17,7 +18,8 @@ import { IMG_FILE, IMG, EVERY, canvasHarness, EVERY_IMAGES, docAnswer, q, css, c
+@@ -18,7 +19,8 @@ import { IMG_FILE, EVERY, canvasHarness, EVERY_IMAGES, docAnswer, q, css, count,
  import { cliRead } from './lib/cli-source.mjs';
  
  const here = path.dirname(fileURLToPath(import.meta.url));
@@ -20,7 +20,7 @@ index e4408e2a7996550d4dd5504bbb6076b44d799b3e..adcfa5ba392a43a008eab38bab790c91
  
  // The page, read once (on the first request for it): a missing file is a 404, as an unknown path is.
  let pageHtml = null;
-@@ -31,6 +33,27 @@ function serve(req, res) {
+@@ -32,6 +34,27 @@ function serve(req, res) {
        return;
      }
    }

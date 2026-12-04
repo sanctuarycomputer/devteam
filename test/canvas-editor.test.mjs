@@ -3,8 +3,9 @@
 // document, its images and, through its `serve` option, the page itself at /view/canvas/<slug>.
 // Every test watches the page's requests on a second DevTools connection of its own (the recorder):
 // a same-origin request goes on, any other is failed, and a test may answer one itself.
-// This file: loading, the repo chip and the loading states. The drawing, pages and layers tests are in
-// canvas-editor.draw.test.mjs, zoom and pan, width rules, C2, touch and the refit in canvas-editor.view.test.mjs
+// This file: loading, the repo chip and the loading states. The drawing tests are in canvas-editor.draw.test.mjs,
+// the 50000 element cap, pages and layers in canvas-editor.pages.test.mjs, zoom and pan, width rules, C2, touch
+// and the refit in canvas-editor.view.test.mjs
 // (kit-1207), the code they share in test/lib/kit-1207-canvas-editor.mjs; each keeps its own serve and PAGE_FILE.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
