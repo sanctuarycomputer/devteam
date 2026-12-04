@@ -219,6 +219,42 @@ test("L9: the init rule keeps SETTINGS_DEFAULTS that reads another module's cons
   assert.deepEqual(asLet.refused.map((r) => `${r.site}: ${r.why}`), [`${LIB}/settings.mjs SETTINGS_DEFAULTS: SETTINGS_DEFAULTS is read as literal data, as \`export const\` (kit-978), and this declaration is no const of one name`]);
 });
 
+// ---- L10, L11: the tool's own speed-ups keep its answers (kit-1203) ----
+test('L10: functions() remembers each text for the process, and a caller that sorts or edits what it got changes no later answer', async () => {
+  const { functions } = await import(pathToFileURL(RULES).href);
+  const unit = 'const a = (x) => x + 1;\nfunction b(y) { return y; }\nconst o = { m(z) { return z; }, async n() {} };\n';
+  const first = functions(unit);
+  const want = JSON.parse(JSON.stringify(first));
+  first.sort((x, y) => y.start - x.start); first[0].start = -1; first.push({ start: 0, end: 0, body: 0 });
+  assert.deepEqual(functions(unit), want, 'a second call is unchanged by what the caller did to the first');
+  assert.ok(functions.memo instanceof Map && functions.memo.has(unit), 'functions() remembers the text it was asked about');
+  const again = functions(unit);
+  assert.notEqual(again, functions(unit), 'each answer is a fresh array');
+  assert.notEqual(again[0], functions.memo.get(unit)[0], 'each answer holds fresh objects');
+});
+
+test("L11: a rule reading through the view gets what git show gives: null for a missing path, the listing for a folder", () => {
+  const sd = path.join(tmp, 'l11-split');
+  fs.mkdirSync(path.join(sd, 'overlay', 'read-probe'), { recursive: true });
+  fs.copyFileSync(path.join(root, 'test', 'split', 'manifest-gateway.json'), path.join(sd, 'manifest-gateway.json'));
+  fs.cpSync(path.join(root, 'test', 'split', 'lib'), path.join(sd, 'lib'), { recursive: true });
+  fs.writeFileSync(path.join(sd, 'overlay', 'read-probe', 'rules.mjs'), `export const rules = [{ name: 'read-probe', apply(t) {
+  const got = { missing: t.read('no/such/file'), folder: t.read('cloud') };
+  t.write('kit-1203-show.json', JSON.stringify(got, (k, v) => (v === undefined ? '<undefined>' : v)));
+  return { changed: [{ file: 'kit-1203-show.json' }], refused: [] };
+} }];
+export const checks = [];
+`);
+  // the commit by its sha, as the tool asks git for it: git show's listing names the revision it was given
+  const at = run('git', ['-C', root, 'rev-parse', 'HEAD']).stdout.trim();
+  const out = path.join(tmp, 'l11-tree');
+  const r = run(process.execPath, [tool, '--repo', root, '--split-dir', sd, '--at', at, '--out', out, '--json'], { cwd: tmp });
+  assert.equal(r.status, 0, r.stderr.slice(-2000));
+  const got = JSON.parse(fs.readFileSync(path.join(out, 'kit-1203-show.json'), 'utf8'));
+  assert.equal(got.missing, null, 'a missing path reads as null');
+  assert.equal(got.folder, run('git', ['-C', root, 'show', `${at}:cloud`]).stdout, "a folder reads as git show's listing");
+});
+
 // ---- T: the kit's tree at its base ----
 const sha = run('git', ['-C', root, 'rev-parse', 'HEAD']).stdout.trim();
 // whoami, help and validate as the source's devteam.mjs prints them, then the tree written at the
