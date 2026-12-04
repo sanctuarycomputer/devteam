@@ -41876,6 +41876,345 @@ function cmdWhoami() {
   const s = loadSettings();
   out([`DEVTEAM_TICKET=${id ?? ''}`, `DEVTEAM_FEATURE=${process.env.DEVTEAM_FEATURE ?? ''}`, `DEVTEAM_ROLE=${process.env.DEVTEAM_ROLE ?? (id ? 'worker' : logWriter().startsWith('plan-') ? 'planner' : 'supervisor')}`, `DEVTEAM_RUN=${runDir}`, `DEVTEAM_SUPERVISOR=${supervisorTarget() ?? ''}`, `# writer=${logWriter()} home=${mainRoot} repo=${repoRoot} main_checkout=${mainRoot} project=${projectDir} tmux_session=${tmuxSession()}`].join('\n'));
 }
+/* hubSignIn start */
+// A computer's sign-in to a box's hub (hub-grant@1): devteam login, logout and whoami --hub, and
+// what the MCP goal's devteam mcp reuses. The sign-in is kept in ~/.devteam/hubs/<host>.json, mode
+// 600, in a folder of mode 700 (hub-grant@1 §17: a program running as this user can read it, as it
+// can the browser's cookies). No token, code or verifier is printed, logged, put in an error or
+// passed on a command line: every word from the hub goes through hubScrub, and the only program
+// started is the browser opener, with the authorize link (its challenge, never the verifier).
+const HUB_DEFAULT_SCOPES = ['hub:read', 'threads:write', 'mcp'];
+const HUB_SCOPE_ORDER = ['hub:read', 'threads:write', 'mcp', 'bridge', 'owner:act'];
+const HUB_SCOPE_WORDS = { 'hub:read': 'read your hub', 'threads:write': 'post to your threads as you, marked with this computer', mcp: "reach your hub's MCP server", bridge: "hold the bridge's connection", 'owner:act': 'have its turns count as your own words' };
+const HUB_LABEL_RULE = 'a label is 1 to 40 bytes of UTF-8, with no control, format or separator character, no [ ] ; or %, and no space at either end';
+const HUB_WAIT_MS = 5 * 60 * 1000;
+const HUB_FETCH_MS = 15000;
+const HUB_EARLY_MS = 60 * 1000;
+const hubB64u = (b) => Buffer.from(b).toString('base64url');
+// The hub's host as typed: a host name, a port allowed; an https:// before it, one / after it and
+// https's own :443 are dropped.
+function hubHost(arg) {
+  if (typeof arg !== 'string') return null;
+  const s = arg.trim().replace(/^https:\/\//i, '').replace(/\/$/, '').toLowerCase().replace(/:443$/, '');
+  const m = /^((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*)(?::([1-9][0-9]{0,4}))?$/.exec(s);
+  return m && s.length <= 260 && Number(m[2] ?? 1) <= 65535 ? s : null;
+}
+// https://<host>; a test points it at the fake on loopback (only with DEVTEAM_TEST set).
+const hubOrigin = (host) => (process.env.DEVTEAM_TEST && process.env.DEVTEAM_TEST_HUB_ORIGIN) || `https://${host}`;
+const hubDir = () => path.join(os.homedir(), '.devteam', 'hubs');
+// <host>.json, a port's ':' written '_' (a file name can't hold ':' on Windows; a host never holds '_')
+const hubFile = (host) => path.join(hubDir(), `${host.replace(':', '_')}.json`);
+// hub-grant@1 §5's rule, in words, or null when the label is good.
+function hubLabelProblem(label) {
+  if (label === '') return 'it is empty';
+  if (/\p{Cs}/u.test(label)) return 'it is not valid UTF-8';
+  const n = Buffer.byteLength(label);
+  if (n > 40) return `it is ${n} bytes, over 40`;
+  if (/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(label)) return 'it holds a control, format or separator character';
+  if (/[[\];%]/.test(label)) return 'it holds [, ], ; or %';
+  if (/^\p{Zs}|\p{Zs}$/u.test(label)) return 'it starts or ends with a space';
+  return null;
+}
+// Text for the terminal: every control, format or separator character shown as \u{…}.
+const hubShow = (s) => String(s).replace(/[\p{C}\p{Zl}\p{Zp}]/gu, (c) => `\\u{${c.codePointAt(0).toString(16)}}`);
+// Words from the hub (or an error), with each secret this run holds, and anything shaped like a
+// token, taken out; shown safely and cut short.
+function hubScrub(text, secrets = []) {
+  let t = String(text ?? '');
+  for (const s of secrets) if (typeof s === 'string' && s) t = t.split(s).join('[secret]');
+  return hubShow(t.replace(/[A-Za-z0-9_-]{32,}/g, '[secret]')).slice(0, 300);
+}
+const hubCan = (scopes) => scopes.map((s) => HUB_SCOPE_WORDS[s] ?? s).join('; ');
+const hubUnion = (scopeStrings) => HUB_SCOPE_ORDER.filter((s) => scopeStrings.some((x) => String(x ?? '').split(' ').includes(s)));
+// One request to the hub: a form POST or a GET, no redirect followed, a deadline. { status, body }
+// with body the JSON or null; unreachable throws, in words.
+async function hubCall(origin, p, { form = null, secrets = [] } = {}) {
+  let res;
+  try {
+    res = await fetch(`${origin}${p}`, { method: form ? 'POST' : 'GET', redirect: 'manual', signal: AbortSignal.timeout(HUB_FETCH_MS), ...(form ? { headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(form).toString() } : {}) });
+  } catch (e) {
+    throw new Error(`couldn't reach ${new URL(origin).host}: ${hubScrub(e?.cause?.code ?? e?.name ?? 'no answer', secrets)}`);
+  }
+  const text = await res.text().catch(() => '');
+  let body = null;
+  try { body = JSON.parse(text); } catch {}
+  return { status: res.status, body };
+}
+// A token answer (hub-grant@1 §9) checked, or an Error saying what the hub said, scrubbed.
+function hubAnswer(r, what, secrets) {
+  const b = r.body;
+  const tok = (x) => typeof x === 'string' && /^[\x21-\x7e]{16,512}$/.test(x);
+  if (r.status === 200 && isObj(b) && tok(b.access_token) && tok(b.refresh_token) && /^bearer$/i.test(b.token_type ?? '') && Number.isFinite(b.expires_in) && b.expires_in > 0 && typeof b.scope === 'string' && isObj(b.person) && typeof b.person.id === 'string' && typeof b.person.name === 'string') return b;
+  const said = isObj(b) && typeof b.error === 'string' ? `${b.error}${typeof b.error_description === 'string' ? `: ${b.error_description}` : ''}` : `it answered ${r.status}`;
+  // a 200 refused for its shape may still have made a grant: its access token, to revoke it with
+  return Object.assign(new Error(`${what} (${hubScrub(said, [...secrets, b?.access_token, b?.refresh_token])})`), { oauth: isObj(b) ? b.error : undefined, access: r.status === 200 && isObj(b) && tok(b.access_token) ? b.access_token : undefined });
+}
+const hubToken = (b, now) => ({ access_token: b.access_token, expires_at: now + b.expires_in * 1000, scope: b.scope });
+// The stored sign-in for host, or null when there is none.
+function hubRead(host) {
+  const f = hubFile(host);
+  let text;
+  try { text = fs.readFileSync(f, 'utf8'); } catch (e) { if (e.code === 'ENOENT') return null; throw new Error(`couldn't read ${f}: ${e.code}`); }
+  let s = null;
+  try { s = JSON.parse(text); } catch {}
+  if (isObj(s) && s.v !== undefined && s.v !== 1) throw new Error(`${f} was written by another devteam (v${hubShow(s.v)}), so this one leaves it as it is: use that repo's kit, or devteam login ${host} again with this one`);
+  if (!isObj(s) || s.v !== 1 || s.host !== host || !isObj(s.tokens) || typeof s.refresh_token !== 'string' || !isObj(s.person)) throw new Error(`${f} isn't a sign-in this kit wrote: run devteam login ${host} again`);
+  return s;
+}
+// The folder, mode 700 (made, or narrowed if it was wider); refused if it is a link or not a folder.
+function hubEnsureDir() {
+  const dir = hubDir();
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const st = fs.lstatSync(dir);
+  if (!st.isDirectory()) throw new Error(`${dir} isn't a folder (a link?): move it aside and sign in again`);
+  if ((st.mode & 0o777) !== 0o700) fs.chmodSync(dir, 0o700);
+  return dir;
+}
+// Written whole or not at all: a new file of mode 600 renamed over the old, in a folder of mode 700.
+// A temporary file a stopped write left (it may hold a live token) goes at the next write.
+function hubWrite(host, s) {
+  const dir = hubEnsureDir();
+  for (const f of fs.readdirSync(dir)) {
+    if (!f.endsWith('.tmp')) continue;
+    const st = fs.lstatSync(path.join(dir, f), { throwIfNoEntry: false });
+    if (st && Date.now() - st.mtimeMs > 60000) fs.rmSync(path.join(dir, f), { force: true });
+  }
+  const f = hubFile(host);
+  const tmp = `${f}.${process.pid}.${hubB64u(crypto.randomBytes(6))}.tmp`;
+  try {
+    const fd = fs.openSync(tmp, 'wx', 0o600);
+    try { fs.writeSync(fd, `${JSON.stringify(s, null, 2)}\n`); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    fs.chmodSync(tmp, 0o600);
+    fs.renameSync(tmp, f);
+  } finally { fs.rmSync(tmp, { force: true }); }
+}
+// fn under the host's exclusive lock (hub-grant@1 §9: a refresh rotates the one refresh token, so
+// two processes never refresh with it at once). The lock is a folder holding its owner (pid, host
+// name, a random token). It is broken only when its owner is a process of this machine that is gone,
+// or it is 10 minutes old (another machine's, on a shared home: a hold is bounded far below that by
+// the 15 s request deadline), or it has no owner after 10 s (a stop between the folder and its
+// owner). Breaking it is done under a second, brief lock, after reading again that it is the one
+// judged stale, so two waiters don't both take it (a breaker killed inside it is the one case left: spec, Not defended). It is let go only while it is still this
+// process's own, at the end, at exit, and on Ctrl-C or SIGTERM.
+const hubLockWait = () => Number((process.env.DEVTEAM_TEST && process.env.DEVTEAM_TEST_HUB_LOCK_WAIT_MS) || 60000);
+const hubLockOwner = (lock) => { try { return JSON.parse(fs.readFileSync(path.join(lock, 'owner'), 'utf8')); } catch { return null; } };
+const hubPidGone = (pid) => { try { process.kill(pid, 0); return false; } catch (e) { return e.code === 'ESRCH'; } };
+// the stale owner's token ('' for no owner), or null while the lock is held
+function hubLockStale(lock) {
+  const st = fs.statSync(lock, { throwIfNoEntry: false });
+  if (!st) return null;
+  const o = hubLockOwner(lock);
+  if (!isObj(o)) return Math.abs(Date.now() - st.mtimeMs) > 10000 ? '' : null;
+  // this machine's owner by its pid alone (a laptop asleep mid-renewal wakes still holding it)
+  if (o.host === os.hostname()) return Number.isInteger(o.pid) && o.pid > 0 && hubPidGone(o.pid) ? String(o.token) : null;
+  return Math.abs(Date.now() - Number(o.at)) > 10 * 60000 ? String(o.token) : null;
+}
+function hubBreak(lock, judged) {
+  const brk = `${lock}.break`;
+  try { fs.mkdirSync(brk); } catch (e) {
+    if (e.code !== 'EEXIST') throw e;
+    // a breaker that stopped inside these few lines
+    if (Date.now() - (fs.statSync(brk, { throwIfNoEntry: false })?.mtimeMs ?? Date.now()) > 10000) fs.rmSync(brk, { recursive: true, force: true });
+    return;
+  }
+  try { if (hubLockStale(lock) === judged) fs.rmSync(lock, { recursive: true, force: true }); } finally { fs.rmSync(brk, { recursive: true, force: true }); }
+}
+async function hubLock(host, fn) {
+  hubEnsureDir();
+  const lock = `${hubFile(host)}.lock`;
+  const token = hubB64u(crypto.randomBytes(12));
+  const start = Date.now();
+  for (;;) {
+    try {
+      fs.mkdirSync(lock);
+      fs.writeFileSync(path.join(lock, 'owner'), JSON.stringify({ pid: process.pid, host: os.hostname(), token, at: Date.now() }));
+      break;
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      const stale = hubLockStale(lock);
+      if (stale !== null) { hubBreak(lock, stale); continue; }
+      if (Date.now() - start > hubLockWait()) throw new Error(`another devteam is using the sign-in to ${host} (${lock}); try again in a minute, or remove that folder if no devteam is running`);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  }
+  const drop = () => { if (hubLockOwner(lock)?.token === token) fs.rmSync(lock, { recursive: true, force: true }); };
+  const onSignal = (sig) => { drop(); process.exit(sig === 'SIGINT' ? 130 : 143); };
+  process.once('exit', drop);
+  process.once('SIGINT', onSignal);
+  process.once('SIGTERM', onSignal);
+  try { return await fn(); } finally {
+    drop();
+    process.removeListener('exit', drop);
+    process.removeListener('SIGINT', onSignal);
+    process.removeListener('SIGTERM', onSignal);
+  }
+}
+// One audience's token renewed: the rotated refresh token is written before anything else happens.
+async function hubRefresh(host, s, aud) {
+  const origin = hubOrigin(host);
+  const secrets = [s.refresh_token, ...Object.values(s.tokens).map((t) => t?.access_token)];
+  const b = hubAnswer(await hubCall(origin, '/auth/grant/token', { form: { grant_type: 'refresh_token', refresh_token: s.refresh_token, client_id: 'devteam', resource: `${origin}${aud}` }, secrets }), `${host} didn't renew this computer's sign-in`, secrets);
+  if (b instanceof Error) throw Object.assign(b, { message: b.oauth === 'invalid_grant' ? `${b.message}: it has ended; run devteam login ${host} to sign in again` : b.message });
+  s.refresh_token = b.refresh_token;
+  s.tokens[aud] = hubToken(b, Date.now());
+  s.person = { id: b.person.id, name: b.person.name };
+  s.scopes = hubUnion(Object.values(s.tokens).map((t) => t.scope));
+  hubWrite(host, s);
+}
+// The sign-in for host with every token live for another minute at least, renewing any that isn't
+// first; null when there is none. What a call to the hub uses (whoami --hub; the MCP goal's proxy).
+async function hubSignedIn(host) {
+  return hubLock(host, async () => {
+    const s = hubRead(host);
+    if (!s) return null;
+    for (const aud of Object.keys(s.tokens)) if (!(s.tokens[aud]?.expires_at > Date.now() + HUB_EARLY_MS)) await hubRefresh(host, s, aud);
+    return s;
+  });
+}
+// The hosts this computer has a sign-in for.
+const hubHosts = () => { try { return fs.readdirSync(hubDir()).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5).replace('_', ':')).filter((h) => hubHost(h) === h).sort(); } catch { return []; } };
+// The host a verb names, or the one sign-in there is.
+function hubNamed(verb, named) {
+  if (named !== undefined && named !== true) return hubHost(String(named)) ?? die(`${verb}: give the hub's host, as box.example.dev ("${hubShow(named)}" isn't one)`);
+  const all = hubHosts();
+  if (all.length > 1) die(`${verb}: this computer is signed in to ${all.join(', ')}: name one`);
+  return all[0] ?? null;
+}
+// The browser, at link: open on macOS, xdg-open elsewhere, the link one argument and no shell. Never
+// fails the sign-in: the link is printed too.
+function hubOpen(link) {
+  const [cmd, args] = process.platform === 'darwin' ? ['open', [link]] : ['xdg-open', [link]];
+  const miss = () => out(`(couldn't start ${cmd}: open the link above yourself)`);
+  try { const c = spawn(cmd, args, { stdio: 'ignore', detached: true }); c.on('error', miss); c.unref(); } catch { miss(); }
+}
+// The first GET of /callback on the server: its query. Anything else is 404 and changes nothing.
+const hubCallback = (server, ms) => new Promise((resolve, reject) => {
+  const timer = setTimeout(() => { server.close(); reject(new Error(`no answer came back from the browser in ${ms / 60000} minutes, so nothing was saved: run it again, or with --paste`)); }, ms);
+  let answered = false;
+  server.on('request', (req, res) => {
+    const u = new URL(req.url, 'http://127.0.0.1');
+    // once: after the answer nothing more is taken, even over a connection still open
+    if (answered || req.method !== 'GET' || u.pathname !== '/callback') { res.writeHead(404, { 'content-type': 'text/plain', connection: 'close' }); res.end('not found'); return; }
+    answered = true;
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', connection: 'close' });
+    res.end('<!doctype html><meta charset="utf-8"><title>devteam</title><p>devteam has your hub\'s answer. Close this tab and go back to your terminal.</p>');
+    clearTimeout(timer);
+    server.close();
+    res.on('finish', () => server.closeAllConnections?.());
+    resolve(u.searchParams);
+  });
+});
+// One line from stdin (the pasted address).
+const hubReadLine = () => new Promise((resolve) => {
+  let buf = '';
+  const done = () => { process.stdin.destroy(); resolve(buf.split(/\r?\n/)[0]); };
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (c) => { buf += c; if (buf.includes('\n') || buf.length > 16384) done(); });
+  process.stdin.on('end', done);
+});
+// The hub ends the grant a token belongs to (RFC 7009's form; it answers 200 whether or not it knew
+// the token). true when it said so.
+async function hubRevoke(origin, token) {
+  const r = await hubCall(origin, '/auth/grant/revoke', { form: { token }, secrets: [token] }).catch(() => null);
+  return r?.status === 200;
+}
+// logout's work: the hub ends the sign-in, then its file goes. Kept when the hub didn't say so.
+async function hubSignOut(host) {
+  return hubLock(host, async () => {
+    const s = hubRead(host);
+    if (!s) return false;
+    if (!(await hubRevoke(hubOrigin(host), s.refresh_token))) throw new Error(`${host} didn't end the sign-in (unreachable, or it refused); ${hubFile(host)} is kept: run devteam logout ${host} again`);
+    fs.rmSync(hubFile(host), { force: true });
+    return true;
+  });
+}
+/* hubSignIn end */
+// devteam login <host>: this computer signs in to a box's hub (hub-grant@1), with the browser
+// where the person allows it with their passkey, and keeps the sign-in in ~/.devteam/hubs/<host>.json.
+async function cmdLogin() {
+  const usage = 'login <host> [--label <name>] [--bridge] [--owner-act] [--paste] [--port <n>]';
+  const host = hubHost(positional[0]) ?? die(`${usage}: give the hub's host, as box.example.dev${positional[0] === undefined ? '' : ` ("${hubShow(positional[0])}" isn't one)`}`);
+  if (flags.label === true) die('--label needs the name this computer goes by on the hub');
+  const fromName = flagStr('label') === undefined;
+  const label = fromName ? ((process.env.DEVTEAM_TEST ? process.env.DEVTEAM_TEST_HOSTNAME : undefined) ?? os.hostname()) : flagStr('label');
+  const bad = hubLabelProblem(label);
+  if (bad) die(fromName ? `this computer's name, "${hubShow(label)}", can't be its label on the hub: ${bad} (${HUB_LABEL_RULE}). Pass --label <name> to choose one` : `--label "${hubShow(label)}" can't be used: ${bad} (${HUB_LABEL_RULE}). Pass --label <name> with another`);
+  const portArg = flagStr('port');
+  if (flags.port === true || (portArg !== undefined && (!/^[1-9][0-9]{0,4}$/.test(portArg) || Number(portArg) > 65535))) die('--port takes a port from 1 to 65535');
+  const scopes = [...HUB_DEFAULT_SCOPES, ...(flags.bridge ? ['bridge'] : []), ...(flags['owner-act'] ? ['owner:act'] : [])];
+  const origin = hubOrigin(host);
+  // the hub says it is one (RFC 8414), before a browser is opened at it
+  const meta = await hubCall(origin, '/.well-known/oauth-authorization-server');
+  const want = { issuer: origin, authorization_endpoint: `${origin}/auth/grant/authorize`, token_endpoint: `${origin}/auth/grant/token`, revocation_endpoint: `${origin}/auth/grant/revoke`, authorization_response_iss_parameter_supported: true };
+  if (meta.status !== 200 || !isObj(meta.body) || Object.entries(want).some(([k, v]) => meta.body[k] !== v) || !(Array.isArray(meta.body.code_challenge_methods_supported) && meta.body.code_challenge_methods_supported.includes('S256'))) die(`${host} doesn't offer a devteam sign-in (its /.well-known/oauth-authorization-server ${meta.status === 200 ? "isn't hub-grant@1's" : `answered ${meta.status}`}): is it your box's host?`);
+  const verifier = hubB64u(crypto.randomBytes(32));
+  const challenge = hubB64u(crypto.createHash('sha256').update(verifier).digest());
+  const state = hubB64u(crypto.randomBytes(24));
+  const secrets = [verifier];
+  let port = Number(portArg ?? 0);
+  let server = null;
+  if (!flags.paste || !port) {
+    server = http.createServer();
+    await new Promise((resolve) => {
+      server.once('error', (e) => die(e.code === 'EADDRINUSE' ? `port ${port} on 127.0.0.1 is in use, so the hub's answer can't come back there: pass another --port, or leave --port out to take a free one. Nothing was saved` : `couldn't listen on 127.0.0.1${port ? `:${port}` : ''} (${e.code ?? 'an error'}); nothing was saved`));
+      server.listen(port, '127.0.0.1', resolve);
+    });
+    port = server.address().port;
+    // --paste with no --port: only a free port to name; nothing listens
+    if (flags.paste) { server.close(); server = null; }
+  }
+  const redirect = `http://127.0.0.1:${port}/callback`;
+  const link = `${origin}/auth/grant/authorize?${new URLSearchParams([['response_type', 'code'], ['client_id', 'devteam'], ['redirect_uri', redirect], ['code_challenge', challenge], ['code_challenge_method', 'S256'], ['state', state], ['resource', `${origin}/`], ['resource', `${origin}/mcp`], ['scope', scopes.join(' ')], ['label', label]])}`;
+  let answer;
+  if (flags.paste) {
+    out(`Open this link in a browser where you can sign in to ${host}, and allow this computer, labelled "${label}":\n\n  ${link}\n\nThe browser then can't load ${redirect}…: copy that whole address from its address bar, paste it here and press Enter.`);
+    const line = (await hubReadLine()).trim();
+    let u = null;
+    try { u = new URL(line); } catch {}
+    if (!u || `${u.origin}${u.pathname}` !== redirect) die(`that isn't the address the hub sends your browser to (it starts ${redirect}); nothing was saved`);
+    answer = u.searchParams;
+  } else {
+    out(`Opening ${host} in your browser, to allow this computer, labelled "${label}". If it doesn't open, go to:\n\n  ${link}\n`);
+    hubOpen(link);
+    answer = await hubCallback(server, HUB_WAIT_MS);
+  }
+  const one = (k) => (answer.getAll(k).length === 1 ? answer.get(k) : null);
+  if (one('state') !== state) die(`the answer's state isn't this sign-in's (it came from another attempt or another page), so it was refused; nothing was saved. Run devteam login ${host} again`);
+  if (one('iss') !== origin) die(`the answer ${one('iss') === null ? 'names no issuer' : 'names another issuer'}, not ${origin}, so it was refused; nothing was saved`);
+  if (answer.has('error')) die(`${host} didn't allow the sign-in (${hubScrub(`${answer.get('error')}${answer.get('error_description') ? `: ${answer.get('error_description')}` : ''}`, secrets)}); nothing was saved`);
+  const code = one('code') ?? die('the answer carries no code; nothing was saved');
+  secrets.push(code);
+  // the code for the hub's token, then a refresh for the MCP server's (hub-grant@1 §9: one resource each)
+  const first = hubAnswer(await hubCall(origin, '/auth/grant/token', { form: [['grant_type', 'authorization_code'], ['code', code], ['redirect_uri', redirect], ['client_id', 'devteam'], ['code_verifier', verifier], ['resource', `${origin}/`]], secrets }), `${host} didn't finish the sign-in`, secrets);
+  // a grant made but not kept is ended at the hub with its access token (never spent); "ended" only on a 200
+  const endMade = async (why, access) => {
+    const ended = await hubRevoke(origin, access);
+    die(`${why}; ${ended ? 'the sign-in it made was ended at the hub' : `the hub didn't confirm it ended the sign-in it made: revoke "${label}" on your People page`}. Nothing was saved`);
+  };
+  if (first instanceof Error) {
+    if (first.access) { secrets.push(first.access); await endMade(first.message, first.access); }
+    die(`${first.message}; nothing was saved`);
+  }
+  secrets.push(first.access_token, first.refresh_token);
+  const at = Date.now();
+  const second = hubAnswer(await hubCall(origin, '/auth/grant/token', { form: { grant_type: 'refresh_token', refresh_token: first.refresh_token, client_id: 'devteam', resource: `${origin}/mcp` }, secrets }).catch((e) => ({ status: 0, body: { error: e.message } })), `${host} didn't give the MCP server's token`, secrets);
+  if (second instanceof Error) {
+    // the access token is the grant's and was never spent, whatever happened to the refresh token
+    await endMade(second.message, first.access_token);
+  }
+  const s = { v: 1, host, client_id: 'devteam', label, person: { id: second.person.id, name: second.person.name }, scopes: hubUnion([first.scope, second.scope]), refresh_token: second.refresh_token, tokens: { '/': hubToken(first, at), '/mcp': hubToken(second, Date.now()) }, created_at: new Date(at).toISOString() };
+  // a sign-in this computer had before is ended at the hub once the new one is kept
+  let unread = false;
+  const old = await hubLock(host, async () => {
+    let was = null;
+    try { was = hubRead(host); } catch { unread = true; }
+    hubWrite(host, s);
+    return was;
+  });
+  const oldLeft = old && !(await hubRevoke(origin, old.refresh_token));
+  const left = scopes.filter((x) => !s.scopes.includes(x));
+  out(`Signed in to ${host} as ${hubShow(s.person.name)}, labelled "${label}". This computer can ${hubCan(s.scopes)}.${left.length ? `\nNot included (not yours to allow): ${left.join(', ')}.` : ''}\nKept in ${hubFile(host)} (mode 600); devteam logout ${host} ends it.${oldLeft ? `\nThis computer's earlier sign-in, labelled "${hubShow(old.label)}", wasn't confirmed ended at the hub: revoke it on your People page.` : ''}${unread ? `\nThe file this replaced was one this devteam couldn't read (another version's, or damaged): the sign-in it named may still be live, so revoke it on your People page.` : ''}`);
+}
 // One top-level key of a settings.md's json devteam block set to value, as a text edit: the rest of
 // the block (gate order, every other key) stays byte for byte. Refused, writing nothing, when the
 // block isn't JSON, repeats a key, or the edit would read back as anything else.
@@ -46661,7 +47000,7 @@ const OPERATOR_SUBCOMMANDED = new Set(['fleet', 'goal', 'knowledge', 'problem', 
 // of git processes). A command that writes never runs this way.
 const GIT_READ_ONLY = new Set(['status', 'ready', 'metrics']);
 const COMMANDS_SETUP = {
-  init: cmdInit, prompt: cmdPrompt, worker: () => makeSession('worker'), planner: () => makeSession('planner'), responder: cmdResponder, whoami: cmdWhoami, hello: cmdHello, settings: cmdSettings,
+  init: cmdInit, prompt: cmdPrompt, worker: () => makeSession('worker'), planner: () => makeSession('planner'), responder: cmdResponder, whoami: cmdWhoami, login: cmdLogin, hello: cmdHello, settings: cmdSettings,
 };
 const COMMANDS_GRAPH = {
   feature: cmdFeature, ticket: cmdTicket, components: cmdComponents, link: cmdLink, links: cmdLinks, artifact: cmdArtifact, artifacts: cmdArtifacts, preview: cmdPreview, validate: cmdValidate, waves: cmdWaves, ready: cmdReady, status: cmdStatus, moves: cmdMoves, roadmap: cmdRoadmap,
