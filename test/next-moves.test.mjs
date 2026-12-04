@@ -19,7 +19,7 @@ const clone = (v) => JSON.parse(JSON.stringify(v));
 const fixture = (f) => JSON.parse(fs.readFileSync(path.join(FIX, f), 'utf8'));
 
 // The contract's closed lists, as the checker knows them.
-const FIELDS = ['subject', 'move', 'words', 'holder', 'ref', 'title', 'since', 'command', 'covered_by', 'quiet', 'via', 'flag', 'rung', 'chore', 'wait'];
+const FIELDS = ['subject', 'move', 'words', 'holder', 'ref', 'title', 'since', 'command', 'covered_by', 'quiet', 'via', 'flag', 'rung', 'chore', 'wait', 'chain'];
 // next-move@1 as kit-287 landed it, and the waits goal's additions (kit-570)
 const FIRST_SUBJECT_KINDS = ['goal:', 'ticket:', 'planner:', 'chore:'];
 const SUBJECT_KINDS = [...FIRST_SUBJECT_KINDS, 'follow-up:', 'thread:', 'answer:', 'duty:', 'record:'];
@@ -28,11 +28,11 @@ const FIRST_REF_KINDS = ['q', 'm', 'ticket', 'goal', 'chore', 'pr'];
 const REF_KINDS = [...FIRST_REF_KINDS, 'o', 't', 'a'];
 const QUIET = [null, 'hold', 'drain', 'queue'];
 const VIA_KINDS = [null, 'ticket:', 'planner:', 'goal:', 'chore:'];
-const FLAGS = [null, 'owed', 'stalled', 'none'];
+const FLAGS = [null, 'owed', 'stalled', 'none', 'waiting'];
 const RUNGS = [0, 1, 2];
 const CHORE_KEYS = ['branch', 'ahead', 'pr', 'for'];
 const WAIT_STATES = ['open', 'resolved', 'failed'];
-const ALWAYS = FIELDS.filter((f) => f !== 'chore' && f !== 'wait');
+const ALWAYS = FIELDS.filter((f) => f !== 'chore' && f !== 'wait' && f !== 'chain');
 const LISTS = { fields: FIELDS, subject: SUBJECT_KINDS, holder: HOLDERS, 'ref.kind': REF_KINDS, quiet: QUIET, via: VIA_KINDS, flag: FLAGS, rung: RUNGS, chore: CHORE_KEYS, 'wait.state': WAIT_STATES };
 
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
@@ -203,7 +203,8 @@ test('next-moves: every fixture move fits the shape', () => {
   const by = new Map(moves.moves.map((m) => [m.subject, m]));
   const copies = moves.moves.filter((m) => m.via && by.has(m.via));
   assert.ok(copies.length > 0, 'a via move whose source is in moves.json');
-  for (const m of copies) for (const k of ['holder', 'flag', 'rung']) assert.equal(m[k], by.get(m.via)[k], `${m.subject} copies ${k} from ${m.via}`);
+  // a wait on tickets (chain) copies its lead root's holder; its flag is its line's (waiting or stalled)
+  for (const m of copies) for (const k of m.chain ? ['holder'] : ['holder', 'flag', 'rung']) assert.equal(m[k], by.get(m.via)[k], `${m.subject} copies ${k} from ${m.via}`);
 });
 
 test('next-moves: the fixtures cover every holder, kind, quiet, flag, rung and ref', () => {
