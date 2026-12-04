@@ -3429,8 +3429,35 @@ function linkify(text) {
     const pr = m.split('#')[1];
     return `<a class="linkish" href="https://github.com/sanctuarycomputer/devteam/pull/${pr}" target="_blank" rel="noopener noreferrer">devteam #${pr}</a>`;
   };
-  return h.replace(new RegExp(`(${DOC})|${rest.source}`, 'g'), (m, d) => (d !== undefined ? doc(m) : one(m)));
+  // This instance's own permalinks (kit-270): one alternative ahead of the others, only when there is a prefix.
+  const pre = typeof permalinkPrefixes === 'function' ? permalinkPrefixes() : [];
+  if (!pre.length) return h.replace(new RegExp(`(${DOC})|${rest.source}`, 'g'), (m, d) => (d !== undefined ? doc(m) : one(m)));
+  const PERMA = `(?:${pre.map((x) => esc(x).replace(/[.*+?^${}()|[\]\\\/-]/g, '\\$&')).join('|')})(?:(?!&quot;|&#39;|&lt;|&gt;)[^\\s<])*`;
+  const unesc = (x) => x.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+  const perma = (m) => {
+    let url = m, tail = '';
+    while (/[.,;:!?)]$/.test(url) && !/&#?\w+;$/.test(url)) { tail = url.slice(-1) + tail; url = url.slice(0, -1); }
+    if (permalinkHead(unesc(url)) === null) return m.replace(rest, one);
+    return `<a class="linkish" data-permalink href="${esc(unesc(url))}">${url}</a>${tail}`;
+  };
+  return h.replace(new RegExp(`(${PERMA})|(${DOC})|${rest.source}`, 'g'), (m, pm, d) => (pm !== undefined ? perma(m) : d !== undefined ? doc(m) : one(m)));
 }
+/* permalinkHead start */
+// The prefixes that make a pasted URL this dashboard's own: the hub's base when kit-268 accepted one, then this
+// page. HUB_BASE is a let declared further down the file, so it is read only here, in a try.
+function permalinkPrefixes() {
+  const out = [];
+  try { if (typeof HUB_BASE === 'string' && HUB_BASE) out.push(HUB_BASE); } catch {}
+  out.push(VIEWER ? location.origin + '/#' : location.origin + location.pathname + '#');
+  return out;
+}
+// '#' + the rest when href starts with one of the prefixes and something follows, else null.
+function permalinkHead(href) {
+  if (typeof href !== 'string') return null;
+  for (const pre of permalinkPrefixes()) if (href.startsWith(pre) && href.length > pre.length) return '#' + href.slice(pre.length);
+  return null;
+}
+/* permalinkHead end */
 const FIELD_WORDS = { depends_on: 'what it waits on', touches: 'which files it may change', done_when: 'what “done” means', title: 'its title', held: 'whether it is on hold', superseded_by: 'what replaces it', serves: 'which stories it serves', risk: 'its risk', size: 'its size', kind: 'its kind', contracts: 'its contracts', one_way_doors: 'its hard-to-undo parts', notes: 'its notes' };
 const syncTag = (x) => x.replace(/^(v\d+)-(\d+)-(\d+)/, '$1.$2.$3');
 // One plain sentence per act, the supervisor's own words underneath.

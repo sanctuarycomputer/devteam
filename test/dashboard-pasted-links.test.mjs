@@ -136,6 +136,8 @@ check('C18 pasted links: an owner turn holding this dashboard\'s permalink rende
   const p = await visit(`#board?th=open&t=${W.L}`);
   await p.soon(OPEN_ON(W.L), 'the thread is drawn');
   await p.soon(`!!document.querySelector(${JSON.stringify(OWN_A())})`, 'the permalink is a link');
+  assert.equal(await p.ev('permalinkPrefixes().length'), 1, 'unframed, one prefix');
+  assert.equal(await p.ev(`permalinkHead('https://example.com/#x')`), null, 'another origin is no head');
 });
 
 check('C19 pasted links: other URLs stay plain text', async (visit) => {
