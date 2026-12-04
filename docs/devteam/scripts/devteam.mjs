@@ -18427,7 +18427,30 @@ const SET_ASIDE_REFS = 40;
 // A set-aside's refs, the newest kept, trimmed so its line (with the envelope's ~250 bytes) fits LINE_MAX:
 // a long reason costs refs, never the line.
 const fitRefs = (fields, refs) => { const r = [...refs]; while (r.length && JSON.stringify({ ...fields, refs: r }).length + 250 > LINE_MAX) r.shift(); return r; };
-// Each metrics finding becomes an observation, once a day per finding (deduped on source_key).
+// An observation whose line would pass LINE_MAX (a detail that grows with the fleet: the goals
+// waiting on one root, titles nothing caps) keeps as much of its detail as fits, and the whole text
+// goes to a file in run/observations/ that the detail names: one per source_key, rewritten each time.
+const OBSERVATION_FILES = runPath('observations');
+function fitObservation(fields, by) {
+  if (lineFits(fields, by)) return fields;
+  const file = path.join(OBSERVATION_FILES, `${crypto.createHash('sha256').update(String(fields.source_key ?? fields.detail)).digest('hex').slice(0, 16)}.txt`);
+  writeText(file, `${fields.kind} ${fields.subject}\n\n${fields.detail ?? ''}\n${fields.fix_hint ? `\nfix: ${fields.fix_hint}\n` : ''}`);
+  const rel = path.relative(mainRoot, file);
+  const tail = `… (whole text: ${rel.startsWith('..') || path.isAbsolute(rel) ? file : rel})`;
+  const cut = (s, n) => { const c = String(s ?? '').slice(0, n); return /[\ud800-\udbff]$/.test(c) ? c.slice(0, -1) : c; };
+  // the longest cut of fields[k] whose line fits, or null when even an empty one doesn't
+  const longest = (base, k, end) => {
+    const at = (n) => ({ ...base, [k]: `${cut(fields[k], n)}${end}` });
+    if (!lineFits(at(0), by)) return null;
+    let lo = 0, hi = String(fields[k] ?? '').length;
+    while (lo < hi) { const mid = Math.ceil((lo + hi) / 2); if (lineFits(at(mid), by)) lo = mid; else hi = mid - 1; }
+    return at(lo);
+  };
+  // the fix hint gives way only when the detail's own room is gone
+  return longest(fields, 'detail', tail) ?? (fields.fix_hint ? longest({ ...fields, detail: tail }, 'fix_hint', '…') : null) ?? fields;
+}
+// Each metrics finding becomes an observation, once a day per finding (deduped on source_key). One
+// line the log still refuses costs that finding alone (a warning), never the run's other writes.
 function observeFindings(m) {
   const recent = new Map();
   for (const o of logObjects('observation')) if (o.source_key && o.created_by === 'supervisor' && o.detector === 'metrics') recent.set(o.source_key, Math.max(recent.get(o.source_key) ?? 0, Date.parse(o.created_at)));
@@ -18435,8 +18458,11 @@ function observeFindings(m) {
   for (const f of m.findings) {
     const key = `metrics:${f.kind}:${f.subject}${f.key ? `:${f.key}` : ''}`;
     if (Date.now() - (recent.get(key) ?? 0) < DAY) continue;
-    appendLog({ type: 'observation', source: 'metrics', subject: String(f.subject), kind: f.kind, detector: 'metrics', detail: f.detail, severity: f.sev ?? SEV[f.severity] ?? 1, valence: -1, source_key: key, fix_hint: f.suggestion }, 'supervisor');
-    n++;
+    dieThrows = true;
+    try {
+      appendLog(fitObservation({ type: 'observation', source: 'metrics', subject: String(f.subject), kind: f.kind, detector: 'metrics', detail: f.detail, severity: f.sev ?? SEV[f.severity] ?? 1, valence: -1, source_key: key, fix_hint: f.suggestion }, 'supervisor'), 'supervisor');
+      n++;
+    } catch (e) { warn(`the ${f.kind} observation on ${String(f.subject).slice(0, 200)} was not written: ${e?.message ?? e}`); } finally { dieThrows = false; }
   }
   return n;
 }
@@ -24117,14 +24143,23 @@ function stuckItems(moves, now = Date.now()) {
 const stuckLine = (m, at) => `- ${m.title}: ${m.words} (held by the ${m.holder}, unchanged for ${moveAgeWords(m.since, at)})`;
 // The digest's words, its ages as at `at`, so the one asked can be compared with the list now by
 // rebuilding it at its own asked_at. Each item by its title and its move's words, never its id.
+// It names as many of the first STUCK_SHOWN as its line has room for (a title is uncapped), counting
+// the rest, so a long list never costs the question (LINE_MAX).
+const stuckDigestFields = (text) => ({ type: 'question', kind: 'owner-action', class: STUCK_CLASS, ...text, stake: 2, urgency: 2, why_asked: { reasons: ['owner-only'] } });
 function stuckDigestText(items, at) {
+  for (let shown = Math.min(STUCK_SHOWN, items.length); ; shown--) {
+    const t = stuckDigestWords(items, at, shown);
+    if (shown <= 0 || lineFits(stuckDigestFields(t), 'supervisor')) return t;
+  }
+}
+function stuckDigestWords(items, at, shown) {
   const h = 2 * moveSetting('next_move_stall_hours');
   const n = items.length;
-  const more = n - STUCK_SHOWN;
+  const more = n - shown;
   return {
     question: `Stuck work in ${previewProject()}: ${n} item${n === 1 ? '' : 's'} waiting more than ${Number.isInteger(h) ? h : +h.toFixed(3)} h`,
     context: [
-      [...items.slice(0, STUCK_SHOWN).map((m) => stuckLine(m, at)), ...(more > 0 ? [`- +${more} more`] : [])].join('\n'),
+      [...items.slice(0, shown).map((m) => stuckLine(m, at)), ...(more > 0 ? [`- +${more} more`] : [])].join('\n'),
       `Each of these has stayed the same for more than twice the ${moveSetting('next_move_stall_hours')} h after which a move counts as stalled, and the supervisor has been told about each since then. The kit lists them for you itself.`,
       'Answering only says you have seen this list: it approves nothing and changes nothing. The question goes away by itself once nothing is stuck, and comes back with the new list if that changes.',
     ].join('\n\n'),
@@ -24172,12 +24207,8 @@ function keepStuckDigest(moves) {
     const { drop, ask } = plan();
     for (const q of drop) appendLog({ type: 'question', op: 'set', id: q.id, status: 'withdrawn', reason: items.length ? 'the stuck work changed: asked again with the new list' : 'nothing is stuck any more' }, 'supervisor');
     if (ask) {
-      appendLog({
-        type: 'question', kind: 'owner-action',
-        // its ages at the clock appendLog dates the line by, as its asked_at will read
-        class: STUCK_CLASS, ...stuckDigestText(items, Date.now()),
-        stake: 2, urgency: 2, why_asked: { reasons: ['owner-only'] },
-      }, 'supervisor');
+      // its ages at the clock appendLog dates the line by, as its asked_at will read
+      appendLog(stuckDigestFields(stuckDigestText(items, Date.now())), 'supervisor');
     }
   });
 }
