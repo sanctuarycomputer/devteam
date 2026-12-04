@@ -12044,7 +12044,7 @@ function tlPinsInto(box, pins, held) {
 // thread whose row 'row' means), the thread the route last opened (opened: a t gone closes it), a + draft's
 // thread waiting for its id in the threads (adopt), and an Inbox road's ask that the panel come on top once drawn (front).
 // i: the route's Inbox card (dashboard-shell@5): an open question's id names its view (kit-715), or a lesson's
-const TH = { th: null, t: null, i: null, tabs: null, pane: null, focus: null, focusRow: null, opened: null, adopt: null, ask: null, front: false };
+const TH = { th: null, t: null, i: null, tabs: null, pane: null, focus: null, focusRow: null, opened: null, adopt: null, ask: null, front: false, lesson: null };
 // the panel's th values (dashboard-shell@4): the Inbox filter's four, the terminal's two, and open, read as threads
 // (an old link or a remembered panel carries it, and the card openers still write it)
 const TH_LISTS = ['open', 'resolved', 'inbox', 'questions', 'threads', 'supervisor', 'shell'];
@@ -12181,6 +12181,16 @@ function thDraw({ view = false } = {}) {
   if (!noInbox) { feedDraw(view); if (view) feedBack(); }
   // the terminal follows: polling only the one shown, Wide and the hidden + (kit-614)
   termSync(sel === 'terminal' ? TH.th : null);
+  inboxMark();
+}
+// The Inbox card the head's i names, while it is the one open (kit-270, dashboard-shell@5 §6): marked; no other card
+// is. Only #questions' own cards: a marked turn in a question view's chat is tlMarkU's.
+function inboxMark() {
+  const box = $('questions');
+  if (!box) return;
+  const c = TH.i ? inboxCardOf(TH.i) : null, el = c && FEED.open === c.id ? c : null;
+  for (const x of box.querySelectorAll(':scope > [data-marked]')) if (x !== el) x.removeAttribute('data-marked');
+  if (el && !el.hasAttribute('data-marked')) el.setAttribute('data-marked', '');
 }
 // Terminal's Supervisor | Shell (a sub bar in the pane): a click or an arrow key is thGo's, a new entry, or under a
 // peek the stamp's page replaced; bindTabBar focuses the tab after the draw
@@ -12195,7 +12205,14 @@ $('th-pane')?.addEventListener('click', (e) => {
 });
 // Choosing a tab is a Threads change (kit-100 spec §2.2): Inbox gives th=inbox, Terminal th=supervisor; the tab
 // shown does nothing; an in-panel t is dropped either way (thGo keeps a floating one).
-bindTabBar($('th-tabs'), { onSelect: (id) => { thSync(); if (id !== panelTab(TH.th)) thGo({ th: id === 'terminal' ? 'supervisor' : 'inbox', focus: 'tab' }); } });
+// The entry left keeps no i (kit-270, dashboard-shell@5 §6): replaced in place without it first, so Back returns to the
+// Inbox with no card open.
+bindTabBar($('th-tabs'), { onSelect: (id) => {
+  thSync();
+  if (id === panelTab(TH.th)) return;
+  if (TH.i) { const p = parseHead(thHead(), SHELL_ROUTES); thReplace(headFor({ page: p.page, state: { ...p.state, i: undefined } })); }
+  thGo({ th: id === 'terminal' ? 'supervisor' : 'inbox', focus: 'tab' });
+} });
 /* th-tab-wiring end */
 // The page head in force: the entry's own (under a p head, that head without p: dashboard-shell §7), or under a link
 // head (the viewer, a preview, a review, talk/, a legacy head) the page head under it, history.state.page.
@@ -12419,6 +12436,12 @@ function thRouted() {
   thShow();
   // an Inbox road's target, once its tab shows (kit-100 spec §2.4)
   inboxAt();
+  // a lesson's i (kit-270): its card opened as its row opens it (feedOpen), once for that i, so a row opened after it
+  // keeps its place. A lesson's card id is k-<its id>, and its id is k-… (inboxCardOf)
+  if ((TH.th === 'inbox' || TH.th === 'questions') && TH.i?.startsWith('k-')) {
+    const c = TH.lesson !== TH.i ? inboxCardOf(TH.i) : null;
+    if (c) { TH.lesson = TH.i; if (FEED.open !== c.id) feedOpen(c.id); }
+  } else TH.lesson = null;
   // the head's u (kit-270): a route that only adds u to the thread open draws nothing, and still marks it
   tlMarkU();
 }
@@ -12537,6 +12560,8 @@ function thBack() {
     // kept); from its answer side, its i dropped, a new entry, as an in-panel thread's t is; the route's draw puts the
     // focus on the row (feedBack), else thShow on the tab
     if (TH.i && FEED.open === `q-${TH.i}`) return void (qvChatting() ? qvBack() : thGo({ th: TH.th || 'inbox', i: null }));
+    // the lesson its i opened (kit-270): closed (feedSync closes only a question's card), its i dropped, a new entry
+    if (TH.i?.startsWith('k-') && FEED.open === inboxCardOf(TH.i)?.id) { FEED.open = null; return void thGo({ th: TH.th || 'inbox', i: null }); }
     FEED.open = null; thDraw({ view: true }); toRow(); return;
   }
   // a card that isn't the route's thread, or a + draft with no thread under it (TL.open and TH.t both none; kit-712)

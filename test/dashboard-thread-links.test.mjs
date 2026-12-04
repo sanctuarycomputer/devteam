@@ -239,6 +239,13 @@ check('C6 i: a cold #overview?th=inbox&i=<open q> opens that question\'s view, i
   await p.soon(`${MARKED_CARDS}.join() === ${JSON.stringify(cid(W.q6))}`, 'that card is marked');
   await p.soon(SEEN(card(W.q6)), 'that card is in view');
   assert.equal(await p.ev('location.hash'), `#overview?th=inbox&i=${W.q6}`, 'its head stays');
+  await shut(p);
+  // an i that is no id (Review Focus 3): marks nothing, throws nothing
+  const q = await visit('#overview?th=inbox&i=%22%5D');
+  await q.soon(ON_INBOX, 'with i="], the Inbox shows');
+  await q.ev(FRAMES2);
+  assert.deepEqual(await q.ev(MARKED_CARDS), [], 'with i="], no card is marked');
+  assert.deepEqual(await q.ev('window.__err'), [], 'with i="], nothing throws');
 });
 
 check('C7 i: a reload of #overview?th=inbox&i=<q> keeps that card marked and in view', async (visit) => {
@@ -258,6 +265,10 @@ check('C8 i: a cold #goals?th=inbox&i=<lesson> opens that lesson\'s card, marked
   await p.soon(`${MARKED_CARDS}.join() === ${JSON.stringify(cid(W.L2))}`, 'the lesson card is marked');
   await p.soon(SEEN(card(W.L2)), 'the lesson card is in view');
   assert.equal(await p.ev('location.hash'), `#goals?th=inbox&i=${W.L2}`, 'its head stays');
+  // Back in the pane (kit-270 plan T3 step 4): the card closes and its i goes
+  await p.ev("document.querySelector('#th-pane [data-tl-back]').click(), true");
+  await hashIs(p, '#goals?th=inbox', 'Back on the lesson drops i');
+  await p.soon(`FEED.open === null && !${SHOWN(card(W.L2))}`, 'Back on the lesson closes it');
 });
 
 check('C29 i: a redraw of the Inbox (a forced data draw) keeps i and the card marked', async (visit) => {
