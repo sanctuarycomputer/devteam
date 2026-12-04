@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const src = fs.readFileSync(path.join(root, 'docs', 'devteam', 'scripts', 'devteam.mjs'), 'utf8');
 const cut = (a, b) => { const i = src.indexOf(a), j = src.indexOf(b); assert.ok(i >= 0 && j > i, `${a} … ${b} marks a block in devteam.mjs`); return src.slice(i, j); };
-const R = vm.runInContext(`${cut('/* auto-start start */', '/* auto-start end */')}\n;({ autoStartDecide, autoStartRefusal, autoStartProblem, autoStartMode, autoStartMaxLoad, autoStartLoadProblem, AUTO_START, AUTO_START_MODES })`, vm.createContext({}));
+const R = vm.runInContext(`${cut('/* auto-start start */', '/* auto-start end */')}\n;({ autoStartDecide, autoStartRefusal, autoStartProblem, autoStartMode, autoStartMaxLoad, autoStartLoadProblem, autoStartLoad, AUTO_START, AUTO_START_MODES })`, vm.createContext({}));
 const { autoStartDecide: decide, autoStartRefusal: refusal, AUTO_START: K } = R;
 
 const G = 1024 ** 3;
@@ -83,7 +83,7 @@ test('a ticket whose touches overlap a running one waits for it to merge', () =>
   assert.equal(next.tickets['a-01'], undefined);
   assert.equal(started(base({ state: next })), null, 'free of the overlap a minute ago: not yet stable');
   // nor does it count among the ready a wake names
-  assert.equal(decide(base({ mode: 'off', ready, state: { blocked: true, tickets: {} } })).wake.ready, 1);
+  assert.equal(decide(base({ mode: 'off', ready, state: { at: T0 - MIN, blocked: true, tickets: {} } })).wake.ready, 1);
 });
 
 test('a ticket that ran before (ended, parked by hand, a stopped launch) is the supervisor\'s to start again', () => {
@@ -235,4 +235,51 @@ test('CPU: the 5-minute load under auto_start_max_load, for a start and for room
   assert.equal(R.autoStartMaxLoad(-1, 12), 18);
   assert.equal(R.autoStartLoadProblem(null), null);
   assert.match(R.autoStartLoadProblem('lots'), /auto_start_max_load is "lots": it is a load average above 0/);
+});
+
+test('hysteresis: once work waits for room, room frees only well under each ceiling; a stale state frees nothing', () => {
+  const hot = decide(base({ mode: 'off', load: { avg5: 20, max: 18 } }));
+  assert.equal(hot.state.blocked, true);
+  // just under the ceiling: still waiting, no wake (it would flap every other tick)
+  const near = decide(base({ mode: 'off', load: { avg5: 17, max: 18 }, state: hot.state }));
+  assert.equal(near.wake, null);
+  assert.equal(near.state.blocked, true);
+  assert.match(near.state.blocked_why, /^load 17\.0 \(5-minute average\), not 10% under auto_start_max_load 18$/);
+  // 10% under it: freed
+  assert.equal(decide(base({ mode: 'off', load: { avg5: 16.1, max: 18 }, state: near.state })).wake.freed, true);
+  // memory the same way: at 77% of an 80% ceiling stays waiting, at 74% frees
+  const full = decide(base({ mode: 'off', memory: { inUse: 40 * G, max: 48 * G, ceiling: 0.8 } }));
+  assert.equal(decide(base({ mode: 'off', memory: { inUse: 37 * G, max: 48 * G, ceiling: 0.8 }, state: full.state })).wake, null);
+  assert.equal(decide(base({ mode: 'off', memory: { inUse: 35.5 * G, max: 48 * G, ceiling: 0.8 }, state: full.state })).wake.freed, true);
+  // not waiting before: the plain ceiling, so a ticket just under it is not blocked
+  assert.equal(decide(base({ mode: 'off', load: { avg5: 17, max: 18 } })).state.blocked, false);
+  // a waiting state from longer ago than a tick's gap (the setting was off meanwhile), or dated ahead: no wake
+  assert.equal(decide(base({ mode: 'off', state: { ...hot.state, at: T0 - K.gap_ms - 1 } })).wake, null);
+  assert.equal(decide(base({ mode: 'off', state: { ...hot.state, at: T0 + MIN } })).wake, null);
+  assert.equal(decide(base({ mode: 'off', state: { ...hot.state, at: T0 - K.gap_ms } })).wake.freed, true);
+});
+
+test("the load: the host's load a CPU times the cgroup's CPUs, never more than the host's", () => {
+  assert.equal(R.autoStartLoad(52, 12, 32), 19.5);
+  assert.equal(R.autoStartLoad(52, 32, 32), 52);
+  assert.equal(R.autoStartLoad(6, 12, 4), 6);
+  assert.equal(R.autoStartLoad(6, 12, 0), 6);
+});
+
+test('the clock stepping back: a first seen or a start dated ahead of now counts as nothing yet', () => {
+  // a ticket first seen in the future (the clock went back): counted again from now, not stable
+  const ahead = base();
+  ahead.state.tickets['a-01'] = { first: T0 + 10 * MIN, last: T0 - MIN, waited: true };
+  assert.equal(started(ahead), null);
+  assert.equal(decide(ahead).state.tickets['a-01'].first, T0);
+  // starts dated ahead of now don't fill the hour
+  assert.equal(started(base({ startsAt: [1, 2, 3, 4].map((m) => T0 + m * MIN) })), 'a-01');
+});
+
+test('waited for room: a gap in the ticks starts it again, as the stable count does', () => {
+  const gap = base({ mode: 'when-freed' });
+  gap.state.tickets['a-01'].last = T0 - K.gap_ms - 1000;
+  const d = decide(gap);
+  assert.equal(d.state.tickets['a-01'].waited, false, 'room now, and the wait before the gap is not this run of readiness');
+  assert.equal(d.start, null);
 });
