@@ -6,7 +6,7 @@
 // certificate as an extra trusted root (clientMetadataCa), and the grant server's clock (grantNow).
 // The contract's fixtures (addresses.json, metadata.json and its documents) run against the
 // gateway's own rules. Then a claimed gateway signs an app in through the consent page with a
-// software passkey, as test/gateway-grant.test.mjs does. One test waits the real 5 s.
+// software passkey, as test/gateway-grant.test.mjs does. Three tests (F7, F10, F11) wait the real 5 s.
 // Run: node --test test/gateway-client-metadata.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -198,6 +198,7 @@ test('F6: metadata.json\'s answers, served for real: a 30x, a non-200, not JSON,
   // the document's own rules: redirect_uris 1 to 10, client_name a string of at most 200 bytes, one object
   const DOCS = [
     ['no redirect_uris', docFor(URL1, { redirect_uris: [] }), false],
+    ['redirect_uris missing', { client_id: URL1, client_name: 'Example App' }, false],
     ['11 redirect_uris', docFor(URL1, { redirect_uris: Array.from({ length: 11 }, (_, i) => `https://app.example.com/cb${i}`) }), false],
     ['10 redirect_uris', docFor(URL1, { redirect_uris: Array.from({ length: 10 }, (_, i) => `https://app.example.com/cb${i}`) }), true],
     ['redirect_uris not a list', docFor(URL1, { redirect_uris: 'https://app.example.com/oauth/cb' }), false],
@@ -326,6 +327,7 @@ test('F12: a slot comes back after an IP-literal fetch and after a lookup that t
   // four public IP literals (their certificate is app.example.com's, so each is refused after the dial)
   const lits = await Promise.all(['a', 'b', 'c', 'd'].map((p) => f(`https://93.184.215.14/oauth/${p}.json`)));
   assert.deepEqual(lits, [null, null, null, null]);
+  assert.equal(h.calls.dial.length, 4, 'each IP literal took a slot and was dialled');
   await new Promise((ok) => setImmediate(ok));
   assert.equal((await f(URL1))?.client_id, URL1, 'the IP-literal fetches gave their slots back');
   // a resolver that throws as it is called (not a rejected promise), on a fetcher of its own
