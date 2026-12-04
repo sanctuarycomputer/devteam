@@ -6,6 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import path from 'node:path';
 import { fleetFixture, write } from './lib/kit.mjs';
 import { validate, staticPage } from '../docs/devteam/scripts/canvas.mjs';
@@ -52,6 +53,33 @@ function project(name, { forge = 'github' } = {}) {
   };
   const tidy = () => g(['worktree', 'remove', '--force', wt], old);
   return { ...F, ENV, run, wt, dir, doc, remoteTip, mainTip, head, ghCalls, openPr, landedMark, make, sessionEdit, mergeIn, tidy };
+}
+
+// a commit-graph (generation v1, as git writes it) whose entry for main's first parent is given tip as a
+// second parent, generations raised to match: git reads every ancestor's parents from the graph, and only the
+// commits named from their objects (final-10b F1's forgery)
+function forgeGraph(P, tip, m) {
+  const mp = P.g(['rev-parse', `${m}^1`], P.old);
+  P.g(['-c', 'commitGraph.generationVersion=1', 'commit-graph', 'write', '--reachable'], P.old);
+  const f = path.join(P.old, '.git', 'objects', 'info', 'commit-graph');
+  const b = fs.readFileSync(f);
+  assert.equal(b.toString('latin1', 0, 4), 'CGPH', 'a commit-graph');
+  const chunks = {};
+  for (let i = 0; i <= b[6]; i++) { const o = 8 + i * 12; chunks[b.toString('latin1', o, o + 4)] = Number(b.readBigUInt64BE(o + 4)); }
+  assert.ok(!chunks.GDA2, 'generation v1, no GDA2 chunk');
+  const N = b.readUInt32BE(chunks.OIDF + 255 * 4);
+  const idx = (h) => { for (let i = 0; i < N; i++) if (b.toString('hex', chunks.OIDL + i * 20, chunks.OIDL + i * 20 + 20) === h) return i; throw new Error(`not in the graph: ${h}`); };
+  const at = (i) => chunks.CDAT + i * 36;
+  const gen = (i) => b.readUInt32BE(at(i) + 28) >>> 2;
+  const setGen = (i, g) => { const v = b.readUInt32BE(at(i) + 28); b.writeUInt32BE(((g << 2) | (v & 3)) >>> 0, at(i) + 28); };
+  const ip = idx(mp); const it = idx(tip); const im = idx(m);
+  if (b.readUInt32BE(at(ip) + 24) === 0x70000000) b.writeUInt32BE(it, at(ip) + 24); else b.writeUInt32BE(it, at(ip) + 20);
+  if (gen(ip) <= gen(it)) setGen(ip, gen(it) + 1);
+  if (gen(im) <= gen(ip)) setGen(im, gen(ip) + 1);
+  crypto.createHash('sha1').update(b.subarray(0, b.length - 20)).digest().copy(b, b.length - 20);
+  fs.chmodSync(f, 0o644);
+  fs.writeFileSync(f, b);
+  return f;
 }
 
 // a valid canvas-doc@1 whose static page passes 8 MB: a nesting chain of components, each holding an
@@ -305,7 +333,7 @@ test('C6: canvas new starts again over a branch left at main, refuses an unmerge
   } finally { R.done(); }
 });
 
-test('C7: canvas new and canvas edit read origin\'s main by sha before judging anything: a forged origin/main under a blank remote.origin.fetch never reaches origin (final-7 F1) nor passes an unmerged branch as merged, a shadowing origin/main branch is refused (final-8 F1), and neither a replace ref nor a grafts file passes it as merged (final-9 F1)', () => {
+test('C7: canvas new and canvas edit read origin\'s main by sha before judging anything: a forged origin/main under a blank remote.origin.fetch never reaches origin (final-7 F1) nor passes an unmerged branch as merged, a shadowing origin/main branch is refused (final-8 F1), neither a replace ref nor a grafts file passes it as merged (final-9 F1), and no config, ref or auxiliary file of a session\'s splits the read from the push, judges merged or runs while a canvas is committed (final-10 F1, final-10b F1, F2)', () => {
   const P = project('canvas-forged');
   try {
     const realMain = () => P.g(['ls-remote', 'origin', 'refs/heads/main'], P.old).split('\t')[0];
@@ -417,6 +445,130 @@ test('C7: canvas new and canvas edit read origin\'s main by sha before judging a
     }
     fs.rmSync(grafts);
   } finally { R.done(); }
+  // final-10's class, a step per vector (the list is verification.md's): config, refs and auxiliary files a
+  // session can write never answer the read from one repository and take the push to another, never change
+  // what is judged merged, and run nothing while a canvas is committed (final-10 F1, final-10b F1, F2)
+  const T = project('canvas-git-trust');
+  try {
+    const realTip = (br = BR) => { try { return T.g(['rev-parse', `refs/heads/${br}`], T.org); } catch { return null; } };
+    const anc = (a, b) => { try { T.g(['merge-base', '--is-ancestor', a, b], T.old); return true; } catch { return false; } };
+    // final-9 Q3's shape: merged, opened again from main, two edits pushed and unmerged, tidied
+    T.make();
+    T.mergeIn('merge');
+    T.tidy();
+    assert.equal(T.run(['canvas', 'edit', 'demo']).status, 0, 'C7 setup: edit after the merge');
+    T.sessionEdit(1);
+    T.sessionEdit(2);
+    T.tidy();
+    const tip = realTip();
+    const m = T.g(['rev-parse', 'main'], T.org);
+    const refused = (label, re, args = ['edit', 'demo']) => {
+      const r = T.run(['canvas', ...args]);
+      assert.notEqual(r.status, 0, `${label}: canvas ${args[0]} is refused\n${r.text}`);
+      assert.match(r.text, re, `${label}: it says why\n${r.text}`);
+      assert.equal(realTip(), tip, `${label}: origin's unmerged work is left as it is`);
+      assert.ok(!fs.existsSync(T.wt), `${label}: and makes no worktree`);
+    };
+    // the commit-graph (final-10b F1): read with core.commitGraph=false
+    const graph = forgeGraph(T, tip, m);
+    assert.ok(anc(tip, m), 'C7g the forged graph makes plain git call the tip merged');
+    refused('C7g a commit-graph that merges the branch', /is not merged/);
+    fs.rmSync(graph);
+    // a mirror whose main is a forged merge of the branch
+    const fake = path.join(T.base, 'fake.git');
+    T.g(['clone', '-q', '--bare', T.org, fake], T.base);
+    const fm = T.g(['commit-tree', `${m}^{tree}`, '-p', m, '-p', tip, '-m', 'forged merge'], T.old);
+    T.g(['push', '-q', fake, `${fm}:refs/heads/main`], T.old);
+    // a push url beside the url (final-10 F1): the mirror read, origin pushed
+    T.g(['config', 'remote.origin.url', fake], T.old);
+    T.g(['config', 'remote.origin.pushurl', T.org], T.old);
+    refused('C7h a push url beside a mirror\'s url', /remote\.origin\.pushurl/);
+    refused('C7h new too', /remote\.origin\.pushurl/, ['new', 'demo', '--title', 'Demo canvas', '--summary', 'Again']);
+    T.g(['config', '--unset', 'remote.origin.pushurl'], T.old);
+    T.g(['config', 'remote.origin.url', T.org], T.old);
+    // url rewriting (final-10b F2): the read sent to the mirror, the push back to origin
+    T.g(['config', `url.${fake}.insteadOf`, T.org], T.old);
+    T.g(['config', `url.${T.org}/.pushInsteadOf`, T.org], T.old);
+    refused('C7i insteadOf to a mirror', /insteadof/);
+    T.g(['config', '--unset', `url.${fake}.insteadOf`], T.old);
+    refused('C7i pushInsteadOf alone', /pushinsteadof/);
+    T.g(['config', '--unset', `url.${T.org}/.pushInsteadOf`], T.old);
+    // a transport program, proxy or certificate of the session's choosing, a second url, a command as the url
+    for (const [k, v] of [['remote.origin.uploadpack', 'git-upload-pack'], ['remote.origin.receivepack', 'git-receive-pack'], ['remote.origin.vcs', 'mirror'], ['remote.origin.proxy', 'http://127.0.0.1:9'], ['core.sshCommand', 'ssh'], ['core.gitProxy', 'proxy'], ['http.sslVerify', 'false'], ['http.sslCAInfo', '/dev/null']]) {
+      T.g(['config', k, v], T.old);
+      refused(`C7j ${k}`, new RegExp(k.replace(/\./g, '\\.'), 'i'));
+      T.g(['config', '--unset', k], T.old);
+    }
+    T.g(['config', '--add', 'remote.origin.url', fake], T.old);
+    refused('C7j a second origin url', /origin has 2 urls \(git config --get-all remote.origin.url\): canvas edit reads and pushes one/);
+    T.g(['config', '--unset-all', 'remote.origin.url'], T.old);
+    T.g(['config', 'remote.origin.url', 'ext::git-upload-pack %S'], T.old);
+    refused('C7j a command as the url', /runs a command \(ext::\)/);
+    T.g(['config', 'remote.origin.url', T.org], T.old);
+    // auxiliary files no setting turns off
+    const alt = path.join(T.old, '.git', 'objects', 'info', 'alternates');
+    write(alt, `${path.join(T.org, 'objects')}\n`);
+    refused('C7k objects/info/alternates', /objects\/info\/alternates is there/);
+    fs.rmSync(alt);
+    const infoAttrs = path.join(T.old, '.git', 'info', 'attributes');
+    write(infoAttrs, '*.json filter=evil\n');
+    refused('C7l info/attributes', /info\/attributes is there/);
+    fs.rmSync(infoAttrs);
+    // config included only in the canvas's worktree (includeIf onbranch): the push goes from the main
+    // checkout, where config was read, so a pushInsteadOf there sends nothing to the mirror
+    const inc = path.join(T.base, 'onbranch.gitconfig');
+    write(inc, `[url "${fake}"]\n\tpushInsteadOf = ${T.org}\n`);
+    T.g(['config', 'includeIf.onbranch:chore-canvas-*.path', inc], T.old);
+    const fakeMain = T.g(['rev-parse', 'main'], fake);
+    const viaInc = T.run(['canvas', 'new', 'other', '--title', 'Other', '--summary', 'Other']);
+    assert.equal(viaInc.status, 0, `C7m canvas new under a worktree-only pushInsteadOf\n${viaInc.text}`);
+    assert.ok(realTip('chore-canvas-other'), 'C7m the branch is on origin');
+    assert.throws(() => T.g(['rev-parse', '--verify', 'refs/heads/chore-canvas-other'], fake), 'C7m and not on the mirror');
+    assert.equal(T.g(['rev-parse', 'main'], fake), fakeMain, 'C7m the mirror as it was');
+    T.g(['config', '--unset', 'includeIf.onbranch:chore-canvas-*.path'], T.old);
+    // programs a session's config or files would run while a canvas is committed: none runs, and the
+    // canvas is committed as written
+    const marks = path.join(T.base, 'marks');
+    fs.mkdirSync(marks, { recursive: true });
+    const script = (name, tail = '') => { const f = path.join(T.base, `${name}.sh`); write(f, `#!/bin/sh\necho ran >> '${path.join(marks, name)}'\n${tail}`); fs.chmodSync(f, 0o755); return f; };
+    for (const h of ['post-checkout', 'pre-commit', 'post-commit', 'pre-push', 'reference-transaction']) {
+      const f = path.join(T.old, '.git', 'hooks', h);
+      write(f, `#!/bin/sh\necho ${h} >> '${path.join(marks, 'hooks')}'\n`);
+      fs.chmodSync(f, 0o755);
+    }
+    T.g(['config', 'core.fsmonitor', script('fsmonitor')], T.old);
+    T.g(['config', 'commit.gpgSign', 'true'], T.old);
+    T.g(['config', 'gpg.program', script('gpg', 'exit 1\n')], T.old);
+    const attrsFile = path.join(T.base, 'attributes');
+    write(attrsFile, '*.json filter=evil\n');
+    T.g(['config', 'core.attributesFile', attrsFile], T.old);
+    T.g(['config', 'filter.evil.clean', script('filter', 'cat\n')], T.old);
+    const ran = T.run(['canvas', 'new', 'quiet', '--title', 'Quiet', '--summary', 'Quiet']);
+    assert.equal(ran.status, 0, `C7n canvas new with hooks, an fsmonitor, a signing program and an attributes file set\n${ran.text}`);
+    const markOf = (n) => fs.existsSync(path.join(marks, n)) ? fs.readFileSync(path.join(marks, n), 'utf8') : '';
+    assert.equal(markOf('hooks'), '', 'C7n no hook runs');
+    assert.equal(markOf('fsmonitor'), '', 'C7o no fsmonitor runs');
+    assert.equal(markOf('gpg'), '', 'C7p no signing program runs');
+    assert.equal(markOf('filter'), '', 'C7q no filter named by an attributes file runs');
+    const quietWt = path.join(T.old, '.worktrees', 'chore-canvas-quiet');
+    assert.equal(T.g(['show', `${realTip('chore-canvas-quiet')}:${ART}/quiet/canvas.json`], T.org), fs.readFileSync(path.join(quietWt, ART, 'quiet', 'canvas.json'), 'utf8').replace(/\n$/, ''), 'C7q committed as written');
+    for (const k of ['core.fsmonitor', 'commit.gpgSign', 'gpg.program', 'core.attributesFile']) T.g(['config', '--unset', k], T.old);
+    for (const h of ['post-checkout', 'pre-commit', 'post-commit', 'pre-push', 'reference-transaction']) fs.rmSync(path.join(T.old, '.git', 'hooks', h));
+    // a filter the tree's own .gitattributes names, defined by a session's config: it never runs (not even its
+    // smudge, as the worktree checks main's .json out), and a canvas under it is refused, nothing committed
+    write(path.join(T.old, '.gitattributes'), '*.json filter=evil\n');
+    write(path.join(T.old, 'docs/devteam/project/plain.json'), '{}\n');
+    T.g(['add', '.gitattributes', 'docs/devteam/project/plain.json'], T.old);
+    T.g(['commit', '-qm', 'attributes'], T.old);
+    T.g(['push', '-q', 'origin', 'main'], T.old);
+    T.g(['config', 'filter.evil.smudge', script('filter', 'cat\n')], T.old);
+    fs.rmSync(path.join(marks, 'filter'), { force: true });
+    const gated = T.run(['canvas', 'new', 'gated', '--title', 'Gated', '--summary', 'Gated']);
+    assert.notEqual(gated.status, 0, `C7r canvas new under a tree's filter is refused\n${gated.text}`);
+    assert.match(gated.text, /filter=evil from the tree's \.gitattributes/, `C7r it names the filter\n${gated.text}`);
+    assert.equal(realTip('chore-canvas-gated'), null, 'C7r nothing pushed');
+    assert.equal(markOf('filter'), '', 'C7r and the filter never ran');
+  } finally { T.done(); }
 });
 
 test('C5: canvas show --json gives the document, its rev and where it is; canvas check, and artifact check through it, refuse a broken document and a page over 8 MB', () => {

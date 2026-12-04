@@ -16616,16 +16616,61 @@ async function cmdCanvas(ask = null) {
   const writer = sub === 'edit' && flags.owner ? 'owner' : 'supervisor';
   if (!commonDir || !projectInRepo) die('canvases need a git checkout with the project folder inside it');
   if (repoRoot !== mainRoot) die(`run this from the main checkout (${mainRoot})`);
-  // history as origin has it (final-9 F1, final-9b F1): a replace ref (refs/replace, core.useReplaceRefs)
-  // and a grafts file are any session's to write, and plain git follows them, so every git from here
-  // ignores replace refs: the env, and the config's false through GIT_CONFIG_COUNT (against a config's
-  // true, git 2.39's merge-base follows a replace ref under the env alone, kit-778, and its cherry under
-  // the config alone); and a grafts file is refused
+  // history, and origin, as origin has them (final-9 F1, final-9b F1, final-10 F1, final-10b F1, F2): config,
+  // refs and the repository's auxiliary files are any session's to write, and plain git follows them. So every
+  // git from here ignores replace refs (the env, which git 2.39's cherry needs, and the config's false, which its
+  // merge-base needs against a config's true: kit-778), reads no commit-graph, runs no hook, fsmonitor or signing
+  // program or filter, and takes attributes from the tree alone
   process.env.GIT_NO_REPLACE_OBJECTS = '1';
+  const pinned = [
+    ['core.useReplaceRefs', 'false'],
+    ['core.commitGraph', 'false'],
+    ['core.hooksPath', '/dev/null'],
+    ['core.fsmonitor', 'false'],
+    ['core.attributesFile', '/dev/null'],
+    ['commit.gpgSign', 'false'],
+    // and every filter driver a config defines runs nothing (an empty command is no filter)
+    ...(git(['config', '-z', '--name-only', '--get-regexp', '^filter\\..*\\.(clean|smudge|process)$'], mainRoot) ?? '').split('\0').filter(Boolean).map((k) => [k, '']),
+  ];
   const cfgAt = Number(process.env.GIT_CONFIG_COUNT) || 0;
-  Object.assign(process.env, { GIT_CONFIG_COUNT: String(cfgAt + 1), [`GIT_CONFIG_KEY_${cfgAt}`]: 'core.useReplaceRefs', [`GIT_CONFIG_VALUE_${cfgAt}`]: 'false' });
-  const grafts = path.join(commonDir, 'info', 'grafts');
-  if (fs.existsSync(grafts)) die(`${grafts} is there: it rewrites history, so whether a branch is merged can't be told; remove it; canvas ${sub} changed nothing`);
+  pinned.forEach(([k, v], i) => Object.assign(process.env, { [`GIT_CONFIG_KEY_${cfgAt + i}`]: k, [`GIT_CONFIG_VALUE_${cfgAt + i}`]: v }));
+  process.env.GIT_CONFIG_COUNT = String(cfgAt + pinned.length);
+  // the auxiliary files no setting turns off: refused while they are there
+  const aux = [
+    ['info/grafts', 'it rewrites history, so whether a branch is merged can\'t be told'],
+    ['objects/info/alternates', 'another repository\'s objects would count as this one\'s'],
+    ['info/attributes', 'it changes how the canvas\'s files are committed'],
+  ];
+  for (const [f, why] of aux) if (fs.existsSync(path.join(commonDir, f))) die(`${path.join(commonDir, f)} is there: ${why}; remove it; canvas ${sub} changed nothing`);
+  // one origin url, the one read and the one pushed (final-10 F1, final-10b F2): no push url beside it, no url
+  // rewriting, no transport program or proxy, and no certificate of its own, any of which could answer the
+  // read from one repository and take the push to another; every scope read, includes followed
+  const urls = (git(['config', '-z', '--get-all', 'remote.origin.url'], mainRoot) ?? '').split('\0').filter(Boolean);
+  if (urls.length !== 1) die(`origin has ${urls.length} urls (git config --get-all remote.origin.url): canvas ${sub} reads and pushes one; keep one; changed nothing`);
+  const url = urls[0];
+  if (/^(ext|fd)::/i.test(url)) die(`origin's url runs a command (${url.split('::')[0]}::): canvas ${sub} reads and pushes a repository's url; changed nothing`);
+  const setKeys = (re, type = []) => (git(['config', ...type, '-z', '--get-regexp', re], mainRoot) ?? '').split('\0').filter(Boolean).map((e) => e.split('\n'));
+  const bent = [
+    ...setKeys('^remote\\.origin\\.(pushurl|uploadpack|receivepack|vcs|proxy)$'),
+    ...setKeys('^url\\..*\\.(insteadof|pushinsteadof)$'),
+    ...setKeys('^core\\.(sshcommand|gitproxy)$'),
+    ...setKeys('^http\\..*(sslcainfo|sslcapath)$'),
+    ...setKeys('^http\\..*sslverify$', ['--type=bool']).filter(([, v]) => v === 'false'),
+  ].map(([k]) => k);
+  if (bent.length) die(`${[...new Set(bent)].join(', ')} set (git config --show-origin --get-regexp <key>): it can answer canvas ${sub}'s read from one repository and take its push to another; unset it; changed nothing`);
+  // and git's own word for it: the url fetched from and the one pushed to are that url as written
+  for (const push of [[], ['--push']]) if (git(['remote', 'get-url', ...push, '--all', 'origin'], mainRoot) !== url) die(`git remote get-url ${push.length ? '--push ' : ''}--all origin is not origin's url as configured: canvas ${sub} reads and pushes one url; changed nothing`);
+  // origin read at that url, by sha, after every check: main and the branch must be what they judged
+  const atUrl = (at, b) => {
+    const mb = loadSettings().main_branch;
+    const r = gitRun(['ls-remote', url, `refs/heads/${mb}`, `refs/heads/${branchOf(s)}`], mainRoot);
+    if (r.status !== 0) die(`could not read origin at its url (${redactUrl(firstLine(r.err)) || `exit ${r.status}`}); canvas ${sub} changed nothing`);
+    const got = Object.fromEntries(r.out.split('\n').filter(Boolean).map((l) => l.split('\t').reverse()));
+    if (got[`refs/heads/${mb}`] !== at.main || (got[`refs/heads/${branchOf(s)}`] ?? null) !== (b.origin ?? null)) die(`origin at its url has ${mb} at ${got[`refs/heads/${mb}`]?.slice(0, 8) ?? 'nothing'} and ${branchOf(s)} at ${got[`refs/heads/${branchOf(s)}`]?.slice(0, 8) ?? 'nothing'}, not what was judged (${at.main.slice(0, 8)}, ${b.origin?.slice(0, 8) ?? 'nothing'}): it moved meanwhile; try again; canvas ${sub} changed nothing`);
+  };
+  // pushed to that url from this checkout, where its config was read (a worktree's includeIf could rewrite it
+  // there), by the commit's sha, so no ref moved meanwhile is what goes
+  const pushTo = (head, b) => gitRun(['push', '--quiet', `--force-with-lease=refs/heads/${branchOf(s)}:${b.origin ?? ''}`, url, `${head}:refs/heads/${branchOf(s)}`], mainRoot);
   // origin's main read by sha before anything is judged against main (final-7 F1, final-8 F1):
   // origin/main is any session's to set, and a fetch under a blanked remote.origin.fetch leaves it.
   // fetchLinkMain sets it by sha; every merged and on-main check after reads mainRef(), so that must
@@ -16654,6 +16699,7 @@ async function cmdCanvas(ask = null) {
     const b = choreBranch(`canvas-${s}`);
     if (b.diverged) die(`${branchOf(s)} differs here (${b.local}) and on origin (${b.origin}): bring them together first; canvas new changed nothing`);
     if (b.tip && !choreTipMerged(`canvas-${s}`, b.tip)) die(`${branchOf(s)} is there already at ${b.tip}, not merged: it is another canvas's work (canvas edit ${s} --reopen opens it, once its PR is closed)`);
+    atUrl(at, b);
     const doc = { canvas: 1, rev: 0, tokens: {}, pages: [{ id: `${crypto.randomBytes(4).readUInt32BE(0).toString(36).padStart(6, '0').slice(-6)}-1`, name: 'Page 1', children: [] }], nodes: {} };
     const made = choreWorktree(`canvas-${s}`, { start: at.main });
     const dir = folderIn(made, s);
@@ -16673,10 +16719,15 @@ async function cmdCanvas(ask = null) {
     const a = artifactProblems(s, diskEntries(dir));
     const errs = [...p.errors, ...a.errors];
     if (errs.length) die(`canvas new: ${errs.join('; ')} (nothing committed; .worktrees/${branchOf(s)} is left as it is)`);
+    // committed as written: no filter or encoding the tree's attributes name, whose program or table a
+    // session's config defines (final-10's hunt)
+    const files = ['canvas.json', 'artifact.json', 'index.html'].map((f) => path.join(ARTIFACTS_REL, s, f));
+    const attrs = gitOrDie(['check-attr', '-z', 'filter', 'working-tree-encoding', '--', ...files], made).split('\0');
+    for (let i = 0; i + 2 < attrs.length; i += 3) if (!['unspecified', 'unset'].includes(attrs[i + 2])) die(`canvas new: ${attrs[i]} has ${attrs[i + 1]}=${attrs[i + 2]} from the tree's .gitattributes: a canvas's files are committed as written; nothing committed; remove .worktrees/${branchOf(s)} (git worktree remove)`);
     gitOrDie(['add', '--', path.join(ARTIFACTS_REL, s)], made);
     gitOrDie(['commit', '--quiet', '-m', `canvas ${s}: new`], made);
     const head = gitOrDie(['rev-parse', 'HEAD'], made);
-    const push = gitRun(['push', '--quiet', `--force-with-lease=${branchOf(s)}:${b.origin ?? ''}`, 'origin', `${branchOf(s)}:${branchOf(s)}`], made);
+    const push = pushTo(head, b);
     choreRecord(`canvas-${s}`, `canvas ${s}: ${manifest.title}`, manifest.for.filter((x) => typeof x === 'string'));
     if (push.status !== 0) die(`canvas ${s}: committed at ${head} in .worktrees/${branchOf(s)}, but the push failed (${firstLine(push.err) || `exit ${push.status}`}): push it with git -C .worktrees/${branchOf(s)} push origin ${branchOf(s)}`);
     return out(`${made}\ncanvas ${s}: ${branchOf(s)} at ${head}, pushed; canvas.json, artifact.json and index.html`);
@@ -16716,10 +16767,11 @@ async function cmdCanvas(ask = null) {
     if (b.diverged) die(`${branchOf(s)} differs here (${b.local}) and on origin (${b.origin}): bring them together first; canvas edit changed nothing`);
     if (b.tip && !choreTipMerged(`canvas-${s}`, b.tip)) die(`${branchOf(s)} at ${b.tip} is not merged: its PR is open or was closed; canvas edit --reopen ${s} reopens it as it stands once its PR is closed`);
     if (!mainHasCanvas()) die(`no canvas ${s} on main: canvas new ${s} makes one`);
+    atUrl(at, b);
     // afresh from main (-B), pushed over the merged tip
     const made = choreWorktree(`canvas-${s}`, { start: at.main });
     const head = gitOrDie(['rev-parse', 'HEAD'], made);
-    const push = gitRun(['push', '--quiet', `--force-with-lease=${branchOf(s)}:${b.origin ?? ''}`, 'origin', `${branchOf(s)}:${branchOf(s)}`], made);
+    const push = pushTo(head, b);
     try { fs.rmSync(landedFile(s), { force: true }); } catch {}
     if (writer === 'supervisor') appendLog({ type: 'act', class: 'chore-start', what: `canvas ${s}: open for editing, ${branchOf(s)} from main at ${head}`, refs: [branchOf(s)], reversible: true }, writer);
     if (push.status !== 0) die(`canvas ${s}: open in .worktrees/${branchOf(s)} at ${head}, but the push failed (${firstLine(push.err) || `exit ${push.status}`}); the next commit's push carries it`);
