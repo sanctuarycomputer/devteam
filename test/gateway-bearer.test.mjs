@@ -230,7 +230,70 @@ const HELD_WORDS = /can't post to a thread yet: that opens once each dashboard r
 const BODY = { '/api/thread-new': { title: 'From my laptop', text: 'hello from my laptop' }, '/api/thread-say': { id: 't-20261204-000000000-owner', text: 'more' }, '/mcp': { jsonrpc: '2.0', id: 1, method: 'ping' } };
 const send = (gw, method, route, on, token, o = {}) => gw.call(method, route.split('?')[0] === '/upload' ? `${route}?name=note.txt` : route, { on, token, ...(method === 'POST' ? { body: route.split('?')[0] === '/upload' ? 'a note' : BODY[route] ?? {} } : {}), ...o });
 
+// --- B1: §7's routes, every routes.json case, against the real gateway --------------------------------
+test('B1: a token opens exactly the routes its scopes name (routes.json); every other route with a token and no cookie is refused', async () => {
+  const gw = await box('routes');
+  try {
+    const t = await owner(gw);
+    for (const c of fx('routes.json').cases) {
+      const on = c.host === 'box' ? 'box' : c.host === 'project' ? 'alpha' : c.host === 'term' ? 'term' : 'cool-tiger';
+      const tok = c.expect?.audience === 'mcp' ? t.mcp : t.root;
+      clear();
+      const r = await send(gw, c.method, c.path, on, tok);
+      if (c.expect === 'refused') {
+        assert.equal(r.status, 400, `${c.name}: ${r.status} ${r.body}`);
+      } else if (c.expect && HELD.includes(c.path)) {
+        assert.equal(r.status, 403, `${c.name}: held until kit-74 (${r.status} ${r.body})`);
+        assert.match(r.body, HELD_WORDS, `${c.name}: in words that say why`);
+        assert.equal(dash.seen.length, 0, `${c.name}: the dashboard got nothing`);
+      } else if (c.expect) {
+        assert.ok(r.status === 200, `${c.name}: reached (${r.status} ${r.body})`);
+        if (c.host === 'project' && !c.path.startsWith('/upload')) assert.equal(dash.seen.length, 1, `${c.name}: the dashboard got it`);
+      } else if (c.host === 'term' || c.host === 'preview') {
+        assert.ok(r.status >= 400 && r.status !== 403, `${c.name}: the token opens nothing there (${r.status})`);
+      } else if (c.host === 'box' && c.path === '/mcp') {
+        // /mcp's own: a / token is refused there for its audience before the method is read (§13)
+        assert.equal(r.status, 403, `${c.name}: refused (${r.status} ${r.body})`);
+        assert.equal(authOf(r), 'Bearer error="insufficient_scope", scope="mcp"', c.name);
+      } else {
+        assert.equal(r.status, 403, `${c.name}: refused (${r.status} ${r.body})`);
+        assert.equal(authOf(r), 'Bearer error="insufficient_scope"', `${c.name}: the same 403 for every route no scope opens`);
+      }
+      if (!c.expect) assert.equal(dash.seen.length + dev.seen.length, 0, `${c.name}: nothing behind the gateway got it`);
+    }
+    // a cookie and a token: refused on each host, /mcp included; the cookie alone answers as today
+    const cookie = gw.people['p-owner'].cookie;
+    clear();
+    for (const [m, route, on, tok] of [['GET', '/box.json', 'box', t.root], ['GET', '/api/data', 'alpha', t.root], ['POST', '/api/thread-say', 'alpha', t.root], ['POST', '/mcp', 'box', t.mcp]]) {
+      const r = await send(gw, m, route, on, tok, { cookie });
+      assert.equal(r.status, 400, `${route} on ${on} with a cookie and a token`);
+    }
+    assert.equal(dash.seen.length, 0, 'none reached the dashboard');
+    assert.equal((await gw.call('GET', '/box.json', { cookie })).status, 200, 'the cookie alone');
+  } finally { await gw.close(); }
+});
 
+// --- B2: each token only for its audience, and only with the scope a route needs ---------------------
+test('B2: an /mcp token is refused on the hub\'s reads and the turn post; a / token at /mcp; a token without a route\'s scope', async () => {
+  const gw = await box('audience');
+  try {
+    const t = await owner(gw);
+    clear();
+    for (const [m, route, on, scope] of [['GET', '/box.json', 'box', 'hub:read'], ['GET', '/instances.json', 'box', 'hub:read'], ['GET', '/memory.json', 'box', 'hub:read'], ['GET', '/api/data', 'alpha', 'hub:read'], ['GET', '/api/threads', 'alpha', 'hub:read'], ['POST', '/api/thread-new', 'alpha', 'threads:write'], ['POST', '/api/thread-say', 'alpha', 'threads:write'], ['POST', '/upload', 'alpha', 'threads:write']]) {
+      const r = await send(gw, m, route, on, t.mcp);
+      assert.equal(r.status, 403, `the /mcp token at ${m} ${route}`);
+      assert.equal(authOf(r), `Bearer error="insufficient_scope", scope="${scope}"`, `${route}: names the scope it needs`);
+      // a / token narrowed to the other scope
+      const other = await send(gw, m, route, on, scope === 'hub:read' ? t.write : t.read);
+      assert.equal(other.status, 403, `a / token without ${scope} at ${route}`);
+      assert.equal(authOf(other), `Bearer error="insufficient_scope", scope="${scope}"`);
+    }
+    const r = await send(gw, 'POST', '/mcp', 'box', t.root);
+    assert.equal(r.status, 403, 'the / token at /mcp');
+    assert.equal(authOf(r), 'Bearer error="insufficient_scope", scope="mcp"');
+    assert.equal(dash.seen.length + hub.seen.filter((x) => !x.url.startsWith('/instances.json')).length, 0, 'nothing went on');
+  } finally { await gw.close(); }
+});
 
 // --- B3: /mcp before the MCP goal, every mcp.json case -----------------------------------------------
 test('B3: /mcp answers mcp.json: 401 naming the metadata and the scope without a token; initialize as devteam; the tools come later', async () => {
@@ -281,11 +344,150 @@ test('B3: /mcp answers mcp.json: 401 naming the metadata and the scope without a
   } finally { await imaged.close(); }
 });
 
+// --- B4: what a dashboard is told: the person, the mark, and on a thread post the dashboard's origin --
+test('B4: a grant\'s request reaches the dashboard with x-devteam-person and the mark the gateway set; a client\'s own mark is stripped', async () => {
+  const gw = await box('mark');
+  try {
+    const t = await owner(gw, 'hub:read threads:write mcp');
+    const forged = { 'x-devteam-grant': ['g-evil;owner-act=1;label=x', 'g-evil2;owner-act=1;label=y'], 'x-devteam-person': 'p-evil;name=Eve' };
+    const want = `${t.id};owner-act=0;label=Alex's%20MacBook`;
+    for (const [m, route] of [['GET', '/api/data'], ['GET', '/api/threads']]) {
+      clear();
+      const r = await send(gw, m, route, 'alpha', t.read, { headers: forged });
+      assert.equal(r.status, 200, `${route}: ${r.body}`);
+      const h = dash.seen[0];
+      assert.equal(h.headers['x-devteam-person'], 'p-owner;name=Alex%20Rivera', `${route}: the grant's person`);
+      assert.equal(h.headers['x-devteam-level'], 'full');
+      const marks = h.rawHeaders.filter((x, i) => i % 2 === 0 && x.toLowerCase() === 'x-devteam-grant');
+      assert.equal(marks.length, 1, `${route}: one mark, the gateway's`);
+      assert.equal(h.headers['x-devteam-grant'], want, `${route}: the mark`);
+      assert.deepEqual(parseGrantMark(h.rawHeaders), { id: t.id, ownerAct: false, label: 'Alex\'s MacBook' }, `${route}: the contract's reader takes it`);
+      assert.equal(h.headers.origin, undefined, `${route}: no origin added`);
+      assert.equal(h.headers['sec-fetch-site'], undefined, `${route}: no sec-fetch-site added`);
+    }
+    // owner-act=1 only with owner:act in the token; a label beyond ASCII, percent-encoded
+    const label = 'Café ☕ laptop';
+    const o = await owner(gw, undefined, label);
+    clear();
+    await send(gw, 'GET', '/api/data', 'alpha', o.root);
+    assert.equal(dash.seen[0].headers['x-devteam-grant'], `${o.id};owner-act=1;label=Caf%C3%A9%20%E2%98%95%20laptop`, 'owner-act=1 for the owner\'s owner:act token');
+    assert.deepEqual(parseGrantMark(dash.seen[0].rawHeaders), { id: o.id, ownerAct: true, label });
+    clear();
+    await send(gw, 'GET', '/api/data', 'alpha', o.read);
+    assert.equal(dash.seen[0].headers['x-devteam-grant'], `${o.id};owner-act=0;label=Caf%C3%A9%20%E2%98%95%20laptop`, 'a token narrowed past owner:act carries 0');
+    // a session's request: a client's mark is stripped on a project's host and a preview's
+    clear();
+    const cookie = gw.people['p-owner'].cookie;
+    assert.equal((await gw.call('GET', '/api/data', { on: 'alpha', cookie, headers: forged })).status, 200);
+    assert.equal(dash.seen[0].headers['x-devteam-grant'], undefined, 'no mark on a session\'s request');
+    assert.equal((await gw.call('GET', '/', { on: 'cool-tiger', cookie, headers: forged })).status, 200);
+    assert.equal(dev.seen[0].headers['x-devteam-grant'], undefined, 'nor to a preview');
+  } finally { await gw.close(); }
+});
 
+// --- B5: the thread posts are held for every token (ruling d-20261204-010038885) ----------------------
+test('B5: until each dashboard records a grant\'s posts (kit-74), thread-new and thread-say refuse every token, whatever its scopes, in words that say why', async () => {
+  const gw = await box('held');
+  try {
+    const o = await owner(gw); // every scope, owner:act included
+    const sam = await signIn(gw, 'p-sam');
+    const cases = [['the owner\'s owner:act token', o.root], ['the owner\'s threads:write token', o.write], ['a Full member\'s token', sam.root]];
+    for (const [who, tok] of cases) {
+      for (const route of HELD) {
+        for (const origin of [undefined, gw.originOf('alpha')]) {
+          clear();
+          const r = await send(gw, 'POST', route, 'alpha', tok, { headers: origin ? { origin } : {} });
+          const what = `${route} by ${who}${origin ? ', with the host\'s Origin' : ''}`;
+          assert.equal(r.status, 403, `${what}: held (${r.status} ${r.body})`);
+          assert.match(r.body, HELD_WORDS, `${what}: in words that say why`);
+          assert.equal(authOf(r), undefined, `${what}: not a scope's refusal, so no challenge`);
+          assert.equal(dash.seen.length, 0, `${what}: the dashboard got nothing`);
+        }
+      }
+    }
+    // the same tokens still read, and upload
+    clear();
+    assert.equal((await send(gw, 'GET', '/api/threads', 'alpha', o.root)).status, 200, 'reads stay open');
+    assert.equal((await send(gw, 'POST', '/upload', 'alpha', o.write)).status, 200, 'and the upload');
+  } finally { await gw.close(); }
+});
 
+// --- B6: no token passes the gateway ----------------------------------------------------------------
+test('B6: Authorization is stripped from what reaches the hub and a dashboard; a preview keeps its own; a gateway token at a preview or the terminal is refused, never forwarded', async () => {
+  const gw = await box('strip');
+  try {
+    const t = await owner(gw, 'hub:read threads:write mcp');
+    const cookie = gw.people['p-owner'].cookie;
+    clear();
+    for (const [m, route, on] of [['GET', '/api/data', 'alpha'], ['GET', '/api/threads', 'alpha'], ['GET', '/instances.json', 'box'], ['GET', '/memory.json', 'box']]) assert.equal((await send(gw, m, route, on, t.root)).status, 200, `${route} by the token`);
+    assert.equal((await gw.call('GET', '/api/data', { on: 'alpha', cookie })).status, 200, 'by the cookie');
+    assert.ok(dash.seen.length === 3 && hub.seen.length >= 2, `all forwarded (${dash.seen.length}, ${hub.seen.length})`);
+    for (const x of [...dash.seen, ...hub.seen]) assert.equal(x.headers.authorization, undefined, `no Authorization at ${x.url}`);
+    // a preview's own Authorization reaches it, with a session
+    clear();
+    assert.equal((await gw.call('GET', '/', { on: 'cool-tiger', cookie, headers: { authorization: 'Basic dXNlcjpwYXNz' } })).status, 200);
+    assert.equal(dev.seen[0]?.headers.authorization, 'Basic dXNlcjpwYXNz', 'the preview\'s own sign-in passes');
+    assert.equal(await gw.upgrade('/ws', { on: 'cool-tiger', headers: { authorization: 'Basic dXNlcjpwYXNz', cookie } }), 101, 'the preview\'s own sign-in opens its socket');
+    assert.equal(dev.seen.at(-1)?.headers.authorization, 'Basic dXNlcjpwYXNz', 'and reaches it');
+    dev.seen.length = 0;
+    // a gateway token, live or ended, access or refresh, in any case of the scheme: never forwarded
+    const ended = await owner(gw, 'hub:read');
+    assert.equal((await post(gw, '/auth/grant/revoke', [['token', ended.refresh]])).status, 200);
+    clear();
+    for (const v of [`Bearer ${t.root}`, `bearer ${t.mcp}`, `BEARER ${t.refresh}`, `Bearer ${ended.root}`, `Bearer ${ended.refresh}`]) {
+      const r = await gw.call('GET', '/', { on: 'cool-tiger', cookie, headers: { authorization: v } });
+      assert.equal(r.status, 400, `with a session, ${v.split(' ')[0]} …: refused`);
+      assert.match(r.body, /never sent to a preview/);
+      const term = await gw.call('GET', '/', { on: 'term', cookie, headers: { authorization: v } });
+      assert.equal(term.status, 400, 'on the terminal\'s host too');
+    }
+    // without a session a preview's host is read as any label's: 401 for a bad or ended token, 404 for a good one
+    assert.equal((await gw.call('GET', '/', { on: 'cool-tiger', token: t.root })).status, 404, 'a good token: 404, never the preview');
+    assert.equal((await gw.call('GET', '/', { on: 'cool-tiger', token: ended.root })).status, 401, 'an ended one: 401');
+    for (const on of ['cool-tiger', 'alpha', 'nosuchname', 'twin']) assert.equal((await gw.call('GET', '/api/data', { on, token: u(crypto.randomBytes(32)) })).status, 401, `a bad token on ${on}: 401 alike`);
+    assert.equal((await gw.call('GET', '/api/data', { on: 'nosuchname', token: t.root })).status, 404, 'a good token on a name nothing lists: 404');
+    assert.equal(dev.seen.length, 0, 'the preview got none of them');
+  } finally { await gw.close(); }
+});
 
+// --- B7: revoked, refused at the next request; no socket takes a token --------------------------------
+test('B7: a revoked grant\'s access token is refused at its next request; no WebSocket takes a token', async () => {
+  const gw = await box('revoke');
+  try {
+    const t = await owner(gw, 'hub:read threads:write mcp');
+    clear();
+    assert.equal((await send(gw, 'GET', '/api/data', 'alpha', t.root)).status, 200, 'live');
+    assert.equal((await post(gw, '/auth/grant/revoke', [['token', t.refresh]])).status, 200, 'revoked (RFC 7009)');
+    const r = await send(gw, 'GET', '/api/data', 'alpha', t.root);
+    assert.equal(r.status, 401, 'refused at the next request');
+    assert.equal(authOf(r), 'Bearer error="invalid_token"');
+    assert.equal((await send(gw, 'POST', '/mcp', 'box', t.mcp)).status, 401, 'its /mcp token too');
+    assert.equal(dash.seen.length, 1, 'only the request before the revoke went on');
+    // sockets: Authorization on the box's host or a project's is 400; a gateway token anywhere is 400
+    const live = await owner(gw, 'hub:read threads:write mcp');
+    const cookie = gw.people['p-owner'].cookie;
+    assert.equal(await gw.upgrade('/presence', { on: 'alpha', headers: { authorization: `Bearer ${live.root}` } }), 400, 'a project\'s presence socket with a token');
+    assert.equal(await gw.upgrade('/presence', { on: 'box', headers: { authorization: `Bearer ${live.root}`, cookie } }), 400, 'the box\'s, with a cookie too');
+    assert.equal(await gw.upgrade('/canvas', { on: 'alpha', headers: { authorization: 'Basic dXNlcjpwYXNz', cookie } }), 400, 'any Authorization on a project\'s host');
+    assert.equal(await gw.upgrade('/ws', { on: 'cool-tiger', headers: { authorization: `Bearer ${live.root}`, cookie } }), 400, 'a gateway token to a preview\'s socket');
+    assert.equal(await gw.upgrade('/ws', { on: 'term', headers: { authorization: `Bearer ${live.root}`, cookie } }), 400, 'or the terminal\'s');
+  } finally { await gw.close(); }
+});
 
 // --- B8, B9: no signed press with a token; the signatures' domains as they are -------------------------
+test('B8: with a token and no cookie the signed presses and the hub\'s /operator/ routes are refused, for an owner:act grant too', async () => {
+  const gw = await box('presses');
+  try {
+    const t = await owner(gw);
+    clear();
+    for (const [m, route, on] of [['POST', '/api/pane-answer', 'alpha'], ['POST', '/api/owner-setting', 'alpha'], ['POST', '/api/term/shell/open', 'alpha'], ['POST', '/api/term/supervisor/keys', 'alpha'], ['POST', '/api/term/shell/keys', 'alpha'], ['GET', '/operator/threads', 'box'], ['POST', '/operator/thread-new', 'box'], ['POST', '/operator/thread-say', 'box'], ['POST', '/operator/start', 'box'], ['POST', '/upload', 'box']]) {
+      const r = await send(gw, m, route, on, t.root, { headers: { origin: gw.originOf(on) } });
+      assert.equal(r.status, 403, `${m} ${route} on ${on} with an owner:act token`);
+    }
+    assert.equal(dash.seen.length, 0, 'the dashboard got none');
+    assert.equal(hub.seen.filter((x) => !x.url.startsWith('/instances.json')).length, 0, 'the hub got none');
+  } finally { await gw.close(); }
+});
 
 // --- B10, B11: the MCP server's metadata; the person read at each request ----------------------------
 test('B10: /.well-known/oauth-protected-resource/mcp is prm-mcp.json for this box, public', async () => {
@@ -303,5 +505,79 @@ test('B10: /.well-known/oauth-protected-resource/mcp is prm-mcp.json for this bo
     assert.equal(p.headers.allow, 'GET', 'a 405 names what is allowed (RFC 9110 §15.5.6)');
   } finally { await gw.close(); }
 });
+test('B11: the role is read at each request: a person now View is refused on thread posts; owner-act is 0 once the person is no longer the owner', async () => {
+  const gw = await box('standing');
+  try {
+    const sam = await signIn(gw, 'p-sam');
+    clear();
+    assert.equal((await send(gw, 'POST', '/upload', 'alpha', sam.root)).status, 200, 'Sam at Full uploads');
+    let s = gw.state();
+    gw.write({ ...s, people: s.people.map((p) => (p.id === 'p-sam' ? { ...p, level: 'view' } : p)) });
+    const u = await send(gw, 'POST', '/upload', 'alpha', sam.root);
+    assert.equal(u.status, 403, 'moved to View: refused at the next upload');
+    assert.equal(authOf(u), 'Bearer error="insufficient_scope", scope="threads:write"');
+    const r = await send(gw, 'POST', '/api/thread-say', 'alpha', sam.root);
+    assert.equal(r.status, 403, 'and on a thread post, for its scope before the hold');
+    assert.equal(authOf(r), 'Bearer error="insufficient_scope", scope="threads:write"', 'the post: refused as View, not only held');
+    assert.equal((await send(gw, 'GET', '/api/data', 'alpha', sam.root)).status, 200, 'still reads');
+    assert.equal(dash.seen.at(-1).headers['x-devteam-level'], 'view', 'at its level now');
+    assert.equal(dash.seen.filter((x) => x.method === 'POST').length, 0, 'no post reached the dashboard');
+    // the owner hands the box to Sam (moved back to Full): the old owner's owner:act token marks 0
+    s = gw.state();
+    gw.write({ ...s, people: s.people.map((p) => (p.id === 'p-sam' ? { ...p, level: 'full' } : p)) });
+    const o = await owner(gw);
+    clear();
+    await send(gw, 'GET', '/api/data', 'alpha', o.root);
+    assert.equal(dash.seen[0].headers['x-devteam-grant'], `${o.id};owner-act=1;label=Alex's%20MacBook`, 'the owner\'s mark');
+    const row = gw.state().people.find((p) => p.id === 'p-sam');
+    const tr = await gw.raw('POST', '/auth/people/transfer', { cookie: gw.people['p-owner'].cookie, body: { id: 'p-sam', rev: row.rev } });
+    assert.equal(tr.status, 200, tr.body);
+    clear();
+    assert.equal((await send(gw, 'GET', '/api/data', 'alpha', o.root)).status, 200, 'the same token, after the transfer');
+    assert.equal(dash.seen[0].headers['x-devteam-grant'], `${o.id};owner-act=0;label=Alex's%20MacBook`, 'owner-act 0 once no longer the owner');
+  } finally { await gw.close(); }
+});
 
+// --- B12: routes match by exact method and raw path -------------------------------------------------
+test('B12: with a threads:write token, a path that could reach another route is refused and the dashboard gets none', async () => {
+  const gw = await box('paths');
+  try {
+    const t = await owner(gw, 'hub:read threads:write mcp');
+    clear();
+    const listed = ['/api/thread-say/../answer', '/api/%2e%2e/answer', '/api/%2E%2E/answer', '/api/thread-say%2F..%2Fanswer', '/api/thread-say%2f..%2fanswer', '//api/thread-say'];
+    const more = fx('paths.json').cases.filter((c) => !c.ok).map((c) => c.path);
+    for (const p of [...new Set([...listed, ...more])]) {
+      const r = await gw.call('POST', p, { on: 'alpha', token: t.root, body: { id: 't-1', text: 'x' } });
+      assert.equal(r.status, 400, `${p}: ${r.status} ${r.body}`);
+    }
+    const r = await gw.call('POST', '/api/answer', { on: 'alpha', token: t.root, body: { id: 'q-1', answer: 'yes' } });
+    assert.equal(r.status, 403, '/api/answer: no scope opens it');
+    assert.equal(dash.seen.length, 0, 'the dashboard received none of them');
+  } finally { await gw.close(); }
+});
 
+// --- B13: the gateway's own /upload on a project's host ------------------------------------------------
+test('B13: a threads:write token\'s upload to a project\'s /upload passes its Origin rule and is stored; the token on any other route with an Origin rule is refused', async () => {
+  const gw = await box('upload');
+  try {
+    const t = await owner(gw, 'hub:read threads:write mcp');
+    for (const origin of [undefined, gw.originOf('alpha')]) {
+      const r = await gw.call('POST', '/upload?name=note.txt', { on: 'alpha', token: t.root, body: 'a note', type: 'text/plain', headers: { origin } });
+      assert.equal(r.status, 200, `Origin ${origin ?? 'absent'}: ${r.body}`);
+      assert.equal(fs.readFileSync(r.json.path, 'utf8'), 'a note', 'stored');
+      assert.ok(r.json.path.startsWith(gw.uploadsDir), 'in the box\'s dropped files');
+    }
+    assert.equal((await gw.call('POST', '/upload?name=x.txt', { on: 'alpha', token: t.root, body: 'x', headers: { origin: 'https://evil.example' } })).status, 403, 'another Origin');
+    assert.equal((await gw.call('POST', '/upload?name=x.txt', { on: 'alpha', token: t.read, body: 'x' })).status, 403, 'a token without threads:write');
+    const before = fs.readdirSync(gw.uploadsDir).length;
+    clear();
+    for (const [route, on] of [['/upload?name=y.txt', 'box'], ['/push/subscribe', 'box'], ['/public/publish', 'box'], ['/public/unpublish', 'box'], ['/auth/logout', 'box'], ['/operator/thread-say', 'box'], ['/api/answer', 'alpha'], ['/api/thread-resolve', 'alpha']]) {
+      for (const origin of [undefined, gw.originOf(on)]) {
+        const r = await gw.call('POST', route, { on, token: t.root, body: {}, headers: { origin } });
+        assert.equal(r.status, 403, `${route} on ${on}, Origin ${origin ?? 'absent'}`);
+      }
+    }
+    assert.equal(fs.readdirSync(gw.uploadsDir).length, before, 'nothing more stored');
+    assert.equal(dash.seen.length, 0, 'nothing forwarded');
+  } finally { await gw.close(); }
+});
