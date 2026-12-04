@@ -815,7 +815,7 @@
             "minimum": 1
           },
           "jobs": {
-            "description": "The processes the run may start, as worked out (passed only where it lowers a runner's own default: PARALLEL_TEST_PROCESSORS, jest/vitest --maxWorkers, node --test-concurrency; a run of another tool was passed nothing); absent: no cap.",
+            "description": "The processes the run was told it may start: node --test's --test-concurrency, the only runner the kit passes a number to (absent: none was passed).",
             "type": "integer",
             "minimum": 1
           },

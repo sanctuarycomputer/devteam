@@ -2446,7 +2446,7 @@ exit 0
       "key": "review_build_jobs",
       "group": "Merging and checks",
       "name": "Processes per check",
-      "description": "processes one check may start, passed only to lower a runner's default; none works it out from cores and load, 0 passes nothing",
+      "description": "processes a node --test check may start (no other runner is told); none works it out from cores and load, 0 passes nothing",
       "shown": "value",
       "value": null,
       "set": false,

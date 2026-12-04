@@ -96,123 +96,86 @@ test('a gate runs at low CPU and IO priority by default, at normal priority when
   } finally { fs.rmSync(base, { recursive: true, force: true }); }
 });
 
-test('a gate is told how many processes to start only where that lowers the runner\'s default: a quarter of the cgroup\'s cores, halved over 2x the host\'s load, never over a value already set', { skip: !linux && 'reads /proc' }, () => {
+test('only node --test is told how many processes to start: a quarter of the cgroup\'s cores, halved over 2x the host\'s load; jest, vitest, Rails, parallel_tests and make are told nothing', { skip: !linux && 'reads /proc' }, () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-gentle-jobs-'));
   try {
     const r = bareProject(base, 'gentle');
     const out = path.join(base, 'seen');
-    const run = (env, ...argv) => { const g = cli(r, ['gate', 'test', '--', ...(argv.length ? argv : ['sh', '-c', PROBE(out)])], env); assert.equal(g.status, 0, g.text); return gateLines(r).pop(); };
-    // 12 cores (cpu.max, capped at the host's), load 1: 3 on a host with 12 or more, as
-    // PARALLEL_TEST_PROCESSORS (parallel_tests' default is the cores); never JOBS, MAKEFLAGS or
-    // NODE_TEST_CONCURRENCY, whose runners are serial by default (a number there raises it)
+    const shim = path.join(base, 'bin');
+    const argsOut = path.join(base, 'args');
+    // runners that write down the arguments they got and what the env told them
+    const rec = `#!/bin/sh\nprintf '%s ' "$@" > '${argsOut}'\n${PROBE(out)}\n`;
+    for (const n of ['jest', 'vitest', 'rails', 'parallel_test', 'make']) write(path.join(shim, n), rec);
+    write(path.join(shim, 'npx'), '#!/bin/sh\nexec "$@"\n');
+    // a node that takes --test-concurrency (it answers the probe), and one that doesn't
+    write(path.join(shim, 'node'), `#!/bin/sh\ncase "$*" in *" -e true") exit 0 ;; esac\n${rec.slice(10)}`);
+    write(path.join(base, 'old', 'node'), `#!/bin/sh\ncase "$*" in *" -e true") exit 9 ;; esac\n${rec.slice(10)}`);
+    for (const n of ['jest', 'vitest', 'rails', 'parallel_test', 'make', 'npx', 'node']) fs.chmodSync(path.join(shim, n), 0o755);
+    fs.chmodSync(path.join(base, 'old', 'node'), 0o755);
+    const node = path.join(shim, 'node');
+    const env = (m) => ({ ...machine(base, m), PATH: `${shim}${path.delimiter}${process.env.PATH}` });
+    const run = (e, ...argv) => { const g = cli(r, ['gate', 'test', '--', ...argv], e); assert.equal(g.status, 0, g.text); return gateLines(r).pop(); };
+    const args = () => fs.readFileSync(argsOut, 'utf8').trim();
+    const noEnv = (what) => { const s = seen(out); assert.deepEqual([s.jobs, s.makeflags, s.ntc, s.pw, s.ptp], ['', '', '', '', ''], `${what}: no JOBS, MAKEFLAGS, NODE_TEST_CONCURRENCY, PARALLEL_WORKERS or PARALLEL_TEST_PROCESSORS`); };
+    const flag = (n) => (n ? `--test --test-concurrency=${n} a.test.mjs` : '--test a.test.mjs');
+    // 12 cores (cpu.max, capped at the host's), load 1: 3 on a host with 12 or more
     const j = jobsOf(12, 1);
-    let line = run(machine(base, { cores: 12, load: 1 }));
-    let s = seen(out);
-    assert.deepEqual([s.jobs, s.makeflags, s.ntc, s.pw, s.ptp], ['', '', '', '', j]);
+    let line = run(env({ cores: 12, load: 1 }), node, '--test', 'a.test.mjs');
+    assert.equal(args(), flag(j));
+    noEnv('node --test');
     assert.equal(line.jobs, j ? Number(j) : undefined);
     assert.equal(line.cores, coresOf(12), 'the cores are cpu.max\'s, never over the host\'s');
     assert.deepEqual(line.load, [1, 1], 'the load at the start and the end');
     assert.equal(line.load_cpus, 12, 'set against the host\'s CPUs (cpuinfo)');
     // a cgroup smaller than the host is read as itself: 4 cores, 1 job (cpu.max, not nproc)
-    line = run(machine(base, { cores: 4, load: 1 }));
+    line = run(env({ cores: 4, load: 1 }), node, '--test', 'a.test.mjs');
     assert.equal(line.cores, coresOf(4));
-    if (HOST > 4) assert.equal(seen(out).ptp, '1', 'cpu.max, not the host\'s count');
-    // the load is the host's, set against the host's CPUs: 30 on a 32-CPU host is not high for a
-    // 12-core cgroup; 30 on 12 CPUs is
-    run(machine(base, { cores: 12, load: 30, cpus: 32 }));
-    assert.equal(seen(out).ptp, jobsOf(12, 30, 32));
-    line = run(machine(base, { cores: 12, load: 30 }));
-    assert.equal(seen(out).ptp, jobsOf(12, 30));
-    if (HOST >= 12) assert.equal(seen(out).ptp, '2');
+    if (HOST > 4) assert.equal(args(), flag('1'), 'cpu.max, not the host\'s count');
+    // the host's load against the host's CPUs: 30 on 32 CPUs is not high for a 12-core cgroup; on 12 it is
+    run(env({ cores: 12, load: 30, cpus: 32 }), node, '--test', 'a.test.mjs');
+    assert.equal(args(), flag(jobsOf(12, 30, 32)));
+    line = run(env({ cores: 12, load: 30 }), node, '--test', 'a.test.mjs');
+    assert.equal(args(), flag(jobsOf(12, 30)));
+    if (HOST >= 12) assert.equal(args(), flag('2'));
     assert.deepEqual(line.load, [30, 30]);
     // exactly 2x is not above it
-    run(machine(base, { cores: 12, load: 24 }));
-    assert.equal(seen(out).ptp, jobsOf(12, 1));
+    run(env({ cores: 12, load: 24 }), node, '--test', 'a.test.mjs');
+    assert.equal(args(), flag(jobsOf(12, 1)));
     // one core: nothing to lower, nothing passed
-    line = run(machine(base, { cores: 1, load: 50 }));
-    assert.equal(seen(out).ptp, '');
+    line = run(env({ cores: 1, load: 50 }), node, '--test', 'a.test.mjs');
+    assert.equal(args(), flag(''));
     assert.equal(line.jobs, undefined);
-    // a value the caller set wins
-    run({ ...machine(base, { cores: 12, load: 1 }), PARALLEL_TEST_PROCESSORS: '7' });
-    assert.equal(seen(out).ptp, '7');
-    // Rails: never PARALLEL_WORKERS. Set, Rails skips its threshold (under 50 tests runs in one
-    // process), so even the `rails new` line would go from 1 process to N on a short run
-    write(path.join(r, 'test', 'test_helper.rb'), 'class ActiveSupport::TestCase\n  parallelize(workers: :number_of_processors)\nend\n');
-    run(machine(base, { cores: 12, load: 1 }));
-    assert.equal(seen(out).pw, '', 'parallelize(workers: :number_of_processors): no PARALLEL_WORKERS');
-    write(path.join(r, 'test', 'test_helper.rb'), 'class ActiveSupport::TestCase\n  parallelize(workers: 1)\nend\n');
-    run(machine(base, { cores: 12, load: 1 }));
-    assert.equal(seen(out).pw, '', 'parallelize(workers: 1) is the project\'s choice');
-    fs.rmSync(path.join(r, 'test'), { recursive: true });
-    // the setting's number, unless it is not fewer than the cores
-    editSettings(r, (x) => { x.review_build_jobs = 2; });
-    line = run(machine(base, { cores: 12, load: 30 }));
-    if (HOST > 2) { assert.equal(seen(out).ptp, '2'); assert.equal(line.jobs, 2); }
-    editSettings(r, (x) => { x.review_build_jobs = 64; });
-    line = run(machine(base, { cores: 12, load: 1 }));
-    assert.equal(seen(out).ptp, '', 'a setting at or over the cores raises nothing');
-    // 0 passes nothing
-    editSettings(r, (x) => { x.review_build_jobs = 0; });
-    line = run(machine(base, { cores: 12, load: 1 }));
-    s = seen(out);
-    assert.deepEqual([s.jobs, s.makeflags, s.ntc, s.pw, s.ptp], ['', '', '', '', '']);
-    assert.equal(line.jobs, undefined);
-    editSettings(r, (x) => { delete x.review_build_jobs; });
-    // argv a test runner reads: jest gets --maxWorkers, unless the command or its config sets its own
-    const shim = path.join(base, 'bin');
-    const argsOut = path.join(base, 'args');
-    write(path.join(shim, 'jest'), `#!/bin/sh\nprintf '%s ' "$@" > '${argsOut}'\n`);
-    write(path.join(shim, 'npx'), '#!/bin/sh\nexec "$@"\n');
-    // a node that takes --test-concurrency (it answers the probe), and one that doesn't
-    write(path.join(shim, 'node'), `#!/bin/sh\ncase "$*" in *-e*) exit 0 ;; esac\nprintf '%s ' "$@" > '${argsOut}'\n`);
-    write(path.join(base, 'old', 'node'), `#!/bin/sh\ncase "$*" in *-e*) exit 9 ;; esac\nprintf '%s ' "$@" > '${argsOut}'\n`);
-    for (const f of [path.join(shim, 'jest'), path.join(shim, 'npx'), path.join(shim, 'node'), path.join(base, 'old', 'node')]) fs.chmodSync(f, 0o755);
-    const env = { ...machine(base, { cores: 12, load: 1 }), PATH: `${shim}${path.delimiter}${process.env.PATH}` };
-    const args = () => fs.readFileSync(argsOut, 'utf8').trim();
-    const n = jobsOf(12, 1);
-    if (n) {
-      run(env, 'jest', '--ci');
-      assert.equal(args(), `--ci --maxWorkers=${n}`);
-      run(env, 'npx', 'jest');
-      assert.equal(args(), `--maxWorkers=${n}`, 'through npx too');
-      run(env, 'jest', '--ci', '--', 'pattern');
-      assert.equal(args(), `--ci --maxWorkers=${n} -- pattern`, 'before a -- separator');
-      run(env, 'jest', '--runInBand');
-      assert.equal(args(), '--runInBand', 'a gate that sets its own is left alone');
-      // a config that sets workers (maxWorkers: 1, a serial choice) is the project's: no flag over it
-      write(path.join(r, 'jest.config.js'), 'module.exports = { maxWorkers: 1 };\n');
-      run(env, 'jest', '--ci');
-      assert.equal(args(), '--ci', 'jest.config.js sets maxWorkers: the flag would beat it');
-      fs.rmSync(path.join(r, 'jest.config.js'));
-      write(path.join(r, 'package.json'), JSON.stringify({ name: 'x', jest: { maxWorkers: 1 } }));
-      run(env, 'jest', '--ci');
-      assert.equal(args(), '--ci', 'package.json jest.maxWorkers too');
-      // a package.json whose jest is a path to a config may pin workers there
-      write(path.join(r, 'package.json'), JSON.stringify({ name: 'x', jest: './jest.custom.js' }));
-      run(env, 'jest', '--ci');
-      assert.equal(args(), '--ci', 'package.json jest as a config path');
-      fs.rmSync(path.join(r, 'package.json'));
-      // a command that reads its config from elsewhere, or sets workers in a short form, is left alone
-      for (const a of [['--projects', 'other'], ['--rootDir', 'other'], ['--root', 'other'], ['-r', 'other'], ['--dir', 'other'], ['--poolOptions.threads.maxThreads=1'], ['-w4']]) {
-        run(env, 'jest', ...a);
-        assert.equal(args(), a.join(' '), `${a.join(' ')}: a config elsewhere, or workers set`);
-      }
-      // a config in a folder above the gate's, up to the repository's top, counts too
-      write(path.join(r, 'jest.config.js'), 'module.exports = { maxWorkers: 1 };\n');
-      const sub = path.join(r, 'pkg');
-      fs.mkdirSync(sub, { recursive: true });
-      const g = runNode(kitOf(r), ['gate', 'test', '--', 'jest', '--ci'], { cwd: sub, env: { ...process.env, ...env } });
-      assert.equal(g.status, 0, `${g.stdout}${g.stderr}`);
-      assert.equal(args(), '--ci', 'a jest config at the top of the repository, gate run from a folder in it');
-      fs.rmSync(path.join(r, 'jest.config.js'));
-      fs.rmSync(sub, { recursive: true });
-      run(env, path.join(shim, 'node'), '--test', 'a.test.mjs');
-      assert.equal(args(), `--test --test-concurrency=${n} a.test.mjs`);
-      run(env, path.join(shim, 'node'), 'script.js', '--test');
-      assert.equal(args(), 'script.js --test', 'a script\'s own --test is not node\'s');
-      run(env, path.join(base, 'old', 'node'), '--test', 'a.test.mjs');
-      assert.equal(args(), '--test a.test.mjs', 'a node that refuses --test-concurrency gets none');
+    // the command's own number, a config file, a script's own --test, a node that refuses: left alone
+    for (const a of [['--test', '--test-concurrency=1', 'a.test.mjs'], ['--experimental-config-file=node.config.json', '--test', 'a.test.mjs'], ['script.js', '--test']]) {
+      line = run(env({ cores: 12, load: 1 }), node, ...a);
+      assert.equal(args(), a.join(' '), `${a.join(' ')}: left alone`);
+      assert.equal(line.jobs, undefined, 'and no jobs recorded');
     }
+    run(env({ cores: 12, load: 1 }), path.join(base, 'old', 'node'), '--test', 'a.test.mjs');
+    assert.equal(args(), '--test a.test.mjs', 'a node that refuses --test-concurrency gets none');
+    // every other runner gets nothing: no flag, no env, no jobs on its line, whatever its config says
+    // (a pin can come from a spread base config, mergeConfig, extends or a preset the kit can't see)
+    write(path.join(r, 'test', 'test_helper.rb'), 'class ActiveSupport::TestCase\n  parallelize(workers: :number_of_processors)\nend\n');
+    for (const a of [['jest', '--ci'], ['npx', 'jest'], ['vitest', 'run'], ['npx', 'vitest', 'run'], ['rails', 'test'], ['parallel_test', 'spec'], ['make', 'test']]) {
+      line = run(env({ cores: 12, load: 1 }), ...a);
+      assert.equal(args(), a.slice(a[0] === 'npx' ? 1 : 0).slice(1).join(' '), `${a.join(' ')}: its arguments as given`);
+      noEnv(a.join(' '));
+      assert.equal(line.jobs, undefined, `${a.join(' ')}: no jobs recorded`);
+    }
+    // a gate given as a shell line gets no env either
+    run(env({ cores: 12, load: 1 }), 'sh', '-c', PROBE(out));
+    noEnv('sh -c');
+    // the setting's number, unless it is not fewer than the cores; 0 passes nothing
+    editSettings(r, (x) => { x.review_build_jobs = 2; });
+    line = run(env({ cores: 12, load: 30 }), node, '--test', 'a.test.mjs');
+    if (HOST > 2) { assert.equal(args(), flag('2')); assert.equal(line.jobs, 2); }
+    editSettings(r, (x) => { x.review_build_jobs = 64; });
+    run(env({ cores: 12, load: 1 }), node, '--test', 'a.test.mjs');
+    assert.equal(args(), flag(''), 'a setting at or over the cores raises nothing');
+    editSettings(r, (x) => { x.review_build_jobs = 0; });
+    line = run(env({ cores: 12, load: 1 }), node, '--test', 'a.test.mjs');
+    assert.equal(args(), flag(''));
+    assert.equal(line.jobs, undefined);
   } finally { fs.rmSync(base, { recursive: true, force: true }); }
 });
 
@@ -244,9 +207,9 @@ test('merge runs a gate a PR adds gently too', { skip: !linux && 'reads /proc' }
     assert.equal(m.status, 0, `${m.out}\n${m.err}`);
     const s = seen(out);
     assert.equal(s.nice, Math.min(19, ownNice + 10), 'the added gate ran ten nicer');
-    assert.equal(s.ptp, jobsOf(8, 1), 'and was told a quarter of 8 cores');
+    assert.deepEqual([s.jobs, s.makeflags, s.ntc, s.pw, s.ptp], ['', '', '', '', ''], 'and was told no number');
     const line = gateLines(F.old).filter((o) => o.gate === 'probe').pop();
-    assert.deepEqual([line.cores, line.jobs, line.nice, line.load], [coresOf(8), jobsOf(8, 1) ? Number(jobsOf(8, 1)) : undefined, 10, [1, 1]]);
+    assert.deepEqual([line.cores, line.jobs, line.nice, line.load], [coresOf(8), undefined, 10, [1, 1]]);
   } finally { F.done(); }
 });
 

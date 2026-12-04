@@ -954,7 +954,7 @@ const SETTINGS_WORDS = Object.freeze({
   slow_gate_minutes: ['Merging and checks', 'Slow check after', "minutes a check may take before it's flagged slow", 'value'],
   review_build_nice: ['Merging and checks', 'Check priority', 'niceness added to every check the kit runs and to its background work, 0 to 19; 0 runs them at normal priority', 'value'],
   review_build_ionice: ['Merging and checks', 'Check disk priority', 'the disk priority checks and background work run at: low, idle (only an otherwise idle disk), or off', 'value'],
-  review_build_jobs: ['Merging and checks', 'Processes per check', "processes one check may start, passed only to lower a runner's default; none works it out from cores and load, 0 passes nothing", 'value'],
+  review_build_jobs: ['Merging and checks', 'Processes per check', "processes a node --test check may start (no other runner is told); none works it out from cores and load, 0 passes nothing", 'value'],
   main_branch: ['Merging and checks', 'Main branch', 'the branch work merges into', 'value'],
   merge_method: ['Merging and checks', 'Merge method', 'how PRs land: a merge commit, squash or rebase', 'value'],
   merge_admin: ['Merging and checks', 'Merge past branch protection', "whether merge uses admin rights where the forge requires a review the author can't give", 'value'],
@@ -7531,16 +7531,16 @@ const gateEnv = (ticket, R = repo('home')) => { const cache = path.join(runDir, 
 // ===== review builds run gently (owner, 2026-12-03) =====
 // A box runs many fleets' gates at once, each a whole build or test suite, beside the agent sessions
 // the owner talks to. Every gate the kit runs (gate, gate --all, merge's gates and its ratchet rerun
-// at the base, a gate a PR adds) runs at low CPU and IO priority, and, where a runner would otherwise
-// start more, is told to start fewer processes; the agent sessions themselves keep normal priority.
-// Nothing here edits a project's files: priority is a prefix on the command, parallelism is env and
-// flags that only ever lower what the runner would start by default.
+// at the base, a gate a PR adds) runs at low CPU and IO priority, and node's own test runner is told
+// to start fewer processes (gentleFlags); the agent sessions themselves keep normal priority.
+// Nothing here edits a project's files: priority is a prefix on the command, parallelism a flag.
 //   review_build_nice   niceness added, a whole number 0 to 19 (default 10); 0 runs at normal priority
 //   review_build_ionice "low" (best-effort class, level 7; the default), "idle" (only when the disk is
 //                       otherwise idle: can starve a gate on a busy box) or "off"
 //   review_build_jobs   null (the default): max(1, floor(cores / 4)), halved (rounded up) while the
 //                       load is high (gentleHigh); a whole number 1 to 256 for that many; 0 passes
-//                       nothing. Never passed when it is not fewer than the cores.
+//                       nothing. Never passed when it is not fewer than the cores; passed to node
+//                       --test only (gentleFlags).
 // Where nice or ionice is missing or refuses (macOS has no ionice), the run goes without it.
 const REVIEW_IONICE = { low: ['-c2', '-n7'], idle: ['-c3'] };
 // The cores this cgroup may use (cpu.max's quota over its period, floored, never above the host's), else
@@ -7618,64 +7618,27 @@ function gentlePlan(s) {
 const kitChild = (args, { owner = false } = {}) => (owner ? [process.execPath, args] : gentleArgv(gentlePriority(), process.execPath, args));
 // [file, args] with the plan's priority prefix.
 const gentleArgv = (plan, file, args) => (plan.prefix.length ? [plan.prefix[0], [...plan.prefix.slice(1), file, ...args]] : [file, args]);
-// Parallelism passed only where it lowers the runner's own default and overrides no choice the project
-// made: PARALLEL_TEST_PROCESSORS (parallel_tests, whose default is the cores). Never MAKEFLAGS, JOBS or
-// NODE_TEST_CONCURRENCY (make and node-gyp are serial by default, so a number there raises it), and
-// never PARALLEL_WORKERS: Rails reads it over parallelize(workers:) and, set, skips its threshold (a
-// run under 50 tests goes in one process), so it can raise a short run from 1 process to N. A value
-// already in the env wins.
-function gentleEnv(plan, env) {
-  if (!plan.jobs) return env;
-  const e = { ...env };
-  if (e.PARALLEL_TEST_PROCESSORS === undefined) e.PARALLEL_TEST_PROCESSORS = String(plan.jobs);
-  return e;
-}
-// Whether jest's or vitest's own config says anything about workers or parallelism: then the project
-// chose, and a flag (which beats the config) would override it. Read in cwd and each folder above it up
-// to the repository's top (a jest or vitest config there applies too); a package.json whose jest or
-// vitest is a path to a config counts as one that may.
-const GENTLE_RUNNER_CONFIG = /^(jest|vitest|vite)\.(config|workspace)\.[cm]?[jt]s$|^vitest\.workspace\.[cm]?[jt]s$|^jest\.config\.json$/;
-const GENTLE_WORKER_KEYS = /\b(maxWorkers|minWorkers|maxThreads|minThreads|maxForks|minForks|singleThread|singleFork|fileParallelism|poolOptions|maxConcurrency|runInBand)\b/;
-function runnerConfigured(cwd) {
-  for (let dir = path.resolve(cwd); ; dir = path.dirname(dir)) {
-    let names = [];
-    try { names = fs.readdirSync(dir); } catch { return true; }
-    if (names.filter((n) => GENTLE_RUNNER_CONFIG.test(n)).some((n) => GENTLE_WORKER_KEYS.test(readText(path.join(dir, n)) ?? ''))) return true;
-    let pkg = null;
-    try { pkg = JSON.parse(readText(path.join(dir, 'package.json')) ?? 'null'); } catch { pkg = null; }
-    for (const c of [pkg?.jest, pkg?.vitest]) if (typeof c === 'string' || GENTLE_WORKER_KEYS.test(JSON.stringify(c ?? ''))) return true;
-    if (names.includes('.git') || path.dirname(dir) === dir) return false;
-  }
-}
-// A gate given as argv that runs a test runner directly gets the runner's own flag, unless the command
-// or the runner's config sets one: jest and vitest (bare, or through npx, pnpm exec, yarn or bunx)
-// --maxWorkers (default: the cores less one), before any `--`; node --test --test-concurrency (default:
-// the cores less one) where that node takes it, when --test is node's own option (before the script).
-function gentleFlags(plan, argv, cwd = process.cwd()) {
-  if (!plan.jobs || !argv.length) return argv;
-  const base = (x) => path.basename(x ?? '');
-  const via = ['npx', 'bunx', 'yarn'].includes(base(argv[0])) ? 1 : base(argv[0]) === 'pnpm' ? (argv[1] === 'exec' ? 2 : 1) : 0;
-  const runner = base(argv[via]);
-  if (['jest', 'vitest'].includes(runner)) {
-    const end = argv.indexOf('--') < 0 ? argv.length : argv.indexOf('--');
-    // a command that sets workers, or reads a config from elsewhere (--config, vitest --root/--dir,
-    // jest --projects/--rootDir), is left alone
-    if (argv.slice(0, end).some((a) => /^(--maxWorkers|--max-workers|--runInBand|--pool|--poolOptions|--fileParallelism|--no-file-parallelism|--config|--root|--dir|--rootDir|--projects|--workspace|-c$|-r$)\b|^-[wi](=|\d|$)/.test(a)) || runnerConfigured(cwd)) return argv;
-    return [...argv.slice(0, end), `--maxWorkers=${plan.jobs}`, ...argv.slice(end)];
-  }
-  if (via === 0 && /^node(\.exe)?$/.test(runner)) {
-    const script = argv.findIndex((a, i) => i > 0 && !a.startsWith('-'));
-    const i = argv.indexOf('--test');
-    if (i < 0 || (script >= 0 && i > script) || argv.some((a) => a.startsWith('--test-concurrency'))) return argv;
-    if (!gentleWorks([argv[0], '--test-concurrency=1', '-e'])) return argv; // the probe runs `-e true`
-    return [...argv.slice(0, i + 1), `--test-concurrency=${plan.jobs}`, ...argv.slice(i + 1)];
-  }
-  return argv;
+// Parallelism is passed only to a runner whose worker count the kit fully decides: node's own test
+// runner given as `gate -- node --test ...`, which gets --test-concurrency (its default is the cores
+// less one) where that node takes it, when --test is node's own option (before the script) and no
+// config file is named. Nothing else is told a number, in env or flags: a project's own choice can
+// live where the kit can't see it (jest and vitest read a pin from a spread base config, mergeConfig,
+// extends or a preset; Rails skips its 50-test threshold when PARALLEL_WORKERS is set; make and
+// node-gyp are serial by default, so MAKEFLAGS or JOBS raises them), and a flag or env beats it. For
+// those, the gentle part is the priority alone.
+function gentleFlags(plan, argv) {
+  if (!plan.jobs || !argv.length || !/^node(\.exe)?$/.test(path.basename(argv[0]))) return argv;
+  const script = argv.findIndex((a, i) => i > 0 && !a.startsWith('-'));
+  const i = argv.indexOf('--test');
+  if (i < 0 || (script >= 0 && i > script) || argv.some((a) => /^--(test-concurrency|experimental-(default-)?config-file)\b/.test(a))) return argv;
+  if (!gentleWorks([argv[0], '--test-concurrency=1', '-e'])) return argv; // the probe runs `-e true`
+  return [...argv.slice(0, i + 1), `--test-concurrency=${plan.jobs}`, ...argv.slice(i + 1)];
 }
 // What a gate line records of its run: the cores, the 1-minute load at the start and at the end and
 // the host CPUs it is set against, and the priority and parallelism it ran with (metrics'
 // gates.load_vs_failure reads them). nice is the niceness added, not the niceness reached.
-const gentleFields = (plan) => ({ cores: plan.cores, ...(plan.load !== null ? { load: [plan.load, gentleLoad().load ?? plan.load], load_cpus: plan.cpus } : {}), ...(plan.jobs ? { jobs: plan.jobs } : {}), ...(plan.nice ? { nice: plan.nice } : {}) });
+// jobs only where it was passed (told: gentleFlags changed the command).
+const gentleFields = (plan, told = false) => ({ cores: plan.cores, ...(plan.load !== null ? { load: [plan.load, gentleLoad().load ?? plan.load], load_cpus: plan.cpus } : {}), ...(told && plan.jobs ? { jobs: plan.jobs } : {}), ...(plan.nice ? { nice: plan.nice } : {}) });
 // The tools .tool-versions pins that this machine's asdf or mise hasn't installed. On a new machine
 // worktree_setup otherwise fails under whatever runtime the system has, which reads as a project bug.
 // Empty when there is no .tool-versions or neither manager is here (there is nothing to ask).
@@ -11079,7 +11042,7 @@ function cmdMerge() {
         const gp = gentlePlan();
         let ok = true;
         try {
-          execFileSync(...gentleArgv(gp, 'sh', ['-c', cmd]), { cwd: wt, stdio: 'inherit', env: gentleEnv(gp, gateEnv(!plan && !chore ? id : null, R)) });
+          execFileSync(...gentleArgv(gp, 'sh', ['-c', cmd]), { cwd: wt, stdio: 'inherit', env: gateEnv(!plan && !chore ? id : null, R) });
         } catch {
           ok = false;
         }
@@ -11094,7 +11057,7 @@ function cmdMerge() {
           const bwt = detachedWorktree(base, `base-${slug(branch)}`, R);
           let baseOk = true;
           const bp = gentlePlan();
-          try { execFileSync(...gentleArgv(bp, 'sh', ['-c', cmd]), { cwd: bwt, stdio: 'ignore', env: gentleEnv(bp, gateEnv(!plan && !chore ? id : null, R)) }); } catch { baseOk = false; } finally { R.git(['worktree', 'remove', '--force', bwt], R.root); }
+          try { execFileSync(...gentleArgv(bp, 'sh', ['-c', cmd]), { cwd: bwt, stdio: 'ignore', env: gateEnv(!plan && !chore ? id : null, R) }); } catch { baseOk = false; } finally { R.git(['worktree', 'remove', '--force', bwt], R.root); }
           preexisting = !baseOk;
         }
         // the gate line lands in home's live log, naming the repo it ran in when not home
@@ -11116,7 +11079,7 @@ function cmdMerge() {
         const started = Date.now();
         const gp = gentlePlan();
         let ok = true;
-        try { execFileSync(...gentleArgv(gp, 'sh', ['-c', typeof spec === 'string' ? spec : spec.cmd]), { cwd: wt, stdio: 'inherit', env: gentleEnv(gp, gateEnv(null, R)) }); } catch { ok = false; }
+        try { execFileSync(...gentleArgv(gp, 'sh', ['-c', typeof spec === 'string' ? spec : spec.cmd]), { cwd: wt, stdio: 'inherit', env: gateEnv(null, R) }); } catch { ok = false; }
         appendLog({ type: 'gate', gate: name, ok, ms: Date.now() - started, sha, tests_total: 0, tests: [], preexisting: !ok && spec.mode === 'ratchet' ? true : undefined, ...gentleFields(gp) }, 'supervisor');
         if (!ok && spec.mode !== 'ratchet') fails.push(`the gate ${name} this PR adds fails at ${sha.slice(0, 12)}: fix it, or add it with "mode": "ratchet", since a failing gate would refuse every merge after it`);
       }
@@ -34917,11 +34880,11 @@ function cmdGate() {
   const argv = gentleFlags(gp, rest);
   let ok = true;
   try {
-    execFileSync(...gentleArgv(gp, argv[0], argv.slice(1)), { stdio: 'inherit', env: gentleEnv(gp, process.env) });
+    execFileSync(...gentleArgv(gp, argv[0], argv.slice(1)), { stdio: 'inherit', env: process.env });
   } catch {
     ok = false;
   }
-  const ran = gentleFields(gp);
+  const ran = gentleFields(gp, argv !== rest);
   const tests = readJunit(flagStr('junit'));
   appendLog({ type: 'gate', gate: name, ok, ms: Date.now() - started, ...repoField(cwdRepo()), sha: cwdGit(['rev-parse', 'HEAD']) ?? undefined, dirty: cwdGit(['status', '--porcelain']) ? true : undefined, tests_total: tests.length, tests: keepTests(tests), ...ran });
   process.stderr.write(`devteam: gate ${name} ${ok ? 'passed' : 'FAILED'} in ${((Date.now() - started) / 1000).toFixed(1)}s\n`);
@@ -34944,7 +34907,7 @@ function gateAll() {
     const started = Date.now();
     const gp = gentlePlan();
     let ok = true;
-    try { execFileSync(...gentleArgv(gp, 'sh', ['-c', cmd]), { stdio: ['ignore', 'ignore', 'inherit'], env: gentleEnv(gp, gateEnv(null, R)) }); } catch { ok = false; }
+    try { execFileSync(...gentleArgv(gp, 'sh', ['-c', cmd]), { stdio: ['ignore', 'ignore', 'inherit'], env: gateEnv(null, R) }); } catch { ok = false; }
     const ms = Date.now() - started;
     appendLog({ type: 'gate', gate: name, ok, ms, ...repoField(R), sha: cwdGit(['rev-parse', 'HEAD']) ?? undefined, tests_total: 0, tests: [], ...gentleFields(gp) });
     rows.push({ name, ok, ms, mode: spec.mode ?? 'enforced' });
