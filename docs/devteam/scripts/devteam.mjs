@@ -2479,16 +2479,15 @@ function fold(all) {
       // a line no fleet op could write (a move that holds nothing, an undo that puts back a move) is set
       // aside by any writer, the owner included, before whose it is (holdShapeProblem)
       const shape = holdShapeProblem(l.hold, obj.kind === 'upkeep')
-        // a line on Upkeep dated ahead of the clock (a wrong clock or a hand edit) sorts after every line
-        // written now, so it would take Upkeep off the move holding it, whatever that move's lines: it
-        // can't, while that move holds it (review 26/27 F1; with Upkeep running, a move line dated ahead
-        // holds nothing anyway: upkeep-move-future)
-        ?? (obj.kind === 'upkeep' && Date.parse(l.at) - Date.now() > UPKEEP_MOVE_SKEW_MS && cur.move && cur.mode !== 'run' && cur.fleet && l.hold.fleet !== cur.fleet
-          ? `dated ${l.at}, ahead of this machine's clock (a wrong clock or a hand edit), it can't take Upkeep off the move ${cur.fleet} holding it` : null)
-        // and a goal's line of a fleet op dated ahead holds nothing: it sorts after every undo written now,
-        // so fleet resume could never end it (on Upkeep, a move dated ahead is upkeep-move-future)
-        ?? (obj.kind !== 'upkeep' && l.hold.fleet && Date.parse(l.at) - Date.now() > UPKEEP_MOVE_SKEW_MS
-          ? `dated ${l.at}, ahead of this machine's clock (a wrong clock or a hand edit), a line of the fleet op ${l.hold.fleet} holds nothing: it would sort after every undo written now, so fleet resume could never end it` : null);
+        // a line on Upkeep dated ahead of the clock (a wrong clock, a hand edit, or a reader whose clock is
+        // behind the writer's) sorts after every line written now: while a move holds Upkeep it can't take
+        // it off that move by its date alone, and a move line dated ahead holds nothing (upkeep-move-future:
+        // it would also leave a move's mark no undo written now could clear). Anything else is kept, as a
+        // goal's hold is whatever its date (a hold kept is the safe direction; a pause's mark on Upkeep never
+        // holds it), and an undo that a line dated ahead puts back says so (reviews 26 to 29)
+        ?? (obj.kind === 'upkeep' && Date.parse(l.at) - Date.now() > UPKEEP_MOVE_SKEW_MS && ((cur.move && cur.mode !== 'run') || (l.hold.move && l.hold.fleet && !l.hold.undoes && l.hold.fleet !== cur.fleet))
+          ? (l.hold.move && l.hold.fleet && !l.hold.undoes && !(cur.move && cur.mode !== 'run' && cur.fleet === l.hold.fleet) ? `the move ${l.hold.fleet} starts ${l.at}, ahead of this machine's clock: a wrong clock or a hand edit, so it holds nothing (upkeep-move-future)`
+            : `dated ${l.at}, ahead of this machine's clock (a wrong clock or a hand edit), it can't take Upkeep off the move ${cur.fleet} holding it`) : null);
       // Upkeep's line is read as what it may be (upkeepHoldRead): never a pause of Upkeep itself
       const up = !shape && obj.kind === 'upkeep' ? upkeepHoldRead(l.hold, cur, obj.__holdBy ?? null, cls) : null;
       const why = shape ?? (up ? up.why : holdRefusal(l.hold, cur, obj.__holdBy ?? null, cls));
@@ -4126,9 +4125,9 @@ function cmdLogCheck() {
   for (const u of newer) out(`a newer kit's line, or a mistyped name: upgrade, or check ${u}`);
   for (const i of readLog().ignored) out(`ignored: ${i.line.__file}:${i.line.__line} ${i.line.id}: ${i.why}`);
   // a goal line dated ahead of this machine's clock (a wrong clock or a hand edit): its date ages no
-  // fleet move (the fold reads a move's age against the clock), and a fleet command is refused while it
-  // ends the file that command writes to (fleetFutureTail), rather than date its own lines after it
-  for (const l of readLog().lines) if (l.type === 'goal' && Date.parse(l.at) - Date.now() > UPKEEP_MOVE_SKEW_MS) out(`warn: ${l.__file}:${l.__line} ${l.id} is dated ${l.at}, ahead of this machine's clock (a wrong clock or a hand edit): its date ages no fleet move, and a fleet command writing to ${l.__file} after it is refused`);
+  // fleet move (the fold reads a move's age against the clock), and a --move is refused while it ends the
+  // file that --move writes to (fleetFutureTail), rather than date its move after it
+  for (const l of readLog().lines) if (l.type === 'goal' && Date.parse(l.at) - Date.now() > UPKEEP_MOVE_SKEW_MS) out(`warn: ${l.__file}:${l.__line} ${l.id} is dated ${l.at}, ahead of this machine's clock (a wrong clock or a hand edit): its date ages no fleet move, and a --move writing to ${l.__file} after it is refused`);
   const rw = questionRewrites();
   // an answered order question showed the owner its order: its context ends with the kit's list of change.order
   for (const q of logObjects('question')) { const v = questionView(q); const p = v.order && v.status === 'answered' ? orderContextProblem(v, readLog().byType.get('goal') ?? []) : null; if (p) fails.push(p); }
@@ -6328,29 +6327,33 @@ function writeHold(g, hold, by, extra = {}) {
   if (isUpkeep(g) && !upkeepGoal()) target = appendLog({ type: 'goal', kind: 'upkeep', title: 'Upkeep' }, by);
   return appendLog({ type: 'goal', op: 'set', id: target.id, hold, ...extra }, by);
 }
-// A fleet command refuses, writing nothing, while the file it writes to ends in a line dated more than
-// UPKEEP_MOVE_SKEW_MS ahead of the clock (a wrong clock, or a hand edit): appendLog dates each line after
-// the file's last, so its own lines would be dated ahead too, and a move dated ahead holds nothing (review
-// 26 F1). The way out is the clock, or the other writer's file, which that line doesn't end
+// A --move refuses, writing nothing, while the file it writes to ends in a line dated more than
+// UPKEEP_MOVE_SKEW_MS ahead of the clock (a wrong clock, a hand edit, or this machine's clock behind the
+// one that wrote it): appendLog dates each line after the file's last, so the move would be dated ahead
+// too, and a move dated ahead holds nothing (review 26 F1). Only a --move: a pause, an undo and resume
+// write whatever the date (a hold kept is the safe direction, and the owner's own control never waits on
+// a clock: review 28/29 F1). The way out is the clock (it names when the line is passed), the line out by
+// hand if it was written by hand, or the other writer's file when no such line ends it
 function fleetFutureTail(by, cmd) {
-  // the last line of a writer's file a fleet command writes to, if it is dated ahead of the clock
-  const aheadTail = (w) => {
+  // the last line of the file appendLog would write after: the live file, or the durable copy when it
+  // extends the live one (as appendLog reads it)
+  const lastOf = (w) => {
     const file = logFileFor(w, 'goal');
-    let last = null;
-    for (const t of [readText(path.join(liveLogDir(), file)), durableText(file)]) {
-      const rows = (t ?? '').split('\n').filter(Boolean);
-      let o = null;
-      try { o = rows.length ? JSON.parse(rows.at(-1)) : null; } catch { o = null; }
-      if (o && typeof o.at === 'string' && (!last || o.at > last.o.at)) last = { o, n: rows.length };
-    }
-    return last && Date.parse(last.o.at) - Date.now() > UPKEEP_MOVE_SKEW_MS ? { file, ...last } : null;
+    const live = readText(path.join(liveLogDir(), file)) ?? '';
+    const durable = isPlanFile(file) ? null : durableText(file);
+    const text = durable && durable.length > live.length && durable.startsWith(live) ? durable : live;
+    const rows = text.split('\n').filter(Boolean);
+    let o = null;
+    try { o = rows.length ? JSON.parse(rows.at(-1)) : null; } catch { o = null; }
+    return o && typeof o.at === 'string' && Date.parse(o.at) - Date.now() > UPKEEP_MOVE_SKEW_MS ? { file, n: rows.length, o } : null;
   };
-  const mine = aheadTail(by);
+  const mine = lastOf(by);
   if (!mine) return;
   const otherBy = by === 'owner' ? 'supervisor' : 'owner';
-  // the other writer's file, if no line dated ahead ends it too, takes the same command
-  const other = aheadTail(otherBy) ? '' : `; or ${by === 'owner' ? `the supervisor runs fleet ${cmd} (it writes to its own file)` : `the owner runs fleet ${cmd} --owner (it writes to the owner's own file)`}`;
-  die(`${mine.file}:${mine.n}${mine.o.id ? ` (${mine.o.id})` : ''} is dated ${mine.o.at}, ahead of this machine's clock (a wrong clock or a hand edit): a line written after it would be dated after it, so fleet ${cmd} would date its own lines ahead${/--move/.test(cmd) ? ', and a move dated ahead holds nothing' : ''}. Nothing was written. Check this machine's clock (date -u); a line written ahead by hand comes out of the live log by hand, then run fleet ${cmd}${by === 'owner' ? ' --owner' : ''} again${other}`);
+  const other = lastOf(otherBy) ? '' : `; or ${by === 'owner' ? `the supervisor runs fleet ${cmd} (it writes to its own file)` : `the owner runs fleet ${cmd} --owner (it writes to the owner's own file)`}`;
+  const mins = Math.ceil((Date.parse(mine.o.at) - UPKEEP_MOVE_SKEW_MS - Date.now()) / 60000);
+  const wait = mins <= 24 * 60 ? `wait ${mins} minute(s), until this machine's clock is within 10 minutes of it, then run fleet ${cmd}${by === 'owner' ? ' --owner' : ''} again` : null;
+  die(`${mine.file}:${mine.n}${mine.o.id ? ` (${mine.o.id})` : ''} is dated ${mine.o.at}, ahead of this machine's clock: a line written after it would be dated after it, so fleet ${cmd} would date its move ahead, and a move dated ahead holds nothing. Nothing was written. Check this machine's clock (date -u) against the one that wrote it; ${wait ? `${wait}; ` : ''}a line written ahead by hand comes out of the live log by hand, then run fleet ${cmd}${by === 'owner' ? ' --owner' : ''} again${other}`);
 }
 const holdWords = (m) => ({ run: 'running', drain: 'draining', park: 'parked', 'let-go': 'let go' }[m] ?? m);
 // The mode label a goal shows: drain splits into draining (work still running) and drained.
@@ -6447,7 +6450,11 @@ function holdFindings(add, settings) {
   // A move holds Upkeep only while the fleet is being moved: one that has stood its hours without the
   // fleet moving no longer holds it (fold), and is a finding while it stands
   const upH = upkeepOrVirtual().hold;
-  if (upH?.futureMove) add('high', 'upkeep-move-future', 'upkeep', `a move line on Upkeep is dated ${upH.futureMove.at}, in the future: a wrong clock or a hand edit, so it holds nothing`, `check this machine's clock and the one that wrote it; ${holdableGoals().some((g) => g.hold?.fleet === upH.futureMove.fleet) ? `end the move with fleet unpark|undrain (it undoes ${upH.futureMove.fleet})` : 'no goal is on that move here, so there is nothing to undo: once the clocks agree, fleet park|drain --move makes the move afresh if it is still wanted'}`);
+  // (a move line on Upkeep dated ahead is set aside as it is read: the finding reads the fold's note of it)
+  const upId = upkeepGoal()?.id;
+  const fmLine = upH?.futureMove ? null : readLog().ignored.filter((i) => upId && i.line.id === upId && /\(upkeep-move-future\)$/.test(i.why)).at(-1)?.line;
+  const futureMove = upH?.futureMove ?? (fmLine ? { fleet: fmLine.hold.fleet, at: fmLine.at } : null);
+  if (futureMove) add('high', 'upkeep-move-future', 'upkeep', `a move line on Upkeep is dated ${futureMove.at}, in the future: a wrong clock or a hand edit, so it holds nothing`, `check this machine's clock and the one that wrote it; ${holdableGoals().some((g) => g.hold?.fleet === futureMove.fleet) ? `end the move with fleet unpark|undrain (it undoes ${futureMove.fleet})` : 'no goal is on that move here, so there is nothing to undo: once the clocks agree, fleet park|drain --move makes the move afresh if it is still wanted'}`);
   // a drain act in the log counts for nothing (draining): say so while it stands (undrain clears it)
   const lastDrain = drainActs().pop();
   if (lastDrain?.class === 'drain') add('medium', 'upkeep-move-stale', 'upkeep', `a fleet drain act (${lastDrain.id}, ${lastDrain.created_at}) is in the log: the class is retired, so it holds nothing (an old kit's, or written by hand)`, 'clear it with undrain (it held nothing, so nothing changes); to move the fleet, fleet drain --move (or fleet park --move), which holds Upkeep only while the move is in progress');
@@ -36164,7 +36171,6 @@ function cmdFleet() {
   if (sub === 'unpark') return fleetUndo('park');
   // resume: undo whatever fleet ops are in force, park first (a move), then drain.
   if (sub === 'resume') {
-    fleetFutureTail(fleetWriter(), 'resume');
     const inForce = (m) => holdableGoals().some((g) => g.hold?.fleet && fleetHoldMode(g.hold) === m);
     if (!inForce('park') && !inForce('drain') && !draining()) return out('no fleet park or drain in force; nothing to resume');
     if (inForce('park') || draining()) { fleetUndo('park'); dropLogCache(); }
@@ -36184,7 +36190,7 @@ function cmdFleet() {
 const markMove = (h, reason) => { const { undoes, ...rest } = h; return { ...rest, ...(reason ? { reason } : {}), move: true }; };
 function fleetOp(mode) {
   const by = fleetWriter();
-  fleetFutureTail(by, `${mode}${flags.move ? ' --move' : ''}`);
+  if (flags.move) fleetFutureTail(by, `${mode} --move`);
   // a fleet park stops the thread responder (kit-103): only once the writer is allowed, and before
   // any return below, so a park with every goal already parked, or a move's marking, stops it too
   if (mode === 'park') { const at = stopResponder(); if (at) out(`stopped the responder (${at})`); }
@@ -36359,7 +36365,7 @@ function moveHoldsNothing(plan, by) {
   const up = [...r.objects.values()].find((o) => o.type === 'goal' && o.kind === 'upkeep');
   if (up && (up.hold?.mode ?? 'run') !== 'run') return null;
   const ahead = base.filter((l) => l.type === 'goal' && Date.parse(l.at) - Date.now() > UPKEEP_MOVE_SKEW_MS);
-  const said = r.ignored.filter((i) => up && i.line.id === up.id).at(-1)?.why;
+  const said = r.ignored.filter((i) => up && i.line.id === up.id && i.line.__line >= 1e9).at(-1)?.why;
   return [said ?? 'Upkeep would still run', ahead.length ? `${ahead.length} goal line(s) dated ahead of this machine's clock sort after anything written now (${ahead.slice(0, 3).map((l) => `${l.__file}:${l.__line} ${l.id} at ${l.at}`).join(', ')}${ahead.length > 3 ? ', …' : ''})` : ''].filter(Boolean).join('; and ');
 }
 // Everything the move needs, checked, then the new machine's checklist. Writes nothing.
@@ -36641,7 +36647,6 @@ function moveChecklist(s, memory = []) {
 // sessions that may run again. An old drain act still in force is lifted by unpark.
 function fleetUndo(mode) {
   const by = fleetWriter();
-  fleetFutureTail(by, `un${mode}`);
   if (!commonDir || !projectInRepo) die(`fleet un${mode} needs a git checkout with the project folder inside it`);
   if (repoRoot !== mainRoot) die(`run it from the main checkout (${mainRoot})`);
   git(['fetch', '--quiet', 'origin']);
@@ -36690,6 +36695,12 @@ function fleetUndo(mode) {
   if (op && by === 'supervisor') appendLog({ type: 'act', decision: citing(), class: `fleet-un${mode}`, what: `un${mode === 'park' ? 'parked' : 'drained'} the fleet on ${host} (${op})`, refs: held.filter((x) => x.hold.fleet === op && !isUpkeep(x)).map((x) => x.id), reversible: true }, 'supervisor');
   dropLogCache();
   out(`un${mode === 'park' ? 'parked' : 'drained'} the fleet${op ? ` (${op})` : ''}${legacy ? `, and lifted the old drain ${legacy.id}` : ''}: ${restored.length ? restored.join('; ') : 'no goal to put back'}`);
+  // a goal still on the op by a line dated ahead of the clock (it sorts after the undo just written): the
+  // undo is written, and the line named, with what clears it (never refused: review 28/29 F1)
+  if (op) {
+    const back = holdableGoals().filter((g) => g.hold?.fleet === op).map((g) => ({ g, u: [...(g.updates ?? [])].reverse().find((x) => x.hold) })).filter(({ u }) => u && Date.parse(u.at) - Date.now() > UPKEEP_MOVE_SKEW_MS);
+    if (back.length) out(`warn: ${back.length} goal(s) are back on ${op} by a line dated ahead of this machine's clock, which sorts after this undo (${back.slice(0, 3).map(({ g, u }) => `${g.id} at ${u.at}`).join(', ')}): check the clock (date -u) against the one that wrote it; once the clock passes the line, fleet un${mode} undoes it, and a line written ahead by hand comes out of the live log by hand (log-check names each)`);
+  }
   // the claim no longer says held for a move
   if (by === 'supervisor') hostCheck();
   const rows = restartCommands().map((x) => `  devteam.mjs ${x.cmd.padEnd(36)} ${x.handoff ? 'its handoff note goes into its prompt' : 'no current handoff note'}`);
