@@ -95,7 +95,7 @@ const psPoll = (alive) => execFile('ps', ['-ww', '-eo', 'args'], { encoding: 'ut
   if (alive()) setTimeout(() => psPoll(alive), 50);
 });
 const seen = [];
-const front0 = { delayMs: 0, echo: false, failMcp: false, dropPerson: false };
+const front0 = { delayMs: 0, echo: false, failMcp: false, dropPerson: false, dropCode: false };
 let frontMode = { ...front0 };
 const readBody = (req) => new Promise((r) => { let b = ''; req.on('data', (c) => { b += c; }); req.on('end', () => r(b)); });
 before(async () => {
@@ -112,9 +112,11 @@ before(async () => {
       return end(body, ...rest);
     };
     const isToken = req.method === 'POST' && req.url.startsWith('/auth/grant/token');
-    if (isToken && (frontMode.echo || frontMode.failMcp)) {
+    if (isToken && (frontMode.echo || frontMode.failMcp || frontMode.dropCode)) {
       readBody(req).then((body) => {
         const f = new URLSearchParams(body);
+        // the code trade's answer lost on the way: the connection is cut, no answer at all
+        if (frontMode.dropCode && f.get('grant_type') === 'authorization_code') return req.socket.destroy();
         // a hub (or a proxy before it) that quotes the request back in its words
         if (frontMode.echo) { res.writeHead(400, { 'content-type': 'application/json' }); return end(JSON.stringify({ error: 'invalid_grant', error_description: `refused refresh_token=${f.get('refresh_token')} code=${f.get('code')}` })); }
         if (f.get('grant_type') === 'refresh_token' && f.get('resource') === `${origin}/mcp`) { res.writeHead(400, { 'content-type': 'application/json' }); return end(JSON.stringify({ error: 'invalid_request', error_description: 'not now' })); }
@@ -454,7 +456,7 @@ test('L12: words from the hub that quote a token are scrubbed before they are sh
   assert.ok(!(r.stdout + r.stderr).includes(refresh), 'the token the hub quoted is not shown');
 });
 
-test('L13: a sign-in written by another version is left as it is', async () => {
+test('L13: a sign-in written by another version is left as it is; a damaged one gets words and hides no other host', async () => {
   reset();
   fs.mkdirSync(path.dirname(hubFile), { recursive: true, mode: 0o700 });
   const v2 = `${JSON.stringify({ v: 2, host: HOST, person: { id: 'p-owner', name: 'Owner' }, refresh_token: 'r'.repeat(43), tokens: { '/': { access_token: 'a'.repeat(43), expires_at: 0, scope: 'hub:read' } } })}\n`;
@@ -465,6 +467,16 @@ test('L13: a sign-in written by another version is left as it is', async () => {
   assert.match(r.stdout, /was written by another devteam \(v2\)/);
   assert.equal(fs.readFileSync(hubFile, 'utf8'), v2, 'the file is byte for byte as it was');
   assert.equal(seen.length, n, 'nothing was sent to the hub');
+  // a v1 file missing a field whoami --hub reads (scopes) gets the words, and every other host is still reported
+  reset();
+  assert.equal((await run(['login', 'box.example.dev:8443', '--label', 'port'])).status, 0);
+  const live = Date.now() + 3600000;
+  fs.writeFileSync(hubFile, `${JSON.stringify({ v: 1, host: HOST, client_id: 'devteam', label: 'hand-made', person: { id: 'p-owner', name: 'Owner' }, refresh_token: 'r'.repeat(43), tokens: { '/': { access_token: 'a'.repeat(43), expires_at: live, scope: 'hub:read' }, '/mcp': { access_token: 'b'.repeat(43), expires_at: live, scope: 'mcp' } }, created_at: new Date().toISOString() })}\n`, { mode: 0o600 });
+  const w = await run(['whoami', '--hub']);
+  assert.equal(w.status, 1, w.stdout + w.stderr);
+  assert.match(w.stdout, /^box\.example\.dev: .*isn't a sign-in this kit wrote: run devteam login box\.example\.dev again$/m);
+  assert.match(w.stdout, /^box\.example\.dev:8443: signed in as Owner/m, 'the other host is still reported');
+  assert.doesNotMatch(w.stdout + w.stderr, /TypeError|Cannot read properties/);
 });
 
 test('L14: a host with a port is kept in a file Windows can name; https\'s :443 is dropped; a stopped write\'s leftover goes at the next write', async () => {
@@ -496,6 +508,15 @@ test('L15: when the second token is refused, login ends the sign-in it made at t
   assert.equal(r.status, 1);
   assert.match(r.stderr, /the sign-in it made was ended at the hub\. Nothing was saved/);
   assert.equal(fake.grants().at(-1).ended?.reason, 'revoked', 'the grant it made is ended');
+  assert.equal(fs.existsSync(hubFile), false);
+  // the code trade's answer never comes back: the hub may have made a grant, with no token here to end it
+  reset();
+  frontMode.dropCode = true;
+  const u = await run(['login', HOST]);
+  frontMode.dropCode = false;
+  assert.equal(u.status, 1, u.stdout + u.stderr);
+  assert.match(u.stderr, /couldn't reach .*nothing was saved/);
+  assert.match(u.stderr, /People page has one labelled "test-laptop"/);
   assert.equal(fs.existsSync(hubFile), false);
 });
 

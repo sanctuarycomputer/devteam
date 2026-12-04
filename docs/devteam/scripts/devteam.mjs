@@ -41974,7 +41974,9 @@ function hubRead(host) {
   let s = null;
   try { s = JSON.parse(text); } catch {}
   if (isObj(s) && s.v !== undefined && s.v !== 1) throw new Error(`${f} was written by another devteam (v${hubShow(s.v)}), so this one leaves it as it is: use that repo's kit, or devteam login ${host} again with this one`);
-  if (!isObj(s) || s.v !== 1 || s.host !== host || !isObj(s.tokens) || typeof s.refresh_token !== 'string' || !isObj(s.person)) throw new Error(`${f} isn't a sign-in this kit wrote: run devteam login ${host} again`);
+  // every field whoami --hub, a renewal and logout read, so a damaged file gets these words, not a TypeError
+  const token = (t) => isObj(t) && typeof t.access_token === 'string' && Number.isFinite(t.expires_at) && typeof t.scope === 'string';
+  if (!isObj(s) || s.v !== 1 || s.host !== host || typeof s.label !== 'string' || !isObj(s.tokens) || !Object.values(s.tokens).every(token) || typeof s.refresh_token !== 'string' || !isObj(s.person) || typeof s.person.id !== 'string' || typeof s.person.name !== 'string' || !Array.isArray(s.scopes) || !s.scopes.every((x) => typeof x === 'string')) throw new Error(`${f} isn't a sign-in this kit wrote: run devteam login ${host} again`);
   return s;
 }
 // The folder, mode 700 (made, or narrowed if it was wider); refused if it is a link or not a folder.
@@ -42181,8 +42183,10 @@ async function cmdLogin() {
   if (!flags.paste || !port) {
     server = http.createServer();
     await new Promise((resolve) => {
-      server.once('error', (e) => die(e.code === 'EADDRINUSE' ? `port ${port} on 127.0.0.1 is in use, so the hub's answer can't come back there: pass another --port, or leave --port out to take a free one. Nothing was saved` : `couldn't listen on 127.0.0.1${port ? `:${port}` : ''} (${e.code ?? 'an error'}); nothing was saved`));
-      server.listen(port, '127.0.0.1', resolve);
+      // the listen step's error only: once listening, a later server error isn't reported as one
+      const failed = (e) => die(e.code === 'EADDRINUSE' ? `port ${port} on 127.0.0.1 is in use, so the hub's answer can't come back there: pass another --port, or leave --port out to take a free one. Nothing was saved` : `couldn't listen on 127.0.0.1${port ? `:${port}` : ''} (${e.code ?? 'an error'}); nothing was saved`);
+      server.once('error', failed);
+      server.listen(port, '127.0.0.1', () => { server.off('error', failed); resolve(); });
     });
     port = server.address().port;
     // --paste with no --port: only a free port to name; nothing listens
@@ -42210,7 +42214,7 @@ async function cmdLogin() {
   const code = one('code') ?? die('the answer carries no code; nothing was saved');
   secrets.push(code);
   // the code for the hub's token, then a refresh for the MCP server's (hub-grant@1 §9: one resource each)
-  const first = hubAnswer(await hubCall(origin, '/auth/grant/token', { form: [['grant_type', 'authorization_code'], ['code', code], ['redirect_uri', redirect], ['client_id', 'devteam'], ['code_verifier', verifier], ['resource', `${origin}/`]], secrets }), `${host} didn't finish the sign-in`, secrets);
+  const first = hubAnswer(await hubCall(origin, '/auth/grant/token', { form: [['grant_type', 'authorization_code'], ['code', code], ['redirect_uri', redirect], ['client_id', 'devteam'], ['code_verifier', verifier], ['resource', `${origin}/`]], secrets }).catch((e) => die(`${e.message}. ${host} may have made the sign-in before its answer was lost (the code is spent either way): if your People page has one labelled "${label}", revoke it there; nothing was saved`)), `${host} didn't finish the sign-in`, secrets);
   // a grant made but not kept is ended at the hub with its access token (never spent); "ended" only on a 200
   const endMade = async (why, access) => {
     const ended = await hubRevoke(origin, access);
