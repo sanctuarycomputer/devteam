@@ -22,11 +22,12 @@ test('history', { skip: SKIP, timeout: 600000 }, async (t) => {
   const forward = () => p.ev('history.forward()');
   const peekOpen = () => p.ev("document.querySelector('#drawer')?.hidden === false");
   const title = () => p.ev("document.querySelector('#page-title').textContent.trim()");
-  // a peek open at this hash, over this page alone, with its title in the page bar
+  // a peek open over this page alone, with its title in the page bar, the address the page's head with the peek's own
+  // head as its p (kit-268; the pages here are bare): peek is that head without # (ticket/<id>)
   // (and routed: the entry stamped, as the hash changes before its hashchange is handled)
   // the peek slid in (kit-88): its slide over, so a click on its × lands on it
   const slidIn = () => p.ev("(() => { const d = document.querySelector('#drawer'); return getComputedStyle(d).transform === 'none' && !d.getAnimations().some((a) => a.transitionProperty === 'transform'); })()");
-  const peekOver = (hash, page, what) => until(async () => await peekOpen() && await slidIn() && await p.ev(`location.hash === ${JSON.stringify(hash)} && typeof history.state?.page === 'string'`) && JSON.stringify(await shown()) === JSON.stringify([page]), what);
+  const peekOver = (peek, page, what) => until(async () => await peekOpen() && await slidIn() && await p.ev(`location.hash === ${JSON.stringify(`#${page}?p=${encodeURIComponent(peek)}`)} && typeof history.state?.page === 'string'`) && JSON.stringify(await shown()) === JSON.stringify([page]), what);
   const closed = (page) => until(async () => !(await peekOpen()) && JSON.stringify(await shown()) === JSON.stringify([page]) && await p.ev(`location.hash === ${JSON.stringify(`#${page}`)}`), `no peek, ${page} alone`);
   // a click on what a selector finds, once it is drawn (a peek's body loads after it opens)
   const clickWhen = async (sel) => { await until(() => p.ev(`!!document.querySelector(${JSON.stringify(sel)})`), sel); await p.click(sel); };
@@ -61,11 +62,11 @@ test('history', { skip: SKIP, timeout: 600000 }, async (t) => {
   }
 
   // 2a: a ticket link clicked on Progress (which draws no ticket link of its own here) opens over
-  // Progress; × returns to Progress
+  // Progress; × returns to Progress. The link is a legacy head (#ticket/<id>), rewritten to Progress's head plus p
   await go('#progress');
   await onPage('progress');
   await linkOn('progress', `#ticket/${T}`);
-  await peekOver(`#ticket/${T}`, 'progress', 'the ticket over Progress');
+  await peekOver(`ticket/${T}`, 'progress', 'the ticket over Progress');
   assert.equal(await title(), 'Progress', 'the page bar still says Progress');
   assert.deepEqual(await state(), { page: '#progress', depth: 1, openedHere: true });
   await p.click('#drawer-close');
@@ -73,31 +74,31 @@ test('history', { skip: SKIP, timeout: 600000 }, async (t) => {
 
   // Forward into the peek entry: it reopens over Progress; Back: Progress again
   await forward();
-  await peekOver(`#ticket/${T}`, 'progress', 'Forward reopens the ticket over Progress');
+  await peekOver(`ticket/${T}`, 'progress', 'Forward reopens the ticket over Progress');
   // another page, then Back into the peek entry: over its recorded page
   await go('#board');
   await closed('board');
   await back();
-  await peekOver(`#ticket/${T}`, 'progress', 'Back into the peek entry reopens it over Progress');
+  await peekOver(`ticket/${T}`, 'progress', 'Back into the peek entry reopens it over Progress');
   await forward();
   await closed('board');
   await back();
-  await peekOver(`#ticket/${T}`, 'progress', 'Back again: over Progress');
+  await peekOver(`ticket/${T}`, 'progress', 'Back again: over Progress');
 
   // the ticket's peek from Board's own card (its opener, not a link put there): over Board, × back to Board
   await go('#board');
   await onPage('board');
   await clickWhen(`#board [data-ticket="${T}"]`);
-  await peekOver(`#ticket/${T}`, 'board', "Board's card opens the ticket over Board");
+  await peekOver(`ticket/${T}`, 'board', "Board's card opens the ticket over Board");
   assert.deepEqual(await state(), { page: '#board', depth: 1, openedHere: true });
   await p.click('#drawer-close');
   await closed('board');
   await back();
-  await peekOver(`#ticket/${T}`, 'progress', 'and Back to the peek over Progress');
+  await peekOver(`ticket/${T}`, 'progress', 'and Back to the peek over Progress');
 
   // 2c: a reload keeps the stamp: the peek reopens over Progress, and × still goes back to it
   await reload();
-  await peekOver(`#ticket/${T}`, 'progress', 'reloaded: the ticket over Progress');
+  await peekOver(`ticket/${T}`, 'progress', 'reloaded: the ticket over Progress');
   const n2c = await len();
   await p.click('#drawer-close');
   await closed('progress');
@@ -105,22 +106,22 @@ test('history', { skip: SKIP, timeout: 600000 }, async (t) => {
 
   // 2g: a peek link inside the peek: depth 2; Back is the first peek, Forward the second, × the page under both
   await linkOn('progress', `#ticket/${T}`);
-  await peekOver(`#ticket/${T}`, 'progress', 'the ticket over Progress');
+  await peekOver(`ticket/${T}`, 'progress', 'the ticket over Progress');
   await clickWhen('#drawer a[href="#wave/1"]');
-  await peekOver('#wave/1', 'progress', 'the wave over Progress');
+  await peekOver('wave/1', 'progress', 'the wave over Progress');
   assert.deepEqual(await state(), { page: '#progress', depth: 2, openedHere: true });
   await back();
-  await peekOver(`#ticket/${T}`, 'progress', 'Back from the second peek: the first');
+  await peekOver(`ticket/${T}`, 'progress', 'Back from the second peek: the first');
   assert.equal((await state()).depth, 1);
   await forward();
-  await peekOver('#wave/1', 'progress', 'Forward: the second peek');
+  await peekOver('wave/1', 'progress', 'Forward: the second peek');
   assert.equal((await state()).depth, 2);
   await p.click('#drawer-close');
   await closed('progress');
 
   // 2b: a cold load of a ticket opens over Board; × lands on #board in place
   await load(`#ticket/${T}`);
-  await peekOver(`#ticket/${T}`, 'board', 'cold: the ticket over Board');
+  await peekOver(`ticket/${T}`, 'board', 'cold: the ticket over Board');
   assert.equal(await title(), 'Board');
   assert.deepEqual(await state(), { page: '#board', depth: 1, openedHere: false });
   let n = await len();
@@ -130,9 +131,9 @@ test('history', { skip: SKIP, timeout: 600000 }, async (t) => {
 
   // a peek opened inside a cold-loaded peek closes in place, never through history outside the visit
   await load(`#ticket/${T}`);
-  await peekOver(`#ticket/${T}`, 'board', 'cold: the ticket over Board');
+  await peekOver(`ticket/${T}`, 'board', 'cold: the ticket over Board');
   await clickWhen('#drawer a[href="#wave/1"]');
-  await peekOver('#wave/1', 'board', 'the wave over Board');
+  await peekOver('wave/1', 'board', 'the wave over Board');
   assert.deepEqual(await state(), { page: '#board', depth: 2, openedHere: false });
   n = await len();
   await p.click('#drawer-close');
@@ -164,7 +165,7 @@ test('history', { skip: SKIP, timeout: 600000 }, async (t) => {
   await onPage('goals');
   n = await len();
   await p.click(`#goals a[href="#q/${ids.goalQ}"]`);
-  await until(() => p.ev(`location.hash === ${JSON.stringify(`#q/${ids.goalQ}`)} && DRAWER.kind === 'q' && !document.getElementById('drawer').hidden && !!document.querySelector(${JSON.stringify(`#drawer-body [id="p-q-${ids.goalQ}"]`)})`), 'the peek with its card');
+  await until(() => p.ev(`location.hash === ${JSON.stringify(`#goals?p=${encodeURIComponent(`q/${ids.goalQ}`)}`)} && DRAWER.kind === 'q' && !document.getElementById('drawer').hidden && !!document.querySelector(${JSON.stringify(`#drawer-body [id="p-q-${ids.goalQ}"]`)})`), 'the peek with its card');
   assert.equal(await len(), n + 1, 'one new entry');
   assert.deepEqual(await shown(), ['goals'], 'Goals alone, under the peek');
   await back();
