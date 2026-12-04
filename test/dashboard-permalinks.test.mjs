@@ -104,6 +104,20 @@ const linkOn = async (p, page, href) => {
   await p.click('#t-link');
 };
 const closePeek = (p) => p.ev("document.getElementById('drawer-close').click()");
+// The open peek has its record and nothing left in flight that draws its body again: its record's fetch, a lineage
+// diagram, the schema's notes. Before then PEEK can hold over the placeholder a fetch is drawing, and the
+// fetch's answer replaces #drawer-body whole, so a link put there can be gone under the press (kit-1242)
+const SETTLED = '(PEEKS.has(peekKey(DRAWER.kind, DRAWER.id, DRAWER.q || {})) && PEEK_FLIGHT.size === 0 && LINEAGE_FLIGHT.size === 0 && SCHEMA_DOCS !== null)';
+// a link inside the open peek, as its feature row is one, pressed once the peek has settled; the click (its press and
+// its release both on one element) must land on it
+const linkInPeek = async (p, soon, href) => {
+  await p.ev(`(() => { const a = document.createElement('a'); a.id = 't-in'; a.href = ${JSON.stringify(href)}; a.textContent = 'f'; document.getElementById('drawer-body').prepend(a); window.tPressed = null; addEventListener('click', (e) => { window.tPressed = e.target.id || e.target.tagName; }, { capture: true, once: true }); })()`);
+  await p.click('#t-in');
+  assert.equal(await p.ev('window.tPressed'), 't-in', 'the click landed on the link, not on a peek drawn again under it');
+};
+// Run before the page's own: the record's answer is held once it has come (tHeld), until the pointer moves onto
+// #t-in or 3 s pass, then drawn within that move, the moment between a click's aim and its press that CI lost
+const HELD = "(() => { const f = window.fetch; let go; const gate = new Promise((r) => { go = r; }); addEventListener('mousemove', (e) => { if (e.target.id === 't-in') go(); }, true); window.fetch = (u, o) => { if (!String(u).startsWith('/api/peek')) return f(u, o); const res = f(u, o).then(async (r) => { const j = await r.json(); window.tHeld = true; setTimeout(go, 3000); return { ok: r.ok, status: r.status, json: () => Promise.resolve(j) }; }); return gate.then(() => res); }; })()";
 
 test('a peek on Progress: its address keeps the page, a fresh page opens it, and closing it leaves the page', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 240000 }, async (t) => {
   const { p, ids, soon, load } = await linkFixture(t, 'progress');
@@ -259,9 +273,7 @@ test('history: a peek in a peek, Back, and a permalink to another page', { skip:
     await soon(`${SHOWN} === 'board' && ${stamped}`, 'Board');
     await linkOn(p, 'board', `#ticket/${enc(T)}`);
     await soon(`${at(tk)} && ${PEEK('ticket')}`, 'the ticket peek');
-    // a link inside the peek, as its feature row is one
-    await p.ev(`(() => { const a = document.createElement('a'); a.id = 't-in'; a.href = '#feature/${ids.feature}'; a.textContent = 'f'; document.getElementById('drawer-body').prepend(a); })()`);
-    await p.click('#t-in');
+    await linkInPeek(p, soon, `#feature/${ids.feature}`);
     await soon(`${at(ft)} && ${PEEK('feature')}`, 'the feature peek, p replaced');
     await p.ev('history.back()');
     await soon(`${at(tk)} && ${PEEK('ticket')}`, 'Back: the ticket peek');
@@ -280,13 +292,18 @@ test('history: a peek in a peek, Back, and a permalink to another page', { skip:
   await t.test('a peek opened inside a cold-loaded peek closes in place to the page, never past it', async () => {
     const len = await load(tk);
     await soon(`${at(tk)} && ${PEEK('ticket')}`, 'the cold ticket peek');
-    await p.ev(`(() => { const a = document.createElement('a'); a.id = 't-in'; a.href = '#feature/${ids.feature}'; a.textContent = 'f'; document.getElementById('drawer-body').prepend(a); })()`);
-    await p.click('#t-in');
+    await linkInPeek(p, soon, `#feature/${ids.feature}`);
     await soon(`${at(ft)} && ${PEEK('feature')}`, 'the feature peek over the cold one');
     assert.deepEqual(await p.ev('JSON.stringify(history.state)').then(JSON.parse), { page: '#board', depth: 2, openedHere: false }, 'stamped over the page, not opened here');
     await closePeek(p);
     await soon(`${at('#board')} && ${NO_PEEK} && ${SHOWN} === 'board'`, 'closed in place onto Board');
     assert.equal(await p.ev('history.length'), len + 1, 'in place: the feature entry replaced, nothing gone back past');
+  });
+  await t.test("a link in a cold peek is pressed once its record is drawn, never on the placeholder the record replaces", async () => {
+    await load(tk, { before: HELD });
+    await soon(`${at(tk)} && ${PEEK('ticket')} && window.tHeld === true`, 'the cold ticket peek, its record come and held');
+    await linkInPeek(p, soon, `#feature/${ids.feature}`);
+    await soon(`${at(ft)} && ${PEEK('feature')}`, 'the feature peek over the cold one');
   });
   await t.test('Back and Forward onto a cold p entry reopen its peek over its page', async () => {
     await load(`#progress?goal=${G}&p=${enc(`ticket/${T}`)}`);
