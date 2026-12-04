@@ -1248,6 +1248,10 @@ try {
   .tl-card .ask-q, #ask-threads .ask-q { max-height: 120px; }
   @media (pointer: coarse) { .threads-head .end .icon-btn { height: 36px; width: 36px; } }
 /* css-threads end */
+/* thread-links-css start */
+/* a turn a head's u names, an Inbox card its i names (kit-270) */
+.tl-turn[data-marked], #th-inbox [data-marked] { outline: 2px solid var(--blue); outline-offset: 2px; }
+/* thread-links-css end */
 /* css-attachments start */
   /* a box that takes dropped files (kit-171): the box draws the textarea's border and its focus ring, the
      pills sit inside it under the text; a drag of files over it turns its border dashed blue */
@@ -8400,7 +8404,9 @@ function routeHead({ fresh = false, carry = null } = {}) {
   // a viewer as p opens as its own head until kit-273: this entry replaced by it, stamped and routed
   if (pv !== undefined && (pv.startsWith('artifact/') || pv.startsWith('preview/'))) return void goHead(`#${pv}`, { replace: true });
   // leaving a talk/ entry (a route to any other head) closes the card it opened
-  if (TL.route && raw !== `talk/${encodeURIComponent(TL.route)}` && raw !== `talk/${TL.route}`) tlLeave();
+  // (a talk/ head's query, ?u=<turn> (kit-270), is not part of the thread it names)
+  const rawT = raw.startsWith('talk/') && raw.includes('?') ? raw.slice(0, raw.indexOf('?')) : raw;
+  if (TL.route && rawT !== `talk/${encodeURIComponent(TL.route)}` && rawT !== `talk/${TL.route}`) tlLeave();
   // a link opens over the page in its stamp: the one it was clicked on, or on a cold load its kind's home;
   // a p head's peek over the page its head names
   if (p.link !== undefined || p.legacy) showHead(parseHead(HERE.page, SHELL_ROUTES));
@@ -8441,7 +8447,7 @@ function routeHead({ fresh = false, carry = null } = {}) {
   // over nothing: a drawer it was followed from (or open under it) closes, as for any other link
   // (at once: the card replaces the peek, with no slide)
   // (its own head first: a card on a framed page opens the viewer before this route ends)
-  if (h.startsWith('talk/')) { hideDrawer(); peekHide({ now: true }); LAST_HEAD = location.hash; return void tlRoute(h.slice(5)); }
+  if (h.startsWith('talk/')) { hideDrawer(); peekHide({ now: true }); LAST_HEAD = location.hash; return void tlRoute(h.slice(5, h.includes('?') ? h.indexOf('?') : h.length)); }
   const [kind, ...rest] = h.split('/');
   if (PEEKS[kind] && rest.length) return void PEEKS[kind](rest.join('/'));
   if (h.startsWith('file?')) return void openFile(new URLSearchParams(location.hash.slice(6)));
@@ -11018,7 +11024,8 @@ async function tlRoute(id) {
   if (t.subject?.kind === 'artifact' || t.subject?.kind === 'preview') return void tlOpen(id);
   // an open question's own thread (kit-715, dashboard-shell@5 (c)): that question's view on its chat side, the talk/
   // entry replaced by the page head its subject gives (th=inbox and i) with t, as thGo replaces it for a change of t
-  if (qvOf(t)) { const sp = parseHead(subjectHead(t.subject), SHELL_ROUTES); return void goHead(headFor({ page: sp.page, state: { ...sp.state, t: id } }), { replace: true }); }
+  // (with the talk/ head's u, kit-270: the turn it names is marked in the view's chat)
+  if (qvOf(t)) { const sp = parseHead(subjectHead(t.subject), SHELL_ROUTES), u = headU(); return void goHead(headFor({ page: sp.page, state: { ...sp.state, t: id, ...(u ? { u } : {}) } }), { replace: true }); }
   // a thread with no subject drawn (kit-89 spec §2.5): the panel open on it, over the page the link was
   // clicked on (cold: talk's home), the recorded page head given th and t; the router's part draws it
   if (tlInPanel(t)) {
@@ -11169,11 +11176,73 @@ function tlTurns(t, fold = false) {
   const drawn = t.turns.map((u) => {
     const own = fold && u.question ? qaTurn(t, u) : null;
     if (own !== null) return typeof own === 'string' ? { at: u.at, html: own } : own;
-    return { at: u.at, html: `<div class="tl-turn ${u.by}">${tlTurnBody(isFilled(u.text, u.files) ? { ...u, text: '' } : u, t)}${chipsHtml(u.files ?? [])}${u.refs.length ? `<div class="tl-refs">${u.refs.map(tlRef).join('')}</div>` : ''}<div class="meta">${name(u)} · <span data-age="${esc(u.at)}" title="${esc(when(u.at))}">${esc(thAgo(u.at) || 'now')}</span></div></div>` };
+    return { at: u.at, html: `<div class="tl-turn ${u.by}"${u.id ? ` data-u="${esc(u.id)}"` : ''}>${tlTurnBody(isFilled(u.text, u.files) ? { ...u, text: '' } : u, t)}${chipsHtml(u.files ?? [])}${u.refs.length ? `<div class="tl-refs">${u.refs.map(tlRef).join('')}</div>` : ''}<div class="meta">${name(u)} · <span data-age="${esc(u.at)}" title="${esc(when(u.at))}">${esc(thAgo(u.at) || 'now')}</span></div></div>` };
   });
   // a card sits at its answer's time among the turns; an array sort is stable, so equal times keep their order
   if (fold) drawn.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   return drawn.map((d) => d.html).join('') + tlTyping(t);
+}
+// A turn's address (kit-270, dashboard-shell@5 §6): u, read from the head in force each time, so a head rewritten
+// without it (a drop, another t) marks nothing. A talk/<t>?u=<u> head's own; a page head's only beside its t.
+function headU() {
+  const h = location.hash.slice(1);
+  if (h.startsWith('talk/')) return h.includes('?') ? new URLSearchParams(h.slice(h.indexOf('?') + 1)).get('u') || null : null;
+  const p = parseHead(location.hash, SHELL_ROUTES);
+  if (p.link !== undefined || p.legacy) return null;
+  return p.state.t && p.state.u ? p.state.u : null;
+}
+// The marked turn: its id, the element holding the mark now (the one the observer watches), whether it was seen in
+// view, and the u it was last scrolled to (once per value: a redraw or a route to the same u scrolls nothing).
+const MARK = { id: null, el: null, seen: false, scrolled: null };
+// Seen, then scrolled out of view: u is dropped. An entry from any element but the one marked now (one a redraw
+// replaced, or removed) is ignored, so a redraw never drops u.
+const MARK_IO = typeof IntersectionObserver === 'function' ? new IntersectionObserver((entries) => {
+  for (const e of entries) {
+    if (e.target !== MARK.el || !e.target.isConnected) continue;
+    if (e.isIntersecting) MARK.seen = true;
+    else if (MARK.seen) uDrop();
+  }
+}, { threshold: 0 }) : null;
+function markReset() {
+  if (MARK.el) MARK_IO?.unobserve(MARK.el);
+  for (const x of document.querySelectorAll('.tl-turn[data-marked]')) x.removeAttribute('data-marked');
+  MARK.id = MARK.el = MARK.scrolled = null;
+  MARK.seen = false;
+}
+// The turn the head's u names, in the open card's turns (the panel's, a floating card's, a question view's chat),
+// marked, and the first time for this u, once it is drawn where it can show, scrolled into view. A u naming no
+// drawn turn marks nothing. Run after each draw of the turns and at the end of each route.
+function tlMarkU() {
+  const u = headU(), turns = document.getElementById('tl-c-turns');
+  const el = u && turns ? turns.querySelector(`.tl-turn[data-u="${CSS.escape(u)}"]`) : null;
+  if (!el || u !== MARK.id) {
+    if (MARK.id !== null || document.querySelector('.tl-turn[data-marked]')) markReset();
+    if (!el) return;
+    MARK.id = u;
+  }
+  for (const x of document.querySelectorAll('.tl-turn[data-marked]')) if (x !== el) x.removeAttribute('data-marked');
+  if (!el.hasAttribute('data-marked')) el.setAttribute('data-marked', '');
+  if (MARK.el !== el) { if (MARK.el) MARK_IO?.unobserve(MARK.el); MARK.el = el; MARK_IO?.observe(el); }
+  if (MARK.scrolled !== u && el.getClientRects().length) { el.scrollIntoView({ block: 'center' }); MARK.scrolled = u; }
+}
+// u dropped from the head in force, in place (replaceState: kit-268's wrapper posts the head), and the mark with it
+function uDrop() {
+  const h = location.hash;
+  markReset();
+  if (h.startsWith('#talk/')) {
+    if (!h.includes('?')) return;
+    const q = h.indexOf('?'), qs = new URLSearchParams(h.slice(q + 1));
+    if (!qs.has('u')) return;
+    qs.delete('u');
+    const rest = qs.toString();
+    history.replaceState(history.state, '', `${h.slice(0, q)}${rest ? `?${rest}` : ''}`);
+  } else {
+    const p = parseHead(h, SHELL_ROUTES);
+    if (p.link !== undefined || p.legacy || p.state.u === undefined) return;
+    const state = { ...p.state, u: undefined };
+    history.replaceState(withPage(history.state, headFor({ page: p.page, state: { ...state, p: undefined } })), '', headFor({ page: p.page, state }));
+  }
+  HERE = history.state;
 }
 // The card's body, redrawn only when what it shows changed and never under the owner's hands (a
 // focused control in its turns, a question card mid-answer), so a pick or a note survives a poll.
@@ -11280,11 +11349,16 @@ function tlCardBody(t) {
     tlEl('tl-c-ctx').innerHTML = tlCtx(s, title, [t?.started_by === 'supervisor' ? 'From the supervisor' : '', note].filter(Boolean).join(' · '));
     if (was) tlEl('tl-c-ctx').querySelector('details').open = true;
     // (a live proposal on a question's thread: its last turn, the supervisor's)
+    // a marked turn keeps its place in the box through a redraw (kit-270): no jump to the newest
+    const mk = MARK.el && turns.contains(MARK.el) && headU() === MARK.id ? MARK.el.getBoundingClientRect().top - turns.getBoundingClientRect().top : null;
     turns.innerHTML = t ? tlTurns(t, !qv) + (qv && live ? `<div class="tl-turn supervisor qv-prop"><div class="tl-text">Proposed: ${esc(tlProposal(t).outcome)}</div><div class="meta">Supervisor</div></div>` : '') : '';
     const box = tlEl('tl-c-text');
     if (box) box.placeholder = qv ? 'Ask the supervisor about this question…' : check ? 'Not yet? Say what is still wrong' : live ? 'Not yet? Tell the supervisor what’s missing…' : t?.turns?.length ? 'Reply' : 'Message';
-    turns.scrollTop = turns.scrollHeight;
+    const back = mk !== null ? turns.querySelector(`.tl-turn[data-u="${CSS.escape(MARK.id)}"]`) : null;
+    if (back) turns.scrollTop += back.getBoundingClientRect().top - turns.getBoundingClientRect().top - mk;
+    else turns.scrollTop = turns.scrollHeight;
   }
+  tlMarkU();
   // each bubble's age, as of now, with no redraw of the chat
   for (const a of turns.querySelectorAll('[data-age]')) { const w = thAgo(a.dataset.age) || 'now'; if (a.textContent !== w) a.textContent = w; }
   const said = !t ? '' : t.status === 'resolved' ? `Resolved${t.outcome ? `: ${t.outcome}` : ''}. Writing reopens it.` : tCardState(t, Date.now(), TL.typed[t.id] === 'held' && !askShown() ? true : TL.typed[t.id], TL.pane) ?? '';
@@ -11795,6 +11869,8 @@ function tlSend() {
       // a + draft in the panel becomes its thread in the URL once the threads have it (thAdopt); so does a draft in a
       // question's view (its Ask's, or one about it started while the view is open), beside the view's i (kit-715)
       if (!t && (!draft?.subject || draft.ask || (!!TH.i && qvRef(draft.subject) === TH.i))) TH.adopt = p.thread;
+      // a reply moves the thread on from the turn the head named (kit-270): u dropped, in place
+      if (headU()) uDrop();
       tlRelay();
       tlDraw();
     },
@@ -12164,6 +12240,8 @@ function thGo({ th = null, t, i, focus = false, replace = false } = {}) {
   if (th) state.th = th;
   if (t) state.t = t;
   if (i !== undefined) { delete state.i; if (i) state.i = i; }
+  // u is a turn of t (kit-270): another t, or none, drops it; the same t keeps it
+  if ((state.t || null) !== (p.state.t || null)) delete state.u;
   // the head carries i only with th=inbox or th=questions (dashboard-shell §6): any other th, or none (the panel
   // closed), drops it
   if (state.th !== 'inbox' && state.th !== 'questions') delete state.i;
@@ -12229,6 +12307,8 @@ function thDecide() {
   if (s.t !== undefined && s.t !== '' && !TH_ID.test(s.t)) delete s.t;
   // th=supervisor and th=shell exclude t and u (dashboard-shell@3, th): the panel shows the terminal, not a thread
   if (isTermTab(s.th)) { delete s.t; delete s.u; }
+  // u is a turn of t (dashboard-shell@5 §6, kit-270): with no t (or an empty one) it names nothing, and is dropped
+  if (s.u !== undefined && !s.t) delete s.u;
   // a t named before the first read: that read decides it
   if (s.t && !TL.have && TH.ask?.t !== s.t) TH.ask = { t: s.t, seq: 0 };
   if (s.t && thReady()) {
@@ -12339,6 +12419,8 @@ function thRouted() {
   thShow();
   // an Inbox road's target, once its tab shows (kit-100 spec §2.4)
   inboxAt();
+  // the head's u (kit-270): a route that only adds u to the thread open draws nothing, and still marks it
+  tlMarkU();
 }
 // The route's t (kit-89 spec §2.4, §2.5): the thread it names opens, in the panel or floating beside its
 // subject; a t gone closes the card it opened (never one a pin or a Shift+click opened). Nothing is decided

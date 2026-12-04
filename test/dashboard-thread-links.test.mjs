@@ -24,7 +24,7 @@ const W = {};
 // long words, so a turn is taller than the turns' box and the panel must scroll to show the third (a turn is at most 2,000 bytes)
 const long = (n) => `Turn ${n}. ${'The checkout keeps the card form on one page while the admin adds a card. '.repeat(24)}`;
 // what every tab runs first: window.open recorded and stubbed, and a mark that a reload or a navigation loses
-const INIT = `(() => { window.__opened = []; window.open = (...a) => { window.__opened.push(a); return null; }; window.__doc = Math.random(); })()`;
+const INIT = `(() => { window.__opened = []; window.open = (...a) => { window.__opened.push(a); return null; }; window.__doc = Math.random(); window.__err = []; addEventListener('error', (e) => window.__err.push(String(e.message))); })()`;
 // in view: on screen, and inside every box that clips it (the panel's body, the turns' box)
 const SEEN = (sel) => `(() => { const el = document.querySelector(${JSON.stringify(sel)}); if (!el || !el.getClientRects().length) return false; const r = el.getBoundingClientRect(); let top = Math.max(r.top, 0), bot = Math.min(r.bottom, innerHeight); for (let x = el.parentElement; x; x = x.parentElement) { if (!/(auto|scroll|hidden)/.test(getComputedStyle(x).overflowY)) continue; const q = x.getBoundingClientRect(); top = Math.max(top, q.top); bot = Math.min(bot, q.bottom); } return bot - top >= Math.min(24, r.height); })()`;
 // scrolls the box that holds sel until sel is out of it (to the end away from it)
@@ -126,6 +126,7 @@ async function visit(head, { framed = false, hold = false } = {}) {
 async function shut(p) { try { await p.send('Page.close'); } catch {} try { await p.close(); } catch {} }
 // a check in a fresh tab, closed after it whatever it ends with
 const check = (name, fn) => test(name, { skip: SKIPPED }, async () => { const open = []; const v = async (...a) => { const p = await visit(...a); open.push(p); return p; }; try { await fn(v); } finally { for (const p of open) await shut(p); } });
+const FRAMES2 = 'new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))';
 const hashIs = (p, h, what) => p.soon(`location.hash === ${JSON.stringify(h)}`, `${what}: the head is ${h}`);
 
 
@@ -161,6 +162,13 @@ check('C4 u: a cold talk/<t>?u=<u> opens the thread\'s card beside its subject w
   await p.soon(`${OPEN_ON(W.G)} && !document.getElementById('tl-card').classList.contains('in-panel')`, 'the thread\'s card is open beside its subject');
   await p.soon(`${MARKED_TURNS}.join() === ${JSON.stringify(W.uG[1])}`, 'that turn is marked');
   await p.soon(SEEN(turn(W.uG[1])), 'that turn is in view');
+  await shut(p);
+  // a u that is no id (Review Focus 3): matches nothing, throws nothing
+  const q = await visit(`#talk/${W.G}?u=%22%5D`);
+  await q.soon(`${OPEN_ON(W.G)} && !document.getElementById('tl-card').classList.contains('in-panel')`, 'with u="], the thread\'s card is open');
+  await q.ev(FRAMES2);
+  assert.deepEqual(await q.ev(MARKED_TURNS), [], 'with u="], no turn is marked');
+  assert.deepEqual(await q.ev('window.__err'), [], 'with u="], nothing throws');
 });
 
 check('C5 u: a u that names no turn in the thread opens the thread unmarked', async (visit) => {
@@ -293,4 +301,7 @@ check('C33 u: a turn landing in the thread keeps u, the marked turn marked and i
   assert.equal(await p.ev('location.hash'), `#talk/${W.G}?u=${W.uG[1]}`, 'u stays');
   assert.deepEqual(await p.ev(MARKED_TURNS), [W.uG[1]], 'the turn is still marked');
   assert.equal(await p.ev(SEEN(turn(W.uG[1]))), true, 'and still in view');
+  // the observer follows the redrawn turn (kit-270 plan T2 step 9): scrolled away now, u is dropped
+  assert.ok(await p.ev(SCROLL_AWAY(turn(W.uG[1]))), 'the turns scroll');
+  await hashIs(p, `#talk/${W.G}`, 'scrolled away after the redraw, u dropped');
 });
