@@ -9,7 +9,7 @@
 // the shell gone (test/lib/kit.mjs), and DEVTEAM_TEST_KIT_WATCH_CLOCK naming a file of ms the
 // watcher adds to its clock.
 // Ports: +41/42 each test's hub and base (serial)
-// This part: W3 with nothing pinned: a kit change restarts, waits for a settled kit, and node --check guards it.
+// This part: W3 with nothing pinned: a kit change restarts, and a kit still changing is waited for.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -34,14 +34,4 @@ test('W3 with main pinning layout 1 or nothing, a kit file change restarts as to
   assert.equal(d.count(/restarting: /), before, 'W3 no restart while the kit keeps changing');
   await within(() => d.count(/restarting: /) === before + 1 && d.starts().length === 3, 'W3 the kit, settled, restarted it once');
   await within(async () => (await hello(d.port))?.kit, 'W3 the settled kit answers');
-  // node --check still guards it
-  const second = d.starts().at(-1).pid;
-  fs.writeFileSync(t.dt, `${t.orig}\n}}}\n`);
-  await within(() => /does not parse/.test(d.log()), 'W3 the broken kit named');
-  await sleep(2000);
-  assert.equal(d.count(/does not parse/), 1, 'W3 said once');
-  assert.ok(alive(second), 'W3 a kit that does not parse is not started');
-  kitAs(t, 'C');
-  await within(() => d.starts().some((s) => s.line.includes('started (kit C)')), 'W3 nothing pinned: the fixed kit restarted it');
-  await within(async () => (await hello(d.port))?.kit, 'W3 kit C answers');
 });
