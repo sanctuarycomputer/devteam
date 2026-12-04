@@ -783,10 +783,10 @@
             "maxItems": 40
           },
           "proof": {
-            "description": "The sha256 of the output a test-proof run kept beside its proof record (reviews/proofs/, worker.md §6): test-proof verify finds the run here by it.",
+            "description": "A test-proof run's binding to its proof record (reviews/proofs/, worker.md §6): the sha256 of the whole record (its keys sorted, every field but log, the output's sha256 among them), so test-proof verify finds an edit to any field.",
             "type": "string",
             "pattern": "^[0-9a-f]{64}$",
-            "x-tip": "This run kept its output as evidence a reviewer can cite."
+            "x-tip": "This run kept a proof record and its output as evidence a reviewer can cite."
           },
           "preexisting": {
             "type": "boolean",
