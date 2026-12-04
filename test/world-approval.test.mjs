@@ -20,13 +20,14 @@ const refused = (r, pattern, m) => { assert.notEqual(r.status, 0, `${m}: exits n
 // a disk that ignores case (macOS, Windows) makes a twin the file itself; CI's disk doesn't
 const caseBlind = fs.existsSync(path.join(KIT, 'SCHEMA'));
 const re = (s) => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
-// file k's draft: its words, and for self.md a plain self@2 document (kit-862 holds a draft that breaks
-// it), its one part a link to the project folder, which the fixture has, no capitalised word in it but
+// file k's draft: its words, and for self.md a plain self@2 document situated in its world first (a lowercase
+// ## world section, the world check), kit-862 holding a draft that breaks
+// it, its one part a link to the project folder, which the fixture has, no capitalised word in it but
 // a sentence's first (name is kept for the callers; a plain document has no part names);
 // for exterior.md a plain exterior@2 document (kit-863; a version 1 block is refused), one ### entry
 // headed by words the template strategy names whole, with a dated source three days back
 const DAY = new Date(Date.now() - 3 * 86400000).toISOString().slice(0, 10);
-const draft = (k, words, name) => `# ${k}\n\n${words}\n${k === 'self' ? `\nIts one part is [the project folder](./), ${name}.\n` : k === 'exterior' ? `\n## Who it serves\n\n### The people who use it\n\nThey hire it for a job ([a page](https://example.org/users), read ${DAY}).\n` : ''}`;
+const draft = (k, words, name) => `# ${k}\n\n${k === 'self' ? '## world\n\nEnterprise: the company this code is the product of.\n\nScale: mid, one small company.\n\n## what it is\n\n' : ''}${words}\n${k === 'self' ? `\nIts one part is [the project folder](./), ${name}.\n` : k === 'exterior' ? `\n## Who it serves\n\n### The people who use it\n\nThey hire it for a job ([a page](https://example.org/users), read ${DAY}).\n` : ''}`;
 
 // A fixture with a chore per draft, the owner's answers and the two gates (merge --dry-run, check-pr).
 // selfOnMain: false keeps kit-138's self.md track on a main with no self.md (a chore adds the first)
