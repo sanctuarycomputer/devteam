@@ -39,7 +39,10 @@ test("kit-109 session-bound threads: hand-offs (S5a-S5d)", { skip: NO_TMUX, time
     assert.equal(gone, false, `wait returned before anything happened: ${o.slice(0, 300)}`);
     const r = F.run(F.old, ['send', 'supervisor', 'and please re-run CI', '--kind', 'handoff', '--thread', tw.T], WORKER(W));
     const id = /^m-\S+/.exec(r.out)?.[0] ?? 'refused';
-    const woke = gone || await Promise.race([new Promise((res) => w.on('close', () => res(true))), new Promise((res) => setTimeout(() => res(false), 45000))]);
+    // its timer is cleared once the race settles, or it would hold the file open after the last case (kit-1208)
+    let timer;
+    const woke = gone || await Promise.race([new Promise((res) => w.on('close', () => res(true))), new Promise((res) => { timer = setTimeout(() => res(false), 45000); })]);
+    clearTimeout(timer);
     w.kill();
     assert.ok(woke && o.includes(id), `wait woke on ${id}: ${o.slice(0, 300)}`);
   });
