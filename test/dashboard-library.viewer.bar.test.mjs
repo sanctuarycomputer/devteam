@@ -2,7 +2,7 @@ import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { libraryFixture } from './lib/kit.mjs';
 import './lib/chrome.mjs';
-import { BAR, CHROME, ERRORS, FILE, LIST_OPEN, OPTS, READS_INIT, START_INIT, VERS, VERS_TITLE, VERS_WT, VIEWING, backTo, cardTitle, frameIs, libraryMergeInit, libraryOn, polls, shown, sleep, tokenColor, versOn } from './lib/dashboard-library-fixture.mjs';
+import { BAR, CHROME, ERRORS, FILE, LIST_OPEN, OPTS, READS_INIT, START_INIT, VERS, VERS_TITLE, VERS_WT, VIEWING, backTo, cardTitle, frameIs, libraryMergeInit, libraryOn, oneChrome, polls, shown, sleep, tokenColor, versOn } from './lib/dashboard-library-fixture.mjs';
 
 // the file's one Chrome closes when the file ends
 after(() => FILE.chrome?.close());
@@ -354,3 +354,8 @@ test('a preview\'s Start and Stop', { ...CHROME, timeout: 300000 }, async (t) =>
   assert.equal(await p.ev(VIEWING), true, 'the viewer stays open');
   assert.deepEqual(await p.ev('window.__errors'), []);
 });
+
+// Last in the file (kit-925): every test before this one ran in the file's one Chrome and left none of its
+// tabs open; and an origin an earlier page used starts with nothing in its storage. Run alone (a name
+// pattern), no test ran before it, and the first two hold trivially.
+test('one Chrome for the file: no tab left behind, and an origin used before starts empty (kit-925)', { ...CHROME, timeout: 300000 }, oneChrome);

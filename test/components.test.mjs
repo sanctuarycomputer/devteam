@@ -344,9 +344,9 @@ test("index.html's regions (kit-315): each is one region, in its form and its pl
 });
 
 // kit-315: the measure test's pages, one top-level list per page ticket, spread into PAGES, so
-// (kit-1131: the lists are in test/lib/measure.mjs, which both halves of the page loop import)
 // kit-92/93/96/97/99/171 each edit only their own; its fixtures come through one namespace import, so
 // adding one leaves the import alone. What each list holds is its ticket's, so only this shape is held.
+// (kit-1131: the lists are in test/lib/measure.mjs, which both halves of the page loop import)
 test("dashboard-measure's per-ticket page lists (kit-315)", () => {
   const { fileParts } = partsFns();
   const src = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'lib', 'measure.mjs'), 'utf8');

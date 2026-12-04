@@ -2,7 +2,7 @@ import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { libraryFixture } from './lib/kit.mjs';
 import './lib/chrome.mjs';
-import { CHROME, ERRORS, FILE, FORGET_FAILS, art, card, libraryAll, servedOf } from './lib/dashboard-library-fixture.mjs';
+import { CHROME, ERRORS, FILE, FORGET_FAILS, art, card, libraryAll, oneChrome, servedOf } from './lib/dashboard-library-fixture.mjs';
 
 // the file's one Chrome closes when the file ends
 after(() => FILE.chrome?.close());
@@ -231,3 +231,8 @@ test('served by another instance: from instance <port> (box)', { ...CHROME, time
   assert.ok(s.includes('from instance 4399') && !s.includes('Public on this box'), `from instance: ${s}`);
   assert.deepEqual(await p.ev(ERRORS), []);
 });
+
+// Last in the file (kit-925): every test before this one ran in the file's one Chrome and left none of its
+// tabs open; and an origin an earlier page used starts with nothing in its storage. Run alone (a name
+// pattern), no test ran before it, and the first two hold trivially.
+test('one Chrome for the file: no tab left behind, and an origin used before starts empty (kit-925)', { ...CHROME, timeout: 300000 }, oneChrome);

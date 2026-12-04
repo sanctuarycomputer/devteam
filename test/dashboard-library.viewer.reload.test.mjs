@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import './lib/chrome.mjs';
-import { BAR, CHROME, FILE, VERS, frameIs, putFiles, shown, soonIn, versFiles, versOn } from './lib/dashboard-library-fixture.mjs';
+import { BAR, CHROME, FILE, VERS, frameIs, oneChrome, putFiles, shown, soonIn, versFiles, versOn } from './lib/dashboard-library-fixture.mjs';
 
 // the file's one Chrome closes when the file ends
 after(() => FILE.chrome?.close());
@@ -53,3 +53,8 @@ test('Reload: main loads a newer version by itself, and the pill is never outlin
   assert.equal(await p.ev("getComputedStyle(document.getElementById('av-reload')).borderTopWidth"), '1px', 'the pill\'s border width');
   assert.deepEqual(await p.ev('window.__errors'), []);
 });
+
+// Last in the file (kit-925): every test before this one ran in the file's one Chrome and left none of its
+// tabs open; and an origin an earlier page used starts with nothing in its storage. Run alone (a name
+// pattern), no test ran before it, and the first two hold trivially.
+test('one Chrome for the file: no tab left behind, and an origin used before starts empty (kit-925)', { ...CHROME, timeout: 300000 }, oneChrome);

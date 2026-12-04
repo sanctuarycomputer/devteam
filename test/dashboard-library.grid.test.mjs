@@ -2,7 +2,7 @@ import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { dataPatchInit, libraryFixture } from './lib/kit.mjs';
 import './lib/chrome.mjs';
-import { CHROME, EXTRA, FILE, HEAD, IDS, backTo, card, ctl, idsAre, itemsOf, libraryOn, pick, soonIn } from './lib/dashboard-library-fixture.mjs';
+import { CHROME, EXTRA, FILE, HEAD, IDS, backTo, card, ctl, idsAre, itemsOf, libraryOn, oneChrome, pick, soonIn } from './lib/dashboard-library-fixture.mjs';
 
 // the file's one Chrome closes when the file ends
 after(() => FILE.chrome?.close());
@@ -178,3 +178,8 @@ test('the goal is shared and Board\'s keys never reach Library', { ...CHROME, ti
   assert.equal(await p.ev('history.state.page'), '#library', 'the stamp names the canonical head');
   assert.deepEqual(await p.ev('window.__errors'), []);
 });
+
+// Last in the file (kit-925): every test before this one ran in the file's one Chrome and left none of its
+// tabs open; and an origin an earlier page used starts with nothing in its storage. Run alone (a name
+// pattern), no test ran before it, and the first two hold trivially.
+test('one Chrome for the file: no tab left behind, and an origin used before starts empty (kit-925)', { ...CHROME, timeout: 300000 }, oneChrome);
