@@ -7619,30 +7619,33 @@ const kitChild = (args, { owner = false } = {}) => (owner ? [process.execPath, a
 // [file, args] with the plan's priority prefix.
 const gentleArgv = (plan, file, args) => (plan.prefix.length ? [plan.prefix[0], [...plan.prefix.slice(1), file, ...args]] : [file, args]);
 // Parallelism passed only where it lowers the runner's own default and overrides no choice the project
-// made (MAKEFLAGS, JOBS and the like are never passed: make and node-gyp are serial by default, so a
-// number there raises it):
-//   PARALLEL_TEST_PROCESSORS  parallel_tests, whose default is the cores
-//   PARALLEL_WORKERS          Rails, only where test/test_helper.rb asks for parallelize(workers:
-//                             :number_of_processors); Rails lets the env win over any number written there
-// A value already in the env wins.
-function gentleEnv(plan, env, cwd = process.cwd()) {
+// made: PARALLEL_TEST_PROCESSORS (parallel_tests, whose default is the cores). Never MAKEFLAGS, JOBS or
+// NODE_TEST_CONCURRENCY (make and node-gyp are serial by default, so a number there raises it), and
+// never PARALLEL_WORKERS: Rails reads it over parallelize(workers:) and, set, skips its threshold (a
+// run under 50 tests goes in one process), so it can raise a short run from 1 process to N. A value
+// already in the env wins.
+function gentleEnv(plan, env) {
   if (!plan.jobs) return env;
   const e = { ...env };
   if (e.PARALLEL_TEST_PROCESSORS === undefined) e.PARALLEL_TEST_PROCESSORS = String(plan.jobs);
-  if (e.PARALLEL_WORKERS === undefined && /parallelize\(\s*workers:\s*:number_of_processors\b/.test(readText(path.join(cwd, 'test', 'test_helper.rb')) ?? '')) e.PARALLEL_WORKERS = String(plan.jobs);
   return e;
 }
-// Whether jest's or vitest's own config, in cwd, says anything about workers or parallelism: then the
-// project chose, and a flag (which beats the config) would override it.
+// Whether jest's or vitest's own config says anything about workers or parallelism: then the project
+// chose, and a flag (which beats the config) would override it. Read in cwd and each folder above it up
+// to the repository's top (a jest or vitest config there applies too); a package.json whose jest or
+// vitest is a path to a config counts as one that may.
 const GENTLE_RUNNER_CONFIG = /^(jest|vitest|vite)\.(config|workspace)\.[cm]?[jt]s$|^vitest\.workspace\.[cm]?[jt]s$|^jest\.config\.json$/;
 const GENTLE_WORKER_KEYS = /\b(maxWorkers|minWorkers|maxThreads|minThreads|maxForks|minForks|singleThread|singleFork|fileParallelism|poolOptions|maxConcurrency|runInBand)\b/;
 function runnerConfigured(cwd) {
-  let names = [];
-  try { names = fs.readdirSync(cwd); } catch { return true; }
-  if (names.filter((n) => GENTLE_RUNNER_CONFIG.test(n)).some((n) => GENTLE_WORKER_KEYS.test(readText(path.join(cwd, n)) ?? ''))) return true;
-  let pkg = null;
-  try { pkg = JSON.parse(readText(path.join(cwd, 'package.json')) ?? 'null'); } catch { pkg = null; }
-  return GENTLE_WORKER_KEYS.test(JSON.stringify(pkg?.jest ?? pkg?.vitest ?? ''));
+  for (let dir = path.resolve(cwd); ; dir = path.dirname(dir)) {
+    let names = [];
+    try { names = fs.readdirSync(dir); } catch { return true; }
+    if (names.filter((n) => GENTLE_RUNNER_CONFIG.test(n)).some((n) => GENTLE_WORKER_KEYS.test(readText(path.join(dir, n)) ?? ''))) return true;
+    let pkg = null;
+    try { pkg = JSON.parse(readText(path.join(dir, 'package.json')) ?? 'null'); } catch { pkg = null; }
+    for (const c of [pkg?.jest, pkg?.vitest]) if (typeof c === 'string' || GENTLE_WORKER_KEYS.test(JSON.stringify(c ?? ''))) return true;
+    if (names.includes('.git') || path.dirname(dir) === dir) return false;
+  }
 }
 // A gate given as argv that runs a test runner directly gets the runner's own flag, unless the command
 // or the runner's config sets one: jest and vitest (bare, or through npx, pnpm exec, yarn or bunx)
@@ -7655,7 +7658,9 @@ function gentleFlags(plan, argv, cwd = process.cwd()) {
   const runner = base(argv[via]);
   if (['jest', 'vitest'].includes(runner)) {
     const end = argv.indexOf('--') < 0 ? argv.length : argv.indexOf('--');
-    if (argv.slice(0, end).some((a) => /^(--maxWorkers|--max-workers|--runInBand|--pool|--fileParallelism|--no-file-parallelism|--config|-c$)\b|^-[wi](=|$)/.test(a)) || runnerConfigured(cwd)) return argv;
+    // a command that sets workers, or reads a config from elsewhere (--config, vitest --root/--dir,
+    // jest --projects/--rootDir), is left alone
+    if (argv.slice(0, end).some((a) => /^(--maxWorkers|--max-workers|--runInBand|--pool|--poolOptions|--fileParallelism|--no-file-parallelism|--config|--root|--dir|--rootDir|--projects|--workspace|-c$|-r$)\b|^-[wi](=|\d|$)/.test(a)) || runnerConfigured(cwd)) return argv;
     return [...argv.slice(0, end), `--maxWorkers=${plan.jobs}`, ...argv.slice(end)];
   }
   if (via === 0 && /^node(\.exe)?$/.test(runner)) {
@@ -11074,7 +11079,7 @@ function cmdMerge() {
         const gp = gentlePlan();
         let ok = true;
         try {
-          execFileSync(...gentleArgv(gp, 'sh', ['-c', cmd]), { cwd: wt, stdio: 'inherit', env: gentleEnv(gp, gateEnv(!plan && !chore ? id : null, R), wt) });
+          execFileSync(...gentleArgv(gp, 'sh', ['-c', cmd]), { cwd: wt, stdio: 'inherit', env: gentleEnv(gp, gateEnv(!plan && !chore ? id : null, R)) });
         } catch {
           ok = false;
         }
@@ -11089,7 +11094,7 @@ function cmdMerge() {
           const bwt = detachedWorktree(base, `base-${slug(branch)}`, R);
           let baseOk = true;
           const bp = gentlePlan();
-          try { execFileSync(...gentleArgv(bp, 'sh', ['-c', cmd]), { cwd: bwt, stdio: 'ignore', env: gentleEnv(bp, gateEnv(!plan && !chore ? id : null, R), bwt) }); } catch { baseOk = false; } finally { R.git(['worktree', 'remove', '--force', bwt], R.root); }
+          try { execFileSync(...gentleArgv(bp, 'sh', ['-c', cmd]), { cwd: bwt, stdio: 'ignore', env: gentleEnv(bp, gateEnv(!plan && !chore ? id : null, R)) }); } catch { baseOk = false; } finally { R.git(['worktree', 'remove', '--force', bwt], R.root); }
           preexisting = !baseOk;
         }
         // the gate line lands in home's live log, naming the repo it ran in when not home
@@ -11111,7 +11116,7 @@ function cmdMerge() {
         const started = Date.now();
         const gp = gentlePlan();
         let ok = true;
-        try { execFileSync(...gentleArgv(gp, 'sh', ['-c', typeof spec === 'string' ? spec : spec.cmd]), { cwd: wt, stdio: 'inherit', env: gentleEnv(gp, gateEnv(null, R), wt) }); } catch { ok = false; }
+        try { execFileSync(...gentleArgv(gp, 'sh', ['-c', typeof spec === 'string' ? spec : spec.cmd]), { cwd: wt, stdio: 'inherit', env: gentleEnv(gp, gateEnv(null, R)) }); } catch { ok = false; }
         appendLog({ type: 'gate', gate: name, ok, ms: Date.now() - started, sha, tests_total: 0, tests: [], preexisting: !ok && spec.mode === 'ratchet' ? true : undefined, ...gentleFields(gp) }, 'supervisor');
         if (!ok && spec.mode !== 'ratchet') fails.push(`the gate ${name} this PR adds fails at ${sha.slice(0, 12)}: fix it, or add it with "mode": "ratchet", since a failing gate would refuse every merge after it`);
       }
@@ -21090,6 +21095,8 @@ const keepTests = (tests) => [...tests.filter((t) => t.failed).slice(0, 30), ...
 
 const GATE_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const LOAD_FAIL_MIN_RUNS = 10;
+// and at least this many high-load failures (one red in ten against none is chance, not load)
+const LOAD_FAIL_MIN_FAILED = 3;
 // Gate runs by the load they ran under (owner, 2026-12-03): high when the mean of the 1-minute load at
 // the run's start and end was above 2x the CPUs that load is spread over (load_cpus: the host's, since
 // /proc/loadavg is the host's inside a container; a line without it, its cores), else low. Each side:
@@ -22254,7 +22261,7 @@ function collectMetrics(since, reviewsSince = 0) {
   // rate at least twice the low one and ten points above it.
   // Compared in whole numbers from the counts (0.15 - 0.05 is under 0.1 in floating point).
   { const lf = gates.load_vs_failure, h = lf.high, l = lf.low;
-    if (h.runs >= LOAD_FAIL_MIN_RUNS && l.runs >= LOAD_FAIL_MIN_RUNS && h.failed * l.runs >= 2 * l.failed * h.runs && 10 * (h.failed * l.runs - l.failed * h.runs) >= h.runs * l.runs)
+    if (h.runs >= LOAD_FAIL_MIN_RUNS && l.runs >= LOAD_FAIL_MIN_RUNS && h.failed >= LOAD_FAIL_MIN_FAILED && h.failed * l.runs >= 2 * l.failed * h.runs && 10 * (h.failed * l.runs - l.failed * h.runs) >= h.runs * l.runs)
       add('medium', 'load-failures', 'gates', `gates fail ${Math.round(100 * h.fail_rate)}% of ${h.runs} run(s) at high load (${lf.threshold}) against ${Math.round(100 * l.fail_rate)}% of ${l.runs} at low load; ${h.timeout_failed} high-load failure(s) had a test that timed out`, 'checks already run gently (review_build_nice, review_build_jobs): lower review_build_jobs, raise the timeouts of the tests that time out, or bring the measure to the owner'); }
   for (const t of gates.flaky_tests.filter((x) => flakyRecent(x.last_flip)).slice(0, 10)) add('high', 'flaky-test', t.name, `failed then passed at the same commit ${t.times} time(s)`, 'make it deterministic (time, order, shared state, network) or quarantine it with a ticket');
   for (const g of gates.gates.filter((x) => x.median_seconds >= settings.slow_gate_minutes * 60)) add('medium', 'slow-gate', g.gate, `median ${(g.median_seconds / 60).toFixed(1)} min over ${g.runs} run(s)`, 'shard it, cache dependencies, or split fast checks from slow ones');

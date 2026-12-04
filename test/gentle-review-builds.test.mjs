@@ -135,10 +135,11 @@ test('a gate is told how many processes to start only where that lowers the runn
     // a value the caller set wins
     run({ ...machine(base, { cores: 12, load: 1 }), PARALLEL_TEST_PROCESSORS: '7' });
     assert.equal(seen(out).ptp, '7');
-    // Rails: PARALLEL_WORKERS only where the project asks for the processor count; a pinned number is left
+    // Rails: never PARALLEL_WORKERS. Set, Rails skips its threshold (under 50 tests runs in one
+    // process), so even the `rails new` line would go from 1 process to N on a short run
     write(path.join(r, 'test', 'test_helper.rb'), 'class ActiveSupport::TestCase\n  parallelize(workers: :number_of_processors)\nend\n');
     run(machine(base, { cores: 12, load: 1 }));
-    assert.equal(seen(out).pw, j, 'parallelize(workers: :number_of_processors) gets the cap');
+    assert.equal(seen(out).pw, '', 'parallelize(workers: :number_of_processors): no PARALLEL_WORKERS');
     write(path.join(r, 'test', 'test_helper.rb'), 'class ActiveSupport::TestCase\n  parallelize(workers: 1)\nend\n');
     run(machine(base, { cores: 12, load: 1 }));
     assert.equal(seen(out).pw, '', 'parallelize(workers: 1) is the project\'s choice');
@@ -186,7 +187,25 @@ test('a gate is told how many processes to start only where that lowers the runn
       write(path.join(r, 'package.json'), JSON.stringify({ name: 'x', jest: { maxWorkers: 1 } }));
       run(env, 'jest', '--ci');
       assert.equal(args(), '--ci', 'package.json jest.maxWorkers too');
+      // a package.json whose jest is a path to a config may pin workers there
+      write(path.join(r, 'package.json'), JSON.stringify({ name: 'x', jest: './jest.custom.js' }));
+      run(env, 'jest', '--ci');
+      assert.equal(args(), '--ci', 'package.json jest as a config path');
       fs.rmSync(path.join(r, 'package.json'));
+      // a command that reads its config from elsewhere, or sets workers in a short form, is left alone
+      for (const a of [['--projects', 'other'], ['--rootDir', 'other'], ['--root', 'other'], ['-r', 'other'], ['--dir', 'other'], ['--poolOptions.threads.maxThreads=1'], ['-w4']]) {
+        run(env, 'jest', ...a);
+        assert.equal(args(), a.join(' '), `${a.join(' ')}: a config elsewhere, or workers set`);
+      }
+      // a config in a folder above the gate's, up to the repository's top, counts too
+      write(path.join(r, 'jest.config.js'), 'module.exports = { maxWorkers: 1 };\n');
+      const sub = path.join(r, 'pkg');
+      fs.mkdirSync(sub, { recursive: true });
+      const g = runNode(kitOf(r), ['gate', 'test', '--', 'jest', '--ci'], { cwd: sub, env: { ...process.env, ...env } });
+      assert.equal(g.status, 0, `${g.stdout}${g.stderr}`);
+      assert.equal(args(), '--ci', 'a jest config at the top of the repository, gate run from a folder in it');
+      fs.rmSync(path.join(r, 'jest.config.js'));
+      fs.rmSync(sub, { recursive: true });
       run(env, path.join(shim, 'node'), '--test', 'a.test.mjs');
       assert.equal(args(), `--test --test-concurrency=${n} a.test.mjs`);
       run(env, path.join(shim, 'node'), 'script.js', '--test');
@@ -299,7 +318,7 @@ function gateLog(r, runs) {
 const many = (n, x) => Array.from({ length: n }, () => ({ ...x }));
 const lvf = (r) => { const m = json(cli(r, ['metrics', '--json']).out); return { lf: m.gates.load_vs_failure, found: m.findings.find((f) => f.kind === 'load-failures') }; };
 
-test('the load measure: pre-existing debt and runs on uncommitted code left out, the mean of start and end load against the host CPUs, and the finding at exactly two times and ten points', () => {
+test('the load measure: pre-existing debt and runs on uncommitted code left out, the mean of start and end load against the host CPUs, and the finding only at twice as often, ten points more and three failures', () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-gentle-measure-'));
   try {
     const r = bareProject(base, 'gentle');
@@ -314,6 +333,16 @@ test('the load measure: pre-existing debt and runs on uncommitted code left out,
     ({ lf, found } = lvf(r));
     assert.deepEqual([lf.high.failed, lf.low.failed], [1, 0]);
     assert.ok(!found, 'five points is under ten');
+    // ten points but under twice as often (30% against 20%): nothing
+    gateLog(r, [...many(6, { ...HI, ok: false }), ...many(14, { ...HI, ok: true }), ...many(4, { ...LO, ok: false }), ...many(16, { ...LO, ok: true })]);
+    ({ lf, found } = lvf(r));
+    assert.deepEqual([lf.high.failed, lf.low.failed], [6, 4]);
+    assert.ok(!found, 'ten points above but not twice as often');
+    // twice as often and ten points, but two failures (2 of 20 against none): too few to say
+    gateLog(r, [...many(2, { ...HI, ok: false }), ...many(18, { ...HI, ok: true }), ...many(20, { ...LO, ok: true })]);
+    ({ lf, found } = lvf(r));
+    assert.deepEqual([lf.high.failed, lf.low.failed], [2, 0]);
+    assert.ok(!found, 'under three high-load failures');
     // the same, plus pre-existing failures and runs on uncommitted code at high load: neither counts
     gateLog(r, [...many(1, { ...HI, ok: false }), ...many(19, { ...HI, ok: true }), ...many(20, { ...LO, ok: true }), ...many(10, { ...HI, ok: false, preexisting: true }), ...many(10, { ...HI, ok: false, dirty: true })]);
     ({ lf, found } = lvf(r));
@@ -370,6 +399,22 @@ test("the dashboard's periodic children run gently; the first page's dashboard-d
     assert.equal(res.status, 200);
     assert.match(spy.said(), /^-n 10 .*devteam\.mjs hello --json/m);
     assert.doesNotMatch(spy.said(), /dashboard-data/, 'the first build, with no page yet, ran at normal priority');
+  } finally { await dash.stop(); fs.rmSync(base, { recursive: true, force: true }); }
+});
+
+test("a dashboard-data build a page read waits on runs at normal priority, after the first one too", { skip: !linux && 'nice on PATH', timeout: 300000 }, async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-gentle-read-'));
+  const r = bareProject(base, 'gentle');
+  const spy = niceSpy(base);
+  // every build counts as quick (each read waits for its own) and none is reused
+  const { dash, port } = await dashboardOnFreePort(r, { ...process.env, PATH: spy.PATH, DEVTEAM_DATA_QUICK_MS: '600000', DEVTEAM_DATA_REUSE_MS: '0', DEVTEAM_DATA_WAIT_MS: '600000' });
+  try {
+    await until(() => /devteam\.mjs hello --json/.test(spy.said()), 'a hello child under nice: the spy works');
+    const body = async () => { const res = await fetch(`http://127.0.0.1:${port}/api/data`); assert.equal(res.status, 200); return JSON.parse(await res.text()).generated_at; };
+    const first = await body();
+    let second = first;
+    await until(async () => (second = await body()) !== first, 'a second build, for a later read');
+    assert.doesNotMatch(spy.said(), /dashboard-data/, 'the builds page reads waited on ran at normal priority');
   } finally { await dash.stop(); fs.rmSync(base, { recursive: true, force: true }); }
 });
 
