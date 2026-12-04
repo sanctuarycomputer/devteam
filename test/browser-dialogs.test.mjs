@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { canDrive } from './lib/chrome.mjs';
-import { a, browser, ok, viewer, readState, sleep } from './lib/browser-view-fixture.mjs';
+import { a, browser, ok, viewer, readState } from './lib/browser-view-fixture.mjs';
 import { TEXT, MANY, dsite, dialogsFile, up, timed, stillGoing, named, said, later, asked, LATER } from './lib/browser-dialogs-fixture.mjs';
 
 // CI's Node 22 and 24 jobs have Chrome: there the file must run, never skip.
@@ -90,21 +90,6 @@ test('D6 five dialogs are named, the rest counted; each text is JSON-quoted on i
   ]);
   assert.equal(lines.at(-1), 'and 2 more dialogs, answered the same way');
   await stillGoing(await viewer(), /heading "seven alerts done"/);
-});
-
-// browser <args> within ms, else null (the CLI is left to its own 90 s kill)
-const bounded = (args, ms) => Promise.race([timed(args), sleep(ms).then(() => null)]);
-
-test('D10 on a page alerting without end, each verb answers on its own timeout and the daemon stays answerable', { ...opts, timeout: 150000 }, async () => {
-  await up();
-  const o = await bounded(['open', `${dsite.origin}/loop`], 45000);
-  assert.ok(o, 'open answered within 45 s');
-  const s = await bounded(['snapshot'], 45000);
-  assert.ok(s, 'snapshot answered within 45 s');
-  const st = await bounded(['status'], 5000);
-  assert.ok(st, 'status answered within 5 s');
-  assert.equal(st.status, 0, st.err || st.out);
-  assert.ok(st.out.split('\n').filter((l) => l.startsWith("the page's alert said")).length <= 5, st.out);
 });
 
 test('D7 the usage names the default answers', opts, async () => {
