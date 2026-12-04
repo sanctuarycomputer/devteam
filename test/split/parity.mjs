@@ -26,7 +26,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 export const PARTS = [
   { part: 'chain', key: 'chain', groups: 'chain', shard: '' },
   ...[1, 2, 3, 4, 5, 6, 7].map((i) => ({ part: `rest ${i}/7`, key: `rest-${i}`, groups: 'rest', shard: `${i}/7`, ...(i === 1 ? { alone: true } : {}) })),
-  ...[1, 2, 3, 4].map((i) => ({ part: `chrome ${i}/4`, key: `chrome-${i}`, groups: 'chrome', shard: `${i}/4` })),
+  ...[1, 2, 3, 4, 5].map((i) => ({ part: `chrome ${i}/5`, key: `chrome-${i}`, groups: 'chrome', shard: `${i}/5` })),
 ];
 export const FILES_PART = { part: 'files', key: 'files', groups: '', shard: '' };
 export const OLD_PAGES = ['index.html', 'hub.html', 'canvas.html', 'browser.html', 'devteam-ui.js', 'devteam-ui.css'].map((f) => `docs/devteam/dashboard/${f}`);
