@@ -46135,11 +46135,12 @@ async function cdpBrowser(chrome) {
   writer.on('error', close);
   chrome.once('exit', close);
   const cdp = {
-    send(method, params = {}, sessionId) {
+    // ms: how long Chrome has to answer; 30 s, or DEVTEAM_TEST_BROWSER_CDP_MS under DEVTEAM_TEST (kit-1207)
+    send(method, params = {}, sessionId, ms = browserHook('DEVTEAM_TEST_BROWSER_CDP_MS', 30000)) {
       if (closed) return Promise.reject(new Error(`${method}: Chrome's DevTools closed`));
       const i = ++id;
       return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => { pending.delete(i); reject(new Error(`${method}: Chrome didn't answer in 30 s`)); }, 30000);
+        const timer = setTimeout(() => { pending.delete(i); reject(new Error(`${method}: Chrome didn't answer in ${ms / 1000} s`)); }, ms);
         pending.set(i, { resolve, reject, timer, method });
         try { writer.write(`${JSON.stringify({ id: i, method, params, ...(sessionId ? { sessionId } : {}) })}\0`); } catch { close(); }
       });
@@ -46147,7 +46148,8 @@ async function cdpBrowser(chrome) {
     on(method, fn) { if (method === 'close') closers.push(fn); else handlers.set(method, [...(handlers.get(method) ?? []), fn]); },
     close() { try { writer.end(); } catch {} },
   };
-  await cdp.send('Browser.getVersion');
+  // Chrome's start: always 30 s, whatever the test hook says
+  await cdp.send('Browser.getVersion', {}, undefined, 30000);
   return cdp;
 }
 // The tabs: page targets in the order they appeared, each attached flat with Page and Network enabled
@@ -46334,14 +46336,15 @@ function browserMask(u, opening) {
   return BROWSER_MASKED.test(m) ? m : 'about:blank';
 }
 // Navigate with fn, then wait for the tab's load event, a navigation error (and its error page's load,
-// up to 3 s), or a same-document navigation (no loaderId), within 30 s: { errorText? }.
+// up to 3 s), or a same-document navigation (no loaderId), within 30 s (DEVTEAM_TEST_BROWSER_LOAD_MS under
+// DEVTEAM_TEST, kit-1207): { errorText? }.
 function browserLoad(tab, fn) {
   return new Promise((resolve) => {
     let nav = null, loaded = false, timer = null;
     const done = (r) => { clearTimeout(timer); tab.loaded = null; resolve(r); };
     const settle = () => { if (nav && (loaded || !nav.loaderId)) done({ errorText: nav.errorText }); };
     tab.loaded = () => { loaded = true; settle(); };
-    timer = setTimeout(() => done({ errorText: nav?.errorText }), 30000);
+    timer = setTimeout(() => done({ errorText: nav?.errorText }), browserHook('DEVTEAM_TEST_BROWSER_LOAD_MS', 30000));
     Promise.resolve().then(fn).then((r) => {
       nav = r ?? {};
       settle();
