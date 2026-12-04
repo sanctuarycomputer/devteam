@@ -941,7 +941,7 @@ test('the minute loop brings back a lost tmux server as a boot does, from the li
   assert.ok(!fs.existsSync(path.join(a, 'docs', 'devteam', 'run', 'supervisor-pane')), 'pane ids start again on a new server: the noted ones go');
   // the operator first (window 0 taken, so added), then the hub, every dashboard
   assert.deepEqual(made(c), [['new-window', 'operator'], ['new-window', 'operator'], ['new-window', 'hub'], ['new-session', 'dashboard'], ['new-window', 'dash-b']]);
-  assert.ok(c.some((x) => x[0] === 'send-keys' && x.includes('-l') && /claude {2}--dangerously-skip-permissions/.test(x.at(-1))), 'the operator is started');
+  assert.ok(c.some((x) => x[0] === 'send-keys' && x.includes('-l') && /claude --settings \/opt\/devteam\/operator-claude\.json {2}--dangerously-skip-permissions/.test(x.at(-1))), 'the operator is started');
   assert.equal(recovers(), 1, 'box-recover ran');
   assert.equal(boxLog().length, 1);
   assert.match(boxLog()[0], /^\S+Z tmux server lost \(pid 100, now 200\): bringing the box back as at a boot/);

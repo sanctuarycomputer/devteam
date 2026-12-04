@@ -16,6 +16,15 @@ index cec4e1b8ccb38d1f2612cfd7fa0ae84eaa581961..626384879280e2f3b61a781dd9acbaf6
  # questions, settings, recover), and this one only reads tmux and the plain files a kit leaves. A
  # repo on a kit older than recover comes back the way the box always brought it back.
  COPY docs/devteam /opt/devteam/kit
+@@ -272,7 +271,7 @@
+         "hooks": [
+           {
+             "type": "command",
+-            "command": "node '/opt/devteam/kit/scripts/devteam.mjs' bash-ok",
++            "command": "node '/opt/devteam/cli.mjs' bash-ok",
+             "timeout": 30,
+             "onFailure": "block"
+           }
 @@ -400,20 +399,20 @@ if [ "$BOX_RECOVER_LOCKED" != 1 ]; then
    exec env BOX_RECOVER_LOCKED=1 flock -w 3600 "$lock" /usr/local/bin/box-recover "$@"
  fi
