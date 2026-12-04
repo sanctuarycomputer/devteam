@@ -169,10 +169,6 @@ export const OVERVIEW_GOALS = [
   { hash: '#goal/upkeep', ready: GOAL_PEEK_READY('Upkeep', 'What it covers'), opts: { inbox: '#no-such-inbox' } },
 ].map((pg) => ({ ...pg, narrow: { view: '#no-such-view' } }));
 
-// A page that is only kit-87's frame until its own ticket converts it: its hash, with the view a
-// selector no element has (see PAGES). A page ticket replaces its entries here with its own.
-export const frameOnly = (ids) => ids.map((id) => ({ hash: `#${id}`, ready: READY, opts: { view: '#no-such-view' } }));
-
 // kit-92: the Library
 export const LIBRARY_PAGES = [
   // on the shell, whole, with test/lib/kit.mjs's libraryFixture (every kind, state and publish record exists only

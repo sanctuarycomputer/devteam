@@ -10,8 +10,11 @@ import os from 'node:os';
 import path from 'node:path';
 import * as lib from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
-import { PAGES, SIZES, goalArgs, idOf, measureAt } from './lib/measure.mjs';
+import { PAGES, READY, SIZES, goalArgs, idOf, measureAt } from './lib/measure.mjs';
 
+// A page that is only kit-87's frame until its own ticket converts it: its hash, with the view a
+// selector no element has (see PAGES). A page ticket replaces its entries here with its own.
+const frameOnly = (ids) => ids.map((id) => ({ hash: `#${id}`, ready: READY, opts: { view: '#no-such-view' } }));
 // kit-95: every page the dashboard has (a data-page section) is on the list, but Self Improvement (the Loop),
 // whose entries are kit-96's; a page added without an entry fails here, with no browser needed
 test('the dashboard measure: every page but the Loop is listed', () => {
