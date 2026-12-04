@@ -38,7 +38,8 @@ test('the control: room, stable, quiet, on: the first ready ticket starts, with 
   assert.equal(d.start.id, 'a-01');
   assert.match(d.start.why, /^ready 10 min, after it waited for room; 2\/no cap workers with it; load 6\.0, under 18; memory at 50%, under its 80% ceiling$/);
   assert.equal(d.idle, null);
-  assert.deepEqual(plain(d.wake), { at: T0, ready: 2, freed: false, why: 'auto-start' });
+  // a start alone is no wake: the tick says it once it has started or failed (review a3 F2)
+  assert.equal(d.wake, null);
 });
 
 test('the setting: off (and anything not a mode) starts nothing; settings check names a bad value', () => {
@@ -186,6 +187,18 @@ test('a start that failed is not tried again for retry_ms', () => {
   assert.equal(started(input), null);
   input.state.tickets['a-01'].failed_at = T0 - K.retry_ms;
   assert.equal(started(input), 'a-01');
+  // off the list for a while after it failed (an overlap, a hold): the hold on retrying is kept
+  const off = base({ ready: [] });
+  off.state.tickets = { 'a-01': { first: T0 - 30 * MIN, last: T0 - MIN, waited: true, failed_at: T0 - 5 * MIN } };
+  const kept = decide(off).state;
+  assert.equal(kept.tickets['a-01'].failed_at, T0 - 5 * MIN);
+  // back on the list and stable again (ticks a minute apart), inside retry_ms: still not retried
+  let st = kept;
+  for (let k = 1; k <= 5; k++) { const d = decide(base({ now: T0 + k * MIN, state: st })); assert.equal(d.start, null, `minute ${k}`); st = d.state; }
+  assert.ok(T0 + 5 * MIN - st.tickets['a-01'].first >= K.stable_ms, 'stable by then');
+  // and past retry_ms it is dropped
+  off.state.tickets['a-01'].failed_at = T0 - K.retry_ms;
+  assert.equal(decide(off).state.tickets['a-01'], undefined);
 });
 
 test('the wake: room freed while ready work waits, once, whatever the setting', () => {

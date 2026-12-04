@@ -6167,6 +6167,9 @@ function overlapsActive(t, activeIds, ts) {
 // What ready reads: the ready rows (in ready's order, each build row with overlaps_active when its
 // touches overlap a running ticket's), the held and waiting lists, and the workers that count. Shared
 // by ready and auto-start, so both read one list. planAhead: ready --plan-ahead's rows too.
+// A worker start in flight (run/starting, a worker <id> still in git or worktree_setup, the kit's
+// auto-start's or the supervisor's) counts as running: in active and the caps, as touching its files,
+// and off the rows; starting names those not yet running by their phase line.
 function readyData({ planAhead = false } = {}) {
   const ts = tickets();
   const prio = effectivePriorities(ts);
@@ -6192,25 +6195,30 @@ function readyData({ planAhead = false } = {}) {
   // a ticket a higher-priority goal waits on takes that goal's place
   rows.sort(readyOrder);
   const s = loadSettings();
-  const active = [...ts.values()].filter(countsAsWorker).map((t) => t.id);
+  const running = [...ts.values()].filter(countsAsWorker).map((t) => t.id);
+  const flyingIds = [...new Set(startsInFlight().filter((f) => f.role === 'worker' && ts.has(f.id)).map((f) => f.id))];
+  const starting = flyingIds.filter((id) => !running.includes(id));
+  const active = [...running, ...starting];
   const perComponent = {};
   for (const id of active) perComponent[ts.get(id).component] = (perComponent[ts.get(id).component] ?? 0) + 1;
+  const listed = rows.filter((r) => !flyingIds.includes(r.id));
   // what keeps parallel workers apart: a ready ticket whose touches overlap a running one's waits for
   // it to merge. Only build rows: a plan-ahead ticket specs and plans beside its running dependency.
-  for (const r of rows) {
+  for (const r of listed) {
     if (r.mode !== 'build') continue;
     const hits = overlapsActive(ts.get(r.id), active, ts);
     if (hits.length) r.overlaps_active = hits;
   }
-  return { ts, rows, held, waiting, active, perComponent, settings: s };
+  return { ts, rows: listed, held, waiting, active, starting, perComponent, settings: s };
 }
 function cmdReady() {
   const ts = tickets();
-  const { rows, held, waiting, active, perComponent, settings: s } = readyData({ planAhead: !!flags['plan-ahead'] });
+  const { rows, held, waiting, active, starting, perComponent, settings: s } = readyData({ planAhead: !!flags['plan-ahead'] });
   // both caps read the same way: a positive number is a cap, anything else (null, 0) is none
   const capped = (r) => (perComponent[r.component] ?? 0) >= capOf(s.max_active_per_component);
-  if (flags.json) return json({ ready: rows, held, waiting, active, active_per_component: perComponent, caps: { max_active_tickets: s.max_active_tickets, max_active_per_component: s.max_active_per_component, incident_slots: s.incident_slots } });
+  if (flags.json) return json({ ready: rows, held, waiting, active, starting, active_per_component: perComponent, caps: { max_active_tickets: s.max_active_tickets, max_active_per_component: s.max_active_per_component, incident_slots: s.incident_slots } });
   out(`active workers: ${active.length}/${capWords(s.max_active_tickets)}${s.incident_slots && incidentList().some((p) => p.status !== 'resolved') ? ` (+${s.incident_slots} for fix tickets)` : ''}`);
+  for (const id of starting) out(`starting   ${id}  (its worker is setting up${startsInFlight().some((f) => f.id === id && f.by === AUTO_START_FOR) ? `, started by the kit's auto-start` : ''}: it counts as running)`);
   for (const r of rows.filter((x) => x.incident)) out(`fix first  ${r.id}  (incident ${r.incident}, severity ${r.severity})`);
   for (const h of held) { const hf = ts.get(h.id).held_for; const hu = ts.get(h.id).held_until; out(`held       ${h.id}  (${h.held}${Array.isArray(hf) && hf.length ? `; for ${hf.join(', ')}` : ''}${hu ? `, until ${hu}` : ''})`); }
   for (const w of waiting) out(`${w.why.padEnd(10)} ${w.id}  (no new worker: ${w.why === 'parked' ? 'resume it with `worker <id> --resume` when its ruling and its goal allow' : w.why.startsWith('goal ') ? 'its goal is on hold (goal hold)' : w.why === 'unowned files' ? 'main has files no component line owns; a chore PR that extends a line clears it (components check)' : w.why === 'repo unreachable' ? 'its repo has no checkout here, or the wrong one (links; link-unreachable)' : 'merge or answer its review'})`);
@@ -27779,7 +27787,7 @@ function autoStartRefusal(id, input) {
 //   supervisorAt  ms of the newest start, end, hold or release not the kit's own, or null
 //   startsAt      ms of each auto-start in the log
 //   state         the last tick's state, or null
-// returns { state, start: { id, why } | null, wake: { at, ready, freed, why } | null, idle: words | null }
+// returns { state, start: { id, why } | null, wake: { at, ready, freed, why } | null (room freed), idle: words | null }
 function autoStartDecide(input) {
   const now = input.now;
   const before = input.state && typeof input.state === 'object' ? input.state : {};
@@ -27797,6 +27805,8 @@ function autoStartDecide(input) {
     const fresh = !p || !(now - p.last <= AUTO_START.gap_ms) || !(p.first <= now);
     tickets[r.id] = { first: fresh ? now : p.first, last: now, waited: (!fresh && !!p.waited) || !roomNow.includes(r), ...(p && Number.isFinite(p.failed_at) && now - p.failed_at < AUTO_START.retry_ms ? { failed_at: p.failed_at } : {}) };
   }
+  // a failed start isn't tried again for retry_ms, even when its ticket was off the list for a while
+  for (const [id, p] of Object.entries(seen)) if (!tickets[id] && p && Number.isFinite(p.failed_at) && now - p.failed_at < AUTO_START.retry_ms && p.failed_at <= now) tickets[id] = { failed_at: p.failed_at };
   const blocked = eligible.length > 0 && roomNow.length === 0;
   const blockedWhy = blocked ? autoStartNoRoom(eligible[0], input, 0, wasBlocked) : null;
   const freed = wasBlocked && !blocked && eligible.length > 0;
@@ -27826,7 +27836,8 @@ function autoStartDecide(input) {
     }
     if (!start) idle = eligible.length ? 'no ready ticket has been ready and stable with room' : 'nothing ready';
   }
-  const wake = freed || start ? { at: now, ready: eligible.length, freed, why: freed ? `room freed${before.blocked_why ? ` (it was: ${before.blocked_why})` : ''}` : 'auto-start' } : null;
+  // a wake only for room freed: a start is said once it has started or failed (the tick's own wake)
+  const wake = freed ? { at: now, ready: eligible.length, freed, why: `room freed${before.blocked_why ? ` (it was: ${before.blocked_why})` : ''}` } : null;
   return { state, start, wake, idle };
 }
 /* auto-start end */
@@ -31106,8 +31117,9 @@ function machineLoad5() {
   return Number.isFinite(o) && os.platform() !== 'win32' ? o : null;
 }
 // What autoStartDecide and autoStartRefusal read, from the log, ready, the settings and the machine.
-// Starts in flight: a worker or planner start (makeSession) writes run/starting/<name>.json as soon as
-// its refusals are past and removes it as its process exits, so the time it spends in git and in
+// Starts in flight: a worker or planner start (makeSession) writes run/starting/<name>.json at its
+// first step, before its own refusals (so a start and a tick at the same moment see each other; a
+// refused one is gone again as it exits), and removes it as its process exits, so the time it spends in git and in
 // worktree_setup, before its phase line and act exist, is seen. Each { name, role, id, by, at, pid },
 // only while its process lives (not this one's own) and for at most a day.
 const STARTING_DIR = runPath('starting');
@@ -31140,20 +31152,11 @@ function markStartInFlight(role, id, name, by) {
 const AUTO_START_SLOW = 'auto-start: the read ran past its time';
 function autoStartInputs(now = Date.now(), deadline = Infinity) {
   const late = () => { if (Date.now() > deadline) throw new Error(AUTO_START_SLOW); };
-  const { ts, rows: readyRows, active: readyActive, perComponent: readyPer, settings: s } = readyData();
+  // a start in flight counts as running (readyData: a worker toward the caps, as touching its files,
+  // its ticket off the list); the supervisor's (or anyone's but the kit's own) as its move, now
+  const { rows, active, perComponent, settings: s } = readyData();
   late();
-  // a start in flight counts as running: a worker toward the caps and as touching its files, its
-  // ticket off the list; the supervisor's (or anyone's but the kit's own) as its move, now
   const flying = startsInFlight();
-  const flyingIds = flying.filter((f) => f.role === 'worker' && ts.has(f.id)).map((f) => f.id);
-  const active = [...new Set([...readyActive, ...flyingIds])];
-  const perComponent = { ...readyPer };
-  for (const id of flyingIds) if (!readyActive.includes(id)) perComponent[ts.get(id).component] = (perComponent[ts.get(id).component] ?? 0) + 1;
-  const rows = readyRows.filter((r) => !flyingIds.includes(r.id)).map((r) => {
-    if (r.mode !== 'build') return r;
-    const hits = overlapsActive(ts.get(r.id), active, ts);
-    return hits.length ? { ...r, overlaps_active: hits } : r;
-  });
   const legacy = draining();
   const fm = legacy ? 'park' : fleetMode();
   const m = machineMemory();
@@ -31234,17 +31237,18 @@ function autoStartTick(until) {
 // own): past it the setup is stopped and the start fails, said in run/auto-start/<id>.log and the wake.
 const AUTO_START_SETUP_MS = 15 * 60000;
 const AUTO_START_LOGS = runPath('auto-start');
+// the line each attempt's words in run/auto-start/<id>.log start under
+const AUTO_START_LOG_HEAD = '--- auto-start of';
 function autoStartTickHeld(until, say) {
   const now = Date.now();
-  const before = autoStartState();
-  const input = autoStartInputs(now, Math.min(now + AUTO_START_READ_MS, until - 5000));
-  const d = autoStartDecide({ ...input, state: before });
+  let before = autoStartState();
   const wakes = Array.isArray(before?.wakes) ? before.wakes.filter((w) => w && Number.isFinite(w.seq)) : [];
   let seq = Number.isFinite(before?.seq) ? before.seq : 0;
   const started = [];
   const failed = [];
-  // the start the last ticks left running: done once its act is in the log, failed once its process
-  // is gone without one (its own words, from the log file), still running while its marker lives
+  // the start the last ticks left running, settled before this tick decides (a failed one is never
+  // picked again the tick that finds it failed): done once its act is in the log, failed once its
+  // process is gone without one (its own words, from its log), still running while its marker lives
   let pending = before?.pending && typeof before.pending === 'object' && typeof before.pending.id === 'string' ? before.pending : null;
   if (pending) {
     const since = Date.parse(pending.at);
@@ -31253,17 +31257,21 @@ function autoStartTickHeld(until, say) {
     if (act) { started.push({ id: pending.id, why: pending.why }); say(`started ${pending.id}: ${pending.why}`); pending = null; }
     else if (!flying && now - since > 45000) {
       const tail = (readText(path.join(AUTO_START_LOGS, `${pending.id}.log`)) ?? '').trim().split('\n').pop() ?? '';
-      const err = tail.replace(/^devteam: /, '').slice(0, 200) || `its start stopped without a word (run/auto-start/${pending.id}.log)`;
+      const err = (tail.startsWith(AUTO_START_LOG_HEAD) ? '' : tail.replace(/^devteam: /, '').slice(0, 200)) || `its start stopped without a word (run/auto-start/${pending.id}.log)`;
       failed.push({ id: pending.id, why: err });
-      if (d.state.tickets[pending.id]) d.state.tickets[pending.id].failed_at = now;
+      const ts = before?.tickets && typeof before.tickets === 'object' ? before.tickets : {};
+      before = { ...before, tickets: { ...ts, [pending.id]: { ...(ts[pending.id] ?? {}), failed_at: now } } };
       say(`could not start ${pending.id}: ${err}`);
       pending = null;
     }
   }
+  const input = autoStartInputs(now, Math.min(now + AUTO_START_READ_MS, until - 5000));
+  const d = autoStartDecide({ ...input, state: before });
   // one start in flight at a time
   if (d.start && pending) { d.start = null; d.idle = `auto-start's start of ${pending.id} is still running`; }
   // the time left now, after the read: a launch takes a moment, never a start past the tick's end
   if (d.start && until - Date.now() < 5000) { d.start = null; d.idle = "accounts-tick's minute had no time left for a start: the next tick"; }
+  let launched = null;
   if (d.start) {
     const { id, why } = d.start;
     // detached, with a setup deadline of its own: never killed with the tick, and the tick never waits on it
@@ -31272,22 +31280,26 @@ function autoStartTickHeld(until, say) {
     let ok = false;
     try {
       fs.mkdirSync(AUTO_START_LOGS, { recursive: true });
-      const fd = fs.openSync(path.join(AUTO_START_LOGS, `${id}.log`), 'w');
+      // appended, each attempt under its own heading: an earlier attempt's words are kept
+      const fd = fs.openSync(path.join(AUTO_START_LOGS, `${id}.log`), 'a');
       try {
+        fs.writeSync(fd, `${AUTO_START_LOG_HEAD} ${id} at ${new Date(now).toISOString()}: ${why}\n`);
         const child = spawn(process.execPath, [process.argv[1], 'worker', id, '--for', 'auto-start', '--why', why], { cwd: mainRoot, env, detached: true, stdio: ['ignore', fd, fd] });
         child.on('error', () => {});
         child.unref();
         ok = Number.isInteger(child.pid);
       } finally { fs.closeSync(fd); }
     } catch {}
-    const r = { status: ok ? 0 : 1 };
-    if (r.status === 0) { pending = { id, why, at: new Date(now).toISOString() }; say(`starting ${id}: ${why}`); }
+    if (ok) { pending = { id, why, at: new Date(now).toISOString() }; launched = { id, why }; say(`starting ${id}: ${why}`); }
     else { failed.push({ id, why: 'its start could not be launched' }); if (d.state.tickets[id]) d.state.tickets[id].failed_at = now; say(`could not launch the start of ${id}`); }
   }
-  if (d.wake || started.length || failed.length) {
-    const w = { seq: ++seq, at: new Date(now).toISOString(), ready: d.wake?.ready ?? 0, freed: !!d.wake?.freed, why: d.wake?.why ?? 'auto-start', started, failed };
+  // a wake for room freed (naming a start this tick launched, which it leaves out of the ready count:
+  // it counts as running), and for a start that started or failed; never for a bare launch
+  if (d.wake?.freed || started.length || failed.length) {
+    const ready = Math.max(0, (d.wake?.ready ?? 0) - (launched ? 1 : 0));
+    const w = { seq: ++seq, at: new Date(now).toISOString(), ready, freed: !!d.wake?.freed, why: d.wake?.why ?? 'auto-start', starting: d.wake?.freed && launched ? [launched] : [], started, failed };
     wakes.push(w);
-    if (w.freed) say(`room freed: ${w.ready} ready${pending ? `; starting ${pending.id}` : ''}`);
+    if (w.freed) say(`room freed: ${w.ready} ready${launched ? ` besides ${launched.id}, starting` : ''}`);
   }
   const state = { ...d.state, mode: autoStartMode(input.mode), idle: d.idle, seq, ...(pending ? { pending } : {}), wakes: wakes.slice(-AUTO_START.wakes_kept) };
   const tmp = `${AUTO_START_FILE}.${process.pid}`;
@@ -31298,18 +31310,28 @@ function autoStartTickHeld(until, say) {
 // it reported), or with no mark, from the last tick_minutes. autoStartWakesSeen marks them.
 function autoStartWakes(tickMs) {
   const st = autoStartState();
-  const wakes = Array.isArray(st?.wakes) ? st.wakes.filter((w) => w && Number.isFinite(Date.parse(w.at))) : [];
+  const wakes = Array.isArray(st?.wakes) ? st.wakes.filter((w) => w && Number.isFinite(Date.parse(w.at)) && (w.freed || (w.started ?? []).length || (w.failed ?? []).length)) : [];
   const mark = Date.parse(readText(WAIT_AUTO_START_FILE)?.trim() ?? '');
   return wakes.filter((w) => (Number.isFinite(mark) ? Date.parse(w.at) > mark : Date.now() - Date.parse(w.at) < tickMs));
 }
 const autoStartWakesSeen = (ws) => { if (!ws.length) return; try { fs.mkdirSync(runDir, { recursive: true }); fs.writeFileSync(WAIT_AUTO_START_FILE, `${ws[ws.length - 1].at}\n`); } catch {} };
-// wait's reason for them: room freed, with how many wait, else what the kit started
-const autoStartWakeWhy = (ws) => { const f = ws.filter((w) => w.freed).pop(); const st = ws.flatMap((w) => w.started ?? []); return f ? `room freed: ${f.ready} ready${st.length ? `; auto-start started ${st.map((x) => x.id).join(', ')}` : ''}` : st.length ? `auto-start started ${st.map((x) => x.id).join(', ')}` : 'auto-start could not start a ready ticket'; };
-// A wake's lines for wait: room freed with how many wait, then what the kit started, or couldn't.
+// The starts the kit launched on a room-freed tick and that haven't since started or failed (those wakes say so)
+const autoStartWakeStarting = (ws) => { const done = new Set(ws.flatMap((w) => [...(w.started ?? []), ...(w.failed ?? [])].map((x) => x.id))); return ws.flatMap((w) => w.starting ?? []).filter((x) => !done.has(x.id)); };
+// wait's reason for them: room freed, with how many wait besides a start under way, then what the kit
+// is starting, started, or couldn't start
+const autoStartWakeWhy = (ws) => {
+  const f = ws.filter((w) => w.freed).pop();
+  const ids = (xs) => xs.map((x) => x.id).join(', ');
+  const sg = autoStartWakeStarting(ws), st = ws.flatMap((w) => w.started ?? []), fl = ws.flatMap((w) => w.failed ?? []);
+  return [f ? `room freed: ${f.ready} ready` : null, sg.length ? `auto-start starting ${ids(sg)}` : null, st.length ? `auto-start started ${ids(st)}` : null, fl.length ? `auto-start could not start ${ids(fl)}` : null].filter(Boolean).join('; ') || 'auto-start';
+};
+// A wake's lines for wait: room freed with how many wait, then what the kit is starting, started, or couldn't.
 function autoStartWakeLines(ws) {
   const lines = [];
+  const sg = new Set(autoStartWakeStarting(ws).map((x) => x.id));
   for (const w of ws) {
-    if (w.freed) lines.push(`room freed: ${w.ready} ready (${String(w.why).slice(0, 160)}); start what should run (ready), or leave it`);
+    if (w.freed) lines.push(`room freed: ${w.ready} ready${(w.starting ?? []).length ? ` besides ${w.starting.map((x) => x.id).join(', ')}, which auto-start is starting` : ''} (${String(w.why).slice(0, 160)}); start what should run (ready), or leave it`);
+    for (const x of (w.starting ?? []).filter((y) => sg.has(y.id))) lines.push(`auto-start is starting ${x.id}: ${String(x.why).slice(0, 200)}; it counts as running in ready (a slot, its touches) while it sets up; park it if it shouldn't run (supervisor.md §5, Auto-start)`);
     for (const x of w.started ?? []) lines.push(`auto-start started ${x.id}: ${String(x.why).slice(0, 200)}; park it if it shouldn't run (supervisor.md §5, Auto-start)`);
     for (const x of w.failed ?? []) lines.push(`auto-start could not start ${x.id}: ${String(x.why).slice(0, 200)}`);
   }
