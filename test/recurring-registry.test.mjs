@@ -210,7 +210,8 @@ test('A8: the registry chore waits while Upkeep is drained or parked; --force go
   for (const mode of ['drain', 'park']) {
     const T = setup(`hold-${mode}`);
     try {
-      T.ok(['goal', 'hold', 'upkeep', mode, '--owner', ...(mode === 'park' ? ['--reason', 'a test'] : [])], {});
+      // only a fleet move holds Upkeep (it is never paused, the owner's 2026-11-30 ruling)
+      T.ok(['fleet', mode, '--move', '--owner', '--reason', 'a test'], {});
       refused(T.run(['chore', 'start', 'recurring']), /Upkeep/);
       passes(T.run(['chore', 'start', 'recurring', '--force']));
       const forced = T.acts().filter((a) => a.class === 'goal-hold' && (a.refs ?? []).includes('chore-recurring'));

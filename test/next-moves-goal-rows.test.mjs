@@ -834,8 +834,9 @@ test('next-moves: flags come from holder and age alone, with the two settings', 
   });
   await t.test('a fleet drain with nothing of the goal running: quiet (G3)', () => {
     const P = project('fleet-drain');
-    P.sup(['act', '--class', 'drain', '--what', 'draining for a move']);
+    // a fleet drain (the old drain act is retired: only fleet drain --move moves)
     const G = P.defined('Under a fleet drain');
+    P.sup(['fleet', 'drain', '--move']);
     const m = goalMove(P, G);
     assert.equal(m.move, 'draining');
     assert.equal(m.quiet, 'drain');

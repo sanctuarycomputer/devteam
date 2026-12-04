@@ -108,7 +108,8 @@ test('waits A1: holds and follow-ups carry their fields in the log, and the fold
   await t.test('hold itself is unchanged: still closed, no cause inside', () => {
     const hold = SCHEMA.$defs.types.goal.properties.hold;
     assert.equal(hold.additionalProperties, false);
-    assert.deepEqual(Object.keys(hold.properties), ['mode', 'reason', 'fleet', 'undoes', 'prior', 'host', 'move']);
+    // pause: a fleet pause marked on a running Upkeep (it is never paused, the owner's 2026-11-30 ruling)
+    assert.deepEqual(Object.keys(hold.properties), ['mode', 'reason', 'fleet', 'undoes', 'pause', 'prior', 'host', 'move']);
     for (const t of ['ticket', 'goal']) for (const k of t === 'ticket' ? ['held_for', 'held_until', 'from'] : ['hold_for', 'hold_until']) assert.ok(SCHEMA.$defs.types[t].properties[k], `${t}.${k} is a top-level field`);
   });
 

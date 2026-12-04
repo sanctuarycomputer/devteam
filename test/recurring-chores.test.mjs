@@ -133,8 +133,12 @@ function setup(name, jobs, { gh = false, reg = NOW - 10 * DAY } = {}) {
     const ownerEnv = { ...F.env() };
     delete ownerEnv.DEVTEAM_ROLE;
     delete ownerEnv.DEVTEAM_TICKET;
-    const r = spawnSync(process.execPath, [DT, 'goal', 'hold', 'upkeep', mode, '--owner', ...(mode === 'park' ? ['--reason', 'a test'] : [])], { cwd: old, env: ownerEnv, encoding: 'utf8', timeout: T_OUT });
-    assert.equal(r.status, 0, `goal hold upkeep ${mode}: ${r.stderr}`);
+    // only a fleet move holds Upkeep (it is never paused, the owner's 2026-11-30 ruling): park and drain
+    // are a move of that kind, and run ends the move
+    for (const s of mode === 'run' ? [['fleet', 'resume']] : [['fleet', 'resume'], ['fleet', mode, '--move', '--reason', 'a test']]) {
+      const r = spawnSync(process.execPath, [DT, ...s, '--owner'], { cwd: old, env: ownerEnv, encoding: 'utf8', timeout: T_OUT });
+      assert.equal(r.status, 0, `${s.join(' ')}: ${r.stderr}`);
+    }
   };
   const q = {};
   for (const [n, e] of Object.entries(jobs)) q[n] = registerYes(n, e, reg);

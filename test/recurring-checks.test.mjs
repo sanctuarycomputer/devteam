@@ -619,7 +619,8 @@ test('A20: due times come from the log alone; checks run while Upkeep is drained
     assert.doesNotMatch(blockers(), /recurring check is running/);
     // (ii) Upkeep drained, then parked: a due check still runs
     for (const [mode, extra] of [['drain', []], ['park', ['--reason', 'a test']]]) {
-      T.ok(T.old, ['goal', 'hold', 'upkeep', mode, '--owner', ...extra], {});
+      // only a fleet move holds Upkeep (it is never paused, the owner's 2026-11-30 ruling)
+      T.ok(T.old, ['fleet', mode, '--move', '--owner', ...extra], {});
       const n = T.runs('ci').length;
       // a slot above every earlier one, started two hours back: the next slot is an hour ago, so due
       T.addRun('ci', { slot: iso(Date.now()), at: iso(Date.now() - 2 * 3600000) });
@@ -627,7 +628,7 @@ test('A20: due times come from the log alone; checks run while Upkeep is drained
       assert.equal(d.due, true, JSON.stringify(d));
       assert.equal((await T.runner().done).code, 0);
       assert.equal(T.runs('ci').length, n + 2, `a check ran while Upkeep is ${mode}ed`);
-      T.ok(T.old, ['goal', 'hold', 'upkeep', 'run', '--owner'], {});
+      T.ok(T.old, ['fleet', 'resume', '--owner'], {});
     }
   } finally { T.done(); }
 });
