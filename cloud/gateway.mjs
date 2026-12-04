@@ -1256,16 +1256,199 @@ export function serveGatewayAsset(req, res, hub, policy) {
   return false;
 }
 
+/* client-metadata start */
+// hub-grant@1 §6 (test/contracts/hub-grant.md), the client-metadata fetch (kit-72), the gateway's
+// first way out of the box. createClientMetadata(opts) is the `clientMetadata` that hub-grant's
+// authorize calls when no test answer is given: async (url) => the client's metadata document, or
+// null for any failure, which hub-grant shows as its one fixed reason. Only a request with a live
+// session reaches it (§4, check 0). Its rules, in order: the URL (clientMetadataUrlProblem), the
+// cache, one fetch of a URL at a time and 4 in all, one lookup whose every address must be public
+// (clientMetadataAddressAllowed), a connection to the first of those addresses with TLS checked for
+// the URL's host, a 200 within 5 s of at most 5120 bytes, and the document (clientMetadataDocProblem).
+// The system's lookup is c-ares (resolve4, resolve6), off libuv's threadpool, cancelled at the end;
+// a fetch's slot is held until its lookup has ended. Test hooks, read from createGateway's opts:
+// clientMetadataResolve (async (host) => [{ address, family }], in place of the system's lookup), clientMetadataDial ((address, port) => { host, port }
+// that the socket really opens to, given the checked address) and clientMetadataCa (a PEM trusted
+// besides the system's roots); its clock is grantNow, as the grant server's is.
+const CLIENT_METADATA = { ms: 5000, tryMs: 2000, bytes: 5120, redirectUris: 10, nameBytes: 200, goodMs: 3600e3, badMs: 60e3, atOnce: 4, kept: 500 };
+const cmV4 = (ip) => ip.split('.').reduce((a, o) => a * 256 + Number(o), 0);
+const CM_V4_REFUSED = [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.88.99.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['198.51.100.0', 24], ['203.0.113.0', 24], ['224.0.0.0', 4], ['240.0.0.0', 4]];
+const cmInV4 = (n, [base, bits]) => Math.floor(n / 2 ** (32 - bits)) === Math.floor(cmV4(base) / 2 ** (32 - bits));
+// an IPv6 address (a dotted IPv4 tail allowed) as a 128-bit BigInt
+function cmV6(ip) {
+  let s = ip;
+  const tail = /(\d+\.\d+\.\d+\.\d+)$/.exec(s);
+  if (tail) { const n = cmV4(tail[1]); s = s.slice(0, -tail[1].length) + `${(n >>> 16).toString(16)}:${(n & 0xffff).toString(16)}`; }
+  const [head, rest] = s.split('::');
+  const a = head ? head.split(':') : [];
+  const b = rest !== undefined && rest !== '' ? rest.split(':') : [];
+  const parts = rest === undefined ? a : [...a, ...Array(8 - a.length - b.length).fill('0'), ...b];
+  return parts.reduce((x, h) => (x << 16n) + BigInt(parseInt(h, 16)), 0n);
+}
+const CM_V6_REFUSED = [['::', 128], ['::1', 128], ['::ffff:0:0', 96], ['64:ff9b::', 96], ['100::', 64], ['2001::', 23], ['2001:db8::', 32], ['3fff::', 20], ['2002::', 16], ['fc00::', 7], ['fe80::', 10], ['fec0::', 10], ['ff00::', 8]];
+const cmInV6 = (n, [base, bits]) => (n >> BigInt(128 - bits)) === (cmV6(base) >> BigInt(128 - bits));
+// §6: may an address the client's host resolved to be fetched? public unicast only
+export function clientMetadataAddressAllowed(ip) {
+  const kind = net.isIP(String(ip ?? ''));
+  if (kind === 4) return ip !== '255.255.255.255' && !CM_V4_REFUSED.some((r) => cmInV4(cmV4(ip), r));
+  if (kind === 6) {
+    const n = cmV6(String(ip).toLowerCase().replace(/%.*$/, ''));
+    return cmInV6(n, ['2000::', 3]) && !CM_V6_REFUSED.some((r) => cmInV6(n, r));
+  }
+  return false;
+}
+// §6: why a client_id can't be fetched, or null: https, printable ASCII, no backslash, query,
+// fragment or user info, the host as URL parsing reads it, and a path other than / that §7's
+// raw-path rule passes (no dot segment, %2e, encoded slash or backslash, or doubled slash)
+export function clientMetadataUrlProblem(url) {
+  if (typeof url !== 'string' || !url.startsWith('https://')) return 'not an https URL';
+  if (/[^\x21-\x7e]/.test(url)) return 'a space, control or non-ASCII character';
+  if (/\\|%5c/i.test(url)) return 'a backslash';
+  if (url.includes('#')) return 'a fragment';
+  if (url.includes('?')) return 'a query';
+  const authority = /^https:\/\/([^/]*)/.exec(url)[1];
+  if (authority.includes('@')) return 'user info';
+  let u;
+  try { u = new URL(url); } catch { return 'not a URL'; }
+  const a = authority.toLowerCase();
+  if (u.protocol !== 'https:' || !u.hostname || (a !== u.host && a !== `${u.host}:443`)) return 'a host written in another form';
+  const raw = url.slice(8 + authority.length);
+  if (raw === '' || raw === '/') return 'no path';
+  if (/(^|\/)\.\.?(\/|$)/.test(raw) || /%2e/i.test(raw)) return 'a dot segment';
+  if (/%2f/i.test(raw)) return 'an encoded slash';
+  if (raw.includes('//')) return 'a doubled slash';
+  return null;
+}
+// §6: why a fetched document (parsed) is refused, or null
+export function clientMetadataDocProblem(url, doc) {
+  if (doc === null || typeof doc !== 'object' || Array.isArray(doc)) return 'not a JSON object';
+  if (doc.client_id !== url) return 'client_id differs from the URL';
+  const r = doc.redirect_uris;
+  if (!Array.isArray(r) || r.length < 1 || r.length > CLIENT_METADATA.redirectUris) return 'redirect_uris is not 1 to 10 URIs';
+  if (!r.every((x) => typeof x === 'string' && (grantHttps(x) || grantListedLoopback(x)))) return 'a redirect URI is neither https nor loopback';
+  if (doc.client_name !== undefined && (typeof doc.client_name !== 'string' || Buffer.byteLength(doc.client_name) > CLIENT_METADATA.nameBytes)) return 'client_name is not a string of at most 200 bytes';
+  return null;
+}
+export function createClientMetadata(opts = {}) {
+  const now = () => (opts.grantNow ?? Date.now)();
+  const dial = opts.clientMetadataDial ?? ((address, port) => ({ host: address, port }));
+  // The system's lookup, without the hook: c-ares (resolve4 and resolve6 at once, 2 s a try, two
+  // tries), off libuv's threadpool, so a nameserver that never answers holds no thread the gateway's
+  // files need. onCancel(f) hands the fetch its cancel and says whether the fetch has already
+  // ended, in which case no query starts; else the fetch's end cancels both.
+  const systemLookup = async (host, onCancel) => {
+    const { default: dns } = await import('node:dns');
+    const r = new dns.promises.Resolver({ timeout: CLIENT_METADATA.tryMs, tries: 2 });
+    if (onCancel(() => r.cancel())) return [];
+    const got = await Promise.allSettled([r.resolve4(host), r.resolve6(host)]);
+    return got.flatMap((x, i) => (x.status === 'fulfilled' ? x.value.map((address) => ({ address, family: i ? 6 : 4 })) : []));
+  };
+  // by URL: { doc, until }, a document for an hour and a failure (null) for 60 s, the oldest dropped past 500
+  const cache = new Map();
+  const inFlight = new Map();
+  let active = 0;
+  // one fetch: { doc, settled }. doc is null on any failure, never what came back; settled is when
+  // its lookup has ended (answered, failed or cancelled), which may be after doc.
+  const fetchOnce = (url) => {
+    let settle;
+    const settled = new Promise((r) => { settle = r; });
+    const doc = new Promise((resolve) => {
+      const u = new URL(url);
+      const host = u.hostname.replace(/^\[|\]$/g, '');
+      const port = Number(u.port || 443);
+      let done = false;
+      let req = null;
+      let cancel = null;
+      // 5 s for the whole fetch, the lookup included, from here
+      const timer = setTimeout(() => finish(null), CLIENT_METADATA.ms);
+      function finish(v) {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        cancel?.();
+        req?.destroy();
+        resolve(v);
+      }
+      (async () => {
+        // the host resolved once (an address in the URL is its own answer); every address public
+        const literal = net.isIP(host);
+        let found;
+        if (literal) {
+          settle();
+          found = [{ address: host, family: literal }];
+        } else {
+          const asked = opts.clientMetadataResolve ? opts.clientMetadataResolve(host) : systemLookup(host, (c) => { cancel = c; return done; });
+          Promise.resolve(asked).then(settle, settle);
+          found = await asked;
+        }
+        if (done) return;
+        if (!Array.isArray(found) || !found.length || !found.every((x) => clientMetadataAddressAllowed(x?.address))) return finish(null);
+        const [{ default: https }, { default: tls }] = await Promise.all([import('node:https'), import('node:tls')]);
+        if (done) return;
+        // the connection goes to the address checked; TLS is the URL's host's, never the address's.
+        // agent: false, a fresh agent: no proxy setting of the global agent applies, no socket is shared.
+        const to = dial(found[0].address, port);
+        req = https.request({
+          host: to.host, port: to.port, method: 'GET', path: u.pathname, agent: false,
+          servername: literal ? undefined : host,
+          checkServerIdentity: (_, cert) => tls.checkServerIdentity(host, cert),
+          ...(opts.clientMetadataCa ? { ca: [...tls.rootCertificates, opts.clientMetadataCa] } : {}),
+          headers: { host: u.host, accept: 'application/json' },
+        }, (res) => {
+          // a 200 only: a 3xx is never followed
+          if (res.statusCode !== 200) return finish(null);
+          const parts = [];
+          let n = 0;
+          res.on('data', (c) => {
+            n += c.length;
+            if (n > CLIENT_METADATA.bytes) return finish(null);
+            parts.push(c);
+          });
+          res.on('end', () => {
+            let d = null;
+            try { d = JSON.parse(Buffer.concat(parts).toString('utf8')); } catch { return finish(null); }
+            finish(clientMetadataDocProblem(url, d) ? null : d);
+          });
+          res.on('error', () => finish(null));
+        });
+        req.on('error', () => finish(null));
+        req.end();
+      })().catch(() => { settle(); finish(null); });
+    });
+    return { doc, settled };
+  };
+  return async function clientMetadata(url) {
+    if (clientMetadataUrlProblem(url)) return null;
+    const hit = cache.get(url);
+    if (hit && hit.until > now()) return hit.doc;
+    if (inFlight.has(url)) return inFlight.get(url);
+    if (active >= CLIENT_METADATA.atOnce) return null;
+    active++;
+    const { doc, settled } = fetchOnce(url);
+    const p = doc.then((d) => {
+      cache.delete(url);
+      cache.set(url, { doc: d, until: now() + (d ? CLIENT_METADATA.goodMs : CLIENT_METADATA.badMs) });
+      while (cache.size > CLIENT_METADATA.kept) cache.delete(cache.keys().next().value);
+      return d;
+    }).finally(() => { inFlight.delete(url); });
+    inFlight.set(url, p);
+    // the slot is given back once the lookup has ended too, so at most 4 lookups (8 c-ares queries) are ever out
+    Promise.all([p, settled]).finally(() => { active--; });
+    return p;
+  };
+}
+/* client-metadata end */
+
 /* hub-grant start */
 // hub-grant@1 (test/contracts/hub-grant.md), the gateway's authorization server (kit-71): its
 // metadata (§3), authorize with the consent page and a fresh passkey (§4), the label (§5), tokens
 // and refresh (§9), the person at each use (§10), revoke and the list, and the grants record in
-// state.json's top-level `grants` (§14). The client-metadata fetch (§6) and the bearer routes, the
-// mark and /mcp (§7, §8, §11, §13) are not here: createHubGrant's `lookup` and `isGrantToken` are
-// what the bearer routes call. Its rules follow the contract's fake (test/lib/hub-grant-fake.mjs).
-// Test hooks, read from createGateway's opts: grantNow (this server's clock) and clientMetadata
-// (async (url) => the client's metadata document or null; with none, every metadata-document
-// client gets the fixed reason).
+// state.json's top-level `grants` (§14). The client-metadata fetch (§6) is the region above; the
+// bearer routes, the mark and /mcp (§7, §8, §11, §13) are not here: createHubGrant's `lookup` and
+// `isGrantToken` are what the bearer routes call. Its rules follow the contract's fake
+// (test/lib/hub-grant-fake.mjs). Test hooks, read from createGateway's opts: grantNow (this
+// server's clock) and clientMetadata (async (url) => the client's metadata document or null, in
+// place of the fetch).
 const GRANT_SCOPES = ['hub:read', 'threads:write', 'mcp', 'bridge', 'owner:act'];
 // §7's first table: the audience each scope belongs to; owner:act to either
 const GRANT_AUDIENCE = { 'hub:read': 'root', 'threads:write': 'root', mcp: 'mcp', bridge: 'root', 'owner:act': 'either' };
@@ -1384,7 +1567,7 @@ export function hubGrantCarry(fromStamp, s) {
 export function createHubGrant(opts, deps) {
   const { PUB, store, sessionOf, asserted, holderOf, loginAt, doc, send, json, redirect, page, log } = deps;
   const now = () => (opts.grantNow ?? Date.now)();
-  const clientMetadata = opts.clientMetadata ?? null;
+  const clientMetadata = opts.clientMetadata ?? createClientMetadata(opts);
   const ROOT = `${PUB}/`;
   const MCP = `${PUB}/mcp`;
   const audienceKey = (r) => (r === ROOT ? 'root' : r === MCP ? 'mcp' : null);
