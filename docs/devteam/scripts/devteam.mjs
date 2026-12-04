@@ -24145,7 +24145,11 @@ const stuckLine = (m, at) => `- ${m.title}: ${m.words} (held by the ${m.holder},
 // rebuilding it at its own asked_at. Each item by its title and its move's words, never its id.
 // It names as many of the first STUCK_SHOWN as its line has room for (a title is uncapped), counting
 // the rest, so a long list never costs the question (LINE_MAX).
-const stuckDigestFields = (text) => ({ type: 'question', kind: 'owner-action', class: STUCK_CLASS, ...text, stake: 2, urgency: 2, why_asked: { reasons: ['owner-only'] } });
+const stuckDigestFields = (text) => ({
+  type: 'question', kind: 'owner-action',
+  class: STUCK_CLASS, ...text,
+  stake: 2, urgency: 2, why_asked: { reasons: ['owner-only'] },
+});
 function stuckDigestText(items, at) {
   for (let shown = Math.min(STUCK_SHOWN, items.length); ; shown--) {
     const t = stuckDigestWords(items, at, shown);
