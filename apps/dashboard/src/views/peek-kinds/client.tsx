@@ -1,7 +1,7 @@
 'use client';
 // kit-998: peek-kinds' client code. Its top level runs once when its chunk loads in the browser. It registers
 // COMPAT's two peek-kinds globals, openGoal and openQuestion, and openFile, a kit-1110 carry-over, not a COMPAT
-// global (a test opens a file peek over another head, test/dashboard-tab-bars.test.mjs:250), each the binding
+// global (a test opens a file peek over another head, test/dashboard-tab-bars.test.mjs:259), each the binding
 // peek-kinds' own modules use. It defines the page's
 // GOAL_PEEK, GOAL_PEEK_SECTIONS and LINEAGE_FLIGHT on window as getters over the modules' consts, whose setters throw as
 // assigning to index.html's const does, and MERMAID over files.ts's let through MERMAID_SLOT (spec, Globals and values).
