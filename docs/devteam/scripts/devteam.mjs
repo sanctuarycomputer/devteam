@@ -16616,11 +16616,21 @@ async function cmdCanvas(ask = null) {
   const writer = sub === 'edit' && flags.owner ? 'owner' : 'supervisor';
   if (!commonDir || !projectInRepo) die('canvases need a git checkout with the project folder inside it');
   if (repoRoot !== mainRoot) die(`run this from the main checkout (${mainRoot})`);
+  // origin's main read by sha before anything is judged against main (final-7 F1, final-8 F1):
+  // origin/main is any session's to set, and a fetch under a blanked remote.origin.fetch leaves it.
+  // fetchLinkMain sets it by sha; every merged and on-main check after reads mainRef(), so that must
+  // name the same commit (a branch called origin/<main> would shadow the tracking ref)
+  const originMain = (refusing) => {
+    const at = fetchLinkMain(repo('home'), refusing, { start: branchOf(s) });
+    if (mainSha() !== at.main) die(`main here reads ${mainRef() ?? 'nothing'} at ${mainSha()?.slice(0, 8) ?? 'no commit'}, not origin's ${at.main.slice(0, 8)}: another ref shadows refs/remotes/origin/${loadSettings().main_branch} (git for-each-ref refs/heads/origin refs/tags/origin refs/origin); remove it; ${refusing}`);
+    return at;
+  };
   if (sub === 'new') {
     const manifest = { v: 1, title: flagStr('title') ?? die('canvas new needs --title'), summary: flagStr('summary') ?? die('canvas new needs --summary'), by: writer, for: jsonFlag('for') ?? [] };
     const m = parseArtifactManifest(Buffer.from(JSON.stringify(manifest)));
     if (m.error) die(`canvas new: ${m.error}`);
     if (fs.existsSync(wt)) die(`.worktrees/${branchOf(s)} is there already: canvas ${s} is being edited`);
+    const at = originMain('refusing to start a canvas on a stale main');
     const landed = landedArtifacts();
     if (landed.some((a) => a.slug === s)) die(`${s} is on main already: ${mainHasCanvas() ? `canvas edit ${s} opens it for editing` : 'an artifact, not a canvas; pick another slug'}`);
     const drawn = draftArtifacts(landed).filter((a) => a.slug === s).map((a) => a.at);
@@ -16631,9 +16641,7 @@ async function cmdCanvas(ask = null) {
     if (b.diverged) die(`${branchOf(s)} differs here (${b.local}) and on origin (${b.origin}): bring them together first; canvas new changed nothing`);
     if (b.tip && !choreTipMerged(`canvas-${s}`, b.tip)) die(`${branchOf(s)} is there already at ${b.tip}, not merged: it is another canvas's work (canvas edit ${s} --reopen opens it, once its PR is closed)`);
     const doc = { canvas: 1, rev: 0, tokens: {}, pages: [{ id: `${crypto.randomBytes(4).readUInt32BE(0).toString(36).padStart(6, '0').slice(-6)}-1`, name: 'Page 1', children: [] }], nodes: {} };
-    // from origin's main read by sha (final-7 F1): origin/main is any session's to set, and a fetch
-    // under a blanked remote.origin.fetch leaves it, so the pushed branch could carry a commit origin never had
-    const made = choreWorktree(`canvas-${s}`, { start: fetchLinkMain(repo('home'), 'refusing to start a canvas on a stale main', { start: branchOf(s) }).main });
+    const made = choreWorktree(`canvas-${s}`, { start: at.main });
     const dir = folderIn(made, s);
     // nothing written through a link on the way to the folder (final-4b F3): the nearest thing there
     // is its own real path
@@ -16682,16 +16690,15 @@ async function cmdCanvas(ask = null) {
       if (writer === 'supervisor') appendLog({ type: 'act', class: 'chore-start', what: `canvas ${s}: reopened ${branchOf(s)} at ${b.tip}, its PR closed`, refs: [branchOf(s)], reversible: true }, writer);
       return out(`${made}\ncanvas ${s}: reopened at ${b.tip}, editable again`);
     }
+    const at = originMain('refusing to open a canvas on a stale main');
     if (fs.existsSync(wt)) {
-      const at = git(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], wt);
-      if (landed && at && choreTipMerged(`canvas-${s}`, at)) die(`canvas ${s} is merged at ${at}: canvas edit ${s} opens it again once .worktrees/${branchOf(s)} is gone (the tick's tidy removes it, or git worktree remove .worktrees/${branchOf(s)})`);
+      const wtAt = git(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], wt);
+      if (landed && wtAt && choreTipMerged(`canvas-${s}`, wtAt)) die(`canvas ${s} is merged at ${wtAt}: canvas edit ${s} opens it again once .worktrees/${branchOf(s)} is gone (the tick's tidy removes it, or git worktree remove .worktrees/${branchOf(s)})`);
       die(`.worktrees/${branchOf(s)} is there: canvas ${s} is ${landed ? `landed and waiting to merge (its PR open or closed: canvas edit --reopen ${s} once it is closed)` : 'open for editing already'}`);
     }
     const b = choreBranch(`canvas-${s}`);
     if (b.diverged) die(`${branchOf(s)} differs here (${b.local}) and on origin (${b.origin}): bring them together first; canvas edit changed nothing`);
     if (b.tip && !choreTipMerged(`canvas-${s}`, b.tip)) die(`${branchOf(s)} at ${b.tip} is not merged: its PR is open or was closed; canvas edit --reopen ${s} reopens it as it stands once its PR is closed`);
-    // origin's main by sha, as canvas new reads it (final-7 F1), before main's canvas is looked for
-    const at = fetchLinkMain(repo('home'), 'refusing to open a canvas on a stale main', { start: branchOf(s) });
     if (!mainHasCanvas()) die(`no canvas ${s} on main: canvas new ${s} makes one`);
     // afresh from main (-B), pushed over the merged tip
     const made = choreWorktree(`canvas-${s}`, { start: at.main });

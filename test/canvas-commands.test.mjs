@@ -219,7 +219,7 @@ test('C3: a canvas marked landed (run/canvas/<slug>.landed, written here by hand
   } finally { P.done(); }
 });
 
-test('C6: canvas new starts again over a branch left at main, refuses an unmerged branch, an artifact on main and one landed since main was read', () => {
+test('C6: canvas new starts again over a branch left at main, refuses an unmerged branch, an artifact on main and one landed while this checkout\'s origin/main points back', () => {
   const P = project('canvas-again');
   try {
     // a new cut short before its push: the worktree removed, the branch here left at main, none on origin
@@ -247,7 +247,8 @@ test('C6: canvas new starts again over a branch left at main, refuses an unmerge
     assert.match(onMain.text, /an artifact, not a canvas/, `C6c it says so\n${onMain.text}`);
     assert.ok(!fs.existsSync(path.join(P.old, '.worktrees', 'chore-canvas-mock')), 'C6c and makes nothing');
     // a slug that landed on origin's main since this checkout last read it (origin/main pointed back):
-    // the folder is in the made worktree, so nothing is written over it (approve-spec's condition)
+    // main is read from origin by sha before anything is judged (final-8 F1), so the on-main guard refuses
+    // it and nothing is made (approve-spec's condition; the folder guard stays for a race)
     const stale = P.g(['rev-parse', 'origin/main'], P.old);
     write(path.join(P.old, ART, 'late', 'artifact.json'), `${JSON.stringify({ v: 1, title: 'Late', summary: 'Landed meanwhile', by: 'supervisor', for: [] }, null, 2)}\n`);
     write(path.join(P.old, ART, 'late', 'index.html'), '<!doctype html><title>late</title>\n');
@@ -259,10 +260,8 @@ test('C6: canvas new starts again over a branch left at main, refuses an unmerge
     P.g(['update-ref', 'refs/remotes/origin/main', stale], P.old);
     const late = P.run(['canvas', 'new', 'late', '--title', 'Late', '--summary', 'Late']);
     assert.notEqual(late.status, 0, 'C6e canvas new of a slug landed since main was read is refused');
-    assert.match(late.text, /is on main now \(it landed meanwhile\): nothing written/, `C6e it says it landed meanwhile\n${late.text}`);
-    const lateWt = path.join(P.old, '.worktrees', 'chore-canvas-late');
-    assert.equal(P.g(['status', '--porcelain'], lateWt), '', 'C6e nothing written over the landed folder');
-    assert.ok(!fs.existsSync(path.join(lateWt, ART, 'late', 'canvas.json')), 'C6e no canvas.json in it');
+    assert.match(late.text, /late is on main already: an artifact, not a canvas/, `C6e it says it is on main, read from origin\n${late.text}`);
+    assert.ok(!fs.existsSync(path.join(P.old, '.worktrees', 'chore-canvas-late')), 'C6e and makes no worktree');
     assert.equal(P.g(['ls-remote', 'origin', 'refs/heads/chore-canvas-late'], P.old), '', 'C6e nothing pushed');
     assert.equal(P.g(['rev-parse', `origin/main:${ART}/late`], P.old), landedTree, 'C6e main\'s folder as it landed');
   } finally { P.done(); }
@@ -287,7 +286,7 @@ test('C6: canvas new starts again over a branch left at main, refuses an unmerge
   } finally { R.done(); }
 });
 
-test('C7: canvas new and canvas edit start from origin\'s main read by sha: a forged origin/main under a blank remote.origin.fetch never reaches origin (final-7 F1)', () => {
+test('C7: canvas new and canvas edit read origin\'s main by sha before judging anything: a forged origin/main under a blank remote.origin.fetch never reaches origin (final-7 F1) nor passes an unmerged branch as merged, and a shadowing origin/main branch is refused (final-8 F1)', () => {
   const P = project('canvas-forged');
   try {
     const realMain = () => P.g(['ls-remote', 'origin', 'refs/heads/main'], P.old).split('\t')[0];
@@ -321,7 +320,52 @@ test('C7: canvas new and canvas edit start from origin\'s main read by sha: a fo
     assert.equal(e.status, 0, `C7b canvas edit opens it from origin's real main\n${e.text}`);
     assert.equal(P.remoteTip(), realMain(), 'C7b the branch pushed is origin\'s main');
     assert.equal(P.head(), realMain(), 'C7b the worktree is at origin\'s main');
+    // a forged origin/main that merges the unmerged pushed branch: edit judges merged on origin's main, so
+    // it is refused and origin's work stays (final-8 F1, final-8b F1)
+    P.g(['config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*'], P.old);
+    P.sessionEdit(1);
+    P.tidy();
+    const unmerged = P.remoteTip();
+    const forgeMerged = () => {
+      const fm = P.g(['commit-tree', `${realMain()}^{tree}`, '-p', realMain(), '-p', unmerged, '-m', 'forged merge'], P.old);
+      P.g(['config', '--unset-all', 'remote.origin.fetch'], P.old);
+      P.g(['update-ref', 'refs/remotes/origin/main', fm], P.old);
+      return fm;
+    };
+    forgeMerged();
+    const e2 = P.run(['canvas', 'edit', 'demo']);
+    assert.notEqual(e2.status, 0, `C7c canvas edit under a forged main that merges the branch is refused\n${e2.text}`);
+    assert.match(e2.text, /is not merged/, `C7c it says the branch is not merged\n${e2.text}`);
+    assert.equal(P.remoteTip(), unmerged, 'C7c origin\'s unmerged work is left as it is');
+    assert.ok(!fs.existsSync(P.wt), 'C7c and makes no worktree');
   } finally { P.done(); }
+  // canvas new over another canvas's unmerged branch, under the same forgery (its tree main's, so the slug
+  // is not on it): refused; and a local branch named origin/main that shadows the tracking ref: refused
+  const R = project('canvas-forged-new');
+  try {
+    const realMain = () => R.g(['ls-remote', 'origin', 'refs/heads/main'], R.old).split('\t')[0];
+    R.make();
+    R.sessionEdit(1);
+    R.tidy();
+    const unmerged = R.remoteTip();
+    const fm = R.g(['commit-tree', `${realMain()}^{tree}`, '-p', realMain(), '-p', unmerged, '-m', 'forged merge'], R.old);
+    R.g(['config', '--unset-all', 'remote.origin.fetch'], R.old);
+    R.g(['update-ref', 'refs/remotes/origin/main', fm], R.old);
+    const n2 = R.run(['canvas', 'new', 'demo', '--title', 'Demo canvas', '--summary', 'Again']);
+    assert.notEqual(n2.status, 0, `C7d canvas new under a forged main that merges the branch is refused\n${n2.text}`);
+    assert.match(n2.text, /not merged/, `C7d it says the branch is not merged\n${n2.text}`);
+    assert.equal(R.remoteTip(), unmerged, 'C7d origin\'s unmerged work is left as it is');
+    R.g(['config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*'], R.old);
+    R.g(['update-ref', 'refs/heads/origin/main', fm], R.old);
+    const n3 = R.run(['canvas', 'new', 'demo', '--title', 'Demo canvas', '--summary', 'Again']);
+    assert.notEqual(n3.status, 0, `C7e canvas new with a branch origin/main shadowing the tracking ref is refused\n${n3.text}`);
+    assert.match(n3.text, /shadows refs\/remotes\/origin\/main/, `C7e it names the shadow\n${n3.text}`);
+    assert.equal(R.remoteTip(), unmerged, 'C7e origin\'s unmerged work is left as it is');
+    const e3 = R.run(['canvas', 'edit', 'demo']);
+    assert.notEqual(e3.status, 0, `C7e canvas edit is refused too\n${e3.text}`);
+    assert.match(e3.text, /shadows refs\/remotes\/origin\/main/, `C7e edit names the shadow\n${e3.text}`);
+    assert.equal(R.remoteTip(), unmerged, 'C7e edit leaves origin\'s work as it is');
+  } finally { R.done(); }
 });
 
 test('C5: canvas show --json gives the document, its rev and where it is; canvas check, and artifact check through it, refuse a broken document and a page over 8 MB', () => {
