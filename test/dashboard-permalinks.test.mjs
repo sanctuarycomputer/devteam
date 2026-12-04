@@ -293,6 +293,23 @@ test('history: a peek in a peek, Back, and a permalink to another page', { skip:
     await soon(`${PEEK('ticket')} && ${SHOWN} === 'board' && document.getElementById('drawer-body').textContent.includes('not in the log')`, 'the ticket peek over Board, not in the log');
     assert.equal(await p.ev('location.hash'), h, 'the head as written');
   });
+  await t.test('an i with no Inbox card becomes its peek, and the peek opens', async () => {
+    // an answered question's view named by i: the Inbox has no card for it, so the head names its peek instead
+    await load(`#overview?th=inbox&i=${enc(ids.q)}`);
+    const qp = `p=${enc(`q/${ids.q}`)}`;
+    await soon(`location.hash.includes(${JSON.stringify(qp)}) && !new URLSearchParams(location.hash.split('?')[1] || '').has('i') && ${PEEK('q')} && DRAWER.id === ${JSON.stringify(ids.q)}`, 'the q peek open');
+  });
+  await t.test('a page tab changed under a cold peek keeps p and adds no entry; × lands on the new tab', async () => {
+    const gp = `p=${enc(`goal/${G}`)}`;
+    await load(`#goals?${gp}`);
+    await soon(`${at(`#goals?${gp}`)} && ${PEEK('goal')}`, 'the goal peek');
+    const n = await p.ev('history.length');
+    // as the Goals tab bar calls it (the bar sits under the peek's scrim)
+    await p.ev("pageTabGo('goals', 'gt', 'met', 'active')");
+    assert.equal(await p.ev(`${at(`#goals?gt=met&${gp}`)} && history.length === ${n} && history.state.page === '#goals?gt=met' && ${PEEK('goal')}`), true, 'p kept, no entry');
+    await closePeek(p);
+    await soon(`${at('#goals?gt=met')} && ${NO_PEEK} && ${SHOWN} === 'goals'`, 'closed onto Goals on its new tab');
+  });
 });
 
 // Done-when 7: no test asserts the address is an old peek head any more (the viewers' heads are kit-273's), and

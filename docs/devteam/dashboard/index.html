@@ -8491,9 +8491,9 @@ function showTab(tab) {
 const loopTab = (tab) => LOOP_TABS.includes(tab) && pageTabGo('loop', 'lt', tab, 'observe');
 // A page's tab choice (dashboard-shell@3 §7): the page head in force with key set to value (none for the default;
 // leaving Orient drops its Kind and Needs orienting, as filtersNow does). On a page head a new entry; under a peek
-// (a link or legacy head) the stamp's page is replaced in place, so the peek stays and Back closes it, as thGo
-// does for the panel. The address first, then the choice drawn at once from it, so the page's filters read the new
-// head and bindTabBar puts the focus on the new tab.
+// (a link or legacy head) the stamp's page is replaced in place, and under a p head the entry too, its p kept, so
+// the peek stays and Back closes it, as thGo does for the panel. The address first, then the choice drawn at once
+// from it, so the page's filters read the new head and bindTabBar puts the focus on the new tab.
 function pageTabGo(page, key, value, dflt) {
   const was = thHead();
   const cur = parseHead(was, SHELL_ROUTES);
@@ -8504,7 +8504,12 @@ function pageTabGo(page, key, value, dflt) {
   if (next === was) return;
   const at = parseHead(location.hash, SHELL_ROUTES);
   if (at.link !== undefined || at.legacy) { history.replaceState(withPage(history.state, next), '', location.href); HERE = history.state; }
-  else goHead(next);
+  else if (at.state.p !== undefined) {
+    // under a p head (an open peek) the entry is replaced, p kept and written last, the stamp's page next (§7)
+    const n = parseHead(next, SHELL_ROUTES);
+    history.replaceState(withPage(history.state, next), '', headFor({ page: n.page, state: { ...n.state, p: at.state.p } }));
+    HERE = history.state;
+  } else goHead(next);
   showHead(parseHead(next, SHELL_ROUTES));
 }
 bindTabBar($('loop-tabs'), { onSelect: (id) => loopTab(id) });
@@ -12097,11 +12102,11 @@ $('th-pane')?.addEventListener('click', (e) => {
 // shown does nothing; an in-panel t is dropped either way (thGo keeps a floating one).
 bindTabBar($('th-tabs'), { onSelect: (id) => { thSync(); if (id !== panelTab(TH.th)) thGo({ th: id === 'terminal' ? 'supervisor' : 'inbox', focus: 'tab' }); } });
 /* th-tab-wiring end */
-// The page head in force: the entry's own, or under a link head (a peek, the viewer, a preview, a review,
-// talk/) the page head under it, history.state.page.
+// The page head in force: the entry's own (under a p head, that head without p: dashboard-shell §7), or under a link
+// head (the viewer, a preview, a review, talk/, a legacy head) the page head under it, history.state.page.
 function thHead() {
   const p = parseHead(location.hash, SHELL_ROUTES);
-  if (p.link === undefined && !p.legacy) return headFor(p);
+  if (p.link === undefined && !p.legacy) return headFor({ page: p.page, state: { ...p.state, p: undefined } });
   return typeof history.state?.page === 'string' ? history.state.page : '#overview';
 }
 // TH as the page head in force has it. A head thGo writes (a card's ×: a new entry) is in force at once, but routed
@@ -12146,6 +12151,8 @@ function thGo({ th = null, t, i, focus = false, replace = false } = {}) {
   const next = headFor({ page: p.page, state });
   if (next === head) return void thRoute();
   const at = parseHead(location.hash, SHELL_ROUTES);
+  // under a p head (an open peek) the change is in place, p kept: no entry (dashboard-shell §7)
+  if (at.link === undefined && !at.legacy && at.state.p !== undefined) { thReplace(next); return void thRoute(); }
   if (at.link !== undefined || at.legacy) {
     // under a talk/ head a change of t replaces the talk/ entry with the page head (stamped): one card, one thread
     if (location.hash.startsWith('#talk/') && (t || null) !== (p.state.t || null)) return void goHead(next, { replace: true });
@@ -12174,11 +12181,15 @@ const THREADS_KEY = 'devteam.threads.open';
 const TH_ID = /^[a-z0-9][a-z0-9-]{0,79}$/;
 // The threads and the page are read: whether a t is known, in the panel or floating, can be decided.
 const thReady = () => TL.have > 0 && !!DATA;
-// The page head in force changed in place, stamped: the entry's own head (hash and stamp), or under a link head
-// the page under it (withPage), the link left as it is.
+// The page head in force changed in place, stamped: the entry's own head (hash and stamp; under a p head the hash
+// next with that p, last, and the stamp's page next, without it), or under a link head the page under it
+// (withPage), the link left as it is.
 function thReplace(next) {
   const at = parseHead(location.hash, SHELL_ROUTES);
-  if (at.link === undefined && !at.legacy) history.replaceState(withPage(history.state, next), '', next);
+  if (at.link === undefined && !at.legacy && at.state.p !== undefined) {
+    const n = parseHead(next, SHELL_ROUTES);
+    history.replaceState(withPage(history.state, next), '', headFor({ page: n.page, state: { ...n.state, p: at.state.p } }));
+  } else if (at.link === undefined && !at.legacy) history.replaceState(withPage(history.state, next), '', next);
   else history.replaceState(withPage(history.state, next), '');
   HERE = history.state;
 }
@@ -12193,9 +12204,10 @@ function thDecide() {
   const p = parseHead(head, SHELL_ROUTES);
   if (p.link !== undefined || p.legacy) return;
   const s = { ...p.state };
-  // bad values (the block's parseHead keeps any): th open or resolved, t a thread id
-  if (s.th !== undefined && !TH_LISTS.includes(s.th)) delete s.th;
-  if (s.t !== undefined && !TH_ID.test(s.t)) delete s.t;
+  // bad values (the block's parseHead keeps any): th open or resolved, t a thread id; an empty one is a value (th=,
+  // the panel closed; t=, no thread: dashboard-shell §8's pinned form) and stays as written
+  if (s.th !== undefined && s.th !== '' && !TH_LISTS.includes(s.th)) delete s.th;
+  if (s.t !== undefined && s.t !== '' && !TH_ID.test(s.t)) delete s.t;
   // th=supervisor and th=shell exclude t and u (dashboard-shell@3, th): the panel shows the terminal, not a thread
   if (isTermTab(s.th)) { delete s.t; delete s.u; }
   // a t named before the first read: that read decides it
@@ -12226,10 +12238,13 @@ function thDecide() {
   const next = headFor({ page: p.page, state: s });
   if (next === head) return;
   // the peek's head on a page head is stamped as a cold p head is (dashboard-shell §7: its page the head without p,
-  // depth 1, not opened here), so closing the peek leaves it for that page
+  // depth 1, not opened here), so closing the peek leaves it for that page; then routed, so the peek opens. thDecide
+  // runs inside a route (thRoute), so that route is deferred, once, and dropped if the hash moves meanwhile; the head
+  // it routes has no i, so it makes no other
   if (peek) {
     history.replaceState(stampFor({ hash: next, state: null }, HERE, true, SHELL_ROUTES), '', next);
     HERE = history.state;
+    queueMicrotask(() => { if (location.hash === next) route(); });
   } else thReplace(next);
 }
 // Remembered (devteam.threads.open): th, and t with it only for a thread shown in the panel; nothing while the
@@ -12250,9 +12265,12 @@ function thStored() {
   return typeof v.t === 'string' && TH_ID.test(v.t) ? { th: v.th, t: v.t } : { th: v.th };
 }
 // A fresh entry (a cold load, a nav click, a link) whose page head in force carries neither th nor t: the
-// remembered keys written into it (a page head's hash; under a link head, the page under it).
+// remembered keys written into it (a page head's hash; under a link head, the page under it). A head with p or u (a
+// peek link, legacy or canonical, or a turn link) opens with exactly the panel it names (dashboard-shell §8).
 function thRemember() {
   if (VIEWER) return;
+  const at = parseHead(location.hash, SHELL_ROUTES);
+  if (at.state?.p !== undefined || at.state?.u !== undefined) return;
   const head = thHead();
   const p = parseHead(head, SHELL_ROUTES);
   if (p.link !== undefined || p.legacy || p.state.th !== undefined || p.state.t !== undefined) return;
