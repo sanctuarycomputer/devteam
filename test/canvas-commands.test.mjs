@@ -207,7 +207,9 @@ test('C3: canvas land makes the last commit, pushes and opens the PR through cho
     assert.equal(P.remoteTip(), mergedTip, 'C3f nothing pushed');
     P.tidy();
     // merged and tidied, its resting state: show reads main's tree, and check with no slug finds it (final-1 F3)
-    const onMain = JSON.parse(P.run(['canvas', 'show', 'demo', '--json']).out);
+    const onMainRun = P.run(['canvas', 'show', 'demo', '--json']);
+    assert.equal(onMainRun.status, 0, `C3g show reads a canvas that is only on main\n${onMainRun.text}`);
+    const onMain = JSON.parse(onMainRun.out);
     assert.equal(onMain.state, 'on main', 'C3g show says on main');
     assert.equal(onMain.at, 'main', 'C3g read from main');
     assert.equal(onMain.worktree, null, 'C3g no worktree');
