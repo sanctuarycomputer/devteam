@@ -87,6 +87,7 @@ exit 0
     "production-migration": "Changing production data",
     "incident-fix": "Fixing a production incident",
     "production-remediation": "Restarting, scaling or rolling back production",
+    "break-glass": "Taking charge of production during an outage",
     "merge-word": "Merging a ticket",
     "approve-feature-plan": "Approving a feature's plan",
     "merge-chore": "Merging a chore",
@@ -1532,6 +1533,23 @@ exit 0
         "can_ask": false,
         "history": [],
         "class_name": "Restarting, scaling or rolling back production"
+      },
+      {
+        "class": "break-glass",
+        "about": "take charge of production during an outage the sensors opened, without asking, for 6 hours at a time",
+        "rung": 3,
+        "rung_name": "act and report",
+        "ceiling": 3,
+        "start": 3,
+        "acts_since_drop": 0,
+        "uncorrected_acts": [],
+        "corrections": 0,
+        "agreement": null,
+        "agreement_questions": [],
+        "meets_agreement": false,
+        "can_ask": false,
+        "history": [],
+        "class_name": "Taking charge of production during an outage"
       }
     ],
     "classes": {
@@ -1590,6 +1608,13 @@ exit 0
         "about": "restart, scale or roll back production with a reviewed remediation script",
         "rung": 1,
         "class_name": "Restarting, scaling or rolling back production"
+      },
+      "break-glass": {
+        "ceiling": 3,
+        "start": 3,
+        "about": "take charge of production during an outage the sensors opened, without asking, for 6 hours at a time",
+        "rung": 3,
+        "class_name": "Taking charge of production during an outage"
       }
     },
     "impact_words": {
@@ -1923,8 +1948,8 @@ exit 0
       ]
     },
     "trust": {
-      "own": 0,
-      "kinds": 8,
+      "own": 1,
+      "kinds": 9,
       "raised": 0,
       "dropped": 0,
       "changes": []

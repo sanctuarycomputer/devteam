@@ -1233,15 +1233,17 @@ out({ cursor: 'x' });
       assert.match(dt(['decide', '--class', 'incident-fix', '--scope', 'sev:low', '--refs', pid, tid, '--', 'x'], sup).err, /its scope is sev:high, not sev:low/);
       assert.match(dt(['decide', '--class', 'incident-fix', '--refs', tid, '--', 'x'], sup).err, /names exactly one incident/);
       assert.match(dt(['decide', '--class', 'incident-fix', '--refs', pid, '--', 'fix OutOfMemory'], sup).err, /names its fix ticket's id/, 'a fix without its ticket would mean asking again');
-      const q = must(['ask', '--class', 'incident-fix', '--blocks', pid, '--question', 'Fix the checkout OutOfMemory?', '--recommendation', 'fix it', '--default', 'fix it', '--deadline', '2h', '--reasons', 'below-rung'], sup);
+      // a severity-4 incident is an open outage: every question while it is open is a plain Yes or No
+      assert.match(dt(['ask', '--class', 'incident-fix', '--blocks', pid, '--question', 'Fix the checkout OutOfMemory?', '--recommendation', 'fix it', '--default', 'fix it', '--deadline', '2h', '--reasons', 'below-rung'], sup).err, /while an outage is open every question is a plain Yes or No/);
+      const q = must(['ask', '--class', 'incident-fix', '--blocks', pid, '--question', 'Fix the checkout OutOfMemory?', '--recommendation', 'Yes', '--default', 'Yes', '--deadline', '2h', '--reasons', 'below-rung'], sup);
       const qv = json(must(['questions', '--all', '--json'])).find((x) => x.id === q);
       assert.equal(qv.scope, 'sev:high');
       assert.ok(Math.abs(Date.parse(qv.deadline) - Date.now() - 2 * 3600000) < 120000, 'the default may fire in 2h');
       assert.equal(json(must(['dashboard-data'])).incidents.find((x) => x.id === pid).question.id, q);
       assert.match(dt(['answer', q, '--defaulted'], sup).err, /default fires at/, 'not before its deadline');
-      assert.match(dt(['ask', '--class', 'incident-fix', '--blocks', pid, '--question', 'q', '--recommendation', 'fix it', '--default', 'fix it', '--deadline', '1m'], sup).err, /at least 15 minutes/);
+      assert.match(dt(['ask', '--class', 'incident-fix', '--blocks', pid, '--question', 'q', '--recommendation', 'Yes', '--default', 'Yes', '--deadline', '1m'], sup).err, /at least 15 minutes/);
       assert.match(dt(['ask', '--class', 'priority-change', '--question', 'q', '--recommendation', 'yes', '--default', 'yes', '--deadline', '15m'], sup).err, /--deadline is for an incident-fix or production-remediation question/, 'a short default is for an incident fix only');
-      must(['answer', q, 'fix it']);
+      must(['answer', q, '--choice', 'Yes']);
       assert.match(dt(['decide', '--class', 'incident-fix', '--approved', q, '--refs', low, 'bill-01-y', '--', 'x'], sup).err, /was asked about p-/, 'an answer approves only its own incident');
       const d = must(['decide', '--class', 'incident-fix', '--approved', q, '--refs', pid, tid, '--', 'fix OutOfMemory in checkout'], sup);
       assert.equal(json(must(['log', '--type', 'decision', '--json'])).find((x) => x.id === d).scope, 'sev:high');
@@ -1320,8 +1322,8 @@ out({ cursor: 'x' });
       assert.equal(pobs().filter((o) => o.kind === 'fix-regressed').length, 1, 'a regression is observed once');
       // a second fix holds: resolved with an outcome; then it recurs: a new incident refs it
       tid2 = 'bill-01-checkout-oom-2';
-      const q3 = must(['ask', '--class', 'incident-fix', '--blocks', pid, '--question', 'Fix it again?', '--recommendation', 'fix it', '--default', 'fix it', '--reasons', 'below-rung'], sup);
-      must(['answer', q3, 'fix it']);
+      const q3 = must(['ask', '--class', 'incident-fix', '--blocks', pid, '--question', 'Fix it again?', '--recommendation', 'Yes', '--default', 'Yes', '--reasons', 'below-rung'], sup);
+      must(['answer', q3, '--choice', 'Yes']);
       const d2 = must(['decide', '--class', 'incident-fix', '--approved', q3, '--refs', pid, tid2, '--', 'fix it again'], sup);
       must(['ticket', 'add', tid2, '--json', tk, '--decision', d2], sup);
       write(path.join(repo, 'billing/oom.js'), 'export const size = (n) => new Array(n);\n');
@@ -1353,11 +1355,14 @@ out({ cursor: 'x' });
       // where merging releases, incident-fix never runs above release-production
       landSettings((txt) => txt.replace('"gates": {', '"release": "merge", "gates": {'));
       assert.equal(json(must(['trust', '--json'])).find((r) => r.class === 'incident-fix').rung, 2, 'rung 2 stays, so a fix still goes ahead at its default');
-      const q2 = must(['ask', '--class', 'incident-fix', '--blocks', pid, '--question', 'and this?', '--recommendation', 'fix it', '--default', 'fix it'], sup);
+      const q2 = must(['ask', '--class', 'incident-fix', '--blocks', pid, '--question', 'and this?', '--recommendation', 'Yes', '--default', 'Yes'], sup);
       assert.match(json(must(['questions', '--all', '--json'])).find((x) => x.id === q2).context, /Merging deploys this fix to production/);
       must(['withdraw', q2, '--reason', 'test'], sup);
     } finally {
       for (const q of json(must(['questions', '--json'])).filter((x) => x.status === 'open')) dt(['withdraw', q.id, '--reason', 'test over'], sup);
+      // its incidents resolved: an open severity-4 incident is an open outage, and every question
+      // asked while one is open is a plain Yes or No (break glass)
+      for (const x of json(must(['problem', '--json']))) if ((x.fingerprints ?? []).length && !['resolved', 'verifying'].includes(x.status)) dt(['problem', 'set', x.id, '--status', 'resolved'], sup);
       for (const x of [tid, tid2, tid3]) if (x && dt(['ticket', 'show', x]).status === 0) must(['ticket', 'set', x, '--json', JSON.stringify({ superseded_by: 'bill-01-card' })], sup);
       landSettings(() => settingsBefore);
       if (git(['ls-files', 'billing/oom.js'])) { git(['rm', '-q', 'billing/oom.js']); git(['commit', '-qm', 'no oom']); git(['push', '-q', 'origin', 'HEAD:main']); }
