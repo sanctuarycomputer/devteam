@@ -44,6 +44,15 @@ async function poll(f, what, ms = 60000) {
 }
 const waitFor = (page, expr, what, ms) => poll(() => page.ev(expr), what, ms);
 const waitIn = (page, origin, expr, what, ms) => poll(() => page.evIn(origin, expr), what, ms);
+// a wait whose failure says what the page showed instead (state: an expression giving a JSON-able value)
+async function waitSaying(page, expr, what, state, ms) {
+  try { return await waitFor(page, expr, what, ms); } catch (e) {
+    let now;
+    try { now = JSON.stringify(await page.ev(state)); } catch (x) { now = `unreadable: ${x.message}`; }
+    e.message = `${e.message}; the page showed ${now}`;
+    throw e;
+  }
+}
 const VIRTUAL = { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true };
 
 // The published page tries what a page must not be able to do, and says what happened.
@@ -264,10 +273,12 @@ const go = async (p, url) => {
   await poll(() => p.ev("location.href !== 'about:blank'"), `a page at ${url}`);
 };
 // a reload, as the browser's own (always a new document): the old one is marked, and gone after
+// It returns the address the page left, read in the same evaluation that marks it.
 const reload = async (p) => {
-  await p.ev('window.__left = true');
+  const left = await p.ev('window.__left = true, location.href');
   p.send('Page.reload').catch(() => {});
   await poll(() => p.ev('window.__left !== true'), 'the page, reloaded');
+  return left;
 };
 const onHub = async (r, hash = '#overview') => {
   await go(r.page, `${r.box}/${hash}`);
@@ -341,8 +352,14 @@ test('C3 PL-S7: a reload, and a second browser with the session, show the same p
   const r = await rig();
   await onHub(r, '#beta');
   await waitFor(r.page, `${shownFrame} === ${JSON.stringify(`${r.at('beta')}/`)}`, "the hub on beta's address");
-  await reload(r.page);
-  await waitFor(r.page, `typeof select === 'function' && (location.hash === '#beta' || location.hash.startsWith('#beta/')) && ${shownFrame} === ${JSON.stringify(`${r.at('beta')}/`)}`, 'the hub still on beta after a reload');
+  // The reload waits for beta's dashboard to say where it is (hub-route, dashboard-shell@2 §10): the hub's address is
+  // then #beta/<its head>, and on load the hub points the new frame at that head (urlOf + '#' + head), not at the bare
+  // address. A reload before the hub-route lands keeps #beta and a bare frame instead: which one came first was a race
+  // that failed this wait in CI (kit-1243).
+  await waitFor(r.page, `location.hash.startsWith('#beta/')`, "beta's head in the hub's address");
+  const left = new URL(await reload(r.page)).hash;
+  const at = `${r.at('beta')}/#${left.slice('#beta/'.length)}`;
+  await waitSaying(r.page, `typeof select === 'function' && location.hash.startsWith('#beta/') && ${shownFrame} === ${JSON.stringify(at)}`, `the hub still on beta after a reload, its frame at ${at}`, `({ hash: location.hash, frame: ${shownFrame} })`);
   await dashboardOf(r, 'alpha');
   await reload(r.page);
   await waitFor(r.page, `document.readyState === 'complete' && location.host.startsWith('alpha.') && document.title === 'devteam · alpha'`, 'alpha after a reload');
