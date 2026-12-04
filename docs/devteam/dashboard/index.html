@@ -12240,7 +12240,8 @@ function thDecide() {
   // an i the Inbox has no card for (answered, defaulted or withdrawn since, a lesson decided, or no id at all) becomes
   // that record's peek, p=lesson/<id> for a k-…, else p=q/<id> (dashboard-shell@5); a question whose answer is posting
   // here (ANSWERED) keeps it, so a refusal shows its view again; one answered on this page (ANSWERED_HERE) leaves with no
-// peek: the answer is on screen where it was given, and a peek would cover the panel it was given in
+  // peek, once: the answer is on screen where it was given, and a peek would cover the panel it was given in; a later
+  // head with its i (a link, or Back) is an old link, and becomes its peek
   if (s.i !== undefined && s.th !== 'inbox' && s.th !== 'questions') delete s.i;
   // Under a link head (talk/, review/, a legacy head) the head in force is the stamp's page, which never holds p
   // (dashboard-shell §7): there the i is dropped alone, the link left on screen (task-5-2 F1)
@@ -12248,6 +12249,7 @@ function thDecide() {
   let peek = false;
   if (s.i !== undefined && thReady() && FEED.d && !inboxCardOf(s.i) && !ANSWERED.has(s.i)) {
     if (s.i && !link && !ANSWERED_HERE.has(s.i)) { s.p = `${s.i.startsWith('k-') ? 'lesson' : 'q'}/${s.i}`; peek = true; }
+    ANSWERED_HERE.delete(s.i);
     delete s.i;
   }
   const next = headFor({ page: p.page, state: s });
@@ -12307,8 +12309,9 @@ function thFreshness() {
   TH_FRESH = { hash: location.hash, fresh: !(TH_MADE !== null && location.hash === TH_MADE) };
   TH_MADE = null;
 }
-// A peek closed by going back: the entry below shows the panel as it was under the peek (its th, t and i: a question's
-// view opened while the peek was open), stamped.
+// A peek closed by going back: the entry below shows the panel as it was under the peek, stamped: its th, t and i, each
+// as the page under the peek has it or left out where that has none (a question's view opened, or closed, while the
+// peek was open).
 function thCarry(page) {
   const head = thHead();
   const p = parseHead(head, SHELL_ROUTES), c = parseHead(page, SHELL_ROUTES);

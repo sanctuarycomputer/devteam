@@ -348,4 +348,23 @@ test('an answer posts the pick and the words on the first press, with no which-c
     await soon(`location.hash.includes('p=q%2F${D12}') && !location.hash.includes('i=') && peekIsOpen() && DRAWER.id === '${D12}'`, "its view become its peek")
       .catch(async (e) => assert.fail(`${e.message}; the page: ${await p.ev(`JSON.stringify([location.hash, peekIsOpen(), DRAWER.id])`)}`));
   });
+
+  // task-7 F1: an answer posted here drops its view's i with no peek once; a head with that i later is an old link
+  await t.test('answered here, then its i again: no peek at the answer, its peek after', async () => {
+    const D13 = dt(['ask', '--question', 'Ring it twice?', '--choices', '[{"label":"Yes"},{"label":"No"}]'], SUP);
+    await p.ev(`location.hash = '#overview?th=inbox'; void 0`);
+    await soon(`!peekIsOpen()`, 'no peek open');
+    await polls(2);
+    await showCard(p, soon, `q:${D13}`, `q-${D13}`, 'inbox');
+    await soon(`location.hash.includes('i=${D13}')`, "D13's view in the head");
+    await still(() => p.click(`${card(D13)} input[data-pick][value="Yes"]`));
+    await still(() => p.click(`${card(D13)} [data-answer]`));
+    await answered(D13);
+    await soon(`!location.hash.includes('i=') && !document.querySelector('${card(D13)}') && !ANSWERED.has('${D13}')`, 'its view and card gone');
+    await polls(2);
+    assert.deepEqual(await p.ev(`[location.hash.includes('p='), peekIsOpen()]`), [false, false], 'no peek at the answer given here');
+    await p.ev(`location.hash = '#overview?th=inbox&i=${D13}'; void 0`);
+    await soon(`location.hash.includes('p=q%2F${D13}') && !location.hash.includes('i=') && peekIsOpen() && DRAWER.id === '${D13}'`, 'its i again: its peek')
+      .catch(async (e) => assert.fail(`${e.message}; the page: ${await p.ev(`JSON.stringify([location.hash, peekIsOpen(), DRAWER.id])`)}`));
+  });
 });
