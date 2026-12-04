@@ -95,7 +95,7 @@ test('home: every other add outlives a sibling\'s half-made entry', async (t) =>
     const ADD = 'git -c core\\.useReplaceRefs=false worktree add --quiet --detach \\S+ [0-9a-f]{40} failed: fatal: a cause of its own\\s*$';
 
     await addCase(t, R, { name: 'detachedWorktree', match: [' worktree add ', 'tmp-reading-'], go: () => run(old, ['goal', 'reading', G, '--run'], R.env), made: (r) => assert.match(r.out, /^recorded 7 for /), says: new RegExp(`devteam: ${ADD}`) });
-    await addCase(t, R, { name: 'review-worktree', match: [' worktree add ', 'review-ch-01'], go: (n) => run(old, ['review-worktree', 'ch-01-a', sha, '--name', `n${n}`], R.env), made: (r) => assert.equal(g(['rev-parse', 'HEAD'], r.out.split('\n')[0]), sha), says: new RegExp(`devteam: ${ADD}`) });
+    await addCase(t, R, { name: 'review-worktree', match: [' worktree add ', 'review-ch-01'], go: (n) => run(old, ['review-worktree', 'ch-01-a', sha, '--name', `n${n}`], R.env), made: (r) => assert.equal(g(['rev-parse', 'HEAD'], r.out.split('\n')[0]), sha), says: new RegExp(`devteam: ${ADD.replace('useReplaceRefs=false ', 'useReplaceRefs=false -c core\\.hooksPath=/dev/null ')}`) });
     write(path.join(old, 'docs/devteam/project/recurring.json'), `${JSON.stringify({ nr: { kind: 'check', title: 'M', what: 'w', every: '1d', run: 'echo here' } }, null, 2)}\n`);
     await addCase(t, R, { name: 'a recurring check', match: [' worktree add ', 'tmp-recurring-'], go: () => run(old, ['recurring', 'run', 'nr', '--draft'], R.env), made: (r) => assert.match(r.out, /^excerpt: .*\bhere\b/m), says: /the checkout could not be made: fatal: a cause of its own\s*$/m, note: /sibling\/commondir: \w+; still half made at the limit\s*$/m });
     await addCase(t, R, { name: 'the responder', match: [' worktree add ', '.worktrees/responder'], go: (n) => { if (n > 1) { run(old, ['responder', '--stop'], SUP); if (fs.existsSync(wt('responder'))) g(['worktree', 'remove', '--force', wt('responder')], old); } return run(old, ['responder'], R.env); }, made: () => assert.equal(g(['rev-parse', 'HEAD'], wt('responder')), sha), says: /could not add it at [0-9a-f]{8}: fatal: a cause of its own\s*$/ });
@@ -111,7 +111,8 @@ test('several repos: both review checkouts, a worker\'s and each form of the rec
     const home = race(F, old), link = race(F, F.console);
     const rec = (id) => path.join(old, '.worktrees', `records-${id}`);
     const review = (R) => (n) => F.run(old, ['review-worktree', 'console-14-d', done.code, '--name', `${R === home ? 'h' : 'l'}${n}`], R.env);
-    const ADD = /devteam: git -c core\.useReplaceRefs=false worktree add --quiet --detach \S+ [0-9a-f]{40} failed: fatal: a cause of its own\s*$/;
+    // a review checkout is added with no hooks (core.hooksPath=/dev/null)
+    const ADD = /devteam: git -c core\.useReplaceRefs=false -c core\.hooksPath=\/dev\/null worktree add --quiet --detach \S+ [0-9a-f]{40} failed: fatal: a cause of its own\s*$/;
     await addCase(t, link, { name: 'review-worktree in a link', match: [' worktree add ', 'review-console-14', done.code], go: review(link), made: (r) => assert.equal(g(['rev-parse', 'HEAD'], r.out.split('\n')[0]), done.code), says: ADD });
     await addCase(t, home, { name: 'review-worktree\'s records checkout', match: [' worktree add ', '-records '], go: review(home), made: (r) => assert.match(r.out, new RegExp(`^records: \\S+ \\(${done.head}\\)$`, 'm')), says: ADD });
     for (let n = 1; n <= 5; n++) ticket(`console-2${n}-a`);

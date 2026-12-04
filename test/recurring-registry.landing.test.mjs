@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
-import { multiFixture, write, json, kit, gitShim, review, REAL_GIT } from './lib/kit.mjs';
+import { multiFixture, write, kitFinal, json, kit, gitShim, review, REAL_GIT } from './lib/kit.mjs';
 import { SUP, QID, PROJ, JOBS, NOTES, GIT_TIMEOUT, check, jobsText, putJobs, setup, refused, passes } from './fixtures/recurring-registry/shared.mjs';
 const SPLIT = (key) => new RegExp(`changes the jobs \\(recurring\\.json\\) and also ${key}: one answer lands one change, so split this into two PRs`);
 
@@ -277,7 +277,7 @@ function recordsHome(name) {
     const rec = g(['rev-parse', 'HEAD'], rw);
     F.okIn(old, ['act', '--class', 'approve-spec', '--refs', id, '--', 'ok'], SUP);
     F.okIn(old, ['act', '--class', 'approve-plan', '--refs', id, '--', 'ok'], SUP);
-    write(path.join(T, 'reviews/final-1.md'), `- Records: ${rec}\n${review('reviewer-b', codeSha)}`);
+    kitFinal(path.join(T, 'reviews/final-1.md'), `- Records: ${rec}\n${review('reviewer-b', codeSha)}`);
     g(['add', '-A'], rw); g(['commit', '-qm', `${id}: final review`], rw); g(['push', '-q', '-f', 'origin', `ticket/${id}`], rw);
     return g(['rev-parse', 'HEAD'], rw);
   };
@@ -356,7 +356,7 @@ test('A15 landing: records in home behind a main that changed the jobs are refus
     g(['fetch', '-q', 'origin'], rw);
     g(['merge', '-q', '--no-ff', '--no-edit', 'origin/main'], rw);
     const T = path.join(rw, 'docs/devteam/project/tickets', id, 'reviews/final-2.md');
-    write(T, `- Records: ${g(['rev-parse', 'HEAD'], rw)}\n${review('reviewer-c', codeSha)}`);
+    kitFinal(T, `- Records: ${g(['rev-parse', 'HEAD'], rw)}\n${review('reviewer-c', codeSha)}`);
     g(['add', '-A'], rw); g(['commit', '-qm', `${id}: final review again`], rw); g(['push', '-q', 'origin', `ticket/${id}`], rw);
     const ok = F.runIn(old, ['merge', id], SUP);
     assert.equal(ok.status, 0, `${ok.out}\n${ok.err}`);

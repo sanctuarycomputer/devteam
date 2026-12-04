@@ -83,6 +83,35 @@ export const freePort = () => new Promise((resolve, reject) => { const v = net.c
 // a server that never answers fails here, not at the test's first real request.
 export const serverUp = async (url) => { for (let i = 0; i < 1200; i++) { try { await fetch(url); return; } catch { await new Promise((r) => setTimeout(r, 100)); } } throw new Error(`no server at ${url} after 2 min`); };
 export const write = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
+// A final record written as the kit's own run would leave it (quality.md §3: check-ticket and merge
+// count a final record only from a kit-started review): the record, and the kit's claim and copy of
+// it in run/final-reviews/<id>/, which review run writes. For a test whose subject is not how the
+// kit runs the reviewer (test/review-start.test.mjs is). The run dir is the home main checkout's,
+// found from the record's path (the part before /.worktrees/, else before /docs/devteam/), unless
+// given. Written again, it is registered again: the latest text is the kit's.
+export function kitFinal(file, text, { run } = {}) {
+  write(file, text);
+  const m = /\/tickets\/([^/]+)\/reviews\/final-(\d+)([a-z]?)\.md$/.exec(file);
+  if (!m) throw new Error(`kitFinal: ${file} is no final record`);
+  const [, id, pass, track] = m;
+  const root = file.includes('/.worktrees/') ? file.slice(0, file.indexOf('/.worktrees/')) : file.slice(0, file.indexOf('/docs/devteam/'));
+  const dir = path.join(run ?? path.join(root, 'docs/devteam/run'), 'final-reviews', id);
+  const v = [...text.matchAll(/^Verdict:[ \t]*(APPROVE|CHANGES)[ \t]+(\S+)/gm)].pop();
+  const sha = /^[0-9a-f]{40}$/.test(v?.[2] ?? '') ? v[2] : '0'.repeat(40);
+  fs.mkdirSync(dir, { recursive: true });
+  for (const f of fs.readdirSync(dir).filter((x) => x.startsWith(`final-${pass}${track}-`))) fs.rmSync(path.join(dir, f));
+  const base = `final-${pass}${track}-${sha.slice(0, 12)}`;
+  fs.writeFileSync(path.join(dir, `${base}.md`), text);
+  const at = new Date().toISOString();
+  fs.writeFileSync(path.join(dir, `${base}.json`), `${JSON.stringify({ id, sha, pass: Number(pass), track, by: id, at, pid: 1, ended_at: at, verdict: v?.[1] ?? 'CHANGES', criticals: 0, blocking: 0, record_sha256: crypto.createHash('sha256').update(text).digest('hex') })}\n`);
+}
+// A kit run kitFinal registered, undone with the commit that held its record (a test's reset).
+export function kitFinalDrop(file, { run } = {}) {
+  const m = /\/tickets\/([^/]+)\/reviews\/final-(\d+)([a-z]?)\.md$/.exec(file);
+  const root = file.includes('/.worktrees/') ? file.slice(0, file.indexOf('/.worktrees/')) : file.slice(0, file.indexOf('/docs/devteam/'));
+  const dir = path.join(run ?? path.join(root, 'docs/devteam/run'), 'final-reviews', m[1]);
+  try { for (const f of fs.readdirSync(dir).filter((x) => x.startsWith(`final-${m[2]}${m[3]}-`))) fs.rmSync(path.join(dir, f)); } catch {}
+}
 export const review = (reviewer, sha) => `- Reviewer: ${reviewer}\n\n| Id | Severity | Rule | Where | Finding | Disposition |\n|---|---|---|---|---|---|\n\nVerdict: APPROVE ${sha}\n`;
 export const json = (s) => JSON.parse(s);
 // A default's deadline, passed: the question's own line says it fell due a minute ago, so a default
@@ -233,7 +262,7 @@ export function g1Outputs(F) {
   g(['add', '-A'], w);
   g(['commit', '-qm', 'g1-01-a: work'], w);
   const sha = g(['rev-parse', 'HEAD'], w);
-  write(path.join(tdir, 'reviews/final-1.md'), review('reviewer-b', sha));
+  kitFinal(path.join(tdir, 'reviews/final-1.md'), review('reviewer-b', sha));
   g(['add', '-A'], w);
   g(['commit', '-qm', 'review'], w);
   const head = g(['rev-parse', 'HEAD'], w);

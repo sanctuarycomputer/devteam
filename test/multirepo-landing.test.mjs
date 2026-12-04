@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
-import { kit, sessionOf, line, write, review, json, multiFixture } from './lib/kit.mjs';
+import { kit, sessionOf, line, write, kitFinal, review, json, multiFixture } from './lib/kit.mjs';
 
 // metrics 3 minutes on: past the grace merged-without-merge gives a merge just made (kit-808)
 const LATE = { NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent('const now = Date.now; Date.now = () => now() + 180000;')}` };
@@ -75,7 +75,7 @@ test('merge runs a sibling ticket\'s gates in its repo and lands it on that repo
       write(path.join(tdir, 'verification.md'), '| Done-when | Command | Result |\n|---|---|---|\n| s | t | pass |\n');
       for (const [f, text] of Object.entries(files)) write(path.join(w, f), text);
       g(['add', '-A'], w); g(['commit', '-qm', `${id}: work`], w);
-      write(path.join(tdir, 'reviews/final-1.md'), review('reviewer-b', g(['rev-parse', 'HEAD'], w)));
+      kitFinal(path.join(tdir, 'reviews/final-1.md'), review('reviewer-b', g(['rev-parse', 'HEAD'], w)));
       g(['add', '-A'], w); g(['commit', '-qm', 'review'], w); g(['push', '-q', 'origin', `ticket/${id}`], w);
       okIn(old, ['act', '--class', 'approve-spec', '--refs', id, '--', 'ok'], SUP);
       okIn(old, ['act', '--class', 'approve-plan', '--refs', id, '--', 'ok'], SUP);
@@ -187,7 +187,7 @@ test('a ticket merges only after its depends_on, in any repo; unreadable fails c
     write(path.join(tdir, 'verification.md'), '| Done-when | Command | Result |\n|---|---|---|\n| s | t | pass |\n');
     write(path.join(w, 'src/main.js'), 'uses companion\n');
     g(['add', '-A'], w); g(['commit', '-qm', 'console-02-e: work'], w);
-    write(path.join(tdir, 'reviews/final-1.md'), review('reviewer-b', g(['rev-parse', 'HEAD'], w)));
+    kitFinal(path.join(tdir, 'reviews/final-1.md'), review('reviewer-b', g(['rev-parse', 'HEAD'], w)));
     g(['add', '-A'], w); g(['commit', '-qm', 'review'], w); g(['push', '-q', 'origin', 'ticket/console-02-e'], w);
     const head = g(['rev-parse', 'HEAD'], w);
     okIn(old, ['act', '--class', 'approve-spec', '--refs', 'console-02-e', '--', 'ok'], SUP);

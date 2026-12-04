@@ -126,6 +126,7 @@ exit 0
     "strategy-change": "Changing the strategy",
     "self-change": "Changing what the project is",
     "names-checked": "Checking the names in a draft before it is public",
+    "final-review-force": "Starting a final review at the memory ceiling",
     "exterior-change": "Changing what the project relates to",
     "goal-met": "Saying a goal is met",
     "registry-attest": "Confirming the registry is complete",
@@ -2226,6 +2227,17 @@ exit 0
       "value": null,
       "set": false,
       "default": "",
+      "owner_only": "governance-edit"
+    },
+    {
+      "key": "final_review_minutes",
+      "group": "Agents and sessions",
+      "name": "Final review stop",
+      "description": "minutes a final reviewer the kit started may run before it is stopped",
+      "shown": "value",
+      "value": 180,
+      "set": false,
+      "default": 180,
       "owner_only": "governance-edit"
     },
     {

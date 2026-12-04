@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
-import { kit, line, hasTmux, write, review, json, multiFixture } from './lib/kit.mjs';
+import { kit, line, hasTmux, write, kitFinal, review, json, multiFixture } from './lib/kit.mjs';
 
 test('a sibling ticket\'s records are read from its repo at the exact head', () => {
   const F = multiFixture('sibling-records');
@@ -29,7 +29,7 @@ test('a sibling ticket\'s records are read from its repo at the exact head', () 
     write(path.join(w, 'src/main.js'), 'changed\n');
     g(['add', '-A'], w); g(['commit', '-qm', 'console-01-a: work'], w);
     const h1 = g(['rev-parse', 'HEAD'], w);
-    write(path.join(tdir, 'reviews/final-1.md'), review('reviewer-b', h1));
+    kitFinal(path.join(tdir, 'reviews/final-1.md'), review('reviewer-b', h1));
     g(['add', '-A'], w); g(['commit', '-qm', 'review'], w);
     const head = g(['rev-parse', 'HEAD'], w);
     okIn(old, ['act', '--class', 'approve-spec', '--refs', 'console-01-a', '--', 'ok'], SUP);
