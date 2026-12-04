@@ -3,6 +3,9 @@ on:
   pull_request:
   push:
     branches: [main]
+# the token reads the repo and nothing else: no job here writes to GitHub
+permissions:
+  contents: read
 # A newer push to a pull request cancels its older run, so the org's runners aren't spent on a
 # stale head. A push to main is in a group of its own (its run id): never cancelled, never queued
 # behind another. Keyed on the PR's number, not its branch name, which forks can share.
