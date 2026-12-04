@@ -48,7 +48,10 @@ test('a line dated ahead of the clock ages no move', () => {
     ['upkeep-same-op-pause-2099', '2099', (F, X) => ({ id: F.show('upkeep').id, hold: { mode: 'park', fleet: X } }), true],
     ['upkeep-other-mark-2099', '2099', (F) => ({ id: F.show('upkeep').id, hold: { mode: 'run', fleet: 'f-20261203-000000009', pause: 'park' } }), true],
     ['upkeep-run-2099', '2099', (F) => ({ id: F.show('upkeep').id, hold: { mode: 'run' } })],
-    // (an undo of another op; an undo of the op holding Upkeep is taken whatever its date: test 6)
+    // an undo of the op holding Upkeep, on Upkeep alone, while the goals are on the move (a32 F1: set
+    // aside; the kit's undo, which undoes the goals first, is taken whatever its date: test 6), and an
+    // undo of another op
+    ['upkeep-undo-+7h', '+7h', (F, X) => ({ id: F.show('upkeep').id, hold: { mode: 'run', undoes: X, host: 'h' } })],
     ['upkeep-undo-other-+7h', '+7h', (F) => ({ id: F.show('upkeep').id, hold: { mode: 'run', undoes: 'f-20261203-000000009', host: 'h' } })],
     // A's: a run line carrying move on Beta (set aside by its shape)
     ['beta-run-move-2099', '2099', (F) => ({ id: F.B, hold: { mode: 'run', fleet: 'f-20261203-000000001', move: true } })],
@@ -236,4 +239,98 @@ test('a move undone while its lines are dated ahead stays undone once the clock 
     assert.equal(json(F.ok(F.old, ['hello', '--json'])).fleet.moving, false, 'nothing is moving');
     assert.match(F.fleet(['resume']).out, /nothing to resume/);
   } finally { F.done(); }
+});
+
+// b33 F1 (Z1, Z2): the owner's move undone by the supervisor's undo dated ahead (its file ended in a line
+// dated 7 hours ahead): lines written now sort before that undo, so the owner's next --move refuses,
+// writing nothing, naming the undo lines and the clock, never a resume that finds nothing; once the clock
+// passes them, the --move holds Upkeep for a full 6 hours from its own start, within the old move's bound
+// (Z1) and past it (Z2)
+test('a --move after a move undone by lines dated ahead refuses until the clock passes them, then starts afresh', () => {
+  for (const [name, h] of [['z1-within', 3], ['z2-past', 6.5]]) {
+    const F = setup(`future-z-${name}`);
+    try {
+      const X = opOf(F.fleet(['park', '--move', '--owner'], {}).out);
+      assert.equal(F.upMode(), 'park');
+      F.shift(h);
+      F.hand('supervisor', ahead['+7h'](), { id: F.G, title: 'Alpha, renamed' });
+      const u = F.fleet(['unpark']);
+      assert.equal(u.status, 0, `${name}: ${u.err}`);
+      assert.equal(F.upMode(), 'run', `${name}: Upkeep runs after the undo`);
+      const n = F.lines().length;
+      for (const m of ['park', 'drain']) {
+        const r = F.fleet([m, '--move', '--owner'], {});
+        assert.notEqual(r.status, 0, `${name}: ${m} --move: ${r.out}`);
+        assert.match(r.err, new RegExp(`the move ${X} was undone by \\d+ line\\(s\\) dated ahead of this machine's clock \\(supervisor-\\d{4}-\\d{2}\\.jsonl:\\d+ at `), `${name}: ${r.err}`);
+        assert.match(r.err, /Nothing was written\. .*wait 4\d\d minute\(s\), until this machine's clock is within 10 minutes of the last of them, then run fleet \w+ --move --owner again/, `${name}: ${r.err}`);
+        assert.doesNotMatch(r.err, /run fleet resume first/, `${name}: ${r.err}`);
+        assert.equal(F.lines().length, n, `${name}: nothing written`);
+      }
+      // the clock passes the undo lines: the --move starts afresh, bounded from its own start
+      F.shift(7.5);
+      const r = F.fleet(['park', '--move', '--owner'], {});
+      assert.equal(r.status, 0, `${name}: ${r.err}`);
+      assert.notEqual(opOf(r.out), X);
+      assert.equal(F.upMode(), 'park', `${name}: the --move holds Upkeep`);
+      F.shift(5.5);
+      assert.equal(F.upMode(), 'park', `${name}: 5.5 hours on, it still holds Upkeep (its bound runs from its own start)`);
+      F.shift(1);
+      assert.equal(F.upMode(), 'run', `${name}: past its own bound Upkeep runs`);
+    } finally { F.done(); }
+  }
+});
+
+// b33 note 3 (M3): the kit's undo on Upkeep, dated ahead, while goals are still on the move (the owner put
+// both on it as a drain by hand, so unpark undoes only Upkeep) is set aside, and unpark says so, with the
+// way out; resume then ends it
+test('an undo the log sets aside says so, and resume ends the move', () => {
+  const F = setup('future-undo-aside');
+  try {
+    const X = opOf(F.ok(F.old, ['fleet', 'park', '--move'], SUP));
+    for (const id of [F.G, F.B]) F.hand('owner', new Date().toISOString(), { id, hold: { mode: 'drain', fleet: X, move: true, host: 'h', prior: { mode: 'run' } } });
+    assert.equal(F.upMode(), 'park');
+    F.hand('supervisor', ahead['+7h'](), { id: F.G, title: 'Alpha, renamed' });
+    const u = F.fleet(['unpark']);
+    assert.equal(u.status, 0, u.err);
+    assert.match(u.out, new RegExp(`warn: the undo written for Upkeep was set aside, so it is still on ${X}: .*can't take Upkeep off the move ${X} holding it while a goal is still on that move.*Run fleet resume until it says nothing to resume`), u.out);
+    assert.equal(F.upMode(), 'park', 'Upkeep stays held with the goals on the move');
+    F.resumeAll();
+    assert.equal(F.upMode(), 'run');
+    for (const id of [F.G, F.B]) assert.equal(F.show(id).hold_view?.mode ?? 'run', 'run');
+  } finally { F.done(); }
+});
+
+// b33 note 1 and a32 note 1: a park move made over a drain pause, read as upkeep-move-future (its lines 15
+// minutes ahead), undone by the same writer: Upkeep's undo puts back the drain pause's marker, so once the
+// clock passes, the fleet is only drained, not moving. Undone by the other writer, whose undo sorts before
+// the move line, unpark says so rather than claim Upkeep is undone
+test('an undo of a move line dated ahead puts back its marker, and says when it sorts before it', () => {
+  const F = setup('future-undo-marker');
+  try {
+    const D = opOf(F.ok(F.old, ['fleet', 'drain'], SUP));
+    const X = opOf(F.ok(F.old, ['fleet', 'park', '--move'], SUP));
+    assert.notEqual(D, X);
+    F.shift(-0.25);
+    const u = F.fleet(['unpark']);
+    assert.equal(u.status, 0, u.err);
+    assert.match(u.out, new RegExp(`Upkeep → run \\(its move line dated ahead, undone for when the clock passes it, back under ${D}'s drain\\)`), u.out);
+    F.shift(0.5);
+    const h = F.show('upkeep').hold ?? {};
+    assert.equal(h.fleet, D, `Upkeep carries the drain pause's marker: ${JSON.stringify(h)}`);
+    assert.ok(!h.move, `and no move: ${JSON.stringify(h)}`);
+    const fl = json(F.ok(F.old, ['hello', '--json'])).fleet;
+    assert.equal(fl.moving, false, 'nothing is moving');
+    assert.equal(fl.mode, 'drain', 'the fleet is drained');
+    F.resumeAll();
+    assert.equal(F.upMode(), 'run');
+  } finally { F.done(); }
+  const G = setup('future-undo-cross');
+  try {
+    const X = opOf(G.fleet(['park', '--move', '--owner'], {}).out);
+    G.shift(-0.25);
+    const u = G.fleet(['unpark']);
+    assert.equal(u.status, 0, u.err);
+    assert.doesNotMatch(u.out, /Upkeep → run \(its move line dated ahead/, u.out);
+    assert.match(u.out, new RegExp(`warn: Upkeep's move line for ${X} \\(owner-\\d{4}-\\d{2}\\.jsonl:\\d+, [^)]+\\) is dated ahead of this machine's clock and sorts after this undo`), u.out);
+  } finally { G.done(); }
 });
