@@ -505,7 +505,8 @@ test('next-moves A12: output: moves, /api/data, goal views and status carry the 
     const i = SRC.indexOf('\nasync function cmdObserveMetrics(');
     const body = SRC.slice(i, SRC.indexOf('\n}\n', i));
     const tail = body.trimEnd().split('\n').filter((l) => !/^\s*\/\//.test(l)).slice(-3).map((l) => l.trim());
-    assert.deepEqual(tail, ['tidyFinishedWorktrees();', 'dropLogCache();', 'writeMovesCache();'], 'the cache is written last, after the tidy');
+    // (its moves read at one sha, as the findings are: readsAtOneSha)
+    assert.deepEqual(tail, ['tidyFinishedWorktrees();', 'dropLogCache();', 'writeMovesCache(readsAtOneSha(() => nextMoves()));'], 'the cache is written last, after the tidy');
   });
   await t.test('the cache is no older than the newest line it read, though a line\'s time runs ahead of the clock', () => {
     // appendLog keeps each file's times increasing, so a busy file's next line can carry a time

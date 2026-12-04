@@ -18407,16 +18407,19 @@ async function cmdObserveMetrics() {
   const unlisted = await fetchLinkPrs(end);
   const s = observeSpend();
   const learned = writeLearning();
-  const found = observeFindings(collectMetrics(0));
+  // the findings are read as metrics reads them (readsAtOneSha): each git question asked once, every
+  // ticket branch resolved from one ref listing; asked live, a fleet of hundreds of tickets spent
+  // thousands of git processes on it, tens of minutes. Written after, with the caches dropped.
+  const found = observeFindings(readsAtOneSha(() => collectMetrics(0)));
   out(`recorded ${s} spend line(s) and ${found} new observation(s)${learned ? `; ${learned} weekly learning record(s)` : ''}${unfetched.length ? `; ${unfetched.length} repo link(s) not fetched this tick (time budget): ${unfetched.join(', ')}` : ''}${unlisted.length ? `; ${unlisted.length} repo link(s) whose open PRs weren't read this tick (time budget): ${unlisted.join(', ')}` : ''}${skipped.length ? `; ${skipped.length} link(s) not probed this tick (time budget): ${skipped.join(', ')}` : ''}`);
-  // after the tick's line: the digest never costs it (writeStuckDigest)
-  writeStuckDigest(nextMoves());
+  // after the tick's line: the digest never costs it (writeStuckDigest); its moves read at one sha too
+  writeStuckDigest(readsAtOneSha(() => nextMoves()));
   // finished worktrees go, at most every 30 minutes (one line when any did)
   tidyFinishedWorktrees();
   // the hub's cache, again after everything the tick wrote, from the log read afresh, so nothing
   // the tick wrote is newer than it (next-moves)
   dropLogCache();
-  writeMovesCache();
+  writeMovesCache(readsAtOneSha(() => nextMoves()));
 }
 // The tick's fetch of each repo link's main (home's is the tick's own git fetch), four at a time
 // inside the tick's budget, so status, metrics and the dashboard read every repo's main as its
