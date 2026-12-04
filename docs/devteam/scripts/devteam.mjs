@@ -24930,7 +24930,10 @@ function sessionsToRelaunch(launchOf, held) {
   const session = tmuxSession();
   const age = tmuxSessionAge(session);
   if (!age) return [];
-  const windows = new Set(age.missing ? [] : (sh('tmux', ['list-windows', '-t', `=${session}`, '-F', '#W']) ?? '').split('\n'));
+  // a list that failed leaves nothing to relaunch: every window would read as gone
+  const listed = age.missing ? [] : tmuxWindowList(session);
+  if (listed === null) return [];
+  const windows = new Set(listed);
   const found = [];
   for (const [name, { role, at }] of lastLaunches()) {
     if (sessionEndedAt(name) >= at) continue; // ended since its last launch: it stays down until started again (kit-1081)
@@ -25625,7 +25628,7 @@ function supervisorPaneNow(rec = supervisorUpRecord(), opts = {}) { return super
 // named shell (the owner's).
 function supervisorPaneIn(repo, noted, rec, { notedOnly = false, strict = false } = {}) {
   const listed = sh('tmux', ['list-panes', '-a', '-F', '#{pane_id}\t#{window_name}\t#{pane_start_path}\t#{pane_current_command}\t#{@devteam-shell}']);
-  if (listed === null) return null;
+  if (listed === null) return undefined; // undefined: tmux did not answer, which is not "no pane"
   if (noted && !noted.startsWith('%')) noted = sh('tmux', ['display-message', '-p', '-t', noted, '#{pane_id}']);
   const root = realPath(repo);
   const server = tmuxServerPid();
@@ -25647,8 +25650,10 @@ function supervisorPaneIn(repo, noted, rec, { notedOnly = false, strict = false 
 }
 // Is the supervisor running right now? Its pane, or a recorded foreground process still alive.
 function supervisorRunningNow(rec) {
-  if (supervisorPaneNow(rec)) return true;
-  return rec?.kind === 'foreground' && !!rec.pid && !!rec.start && processStart(rec.pid) === rec.start;
+  const pane = supervisorPaneNow(rec);
+  if (pane) return true;
+  if (rec?.kind === 'foreground' && !!rec.pid && !!rec.start && processStart(rec.pid) === rec.start) return true;
+  return pane === undefined ? null : false; // null: unknown, tmux did not answer
 }
 // Just after an upgrade, a running supervisor's pane is still recorded bare, as its older kit wrote it,
 // until its next command with the role. Read as no pane, the tick would write it stopped, and a
@@ -25744,7 +25749,10 @@ function recoverOne() {
   if ((sessionFlag && !NAME_FOR_TMUX.test(sessionFlag)) || (windowFlag && !NAME_FOR_TMUX.test(windowFlag))) die('--session and --window are tmux names');
   const rec = supervisorUpRecord();
   // never two: first, under any flag
-  if (supervisorRunningNow(rec)) return { say: 'already running' };
+  const running = supervisorRunningNow(rec);
+  if (running) return { say: 'already running' };
+  // tmux did not answer: a second supervisor must not start beside one that may be running
+  if (running === null) return { say: 'tmux did not answer, so whether it is running is unknown; not starting a second one' };
   if (recoverStarting(rec)) return { say: 'already running (brought back moments ago)' };
   // A supervisor is never down by accident: a parked or drained fleet's comes back like any other.
   // Under a pause it answers threads and questions and keeps the Inbox and log current; under a move
@@ -27078,15 +27086,16 @@ function versionBefore(a, b) {
   }
   return false;
 }
-const portAnswers = async (port) => { try { await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(3000) }); return 'up'; } catch { return 'DOWN'; } };
+// 'up', 'DOWN' (the connection was refused or reset), or 'slow' (no answer in 3 s: unknown, a loaded box)
+const portAnswers = async (port) => { try { await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(3000) }); return 'up'; } catch (e) { return e?.name === 'TimeoutError' || e?.name === 'AbortError' ? 'slow' : 'DOWN'; } };
 // What serves the hub, from its list as the hub's own page asks for it: the release serving it (the
-// image's, marked), `kit ?` from a hub too old to say, `not a hub`, or DOWN. 3 s in all, however slowly
+// image's, marked), `kit ?` from a hub too old to say, `not a hub`, DOWN (refused), or slow (no answer: unknown). 3 s in all, however slowly
 // the holder sends: something that answered and never finished isn't a hub. The release comes off the
 // network and goes to a terminal, so it is printed only in a release's own characters.
 const hubLine = (port) => new Promise((resolve) => {
   let answered = false;
   const done = (v) => { clearTimeout(timer); r.destroy(); resolve(v); };
-  const timer = setTimeout(() => done(answered ? 'up, not a hub' : 'DOWN'), 3000);
+  const timer = setTimeout(() => done(answered ? 'up, not a hub' : 'slow'), 3000);
   const r = http.get({ host: '127.0.0.1', port, path: '/instances.json', headers: { host: `127.0.0.1:${port}`, 'sec-fetch-site': 'same-origin' } }, (res) => {
     answered = true;
     const chunks = [];
@@ -30041,7 +30050,8 @@ async function machineStatus() {
     try { rec = readJson(runAt('supervisor-up.json')); } catch {}
     if (!rec || typeof rec !== 'object') rec = null;
     const noted = notedPaneOf(root);
-    const sup = supervisorPaneIn(root, noted, rec) ? 'up' : 'down';
+    const supPane = supervisorPaneIn(root, noted, rec);
+    const sup = supPane ? 'up' : supPane === undefined ? 'unknown' : 'down';
     const p = supervisorPaneIn(root, noted, rec, { strict: true });
     const kit = typeof hello.kit === 'string' ? hello.kit : '?';
     // the newest release of the project's own upstream, asked once per upstream
@@ -33767,6 +33777,22 @@ function cmdPrompt() {
 }
 
 const tmux = (args) => sh('tmux', args) !== null;
+// Whether tmux has the session: true, false (tmux answered "no such session" or "no server"), or
+// null when it did not answer (timed out, was killed, or failed some other way). A lookup that fails
+// is unknown, never absent: under load (iowait, a load of 80) a list that times out read as "no
+// window" raised responder-down for a responder that was running.
+function tmuxHas(session) {
+  const r = spawnSync('tmux', ['has-session', '-t', `=${session}`], { encoding: 'utf8', timeout: TMUX_TIMEOUT_MS, stdio: ['ignore', 'ignore', 'pipe'] });
+  if (r.error || r.signal) return null;
+  if (r.status === 0) return true;
+  return r.status === 1 && /can't find session|no server running|error connecting|no such file|no current/i.test(r.stderr ?? '') ? false : null;
+}
+// A session's window names, or null when tmux did not answer (empty is a real answer only from a
+// call that succeeded): callers treat null as unknown.
+function tmuxWindowList(session, format = '#W') {
+  const l = sh('tmux', ['list-windows', '-t', `=${session}`, '-F', format]);
+  return l === null ? null : l.split('\n').filter(Boolean);
+}
 // Environment variables that mark a process as inside one running agent session (Claude Code's).
 const SESSION_MARKERS = /^(CLAUDECODE|CLAUDE_CODE_[A-Z0-9_]+|CLAUDE_PID)$/;
 // `env -u` for the session markers this process or the tmux server carries; empty when there are none.
@@ -33812,13 +33838,14 @@ function resolvePane(target) {
     let rows = paneTable(session);
     let row = find(rows);
     if (!row) { rows = paneTable(session, { fresh: true }); row = find(rows); }
-    if (rows === null) return { problem: `no tmux session "${session}"` };
+    // unknown: the list failed or timed out, which says nothing about the window
+    if (rows === null) return { problem: `no tmux session "${session}"`, unknown: true };
     if (!row) return { problem: `no tmux window "${win}" in session "${session}"` };
     exact = `${session}:${row.index}`;
     ({ dead, cmd } = row);
   } else {
     const info = sh('tmux', ['display-message', '-p', '-t', exact, '#{pane_dead} #{pane_current_command}']);
-    if (info === null) return { problem: `cannot inspect ${exact}` };
+    if (info === null) return { problem: `cannot inspect ${exact}`, unknown: true };
     [dead, cmd = ''] = info.split(' ');
   }
   if (dead === '1') return { problem: `the pane in ${exact} has exited` };
@@ -34666,7 +34693,8 @@ function tidyFinishedWorktrees() {
   let busy;
   const within = (dirs, wt) => !dirs || [...dirs].some((d) => d === wt || d.startsWith(`${wt}${path.sep}`));
   const inUse = (wt) => { if (busy === undefined) busy = busyDirs(); return within(busy, wt); };
-  const windowNames = () => new Set((sh('tmux', ['list-windows', '-t', `=${tmuxSession()}`, '-F', '#W']) ?? '').split('\n').filter(Boolean));
+  // null (tmux did not answer) keeps the worktree: an unread window list is not an empty one
+  const windowNames = () => { const l = tmuxWindowList(tmuxSession()); return l === null ? null : new Set(l); };
   const launches = lastLaunches();
   const records = new Map();
   const removed = [];
@@ -34703,7 +34731,7 @@ function tidyFinishedWorktrees() {
     const away = path.join(root, `tmp-tidy-${name}-${process.pid}`);
     const moved = withLock(path.join(runDir, `launch-${name}`), () => {
       // tmux again, as it is now (a process scan is the slow part, so that one is the tick's)
-      if (windowNames().has(name) || within(busyDirs({ processes: false }), wt)) return false;
+      if (windowNames()?.has(name) !== false || within(busyDirs({ processes: false }), wt)) return false;
       return R.git(['worktree', 'move', wt, away], R.root) !== null;
     });
     if (!moved) continue;
@@ -35044,9 +35072,12 @@ function makeSession(role) {
     // Workers live in detached tmux windows the owner can attach to; the supervisor is not one of them.
     let fresh = false;
     const session = tmuxSession({ save: true });
-    if (replaceAgent && !(sh('tmux', ['list-windows', '-t', `=${session}`, '-F', '#W']) ?? '').split('\n').includes(name)) refuse(`--replace-agent: no window ${session}:${name} to restart in`);
+    if (replaceAgent && !tmuxWindowList(session)?.includes(name)) refuse(`--replace-agent: no window ${session}:${name} to restart in`);
     if (!tmux(['has-session', '-t', `=${session}`])) { fresh = sh('tmux', ['new-session', '-d', '-s', session, '-n', name, '-c', wt], { env: tmuxServerEnv() }) !== null; if (!fresh) refuse('could not start tmux'); }
-    const windows = (sh('tmux', ['list-windows', '-t', `=${session}`, '-F', '#W']) ?? '').split('\n');
+    // a list that failed is not an empty one: a new window beside a live one would be a second agent
+    const windowsListed = fresh ? [] : tmuxWindowList(session);
+    if (windowsListed === null) refuse(`tmux did not answer about the windows of ${session} (the box may be loaded); try again in a minute`, IF_GONE_LEFT);
+    const windows = windowsListed;
     if (!fresh && windows.includes(name)) {
       if (ifGone) refuse(`--if-gone: window ${session}:${name} exists; left as it is`, IF_GONE_LEFT);
       if (!flags.resume) refuse(`window ${session}:${name} exists (use --resume to relaunch in it)`);
@@ -46338,8 +46369,10 @@ function trustWorktree(wt, s, R) {
 }
 // The responder's window in the fleet's session: whether the session and the window are there.
 function responderWindow(session = tmuxSession()) {
-  const has = tmux(['has-session', '-t', `=${session}`]);
-  const there = has && (sh('tmux', ['list-windows', '-t', `=${session}`, '-F', '#W']) ?? '').split('\n').includes(RESPONDER_NAME);
+  // has and there are true, false, or null: tmux did not answer (unknown, never "gone")
+  const has = tmuxHas(session);
+  const names = has === true ? tmuxWindowList(session) : null;
+  const there = has === false ? false : names === null ? null : names.includes(RESPONDER_NAME);
   return { session, has, there, target: `=${session}:${RESPONDER_NAME}`, shown: `${session}:${RESPONDER_NAME}` };
 }
 // Kill the responder's window if it is there; what was stopped (session:window), or null.
@@ -46350,6 +46383,7 @@ function stopResponder() {
 // Why the responder can't be started into its window now, or null: one there needs --resume, and
 // --resume never types into a live agent (a shell or dead pane is relaunched in).
 function responderWindowRefusal(w) {
+  if (w.has === null || w.there === null) return `tmux did not answer about ${w.shown} (the box may be loaded); try again in a minute`;
   if (!w.there) return null;
   if (!flags.resume) return `the responder is already running in ${w.shown} (responder --stop first, or --resume to restart it there)`;
   // a fresh look, never the few-seconds pane cache: a start just before this one may have an agent up by now
@@ -46456,9 +46490,12 @@ function turnsByThread(objects) {
 // hold a typed line), or { target } (an agent, asking nothing).
 function responderHealth() {
   const w = responderWindow();
+  // a lookup that failed is unknown: no problem, so no responder-down and no relaunch
+  if (w.has === null || w.there === null) return { unknown: `tmux did not answer about ${w.shown}`, session: true };
   if (!w.has) return { problem: `no tmux session "${w.session}"`, session: false };
   if (!w.there) return { problem: `no window ${w.shown}`, session: true };
-  const { target, problem } = resolvePane(w.target);
+  const { target, problem, unknown } = resolvePane(w.target);
+  if (unknown) return { unknown: problem, session: true };
   if (problem) return { problem, session: true };
   const waits = paneWaitingIn(RESPONDER_NAME);
   if (waits) return { stuck: waits.line, target, session: true };
@@ -46771,7 +46808,7 @@ function cmdResponder() {
       // a window left there (a shell, or a pane that has exited) is opened anew, so the agent always
       // starts in the worktree, never in whatever folder that shell was in (final-1b F1)
       const again = w.there;
-      if (w.there) { tmux(['kill-window', '-t', w.target]); w = responderWindow(session); if (w.there) refuse(`could not close ${w.shown}; close it, then responder`); }
+      if (w.there) { tmux(['kill-window', '-t', w.target]); w = responderWindow(session); if (w.there !== false && w.has !== false) refuse(`could not close ${w.shown}; close it, then responder`); }
       if (!w.has) { if (sh('tmux', ['new-session', '-d', '-s', session, '-n', RESPONDER_NAME, '-c', wt], { env: tmuxServerEnv() }) === null) refuse('could not start tmux'); }
       else if (!w.there && !tmux(['new-window', '-d', '-t', `=${session}`, '-n', RESPONDER_NAME, '-c', wt])) refuse(`could not open ${w.shown}`);
       const type = (line) => { if (!typeNow(w.target, line)) refuse(`could not type into ${w.shown}; responder --resume starts it`); };
