@@ -3892,6 +3892,49 @@ export function createGateway(opts = {}) {
 
   // hub-grant@1's authorization server (the region above): its routes on the box's own name, and the lookup the bearer routes call
   const hubGrant = createHubGrant(opts, { PUB, store, sessionOf, asserted, holderOf, loginAt, doc, send, json, redirect, page, log });
+  // hub-grant@1's bearer requests (kit-73): §8's reading of a token, by hubGrant.lookup as its person
+  // is now (§10), and /mcp before the MCP goal (§13), with its protected-resource metadata (§3).
+  const PRM = `${PUB}/.well-known/oauth-protected-resource/mcp`;
+  const MCP_VERSIONS = ['2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25', '2026-07-28'];
+  const MCP_MAX = 1024 * 1024;
+  const TEXT = 'text/plain; charset=utf-8';
+  // every Authorization header as sent: req.headers keeps only the first
+  const authsOf = (req) => { const out = []; for (let i = 0; i + 1 < req.rawHeaders.length; i += 2) if (req.rawHeaders[i].toLowerCase() === 'authorization') out.push(req.rawHeaders[i + 1]); return out; };
+  const passkeyCookie = (req) => String(req.headers.cookie ?? '').split(';').some((p) => p.split('=')[0].trim() === COOKIE);
+  const challenge = (res, status, params, why) => send(res, status, TEXT, why, { 'www-authenticate': `Bearer ${params}` });
+  const onMcpTo = (onMcp) => (onMcp ? `, resource_metadata="${PRM}", scope="mcp"` : '');
+  // §8's reading of a bearer request: false once answered (400, 401), else what lookup says of its token
+  const readBearer = (req, res, url, onMcp) => {
+    const auths = authsOf(req);
+    if (auths.length > 1 || url.searchParams.has('access_token')) return send(res, 400, TEXT, 'a token comes in one Authorization: Bearer header, never in the query'), false;
+    if (passkeyCookie(req)) return send(res, 400, TEXT, 'a request is a session\'s or a sign-in\'s, never both'), false;
+    const m = /^bearer ([^ ]+)$/i.exec(auths[0]);
+    if (!m) return send(res, 400, TEXT, 'Authorization: Bearer <token>'), false;
+    const t = hubGrant.lookup(m[1]);
+    if (!t) return challenge(res, 401, `error="invalid_token"${onMcpTo(onMcp)}`, 'this sign-in has ended or expired: sign in again'), false;
+    return t;
+  };
+  // §8 and §13: /mcp on the box's host, with a token for its audience holding mcp, and no cookie read
+  const mcpRoute = async (req, res, url) => {
+    if (url.searchParams.has('access_token')) return send(res, 400, TEXT, 'a token comes in one Authorization: Bearer header, never in the query');
+    if (!authsOf(req).length) return challenge(res, 401, `resource_metadata="${PRM}", scope="mcp"`, 'sign in: devteam login');
+    const t = readBearer(req, res, url, true);
+    if (!t) return undefined;
+    if (t.resource !== `${PUB}/mcp` || !t.scopes.includes('mcp')) return challenge(res, 403, 'error="insufficient_scope", scope="mcp"', 'this sign-in is not for the MCP server');
+    if (req.headers.origin !== undefined && req.headers.origin !== PUB) return send(res, 403, TEXT, 'only from this box\'s own pages');
+    if (req.method !== 'POST') return send(res, 405, TEXT, 'POST only', { allow: 'POST' });
+    const raw = await new Promise((done) => { const parts = []; let n = 0; req.on('data', (c) => { n += c.length; if (n <= MCP_MAX) parts.push(c); }); req.on('end', () => done(n > MCP_MAX ? null : Buffer.concat(parts).toString('utf8'))); req.on('error', () => done(null)); });
+    if (raw === null) return send(res, 413, TEXT, 'over 1 MB');
+    let msg;
+    try { msg = JSON.parse(raw); } catch { return json(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'not JSON' } }); }
+    if (!msg || typeof msg !== 'object' || Array.isArray(msg) || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') return json(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'not one JSON-RPC request object' } });
+    if (!Object.hasOwn(msg, 'id')) { res.writeHead(202, { 'cache-control': 'no-store', ...hsts }); return res.end(); }
+    const ok = (result) => json(res, 200, { jsonrpc: '2.0', id: msg.id, result });
+    if (msg.method === 'initialize') return ok({ protocolVersion: MCP_VERSIONS.includes(msg.params?.protocolVersion) ? msg.params.protocolVersion : '2026-07-28', capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'devteam', version: BOX_IMAGE?.release?.replace(/^v/, '') ?? '0.0.0' } });
+    if (msg.method === 'tools/list') return ok({ tools: [] });
+    if (msg.method === 'ping') return ok({});
+    return json(res, 200, { jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'the tools come with the MCP goal' } });
+  };
   // Room for a jar a page has stuffed; past it, see clientError below.
   const server = http.createServer({ maxHeaderSize: 64 * 1024 }, async (req, res) => {
     // Node's five minutes for a body, for all but an upload that has passed its checks (REQUEST_MS)
@@ -3924,6 +3967,8 @@ export function createGateway(opts = {}) {
     // hub-grant@1's routes run their own guards (§3) and catch their own throws, so they come before
     // the Origin rule and the cross-site rule
     if (isBox && hubGrant.owns(req)) return hubGrant.handle(req, res);
+    if (isBox && req.url.split('?')[0] === '/.well-known/oauth-protected-resource/mcp') return req.method === 'GET' ? json(res, 200, { resource: `${PUB}/mcp`, authorization_servers: [PUB], scopes_supported: ['mcp'], bearer_methods_supported: ['header'] }) : send(res, 405, 'text/plain', 'GET only');
+    if (isBox && req.url.split('?')[0] === '/mcp') return mcpRoute(req, res, url).catch((e) => (res.headersSent ? res.destroy() : send(res, e?.unreadable ? 503 : 500, 'text/plain; charset=utf-8', 'this can\'t be answered just now')));
     if (!['GET', 'HEAD'].includes(req.method) && req.headers.origin !== own) return send(res, 403, 'text/plain; charset=utf-8', 'only from this box\'s own pages');
     // The kit has no service workers. One an agent's page registers on a project's name would
     // outlive its server, and run as that name's real dashboard once one takes the port.
