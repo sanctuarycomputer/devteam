@@ -2,7 +2,9 @@
 // cloud/gateway.mjs into cloud/gateway/*.mjs, and the overlay's gateway area (test/split/overlay/gateway/)
 // makes cloud/gateway.mjs their entry, points `here` and the main-module check at it, rewires the tests
 // that read the gateway's text, and patches cloud/Dockerfile to copy the modules. One tree is generated
-// at this checkout's HEAD with the real split dir; each test reads it.
+// at this checkout's HEAD with the real split dir; each test reads it. --verify of the tree (G1e, G1f, G7a,
+// G7b) is split-gateway.verify.test.mjs, and the edited templates (G7c, G7d) split-gateway.templates.test.mjs
+// (kit-1203): each part builds the same tree in its own setup.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -43,16 +45,6 @@ const home = fs.mkdtempSync(path.join(tmp, 'home-'));
 const quiet = { ...env, HOME: home, DEVTEAM_HUB_PORT: '4999' };
 
 const modsInTree = () => (fs.existsSync(inTree('cloud/gateway')) ? fs.readdirSync(inTree('cloud/gateway')).sort() : []);
-let verified = null; // split --verify on the tree, once
-const verifyTree = () => {
-  if (!verified) {
-    const v = run(process.execPath, [tool, '--verify', '--at', 'HEAD', '--repo', root, '--split-dir', gwSplit, '--tree', tree, '--json'], { cwd: tmp });
-    let j = {};
-    try { j = JSON.parse(v.stdout); } catch { /* the assertion names it */ }
-    verified = { status: v.status, out: v.stdout + v.stderr, of: (s) => j.report?.find((x) => x.source === s) };
-  }
-  return verified;
-};
 
 test('G1a: the gateway area is applied whole, and nothing of it is stale', () => {
   assert.equal(made.status, 0, `split: ${made.stderr}`);
@@ -76,17 +68,6 @@ test('G1d: server.mjs holds only createGateway, in at most 3,000 lines (the gate
   const server = read('cloud/gateway/server.mjs') ?? '';
   assert.deepEqual([...server.matchAll(/^export (?:async )?(?:function|const|let|class) ([A-Za-z_$][\w$]*)/gm)].map((m) => m[1]), ['createGateway'], 'the server module holds only createGateway');
   assert.ok(lines(server) <= 3000, `server.mjs is ${lines(server)} lines`);
-});
-
-test('G1e: split --verify finds no problem in the gateway\'s modules', () => {
-  const v = verifyTree();
-  assert.deepEqual(v.of('cloud/gateway.mjs')?.problems, [], `the gateway verifies: ${v.out.slice(0, 2000)}`);
-});
-
-test('G1f: and none in the CLI\'s, so verify exits 0', () => {
-  const v = verifyTree();
-  assert.deepEqual(v.of('docs/devteam/scripts/devteam.mjs')?.problems, [], `the CLI verifies: ${v.out.slice(0, 2000)}`);
-  assert.equal(v.status, 0, v.out.slice(0, 2000));
 });
 
 // Every name a kit test takes from cloud/gateway.mjs: named imports, and G.<name> on a module bound by
@@ -203,46 +184,6 @@ test('G6: the tree\'s cloud/Dockerfile copies cloud/gateway/ beside gateway.mjs,
   assert.ok(mods > gw, 'the modules are copied beside it');
   assert.ok(chmod > mods, 'a chmod -R u=rwX,go=rX /opt/devteam after it makes the folder 755 and every module 644');
   assert.equal(d.replace(/\n# Its modules, beside it[^\n]*\n[^\n]*\nCOPY --chmod=644 cloud\/gateway\/ \/opt\/devteam\/gateway\/\n/, '\n'), fs.readFileSync(path.join(root, 'cloud', 'Dockerfile'), 'utf8'), 'and nothing else changes');
-});
-
-// The manifest's templates: verify accepts fileParts' reads inside a named declaration only.
-function verifyWith(edit) {
-  const dir = fs.mkdtempSync(path.join(tmp, 'split-'));
-  fs.cpSync(gwSplit, dir, { recursive: true });
-  const f = path.join(dir, 'manifest-gateway.json');
-  if (fs.existsSync(f)) fs.writeFileSync(f, JSON.stringify(edit(JSON.parse(fs.readFileSync(f, 'utf8'))), null, 2));
-  const v = run(process.execPath, [tool, '--verify', '--at', 'HEAD', '--repo', root, '--split-dir', dir, '--tree', tree, '--json'], { cwd: tmp });
-  let j = {};
-  try { j = JSON.parse(v.stdout); } catch { /* each test's assertion names what is missing */ }
-  return { status: v.status, gw: j.report?.find((x) => x.source === 'cloud/gateway.mjs'), cli: j.report?.find((x) => x.source === 'docs/devteam/scripts/devteam.mjs') };
-}
-
-test('G7a: verify lists each fileParts read inside CLIENT and PAGES as accepted, in both', () => {
-  const v = verifyWith((m) => m);
-  const acc = v.gw?.inTemplates ?? [];
-  assert.ok(acc.some((x) => / in CLIENT$/.test(x)) && acc.some((x) => / in PAGES$/.test(x)), `reads accepted in both: ${acc.join(', ')}`);
-  assert.ok(acc.every((x) => / in (?:CLIENT|PAGES)$/.test(x)), acc.join(', '));
-  assert.equal(v.status, 0);
-});
-
-test('G7b: the CLI\'s verify result is as before: no problems, no template reads, the independent count equal', () => {
-  const v = verifyWith((m) => m);
-  assert.deepEqual([v.cli?.problems, v.cli?.inTemplates ?? [], v.cli?.parts?.equal, v.cli?.parts?.source === v.cli?.parts?.tree], [[], [], true, true]);
-});
-
-test('G7c: a read outside a named template is still refused, and a templates name that is no declaration is a problem', () => {
-  const v = verifyWith((m) => ({ ...m, templates: ['CLIENT', 'NO_SUCH'] }));
-  const refused = (v.gw?.problems ?? []).filter((p) => p.startsWith("fileParts reads a declaration the scanner doesn't: "));
-  assert.ok(refused.length > 0, `PAGES's reads are refused: ${(v.gw?.problems ?? []).join(' | ')}`);
-  assert.equal(v.status, 1);
-  assert.ok((v.gw?.inTemplates ?? []).every((x) => / in CLIENT$/.test(x)), 'only CLIENT\'s reads are accepted');
-  assert.ok(v.gw.problems.includes('manifest: templates names NO_SUCH, which is not a top-level declaration'), v.gw.problems.join(' | '));
-});
-
-test('G7d: templates that is not a list of names is a problem', () => {
-  const v = verifyWith((m) => ({ ...m, templates: 'CLIENT' }));
-  assert.ok((v.gw?.problems ?? []).includes('manifest: templates must be a list of declaration names'), (v.gw?.problems ?? []).join(' | '));
-  assert.equal(v.status, 1);
 });
 
 // The rewrite kit-893 folds into its rule, on the forms a test could take (task-2 review): the helper's
