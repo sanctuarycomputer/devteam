@@ -261,6 +261,27 @@ EOF
 # the disk, trusting whoever is on the box: 17 on the default port (so postgres:/// just works),
 # the others on 5400 + major (5416, 5414). Safe to run again.
 COPY --chmod=644 docs/devteam/process/operator.md /opt/devteam/
+# The kit's Bash guard for the sessions the box starts outside a fleet's own (the operator in window 0,
+# and the session that sets up a new repo): the image's bash-ok, failing closed, as bashOkHook writes it.
+COPY --chmod=644 <<'EOF' /opt/devteam/operator-claude.json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/local/bin/node /opt/devteam/kit/scripts/devteam.mjs bash-ok",
+            "timeout": 30,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ]
+  }
+}
+EOF
 # The operator's commands (operator.md): the image's kit, for every repo in ~/code and any other the
 # machine has recorded. box-recover brings back what was up before a restart (the list devteam-dev
 # keeps), each repo by its own kit's recover, in tmux session home as sup-<repo>.
@@ -512,7 +533,7 @@ devteam box. Window 0 (operator) looks after the box: tell it what you want. Clo
   claude plugin marketplace add obra/superpowers-marketplace && claude plugin install superpowers@superpowers-marketplace
   gh auth login && gh auth setup-git       # GitHub, and git over HTTPS with it
   git config --global user.name '…' && git config --global user.email '…'
-Add a repo:  cd ~/code && gh repo clone <owner/repo> && cd <repo> && claude "Use github.com/sanctuarycomputer/devteam to set up a fleet in this repo"
+Add a repo:  cd ~/code && gh repo clone <owner/repo> && cd <repo> && claude --settings /opt/devteam/operator-claude.json "Use github.com/sanctuarycomputer/devteam to set up a fleet in this repo, then hand off as step 9 says"; once it has handed off and exited: box-recover --force --only <repo>
 Tools: languages per project with mise (mise install; asdf works too). box-pg 16 starts another Postgres. ~/.box/boot.sh is what starts at boot.
 Figma: in Claude, /mcp, pick figma and log in once; new sessions then have it, with your Figma access. Use an account limited to the files the fleet needs.
 Context7: every session can look up current library docs (a lookup sends Context7 what the session writes). For more than its free rate: a key from context7.com alone on the first line of ~/.box/context7-key (chmod 600), then claude mcp remove -s user context7; rm ~/.box/context7-mcp; the next boot adds it. The key then sits in Claude Code's user config, readable by every agent here.
@@ -601,7 +622,7 @@ start_operator() {
   if ls "$HOME"/.claude/projects/-data-home-operator/*.jsonl >/dev/null 2>&1; then c='--continue'; ask="$why $ask"; else c=''; fi
   # its job is in its system prompt, so what it's told, and what the owner tells it, stays plain English
   # (and holds no ' : it is typed inside one)
-  timeout 20 tmux send-keys -t '=home:operator' -l "export DEVTEAM_ROLE=operator; claude $c --dangerously-skip-permissions --append-system-prompt \"\$(cat /opt/devteam/operator.md)\" '$ask'"
+  timeout 20 tmux send-keys -t '=home:operator' -l "export DEVTEAM_ROLE=operator; claude --settings /opt/devteam/operator-claude.json $c --dangerously-skip-permissions --append-system-prompt \"\$(cat /opt/devteam/operator.md)\" '$ask'"
   timeout 20 tmux send-keys -t '=home:operator' Enter
 }
 start_operator boot
@@ -675,7 +696,7 @@ tick='Check on the box and your supervisors.'
           if timeout 20 tmux respawn-pane -k -t "$p" -c "$HOME/operator"; then
             sleep 3
             again='You were restarted after a usage limit, on this same conversation, by the box. Carry on from where you were, then check on the box and your supervisors.'
-            timeout 20 tmux send-keys -t "$p" -l "export DEVTEAM_ROLE=operator; claude --continue --dangerously-skip-permissions --append-system-prompt \"\$(cat /opt/devteam/operator.md)\" '$again'" && timeout 20 tmux send-keys -t "$p" Enter
+            timeout 20 tmux send-keys -t "$p" -l "export DEVTEAM_ROLE=operator; claude --settings /opt/devteam/operator-claude.json --continue --dangerously-skip-permissions --append-system-prompt \"\$(cat /opt/devteam/operator.md)\" '$again'" && timeout 20 tmux send-keys -t "$p" Enter
           fi
         fi ;;
       no-room)

@@ -112,7 +112,14 @@ test('a laptop\'s operator is started once: by the first words or by start, in i
     const [, role, kitPath, args] = /^([^|]*)\|([^|]*)\|(.*)$/.exec(calls()[0]);
     assert.equal(role, 'operator', 'DEVTEAM_ROLE=operator');
     assert.equal(fs.realpathSync(kitPath), fs.realpathSync(KIT), 'DEVTEAM_KIT is the kit that started it');
-    assert.ok(args.startsWith('--dangerously-skip-permissions --append-system-prompt # You are this machine\'s operator'), 'the agent command a supervisor would get, and operator.md as its system prompt');
+    // with the kit's Bash guard: bash-ok from this kit, failing closed, in its own folder's policy
+    const guard = /^--settings (\S+operator-claude\.json) /.exec(args);
+    assert.ok(guard, `started with its guard: ${args.slice(0, 200)}`);
+    const policy = JSON.parse(fs.readFileSync(guard[1], 'utf8'));
+    const hook = policy.hooks.PreToolUse[0].hooks[0];
+    assert.equal(fs.realpathSync(/^node '(.*)' bash-ok$/.exec(hook.command)?.[1] ?? ''), fs.realpathSync(KIT), 'this kit\'s bash-ok');
+    assert.deepEqual([policy.hooks.PreToolUse[0].matcher, hook.timeout, hook.onFailure], ['Bash', 30, 'block'], 'failing closed');
+    assert.ok(args.slice(guard[0].length).startsWith('--dangerously-skip-permissions --append-system-prompt # You are this machine\'s operator'), 'the agent command a supervisor would get, and operator.md as its system prompt');
     assert.match(args, /## On a laptop/);
     assert.match(args, /a laptop: the part of your prompt headed "On a laptop" is yours.*operator-thread list --waiting/, 'and told to read what is waiting');
     assert.ok(!args.includes('--continue'), 'no conversation of its own yet');
@@ -139,7 +146,7 @@ test('a laptop\'s operator is started once: by the first words or by start, in i
     assert.match(M.ok(['start']), /^started on its own conversation/);
     assert.match(M.ok(['start']), /^already running/, 'a shell that was just given the command is not started again');
     await until(() => calls().length === 2 && recorded(record), 'the operator again');
-    assert.ok(calls()[1].split('|')[2].startsWith('--dangerously-skip-permissions --continue --append-system-prompt '), 'resumed');
+    assert.match(calls()[1].split('|')[2], /^--settings \S+operator-claude\.json --dangerously-skip-permissions --continue --append-system-prompt /, 'resumed, guarded');
     assert.deepEqual(windows(), ['operator']);
   } finally { tmuxSh(['kill-session', '-t', `=${M.session}`]); }
 

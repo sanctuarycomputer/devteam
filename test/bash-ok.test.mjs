@@ -2,7 +2,8 @@
 // inline rm of a path built from a variable, a glob, a brace or $(…) is refused with worker.md's
 // "Scripts go in files" as the reason, before Claude Code stops on its "Dangerous rm operation"
 // prompt in a window nobody watches. rm in quotes, comments, heredoc bodies or redirections is no
-// command; anything else, and anything it can't read, goes through. It needs no repo.
+// command; anything else goes through. It fails closed: input it can't read, input cut off, and a
+// crash of its own are a deny that says so, never a pass. It needs no repo.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -15,8 +16,8 @@ const KIT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'docs'
 // from a folder with no repo: the hook runs wherever the session is
 const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'bash-ok-'));
 test.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
-const hook = (input) => {
-  const r = spawnSync(process.execPath, [KIT, 'bash-ok'], { cwd, input: typeof input === 'string' ? input : JSON.stringify(input), encoding: 'utf8' });
+const hook = (input, env = {}) => {
+  const r = spawnSync(process.execPath, [KIT, 'bash-ok'], { cwd, input: typeof input === 'string' ? input : JSON.stringify(input), encoding: 'utf8', env: { ...process.env, ...env } });
   assert.equal(r.status, 0, r.stderr);
   return r.stdout.trim() ? JSON.parse(r.stdout) : null;
 };
@@ -107,13 +108,63 @@ test('through: rm as text, a literal path, another command, a script file', () =
   ]) assert.equal(inlineRiskyRm(c), null, c);
 });
 
-test('anything it cannot read, or another tool, goes through', () => {
-  assert.equal(hook('not json'), null);
-  assert.equal(hook(''), null);
+// fails closed: what it can't check it refuses, saying so, so the session runs it again or asks
+const unchecked = (out, why) => {
+  assert.equal(out?.hookSpecificOutput?.permissionDecision, 'deny', `refused, never let through: ${JSON.stringify(out)}`);
+  assert.equal(out.hookSpecificOutput.hookEventName, 'PreToolUse');
+  const reason = out.hookSpecificOutput.permissionDecisionReason;
+  assert.match(reason, /^devteam: refused unchecked: the kit's Bash guard \(bash-ok\) could not check this command/);
+  assert.match(reason, why);
+  assert.match(reason, /Run it again once; if it is refused this way again, bash-ok itself is failing: stop running Bash and tell your supervisor/, 'what to do next');
+};
+
+test('input it cannot read is refused, with the reason: never let through unchecked', () => {
+  unchecked(hook('not json'), /its input was not JSON/);
+  unchecked(hook(''), /its input was not JSON/);
+  unchecked(hook('{"tool_name":"Bash","tool_input":{"command":"ls"'), /its input was not JSON/, 'cut off, then closed');
+  unchecked(hook('null'), /its input held no tool call/);
+  unchecked(hook('7'), /its input held no tool call/);
+  unchecked(hook({ tool_name: 'Bash' }), /its input held no Bash command/);
+  unchecked(hook({ tool_name: 'Bash', tool_input: { command: ['rm', '-rf', '$X'] } }), /its input held no Bash command/);
+  unchecked(hook({ tool_input: {} }), /its input held no Bash command/);
+});
+
+test('another tool, and a command it reads, are judged as before: odd shell still goes through', () => {
   assert.equal(hook({ tool_name: 'Read', tool_input: { file_path: '/tmp/x' } }), null);
-  assert.equal(hook({ tool_name: 'Bash' }), null);
+  assert.equal(hook({ tool_input: { command: 'ls' } }), null, 'no tool name: read as Bash, as the matcher sends only Bash');
+  assert.equal(inlineRiskyRm(''), null);
   assert.equal(inlineRiskyRm('echo "unterminated'), null);
   assert.equal(inlineRiskyRm("echo 'x"), null);
+});
+
+test('a crash of its own is a refusal that says it crashed, never a pass', () => {
+  const crash = { DEVTEAM_TEST: '1', DEVTEAM_BASH_OK_FAULT: 'crash' };
+  for (const command of ['ls', 'rm -rf "$X"']) unchecked(hook({ tool_name: 'Bash', tool_input: { command } }, crash), /it crashed: a crash the test asked for/);
+  // the knob is a test's only
+  assert.equal(hook({ tool_name: 'Bash', tool_input: { command: 'ls' } }, { DEVTEAM_TEST: '', DEVTEAM_BASH_OK_FAULT: 'crash' }), null);
+});
+
+// its own timeout: input that never finishes arriving is refused once the wait is up, well inside the
+// hook's timeout (bashOkHook's 30 s, onFailure "block", is Claude Code's side: test/responder-session)
+const stalled = async (written, env) => {
+  const { spawn } = await import('node:child_process');
+  const p = spawn(process.execPath, [KIT, 'bash-ok'], { cwd, env: { ...process.env, DEVTEAM_TEST: '1', DEVTEAM_BASH_OK_INPUT_MS: '300', ...env } });
+  let out = '';
+  p.stdout.on('data', (d) => { out += d; });
+  p.stdin.write(written);
+  const t0 = Date.now();
+  const code = await new Promise((r) => p.on('close', r));
+  p.stdin.destroy();
+  return { code, out: out.trim() ? JSON.parse(out) : null, ms: Date.now() - t0 };
+};
+test('input that stops arriving is refused when its wait is up, saying so; whole JSON still counts', async () => {
+  const cut = await stalled('{"tool_name":"Bash","tool_input":{"comm');
+  assert.equal(cut.code, 0);
+  unchecked(cut.out, /its input did not arrive in full within 0\.3 s/);
+  const whole = await stalled(JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'ls' } }));
+  assert.equal(whole.out, null, 'a whole command, its stdin left open: read and judged');
+  const risky = await stalled(JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'rm -rf "$X"' } }));
+  assert.match(risky.out.hookSpecificOutput.permissionDecisionReason, /removes a path built from a variable/);
 });
 
 test('the input read to its end, when a slow writer sends it in parts', async () => {
