@@ -22440,9 +22440,13 @@ function collectMetrics(since, reviewsSince = 0) {
     const retroAt = retro ? Date.parse(retro.created_at) : null;
     const byRetro = retroAt !== null && retroAt > now - ESCAPED_WINDOW_DAYS * DAY;
     const from = byRetro ? retroAt : now - ESCAPED_WINDOW_DAYS * DAY;
-    const n = logObjects('observation').filter((o) => o.kind === 'escaped-defect' && Date.parse(o.created_at) > from).length;
+    const all = logObjects('observation').filter((o) => o.kind === 'escaped-defect');
+    const n = all.filter((o) => Date.parse(o.created_at) > from).length;
     const window = byRetro ? `since the last retro (${dateOnly(retro.created_at)})` : `in the last ${ESCAPED_WINDOW_DAYS} days${retro ? '' : ' (no retro yet)'}`;
-    if (n) add('high', 'escaped-defects', `${n}`, `${plural(n, 'defect')} found after merge ${window}; ${m.escaped_defects} ${m.since ? `since ${dateOnly(m.since)}` : 'all time'}`, 'retro: which review or gate should have caught each one');
+    // The subject is the all-time total, not n: n goes down (a retro, or defects ageing out), so a new
+    // defect could repeat a subject already acked and stay hidden for finding_ack_hours. The total only
+    // goes up, so each new defect is a new subject; it is also the subject acks before the window used.
+    if (n) add('high', 'escaped-defects', `${all.length}`, `${plural(n, 'defect')} found after merge ${window}; ${m.escaped_defects} ${m.since ? `since ${dateOnly(m.since)}` : 'all time'}`, 'retro: which review or gate should have caught each one');
   }
   // Component lines on main: a gap is a severity-4 observation.
   // One per repo: home, then each repo link this machine can read (link-unreachable covers the rest).
