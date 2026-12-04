@@ -26,6 +26,10 @@ const CASES = W2.cases.filter((c) => c.doc === 'self');
 // cases.json's root is docs/project; the fixture's project is docs/devteam/project, so its docs/x is docs/devteam/x
 const PARTS = Object.fromEntries(W2.paths.map((p) => [`docs/devteam/${p.slice('docs/'.length)}`, 'x\n']));
 const SELF_MD = world2('self.md');
+// A draft situated in its world (the world check, supervisor.md Drafting the Self): a ## world section,
+// in words the names hold never holds (a lowercase heading, labels that open their paragraphs), put
+// after the text's first paragraph, its title.
+const situate = (text) => text.replace(/\n\n/, '\n\n## world\n\nEnterprise: the company this code is the product of.\n\nScale: mid, one small company.\n\n');
 const STRATEGY = world2('strategy.md');
 const SRC = fs.readFileSync(path.join(KIT, 'scripts', 'devteam.mjs'), 'utf8');
 
@@ -260,7 +264,7 @@ test('N the names hold reads a heading (# or setext), a list item, a quote, a ta
   }
   for (const c of W2.names) {
     await check(`N2 self check warns, in order, on the words of ${c.file} that main's strategy lacks`, () => {
-      write(path.join(W.old, SELF), world2(c.file));
+      write(path.join(W.old, SELF), situate(world2(c.file)));
       const r = W.run(['self', 'check']);
       W.g(['checkout', '--', SELF], W.old);
       assert.equal(r.status, 0, `N2 ${c.file} passes\n${r.text}`);
@@ -356,7 +360,7 @@ test('X1 a project outside its repo: its own folder stands in for the repo', asy
     fs.cpSync(path.join(F.old, P), out, { recursive: true });
     write(path.join(out, 'strategy.md'), STRATEGY);
     write(path.join(out, 'app/x'), 'x\n');
-    const doc = '# Self\n\nQuillmark is an app for long notes. Its part is [the app](app/).\n';
+    const doc = situate('# Self\n\nQuillmark is an app for long notes. Its part is [the app](app/).\n');
     write(path.join(out, 'self.md'), doc);
     const run = (args) => { const r = F.run(F.old, [...args, '--project', out], SUP); return { status: r.status, text: `${r.out}\n${r.err}`, out: r.out }; };
     await t.test('X1 validate says nothing of self.md, and self check passes a part link inside the folder', () => {
