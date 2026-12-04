@@ -1,7 +1,6 @@
 {
   "file": "test/canvas-editor.test.mjs",
   "ticket": "kit-1020-canvas-browser-e2e",
-  "sha256": "e1772a217564dc3634eae0db250b2e9d7db95ec08755e08a566a080790b546ca",
-  "source_sha256": "ffa0855cc1788b133698bc221785f58a10b617c0493bacf83d7201e361cf78c6",
-  "note": "kit-1020: the hostile document's C2.1 and C2.2 count the built canvas page's own /_next/ files and elements (read from view/canvas/index.html) as the page's own."
+  "sha256": "3717481b624c70862cb8e25bdbda57d1cdca5f3f337e92abcd3a1e587a0786a2",
+  "source_sha256": "978035db3acdc7bdf45a69ec82913eb5f6ed31fe2717c6a0aa90d5b02e0e1143"
 }
