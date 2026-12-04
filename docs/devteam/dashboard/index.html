@@ -3285,7 +3285,8 @@ function filterHead(fresh) {
   if (r) p = { page: p.page, state: { ...p.state, ...r } };
   const head = headFor(p);
   if (location.hash === head) return;
-  history.replaceState(withPage(history.state, head), '', head);
+  // the stamp's page is the head without p (dashboard-shell@2 §7): a peek's close lands on the page, not the peek
+  history.replaceState(withPage(history.state, headFor({ page: p.page, state: { ...p.state, p: undefined } })), '', head);
   HERE = history.state;
 }
 
@@ -7027,21 +7028,26 @@ function fileView(params) {
   try { const m = localStorage.getItem('devteam.mdview'); if (FILE_VIEWS.includes(m)) return m; } catch {}
   return 'rendered';
 }
-// the file head on screen with its view set to v, written last (any other view dropped)
+// the head on screen with its file peek's view set to v, written last (any other view dropped): the same page, the
+// file's p (kit-268)
 function fileHead(v) {
-  const q = new URLSearchParams(location.hash.slice(6));
+  const h = parseHead(location.hash, SHELL_ROUTES), q = new URLSearchParams(h.state.p.slice(5));
   q.delete('view');
   q.append('view', v);
-  return `#file?${q}`;
+  return headFor({ page: h.page, state: { ...h.state, p: `file?${q}` } });
 }
 // A choice of view in a file peek (dashboard-shell@3 §7): the entry it leaves names the view it showed (so Back shows
-// it again whatever devteam.mdview says), the choice is remembered, then the file head with view=<choice> is a new
-// entry over the peek, drawn from the file cache by the route; the focus follows to the new tab.
-// A file opened over another head (a review page's link: the address stays the review's) switches in place, as
+// it again whatever devteam.mdview says), the choice is remembered, then the same page with the file's p at
+// view=<choice> is a new entry over the peek, drawn from the file cache by the route; the focus follows to the new tab.
+// A file opened over another head (a review page's link: the address names no file peek) switches in place, as
 // before. A choice the address already names (made again before its draw) makes no second entry.
 bindTabBar($('drawer-body'), { onSelect: (id) => {
   if (DRAWER.kind !== 'file' || !FILE_VIEWS.includes(id) || id === FILE_SHOWN || FILE_SHOWN === null) return;
-  if (!location.hash.startsWith('#file?')) {
+  // the file peek the address names (kit-268): the head's p when it is a file's (a canonical p head, or a legacy
+  // #file? head not routed yet, whose parse carries the same p)
+  const p = parseHead(location.hash, SHELL_ROUTES).state?.p;
+  const at = typeof p === 'string' && p.startsWith('file?') ? new URLSearchParams(p.slice(5)) : null;
+  if (!at) {
     try { localStorage.setItem('devteam.mdview', id); } catch {}
     const q = new URLSearchParams(DRAWER.arg || '');
     q.delete('view');
@@ -7051,7 +7057,6 @@ bindTabBar($('drawer-body'), { onSelect: (id) => {
   }
   // the address already names this choice (its entry is made, its draw on the way), or names another file (a link
   // followed from the peek, not routed yet): nothing to choose on this bar
-  const at = new URLSearchParams(location.hash.slice(6));
   if (at.get('view') === id || at.get('path') !== DRAWER.id) return;
   history.replaceState(history.state, '', fileHead(FILE_SHOWN));
   try { localStorage.setItem('devteam.mdview', id); } catch {}
@@ -8246,6 +8251,12 @@ function avReturn() {
   if (c.link === undefined && !c.legacy && c.state.th !== undefined) s.th = c.state.th;
   if (c.link === undefined && !c.legacy && c.state.t !== undefined) s.t = c.state.t;
   const head = headFor({ page: r.page, state: s });
+  // over a p head (kit-268): the peek, stamped over its page without p, so its close lands on that page
+  if (s.p !== undefined) {
+    const page = { ...s };
+    delete page.p;
+    return { head, stamp: { page: headFor({ page: r.page, state: page }), depth: 1, openedHere: false } };
+  }
   return { head, stamp: { page: head, depth: 0, openedHere: false } };
 }
 // a viewer tab has nothing to go back to: it never closes. Its first route (a cold link, a reload) has nothing
@@ -8369,12 +8380,31 @@ function routeHead({ fresh = false, carry = null } = {}) {
   if (carry) thCarry(carry);
   if (fresh) thRemember();
   filterHead(fresh);
-  const raw = location.hash.slice(1);
-  const p = parseHead(location.hash, SHELL_ROUTES);
+  let raw = location.hash.slice(1);
+  let p = parseHead(location.hash, SHELL_ROUTES);
+  // dashboard-shell@2 §6: an old peek head (not a viewer's, kit-273) becomes the stamp's page with it as p, in
+  // place: the page it was opened over (on a cold load its kind's home), the peek it names replacing any p there
+  if (p.legacy && !raw.startsWith('artifact/') && !raw.startsWith('preview/')) {
+    const under = parseHead(HERE.page, SHELL_ROUTES);
+    history.replaceState(history.state, '', headFor({ page: under.page, state: { ...under.state, p: p.state.p } }));
+    raw = location.hash.slice(1);
+    p = parseHead(location.hash, SHELL_ROUTES);
+  }
+  // a head whose query names p, not in its canonical form (a bad p dropped, the keys reordered): replaced in place
+  const qi = raw.indexOf('?');
+  if (p.link === undefined && !p.legacy && qi >= 0 && new URLSearchParams(raw.slice(qi + 1)).has('p') && headFor(p) !== location.hash) {
+    history.replaceState(history.state, '', headFor(p));
+    raw = location.hash.slice(1);
+  }
+  const pv = p.link === undefined && !p.legacy ? p.state.p : undefined;
+  // a viewer as p opens as its own head until kit-273: this entry replaced by it, stamped and routed
+  if (pv !== undefined && (pv.startsWith('artifact/') || pv.startsWith('preview/'))) return void goHead(`#${pv}`, { replace: true });
   // leaving a talk/ entry (a route to any other head) closes the card it opened
   if (TL.route && raw !== `talk/${encodeURIComponent(TL.route)}` && raw !== `talk/${TL.route}`) tlLeave();
-  // a link opens over the page in its stamp: the one it was clicked on, or on a cold load its kind's home
+  // a link opens over the page in its stamp: the one it was clicked on, or on a cold load its kind's home;
+  // a p head's peek over the page its head names
   if (p.link !== undefined || p.legacy) showHead(parseHead(HERE.page, SHELL_ROUTES));
+  else if (pv !== undefined) showHead({ page: p.page, state: { ...p.state, p: undefined } });
   // before anything that hides the drawer, the scrim or a review: the viewer opens over them
   // (a viewer opening takes the head it is over, and counts the frame's moves from none)
   if (raw.startsWith('preview/')) { if (!AV) { AV_RET = ROUTED ? LAST_HEAD : null; AV_NAVS = 0; AV_FRAME_ESC = false; } openPreview(raw.slice(8)); ROUTED = true; return; }
@@ -8384,6 +8414,22 @@ function routeHead({ fresh = false, carry = null } = {}) {
   ROUTED = true; RV_FROM = null;
   // back from a review: the Inbox cards redraw, so a card's progress pill is the one the review just reported
   if (closeReview() && DATA) render(DATA);
+  // the peek a p head names, dispatched as an old head was: its id decoded once from the p value (a file's query
+  // read as it stands, its path's own encoding kept)
+  const PEEKS = { feature: openFeature, story: openStory, release: openRelease, wave: openWave, milestone: openMilestone, act: openAct, decision: openDecision, retro: openRetro, lesson: openLesson, problem: openProblem, thread: openThread, sensor: openSensor, observation: openObservation, signal: openSignal, learning: openLearning, lib: openLib, class: openClass, recurring: openJob, builtin: openBuiltin };
+  if (pv !== undefined) {
+    const pk = pv.startsWith('file?') ? 'file' : pv.split('/')[0];
+    if (pk === 'file') { DRAWER = { kind: 'file', id: null }; return void openFile(new URLSearchParams(pv.slice(5))); }
+    let ph = pv;
+    try { ph = decodeURIComponent(pv); } catch {}
+    if (TYPE_META[pk]) DRAWER = { kind: pk, id: null };
+    if (ph.startsWith('ticket/')) return void openTicket(ph.slice(7));
+    if (ph.startsWith('q/')) return void openQuestion(ph.slice(2));
+    if (ph.startsWith('goal/')) return void openGoal(ph.slice(5));
+    if (ph.startsWith('planner/')) return void openPlanner(ph.slice(8));
+    const [pkind, ...prest] = ph.split('/');
+    if (PEEKS[pkind] && prest.length) return void PEEKS[pkind](prest.join('/'));
+  }
   const h = decodeURIComponent(raw);
   const k = h.startsWith('file?') ? 'file' : h.split('/')[0];
   if (TYPE_META[k] && h.includes('/') || k === 'file') DRAWER = { kind: k, id: null };
@@ -8396,7 +8442,6 @@ function routeHead({ fresh = false, carry = null } = {}) {
   // (at once: the card replaces the peek, with no slide)
   // (its own head first: a card on a framed page opens the viewer before this route ends)
   if (h.startsWith('talk/')) { hideDrawer(); peekHide({ now: true }); LAST_HEAD = location.hash; return void tlRoute(h.slice(5)); }
-  const PEEKS = { feature: openFeature, story: openStory, release: openRelease, wave: openWave, milestone: openMilestone, act: openAct, decision: openDecision, retro: openRetro, lesson: openLesson, problem: openProblem, thread: openThread, sensor: openSensor, observation: openObservation, signal: openSignal, learning: openLearning, lib: openLib, class: openClass, recurring: openJob, builtin: openBuiltin };
   const [kind, ...rest] = h.split('/');
   if (PEEKS[kind] && rest.length) return void PEEKS[kind](rest.join('/'));
   if (h.startsWith('file?')) return void openFile(new URLSearchParams(location.hash.slice(6)));
@@ -8459,9 +8504,9 @@ function showTab(tab) {
 const loopTab = (tab) => LOOP_TABS.includes(tab) && pageTabGo('loop', 'lt', tab, 'observe');
 // A page's tab choice (dashboard-shell@3 §7): the page head in force with key set to value (none for the default;
 // leaving Orient drops its Kind and Needs orienting, as filtersNow does). On a page head a new entry; under a peek
-// (a link or legacy head) the stamp's page is replaced in place, so the peek stays and Back closes it, as thGo
-// does for the panel. The address first, then the choice drawn at once from it, so the page's filters read the new
-// head and bindTabBar puts the focus on the new tab.
+// (a link or legacy head) the stamp's page is replaced in place, and under a p head the entry too, its p kept, so
+// the peek stays and Back closes it, as thGo does for the panel. The address first, then the choice drawn at once
+// from it, so the page's filters read the new head and bindTabBar puts the focus on the new tab.
 function pageTabGo(page, key, value, dflt) {
   const was = thHead();
   const cur = parseHead(was, SHELL_ROUTES);
@@ -8472,7 +8517,12 @@ function pageTabGo(page, key, value, dflt) {
   if (next === was) return;
   const at = parseHead(location.hash, SHELL_ROUTES);
   if (at.link !== undefined || at.legacy) { history.replaceState(withPage(history.state, next), '', location.href); HERE = history.state; }
-  else goHead(next);
+  else if (at.state.p !== undefined) {
+    // under a p head (an open peek) the entry is replaced, p kept and written last, the stamp's page next (§7)
+    const n = parseHead(next, SHELL_ROUTES);
+    history.replaceState(withPage(history.state, next), '', headFor({ page: n.page, state: { ...n.state, p: at.state.p } }));
+    HERE = history.state;
+  } else goHead(next);
   showHead(parseHead(next, SHELL_ROUTES));
 }
 bindTabBar($('loop-tabs'), { onSelect: (id) => loopTab(id) });
@@ -8553,6 +8603,7 @@ function cardFields(id, card) {
 }
 function putBackCard(id, f) {
   ANSWERED.delete(id);
+  ANSWERED_HERE.delete(id);
   if (f.note !== undefined) drafts[id] = f.note;
   if (f.pick !== undefined) picks[id] = f.pick;
 }
@@ -9053,8 +9104,10 @@ document.addEventListener('change', (e) => {
 });
 /* compound-box end */
 const seenHash = (id) => (DATA?.questions || []).find((x) => x.id === id)?.hash;
-// Once an answer is saved the card says so at once; the next refresh removes it.
-const ANSWERED = new Map();
+// Once an answer is saved the card says so at once; the next refresh removes it. ANSWERED_HERE: the questions
+// answered on this page (markAnswered), until a refusal puts the card back (putBackCard): their Inbox view's i is
+// dropped with no peek once the card leaves (thDecide), where one answered elsewhere becomes its p
+const ANSWERED = new Map(), ANSWERED_HERE = new Set();
 // An answer the server refused, per question: { reason, n }, drawn on every copy of its card until the
 // owner dismisses it, presses again, the answer goes through or the question closes. n counts every
 // refusal, so a second one with the same reason still redraws a thread's copy.
@@ -9065,6 +9118,7 @@ let REFUSALS = 0;
 const qcardOf = (el) => { const card = el.closest('[data-qcard]'); const pre = /^[tp]-/.exec(card?.id ?? '')?.[0] ?? ''; return { card, pre, errId: `${pre}${card?.dataset.qcard ?? ''}` }; };
 function markAnswered(id, text) {
   ANSWERED.set(id, text);
+  ANSWERED_HERE.add(id);
   // both copies: the Inbox's and a thread card's
   for (const card of document.querySelectorAll(`[data-qcard="${CSS.escape(id)}"]`)) { card.classList.add('done'); card.innerHTML = `<div class="answered-note"><i class="icon-circle-check" aria-hidden="true"></i> Answered: <b>${esc(text)}</b></div>`; }
 }
@@ -12067,11 +12121,11 @@ $('th-pane')?.addEventListener('click', (e) => {
 // shown does nothing; an in-panel t is dropped either way (thGo keeps a floating one).
 bindTabBar($('th-tabs'), { onSelect: (id) => { thSync(); if (id !== panelTab(TH.th)) thGo({ th: id === 'terminal' ? 'supervisor' : 'inbox', focus: 'tab' }); } });
 /* th-tab-wiring end */
-// The page head in force: the entry's own, or under a link head (a peek, the viewer, a preview, a review,
-// talk/) the page head under it, history.state.page.
+// The page head in force: the entry's own (under a p head, that head without p: dashboard-shell §7), or under a link
+// head (the viewer, a preview, a review, talk/, a legacy head) the page head under it, history.state.page.
 function thHead() {
   const p = parseHead(location.hash, SHELL_ROUTES);
-  if (p.link === undefined && !p.legacy) return headFor(p);
+  if (p.link === undefined && !p.legacy) return headFor({ page: p.page, state: { ...p.state, p: undefined } });
   return typeof history.state?.page === 'string' ? history.state.page : '#overview';
 }
 // TH as the page head in force has it. A head thGo writes (a card's ×: a new entry) is in force at once, but routed
@@ -12116,6 +12170,8 @@ function thGo({ th = null, t, i, focus = false, replace = false } = {}) {
   const next = headFor({ page: p.page, state });
   if (next === head) return void thRoute();
   const at = parseHead(location.hash, SHELL_ROUTES);
+  // under a p head (an open peek) the change is in place, p kept: no entry (dashboard-shell §7)
+  if (at.link === undefined && !at.legacy && at.state.p !== undefined) { thReplace(next); return void thRoute(); }
   if (at.link !== undefined || at.legacy) {
     // under a talk/ head a change of t replaces the talk/ entry with the page head (stamped): one card, one thread
     if (location.hash.startsWith('#talk/') && (t || null) !== (p.state.t || null)) return void goHead(next, { replace: true });
@@ -12144,11 +12200,15 @@ const THREADS_KEY = 'devteam.threads.open';
 const TH_ID = /^[a-z0-9][a-z0-9-]{0,79}$/;
 // The threads and the page are read: whether a t is known, in the panel or floating, can be decided.
 const thReady = () => TL.have > 0 && !!DATA;
-// The page head in force changed in place, stamped: the entry's own head (hash and stamp), or under a link head
-// the page under it (withPage), the link left as it is.
+// The page head in force changed in place, stamped: the entry's own head (hash and stamp; under a p head the hash
+// next with that p, last, and the stamp's page next, without it), or under a link head the page under it
+// (withPage), the link left as it is.
 function thReplace(next) {
   const at = parseHead(location.hash, SHELL_ROUTES);
-  if (at.link === undefined && !at.legacy) history.replaceState(withPage(history.state, next), '', next);
+  if (at.link === undefined && !at.legacy && at.state.p !== undefined) {
+    const n = parseHead(next, SHELL_ROUTES);
+    history.replaceState(withPage(history.state, next), '', headFor({ page: n.page, state: { ...n.state, p: at.state.p } }));
+  } else if (at.link === undefined && !at.legacy) history.replaceState(withPage(history.state, next), '', next);
   else history.replaceState(withPage(history.state, next), '');
   HERE = history.state;
 }
@@ -12163,9 +12223,10 @@ function thDecide() {
   const p = parseHead(head, SHELL_ROUTES);
   if (p.link !== undefined || p.legacy) return;
   const s = { ...p.state };
-  // bad values (the block's parseHead keeps any): th open or resolved, t a thread id
-  if (s.th !== undefined && !TH_LISTS.includes(s.th)) delete s.th;
-  if (s.t !== undefined && !TH_ID.test(s.t)) delete s.t;
+  // bad values (the block's parseHead keeps any): th open or resolved, t a thread id; an empty one is a value (th=,
+  // the panel closed; t=, no thread: dashboard-shell §8's pinned form) and stays as written
+  if (s.th !== undefined && s.th !== '' && !TH_LISTS.includes(s.th)) delete s.th;
+  if (s.t !== undefined && s.t !== '' && !TH_ID.test(s.t)) delete s.t;
   // th=supervisor and th=shell exclude t and u (dashboard-shell@3, th): the panel shows the terminal, not a thread
   if (isTermTab(s.th)) { delete s.t; delete s.u; }
   // a t named before the first read: that read decides it
@@ -12183,23 +12244,29 @@ function thDecide() {
   // i only beside the Inbox's th (as parseHead keeps it), and once the threads and the data the Inbox draws are read:
   // an i the Inbox has no card for (answered, defaulted or withdrawn since, a lesson decided, or no id at all) becomes
   // that record's peek, p=lesson/<id> for a k-…, else p=q/<id> (dashboard-shell@5); a question whose answer is posting
-  // here (ANSWERED) keeps it, so a refusal shows its view again
+  // here (ANSWERED) keeps it, so a refusal shows its view again; one answered on this page (ANSWERED_HERE) leaves with no
+  // peek, once: the answer is on screen where it was given, and a peek would cover the panel it was given in; a later
+  // head with its i (a link, or Back) is an old link, and becomes its peek
   if (s.i !== undefined && s.th !== 'inbox' && s.th !== 'questions') delete s.i;
   // Under a link head (talk/, review/, a legacy head) the head in force is the stamp's page, which never holds p
   // (dashboard-shell §7): there the i is dropped alone, the link left on screen (task-5-2 F1)
   const at = parseHead(location.hash, SHELL_ROUTES), link = at.link !== undefined || !!at.legacy;
   let peek = false;
   if (s.i !== undefined && thReady() && FEED.d && !inboxCardOf(s.i) && !ANSWERED.has(s.i)) {
-    if (s.i && !link) { s.p = `${s.i.startsWith('k-') ? 'lesson' : 'q'}/${s.i}`; peek = true; }
+    if (s.i && !link && !ANSWERED_HERE.has(s.i)) { s.p = `${s.i.startsWith('k-') ? 'lesson' : 'q'}/${s.i}`; peek = true; }
+    ANSWERED_HERE.delete(s.i);
     delete s.i;
   }
   const next = headFor({ page: p.page, state: s });
   if (next === head) return;
   // the peek's head on a page head is stamped as a cold p head is (dashboard-shell §7: its page the head without p,
-  // depth 1, not opened here), so closing the peek leaves it for that page
+  // depth 1, not opened here), so closing the peek leaves it for that page; then routed, so the peek opens. thDecide
+  // runs inside a route (thRoute), so that route is deferred, once, and dropped if the hash moves meanwhile; the head
+  // it routes has no i, so it makes no other
   if (peek) {
     history.replaceState(stampFor({ hash: next, state: null }, HERE, true, SHELL_ROUTES), '', next);
     HERE = history.state;
+    queueMicrotask(() => { if (location.hash === next) route(); });
   } else thReplace(next);
 }
 // Remembered (devteam.threads.open): th, and t with it only for a thread shown in the panel; nothing while the
@@ -12220,9 +12287,12 @@ function thStored() {
   return typeof v.t === 'string' && TH_ID.test(v.t) ? { th: v.th, t: v.t } : { th: v.th };
 }
 // A fresh entry (a cold load, a nav click, a link) whose page head in force carries neither th nor t: the
-// remembered keys written into it (a page head's hash; under a link head, the page under it).
+// remembered keys written into it (a page head's hash; under a link head, the page under it). A head with p or u (a
+// peek link, legacy or canonical, or a turn link) opens with exactly the panel it names (dashboard-shell §8).
 function thRemember() {
   if (VIEWER) return;
+  const at = parseHead(location.hash, SHELL_ROUTES);
+  if (at.state?.p !== undefined || at.state?.u !== undefined) return;
   const head = thHead();
   const p = parseHead(head, SHELL_ROUTES);
   if (p.link !== undefined || p.legacy || p.state.th !== undefined || p.state.t !== undefined) return;
@@ -12244,7 +12314,9 @@ function thFreshness() {
   TH_FRESH = { hash: location.hash, fresh: !(TH_MADE !== null && location.hash === TH_MADE) };
   TH_MADE = null;
 }
-// A peek closed by going back: the entry below shows the panel as it was under the peek (its th and t), stamped.
+// A peek closed by going back: the entry below shows the panel as it was under the peek, stamped: its th, t and i, each
+// as the page under the peek has it or left out where that has none (a question's view opened, or closed, while the
+// peek was open).
 function thCarry(page) {
   const head = thHead();
   const p = parseHead(head, SHELL_ROUTES), c = parseHead(page, SHELL_ROUTES);
@@ -12252,8 +12324,10 @@ function thCarry(page) {
   const s = { ...p.state };
   delete s.th;
   delete s.t;
+  delete s.i;
   if (c.state.th !== undefined) s.th = c.state.th;
   if (c.state.t !== undefined) s.t = c.state.t;
+  if (c.state.i !== undefined) s.i = c.state.i;
   const next = headFor({ page: p.page, state: s });
   if (next !== head) thReplace(next);
 }
@@ -14582,6 +14656,53 @@ if (!VIEWER && window.parent === window.top) {
     } catch (e) { reply({ ok: false, error: String(e?.message ?? e).slice(0, 300) }); }
   });
 }
+/* hubRoutePost start */
+// The dashboard's half of dashboard-shell@2 §10 (kit-268): framed by the hub, it tells the hub where it is
+// (hub-route) so the hub's own address names the view on screen, and it keeps the base the hub gives it (hub-base),
+// which Copy link reads (kit-271). HUB_BASE is the last base accepted, HUB_ORIGIN the origin of the message that
+// brought it: every hub-route goes to that origin alone, never '*', since a head may carry a file path. Only straight
+// under the top window, by a parent on another origin, and never in the artifact viewer: anywhere else nothing is
+// accepted, so nothing is posted. term-js keeps its own copy of the hub's origin for hub-visible.
+let HUB_BASE = null, HUB_ORIGIN = null;
+let HUB_SENT;
+// the head as it is now, once a base has been accepted: null over 2,048 characters (the hub then shows its bare
+// key); nothing for an empty hash, or for the head last sent
+function postHead() {
+  if (HUB_BASE === null || !HUB_ORIGIN || !location.hash) return;
+  const head = location.hash.length > 2048 ? null : location.hash;
+  if (head === HUB_SENT) return;
+  HUB_SENT = head;
+  try { window.parent.postMessage({ devteam: 'hub-route', head }, HUB_ORIGIN); } catch {}
+}
+if (!VIEWER && window.parent === window.top && window.parent !== window) {
+  // a hub-base, in §10's order: from the parent; an origin not this page's and not 'null'; the message; a base
+  // that is a string of at most 2,048 characters, an http(s) URL with no user name or password. Anything else
+  // leaves the last good base. The first one accepted posts the head at once.
+  window.addEventListener('message', (ev) => {
+    if (ev.source !== window.parent || ev.origin === location.origin || ev.origin === 'null') return;
+    const m = ev.data;
+    if (!m || typeof m !== 'object' || m.devteam !== 'hub-base') return;
+    if (typeof m.base !== 'string' || m.base.length > 2048) return;
+    let u;
+    try { u = new URL(m.base); } catch { return; }
+    if (!/^https?:$/.test(u.protocol) || u.username || u.password) return;
+    const first = HUB_BASE === null;
+    HUB_BASE = m.base;
+    HUB_ORIGIN = ev.origin;
+    if (first) postHead();
+  });
+  // every change of the hash: an assignment (after the router's own listener, so a legacy head it rewrites in
+  // place is sent once, canonical), and every replaceState that passes a URL, by this one wrapper: so every site
+  // that rewrites the hash posts, its own code unchanged. A call without a URL leaves it and posts nothing.
+  addEventListener('hashchange', () => postHead());
+  const replaceState = history.replaceState;
+  history.replaceState = function (...args) {
+    const r = replaceState.apply(this, args);
+    if (args.length > 2) postHead();
+    return r;
+  };
+}
+/* hubRoutePost end */
 // Pull to refresh on a touch screen (kit-759), as iOS does it: at the very top of the page a finger
 // dragged down brings a spinner down after it, slower than the finger and slower still the further it
 // goes; let go once the finger has come PULL_AT px, the page reads its data again at once

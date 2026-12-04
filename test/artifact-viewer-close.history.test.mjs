@@ -14,19 +14,22 @@ const H = oneHarness(harness, 'artifact-viewer-close', SKIP);
 
 test('the viewer closes, whatever the page inside it did: DW3 c and d, over a ticket peek and after its reload', { skip: SKIP, timeout: 1500000 }, async (t) => {
   const { T, TK, AV_A, PROG_T, visit, sub } = await H(t);
+  // the ticket peek's head over #progress with the panel (kit-268): the page head plus p, last
+  const PK = `${PROG_T}&p=${encodeURIComponent(`ticket/${TK}`)}`;
 
-  // c: over a ticket peek opened on #progress with the panel open on T
+  // c: over a ticket peek opened on #progress with the panel open on T. The legacy head #ticket/<TK>, assigned
+  // as an in-page link is, is rewritten to the page's head plus p
   const overPeek = async () => {
     const V = await visit(PROG_T);
     assert.equal(await V.p.ev('location.hash'), PROG_T, "setup: the visit on the panel's head");
     await V.soon(IN_PANEL(T), 'setup: T open in the panel');
     await V.p.ev(`location.hash = '#ticket/${TK}'; void 0`);
-    await V.soon(`${PEEK} && location.hash === '#ticket/${TK}'`, 'setup: the ticket peek');
+    await V.soon(`${PEEK} && location.hash === ${J(PK)}`, 'setup: the ticket peek');
     const peekState = await V.p.ev('history.state');
     await V.open(AV_A);
     return { V, peekState };
   };
-  const PEEK_BACK = `${CLOSED} && location.hash === '#ticket/${TK}' && ${PEEK}`;
+  const PEEK_BACK = `${CLOSED} && location.hash === ${J(PK)} && ${PEEK}`;
   await sub('DW3 c: from a ticket peek, no move: X back to the peek, its X back to the page', async () => {
     const { V, peekState } = await overPeek();
     const n = await V.before();
@@ -34,7 +37,7 @@ test('the viewer closes, whatever the page inside it did: DW3 c and d, over a ti
     await V.settle(PEEK_BACK, 3000);
     const s = await V.state();
     assert.equal(s.open, false, `the viewer is still visible (hash ${s.hash})`);
-    assert.equal(s.hash, `#ticket/${TK}`, 'back on the peek');
+    assert.equal(s.hash, PK, 'back on the peek');
     assert.equal(await V.p.ev(PEEK), true, 'the peek open');
     assert.deepEqual(s.state, peekState, "the peek's stamp as it was when it opened");
     assert.deepEqual(s.state, { page: PROG_T, depth: 1, openedHere: true }, "the peek's stamp");
@@ -55,7 +58,7 @@ test('the viewer closes, whatever the page inside it did: DW3 c and d, over a ti
       await V.settle(PEEK_BACK, 3000);
       const s = await V.state();
       assert.equal(s.open, false, `the viewer is still visible (hash ${s.hash}, back called ${s.backs}x)`);
-      assert.equal(s.hash, `#ticket/${TK}`, 'on the peek');
+      assert.equal(s.hash, PK, 'on the peek');
       assert.equal(await V.p.ev(`${PEEK} && PAGE_NOW === 'progress'`), true, 'the peek open over #progress');
       assert.deepEqual(s.state, { page: PROG_T, depth: 1, openedHere: false }, "the peek's stamp, by hand");
       assert.equal(s.length, n, 'history.length unchanged');
@@ -89,7 +92,7 @@ test('the viewer closes, whatever the page inside it did: DW3 c and d, over a ti
       assert.deepEqual(s.state, { page: PROG_T, depth: 0, openedHere: false }, 'the stamp');
       if (moved) {
         await V.p.ev(`location.hash = '#ticket/${TK}'; void 0`);
-        await V.soon(`${PEEK} && location.hash === '#ticket/${TK}'`, 'a ticket peek opened next');
+        await V.soon(`${PEEK} && location.hash === ${J(PK)}`, 'a ticket peek opened next');
         await V.peekClose();
         await V.soon(`location.hash === ${J(PROG_T)} && document.getElementById('drawer').hidden`, "its X lands on the page");
       }
