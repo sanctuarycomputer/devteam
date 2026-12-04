@@ -56,8 +56,8 @@ test('Open in side peek opens the item\'s properties', { ...CHROME, timeout: 300
   await p.click(`${sel} > summary`);
   await soon(`document.querySelector('${sel}').open`, 'the ⋯ menu open');
   await p.click(`${sel} [data-menu-open]`);
-  // the menu writes it encoded, #lib/artifact%3A<slug>
-  await soon(`decodeURIComponent(location.hash) === ${JSON.stringify(`#lib/${id}`)} && !document.getElementById('drawer').hidden`, 'the peek on the item');
+  // the menu writes it encoded, #lib/artifact%3A<slug>: a legacy head, rewritten to Library's head plus p (kit-268)
+  await soon(`(() => { const h = parseHead(location.hash, SHELL_ROUTES); return h.page === 'library' && decodeURIComponent(h.state?.p ?? '') === ${JSON.stringify(`lib/${id}`)}; })() && location.hash.startsWith('#library') && !document.getElementById('drawer').hidden`, 'the peek on the item, over Library');
   await soon(`${PEEK}.rows.length > 3`, 'its properties');
   const pk = await p.ev(PEEK);
   assert.equal(pk.shown, true);

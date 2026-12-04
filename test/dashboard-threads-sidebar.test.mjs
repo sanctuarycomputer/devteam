@@ -50,9 +50,12 @@ test('a peek and a thread over a reload', { skip: SKIP, timeout: 300000 }, async
   const { p, soon, reload } = await open(t, F, '#board');
   await soon(`!!document.querySelector('#board [data-ticket="${TK}"]')`, 'the ticket on Board');
 
-  // a ticket's peek over Board; the panel opened from #tt-peek and A opened in it: no entry, the page under it changed
+  // a ticket's peek over Board; the panel opened from #tt-peek and A opened in it: no entry, the page under it changed.
+  // The legacy head #ticket/<TK> is rewritten to Board's head plus p; the panel's th and t join the page's head, p last
+  // (kit-268)
+  const tkp = `p=${encodeURIComponent(`ticket/${TK}`)}`;
   await p.ev(`location.hash = '#ticket/${TK}'; void 0`);
-  await soon(PEEK, 'the peek');
+  await soon(`${PEEK} && location.hash === '#board?${tkp}'`, 'the peek');
   const len = await p.ev('history.length');
   await soon("getComputedStyle(document.getElementById('tt-peek')).visibility === 'visible'", '#tt-peek shown');
   await p.click('#tt-peek');
@@ -63,19 +66,19 @@ test('a peek and a thread over a reload', { skip: SKIP, timeout: 300000 }, async
   await soon(STEADY(`#tl-list [data-tl-open="${A}"]`), `A's row at rest`);
   await p.click(`#tl-list [data-tl-open="${A}"]`);
   await soon(`${IN_PANEL(A)} && history.state?.page === '#board?th=threads&t=${A}'`, 'A in the panel, under the peek');
-  assert.deepEqual(await p.ev(`[location.hash, history.length, ${PEEK}]`), [`#ticket/${TK}`, len, true], 'the peek still open, no entry added (Review Focus 2)');
+  assert.deepEqual(await p.ev(`[location.hash, history.length, ${PEEK}]`), [`#board?th=threads&t=${A}&${tkp}`, len, true], 'the peek still open, no entry added (Review Focus 2)');
   assert.equal(await p.ev(STORE), JSON.stringify({ th: 'threads', t: A }), 'remembered under the peek');
 
   // Back and Forward through it: the entry below shows its own keys; the peek's entry keeps th and t
   await p.ev('history.back()');
   await soon(`location.hash === '#board' && ${NO_PEEK} && !${IS_OPEN}`, 'Back: Board, its own keys');
   await p.ev('history.forward()');
-  await soon(`location.hash === '#ticket/${TK}' && ${PEEK} && ${IN_PANEL(A)} && history.state?.page === '#board?th=threads&t=${A}'`, 'Forward: the peek, the panel on A');
+  await soon(`location.hash === '#board?th=threads&t=${A}&${tkp}' && ${PEEK} && ${IN_PANEL(A)} && history.state?.page === '#board?th=threads&t=${A}'`, 'Forward: the peek, the panel on A');
   assert.equal(await p.ev('history.length'), len, 'no entry stacked');
 
   // AC6: a reload keeps the peek over Board and the panel on A; closing the peek leaves #board?th=threads&t=<A>
   await reload();
-  await soon(`location.hash === '#ticket/${TK}' && ${PEEK} && ${IN_PANEL(A)} && document.querySelector('main.page > section[data-page="board"]').classList.contains('on')`, 'reloaded: the peek over Board, A in the panel');
+  await soon(`location.hash === '#board?th=threads&t=${A}&${tkp}' && ${PEEK} && ${IN_PANEL(A)} && document.querySelector('main.page > section[data-page="board"]').classList.contains('on')`, 'reloaded: the peek over Board, A in the panel');
   await p.click('#drawer-close');
   await soon(`${NO_PEEK} && location.hash === '#board?th=threads&t=${A}' && ${IN_PANEL(A)}`, 'the peek closed, the panel still on A');
 
