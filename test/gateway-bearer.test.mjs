@@ -79,11 +79,17 @@ function authenticator() {
 const P1 = HUB + 1; // alpha's stand-in dashboard
 const DEV = HUB + 40; // cool-tiger's stand-in dev server (off the instance block)
 const listen = (srv, port) => new Promise((ok, no) => { srv.once('error', no); srv.listen(port, '127.0.0.1', ok); });
-const recorder = (answer = (req, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"ok":true}'); }) => {
+// Every request this file sends carries RUN, which the gateway passes on: a stand-in records only those,
+// so another process on the box knocking on its port (a dashboard's port scan, HEAD /) is never counted.
+// The hub's stand-in gets requests the gateway makes itself (no RUN): it records all but HEAD, which the
+// gateway never sends it.
+const RUN = crypto.randomBytes(8).toString('hex');
+const ours = (req, hubSide) => (hubSide ? req.method !== 'HEAD' : req.headers['x-bearer-test-run'] === RUN);
+const recorder = (answer = (req, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"ok":true}'); }, hubSide = false) => {
   const seen = [];
-  const srv = http.createServer((req, res) => { const parts = []; req.on('data', (c) => parts.push(c)); req.on('end', () => { seen.push({ method: req.method, url: req.url, headers: req.headers, rawHeaders: req.rawHeaders, body: Buffer.concat(parts).toString('utf8') }); answer(req, res); }); });
+  const srv = http.createServer((req, res) => { const parts = []; req.on('data', (c) => parts.push(c)); req.on('end', () => { if (ours(req, hubSide)) seen.push({ method: req.method, url: req.url, headers: req.headers, rawHeaders: req.rawHeaders, body: Buffer.concat(parts).toString('utf8') }); answer(req, res); }); });
   // a socket: recorded, answered 101, closed
-  srv.on('upgrade', (req, sock) => { seen.push({ upgrade: true, url: req.url, headers: req.headers }); sock.end('HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\n\r\n'); });
+  srv.on('upgrade', (req, sock) => { if (ours(req, hubSide)) seen.push({ upgrade: true, url: req.url, headers: req.headers }); sock.end('HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\n\r\n'); });
   return { srv, seen };
 };
 const ROWS = () => [
@@ -92,7 +98,7 @@ const ROWS = () => [
   { devteam: 1, name: 'twin', root: '/srv/twin-b', port: HUB + 3 },
 ];
 const hubList = { rows: ROWS() };
-const hub = recorder((req, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(req.url.startsWith('/instances.json') ? { hub: 1, instances: hubList.rows } : { ok: true })); });
+const hub = recorder((req, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(req.url.startsWith('/instances.json') ? { hub: 1, instances: hubList.rows } : { ok: true })); }, true);
 const dash = recorder();
 const dev = recorder();
 await listen(hub.srv, HUB);
@@ -126,7 +132,7 @@ async function gateway(name, extra = {}) {
   // on: 'box', 'term' or a label; token: a Bearer value; headers: given ones win, undefined drops one;
   // an array value is sent as that many headers
   const call = (method, target, { on = 'box', token, cookie = '', headers = {}, body, type = 'application/json' } = {}) => new Promise((resolve, reject) => {
-    const h = { host: hostOf(on), ...(body !== undefined ? { 'content-type': type } : {}), ...(token ? { authorization: `Bearer ${token}` } : {}), ...(cookie ? { cookie } : {}), ...headers };
+    const h = { host: hostOf(on), 'x-bearer-test-run': RUN, ...(body !== undefined ? { 'content-type': type } : {}), ...(token ? { authorization: `Bearer ${token}` } : {}), ...(cookie ? { cookie } : {}), ...headers };
     for (const k of Object.keys(h)) if (h[k] === undefined) delete h[k];
     const r = http.request({ host: '127.0.0.1', port, method, path: target, headers: h }, (res) => {
       let b = '';
@@ -145,7 +151,7 @@ async function gateway(name, extra = {}) {
     s.on('data', (c) => { b += c; if (b.includes('\r\n')) { s.destroy(); resolve(Number(/^HTTP\/1\.1 (\d{3})/.exec(b)?.[1] ?? 0)); } });
     s.on('error', () => resolve(0));
     s.on('close', () => resolve(Number(/^HTTP\/1\.1 (\d{3})/.exec(b)?.[1] ?? 0)));
-    const lines = [`GET ${route} HTTP/1.1`, `host: ${hostOf(on)}`, 'upgrade: websocket', 'connection: Upgrade', 'sec-websocket-version: 13', `sec-websocket-key: ${u(crypto.randomBytes(16))}`, `origin: ${originOf(on)}`];
+    const lines = [`GET ${route} HTTP/1.1`, `host: ${hostOf(on)}`, 'upgrade: websocket', 'connection: Upgrade', 'sec-websocket-version: 13', `sec-websocket-key: ${u(crypto.randomBytes(16))}`, `origin: ${originOf(on)}`, `x-bearer-test-run: ${RUN}`];
     for (const [k, v] of Object.entries(headers)) for (const x of [].concat(v)) lines.push(`${k}: ${x}`);
     s.write(`${lines.join('\r\n')}\r\n\r\n`);
   });
