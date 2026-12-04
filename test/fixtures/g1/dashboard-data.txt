@@ -316,7 +316,7 @@ exit 0
       "gates": [],
       "flaky_gates": [],
       "load_vs_failure": {
-        "threshold": "mean 1-minute load above 2x cores",
+        "threshold": "mean 1-minute load above 2x the host CPUs",
         "high": {
           "runs": 0,
           "failed": 0,
@@ -2446,7 +2446,7 @@ exit 0
       "key": "review_build_jobs",
       "group": "Merging and checks",
       "name": "Processes per check",
-      "description": "how many processes one check may start; none works it out from the box's cores and load, 0 passes nothing",
+      "description": "processes one check may start, passed only to lower a runner's default; none works it out from cores and load, 0 passes nothing",
       "shown": "value",
       "value": null,
       "set": false,

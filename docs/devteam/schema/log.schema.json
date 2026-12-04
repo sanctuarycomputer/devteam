@@ -809,6 +809,11 @@
             "maxItems": 2,
             "x-tip": "How busy the machine was when the check started and ended."
           },
+          "load_cpus": {
+            "description": "The CPUs load is spread over: the host's (/proc/loadavg is the host's, inside a container too); metrics compares load with twice this.",
+            "type": "integer",
+            "minimum": 1
+          },
           "jobs": {
             "description": "The processes the run was told it may start (JOBS, MAKEFLAGS and the like; absent: none was passed).",
             "type": "integer",

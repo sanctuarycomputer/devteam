@@ -45,7 +45,7 @@ exit 0
     "gates": [],
     "flaky_gates": [],
     "load_vs_failure": {
-      "threshold": "mean 1-minute load above 2x cores",
+      "threshold": "mean 1-minute load above 2x the host CPUs",
       "high": {
         "runs": 0,
         "failed": 0,
