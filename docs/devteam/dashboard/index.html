@@ -11289,6 +11289,15 @@ function tlMarkU() {
   if (MARK.el !== el) { if (MARK.el) MARK_IO?.unobserve(MARK.el); MARK.el = el; MARK_IO?.observe(el); }
   if (MARK.scrolled !== u && el.getClientRects().length) { el.scrollIntoView({ block: 'center' }); MARK.scrolled = u; }
 }
+// The Inbox card the head's i names, while it is the one open (kit-270, dashboard-shell@5 §6): marked; no other card
+// is. Only #questions' own cards: a marked turn in a question view's chat is tlMarkU's.
+function inboxMark() {
+  const box = $('questions');
+  if (!box) return;
+  const c = TH.i ? inboxCardOf(TH.i) : null, el = c && FEED.open === c.id ? c : null;
+  for (const x of box.querySelectorAll(':scope > [data-marked]')) if (x !== el) x.removeAttribute('data-marked');
+  if (el && !el.hasAttribute('data-marked')) el.setAttribute('data-marked', '');
+}
 // u dropped from the head in force, in place (replaceState: kit-268's wrapper posts the head), and the mark with it
 function uDrop() {
   const h = location.hash;
@@ -12246,15 +12255,6 @@ function thDraw({ view = false } = {}) {
   // the terminal follows: polling only the one shown, Wide and the hidden + (kit-614)
   termSync(sel === 'terminal' ? TH.th : null);
   inboxMark();
-}
-// The Inbox card the head's i names, while it is the one open (kit-270, dashboard-shell@5 §6): marked; no other card
-// is. Only #questions' own cards: a marked turn in a question view's chat is tlMarkU's.
-function inboxMark() {
-  const box = $('questions');
-  if (!box) return;
-  const c = TH.i ? inboxCardOf(TH.i) : null, el = c && FEED.open === c.id ? c : null;
-  for (const x of box.querySelectorAll(':scope > [data-marked]')) if (x !== el) x.removeAttribute('data-marked');
-  if (el && !el.hasAttribute('data-marked')) el.setAttribute('data-marked', '');
 }
 // Terminal's Supervisor | Shell (a sub bar in the pane): a click or an arrow key is thGo's, a new entry, or under a
 // peek the stamp's page replaced; bindTabBar focuses the tab after the draw
