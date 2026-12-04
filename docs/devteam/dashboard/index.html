@@ -3283,7 +3283,8 @@ function filterHead(fresh) {
   if (r) p = { page: p.page, state: { ...p.state, ...r } };
   const head = headFor(p);
   if (location.hash === head) return;
-  history.replaceState(withPage(history.state, head), '', head);
+  // the stamp's page is the head without p (dashboard-shell@2 §7): a peek's close lands on the page, not the peek
+  history.replaceState(withPage(history.state, headFor({ page: p.page, state: { ...p.state, p: undefined } })), '', head);
   HERE = history.state;
 }
 
@@ -8366,12 +8367,31 @@ function routeHead({ fresh = false, carry = null } = {}) {
   if (carry) thCarry(carry);
   if (fresh) thRemember();
   filterHead(fresh);
-  const raw = location.hash.slice(1);
-  const p = parseHead(location.hash, SHELL_ROUTES);
+  let raw = location.hash.slice(1);
+  let p = parseHead(location.hash, SHELL_ROUTES);
+  // dashboard-shell@2 §6: an old peek head (not a viewer's, kit-273) becomes the stamp's page with it as p, in
+  // place: the page it was opened over (on a cold load its kind's home), the peek it names replacing any p there
+  if (p.legacy && !raw.startsWith('artifact/') && !raw.startsWith('preview/')) {
+    const under = parseHead(HERE.page, SHELL_ROUTES);
+    history.replaceState(history.state, '', headFor({ page: under.page, state: { ...under.state, p: p.state.p } }));
+    raw = location.hash.slice(1);
+    p = parseHead(location.hash, SHELL_ROUTES);
+  }
+  // a head whose query names p, not in its canonical form (a bad p dropped, the keys reordered): replaced in place
+  const qi = raw.indexOf('?');
+  if (p.link === undefined && !p.legacy && qi >= 0 && new URLSearchParams(raw.slice(qi + 1)).has('p') && headFor(p) !== location.hash) {
+    history.replaceState(history.state, '', headFor(p));
+    raw = location.hash.slice(1);
+  }
+  const pv = p.link === undefined && !p.legacy ? p.state.p : undefined;
+  // a viewer as p opens as its own head until kit-273: this entry replaced by it, stamped and routed
+  if (pv !== undefined && (pv.startsWith('artifact/') || pv.startsWith('preview/'))) return void goHead(`#${pv}`, { replace: true });
   // leaving a talk/ entry (a route to any other head) closes the card it opened
   if (TL.route && raw !== `talk/${encodeURIComponent(TL.route)}` && raw !== `talk/${TL.route}`) tlLeave();
-  // a link opens over the page in its stamp: the one it was clicked on, or on a cold load its kind's home
+  // a link opens over the page in its stamp: the one it was clicked on, or on a cold load its kind's home;
+  // a p head's peek over the page its head names
   if (p.link !== undefined || p.legacy) showHead(parseHead(HERE.page, SHELL_ROUTES));
+  else if (pv !== undefined) showHead({ page: p.page, state: { ...p.state, p: undefined } });
   // before anything that hides the drawer, the scrim or a review: the viewer opens over them
   // (a viewer opening takes the head it is over, and counts the frame's moves from none)
   if (raw.startsWith('preview/')) { if (!AV) { AV_RET = ROUTED ? LAST_HEAD : null; AV_NAVS = 0; AV_FRAME_ESC = false; } openPreview(raw.slice(8)); ROUTED = true; return; }
@@ -8381,6 +8401,22 @@ function routeHead({ fresh = false, carry = null } = {}) {
   ROUTED = true; RV_FROM = null;
   // back from a review: the Inbox cards redraw, so a card's progress pill is the one the review just reported
   if (closeReview() && DATA) render(DATA);
+  // the peek a p head names, dispatched as an old head was: its id decoded once from the p value (a file's query
+  // read as it stands, its path's own encoding kept)
+  const PEEKS = { feature: openFeature, story: openStory, release: openRelease, wave: openWave, milestone: openMilestone, act: openAct, decision: openDecision, retro: openRetro, lesson: openLesson, problem: openProblem, thread: openThread, sensor: openSensor, observation: openObservation, signal: openSignal, learning: openLearning, lib: openLib, class: openClass, recurring: openJob, builtin: openBuiltin };
+  if (pv !== undefined) {
+    const pk = pv.startsWith('file?') ? 'file' : pv.split('/')[0];
+    if (pk === 'file') { DRAWER = { kind: 'file', id: null }; return void openFile(new URLSearchParams(pv.slice(5))); }
+    let ph = pv;
+    try { ph = decodeURIComponent(pv); } catch {}
+    if (TYPE_META[pk]) DRAWER = { kind: pk, id: null };
+    if (ph.startsWith('ticket/')) return void openTicket(ph.slice(7));
+    if (ph.startsWith('q/')) return void openQuestion(ph.slice(2));
+    if (ph.startsWith('goal/')) return void openGoal(ph.slice(5));
+    if (ph.startsWith('planner/')) return void openPlanner(ph.slice(8));
+    const [pkind, ...prest] = ph.split('/');
+    if (PEEKS[pkind] && prest.length) return void PEEKS[pkind](prest.join('/'));
+  }
   const h = decodeURIComponent(raw);
   const k = h.startsWith('file?') ? 'file' : h.split('/')[0];
   if (TYPE_META[k] && h.includes('/') || k === 'file') DRAWER = { kind: k, id: null };
@@ -8393,7 +8429,6 @@ function routeHead({ fresh = false, carry = null } = {}) {
   // (at once: the card replaces the peek, with no slide)
   // (its own head first: a card on a framed page opens the viewer before this route ends)
   if (h.startsWith('talk/')) { hideDrawer(); peekHide({ now: true }); LAST_HEAD = location.hash; return void tlRoute(h.slice(5)); }
-  const PEEKS = { feature: openFeature, story: openStory, release: openRelease, wave: openWave, milestone: openMilestone, act: openAct, decision: openDecision, retro: openRetro, lesson: openLesson, problem: openProblem, thread: openThread, sensor: openSensor, observation: openObservation, signal: openSignal, learning: openLearning, lib: openLib, class: openClass, recurring: openJob, builtin: openBuiltin };
   const [kind, ...rest] = h.split('/');
   if (PEEKS[kind] && rest.length) return void PEEKS[kind](rest.join('/'));
   if (h.startsWith('file?')) return void openFile(new URLSearchParams(location.hash.slice(6)));

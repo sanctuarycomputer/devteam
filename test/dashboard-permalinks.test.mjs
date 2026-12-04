@@ -286,6 +286,13 @@ test('history: a peek in a peek, Back, and a permalink to another page', { skip:
     await closePeek(p);
     await soon(`${at(`#progress?goal=${G}`)} && ${NO_PEEK} && ${SHOWN} === 'progress'`, 'closed onto Progress with its goal');
   });
+  await t.test('a p naming no record opens its peek over the page, head unchanged', async () => {
+    // a stale link: the peek opens with its "not in the log" row, over the page the head names
+    const h = `#board?p=${enc('ticket/no-such-ticket')}`;
+    await load(h);
+    await soon(`${PEEK('ticket')} && ${SHOWN} === 'board' && document.getElementById('drawer-body').textContent.includes('not in the log')`, 'the ticket peek over Board, not in the log');
+    assert.equal(await p.ev('location.hash'), h, 'the head as written');
+  });
 });
 
 // Done-when 7: no test asserts the address is an old peek head any more (the viewers' heads are kit-273's), and
