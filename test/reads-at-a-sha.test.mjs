@@ -105,13 +105,15 @@ test('goal and ack read at one sha: the same answers, in fewer git calls, and ev
     const liveLog = P.logText();
     P.restore(before);
     const now = kit(args, SUP, frozen);
-    assert.equal(live.status, 0, live.err);
-    assert.equal(now.status, 0, now.err);
-    assert.equal(now.out, live.out);
-    assert.deepEqual(P.logText(), liveLog, 'the same log, line for line');
-    assert.ok(now.calls.length < live.calls.length, `${now.calls.length} git calls at one sha against ${live.calls.length} live`);
-    assert.deepEqual(perTicketShows(now.calls), [], 'nothing shown per ticket');
-    P.restore(before);
+    // put back whatever happens: the cases after this one ack the same finding
+    try {
+      assert.equal(live.status, 0, live.err);
+      assert.equal(now.status, 0, now.err);
+      assert.equal(now.out, live.out);
+      assert.deepEqual(P.logText(), liveLog, 'the same log, line for line');
+      assert.ok(now.calls.length < live.calls.length, `${now.calls.length} git calls at one sha against ${live.calls.length} live`);
+      assert.deepEqual(perTicketShows(now.calls), [], 'nothing shown per ticket');
+    } finally { P.restore(before); }
     const unchanged = P.logText();
     // a finding that is not there now: refused, before anything is written, as live reads refuse it
     const gone = ['ack', 'idle-capacity', '99 ready', '--reason', 'r'];
@@ -135,8 +137,9 @@ test('goal and ack read at one sha: the same answers, in fewer git calls, and ev
     const r = kit(['ack', 'idle-capacity', was, '--reason', 'r'], SUP);
     assert.notEqual(r.status, 0, `the old finding is refused: ${r.out}`);
     assert.match(r.err, /no current finding/);
-    if (is !== 'undefined') assert.equal(kit(['ack', 'idle-capacity', is, '--reason', 'r'], SUP).status, 0, 'the finding as it is now is taken');
-    P.restore(before);
+    try {
+      if (is !== 'undefined') assert.equal(kit(['ack', 'idle-capacity', is, '--reason', 'r'], SUP).status, 0, 'the finding as it is now is taken');
+    } finally { P.restore(before); }
   });
 
   await t.test('nothing is written while the read caches are on: ack, and goal\'s write forms', () => {
