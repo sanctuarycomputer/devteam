@@ -1,13 +1,13 @@
 diff --git a/test/dashboard-library.viewer.bar.test.mjs b/test/dashboard-library.viewer.bar.test.mjs
-index 35ab16d..c9683b6 100644
+index b857804..a0aae11 100644
 --- a/test/dashboard-library.viewer.bar.test.mjs
 +++ b/test/dashboard-library.viewer.bar.test.mjs
 @@ -2,7 +2,7 @@ import { after, test } from 'node:test';
  import assert from 'node:assert/strict';
  import { libraryFixture } from './lib/kit.mjs';
  import './lib/chrome.mjs';
--import { BAR, CHROME, ERRORS, FILE, LIST_OPEN, OPTS, READS_INIT, START_INIT, VERS, VERS_TITLE, VERS_WT, VIEWING, backTo, cardTitle, frameIs, libraryMergeInit, libraryOn, polls, shown, sleep, tokenColor, versOn } from './lib/dashboard-library-fixture.mjs';
-+import { BAR, CHROME, ERRORS, FILE, LIST_OPEN, OPTS, READS_INIT, START_INIT, VERS, VERS_TITLE, VERS_WT, VIEWING, backTo, cardTitle, frameIs, libraryMergeInit, libraryOn, liveThumb, polls, shown, sleep, tokenColor, versOn } from './lib/dashboard-library-fixture.mjs';
+-import { BAR, CHROME, ERRORS, FILE, LIST_OPEN, OPTS, READS_INIT, START_INIT, VERS, VERS_TITLE, VERS_WT, VIEWING, backTo, cardTitle, frameIs, libraryMergeInit, libraryOn, oneChrome, polls, shown, sleep, tokenColor, versOn } from './lib/dashboard-library-fixture.mjs';
++import { BAR, CHROME, ERRORS, FILE, LIST_OPEN, OPTS, READS_INIT, START_INIT, VERS, VERS_TITLE, VERS_WT, VIEWING, backTo, cardTitle, frameIs, libraryMergeInit, libraryOn, liveThumb, oneChrome, polls, shown, sleep, tokenColor, versOn } from './lib/dashboard-library-fixture.mjs';
  
  // the file's one Chrome closes when the file ends
  after(() => FILE.chrome?.close());

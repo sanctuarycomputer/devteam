@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { libraryFixture } from './lib/kit.mjs';
 import './lib/chrome.mjs';
-import { CHROME, FILE, FRAMES, FRAMES_INIT, READS_INIT, VIEW, card, libraryAll, libraryOnce, sleep, tapPage, thumb } from './lib/dashboard-library-fixture.mjs';
+import { CHROME, FILE, FRAMES, FRAMES_INIT, READS_INIT, VIEW, card, libraryAll, libraryOnce, oneChrome, sleep, tapPage, thumb } from './lib/dashboard-library-fixture.mjs';
 
 // The Library's code is the app's now (apps/dashboard), not one page (apps-tests, kit-1002). Its four blocks
 // (preview-cards, public-states, library-items, peek-artifacts) are lib-dist/lib/library-items.js, built from
@@ -187,3 +187,8 @@ test('a card removed by a poll frees its slot', { ...CHROME, timeout: 300000 }, 
   assert.equal(await p.ev("[...document.querySelectorAll('iframe')].filter((f) => f.closest('.lib-thumb') && !f.closest('#lib-grid')).length"), 0);
   assert.deepEqual(await p.ev('window.__errors'), []);
 });
+
+// Last in the file (kit-925): every test before this one ran in the file's one Chrome and left none of its
+// tabs open; and an origin an earlier page used starts with nothing in its storage. Run alone (a name
+// pattern), no test ran before it, and the first two hold trivially.
+test('one Chrome for the file: no tab left behind, and an origin used before starts empty (kit-925)', { ...CHROME, timeout: 300000 }, oneChrome);

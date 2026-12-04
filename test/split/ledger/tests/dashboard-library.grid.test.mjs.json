@@ -1,7 +1,7 @@
 {
   "file": "test/dashboard-library.grid.test.mjs",
   "ticket": "kit-1131-dashboard-files-split-rest",
-  "sha256": "81a56c90c5fcc2fb1db4508228b3965da54753d414de01be9b3cc7752d1e6b7d",
-  "source_sha256": "ccf4c6aa182ca6327f3c29e68fc4ec1185f92651cef9d6e647b28ec39befd69c",
+  "sha256": "8603c290c4a7ebac2f93778f45936a809636b1296290c5d6ca1b4a4d00392ae4",
+  "source_sha256": "9ba0aefdcd20aee456874137a48fe758ffa1c23a43f134454e4721dc0deb466b",
   "note": "kit-1131-dashboard-files-split-rest: split from dashboard-library.test.mjs, cut from the tree's copy by the kit's own layout; no line of a test changed. Before: kit-1002-dashboard-library"
 }

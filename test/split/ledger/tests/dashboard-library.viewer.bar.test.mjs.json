@@ -1,7 +1,7 @@
 {
   "file": "test/dashboard-library.viewer.bar.test.mjs",
   "ticket": "kit-1131-dashboard-files-split-rest",
-  "sha256": "f60ada37ed393606247cfc19ee0ccc0eedb68d810808d09b288dc61ada3d934b",
-  "source_sha256": "f63a9311b8f372faaaacab6c386395504f99a6c28d30e95412d872cb261ceed0",
+  "sha256": "112a8c3dcb50595c3772643a8d1445554f72e72545cf4b86f54da94f0904da50",
+  "source_sha256": "b3507b95616ef243f4ab97aff8d52c17c85e547c0e6dc5c11666853a8f62352f",
   "note": "kit-1131-dashboard-files-split-rest: split from dashboard-library.viewer.test.mjs, cut from the tree's copy by the kit's own layout; no line of a test changed. Before: kit-1119-apps-port-898-viewer: kit-1119: the viewer-tab case's first wait reads the page's path, where the source reads index.html's VIEWER global (the app keeps it as shell state, viewer()). Before: kit-1007-dashboard-e2e, whose patch spares the artifact frame's own frame-ancestors refusal and the live preview thumbnail's (liveThumb)."
 }
