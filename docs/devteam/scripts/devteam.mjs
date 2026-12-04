@@ -11759,6 +11759,13 @@ function askLine({ thread, about, reask } = {}) {
     if (!/^(yes|no)$/i.test(String(flagStr('recommendation') ?? '').trim())) die('--acks needs --recommendation Yes or No: Yes to set the finding aside, No to keep it up and act on it');
     if (flagStr('default') !== undefined && /^yes\b/i.test(flagStr('default').trim())) die('--acks: no --default Yes: only the owner\'s own Yes sets a finding aside, never their silence');
   }
+  // A choice that reads "Set aside" on a question without --acks: the owner's pick of it acks nothing
+  // (no question but an --acks one names its finding), so the finding stays up as if never answered.
+  if (flags.acks === undefined) {
+    const picks = [...(flags.options === undefined ? [] : listFlag('options').map(String)), ...[].concat(flags.choices === undefined ? [] : jsonFlag('choices') ?? []).map((c) => String(c?.label ?? ''))];
+    const setAside = picks.find(isSetAsideLabel);
+    if (setAside !== undefined) die(`a choice "${setAside.trim()}" sets nothing aside: the owner's answer to a question asked without --acks acks no finding, so the finding would stay up. To have the owner set a finding aside, ask it with ask --acks "<kind> <subject>" --question "…" --recommendation Yes|No (the kit writes Yes and No; their own Yes sets it aside); to ask something else, name the choice for what it does`);
+  }
   // --options takes each choice as its own value (or one JSON array of strings). One value holding
   // several choices joined by | ("yes|no", "Merge it | Let it go") would show the owner a single choice
   // that reads that way, so it is refused with the command it meant; on a decision, so is a value of
@@ -22967,6 +22974,10 @@ const findingObsRefs = (key) => logObjects('observation').filter((o) => o.source
 // within its days, and while the finding reads as it did when asked (rulingHolds: its detail, but
 // for an age, and its severity no higher). The supervisor's own acks and the
 // budget are untouched: the owner's line counts in ackCount as every finding-ack does.
+// A choice label that offers to set something aside, as a whole: "Set aside", "Set it aside",
+// "set-aside" (any case, spacing or hyphens, a closing . or !). A longer label ("Set aside the old
+// design", "Set aside for now") is left alone: it says what it sets aside or when, and is the asker's.
+const isSetAsideLabel = (s) => /^set[\s-]+(?:it[\s-]+)?aside[.!]?$/i.test(String(s ?? '').trim());
 const OWNER_ACK_DAYS = 30;
 const OWNER_ACK_DAYS_MAX = 90;
 // The facts: the detail as it reads, but for its clock: every number with a time unit ("5 min", "3 h",
