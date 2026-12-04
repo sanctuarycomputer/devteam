@@ -390,6 +390,19 @@ test('C4: canvas land refuses a page over 8 MB and a change outside the canvas f
     assert.equal(Q.remoteTip(), qtip, 'C4n nothing pushed');
     Q.g(['reset', '-q', '--hard', 'HEAD~1'], Q.wt);
     fs.rmSync(path.join(Q.wt, '.claude'), { recursive: true, force: true });
+    // committed and taken out again: the net diff is empty, but the pushed history would carry it
+    // (task-8 F1)
+    write(path.join(Q.wt, '.claude', 'settings.local.json'), '{"token":"t"}\n');
+    Q.g(['add', '.claude/settings.local.json'], Q.wt);
+    Q.g(['commit', '-qm', 'a harness file committed'], Q.wt);
+    Q.g(['rm', '-q', '.claude/settings.local.json'], Q.wt);
+    Q.g(['commit', '-qm', 'and taken out'], Q.wt);
+    const inHistory = Q.run(['canvas', 'land', 'demo']);
+    assert.notEqual(inHistory.status, 0, 'C4q land refuses an outside file in a commit since main, taken out again');
+    assert.match(inHistory.text, /changes outside .*\.claude\/settings\.local\.json/, `C4q it names it\n${inHistory.text}`);
+    assert.equal(Q.remoteTip(), qtip, 'C4q nothing pushed');
+    Q.g(['reset', '-q', '--hard', 'HEAD~2'], Q.wt);
+    fs.rmSync(path.join(Q.wt, '.claude'), { recursive: true, force: true });
     // land builds the commit it pushes from main's tree and the folder alone, and refuses when a git
     // read fails (final-4b F1): a git stub on PATH fails land's status read (fail) or answers it with
     // nothing (lie)
@@ -459,6 +472,27 @@ test('C4: canvas land refuses a page over 8 MB and a change outside the canvas f
     assert.match(refused.text, /the push failed/, `C4p it says so\n${refused.text}`);
     assert.ok(!fs.existsSync(Q.landedMark), 'C4p the mark is taken away again');
     assert.equal(Q.remoteTip(), moved, 'C4p origin is as it was');
+    fs.rmSync(hook);
+    // a chore-drop decision that holds on the commit to push: refused, as chore pr did (task-8 F4)
+    Q.g(['checkout', '-q', '--', `${ART}/demo/canvas.json`], Q.wt);
+    const dropRun = Q.run(['chore', 'drop', 'canvas-demo', '--reason', 'the test drops it']);
+    assert.equal(dropRun.status, 0, `C4s chore drop\n${dropRun.text}`);
+    const droppedLand = Q.run(['canvas', 'land', 'demo']);
+    assert.notEqual(droppedLand.status, 0, 'C4s land refuses a dropped branch with nothing new');
+    assert.match(droppedLand.text, /is dropped/, `C4s it says so\n${droppedLand.text}`);
+    assert.equal(Q.remoteTip(), moved, 'C4s nothing pushed');
+    // main changed the folder since the branch left it: brought in first, never reverted (task-8 F2)
+    write(path.join(Q.old, ART, 'demo', 'from-main.txt'), 'main wrote this\n');
+    Q.g(['add', '-A'], Q.old);
+    Q.g(['commit', '-qm', 'main changes the folder'], Q.old);
+    Q.g(['push', '-q', 'origin', 'main'], Q.old);
+    const qd4 = Q.doc();
+    qd4.rev += 1;
+    fs.writeFileSync(path.join(Q.dir, 'canvas.json'), `${JSON.stringify(qd4, null, 2)}\n`);
+    const mainFolder = Q.run(['canvas', 'land', 'demo']);
+    assert.notEqual(mainFolder.status, 0, 'C4r land refuses when main changed the folder since the branch left it');
+    assert.match(mainFolder.text, /main changed .*demo\/ since chore-canvas-demo left it \(.*from-main\.txt\)/, `C4r it says so\n${mainFolder.text}`);
+    assert.equal(Q.remoteTip(), moved, 'C4r nothing pushed');
   } finally { Q.done(); }
 });
 
