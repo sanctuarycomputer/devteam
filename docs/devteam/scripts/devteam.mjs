@@ -30026,7 +30026,7 @@ async function machineStatus() {
   // the operator's own PRs on the kit (operator.md, Pull requests upstream): one gh call, ? when it can't.
   // The search keeps the reply to PRs whose body has the operator's line (no fleet or owner PRs and
   // their comments); operatorPrsLine checks the line exactly, since search matches words, not lines
-  if (flagStr('notes')) out(`machine: ${operatorPrsLine(sh('gh', ['pr', 'list', '-R', KIT_UPSTREAM, '--author', '@me', '--state', 'open', '--search', `"${OPERATOR_PR_MARK}" in:body`, '--limit', '100', '--json', 'number,headRefName,body,isDraft,headRefOid,createdAt,latestReviews,comments,statusCheckRollup'], { timeout: 15000, maxBuffer: 16 * 1024 * 1024 }))}`); // gh-direct: the kit's own repo, which no project here speaks for
+  if (flagStr('notes')) out(`machine: ${operatorPrsLine(sh('gh', ['pr', 'list', '-R', KIT_UPSTREAM, '--author', '@me', '--state', 'open', '--search', `"${OPERATOR_PR_MARK}" in:body`, '--limit', '100', '--json', 'number,headRefName,body,isDraft,headRefOid,createdAt,latestReviews,comments,statusCheckRollup'], { timeout: 15000, maxBuffer: 16 * 1024 * 1024 }), Date.now(), sh('gh', ['api', 'user', '--jq', '.login'], { timeout: 15000 }))}`); // gh-direct: the kit's own repo and this machine's own login, which no project here speaks for
   const flagged = [];
   const latest = new Map();
   for (const root of roots) {
@@ -30110,9 +30110,15 @@ async function machineStatus() {
 // it on the PR. Branches the fleets and the kit's own releases push (ticket/, plan/, chore-,
 // release-prep-) aren't the operator's even so. gh gives a PR's first 100 comments: a longer
 // thread's latest verdict is unread.
+// Whose word counts: the kit's repo is public, so anyone can comment "Verdict: APPROVE <sha>" on an
+// operator PR. Only reviews and comments by this machine's own gh login (me: gh api user, asked once
+// a run) are verdicts, or restart the wait; with no login known (gh missing, logged out or offline,
+// or an answer that isn't a login), none is: fail closed, the line says so, and a PR waits as one
+// with no review.
 const OPERATOR_PR_MARK = 'Opened by the box operator.';
 const OPERATOR_PR_WAIT_MS = 15 * 60000;
-function operatorPrsLine(text, now = Date.now()) {
+function operatorPrsLine(text, now = Date.now(), login = null) {
+  const me = typeof login === 'string' && /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(login.trim()) ? login.trim() : null;
   let prs;
   try { prs = JSON.parse(text); } catch { return 'operator PRs: ?'; }
   if (!Array.isArray(prs)) return 'operator PRs: ?';
@@ -30126,17 +30132,20 @@ function operatorPrsLine(text, now = Date.now()) {
     const v = [...String(body ?? '').matchAll(/^Verdict:[ \t]*(APPROVE|CHANGES)[ \t]+([0-9a-fA-F]{7,40})(?![0-9a-zA-Z])[^\n]*$/gm)].pop();
     return v ? { v: v[1], sha: v[2], at: String(at ?? '') } : null;
   };
+  // GitHub logins ignore case; no login known, no one's word counts
+  const own = (x) => me !== null && typeof x?.author?.login === 'string' && x.author.login.toLowerCase() === me.toLowerCase();
   const need = [];
   for (const p of mine) {
     const verdicts = [];
-    for (const r of Array.isArray(p.latestReviews) ? p.latestReviews : []) {
-      if (!r) continue;
+    const reviews = (Array.isArray(p.latestReviews) ? p.latestReviews : []).filter(own);
+    const comments = (Array.isArray(p.comments) ? p.comments : []).filter(own);
+    for (const r of reviews) {
       const v = verdictIn(r.body, r.submittedAt);
       if (v) verdicts.push(v);
       else if (r.state === 'CHANGES_REQUESTED' || r.state === 'APPROVED') verdicts.push({ v: r.state === 'APPROVED' ? 'APPROVE' : 'CHANGES', sha: r.commit?.oid, at: String(r.submittedAt ?? '') });
     }
-    for (const c of Array.isArray(p.comments) ? p.comments : []) {
-      const v = c && verdictIn(c.body, c.createdAt);
+    for (const c of comments) {
+      const v = verdictIn(c.body, c.createdAt);
       if (v) verdicts.push(v);
     }
     const last = verdicts.sort((x, y) => x.at.localeCompare(y.at)).pop();
@@ -30146,15 +30155,15 @@ function operatorPrsLine(text, now = Date.now()) {
     if (checks.some((c) => c && (RED.has(c.conclusion) || RED.has(c.state)))) why.push('CI red');
     if (!last || !atHead(last.sha, p.headRefOid)) {
       // from its newest word: the operator comments what it changed when it pushes (operator.md); any
-      // comment restarts the wait, so a thread kept busy without a verdict waits longer to be flagged
-      const said = [p.createdAt, ...(Array.isArray(p.comments) ? p.comments.map((c) => c?.createdAt) : []), ...(Array.isArray(p.latestReviews) ? p.latestReviews.map((r) => r?.submittedAt) : [])];
+      // comment of the box login's restarts the wait, so a thread kept busy without a verdict waits longer to be flagged
+      const said = [p.createdAt, ...comments.map((c) => c.createdAt), ...reviews.map((r) => r.submittedAt)];
       const since = Math.max(0, ...said.map((t) => Date.parse(t) || 0));
       const waited = since ? now - since : 0;
       if (waited > OPERATOR_PR_WAIT_MS) why.push(`${last ? 'no review of its head' : 'no review'} ${waited < 3600000 ? `${Math.floor(waited / 60000)}min` : `${Math.floor(waited / 3600000)}h`}`);
     }
     if (why.length) need.push(`#${p.number} ${why.join(' and ')}`);
   }
-  return `operator PRs: ${mine.length} open, ${need.length ? `${need.length} need you (${need.join(', ')})` : 'none need you'}`;
+  return `operator PRs: ${mine.length} open, ${need.length ? `${need.length} need you (${need.join(', ')})` : 'none need you'}${me ? '' : '; verdicts unread: the gh login is unknown'}`;
 }
 function accountsState() {
   try {
