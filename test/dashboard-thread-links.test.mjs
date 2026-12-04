@@ -66,6 +66,13 @@ before(async () => {
   const turnsOf = (t) => JSON.parse(dt(['thread', 'show', t, '--json'])).turns.map((u) => u.id);
   W.S = fx.S; W.G = fx.G; W.Q = fx.Q; W.uS = turnsOf(fx.S); W.uG = turnsOf(fx.G); W.uQ = turnsOf(fx.Q);
   assert.equal(W.uS.length, 5, 'S has five turns');
+  // A: an owner turn, then the supervisor's turn asking a question the owner has answered since (final-1 F2): the chat
+  // draws that turn folded, as the You picked card
+  W.A = dt(['thread', 'new', '--', 'About the receipt wording'], null).match(/t-\S+/)[0];
+  W.qA = dt(['thread', 'ask', W.A, '--question', 'Say receipt or invoice?', '--choices', '[{"label":"Receipt"},{"label":"Invoice"}]', '--stake', '1', '--urgency', '1']).match(/q-\S+/)[0];
+  dt(['answer', W.qA, 'Receipt'], null);
+  W.uAsk = JSON.parse(dt(['thread', 'show', W.A, '--json'])).turns.find((u) => u.question === W.qA)?.id;
+  assert.ok(W.uAsk, 'A has the turn that asks');
   W.q1 = fx.q.q1; W.q2 = fx.q.q2; W.q6 = fx.q.q6; W.L2 = fx.L2; W.answered = fx.answered; W.goal = ids.goal; W.ticket = ids.ticket;
   const { dash, port } = await dashboardOnFreePort(root, env);
   W.dash = dash;
@@ -200,6 +207,37 @@ check('C34 u: a page head with u but no t drops u by replaceState', async (visit
   assert.equal(await p.ev('history.length'), W.len0, 'by replaceState');
 });
 
+check('C38 u: a u naming a turn whose question is answered since marks that turn\'s folded card, in view (final-1 F2)', async (visit) => {
+  const p = await visit(`#board?th=open&t=${W.A}&u=${W.uAsk}`);
+  await p.soon(`${OPEN_ON(W.A)} && !!document.querySelector('#tl-c-turns .tl-turn.qa')`, 'the thread is open with the answered card');
+  await p.soon(`${MARKED_TURNS}.join() === ${JSON.stringify(W.uAsk)}`, 'the answered card is marked');
+  assert.equal(await p.ev(`document.querySelector(${JSON.stringify(turn(W.uAsk))}).classList.contains('qa')`), true, 'the marked turn is the folded card');
+  await p.soon(SEEN(turn(W.uAsk)), 'and in view');
+});
+check('C39 u: a second talk/<t>?u=<another turn> on the open card marks that turn without leaving the card (final-1 F3)', async (visit) => {
+  const p = await visit(`#talk/${W.G}?u=${W.uG[0]}`);
+  await p.soon(`${MARKED_TURNS}.join() === ${JSON.stringify(W.uG[0])}`, 'the first turn is marked');
+  await p.ev('(() => { window.__leaves = 0; const f = window.tlLeave; window.tlLeave = function (...a) { window.__leaves++; return f.apply(this, a); }; return true; })()');
+  await p.ev(`(location.hash = ${JSON.stringify(`#talk/${W.G}?u=${W.uG[1]}`)}, true)`);
+  await p.soon(`${MARKED_TURNS}.join() === ${JSON.stringify(W.uG[1])}`, 'the other turn is marked');
+  assert.equal(await p.ev('window.__leaves'), 0, 'the card was not left');
+  assert.equal(await p.ev(OPEN_ON(W.G)), true, 'the card is open');
+});
+check('C40 u: a redraw does not scroll the marked turn again while it is still in view (final-1 F4)', async (visit) => {
+  const p = await visit(`#board?th=open&t=${W.S}&u=${W.uS[2]}`);
+  await p.soon(`${MARKED_TURNS}.join() === ${JSON.stringify(W.uS[2])} && ${SEEN(turn(W.uS[2]))}`, 'the third turn is marked and in view');
+  await p.ev('new Promise((r) => setTimeout(() => r(true), 300))');
+  // the owner scrolls a little: the turn stays in view
+  const top = await p.ev(`(() => { let x = document.querySelector(${JSON.stringify(turn(W.uS[2]))}).parentElement; while (x && !(x.scrollHeight > x.clientHeight && /(auto|scroll)/.test(getComputedStyle(x).overflowY))) x = x.parentElement; window.__box = x; x.scrollTop += 60; return x.scrollTop; })()`);
+  await p.ev(FRAMES2);
+  assert.equal(await p.ev(SEEN(turn(W.uS[2]))), true, 'the turn is still in view');
+  await p.ev('(TL.sig = null, tlCard(), true)');
+  await p.ev(FRAMES2);
+  await p.ev('new Promise((r) => setTimeout(() => r(true), 300))');
+  assert.equal(await p.ev(`document.querySelector(${JSON.stringify(turn(W.uS[2]))}).hasAttribute('data-marked')`), true, 'the redrawn turn is marked');
+  assert.ok(Math.abs((await p.ev('window.__box.scrollTop')) - top) <= 1, 'the box keeps the owner\'s scroll');
+  assert.equal(await p.ev('location.hash'), `#board?th=open&t=${W.S}&u=${W.uS[2]}`, 'u stays');
+});
 check('C35 u: under a talk/ head, scrolling the marked turn away drops u to #talk/<t>, and a redraw does not mark it again', async (visit) => {
   const p = await visit(`#talk/${W.G}?u=${W.uG[1]}`);
   await p.soon(`${MARKED_TURNS}.join() === ${JSON.stringify(W.uG[1])} && ${SEEN(turn(W.uG[1]))}`, 'that turn is marked and in view');
