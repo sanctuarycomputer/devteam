@@ -315,6 +315,22 @@ exit 0
     "gates": {
       "gates": [],
       "flaky_gates": [],
+      "load_vs_failure": {
+        "threshold": "mean 1-minute load above 2x the host CPUs",
+        "high": {
+          "runs": 0,
+          "failed": 0,
+          "fail_rate": null,
+          "timeout_failed": 0
+        },
+        "low": {
+          "runs": 0,
+          "failed": 0,
+          "fail_rate": null,
+          "timeout_failed": 0
+        },
+        "ratio": null
+      },
       "flaky_tests": [],
       "slowest_tests": []
     },
@@ -980,10 +996,15 @@ exit 0
       ],
       "quiet": null,
       "via": null,
-      "flag": null,
+      "flag": "waiting",
       "rung": 0
     }
   ],
+  "graph_shape": {
+    "open": 1,
+    "depth": 1,
+    "width": 1
+  },
   "ooda": {
     "goals": [],
     "roadmap": {
@@ -2397,6 +2418,39 @@ exit 0
       "value": 10,
       "set": false,
       "default": 10,
+      "owner_only": null
+    },
+    {
+      "key": "review_build_nice",
+      "group": "Merging and checks",
+      "name": "Check priority",
+      "description": "niceness added to every check the kit runs and to its background work, 0 to 19; 0 runs them at normal priority",
+      "shown": "value",
+      "value": 10,
+      "set": false,
+      "default": 10,
+      "owner_only": null
+    },
+    {
+      "key": "review_build_ionice",
+      "group": "Merging and checks",
+      "name": "Check disk priority",
+      "description": "the disk priority checks and background work run at: low, idle (only an otherwise idle disk), or off",
+      "shown": "value",
+      "value": "low",
+      "set": false,
+      "default": "low",
+      "owner_only": null
+    },
+    {
+      "key": "review_build_jobs",
+      "group": "Merging and checks",
+      "name": "Processes per check",
+      "description": "processes a node --test check may start (no other runner is told); none works it out from cores and load, 0 passes nothing",
+      "shown": "value",
+      "value": null,
+      "set": false,
+      "default": null,
       "owner_only": null
     },
     {
