@@ -6,8 +6,10 @@
 // the sections on the hub's Settings in Chrome. Tests for the org-access goal's measure are named
 // 'org-access A<n>: …'. People, invites and sessions are seeded by writing the state file (the store
 // re-reads a replaced file), as test/org-access.methods.test.mjs does.
+// kit-1207: the owner's People in Chrome are in org-access.people-page.owner (parts 1-2) and .owner-changes
+// (parts 3-4); the code the three files share is test/lib/kit-1207-people-page.mjs.
 // Run: node --test test/org-access.people-page.test.mjs (Chrome checks need Node 22 and Chrome)
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -16,111 +18,24 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-// the suite's shared env scrub and this process's ports: the hub's is PORTS, the instances' PORTS + 1 …
-import { PORTS } from './lib/kit.mjs';
-import { canDrive, openChrome } from './lib/chrome.mjs';
+// the suite's shared env scrub (through the module's ./kit.mjs), the box's neighbours, a box and the hub in Chrome
+import { u, sleep, STALE, ECHO, seen, TTYD, peopleFile, row, mint, seedInvite, ownerOf, rowOf, STALE_AT, box, hubAs, toast, sent, clickText, textOf, personSel } from './lib/kit-1207-people-page.mjs';
+import { canDrive } from './lib/chrome.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '..');
 const HUB_PAGE = path.join(repo, 'docs', 'devteam', 'dashboard', 'hub.html');
 delete process.env.DEVTEAM_CLAIM_TOKEN;
 const G = await import(pathToFileURL(path.join(repo, 'cloud', 'gateway.mjs')).href);
-const HUB = PORTS;
-const ECHO = PORTS + 6;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-people-'));
 process.on('exit', () => fs.rmSync(tmp, { recursive: true, force: true }));
 
-const sha = (b) => crypto.createHash('sha256').update(b).digest();
-const u = (b) => Buffer.from(b).toString('base64url');
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const B32 = 'abcdefghijklmnopqrstuvwxyz234567';
-const rid = (prefix) => prefix + Array.from(crypto.randomBytes(12), (x) => B32[x & 31]).join('');
 const ACTIONS = ['invite', 'relink', 'revoke', 'rename', 'remove'];
-const STALE = 'This changed since you opened it; reload';
 const OWNER_ONLY = ['relink', 'revoke'];
 const has = (list, yes, no = []) => yes.every((a) => list.includes(a)) && !no.some((a) => list.includes(a));
 
-// --- a software authenticator, as test/org-access.methods.test.mjs's ---------------------------
-function cbor(v) {
-  const head = (mt, n) => (n < 24 ? Buffer.from([(mt << 5) | n]) : n < 256 ? Buffer.from([(mt << 5) | 24, n]) : Buffer.from([(mt << 5) | 25, n >> 8, n & 255]));
-  if (typeof v === 'number') return v >= 0 ? head(0, v) : head(1, -1 - v);
-  if (Buffer.isBuffer(v)) return Buffer.concat([head(2, v.length), v]);
-  if (typeof v === 'string') { const b = Buffer.from(v); return Buffer.concat([head(3, b.length), b]); }
-  if (v instanceof Map) return Buffer.concat([head(5, v.size), ...[...v].flatMap(([k, x]) => [cbor(k), cbor(x)])]);
-  throw new Error(`cbor: ${typeof v}`);
-}
-function authenticator() {
-  const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
-  const jwk = publicKey.export({ format: 'jwk' });
-  const cose = new Map([[1, 2], [3, -7], [-1, 1], [-2, Buffer.from(jwk.x, 'base64url')], [-3, Buffer.from(jwk.y, 'base64url')]]);
-  const id = crypto.randomBytes(16);
-  let count = 0;
-  return {
-    id,
-    create(opts, origin) {
-      this.userHandle = opts.user.id;
-      const cd = Buffer.from(JSON.stringify({ type: 'webauthn.create', challenge: opts.challenge, origin }));
-      const len = Buffer.alloc(2); len.writeUInt16BE(id.length);
-      const ad = Buffer.concat([sha(opts.rp.id), Buffer.from([0x45]), Buffer.alloc(4), Buffer.alloc(16), len, id, cbor(cose)]);
-      return { rawId: u(id), clientDataJSON: u(cd), attestationObject: u(cbor(new Map([['fmt', 'none'], ['attStmt', new Map()], ['authData', ad]]))) };
-    },
-    get(opts, origin) {
-      const cd = Buffer.from(JSON.stringify({ type: 'webauthn.get', challenge: opts.challenge, origin }));
-      const c = Buffer.alloc(4); c.writeUInt32BE(++count);
-      const ad = Buffer.concat([sha(opts.rpId), Buffer.from([0x05]), c]);
-      const sig = crypto.sign('sha256', Buffer.concat([ad, sha(cd)]), privateKey);
-      return { rawId: u(id), clientDataJSON: u(cd), authenticatorData: u(ad), signature: u(sig), userHandle: this.userHandle ?? null };
-    },
-    method(label = 'passkey 1') {
-      this.userHandle ??= u(crypto.randomBytes(16));
-      return { id: rid('m-'), type: 'passkey', key: u(id), label, added_at: new Date().toISOString(), last_used: null, data: { userId: this.userHandle, jwk, alg: -7, signCount: 0, rp: 'box.localhost' } };
-    },
-  };
-}
-
-// --- the box's neighbours: the hub on its port, an instance (echo) and ttyd, as stand-ins ---------
-// One of each for the whole file, recording what reaches them. The hub lists echo, with one preview.
-const seen = { hub: [], echo: [], ttyd: [] };
-let previewPort = null;
-const listening = (srv, port) => new Promise((resolve, reject) => { srv.once('error', reject); srv.listen(port, '127.0.0.1', () => resolve(srv.address().port)); });
-const hubSrv = http.createServer((req, res) => {
-  const chunks = [];
-  req.on('data', (c) => chunks.push(c));
-  req.on('end', () => {
-    seen.hub.push({ method: req.method, url: req.url, headers: req.headers, body: Buffer.concat(chunks).toString('utf8') });
-    res.writeHead(200, { 'content-type': 'application/json' });
-    if (req.url.startsWith('/operator/')) return res.end(JSON.stringify(req.method === 'GET' ? { operator: { state: 'ready' }, threads: [] } : { ok: true, out: 'ot-1' }));
-    res.end(JSON.stringify({ hub: 1, kit: 'v0.0.0', instances: [{ devteam: 1, name: 'echo', root: '/srv/echo', port: ECHO, previews: previewPort ? [{ name: 'cool-tiger', port: previewPort, project: 'echo', session: 'kit-1', label: 'app', at: '2026-11-20', up: true, run: false }] : [] }] }));
-  });
-});
-const echoSrv = http.createServer((req, res) => {
-  if (req.url === '/api/hello') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ devteam: 1, name: 'echo', root: '/srv/echo', port: ECHO })); }
-  const chunks = [];
-  req.on('data', (c) => chunks.push(c));
-  req.on('end', () => { seen.echo.push({ method: req.method, url: req.url, headers: req.headers, body: Buffer.concat(chunks).toString('utf8') }); res.writeHead(200, { 'content-type': 'text/plain' }); res.end('ok'); });
-});
-// a socket server that answers any upgrade with 101 and then echoes: ttyd, and a preview's dev server
-const echoSockets = () => net.createServer((s) => {
-  let buf = '';
-  s.on('error', () => {});
-  s.on('data', function first(c) {
-    buf += c;
-    if (!buf.includes('\r\n\r\n')) return;
-    s.off('data', first);
-    seen.ttyd.push(buf.split('\r\n\r\n')[0]);
-    if (/^GET \/ HTTP/.test(buf) && !/upgrade:/i.test(buf)) { s.end('HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok'); return; }
-    s.write('HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\n\r\n');
-    s.on('data', (x) => s.write(x));
-  });
-});
-const ttydSrv = echoSockets();
-const devSrv = echoSockets();
-await listening(hubSrv, HUB);
-await listening(echoSrv, ECHO);
-const TTYD = await listening(ttydSrv, 0);
-previewPort = await listening(devSrv, 0);
-// the stand-ins hold the process open until the file's last test is done
-after(() => { for (const s of [hubSrv, echoSrv, ttydSrv, devSrv]) { s.closeAllConnections?.(); s.close(); } });
+// the box's neighbours (test/lib/kit-1207-people-page.mjs) listen before any test; box() uses this file's gateway
+await peopleFile(gateway);
 
 // --- a gateway on a free port, and a browser's requests to it -------------------------------------
 const freePort = () => new Promise((resolve, reject) => { const v = net.createServer(); v.on('error', reject); v.listen(0, '127.0.0.1', () => { const { port } = v.address(); v.close(() => resolve(port)); }); });
@@ -180,56 +95,6 @@ const alive = (s) => new Promise((resolve) => {
 });
 const closedWithin = (s, ms) => new Promise((resolve) => { if (s.destroyed) return resolve(true); const t = setTimeout(() => resolve(false), ms); s.once('close', () => { clearTimeout(t); resolve(true); }); });
 
-// The owner claims the box through today's claim routes; their session cookie pair.
-async function claim(gw) {
-  const key = authenticator();
-  const o = await gw.req('POST', '/auth/claim/options', { body: { token: gw.token } });
-  assert.equal(o.status, 200, o.body);
-  const flow = o.cookies.map((c) => c.split(';')[0]).join('; ');
-  const v = await gw.req('POST', '/auth/claim/verify', { body: { token: gw.token, ...key.create(o.json, gw.publicUrl) }, cookie: flow });
-  assert.equal(v.status, 200, v.body);
-  return { owner: v.cookies.find((c) => c.startsWith('devteam_session=')).split(';')[0], ownerKey: key };
-}
-const row = (name, { role = 'member', level = 'full', methods = [], pushSubs = [], notices = [] } = {}) => ({ id: rid('p-'), name, role, level, methods, pushSubs, added_at: new Date().toISOString(), last_seen: null, notices, rev: 1 });
-// a session for anyone, minted as the gateway mints one; `at` sets when they signed in
-function mint(gw, person, { at = Date.now() } = {}) {
-  const tok = crypto.randomBytes(32);
-  const s = gw.state();
-  const entry = { hash: u(sha(tok)), method: person.methods?.[0]?.id ?? null, at, expires: at + 3600e3 };
-  gw.write(person.role === 'owner' ? { ...s, sessions: [...s.sessions, entry] } : { ...s, peopleSessions: [...(s.peopleSessions ?? []), { ...entry, person: person.id }] });
-  return `devteam_session=${u(tok)}`;
-}
-function seedInvite(gw, personId, { expires = Date.now() + 864e5 } = {}) {
-  const token = u(crypto.randomBytes(32));
-  const s = gw.state();
-  gw.write({ ...s, invites: [...(s.invites ?? []), { hash: u(sha(token)), person: personId, expires }] });
-  return token;
-}
-const pushSub = (n) => ({ endpoint: `https://web.push.apple.com/${n}`, p256dh: u(Buffer.alloc(65, 4)), auth: u(Buffer.alloc(16, 1)), at: new Date().toISOString() });
-const ownerOf = (gw) => gw.state().people.find((p) => p.role === 'owner');
-const rowOf = (gw, id) => gw.state().people.find((p) => p.id === id) ?? null;
-const STALE_AT = () => Date.now() - 10 * 60e3;
-
-// A claimed box: the owner (a fresh and a stale session), Sam the admin, Ana a Full member with a
-// passkey and a phone, Lee invited and not yet joined; each with a fresh session but Lee.
-async function box(name) {
-  const gw = await gateway(name);
-  try {
-    const { owner, ownerKey } = await claim(gw);
-    const anaKey = authenticator();
-    const sam = row('Sam Rivera', { role: 'admin', methods: [authenticator().method()] });
-    const ana = row('Ana Costa', { methods: [anaKey.method()], pushSubs: [pushSub('ana')] });
-    const lee = row('Lee Park');
-    const s = gw.state();
-    gw.write({ ...s, people: [...s.people, sam, ana, lee] });
-    const leeToken = seedInvite(gw, lee.id);
-    const o = ownerOf(gw);
-    return {
-      gw, owner, ownerKey, ownerRow: o, ownerStale: mint(gw, o, { at: STALE_AT() }),
-      sam, samC: mint(gw, sam), ana, anaKey, anaC: mint(gw, ana), lee, leeToken,
-    };
-  } catch (e) { await gw.close(); throw e; }
-}
 const post = (gw, action, cookie, body) => gw.req('POST', `/auth/people/${action}`, { cookie, body });
 // a body each action would take for this row, at its rev
 const bodyFor = (action, p) => (action === 'invite' ? { name: `New ${crypto.randomBytes(3).toString('hex')}`, level: 'full' } : action === 'rename' ? { id: p.id, rev: p.rev, name: `${p.name} B` } : { id: p.id, rev: p.rev });
@@ -689,22 +554,6 @@ test('org-access A8: no admin changes the owner\'s row', async () => {
 
 // --- the hub's Settings, in Chrome, on a real gateway ---------------------------------------------
 const CHROME = { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 180000 };
-async function hubAs(t, B, cookie, { width = 1280, height = 900 } = {}) {
-  const chrome = await openChrome();
-  t.after(() => chrome.close());
-  const p = await chrome.newPage();
-  await p.send('Runtime.enable');
-  await p.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width < 600 });
-  const [name, value] = cookie.split('=');
-  await p.send('Network.enable');
-  await p.send('Network.setCookie', { name, value, domain: 'box.localhost', path: '/', httpOnly: true });
-  await p.send('Page.navigate', { url: `${B.gw.publicUrl}/#settings` });
-  let loaded = false;
-  for (let i = 0; i < 100 && !loaded; i++) { loaded = (await p.ev('document.title').catch(() => '')) === 'devteam'; if (!loaded) await sleep(100); }
-  if (!loaded) return null;
-  const until = async (what, expr, ms = 15000) => { const end = Date.now() + ms; while (Date.now() < end) { if (await p.ev(expr).catch(() => false)) return; await sleep(100); } assert.fail(`waited for ${what}: ${expr}`); };
-  return { ...p, until };
-}
 const groups = `[...document.querySelectorAll('#hub-settings .sec > .lbl')].map((x) => x.textContent)`;
 
 test('org-access A3: in Chrome, a member\'s Settings has no People section; the owner\'s and an admin\'s do', CHROME, async (t) => {
@@ -723,9 +572,6 @@ test('org-access A3: in Chrome, a member\'s Settings has no People section; the 
 // C25, its first half: Your sign-in as the mock words it, on a real gateway
 const dMon = (iso) => { const d = new Date(iso); return `${d.getDate()} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getMonth()]}`; };
 const methodRows = `[...document.querySelectorAll('#hub-settings .set-row.method')].map((r) => r.textContent)`;
-const toast = `(document.querySelector('.oa-toast.on')?.textContent ?? '')`;
-// how many requests this page made to a path (Resource Timing records every fetch)
-const sent = (route) => `performance.getEntriesByType('resource').filter((e) => new URL(e.name).pathname.endsWith(${JSON.stringify(`/${route}`)})).length`;
 const removeOf = (label) => `[...document.querySelectorAll('#hub-settings .set-row.method')].find((r) => r.querySelector('.t').textContent.endsWith(${JSON.stringify(label)}))?.querySelector('button')?.click() ?? 'none'`;
 // a second passkey for the owner, as the claim stores one (top-level `passkeys`)
 function secondOwnerKey(gw, name = 'Phone') {
@@ -814,241 +660,6 @@ test('org-access A3: in Chrome, Your sign-in works as the mock does', CHROME, as
   await q.ev(`document.querySelector('#oa-fresh button').click()`);
   const want = `${B.gw.publicUrl}/auth/login?next=${encodeURIComponent(`${B.gw.publicUrl}/#settings`)}`;
   await q.until('the sign-in page', `location.href === ${JSON.stringify(want)}`);
-});
-
-// C25, its second half: the owner's People, each step against the gateway's state
-const personSel = (id) => `#hub-settings .person[data-id=${JSON.stringify(id)}]`;
-const menuOf = async (p, id) => {
-  await p.ev(`document.querySelector(${JSON.stringify(`${personSel(id)} .menu-btn`)}).click()`);
-  await p.until('its menu', `Boolean(document.querySelector('.oa-menu'))`);
-  return p.ev(`[...document.querySelectorAll('.oa-menu button')].map((b) => b.textContent)`);
-};
-const pick = (p, words) => p.ev(`[...document.querySelectorAll('.oa-menu button')].find((b) => b.textContent === ${JSON.stringify(words)}).click()`);
-const typeIn = (sel, v) => `(() => { const i = document.querySelector(${JSON.stringify(sel)}); i.value = ${JSON.stringify(v)}; i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`;
-const clickText = (sel, words) => `[...document.querySelectorAll(${JSON.stringify(sel)})].find((b) => b.textContent === ${JSON.stringify(words)}).click()`;
-const textOf = (sel) => `(document.querySelector(${JSON.stringify(sel)})?.textContent ?? null)`;
-const invitesOf = (gw, id) => (gw.state().invites ?? []).filter((x) => x.person === id);
-
-test('org-access A3: in Chrome, the owner\'s People work as the mock does', CHROME, async (t) => {
-  const B = await box('a3-people');
-  t.after(() => B.gw.close());
-  const p = await hubAs(t, B, B.owner);
-  if (!p) return t.skip('headless Chrome can\'t load box.localhost here');
-  await p.until('People', `document.querySelectorAll('#hub-settings .person').length === 4`);
-  assert.equal(await p.ev(textOf('#oa-people .oa-intro')), 'Everyone here sees everything on this box. Full people can also change anything but People. Admins move members between Full and View only, and rename or remove people; only you invite, make admins or hand the box over. For someone who must not see the rest, set up a box of their own.');
-  assert.equal(await p.ev(textOf(`${personSel(B.lee.id)} .pmeta`)), 'Full · invite link not used yet · expires in 24 hours', 'Lee, invited');
-  assert.equal(await p.ev(textOf(`${personSel(B.ana.id)} .pmeta`)), '1 sign-in method · never signed in', 'Ana, joined');
-  assert.equal(await p.ev(textOf(`${personSel(B.ownerRow.id)} .pmeta`)), '1 sign-in method · signed in now', 'the owner\'s own row: signed in, though the claim set no last_seen');
-  assert.deepEqual(await p.ev(`[...document.querySelectorAll('#hub-settings .person .badge')].map((b) => b.textContent)`), ['Owner', 'Admin', 'Full', 'invited']);
-  assert.equal(await p.ev(textOf(`${personSel(B.ownerRow.id)} .nm`)), 'Owner (you) Owner', 'the owner\'s own row');
-
-  // the menu: Escape gives the keyboard back to its ⋯, a click outside closes it, and while it is
-  // open the 10 s fetch waits; once it closes, the list catches up
-  await menuOf(p, B.lee.id);
-  await p.ev(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); true`);
-  await p.until('Escape closes it', `!document.querySelector('.oa-menu') && document.activeElement?.dataset.k === ${JSON.stringify(`settings:menu:${B.lee.id}`)}`);
-  await menuOf(p, B.lee.id);
-  await p.ev(`document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); true`);
-  await p.until('a click outside closes it', `!document.querySelector('.oa-menu')`);
-  await menuOf(p, B.lee.id);
-  const w = B.gw.state();
-  B.gw.write({ ...w, people: w.people.map((x) => (x.id === B.lee.id ? { ...x, name: 'Lee Park B', rev: x.rev + 1 } : x)) });
-  await sleep(11000);
-  assert.equal(await p.ev(`Boolean(document.querySelector('.oa-menu'))`), true, 'the menu stays open through the repaint');
-  assert.ok((await p.ev(textOf(`${personSel(B.lee.id)} .nm`))).startsWith('Lee Park '), 'and the list waits');
-  assert.ok(!(await p.ev(textOf(`${personSel(B.lee.id)} .nm`))).startsWith('Lee Park B'), 'the list waited while the menu was open');
-  await p.ev(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); true`);
-  await p.until('the list catches up at the next draw', `${textOf(`${personSel(B.lee.id)} .nm`)}?.startsWith('Lee Park B')`, 12000);
-  // an action this hub doesn't know (a newer gateway's) is left out, never a blank item
-  await p.ev(`OA.list.people.find((x) => x.id === ${JSON.stringify(B.ownerRow.id)}).actions.push('promote'); oaDrawPeople(); true`);
-  assert.deepEqual(await menuOf(p, B.ownerRow.id), ['Rename'], 'no blank item');
-  // Settings scrolling under it closes it (it is fixed on the body)
-  await p.ev(`(() => { const v = document.getElementById('settings-view'); v.scrollTop = 0; return true; })()`);
-  await p.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 500, deviceScaleFactor: 1, mobile: false });
-  await p.ev(`document.getElementById('settings-view').scrollTop = 120; true`);
-  await p.until('Settings scrolled', `document.getElementById('settings-view').scrollTop > 0`);
-  await p.until('scrolling closes the menu', `!document.querySelector('.oa-menu')`);
-  await p.ev(`document.getElementById('settings-view').scrollTop = 0; true`);
-  await p.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
-  await sleep(200);
-  await menuOf(p, B.ownerRow.id);
-  // focus going nowhere (a mouse press on an item in Safari or Firefox) leaves it open
-  await p.ev(`document.activeElement.blur(); true`);
-  await sleep(200);
-  assert.equal(await p.ev(`Boolean(document.querySelector('.oa-menu'))`), true, 'a blur to nothing keeps the menu');
-  // Tab out of it closes it
-  await p.ev(`document.querySelector('.oa-menu button').focus(); true`);
-  await p.key('Tab');
-  await p.until('Tab closes it', `!document.querySelector('.oa-menu')`);
-  assert.equal(await p.ev(`document.activeElement?.dataset.k ?? null`), `settings:menu:${B.sam.id}`, 'Tab went on from its ⋯ to the next one, not off the page');
-  // its ⋯ again closes it (a real click: pointerdown, focus, then click). p.click centres its target
-  // first; centred already, so that scroll moves nothing (Settings scrolling would close the menu).
-  await p.ev(`document.querySelector(${JSON.stringify(`${personSel(B.ownerRow.id)} .menu-btn`)}).scrollIntoView({ block: 'center' }); true`);
-  await sleep(200);
-  await menuOf(p, B.ownerRow.id);
-  const top = await p.ev(`document.getElementById('settings-view').scrollTop`);
-  await p.click(`${personSel(B.ownerRow.id)} .menu-btn`);
-  assert.equal(await p.ev(`document.getElementById('settings-view').scrollTop`), top, 'the click scrolled nothing');
-  await sleep(300);
-  assert.equal(await p.ev(`Boolean(document.querySelector('.oa-menu'))`), false, 'the ⋯ toggles it closed');
-  // a row offered only actions this hub doesn't know gets no ⋯
-  await p.ev(`OA.list.people.find((x) => x.id === ${JSON.stringify(B.lee.id)}).actions = ['promote']; oaDrawPeople(); true`);
-  assert.equal(await p.ev(`Boolean(document.querySelector(${JSON.stringify(`${personSel(B.lee.id)} .menu-btn`)}))`), false, 'no ⋯ for unknown actions only');
-  await p.ev(`oaLoad().then(() => true)`);
-  await p.until('Lee\'s ⋯ back', `Boolean(document.querySelector(${JSON.stringify(`${personSel(B.lee.id)} .menu-btn`)}))`);
-  // a not-allowed answer: its sentence, the box closed, the list asked again
-  await menuOf(p, B.ownerRow.id);
-  await pick(p, 'Rename');
-  await p.until('the rename box', `Boolean(document.querySelector('#oa-rename input'))`);
-  const lists = await p.ev(sent('auth/people/list'));
-  await p.ev(`(() => { const f = window.fetch; window.fetch = (u, o) => (String(u).includes('people/rename') ? (window.fetch = f, Promise.resolve(new Response(JSON.stringify({ code: 'not-allowed', error: 'Only the box\\'s owner can do this, for now.' }), { status: 403 }))) : f(u, o)); return true; })()`);
-  await p.ev(clickText('#oa-rename button', 'Save'));
-  await p.until('the not-allowed toast', `${toast} === "Only the box's owner can do this, for now."`);
-  await p.until('the box closed and the list asked again', `!document.querySelector('#oa-rename') && ${sent('auth/people/list')} > ${lists}`);
-
-  // Ana's menu; Rename
-  assert.deepEqual(await menuOf(p, B.ana.id), ['Rename', 'Make view only', 'Make admin', 'Make owner', 'Send a new link', 'Remove'], 'with kit-253\'s Make admin and Make owner, and kit-250\'s Make view only');
-  await pick(p, 'Rename');
-  await p.until('the rename box', `Boolean(document.querySelector('#oa-rename input'))`);
-  assert.equal(await p.ev(textOf('#oa-rename p')), 'Their name, as everyone here sees it:');
-  for (const [v, words] of [['', 'A name is needed.'], ['Sam Rivera', 'Someone here already has that name.']]) {
-    await p.ev(typeIn('#oa-rename input', v));
-    await p.ev(clickText('#oa-rename button', 'Save'));
-    await p.until(`"${words}"`, `${JSON.stringify(words)} === ${textOf('#oa-rename .oa-err')}`);
-    assert.deepEqual([rowOf(B.gw, B.ana.id).name, rowOf(B.gw, B.ana.id).rev], ['Ana Costa', 1], `nothing changed for ${JSON.stringify(v)}`);
-  }
-  await p.ev(typeIn('#oa-rename input', '<i>Ana</i>'));
-  await p.ev(clickText('#oa-rename button', 'Save'));
-  await p.until('the rename toast', `${toast} === 'Renamed to <i>Ana</i>'`);
-  await p.until('the row renamed, as text', `${textOf(`${personSel(B.ana.id)} .nm`)}?.startsWith('<i>Ana</i>')`);
-  assert.equal(await p.ev(`document.querySelectorAll('#hub-settings .person i').length`), 0, 'a name is only ever text');
-  await menuOf(p, B.ana.id);
-  await pick(p, 'Rename');
-  await p.until('the rename box', `Boolean(document.querySelector('#oa-rename input'))`);
-  await p.ev(typeIn('#oa-rename input', 'Ana C'));
-  await p.ev(clickText('#oa-rename button', 'Save'));
-  await p.until('the rename toast', `${toast} === 'Renamed to Ana C'`);
-  assert.deepEqual([rowOf(B.gw, B.ana.id).name, rowOf(B.gw, B.ana.id).rev], ['Ana C', 3], 'renamed, rev moved on');
-  await p.until('the row renamed', `${textOf(`${personSel(B.ana.id)} .nm`)}?.startsWith('Ana C')`);
-
-  // Send a new link: the confirm, the link card, kept across a repaint
-  const old = seedInvite(B.gw, B.ana.id, { expires: Date.now() - 1000 });
-  await menuOf(p, B.ana.id);
-  await pick(p, 'Send a new link');
-  assert.equal(await p.ev(textOf('#oa-confirm p')), 'Make a new link for Ana? Opening it adds a sign-in method (a passkey) to their account; their others keep working. Use it when they lost theirs. They are told one was added.');
-  await p.ev(clickText('#oa-confirm button', 'Make the link'));
-  await p.until('the link card', `Boolean(document.querySelector('#oa-link code'))`);
-  assert.equal(await p.ev(textOf('#oa-link h3')), 'Send this link to Ana yourself');
-  assert.equal(await p.ev(textOf('#oa-link p')), 'It works once, for 24 hours. Opening it adds a passkey to Ana\'s account.');
-  assert.equal(await p.ev(textOf('#oa-link .oa-warn')), 'Send it privately, in a message to them, not in a thread on this box: whoever opens it first can use it. It is shown only now.');
-  assert.equal(await p.ev(`document.querySelector('#oa-people .oa-plist').hidden`), true, 'the rows hide under the card');
-  const url = await p.ev(textOf('#oa-link code'));
-  assert.ok(url.startsWith(`${B.gw.publicUrl}/auth/claim#`), url);
-  const ana = invitesOf(B.gw, B.ana.id);
-  assert.equal(ana.length, 1, 'one invite for Ana');
-  assert.notEqual(ana[0].hash, u(sha(old)), 'the old one gone, a new one made');
-  await p.ev(`(() => { const f = window.fetch; window.fetch = (u, o) => (String(u).includes('people/list') ? (window.fetch = f, Promise.resolve(new Response('', { status: 502 }))) : f(u, o)); return oaLoad().then(() => { paintSettings(); return true; }); })()`);
-  assert.equal(await p.ev(textOf('#oa-link code')), url, 'a failed fetch of the list keeps the card, through a repaint');
-  assert.equal(await p.ev(`Boolean(document.querySelector('#oa-people')?.isConnected)`), true, 'and People');
-  await p.ev(clickText('#oa-link button', 'Copy'));
-  await p.until('Copied', `${JSON.stringify('Copied')} === [...document.querySelectorAll('#oa-link button')].map((b) => b.textContent).find((x) => x.startsWith('Cop'))`);
-  await sleep(11000);
-  assert.equal(await p.ev(textOf('#oa-link code')), url, 'the card and its link outlive the repaint');
-  await p.ev(clickText('#oa-link button', 'Done'));
-  await p.until('the rows again', `!document.querySelector('#oa-link') && !document.querySelector('#oa-people .oa-plist').hidden`);
-  assert.deepEqual(await p.ev(`[OA.link, document.body.innerHTML.includes(${JSON.stringify(url)})]`), [null, false], 'Done drops the link');
-  await p.until('Ana\'s new link shows', `${textOf(`${personSel(B.ana.id)} .pmeta`)}?.endsWith(' · a new link not used yet')`);
-
-  // task-5 F3: Revoke a new link: her methods stay, the link goes
-  assert.deepEqual(await menuOf(p, B.ana.id), ['Revoke the link', 'Rename', 'Make view only', 'Remove']);
-  await pick(p, 'Revoke the link');
-  assert.equal(await p.ev(textOf('#oa-confirm p')), 'Revoke Ana\'s new link? It stops working now; their sign-in methods keep working.');
-  await p.ev(clickText('#oa-confirm button', 'Revoke'));
-  await p.until('the new-link revoke toast', `${toast} === "Ana's new link no longer works"`);
-  assert.deepEqual([rowOf(B.gw, B.ana.id)?.methods.length, invitesOf(B.gw, B.ana.id)], [1, []], 'her row and method stay; her link goes');
-  await p.until('Ana\'s line without the link', `${textOf(`${personSel(B.ana.id)} .pmeta`)} === '1 sign-in method · never signed in'`);
-
-  // Revoke Lee's invite
-  assert.deepEqual(await menuOf(p, B.lee.id), ['Revoke the link']);
-  await pick(p, 'Revoke the link');
-  assert.equal(await p.ev(textOf('#oa-confirm p')), 'Revoke Lee\'s invite link? It stops working now.');
-  await p.ev(clickText('#oa-confirm button', 'Revoke'));
-  await p.until('the revoke toast', `${toast} === "Lee's invite link no longer works"`);
-  assert.deepEqual([rowOf(B.gw, B.lee.id), invitesOf(B.gw, B.lee.id)], [null, []], 'Lee\'s row and invite gone');
-  await p.until('three rows', `document.querySelectorAll('#hub-settings .person').length === 3`);
-
-  // Remove Ana
-  assert.deepEqual(await menuOf(p, B.ana.id), ['Rename', 'Make view only', 'Make admin', 'Make owner', 'Send a new link', 'Remove'], 'with kit-253\'s Make admin and Make owner, and kit-250\'s Make view only');
-  await pick(p, 'Remove');
-  assert.equal(await p.ev(textOf('#oa-confirm p')), 'Remove Ana? They are signed out everywhere now, and their sign-in methods stop working. What they did with the terminal stays, such as a program left running or a login copied; if that matters, change the box\'s logins.');
-  await p.ev(`(() => { const b = [...document.querySelectorAll('#oa-confirm button')].find((x) => x.textContent === 'Remove'); b.click(); b.click(); return true; })()`);
-  await p.until('the remove toast', `${toast} === 'Ana was removed and signed out'`);
-  await sleep(800);
-  assert.equal(await p.ev(toast), 'Ana was removed and signed out', 'a double click sends one request (no stale toast after)');
-  assert.equal(await p.ev(sent('auth/people/remove')), 1, 'one remove sent');
-  const s = B.gw.state();
-  assert.deepEqual([rowOf(B.gw, B.ana.id), (s.peopleSessions ?? []).filter((x) => x.person === B.ana.id), invitesOf(B.gw, B.ana.id)], [null, [], []], 'Ana\'s row, sessions and invites gone');
-  await p.until('two rows', `document.querySelectorAll('#hub-settings .person').length === 2`);
-
-  // Invite someone: the Full card and the View only card (kit-250)
-  await p.ev(clickText('#oa-people button', 'Invite someone'));
-  await p.until('the invite card', `Boolean(document.querySelector('#oa-invite input'))`);
-  assert.equal(await p.ev(textOf('#oa-invite h3')), 'Invite someone');
-  assert.equal(await p.ev(textOf('#oa-invite p')), 'They get a link that works once, for 24 hours. You send it to them yourself.');
-  assert.equal(await p.ev(`document.querySelector('#oa-invite input').placeholder`), 'Their name');
-  assert.deepEqual(await p.ev(`[...document.querySelectorAll('#oa-invite .lvl-opt b')].map((b) => b.textContent)`), ['Full', 'View only'], 'Full and View only');
-  assert.equal(await p.ev(`[...document.querySelectorAll('#oa-people button')].some((b) => b.textContent === 'Invite someone')`), false, 'no second card while one is open');
-  const count = B.gw.state().people.length;
-  await p.ev(clickText('#oa-invite button', 'Make the invite link'));
-  await p.until('the blank-name words', `${textOf('#oa-invite .oa-err')} === 'Give them a name, so you can tell people apart here.'`);
-  assert.equal(B.gw.state().people.length, count, 'nothing made');
-  await p.ev(typeIn('#oa-invite input', 'sam rivera'));
-  await p.ev(clickText('#oa-invite button', 'Make the invite link'));
-  await p.until('the taken-name words', `${textOf('#oa-invite .oa-err')} === 'Someone here already has that name.'`);
-  assert.equal(B.gw.state().people.length, count, 'nothing made');
-  await p.ev(typeIn('#oa-invite input', 'Kim Lee'));
-  await p.ev(clickText('#oa-invite button', 'Make the invite link'));
-  await p.until('Kim\'s link card', `${textOf('#oa-link h3')} === 'Send this link to Kim yourself'`);
-  assert.equal(await p.ev(textOf('#oa-link p')), 'It works once, for 24 hours. Whoever opens it first makes a passkey and joins as full.');
-  const kim = B.gw.state().people.find((x) => x.name === 'Kim Lee');
-  assert.ok(kim, 'Kim\'s row');
-  assert.equal(invitesOf(B.gw, kim.id).length, 1, 'and her invite');
-  await p.ev(clickText('#oa-link button', 'Done'));
-  await p.until('three rows again', `document.querySelectorAll('#hub-settings .person').length === 3`);
-
-  // a rename box with typed text outlives the repaint; then Sam goes in another tab
-  await menuOf(p, B.sam.id);
-  await pick(p, 'Rename');
-  await p.until('Sam\'s rename box', `Boolean(document.querySelector('#oa-rename input'))`);
-  await p.ev(typeIn('#oa-rename input', 'Sam typed'));
-  await sleep(11000);
-  assert.equal(await p.ev(`document.querySelector('#oa-rename input')?.value ?? null`), 'Sam typed', 'still open, with what was typed');
-  await p.ev('oaDrawPeople(); paintSettings(); true');
-  assert.equal(await p.ev(`document.querySelector('#oa-rename input')?.value ?? null`), 'Sam typed', 'and across a redraw of the section itself');
-  const t2 = B.gw.state();
-  B.gw.write({ ...t2, people: t2.people.filter((x) => x.id !== B.sam.id) });
-  await p.ev(clickText('#oa-rename button', 'Save'));
-  await p.until('the stale toast', `${toast} === ${JSON.stringify(STALE)}`);
-  await p.until('Sam\'s row gone', `!document.querySelector(${JSON.stringify(personSel(B.sam.id))})`);
-
-  // signed in ten minutes ago: Confirm it's you, nothing sent
-  const q = await hubAs(t, B, mint(B.gw, ownerOf(B.gw), { at: STALE_AT() }));
-  const o = ownerOf(B.gw);
-  await q.until('the stale owner\'s People', `document.querySelectorAll('#hub-settings .person').length === 2`);
-  assert.deepEqual(await menuOf(q, o.id), ['Rename']);
-  await pick(q, 'Rename');
-  await q.until('the rename box', `Boolean(document.querySelector('#oa-rename input'))`);
-  assert.equal(await q.ev(textOf('#oa-rename p')), 'Your name, as others here see it:');
-  await q.ev(typeIn('#oa-rename input', 'Robin'));
-  // on a phone, from lower down the page: the note comes into view, with its toast
-  await q.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 500, deviceScaleFactor: 1, mobile: true });
-  await q.ev(`(() => { const v = document.getElementById('settings-view'); v.scrollTop = v.scrollHeight; return true; })()`);
-  await q.until('Settings scrolled down', `document.getElementById('settings-view').scrollTop > 200`);
-  await q.ev(clickText('#oa-rename button', 'Save'));
-  await q.until('Confirm it\'s you', `Boolean(document.querySelector('#oa-fresh'))`);
-  await q.until('the note in view', `(() => { const b = document.querySelector('#oa-fresh').getBoundingClientRect(); return b.top >= 0 && b.bottom <= innerHeight; })()`);
-  await q.until('its toast', `${toast} === "Confirm it's you first"`);
-  assert.deepEqual(ownerOf(B.gw), o, 'the owner\'s row unchanged');
 });
 
 test('org-access A3: in Chrome, an admin\'s People: the admin\'s words, each row\'s line, and no Invite', CHROME, async (t) => {
