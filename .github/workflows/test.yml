@@ -94,7 +94,8 @@ jobs:
       #   rest    2: 191.6 min (slowest job 9.2 min, cpu busy 64-91%)   chosen
       #           3: 177.85 min (9.7, cpu 86-100%): out, base timeouts in world-approval,
       #              session-start-from-origin and split-gateway
-      #           4: 181.35 min (9.7, cpu 85-100%): out, base timeouts in 10 files
+      #           4: 181.35 min (9.7, cpu 85-100%): out, base timeouts in 11 files, test failures in
+      #              package-source-switch and box-health-pool
       #   chrome  2: 59.45 min (8.9 min, cpu 60-88%)
       #           3: 55.35 min (9.4 min, cpu 82-99%)   chosen
       #           4: 50 min (8 min, cpu 80-99%): least, but out: in its two runs at the chosen settings
