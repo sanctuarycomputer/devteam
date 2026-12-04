@@ -9303,26 +9303,62 @@ function selfDraftErrors(text, has) {
   return errors.length ? errors : selfWorldErrors(text);
 }
 // A draft self.md situates the project in its world before its code (supervisor.md, Drafting the
-// Self): its first ## section is its world (a heading holding the word "world"), and in it a line
-// "Enterprise: <what it exists for>" and a line "Scale: micro|mid|macro …". Only a draft is held to
-// it (self check, chore pr, check-pr): a Self on main written before the rule still validates, and is
-// re-proposed at its next pass. Lines are read outside code and comments, list and emphasis marks
-// dropped, case ignored.
+// Self): its world is its first section, nothing but the title before it, under a ## heading holding
+// the word "world" (# marks or a setext --- underline), and in it a line "Enterprise: …" and a line
+// "Scale: micro|mid|macro …", each label in a paragraph, a list item, a quote or a table row's first
+// cell, its value on the same line or the next. A value holding a <placeholder>, or a scale line
+// naming more than one scale, names nothing. Only a draft is held to it (self check, chore pr,
+// check-pr): a Self on main written before the rule still validates, and is re-proposed at its next
+// pass. Lines are read outside code and comments, list, quote and emphasis marks dropped, case ignored.
 const SELF_SCALES = ['micro', 'mid', 'macro'];
+const SELF_WORLD_FIX = 'situate the project in its world before its code (supervisor.md, Drafting the Self)';
+const SELF_NOT_WORLD = `its first ## section is not its world: open with a ## section naming the world, ${SELF_WORLD_FIX}; a Self written before this rule gains its world in its next draft, even a small fix`;
 function selfWorldErrors(text) {
-  const fix = 'situate the project in its world before its code (supervisor.md, Drafting the Self)';
-  const h2 = selfPlain.headings(text).filter((h) => h.level <= 2);
-  const first = h2.find((h) => h.level === 2);
-  if (!first || !/\bworld\b/i.test(first.text)) return [`its first ## section is not its world: open with a ## section naming the world, ${fix}`];
-  const end = h2.find((h) => h.line > first.line)?.line ?? Infinity;
-  const body = selfPlain.plain(text).split('\n').slice(first.line, end - 1)
-    .map((l) => l.replace(/^[ \t>]*(?:[-*+]|\d{1,9}[.)])?[ \t]*/, '').replace(/[*_]/g, '').trim());
+  const pl = selfPlain.plain(text).split('\n');
+  const atx = new Map(selfPlain.headings(text).map((h) => [h.line - 1, h]));
+  // the headings, line by line: # ones as the names hold reads them, and a setext one, a lone
+  // paragraph line (no list item, quote or table row) under a line of = or - alone
+  const heads = [];
+  for (let i = 0; i < pl.length; i += 1) {
+    const h = atx.get(i);
+    if (h) { heads.push({ i, end: i, level: h.level, text: h.text }); continue; }
+    const l = pl[i];
+    const u = pl[i + 1];
+    if (u !== undefined && l.trim() && (i === 0 || !pl[i - 1].trim() || atx.has(i - 1))
+      && !/^ {0,3}(?:#|[-*+](?:[ \t]|$)|\d{1,9}[.)](?:[ \t]|$)|>|\|)/.test(l) && /^ {0,3}(?:=+|-+)[ \t]*$/.test(u)) {
+      heads.push({ i, end: i + 1, level: u.trim()[0] === '=' ? 1 : 2, text: l.trim() });
+      i += 1;
+    }
+  }
+  const title = heads.find((h) => h.level === 1);
+  const first = heads.find((h) => h.level === 2);
+  if (!first || !/\bworld\b/i.test(first.text)) return [SELF_NOT_WORLD];
+  const said = pl.findIndex((l, i) => i < first.i && l.trim() && !(title && i >= title.i && i <= title.end));
+  if (said >= 0) return [`its world is not its first section: line ${said + 1} says something before it; move it under the world or after it, ${SELF_WORLD_FIX}`];
+  const next = heads.find((h) => h.i > first.i && h.level <= 2);
+  const body = pl.slice(first.end + 1, next ? next.i : pl.length).map((l) => {
+    let x = l;
+    if (/\|/.test(x)) { // a table row: its first cell the label, the rest its value
+      const cells = x.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
+      if (cells.length > 1) x = `${cells[0].replace(/:?$/, ':')} ${cells.slice(1).join(' ')}`;
+    }
+    return x.replace(/^[ \t>]*(?:[-*+]|\d{1,9}[.)])?[ \t]*/, '').replace(/[*_]/g, '').trim();
+  });
+  // a label's value: the rest of its line, or the next line when the label ends it
+  const value = (label) => {
+    const k = body.findIndex((l) => new RegExp(`^${label}[ \\t]*:`, 'i').test(l));
+    if (k < 0) return null;
+    const rest = body[k].replace(/^[^:]*:/, '').trim();
+    return rest || (body[k + 1] ?? '').trim();
+  };
+  const placeholder = (v) => /<[^<>]*>/.test(v);
   const errors = [];
-  const enterprise = body.find((l) => /^enterprise[ \t]*:/i.test(l));
-  if (!enterprise || !/^enterprise[ \t]*:[ \t]*\S/i.test(enterprise)) errors.push(`its world names no enterprise: add a line "Enterprise: <the company, product line, community, ecosystem or movement it exists for, and the code's place in it>", ${fix}`);
-  const scale = body.find((l) => /^scale[ \t]*:/i.test(l));
-  const word = scale && /^scale[ \t]*:[ \t]*([a-z]+)/i.exec(scale)?.[1]?.toLowerCase();
-  if (!SELF_SCALES.includes(word)) errors.push(`its world names no scale: add a line "Scale: micro, mid or macro, then where it sits" (micro: a library or tool inside an ecosystem; mid: a product, company or community; macro: a movement, a field or a think tank), ${fix}`);
+  const enterprise = value('enterprise');
+  if (!enterprise || placeholder(enterprise)) errors.push(`its world names no enterprise: add a line "Enterprise: " naming the company, product line, community, ecosystem or movement it exists for, and the code's place in it, in your words, ${SELF_WORLD_FIX}`);
+  const scale = value('scale');
+  const words = scale && !placeholder(scale) ? scale.toLowerCase().match(/[a-z]+/g) ?? [] : [];
+  const named = new Set(words.filter((w) => SELF_SCALES.includes(w)));
+  if (!SELF_SCALES.includes(words[0]) || named.size !== 1) errors.push(`its world names no scale: add a line "Scale: micro, mid or macro, then where it sits", naming one (micro: a library or tool inside an ecosystem; mid: a product, company or community; macro: a movement, a field or a think tank), ${SELF_WORLD_FIX}`);
   return errors;
 }
 // A part's code path as the disk and git checks both read it: split on /, empty and . segments
@@ -43272,7 +43308,7 @@ Goals are judged against it (planning.md §1). Keep it to one page.
 - **W2** <e.g. It earns money> : <how, and the number>
 
 ## Values
-<the owner's: what the project won't trade for its north stars, in any goal; at most seven; each a rule and a yes/no check a reviewer can answer from a design or a spec>
+<what the project won't trade for its north stars, in any goal: the supervisor drafts them from the owner's words, the owner confirms or rewrites each; at most seven; each a rule and a yes/no check a reviewer can answer from a design or a spec>
 - **V1** <rule>. Check: <question>
 
 ## Refusals

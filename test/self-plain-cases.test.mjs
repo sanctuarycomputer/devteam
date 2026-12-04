@@ -23,7 +23,7 @@ const SURFACE = [...CASES.map((c) => ({ name: c.file, text: world2(c.file) })), 
 // cases.json's root is docs/project; the fixture's project is docs/devteam/project, so its docs/x is docs/devteam/x
 const PARTS = Object.fromEntries(W2.paths.map((p) => [`docs/devteam/${p.slice('docs/'.length)}`, 'x\n']));
 const SELF_MD = world2('self.md');
-const NOT_WORLD = 'its first ## section is not its world: open with a ## section naming the world, situate the project in its world before its code (supervisor.md, Drafting the Self)';
+const NOT_WORLD = 'its first ## section is not its world: open with a ## section naming the world, situate the project in its world before its code (supervisor.md, Drafting the Self); a Self written before this rule gains its world in its next draft, even a small fix';
 const STRATEGY = world2('strategy.md');
 
 function proj(name, { strategy = STRATEGY, self = SELF_MD, files = PARTS, visibility = 'private' } = {}) {
