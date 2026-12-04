@@ -222,8 +222,9 @@ test('C3: canvas land makes the last commit, pushes and opens the PR through cho
     assert.notEqual(asWorker.status, 0, 'C3e --owner is refused in an agent session');
     assert.ok(!fs.existsSync(P.wt), 'C3e and makes no worktree');
     const logDir = path.join(P.old, 'docs/devteam/run/log');
-    const opened = () => fs.readdirSync(logDir).flatMap((f) => fs.readFileSync(path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.type === 'act' && /^canvas demo: open for editing/.test(l.what ?? '')).length;
+    const opened = () => fs.readdirSync(logDir).flatMap((f) => fs.readFileSync(path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.type === 'act' && l.class === 'chore-start' && (l.refs ?? []).includes(BR)).length;
     const acts = opened();
+    assert.ok(acts > 0, 'C3e the supervisor\'s new and reopen are logged as chore-start acts, so the count below can tell (task-1 F2)');
     const e3 = P.run(['canvas', 'edit', 'demo', '--owner'], P.old, { PATH: P.ENV.PATH });
     assert.equal(e3.status, 0, `C3e the owner's edit once merged\n${e3.text}`);
     assert.equal(opened(), acts, 'C3e the owner\'s edit logs no supervisor act');
@@ -298,7 +299,8 @@ test('C6: canvas new starts again over a branch left at main, refuses an unmerge
     assert.match(onMain.text, /an artifact, not a canvas/, `C6c it says so\n${onMain.text}`);
     assert.ok(!fs.existsSync(path.join(P.old, '.worktrees', 'chore-canvas-mock')), 'C6c and makes nothing');
     // land when chore pr refuses (origin's branch carries a commit this head lacks): no mark left
-    P.run(['canvas', 'edit', 'demo', '--reopen']);
+    const reopened = P.run(['canvas', 'edit', 'demo', '--reopen']);
+    assert.equal(reopened.status, 0, `C6d --reopen first (task-1 F3)\n${reopened.text}`);
     P.g(['checkout', '-q', '-b', 'elsewhere', 'origin/main'], P.old);
     write(path.join(P.old, 'elsewhere.txt'), 'pushed from elsewhere\n');
     P.g(['add', 'elsewhere.txt'], P.old);
