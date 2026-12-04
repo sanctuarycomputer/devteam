@@ -4746,8 +4746,11 @@ function touchesOverlap(a, b, repoName) {
 }
 
 // Live state of a ticket's worker: its last phase line, and its last line of any kind.
+// each writer's lines, grouped once per read of the log: workerState is asked for every ticket, and
+// filtering the whole log each time was minutes of a big fleet's tick (its profile)
+const linesOfWriter = (by) => memo('lines-of-writer', () => { const m = new Map(); for (const l of readLog().lines) (m.get(l.by) ?? m.set(l.by, []).get(l.by)).push(l); return m; }).get(by) ?? [];
 function workerState(id) {
-  const mine = readLog().lines.filter((l) => l.by === id);
+  const mine = linesOfWriter(id);
   if (!mine.length) return null;
   const phases = mine.filter((l) => l.type === 'phase').sort((a, b) => a.at.localeCompare(b.at));
   const last = phases[phases.length - 1];
