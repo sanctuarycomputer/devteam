@@ -157,7 +157,7 @@ export async function hub(t, opts = {}, H, w) {
     await until(() => /dashboard on http/.test(d.out()) || d.p.exitCode !== null || d.p.signalCode !== null, 'a dashboard in the hub block');
     if (/dashboard on http/.test(d.out())) { hd = d; hport = PORTS + k; } else await d.stop();
   }
-  assert.ok(hd, 'setup: a dashboard on a port the hub scans');
+  assert.ok(hd, 'setup: a dashboard on a port the hub scans'); await until(async () => (await fetch(`http://127.0.0.1:${hport}/api/data`).then((r) => r.json()).catch(() => null))?.library?.artifacts?.some((a) => a.slug === 'two-pages' && a.at === 'main'), "the second dashboard's data listing two-pages");
   t.after(() => hd.stop());
   const IN_HUB = `http://127.0.0.1:${hport}`, HUB = `http://127.0.0.1:${PORTS}`;
   const name = await until(async () => {
