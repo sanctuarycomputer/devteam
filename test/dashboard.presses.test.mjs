@@ -329,4 +329,23 @@ test('an answer posts the pick and the words on the first press, with no which-c
     const q = await until(() => { const x = logged(Q5); return x.answer === 'Yes' && x; }, 'overruled on the server');
     assert.deepEqual([q.status, q.choice, q.matched], ['answered', null, false]);
   });
+
+  // kit-268 (option D): an answer posted here leaves its view with no peek (ANSWERED_HERE); a refusal puts the card back
+  // and takes the question out of that set, so once it is answered elsewhere its view's i becomes its p=q/<id> peek
+  await t.test('refused, then answered elsewhere: the view becomes its peek', async () => {
+    const D12 = dt(['ask', '--question', 'Ring the bell?', '--choices', '[{"label":"Yes"},{"label":"No"}]'], SUP);
+    await polls(2);
+    await showCard(p, soon, `q:${D12}`, `q-${D12}`, 'inbox');
+    await soon(`location.hash.includes('i=${D12}')`, "D12's view in the head");
+    // the next answer post refused, as a server would: the card back, the refusal on it
+    await p.ev(`(() => { const f0 = window.fetch; window.fetch = (u, o) => { if (String(u).startsWith('/api/answer') && String(o?.method).toUpperCase() === 'POST') { window.fetch = f0; return Promise.resolve(new Response(JSON.stringify({ error: 'refused by the test' }), { status: 409, headers: { 'content-type': 'application/json' } })); } return f0(u, o); }; })()`);
+    await still(() => p.click(`${card(D12)} input[data-pick][value="Yes"]`));
+    await still(() => p.click(`${card(D12)} [data-answer]`));
+    await soon(`/refused by the test/.test(document.querySelector('${card(D12)}')?.textContent ?? '') && !ANSWERED.has('${D12}')`, 'the refusal, on the card put back');
+    assert.equal(await p.ev(`location.hash.includes('i=${D12}')`), true, 'its view kept');
+    // answered elsewhere: another client's post
+    await api({ id: D12, answer: '', choice: 'No' });
+    await soon(`location.hash.includes('p=q%2F${D12}') && !location.hash.includes('i=') && peekIsOpen() && DRAWER.id === '${D12}'`, "its view become its peek")
+      .catch(async (e) => assert.fail(`${e.message}; the page: ${await p.ev(`JSON.stringify([location.hash, peekIsOpen(), DRAWER.id])`)}`));
+  });
 });

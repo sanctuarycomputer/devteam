@@ -12308,7 +12308,8 @@ function thFreshness() {
   TH_FRESH = { hash: location.hash, fresh: !(TH_MADE !== null && location.hash === TH_MADE) };
   TH_MADE = null;
 }
-// A peek closed by going back: the entry below shows the panel as it was under the peek (its th and t), stamped.
+// A peek closed by going back: the entry below shows the panel as it was under the peek (its th, t and i: a question's
+// view opened while the peek was open), stamped.
 function thCarry(page) {
   const head = thHead();
   const p = parseHead(head, SHELL_ROUTES), c = parseHead(page, SHELL_ROUTES);
@@ -12316,8 +12317,10 @@ function thCarry(page) {
   const s = { ...p.state };
   delete s.th;
   delete s.t;
+  delete s.i;
   if (c.state.th !== undefined) s.th = c.state.th;
   if (c.state.t !== undefined) s.t = c.state.t;
+  if (c.state.i !== undefined) s.i = c.state.i;
   const next = headFor({ page: p.page, state: s });
   if (next !== head) thReplace(next);
 }
