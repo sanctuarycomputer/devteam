@@ -157,18 +157,18 @@ test('C3: canvas land makes the last commit, pushes and opens the PR itself; edi
     assert.equal(JSON.parse(P.g(['show', `HEAD:${ART}/demo/canvas.json`], P.wt)).pages[0].name, 'Landing', 'C3a the last commit holds the edit');
     assert.equal(P.g(['show', `HEAD:${ART}/demo/index.html`], P.wt), staticPage(d).html.replace(/\n$/, ''), 'C3a and its page, written again');
     assert.equal(P.remoteTip(), P.head(), 'C3a pushed');
-    assert.match(P.ghCalls(), new RegExp(`^pr create --head ${BR} --base main --title chore-canvas-demo: the demo canvas`, 'm'), `C3b the PR is opened through chore pr\n${P.ghCalls()}`);
+    assert.match(P.ghCalls(), new RegExp(`^pr create --head ${BR} --base main --title chore-canvas-demo: the demo canvas`, 'm'), `C3b land opens the PR\n${P.ghCalls()}`);
     assert.ok(fs.existsSync(P.landedMark), 'C3b marked landed');
     assert.equal(JSON.parse(fs.readFileSync(P.landedMark, 'utf8')).head, P.head(), 'C3b marked landed at the head');
     const show = JSON.parse(P.run(['canvas', 'show', 'demo', '--json']).out);
     assert.equal(show.state, 'landed', 'C3b show says landed');
-    // the text form: the landing's commit, and never "at null" while chore pr hasn't made it (final-1 F3)
+    // the text form: the landing's commit, and never "at null" while land hasn't pushed it (final-1 F3)
     const shown = P.run(['canvas', 'show', 'demo']);
     assert.match(shown.out, new RegExp(`^landed \\S+ at ${P.head()}: read-only until merged`, 'm'), `C3b show's text names the landing's commit\n${shown.text}`);
     const mark = fs.readFileSync(P.landedMark, 'utf8');
     fs.writeFileSync(P.landedMark, `${JSON.stringify({ at: JSON.parse(mark).at, head: null })}\n`);
     const pending = P.run(['canvas', 'show', 'demo']);
-    assert.match(pending.out, /^landed \S+ \(its commit not made yet/m, `C3b with no commit yet it says so\n${pending.text}`);
+    assert.match(pending.out, /^landed \S+ \(its commit not pushed yet: land is running, or stopped\)/m, `C3b with no commit yet it says so\n${pending.text}`);
     assert.doesNotMatch(pending.out, /null/, `C3b and never prints null\n${pending.text}`);
     fs.writeFileSync(P.landedMark, mark);
     // edit refuses until merged: with the worktree, then without it
@@ -350,7 +350,7 @@ test('C4: canvas land refuses a page over 8 MB and a change outside the canvas f
     assert.match(arrowed.text, /changes outside .*evil -> \.claude/, `C4h it names it\n${arrowed.text}`);
     assert.equal(P.remoteTip(), tip, 'C4h nothing pushed');
     fs.rmSync(path.join(P.wt, 'docs/devteam/project/evil -> .claude'), { recursive: true });
-    // the head judged is the branch chore pr pushes (final-3b F1): an outside change committed on the
+    // the head judged is the branch land pushes (final-3b F1): an outside change committed on the
     // branch, the worktree detached one commit back with an edit, is refused
     write(path.join(P.wt, 'docs/devteam/project/outside.md'), 'on the branch, not the canvas\n');
     P.g(['add', 'docs/devteam/project/outside.md'], P.wt);
@@ -473,7 +473,7 @@ test('C4: canvas land refuses a page over 8 MB and a change outside the canvas f
     assert.ok(!fs.existsSync(Q.landedMark), 'C4p the mark is taken away again');
     assert.equal(Q.remoteTip(), moved, 'C4p origin is as it was');
     fs.rmSync(hook);
-    // a chore-drop decision that holds on the commit to push: refused, as chore pr did (task-8 F4)
+    // a chore-drop decision that holds on the commit to push: refused (task-8 F4)
     Q.g(['checkout', '-q', '--', `${ART}/demo/canvas.json`], Q.wt);
     const dropRun = Q.run(['chore', 'drop', 'canvas-demo', '--reason', 'the test drops it']);
     assert.equal(dropRun.status, 0, `C4s chore drop\n${dropRun.text}`);
@@ -494,9 +494,84 @@ test('C4: canvas land refuses a page over 8 MB and a change outside the canvas f
     assert.match(mainFolder.text, /main changed .*demo\/ since chore-canvas-demo left it \(.*from-main\.txt\)/, `C4r it says so\n${mainFolder.text}`);
     assert.equal(Q.remoteTip(), moved, 'C4r nothing pushed');
   } finally { Q.done(); }
+  // a root commit's files are read whatever log.showRoot says (final-5b F1): an orphan commit with an
+  // outside file merged into the branch, then dropped by a merge, so --cc shows neither merge
+  const S = project('canvas-land-root');
+  try {
+    S.make();
+    const stip = S.remoteTip();
+    S.g(['config', 'log.showRoot', 'false'], S.old);
+    const orphan = path.join(S.base, 'orphan');
+    fs.mkdirSync(orphan);
+    S.g(['init', '-q'], orphan);
+    write(path.join(orphan, 'secret-token.txt'), 'a token\n');
+    S.g(['add', '-A'], orphan);
+    S.g(['-c', 'user.name=o', '-c', 'user.email=o@example.invalid', 'commit', '-qm', 'an orphan root'], orphan);
+    const before = S.head();
+    S.g(['fetch', '-q', orphan, 'HEAD'], S.wt);
+    S.g(['merge', '-q', '--no-edit', '--allow-unrelated-histories', 'FETCH_HEAD'], S.wt);
+    S.g(['branch', 'side', before], S.wt);
+    S.g(['checkout', '-q', 'side'], S.wt);
+    S.g(['commit', '-q', '--allow-empty', '-m', 'side'], S.wt);
+    S.g(['checkout', '-q', BR], S.wt);
+    S.g(['merge', '-q', '--no-ff', '--no-commit', 'side'], S.wt);
+    S.g(['rm', '-q', 'secret-token.txt'], S.wt);
+    S.g(['commit', '-q', '--no-edit'], S.wt);
+    assert.equal(S.g(['diff', '--name-only', before, 'HEAD'], S.wt), '', 'C4t the net diff is clean');
+    const sd = S.doc();
+    sd.rev += 1;
+    fs.writeFileSync(path.join(S.dir, 'canvas.json'), `${JSON.stringify(sd, null, 2)}\n`);
+    const rooted = S.run(['canvas', 'land', 'demo']);
+    assert.notEqual(rooted.status, 0, 'C4t land refuses an outside file from a root commit, with log.showRoot false');
+    assert.match(rooted.text, /changes outside .*secret-token\.txt/, `C4t it names it\n${rooted.text}`);
+    assert.equal(S.remoteTip(), stip, 'C4t nothing pushed');
+    S.g(['reset', '-q', '--hard', stip], S.wt);
+    const reEdit = () => { const d = S.doc(); d.rev += 1; fs.writeFileSync(path.join(S.dir, 'canvas.json'), `${JSON.stringify(d, null, 2)}\n`); };
+    // the commit holds what land judged on disk (final-5 F1): an index.html staged as something else
+    // and marked assume-unchanged is refused, naming it
+    const pageRel = `${ART}/demo/index.html`;
+    fs.writeFileSync(path.join(S.dir, 'index.html'), '<script>not the static page</script>\n');
+    S.g(['add', pageRel], S.wt);
+    S.g(['update-index', '--assume-unchanged', pageRel], S.wt);
+    reEdit();
+    const flaggedLand = S.run(['canvas', 'land', 'demo']);
+    assert.notEqual(flaggedLand.status, 0, 'C4u land refuses an assume-unchanged entry in the folder');
+    assert.match(flaggedLand.text, /index\.html marked assume-unchanged or skip-worktree/, `C4u it names it\n${flaggedLand.text}`);
+    assert.equal(S.remoteTip(), stip, 'C4u nothing pushed');
+    S.g(['update-index', '--no-assume-unchanged', pageRel], S.wt);
+    S.g(['reset', '-q', '--hard', stip], S.wt);
+    // an ignored file in the folder is judged on disk but git add -A never takes it: refused
+    const exclude = path.join(S.old, '.git', 'info', 'exclude');
+    const excludeWas = fs.existsSync(exclude) ? fs.readFileSync(exclude, 'utf8') : '';
+    fs.writeFileSync(exclude, `${excludeWas}${ART}/demo/ignored.txt\n`);
+    write(path.join(S.dir, 'ignored.txt'), 'judged, never committed\n');
+    reEdit();
+    const ignoredLand = S.run(['canvas', 'land', 'demo']);
+    assert.notEqual(ignoredLand.status, 0, 'C4w land refuses a folder whose index and disk differ');
+    assert.match(ignoredLand.text, /the index and the folder on disk differ .*ignored\.txt/, `C4w it names it\n${ignoredLand.text}`);
+    assert.equal(S.remoteTip(), stip, 'C4w nothing pushed');
+    fs.writeFileSync(exclude, excludeWas);
+    fs.rmSync(path.join(S.dir, 'ignored.txt'));
+    S.g(['reset', '-q', '--hard', stip], S.wt);
+    // main makes the artifacts folder a link after the branch left it: the built tree would delete
+    // it, so land refuses (final-5 F2)
+    const target = path.join(S.base, 'elsewhere-artifacts');
+    fs.mkdirSync(target, { recursive: true });
+    const art = path.join(S.old, ART);
+    fs.rmSync(art, { recursive: true, force: true });
+    fs.symlinkSync(target, art);
+    S.g(['add', '-A'], S.old);
+    S.g(['commit', '-qm', 'artifacts as a link'], S.old);
+    S.g(['push', '-q', 'origin', 'main'], S.old);
+    reEdit();
+    const linkedParent = S.run(['canvas', 'land', 'demo']);
+    assert.notEqual(linkedParent.status, 0, 'C4v land refuses a tree that would change a path outside the folder');
+    assert.match(linkedParent.text, /the commit built would change docs\/devteam\/project\/artifacts, outside/, `C4v it names it\n${linkedParent.text}`);
+    assert.equal(S.remoteTip(), stip, 'C4v nothing pushed');
+  } finally { S.done(); }
 });
 
-test('C6: canvas new starts again over a branch left at main, refuses an unmerged branch, an artifact on main and one landed since main was read; canvas land puts the mark back when chore pr fails', () => {
+test('C6: canvas new starts again over a branch left at main, refuses an unmerged branch, an artifact on main and one landed since main was read; canvas land puts the mark back when it refuses', () => {
   const P = project('canvas-again');
   try {
     // a new cut short before its push: the worktree removed, the branch here left at main, none on origin
@@ -523,7 +598,7 @@ test('C6: canvas new starts again over a branch left at main, refuses an unmerge
     assert.notEqual(onMain.status, 0, 'C6c canvas new of a slug on main is refused');
     assert.match(onMain.text, /an artifact, not a canvas/, `C6c it says so\n${onMain.text}`);
     assert.ok(!fs.existsSync(path.join(P.old, '.worktrees', 'chore-canvas-mock')), 'C6c and makes nothing');
-    // land when chore pr refuses (origin's branch carries a commit this head lacks): no mark left
+    // land when origin's branch carries a commit this head lacks: refused, no mark left
     const reopened = P.run(['canvas', 'edit', 'demo', '--reopen']);
     assert.equal(reopened.status, 0, `C6d --reopen first (task-1 F3)\n${reopened.text}`);
     P.g(['checkout', '-q', '-b', 'elsewhere', 'origin/main'], P.old);
