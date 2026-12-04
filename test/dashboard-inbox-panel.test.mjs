@@ -17,7 +17,7 @@ const SKIP = canDrive ? false : 'needs Chrome and a Node with WebSocket';
 // draw is in flight; one that failed leaves the list, and nothing redraws for it again.
 const LINEAGE_DRAWN = "(!!document.querySelector('#drawer-body .lineage') && LINEAGE_FLIGHT.size === 0)";
 
-test('the Inbox in the panel (part 1 of 7: the tab and the nav)', { skip: SKIP, timeout: 600000 }, async (t) => {
+test('the Inbox in the panel (part 1 of 10: the tab and the nav)', { skip: SKIP, timeout: 600000 }, async (t) => {
   const { p, soon, again, size, reload, fx, chrome, later, port } = await open(t, '#overview');
   const { Q } = fx;
   const len = () => p.ev('history.length');
@@ -223,7 +223,7 @@ test('the Inbox in the panel (part 1 of 7: the tab and the nav)', { skip: SKIP, 
 
 });
 
-test('the Inbox in the panel (part 2 of 7: a lost click and th=inbox)', { skip: SKIP, timeout: 600000 }, async (t) => {
+test('the Inbox in the panel (part 2 of 10: a lost click and th=inbox)', { skip: SKIP, timeout: 600000 }, async (t) => {
   const { p, soon, again, size, reload, fx, chrome, later, port } = await open(t, '#overview');
   const { Q } = fx;
   const len = () => p.ev('history.length');
