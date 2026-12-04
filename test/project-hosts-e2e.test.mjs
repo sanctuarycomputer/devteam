@@ -342,7 +342,7 @@ test('C3 PL-S7: a reload, and a second browser with the session, show the same p
   await onHub(r, '#beta');
   await waitFor(r.page, `${shownFrame} === ${JSON.stringify(`${r.at('beta')}/`)}`, "the hub on beta's address");
   await reload(r.page);
-  await waitFor(r.page, `typeof select === 'function' && location.hash === '#beta' && ${shownFrame} === ${JSON.stringify(`${r.at('beta')}/`)}`, 'the hub still on beta after a reload');
+  await waitFor(r.page, `typeof select === 'function' && (location.hash === '#beta' || location.hash.startsWith('#beta/')) && ${shownFrame} === ${JSON.stringify(`${r.at('beta')}/`)}`, 'the hub still on beta after a reload');
   await dashboardOf(r, 'alpha');
   await reload(r.page);
   await waitFor(r.page, `document.readyState === 'complete' && location.host.startsWith('alpha.') && document.title === 'devteam · alpha'`, 'alpha after a reload');
@@ -441,7 +441,7 @@ test("C7 PL-S8: a push's notificationclick selects that project in the open hub"
   // Chrome can't click a notification headless: the worker's own handler, given one
   const said = await sw.ev(`(() => { const e = new Event('notificationclick'); e.notification = { close() {}, data: { url: '/#beta' } }; e.waitUntil = (x) => { self.__click = x; }; self.dispatchEvent(e); return Promise.resolve(self.__click).then(() => 'clicked'); })()`);
   assert.equal(said, 'clicked');
-  await waitFor(r.page, `location.hash === '#beta' && ${shownFrame} === ${JSON.stringify(`${r.at('beta')}/`)}`, 'the hub on beta');
+  await waitFor(r.page, `(location.hash === '#beta' || location.hash.startsWith('#beta/')) && ${shownFrame} === ${JSON.stringify(`${r.at('beta')}/`)}`, 'the hub on beta');
 });
 
 test('C8 PL-S9: a published page opens with no session', CHROME, async (t) => {
