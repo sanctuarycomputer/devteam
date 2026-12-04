@@ -18,7 +18,9 @@ test('A2: orient lists a signal on 3 distinct days that no job or sensor covers 
   const T = setup('cand-signal');
   try {
     T.onMain(() => ({ 'ci-main': check() }));
-    const now = Date.now();
+    // the lines are laid out from the latest UTC noon at or before now, never now itself: the code counts
+    // UTC calendar days, so a line at now - DAY + HOUR would cross midnight from 23:00Z and make a third day
+    const now = Math.floor((Date.now() - DAY / 2) / DAY) * DAY + DAY / 2;
     const disk = [3, 2, 1].map((k) => raw(T, 'supervisor', obs('disk-full', 'box'), now - k * DAY));
     // three on two days: a signal, not a candidate
     for (const at of [now - 2 * DAY, now - DAY, now - DAY + HOUR]) raw(T, 'supervisor', obs('slow-login', 'web'), at);
