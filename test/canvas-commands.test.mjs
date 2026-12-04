@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { fleetFixture, write } from './lib/kit.mjs';
 import { validate, staticPage } from '../docs/devteam/scripts/canvas.mjs';
 
@@ -139,7 +140,7 @@ test('C2: canvas edit refuses while the worktree is there or the branch is unmer
   } finally { P.done(); }
 });
 
-test('C3: canvas land makes the last commit, pushes and opens the PR through chore pr; edit refuses until merged, and land on a merged branch; --reopen reopens a landed branch whose PR was closed', () => {
+test('C3: canvas land makes the last commit, pushes and opens the PR itself; edit refuses until merged, and land on a merged branch; --reopen reopens a landed branch whose PR was closed', () => {
   const P = project('canvas-land');
   try {
     P.make();
@@ -380,6 +381,46 @@ test('C4: canvas land refuses a page over 8 MB and a change outside the canvas f
     assert.match(harness.text, /changes outside .*\.claude\/settings\.local\.json/, `C4i it names it\n${harness.text}`);
     assert.match(harness.text, /remove it, or ignore it in \.git\/info\/exclude, or on main and then bring main into chore-canvas-demo\)/, `C4i it says how\n${harness.text}`);
     assert.equal(Q.remoteTip(), qtip, 'C4i nothing pushed');
+    fs.rmSync(path.join(Q.wt, '.claude'), { recursive: true });
+    // land builds the commit it pushes from main's tree and the folder alone, and refuses when a git
+    // read fails (final-4b F1): a git stub on PATH fails land's status read (fail) or answers it with
+    // nothing (lie)
+    const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+    const stub = path.join(Q.base, 'stub');
+    write(path.join(stub, 'git'), `#!/bin/sh\nif [ -n "$CANVAS_FAKE" ]; then case "$*" in *"status --porcelain -z"*) [ "$CANVAS_FAKE" = fail ] && exit 128; exit 0;; esac; fi\nexec '${realGit}' "$@"\n`);
+    fs.chmodSync(path.join(stub, 'git'), 0o755);
+    const faked = (how) => ({ ...Q.ENV, PATH: `${stub}${path.delimiter}${Q.ENV.PATH}`, CANVAS_FAKE: how });
+    const outsideRel = 'docs/devteam/project/outside-k.md';
+    write(path.join(Q.wt, outsideRel), 'outside the canvas\n');
+    const unread = Q.run(['canvas', 'land', 'demo'], Q.old, faked('fail'));
+    assert.notEqual(unread.status, 0, 'C4k land refuses when a git read fails');
+    assert.match(unread.text, /canvas land: git status failed/, `C4k it says which read\n${unread.text}`);
+    assert.equal(Q.remoteTip(), qtip, 'C4k nothing pushed');
+    assert.ok(!fs.existsSync(Q.landedMark), 'C4k not marked landed');
+    const qd = Q.doc();
+    qd.rev += 1;
+    qd.pages[0].name = 'Landed unseen';
+    fs.writeFileSync(path.join(Q.dir, 'canvas.json'), `${JSON.stringify(qd, null, 2)}\n`);
+    const lied = Q.run(['canvas', 'land', 'demo'], Q.old, faked('lie'));
+    assert.equal(lied.status, 0, `C4l land with the outside file unseen\n${lied.text}`);
+    Q.g(['fetch', '-q', 'origin', 'main', BR], Q.old);
+    const pushed = Q.g(['rev-parse', `origin/${BR}`], Q.old);
+    assert.equal(pushed, Q.remoteTip(), 'C4l origin read');
+    assert.notEqual(pushed, qtip, 'C4l pushed');
+    assert.throws(() => Q.g(['cat-file', '-e', `${pushed}:${outsideRel}`], Q.old), 'C4l the outside file never reaches origin');
+    const prDiff = Q.g(['diff', '--name-only', `origin/main...${pushed}`], Q.old).split('\n').filter(Boolean);
+    assert.ok(prDiff.length && prDiff.every((f) => f.startsWith(`${ART}/demo/`)), `C4l the PR's diff is the folder alone\n${prDiff.join('\n')}`);
+    fs.rmSync(path.join(Q.wt, outsideRel));
+    // a hardlinked page: land replaces the folder's entry, never the inode (final-4b F2)
+    const hard = path.join(Q.base, 'outside-hard.txt');
+    write(hard, 'outside, hard\n');
+    const qpage = path.join(Q.dir, 'index.html');
+    fs.rmSync(qpage);
+    fs.linkSync(hard, qpage);
+    const linkedHard = Q.run(['canvas', 'land', 'demo']);
+    assert.equal(fs.readFileSync(hard, 'utf8'), 'outside, hard\n', 'C4m the other link of a hardlinked page is unchanged');
+    assert.equal(linkedHard.status, 0, `C4m land\n${linkedHard.text}`);
+    assert.equal(fs.readFileSync(qpage, 'utf8'), staticPage(Q.doc()).html, 'C4m the page is written');
   } finally { Q.done(); }
 });
 
@@ -420,8 +461,8 @@ test('C6: canvas new starts again over a branch left at main, refuses an unmerge
     P.g(['push', '-q', '--force', 'origin', `elsewhere:refs/heads/${BR}`], P.old);
     P.g(['checkout', '-q', 'main'], P.old);
     const failed = P.run(['canvas', 'land', 'demo']);
-    assert.notEqual(failed.status, 0, 'C6d land fails when chore pr refuses');
-    assert.match(failed.text, /chore pr failed/, `C6d it says chore pr failed\n${failed.text}`);
+    assert.notEqual(failed.status, 0, 'C6d land refuses when origin is ahead');
+    assert.match(failed.text, /has commits this head .* lacks/, `C6d it says origin is ahead\n${failed.text}`);
     assert.ok(!fs.existsSync(P.landedMark), 'C6d the mark is taken away again');
     // a slug that landed on origin's main since this checkout last read it (origin/main pointed back):
     // the folder is in the made worktree, so nothing is written over it (approve-spec's condition)
@@ -443,6 +484,25 @@ test('C6: canvas new starts again over a branch left at main, refuses an unmerge
     assert.equal(P.g(['ls-remote', 'origin', 'refs/heads/chore-canvas-late'], P.old), '', 'C6e nothing pushed');
     assert.equal(P.g(['rev-parse', `origin/main:${ART}/late`], P.old), landedTree, 'C6e main\'s folder as it landed');
   } finally { P.done(); }
+  // canvas new under an artifacts folder main carries as a link: refused before anything is written
+  // (final-4b F3)
+  const R = project('canvas-new-linked');
+  try {
+    const target = path.join(R.base, 'elsewhere-artifacts');
+    fs.mkdirSync(target, { recursive: true });
+    const art = path.join(R.old, ART);
+    fs.rmSync(art, { recursive: true, force: true });
+    fs.mkdirSync(path.dirname(art), { recursive: true });
+    fs.symlinkSync(target, art);
+    R.g(['add', '-A'], R.old);
+    R.g(['commit', '-qm', 'artifacts as a link'], R.old);
+    R.g(['push', '-q', 'origin', 'main'], R.old);
+    const linked = R.run(['canvas', 'new', 'demo', '--title', 'Demo canvas', '--summary', 'A canvas to test with']);
+    assert.notEqual(linked.status, 0, 'C6f canvas new refuses an artifacts folder main carries as a link');
+    assert.deepEqual(fs.readdirSync(target), [], 'C6f nothing written where it points');
+    assert.match(linked.text, /is under a link/, `C6f it says why\n${linked.text}`);
+    assert.equal(R.remoteTip(), null, 'C6f nothing pushed');
+  } finally { R.done(); }
 });
 
 test('C5: canvas show --json gives the document, its rev and where it is; canvas check, and artifact check through it, refuse a broken document and a page over 8 MB', () => {
