@@ -16552,7 +16552,7 @@ async function cmdCanvas(ask = null) {
     ...(git(['status', '--porcelain', '--untracked-files=all', '--no-renames'], wt) ?? '').split('\n').filter(Boolean).map((l) => unq(l.slice(3))),
     ...(git(['diff', '--name-only', '--no-renames', fork, 'HEAD'], wt) ?? '').split('\n').filter(Boolean).map(unq),
   ])].filter((f) => !f.startsWith(own));
-  if (stray.length) die(`canvas land: .worktrees/${branchOf(s)} has changes outside ${own}: ${stray.slice(0, 5).join(', ')}${stray.length > 5 ? ', …' : ''}; a canvas lands its own folder alone${stray.some(isHarnessRuntime) ? ' (a harness file git doesn\'t ignore would be committed: ignore it on main, or remove it)' : ''}. Nothing landed`);
+  if (stray.length) die(`canvas land: .worktrees/${branchOf(s)} has changes outside ${own}: ${stray.slice(0, 5).join(', ')}${stray.length > 5 ? ', …' : ''}; a canvas lands its own folder alone${stray.some(isHarnessRuntime) ? ' (a harness file git doesn\'t ignore would be committed: remove it, or ignore it in .git/info/exclude, or on main and then bring main into ' + branchOf(s) + ')' : ''}. Nothing landed`);
   const title = flagStr('title') ?? `canvas ${s}`;
   fs.mkdirSync(path.dirname(landedFile(s)), { recursive: true });
   const was = landedMark(s);

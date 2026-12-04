@@ -378,6 +378,7 @@ test('C4: canvas land refuses a page over 8 MB and a change outside the canvas f
     const harness = Q.run(['canvas', 'land', 'demo']);
     assert.notEqual(harness.status, 0, 'C4i land refuses a harness file git would add');
     assert.match(harness.text, /changes outside .*\.claude\/settings\.local\.json/, `C4i it names it\n${harness.text}`);
+    assert.match(harness.text, /remove it, or ignore it in \.git\/info\/exclude, or on main and then bring main into chore-canvas-demo\)/, `C4i it says how\n${harness.text}`);
     assert.equal(Q.remoteTip(), qtip, 'C4i nothing pushed');
   } finally { Q.done(); }
 });
