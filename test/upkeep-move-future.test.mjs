@@ -48,7 +48,8 @@ test('a line dated ahead of the clock ages no move', () => {
     ['upkeep-same-op-pause-2099', '2099', (F, X) => ({ id: F.show('upkeep').id, hold: { mode: 'park', fleet: X } }), true],
     ['upkeep-other-mark-2099', '2099', (F) => ({ id: F.show('upkeep').id, hold: { mode: 'run', fleet: 'f-20261203-000000009', pause: 'park' } }), true],
     ['upkeep-run-2099', '2099', (F) => ({ id: F.show('upkeep').id, hold: { mode: 'run' } })],
-    ['upkeep-undo-+7h', '+7h', (F, X) => ({ id: F.show('upkeep').id, hold: { mode: 'run', undoes: X, host: 'h' } })],
+    // (an undo of another op; an undo of the op holding Upkeep is taken whatever its date: test 6)
+    ['upkeep-undo-other-+7h', '+7h', (F) => ({ id: F.show('upkeep').id, hold: { mode: 'run', undoes: 'f-20261203-000000009', host: 'h' } })],
     // A's: a run line carrying move on Beta (set aside by its shape)
     ['beta-run-move-2099', '2099', (F) => ({ id: F.B, hold: { mode: 'run', fleet: 'f-20261203-000000001', move: true } })],
     // a line the fold takes: a new title on Alpha
@@ -190,5 +191,49 @@ test('an undo that a goal line dated ahead puts back says so, and names what cle
     const m = F.fleet(['drain', '--move']);
     assert.equal(m.status, 0, m.err);
     assert.equal(F.upMode(), 'drain');
+  } finally { F.done(); }
+});
+
+// r30/b31 F1: the kit's own undo, dated after a line dated ahead that ends its writer's file, is taken: an
+// undo of the op holding Upkeep only ends the move, whatever its date. The move holding Upkeep alone (both
+// goals parked by the owner by hand), by either writer, and the move holding the goals too; resume ends
+test("the kit's undo ends a move whatever the date of its file's last line, and resume ends", () => {
+  for (const [name, mover, undoer, alone] of [['alone-sup', 'sup', 'sup', true], ['alone-owner', 'sup', 'owner', true], ['goals-sup', 'sup', 'sup', false]]) {
+    const F = setup(`future-undo-${name}`);
+    try {
+      const asOwner = (w) => w === 'owner';
+      if (alone) for (const id of [F.G, F.B]) F.ok(F.old, ['goal', 'hold', id, 'park', '--owner', '--reason', 'later']);
+      const X = opOf(F.fleet(['park', '--move', ...(asOwner(mover) ? ['--owner'] : [])], asOwner(mover) ? {} : SUP).out);
+      assert.equal(F.upMode(), 'park');
+      // a line dated 7 hours ahead ends the undoing writer's file
+      F.hand(asOwner(undoer) ? 'owner' : 'supervisor', ahead['+7h'](), { id: F.G, title: 'Alpha, renamed' });
+      const u = F.fleet(['unpark', ...(asOwner(undoer) ? ['--owner'] : [])], asOwner(undoer) ? {} : SUP);
+      assert.equal(u.status, 0, `${name}: ${u.err}`);
+      assert.doesNotMatch(u.out, /warn:/, `${name}: ${u.out}`);
+      const h = F.show('upkeep').hold ?? {};
+      assert.equal(F.upMode(), 'run', `${name}: Upkeep runs after the undo`);
+      assert.notEqual(h.fleet, X, `${name}: and is off ${X}: ${JSON.stringify(h)}`);
+      assert.equal(json(F.ok(F.old, ['hello', '--json'])).fleet.moving, false, `${name}: nothing is moving`);
+      assert.match(F.fleet(['resume', ...(asOwner(undoer) ? ['--owner'] : [])], asOwner(undoer) ? {} : SUP).out, /nothing to resume/, `${name}: resume ends`);
+      if (alone) for (const id of [F.G, F.B]) assert.equal(F.show(id).hold_view?.mode, 'park', `${name}: the owner's own parks stay`);
+    } finally { F.done(); }
+  }
+});
+
+// b31 minor: a move read as upkeep-move-future (this machine's clock behind the writer's), undone inside
+// that window, never comes back as a move's mark on Upkeep once the clock passes its lines
+test('a move undone while its lines are dated ahead stays undone once the clock passes them', () => {
+  const F = setup('future-undo-window');
+  try {
+    const X = opOf(F.ok(F.old, ['fleet', 'park', '--move'], SUP));
+    F.shift(-0.25);
+    assert.equal(F.upMode(), 'run', 'Upkeep\'s move line dated ahead holds nothing');
+    const u = F.fleet(['unpark']);
+    assert.equal(u.status, 0, u.err);
+    F.shift(0.5);
+    const h = F.show('upkeep').hold ?? {};
+    assert.notEqual(h.fleet, X, `Upkeep carries no mark of ${X}: ${JSON.stringify(h)}`);
+    assert.equal(json(F.ok(F.old, ['hello', '--json'])).fleet.moving, false, 'nothing is moving');
+    assert.match(F.fleet(['resume']).out, /nothing to resume/);
   } finally { F.done(); }
 });

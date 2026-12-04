@@ -2497,7 +2497,9 @@ function fold(all) {
         // it would also leave a move's mark no undo written now could clear). Anything else is kept, as a
         // goal's hold is whatever its date (a hold kept is the safe direction; a pause's mark on Upkeep never
         // holds it), and an undo that a line dated ahead puts back says so (reviews 26 to 29)
-        ?? (obj.kind === 'upkeep' && Date.parse(l.at) - Date.now() > UPKEEP_MOVE_SKEW_MS && ((cur.move && cur.mode !== 'run') || (l.hold.move && l.hold.fleet && !l.hold.undoes && l.hold.fleet !== cur.fleet))
+        // (an undo of the op holding Upkeep is taken whatever its date: it only ends the move, as one dated
+        // now does, and the kit's own undo is dated after a line dated ahead that ends its file: r30/b31 F1)
+        ?? (obj.kind === 'upkeep' && Date.parse(l.at) - Date.now() > UPKEEP_MOVE_SKEW_MS && ((cur.move && cur.mode !== 'run' && !(l.hold.undoes && l.hold.undoes === cur.fleet)) || (l.hold.move && l.hold.fleet && !l.hold.undoes && l.hold.fleet !== cur.fleet))
           ? (l.hold.move && l.hold.fleet && !l.hold.undoes && !(cur.move && cur.mode !== 'run' && cur.fleet === l.hold.fleet) ? `the move ${l.hold.fleet} starts ${l.at}, ahead of this machine's clock: a wrong clock or a hand edit, so it holds nothing (upkeep-move-future)`
             : `dated ${l.at}, ahead of this machine's clock (a wrong clock or a hand edit), it can't take Upkeep off the move ${cur.fleet} holding it`) : null);
       // Upkeep's line is read as what it may be (upkeepHoldRead): never a pause of Upkeep itself
@@ -36716,6 +36718,13 @@ function fleetUndo(mode) {
   const parity = parityPrint();
   const host = os.hostname();
   const restored = [];
+  // Upkeep's move line on this op, set aside as dated ahead (upkeep-move-future: this machine's clock is
+  // behind the one that wrote it), is taken once the clock passes it: it is undone with the rest, so it
+  // can't come back as a move's mark then (b31 minor)
+  const upG = upkeepGoal();
+  const upAhead = op && upG && !held.some((g) => isUpkeep(g) && g.hold.fleet === op) && readLog().ignored.some((i) => i.line.id === upG.id && i.line.hold?.fleet === op && i.line.hold.mode === mode && /\(upkeep-move-future\)$/.test(i.why));
+  if (upAhead) { writeHold(upG, { mode: 'run', undoes: op, host }, by); restored.push('Upkeep → run (its move line dated ahead, undone for when the clock passes it)'); }
+  const wrote = new Map();
   for (const g of held.filter((x) => x.hold.fleet === op)) {
     const p = g.hold.prior ?? { mode: 'run' };
     // a supervisor's own drain comes back with its cause: the line that set it is the latest hold
@@ -36729,8 +36738,8 @@ function fleetUndo(mode) {
     // (upkeepHoldRead reads any undo on Upkeep as run; the line says run too, so an older kit reading
     // this log during a rollout, which has no upkeepHoldRead, reads Upkeep running and not held)
     const back = isUpkeep(g) && p.fleet ? fleetHoldMode(p.mode === 'run' ? p : { mode: 'run', fleet: p.fleet, pause: p.mode }) : 'run';
-    if (isUpkeep(g)) writeHold(g, { mode: 'run', undoes: op, host, ...(back !== 'run' ? { fleet: p.fleet, pause: back, ...(p.reason ? { reason: p.reason } : {}) } : {}) }, by);
-    else writeHold(g, { mode: p.mode, ...(p.reason ? { reason: p.reason } : {}), ...(p.fleet ? { fleet: p.fleet } : {}), undoes: op, host }, by, extra);
+    if (isUpkeep(g)) wrote.set(g.id, writeHold(g, { mode: 'run', undoes: op, host, ...(back !== 'run' ? { fleet: p.fleet, pause: back, ...(p.reason ? { reason: p.reason } : {}) } : {}) }, by));
+    else wrote.set(g.id, writeHold(g, { mode: p.mode, ...(p.reason ? { reason: p.reason } : {}), ...(p.fleet ? { fleet: p.fleet } : {}), undoes: op, host }, by, extra));
     restored.push(`${isUpkeep(g) ? 'Upkeep' : g.title} → ${isUpkeep(g) ? 'run' : p.mode}`);
   }
   if (legacy) appendLog({ type: 'act', class: 'undrain', what: `undrained the fleet on ${host} (drained by ${legacy.id}${drainHost(legacy) ? ` on ${drainHost(legacy)}` : ''})`, refs: [legacy.id], reversible: true }, 'supervisor');
@@ -36741,6 +36750,12 @@ function fleetUndo(mode) {
   // undo is written, and the line named, with what clears it (never refused: review 28/29 F1)
   if (op) {
     const back = holdableGoals().filter((g) => g.hold?.fleet === op).map((g) => ({ g, u: [...(g.updates ?? [])].reverse().find((x) => x.hold) })).filter(({ u }) => u && Date.parse(u.at) - Date.now() > UPKEEP_MOVE_SKEW_MS);
+    // and an undo line the fold set aside: say so, with why, rather than print a line that changed nothing
+    for (const g of holdableGoals().filter((x) => x.hold?.fleet === op && wrote.has(x.id))) {
+      const w = wrote.get(g.id);
+      const i = readLog().ignored.find((x) => x.line.id === w.id && x.line.at === w.at);
+      if (i) out(`warn: the undo written for ${isUpkeep(g) ? 'Upkeep' : g.id} was set aside, so it is still on ${op}: ${i.why}`);
+    }
     if (back.length) out(`warn: ${back.length} goal(s) are back on ${op} by a line dated ahead of this machine's clock, which sorts after this undo (${back.slice(0, 3).map(({ g, u }) => `${g.id} at ${u.at}`).join(', ')}): check the clock (date -u) against the one that wrote it; once the clock passes the line, fleet un${mode} undoes it, and a line written ahead by hand comes out of the live log by hand (log-check names each)`);
   }
   // the claim no longer says held for a move
