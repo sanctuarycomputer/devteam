@@ -20,7 +20,7 @@ const holdReads = async (p, soon) => {
   await soon('window.__held.data > 0 && TL.seq - TL.have === window.__held.threads', 'a read of the data held, every read of the threads landed or held');
 };
 const letReads = (p) => p.ev('(() => { const h = window.__held; if (h) { h.on = false; window.fetch = h.f; delete window.__held; h.go(); } })()');
-test('the Inbox in the panel (part 3 of 10: a thread on a question)', { skip: SKIP, timeout: 600000 }, async (t) => {
+test('the Inbox in the panel (part 3 of 9: a thread on a question)', { skip: SKIP, timeout: 600000 }, async (t) => {
   const { p, soon, again, size, reload, fx, chrome, later, port } = await open(t, '#overview');
   const { Q } = fx;
   const len = () => p.ev('history.length');
@@ -269,7 +269,7 @@ test('the Inbox in the panel (part 3 of 10: a thread on a question)', { skip: SK
 
 });
 
-test('the Inbox in the panel (part 4 of 10: the inventory)', { skip: SKIP, timeout: 600000 }, async (t) => {
+test('the Inbox in the panel (part 4 of 9: the inventory)', { skip: SKIP, timeout: 600000 }, async (t) => {
   const { p, soon, again, size, reload, fx, chrome, later, port } = await open(t, '#overview');
   const { Q } = fx;
   const len = () => p.ev('history.length');

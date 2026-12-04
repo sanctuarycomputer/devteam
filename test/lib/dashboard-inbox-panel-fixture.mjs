@@ -154,6 +154,10 @@ export const FRAMES = 'new Promise((r) => requestAnimationFrame(() => requestAni
 // a box steady between two reads (no slide or scroll moving it)
 export const STEADY = (sel) => `(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return false; const r = e.getBoundingClientRect(), k = [r.left, r.top, r.width, r.height].join(); const was = (window.__steady ||= {})[${JSON.stringify(sel)}]; window.__steady[${JSON.stringify(sel)}] = k; return was === k; })()`;
 
+// a peek in the address (kit-268): the page's head with p, the peek's own head, last. PEEK_ON: the page the head names
+// is page and its p starts with p
+export const PEEK_ON = (page, p) => `(() => { const h = parseHead(location.hash, SHELL_ROUTES); return h.page === ${JSON.stringify(page)} && (h.state?.p ?? '').startsWith(${JSON.stringify(p)}); })()`;
+
 export const ON_PAGE = (id) => `!!document.querySelector('main.page > section[data-page="${id}"]')?.classList.contains('on')`;
 
 // A click on a peek's #inbox link whose wait times out says where it landed: what is at the click's point, the

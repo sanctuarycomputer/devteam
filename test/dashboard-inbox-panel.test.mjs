@@ -17,7 +17,7 @@ const SKIP = canDrive ? false : 'needs Chrome and a Node with WebSocket';
 // draw is in flight; one that failed leaves the list, and nothing redraws for it again.
 const LINEAGE_DRAWN = "(!!document.querySelector('#drawer-body .lineage') && LINEAGE_FLIGHT.size === 0)";
 
-test('the Inbox in the panel (part 1 of 10: the tab and the nav)', { skip: SKIP, timeout: 600000 }, async (t) => {
+test('the Inbox in the panel (part 1 of 9: the tab and the nav)', { skip: SKIP, timeout: 600000 }, async (t) => {
   const { p, soon, again, size, reload, fx, chrome, later, port } = await open(t, '#overview');
   const { Q } = fx;
   const len = () => p.ev('history.length');
@@ -107,14 +107,14 @@ test('the Inbox in the panel (part 1 of 10: the tab and the nav)', { skip: SKIP,
     assert.equal(await p.ev("SHELL_ROUTES.pages.includes('inbox')"), false, 'SHELL_ROUTES.pages has no inbox');
 
     // an open question's #q/ link on Board opens its side peek, over Board (kit-766; the test draws the
-    // anchor: the routing is the page's)
+    // anchor: the routing is the page's). A legacy head: the address is Board's head plus p (kit-268)
     await p.ev("location.hash = '#board'");
     await soon(`location.hash === '#board' && ${ON_PAGE('board')} && !${IS_OPEN}`, 'Board, the panel closed');
     const q2 = fx.q.q2;
     await p.ev(`(() => { const a = document.createElement('a'); a.id = 'probe-q'; a.href = '#q/${q2}'; a.textContent = 'the probe'; document.querySelector('main.page > section[data-page="board"]').prepend(a); })()`);
     let n = await len();
     await p.click('#probe-q');
-    await soon(`location.hash === '#q/${q2}' && ${ON_PAGE('board')} && !${IS_OPEN} && DRAWER.kind === 'q' && DRAWER.id === '${q2}' && !document.getElementById('drawer').hidden && !!document.querySelector('#drawer-body [id="p-q-' + '${q2}' + '"]')`, 'the peek with its card, the panel closed');
+    await soon(`location.hash === '#board?p=q%2F${q2}' && ${ON_PAGE('board')} && !${IS_OPEN} && DRAWER.kind === 'q' && DRAWER.id === '${q2}' && !document.getElementById('drawer').hidden && !!document.querySelector('#drawer-body [id="p-q-' + '${q2}' + '"]')`, 'the peek with its card, the panel closed');
     assert.equal(await len(), n + 1, 'one new entry');
     await back();
     await soon(`location.hash === '#board' && ${ON_PAGE('board')} && !${IS_OPEN} && document.getElementById('drawer').hidden`, 'Back: #board, the peek closed');
@@ -138,7 +138,8 @@ test('the Inbox in the panel (part 1 of 10: the tab and the nav)', { skip: SKIP,
     await soon(`PEEKS.has(peekKey('lesson', ${JSON.stringify(fx.L1)})) && ${LINEAGE_DRAWN} && ${STEADY('#drawer-body a[href="#inbox"]')}`, "the lesson's peek drawn with its read and its lineage, the link still");
     const lessonHash = await p.ev('location.hash');
     await clickSaying(p, '#drawer-body a[href="#inbox"]', () => soon(`history.state?.page === '#loop?th=inbox' && ${ON_INBOX} && !document.getElementById('drawer').hidden`, 'the peek open, the panel on Inbox under it'));
-    assert.equal(await p.ev('location.hash'), lessonHash, 'the peek\'s head kept: no #inbox hop');
+    // (kit-268: the panel's th joins the page's head under the peek, by replaceState; p kept, last)
+    assert.equal(await p.ev('location.hash'), lessonHash.replace('#loop?', '#loop?th=inbox&'), 'the peek\'s head kept, the panel in it: no #inbox hop');
     assert.equal(await p.ev(ON_PAGE('loop')), true, 'still Loop');
     await p.click('#th-close');
     await soon(`!${IS_OPEN}`, 'the panel closed');
@@ -167,7 +168,8 @@ test('the Inbox in the panel (part 1 of 10: the tab and the nav)', { skip: SKIP,
     assert.equal(await p.ev(IS_OPEN), false, 'still closed');
     await soon(`${LINEAGE_DRAWN} && ${STEADY(LINK)}`, "the peek's lineage drawn, its Inbox link still");
     await clickSaying(p, LINK, () => soon(`history.state?.page === '#loop?lt=orient&th=inbox' && ${ON_PAGE('loop')} && ${ON_INBOX} && !document.getElementById('drawer').hidden`, "the peek's link: the panel on Inbox over Loop, the peek open"));
-    assert.equal(await p.ev('location.hash'), lessonAt, 'the peek\'s head kept');
+    // (kit-268: the panel's th joins the page's head under the peek, by replaceState; p kept, last)
+    assert.equal(await p.ev('location.hash'), await p.ev(`headFor((() => { const h = parseHead(${JSON.stringify(lessonAt)}, SHELL_ROUTES); return { page: h.page, state: { ...h.state, th: 'inbox' } }; })())`), 'the peek\'s head kept, the panel in it');
     await p.click('#th-close');
     await soon(`!${IS_OPEN}`, 'the panel closed');
     await p.ev("document.getElementById('drawer-close').click()");
@@ -223,7 +225,7 @@ test('the Inbox in the panel (part 1 of 10: the tab and the nav)', { skip: SKIP,
 
 });
 
-test('the Inbox in the panel (part 2 of 10: a lost click and th=inbox)', { skip: SKIP, timeout: 600000 }, async (t) => {
+test('the Inbox in the panel (part 2 of 9: a lost click and th=inbox)', { skip: SKIP, timeout: 600000 }, async (t) => {
   const { p, soon, again, size, reload, fx, chrome, later, port } = await open(t, '#overview');
   const { Q } = fx;
   const len = () => p.ev('history.length');
@@ -248,7 +250,7 @@ test('the Inbox in the panel (part 2 of 10: a lost click and th=inbox)', { skip:
     assert.match(j.at, /^div#cover /, `the element at the click's point: ${said}`);
     assert.deepEqual(j.link.box, r, "the link's box");
     assert.deepEqual([j.peek.kind, j.peek.id, j.peek.hidden, j.peek.open], ['lesson', fx.L1, false, true], "the peek's state");
-    assert.equal(j.hash, `#lesson/${fx.L1}`, "the page's hash");
+    assert.equal(j.hash, `#loop?p=${encodeURIComponent(`lesson/${fx.L1}`)}`, "the page's hash");
     assert.deepEqual(j.events.filter((e) => e.type !== 'mousemove').map((e) => [e.type, e.target.split(' ')[0], e.prevented]), [['mousedown', 'div#cover', false], ['mouseup', 'div#cover', false], ['click', 'div#cover', false]], 'the press, each event and its target');
     assert.equal(await p.ev('window.__click === undefined'), true, 'the recorder gone');
     await p.ev("document.getElementById('drawer-close').click()");

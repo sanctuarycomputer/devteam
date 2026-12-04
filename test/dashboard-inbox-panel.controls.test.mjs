@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { canDrive } from './lib/chrome.mjs';
-import { AT_REST, FRAMES, IS_OPEN, ON_PAGE, SEEN, STEADY, TAB, open, paneMenu, showCard, soonIn } from './lib/dashboard-inbox-panel-fixture.mjs';
+import { AT_REST, FRAMES, IS_OPEN, ON_PAGE, PEEK_ON, SEEN, STEADY, TAB, open, paneMenu, showCard, soonIn } from './lib/dashboard-inbox-panel-fixture.mjs';
 
 const SKIP = canDrive ? false : 'needs Chrome and a Node with WebSocket';
 
-test('the Inbox in the panel (part 8 of 10: every control: q2 and q3)', { skip: SKIP, timeout: 600000 }, async (t) => {
+test('the Inbox in the panel (part 7 of 9: every control: q1 to q3)', { skip: SKIP, timeout: 600000 }, async (t) => {
   const { p, soon, again, size, reload, fx, chrome, later, port } = await open(t, '#overview');
   const { Q } = fx;
   const len = () => p.ev('history.length');
@@ -56,6 +56,40 @@ test('the Inbox in the panel (part 8 of 10: every control: q2 and q3)', { skip: 
       const x = { url, body: JSON.parse(o.body || 'null') }; window.__posts.push(x);
       return f(u, o).then(async (r) => { x.status = r.status; x.out = await r.clone().text(); return r; }); }; })()`);
 
+    // q1: a choice, the standing-rule box, Answer: the rule rides on the answer, the card leaves
+    await show(`q:${q1}`, `q-${q1}`);
+    await press(IN(`[data-qcard="${q1}"] input[data-pick][value="Stripe"]`), "q1's Stripe");
+    await press(IN(`input[data-rulebox="${q1}"]`), "q1's rule box");
+    await soon(`document.querySelector(${JSON.stringify(IN(`input[data-rulebox="${q1}"]`))}).checked`, 'the rule box checked');
+    // the counts leave out a question answered on this page (inboxCount's ANSWERED, spec §2.2), even where the data read
+    // after the answer still has it open: the answer's read is the one from before it
+    await soon('window.__read === true', 'a read of the data through the wrap');
+    await p.ev('window.__stale = true; void 0');
+    // (no real read under way, none landed in the last 300 ms: none can land after the answer and drop it from ANSWERED)
+    await soon('window.__reading === 0', 'no read of the data under way');
+    await press(IN(`[data-answer="${q1}"]`), "q1's Answer");
+    const b1 = await posted('/api/answer', q1);
+    // the pick goes as its own field, the note (none here) as the words (kit-313)
+    assert.deepEqual([b1.answer, b1.choice], ['', 'Stripe']);
+    assert.equal(b1.rule, 'Stripe: the standing answer to questions like “Which processor?”', 'the rule box rides on the answer');
+    // kit-712 (R2): the tab's count is q (the open questions and the prompt), the button's and the title's inboxCount
+    // (q plus the two lessons): 7 and 9, where all three read 9 when the tab took inboxCount
+    const COUNTS = `[${TAB('inbox')}.querySelector('.n.qt-q')?.textContent, document.querySelector('.pagebar .tt .n.q')?.textContent, document.title.match(/^\\((\\d+)\\)/)?.[1]]`;
+    await soon(`window.__staleN > 0 && RAW.questions.some((q) => q.id === '${q1}') && !document.querySelector(${JSON.stringify(IN(`[data-qcard="${q1}"]`))})`, "a read with q1 still open, drawn")
+      .catch(async (e) => assert.fail(`${e.message}: ${JSON.stringify(await p.ev(`[window.__staleN, ${COUNTS}]`))}`));
+    await p.ev(FRAMES);
+    // q1 gone, the terminal's prompt still up: q 7 (five questions, the review and the prompt), .tt and the title 9
+    assert.deepEqual(await p.ev(COUNTS), ['7', '9', '9'], 'the tab says q, 7; .tt and the title say 9');
+    await p.ev('window.__stale = false; void 0');
+    await gone(q1);
+    // one redraw after the data says q1 is answered: Q's subject is no longer in the Inbox, so no pin of Q's in the panel
+    await soon(`!RAW.questions.some((q) => q.id === '${q1}')`, 'the data without q1');
+    await p.ev("document.getElementById('questions').firstElementChild.__old = 1; void 0");
+    await soon("!document.getElementById('questions').firstElementChild?.__old", 'a redraw');
+    await p.ev(FRAMES);
+    assert.equal(await p.ev(`tlInboxHome(TL.threads.find((x) => x.id === '${Q}'))`), false, 'Q is no longer Inbox-home');
+    assert.equal(await p.ev(`(() => { const b = ${PIN(Q)}; if (!b || b.hidden || !b.getClientRects().length) return false; const r = b.getBoundingClientRect(), k = document.getElementById('th-inbox').getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2; return x >= k.left && x <= k.right && y >= k.top && y <= k.bottom; })()`), false, "no pin of Q's inside #th-inbox");
+
     // q2: words typed into the note box survive a held redraw and a threads poll, focus and caret kept
     const TA = IN(`textarea[data-q="${q2}"]`);
     await show(`q:${q2}`, `q-${q2}`);
@@ -93,10 +127,13 @@ test('the Inbox in the panel (part 8 of 10: every control: q2 and q3)', { skip: 
     // stays (spec §2.7)
     await show(`lesson:${fx.L1}`, `k-${fx.L1}`);
     await press(IN(`#k-${fx.L1} a[href^="#observation/"]`), "the lesson's evidence link");
-    await soon("location.hash.startsWith('#observation/') && peekIsOpen() && getComputedStyle(document.getElementById('drawer')).transform === 'none'", 'the peek open beside the panel');
-    const peekHash = await p.ev('location.hash');
+    await soon(`${PEEK_ON('overview', 'observation/')} && peekIsOpen() && getComputedStyle(document.getElementById('drawer')).transform === 'none'`, 'the peek open beside the panel');
+    const overHash = await p.ev('location.hash');
     await show(`q:${q2}`, `q-${q2}`);
     await focusIn(TA, "q2's note, the peek open");
+    // (kit-268: q2's view, its i, joins the page's head under the peek, by replaceState; p kept, last)
+    const peekHash = await p.ev('location.hash');
+    assert.equal(peekHash, await p.ev(`headFor((() => { const h = parseHead(${JSON.stringify(overHash)}, SHELL_ROUTES); return { page: h.page, state: { ...h.state, i: ${JSON.stringify(q2)} } }; })())`), "q2's view under the peek");
     await p.key('Escape');
     await p.ev(FRAMES);
     await p.ev('new Promise((r) => setTimeout(() => r(true), 300))');
@@ -123,7 +160,7 @@ test('the Inbox in the panel (part 8 of 10: every control: q2 and q3)', { skip: 
   });
 });
 
-test('the Inbox in the panel (part 10 of 10: every control: the terminal\'s card, the sessions and the review)', { skip: SKIP, timeout: 600000 }, async (t) => {
+test('the Inbox in the panel (part 9 of 9: every control: the terminal\'s card, the sessions and the review)', { skip: SKIP, timeout: 600000 }, async (t) => {
   const { p, soon, again, size, reload, fx, chrome, later, port } = await open(t, '#overview');
   const { Q } = fx;
   const len = () => p.ev('history.length');

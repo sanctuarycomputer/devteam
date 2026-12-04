@@ -4,11 +4,11 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 import { dashboardOnFreePort, threadsFixture, until } from './lib/kit.mjs';
 import { canDrive, cleanup } from './lib/chrome.mjs';
-import { AT_REST, FRAMES, IS_OPEN, ON_PAGE, SEEN, STEADY, TAB, THF, clickSaying, open, showCard, soonIn } from './lib/dashboard-inbox-panel-fixture.mjs';
+import { AT_REST, FRAMES, IS_OPEN, ON_PAGE, PEEK_ON, SEEN, STEADY, TAB, THF, clickSaying, open, showCard, soonIn } from './lib/dashboard-inbox-panel-fixture.mjs';
 
 const SKIP = canDrive ? false : 'needs Chrome and a Node with WebSocket';
 
-test('the Inbox in the panel (part 5 of 10: at 900px and below)', { skip: SKIP, timeout: 600000 }, async (t) => {
+test('the Inbox in the panel (part 5 of 9: at 900px and below)', { skip: SKIP, timeout: 600000 }, async (t) => {
   const { p, soon, again, size, reload, fx, chrome, later, port } = await open(t, '#overview');
   const { Q } = fx;
   const len = () => p.ev('history.length');
@@ -32,7 +32,7 @@ test('the Inbox in the panel (part 5 of 10: at 900px and below)', { skip: SKIP, 
       await showCard(p, soon, `lesson:${fx.L1}`, `k-${fx.L1}`);
       await p.ev(`document.querySelector(${JSON.stringify(LINK)}).scrollIntoView({ block: 'center' }); void 0`);
       await soon(STEADY(LINK), `${what}: the link at rest`);
-      await clickSaying(p, LINK, () => soon(`location.hash.startsWith('#observation/') && ${PEEK_AT_REST}`, `${what}: the peek open, at rest`), { firstLine: true });
+      await clickSaying(p, LINK, () => soon(`${PEEK_ON('goals', 'observation/')} && ${PEEK_AT_REST}`, `${what}: the peek open, at rest`), { firstLine: true });
       assert.equal(await p.ev(TOP('#drawer')), true, `${what}: the peek is on top at its centre, over the panel`);
     };
     for (const [w, h] of [[720, 800], [390, 844]]) {
@@ -107,7 +107,7 @@ test('the Inbox in the panel (part 5 of 10: at 900px and below)', { skip: SKIP, 
     await p.ev(`document.querySelector(${JSON.stringify(QL)}).scrollIntoView({ block: 'center' }); void 0`);
     await soon(STEADY(QL), 'the link at rest');
     await p.click(QL);
-    await soon(`location.hash === '#q/${D}' && ${PEEK_AT_REST} && !!document.querySelector('#drawer-body [data-answered-go]')`, "the defaulted question's peek, its How it changes link");
+    await soon(`${PEEK_ON('goals', `q/${D}`)} && ${PEEK_AT_REST} && !!document.querySelector('#drawer-body [data-answered-go]')`, "the defaulted question's peek, its How it changes link");
     assert.equal(await p.ev(TOP('#drawer')), true, 'the peek is on top of the panel');
     await soon(STEADY('#drawer-body [data-answered-go]'), 'the How it changes link at rest');
     await p.click('#drawer-body [data-answered-go]');
@@ -119,7 +119,7 @@ test('the Inbox in the panel (part 5 of 10: at 900px and below)', { skip: SKIP, 
     assert.equal(await p.ev(SEEN_FOCUSED), true, `still, a frame later: ${JSON.stringify(await where())}`);
     // × on the panel: the peek it was opened from, on top again
     await p.click('#th-close');
-    await soon(`!${IS_OPEN} && location.hash === '#q/${D}' && ${PEEK_AT_REST} && ${TOP('#drawer')}`, '× on the panel: the peek on top again');
+    await soon(`!${IS_OPEN} && ${PEEK_ON('goals', `q/${D}`)} && ${PEEK_AT_REST} && ${TOP('#drawer')}`, '× on the panel: the peek on top again');
     await p.ev("location.hash = '#overview'");
     await soon("location.hash === '#overview' && document.getElementById('drawer').hidden", 'Overview, the peek closed');
     // the lesson peek's Inbox link, from a lesson peek opened over the panel
@@ -146,7 +146,7 @@ test('the Inbox in the panel (part 5 of 10: at 900px and below)', { skip: SKIP, 
 
 });
 
-test('the Inbox in the panel (part 6 of 10: /view/)', { skip: SKIP, timeout: 600000 }, async (t) => {
+test('the Inbox in the panel (part 6 of 9: /view/)', { skip: SKIP, timeout: 600000 }, async (t) => {
   const { p, soon, again, size, reload, fx, chrome, later, port } = await open(t, '#overview');
   const { Q } = fx;
   const len = () => p.ev('history.length');

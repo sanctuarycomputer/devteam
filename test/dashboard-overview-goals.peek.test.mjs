@@ -31,7 +31,7 @@ test('goal peek and Upkeep peek', { ...CHROME, timeout: 300000 }, async (t) => {
   // Upkeep's card on Goals opens Upkeep's peek (not a "not found" one)
   await soon(`!!document.querySelector('#goals .card.goal.upkeep .heartbeat')`, 'Upkeep\'s card');
   await p.click('#goals .card.goal.upkeep .heartbeat');
-  await soon(`location.hash === '#goal/upkeep' && DRAWER.kind === 'goal' && ${PEEK_KEYS}.includes('What it covers')`, 'Upkeep\'s peek from its card');
+  await soon(`location.hash === '#goals?p=goal%2Fupkeep' && DRAWER.kind === 'goal' && ${PEEK_KEYS}.includes('What it covers')`, 'Upkeep\'s peek from its card');
   assert.deepEqual(await p.ev(PEEK_KEYS), ['ID', 'Status', 'Hold', 'What it covers', 'How it changes'], 'running, no chores: no Held because, no Chores in flight');
   assert.match(await p.ev(`${ddOf('What it covers')}.textContent`), /^Chores, CI fixes, research, retros, kit syncs and the improvement loop’s trials and proposals\.?$|^Chores, CI fixes, research, retros, kit syncs and the improvement loop's trials and proposals\.?$/);
   // held with a reason, a chore in flight
@@ -121,7 +121,8 @@ test('goal peek and Upkeep peek', { ...CHROME, timeout: 300000 }, async (t) => {
   await go(`#ticket/${encodeURIComponent(ids.t1a)}`);
   await soon(`DRAWER.kind === 'ticket' && !!document.querySelector('#drawer-body section.attrs')`, 'a ticket\'s peek');
   assert.equal(await p.ev(`document.querySelectorAll('#drawer-body select[data-impact]').length`), 0, 'no impact form on a ticket\'s peek');
+  // a legacy head, cold: rewritten to the peek over its home, Goals (kit-268)
   await go('#goal/upkeep');
-  await soon(`${PEEK_KEYS}.includes('What it covers')`, 'Upkeep\'s peek');
+  await soon(`location.hash === '#goals?p=goal%2Fupkeep' && ${PEEK_KEYS}.includes('What it covers')`, 'Upkeep\'s peek, over Goals');
   assert.equal(await p.ev(`document.querySelectorAll('#drawer-body select[data-impact]').length`), 0, 'no impact form on Upkeep\'s peek');
 });
