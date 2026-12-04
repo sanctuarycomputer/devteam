@@ -35594,11 +35594,18 @@ function dirtyHash(exclude) {
   const run = (args) => spawnSync('git', args, { cwd: repoRoot, maxBuffer: 1 << 30 });
   const spec = ['--', '.', ...(exclude ? [`:(exclude)${exclude}`] : [])];
   const status = run(['status', '--porcelain', '--untracked-files=all', ...spec]).stdout?.toString() ?? '';
-  if (!status.trim()) return null;
+  // a tracked file marked skip-worktree (S) or assume-unchanged (lowercase) is hidden from status and
+  // diff alike: whether it changed can't be seen, so its being marked makes the tree dirty
+  const hidden = (run(['ls-files', '-v', '-z', ...spec]).stdout?.toString() ?? '').split('\0').filter((l) => /^(?:[a-z]|S) /.test(l)).map((l) => l.slice(2));
+  if (!status.trim() && !hidden.length) return null;
   const h = crypto.createHash('sha256').update(run(['diff', '--binary', 'HEAD', ...spec]).stdout ?? '');
   for (const f of run(['ls-files', '-z', '--others', '--exclude-standard', ...spec]).stdout.toString().split('\0').filter(Boolean)) {
     h.update(`\0${f}\0`);
     try { h.update(fs.readFileSync(path.join(repoRoot, f))); } catch { /* gone, or a folder: its name is counted */ }
+  }
+  for (const f of hidden) {
+    h.update(`\0hidden\0${f}\0`);
+    try { h.update(fs.readFileSync(path.join(repoRoot, f))); } catch { /* gone: its name is counted */ }
   }
   return h.digest('hex');
 }
@@ -35690,6 +35697,22 @@ function proofProblem(id, file, read, { landedOnly = false } = {}) {
   if (g.proof !== proofHash(p) || (g.proof_cmd !== undefined && g.proof_cmd !== proofRunKey(p.command, p.cwd)) || g.sha !== p.sha || g.ok !== (p.exit_code === 0) || g.created_by !== p.by || g.gate !== p.gate || (g.repo ?? null) !== (p.repo ?? null)) return bad(`its log line ${p.log} records a different run: the record was written or edited by hand (its log line binds every field)`);
   return { p, counts };
 }
+// Whether a commit holds the same code as the head: 'same' when nothing differs between them but this
+// ticket's review records and proofs, 'changed', or 'missing' (not in this clone). Kept per process
+// for each head and commit, so a check-ticket judging many cites asks git once a commit.
+const codeSinceMemo = new Map();
+function codeSince(ctx, sha) {
+  if (sha === ctx.codeHead) return 'same';
+  if (!FULL_SHA.test(sha ?? '')) return 'missing';
+  const k = `${ctx.codeR.name}\0${ctx.codeHead}\0${ctx.codeExclude ?? ''}\0${sha}`;
+  if (!codeSinceMemo.has(k)) {
+    // tests only: each commit git is asked about
+    if (process.env.DEVTEAM_TEST_PROOF_TRACE) process.stderr.write(`proof code probe ${sha}\n`);
+    codeSinceMemo.set(k, ctx.codeR.git(['cat-file', '-e', `${sha}^{commit}`]) === null ? 'missing'
+      : ctx.codeR.git(['diff', '--quiet', sha, ctx.codeHead, '--', '.', ...(ctx.codeExclude ? [`:(exclude)${ctx.codeExclude}`] : [])]) !== null ? 'same' : 'changed');
+  }
+  return codeSinceMemo.get(k);
+}
 // One proof judged: its own consistency first, then whether the code head is the code it tested,
 // what it showed (passed: exit 0, TAP, no failure or cancellation, at least one pass; failed;
 // inconclusive: exit 0 with no TAP or nothing passing), and whether it is of the full suite (the
@@ -35712,15 +35735,14 @@ function judgeProof(ctx, file) {
   const view = {
     file, json_sha256, sha: p.sha, ...(p.repo ? { repo: p.repo } : {}), gate: p.gate, scope: full ? 'full' : 'partial', result, exit_code: p.exit_code, counts, command: p.command, cwd: p.cwd, node: p.node, started: p.started, ended: p.ended, by: p.by, log: p.log,
     ...(scopeWhy ? { scope_why: scopeWhy } : {}),
-    ...(c.unlanded ? { unverified: `its run (${p.log}) is not in the landed log, which is all a forge's CI reads: unverifiable there until the log lands (log-sync, then merge --chore log); merge checks it on the box` } : {}),
+    ...(c.unlanded ? { unverified: `its run (${p.log}) is not in the landed log, which is all a forge's CI reads: unverifiable there until the log lands (log-sync, then merge --chore log); check-ticket and merge, on the box, read the live log and fail it if it is missing there` } : {}),
   };
   if ((p.repo ?? 'home') !== ctx.codeR.name) return { ...view, status: 'broken', why: `it proves ${p.repo ?? 'home'}'s code, and ${ctx.id}'s is in ${ctx.codeR.name}` };
   if (p.dirty) return { ...view, status: 'dirty', why: p.changed_during_run ? 'HEAD or the tree changed while it ran: no commit names what it tested' : `run with uncommitted changes (diff ${String(p.diff_sha256).slice(0, 12)}): no commit names what it tested` };
   if (p.sha === ctx.codeHead) return { ...view, status: 'current' };
-  if (ctx.codeR.git(['cat-file', '-e', `${p.sha}^{commit}`]) === null) return { ...view, status: 'stale', why: `${p.sha.slice(0, 12)} is not in this clone` };
-  // the same code: nothing differs between the tested commit and the head but this ticket's review records and proofs
-  const same = ctx.codeR.git(['diff', '--quiet', p.sha, ctx.codeHead, '--', '.', ...(ctx.codeExclude ? [`:(exclude)${ctx.codeExclude}`] : [])]) !== null;
-  return same ? { ...view, status: 'current', why: `tested ${p.sha.slice(0, 12)}; only review records changed since` } : { ...view, status: 'stale', why: `tested ${p.sha.slice(0, 12)}; the code changed since` };
+  const code = codeSince(ctx, p.sha);
+  if (code === 'missing') return { ...view, status: 'stale', why: `${p.sha.slice(0, 12)} is not in this clone` };
+  return code === 'same' ? { ...view, status: 'current', why: `tested ${p.sha.slice(0, 12)}; only review records changed since` } : { ...view, status: 'stale', why: `tested ${p.sha.slice(0, 12)}; the code changed since` };
 }
 // Every proof committed at the records head, judged. A current proof is superseded by a newer run
 // of the same command (proofRunKey) at the same code that disagrees with it: a pass by a newer
@@ -35732,16 +35754,15 @@ function judgeProof(ctx, file) {
 function proofVerdict(ctx) {
   const files = (ctx.recR.git(['ls-tree', '--name-only', `${ctx.recHead}:${ctx.dir}`]) ?? '').split('\n').filter((f) => PROOF_FILE.test(f)).sort();
   const proofs = files.map((f) => judgeProof(ctx, f));
-  const sameCode = new Map();
-  const isSameCode = (sha) => {
-    if (sha === ctx.codeHead) return true;
-    if (!sameCode.has(sha)) sameCode.set(sha, FULL_SHA.test(sha ?? '') && ctx.codeR.git(['cat-file', '-e', `${sha}^{commit}`]) !== null && ctx.codeR.git(['diff', '--quiet', sha, ctx.codeHead, '--', '.', ...(ctx.codeExclude ? [`:(exclude)${ctx.codeExclude}`] : [])]) !== null);
-    return sameCode.get(sha);
-  };
   const runs = proofs.filter((p) => p.status === 'current').map((p) => ({ key: proofRunKey(p.command, p.cwd), at: p.ended, passed: p.result === 'passed', name: p.file, log: p.log }));
+  // per command, the oldest current proof's end: a log run of another command, or no newer than
+  // that, can supersede nothing, so git is asked only about recent runs of a proven command
+  const since = new Map();
+  for (const r of runs) if (typeof r.at === 'string' && !(since.get(r.key) <= r.at)) since.set(r.key, r.at);
   const seen = new Set(proofs.map((p) => p.log).filter(Boolean));
   for (const l of readLog().byType.get('gate') ?? []) {
-    if (!l.proof || !l.proof_cmd || seen.has(l.id) || l.dirty || (l.repo ?? 'home') !== ctx.codeR.name || !isSameCode(l.sha)) continue;
+    if (!l.proof || !l.proof_cmd || seen.has(l.id) || l.dirty || (l.repo ?? 'home') !== ctx.codeR.name) continue;
+    if (!since.has(l.proof_cmd) || typeof l.created_at !== 'string' || !(l.created_at > since.get(l.proof_cmd)) || codeSince(ctx, l.sha) !== 'same') continue;
     runs.push({ key: l.proof_cmd, at: l.created_at, passed: l.proof_passed === true, name: `run ${l.id} (in the log; its proof is not committed here)`, log: l.id });
   }
   for (const p of proofs) {

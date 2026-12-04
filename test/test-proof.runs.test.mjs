@@ -259,3 +259,45 @@ test('a record forged with a log line of its own is still judged: another gate, 
   assert.equal(f.scope, 'partial');
   assert.match(f.scope_why, /run in src, not at the checkout's root/);
 });
+
+// B-F1: the log keeps every proof run of every ticket, ever. verify asks git only about recent runs
+// of a command a current proof ran (newer than the oldest such proof), once a commit, so its cost is
+// bounded by those, not by the log's age. And a newer failing run at other code supersedes nothing.
+test('old log runs and other commands\' runs cost no git; a newer failing run at other code leaves a pass citable', () => {
+  write(path.join(F.old, 'src/a.mjs'), 'export const a = 11;\n');
+  const other = commit('code a failing run elsewhere tested');
+  write(path.join(F.old, 'src/a.mjs'), 'export const a = 12;\n');
+  commit('code for the cost run');
+  assert.equal(prove().status, 0);
+  const real = readJson(newest('.json'));
+  commit('a pass');
+  const live = path.join(F.old, `docs/devteam/run/log/${ID}.jsonl`);
+  const line = fs.readFileSync(live, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((l) => l.id === real.log);
+  assert.ok(line, 'the real run\'s line');
+  const at0 = Date.parse(real.started) - 90 * 86400000;
+  const fake = (i) => crypto.createHash('sha1').update(`old-${i}`).digest('hex');
+  const lineAt = (at, edit) => ({ ...line, id: line.id.replace(/-\d{8}-\d{9}-/, `-${at.slice(0, 10).replace(/-/g, '')}-${at.slice(11, 23).replace(/[:.]/g, '')}-`), at, ...edit });
+  // 400 old runs: half of this very command, half of other tickets' commands, each at its own commit, all failing
+  const old = [];
+  for (let i = 0; i < 400; i++) {
+    const at = new Date(at0 + i * 1000).toISOString();
+    old.push(JSON.stringify(lineAt(at, { sha: fake(i), ok: false, proof_passed: false, proof: hash(`p${i}`), ...(i % 2 ? { proof_cmd: hash(`cmd${i}`) } : {}) })));
+  }
+  // and a newer failing run of the same command at other code (another ticket's, or before main came in)
+  // (two of them: git is asked about their commit once)
+  const newer = [1000, 2000].map((d) => JSON.stringify(lineAt(new Date(Date.now() + d).toISOString(), { sha: other, ok: false, proof_passed: false, proof: hash(`newer${d}`) })));
+  fs.appendFileSync(live, `${[...old, ...newer].join('\n')}\n`);
+  const r = F.run(F.old, ['test-proof', 'verify', ID, '--json'], { ...WORKER, DEVTEAM_TEST_PROOF_TRACE: '1' });
+  const v = JSON.parse(r.out);
+  const p = byFile(v, path.join(proofs, path.basename(newest('.json'))));
+  assert.equal(p.citable, true, `a failing run at other code supersedes nothing: ${p.superseded_by}`);
+  assert.equal(v.ok, true);
+  const probes = r.err.split('\n').filter((l) => l.startsWith('proof code probe ')).map((l) => l.slice(17));
+  const fakes = new Set(old.map((o) => JSON.parse(o).sha));
+  assert.equal(probes.filter((s) => fakes.has(s)).length, 0, 'no git for a run older than every current proof, or of another command');
+  assert.equal(probes.filter((s) => s === other).length, 1, 'the newer run of the command, at other code, is asked about once');
+  assert.equal(new Set(probes).size, probes.length, 'each commit is asked about once');
+  // the committed proofs at earlier commits, each once, and the newer run: nothing that grows with the log
+  const committed = new Set(v.proofs.map((x) => x.sha).filter((s) => s !== v.head));
+  assert.ok(probes.length <= committed.size + 1, `${probes.length} probes for ${committed.size} earlier proof commits`);
+});

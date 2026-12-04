@@ -273,6 +273,19 @@ test('a dirty run, and one whose tree or HEAD changed while it ran, is never cur
   assert.equal(m.dirty, true);
   F.g(['add', '-A', proofs], F.old); F.g(['commit', '-qm', 'HEAD moved during the run'], F.old);
   assert.equal(verifyJson().ok, true, 'the clean full proof still stands');
+  // a lasting edit hidden from git status by an index flag (B-N1): the run is dirty all the same
+  for (const flag of ['skip-worktree', 'assume-unchanged']) {
+    F.g(['update-index', `--${flag}`, 'src/a.mjs'], F.old);
+    write(path.join(F.old, 'src/a.mjs'), 'export const a = 4;\n');
+    assert.equal(F.g(['status', '--porcelain'], F.old), '', `${flag}: git status sees nothing`);
+    provePartial();
+    const h = readJson(newest('.json'));
+    assert.equal(h.dirty, true, `${flag}: a marked file makes the run dirty`);
+    for (const f of [newest('.json'), newest('.tap')]) fs.rmSync(f);
+    F.g(['update-index', `--no-${flag}`, 'src/a.mjs'], F.old);
+    F.g(['checkout', '-q', '--', 'src/a.mjs'], F.old);
+  }
+  assert.equal(F.g(['status', '--porcelain'], F.old), '');
 });
 
 test('test-proof refuses an unknown ticket, and a missing suite', () => {
