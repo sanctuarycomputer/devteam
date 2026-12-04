@@ -37,3 +37,9 @@ export function elapse(old, ms) {
   assert.ok(n > 0, 'elapse moved no line');
   return n;
 }
+
+// Part i of k of a list (i from 1): the items at indexes j with j % k === i - 1, interleaved, so each part gets its
+// share of the list's costly stretches. The k parts together are the list, each item once.
+export function slice(list, i, k) {
+  return list.filter((_, j) => j % k === i - 1);
+}
