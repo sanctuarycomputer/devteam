@@ -12,7 +12,7 @@ import { canDrive } from './lib/chrome.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { a, ok, sleep } from './lib/browser-view-fixture.mjs';
+import { a, ok } from './lib/browser-view-fixture.mjs';
 import { dsite, dialogsFile, allow, timed } from './lib/browser-dialogs-fixture.mjs';
 
 // CI's Node 22 and 24 jobs have Chrome: there the file must run, never skip.
@@ -22,6 +22,9 @@ const opts = { skip, timeout: 120000 };
 if (mustRun && !canDrive) test('Chrome is needed on CI\'s Node 22+', () => assert.fail('Chrome is needed on CI\'s Node 22+: this file must run there, not skip'));
 dialogsFile();
 
+// kit-1207: bounded's timer never holds the process: alone in this file, a held 45 s timer kept the file
+// open ~37 s after its last hook (CI run 47342960195: 38.3 s outside the test on Node 22 and 24).
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms).unref());
 // browser <args> within ms, else null (the CLI is left to its own 90 s kill)
 const bounded = (args, ms) => Promise.race([timed(args), sleep(ms).then(() => null)]);
 
