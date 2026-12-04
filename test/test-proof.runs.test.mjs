@@ -58,6 +58,7 @@ commit('the work');
 const proveIn = (cwd, args, env = {}) => { const r = runNode(path.join(F.old, 'docs/devteam/scripts/devteam.mjs'), args, { cwd, env: F.env({ ...WORKER, ...env }) }); return { status: r.status, out: r.stdout.trim(), err: r.stderr.trim() }; };
 const ENVCHECK = `test "$DEVTEAM_GATE_TICKET" = "${ID}" && test "$(pwd -P)" = "$(git rev-parse --show-toplevel)" && printf 'ok 1 - env\\n# tests 1\\n# pass 1\\n# fail 0\\n'`;
 
+// the pattern before the file: Node 18 and 20 pass what follows a file to the test, not to node
 test('a gate runs at the checkout\'s root with merge\'s env, from any folder; only the test gate is the full suite', () => {
   write(path.join(F.old, 'src/a.mjs'), 'export const a = 6;\n');
   commit('code for the root run');
@@ -68,7 +69,7 @@ test('a gate runs at the checkout\'s root with merge\'s env, from any folder; on
   assert.equal(p.cwd, '.');
   assert.equal(p.scope, 'full');
   assert.equal(p.counts.pass, 2);
-  setGates({ test: SUITE, envcheck: ENVCHECK, smoke: `${SUITE} --test-name-pattern=two` });
+  setGates({ test: SUITE, envcheck: ENVCHECK, smoke: SUITE.replace('--test-reporter=tap', '--test-reporter=tap --test-name-pattern=two') });
   try {
     const e = proveIn(path.join(F.old, 'src'), ['test-proof', '--gate', 'envcheck']);
     assert.equal(e.status, 0, `merge's env and folder: ${e.out}\n${e.err}`);
