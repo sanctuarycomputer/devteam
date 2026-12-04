@@ -18,11 +18,12 @@ const W2 = JSON.parse(world2('cases.json'));
 const CASES = W2.cases.filter((c) => c.doc === 'self');
 // What the surfaces read: each case, and the two outside cases one folder further out, since the
 // fixture's project is one folder deeper than cases.json's root (so they leave its repo too).
-const SURFACE = [...CASES.map((c) => ({ name: c.file, text: world2(c.file) })),
+const SURFACE = [...CASES.map((c) => ({ name: c.file, text: world2(c.file) })), { name: 'self.md, its world first', text: world2('self.md').replace('It controls its code', 'It controls all its code') },
   ...['cases/self-part-outside.md', 'cases/self-part-outside-escaped.md'].map((f) => ({ name: `${f}, one folder further out`, text: world2(f).replace('/shop/)', '/../shop/)') }))];
 // cases.json's root is docs/project; the fixture's project is docs/devteam/project, so its docs/x is docs/devteam/x
 const PARTS = Object.fromEntries(W2.paths.map((p) => [`docs/devteam/${p.slice('docs/'.length)}`, 'x\n']));
 const SELF_MD = world2('self.md');
+const NOT_WORLD = 'its first ## section is not its world: open with a ## section naming the world, situate the project in its world before its code (supervisor.md, Drafting the Self); a Self written before this rule gains its world in its next draft, even a small fix';
 const STRATEGY = world2('strategy.md');
 
 function proj(name, { strategy = STRATEGY, self = SELF_MD, files = PARTS, visibility = 'private' } = {}) {
@@ -82,7 +83,14 @@ const withProject = (name, opts, body) => async (t) => {
 const selfErrors = (text) => [...text.matchAll(/^(?:error: self\.md: |fail: .*self\.md: )(.*)$/gm)].map((m) => m[1]);
 
 test('P2 self check and check-pr give each world2 self case the reference checker\'s errors, and chore pr refuses or pushes as it says (kit-862)', withProject('p-cases', {}, async (W, check) => {
-  const oracle = (text) => refCheckSelf(text, { root: P, has: W.has }).errors;
+  // the reference's errors; past them, the world check (kit, situate-in-world): world2's self.md has its
+  // world first, and no case text has a ## heading naming a world, so each that passes the reference
+  // is refused for its world, alone
+  const oracle = (text) => {
+    const e = refCheckSelf(text, { root: P, has: W.has }).errors;
+    return e.length || text.startsWith('# Self\n\n## Its world\n') ? e : [NOT_WORLD];
+  };
+  assert.ok(SURFACE.slice(0, CASES.length).concat(SURFACE.slice(CASES.length + 1)).every((c) => !/^ {0,3}##[ \t][^\n]*world/im.test(c.text)), 'P2 no case text names a world');
   await check('P2 self check: each case\'s errors, exit 1 only with one', () => {
     assert.equal(SURFACE.filter((c) => oracle(c.text).some((e) => e.includes('leaves the repo'))).length, 2, 'P2 two texts leave the fixture\'s repo');
     for (const c of SURFACE) {

@@ -179,17 +179,12 @@ test('ack budget: the supervisor\'s fourth ack is refused, the owner\'s passes, 
     assert.notEqual(a.detail, asked, `its clock ticked: "${asked}" then "${a.detail}"`);
     assert.equal(a.ack.question, q);
   });
-  await t.test('a held move (medium inside its date) spent by the budget is asked at medium, not the budget\'s high', () => {
+  await t.test('a held move is waiting, a valid wait: no move finding to ack, however long it sits', () => {
     sup(['ticket', 'hold', 'ch-02-two', '--reason', 'waits on the vendor', '--for', 'external:the-vendor', '--until', new Date(Date.now() + 7 * DAY).toISOString().slice(0, 10)]);
-    const held = () => json(ok(old, ['metrics', '--json'])).findings.find((x) => x.kind === 'move-stalled' && x.subject.startsWith('ticket:ch-02-two held'));
-    const wait = () => { const end = Date.now() + 60000; let x; while (!(x = held())) { assert.ok(Date.now() < end, 'the held move is stalled within a minute'); sleep(1000); } return x; };
-    let x = wait();
-    assert.equal(x.severity, 'medium', 'a hold inside its date is medium');
-    for (let i = 0; i < 3; i++) { sup(['ack', 'move-stalled', x.subject, '--reason', `waiting, ${i + 1}`]); x = wait(); }
-    assert.equal(x.ack_spent, true);
-    assert.equal(x.severity, 'high', 'the budget raised it');
-    const q = sup(['ask', '--acks', `move-stalled ${x.subject}`, '--question', 'Leave the second ticket held for the vendor?', '--recommendation', 'Yes', '--stake', '1', '--urgency', '1']).split('\n').pop().trim();
-    assert.equal(json(ok(old, ['questions', '--id', q, '--json']))[0].acks.severity, 'medium', 'its severity as raised, before the budget');
+    const m = json(ok(old, ['moves', '--json'])).moves.find((x) => x.subject === 'ticket:ch-02-two');
+    assert.deepEqual([m.move, m.flag, m.rung], ['held', 'waiting', 0]);
+    sleep(12000); // past next_move_stall_hours (9 s here)
+    assert.ok(!json(ok(old, ['metrics', '--json'])).findings.some((x) => /^move-/.test(x.kind) && x.subject.startsWith('ticket:ch-02-two held')), 'no move-stalled on a hold in its window');
   });
 });
 
@@ -414,6 +409,10 @@ const OPAQUE = {
   'package-source-npm-ready': 'the package check\'s words', 'package-source-differs': 'the package check\'s words', 'package-pin-skipped': 'the package check\'s words',
 };
 const MEASURED_KINDS = ['slow-gate', 'slow-test', 'reply-slow', 'probe-costly'];
+// a finding whose subject carries what it measures, so its detail reads the same whatever moves in it:
+// escaped-defects' subject is the all-time total, and its detail's window count and retro date move with
+// time alone (escaped-defects-window.test.mjs)
+const SUBJECT_FACTS = ['escaped-defects'];
 test('owner ack from the Inbox: every finding template, clock moved alone and measurement moved alone (the reviewers\' probe)', () => {
   const { ackFacts } = loadRuling(null);
   const calls = scanTemplates(SRC);
@@ -432,6 +431,7 @@ test('owner ack from the Inbox: every finding template, clock moved alone and me
     }
     for (const m of v.measures) {
       probes++;
+      if (SUBJECT_FACTS.includes(c.kind)) { if (ackFacts(v.base, c.kind) !== ackFacts(m, c.kind)) wrong.push(`${c.kind}: its subject carries the facts, yet "${v.base}" vs "${m}" read otherwise`); continue; }
       if (ackFacts(v.base, c.kind) === ackFacts(m, c.kind)) wrong.push(`${c.kind}: one measurement moved, "${v.base}" vs "${m}" read the same`);
     }
   }
