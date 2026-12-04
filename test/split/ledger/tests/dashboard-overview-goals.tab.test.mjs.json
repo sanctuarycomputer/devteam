@@ -2,6 +2,6 @@
   "file": "test/dashboard-overview-goals.tab.test.mjs",
   "ticket": "kit-1131-dashboard-files-split-rest",
   "sha256": "9d5b6a9f8cafee31d67ee1c6dae012fdd6ddf00deb7fec8fe806a2df367945ab",
-  "source_sha256": "33610a0b9cbfdbc889a8800a5dbe4c49b34bba8fc4c45ecc821c44adc952d83a",
+  "source_sha256": "7e6d99776a81cc9d667b26b1408fa93a72f6a0668103d3ab8e71dc9c9d31b189",
   "note": "kit-1131-dashboard-files-split-rest: split from dashboard-overview-goals.test.mjs, cut from the tree's copy by the kit's own layout; no line of a test changed. Before: kit-1116-apps-port-kit-713: kit-1116: kit-713's hunk for this file (3f3d465a): the next question's card opened from its row before it is measured. Before: kit-1012: the hub half reads apps/hub/src: no copy of either shell block, and an import of the very file the index half reads. Before: kit-1110: kit-712's filter press (d5597321)."
 }
