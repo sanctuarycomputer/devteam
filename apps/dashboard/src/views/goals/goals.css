@@ -28,4 +28,5 @@
   .next-move.flag { background: color-mix(in srgb, var(--red) 8%, transparent); box-shadow: inset 2px 0 0 var(--red); }
   .next-move.flag .age { color: var(--red-fg); font-weight: 500; }
   .next-move.quiet { opacity: .75; }
+  .next-move.waiting { box-shadow: inset 2px 0 0 var(--muted); }
 /* next-move-css end */
