@@ -253,7 +253,12 @@ test('Self Improvement: sortable record tables, Orient as knowledge, lessons you
           // its own record: the kind and id its row's subject names (a question is #q/…), a signal by its key
           const want = await p.ev(`(() => { const tr = ${rowsOf(tab)}[${i}]; const s = tr.querySelector('[data-subject]')?.dataset.subject; if (!s) return /web\\/e2e/.test(tr.textContent) ? ['signal', ${JSON.stringify(SIG)}] : null; const at = s.indexOf(':'); return [{ question: 'q' }[s.slice(0, at)] ?? s.slice(0, at), s.slice(at + 1)]; })()`);
           assert.ok(want, `${tab} row ${i} names its record`);
-          await soon(`location.hash === ${withPeek(at, `#${want[0]}/${encodeURIComponent(want[1])}`)} && !document.getElementById('drawer').hidden && DRAWER.id === ${JSON.stringify(want[1])}`, `${tab} row ${i} opens its own peek (${want.join('/')}) on ${how}`);
+          const wantHead = withPeek(at, `#${want[0]}/${encodeURIComponent(want[1])}`);
+          await soon(`location.hash === ${wantHead} && !document.getElementById('drawer').hidden && DRAWER.id === ${JSON.stringify(want[1])}`, `${tab} row ${i} opens its own peek (${want.join('/')}) on ${how}`).catch(async (e) => {
+            // where the page was when the wait gave up: the head, the one expected, the peek, the focus and the entry's state
+            const was = await p.ev(`JSON.stringify({ hash: location.hash, want: ${wantHead}, drawer: { hidden: document.getElementById('drawer').hidden, id: DRAWER?.id ?? null }, active: { id: document.activeElement?.id ?? null, tag: document.activeElement?.tagName ?? null }, state: history.state })`).catch((x) => `unreadable: ${x.message}`);
+            assert.fail(`${e.message}; the page: ${was}`);
+          });
           await closePeek();
         }
       }

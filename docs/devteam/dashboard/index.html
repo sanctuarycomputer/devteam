@@ -8600,6 +8600,7 @@ function cardFields(id, card) {
 }
 function putBackCard(id, f) {
   ANSWERED.delete(id);
+  ANSWERED_HERE.delete(id);
   if (f.note !== undefined) drafts[id] = f.note;
   if (f.pick !== undefined) picks[id] = f.pick;
 }
@@ -9102,6 +9103,9 @@ document.addEventListener('change', (e) => {
 const seenHash = (id) => (DATA?.questions || []).find((x) => x.id === id)?.hash;
 // Once an answer is saved the card says so at once; the next refresh removes it.
 const ANSWERED = new Map();
+// The questions answered on this page (markAnswered), until a refusal puts the card back (putBackCard): their
+// Inbox view's i is dropped with no peek once the card leaves (thDecide), where one answered elsewhere becomes its p
+const ANSWERED_HERE = new Set();
 // An answer the server refused, per question: { reason, n }, drawn on every copy of its card until the
 // owner dismisses it, presses again, the answer goes through or the question closes. n counts every
 // refusal, so a second one with the same reason still redraws a thread's copy.
@@ -9112,6 +9116,7 @@ let REFUSALS = 0;
 const qcardOf = (el) => { const card = el.closest('[data-qcard]'); const pre = /^[tp]-/.exec(card?.id ?? '')?.[0] ?? ''; return { card, pre, errId: `${pre}${card?.dataset.qcard ?? ''}` }; };
 function markAnswered(id, text) {
   ANSWERED.set(id, text);
+  ANSWERED_HERE.add(id);
   // both copies: the Inbox's and a thread card's
   for (const card of document.querySelectorAll(`[data-qcard="${CSS.escape(id)}"]`)) { card.classList.add('done'); card.innerHTML = `<div class="answered-note"><i class="icon-circle-check" aria-hidden="true"></i> Answered: <b>${esc(text)}</b></div>`; }
 }
@@ -12235,14 +12240,15 @@ function thDecide() {
   // i only beside the Inbox's th (as parseHead keeps it), and once the threads and the data the Inbox draws are read:
   // an i the Inbox has no card for (answered, defaulted or withdrawn since, a lesson decided, or no id at all) becomes
   // that record's peek, p=lesson/<id> for a k-…, else p=q/<id> (dashboard-shell@5); a question whose answer is posting
-  // here (ANSWERED) keeps it, so a refusal shows its view again
+  // here (ANSWERED) keeps it, so a refusal shows its view again; one answered on this page (ANSWERED_HERE) leaves with no
+// peek: the answer is on screen where it was given, and a peek would cover the panel it was given in
   if (s.i !== undefined && s.th !== 'inbox' && s.th !== 'questions') delete s.i;
   // Under a link head (talk/, review/, a legacy head) the head in force is the stamp's page, which never holds p
   // (dashboard-shell §7): there the i is dropped alone, the link left on screen (task-5-2 F1)
   const at = parseHead(location.hash, SHELL_ROUTES), link = at.link !== undefined || !!at.legacy;
   let peek = false;
   if (s.i !== undefined && thReady() && FEED.d && !inboxCardOf(s.i) && !ANSWERED.has(s.i)) {
-    if (s.i && !link) { s.p = `${s.i.startsWith('k-') ? 'lesson' : 'q'}/${s.i}`; peek = true; }
+    if (s.i && !link && !ANSWERED_HERE.has(s.i)) { s.p = `${s.i.startsWith('k-') ? 'lesson' : 'q'}/${s.i}`; peek = true; }
     delete s.i;
   }
   const next = headFor({ page: p.page, state: s });
