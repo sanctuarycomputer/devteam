@@ -72,6 +72,7 @@ test('a full run keeps the gate, the command as run, sha, Node, times, exit code
   assert.equal(p.gate, 'test');
   assert.equal(p.scope, 'full');
   assert.deepEqual(p.command, ['sh', '-c', SUITE], 'the gate\'s own command, as run');
+  assert.equal(p.cwd, '.', 'at the checkout\'s root, as merge runs it');
   assert.equal(p.sha, tested, 'the commit it ran at');
   assert.equal(p.tree, F.g(['rev-parse', 'HEAD^{tree}'], F.old));
   assert.equal(p.dirty, false, 'a review record beside it is not code');
@@ -90,6 +91,8 @@ test('a full run keeps the gate, the command as run, sha, Node, times, exit code
   assert.equal(g.sha, tested);
   assert.equal(g.ok, true);
   assert.equal(g.created_by ?? g.by, p.by);
+  assert.equal(g.proof_cmd, hash(canon({ command: p.command, cwd: '.' })), 'the line names the command and folder, so an uncommitted run of it still counts');
+  assert.equal(g.proof_passed, true);
   assert.equal(F.run(F.old, ['log-check'], WORKER).status, 0, 'the gate line with its proof field passes the schema');
 });
 
@@ -198,6 +201,10 @@ test('passed needs exit 0, TAP, no failure or cancellation and a pass: an exit s
   assert.equal(result('true').result, 'inconclusive', 'exit 0 with no TAP proves no test ran');
   assert.equal(result("printf '# tests 1\\n# pass 1\\n# fail 0\\n# cancelled 1\\n'").result, 'failed', 'a cancelled test is no pass');
   assert.equal(result("printf 'ok 1 - a # SKIP\\n'").result, 'inconclusive', 'nothing passed');
+  // a test that prints "pass 5" shows as a lone "# pass 5" under the TAP reporter: not a summary block
+  const lone = result("printf '# pass 5\\nok 1 - a\\n# tests 1\\n# pass 1\\n# fail 0\\n'");
+  assert.equal(lone.counts.pass, 1, 'a lone "# pass N" line adds nothing');
+  assert.equal(lone.counts.tests, 1);
   const fine = result("printf 'ok 1 - a\\n# tests 1\\n# pass 1\\n# fail 0\\n'");
   assert.equal(fine.result, 'passed');
   assert.equal(fine.scope, 'partial', 'a named command is partial, however its output reads');

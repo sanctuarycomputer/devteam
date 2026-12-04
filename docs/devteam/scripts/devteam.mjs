@@ -6888,7 +6888,8 @@ function fillInOnly(before, after, records = false) {
   }
   return true;
 }
-function verdictHolds(v, head, dir, R = repo('home')) {
+// forge: check-pr on a forge's CI, which reads only the landed log (proofProblem's landedOnly)
+function verdictHolds(v, head, dir, R = repo('home'), { forge = false } = {}) {
   if (!head || !v || !/^[0-9a-f]{40}$/.test(v)) return false;
   if (v === head) return true;
   if (!dir || R.git(['merge-base', '--is-ancestor', v, head]) === null) return false;
@@ -6906,7 +6907,7 @@ function verdictHolds(v, head, dir, R = repo('home')) {
   const isRecord = (file) => file?.startsWith(dir) && (/^(?:[a-z0-9-]+\/)?[a-z]+-\d+(?:-\d+)?[a-z]?\.md$/.test(file.slice(dir.length)) || isProof(file));
   // A proof added after V keeps it only when it is well formed at head (test-proof verify would not
   // call it broken); the .tap by its record beside it. A proof is never filled in: any edit voids.
-  const proofOk = (file) => { const json = path.basename(file).replace(/\.tap$/, '.json'); return !proofProblem(proofOf, json, (f) => showBytes(R, head, `${dir}proofs/${f}`)).why; };
+  const proofOk = (file) => { const json = path.basename(file).replace(/\.tap$/, '.json'); return !proofProblem(proofOf, json, (f) => showBytes(R, head, `${dir}proofs/${f}`), { landedOnly: forge }).why; };
   // A commit and a later one whose diff is its exact inverse change nothing together: both are left
   // out. Each pairs once, with the oldest later match, so an edit reverted and redone is still judged;
   // a commit adding or deleting a record never pairs, so a dissent added and reverted still voids.
@@ -7123,7 +7124,7 @@ function recordsBranchFails(id, recSha) {
 }
 // Definition of done at an exact head, reading the files committed at that head. The forge's
 // check-pr passes approvals: false, because the supervisor's approval acts live in its log.
-function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: recordsArg, inHome }) {
+function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: recordsArg, inHome, forge = false }) {
   const t = tickets().get(id);
   if (!t) return [`no ticket ${id}`];
   const fails = [];
@@ -7178,11 +7179,11 @@ function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: 
   }
   // The latest record in every final track must say APPROVE at a commit that holds at this head.
   const reviewsDir = R.projectInRepo ? `${R.projectRel}/tickets/${id}/reviews/` : null;
-  const codeHolds = (v) => (sha ? verdictHolds(v, sha, reviewsDir, R) : false);
+  const codeHolds = (v) => (sha ? verdictHolds(v, sha, reviewsDir, R, { forge }) : false);
   // records in home: the verdict also names the records it reviewed (- Records: <sha>), which must
   // hold at the records head by the same rule, in home
   const homeReviewsDir = `${projectRel}/tickets/${id}/reviews/`;
-  const recordsHold = (r) => !H || (!!r.records && verdictHolds(r.records, recSha, homeReviewsDir, repo('home')));
+  const recordsHold = (r) => !H || (!!r.records && verdictHolds(r.records, recSha, homeReviewsDir, repo('home'), { forge }));
   const holdsAt = (r) => codeHolds(r.sha) && recordsHold(r);
   const latest = latestPerTrack(reviews, 'final');
   if (!latest.length) fails.push('no final review record (reviews/final-<n>.md)');
@@ -7195,8 +7196,10 @@ function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: 
   }
   // A cited test proof (quality.md §3) is evidence for the verdict only as test-proof verify would
   // cite it at the commit reviewed: committed at this head with the bytes the record names, current
-  // at the verdict's commit, full, passed, and not superseded by a newer proof of its command.
-  const citeCtx = sha ? { id, dir: `${H ? projectRel : R.projectRel}/tickets/${id}/reviews/proofs`, recR: H ? repo('home') : R, recHead: H ? recSha : sha, codeR: R, inHome: H, codeExclude: H ? null : `${R.projectRel}/tickets/${id}/reviews` } : null;
+  // at the verdict's commit, full, passed, and not superseded by a newer run of its command that
+  // disagrees. On a forge's CI (forge), a proof whose run is not in the landed log yet can't be
+  // checked against it: a warning there, never a failure; merge, on the box, checks it.
+  const citeCtx = sha ? { id, dir: `${H ? projectRel : R.projectRel}/tickets/${id}/reviews/proofs`, recR: H ? repo('home') : R, recHead: H ? recSha : sha, codeR: R, inHome: H, codeExclude: H ? null : `${R.projectRel}/tickets/${id}/reviews`, forge } : null;
   for (const r of latest.filter((x) => x.verdict === 'APPROVE' && holdsAt(x) && (x.proofCites.length || x.proofCitesBad))) {
     if (r.proofCitesBad) fails.push(`${r.file}: a "- Test proof:" line doesn't name a proof by file and sha256 (- Test proof: <stamp>-<sha12>.json sha256:<hex> …, as test-proof verify prints it)`);
     if (!r.proofCites.length || !citeCtx?.recHead) continue;
@@ -7205,6 +7208,7 @@ function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: 
       const p = proofs.find((x) => x.file === c.file);
       if (!p) fails.push(`${r.file}: its test proof ${c.file} is not committed at this head`);
       else if (p.json_sha256 !== c.sha256) fails.push(`${r.file}: its test proof ${c.file} isn't the one it names: its sha256 is ${String(p.json_sha256).slice(0, 12)}, not ${c.sha256.slice(0, 12)}`);
+      else if (p.citable && p.unverified) warn(`${r.file}: its test proof ${c.file}: ${p.unverified}`);
       else if (!p.citable) fails.push(`${r.file}: its test proof ${c.file} is no evidence at ${r.sha.slice(0, 12)}: ${p.status !== 'current' ? `${p.status}${p.why ? ` (${p.why})` : ''}` : p.superseded_by ? `superseded by the newer ${p.superseded_by}` : p.result !== 'passed' ? p.result : `partial${p.scope_why ? ` (${p.scope_why})` : ''}, not the full suite`}`);
     }
   }
@@ -7529,7 +7533,7 @@ function checkPr({ headRef, sha, title, body, forge = false, repo: R = repo('hom
     fails.push(...held.fails);
     for (const w of held.warns) out(`warn: ${w}`);
   }
-  if (branch.startsWith('ticket/')) return [...fails, ...checkTicket(branch.slice('ticket/'.length), { sha, title, body, approvals: !forge, records, inHome }), ...depsFails(branch.slice('ticket/'.length), R)];
+  if (branch.startsWith('ticket/')) return [...fails, ...checkTicket(branch.slice('ticket/'.length), { sha, title, body, approvals: !forge, records, inHome, forge }), ...depsFails(branch.slice('ticket/'.length), R)];
   if (branch.startsWith('plan/')) {
     const feature = branch.slice('plan/'.length);
     if (title !== undefined && !title.startsWith(`plan-${feature}: `)) fails.push(`PR title must start with "plan-${feature}: "`);
@@ -35466,8 +35470,9 @@ function cmdGate() {
 // test-proof [--ticket <id>] [--gate <name>] [-- <command…>]: run the tests as `gate` does, and keep
 // evidence a reviewer can cite instead of rerunning them (worker.md §6, Test proofs). With no command
 // it runs the settings' gate (test by default; main's committed settings, home's or the link's) as
-// `sh -c <its command>`, as merge does: a full proof. A named command is a partial proof, of that
-// command only. It keeps the command's stdout whole beside a record of the gate, the command as run,
+// merge does: `sh -c <its command>` at the checkout's root, with gateEnv for the ticket. Only the test
+// gate's run is a full proof; another gate's, or a command named here (run in the caller's folder),
+// is partial, of that command only. It keeps the command's stdout whole beside a record of the gate, the command as run,
 // the commit and tree it ran at (or, on a dirty tree, a hash of the uncommitted change), Node's
 // version, when it started and ended, its exit code, the counts read from its TAP and the output's
 // sha256, and logs the run as a gate line whose proof field is the sha256 of that whole record, so
@@ -35477,18 +35482,33 @@ function cmdGate() {
 // reviewer's <review worktree>-records). Evidence, not a gate: CI and merge's gates still run.
 // test-proof verify [<id>] [--sha <code head>] [--records <home sha>] [--json]: each proof committed
 // at the records head, judged against the code head: current (tested its code), stale, dirty or
-// broken; passed, failed or inconclusive; full or partial. The newest current proof of a command
-// decides for it. Exit 0 only when a current, full proof passed, no newer one of its command
-// disagrees, and none is broken; it prints the line a review record cites it by.
+// broken; passed, failed or inconclusive; full or partial. A current proof
+// is superseded by a newer run of its command at the same code that disagrees (the log's runs
+// counted, committed or not). Exit 0 only when a current, full proof passed, is not superseded, and
+// none is broken; it prints the line a review record cites it by.
 const PROOF_FILE = /^(\d{8}T\d{9}Z)-([0-9a-f]{12})\.json$/;
 const proofStamp = (iso) => String(iso ?? '').replace(/[-:]/g, '').replace('.', '');
 const TAP_COUNTS = ['tests', 'pass', 'fail', 'skip', 'todo', 'cancelled', 'from'];
-// pass, fail and skip from a TAP stream: node's summary lines (# pass n; summed over every file a
-// runner printed), else the test points at the top level; from says which (none: no TAP at all)
+// pass, fail and skip from a TAP stream: node's summary blocks (# tests n, # pass n, …; summed over
+// every block a runner printed), else the test points at the top level; from says which (none: no
+// TAP at all). A summary block is a run of "# <word> <number>" lines holding both a tests and a pass
+// line, so a test that prints "pass 5" (the TAP reporter shows it as a lone "# pass 5") adds nothing;
+// one that prints a whole block of its own still can, and only adds (a fail is never hidden).
 function tapCounts(text) {
   const c = { tests: 0, pass: 0, fail: 0, skip: 0, todo: 0, cancelled: 0 };
   let from = 'none';
-  for (const m of text.matchAll(/^# (tests|pass|fail|skipped|todo|cancelled) (\d+)[ \t]*$/gm)) { from = 'summary'; c[m[1] === 'skipped' ? 'skip' : m[1]] += Number(m[2]); }
+  const blocks = [];
+  let block = null;
+  for (const line of text.split(/\r?\n/)) {
+    const m = line.match(/^# ([a-z_]+) (\d+(?:\.\d+)?)[ \t]*$/);
+    if (!m) { block = null; continue; }
+    if (!block) blocks.push((block = new Map()));
+    if (!block.has(m[1])) block.set(m[1], Number(m[2]));
+  }
+  for (const b of blocks.filter((x) => x.has('tests') && x.has('pass'))) {
+    from = 'summary';
+    for (const k of ['tests', 'pass', 'fail', 'skipped', 'todo', 'cancelled']) if (Number.isInteger(b.get(k))) c[k === 'skipped' ? 'skip' : k] += b.get(k);
+  }
   if (from === 'none') {
     for (const m of text.matchAll(/^(not ok|ok)\b.*$/gm)) {
       from = 'points';
@@ -35505,6 +35525,15 @@ const canonJson = (v) => (Array.isArray(v) ? `[${v.map(canonJson).join(',')}]` :
 // What the gate line's proof field binds: every field of the record (the output's sha256 among
 // them) but log, the id of that line itself.
 const proofHash = (p) => sha256(canonJson(Object.fromEntries(Object.entries(p).filter(([k]) => k !== 'log'))));
+// What makes two runs "the same command": the argv as run and the folder it ran in (relative to the
+// checkout's root). A proof's gate line carries it as proof_cmd, so a run whose record was never
+// committed (or was deleted) still counts against a pass of the same command at the same code.
+const proofRunKey = (command, cwd) => sha256(canonJson({ command, cwd }));
+// passed: exit 0, TAP, no failed or cancelled test, at least one pass; failed; inconclusive: exit 0
+// with no TAP or nothing passing
+const proofResult = (exit, counts) => (exit !== 0 || counts.fail > 0 || counts.cancelled > 0 ? 'failed' : counts.from === 'none' || counts.pass === 0 ? 'inconclusive' : 'passed');
+// The one gate merge runs as the full suite: a proof of any other gate is partial
+const FULL_GATE = 'test';
 // The gates a full proof is held to: main's committed settings (a ticket can't change them), home's
 // gates or the link's.
 function proofGates(R) {
@@ -35583,10 +35612,15 @@ function cmdTestProof() {
   if (!GATE_NAME.test(gateName)) die(`gate name "${gateName.slice(0, 60)}" must be a short lowercase word or words joined by hyphens (test, lint, model-size)`);
   const configured = gateCmd(proofGates(ctx.codeR)[gateName]);
   const gp = gentlePlan();
-  // the full suite is the gate's own command, run as merge runs it; a command named here is partial
-  const scope = rest?.length ? 'partial' : 'full';
-  if (scope === 'full' && !configured) die(`test-proof: no ${gateName} gate in ${ctx.codeR.name === 'home' ? 'settings' : `links.${ctx.codeR.name}.gates`} on main to run as the full suite; name a command (test-proof -- <cmd>) for a partial proof, or another gate with --gate`);
-  const argv = scope === 'full' ? ['sh', '-c', configured] : gentleFlags(gp, rest);
+  // A gate's own command runs as merge runs it: sh -c, at the checkout's root, with the env merge
+  // gives a ticket's gates. Only the test gate's is the full suite; any other gate's, or a command
+  // named here, is partial.
+  const asGate = !rest?.length;
+  const scope = asGate && gateName === FULL_GATE ? 'full' : 'partial';
+  if (asGate && !configured) die(`test-proof: no ${gateName} gate in ${ctx.codeR.name === 'home' ? 'settings' : `links.${ctx.codeR.name}.gates`} on main to run${gateName === FULL_GATE ? ' as the full suite' : ''}; name a command (test-proof -- <cmd>) for a partial proof, or another gate with --gate`);
+  const argv = asGate ? ['sh', '-c', configured] : gentleFlags(gp, rest);
+  const runIn = asGate ? repoRoot : process.cwd();
+  const cwd = path.relative(realPath(repoRoot), realPath(runIn)).split(path.sep).join('/') || '.';
   const sha = cwdGit(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']);
   if (!sha) die('test-proof: this checkout has no commit to prove');
   const tree = cwdGit(['rev-parse', 'HEAD^{tree}']);
@@ -35595,7 +35629,7 @@ function cmdTestProof() {
   const started = new Date();
   const chunks = [];
   return new Promise((resolve) => {
-    const child = spawn(...gentleArgv(gp, argv[0], argv.slice(1)), { stdio: ['inherit', 'pipe', 'inherit'], env: scope === 'full' ? gateEnv(null, ctx.codeR) : process.env });
+    const child = spawn(...gentleArgv(gp, argv[0], argv.slice(1)), { cwd: runIn, stdio: ['inherit', 'pipe', 'inherit'], env: asGate ? gateEnv(id, ctx.codeR) : process.env });
     child.stdout.on('data', (d) => { chunks.push(d); process.stdout.write(d); });
     let failed = null;
     child.on('error', (e) => { failed = e; });
@@ -35609,11 +35643,11 @@ function cmdTestProof() {
       const dirty = !!diff || changed;
       const base = `${proofStamp(started.toISOString())}-${sha.slice(0, 12)}`;
       const record = {
-        v: 1, ticket: id, ...repoField(ctx.codeR), gate: gateName, scope, command: argv, sha, tree, dirty, ...(diff ? { diff_sha256: diff } : {}), ...(changed ? { changed_during_run: true } : {}),
+        v: 1, ticket: id, ...repoField(ctx.codeR), gate: gateName, scope, command: argv, cwd, sha, tree, dirty, ...(diff ? { diff_sha256: diff } : {}), ...(changed ? { changed_during_run: true } : {}),
         node: process.version, started: started.toISOString(), ended: ended.toISOString(), exit_code: exit, ...(signal ? { signal } : {}),
         counts, output: `${base}.tap`, output_sha256: sha256(output), output_bytes: output.length, by,
       };
-      const line = appendLog({ type: 'gate', gate: gateName, ok: exit === 0, ms: ended - started, ...repoField(ctx.codeR), sha, dirty: dirty || undefined, tests_total: counts.tests, tests: [], proof: proofHash(record), ...gentleFields(gp, scope === 'partial' && argv !== rest) }, by);
+      const line = appendLog({ type: 'gate', gate: gateName, ok: exit === 0, ms: ended - started, ...repoField(ctx.codeR), sha, dirty: dirty || undefined, tests_total: counts.tests, tests: [], proof: proofHash(record), proof_cmd: proofRunKey(argv, cwd), proof_passed: proofResult(exit, counts) === 'passed', ...gentleFields(gp, !asGate && argv !== rest) }, by);
       record.log = line.id;
       const abs = path.join(ctx.writeRoot, ctx.dir);
       fs.mkdirSync(abs, { recursive: true });
@@ -35628,8 +35662,11 @@ function cmdTestProof() {
 }
 // A proof record's own consistency, as read by read(file) → bytes: { why } when it is broken (its
 // name, output, counts or log line don't match what it says; the record edited since the run),
-// else { p, counts }. verdictHolds asks it of a proof added after a verdict too.
-function proofProblem(id, file, read) {
+// else { p, counts }. verdictHolds asks it of a proof added after a verdict too. landedOnly: the log
+// read is only what has landed on main (check-pr on a forge's CI, supervisor.md), so a run missing
+// from it is not yet checkable there, not broken: { p, counts, unlanded } (merge, on the box, reads
+// the live log and still holds it to its line).
+function proofProblem(id, file, read, { landedOnly = false } = {}) {
   const name = file.match(PROOF_FILE);
   if (!name) return { why: 'not a proof file name' };
   let p = null;
@@ -35648,8 +35685,9 @@ function proofProblem(id, file, read) {
   if (!Number.isInteger(p.exit_code)) return bad('no exit code');
   if (!Array.isArray(p.command) || !p.command.length || p.command.some((a) => typeof a !== 'string')) return bad('no command');
   const g = (readLog().byType.get('gate') ?? []).find((l) => l.id === p.log);
-  if (!g) return bad(`its run (${p.log ?? 'none named'}) is not in the log: the kit did not record it`);
-  if (g.proof !== proofHash(p) || g.sha !== p.sha || g.ok !== (p.exit_code === 0) || g.created_by !== p.by || g.gate !== p.gate || (g.repo ?? null) !== (p.repo ?? null)) return bad(`its log line ${p.log} records a different run: the record was written or edited by hand (its log line binds every field)`);
+  if (!g && landedOnly && typeof p.log === 'string') return { p, counts, unlanded: true };
+  if (!g) return bad(`its run (${p.log ?? 'none named'}) is not in the log this checkout reads: the kit did not record it here (where only the landed log is read, a forge's CI, it may not have landed yet)`);
+  if (g.proof !== proofHash(p) || (g.proof_cmd !== undefined && g.proof_cmd !== proofRunKey(p.command, p.cwd)) || g.sha !== p.sha || g.ok !== (p.exit_code === 0) || g.created_by !== p.by || g.gate !== p.gate || (g.repo ?? null) !== (p.repo ?? null)) return bad(`its log line ${p.log} records a different run: the record was written or edited by hand (its log line binds every field)`);
   return { p, counts };
 }
 // One proof judged: its own consistency first, then whether the code head is the code it tested,
@@ -35660,15 +35698,21 @@ function judgeProof(ctx, file) {
   const read = (f) => showBytes(ctx.recR, ctx.recHead, `${ctx.dir}/${f}`);
   const raw = read(file);
   const json_sha256 = raw ? sha256(raw) : null;
-  const c = proofProblem(ctx.id, file, read);
+  const c = proofProblem(ctx.id, file, read, { landedOnly: !!ctx.forge });
   if (c.why) return { file, json_sha256, status: 'broken', why: c.why, ...(c.p ? { sha: c.p.sha, exit_code: c.p.exit_code, counts: c.p.counts } : {}) };
   const { p, counts } = c;
-  const result = p.exit_code !== 0 || counts.fail > 0 || counts.cancelled > 0 ? 'failed' : counts.from === 'none' || counts.pass === 0 ? 'inconclusive' : 'passed';
-  const configured = gateCmd(proofGates(ctx.codeR)[p.gate]);
-  const full = p.scope === 'full' && !!configured && p.command.length === 3 && p.command[0] === 'sh' && p.command[1] === '-c' && p.command[2] === configured;
+  const result = proofResult(p.exit_code, counts);
+  // full: the test gate's command on main now, run by test-proof itself at the checkout's root
+  const configured = gateCmd(proofGates(ctx.codeR)[FULL_GATE]);
+  const full = p.scope === 'full' && p.gate === FULL_GATE && p.cwd === '.' && !!configured && p.command.length === 3 && p.command[0] === 'sh' && p.command[1] === '-c' && p.command[2] === configured;
+  const scopeWhy = p.scope !== 'full' || full ? null
+    : p.gate !== FULL_GATE ? `the ${p.gate} gate is not the full suite: merge runs the ${FULL_GATE} gate as that`
+      : p.cwd !== '.' ? `run in ${p.cwd ?? 'an unrecorded folder'}, not at the checkout's root as merge runs it`
+        : configured ? `the ${FULL_GATE} gate's command on main is now \`${configured}\`` : `there is no ${FULL_GATE} gate on main now`;
   const view = {
-    file, json_sha256, sha: p.sha, ...(p.repo ? { repo: p.repo } : {}), gate: p.gate, scope: full ? 'full' : 'partial', result, exit_code: p.exit_code, counts, command: p.command, node: p.node, started: p.started, ended: p.ended, by: p.by,
-    ...(p.scope === 'full' && !full ? { scope_why: configured ? `the ${p.gate} gate's command on main is now \`${configured}\`` : `there is no ${p.gate} gate on main now` } : {}),
+    file, json_sha256, sha: p.sha, ...(p.repo ? { repo: p.repo } : {}), gate: p.gate, scope: full ? 'full' : 'partial', result, exit_code: p.exit_code, counts, command: p.command, cwd: p.cwd, node: p.node, started: p.started, ended: p.ended, by: p.by, log: p.log,
+    ...(scopeWhy ? { scope_why: scopeWhy } : {}),
+    ...(c.unlanded ? { unverified: `its run (${p.log}) is not in the landed log, which is all a forge's CI reads: unverifiable there until the log lands (log-sync, then merge --chore log); merge checks it on the box` } : {}),
   };
   if ((p.repo ?? 'home') !== ctx.codeR.name) return { ...view, status: 'broken', why: `it proves ${p.repo ?? 'home'}'s code, and ${ctx.id}'s is in ${ctx.codeR.name}` };
   if (p.dirty) return { ...view, status: 'dirty', why: p.changed_during_run ? 'HEAD or the tree changed while it ran: no commit names what it tested' : `run with uncommitted changes (diff ${String(p.diff_sha256).slice(0, 12)}): no commit names what it tested` };
@@ -35678,18 +35722,35 @@ function judgeProof(ctx, file) {
   const same = ctx.codeR.git(['diff', '--quiet', p.sha, ctx.codeHead, '--', '.', ...(ctx.codeExclude ? [`:(exclude)${ctx.codeExclude}`] : [])]) !== null;
   return same ? { ...view, status: 'current', why: `tested ${p.sha.slice(0, 12)}; only review records changed since` } : { ...view, status: 'stale', why: `tested ${p.sha.slice(0, 12)}; the code changed since` };
 }
-// Every proof committed at the records head, judged. Of the current proofs of one command, the
-// newest decides: an older one is superseded, so a pass under a newer failure counts for nothing.
-// Citable: current, not superseded, passed and full. ok: one is citable and none is broken.
+// Every proof committed at the records head, judged. A current proof is superseded by a newer run
+// of the same command (proofRunKey) at the same code that disagrees with it: a pass by a newer
+// failure, a failure by a newer pass. A newer run that agrees supersedes nothing (a second
+// reviewer's pass, a worker's rerun). The runs are the committed proofs and every proof-bearing gate
+// line in the log for this repo and gate, committed or not, so a failing run whose files were thrown
+// away or deleted still counts (a dirty run tested no commit, and counts for nothing). Citable:
+// current, not superseded, passed and full. ok: one is citable and none is broken.
 function proofVerdict(ctx) {
   const files = (ctx.recR.git(['ls-tree', '--name-only', `${ctx.recHead}:${ctx.dir}`]) ?? '').split('\n').filter((f) => PROOF_FILE.test(f)).sort();
   const proofs = files.map((f) => judgeProof(ctx, f));
-  const newest = new Map();
-  for (const p of proofs) if (p.status === 'current') newest.set(canonJson(p.command), p);
+  const sameCode = new Map();
+  const isSameCode = (sha) => {
+    if (sha === ctx.codeHead) return true;
+    if (!sameCode.has(sha)) sameCode.set(sha, FULL_SHA.test(sha ?? '') && ctx.codeR.git(['cat-file', '-e', `${sha}^{commit}`]) !== null && ctx.codeR.git(['diff', '--quiet', sha, ctx.codeHead, '--', '.', ...(ctx.codeExclude ? [`:(exclude)${ctx.codeExclude}`] : [])]) !== null);
+    return sameCode.get(sha);
+  };
+  const runs = proofs.filter((p) => p.status === 'current').map((p) => ({ key: proofRunKey(p.command, p.cwd), at: p.ended, passed: p.result === 'passed', name: p.file, log: p.log }));
+  const seen = new Set(proofs.map((p) => p.log).filter(Boolean));
+  for (const l of readLog().byType.get('gate') ?? []) {
+    if (!l.proof || !l.proof_cmd || seen.has(l.id) || l.dirty || (l.repo ?? 'home') !== ctx.codeR.name || !isSameCode(l.sha)) continue;
+    runs.push({ key: l.proof_cmd, at: l.created_at, passed: l.proof_passed === true, name: `run ${l.id} (in the log; its proof is not committed here)`, log: l.id });
+  }
   for (const p of proofs) {
-    const n = p.status === 'current' ? newest.get(canonJson(p.command)) : null;
-    if (n && n !== p) p.superseded_by = n.file;
-    p.citable = p.status === 'current' && !p.superseded_by && p.result === 'passed' && p.scope === 'full';
+    if (p.status !== 'current') { p.citable = false; continue; }
+    const key = proofRunKey(p.command, p.cwd);
+    const passed = p.result === 'passed';
+    const n = runs.filter((r) => r.key === key && r.log !== p.log && typeof r.at === 'string' && r.at > String(p.ended) && r.passed !== passed).sort((a, b) => String(a.at).localeCompare(String(b.at))).pop();
+    if (n) p.superseded_by = n.name;
+    p.citable = !p.superseded_by && passed && p.scope === 'full';
   }
   return { proofs, ok: proofs.some((p) => p.citable) && !proofs.some((p) => p.status === 'broken') };
 }
@@ -48898,7 +48959,7 @@ const HELP_CHECKS = `Checks and merging (quality.md)
 const HELP_SESSIONS = `Sessions (worker.md)
   phase <to> [--task t] [--note n] [--usd x --in n --out n]   phase change or liveness ping; phase supervisor --usd x
   gate <name> [--junit f] -- <cmd…>   run a gate and record it   |   gate --all: every settings gate here
-  test-proof [--ticket id] [--gate name] [-- <test cmd…>]   run the settings' test gate (full; a named command: partial) and keep a proof a reviewer can cite (reviews/proofs/: gate, command, sha, Node, times, exit, TAP counts, output hash; log-bound)   |   test-proof verify [<id>] [--sha s] [--records s] [--json]: each committed proof current, stale, dirty or broken; passed, failed or inconclusive; full or partial; prints the cite line
+  test-proof [--ticket id] [--gate name] [-- <test cmd…>]   run the settings' test gate at the checkout's root as merge does (full; another gate or a named command: partial) and keep a proof a reviewer can cite (reviews/proofs/: gate, command, sha, Node, times, exit, TAP counts, output hash; log-bound)   |   test-proof verify [<id>] [--sha s] [--records s] [--json]: each committed proof current, stale, dirty or broken; passed, failed or inconclusive; full or partial; prints the cite line
   send <to> "<text>" [--kind k] [--re m-…] [--sha s] [--owner] | send supervisor "<text>" --kind handoff --thread <t-id> (the responder's) | messages [--open] [--to x] [--json]
   stop-ok                         for a stop hook: refuses while the last commit is newer than the last phase line
   prune-scratch [--dry-run]       supervisor: remove Claude Code's session scratch (<tmp>/claude-<uid>/…) of worktrees under .worktrees/ that are gone and nothing is in; --dry-run lists them`;

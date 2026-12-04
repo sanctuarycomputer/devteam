@@ -788,6 +788,17 @@
             "pattern": "^[0-9a-f]{64}$",
             "x-tip": "This run kept a proof record and its output as evidence a reviewer can cite."
           },
+          "proof_cmd": {
+            "description": "A test-proof run's command key: the sha256 of its argv as run and the folder it ran in (relative to the checkout's root), so test-proof verify counts this run against a proof of the same command at the same code even when its own record was never committed.",
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "x-tip": "Which command this kept test run ran, as a hash."
+          },
+          "proof_passed": {
+            "description": "A test-proof run's result as test-proof verify reads it: exit 0, TAP present, no failed or cancelled test and at least one pass. A newer run of the same command at the same code that disagrees supersedes a proof.",
+            "type": "boolean",
+            "x-tip": "Whether this kept test run passed (exit 0 and its TAP says so)."
+          },
           "preexisting": {
             "type": "boolean",
             "description": "A ratchet gate that failed here and at the merge base too: pre-existing debt, allowed; not counted in the gate's fail rate.",
