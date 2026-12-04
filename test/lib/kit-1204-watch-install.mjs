@@ -24,6 +24,26 @@ export function setup() {
         try { if (fs.readlinkSync(`/proc/${pid}/cwd`).startsWith(fs.realpathSync(tmp)) && fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').includes('package\0install')) process.kill(Number(pid), 'SIGKILL'); } catch {}
       }
     } catch {}
+    // kit-1204 (ruling a-20261204-144554830): a part can end while that install still works on: W2 ends as
+    // current switches, before its layout-2 hub step, whose npm runs in the registry's HOME. Every process
+    // whose cwd (from /proc) is under this file's own folders (tmp, each registry's) is ended, and none left
+    // is waited for, up to 15 s, before the registries are removed
+    const real = (d) => { try { return fs.realpathSync(d); } catch { return d; } };
+    const mine = [tmp, ...regs.map((r) => r.dir)].flatMap((d) => [d, real(d)]);
+    for (const end = Date.now() + 15000; Date.now() < end; await sleep(100)) {
+      let left = 0;
+      try {
+        for (const pid of fs.readdirSync('/proc').filter((x) => /^\d+$/.test(x) && Number(x) !== process.pid)) {
+          try {
+            const cwd = fs.readlinkSync(`/proc/${pid}/cwd`);
+            if (!mine.some((d) => cwd === d || cwd.startsWith(`${d}${path.sep}`))) continue;
+            left++;
+            process.kill(Number(pid), 'SIGKILL');
+          } catch {}
+        }
+      } catch {}
+      if (!left) break;
+    }
     for (const r of regs) await r.close();
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
