@@ -1336,6 +1336,8 @@ try {
   .next-move.flag { background: color-mix(in srgb, var(--red) 8%, transparent); box-shadow: inset 2px 0 0 var(--red); }
   .next-move.flag .age { color: var(--red-fg); font-weight: 500; }
   .next-move.quiet { opacity: .75; }
+  /* a valid wait in the line (flag waiting): calm, never the red of stalled */
+  .next-move.waiting { box-shadow: inset 2px 0 0 var(--muted); }
 /* next-move-css end */
 /* css-overview start */
   /* Overview (kit-90): a header with the status pill at its far right, then the shell's ruled sections */
@@ -4431,10 +4433,11 @@ function heartbeatDays(days) {
 /* next-move-line start */
 // A goal's next move (next-move@1: the goal view's next_move) as one line: Next, who holds it (You for the
 // owner), its words (a link to its ref when the page has a place for it) and how long it has sat; red when
-// the kit flagged it (flag), muted when it waits on purpose (quiet). The page shows flag as the kit set it
+// the kit flagged it (flag) owed, stalled or with no move, calm when it waits validly in line (waiting),
+// muted when it waits on purpose (quiet). The page shows flag as the kit set it
 // and never works one out from the holder or the age. '' for no move.
 const NEXT_MOVE_WHO = { owner: 'You', supervisor: 'Supervisor', planner: 'Planner', worker: 'Worker', nobody: 'Nobody' };
-const NEXT_MOVE_FLAG = { owed: 'owed', stalled: 'stalled' };
+const NEXT_MOVE_FLAG = { owed: 'owed', stalled: 'stalled', waiting: 'waiting' };
 const NEXT_MOVE_HREF = { q: '#q/', m: '#thread/', ticket: '#ticket/', goal: '#goal/', o: '#observation/', t: '#talk/', a: '#act/' };
 // where a ref opens: the page's route for its kind, a PR's own https URL, or null (a chore, an unknown kind)
 function nextMoveHref(ref) {
@@ -4461,7 +4464,7 @@ function nextMoveLine(mv, now = Date.now()) {
   const words = href ? `<a class="linkish" href="${esc(href)}"${tab}>${esc(mv.words)}</a>` : esc(mv.words);
   const age = nextMoveAge(mv.since, now);
   const was = flag && Object.hasOwn(NEXT_MOVE_FLAG, flag) ? `${NEXT_MOVE_FLAG[flag]} for ` : '';
-  return `<span class="next-move${flag ? ' flag' : quiet ? ' quiet' : ''}" data-flag="${esc(flag ?? '')}" data-quiet="${esc(quiet ?? '')}"><span class="k">Next</span> <span class="who">${esc(who)}</span> <span class="w">${words}</span>${age ? ` <span class="age">${esc(was + age)}</span>` : ''}</span>`;
+  return `<span class="next-move${flag === 'waiting' ? ' waiting' : flag ? ' flag' : quiet ? ' quiet' : ''}" data-flag="${esc(flag ?? '')}" data-quiet="${esc(quiet ?? '')}"><span class="k">Next</span> <span class="who">${esc(who)}</span> <span class="w">${words}</span>${age ? ` <span class="age">${esc(was + age)}</span>` : ''}</span>`;
 }
 /* next-move-line end */
 // A held goal keeps its step; its label says the hold first. A running goal's next line is its move
@@ -10005,6 +10008,8 @@ function renderOverview() {
   const status = `<div class="rows">${[
     ovRow(sup[0], 'Supervisor', sup[1]),
     ovRow(active ? 'green' : '', 'Workers', typeof cap === 'number' ? `${active} of ${cap}` : `${active} active, no cap`),
+    // the graph's shape (graph --shape): open tickets, how deep the longest line is, how many could run at once
+    ...(d.graph_shape && Number.isFinite(d.graph_shape.depth) ? [ovRow('', 'Queue', `${d.graph_shape.open} open, ${d.graph_shape.depth} deep, ${d.graph_shape.width} wide`)] : []),
     ovRow(stopped ? 'red' : pl.length ? 'blue' : '', 'Planners', pl.length ? `${pl.length} planning${stopped ? `, ${stopped} stopped` : ''}` : 'none'),
     ovRow(down ? 'red' : sn.length && up === sn.length ? 'green' : sn.length ? 'amber' : '', 'Sensors', sn.length ? `${up} of ${sn.length} up` : 'none'),
   ].join('')}</div>`;

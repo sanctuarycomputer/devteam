@@ -16,14 +16,14 @@ const DT = path.join(here, '..', 'docs', 'devteam', 'scripts', 'devteam.mjs');
 const SRC = fs.readFileSync(DT, 'utf8');
 
 /* the next-move@1 checker, as test/next-moves.test.mjs has it */
-const FIELDS = ['subject', 'move', 'words', 'holder', 'ref', 'title', 'since', 'command', 'covered_by', 'quiet', 'via', 'flag', 'rung', 'chore', 'wait'];
+const FIELDS = ['subject', 'move', 'words', 'holder', 'ref', 'title', 'since', 'command', 'covered_by', 'quiet', 'via', 'flag', 'rung', 'chore', 'wait', 'chain'];
 const HOLDERS = ['owner', 'supervisor', 'planner', 'worker', 'nobody'];
 const REF_KINDS = ['q', 'm', 'ticket', 'goal', 'chore', 'pr', 'o', 't', 'a'];
 const QUIET = [null, 'hold', 'drain', 'queue'];
 const VIA_KINDS = [null, 'ticket:', 'planner:', 'goal:', 'chore:'];
-const FLAGS = [null, 'owed', 'stalled', 'none'];
+const FLAGS = [null, 'owed', 'stalled', 'none', 'waiting'];
 const RUNGS = [0, 1, 2];
-const ALWAYS = FIELDS.filter((f) => f !== 'chore' && f !== 'wait');
+const ALWAYS = FIELDS.filter((f) => f !== 'chore' && f !== 'wait' && f !== 'chain');
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
 const isIso = (s) => typeof s === 'string' && ISO.test(s) && !Number.isNaN(Date.parse(s));
 const KEBAB = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -208,7 +208,10 @@ test('next-moves A13: ticket rows: waits, start, the owner, merge, resume, block
     const dep = ticketMove(P, 'ch-01-first');
     const m = ticketMove(P, 'ch-02-after');
     assert.equal(m.move, 'waits-for-ticket');
-    assert.equal(m.words, 'Waits for ch-01-first to merge');
+    // next_move_owed_minutes is 0 here: the start is owed at once, but owed only is not stuck: the
+    // line waits (the root's own move-owed names it) until the root stalls
+    assert.equal(m.words, 'Waiting in line: 1 ticket ahead, root ch-01-first (start a worker)');
+    assert.deepEqual([m.flag, m.rung, m.chain.ahead, m.chain.depth, m.chain.roots.map((r) => [r.id, r.stuck])], ['waiting', 0, 1, 1, [['ch-01-first', false]]]);
     assert.equal(m.via, 'ticket:ch-01-first');
     assert.deepEqual(m.ref, { kind: 'ticket', id: 'ch-01-first' });
     assert.equal(m.holder, dep.holder);
@@ -240,7 +243,7 @@ test('next-moves A13: ticket rows: waits, start, the owner, merge, resume, block
     assert.equal(m.holder, 'supervisor');
     assert.equal(m.words, 'Held: waits for the vendor. Release it, or ask');
     assert.equal(m.command, 'ticket release ch-04-held --reason "…"');
-    assert.equal(m.flag, null, 'a hold is never owed, even past next_move_owed_minutes (0 here)');
+    assert.deepEqual([m.flag, m.rung], ['waiting', 0], 'a hold is a valid wait: waiting, never owed, even past next_move_owed_minutes (0 here)');
     // its wait: what it waits on, and its --until, which moveFindings reads to tell a lapsed hold
     assert.deepEqual(m.wait, { causes: [{ ref: 'external:the-vendor', words: 'the-vendor', state: 'open' }], until: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10) });
     const Q = P.ask(['--blocks', 'ch-04-held', '--question', 'Still wanted?', '--recommendation', 'yes']);
@@ -404,15 +407,15 @@ test('next-moves: a dead worker\'s move is the supervisor\'s to resume it', { sk
   });
 });
 
-test('next-moves: a held ticket turns stalled after next_move_stall_hours, never owed', () => {
+test('next-moves: a held ticket is waiting past next_move_stall_hours, never stalled or owed', () => {
   const P = project('held-stall', { next_move_owed_minutes: 0, next_move_stall_hours: 0 });
   readyGoal(P, 'Held long', 'heldlong');
   addTicket(P, 'ch-21-held', 'heldlong');
   hold(P, 'ch-21-held', 'waits');
   const m = ticketMove(P, 'ch-21-held');
   assert.equal(m.move, 'held');
-  assert.equal(m.flag, 'stalled');
-  assert.equal(m.rung, 2);
+  assert.equal(m.flag, 'waiting');
+  assert.equal(m.rung, 0);
 });
 
 test('next-moves: a hold ends when what it waits on does (release) or its date goes by (review-hold), owed at once', async (t) => {
@@ -425,7 +428,7 @@ test('next-moves: a hold ends when what it waits on does (release) or its date g
     P.sup(['ticket', 'hold', 'ch-71-asked', '--reason', 'waits on the vendor pick', '--for', Q, '--whole', 'every part needs the vendor']);
     const before = P.raw('ticket:ch-71-asked');
     assert.equal(before.move, 'held', 'the question is open: still held');
-    assert.equal(before.flag, null);
+    assert.equal(before.flag, 'waiting');
     P.owner(['answer', Q, 'the first']);
     const m = P.raw('ticket:ch-71-asked');
     assert.equal(m.move, 'release');
@@ -444,7 +447,7 @@ test('next-moves: a hold ends when what it waits on does (release) or its date g
     P.sup(['ticket', 'hold', 'ch-73-after', '--reason', 'reuses what ch-72 builds', '--for', 'ch-72-first']);
     const m = P.raw('ticket:ch-73-after');
     assert.equal(m.move, 'held', 'its cause is open');
-    assert.equal(m.flag, null);
+    assert.equal(m.flag, 'waiting');
     P.merge('ch-72-first');
     const r = P.raw('ticket:ch-73-after');
     assert.equal(r.move, 'release');
@@ -472,7 +475,7 @@ test('next-moves: a hold ends when what it waits on does (release) or its date g
     P.owner(['goal', 'hold', X, 'run', '--owner']);
     const x = P.raw('ticket:ch-78-on-x');
     assert.equal(x.move, 'held', 'X was running when the hold was set: its run since is not its end');
-    assert.equal(x.flag, null);
+    assert.equal(x.flag, 'waiting');
     P.owner(['goal', 'hold', Y, 'drain', '--owner', '--reason', 'a pause']);
     P.sup(['ticket', 'hold', 'ch-79-on-y', '--reason', 'starts once the drained goal runs', '--for', `goal:${Y}`]);
     assert.equal(P.raw('ticket:ch-79-on-y').move, 'held');
