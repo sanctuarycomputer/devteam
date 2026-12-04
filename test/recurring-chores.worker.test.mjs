@@ -1,4 +1,4 @@
-// Recurring chores (kit-165): a worker chore's ticket, and a supervisor chore's PR, read without gh.
+// Recurring chores (kit-164): a worker chore's ticket, and a supervisor chore's PR, read without gh.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chore, DAY, group, HOUR, iso, J, NOW, setup, wchore, ymd } from './lib/kit-1202-recurring-chores.mjs';

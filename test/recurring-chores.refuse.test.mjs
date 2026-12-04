@@ -1,4 +1,4 @@
-// Recurring chores (kit-165): what recurring start and done refuse, a held Upkeep, and lines not the
+// Recurring chores (kit-164): what recurring start and done refuse, a held Upkeep, and lines not the
 // supervisor's detector's.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

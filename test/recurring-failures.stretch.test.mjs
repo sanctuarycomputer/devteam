@@ -1,4 +1,4 @@
-// Recurring failures (kit-166): a failing stretch, its recurring-failed and recurring-recovered lines.
+// Recurring failures (kit-168): a failing stretch, its recurring-failed and recurring-recovered lines.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { check, group, setup } from './lib/kit-1202-recurring-failures.mjs';

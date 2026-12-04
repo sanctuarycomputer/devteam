@@ -1,4 +1,4 @@
-// Recurring chores (kit-165): recurring start and done, for a supervisor chore and a worker chore.
+// Recurring chores (kit-164): recurring start and done, for a supervisor chore and a worker chore.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

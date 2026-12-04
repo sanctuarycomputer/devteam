@@ -1,4 +1,4 @@
-// Recurring failures (kit-166): the heartbeat's days, the docs, and a run's start read from its line.
+// Recurring failures (kit-168): the heartbeat's days, the docs, and a run's start read from its line.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

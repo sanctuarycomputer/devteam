@@ -1,4 +1,4 @@
-// Recurring chores (kit-165): the peek's shape, a clock that skews, and lines whose ref names another job.
+// Recurring chores (kit-164): the peek's shape, a clock that skews, and lines whose ref names another job.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

@@ -1,4 +1,4 @@
-// Recurring checks (kit-165): a check's process group killed at its timeout, on a takeover and on SIGTERM,
+// Recurring checks (kit-163): a check's process group killed at its timeout, on a takeover and on SIGTERM,
 // and its leftovers.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

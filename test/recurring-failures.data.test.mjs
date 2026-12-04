@@ -1,4 +1,4 @@
-// Recurring failures (kit-166): upkeep.recurring in the dashboard data and the peek.
+// Recurring failures (kit-168): upkeep.recurring in the dashboard data and the peek.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { check, closed, DASH, DAY, group, HOUR, iso, ISO, J, PEEK_SHAPE, REGISTERED, schemaErrors, setup, str, time } from './lib/kit-1202-recurring-failures.mjs';

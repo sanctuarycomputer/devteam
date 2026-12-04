@@ -1,4 +1,4 @@
-// Recurring failures (kit-166): a missed recovery caught up, and a check's stretch across its entry changing.
+// Recurring failures (kit-168): a missed recovery caught up, and a check's stretch across its entry changing.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { check, group, HOUR, setup } from './lib/kit-1202-recurring-failures.mjs';

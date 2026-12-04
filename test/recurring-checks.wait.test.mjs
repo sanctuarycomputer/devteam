@@ -1,4 +1,4 @@
-// Recurring checks (kit-165): wait starts the runner for a due check, and for one committed while it runs.
+// Recurring checks (kit-163): wait starts the runner for a due check, and for one committed while it runs.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

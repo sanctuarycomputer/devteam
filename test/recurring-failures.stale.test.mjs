@@ -1,4 +1,4 @@
-// Recurring failures (kit-166): lines by others than the supervisor's detector, recurring-stale and
+// Recurring failures (kit-168): lines by others than the supervisor's detector, recurring-stale and
 // recurring-invalid.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

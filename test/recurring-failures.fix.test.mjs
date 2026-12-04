@@ -1,4 +1,4 @@
-// Recurring failures (kit-166): recurring-failing in metrics, and its fix ticket.
+// Recurring failures (kit-168): recurring-failing in metrics, and its fix ticket.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { check, group, setup } from './lib/kit-1202-recurring-failures.mjs';

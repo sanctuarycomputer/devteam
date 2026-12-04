@@ -1,4 +1,4 @@
-// Recurring checks (kit-165): the runner's lock: exclusive create, a stale lock taken over by one of two
+// Recurring checks (kit-163): the runner's lock: exclusive create, a stale lock taken over by one of two
 // racers, a live one left alone, and the checkouts a takeover removes.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

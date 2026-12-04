@@ -1,4 +1,4 @@
-// Recurring checks (kit-165): a due check runs in its own checkout at main's sha, and its exit and
+// Recurring checks (kit-163): a due check runs in its own checkout at main's sha, and its exit and
 // last_line rules, timeouts and a checkout that cannot be made.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
