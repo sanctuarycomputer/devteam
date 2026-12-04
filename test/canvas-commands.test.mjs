@@ -348,7 +348,38 @@ test('C4: canvas land refuses a page over 8 MB and a change outside the canvas f
     assert.notEqual(arrowed.status, 0, 'C4h land refuses an outside file whose path holds " -> " and a harness name');
     assert.match(arrowed.text, /changes outside .*evil -> \.claude/, `C4h it names it\n${arrowed.text}`);
     assert.equal(P.remoteTip(), tip, 'C4h nothing pushed');
+    fs.rmSync(path.join(P.wt, 'docs/devteam/project/evil -> .claude'), { recursive: true });
+    // the head judged is the branch chore pr pushes (final-3b F1): an outside change committed on the
+    // branch, the worktree detached one commit back with an edit, is refused
+    write(path.join(P.wt, 'docs/devteam/project/outside.md'), 'on the branch, not the canvas\n');
+    P.g(['add', 'docs/devteam/project/outside.md'], P.wt);
+    P.g(['commit', '-qm', 'outside, on the branch'], P.wt);
+    P.g(['checkout', '-q', '--detach', 'HEAD~1'], P.wt);
+    const dd = P.doc();
+    dd.rev += 1;
+    fs.writeFileSync(path.join(P.dir, 'canvas.json'), `${JSON.stringify(dd, null, 2)}\n`);
+    const detached = P.run(['canvas', 'land', 'demo']);
+    assert.notEqual(detached.status, 0, 'C4j land refuses a worktree not on its branch');
+    assert.match(detached.text, /is on a detached HEAD, not chore-canvas-demo/, `C4j it says so\n${detached.text}`);
+    assert.equal(P.remoteTip(), tip, 'C4j nothing pushed');
+    assert.ok(!fs.existsSync(P.landedMark), 'C4j not marked landed');
   } finally { P.done(); }
+  // a harness file git doesn't ignore (a project whose .gitignore lacks it) is what git add -A would
+  // take: refused by name (final-3b F2)
+  const Q = project('canvas-land-harness');
+  try {
+    const gi = path.join(Q.old, '.gitignore');
+    fs.writeFileSync(gi, fs.readFileSync(gi, 'utf8').split('\n').filter((l) => l !== '.claude/settings.local.json').join('\n'));
+    Q.g(['commit', '-qam', 'gitignore without the harness file'], Q.old);
+    Q.g(['push', '-q', 'origin', 'main'], Q.old);
+    Q.make();
+    const qtip = Q.remoteTip();
+    write(path.join(Q.wt, '.claude', 'settings.local.json'), '{}\n');
+    const harness = Q.run(['canvas', 'land', 'demo']);
+    assert.notEqual(harness.status, 0, 'C4i land refuses a harness file git would add');
+    assert.match(harness.text, /changes outside .*\.claude\/settings\.local\.json/, `C4i it names it\n${harness.text}`);
+    assert.equal(Q.remoteTip(), qtip, 'C4i nothing pushed');
+  } finally { Q.done(); }
 });
 
 test('C6: canvas new starts again over a branch left at main, refuses an unmerged branch, an artifact on main and one landed since main was read; canvas land puts the mark back when chore pr fails', () => {

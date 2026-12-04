@@ -16526,6 +16526,9 @@ async function cmdCanvas(ask = null) {
   if (!draftDirOk(wt, s)) die(`canvas land: ${ARTIFACTS_REL}/${s} in .worktrees/${branchOf(s)} is a link or not a folder; a canvas lands its own folder alone. Nothing landed`);
   const pageStat = (() => { try { return fs.lstatSync(path.join(dir, 'index.html')); } catch { return null; } })();
   if (pageStat && !pageStat.isFile()) die(`canvas land: ${ARTIFACTS_REL}/${s}/index.html is not a plain file (a link?); land writes the page there. Nothing landed`);
+  // the head judged is the branch chore pr pushes: the worktree must be on it (final-3b F1)
+  const onRef = git(['symbolic-ref', '-q', 'HEAD'], wt);
+  if (onRef !== `refs/heads/${branchOf(s)}`) die(`canvas land: .worktrees/${branchOf(s)} is on ${onRef ? onRef.replace(/^refs\/heads\//, '') : 'a detached HEAD'}, not ${branchOf(s)}: chore pr pushes ${branchOf(s)}, so land judges it only from there; check it out in the worktree first. Nothing landed`);
   // main as origin has it now, so the branch's commits are judged against it (final-2b F2)
   fetchMain();
   const p = problems(dir, s);
@@ -16544,11 +16547,12 @@ async function cmdCanvas(ask = null) {
   if (!fork) die(`canvas land: can't find where ${branchOf(s)} left main (git merge-base); nothing landed`);
   const unq = (f) => f.replace(/^"|"$/g, '');
   const stray = [...new Set([
-    // each whole path tested against the harness patterns (workLines reads after a " -> ": final-2b F3)
-    ...(git(['status', '--porcelain', '--untracked-files=all', '--no-renames'], wt) ?? '').split('\n').filter(Boolean).map((l) => unq(l.slice(3))).filter((f) => !isHarnessRuntime(f)),
+    // every path status lists, whole, harness files included: chore pr's git add -A takes each one
+    // (final-2b F3, final-3b F2)
+    ...(git(['status', '--porcelain', '--untracked-files=all', '--no-renames'], wt) ?? '').split('\n').filter(Boolean).map((l) => unq(l.slice(3))),
     ...(git(['diff', '--name-only', '--no-renames', fork, 'HEAD'], wt) ?? '').split('\n').filter(Boolean).map(unq),
   ])].filter((f) => !f.startsWith(own));
-  if (stray.length) die(`canvas land: .worktrees/${branchOf(s)} has changes outside ${own}: ${stray.slice(0, 5).join(', ')}${stray.length > 5 ? ', …' : ''}; a canvas lands its own folder alone. Nothing landed`);
+  if (stray.length) die(`canvas land: .worktrees/${branchOf(s)} has changes outside ${own}: ${stray.slice(0, 5).join(', ')}${stray.length > 5 ? ', …' : ''}; a canvas lands its own folder alone${stray.some(isHarnessRuntime) ? ' (a harness file git doesn\'t ignore would be committed: ignore it on main, or remove it)' : ''}. Nothing landed`);
   const title = flagStr('title') ?? `canvas ${s}`;
   fs.mkdirSync(path.dirname(landedFile(s)), { recursive: true });
   const was = landedMark(s);
