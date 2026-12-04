@@ -16691,8 +16691,10 @@ async function cmdCanvas(ask = null) {
   if (!fs.existsSync(wt)) die(`no .worktrees/${branchOf(s)}: canvas ${s} isn't open for editing, so there is nothing to land`);
   const dir = folderIn(wt, s);
   const own = `${ARTIFACTS_REL}/${s}/`;
+  // every read takes git's real objects: a replace ref would show the history read other commits
+  // than the push sends (the boundary attack, d-20261204-112441374)
   const rd = (args, what = args[0]) => {
-    const r = gitRun(args, wt);
+    const r = gitRun(['--no-replace-objects', ...args], wt);
     if (r.status !== 0) die(`canvas land: git ${what} failed (${firstLine(r.err) || `exit ${r.status}`}); nothing landed`);
     return r.out;
   };
@@ -16727,6 +16729,10 @@ async function cmdCanvas(ask = null) {
   const a = artifactProblems(s, diskEntries(dir));
   if (a.errors.length) die(`canvas land: ${a.errors.join('; ')}; nothing landed`);
   const head = rd(['rev-parse', '--verify', 'HEAD^{commit}'], 'rev-parse HEAD');
+  // a grafts file rewrites the history every read sees, --no-replace-objects or not, while the push
+  // sends the real parents
+  const grafts = path.resolve(wt, rd(['rev-parse', '--git-common-dir'], 'rev-parse'), 'info', 'grafts');
+  if (fs.existsSync(grafts)) die(`canvas land: ${grafts} rewrites the history land reads, so it can't judge what the push would send: remove it (or git replace --convert-graft-file, which land doesn't follow either). Nothing landed`);
   // every path outside the folder is refused, uncommitted (each side of a rename), committed since
   // the branch left main (final-1b F1, final-3b F2), or touched by any commit since main, even one
   // taken out again, as the pushed history carries each (task-8 F1; a root commit's files too,
@@ -16751,11 +16757,15 @@ async function cmdCanvas(ask = null) {
   const inIndex = new Set(entries.map((e) => e.split('\t')[1]));
   const onDisk = new Set(diskEntries(dir).map((e) => `${own}${e.path}`));
   const apart = [...[...onDisk].filter((f) => !inIndex.has(f)), ...[...inIndex].filter((f) => !onDisk.has(f))];
+  // and each file's content as on disk: a clean filter (.gitattributes) makes git add store other bytes
+  const indexOid = new Map(entries.map((e) => [e.split('\t')[1], e.split(' ')[1]]));
+  const changedByAdd = apart.length ? [] : diskEntries(dir).filter((e) => rd(['hash-object', '--no-filters', '--', e.abs], 'hash-object') !== indexOid.get(`${own}${e.path}`)).map((e) => `${own}${e.path}`);
+  if (changedByAdd.length) die(`canvas land: git add stored other content than the folder holds on disk for ${changedByAdd.slice(0, 3).join(', ')}${changedByAdd.length > 3 ? ', …' : ''} (a filter in .gitattributes?), so the commit wouldn't hold what was judged. Nothing landed`);
   if (apart.length) die(`canvas land: the index and the folder on disk differ in .worktrees/${branchOf(s)} (${apart.slice(0, 3).join(', ')}${apart.length > 3 ? ', …' : ''}: an ignored file?), so the commit wouldn't hold what was judged. Nothing landed`);
   const onMain = listed(rd(['ls-tree', '-r', '-z', '--name-only', mainTip, '--', own], 'ls-tree'));
   const idxDir = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-land-'));
   const ti = (args, input) => {
-    const r = spawnSync('git', args, { cwd: wt, input, encoding: 'utf8', env: { ...process.env, GIT_INDEX_FILE: path.join(idxDir, 'index') }, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
+    const r = spawnSync('git', ['--no-replace-objects', ...args], { cwd: wt, input, encoding: 'utf8', env: { ...process.env, GIT_INDEX_FILE: path.join(idxDir, 'index') }, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
     if (r.status !== 0) {
       fs.rmSync(idxDir, { recursive: true, force: true });
       die(`canvas land: git ${args[0]} failed (${firstLine(r.stderr || r.error?.message) || `exit ${r.status}`}); nothing landed`);

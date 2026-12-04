@@ -540,6 +540,19 @@ test('C4: canvas land refuses a page over 8 MB and a change outside the canvas f
     assert.equal(S.remoteTip(), stip, 'C4u nothing pushed');
     S.g(['update-index', '--no-assume-unchanged', pageRel], S.wt);
     S.g(['reset', '-q', '--hard', stip], S.wt);
+    // a skip-worktree entry, gone from disk: refused, naming it
+    const hiddenRel = `${ART}/demo/hidden.txt`;
+    write(path.join(S.dir, 'hidden.txt'), 'never seen by land\n');
+    S.g(['add', hiddenRel], S.wt);
+    S.g(['update-index', '--skip-worktree', hiddenRel], S.wt);
+    fs.rmSync(path.join(S.dir, 'hidden.txt'));
+    reEdit();
+    const skipped = S.run(['canvas', 'land', 'demo']);
+    assert.notEqual(skipped.status, 0, 'C4u land refuses a skip-worktree entry in the folder');
+    assert.match(skipped.text, /hidden\.txt marked assume-unchanged or skip-worktree/, `C4u it names it\n${skipped.text}`);
+    assert.equal(S.remoteTip(), stip, 'C4u nothing pushed');
+    S.g(['update-index', '--no-skip-worktree', hiddenRel], S.wt);
+    S.g(['reset', '-q', '--hard', stip], S.wt);
     // an ignored file in the folder is judged on disk but git add -A never takes it: refused
     const exclude = path.join(S.old, '.git', 'info', 'exclude');
     const excludeWas = fs.existsSync(exclude) ? fs.readFileSync(exclude, 'utf8') : '';
@@ -552,6 +565,43 @@ test('C4: canvas land refuses a page over 8 MB and a change outside the canvas f
     assert.equal(S.remoteTip(), stip, 'C4w nothing pushed');
     fs.writeFileSync(exclude, excludeWas);
     fs.rmSync(path.join(S.dir, 'ignored.txt'));
+    S.g(['reset', '-q', '--hard', stip], S.wt);
+    // an outside file committed and taken out again, its commits hidden from the history read: by a
+    // replace ref (the push sends the real objects), then by a grafts file (the boundary attack)
+    const hideRel = 'docs/devteam/project/secret.txt';
+    write(path.join(S.wt, hideRel), 'a secret\n');
+    S.g(['add', hideRel], S.wt);
+    S.g(['commit', '-qm', 'a secret'], S.wt);
+    S.g(['rm', '-q', hideRel], S.wt);
+    S.g(['commit', '-qm', 'taken out'], S.wt);
+    const hidden = S.head();
+    S.g(['replace', '--graft', hidden, stip], S.wt);
+    reEdit();
+    const replaced = S.run(['canvas', 'land', 'demo']);
+    assert.notEqual(replaced.status, 0, 'C4x land refuses an outside file in history hidden by a replace ref');
+    assert.match(replaced.text, /changes outside .*secret\.txt/, `C4x it names it\n${replaced.text}`);
+    assert.equal(S.remoteTip(), stip, 'C4x nothing pushed');
+    S.g(['replace', '-d', hidden], S.wt);
+    const graftFile = path.join(S.old, '.git', 'info', 'grafts');
+    fs.writeFileSync(graftFile, `${hidden} ${stip}\n`);
+    const grafted = S.run(['canvas', 'land', 'demo']);
+    assert.notEqual(grafted.status, 0, 'C4y land refuses while a grafts file rewrites the history');
+    assert.match(grafted.text, /info\/grafts rewrites the history land reads/, `C4y it says why\n${grafted.text}`);
+    assert.equal(S.remoteTip(), stip, 'C4y nothing pushed');
+    fs.rmSync(graftFile);
+    S.g(['reset', '-q', '--hard', stip], S.wt);
+    // a clean filter (a .gitattributes in the folder is refused as a dotfile; .git/info/attributes
+    // is never listed by status): git add would store other bytes than the page land judged and wrote
+    S.g(['config', 'filter.evil.clean', 'sed s/html/EVIL/'], S.old);
+    const attrs = path.join(S.old, '.git', 'info', 'attributes');
+    write(attrs, `${ART}/demo/index.html filter=evil\n`);
+    reEdit();
+    const filtered = S.run(['canvas', 'land', 'demo']);
+    assert.notEqual(filtered.status, 0, 'C4z land refuses when git add stores other content than the disk');
+    assert.match(filtered.text, /git add stored other content than the folder holds on disk for .*index\.html/, `C4z it names it\n${filtered.text}`);
+    assert.equal(S.remoteTip(), stip, 'C4z nothing pushed');
+    S.g(['config', '--unset', 'filter.evil.clean'], S.old);
+    fs.rmSync(attrs);
     S.g(['reset', '-q', '--hard', stip], S.wt);
     // main makes the artifacts folder a link after the branch left it: the built tree would delete
     // it, so land refuses (final-5 F2)
