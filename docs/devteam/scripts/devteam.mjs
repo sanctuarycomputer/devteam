@@ -6538,17 +6538,24 @@ function reviewStats(since = 0) {
   let findings = 0;
   let wrong = 0;
   const all = [];
-  for (const id of tickets().keys()) { const b = ticketBranchRef(id); all.push(...ticketReviews(id, b && !mergeShaFor(id) ? { ref: b } : WORKTREE)); }
+  for (const id of tickets().keys()) { const b = ticketBranchRef(id); all.push(...ticketReviews(id, b && !mergeShaFor(id) ? { ref: b } : WORKTREE).map((r) => ({ ...r, ticket: id }))); }
   for (const fid of features().keys()) all.push(...featureReviews(fid));
   for (const r of all) {
     for (const f of r.findings) { findings++; if (/^wrong/i.test(f.disposition)) wrong++; }
     if (r.pass !== 1 || r.variant || !r.verdict) continue;
-    byStage[r.stage] ??= { first_passes: 0, rejected: 0, undated: 0, last_7d: { first_passes: 0, rejected: 0, rules: {} }, rules: {}, categories: {} };
+    const checkable = SELFCHECK_STAGES.includes(r.stage);
+    const splitOf = () => ({ self_checked: { first_passes: 0, rejected: 0 }, unchecked: { first_passes: 0, rejected: 0 } });
+    byStage[r.stage] ??= { first_passes: 0, rejected: 0, undated: 0, last_7d: { first_passes: 0, rejected: 0, rules: {}, ...(checkable ? splitOf() : {}) }, rules: {}, categories: {}, ...(checkable ? splitOf() : {}) };
     if (r.date === null) byStage[r.stage].undated++;
     if (since && (r.date === null || r.date < since)) continue;
+    // a ticket's first pass at spec or plan, by whether its draft passed selfcheck first (worker.md §4)
+    const split = checkable && r.ticket ? (selfCheckedBefore(r.ticket, r.stage, r.sha) ? 'self_checked' : 'unchecked') : null;
+    const tally = (o) => { if (split && o[split]) { o[split].first_passes++; if (r.verdict === 'CHANGES') o[split].rejected++; } };
+    tally(byStage[r.stage]);
     if (r.date !== null && r.date >= recentFrom) {
       const l = byStage[r.stage].last_7d;
       l.first_passes++; if (r.verdict === 'CHANGES') l.rejected++;
+      tally(l);
       for (const f of r.findings) if (blocking(f.severity) && f.rule) { const k = ruleKey(f.rule); l.rules[k] = (l.rules[k] ?? 0) + 1; }
     }
     byStage[r.stage].first_passes++;
@@ -6562,6 +6569,7 @@ function reviewStats(since = 0) {
   for (const s of Object.values(byStage)) {
     s.rejection_rate = s.first_passes ? +(s.rejected / s.first_passes).toFixed(2) : null;
     s.last_7d.rejection_rate = s.last_7d.first_passes ? +(s.last_7d.rejected / s.last_7d.first_passes).toFixed(2) : null;
+    for (const o of [s, s.last_7d]) for (const k of ['self_checked', 'unchecked']) if (o[k]) o[k].rejection_rate = o[k].first_passes ? +(o[k].rejected / o[k].first_passes).toFixed(2) : null;
     s.last_7d.top_blocking_rules = Object.entries(s.last_7d.rules).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 5).map(([rule, count]) => ({ rule, count }));
     delete s.last_7d.rules;
     s.top_blocking_rules = Object.entries(s.rules).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 5).map(([rule, count]) => ({ rule, count }));
@@ -17795,6 +17803,175 @@ function tldrGap(text) {
   if (!bullets) return 'has a TL;DR with no bullets';
   if (bullets > 7) return `has a TL;DR of ${bullets} bullets; seven at most, the rest belongs in the plan`;
   return null;
+}
+
+// --- the pre-review self-check (worker.md §4) ---
+//
+// Most first spec and plan reviews come back CHANGES, and they cite the same few rules in every
+// fleet (worker.md §4: buildable as written, each check red against its mutant; quality.md §6: the
+// TL;DR). Lessons about them did not move the rate. So before a spec or plan goes to its review,
+// `selfcheck <spec|plan>` reads the committed draft and checks what a reader can check mechanically,
+// then lists the rules this fleet's reviewers cite most at that stage, which the worker ticks with
+// evidence. No model runs here: checks, and the worker's own reading. A passing run is a phase line
+// carrying selfcheck; a review request from a worker on a spec or plan waits for one (cmdSend), and
+// metrics splits first-pass rejection by whether the reviewed draft was self-checked.
+const SELFCHECK_STAGES = ['spec', 'plan'];
+// the kit-wide most-cited blocking rules at each stage, for a fleet with no reviews of its own yet
+const SELFCHECK_KIT_RULES = { spec: ['worker.md §4'], plan: ['worker.md §4', 'quality.md §6'] };
+// what to read the draft for, per rule; a rule not here is "re-read it and check the draft against it"
+const SELFCHECK_RULE_HINTS = {
+  'worker.md §4': { spec: 'every done-when has a check; each check was run against broken code and its red seen cell is the line it failed with; every code claim is in Today (sources)', plan: 'every task names its files (inside touches), its test first and the command that shows it passing; the check table covers every spec check' },
+  'quality.md §6': { spec: 'the spec says the approach in plain words, and nothing the done-whens do not ask for', plan: 'open the task each TL;DR bullet cites and confirm it does exactly what the bullet says; no claimed step without a task (final review, the PR, cleanup, the mutation runs)' },
+  'quality.md §3': { spec: 'the acceptance table is the scoped shape the spec reviewer re-runs', plan: 'each spec check maps to a task and the command that proves it' },
+};
+const SELFCHECK_MIN_EVIDENCE = 20;
+const mdSection = (lines, re) => {
+  const at = lines.findIndex((l) => re.test(l.trim()));
+  if (at < 0) return null;
+  const body = [];
+  for (const l of lines.slice(at + 1)) { if (/^#{1,2}\s/.test(l.trim())) break; body.push(l); }
+  return body;
+};
+const mdCells = (l) => l.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
+const mdSeparator = (l) => /^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(l.trim());
+// every table in the text: its header cells and its data rows' cells
+function mdTables(lines) {
+  const tables = [];
+  for (let i = 0; i + 1 < lines.length; i++) {
+    if (!lines[i].trim().startsWith('|') || !mdSeparator(lines[i + 1])) continue;
+    const t = { header: mdCells(lines[i]).map((c) => c.toLowerCase()), rows: [] };
+    let j = i + 2;
+    for (; j < lines.length && lines[j].trim().startsWith('|'); j++) t.rows.push(mdCells(lines[j]));
+    tables.push(t);
+    i = j - 1;
+  }
+  return tables;
+}
+// The mechanical checks on a draft: [{ check, ok, why }]. Pure, so a test can hold each to its mutant.
+function selfCheckDraft(stage, text) {
+  const lines = String(text ?? '').split('\n');
+  const res = [];
+  const add = (check, why) => res.push({ check, ok: !why, ...(why ? { why } : {}) });
+  if (stage === 'spec') {
+    const today = mdSection(lines, /^##\s+Today\b/i);
+    add('today-sources', !today ? 'no "## Today (sources)" section' : !mdTables(today).some((t) => t.rows.some((r) => r.some(Boolean))) ? 'its Today (sources) section has no table row' : null);
+    const acc = mdTables(lines).find((t) => t.header.some((h) => /red seen/.test(h)));
+    if (!acc) add('red-seen', 'no acceptance table with a `red seen` column (`check | done-when | fails when | red seen`)');
+    else {
+      const red = acc.header.findIndex((h) => /red seen/.test(h));
+      const fails = acc.header.findIndex((h) => /fails when/.test(h));
+      const rows = acc.rows.filter((r) => r.some(Boolean));
+      const bad = rows.map((r, n) => {
+        const cell = r[red] ?? '';
+        if (fails >= 0 && !(r[fails] ?? '')) return `row ${n + 1} (${r[0] || '?'}) says nothing in fails when`;
+        if (/^deferred:\s*plan task\s*\d+/i.test(cell)) return null;
+        if (!/(→|->)\s*\S/.test(cell)) return `row ${n + 1} (${r[0] || '?'}) has no red run in red seen (\`command → the failing line\`, or \`deferred: plan task N\`)`;
+        return null;
+      }).filter(Boolean);
+      add('red-seen', !rows.length ? 'the acceptance table has no rows' : bad.length ? bad.slice(0, 3).join('; ') + (bad.length > 3 ? `; and ${bad.length - 3} more` : '') : null);
+    }
+    const edges = mdSection(lines, /^##\s+Refusals and edges\b/i);
+    add('refusals-and-edges', !edges ? 'no "## Refusals and edges" section' : !edges.some((l) => l.trim()) ? 'its Refusals and edges section is empty' : null);
+    return res;
+  }
+  add('tldr-shape', tldrGap(text));
+  // tasks: ### Task N (any heading depth from 2), each to the next heading of that depth or higher
+  const tasks = new Map();
+  lines.forEach((l, i) => {
+    const m = l.trim().match(/^(#{2,4})\s+Task\s+(\d+)\b/i);
+    if (!m) return;
+    const depth = m[1].length;
+    const body = [];
+    for (const x of lines.slice(i + 1)) { const h = x.trim().match(/^(#{1,6})\s/); if (h && h[1].length <= depth) break; body.push(x); }
+    tasks.set(m[2], body.join('\n'));
+  });
+  const tldr = mdSection(lines, /^##\s+TL;?DR\b/i) ?? [];
+  const HEADER_FIELD = /^\s{0,3}[-*+]\s+(?:\*\*|__)?(?:goal|architecture|tech[\s-]?stack|spec)(?:\*\*|__)?\s*:/i;
+  const CITE = /\((tasks?\s+[^()]*|no task:[^()]*)\)[\s.]*$/i;
+  const uncited = [];
+  const missing = new Set();
+  for (const l of tldr.filter((x) => /^\s{0,3}[-*+]\s+\S/.test(x) && !/^\s{2,3}[-*+]/.test(x) && !HEADER_FIELD.test(x))) {
+    const c = l.trim().match(CITE);
+    if (!c) { uncited.push(l.trim().replace(/^[-*+]\s+/, '').slice(0, 50)); continue; }
+    if (/^tasks?\s/i.test(c[1])) for (const n of c[1].match(/\d+/g) ?? []) if (!tasks.has(n)) missing.add(n);
+  }
+  add('tldr-cites-tasks', uncited.length ? `${uncited.length} TL;DR bullet(s) end with no (Task N) or (no task: <why>): "${uncited[0]}…"` : missing.size ? `the TL;DR cites Task ${[...missing].join(', ')}, which the plan doesn't have` : !tasks.size ? 'the plan has no "### Task N" headings' : null);
+  const noFiles = [...tasks].filter(([, b]) => !/\bFiles\b[*_]*\s*:/i.test(b)).map(([n]) => n);
+  const noModel = [...tasks].filter(([, b]) => !/\bModel\b[*_]*\s*:\s*[*_`]*\s*(fast|strong)\b/i.test(b)).map(([n]) => n);
+  add('tasks-buildable', noFiles.length ? `Task ${noFiles.join(', ')} name(s) no files (a Files: line)` : noModel.length ? `Task ${noModel.join(', ')} carry no Model: fast or strong line` : null);
+  return res;
+}
+// The rules to tick at a stage: this fleet's most cited in the last 7 days, else of all time, else the kit's.
+function selfCheckRules(stage) {
+  let st = null;
+  try { st = reviewStats().by_stage[stage] ?? null; } catch { st = null; }
+  const recent = st?.last_7d?.top_blocking_rules ?? [];
+  const all = st?.top_blocking_rules ?? [];
+  const pick = recent.length ? { from: 'this fleet, last 7 days', list: recent } : all.length ? { from: 'this fleet, all time', list: all } : { from: 'kit-wide', list: SELFCHECK_KIT_RULES[stage].map((rule) => ({ rule, count: null })) };
+  return { from: pick.from, rules: pick.list.slice(0, 3).map((r) => ({ rule: r.rule, count: r.count, hint: SELFCHECK_RULE_HINTS[r.rule]?.[stage] ?? `re-read ${r.rule} and check the draft against it` })) };
+}
+// A passing self-check line of this ticket at this stage, newest last.
+const selfChecks = (id, stage) => logObjects('phase').filter((p) => p.created_by === id && isObj(p.selfcheck) && p.selfcheck.stage === stage && p.selfcheck.ok === true).sort(byTime);
+// The stage the ticket's work is at: its last phase that is work, not waiting.
+const WORK_PHASES = ['spec', 'plan', 'contract', 'build', 'verify', 'final-review', 'merging', 'done'];
+const workStageOf = (id) => logObjects('phase').filter((p) => p.created_by === id && WORK_PHASES.includes(p.to)).sort(byTime).pop()?.to ?? null;
+// Was the draft a first pass reviewed self-checked first? A passing check at that commit or an ancestor of it.
+const selfCheckMemo = new Map();
+function selfCheckedBefore(id, stage, sha) {
+  if (!sha || !/^[0-9a-f]{7,40}$/.test(sha)) return false;
+  const k = `${id}\0${stage}\0${sha}`;
+  if (selfCheckMemo.has(k)) return selfCheckMemo.get(k);
+  let R = null;
+  try { R = recordsInHomeId(id) ? repo('home') : factsRepo(id); } catch { R = null; }
+  const cwd = R && R.name !== 'home' ? R.root : undefined;
+  const hit = selfChecks(id, stage).some((p) => p.sha && (sha.startsWith(p.sha) || p.sha.startsWith(sha) || (R && ancestorOf(p.sha, sha, cwd) === true)));
+  selfCheckMemo.set(k, hit);
+  return hit;
+}
+// selfcheck <spec|plan> [--tick "<n or rule>: <evidence>" …] [--json]
+function cmdSelfcheck() {
+  const stage = positional[0];
+  if (!SELFCHECK_STAGES.includes(stage)) die('usage: selfcheck <spec|plan> [--tick "<n or rule>: <evidence>" …] [--json]   (worker.md §4: before a spec or plan review)');
+  const id = currentTicketId() ?? die('selfcheck is a worker\'s: it needs DEVTEAM_TICKET or a ticket/<id> branch');
+  if (!tickets().has(id)) die(`no ticket ${id} in the graph`);
+  const R = recordsRepo(id);
+  const ref = [`ticket/${id}`, `origin/ticket/${id}`].find((r) => R.resolveCommit(r));
+  const sha = ref ? R.git(['rev-parse', ref]) : null;
+  const text = ref ? R.git(['show', `${ref}:${R.projectRel}/tickets/${id}/${stage}.md`]) : null;
+  if (text === null) die(`no ${stage}.md for ${id} on ticket/${id}: commit the draft first; the self-check reads what the reviewer will`);
+  const checks = selfCheckDraft(stage, text);
+  const { from, rules } = selfCheckRules(stage);
+  // ticks: "<n>: evidence" (n from the list printed) or "<rule>: evidence"
+  const ticks = listFlag('tick');
+  const ticked = new Map();
+  const tickProblems = [];
+  for (const t of ticks) {
+    const m = String(t).match(/^\s*([^:]+?)\s*:\s*([\s\S]*)$/);
+    const key = m ? m[1] : '';
+    const r = /^\d+$/.test(key) ? rules[Number(key) - 1] : rules.find((x) => x.rule.toLowerCase() === key.toLowerCase());
+    if (!r) { tickProblems.push(`"${String(t).slice(0, 40)}" names no rule on the list (give its number or its name, then a colon)`); continue; }
+    const ev = m[2].replace(/\s+/g, ' ').trim();
+    if (ev.length < SELFCHECK_MIN_EVIDENCE) { tickProblems.push(`${r.rule}: say what you checked and where (a row, a task, a line), at least ${SELFCHECK_MIN_EVIDENCE} characters`); continue; }
+    ticked.set(r.rule, ev);
+  }
+  const unticked = rules.filter((r) => !ticked.has(r.rule));
+  const failed = checks.filter((c) => !c.ok);
+  const ok = !failed.length && !unticked.length && !tickProblems.length;
+  const record = ticks.length > 0;
+  if (record) {
+    const prev = logObjects('phase').filter((p) => p.created_by === id).sort(byTime).pop() ?? null;
+    appendLog({ type: 'phase', from: prev?.to ?? null, to: prev?.to && prev.to !== 'starting' ? prev.to : stage, task: prev?.task, sha: sha ?? undefined, selfcheck: { stage, ok, rules: rules.map((r) => r.rule), failed: [...failed.map((c) => c.check), ...unticked.map((r) => `unticked: ${r.rule}`)].slice(0, 20).map((x) => x.slice(0, 80)), ticks: [...ticked].map(([rule, evidence]) => ({ rule, evidence: evidence.slice(0, 200) })) } }, id);
+  }
+  if (flags.json) { json({ stage, ticket: id, sha, ok, recorded: record, checks, rules_from: from, rules: rules.map((r) => ({ ...r, ticked: ticked.get(r.rule) ?? null })), problems: tickProblems }); if (!ok) process.exitCode = 1; return; }
+  const said = [`self-check of ${id}'s ${stage} at ${sha ? sha.slice(0, 12) : '?'}${ok ? ': PASS' : ': not yet'}`, '', 'checks on the draft:'];
+  for (const c of checks) said.push(`  ${c.ok ? 'ok  ' : 'FAIL'} ${c.check}${c.ok ? '' : `: ${c.why}`}`);
+  said.push('', `the rules ${stage} reviews here block on most (${from}); tick each with what you checked:`);
+  rules.forEach((r, i) => said.push(`  ${i + 1}. [${ticked.has(r.rule) ? 'x' : ' '}] ${r.rule}${r.count ? ` ×${r.count}` : ''}: ${r.hint}`));
+  for (const p of tickProblems) said.push(`  ! ${p}`);
+  if (!ok) said.push('', failed.length ? `fix the draft, commit, and run it again: selfcheck ${stage} --tick "1: <what you checked>" …` : `tick each rule: selfcheck ${stage} --tick ${rules.map((_, i) => `"${i + 1}: <what you checked, where>"`).join(' ')}`);
+  else said.push('', `recorded. Now the ${stage} review (reviews/${stage}-1.md), then the review request.`);
+  out(said.join('\n'));
+  if (!ok) process.exitCode = 1;
 }
 // A correction lands on the call that was wrong: a decision, or an act that was its own decision.
 // An act that carried out a decision sends you to the decision; if the decision was sound and the
@@ -34053,6 +34230,11 @@ function cmdSend() {
   const from = flags.owner ? ownerWriter().by : myAddress();
   if (from === 'owner' && kind !== 'info') die('the owner sends info messages; answers go through answer <qid>, rulings come from the supervisor');
   if (['ruling', 'answer'].includes(kind) && from !== 'supervisor') die(`only the supervisor sends ${kind} messages`);
+  // a worker's spec or plan goes to its review self-checked (worker.md §4, selfcheck)
+  if (kind === 'review-request' && writerClass(from) === 'ticket' && tickets().has(from)) {
+    const stage = workStageOf(from);
+    if (SELFCHECK_STAGES.includes(stage) && !selfChecks(from, stage).length) die(`a review request on a ${stage} follows a passing self-check: run \`devteam.mjs selfcheck ${stage}\` on the committed draft, fix what it finds and tick its rules (worker.md §4), then send this again`);
+  }
   const sha = flagStr('sha') ?? (kind === 'merge-request' ? cwdGit(['rev-parse', 'HEAD']) : null);
   let re = flagStr('re') ?? null;
   // responder-1: a reply's re closes what it names in every reader of open messages, so the
@@ -46967,6 +47149,7 @@ const HELP_CHECKS = `Checks and merging (quality.md)
 const HELP_SESSIONS = `Sessions (worker.md)
   phase <to> [--task t] [--note n] [--usd x --in n --out n]   phase change or liveness ping; phase supervisor --usd x
   gate <name> [--junit f] -- <cmd…>   run a gate and record it   |   gate --all: every settings gate here
+  selfcheck <spec|plan> [--tick "<n>: <evidence>" …] [--json]   worker, before a spec or plan review: checks the committed draft, lists the rules reviews here block on most to tick; a pass is recorded, and a review request on a spec or plan waits for one
   send <to> "<text>" [--kind k] [--re m-…] [--sha s] [--owner] | send supervisor "<text>" --kind handoff --thread <t-id> (the responder's) | messages [--open] [--to x] [--json]
   stop-ok                         for a stop hook: refuses while the last commit is newer than the last phase line
   prune-scratch [--dry-run]       supervisor: remove Claude Code's session scratch (<tmp>/claude-<uid>/…) of worktrees under .worktrees/ that are gone and nothing is in; --dry-run lists them`;
@@ -47106,7 +47289,7 @@ const COMMANDS_CHECKS = {
   'check-ticket': cmdCheckTicket, 'check-pr': cmdCheckPr, merge: cmdMerge, 'review-worktree': cmdReviewWorktree, package: cmdPackage,
 };
 const COMMANDS_SESSIONS = {
-  phase: cmdPhase, gate: cmdGate, send: cmdSend, messages: cmdMessages, 'stop-ok': cmdStopOk, 'prune-scratch': cmdPruneScratch,
+  phase: cmdPhase, gate: cmdGate, selfcheck: cmdSelfcheck, send: cmdSend, messages: cmdMessages, 'stop-ok': cmdStopOk, 'prune-scratch': cmdPruneScratch,
 };
 const COMMANDS_DECIDE = {
   ask: cmdAsk, answer: cmdAnswer, unread: cmdUnread, thread: cmdThread, pane: cmdPane, 'owner-setting': cmdOwnerSetting, review: cmdReview, secret: cmdSecret, withdraw: cmdWithdraw, rate: cmdRate, next: cmdNext, questions: cmdQuestions, decide: cmdDecide, decisions: cmdDecisions, act: cmdAct, correct: cmdCorrect, repair: cmdRepair, trust: cmdTrust,

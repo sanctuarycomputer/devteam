@@ -695,6 +695,30 @@
             "type": "string",
             "maxLength": 280
           },
+          "selfcheck": {
+            "description": "A worker's pre-review self-check of its committed spec or plan (worker.md §4, selfcheck): the stage, whether it passed, the most-cited blocking rules it was asked to tick, what failed, and the evidence given per rule. sha is the commit checked. A review request on a spec or plan waits for a passing one; metrics splits first-pass rejection by it.",
+            "x-tip": "The worker checked its draft against the rules reviews here block on most before asking for the review.",
+            "type": "object",
+            "properties": {
+              "stage": { "description": "spec or plan.", "enum": ["spec", "plan"] },
+              "ok": { "description": "Every check on the draft passed and every rule was ticked with evidence.", "type": "boolean" },
+              "rules": { "description": "The rules it was asked to tick, most cited first.", "type": "array", "items": { "type": "string", "maxLength": 80 }, "maxItems": 10 },
+              "failed": { "description": "The checks that failed and the rules left unticked.", "type": "array", "items": { "type": "string", "maxLength": 80 }, "maxItems": 20 },
+              "ticks": {
+                "description": "The worker's evidence, per rule ticked.",
+                "type": "array",
+                "maxItems": 10,
+                "items": {
+                  "type": "object",
+                  "properties": { "rule": { "type": "string", "maxLength": 80 }, "evidence": { "type": "string", "maxLength": 200 } },
+                  "required": ["rule", "evidence"],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": ["stage", "ok"],
+            "additionalProperties": false
+          },
           "sha": {
             "description": "The commit it was at.",
             "type": "string"
