@@ -64,7 +64,9 @@
 // files; passing then, it counts as passed, and the run prints "FLAKY: <file> …" with its first
 // result and the entry's reason, in its row and after the summary. With "tests", only a failure of
 // those tests is retried so: a failure of any other test of the file, or one with no failing test
-// (a timeout, a crash), is treated as an unlisted file's. Failing again, it fails as any file does.
+// (a timeout, a crash, a hook), is treated as an unlisted file's. A test is named by its path, its
+// parents' names and its own joined by " > " ("suite > test"; a top-level test by its name alone).
+// A reason or cause that still starts with TODO counts for nothing: the entry needs its fix's owner. Failing again, it fails as any file does.
 // An entry past its day, too far ahead, or missing a field, and a list over FLAKY_MAX, count for
 // nothing; --repeat over 1 (which looks for flakes) never retries anything.
 // An unlisted file that fails is retried once too, to tell a flake from a real failure, when at most
@@ -72,7 +74,8 @@
 // of those retried took at most DETECT_SECONDS together, and it isn't the chain. Its retry never
 // passes the run: passing, it prints "NOT LISTED FLAKY: <file> …" and the test/flaky.json entry it
 // would need, its evidence (this run, job, Node major and commit) and failing tests filled in, so it
-// can be added with an owner.
+// can be added once its cause and owner are. With no failing test (a crash, a timeout, a hook) it
+// prints no entry, and says so: an entry without "tests" would pass any failure of the file.
 // The FLAKY and NOT LISTED FLAKY lines are GitHub warnings on GitHub, and go to the step's summary
 // ($GITHUB_STEP_SUMMARY) when it is set.
 //
@@ -126,6 +129,7 @@ export function flakyList(json, today = new Date().toISOString().slice(0, 10)) {
   for (const f of names) {
     const e = files[f];
     if (!e || !said(e.reason) || !said(e.cause) || !DAY.test(e.until ?? '') || Number.isNaN(Date.parse(e.until))) skipped.push(`${f}: its test/flaky.json entry needs reason, cause and until (YYYY-MM-DD): not retried`);
+    else if (/^\s*TODO\b/i.test(e.reason) || /^\s*TODO\b/i.test(e.cause)) skipped.push(`${f}: its test/flaky.json entry's reason or cause still starts with TODO (fill in what is known and who owns the fix): not retried`);
     else if (e.tests !== undefined && (!Array.isArray(e.tests) || !e.tests.length || !e.tests.every(said))) skipped.push(`${f}: its test/flaky.json entry's tests must be a list of test names: not retried`);
     else if (e.until < today) skipped.push(`${f}: its test/flaky.json entry ran out on ${e.until}: not retried`);
     else if (e.until > latest) skipped.push(`${f}: its test/flaky.json entry's until ${e.until} is more than ${FLAKY_DAYS} days ahead (at most ${latest}): not retried`);
@@ -137,17 +141,26 @@ export const readFlaky = (root) => { try { return JSON.parse(fs.readFileSync(pat
 // The line a retried pass prints: never quiet, so a flake stays in sight.
 export const flakyLine = (file, first, entry) => `FLAKY: ${file} ${first}, then passed on its one retry (test/flaky.json: ${entry.reason})`;
 
-// The tests that failed in a file's TAP, by name, each once, in order: every `not ok` at any depth
-// but a TODO, a parent that failed only because a subtest did, a test cancelled because its parent
-// ended, and the per-file wrapper (its description is the file's path).
+// The tests that failed in a file's TAP, each once, in order, by path: its parents' names and its
+// own, joined by PATH_SEP ("suite > test"; a top-level test is its name alone). Every `not ok` at any
+// depth but a TODO, a parent that failed only because a subtest did, a test cancelled because its
+// parent ended, a hook's failure (it names no test: a suite's before, a test's beforeEach) and the
+// per-file wrapper (its description is the file's path; never part of a path either).
+export const PATH_SEP = ' > ';
 export function failedTests(tap, file) {
   const lines = tap.split('\n');
+  const unescape = (v) => v.replace(/\\([\\#])/g, '$1');
+  const isFile = (name) => name === file || (path.isAbsolute(name) && name.endsWith(`/${file}`));
   const out = [];
+  // the open `# Subtest:` names by their indent: a test's parents are those indented less than it
+  let stack = [];
   for (let k = 0; k < lines.length; k++) {
+    const sub = /^(\s*)# Subtest: (.*)$/.exec(lines[k]);
+    if (sub) { stack = stack.filter((e) => e.indent < sub[1].length); stack.push({ indent: sub[1].length, name: unescape(sub[2]) }); continue; }
     const m = /^(\s*)not ok \d+(?: - (.*?))?(\s+# (?:SKIP|TODO)\b.*)?$/i.exec(lines[k]);
     if (!m || m[2] === undefined || m[3]) continue;
-    const name = m[2].replace(/\\([\\#])/g, '$1');
-    if (name === file || (path.isAbsolute(name) && name.endsWith(`/${file}`))) continue;
+    const name = unescape(m[2]);
+    if (isFile(name)) continue;
     // its YAML block: the lines below it indented deeper, up to its `...`
     let type = null;
     for (let j = k + 1; j < lines.length && lines[j].startsWith(`${m[1]}  `); j++) {
@@ -155,13 +168,16 @@ export function failedTests(tap, file) {
       if (t) { type = t[1]; break; }
       if (/^\s*\.\.\.\s*$/.test(lines[j])) break;
     }
-    if (type === 'subtestsFailed' || type === 'cancelledByParent') continue;
-    if (!out.includes(name)) out.push(name);
+    if (type === 'subtestsFailed' || type === 'cancelledByParent' || type === 'hookFailed') continue;
+    const parents = stack.filter((e) => e.indent < m[1].length && !isFile(e.name)).map((e) => e.name);
+    const full = [...parents, name].join(PATH_SEP);
+    if (!out.includes(full)) out.push(full);
   }
   return out;
 }
-// Whether a listed entry covers a failure whose failing tests are `names`: always, without "tests";
-// with it, only when some test failed and every one that did is named there.
+// Whether a listed entry covers a failure whose failing tests are `names` (paths, as failedTests
+// gives them): always, without "tests"; with it, only when some test failed and every one that did
+// is named there, by its whole path.
 export const covers = (entry, names) => !!entry && (!entry.tests || (names.length > 0 && names.every((n) => entry.tests.includes(n))));
 
 // Where a ready-made entry's evidence points: this GitHub run and job, or a local run.
@@ -172,15 +188,20 @@ export function runRef(env, major = nodeMajor()) {
   return `run ${env.GITHUB_RUN_ID}${env.GITHUB_RUN_ATTEMPT ? ` attempt ${env.GITHUB_RUN_ATTEMPT}` : ''}${url}, job ${env.GITHUB_JOB ?? 'unknown'} on Node ${major}, ${sha}`;
 }
 // The test/flaky.json entry an unlisted flake would need: evidence from this run, a cause for a
-// person to fill (what is known, and the ticket or PR that owns the fix), FLAKY_NEW_DAYS to fix it.
-// A file already listed for other tests keeps its entry, its tests joined with these.
+// person to fill (what is known, and the ticket or PR that owns the fix; flakyList refuses it while
+// it starts with TODO), FLAKY_NEW_DAYS to fix it. A file already listed for other tests keeps its
+// entry, its tests joined with these. null when no test failed (a crash, a timeout, a hook): a
+// ready entry then could only be a whole-file one, covering any failure of the file, so none is made.
 export function readyEntry({ file, first, tests, ref, today, listed = null }) {
-  const seen = `${ref}: ${first}${tests.length ? ` in ${tests.map((n) => JSON.stringify(n)).join(', ')}` : ''}, then passed on its retry`;
+  if (!tests.length) return null;
+  const seen = `${ref}: ${first} in ${tests.map((n) => JSON.stringify(n)).join(', ')}, then passed on its retry`;
   const e = listed
-    ? { reason: `${listed.reason}; ${seen}`, cause: listed.cause, until: listed.until, ...(listed.tests && tests.length ? { tests: [...new Set([...listed.tests, ...tests])] } : {}) }
-    : { reason: seen, cause: 'TODO: what is known of the cause, and the ticket or PR that owns its fix', until: addDays(today, FLAKY_NEW_DAYS), ...(tests.length ? { tests } : {}) };
+    ? { reason: `${listed.reason}; ${seen}`, cause: listed.cause, until: listed.until, ...(listed.tests ? { tests: [...new Set([...listed.tests, ...tests])] } : {}) }
+    : { reason: seen, cause: 'TODO: what is known of the cause, and the ticket or PR that owns its fix', until: addDays(today, FLAKY_NEW_DAYS), tests };
   return `${JSON.stringify(file)}: ${JSON.stringify(e, null, 2)}`;
 }
+// What a flake with no failing test prints instead of an entry.
+export const noEntryLine = (file) => `No ready entry for ${file}: no test failed in its first run (a crash, a timeout or a hook), and an entry without "tests" would let any failure of the file pass. Find the failing test in its log above, and list that test by its path.`;
 // The unlisted failures retried to find flakes: none when over DETECT_MAX failed; never the chain;
 // in order, while their first runs' seconds together stay within DETECT_SECONDS, so a broken change's
 // job isn't pushed past its step's limit (which would lose the summary) by retries that fail anyway.
@@ -189,7 +210,7 @@ export function pickDetect(unlisted) {
   let budget = DETECT_SECONDS;
   return unlisted.filter((r) => r.file !== 'test/kit.test.mjs' && r.seconds <= budget && (budget -= r.seconds) >= 0);
 }
-export const unlistedLine = (file, first, listed) => `NOT LISTED FLAKY: ${file} ${first}, then passed on its retry; ${listed ? 'test/flaky.json lists it for other tests only' : 'test/flaky.json does not list it'}, so the run fails. Add it, with the owner of its fix in "cause", to let a flake of it pass:`;
+export const unlistedLine = (file, first, listed) => `NOT LISTED FLAKY: ${file} ${first}, then passed on its retry; ${listed ? 'test/flaky.json lists it for named tests only' : 'test/flaky.json does not list it'}, so the run fails. Add it, with the owner of its fix in "cause", to let a flake of it pass:`;
 export class UsageError extends Error {}
 
 const posInt = (flag, v, min = 1, max = Number.MAX_SAFE_INTEGER) => {
@@ -835,8 +856,9 @@ async function runFiles(opts, plan, ctx) {
       if (!r.unlistedFlaky) continue;
       const l = unlistedLine(r.file, r.unlistedFlaky, flaky.retry.get(r.file));
       const e = readyEntry({ file: r.file, first: r.unlistedFlaky, tests: r.tests ?? [], ref: runRef(process.env), today, listed: flaky.retry.get(r.file) ?? null });
-      say(`${l}\n${e}\n${gh ? `::warning title=NOT LISTED FLAKY::${l}\n` : ''}`);
-      summary.push(`- ${l}\n\n\`\`\`json\n${e}\n\`\`\`\n`);
+      const body = e ?? noEntryLine(r.file);
+      say(`${l}\n${body}\n${gh ? `::warning title=NOT LISTED FLAKY::${l}\n` : ''}`);
+      summary.push(e ? `- ${l}\n\n\`\`\`json\n${e}\n\`\`\`\n` : `- ${l}\n\n  ${body}\n`);
     }
     if (summary.length && process.env.GITHUB_STEP_SUMMARY) { try { fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### Flaky tests (test/run.mjs)\n\n${summary.join('\n')}\n\n`); } catch {} }
     // what of the list doesn't count: the whole list, or an entry for a file this run ran

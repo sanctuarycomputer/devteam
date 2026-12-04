@@ -1,5 +1,5 @@
 {
-  "about": "Known flaky test files: test/run.mjs retries each once when it fails, prints FLAKY when the retry passes; an unlisted file that fails is retried too, but fails the run either way and prints the entry it would need (NOT LISTED FLAKY). At most 20. Each entry: reason (the evidence it is a flake: the same commit went green on a rerun, by run id), cause (what is known, what is not, and the ticket or PR that owns the fix), until (the last day it counts, at most 31 days ahead; past it the file is not retried, so fix it or renew it with fresh evidence), and optionally tests (the test names known to flake: only a failure of those is retried). Counts are flaky CI jobs: 'fresh' is 77 jobs that failed and went green on a rerun of the same commit in 200 test.yml runs, 2026-12-01 to 12-03; 'older' is 800 runs before that (research/devteam-speed-ideation raw/ci/all.tsv).",
+  "about": "Known flaky test files: test/run.mjs retries each once when it fails, prints FLAKY when the retry passes; an unlisted file that fails is retried too, but fails the run either way and prints the entry it would need (NOT LISTED FLAKY). At most 20. Each entry: reason (the evidence it is a flake: the same commit went green on a rerun, by run id), cause (what is known, what is not, and the ticket or PR that owns the fix), until (the last day it counts, at most 31 days ahead; past it the file is not retried, so fix it or renew it with fresh evidence), and optionally tests (the tests known to flake, each by its path: its parents' names and its own joined by ' > '; only a failure of those is retried). A reason or cause starting with TODO is refused. Counts are flaky CI jobs: 'fresh' is 77 jobs that failed and went green on a rerun of the same commit in 200 test.yml runs, 2026-12-01 to 12-03; 'older' is 800 runs before that (research/devteam-speed-ideation raw/ci/all.tsv).",
   "files": {
     "test/dashboard-inbox-panel.test.mjs": {
       "reason": "kit-1214's two waits in 'every control from the panel': 3 failures in 5 bounded loops of this file on one loaded machine (kit-1130), each started under load 20 with the load rising to 31-61 mid-run: test:1255 'closed: the page, the panel on Inbox' twice, test:1249 'the review's close' once; CI shows this file's older shapes as 25 of 77 fresh flaky jobs, 23 older failures",
@@ -66,12 +66,12 @@
       "cause": "'decide row 5 … peek on Enter' inside the row walk: the walk outruns Chrome's navigation throttle under load. Fix owned by PR #995 (operator/dashboard-loop-enter-peek, kit-1241), which removes this entry",
       "until": "2026-12-18",
       "tests": [
-        "every row of Observe, Orient, Decide and Act opens its record's peek on a click or Enter"
+        "Self Improvement: sortable record tables, Orient as knowledge, lessons you can follow, Correct as a thread > every row of Observe, Orient, Decide and Act opens its record's peek on a click or Enter"
       ]
     },
     "test/project-hosts-e2e.test.mjs": {
       "reason": "failed, then green on a rerun of the same commit: runs 47335584127 (kit 24 and 22, chrome 4/5), 47329200389 (24, chrome 4/5), 47326481866 (22, chrome 4/5); red in 18 chrome jobs of 25 failed test.yml runs, 2026-12-04, always C3",
-      "cause": "C3 PL-S7: 'timed out waiting for the hub still on beta after a reload' on a loaded chrome runner (job 145049973382). Not found; no fix owner yet: the box operator asks for a kit ticket",
+      "cause": "C3 PL-S7: 'timed out waiting for the hub still on beta after a reload' on a loaded chrome runner (job 145049973382). Not found; fix owned by kit-1243-project-hosts-c3-flake",
       "until": "2026-12-18",
       "tests": [
         "C3 PL-S7: a reload, and a second browser with the session, show the same project"
@@ -79,18 +79,18 @@
     },
     "test/question-threads-e2e.test.mjs": {
       "reason": "failed, then green on a rerun of the same commit: run 47334883497 (kit 22, chrome 1/5)",
-      "cause": "QT-S5: 'timed out: thread:<id> opened' while the page still shows the first thread (job 145047609992). Not found; no fix owner yet: the box operator asks for a kit ticket (kit-1208, PR #991, splits the thread files: move this entry with the test)",
+      "cause": "QT-S5: 'timed out: thread:<id> opened' while the page still shows the first thread (job 145047609992). Not found; fix owned by kit-1244-question-threads-qt-s5-flake (kit-1208, PR #991, splits the thread files: move this entry with the test)",
       "until": "2026-12-18",
       "tests": [
-        "QT-S5 two thread ask questions answered one at a time, each a You picked card"
+        "question threads end to end: every dashboard story of question-threads in one page > QT-S5 two thread ask questions answered one at a time, each a You picked card"
       ]
     },
     "test/dashboard-permalinks.test.mjs": {
       "reason": "failed, then green on a rerun of the same commit: run 47329200389 (kit 24, chrome 2/5); red again in 47333239144 (24, chrome 3/5)",
-      "cause": "'timed out waiting for the feature peek over the cold one' (job 145028158427; kit-268's peek permalinks). Not found; no fix owner yet: the box operator asks for a kit ticket",
+      "cause": "'timed out waiting for the feature peek over the cold one' (job 145028158427; kit-268's peek permalinks). Not found; fix owned by kit-1242-permalinks-cold-peek",
       "until": "2026-12-18",
       "tests": [
-        "a peek opened inside a cold-loaded peek closes in place to the page, never past it"
+        "history: a peek in a peek, Back, and a permalink to another page > a peek opened inside a cold-loaded peek closes in place to the page, never past it"
       ]
     }
   }

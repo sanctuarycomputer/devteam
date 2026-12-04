@@ -77,7 +77,11 @@ test('an unlisted file that fails once is retried, fails the run all the same, a
   assert.equal(e.until, R.addDays(TODAY, R.FLAKY_NEW_DAYS));
   assert.match(e.reason, /^a local run on Node \d+, commit unknown: failed \(exit 1\) in "once", then passed on its retry$/);
   assert.match(e.cause, /^TODO: /);
-  assert.equal(R.flakyList({ files: { 'test/flake.test.mjs': e } }, TODAY).retry.size, 1);
+  // pasted unfilled, it is refused: an entry needs what is known and the fix's owner
+  const raw = R.flakyList({ files: { 'test/flake.test.mjs': e } }, TODAY);
+  assert.equal(raw.retry.size, 0);
+  assert.deepEqual(raw.skipped, ['test/flake.test.mjs: its test/flaky.json entry\'s reason or cause still starts with TODO (fill in what is known and who owns the fix): not retried']);
+  assert.equal(R.flakyList({ files: { 'test/flake.test.mjs': { ...e, cause: 'a race on the marker; fix owned by kit-1' } } }, TODAY).retry.size, 1, 'filled in, it is taken');
 });
 
 test('on GitHub a ready-made entry names the run, the job and the commit, and goes to the step summary', (t) => {
@@ -117,13 +121,46 @@ test('an entry with tests passes a flake of those tests only', (t) => {
   assert.match(r.stdout, /^test\/named\.test\.mjs\s+[\d.]+\s+ok, FLAKY/m);
   // other's failing test isn't one its entry names: retried as an unlisted file's, and the run fails
   assert.match(r.stdout, /^# test\/other\.test\.mjs \(retry: it failed once and test\/flaky\.json does not list it;/m);
-  assert.match(r.stdout, /^NOT LISTED FLAKY: test\/other\.test\.mjs failed \(exit 1\), then passed on its retry; test\/flaky\.json lists it for other tests only/m);
+  assert.match(r.stdout, /^NOT LISTED FLAKY: test\/other\.test\.mjs failed \(exit 1\), then passed on its retry; test\/flaky\.json lists it for named tests only/m);
   assert.match(r.stdout, /^failed: test\/other\.test\.mjs /m);
   const m = /^("test\/other\.test\.mjs": \{[\s\S]*?\n\})$/m.exec(r.stdout);
   const e = JSON.parse(`{${m[1]}}`)['test/other.test.mjs'];
   assert.deepEqual(e.tests, ['flaky one', 'another'], 'its ready entry joins the tests');
   assert.equal(e.cause, 'a race', 'and keeps the entry\'s cause');
   assert.match(e.reason, /^seen flaky; a local run/);
+});
+
+// A file that exits 1 on its first run with no test failing (a crash), or whose before hook throws.
+const CRASH = (mark) => `import { test } from 'node:test';\nimport fs from 'node:fs';\ntest('steady', () => {});\nif (!fs.existsSync(${JSON.stringify(mark)})) { fs.writeFileSync(${JSON.stringify(mark)}, ''); process.exitCode = 1; }\n`;
+const HOOK = (mark) => `import { describe, it, before } from 'node:test';\nimport fs from 'node:fs';\ndescribe('suite', () => { before(() => { if (!fs.existsSync(${JSON.stringify(mark)})) { fs.writeFileSync(${JSON.stringify(mark)}, ''); throw new Error('the first run fails'); } }); it('leaf', () => {}); });\n`;
+
+test('a flake with no failing test (a crash, a hook) prints no ready entry: none could stay per-test', (t) => {
+  const dir = root(t, { crash: CRASH, hook: HOOK, free: CRASH }, { files: { [L('crash')]: entry({ tests: ['steady'] }), [L('hook')]: entry({ tests: ['suite > leaf'] }) } });
+  const r = run(dir);
+  assert.equal(r.status, 1, r.stdout);
+  for (const n of ['crash', 'hook', 'free']) {
+    assert.equal(headers(r.stdout, n).length, 2, `${n}: retried`);
+    assert.match(r.stdout, new RegExp(`^NOT LISTED FLAKY: test/${n}\\.test\\.mjs `, 'm'), n);
+    assert.match(r.stdout, new RegExp(`^No ready entry for test/${n}\\.test\\.mjs: no test failed in its first run \\(a crash, a timeout or a hook\\), and an entry without "tests" would let any failure of the file pass\\.`, 'm'), n);
+    assert.doesNotMatch(r.stdout, new RegExp(`^"test/${n}\\.test\\.mjs": \\{`, 'm'), `${n}: no entry to paste`);
+  }
+  assert.doesNotMatch(r.stdout, /^FLAKY:/m);
+  // readyEntry itself: never an entry without tests, and a listed entry's tests are kept
+  assert.equal(R.readyEntry({ file: 'test/x.test.mjs', first: 'failed (exit 1)', tests: [], ref: 'r', today: TODAY, listed: entry({ tests: ['a'] }) }), null);
+  assert.equal(R.readyEntry({ file: 'test/x.test.mjs', first: 'failed (exit 1)', tests: [], ref: 'r', today: TODAY }), null);
+  const joined = JSON.parse(`{${R.readyEntry({ file: 'test/x.test.mjs', first: 'failed (exit 1)', tests: ['b'], ref: 'r', today: TODAY, listed: entry({ tests: ['a'] }) })}}`)['test/x.test.mjs'];
+  assert.deepEqual(joined.tests, ['a', 'b']);
+});
+
+// a nested test that fails on the first run only
+const NESTED = (mark) => `import { describe, it } from 'node:test';\nimport fs from 'node:fs';\ndescribe('outer', () => { it('inner', () => { if (!fs.existsSync(${JSON.stringify(mark)})) { fs.writeFileSync(${JSON.stringify(mark)}, ''); throw new Error('the first run fails'); } }); });\n`;
+test('tests name a test by its path: the leaf alone does not cover a nested test, the path does', (t) => {
+  const dir = root(t, { leaf: NESTED, whole: NESTED }, { files: { [L('leaf')]: entry({ tests: ['inner'] }), [L('whole')]: entry({ tests: ['outer > inner'] }) } });
+  const r = run(dir);
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stdout, /^FLAKY: test\/whole\.test\.mjs /m);
+  assert.match(r.stdout, /^NOT LISTED FLAKY: test\/leaf\.test\.mjs /m);
+  assert.match(r.stdout, /"outer > inner"/, 'its ready entry names the path');
 });
 
 test('no list, an entry past its day, too far ahead or missing a field, and a list over 20 let no retry pass; --repeat retries nothing', (t) => {
@@ -135,6 +172,8 @@ test('no list, an entry past its day, too far ahead or missing a field, and a li
     ['a bad day', { files: { [L('flake')]: entry({ until: 'soon' }) } }, [/needs reason, cause and until/]],
     ['too far ahead', { files: { [L('flake')]: entry({ until: R.addDays(TODAY, 32) }) } }, [new RegExp(`^test/flake\\.test\\.mjs: its test/flaky\\.json entry's until ${R.addDays(TODAY, 32)} is more than 31 days ahead \\(at most ${R.addDays(TODAY, 31)}\\): not retried$`, 'm')]],
     ['tests not a list', { files: { [L('flake')]: entry({ tests: 'once' }) } }, [/entry's tests must be a list of test names: not retried/]],
+    ['cause TODO', { files: { [L('flake')]: entry({ cause: 'TODO: who owns it' }) } }, [/^test\/flake\.test\.mjs: its test\/flaky\.json entry's reason or cause still starts with TODO/m]],
+    ['reason todo', { files: { [L('flake')]: entry({ reason: ' todo later' }) } }, [/still starts with TODO/]],
     ['tests empty', { files: { [L('flake')]: entry({ tests: [] }) } }, [/entry's tests must be a list of test names/]],
     ['over 20', { files: Object.fromEntries([L('flake'), ...Array.from({ length: 20 }, (_, k) => L(`x${k}`))].map((f) => [f, entry()])) }, [/^test\/flaky\.json lists 21 files, over 20: no file is retried$/m]],
   ];
@@ -169,7 +208,7 @@ test('flakyList', () => {
   for (const bad of [null, [], 'x', { files: [] }, { files: 'x' }, {}]) assert.equal(R.flakyList(bad, today).retry.size, 0, JSON.stringify(bad));
 });
 
-test('failedTests: the failing tests at any depth, never a parent failed by its subtest, a TODO, a cancelled one or the file', () => {
+test('failedTests: the failing tests at any depth by path, never a parent failed by its subtest, a TODO, a cancelled one, a hook or the file', () => {
   const tap = [
     '# Subtest: parent',
     '    # Subtest: child \\# x',
@@ -196,8 +235,24 @@ test('failedTests: the failing tests at any depth, never a parent failed by its 
     'not ok 5 - flat',
     'not ok 6 - /abs/test/x.test.mjs',
     "  failureType: 'testCodeFailure'",
+    '# Subtest: suite',
+    '    # Subtest: leaf',
+    '    not ok 1 - leaf',
+    '      ---',
+    "      failureType: 'cancelledByParent'",
+    '      ...',
+    'not ok 7 - suite',
+    '  ---',
+    "  failureType: 'hookFailed'",
+    '  ...',
+    '# Subtest: /abs/test/x.test.mjs',
+    '    # Subtest: wrapped',
+    '    not ok 1 - wrapped',
+    '      ---',
+    "      failureType: 'testCodeFailure'",
+    '      ...',
   ].join('\n');
-  assert.deepEqual(R.failedTests(tap, 'test/x.test.mjs'), ['child # x', 'flat']);
+  assert.deepEqual(R.failedTests(tap, 'test/x.test.mjs'), ['parent > child # x', 'flat', 'wrapped']);
   assert.deepEqual(R.failedTests('', 'test/x.test.mjs'), []);
 });
 
