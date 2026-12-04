@@ -782,6 +782,12 @@
             },
             "maxItems": 40
           },
+          "proof": {
+            "description": "The sha256 of the output a test-proof run kept beside its proof record (reviews/proofs/, worker.md §6): test-proof verify finds the run here by it.",
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "x-tip": "This run kept its output as evidence a reviewer can cite."
+          },
           "preexisting": {
             "type": "boolean",
             "description": "A ratchet gate that failed here and at the merge base too: pre-existing debt, allowed; not counted in the gate's fail rate.",
