@@ -10,7 +10,7 @@ import { canDrive } from './lib/chrome.mjs';
 import { open, fresh, choose, typeNote, answer, lastPost, same, RECORD, card, SEEN } from './lib/kit-1208-question-thread.mjs';
 
 test('question view kinds: each kind\'s own controls in the pinned bottom, posting what they post at main: C1', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 300000 }, async (t) => {
-  const P = await open(t, ['qG', 'qM', 'qR', 'qS'], 'qG');
+  const P = await open(t, ['qG'], 'qG');
   const { p, fx } = P;
   await p.ev('window.__fake = true; void 0');
   const n = () => p.ev('window.__posts.length');

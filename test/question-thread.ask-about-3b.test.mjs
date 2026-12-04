@@ -3,14 +3,18 @@
 // panel, scrolling inside, Answer always in view); what it posts is what kit-100's card posted for the same picks; Ask
 // about this swaps to the question's own thread in the panel, with Back and no Resolve. Headless Chrome against a real
 // dashboard on a project of its own, built with the kit's commands; skipped where Chrome can't be driven.
-// kit-1208: "ask about this", D18, D11b, D11, building qA, To and q8 (D18 and D11b read q8, D11b reads To, D11 reads qA; no case here reads Tq, so D9's proposal and D17's resolve are not replayed; D11b answers q8 after D18 read its peek, and D11 answers qA last; kit-1208 Task 9, the second half of "ask about this"); the project and the helpers are test/lib/kit-1208-question-thread.mjs.
+// kit-1208: "ask about this", D18, D11b, D11, building qA, Tq, To and q8 (D18 and D11b read q8, D11b reads To, D11 reads qA and the thread card inside its view, which is Tq's: so Tq is built and D9's proposal and D17's resolve are replayed below, as these cases found Tq in the one test; task-9 F1)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { canDrive } from './lib/chrome.mjs';
 import { card, SEEN, aboutThis } from './lib/kit-1208-question-thread.mjs';
 
 test('ask about this: the question\'s own thread in the panel, Back to the answer, and the address walked back: D18, D11b, D11', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 300000 }, async (t) => {
-  const { P, p, soon, fx, head, at, inView, chat } = await aboutThis(t, ['qA', 'To', 'q8']);
+  const { P, p, soon, fx, head, at, inView, chat } = await aboutThis(t, ['qA', 'Tq', 'To', 'q8']);
+  // D9's proposal on Tq and D17's resolve, as the cases after them found Tq in the one test (task-9 F1): D11's
+  // thread card is Tq's, inside qA's view, and answering qA must put it back
+  fx.dt(['thread', 'ready', fx.Tq, '--outcome', 'Stripe, as recommended']);
+  fx.own(['thread', 'resolve', fx.Tq, '--outcome', 'done']);
   // task-6 F1: a question's side peek, Start a thread, with no thread and its view not open: a draft as before (kit-88)
   await t.test('D18 a question peek\'s Start a thread opens a draft about it, its view not open', async () => {
     await at('#overview?th=inbox');
