@@ -46,6 +46,10 @@ before(async () => {
   H.catchUp();
   await within(() => D.starts().some((s) => s.line.includes('started (kit 1.0.2)')), 'replay: the dashboard restarted into the copied kit', 60000);
   await D.up('replay: the restarted dashboard answers with its kit', 60000);
+  // kit-1204 (ruling a-20261204-144554830): the restarted dashboard's warm dashboard-data build, started as
+  // it listens, is waited for here, as E3 gave it time in the whole file: a read of /api/data shares that
+  // build; no assertion
+  try { await (await fetch(`http://127.0.0.1:${D.port}/api/data`, { signal: AbortSignal.timeout(120000) })).arrayBuffer(); } catch {}
 }, { timeout: 240000 });
 
 test('E4 v1.0.4 whose copy deleted the pair is refused with the fix, then merges after package pin; the dashboard ran throughout and never restarted into an install', { timeout: 240000 }, async () => {
