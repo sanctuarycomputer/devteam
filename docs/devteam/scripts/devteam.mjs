@@ -876,6 +876,12 @@ const SETTINGS_DEFAULTS = {
   retro_every_days: 7,
   research_every_days: 7,
   slow_gate_minutes: 10,
+  // Every gate the kit runs goes at low priority and starts fewer processes (gentlePlan): niceness
+  // added (0 to 19; 0 is normal priority), the IO class ("low", "idle" or "off"), and how many
+  // processes one run may start (null: from the cores and the load; 0 passes nothing).
+  review_build_nice: 10,
+  review_build_ionice: 'low',
+  review_build_jobs: null,
 };
 // Settings that are the owner's to change (constitution.md, owner_only): a PR of any kind that
 // changes one merges only with --approved naming an answered question of that class. Gate
@@ -946,6 +952,9 @@ const SETTINGS_WORDS = Object.freeze({
   ignored_checks: ['Merging and checks', 'Ignored forge checks', "forge checks merge doesn't wait for", 'value'],
   split_files: ['Merging and checks', 'Shared big files', 'files many tickets change: validate warns when a whole-file claim on one orders two tickets (any file may be named by part)', 'value'],
   slow_gate_minutes: ['Merging and checks', 'Slow check after', "minutes a check may take before it's flagged slow", 'value'],
+  review_build_nice: ['Merging and checks', 'Check priority', 'niceness added to every check the kit runs and to its background work, 0 to 19; 0 runs them at normal priority', 'value'],
+  review_build_ionice: ['Merging and checks', 'Check disk priority', 'the disk priority checks and background work run at: low, idle (only an otherwise idle disk), or off', 'value'],
+  review_build_jobs: ['Merging and checks', 'Processes per check', "processes a node --test check may start (no other runner is told); none works it out from cores and load, 0 passes nothing", 'value'],
   main_branch: ['Merging and checks', 'Main branch', 'the branch work merges into', 'value'],
   merge_method: ['Merging and checks', 'Merge method', 'how PRs land: a merge commit, squash or rebase', 'value'],
   merge_admin: ['Merging and checks', 'Merge past branch protection', "whether merge uses admin rights where the forge requires a review the author can't give", 'value'],
@@ -990,6 +999,9 @@ const settingName = (v) => v === null || (typeof v === 'string' && /^[A-Za-z0-9.
 const settingLines = (v) => Array.isArray(v) && v.every((s) => typeof s === 'string' && s.length <= 100 && !UNSAFE_TEXT.test(s));
 const SETTING_SHAPES = Object.freeze({
   ...Object.fromEntries(['max_active_tickets', 'max_active_per_component', 'max_active_planners', 'machine_memory_ceiling', 'browser_idle_minutes', 'suspend_idle_minutes', 'tick_minutes', 'stale_after_minutes', 'dashboard_port', 'slow_gate_minutes', 'hold_review_days', 'question_default_after_hours', 'owner_absence_days', 'finding_ack_hours', 'ack_budget', 'next_move_owed_minutes', 'next_move_stall_hours', 'reply_slow_seconds', 'supervisor_reply_slow_seconds', 'reply_slow_turns', 'handoff_slow_minutes', 'standing_high_hours', 'owed_message_minutes', 'upstream_check_hours', 'incident_slots', 'retro_every_days', 'research_every_days'].map((k) => [k, settingNum])),
+  review_build_ionice: (v) => ['low', 'idle', 'off'].includes(v),
+  review_build_nice: (v) => Number.isInteger(v) && v >= 0 && v <= 19,
+  review_build_jobs: (v) => v === null || (Number.isInteger(v) && v >= 0 && v <= 256),
   merge_admin: (v) => typeof v === 'boolean',
   responder: (v) => typeof v === 'boolean',
   session_threads: (v) => typeof v === 'boolean',
@@ -7516,6 +7528,117 @@ function depsFails(id, R) {
 // A gate run for a ticket's merge knows which ticket it checks (DEVTEAM_GATE_TICKET), so validate
 // can fail it only for what is its own (D4 below).
 const gateEnv = (ticket, R = repo('home')) => { const cache = path.join(runDir, 'cache'); fs.mkdirSync(cache, { recursive: true }); return { ...process.env, DEVTEAM_MAIN: R.root, DEVTEAM_HOME: mainRoot, DEVTEAM_CACHE: cache, ...(ticket ? { DEVTEAM_GATE_TICKET: ticket } : {}) }; };
+// ===== review builds run gently (owner, 2026-12-03) =====
+// A box runs many fleets' gates at once, each a whole build or test suite, beside the agent sessions
+// the owner talks to. Every gate the kit runs (gate, gate --all, merge's gates and its ratchet rerun
+// at the base, a gate a PR adds) runs at low CPU and IO priority, and node's own test runner is told
+// to start fewer processes (gentleFlags); the agent sessions themselves keep normal priority.
+// Nothing here edits a project's files: priority is a prefix on the command, parallelism a flag.
+//   review_build_nice   niceness added, a whole number 0 to 19 (default 10); 0 runs at normal priority
+//   review_build_ionice "low" (best-effort class, level 7; the default), "idle" (only when the disk is
+//                       otherwise idle: can starve a gate on a busy box) or "off"
+//   review_build_jobs   null (the default): max(1, floor(cores / 4)), halved (rounded up) while the
+//                       load is high (gentleHigh); a whole number 1 to 256 for that many; 0 passes
+//                       nothing. Never passed when it is not fewer than the cores; passed to node
+//                       --test only (gentleFlags).
+// Where nice or ionice is missing or refuses (macOS has no ionice), the run goes without it.
+const REVIEW_IONICE = { low: ['-c2', '-n7'], idle: ['-c3'] };
+// The cores this cgroup may use (cpu.max's quota over its period, floored, never above the host's), else
+// the host's.
+function gentleCores() {
+  const host = typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length || 1;
+  let text = null;
+  try { text = fs.readFileSync(path.join(process.env.DEVTEAM_CGROUP ?? '/sys/fs/cgroup', 'cpu.max'), 'utf8'); } catch { text = null; }
+  const [quota, period] = (text ?? '').trim().split(/\s+/).map(Number);
+  return quota > 0 && period > 0 ? Math.max(1, Math.min(host, Math.floor(quota / period))) : Math.max(1, host);
+}
+// The 1-minute load average and the CPUs it is spread over: { load, cpus }, load null where none can
+// be read. /proc/loadavg is the host's even inside a container (a box's cgroup of 12 cores on a host
+// of 32 CPUs counts every tenant's tasks), so it is set against the host's CPUs (/proc/cpuinfo, which a
+// container shows whole), never the cgroup's cores.
+function gentleLoad() {
+  const proc = process.env.DEVTEAM_PROC ?? '/proc';
+  let v = NaN;
+  try { v = Number(fs.readFileSync(path.join(proc, 'loadavg'), 'utf8').trim().split(/\s+/)[0]); } catch { v = os.loadavg()[0]; }
+  let cpus = 0;
+  try { cpus = (fs.readFileSync(path.join(proc, 'cpuinfo'), 'utf8').match(/^processor\s*:/gm) ?? []).length; } catch { cpus = 0; }
+  return { load: Number.isFinite(v) && v >= 0 ? +v.toFixed(2) : null, cpus: cpus || os.cpus().length || 1 };
+}
+// High load: the host's load above twice its CPUs.
+const gentleHigh = (load, cpus) => load !== null && load > 2 * cpus;
+// The settings read as they are meant, anything off its shape as the default.
+function gentleSettings(s = loadSettings()) {
+  const nice = Number.isInteger(s.review_build_nice) && s.review_build_nice >= 0 && s.review_build_nice <= 19 ? s.review_build_nice : SETTINGS_DEFAULTS.review_build_nice;
+  const ionice = Object.hasOwn(REVIEW_IONICE, s.review_build_ionice) || s.review_build_ionice === 'off' ? s.review_build_ionice : SETTINGS_DEFAULTS.review_build_ionice;
+  const jobs = Number.isInteger(s.review_build_jobs) && s.review_build_jobs >= 0 && s.review_build_jobs <= 256 ? s.review_build_jobs : null;
+  return { nice, ionice, jobs };
+}
+// How many processes one run may start: the setting's number, or from cores and load; null when it
+// would not be fewer than the cores (a runner's own default is about the cores, so more is no cap).
+function gentleJobs(setting, cores, load, cpus) {
+  if (setting === 0) return null;
+  const base = Math.max(1, Math.floor(cores / 4));
+  const n = setting || (gentleHigh(load, cpus) ? Math.max(1, Math.ceil(base / 2)) : base);
+  return n < cores ? n : null;
+}
+// Whether a prefix works here. A yes is kept for the process; a no is probed again after ten minutes
+// (a probe that timed out on a loaded box once must not leave a long-lived dashboard plain for good).
+const gentleProbed = new Map();
+const gentleWorks = (argv) => {
+  const k = argv.join(' ');
+  const was = gentleProbed.get(k);
+  if (was === true || (was && Date.now() - was < 600000)) return was === true;
+  const ok = spawnSync(argv[0], [...argv.slice(1), 'true'], { stdio: 'ignore', timeout: 10000 }).status === 0;
+  gentleProbed.set(k, ok || Date.now());
+  return ok;
+};
+// The priority prefix alone, from the settings: { prefix, nice, ionice }.
+function gentlePriority(set = gentleSettings()) {
+  const prefix = [];
+  let nice;
+  if (set.nice > 0 && gentleWorks(['nice', '-n', String(set.nice)])) { prefix.push('nice', '-n', String(set.nice)); nice = set.nice; }
+  if (set.ionice !== 'off' && gentleWorks(['ionice', ...REVIEW_IONICE[set.ionice]])) prefix.push('ionice', ...REVIEW_IONICE[set.ionice]);
+  return { prefix, nice, ionice: prefix.includes('ionice') ? set.ionice : undefined };
+}
+// One gate run's plan, taken as it starts: { prefix, jobs, nice, cores, load, cpus } (load at the start).
+function gentlePlan(s) {
+  const set = gentleSettings(s);
+  const cores = gentleCores();
+  const { load, cpus } = gentleLoad();
+  return { ...gentlePriority(set), cores, load, cpus, jobs: gentleJobs(set.jobs, cores, load, cpus) };
+}
+// The kit's own background work runs gently too, under the same two settings (review_build_nice,
+// review_build_ionice): the wait loop's children (metrics, messages, the sensor poll and stream
+// collectors), and the dashboard's periodic children (hello, a dashboard-data build no page waits on).
+// What the owner waits on keeps normal priority: a command the owner or the supervisor types, an owner
+// action from the dashboard, a dashboard-data build a page read waits on, and the accounts tick, which
+// can relaunch sessions: a tmux server it starts would hold every later window at its priority, and
+// a process can't lower its niceness again. [file, args] for a kit child: node under the prefix (nice
+// and ionice exec, so the pid is node's), or plain node when owner is true.
+const kitChild = (args, { owner = false } = {}) => (owner ? [process.execPath, args] : gentleArgv(gentlePriority(), process.execPath, args));
+// [file, args] with the plan's priority prefix.
+const gentleArgv = (plan, file, args) => (plan.prefix.length ? [plan.prefix[0], [...plan.prefix.slice(1), file, ...args]] : [file, args]);
+// Parallelism is passed only to a runner whose worker count the kit fully decides: node's own test
+// runner given as `gate -- node --test ...`, which gets --test-concurrency (its default is the cores
+// less one) where that node takes it, when --test is node's own option (before the script) and no
+// config file is named. Nothing else is told a number, in env or flags: a project's own choice can
+// live where the kit can't see it (jest and vitest read a pin from a spread base config, mergeConfig,
+// extends or a preset; Rails skips its 50-test threshold when PARALLEL_WORKERS is set; make and
+// node-gyp are serial by default, so MAKEFLAGS or JOBS raises them), and a flag or env beats it. For
+// those, the gentle part is the priority alone.
+function gentleFlags(plan, argv) {
+  if (!plan.jobs || !argv.length || !/^node(\.exe)?$/.test(path.basename(argv[0]))) return argv;
+  const script = argv.findIndex((a, i) => i > 0 && !a.startsWith('-'));
+  const i = argv.indexOf('--test');
+  if (i < 0 || (script >= 0 && i > script) || argv.some((a) => /^--(test-concurrency|experimental-(default-)?config-file)\b/.test(a))) return argv;
+  if (!gentleWorks([argv[0], '--test-concurrency=1', '-e'])) return argv; // the probe runs `-e true`
+  return [...argv.slice(0, i + 1), `--test-concurrency=${plan.jobs}`, ...argv.slice(i + 1)];
+}
+// What a gate line records of its run: the cores, the 1-minute load at the start and at the end and
+// the host CPUs it is set against, and the priority and parallelism it ran with (metrics'
+// gates.load_vs_failure reads them). nice is the niceness added, not the niceness reached.
+// jobs only where it was passed (told: gentleFlags changed the command).
+const gentleFields = (plan, told = false) => ({ cores: plan.cores, ...(plan.load !== null ? { load: [plan.load, gentleLoad().load ?? plan.load], load_cpus: plan.cpus } : {}), ...(told && plan.jobs ? { jobs: plan.jobs } : {}), ...(plan.nice ? { nice: plan.nice } : {}) });
 // The tools .tool-versions pins that this machine's asdf or mise hasn't installed. On a new machine
 // worktree_setup otherwise fails under whatever runtime the system has, which reads as a project bug.
 // Empty when there is no .tool-versions or neither manager is here (there is nothing to ask).
@@ -10916,12 +11039,14 @@ function cmdMerge() {
       for (const [name, spec] of gates.filter(applies).filter(([n]) => !coveredNow.has(n))) {
         const cmd = typeof spec === 'string' ? spec : spec.cmd;
         const started = Date.now();
+        const gp = gentlePlan();
         let ok = true;
         try {
-          execFileSync('sh', ['-c', cmd], { cwd: wt, stdio: 'inherit', env: gateEnv(!plan && !chore ? id : null, R) });
+          execFileSync(...gentleArgv(gp, 'sh', ['-c', cmd]), { cwd: wt, stdio: 'inherit', env: gateEnv(!plan && !chore ? id : null, R) });
         } catch {
           ok = false;
         }
+        const ran = gentleFields(gp);
         const tests = typeof spec === 'object' && spec.junit ? readJunit(path.join(wt, spec.junit)) : [];
         const ms = Date.now() - started;
         // A ratchet gate that fails here and also fails at the merge base is pre-existing debt, not
@@ -10931,11 +11056,12 @@ function cmdMerge() {
         if (!ok && spec.mode === 'ratchet' && base) {
           const bwt = detachedWorktree(base, `base-${slug(branch)}`, R);
           let baseOk = true;
-          try { execFileSync('sh', ['-c', cmd], { cwd: bwt, stdio: 'ignore', env: gateEnv(!plan && !chore ? id : null, R) }); } catch { baseOk = false; } finally { R.git(['worktree', 'remove', '--force', bwt], R.root); }
+          const bp = gentlePlan();
+          try { execFileSync(...gentleArgv(bp, 'sh', ['-c', cmd]), { cwd: bwt, stdio: 'ignore', env: gateEnv(!plan && !chore ? id : null, R) }); } catch { baseOk = false; } finally { R.git(['worktree', 'remove', '--force', bwt], R.root); }
           preexisting = !baseOk;
         }
         // the gate line lands in home's live log, naming the repo it ran in when not home
-        appendLog({ type: 'gate', gate: name, ok, ms, sha, tests_total: tests.length, tests: keepTests(tests), preexisting: preexisting || undefined, ...onR }, 'supervisor');
+        appendLog({ type: 'gate', gate: name, ok, ms, sha, tests_total: tests.length, tests: keepTests(tests), preexisting: preexisting || undefined, ...ran, ...onR }, 'supervisor');
         if (preexisting) { warn(`gate ${name} fails at the merge base ${base.slice(0, 12)} too: pre-existing, allowed by ratchet mode`); continue; }
         if (!ok) fails.push(`gate ${name} failed at ${sha.slice(0, 12)}`);
       }
@@ -10951,9 +11077,10 @@ function cmdMerge() {
     try {
       for (const [name, spec] of gateAdds) {
         const started = Date.now();
+        const gp = gentlePlan();
         let ok = true;
-        try { execFileSync('sh', ['-c', typeof spec === 'string' ? spec : spec.cmd], { cwd: wt, stdio: 'inherit', env: gateEnv(null, R) }); } catch { ok = false; }
-        appendLog({ type: 'gate', gate: name, ok, ms: Date.now() - started, sha, tests_total: 0, tests: [], preexisting: !ok && spec.mode === 'ratchet' ? true : undefined }, 'supervisor');
+        try { execFileSync(...gentleArgv(gp, 'sh', ['-c', typeof spec === 'string' ? spec : spec.cmd]), { cwd: wt, stdio: 'inherit', env: gateEnv(null, R) }); } catch { ok = false; }
+        appendLog({ type: 'gate', gate: name, ok, ms: Date.now() - started, sha, tests_total: 0, tests: [], preexisting: !ok && spec.mode === 'ratchet' ? true : undefined, ...gentleFields(gp) }, 'supervisor');
         if (!ok && spec.mode !== 'ratchet') fails.push(`the gate ${name} this PR adds fails at ${sha.slice(0, 12)}: fix it, or add it with "mode": "ratchet", since a failing gate would refuse every merge after it`);
       }
     } finally {
@@ -20912,13 +21039,17 @@ function cmdRetro() {
 
 // ===== 10. metrics, progress, the dashboard =====
 
+const JUNIT_TIMEOUT = /\btimed? ?out\b|\btimeout of \d+|exceeded timeout|\bETIMEDOUT\b|\bTimeout::Error\b|\bTimeoutError\b/i;
 function readJunit(file) {
   if (!file || !fs.existsSync(file)) return [];
   const xml = fs.readFileSync(file, 'utf8');
   const res = [];
   for (const m of xml.matchAll(/<testcase\b([^>]*?)(\/>|>([\s\S]*?)<\/testcase>)/g)) {
     const attr = (k) => m[1].match(new RegExp(`\\b${k}="([^"]*)"`))?.[1] ?? '';
-    res.push({ name: [attr('classname'), attr('name')].filter(Boolean).join(' › ').slice(0, 120), ms: Math.round(Number(attr('time') || 0) * 1000), failed: /<(failure|error)\b/.test(m[3] ?? '') });
+    const failed = /<(failure|error)\b/.test(m[3] ?? '');
+    // a failure that says it ran out of time (mocha's, jest's, node --test's, pytest-timeout's, rspec's words)
+    const timeout = failed && JUNIT_TIMEOUT.test(m[3]);
+    res.push({ name: [attr('classname'), attr('name')].filter(Boolean).join(' › ').slice(0, 120), ms: Math.round(Number(attr('time') || 0) * 1000), failed, ...(timeout ? { timeout } : {}) });
   }
   return res;
 }
@@ -20926,6 +21057,34 @@ function readJunit(file) {
 const keepTests = (tests) => [...tests.filter((t) => t.failed).slice(0, 30), ...tests.filter((t) => !t.failed).sort((a, b) => b.ms - a.ms).slice(0, 10)];
 
 const GATE_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
+const LOAD_FAIL_MIN_RUNS = 10;
+// and at least this many high-load failures (one red in ten against none is chance, not load)
+const LOAD_FAIL_MIN_FAILED = 3;
+// Gate runs by the load they ran under (owner, 2026-12-03): high when the mean of the 1-minute load at
+// the run's start and end was above 2x the CPUs that load is spread over (load_cpus: the host's, since
+// /proc/loadavg is the host's inside a container; a line without it, its cores), else low. Each side:
+// its runs, the failed ones (pre-existing debt left out, as in fail_rate), the share, and the failed
+// runs with a test that said it ran out of time. Only runs that recorded their load count (a kit from
+// before keeps none), and never a run on uncommitted code (dirty: a worker's TDD red fails on
+// purpose). ratio is high's rate over low's (null when low's is 0 or a side has no runs). The
+// operator's daily spend study reads metrics --json's gates.load_vs_failure.
+function loadVsFailure(runs) {
+  const side = () => ({ runs: 0, failed: 0, fail_rate: null, timeout_failed: 0 });
+  const o = { threshold: 'mean 1-minute load above 2x the host CPUs', high: side(), low: side(), ratio: null };
+  for (const r of runs) {
+    const cpus = r.load_cpus > 0 ? r.load_cpus : r.cores;
+    if (r.dirty || !Array.isArray(r.load) || r.load.length !== 2 || !r.load.every((n) => Number.isFinite(n) && n >= 0) || !(cpus > 0)) continue;
+    const s = (r.load[0] + r.load[1]) / 2 > 2 * cpus ? o.high : o.low;
+    s.runs++;
+    if (!r.ok && !r.preexisting) {
+      s.failed++;
+      if ((r.tests ?? []).some((x) => x.failed && x.timeout)) s.timeout_failed++;
+    }
+  }
+  for (const s of [o.high, o.low]) if (s.runs) s.fail_rate = +(s.failed / s.runs).toFixed(2);
+  if (o.high.runs && o.low.runs && o.low.failed) o.ratio = +((o.high.failed / o.high.runs) / (o.low.failed / o.low.runs)).toFixed(2);
+  return o;
+}
 function gateStats(runs) {
   runs = runs.filter((r) => GATE_NAME.test(r.gate ?? ''));
   const byGate = new Map();
@@ -20949,7 +21108,7 @@ function gateStats(runs) {
     }
   }
   return {
-    gates: gates.sort((a, b) => b.median_seconds - a.median_seconds), flaky_gates: flakyGates,
+    gates: gates.sort((a, b) => b.median_seconds - a.median_seconds), flaky_gates: flakyGates, load_vs_failure: loadVsFailure(runs),
     flaky_tests: [...flakyTests.entries()].sort((a, b) => b[1].times - a[1].times).map(([name, x]) => ({ name, times: x.times, last_flip: x.last || null })),
     slowest_tests: [...testMs.entries()].map(([name, xs]) => ({ name, median_seconds: +(median(xs) / 1000).toFixed(1) })).sort((a, b) => b.median_seconds - a.median_seconds).slice(0, 10),
   };
@@ -22061,6 +22220,12 @@ function collectMetrics(since, reviewsSince = 0) {
   // explained, and its history stays in gates.flaky_gates without raising it again every day.
   const flakyRecent = (at) => !!at && now - Date.parse(at) < 7 * 24 * 3600000;
   for (const g of gates.flaky_gates.filter((x) => flakyRecent(x.last_flip))) add('high', 'flaky-gate', g.gate, `failed then passed at the same commit ${g.commits} time(s), last ${g.last_flip.slice(0, 10)}`, 'find the flaky tests (run with --junit) and fix or quarantine them');
+  // Gates that fail more under load (owner, 2026-12-03): enough runs on both sides, and the high-load
+  // rate at least twice the low one and ten points above it.
+  // Compared in whole numbers from the counts (0.15 - 0.05 is under 0.1 in floating point).
+  { const lf = gates.load_vs_failure, h = lf.high, l = lf.low;
+    if (h.runs >= LOAD_FAIL_MIN_RUNS && l.runs >= LOAD_FAIL_MIN_RUNS && h.failed >= LOAD_FAIL_MIN_FAILED && h.failed * l.runs >= 2 * l.failed * h.runs && 10 * (h.failed * l.runs - l.failed * h.runs) >= h.runs * l.runs)
+      add('medium', 'load-failures', 'gates', `gates fail ${Math.round(100 * h.fail_rate)}% of ${h.runs} run(s) at high load (${lf.threshold}) against ${Math.round(100 * l.fail_rate)}% of ${l.runs} at low load; ${h.timeout_failed} high-load failure(s) had a test that timed out`, 'checks already run gently (review_build_nice, review_build_jobs): lower review_build_jobs, raise the timeouts of the tests that time out, or bring the measure to the owner'); }
   for (const t of gates.flaky_tests.filter((x) => flakyRecent(x.last_flip)).slice(0, 10)) add('high', 'flaky-test', t.name, `failed then passed at the same commit ${t.times} time(s)`, 'make it deterministic (time, order, shared state, network) or quarantine it with a ticket');
   for (const g of gates.gates.filter((x) => x.median_seconds >= settings.slow_gate_minutes * 60)) add('medium', 'slow-gate', g.gate, `median ${(g.median_seconds / 60).toFixed(1)} min over ${g.runs} run(s)`, 'shard it, cache dependencies, or split fast checks from slow ones');
   for (const t of gates.slowest_tests.slice(0, 5).filter((x) => x.median_seconds >= 10)) add('low', 'slow-test', t.name, `median ${t.median_seconds}s`, 'mock the slow dependency or move it to an integration suite');
@@ -32563,7 +32728,7 @@ async function dashRoutesPage(D, req, res, q) {
     // the run goes on and the next read has it, but no page waits minutes on a stuck child.
     let waited;
     const slow = new Promise((resolve) => { waited = setTimeout(() => resolve({ ok: false, stderr: '' }), DATA_WAIT_MS); });
-    const r = await (D.lastData ? Promise.race([dashboardData(), slow]) : dashboardData());
+    const r = await (D.lastData ? Promise.race([dashboardData({ owner: true }), slow]) : dashboardData({ owner: true }));
     clearTimeout(waited);
     if (!r.ok && !D.lastData) return send(res, 500, 'application/json', JSON.stringify({ error: r.stderr.trim() }));
     // The page in use says which version of itself it is: an open tab keeps the code it loaded,
@@ -33287,7 +33452,7 @@ async function cmdDashboard() {
     execFile('git', ['rev-parse', '--verify', '--quiet', mainRef() ?? 'HEAD'], { cwd: mainRoot, encoding: 'utf8', timeout: 10000 }, (gerr, gout) => {
       const main = mainRef() && !gerr ? gout.trim() || null : null;
       const fresh = !kit || main !== kitAt.main || Date.now() - kitAt.at > 600000;
-      execFile(process.execPath, [self, 'hello', '--json', '--pane', ...(fresh ? [] : ['--no-kit'])], { cwd: mainRoot, env: ownerEnv, timeout: 20000, maxBuffer: 1024 * 1024 }, (err, stdout) => {
+      execFile(...kitChild([self, 'hello', '--json', '--pane', ...(fresh ? [] : ['--no-kit'])]), { cwd: mainRoot, env: ownerEnv, timeout: 20000, maxBuffer: 1024 * 1024 }, (err, stdout) => {
         helloRunning = false;
         if (err) return;
         try { hello = JSON.parse(stdout); if (fresh && hello.kit) { kit = hello.kit; kitAt = { main, at: Date.now() }; startKit ??= hello.kit; } } catch {}
@@ -33567,7 +33732,7 @@ async function cmdDashboard() {
     for (const k of ['DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_CHANNEL']) delete env[k];
     // its tick runs as the supervisor, so a session's dashboard says here that it isn't the project's own
     if (sessionRun() || hubRecordOff()) env.DEVTEAM_HUB_RECORD = 'off';
-    trackChild(execFile(process.execPath, [self, 'accounts-tick', '--rotate'], { cwd: mainRoot, env, timeout: 120000, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024 }, (err, stdout, stderr) => {
+    trackChild(execFile(...kitChild([self, 'accounts-tick', '--rotate'], { owner: true }), { cwd: mainRoot, env, timeout: 120000, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024 }, (err, stdout, stderr) => {
       accountsRunning = false;
       const said = `${stdout}${err ? ` ${stderr || err.message}` : ''}`.trim();
       if (said && said !== accountsSaid) log(`accounts: ${said}`);
@@ -33631,10 +33796,14 @@ async function cmdDashboard() {
     const tmp = `${keptFile}.${process.pid}.${++keeps}.tmp`;
     fs.promises.mkdir(path.dirname(keptFile), { recursive: true }).then(() => fs.promises.writeFile(tmp, `${keptKit} ${asOf} ${took}\n${stdout}`)).then(() => fs.promises.rename(tmp, keptFile)).catch(() => { fs.promises.rm(tmp, { force: true }).catch(() => {}); });
   };
+  let ownerAsked = false; // a page read asked for the next build (dashboardData's owner)
   const startBuild = () => {
     lastStart = Date.now();
     const b = { epoch: dataEpoch, started: lastStart, finished: null, r: null, limit: buildLimit() };
-    b.done = new Promise((resolve) => b.child = execFile(process.execPath, [self, 'dashboard-data'], { cwd: mainRoot, maxBuffer: 64 * 1024 * 1024, env: { ...ownerEnv, DEVTEAM_PREVIEW_UP: JSON.stringify(Object.fromEntries(previewUp)) }, timeout: b.limit, killSignal: 'SIGKILL' }, (err, stdout, stderr) => {
+    // the owner waits on it: no page yet, or an owner action the last good build doesn't show
+    b.owner = ownerAsked || lastData === null || actedEpoch > lastEpoch;
+    ownerAsked = false;
+    b.done = new Promise((resolve) => b.child = execFile(...kitChild([self, 'dashboard-data'], { owner: b.owner }), { cwd: mainRoot, maxBuffer: 64 * 1024 * 1024, env: { ...ownerEnv, DEVTEAM_PREVIEW_UP: JSON.stringify(Object.fromEntries(previewUp)) }, timeout: b.limit, killSignal: 'SIGKILL' }, (err, stdout, stderr) => {
       if (!err && stdout) { lastData = stdout; lastAsOf = b.started; lastTook = Date.now() - b.started; lastEpoch = b.epoch; failedSince = null; keep(stdout, lastAsOf, lastTook); } else failedSince ??= Date.now();
       lastStopped = err?.killed && b.limit ? b.limit : 0;
       b.r = { ok: !err, stdout, stderr: err?.killed ? `dashboard-data took over ${b.limit < 120000 ? `${Math.round(b.limit / 1000)} s` : `${Math.round(b.limit / 60000)} minutes`} and was stopped (the next build gets twice as long; DEVTEAM_DASHBOARD_DATA_TIMEOUT_MS sets a fixed limit)` : String(stderr ?? '') };
@@ -33652,8 +33821,11 @@ async function cmdDashboard() {
   const remote = artifactRemoteRefs({ root: mainRoot, main: loadSettings().main_branch, onMoved: () => { dataEpoch += 1; } });
   process.on('exit', () => remote.stop());
   const usable = (b) => !!b && b.epoch === dataEpoch && (b.finished === null || (b.r.ok && Date.now() - b.finished < DATA_REUSE_MS));
-  const dashboardData = () => {
+  // owner: a page read waits on this build, so it runs at normal priority (a read that finds a
+  // background build already running waits for that one, as before; DATA_WAIT_MS bounds it)
+  const dashboardData = ({ owner = false } = {}) => {
     if (usable(build)) return build.done;
+    if (owner) ownerAsked = true;
     nextBuild ??= (async () => {
       if (build && build.finished === null) await build.done;
       await new Promise((w) => setTimeout(w, Math.max(0, lastStart + DATA_EVERY_MS - Date.now())));
@@ -34704,14 +34876,17 @@ function cmdGate() {
   // node's help text as hundreds of "gates".
   if (!GATE_NAME.test(name)) die(`gate name "${name.slice(0, 60)}" must be a short lowercase word or words joined by hyphens (test, lint, model-size)`);
   const started = Date.now();
+  const gp = gentlePlan();
+  const argv = gentleFlags(gp, rest);
   let ok = true;
   try {
-    execFileSync(rest[0], rest.slice(1), { stdio: 'inherit' });
+    execFileSync(...gentleArgv(gp, argv[0], argv.slice(1)), { stdio: 'inherit', env: process.env });
   } catch {
     ok = false;
   }
+  const ran = gentleFields(gp, argv !== rest);
   const tests = readJunit(flagStr('junit'));
-  appendLog({ type: 'gate', gate: name, ok, ms: Date.now() - started, ...repoField(cwdRepo()), sha: cwdGit(['rev-parse', 'HEAD']) ?? undefined, dirty: cwdGit(['status', '--porcelain']) ? true : undefined, tests_total: tests.length, tests: keepTests(tests) });
+  appendLog({ type: 'gate', gate: name, ok, ms: Date.now() - started, ...repoField(cwdRepo()), sha: cwdGit(['rev-parse', 'HEAD']) ?? undefined, dirty: cwdGit(['status', '--porcelain']) ? true : undefined, tests_total: tests.length, tests: keepTests(tests), ...ran });
   process.stderr.write(`devteam: gate ${name} ${ok ? 'passed' : 'FAILED'} in ${((Date.now() - started) / 1000).toFixed(1)}s\n`);
   process.exit(ok ? 0 : 1);
 }
@@ -34730,10 +34905,11 @@ function gateAll() {
   for (const [name, spec] of gates) {
     const cmd = typeof spec === 'string' ? spec : spec.cmd;
     const started = Date.now();
+    const gp = gentlePlan();
     let ok = true;
-    try { execFileSync('sh', ['-c', cmd], { stdio: ['ignore', 'ignore', 'inherit'], env: gateEnv(null, R) }); } catch { ok = false; }
+    try { execFileSync(...gentleArgv(gp, 'sh', ['-c', cmd]), { stdio: ['ignore', 'ignore', 'inherit'], env: gateEnv(null, R) }); } catch { ok = false; }
     const ms = Date.now() - started;
-    appendLog({ type: 'gate', gate: name, ok, ms, ...repoField(R), sha: cwdGit(['rev-parse', 'HEAD']) ?? undefined, tests_total: 0, tests: [] });
+    appendLog({ type: 'gate', gate: name, ok, ms, ...repoField(R), sha: cwdGit(['rev-parse', 'HEAD']) ?? undefined, tests_total: 0, tests: [], ...gentleFields(gp) });
     rows.push({ name, ok, ms, mode: spec.mode ?? 'enforced' });
     out(`${ok ? 'pass' : 'FAIL'}  ${name.padEnd(20)} ${(ms / 1000).toFixed(1)}s  ${spec.mode ?? 'enforced'}`);
   }
@@ -41171,7 +41347,7 @@ function ensureStreams(self) {
     if (pidAlive(old) && isCollector(old, m.name)) try { process.kill(old, 'SIGTERM'); } catch {}
     fs.rmSync(path.join(sensorDir(m.name), 'stream.pid'), { force: true });
     const errFd = fs.openSync(path.join(sensorDir(m.name), 'stream.err'), 'a');
-    const ch = spawn(process.execPath, [self, 'sensor', 'stream', m.name], { cwd: mainRoot, env: { ...process.env, NODE_USE_ENV_PROXY: '1' }, detached: true, stdio: ['ignore', 'ignore', errFd] });
+    const ch = spawn(...kitChild([self, 'sensor', 'stream', m.name]), { cwd: mainRoot, env: { ...process.env, NODE_USE_ENV_PROXY: '1' }, detached: true, stdio: ['ignore', 'ignore', errFd] });
     ch.unref();
     fs.closeSync(errFd);
     // the pid now, so the poll right after doesn't count a collector still reading its credentials
@@ -42164,7 +42340,7 @@ function cmdWait() {
   const sub = (args) => {
     if (trace) started.push(args);
     const env = args[0] === 'metrics' && failsNow(metricsRuns++) ? { ...process.env, DEVTEAM_TEST_METRICS_FAIL: failHow || 'exit' } : process.env;
-    const r = spawnSync(process.execPath, [self, ...args], { cwd: mainRoot, env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: childMs, killSignal: 'SIGKILL' });
+    const r = spawnSync(...kitChild([self, ...args]), { cwd: mainRoot, env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: childMs, killSignal: 'SIGKILL' });
     if (args[0] === 'messages' && failMessages > 0) { failMessages--; return null; }
     const errLine = (r.stderr || '').trim().split('\n').pop().replace(/\s+/g, ' ').slice(0, 200).trim();
     subFailKind = r.error?.code === 'ETIMEDOUT' ? 'timeout' : r.error ? `spawn ${r.error.code ?? 'error'}` : r.status !== 0 ? `exit ${r.status ?? r.signal}` : null;
@@ -42221,7 +42397,7 @@ function cmdWait() {
     if (!ms.some((m) => sensorDue(m, sensorState(m.name)))) return [];
     const budget = (Math.max(0, ...ms.filter((m) => m.kind === 'probe').map((m) => m.probe_timeout_s)) + 60) * 1000;
     if (trace) started.push(['sensor', 'poll', '--due', '--json']);
-    const r = spawnSync(process.execPath, [self, 'sensor', 'poll', '--due', '--json'], { cwd: mainRoot, env: { ...process.env, NODE_USE_ENV_PROXY: '1' }, encoding: 'utf8', timeout: budget, maxBuffer: 8 * 1024 * 1024 });
+    const r = spawnSync(...kitChild([self, 'sensor', 'poll', '--due', '--json']), { cwd: mainRoot, env: { ...process.env, NODE_USE_ENV_PROXY: '1' }, encoding: 'utf8', timeout: budget, maxBuffer: 8 * 1024 * 1024 });
     // a poll killed after it printed still said its alerts
     try { const j = (r.stdout ?? '').trim() ? JSON.parse(r.stdout) : null; if (r.status === 0 && j) return j.alerts ?? []; if (j?.alerts?.length) { if (!pollWarned) process.stderr.write('devteam: sensor poll ran out of time after it polled; its alerts are below\n'); pollWarned = true; return j.alerts; } } catch {}
     if (!pollWarned) process.stderr.write(`devteam: sensor poll ${r.error?.code === 'ETIMEDOUT' ? `took over ${Math.round(budget / 1000)}s` : `failed: ${(r.stderr || '').trim().split('\n').pop()}`}; monitoring didn't run this cycle (sensor status)\n`);
