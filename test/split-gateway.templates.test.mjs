@@ -1,7 +1,7 @@
-// The manifest's templates, edited (split from split-gateway.test.mjs, kit-1203): G7c and G7d verify the
-// gateway's tree with a templates list naming no declaration, and with one that is not a list. The tree is
-// built at this checkout's HEAD as split-gateway.test.mjs builds it (the same setup, copied); the unedited
-// manifest's verify, their positive control, is G7a in split-gateway.verify.test.mjs.
+// The manifest's templates, edited (split from split-gateway.test.mjs, kit-1203): G7c verifies the gateway's
+// tree with a templates list naming no declaration; G7d, one that is not a list, is split-gateway.templates-d.test.mjs.
+// The tree is built at this checkout's HEAD as split-gateway.test.mjs builds it (the same setup, copied); the
+// unedited manifest's verify, their positive control, is G7a in split-gateway.verify.test.mjs.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -60,10 +60,4 @@ test('G7c: a read outside a named template is still refused, and a templates nam
   assert.equal(v.status, 1);
   assert.ok((v.gw?.inTemplates ?? []).every((x) => / in CLIENT$/.test(x)), 'only CLIENT\'s reads are accepted');
   assert.ok(v.gw.problems.includes('manifest: templates names NO_SUCH, which is not a top-level declaration'), v.gw.problems.join(' | '));
-});
-
-test('G7d: templates that is not a list of names is a problem', () => {
-  const v = verifyWith((m) => ({ ...m, templates: 'CLIENT' }));
-  assert.ok((v.gw?.problems ?? []).includes('manifest: templates must be a list of declaration names'), (v.gw?.problems ?? []).join(' | '));
-  assert.equal(v.status, 1);
 });

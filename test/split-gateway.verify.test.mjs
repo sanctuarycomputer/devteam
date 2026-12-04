@@ -1,6 +1,6 @@
 // --verify of the gateway's tree (split from split-gateway.test.mjs, kit-1203): G1e and G1f read one --verify
 // of the tree with the gateway's split dir, and G7a and G7b one verify through verifyWith((m) => m), the
-// copy-and-rewrite path that is the positive control for G7c and G7d (split-gateway.templates.test.mjs).
+// copy-and-rewrite path that is the positive control for G7c and G7d (split-gateway.templates.test.mjs, .templates-d).
 // The tree is built at this checkout's HEAD as split-gateway.test.mjs builds it (the same setup, copied).
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';

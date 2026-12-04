@@ -3,8 +3,8 @@
 // makes cloud/gateway.mjs their entry, points `here` and the main-module check at it, rewires the tests
 // that read the gateway's text, and patches cloud/Dockerfile to copy the modules. One tree is generated
 // at this checkout's HEAD with the real split dir; each test reads it. --verify of the tree (G1e, G1f, G7a,
-// G7b) is split-gateway.verify.test.mjs, and the edited templates (G7c, G7d) split-gateway.templates.test.mjs
-// (kit-1203): each part builds the same tree in its own setup.
+// G7b) is split-gateway.verify.test.mjs, and the edited templates are split-gateway.templates.test.mjs (G7c) and
+// split-gateway.templates-d.test.mjs (G7d) (kit-1203): each part builds the same tree in its own setup.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
