@@ -162,6 +162,9 @@ const holdReads = async (p, soon) => {
   await soon('window.__held.data > 0 && TL.seq - TL.have === window.__held.threads', 'a read of the data held, every read of the threads landed or held');
 };
 const letReads = (p) => p.ev('(() => { const h = window.__held; if (h) { h.on = false; window.fetch = h.f; delete window.__held; h.go(); } })()');
+// a peek in the address (kit-268): the page's head with p, the peek's own head, last. PEEK_ON: the page the head names
+// is page and its p starts with p
+const PEEK_ON = (page, p) => `(() => { const h = parseHead(location.hash, SHELL_ROUTES); return h.page === ${JSON.stringify(page)} && (h.state?.p ?? '').startsWith(${JSON.stringify(p)}); })()`;
 const ON_PAGE = (id) => `!!document.querySelector('main.page > section[data-page="${id}"]')?.classList.contains('on')`;
 // A peek's lineage drawn (kit-1080): its list is the first paint and its Mermaid graph, once drawn, replaces it, and
 // showDrawer writes the whole #drawer-body again, so every link in the peek is a new node in the same place. A press
@@ -306,14 +309,14 @@ test('the Inbox in the panel', { skip: SKIP, timeout: 600000 }, async (t) => {
     assert.equal(await p.ev("SHELL_ROUTES.pages.includes('inbox')"), false, 'SHELL_ROUTES.pages has no inbox');
 
     // an open question's #q/ link on Board opens its side peek, over Board (kit-766; the test draws the
-    // anchor: the routing is the page's)
+    // anchor: the routing is the page's). A legacy head: the address is Board's head plus p (kit-268)
     await p.ev("location.hash = '#board'");
     await soon(`location.hash === '#board' && ${ON_PAGE('board')} && !${IS_OPEN}`, 'Board, the panel closed');
     const q2 = fx.q.q2;
     await p.ev(`(() => { const a = document.createElement('a'); a.id = 'probe-q'; a.href = '#q/${q2}'; a.textContent = 'the probe'; document.querySelector('main.page > section[data-page="board"]').prepend(a); })()`);
     let n = await len();
     await p.click('#probe-q');
-    await soon(`location.hash === '#q/${q2}' && ${ON_PAGE('board')} && !${IS_OPEN} && DRAWER.kind === 'q' && DRAWER.id === '${q2}' && !document.getElementById('drawer').hidden && !!document.querySelector('#drawer-body [id="p-q-' + '${q2}' + '"]')`, 'the peek with its card, the panel closed');
+    await soon(`location.hash === '#board?p=q%2F${q2}' && ${ON_PAGE('board')} && !${IS_OPEN} && DRAWER.kind === 'q' && DRAWER.id === '${q2}' && !document.getElementById('drawer').hidden && !!document.querySelector('#drawer-body [id="p-q-' + '${q2}' + '"]')`, 'the peek with its card, the panel closed');
     assert.equal(await len(), n + 1, 'one new entry');
     await back();
     await soon(`location.hash === '#board' && ${ON_PAGE('board')} && !${IS_OPEN} && document.getElementById('drawer').hidden`, 'Back: #board, the peek closed');
@@ -337,7 +340,8 @@ test('the Inbox in the panel', { skip: SKIP, timeout: 600000 }, async (t) => {
     await soon(`PEEKS.has(peekKey('lesson', ${JSON.stringify(fx.L1)})) && ${LINEAGE_DRAWN} && ${STEADY('#drawer-body a[href="#inbox"]')}`, "the lesson's peek drawn with its read and its lineage, the link still");
     const lessonHash = await p.ev('location.hash');
     await clickSaying(p, '#drawer-body a[href="#inbox"]', () => soon(`history.state?.page === '#loop?th=inbox' && ${ON_INBOX} && !document.getElementById('drawer').hidden`, 'the peek open, the panel on Inbox under it'));
-    assert.equal(await p.ev('location.hash'), lessonHash, 'the peek\'s head kept: no #inbox hop');
+    // (kit-268: the panel's th joins the page's head under the peek, by replaceState; p kept, last)
+    assert.equal(await p.ev('location.hash'), lessonHash.replace('#loop?', '#loop?th=inbox&'), 'the peek\'s head kept, the panel in it: no #inbox hop');
     assert.equal(await p.ev(ON_PAGE('loop')), true, 'still Loop');
     await p.click('#th-close');
     await soon(`!${IS_OPEN}`, 'the panel closed');
@@ -366,7 +370,8 @@ test('the Inbox in the panel', { skip: SKIP, timeout: 600000 }, async (t) => {
     assert.equal(await p.ev(IS_OPEN), false, 'still closed');
     await soon(`${LINEAGE_DRAWN} && ${STEADY(LINK)}`, "the peek's lineage drawn, its Inbox link still");
     await clickSaying(p, LINK, () => soon(`history.state?.page === '#loop?lt=orient&th=inbox' && ${ON_PAGE('loop')} && ${ON_INBOX} && !document.getElementById('drawer').hidden`, "the peek's link: the panel on Inbox over Loop, the peek open"));
-    assert.equal(await p.ev('location.hash'), lessonAt, 'the peek\'s head kept');
+    // (kit-268: the panel's th joins the page's head under the peek, by replaceState; p kept, last)
+    assert.equal(await p.ev('location.hash'), await p.ev(`headFor((() => { const h = parseHead(${JSON.stringify(lessonAt)}, SHELL_ROUTES); return { page: h.page, state: { ...h.state, th: 'inbox' } }; })())`), 'the peek\'s head kept, the panel in it');
     await p.click('#th-close');
     await soon(`!${IS_OPEN}`, 'the panel closed');
     await p.ev("document.getElementById('drawer-close').click()");
@@ -438,7 +443,7 @@ test('the Inbox in the panel', { skip: SKIP, timeout: 600000 }, async (t) => {
     assert.match(j.at, /^div#cover /, `the element at the click's point: ${said}`);
     assert.deepEqual(j.link.box, r, "the link's box");
     assert.deepEqual([j.peek.kind, j.peek.id, j.peek.hidden, j.peek.open], ['lesson', fx.L1, false, true], "the peek's state");
-    assert.equal(j.hash, `#lesson/${fx.L1}`, "the page's hash");
+    assert.equal(j.hash, `#loop?p=${encodeURIComponent(`lesson/${fx.L1}`)}`, "the page's hash");
     assert.deepEqual(j.events.filter((e) => e.type !== 'mousemove').map((e) => [e.type, e.target.split(' ')[0], e.prevented]), [['mousedown', 'div#cover', false], ['mouseup', 'div#cover', false], ['click', 'div#cover', false]], 'the press, each event and its target');
     assert.equal(await p.ev('window.__click === undefined'), true, 'the recorder gone');
     await p.ev("document.getElementById('drawer-close').click()");
@@ -855,7 +860,7 @@ test('the Inbox in the panel', { skip: SKIP, timeout: 600000 }, async (t) => {
       await showCard(p, soon, `lesson:${fx.L1}`, `k-${fx.L1}`);
       await p.ev(`document.querySelector(${JSON.stringify(LINK)}).scrollIntoView({ block: 'center' }); void 0`);
       await soon(STEADY(LINK), `${what}: the link at rest`);
-      await clickSaying(p, LINK, () => soon(`location.hash.startsWith('#observation/') && ${PEEK_AT_REST}`, `${what}: the peek open, at rest`), { firstLine: true });
+      await clickSaying(p, LINK, () => soon(`${PEEK_ON('goals', 'observation/')} && ${PEEK_AT_REST}`, `${what}: the peek open, at rest`), { firstLine: true });
       assert.equal(await p.ev(TOP('#drawer')), true, `${what}: the peek is on top at its centre, over the panel`);
     };
     for (const [w, h] of [[720, 800], [390, 844]]) {
@@ -930,7 +935,7 @@ test('the Inbox in the panel', { skip: SKIP, timeout: 600000 }, async (t) => {
     await p.ev(`document.querySelector(${JSON.stringify(QL)}).scrollIntoView({ block: 'center' }); void 0`);
     await soon(STEADY(QL), 'the link at rest');
     await p.click(QL);
-    await soon(`location.hash === '#q/${D}' && ${PEEK_AT_REST} && !!document.querySelector('#drawer-body [data-answered-go]')`, "the defaulted question's peek, its How it changes link");
+    await soon(`${PEEK_ON('goals', `q/${D}`)} && ${PEEK_AT_REST} && !!document.querySelector('#drawer-body [data-answered-go]')`, "the defaulted question's peek, its How it changes link");
     assert.equal(await p.ev(TOP('#drawer')), true, 'the peek is on top of the panel');
     await soon(STEADY('#drawer-body [data-answered-go]'), 'the How it changes link at rest');
     await p.click('#drawer-body [data-answered-go]');
@@ -942,7 +947,7 @@ test('the Inbox in the panel', { skip: SKIP, timeout: 600000 }, async (t) => {
     assert.equal(await p.ev(SEEN_FOCUSED), true, `still, a frame later: ${JSON.stringify(await where())}`);
     // × on the panel: the peek it was opened from, on top again
     await p.click('#th-close');
-    await soon(`!${IS_OPEN} && location.hash === '#q/${D}' && ${PEEK_AT_REST} && ${TOP('#drawer')}`, '× on the panel: the peek on top again');
+    await soon(`!${IS_OPEN} && ${PEEK_ON('goals', `q/${D}`)} && ${PEEK_AT_REST} && ${TOP('#drawer')}`, '× on the panel: the peek on top again');
     await p.ev("location.hash = '#overview'");
     await soon("location.hash === '#overview' && document.getElementById('drawer').hidden", 'Overview, the peek closed');
     // the lesson peek's Inbox link, from a lesson peek opened over the panel
@@ -1131,10 +1136,13 @@ test('the Inbox in the panel', { skip: SKIP, timeout: 600000 }, async (t) => {
     // stays (spec §2.7)
     await show(`lesson:${fx.L1}`, `k-${fx.L1}`);
     await press(IN(`#k-${fx.L1} a[href^="#observation/"]`), "the lesson's evidence link");
-    await soon("location.hash.startsWith('#observation/') && peekIsOpen() && getComputedStyle(document.getElementById('drawer')).transform === 'none'", 'the peek open beside the panel');
-    const peekHash = await p.ev('location.hash');
+    await soon(`${PEEK_ON('overview', 'observation/')} && peekIsOpen() && getComputedStyle(document.getElementById('drawer')).transform === 'none'`, 'the peek open beside the panel');
+    const overHash = await p.ev('location.hash');
     await show(`q:${q2}`, `q-${q2}`);
     await focusIn(TA, "q2's note, the peek open");
+    // (kit-268: q2's view, its i, joins the page's head under the peek, by replaceState; p kept, last)
+    const peekHash = await p.ev('location.hash');
+    assert.equal(peekHash, await p.ev(`headFor((() => { const h = parseHead(${JSON.stringify(overHash)}, SHELL_ROUTES); return { page: h.page, state: { ...h.state, i: ${JSON.stringify(q2)} } }; })())`), "q2's view under the peek");
     await p.key('Escape');
     await p.ev(FRAMES);
     await p.ev('new Promise((r) => setTimeout(() => r(true), 300))');
