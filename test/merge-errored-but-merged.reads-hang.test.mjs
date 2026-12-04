@@ -9,6 +9,7 @@
 // reports CLOSED at the gated head is refused, never adopted. So do merge's gh reads before and in
 // its gates (kit-793): the PR read, the records' two reads in pinRecords and the covered_by read are
 // killed at 15 s, and DEVTEAM_GH_TIMEOUT_MS sets the bounds only while DEVTEAM_TEST is set. Run with
+// TMUX unset: no fixture here starts or stops a tmux server.
 // This part: the reads before and in the gates hang, G1 to G3.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
