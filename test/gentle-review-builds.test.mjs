@@ -37,6 +37,11 @@ function machine(base, { cores, load }) {
 }
 // What the gate's own shell sees: its niceness, its IO class, and the parallelism env.
 const PROBE = (out) => `printf '%s|%s|%s|%s|%s|%s|%s\\n' "$(cut -d' ' -f19 /proc/$$/stat 2>/dev/null)" "$(ionice -p $$ 2>/dev/null)" "$JOBS" "$MAKEFLAGS" "$NODE_TEST_CONCURRENCY" "$PARALLEL_WORKERS" "$PARALLEL_TEST_PROCESSORS" > '${out}'`;
+// What the kit should work out: cpu.max's cores, never more than the host has, and a quarter of them,
+// halved (rounded up) over 2x load. A small CI runner caps the fake cgroup at its own count.
+const HOST = typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
+const coresOf = (n) => Math.max(1, Math.min(HOST, n));
+const jobsOf = (n, load) => { const c = coresOf(n); const b = Math.max(1, Math.floor(c / 4)); return String(load > 2 * c ? Math.max(1, Math.ceil(b / 2)) : b); };
 const seen = (out) => { const [nice, io, jobs, makeflags, ntc, pw, ptp] = fs.readFileSync(out, 'utf8').trim().split('|'); return { nice: Number(nice), io, jobs, makeflags, ntc, pw, ptp }; };
 
 test('a gate runs at low CPU and IO priority by default, at normal priority when the settings say 0 and off, and plainly where nice and ionice refuse', { skip: !linux && 'reads /proc' }, () => {
@@ -92,27 +97,33 @@ test('a gate is told how many processes to start: a quarter of the cgroup\'s cor
     const r = bareProject(base, 'gentle');
     const out = path.join(base, 'seen');
     const run = (env, ...argv) => { const g = cli(r, ['gate', 'test', '--', ...(argv.length ? argv : ['sh', '-c', PROBE(out)])], env); assert.equal(g.status, 0, g.text); return gateLines(r).pop(); };
-    // 12 cores (cpu.max, not the host's count), load 1: 3
+    // 12 cores (cpu.max, capped at the host's), load 1: 3 on a host with 12 or more
+    const j = jobsOf(12, 1);
     let line = run(machine(base, { cores: 12, load: 1 }));
     let s = seen(out);
-    assert.deepEqual([s.jobs, s.makeflags, s.ntc, s.pw, s.ptp], ['3', '-j3', '3', '3', '3']);
-    assert.equal(line.jobs, 3);
-    assert.equal(line.cores, 12, 'the cores are cpu.max\'s');
+    assert.deepEqual([s.jobs, s.makeflags, s.ntc, s.pw, s.ptp], [j, `-j${j}`, j, j, j]);
+    assert.equal(line.jobs, Number(j));
+    assert.equal(line.cores, coresOf(12), 'the cores are cpu.max\'s, never over the host\'s');
     assert.deepEqual(line.load, [1, 1], 'the load at the start and the end');
+    // a cgroup smaller than the host is read as itself: 4 cores, 1 job (cpu.max, not nproc)
+    line = run(machine(base, { cores: 4, load: 1 }));
+    assert.equal(line.cores, coresOf(4));
+    if (HOST > 4) assert.equal(seen(out).jobs, '1', 'cpu.max, not the host\'s count');
     // load above 2x cores: halved, rounded up
     line = run(machine(base, { cores: 12, load: 30 }));
-    assert.equal(seen(out).jobs, '2');
+    assert.equal(seen(out).jobs, jobsOf(12, 30));
+    if (HOST >= 12) assert.equal(seen(out).jobs, '2');
     assert.deepEqual(line.load, [30, 30]);
     // exactly 2x is not above it
-    run(machine(base, { cores: 12, load: 24 }));
-    assert.equal(seen(out).jobs, '3');
+    run(machine(base, { cores: 12, load: 2 * coresOf(12) }));
+    assert.equal(seen(out).jobs, jobsOf(12, 1));
     // two cores: never below one
     run(machine(base, { cores: 2, load: 50 }));
     assert.equal(seen(out).jobs, '1');
     // a value the caller set wins; the rest still get the plan's
     run({ ...machine(base, { cores: 12, load: 1 }), JOBS: '7', MAKEFLAGS: '-j9 -k' });
     s = seen(out);
-    assert.deepEqual([s.jobs, s.makeflags, s.ntc], ['7', '-j9 -k', '3']);
+    assert.deepEqual([s.jobs, s.makeflags, s.ntc], ['7', '-j9 -k', jobsOf(12, 1)]);
     // the setting's number
     editSettings(r, (j) => { j.review_build_jobs = 5; });
     line = run(machine(base, { cores: 12, load: 30 }));
@@ -136,14 +147,15 @@ test('a gate is told how many processes to start: a quarter of the cgroup\'s cor
     for (const f of [path.join(shim, 'jest'), path.join(shim, 'npx'), path.join(shim, 'node'), path.join(base, 'old', 'node')]) fs.chmodSync(f, 0o755);
     const env = { ...machine(base, { cores: 12, load: 1 }), PATH: `${shim}${path.delimiter}${process.env.PATH}` };
     const args = () => fs.readFileSync(argsOut, 'utf8').trim();
+    const n = jobsOf(12, 1);
     run(env, 'jest', '--ci');
-    assert.equal(args(), '--ci --maxWorkers=3');
+    assert.equal(args(), `--ci --maxWorkers=${n}`);
     run(env, 'npx', 'jest');
-    assert.equal(args(), '--maxWorkers=3', 'through npx too');
+    assert.equal(args(), `--maxWorkers=${n}`, 'through npx too');
     run(env, 'jest', '--runInBand');
     assert.equal(args(), '--runInBand', 'a gate that sets its own is left alone');
     run(env, path.join(shim, 'node'), '--test', 'a.test.mjs');
-    assert.equal(args(), '--test --test-concurrency=3 a.test.mjs');
+    assert.equal(args(), `--test --test-concurrency=${n} a.test.mjs`);
     run(env, path.join(base, 'old', 'node'), '--test', 'a.test.mjs');
     assert.equal(args(), '--test a.test.mjs', 'a node that refuses --test-concurrency gets none');
   } finally { fs.rmSync(base, { recursive: true, force: true }); }
@@ -165,9 +177,9 @@ test('merge runs a gate a PR adds gently too', { skip: !linux && 'reads /proc' }
     assert.equal(m.status, 0, `${m.out}\n${m.err}`);
     const s = seen(out);
     assert.equal(s.nice, Math.min(19, ownNice + 10), 'the added gate ran ten nicer');
-    assert.equal(s.jobs, '2', 'and was told 2 processes on 8 cores');
+    assert.equal(s.jobs, jobsOf(8, 1), 'and was told a quarter of 8 cores');
     const line = gateLines(F.old).filter((o) => o.gate === 'probe').pop();
-    assert.deepEqual([line.cores, line.jobs, line.nice, line.load], [8, 2, 10, [1, 1]]);
+    assert.deepEqual([line.cores, line.jobs, line.nice, line.load], [coresOf(8), Number(jobsOf(8, 1)), 10, [1, 1]]);
   } finally { F.done(); }
 });
 
