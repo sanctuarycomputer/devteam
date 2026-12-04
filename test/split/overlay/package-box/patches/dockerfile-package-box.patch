@@ -20,8 +20,8 @@ index cec4e1b8ccb38d1f2612cfd7fa0ae84eaa581961..626384879280e2f3b61a781dd9acbaf6
          "hooks": [
            {
              "type": "command",
--            "command": "node '/opt/devteam/kit/scripts/devteam.mjs' bash-ok",
-+            "command": "node '/opt/devteam/cli.mjs' bash-ok",
+-            "command": "/usr/local/bin/node /opt/devteam/kit/scripts/devteam.mjs bash-ok",
++            "command": "/usr/local/bin/node /opt/devteam/cli.mjs bash-ok",
              "timeout": 30,
              "onFailure": "block"
            }

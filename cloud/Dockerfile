@@ -272,7 +272,7 @@ COPY --chmod=644 <<'EOF' /opt/devteam/operator-claude.json
         "hooks": [
           {
             "type": "command",
-            "command": "node '/opt/devteam/kit/scripts/devteam.mjs' bash-ok",
+            "command": "/usr/local/bin/node /opt/devteam/kit/scripts/devteam.mjs bash-ok",
             "timeout": 30,
             "onFailure": "block"
           }

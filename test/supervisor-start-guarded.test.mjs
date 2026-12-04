@@ -180,7 +180,7 @@ test('F2: the box starts its operator and its setup sessions with the image\'s B
   assert.ok(at >= 0, 'the image writes the policy');
   const body = df.slice(at, df.indexOf('\nEOF\n', at)).split('\n').slice(1).join('\n');
   const hook = JSON.parse(body).hooks.PreToolUse[0];
-  assert.deepEqual(hook, { matcher: 'Bash', hooks: [{ type: 'command', command: "node '/opt/devteam/kit/scripts/devteam.mjs' bash-ok", timeout: 30, onFailure: 'block' }] });
+  assert.deepEqual(hook, { matcher: 'Bash', hooks: [{ type: 'command', command: '/usr/local/bin/node /opt/devteam/kit/scripts/devteam.mjs bash-ok', timeout: 30, onFailure: 'block' }] });
   const starts = df.split('\n').filter((l) => /DEVTEAM_ROLE=operator; claude /.test(l));
   assert.equal(starts.length, 2, 'boot, and the restart after a limit');
   for (const l of starts) assert.match(l, /DEVTEAM_ROLE=operator; claude --settings \/opt\/devteam\/operator-claude\.json /, l.trim());
