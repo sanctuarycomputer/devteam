@@ -3457,6 +3457,41 @@ function permalinkHead(href) {
   for (const pre of permalinkPrefixes()) if (href.startsWith(pre) && href.length > pre.length) return '#' + href.slice(pre.length);
   return null;
 }
+// One click on a link this page drew (kit-270): this instance's permalink pasted in a turn or a message
+// (data-permalink), or any link in rendered markdown (a goal's TL;DR, the file viewer). A permalink, or a markdown
+// link whose resolved href is one, routes in place (in /view/, a tab at its head); any other markdown link opens a tab
+// with no opener. Left as they are: a click another handler took, a modified or other-button click, kit-100's own
+// Inbox links, and in /view/ a #head link (viewerTalk's).
+document.addEventListener('click', (e) => {
+  if (e.defaultPrevented || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+  const a = e.target.closest?.('a[href]');
+  if (!a || !(a.matches('[data-permalink]') || a.closest('.md.tldr, .md[data-md="rendered"]'))) return;
+  if (a.matches('[href="#inbox"]') || a.closest('[data-answered-go], [data-q-inbox]')) return;
+  if (VIEWER && (a.getAttribute('href') || '').startsWith('#')) return;
+  const head = permalinkHead(a.href);
+  e.preventDefault();
+  if (head && !VIEWER) location.hash = head;
+  else window.open(head ? `/${head}` : a.href, '_blank', 'noopener,noreferrer');
+});
+// A hub base that arrives after the turns, a peek or the Inbox were drawn (it comes on the frame's load): what
+// linkify drew is drawn again, once per new base. kit-268's own listener, registered after this one, decides whether
+// the base is good, so the base is read a task later.
+if (!VIEWER && window.parent === window.top && window.parent !== window) {
+  let drawnFor = null;
+  window.addEventListener('message', (ev) => {
+    if (ev.source !== window.parent || !ev.data || typeof ev.data !== 'object' || ev.data.devteam !== 'hub-base') return;
+    setTimeout(() => {
+      let base = null;
+      try { base = HUB_BASE; } catch {}
+      if (base === drawnFor) return;
+      drawnFor = base;
+      TL.sig = null;
+      tlCard();
+      refreshDrawer();
+      if (DATA) drawOrHold(DATA, true);
+    }, 0);
+  });
+}
 /* permalinkHead end */
 const FIELD_WORDS = { depends_on: 'what it waits on', touches: 'which files it may change', done_when: 'what “done” means', title: 'its title', held: 'whether it is on hold', superseded_by: 'what replaces it', serves: 'which stories it serves', risk: 'its risk', size: 'its size', kind: 'its kind', contracts: 'its contracts', one_way_doors: 'its hard-to-undo parts', notes: 'its notes' };
 const syncTag = (x) => x.replace(/^(v\d+)-(\d+)-(\d+)/, '$1.$2.$3');
