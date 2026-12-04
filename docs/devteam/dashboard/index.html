@@ -9101,11 +9101,10 @@ document.addEventListener('change', (e) => {
 });
 /* compound-box end */
 const seenHash = (id) => (DATA?.questions || []).find((x) => x.id === id)?.hash;
-// Once an answer is saved the card says so at once; the next refresh removes it.
-const ANSWERED = new Map();
-// The questions answered on this page (markAnswered), until a refusal puts the card back (putBackCard): their
-// Inbox view's i is dropped with no peek once the card leaves (thDecide), where one answered elsewhere becomes its p
-const ANSWERED_HERE = new Set();
+// Once an answer is saved the card says so at once; the next refresh removes it. ANSWERED_HERE: the questions
+// answered on this page (markAnswered), until a refusal puts the card back (putBackCard): their Inbox view's i is
+// dropped with no peek once the card leaves (thDecide), where one answered elsewhere becomes its p
+const ANSWERED = new Map(), ANSWERED_HERE = new Set();
 // An answer the server refused, per question: { reason, n }, drawn on every copy of its card until the
 // owner dismisses it, presses again, the answer goes through or the question closes. n counts every
 // refusal, so a second one with the same reason still redraws a thread's copy.
