@@ -8239,7 +8239,7 @@ function worldFileFails(base, sha, approved, act, what = 'merge --approved') {
     if (before === after) continue;
     if (template && before === null && (git(['show', `${sha}:${rel}`]) ?? '').trim() === template.trim()) continue;
     if (!approved) { fails.push(`changes ${rel}: ${words} is the owner's, so the owner's answer is needed: ask --class ${cls} --reasons owner-only --recommendation "…" --from <id> with a link to the draft, then --approved <qid>`); continue; }
-    const q = ownerAnswer(approved, what);
+    const q = ownerAnswer(approved, what, { sha });
     if (q.class !== cls) { fails.push(`${approved} is a ${q.class ?? 'classless'} question; changing ${rel} needs an answered ${cls} question`); continue; }
     // the two newer classes name their one chore (ask requires it): no other PR lands their file
     if (cls !== 'strategy-change') {
@@ -10023,12 +10023,65 @@ function cmdExterior() {
   die('usage: exterior show [--json] | exterior check');
 }
 /* world-model end */
-function ownerAnswer(qid, what) {
+// The classes an --approved answer approves only as recommended (ownerAnswer, goal set and goal
+// order): ask gives every owner-decision in one a recommendation (askApprovalRecommendation), so the
+// owner's first yes is the one that approves and nothing forces the same question twice.
+const APPROVED_NEEDS_RECOMMENDATION = ['strategy-change', 'self-change', 'exterior-change', 'governance-edit', 'process-edit', 'gate-change', 'goal-change', 'merge-chore'];
+// A choice that says yes: its label starts with the word Yes.
+const YES_LABEL = /^\s*yes\b/i;
+// ask, on an owner-decision in one of those classes with no --recommendation: the one choice whose
+// label starts with Yes is taken as it (said on stderr), so the owner's pick of it is their yes to
+// the draft the question pins; with none, or more than one, ask is refused, naming the flag (the
+// refusal is returned, so ask says it after its check for a decision the owner already made).
+// { recommendation, refusal }: the one taken or given, or why it is refused.
+function askApprovalRecommendation({ cls, kind, recommendation, secrets }) {
+  if (!APPROVED_NEEDS_RECOMMENDATION.includes(cls) || kind !== 'owner-decision' || secrets !== undefined || String(recommendation ?? '').trim()) return { recommendation, refusal: null };
+  const labels = flags.choices !== undefined ? [].concat(jsonFlag('choices') ?? []).map((c) => String(c?.label ?? '')) : flags.options !== undefined ? listFlag('options').map(String) : [];
+  const yes = labels.filter((l) => YES_LABEL.test(l) && !DECLINING_LABEL.test(l));
+  const how = `merge --approved (and goal set, goal order) takes the owner's answer to a ${cls} question only when it is the question's recommendation`;
+  if (yes.length === 1) {
+    warn(`${cls}: no --recommendation, so "${yes[0].trim()}" is taken as it, the one choice that says yes: the owner's pick of it approves${worldFileFails.files().some((w) => w.cls === cls) ? ' the draft this question links, and only that text' : ' what this question asks'}`);
+    return { recommendation: yes[0].trim(), refusal: null };
+  }
+  return { recommendation, refusal: `a ${cls} question needs --recommendation: ${how}, so a question without one approves nothing and the owner would be asked again. ${yes.length ? `Its choices ${yes.map((l) => `"${l}"`).join(' and ')} each say yes; say which with --recommendation "<label>"` : 'Give --recommendation "<the choice you recommend>" (a choice labelled "Yes, …" is taken as it)'}${labels.length ? '' : ', or ask it as --kind clarification to gather the owner\'s words'}` };
+}
+// An answer given before ask required a recommendation on a world file's question: the owner's own
+// pick of its one "Yes…" choice, with no words beside it, on an owner-decision about the strategy,
+// the Self or the exterior with no recommendation. merge and check-pr take it as approving that
+// question's pinned draft (legacyYesLands), and nothing else: never another class, never words.
+function legacyYes(v) {
+  if (!v || v.status !== 'answered' || v.answered_by !== 'owner' || v.kind !== 'owner-decision') return false;
+  if (!worldFileFails.files().some((w) => w.cls === v.class)) return false;
+  if (String(v.recommendation ?? '').trim() || (v.secrets ?? []).length || v.in_words || v.reading) return false;
+  const norm = (x) => String(x ?? '').trim().toLowerCase();
+  const yes = (v.labels ?? []).filter((l) => YES_LABEL.test(l) && !DECLINING_LABEL.test(l));
+  if (yes.length !== 1 || norm(v.label) !== norm(yes[0])) return false;
+  // the pick alone: a note beside it ("Yes — but …") may change what the yes is to
+  return v.in_words === false ? !String(v.words ?? '').trim() : norm(v.answer) === norm(yes[0]);
+}
+// Whether legacyYes answer v lands at sha: its file there is, byte for byte, the blob the question
+// pinned (a pin this repo can show), and main's merge base doesn't already have it. Any edit since,
+// a provenance note included, is text the owner never saw, so it needs a question of its own.
+function legacyYesLands(v, sha) {
+  if (!legacyYes(v) || !sha || !projectInRepo) return false;
+  const w = worldFileFails.files().find((x) => x.cls === v.class);
+  const pin = (v.links ?? []).find((l) => isObj(l) && l.path === w.rel && l.blob && l.ref);
+  if (!pin || git(['rev-parse', '--verify', '--quiet', `${pin.ref}:${w.rel}`]) !== pin.blob) return false;
+  if (git(['rev-parse', '--verify', '--quiet', `${sha}:${w.rel}`]) !== pin.blob) return false;
+  const base = mainRef() ? git(['merge-base', mainRef(), sha]) : null;
+  return !!base && git(['rev-parse', '--verify', '--quiet', `${base}:${w.rel}`]) !== pin.blob;
+}
+const legacyYesSaid = new Set();
+function ownerAnswer(qid, what, { sha = null } = {}) {
   const q = logGet(qid);
   const v = q?.type === 'question' ? questionView(q) : null;
   if (!v || v.status !== 'answered') die(`${what}: ${qid} is not a question the owner answered`);
   reviewApproves(v, what);
   { const moved = artifactLinksMoved(v); if (moved) die(`${what}: ${moved}`); }
+  if (!v.matched && legacyYesLands(v, sha)) {
+    if (!legacyYesSaid.has(qid)) { legacyYesSaid.add(qid); out(`${qid} carries no recommendation (asked before ask required one), but the owner picked its one yes, "${v.label}", and the draft it pinned is what lands, unchanged: it approves that draft`); }
+    return v;
+  }
   // An answer approves what it said yes to: the owner's answer must be the question's
   // recommendation (a review, its verified result). Answered any other way, the owner declined or
   // changed it, and the supervisor asks again; a secrets question approves by what was posted.
@@ -10561,7 +10614,7 @@ function cmdMerge() {
     else if (approved && !kitRule && !kitApproved) fails.push(`changes kit files (${kit.slice(0, 6).join(', ')}${kit.length > 6 ? ', …' : ''}); that needs the owner's answer in a ${KIT_CLASSES.join(', ')} question, and ${approved} is ${kitAnswer.class ?? 'classless'}`);
   }
   if (approved) {
-    const av = ownerAnswer(approved, 'merge --approved');
+    const av = ownerAnswer(approved, 'merge --approved', { sha });
     // A secrets question approves landing only the stores it posted, and only once posted.
     if (av.secrets.length && (!chore?.startsWith('secret-') || !av.answer?.startsWith('Posted'))) fails.push(`${approved} asked for secrets; it approves only its own chore-secret PR, once the owner posted them (its answer: ${av.answer})`);
     // One answer approves one thing. The exception: one act of the answer's class that recorded the
@@ -11196,6 +11249,10 @@ function askLikeWarnings({ text, question, cls, kind, about, newBecause }) {
   // An answered one-way door covers each plan inside it, whatever kind it was asked as: cited, never asked again.
   for (const c of close.filter((x) => x.d.q).slice(0, 3)) {
     if (isDoorQuestion(c.d.q)) warn(`the owner answered a similar one-way door before: ${c.d.q.id} ${line(c.d.q.question)} (answer: ${line(c.d.q.answer)}). If it covers this decision, withdraw this and cite it, never ask it again (supervisor.md §6): act --class approve-plan --approved ${c.d.q.id}, with "- Goal-level door: ${c.d.q.id} covers this plan" in the plan review when it was asked for the goal`);
+    // a world file's question answered with its one Yes before ask required a recommendation: that
+    // yes approves its pinned draft unchanged (legacyYesLands), so it is cited, never asked again
+    else if (legacyYes(c.d.q)) warn(`the owner answered a similar question before: ${c.d.q.id} ${line(c.d.q.question)} (answer: ${line(c.d.q.answer)}). It carries no recommendation, but the owner's pick of its one yes approves the draft it linked: if that draft is what lands, byte for byte, don't ask again: withdraw this and cite it (merge --approved ${c.d.q.id}). Ask again only when the draft changed since (any edit, a provenance note included), and say what changed`);
+    else if (APPROVED_NEEDS_RECOMMENDATION.includes(c.d.q.class) && !String(c.d.q.recommendation ?? '').trim()) warn(`the owner answered a similar question before: ${c.d.q.id} ${line(c.d.q.question)} (answer: ${line(c.d.q.answer)}). It was asked with no recommendation, so --approved can't take it (a ${c.d.q.class} answer approves only as recommended); this question asks again only for that reason, so tell the owner so in its words, with the answer they gave`);
     else warn(`the owner answered a similar question before: ${c.d.q.id} ${line(c.d.q.question)} (answer: ${line(c.d.q.answer)}). If it was this very call and that answer is unused, withdraw this and cite it (--approved ${c.d.q.id}); otherwise it approves nothing here, so use it in your recommendation`);
   }
   return newBecause;
@@ -11821,6 +11878,9 @@ function askLine({ thread, about, reask } = {}) {
     l.ref = commit;
     l.blob = blob;
   }
+  // a question whose answer approves only as recommended carries one, so the owner's first yes approves
+  const approvalRec = askApprovalRecommendation({ cls, kind, recommendation, secrets: flags.secrets });
+  recommendation = approvalRec.recommendation;
   // The rating: how much rides on the answer and how soon, and the open questions one answer
   // would settle. The kit orders the Inbox from it (inboxRanks); it is never part of what the
   // owner's answer covers.
@@ -11844,6 +11904,7 @@ function askLine({ thread, about, reask } = {}) {
   // a recurring-edit question is its exact change, not its words: one pending question per job
   // and "main already has exactly this" (above) say when it may be asked again
   if (cls !== 'recurring-edit') try { newBecause = askLikeWarnings({ text: textOf(q, flagStr('context'), flagStr('recommendation'), [].concat(jsonFlag('choices') ?? []).map((c) => c?.label)), question: q, cls, kind, about: { goal: flagStr('goal'), ticket: flagStr('ticket'), blocks, secrets, links, sensor: flagStr('sensor') }, newBecause: newBecause?.trim() }); } catch (e) { warn(`the check for earlier answers failed (${e.message}); the question is asked anyway`); }
+  if (approvalRec.refusal) die(approvalRec.refusal);
   // rung (c), the decisions about objectives and strategy: these say where they came from (kit-1084)
   const rungC = ['strategy', 'strategy-change', 'self-change', 'exterior-change', 'priority-change'].includes(cls) || !!orderAsked;
   // read before the no-from refusal, so a bad --change is refused for itself (kit-1088)
