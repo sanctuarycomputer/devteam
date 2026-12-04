@@ -514,6 +514,19 @@ test('B8: with a token and no cookie the signed presses and the hub\'s /operator
     assert.equal(hub.seen.filter((x) => !x.url.startsWith('/instances.json')).length, 0, 'the hub got none');
   } finally { await gw.close(); }
 });
+test('B9: no signature\'s domain string changes', () => {
+  const { privateKey, publicKey } = crypto.generateKeyPairSync('ed25519');
+  const pem = privateKey.export({ type: 'pkcs8', format: 'pem' });
+  const body = Buffer.from('{"x":1}');
+  const hash = crypto.createHash('sha256').update(body).digest('hex');
+  const ok = (h, msg) => crypto.verify(null, Buffer.from(msg), publicKey, Buffer.from(h['x-devteam-gateway-sig'], 'base64url'));
+  assert.ok(ok(G.hubSignature(pem, '/operator/thread-say', body, 5, 'n'), `devteam-operator-post-v1\n/operator/thread-say\n5\nn\n${hash}`), 'operator posts');
+  assert.ok(ok(G.paneSignature(pem, 4321, body, 5, 'n'), `devteam-pane-answer-v1\n4321\n5\nn\n${hash}`), 'pane answers');
+  assert.ok(ok(G.ownerSettingSignature(pem, 4321, body, 5, 'n'), `devteam-owner-setting-v1\n4321\n5\nn\n${hash}`), 'owner settings');
+  assert.ok(ok(G.termSignature(pem, 'devteam-term-keys-v1', 4321, 'shell', body, 5, 'n'), `devteam-term-keys-v1\n4321\nshell\n5\nn\n${hash}`), 'terminal keys');
+  const src = fs.readFileSync(path.join(repo, 'cloud', 'gateway.mjs'), 'utf8');
+  for (const d of ['devteam-term-keys-v1', 'devteam-term-open-v1']) assert.ok(src.includes(`'${d}'`), `${d} as the terminal's posts sign`);
+});
 
 // --- B10, B11: the MCP server's metadata; the person read at each request ----------------------------
 test('B10: /.well-known/oauth-protected-resource/mcp is prm-mcp.json for this box, public', async () => {
