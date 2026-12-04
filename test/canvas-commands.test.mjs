@@ -292,6 +292,62 @@ test('C4: canvas land refuses a page over 8 MB and a change outside the canvas f
     assert.equal(P.remoteTip(), tip, 'C4d nothing pushed');
     assert.ok(!fs.existsSync(P.landedMark), 'C4d not marked landed');
     assert.ok(!/pr create/.test(P.ghCalls()), 'C4d no PR');
+    P.g(['reset', '-q', '--hard', tip], P.wt);
+    // land writes nothing through a link out of the folder (final-2b F1): a linked index.html, then a linked folder
+    const outside = path.join(P.base, 'outside.html');
+    write(outside, 'not the canvas\n');
+    const page = path.join(P.dir, 'index.html');
+    fs.rmSync(page);
+    fs.symlinkSync(outside, page);
+    const linkedPage = P.run(['canvas', 'land', 'demo']);
+    assert.equal(fs.readFileSync(outside, 'utf8'), 'not the canvas\n', 'C4e the file it points at is unchanged');
+    assert.notEqual(linkedPage.status, 0, 'C4e land refuses an index.html that is a link');
+    assert.match(linkedPage.text, /index\.html is not a plain file/, `C4e it says why\n${linkedPage.text}`);
+    assert.equal(P.remoteTip(), tip, 'C4e nothing pushed');
+    fs.rmSync(page);
+    P.g(['checkout', '--', `${ART}/demo/index.html`], P.wt);
+    const elsewhere = path.join(P.base, 'elsewhere');
+    fs.cpSync(P.dir, elsewhere, { recursive: true });
+    fs.writeFileSync(path.join(elsewhere, 'index.html'), 'elsewhere\n');
+    fs.rmSync(P.dir, { recursive: true });
+    fs.symlinkSync(elsewhere, P.dir);
+    const linkedDir = P.run(['canvas', 'land', 'demo']);
+    assert.equal(fs.readFileSync(path.join(elsewhere, 'index.html'), 'utf8'), 'elsewhere\n', 'C4f nothing written where it points');
+    assert.notEqual(linkedDir.status, 0, 'C4f land refuses a canvas folder that is a link');
+    assert.match(linkedDir.text, /is a link or not a folder/, `C4f it says why\n${linkedDir.text}`);
+    assert.equal(P.remoteTip(), tip, 'C4f nothing pushed');
+    fs.rmSync(P.dir);
+    P.g(['checkout', '--', `${ART}/demo`], P.wt);
+    // a branch carrying a newer main than this checkout has fetched, with an outside file put back:
+    // judged against origin's main as it is now (final-2b F2)
+    const other = path.join(P.base, 'other');
+    P.g(['clone', '-q', P.g(['remote', 'get-url', 'origin'], P.old), other], P.base);
+    const sf = path.join(other, 'docs/devteam/project/settings.md');
+    const sfWas = fs.readFileSync(sf, 'utf8');
+    fs.appendFileSync(sf, '\n<!-- a line main gained -->\n');
+    P.g(['-c', 'user.name=other', '-c', 'user.email=other@example.invalid', 'commit', '-qam', 'main gains a line'], other);
+    P.g(['push', '-q', 'origin', 'main'], other);
+    P.g(['checkout', '-q', BR], other);
+    P.g(['-c', 'user.name=other', '-c', 'user.email=other@example.invalid', 'merge', '-q', '--no-edit', 'origin/main'], other);
+    fs.writeFileSync(sf, sfWas);
+    P.g(['-c', 'user.name=other', '-c', 'user.email=other@example.invalid', 'commit', '-qam', 'the line taken out again'], other);
+    P.g(['push', '-q', 'origin', BR], other);
+    const carried = P.remoteTip();
+    P.g(['fetch', '-q', 'origin', BR], P.wt);
+    P.g(['reset', '-q', '--hard', `origin/${BR}`], P.wt);
+    const stale = P.run(['canvas', 'land', 'demo']);
+    assert.notEqual(stale.status, 0, 'C4g land refuses an outside change judged against main as origin has it now');
+    assert.match(stale.text, /changes outside .*docs\/devteam\/project\/settings\.md/, `C4g it names it\n${stale.text}`);
+    assert.equal(P.remoteTip(), carried, 'C4g nothing pushed');
+    P.g(['reset', '-q', '--hard', tip], P.wt);
+    P.g(['push', '-q', '--force', 'origin', `${BR}:${BR}`], P.wt);
+    // a path outside the folder that holds " -> " and a harness name is judged whole (final-2b F3)
+    const arrow = path.join(P.wt, 'docs/devteam/project/evil -> .claude', 'settings.local.json');
+    write(arrow, '{}\n');
+    const arrowed = P.run(['canvas', 'land', 'demo']);
+    assert.notEqual(arrowed.status, 0, 'C4h land refuses an outside file whose path holds " -> " and a harness name');
+    assert.match(arrowed.text, /changes outside .*evil -> \.claude/, `C4h it names it\n${arrowed.text}`);
+    assert.equal(P.remoteTip(), tip, 'C4h nothing pushed');
   } finally { P.done(); }
 });
 
@@ -400,4 +456,11 @@ test('C5: canvas show --json gives the document, its rev and where it is; canvas
     assert.notEqual(ag.status, 0, 'C5e artifact check refuses it too');
     assert.match(ag.text, /over the artifact limit of 8 MB/, `C5e through the canvas check\n${ag.text}`);
   } finally { P.done(); }
+  // a project whose path holds # and %: canvas.mjs still loads (final-1 F2, final-2 F1)
+  const Q = project('canvas#path%41');
+  try {
+    assert.match(Q.base, /#.*%41/, 'C5f the project path holds # and %');
+    const r = Q.run(['canvas', 'check', 'nosuch']);
+    assert.match(r.text, /nosuch: no canvas\.json, so not a canvas/, `C5f canvas loads canvas.mjs from such a path\n${r.text}`);
+  } finally { Q.done(); }
 });

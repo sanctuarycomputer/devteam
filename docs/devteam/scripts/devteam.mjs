@@ -16522,6 +16522,12 @@ async function cmdCanvas(ask = null) {
   // pushes and opens the PR; marked landed first, so nothing is taken after the commit reviewed
   if (!fs.existsSync(wt)) die(`no .worktrees/${branchOf(s)}: canvas ${s} isn't open for editing, so there is nothing to land`);
   const dir = folderIn(wt, s);
+  // nothing is read or written through a link out of the folder (final-2b F1)
+  if (!draftDirOk(wt, s)) die(`canvas land: ${ARTIFACTS_REL}/${s} in .worktrees/${branchOf(s)} is a link or not a folder; a canvas lands its own folder alone. Nothing landed`);
+  const pageStat = (() => { try { return fs.lstatSync(path.join(dir, 'index.html')); } catch { return null; } })();
+  if (pageStat && !pageStat.isFile()) die(`canvas land: ${ARTIFACTS_REL}/${s}/index.html is not a plain file (a link?); land writes the page there. Nothing landed`);
+  // main as origin has it now, so the branch's commits are judged against it (final-2b F2)
+  fetchMain();
   const p = problems(dir, s);
   if (p.errors.length) die(`canvas land: ${p.errors.join('; ')}; nothing landed`);
   fs.writeFileSync(path.join(dir, 'index.html'), p.html);
@@ -16538,7 +16544,8 @@ async function cmdCanvas(ask = null) {
   if (!fork) die(`canvas land: can't find where ${branchOf(s)} left main (git merge-base); nothing landed`);
   const unq = (f) => f.replace(/^"|"$/g, '');
   const stray = [...new Set([
-    ...workLines(git(['status', '--porcelain', '--untracked-files=all', '--no-renames'], wt)).map((l) => unq(l.slice(3))),
+    // each whole path tested against the harness patterns (workLines reads after a " -> ": final-2b F3)
+    ...(git(['status', '--porcelain', '--untracked-files=all', '--no-renames'], wt) ?? '').split('\n').filter(Boolean).map((l) => unq(l.slice(3))).filter((f) => !isHarnessRuntime(f)),
     ...(git(['diff', '--name-only', '--no-renames', fork, 'HEAD'], wt) ?? '').split('\n').filter(Boolean).map(unq),
   ])].filter((f) => !f.startsWith(own));
   if (stray.length) die(`canvas land: .worktrees/${branchOf(s)} has changes outside ${own}: ${stray.slice(0, 5).join(', ')}${stray.length > 5 ? ', …' : ''}; a canvas lands its own folder alone. Nothing landed`);
