@@ -56,12 +56,15 @@ test('the Loop: a card opens its sidepeek; an observation says where it came fro
   // kit-96: the Observe feed is a table, one row per observation, its first cell's [data-subject] naming the record; the
   // card's place line and the young instance's tiles are gone (the place is the peek's Where it sits, checked below)
   const card = (sel) => `#observations tr[data-row]:has([data-subject="observation:${sel}"])`;
+  // a peek in the address (kit-268): the Loop's head with p, the peek's own head (its id decoded once more, as a key
+  // holding a / is written encoded)
+  const peekOnLoop = (head) => `(() => { const h = parseHead(location.hash, SHELL_ROUTES); return h.page === 'loop' && decodeURIComponent(h.state?.p ?? '') === ${JSON.stringify(head)}; })()`;
   await soon(`!!document.querySelector('${card(O1)}')`, 'the observation row');
   // an o- id in text links to its sidepeek
   assert.equal(await p.ev(`document.querySelector('${card(O2)}').querySelector('a[href="#observation/${O1}"]') !== null`), true, 'an o- id in text is a link');
   // a click anywhere on the row (here its first cell, no link in it) opens it
   await click(`${card(O1)} td`);
-  await soon(`location.hash === '#observation/${O1}' && !document.getElementById('drawer').hidden`, 'the observation sidepeek');
+  await soon(`${peekOnLoop(`observation/${O1}`)} && !document.getElementById('drawer').hidden`, 'the observation sidepeek');
   // where it came from, under its properties (kit-88: every peek opens with its properties)
   await soon(`/From the supervisor/.test(document.querySelector('#drawer-body section.attrs + [data-from]')?.textContent ?? '')`, 'where it came from, under the properties');
   // an attribute's value, by its label (its tooltip is the key's title)
@@ -79,14 +82,15 @@ test('the Loop: a card opens its sidepeek; an observation says where it came fro
   await soon(`!!(${sigAt})`, 'the signal row');
   const sig = `#knowledge tr[data-row="${await p.ev(`${sigAt}.dataset.row`)}"]`;
   await click(`${sig} td`);
-  await soon(`decodeURIComponent(location.hash) === '#signal/metrics:flaky-gate:web/e2e' && !document.getElementById('drawer').hidden`, 'the signal sidepeek');
+  await soon(`${peekOnLoop('signal/metrics:flaky-gate:web/e2e')} && !document.getElementById('drawer').hidden`, 'the signal sidepeek');
   await soon(`document.querySelectorAll('#drawer-body .psect-body > ul a[href^="#observation/"]').length === 3`, 'its three observations');
   assert.match(await p.ev(`document.getElementById('drawer-bar-title').textContent`), /Recurring signal/);
   assert.equal(await attr('Unexplained for'), '30 hours');
   // the lineage: Mermaid blocked, the list stands in, every record in it a link
   await p.ev(`document.getElementById('drawer-close').click(); void (MERMAID = Promise.reject(new Error('blocked')))`);
+  // a legacy head assigned on the Loop: rewritten to the Loop's head plus p
   await p.ev(`location.hash = '#observation/${O3}'`);
-  await soon(`document.querySelectorAll('#drawer-body .lineage-list a[href]').length === 2`, 'the lineage as a list');
+  await soon(`location.hash === ${JSON.stringify(`#loop?lt=orient&p=${encodeURIComponent(`observation/${O3}`)}`)} && document.querySelectorAll('#drawer-body .lineage-list a[href]').length === 2`, 'the lineage as a list, over the Loop');
   assert.deepEqual(await p.ev(`[...document.querySelectorAll('#drawer-body .lineage-list a[href]')].map((a) => a.getAttribute('href'))`), [`#observation/${O3}`, `#lesson/${K}`]);
   assert.equal(await p.ev(`document.querySelector('#drawer-body .lineage-list [aria-current]').getAttribute('href')`), `#observation/${O3}`);
   assert.equal(await p.ev(`/flowchart/.test(document.getElementById('drawer-body').textContent)`), false, 'never the Mermaid source');
@@ -102,7 +106,7 @@ test('the Loop: a card opens its sidepeek; an observation says where it came fro
   // the peek at rest (kit-88: it reopened as the last one slid out), so the click lands where the node is
   await soon(`getComputedStyle(document.getElementById('drawer')).transform === 'none'`, 'the peek at rest');
   await click('#drawer-body .lineage svg a.lineage-node:not([aria-current])');
-  await soon(`location.hash === '#lesson/${K}'`, 'a node opens its sidepeek');
+  await soon(peekOnLoop(`lesson/${K}`), 'a node opens its sidepeek');
 });
 
 // kit-287: a goal's approval from the phone, the way the owner presses it (390 px wide, the Inbox's

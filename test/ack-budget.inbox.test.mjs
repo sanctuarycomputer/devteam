@@ -21,6 +21,7 @@ const CLOCKS = {
   'blocked-without-question': ['45 min with no open question', '600 min with no open question'],
   'held-long': ['parked for 15 days (waiting on the vendor)', 'parked for 40 days (waiting on the vendor)'],
   'link-prs-unread': ['2 PRs unread for 3 h', '2 PRs unread for 70 h'],
+  'observe-metrics-overdue': ['no spend line and no metrics observation for 37 h (the last at 2026-12-01T10:00:00.000Z)', 'no spend line and no metrics observation for 90 h (the last at 2026-12-01T10:00:00.000Z)'],
   'owner-unread': ['unread over 10 minutes, the oldest u-1', 'unread over 10 minutes, the oldest u-1'],
   'park-unsettled': ['parked 3 min ago (cause x)', 'parked 400 min ago (cause x)'],
   'recurring-stale': ['no run in 2 day(s) of grace', 'no run in 2 day(s) of grace'],
