@@ -111,6 +111,7 @@ const SETTLED = '(PEEKS.has(peekKey(DRAWER.kind, DRAWER.id, DRAWER.q || {})) && 
 // a link inside the open peek, as its feature row is one, pressed once the peek has settled; the click (its press and
 // its release both on one element) must land on it
 const linkInPeek = async (p, soon, href) => {
+  await soon(SETTLED, 'the peek settled, its record drawn');
   await p.ev(`(() => { const a = document.createElement('a'); a.id = 't-in'; a.href = ${JSON.stringify(href)}; a.textContent = 'f'; document.getElementById('drawer-body').prepend(a); window.tPressed = null; addEventListener('click', (e) => { window.tPressed = e.target.id || e.target.tagName; }, { capture: true, once: true }); })()`);
   await p.click('#t-in');
   assert.equal(await p.ev('window.tPressed'), 't-in', 'the click landed on the link, not on a peek drawn again under it');
