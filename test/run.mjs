@@ -42,6 +42,11 @@
 //   --timings out.json   write each file's wall seconds, and the Node major they were measured on:
 //                        { "run", "node": 22, "files": { "<file>": <seconds> } }
 //
+// On Linux the summary's last line is "cpu busy: <n>%": the share of the machine's CPU time, between
+// the run's start and its end, that was neither idle nor waiting on I/O, from /proc/stat (or the file
+// DEVTEAM_TEST_PROC_STAT names), for choosing CI's --concurrency (kit-1200). Off Linux,
+// or with the file unreadable, there is no such line.
+//
 // test/timings.json: { "run", "source", "files": { "<file>": <seconds> }, "majors": { "18": { … },
 // "20": { … }, … } }. A major's section in "majors" is that major's seconds for each file (its
 // files from one CI run's --timings or summary rows); "files" is the largest across majors. A run
@@ -636,10 +641,34 @@ export function pruneCompileCache(shared, maxBytes = 512 * 1024 * 1024) {
   return removed;
 }
 
+// The machine's CPU time from /proc/stat (Linux), for the summary's last line, "cpu busy: <n>%": its
+// first line is `cpu user nice system idle iowait irq softirq steal guest guest_nice`, in ticks since
+// boot. guest and guest_nice are already inside user and nice, so the total is the first eight; idle
+// and iowait are the time not busy. null off Linux, or when the file can't be read or has no such line.
+// DEVTEAM_TEST_PROC_STAT names another file (run.test.mjs, for an unreadable one).
+export const PROC_STAT = '/proc/stat';
+export function cpuSample(file = PROC_STAT, platform = process.platform) {
+  if (platform !== 'linux') return null;
+  let text;
+  try { text = fs.readFileSync(file, 'utf8'); } catch { return null; }
+  const m = /^cpu((?: +\d+){4,})[ \t]*$/m.exec(text);
+  if (!m) return null;
+  const v = m[1].trim().split(/ +/).map(Number);
+  return { total: v.slice(0, 8).reduce((a, b) => a + b, 0), idle: v[3] + (v[4] ?? 0) };
+}
+// The busy share of the CPU time that passed between two samples; null without both, or with none passed.
+export function cpuBusyLine(a, b) {
+  if (!a || !b || !(b.total > a.total)) return null;
+  const busy = b.total - a.total - (b.idle - a.idle);
+  return `cpu busy: ${Math.round(Math.min(100, Math.max(0, (100 * busy) / (b.total - a.total))))}%`;
+}
+const sampleCpu = () => cpuSample(process.env.DEVTEAM_TEST_PROC_STAT || PROC_STAT);
+
 async function runAll(opts, plan) {
+  const cpu = sampleCpu();
   const shared = sharedDir(process.env);
   pruneCompileCache(shared);
-  const ctx = { shared, shimDir: ensureShim(shared, process.env.PATH), tmux: realTmux(process.env.PATH), running: new Set(), repeat: opts.repeat, stopping: false };
+  const ctx = { cpu, shared, shimDir: ensureShim(shared, process.env.PATH), tmux: realTmux(process.env.PATH), running: new Set(), repeat: opts.repeat, stopping: false };
   try {
     return await runFiles(opts, plan, ctx);
   } catch (e) {
@@ -716,6 +745,9 @@ async function runFiles(opts, plan, ctx) {
   const bad = results.filter((r) => r.result !== 'ok');
   for (const r of bad) if (r.line) say(`${r.line}\n`);
   for (const r of bad) say(`failed: ${r.file} (${r.result}${opts.repeat > 1 ? `, run ${r.run}` : ''})\n`);
+  // the summary's last line: how busy the machine's CPUs were over the run (Linux)
+  const busy = plan.length ? cpuBusyLine(ctx.cpu, sampleCpu()) : null;
+  if (busy) say(`${busy}\n`);
   if (opts.timings) {
     const files = {};
     for (const r of results) files[r.file] = Math.max(files[r.file] ?? 0, Math.round(r.seconds * 10) / 10);
