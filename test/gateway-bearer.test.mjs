@@ -103,7 +103,7 @@ const clear = () => { for (const r of [hub, dash, dev]) r.seen.length = 0; };
 
 // --- a gateway, and requests a CLI or a browser would send ------------------------------------------
 let made = 0;
-async function gateway(name) {
+async function gateway(name, extra = {}) {
   const tag = `${name}-${++made}`;
   const port = await freePort();
   const publicUrl = `http://box.localhost:${port}`;
@@ -114,7 +114,7 @@ async function gateway(name) {
   fs.mkdirSync(uploadsDir, { recursive: true, mode: 0o750 });
   const logs = [];
   const dir = path.join(tmp, tag);
-  const opts = { publicUrl, dir, ttydPort: await freePort(), ttydPage, uploadsDir, log: (m) => logs.push(m) };
+  const opts = { publicUrl, dir, ttydPort: await freePort(), ttydPage, uploadsDir, log: (m) => logs.push(m), ...extra };
   const g = G.createGateway(opts);
   await new Promise((r) => g.server.listen(port, '127.0.0.1', r));
   const token = /claim#([\w-]+)/.exec(logs.join('\n'))?.[1];
@@ -163,8 +163,8 @@ function mintSession(gw, personId, methodId) {
 }
 // A claimed box with three people: the owner (Alex, `p-owner`), Sam (Full) and Vee (View), each with
 // a passkey and a session.
-async function box(name) {
-  const gw = await gateway(name);
+async function box(name, extra = {}) {
+  const gw = await gateway(name, extra);
   try {
     const ownerKey = authenticator();
     const o = await gw.raw('POST', '/auth/claim/options', { body: { token: gw.token } });
@@ -234,7 +234,7 @@ const send = (gw, method, route, on, token, o = {}) => gw.call(method, route.spl
 
 // --- B3: /mcp before the MCP goal, every mcp.json case -----------------------------------------------
 test('B3: /mcp answers mcp.json: 401 naming the metadata and the scope without a token; initialize as devteam; the tools come later', async () => {
-  const gw = await box('mcp');
+  const gw = await box('mcp', { env: {} }); // off an image: no release
   try {
     const t = await owner(gw, 'hub:read mcp');
     const tokens = { none: null, bad: u(crypto.randomBytes(32)), short: 'abcdefghijklmnopqrst', root: t.root, mcp: t.mcp };
@@ -260,7 +260,25 @@ test('B3: /mcp answers mcp.json: 401 naming the metadata and the scope without a
     const q = await gw.call('POST', `/mcp?access_token=${t.mcp}`, { headers: {}, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }), cookie: '' });
     assert.equal(q.status, 400, 'a token in the query, no header: 400');
     assert.equal(authOf(q), undefined, 'a token in the query, no header: no challenge');
+    // an Origin: absent or the box's own, never another (§3)
+    const init = (o = {}) => gw.call('POST', '/mcp', { token: t.mcp, body: { jsonrpc: '2.0', id: 7, method: 'initialize', params: { protocolVersion: '2024-11-05' } }, ...o });
+    assert.equal((await init({ headers: { origin: 'https://evil.example' } })).status, 403, 'another Origin: refused');
+    assert.equal((await init({ headers: { origin: gw.publicUrl } })).status, 200, 'the box\'s own Origin: answered');
+    // every version §13 names is answered as itself
+    for (const v of ['2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25', '2026-07-28']) {
+      const r2 = await gw.call('POST', '/mcp', { token: t.mcp, body: { jsonrpc: '2.0', id: 8, method: 'initialize', params: { protocolVersion: v } } });
+      assert.equal(r2.json?.result?.protocolVersion, v, `initialize at ${v}`);
+    }
+    // the kit's version: 0.0.0 off an image (D5)
+    assert.equal((await init()).json.result.serverInfo.version, '0.0.0', 'off an image: 0.0.0');
   } finally { await gw.close(); }
+  // on an image, the image's release without its v (D5)
+  const imaged = await box('mcp-image', { env: { DEVTEAM_KIT_RELEASE: 'v9.8.7' } });
+  try {
+    const t = await owner(imaged, 'hub:read mcp');
+    const r = await imaged.call('POST', '/mcp', { token: t.mcp, body: { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} } });
+    assert.equal(r.json?.result?.serverInfo?.version, '9.8.7', 'the image\'s release');
+  } finally { await imaged.close(); }
 });
 
 
@@ -280,7 +298,9 @@ test('B10: /.well-known/oauth-protected-resource/mcp is prm-mcp.json for this bo
       assert.match(r.headers['content-type'], /^application\/json/);
       assert.deepEqual(r.json, want, 'prm-mcp.json, field for field');
     }
-    assert.equal((await gw.call('POST', '/.well-known/oauth-protected-resource/mcp', { body: {} })).status, 405);
+    const p = await gw.call('POST', '/.well-known/oauth-protected-resource/mcp', { body: {} });
+    assert.equal(p.status, 405);
+    assert.equal(p.headers.allow, 'GET', 'a 405 names what is allowed (RFC 9110 §15.5.6)');
   } finally { await gw.close(); }
 });
 
