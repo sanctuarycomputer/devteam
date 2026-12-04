@@ -980,10 +980,15 @@ exit 0
       ],
       "quiet": null,
       "via": null,
-      "flag": null,
+      "flag": "waiting",
       "rung": 0
     }
   ],
+  "graph_shape": {
+    "open": 1,
+    "depth": 1,
+    "width": 1
+  },
   "ooda": {
     "goals": [],
     "roadmap": {

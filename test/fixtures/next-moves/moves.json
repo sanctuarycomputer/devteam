@@ -252,6 +252,8 @@
       "flag": "stalled",
       "rung": 2,
       "chore": { "branch": "chore-docs-site-redesign", "ahead": 7, "pr": null, "for": ["g-20261116-080000000-supervisor"] }
-    }
+    },
+    {"subject": "ticket:kit-901-vendor-sdk", "move": "held", "words": "Held: waits on the vendor's SDK. Release it, or ask", "holder": "supervisor", "ref": null, "title": "The vendor's SDK is wired in", "since": "2026-11-15T08:00:00.000Z", "command": "ticket release kit-901-vendor-sdk --reason \"…\"", "covered_by": [], "quiet": null, "via": null, "flag": "waiting", "rung": 0},
+    {"subject": "ticket:kit-903-sdk-settings", "move": "waits-for-ticket", "words": "Waiting in line: 2 tickets ahead, root kit-901-vendor-sdk (held: waits on the vendor's SDK. Release it, or ask)", "holder": "supervisor", "ref": {"kind": "ticket", "id": "kit-902-sdk-calls"}, "title": "Settings for the SDK", "since": "2026-11-16T10:00:00.000Z", "command": "ticket release kit-901-vendor-sdk --reason \"…\"", "covered_by": [], "quiet": null, "via": "ticket:kit-901-vendor-sdk", "flag": "waiting", "rung": 0, "chain": {"ahead": 2, "depth": 2, "roots": [{"id": "kit-901-vendor-sdk", "move": "held", "words": "Held: waits on the vendor's SDK. Release it, or ask", "holder": "supervisor", "stuck": false}]}}
   ]
 }
