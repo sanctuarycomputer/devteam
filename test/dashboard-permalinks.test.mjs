@@ -194,6 +194,23 @@ test('remembered filters and the Threads panel fill in only what a head leaves u
     await soon(`${SHOWN} === 'board' && ${THREADS_OPEN} && ${at('#board?att=1&th=open')}`, 'the panel, att kept');
     assert.equal(await p.ev(noGoal('board')), true, 'no remembered goal');
   });
+  // each half of the panel's guards (task-3 F1): a turn link (u) names the panel as a peek link does; an empty t is a value
+  await t.test('a cold head with u restores no remembered panel', async () => {
+    const h = '#board?u=u-x';
+    await load(h, { before });
+    await soon(`${SHOWN} === 'board'`, 'Board');
+    await p.ev('new Promise((r) => setTimeout(r, 600))');
+    assert.equal(await p.ev(`!${THREADS_OPEN} && !location.hash.includes('th=')`), true, 'Threads closed, no th written');
+  });
+  await t.test('an empty t= stays in the head', async () => {
+    // (on Goals, which remembers no filter: the remembered goal would fill a bare Board head)
+    const h = '#goals?th=open&t=';
+    await load(h, { before });
+    await soon(`${SHOWN} === 'goals' && ${THREADS_OPEN}`, 'Goals with the panel');
+    await p.ev('new Promise((r) => setTimeout(r, 600))');
+    assert.equal(await p.ev('location.hash'), h, 't= kept as written');
+    assert.equal(await p.ev('TL.open'), null, 'no thread open');
+  });
 });
 
 test('every old peek head opens its peek and is rewritten to its canonical head', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 240000 }, async (t) => {

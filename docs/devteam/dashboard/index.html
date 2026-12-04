@@ -7025,21 +7025,26 @@ function fileView(params) {
   try { const m = localStorage.getItem('devteam.mdview'); if (FILE_VIEWS.includes(m)) return m; } catch {}
   return 'rendered';
 }
-// the file head on screen with its view set to v, written last (any other view dropped)
+// the head on screen with its file peek's view set to v, written last (any other view dropped): the same page, the
+// file's p (kit-268)
 function fileHead(v) {
-  const q = new URLSearchParams(location.hash.slice(6));
+  const h = parseHead(location.hash, SHELL_ROUTES), q = new URLSearchParams(h.state.p.slice(5));
   q.delete('view');
   q.append('view', v);
-  return `#file?${q}`;
+  return headFor({ page: h.page, state: { ...h.state, p: `file?${q}` } });
 }
 // A choice of view in a file peek (dashboard-shell@3 §7): the entry it leaves names the view it showed (so Back shows
-// it again whatever devteam.mdview says), the choice is remembered, then the file head with view=<choice> is a new
-// entry over the peek, drawn from the file cache by the route; the focus follows to the new tab.
-// A file opened over another head (a review page's link: the address stays the review's) switches in place, as
+// it again whatever devteam.mdview says), the choice is remembered, then the same page with the file's p at
+// view=<choice> is a new entry over the peek, drawn from the file cache by the route; the focus follows to the new tab.
+// A file opened over another head (a review page's link: the address names no file peek) switches in place, as
 // before. A choice the address already names (made again before its draw) makes no second entry.
 bindTabBar($('drawer-body'), { onSelect: (id) => {
   if (DRAWER.kind !== 'file' || !FILE_VIEWS.includes(id) || id === FILE_SHOWN || FILE_SHOWN === null) return;
-  if (!location.hash.startsWith('#file?')) {
+  // the file peek the address names (kit-268): the head's p when it is a file's (a canonical p head, or a legacy
+  // #file? head not routed yet, whose parse carries the same p)
+  const p = parseHead(location.hash, SHELL_ROUTES).state?.p;
+  const at = typeof p === 'string' && p.startsWith('file?') ? new URLSearchParams(p.slice(5)) : null;
+  if (!at) {
     try { localStorage.setItem('devteam.mdview', id); } catch {}
     const q = new URLSearchParams(DRAWER.arg || '');
     q.delete('view');
@@ -7049,7 +7054,6 @@ bindTabBar($('drawer-body'), { onSelect: (id) => {
   }
   // the address already names this choice (its entry is made, its draw on the way), or names another file (a link
   // followed from the peek, not routed yet): nothing to choose on this bar
-  const at = new URLSearchParams(location.hash.slice(6));
   if (at.get('view') === id || at.get('path') !== DRAWER.id) return;
   history.replaceState(history.state, '', fileHead(FILE_SHOWN));
   try { localStorage.setItem('devteam.mdview', id); } catch {}
@@ -8244,6 +8248,12 @@ function avReturn() {
   if (c.link === undefined && !c.legacy && c.state.th !== undefined) s.th = c.state.th;
   if (c.link === undefined && !c.legacy && c.state.t !== undefined) s.t = c.state.t;
   const head = headFor({ page: r.page, state: s });
+  // over a p head (kit-268): the peek, stamped over its page without p, so its close lands on that page
+  if (s.p !== undefined) {
+    const page = { ...s };
+    delete page.p;
+    return { head, stamp: { page: headFor({ page: r.page, state: page }), depth: 1, openedHere: false } };
+  }
   return { head, stamp: { page: head, depth: 0, openedHere: false } };
 }
 // a viewer tab has nothing to go back to: it never closes. Its first route (a cold link, a reload) has nothing

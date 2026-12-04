@@ -138,6 +138,9 @@ test('Self Improvement: sortable record tables, Orient as knowledge, lessons you
   await p.send('Page.addScriptToEvaluateOnNewDocument', { source: INIT });
   const soon = soonIn(p);
   const go = async (hash) => { await p.ev(`location.hash = ${JSON.stringify(hash)}; void 0`); await p.ev(FRAMES); };
+  // the head a peek link opened from the head at makes (kit-268): at's page and state with the link's p, by the page's
+  // own parseHead and headFor
+  const withPeek = (at, link) => `headFor((() => { const h = parseHead(${JSON.stringify(at)}, SHELL_ROUTES), l = parseHead(${JSON.stringify(link)}, SHELL_ROUTES); return { page: h.page, state: { ...h.state, p: l.state.p } }; })())`;
   const closePeek = async () => { await p.ev("document.getElementById('drawer-close')?.click(); void 0"); await soon("document.getElementById('drawer').hidden", 'the peek closed'); };
   await p.send('Page.navigate', { url: `http://127.0.0.1:${port}/#loop` });
   // and loaded (kit-784): until the load event, Chrome makes a script's hash change with no user gesture (every
@@ -243,13 +246,14 @@ test('Self Improvement: sortable record tables, Orient as knowledge, lessons you
         for (const how of ['click', 'Enter']) {
           await go(head);
           await soon(`${rowsOf(tab)}.length === ${n}`, `${tab}'s rows again`);
+          const at = await p.ev('location.hash');
           await p.ev(`(() => { const tr = ${rowsOf(tab)}[${i}]; tr.scrollIntoView({ block: 'center' }); tr.focus(); })()`);
           if (how === 'click') await p.ev(`${rowsOf(tab)}[${i}].children[0].dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))`);
           else await p.key('Enter');
           // its own record: the kind and id its row's subject names (a question is #q/…), a signal by its key
           const want = await p.ev(`(() => { const tr = ${rowsOf(tab)}[${i}]; const s = tr.querySelector('[data-subject]')?.dataset.subject; if (!s) return /web\\/e2e/.test(tr.textContent) ? ['signal', ${JSON.stringify(SIG)}] : null; const at = s.indexOf(':'); return [{ question: 'q' }[s.slice(0, at)] ?? s.slice(0, at), s.slice(at + 1)]; })()`);
           assert.ok(want, `${tab} row ${i} names its record`);
-          await soon(`location.hash === ${JSON.stringify(`#${want[0]}/${encodeURIComponent(want[1])}`)} && !document.getElementById('drawer').hidden && DRAWER.id === ${JSON.stringify(want[1])}`, `${tab} row ${i} opens its own peek (${want.join('/')}) on ${how}`);
+          await soon(`location.hash === ${withPeek(at, `#${want[0]}/${encodeURIComponent(want[1])}`)} && !document.getElementById('drawer').hidden && DRAWER.id === ${JSON.stringify(want[1])}`, `${tab} row ${i} opens its own peek (${want.join('/')}) on ${how}`);
           await closePeek();
         }
       }
@@ -262,8 +266,11 @@ test('Self Improvement: sortable record tables, Orient as knowledge, lessons you
     assert.deepEqual(pk.given_to, [{ act: START, session: 'kit-01-pay', role: 'worker', at: pk.given_to?.[0]?.at, since: 1 }]);
     assert.ok(Date.parse(pk.given_to[0].at) > 0, 'when it was given');
     assert.equal(JSON.parse(F.owner(['peek', 'lesson', KFACT, '--json'])).given_to.length, 0, 'a fact given to no one');
-    await go(`#lesson/${K}`);
-    await soon("!document.getElementById('drawer').hidden && !document.querySelector('#drawer-body .loading') && !!document.querySelector('#drawer-body section.attrs')", 'the lesson peek');
+    // a legacy head assigned on the page: rewritten to the page's head plus p (kit-268)
+    const from = await p.ev('location.hash'), lessonLink = `#lesson/${K}`;
+    await go(lessonLink);
+    await soon(`location.hash === ${withPeek(from, lessonLink)} && !document.getElementById('drawer').hidden && !document.querySelector('#drawer-body .loading') && !!document.querySelector('#drawer-body section.attrs')`, 'the lesson peek, over the page');
+    const lessonAt = await p.ev('location.hash');
     const dts = await p.ev("[...document.querySelectorAll('#drawer-body section.attrs dt')].map((x) => x.textContent.trim())");
     for (const k of ['Status', 'Scope', 'Goes to']) assert.ok(dts.includes(k), `${k} (${dts.join(', ')})`);
     const sect = (head) => `[...document.querySelectorAll('#drawer-body .psect')].find((s) => s.querySelector('.card-head')?.textContent.trim() === ${JSON.stringify(head)})`;
@@ -286,7 +293,8 @@ test('Self Improvement: sortable record tables, Orient as knowledge, lessons you
     assert.match(given[0].at(-1), /^seen again 1 time since$/);
     // a session's row opens the start that carried it
     await p.ev(`${sect('Given to')}.querySelector('tbody tr[data-row]').children[0].dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))`);
-    await soon(`location.hash === '#act/${START}'`, 'the start\'s act');
+    const actLink = `#act/${START}`;
+    await soon(`location.hash === ${withPeek(lessonAt, actLink)}`, 'the start\'s act, in place of the lesson over the page');
     await closePeek();
   });
 
