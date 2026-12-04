@@ -67,6 +67,17 @@ test('observe-metrics-overdue: raised past 36 h with the log busy, cleared by a 
     assert.match(f.detail, /^no spend line and no metrics observation for (49|50) h \(the last at \S+\)/);
   });
 
+  await t.test('a fresh observation of another detector, or an ack line, does not clear it: only observe-metrics writes what does', () => {
+    // wait's sensor poll writes these as the supervisor every cycle, on exactly the fleets this is for
+    hand('supervisor', { type: 'observation', source: 'sensor', detector: 'sensor', subject: 'sensor:web', kind: 'down', detail: 'down', severity: 3, valence: -1, source_key: 'sensor:web:down' }, Date.now() - 60000);
+    assert.equal(overdue().length, 1, 'a sensor observation a minute old');
+    // an ack is a supervisor line too: ack some other finding open now
+    const other = json(raw(['metrics', '--json'])).findings.find((f) => f.kind !== 'observe-metrics-overdue');
+    assert.ok(other, 'another finding to ack');
+    raw(['ack', other.kind, String(other.subject), '--reason', 'seen; the test acks it']);
+    assert.equal(overdue().length, 1, 'an ack line a moment old');
+  });
+
   await t.test('wait says it on its report, though it is medium and wakes nothing', () => {
     const r = spawnSync(process.execPath, [DT, 'wait', '--minutes', '0.05'], { cwd: old, env: F.env(SUP), encoding: 'utf8' });
     assert.equal(r.status, 0, r.stderr);
@@ -94,5 +105,12 @@ test('observe-metrics-overdue: raised past 36 h with the log busy, cleared by a 
     assert.match(f.detail, /for (40|41) h/);
     spend(Date.now() + 38 * H);
     assert.deepEqual(overdue(40), [], 'a spend line two hours old');
+  });
+
+  await t.test('a parked fleet: not raised, though its log stays busy', () => {
+    hand('ch-01-old', { type: 'phase', from: 'review', to: 'build' }, Date.now() + 79 * H);
+    assert.equal(overdue(80).length, 1, 'the last spend is 42 h old and the log moved an hour ago');
+    raw(['fleet', 'park', '--reason', 'owner away']);
+    assert.deepEqual(overdue(80), [], 'parked on purpose: no tick owes spend');
   });
 });

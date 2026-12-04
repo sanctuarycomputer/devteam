@@ -22336,7 +22336,8 @@ function collectMetrics(since, reviewsSince = 0) {
   // (findings, weekly learning records), so a supervisor whose ticks stopped running it leaves spend
   // trends and the Loop stale while the fleet logs on (seen for days on three fleets). Said by wait
   // on every wake too, since a tick it starts may skip step 2.
-  const omo = observeMetricsOverdue(now);
+  // A parked fleet is held on purpose: wait's sensor lines keep its log busy, but no tick owes spend.
+  const omo = fleetMode() === 'park' ? null : observeMetricsOverdue(now);
   if (omo) add('medium', 'observe-metrics-overdue', 'observe-metrics', `no spend line and no metrics observation ${omo.last ? `for ${omo.hours} h (the last at ${omo.last})` : `in the ${omo.hours} h since the log began`}, while the log has lines from the last ${OBSERVE_METRICS_BUSY_HOURS} h: observe-metrics hasn't run`, 'run devteam.mjs observe-metrics now, and in every tick after (supervisor.md §3 step 2): it records the spend and the findings this one waits on');
   for (const msg of openMsgs.filter((x) => now - Date.parse(x.created_at) > 30 * 60000)) add('medium', 'unanswered-message', msg.id, `${msg.kind} from ${msg.created_by}, ${Math.round((now - Date.parse(msg.created_at)) / 60000)} min old`, `reply with --re ${msg.id}`);
   // A review's page lives on the branch that asked it until its PR lands it on main; once no branch
@@ -42619,7 +42620,8 @@ function cmdWait() {
     fs.writeFileSync(sinceFile, `${sinceAt}\n`);
     try { if (ids.length) fs.writeFileSync(saidFile, `${JSON.stringify({ since: sinceAt, ids })}\n`); else fs.rmSync(saidFile, { force: true }); } catch {}
     out(why);
-    for (const l of [...lines, ...(overdueLine && !lines.includes(overdueLine) ? [overdueLine] : [])]) out(`  ${l}`);
+    // a report that already names it (past its ack budget it is high, said in the high lines' form) says it once
+    for (const l of [...lines, ...(overdueLine && !lines.some((x) => x.includes('observe-metrics-overdue observe-metrics: ')) ? [overdueLine] : [])]) out(`  ${l}`);
     out('then: the tick (supervisor.md §3), and wait again');
   };
   // a new kind of failure, or one not reported this tick, is reported with what else the snapshot has
@@ -48120,7 +48122,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
 const HELP_OBSERVE = `Observe and orient
   observe --subject s --kind k --detail d [--source owner-chat|owner-answer|owner-thread|retro|…] [--severity 0-4] [--valence -2..2] [--key k] [--refs ids] [--fix f] [--value n --unit u]
   observe-link --url u | --path p --title t [--for scope…] [--notes n] [--owner]   a resource the work uses; orient proposes it for the registry
-  wait [--minutes n]   supervisor, between ticks: blocks until a new message to you, a new owner line, a new high finding, or the tick is due (tick_minutes, default 15); an open high finding returns at once until acted on or acked; every report ends with observe-metrics-overdue while it is open
+  wait [--minutes n]   supervisor, between ticks: blocks until a new message to you, a new owner line, a new high finding, or the tick is due (tick_minutes, default 15); an open high finding returns at once until acted on or acked; every report ends with observe-metrics-overdue while it is open and not acked
   observe-metrics | observe-spend | orient [--json] | metrics [--since date] [--json]   (observe-metrics records spend lines too, and each ended week's learning record)
   ack <finding-kind> <subject> --reason r [--owner]   set a finding aside for finding_ack_hours (a merge commit: for good)
   ask --acks "<finding-kind> <subject>" [--for-days 1-90] --question q --recommendation Yes|No   ask the owner to set a live finding aside: the kit writes Yes and No; only the owner's own Yes (their pick, or their own terminal; never chat or a thread) sets it aside, for those days (default 30), ending early if its severity rises, its detail changes beyond its clock, or it is asked about again
