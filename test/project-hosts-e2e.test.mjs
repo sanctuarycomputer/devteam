@@ -339,10 +339,25 @@ test("C2 PL-S7: the hub frames each project at its host, and the frame shows tha
 
 test('C3 PL-S7: a reload, and a second browser with the session, show the same project', CHROME, async (t) => {
   const r = await rig();
-  await onHub(r, '#beta');
-  await waitFor(r.page, `${shownFrame} === ${JSON.stringify(`${r.at('beta')}/`)}`, "the hub on beta's address");
-  await reload(r.page);
-  await waitFor(r.page, `typeof select === 'function' && (location.hash === '#beta' || location.hash.startsWith('#beta/')) && ${shownFrame} === ${JSON.stringify(`${r.at('beta')}/`)}`, 'the hub still on beta after a reload');
+  // PROBE (kit-1243 plan task 1, never merged): today's steps, unforced, ten times
+  const rounds = [];
+  for (let i = 0; i < 10; i++) {
+    await onHub(r, '#beta');
+    await waitFor(r.page, `${shownFrame} === ${JSON.stringify(`${r.at('beta')}/`)}`, "the hub on beta's address");
+    // reload's own steps, with the hash read in the same evaluation that marks the page
+    const left = await r.page.ev('window.__left = true, location.hash');
+    r.page.send('Page.reload').catch(() => {});
+    await poll(() => r.page.ev('window.__left !== true'), 'the page, reloaded');
+    let met = true;
+    try { await waitFor(r.page, `typeof select === 'function' && (location.hash === '#beta' || location.hash.startsWith('#beta/')) && ${shownFrame} === ${JSON.stringify(`${r.at('beta')}/`)}`, 'the hub still on beta after a reload', 8000); } catch { met = false; }
+    const showed = await r.page.ev(`({ hash: location.hash, frame: ${shownFrame} })`);
+    console.log(`PROBE round ${i}: left ${left}, met ${met}, showed ${JSON.stringify(showed)}`);
+    rounds.push({ i, left, met, showed });
+    // one miss is the evidence; more would only spend this file's fitted CI watchdog (122 s), 8 s a miss
+    if (!met) break;
+  }
+  const missed = rounds.filter((x) => !x.met);
+  assert.equal(missed.length, 0, `PROBE natural reds: ${JSON.stringify(missed)}`);
   await dashboardOf(r, 'alpha');
   await reload(r.page);
   await waitFor(r.page, `document.readyState === 'complete' && location.host.startsWith('alpha.') && document.title === 'devteam · alpha'`, 'alpha after a reload');
