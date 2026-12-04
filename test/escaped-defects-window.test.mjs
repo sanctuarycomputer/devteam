@@ -125,3 +125,57 @@ test('escaped-defects: a new defect after an ack and a retro or age-out still ra
     assert.match(f[0].detail, /^1 defect found after merge in the last 14 days/);
   } finally { G.done(); }
 });
+
+// Review F2: the owner's Inbox Yes (ask --acks) holds while the finding reads as it did when asked
+// (ackFacts). The detail's window count and retro date change with time alone, so they must not end
+// the Yes: only a new defect (a new subject) does. Time passing is a defect line moved back in the log.
+test('escaped-defects: the owner\'s Yes outlives an age-out and a retro; a new defect raises it again', () => {
+  const F = fleetFixture('escaped-owner');
+  const logDir = path.join(F.old, 'docs/devteam/run/log');
+  let n = 0;
+  const obs = (kind, agoDays) => {
+    const at = Date.now() - agoDays * DAY + n++;
+    const file = path.join(logDir, `supervisor-${new Date(at).toISOString().slice(0, 7)}.jsonl`);
+    fs.mkdirSync(logDir, { recursive: true });
+    fs.appendFileSync(file, line({ op: 'new', type: 'observation', source: 'supervisor', subject: 'esc', kind, detail: kind === 'retro' ? 'a retro' : 'found after merge', severity: 3, valence: -1, id: `o-${stamp(at)}-supervisor`, at: new Date(at).toISOString(), by: 'supervisor' }));
+    return { at, file };
+  };
+  // the defect ages: its line moves to agoDays ago (every log file is read, whatever its month)
+  const age = (o, agoDays) => {
+    const to = new Date(Date.now() - agoDays * DAY).toISOString();
+    const text = fs.readFileSync(o.file, 'utf8');
+    const from = `"at":"${new Date(o.at).toISOString()}"`;
+    assert.ok(text.includes(from), 'the defect line is found');
+    fs.writeFileSync(o.file, text.replace(from, `"at":"${to}"`));
+  };
+  const all = () => json(F.ok(F.old, ['metrics', '--json'], SUP));
+  const finding = (m = all()) => m.findings.filter((f) => f.kind === 'escaped-defects');
+  try {
+    const early = obs('escaped-defect', 13);
+    obs('escaped-defect', 0.2);
+    let f = finding();
+    assert.equal(f.length, 1);
+    assert.equal(f[0].subject, '2');
+    const q = F.ok(F.old, ['ask', '--acks', 'escaped-defects 2', '--question', 'Leave these two for the next retro?', '--recommendation', 'Yes', '--stake', '1', '--urgency', '1'], SUP).split('\n').pop().trim();
+    assert.match(F.ok(F.old, ['answer', q, '--choice', 'Yes']), /set aside for 30 day\(s\)/);
+    assert.deepEqual(finding(), [], 'the owner\'s Yes sets it aside');
+
+    // the early defect ages out: the window holds 1, nothing new, so the Yes still holds
+    age(early, 15);
+    let m = all();
+    assert.deepEqual(finding(m), [], 'an age-out alone does not end the owner\'s Yes');
+    assert.match(m.acknowledged.find((x) => x.kind === 'escaped-defects')?.detail ?? '', /^1 defect found after merge in the last 14 days/);
+
+    // a retro before the later defect: the window now names the retro, still 1, nothing new
+    obs('retro', 0.5);
+    m = all();
+    assert.deepEqual(finding(m), [], 'a retro alone does not end the owner\'s Yes');
+    assert.match(m.acknowledged.find((x) => x.kind === 'escaped-defects')?.detail ?? '', /^1 defect found after merge since the last retro/);
+
+    // a new defect is a new subject: the Yes was for 2, so it shows
+    obs('escaped-defect', 0.1);
+    f = finding();
+    assert.equal(f.length, 1, 'a new defect raises it again');
+    assert.equal(f[0].subject, '3');
+  } finally { F.done(); }
+});
