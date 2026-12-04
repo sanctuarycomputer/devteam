@@ -87,7 +87,8 @@ test('auto-start: off starts nothing; on, a stable ready ticket starts once ther
     use(33 * G);
     const said = ok(old, ['auto-start-tick'], M);
     assert.match(said, /^auto-start: starting ch-01-a: ready 1\d min, after it waited for room; 1\/no cap workers with it; load 6\.0, under 18; memory at 69%, under its 80% ceiling$/m);
-    assert.match(said, /^auto-start: room freed: 0 ready besides ch-01-a, starting$/m);
+    // nothing ready besides the start: no room-freed wake, its started wake follows
+    assert.match(said, /^auto-start: room freed; starting ch-01-a, the one ready ticket$/m);
     // the start runs detached from the tick; the next tick, once its act is in, says it started
     await until(() => autoActs().length === 1, 'the detached start of ch-01-a');
     await until(() => !fs.readdirSync(path.join(old, 'docs/devteam/run/starting')).length, 'its start to finish');
@@ -102,7 +103,8 @@ test('auto-start: off starts nothing; on, a stable ready ticket starts once ther
     assert.match(ok(old, ['wait', '--minutes', '1'], W), /agent-exited ch-01-a/);
     ok(old, ['ack', 'agent-exited', 'ch-01-a', '--reason', 'the test stand-in agent exits at once'], SUP);
     const w = ok(old, ['wait', '--minutes', '1'], W);
-    assert.match(w, /^room freed: 0 ready; auto-start started ch-01-a:$/m);
+    assert.match(w, /^auto-start started ch-01-a:$/m);
+    assert.doesNotMatch(w, /room freed/);
     assert.match(w, /^ {2}auto-start started ch-01-a: ready .*; park it if it shouldn't run/m);
     // reported once: the next wait has nothing of it
     assert.doesNotMatch(ok(old, ['wait', '--minutes', '1'], W), /room freed|auto-start started/);

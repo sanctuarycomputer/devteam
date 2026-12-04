@@ -6182,6 +6182,13 @@ function overlapsActive(t, activeIds, ts) {
 // A worker start in flight (run/starting, a worker <id> still in git or worktree_setup, the kit's
 // auto-start's or the supervisor's) counts as running: in active and the caps, as touching its files,
 // and off the rows; starting names those not yet running by their phase line.
+// The workers that count, as ready, metrics' idle-capacity and the ticket moves all read them:
+// running (countsAsWorker) and worker starts in flight (run/starting) not yet running; active is both.
+function workersActive(ts = tickets()) {
+  const running = [...ts.values()].filter(countsAsWorker).map((t) => t.id);
+  const starting = [...new Set(startsInFlight().filter((f) => f.role === 'worker' && ts.has(f.id)).map((f) => f.id))].filter((id) => !running.includes(id));
+  return { running, starting, active: [...running, ...starting] };
+}
 function readyData({ planAhead = false } = {}) {
   const ts = tickets();
   const prio = effectivePriorities(ts);
@@ -6207,13 +6214,10 @@ function readyData({ planAhead = false } = {}) {
   // a ticket a higher-priority goal waits on takes that goal's place
   rows.sort(readyOrder);
   const s = loadSettings();
-  const running = [...ts.values()].filter(countsAsWorker).map((t) => t.id);
-  const flyingIds = [...new Set(startsInFlight().filter((f) => f.role === 'worker' && ts.has(f.id)).map((f) => f.id))];
-  const starting = flyingIds.filter((id) => !running.includes(id));
-  const active = [...running, ...starting];
+  const { starting, active } = workersActive(ts);
   const perComponent = {};
   for (const id of active) perComponent[ts.get(id).component] = (perComponent[ts.get(id).component] ?? 0) + 1;
-  const listed = rows.filter((r) => !flyingIds.includes(r.id));
+  const listed = rows.filter((r) => !starting.includes(r.id));
   // what keeps parallel workers apart: a ready ticket whose touches overlap a running one's waits for
   // it to merge. Only build rows: a plan-ahead ticket specs and plans beside its running dependency.
   for (const r of listed) {
@@ -6383,7 +6387,7 @@ function graphShapeNow() {
     const moves = ticketMoves();
     const nodes = open.map((t) => {
       const m = moves.get(t.id);
-      return { id: t.id, deps: (t.depends_on ?? []).filter((d) => ids.has(d)), ready: !!m && ['start-worker', 'waits-for-slot'].includes(m.move), in_flight: countsAsWorker(t), held: isHeld(t) };
+      return { id: t.id, deps: (t.depends_on ?? []).filter((d) => ids.has(d)), ready: !!m && ['start-worker', 'waits-for-slot'].includes(m.move), in_flight: countsAsWorker(t) || m?.move === 'starting', held: isHeld(t) };
     });
     const sh = graphShape(nodes, edgeWhy(ts));
     const s = loadSettings();
@@ -22375,7 +22379,9 @@ function collectMetrics(since, reviewsSince = 0) {
   // over the machine's memory ceiling, no finding suggests starting a session; memory-full says why
   const memFull = memoryFull(settings);
   let idlePlanning = 0;
-  const ready = [...ts.values()].filter((t) => isActive(t) && !isHeld(t) && !mergeShaFor(t.id) && !(activeWorker(t.id) && !stoppedLaunch(t.id)) && (t.depends_on ?? []).every((d) => mergeShaFor(d)) && !notSchedulable(t) && ticketMode(t) === 'run');
+  // a worker start in flight counts as running, as ready counts it (workersActive), and its ticket isn't ready
+  const workers = workersActive(ts);
+  const ready = [...ts.values()].filter((t) => isActive(t) && !isHeld(t) && !mergeShaFor(t.id) && !(activeWorker(t.id) && !stoppedLaunch(t.id)) && !workers.starting.includes(t.id) && (t.depends_on ?? []).every((d) => mergeShaFor(d)) && !notSchedulable(t) && ticketMode(t) === 'run');
   holdFindings(add, settings);
   packagePinFindings(add);
   // A goal's live ticket that waits, directly or through others, on work of a goal
@@ -22467,7 +22473,7 @@ function collectMetrics(since, reviewsSince = 0) {
       if (left.length) add('medium', 'settled-not-withdrawn', q.id, `the owner answered "${String(q.answer).slice(0, 60)}", which settles ${left.join(', ')}; ${left.length > 1 ? 'they are' : 'it is'} still in the Inbox`, `withdraw ${left.length > 1 ? 'each' : 'it'}: withdraw <qid> --reason "settled by the owner's answer to ${q.id}"`);
     }
   }
-  const active = [...ts.values()].filter(countsAsWorker).length;
+  const active = workers.active.length;
   // Goals that need planning with nobody planning them: a fully defined draft goal with no design up
   // for approval, or a ready goal whose current milestone has unplanned preconditions, and no
   // planner in flight for it while planner slots are free.
@@ -22482,7 +22488,7 @@ function collectMetrics(since, reviewsSince = 0) {
     if (idlePlanning && !memFull) add('medium', 'idle-planning', `${waiting.length} goal${waiting.length > 1 ? 's' : ''}`, `${n}${cap == null ? '' : `/${cap}`} planner${n === 1 ? '' : 's'} active; nobody is planning ${waiting.map((g) => `"${g.title}"`).join(', ')}`, `start a planner for each (goals plan in parallel), or record why one waits on another's design (goal set <id> --plan-after <g-id> --reason "…"): ${waiting.slice(0, cap == null ? waiting.length : Math.max(1, cap - n)).map((g) => g.id).join(', ')}`);
   }
   // what idle capacity offers: ready tickets that don't overlap a running one's touches (ready marks those)
-  const activeIds = [...ts.values()].filter(countsAsWorker).map((t) => t.id);
+  const activeIds = workers.active;
   // in ready's order, so the workers it names first are fixes, then what a higher-priority goal waits on
   const prio = effectivePriorities(ts);
   const sevOf = (t) => { const inc = t.kind === 'fix' ? incidentOfTicket(t.id) : null; return inc ? incidentSeverity(inc) : 0; };
@@ -23704,7 +23710,8 @@ function ticketMoves() {
     const openQs = questions().filter((q) => q.status === 'open').sort((a, b) => a.asked_at.localeCompare(b.asked_at));
     const asks = openAsksBy();
     const fleetDrain = draining();
-    const activeIds = [...ts.values()].filter(countsAsWorker).map((t) => t.id);
+    // a worker start in flight counts as running, as ready counts it
+    const { active: activeIds, starting: startingIds } = workersActive(ts);
     let memFull;
     // when a slot last freed: the latest merge of any ticket, or the latest park
     let freed;
@@ -23815,6 +23822,8 @@ function ticketMoves() {
         const hv = goalDrain && !fleetDrain ? holdView(goalDrain) : null;
         return at({ move: 'draining', words: 'Draining: it starts after', holder: hv?.by === 'owner' ? 'owner' : 'supervisor', quiet: 'drain', since: hv?.since ?? fleetDrain?.created_at ?? readySince(t) }); // T11
       }
+      // its worker is setting up (run/starting): running, as ready counts it, never "Start a worker"
+      if (notStarted && startingIds.includes(id)) return at({ move: 'starting', words: `${PHASE_WORDS.starting}: its worker is setting up`, holder: 'worker', since: Math.min(Date.now(), ...startsInFlight().filter((f) => f.id === id).map((f) => f.at)) }); // T12a
       if (notStarted && mode === 'run') {
         const since = readySince(t);
         const overlap = overlapsActive(t, activeIds, ts);
@@ -31281,35 +31290,50 @@ function machineLoad5() {
   const o = os.loadavg()[1];
   return Number.isFinite(o) && os.platform() !== 'win32' ? o : null;
 }
+// A process's start time (/proc/<pid>/stat's starttime, in clock ticks since boot), or null where it
+// can't be read (no /proc): with the pid, it names one process, so a pid reused later is another.
+function pidStartTicks(pid) {
+  const t = readText(`/proc/${pid}/stat`);
+  if (!t) return null;
+  const v = t.slice(t.lastIndexOf(')') + 2).split(' ')[19];
+  return /^\d+$/.test(v ?? '') ? v : null;
+}
+// That process, still alive: its pid, and its start time where both are known.
+const pidLive = (pid, ticks) => { if (!Number.isInteger(pid) || !pidAlive(pid)) return false; if (!ticks) return true; const now = pidStartTicks(pid); return now === null || now === String(ticks); };
 // What autoStartDecide and autoStartRefusal read, from the log, ready, the settings and the machine.
-// Starts in flight: a worker or planner start (makeSession) writes run/starting/<name>.json at its
-// first step, before its own refusals (so a start and a tick at the same moment see each other; a
-// refused one is gone again as it exits), and removes it as its process exits, so the time it spends in git and in
-// worktree_setup, before its phase line and act exist, is seen. Each { name, role, id, by, at, pid },
-// only while its process lives (not this one's own) and for at most a day.
+// Starts in flight: a worker or planner start (makeSession) writes run/starting/<name>.<pid>.json at
+// its first step, before its own refusals (so a start and a tick at the same moment see each other; a
+// refused one is gone again as it exits), and removes it as its process exits, so the time it spends
+// in git and in worktree_setup, before its phase line and act exist, is seen. One file a process: a
+// second start of the same ticket (the supervisor's worker <id> during the kit's) never takes over or
+// removes another's. Each { name, role, id, by, at, pid, start }, only while that process lives (its
+// pid and start time; not this one's own) and for at most a day; a marker whose process is gone (one
+// killed by a signal, which runs no exit handler) is removed as it is read.
 const STARTING_DIR = runPath('starting');
 function startsInFlight() {
   let names = [];
   try { names = fs.readdirSync(STARTING_DIR).filter((n) => n.endsWith('.json')); } catch { return []; }
   const out = [];
   for (const n of names) {
+    const file = path.join(STARTING_DIR, n);
     try {
-      const j = JSON.parse(readText(path.join(STARTING_DIR, n)) ?? 'null');
+      const j = JSON.parse(readText(file) ?? 'null');
       const at = Date.parse(j?.at);
-      if (!j || !Number.isInteger(j.pid) || j.pid === process.pid || !Number.isFinite(at) || Date.now() - at > 86400000 || !pidAlive(j.pid)) continue;
+      if (j && j.pid === process.pid) continue;
+      if (!j || !Number.isInteger(j.pid) || !Number.isFinite(at) || Date.now() - at > 86400000 || !pidLive(j.pid, j.start)) { if (j || Date.now() - (fs.statSync(file).mtimeMs) > 60000) fs.rmSync(file, { force: true }); continue; }
       out.push({ ...j, at });
     } catch {}
   }
   return out;
 }
-// Mark this process's start in flight (removed as it exits, however it exits short of a SIGKILL,
-// which the pid check covers).
+// Mark this process's start in flight, in a file of its own (removed as it exits, however it exits
+// short of a signal; startsInFlight removes one whose process is gone).
 function markStartInFlight(role, id, name, by) {
   try {
     fs.mkdirSync(STARTING_DIR, { recursive: true });
-    const file = path.join(STARTING_DIR, `${name}.json`);
-    fs.writeFileSync(file, `${JSON.stringify({ name, role, id, by, at: nowIso(), pid: process.pid })}\n`);
-    process.on('exit', () => { try { if (JSON.parse(fs.readFileSync(file, 'utf8')).pid === process.pid) fs.rmSync(file, { force: true }); } catch {} });
+    const file = path.join(STARTING_DIR, `${name}.${process.pid}.json`);
+    fs.writeFileSync(file, `${JSON.stringify({ name, role, id, by, at: nowIso(), pid: process.pid, start: pidStartTicks(process.pid) })}\n`);
+    process.on('exit', () => { try { fs.rmSync(file, { force: true }); } catch {} });
   } catch {}
 }
 // deadline: ms past which the read stops (a tick's, so a slow repo never holds accounts-tick past the
@@ -31418,8 +31442,11 @@ function autoStartTickHeld(until, say) {
   if (pending) {
     const since = Date.parse(pending.at);
     const act = logObjects('act').find((a) => a.class === 'worker-slots' && a.for === AUTO_START_FOR && (a.refs ?? []).includes(pending.id) && Date.parse(a.created_at) >= since - 1000);
-    const flying = startsInFlight().some((f) => f.name === pending.id);
+    // its own process (the pid the tick spawned, by its start time), or a marker of the kit's for it
+    const flying = Number.isInteger(pending.pid) ? pidLive(pending.pid, pending.pid_start) : startsInFlight().some((f) => f.name === pending.id && f.by === AUTO_START_FOR);
     if (act) { started.push({ id: pending.id, why: pending.why }); say(`started ${pending.id}: ${pending.why}`); pending = null; }
+    // the supervisor started it meanwhile (its own made-worker act): not the kit's failure, nothing to report
+    else if (!flying && logObjects('act').some((a) => a.class === 'worker-slots' && a.for !== AUTO_START_FOR && (a.refs ?? []).includes(pending.id) && /^made worker /.test(String(a.what ?? '')) && Date.parse(a.created_at) >= since - 1000)) { say(`${pending.id} was started by the supervisor meanwhile, not by auto-start`); pending = null; }
     else if (!flying && now - since > 45000) {
       const tail = (readText(path.join(AUTO_START_LOGS, `${pending.id}.log`)) ?? '').trim().split('\n').pop() ?? '';
       const err = (tail.startsWith(AUTO_START_LOG_HEAD) ? '' : tail.replace(/^devteam: /, '').slice(0, 200)) || `its start stopped without a word (run/auto-start/${pending.id}.log)`;
@@ -31443,6 +31470,7 @@ function autoStartTickHeld(until, say) {
     const env = { ...process.env, DEVTEAM_ROLE: 'supervisor', DEVTEAM_SETUP_DEADLINE: String(now + AUTO_START_SETUP_MS) };
     for (const k of ['TMUX_PANE', 'DEVTEAM_TICKET', 'DEVTEAM_FEATURE']) delete env[k];
     let ok = false;
+    let pid = null;
     try {
       fs.mkdirSync(AUTO_START_LOGS, { recursive: true });
       // appended, each attempt under its own heading: an earlier attempt's words are kept
@@ -31453,16 +31481,21 @@ function autoStartTickHeld(until, say) {
         child.on('error', () => {});
         child.unref();
         ok = Number.isInteger(child.pid);
+        pid = child.pid;
       } finally { fs.closeSync(fd); }
     } catch {}
-    if (ok) { pending = { id, why, at: new Date(now).toISOString() }; launched = { id, why }; say(`starting ${id}: ${why}`); }
+    if (ok) { pending = { id, why, at: new Date(now).toISOString(), pid, pid_start: pidStartTicks(pid) }; launched = { id, why }; say(`starting ${id}: ${why}`); }
     else { failed.push({ id, why: 'its start could not be launched' }); if (d.state.tickets[id]) d.state.tickets[id].failed_at = now; say(`could not launch the start of ${id}`); }
   }
   // a wake for room freed (naming a start this tick launched, which it leaves out of the ready count:
   // it counts as running), and for a start that started or failed; never for a bare launch
-  if (d.wake?.freed || started.length || failed.length) {
-    const ready = Math.max(0, (d.wake?.ready ?? 0) - (launched ? 1 : 0));
-    const w = { seq: ++seq, at: new Date(now).toISOString(), ready, freed: !!d.wake?.freed, why: d.wake?.why ?? 'auto-start', starting: d.wake?.freed && launched ? [launched] : [], started, failed };
+  // (room freed with nothing ready besides that start is no wake: its started or failed wake follows)
+  const readyLeft = Math.max(0, (d.wake?.ready ?? 0) - (launched ? 1 : 0));
+  const freedWake = !!d.wake?.freed && !(launched && readyLeft === 0);
+  if (d.wake?.freed && !freedWake) say(`room freed; starting ${launched.id}, the one ready ticket`);
+  if (freedWake || started.length || failed.length) {
+    const ready = readyLeft;
+    const w = { seq: ++seq, at: new Date(now).toISOString(), ready, freed: freedWake, why: d.wake?.why ?? 'auto-start', starting: freedWake && launched ? [launched] : [], started, failed };
     wakes.push(w);
     if (w.freed) say(`room freed: ${w.ready} ready${launched ? ` besides ${launched.id}, starting` : ''}`);
   }
