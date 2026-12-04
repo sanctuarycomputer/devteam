@@ -3193,11 +3193,15 @@ function foldLog(skip = null) {
   const lines = [];
   const errors = [];
   const unknown = [];
+  // each file's first and last line's at: a writer appends in time order, so when it began and last
+  // moved (log-unsynced reads these, not every line)
+  const tails = new Map();
   const kept = skip ? threadParsed(names, skip) : null;
   // main's copy of every file in one git call, not one each
   if (!kept && projectInRepo && mainRef()) prefetchAt(mainSha(), [...names].map((f) => `${projectRel}/log/${f}`));
   for (const f of [...names].sort()) {
     const r = kept ? kept[f] : parseLines(logFileText(f), f, { validate: false, skip });
+    if (r.lines.length) tails.set(f, { first: r.lines[0].at, last: r.lines.at(-1).at });
     lines.push(...r.lines);
     errors.push(...r.errors);
     unknown.push(...r.unknown);
@@ -3206,7 +3210,7 @@ function foldLog(skip = null) {
   // each type's objects in the fold's order, so a lookup by type doesn't scan every object
   const byType = new Map();
   for (const o of objects.values()) { if (!byType.has(o.type)) byType.set(o.type, []); byType.get(o.type).push(o); }
-  return { lines, objects, errors, ignored, unknown, byType, span };
+  return { lines, objects, errors, ignored, unknown, byType, tails, span };
 }
 // What readLog folds, as one string: main's sha (the durable log is read at it, so a merge or a fetch
 // that moves main changes it with no file in the checkout changed) and each log file's name, size and
@@ -21969,6 +21973,44 @@ function replyLatency(objects, lines, now, { budgetS, working = {} }) {
     handoffs_open: hand50.filter((x) => x.open).length,
   };
 }
+// log-unsynced (supervisor.md §3 step 12): run/log is gitignored, and log-sync is all that carries
+// it to origin (the chore-log branch, then main), so a supervisor whose ticks stop running it leaves
+// the log on one machine's disk with nothing said (seen for 7 and 9 days on one box). What origin
+// holds runs through the stamp of origin/chore-log's tip ("chore-log: log through <at>", else its
+// commit time), as the tick's fetch or log-sync's own push left that ref (no network here); with no
+// such ref (never synced, or pruned after a merge), the newest "merged chore-log" act; with neither,
+// the log's first line, so a repo that never synced gets LOG_UNSYNCED_HOURS of logging first. What
+// log-sync would carry is run/log's newest line: each live file's last line, from the fold's tails,
+// not a pass over the lines. Raised when that line is over LOG_UNSYNCED_HOURS newer; null otherwise.
+const LOG_UNSYNCED_HOURS = 24;
+function logUnsynced() {
+  if (!commonDir || !projectInRepo) return null;
+  const { tails, byType } = readLog();
+  if (!tails) return null;
+  let live = [];
+  try { live = fs.readdirSync(liveLogDir()).filter((f) => f.endsWith('.jsonl') && !isPlanFile(f)); } catch { return null; }
+  const newest = Math.max(0, ...live.map((f) => Date.parse(tails.get(f)?.last) || 0));
+  if (!newest) return null;
+  let held = null;
+  let from = null;
+  const tip = git(['log', '-1', '--format=%ct%x00%s', `refs/remotes/origin/${LOG_BRANCH}`]);
+  if (tip) {
+    const [ct, subject] = tip.split('\0');
+    held = Date.parse(/^chore-log: log through (\S+)$/.exec(subject ?? '')?.[1] ?? '') || Number(ct) * 1000 || null;
+    if (held) from = `origin's ${LOG_BRANCH} (log through ${new Date(held).toISOString()})`;
+  }
+  if (!held) {
+    const acts = byType.get('act') ?? [];
+    for (let i = acts.length - 1; i >= 0 && !held; i--) if (acts[i].class === 'merge-chore' && String(acts[i].what ?? '').startsWith(`merged ${LOG_BRANCH} at `)) held = Date.parse(acts[i].created_at) || null;
+    if (held) from = `the last merged ${LOG_BRANCH} (merged ${new Date(held).toISOString()})`;
+  }
+  if (!held) {
+    held = Math.min(...[...tails.values()].map((t) => Date.parse(t.first) || Infinity));
+    if (!Number.isFinite(held)) return null;
+  }
+  if (!(newest - held > LOG_UNSYNCED_HOURS * 3600000)) return null;
+  return { from, held: new Date(held).toISOString(), hours: Math.floor((newest - held) / 3600000) };
+}
 // When the supervisor last ran observe-metrics, as the log shows it: its newest spend line or
 // metrics observation (findings, learning records); none ever, the log's first line. Overdue past
 // OBSERVE_METRICS_DUE_HOURS while the log has a line in the last OBSERVE_METRICS_BUSY_HOURS (the
@@ -22372,6 +22414,9 @@ function collectMetrics(since, reviewsSince = 0) {
       add('low', 'worktree-orphaned', name, `.worktrees/${name}: its ticket is ${isActive(t) ? 'merged' : `superseded by ${t.superseded_by}`}, no window, untouched for ${hours(now - touched)}h`, `look in it (git status, git log @{u}..), then worker ${id} --remove${mergeShaFor(id) && lastPhaseOf(id)?.to === 'done' ? '' : ' --force (it is not merged, or its worker never logged done; --force loses what is uncommitted)'}`);
     }
   }
+  // log-unsynced: run/log's lines past what origin holds by over a day, kept on this disk alone
+  const lu = logUnsynced();
+  if (lu) add('medium', 'log-unsynced', 'log-sync', `run/log's newest line is ${lu.hours} h past ${lu.from ? lu.from : `the log's first line (${lu.held}), and it has never been synced`}: those lines are on this machine's disk alone`, `run devteam.mjs log-sync now, and in every tick after (supervisor.md §3 step 12); it clears once the push lands`);
   // observe-metrics-overdue: only observe-metrics writes spend lines and metrics observations
   // (findings, weekly learning records), so a supervisor whose ticks stopped running it leaves spend
   // trends and the Loop stale while the fleet logs on (seen for days on three fleets). Said by wait
@@ -42841,6 +42886,9 @@ const WAIT_CHILD_TIMEOUT_MS = 10 * 60000;
 // 20 s and up on a long log, and a cycle sleeps up to 45 s): a turn no pane took reaches the
 // supervisor within about a second of being written, not a cycle and a metrics run later.
 const WAIT_PEEK_MS = 1000;
+// Findings wait says on every report while open and not acked: each names a tick step that, skipped,
+// leaves nothing else to say so (one the report already names, as high past its ack budget, is said once).
+const EVERY_REPORT_FINDINGS = ['log-unsynced', 'observe-metrics-overdue'];
 function cmdWait() {
   supervisorOnly('wait');
   const minutes = Number(flagStr('minutes') ?? loadSettings().tick_minutes ?? 15);
@@ -42937,7 +42985,7 @@ function cmdWait() {
   // A messages child that failed is not kept: the next cycle runs it again. Findings come from
   // panes, time, accounts and git too, so metrics runs every cycle.
   let last = null;
-  let overdueLine = null; // the last metrics run's observe-metrics-overdue, said on every report
+  let everyReport = []; // the last metrics run's findings said on every report (EVERY_REPORT_FINDINGS), each with its key
   let lastObjects = null; // the last fold's objects, for the threads peek() reads turns of
   let cycle = 0;
   let reads = 0; // the trace's folds since its last line; cycle 0's from just before its snapshot
@@ -42987,9 +43035,9 @@ function cmdWait() {
     now.high = hs.map((f) => `${f.kind} ${f.subject}: ${f.detail}`);
     // each line's key in run/wait-high: its kind and whole subject (a subject may hold ": ")
     now.highKey = new Map(hs.map((f) => [`${f.kind} ${f.subject}: ${f.detail}`, `${f.kind} ${f.subject}`]));
-    // observe-metrics-overdue rides on every report, whatever woke this wait: it is medium, so it wakes
-    // nothing, and a tick that skips observe-metrics never reads it in metrics (a failed run keeps the last)
-    if (m) { const o = m.findings?.find((f) => f.kind === 'observe-metrics-overdue'); overdueLine = o ? `finding ${o.kind} ${o.subject}: ${o.detail}; ${o.suggestion}` : null; }
+    // a finding a tick that skips its step never reads in metrics rides on every report, whatever
+    // woke this wait; medium, it wakes nothing by itself (a failed run keeps the last)
+    if (m) everyReport = (m.findings ?? []).filter((f) => EVERY_REPORT_FINDINGS.includes(f.kind)).map((f) => ({ key: `${f.kind} ${f.subject}: `, line: `finding ${f.kind} ${f.subject}: ${f.detail}; ${f.suggestion}` }));
     // the open messages whose unanswered-message finding is set aside (ack): not owed while the ack holds
     now.setAside = new Set((m?.acknowledged ?? []).filter((f) => f.kind === 'unanswered-message').map((f) => f.subject));
     if (trace) {
@@ -43123,8 +43171,8 @@ function cmdWait() {
     fs.writeFileSync(sinceFile, `${sinceAt}\n`);
     try { if (ids.length) fs.writeFileSync(saidFile, `${JSON.stringify({ since: sinceAt, ids })}\n`); else fs.rmSync(saidFile, { force: true }); } catch {}
     out(why);
-    // a report that already names it (past its ack budget it is high, said in the high lines' form) says it once
-    for (const l of [...lines, ...(overdueLine && !lines.some((x) => x.includes('observe-metrics-overdue observe-metrics: ')) ? [overdueLine] : [])]) out(`  ${l}`);
+    // a report that already names one (past its ack budget it is high, said in the high lines' form) says it once
+    for (const l of [...lines, ...everyReport.filter((e) => !lines.some((x) => x.includes(e.key))).map((e) => e.line)]) out(`  ${l}`);
     out('then: the tick (supervisor.md §3), and wait again');
   };
   // a new kind of failure, or one not reported this tick, is reported with what else the snapshot has
@@ -48633,7 +48681,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
 const HELP_OBSERVE = `Observe and orient
   observe --subject s --kind k --detail d [--source owner-chat|owner-answer|owner-thread|retro|…] [--severity 0-4] [--valence -2..2] [--key k] [--refs ids] [--fix f] [--value n --unit u]
   observe-link --url u | --path p --title t [--for scope…] [--notes n] [--owner]   a resource the work uses; orient proposes it for the registry
-  wait [--minutes n]   supervisor, between ticks: blocks until a new message to you, a new owner line, a new high finding, or the tick is due (tick_minutes, default 15); an open high finding returns at once until acted on or acked; every report ends with observe-metrics-overdue while it is open and not acked
+  wait [--minutes n]   supervisor, between ticks: blocks until a new message to you, a new owner line, a new high finding, or the tick is due (tick_minutes, default 15); an open high finding returns at once until acted on or acked; every report ends with log-unsynced and observe-metrics-overdue while open and not acked
   observe-metrics | observe-spend | orient [--json] | metrics [--since date] [--json]   (observe-metrics records spend lines too, and each ended week's learning record)
   ack <finding-kind> <subject> --reason r [--owner]   set a finding aside for finding_ack_hours (a merge commit: for good)
   ask --acks "<finding-kind> <subject>" [--for-days 1-90] --question q --recommendation Yes|No   ask the owner to set a live finding aside: the kit writes Yes and No; only the owner's own Yes (their pick, or their own terminal; never chat or a thread) sets it aside, for those days (default 30), ending early if its severity rises, its detail changes beyond its clock, or it is asked about again
