@@ -34,6 +34,7 @@ const stubDir = path.join(base, 'bin');
 const stubLog = path.join(base, 'opened.jsonl');
 const stubAfter = path.join(base, 'after.txt');
 const stubWide = path.join(base, 'wide.json');
+const stubJunk = path.join(base, 'junk.txt');
 fs.mkdirSync(stubDir);
 const STUB = `#!${process.execPath}
 const fs = require('fs');
@@ -56,6 +57,19 @@ fs.appendFileSync(process.env.LOGIN_STUB_LOG, JSON.stringify(process.argv.slice(
   }
   const r = await fetch(process.argv[process.argv.length - 1], { redirect: 'manual' });
   const to = new URL(r.headers.get('location'));
+  if (process.env.LOGIN_STUB_JUNK) {
+    // a request-target no URL parser takes, sent raw; the first line of the answer is kept
+    const net = require('net');
+    const line = await new Promise((done) => {
+      let got = '';
+      const c = net.connect(Number(to.port), '127.0.0.1', () => c.write('GET http://[x/callback HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\n\\r\\n'));
+      c.setTimeout(3000, () => { c.destroy(); done(got.split('\\r\\n')[0] || 'timeout'); });
+      c.on('data', (d) => { got += d; });
+      c.on('close', () => done(got.split('\\r\\n')[0] || 'closed'));
+      c.on('error', () => done('error'));
+    });
+    fs.writeFileSync(process.env.LOGIN_STUB_JUNK, line);
+  }
   await fetch(to.origin + '/favicon.ico').catch(() => {});
   if (mode === 'state') to.searchParams.set('state', 'not-this-one');
   if (mode === 'iss') to.searchParams.set('iss', 'http://127.0.0.1:1');
@@ -140,14 +154,15 @@ function run(args, { extra = {}, cwd = root, onOut } = {}) {
     c.on('close', (status) => { running = false; clearTimeout(timer); outputs.push(stdout, stderr); resolve({ status, stdout, stderr }); });
   });
 }
-const reset = () => { frontMode = { ...front0 }; for (const f of [stubLog, stubAfter, stubWide]) fs.rmSync(f, { force: true }); fs.rmSync(path.dirname(hubFile), { recursive: true, force: true }); };
+const reset = () => { frontMode = { ...front0 }; for (const f of [stubLog, stubAfter, stubWide, stubJunk]) fs.rmSync(f, { force: true }); fs.rmSync(path.dirname(hubFile), { recursive: true, force: true }); };
 // a file the detached browser stub writes, waited for (5 s at most)
 const waitFile = async (f, ms = 5000) => { const end = Date.now() + ms; while (!fs.existsSync(f) && Date.now() < end) await new Promise((r) => setTimeout(r, 50)); return fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '(the stub wrote nothing)'; };
 const portFree = (port) => new Promise((resolve) => { const s = net.connect(port, '127.0.0.1'); s.on('connect', () => { s.destroy(); resolve(false); }); s.on('error', () => resolve(true)); });
 
 test('L1: login opens the authorize link with PKCE S256, state, both resources, the scopes and the label, listens once on loopback, and keeps the sign-in at mode 600 in a folder of mode 700', async () => {
   reset();
-  const r = await run(['login', HOST]);
+  // the browser stub first sends the callback port a request whose target can't be parsed
+  const r = await run(['login', HOST], { extra: { LOGIN_STUB_JUNK: stubJunk } });
   // the link first: a link the fake refuses still shows here what was wrong with it
   const links = opened();
   assert.equal(links.length, 1, 'the browser was opened once');
@@ -182,6 +197,7 @@ test('L1: login opens the authorize link with PKCE S256, state, both resources, 
   assert.ok(fake.markFor(s.tokens['/mcp'].access_token), "the MCP server's token is live at the fake");
   assert.equal(fake.grants().at(-1).refresh_hash, hash(s.refresh_token), 'the stored refresh token is the grant\'s current one');
   assert.match(r.stdout, /Signed in to box\.example\.dev as Owner/);
+  assert.match(await waitFile(stubJunk), /^HTTP\/1\.1 404 /, 'a request that is not the callback, even one that cannot be parsed, is 404');
 });
 
 test('L2: --label sets the label; --bridge and --owner-act add those scopes and no other flag changes them', async () => {
@@ -409,6 +425,20 @@ test('L11: renewals take turns under the lock: two at once rotate once per audie
   assert.match(w.stdout, /another devteam is using the sign-in to box\.example\.dev/);
   assert.equal(JSON.parse(fs.readFileSync(path.join(lock, 'owner'), 'utf8')).token, 'live', "the waiter left the owner's lock alone");
   fs.rmSync(lock, { recursive: true, force: true });
+  // a dead owner's lock that another breaker is breaking (a fresh <lock>.break): waited on to the
+  // deadline like a live one, with the sleep between looks, not spun on until the breaker goes stale
+  fs.mkdirSync(lock);
+  fs.writeFileSync(path.join(lock, 'owner'), JSON.stringify({ pid: gone, host: os.hostname(), token: 'old', at: Date.now() }));
+  fs.mkdirSync(`${lock}.break`);
+  expireAll();
+  const t0 = Date.now();
+  const k = await run(['whoami', '--hub'], { extra: { DEVTEAM_TEST_HUB_LOCK_WAIT_MS: '1500' } });
+  const took = Date.now() - t0;
+  fs.rmSync(`${lock}.break`, { recursive: true, force: true });
+  fs.rmSync(lock, { recursive: true, force: true });
+  assert.equal(k.status, 1, `a lock being broken by another is waited on: ${k.stdout}${k.stderr}`);
+  assert.match(k.stdout, /another devteam is using the sign-in to box\.example\.dev/);
+  assert.ok(took < 6000, `the waiter gave up at its deadline (${took} ms), not when the breaker went stale`);
 });
 
 test('L12: words from the hub that quote a token are scrubbed before they are shown', async () => {
@@ -495,6 +525,15 @@ test('L16: a second login replaces the first and ends it at the hub; a file this
   assert.match(b.stderr, /didn't finish the sign-in .*the sign-in it made was ended at the hub\. Nothing was saved/);
   assert.equal(fake.grants().at(-1).ended?.reason, 'revoked', 'the grant the refused answer made is ended');
   assert.equal(fs.existsSync(hubFile), false);
+  // the file can't be saved (its name is a folder): the grant made is ended at the hub, with words
+  reset();
+  fs.mkdirSync(hubFile, { recursive: true });
+  fs.chmodSync(path.dirname(hubFile), 0o700);
+  const c = await run(['login', HOST]);
+  fs.rmSync(hubFile, { recursive: true, force: true });
+  assert.equal(c.status, 1, c.stdout + c.stderr);
+  assert.match(c.stderr, /couldn't save .*the sign-in it made was ended at the hub/);
+  assert.equal(fake.grants().at(-1).ended?.reason, 'revoked', 'the grant it couldn\'t save is ended');
 });
 
 const wideAddr = Object.values(os.networkInterfaces()).flat().some((a) => a && (a.family === 'IPv4' || a.family === 4) && !a.internal);

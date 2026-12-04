@@ -42009,15 +42009,20 @@ function hubLockStale(lock) {
   if (o.host === os.hostname()) return Number.isInteger(o.pid) && o.pid > 0 && hubPidGone(o.pid) ? String(o.token) : null;
   return Math.abs(Date.now() - Number(o.at)) > 10 * 60000 ? String(o.token) : null;
 }
+// true only when it removed the lock (another breaker at work, or the lock no longer the one judged, is false)
 function hubBreak(lock, judged) {
   const brk = `${lock}.break`;
   try { fs.mkdirSync(brk); } catch (e) {
     if (e.code !== 'EEXIST') throw e;
     // a breaker that stopped inside these few lines
     if (Date.now() - (fs.statSync(brk, { throwIfNoEntry: false })?.mtimeMs ?? Date.now()) > 10000) fs.rmSync(brk, { recursive: true, force: true });
-    return;
+    return false;
   }
-  try { if (hubLockStale(lock) === judged) fs.rmSync(lock, { recursive: true, force: true }); } finally { fs.rmSync(brk, { recursive: true, force: true }); }
+  try {
+    if (hubLockStale(lock) !== judged) return false;
+    fs.rmSync(lock, { recursive: true, force: true });
+    return true;
+  } finally { fs.rmSync(brk, { recursive: true, force: true }); }
 }
 async function hubLock(host, fn) {
   hubEnsureDir();
@@ -42032,7 +42037,7 @@ async function hubLock(host, fn) {
     } catch (e) {
       if (e.code !== 'EEXIST') throw e;
       const stale = hubLockStale(lock);
-      if (stale !== null) { hubBreak(lock, stale); continue; }
+      if (stale !== null && hubBreak(lock, stale)) continue;
       if (Date.now() - start > hubLockWait()) throw new Error(`another devteam is using the sign-in to ${host} (${lock}); try again in a minute, or remove that folder if no devteam is running`);
       await new Promise((r) => setTimeout(r, 50));
     }
@@ -42092,9 +42097,11 @@ const hubCallback = (server, ms) => new Promise((resolve, reject) => {
   const timer = setTimeout(() => { server.close(); reject(new Error(`no answer came back from the browser in ${ms / 60000} minutes, so nothing was saved: run it again, or with --paste`)); }, ms);
   let answered = false;
   server.on('request', (req, res) => {
-    const u = new URL(req.url, 'http://127.0.0.1');
+    // a request-target no URL parser takes is one more request that isn't the callback
+    let u = null;
+    try { u = new URL(req.url, 'http://127.0.0.1'); } catch {}
     // once: after the answer nothing more is taken, even over a connection still open
-    if (answered || req.method !== 'GET' || u.pathname !== '/callback') { res.writeHead(404, { 'content-type': 'text/plain', connection: 'close' }); res.end('not found'); return; }
+    if (answered || req.method !== 'GET' || u?.pathname !== '/callback') { res.writeHead(404, { 'content-type': 'text/plain', connection: 'close' }); res.end('not found'); return; }
     answered = true;
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', connection: 'close' });
     res.end('<!doctype html><meta charset="utf-8"><title>devteam</title><p>devteam has your hub\'s answer. Close this tab and go back to your terminal.</p>');
@@ -42205,12 +42212,18 @@ async function cmdLogin() {
   const s = { v: 1, host, client_id: 'devteam', label, person: { id: second.person.id, name: second.person.name }, scopes: hubUnion([first.scope, second.scope]), refresh_token: second.refresh_token, tokens: { '/': hubToken(first, at), '/mcp': hubToken(second, Date.now()) }, created_at: new Date(at).toISOString() };
   // a sign-in this computer had before is ended at the hub once the new one is kept
   let unread = false;
-  const old = await hubLock(host, async () => {
-    let was = null;
-    try { was = hubRead(host); } catch { unread = true; }
-    hubWrite(host, s);
-    return was;
-  });
+  let old;
+  try {
+    old = await hubLock(host, async () => {
+      let was = null;
+      try { was = hubRead(host); } catch { unread = true; }
+      hubWrite(host, s);
+      return was;
+    });
+  } catch (e) {
+    // a grant made but not saved is ended like one not kept
+    await endMade(`couldn't save ${hubFile(host)}: ${hubScrub(e.message, secrets)}`, s.tokens['/'].access_token);
+  }
   const oldLeft = old && !(await hubRevoke(origin, old.refresh_token));
   const left = scopes.filter((x) => !s.scopes.includes(x));
   out(`Signed in to ${host} as ${hubShow(s.person.name)}, labelled "${label}". This computer can ${hubCan(s.scopes)}.${left.length ? `\nNot included (not yours to allow): ${left.join(', ')}.` : ''}\nKept in ${hubFile(host)} (mode 600); devteam logout ${host} ends it.${oldLeft ? `\nThis computer's earlier sign-in, labelled "${hubShow(old.label)}", wasn't confirmed ended at the hub: revoke it on your People page.` : ''}${unread ? `\nThe file this replaced was one this devteam couldn't read (another version's, or damaged): the sign-in it named may still be live, so revoke it on your People page.` : ''}`);
