@@ -10,7 +10,7 @@ process.env.DEVTEAM_LAUNCH_ORIGIN_MS ??= '120000';
 
 // The start must never fail open. tmux prints a tab as "_" under a C locale (LANG unset is one), and a
 // reader that split its lines on tabs then saw no operator and started another on every press.
-test('start-once holds under a C locale, with the window renamed, and when tmux gives no answer', { skip: !hasTmux }, async () => {
+test('start-once holds under a C locale, with the window renamed, and when tmux gives no answer (part 1 of 2: under a C locale)', { skip: !hasTmux }, async () => {
   const C = { LANG: 'C', LC_ALL: 'C' };
   const calls = (M) => (fs.existsSync(path.join(M.dir, '.claude-calls')) ? fs.readFileSync(path.join(M.dir, '.claude-calls'), 'utf8').trim().split('\n').filter(Boolean) : []);
   const windows = (M) => (tmuxSh(['list-windows', '-t', `=${M.session}`, '-F', '#W']).stdout ?? '').split('\n').filter(Boolean);
@@ -33,6 +33,13 @@ test('start-once holds under a C locale, with the window renamed, and when tmux 
     assert.deepEqual([windows(M), panes(M).length], [['operator'], 1], 'in one window, one pane');
   } finally { tmuxSh(['kill-session', '-t', `=${M.session}`]); }
 
+});
+
+test('start-once holds under a C locale, with the window renamed, and when tmux gives no answer (part 2 of 2: the window renamed, the noted pane moved, and when tmux gives no answer)', { skip: !hasTmux }, async () => {
+  const C = { LANG: 'C', LC_ALL: 'C' };
+  const calls = (M) => (fs.existsSync(path.join(M.dir, '.claude-calls')) ? fs.readFileSync(path.join(M.dir, '.claude-calls'), 'utf8').trim().split('\n').filter(Boolean) : []);
+  const windows = (M) => (tmuxSh(['list-windows', '-t', `=${M.session}`, '-F', '#W']).stdout ?? '').split('\n').filter(Boolean);
+  const panes = (M) => (tmuxSh(['list-panes', '-s', '-t', `=${M.session}`, '-F', '#{pane_id}']).stdout ?? '').split('\n').filter(Boolean);
   // the window renamed: the session is the operator's, whatever its window is called
   const R = machine();
   try {

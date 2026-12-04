@@ -22,7 +22,7 @@ async function post(X, name, body) {
 }
 const GAP = 2700; // the spec's 3000 less room for one child's spawn to lag another's
 
-test('presence A13: one build, shared, young and fresh', { timeout: 300000 }, async () => {
+test('presence A13: one build, shared, young and fresh (part 1 of 2: ten GETs at once, young and fresh, and appends during and after a build)', { timeout: 300000 }, async () => {
   const S = await dash('s');
   setSleep(S, 0);
   // the dashboard's own build as it starts listening (kit-595's warm start), ended and no longer young
@@ -81,10 +81,21 @@ test('presence A13: one build, shared, young and fresh', { timeout: 300000 }, as
   assert.ok(B3.start - B2.start >= GAP, `at least 3 s after the last start (${B3.start - B2.start} ms)`);
   assert.ok(r3.at >= B3.end, 'answered by it');
 
+});
+
+test('presence A13: one build, shared, young and fresh (part 2 of 2: POSTs during and after a build)', { timeout: 300000 }, async () => {
+  const S = await dash('s');
+  setSleep(S, 0);
+  // the dashboard's own build as it starts listening (kit-595's warm start), ended and no longer young
+  await started(S, 0);
+  await aged(S);
+  const w = builds(S).length;
+  // the dashboard is part 1's when both run: the builds it made before are not this part's (kit-1205)
+
   // (e) a POST action (the ACTIONS table) during a build: the next GET waits for a new build
   await aged(S);
   setSleep(S, 6000);
-  n = builds(S).length;
+  let n = builds(S).length;
   const g4 = data(S);
   const C = await started(S, n);
   setSleep(S, 1000);
