@@ -627,8 +627,9 @@ const EXPECT = {
       "  const g = G.createGateway({ publicUrl, dir, ttydPort: await freePort(), ttydPage, uploadsDir, hubApp: HUB_APP, log: (m) => logs.push(m), ...opts });"],
   },
   'org-access.view.test.mjs': {
-    // kit-1007's A14 lines on top of kit-1021's (rulings m-20261130-125309552 (1) and m-20261130-140514323), so its ledger entry is that ticket's
-    ticket: 'kit-1007-dashboard-e2e',
+    // kit-1007's A14 lines on top of kit-1021's (rulings m-20261130-125309552 (1) and m-20261130-140514323), and
+    // kit-1075's move of css-view-only to views/shell/view-only.css on top of those, so its ledger entry is kit-1075's
+    ticket: 'kit-1075-apps-css-layers',
     minus: ["const HUB_PAGE = path.join(repo, 'docs', 'devteam', 'dashboard', 'hub.html');",
       "  const g = G.createGateway({ publicUrl, dir, ttydPort: await freePort(), ttydPage, uploadsDir, hubPage: HUB_PAGE, log: (m) => logs.push(m), methodTypes: { stub }, ...opts });",
       "  const src = cliRead(fs.readFileSync, fs, fileURLToPath(new URL('../docs/devteam/dashboard/index.html', import.meta.url)), 'utf8');",
@@ -636,10 +637,10 @@ const EXPECT = {
       "  const css = /^  body\\.view-only :is\\(([^\\n]*)\\) \\{ opacity: \\.45; cursor: not-allowed; \\}$/m.exec(src);"],
     plus: ["const HUB_APP = path.join(repo, 'docs', 'devteam', 'apps', 'hub');",
       "  const g = G.createGateway({ publicUrl, dir, ttydPort: await freePort(), ttydPage, uploadsDir, hubApp: HUB_APP, log: (m) => logs.push(m), methodTypes: { stub }, ...opts });",
-      "  // in the tree the two lists are the app's sources: VIEW_WRITES in lib/shell-view-only.ts, the CSS in views/shell/shell.css (kit-1007-dashboard-e2e, D)",
+      "  // in the tree the two lists are the app's sources: VIEW_WRITES in lib/shell-view-only.ts, the CSS in views/shell/view-only.css (kit-1007-dashboard-e2e, D; kit-1075 moved css-view-only there)",
       "  const app = (f) => cliRead(fs.readFileSync, fs, fileURLToPath(new URL(`../apps/dashboard/src/${f}`, import.meta.url)), 'utf8');",
       "  const js = /^export const VIEW_WRITES = (\"[^\\n]*\");$/m.exec(app('lib/shell-view-only.ts'));",
-      "  const css = /^  body\\.view-only :is\\(([^\\n]*)\\) \\{ opacity: \\.45; cursor: not-allowed; \\}$/m.exec(app('views/shell/shell.css'));"],
+      "  const css = /^  body\\.view-only :is\\(([^\\n]*)\\) \\{ opacity: \\.45; cursor: not-allowed; \\}$/m.exec(app('views/shell/view-only.css'));"],
   },
   'hub-tab-bar.test.mjs': {
     minus: ["const hubHtml = () => cliRead(fs.readFileSync, fs, path.join(kit, 'dashboard', 'hub.html'), 'utf8');"],
