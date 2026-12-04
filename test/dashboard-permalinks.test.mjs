@@ -106,7 +106,9 @@ const linkOn = async (p, page, href) => {
 const closePeek = (p) => p.ev("document.getElementById('drawer-close').click()");
 // The open peek has its record and nothing left in flight that draws its body again: its record's fetch, a lineage
 // diagram, the schema's notes. Before then PEEK can hold over the placeholder a fetch is drawing, and the
-// fetch's answer replaces #drawer-body whole, so a link put there can be gone under the press (kit-1242)
+// fetch's answer replaces #drawer-body whole, so a link put there can be gone under the press (kit-1242). It holds
+// because the dashboard clears each flight set in the same synchronous step that redraws; a dashboard that defers
+// that redraw reopens this race
 const SETTLED = '(PEEKS.has(peekKey(DRAWER.kind, DRAWER.id, DRAWER.q || {})) && PEEK_FLIGHT.size === 0 && LINEAGE_FLIGHT.size === 0 && SCHEMA_DOCS !== null)';
 // a link inside the open peek, as its feature row is one, pressed once the peek has settled; the click (its press and
 // its release both on one element) must land on it
