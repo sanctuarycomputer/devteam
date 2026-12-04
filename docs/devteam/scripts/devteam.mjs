@@ -16682,21 +16682,27 @@ async function cmdCanvas(ask = null) {
   // the page by a new file renamed over it: the folder's entry is replaced, never an inode another
   // link shares (final-4b F2)
   const pageTmp = path.join(dir, `.index.html.${process.pid}.tmp`);
+  let pageMade = false;
   try {
     fs.writeFileSync(pageTmp, p.html, { flag: 'wx' });
+    pageMade = true;
     fs.renameSync(pageTmp, path.join(dir, 'index.html'));
   } catch (e) {
-    die(`canvas land: couldn't write ${ARTIFACTS_REL}/${s}/index.html (${e.code ?? e.message}); nothing landed`);
+    if (pageMade) fs.rmSync(pageTmp, { force: true });
+    die(`canvas land: couldn't write ${ARTIFACTS_REL}/${s}/index.html (${e.code ?? e.message}${pageMade ? '' : `; is ${path.basename(pageTmp)} there?`}); nothing landed`);
   }
   const a = artifactProblems(s, diskEntries(dir));
   if (a.errors.length) die(`canvas land: ${a.errors.join('; ')}; nothing landed`);
   const head = rd(['rev-parse', '--verify', 'HEAD^{commit}'], 'rev-parse HEAD');
-  // every path outside the folder is refused, uncommitted (each side of a rename) or committed since
-  // the branch left main (final-1b F1, final-3b F2); the commit built below can't carry one anyway
+  // every path outside the folder is refused, uncommitted (each side of a rename), committed since
+  // the branch left main (final-1b F1, final-3b F2), or touched by any commit since main, even one
+  // taken out again, as the pushed history carries each (task-8 F1); the tree built below can't
+  // carry one anyway
   const fork = rd(['merge-base', mainTip, head], 'merge-base');
   const stray = [...new Set([
     ...listed(rd(['status', '--porcelain', '-z', '--untracked-files=all', '--no-renames'], 'status')).map((l) => l.slice(3)),
     ...listed(rd(['diff', '--name-only', '-z', '--no-renames', fork, head], 'diff')),
+    ...listed(rd(['log', '-z', '--format=', '--name-only', '--no-renames', '--cc', `${mainTip}..${head}`], 'log')),
   ])].filter((f) => !f.startsWith(own));
   if (stray.length) die(`canvas land: .worktrees/${branchOf(s)} has changes outside ${own}: ${stray.slice(0, 5).join(', ')}${stray.length > 5 ? ', …' : ''}; a canvas lands its own folder alone${stray.some(isHarnessRuntime) ? ' (a harness file git doesn\'t ignore would be committed: remove it, or ignore it in .git/info/exclude, or on main and then bring main into ' + branchOf(s) + ')' : ''}. Nothing landed`);
   // the commit: main's tree with the folder replaced by the worktree's folder, each a plain file
@@ -16723,11 +16729,20 @@ async function cmdCanvas(ask = null) {
   if (tree === rd(['rev-parse', `${mainTip}^{tree}`], 'rev-parse')) die(`canvas land: ${branchOf(s)} at ${head} is on main already: nothing to land, as ${own} in .worktrees/${branchOf(s)} is as main has it; edit the canvas there first`);
   const mainIn = gitRun(['merge-base', '--is-ancestor', mainTip, head], wt);
   if (mainIn.status !== 0 && mainIn.status !== 1) die(`canvas land: git merge-base failed (${firstLine(mainIn.err) || `exit ${mainIn.status}`}); nothing landed`);
+  // the folder replaces main's whole: a change main made to it since the branch left is brought in
+  // first, never reverted unseen (task-8 F2)
+  if (mainIn.status === 1) {
+    const mainMoved = listed(rd(['diff', '--name-only', '-z', '--no-renames', fork, mainTip, '--', own], 'diff'));
+    if (mainMoved.length) die(`canvas land: main changed ${own} since ${branchOf(s)} left it (${mainMoved.slice(0, 3).join(', ')}${mainMoved.length > 3 ? ', …' : ''}): bring main in first (git -C .worktrees/${branchOf(s)} merge ${mainRef()}); nothing landed`);
+  }
   const title = flagStr('title') ?? `canvas ${s}`;
   // main as a second parent when the head lacks it, so the PR's diff is the folder alone
   const commit = mainIn.status === 0 && tree === rd(['rev-parse', `${head}^{tree}`], 'rev-parse')
     ? head
     : rd(['commit-tree', tree, '-p', head, ...(mainIn.status === 0 ? [] : ['-p', mainTip]), '-m', `${branchOf(s)}: ${title}`], 'commit-tree');
+  // a drop that still holds (nothing new since it), as chore pr refused it (task-8 F4)
+  const dropped = choreTipMerged(`canvas-${s}`, commit) ? null : choreDropHolding(`canvas-${s}`, commit);
+  if (dropped) die(`canvas land: ${choreDropWords(`canvas-${s}`, commit, dropped, true)}; nothing landed`);
   // origin's branch with commits this head lacks is open work a push would overwrite, unless merged
   const there = choreBranch(`canvas-${s}`).origin;
   if (there && there !== head && ancestorOf(there, head) !== true && !choreTipMerged(`canvas-${s}`, there)) die(`canvas land: ${branchOf(s)} on origin is at ${there} and has commits this head (${head}) lacks: bring them in first (git -C .worktrees/${branchOf(s)} pull --rebase origin ${branchOf(s)}); nothing landed`);
