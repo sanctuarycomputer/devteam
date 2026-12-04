@@ -16616,6 +16616,16 @@ async function cmdCanvas(ask = null) {
   const writer = sub === 'edit' && flags.owner ? 'owner' : 'supervisor';
   if (!commonDir || !projectInRepo) die('canvases need a git checkout with the project folder inside it');
   if (repoRoot !== mainRoot) die(`run this from the main checkout (${mainRoot})`);
+  // history as origin has it (final-9 F1, final-9b F1): a replace ref (refs/replace, core.useReplaceRefs)
+  // and a grafts file are any session's to write, and plain git follows them, so every git from here
+  // ignores replace refs: the env, and the config's false through GIT_CONFIG_COUNT (against a config's
+  // true, git 2.39's merge-base follows a replace ref under the env alone, kit-778, and its cherry under
+  // the config alone); and a grafts file is refused
+  process.env.GIT_NO_REPLACE_OBJECTS = '1';
+  const cfgAt = Number(process.env.GIT_CONFIG_COUNT) || 0;
+  Object.assign(process.env, { GIT_CONFIG_COUNT: String(cfgAt + 1), [`GIT_CONFIG_KEY_${cfgAt}`]: 'core.useReplaceRefs', [`GIT_CONFIG_VALUE_${cfgAt}`]: 'false' });
+  const grafts = path.join(commonDir, 'info', 'grafts');
+  if (fs.existsSync(grafts)) die(`${grafts} is there: it rewrites history, so whether a branch is merged can't be told; remove it; canvas ${sub} changed nothing`);
   // origin's main read by sha before anything is judged against main (final-7 F1, final-8 F1):
   // origin/main is any session's to set, and a fetch under a blanked remote.origin.fetch leaves it.
   // fetchLinkMain sets it by sha; every merged and on-main check after reads mainRef(), so that must
@@ -16633,6 +16643,10 @@ async function cmdCanvas(ask = null) {
     const at = originMain('refusing to start a canvas on a stale main');
     const landed = landedArtifacts();
     if (landed.some((a) => a.slug === s)) die(`${s} is on main already: ${mainHasCanvas() ? `canvas edit ${s} opens it for editing` : 'an artifact, not a canvas; pick another slug'}`);
+    // what main holds at the slug's path that is no folder (a file, a link, a gitlink): landedArtifacts
+    // lists folders only, and the made worktree's folder guard would call it landed meanwhile (final-9 F2)
+    const entry = /^(\d{6}) /.exec(git(['ls-tree', at.main, '--', `${ARTIFACTS_REL}/${s}`], mainRoot) ?? '')?.[1];
+    if (entry && entry !== '040000') die(`${ARTIFACTS_REL}/${s} on main is ${entry === '160000' ? 'a gitlink' : entry === '120000' ? 'a link' : 'a file'}, not an artifact's folder: pick another slug`);
     const drawn = draftArtifacts(landed).filter((a) => a.slug === s).map((a) => a.at);
     if (drawn.length) die(`${s} is being drawn in ${drawn.join(', ')}; pick another slug`);
     // a branch left by an earlier canvas: an unmerged one is that canvas's work; a merged one (or one
@@ -16670,6 +16684,8 @@ async function cmdCanvas(ask = null) {
   if (sub === 'edit') {
     const landed = landedMark(s);
     if (flags.reopen) {
+      // merged judged on origin's main, not on what this checkout last fetched (final-9b F2)
+      originMain('refusing to reopen a canvas on a stale main');
       const b = choreBranch(`canvas-${s}`);
       if (!b.tip) die(`no ${branchOf(s)} locally or on origin: canvas edit ${s} opens it from main`);
       if (b.diverged) die(`${branchOf(s)} differs here (${b.local}) and on origin (${b.origin}): bring them together first; canvas edit changed nothing`);

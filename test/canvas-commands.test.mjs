@@ -180,12 +180,16 @@ test('C3: a canvas marked landed (run/canvas/<slug>.landed, written here by hand
     // marked landed again and merged: edit waits for the worktree to go
     P.sessionEdit(2);
     mark(P.head());
+    const beforeMerge = P.mainTip();
     P.mergeIn('merge');
     const notYet = P.run(['canvas', 'edit', 'demo']);
     assert.notEqual(notYet.status, 0, 'C3e merged, the worktree still there: refused');
     assert.match(notYet.text, /is merged at .* once \.worktrees\/chore-canvas-demo is gone/, `C3e it says it is merged and waits for the worktree to go\n${notYet.text}`);
     P.tidy();
-    // --reopen of a merged branch: refused, so its old tip is never opened over main (final-7b F3)
+    // --reopen of a merged branch: refused, so its old tip is never opened over main (final-7b F3), even
+    // while this checkout's origin/main is from before the merge (it had not fetched): main is read from
+    // origin first (final-9b F2)
+    P.g(['update-ref', 'refs/remotes/origin/main', beforeMerge], P.old);
     const r3 = P.run(['canvas', 'edit', 'demo', '--reopen']);
     assert.notEqual(r3.status, 0, 'C3f --reopen of a merged branch is refused');
     assert.match(r3.text, /is merged at .*: canvas edit demo \(without --reopen\) opens it again from main/, `C3f it says it is merged and edit opens it from main\n${r3.text}`);
@@ -219,7 +223,7 @@ test('C3: a canvas marked landed (run/canvas/<slug>.landed, written here by hand
   } finally { P.done(); }
 });
 
-test('C6: canvas new starts again over a branch left at main, refuses an unmerged branch, an artifact on main and one landed while this checkout\'s origin/main points back', () => {
+test('C6: canvas new starts again over a branch left at main, refuses an unmerged branch, an artifact on main, one landed while this checkout\'s origin/main points back, and a file or gitlink at the slug\'s path', () => {
   const P = project('canvas-again');
   try {
     // a new cut short before its push: the worktree removed, the branch here left at main, none on origin
@@ -264,6 +268,21 @@ test('C6: canvas new starts again over a branch left at main, refuses an unmerge
     assert.ok(!fs.existsSync(path.join(P.old, '.worktrees', 'chore-canvas-late')), 'C6e and makes no worktree');
     assert.equal(P.g(['ls-remote', 'origin', 'refs/heads/chore-canvas-late'], P.old), '', 'C6e nothing pushed');
     assert.equal(P.g(['rev-parse', `origin/main:${ART}/late`], P.old), landedTree, 'C6e main\'s folder as it landed');
+    // a file, and a gitlink, at a slug's path on main: not an artifact's folder, and new says so before it
+    // makes anything (final-9 F2, final-9b F3)
+    P.g(['reset', '-q', '--hard', P.mainTip()], P.old);
+    write(path.join(P.old, ART, 'plain'), 'a file, not a folder\n');
+    P.g(['add', '-A'], P.old);
+    P.g(['update-index', '--add', '--cacheinfo', `160000,${P.mainTip()},${ART}/sub`], P.old);
+    P.g(['commit', '-qm', 'a file and a gitlink under artifacts'], P.old);
+    P.g(['push', '-q', 'origin', 'main'], P.old);
+    for (const [slug, kind] of [['plain', 'a file'], ['sub', 'a gitlink']]) {
+      const r = P.run(['canvas', 'new', slug, '--title', 'X', '--summary', 'X']);
+      assert.notEqual(r.status, 0, `C6g canvas new of a slug main holds as ${kind} is refused`);
+      assert.match(r.text, new RegExp(`${slug} on main is ${kind}, not an artifact's folder`), `C6g it says what main holds there\n${r.text}`);
+      assert.ok(!fs.existsSync(path.join(P.old, '.worktrees', `chore-canvas-${slug}`)), `C6g and makes no worktree (${kind})`);
+      assert.equal(P.g(['ls-remote', 'origin', `refs/heads/chore-canvas-${slug}`], P.old), '', `C6g nothing pushed (${kind})`);
+    }
   } finally { P.done(); }
   // canvas new under an artifacts folder main carries as a link: refused before anything is written
   // (final-4b F3)
@@ -286,7 +305,7 @@ test('C6: canvas new starts again over a branch left at main, refuses an unmerge
   } finally { R.done(); }
 });
 
-test('C7: canvas new and canvas edit read origin\'s main by sha before judging anything: a forged origin/main under a blank remote.origin.fetch never reaches origin (final-7 F1) nor passes an unmerged branch as merged, and a shadowing origin/main branch is refused (final-8 F1)', () => {
+test('C7: canvas new and canvas edit read origin\'s main by sha before judging anything: a forged origin/main under a blank remote.origin.fetch never reaches origin (final-7 F1) nor passes an unmerged branch as merged, a shadowing origin/main branch is refused (final-8 F1), and neither a replace ref nor a grafts file passes it as merged (final-9 F1)', () => {
   const P = project('canvas-forged');
   try {
     const realMain = () => P.g(['ls-remote', 'origin', 'refs/heads/main'], P.old).split('\t')[0];
@@ -365,6 +384,38 @@ test('C7: canvas new and canvas edit read origin\'s main by sha before judging a
     assert.notEqual(e3.status, 0, `C7e canvas edit is refused too\n${e3.text}`);
     assert.match(e3.text, /shadows refs\/remotes\/origin\/main/, `C7e edit names the shadow\n${e3.text}`);
     assert.equal(R.remoteTip(), unmerged, 'C7e edit leaves origin\'s work as it is');
+    // a replace ref, then a grafts file, that make the unmerged tip an ancestor of origin's main: merged is
+    // judged on origin's own history (final-9 F1, final-9b F1). With core.useReplaceRefs=true in the config,
+    // git 2.39's merge-base follows the replace ref unless the command line's false is there, and its cherry
+    // unless GIT_NO_REPLACE_OBJECTS is: both are checked. A fresh unmerged tip, so run/cache keeps no
+    // answer about it from C7d and merge-base is asked
+    R.g(['update-ref', '-d', 'refs/heads/origin/main'], R.old);
+    const tip2 = R.g(['commit-tree', `${unmerged}^{tree}`, '-p', unmerged, '-m', 'canvas demo: rev 2'], R.old);
+    R.g(['push', '-q', 'origin', `${tip2}:refs/heads/${BR}`], R.old);
+    R.g(['branch', '-f', BR, tip2], R.old);
+    const parents = R.g(['rev-list', '--parents', '-n', '1', realMain()], R.old).split(' ').slice(1);
+    R.g(['replace', '--graft', realMain(), ...parents, tip2], R.old);
+    R.g(['config', 'core.useReplaceRefs', 'true'], R.old);
+    const n4 = R.run(['canvas', 'new', 'demo', '--title', 'Demo canvas', '--summary', 'Again']);
+    assert.notEqual(n4.status, 0, `C7f canvas new under a replace ref that merges the branch is refused\n${n4.text}`);
+    assert.match(n4.text, /not merged/, `C7f it says the branch is not merged\n${n4.text}`);
+    assert.equal(R.remoteTip(), tip2, 'C7f origin\'s unmerged work is left as it is');
+    const e4 = R.run(['canvas', 'edit', 'demo']);
+    assert.notEqual(e4.status, 0, `C7f canvas edit under a replace ref that merges the branch is refused\n${e4.text}`);
+    assert.match(e4.text, /is not merged/, `C7f edit says the branch is not merged\n${e4.text}`);
+    assert.equal(R.remoteTip(), tip2, 'C7f edit leaves origin\'s work as it is');
+    assert.ok(!fs.existsSync(R.wt), 'C7f and makes no worktree');
+    R.g(['replace', '-d', realMain()], R.old);
+    R.g(['config', '--unset', 'core.useReplaceRefs'], R.old);
+    const grafts = path.join(R.old, '.git', 'info', 'grafts');
+    write(grafts, `${realMain()} ${[...parents, tip2].join(' ')}\n`);
+    for (const args of [['new', 'demo', '--title', 'Demo canvas', '--summary', 'Again'], ['edit', 'demo'], ['edit', 'demo', '--reopen']]) {
+      const r = R.run(['canvas', ...args]);
+      assert.notEqual(r.status, 0, `C7f canvas ${args[0]}${args[2] === '--reopen' ? ' --reopen' : ''} is refused while info/grafts is there\n${r.text}`);
+      assert.match(r.text, /info\/grafts is there/, `C7f it names the grafts file\n${r.text}`);
+      assert.equal(R.remoteTip(), tip2, 'C7f origin\'s work as it is');
+    }
+    fs.rmSync(grafts);
   } finally { R.done(); }
 });
 
