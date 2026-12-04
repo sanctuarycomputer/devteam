@@ -1109,7 +1109,7 @@ test('the box\'s limit loop: one alert while every account is out, held through 
   const keys = r.calls.filter((c) => c[0] === 'send-keys');
   assert.equal(keys.length, 2, 'the launch line, then Enter');
   assert.deepEqual(keys[0].slice(0, 4), ['send-keys', '-t', '%9', '-l']);
-  assert.match(keys[0][4], /^export DEVTEAM_ROLE=operator; claude --continue --dangerously-skip-permissions --append-system-prompt "\$\(cat \/opt\/devteam\/operator\.md\)" 'You were restarted after a usage limit/);
+  assert.match(keys[0][4], /^export DEVTEAM_ROLE=operator; claude --settings \/opt\/devteam\/operator-claude\.json --continue --dangerously-skip-permissions --append-system-prompt "\$\(cat \/opt\/devteam\/operator\.md\)" 'You were restarted after a usage limit/);
   assert.deepEqual(keys[1], ['send-keys', '-t', '%9', 'Enter']);
   assert.ok(r.calls.findIndex((c) => c[0] === 'respawn-pane') < r.calls.findIndex((c) => c[0] === 'send-keys'), 'no key before the stopped process is replaced: nothing reaches the limit menu');
   assert.equal(r.boxLog.filter((l) => /restarting it on the same conversation/.test(l)).length, 1);

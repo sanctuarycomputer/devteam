@@ -11,7 +11,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { json } from './lib/kit.mjs';
+import { hasTmux, json, until } from './lib/kit.mjs';
 import { CLAUDE_RESUME, findings, fixture, OFF, rateLimit, SID, SUP } from './lib/recovery-fixture.mjs';
 
 const REPO = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -35,7 +35,7 @@ test('C3: README step 9 starts the supervisor only with the kit\'s guarded start
   const step9 = section(read('README.md'), '9. Start the supervisor', '\n10. ');
   assert.ok(step9.includes(RECOVER_HERE), step9);
   assert.match(step9, /If an agent session did this setup, it does not become the supervisor/);
-  assert.match(step9, /recover --force` itself and then stops/, 'a box: the setup session starts it guarded, then stops');
+  assert.match(step9, /its last step is `DEVTEAM_ROLE=supervisor node docs\/devteam\/scripts\/devteam\.mjs supervisor-handoff`/, 'the setup session hands off, then stops');
   noHandStart(step9, 'README step 9');
 });
 
@@ -52,17 +52,17 @@ test('C4: after a move, the README and supervisor.md start it with recover, neve
 
 test('C1: operator.md\'s Adding a repo: the setup session starts the supervisor with recover and its window is closed', () => {
   const add = section(read('docs/devteam/process/operator.md'), '## Adding a repo', '\n## ');
-  assert.match(add, /never becomes the supervisor itself/);
-  assert.match(add, /then start its supervisor as step 9 says for a box/, 'what the setup session is told');
-  assert.match(add, /close that setup window: it has none of the kit's guards/);
-  assert.match(add, /box-recover --force --only <repo>/);
+  assert.match(add, /The session doing the setup never becomes the supervisor/);
+  assert.match(add, /claude --settings \/opt\/devteam\/operator-claude\.json "Use github\.com\/sanctuarycomputer\/devteam to set up a fleet in this repo, then hand off as step 9 says"/, 'started with the image\'s Bash guard, and told to hand off');
+  assert.match(add, /close that setup window \(`tmux kill-pane -t "\$pane"`\), then `box-recover --force --only <repo>`/);
   noHandStart(add, 'operator.md Adding a repo');
 });
 
 test('C2: the box\'s notes: Add a repo never leaves the setup session supervising', () => {
   const line = read('cloud/Dockerfile').split('\n').find((l) => l.startsWith('Add a repo:'));
   assert.ok(line);
-  assert.match(line, /then start its supervisor as step 9 says for a box"; that setup session never supervises \(it has no kit guards\): box-recover --force --only <repo>/);
+  assert.match(line, /&& claude --settings \/opt\/devteam\/operator-claude\.json "Use github\.com\/sanctuarycomputer\/devteam to set up a fleet in this repo, then hand off as step 9 says"; once it has handed off and exited: box-recover --force --only <repo>$/);
+  assert.equal((line.match(/"/g) ?? []).length % 2, 0, 'its quotes are closed: it pastes into a shell');
   noHandStart(line, 'the box notes');
 });
 
@@ -127,4 +127,63 @@ test('A8: recover --machine refuses to start a supervisor from a repo kit with n
     assert.equal(real.status, 1);
     assert.deepEqual(F.claudeCalls(), [], 'nothing started');
   } finally { F.done(); }
+});
+
+// F1: the session that did the setup (it ran DEVTEAM_ROLE=supervisor commands, so it reads as the
+// supervisor's conversation) hands off. recover never resumes it, starts nothing while it is still open
+// at the root, and then starts the supervisor fresh, with its prompt and its guards, once.
+test('F1: after supervisor-handoff, recover starts the supervisor fresh and guarded, once, never on the setup conversation', { skip: !hasTmux }, async () => {
+  const F = fixture('guard-handoff', { resume: CLAUDE_RESUME });
+  const SETUP = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  const asOwner = { DEVTEAM_ROLE: '', DEVTEAM_CSWAP: 'off' };
+  try {
+    F.writeTranscript(SETUP, [
+      { type: 'user', message: { content: 'Use github.com/sanctuarycomputer/devteam to set up a fleet in this repo' } },
+      { type: 'assistant', timestamp: new Date().toISOString(), message: { content: [{ type: 'tool_use', name: 'Bash', input: { command: 'DEVTEAM_ROLE=supervisor node docs/devteam/scripts/devteam.mjs status' } }] } },
+    ]);
+    assert.match(F.run(['recover', '--force', '--dry-run'], asOwner).stdout, new RegExp(`^would resume session ${SETUP}`), 'before the hand-off, the setup conversation reads as the supervisor\'s');
+    assert.match(F.run(['supervisor-handoff'], { DEVTEAM_ROLE: 'worker' }).stderr, /not from here: this session is a worker/);
+    const h = F.run(['supervisor-handoff'], { DEVTEAM_ROLE: 'supervisor' });
+    assert.equal(h.status, 0, h.stderr);
+    assert.match(h.stdout, /^handed off: .*Stop now\. .*recover --force --here/);
+    assert.match(F.run(['recover', '--force', '--dry-run'], asOwner).stdout, /^would start fresh/, 'never the setup conversation again');
+    assert.equal(F.run(['supervisor-session'], asOwner).stdout, '', 'nor for the at-limit restart or the box\'s boot');
+    // the setup session still open at the repo's root: nothing starts beside it
+    F.agent('setup', ['> '], F.root);
+    const held = F.run(['recover', '--force'], asOwner);
+    assert.equal(held.status, 1, held.stdout + held.stderr);
+    assert.match(held.stdout, /^NOT started \(the session that ran supervisor-handoff is still open at the repo's root: exit it, then run this again\)/);
+    assert.deepEqual(F.claudeCalls(), [], 'no second process');
+    // it exits: the supervisor starts fresh, with its prompt and its guards
+    spawnSync('tmux', ['kill-window', '-t', `=${F.session}:setup`]);
+    const did = F.run(['recover', '--force'], asOwner);
+    assert.equal(did.status, 0, did.stdout + did.stderr);
+    assert.match(did.stdout, /^started fresh/);
+    await until(() => F.claudeCalls().length === 1, 'the stand-in claude ran');
+    const call = F.claudeCalls()[0];
+    assert.match(call, /^supervisor\|--settings \S+\/run\/agent\/supervisor-claude\.json /, call);
+    assert.doesNotMatch(call, /--resume|--continue|This machine restarted/, 'a fresh conversation, not a resumed one');
+    assertGuards(path.join(F.root, 'docs/devteam/run/agent/supervisor-claude.json'));
+    // once: the next recover finds it running
+    assert.match(F.run(['recover', '--force'], asOwner).stdout, /^already running/);
+    await new Promise((ok) => setTimeout(ok, 300));
+    assert.equal(F.claudeCalls().length, 1);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(F.root, 'docs/devteam/run/supervisor-handoff.json'), 'utf8')).pending, false, 'the hand-off is used');
+  } finally { F.done(); }
+});
+
+// F2: the box's own sessions outside a fleet (the operator in window 0, at boot and after a limit, and
+// the session that sets up a new repo) start with the image's bash-ok, failing closed.
+test('F2: the box starts its operator and its setup sessions with the image\'s Bash guard', () => {
+  const df = read('cloud/Dockerfile');
+  const at = df.indexOf("COPY --chmod=644 <<'EOF' /opt/devteam/operator-claude.json\n");
+  assert.ok(at >= 0, 'the image writes the policy');
+  const body = df.slice(at, df.indexOf('\nEOF\n', at)).split('\n').slice(1).join('\n');
+  const hook = JSON.parse(body).hooks.PreToolUse[0];
+  assert.deepEqual(hook, { matcher: 'Bash', hooks: [{ type: 'command', command: "node '/opt/devteam/kit/scripts/devteam.mjs' bash-ok", timeout: 30, onFailure: 'block' }] });
+  const starts = df.split('\n').filter((l) => /DEVTEAM_ROLE=operator; claude /.test(l));
+  assert.equal(starts.length, 2, 'boot, and the restart after a limit');
+  for (const l of starts) assert.match(l, /DEVTEAM_ROLE=operator; claude --settings \/opt\/devteam\/operator-claude\.json /, l.trim());
+  // every claude the image types or tells someone to type, guarded
+  for (const l of df.split('\n').filter((x) => /(^|[;&|] *|"|')claude (?!plugin|mcp)/.test(x))) assert.match(l, /claude --settings /, l.trim());
 });

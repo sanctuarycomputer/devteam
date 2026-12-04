@@ -125,7 +125,7 @@ test('the hub takes the owner\'s turns only from its own page, within its caps, 
   assert.equal(F.keys(), '', 'the first words were not typed: the operator reads what is waiting');
   // started by the real line: the project's own agent command, the role, operator.md as its system prompt, and what to read first
   assert.equal(F.calls().length, 1);
-  assert.match(F.calls()[0], /^operator\|[^|]*devteam\.mjs\|--dangerously-skip-permissions --append-system-prompt # You are this machine's operator .*## On a laptop.* You are the sanctuarycomputer\/devteam operator for this machine, a laptop.*operator-thread list --waiting/);
+  assert.match(F.calls()[0], /^operator\|[^|]*devteam\.mjs\|--settings \S+operator-claude\.json --dangerously-skip-permissions --append-system-prompt # You are this machine's operator .*## On a laptop.* You are the sanctuarycomputer\/devteam operator for this machine, a laptop.*operator-thread list --waiting/);
   // the next are typed into its session, words that look like flags included
   r = await post('thread-say', { id, text: '--title=x -- and; `this`' });
   assert.equal(r.json.out, `${id}\nsent to the operator's pane`);
