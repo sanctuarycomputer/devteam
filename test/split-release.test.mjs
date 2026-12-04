@@ -3,7 +3,7 @@
 // deploys the box from release.yml, after the publish (box-deploy.yml as a reusable workflow only).
 // Checks are numbered as in the ticket's spec (S1 to S7, S10, S11).
 // Each split runs with a split dir holding the manifests and this area only, so another area's
-// staleness never fails S1 to S6; S7 runs the whole overlay for the conflict check. Two kinds of drift
+// staleness never fails S1 to S6; S7, in split-release.overlay.test.mjs (kit-1203), runs the whole overlay for the conflict check.
 // skip, naming what drifted (the parity run reports both), so a regular PR is never failed here:
 // manifest drift that stops HEAD's split (every test), a release file that is no longer the one its
 // patch was made from, when the patch no longer applies (the tests that read that file), and a
@@ -468,22 +468,6 @@ test('S6 the tree\'s package check refuses a layout-2 package whose bin or apps 
     assert.match(r.err, /^package-check: refusing: the tarball is missing docs\/devteam\/apps\/dashboard\/index\.html$/m, 'S6 a staged apps file packed by neither');
     assert.ok(!fs.existsSync(path.join(fx.d, 'out', 'package.tgz')), 'S6 a staged apps file packed by neither: no package.tgz');
   }
-});
-
-test('S7 with the whole overlay at HEAD, the conflict check is clean for this area, and each of its patches applies', { skip: SPLIT_SKIP }, () => {
-  const all = fs.readdirSync(path.join(splitSrc, 'overlay'), { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
-  assert.ok(all.includes(AREA), 'S7 the area is in the overlay');
-  const t = split(splitDir('all', all), sha, path.join(tmp, 'all'));
-  assert.equal(t.r.status, 0, t.r.stderr);
-  const conflicts = (t.j.overlay?.conflicts ?? []).filter((c) => c.areas.includes(AREA));
-  assert.deepEqual(conflicts, [], 'S7 no conflict names this area');
-  const drifted = Object.keys(PATCHES).filter((p) => driftSkip(p));
-  for (const p of Object.keys(PATCHES)) {
-    if (drifted.includes(p)) continue;
-    assert.ok(items(mine(t.j, 'applied')).includes(`patch ${p}`), `S7 ${p} is applied with every area: ${JSON.stringify(mine(t.j, 'stale'))}`);
-  }
-  assert.ok(items(mine(t.j, 'applied')).includes(`file ${CHECK}`), `S7 ${CHECK} is written with every area: ${JSON.stringify(mine(t.j, 'stale'))}`);
-  assert.deepEqual(mine(t.j, 'stale').filter((s) => !drifted.includes(s.name)), [], 'S7 nothing of the area is stale');
 });
 
 // ---- box-deploy.yml's step, run as Actions runs it, in a repo tagged v9.1.0 (the minor a patch builds
