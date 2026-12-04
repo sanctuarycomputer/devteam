@@ -92,14 +92,19 @@ test('T1: in the tree, importing every lib module alone in a fresh node process 
   assert.ok(modules.length > 40, `the tree has its modules (${modules.length})`);
   const bad = [], checked = [];
   // each module in a fresh node process, four at a time (kit-1203): its stdout, stderr, exit and the report on fd 3
+  // At 60 s (spawnSync's timeout before) the child is killed and its pipes closed, so a process the module
+  // started that holds them can't hold T1; a child that can't be spawned is named too (kit-1203 task-3 F1).
   const alone = (m) => new Promise((resolve) => {
-    const c = spawn(process.execPath, [harness, path.join(KIT, m)], { cwd, env: { PATH: process.env.PATH, HOME: home }, stdio: ['ignore', 'pipe', 'pipe', 'pipe'] });
     const got = { stdout: '', stderr: '', report: '' };
-    c.stdout.on('data', (d) => { got.stdout += d; });
-    c.stderr.on('data', (d) => { got.stderr += d; });
-    c.stdio[3].on('data', (d) => { got.report += d; });
-    const kill = setTimeout(() => c.kill('SIGKILL'), 60000);
-    c.on('close', (status) => { clearTimeout(kill); resolve({ ...got, status }); });
+    let kill = null, done = false;
+    const finish = (status, why) => { if (done) return; done = true; clearTimeout(kill); resolve({ ...got, status, why }); };
+    const c = spawn(process.execPath, [harness, path.join(KIT, m)], { cwd, env: { PATH: process.env.PATH, HOME: home }, stdio: ['ignore', 'pipe', 'pipe', 'pipe'] });
+    c.stdout?.on('data', (d) => { got.stdout += d; });
+    c.stderr?.on('data', (d) => { got.stderr += d; });
+    c.stdio[3]?.on('data', (d) => { got.report += d; });
+    kill = setTimeout(() => { c.kill('SIGKILL'); for (const s of c.stdio) s?.destroy(); finish(null, 'still running at 60 s'); }, 60000);
+    c.on('error', (e) => finish(null, `could not run: ${e.message}`));
+    c.on('close', (status) => finish(status));
   });
   const queue = [...modules];
   const worker = async () => { for (let m = queue.shift(); m !== undefined; m = queue.shift()) {
@@ -107,7 +112,7 @@ test('T1: in the tree, importing every lib module alone in a fresh node process 
     const report = r.report.trim();
     let x = null;
     try { x = JSON.parse(report); } catch { /* named below */ }
-    const what = [...(x?.seen ?? ['no report']), ...(x?.error ? [`threw: ${x.error}`] : []), ...(r.stdout ? [`stdout: ${r.stdout.slice(0, 120)}`] : []), ...(r.stderr ? [`stderr: ${r.stderr.slice(0, 200)}`] : []), ...(r.status ? [`exit ${r.status}`] : [])];
+    const what = [...(x?.seen ?? ['no report']), ...(x?.error ? [`threw: ${x.error}`] : []), ...(r.stdout ? [`stdout: ${r.stdout.slice(0, 120)}`] : []), ...(r.stderr ? [`stderr: ${r.stderr.slice(0, 200)}`] : []), ...(r.status ? [`exit ${r.status}`] : []), ...(r.why ? [r.why] : [])];
     if (what.length) bad.push(`${m}: ${[...new Set(what)].join('; ')}`);
     checked.push(m);
   } };

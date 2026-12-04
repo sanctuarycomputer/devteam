@@ -1,10 +1,10 @@
 // The overlay's package-release area (kit-969, cutover-tree@1, alpha-build@1): a tree generated at this
 // checkout's HEAD publishes layout 2 (package.json's layout and bin, the apps built at the root) and
 // deploys the box from release.yml, after the publish (box-deploy.yml as a reusable workflow only).
-// Checks are numbered as in the ticket's spec (S1 to S7, S10, S11).
+// Checks are numbered as in the ticket's spec (S1 to S6, S10 to S13; S7 is split-release.overlay.test.mjs, kit-1203).
 // Each split runs with a split dir holding the manifests and this area only, so another area's
 // staleness never fails S1 to S6; S7, in split-release.overlay.test.mjs (kit-1203), runs the whole overlay for the conflict check.
-// skip, naming what drifted (the parity run reports both), so a regular PR is never failed here:
+// Two kinds of drift skip, naming what drifted (the parity run reports both), so a regular PR is never failed here:
 // manifest drift that stops HEAD's split (every test), a release file that is no longer the one its
 // patch was made from, when the patch no longer applies (the tests that read that file), and a
 // test/release/package-check.mjs that is no longer the text its ledger entry was written against (the

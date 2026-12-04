@@ -2,14 +2,15 @@
 // may do): the overlay's tests area (test/split/overlay/tests/) writes test/lib/cli-source.mjs, rewires
 // every node:fs read in every test file through cliRead (and, beside the gateway's area, each
 // read of the gateway's text through gatewaySource) by one rule, writes the rules test
-// test/cli-modules.test.mjs, and its finding.mjs is the test-change check the parity run calls. Three
-// trees are generated at this checkout's HEAD, in parallel, from the manifests and the areas named:
+// test/cli-modules.test.mjs, and its finding.mjs is the test-change check the parity run calls. Its tests
+// run on four trees generated at this checkout's HEAD from the manifests and the areas named:
 //   A: gateway and tests (the split alone for the CLI: its modules are the source's declarations)
 //   B: gateway, load-time and tests (the CLI as the tree runs it: cli.mjs, init(), the setters)
 //   C: as A, with a patch this file makes for one test, as a test the rule can't match would have
 //   D: every area of the overlay, as split-load-time and split-release build it (W1 alone)
-// Each tree's tests are a part of their own (kit-1203): split-tests-rewire.a (tree A), .b, .b10 and .b11 (tree B),
-// .c (tree C) and .all (tree D). Here: the rewrite, case by case, and the test-change check, on no tree.
+// Each tree's tests are a part of their own, which generates that tree alone (kit-1203): split-tests-rewire.a
+// (tree A), .b, .b10 and .b11 (tree B), .c (tree C) and .all (tree D). Here: the rewrite, case by case, and the
+// test-change check, on no tree.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -82,7 +83,7 @@ const addPatch = (sd) => {
 };
 const ALL = fs.readdirSync(path.join(splitSrc, 'overlay'), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
 // every top-level await comes before the first test(): on Node 18 a root whose tests have all ended
-// at an await runs after() early, which removes the trees
+// at an await runs after() early, which removes the scratch folder
 const jsLib = await import(pathToFileURL(path.join(splitSrc, 'lib', 'js.mjs')).href);
 const mine = (T, key) => (T.j.overlay?.[key] ?? []).filter((x) => x.area === 'tests');
 const items = (list) => list.map((x) => `${x.kind} ${x.name}`);
