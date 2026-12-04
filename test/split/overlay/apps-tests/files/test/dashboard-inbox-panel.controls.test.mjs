@@ -12,7 +12,7 @@ if (UNBUILT && process.env.CI) throw new Error(UNBUILT);
 const test = (name, o, fn) => { if (typeof o === 'function') { fn = o; o = {}; } return nodeTest(name, UNBUILT ? { ...o, skip: UNBUILT } : o, fn); };
 const SKIP = canDrive ? false : 'needs Chrome and a Node with WebSocket';
 
-test('the Inbox in the panel (part 5 of 7: every control: q1 to q3)', { skip: SKIP, timeout: 600000 }, async (t) => {
+test('the Inbox in the panel (part 7 of 9: every control: q1 to q3)', { skip: SKIP, timeout: 600000 }, async (t) => {
   const { p, soon, again, size, reload, fx, chrome, later, port } = await open(t, '#overview');
   const { Q } = fx;
   const len = () => p.ev('history.length');
@@ -164,7 +164,7 @@ test('the Inbox in the panel (part 5 of 7: every control: q1 to q3)', { skip: SK
   });
 });
 
-test('the Inbox in the panel (part 7 of 7: every control: the terminal\'s card, the sessions and the review)', { skip: SKIP, timeout: 600000 }, async (t) => {
+test('the Inbox in the panel (part 9 of 9: every control: the terminal\'s card, the sessions and the review)', { skip: SKIP, timeout: 600000 }, async (t) => {
   const { p, soon, again, size, reload, fx, chrome, later, port } = await open(t, '#overview');
   const { Q } = fx;
   const len = () => p.ev('history.length');
