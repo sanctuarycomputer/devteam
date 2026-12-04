@@ -3,18 +3,18 @@
 // panel, scrolling inside, Answer always in view); what it posts is what kit-100's card posted for the same picks; Ask
 // about this swaps to the question's own thread in the panel, with Back and no Resolve. Headless Chrome against a real
 // dashboard on a project of its own, built with the kit's commands; skipped where Chrome can't be driven.
-// kit-1208: "measure", building the whole project (its check reads the whole page); the project and the helpers are test/lib/kit-1208-question-thread.mjs.
+// kit-1208: "measure", building the whole project (its check reads the whole page, so each half builds all of it); this half runs the light scheme only; the project and the helpers are test/lib/kit-1208-question-thread.mjs.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { canDrive } from './lib/chrome.mjs';
 import { measure } from './lib/measure.mjs';
 import { open, fresh, card } from './lib/kit-1208-question-thread.mjs';
 
-test('question view in the panel: the measure check at three sizes, light and dark, with three and eight choices', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 300000 }, async (t) => {
+test('question view in the panel: the measure check at three sizes, light and dark, with three and eight choices: light', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 300000 }, async (t) => {
   const P = await open(t);
   const { p, fx } = P;
   const fails = [];
-  for (const dark of [false, true]) {
+  for (const dark of [false]) {
     await p.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: dark ? 'dark' : 'light' }] });
     for (const [w, h] of [[1440, 900], [720, 800], [390, 844]]) {
       await P.size(w, h);
