@@ -454,9 +454,9 @@ test('kit-1261 W1: a supervisor pane stuck busy four tick_minutes after its chec
   const cases = [
     { what: 'a turn still running past four tick_minutes', screen: BUSY, min: 61, pane: 'busy', detail: /^no wait or tick for 61 min while goal:g-1 merge-it is owed, and its pane shows a turn still running \(3 looks; the watchdog types nothing into a running turn\)$/, suggestion: /^look at its pane: a turn running with no wait for 61 min may be stuck; interrupt it there \(Esc\), then recover --nudge types the line$/, alert: /is owed, and its pane shows a turn still running: look at its terminal$/, machine: /no wait or tick for 61 min with a move owed, and its pane shows a turn still running; look at its pane \(Esc there if it is stuck\), then from there: node docs\/devteam\/scripts\/devteam\.mjs recover --nudge$/ },
     { what: 'an agent quit to a shell', screen: AT_SHELL, cmd: 'bash', min: 31, pane: 'shell', detail: /^no wait or tick for 31 min while goal:g-1 merge-it is owed: its agent has quit, and its pane is at a shell prompt \(3 looks; the watchdog types nothing into a shell\)$/, suggestion: /^recover --force starts it again: with its pane at a shell, plain recover reads it as stopped and leaves it so$/, alert: /is owed, and its agent has quit to a shell: look at its terminal$/, machine: /and its agent has quit to a shell; from there: node docs\/devteam\/scripts\/devteam\.mjs recover --force$/ },
-    { what: 'Codex', screen: CODEX, name: 'codex.js', min: 31, pane: 'codex', detail: /^no wait or tick for 31 min while goal:g-1 merge-it is owed: it runs Codex, whose screen the watchdog can't read, so no line was typed \(3 looks\)$/, suggestion: /^look at its terminal: recover --nudge and --restart work only for Claude Code$/, alert: /is owed, and it runs Codex, which the watchdog can't type into: look at its terminal$/, machine: /and it runs Codex, which the watchdog can't type into; look at its terminal$/ },
-    { what: 'Codex on a turn still running past four tick_minutes', screen: BUSY, name: 'codex.js', min: 61, pane: 'codex', detail: /^no wait or tick for 61 min while goal:g-1 merge-it is owed: it runs Codex, whose screen the watchdog can't read, so no line was typed \(3 looks\)$/, suggestion: /^look at its terminal: recover --nudge and --restart work only for Claude Code$/, alert: /is owed, and it runs Codex, which the watchdog can't type into: look at its terminal$/, machine: /and it runs Codex, which the watchdog can't type into; look at its terminal$/ },
-    { what: 'OpenCode', screen: EMPTY_PROMPT, name: 'opencode', min: 31, pane: 'opencode', detail: /: it runs OpenCode, whose screen the watchdog can't read, so no line was typed \(3 looks\)$/, suggestion: /^look at its terminal: recover --nudge and --restart work only for Claude Code$/, alert: /and it runs OpenCode, which the watchdog can't type into: look at its terminal$/, machine: /and it runs OpenCode, which the watchdog can't type into; look at its terminal$/ },
+    { what: 'Codex', screen: CODEX, name: 'codex.js', min: 31, pane: 'codex', detail: /^no wait or tick for 31 min while goal:g-1 merge-it is owed: it runs Codex, whose input the watchdog can't read or type into, so no line was typed \(3 looks\)$/, suggestion: /^look at its terminal: recover --nudge and --restart work only for Claude Code$/, alert: /is owed, and it runs Codex, which the watchdog can't type into: look at its terminal$/, machine: /and it runs Codex, which the watchdog can't type into; look at its terminal$/ },
+    { what: 'Codex on a turn still running past four tick_minutes', screen: BUSY, name: 'codex.js', min: 61, pane: 'codex', detail: /^no wait or tick for 61 min while goal:g-1 merge-it is owed: it runs Codex, whose input the watchdog can't read or type into, so no line was typed \(3 looks\)$/, suggestion: /^look at its terminal: recover --nudge and --restart work only for Claude Code$/, alert: /is owed, and it runs Codex, which the watchdog can't type into: look at its terminal$/, machine: /and it runs Codex, which the watchdog can't type into; look at its terminal$/ },
+    { what: 'OpenCode', screen: EMPTY_PROMPT, name: 'opencode', min: 31, pane: 'opencode', detail: /: it runs OpenCode, whose input the watchdog can't read or type into, so no line was typed \(3 looks\)$/, suggestion: /^look at its terminal: recover --nudge and --restart work only for Claude Code$/, alert: /and it runs OpenCode, which the watchdog can't type into: look at its terminal$/, machine: /and it runs OpenCode, which the watchdog can't type into; look at its terminal$/ },
   ];
   // one fixture: each case starts clean, with its own stand-in agent and pane
   const F = fixture('wd-k1');
@@ -593,6 +593,15 @@ test("kit-1261 W2: recover --nudge --restart tells the agent's stdio MCP servers
             const io = kids.map((k) => { try { return [0, 1].map((fd) => fs.readlinkSync(`/proc/${k}/fd/${fd}`)); } catch { return null; } });
             assert.ok(io.some((x) => x?.every((l) => /^socket:/.test(l))), `the MCP stand-in's stdin and stdout are sockets: ${JSON.stringify(io)}`);
           }
+          if (c.kids.includes('closed')) {
+            // its stdin closed and its stdout a socket before recover runs: a program that reopens a closed
+            // stdin (Node, Perl, uutils' sleep) or one still starting (python3 opens files on fd 0 for a
+            // moment) would test something else
+            const fdOf = (k, n) => { try { return fs.readlinkSync(`/proc/${k}/fd/${n}`); } catch (e) { return e.code; } };
+            const closed = () => kids.some((k) => fdOf(k, 0) === 'ENOENT' && /^socket:/.test(fdOf(k, 1)));
+            try { await until(closed, 'the closed stand-in\'s stdin closed'); } catch {}
+            assert.ok(closed(), `the closed stand-in's stdin is closed and its stdout a socket: ${JSON.stringify(kids.map((k) => [fdOf(k, 0), fdOf(k, 1)]))}`);
+          }
           const tm = fakeTmux(F, { pid: a.pid, screen: IDLE });
           waited(F, 40);
           const r = F.run(['recover', '--nudge', '--restart'], tm.env);
@@ -631,7 +640,7 @@ test("kit-1261 W4: supervisor.md §11 says a stdio MCP server doesn't refuse --r
   const s11 = doc.slice(doc.indexOf('\n## 11. '), doc.indexOf('\n## 12. '));
   const bullet = s11.split('\n').find((l) => l.startsWith('- The watchdog')) ?? '';
   assert.doesNotMatch(bullet, /a stdio MCP server refuses it/, 'no longer true');
-  for (const w of ["a stdio MCP server it started doesn't", 'four `tick_minutes`', 'quit to a shell', 'Codex or OpenCode', '`recover --force`', 'your terminal for the others']) assert.ok(bullet.includes(w), `the bullet says ${w}`);
+  for (const w of ["a stdio MCP server it started doesn't on Linux", 'elsewhere every process counts', 'four `tick_minutes`', 'quit to a shell', 'Codex or OpenCode', '`recover --force`', 'your terminal for the others']) assert.ok(bullet.includes(w), `the bullet says ${w}`);
   const src = fs.readFileSync(fileURLToPath(import.meta.url), 'utf8');
   const mine = src.slice(src.indexOf('// ---- kit-1261:'));
   for (const real of ['own', 'supervisorPane', 'idlePane', 'startDashboard'].map((n) => `${n}(`)) assert.ok(!mine.includes(real), `no real tmux in kit-1261's tests: ${real}`);

@@ -26544,7 +26544,7 @@ function quietWords(q, project = loadSettings().project ?? path.basename(mainRoo
     machine: machine(`and its agent has quit to a shell; from there: ${cmd('recover --force')}`),
   };
   if (agent) return {
-    detail: `no wait or tick for ${min} min while ${owed} is owed: it runs ${agent}, whose screen the watchdog can't read, so no line was typed (${looks})`,
+    detail: `no wait or tick for ${min} min while ${owed} is owed: it runs ${agent}, whose input the watchdog can't read or type into, so no line was typed (${looks})`,
     suggestion: 'look at its terminal: recover --nudge and --restart work only for Claude Code',
     alert: alert(`, and it runs ${agent}, which the watchdog can't type into`),
     machine: machine(`and it runs ${agent}, which the watchdog can't type into; look at its terminal`),
