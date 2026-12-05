@@ -1,8 +1,8 @@
 diff --git a/test/validate-parts.test.mjs b/test/validate-parts.test.mjs
-index 508535b00..b76ce1f37 100644
+index 3ca345c..f81bd5f 100644
 --- a/test/validate-parts.test.mjs
 +++ b/test/validate-parts.test.mjs
-@@ -426,9 +426,20 @@ test('D4 and ready: different parts of one split file run together; the same par
+@@ -399,9 +399,20 @@ test('D4 and ready: different parts of one split file run together; the same par
  });
  
  test('validate: each named part exists at main, in any file; another ticket\'s part errors only warn under a gate', () => {
@@ -24,7 +24,7 @@ index 508535b00..b76ce1f37 100644
      const errs = (id) => F.validate().split('\n').filter((l) => l.startsWith(`error: ${id}: touches`));
      const bad = {
        'app-11-missing': [`${DT}#noSuchPart`, /has no part noSuchPart at main/],
-@@ -444,7 +455,7 @@ test('validate: each named part exists at main, in any file; another ticket\'s p
+@@ -417,7 +428,7 @@ test('validate: each named part exists at main, in any file; another ticket\'s p
      for (const [id, [, re]] of Object.entries(bad)) { const e = errs(id); assert.equal(e.length, 1, `${id}: ${e.join(' | ')}`); assert.match(e[0], re); }
      for (const id of Object.keys(bad)) F.touches(id, [`app/${id}.txt`]);
      // one part of each of the four files the done-when names, and a region
