@@ -1379,16 +1379,19 @@ export function suggestionsFixture({ suggestions, threads = [] } = {}) {
 // no row on Self Improvement has its Correct.
 export const PEEK_LONG = `Should the checkout keep the card form on one page, ${'with every field the processor asks for and every one it may ask for later, '.repeat(3)}or split it?`;
 export function peekFixture(base, name = 'peek') {
-  const root = bareProject(base, name);
+  const took = { n: 0, ms: 0, slow: null };
+  const note = (r, shown) => { took.n++; took.ms += r.ms; if (!took.slow || r.ms > took.slow.ms) took.slow = { ms: r.ms, shown }; return r; };
+  const tb = Date.now(); const root = bareProject(base, name); note({ ms: Date.now() - tb }, 'bareProject');
   const env = { ...process.env, HOME: base, DEVTEAM_HUB_PORT: String(PORTS + 2), DEVTEAM_PORT_BASE: String(PORTS + 3), CLAUDE_CONFIG_DIR: path.join(base, 'claude'), CODEX_HOME: path.join(base, 'codex') };
   for (const k of Object.keys(env)) if (k.startsWith('DEVTEAM_') && k !== 'DEVTEAM_MEMORY_RECORD' && !['DEVTEAM_HUB_PORT', 'DEVTEAM_PORT_BASE', 'DEVTEAM_BOX'].includes(k)) delete env[k];
   for (const k of ['TMUX', 'TMUX_PANE']) delete env[k];
   const dt = (args, role = 'supervisor') => {
-    const r = spawnSync(process.execPath, [path.join(root, 'docs/devteam/scripts/devteam.mjs'), ...args], { cwd: root, env: role ? { ...env, DEVTEAM_ROLE: role } : env, encoding: 'utf8' });
+    const shown = `devteam ${args.join(' ')}`;
+    const r = note(fixtureRun('peekFixture', shown, process.execPath, [path.join(root, 'docs/devteam/scripts/devteam.mjs'), ...args], { cwd: root, env: role ? { ...env, DEVTEAM_ROLE: role } : env, encoding: 'utf8' }), shown);
     assert.equal(r.status, 0, `${args.join(' ')}: ${r.stderr}`);
     return r.stdout.trim();
   };
-  const git = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { cwd: root, encoding: 'utf8' }).trim();
+  const git = (...a) => { const argv = ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a]; const shown = `git ${argv.join(' ')}`; return note(fixtureRun('peekFixture', shown, 'git', argv, { cwd: root, encoding: 'utf8', check: true }), shown).stdout.trim(); };
   const logDir = path.join(root, 'docs/devteam/run/log');
   const stamp = (d) => `${d.toISOString().slice(0, 10).replace(/-/g, '')}-${d.toISOString().slice(11, 23).replace(/[:.]/g, '')}`;
   const T0 = Date.now();
@@ -1586,6 +1589,7 @@ export function peekFixture(base, name = 'peek') {
   hand('supervisor', { type: 'observation', source: 'supervisor', subject: 'project', kind: 'retro', detail: 'a week of schema work', source_ref: 'project/retros/2026-11-02.md', refs: [] }, 8 * DAY);
   ids.retro = hand('supervisor', { type: 'observation', source: 'supervisor', subject: 'project', kind: 'retro', detail: 'a week of checkout', source_ref: 'project/retros/2026-11-09.md', refs: [ids.lesson] }, 1 * H);
   hand('supervisor', { type: 'observation', source: 'supervisor', subject: 'project', kind: 'retro', detail: 'a week of receipts', source_ref: 'project/retros/2026-11-16.md', refs: [] }, 0.5 * H);
+  process.stderr.write(`# peekFixture: ${took.n} commands in ${(took.ms / 1000).toFixed(1)} s, slowest ${(took.slow.ms / 1000).toFixed(1)} s: ${took.slow.shown}\n`);
   return { root, ids };
 }
 
@@ -1598,12 +1602,15 @@ export function peekFixture(base, name = 'peek') {
 // withdrawn question, two goals and the threads Q (on q1), P (a spot on the old Inbox page, as an old
 // dashboard wrote it), S (no subject) and G (on goal's card; goal2 has none).
 export function inboxFixture(root, env) {
+  const took = { n: 0, ms: 0, slow: null };
+  const note = (r, shown) => { took.n++; took.ms += r.ms; if (!took.slow || r.ms > took.slow.ms) took.slow = { ms: r.ms, shown }; return r; };
   const dt = (args, role = 'supervisor') => {
-    const r = spawnSync(process.execPath, [path.join(root, 'docs/devteam/scripts/devteam.mjs'), ...args], { cwd: root, env: role ? { ...env, DEVTEAM_ROLE: role } : env, encoding: 'utf8' });
+    const shown = `devteam ${args.join(' ')}`;
+    const r = note(fixtureRun('inboxFixture', shown, process.execPath, [path.join(root, 'docs/devteam/scripts/devteam.mjs'), ...args], { cwd: root, env: role ? { ...env, DEVTEAM_ROLE: role } : env, encoding: 'utf8' }), shown);
     assert.equal(r.status, 0, `${args.join(' ')}: ${r.stderr}`);
     return r.stdout.trim().split('\n')[0].trim();
   };
-  const git = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { cwd: root, encoding: 'utf8' }).trim();
+  const git = (...a) => { const argv = ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a]; const shown = `git ${argv.join(' ')}`; return note(fixtureRun('inboxFixture', shown, 'git', argv, { cwd: root, encoding: 'utf8', check: true }), shown).stdout.trim(); };
   write(path.join(root, 'review/page.html'), '<!doctype html><html><head><meta charset="utf-8"><title>Group the items</title></head>\n<body>\n<p>Look.</p>\n</body></html>\n');
   write(path.join(root, 'review/data.json'), `${JSON.stringify({ rows: [{ id: 'g1' }, { id: 'g2' }] })}\n`);
   // the secrets' file sinks write only gitignored files, so a Post on q4 lands (AC5)
@@ -1641,5 +1648,6 @@ export function inboxFixture(root, env) {
   const P = thread('On the Inbox', { kind: 'page', view: '#inbox', at: { x: 0.5, y: 0.2 } });
   const S = thread('A thought about checkout');
   const G = thread('About this goal', { kind: 'item', ref: `goal:${goal}` });
+  process.stderr.write(`# inboxFixture: ${took.n} commands in ${(took.ms / 1000).toFixed(1)} s, slowest ${(took.slow.ms / 1000).toFixed(1)} s: ${took.slow.shown}\n`);
   return { Q, P, S, G, q: { q1, q2, q3, q4, q5, q6 }, r, L1, L2, answered, defaulted, withdrawn, goal, goal2 };
 }
