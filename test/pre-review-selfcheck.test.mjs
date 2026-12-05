@@ -172,6 +172,26 @@ test('A5: a worker\'s review request at spec or plan waits for a passing self-ch
     assert.match(stale.err, /not the draft its last passing self-check read/);
     assert.equal(sc('sc-06-send', ['spec', '--tick', '1: ran C1 against main again; the red line is unchanged']).status, 0);
     F.ok(F.old, ['send', 'supervisor', 'spec changed; approve please', '--kind', 'review-request'], W('sc-06-send'));
+    // the stage comes from the approvals, not the phase, which lags them (review g, F1)
+    // (a) at phase plan with approve-plan logged: approved, so the build word is not gated
+    add('sc-12-approved');
+    commit('sc-12-approved', { 'spec.md': 'no longer the shape\n', 'plan.md': PLAN }); // approve-plan reads a plan; no self-check is ever run here
+    F.ok(F.old, ['phase', 'plan'], W('sc-12-approved'));
+    F.sup(['act', '--class', 'approve-spec', '--refs', 'sc-12-approved', '--', 'spec ok']);
+    F.sup(['act', '--class', 'approve-plan', '--refs', 'sc-12-approved', '--', 'plan ok']);
+    F.ok(F.old, ['send', 'supervisor', 'spec and plan approved; the build word, please', '--kind', 'review-request'], W('sc-12-approved'));
+    // (b) at phase spec with approve-spec logged: the request is for the plan, gated on the plan's check
+    add('sc-13-plan');
+    commit('sc-13-plan', { 'spec.md': 'no longer the shape\n', 'plan.md': PLAN });
+    F.ok(F.old, ['phase', 'spec'], W('sc-13-plan'));
+    F.sup(['act', '--class', 'approve-spec', '--refs', 'sc-13-plan', '--', 'spec ok']);
+    const planAsk = F.run(F.old, ['send', 'supervisor', 'plan ready for approve-plan', '--kind', 'review-request'], W('sc-13-plan'));
+    assert.notEqual(planAsk.status, 0, 'a plan asked for at phase spec waits for the plan check');
+    assert.match(planAsk.err, /selfcheck plan/);
+    // an owner review page is a decision, not the draft: never gated, even with no plan check yet
+    F.ok(F.old, ['send', 'supervisor', 'review ready: design/rows.html at ticket/sc-13-plan; which rows ship first', '--kind', 'review-request'], W('sc-13-plan'));
+    assert.equal(sc('sc-13-plan', ['plan', '--tick', '1: every task has Files, a test first and its command', 'quality.md §6: opened Task 1 and 2 for each bullet; they do it']).status, 0);
+    F.ok(F.old, ['send', 'supervisor', 'plan ready for approve-plan', '--kind', 'review-request'], W('sc-13-plan'));
     // a ticket past its spec and plan reviews (contract, build) is never asked: no check, and the request goes through
     add('sc-11-past');
     commit('sc-11-past', { 'spec.md': 'no longer the shape\n' });

@@ -18351,6 +18351,17 @@ const ticketDraftRef = (R, id) => [`ticket/${id}`, `origin/ticket/${id}`].find((
 // The stage the ticket's work is at: its last phase that is work, not waiting.
 const WORK_PHASES = ['spec', 'plan', 'contract', 'build', 'verify', 'final-review', 'merging', 'done'];
 const workStageOf = (id) => logObjects('phase').filter((p) => p.created_by === id && WORK_PHASES.includes(p.to)).sort(byTime).pop()?.to ?? null;
+// The stage a review request waits on a self-check for: the first of spec and plan without its approval
+// act, read from the approvals and not the phase, which lags them (a plan asked for at phase spec, a build
+// word asked for at phase plan after approve-plan). Null once both are approved, and null unless the
+// ticket's work is at spec or plan: past plan (contract, build and on) it is never asked again, and a
+// ticket with no work phase yet has no draft to check.
+const selfCheckStageOf = (id) => {
+  if (!['spec', 'plan'].includes(workStageOf(id))) return null;
+  if (!approvalOf(id, 'approve-spec')) return 'spec';
+  if (!approvalOf(id, 'approve-plan')) return 'plan';
+  return null;
+};
 // Was the draft a first pass reviewed self-checked first? A passing check at that commit or an ancestor of it.
 const selfCheckMemo = new Map();
 // A records-in-home ticket's review names the home commit of its records (- Records:) beside the code
@@ -35464,9 +35475,11 @@ function cmdSend() {
   if (from === 'owner' && kind !== 'info') die('the owner sends info messages; answers go through answer <qid>, rulings come from the supervisor');
   if (['ruling', 'answer'].includes(kind) && from !== 'supervisor') die(`only the supervisor sends ${kind} messages`);
   // a worker's spec or plan goes to its review self-checked (worker.md §4, selfcheck)
-  if (kind === 'review-request' && writerClass(from) === 'ticket' && tickets().has(from)) {
-    const stage = workStageOf(from);
-    // Only a ticket whose work is at spec or plan: one past its review (contract, build and on) is never asked.
+  // A backstop at the approval request: worker.md's table asks for it after the stage's review file, so a
+  // skipped check sends the worker back to the draft then. An owner review page (`review ready: <page>`,
+  // worker.md's many-rows flow) is a decision the draft may wait on, not the draft: it is never gated.
+  if (kind === 'review-request' && writerClass(from) === 'ticket' && tickets().has(from) && !/^review ready:/i.test(text)) {
+    const stage = selfCheckStageOf(from);
     if (SELFCHECK_STAGES.includes(stage)) {
       const passed = selfChecks(from, stage);
       if (!passed.length) die(`a review request on a ${stage} follows a passing self-check: run \`devteam.mjs selfcheck ${stage}\` on the committed draft, fix what it finds and tick its rules (worker.md §4), then send this again`);
