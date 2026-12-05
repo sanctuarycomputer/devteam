@@ -6873,7 +6873,8 @@ function approvalStats(since = 0, ts = tickets()) {
   // on the ticket's records branch by the approval. Its time is the later of its newest add commit (a
   // delete and re-add after the release reads as after) and its - Date: line, so neither a missing,
   // back-dated nor future Date line, nor a day-only one on release day, moves a review made after the
-  // release to before it; a record with no add commit found is after it. A rewritten history (a rebase
+  // release to before it; a record with no add commit found is after it. The round must have reviewed
+  // the draft approved (less its Rulings section): a draft rewritten after its review isn't exempt. A rewritten history (a rebase
   // or squash) can move a review made before the release past it: that raise is a false one, which
   // the supervisor sets aside (supervisor.md step 8), never an exemption.
   const releasedAt = Math.min(...[...logObjects('phase').filter((p) => isObj(p.selfcheck)), ...acts.filter((a) => isObj(a.selfcheck))].map((o) => Date.parse(o.created_at)));
@@ -6887,7 +6888,11 @@ function approvalStats(since = 0, ts = tickets()) {
         const added = ref ? String(R.git(['log', ref, '--diff-filter=A', '--format=%ct', '--', `${R.projectRel}/tickets/${x.id}/reviews/${r.file}`]) ?? '').trim().split('\n').filter(Boolean)[0] : null;
         if (!added) return false;
         if (Number(added) * 1000 > x.at) continue;
-        return Math.max(Number(added) * 1000, r.date ?? -Infinity) < releasedAt;
+        if (Math.max(Number(added) * 1000, r.date ?? -Infinity) >= releasedAt) return false;
+        // and that round reviewed the draft approved: the draft at its reviewed commit (its - Records:
+        // commit, else its Verdict sha), less its Rulings section; no such commit here, not exempt
+        const at0 = r.records ?? (r.shaValid ? r.sha : null);
+        return !!at0 && sameDraft(R, x.draft, draftBlob(R, x.id, x.stage, at0));
       }
       return false;
     } catch { return false; }
@@ -6903,7 +6908,8 @@ function approvalStats(since = 0, ts = tickets()) {
     try { gap = selfCheckGap(x.id, x.stage); } catch { gap = null; }
     // a draft committed now that a passing check read is checked, whatever the approval said
     if (!gap || !gap.why) continue;
-    const changed = !!(x.draft && gap.draft && gap.draft !== x.draft);
+    // a change only to the Rulings section is no change (sameDraft)
+    const changed = !!(x.draft && gap.draft && !sameDraft(recordsRepo(x.id), x.draft, gap.draft));
     if (changed || (x.how === 'skipped' && workerBy(x.id, x.created_at) && !preCheck(x))) unchecked.push({ ticket: x.id, stage: x.stage, why: x.why, ...(changed ? { changed: true } : {}) });
   }
   return { by_stage: out, unchecked_worker_drafts: unchecked };
@@ -18514,17 +18520,62 @@ const selfChecks = (id, stage) => logObjects('phase').filter((p) => p.created_by
 // branch (or at a commit), or null. An edit after the check is another blob, so it needs a fresh check.
 const draftPath = (R, id, stage) => `${R.projectRel}/tickets/${id}/${stage}.md`;
 const draftBlob = (R, id, stage, ref) => (R && ref ? R.git(['rev-parse', '--verify', '-q', `${ref}:${draftPath(R, id, stage)}`]) || null : null);
-const ticketDraftRef = (R, id) => [`ticket/${id}`, `origin/ticket/${id}`].find((r) => R.resolveCommit(r)) ?? null;
+// The ticket's records branch, the local one else origin's, by its full ref name: a read-only command
+// answers that from one for-each-ref listing per repo (resolveCommit), not a rev-parse per ticket.
+const ticketDraftRef = (R, id) => [`refs/heads/ticket/${id}`, `refs/remotes/origin/ticket/${id}`].find((r) => R.resolveCommit(r)) ?? null;
+// What an approval approves is a draft less its Rulings section: the worker copies every ruling there
+// after the approval (worker.md, quality.md §1 point 7), and that copy changes nothing approved. The
+// section runs from a "## Rulings" heading (any depth from 2) to the next heading of its depth or higher.
+function draftSansRulings(text) {
+  const kept = [];
+  let depth = 0;
+  for (const l of String(text ?? '').split('\n')) {
+    const h = l.match(/^\s{0,3}(#{1,6})\s+(.*)$/);
+    if (h && depth && h[1].length <= depth) depth = 0;
+    if (h && !depth && h[1].length >= 2 && /^Rulings\b/i.test(h[2].trim())) { depth = h[1].length; continue; }
+    if (!depth) kept.push(l);
+  }
+  return kept.join('\n').trimEnd();
+}
+// Two drafts (git blob ids) are the same approval's when equal, or equal less their Rulings sections.
+// A blob's content never changes, so the answer is kept for the process.
+const sameDraftMemo = new Map();
+function sameDraft(R, a, b) {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const k = [a, b].sort().join('\0');
+  if (!sameDraftMemo.has(k)) {
+    const text = (blob) => { try { return R ? R.git(['cat-file', 'blob', blob]) : null; } catch { return null; } };
+    const ta = text(a);
+    const tb = ta === null ? null : text(b);
+    sameDraftMemo.set(k, ta !== null && tb !== null && draftSansRulings(ta) === draftSansRulings(tb));
+  }
+  return sameDraftMemo.get(k);
+}
 // What keeps a stage's approval: null when a passing self-check read the <stage>.md committed on the
 // ticket's records branch now, else why not, naming the command. A spec rewritten after its approval is
-// another blob, so it is checked again before it is approved again.
+// another blob, so it is checked again before it is approved again; one changed only in its Rulings
+// section (sameDraft) is the draft the check read.
+// recordsRepo dies (process.exit) for a repo this machine can't read, and a try/catch doesn't catch
+// that: a view calls this only for a ticket whose records it can read (approvalStats' readable).
+// A read-only command keeps each answer for the run (its git reads are one sha's).
+let selfCheckGapMemo = null;
 function selfCheckGap(id, stage) {
+  if (gitReadCache) {
+    if (selfCheckGapMemo?.cache !== gitReadCache) selfCheckGapMemo = { cache: gitReadCache, m: new Map() };
+    const k = `${id}\0${stage}`;
+    if (!selfCheckGapMemo.m.has(k)) selfCheckGapMemo.m.set(k, selfCheckGapRead(id, stage));
+    return selfCheckGapMemo.m.get(k);
+  }
+  return selfCheckGapRead(id, stage);
+}
+function selfCheckGapRead(id, stage) {
   const R = recordsRepo(id);
   const draft = draftBlob(R, id, stage, ticketDraftRef(R, id));
   if (!draft) return { draft: null, why: `no ${stage}.md for ${id} on ticket/${id}: a ${stage} is approved once it is committed and the worker's \`devteam.mjs selfcheck ${stage}\` passes on it (worker.md §4)` };
   const passed = selfChecks(id, stage);
   if (!passed.length) return { draft, why: `${id}'s ${stage} has no passing self-check: the worker runs \`devteam.mjs selfcheck ${stage}\` on the committed draft, fixes what it finds and ticks its rules (worker.md §4); approve it after that` };
-  if (!passed.some((p) => p.selfcheck.draft === draft)) return { draft, why: `${id}'s ${stage} is not the draft its last passing self-check read (it changed since): the worker runs \`devteam.mjs selfcheck ${stage}\` again on the committed draft; approve it after that` };
+  if (!passed.some((p) => p.selfcheck.draft === draft) && !passed.some((p) => sameDraft(R, p.selfcheck.draft, draft))) return { draft, why: `${id}'s ${stage} is not the draft its last passing self-check read (it changed since): the worker runs \`devteam.mjs selfcheck ${stage}\` again on the committed draft; approve it after that` };
   return { draft, why: null };
 }
 // Was the draft a first pass reviewed self-checked first? A passing check at that commit or an ancestor of it.

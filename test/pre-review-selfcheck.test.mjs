@@ -355,6 +355,15 @@ test('A8: metrics counts approvals checked and skipped, and raises a worker\'s d
     assert.match(changed.find((f) => f.subject === 'sc-17-owner spec').detail, /its spec changed after its approval \(with --no-selfcheck, "approved as written, no self-check run on it"\), and no passing self-check read the draft committed now/);
     for (const id of ['sc-17-owner', 'sc-18-checked']) assert.equal(sc(id, ['spec', '--tick', '1: ran C1 against main; its red line is in the table']).status, 0);
     assert.deepEqual(findings(), [], 'a passing check of the draft committed now ends it');
+    // a ruling copied into a checked spec's Rulings section after its approval changes nothing approved
+    add('sc-22-rulings');
+    commit('sc-22-rulings', { 'spec.md': SPEC });
+    F.ok(F.old, ['phase', 'spec'], W('sc-22-rulings'));
+    assert.equal(sc('sc-22-rulings', ['spec', '--tick', '1: ran C1 against main; its red line is in the table']).status, 0);
+    assert.match(approve('sc-22-rulings').out, /^a-/);
+    commit('sc-22-rulings', { 'spec.md': `${SPEC}\n## Rulings\n\n- m-20261205-120000000 (supervisor): keep the cache\n` });
+    assert.deepEqual(findings(), [], 'a Rulings copy after a checked approval raises nothing');
+    assert.match(approve('sc-22-rulings').out, /^a-/, 'and the draft with it is still the checked one at the act');
   } finally { F.done(); }
 });
 
@@ -400,7 +409,9 @@ test('A10: approval-unchecked spares a draft reviewed before the self-check, fol
   const SKIP = ['--no-selfcheck', 'reviewed before the self-check'];
   const approve = (id) => F.run(F.old, ['act', '--class', 'approve-spec', '--refs', id, ...SKIP, '--', 'spec ok'], SUP);
   const subjects = () => json(F.sup(['metrics', '--json'])).findings.filter((f) => f.kind === 'approval-unchecked').map((f) => f.subject).sort();
-  const review = (date) => `- Reviewer: sub\n- Date: ${date}\n\n| Id | Severity | Rule | Where | Finding | Disposition |\n|---|---|---|---|---|---|\n\nVerdict: APPROVE ${'a'.repeat(40)}\n`;
+  // a review of the draft at a commit (its Verdict sha)
+  const review = (date) => (sha) => `- Reviewer: sub\n- Date: ${date}\n\n| Id | Severity | Rule | Where | Finding | Disposition |\n|---|---|---|---|---|---|\n\nVerdict: APPROVE ${sha}\n`;
+  const RULED = `${SPEC}\n## Rulings\n\n- m-20261205-120000000 (supervisor): keep the cache\n`;
   try {
     // the ack budget at 0: every set-aside is the owner's (as ack-budget.zero has it)
     const sf = path.join(F.old, 'docs/devteam/project/settings.md');
@@ -410,14 +421,19 @@ test('A10: approval-unchecked spares a draft reviewed before the self-check, fol
     fs.writeFileSync(sf, now);
     F.g(['add', '-A', sf], F.old); F.g(['commit', '-qm', 'ack budget 0'], F.old);
     const day = (n) => new Date(Date.now() + n * 86400000).toISOString().slice(0, 10);
-    const undated = (t) => t.replace(/- Date: [^\n]*\n/, '');
-    const draft = (id, rec) => { add(id); F.ok(F.old, ['phase', 'spec'], W(id)); commit(id, { 'spec.md': SPEC, 'reviews/spec-1.md': rec }); };
+    const undated = (f) => (sha) => f(sha).replace(/- Date: [^\n]*\n/, '');
+    const head = (id) => F.g(['rev-parse', `ticket/${id}`], F.old);
+    // the spec committed, then its review of that commit
+    const draft = (id, rec) => { add(id); F.ok(F.old, ['phase', 'spec'], W(id)); commit(id, { 'reviews/spec-1.md': rec(commit(id, { 'spec.md': SPEC })) }); };
     // in flight at release: a spec reviewed (Date yesterday) and committed before the fleet's first self-check line
     draft('sc-30-pre', review(day(-1)));
     // two more reviewed before it, approved after it: one re-reviewed (spec-2) after the release, one
     // whose review record is deleted and added again after the release
     draft('sc-38-round', review(day(-1)));
     draft('sc-39-readd', review(day(-1)));
+    // two more reviewed before it: one rewritten after the release with no new review, one given a ruling
+    draft('sc-40-rewrite', review(day(-1)));
+    draft('sc-41-rulings', review(day(-1)));
     assert.match(approve('sc-30-pre').out, /^a-/);
     // the release: that act is the fleet's first self-check line; commits from here are a second on
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1100);
@@ -428,26 +444,37 @@ test('A10: approval-unchecked spares a draft reviewed before the self-check, fol
       assert.match(approve(id).out, /^a-/);
     }
     // the round approved is the newest review before the approval: spec-2, committed after the release
-    commit('sc-38-round', { 'reviews/spec-2.md': review(day(-1)) });
+    commit('sc-38-round', { 'reviews/spec-2.md': review(day(-1))(head('sc-38-round')) });
     assert.match(approve('sc-38-round').out, /^a-/);
     // a record deleted and added again after the release reads as after it (its newest add)
     F.g(['checkout', '-q', 'ticket/sc-39-readd'], F.old);
     F.g(['rm', '-q', 'docs/devteam/project/tickets/sc-39-readd/reviews/spec-1.md'], F.old);
     F.g(['commit', '-qm', 'sc-39-readd: review out'], F.old);
     F.g(['checkout', '-q', 'main'], F.old);
-    commit('sc-39-readd', { 'reviews/spec-1.md': review(day(-1)) });
+    commit('sc-39-readd', { 'reviews/spec-1.md': review(day(-1))(head('sc-39-readd')) });
     assert.match(approve('sc-39-readd').out, /^a-/);
+    // the round must have reviewed the draft approved: a rewrite after it isn't exempt; a Rulings copy is no rewrite
+    commit('sc-40-rewrite', { 'spec.md': SPEC.replace('it works', 'it deletes the cache') });
+    assert.match(approve('sc-40-rewrite').out, /^a-/);
+    commit('sc-41-rulings', { 'spec.md': RULED });
+    assert.match(approve('sc-41-rulings').out, /^a-/);
     // a review whose record has no add commit to read (its branch gone; the record only on disk here) is after the release
     add('sc-37-nocommit');
     F.ok(F.old, ['phase', 'spec'], W('sc-37-nocommit'));
     commit('sc-37-nocommit', { 'spec.md': SPEC });
     assert.match(approve('sc-37-nocommit').out, /^a-/);
     F.g(['branch', '-q', '-D', 'ticket/sc-37-nocommit'], F.old);
-    write(path.join(F.old, 'docs/devteam/project/tickets/sc-37-nocommit/reviews/spec-1.md'), review(day(-1)));
+    write(path.join(F.old, 'docs/devteam/project/tickets/sc-37-nocommit/reviews/spec-1.md'), review(day(-1))('a'.repeat(40)));
     const m = json(F.sup(['metrics', '--json']));
-    assert.equal(m.approvals.by_stage.spec.skipped, 10, 'every skip is counted');
-    const all = ['sc-31-post spec', 'sc-32-merged spec', 'sc-33-gone spec', 'sc-34-undated spec', 'sc-35-back spec', 'sc-36-future spec', 'sc-37-nocommit spec', 'sc-38-round spec', 'sc-39-readd spec'];
-    assert.deepEqual(subjects(), all, 'only the draft reviewed and committed before the self-check raises nothing');
+    assert.equal(m.approvals.by_stage.spec.skipped, 12, 'every skip is counted');
+    const all = ['sc-31-post spec', 'sc-32-merged spec', 'sc-33-gone spec', 'sc-34-undated spec', 'sc-35-back spec', 'sc-36-future spec', 'sc-37-nocommit spec', 'sc-38-round spec', 'sc-39-readd spec', 'sc-40-rewrite spec'];
+    assert.deepEqual(subjects(), all, 'only the draft reviewed and committed before the self-check, as reviewed, raises nothing');
+    // an exempt approval stays exempt through a Rulings copy; a change to its body raises it
+    commit('sc-30-pre', { 'spec.md': RULED });
+    assert.deepEqual(subjects(), all, 'a Rulings copy into an exempt spec raises nothing');
+    commit('sc-30-pre', { 'spec.md': RULED.replace('it works', 'it works, and more') });
+    assert.deepEqual(subjects(), [...all, 'sc-30-pre spec'].sort(), 'a body change after an exempt approval raises it');
+    commit('sc-30-pre', { 'spec.md': RULED });
     // the budget as for any finding: the supervisor's ack is refused at 0
     const ack = F.run(F.old, ['ack', 'approval-unchecked', 'sc-31-post', 'spec', '--reason', 'reviewed before'], SUP);
     assert.notEqual(ack.status, 0, 'past the budget the supervisor can\'t set it aside');
@@ -456,7 +483,7 @@ test('A10: approval-unchecked spares a draft reviewed before the self-check, fol
     F.g(['commit', '-q', '--allow-empty', '-m', 'sc-32-merged: landed'], F.old);
     F.g(['push', '-q', 'origin', 'main'], F.old);
     F.sup(['ticket', 'set', 'sc-33-gone', '--json', JSON.stringify({ superseded_by: 'sc-31-post' })]);
-    assert.deepEqual(subjects(), ['sc-31-post spec', 'sc-34-undated spec', 'sc-35-back spec', 'sc-36-future spec', 'sc-37-nocommit spec', 'sc-38-round spec', 'sc-39-readd spec'], 'merged and superseded tickets raise nothing');
+    assert.deepEqual(subjects(), ['sc-31-post spec', 'sc-34-undated spec', 'sc-35-back spec', 'sc-36-future spec', 'sc-37-nocommit spec', 'sc-38-round spec', 'sc-39-readd spec', 'sc-40-rewrite spec'], 'merged and superseded tickets raise nothing');
   } finally { F.done(); }
 });
 
@@ -473,9 +500,13 @@ test('A7: worker.md §4, quality.md §6 and supervisor.md step 8 name the self-c
   // supervisor.md step 8: the finding's window, and drafts reviewed before the self-check shipped
   const sup = doc('process/supervisor.md');
   assert.match(sup, /raises `approval-unchecked <ticket> <stage>` for an approval in the last 7 days, until the ticket merges or is superseded/);
-  assert.match(sup, /A draft approved on a review round committed before the self-check reached this fleet .* can be approved with `--no-selfcheck "reviewed before the self-check"`: it is counted `skipped` and raises nothing while the draft stays as approved; a round reviewed after it is not exempt, and reshaping the draft instead means a reshaped draft/);
+  assert.match(sup, /A draft approved on a review round committed before the self-check reached this fleet .* can be approved with `--no-selfcheck "reviewed before the self-check"`: it is counted `skipped` and raises nothing while the draft stays as approved, its Rulings section aside; a round reviewed after it is not exempt, and reshaping the draft instead means a reshaped draft/);
   assert.match(sup, /`--no-selfcheck "<why>"` approves a committed draft no worker checked .*: it refuses while no `<stage>\.md` is committed on `ticket\/<id>`, and the act records why and which draft/);
   assert.match(sup, /A rewritten history \(a rebase or squash of the ticket branch\) can date a review made before the release after it, and raise the finding falsely: set it aside with `ack approval-unchecked <ticket> <stage>/);
   assert.match(q, /A rewritten history \(a rebase or squash\) can date such a plan's review after the release, so `metrics` raises `approval-unchecked` on it falsely; the supervisor sets that one aside by the ack path/);
+  assert.match(sup, /and which reviewed the draft approved \(the draft at the round's `- Records:` commit, else its Verdict sha, is the approved one less its Rulings section; a draft rewritten after its review, or a round whose reviewed commit isn't found, is not exempt\)/);
+  assert.match(sup, /a change to its Rulings section alone is no change, so the ruling copy worker\.md asks for after an approval raises nothing/);
+  assert.match(sup, /A ticket whose records are in a repo this machine can't read is skipped: `link-unreachable` says why/);
+  assert.match(q, /A change to the plan's Rulings section alone is no change to the approved plan, and `metrics` skips a ticket whose records are in a repo this machine can't read \(`link-unreachable` says why\)/);
   assert.match(sup, /`approve-plan` also refuses while a one-way door on the ticket is unanswered/);
 });
