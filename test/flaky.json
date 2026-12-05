@@ -72,7 +72,7 @@
       "until": "2027-01-04"
     },
     "test/dashboard-data-at-once.test.mjs": {
-      "reason": "failed and went green on a rerun of the same commit at commits holding #950 (29e25d84), test.yml 2026-12-01 to 12-04 (kit-1216): runs 47357622107 (397884b4), 47272896344 (2b1ab88d), 47196045720 (0d914a24), 47142321083 (0d43235e), each attempt 1, a 'rest' shard on Node 18 or 22; 7 more flips before #950",
+      "reason": "failed and went green on a rerun of the same commit at commits holding #950 (29e25d84), test.yml 2026-12-01 to 12-04 (kit-1216): runs 47357622107 (397884b4), 47272896344 (2b1ab88d) and 47196045720 (0d914a24), each attempt 1, a 'rest' shard on Node 18 or 22; a fourth (0d43235e) ran on kit-1200's concurrency experiment and is not counted; 7 more flips before #950",
       "cause": "not found. The first test's read comes back 'true' where null is expected (a stale note while a build runs); the third test's 'no read marked stale while builds keep up' fails with every read STALE. Both race builds against DATA_WAIT_MS on a loaded runner. Fix ticket asked of the supervisor (m-20261204-235727359)",
       "until": "2026-12-19",
       "tests": [
