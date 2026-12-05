@@ -10480,11 +10480,21 @@ const APPROVED_NEEDS_RECOMMENDATION = ['strategy-change', 'self-change', 'exteri
 const YES_LABEL = /^\s*yes\b/i;
 // The owner's yes to an older question in one of those classes asked with no recommendation: it
 // approves nothing (ownerAnswer), so it settles nothing either; ask lets the same question through
-// again, saying why, never pointing at --approved. After an Edit or a No, the answer is the owner's
-// decision, as for any question.
+// again, saying why, never pointing at --approved. Only a plain yes counts as one: an owner-decision
+// with no one-way-door reason, answered by the owner's pick of its only choice starting with Yes, with
+// no note or words beside it, that choice a plain "Yes" or a yes to the draft as drafted ("Yes, add as
+// drafted"). Anything else, a note ("— but drop V9"), the owner's own words, a "Yes, keep the current
+// one", a No or an Edit, is the owner's decision and stands, as for any question.
+const YES_PLAIN = /^\s*yes(?:\s*[,.:;—–-]?\s*(?:add|adopt|land|approve|apply|merge)(?:\s+as drafted|\s+the draft(?:\s+as drafted)?))?\s*[.!]?\s*$/i;
 function unusableYes(v) {
-  const said = String(v?.label ?? v?.answer ?? '');
-  return !!v && v.status === 'answered' && v.answered_by === 'owner' && APPROVED_NEEDS_RECOMMENDATION.includes(v.class) && !String(v.recommendation ?? '').trim() && YES_LABEL.test(said) && !/^\s*yes\s*[,.:;—–-]?\s*but\b/i.test(said);
+  if (!v || v.status !== 'answered' || v.answered_by !== 'owner' || v.kind !== 'owner-decision') return false;
+  if (!APPROVED_NEEDS_RECOMMENDATION.includes(v.class) || String(v.recommendation ?? '').trim()) return false;
+  if (isDoorQuestion(v) || [].concat(v.why_asked?.reasons ?? []).includes('one-way-door') || v.in_words || v.reading || (v.secrets ?? []).length) return false;
+  const norm = (x) => String(x ?? '').trim().toLowerCase();
+  const yes = (v.labels ?? []).filter((l) => YES_LABEL.test(l));
+  if (yes.length !== 1 || !YES_PLAIN.test(yes[0]) || norm(v.label) !== norm(yes[0])) return false;
+  // the pick alone: a note beside it may narrow or decline what the yes is to
+  return v.in_words === false ? !String(v.words ?? '').trim() : norm(v.answer) === norm(yes[0]);
 }
 // a later question (not withdrawn) of v's class asking nearly the same: the owner was asked again, and
 // that question is the one that counts, so v's yes is no reason to ask again
@@ -12353,7 +12363,7 @@ function askLine({ thread, about, reask } = {}) {
   const qChange = orderAsked ? { order: orderAsked } : recurringChange ?? goalChangeFlag(cls);
   if (rungC && !from) die("no --from: where this question came from is unknown; name the owner's turn, the relayed-ask record or the record it came from (--from <id>)");
   // a recommendation the card draws as a choice can always be picked, with a note (pickLineBytes)
-  // after every other check (the change a goal-change proposes, --from), so those say their own words first
+  // after the already-decided check, the change a goal-change proposes and --from, so those say their own words first
   if (approvalRec.refusal) die(approvalRec.refusal);
   if (recommendation && !['goal-approval', 'owner-action', 'review'].includes(kind) && !(secrets ?? []).length && pickLineBytes(recommendation, cls) > LINE_MAX) die(`--recommendation is ${Buffer.byteLength(JSON.stringify(recommendation)) - 2} bytes as the log writes it: the owner picks it as a choice, and their answer line holds it twice beside their note and a standing rule, so keep it to ${pickLabelMax(cls)} bytes or less (the reasons go in --context)`);
   return appendLog({

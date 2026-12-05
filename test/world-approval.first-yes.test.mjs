@@ -60,11 +60,11 @@ test('an older question asked with no recommendation approves nothing, and askin
   const rel = FILES.strategy.rel;
   let n = 0;
   // a question as an older kit let it be asked: choices, no recommendation, the draft pinned
-  const legacy = (slug, { options = ['Yes, add as drafted', 'Edit'], cls = 'strategy-change', question, links = true } = {}) => {
+  const legacy = (slug, { options = ['Yes, add as drafted', 'Edit'], cls = 'strategy-change', question, links = true, reasons = ['owner-only'] } = {}) => {
     // (options: the old question's choices)
     const id = `q-20261203-2126${47100 + ++n}-supervisor`;
     const ref = g(['rev-parse', `chore-${slug}`], old);
-    supLine({ id, type: 'question', op: 'new', kind: 'owner-decision', class: cls, reasons: ['owner-only'], question: question ?? `Add this North star and Values to the strategy (${n})? Yes adds them as drafted; Edit with your changes.`, options, ...(links ? { links: [{ title: 'The strategy', path: rel, ref, blob: g(['rev-parse', `${ref}:${rel}`], old) }] } : {}) });
+    supLine({ id, type: 'question', op: 'new', kind: 'owner-decision', class: cls, reasons, why_asked: { reasons }, question: question ?? `Add this North star and Values to the strategy (${n})? Yes adds them as drafted; Edit with your changes.`, options, ...(links ? { links: [{ title: 'The strategy', path: rel, ref, blob: g(['rev-parse', `${ref}:${rel}`], old) }] } : {}) });
     return id;
   };
   const askAgain = (text, cls, more = [], { because = true } = {}) => W.run(old, ['ask', '--question', text, '--options', 'Yes, add as drafted', 'Edit', '--recommendation', 'Yes, add as drafted', '--class', cls, '--reasons', 'owner-only', '--stake', '2', '--urgency', '1', ...(because ? ['--new-because', 'the test asks again'] : []), '--from', ok(old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', text], SUP).split('\n')[0].trim(), ...more], SUP);
@@ -100,6 +100,28 @@ test('an older question asked with no recommendation approves nothing, and askin
     const edited = legacy('ns', { question: 'Add the Values section to the strategy as drafted?' });
     ok(old, ['answer', edited, '--choice', 'Edit']);
     refused(said(askAgain('Add the Values section to the strategy as drafted?', 'strategy-change', ['--links', JSON.stringify([W.link('strategy', 'chore-ns')])], { because: false })), new RegExp(`the owner already decided this: ${edited}`), 'FY2 an Edit still settles it');
+    // only a plain pick of the only yes settles nothing: a note, the owner's own words, a Yes that keeps
+    // the current text, or a one-way door's yes is the owner's decision, as on main
+    const linkNs = ['--links', JSON.stringify([W.link('strategy', 'chore-ns')])];
+    for (const [t, opts, answer, why, more = {}] of [
+      ['Add the Principles section to the strategy as drafted?', ['Yes, add as drafted', 'Edit'], ['but drop V9', '--choice', 'Yes, add as drafted'], 'P1 a pick with a note'],
+      ['Add the Beliefs section to the strategy as drafted?', ['Yes, add as drafted', 'Edit'], ['Yes, only the North star, not the Values'], 'P2 the owner\'s own words'],
+      ['Replace the Mission section of the strategy with the draft?', ['Yes, keep the current one', 'No, adopt the draft'], ['--choice', 'Yes, keep the current one'], 'P3 a Yes that keeps the current text'],
+      ['Add the Tenets section to the strategy as drafted?', ['Yes, add as drafted', 'Edit'], ['Yes, add as drafted — except V9'], 'P4 a typed yes with words after it'],
+      ['Add the Commitments section to the strategy as drafted?', ['Yes, add as drafted', 'Edit'], ['--choice', 'Yes, add as drafted'], 'a one-way door\'s plain yes', { reasons: ['owner-only', 'one-way-door'] }],
+    ]) {
+      const q = legacy('ns', { question: t, options: opts, ...more });
+      ok(old, ['answer', q, ...answer]);
+      refused(said(askAgain(t, 'strategy-change', linkNs, { because: false })), new RegExp(`the owner already decided this: ${q}`), `FY2 ${why}: still decided`);
+    }
+    // a plain yes asked again with --new-because keeps it: the owner reads why first
+    const t5 = 'Add the Pillars section to the strategy as drafted?';
+    const yes5 = legacy('ns', { question: t5 });
+    ok(old, ['answer', yes5, '--choice', 'Yes, add as drafted']);
+    const re5 = askAgain(t5, 'strategy-change', linkNs);
+    assert.equal(re5.status, 0, re5.err);
+    assert.doesNotMatch(re5.err, /--new-because is for asking again a decision the owner made; nothing they answered is that decision/, 'FY2 --new-because kept for an old plain yes');
+    assert.equal(json(ok(old, ['questions', '--id', re5.out.trim(), '--json']))[0].new_because, 'the test asks again', 'FY2 --new-because recorded');
     // only after a yes: after an Edit, the owner's answer is the reason to ask again
     for (const [pick, says, word] of [['Yes, add as drafted', true, 'shorter'], ['Edit', false, 'longer'], ['Yes, but shorter', false, 'plainer']]) {
       const t = `Adopt the review checklist's ${word} wording for the release gate?`;
