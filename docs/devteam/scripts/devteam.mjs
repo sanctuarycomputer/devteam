@@ -39332,7 +39332,7 @@ function npmRun(args, { cwd, timeout = 120000 } = {}) {
 // package-lock.json into kitDir, packagePinPair's output for the registry's manifest of
 // <package_name from main's settings>@<tag without its v>, layout from the manifest's devteam.layout.
 // It returns { exit, line } and throws nothing; only the kit's own log write can still die (a refused
-// line, the log's lock past its wait), which is why chore start runs it as a command of its own. Best effort before layout 2: no npm on PATH, an npm older than 9.5, a registry that can't be reached and a version not published leave both files
+// line, the log's lock past its wait), which is why chore start runs it as a command of its own. Best effort before layout 2: no npm on PATH, an npm older than 9.5, a registry that can't be reached and a version not published (never-published when npm has no version of the package at all) leave both files
 // as they were, exit 0, and log a package-pin-skipped observation naming the cause, which
 // packagePinFindings turns into a finding; a pin written logs package-pinned, which clears it. A tag that
 // isn't vX.Y.Z, a bad DEVTEAM_NPM_REGISTRY, a temp folder it can't make, an unreadable main, a
@@ -39381,7 +39381,9 @@ function packagePin(kitDir, tag, { sync = null } = {}) {
   const note = (kind, detail, cause) => {
     try {
       const good = kind === 'package-pinned' || kind === 'package-source-npm-ready';
-      appendLog({ type: 'observation', source: { ticket: 'worker', planner: 'planner', responder: 'responder' }[writerClass(by)] ?? 'supervisor', subject: `package:${tag}`, kind, detail, severity: good ? 1 : kind === 'package-source-differs' ? 3 : 2, valence: good ? 1 : -1, source_key: `package-pin:${tag}:${cause}` }, by);
+      // a package never published is a record, not a fault: severity 1, neutral
+      const quiet = cause === 'never-published';
+      appendLog({ type: 'observation', source: { ticket: 'worker', planner: 'planner', responder: 'responder' }[writerClass(by)] ?? 'supervisor', subject: `package:${tag}`, kind, detail, severity: good || quiet ? 1 : kind === 'package-source-differs' ? 3 : 2, valence: good ? 1 : quiet ? 0 : -1, source_key: `package-pin:${tag}:${cause}` }, by);
     } catch {}
   };
   const skip = (cause, why, exit = 0) => {
@@ -39481,7 +39483,20 @@ function packagePin(kitDir, tag, { sync = null } = {}) {
       if (!code) { try { code = JSON.parse(r.stdout)?.error?.code ?? null; } catch {} }
       if (r.error === 'ETIMEDOUT') code = 'ETIMEDOUT';
       if (typeof code === 'string' && /^(ECONN[A-Z]*|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|ENETUNREACH|EHOSTUNREACH|E5[0-9][0-9]|E429)$/.test(code)) return skip('unreachable', `the registry ${r.registry} can't be reached (${code})`);
-      if (code === 'E404') return skip('unpublished', `${name}@${version} is not published on ${r.registry} (E404)`);
+      if (code === 'E404') {
+        // the package itself asked (30 s): its own E404 is a package never published, which no supervisor
+        // can fix, so it is a skip of its own (never-published) that packagePinFindings raises nothing for;
+        // any other answer (a version list, no answer, another failure) is the version's unpublished
+        let any = null;
+        try { any = npm(['view', name, 'versions', '--json'], 30000); } catch {}
+        let anyCode = null;
+        if (any && (any.status !== 0 || any.error)) {
+          anyCode = /^npm (?:error|ERR!) code (\S+)/m.exec(any.stderr)?.[1] ?? null;
+          if (!anyCode) { try { anyCode = JSON.parse(any.stdout)?.error?.code ?? null; } catch {} }
+        }
+        if (anyCode === 'E404') return skip('never-published', `no version of ${name} has ever been published on ${r.registry} (E404), so there is nothing to pin from it yet`);
+        return skip('unpublished', `${name}@${version} is not published on ${r.registry} (E404)`);
+      }
       return skip('npm-failed', `npm view ${name}@${version} failed (${code ?? r.error ?? `exit ${r.status}`})`, 1);
     }
     let man = null;
@@ -39497,7 +39512,9 @@ function packagePin(kitDir, tag, { sync = null } = {}) {
   } finally { fs.rmSync(view, { recursive: true, force: true }); }
 }
 // Each tag whose latest package pin in the last 14 days was skipped is a medium finding naming the
-// cause, until a pin of that tag is written (package-pinned) or the supervisor acks it.
+// cause, until a pin of that tag is written (package-pinned) or the supervisor acks it; a skip whose
+// cause is never-published (no version of the package on the registry at all) is none, and neither is
+// an npm unpublished one (E404) older than the newest never-published.
 // kit-1057: the switch-back checks (package pin's npm view, logged as package-source-npm-ready or
 // package-source-differs). A check stands until package pin writes its tag again (a re-pin, whose own
 // check, if any, is the newer one); merge's install of that tag doesn't count.
@@ -39537,8 +39554,15 @@ function packagePinFindings(add, now = Date.now(), settings = (() => { const m =
     const tag = subject.slice('package:'.length);
     add('medium', 'package-source-differs', tag, String(o.detail ?? '').slice(0, 300), `don't switch back yet: npm's ${settings.package_name}@${tag.slice(1)} and its GitHub release differ, a tampering signal; compare the two packs and tell the owner`);
   }
+  // a package never published on the registry (package pin's never-published skip) raises nothing: no
+  // supervisor can fix it, and the next pin once a version exists logs another cause, or pins. Nor does
+  // an npm unpublished skip (E404) from before the newest never-published one: no version then either
+  // (the old kit's word for it)
+  const never = (o) => String(o.source_key ?? '').endsWith(':never-published');
+  const lastNever = [...latest.values()].filter((o) => o.kind === 'package-pin-skipped' && never(o)).map((o) => o.created_at).sort().at(-1) ?? null;
   for (const [subject, o] of latest) {
     if (o.kind !== 'package-pin-skipped') continue;
+    if (never(o) || (lastNever && String(o.source_key ?? '').endsWith(':unpublished') && String(o.detail ?? '').includes('(E404)') && o.created_at <= lastNever)) continue;
     const tag = subject.slice('package:'.length);
     add('medium', 'package-pin-skipped', tag, String(o.detail ?? '').slice(0, 300), `the sync's pin was left as it was: fix the cause, then devteam.mjs package pin ${tag} in .worktrees/chore-devteam-sync-${tag} and chore pr it; before layout 2 the sync may merge without it`);
   }
