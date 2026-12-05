@@ -5341,9 +5341,9 @@ function supervisorHeld(key) {
   } catch { return { count: 0, oldest_ms: 0 }; }
 }
 let heldSeq = 0;
-function holdLine(key, target, line, paste = null, extra = null) {
+function holdLine(key, target, line, paste = null, extra = null, atMs = Date.now()) {
   const dir = heldDir(key);
-  const name = `${String(Date.now()).padStart(15, '0')}-${String(process.pid).padStart(8, '0')}-${String(++heldSeq).padStart(5, '0')}`;
+  const name = `${String(Number.isFinite(atMs) ? Math.min(atMs, Date.now()) : Date.now()).padStart(15, '0')}-${String(process.pid).padStart(8, '0')}-${String(++heldSeq).padStart(5, '0')}`;
   try {
     fs.mkdirSync(dir, { recursive: true });
     // written whole, then named: a flush never reads half a line
@@ -13754,12 +13754,13 @@ function cmdThread() {
     if (route.to === 'session' && writerClass(route.session) === 'session') {
       const who = sessionWords(route.session);
       const r = startThreadSession(t.id);
+      const turnMs = (() => { const m = /^u-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})(\d{3})-/.exec(String(u?.id ?? '')); return m ? Date.UTC(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6], +m[7]) : Date.now(); })();
       const key = `${tmuxSession()}:${route.session}`;
       const line = ownerTurnLine(t, words, files);
       // no room now (the hard ceiling, a drained or parked fleet, memory at its ceiling): the turn is
       // held for the session's window, said in the thread, and the tick starts the session once there is room
       if (r.problem && r.wait) {
-        if (!holdLine(key, tmuxTarget(route.session), line, droppedPaths(files), { session_busy: true, session_wait: true })) return `not delivered: ${who} couldn't start (${r.problem}), and the turn couldn't be held; the supervisor gets it if there's no reply in ${SESSION_OVERDUE_MS / 60000} minutes`;
+        if (!holdLine(key, tmuxTarget(route.session), line, droppedPaths(files), { session_busy: true, session_wait: true }, turnMs)) return `not delivered: ${who} couldn't start (${r.problem}), and the turn couldn't be held; the supervisor gets it if there's no reply in ${SESSION_OVERDUE_MS / 60000} minutes`;
         threadSessionNotice(t.id, `Your message waits: this thread's agent can't start yet (${r.problem}). It starts and reads your message once there is room.`);
         return `waits for ${who}: ${r.problem}; it starts once there is room, and the turn is typed then`;
       }
@@ -13773,8 +13774,11 @@ function cmdThread() {
         const typed = stamped(u, typeInto(r.target, line, droppedPaths(files)));
         if (typed === true) return `sent to ${who}`;
       }
-      if (!holdLine(key, r.target, line, droppedPaths(files), { session_busy: true })) return `not delivered: ${who}'s terminal didn't take it, and it couldn't be held; the supervisor gets it if there's no reply in ${SESSION_OVERDUE_MS / 60000} minutes`;
-      if (before) flushHeld(key, { release: true });
+      // held under the turn's own time: a turn written while this one's start ran is held after it
+      if (!holdLine(key, r.target, line, droppedPaths(files), { session_busy: true }, turnMs)) return `not delivered: ${who}'s terminal didn't take it, and it couldn't be held; the supervisor gets it if there's no reply in ${SESSION_OVERDUE_MS / 60000} minutes`;
+      // the owner's next turn releases what was held before it, unless this turn started the session:
+      // what is held then came after it
+      if (before && !r.made && !r.starting) flushHeld(key, { release: true });
       else flushHeld(key);
       // the timer: a watcher of its own types it once the session is idle, or at SESSION_HOLD_MAX_MS
       if (heldPending(key)) startSessionWatch(t.id);
