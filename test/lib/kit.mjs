@@ -449,15 +449,41 @@ export function gitShim(F, mode = '') {
   return { env: { PATH: `${dir}${path.delimiter}${process.env.PATH}` }, calls: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : ''), reset: () => fs.rmSync(log, { force: true }) };
 }
 
+// One command a fixture runs (bareProject, peekFixture, inboxFixture), bounded: a hang in a file's
+// before() then fails in a minute, naming the fixture and the command, where it printed only
+// "TAP version 13" until the runner's 300 s watchdog (kit-1253 final-1 F1, kit-1257). SIGKILL, as a
+// child that ignores SIGTERM keeps spawnSync waiting past its timeout. A command that ran out of time
+// is refused at once the next time this process asks for it: a fixture whose build failed is built
+// again per test or part, and a minute each would reach the watchdog anyway. shown is the command
+// as the error names it; check makes a non-zero exit throw, as execFileSync does. The result has ms,
+// the command's wall time.
+export const FIXTURE_CMD_S = 60;
+const fixtureTimedOut = new Set();
+export function fixtureRun(step, shown, file, args, opts = {}) {
+  const what = `${step}: ${shown.length > 160 ? `${shown.slice(0, 160)}…` : shown}`;
+  if (fixtureTimedOut.has(what)) throw new Error(`${what}: no exit in ${FIXTURE_CMD_S} s earlier in this process, not run again`);
+  const { check, ...o } = opts;
+  const t0 = Date.now();
+  const r = spawnSync(file, args, { ...o, timeout: FIXTURE_CMD_S * 1000, killSignal: 'SIGKILL' });
+  r.ms = Date.now() - t0;
+  if (r.error?.code === 'ETIMEDOUT') {
+    fixtureTimedOut.add(what);
+    throw new Error(`${what}: no exit in ${FIXTURE_CMD_S} s, killed`);
+  }
+  if (r.error) throw new Error(`${what}: ${r.error.message}`);
+  if (check && r.status !== 0) throw new Error(`Command failed: ${shown}\n${r.stderr ?? ''}`);
+  return r;
+}
+
 // A fresh project of its own, for tests that need more than one instance on the machine.
 export function bareProject(base, name) {
   const r = path.join(base, name);
   fs.mkdirSync(r);
-  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: r });
+  fixtureRun('bareProject', 'git init -q -b main', 'git', ['init', '-q', '-b', 'main'], { cwd: r, check: true });
   // a fixture is a repo of its own: a kit copied into a folder of another repo would take that repo's home
-  assert.equal(fs.realpathSync(execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: r, encoding: 'utf8' }).trim()), fs.realpathSync(r), 'a fixture is a repo of its own');
+  assert.equal(fs.realpathSync(fixtureRun('bareProject', 'git rev-parse --show-toplevel', 'git', ['rev-parse', '--show-toplevel'], { cwd: r, encoding: 'utf8', check: true }).stdout.trim()), fs.realpathSync(r), 'a fixture is a repo of its own');
   fs.cpSync(kit, path.join(r, 'docs', 'devteam'), { recursive: true, filter: (p) => !/[\\/](project|run)([\\/]|$)/.test(p.slice(kit.length)) });
-  const i = spawnSync(process.execPath, [path.join(r, 'docs/devteam/scripts/devteam.mjs'), 'init', '--name', name], { cwd: r, encoding: 'utf8' });
+  const i = fixtureRun('bareProject', `devteam init --name ${name}`, process.execPath, [path.join(r, 'docs/devteam/scripts/devteam.mjs'), 'init', '--name', name], { cwd: r, encoding: 'utf8' });
   assert.equal(i.status, 0, i.stderr);
   return r;
 }
