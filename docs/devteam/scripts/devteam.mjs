@@ -41813,6 +41813,31 @@ function recurringJobHealth() {
   const notPassing = (r) => r.status !== 'pass';
   const median = (xs) => { const s = [...xs].sort((a, b) => a - b); const m = Math.floor(s.length / 2); return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
   const STOP = null;
+  // C4 (kit-165): a change is drafted only while the owner would still be asked it (recurringBlocks:
+  // declined and not reopened is not); a name with a question pending (open, or the owner's Yes not yet
+  // landed as landings reads a landing, not superseded) shows that question instead of a draft
+  const declines = recurringDeclines();
+  const askable = (name, e) => !recurringBlocks({ [name]: e }, jobs, declines).length;
+  const landedBy = new Set(acts.map((a) => a.approved_by));
+  const pendingOf = (name) => R.questions().filter((v) => { const sh = R.shown(v); return sh && Object.hasOwn(sh, name) && (v.status === 'open' || (ownYes(v) && !landedBy.has(v.id) && !R.superseded(v))); }).at(-1)?.id ?? null;
+  // a landed raise of fail_after: a landing whose kit-written approval line (ask writes it, and refuses
+  // it from anyone else) reads "recurring.<name>: main has <a>; would be <b>" with b's fail_after above a's;
+  // over all the name's landings. The question's first line holds what the kit wrote.
+  const asked = new Map();
+  for (const L of readLog().lines) if (L.type === 'question' && L.op === 'new' && L.class === 'recurring-edit' && !asked.has(L.id)) asked.set(L.id, L);
+  const raised = (name) => landings(name).some(({ qid }) => {
+    const ctx = String(asked.get(qid)?.context ?? '').split(/\r\n|\r|\n/);
+    const h = ctx.indexOf(R.HEADER);
+    const pre = `recurring.${name}: main has `;
+    return h >= 0 && ctx.slice(h + 1).some((l) => {
+      if (!l.startsWith(pre)) return false;
+      const body = l.slice(pre.length);
+      for (let i = body.indexOf('; would be '); i >= 0; i = body.indexOf('; would be ', i + 1)) {
+        try { const a = JSON.parse(body.slice(0, i)); const b = JSON.parse(body.slice(i + '; would be '.length)); return isObj(a) && isObj(b) && RF.failAfter(b) > RF.failAfter(a); } catch {}
+      }
+      return false;
+    });
+  });
   // a check's signals
   const checkSignals = (name, entry, fromMs) => {
     const out = [];
@@ -41829,7 +41854,7 @@ function recurringJobHealth() {
           kind: 'flapping', evidence: after.map((r) => r.id),
           text: `It changed between passing and not passing ${after.length} times in the last 30 days.`,
           drafts: [
-            ...(fa < S.fields.fail_after.max ? [{ entry: { ...entry, fail_after: fa + 1 }, may: `Raise fail_after to ${fa + 1}, so one stray result raises nothing.` }] : []),
+            ...(fa < S.fields.fail_after.max && !raised(name) ? [{ entry: { ...entry, fail_after: fa + 1 }, may: `Raise fail_after to ${fa + 1}, so one stray result raises nothing.` }] : []),
             { entry: STOP, may: 'Stop it: its command needs fixing before its results mean anything.' },
           ],
         });
@@ -41961,13 +41986,16 @@ function recurringJobHealth() {
     const fromMs = fromOf(name, entry);
     const found = (entry.kind === 'check' ? checkSignals(name, entry, fromMs) : choreSignals(name, entry, fromMs)).sort((a, b) => (a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0));
     const signals = [];
+    const pend = found.length ? pendingOf(name) : null;
     for (const s of found) {
-      const d = s.drafts[0];
+      // the first change C4 would still ask; with every one declined, the signal is not listed
+      const d = s.drafts.find((x) => askable(name, x.entry)) ?? (pend ? s.drafts[0] : null);
+      if (!d) continue;
       const ev = s.evidence.join(' ');
-      const draft = d.entry === STOP
+      const draft = pend ? null : d.entry === STOP
         ? `devteam.mjs recurring propose ${name} --stop --why ${shq(s.text)} --evidence ${ev}`
         : `devteam.mjs recurring propose ${name} --json ${shq(JSON.stringify(d.entry))} --why ${shq(s.text)} --evidence ${ev}`;
-      signals.push({ kind: s.kind, since: since(s.evidence), text: s.text, may: d.may, evidence: s.evidence, draft, pending: null });
+      signals.push({ kind: s.kind, since: since(s.evidence), text: s.text, may: d.may, evidence: s.evidence, draft, pending: pend ? `(a question for ${name} is pending: ${pend})` : null });
     }
     res.set(name, signals);
   }
