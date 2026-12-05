@@ -448,6 +448,126 @@ const twoLooksAgo = (F, min, pane) => {
 const lookOnce = (F, env) => { const r = F.run(['accounts-tick'], env); assert.equal(r.status, 0, r.stderr); };
 const NO_COMMAND = [/recover/, /devteam\.mjs/, /--[a-z]/, /\btmux\b/];
 
+test('kit-1261 W1: a supervisor pane stuck busy four tick_minutes after its check, quit to a shell, or running Codex or OpenCode counts its look untyped, and the finding, hello\'s alert and machine status say which, with what works there', { timeout: 300000 }, async (t) => {
+  const cases = [
+    { what: 'a turn still running past four tick_minutes', screen: BUSY, min: 61, pane: 'busy', detail: /^no wait or tick for 61 min while goal:g-1 merge-it is owed, and its pane shows a turn still running \(3 looks; the watchdog types nothing into a running turn\)$/, suggestion: /^look at its pane: a turn running with no wait for 61 min may be stuck; interrupt it there \(Esc\), then recover --nudge types the line$/, alert: /is owed, and its pane shows a turn still running: look at its terminal$/, machine: /no wait or tick for 61 min with a move owed, and its pane shows a turn still running; look at its pane \(Esc there if it is stuck\), then from there: node docs\/devteam\/scripts\/devteam\.mjs recover --nudge$/ },
+    { what: 'an agent quit to a shell', screen: AT_SHELL, cmd: 'bash', min: 31, pane: 'shell', detail: /^no wait or tick for 31 min while goal:g-1 merge-it is owed: its agent has quit, and its pane is at a shell prompt \(3 looks; the watchdog types nothing into a shell\)$/, suggestion: /^recover --force starts it again: with its pane at a shell, plain recover reads it as stopped and leaves it so$/, alert: /is owed, and its agent has quit to a shell: look at its terminal$/, machine: /and its agent has quit to a shell; from there: node docs\/devteam\/scripts\/devteam\.mjs recover --force$/ },
+    { what: 'Codex', screen: CODEX, name: 'codex.js', min: 31, pane: 'codex', detail: /^no wait or tick for 31 min while goal:g-1 merge-it is owed: it runs Codex, whose screen the watchdog can't read, so no line was typed \(3 looks\)$/, suggestion: /^look at its terminal: recover --nudge and --restart work only for Claude Code$/, alert: /is owed, and it runs Codex, which the watchdog can't type into: look at its terminal$/, machine: /and it runs Codex, which the watchdog can't type into; look at its terminal$/ },
+    { what: 'Codex on a turn still running past four tick_minutes', screen: BUSY, name: 'codex.js', min: 61, pane: 'codex', detail: /^no wait or tick for 61 min while goal:g-1 merge-it is owed: it runs Codex, whose screen the watchdog can't read, so no line was typed \(3 looks\)$/, suggestion: /^look at its terminal: recover --nudge and --restart work only for Claude Code$/, alert: /is owed, and it runs Codex, which the watchdog can't type into: look at its terminal$/, machine: /and it runs Codex, which the watchdog can't type into; look at its terminal$/ },
+    { what: 'OpenCode', screen: EMPTY_PROMPT, name: 'opencode', min: 31, pane: 'opencode', detail: /: it runs OpenCode, whose screen the watchdog can't read, so no line was typed \(3 looks\)$/, suggestion: /^look at its terminal: recover --nudge and --restart work only for Claude Code$/, alert: /and it runs OpenCode, which the watchdog can't type into: look at its terminal$/, machine: /and it runs OpenCode, which the watchdog can't type into; look at its terminal$/ },
+  ];
+  // one fixture: each case starts clean, with its own stand-in agent and pane
+  const F = fixture('wd-k1');
+  try {
+    for (const c of cases) {
+      await t.test(c.what, async () => {
+        const a = standIn(F, { name: c.name ?? 'claude.cjs' });
+        try {
+          clean(F);
+          const tm = fakeTmux(F, { pid: a.pid, screen: c.screen, cmd: c.cmd ?? 'node' });
+          owe(F);
+          twoLooksAgo(F, c.min);
+          lookOnce(F, tm.env);
+          const q = quiet(F);
+          assert.equal(q?.looks, 3, `the look counts: ${JSON.stringify(q)}`);
+          assert.equal(q.pane, c.pane, 'what the look found');
+          assert.equal(q.nudged, 0, 'nothing typed');
+          assert.equal(tm.keys(), '', 'no key sent');
+          assert.match(tm.calls(), /"capture-pane"|"display-message"/, 'the kit asked the fake tmux');
+          const f = json(F.run(['metrics', '--json'], tm.env).stdout).findings.find((x) => x.kind === 'supervisor-quiet');
+          assert.equal(f?.severity, 'high');
+          assert.match(f.detail, c.detail);
+          assert.match(f.suggestion, c.suggestion);
+          const h = json(F.run(['hello', '--json', '--no-kit'], { ...tm.env, DEVTEAM_ROLE: '' }).stdout);
+          assert.match(h.alert ?? '', c.alert);
+          for (const re of NO_COMMAND) assert.doesNotMatch(JSON.stringify({ ...h, root: null }), re, 'no command in hello --json');
+          const m = F.run(['machine', 'status'], { ...tm.env, DEVTEAM_ROLE: '' }).stdout.split('\n').find((l) => l.startsWith('machine: supervisor quiet in '));
+          assert.match(m ?? '', c.machine);
+        } finally { a.stop(); }
+      });
+    }
+    await t.test('an idle Claude Code pane: the line, and today\'s words, whole', async () => {
+      const a = standIn(F);
+      try {
+        clean(F);
+        const tm = fakeTmux(F, { pid: a.pid, screen: IDLE });
+        owe(F);
+        twoLooksAgo(F, 31);
+        lookOnce(F, tm.env);
+        const q = quiet(F);
+        assert.equal(q?.looks, 3);
+        assert.equal(q.pane, undefined, 'no pane word');
+        assert.equal(q.nudged, 1, 'the line typed');
+        assert.match(tm.keys(), /From the kit: you haven't run wait for 31 min and goal:g-1 merge-it is owed\./);
+        const f = json(F.run(['metrics', '--json'], tm.env).stdout).findings.find((x) => x.kind === 'supervisor-quiet');
+        assert.equal(f?.detail, 'no wait or tick for 31 min while goal:g-1 merge-it is owed, after 3 looks (1 line typed into its pane, unanswered)');
+        assert.equal(f.suggestion, 'recover --nudge types the line once more; recover --nudge --restart relaunches the supervisor on its own conversation, as after a usage limit');
+        const h = json(F.run(['hello', '--json', '--no-kit'], { ...tm.env, DEVTEAM_ROLE: '' }).stdout);
+        assert.equal(h.alert, 'supervisor-quiet: the supervisor of wd-k1 has not run wait for 31 min while goal:g-1 merge-it is owed (1 nudge typed): look at its terminal');
+        const m = F.run(['machine', 'status'], { ...tm.env, DEVTEAM_ROLE: '' }).stdout.split('\n').find((l) => l.startsWith('machine: supervisor quiet in '));
+        assert.equal(m, `machine: supervisor quiet in ${F.root}: no wait or tick for 31 min with a move owed, and its nudges went unanswered; from there: node docs/devteam/scripts/devteam.mjs recover --nudge (or recover --nudge --restart)`);
+      } finally { a.stop(); }
+    });
+    await t.test('a shell with a process under it (an agent stopped with Ctrl-Z): not said to have quit', async () => {
+      const a = standIn(F, { kids: ['work'] });
+      try {
+        clean(F);
+        await until(() => childrenOf(a.pid).length === 1, 'its child');
+        const tm = fakeTmux(F, { pid: a.pid, screen: AT_SHELL, cmd: 'bash' });
+        owe(F);
+        twoLooksAgo(F, 31);
+        lookOnce(F, tm.env);
+        assert.equal(quiet(F)?.looks, 3);
+        assert.equal(quiet(F).pane, undefined, 'no pane word: recover --force would start a second supervisor');
+      } finally { a.stop(); }
+    });
+    for (const [what, opts] of [['a dead pane', { dead: 1 }], ['a pane tagged @devteam-shell', { tag: '1' }], ["the operator's window", { window: 'operator' }]]) {
+      await t.test(`a shell in ${what}: not said to have quit`, async () => {
+        const a = standIn(F);
+        try {
+          clean(F);
+          const tm = fakeTmux(F, { pid: a.pid, screen: AT_SHELL, cmd: 'bash', ...opts });
+          owe(F);
+          twoLooksAgo(F, 31);
+          lookOnce(F, tm.env);
+          assert.equal(quiet(F)?.looks, 3);
+          assert.equal(quiet(F).pane, undefined, 'no pane word');
+        } finally { a.stop(); }
+      });
+    }
+    await t.test('a turn running under four tick_minutes after the check: no look', async () => {
+      const a = standIn(F);
+      try {
+        clean(F);
+        const tm = fakeTmux(F, { pid: a.pid, screen: BUSY });
+        owe(F);
+        // an earlier look found a shell; this one can't count, and the shell word goes with it
+        twoLooksAgo(F, 59, 'shell');
+        lookOnce(F, tm.env);
+        assert.equal(quiet(F)?.looks, 2, 'not out of its loop yet: no look counts');
+        assert.equal(quiet(F).pane, undefined, 'an earlier look\'s word dropped');
+        assert.equal(tm.keys(), '');
+      } finally { a.stop(); }
+    });
+    await t.test("a shell in a worker's pane recorded as the supervisor's: not said to be the supervisor quitting", async () => {
+      const a = standIn(F);
+      try {
+        clean(F);
+        const wt = path.join(F.root, '.worktrees', 'kit-1-demo');
+        fs.mkdirSync(wt, { recursive: true });
+        const tm = fakeTmux(F, { pid: a.pid, screen: AT_SHELL, cmd: 'bash', cwd: wt });
+        owe(F);
+        twoLooksAgo(F, 31);
+        lookOnce(F, tm.env);
+        assert.equal(quiet(F)?.looks, 3);
+        assert.equal(quiet(F).pane, undefined, 'no pane word');
+        const f = json(F.run(['metrics', '--json'], tm.env).stdout).findings.find((x) => x.kind === 'supervisor-quiet');
+        assert.match(f?.detail ?? '', /after 3 looks \(0 lines typed into its pane, unanswered\)$/, 'the words as they were');
+      } finally { a.stop(); }
+    });
+  } finally { F.done(); }
+});
+
 test("kit-1261 W2: recover --nudge --restart tells the agent's stdio MCP servers from its work: one with only MCP servers passes, one with a shell of its own still refuses, and no real process is signalled", { timeout: 300000, skip: process.platform !== 'linux' ? 'reads /proc: the stdio-server rule is Linux only' : false }, async (t) => {
   // no transcript: a restart that gets past agentOwnWork stops at the conversation, never relaunching
   const F = fixture('wd-k2', { resume: CLAUDE_RESUME });
