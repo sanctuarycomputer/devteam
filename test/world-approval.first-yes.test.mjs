@@ -11,6 +11,8 @@ const { P, FILES, refused, re, world, json, write, SUP } = await setup();
 
 // labels that start with yes but say more than a yes to the whole draft: each declines, narrows or puts
 // it off in words no list of words to refuse would hold, so none is ever a yes to the draft
+// a plain "Yes" choice whose detail or effect, shown beside it, narrows the draft
+const NARROWED = [[{ label: 'Yes', detail: 'adds only the North star; the Values stay out' }, 'a detail that narrows'], [{ label: 'Yes, add as drafted', effect: 'users see the North star only' }, 'an effect that narrows'], [{ label: 'Yes', detail: 'adds it as drafted, next week' }, 'a detail that puts it off']];
 const QUALIFIED = ['Yes, use the current strategy', 'Yes, take the old version', 'Yes, adopt the North star, reject the Values', 'Yes, add the North star', 'Yes, add as a trial', 'Yes, merge it next week'];
 
 // The owner's first Yes approves the draft (no forced re-ask): ask gives a world file's question the
@@ -37,6 +39,14 @@ test('a governance question\'s first Yes approves its draft: ask takes the Yes c
       refused({ status: x.status, text: `${x.out}\n${x.err}` }, /needs --recommendation: .*say which with --recommendation|needs --recommendation: .*Give --recommendation/, `FY1 ${why}: refused`);
       assert.doesNotMatch(x.err, /is taken as it/, `FY1 ${why}: never taken as the recommendation`);
     }
+    // a Yes choice whose detail or effect narrows the draft: refused, never taken
+    for (const [c, why] of NARROWED) {
+      const x = askS('ns', ['--choices', JSON.stringify([c, { label: 'Edit' }])]);
+      refused({ status: x.status, text: `${x.out}\n${x.err}` }, /its detail or effect says more than a yes to the whole draft/, `FY1 ${why}: refused`);
+      assert.doesNotMatch(x.err, /is taken as it/, `FY1 ${why}: never taken`);
+    }
+    const restated = askS('ns', ['--choices', JSON.stringify([{ label: 'Yes', detail: 'Adds them as drafted.' }, { label: 'Edit' }])]);
+    assert.equal(restated.status, 0, `FY1 a detail that only restates the whole draft: taken\n${restated.err}`);
     // the closed list's other forms are taken too
     for (const l of ['Yes', 'Yes, land it as drafted', 'Yes — adopt the draft']) {
       const x = askS('ns', ['--options', l, 'Edit']);
@@ -67,10 +77,10 @@ test('an answer from before: a "Yes…" pick on a strategy question with no reco
   const rel = FILES.strategy.rel;
   let n = 0;
   // a question as an older kit let it be asked: choices, no recommendation, the draft pinned
-  const legacy = (slug, { options = ['Yes, add as drafted', 'Edit'], cls = 'strategy-change' } = {}) => {
+  const legacy = (slug, { options = ['Yes, add as drafted', 'Edit'], choices, cls = 'strategy-change', question } = {}) => {
     const id = `q-20261203-2126${47100 + ++n}-supervisor`;
     const ref = g(['rev-parse', `chore-${slug}`], old);
-    supLine({ id, type: 'question', op: 'new', kind: 'owner-decision', class: cls, reasons: ['owner-only'], question: `Add this North star and Values to the strategy (${n})? Yes adds them as drafted; Edit with your changes.`, options, links: [{ title: 'The strategy', path: rel, ref, blob: g(['rev-parse', `${ref}:${rel}`], old) }] });
+    supLine({ id, type: 'question', op: 'new', kind: 'owner-decision', class: cls, reasons: ['owner-only'], question: question ?? `Add this North star and Values to the strategy (${n})? Yes adds them as drafted; Edit with your changes.`, ...(choices ? { choices } : { options }), links: [{ title: 'The strategy', path: rel, ref, blob: g(['rev-parse', `${ref}:${rel}`], old) }] });
     return id;
   };
   try {
@@ -100,6 +110,15 @@ test('an answer from before: a "Yes…" pick on a strategy question with no reco
       ok(old, ['answer', q, '--choice', pick]);
       refused(merge('ns', q), /not its recommendation \(it has none\)/, `FY2 "${pick}" approves nothing`);
     }
+    // a plain "Yes" whose detail or effect narrows the draft approves nothing; one whose detail only restates it does
+    for (const [c, why] of NARROWED) {
+      const q = legacy('ns', { choices: [c, { label: 'Edit' }] });
+      ok(old, ['answer', q, '--choice', c.label]);
+      refused(merge('ns', q), /not its recommendation \(it has none\)/, `FY2 ${why}: approves nothing`);
+    }
+    const whole = legacy('ns', { choices: [{ label: 'Yes', detail: 'Adds them as drafted.' }, { label: 'Edit' }] });
+    ok(old, ['answer', whole, '--choice', 'Yes']);
+    assert.equal(merge('ns', whole).status, 0, 'FY2 a detail that only restates the whole draft: it lands');
     // another class of no recommendation (not a pinned draft) is not carried
     const gov = legacy('ns', { cls: 'governance-edit' });
     ok(old, ['answer', gov, '--choice', 'Yes, add as drafted']);
@@ -110,6 +129,17 @@ test('an answer from before: a "Yes…" pick on a strategy question with no reco
     const changed = chore('ns', (w) => write(path.join(w, rel), '# Strategy\n\nNorth star N1: revenue grows.\n\n_Confirmed by the owner._\n'), { amend: true });
     refused(merge('ns', before), /not its recommendation \(it has none\)/, 'FY2 a changed draft is not approved');
     refused(checkPr('chore-ns', changed, before), /not its recommendation \(it has none\)/, 'FY2 nor at check-pr');
+    // asked again after a recommendation-less answer in a class the kit can't carry: the warning says the
+    // question asks again only for that reason after a yes, never after an Edit (then the Edit is the reason)
+    const govAsk = (text) => W.run(old, ['ask', '--question', text, '--options', 'Yes, adopt it', 'Edit', '--recommendation', 'Yes, adopt it', '--class', 'governance-edit', '--reasons', 'owner-only', '--stake', '2', '--urgency', '1', '--new-because', 'the test asks again', '--from', ok(old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', text], SUP).split('\n')[0].trim()], SUP);
+    for (const [pick, says] of [['Yes, add as drafted', true], ['Edit', false]]) {
+      const text = `Adopt the review checklist's ${says ? 'shorter' : 'longer'} wording for the release gate?`;
+      const g0 = legacy('ns', { cls: 'governance-edit', question: text });
+      ok(old, ['answer', g0, '--choice', pick]);
+      const r = govAsk(text);
+      assert.match(r.err, new RegExp(`the owner answered a similar question before: ${g0}`), `FY3 after "${pick}": the earlier question is named\n${r.err}`);
+      (says ? assert.match : assert.doesNotMatch)(r.err, new RegExp(`${g0} .*this question asks again only for that reason`), `FY3 after "${pick}": the warning ${says ? 'says' : 'never says'} it asks again only for that reason\n${r.err}`);
+    }
   } finally { W.done(); }
 });
 

@@ -7400,7 +7400,7 @@ function remediationBindingFails(base, sha, approved) {
   if (!changed.length) return [];
   const named = logGet(approved)?.remediation_entries ?? [];
   const words = (n) => `${n}${to[n]?.sha ? ` at ${to[n].sha.slice(0, 12)}` : ' (removed)'}`;
-  if (!named.length) return [`${approved} doesn't name the remediations this changes (${changed.map(words).join(', ')}): ask --class governance-edit --remediations '<the entries>' so the owner sees each one`];
+  if (!named.length) return [`${approved} doesn't name the remediations this changes (${changed.map(words).join(', ')}): ask --class governance-edit --remediations '<the entries>' --recommendation "<the choice you recommend>" so the owner sees each one`];
   const fails = [];
   for (const n of changed) { const row = named.find((x) => x.name === n); if (!row) fails.push(`${approved} doesn't name remediations.${n}: ask again, naming it`); else if (row.entry_hash !== remediationEntryHash(to[n] ?? null)) fails.push(`remediations.${n} isn't what ${approved} showed the owner (${row.sha?.slice(0, 12) ?? 'removed'}): ask again`); }
   for (const r of named) if (!changed.includes(r.name)) fails.push(`${approved} names remediations.${r.name}, which this PR doesn't change: ask again, naming only what it changes`);
@@ -10455,30 +10455,44 @@ const APPROVED_NEEDS_RECOMMENDATION = ['strategy-change', 'self-change', 'exteri
 const YES_LABEL = /^\s*yes\b/i;
 const YES_WHOLE = /^\s*yes(?:\s*[,.:;!—–-]?\s*(?:add|adopt|land|approve|apply|merge)(?:\s+(?:it|them|the draft|this version))?(?:\s+as drafted)?)?\s*[.!]?\s*$/i;
 function approvingYes(label) { return YES_WHOLE.test(String(label ?? '')); }
+// A choice's detail and effect are shown beside its label (questions, the card), so they say what the
+// pick is a yes to as much as the label does: "Yes" with "adds only the North star" is no yes to the
+// whole draft. The same closed list: empty, or "[adds|adopts|lands|approves|applies|merges] [it|them|
+// the draft|this version] [as drafted]" with nothing after it.
+const YES_WHOLE_DETAIL = /^\s*(?:(?:adds|adopts|lands|approves|applies|merges)(?:\s+(?:it|them|the draft|this version))?(?:\s+as drafted)?|as drafted)?\s*[.!]?\s*$/i;
+// Whether the choice labelled label among choices (the question's --choices; none for --options) is a
+// yes to the whole draft: its label (approvingYes) and its detail and effect, if any.
+function wholeDraftYes(label, choices) {
+  if (!approvingYes(label)) return false;
+  const norm = (x) => String(x ?? '').trim().toLowerCase();
+  const c = (Array.isArray(choices) ? choices : []).find((x) => isObj(x) && norm(x.label) === norm(label));
+  return !c || ['detail', 'effect'].every((k) => YES_WHOLE_DETAIL.test(typeof c[k] === 'string' ? c[k] : c[k] == null ? '' : '\u0000'));
+}
 // the label ask takes as the recommendation of an owner-decision in one of those classes with none
 // given: the one choice starting with Yes when it approves the whole draft, else null (no side effect)
-function autoApprovalYes({ cls, kind, recommendation, secrets }) {
-  if (!APPROVED_NEEDS_RECOMMENDATION.includes(cls) || kind !== 'owner-decision' || secrets !== undefined || String(recommendation ?? '').trim()) return null;
-  const labels = flags.choices !== undefined ? [].concat(jsonFlag('choices') ?? []).map((c) => String(c?.label ?? '')) : flags.options !== undefined ? listFlag('options').map(String) : [];
+function autoApprovalYes({ cls, kind, recommendation }) {
+  if (!APPROVED_NEEDS_RECOMMENDATION.includes(cls) || kind !== 'owner-decision' || String(recommendation ?? '').trim()) return null;
+  const choices = flags.choices !== undefined ? [].concat(jsonFlag('choices') ?? []) : [];
+  const labels = flags.choices !== undefined ? choices.map((c) => String(c?.label ?? '')) : flags.options !== undefined ? listFlag('options').map(String) : [];
   const yesish = labels.filter((l) => YES_LABEL.test(l));
-  return yesish.length === 1 && approvingYes(yesish[0]) ? yesish[0].trim() : null;
+  return yesish.length === 1 && wholeDraftYes(yesish[0], choices) ? yesish[0].trim() : null;
 }
 // ask, on an owner-decision in one of those classes with no --recommendation: the one choice whose
 // label starts with Yes is taken as it (said on stderr), so the owner's pick of it is their yes to
 // the draft the question pins; with none, or more than one, ask is refused, naming the flag (the
 // refusal is returned, so ask says it after its check for a decision the owner already made).
 // { recommendation, refusal }: the one taken or given, or why it is refused.
-function askApprovalRecommendation({ cls, kind, recommendation, secrets }) {
-  if (!APPROVED_NEEDS_RECOMMENDATION.includes(cls) || kind !== 'owner-decision' || secrets !== undefined || String(recommendation ?? '').trim()) return { recommendation, refusal: null };
+function askApprovalRecommendation({ cls, kind, recommendation }) {
+  if (!APPROVED_NEEDS_RECOMMENDATION.includes(cls) || kind !== 'owner-decision' || String(recommendation ?? '').trim()) return { recommendation, refusal: null };
   const labels = flags.choices !== undefined ? [].concat(jsonFlag('choices') ?? []).map((c) => String(c?.label ?? '')) : flags.options !== undefined ? listFlag('options').map(String) : [];
   const yesish = labels.filter((l) => YES_LABEL.test(l));
   const how = `merge --approved (and goal set, goal order) takes the owner's answer to a ${cls} question only when it is the question's recommendation`;
-  const taken = autoApprovalYes({ cls, kind, recommendation, secrets });
+  const taken = autoApprovalYes({ cls, kind, recommendation });
   if (taken) {
     warn(`${cls}: no --recommendation, so "${taken}" is taken as it, the one choice that says yes: the owner's pick of it approves${worldFileFails.files().some((w) => w.cls === cls) ? ' the draft this question links, and only that text' : ' what this question asks'}`);
     return { recommendation: taken, refusal: null };
   }
-  return { recommendation, refusal: `a ${cls} question needs --recommendation: ${how}, so a question without one approves nothing and the owner would be asked again. ${yesish.length > 1 ? `Its choices ${yesish.map((l) => `"${l}"`).join(' and ')} each start with yes; say which with --recommendation "<label>"` : yesish.length ? `"${yesish[0]}" starts with yes but says more than a yes to the whole draft (only a plain "Yes" or "Yes, add/adopt/land/approve/apply/merge [it|them|the draft|this version] [as drafted]" is), so it isn't taken as one; say which with --recommendation "<label>"` : 'Give --recommendation "<the choice you recommend>" (a choice labelled "Yes, …" is taken as it)'}${labels.length ? '' : ', or ask it as --kind clarification to gather the owner\'s words'}` };
+  return { recommendation, refusal: `a ${cls} question needs --recommendation: ${how}, so a question without one approves nothing and the owner would be asked again. ${yesish.length > 1 ? `Its choices ${yesish.map((l) => `"${l}"`).join(' and ')} each start with yes; say which with --recommendation "<label>"` : yesish.length ? `"${yesish[0]}" starts with yes but ${approvingYes(yesish[0]) ? 'its detail or effect says more than' : 'says more than'} a yes to the whole draft (only a plain "Yes" or "Yes, add/adopt/land/approve/apply/merge [it|them|the draft|this version] [as drafted]" is, with no detail or effect but "adds it as drafted" and the like), so it isn't taken as one; say which with --recommendation "<label>"` : 'Give --recommendation "<the choice you recommend>" (a choice labelled "Yes, …" is taken as it)'}${labels.length ? '' : ', or ask it as --kind clarification to gather the owner\'s words'}` };
 }
 // An answer given before ask required a recommendation on a world file's question: the owner's own
 // pick (on the card or in their terminal, never a relay from chat or a thread) of its one choice
@@ -10492,7 +10506,7 @@ function legacyYes(v) {
   if (String(v.recommendation ?? '').trim() || (v.secrets ?? []).length || v.in_words || v.reading || ['chat', 'thread'].includes(v.channel)) return false;
   const norm = (x) => String(x ?? '').trim().toLowerCase();
   const yes = (v.labels ?? []).filter((l) => YES_LABEL.test(l));
-  if (yes.length !== 1 || !approvingYes(yes[0]) || norm(v.label) !== norm(yes[0])) return false;
+  if (yes.length !== 1 || !wholeDraftYes(yes[0], v.choices) || norm(v.label) !== norm(yes[0])) return false;
   // the pick alone: a note beside it ("Yes — but …") may change what the yes is to
   return v.in_words === false ? !String(v.words ?? '').trim() : norm(v.answer) === norm(yes[0]);
 }
@@ -11708,7 +11722,8 @@ function askLikeWarnings({ text, question, cls, kind, about, newBecause }) {
     // a world file's question answered with its one Yes before ask required a recommendation: that
     // yes approves its pinned draft unchanged (legacyYesWhy), so it is cited, never asked again
     else if (legacyYes(c.d.q)) warn(`the owner answered a similar question before: ${c.d.q.id} ${line(c.d.q.question)} (answer: ${line(c.d.q.answer)}). It carries no recommendation, but the owner's pick of its one yes approves the draft it linked: if that draft is what lands, byte for byte, don't ask again: withdraw this and cite it (merge --approved ${c.d.q.id}). Ask again only when the draft changed since (any edit, a provenance note included), and say what changed`);
-    else if (APPROVED_NEEDS_RECOMMENDATION.includes(c.d.q.class) && !String(c.d.q.recommendation ?? '').trim()) warn(`the owner answered a similar question before: ${c.d.q.id} ${line(c.d.q.question)} (answer: ${line(c.d.q.answer)}). It was asked with no recommendation, so --approved can't take it (a ${c.d.q.class} answer approves only as recommended); this question asks again only for that reason, so tell the owner so in its words, with the answer they gave`);
+    // only a yes the kit couldn't take: after an Edit or a No, the owner's answer is the reason to ask again
+    else if (APPROVED_NEEDS_RECOMMENDATION.includes(c.d.q.class) && !String(c.d.q.recommendation ?? '').trim() && YES_LABEL.test(String(c.d.q.label ?? c.d.q.answer ?? ''))) warn(`the owner answered a similar question before: ${c.d.q.id} ${line(c.d.q.question)} (answer: ${line(c.d.q.answer)}). It was asked with no recommendation, so --approved can't take it (a ${c.d.q.class} answer approves only as recommended); this question asks again only for that reason, so tell the owner so in its words, with the answer they gave`);
     else warn(`the owner answered a similar question before: ${c.d.q.id} ${line(c.d.q.question)} (answer: ${line(c.d.q.answer)}). If it was this very call and that answer is unused, withdraw this and cite it (--approved ${c.d.q.id}); otherwise it approves nothing here, so use it in your recommendation`);
   }
   return newBecause;
@@ -12045,7 +12060,7 @@ function askLine({ thread, about, reask } = {}) {
   for (const c of approving) {
     if (c.approves !== true) die(`--choices "${c.label}": "approves" is true or left out (a choice that declines leaves it out)`);
     if (DECLINING_LABEL.test(String(c.label ?? ''))) die(`--choices "${c.label}" reads as a no: a choice that declines never approves a plan, so it never carries "approves"`);
-    if (String(c.label ?? '').trim().toLowerCase() === String(flagStr('recommendation') ?? autoApprovalYes({ cls, kind, recommendation: flagStr('recommendation'), secrets: flags.secrets }) ?? '').trim().toLowerCase()) die(`--choices "${c.label}" is the recommendation, which approves already: leave "approves" off it`);
+    if (String(c.label ?? '').trim().toLowerCase() === String(flagStr('recommendation') ?? autoApprovalYes({ cls, kind, recommendation: flagStr('recommendation') }) ?? '').trim().toLowerCase()) die(`--choices "${c.label}" is the recommendation, which approves already: leave "approves" off it`);
   }
   if (def !== null && (L.owner_only ?? []).includes(cls)) die(`${cls} is the owner's (constitution.md §1): no --default, only their answer approves it`);
   // escalated is a worker's question that is the owner's call: it names the worker's (or planner's)
@@ -12342,7 +12357,7 @@ function askLine({ thread, about, reask } = {}) {
     l.blob = blob;
   }
   // a question whose answer approves only as recommended carries one, so the owner's first yes approves
-  const approvalRec = askApprovalRecommendation({ cls, kind, recommendation, secrets: flags.secrets });
+  const approvalRec = askApprovalRecommendation({ cls, kind, recommendation });
   recommendation = approvalRec.recommendation;
   // The rating: how much rides on the answer and how soon, and the open questions one answer
   // would settle. The kit orders the Inbox from it (inboxRanks); it is never part of what the
