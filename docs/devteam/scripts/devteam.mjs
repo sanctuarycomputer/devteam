@@ -41785,18 +41785,37 @@ function recurringJobHealth() {
     const shown = R.shown(v);
     return ownYes(v) && shown && Object.hasOwn(shown, name) ? [{ at: a.created_at, qid: v.id, entry: shown[name] }] : [];
   });
-  // main's commits to the jobs file, newest first (at most 200), each read once
+  // main's own commits to the jobs file (its first-parent line, so a merge is dated when it merged), newest
+  // first, at most 200: each { ms, oid } with the file's blob after it ('' when the commit removed it)
   const history = (() => {
-    const r = R.git(['log', '-n', '200', '--format=%H %cI', lc.ref, '--', R.path()]);
-    return r.ok ? r.out.trim().split('\n').filter(Boolean).map((l) => { const [sha, at] = l.split(' '); return { sha, ms: Date.parse(at) }; }).filter((c) => /^[0-9a-f]{40}/.test(c.sha) && Number.isFinite(c.ms)) : [];
+    const r = R.git(['log', '-n', '200', '--first-parent', '--diff-merges=first-parent', '--no-abbrev', '--raw', '--format=C %cI', lc.ref, '--', R.path()]);
+    if (!r.ok) return [];
+    const cs = [];
+    for (const l of r.out.split('\n')) {
+      const c = /^C (\S+)$/.exec(l);
+      if (c) { cs.push({ ms: Date.parse(c[1]), oid: null }); continue; }
+      const m = /^:\d+ \d+ [0-9a-f]+ ([0-9a-f]+) /.exec(l);
+      if (m && cs.length && cs.at(-1).oid === null) cs.at(-1).oid = /^0+$/.test(m[1]) ? '' : m[1];
+    }
+    return cs.filter((c) => Number.isFinite(c.ms) && c.oid !== null);
   })();
-  const jobsAt = new Map();
-  const readAt = (sha) => { if (!jobsAt.has(sha)) { const r = R.read(sha); jobsAt.set(sha, !r.failed && !r.problem && isObj(r.jobs) ? r.jobs : null); } return jobsAt.get(sha); };
+  // a blob's jobs, read once per blob (within the kit's size bound), else null
+  const blobs = new Map();
+  const jobsIn = (oid) => {
+    if (!oid) return null;
+    if (!blobs.has(oid)) {
+      const z = R.git(['cat-file', '-s', oid]);
+      const b = z.ok && Number(z.out.trim()) <= (Number(process.env.DEVTEAM_RECURRING_MAX_BYTES) || R.MAX_BYTES) ? R.git(['cat-file', 'blob', oid]) : null;
+      const p = b?.ok ? R.parse(b.out, `at ${oid.slice(0, 12)}`) : null;
+      blobs.set(oid, p && !p.problem && isObj(p.jobs) ? p.jobs : null);
+    }
+    return blobs.get(oid);
+  };
   // when main took this entry's value: the oldest commit of the newest run of commits that hold it as it is,
   // so an edit to another job moves nothing
   const tookAt = (name, entry) => {
     let at = null;
-    for (const c of history) { const js = readAt(c.sha); if (!js || !Object.hasOwn(js, name) || canonical(js[name]) !== canonical(entry)) break; at = c.ms; }
+    for (const c of history) { const js = jobsIn(c.oid); if (!js || !Object.hasOwn(js, name) || canonical(js[name]) !== canonical(entry)) break; at = c.ms; }
     return at;
   };
   // from: the last landing, when it shows main's entry; else when main took the entry, not before the last landing
@@ -41993,8 +42012,8 @@ function recurringJobHealth() {
       if (!d) continue;
       const ev = s.evidence.join(' ');
       const draft = pend ? null : d.entry === STOP
-        ? `devteam.mjs recurring propose ${name} --stop --why ${shq(s.text)} --evidence ${ev}`
-        : `devteam.mjs recurring propose ${name} --json ${shq(JSON.stringify(d.entry))} --why ${shq(s.text)} --evidence ${ev}`;
+        ? `devteam.mjs recurring propose ${name} --stop --why ${shq(`${s.text} ${d.may}`)} --evidence ${ev}`
+        : `devteam.mjs recurring propose ${name} --json ${shq(JSON.stringify(d.entry))} --why ${shq(`${s.text} ${d.may}`)} --evidence ${ev}`;
       signals.push({ kind: s.kind, since: since(s.evidence), text: s.text, may: d.may, evidence: s.evidence, draft, pending: pend ? `(a question for ${name} is pending: ${pend})` : null });
     }
     res.set(name, signals);

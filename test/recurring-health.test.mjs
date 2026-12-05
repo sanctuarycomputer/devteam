@@ -126,6 +126,11 @@ function health(out) {
   return blocks;
 }
 const named = (out, name, kind) => health(out).find((b) => b.name === name && b.kind === kind) ?? null;
+// the words a draft's --why carries ('\'' unquoted)
+function why(draft) {
+  const m = / --why '((?:[^']|'\\'')*)'/.exec(draft ?? '');
+  return m ? m[1].replace(/'\\''/g, "'") : '';
+}
 // the entry a draft's --json carries ('\'' unquoted), or 'stop'
 function drafted(draft) {
   if (!draft) return null;
@@ -135,7 +140,9 @@ function drafted(draft) {
 }
 
 test('flapping: 4 changes in the last 30 days names it with a fail_after 2 draft; 3 changes, or 3 in the window with more before it, names nothing', () => {
-  const T = setup('flap', { flap: check(), three: check(), edge: check() });
+  const T = setup('flap', { flap: check(), three: check(), edge: check(), hflap: check() });
+  // kit-781: a seconds of 1e20 starts the run at its line's time (runStart), inside the window
+  FLIPS.forEach((status, i) => { const slot = NOW - HOUR - (4 - i) * DAY; T.addRun('hflap', { slot, start: slot, status, seconds: 1e20, at: slot + MIN }); });
   const ids = T.results('flap', FLIPS);
   T.results('three', ['pass', 'fail', 'pass', 'fail']);
   // edge: 3 changes in the window, the 4th between results 31 and 29 days back
@@ -148,27 +155,29 @@ test('flapping: 4 changes in the last 30 days names it with a fail_after 2 draft
   assert.deepEqual([...b.evidence].sort(), ids.slice(1).sort(), 'the evidence is the result after each change');
   assert.equal(named(out, 'three', 'flapping'), null, '3 changes names nothing');
   assert.equal(named(out, 'edge', 'flapping'), null, 'a change before the 30 days counts for nothing');
+  assert.ok(named(out, 'hflap', 'flapping'), 'a huge seconds (1e20) run starts at its line\'s time, inside the window');
 });
 
 test('erroring: 3 errors in the last 10 names it (timeout_s doubled when one timed out, else a stop); 2 in the last 10 names nothing', () => {
   const T = setup('err', { err: check({ timeout_s: 60 }), cmd: check(), few: check() });
   const ten = ['pass', 'error', 'pass', 'pass', 'error', 'pass', 'pass', 'pass', 'pass', 'error'];
-  T.results('err', ten, { seconds: ten.map((s, i) => (i === 9 ? 60 : 2)) });
+  const errIds = T.results('err', ten, { seconds: ten.map((s, i) => (i === 9 ? 60 : 2)) });
   T.results('cmd', ten, { seconds: 2 });
   T.results('few', ['error', 'error', 'error', 'pass', 'error', 'pass', 'pass', 'pass', 'pass', 'pass', 'pass', 'pass', 'error'], { seconds: 2 });
   const out = T.orient();
   const b = named(out, 'err', 'erroring');
   assert.ok(b, `orient names err erroring:\n${out}`);
   assert.deepEqual(drafted(b.draft), check({ timeout_s: 120 }), b.draft);
+  assert.deepEqual([...b.evidence].sort(), errIds.filter((id, i) => ten[i] === 'error').sort(), 'the evidence is the error results');
   const c = named(out, 'cmd', 'erroring');
   assert.equal(drafted(c?.draft), 'stop', 'no error took timeout_s: a stop');
-  assert.match(`${c.text} ${c.may}`, /command needs fixing/);
+  assert.match(why(c.draft), /command needs fixing/, 'the stop\'s --why says its command needs fixing');
   assert.equal(named(out, 'few', 'erroring'), null, '2 errors in the last 10 names nothing');
 });
 
 test('slow: the median of the last 5 over half of timeout_s names it; at 1800 a stop; exactly half, only 4, or 5 slow then 5 fast names nothing', () => {
   const T = setup('slow', { slow: check({ timeout_s: 100 }), max: check({ timeout_s: 1800 }), half: check({ timeout_s: 100 }), four: check({ timeout_s: 100 }), fast: check({ timeout_s: 100 }), huge: check({ timeout_s: 100 }) });
-  T.results('slow', FLIPS.map(() => 'pass'), { seconds: [10, 51, 70, 52, 90] });
+  const slowIds = T.results('slow', FLIPS.map(() => 'pass'), { seconds: [10, 51, 70, 52, 90] });
   T.results('max', FLIPS.map(() => 'pass'), { seconds: [1000, 1000, 1000, 1000, 1000] });
   T.results('half', FLIPS.map(() => 'pass'), { seconds: [10, 50, 70, 50, 90] });
   T.results('four', ['pass', 'pass', 'pass', 'pass'], { seconds: 80 });
@@ -179,7 +188,9 @@ test('slow: the median of the last 5 over half of timeout_s names it; at 1800 a 
   const b = named(out, 'slow', 'slow');
   assert.ok(b, `orient names slow slow:\n${out}`);
   assert.deepEqual(drafted(b.draft), check({ timeout_s: 200 }), b.draft);
+  assert.deepEqual([...b.evidence].sort(), [...slowIds].sort(), 'the evidence is the last 5 results');
   assert.equal(drafted(named(out, 'max', 'slow')?.draft), 'stop', 'at 1800 a stop');
+  assert.match(why(named(out, 'max', 'slow')?.draft), /narrow its command/, 'the stop\'s --why says to narrow its command');
   assert.equal(named(out, 'half', 'slow'), null, 'a median of exactly half names nothing');
   assert.equal(named(out, 'four', 'slow'), null, 'only 4 results names nothing');
   assert.equal(named(out, 'fast', 'slow'), null, 'slow runs before the last 5 count for nothing (the median of all 11 is slow)');
@@ -190,8 +201,8 @@ test('slow: the median of the last 5 over half of timeout_s names it; at 1800 a 
 
 test('failing-long: a stretch begun over 7 days ago names it with a stop draft; exactly 7 days, a fix ticket (open or merged), an ack or an edit inside the stretch names nothing', () => {
   const T = setup('long', { long: check(), seven: check(), fixed: check(), merged: check(), acked: check(), edited: check() });
-  const stretch = (job, startAgo) => { for (let t = NOW - startAgo; t < NOW - HOUR; t += DAY) T.addRun(job, { slot: t, start: t, status: 'fail', seconds: 0, exact: t === NOW - startAgo }); };
-  stretch('long', 7 * DAY + MIN);
+  const stretch = (job, startAgo) => { const ids = []; for (let t = NOW - startAgo; t < NOW - HOUR; t += DAY) ids.push(T.addRun(job, { slot: t, start: t, status: 'fail', seconds: 0, exact: t === NOW - startAgo })); return ids; };
+  const longIds = stretch('long', 7 * DAY + MIN);
   stretch('seven', 7 * DAY);
   for (const j of ['fixed', 'merged', 'acked']) stretch(j, 9 * DAY);
   stretch('edited', 10 * DAY);
@@ -200,6 +211,7 @@ test('failing-long: a stretch begun over 7 days ago names it with a stop draft; 
   const b = named(first, 'long', 'failing-long');
   assert.ok(b, `orient names long failing-long:\n${first}`);
   assert.equal(drafted(b.draft), 'stop', b.draft);
+  assert.deepEqual(b.evidence, [longIds[0], longIds.at(-1)], 'the evidence is the stretch\'s first and latest results');
   for (const j of ['fixed', 'merged', 'acked']) assert.ok(named(first, j, 'failing-long'), `${j} is named before its ticket or ack`);
   T.ok(['recurring', 'ticket', 'fixed', '--id', 'ops-01-fix-fixed', '--touches', 'ops/**']);
   T.ok(['recurring', 'ticket', 'merged', '--id', 'ops-02-fix-merged', '--touches', 'ops/**']);
@@ -234,6 +246,8 @@ test('quiet: a 6h check landed exactly 90 days ago, 100 passes and none failing 
   const b = named(out, 'quiet', 'quiet');
   assert.ok(b, `orient names quiet quiet:\n${out}`);
   assert.deepEqual(drafted(b.draft), check({ every: '12h' }), b.draft);
+  const qp = T.allLines().filter((l) => l.subject === 'recurring:quiet' && l.run?.status === 'pass').sort((x, y) => x.at.localeCompare(y.at)).map((l) => l.id);
+  assert.deepEqual(b.evidence, [qp[0], qp.at(-1)], 'the evidence is the first and latest pass in the window');
   assert.equal(named(out, 'few', 'quiet'), null, '99 passes names nothing');
   assert.equal(named(out, 'failed', 'quiet'), null, 'a fail 60 days ago names nothing');
   const T2 = setup('quiet89', { quiet: check({ every: '6h' }) }, { landedAgo: 90 * DAY - MIN });
@@ -450,7 +464,7 @@ test('a flapping check whose fail_after a landed recurring-edit raised, then a t
   const b = named(out, 'flap', 'flapping');
   assert.ok(b, `still flapping, named:\n${out}`);
   assert.equal(drafted(b.draft), 'stop', b.draft);
-  assert.match(`${b.text} ${b.may}`, /command needs fixing/);
+  assert.match(why(b.draft), /command needs fixing/, 'the stop\'s --why says its command needs fixing');
 });
 
 test('DEVTEAM_TEST_HEALTH_NOW is read only while DEVTEAM_TEST is set', () => {

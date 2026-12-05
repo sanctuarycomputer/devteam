@@ -219,7 +219,7 @@ The file is the owner's. A job lands only with an answer that showed exactly its
 
 `orient` reads each job's own runs as signals and lists them as **Job health**, after Recurring candidates; the dashboard's Upkeep shows the same signals on each job. It reads only the runs you recorded (`detector: "recurring"`) that started since the job last landed (your `merge --chore` on the owner's Yes, else the commit that brought main's entry in), so an edit starts a job clean. It reads only their status, slot, start, seconds and counts, never what a run printed. Each signal names its evidence and when it began (`since`), says what it may mean, and drafts one change:
 
-- **flapping** (check): 4 or more changes between passing and not passing in the last 30 days. Drafts `fail_after` one higher; once a landed change has raised it, a stop instead: its command needs fixing.
+- **flapping** (check): 4 or more changes between passing and not passing in the last 30 days. Drafts `fail_after` one higher; once a landed change has raised it, or at its ceiling of 10, a stop instead: its command needs fixing.
 - **erroring** (check): 3 or more errors among its last 10 runs. Drafts `timeout_s` doubled when an error used all of it, else a stop: its command needs fixing.
 - **slow** (check): the median of its last 5 runs is over half of `timeout_s`. Drafts `timeout_s` doubled (at most 1800), else a stop, to narrow its command.
 - **failing-long** (check): `recurring-failing` is raised, with no fix ticket and no ack, and the failing stretch began more than 7 days ago. Drafts a stop.
@@ -227,7 +227,7 @@ The file is the owner's. A job lands only with an answer that showed exactly its
 - **idle** (chore): its last 3 finished runs found nothing to do. Drafts `every` doubled, else a stop.
 - **overdue** (chore): each of its last 3 runs started more than `grace_days` of Upkeep running after its slot, or was abandoned. Drafts it moved to when it really starts, else `grace_days` doubled, else a stop.
 
-A change to a job is asked like a new one: judge the draft, edit it if it should say more, and run it (`recurring propose`), so the owner's Yes lands it as any job change. Declines are remembered as for any proposal: a change the owner declined isn't drafted again until they reopen it, the next change is, and a signal whose every change was declined drops out. While a question about the job is pending, the signal shows it in place of a draft.
+A change to a job is asked like a new one: judge the draft, edit it if it should say more, and run it (`recurring propose`), so the owner's Yes lands it as any job change. Declines are remembered as for any proposal: a change the owner declined isn't drafted again until they reopen it, the next change is, and a signal whose every change was declined drops out. While a question about the job is pending, the signal shows that question in place of a draft, even when every change it could draft was declined.
 
 ### Checks
 
