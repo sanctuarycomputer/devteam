@@ -10314,7 +10314,10 @@ function exteriorOnMain() {
 // { commit: null, why }.
 function exteriorBase(main, blob) {
   const rel = EXTERIOR_REL();
-  const pins = questions().filter((v) => v.class === 'exterior-change' && v.status === 'answered' && v.answered_by === 'owner' && (v.matched === true || legacyYes(v)))
+  // an earlier yes (legacyYes) counts as merge takes it: while it is the owner's latest word on the
+  // file, and only for the draft it pinned, which must verify here (main has that blob: it landed)
+  const carried = (v) => legacyYes(v) && !legacyYesLater(v) && (v.links ?? []).some((l) => isObj(l) && l.path === rel && l.blob === blob && typeof l.ref === 'string' && git(['rev-parse', '--verify', '--quiet', `${l.ref}:${rel}`], mainRoot) === blob);
+  const pins = questions().filter((v) => v.class === 'exterior-change' && v.status === 'answered' && v.answered_by === 'owner' && (v.matched === true || carried(v)))
     .map((v) => ({ id: v.id, at: String(v.answered_at ?? ''), pin: (v.links ?? []).find((l) => isObj(l) && l.path === rel && l.blob === blob && typeof l.ref === 'string' && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(l.ref)) }))
     .filter((x) => x.pin).sort((a, b) => a.at.localeCompare(b.at));
   const last = pins.pop();
@@ -10444,18 +10447,21 @@ function cmdExterior() {
 // order): ask gives every owner-decision in one a recommendation (askApprovalRecommendation), so the
 // owner's first yes is the one that approves and nothing forces the same question twice.
 const APPROVED_NEEDS_RECOMMENDATION = ['strategy-change', 'self-change', 'exterior-change', 'governance-edit', 'process-edit', 'gate-change', 'goal-change', 'merge-chore'];
-// A choice that starts with the word Yes, and one that approves a whole draft: a plain "Yes", or
-// "Yes, <add|adopt|land|approve|apply|accept|merge|use|take> …" with no word that keeps, narrows or
-// qualifies it. "Yes, keep the current strategy" and "Yes, but only the North star" start with yes
-// and approve no draft, so neither is ever taken as a yes to one.
+// A choice that starts with the word Yes, and one that approves a whole draft. The second is a closed
+// list, never a list of words to refuse: a plain "Yes", or "Yes, <add|adopt|land|approve|apply|merge>
+// [it|them|the draft|this version] [as drafted]" with nothing after it. Any other words after the yes
+// ("Yes, use the current strategy", "Yes, add the North star", "Yes, add as a trial") may narrow,
+// decline or put off the draft, so that label is never taken as a yes to it.
 const YES_LABEL = /^\s*yes\b/i;
-const YES_QUALIFIED = /\b(but|only|except|excluding|without|unless|if|when|once|after|before|later|not|no|don['’]?t|never|keep|leave|stay|hold|wait|instead|partly|partial|part|parts|some|first|just|minus|drop|remove|skip|edit|edits|change|changes|revise|redraft|rewrite|shorter|longer)\b/i;
-function approvingYes(label) {
-  const m = /^\s*yes\b(.*)$/is.exec(String(label ?? ''));
-  if (!m) return false;
-  const rest = m[1].replace(/^[\s,.:;!—–-]+/, '').trim();
-  if (!rest) return true;
-  return /^(add|adopt|land|approve|apply|accept|merge|use|take)\b/i.test(rest) && !YES_QUALIFIED.test(rest);
+const YES_WHOLE = /^\s*yes(?:\s*[,.:;!—–-]?\s*(?:add|adopt|land|approve|apply|merge)(?:\s+(?:it|them|the draft|this version))?(?:\s+as drafted)?)?\s*[.!]?\s*$/i;
+function approvingYes(label) { return YES_WHOLE.test(String(label ?? '')); }
+// the label ask takes as the recommendation of an owner-decision in one of those classes with none
+// given: the one choice starting with Yes when it approves the whole draft, else null (no side effect)
+function autoApprovalYes({ cls, kind, recommendation, secrets }) {
+  if (!APPROVED_NEEDS_RECOMMENDATION.includes(cls) || kind !== 'owner-decision' || secrets !== undefined || String(recommendation ?? '').trim()) return null;
+  const labels = flags.choices !== undefined ? [].concat(jsonFlag('choices') ?? []).map((c) => String(c?.label ?? '')) : flags.options !== undefined ? listFlag('options').map(String) : [];
+  const yesish = labels.filter((l) => YES_LABEL.test(l));
+  return yesish.length === 1 && approvingYes(yesish[0]) ? yesish[0].trim() : null;
 }
 // ask, on an owner-decision in one of those classes with no --recommendation: the one choice whose
 // label starts with Yes is taken as it (said on stderr), so the owner's pick of it is their yes to
@@ -10466,13 +10472,13 @@ function askApprovalRecommendation({ cls, kind, recommendation, secrets }) {
   if (!APPROVED_NEEDS_RECOMMENDATION.includes(cls) || kind !== 'owner-decision' || secrets !== undefined || String(recommendation ?? '').trim()) return { recommendation, refusal: null };
   const labels = flags.choices !== undefined ? [].concat(jsonFlag('choices') ?? []).map((c) => String(c?.label ?? '')) : flags.options !== undefined ? listFlag('options').map(String) : [];
   const yesish = labels.filter((l) => YES_LABEL.test(l));
-  const yes = yesish.filter(approvingYes);
   const how = `merge --approved (and goal set, goal order) takes the owner's answer to a ${cls} question only when it is the question's recommendation`;
-  if (yesish.length === 1 && yes.length === 1) {
-    warn(`${cls}: no --recommendation, so "${yes[0].trim()}" is taken as it, the one choice that says yes: the owner's pick of it approves${worldFileFails.files().some((w) => w.cls === cls) ? ' the draft this question links, and only that text' : ' what this question asks'}`);
-    return { recommendation: yes[0].trim(), refusal: null };
+  const taken = autoApprovalYes({ cls, kind, recommendation, secrets });
+  if (taken) {
+    warn(`${cls}: no --recommendation, so "${taken}" is taken as it, the one choice that says yes: the owner's pick of it approves${worldFileFails.files().some((w) => w.cls === cls) ? ' the draft this question links, and only that text' : ' what this question asks'}`);
+    return { recommendation: taken, refusal: null };
   }
-  return { recommendation, refusal: `a ${cls} question needs --recommendation: ${how}, so a question without one approves nothing and the owner would be asked again. ${yesish.length > 1 ? `Its choices ${yesish.map((l) => `"${l}"`).join(' and ')} each start with yes; say which with --recommendation "<label>"` : yesish.length ? `"${yesish[0]}" starts with yes but keeps, narrows or qualifies what it approves, so it isn't taken as a yes to the whole; say which with --recommendation "<label>"` : 'Give --recommendation "<the choice you recommend>" (a choice labelled "Yes, …" is taken as it)'}${labels.length ? '' : ', or ask it as --kind clarification to gather the owner\'s words'}` };
+  return { recommendation, refusal: `a ${cls} question needs --recommendation: ${how}, so a question without one approves nothing and the owner would be asked again. ${yesish.length > 1 ? `Its choices ${yesish.map((l) => `"${l}"`).join(' and ')} each start with yes; say which with --recommendation "<label>"` : yesish.length ? `"${yesish[0]}" starts with yes but says more than a yes to the whole draft (only a plain "Yes" or "Yes, add/adopt/land/approve/apply/merge [it|them|the draft|this version] [as drafted]" is), so it isn't taken as one; say which with --recommendation "<label>"` : 'Give --recommendation "<the choice you recommend>" (a choice labelled "Yes, …" is taken as it)'}${labels.length ? '' : ', or ask it as --kind clarification to gather the owner\'s words'}` };
 }
 // An answer given before ask required a recommendation on a world file's question: the owner's own
 // pick (on the card or in their terminal, never a relay from chat or a thread) of its one choice
@@ -10491,16 +10497,23 @@ function legacyYes(v) {
   return v.in_words === false ? !String(v.words ?? '').trim() : norm(v.answer) === norm(yes[0]);
 }
 // Why legacyYes answer v doesn't land at sha (null: it does). It lands when it is the owner's latest
-// word on the file (no question of its class asked after it links the file, open or answered,
-// unless withdrawn: the owner's later answer, or the one they have yet to give, wins), its file at
+// word on the file (legacyYesLater finds none), its file at
 // sha is, byte for byte, the blob it pinned (a pin this repo can show), and main's merge base
 // doesn't already have it. Any edit since, a provenance note included, is text the owner never saw,
 // so it needs a question of its own. { later } names the later question.
+// The owner's word on a question is when they answered it (when they were asked, while it is open).
+const ownerWordAt = (x) => String(x.answered_at ?? x.asked_at ?? '');
+// a question of legacyYes answer v's class linking its file whose word comes after v's answer: open
+// or answered, unless withdrawn (the owner's later answer, or the one they have yet to give, wins)
+function legacyYesLater(v) {
+  const w = worldFileFails.files().find((x) => x.cls === v.class);
+  return w ? questions().find((x) => x.id !== v.id && x.class === v.class && x.status !== 'withdrawn' && ownerWordAt(x) > ownerWordAt(v) && (x.links ?? []).some((l) => isObj(l) && l.path === w.rel)) ?? null : null;
+}
 function legacyYesWhy(v, sha) {
   if (!legacyYes(v) || !sha || !projectInRepo) return { why: 'not an earlier yes' };
   const w = worldFileFails.files().find((x) => x.cls === v.class);
-  const later = questions().find((x) => x.id !== v.id && x.class === v.class && x.status !== 'withdrawn' && String(x.asked_at ?? '') > String(v.asked_at ?? '') && (x.links ?? []).some((l) => isObj(l) && l.path === w.rel));
-  if (later) return { later: `${later.id}, asked later about ${w.rel}, is ${later.status === 'open' ? 'open' : `answered "${String(later.answer ?? '').slice(0, 80)}"`}: the owner's latest word on it is the one that counts, so ${v.id}'s earlier yes approves nothing now; cite ${later.id} once the owner answers it as recommended, or ask again` };
+  const later = legacyYesLater(v);
+  if (later) return { later: `${later.id}, about ${w.rel}, is the owner's later word (${later.status === 'open' ? 'open, asked after it was answered' : `answered "${String(later.answer ?? '').slice(0, 80)}" after it`}): the owner's latest word on it is the one that counts, so ${v.id}'s earlier yes approves nothing now; cite ${later.id} once the owner answers it as recommended, or ask again` };
   const pin = (v.links ?? []).find((l) => isObj(l) && l.path === w.rel && l.blob && l.ref);
   if (!pin || git(['rev-parse', '--verify', '--quiet', `${pin.ref}:${w.rel}`]) !== pin.blob) return { why: 'no pin this repo can show' };
   if (git(['rev-parse', '--verify', '--quiet', `${sha}:${w.rel}`]) !== pin.blob) return { why: 'the draft changed' };
@@ -12032,7 +12045,7 @@ function askLine({ thread, about, reask } = {}) {
   for (const c of approving) {
     if (c.approves !== true) die(`--choices "${c.label}": "approves" is true or left out (a choice that declines leaves it out)`);
     if (DECLINING_LABEL.test(String(c.label ?? ''))) die(`--choices "${c.label}" reads as a no: a choice that declines never approves a plan, so it never carries "approves"`);
-    if (String(c.label ?? '').trim().toLowerCase() === String(flagStr('recommendation') ?? '').trim().toLowerCase()) die(`--choices "${c.label}" is the recommendation, which approves already: leave "approves" off it`);
+    if (String(c.label ?? '').trim().toLowerCase() === String(flagStr('recommendation') ?? autoApprovalYes({ cls, kind, recommendation: flagStr('recommendation'), secrets: flags.secrets }) ?? '').trim().toLowerCase()) die(`--choices "${c.label}" is the recommendation, which approves already: leave "approves" off it`);
   }
   if (def !== null && (L.owner_only ?? []).includes(cls)) die(`${cls} is the owner's (constitution.md §1): no --default, only their answer approves it`);
   // escalated is a worker's question that is the owner's call: it names the worker's (or planner's)
@@ -22593,7 +22606,7 @@ function collectMetrics(since, reviewsSince = 0) {
     // Every project has one, an older one too: high (wait keeps raising it, and nothing is held back) until the supervisor has a
     // draft in front of the owner, then medium while the owner reads it.
     const strategyAsked = questions().some((q) => q.status === 'open' && q.class === 'strategy-change');
-    if (live.length && sState !== 'written') add(strategyAsked ? 'medium' : 'high', 'strategy-unwritten', strategyRel, sState === 'missing' ? `${plural(live.length, 'goal')} running and no strategy on ${settings.main_branch}` : `${plural(live.length, 'goal')} running and the strategy is still the template`, `draft it next, while work carries on, in a chore from what you can read, then ask the owner to approve it (ask --class strategy-change --from <id>; supervisor.md §1)${sState === 'missing' ? '; init writes the template' : ''}`);
+    if (live.length && sState !== 'written') add(strategyAsked ? 'medium' : 'high', 'strategy-unwritten', strategyRel, sState === 'missing' ? `${plural(live.length, 'goal')} running and no strategy on ${settings.main_branch}` : `${plural(live.length, 'goal')} running and the strategy is still the template`, `draft it next, while work carries on, in a chore from what you can read, then ask the owner to approve it (ask --class strategy-change --from <id> --links <the draft> --options "Yes, add as drafted" "Edit" --recommendation "Yes, add as drafted"; supervisor.md §1)${sState === 'missing' ? '; init writes the template' : ''}`);
     selfFindings(add);
     exteriorFindings(add);
     const all = questions();
@@ -23818,7 +23831,7 @@ function goalMovesNow() {
     if (no && !sameAnswer(no.answer, GOAL_MET_CHOICES[0].label)) {
       const note = String(no.answer).includes(' — ') ? String(no.answer).split(' — ').slice(1).join(' — ').trim() : '';
       if (!ts.some((t) => t.created_at > no.answered_at)) return at({ move: 're-plan-after-no', words: `Re-plan: you said it isn't met yet${note ? ` (${note})` : ''}`, holder: 'supervisor', since: no.answered_at }); // G18
-      if (read && lastMerge > no.answered_at && last && no.met?.basis === goalMetBasis(g) && no.met?.reading?.value === last.measure.value) return at({ move: 're-plan-or-change-measure', words: "Work merged since your No and the measure hasn't moved: re-plan, or propose a change to the measure", holder: 'supervisor', since: lastMerge, command: `ask --class goal-change --goal ${id} --change '{"measure": …}' --question "…"` }); // G18b
+      if (read && lastMerge > no.answered_at && last && no.met?.basis === goalMetBasis(g) && no.met?.reading?.value === last.measure.value) return at({ move: 're-plan-or-change-measure', words: "Work merged since your No and the measure hasn't moved: re-plan, or propose a change to the measure", holder: 'supervisor', since: lastMerge, command: `ask --class goal-change --goal ${id} --change '{"measure": …}' --question "…" --recommendation "…"` }); // G18b
     }
     if (last && (currentMilestone(g) || !reached(g, m.target, last.measure.value))) return at({ move: 're-plan-measure-short', words: "Re-plan: the work merged but the measure didn't move enough", holder: 'supervisor', since: last.created_at }); // G19
     return at({ move: 'no-next-move', words: 'No next move', holder: 'nobody', since: lastChange }); // G20

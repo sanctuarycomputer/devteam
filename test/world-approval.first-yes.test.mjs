@@ -9,6 +9,10 @@ import { setup } from './lib/kit-1204-world-approval.mjs';
 
 const { P, FILES, refused, re, world, json, write, SUP } = await setup();
 
+// labels that start with yes but say more than a yes to the whole draft: each declines, narrows or puts
+// it off in words no list of words to refuse would hold, so none is ever a yes to the draft
+const QUALIFIED = ['Yes, use the current strategy', 'Yes, take the old version', 'Yes, adopt the North star, reject the Values', 'Yes, add the North star', 'Yes, add as a trial', 'Yes, merge it next week'];
+
 // The owner's first Yes approves the draft (no forced re-ask): ask gives a world file's question the
 // one "Yes…" choice as its recommendation, or refuses naming --recommendation; an answer given before
 // that rule (a "Yes…" pick on a question with none) lands its pinned draft unchanged, and nothing else.
@@ -28,10 +32,16 @@ test('a governance question\'s first Yes approves its draft: ask takes the Yes c
     const two = askS('ns', ['--options', 'Yes, add as drafted', 'Yes, but shorter']);
     refused({ status: two.status, text: `${two.out}\n${two.err}` }, /each start with yes; say which with --recommendation/, 'FY1 two yes choices: refused');
     // a "Yes" that keeps what is there, or approves only part of the draft, is no yes to the draft: refused, naming the flag
-    for (const [opts, why] of [[['Yes, keep the current strategy', 'Adopt the draft'], 'keep'], [['Yes, but only the North star', 'Both as drafted', 'Neither'], 'but only'], [['Yes, add as drafted', 'Yes, keep the current strategy'], 'a plain yes beside a qualified one']]) {
+    for (const [opts, why] of [[['Yes, keep the current strategy', 'Adopt the draft'], 'keep'], [['Yes, but only the North star', 'Both as drafted', 'Neither'], 'but only'], [['Yes, add as drafted', 'Yes, keep the current strategy'], 'a plain yes beside a qualified one'], ...QUALIFIED.map((l) => [[l, 'Edit'], l])]) {
       const x = askS('ns', ['--options', ...opts]);
       refused({ status: x.status, text: `${x.out}\n${x.err}` }, /needs --recommendation: .*say which with --recommendation|needs --recommendation: .*Give --recommendation/, `FY1 ${why}: refused`);
       assert.doesNotMatch(x.err, /is taken as it/, `FY1 ${why}: never taken as the recommendation`);
+    }
+    // the closed list's other forms are taken too
+    for (const l of ['Yes', 'Yes, land it as drafted', 'Yes — adopt the draft']) {
+      const x = askS('ns', ['--options', l, 'Edit']);
+      assert.equal(x.status, 0, `FY1 "${l}" is a yes to the whole draft\n${x.err}`);
+      assert.match(x.err, new RegExp(`no --recommendation, so "${re(l)}" is taken as it`), `FY1 "${l}" taken`);
     }
     // the one Yes choice is taken as the recommendation, and said
     const r = askS('ns', ['--options', 'Yes, add as drafted', 'Edit']);
@@ -58,7 +68,7 @@ test('an answer from before: a "Yes…" pick on a strategy question with no reco
   let n = 0;
   // a question as an older kit let it be asked: choices, no recommendation, the draft pinned
   const legacy = (slug, { options = ['Yes, add as drafted', 'Edit'], cls = 'strategy-change' } = {}) => {
-    const id = `q-20261203-21264717${++n}-supervisor`;
+    const id = `q-20261203-2126${47100 + ++n}-supervisor`;
     const ref = g(['rev-parse', `chore-${slug}`], old);
     supLine({ id, type: 'question', op: 'new', kind: 'owner-decision', class: cls, reasons: ['owner-only'], question: `Add this North star and Values to the strategy (${n})? Yes adds them as drafted; Edit with your changes.`, options, links: [{ title: 'The strategy', path: rel, ref, blob: g(['rev-parse', `${ref}:${rel}`], old) }] });
     return id;
@@ -85,7 +95,7 @@ test('an answer from before: a "Yes…" pick on a strategy question with no reco
     ok(old, ['answer', edit, '--choice', 'Edit']);
     refused(merge('ns', edit), /not its recommendation \(it has none\)/, 'FY2 Edit approves nothing');
     // a "Yes" that declines the draft, or takes only part of it, approves nothing
-    for (const [opts, pick] of [[['Yes, keep the current strategy', 'Adopt the draft'], 'Yes, keep the current strategy'], [['Yes, but only the North star', 'Both as drafted', 'Neither'], 'Yes, but only the North star']]) {
+    for (const [opts, pick] of [[['Yes, keep the current strategy', 'Adopt the draft'], 'Yes, keep the current strategy'], [['Yes, but only the North star', 'Both as drafted', 'Neither'], 'Yes, but only the North star'], ...QUALIFIED.map((l) => [[l, 'Edit'], l])]) {
       const q = legacy('ns', { options: opts });
       ok(old, ['answer', q, '--choice', pick]);
       refused(merge('ns', q), /not its recommendation \(it has none\)/, `FY2 "${pick}" approves nothing`);
@@ -110,7 +120,7 @@ test('an answer from before stops approving: from chat, once a later question as
   const T = '# Strategy\n\nNorth star N1: revenue grows.\n';
   let n = 0;
   const legacy = (slug) => {
-    const id = `q-20261203-21264718${++n}-supervisor`;
+    const id = `q-20261203-2126${48100 + ++n}-supervisor`;
     const ref = g(['rev-parse', `chore-${slug}`], old);
     supLine({ id, type: 'question', op: 'new', kind: 'owner-decision', class: 'strategy-change', reasons: ['owner-only'], question: `Add this North star to the strategy (${n})?`, options: ['Yes, add as drafted', 'Edit'], links: [{ title: 'The strategy', path: rel, ref, blob: g(['rev-parse', `${ref}:${rel}`], old) }] });
     return id;
@@ -118,6 +128,14 @@ test('an answer from before stops approving: from chat, once a later question as
   try {
     ok(old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'the supervisor\'s log starts'], SUP);
     chore('ns', (w) => write(path.join(w, rel), T));
+    // the owner's word is when they answered: a question asked before the earlier Yes but answered after it is later
+    const askAgain = (detail) => { const x = run(old, ['ask', '--question', `Land the North star as in [[draft]]? (${detail})`, '--options', 'Yes, land it as drafted', 'Edit', '--recommendation', 'Yes, land it as drafted', '--class', 'strategy-change', '--reasons', 'owner-only', '--stake', '2', '--urgency', '1', '--new-because', 'the merge needed it', '--from', ok(old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', detail], SUP).split('\n')[0].trim(), '--links', JSON.stringify([{ name: 'draft', title: 'The strategy', path: rel, ref: 'chore-ns' }])], SUP); assert.equal(x.status, 0, x.err); return x.out.trim(); };
+    const early = askAgain('asked first');
+    const yesAfter = legacy('ns');
+    ok(old, ['answer', yesAfter, '--choice', 'Yes, add as drafted']);
+    assert.equal(merge('ns', yesAfter).status, 0, 'FY4 a question asked before the Yes and still open is no later word');
+    ok(old, ['answer', early, 'not yet', '--choice', 'Edit']);
+    refused(merge('ns', yesAfter), new RegExp(`${early}, about ${re(rel)}, is the owner's later word`), 'FY4 answered after the Yes: the owner\'s later word');
     // the supervisor's relay of the owner's words from chat is not the owner's own pick
     const chat = legacy('ns');
     const said = run(old, ['answer', chat, 'Yes, add as drafted', '--from-chat', '--said', 'sure go ahead'], SUP);
@@ -129,9 +147,9 @@ test('an answer from before stops approving: from chat, once a later question as
     assert.equal(merge('ns', first).status, 0, 'FY4 the earlier Yes lands while it is the latest word');
     const reask = run(old, ['ask', '--question', 'Land the North star as in [[draft]]? You said yes earlier.', '--options', 'Yes, land it as drafted', 'Edit', '--recommendation', 'Yes, land it as drafted', '--class', 'strategy-change', '--reasons', 'owner-only', '--stake', '2', '--urgency', '1', '--new-because', 'the merge needed it', '--from', ok(old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'reask'], SUP).split('\n')[0].trim(), '--links', JSON.stringify([{ name: 'draft', title: 'The strategy', path: rel, ref: 'chore-ns' }])], SUP);
     assert.equal(reask.status, 0, reask.err);
-    refused(merge('ns', first), new RegExp(`${reask.out.trim()}, asked later about ${re(rel)}`), 'FY4 a later open question: the earlier Yes waits');
+    refused(merge('ns', first), new RegExp(`${reask.out.trim()}, about ${re(rel)}, is the owner's later word`), 'FY4 a later open question: the earlier Yes waits');
     ok(old, ['answer', reask.out.trim(), 'drop the values', '--choice', 'Edit']);
-    refused(merge('ns', first), new RegExp(`${reask.out.trim()}, asked later about ${re(rel)}`), 'FY4 the owner\'s later Edit voids the earlier Yes');
+    refused(merge('ns', first), new RegExp(`${reask.out.trim()}, about ${re(rel)}, is the owner's later word`), 'FY4 the owner\'s later Edit voids the earlier Yes');
     // main already has the pinned draft: nothing for the old Yes to land
     onMain(rel, T);
     chore('again', (w) => { write(path.join(w, rel), T); write(path.join(w, `${P}/designs/notes.md`), 'n\n'); });
