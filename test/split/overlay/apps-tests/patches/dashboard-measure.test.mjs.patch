@@ -1,8 +1,18 @@
 diff --git a/test/dashboard-measure.test.mjs b/test/dashboard-measure.test.mjs
-index 99c5ea843..57fa4623c 100644
+index f0b5dfe..1beba30 100644
 --- a/test/dashboard-measure.test.mjs
 +++ b/test/dashboard-measure.test.mjs
-@@ -304,8 +304,11 @@ const PEEKS_MEASURED = (ids) => {
+@@ -10,8 +10,8 @@ import os from 'node:os';
+ import path from 'node:path';
+ import * as lib from './lib/kit.mjs';
+ import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
+-import { PAGES, READY, SIZES, goalArgs, idOf, measureAt } from './lib/measure.mjs';
+ import { cliRead } from './lib/cli-source.mjs';
++import { PAGES, READY, SIZES, goalArgs, idOf, measureAt } from './lib/measure.mjs';
+ 
+ // A page that is only kit-87's frame until its own ticket converts it: its hash, with the view a
+ // selector no element has (see PAGES). A page ticket replaces its entries here with its own.
+@@ -19,8 +19,11 @@ const frameOnly = (ids) => ids.map((id) => ({ hash: `#${id}`, ready: READY, opts
  // kit-95: every page the dashboard has (a data-page section) is on the list, but Self Improvement (the Loop),
  // whose entries are kit-96's; a page added without an entry fails here, with no browser needed
  test('the dashboard measure: every page but the Loop is listed', () => {
