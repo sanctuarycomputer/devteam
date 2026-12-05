@@ -1,6 +1,6 @@
-// The hub, for the watchdog (kit-295): a project whose supervisor stopped ticking reads "Supervisor
-// idle", with plain words on how long and that the operator has been told, and no command: the
-// command goes only to the operator's surfaces (machine status, the finding). The hellos are the
+// The hub, for the watchdog (kit-295): a project whose supervisor stopped ticking is 'stalled' in
+// hello (red, first, counted with the blocked), with main's alert and the plain line on how long,
+// and no command: the command goes only to the operator's surfaces (machine status, the finding). The hellos are the
 // test's own, shaped as hello --json says it (test/supervisor-watchdog.test.mjs checks the kit's).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -52,18 +52,19 @@ async function hubPage(later, url) {
 const cardOf = (name) => `[...document.querySelectorAll('.ov-card')].find((c) => c.querySelector('.ov-name')?.textContent === ${JSON.stringify(name)})`;
 const CHROME = { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 180000 };
 
-test('next-moves A22: the hub row reads Supervisor idle, red, with plain words on how long and that the operator has been told, and no command', CHROME, async (t) => {
+test('next-moves A22: the hub row reads Stalled, red, with main\'s alert and the plain line on how long, and no command', CHROME, async (t) => {
   const later = cleanup(t);
   const F = await fixtureHub(later, 2);
-  const words = "Hasn't moved for 60 min. The operator has been told.";
-  F.list = [hello('mothership', F.ports[0], { state: 'supervisor-idle', attention: [words] }), hello('invoices', F.ports[1], { state: 'building' })];
+  const words = "The supervisor hasn't moved for 60 min.";
+  // main's alert, as hello --json carries it (quietSupervisor's closure, unchanged): the loop step's name, no command
+  const alert = 'supervisor-quiet: the supervisor of mothership has not run wait for 60 min while goal:g-1 merge-it is owed (3 nudges typed): look at its terminal';
+  F.list = [{ ...hello('mothership', F.ports[0], { state: 'stalled', attention: [words] }), alert }, hello('invoices', F.ports[1], { state: 'building' })];
   const p = await hubPage(later, F.url);
   await p.until('two cards', "document.querySelectorAll('.ov-card').length === 2");
-  const card = await p.ev(`(() => { const c = ${cardOf('mothership')}; const pill = c.querySelector('.card-head .pill:not(.shrink)'); const li = c.querySelector('.ov-att li'); return { pill: pill?.textContent, tone: pill?.className, li: li?.textContent, red: li?.classList.contains('red'), text: c.textContent }; })()`);
-  assert.equal(card.pill, 'Supervisor idle');
+  const card = await p.ev(`(() => { const c = ${cardOf('mothership')}; const pill = c.querySelector('.card-head .pill:not(.shrink)'); const lis = [...c.querySelectorAll('.ov-att li')].map((l) => ({ t: l.textContent, red: l.classList.contains('red') })); return { pill: pill?.textContent, tone: pill?.className, lis, text: c.textContent }; })()`);
+  assert.equal(card.pill, 'Stalled');
   assert.match(card.tone, /\bred\b/);
-  assert.equal(card.li, words);
-  assert.equal(card.red, true);
+  assert.deepEqual(card.lis, [{ t: alert, red: true }, { t: words, red: true }]);
   for (const cmd of [/recover/, /devteam\.mjs/, /--[a-z]/, /\btmux\b/]) assert.doesNotMatch(card.text, cmd, 'no command on the hub');
   // it sorts with the red ones first, and the summary counts it with the blocked
   assert.equal(await p.ev("document.querySelector('.ov-card .ov-name')?.textContent"), 'mothership');

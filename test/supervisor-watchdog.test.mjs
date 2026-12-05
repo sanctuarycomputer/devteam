@@ -4,7 +4,7 @@
 // reached by its socket (-S) with TMUX unset: never the operator's server.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -16,18 +16,28 @@ import { CLAUDE_RESUME, fixture, OFF, SID, SKIP, SUP, supervisorPane } from './l
 // through the fixture's TMUX_TMPDIR, and TMUX is unset for all of it
 const SOCK = path.join(process.env.TMUX_TMPDIR, `tmux-${os.userInfo().uid}`, 'default');
 const own = (args) => spawnSync('env', ['-u', 'TMUX', 'tmux', '-S', SOCK, ...args], { encoding: 'utf8' });
-const LINE = /^\[devteam tick due\] nothing has ticked for \d+ min: run the tick \(supervisor\.md §3\), then wait\r$/;
+const LINE = /^From the kit: you haven't run wait for \d+ min and goal:g-1 merge-it is owed\. Run your tick \(supervisor\.md §3\), then keep the loop\.\r$/;
 // an agent idle at its prompt: an empty input box between its two rules
 const IDLE = ['⏺ Done.', '─'.repeat(60), '❯ ', '─'.repeat(60), '  ⏵⏵ bypass permissions on (shift+tab to cycle)'];
 const run = (F) => path.join(F.root, 'docs/devteam/run');
 const ago = (min) => new Date(Date.now() - min * 60000).toISOString();
-const stamp = (F, min, waitUntil = null) => write(path.join(run(F), 'tick.json'), JSON.stringify({ at: ago(min), wait_until: waitUntil }));
+// a check (run/wait-since, as a wait's return writes it) min minutes ago, and a goal's move owed
+const waited = (F, min) => write(path.join(run(F), 'wait-since'), `${Date.now() - min * 60000}\n`);
+const MOVE = { subject: 'goal:g-1', move: 'merge-it', words: 'merge it', holder: 'supervisor', ref: null, title: 'g-1', since: ago(120), command: null, covered_by: [], quiet: null, via: null, flag: null, rung: 0 };
+const owe = (F) => write(path.join(run(F), 'cache/next-moves.json'), JSON.stringify({ next_move: 1, at: new Date().toISOString(), moves: [MOVE] }));
 const readRun = (F, n) => { try { return json(fs.readFileSync(path.join(run(F), n), 'utf8')); } catch { return null; } };
-const nudges = (F) => readRun(F, 'watchdog.json')?.nudges ?? [];
-// the watchdog's spacing, as a test moves time: every nudge and the last one's time a tick_minutes back
-const later = (F, min = 16) => { const w = readRun(F, 'watchdog.json'); write(path.join(run(F), 'watchdog.json'), JSON.stringify({ ...w, nudges: w.nudges.map(() => ago(min)), last_at: ago(min) })); };
+const quiet = (F) => readRun(F, 'accounts.json')?.supervisor_quiet ?? null;
+// the watchdog's spacing, as a test moves time: the last look and the last line a tick_minutes back
+const later = (F, min = 16) => {
+  const a = readRun(F, 'accounts.json');
+  if (a?.supervisor_quiet) write(path.join(run(F), 'accounts.json'), JSON.stringify({ ...a, supervisor_quiet: { ...a.supervisor_quiet, at: ago(min) } }));
+  if (readRun(F, 'watchdog.json')) write(path.join(run(F), 'watchdog.json'), JSON.stringify({ last_at: ago(min) }));
+};
+// a fresh start: no look, no line
+const clean = (F) => { for (const n of ['accounts.json', 'watchdog.json']) fs.rmSync(path.join(run(F), n), { force: true }); };
 // typed lines: each ends in the Enter that sent it
 const typed = (pane) => pane.keys().split('\n').filter(Boolean).join('').split(/(?<=\r)/).filter(Boolean);
+// metrics writes the moves cache from the log (no goal here): a test that owes a move writes it again after
 const metricsOf = (F) => json(F.run(['metrics', '--json']).stdout);
 const helloOf = (F) => json(F.run(['hello', '--json', '--no-kit'], { DEVTEAM_ROLE: '' }).stdout);
 const tickOff = (F) => F.tick(OFF);
@@ -41,86 +51,62 @@ async function idlePane(F, shown = IDLE) {
   return pane;
 }
 
-test('next-moves A22: observe-metrics and wait stamp run/tick.json, wait with when it returns at the latest', { timeout: 120000 }, async () => {
-  const F = fixture('wd-stamp');
-  try {
-    const before = Date.now();
-    const r = F.run(['observe-metrics'], { DEVTEAM_PROBE_BUDGET_MS: '1000' });
-    assert.equal(r.status, 0, r.stderr);
-    const t = readRun(F, 'tick.json');
-    assert.ok(t, 'observe-metrics wrote run/tick.json');
-    assert.ok(Date.parse(t.at) >= before - 1000, `observe-metrics stamped it: ${JSON.stringify(t)}`);
-    assert.equal(t.wait_until, null);
-    // a wait in flight: its stamp names when it returns at the latest
-    const child = execFile(process.execPath, [path.join(F.root, 'docs/devteam/scripts/devteam.mjs'), 'wait', '--minutes', '2'], { cwd: F.root, env: F.env(), encoding: 'utf8' }, () => {});
-    try {
-      await until(() => { const w = readRun(F, 'tick.json'); return w && Date.parse(w.at) > Date.parse(t.at); }, 'the wait stamped');
-      const w = readRun(F, 'tick.json');
-      assert.ok(w.wait_until, `the wait in flight names when it returns: ${JSON.stringify(w)}`);
-      const left = Date.parse(w.wait_until) - Date.parse(w.at);
-      assert.ok(left > 110000 && left <= 120000, `two minutes ahead: ${JSON.stringify(w)}`);
-    } finally { child.kill('SIGKILL'); }
-  } finally { F.done(); }
-});
-
-test('next-moves A22: a stale stamp and an idle pane get one line, at most once per tick_minutes and three times; then supervisor-idle, in plain words to the owner and with recover --nudge to the operator; a fresh stamp clears it', { skip: !hasTmux, timeout: 240000 }, async () => {
+test('next-moves A22: a supervisor with no check for twice tick_minutes and a move owed gets one line in its idle pane, at most once per tick_minutes; after the third look supervisor-quiet, in plain words to the owner and with recover --nudge to the operator; a check clears it', { skip: !hasTmux, timeout: 240000 }, async () => {
   const F = fixture('wd-nudge');
   try {
     const pane = await idlePane(F);
-    stamp(F, 29);
+    owe(F);
+    waited(F, 29);
     tickOff(F);
     assert.equal(pane.keys(), '', 'under twice tick_minutes: nothing');
-    stamp(F, 31);
+    waited(F, 31);
     tickOff(F);
     await until(() => typed(pane).length === 1, 'the first nudge');
     assert.match(typed(pane)[0], LINE);
-    assert.equal(nudges(F).length, 1, 'counted in run/watchdog.json');
-    assert.equal(F.state().supervisor_idle, null);
+    assert.ok(readRun(F, 'watchdog.json')?.last_at, 'its time in run/watchdog.json');
+    assert.equal(quiet(F)?.looks, 1);
     tickOff(F);
     assert.equal(typed(pane).length, 1, 'not again inside tick_minutes');
     later(F);
     tickOff(F);
     await until(() => typed(pane).length === 2, 'the second nudge');
-    assert.equal(F.state().supervisor_idle, null, 'two: not yet');
+    assert.equal(metricsOf(F).findings.find((x) => x.kind === 'supervisor-quiet'), undefined, 'two looks: not yet');
+    owe(F);
     later(F);
     tickOff(F);
     await until(() => typed(pane).length === 3, 'the third nudge');
-    assert.equal(nudges(F).length, 3);
-    const idle = F.state().supervisor_idle;
-    assert.ok(idle && idle.nudges.length === 3, `supervisor-idle in accounts.json: ${JSON.stringify(idle)}`);
-    later(F);
-    tickOff(F);
-    assert.equal(typed(pane).length, 3, 'never a fourth');
+    assert.equal(quiet(F)?.looks, 3, `supervisor-quiet in accounts.json: ${JSON.stringify(quiet(F))}`);
     // the finding: high, with the operator's command
-    const f = metricsOf(F).findings.find((x) => x.kind === 'supervisor-idle');
+    const f = metricsOf(F).findings.find((x) => x.kind === 'supervisor-quiet');
     assert.equal(f?.severity, 'high');
     assert.match(f.suggestion, /recover --nudge/);
     // hello: the hub's state and its plain words, with no command anywhere in it
     const h = helloOf(F);
-    assert.equal(h.pulse.state, 'supervisor-idle');
-    assert.ok(h.pulse.attention.some((x) => /^Hasn't moved for \d+ (min|h)\. The operator has been told\.$/.test(x)), JSON.stringify(h.pulse.attention));
+    assert.equal(h.pulse.state, 'stalled');
+    assert.match(h.pulse.attention[0] ?? '', /^The supervisor hasn't moved for \d+ (min|h)\.$/, JSON.stringify(h.pulse.attention));
+    assert.equal(h.pulse.attention.length, 1, `only the watchdog's line: ${JSON.stringify(h.pulse.attention)}`);
     // every word but the root, which is the fixture's temp path
     const text = JSON.stringify({ ...h, root: null });
     for (const cmd of [/recover/, /devteam\.mjs/, /--[a-z]/, /\btmux\b/]) assert.doesNotMatch(text, cmd, 'no command in hello --json');
     // machine status: the operator's surface carries the command
     const m = F.run(['machine', 'status'], { DEVTEAM_ROLE: '' });
-    assert.match(m.stdout, /machine: supervisor idle in .*recover --nudge/, m.stdout + m.stderr);
-    // a fresh stamp clears it at once, and the next minute's tick resets the count
-    stamp(F, 0);
-    assert.equal(metricsOf(F).findings.find((x) => x.kind === 'supervisor-idle'), undefined, 'the finding is gone');
-    assert.notEqual(helloOf(F).pulse.state, 'supervisor-idle');
+    assert.match(m.stdout, /machine: supervisor quiet in .*recover --nudge/, m.stdout + m.stderr);
+    // a check clears it at once, and the next minute's tick ends the looks
+    waited(F, 0);
+    assert.equal(metricsOf(F).findings.find((x) => x.kind === 'supervisor-quiet'), undefined, 'the finding is gone');
+    assert.ok(!helloOf(F).pulse.attention.some((x) => /^The supervisor hasn't moved/.test(x)), 'hello no longer says it');
     tickOff(F);
-    assert.equal(F.state().supervisor_idle, null);
-    assert.equal(readRun(F, 'watchdog.json'), null, 'the count reset');
+    assert.equal(quiet(F), null, 'the looks end');
   } finally { F.done(); }
 });
 
-test('next-moves A22: nothing is typed into a pane at work, in a dialog, at a usage limit, on a half-typed line, while a wait is in flight, during a move, under another tick\'s lock, or into a pane that is not the supervisor\'s', { skip: !hasTmux, timeout: 240000 }, async (t) => {
+test('next-moves A22: nothing is typed into a pane at work, in a dialog, at a usage limit, on a half-typed line, during a move, under another tick\'s lock, or into a pane outside the main checkout; a supervisor adopted in place gets the line', { skip: !hasTmux, timeout: 240000 }, async (t) => {
   const F = fixture('wd-never');
-  // nothing counted, and no key reached the pane (a moment for one in flight to land)
+  // no key reached the pane and no line counted (a moment for one in flight to land)
   // (k0: the keys the pane had before this subtest, when one pane serves several)
-  const none = async (pane, what, k0 = '') => { await new Promise((r) => setTimeout(r, 500)); assert.deepEqual(nudges(F), [], `${what}: nothing counted`); assert.equal(pane.keys().slice(k0.length), '', what); };
+  const none = async (pane, what, k0 = '') => { await new Promise((r) => setTimeout(r, 500)); assert.equal(quiet(F)?.nudged ?? 0, 0, `${what}: nothing counted`); assert.equal(pane.keys().slice(k0.length), '', what); };
   try {
+    owe(F);
     const cases = [
       ['at work (a wait in the foreground)', ['⏺ Bash(node docs/devteam/scripts/devteam.mjs wait)', '✻ Running… (esc to interrupt)', '─'.repeat(60), '❯ ', '─'.repeat(60)]],
       ['a dialog', ['Do you want to proceed?', '❯ 1. Yes', '  2. No', 'Esc to cancel']],
@@ -130,51 +116,53 @@ test('next-moves A22: nothing is typed into a pane at work, in a dialog, at a us
     for (const [what, shown] of cases) {
       await t.test(what, async () => {
         own(['kill-window', '-t', `=${F.session}:sup-pane`]);
-        fs.rmSync(path.join(run(F), 'watchdog.json'), { force: true });
+        clean(F);
         const pane = await idlePane(F, shown);
-        stamp(F, 40);
+        waited(F, 40);
         tickOff(F);
         await none(pane, what);
+        if (what === 'a dialog') {
+          // a look that typed nothing still counts, once a tick_minutes: a second tick inside it adds none
+          assert.equal(quiet(F)?.looks, 1, 'a dialog: the look counts');
+          tickOff(F);
+          assert.equal(quiet(F)?.looks, 1, 'a dialog: not again inside tick_minutes');
+        }
       });
     }
-    // the pane recorded as the supervisor's, idle, but not the supervisor's: a worker's agent in its
-    // worktree, and an agent in the main checkout not running as the supervisor
-    const others = [
-      ["a worker's pane recorded as the supervisor's", { cwd: path.join(F.root, '.worktrees', 'kit-1-demo') }],
-      ['a pane not running as the supervisor', { prefix: 'env DEVTEAM_ROLE=worker ' }],
-    ];
-    for (const [what, opts] of others) {
-      await t.test(what, async () => {
-        own(['kill-window', '-t', `=${F.session}:sup-pane`]);
-        fs.rmSync(path.join(run(F), 'watchdog.json'), { force: true });
-        const pane = supervisorPane(F, IDLE, opts);
-        await until(() => pane.shows().includes('bypass permissions'), 'the pane');
-        stamp(F, 40);
-        tickOff(F);
-        await none(pane, what);
-      });
-    }
+    // the pane recorded as the supervisor's, idle, but a worker's agent in its worktree
+    await t.test("a worker's pane recorded as the supervisor's", async () => {
+      own(['kill-window', '-t', `=${F.session}:sup-pane`]);
+      clean(F);
+      const pane = supervisorPane(F, IDLE, { cwd: path.join(F.root, '.worktrees', 'kit-1-demo') });
+      await until(() => pane.shows().includes('bypass permissions'), 'the pane');
+      waited(F, 40);
+      tickOff(F);
+      await none(pane, "a worker's pane recorded as the supervisor's");
+    });
+    // a session adopted in place (README step 9): the role only on its commands, not its agent's
+    // environment; main typed into its pane, and so does this
+    await t.test('a supervisor adopted in place (no role on its agent): the line', async () => {
+      own(['kill-window', '-t', `=${F.session}:sup-pane`]);
+      clean(F);
+      const pane = supervisorPane(F, IDLE, { prefix: 'env DEVTEAM_ROLE= ' });
+      await until(() => pane.shows().includes('bypass permissions'), 'the pane');
+      waited(F, 40);
+      tickOff(F);
+      await until(() => typed(pane).length === 1, 'an adopted supervisor: the line');
+    });
     own(['kill-window', '-t', `=${F.session}:sup-pane`]);
     const pane = await idlePane(F);
-    const clean = () => fs.rmSync(path.join(run(F), 'watchdog.json'), { force: true });
     await t.test('under another tick\'s lock (a second dashboard)', async () => {
-      clean();
-      stamp(F, 40);
+      clean(F);
+      waited(F, 40);
       const lock = path.join(run(F), 'watchdog.json.lock');
       fs.mkdirSync(lock);
       const k0 = pane.keys();
       try { tickOff(F); await none(pane, 'under another lock', k0); } finally { fs.rmSync(lock, { recursive: true, force: true }); }
     });
-    await t.test('a wait in flight (in the background)', async () => {
-      clean();
-      stamp(F, 40, new Date(Date.now() + 5 * 60000).toISOString());
-      const k0 = pane.keys();
-      tickOff(F);
-      await none(pane, 'a wait in flight', k0);
-    });
     await t.test('during a move (an old fleet drain)', async () => {
-      clean();
-      stamp(F, 40);
+      clean(F);
+      waited(F, 40);
       F.logLine('supervisor', { type: 'act', class: 'drain', what: 'drained the fleet on host: moving', refs: [], reversible: true });
       const k0 = pane.keys();
       tickOff(F);
@@ -182,8 +170,10 @@ test('next-moves A22: nothing is typed into a pane at work, in a dialog, at a us
     });
     await t.test('the same idle pane, the move off: the nudge', async () => {
       F.logLine('supervisor', { type: 'act', class: 'undrain', what: 'undrained the fleet', refs: [], reversible: true });
-      clean();
-      stamp(F, 40);
+      clean(F);
+      waited(F, 40);
+      // and a last line an hour ahead (the clock moved back) is no reason to wait
+      write(path.join(run(F), 'watchdog.json'), JSON.stringify({ last_at: new Date(Date.now() + 3600000).toISOString() }));
       const n0 = typed(pane).length;
       tickOff(F);
       await until(() => typed(pane).length === n0 + 1, 'once the move is off, the nudge');
@@ -191,26 +181,29 @@ test('next-moves A22: nothing is typed into a pane at work, in a dialog, at a us
   } finally { F.done(); }
 });
 
-test('next-moves A22: recover --nudge types the line once into a running, idle supervisor, whatever the count, and refuses a busy pane', { skip: !hasTmux, timeout: 180000 }, async () => {
+test('next-moves A22: recover --nudge types the line once into a running, idle supervisor, whatever its looks, and refuses a busy pane', { skip: !hasTmux, timeout: 180000 }, async () => {
   const F = fixture('wd-recover');
   try {
     const pane = await idlePane(F);
-    stamp(F, 90);
-    write(path.join(run(F), 'watchdog.json'), JSON.stringify({ stamp: readRun(F, 'tick.json').at, nudges: [ago(60), ago(45), ago(30)], last_at: ago(30) }));
+    owe(F);
+    waited(F, 90);
+    // a line a minute ago: the minute tick would wait; the operator's doesn't
+    write(path.join(run(F), 'watchdog.json'), JSON.stringify({ last_at: ago(1) }));
     const r = F.run(['recover', '--nudge'], OFF);
     assert.equal(r.status, 0, r.stdout + r.stderr);
     assert.match(r.stdout, /^nudged the supervisor/);
     await until(() => typed(pane).length === 1, 'the line');
-    assert.match(typed(pane)[0], LINE);
-    assert.equal(nudges(F).length, 3, 'the count stays');
-    const w = readRun(F, 'watchdog.json');
-    w.nudges = [];
-    write(path.join(run(F), 'watchdog.json'), JSON.stringify(w));
+    assert.match(typed(pane)[0], /^From the kit: you haven't run wait for 90 min\. Run your tick \(supervisor\.md §3\), then keep the loop\.\r$/);
+    assert.ok(Date.now() - Date.parse(readRun(F, 'watchdog.json').last_at) < 60000, 'its time is the last line\'s');
     tickOff(F);
     await new Promise((r) => setTimeout(r, 500));
-    assert.equal(typed(pane).length, 1, 'its time is the last nudge\'s: the next minute types nothing');
-    // plain recover says only that it is running
+    assert.equal(typed(pane).length, 1, 'its time is the last line\'s: the next minute types nothing');
+    // plain recover says only that it is running; --nudge refuses --dry-run, and types nothing
     assert.match(F.run(['recover', '--dry-run'], OFF).stdout, /already running/);
+    const dry = F.run(['recover', '--nudge', '--dry-run'], OFF);
+    assert.equal(dry.status, 1);
+    assert.match(dry.stdout, /^NOT nudged: recover --nudge has no --dry-run/);
+    assert.equal(typed(pane).length, 1, '--dry-run types nothing');
     own(['kill-window', '-t', `=${F.session}:sup-pane`]);
     const busy = await idlePane(F, ['✻ Working… (esc to interrupt)', '─'.repeat(60), '❯ ', '─'.repeat(60)]);
     const no = F.run(['recover', '--nudge'], OFF);
@@ -224,24 +217,45 @@ test('next-moves A22: recover --nudge --restart relaunches the idle supervisor o
   const F = fixture('wd-restart', { resume: CLAUDE_RESUME });
   try {
     F.writeTranscript(SID, [{ type: 'user', message: { content: SUP } }, { type: 'assistant', timestamp: ago(50), message: { content: [{ type: 'text', text: 'Done.' }] } }]);
-    const pane = supervisorPane(F, IDLE, { args: SKIP });
-    await until(() => pane.shows().includes('bypass permissions'), 'the pane');
-    stamp(F, 90, new Date(Date.now() + 5 * 60000).toISOString());
-    const waiting = F.run(['recover', '--nudge', '--restart'], OFF);
-    assert.equal(waiting.status, 1);
-    assert.match(waiting.stdout, /^NOT restarted: a wait is in flight/);
-    stamp(F, 90);
-    assert.equal(F.run(['fleet', 'park', '--reason', 'throttling spend']).status, 0);
-    const parked = F.run(['recover', '--nudge', '--restart'], OFF);
-    assert.equal(parked.status, 1);
-    assert.match(parked.stdout, /^NOT restarted: the fleet is parked/);
+    const first = supervisorPane(F, IDLE, { args: SKIP });
+    await until(() => first.shows().includes('bypass permissions'), 'the pane');
+    waited(F, 5);
+    const recent = F.run(['recover', '--nudge', '--restart'], OFF);
+    assert.equal(recent.status, 1);
+    assert.match(recent.stdout, /^NOT restarted: it ran wait or a tick 5 min ago/);
+    waited(F, 90);
+    F.logLine('supervisor', { type: 'act', class: 'drain', what: 'drained the fleet on host: moving', refs: [], reversible: true });
+    const moving = F.run(['recover', '--nudge', '--restart'], OFF);
+    assert.equal(moving.status, 1);
+    assert.match(moving.stdout, /^NOT restarted: the fleet is moving/);
     assert.equal(F.claudeCalls().length, 0, 'nothing relaunched');
-    assert.equal(F.run(['fleet', 'unpark']).status, 0);
+    F.logLine('supervisor', { type: 'act', class: 'undrain', what: 'undrained the fleet', refs: [], reversible: true });
+    // a relaunch replaces the process: one not running as the supervisor is refused
+    own(['kill-window', '-t', `=${F.session}:sup-pane`]);
+    const other = supervisorPane(F, IDLE, { args: SKIP, prefix: 'env DEVTEAM_ROLE=worker ' });
+    await until(() => other.shows().includes('bypass permissions'), 'the other pane');
+    const role = F.run(['recover', '--nudge', '--restart'], OFF);
+    assert.equal(role.status, 1);
+    assert.match(role.stdout, /^NOT restarted: the process in .* is not running as the supervisor/);
+    assert.equal(F.claudeCalls().length, 0, 'nothing relaunched');
+    // a turn running: never replaced
+    own(['kill-window', '-t', `=${F.session}:sup-pane`]);
+    const busy = supervisorPane(F, ['✻ Working… (esc to interrupt)', '─'.repeat(60), '❯ ', '─'.repeat(60)], { args: SKIP });
+    await until(() => busy.shows().includes('esc to interrupt'), 'the busy pane');
+    const working = F.run(['recover', '--nudge', '--restart'], OFF);
+    assert.equal(working.status, 1);
+    assert.match(working.stdout, /^NOT restarted: its pane is at work/);
+    assert.equal(F.claudeCalls().length, 0, 'nothing relaunched');
+    assert.equal(busy.keys(), '', 'no key reaches a busy pane');
+    own(['kill-window', '-t', `=${F.session}:sup-pane`]);
+    const pane = supervisorPane(F, IDLE, { args: SKIP });
+    await until(() => pane.shows().includes('bypass permissions'), 'the pane again');
     const r = F.run(['recover', '--nudge', '--restart'], OFF);
     assert.equal(r.status, 0, r.stdout + r.stderr);
     assert.match(r.stdout, /^restarted the supervisor on its own conversation/);
     await until(() => F.claudeCalls().length === 1, 'the stand-in claude ran');
-    assert.equal(F.claudeCalls()[0], `supervisor|--resume ${SID} --dangerously-skip-permissions From the kit, not the owner (record nothing from this as an owner answer): you were restarted on this same conversation because nothing had ticked for a while (recover --nudge --restart). Run the tick (supervisor.md §3) now, then start wait again.`);
+    assert.match(F.claudeCalls()[0], new RegExp(`^supervisor\\|.*--resume ${SID} --dangerously-skip-permissions `), F.claudeCalls()[0]);
+    assert.ok(F.claudeCalls()[0].endsWith(' From the kit, not the owner (record nothing from this as an owner answer): you were restarted on this same conversation because nothing had ticked for a while (recover --nudge --restart). Run the tick (supervisor.md §3) now, then start wait again.'), F.claudeCalls()[0]);
     assert.equal(pane.keys(), '', 'no key reaches the old process');
     assert.match(fs.readFileSync(F.restartsFile, 'utf8'), /"supervisor"/, "the limit restart's caps");
     const logged = json(F.run(['log', '--type', 'observation', '--json']).stdout);
@@ -258,7 +272,8 @@ test("next-moves A22: recover's message ends with starting wait again, and super
   const s11 = doc.slice(doc.indexOf('\n## 11. '), doc.indexOf('\n## 12. '));
   const watchdog = s11.split('\n').find((l) => l.startsWith('- The watchdog'));
   assert.ok(watchdog, '§11 has a watchdog bullet');
-  for (const w of ['run/tick.json', 'tick_minutes', 'three', 'run/watchdog.json', 'supervisor-idle', 'recover --nudge', '--restart', 'run/dashboard-tick.json', 'dashboard-down']) assert.ok(watchdog.includes(w), `the bullet names ${w}`);
+  for (const w of ['tick_minutes', 'three', 'run/watchdog.json', 'supervisor-quiet', '"Stalled"', 'recover --nudge', '--restart', 'run/dashboard-tick.json', 'dashboard-down']) assert.ok(watchdog.includes(w), `the bullet names ${w}`);
+  assert.doesNotMatch(watchdog, /Supervisor idle|in the main checkout, running as the supervisor/, 'the bullet says what the code does');
 });
 
 test('next-moves A23: a dashboard stamp over five minutes old raises dashboard-down (high) with supervisor.md\'s respawn command; a fresh one, or none, raises nothing', { timeout: 120000 }, () => {
