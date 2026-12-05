@@ -26282,6 +26282,8 @@ function restartSupervisor(budget, { idle = false } = {}) {
     if (outer && ownerLineOpen(target)) return null;
     // an idle pane can start a turn (a line typed since find's read): never replace one at work (kit-295)
     if (idle && paneNotIdle(target)) return null;
+    // nor one whose background work started since (final-1 F1)
+    if (idle && agentOwnWork(target)) return null;
     let why = replacePaneProcess(target, mainRoot);
     if (!why && !typeNow(target, `export DEVTEAM_ROLE=supervisor; ${sessionMarkerPrefix()}${cmd} '${idle ? WATCHDOG_RESTART_PROMPT : SUPERVISOR_RESTART_PROMPT}'`)) why = `could not type into ${target}; run ${cmd} there`;
     return { why };
@@ -26346,6 +26348,16 @@ function paneNotIdle(target) {
   if (clientActiveOn(target)) return 'someone is at its pane';
   return null;
 }
+// Why a relaunch would end work the agent still runs with its turn over, or null: a background shell
+// its screen shows, or any process of its own (a shell, a watch, a reviewer, a server; a stdio MCP
+// server is one too, so such a supervisor is only nudged), read as suspend reads them
+// (paneIdleAtPrompt's PANE_SHELL, paneAgentChildren). Not counted for sure is not idle.
+function agentOwnWork(target) {
+  if (paneScreen(target).some((l) => PANE_SHELL.test(l.trim()))) return 'its pane shows a background shell running';
+  const kids = paneAgentChildren(target);
+  if (kids === null) return `could not count the processes its agent runs in ${target}`;
+  return kids ? `its agent still runs ${kids} process${kids === 1 ? '' : 'es'} of its own (a background shell, a watch, a reviewer or a server)` : null;
+}
 // The line into that pane, its idleness read again under the pane's typing lock (as machine tell
 // reads it), the owner's floor first: null when typed, else why not.
 function typeQuietLine(target, line) {
@@ -26379,6 +26391,8 @@ function idleSupervisorToRestart(until) {
   if (why) return { refused: why };
   if ((sh('tmux', ['list-panes', '-t', target, '-F', '#{pane_id}']) ?? '').split('\n').filter(Boolean).length !== 1) return { refused: 'its window is split' };
   if (!paneStartedIn(target, fs.realpathSync(mainRoot))) return { refused: `${target} did not start in the main checkout` };
+  const work = agentOwnWork(target);
+  if (work) return { refused: `${work}; recover --nudge reminds it instead` };
   const id = supervisorSessionId();
   if (!id) return { refused: 'no conversation of its own to resume (Claude Code only)' };
   if (!until) return { target, id, cmd: null };

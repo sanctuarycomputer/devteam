@@ -247,6 +247,28 @@ test('next-moves A22: recover --nudge --restart relaunches the idle supervisor o
     assert.match(working.stdout, /^NOT restarted: its pane is at work/);
     assert.equal(F.claudeCalls().length, 0, 'nothing relaunched');
     assert.equal(busy.keys(), '', 'no key reaches a busy pane');
+    // live work in the background, the turn over: a shell its screen shows, or a process of the
+    // agent's own (a watch, a reviewer, a stdio MCP server): never replaced (final-1 F1)
+    own(['kill-window', '-t', `=${F.session}:sup-pane`]);
+    const shelled = supervisorPane(F, [...IDLE.slice(0, -1), '  ⏵⏵ bypass permissions on (shift+tab to cycle) · 1 shell'], { args: SKIP });
+    await until(() => shelled.shows().includes('1 shell'), 'the pane with a shell');
+    const shell = F.run(['recover', '--nudge', '--restart'], OFF);
+    assert.equal(shell.status, 1);
+    assert.match(shell.stdout, /^NOT restarted: its pane shows a background shell running; recover --nudge reminds it instead/);
+    assert.equal(F.claudeCalls().length, 0, 'nothing relaunched');
+    own(['kill-window', '-t', `=${F.session}:sup-pane`]);
+    // the stand-in starts a child of its own, then becomes the agent (one pid: the child stays its own)
+    const parent = supervisorPane(F, IDLE, { args: SKIP, prefix: 'env DEVTEAM_ROLE=supervisor sh -c \'sleep 170 & exec "$0" "$@"\' ' });
+    await until(() => parent.shows().includes('bypass permissions'), 'the pane with a child');
+    const panePid = own(['display-message', '-p', '-t', `=${F.session}:sup-pane`, '#{pane_pid}']).stdout.trim();
+    try {
+      await until(() => spawnSync('pgrep', ['-P', panePid, '-x', 'sleep']).status === 0, 'its child');
+      const kid = F.run(['recover', '--nudge', '--restart'], OFF);
+      assert.equal(kid.status, 1);
+      assert.match(kid.stdout, /^NOT restarted: its agent still runs 1 process of its own \(a background shell, a watch, a reviewer or a server\); recover --nudge reminds it instead/);
+      assert.equal(F.claudeCalls().length, 0, 'nothing relaunched');
+      assert.equal(parent.keys(), '', 'no key reaches it');
+    } finally { spawnSync('pkill', ['-P', panePid, '-x', 'sleep']); }
     own(['kill-window', '-t', `=${F.session}:sup-pane`]);
     const pane = supervisorPane(F, IDLE, { args: SKIP });
     await until(() => pane.shows().includes('bypass permissions'), 'the pane again');
