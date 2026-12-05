@@ -507,3 +507,20 @@ test('on Linux a boot is named by the kernel\'s boot id and init\'s start, so ne
     assert.match(upRecord(F).machine, /^[0-9a-f-]{36}:\d+$/);
   } finally { F.done(); }
 });
+
+test('recover: a pane list that fails is no sign the supervisor is down: nothing starts beside it', { skip: !hasTmux }, async () => {
+  const F = fixture('recunknown', { resume: CLAUDE_RESUME });
+  try {
+    sessionTranscript(F);
+    await seenUp(F);
+    assert.match(recover(F, ['--dry-run']).stdout, /already running/, 'read, it is running');
+    const failing = tmuxShim(F, 'if [ "$1" = list-panes ]; then echo "server busy" >&2; exit 1; fi');
+    for (const args of [['--dry-run'], []]) {
+      const r = recover(F, args, failing);
+      assert.equal(r.status, 0, r.stderr);
+      assert.match(r.stdout, /tmux did not answer, so whether it is running is unknown; not starting a second one/, args.join(' '));
+    }
+    sleepMs(300);
+    assert.equal(F.claudeCalls().length, 0, 'no second supervisor');
+  } finally { F.done(); }
+});
