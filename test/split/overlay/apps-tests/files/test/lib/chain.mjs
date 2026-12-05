@@ -454,9 +454,13 @@ const step = (name, fn) => { steps.push({ name, fn }); };
     assert.notEqual(dt(['act', '--class', 'approve-spec', '--refs', 'm-20261101-000000000-bill-01-card', '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'spec ok'], { role: 'sup' }).status, 0, 'an approval names its ticket');
     const openReview = () => json(must(['messages', '--to', 'supervisor', '--open', '--json'])).some((m) => m.created_by === 'bill-01-card' && m.kind === 'review-request');
     assert.ok(openReview(), 'asked, not yet answered');
+    // a skip approves a committed draft: the spec goes on the branch first
+    const tdir = path.join(wt('bill-01-card'), 'docs/devteam/project/tickets/bill-01-card');
+    write(path.join(tdir, 'spec.md'), '# spec\n');
+    git(['add', '-A'], wt('bill-01-card'));
+    git(['commit', '-qm', 'bill-01-card: spec'], wt('bill-01-card'));
     must(['act', '--class', 'approve-spec', '--refs', 'bill-01-card', '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'spec ok'], { role: 'sup' });
     assert.ok(!openReview(), 'the approval it asked for answers it, with no reply citing it');
-    const tdir = path.join(wt('bill-01-card'), 'docs/devteam/project/tickets/bill-01-card');
     // approve-plan reads the committed plan, and the plan opens with its TL;DR
     assert.match(dt(['act', '--class', 'approve-plan', '--refs', 'bill-01-card', '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'plan ok'], { role: 'sup' }).err, /no plan\.md/);
     write(path.join(tdir, 'spec.md'), '# spec\n');

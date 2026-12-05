@@ -1209,7 +1209,8 @@ exit 0
         ],
         "reversible": true,
         "selfcheck": {
-          "skipped": "a test fixture: no worker draft to check"
+          "skipped": "a test fixture: no worker draft to check",
+          "draft": "<sha>"
         },
         "created_by": "supervisor",
         "updates": [],
@@ -1232,7 +1233,8 @@ exit 0
         ],
         "reversible": true,
         "selfcheck": {
-          "skipped": "a test fixture: no worker draft to check"
+          "skipped": "a test fixture: no worker draft to check",
+          "draft": "<sha>"
         },
         "created_by": "supervisor",
         "updates": [],

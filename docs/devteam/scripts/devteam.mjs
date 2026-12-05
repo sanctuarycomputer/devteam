@@ -2084,11 +2084,6 @@ function schemaErrors(schema, value, where) {
     if (schema.items) value.forEach((v, i) => errs.push(...schemaErrors(schema.items, v, `${where}[${i}]`)));
     if (schema.uniqueItems && new Set(value.map((v) => canonical(v))).size !== value.length) errs.push(`${where} names an item more than once`);
   }
-  // oneOf: exactly one of its forms holds (a field that is one thing or another, never both or neither)
-  if (Array.isArray(schema.oneOf)) {
-    const held = schema.oneOf.filter((s) => !schemaErrors(s, value, where).length).length;
-    if (held !== 1) errs.push(`${where} must be exactly one of its ${schema.oneOf.length} forms (${held} hold)`);
-  }
   if (value && typeof value === 'object' && !Array.isArray(value)) {
     for (const k of schema.required ?? []) if (!(k in value)) errs.push(`${where}.${k} is required`);
     for (const [k, v] of Object.entries(value)) {
@@ -6842,12 +6837,16 @@ function reviewStats(since = 0) {
   }
   return { by_stage: byStage, findings, false_positive_rate: findings ? +(wrong / findings).toFixed(2) : null };
 }
-// Approvals of specs and plans since `since`, per stage and per ticket each act approves (approvedBy): checked (the draft a passing selfcheck read), skipped (act --no-selfcheck) or
-// unrecorded (an act from a kit before the check), all time and the last 7 days. unchecked_worker_drafts:
-// each ticket whose latest approval of a stage, in the last 7 days, skipped the check though the
-// ticket's worker had logged its phase lines by then and no passing check read the draft committed
-// now: a worker's draft, which no check read (metrics' approval-unchecked, per ticket and stage). Not a
-// ticket merged or superseded since, nor a draft whose stage's first review was committed before the self-check reached the fleet.
+// Approvals of specs and plans since `since`, per stage and per ticket each act approves (approvedBy):
+// checked (the draft a passing selfcheck read), skipped (act --no-selfcheck) or unrecorded (an act from
+// a kit before the check), all time and the last 7 days. unchecked_worker_drafts (metrics'
+// approval-unchecked, per ticket and stage): each ticket whose latest approval of a stage, in the last
+// 7 days, left a draft no passing check read that is committed now, either
+//  - changed: the draft committed now is not the one the approval recorded (written or rewritten
+//    after it, checked or skipped), or
+//  - skipped: the approval skipped the check though the ticket's worker had logged phase lines by
+//    then, and the review it approved on was committed after the self-check reached the fleet.
+// Never a ticket merged or superseded since.
 function approvalStats(since = 0, ts = tickets()) {
   const recentFrom = Date.now() - RECENT_DAYS * 86400000;
   const blank = () => ({ checked: 0, skipped: 0, unrecorded: 0 });
@@ -6859,40 +6858,53 @@ function approvalStats(since = 0, ts = tickets()) {
     const at = Date.parse(a.created_at);
     const how = isObj(a.selfcheck) ? (a.selfcheck.skipped ? 'skipped' : 'checked') : 'unrecorded';
     for (const id of [...new Set(approvedBy(a).filter((r) => ts.has(r)))]) {
-      latest.set(`${id}\0${stage}`, { id, stage, at, how, why: a.selfcheck?.skipped ?? null, created_at: a.created_at });
+      latest.set(`${id}\0${stage}`, { id, stage, at, how, why: a.selfcheck?.skipped ?? null, draft: a.selfcheck?.draft ?? null, created_at: a.created_at });
       if (at < since) continue;
       out[stage][how]++;
       if (at >= recentFrom) out[stage].last_7d[how]++;
     }
   }
   const workerBy = (id, iso) => logObjects('phase').some((p) => p.created_by === id && p.created_at <= iso);
-  // a draft committed now that a passing check read is checked, whatever the approval said
-  const checkedNow = (x) => { try { return !selfCheckGap(x.id, x.stage).why; } catch { return false; } };
   // The self-check reached this fleet with its first line from a kit that has it (a selfcheck phase
-  // line, or an approve act carrying selfcheck). A draft whose stage's first review was committed
-  // before then was reviewed before the check existed here: its skip is counted, never raised.
-  // The review's time is the later of when its record was first committed on the ticket's records
-  // branch and its - Date: line, so neither a missing, back-dated nor future Date line, nor a
-  // day-only one on release day, moves a review made after the release to before it; a record with
-  // no commit found is after it.
+  // line, or an approve act carrying selfcheck). A skip approving a draft on a review committed before
+  // then is counted and not raised: that round was reviewed before the check existed here (a worker
+  // may still have rewritten the draft since; then it is changed, and raised).
+  // The review is the round the approval was given on: the newest <stage>-N.md whose record was added
+  // on the ticket's records branch by the approval. Its time is the later of its newest add commit (a
+  // delete and re-add after the release reads as after) and its - Date: line, so neither a missing,
+  // back-dated nor future Date line, nor a day-only one on release day, moves a review made after the
+  // release to before it; a record with no add commit found is after it. A rewritten history (a rebase
+  // or squash) can move a review made before the release past it: that raise is a false one, which
+  // the supervisor sets aside (supervisor.md step 8), never an exemption.
   const releasedAt = Math.min(...[...logObjects('phase').filter((p) => isObj(p.selfcheck)), ...acts.filter((a) => isObj(a.selfcheck))].map((o) => Date.parse(o.created_at)));
   const preCheck = (x) => {
     try {
       const b = ticketBranchRef(x.id);
-      const first = ticketReviews(x.id, b && !mergeShaFor(x.id) ? { ref: b } : WORKTREE).find((r) => r.stage === x.stage && r.pass === 1 && !r.variant);
-      if (!first) return false;
       const R = recordsRepo(x.id);
       const ref = ticketDraftRef(R, x.id);
-      const added = ref ? String(R.git(['log', ref, '--diff-filter=A', '--format=%ct', '--', `${R.projectRel}/tickets/${x.id}/reviews/${x.stage}-1.md`]) ?? '').trim().split('\n').filter(Boolean).pop() : null;
-      if (!added) return false;
-      const at = Math.max(Number(added) * 1000, first.date ?? -Infinity);
-      return at < releasedAt;
+      const rounds = ticketReviews(x.id, b && !mergeShaFor(x.id) ? { ref: b } : WORKTREE).filter((r) => r.stage === x.stage && !r.variant).sort((p, q) => q.pass - p.pass);
+      for (const r of rounds) {
+        const added = ref ? String(R.git(['log', ref, '--diff-filter=A', '--format=%ct', '--', `${R.projectRel}/tickets/${x.id}/reviews/${r.file}`]) ?? '').trim().split('\n').filter(Boolean)[0] : null;
+        if (!added) return false;
+        if (Number(added) * 1000 > x.at) continue;
+        return Math.max(Number(added) * 1000, r.date ?? -Infinity) < releasedAt;
+      }
+      return false;
     } catch { return false; }
   };
-  // a merged or superseded ticket's skip is history: nothing is left to check
+  // a merged or superseded ticket's approval is history: nothing is left to check
   const over = (x) => !isActive(ts.get(x.id)) || !!mergeShaFor(x.id);
-  const unchecked = [...latest.values()].filter((x) => x.how === 'skipped' && x.at >= Math.max(since, recentFrom) && workerBy(x.id, x.created_at) && !over(x) && !preCheck(x) && !checkedNow(x));
-  return { by_stage: out, unchecked_worker_drafts: unchecked.map(({ id, stage, why }) => ({ ticket: id, stage, why })) };
+  const unchecked = [];
+  for (const x of latest.values()) {
+    if (x.how === 'unrecorded' || x.at < Math.max(since, recentFrom) || over(x)) continue;
+    let gap = null;
+    try { gap = selfCheckGap(x.id, x.stage); } catch { gap = null; }
+    // a draft committed now that a passing check read is checked, whatever the approval said
+    if (!gap || !gap.why) continue;
+    const changed = !!(x.draft && gap.draft && gap.draft !== x.draft);
+    if (changed || (x.how === 'skipped' && workerBy(x.id, x.created_at) && !preCheck(x))) unchecked.push({ ticket: x.id, stage: x.stage, why: x.why, ...(changed ? { changed: true } : {}) });
+  }
+  return { by_stage: out, unchecked_worker_drafts: unchecked };
 }
 // Did every final review at the ticket's highest pass approve (one only waiting to merge)?
 function lastFinalApproved(id) {
@@ -16663,9 +16675,8 @@ const artifactStarter = (title) => `<!doctype html>
 </html>
 `;
 
-// The JSON schema keywords a review's result schema may use, all of which schemaErrors checks; anything
-// else would be ignored silently, so review check refuses it. (schemaErrors also checks oneOf, for the
-// log schema's own use; a result schema doesn't take it.)
+// The JSON schema keywords schemaErrors checks; anything else in a result schema would be ignored
+// silently, so review check refuses it.
 const SCHEMA_CHECKED = ['type', 'enum', 'const', 'pattern', 'minLength', 'maxLength', 'minimum', 'maximum', 'minItems', 'maxItems', 'uniqueItems', 'items', 'properties', 'required', 'additionalProperties'];
 const SCHEMA_NOTES = ['description', 'title', '$schema', '$id', '$comment', 'examples', 'default'];
 function schemaSubsetErrors(s, where) {
@@ -18348,7 +18359,13 @@ function cmdAct() {
     const skipped = flags['no-selfcheck'] === undefined ? undefined : flagStr('no-selfcheck') ?? '';
     if (skipped !== undefined) {
       if (skipped.trim().length < 20) die('--no-selfcheck "<why>": say in 20 characters or more why this draft is approved with no self-check; the act records it');
-      selfcheck = { skipped: skipped.trim().slice(0, 280) };
+      // the skip approves the draft committed now, by its blob, as a checked approval does: a draft
+      // written or rewritten after it is another blob, which metrics raises (approval-unchecked)
+      const stage = cls.slice('approve-'.length);
+      const R = recordsRepo(refs[0]);
+      const draft = draftBlob(R, refs[0], stage, ticketDraftRef(R, refs[0]));
+      if (!draft) die(`${cls} refused: no ${stage}.md for ${refs[0]} on ticket/${refs[0]}: --no-selfcheck approves a committed draft, and the act records which; commit it first`);
+      selfcheck = { skipped: skipped.trim().slice(0, 280), draft };
     } else {
       const gap = selfCheckGap(refs[0], cls.slice('approve-'.length));
       if (gap.why) die(`${cls} refused: ${gap.why}`);
@@ -23175,7 +23192,7 @@ function collectMetrics(since, reviewsSince = 0) {
   }
   // a worker's spec or plan approved with --no-selfcheck: the flag is for a draft no worker wrote (worker.md §4)
   // one per ticket and stage, so an ack of one stage's never sets the other's aside
-  for (const x of m.approvals.unchecked_worker_drafts) add('medium', 'approval-unchecked', `${x.ticket} ${x.stage}`, `its ${x.stage} approved with --no-selfcheck ("${String(x.why ?? '').slice(0, 80)}"), though its worker logged work on it first`, `if the worker wrote the draft, have it run selfcheck ${x.stage} and approve the checked draft again; if no worker did (the owner wrote it), ack it with that reason`);
+  for (const x of m.approvals.unchecked_worker_drafts) add('medium', 'approval-unchecked', `${x.ticket} ${x.stage}`, x.changed ? `its ${x.stage} changed after its approval${x.why ? ` (with --no-selfcheck, "${String(x.why).slice(0, 80)}")` : ''}, and no passing self-check read the draft committed now` : `its ${x.stage} approved with --no-selfcheck ("${String(x.why ?? '').slice(0, 80)}"), though its worker logged work on it first`, `if the worker wrote the draft, have it run selfcheck ${x.stage} and approve the checked draft again; if no worker did (the owner wrote it), ack it with that reason`);
   const mt = m.model_tiers;
   if (mt && mt.unrouted.length >= TIER_MIN_TICKETS()) add('medium', 'fast-tasks-unrouted', 'build', `${mt.unrouted.length} of ${mt.tickets} recent tickets planned fast tasks (${mt.unrouted.reduce((a, x) => a + x.fast_tasks, 0)} of ${mt.unrouted.reduce((a, x) => a + x.tasks, 0)}) but spent under 5% of their build on a cheaper model (a floor: a worker's own cheap subagents count toward it too): ${mt.unrouted.slice(0, 4).map((x) => x.id).join(', ')}${mt.unrouted.length > 4 ? ', …' : ''}`, `have workers hand each \`Model: fast\` task to a subagent on settings.model_tiers.fast (worker.md §3); building it in the worker's own session is the exception, with its reason in the plan. Model misses so far: ${mt.misses} of ${mt.fast_tasks} fast tasks`);
   const unpriced = Object.entries(m.cost.unpriced_models ?? {});

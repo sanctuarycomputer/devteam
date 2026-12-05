@@ -2627,14 +2627,14 @@
             "x-tip": "The version you published."
           },
           "selfcheck": {
-            "description": "On an approve-spec or approve-plan act: the draft it approved, which a passing self-check of that stage had read (worker.md §4), by git's blob id of the committed <stage>.md; or, when no worker's draft was checked, why the supervisor approved it unchecked (act --no-selfcheck).",
+            "description": "On an approve-spec or approve-plan act: the draft it approved, by git's blob id of the <stage>.md committed on the ticket's records branch, which a passing self-check of that stage had read (worker.md §4); with skipped, the supervisor approved it with no self-check (act --no-selfcheck) and says why.",
             "type": "object",
             "properties": {
-              "draft": { "description": "Git's blob id of the <stage>.md approved.", "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
+              "draft": { "description": "Git's blob id of the <stage>.md approved, checked or not: a draft committed after the approval is another blob.", "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
               "skipped": { "description": "Why it was approved with no self-check, in at least 20 characters.", "type": "string", "minLength": 20, "maxLength": 280 }
             },
+            "required": ["draft"],
             "additionalProperties": false,
-            "oneOf": [{ "required": ["draft"] }, { "required": ["skipped"] }],
             "x-tip": "The self-checked draft it approved, or why none was checked."
           }
         },
