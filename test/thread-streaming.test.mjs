@@ -433,7 +433,7 @@ test('reply streams page checks: markup as text, the dot alone, stopped writing,
     const word = 'a'.repeat(300);
     const o = { view: '#no-such-view', inbox: '#no-such-inbox', ignore: '.term-screen' };
     // measure() leaves out what the scrolling .tl-turns holds: the bubble's own check
-    const FIT = `(() => { const b = ${PARTIAL}, c = document.getElementById('tl-c-turns'); if (!b) return ['no bubble']; const r = b.getBoundingClientRect(), q = c.getBoundingClientRect(), x = b.querySelector('.tl-text'), out = []; if (x.scrollWidth > x.clientWidth) out.push('overflow: the bubble\\'s words are wider than it by ' + (x.scrollWidth - x.clientWidth) + 'px'); if (r.left < q.left - 1 || r.right > q.right + 1) out.push('overflow: the bubble sticks out of the chat'); return out; })()`;
+    const FIT = `(() => { const b = ${PARTIAL}, c = document.getElementById('tl-c-turns'); if (!b) return ['no bubble']; const r = b.getBoundingClientRect(), q = c.getBoundingClientRect(), x = b.firstElementChild, out = []; if (x.scrollWidth > x.clientWidth || b.scrollWidth > b.clientWidth) out.push('overflow: the bubble\\'s words are wider than it by ' + (x.scrollWidth - x.clientWidth) + 'px'); if (r.left < q.left - 1 || r.right > q.right + 1) out.push('overflow: the bubble sticks out of the chat'); return out; })()`;
     const settled = `!document.getAnimations().some((a) => a.playState === 'running' && !a.effect?.target?.closest?.('.tl-typing'))`;
     for (const dark of [false, true]) {
       await p.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: dark ? 'dark' : 'light' }] });
