@@ -1648,10 +1648,29 @@ function overviewCard(it, newest) {
     g.append(gt, gp);
     card.append(g);
   }
+  // the top goal's next move (pulse.next, kit-292), in the mock's order: Next, who holds it, what it
+  // is (with its goal's title when that isn't the goal above), and for how long; red when it is
+  // owed, stalled or no case fits
+  const nx = p && !it.goneAt && p.next && typeof p.next === 'object' && typeof p.next.words === 'string' && p.next.words.trim() ? p.next : null;
+  if (nx) {
+    const WHO = { owner: 'You', supervisor: 'Supervisor', planner: 'Planner', worker: 'Worker', nobody: 'Nobody' };
+    const flagged = ['owed', 'stalled', 'none'].includes(nx.flag);
+    const since = Date.parse(nx.since);
+    const m = Number.isFinite(since) ? Math.max(0, Math.round((Date.now() - since) / 60000)) : null;
+    const age = m === null ? '' : `${nx.flag === 'owed' ? 'owed ' : nx.flag === 'stalled' ? 'stalled ' : ''}for ${m < 120 ? `${m} min` : m < 2880 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} days`}`;
+    const row = pinOn(el('div', 'hub-goal hub-next'), 'next', `Next: ${nx.words}`);
+    const gt = el('span', 'gt');
+    const elsewhere = typeof nx.title === 'string' && nx.title.trim() && nx.title.trim() !== String(p.goal?.title ?? '').trim();
+    const t = el('span', 't', `${elsewhere ? `${nx.title.trim()}: ` : ''}${nx.words.trim()}`);
+    if (flagged) t.style.color = 'var(--red-fg)';
+    gt.append(el('span', 'dim', 'Next'), el('span', 'dim', Object.hasOwn(WHO, nx.holder) ? WHO[nx.holder] : 'Nobody'), t);
+    row.append(gt, ...(age ? [el('span', 'dim', age)] : []));
+    card.append(row);
+  }
 
   // what needs the owner: its alert, a dashboard that stopped answering, the pulse's lines
   const own = ownAlert(x);
-  const notes = [...(own ? [{ t: own, red: true }] : []), ...(it.goneAt ? [{ t: `Its dashboard stopped answering at ${new Date(it.goneAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`, red: true }] : []), ...((Array.isArray(p?.attention) ? p.attention : []).map((t) => ({ t: String(t), red: (st === 'stalled' && /moved/.test(t)) || /^Fully blocked/.test(t) })))];
+  const notes = [...(own ? [{ t: own, red: true }] : []), ...(it.goneAt ? [{ t: `Its dashboard stopped answering at ${new Date(it.goneAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`, red: true }] : []), ...((Array.isArray(p?.attention) ? p.attention : []).map((t) => ({ t: String(t), red: (st === 'stalled' && /moved/.test(t)) || /^Fully blocked/.test(t) || /, owed for \d+ (min|h|days)$/.test(t) })))];
   if (notes.length) {
     const ul = el('ul', 'ov-att');
     for (const n of notes.slice(0, 5)) ul.append(pinOn(el('li', n.red ? 'red' : '', n.t), 'attention', tLine(n.t, 200)));
