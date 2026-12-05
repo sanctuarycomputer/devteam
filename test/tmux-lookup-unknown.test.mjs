@@ -52,6 +52,13 @@ test('U1: a lookup of the responder\'s window that fails or times out is unknown
     assert.match(r.err, /tmux did not answer/);
     assert.equal(F.windows().filter((w) => w === 'responder').length, 1);
   });
+  await t.test('U1h: an owner\'s turn while the lookup fails goes to the supervisor, never to a pane nobody could find', () => {
+    const owner = { PATH: `${bin}:${process.env.PATH}`, TMUX_SHIM: 'list-windows=fail' };
+    const r = F.run(F.old, ['thread', 'new', '--title', 'Header colour', '--', 'Make the header darker.'], owner);
+    assert.equal(r.status, 0, r.err);
+    const turn = JSON.parse(F.ok(F.old, ['log', '--json', '--type', 'turn', '--tail', '1'], SUP))[0] ?? null;
+    assert.equal(turn?.routed_to, 'supervisor', JSON.stringify(turn));
+  });
 });
 
 test('U2: a failing pane list is "unknown" for the supervisor pane and the dashboard port, never down', { skip: NO_TMUX }, async () => {

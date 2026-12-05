@@ -48609,6 +48609,8 @@ function responderReady(objects = readLog().objects, s = loadSettings(), now = D
   if (s.responder === false) return { why: 'the responder is off' };
   const h = responderHealth();
   if (h.problem) return { why: h.problem };
+  // unknown (tmux did not answer): not down, so no responder-down, but no pane to hand a turn to either
+  if (h.unknown) return { why: h.unknown };
   if (h.stuck) return { why: `the responder is stuck: ${h.stuck}` };
   if (responderOverdue(objects, now, byThread).length) return { why: 'a responder turn is overdue' };
   return { target: h.target };
