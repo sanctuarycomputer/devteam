@@ -13099,8 +13099,10 @@ function feedThread(t, nums) {
   const asks = feedAsks(t), all = t.questions || [];
   const st = asks.length && tState(t) !== 'ready' ? 'you' : tState(t);
   const sup = [...(t.turns || [])].reverse().find((u) => u.by !== 'owner');
-  const last = tlTyping(t) ? 'Supervisor is replying…' : asks.length ? `Asks you (${all.indexOf(asks[0]) + 1} of ${all.length}): ${asks[0].question}` : sup ? `Supervisor: ${String(sup.text).replace(/\s+/g, ' ').trim()}` : '';
-  return { key: `thread:${t.id}`, at: t.activity_at, asking: asks.length > 0, html: thRow(t, nums, { st, line: last, ask: !tlTyping(t) && asks.length > 0 }) };
+  // replying while the typing dot shows: a stopped reply's words or an unfinished mark aren't (kit-718)
+  const typing = tlTyping(t).includes('tl-typing');
+  const last = typing ? 'Supervisor is replying…' : asks.length ? `Asks you (${all.indexOf(asks[0]) + 1} of ${all.length}): ${asks[0].question}` : sup ? `Supervisor: ${String(sup.text).replace(/\s+/g, ' ').trim()}` : '';
+  return { key: `thread:${t.id}`, at: t.activity_at, asking: asks.length > 0, html: thRow(t, nums, { st, line: last, ask: !typing && asks.length > 0 }) };
 }
 function feedRowHtml(r) {
   if (r.html) return r.html;

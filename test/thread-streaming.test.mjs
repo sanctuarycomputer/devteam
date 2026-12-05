@@ -412,6 +412,21 @@ test('reply streams page checks: markup as text, the dot alone, stopped writing,
     assert.equal(await p.ev(UNFIN), null, 'started and not finished: a mark left after the reply draws nothing');
   });
 
+  await t.test('the Inbox feed row says replying only while the dot shows', async () => {
+    const { T, U } = S.thread('Feed row');
+    await go(T);
+    const row = `feedThread(TL.threads.find((x) => x.id === ${J(T)}), new Map()).html.includes('Supervisor is replying…')`;
+    for (const [what, r, says, ready] of [
+      ['streaming', () => live(U, { partial: 'f1', parts: 1, part_at: new Date().toISOString() }), true, `!!${PARTIAL} && !!${DOT}`],
+      ['stopped', () => live(U, { partial: 'f1', parts: 1, part_at: ago(61000) }), false, `!!${PARTIAL} && !${DOT}`],
+      ['unfinished', () => ({ by: 'supervisor', stage: 'unfinished', turn: U, at: ago(5000), beat: new Date().toISOString(), pid: null }), false, `${UNFIN} !== null`],
+    ]) {
+      S.setRec(T, r);
+      await soon(ready, `the feed row: ${what} drawn`);
+      assert.equal(await p.ev(row), says, `the feed row: ${what} ${says ? 'says' : "doesn't say"} replying`);
+    }
+  });
+
   await t.test('the draft and focus are kept while parts arrive', async () => {
     const { T } = S.thread('Draft kept');
     await go(T);
