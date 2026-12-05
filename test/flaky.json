@@ -60,38 +60,6 @@
       "reason": "1 of 77 fresh flaky jobs, 7 older",
       "cause": "'artifact notes on main go to the responder while it can take them' and the drawing case: a wait on the responder session. Not found",
       "until": "2027-01-03"
-    },
-    "test/dashboard-loop.test.mjs": {
-      "reason": "failed, then green on a rerun of the same commit: runs 47335871732 (kit 22, chrome 4/5), 47335584127 (22, chrome 4/5), 47334883497 (24, chrome 5/5), 47326481866 (22, chrome 4/5); red in 12 more chrome jobs of 25 failed test.yml runs, 2026-12-04, always this test",
-      "cause": "'decide row 5 … peek on Enter' inside the row walk: the walk outruns Chrome's navigation throttle under load. Fix owned by PR #995 (operator/dashboard-loop-enter-peek, kit-1241), which removes this entry",
-      "until": "2026-12-18",
-      "tests": [
-        "Self Improvement: sortable record tables, Orient as knowledge, lessons you can follow, Correct as a thread > every row of Observe, Orient, Decide and Act opens its record's peek on a click or Enter"
-      ]
-    },
-    "test/project-hosts-e2e.test.mjs": {
-      "reason": "failed, then green on a rerun of the same commit: runs 47335584127 (kit 24 and 22, chrome 4/5), 47329200389 (24, chrome 4/5), 47326481866 (22, chrome 4/5); red in 18 chrome jobs of 25 failed test.yml runs, 2026-12-04, always C3",
-      "cause": "C3 PL-S7: 'timed out waiting for the hub still on beta after a reload' on a loaded chrome runner (job 145049973382). Not found; fix owned by kit-1243-project-hosts-c3-flake",
-      "until": "2026-12-18",
-      "tests": [
-        "C3 PL-S7: a reload, and a second browser with the session, show the same project"
-      ]
-    },
-    "test/question-threads-e2e.test.mjs": {
-      "reason": "failed, then green on a rerun of the same commit: run 47334883497 (kit 22, chrome 1/5)",
-      "cause": "QT-S5: 'timed out: thread:<id> opened' while the page still shows the first thread (job 145047609992). Not found; fix owned by kit-1244-question-threads-qt-s5-flake (kit-1208, PR #991, splits the thread files: move this entry with the test)",
-      "until": "2026-12-18",
-      "tests": [
-        "question threads end to end: every dashboard story of question-threads in one page > QT-S5 two thread ask questions answered one at a time, each a You picked card"
-      ]
-    },
-    "test/dashboard-permalinks.test.mjs": {
-      "reason": "failed, then green on a rerun of the same commit: run 47329200389 (kit 24, chrome 2/5); red again in 47333239144 (24, chrome 3/5)",
-      "cause": "'timed out waiting for the feature peek over the cold one' (job 145028158427; kit-268's peek permalinks). Not found; fix owned by kit-1242-permalinks-cold-peek",
-      "until": "2026-12-18",
-      "tests": [
-        "history: a peek in a peek, Back, and a permalink to another page > a peek opened inside a cold-loaded peek closes in place to the page, never past it"
-      ]
     }
   }
 }
