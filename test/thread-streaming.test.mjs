@@ -388,11 +388,12 @@ test('reply streams page checks: markup as text, the dot alone, stopped writing,
   await t.test('an age tick alone does not redraw the chat', async () => {
     const { T, U } = S.thread('Age tick');
     await go(T);
-    // part_at 1 m 58.5 s old: its age turns from 1m to 2m in the next 1.5 s
-    S.setRec(T, () => live(U, { partial: 'tick', parts: 1, part_at: new Date(Date.now() - 118500).toISOString() }));
-    await soon(`/stopped writing 1m$/.test(${META})`, 'stopped, 1m');
+    // part_at 100 s old: drawn stopped at some age, then the age turns within the next minute (a bound, no window)
+    S.setRec(T, () => live(U, { partial: 'tick', parts: 1, part_at: ago(100000) }));
+    await soon(`/^Supervisor · stopped writing \\d+m$/.test(${META})`, 'stopped, with its age');
+    const age0 = await p.ev(META);
     await p.ev(`void (window.__redraws = 0, new MutationObserver((m) => { window.__redraws += m.length; }).observe(document.getElementById('tl-c-turns'), { childList: true }))`);
-    await soon(`/stopped writing 2m$/.test(${META})`, 'its age turns to 2m');
+    await soonIn(p, 90000)(`/^Supervisor · stopped writing \\d+m$/.test(${META}) && ${META} !== ${J(age0)}`, 'its age turns');
     await reads(2);
     assert.equal(await p.ev('window.__redraws'), 0, 'an age tick alone does not redraw the chat');
   });

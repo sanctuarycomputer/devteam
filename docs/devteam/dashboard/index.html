@@ -10543,7 +10543,7 @@ function tCardState(t, now, typed, pane, sup = typeof TL !== 'undefined' ? TL.su
   const has = !!w && (w.stage === 'picked-up' || w.stage === 'responding') && o >= 0 && !!turns[o].id && w.turn === turns[o].id
     && turns.slice(o + 1).every((x) => x.by !== 'owner' && Date.parse(x.at) < wAt)
     // a reply in parts with no new part for 60 s has stopped (kit-718): it never reads as responding
-    && !(w.stage === 'responding' && typeof w.partial === 'string' && typeof w.part_at === 'string' && now - Date.parse(w.part_at) > 60000);
+    && !(w.stage === 'responding' && typeof w.partial === 'string' && w.partial && typeof w.part_at === 'string' && now - Date.parse(w.part_at) > 60000);
   // an artifact note (kit-148): by kit-145's state; the page's other threads are as ever (two tests load threads-core alone)
   const art = t.subject?.kind === 'artifact' && typeof tNoteState === 'function' && typeof avRecipient === 'function';
   const ns = art ? tNoteState(t) : null;
