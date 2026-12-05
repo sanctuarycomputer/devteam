@@ -109,7 +109,10 @@ test("C2b: a worker's daily chore past twice its grace raises recurring-overdue 
   assert.equal(f[0].severity, 'medium', 'yours wakes wait through its duty move, not a second high');
   assert.match(f[0].detail, new RegExp(`due since ${isoSec(midnight(NOW - 2 * DAY))}`), 'due since the first midnight it missed');
   assert.equal(f[0].suggestion, 'recurring start daily');
-  assert.ok(T.finding('recurring-overdue', 'fresh').every((x) => x.severity === 'medium') && T.finding('recurring-due', 'fresh').length + T.finding('recurring-overdue', 'fresh').length === 1, 'fresh: one finding, not high');
+  // fresh is due on NOW's day and overdue after the next midnight: its findings come from one metrics
+  // call, one kit clock, so a midnight between two calls can't count it twice (kit-1252 final-1)
+  const fr = T.metrics().findings.filter((x) => x.subject === 'recurring:fresh' && /^recurring-(due|overdue)$/.test(x.kind));
+  assert.ok(fr.length === 1 && fr[0].severity === 'medium', `fresh: one finding, not high (${JSON.stringify(fr.map((x) => [x.kind, x.severity]))})`);
 });
 
 test("C2c: a due chore of the supervisor's is its move duty:recurring:<name>, since the first slot it missed, never owed: its one high finding is move-stalled; a worker's has none", () => {
@@ -185,7 +188,9 @@ test('C5: once it merges, it is due once, for the latest slot that passed', () =
   assert.ok(['due', 'overdue'].includes(e?.state), `due again (${e?.state})`);
   const want = [...new Set([before, after].map((t) => isoSec(midnight(t))))];
   assert.ok(want.includes(e.next_at), `for today's slot, the latest: next_at ${e.next_at}, expected ${want.join(' or ')}`);
-  assert.equal(T.finding('recurring-due', 'daily').length + T.finding('recurring-overdue', 'daily').length, 1, 'one finding, for one slot');
+  // due on NOW's day, overdue after the next midnight: one metrics call, so a midnight can't count it twice
+  const fd = T.metrics().findings.filter((x) => x.subject === 'recurring:daily' && /^recurring-(due|overdue)$/.test(x.kind));
+  assert.equal(fd.length, 1, `one finding, for one slot (${fd.map((x) => x.kind).join(', ')})`);
 });
 
 test('C22: supervisor.md documents chores: when they come due, recurring start, done with --nothing and --abandoned, and holds', () => {
