@@ -3,7 +3,8 @@
 // processes and disk parts. The region runs here with only the names it reads given to it, beside the
 // box-memory, contract and sampler regions it builds on; a fake ctx drives its reads, so no timer
 // fires by itself and nothing asks this machine's hub. A slow dashboard is a local server that takes
-// connections and never answers; a gone one is a port nothing listens on.
+// connections and never answers; a gone one is a port nothing listens on, from this file's own block
+// (test/lib/ports.mjs), which no other file and no OS-chosen port (bind(0)) takes (kit-1249).
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -12,7 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { checks, regionOf } from './fixtures/box-health/contract/check.mjs';
 import { projectRoot, place, processes, disk, poolText } from './fixtures/box-health/pool/fake-parts.mjs';
-import { kit } from './lib/kit.mjs';
+import { kit, PORTS } from './lib/kit.mjs';
 
 const { boxHealthProblem } = checks();
 const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
@@ -32,21 +33,26 @@ const near = (a, b, msg) => assert.ok(Math.abs(a - b) < 1e-9, `${msg ?? ''}: ${a
 function load() {
   const proc = { env: {}, pid: 4242, memoryUsage: { rss: () => 1 } };
   const hang = new Set(), held = [];
-  const promises = new Proxy(fs.promises, { get: (o, k) => (k !== 'open' ? o[k] : (p, ...a) => ([...hang].some((h) => String(p).includes(h)) ? new Promise((res) => held.push(res)).then(() => o.open(p, ...a)) : o.open(p, ...a))) });
+  let lastHung = false;
+  const promises = new Proxy(fs.promises, { get: (o, k) => (k !== 'open' ? o[k] : (p, ...a) => ((lastHung = [...hang].some((h) => String(p).includes(h))) ? new Promise((res) => held.push(res)).then(() => o.open(p, ...a)) : o.open(p, ...a))) });
   const ffs = new Proxy(fs, { get: (o, k) => (k === 'promises' ? promises : o[k]) });
   const names = { fs: ffs, path, net, Buffer, process: proc };
   const code = `'use strict';\n${['box-memory', 'box-health-contract', 'box-health-sampler', 'box-health-pool'].map((n) => regionOf(n, src)).join('\n')}\nreturn { boxHealthPool };`;
-  return { ...new Function(...Object.keys(names), code)(...Object.values(names)), hang, pending: () => held.length, release: () => { hang.clear(); held.splice(0).forEach((res) => res()); } };
+  return { ...new Function(...Object.keys(names), code)(...Object.values(names)), hang, lastHung: () => lastHung, pending: () => held.length, release: () => { hang.clear(); held.splice(0).forEach((res) => res()); } };
 }
-// a port that takes connections and never answers (a slow dashboard), and one that refuses them
+// a port that takes connections and never answers (a slow dashboard), OS-chosen
 const slowPort = () => new Promise((res) => {
   const s = net.createServer((c) => { c.on('error', () => {}); });
   servers.push(s);
   s.listen(0, '127.0.0.1', () => res(s.address().port));
 });
-const closedPort = () => new Promise((res) => {
-  const s = net.createServer();
-  s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => res(port)); });
+// one that refuses them: a port of this file's block that nothing in it listens on, checked to refuse.
+// A freed OS-chosen port was flaky: another bind(0) on the runner took it before the knock (kit-1249).
+const GONE = PORTS + 99;
+const closedPort = () => new Promise((res, rej) => {
+  const c = net.connect({ port: GONE, host: '127.0.0.1' });
+  c.once('connect', () => { c.destroy(); rej(new Error(`port ${GONE} of this file's block takes connections: it must refuse them`)); });
+  c.once('error', (e) => { c.destroy(); if (e.code === 'ECONNREFUSED') res(GONE); else rej(e); });
 });
 // The part started with a fake ctx: read() runs the 15 s interval as it fires, with the roots and the
 // hellos the test gives; part(parts) is a tick's call.
@@ -59,9 +65,11 @@ function started(list, hellos = [], s = load(), late = null) {
     timeout: (ms, fn) => {
       const t = { kind: 'timeout', ms, fn }; timers.push(t);
       // late 'knock': the 1 s a connection is given fires at once, before any connection settles;
-      // late n: every timeout fires after n real ms
+      // late 'hung': a file read's 2 s fires on the next turn when that read is one the fake fs holds
+      // (its open was the last one asked for: settled() opens, then starts this timeout), and never for
+      // a real read, however slow the machine (kit-1249: a real 30 ms beat CI's first read)
       if (late === 'knock' && ms === 1000) queueMicrotask(() => { if (!t.ended) fn(); });
-      else if (typeof late === 'number') setTimeout(() => { if (!t.ended) fn(); }, late);
+      else if (late === 'hung' && ms === 2000 && s.lastHung()) setTimeout(() => { if (!t.ended) fn(); }, 0);
       return () => { t.ended = true; };
     },
     turn: async () => {},
@@ -293,7 +301,7 @@ test('W2e: a pool.json read that hangs costs only its project: the others are re
   const A = projectRoot(newDir(), { file: 'shop' });
   const s = load();
   s.hang.add(`${path.sep}hung${path.sep}`);
-  const p = started([{ root: H, name: 'hung' }, { root: A, name: 'shop' }], [hello(H, 'hung', 4322), hello(A, 'shop', 4321)], s, 30);
+  const p = started([{ root: H, name: 'hung' }, { root: A, name: 'shop' }], [hello(H, 'hung', 4322), hello(A, 'shop', 4321)], s, 'hung');
   await p.read();
   let got = p.part();
   assert.deepEqual(got.answer.headroom, { ready: 2, ready_unknown: ['hung'] }, 'the hung one is unknown, the other read');
@@ -312,7 +320,7 @@ test('W2f: at most two file reads are ever out: with three pool.json reads hung,
   const A = projectRoot(newDir(), { file: 'shop' });
   const s = load();
   const roots = [...hung.map((root, i) => ({ root, name: `stuck${i + 1}` })), { root: A, name: 'shop' }];
-  const p = started(roots, roots.map((x, i) => hello(x.root, x.name, 4321 + i)), s, 30);
+  const p = started(roots, roots.map((x, i) => hello(x.root, x.name, 4321 + i)), s, 'hung');
   await p.read();
   assert.deepEqual(p.part().answer.headroom, { ready: 8 }, 'all four read before any hangs');
   s.hang.add(`${path.sep}stuck`);
@@ -440,7 +448,7 @@ test('W2g: with two other projects\' reads hung, a project whose run/dashboard-p
   const W = projectRoot(newDir(), { file: 'shop', port: slow });
   const s = load();
   const roots = [...hung.map((root, i) => ({ root, name: `stuck${i + 1}` })), { root: W, name: 'slow' }];
-  const p = started(roots, hung.map((root, i) => hello(root, `stuck${i + 1}`, 4321 + i)), s, 30);
+  const p = started(roots, hung.map((root, i) => hello(root, `stuck${i + 1}`, 4321 + i)), s, 'hung');
   await p.read();
   const before = p.part();
   assert.deepEqual([proj(before, 'slow').port, proj(before, 'slow').ready, before.answer.headroom], [slow, 2, { ready: 6 }], 'its slow dashboard known from its run/dashboard-port');
@@ -471,7 +479,7 @@ test('W4c: with reads late, two projects of one name each keep their own last po
   const B = projectRoot(newDir(), { text: poolText('shop').replace('"ready": 2', '"ready": 3'), port: pb });
   const s = load();
   const roots = [...hung.map((root, i) => ({ root, name: `stuck${i + 1}` })), { root: A, name: 'shop' }, { root: B, name: 'shop' }];
-  const p = started(roots, hung.map((root, i) => hello(root, `stuck${i + 1}`, 4321 + i)), s, 30);
+  const p = started(roots, hung.map((root, i) => hello(root, `stuck${i + 1}`, 4321 + i)), s, 'hung');
   await p.read();
   const mine = (got) => got.projects.filter((x) => x.name === 'shop').map((x) => [x.port, x.ready]);
   assert.deepEqual(mine(p.part()), [[pa, 2], [pb, 3]], 'each read its own');

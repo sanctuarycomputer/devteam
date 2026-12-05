@@ -9,6 +9,14 @@
 // the contract's fake (test/lib/presence-fake.mjs), so the test says when changed comes; or the front
 // refuses the upgrade, as a server that has none would. The page's polls are stubbed off where a
 // check is that changed alone drew the turn.
+//
+// "At once" is checked exactly, not by the clock (kit-1250): the page's threads read is made inside
+// its handler for changed, which a watch on the page sees. The draw after it has the design's bound
+// (about two seconds), never 300 ms: changed also sets off the page's /api/data and /api/hello reads,
+// whose full redraws share the page's thread with the threads draw, and on a CI runner running four
+// Chrome files at once that took 497 ms (run 47407660521). A page's first card that doesn't show
+// prints what the front was asked and the page's state, so a hang names itself in CI's log (the card
+// once timed out at 30 s on main, run 47087238624, with nothing to say why).
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -73,11 +81,16 @@ async function front(target, presence = null) {
     return [['Host', `127.0.0.1:${port}`], ...out];
   };
   const sockets = new Set();
+  // every request, when it came and when the target answered (ms from the front's start), for a setup wait's diagnostic
+  const t0 = Date.now();
+  const asked = [];
   const server = http.createServer((req, res) => {
     const headers = {};
     for (const [k, v] of headersFor(req.rawHeaders, target)) headers[k] = v;
-    const up = http.request({ host: '127.0.0.1', port: target, method: req.method, path: req.url, headers }, (r) => { res.writeHead(r.statusCode, r.headers); r.pipe(res); });
-    up.on('error', () => { try { res.writeHead(502); res.end(); } catch {} });
+    const row = { url: req.url.slice(0, 60), in: Date.now() - t0, answered: null, status: null };
+    asked.push(row);
+    const up = http.request({ host: '127.0.0.1', port: target, method: req.method, path: req.url, headers }, (r) => { Object.assign(row, { answered: Date.now() - t0, status: r.statusCode }); res.writeHead(r.statusCode, r.headers); r.pipe(res); });
+    up.on('error', (e) => { row.status = `502 ${e.code ?? ''}`.trim(); try { res.writeHead(502); res.end(); } catch {} });
     req.pipe(up);
   });
   server.on('connection', (s) => { sockets.add(s); s.on('close', () => sockets.delete(s)); });
@@ -92,7 +105,7 @@ async function front(target, presence = null) {
     socket.on('close', () => up.destroy());
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  const f = { port: server.address().port, server, close: () => { for (const s of sockets) s.destroy(); server.close(); } };
+  const f = { port: server.address().port, server, asked, close:() => { for (const s of sockets) s.destroy(); server.close(); } };
   fronts.add(f);
   return f;
 }
@@ -100,19 +113,53 @@ async function front(target, presence = null) {
 // The page's own polls (the card's 2 s, the viewer's 5 s, the dashboard's and the hub's 10 s) never fire:
 // only changed, or a read the page makes for itself, can bring a reply.
 const NO_POLLS = '(() => { const si = window.setInterval; window.setInterval = (f, ms, ...a) => ([2000, 5000, 10000].includes(ms) ? 0 : si(f, ms, ...a)); })();';
+// How soon after changed a reply is drawn: the design's "within about two seconds" (see-who-else-is-here-live,
+// on changed), the page's own redraws included
+const DRAWN_MS = 2000;
 // When a matching element first showed, by the page's own clock (the same machine's as the test's).
 const seenAt = (expr) => `(() => { window.__seenAt = null; const look = () => { if (window.__seenAt === null && (${expr})) window.__seenAt = Date.now(); }; new MutationObserver(look).observe(document.body, { subtree: true, childList: true, characterData: true }); look(); })()`;
+
+// Every fetch the page makes, with the type of the socket message whose handler made it (null: none):
+// a read made inside the handler for changed is one changed made at once, whatever the clock says.
+const WATCH = `(() => {
+  window.__fetches = [];
+  let during = null;
+  const f = window.fetch;
+  window.fetch = function (u, ...a) { window.__fetches.push({ path: new URL(String(u?.url ?? u), location.href).pathname, during }); return f.call(this, u, ...a); };
+  const add = WebSocket.prototype.addEventListener;
+  WebSocket.prototype.addEventListener = function (type, fn, ...a) {
+    if (type !== 'message' || typeof fn !== 'function') return add.call(this, type, fn, ...a);
+    return add.call(this, type, function (e) { let t = null; try { t = JSON.parse(e.data).t; } catch {} const was = during; during = t; try { return fn.call(this, e); } finally { during = was; } }, ...a);
+  };
+})();`;
+// The reads the page made since `mark` (its count of fetches) inside a changed handler, by path
+const fetchedOnChanged = (p, mark) => p.ev(`JSON.stringify(window.__fetches.slice(${mark}).filter((x) => x.during === 'changed').map((x) => x.path))`).then(JSON.parse);
 
 async function page(chrome, url, { polls = true } = {}) {
   const p = await chrome.newPage();
   await p.send('Page.enable');
   await p.send('Runtime.enable');
   await p.send('Emulation.setDeviceMetricsOverride', { width: 1200, height: 800, deviceScaleFactor: 1, mobile: false });
+  await p.send('Page.addScriptToEvaluateOnNewDocument', { source: WATCH });
   if (!polls) await p.send('Page.addScriptToEvaluateOnNewDocument', { source: NO_POLLS });
   await p.send('Page.navigate', { url });
   return p;
 }
 const shows = (p, expr, what, ms = 30000) => until(() => p.ev(expr), what, ms);
+// What a page is showing, for a diagnostic: where it is, whether its script ran and its data drew, and
+// what it says went wrong (a page script that stopped before its globals reads 'unreadable' for them,
+// never losing the rest); a page that doesn't answer in 5 s says so.
+const PAGE_STATE = `JSON.stringify({ href: location.href, ready: document.readyState, title: document.title, script: (() => { try { return typeof DATA !== 'undefined'; } catch { return 'unreadable'; } })(), data: (() => { try { return typeof DATA !== 'undefined' && !!DATA; } catch { return 'unreadable'; } })(), err: document.getElementById('err')?.textContent ?? null, banner: document.getElementById('banner')?.hidden === false ? document.getElementById('banner').textContent.slice(0, 300) : null, card: !!document.querySelector('#tl-card:not([hidden])'), turns: document.querySelectorAll('#tl-c-turns .tl-turn').length, threads: (() => { try { return typeof TL !== 'undefined' ? TL.threads.length : null; } catch { return 'unreadable'; } })(), fetches: (window.__fetches ?? []).map((x) => x.path).slice(-20) })`;
+const pageState = (p) => Promise.race([p.ev(PAGE_STATE).catch((e) => `no state: ${e.message}`), sleep(5000).then(() => 'no state: the page did not answer in 5 s')]);
+// A page's first card: on a timeout, what the front was asked (ms from the front's start, when the target
+// answered, its status) and what the page shows go to the test's output, then the failure as before.
+async function firstCard(t, p, fr, expr, what) {
+  try { await shows(p, expr, what); } catch (e) {
+    t.diagnostic(`front: ${JSON.stringify(fr.asked)}`);
+    t.diagnostic(`page: ${await pageState(p)}`);
+    throw e;
+  }
+}
 
 let tn = 0;
 const newThread = (F, words) => F.owner(['thread', 'new', '--title', `Live ${++tn}`, '--', words]).split('\n')[0];
@@ -121,7 +168,7 @@ const cardHas = (by, words) => `!!document.querySelector('#tl-c-turns .tl-turn.$
 
 const skip = canDrive ? false : 'needs Chrome and a Node with WebSocket';
 
-test('the dashboard page: here on open, and a changed draws a new turn within 300 ms with no poll', { skip, timeout: 240000 }, async (t) => {
+test('the dashboard page: here on open, and a changed reads the threads at once and draws the new turn, with no poll', { skip, timeout: 240000 }, async (t) => {
   const { F, port } = await fleet();
   const fake = await startPresenceFake();
   t.after(() => fake.close());
@@ -130,7 +177,7 @@ test('the dashboard page: here on open, and a changed draws a new turn within 30
   t.after(() => chrome.close());
   const T = newThread(F, 'is anyone there?');
   const p = await page(chrome, `http://127.0.0.1:${fr.port}/#talk/${T}`, { polls: false });
-  await shows(p, cardHas('owner', 'is anyone there?'), 'the card with its first turn');
+  await firstCard(t, p, fr, cardHas('owner', 'is anyone there?'), 'the card with its first turn');
   // here: the page is listed, visible, as the owner (no person header: a laptop)
   await until(() => fake.stats().some((s) => s.here), 'the page to say here');
   await until(() => fake.present().present.length === 1, 'the page listed as present (visible)');
@@ -141,11 +188,14 @@ test('the dashboard page: here on open, and a changed draws a new turn within 30
   await sleep(2500);
   assert.equal(await p.ev(cardHas('supervisor', 'pushed, not polled')), false, 'with no poll and no changed, the reply is not drawn yet');
   await p.ev(seenAt(cardHas('supervisor', 'pushed, not polled')));
+  const mark = await p.ev('window.__fetches.length');
   const at = Date.now();
   fake.changed();
   await shows(p, 'window.__seenAt !== null', 'the reply drawn after changed', 5000);
+  // at once: the threads read is made inside the page's handler for changed (no timer, no poll, no other read first)
+  assert.ok((await fetchedOnChanged(p, mark)).includes('/api/threads'), 'the page read /api/threads inside its handler for changed');
   const took = (await p.ev('window.__seenAt')) - at;
-  assert.ok(took <= 300, `the reply drawn ${took} ms after changed (at most 300)`);
+  assert.ok(took <= DRAWN_MS, `the reply drawn ${took} ms after changed (at most ${DRAWN_MS})`);
 
   // the thread open is the page's `at`, so a face on a thread could be drawn on it (§5)
   const said = () => fake.stats().find((s) => s.here).messages;
@@ -163,7 +213,7 @@ test('the dashboard page: with the socket refused, or closed, the page polls as 
   const fr = await front(port, null);
   const T = newThread(F, 'polled?');
   const p = await page(chrome, `http://127.0.0.1:${fr.port}/#talk/${T}`);
-  await shows(p, cardHas('owner', 'polled?'), 'the card');
+  await firstCard(t, p, fr, cardHas('owner', 'polled?'), 'the card');
   await until(() => fr.server.refused >= 1, 'the page to have asked for /presence');
   reply(F, T, 'brought by the poll');
   await shows(p, cardHas('supervisor', 'brought by the poll'), 'the reply drawn by the poll (2 s with a card open)', 15000);
@@ -174,7 +224,7 @@ test('the dashboard page: with the socket refused, or closed, the page polls as 
   const fr2 = await front(port, fake.port);
   const T2 = newThread(F, 'and now?');
   const p2 = await page(chrome, `http://127.0.0.1:${fr2.port}/#talk/${T2}`);
-  await shows(p2, cardHas('owner', 'and now?'), 'the second card');
+  await firstCard(t, p2, fr2, cardHas('owner', 'and now?'), 'the second card');
   await until(() => fake.stats().some((s) => s.here), 'the page to say here');
   await fake.close();
   reply(F, T2, 'after the socket closed');
@@ -201,12 +251,13 @@ test('the hub page: a changed reads the threads with the operator at once', { sk
   await sleep(2500);
   assert.equal(await p.ev(cardHas('operator', 'the operator, live')), false, 'with no poll and no changed, the reply is not drawn yet');
   await p.ev(seenAt(cardHas('operator', 'the operator, live')));
+  const mark = await p.ev('window.__fetches.length');
   const at = Date.now();
   fake.changed();
   await shows(p, 'window.__seenAt !== null', "the operator's reply drawn after changed", 5000);
-  // the hub's read asks the operator's state (a child, kept 5 s), so it is allowed a little more than a dashboard's
+  assert.ok((await fetchedOnChanged(p, mark)).includes('/operator/threads'), 'the hub page read operator/threads inside its handler for changed');
   const took = (await p.ev('window.__seenAt')) - at;
-  assert.ok(took <= 300, `the reply drawn ${took} ms after changed (at most 300)`);
+  assert.ok(took <= DRAWN_MS, `the reply drawn ${took} ms after changed (at most ${DRAWN_MS})`);
   await p.close();
 });
 
