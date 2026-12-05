@@ -210,6 +210,32 @@ test('ask refuses only a decision the owner answered: not a defaulted or open on
   } finally { F.done(); }
 });
 
+test('an answer under a class ask now refuses (a supervisor\'s own word, as licence was) still settles the same decision asked with no class', () => {
+  const F = fleetFixture('search-legacy-class');
+  const { old, ok, run } = F;
+  const SUP = { DEVTEAM_ROLE: 'supervisor' };
+  try {
+    const q = ok(old, ['ask', '--question', 'Should we publish the kit under the MIT licence?', '--recommendation', 'yes'], SUP).trim();
+    // as an older kit wrote it, when ask took any word as a class
+    const log = path.join(old, 'docs/devteam/run/log');
+    const sf = path.join(log, fs.readdirSync(log).find((f) => f.startsWith('supervisor-')));
+    fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').split('\n').map((l) => { if (!l.trim()) return l; const o = JSON.parse(l); return o.id === q && o.type === 'question' && o.op !== 'set' ? JSON.stringify({ ...o, class: 'licence' }) : l; }).join('\n'));
+    ok(old, ['answer', q, 'yes']);
+    assert.equal(JSON.parse(ok(old, ['questions', '--id', q, '--json']))[0].class, 'licence', 'the answer is under the old class');
+    const again = ['ask', '--question', 'Should we publish the kit under the MIT licence now?', '--recommendation', 'yes'];
+    const refused = run(old, [...again, '--class', 'licence'], SUP);
+    assert.equal(refused.status, 1, 'the old class itself is refused now');
+    assert.match(refused.err, /is no class the constitution or the kit knows/);
+    // asked with no class, as the refusal says: the owner's answer settles it, so it is not asked again
+    const r = run(old, again, SUP);
+    assert.equal(r.status, 1, `asked the owner again: ${r.out}${r.err}`);
+    assert.match(r.err, new RegExp(`already decided this: ${q} `));
+    // and in a class that exists, it is another call, as before
+    const other = run(old, [...again, '--class', 'new-dependency', '--dry-run'], SUP);
+    assert.doesNotMatch(other.err, /already decided/);
+  } finally { F.done(); }
+});
+
 test('on a corpus the size of a real project, a question is found by its own context: all but 2% in the top 3', () => {
   const C = searchCorpus();
   const docs = [...C.questions.map((q) => ({ id: q.id, fields: [{ text: q.question, w: 2 }, { text: q.context, w: 1 }] })), ...C.observations.map((o) => ({ id: o.id, fields: [{ text: o.subject, w: 2 }, { text: o.detail, w: 1 }] })), ...C.lessons.map((k) => ({ id: k.id, fields: [{ text: k.statement, w: 2 }] }))];
