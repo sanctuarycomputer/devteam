@@ -26402,7 +26402,7 @@ function recoverNudge() {
     const r = withLock(WATCHDOG_FILE, () => restartSupervisor(RESTART_CHILD_MS, { idle: true }), { staleMs: 60000 });
     if (r === 'restarted') return out('restarted the supervisor on its own conversation: it runs the tick, then starts wait again');
     if (r?.refused) return fail(`NOT restarted: ${r.refused}`);
-    return fail(`NOT restarted: ${r === 'failed' ? 'see the line above' : r === 'gave-up' ? `restarted ${RESTART_MAX} times in 6 hours already; look at its pane` : r === 'held' ? 'the fleet is moving to another machine, and the supervisor ends its session as the move\'s last step' : 'its pane changed or was in use; run it again'}`);
+    return fail(`NOT restarted: ${r === 'failed' ? 'see the line above' : r === 'gave-up' ? `restarted ${RESTART_MAX} times in 6 hours already; look at its pane` : r === 'held' ? 'the fleet is moving to another machine, and the supervisor ends its session as the move\'s last step' : 'its pane changed or was in use, or the supervisor was restarted in the last 10 minutes; run it again later'}`);
   }
   const pane = watchdogPane();
   if (!pane.target) return fail(`NOT nudged: ${pane.why}`);
