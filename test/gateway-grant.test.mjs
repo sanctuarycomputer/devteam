@@ -11,6 +11,7 @@ import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -78,11 +79,53 @@ function authenticator() {
   };
 }
 
+// --- every wait is bounded, and a stall names its step (kit-1260) -----------------------------------
+// Run 47516355250 (Node 18) hit this file's 120 s watchdog in C18 with nothing said: some wait on a
+// server or a socket never settled. Every such wait in this file goes through bounded() (or, for the
+// one child, spawnSync's own timeout), so a stall fails its test within STEP_MS, saying which gateway,
+// which step and which request. A step here takes milliseconds; STEP_MS is far past that on a loaded
+// runner and well inside the watchdog. C25 shows each bound fires; C26 that no wait goes around them.
+const STEP_MS = 20e3;
+// The stall is also written to stderr as it fires (run.mjs keeps a file's stderr), so a later error,
+// such as a failing close in the test's finally, can't hide which step stopped first.
+function bounded(step, promise, ms = STEP_MS, say = (line) => process.stderr.write(`${line}\n`)) {
+  let timer;
+  const stall = new Promise((resolve, reject) => { timer = setTimeout(() => { const line = `stalled: ${step} did not settle in ${ms / 1000} s`; say(line); reject(new Error(line)); }, ms); }); // bounded: its own timer
+  return Promise.race([promise, stall]).finally(() => clearTimeout(timer));
+}
+// listen, its error (EADDRINUSE) a rejection naming the step rather than an uncaught throw
+const listenOn = (server, port, step) => bounded(step, new Promise((resolve, reject) => { // bounded: this line
+  const failed = (e) => reject(new Error(`${step}: ${e.message}`));
+  server.once('error', failed);
+  server.listen(port, '127.0.0.1', () => { server.off('error', failed); resolve(); });
+}));
+// One request as a browser or a CLI sends it, to `at` ({ port, host, publicUrl, tag }). It settles on
+// the answer's end, fails naming its step on a socket error or an answer cut off before its end, and
+// within `ms` either way (`say`: where its stall line goes, as bounded()'s); a request left waiting is
+// destroyed. Headers: given ones win; `origin: undefined` drops the Origin a browser's write would send.
+function send(at, method, route, { body, cookie = '', headers = {}, type = 'application/json', ms = STEP_MS, say } = {}) {
+  const step = `${at.tag}: ${method} ${route.split('?')[0]}`;
+  let r;
+  const answer = new Promise((resolve, reject) => { // bounded: send's return
+    const h = { host: at.host, ...(method !== 'GET' ? { origin: at.publicUrl, 'content-type': type } : {}), ...(cookie ? { cookie } : {}), ...headers };
+    for (const k of Object.keys(h)) if (h[k] === undefined) delete h[k];
+    r = http.request({ host: '127.0.0.1', port: at.port, method, path: route, headers: h }, (res) => { // bounded: send's return
+      let b = '';
+      res.on('data', (c) => { b += c; });
+      res.on('end', () => { let j = null; try { j = JSON.parse(b); } catch {} resolve({ status: res.statusCode, headers: res.headers, cookies: res.headers['set-cookie'] ?? [], body: b, json: j }); });
+      res.on('close', () => { if (!res.complete) reject(new Error(`cut off: ${step}: its answer ended before its body did`)); });
+    });
+    r.on('error', (e) => reject(new Error(`${step}: ${e.message}`)));
+    r.end(body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body));
+  });
+  return bounded(step, answer, ms, say).catch((e) => { r?.destroy(); throw e; });
+}
+
 // --- a gateway, its clock, its state file, and requests a browser or a CLI would send ---------------
 let made = 0;
 async function gateway(name, { dir: givenDir, clock = { t: Date.UTC(2026, 10, 26) }, metadata = new Map(), extra = {} } = {}) {
   const tag = `${name}-${++made}`;
-  const port = await freePort();
+  const port = await bounded(`${tag}: freePort for the gateway`, freePort());
   const publicUrl = `http://box.localhost:${port}`;
   const host = new URL(publicUrl).host;
   const ttydPage = path.join(tmp, `${tag}-ttyd.html`);
@@ -93,26 +136,15 @@ async function gateway(name, { dir: givenDir, clock = { t: Date.UTC(2026, 10, 26
   const dir = givenDir ?? path.join(tmp, tag);
   const asked = [];
   const clientMetadata = async (url) => { asked.push(url); return metadata.get(url) ?? null; };
-  const opts = { publicUrl, dir, ttydPort: await freePort(), ttydPage, uploadsDir, log: (m) => logs.push(m), grantNow: () => clock.t, clientMetadata, ...extra };
+  const opts = { publicUrl, dir, ttydPort: await bounded(`${tag}: freePort for ttyd`, freePort()), ttydPage, uploadsDir, log: (m) => logs.push(m), grantNow: () => clock.t, clientMetadata, ...extra };
   const g = G.createGateway(opts);
-  await new Promise((r) => g.server.listen(port, '127.0.0.1', r));
+  await listenOn(g.server, port, `${tag}: listen on ${port}`);
   const token = /claim#([\w-]+)/.exec(logs.join('\n'))?.[1];
   const file = path.join(dir, 'state.json');
   const state = () => JSON.parse(fs.readFileSync(file, 'utf8'));
   const write = (s) => { const t = `${file}.test.tmp`; fs.writeFileSync(t, JSON.stringify(s, null, 2), { mode: 0o600 }); fs.renameSync(t, file); };
-  // headers: given ones win; `origin: undefined` drops the Origin a browser's write would send
-  const raw = (method, route, { body, cookie = '', headers = {}, type = 'application/json' } = {}) => new Promise((resolve, reject) => {
-    const h = { host, ...(method !== 'GET' ? { origin: publicUrl, 'content-type': type } : {}), ...(cookie ? { cookie } : {}), ...headers };
-    for (const k of Object.keys(h)) if (h[k] === undefined) delete h[k];
-    const r = http.request({ host: '127.0.0.1', port, method, path: route, headers: h }, (res) => {
-      let b = '';
-      res.on('data', (c) => { b += c; });
-      res.on('end', () => { let j = null; try { j = JSON.parse(b); } catch {} resolve({ status: res.statusCode, headers: res.headers, cookies: res.headers['set-cookie'] ?? [], body: b, json: j }); });
-    });
-    r.on('error', reject);
-    r.end(body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body));
-  });
-  const close = () => new Promise((r) => { g.server.closeAllConnections?.(); g.server.close(r); });
+  const raw = (method, route, o) => send({ port, host, publicUrl, tag }, method, route, o);
+  const close = () => bounded(`${tag}: close`, new Promise((r) => { g.server.closeAllConnections?.(); g.server.close(r); }));
   // a people change as the gateway writes it: through its save, which ends grants and codes in the same write
   const writeAsGateway = (s) => write(G.hubGrantSave(opts, s));
   return { g, opts, writeAsGateway, port, publicUrl, host, logs, token, dir, file, state, write, raw, close, clock, metadata, asked, root: `${publicUrl}/`, mcp: `${publicUrl}/mcp` };
@@ -530,7 +562,7 @@ test('C12: grants, then an older gateway\'s reclaim on the folder, then this gat
   const env = { ...process.env, DEVTEAM_GATEWAY_DIR: dir, DEVTEAM_PUBLIC_URL: gw.publicUrl };
   for (const k of Object.keys(env)) if (k.startsWith('DEVTEAM_') && !['DEVTEAM_GATEWAY_DIR', 'DEVTEAM_PUBLIC_URL', 'DEVTEAM_HUB_PORT', 'DEVTEAM_PORT_BASE'].includes(k)) delete env[k];
   const r = spawnSync(process.execPath, [GATEWAY, 'reclaim'], { env, encoding: 'utf8', timeout: 60e3 });
-  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.status, 0, `rollback: gateway reclaim (60 s bound): ${r.error ? `${r.error.code ?? r.error.message}, ` : ''}${r.signal ? `${r.signal}, ` : ''}${r.stderr}`);
   const claimToken = /claim#([\w-]+)/.exec(r.stdout)?.[1];
   assert.ok(claimToken, `reclaim printed a claim link: ${r.stdout}`);
   assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')).grants.length, 1, 'the older code kept grants unread');
@@ -885,4 +917,59 @@ test('C24: hubGrantCarry moves only live grants of the old stamp whose person ha
   const out = G.hubGrantCarry('old', s).grants;
   assert.deepEqual(out.map((g) => g.stamp), ['new', 'new', 'old', 'older', 'old'], 'a member\'s live grant of the old stamp only');
   for (const [i, g] of out.entries()) assert.deepEqual(g.scopes, s.grants[i].scopes, 'scopes never rewritten');
+});
+
+// --- C25: each bound fires, and says its step (kit-1260) -------------------------------------------------
+// what a wait settled with (its error's message), or that it did not settle in `ms`: C25's own bound
+function within(p, ms = 5e3) {
+  let timer;
+  const none = new Promise((resolve) => { timer = setTimeout(() => resolve(`nothing in ${ms / 1000} s`), ms); }); // bounded: its own timer
+  return Promise.race([p.then(() => 'it settled', (e) => e.message), none]).finally(() => clearTimeout(timer));
+}
+// C25's stalls are meant: their lines go nowhere, so a passing run says no `stalled:`
+const quiet = () => {};
+const local = (s, tag) => ({ port: s.address().port, host: 'box.localhost', publicUrl: 'http://box.localhost', tag });
+test('C25: a wait that never settles fails within its bound, naming its step', async (t) => {
+  await t.test('bounded(): a promise that never settles', async () => {
+    assert.equal(await within(bounded('a step', new Promise(() => {}), 100, quiet)), 'stalled: a step did not settle in 0.1 s');
+  });
+  await t.test('bounded(): its stall line is said as it fires, so a later error can\'t hide it', async () => {
+    const said = [];
+    const got = await within(bounded('a step', new Promise(() => {}), 100, (line) => said.push(line)).finally(() => { throw new Error('a later error'); }));
+    assert.equal(got, 'a later error', 'the later error is what the test sees');
+    assert.deepEqual(said, ['stalled: a step did not settle in 0.1 s'], 'the stall was said first');
+  });
+  await t.test('send(): a server that takes the request and never answers', async () => {
+    const held = new Set();
+    const s = net.createServer((c) => held.add(c));
+    await listenOn(s, 0, 'silent: listen');
+    try {
+      assert.equal(await within(send(local(s, 'silent'), 'GET', '/never?x=1', { ms: 200, say: quiet })), 'stalled: silent: GET /never did not settle in 0.2 s');
+    } finally { for (const c of held) c.destroy(); await bounded('silent: close', new Promise((r) => s.close(r))); }
+  });
+  await t.test('send(): an answer cut off after its head', async () => {
+    const s = http.createServer((req, res) => { res.writeHead(200, { 'content-length': '100' }); res.write('part', () => req.socket.destroy()); });
+    await listenOn(s, 0, 'cut: listen');
+    try {
+      assert.equal(await within(send(local(s, 'cut'), 'GET', '/half')), 'cut off: cut: GET /half: its answer ended before its body did');
+    } finally { s.closeAllConnections?.(); await bounded('cut: close', new Promise((r) => s.close(r))); }
+  });
+  await t.test('listenOn(): a port already taken', async () => {
+    const a = http.createServer();
+    await listenOn(a, 0, 'first: listen');
+    try {
+      assert.match(await within(listenOn(http.createServer(), a.address().port, 'second: listen')), /^second: listen: listen EADDRINUSE/);
+    } finally { await bounded('first: close', new Promise((r) => a.close(r))); }
+  });
+});
+
+// --- C26: no wait goes around its bound (kit-1260) -------------------------------------------------------
+// Every wait on a server, a socket, a child or a timer in this file is made by one of these: a line
+// holding one is bounded on that line, or says where its bound is (`// bounded: …`).
+test('C26: every wait in this file is bounded on its line', () => {
+  const kinds = [['new ' + 'Promise(', /\bbounded\(|\/\/ bounded: /], ['free' + 'Port(', /\bbounded\(/], ['http' + '.request(', /\/\/ bounded: /], ['spawn' + 'Sync(process', /\btimeout: \d/]];
+  const lines = fs.readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n');
+  const loose = [];
+  for (const [i, l] of lines.entries()) for (const [what, ok] of kinds) if (l.includes(what) && !/^\s*(\/\/|import )/.test(l) && !ok.test(l)) loose.push(`test/gateway-grant.test.mjs:${i + 1} waits unbounded (${what}): ${l.trim().slice(0, 120)}`);
+  assert.deepEqual(loose, []);
 });
