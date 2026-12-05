@@ -6825,6 +6825,32 @@ function reviewStats(since = 0) {
   }
   return { by_stage: byStage, findings, false_positive_rate: findings ? +(wrong / findings).toFixed(2) : null };
 }
+// Approvals of specs and plans since `since`, per stage and per ticket each act names (approvalOf
+// reads every ref): checked (the draft a passing selfcheck read), skipped (act --no-selfcheck) or
+// unrecorded (an act from a kit before the check), all time and the last 7 days. unchecked_worker_drafts:
+// each ticket whose latest approval of a stage, in the last 7 days, skipped the check though the
+// ticket's worker had logged its phase lines by then: a worker's draft, which no check read (metrics' approval-unchecked).
+function approvalStats(since = 0, ts = tickets()) {
+  const recentFrom = Date.now() - RECENT_DAYS * 86400000;
+  const blank = () => ({ checked: 0, skipped: 0, unrecorded: 0 });
+  const out = Object.fromEntries(SELFCHECK_STAGES.map((s) => [s, { ...blank(), last_7d: blank() }]));
+  const latest = new Map();
+  const acts = logObjects('act').filter((a) => SELFCHECK_STAGES.some((s) => a.class === `approve-${s}`)).sort(byTime);
+  for (const a of acts) {
+    const stage = a.class.slice('approve-'.length);
+    const at = Date.parse(a.created_at);
+    const how = isObj(a.selfcheck) ? (a.selfcheck.skipped ? 'skipped' : 'checked') : 'unrecorded';
+    for (const id of [...new Set((a.refs ?? []).filter((r) => ts.has(r)))]) {
+      latest.set(`${id}\0${stage}`, { id, stage, at, how, why: a.selfcheck?.skipped ?? null, created_at: a.created_at });
+      if (at < since) continue;
+      out[stage][how]++;
+      if (at >= recentFrom) out[stage].last_7d[how]++;
+    }
+  }
+  const workerBy = (id, iso) => logObjects('phase').some((p) => p.created_by === id && p.created_at <= iso);
+  const unchecked = [...latest.values()].filter((x) => x.how === 'skipped' && x.at >= Math.max(since, recentFrom) && workerBy(x.id, x.created_at));
+  return { by_stage: out, unchecked_worker_drafts: unchecked.map(({ id, stage, why }) => ({ ticket: id, stage, why })) };
+}
 // Did every final review at the ticket's highest pass approve (one only waiting to merge)?
 function lastFinalApproved(id) {
   const b = ticketBranchRef(id);
@@ -18218,9 +18244,15 @@ function cmdAct() {
       if (skipped.trim().length < 20) die('--no-selfcheck "<why>": say in 20 characters or more why this draft is approved with no self-check; the act records it');
       selfcheck = { skipped: skipped.trim().slice(0, 280) };
     } else {
-      const gap = selfCheckGap(refs[0], cls.slice('approve-'.length));
-      if (gap.why) die(`${cls} refused: ${gap.why}`);
-      selfcheck = { draft: gap.draft };
+      // the act approves every ticket it names (approvalOf reads each ref), so each one's draft is checked
+      const stage = cls.slice('approve-'.length);
+      const drafts = [];
+      for (const id of [...new Set(refs.filter((r, i) => i === 0 || tickets().has(r)))]) {
+        const gap = selfCheckGap(id, stage);
+        if (gap.why) die(`${cls} refused: ${gap.why}`);
+        drafts.push({ ticket: id, draft: gap.draft });
+      }
+      selfcheck = { draft: drafts[0].draft, ...(drafts.length > 1 ? { drafts: drafts.slice(1) } : {}) };
     }
   }
   if (cls === 'goal-readiness') {
@@ -18256,8 +18288,9 @@ function tldrGap(text) {
 // `selfcheck <spec|plan>` reads the committed draft and checks what a reader can check mechanically,
 // then lists the rules this fleet's reviewers cite most at that stage, which the worker ticks with
 // evidence. No model runs here: checks, and the worker's own reading. A passing run is a phase line
-// carrying selfcheck; a review request from a worker on a spec or plan waits for one (cmdSend), and
-// metrics splits first-pass rejection by whether the reviewed draft was self-checked.
+// carrying selfcheck; the supervisor's approve-spec and approve-plan refuse a draft no pass read
+// (cmdAct; a review request only hears so, cmdSend), and metrics splits first-pass rejection by
+// whether the reviewed draft was self-checked.
 const SELFCHECK_STAGES = ['spec', 'plan'];
 // the kit-wide most-cited blocking rules at each stage, for a fleet with no reviews of its own yet
 const SELFCHECK_KIT_RULES = { spec: ['worker.md §4'], plan: ['worker.md §4', 'quality.md §6'] };
@@ -22343,6 +22376,7 @@ function collectMetrics(since, reviewsSince = 0) {
   const answeredRecent = recentQs.filter((q) => q.status === 'answered').length;
 
   const reviews = reviewStats(reviewsSince);
+  const approvals = approvalStats(since, ts);
   const gates = gateStats(logObjects('gate').filter((g) => Date.parse(g.created_at) >= since));
   const round = (o) => Object.fromEntries(Object.entries(o).sort((a, b) => b[1] - a[1]).map(([k, v]) => [k, +v.toFixed(2)]));
   const m = {
@@ -22352,7 +22386,7 @@ function collectMetrics(since, reviewsSince = 0) {
     phase_hours: Object.fromEntries(Object.entries(round(phaseMs)).map(([k, v]) => [k, hours(v)])),
     phase_usd: round(phaseUsd),
     cost: { source: costSource, usd_all: +Object.values(phaseUsd).reduce((a, b) => a + b, 0).toFixed(2), tokens, by_model: Object.fromEntries(Object.entries(byModel).map(([k, v]) => [k, { usd: +v.usd.toFixed(2), output_tokens: v.output_tokens }])), unpriced_models: unpricedModels, per_point: perPoint(0, now + 1), per_point_this_week: perPoint(now - 7 * DAY, now + 1), per_point_last_week: perPoint(now - 14 * DAY, now - 7 * DAY), usd_total: +Object.values(ticketUsd).reduce((a, b) => a + b, 0).toFixed(2), usd_per_merged_ticket: mergedCosts.length ? +(mergedCosts.reduce((a, b) => a + b, 0) / mergedCosts.length).toFixed(2) : null, by_ticket: round(ticketUsd) },
-    reviews, gates,
+    reviews, approvals, gates,
     messages: { expecting_reply: expecting.length, still_open: openMsgs.length, median_reply_minutes: msgWaits.length ? +(median(msgWaits) / 60000).toFixed(1) : null },
     owner_questions: { asked: qs.length, open: openQs.length, median_answer_hours: hours(median(qWaits)), oldest_open_hours: openQs.length ? hours(now - Math.min(...openQs.map((q) => Date.parse(q.asked_at)))) : null, answer_rate_14d: recentQs.length ? +(answeredRecent / recentQs.length).toFixed(2) : null },
     escaped_defects: logObjects('observation').filter((o) => o.kind === 'escaped-defect' && Date.parse(o.created_at) >= since).length,
@@ -23008,6 +23042,10 @@ function collectMetrics(since, reviewsSince = 0) {
     const st = recent ? all.last_7d : all;
     if (st && st.first_passes >= EFF_MIN_PASSES() && st.rejection_rate > 0.6) add('medium', 'review-churn', `${stage} review`, `${Math.round(100 * st.rejection_rate)}% of ${stage} first passes${recent ? ` in the last ${RECENT_DAYS} days` : ''} were rejected (${st.rejected} of ${st.first_passes})${st.top_blocking_rules?.length ? `; most cited: ${st.top_blocking_rules.slice(0, 3).map((x) => `${x.rule} ×${x.count}`).join(', ')}` : ''}`, `turn what first passes keep citing into what new sessions are told from the start: a lesson scoped to who writes the ${stage} (it reaches every new prompt), or a fix to the ${stage} template; or, if reviewers block on what isn't Critical or Important, fix the review prompt`);
   }
+  // a worker's spec or plan approved with --no-selfcheck: the flag is for a draft no worker wrote (worker.md §4)
+  const skips = new Map();
+  for (const x of m.approvals.unchecked_worker_drafts) (skips.get(x.ticket) ?? skips.set(x.ticket, []).get(x.ticket)).push(x);
+  for (const [id, xs] of skips) add('medium', 'approval-unchecked', id, `${xs.map((x) => `its ${x.stage}`).join(' and ')} approved with --no-selfcheck ("${String(xs[0].why ?? '').slice(0, 80)}"), though its worker logged work on it first`, `if the worker wrote the draft, have it run selfcheck ${xs[0].stage} and approve the checked draft again; if no worker did (the owner wrote it), ack it with that reason`);
   const mt = m.model_tiers;
   if (mt && mt.unrouted.length >= TIER_MIN_TICKETS()) add('medium', 'fast-tasks-unrouted', 'build', `${mt.unrouted.length} of ${mt.tickets} recent tickets planned fast tasks (${mt.unrouted.reduce((a, x) => a + x.fast_tasks, 0)} of ${mt.unrouted.reduce((a, x) => a + x.tasks, 0)}) but spent under 5% of their build on a cheaper model (a floor: a worker's own cheap subagents count toward it too): ${mt.unrouted.slice(0, 4).map((x) => x.id).join(', ')}${mt.unrouted.length > 4 ? ', …' : ''}`, `have workers hand each \`Model: fast\` task to a subagent on settings.model_tiers.fast (worker.md §3); building it in the worker's own session is the exception, with its reason in the plan. Model misses so far: ${mt.misses} of ${mt.fast_tasks} fast tasks`);
   const unpriced = Object.entries(m.cost.unpriced_models ?? {});
@@ -23448,6 +23486,7 @@ function cmdMetrics() {
     `cost by phase: ${kv(m.phase_usd, '$')}; total $${m.cost.usd_total}; per merged ticket ${m.cost.usd_per_merged_ticket === null ? '-' : `$${m.cost.usd_per_merged_ticket}`}`,
     `gates (median): ${m.gates.gates.map((g) => `${g.gate} ${g.median_seconds}s (fail ${Math.round(g.fail_rate * 100)}%)`).join(', ') || '-'}`,
     `first-pass rejection: ${Object.entries(m.reviews.by_stage).map(([k, v]) => `${k} ${v.rejected}/${v.first_passes}${v.last_7d?.first_passes ? ` (last ${RECENT_DAYS} days ${v.last_7d.rejected}/${v.last_7d.first_passes})` : ''}${m.since && v.undated ? ` (${v.undated} undated left out)` : ''}`).join(', ') || '-'}; false positives ${m.reviews.false_positive_rate ?? '-'}`,
+    `approvals (checked / --no-selfcheck / before the check): ${Object.entries(m.approvals.by_stage).map(([k, v]) => `${k} ${v.checked}/${v.skipped}/${v.unrecorded}${v.last_7d.checked + v.last_7d.skipped ? ` (last ${RECENT_DAYS} days ${v.last_7d.checked}/${v.last_7d.skipped})` : ''}`).join(', ')}`,
     `blocking categories (first passes): ${categoryStages.map(([k, v]) => `${k} ${v.top_blocking_categories.slice(0, 3).map((c) => `${c.category} ${c.count}`).join(', ')}`).join('; ') || '-'}`,
     `messages: ${m.messages.still_open} of ${m.messages.expecting_reply} awaiting reply; median reply ${m.messages.median_reply_minutes ?? '-'} min`,
     `owner questions: ${m.owner_questions.open} open of ${m.owner_questions.asked}; median answer ${m.owner_questions.median_answer_hours ?? '-'}h; answer rate (14d) ${m.owner_questions.answer_rate_14d ?? '-'}`,
@@ -48858,7 +48897,7 @@ const HELP_CHECKS = `Checks and merging (quality.md)
 const HELP_SESSIONS = `Sessions (worker.md)
   phase <to> [--task t] [--note n] [--usd x --in n --out n]   phase change or liveness ping; phase supervisor --usd x
   gate <name> [--junit f] -- <cmd…>   run a gate and record it   |   gate --all: every settings gate here
-  selfcheck <spec|plan> [--tick "<n>: <evidence>" …] [--json]   worker, before a spec or plan review: checks the committed draft, lists the rules reviews here block on most to tick; a pass is recorded, and a review request on a spec or plan waits for one
+  selfcheck <spec|plan> [--tick "<n>: <evidence>" …] [--json]   worker, before a spec or plan review: checks the committed draft, lists the rules reviews here block on most to tick; a pass is recorded, and approve-spec and approve-plan refuse a draft no pass read
   send <to> "<text>" [--kind k] [--re m-…] [--sha s] [--owner] | send supervisor "<text>" --kind handoff --thread <t-id> (the responder's) | messages [--open] [--to x] [--json]
   stop-ok                         for a stop hook: refuses while the last commit is newer than the last phase line
   prune-scratch [--dry-run]       supervisor: remove Claude Code's session scratch (<tmp>/claude-<uid>/…) of worktrees under .worktrees/ that are gone and nothing is in; --dry-run lists them`;

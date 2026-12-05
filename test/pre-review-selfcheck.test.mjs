@@ -184,6 +184,24 @@ test('A5: approve-spec and approve-plan approve only the draft a passing self-ch
     assert.match(again.err, /not the draft its last passing self-check read.*selfcheck spec/);
     assert.equal(sc('sc-06-send', ['spec', '--tick', '1: ran C1 against main again; the red line is unchanged']).status, 0);
     assert.match(approve('sc-06-send', 'spec').out, /^a-/);
+    // an act approves every ticket it names, so each one's draft is checked: a checked ticket first lets no unchecked one through
+    add('sc-14-two');
+    commit('sc-14-two', { 'spec.md': SPEC.replace('it works', 'it works twice') });
+    const both = F.run(F.old, ['act', '--class', 'approve-spec', '--refs', 'sc-06-send', 'sc-14-two', '--', 'specs ok'], SUP);
+    assert.notEqual(both.status, 0, 'a second, unchecked ticket in refs is refused');
+    assert.match(both.err, /approve-spec refused: sc-14-two's spec has no passing self-check/);
+    // and through a decision that names both
+    const d = F.ok(F.old, ['decide', '--class', 'approve-spec', '--refs', 'sc-06-send', 'sc-14-two', '--', 'approve both specs'], SUP).trim();
+    assert.match(d, /^d-/);
+    const viaD = F.run(F.old, ['act', '--decision', d, '--', 'specs ok'], SUP);
+    assert.notEqual(viaD.status, 0, 'a decision naming an unchecked second ticket is refused at its act');
+    assert.match(viaD.err, /approve-spec refused: sc-14-two's spec has no passing self-check/);
+    assert.ok(!acts('sc-06-send').some((a) => a.refs.includes('sc-14-two')), 'nothing approved sc-14-two');
+    assert.equal(sc('sc-14-two', SPEC_TICK).status, 0);
+    assert.match(F.ok(F.old, ['act', '--decision', d, '--', 'specs ok'], SUP), /^a-/);
+    const blob14 = F.g(['rev-parse', 'ticket/sc-14-two:docs/devteam/project/tickets/sc-14-two/spec.md'], F.old);
+    const blob6 = F.g(['rev-parse', 'ticket/sc-06-send:docs/devteam/project/tickets/sc-06-send/spec.md'], F.old);
+    assert.deepEqual(acts('sc-06-send').pop().selfcheck, { draft: blob6, drafts: [{ ticket: 'sc-14-two', draft: blob14 }] }, 'the act names each draft it approved');
     // a combined spec and plan ask with a broken plan: the spec approves, the plan does not
     add('sc-12-both');
     commit('sc-12-both', { 'spec.md': SPEC, 'plan.md': PLAN.replace(/ \(Task 1\)/g, '') });
@@ -241,11 +259,53 @@ test('A6: metrics splits first-pass rejection by whether the reviewed draft was 
     const homeRec = commit('sc-10-home', { 'spec.md': SPEC });
     assert.equal(sc('sc-10-home', ['spec', '--tick', '1: ran C1 against main; its red line is in the table']).status, 0);
     commit('sc-10-home', { 'reviews/spec-1.md': rec('APPROVE', 'b'.repeat(40)).replace(`- Date: ${today}`, `- Date: ${today}\n- Records: ${homeRec}`) });
+    // a check logged after a review with a time (re-run after its rejection) doesn't count for that review
+    add('sc-15-late');
+    const late = commit('sc-15-late', { 'spec.md': SPEC });
+    const reviewedAt = new Date(Date.now() - 120000).toISOString().slice(0, 16) + 'Z';
+    commit('sc-15-late', { 'reviews/spec-1.md': rec('CHANGES', late).replace(`- Date: ${today}`, `- Date: ${reviewedAt}`) });
+    assert.equal(sc('sc-15-late', ['spec', '--tick', '1: ran C1 against main; its red line is in the table']).status, 0);
     const st = json(F.sup(['metrics', '--json'])).reviews.by_stage.spec;
     assert.deepEqual(st.self_checked, { first_passes: 2, rejected: 0, rejection_rate: 0 });
-    assert.deepEqual(st.unchecked, { first_passes: 1, rejected: 1, rejection_rate: 1 });
+    assert.deepEqual(st.unchecked, { first_passes: 2, rejected: 2, rejection_rate: 1 }, 'the late check left its review unchecked');
     assert.deepEqual(st.last_7d.self_checked, { first_passes: 2, rejected: 0, rejection_rate: 0 });
-    assert.deepEqual(st.last_7d.unchecked, { first_passes: 1, rejected: 1, rejection_rate: 1 });
+    assert.deepEqual(st.last_7d.unchecked, { first_passes: 2, rejected: 2, rejection_rate: 1 });
+  } finally { F.done(); }
+});
+
+test('A8: metrics counts approvals checked and skipped, and raises a worker\'s draft approved with --no-selfcheck', () => {
+  const { F, add, commit, W, sc } = setup('selfcheck-skips');
+  const SUP = { DEVTEAM_ROLE: 'supervisor' };
+  const SKIP = ['--no-selfcheck', 'approved as written, no self-check run on it'];
+  const approve = (id, ...extra) => F.run(F.old, ['act', '--class', 'approve-spec', '--refs', id, ...extra, '--', 'spec ok'], SUP);
+  const findings = () => json(F.sup(['metrics', '--json'])).findings.filter((f) => f.kind === 'approval-unchecked');
+  try {
+    // a worker's draft, approved with no check
+    add('sc-16-worker');
+    commit('sc-16-worker', { 'spec.md': SPEC });
+    F.ok(F.old, ['phase', 'spec'], W('sc-16-worker'));
+    assert.match(approve('sc-16-worker', ...SKIP).out, /^a-/);
+    // a draft no worker touched (the owner's), approved with no check
+    add('sc-17-owner');
+    commit('sc-17-owner', { 'spec.md': SPEC });
+    assert.match(approve('sc-17-owner', ...SKIP).out, /^a-/);
+    // a checked draft
+    add('sc-18-checked');
+    commit('sc-18-checked', { 'spec.md': SPEC });
+    assert.equal(sc('sc-18-checked', ['spec', '--tick', '1: ran C1 against main; its red line is in the table']).status, 0);
+    assert.match(approve('sc-18-checked').out, /^a-/);
+    const m = json(F.sup(['metrics', '--json']));
+    assert.deepEqual(m.approvals.by_stage.spec, { checked: 1, skipped: 2, unrecorded: 0, last_7d: { checked: 1, skipped: 2, unrecorded: 0 } });
+    assert.deepEqual(m.approvals.by_stage.plan, { checked: 0, skipped: 0, unrecorded: 0, last_7d: { checked: 0, skipped: 0, unrecorded: 0 } });
+    assert.match(F.sup(['metrics']), /approvals \(checked \/ --no-selfcheck \/ before the check\): spec 1\/2\/0 \(last 7 days 1\/2\), plan 0\/0\/0/);
+    const got = findings();
+    assert.deepEqual(got.map((f) => [f.subject, f.severity]), [['sc-16-worker', 'medium']], 'the worker\'s skipped draft is a finding; the owner\'s is not');
+    assert.match(got[0].detail, /its spec approved with --no-selfcheck \("approved as written, no self-check run on it"\)/);
+    // the worker checks it and the spec is approved again, checked: the finding clears
+    assert.equal(sc('sc-16-worker', ['spec', '--tick', '1: ran C1 against main; its red line is in the table']).status, 0);
+    assert.match(approve('sc-16-worker').out, /^a-/);
+    assert.deepEqual(findings(), [], 'a checked approval since clears it');
+    assert.equal(json(F.sup(['metrics', '--json'])).approvals.by_stage.spec.checked, 2);
   } finally { F.done(); }
 });
 
