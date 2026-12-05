@@ -1987,6 +1987,7 @@ const CLASS_WORDS = Object.freeze({
   'merge-word': 'Merging a ticket',
   'approve-feature-plan': "Approving a feature's plan",
   'merge-chore': 'Merging a chore',
+  'merge-session': "Merging a thread session's PR",
   'chore-start': 'Starting a chore',
   'chore-drop': 'Dropping a chore',
   'worker-slots': 'Starting and stopping workers',
@@ -7558,6 +7559,8 @@ function checkPr({ headRef, sha, title, body, forge = false, repo: R = repo('hom
     } finally {
       git(['worktree', 'remove', '--force', wt], mainRoot);
     }
+  } else if (branch.startsWith('session/')) {
+    // IT-1: a thread's session's PR has no records and no title rule; merge --session holds it to the wall
   } else {
     if (!/^chore-[a-z0-9]+([.-][a-z0-9]+)*: \S/.test(title ?? 'chore-x: y')) fails.push('a PR that is not from a ticket/ or plan/ branch is titled "chore-<slug>: <summary>"');
     const base = mainRef() ? git(['merge-base', mainRef(), sha]) : null;
@@ -7566,7 +7569,7 @@ function checkPr({ headRef, sha, title, body, forge = false, repo: R = repo('hom
     const stray = branch === LOG_BRANCH ? changed.filter((f) => !f.startsWith(logDir)) : changed.filter((f) => f.startsWith(logDir) || f.startsWith(`${projectRel}/tickets/`));
     if (stray.length) fails.push(`${branch === LOG_BRANCH ? 'chore-log changes only project/log' : 'a chore PR never touches project/log or project/tickets'}: ${stray.slice(0, 8).join(', ')}${stray.length > 8 ? ` (+${stray.length - 8})` : ''}`);
   }
-  if (body !== undefined && !branch.startsWith('ticket/')) {
+  if (body !== undefined && !branch.startsWith('ticket/') && !branch.startsWith('session/')) {
     const owd = oneWayDoorsSection(body);
     if (!owd.ok) fails.push(owd.why);
   }
@@ -10748,13 +10751,164 @@ function landRecords(id, rec, linkName) {
   mainRefCache = undefined; mainLogCache = undefined; mergeShaCache.clear();
   return null;
 }
+/* sessionWall start */
+// IT-1 (interactive threads): merge --session <t>, a PR from an owner thread's own session (branch
+// session/<t>, home only). It has no spec, plan or review unless the owner asks for one, so the code
+// at the merge is the wall, the same for every harness: every gate in a clean worktree at the exact
+// head, the log rule, the head up to date with main, the forge's checks green where the repo has CI,
+// and a protected set no --approved lets through. It also lands only between ticket merges.
+// How long a ticket brought up to date and reviewed holds a session's PR back, at most.
+const SESSION_TICKET_HOLD_MS = 30 * 60000;
+// Protected at any depth, by name: agent instructions, package manifests and lockfiles, test-runner
+// config and setup files, flaky lists, forge, bot and CI files, lint, type-check and format config,
+// deploy config and secret files. (Every dotfile and dot-folder at the root, and the root scripts/,
+// are protected by place in sessionProtectedWhy.)
+const SESSION_PROTECTED_NAMES = [
+  [/^(AGENTS|CLAUDE)\.md$/i, 'agent instructions'],
+  [/^(package\.json|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|\.yarnrc(\.yml)?|pnpm-lock\.yaml|pnpm-workspace\.yaml|\.npmrc|bun\.lockb?|deno\.jsonc?|deno\.lock|Gemfile(\.lock)?|[^/]*\.gemspec|Cargo\.(toml|lock)|go\.(mod|sum|work)|requirements[^/]*\.txt|pyproject\.toml|poetry\.lock|Pipfile(\.lock)?|uv\.lock|composer\.(json|lock)|mix\.(exs|lock)|pom\.xml|build\.gradle(\.kts)?|settings\.gradle(\.kts)?|gradle\.lockfile|Podfile(\.lock)?|Package\.(swift|resolved)|pubspec\.(yaml|lock))$/, 'a package manifest or lockfile'],
+  [/^(jest|vitest|vitest\.workspace|playwright|cypress|karma|mocha)\.(config|conf)\.[^/]+$|^(vitest\.workspace|karma\.conf)\.[^/]+$|^\.mocharc[^/]*$|^[^/]+\.setup\.[^/]+$|^setupTests\.[^/]+$|^(conftest\.py|pytest\.ini|tox\.ini|setup\.cfg|Makefile|GNUmakefile|makefile)$/, 'test-runner config or a test setup file'],
+  [/flaky|quarantine/i, 'a flaky or quarantine list'],
+  [/^(CODEOWNERS|renovate\.json5?|\.renovaterc[^/]*|\.?codecov\.ya?ml|Jenkinsfile|[^/]*-pipelines\.ya?ml|cloudbuild\.ya?ml|\.gitlab-ci\.ya?ml)$/, 'forge, bot or CI config'],
+  [/^(\.?eslint[^/]*|tsconfig[^/]*|jsconfig[^/]*|\.prettier[^/]*|prettier\.config\.[^/]+|biome\.jsonc?)$/, 'lint, type-check or format config'],
+  [/^(Dockerfile[^/]*|render\.yaml|fly\.toml|vercel\.json|netlify\.toml|wrangler\.[^/]+|Procfile|lefthook\.ya?ml)$/, 'deploy config'],
+  [/\.enc\.[^/]+$|^\.env[^/]*$/, 'a secret file'],
+];
+const SESSION_TEST_FILE = (f) => /\.(test|spec)\.[^/]+$/.test(f) || f.split('/').slice(0, -1).some((d) => ['test', 'tests', '__tests__'].includes(d));
+// Why a session's PR may not add, change or delete this path (null when it may): the kit's folder but
+// its artifacts, a root dotfile or dot-folder, the root scripts/, a name above at any depth (or under
+// .claude/ or a secrets/ folder), or a path a gate's command names (named).
+function sessionProtectedWhy(file, named = new Set()) {
+  const parts = file.split('/');
+  const base = parts[parts.length - 1];
+  if (kitRel && !kitRel.startsWith('..') && (file === kitRel || file.startsWith(`${kitRel}/`)) && !file.startsWith(`${ARTIFACTS_REL}/`)) return `under ${kitRel}/ (devteam's own files), where a session lands only artifacts (${ARTIFACTS_REL}/)`;
+  if (projectInRepo && file.startsWith(`${projectRel}/`) && !file.startsWith(`${ARTIFACTS_REL}/`)) return `under ${projectRel}/ (the project's records), where a session lands only artifacts (${ARTIFACTS_REL}/)`;
+  if (parts.length > 1 && parts[0].startsWith('.')) return `${parts[0]}/ at the repo's root (a dot-folder: CI, hooks, agent config)`;
+  if (parts.length === 1 && base.startsWith('.')) return 'a dotfile at the repo\'s root';
+  if (parts[0] === 'scripts' && parts.length > 1) return 'scripts/ at the repo\'s root';
+  if (parts.slice(0, -1).includes('.claude')) return 'agent config (.claude/)';
+  if (parts.slice(0, -1).includes('secrets')) return 'a secrets/ folder';
+  for (const [re, what] of SESSION_PROTECTED_NAMES) if (re.test(base)) return what;
+  for (const n of named) if (file === n || file.startsWith(`${n}/`)) return `named by a gate's command (${n})`;
+  return null;
+}
+// The paths the repo's gates' commands name: each word of a command that is a file or folder in the
+// tree at `at` (quotes and a leading ./ dropped, a --flag=value's value read too).
+function sessionGateNamed(R, at) {
+  const named = new Set();
+  for (const spec of Object.values(R.settings.gates ?? {})) {
+    const cmd = typeof spec === 'string' ? spec : typeof spec?.cmd === 'string' ? spec.cmd : '';
+    for (let w of cmd.split(/[\s;&|()<>]+/)) {
+      w = w.replace(/^['"]|['"]$/g, '');
+      if (w.startsWith('-')) w = w.includes('=') ? w.slice(w.indexOf('=') + 1) : '';
+      w = w.replace(/^\.\//, '').replace(/\/+$/, '');
+      if (!w || w.startsWith('/') || w.includes('..') || w.includes('$') || !/[./]/.test(w)) continue;
+      if (R.git(['cat-file', '-e', `${at}:${w}`]) !== null) named.add(w);
+    }
+  }
+  return named;
+}
+// The wall: every path the head adds, changes or deletes against the merge base (renames read as a
+// delete and an add, so a moved test counts as deleted), held to sessionProtectedWhy, and no test
+// file deleted. A diff git can't make refuses.
+function sessionWallFails(R, base, sha) {
+  if (!base) return [`cannot resolve the merge base with ${R.settings.main_branch}; a session's PR is checked against it`];
+  const raw = R.git(['diff', '-z', '--name-status', '--no-renames', base, sha]);
+  if (raw === null) return [`the diff ${base.slice(0, 12)}..${sha.slice(0, 12)} failed; a session's PR lands only what its diff shows`];
+  const parts = raw.split('\0').filter(Boolean);
+  const named = sessionGateNamed(R, base);
+  const fails = [];
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    const [st, f] = [parts[i], parts[i + 1]];
+    const why = sessionProtectedWhy(f, named);
+    if (why) fails.push(`${f}: ${why}`);
+    else if (st.startsWith('D') && SESSION_TEST_FILE(f)) fails.push(`${f}: deletes a test file`);
+  }
+  return fails.length ? [`a session's PR may not ${fails.length === 1 ? 'touch this' : 'touch these'}, with or without an answer (they take a ticket, or a chore with the owner's answer):\n  ${fails.slice(0, 50).join('\n  ')}${fails.length > 50 ? `\n  (+${fails.length - 50} more)` : ''}`] : [];
+}
+// Whether the repo has CI: the forge reports any check on main's head, or main has a
+// .github/workflows/ file or a CI file (Jenkinsfile, *-pipelines.y*ml, cloudbuild.y*ml, .gitlab-ci.yml).
+// { ci, why } or { problem } when the forge's answer can't be read.
+function sessionRepoCi(R, mainAt, ghRead) {
+  const files = (R.git(['ls-tree', '-r', '--name-only', mainAt]) ?? '').split('\n').filter(Boolean);
+  const ciFile = files.find((f) => f.startsWith('.github/workflows/') || /(^|\/)(Jenkinsfile|[^/]*-pipelines\.ya?ml|cloudbuild\.ya?ml|\.gitlab-ci\.ya?ml)$/.test(f));
+  if (ciFile) return { ci: true, why: `main has ${ciFile}` };
+  if (R.settings.forge === 'git') return { ci: false };
+  let n = null;
+  for (const what of ['check-runs', 'status']) {
+    const j = R.gh(['api', `repos/{owner}/{repo}/commits/${mainAt}/${what}`], ghRead);
+    let v = null;
+    try { v = j ? JSON.parse(j) : null; } catch {}
+    if (!isObj(v) || !Number.isInteger(v.total_count)) return { problem: `couldn't read the forge's ${what} on ${R.settings.main_branch}'s head ${mainAt.slice(0, 12)} to tell whether the repo has CI` };
+    n = (n ?? 0) + v.total_count;
+  }
+  return n > 0 ? { ci: true, why: `the forge reports ${plural(n, 'check')} on ${R.settings.main_branch}'s head` } : { ci: false };
+}
+// Only between ticket merges: an open home PR from a ticket/ branch whose head contains main and
+// holds a final APPROVE at that head (a records PR: one whose "- Records:" holds at it), or whose
+// ticket asked to merge with no answer yet, holds a session's PR back; one brought up to date more
+// than SESSION_TICKET_HOLD_MS ago no longer does. One line per ticket holding it.
+function sessionQueueFails(R, mainAt, ghRead, now = Date.now()) {
+  const heads = new Map();
+  if (R.settings.forge === 'git') {
+    gitRun(['fetch', '--quiet', 'origin', '+refs/heads/ticket/*:refs/remotes/origin/ticket/*'], R.root);
+    for (const l of (R.git(['for-each-ref', '--format=%(refname:strip=4) %(objectname)', 'refs/remotes/origin/ticket/']) ?? '').split('\n').filter(Boolean)) {
+      const [id, head] = l.split(' ');
+      if (tickets().has(id) && !mergeShaFor(id)) heads.set(id, { head, what: `ticket/${id}` });
+    }
+  } else {
+    let prs = null;
+    try { prs = JSON.parse(R.gh(['pr', 'list', '--state', 'open', '--limit', '200', '--json', 'number,headRefName,headRefOid'], ghRead) ?? 'null'); } catch {}
+    if (!Array.isArray(prs)) return ["couldn't list home's open PRs to see whether a ticket is about to merge; a session's PR lands only between ticket merges"];
+    const open = prs.filter((p) => typeof p?.headRefName === 'string' && p.headRefName.startsWith('ticket/') && /^[0-9a-f]{40}$/.test(p.headRefOid ?? ''));
+    if (open.length) gitRun(['fetch', '--quiet', 'origin', '+refs/heads/ticket/*:refs/remotes/origin/ticket/*'], R.root);
+    for (const p of open) heads.set(p.headRefName.slice('ticket/'.length), { head: p.headRefOid, what: `PR #${p.number} (${p.headRefName})` });
+  }
+  const asked = new Set();
+  const handled = handledMessages();
+  for (const m of logObjects('message')) if (m.kind === 'merge-request' && !handled.has(m.id)) asked.add(m.created_by);
+  const fails = [];
+  for (const [id, { head, what }] of heads) {
+    const isAnc = (a, b) => R.git(['merge-base', '--is-ancestor', a, b]) !== null;
+    if (!R.resolveCommit(head) || !isAnc(mainAt, head) || isAnc(head, mainAt)) continue;
+    // the commit that brought it up to date: walking first parents from the head, the last one off
+    // main whose parent no longer contains main (an update's merge), or sits on main (a branch cut from it)
+    let upAt = head;
+    for (let c = head, i = 0; c && i < 500; i++) {
+      const p = (R.git(['rev-list', '--parents', '-n', '1', c]) ?? '').split(' ')[1];
+      if (!p || !isAnc(mainAt, p) || isAnc(p, mainAt)) { upAt = c; break; }
+      c = p;
+    }
+    const since = Date.parse(R.git(['show', '-s', '--format=%cI', upAt]) ?? '');
+    if (Number.isFinite(since) && now - since > SESSION_TICKET_HOLD_MS) continue;
+    let reviewed = false;
+    if (tickets().has(id)) {
+      const inHome = recordsInHomeId(id, { at: head });
+      const dir = `${projectRel}/tickets/${id}/reviews/`;
+      const finals = latestPerTrack(ticketReviews(id, { ref: head, ...(inHome ? { inHome: true } : {}) }), 'final').filter((r) => r.verdict === 'APPROVE');
+      reviewed = finals.some((r) => (inHome ? !!r.records && verdictHolds(r.records, head, dir, R) : verdictHolds(r.sha, head, dir, R)));
+    }
+    if (!reviewed && !asked.has(id)) continue;
+    const left = Number.isFinite(since) ? Math.max(1, Math.ceil((SESSION_TICKET_HOLD_MS - (now - since)) / 60000)) : SESSION_TICKET_HOLD_MS / 60000;
+    fails.push(`${id} is about to merge: ${what} is up to date with ${R.settings.main_branch} and ${reviewed ? 'reviewed at its head' : 'asked to merge'}, and a session's PR landing first would void that; merge it first, or wait (at most ${left} more minute${left === 1 ? '' : 's'})`);
+  }
+  return fails;
+}
+/* sessionWall end */
 function cmdMerge() {
   supervisorOnly('merge');
   const [id] = positional;
   const plan = flagStr('plan');
   const chore = flagStr('chore') !== undefined ? choreSlug(flagStr('chore')) : undefined;
+  // IT-1: merge --session <t>, an owner thread's session's PR (branch session/<t>), home only
+  const sessionT = flags.session !== undefined ? flagStr('session') : undefined;
+  if (sessionT !== undefined) {
+    if (!SESSION_WRITER.test(`session-${sessionT ?? ''}`)) die('merge --session <t-id>: the thread whose session\'s PR (branch session/<t-id>) lands');
+    if (id || plan || chore) die('merge --session <t-id> merges a session\'s PR alone: not with a ticket, --plan or --chore');
+    if (flags.approved !== undefined) die(`merge --session takes no --approved: a session's PR never lands a protected path, whatever the answer; that change takes a ticket, or a chore with the owner's answer (merge --chore <slug> --approved <qid>)`);
+    if (flags['no-gates']) die('merge --session takes no --no-gates: with no review, the gates (and CI, where the repo has it) are the whole check');
+  }
   const dry = !!flags['dry-run'];
-  const branch = plan ? `plan/${plan}` : chore ? `chore-${chore}` : id ? `ticket/${id}` : die('usage: merge <ticket-id> | merge --plan <feature> | merge --chore <slug>   [--approved <qid>] [--no-gates] [--dry-run [--title t] [--body-file f]]');
+  const branch = plan ? `plan/${plan}` : chore ? `chore-${chore}` : sessionT ? `session/${sessionT}` : id ? `ticket/${id}` : die('usage: merge <ticket-id> | merge --plan <feature> | merge --chore <slug> | merge --session <t-id>   [--approved <qid>] [--no-gates] [--dry-run [--title t] [--body-file f]]');
   // A ticket merges in its own repo: its PR, gates, forge and merge method; plans and
   // chores are always home's. For home R is today's functions and settings.
   const R = id && tickets().has(id) ? repoOfTicket(tickets().get(id)) : repo('home');
@@ -10809,7 +10963,7 @@ function cmdMerge() {
   let relanded = null;
   let unpinCode = null;
   if (checkedMain && R.git(['merge-base', '--is-ancestor', sha, checkedMain]) !== null) {
-    const cls0 = id ? 'merge-word' : plan ? 'approve-feature-plan' : 'merge-chore';
+    const cls0 = id ? 'merge-word' : plan ? 'approve-feature-plan' : sessionT ? 'merge-session' : 'merge-chore';
     const logged = logObjects('act').some((a) => a.class === cls0 && String(a.what ?? '').startsWith(`merged ${branch} at ${sha}`) && (a.repo ?? null) === (onR.repo ?? null));
     const own = viaGit && !logged ? recurringRegistry.kitMergeOf((args) => R.git(args), checkedMain, sha, `${pr.title}\n\n${(pr.body ?? '').trim()}\n\nMerged ${branch} at ${sha}`, recurringRegistry.landingFile(R.name, branch, sha), R.root, mainBranch0) : null;
     if (own?.noReflog) die(recurringRegistry.noReflog(`${branch}${inR} at ${sha.slice(0, 12)}: main's tip ${checkedMain.slice(0, 12)} is a landing merge recorded for this head onto ${own.unseen.slice(0, 12)}`, mainBranch0));
@@ -10869,6 +11023,21 @@ function cmdMerge() {
   // fails, whether or not branch protection marks them required. The owner can name checks to
   // skip (settings ignored_checks, gate-change).
   fails.push(...forgeCheckFails(pr, S.ignored_checks, sha));
+  // IT-1: a session's PR. The wall (the protected set, no deleted test), the forge's checks reported
+  // where the repo has CI, and only between ticket merges, all read from main as fetched just now.
+  if (sessionT) {
+    const base = mainRef() ? git(['merge-base', mainRef(), sha]) : null;
+    fails.push(...sessionWallFails(R, base, sha));
+    const at = checkedMain ?? mainSha();
+    if (!at) fails.push(`no ${S.main_branch} to judge a session's PR against`);
+    else {
+      const ci = sessionRepoCi(R, at, ghRead);
+      if (ci.problem) fails.push(ci.problem);
+      else if (ci.ci && viaGit) fails.push(`the repo has CI (${ci.why}), and with forge git no checks are reported for a head: a session's PR lands only with them green`);
+      else if (ci.ci && !(pr.statusCheckRollup ?? []).filter((c) => !(S.ignored_checks ?? []).includes(c?.name ?? c?.context)).length) fails.push(`the repo has CI (${ci.why}), and no checks are reported at ${sha.slice(0, 12)} yet: wait for them, then merge`);
+      fails.push(...sessionQueueFails(R, at, ghRead));
+    }
+  }
   // A chore PR that changes files outside project/ (the agent config, the forge config) carries an
   // owner answer; real kit files need it in a kit class (KIT_CLASSES). project/ files are the supervisor's.
   let approved = flagStr('approved') ?? null;
@@ -10958,14 +11127,14 @@ function cmdMerge() {
   // A decision is carried out once per target: an act already under it for this PR (a merge on
   // another branch, an earlier landing) means it was used, so decide again. One decision naming
   // several targets (a batch) carries out each once; a release decision has its own check below.
-  const targetsNow = [id ?? (chore ? `chore-${chore}` : plan), plan ? `plan-${plan}` : null].filter(Boolean);
+  const targetsNow = [id ?? (chore ? `chore-${chore}` : sessionT ? `session-${sessionT}` : plan), plan ? `plan-${plan}` : null].filter(Boolean);
   const carriedOut = decided && !releaseDecision ? logObjects('act').find((a) => a.decision === decided.id && (!(a.refs ?? []).length || a.refs.some((r) => targetsNow.includes(r)))) : null;
   if (carriedOut) fails.push(`${decided.id} was already carried out for ${targetsNow[0]} (${carriedOut.id}: ${String(carriedOut.what ?? '').slice(0, 80)}); a decision is carried out once per target, so decide again for this one`);
   {
     const base = R.mainRef() ? R.git(['merge-base', R.mainRef(), sha]) : null;
     const dep = deployingFiles(R, base, sha);
     const deploys = dep.files ?? [];
-    const target = id ?? (chore ? `chore-${chore}` : plan);
+    const target = id ?? (chore ? `chore-${chore}` : sessionT ? `session-${sessionT}` : plan);
     const targets = [target, plan ? `plan-${plan}` : null].filter(Boolean);
     if (dep.warning) warn(dep.warning);
     if (dep.problem) fails.push(dep.problem);
@@ -11025,7 +11194,7 @@ function cmdMerge() {
     // decision for this very ticket or chore, which this merge now lands.
     // A question that declared its acts (ask --approves) approves each of them once: only the
     // prior acts for this one count, and one not on its list is never approved by it.
-    const target = id ?? (chore ? `chore-${chore}` : plan);
+    const target = id ?? (chore ? `chore-${chore}` : sessionT ? `session-${sessionT}` : plan);
     const declared = av.approves ?? [];
     const mine = (a) => !declared.length || (a.refs ?? []).some((r) => [target, `plan-${plan}`].includes(r));
     if (declared.length && !declared.includes(target) && !(plan && declared.includes(`plan-${plan}`))) fails.push(`${approved} approves ${declared.join(', ')}, not ${target}; ask again for this one`);
@@ -11068,7 +11237,8 @@ function cmdMerge() {
   // worktree of that repo seeded from that repo's settings.
   const gates = Object.entries(S.gates ?? {});
   const coveredNotes = []; // gates the forge's checks covered at this head, for the merge act
-  if (!gates.length && !flags['no-gates'] && !chore) fails.push(R.name === 'home' ? 'no gates in settings (gates: {name: command}); pass --no-gates to merge without running any' : `no gates in ${R.name}'s settings (links.${R.name}.gates); pass --no-gates to merge without running any`);
+  if (!gates.length && sessionT) fails.push("no gates in settings (gates: {name: command}): a session's PR lands only on its gates (and CI, where the repo has it), so it can't land here until there are some");
+  else if (!gates.length && !flags['no-gates'] && !chore) fails.push(R.name === 'home' ? 'no gates in settings (gates: {name: command}); pass --no-gates to merge without running any' : `no gates in ${R.name}'s settings (links.${R.name}.gates); pass --no-gates to merge without running any`);
   if (!fails.length && gates.length && !chore && !flags['no-gates']) {
     // A gate with `paths` runs only when the PR changes a file matching one of them (a monorepo's
     // per-app gates); a gate without runs on every PR.
@@ -11187,7 +11357,7 @@ function cmdMerge() {
     const ra = appendLog({ type: 'act', class: 'merge-word', what: `merged home's ticket/${id} at ${rec.sha}: the records of ${id}, ahead of its code in ${R.name}`, refs: [], reversible: false }, 'supervisor');
     out(`the records of ${id} at ${rec.sha.slice(0, 12)} are on home's ${repo('home').settings.main_branch} in the kit's own records merge ${recOwn.tip.slice(0, 12)}: logged their landing (${ra.id})`);
   }
-  const rerun = `merge ${id ? id : plan ? `--plan ${plan}` : `--chore ${chore}`}${approved ? ` --approved ${approved}` : ''}`;
+  const rerun = `merge ${id ? id : plan ? `--plan ${plan}` : sessionT ? `--session ${sessionT}` : `--chore ${chore}`}${approved ? ` --approved ${approved}` : ''}`;
   if (rec && !rec.landed) {
     const why = landRecords(id, rec, R.name);
     if (why?.maybe) die(`the records of ${id} may have landed in home (${why.maybe}): run ${rerun} again; it recognises the kit's own records merge and logs their act, or lands them`);
@@ -11291,9 +11461,9 @@ function cmdMerge() {
   if (!fetched.ok) warn(`merged, but the fetch of ${mainBranch}${inR} after the landing ${recurringRegistry.why(fetched)}; origin/${mainBranch} in ${R.root} may not show it yet: check with git fetch origin ${mainBranch} there`);
   // home resets exactly what it reset before (G1); another repo resets all of its own caches
   if (R.name === 'home') { mainLogCache = undefined; mergeShaCache.clear(); } else R.resetCaches();
-  const cls = id ? 'merge-word' : plan ? 'approve-feature-plan' : 'merge-chore';
+  const cls = id ? 'merge-word' : plan ? 'approve-feature-plan' : sessionT ? 'merge-session' : 'merge-chore';
   // A release-production decision is carried out by the release act, never by the merge act.
-  const act = appendLog({ type: 'act', decision: releaseDecision ? undefined : citing(), class: cls, what: `merged ${branch} at ${sha}${rec ? `; records at ${rec.sha} in home` : ''}${['park', 'let-go'].includes(heldBy) ? ` while its goal is ${holdWords(heldBy)}, with --force` : jobsForced ? ` while its goal is ${jobsForced}, with --force` : ''}${standing?.tag ? ` (upstream ${standing.tag} at ${standing.tagSha}, verbatim${standing.policy ? ', under settings.upstream_sync "adopt"' : ''})` : standing ? ` (${standing.what}, under the owner's standing rule)` : ''}${coveredNotes.map((n) => `; ${n}`).join('')}${pinned?.pin ? `; pin ${pinned.pin.name}@${pinned.pin.version} ${pinned.pin.integrity}` : ''}`, refs: id ? [id] : plan ? [plan] : [`chore-${chore}`], reversible: false, approved_by: approved ?? standing?.rule?.id ?? undefined, ...onR }, 'supervisor');
+  const act = appendLog({ type: 'act', decision: releaseDecision ? undefined : citing(), class: cls, what: `merged ${branch} at ${sha}${rec ? `; records at ${rec.sha} in home` : ''}${['park', 'let-go'].includes(heldBy) ? ` while its goal is ${holdWords(heldBy)}, with --force` : jobsForced ? ` while its goal is ${jobsForced}, with --force` : ''}${standing?.tag ? ` (upstream ${standing.tag} at ${standing.tagSha}, verbatim${standing.policy ? ', under settings.upstream_sync "adopt"' : ''})` : standing ? ` (${standing.what}, under the owner's standing rule)` : ''}${coveredNotes.map((n) => `; ${n}`).join('')}${pinned?.pin ? `; pin ${pinned.pin.name}@${pinned.pin.version} ${pinned.pin.integrity}` : ''}`, refs: id ? [id] : plan ? [plan] : sessionT ? [`session-${sessionT}`] : [`chore-${chore}`], reversible: false, approved_by: approved ?? standing?.rule?.id ?? undefined, ...onR }, 'supervisor');
   // Adding a gate is the supervisor's own act (constitutional gate-add), recorded apart from the merge
   // so the owner sees each new check in the act feed and can correct it.
   if (gateAdds?.length) {
