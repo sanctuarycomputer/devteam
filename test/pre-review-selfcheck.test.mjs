@@ -379,6 +379,50 @@ test('A9: log-check holds the selfcheck fields to their shape', () => {
   } finally { F.done(); }
 });
 
+test('A10: approval-unchecked spares a draft reviewed before the self-check, follows the ack budget, and ends with the ticket', () => {
+  const { F, add, commit, W } = setup('selfcheck-rollout');
+  const SUP = { DEVTEAM_ROLE: 'supervisor' };
+  const SKIP = ['--no-selfcheck', 'reviewed before the self-check'];
+  const approve = (id) => F.run(F.old, ['act', '--class', 'approve-spec', '--refs', id, ...SKIP, '--', 'spec ok'], SUP);
+  const subjects = () => json(F.sup(['metrics', '--json'])).findings.filter((f) => f.kind === 'approval-unchecked').map((f) => f.subject).sort();
+  const review = (date) => `- Reviewer: sub\n- Date: ${date}\n\n| Id | Severity | Rule | Where | Finding | Disposition |\n|---|---|---|---|---|---|\n\nVerdict: APPROVE ${'a'.repeat(40)}\n`;
+  try {
+    // the ack budget at 0: every set-aside is the owner's (as ack-budget.zero has it)
+    const sf = path.join(F.old, 'docs/devteam/project/settings.md');
+    const was = fs.readFileSync(sf, 'utf8');
+    const now = was.replace(/("forge":\s*"[^"]*")/, '$1, "ack_budget": 0');
+    assert.notEqual(now, was, 'the settings carry a forge to set the budget beside');
+    fs.writeFileSync(sf, now);
+    F.g(['add', '-A', sf], F.old); F.g(['commit', '-qm', 'ack budget 0'], F.old);
+    const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+    // in flight at release: the spec reviewed yesterday, before the fleet's first self-check line
+    add('sc-30-pre');
+    F.ok(F.old, ['phase', 'spec'], W('sc-30-pre'));
+    commit('sc-30-pre', { 'spec.md': SPEC, 'reviews/spec-1.md': review(yesterday) });
+    assert.match(approve('sc-30-pre').out, /^a-/);
+    // after it: a worker's spec reviewed now, and two more like it
+    const later = new Date(Date.now() + 60000).toISOString().slice(0, 16) + 'Z';
+    for (const id of ['sc-31-post', 'sc-32-merged', 'sc-33-gone']) {
+      add(id);
+      F.ok(F.old, ['phase', 'spec'], W(id));
+      commit(id, { 'spec.md': SPEC, 'reviews/spec-1.md': review(later) });
+      assert.match(approve(id).out, /^a-/);
+    }
+    const m = json(F.sup(['metrics', '--json']));
+    assert.equal(m.approvals.by_stage.spec.skipped, 4, 'every skip is counted');
+    assert.deepEqual(subjects(), ['sc-31-post spec', 'sc-32-merged spec', 'sc-33-gone spec'], 'the draft reviewed before the self-check raises nothing');
+    // the budget as for any finding: the supervisor's ack is refused at 0
+    const ack = F.run(F.old, ['ack', 'approval-unchecked', 'sc-31-post', 'spec', '--reason', 'reviewed before'], SUP);
+    assert.notEqual(ack.status, 0, 'past the budget the supervisor can\'t set it aside');
+    assert.match(`${ack.err}${ack.out}`, /ack_budget/);
+    // a merged ticket, and a superseded one, end it
+    F.g(['commit', '-q', '--allow-empty', '-m', 'sc-32-merged: landed'], F.old);
+    F.g(['push', '-q', 'origin', 'main'], F.old);
+    F.sup(['ticket', 'set', 'sc-33-gone', '--json', JSON.stringify({ superseded_by: 'sc-31-post' })]);
+    assert.deepEqual(subjects(), ['sc-31-post spec'], 'merged and superseded tickets raise nothing');
+  } finally { F.done(); }
+});
+
 test('A7: worker.md §4, quality.md §6 and supervisor.md step 8 name the self-check', () => {
   const md = fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'docs/devteam/process/worker.md'), 'utf8');
   assert.match(md, /Then run the self-check on the committed draft, before its review starts: `devteam\.mjs selfcheck <spec\|plan>`/);
@@ -387,11 +431,11 @@ test('A7: worker.md §4, quality.md §6 and supervisor.md step 8 name the self-c
   const doc = (rel) => fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'docs/devteam', rel), 'utf8');
   // quality.md §6: the citation rule's review severity, and the approval's stricter wait beside the TL;DR refusal
   const q = doc('governance/quality.md');
-  assert.match(q, /`act --class approve-plan` also waits for a passing `selfcheck plan` on the committed plan \(`worker\.md` §4\), which fails a top-level TL;DR bullet with no `\(Task N…\)` or `\(no task: …\)` citation \(so `\(T3\)` fails it\)/);
+  assert.match(q, /`act --class approve-plan` also waits for a passing `selfcheck plan` on the committed plan \(`worker\.md` §4\), which fails a top-level TL;DR bullet \(at most one space before its marker; two spaces or a tab nest it\) with no `\(Task N…\)` or `\(no task: …\)` citation \(so `\(T3\)` fails it\)/);
   assert.match(q, /at the approval, a plan drafted before the self-check is reshaped until `selfcheck plan` passes, or approved with `act … --no-selfcheck "<why>"`, which the act logs and `metrics` counts/);
   // supervisor.md step 8: the finding's window, and drafts reviewed before the self-check shipped
   const sup = doc('process/supervisor.md');
   assert.match(sup, /`approval-unchecked <ticket> <stage>` when such an approval in the last 7 days skipped the check/);
-  assert.match(sup, /A draft reviewed before the self-check shipped is reshaped until its check passes .*or approved with `--no-selfcheck "reviewed before the self-check"`/);
+  assert.match(sup, /until the ticket merges or is superseded\. A draft whose stage was reviewed before the self-check reached this fleet .* can be approved with `--no-selfcheck "reviewed before the self-check"`: it is counted `skipped` and raises no finding; reshaping it instead means a reshaped draft/);
   assert.match(sup, /`approve-plan` also refuses while a one-way door on the ticket is unanswered/);
 });

@@ -6846,7 +6846,8 @@ function reviewStats(since = 0) {
 // unrecorded (an act from a kit before the check), all time and the last 7 days. unchecked_worker_drafts:
 // each ticket whose latest approval of a stage, in the last 7 days, skipped the check though the
 // ticket's worker had logged its phase lines by then and no passing check read the draft committed
-// now: a worker's draft, which no check read (metrics' approval-unchecked, per ticket and stage).
+// now: a worker's draft, which no check read (metrics' approval-unchecked, per ticket and stage). Not a
+// ticket merged or superseded since, nor a draft whose stage was reviewed before the self-check reached the fleet.
 function approvalStats(since = 0, ts = tickets()) {
   const recentFrom = Date.now() - RECENT_DAYS * 86400000;
   const blank = () => ({ checked: 0, skipped: 0, unrecorded: 0 });
@@ -6867,7 +6868,19 @@ function approvalStats(since = 0, ts = tickets()) {
   const workerBy = (id, iso) => logObjects('phase').some((p) => p.created_by === id && p.created_at <= iso);
   // a draft committed now that a passing check read is checked, whatever the approval said
   const checkedNow = (x) => { try { return !selfCheckGap(x.id, x.stage).why; } catch { return false; } };
-  const unchecked = [...latest.values()].filter((x) => x.how === 'skipped' && x.at >= Math.max(since, recentFrom) && workerBy(x.id, x.created_at) && !checkedNow(x));
+  // The self-check reached this fleet with its first line from a kit that has it (a selfcheck phase
+  // line, or an approve act carrying selfcheck). A draft whose stage was first reviewed before then
+  // (or undated) predates the check: no worker could have run it, so its skip is counted, never raised.
+  const releasedAt = Math.min(...[...logObjects('phase').filter((p) => isObj(p.selfcheck)), ...acts.filter((a) => isObj(a.selfcheck))].map((o) => Date.parse(o.created_at)));
+  const preCheck = (x) => {
+    try {
+      const b = ticketBranchRef(x.id);
+      return ticketReviews(x.id, b && !mergeShaFor(x.id) ? { ref: b } : WORKTREE).some((r) => r.stage === x.stage && r.pass === 1 && !r.variant && (r.date === null || r.date < releasedAt));
+    } catch { return false; }
+  };
+  // a merged or superseded ticket's skip is history: nothing is left to check
+  const over = (x) => !isActive(ts.get(x.id)) || !!mergeShaFor(x.id);
+  const unchecked = [...latest.values()].filter((x) => x.how === 'skipped' && x.at >= Math.max(since, recentFrom) && workerBy(x.id, x.created_at) && !over(x) && !preCheck(x) && !checkedNow(x));
   return { by_stage: out, unchecked_worker_drafts: unchecked.map(({ id, stage, why }) => ({ ticket: id, stage, why })) };
 }
 // Did every final review at the ticket's highest pass approve (one only waiting to merge)?
