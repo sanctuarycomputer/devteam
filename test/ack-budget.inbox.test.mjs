@@ -44,6 +44,9 @@ const CLOCKS = {
   'review-churn': ['4 final review passes in the last 14 days', '4 final review passes in the last 14 days'],
   'responder-down': ['the responder isn\'t running (for 3 min): no window; the owner\'s turns go to the supervisor meanwhile', 'the responder isn\'t running (for 9 min): no window; the owner\'s turns go to the supervisor meanwhile'],
   'suspended-not-woken': ['suspended, with a line held for it 6 min, and not resumed: not woken yet', 'suspended, with a line held for it 14 min, and not resumed: not woken yet'],
+  // the watchdog (kit-295): the age moves alone; a look or a line typed is a new fact
+  'supervisor-quiet': ['no wait or tick for 31 min while Answer: answer m-1 is owed, after 3 looks (2 lines typed into its pane, unanswered)', 'no wait or tick for 44 min while Answer: answer m-1 is owed, after 3 looks (2 lines typed into its pane, unanswered)'],
+  'dashboard-down': ['the dashboard\'s minute stamp (run/dashboard-tick.json) is 6 min old: it has stopped, so nothing relaunches gone sessions, presses a lost Enter or watches the supervisor (run/dashboard.log says why)', 'the dashboard\'s minute stamp (run/dashboard-tick.json) is 95 min old: it has stopped, so nothing relaunches gone sessions, presses a lost Enter or watches the supervisor (run/dashboard.log says why)'],
   'setup-slot-wait': ['2 gone sessions have waited 4 min for a machine-wide setup slot', '2 gone sessions have waited 25 min for a machine-wide setup slot'],
   // moveFindings' ageOf: min, then h, then d
   'move-stalled': ['Build: it builds (held by the worker, 0 min)', 'Build: it builds (held by the worker, 3 d)'],

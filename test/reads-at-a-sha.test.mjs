@@ -1,4 +1,4 @@
-// goal's read forms (goal [list] [--json], goal show) and ack's finding lookup read git at one sha:
+// goal's read forms (goal [list] [--json], goal show), ack's finding lookup and observe-metrics' findings read git at one sha:
 // each git question asked once, and every ticket branch's review files in one batch (readsAtOneSha,
 // as status and metrics read). The answers are the ones live reads give, byte for
 // byte under a frozen clock (DEVTEAM_TEST_LIVE_READS=1 is the old path), and nothing is written
@@ -70,7 +70,7 @@ const perTicketShows = (calls) => calls.filter((c) => /^show \S*:docs\/devteam\/
 
 test('goal and ack read at one sha: the same answers, in fewer git calls, and every write reads live', async (t) => {
   const P = project();
-  const { kit, goals } = P;
+  const { kit, goals, ids } = P;
   // a minute after the fixture's last line, the same for every run compared
   const frozen = new Date(Date.now() + 60000).toISOString();
 
@@ -139,6 +139,37 @@ test('goal and ack read at one sha: the same answers, in fewer git calls, and ev
     assert.match(r.err, /no current finding/);
     try {
       if (is !== 'undefined') assert.equal(kit(['ack', 'idle-capacity', is, '--reason', 'r'], SUP).status, 0, 'the finding as it is now is taken');
+    } finally { P.restore(before); }
+  });
+
+  // The tick's metrics step read its findings live: on a fleet of ~500 tickets that was thousands of
+  // git processes (each ticket's branch resolved, and its reviews listed, several times over), so
+  // observe-metrics ran past its caller's bound and the tick skipped it, leaving spend and metrics
+  // lines days stale. It reads them at one sha now, and writes after.
+  await t.test('observe-metrics reads its findings at one sha: the same lines written, no ticket ref asked one at a time, and no write with a cache on', () => {
+    const TRACE = { DEVTEAM_TEST_READ_CACHE_TRACE: '1' };
+    const writes = (r) => r.err.split('\n').filter((l) => l.startsWith('log write '));
+    const perRef = (calls) => calls.filter((c) => /^rev-parse --verify --quiet refs\/(heads|remotes\/origin)\/ticket\//.test(c));
+    // an open branch's reviews: one listing per read phase (the findings, the digest's moves, the hub's cache)
+    const listings = (calls) => calls.filter((c) => /^ls-tree .*refs\/heads\/ticket\//.test(c));
+    const open = ids.filter((id) => id.endsWith('-open')).length;
+    const before = P.snap();
+    const live = kit(['observe-metrics'], { ...SUP, ...LIVE, ...TRACE }, frozen);
+    const liveLog = P.logText();
+    P.restore(before);
+    const now = kit(['observe-metrics'], { ...SUP, ...TRACE }, frozen);
+    try {
+      assert.equal(live.status, 0, live.err);
+      assert.equal(now.status, 0, now.err);
+      assert.match(now.out, /new observation\(s\)/);
+      assert.equal(now.out, live.out);
+      assert.ok(writes(now).some((l) => l.startsWith('log write observation:')), `the fixture's findings are written: ${now.out} ${now.err}`);
+      assert.deepEqual(P.logText(), liveLog, 'the same log, line for line');
+      assert.deepEqual(writes(now).filter((l) => / on$/.test(l)), [], 'observe-metrics wrote with a read cache on');
+      assert.ok(perRef(live.calls).length >= 3 * ids.length, `live reads ask each ticket's refs one at a time (${perRef(live.calls).length})`);
+      assert.deepEqual(perRef(now.calls), [], `no ticket ref asked one at a time:\n${now.calls.join('\n')}`);
+      assert.ok(listings(now.calls).length <= 3 * open, `${listings(now.calls).length} review listings for ${open} open branches (${listings(live.calls).length} live)`);
+      assert.ok(now.calls.length * 2 < live.calls.length, `${now.calls.length} git calls at one sha against ${live.calls.length} live`);
     } finally { P.restore(before); }
   });
 
