@@ -166,6 +166,10 @@ test('IT-1: merged-without-merge, widened: a commit pushed to main that no merge
       return json(r.stdout).findings.filter((x) => x.kind === 'merged-without-merge');
     };
     const before = new Set(raised().map((x) => x.subject));
+    // in a later second than the commit that brought the check (commit times are whole seconds, and
+    // one in the same second counts as the history before it)
+    const tokenAt = Number(F.g(['log', '-1', '--format=%ct'], F.old));
+    while (Math.floor(Date.now() / 1000) <= tokenAt) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
     write(path.join(F.old, 'pushed.txt'), 'straight to main\n');
     F.g(['add', '-A'], F.old);
     F.g(['commit', '-qm', 'a push to main'], F.old);
@@ -175,4 +179,17 @@ test('IT-1: merged-without-merge, widened: a commit pushed to main that no merge
     assert.deepEqual(now.map((x) => x.subject), [`home:${sha.slice(0, 12)}`]);
     assert.match(now[0].detail, /main has commit [0-9a-f]{12}, no merge, that no merge act landed \(a push to main\)/);
   } finally { F.done(); }
+});
+
+test('IT-1: the owner-turn bytes take later fields after the role (IT-3\'s merge:), and with none are the v1 bytes', () => {
+  const { privateKey, publicKey } = crypto.generateKeyPairSync('ed25519');
+  const pem = privateKey.export({ type: 'pkcs8', format: 'pem' });
+  const body = '{"thread":"t-20261205-000000000-x","words":"merge it"}';
+  const hash = crypto.createHash('sha256').update(body).digest('hex');
+  const ok = (h, msg) => crypto.verify(null, Buffer.from(msg), publicKey, Buffer.from(h['x-devteam-gateway-sig'], 'base64url'));
+  const v1 = ownerTurnSignature(pem, 4999, body, 1000, 'n1');
+  assert.ok(ok(v1, `devteam-owner-turn-v1\n4999\nowner\n1000\nn1\n${hash}`));
+  const withMerge = ownerTurnSignature(pem, 4999, body, 1000, 'n1', ['merge:12 abcdef0']);
+  assert.ok(ok(withMerge, `devteam-owner-turn-v1\n4999\nowner\nmerge:12 abcdef0\n1000\nn1\n${hash}`));
+  assert.ok(!ok(withMerge, `devteam-owner-turn-v1\n4999\nowner\n1000\nn1\n${hash}`), 'a field changes the bytes');
 });

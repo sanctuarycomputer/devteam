@@ -2,7 +2,7 @@
 // turn in a thread no earlier rule takes routes to the thread's session (routing rule 3, artifact notes
 // included), which the turn starts: a tmux window session-<t>, its worktree .worktrees/session-<t> on
 // branch session/<t>, DEVTEAM_ROLE=session and DEVTEAM_THREAD typed in, the agent started with the
-// orientation prompt (process/session.md, prompt session --thread) and, on Claude Code, the session's
+// orientation prompt (process/thread.md, prompt thread --thread) and, on Claude Code, the session's
 // deny rules on top of worker_denied_commands. A turn for a session that is starting or at work is
 // held, and the owner's next turn releases it. session stop puts it to sleep (asleep), session resume
 // wakes it with resume_command, the live cap holds one more only while every live one is mid-task,
@@ -40,7 +40,13 @@ test('IT-1: a thread\'s own session: started by the owner\'s turn, held while it
   const bin = path.join(F.base, 'bin');
   const keys = path.join(F.base, 'keys.txt');
   const args = path.join(F.base, 'args.txt');
-  write(path.join(bin, 'claude'), `#!/usr/bin/env node\nconst fs = require('node:fs');\nfs.appendFileSync(${JSON.stringify(args)}, JSON.stringify(process.argv.slice(2)) + '\\n');\nprocess.stdout.write('stand-in agent\\n> ');\nprocess.stdin.on('data', (d) => fs.appendFileSync(${JSON.stringify(keys)}, String(d)));\n`);
+  write(path.join(bin, 'stand-in'), `#!/usr/bin/env node\nconst fs = require('node:fs');\nfs.appendFileSync(${JSON.stringify(args)}, JSON.stringify(process.argv.slice(2)) + '\\n');\nprocess.stdout.write('stand-in agent\\n> ');\nprocess.stdin.on('data', (d) => fs.appendFileSync(${JSON.stringify(keys)}, String(d)));\n`);
+  fs.chmodSync(path.join(bin, 'stand-in'), 0o755);
+  // what the session is started with: a shell script that, at its first start, waits (in shell
+  // builtins, so the pane shows a shell) until the test makes the go file, as a slow agent's start
+  // does; the pane at a shell prompt then is the session starting, never asleep
+  const go = path.join(F.base, 'go');
+  write(path.join(bin, 'claude'), `#!/bin/sh\nwhile [ ! -e ${JSON.stringify(go)} ]; do :; done\nexec ${JSON.stringify(path.join(bin, 'stand-in'))} "$@"\n`);
   fs.chmodSync(path.join(bin, 'claude'), 0o755);
   const PATHED = {};
   // by its absolute path, never a bare `claude`: a login shell's PATH could find a real one first
@@ -59,8 +65,8 @@ test('IT-1: a thread\'s own session: started by the owner\'s turn, held while it
     setSettings(F, (j) => { j.session_max_live = 1; });
   });
 
-  await t.test('prompt session --thread <t> renders process/session.md for that thread', () => {
-    const p = ok(['prompt', 'session', '--thread', 't-20261205-000000000-owner']);
+  await t.test('prompt thread --thread <t> renders process/thread.md for that thread', () => {
+    const p = ok(['prompt', 'thread', '--thread', 't-20261205-000000000-owner']);
     assert.match(p, /owner's\s+interactive\s+thread t-20261205-000000000-owner/);
     assert.match(p, /on branch session\/t-20261205-000000000-owner/);
     assert.match(p, /an "artifact" means a devteam artifact/);
@@ -72,14 +78,18 @@ test('IT-1: a thread\'s own session: started by the owner\'s turn, held while it
     const out = ok(['thread', 'new', '--title', 'Purple button', '--', 'make the buy button purple']).split('\n');
     T = out[0];
     const me = `session-${T}`;
-    assert.match(out.slice(1).join('\n'), new RegExp("held for the thread's own session: it is starting"));
+    assert.match(out.slice(1).join('\n'), new RegExp("held for this thread's agent: it is starting"));
     const turn = fs.readdirSync(F.logDir).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).find((l) => l.type === 'turn' && l.thread === T);
     assert.deepEqual([turn.routed_to, turn.routed_session], ['session', me]);
     assert.ok(fs.existsSync(path.join(F.old, '.worktrees', me)), 'its worktree');
     assert.equal(F.g(['-C', path.join(F.old, '.worktrees', me), 'branch', '--show-current'], F.old), `session/${T}`);
     assert.ok(acts().some((w) => w.startsWith(`made session ${me} in `)), 'one act');
-    const st = ok(['session', 'state', '--thread', T]);
-    assert.equal(st, 'live');
+    // its agent not up yet (a slow start): the session is live, starting, and a turn now is held,
+    // never a second launch typed
+    assert.equal(ok(['session', 'state', '--thread', T]), 'live', 'starting is live');
+    assert.match(ok(['thread', 'say', T, 'and the hover colour']), /held for this thread's agent: it is starting/);
+    assert.equal(acts().filter((w) => w.startsWith(`made session ${me} in `)).length, 1, 'one launch');
+    write(go, '');
     // started with the session's deny rules on top of the worker's
     assert.ok(until(() => fs.existsSync(args)), 'the stand-in started');
     const policy = JSON.parse(fs.readFileSync(path.join(F.old, 'docs/devteam/run/agent', `${me}-claude.json`), 'utf8'));
@@ -99,7 +109,7 @@ test('IT-1: a thread\'s own session: started by the owner\'s turn, held while it
     const T2 = ok(['thread', 'new', '--title', 'Footer', '--', 'and the footer?']).split('\n')[0];
     assert.equal(ok(['session', 'state', '--thread', T2]), 'live', 'one past the cap while the first is mid-task');
     const out = ok(['thread', 'new', '--title', 'Header', '--', 'and the header?']).split('\n');
-    assert.match(out.slice(1).join('\n'), /not delivered: the thread's own session couldn't start \(2 thread sessions are live and every one is mid-task, the hard ceiling/);
+    assert.match(out.slice(1).join('\n'), /not delivered: this thread's agent couldn't start \(2 thread sessions are live and every one is mid-task, the hard ceiling/);
   });
 
   await t.test('session stop puts it to sleep, its worktree kept; session resume wakes it with resume_command', () => {

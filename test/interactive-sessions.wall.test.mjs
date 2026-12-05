@@ -79,7 +79,7 @@ test('the protected set: a path in every group, a deleted test, CODEOWNERS and a
     project(F);
     const T = thread();
     const files = {
-      'docs/devteam/process/session.md': 'kit\n',
+      'docs/devteam/process/thread.md': 'kit\n',
       'docs/devteam/project/strategy.md': 'project records\n',
       '.github/workflows/ci.yml': 'ci\n',
       '.gitleaks.toml': 'x\n',
@@ -113,6 +113,10 @@ test('the protected set: a path in every group, a deleted test, CODEOWNERS and a
     assert.notEqual(a.status, 0);
     assert.match(a.err, /merge --session takes no --approved/);
     assert.match(merge(F, T, ['--no-gates']).err, /takes no --no-gates/);
+    // IT-3's seam: --turn (a session merging its own PR) is refused by name, not ignored
+    const s = merge(F, T, ['--turn', 'u-20261205-000000000-owner'], { DEVTEAM_ROLE: 'session', DEVTEAM_THREAD: T });
+    assert.notEqual(s.status, 0);
+    assert.match(s.err, /IT-3 of devteam-dev#840, not in this kit yet/);
   } finally { F.done(); }
 });
 

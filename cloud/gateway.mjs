@@ -337,8 +337,10 @@ export function ownerSettingSignature(privateKeyPem, port, body, ts = Date.now()
 // interactive threads IT-1): its own name, and the signer's role in the signed bytes, so the proof the
 // kit keeps on the turn line says whose press it was. Signed only for the box's owner; anyone else's
 // turn goes on unsigned.
-export function ownerTurnSignature(privateKeyPem, port, body, ts = Date.now(), nonce = b64u(crypto.randomBytes(24))) {
-  const msg = Buffer.from(`devteam-owner-turn-v1\n${port}\nowner\n${ts}\n${nonce}\n${crypto.createHash('sha256').update(body).digest('hex')}`);
+// fields: lines a later ticket binds into the signed bytes after the role (IT-3's `merge:<pr> <sha>`),
+// one per line; none, the default, signs the v1 bytes unchanged
+export function ownerTurnSignature(privateKeyPem, port, body, ts = Date.now(), nonce = b64u(crypto.randomBytes(24)), fields = []) {
+  const msg = Buffer.from(`devteam-owner-turn-v1\n${port}\nowner\n${fields.map((f) => `${f}\n`).join('')}${ts}\n${nonce}\n${crypto.createHash('sha256').update(body).digest('hex')}`);
   return { 'x-devteam-gateway-ts': String(ts), 'x-devteam-gateway-nonce': nonce, 'x-devteam-gateway-sig': b64u(crypto.sign(null, msg, crypto.createPrivateKey(privateKeyPem))) };
 }
 // The same for the owner's terminal posts on an instance's dashboard (terminal@1 §3): keys under

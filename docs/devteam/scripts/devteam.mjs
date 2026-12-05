@@ -10962,8 +10962,15 @@ function pushedFromOwnerFails(R, branch, tip, where = '') {
   }
   return c === local ? [] : refuse(`walking first parents from it never reaches ${local.slice(0, 12)}`);
 }
-function cmdMerge() {
+// Who may run merge: the supervisor, or the owner in their own terminal. IT-3 opens this seam for
+// exactly one more case, a thread's session merging its own PR on the owner's signed turn
+// (merge --session <its own t> --turn <u>); nothing else may widen it.
+const mergeRoleCheck = () => {
+  if (flags.turn !== undefined) die('merge --session <t> --turn <u> (a session merging its own PR on the owner\'s signed turn) is IT-3 of devteam-dev#840, not in this kit yet: the supervisor merges a session\'s PR');
   supervisorOnly('merge');
+};
+function cmdMerge() {
+  mergeRoleCheck();
   const [id] = positional;
   const plan = flagStr('plan');
   const chore = flagStr('chore') !== undefined ? choreSlug(flagStr('chore')) : undefined;
@@ -13647,7 +13654,7 @@ function cmdThread() {
       if (!holdLine(key, r.target, line, droppedPaths(files), { session_busy: true })) return `not delivered: ${who}'s terminal didn't take it, and it couldn't be held; the supervisor gets it if there's no reply in ${SESSION_OVERDUE_MS / 60000} minutes`;
       if (before) flushHeld(key, { release: true });
       else flushHeld(key);
-      return heldPending(key) ? `held for ${who}: ${r.made ? 'it is starting, and' : 'it is at work, and'} the turn is typed once it is idle (in ${SESSION_HOLD_MAX_MS / 60000} minutes at most)` : `sent to ${who}`;
+      return heldPending(key) ? `held for ${who}: ${r.made || threadSessionUp(route.session, r.target) === 'starting' ? 'it is starting, and' : 'it is at work, and'} the turn is typed once it is idle (in ${SESSION_HOLD_MAX_MS / 60000} minutes at most)` : `sent to ${who}`;
     }
     // A turn routed to a session (kit-109): typed into that session's pane alone, never recorded as
     // undelivered (session-overdue reaches the supervisor once it is SESSION_OVERDUE_MS old)
@@ -35379,9 +35386,9 @@ function cmdUnread() {
 
 function cmdPrompt() {
   const role = positional[0];
-  // IT-1: a thread's session's orientation (process/session.md), filled in for that thread
-  if (role === 'session') { const t = flagStr('thread'); if (!SESSION_WRITER.test(`session-${t ?? ''}`)) die('usage: prompt session --thread <t-id>'); return out(sessionPrompt(t)); }
-  if (!PROMPTS[role]) die('usage: prompt supervisor|worker <ticket-id>|planner <feature>|responder|session --thread <t-id>');
+  // IT-1: a thread's agent session's orientation (process/thread.md), filled in for that thread
+  if (role === 'thread') { const t = flagStr('thread'); if (!SESSION_WRITER.test(`session-${t ?? ''}`)) die('usage: prompt thread --thread <t-id>'); return out(sessionPrompt(t)); }
+  if (!PROMPTS[role]) die('usage: prompt supervisor|worker <ticket-id>|planner <feature>|responder|thread --thread <t-id>');
   // exactly what the responder's start writes to its prompt file, nothing added
   if (role === 'responder') return out(promptFor('responder'));
   const t = role === 'worker' && positional[1] ? tickets().get(positional[1]) : null;
@@ -35574,8 +35581,10 @@ const paneSigned = (port, ts, nonce, body) => Buffer.from(`devteam-pane-answer-v
 // The owner's Save on the Settings page (gateway.mjs, ownerSettingSignature): the same, under its own name.
 const ownerSettingSigned = (port, ts, nonce, body) => Buffer.from(`devteam-owner-setting-v1\n${port}\n${ts}\n${nonce}\n${sha256(body)}`);
 // The owner's own turn in a thread (gateway.mjs, ownerTurnSignature; IT-1): its own name, and the
-// signer's role in the bytes, which the gateway signs for the box's owner alone.
-const ownerTurnSigned = (port, ts, nonce, body) => Buffer.from(`devteam-owner-turn-v1\n${port}\nowner\n${ts}\n${nonce}\n${sha256(body)}`);
+// signer's role in the bytes, which the gateway signs for the box's owner alone. fields: the lines a
+// later ticket binds in after the role (IT-3's `merge:` field), as ownerTurnSignature takes them; none
+// is the v1 bytes.
+const ownerTurnSigned = (port, ts, nonce, body, fields = []) => Buffer.from(`devteam-owner-turn-v1\n${port}\nowner\n${fields.map((f) => `${f}\n`).join('')}${ts}\n${nonce}\n${sha256(body)}`);
 const ownerTurnProofProblem = (proof, now = Date.now()) => dashboardProofProblem(proof, ownerTurnSigned, now);
 const paneProofProblem = (proof, now = Date.now()) => dashboardProofProblem(proof, paneSigned, now);
 const ownerSettingProofProblem = (proof, now = Date.now()) => dashboardProofProblem(proof, ownerSettingSigned, now);
@@ -48954,7 +48963,7 @@ function sessionRoute(t, objects = readLog().objects, s = loadSettings(), now = 
 // title is a planner's words, so a line break or an escape in it never starts a line of its own.
 function sessionWords(w, objects = readLog().objects) {
   if (writerClass(w) === 'planner') return `the planner for ${w.slice('plan-'.length)}`;
-  if (writerClass(w) === 'session') return "the thread's own session";
+  if (writerClass(w) === 'session') return "this thread's agent";
   const raw = objects.get(w)?.title;
   const title = typeof raw === 'string' ? raw.replace(UNSAFE_TEXT_ALL, ' ').replace(/\s+/g, ' ').trim() : '';
   return `the agent on ${title || w}`;
@@ -48963,7 +48972,7 @@ function sessionWords(w, objects = readLog().objects) {
 /* threadSessions start */
 // Interactive threads (IT-1): each owner thread's own agent session, session-<thread id>, in its own
 // tmux window (named so), worktree (.worktrees/session-<t>) and branch (session/<t>), started with the
-// project's agent_command and the orientation prompt (process/session.md, prompt session --thread).
+// project's agent_command and the orientation prompt (process/thread.md, prompt thread --thread).
 // States, on the thread: live (its window runs an agent), asleep (its worktree kept, no window) or
 // closed (the thread resolved, or no worktree). An idle one sleeps after session_idle_minutes, and the
 // owner's next turn wakes it (resume_command, its own conversation). At most session_max_live are live
@@ -48979,11 +48988,11 @@ const SESSION_CEILING_EXTRA = 1; // the hard ceiling: session_max_live plus this
 const SESSION_DENIED = ['git update-ref*', 'git branch -f*', 'git branch --force*', 'git push*ticket/*', 'git push*plan/*', 'git push*chore-*'];
 const threadSessionName = (t) => `session-${t}`;
 const threadSessionWorktree = (t) => path.join(mainRoot, '.worktrees', threadSessionName(t));
-// The orientation prompt: process/session.md between its markers, filled in for this thread.
+// The orientation prompt: process/thread.md between its markers, filled in for this thread.
 function sessionPrompt(t) {
-  const src = readText(path.join(kitDir, 'process', 'session.md')) ?? die('no process/session.md in this kit: sync the kit');
+  const src = readText(path.join(kitDir, 'process', 'thread.md')) ?? die('no process/thread.md in this kit: sync the kit');
   const m = /<!-- prompt start -->\n([\s\S]*?)\n<!-- prompt end -->/.exec(src);
-  if (!m) die('process/session.md has no prompt between its markers');
+  if (!m) die('process/thread.md has no prompt between its markers');
   const fill = { PROJECT: loadSettings().project ?? path.basename(mainRoot), THREAD: t, BRANCH: `session/${t}`, WORKTREE: threadSessionWorktree(t), KIT: path.join(kitDir, 'scripts', 'devteam.mjs') };
   return m[1].replace(/\{\{([A-Z]+)\}\}/g, (all, k) => fill[k] ?? all);
 }
@@ -48992,28 +49001,40 @@ function threadSessionWindows() {
   const names = (sh('tmux', ['list-windows', '-t', `=${tmuxSession()}`, '-F', '#W']) ?? '').split('\n').filter((n) => SESSION_WRITER.test(n));
   return new Map(names.map((n) => [n, tmuxTarget(n)]));
 }
-// live | asleep | closed, for thread t
+// Whether a session's window is up: true while its agent runs; 'starting' while its pane is alive at
+// a shell prompt within SESSION_HOLD_MAX_MS of its launch (its prompt file is written then), the agent
+// not yet up, so a turn then is held and never types a second launch; else false.
+function threadSessionUp(name, target = tmuxTarget(name)) {
+  const r = resolvePane(target);
+  if (!r.problem) return true;
+  if (!r.problem.startsWith('no agent is running in ')) return false;
+  try { return Date.now() - fs.statSync(path.join(runDir, 'prompts', `${name}.txt`)).mtimeMs < SESSION_HOLD_MAX_MS ? 'starting' : false; } catch { return false; }
+}
+// live | asleep | closed, for thread t (a session starting is live)
 function threadSessionState(t, objects = threadLog().objects) {
   const th = objects.get(t);
   if (th?.type !== 'thread' || th.status === 'resolved') return 'closed';
-  if (threadSessionWindows().has(threadSessionName(t)) && !resolvePane(tmuxTarget(threadSessionName(t))).problem) return 'live';
+  if (threadSessionWindows().has(threadSessionName(t)) && threadSessionUp(threadSessionName(t))) return 'live';
   return fs.existsSync(threadSessionWorktree(t)) ? 'asleep' : 'closed';
 }
 // Whether a live session's pane says it is at work: the busy marker on screen, or output in the last
 // SESSION_SILENCE_MS (the silence rule, for a harness whose marker the kit doesn't know)
 function threadSessionBusy(target, now = Date.now()) {
+  // one starting is busy: its agent isn't at its input box yet
+  const name = String(target).slice(String(target).lastIndexOf(':') + 1);
+  if (SESSION_WRITER.test(name) && threadSessionUp(name, target) === 'starting') return true;
   const screen = paneScreen(target);
   if (screen.some((l) => PANE_BUSY.test(l))) return true;
   const at = windowActivityMs(target);
   return !(now - at >= SESSION_SILENCE_MS);
 }
-const threadSessionLiveCount = () => [...threadSessionWindows().values()].filter((x) => !resolvePane(x).problem).length;
+const threadSessionLiveCount = () => [...threadSessionWindows()].filter(([n, x]) => threadSessionUp(n, x)).length;
 // Put one session to sleep: its window closes under its pane's typing lock (no kit writer types
 // between the look and the close), its worktree and conversation kept. One act. True when it slept.
 function sleepThreadSession(t, why) {
   const name = threadSessionName(t);
   const target = tmuxTarget(name);
-  if (resolvePane(target).problem) return false;
+  if (!threadSessionUp(name, target)) return false;
   const held = typeLock.run(target, () => {
     appendLog({ type: 'act', class: 'worker-slots', what: `slept session ${name}: ${why}`, refs: [t], reversible: true }, 'supervisor');
     return !!tmux(['kill-window', '-t', target]);
@@ -49024,7 +49045,7 @@ function sleepThreadSession(t, why) {
 // one past the cap while every live one is mid-task (the hard ceiling); else why not.
 function threadSessionRoom(s = loadSettings(), now = Date.now()) {
   const cap = Number.isInteger(s.session_max_live) ? s.session_max_live : SETTINGS_DEFAULTS.session_max_live;
-  const live = [...threadSessionWindows()].filter(([, x]) => !resolvePane(x).problem);
+  const live = [...threadSessionWindows()].filter(([n, x]) => threadSessionUp(n, x));
   if (live.length < cap) return null;
   const idle = live.filter(([, x]) => !threadSessionBusy(x, now)).sort((a, b) => windowActivityMs(a[1]) - windowActivityMs(b[1]));
   if (idle.length) return sleepThreadSession(idle[0][0].slice('session-'.length), `the live cap (${cap}) was full, and it was the longest idle`) ? null : `the live cap (${cap}) is full and ${idle[0][0]} would not sleep`;
@@ -49047,7 +49068,7 @@ function startThreadSession(t, { resume = null } = {}) {
     return withLock(path.join(runDir, `launch-${name}`), () => {
       const session = tmuxSession({ save: true });
       const target = tmuxTarget(name);
-      if (threadSessionWindows().has(name) && !resolvePane(target).problem) return { target, made: false };
+      if (threadSessionWindows().has(name) && threadSessionUp(name, target)) return { target, made: false };
       const room = threadSessionRoom(s);
       if (room) return { problem: room };
       const R = repo('home');
@@ -49088,7 +49109,7 @@ function threadSessionsTick(now = Date.now()) {
   const done = [];
   const idleMs = (Number.isInteger(s.session_idle_minutes) ? s.session_idle_minutes : SETTINGS_DEFAULTS.session_idle_minutes) * 60000;
   for (const [name, target] of threadSessionWindows()) {
-    if (resolvePane(target).problem) continue;
+    if (!threadSessionUp(name, target)) continue;
     const t = name.slice('session-'.length);
     const closed = threadLog().objects.get(t)?.status === 'resolved';
     if (s.owner_sessions !== true || closed) { if (sleepThreadSession(t, s.owner_sessions !== true ? 'owner_sessions is off' : 'its thread is resolved')) done.push(`slept ${name}`); continue; }
@@ -49105,7 +49126,7 @@ function threadSessionsTick(now = Date.now()) {
     const there = (git(['ls-remote', 'origin', `refs/heads/session/${t}`]) ?? '').split(/\s+/)[0];
     if (here && there !== here) continue; // not pushed as it is: kept, never lost
     if (git(['worktree', 'remove', wt]) === null) continue; // anything uncommitted: kept
-    if (threadLog().objects.get(t)?.status !== 'resolved') appendLog({ type: 'turn', thread: t, text: `This thread's session slept for over ${Math.round(SESSION_ASLEEP_MAX_MS / 86400000)} days, so its worktree was removed; its work is on branch session/${t}${here ? ` at ${here.slice(0, 12)}` : ''}. Your next message starts a fresh session from this thread.`, no_ask: 'a notice' }, 'supervisor');
+    if (threadLog().objects.get(t)?.status !== 'resolved') appendLog({ type: 'turn', thread: t, text: `This thread's agent slept for over ${Math.round(SESSION_ASLEEP_MAX_MS / 86400000)} days, so its working copy was removed; its work is on branch session/${t}${here ? ` at ${here.slice(0, 12)}` : ''}. Your next message starts it afresh from this thread.`, no_ask: 'a notice' }, 'supervisor');
     appendLog({ type: 'act', class: 'worker-slots', what: `removed worktree .worktrees/${name}: asleep past ${Math.round(SESSION_ASLEEP_MAX_MS / 86400000)} days, its branch pushed`, refs: [t], reversible: true }, 'supervisor');
     done.push(`removed ${name}'s worktree`);
   }

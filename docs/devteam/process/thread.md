@@ -1,7 +1,7 @@
-# A thread's session
+# A thread's agent
 
 <!-- Interactive threads (IT-1). The orientation each owner thread's own agent session starts with:
-devteam.mjs prompt session --thread <t-id> renders it, filling in the project, the thread and the
+devteam.mjs prompt thread --thread <t-id> renders it, filling in the project, the thread and the
 paths ({{PROJECT}}, {{THREAD}}, {{BRANCH}}, {{WORKTREE}}, {{KIT}}). Everything between the two
 markers below is the prompt; this note is not. -->
 
