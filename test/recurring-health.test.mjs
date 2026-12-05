@@ -352,8 +352,9 @@ test('only runs since the last landing, one result per slot, and only the superv
   T.results('hand', FLIPS, { by: 'ops-01-x' });
   T.results('hand', FLIPS, { by: 'plan-x', endAgo: 2 * HOUR });
   T.results('hand', FLIPS, { detector: null, endAgo: 3 * HOUR });
-  // early: a worker's fail for each slot written before the supervisor's pass
-  slots.forEach((s, i) => { T.addRun('early', { slot: s, start: s, status: i % 2 ? 'pass' : 'fail', by: 'ops-01-x' }); T.addRun('early', { slot: s, start: s + MIN }); });
+  // early: a worker's pass for each slot written before the supervisor's result, which flaps: the slot is the
+  // supervisor's, so it is named (a worker's line that takes the slot, or drops it, hides it: M28, M28b)
+  slots.forEach((s, i) => { T.addRun('early', { slot: s, start: s, by: 'ops-01-x' }); T.addRun('early', { slot: s, start: s + MIN, status: i % 2 ? 'pass' : 'fail' }); });
   // idle: nothing lines by a planner, two workers and without the detector; the three latest are lines the
   // log keeps (a plan-x observation is not one), so counting them all would make it idle (M29a)
   [4, 3, 2, 1].forEach((w, i) => {
@@ -393,7 +394,7 @@ test('only runs since the last landing, one result per slot, and only the superv
   assert.equal(named(out, 'edited', 'flapping'), null, 'runs before the edit landed count for nothing');
   assert.equal(named(out, 'dup', 'flapping'), null, 'a slot\'s second result counts for nothing');
   assert.equal(named(out, 'hand', 'flapping'), null, 'lines not the supervisor\'s detector lines count for nothing');
-  assert.equal(named(out, 'early', 'flapping'), null, 'a worker\'s earlier line takes no slot');
+  assert.ok(named(out, 'early', 'flapping'), `a worker's earlier line takes no slot:\n${out}`);
   assert.equal(named(out, 'idle', 'idle'), null, 'hand-written nothing lines make no idle');
 });
 
