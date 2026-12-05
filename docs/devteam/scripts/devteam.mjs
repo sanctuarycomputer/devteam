@@ -2084,6 +2084,11 @@ function schemaErrors(schema, value, where) {
     if (schema.items) value.forEach((v, i) => errs.push(...schemaErrors(schema.items, v, `${where}[${i}]`)));
     if (schema.uniqueItems && new Set(value.map((v) => canonical(v))).size !== value.length) errs.push(`${where} names an item more than once`);
   }
+  // oneOf: exactly one of its forms holds (a field that is one thing or another, never both or neither)
+  if (Array.isArray(schema.oneOf)) {
+    const held = schema.oneOf.filter((s) => !schemaErrors(s, value, where).length).length;
+    if (held !== 1) errs.push(`${where} must be exactly one of its ${schema.oneOf.length} forms (${held} hold)`);
+  }
   if (value && typeof value === 'object' && !Array.isArray(value)) {
     for (const k of schema.required ?? []) if (!(k in value)) errs.push(`${where}.${k} is required`);
     for (const [k, v] of Object.entries(value)) {
@@ -6829,7 +6834,8 @@ function reviewStats(since = 0) {
 // reads every ref): checked (the draft a passing selfcheck read), skipped (act --no-selfcheck) or
 // unrecorded (an act from a kit before the check), all time and the last 7 days. unchecked_worker_drafts:
 // each ticket whose latest approval of a stage, in the last 7 days, skipped the check though the
-// ticket's worker had logged its phase lines by then: a worker's draft, which no check read (metrics' approval-unchecked).
+// ticket's worker had logged its phase lines by then and no passing check read the draft committed
+// now: a worker's draft, which no check read (metrics' approval-unchecked, per ticket and stage).
 function approvalStats(since = 0, ts = tickets()) {
   const recentFrom = Date.now() - RECENT_DAYS * 86400000;
   const blank = () => ({ checked: 0, skipped: 0, unrecorded: 0 });
@@ -6848,7 +6854,9 @@ function approvalStats(since = 0, ts = tickets()) {
     }
   }
   const workerBy = (id, iso) => logObjects('phase').some((p) => p.created_by === id && p.created_at <= iso);
-  const unchecked = [...latest.values()].filter((x) => x.how === 'skipped' && x.at >= Math.max(since, recentFrom) && workerBy(x.id, x.created_at));
+  // a draft committed now that a passing check read is checked, whatever the approval said
+  const checkedNow = (x) => { try { return !selfCheckGap(x.id, x.stage).why; } catch { return false; } };
+  const unchecked = [...latest.values()].filter((x) => x.how === 'skipped' && x.at >= Math.max(since, recentFrom) && workerBy(x.id, x.created_at) && !checkedNow(x));
   return { by_stage: out, unchecked_worker_drafts: unchecked.map(({ id, stage, why }) => ({ ticket: id, stage, why })) };
 }
 // Did every final review at the ticket's highest pass approve (one only waiting to merge)?
@@ -18184,6 +18192,12 @@ function cmdAct() {
   const { approval, doorCited } = auth;
   // Classes that are about one ticket name it first in refs; checkTicket finds approvals by it.
   if (['approve-spec', 'approve-plan'].includes(cls) && !tickets().has(refs[0])) die(`${cls} names the ticket first: --refs <ticket-id> [other ids]`);
+  // one ticket per approval: approvalOf counts an act for every ref, and the checks below (the self-check,
+  // the one-way doors, the TL;DR) read the first; the other refs are shas, messages, acts
+  if (['approve-spec', 'approve-plan'].includes(cls)) {
+    const more = [...new Set(refs.slice(1).filter((r) => r !== refs[0] && tickets().has(r)))];
+    if (more.length) die(`${cls} approves one ticket per act: ${refs[0]} first, and ${more.join(', ')} ${more.length > 1 ? 'are tickets' : 'is a ticket'} too; ${decision ? `decide again for each ticket (${decision.id} names ${(decision.refs ?? []).filter((r) => tickets().has(r)).join(', ')})` : 'log an act for each'}`);
+  }
   if (cls === 'approve-plan') {
     const t = tickets().get(refs[0]);
     const doors = t.one_way_doors ?? [];
@@ -18244,15 +18258,9 @@ function cmdAct() {
       if (skipped.trim().length < 20) die('--no-selfcheck "<why>": say in 20 characters or more why this draft is approved with no self-check; the act records it');
       selfcheck = { skipped: skipped.trim().slice(0, 280) };
     } else {
-      // the act approves every ticket it names (approvalOf reads each ref), so each one's draft is checked
-      const stage = cls.slice('approve-'.length);
-      const drafts = [];
-      for (const id of [...new Set(refs.filter((r, i) => i === 0 || tickets().has(r)))]) {
-        const gap = selfCheckGap(id, stage);
-        if (gap.why) die(`${cls} refused: ${gap.why}`);
-        drafts.push({ ticket: id, draft: gap.draft });
-      }
-      selfcheck = { draft: drafts[0].draft, ...(drafts.length > 1 ? { drafts: drafts.slice(1) } : {}) };
+      const gap = selfCheckGap(refs[0], cls.slice('approve-'.length));
+      if (gap.why) die(`${cls} refused: ${gap.why}`);
+      selfcheck = { draft: gap.draft };
     }
   }
   if (cls === 'goal-readiness') {
@@ -23043,9 +23051,8 @@ function collectMetrics(since, reviewsSince = 0) {
     if (st && st.first_passes >= EFF_MIN_PASSES() && st.rejection_rate > 0.6) add('medium', 'review-churn', `${stage} review`, `${Math.round(100 * st.rejection_rate)}% of ${stage} first passes${recent ? ` in the last ${RECENT_DAYS} days` : ''} were rejected (${st.rejected} of ${st.first_passes})${st.top_blocking_rules?.length ? `; most cited: ${st.top_blocking_rules.slice(0, 3).map((x) => `${x.rule} ×${x.count}`).join(', ')}` : ''}`, `turn what first passes keep citing into what new sessions are told from the start: a lesson scoped to who writes the ${stage} (it reaches every new prompt), or a fix to the ${stage} template; or, if reviewers block on what isn't Critical or Important, fix the review prompt`);
   }
   // a worker's spec or plan approved with --no-selfcheck: the flag is for a draft no worker wrote (worker.md §4)
-  const skips = new Map();
-  for (const x of m.approvals.unchecked_worker_drafts) (skips.get(x.ticket) ?? skips.set(x.ticket, []).get(x.ticket)).push(x);
-  for (const [id, xs] of skips) add('medium', 'approval-unchecked', id, `${xs.map((x) => `its ${x.stage}`).join(' and ')} approved with --no-selfcheck ("${String(xs[0].why ?? '').slice(0, 80)}"), though its worker logged work on it first`, `if the worker wrote the draft, have it run selfcheck ${xs[0].stage} and approve the checked draft again; if no worker did (the owner wrote it), ack it with that reason`);
+  // one per ticket and stage, so an ack of one stage's never sets the other's aside
+  for (const x of m.approvals.unchecked_worker_drafts) add('medium', 'approval-unchecked', `${x.ticket} ${x.stage}`, `its ${x.stage} approved with --no-selfcheck ("${String(x.why ?? '').slice(0, 80)}"), though its worker logged work on it first`, `if the worker wrote the draft, have it run selfcheck ${x.stage} and approve the checked draft again; if no worker did (the owner wrote it), ack it with that reason`);
   const mt = m.model_tiers;
   if (mt && mt.unrouted.length >= TIER_MIN_TICKETS()) add('medium', 'fast-tasks-unrouted', 'build', `${mt.unrouted.length} of ${mt.tickets} recent tickets planned fast tasks (${mt.unrouted.reduce((a, x) => a + x.fast_tasks, 0)} of ${mt.unrouted.reduce((a, x) => a + x.tasks, 0)}) but spent under 5% of their build on a cheaper model (a floor: a worker's own cheap subagents count toward it too): ${mt.unrouted.slice(0, 4).map((x) => x.id).join(', ')}${mt.unrouted.length > 4 ? ', …' : ''}`, `have workers hand each \`Model: fast\` task to a subagent on settings.model_tiers.fast (worker.md §3); building it in the worker's own session is the exception, with its reason in the plan. Model misses so far: ${mt.misses} of ${mt.fast_tasks} fast tasks`);
   const unpriced = Object.entries(m.cost.unpriced_models ?? {});

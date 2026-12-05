@@ -702,7 +702,7 @@
             "properties": {
               "stage": { "description": "spec or plan.", "enum": ["spec", "plan"] },
               "ok": { "description": "Every check on the draft passed and every rule was ticked with evidence.", "type": "boolean" },
-              "draft": { "description": "Git's blob id of the <stage>.md it read on the ticket's records branch: the pass holds for that content only, so a draft edited after it needs a fresh check before it is approved.", "type": "string", "pattern": "^[0-9a-f]{40,64}$" },
+              "draft": { "description": "Git's blob id of the <stage>.md it read on the ticket's records branch: the pass holds for that content only, so a draft edited after it needs a fresh check before it is approved.", "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
               "rules": { "description": "The rules it was asked to tick, most cited first.", "type": "array", "items": { "type": "string", "maxLength": 80 }, "maxItems": 10 },
               "failed": { "description": "The checks that failed and the rules left unticked.", "type": "array", "items": { "type": "string", "maxLength": 80 }, "maxItems": 20 },
               "ticks": {
@@ -2613,21 +2613,11 @@
             "description": "On an approve-spec or approve-plan act: the draft it approved, which a passing self-check of that stage had read (worker.md §4), by git's blob id of the committed <stage>.md; or, when no worker's draft was checked, why the supervisor approved it unchecked (act --no-selfcheck).",
             "type": "object",
             "properties": {
-              "draft": { "description": "Git's blob id of the <stage>.md approved: the first ticket's in refs.", "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
-              "drafts": {
-                "description": "The other tickets the act names in refs, which it approves too, each with the blob id of its <stage>.md a passing self-check read.",
-                "type": "array",
-                "maxItems": 50,
-                "items": {
-                  "type": "object",
-                  "properties": { "ticket": { "type": "string" }, "draft": { "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" } },
-                  "required": ["ticket", "draft"],
-                  "additionalProperties": false
-                }
-              },
+              "draft": { "description": "Git's blob id of the <stage>.md approved.", "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
               "skipped": { "description": "Why it was approved with no self-check, in at least 20 characters.", "type": "string", "minLength": 20, "maxLength": 280 }
             },
             "additionalProperties": false,
+            "oneOf": [{ "required": ["draft"] }, { "required": ["skipped"] }],
             "x-tip": "The self-checked draft it approved, or why none was checked."
           }
         },

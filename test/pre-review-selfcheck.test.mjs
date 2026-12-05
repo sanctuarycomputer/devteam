@@ -184,24 +184,35 @@ test('A5: approve-spec and approve-plan approve only the draft a passing self-ch
     assert.match(again.err, /not the draft its last passing self-check read.*selfcheck spec/);
     assert.equal(sc('sc-06-send', ['spec', '--tick', '1: ran C1 against main again; the red line is unchanged']).status, 0);
     assert.match(approve('sc-06-send', 'spec').out, /^a-/);
-    // an act approves every ticket it names, so each one's draft is checked: a checked ticket first lets no unchecked one through
+    // one ticket per approval act: approvalOf counts an act for every ref, and the act's checks read the first
     add('sc-14-two');
     commit('sc-14-two', { 'spec.md': SPEC.replace('it works', 'it works twice') });
+    assert.equal(sc('sc-14-two', SPEC_TICK).status, 0);
     const both = F.run(F.old, ['act', '--class', 'approve-spec', '--refs', 'sc-06-send', 'sc-14-two', '--', 'specs ok'], SUP);
-    assert.notEqual(both.status, 0, 'a second, unchecked ticket in refs is refused');
-    assert.match(both.err, /approve-spec refused: sc-14-two's spec has no passing self-check/);
+    assert.notEqual(both.status, 0, 'a second ticket in refs is refused, checked or not');
+    assert.match(both.err, /approve-spec approves one ticket per act: sc-06-send first, and sc-14-two is a ticket too; log an act for each/);
     // and through a decision that names both
     const d = F.ok(F.old, ['decide', '--class', 'approve-spec', '--refs', 'sc-06-send', 'sc-14-two', '--', 'approve both specs'], SUP).trim();
     assert.match(d, /^d-/);
     const viaD = F.run(F.old, ['act', '--decision', d, '--', 'specs ok'], SUP);
-    assert.notEqual(viaD.status, 0, 'a decision naming an unchecked second ticket is refused at its act');
-    assert.match(viaD.err, /approve-spec refused: sc-14-two's spec has no passing self-check/);
-    assert.ok(!acts('sc-06-send').some((a) => a.refs.includes('sc-14-two')), 'nothing approved sc-14-two');
-    assert.equal(sc('sc-14-two', SPEC_TICK).status, 0);
-    assert.match(F.ok(F.old, ['act', '--decision', d, '--', 'specs ok'], SUP), /^a-/);
-    const blob14 = F.g(['rev-parse', 'ticket/sc-14-two:docs/devteam/project/tickets/sc-14-two/spec.md'], F.old);
-    const blob6 = F.g(['rev-parse', 'ticket/sc-06-send:docs/devteam/project/tickets/sc-06-send/spec.md'], F.old);
-    assert.deepEqual(acts('sc-06-send').pop().selfcheck, { draft: blob6, drafts: [{ ticket: 'sc-14-two', draft: blob14 }] }, 'the act names each draft it approved');
+    assert.notEqual(viaD.status, 0, 'a decision naming two tickets is refused at its act');
+    assert.match(viaD.err, /approves one ticket per act: .*decide again for each ticket/);
+    assert.ok(!json(F.sup(['log', '--type', 'act', '--json'])).some((a) => /^approve-/.test(a.class) && (a.refs ?? []).includes('sc-14-two')), 'nothing approved sc-14-two');
+    // a plan whose ticket has an unanswered one-way door doesn't ride in second behind a plan that may be approved
+    add('sc-16-plan');
+    commit('sc-16-plan', { 'plan.md': PLAN });
+    assert.equal(sc('sc-16-plan', PLAN_TICK).status, 0);
+    F.sup(['ticket', 'add', 'sc-17-door', '--json', JSON.stringify({ title: 'sc-17-door', feature: 'selfc', component: 'web', kind: 'build', size: 'S', risk: 'high', serves: ['SC-S1'], depends_on: [], touches: ['src/**'], done_when: ['its test passes in CI'], one_way_doors: ['move the data'] })]);
+    commit('sc-17-door', { 'plan.md': PLAN });
+    assert.equal(sc('sc-17-door', PLAN_TICK).status, 0);
+    assert.match(approve('sc-17-door', 'plan').err, /lists one-way doors/, 'alone, the door refuses it');
+    const door = F.run(F.old, ['act', '--class', 'approve-plan', '--refs', 'sc-16-plan', 'sc-17-door', '--', 'plans ok'], SUP);
+    assert.notEqual(door.status, 0, 'a door ticket second is refused');
+    assert.match(door.err, /approve-plan approves one ticket per act: sc-16-plan first, and sc-17-door is a ticket too/);
+    // refs that are no ticket (a sha, a message) still ride along
+    const head = F.g(['rev-parse', 'ticket/sc-16-plan'], F.old);
+    assert.match(F.ok(F.old, ['act', '--class', 'approve-plan', '--refs', 'sc-16-plan', head, '--', 'plan ok'], SUP), /^a-/);
+    assert.deepEqual(Object.keys(acts('sc-16-plan').pop().selfcheck), ['draft'], 'the act records its one draft');
     // a combined spec and plan ask with a broken plan: the spec approves, the plan does not
     add('sc-12-both');
     commit('sc-12-both', { 'spec.md': SPEC, 'plan.md': PLAN.replace(/ \(Task 1\)/g, '') });
@@ -294,18 +305,66 @@ test('A8: metrics counts approvals checked and skipped, and raises a worker\'s d
     commit('sc-18-checked', { 'spec.md': SPEC });
     assert.equal(sc('sc-18-checked', ['spec', '--tick', '1: ran C1 against main; its red line is in the table']).status, 0);
     assert.match(approve('sc-18-checked').out, /^a-/);
+    // a draft a passing check read, re-approved with --no-selfcheck: it was checked, so no finding
+    add('sc-19-rechk');
+    commit('sc-19-rechk', { 'spec.md': SPEC });
+    F.ok(F.old, ['phase', 'spec'], W('sc-19-rechk'));
+    assert.equal(sc('sc-19-rechk', ['spec', '--tick', '1: ran C1 against main; its red line is in the table']).status, 0);
+    assert.match(approve('sc-19-rechk').out, /^a-/);
+    assert.match(approve('sc-19-rechk', ...SKIP).out, /^a-/);
     const m = json(F.sup(['metrics', '--json']));
-    assert.deepEqual(m.approvals.by_stage.spec, { checked: 1, skipped: 2, unrecorded: 0, last_7d: { checked: 1, skipped: 2, unrecorded: 0 } });
+    assert.deepEqual(m.approvals.by_stage.spec, { checked: 2, skipped: 3, unrecorded: 0, last_7d: { checked: 2, skipped: 3, unrecorded: 0 } });
     assert.deepEqual(m.approvals.by_stage.plan, { checked: 0, skipped: 0, unrecorded: 0, last_7d: { checked: 0, skipped: 0, unrecorded: 0 } });
-    assert.match(F.sup(['metrics']), /approvals \(checked \/ --no-selfcheck \/ before the check\): spec 1\/2\/0 \(last 7 days 1\/2\), plan 0\/0\/0/);
+    assert.match(F.sup(['metrics']), /approvals \(checked \/ --no-selfcheck \/ before the check\): spec 2\/3\/0 \(last 7 days 2\/3\), plan 0\/0\/0/);
     const got = findings();
-    assert.deepEqual(got.map((f) => [f.subject, f.severity]), [['sc-16-worker', 'medium']], 'the worker\'s skipped draft is a finding; the owner\'s is not');
+    assert.deepEqual(got.map((f) => [f.subject, f.severity]), [['sc-16-worker spec', 'medium']], 'the worker\'s skipped draft is a finding; the owner\'s, and a checked one re-approved, are not');
     assert.match(got[0].detail, /its spec approved with --no-selfcheck \("approved as written, no self-check run on it"\)/);
-    // the worker checks it and the spec is approved again, checked: the finding clears
-    assert.equal(sc('sc-16-worker', ['spec', '--tick', '1: ran C1 against main; its red line is in the table']).status, 0);
-    assert.match(approve('sc-16-worker').out, /^a-/);
+    // one finding per stage: setting the spec's aside leaves the plan's
+    commit('sc-16-worker', { 'plan.md': PLAN });
+    assert.match(F.run(F.old, ['act', '--class', 'approve-plan', '--refs', 'sc-16-worker', ...SKIP, '--', 'plan ok'], SUP).out, /^a-/);
+    assert.deepEqual(findings().map((f) => f.subject).sort(), ['sc-16-worker plan', 'sc-16-worker spec']);
+    F.sup(['ack', 'approval-unchecked', 'sc-16-worker', 'spec', '--reason', 'the owner wrote this spec']);
+    assert.deepEqual(findings().map((f) => f.subject), ['sc-16-worker plan'], 'an ack of the spec\'s leaves the plan\'s');
+    // the worker checks the plan and it is approved again, checked: the finding clears
+    assert.equal(sc('sc-16-worker', ['plan', '--tick', '1: every task has Files, a test first and its command', 'quality.md §6: opened Task 1 and 2 for each bullet; they do it']).status, 0);
+    assert.match(F.run(F.old, ['act', '--class', 'approve-plan', '--refs', 'sc-16-worker', '--', 'plan ok'], SUP).out, /^a-/);
     assert.deepEqual(findings(), [], 'a checked approval since clears it');
-    assert.equal(json(F.sup(['metrics', '--json'])).approvals.by_stage.spec.checked, 2);
+    assert.equal(json(F.sup(['metrics', '--json'])).approvals.by_stage.plan.checked, 1);
+  } finally { F.done(); }
+});
+
+test('A9: log-check holds the selfcheck fields to their shape', () => {
+  const { F, add, commit, sc } = setup('selfcheck-schema');
+  const SUP = { DEVTEAM_ROLE: 'supervisor' };
+  try {
+    add('sc-20-shape');
+    commit('sc-20-shape', { 'spec.md': SPEC });
+    assert.equal(sc('sc-20-shape', ['spec', '--tick', '1: ran C1 against main; its red line is in the table']).status, 0);
+    F.ok(F.old, ['act', '--class', 'approve-spec', '--refs', 'sc-20-shape', '--', 'spec ok'], SUP);
+    const dir = path.join(F.old, 'docs/devteam/run/log');
+    const raw = (re) => { for (const f of fs.readdirSync(dir)) for (const l of fs.readFileSync(path.join(dir, f), 'utf8').split('\n')) if (re.test(l)) return { file: path.join(dir, f), o: JSON.parse(l) }; return null; };
+    const act = raw(/"class":"approve-spec".*"selfcheck"/);
+    const phase = raw(/"selfcheck":\{"stage":"spec"/);
+    assert.ok(act && phase, 'the act and the check line are in the log');
+    // a copy of a line under a fresh id (its milliseconds moved), changed by edit; log-check's verdict on it
+    let n = 0;
+    const tried = ({ file, o }, edit) => {
+      const before = fs.readFileSync(file, 'utf8');
+      n++;
+      const id = o.id.replace(/^(\w-\d{8}-\d{6})(\d{3})/, (_, h, ms) => `${h}${String((Number(ms) + 500 + n) % 1000).padStart(3, '0')}`);
+      try { fs.appendFileSync(file, line(edit({ ...o, id }))); const r = F.run(F.old, ['log-check']); return { status: r.status, said: `${r.out}\n${r.err}` }; } finally { fs.writeFileSync(file, before); }
+    };
+    assert.equal(tried(act, (o) => o).status, 0, 'a well-formed copy passes');
+    const none = tried(act, (o) => ({ ...o, selfcheck: {} }));
+    assert.notEqual(none.status, 0, 'an empty selfcheck is refused');
+    assert.match(none.said, /selfcheck must be exactly one of its 2 forms \(0 hold\)/);
+    const two = tried(act, (o) => ({ ...o, selfcheck: { ...o.selfcheck, skipped: 'and also skipped, which it cannot be' } }));
+    assert.notEqual(two.status, 0, 'a draft and a skip together are refused');
+    assert.match(two.said, /selfcheck must be exactly one of its 2 forms \(2 hold\)/);
+    const mid = tried(phase, (o) => ({ ...o, selfcheck: { ...o.selfcheck, draft: 'a'.repeat(50) } }));
+    assert.notEqual(mid.status, 0, 'a 50-character draft id is refused');
+    assert.match(mid.said, /selfcheck\.draft "a{40}" does not match/);
+    assert.equal(F.run(F.old, ['log-check']).status, 0, 'the log is as it was');
   } finally { F.done(); }
 });
 
