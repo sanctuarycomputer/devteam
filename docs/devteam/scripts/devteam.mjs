@@ -10314,7 +10314,7 @@ function exteriorOnMain() {
 // { commit: null, why }.
 function exteriorBase(main, blob) {
   const rel = EXTERIOR_REL();
-  const pins = questions().filter((v) => v.class === 'exterior-change' && v.status === 'answered' && v.answered_by === 'owner' && v.matched === true)
+  const pins = questions().filter((v) => v.class === 'exterior-change' && v.status === 'answered' && v.answered_by === 'owner' && (v.matched === true || legacyYes(v)))
     .map((v) => ({ id: v.id, at: String(v.answered_at ?? ''), pin: (v.links ?? []).find((l) => isObj(l) && l.path === rel && l.blob === blob && typeof l.ref === 'string' && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(l.ref)) }))
     .filter((x) => x.pin).sort((a, b) => a.at.localeCompare(b.at));
   const last = pins.pop();
@@ -10444,8 +10444,19 @@ function cmdExterior() {
 // order): ask gives every owner-decision in one a recommendation (askApprovalRecommendation), so the
 // owner's first yes is the one that approves and nothing forces the same question twice.
 const APPROVED_NEEDS_RECOMMENDATION = ['strategy-change', 'self-change', 'exterior-change', 'governance-edit', 'process-edit', 'gate-change', 'goal-change', 'merge-chore'];
-// A choice that says yes: its label starts with the word Yes.
+// A choice that starts with the word Yes, and one that approves a whole draft: a plain "Yes", or
+// "Yes, <add|adopt|land|approve|apply|accept|merge|use|take> …" with no word that keeps, narrows or
+// qualifies it. "Yes, keep the current strategy" and "Yes, but only the North star" start with yes
+// and approve no draft, so neither is ever taken as a yes to one.
 const YES_LABEL = /^\s*yes\b/i;
+const YES_QUALIFIED = /\b(but|only|except|excluding|without|unless|if|when|once|after|before|later|not|no|don['’]?t|never|keep|leave|stay|hold|wait|instead|partly|partial|part|parts|some|first|just|minus|drop|remove|skip|edit|edits|change|changes|revise|redraft|rewrite|shorter|longer)\b/i;
+function approvingYes(label) {
+  const m = /^\s*yes\b(.*)$/is.exec(String(label ?? ''));
+  if (!m) return false;
+  const rest = m[1].replace(/^[\s,.:;!—–-]+/, '').trim();
+  if (!rest) return true;
+  return /^(add|adopt|land|approve|apply|accept|merge|use|take)\b/i.test(rest) && !YES_QUALIFIED.test(rest);
+}
 // ask, on an owner-decision in one of those classes with no --recommendation: the one choice whose
 // label starts with Yes is taken as it (said on stderr), so the owner's pick of it is their yes to
 // the draft the question pins; with none, or more than one, ask is refused, naming the flag (the
@@ -10454,39 +10465,48 @@ const YES_LABEL = /^\s*yes\b/i;
 function askApprovalRecommendation({ cls, kind, recommendation, secrets }) {
   if (!APPROVED_NEEDS_RECOMMENDATION.includes(cls) || kind !== 'owner-decision' || secrets !== undefined || String(recommendation ?? '').trim()) return { recommendation, refusal: null };
   const labels = flags.choices !== undefined ? [].concat(jsonFlag('choices') ?? []).map((c) => String(c?.label ?? '')) : flags.options !== undefined ? listFlag('options').map(String) : [];
-  const yes = labels.filter((l) => YES_LABEL.test(l) && !DECLINING_LABEL.test(l));
+  const yesish = labels.filter((l) => YES_LABEL.test(l));
+  const yes = yesish.filter(approvingYes);
   const how = `merge --approved (and goal set, goal order) takes the owner's answer to a ${cls} question only when it is the question's recommendation`;
-  if (yes.length === 1) {
+  if (yesish.length === 1 && yes.length === 1) {
     warn(`${cls}: no --recommendation, so "${yes[0].trim()}" is taken as it, the one choice that says yes: the owner's pick of it approves${worldFileFails.files().some((w) => w.cls === cls) ? ' the draft this question links, and only that text' : ' what this question asks'}`);
     return { recommendation: yes[0].trim(), refusal: null };
   }
-  return { recommendation, refusal: `a ${cls} question needs --recommendation: ${how}, so a question without one approves nothing and the owner would be asked again. ${yes.length ? `Its choices ${yes.map((l) => `"${l}"`).join(' and ')} each say yes; say which with --recommendation "<label>"` : 'Give --recommendation "<the choice you recommend>" (a choice labelled "Yes, …" is taken as it)'}${labels.length ? '' : ', or ask it as --kind clarification to gather the owner\'s words'}` };
+  return { recommendation, refusal: `a ${cls} question needs --recommendation: ${how}, so a question without one approves nothing and the owner would be asked again. ${yesish.length > 1 ? `Its choices ${yesish.map((l) => `"${l}"`).join(' and ')} each start with yes; say which with --recommendation "<label>"` : yesish.length ? `"${yesish[0]}" starts with yes but keeps, narrows or qualifies what it approves, so it isn't taken as a yes to the whole; say which with --recommendation "<label>"` : 'Give --recommendation "<the choice you recommend>" (a choice labelled "Yes, …" is taken as it)'}${labels.length ? '' : ', or ask it as --kind clarification to gather the owner\'s words'}` };
 }
 // An answer given before ask required a recommendation on a world file's question: the owner's own
-// pick of its one "Yes…" choice, with no words beside it, on an owner-decision about the strategy,
-// the Self or the exterior with no recommendation. merge and check-pr take it as approving that
-// question's pinned draft (legacyYesLands), and nothing else: never another class, never words.
+// pick (on the card or in their terminal, never a relay from chat or a thread) of its one choice
+// starting with Yes, when that choice approves the whole draft (approvingYes), with no words beside
+// it, on an owner-decision about the strategy, the Self or the exterior with no recommendation.
+// merge and check-pr take it as approving that question's pinned draft (legacyYesWhy), and nothing
+// else: never another class, never words.
 function legacyYes(v) {
   if (!v || v.status !== 'answered' || v.answered_by !== 'owner' || v.kind !== 'owner-decision') return false;
   if (!worldFileFails.files().some((w) => w.cls === v.class)) return false;
-  if (String(v.recommendation ?? '').trim() || (v.secrets ?? []).length || v.in_words || v.reading) return false;
+  if (String(v.recommendation ?? '').trim() || (v.secrets ?? []).length || v.in_words || v.reading || ['chat', 'thread'].includes(v.channel)) return false;
   const norm = (x) => String(x ?? '').trim().toLowerCase();
-  const yes = (v.labels ?? []).filter((l) => YES_LABEL.test(l) && !DECLINING_LABEL.test(l));
-  if (yes.length !== 1 || norm(v.label) !== norm(yes[0])) return false;
+  const yes = (v.labels ?? []).filter((l) => YES_LABEL.test(l));
+  if (yes.length !== 1 || !approvingYes(yes[0]) || norm(v.label) !== norm(yes[0])) return false;
   // the pick alone: a note beside it ("Yes — but …") may change what the yes is to
   return v.in_words === false ? !String(v.words ?? '').trim() : norm(v.answer) === norm(yes[0]);
 }
-// Whether legacyYes answer v lands at sha: its file there is, byte for byte, the blob the question
-// pinned (a pin this repo can show), and main's merge base doesn't already have it. Any edit since,
-// a provenance note included, is text the owner never saw, so it needs a question of its own.
-function legacyYesLands(v, sha) {
-  if (!legacyYes(v) || !sha || !projectInRepo) return false;
+// Why legacyYes answer v doesn't land at sha (null: it does). It lands when it is the owner's latest
+// word on the file (no question of its class asked after it links the file, open or answered,
+// unless withdrawn: the owner's later answer, or the one they have yet to give, wins), its file at
+// sha is, byte for byte, the blob it pinned (a pin this repo can show), and main's merge base
+// doesn't already have it. Any edit since, a provenance note included, is text the owner never saw,
+// so it needs a question of its own. { later } names the later question.
+function legacyYesWhy(v, sha) {
+  if (!legacyYes(v) || !sha || !projectInRepo) return { why: 'not an earlier yes' };
   const w = worldFileFails.files().find((x) => x.cls === v.class);
+  const later = questions().find((x) => x.id !== v.id && x.class === v.class && x.status !== 'withdrawn' && String(x.asked_at ?? '') > String(v.asked_at ?? '') && (x.links ?? []).some((l) => isObj(l) && l.path === w.rel));
+  if (later) return { later: `${later.id}, asked later about ${w.rel}, is ${later.status === 'open' ? 'open' : `answered "${String(later.answer ?? '').slice(0, 80)}"`}: the owner's latest word on it is the one that counts, so ${v.id}'s earlier yes approves nothing now; cite ${later.id} once the owner answers it as recommended, or ask again` };
   const pin = (v.links ?? []).find((l) => isObj(l) && l.path === w.rel && l.blob && l.ref);
-  if (!pin || git(['rev-parse', '--verify', '--quiet', `${pin.ref}:${w.rel}`]) !== pin.blob) return false;
-  if (git(['rev-parse', '--verify', '--quiet', `${sha}:${w.rel}`]) !== pin.blob) return false;
+  if (!pin || git(['rev-parse', '--verify', '--quiet', `${pin.ref}:${w.rel}`]) !== pin.blob) return { why: 'no pin this repo can show' };
+  if (git(['rev-parse', '--verify', '--quiet', `${sha}:${w.rel}`]) !== pin.blob) return { why: 'the draft changed' };
   const base = mainRef() ? git(['merge-base', mainRef(), sha]) : null;
-  return !!base && git(['rev-parse', '--verify', '--quiet', `${base}:${w.rel}`]) !== pin.blob;
+  if (!base || git(['rev-parse', '--verify', '--quiet', `${base}:${w.rel}`]) === pin.blob) return { why: 'main has it already' };
+  return null;
 }
 const legacyYesSaid = new Set();
 function ownerAnswer(qid, what, { sha = null } = {}) {
@@ -10495,7 +10515,9 @@ function ownerAnswer(qid, what, { sha = null } = {}) {
   if (!v || v.status !== 'answered') die(`${what}: ${qid} is not a question the owner answered`);
   reviewApproves(v, what);
   { const moved = artifactLinksMoved(v); if (moved) die(`${what}: ${moved}`); }
-  if (!v.matched && legacyYesLands(v, sha)) {
+  const legacyWhy = !v.matched && sha ? legacyYesWhy(v, sha) : { why: 'matched' };
+  if (legacyWhy?.later) die(`${what}: ${legacyWhy.later}`);
+  if (!legacyWhy) {
     if (!legacyYesSaid.has(qid)) { legacyYesSaid.add(qid); out(`${qid} carries no recommendation (asked before ask required one), but the owner picked its one yes, "${v.label}", and the draft it pinned is what lands, unchanged: it approves that draft`); }
     return v;
   }
@@ -11671,7 +11693,7 @@ function askLikeWarnings({ text, question, cls, kind, about, newBecause }) {
   for (const c of close.filter((x) => x.d.q).slice(0, 3)) {
     if (isDoorQuestion(c.d.q)) warn(`the owner answered a similar one-way door before: ${c.d.q.id} ${line(c.d.q.question)} (answer: ${line(c.d.q.answer)}). If it covers this decision, withdraw this and cite it, never ask it again (supervisor.md §6): act --class approve-plan --approved ${c.d.q.id}, with "- Goal-level door: ${c.d.q.id} covers this plan" in the plan review when it was asked for the goal`);
     // a world file's question answered with its one Yes before ask required a recommendation: that
-    // yes approves its pinned draft unchanged (legacyYesLands), so it is cited, never asked again
+    // yes approves its pinned draft unchanged (legacyYesWhy), so it is cited, never asked again
     else if (legacyYes(c.d.q)) warn(`the owner answered a similar question before: ${c.d.q.id} ${line(c.d.q.question)} (answer: ${line(c.d.q.answer)}). It carries no recommendation, but the owner's pick of its one yes approves the draft it linked: if that draft is what lands, byte for byte, don't ask again: withdraw this and cite it (merge --approved ${c.d.q.id}). Ask again only when the draft changed since (any edit, a provenance note included), and say what changed`);
     else if (APPROVED_NEEDS_RECOMMENDATION.includes(c.d.q.class) && !String(c.d.q.recommendation ?? '').trim()) warn(`the owner answered a similar question before: ${c.d.q.id} ${line(c.d.q.question)} (answer: ${line(c.d.q.answer)}). It was asked with no recommendation, so --approved can't take it (a ${c.d.q.class} answer approves only as recommended); this question asks again only for that reason, so tell the owner so in its words, with the answer they gave`);
     else warn(`the owner answered a similar question before: ${c.d.q.id} ${line(c.d.q.question)} (answer: ${line(c.d.q.answer)}). If it was this very call and that answer is unused, withdraw this and cite it (--approved ${c.d.q.id}); otherwise it approves nothing here, so use it in your recommendation`);

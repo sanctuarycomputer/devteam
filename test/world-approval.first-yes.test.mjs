@@ -26,7 +26,13 @@ test('a governance question\'s first Yes approves its draft: ask takes the Yes c
     refused({ status: bare.status, text: `${bare.out}\n${bare.err}` }, /a strategy-change question needs --recommendation: merge --approved .* only when it is the question's recommendation/, 'FY1 no recommendation, no choices: refused');
     // two choices that say yes: refused, naming them
     const two = askS('ns', ['--options', 'Yes, add as drafted', 'Yes, but shorter']);
-    refused({ status: two.status, text: `${two.out}\n${two.err}` }, /each say yes; say which with --recommendation/, 'FY1 two yes choices: refused');
+    refused({ status: two.status, text: `${two.out}\n${two.err}` }, /each start with yes; say which with --recommendation/, 'FY1 two yes choices: refused');
+    // a "Yes" that keeps what is there, or approves only part of the draft, is no yes to the draft: refused, naming the flag
+    for (const [opts, why] of [[['Yes, keep the current strategy', 'Adopt the draft'], 'keep'], [['Yes, but only the North star', 'Both as drafted', 'Neither'], 'but only'], [['Yes, add as drafted', 'Yes, keep the current strategy'], 'a plain yes beside a qualified one']]) {
+      const x = askS('ns', ['--options', ...opts]);
+      refused({ status: x.status, text: `${x.out}\n${x.err}` }, /needs --recommendation: .*say which with --recommendation|needs --recommendation: .*Give --recommendation/, `FY1 ${why}: refused`);
+      assert.doesNotMatch(x.err, /is taken as it/, `FY1 ${why}: never taken as the recommendation`);
+    }
     // the one Yes choice is taken as the recommendation, and said
     const r = askS('ns', ['--options', 'Yes, add as drafted', 'Edit']);
     assert.equal(r.status, 0, r.err);
@@ -78,6 +84,12 @@ test('an answer from before: a "Yes…" pick on a strategy question with no reco
     const edit = legacy('ns');
     ok(old, ['answer', edit, '--choice', 'Edit']);
     refused(merge('ns', edit), /not its recommendation \(it has none\)/, 'FY2 Edit approves nothing');
+    // a "Yes" that declines the draft, or takes only part of it, approves nothing
+    for (const [opts, pick] of [[['Yes, keep the current strategy', 'Adopt the draft'], 'Yes, keep the current strategy'], [['Yes, but only the North star', 'Both as drafted', 'Neither'], 'Yes, but only the North star']]) {
+      const q = legacy('ns', { options: opts });
+      ok(old, ['answer', q, '--choice', pick]);
+      refused(merge('ns', q), /not its recommendation \(it has none\)/, `FY2 "${pick}" approves nothing`);
+    }
     // another class of no recommendation (not a pinned draft) is not carried
     const gov = legacy('ns', { cls: 'governance-edit' });
     ok(old, ['answer', gov, '--choice', 'Yes, add as drafted']);
@@ -91,3 +103,40 @@ test('an answer from before: a "Yes…" pick on a strategy question with no reco
   } finally { W.done(); }
 });
 
+test('an answer from before stops approving: from chat, once a later question asks about the file, and when main already has the draft', () => {
+  const W = world('wa-legacy-void');
+  const { chore, merge, ok, old, g, supLine, onMain, run } = W;
+  const rel = FILES.strategy.rel;
+  const T = '# Strategy\n\nNorth star N1: revenue grows.\n';
+  let n = 0;
+  const legacy = (slug) => {
+    const id = `q-20261203-21264718${++n}-supervisor`;
+    const ref = g(['rev-parse', `chore-${slug}`], old);
+    supLine({ id, type: 'question', op: 'new', kind: 'owner-decision', class: 'strategy-change', reasons: ['owner-only'], question: `Add this North star to the strategy (${n})?`, options: ['Yes, add as drafted', 'Edit'], links: [{ title: 'The strategy', path: rel, ref, blob: g(['rev-parse', `${ref}:${rel}`], old) }] });
+    return id;
+  };
+  try {
+    ok(old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'the supervisor\'s log starts'], SUP);
+    chore('ns', (w) => write(path.join(w, rel), T));
+    // the supervisor's relay of the owner's words from chat is not the owner's own pick
+    const chat = legacy('ns');
+    const said = run(old, ['answer', chat, 'Yes, add as drafted', '--from-chat', '--said', 'sure go ahead'], SUP);
+    assert.equal(said.status, 0, said.err);
+    refused(merge('ns', chat), /not its recommendation \(it has none\)/, 'FY4 a chat relay approves nothing');
+    // the owner's own pick lands it, until a later question asks about the file: open, then answered otherwise
+    const first = legacy('ns');
+    ok(old, ['answer', first, '--choice', 'Yes, add as drafted']);
+    assert.equal(merge('ns', first).status, 0, 'FY4 the earlier Yes lands while it is the latest word');
+    const reask = run(old, ['ask', '--question', 'Land the North star as in [[draft]]? You said yes earlier.', '--options', 'Yes, land it as drafted', 'Edit', '--recommendation', 'Yes, land it as drafted', '--class', 'strategy-change', '--reasons', 'owner-only', '--stake', '2', '--urgency', '1', '--new-because', 'the merge needed it', '--from', ok(old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'reask'], SUP).split('\n')[0].trim(), '--links', JSON.stringify([{ name: 'draft', title: 'The strategy', path: rel, ref: 'chore-ns' }])], SUP);
+    assert.equal(reask.status, 0, reask.err);
+    refused(merge('ns', first), new RegExp(`${reask.out.trim()}, asked later about ${re(rel)}`), 'FY4 a later open question: the earlier Yes waits');
+    ok(old, ['answer', reask.out.trim(), 'drop the values', '--choice', 'Edit']);
+    refused(merge('ns', first), new RegExp(`${reask.out.trim()}, asked later about ${re(rel)}`), 'FY4 the owner\'s later Edit voids the earlier Yes');
+    // main already has the pinned draft: nothing for the old Yes to land
+    onMain(rel, T);
+    chore('again', (w) => { write(path.join(w, rel), T); write(path.join(w, `${P}/designs/notes.md`), 'n\n'); });
+    const late = legacy('ns');
+    ok(old, ['answer', late, '--choice', 'Yes, add as drafted']);
+    refused(merge('again', late), /not its recommendation \(it has none\)/, 'FY4 main has the draft already: approves nothing');
+  } finally { W.done(); }
+});
