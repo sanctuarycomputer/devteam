@@ -333,7 +333,7 @@ test('C6: canvas new starts again over a branch left at main, refuses an unmerge
   } finally { R.done(); }
 });
 
-test('C7: canvas new and canvas edit read origin\'s main by sha before judging anything: a forged origin/main under a blank remote.origin.fetch never reaches origin (final-7 F1) nor passes an unmerged branch as merged, a shadowing origin/main branch is refused (final-8 F1), neither a replace ref nor a grafts file passes it as merged (final-9 F1), and no config, ref or auxiliary file of a session\'s splits the read from the push, judges merged or runs while a canvas is committed (final-10 F1, final-10b F1, F2)', () => {
+test('C7: canvas new and canvas edit read origin\'s main by sha before judging anything: a forged origin/main under a blank remote.origin.fetch never reaches origin (final-7 F1) nor passes an unmerged branch as merged, a shadowing origin/main branch is refused (final-8 F1), neither a replace ref nor a grafts file passes it as merged (final-9 F1), and no config, ref or auxiliary file of a session\'s splits the read from the push, judges merged or runs while a canvas is committed (final-10 F1, final-10b F1, F2), another remote\'s config included (final-11 F1, final-11b F1) and a filter only the canvas\'s worktree sees (final-11 F2)', () => {
   const P = project('canvas-forged');
   try {
     const realMain = () => P.g(['ls-remote', 'origin', 'refs/heads/main'], P.old).split('\t')[0];
@@ -568,6 +568,49 @@ test('C7: canvas new and canvas edit read origin\'s main by sha before judging a
     assert.match(gated.text, /filter=evil from the tree's \.gitattributes/, `C7r it names the filter\n${gated.text}`);
     assert.equal(realTip('chore-canvas-gated'), null, 'C7r nothing pushed');
     assert.equal(markOf('filter'), '', 'C7r and the filter never ran');
+    // config under the url itself (final-11 F1, final-11b F1): git applies remote.<url>.* to a read or push by
+    // that url, so no remote but origin may be configured; origin as a file:// url, which git takes as a name
+    const fileUrl = `file://${T.org}`;
+    T.g(['config', 'remote.origin.url', fileUrl], T.old);
+    const heads = () => T.g(['for-each-ref', '--format=%(refname) %(objectname)'], fake);
+    const fakeHeads = heads();
+    const reOf = (k) => new RegExp(k.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&'), 'i');
+    for (const [k, v] of [[`remote.${fileUrl}.pushurl`, fake], [`remote.${fileUrl}.url`, fake], [`remote.${fileUrl}.receivepack`, script('receive', 'exec git-receive-pack "$@"\n')], ['remote.upstream.url', fake]]) {
+      T.g(['config', k, v], T.old);
+      refused(`C7s ${k}`, reOf(k));
+      refused(`C7s new under ${k}`, reOf(k), ['new', 'demo', '--title', 'Demo canvas', '--summary', 'Again']);
+      T.g(['config', '--unset', k], T.old);
+    }
+    assert.equal(heads(), fakeHeads, 'C7s nothing reached the mirror');
+    assert.equal(markOf('receive'), '', 'C7s no receive program ran');
+    T.g(['config', 'remote.origin.url', T.org], T.old);
+    // a filter main's tree names, defined only in config the canvas's worktree sees (final-11 F2): neither its
+    // smudge at the checkout nor its clean at the add runs, and the canvas is made
+    write(path.join(T.old, '.gitattributes'), 'docs/devteam/project/plain.txt filter=wt\n');
+    write(path.join(T.old, 'docs/devteam/project/plain.txt'), 'plain\n');
+    T.g(['add', '.gitattributes', 'docs/devteam/project/plain.txt'], T.old);
+    T.g(['commit', '-qm', 'a worktree filter'], T.old);
+    T.g(['push', '-q', 'origin', 'main'], T.old);
+    const wtInc = path.join(T.base, 'wt-filter.gitconfig');
+    write(wtInc, `[filter "wt"]\n\tsmudge = ${script('wt', 'cat\n')}\n\tclean = ${script('wt', 'cat\n')}\n\trequired = true\n`);
+    T.g(['config', 'includeIf.onbranch:chore-canvas-*.path', wtInc], T.old);
+    const wtRan = T.run(['canvas', 'new', 'branchy', '--title', 'Branchy', '--summary', 'Branchy']);
+    assert.equal(wtRan.status, 0, `C7t canvas new under a filter only its worktree's config defines\n${wtRan.text}`);
+    assert.ok(realTip('chore-canvas-branchy'), 'C7t the branch is on origin');
+    assert.equal(markOf('wt'), '', 'C7t the filter never ran');
+    // and --reopen, which checks the branch's own tip out, and edit, which checks main out again
+    T.g(['worktree', 'remove', '--force', path.join(T.old, '.worktrees', 'chore-canvas-branchy')], T.old);
+    const reRan = T.run(['canvas', 'edit', 'branchy', '--reopen']);
+    assert.equal(reRan.status, 0, `C7t canvas edit --reopen under it\n${reRan.text}`);
+    assert.equal(markOf('wt'), '', 'C7t the filter never ran on --reopen');
+    T.g(['worktree', 'remove', '--force', path.join(T.old, '.worktrees', 'chore-canvas-branchy')], T.old);
+    T.g(['fetch', '-q', 'origin'], T.old);
+    T.g(['merge', '-q', '--no-ff', '-m', 'Merge chore-canvas-branchy', 'origin/chore-canvas-branchy'], T.old);
+    T.g(['push', '-q', 'origin', 'main'], T.old);
+    const edRan = T.run(['canvas', 'edit', 'branchy']);
+    assert.equal(edRan.status, 0, `C7t canvas edit under it, once merged\n${edRan.text}`);
+    assert.equal(markOf('wt'), '', 'C7t the filter never ran on edit');
+    T.g(['config', '--unset', 'includeIf.onbranch:chore-canvas-*.path'], T.old);
   } finally { T.done(); }
 });
 

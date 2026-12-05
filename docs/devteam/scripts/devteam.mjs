@@ -16632,9 +16632,21 @@ async function cmdCanvas(ask = null) {
     // and every filter driver a config defines runs nothing (an empty command is no filter)
     ...(git(['config', '-z', '--name-only', '--get-regexp', '^filter\\..*\\.(clean|smudge|process)$'], mainRoot) ?? '').split('\0').filter(Boolean).map((k) => [k, '']),
   ];
-  const cfgAt = Number(process.env.GIT_CONFIG_COUNT) || 0;
-  pinned.forEach(([k, v], i) => Object.assign(process.env, { [`GIT_CONFIG_KEY_${cfgAt + i}`]: k, [`GIT_CONFIG_VALUE_${cfgAt + i}`]: v }));
-  process.env.GIT_CONFIG_COUNT = String(cfgAt + pinned.length);
+  const pin = (list) => {
+    const cfgAt = Number(process.env.GIT_CONFIG_COUNT) || 0;
+    list.forEach(([k, v], i) => Object.assign(process.env, { [`GIT_CONFIG_KEY_${cfgAt + i}`]: k, [`GIT_CONFIG_VALUE_${cfgAt + i}`]: v }));
+    process.env.GIT_CONFIG_COUNT = String(cfgAt + list.length);
+  };
+  pin(pinned);
+  // and every filter the .gitattributes of a commit about to be checked out names runs nothing, whichever config
+  // defines it: the canvas's worktree may see config the main checkout doesn't (includeIf onbranch, its own
+  // config.worktree), and its checkout smudges and its add cleans (final-11 F2)
+  const pinTreeFilters = (commit) => {
+    const r = gitRun(['grep', '--no-color', '-h', '-I', '-o', '-E', '-e', '(^|[[:space:]])filter=[^[:space:]]+', commit, '--', ':(glob)**/.gitattributes'], mainRoot);
+    if (r.status > 1) die(`could not read the .gitattributes at ${commit.slice(0, 8)} (${firstLine(r.err) || `exit ${r.status}`}); canvas ${sub} changed nothing`);
+    const names = [...new Set(r.out.split('\n').map((l) => /filter=(\S+)/.exec(l)?.[1]).filter(Boolean))];
+    pin(names.flatMap((n) => [...['clean', 'smudge', 'process'].map((x) => [`filter.${n}.${x}`, '']), [`filter.${n}.required`, 'false']]));
+  };
   // the auxiliary files no setting turns off: refused while they are there
   const aux = [
     ['info/grafts', 'it rewrites history, so whether a branch is merged can\'t be told'],
@@ -16658,6 +16670,11 @@ async function cmdCanvas(ask = null) {
     ...setKeys('^http\\..*sslverify$', ['--type=bool']).filter(([, v]) => v === 'false'),
   ].map(([k]) => k);
   if (bent.length) die(`${[...new Set(bent)].join(', ')} set (git config --show-origin --get-regexp <key>): it can answer canvas ${sub}'s read from one repository and take its push to another; unset it; changed nothing`);
+  // no remote but origin (final-11 F1, final-11b F1): git applies remote.<name>.* to a read or push by url when
+  // the name is that url, so another remote's push url, url or program could take canvas's read or push
+  const others = (git(['config', '-z', '--name-only', '--get-regexp', '^remote\\..*\\.'], mainRoot) ?? '').split('\0').filter(Boolean)
+    .filter((k) => k.slice('remote.'.length, k.lastIndexOf('.')) !== 'origin');
+  if (others.length) die(`${[...new Set(others)].join(', ')} set (git config --show-origin --get-regexp '^remote\\.'): git applies a remote's config to a read or push by url when its name is the url, so it can send canvas ${sub}'s read or push somewhere other than origin; canvas ${sub} allows no remote but origin; remove it; changed nothing`);
   // and git's own word for it: the url fetched from and the one pushed to are that url as written
   for (const push of [[], ['--push']]) if (git(['remote', 'get-url', ...push, '--all', 'origin'], mainRoot) !== url) die(`git remote get-url ${push.length ? '--push ' : ''}--all origin is not origin's url as configured: canvas ${sub} reads and pushes one url; changed nothing`);
   // origin read at that url, by sha, after every check: main and the branch must be what they judged
@@ -16700,6 +16717,7 @@ async function cmdCanvas(ask = null) {
     if (b.diverged) die(`${branchOf(s)} differs here (${b.local}) and on origin (${b.origin}): bring them together first; canvas new changed nothing`);
     if (b.tip && !choreTipMerged(`canvas-${s}`, b.tip)) die(`${branchOf(s)} is there already at ${b.tip}, not merged: it is another canvas's work (canvas edit ${s} --reopen opens it, once its PR is closed)`);
     atUrl(at, b);
+    pinTreeFilters(at.main);
     const doc = { canvas: 1, rev: 0, tokens: {}, pages: [{ id: `${crypto.randomBytes(4).readUInt32BE(0).toString(36).padStart(6, '0').slice(-6)}-1`, name: 'Page 1', children: [] }], nodes: {} };
     const made = choreWorktree(`canvas-${s}`, { start: at.main });
     const dir = folderIn(made, s);
@@ -16750,6 +16768,7 @@ async function cmdCanvas(ask = null) {
         if (pr === null) die(`canvas edit --reopen: gh couldn't say whether ${branchOf(s)}'s PR is closed; nothing changed`);
         if (pr) die(`${branchOf(s)}'s PR is open (${pr}): it is under review; close it first, or merge it and canvas edit ${s}`);
       }
+      pinTreeFilters(b.tip);
       const made = fs.existsSync(wt) ? wt : choreWorktree(`canvas-${s}`, { start: b.tip });
       const head = git(['rev-parse', 'HEAD'], made);
       if (head !== b.tip) die(`.worktrees/${branchOf(s)} is at ${head}, not ${branchOf(s)}'s tip ${b.tip}: bring them together first`);
@@ -16768,6 +16787,7 @@ async function cmdCanvas(ask = null) {
     if (b.tip && !choreTipMerged(`canvas-${s}`, b.tip)) die(`${branchOf(s)} at ${b.tip} is not merged: its PR is open or was closed; canvas edit --reopen ${s} reopens it as it stands once its PR is closed`);
     if (!mainHasCanvas()) die(`no canvas ${s} on main: canvas new ${s} makes one`);
     atUrl(at, b);
+    pinTreeFilters(at.main);
     // afresh from main (-B), pushed over the merged tip
     const made = choreWorktree(`canvas-${s}`, { start: at.main });
     const head = gitOrDie(['rev-parse', 'HEAD'], made);
