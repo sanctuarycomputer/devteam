@@ -10476,31 +10476,10 @@ function cmdExterior() {
 // one). ask refuses an owner-decision in one with no --recommendation (askApprovalRecommendation), so
 // the owner's first yes is the one that approves and nothing forces the same question twice.
 const APPROVED_NEEDS_RECOMMENDATION = ['strategy-change', 'self-change', 'exterior-change', 'governance-edit', 'process-edit', 'gate-change', 'goal-change', 'merge-chore'];
-// A choice or answer that starts with the word Yes.
-const YES_LABEL = /^\s*yes\b/i;
-// The owner's yes to an older question in one of those classes asked with no recommendation: it
-// approves nothing (ownerAnswer), so it settles nothing either; ask lets the same question through
-// again, saying why, never pointing at --approved. Only a plain yes counts as one: an owner-decision
-// with no one-way-door reason, answered by the owner's pick of its only choice starting with Yes, with
-// no note or words beside it, that choice a plain "Yes" or a yes to the draft as drafted ("Yes, add as
-// drafted"). Anything else, a note ("— but drop V9"), the owner's own words, a "Yes, keep the current
-// one", a No or an Edit, is the owner's decision and stands, as for any question.
-const YES_PLAIN = /^\s*yes(?:\s*[,.:;—–-]?\s*(?:add|adopt|land|approve|apply|merge)(?:\s+as drafted|\s+the draft(?:\s+as drafted)?))?\s*[.!]?\s*$/i;
-function unusableYes(v) {
-  if (!v || v.status !== 'answered' || v.answered_by !== 'owner' || v.kind !== 'owner-decision') return false;
-  if (!APPROVED_NEEDS_RECOMMENDATION.includes(v.class) || String(v.recommendation ?? '').trim()) return false;
-  if (isDoorQuestion(v) || [].concat(v.why_asked?.reasons ?? []).includes('one-way-door') || v.in_words || v.reading || (v.secrets ?? []).length) return false;
-  const norm = (x) => String(x ?? '').trim().toLowerCase();
-  const yes = (v.labels ?? []).filter((l) => YES_LABEL.test(l));
-  if (yes.length !== 1 || !YES_PLAIN.test(yes[0]) || norm(v.label) !== norm(yes[0])) return false;
-  // the pick alone: a note beside it may narrow or decline what the yes is to
-  return v.in_words === false ? !String(v.words ?? '').trim() : norm(v.answer) === norm(yes[0]);
-}
-// a later question (not withdrawn) of v's class asking nearly the same: the owner was asked again, and
-// that question is the one that counts, so v's yes is no reason to ask again
-function unusableYesReplaced(v) {
-  return questions().some((x) => x.id !== v.id && x.class === v.class && x.status !== 'withdrawn' && String(x.asked_at ?? '') > String(v.answered_at ?? '') && nearlySameQuestion(x.question, v.question));
-}
+// An older owner-decision in one of those classes, asked with no recommendation: its answer approves
+// nothing at merge (ownerAnswer). It stays the owner's decision, as every answer does: asking it again
+// takes --new-because, and the already-decided refusal points there, never at --approved.
+const approvesNothing = (v) => !!v && v.kind === 'owner-decision' && APPROVED_NEEDS_RECOMMENDATION.includes(v.class) && !String(v.recommendation ?? '').trim() && !isDoorQuestion(v);
 // ask, on an owner-decision in one of those classes: refused with no --recommendation, naming the flag
 // (returned, so ask says it after its check for a decision the owner already made). The kit never
 // picks one itself: which choice approves which text is the supervisor's to say, consistent with the
@@ -11666,7 +11645,7 @@ function answerSpent(v) {
 }
 function reaskWords(v) {
   const door = isDoorQuestion(v);
-  const cite = v.in_words && !v.reading ? `they answered in their own words; read them (answer ${v.id} --read "<label>" --cite "<their words>" --class ${v.class ?? v.kind}) or ask back in its thread` : v.recommendation && v.matched === false && !door ? `they answered other than your recommendation, and that is their decision; act on it, and use it in your recommendations` : `cite the answer instead (--approved ${v.id} on decide or act${door ? `; for a plan under it, act --class approve-plan --approved ${v.id}, and when it was asked for the goal, "- Goal-level door: ${v.id} covers this plan" in the plan review` : ''})`;
+  const cite = approvesNothing(v) ? `that answer approves nothing at merge: it was asked with no recommendation, and a ${v.class} answer approves only as recommended. If you believe the owner meant yes, ask again with --new-because "<why>", quoting their answer (${quoteData(capBytes300(v.answer))}) to the owner; a No or an Edit is theirs and stands` : v.in_words && !v.reading ? `they answered in their own words; read them (answer ${v.id} --read "<label>" --cite "<their words>" --class ${v.class ?? v.kind}) or ask back in its thread` : v.recommendation && v.matched === false && !door ? `they answered other than your recommendation, and that is their decision; act on it, and use it in your recommendations` : `cite the answer instead (--approved ${v.id} on decide or act${door ? `; for a plan under it, act --class approve-plan --approved ${v.id}, and when it was asked for the goal, "- Goal-level door: ${v.id} covers this plan" in the plan review` : ''})`;
   return `the owner already decided this: ${v.id} ${quoteData(capBytes300(v.question))} (answered ${quoteData(capBytes300(v.answer))} on ${String(v.answered_at).slice(0, 10)}). Never ask the owner a decision they have made: ${cite}. If something material changed since, ask again with --new-because "<what changed>", which the owner reads first (supervisor.md §6)`;
 }
 // Returns the --new-because to record: left off when nothing the owner answered is like this.
@@ -11680,14 +11659,11 @@ function askLikeWarnings({ text, question, cls, kind, about, newBecause }) {
   const close = ix.docs.map((d) => ({ d, ...searchSimilar(ix, text, d) })).filter((c) => c.coverage >= 0.6 && c.ratio >= 0.3).sort((a, b) => b.ratio - a.ratio);
   const line = (s) => quoteData(capBytes300(s));
   const reaskable = (k, secrets) => !(k === 'owner-action' && !(secrets ?? []).length);
-  const alike = (c) => c.d.q && c.d.q.answered_by === 'owner' && !REASK_EXEMPT(c.d.q.class, c.d.q.kind) && reaskable(c.d.q.kind, c.d.q.secrets) && settlesClass(c.d.q, cls, kind) && nearlySameQuestion(question, c.d.q.question) && sameWork(about, c.d.q) && !answerSpent(c.d.q);
-  // a yes --approved can never take (unusableYes) settles nothing: asking again is how it lands, said below
-  const like = (c) => alike(c) && !unusableYes(c.d.q);
+  const like = (c) => c.d.q && c.d.q.answered_by === 'owner' && !REASK_EXEMPT(c.d.q.class, c.d.q.kind) && reaskable(c.d.q.kind, c.d.q.secrets) && settlesClass(c.d.q, cls, kind) && nearlySameQuestion(question, c.d.q.question) && sameWork(about, c.d.q) && !answerSpent(c.d.q);
   const same = close.find(like);
-  const stale = !same && close.find((c) => alike(c) && unusableYes(c.d.q));
   if (same && !REASK_EXEMPT(cls, kind) && !about.sensor && reaskable(kind, about.secrets) && !newBecause) die(reaskWords(same.d.q));
   // asked again: the owner reads why only on a question that asks again what they decided
-  if (newBecause && !same && !stale) { warn('--new-because is for asking again a decision the owner made; nothing they answered is that decision, so it is left off'); newBecause = null; }
+  if (newBecause && !same) { warn('--new-because is for asking again a decision the owner made; nothing they answered is that decision, so it is left off'); newBecause = null; }
   for (const c of close.filter((x) => x.d.rule).slice(0, 3)) {
     const k = c.d.rule;
     if (cls && writerClass(k.created_by) === 'owner' && k.scope === `class:${cls}`) warn(`a standing rule may settle this: ${k.id} ${line(k.statement)}. If it does, withdraw this question and cite it (--approved ${k.id})`);
@@ -11696,10 +11672,8 @@ function askLikeWarnings({ text, question, cls, kind, about, newBecause }) {
   // An answered one-way door covers each plan inside it, whatever kind it was asked as: cited, never asked again.
   for (const c of close.filter((x) => x.d.q).slice(0, 3)) {
     if (isDoorQuestion(c.d.q)) warn(`the owner answered a similar one-way door before: ${c.d.q.id} ${line(c.d.q.question)} (answer: ${line(c.d.q.answer)}). If it covers this decision, withdraw this and cite it, never ask it again (supervisor.md §6): act --class approve-plan --approved ${c.d.q.id}, with "- Goal-level door: ${c.d.q.id} covers this plan" in the plan review when it was asked for the goal`);
-    // an earlier yes --approved can't take (asked with no recommendation) is the only reason to ask again;
-    // after an Edit or a No, the owner's own answer is the reason, so this is never said then
-    // only for the same decision (alike: nearly the same question, about the same work, settling this class)
-    else if (alike(c) && unusableYes(c.d.q) && !unusableYesReplaced(c.d.q)) warn(`the owner answered a similar question before: ${c.d.q.id} ${line(c.d.q.question)} (answer: ${line(c.d.q.answer)}). It was asked with no recommendation, so --approved can't take it (a ${c.d.q.class} answer approves only as recommended). If it was this very call, this question asks again only for that reason, so tell the owner so in its words, with the answer they gave`);
+    // one asked with no recommendation approves nothing at merge: never pointed at as one to cite
+    else if (approvesNothing(c.d.q)) warn(`the owner answered a similar question before: ${c.d.q.id} ${line(c.d.q.question)} (answer: ${line(c.d.q.answer)}). It was asked with no recommendation, so it approves nothing at merge (a ${c.d.q.class} answer approves only as recommended); use it in your recommendation`);
     else warn(`the owner answered a similar question before: ${c.d.q.id} ${line(c.d.q.question)} (answer: ${line(c.d.q.answer)}). If it was this very call and that answer is unused, withdraw this and cite it (--approved ${c.d.q.id}); otherwise it approves nothing here, so use it in your recommendation`);
   }
   return newBecause;
