@@ -624,3 +624,14 @@ test('kit-1261 W3: a restart where the agent\'s child count is unreadable (null)
   } finally { a.stop(); F.done(); }
 });
 
+
+test("kit-1261 W4: supervisor.md §11 says a stdio MCP server doesn't refuse --restart and names what the watchdog reports; this ticket's tests reach only the fake tmux", () => {
+  const doc = fs.readFileSync(path.join(process.cwd(), 'docs/devteam/process/supervisor.md'), 'utf8');
+  const s11 = doc.slice(doc.indexOf('\n## 11. '), doc.indexOf('\n## 12. '));
+  const bullet = s11.split('\n').find((l) => l.startsWith('- The watchdog')) ?? '';
+  assert.doesNotMatch(bullet, /a stdio MCP server refuses it/, 'no longer true');
+  for (const w of ["a stdio MCP server it started doesn't", 'four `tick_minutes`', 'quit to a shell', 'Codex or OpenCode', '`recover --force`']) assert.ok(bullet.includes(w), `the bullet says ${w}`);
+  const src = fs.readFileSync(fileURLToPath(import.meta.url), 'utf8');
+  const mine = src.slice(src.indexOf('// ---- kit-1261:'));
+  for (const real of ['own', 'supervisorPane', 'idlePane', 'startDashboard'].map((n) => `${n}(`)) assert.ok(!mine.includes(real), `no real tmux in kit-1261's tests: ${real}`);
+});
