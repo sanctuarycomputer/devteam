@@ -262,3 +262,10 @@ test('reply streams help: the usage and help name --part and --after-parts', () 
     assert.equal(/--part <n>/.test(usage) && /--after-parts/.test(usage), true, 'the usage line names them');
   } finally { F.done(); }
 });
+
+// kit-718: the supervisor is told to hand a long reply over in parts
+test('reply streams doc: supervisor.md\'s Reply first bullet names --part and --after-parts', () => {
+  const md = fs.readFileSync(path.join(here, '..', 'docs', 'devteam', 'process', 'supervisor.md'), 'utf8');
+  const line = md.split('\n').find((l) => l.startsWith('- **Reply first.**')) ?? '';
+  assert.equal(/thread reply <t-id> --part <n>/.test(line) && /--after-parts/.test(line), true, "supervisor.md's Reply first bullet");
+});
