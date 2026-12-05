@@ -10,10 +10,11 @@ const esc = (s: unknown): string => String(s ?? '').replace(/[&<>"']/g, (c) => E
 /* next-move-line start */
 // A goal's next move (next-move@1: the goal view's next_move) as one line: Next, who holds it (You for the
 // owner), its words (a link to its ref when the page has a place for it) and how long it has sat; red when
-// the kit flagged it (flag), muted when it waits on purpose (quiet). The page shows flag as the kit set it
+// the kit flagged it (flag) owed, stalled or with no move, calm when it waits validly in line (waiting),
+// muted when it waits on purpose (quiet). The page shows flag as the kit set it
 // and never works one out from the holder or the age. '' for no move.
 export const NEXT_MOVE_WHO: Loose = { owner: 'You', supervisor: 'Supervisor', planner: 'Planner', worker: 'Worker', nobody: 'Nobody' };
-export const NEXT_MOVE_FLAG: Loose = { owed: 'owed', stalled: 'stalled' };
+export const NEXT_MOVE_FLAG: Loose = { owed: 'owed', stalled: 'stalled', waiting: 'waiting' };
 export const NEXT_MOVE_HREF: Loose = { q: '#q/', m: '#thread/', ticket: '#ticket/', goal: '#goal/', o: '#observation/', t: '#talk/', a: '#act/' };
 // where a ref opens: the page's route for its kind, a PR's own https URL, or null (a chore, an unknown kind)
 export function nextMoveHref(ref: Loose) {
@@ -40,6 +41,6 @@ export function nextMoveLine(mv: Loose, now = Date.now()) {
   const words = href ? `<a class="linkish" href="${esc(href)}"${tab}>${esc(mv.words)}</a>` : esc(mv.words);
   const age = nextMoveAge(mv.since, now);
   const was = flag && Object.hasOwn(NEXT_MOVE_FLAG, flag) ? `${NEXT_MOVE_FLAG[flag]} for ` : '';
-  return `<span class="next-move${flag ? ' flag' : quiet ? ' quiet' : ''}" data-flag="${esc(flag ?? '')}" data-quiet="${esc(quiet ?? '')}"><span class="k">Next</span> <span class="who">${esc(who)}</span> <span class="w">${words}</span>${age ? ` <span class="age">${esc(was + age)}</span>` : ''}</span>`;
+  return `<span class="next-move${flag === 'waiting' ? ' waiting' : flag ? ' flag' : quiet ? ' quiet' : ''}" data-flag="${esc(flag ?? '')}" data-quiet="${esc(quiet ?? '')}"><span class="k">Next</span> <span class="who">${esc(who)}</span> <span class="w">${words}</span>${age ? ` <span class="age">${esc(was + age)}</span>` : ''}</span>`;
 }
 /* next-move-line end */

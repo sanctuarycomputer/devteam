@@ -19,6 +19,7 @@
 // bound. Commands run with the registry's HOME and env, ports of this file's block, and no DEVTEAM_*, GIT_*,
 // npm_config_*, NODE_OPTIONS or TMUX from the shell.
 // Ports: +41/42 the hub and base (the dashboards, one at a time: P's in S1 to S2, Q's in S5)
+// kit-1203 split this file in two: this file holds chain B (S4, S5, S6); split-switch-e2e.candidate.test.mjs holds chain A (S1, S2, S3).
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -330,114 +331,6 @@ const tail = (D) => `; its log ends:\n${D.log().slice(-2500)}`;
 const A = instance('switched', { pin: '1.0.0' });
 const B = instance('nopin');
 let WT, P, DP, Q, DQ;
-
-test('S1 the candidate: A, pinning layout 1, syncs v1.1.0: merge installs it before merging and switches current; the hub follows; devteam.mjs whoami then runs the installed CLI', { timeout: 280000 }, async () => {
-  // A's layout-1 pin, installed (unused) as a sync would have: what a revert switches back to
-  A.ok(['package', 'install']);
-  assert.equal(A.current(), folderOf('1.0.0'), "A's .kit/current names its layout-1 pin");
-  // before the switch: a worktree branched from main, a second checkout of the origin, and a dashboard there
-  WT = path.join(A.base, 'wt-before');
-  g(['worktree', 'add', '-q', '-b', 'before-the-switch', WT, 'main'], A.root);
-  P = secondCheckout(A, 'pulled');
-  DP = await dashboard(P);
-  assert.equal(DP.script(DP.starts()[0]?.pid), fs.realpathSync(P.script), `P's dashboard runs P's single file (${DP.starts().map((s) => s.line).join(' | ')})`);
-  const before = A.tip();
-  const s = sync(A, 'v1.1.0');
-  assert.match(s.said, /package pin v1\.1\.0: pinned @sanctuarycomputer\/devteam@1\.1\.0 \(layout 2, sha512-/, 'S1 chore start pinned the candidate');
-  assert.equal(s.m.status, 0, `S1 the sync merges: ${s.m.out}`);
-  assert.notEqual(A.tip(), before, 'S1 main moved');
-  assert.match(s.m.stdout, /pin: @sanctuarycomputer\/devteam@1\.1\.0 \(layout 2\) is the registry's, with its provenance; it installs before the merge/, 'S1 merge checked the pin strict');
-  assert.ok(installedBefore(s.m, '1.1.0'), `S1 merge installed the candidate before merging (${s.m.stdout})`);
-  const vb = verifiedBeforeLanding(A, '1.1.0');
-  assert.ok(vb.ok, `S1 the candidate was verified (${vb.at}) before main took the merge (${vb.landed})`);
-  assert.equal(A.atMain('package-lock.json'), strip(pairOf('1.1.0')['package-lock.json']), "S1 main pins the candidate");
-  assert.equal(A.current(), folderOf('1.1.0'), 'S1 .kit/current switched to the candidate');
-  const rec = A.record(folderOf('1.1.0'));
-  assert.deepEqual([rec.version, rec.layout, rec.integrity, rec.integrity_ok, rec.provenance_ok, rec.provenance.commit], ['1.1.0', 2, integrityOf('1.1.0'), true, true, UP.commits['1.1.0']], "S1 the candidate's verified.json");
-  assert.equal(hubCurrent(), folderOf('1.1.0'), "S1 the hub's current moved to the candidate");
-  A.catchUp();
-  assert.equal(fs.readFileSync(A.script, 'utf8').split('\n')[1], MARK, "S1 A's devteam.mjs is now the launcher");
-  const w = A.traced(['whoami']);
-  assert.equal(w.status, 0, `S1 whoami runs: ${w.out}`);
-  assert.deepEqual(w.trace, [fs.realpathSync(A.script), A.installed('1.1.0')], `S1 whoami ran A's launcher, then the installed CLI (${w.trace.join(' | ')})`);
-  assert.match(w.stdout, new RegExp(`home=${A.root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} `), `S1 the installed CLI takes A as its home (${w.stdout})`);
-  assert.equal(ranInstall(), null, "S1 nothing ran the layout-1 install");
-});
-
-test('S2 after the switch: the worktree branched before it runs main\'s install; P, pulled to the candidate without merge, holds its single-file dashboard and its launcher installs first; the dashboard restarts only once current is the candidate', { timeout: 280000 }, async () => {
-  // WT's own script, as a worker there runs it
-  const wt = spawnSync(process.execPath, [path.join(WT, SCRIPTS, 'devteam.mjs'), 'whoami'], { cwd: WT, env: { ...A.env, DEVTEAM_ROLE: 'supervisor', NODE_OPTIONS: `--require ${TRACE_CJS}`, K971_TRACE: path.join(tmp, 'trace-wt') }, encoding: 'utf8', timeout: 120000 });
-  const wtTrace = fs.readFileSync(path.join(tmp, 'trace-wt'), 'utf8').split('\n').filter(Boolean).map((l) => fs.realpathSync(l));
-  assert.equal(wt.status, 0, `S2 whoami in the worktree runs: ${wt.stdout}${wt.stderr}`);
-  assert.equal(fs.readFileSync(path.join(WT, SCRIPTS, 'devteam.mjs'), 'utf8').split('\n')[1] === MARK, false, "S2 the worktree's devteam.mjs is the single file it branched with");
-  assert.deepEqual(wtTrace, [fs.realpathSync(path.join(WT, SCRIPTS, 'devteam.mjs')), fs.realpathSync(A.script), A.installed('1.1.0')], `S2 the worktree's single file ran main's launcher, which ran main's install (${wtTrace.join(' | ')})`);
-  // P pulls main (now the candidate) while the registry is down: its dashboard sees the kit change and holds
-  const first = DP.starts().at(-1);
-  await reg.fail('unreachable');
-  try {
-    g(['pull', '-q', '--ff-only'], P.root);
-    assert.equal(fs.readFileSync(P.script, 'utf8').split('\n')[1], MARK, "S2 P's devteam.mjs is now the launcher");
-    await within(() => /kit watch: kit files changed [^\n]*: waiting for docs\/devteam\/\.kit\/current to name main's pin 1\.1\.0-[0-9a-f]{12} \(it names nothing\) before restarting/.test(DP.log()), "S2 P's dashboard holds its restart until current names main's pin", 60000).catch((e) => { throw new Error(`${e.message}${tail(DP)}`); });
-    await within(() => /kit watch: package install failed for @sanctuarycomputer\/devteam@1\.1\.0 /.test(DP.log()), "S2 the watcher's install failed (the registry is down)", 60000).catch((e) => { throw new Error(`${e.message}${tail(DP)}`); });
-    await sleep(3000);
-    assert.doesNotMatch(DP.log(), /restarting: /, `S2 no restart while current isn't main's pin${tail(DP)}`);
-    assert.equal(DP.starts().at(-1)?.pid, first?.pid, 'S2 the same process serves on');
-    await DP.up('S2 the held dashboard answers', 30000);
-    // the launcher can't install with the registry down: it runs nothing and says so
-    const down = P.traced(['whoami']);
-    assert.notEqual(down.status, 0, `S2 whoami refuses with no install: ${down.out}`);
-    assert.match(down.stderr, /can't run @sanctuarycomputer\/devteam@1\.1\.0, which main pins \(layout 2\); nothing ran/, 'S2 the launcher says nothing ran, and why');
-    assert.ok(!down.trace.some((t) => t.includes(`${path.sep}.kit${path.sep}`)), `S2 nothing from .kit ran (${down.trace.join(' | ')})`);
-  } finally { await reg.fail(null); }
-  assert.equal(P.current(), null, 'S2 P has no install yet');
-  // the registry back: P's launcher installs main's pin first, then runs it
-  const r = P.traced(['whoami']);
-  assert.equal(r.status, 0, `S2 whoami in P runs: ${r.out}`);
-  assert.match(r.stderr, /main pins @sanctuarycomputer\/devteam@1\.1\.0 \(layout 2\), but [^\n]*: installing it first/, 'S2 the launcher installs first');
-  assert.equal(P.current(), folderOf('1.1.0'), "S2 P's current names the candidate");
-  assert.equal(r.trace.at(-1), P.installed('1.1.0'), `S2 then it ran P's install (${r.trace.join(' | ')})`);
-  assert.equal(r.trace[0], fs.realpathSync(P.script), 'S2 from P\'s launcher');
-  // the dashboard, held until now, restarts into the install
-  await within(() => DP.starts().length > 1, "S2 P's dashboard restarted once current named the candidate", 60000).catch((e) => { throw new Error(`${e.message}${tail(DP)}`); });
-  assert.match(DP.log(), /restarting: [^\n]*docs\/devteam\/\.kit\/current switched to 1\.1\.0-/, `S2 the restart names current's switch${tail(DP)}`);
-  await DP.up("S2 P's restarted dashboard answers", 60000);
-  DP.look();
-  const live = DP.starts().at(-1);
-  assert.equal(DP.script(live.pid), P.installed('1.1.0'), `S2 the restarted dashboard runs P's install (${JSON.stringify(DP.seen.get(live.pid))})`);
-  assert.equal(DP.starts().length, 2, `S2 it restarted once (${DP.starts().map((s) => s.line).join(' | ')})`);
-  await DP.end();
-});
-
-test("S3 a revert of the candidate's sync, merged with an owner's answer, switches A's current back and main's single file runs", { timeout: 280000 }, async () => {
-  const synced = A.tip();
-  // a worktree branched after the switch: its devteam.mjs is the launcher
-  const WT2 = path.join(A.base, 'wt-after');
-  g(['worktree', 'add', '-q', '-b', 'after-the-switch', WT2, 'main'], A.root);
-  assert.equal(fs.readFileSync(path.join(WT2, SCRIPTS, 'devteam.mjs'), 'utf8').split('\n')[1], MARK, "S3 the worktree branched after the switch holds the launcher");
-  const parents = g(['rev-list', '--parents', '-n', '1', synced], A.root).split(' ').length - 1;
-  const s = A.ok(['chore', 'start', 'revert-the-switch']);
-  const w = s.stdout.trim().split('\n').at(-1);
-  g(['revert', '--no-edit', ...(parents > 1 ? ['-m', '1'] : []), synced], w);
-  A.ok(['chore', 'pr', 'revert-the-switch', '--title', 'revert the sync to v1.1.0']);
-  const q = A.answered();
-  const m = A.dt(['merge', '--chore', 'revert-the-switch', '--title', 'chore-revert-the-switch: revert the sync to v1.1.0', '--body-file', body, '--approved', q]);
-  assert.equal(m.status, 0, `S3 the revert merges: ${m.out}`);
-  assert.equal(A.atMain('package-lock.json'), strip(pairOf('1.0.0')['package-lock.json']), 'S3 main pins 1.0.0 again');
-  await within(() => A.current() === folderOf('1.0.0'), "S3 A's current switched back to 1.0.0", 30000);
-  assert.equal(hubCurrent(), folderOf('1.1.0'), "S3 the hub's current stays (it only moves to a newer layout 2)");
-  A.catchUp();
-  assert.notEqual(fs.readFileSync(A.script, 'utf8').split('\n')[1], MARK, "S3 A's devteam.mjs is the single file again");
-  const r = A.traced(['whoami']);
-  assert.equal(r.status, 0, `S3 whoami runs: ${r.out}`);
-  assert.deepEqual(r.trace, [fs.realpathSync(A.script)], `S3 main's single file ran, nothing else (${r.trace.join(' | ')})`);
-  // the worktree branched after the switch: its launcher sees main's layout-1 pin and runs main's single file
-  const t2 = path.join(tmp, 'trace-wt-after');
-  const w2 = spawnSync(process.execPath, [path.join(WT2, SCRIPTS, 'devteam.mjs'), 'whoami'], { cwd: WT2, env: { ...A.env, DEVTEAM_ROLE: 'supervisor', NODE_OPTIONS: `--require ${TRACE_CJS}`, K971_TRACE: t2 }, encoding: 'utf8', timeout: 120000 });
-  const w2Trace = fs.readFileSync(t2, 'utf8').split('\n').filter(Boolean).map((l) => fs.realpathSync(l));
-  assert.equal(w2.status, 0, `S3 whoami in the worktree branched after the switch runs: ${w2.stdout}${w2.stderr}`);
-  assert.deepEqual(w2Trace, [fs.realpathSync(path.join(WT2, SCRIPTS, 'devteam.mjs')), fs.realpathSync(A.script)], `S3 its launcher ran main's single file (${w2Trace.join(' | ')})`);
-  assert.equal(ranInstall(), null, 'S3 nothing ran the layout-1 install');
-});
 
 // the commands B runs with no pin, each through its launcher and main's sibling cli.mjs
 const COMMANDS = [['whoami'], ['hello', '--json'], ['status'], ['help'], ['log', '--json'], ['metrics', '--json'], ['package', 'status', '--json'], ['settings', '--get', 'forge'], ['questions'], ['ready'], ['validate']];
