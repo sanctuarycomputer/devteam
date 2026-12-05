@@ -24,6 +24,11 @@ const isoSec = (ms) => `${iso(ms).slice(0, 19)}Z`;
 
 const midnight = (ms) => { const d = new Date(ms); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()); };
 
+// NOW is fixed when the lib loads; the kit reads its own clock when each command runs. A file that starts
+// before a UTC midnight runs its commands after it (CI run 47450240159), so what turns on the kit's day is
+// worked out from the clock read just before and just after the command: [its result, before, after].
+const kitAt = (fn) => { const before = Date.now(); const v = fn(); return [v, before, Date.now()]; };
+
 // The kit's recurringNextSlot and recurringChores, cut from its source: schedule names nothing else.
 function choresFn() {
   const next = /\nfunction recurringNextSlot\([\s\S]*?\n\}\n/.exec(SRC);
@@ -109,13 +114,17 @@ test("C2b: a worker's daily chore past twice its grace raises recurring-overdue 
 
 test("C2c: a due chore of the supervisor's is its move duty:recurring:<name>, since the first slot it missed, never owed: its one high finding is move-stalled; a worker's has none", () => {
   const T = teeth();
-  const moves = JSON.parse(T.ok(['moves', '--json'])).moves.filter((m) => m.subject.startsWith('duty:recurring:'));
+  const [out, before, after] = kitAt(() => T.ok(['moves', '--json']));
+  const moves = JSON.parse(out).moves.filter((m) => m.subject.startsWith('duty:recurring:'));
   const m = moves.find((x) => x.subject === 'duty:recurring:daily');
   assert.ok(m, JSON.stringify(moves));
   assert.deepEqual([m.move, m.holder, m.command, m.since, m.flag], ['start-recurring', 'supervisor', 'recurring start daily', new Date(midnight(NOW - 2 * DAY)).toISOString(), 'stalled']);
   const fr = moves.find((x) => x.subject === 'duty:recurring:fresh');
   assert.ok(fr, 'fresh has its move');
-  if (NOW - midnight(NOW) > HOUR) assert.equal(fr.flag, null, 'more than an hour past its slot and not owed: a duty move is never owed');
+  // fresh's first missed slot is midnight(NOW). On NOW's day the move is under a day old: never owed, so no
+  // flag. Once a midnight passes it has missed two slots, and a move over next_move_stall_hours (24) is stalled
+  const want = [...new Set([before, after].map((t) => (t - midnight(NOW) > 24 * HOUR ? 'stalled' : null)))];
+  assert.ok(want.includes(fr.flag), `fresh: flag ${fr.flag}, expected ${want.map(String).join(' or ')}: a duty move is never owed`);
   assert.ok(!moves.some((x) => x.subject === 'duty:recurring:wdaily'), "a worker's chore has no duty move");
   const high = T.metrics().findings.filter((x) => x.severity === 'high' && /(^|:)daily( |$)/.test(String(x.subject)));
   assert.deepEqual(high.map((x) => x.kind), ['move-stalled'], 'one high finding for the late chore of yours');
@@ -172,9 +181,10 @@ test('C4: a chore started and not merged is not due again when its next slots pa
 test('C5: once it merges, it is due once, for the latest slot that passed', () => {
   const T = merging();
   T.mergeChore(T.ref, NOW - 60000);
-  const e = T.entryOf('daily');
+  const [e, before, after] = kitAt(() => T.entryOf('daily'));
   assert.ok(['due', 'overdue'].includes(e?.state), `due again (${e?.state})`);
-  assert.equal(e.next_at, isoSec(midnight(NOW)), "for today's slot, the latest");
+  const want = [...new Set([before, after].map((t) => isoSec(midnight(t))))];
+  assert.ok(want.includes(e.next_at), `for today's slot, the latest: next_at ${e.next_at}, expected ${want.join(' or ')}`);
   assert.equal(T.finding('recurring-due', 'daily').length + T.finding('recurring-overdue', 'daily').length, 1, 'one finding, for one slot');
 });
 
