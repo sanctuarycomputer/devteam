@@ -1,0 +1,120 @@
+// IT-1 (interactive threads): an owner thread's own agent session. With owner_sessions on, the owner's
+// turn in a thread no earlier rule takes routes to the thread's session (routing rule 3, artifact notes
+// included), which the turn starts: a tmux window session-<t>, its worktree .worktrees/session-<t> on
+// branch session/<t>, DEVTEAM_ROLE=session and DEVTEAM_THREAD typed in, the agent started with the
+// orientation prompt (process/session.md, prompt session --thread) and, on Claude Code, the session's
+// deny rules on top of worker_denied_commands. A turn for a session that is starting or at work is
+// held, and the owner's next turn releases it. session stop puts it to sleep (asleep), session resume
+// wakes it with resume_command, the live cap holds one more only while every live one is mid-task,
+// and with owner_sessions off the tick puts every live one to sleep. The three settings validate.
+// Run with TMUX unset: the fixture has its own tmux server.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { threadsFixture, hasTmux, write } from './lib/kit.mjs';
+
+const editSettings = (dir, fn) => {
+  const f = path.join(dir, 'docs/devteam/project/settings.md');
+  const txt = fs.readFileSync(f, 'utf8');
+  const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
+  const j = JSON.parse(m[1]);
+  fn(j);
+  fs.writeFileSync(f, txt.replace(m[1], () => JSON.stringify(j, null, 2)));
+};
+// settings are read as main has them: each edit committed and pushed, as the settings chore lands one
+const setSettings = (F, fn) => {
+  editSettings(F.old, fn);
+  F.g(['add', 'docs/devteam/project/settings.md'], F.old);
+  F.g(['commit', '-qm', 'settings'], F.old);
+  F.g(['push', '-q', 'origin', 'main'], F.old);
+};
+const until = (fn, ms = 20000) => { const end = Date.now() + ms; for (;;) { const v = fn(); if (v || Date.now() > end) return v; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200); } };
+
+test('IT-1: a thread\'s own session: started by the owner\'s turn, held while it starts, released by the next turn, asleep, resumed, capped', { skip: !hasTmux, timeout: 240000 }, async (t) => {
+  const F = threadsFixture('it1-sessions');
+  t.after(() => { try { spawnSync('tmux', ['kill-server'], { env: F.env({}) }); } catch {} F.done(); });
+  // a stand-in agent named claude: it draws a line and logs what it is sent, and its arguments, so
+  // the test reads the policy file it was started with
+  const bin = path.join(F.base, 'bin');
+  const keys = path.join(F.base, 'keys.txt');
+  const args = path.join(F.base, 'args.txt');
+  write(path.join(bin, 'claude'), `#!/usr/bin/env node\nconst fs = require('node:fs');\nfs.appendFileSync(${JSON.stringify(args)}, JSON.stringify(process.argv.slice(2)) + '\\n');\nprocess.stdout.write('stand-in agent\\n> ');\nprocess.stdin.on('data', (d) => fs.appendFileSync(${JSON.stringify(keys)}, String(d)));\n`);
+  fs.chmodSync(path.join(bin, 'claude'), 0o755);
+  const PATHED = {};
+  // by its absolute path, never a bare `claude`: a login shell's PATH could find a real one first
+  const agent = path.join(bin, 'claude');
+  setSettings(F, (j) => { j.owner_sessions = true; j.agent_command = agent; j.resume_command = `${agent} --continue`; j.session_max_live = 1; });
+  const run = (a, role = {}) => F.run(F.old, a, { ...PATHED, ...role });
+  const ok = (a, role = {}) => { const r = run(a, role); assert.equal(r.status, 0, `${a.join(' ')}: ${r.err || r.out}`); return r.out; };
+  const sup = { DEVTEAM_ROLE: 'supervisor' };
+  const acts = () => fs.readdirSync(F.logDir).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.type === 'act' && l.class === 'worker-slots').map((l) => l.what);
+  const typed = () => (fs.existsSync(keys) ? fs.readFileSync(keys, 'utf8') : '');
+
+  await t.test('the settings validate: owner_sessions a boolean, session_idle_minutes 1 to 1440, session_max_live 1 to 10', () => {
+    assert.equal(run(['validate']).status, 0, run(['validate']).err);
+    setSettings(F, (j) => { j.session_max_live = 0; });
+    assert.notEqual(run(['validate']).status, 0);
+    setSettings(F, (j) => { j.session_max_live = 1; });
+  });
+
+  await t.test('prompt session --thread <t> renders process/session.md for that thread', () => {
+    const p = ok(['prompt', 'session', '--thread', 't-20261205-000000000-owner']);
+    assert.match(p, /owner's\s+interactive\s+thread t-20261205-000000000-owner/);
+    assert.match(p, /on branch session\/t-20261205-000000000-owner/);
+    assert.match(p, /an "artifact" means a devteam artifact/);
+    assert.doesNotMatch(p, /\{\{[A-Z]+\}\}/);
+  });
+
+  let T;
+  await t.test('the owner\'s first turn routes to the thread\'s session and starts it, held while its agent comes up', () => {
+    const out = ok(['thread', 'new', '--title', 'Purple button', '--', 'make the buy button purple']).split('\n');
+    T = out[0];
+    const me = `session-${T}`;
+    assert.match(out.slice(1).join('\n'), new RegExp("held for the thread's own session: it is starting"));
+    const turn = fs.readdirSync(F.logDir).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).find((l) => l.type === 'turn' && l.thread === T);
+    assert.deepEqual([turn.routed_to, turn.routed_session], ['session', me]);
+    assert.ok(fs.existsSync(path.join(F.old, '.worktrees', me)), 'its worktree');
+    assert.equal(F.g(['-C', path.join(F.old, '.worktrees', me), 'branch', '--show-current'], F.old), `session/${T}`);
+    assert.ok(acts().some((w) => w.startsWith(`made session ${me} in `)), 'one act');
+    const st = ok(['session', 'state', '--thread', T]);
+    assert.equal(st, 'live');
+    // started with the session's deny rules on top of the worker's
+    assert.ok(until(() => fs.existsSync(args)), 'the stand-in started');
+    const policy = JSON.parse(fs.readFileSync(path.join(F.old, 'docs/devteam/run/agent', `${me}-claude.json`), 'utf8'));
+    for (const rule of ['git update-ref*', 'git branch -f*', 'git push*ticket/*', 'git push*plan/*', 'git push*chore-*']) assert.ok(policy.permissions.deny.includes(`Bash(${rule})`), rule);
+    assert.match(fs.readFileSync(args, 'utf8'), /--settings/);
+  });
+
+  await t.test('the owner\'s next turn releases the held one: both typed, in order', () => {
+    ok(['thread', 'say', T, 'the darker purple, please']);
+    assert.ok(until(() => /the darker purple/.test(typed())), `typed: ${typed()}`);
+    const k = typed();
+    assert.ok(k.indexOf('make the buy button purple') < k.indexOf('the darker purple'), k);
+    assert.match(k, new RegExp(`\\[devteam thread ${T} from owner`));
+  });
+
+  await t.test('the cap: one live (session_max_live 1), one more while it is at work, then the hard ceiling', () => {
+    const T2 = ok(['thread', 'new', '--title', 'Footer', '--', 'and the footer?']).split('\n')[0];
+    assert.equal(ok(['session', 'state', '--thread', T2]), 'live', 'one past the cap while the first is mid-task');
+    const out = ok(['thread', 'new', '--title', 'Header', '--', 'and the header?']).split('\n');
+    assert.match(out.slice(1).join('\n'), /not delivered: the thread's own session couldn't start \(2 thread sessions are live and every one is mid-task, the hard ceiling/);
+  });
+
+  await t.test('session stop puts it to sleep, its worktree kept; session resume wakes it with resume_command', () => {
+    assert.match(ok(['session', 'stop', '--thread', T], sup), /asleep/);
+    assert.equal(ok(['session', 'state', '--thread', T]), 'asleep');
+    assert.ok(acts().some((w) => w.startsWith(`slept session session-${T}: `)));
+    assert.match(ok(['session', 'resume', '--thread', T], sup), /^resumed session-/);
+    assert.ok(until(() => /--continue/.test(fs.readFileSync(args, 'utf8'))), 'resumed with resume_command');
+  });
+
+  await t.test('a worker can\'t run it; with owner_sessions off the tick puts every live one to sleep', () => {
+    assert.match(run(['session', 'stop', '--thread', T], { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: 'web-01-x' }).err, /the supervisor's, or the owner's in their own terminal/);
+    setSettings(F, (j) => { j.owner_sessions = false; });
+    run(['accounts-tick'], sup);
+    assert.equal(ok(['session', 'state', '--thread', T]), 'asleep');
+    assert.ok(acts().some((w) => w.startsWith(`slept session session-${T}: owner_sessions is off`)));
+  });
+});

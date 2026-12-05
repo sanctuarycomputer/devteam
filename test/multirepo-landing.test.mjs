@@ -11,6 +11,8 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { kit, sessionOf, line, write, review, json, multiFixture } from './lib/kit.mjs';
+// a commit the fixture put straight on a main is a push to main (IT-1 widens merged-without-merge to it): not what these cases are about
+const notPushed = (x) => !/\(a push to main\)/.test(x.detail);
 
 // metrics 3 minutes on: past the grace merged-without-merge gives a merge just made (kit-808)
 const LATE = { NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent('const now = Date.now; Date.now = () => now() + 180000;')}` };
@@ -259,7 +261,7 @@ test('a worker session denies pushes to its own repo\'s main; a merge with no me
     g(['merge', '-q', '--no-ff', '-m', 'Merge pull request #1', 'side'], F.companion);
     g(['push', '-q', 'origin', 'main'], F.companion);
     okIn(old, ['observe-metrics'], { DEVTEAM_ROLE: 'supervisor' }, LATE);
-    const fs1 = json(okIn(old, ['metrics', '--json'], {}, LATE)).findings.filter((x) => x.kind === 'merged-without-merge');
+    const fs1 = json(okIn(old, ['metrics', '--json'], {}, LATE)).findings.filter((x) => x.kind === 'merged-without-merge' && notPushed(x));
     const t = fs1.find((x) => x.subject === 'console-01-a');
     assert.ok(t, `a finding for the pushed ticket: ${JSON.stringify(fs1)}`);
     assert.match(t.detail, /console-01-a reached console's main at \w{12} with no merge act/);
@@ -313,7 +315,7 @@ test('merged-without-merge: a merge whose head a merge act names raises nothing,
     write(path.join(w, 'src/main.js'), 'pushed\n');
     g(['commit', '-qam', 'console-01-a: work'], w);
     g(['push', '-q', 'origin', 'HEAD:trunk'], w);
-    const mwm = () => { const m = json(okIn(old, ['metrics', '--json'], {}, LATE)); return { raised: m.findings.filter((x) => x.kind === 'merged-without-merge'), acked: m.acknowledged.filter((x) => x.kind === 'merged-without-merge') }; };
+    const mwm = () => { const m = json(okIn(old, ['metrics', '--json'], {}, LATE)); return { raised: m.findings.filter((x) => x.kind === 'merged-without-merge' && notPushed(x)), acked: m.acknowledged.filter((x) => x.kind === 'merged-without-merge') }; };
     let { raised } = mwm();
     const subj = (x) => x.subject;
     assert.ok(!raised.some((x) => x.detail.includes(rec1.slice(0, 12))), `A: a records-in-home merge its act names raises nothing: ${JSON.stringify(raised.map(subj))}`);
@@ -390,7 +392,7 @@ test('merged-without-merge: nothing in the 2 minutes after a merge, while its ac
   const preload = (js) => ({ NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(js)}` });
   // a clock that reads ms at each kit command's start, and runs on from there
   const at = (ms) => preload(`const now = Date.now; const off = ${ms} - now(); Date.now = () => now() + off;`);
-  const raisedWith = (clock) => json(okIn(old, ['metrics', '--json'], {}, clock)).findings.filter((x) => x.kind === 'merged-without-merge').map((x) => x.subject).sort();
+  const raisedWith = (clock) => json(okIn(old, ['metrics', '--json'], {}, clock)).findings.filter((x) => x.kind === 'merged-without-merge' && notPushed(x)).map((x) => x.subject).sort();
   const raisedAt = (ms) => raisedWith(at(ms));
   // git run with its commits dated ms
   const dated = (ms, f) => {

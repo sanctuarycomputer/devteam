@@ -6,6 +6,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { json, multiFixture, review, write } from './lib/kit.mjs';
 import { homeRecords, readyInHome, recordsFixture, SUP, tryCommit, VERIF } from './lib/multirepo-home-fixture.mjs';
+// a commit the fixture put straight on a main is a push to main (IT-1 widens merged-without-merge to it): not what these cases are about
+const notPushed = (x) => !/\(a push to main\)/.test(x.detail);
 
 // metrics 3 minutes on: past the grace merged-without-merge gives a merge just made (kit-808)
 const LATE = { NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent('const now = Date.now; Date.now = () => now() + 180000;')}` };
@@ -153,7 +155,7 @@ test('records in home: merge checks the records at one pinned sha and lands them
     assert.match(okIn(old, ['status']), new RegExp(`${id}.*records in home, code not merged: run merge ${id} again`));
     const findings = () => json(okIn(old, ['metrics', '--json'], {}, LATE)).findings;
     assert.ok(findings().some((x) => x.kind === 'records-without-code' && x.subject === id), 'the finding that names the fix');
-    assert.ok(!findings().some((x) => x.kind === 'merged-without-merge'), 'the records merge is named by its own act, logged as it landed');
+    assert.ok(!findings().some((x) => x.kind === 'merged-without-merge' && notPushed(x)), 'the records merge is named by its own act, logged as it landed');
     const recAct = json(okIn(old, ['log', '--type', 'act', '--json'])).find((a) => a.class === 'merge-word' && String(a.what).startsWith(`merged home's ticket/${id} at ${r.head}`));
     assert.ok(recAct, 'the records landing is an act of its own');
     assert.deepEqual(recAct.refs ?? [], [], 'with no ticket refs: the ticket is not merged yet');
@@ -169,7 +171,7 @@ test('records in home: merge checks the records at one pinned sha and lands them
     assert.equal(merges().length, 1);
     assert.match(merges()[0].what, new RegExp(`^merged ticket/${id} at ${r.code}; records at ${r.head} in home`));
     assert.equal(row().records_landed, undefined);
-    assert.ok(!findings().some((x) => ['records-without-code', 'merged-without-merge'].includes(x.kind)), 'both gone once the act names the records');
+    assert.ok(!findings().some((x) => ['records-without-code', 'merged-without-merge'].includes(x.kind) && notPushed(x)), 'both gone once the act names the records');
     assert.ok(!g(['ls-tree', '-r', '--name-only', 'origin/trunk'], F.console).split('\n').some((f) => f.startsWith('docs/devteam/')), 'nothing of the project in console');
     assert.match(okIn(old, ['merge', id], SUP), /already on trunk: nothing to merge, nothing logged/);
   } finally { F.done(); }

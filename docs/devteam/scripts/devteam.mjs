@@ -865,6 +865,14 @@ const SETTINGS_DEFAULTS = {
   // What it runs is the owner's responder_command (OWNER_SETTINGS; unset means agent_command).
   responder: true,
   session_threads: true,
+  // Interactive threads (IT-1): each owner thread gets an agent session of its own (session start
+  // --thread), its owner turns routed to it (routing rule 3); false routes them as before and puts
+  // the live ones to sleep. An idle one sleeps after session_idle_minutes; at most session_max_live
+  // are live per project (one more at the hard ceiling while every live one is mid-task). Off by
+  // default while IT-1 lands dark (the design's default is on: a one-line change once it is proven).
+  owner_sessions: false,
+  session_idle_minutes: 20,
+  session_max_live: 2,
   dashboard_port: null,
   upstream_repo: KIT_UPSTREAM,
   upstream_base: null,
@@ -945,6 +953,9 @@ const SETTINGS_WORDS = Object.freeze({
   dashboard_port: ['Fleet and capacity', 'Dashboard port', "where this dashboard listens; none means a free port in the hub's range", 'value'],
   agent_command: ['Agents and sessions', 'Agent command', 'what starts each worker, planner and the supervisor', 'hidden'],
   responder: ['Agents and sessions', 'Thread responder', 'a quick session that answers your thread messages at once; off sends them all to the supervisor', 'value'],
+  owner_sessions: ['Agents and sessions', 'A session per thread', "each owner thread gets an agent session of its own, which replies there and works in its own worktree; off routes owner threads as before", 'value'],
+  session_idle_minutes: ['Agents and sessions', 'Thread session sleeps after', "minutes a thread's session sits idle before it sleeps (the owner's next turn wakes it)", 'value'],
+  session_max_live: ['Agents and sessions', 'Live thread sessions', "thread sessions live at once in this project, each taking a worker slot (one more while every live one is mid-task)", 'value'],
   session_threads: ['Agents and sessions', 'Threads to sessions', "a thread about a live worker's or planner's work goes straight to it; off sends those to the responder", 'value'],
   responder_command: ['Agents and sessions', 'Responder command', 'what starts the thread responder; unset: the agent command in fast mode (dearer; set it to the agent command for standard speed)', 'hidden'],
   resume_command: ['Agents and sessions', 'Resume command', 'what brings a stopped session back on its own conversation', 'hidden'],
@@ -1015,6 +1026,9 @@ const SETTING_SHAPES = Object.freeze({
   merge_admin: (v) => typeof v === 'boolean',
   responder: (v) => typeof v === 'boolean',
   session_threads: (v) => typeof v === 'boolean',
+  owner_sessions: (v) => typeof v === 'boolean',
+  session_idle_minutes: (v) => Number.isInteger(v) && v >= 1 && v <= 1440,
+  session_max_live: (v) => Number.isInteger(v) && v >= 1 && v <= 10,
   worktree_setup_always: (v) => typeof v === 'boolean',
   forge: (v) => ['github', 'git'].includes(v),
   merge_method: (v) => ['merge', 'squash', 'rebase'].includes(v),
@@ -2207,6 +2221,8 @@ function integrity(o, file) {
     if (o.type === 'act' && 'proof' in o && !(cls === 'owner' && ['pane-answer', 'owner-setting'].includes(o.class) && isObj(o.proof))) return 'proof is the gateway\'s signature on the owner\'s pane-answer or owner-setting act, and nothing else carries one';
     // IT-1: and on the owner's own turn and thread line, the gateway's signature for the post that wrote it
     if (['turn', 'thread'].includes(o.type) && 'proof' in o && !(cls === 'owner' && isObj(o.proof))) return "proof on a turn or a thread is the gateway's signature on the owner's own, and nothing else carries one";
+    // IT-1: a question's paths (thread ask --turn --paths) go with the turn it is about, each a path in the repo
+    if (o.type === 'question' && o.paths !== undefined && (o.about_turn === undefined || !Array.isArray(o.paths) || o.paths.some((x) => sessionPathProblem(x)))) return 'paths are on a question about the owner\'s turn (thread ask --turn --paths), each a path in the repo: relative, with no . or .. segment';
     // its shape, not today's allowlist: narrowing OWNER_ASKABLE later never breaks an old act
     if (o.type === 'act' && cls === 'owner' && o.class === 'owner-setting' && (typeof o.key !== 'string' || !/^[a-z][a-z0-9_]{0,63}$/.test(o.key) || !askableValue(o.value) || o.artifact !== undefined || o.tree !== undefined)) return 'an owner-setting act names a setting (key) and its value, a whole number from 1 to 20 or null (no limit), and no artifact';
     if (o.type === 'act' && cls === 'owner' && o.class === 'artifact-publish' && (!['publish', 'unpublish'].includes(o.what) || typeof o.artifact !== 'string' || !LINK_ID.test(o.artifact) || (o.what === 'publish' ? !(typeof o.tree === 'string' && TREE_ID.test(o.tree)) : o.tree !== undefined))) return 'an artifact-publish act names its artifact, and is what: publish with its tree or unpublish without one';
@@ -4036,6 +4052,9 @@ function homeMergeShaFor(id) {
 // merges after it, so an upgrade raises nothing for history the kit couldn't have refused. Null
 // when the kit isn't tracked on main.
 const upgradeAtCache = new Map();
+// IT-1's widening of merged-without-merge to a push to main: raised only for commits after this
+// token reached home's main, so an upgrade raises nothing for the history before it
+const PUSHED_TO_MAIN_TOKEN = 'merged-without-merge:pushed-to-main@1';
 function upgradeAt(token) {
   if (upgradeAtCache.has(token)) return upgradeAtCache.get(token);
   const ref = mainRef();
@@ -5371,7 +5390,7 @@ function heldPending(key) {
   }
 }
 // Types a window's held lines, oldest first, each only into a pane that is ready for it. The number typed.
-function flushHeld(key) {
+function flushHeld(key, { release = false } = {}) {
   const dir = heldDir(key);
   let typed = 0;
   tidyHeld(key);
@@ -5405,7 +5424,12 @@ function flushHeld(key) {
       const done = typeLock.run(pane.target, (outer) => {
         if (outer && ownerLineOpen(pane.target)) return false;
         const screen = paneScreen(pane.target);
-        const ready = paneReadyIn(screen) || (!paneAskingIn(screen) && heldAge(live[0]) > HELD_NO_INPUT_MS);
+        // IT-1: a turn held for a busy thread session: typed once the session is idle (threadSessionBusy:
+        // no busy marker, quiet SESSION_SILENCE_MS) at its input box, after SESSION_HOLD_MAX_MS
+        // whatever it shows, or when the owner's next turn releases it
+        const ready = rec.session_busy === true
+          ? release || heldAge(n) > SESSION_HOLD_MAX_MS || (paneReadyIn(screen) && !threadSessionBusy(pane.target))
+          : paneReadyIn(screen) || (!paneAskingIn(screen) && heldAge(live[0]) > HELD_NO_INPUT_MS);
         return ready && typeNow(pane.target, rec.line, paste);
       });
       if (done.busy || !done.value) { stopped = true; break; }
@@ -5821,6 +5845,10 @@ function cmdValidate() {
     { const p = autoStartProblem(s.auto_start_ready); if (p) errors.push(p); }
     { const p = autoStartLoadProblem(s.auto_start_max_load); if (p) errors.push(p); }
     { const p = suspendIdleProblem(s.suspend_idle_minutes); if (p) errors.push(p); }
+    // IT-1: a thread's own session (owner_sessions, session_idle_minutes, session_max_live)
+    if (s.owner_sessions !== undefined && typeof s.owner_sessions !== 'boolean') errors.push(`settings.owner_sessions is ${JSON.stringify(s.owner_sessions)}: true (each owner thread gets an agent session of its own) or false`);
+    if (s.session_idle_minutes !== undefined && !SETTING_SHAPES.session_idle_minutes(s.session_idle_minutes)) errors.push(`settings.session_idle_minutes is ${JSON.stringify(s.session_idle_minutes)}: the minutes a thread's session sits idle before it sleeps, a whole number from 1 to 1440`);
+    if (s.session_max_live !== undefined && !SETTING_SHAPES.session_max_live(s.session_max_live)) errors.push(`settings.session_max_live is ${JSON.stringify(s.session_max_live)}: the thread sessions live at once, a whole number from 1 to 10`);
     warnings.push(...reg.warnings);
     // With lines, check-pr and merge judge the tree a PR would land, which takes git 2.38; say so
     // here, in the words merge refuses with, before the first PR meets it.
@@ -11975,6 +12003,7 @@ function askLine({ thread, about, reask } = {}) {
     if (!logGet(v)) die(`--from ${v}: no record ${v} in the log`);
     return v;
   })() ?? about?.about_turn;
+  if (flags.paths !== undefined && !about?.paths) die("ask --paths: the paths the owner asked for in a thread are bound in its thread: thread ask <t-id> --turn <u-id> --paths <p,…>");
   // a recurring-edit question asked again in the owner's thread cites their turn as reask (kit-165), never about
   if (!about) for (const k of ['turn', 'seen-turn', 'at']) if (flags[k] !== undefined && !(k === 'turn' && reask && flagStr('class') === 'recurring-edit')) die(`ask --${k}: a question about the owner's turn is asked in its thread: thread ask <t-id> --turn <u-id>`);
   // a goal-met question's words are the kit's (below)
@@ -12537,7 +12566,7 @@ function askLine({ thread, about, reask } = {}) {
     deadline: def ? deadlineAt ?? new Date(Date.now() + loadSettings().question_default_after_hours * 3600000).toISOString() : undefined,
     blocks, ...rating, settles: settles.length ? settles : undefined, settles_if: settles.length ? flagStr('settles-if') : undefined,
     approves: approves.length ? approves : undefined, evidence, note: flagStr('note'), secrets, review, thread, acks: acksAsked && (({ spent, ...a }) => a)(acksAsked),
-    about_turn: about?.about_turn, seen: about?.seen, owner_said_turn: about?.owner_said_turn, owner_said_at: about?.owner_said_at, from,
+    about_turn: about?.about_turn, paths: about?.paths, seen: about?.seen, owner_said_turn: about?.owner_said_turn, owner_said_at: about?.owner_said_at, from,
     why_asked: { rung: onLadder ? rungFor(cls, scope) : undefined, ceiling: onLadder ? L.classes[cls].ceiling : undefined, reasons },
   }, 'supervisor');
 }
@@ -12650,6 +12679,44 @@ function chatAnswer(what) {
 // ask's question, or a reply's --refs question:<qid>). Without one, a yes in that thread may have been
 // to anything, another question in it included.
 const questionNamed = (objects, thread, qid, before) => [...objects.values()].some((o) => o.type === 'turn' && o.thread === thread && o.created_by === 'supervisor' && o.created_at < before && (o.question === qid || (Array.isArray(o.refs) && o.refs.includes(`question:${qid}`))));
+// IT-1: why p isn't a path in the repo as thread ask --paths names one (null when it is): relative,
+// forward slashes, no empty, . or .. segment, at most 300 bytes, no control characters
+function sessionPathProblem(p) {
+  if (typeof p !== 'string' || !p || Buffer.byteLength(p) > 300) return 'a path of 1 to 300 bytes';
+  if (/[\p{Cc}\\]/u.test(p) || p.startsWith('/')) return 'relative, with forward slashes and no control characters';
+  if (p.split('/').some((x) => x === '' || x === '.' || x === '..')) return 'with no empty, . or .. segment';
+  return null;
+}
+// IT-1: why the owner's turn u isn't one the box's gateway signed for the owner (null when it is):
+// its proof checks at the turn's own time (so a turn bound minutes later still passes), for these
+// words and files in this thread (and, on a thread's first turn, its title and subject), and no
+// other turn or thread line holds its nonce. Off the box nothing is signed.
+function signedTurnProblem(u, objects = readLog().objects) {
+  if (!threadsNeedGateway()) return 'this instance runs off the box, with no gateway, so no turn here is signed';
+  const pr = u.proof;
+  if (!isObj(pr)) return 'it carries no signature from the gateway (a turn from a terminal, the hub, MCP, someone not the owner, or one too long to keep it)';
+  const w = ownerTurnProofProblem(pr, Date.parse(u.created_at));
+  if (w) return w;
+  const b = proofBody(pr);
+  if (!b) return "its signed body can't be read";
+  const files = Array.isArray(b.files) ? b.files : [];
+  const words = typeof b.text === 'string' && b.text.trim() ? b.text.trim() : `${plural(files.length, 'file')} dropped`;
+  if (words !== u.text) return "the gateway signed other words than this turn's";
+  const fl = (v) => JSON.stringify((Array.isArray(v) ? v : []).map((f) => [f?.name, f?.bytes]));
+  if (fl(files) !== fl(u.files)) return "the gateway signed other files than this turn's";
+  if (typeof b.id === 'string') {
+    if (b.id !== u.thread) return 'the gateway signed it for another thread';
+  } else {
+    const t = objects.get(u.thread);
+    const first = [...objects.values()].filter((o) => o.type === 'turn' && o.thread === u.thread).sort(byTime)[0];
+    if (!t || first?.id !== u.id) return "it was signed to start a thread, and this turn isn't that thread's first";
+    if (threadTitle(uncapped(typeof b.title === 'string' ? b.title : '').trim()) !== t.title) return "the gateway signed another title than this thread's";
+    if (JSON.stringify(uncapped(b.subject) ?? null) !== JSON.stringify(t.subject ?? null)) return "the gateway signed another subject than this thread's";
+  }
+  const twin = [...objects.values()].find((o) => ['turn', 'thread'].includes(o.type) && o.proof?.nonce === pr.nonce && o.id !== u.id && !(o.type === 'thread' && o.id === u.thread));
+  if (twin) return `its signature is ${twin.id}'s too`;
+  return null;
+}
 // --from-turn: the owner said it in a thread, in a turn already verbatim in the log, and the supervisor
 // records the decision it settles, as from chat but with the turn in place of a quote, so no
 // transcript check is needed. One turn settles one question, and only one it is bound to: asked in
@@ -12663,6 +12730,14 @@ function turnAnswer(what, v) {
   const u = logGet(uid);
   if (u?.type !== 'turn') die(`--from-turn ${uid}: no such turn`);
   if (u.created_by !== 'owner') die(`--from-turn ${uid}: that turn is the ${u.created_by}'s; only the owner's words settle a question`);
+  // IT-1: an owner's-word question (thread ask --turn --paths) is settled only by clauses of the turn
+  // it is about, and only when the box's gateway signed that turn for the owner: else it takes the
+  // normal route, the owner's own answer in the Inbox card
+  if ((v.paths ?? logGet(v.id)?.paths) !== undefined) {
+    if (flags.said === undefined) die(`--from-turn ${uid}: ${v.id} names paths (an owner's-word question): it is settled by whole clauses of the turn it is about, with --said`);
+    const why = signedTurnProblem(u);
+    if (why) die(`--from-turn ${uid}: ${v.id} names paths, and only a turn the box's gateway signed for the owner settles that; this one doesn't hold (${why}). The owner answers it in the Inbox card`);
+  }
   // --said: whole clauses of the turn the question was asked about (thread ask --turn), a span no
   // other binding on the turn overlaps, with what the owner wrote since the question read first
   if (flags.said !== undefined) {
@@ -13501,6 +13576,37 @@ function threadWorking(now = Date.now()) {
 // second says whether it was typed into the supervisor's pane.
 function cmdThread() {
   const [sub, id] = positional;
+  // IT-1: the owner's own turn as the box's gateway signed it (ownerTurnSignature), when the dashboard
+  // put the signature on stdin: checked for this dashboard and exactly this press (the dashboard's own
+  // action, run again on the signed body, makes these arguments), its nonce taken once in the log,
+  // then kept on the turn line (and a new thread's line). With none the turn is written unsigned,
+  // as before: it is the owner's in every way but one, it never settles an owner's-word question
+  // (answer --from-turn on a thread ask --paths question).
+  const turnProof = () => {
+    if (process.env.DEVTEAM_TURN_PROOF !== 'stdin' || process.stdin.isTTY) return null;
+    let given = null;
+    try { given = JSON.parse(fs.readFileSync(0, 'utf8') || 'null'); } catch {}
+    const p = isObj(given) ? given.proof : null;
+    const no = (w) => die(`thread ${sub}: the gateway's signature on this turn doesn't hold: ${w}; nothing was written`);
+    const w = ownerTurnProofProblem(p);
+    if (w) no(w);
+    const body = proofBody(p);
+    let want = null;
+    try { want = body ? dashboardActions().ACTIONS[`thread-${sub}`]?.(body) ?? null : null; } catch {}
+    if (!want || JSON.stringify(want) !== JSON.stringify([command, ...argv])) no('the gateway signed another press than this one');
+    if (p.port !== ownDashboardPort()) no('that signature is for another dashboard');
+    if ([...readLog().objects.values()].some((o) => ['turn', 'thread'].includes(o.type) && o.proof?.nonce === p.nonce)) no('that press was taken already');
+    return { port: p.port, ts: p.ts, nonce: p.nonce, sig: p.sig, body: p.body };
+  };
+  // a proof kept only where the line still fits the log's line limit: a long turn with files may not,
+  // and is then kept unsigned, saying so
+  const withProof = (line, proof, by) => {
+    if (!proof) return line;
+    const signed = { ...line, proof };
+    if (lineFits(signed, by)) return signed;
+    warn(`the gateway's signature on this ${line.type} doesn't fit in one log line beside its words, so it is kept unsigned: it won't settle an owner's-word question (say it in fewer words to bind it)`);
+    return line;
+  };
   // An owner's turn typed into the supervisor's pane, or held for it; one no terminal took is
   // recorded (UNDELIVERED_FILE, under its lock; entries over 7 days dropped) for the card and
   // undeliveredTurns. The words say which.
@@ -13522,6 +13628,27 @@ function cmdThread() {
   };
   const deliver = (t, u, words, files, route = { to: 'supervisor' }) => {
     words = redactClaimLinks(words);
+    // IT-1: the thread's own session (routing rule 3), started or woken for it. Its turn is typed when
+    // the session is idle (no busy marker, its pane quiet SESSION_SILENCE_MS) and held while it isn't,
+    // typed after SESSION_HOLD_MAX_MS whatever the pane shows; the owner's next turn releases what
+    // was held before it (all typed then, in order, for the harness's input box to queue). Under the
+    // pane's typing lock, as every kit write is (typeNow, flushHeld).
+    if (route.to === 'session' && writerClass(route.session) === 'session') {
+      const who = sessionWords(route.session);
+      const r = startThreadSession(t.id);
+      if (r.problem) return `not delivered: ${who} couldn't start (${r.problem}); the supervisor gets it if there's no reply in ${SESSION_OVERDUE_MS / 60000} minutes`;
+      const key = `${tmuxSession()}:${route.session}`;
+      const line = ownerTurnLine(t, words, files);
+      const before = heldPending(key);
+      if (!r.made && !before && !threadSessionBusy(r.target)) {
+        const typed = stamped(u, typeInto(r.target, line, droppedPaths(files)));
+        if (typed === true) return `sent to ${who}`;
+      }
+      if (!holdLine(key, r.target, line, droppedPaths(files), { session_busy: true })) return `not delivered: ${who}'s terminal didn't take it, and it couldn't be held; the supervisor gets it if there's no reply in ${SESSION_OVERDUE_MS / 60000} minutes`;
+      if (before) flushHeld(key, { release: true });
+      else flushHeld(key);
+      return heldPending(key) ? `held for ${who}: ${r.made ? 'it is starting, and' : 'it is at work, and'} the turn is typed once it is idle (in ${SESSION_HOLD_MAX_MS / 60000} minutes at most)` : `sent to ${who}`;
+    }
     // A turn routed to a session (kit-109): typed into that session's pane alone, never recorded as
     // undelivered (session-overdue reaches the supervisor once it is SESSION_OVERDUE_MS old)
     if (route.to === 'session') {
@@ -13692,6 +13819,7 @@ function cmdThread() {
     if (role === 'supervisor') return supervisorThread();
     if (flags.re !== undefined || flags['off-subject'] !== undefined) die('--re goes with a reply (thread reply), and so does --off-subject: never the owner\'s own turn');
     const { by } = threadOwner();
+    const proof = turnProof();
     const early = alone(1);
     const words = turnText(filled(1, early));
     let subject;
@@ -13726,8 +13854,10 @@ function cmdThread() {
     const route = responderRoute({ subject });
     // with the owner's name on both (kit-252) too, which only files made too long before
     if ((files || (by === 'owner' && envPerson())) && !(lineFits({ type: 'thread', title, subject, frame }, by) && lineFits({ type: 'turn', thread: `t-00000000-000000000-${by}`, text: words, files, ...routedFields(route) }, by))) die(files ? FILES_TOO_LONG : PERSON_TOO_LONG);
-    const t = appendLog({ type: 'thread', title, subject, frame }, by);
-    const u = appendLog({ type: 'turn', thread: t.id, text: words, files, ...routedFields(route) }, by);
+    const t = appendLog(withProof({ type: 'thread', title, subject, frame }, proof, by), by);
+    // IT-1: rule 3's session is named for the thread just written
+    if (route.to === 'session' && route.own && !route.session) route.session = threadSessionName(t.id);
+    const u = appendLog(withProof({ type: 'turn', thread: t.id, text: words, files, ...routedFields(route) }, proof, by), by);
     out(t.id);
     return out(deliver(t, u, words, files, route));
   }
@@ -13769,6 +13899,7 @@ function cmdThread() {
   if (sub === 'say' || sub === 'reply') {
     const sessionWriter = sub === 'reply' && ['ticket', 'planner', 'session'].includes(writerClass(logWriter())) ? logWriter() : null;
     const by = sub === 'say' ? threadOwner().by : sub === 'reply' && logWriter() === 'responder' ? 'responder' : sessionWriter ?? (supervisorOnly('thread reply'), replyWriter());
+    const proof = sub === 'say' ? turnProof() : null;
     const session = by === sessionWriter && !!sessionWriter;
     // IT-1: an owner thread's own session (session-<thread id>), which replies in that thread alone
     const threadSession = session && writerClass(by) === 'session';
@@ -13856,7 +13987,7 @@ function cmdThread() {
     }
     // every guard passed: the parts are taken under the lock just before the turn is written (kit-797)
     if (own) { const r = markThreadWorking(t.id, { by, stage: 'responding', turn: ownTurn.id }, { take: own }); if (r?.refused) die(r.refused); }
-    const u = appendLog(line, by);
+    const u = appendLog(withProof(line, proof, by), by);
     out(u.id);
     if (by === 'owner') out(deliver(t, u, words, files, route));
     // a session's reply leaves the thread's working mark alone: it is the supervisor's or the responder's
@@ -13907,6 +14038,17 @@ function cmdThread() {
       const flat = Array.from(String(u.text).replace(UNSAFE_TEXT_ALL, ' ').replace(/\s+/g, ' ').trim());
       lead = `About your message: "${flat.slice(0, 80).join('')}${flat.length > 80 ? '…' : ''}"\n`;
     } else for (const k of ['seen-turn', 'at']) if (flags[k] !== undefined) die(`thread ask --${k} goes with --turn <u-id>`);
+    // IT-1: --paths <p,…>: the exact paths the owner asked, in the turn named, to have changed (the
+    // owner's word in a thread). Only a turn the box's gateway signed for the owner binds them.
+    if (flags.paths !== undefined) {
+      if (!about || reask !== undefined) die("thread ask --paths goes with --turn <u-id>: the owner's turn that asked for the change, and the exact paths it covers");
+      const paths = [...new Set(listFlag('paths').flatMap((x) => String(x).split(',')).map((x) => x.trim()).filter(Boolean))];
+      if (!paths.length || paths.length > 50) die('--paths names 1 to 50 paths, comma-separated');
+      for (const x of paths) { const why = sessionPathProblem(x); if (why) die(`--paths ${x}: each is a path in the repo, ${why}`); }
+      const why = signedTurnProblem(logGet(about.about_turn));
+      if (why) die(`thread ask --turn ${about.about_turn} --paths: only a turn the box's gateway signed for the owner binds paths, and this one doesn't hold (${why}); ask the owner in the Inbox instead (thread ask without --paths, or ask)`);
+      about.paths = paths;
+    }
     if (encodedBytes(capBytes(`${lead}${flagStr('question') ?? ''}`, TURN_MAX)) > TURN_ENCODED_MAX) die('this question has too many quotation marks, backslashes or control characters to keep in one log line; ask it with fewer');
     // whether the question was asked for, once its own words are known to fit (kit-108)
     askedFor(t, 'supervisor', readLog().objects, { off, goal: flagStr('goal'), asks: true });
@@ -23095,7 +23237,7 @@ function collectMetrics(since, reviewsSince = 0) {
   {
     const since = upgradeAt('merged-without-merge');
     if (since !== null) {
-      const acts = logObjects('act').filter((a) => ['merge-word', 'merge-chore', 'approve-feature-plan'].includes(a.class));
+      const acts = logObjects('act').filter((a) => ['merge-word', 'merge-chore', 'approve-feature-plan', 'merge-session'].includes(a.class));
       // every sha a merge act names: a records-in-home ticket's act names its records merge's head too
       const heads = new Set(acts.flatMap((a) => [...String(a.what ?? '').matchAll(/\bat ([0-9a-f]{40})\b/g)].map((x) => x[1])));
       const worded = new Set(acts.filter((a) => a.class === 'merge-word').flatMap((a) => a.refs ?? []));
@@ -23118,8 +23260,20 @@ function collectMetrics(since, reviewsSince = 0) {
         const R = repo(name);
         const ref = R.mainRef();
         if (!ref) continue;
-        for (const row of (R.git(['log', ref, '--first-parent', '--merges', `--since=${Math.floor(since / 1000)}`, '--format=%H %ct %P']) ?? '').split('\n').filter(Boolean)) {
+        // IT-1 widens it to any commit on main that no merge act landed: where every landing is a merge
+        // commit (forge git, or merge_method merge), a commit on main's first-parent line that is no
+        // merge is a push to main, raised from when this check reached home's main. With squash or
+        // rebase a landing is a single commit no act names by its sha, so only merges are read there.
+        const everyLandingMerges = R.settings.forge === 'git' || R.settings.merge_method === 'merge';
+        const sinceAny = everyLandingMerges ? upgradeAt(PUSHED_TO_MAIN_TOKEN) : null;
+        const from = sinceAny === null ? since : Math.min(since, sinceAny);
+        for (const row of (R.git(['log', ref, '--first-parent', ...(sinceAny === null ? ['--merges'] : []), `--since=${Math.floor(from / 1000)}`, '--format=%H %ct %P']) ?? '').split('\n').filter(Boolean)) {
           const [sha, ct, , p2] = row.split(' ');
+          if (p2 === undefined) {
+            if (sinceAny === null || Number(ct) * 1000 <= sinceAny || seen.has(sha) || heads.has(sha) || justMerged(Number(ct) * 1000)) continue;
+            add('high', 'merged-without-merge', `${name}:${sha.slice(0, 12)}`, `${name === 'home' ? '' : `${name}'s `}main has commit ${sha.slice(0, 12)}, no merge, that no merge act landed (a push to main): no gates, reviews or checks ran on it`, 'find what it changed and check it now; changes land through devteam.mjs merge, never a push to main', { sev: 3 });
+            continue;
+          }
           if (Number(ct) * 1000 < since || seen.has(sha) || heads.has(p2) || justMerged(Number(ct) * 1000)) continue;
           add('high', 'merged-without-merge', `${name}:${sha.slice(0, 12)}`, `${name === 'home' ? '' : `${name}'s `}main has merge ${sha.slice(0, 12)} (of ${p2.slice(0, 12)}) that no merge act made: no gates, reviews or checks ran on it`, 'find what it merged and check it now; merges go through devteam.mjs merge, never the forge\'s button or a push to main', { sev: 3 });
         }
@@ -31565,6 +31719,8 @@ function cmdAccountsTick() {
   }
   // then the idle ones go; a failure here never stops the tick's own record
   try { for (const name of suspendIdleSessions(launchOf, held)) out(`suspended ${name}: idle at its prompt past suspend_idle_minutes`); } catch (e) { warn(`suspend idle sessions: ${e?.message ?? e}`); }
+  // IT-1: thread sessions: idle ones sleep, all of them with owner_sessions off, and an asleep one's worktree goes after 7 days
+  try { for (const did of threadSessionsTick()) out(`thread session: ${did}`); } catch (e) { warn(`thread sessions: ${e?.message ?? e}`); }
   // since when any has waited, kept while some still do, so the wait is a finding, never silent
   if (state.slot_held) state.slot_held_since = (before?.slot_held && before.slot_held_since) || state.at;
   if (state.slot_held && state.slot_held !== before?.slot_held) out(`${plural(state.slot_held, 'gone session')} wait${state.slot_held === 1 ? 's' : ''} for a setup slot`);
@@ -32173,7 +32329,7 @@ const IMAGE_RUNS = {
     'homeAt', 'realPathMade',
     // the project-side parts the image relies on (the crossings): the presses the gateway signs and
     // a dashboard verifies, and the operator's role guard
-    'gatewaySigned', 'termSigned', 'dashboardProofProblem', 'paneSigned', 'ownerSettingSigned', 'paneProofProblem', 'ownerSettingProofProblem', 'OPERATOR_READS', 'OPERATOR_SUBCOMMANDED',
+    'gatewaySigned', 'termSigned', 'dashboardProofProblem', 'paneSigned', 'ownerSettingSigned', 'paneProofProblem', 'ownerSettingProofProblem', 'ownerTurnSigned', 'ownerTurnProofProblem', 'OPERATOR_READS', 'OPERATOR_SUBCOMMANDED',
     // the dispatcher and the operator's role guard (region dispatch), and what they read: the command
     // and its arguments
     'dispatch', 'command', 'parseArgs',
@@ -34162,7 +34318,12 @@ async function dashRoutesOwner(D, req, res, q) {
     if (!args) return send(res, 400, 'application/json', JSON.stringify({ error: 'missing or invalid fields' }));
     const person = personOr400();
     if (person === false) return;
-    const r = await runAction(args, { timeout: ACTION_MS[name] ?? 0, person });
+    // IT-1: the owner's own turn, as the box's gateway signed it (ownerTurnSignature), goes to thread
+    // say or thread new on stdin, which checks it and keeps it on the turn line; a turn the gateway
+    // didn't sign (anyone but the owner, the hub, a laptop) is written unsigned, as before
+    const gw = (k) => { const v = req.headers[`x-devteam-gateway-${k}`]; return typeof v === 'string' ? v : null; };
+    const turnProof = ['thread-say', 'thread-new'].includes(name) && threadsNeedGateway() && gw('ts') && gw('nonce') && gw('sig') ? { port: D.port, ts: gw('ts'), nonce: gw('nonce'), sig: gw('sig'), body: Buffer.from(body, 'utf8').toString('base64') } : null;
+    const r = await runAction(args, { timeout: ACTION_MS[name] ?? 0, person, ...(turnProof ? { env: { DEVTEAM_TURN_PROOF: 'stdin' }, input: JSON.stringify({ proof: turnProof }) } : {}) });
     // what the hub lists (the Inbox count, the fleet's mode) follows an owner action at once
     if (r.ok) refreshHello();
     if (r.ok && ACTION_JSON.has(name)) {
@@ -34236,7 +34397,7 @@ async function cmdDashboard() {
   // /api/artifact-versions runs in flight, by slug: one child process however many ask at once
   const versioning = new Map();
   // person: the request's (kit-252), on this child's env alone
-  const runAction = (args, { person = null, ...o } = {}) => runOwnerAction(args, { ...o, env: personEnv(ownerEnv, person), log });
+  const runAction = (args, { person = null, env = null, ...o } = {}) => runOwnerAction(args, { ...o, env: { ...personEnv(ownerEnv, person), ...(env ?? {}) }, log });
   const { ID, text, autonomyArgs, turnOk, lineOk, filesArgs, ACTIONS, ACTION_MS, ACTION_JSON } = dashboardActions();
   const send = (res, code, type, body, extra = {}) => { res.writeHead(code, { 'content-type': type, 'cache-control': 'no-store', ...extra }); res.end(body); };
   // /api/hello answers at once from the last `hello` run, which the dashboard refreshes every 30 s
@@ -35218,7 +35379,9 @@ function cmdUnread() {
 
 function cmdPrompt() {
   const role = positional[0];
-  if (!PROMPTS[role]) die('usage: prompt supervisor|worker <ticket-id>|planner <feature>|responder');
+  // IT-1: a thread's session's orientation (process/session.md), filled in for that thread
+  if (role === 'session') { const t = flagStr('thread'); if (!SESSION_WRITER.test(`session-${t ?? ''}`)) die('usage: prompt session --thread <t-id>'); return out(sessionPrompt(t)); }
+  if (!PROMPTS[role]) die('usage: prompt supervisor|worker <ticket-id>|planner <feature>|responder|session --thread <t-id>');
   // exactly what the responder's start writes to its prompt file, nothing added
   if (role === 'responder') return out(promptFor('responder'));
   const t = role === 'worker' && positional[1] ? tickets().get(positional[1]) : null;
@@ -35410,6 +35573,10 @@ const paneEscCancels = (hint) => { const h = String(hint ?? ''); return /\bEsc t
 const paneSigned = (port, ts, nonce, body) => Buffer.from(`devteam-pane-answer-v1\n${port}\n${ts}\n${nonce}\n${sha256(body)}`);
 // The owner's Save on the Settings page (gateway.mjs, ownerSettingSignature): the same, under its own name.
 const ownerSettingSigned = (port, ts, nonce, body) => Buffer.from(`devteam-owner-setting-v1\n${port}\n${ts}\n${nonce}\n${sha256(body)}`);
+// The owner's own turn in a thread (gateway.mjs, ownerTurnSignature; IT-1): its own name, and the
+// signer's role in the bytes, which the gateway signs for the box's owner alone.
+const ownerTurnSigned = (port, ts, nonce, body) => Buffer.from(`devteam-owner-turn-v1\n${port}\nowner\n${ts}\n${nonce}\n${sha256(body)}`);
+const ownerTurnProofProblem = (proof, now = Date.now()) => dashboardProofProblem(proof, ownerTurnSigned, now);
 const paneProofProblem = (proof, now = Date.now()) => dashboardProofProblem(proof, paneSigned, now);
 const ownerSettingProofProblem = (proof, now = Date.now()) => dashboardProofProblem(proof, ownerSettingSigned, now);
 // Why a dashboard press's proof isn't the gateway's for the bytes `signed` names (null when it is).
@@ -48742,6 +48909,9 @@ function sessionLive(w) {
     const p = planners().find((x) => x?.feature === w.slice('plan-'.length));
     if (!p) return `${w} isn't planning`;
     if (p.parked) return `${w} is parked`;
+  } else if (cls === 'session') {
+    const t = sessionThreadOf(w);
+    if (threadSessionState(t) !== 'live') return `${w} is ${threadSessionState(t)}`;
   } else return 'not a session';
   return resolvePane(tmuxTarget(w)).problem ?? null;
 }
@@ -48784,11 +48954,179 @@ function sessionRoute(t, objects = readLog().objects, s = loadSettings(), now = 
 // title is a planner's words, so a line break or an escape in it never starts a line of its own.
 function sessionWords(w, objects = readLog().objects) {
   if (writerClass(w) === 'planner') return `the planner for ${w.slice('plan-'.length)}`;
+  if (writerClass(w) === 'session') return "the thread's own session";
   const raw = objects.get(w)?.title;
   const title = typeof raw === 'string' ? raw.replace(UNSAFE_TEXT_ALL, ' ').replace(/\s+/g, ' ').trim() : '';
   return `the agent on ${title || w}`;
 }
 /* sessionBinding end */
+/* threadSessions start */
+// Interactive threads (IT-1): each owner thread's own agent session, session-<thread id>, in its own
+// tmux window (named so), worktree (.worktrees/session-<t>) and branch (session/<t>), started with the
+// project's agent_command and the orientation prompt (process/session.md, prompt session --thread).
+// States, on the thread: live (its window runs an agent), asleep (its worktree kept, no window) or
+// closed (the thread resolved, or no worktree). An idle one sleeps after session_idle_minutes, and the
+// owner's next turn wakes it (resume_command, its own conversation). At most session_max_live are live
+// per project, one more at the hard ceiling while every live one is mid-task. Each start and sleep is
+// a worker-slots act ("made|resumed session …", "slept session …"), so the log, the pool and the
+// supervisor see the work.
+const SESSION_SILENCE_MS = 10000; // a busy session's held turn waits for this much quiet on its pane
+const SESSION_HOLD_MAX_MS = 120000; // and is typed after this long held, whatever the pane shows
+const SESSION_ASLEEP_MAX_MS = 7 * 86400000; // an asleep session's worktree goes after this, its branch pushed
+const SESSION_CEILING_EXTRA = 1; // the hard ceiling: session_max_live plus this, while every live one is mid-task
+// On top of worker_denied_commands (Claude Code's deny rules): worktrees share branch refs, so a
+// session never moves or pushes another branch from its own worktree.
+const SESSION_DENIED = ['git update-ref*', 'git branch -f*', 'git branch --force*', 'git push*ticket/*', 'git push*plan/*', 'git push*chore-*'];
+const threadSessionName = (t) => `session-${t}`;
+const threadSessionWorktree = (t) => path.join(mainRoot, '.worktrees', threadSessionName(t));
+// The orientation prompt: process/session.md between its markers, filled in for this thread.
+function sessionPrompt(t) {
+  const src = readText(path.join(kitDir, 'process', 'session.md')) ?? die('no process/session.md in this kit: sync the kit');
+  const m = /<!-- prompt start -->\n([\s\S]*?)\n<!-- prompt end -->/.exec(src);
+  if (!m) die('process/session.md has no prompt between its markers');
+  const fill = { PROJECT: loadSettings().project ?? path.basename(mainRoot), THREAD: t, BRANCH: `session/${t}`, WORKTREE: threadSessionWorktree(t), KIT: path.join(kitDir, 'scripts', 'devteam.mjs') };
+  return m[1].replace(/\{\{([A-Z]+)\}\}/g, (all, k) => fill[k] ?? all);
+}
+// Every thread session's window in this project's tmux session: name -> target
+function threadSessionWindows() {
+  const names = (sh('tmux', ['list-windows', '-t', `=${tmuxSession()}`, '-F', '#W']) ?? '').split('\n').filter((n) => SESSION_WRITER.test(n));
+  return new Map(names.map((n) => [n, tmuxTarget(n)]));
+}
+// live | asleep | closed, for thread t
+function threadSessionState(t, objects = threadLog().objects) {
+  const th = objects.get(t);
+  if (th?.type !== 'thread' || th.status === 'resolved') return 'closed';
+  if (threadSessionWindows().has(threadSessionName(t)) && !resolvePane(tmuxTarget(threadSessionName(t))).problem) return 'live';
+  return fs.existsSync(threadSessionWorktree(t)) ? 'asleep' : 'closed';
+}
+// Whether a live session's pane says it is at work: the busy marker on screen, or output in the last
+// SESSION_SILENCE_MS (the silence rule, for a harness whose marker the kit doesn't know)
+function threadSessionBusy(target, now = Date.now()) {
+  const screen = paneScreen(target);
+  if (screen.some((l) => PANE_BUSY.test(l))) return true;
+  const at = windowActivityMs(target);
+  return !(now - at >= SESSION_SILENCE_MS);
+}
+const threadSessionLiveCount = () => [...threadSessionWindows().values()].filter((x) => !resolvePane(x).problem).length;
+// Put one session to sleep: its window closes under its pane's typing lock (no kit writer types
+// between the look and the close), its worktree and conversation kept. One act. True when it slept.
+function sleepThreadSession(t, why) {
+  const name = threadSessionName(t);
+  const target = tmuxTarget(name);
+  if (resolvePane(target).problem) return false;
+  const held = typeLock.run(target, () => {
+    appendLog({ type: 'act', class: 'worker-slots', what: `slept session ${name}: ${why}`, refs: [t], reversible: true }, 'supervisor');
+    return !!tmux(['kill-window', '-t', target]);
+  });
+  return !held.busy && held.value === true;
+}
+// Room for one more live session: under the cap, or the longest-idle waiting one put to sleep, or
+// one past the cap while every live one is mid-task (the hard ceiling); else why not.
+function threadSessionRoom(s = loadSettings(), now = Date.now()) {
+  const cap = Number.isInteger(s.session_max_live) ? s.session_max_live : SETTINGS_DEFAULTS.session_max_live;
+  const live = [...threadSessionWindows()].filter(([, x]) => !resolvePane(x).problem);
+  if (live.length < cap) return null;
+  const idle = live.filter(([, x]) => !threadSessionBusy(x, now)).sort((a, b) => windowActivityMs(a[1]) - windowActivityMs(b[1]));
+  if (idle.length) return sleepThreadSession(idle[0][0].slice('session-'.length), `the live cap (${cap}) was full, and it was the longest idle`) ? null : `the live cap (${cap}) is full and ${idle[0][0]} would not sleep`;
+  if (live.length < cap + SESSION_CEILING_EXTRA) return null;
+  return `${live.length} thread sessions are live and every one is mid-task, the hard ceiling (session_max_live ${cap} plus ${SESSION_CEILING_EXTRA})`;
+}
+// Start (or resume, when its worktree is there) thread t's session. Called by session start|resume
+// --thread and by the owner's turn's delivery (routing rule 3). Returns { target, made } or { problem }.
+function startThreadSession(t, { resume = null } = {}) {
+  const s = loadSettings();
+  if (s.owner_sessions !== true) return { problem: 'owner_sessions is off' };
+  const th = threadLog().objects.get(t);
+  if (th?.type !== 'thread') return { problem: `no thread ${t}` };
+  if (th.status === 'resolved') return { problem: `${t} is resolved` };
+  if (!sh('tmux', ['-V'])) return { problem: 'tmux not found' };
+  const name = threadSessionName(t);
+  const wt = threadSessionWorktree(t);
+  const branch = `session/${t}`;
+  try {
+    return withLock(path.join(runDir, `launch-${name}`), () => {
+      const session = tmuxSession({ save: true });
+      const target = tmuxTarget(name);
+      if (threadSessionWindows().has(name) && !resolvePane(target).problem) return { target, made: false };
+      const room = threadSessionRoom(s);
+      if (room) return { problem: room };
+      const R = repo('home');
+      const mb = R.settings.main_branch;
+      let again = resume ?? fs.existsSync(wt);
+      if (!fs.existsSync(wt)) {
+        fs.mkdirSync(path.dirname(wt), { recursive: true });
+        const had = resolveCommit(`refs/heads/${branch}`);
+        const r = had ? gitRun(['worktree', 'add', '--quiet', wt, branch], R.root) : gitRun(['worktree', 'add', '--quiet', '-b', branch, wt, resolveCommit(`refs/remotes/origin/${mb}`) ? `origin/${mb}` : mb], R.root);
+        if (r.status !== 0) return { problem: `could not make its worktree at ${wt}: ${String(r.err ?? r.stderr ?? '').trim().split('\n')[0]}` };
+        seedWorktree(wt, { repo: R, session: true });
+        again = false;
+      }
+      fs.mkdirSync(path.join(runDir, 'prompts'), { recursive: true });
+      const promptFile = path.join(runDir, 'prompts', `${name}.txt`);
+      fs.writeFileSync(promptFile, `${sessionPrompt(t)}\n`);
+      let fresh = false;
+      if (!tmux(['has-session', '-t', `=${session}`])) { fresh = sh('tmux', ['new-session', '-d', '-s', session, '-n', name, '-c', wt], { env: tmuxServerEnv() }) !== null; if (!fresh) return { problem: 'could not start tmux' }; }
+      if (!fresh && !threadSessionWindows().has(name)) tmux(['new-window', '-d', '-t', `=${session}`, '-n', name, '-c', wt]);
+      if (!typeNow(target, `export DEVTEAM_HOME=${shq(mainRoot)} DEVTEAM_RUN=${shq(runDir)} DEVTEAM_ROLE='session' DEVTEAM_THREAD='${t}'`)) return { problem: `could not type into ${session}:${name}` };
+      let cmd = again ? s.resume_command : s.agent_command;
+      // Claude Code by its name or its path: its policy (deny rules, the stop hook) travels with the launch
+      if (/^(?:\S*\/)?claude(\s|$)/.test(cmd ?? '')) cmd = cmd.replace(/^((?:\S*\/)?claude)/, `$1 --settings '${claudePolicy(name, { ...s, worker_denied_commands: [...(s.worker_denied_commands ?? []), ...SESSION_DENIED] }, mb, { stopHook: true })}'`);
+      if (!typeNow(target, `${sessionMarkerPrefix()}${cmd} ${shq(promptPointer(promptFile))}`)) return { problem: `could not start the agent in ${session}:${name}` };
+      appendLog({ type: 'act', class: 'worker-slots', what: `${again ? 'resumed' : 'made'} session ${name} in ${session}:${name} at ${wt}`, refs: [t], reversible: true }, 'supervisor');
+      return { target, made: true, resumed: again };
+    });
+  } catch (e) {
+    return { problem: String(e?.message ?? e).split('\n')[0] };
+  }
+}
+// The kit's tick for thread sessions: with owner_sessions off every live one sleeps; else one idle
+// past session_idle_minutes (no busy marker, no held line, its pane quiet that long) sleeps; and an
+// asleep one past SESSION_ASLEEP_MAX_MS, its branch on origin as it is here, loses its worktree with
+// one line in its thread. Names what it did.
+function threadSessionsTick(now = Date.now()) {
+  const s = loadSettings();
+  const done = [];
+  const idleMs = (Number.isInteger(s.session_idle_minutes) ? s.session_idle_minutes : SETTINGS_DEFAULTS.session_idle_minutes) * 60000;
+  for (const [name, target] of threadSessionWindows()) {
+    if (resolvePane(target).problem) continue;
+    const t = name.slice('session-'.length);
+    const closed = threadLog().objects.get(t)?.status === 'resolved';
+    if (s.owner_sessions !== true || closed) { if (sleepThreadSession(t, s.owner_sessions !== true ? 'owner_sessions is off' : 'its thread is resolved')) done.push(`slept ${name}`); continue; }
+    const quiet = now - windowActivityMs(target);
+    if (quiet >= idleMs && !threadSessionBusy(target, now) && !heldPending(`${tmuxSession()}:${name}`) && now - lastTypedMs(target) >= idleMs && sleepThreadSession(t, `idle for ${Math.round(quiet / 60000)} min; the owner's next turn wakes it`)) done.push(`slept ${name}`);
+  }
+  const live = threadSessionWindows();
+  const slept = new Map(logObjects('act').filter((a) => a.class === 'worker-slots' && /^slept session /.test(String(a.what))).map((a) => [String(a.what).split(' ')[2].replace(/:$/, ''), Date.parse(a.created_at)]));
+  for (const [name, at] of slept) {
+    const t = name.slice('session-'.length);
+    const wt = threadSessionWorktree(t);
+    if (live.has(name) || !fs.existsSync(wt) || !(now - at >= SESSION_ASLEEP_MAX_MS)) continue;
+    const here = resolveCommit(`refs/heads/session/${t}`);
+    const there = (git(['ls-remote', 'origin', `refs/heads/session/${t}`]) ?? '').split(/\s+/)[0];
+    if (here && there !== here) continue; // not pushed as it is: kept, never lost
+    if (git(['worktree', 'remove', wt]) === null) continue; // anything uncommitted: kept
+    if (threadLog().objects.get(t)?.status !== 'resolved') appendLog({ type: 'turn', thread: t, text: `This thread's session slept for over ${Math.round(SESSION_ASLEEP_MAX_MS / 86400000)} days, so its worktree was removed; its work is on branch session/${t}${here ? ` at ${here.slice(0, 12)}` : ''}. Your next message starts a fresh session from this thread.`, no_ask: 'a notice' }, 'supervisor');
+    appendLog({ type: 'act', class: 'worker-slots', what: `removed worktree .worktrees/${name}: asleep past ${Math.round(SESSION_ASLEEP_MAX_MS / 86400000)} days, its branch pushed`, refs: [t], reversible: true }, 'supervisor');
+    done.push(`removed ${name}'s worktree`);
+  }
+  return done;
+}
+// session start|stop|resume --thread <t-id>: the supervisor's (and the owner's terminal's) hand on a
+// thread's session; the owner's turns start and wake it by themselves.
+function cmdSession() {
+  const sub = positional[0];
+  const t = flagStr('thread');
+  if (!['start', 'stop', 'resume', 'state'].includes(sub) || !OPERATOR_THREAD_ID_OR_THREAD(t)) die('usage: session start|stop|resume|state --thread <t-id>   (an owner thread\'s own agent session)');
+  if (sub === 'state') return out(threadSessionState(t));
+  const role = process.env.DEVTEAM_ROLE;
+  if (role && !['supervisor'].includes(role)) die(`session ${sub}: the supervisor's, or the owner's in their own terminal (DEVTEAM_ROLE=${role})`);
+  if (sub === 'stop') return out(sleepThreadSession(t, flagStr('reason')?.split('\n')[0].trim() || 'stopped by hand') ? `${threadSessionName(t)} asleep` : `${threadSessionName(t)} is not live`);
+  const r = startThreadSession(t, { resume: sub === 'resume' ? true : null });
+  if (r.problem) die(`session ${sub} --thread ${t}: ${r.problem}`);
+  out(r.made ? `${r.resumed ? 'resumed' : 'made'} ${threadSessionName(t)} in ${r.target.replace(/^=/, '')}` : `${threadSessionName(t)} is live already`);
+}
+const OPERATOR_THREAD_ID_OR_THREAD = (t) => typeof t === 'string' && SESSION_WRITER.test(`session-${t}`);
+/* threadSessions end */
 // Who owes the reply to the owner's next turn in thread t (kit-104; the spine's routing rules 1, 3
 // and 4), worked out once, before the turn is written, and stored on it (routed_to, and delivered
 // for the responder); nothing recomputes it. t may be a thread not yet written ({ subject }).
@@ -48801,8 +49139,12 @@ function sessionWords(w, objects = readLog().objects) {
 // whose rules read records of other types and the sessions bound to them from the whole log.
 const routeObjects = (s) => (isObj(s) && (s.kind === 'preview' || (s.kind === 'item' && !/^(question|goal):/.test(String(s.ref)))) ? readLog() : threadLog()).objects;
 function responderRoute(t, objects = readLog().objects, s = loadSettings(), now = Date.now()) {
+  // IT-1, routing rule 3: with owner_sessions on, a turn no earlier rule takes goes to the thread's
+  // own session (session-<t>; a thread not yet written names it once it is), artifact notes
+  // included, unless that session is overdue (rule 4: then as before)
+  const ownSession = () => (s.owner_sessions === true && !(t.id && sessionOverdue(threadSessionName(t.id), objects, now).length) ? { to: 'session', session: t.id ? threadSessionName(t.id) : null, own: true } : null);
   // an artifact note's turns wait for Hand over: no route is written, and nobody owes a reply
-  if (isObj(t.subject) && t.subject.kind === 'artifact') return { why: 'an artifact note' };
+  if (isObj(t.subject) && t.subject.kind === 'artifact') return ownSession() ?? { why: 'an artifact note' };
   const ownerCorrected = (r) => (r.updates ?? []).some((u) => u.corrected !== undefined && writerClass(u.by) === 'owner');
   // 1: its own open question asked in the thread, or a subject still the supervisor's
   if (t.id && [...objects.values()].some((o) => o.type === 'question' && o.thread === t.id && threadQuestion(o).status === 'open')) return { to: 'supervisor', why: 'its open question' };
@@ -48823,6 +49165,8 @@ function responderRoute(t, objects = readLog().objects, s = loadSettings(), now 
   // supervisor's own and before the responder's
   const w = sessionRoute(t, objects, s, now);
   if (w) return { to: 'session', session: w };
+  const own = ownSession();
+  if (own) return own;
   // 2: the responder can't take it
   const byThread = turnsByThread(objects);
   const ready = responderReady(objects, s, now, byThread);
@@ -49028,7 +49372,7 @@ const COMMANDS_SESSIONS = {
   phase: cmdPhase, gate: cmdGate, send: cmdSend, messages: cmdMessages, 'stop-ok': cmdStopOk, 'prune-scratch': cmdPruneScratch,
 };
 const COMMANDS_DECIDE = {
-  ask: cmdAsk, answer: cmdAnswer, unread: cmdUnread, thread: cmdThread, pane: cmdPane, 'owner-setting': cmdOwnerSetting, review: cmdReview, secret: cmdSecret, withdraw: cmdWithdraw, rate: cmdRate, next: cmdNext, questions: cmdQuestions, decide: cmdDecide, decisions: cmdDecisions, act: cmdAct, correct: cmdCorrect, repair: cmdRepair, trust: cmdTrust,
+  ask: cmdAsk, answer: cmdAnswer, unread: cmdUnread, thread: cmdThread, session: cmdSession, pane: cmdPane, 'owner-setting': cmdOwnerSetting, review: cmdReview, secret: cmdSecret, withdraw: cmdWithdraw, rate: cmdRate, next: cmdNext, questions: cmdQuestions, decide: cmdDecide, decisions: cmdDecisions, act: cmdAct, correct: cmdCorrect, repair: cmdRepair, trust: cmdTrust,
 };
 const COMMANDS_OBSERVE = {
   observe: cmdObserve, 'observe-link': cmdObserveLink, 'observe-metrics': cmdObserveMetrics, 'observe-spend': cmdObserveSpend, orient: cmdOrient, metrics: cmdMetrics, ack: cmdAck, timeline: cmdTimeline, governance: cmdGovernance, self: cmdSelf, exterior: cmdExterior, knowledge: cmdKnowledge, search: cmdSearch, problem: cmdProblem,

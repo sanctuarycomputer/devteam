@@ -1769,6 +1769,13 @@
             "type": "string",
             "pattern": "^u-\\d{8}-\\d{9}-[a-z0-9]+(-[a-z0-9]+)*$"
           },
+          "paths": {
+            "description": "Interactive threads IT-1. With about_turn (thread ask --turn --paths): the exact paths the owner asked, in that turn, to have changed. Only a turn the box's gateway signed for the owner can bind such a question (answer --from-turn --said re-checks its proof), and a chore it approves lands no other path.",
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 50,
+            "items": { "type": "string", "minLength": 1, "maxLength": 300 }
+          },
           "about_turn": {
             "description": "turn-authority-1. The owner's turn this question asks about (thread ask --turn): the question is asked in that turn's thread, and its answer may be a whole clause of that turn.",
             "type": "string",
@@ -2868,7 +2875,7 @@
             "x-tip": "Who it went to."
           },
           "routed_session": {
-            "description": "responder-2. On the owner's turn routed_to session only, and required there: the ticket (its id) or planner (plan-<feature>) it was typed to, which owes the reply with the supervisor. Never on a session's own turn: its writer already names it.",
+            "description": "responder-2. On the owner's turn routed_to session only, and required there: the ticket (its id), planner (plan-<feature>) or, with owner_sessions on, the thread's own session (session-<thread id>, interactive threads IT-1) it was typed to, which owes the reply with the supervisor. Never on a session's own turn: its writer already names it.",
             "type": "string",
             "maxLength": 120,
             "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
