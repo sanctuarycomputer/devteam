@@ -42154,11 +42154,12 @@ const DISCOVERY_FILES = ['app.json', 'Procfile', 'fly.toml', 'render.yaml', 'ver
 const DISCOVERY_TRACKERS = [['sentry', /sentry-ruby|sentry-rails|sentry-raven|@sentry\/|sentry-sdk|sentry-go|sentry\/sentry/], ['honeybadger', /honeybadger/], ['bugsnag', /bugsnag/], ['rollbar', /rollbar/], ['airbrake', /airbrake/], ['appsignal', /appsignal/], ['newrelic', /newrelic/], ['datadog', /dd-trace|ddtrace|datadog/], ['scout', /scout_apm/], ['skylight', /skylight/]];
 const DISCOVERY_DEPLOY = /heroku|fly(ctl)?\s+deploy|vercel|render\.com|netlify|railway|kamal|cap(istrano)?\s+production/i;
 const discoveryDeps = (read) => `${read('Gemfile')}\n${read('package.json')}\n${read('requirements.txt')}\n${read('pyproject.toml')}\n${read('composer.json')}\n${read('go.mod')}`;
-// A hash of what discovery reads, so a new host, tracker or deploy workflow says to look again, and a
-// dependency's version bump or a workflow edit that deploys nowhere new doesn't: the git remotes,
-// which of DISCOVERY_FILES exist, app.json's name and website, fly.toml's app, the trackers the
-// dependency files name, and each workflow's deploy hosts (the words DISCOVERY_DEPLOY finds in it,
-// when it says deploy). Prefixed k2-: a key of the old form (the files' whole text, 16 hex digits)
+// A hash of the files' facts discovery reads, so a new host, tracker or deploy workflow says to look
+// again, and a dependency's version bump or a workflow edit that deploys nowhere new doesn't: the git
+// remotes, which of DISCOVERY_FILES exist, app.json's name and website, fly.toml's app, the trackers
+// the dependency files name, and each workflow file's name and deploy hosts (the words
+// DISCOVERY_DEPLOY finds in it, when it says deploy; a workflow added or removed changes it, whatever
+// it does). Not in it, as before: health routes, and tracker keys found by searching the code. Prefixed k2-: a key of the old form (the files' whole text, 16 hex digits)
 // is no reading of a change (metrics), so the switch re-raises nothing by itself.
 function discoveryKey() {
   const read = (f) => readText(path.join(mainRoot, f)) ?? '';

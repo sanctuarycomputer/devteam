@@ -48,6 +48,9 @@ test('a version bump, a new unrelated dependency or a workflow edit leaves the k
   F.write('Gemfile', "source 'https://rubygems.org'\ngem 'rails', '~> 7.1.0'\n");
   F.write('.github/workflows/ci.yml', WF(['uses: actions/checkout@v4', 'run: npm test']));
   F.write('.github/workflows/deploy.yml', WF(['uses: actions/checkout@v4', 'run: npx vercel deploy --prod']));
+  // app.json and fly.toml there from the start, so a change to what they say is not a file appearing
+  F.write('app.json', `${JSON.stringify({ name: 'demo', website: 'https://demo.example', description: 'v1' })}\n`);
+  F.write('fly.toml', 'app = "demo"\nprimary_region = "ewr"\n');
   const rec = F.dt(['sensor', 'discover', '--record']);
   assert.equal(rec.status, 0, `sensor discover --record: ${rec.stderr}`);
   assert.equal(F.due(), null, 'looked over just now: nothing due');
@@ -56,21 +59,28 @@ test('a version bump, a new unrelated dependency or a workflow edit leaves the k
   F.write('Gemfile', "source 'https://rubygems.org'\ngem 'rails', '~> 7.2.0'\ngem 'pg', '~> 1.5'\n");
   F.write('.github/workflows/ci.yml', WF(['uses: actions/checkout@v5', 'uses: actions/setup-node@v4', 'run: npm test -- --ci']));
   F.write('.github/workflows/deploy.yml', WF(['uses: actions/checkout@v5', 'run: npm ci', 'run: npx vercel@33 deploy --prod']));
+  // and edits to app.json and fly.toml that leave their name, website and app as they were
+  F.write('app.json', `${JSON.stringify({ name: 'demo', website: 'https://demo.example', description: 'v2', env: { NODE_ENV: { value: 'production' } } })}\n`);
+  F.write('fly.toml', 'app = "demo"\nprimary_region = "iad"\n[http_service]\n  internal_port = 8080\n');
   assert.equal(F.due(), null, 'version bumps, an unrelated dependency and workflow edits re-raise nothing');
   // each of these is something discovery reads: the finding says the project changed
   const cases = [
     ['a tracker in the dependencies', () => F.write('Gemfile', "source 'https://rubygems.org'\ngem 'rails', '~> 7.2.0'\ngem 'pg', '~> 1.5'\ngem 'honeybadger'\n")],
     ['a tracker gone from the dependencies', () => F.write('package.json', PKG({ react: '^19.0.0', lodash: '^4.17.21' }))],
-    ['a host file added', () => F.write('fly.toml', 'app = "demo"\n')],
+    ['a host file added', () => F.write('render.yaml', 'services: []\n')],
+    ["fly.toml's app", () => F.write('fly.toml', 'app = "demo-two"\nprimary_region = "iad"\n[http_service]\n  internal_port = 8080\n')],
+    ["app.json's name", () => F.write('app.json', `${JSON.stringify({ name: 'demo-two', website: 'https://demo.example', description: 'v2' })}\n`)],
     ['a deploy workflow added', () => F.write('.github/workflows/ship.yml', WF(['run: flyctl deploy --remote-only']))],
     ['a workflow that now deploys somewhere new', () => F.write('.github/workflows/ci.yml', WF(['uses: actions/checkout@v5', 'run: npx netlify deploy --prod']))],
-    ["app.json's website", () => F.write('app.json', `${JSON.stringify({ name: 'demo', website: 'https://demo.example' })}\n`)],
+    ["app.json's website", () => F.write('app.json', `${JSON.stringify({ name: 'demo', website: 'https://www.demo.example', description: 'v2' })}\n`)],
     ['a git remote', () => execFileSync('git', ['remote', 'add', 'heroku', 'https://git.heroku.com/demo-app.git'], { cwd: F.root })],
   ];
   const snap = () => ({
     pkg: fs.readFileSync(path.join(F.root, 'package.json'), 'utf8'),
     gem: fs.readFileSync(path.join(F.root, 'Gemfile'), 'utf8'),
     ci: fs.readFileSync(path.join(F.root, '.github/workflows/ci.yml'), 'utf8'),
+    app: fs.readFileSync(path.join(F.root, 'app.json'), 'utf8'),
+    fly: fs.readFileSync(path.join(F.root, 'fly.toml'), 'utf8'),
   });
   const base = snap();
   for (const [what, change] of cases) {
@@ -80,7 +90,9 @@ test('a version bump, a new unrelated dependency or a workflow edit leaves the k
     F.write('package.json', base.pkg);
     F.write('Gemfile', base.gem);
     F.write('.github/workflows/ci.yml', base.ci);
-    for (const f of ['fly.toml', 'app.json', '.github/workflows/ship.yml']) fs.rmSync(path.join(F.root, f), { force: true });
+    F.write('app.json', base.app);
+    F.write('fly.toml', base.fly);
+    for (const f of ['render.yaml', '.github/workflows/ship.yml']) fs.rmSync(path.join(F.root, f), { force: true });
     spawnSync('git', ['remote', 'remove', 'heroku'], { cwd: F.root });
     assert.equal(F.due(), null, `${what}: undone, nothing due`);
   }
