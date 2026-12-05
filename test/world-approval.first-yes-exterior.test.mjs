@@ -22,6 +22,10 @@ test('an earlier Yes on an exterior question is its staleness base until a later
     W.supLine({ id: inv, type: 'question', op: 'new', kind: 'owner-decision', class: 'exterior-change', reasons: ['owner-only'], question: 'Keep the earlier exterior rather than the linked draft?', options: ['Yes', 'No, adopt the draft'], links: [{ title: 'The exterior', path: EXT, ref: head, blob: W.blob(EXT) }] });
     W.answer(inv, 'Yes');
     assert.equal(stale(), 1, 'FYX a bare Yes names no act on the draft: no base');
+    const invV = 'q-20261203-212647185-supervisor';
+    W.supLine({ id: invV, type: 'question', op: 'new', kind: 'owner-decision', class: 'exterior-change', reasons: ['owner-only'], question: 'Keep this version of the exterior (main\'s) rather than the linked draft?', options: ['Yes, approve this version', 'No, adopt the draft'], links: [{ title: 'The exterior', path: EXT, ref: head, blob: W.blob(EXT) }] });
+    W.answer(invV, 'Yes, approve this version');
+    assert.equal(stale(), 1, 'FYX "this version" takes its meaning from the question: no base');
     const q = 'q-20261203-212647190-supervisor';
     W.supLine({ id: q, type: 'question', op: 'new', kind: 'owner-decision', class: 'exterior-change', reasons: ['owner-only'], question: 'Add this exterior as drafted?', options: ['Yes, add as drafted', 'Edit'], links: [{ title: 'The exterior', path: EXT, ref: head, blob: W.blob(EXT) }] });
     W.answer(q, 'Yes, add as drafted');

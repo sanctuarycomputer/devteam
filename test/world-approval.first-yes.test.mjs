@@ -15,6 +15,8 @@ const { P, FILES, refused, re, world, json, write, SUP } = await setup();
 const NARROWED = [[{ label: 'Yes, add as drafted', detail: 'adds only the North star; the Values stay out' }, 'a detail that narrows'], [{ label: 'Yes, add as drafted', effect: 'users see the North star only' }, 'an effect that narrows'], [{ label: 'Yes, add as drafted', detail: 'adds it as drafted, next week' }, 'a detail that puts it off']];
 // a bare Yes answers the question as worded: here it keeps the current strategy, not the draft
 const INVERTED = 'Keep the current strategy rather than the linked draft?';
+// "this version", "it" and "them" take their meaning from the question too: here this version is main's
+const INVERTED_VERSION = 'Keep this version of the strategy (main\'s) rather than the linked draft?';
 const QUALIFIED = ['Yes, use the current strategy', 'Yes, take the old version', 'Yes, adopt the North star, reject the Values', 'Yes, add the North star', 'Yes, add as a trial', 'Yes, merge it next week'];
 
 // The owner's first Yes approves the draft (no forced re-ask): ask gives a world file's question the
@@ -47,17 +49,17 @@ test('a governance question\'s first Yes approves its draft: ask takes the Yes c
       refused({ status: x.status, text: `${x.out}\n${x.err}` }, /its detail or effect says more than a yes to the whole draft/, `FY1 ${why}: refused`);
       assert.doesNotMatch(x.err, /is taken as it/, `FY1 ${why}: never taken`);
     }
-    const restated = askS('ns', ['--choices', JSON.stringify([{ label: 'Yes, add as drafted', detail: 'Adds them as drafted.' }, { label: 'Edit' }])]);
+    const restated = askS('ns', ['--choices', JSON.stringify([{ label: 'Yes, add as drafted', detail: 'Adds the draft as drafted.' }, { label: 'Edit' }])]);
     // a bare Yes, or a verb with no object, names no act on the draft: refused, never taken; the
     // inverted question (Yes keeps the current strategy) and a context that narrows the Yes among them
-    for (const [opts, more, question, why] of [[['Yes', 'No, adopt the draft'], [], INVERTED, 'the inverted question'], [['Yes', 'Edit'], ['--context', 'Yes adds only the North star; the Values stay out.'], undefined, 'a context that narrows'], [['Yes, add', 'Edit'], [], undefined, 'a verb with no object'], [['Yes, add it', 'Edit'], [], undefined, 'a pronoun alone']]) {
+    for (const [opts, more, question, why] of [[['Yes', 'No, adopt the draft'], [], INVERTED, 'the inverted question'], [['Yes', 'Edit'], ['--context', 'Yes adds only the North star; the Values stay out.'], undefined, 'a context that narrows'], [['Yes, add', 'Edit'], [], undefined, 'a verb with no object'], [['Yes, add it', 'Edit'], [], undefined, 'a pronoun alone'], [['Yes, approve this version', 'No, adopt the draft'], [], INVERTED_VERSION, 'the inverted "this version" question'], [['Yes, land this version', 'Edit'], [], undefined, '"this version"'], [['Yes, add them as drafted', 'Edit'], [], undefined, '"them" as drafted'], [['Yes, land it as drafted', 'Edit'], [], undefined, '"it" as drafted']]) {
       const x = askS('ns', ['--options', ...opts, ...more], question);
       refused({ status: x.status, text: `${x.out}\n${x.err}` }, /needs --recommendation/, `FY1 ${why}: refused`);
       assert.doesNotMatch(x.err, /is taken as it/, `FY1 ${why}: never taken`);
     }
     assert.equal(restated.status, 0, `FY1 a detail that only restates the whole draft: taken\n${restated.err}`);
     // the closed list's other forms are taken too
-    for (const l of ['Yes, land this version', 'Yes, land it as drafted', 'Yes — adopt the draft']) {
+    for (const l of ['Yes, merge the draft as drafted', 'Yes, land as drafted', 'Yes — adopt the draft']) {
       const x = askS('ns', ['--options', l, 'Edit']);
       assert.equal(x.status, 0, `FY1 "${l}" is a yes to the whole draft\n${x.err}`);
       assert.match(x.err, new RegExp(`no --recommendation, so "${re(l)}" is taken as it`), `FY1 "${l}" taken`);
@@ -129,7 +131,13 @@ test('an answer from before: a "Yes…" pick on a strategy question with no reco
     const inverted = legacy('ns', { options: ['Yes', 'No, adopt the draft'], question: INVERTED });
     ok(old, ['answer', inverted, '--choice', 'Yes']);
     refused(merge('ns', inverted), /not its recommendation \(it has none\)/, 'FY2 the inverted question\'s bare Yes approves nothing');
-    const whole = legacy('ns', { choices: [{ label: 'Yes, add as drafted', detail: 'Adds them as drafted.' }, { label: 'Edit' }] });
+    // nor "this version" on a question where it is main's, nor "them", which the question may narrow
+    for (const [opts, pick, question] of [[['Yes, approve this version', 'No, adopt the draft'], 'Yes, approve this version', INVERTED_VERSION], [['Yes, add them as drafted', 'Edit'], 'Yes, add them as drafted', 'Add the two Values (not the North star) to the strategy?']]) {
+      const q = legacy('ns', { options: opts, question });
+      ok(old, ['answer', q, '--choice', pick]);
+      refused(merge('ns', q), /not its recommendation \(it has none\)/, `FY2 "${pick}" approves nothing`);
+    }
+    const whole = legacy('ns', { choices: [{ label: 'Yes, add as drafted', detail: 'Adds the draft as drafted.' }, { label: 'Edit' }] });
     ok(old, ['answer', whole, '--choice', 'Yes, add as drafted']);
     assert.equal(merge('ns', whole).status, 0, 'FY2 a detail that only restates the whole draft: it lands');
     // another class of no recommendation (not a pinned draft) is not carried

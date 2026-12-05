@@ -10448,21 +10448,22 @@ function cmdExterior() {
 // owner's first yes is the one that approves and nothing forces the same question twice.
 const APPROVED_NEEDS_RECOMMENDATION = ['strategy-change', 'self-change', 'exterior-change', 'governance-edit', 'process-edit', 'gate-change', 'goal-change', 'merge-chore'];
 // A choice that starts with the word Yes, and one that approves a whole draft. The second is a closed
-// list, never a list of words to refuse, and it names the act on the draft itself: "Yes,
-// <add|adopt|land|approve|apply|merge> [it|them] as drafted" or "Yes, <add|…|merge> <the draft|this
-// version> [as drafted]", with nothing after it. A bare "Yes" (or "Yes, add") answers the question as
-// worded, which may be "keep the current one rather than the draft?", so it is never taken as a yes to
-// the draft: a supervisor who means it says so with --recommendation. Any other words after the yes
-// ("Yes, use the current strategy", "Yes, add the North star", "Yes, add as a trial") may narrow,
-// decline or put off the draft, so that label is never taken as a yes to it either.
+// list, never a list of words to refuse, whose words name the draft itself and nothing else: "Yes,
+// <add|adopt|land|approve|apply|merge> as drafted" or "Yes, <add|…|merge> the draft [as drafted]",
+// with nothing after it. Words that take their meaning from the question never count: a bare "Yes"
+// (or "Yes, add") answers the question as worded, which may be "keep the current one rather than the
+// draft?"; "this version" may be main's; "it" and "them" may be two Values of the file. A supervisor
+// who means one of those says so with --recommendation. Any other words after the yes ("Yes, use the
+// current strategy", "Yes, add the North star", "Yes, add as a trial") may narrow, decline or put off
+// the draft, so that label is never taken as a yes to it either.
 const YES_LABEL = /^\s*yes\b/i;
-const YES_WHOLE = /^\s*yes\s*[,.:;!—–-]?\s*(?:add|adopt|land|approve|apply|merge)(?:(?:\s+(?:it|them))?\s+as drafted|\s+(?:the draft|this version)(?:\s+as drafted)?)\s*[.!]?\s*$/i;
+const YES_WHOLE = /^\s*yes\s*[,.:;!—–-]?\s*(?:add|adopt|land|approve|apply|merge)(?:\s+as drafted|\s+the draft(?:\s+as drafted)?)\s*[.!]?\s*$/i;
 function approvingYes(label) { return YES_WHOLE.test(String(label ?? '')); }
 // A choice's detail and effect are shown beside its label (questions, the card), so they say what the
 // pick is a yes to as much as the label does: "Yes" with "adds only the North star" is no yes to the
-// whole draft. The same closed list: empty, or "[adds|adopts|lands|approves|applies|merges] [it|them|
-// the draft|this version] [as drafted]" with nothing after it.
-const YES_WHOLE_DETAIL = /^\s*(?:(?:adds|adopts|lands|approves|applies|merges)(?:\s+(?:it|them|the draft|this version))?(?:\s+as drafted)?|as drafted)?\s*[.!]?\s*$/i;
+// whole draft. The same closed list: empty, or "[adds|adopts|lands|approves|applies|merges] [the draft]
+// [as drafted]" with nothing after it.
+const YES_WHOLE_DETAIL = /^\s*(?:(?:adds|adopts|lands|approves|applies|merges)(?:\s+the draft)?(?:\s+as drafted)?|as drafted)?\s*[.!]?\s*$/i;
 // Whether the choice labelled label among choices (the question's --choices; none for --options) is a
 // yes to the whole draft: its label (approvingYes) and its detail and effect, if any.
 function wholeDraftYes(label, choices) {
@@ -10495,7 +10496,7 @@ function askApprovalRecommendation({ cls, kind, recommendation }) {
     warn(`${cls}: no --recommendation, so "${taken}" is taken as it, the one choice that says yes: the owner's pick of it approves${worldFileFails.files().some((w) => w.cls === cls) ? ' the draft this question links, and only that text' : ' what this question asks'}`);
     return { recommendation: taken, refusal: null };
   }
-  return { recommendation, refusal: `a ${cls} question needs --recommendation: ${how}, so a question without one approves nothing and the owner would be asked again. ${yesish.length > 1 ? `Its choices ${yesish.map((l) => `"${l}"`).join(' and ')} each start with yes; say which with --recommendation "<label>"` : yesish.length ? `"${yesish[0]}" starts with yes but ${approvingYes(yesish[0]) ? 'its detail or effect says more than' : 'says more than'} a yes to the whole draft (only "Yes, add/adopt/land/approve/apply/merge [it|them] as drafted" or "Yes, add/… the draft|this version [as drafted]" is, with no detail or effect but "adds it as drafted" and the like; a bare "Yes" answers the question as worded, so recommend it yourself), so it isn't taken as one; say which with --recommendation "<label>"` : 'Give --recommendation "<the choice you recommend>" (a choice labelled "Yes, add as drafted" or the like is taken as it)'}${labels.length ? '' : ', or ask it as --kind clarification to gather the owner\'s words'}` };
+  return { recommendation, refusal: `a ${cls} question needs --recommendation: ${how}, so a question without one approves nothing and the owner would be asked again. ${yesish.length > 1 ? `Its choices ${yesish.map((l) => `"${l}"`).join(' and ')} each start with yes; say which with --recommendation "<label>"` : yesish.length ? `"${yesish[0]}" starts with yes but ${approvingYes(yesish[0]) ? 'its detail or effect says more than' : 'says more than'} a yes to the whole draft (only "Yes, add/adopt/land/approve/apply/merge as drafted" or "Yes, add/… the draft [as drafted]" is, with no detail or effect but "adds the draft as drafted" and the like; a bare "Yes", "this version", "it" or "them" take their meaning from the question, so recommend it yourself), so it isn't taken as one; say which with --recommendation "<label>"` : 'Give --recommendation "<the choice you recommend>" (a choice labelled "Yes, add as drafted" or the like is taken as it)'}${labels.length ? '' : ', or ask it as --kind clarification to gather the owner\'s words'}` };
 }
 // An answer given before ask required a recommendation on a world file's question: the owner's own
 // pick (on the card or in their terminal, never a relay from chat or a thread) of its one choice
