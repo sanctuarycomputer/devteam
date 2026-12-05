@@ -26526,11 +26526,11 @@ function quietWords(q, project = loadSettings().project ?? path.basename(mainRoo
   const owed = String(q.owed ?? 'a move').slice(0, 120);
   const looks = plural(Number(q.looks) || 0, 'look');
   const cmd = (c) => `node docs/devteam/scripts/devteam.mjs ${c}`;
-  // each detail: writes its clock itself, where ack-budget.inbox's owner-ack probe moves it
   const head = `no wait or tick for ${min} min`;
   const alert = (what) => `supervisor-quiet: the supervisor of ${project} has not run wait for ${min} min while ${owed} is owed${what}: look at its terminal`;
   const machine = (what) => (root) => `machine: supervisor quiet in ${root}: ${head} with a move owed, ${what}`;
   const agent = Object.hasOwn(OTHER_AGENTS, q.pane) ? OTHER_AGENTS[q.pane] : null;
+  // each detail: below writes its clock itself, not through head: ack-budget.inbox's owner-ack probe moves it there
   if (q.pane === 'busy') return {
     detail: `no wait or tick for ${min} min while ${owed} is owed, and its pane shows a turn still running (${looks}; the watchdog types nothing into a running turn)`,
     suggestion: `look at its pane: a turn running with no wait for ${min} min may be stuck; interrupt it there (Esc), then recover --nudge types the line`,
