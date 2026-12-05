@@ -1588,6 +1588,9 @@ sj-crop.sj-ic.sj-crop { width: 64px; height: 44px; overflow: hidden; background:
 @media (max-height: 480px) { sj-crop.sj-ic.sj-crop { width: 38px; height: 26px; } }
 /* qt-subject-css end */
 /* qt-stream-css start */
+/* a reply handed over in parts (kit-718): the replier's bubble, as a turn's; a reply started and not finished, one muted line */
+[data-tl-partial] .meta { color: var(--muted); }
+.tl-unfinished { align-self: flex-start; color: var(--muted); font-size: 12px; }
 /* qt-stream-css end */
 </style>
 </head>
@@ -10538,7 +10541,9 @@ function tCardState(t, now, typed, pane, sup = typeof TL !== 'undefined' ? TL.su
   const o = turns.findLastIndex((x) => x.by === 'owner');
   const wAt = Date.parse(w?.at ?? '');
   const has = !!w && (w.stage === 'picked-up' || w.stage === 'responding') && o >= 0 && !!turns[o].id && w.turn === turns[o].id
-    && turns.slice(o + 1).every((x) => x.by !== 'owner' && Date.parse(x.at) < wAt);
+    && turns.slice(o + 1).every((x) => x.by !== 'owner' && Date.parse(x.at) < wAt)
+    // a reply in parts with no new part for 60 s has stopped (kit-718): it never reads as responding
+    && !(w.stage === 'responding' && typeof w.partial === 'string' && w.partial && typeof w.part_at === 'string' && now - Date.parse(w.part_at) > 60000);
   // an artifact note (kit-148): by kit-145's state; the page's other threads are as ever (two tests load threads-core alone)
   const art = t.subject?.kind === 'artifact' && typeof tNoteState === 'function' && typeof avRecipient === 'function';
   const ns = art ? tNoteState(t) : null;
@@ -11413,7 +11418,7 @@ function tlCardBody(t) {
   // seen only when the owner can see it: a reply landing in a hidden tab still gets its dot
   if (t && document.visibilityState === 'visible') tlSeen(t);
   const turns = tlEl('tl-c-turns');
-  const sig = JSON.stringify([t, s, title, qv, qa?.id ?? null, !!t && !!tlTyping(t), (t?.questions || []).map((q) => [q.id, (DATA?.questions || []).some((x) => x.id === q.id), !!dataAnswered(q.id), ANSWERED.has(q.id), REFUSED.get(q.id)?.n ?? null, (DATA?.questions || []).find((x) => x.id === q.id)?.links_moved ?? null, oaSig((DATA?.questions || []).find((x) => x.id === q.id))])]);
+  const sig = JSON.stringify([t, s, title, qv, qa?.id ?? null, !!t && tlTyping(t), (t?.questions || []).map((q) => [q.id, (DATA?.questions || []).some((x) => x.id === q.id), !!dataAnswered(q.id), ANSWERED.has(q.id), REFUSED.get(q.id)?.n ?? null, (DATA?.questions || []).find((x) => x.id === q.id)?.links_moved ?? null, oaSig((DATA?.questions || []).find((x) => x.id === q.id))])]);
   if (sig !== TL.sig && !turns.contains(document.activeElement)) {
     TL.sig = sig;
     const now = t ? tlHome(s) ?? tlSuggOf(s)?.el ?? null : null;
@@ -13094,8 +13099,10 @@ function feedThread(t, nums) {
   const asks = feedAsks(t), all = t.questions || [];
   const st = asks.length && tState(t) !== 'ready' ? 'you' : tState(t);
   const sup = [...(t.turns || [])].reverse().find((u) => u.by !== 'owner');
-  const last = tlTyping(t) ? 'Supervisor is replying…' : asks.length ? `Asks you (${all.indexOf(asks[0]) + 1} of ${all.length}): ${asks[0].question}` : sup ? `Supervisor: ${String(sup.text).replace(/\s+/g, ' ').trim()}` : '';
-  return { key: `thread:${t.id}`, at: t.activity_at, asking: asks.length > 0, html: thRow(t, nums, { st, line: last, ask: !tlTyping(t) && asks.length > 0 }) };
+  // replying while the typing dot shows: a stopped reply's words or an unfinished mark aren't (kit-718)
+  const typing = tlDot(t);
+  const last = typing ? 'Supervisor is replying…' : asks.length ? `Asks you (${all.indexOf(asks[0]) + 1} of ${all.length}): ${asks[0].question}` : sup ? `Supervisor: ${String(sup.text).replace(/\s+/g, ' ').trim()}` : '';
+  return { key: `thread:${t.id}`, at: t.activity_at, asking: asks.length > 0, html: thRow(t, nums, { st, line: last, ask: !typing && asks.length > 0 }) };
 }
 function feedRowHtml(r) {
   if (r.html) return r.html;
@@ -13735,11 +13742,35 @@ if (typeof customElements === 'object' && !customElements.get('sj-crop')) custom
 /* qt-stream start */
 // The typing dot (kit-714, D8): while /api/threads' working record says a session is responding to the thread's
 // newest owner turn (tCardState's words), the chat ends in three dots; the words stay the state line's, for a screen
-// reader. kit-718 fills it with the streamed words.
+// reader. kit-718 (QT-S7): a reply handed over in parts (kit-797's partial, parts, part_at) is drawn before the dot as
+// the replier's bubble, its words through qblock; at 60 s with no new part it reads "stopped writing" with no dot; a
+// reply whose holder died (kit-797's unfinished mark) says so in one muted line; the turn, once written, replaces it.
+// Only a record for the newest owner turn with nothing newer than the record after it counts (tCardState's terms).
+// The html carries no clock words (its age is a data-age span tlCardBody fills), so tlCardBody's redraw sig changes
+// only on a new part, on stopping, or on the mark.
+const TL_STOPPED_MS = 60000;
+// Whether a session is replying now (the dot shows): the card's state line says it is responding. The one test, for the
+// chat and the Inbox feed row (feedThread) alike; never read from tlTyping's html, which holds the replier's words.
+function tlDot(t) {
+  if (!t || t.status === 'resolved') return false;
+  return / is responding…$/.test(tCardState(t, Date.now(), TL.typed?.[t.id], TL.pane) ?? '');
+}
 function tlTyping(t) {
   if (!t || t.status === 'resolved') return '';
-  const said = tCardState(t, Date.now(), TL.typed?.[t.id], TL.pane) ?? '';
-  return / is responding…$/.test(said) ? '<div class="tl-turn supervisor tl-typing" aria-hidden="true"><span class="tl-dots"><i></i><i></i><i></i></span></div>' : '';
+  const dot = tlDot(t) ? '<div class="tl-turn supervisor tl-typing" aria-hidden="true"><span class="tl-dots"><i></i><i></i><i></i></span></div>' : '';
+  const working = TL.working;
+  const w = working && typeof working === 'object' && Object.hasOwn(working, t.id) ? working[t.id] : null;
+  const turns = t.turns ?? [];
+  const o = turns.findLastIndex((x) => x.by === 'owner');
+  const wAt = Date.parse(w?.at ?? '');
+  const counts = !!w && o >= 0 && !!turns[o].id && w.turn === turns[o].id && turns.slice(o + 1).every((x) => x.by !== 'owner' && Date.parse(x.at) < wAt);
+  if (!counts) return dot;
+  if (w.stage === 'unfinished') return '<div class="tl-unfinished" data-tl-unfinished>A reply was started and not finished.</div>';
+  if (w.stage !== 'responding' || typeof w.partial !== 'string' || !w.partial || typeof w.part_at !== 'string') return dot;
+  const stopped = Date.now() - Date.parse(w.part_at) > TL_STOPPED_MS;
+  const name = w.by === 'responder' ? 'Responder' : 'Supervisor';
+  const meta = stopped ? `stopped writing <span data-age="${esc(w.part_at)}" title="${esc(when(w.part_at))}"></span>` : 'writing';
+  return `<div class="tl-turn supervisor" data-tl-partial><div class="tl-text ctx">${qblock(w.partial)}</div><div class="meta">${name} · ${meta}</div></div>${stopped ? '' : dot}`;
 }
 /* qt-stream end */
 /* term-js start */
