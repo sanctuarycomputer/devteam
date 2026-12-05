@@ -31,9 +31,17 @@ test('ask refuses an approval question with no --recommendation, and never takes
     }
     // the same in a class that pins no draft
     refused(said(askS('ns', ['--options', 'Yes', 'No'], { cls: 'governance-edit', links: false, question: 'Adopt new kit releases without asking?' })), /a governance-edit question needs --recommendation/, 'FY1 governance-edit: refused');
+    // merge-chore (a chore changing a file outside project/) and goal-change are in the list too
+    const mc = chore('ci', (w) => write(path.join(w, '.github/workflows/extra.yml'), 'name: extra\n'));
+    assert.ok(mc);
+    refused(said(askS('ci', ['--options', 'Yes', 'No', '--approves', 'chore-ci'], { cls: 'merge-chore', links: false, question: 'Land the extra workflow?' })), /a merge-chore question needs --recommendation/, 'FY1 merge-chore: refused');
+    const goal = W.goal('Checkout works', 5);
+    refused(said(askS('ns', ['--options', 'Yes', 'No', '--goal', goal, '--change', JSON.stringify({ priority: 9 })], { cls: 'goal-change', links: false, question: 'Move the checkout goal to 9?' })), /a goal-change question needs --recommendation/, 'FY1 goal-change: refused');
     // a clarification gathers the owner's words, approving nothing: no recommendation needed
     const clar = askS('ns', ['--kind', 'clarification']);
     assert.equal(clar.status, 0, `FY1 a clarification needs none\n${clar.err}`);
+    // given, it must be one of the choices: else every pick approves nothing and the owner is asked again
+    refused(said(askS('ns', ['--options', 'Yes, add as drafted', 'Edit', '--recommendation', 'Adopt it'])), /--recommendation "Adopt it" is none of the choices/, 'FY1 a recommendation no choice matches: refused');
     // given: the owner's pick of it is the one answer the merge needs
     const r = askS('ns', ['--options', 'Yes, add as drafted', 'Edit', '--recommendation', 'Yes, add as drafted']);
     assert.equal(r.status, 0, r.err);
@@ -52,13 +60,15 @@ test('an older question asked with no recommendation approves nothing, and askin
   const rel = FILES.strategy.rel;
   let n = 0;
   // a question as an older kit let it be asked: choices, no recommendation, the draft pinned
-  const legacy = (slug, { options = ['Yes, add as drafted', 'Edit'], cls = 'strategy-change', question } = {}) => {
+  const legacy = (slug, { options = ['Yes, add as drafted', 'Edit'], cls = 'strategy-change', question, links = true } = {}) => {
+    // (options: the old question's choices)
     const id = `q-20261203-2126${47100 + ++n}-supervisor`;
     const ref = g(['rev-parse', `chore-${slug}`], old);
-    supLine({ id, type: 'question', op: 'new', kind: 'owner-decision', class: cls, reasons: ['owner-only'], question: question ?? `Add this North star and Values to the strategy (${n})? Yes adds them as drafted; Edit with your changes.`, options, links: [{ title: 'The strategy', path: rel, ref, blob: g(['rev-parse', `${ref}:${rel}`], old) }] });
+    supLine({ id, type: 'question', op: 'new', kind: 'owner-decision', class: cls, reasons: ['owner-only'], question: question ?? `Add this North star and Values to the strategy (${n})? Yes adds them as drafted; Edit with your changes.`, options, ...(links ? { links: [{ title: 'The strategy', path: rel, ref, blob: g(['rev-parse', `${ref}:${rel}`], old) }] } : {}) });
     return id;
   };
-  const askAgain = (text, cls, more = []) => W.run(old, ['ask', '--question', text, '--options', 'Yes, add as drafted', 'Edit', '--recommendation', 'Yes, add as drafted', '--class', cls, '--reasons', 'owner-only', '--stake', '2', '--urgency', '1', '--new-because', 'the test asks again', '--from', ok(old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', text], SUP).split('\n')[0].trim(), ...more], SUP);
+  const askAgain = (text, cls, more = [], { because = true } = {}) => W.run(old, ['ask', '--question', text, '--options', 'Yes, add as drafted', 'Edit', '--recommendation', 'Yes, add as drafted', '--class', cls, '--reasons', 'owner-only', '--stake', '2', '--urgency', '1', ...(because ? ['--new-because', 'the test asks again'] : []), '--from', ok(old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', text], SUP).split('\n')[0].trim(), ...more], SUP);
+  const said = (r) => ({ status: r.status, text: `${r.out}\n${r.err}` });
   try {
     ok(old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'the supervisor\'s log starts'], SUP);
     const sha = chore('ns', (w) => write(path.join(w, rel), '# Strategy\n\nNorth star N1: revenue grows.\n'));
@@ -68,15 +78,32 @@ test('an older question asked with no recommendation approves nothing, and askin
     ok(old, ['answer', yes, '--choice', 'Yes, add as drafted']);
     refused(merge('ns', yes), /not its recommendation \(it has none\)/, 'FY2 an older Yes lands nothing at merge');
     refused(checkPr('chore-ns', sha, yes), /not its recommendation \(it has none\)/, 'FY2 nor at check-pr');
-    // asked again: the warning says it asks again only for that reason, and never to cite the old yes
-    const again = askAgain(text, 'strategy-change', ['--links', JSON.stringify([W.link('strategy', 'chore-ns')])]);
-    assert.equal(again.status, 0, again.err);
+    // a different decision about the same file gets no "asks again only for that reason"
+    const other = askAgain('Add this new refusal R4 to the strategy? Yes adds it as drafted; Edit with your changes.', 'strategy-change', ['--links', JSON.stringify([W.link('strategy', 'chore-ns')])], { because: false });
+    assert.equal(other.status, 0, other.err);
+    assert.match(other.err, new RegExp(`the owner answered a similar question before: ${yes}`), `FY3 a different decision, worded alike: the old one is named\n${other.err}`);
+    assert.doesNotMatch(other.err, /asks again only for that reason/, `FY3 a different decision: no such warning\n${other.err}`);
+    // asked again, with no --new-because: the old yes settles nothing, so ask lets it through, saying it
+    // asks again only for that reason, and never to cite the old yes; the owner's pick then lands
+    const again = askAgain(text, 'strategy-change', ['--links', JSON.stringify([W.link('strategy', 'chore-ns')])], { because: false });
+    assert.equal(again.status, 0, `FY2 asked again with no --new-because: not refused as decided\n${again.err}`);
+    assert.doesNotMatch(again.err, /the owner already decided this/, 'FY2 never refused as decided');
     assert.match(again.err, new RegExp(`the owner answered a similar question before: ${yes} .*this question asks again only for that reason, so tell the owner so`), `FY3 the warning names the reason\n${again.err}`);
     assert.doesNotMatch(again.err, /don't ask again|withdraw this and cite it \(merge --approved/, 'FY3 never says to cite the old yes');
+    ok(old, ['answer', again.out.trim(), '--choice', 'Yes, add as drafted']);
+    const landed = merge('ns', again.out.trim());
+    assert.equal(landed.status, 0, `FY2 the owner's pick of the new recommendation lands the draft\n${landed.text}`);
+    // once asked again, the old yes is replaced: a further ask names no "asks again only for that reason" for it
+    const third = askAgain(text, 'strategy-change', ['--links', JSON.stringify([W.link('strategy', 'chore-ns')])]);
+    assert.doesNotMatch(third.err, new RegExp(`${yes} .*asks again only for that reason`), `FY3 a replaced old yes: no such warning\n${third.err}`);
+    // after an Edit, the owner decided: asked again with no --new-because, it is refused as decided
+    const edited = legacy('ns', { question: 'Add the Values section to the strategy as drafted?' });
+    ok(old, ['answer', edited, '--choice', 'Edit']);
+    refused(said(askAgain('Add the Values section to the strategy as drafted?', 'strategy-change', ['--links', JSON.stringify([W.link('strategy', 'chore-ns')])], { because: false })), new RegExp(`the owner already decided this: ${edited}`), 'FY2 an Edit still settles it');
     // only after a yes: after an Edit, the owner's answer is the reason to ask again
-    for (const [pick, says] of [['Yes, add as drafted', true], ['Edit', false]]) {
-      const t = `Adopt the review checklist's ${says ? 'shorter' : 'longer'} wording for the release gate?`;
-      const g0 = legacy('ns', { cls: 'governance-edit', question: t });
+    for (const [pick, says, word] of [['Yes, add as drafted', true, 'shorter'], ['Edit', false, 'longer'], ['Yes, but shorter', false, 'plainer']]) {
+      const t = `Adopt the review checklist's ${word} wording for the release gate?`;
+      const g0 = legacy('ns', { cls: 'governance-edit', question: t, links: false, options: [pick === 'Yes, but shorter' ? pick : 'Yes, add as drafted', 'Edit'] });
       ok(old, ['answer', g0, '--choice', pick]);
       const r = askAgain(t, 'governance-edit');
       assert.match(r.err, new RegExp(`the owner answered a similar question before: ${g0}`), `FY3 after "${pick}": the earlier question is named\n${r.err}`);

@@ -10440,19 +10440,40 @@ function cmdExterior() {
   die('usage: exterior show [--json] | exterior check');
 }
 /* world-model end */
-// The classes an --approved answer approves only as recommended (ownerAnswer, goal set and goal
-// order): ask refuses an owner-decision in one with no --recommendation (askApprovalRecommendation),
-// so the owner's first yes is the one that approves and nothing forces the same question twice.
+// Classes that now require a recommendation at ask time: an --approved answer in them approves only as
+// recommended (ownerAnswer, goal set, goal order; so do others, such as ticket and plan merges,
+// recurring-edit, production-remediation, goal-met and registry-attest, whose asks already carry
+// one). ask refuses an owner-decision in one with no --recommendation (askApprovalRecommendation), so
+// the owner's first yes is the one that approves and nothing forces the same question twice.
 const APPROVED_NEEDS_RECOMMENDATION = ['strategy-change', 'self-change', 'exterior-change', 'governance-edit', 'process-edit', 'gate-change', 'goal-change', 'merge-chore'];
 // A choice or answer that starts with the word Yes.
 const YES_LABEL = /^\s*yes\b/i;
+// The owner's yes to an older question in one of those classes asked with no recommendation: it
+// approves nothing (ownerAnswer), so it settles nothing either; ask lets the same question through
+// again, saying why, never pointing at --approved. After an Edit or a No, the answer is the owner's
+// decision, as for any question.
+function unusableYes(v) {
+  const said = String(v?.label ?? v?.answer ?? '');
+  return !!v && v.status === 'answered' && v.answered_by === 'owner' && APPROVED_NEEDS_RECOMMENDATION.includes(v.class) && !String(v.recommendation ?? '').trim() && YES_LABEL.test(said) && !/^\s*yes\s*[,.:;—–-]?\s*but\b/i.test(said);
+}
+// a later question (not withdrawn) of v's class asking nearly the same: the owner was asked again, and
+// that question is the one that counts, so v's yes is no reason to ask again
+function unusableYesReplaced(v) {
+  return questions().some((x) => x.id !== v.id && x.class === v.class && x.status !== 'withdrawn' && String(x.asked_at ?? '') > String(v.answered_at ?? '') && nearlySameQuestion(x.question, v.question));
+}
 // ask, on an owner-decision in one of those classes: refused with no --recommendation, naming the flag
 // (returned, so ask says it after its check for a decision the owner already made). The kit never
 // picks one itself: which choice approves which text is the supervisor's to say, consistent with the
 // question and its context ("as drafted" doesn't say which draft). { refusal } or { refusal: null }.
 function askApprovalRecommendation({ cls, kind, recommendation }) {
-  if (!APPROVED_NEEDS_RECOMMENDATION.includes(cls) || kind !== 'owner-decision' || String(recommendation ?? '').trim()) return { refusal: null };
+  if (!APPROVED_NEEDS_RECOMMENDATION.includes(cls) || kind !== 'owner-decision') return { refusal: null };
   const labels = flags.choices !== undefined ? [].concat(jsonFlag('choices') ?? []).map((c) => String(c?.label ?? '')) : flags.options !== undefined ? listFlag('options').map(String) : [];
+  // given, it is one of the choices when there are any: an answer approves only as recommended, so a
+  // recommendation no choice matches makes every pick approve nothing, and the owner is asked again
+  if (String(recommendation ?? '').trim()) {
+    const norm = (x) => String(x ?? '').trim().toLowerCase();
+    return { refusal: labels.length && !labels.some((l) => norm(l) === norm(recommendation)) ? `--recommendation "${recommendation}" is none of the choices (${labels.map((l) => `"${l}"`).join(', ')}): a ${cls} answer approves only as recommended, so the owner's pick of any of them would approve nothing and they would be asked again; recommend one of them by its label` : null };
+  }
   return { refusal: `a ${cls} question needs --recommendation: merge --approved (and goal set, goal order) takes the owner's answer to a ${cls} question only when it is the question's recommendation, so a question without one approves nothing and the owner would be asked again. Give --recommendation "<the choice you recommend>", the one whose pick approves what the question and its context say it does${labels.length ? '' : ', or ask it as --kind clarification to gather the owner\'s words'}` };
 }
 function ownerAnswer(qid, what) {
@@ -11619,11 +11640,14 @@ function askLikeWarnings({ text, question, cls, kind, about, newBecause }) {
   const close = ix.docs.map((d) => ({ d, ...searchSimilar(ix, text, d) })).filter((c) => c.coverage >= 0.6 && c.ratio >= 0.3).sort((a, b) => b.ratio - a.ratio);
   const line = (s) => quoteData(capBytes300(s));
   const reaskable = (k, secrets) => !(k === 'owner-action' && !(secrets ?? []).length);
-  const like = (c) => c.d.q && c.d.q.answered_by === 'owner' && !REASK_EXEMPT(c.d.q.class, c.d.q.kind) && reaskable(c.d.q.kind, c.d.q.secrets) && settlesClass(c.d.q, cls, kind) && nearlySameQuestion(question, c.d.q.question) && sameWork(about, c.d.q) && !answerSpent(c.d.q);
+  const alike = (c) => c.d.q && c.d.q.answered_by === 'owner' && !REASK_EXEMPT(c.d.q.class, c.d.q.kind) && reaskable(c.d.q.kind, c.d.q.secrets) && settlesClass(c.d.q, cls, kind) && nearlySameQuestion(question, c.d.q.question) && sameWork(about, c.d.q) && !answerSpent(c.d.q);
+  // a yes --approved can never take (unusableYes) settles nothing: asking again is how it lands, said below
+  const like = (c) => alike(c) && !unusableYes(c.d.q);
   const same = close.find(like);
+  const stale = !same && close.find((c) => alike(c) && unusableYes(c.d.q));
   if (same && !REASK_EXEMPT(cls, kind) && !about.sensor && reaskable(kind, about.secrets) && !newBecause) die(reaskWords(same.d.q));
   // asked again: the owner reads why only on a question that asks again what they decided
-  if (newBecause && !same) { warn('--new-because is for asking again a decision the owner made; nothing they answered is that decision, so it is left off'); newBecause = null; }
+  if (newBecause && !same && !stale) { warn('--new-because is for asking again a decision the owner made; nothing they answered is that decision, so it is left off'); newBecause = null; }
   for (const c of close.filter((x) => x.d.rule).slice(0, 3)) {
     const k = c.d.rule;
     if (cls && writerClass(k.created_by) === 'owner' && k.scope === `class:${cls}`) warn(`a standing rule may settle this: ${k.id} ${line(k.statement)}. If it does, withdraw this question and cite it (--approved ${k.id})`);
@@ -11634,7 +11658,8 @@ function askLikeWarnings({ text, question, cls, kind, about, newBecause }) {
     if (isDoorQuestion(c.d.q)) warn(`the owner answered a similar one-way door before: ${c.d.q.id} ${line(c.d.q.question)} (answer: ${line(c.d.q.answer)}). If it covers this decision, withdraw this and cite it, never ask it again (supervisor.md §6): act --class approve-plan --approved ${c.d.q.id}, with "- Goal-level door: ${c.d.q.id} covers this plan" in the plan review when it was asked for the goal`);
     // an earlier yes --approved can't take (asked with no recommendation) is the only reason to ask again;
     // after an Edit or a No, the owner's own answer is the reason, so this is never said then
-    else if (APPROVED_NEEDS_RECOMMENDATION.includes(c.d.q.class) && !String(c.d.q.recommendation ?? '').trim() && YES_LABEL.test(String(c.d.q.label ?? c.d.q.answer ?? ''))) warn(`the owner answered a similar question before: ${c.d.q.id} ${line(c.d.q.question)} (answer: ${line(c.d.q.answer)}). It was asked with no recommendation, so --approved can't take it (a ${c.d.q.class} answer approves only as recommended); this question asks again only for that reason, so tell the owner so in its words, with the answer they gave`);
+    // only for the same decision (alike: nearly the same question, about the same work, settling this class)
+    else if (alike(c) && unusableYes(c.d.q) && !unusableYesReplaced(c.d.q)) warn(`the owner answered a similar question before: ${c.d.q.id} ${line(c.d.q.question)} (answer: ${line(c.d.q.answer)}). It was asked with no recommendation, so --approved can't take it (a ${c.d.q.class} answer approves only as recommended). If it was this very call, this question asks again only for that reason, so tell the owner so in its words, with the answer they gave`);
     else warn(`the owner answered a similar question before: ${c.d.q.id} ${line(c.d.q.question)} (answer: ${line(c.d.q.answer)}). If it was this very call and that answer is unused, withdraw this and cite it (--approved ${c.d.q.id}); otherwise it approves nothing here, so use it in your recommendation`);
   }
   return newBecause;
@@ -22531,7 +22556,7 @@ function collectMetrics(since, reviewsSince = 0) {
     // Every project has one, an older one too: high (wait keeps raising it, and nothing is held back) until the supervisor has a
     // draft in front of the owner, then medium while the owner reads it.
     const strategyAsked = questions().some((q) => q.status === 'open' && q.class === 'strategy-change');
-    if (live.length && sState !== 'written') add(strategyAsked ? 'medium' : 'high', 'strategy-unwritten', strategyRel, sState === 'missing' ? `${plural(live.length, 'goal')} running and no strategy on ${settings.main_branch}` : `${plural(live.length, 'goal')} running and the strategy is still the template`, `draft it next, while work carries on, in a chore from what you can read, then ask the owner to approve it (ask --class strategy-change --from <id> --links <the draft> --options "Yes, add as drafted" "Edit" --recommendation "Yes, add as drafted"; supervisor.md §1)${sState === 'missing' ? '; init writes the template' : ''}`);
+    if (live.length && sState !== 'written') add(strategyAsked ? 'medium' : 'high', 'strategy-unwritten', strategyRel, sState === 'missing' ? `${plural(live.length, 'goal')} running and no strategy on ${settings.main_branch}` : `${plural(live.length, 'goal')} running and the strategy is still the template`, `draft it next, while work carries on, in a chore from what you can read, then ask the owner to approve it (ask --class strategy-change --from <id> --links '[{"title":"The strategy","path":"${strategyRel}","ref":"chore-<slug>"}]' --options "Yes, add as drafted" "Edit" --recommendation "Yes, add as drafted"; supervisor.md §1)${sState === 'missing' ? '; init writes the template' : ''}`);
     selfFindings(add);
     exteriorFindings(add);
     const all = questions();
