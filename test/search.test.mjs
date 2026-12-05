@@ -146,7 +146,7 @@ test("ask: rules and earlier answers that look like the question, as warnings th
   const { old, ok, run } = F;
   const SUP = { DEVTEAM_ROLE: 'supervisor' };
   try {
-    const q1 = ok(old, ['ask', '--question', 'Should we adopt new devteam releases without asking?', '--class', 'governance-edit', '--choices', '[{"label":"Yes"},{"label":"No"}]'], SUP).trim();
+    const q1 = ok(old, ['ask', '--question', 'Should we adopt new devteam releases without asking?', '--class', 'governance-edit', '--choices', '[{"label":"Yes"},{"label":"No"}]', '--recommendation', 'Yes'], SUP).trim();
     ok(old, ['answer', q1, 'Yes']);
     ok(old, ['knowledge', 'add', '--kind', 'preference', '--statement', 'Always adopt new devteam releases without asking', '--scope', 'class:governance-edit', '--owner']);
     // the same decision the owner already made is refused, pointing at the answer to cite

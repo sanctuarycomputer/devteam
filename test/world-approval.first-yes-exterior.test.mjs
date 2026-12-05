@@ -16,8 +16,13 @@ test('an earlier Yes on an exterior question is its staleness base until a later
     W.onMain({ [STRAT]: `${world2('strategy.md')}\nA new aim.\n` });
     assert.equal(stale(), 1, 'FYX no answer pins it: the last commit changing it is the base, and the strategy moved since');
     const head = W.g(['rev-parse', 'origin/main'], W.old);
-    const q = 'q-20261203-212647190-supervisor';
     fs.mkdirSync(path.join(W.old, 'docs/devteam/run/log'), { recursive: true });
+    // a bare Yes to an inverted question (keep the exterior as it was) is no base
+    const inv = 'q-20261203-212647180-supervisor';
+    W.supLine({ id: inv, type: 'question', op: 'new', kind: 'owner-decision', class: 'exterior-change', reasons: ['owner-only'], question: 'Keep the earlier exterior rather than the linked draft?', options: ['Yes', 'No, adopt the draft'], links: [{ title: 'The exterior', path: EXT, ref: head, blob: W.blob(EXT) }] });
+    W.answer(inv, 'Yes');
+    assert.equal(stale(), 1, 'FYX a bare Yes names no act on the draft: no base');
+    const q = 'q-20261203-212647190-supervisor';
     W.supLine({ id: q, type: 'question', op: 'new', kind: 'owner-decision', class: 'exterior-change', reasons: ['owner-only'], question: 'Add this exterior as drafted?', options: ['Yes, add as drafted', 'Edit'], links: [{ title: 'The exterior', path: EXT, ref: head, blob: W.blob(EXT) }] });
     W.answer(q, 'Yes, add as drafted');
     assert.equal(stale(), 0, 'FYX the owner\'s earlier Yes, drawn at today\'s strategy, is the base');

@@ -12,7 +12,9 @@ const { P, FILES, refused, re, world, json, write, SUP } = await setup();
 // labels that start with yes but say more than a yes to the whole draft: each declines, narrows or puts
 // it off in words no list of words to refuse would hold, so none is ever a yes to the draft
 // a plain "Yes" choice whose detail or effect, shown beside it, narrows the draft
-const NARROWED = [[{ label: 'Yes', detail: 'adds only the North star; the Values stay out' }, 'a detail that narrows'], [{ label: 'Yes, add as drafted', effect: 'users see the North star only' }, 'an effect that narrows'], [{ label: 'Yes', detail: 'adds it as drafted, next week' }, 'a detail that puts it off']];
+const NARROWED = [[{ label: 'Yes, add as drafted', detail: 'adds only the North star; the Values stay out' }, 'a detail that narrows'], [{ label: 'Yes, add as drafted', effect: 'users see the North star only' }, 'an effect that narrows'], [{ label: 'Yes, add as drafted', detail: 'adds it as drafted, next week' }, 'a detail that puts it off']];
+// a bare Yes answers the question as worded: here it keeps the current strategy, not the draft
+const INVERTED = 'Keep the current strategy rather than the linked draft?';
 const QUALIFIED = ['Yes, use the current strategy', 'Yes, take the old version', 'Yes, adopt the North star, reject the Values', 'Yes, add the North star', 'Yes, add as a trial', 'Yes, merge it next week'];
 
 // The owner's first Yes approves the draft (no forced re-ask): ask gives a world file's question the
@@ -24,7 +26,7 @@ test('a governance question\'s first Yes approves its draft: ask takes the Yes c
   const rel = FILES.strategy.rel;
   const from = ok(old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the first-yes asks came from'], SUP).split('\n')[0].trim();
   let n = 0;
-  const askS = (slug, more) => W.run(old, ['ask', '--question', `Add this North star to the strategy (${++n})?`, '--class', 'strategy-change', '--reasons', 'owner-only', '--stake', '2', '--urgency', '1', '--new-because', 'the test asks again', '--from', from, '--links', JSON.stringify([link('strategy', `chore-${slug}`)]), ...more], SUP);
+  const askS = (slug, more, question) => W.run(old, ['ask', '--question', question ?? `Add this North star to the strategy (${++n})?`, '--class', 'strategy-change', '--reasons', 'owner-only', '--stake', '2', '--urgency', '1', '--new-because', 'the test asks again', '--from', from, '--links', JSON.stringify([link('strategy', `chore-${slug}`)]), ...more], SUP);
   try {
     const sha = chore('ns', (w) => write(path.join(w, rel), '# Strategy\n\nNorth star N1: revenue grows.\n'));
     // no choices, no recommendation: refused, naming the flag
@@ -45,10 +47,17 @@ test('a governance question\'s first Yes approves its draft: ask takes the Yes c
       refused({ status: x.status, text: `${x.out}\n${x.err}` }, /its detail or effect says more than a yes to the whole draft/, `FY1 ${why}: refused`);
       assert.doesNotMatch(x.err, /is taken as it/, `FY1 ${why}: never taken`);
     }
-    const restated = askS('ns', ['--choices', JSON.stringify([{ label: 'Yes', detail: 'Adds them as drafted.' }, { label: 'Edit' }])]);
+    const restated = askS('ns', ['--choices', JSON.stringify([{ label: 'Yes, add as drafted', detail: 'Adds them as drafted.' }, { label: 'Edit' }])]);
+    // a bare Yes, or a verb with no object, names no act on the draft: refused, never taken; the
+    // inverted question (Yes keeps the current strategy) and a context that narrows the Yes among them
+    for (const [opts, more, question, why] of [[['Yes', 'No, adopt the draft'], [], INVERTED, 'the inverted question'], [['Yes', 'Edit'], ['--context', 'Yes adds only the North star; the Values stay out.'], undefined, 'a context that narrows'], [['Yes, add', 'Edit'], [], undefined, 'a verb with no object'], [['Yes, add it', 'Edit'], [], undefined, 'a pronoun alone']]) {
+      const x = askS('ns', ['--options', ...opts, ...more], question);
+      refused({ status: x.status, text: `${x.out}\n${x.err}` }, /needs --recommendation/, `FY1 ${why}: refused`);
+      assert.doesNotMatch(x.err, /is taken as it/, `FY1 ${why}: never taken`);
+    }
     assert.equal(restated.status, 0, `FY1 a detail that only restates the whole draft: taken\n${restated.err}`);
     // the closed list's other forms are taken too
-    for (const l of ['Yes', 'Yes, land it as drafted', 'Yes — adopt the draft']) {
+    for (const l of ['Yes, land this version', 'Yes, land it as drafted', 'Yes — adopt the draft']) {
       const x = askS('ns', ['--options', l, 'Edit']);
       assert.equal(x.status, 0, `FY1 "${l}" is a yes to the whole draft\n${x.err}`);
       assert.match(x.err, new RegExp(`no --recommendation, so "${re(l)}" is taken as it`), `FY1 "${l}" taken`);
@@ -116,8 +125,12 @@ test('an answer from before: a "Yes…" pick on a strategy question with no reco
       ok(old, ['answer', q, '--choice', c.label]);
       refused(merge('ns', q), /not its recommendation \(it has none\)/, `FY2 ${why}: approves nothing`);
     }
-    const whole = legacy('ns', { choices: [{ label: 'Yes', detail: 'Adds them as drafted.' }, { label: 'Edit' }] });
-    ok(old, ['answer', whole, '--choice', 'Yes']);
+    // the inverted question's bare Yes keeps the current strategy: it lands no draft
+    const inverted = legacy('ns', { options: ['Yes', 'No, adopt the draft'], question: INVERTED });
+    ok(old, ['answer', inverted, '--choice', 'Yes']);
+    refused(merge('ns', inverted), /not its recommendation \(it has none\)/, 'FY2 the inverted question\'s bare Yes approves nothing');
+    const whole = legacy('ns', { choices: [{ label: 'Yes, add as drafted', detail: 'Adds them as drafted.' }, { label: 'Edit' }] });
+    ok(old, ['answer', whole, '--choice', 'Yes, add as drafted']);
     assert.equal(merge('ns', whole).status, 0, 'FY2 a detail that only restates the whole draft: it lands');
     // another class of no recommendation (not a pinned draft) is not carried
     const gov = legacy('ns', { cls: 'governance-edit' });
@@ -171,6 +184,14 @@ test('an answer from before stops approving: from chat, once a later question as
     const said = run(old, ['answer', chat, 'Yes, add as drafted', '--from-chat', '--said', 'sure go ahead'], SUP);
     assert.equal(said.status, 0, said.err);
     refused(merge('ns', chat), /not its recommendation \(it has none\)/, 'FY4 a chat relay approves nothing');
+    // nor is the supervisor's relay of the owner's turn in a thread
+    const thr = legacy('ns');
+    const t = /t-\d{8}-\d{9}-[a-z0-9-]+/.exec(ok(old, ['thread', 'new', 'About the North star draft']))[0];
+    ok(old, ['thread', 'reply', t, `Asking you here too: ${thr}`, '--refs', `question:${thr}`], SUP);
+    const u = /u-\d{8}-\d{9}-[a-z0-9-]+/.exec(ok(old, ['thread', 'say', t, 'Yes, add as drafted']))[0];
+    const relayed = run(old, ['answer', thr, 'Yes, add as drafted', '--from-turn', u], SUP);
+    assert.equal(relayed.status, 0, relayed.err);
+    refused(merge('ns', thr), /not its recommendation \(it has none\)/, 'FY4 a thread relay approves nothing');
     // the owner's own pick lands it, until a later question asks about the file: open, then answered otherwise
     const first = legacy('ns');
     ok(old, ['answer', first, '--choice', 'Yes, add as drafted']);
