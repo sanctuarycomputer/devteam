@@ -1984,6 +1984,7 @@ const CLASS_WORDS = Object.freeze({
   'production-migration': 'Changing production data',
   'incident-fix': 'Fixing a production incident',
   'production-remediation': 'Restarting, scaling or rolling back production',
+  'innovation-goal': 'Starting a goal the innovation work proposed',
   'merge-word': 'Merging a ticket',
   'approve-feature-plan': "Approving a feature's plan",
   'merge-chore': 'Merging a chore',
@@ -2197,6 +2198,10 @@ function integrity(o, file) {
   if (o.type === 'thread' && (o.shot !== undefined || o.noshot !== undefined) && !isObj(o.ready)) return 'shot and noshot go on a line that writes ready';
   if (o.type === 'thread' && o.unready !== undefined && o.ready !== null) return 'unready goes on a line that writes ready: null';
   if (o.type === 'thread' && o.shot !== undefined && o.noshot !== undefined) return 'shot and noshot never go together';
+  // innovation-goal (constitution.md §2): the supervisor sets a goal's status only to ready, starting
+  // an innovation goal, and names the decision that started it; started goes with nothing else
+  if (o.type === 'goal' && cls === 'supervisor' && o.status !== undefined && o.status !== 'ready') return 'supervisor may not set goal.status';
+  if (o.type === 'goal' && cls === 'supervisor' && (o.status !== undefined || o.started !== undefined) && !(o.status === 'ready' && typeof o.started === 'string')) return "the supervisor sets a goal's status only to ready when it starts an innovation goal, naming the decision in started";
   const allowed = auth.set[o.type]?.[cls];
   if (!allowed) return `${cls} may not change ${o.type} lines`;
   if (!body.length) return 'a set line changes at least one field';
@@ -11324,7 +11329,7 @@ function trustTable() {
   return Object.entries(ladder().classes).map(([cls, def]) => {
     const ev = trustEvidence(cls);
     const rung = rungFor(cls);
-    return { class: cls, about: def.about, rung, rung_name: RUNG[rung], ceiling: def.ceiling, start: def.start, ...ev, can_ask: rung < def.ceiling && ev.meets_agreement, history: rungHistory(cls) };
+    return { class: cls, about: def.about, rung, rung_name: RUNG[rung], ceiling: def.ceiling, start: def.start, ...ev, can_ask: rung < def.ceiling && ev.meets_agreement, history: rungHistory(cls), ...(cls === 'innovation-goal' ? { outcomes: innovationScoreboard() } : {}) };
   });
 }
 
@@ -11402,6 +11407,7 @@ function cmdTrust() {
   const rows = trustTable();
   if (flags.json) return json(rows);
   for (const r of rows) out(`${r.class.padEnd(20)} rung ${r.rung} (${r.rung_name}) of ${r.ceiling}; agreement ${r.agreement ?? '-'} on ${r.agreement_questions.length}; acts since last drop ${r.acts_since_drop}; corrections ${r.corrections}${r.can_ask ? '  -> evidence supports a trust question' : ''}`);
+  for (const x of rows.find((r) => r.class === 'innovation-goal')?.outcomes ?? []) out(`  ${x.goal} ${x.title}: ${x.baseline ?? '-'} at start, ${x.latest ?? '-'} now, target ${x.target ?? '-'}; review ${x.review_at}${x.review_due ? ' (due)' : ''}${x.corrected ? '; corrected' : ''}`);
 }
 
 // ===== 8. decide and act =====
@@ -11791,7 +11797,7 @@ function askLine({ thread, about, reask } = {}) {
       if (decision) die(`${flags.choices !== undefined ? '--choices' : '--options'} "${labels[0]}" is one choice, so there is nothing to choose: give each choice its own value (--options "a" "b"), or leave the choices out and the owner answers in words`);
     }
   }
-  if (asksGoalApproval({ goal: flagStr('goal'), kind, question: q, choices: jsonFlag('choices'), options: asList(flags.options), recommendation: flagStr('recommendation'), def: flagStr('default') })) die(`this asks the owner to approve ${flagStr('goal')} (a draft goal), but goal decide uses only a goal-approval answer, so a yes to a ${kind} question is wasted: ask it with ask --kind goal-approval --goal ${flagStr('goal')} --links '<the design>' (planning.md §1). If it decides one part of the design instead, ask that part in its own words, with choices that say what each does`);
+  if (cls !== 'innovation-goal' && asksGoalApproval({ goal: flagStr('goal'), kind, question: q, choices: jsonFlag('choices'), options: asList(flags.options), recommendation: flagStr('recommendation'), def: flagStr('default') })) die(`this asks the owner to approve ${flagStr('goal')} (a draft goal), but goal decide uses only a goal-approval answer, so a yes to a ${kind} question is wasted: ask it with ask --kind goal-approval --goal ${flagStr('goal')} --links '<the design>' (planning.md §1). If it decides one part of the design instead, ask that part in its own words, with choices that say what each does`);
   if (['proposal', 'trust'].includes(kind)) upkeepAllows(`a ${kind} question`);
   const L = ladder();
   if (kind === 'goal-approval') {
@@ -11810,6 +11816,18 @@ function askLine({ thread, about, reask } = {}) {
     if (cls) die('a goal-approval question has no --class: approving a goal is never delegated');
   }
   if (kind === 'goal-definition' && cls) die('a goal-definition question has no --class: defining a goal is never delegated (reason goal-ambiguity)');
+  // innovation-goal (constitution.md §2): asked about one innovation goal still a draft, whose yes
+  // goal start cites; below rung 2 silence is never a yes, so no default
+  if (cls === 'innovation-goal' && !['trust', 'proposal'].includes(kind)) {
+    const g = logGet(flagStr('goal') ?? '');
+    if (g?.type !== 'goal' || !isObj(g.innovation)) die('an innovation-goal question names its innovation goal: --goal <g-id> (one drafted with goal add --class innovation-goal)');
+    if ((g.status ?? 'draft') !== 'draft') die(`${g.id} is ${g.status}; only a draft innovation goal is asked about`);
+    const gaps = innovationGaps(g.innovation, g);
+    if (gaps.length) die(`${g.id} doesn't show every test, so it is the owner's (tier C), asked as a goal for them to approve:\n  - ${gaps.join('\n  - ')}`);
+    if (!flagStr('recommendation')?.trim()) die('an innovation-goal question recommends starting it (--recommendation): goal start takes only that answer, or its default');
+    const r = rungFor('innovation-goal');
+    if (r < 2 && flagStr('default') !== undefined) die(`innovation-goal is on rung ${r} (${RUNG[r]}): a default never stands in for the owner there, so no --default`);
+  }
   // goal-change --order: one question proposing a whole goal order, applied by goal order --approved
   const orderAsked = goalOrderFlag(cls);
   // recurring-edit: the exact job change only the owner's Yes approves, entry by entry
@@ -20111,6 +20129,87 @@ function atTargetView(g) {
   const q = questions().find((x) => x.class === 'goal-met' && x.goal === g.id && x.status === 'open');
   return { value: r.measure.value, at: r.created_at, source: r.source ?? null, ...(r.sha ? { sha: r.sha } : {}), question: q?.id ?? null };
 }
+// ===== innovation goals (constitution.md §2, tier B) =====
+// A goal the innovation pipeline proposed may start on the ladder class innovation-goal when it
+// shows all five tests; one that can't show any one of them is the owner's (tier C), so every gap
+// is named and nothing is written. The evidence is kept on the goal's first line (innovation), with
+// the run that proposed it, the repo paths it touches and the date its outcome is reviewed.
+const INNOVATION_TESTS = {
+  serves: 'the north-star or How-it-wins line of the strategy it serves, quoted from it (or its id, W1)',
+  reversible: 'how it is undone',
+  spend: "how it fits under the pipeline's spend ceiling",
+  inside_repo: 'why it has no effect outside the repo',
+  owner_text: 'why it changes no strategy, value, Self, exterior or governance text',
+};
+// The owner's texts and the rules: no innovation goal touches them (constitution.md §2, §5).
+const innovationOwnerPaths = () => [`${kitRel}/governance/`, `${kitRel}/process/`, strategyRel, selfRel(), EXTERIOR_REL(), `${projectRel}/settings.md`, `${projectRel}/recurring.json`];
+const OWNER_TEXT_WORDS = /(?:^|[^\w.-])(?:strategy\.md|self\.md|exterior\.md|settings\.md|recurring\.json|constitution(?:\.md)?|governance\/|process\/)/i;
+// A touched path that is, or (as a glob) could cover, one of the owner's texts; or one outside the repo.
+function innovationTouchGap(t) {
+  const raw = String(t ?? '').trim();
+  if (!raw) return 'an empty path';
+  if (/^[a-z][a-z0-9+.-]*:/i.test(raw) || raw.startsWith('/') || raw.startsWith('~') || raw.split(/[\\/]/).includes('..')) return `${raw} is outside the repo`;
+  const p = path.posix.normalize(raw.replace(/\\/g, '/')).replace(/^\.\//, '');
+  const glob = p.search(/[*?[{]/);
+  const fixed = glob < 0 ? p : p.slice(0, glob);
+  for (const o of innovationOwnerPaths()) {
+    const dir = o.endsWith('/');
+    if (glob < 0 ? (dir ? `${p}/`.startsWith(o) || o.startsWith(`${p}/`) : p === o || o.startsWith(`${p}/`)) : o.startsWith(fixed)) return `${raw} touches ${o.replace(/\/$/, '')}, the owner's`;
+  }
+  return null;
+}
+function strategyText() {
+  return projectInRepo && mainRef() ? git(['show', `${mainRef()}:${strategyRel}`]) : readText(path.join(projectDir, 'strategy.md'));
+}
+// Every reason the goal isn't tier B; empty when it is.
+function innovationGaps(inn, g) {
+  const gaps = [];
+  if (!isObj(inn)) return ['no innovation evidence'];
+  if (typeof inn.run !== 'string' || !inn.run.trim()) gaps.push('no --run: the innovation run that proposed it');
+  const tests = isObj(inn.tests) ? inn.tests : {};
+  for (const [k, what] of Object.entries(INNOVATION_TESTS)) if (typeof tests[k] !== 'string' || !tests[k].trim()) gaps.push(`test ${k} has no evidence: ${what}`);
+  const extra = Object.keys(tests).filter((k) => !INNOVATION_TESTS[k]);
+  if (extra.length) gaps.push(`--evidence has ${extra.join(', ')}, which is no test (${Object.keys(INNOVATION_TESTS).join(', ')})`);
+  if (typeof tests.serves === 'string' && tests.serves.trim()) {
+    const flat = (x) => String(x ?? '').replace(/\*\*/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+    const text = strategyText();
+    const state = strategyState();
+    const said = flat(tests.serves);
+    const id = /^w\d+$/.test(said) ? said : null;
+    if (state !== 'written') gaps.push(`test serves: ${strategyRel} is ${state === 'missing' ? 'not on main' : 'still the template'}, so there is no north-star or How-it-wins line to serve`);
+    else if (id ? !new RegExp(`\\*\\*${id}\\*\\*`, 'i').test(text) : said.length < 12 || !flat(text).includes(said)) gaps.push(`test serves: "${tests.serves.trim()}" is not ${id ? 'a How-it-wins line' : 'a line'} of ${strategyRel}; quote the line it serves, or give its id (W1)`);
+  }
+  const touches = Array.isArray(inn.touches) ? inn.touches : [];
+  if (!touches.length) gaps.push('no --touches: the repo paths it would change');
+  for (const t of touches) { const why = innovationTouchGap(t); if (why) gaps.push(`test owner_text: ${why}`); }
+  for (const [k, v] of [['title', g?.title], ['outcome', g?.outcome]]) if (OWNER_TEXT_WORDS.test(String(v ?? ''))) gaps.push(`test owner_text: its ${k} names the owner's texts ("${v}")`);
+  if (typeof inn.review_at !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(inn.review_at) || Number.isNaN(Date.parse(inn.review_at))) gaps.push('no --review-at <YYYY-MM-DD>: when its outcome is reviewed');
+  else if (inn.review_at <= dateOnly(nowIso())) gaps.push(`--review-at ${inn.review_at} is not after today`);
+  return gaps;
+}
+// The innovation evidence from goal add's flags: --run, --evidence '{…}' (or one flag per test),
+// --touches, --review-at.
+function innovationFlags() {
+  const ev = flags.evidence !== undefined ? jsonFlag('evidence') : {};
+  if (!isObj(ev)) die(`--evidence is a JSON object with one entry per test: ${Object.keys(INNOVATION_TESTS).join(', ')}`);
+  const tests = { ...ev };
+  for (const k of Object.keys(INNOVATION_TESTS)) { const v = flagStr(`test-${k.replace(/_/g, '-')}`); if (v !== undefined) tests[k] = v; }
+  return { run: flagStr('run')?.trim() ?? '', tests: Object.fromEntries(Object.entries(tests).map(([k, v]) => [k, typeof v === 'string' ? v.trim() : v])), touches: flags.touches !== undefined ? listFlag('touches') : [], review_at: flagStr('review-at')?.trim() ?? '' };
+}
+// The scoreboard: each innovation goal started, its baseline (the latest reading when it started),
+// its latest reading, and whether its review date has come. The retro and trust read it.
+function innovationScoreboard() {
+  const today = dateOnly(nowIso());
+  return logObjects('goal').filter((g) => isObj(g.innovation) && g.started).map((g) => {
+    const d = logGet(g.started);
+    const at = g.updates.find((u) => u.started === g.started)?.at ?? d?.created_at ?? null;
+    const rs = goalReadings(g.id).slice().sort(byTime);
+    const before = rs.filter((r) => !at || r.created_at <= at).pop() ?? null;
+    const last = rs.pop() ?? null;
+    const m = measureOf(g);
+    return { goal: g.id, title: g.title, run: g.innovation.run, started: g.started, started_at: at, status: g.status ?? 'draft', corrected: !!(d && correctionOf(d)), measure: m.description ?? null, target: m.target ?? null, direction: m.direction ?? null, baseline: before?.measure?.value ?? null, latest: last?.measure?.value ?? null, review_at: g.innovation.review_at, review_due: g.innovation.review_at <= today };
+  });
+}
 function cmdGoal() {
   const [sub, id] = positional;
   const writer = () => (flags.owner ? ownerWriter() : (supervisorOnly('goal'), { by: 'supervisor' }));
@@ -20142,9 +20241,59 @@ function cmdGoal() {
     const from = fromFlag();
     const f = fields();
     if (!f.title) die('goal add needs --title');
+    // innovation-goal (constitution.md §2, tier B): a goal the innovation pipeline proposed, with the
+    // run that proposed it and evidence for each of the five tests; fail closed, naming every gap
+    const cls = flagStr('class');
+    if (cls !== undefined && cls !== 'innovation-goal') die(`goal add --class is innovation-goal or left out; a goal the owner asked for needs no class (${cls} isn't one)`);
+    if (cls === undefined && ['run', 'evidence', 'touches', 'review-at', ...Object.keys(INNOVATION_TESTS).map((k) => `test-${k.replace(/_/g, '-')}`)].some((k) => flags[k] !== undefined)) die('--run, --evidence, --touches and --review-at go with --class innovation-goal');
+    let innovation;
+    if (cls === 'innovation-goal') {
+      if (writerClass(by) !== 'supervisor') die('an innovation goal is the supervisor\'s to draft from the pipeline\'s run; the owner adds a goal without a class');
+      innovation = innovationFlags();
+      const gaps = innovationGaps(innovation, f);
+      if (gaps.length) die(`not an innovation goal: it is the owner's (tier C, constitution.md §2) until every test is shown:\n  - ${gaps.join('\n  - ')}`);
+    }
     registryPreconditionCheck(f.title, f);
-    if (!from && writerClass(by) !== 'owner') die("no --from: where this goal came from is unknown; name the owner's turn, the relayed-ask record or the record it came from (--from <id>)");
-    return out(appendLog({ type: 'goal', status: 'draft', ...f, from }, by).id);
+    if (!from && !innovation && writerClass(by) !== 'owner') die("no --from: where this goal came from is unknown; name the owner's turn, the relayed-ask record or the record it came from (--from <id>)");
+    const born = appendLog({ type: 'goal', status: 'draft', ...f, from, innovation }, by).id;
+    if (innovation) out(`${born}\nan innovation goal: define it and read its baseline, then goal start ${born} (on rung ${rungFor('innovation-goal')}, ${RUNG[rungFor('innovation-goal')]})`);
+    else out(born);
+    return;
+  }
+  // goal start: an innovation goal starts on the ladder (constitution.md §2, innovation-goal). On
+  // rung 3 the supervisor starts it and reports it; below, it cites the owner's yes to an
+  // innovation-goal question about it (--approved <qid>), or on rung 2 that question's default once
+  // its deadline passed. The decision it writes is what the owner corrects, and a correction drops
+  // the class to rung 1 (Moving down).
+  if (sub === 'start') {
+    supervisorOnly('goal start');
+    const g = logGet(id ?? '');
+    if (g?.type !== 'goal') die('usage: goal start <g-id> [--approved <qid>] [--rationale "…"]');
+    if (!isObj(g.innovation)) die(`${id} is no innovation goal: a goal the owner asked for starts with their goal decide ${id} approve (goal-change is theirs, constitution.md §2)`);
+    if ((g.status ?? 'draft') !== 'draft') die(`${id} is ${g.status}, not a draft; nothing to start`);
+    if (g.updates.some((u) => u.status !== undefined && writerClass(u.by) === 'owner')) die(`the owner has ruled on ${id}'s status; it is theirs now (goal decide)`);
+    const gaps = innovationGaps(g.innovation, g);
+    if (gaps.length) die(`${id} no longer shows every test, so it is the owner's (tier C):\n  - ${gaps.join('\n  - ')}`);
+    const c = goalCheck(g);
+    if (c.definition.length) die(`${id} is not fully defined yet:\n  - ${c.definition.join('\n  - ')}`);
+    const approved = flagStr('approved') ?? null;
+    if (flags.approved !== undefined && !approved) die('goal start --approved needs the question id');
+    if (approved) {
+      const q = logGet(approved);
+      const v = q?.type === 'question' ? questionView(q) : null;
+      if (!v || v.class !== 'innovation-goal') die(`${approved} is not an innovation-goal question`);
+      if (v.goal !== id) die(`${approved} asked about ${v.goal ?? 'no goal'}, not ${id}`);
+      // the owner's yes is the recommendation picked; a default stands in only when it is the recommendation
+      if (v.status === 'answered' && v.matched !== true) die(`${approved} was answered "${v.answer}", not the recommendation ("${v.recommendation}"): the owner said no, so ${id} stays the owner's`);
+      if (v.status === 'defaulted' && !sameAnswer(v.default, v.recommendation)) die(`${approved}'s default ("${v.default}") is not its recommendation to start; it starts nothing`);
+    }
+    const a = authorise('innovation-goal', null, approved, [id], 'goal start');
+    const base = currentReadings(id).slice().sort(byTime).pop()?.measure?.value;
+    const m = measureOf(g);
+    const what = `started "${g.title}" from innovation run ${g.innovation.run}: ${m.description ?? 'its measure'} ${base === undefined ? 'with no reading yet' : `at ${base}${m.unit ? ` ${m.unit}` : ''}`}, target ${m.target}${m.unit ? ` ${m.unit}` : ''}; outcome reviewed ${g.innovation.review_at}`;
+    const d = appendLog({ type: 'decision', class: 'innovation-goal', what, rationale: flagStr('rationale')?.trim() || `passes the five tests; serves "${g.innovation.tests.serves}"`, refs: [id], reversible: true, rung: a.rung, ceiling: a.ceiling, authority: a.authority, ...(approved ? { approved_by: approved } : {}) }, 'supervisor');
+    appendLog({ type: 'goal', op: 'set', id, status: 'ready', started: d.id }, 'supervisor');
+    return out(`${id} is ready (${d.id}, on ${AUTHORITY_WORDS[a.authority] ?? a.authority}); the owner corrects ${d.id} if it was wrong`);
   }
   if (sub === 'set') {
     if (flags.from !== undefined) die("--from goes on goal add: a goal's origin is on its first line");
@@ -20936,6 +21085,7 @@ function retroDraft() {
     `- **Production:** ${(() => { const inc = incidentList(); const ob = logObjects('observation').filter((o) => o.detector === 'sensor' && after(o.created_at)); return `${inc.filter((p) => after(p.created_at)).length} incident(s) opened, ${ob.filter((o) => o.kind === 'outcome' && o.valence > 0).length} fix(es) verified, ${ob.filter((o) => o.kind === 'outcome' && o.valence === 0).length} resolved unverified, ${ob.filter((o) => o.kind === 'fix-regressed').length} regressed, ${ob.filter((o) => o.kind === 'suspected-escaped-defect').length} suspected escape(s); spend: checks and probes cost nothing, triage is a supervisor turn per tick that found something, fixes are tickets`; })()}`,
     `- **Goal readings due:** ${readingDue.map((g) => `${g.id} (${g.title})`).join(', ') || 'none'}`,
     `- **Recurring, unexplained:** ${orientClusters().map((c) => `${c.key} x${c.count}`).join(', ') || 'none'}`,
+    `- **Innovation goals:** ${innovationScoreboard().map((x) => `${x.goal} (${x.title}, run ${x.run}): ${x.baseline ?? '-'} at start, ${x.latest ?? '-'} now, target ${x.target ?? '-'}${x.review_due ? `, review due ${x.review_at}` : `, review ${x.review_at}`}${x.corrected ? ', corrected' : ''}`).join('; ') || 'none'}`,
     `- **Trust evidence supports asking about:** ${trustTable().filter((t) => t.can_ask).map((t) => t.class).join(', ') || 'nothing yet'}`,
     `- **Findings now:** ${m.findings.slice(0, 8).map((f) => `[${f.severity}] ${f.kind} ${f.subject}`).join('; ') || 'none'}`,
     '', '## Why', '', '<For each slow ticket, rejected review and correction above: why. Cite files and ids.>', '',
@@ -48697,7 +48847,9 @@ const HELP_OBSERVE = `Observe and orient
   search "<words>" [--type <log type>|doc]… [--since <date>] [--limit n] [--json]   what the project already wrote about it, best first, quoted as data (supervisor.md §6)
   problem [--all] | problem add --title t --severity n [--risk] [--threatens g…] | problem set <id> …`;
 const HELP_GOALS = `Goals and retros
-  goal [list|check|show|forecast|add|set|order|decide|approve|status|reading|hold|park-sessions|impact] …
+  goal [list|check|show|forecast|add|set|order|decide|approve|status|reading|hold|park-sessions|impact|start] …
+  goal add --class innovation-goal --run <id> --evidence '{"serves","reversible","spend","inside_repo","owner_text"}' --touches <path>… --review-at <YYYY-MM-DD> …   supervisor: draft a goal the innovation pipeline proposed; refused, naming each gap, unless every test is shown and nothing touched is the owner's (constitution.md §2)
+  goal start <g-id> [--approved <qid>] [--rationale "…"]   supervisor: start an innovation goal on its rung: rung 3 acts and reports; below, cite the owner's yes to the innovation-goal question about it, or (rung 2) its default after the deadline
   goal impact <g-id> <1-4> --rationale "…" [--confidence 0-1]   supervisor: how much the goal matters to the project, judged against project/strategy.md (4 the project depends on it, 3 moves a number the project watches, 2 worth having, 1 housekeeping); orders the Inbox, never the work
   goal set <g-id> --approved <qid> …   supervisor: apply an answered goal-change question to a goal past draft (one set per answer)
   goal order <g-id> <g-id> …   owner: put the goals in order, 1..n; the goals left out keep their order after them (a line per goal named and per goal left out that moves, one goal-order act)

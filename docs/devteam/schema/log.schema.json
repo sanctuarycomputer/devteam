@@ -369,6 +369,36 @@
             },
             "x-tip": "Goals whose design this one waits on, and why."
           },
+          "innovation": {
+            "type": "object",
+            "description": "On a goal the innovation pipeline proposed (ladder class innovation-goal, constitution.md §2), on its first line only: the run that proposed it, the evidence for each of the five tests (serves: the north-star or How-it-wins line of the strategy it serves, quoted; reversible: how it is undone; spend: how it fits under the pipeline's spend ceiling; inside_repo: why it has no effect outside the repo; owner_text: why it changes no strategy, value, Self, exterior or governance text), the repo paths it touches, and the date its outcome is reviewed. goal add refuses one with any test unshown or a path in the owner's texts.",
+            "properties": {
+              "run": { "type": "string", "minLength": 1, "maxLength": 200 },
+              "tests": {
+                "type": "object",
+                "properties": {
+                  "serves": { "type": "string", "minLength": 1 },
+                  "reversible": { "type": "string", "minLength": 1 },
+                  "spend": { "type": "string", "minLength": 1 },
+                  "inside_repo": { "type": "string", "minLength": 1 },
+                  "owner_text": { "type": "string", "minLength": 1 }
+                },
+                "required": ["serves", "reversible", "spend", "inside_repo", "owner_text"],
+                "additionalProperties": false
+              },
+              "touches": { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 1 },
+              "review_at": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" }
+            },
+            "required": ["run", "tests", "touches", "review_at"],
+            "additionalProperties": false,
+            "x-tip": "The innovation run that proposed this goal, the evidence for its five tests, and when its outcome is reviewed."
+          },
+          "started": {
+            "type": "string",
+            "pattern": "^d-\\d{8}-\\d{9}-[a-z0-9]+(-[a-z0-9]+)*$",
+            "description": "On the supervisor's set that makes an innovation goal ready (goal start): the innovation-goal decision that started it, resting on the class's rung, the owner's answer or a default. Only with status ready.",
+            "x-tip": "The decision that started this innovation goal."
+          },
           "approved": {
             "type": "string",
             "description": "on a supervisor's set of a goal past draft: the goal-change question (its id) the owner answered with the recommendation. The set must be exactly the change that question proposed; each answer authorises one set. An answer to a question proposing a goal order (change.order) authorises one set of priority per goal that order writes, each exactly its place.",
@@ -387,6 +417,7 @@
         "x-set-only": [
           "approved",
           "carried",
+          "started",
           "hold",
           "hold_for",
           "hold_until"
@@ -3481,6 +3512,8 @@
           "plan_after",
           "approved",
           "carried",
+          "status",
+          "started",
           "hold",
           "hold_for",
           "hold_until"
