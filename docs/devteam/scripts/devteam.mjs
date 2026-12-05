@@ -25965,8 +25965,9 @@ function sessionWaitsOn(name, role) {
 }
 // How many processes the agent in a pane has started that still run (a background shell, a test
 // run, a watcher, a server of its own): the agent is the pane's own process, or the one child of
-// its shell. Null when that can't be said for sure, and nothing is decided on it.
-function paneAgentChildren(target) {
+// its shell. Null when that can't be said for sure, and nothing is decided on it. With pids, their
+// pids instead of how many (agentOwnWork tells its stdio servers from its work, kit-1261).
+function paneAgentChildren(target, { pids = false } = {}) {
   const pid = Number(sh('tmux', ['display-message', '-p', '-t', target, '#{pane_pid}']));
   if (!Number.isInteger(pid) || pid <= 1) return null;
   // pgrep exits 1 for none, which is an answer; anything else is not
@@ -25979,7 +25980,8 @@ function paneAgentChildren(target) {
     if (kids?.length !== 1) return null;
     [agent] = kids;
   }
-  return kidsOf(agent)?.length ?? null;
+  const kids = kidsOf(agent);
+  return pids ? kids : kids?.length ?? null;
 }
 // What the pane itself says of an idle agent that can be ended and resumed with nothing lost: its
 // input box is up and empty (nothing half-typed, nothing asked), nothing on it says the agent is at
@@ -26453,15 +26455,32 @@ function paneNotIdle(target) {
   if (clientActiveOn(target)) return 'someone is at its pane';
   return null;
 }
+// A child of the agent that is a stdio server it started and keeps for its whole session (an MCP
+// server, as Claude Code starts one): not a shell, its stdin and its stdout both a socket.
+// Work rarely looks so: the agent runs its commands, a watch, a reviewer, through a shell, and an
+// agent it started on pipes (claude, codex, opencode: isAgentArgs) is work too. A hook whose sh -c
+// exec'd one program does look so; it lasts seconds and ends with the turn (kit-1261's accepted
+// edge). A server ends with the agent, and a relaunch starts its own. Linux only (elsewhere false: every child is work, as
+// before); null when the process or its descriptors can't be read.
+function stdioServer(pid) {
+  if (process.platform !== 'linux') return false;
+  const p = processInfo(pid);
+  if (!p) return null;
+  if (SHELLS.has(path.basename(p.args[0] ?? '').replace(/^-/, '')) || isAgentArgs(p.args)) return false;
+  try { return [0, 1].every((fd) => /^socket:/.test(fs.readlinkSync(`/proc/${pid}/fd/${fd}`))); } catch { return null; }
+}
 // Why a relaunch would end work the agent still runs with its turn over, or null: a background shell
-// its screen shows, or any process of its own (a shell, a watch, a reviewer, a server; a stdio MCP
-// server is one too, so such a supervisor is only nudged), read as suspend reads them
-// (paneIdleAtPrompt's PANE_SHELL, paneAgentChildren). Not counted for sure is not idle.
+// its screen shows, or any process of its own but its stdio servers (a shell, a watch, a reviewer;
+// kit-1261), read as suspend reads them (paneIdleAtPrompt's PANE_SHELL, paneAgentChildren). Not
+// counted for sure is not idle.
 function agentOwnWork(target) {
   if (paneScreen(target).some((l) => PANE_SHELL.test(l.trim()))) return 'its pane shows a background shell running';
-  const kids = paneAgentChildren(target);
+  const kids = paneAgentChildren(target, { pids: true });
   if (kids === null) return `could not count the processes its agent runs in ${target}`;
-  return kids ? `its agent still runs ${kids} process${kids === 1 ? '' : 'es'} of its own (a background shell, a watch, a reviewer or a server)` : null;
+  const servers = kids.map(stdioServer);
+  if (servers.includes(null)) return `could not count the processes its agent runs in ${target}`;
+  const work = servers.filter((s) => !s).length;
+  return work ? `its agent still runs ${work} process${work === 1 ? '' : 'es'} of its own (a background shell, a watch, a reviewer or a server)` : null;
 }
 // The line into that pane, its idleness read again under the pane's typing lock (as machine tell
 // reads it), the owner's floor first: null when typed, else why not.

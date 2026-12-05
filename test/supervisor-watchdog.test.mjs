@@ -4,7 +4,7 @@
 // reached by its socket (-S) with TMUX unset: never the operator's server.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -363,3 +363,144 @@ test("next-moves: this file's tmux is its own server, by its socket with TMUX un
   assert.match(def ?? '', /^const own = \(args\) => spawnSync\('env', \['-u', 'TMUX', 'tmux', '-S', SOCK, \.\.\.args\]/, `its own tmux calls go by -S, TMUX unset: ${def}`);
   assert.doesNotMatch(src, new RegExp(`kill-${'server'}`), 'never a kill of a server');
 });
+
+// ---- kit-1261: the watchdog's follow-ups. A fake tmux first on PATH, never a tmux server ----
+// It answers from a state file (one pane, whose pid is a real stand-in agent this file started in
+// its own process group), logs every call, and records send-keys: nothing reaches a real pane.
+const FAKE_TMUX = String.raw`
+const fs = require('fs');
+const st = JSON.parse(fs.readFileSync(process.env.FAKE_TMUX_STATE, 'utf8'));
+const argv = process.argv.slice(2).filter((a) => a !== '-u');
+fs.appendFileSync(st.log, JSON.stringify(argv) + '\n');
+const [cmd, ...rest] = argv;
+const opt = (f) => { const i = rest.indexOf(f); return i === -1 ? null : rest[i + 1]; };
+const has = (f) => rest.includes(f);
+const find = (t) => {
+  if (!t) return st.panes[0];
+  t = t.replace(/^=/, '');
+  if (t.startsWith('%')) return st.panes.find((p) => p.id === t);
+  const i = t.lastIndexOf(':');
+  const [s, w] = i === -1 ? [t, null] : [t.slice(0, i), t.slice(i + 1)];
+  return st.panes.find((p) => p.session === s && (!w || p.window === w || String(p.index) === w));
+};
+const vars = (p) => ({ pane_id: p.id, pane_pid: p.pid, pane_current_path: p.cwd, pane_start_path: p.cwd, pane_current_command: p.cmd, window_name: p.window, window_index: p.index, session_name: p.session, pane_active: 1, window_active: 1, pane_dead: p.dead ?? 0, '@devteam-shell': p.tag ?? '', pane_width: 120, pane_height: 30 });
+const fmt = (f, p) => { const v = vars(p); return f.replace(/#\{([^}]+)\}/g, (_, k) => String(v[k] ?? '')).replace(/#S/g, p.session).replace(/#W/g, p.window).replace(/#I/g, p.index).replace(/#D/g, p.id); };
+const done = (s, code = 0) => { if (s !== null) process.stdout.write(s + '\n'); process.exit(code); };
+if (cmd === '-V') done('tmux 3.4');
+if (cmd === 'display-message') { const p = find(opt('-t')); if (!p) done(null, 1); done(fmt(rest[rest.length - 1], p)); }
+if (cmd === 'capture-pane') { const p = find(opt('-t')); if (!p) done(null, 1); done(p.screen.join('\n')); }
+if (cmd === 'list-panes') { const q = find(opt('-t')); const ps = has('-a') ? st.panes : st.panes.filter((p) => q && p.session === q.session && (has('-s') || p.window === q.window)); if (!has('-a') && !ps.length) done(null, 1); done(ps.map((p) => fmt(opt('-F') ?? '#{pane_id}', p)).join('\n')); }
+if (cmd === 'list-clients') done('');
+if (cmd === 'has-session') done(null, find(opt('-t')) ? 0 : 1);
+if (cmd === 'send-keys') { fs.appendFileSync(st.keys, JSON.stringify(rest) + '\n'); done(null); }
+if (cmd === 'show-options' || cmd === 'show-option') done(null, 1);
+done(null);
+`;
+const RULE = '─'.repeat(60);
+const BUSY = ['✻ Working… (esc to interrupt)', RULE, '❯ ', RULE];
+const AT_SHELL = ['$ '];
+// Codex's prompt with its placeholder (read as a half-typed line), and an empty one (read as an
+// input box a line would go into): neither is typed into
+const CODEX = ['• Ran ls', '', '› Ask Codex to do anything', '', '  ⏎ send   ⌃J newline   ⌃T transcript   ⌃C quit'];
+const EMPTY_PROMPT = ['• Done', '', '› ', '', '  enter send'];
+// The stand-in agent, running as the supervisor, in a process group of its own, with the children a
+// case asks for: 'mcp', a node server on stdio pipes, as Claude Code starts an MCP server (Node's
+// pipes are socket pairs); 'work', a shell running a command, as its Bash tool does; 'agent', an
+// agent of its own on stdio pipes (a reviewer); 'closed', a server whose stdin is closed (its
+// descriptors can't be read); 'shell-on-sockets', a shell on stdio pipes (a hook, or a server behind a
+// wrapper); 'stdin-only', a process whose stdin alone is a socket. Each ends by itself within ten minutes.
+function standIn(F, { kids = [], name = 'claude.cjs' } = {}) {
+  const prog = path.join(F.base, name);
+  const mcp = path.join(F.base, 'mcp-server.cjs');
+  const reviewer = path.join(F.base, 'reviewer', 'claude.cjs');
+  write(mcp, "process.stdin.on('data', () => {}); setTimeout(() => {}, 600000);\n");
+  write(reviewer, "process.stdin.on('data', () => {}); setTimeout(() => {}, 600000);\n");
+  write(prog, `const { spawn } = require('child_process');\nfor (const k of ${JSON.stringify(kids)}) {\n  if (k === 'mcp') spawn(process.execPath, [${JSON.stringify(mcp)}], { stdio: ['pipe', 'pipe', 'ignore'] });\n  if (k === 'work') spawn('/bin/bash', ['-c', 'sleep 300; true'], { stdio: ['ignore', 'ignore', 'ignore'] });\n  if (k === 'agent') spawn(process.execPath, [${JSON.stringify(reviewer)}], { stdio: ['pipe', 'pipe', 'ignore'] });\n  if (k === 'closed') spawn('/bin/sh', ['-c', 'exec sleep 300 <&-'], { stdio: ['pipe', 'pipe', 'ignore'] });\n  if (k === 'shell-on-sockets') spawn('/bin/bash', ['-c', 'sleep 300; true'], { stdio: ['pipe', 'pipe', 'ignore'] });\n  if (k === 'stdin-only') spawn('/bin/sleep', ['300'], { stdio: ['pipe', 'ignore', 'ignore'] });\n}\nsetTimeout(() => {}, 600000);\n`);
+  const p = spawn(process.execPath, [prog], { cwd: F.root, env: { ...process.env, DEVTEAM_ROLE: 'supervisor' }, stdio: 'ignore', detached: true });
+  // only its own group, which this file made
+  return { pid: p.pid, stop: () => { try { process.kill(-p.pid, 'SIGKILL'); } catch {} } };
+}
+const childrenOf = (pid) => (spawnSync('pgrep', ['-P', String(pid)], { encoding: 'utf8' }).stdout ?? '').split('\n').filter(Boolean);
+function fakeTmux(F, { pid, screen, cmd = 'node', cwd = F.root, window = 'sup', dead = 0, tag = '' }) {
+  const dir = path.join(F.base, 'fake-tmux');
+  fs.mkdirSync(dir, { recursive: true });
+  write(path.join(dir, 'fake.cjs'), FAKE_TMUX);
+  write(path.join(dir, 'tmux'), `#!/bin/sh\nexec ${process.execPath} ${path.join(dir, 'fake.cjs')} "$@"\n`);
+  fs.chmodSync(path.join(dir, 'tmux'), 0o755);
+  const state = path.join(dir, 'state.json');
+  const log = path.join(dir, 'calls.log');
+  const keys = path.join(dir, 'keys.log');
+  // a case's own logs: the fixture is shared by its cases
+  for (const x of [log, keys]) fs.rmSync(x, { force: true });
+  write(state, JSON.stringify({ log, keys, panes: [{ id: '%71', session: F.session, window, index: 1, pid, cwd, cmd, screen, dead, tag }] }));
+  for (const n of ['supervisor-pane', 'supervisor-pane-role']) write(path.join(run(F), n), '%71');
+  const read = (f) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '');
+  return { env: { ...OFF, PATH: `${dir}${path.delimiter}${process.env.PATH}`, FAKE_TMUX_STATE: state }, calls: () => read(log), keys: () => read(keys) };
+}
+// three looks a tick_minutes apart, as the minute tick takes them
+// A check min minutes ago with two looks already counted from it, a tick_minutes back: the next
+// tick's look is the third (A22 shows the looks counting one by one)
+const twoLooksAgo = (F, min, pane) => {
+  const t = Date.now() - min * 60000;
+  write(path.join(run(F), 'wait-since'), `${t}\n`);
+  write(path.join(run(F), 'accounts.json'), JSON.stringify({ at: new Date().toISOString(), cswap: false, supervisor_quiet: { since: new Date(t).toISOString(), min, owed: 'goal:g-1 merge-it', looks: 2, nudged: 0, at: ago(16), ...(pane ? { pane } : {}) } }));
+};
+const lookOnce = (F, env) => { const r = F.run(['accounts-tick'], env); assert.equal(r.status, 0, r.stderr); };
+const NO_COMMAND = [/recover/, /devteam\.mjs/, /--[a-z]/, /\btmux\b/];
+
+test("kit-1261 W2: recover --nudge --restart tells the agent's stdio MCP servers from its work: one with only MCP servers passes, one with a shell of its own still refuses, and no real process is signalled", { timeout: 300000, skip: process.platform !== 'linux' ? 'reads /proc: the stdio-server rule is Linux only' : false }, async (t) => {
+  // no transcript: a restart that gets past agentOwnWork stops at the conversation, never relaunching
+  const F = fixture('wd-k2', { resume: CLAUDE_RESUME });
+  try {
+    for (const c of [
+      { what: 'only an MCP server', kids: ['mcp'], out: /^NOT restarted: no conversation of its own to resume \(Claude Code only\)$/ },
+      { what: 'an MCP server and a shell at work', kids: ['mcp', 'work'], out: /^NOT restarted: its agent still runs 1 process of its own \(a background shell, a watch, a reviewer or a server\); recover --nudge reminds it instead$/ },
+      { what: 'an agent of its own on stdio pipes (a reviewer)', kids: ['agent'], out: /^NOT restarted: its agent still runs 1 process of its own \(a background shell, a watch, a reviewer or a server\); recover --nudge reminds it instead$/ },
+      { what: 'a server whose stdin is closed (its descriptors unreadable)', kids: ['closed'], out: /^NOT restarted: could not count the processes its agent runs in %71; recover --nudge reminds it instead$/ },
+      { what: 'a shell on stdio pipes (a hook)', kids: ['shell-on-sockets'], out: /^NOT restarted: its agent still runs 1 process of its own \(a background shell, a watch, a reviewer or a server\); recover --nudge reminds it instead$/ },
+      { what: 'a process whose stdin alone is a socket', kids: ['stdin-only'], out: /^NOT restarted: its agent still runs 1 process of its own \(a background shell, a watch, a reviewer or a server\); recover --nudge reminds it instead$/ },
+      { what: 'a shell at work', kids: ['work'], out: /^NOT restarted: its agent still runs 1 process of its own \(a background shell, a watch, a reviewer or a server\); recover --nudge reminds it instead$/ },
+    ]) {
+      await t.test(c.what, async () => {
+        const a = standIn(F, { kids: c.kids });
+        try {
+          const comm = (k) => { try { return fs.readFileSync(`/proc/${k}/comm`, 'utf8').trim(); } catch { return 'sh'; } };
+          await until(() => childrenOf(a.pid).length === c.kids.length && childrenOf(a.pid).every((k) => comm(k) !== 'sh'), 'its children, exec\'d');
+          const kids = childrenOf(a.pid);
+          if (c.kids.includes('mcp')) {
+            const io = kids.map((k) => { try { return [0, 1].map((fd) => fs.readlinkSync(`/proc/${k}/fd/${fd}`)); } catch { return null; } });
+            assert.ok(io.some((x) => x?.every((l) => /^socket:/.test(l))), `the MCP stand-in's stdin and stdout are sockets: ${JSON.stringify(io)}`);
+          }
+          const tm = fakeTmux(F, { pid: a.pid, screen: IDLE });
+          waited(F, 40);
+          const r = F.run(['recover', '--nudge', '--restart'], tm.env);
+          assert.equal(r.status, 1);
+          assert.match(r.stdout.trim(), c.out, r.stdout + r.stderr);
+          assert.equal(tm.keys(), '', 'no key sent');
+          assert.equal(F.claudeCalls().length, 0, 'nothing relaunched');
+          assert.deepEqual(childrenOf(a.pid).sort(), kids.sort(), 'every child still runs');
+        } finally { a.stop(); }
+      });
+    }
+  } finally { F.done(); }
+});
+
+test('kit-1261 W3: a restart where the agent\'s child count is unreadable (null) is refused', { timeout: 120000 }, () => {
+  const F = fixture('wd-k3', { resume: CLAUDE_RESUME });
+  const a = standIn(F);
+  try {
+    const tm = fakeTmux(F, { pid: a.pid, screen: IDLE });
+    // pgrep that fails (status 3, neither "some" nor "none"): the count can't be said for sure
+    const dir = path.join(F.base, 'pgrep-fails');
+    fs.mkdirSync(dir, { recursive: true });
+    write(path.join(dir, 'pgrep'), '#!/bin/sh\nexit 3\n');
+    fs.chmodSync(path.join(dir, 'pgrep'), 0o755);
+    waited(F, 40);
+    const r = F.run(['recover', '--nudge', '--restart'], { ...tm.env, PATH: `${dir}${path.delimiter}${tm.env.PATH}` });
+    assert.equal(r.status, 1);
+    assert.match(r.stdout.trim(), /^NOT restarted: could not count the processes its agent runs in %71; recover --nudge reminds it instead$/, r.stdout + r.stderr);
+    assert.equal(tm.keys(), '');
+    assert.equal(F.claudeCalls().length, 0, 'nothing relaunched');
+  } finally { a.stop(); F.done(); }
+});
+
