@@ -16641,11 +16641,28 @@ async function cmdCanvas(ask = null) {
   // and every filter the .gitattributes of a commit about to be checked out names runs nothing, whichever config
   // defines it: the canvas's worktree may see config the main checkout doesn't (includeIf onbranch, its own
   // config.worktree), and its checkout smudges and its add cleans (final-11 F2)
+  // and every filter any .gitattributes names runs nothing, whichever config defines it: the canvas's worktree may
+  // see config the main checkout doesn't (includeIf onbranch, its own config.worktree), and its checkout smudges
+  // and its add cleans (final-11 F2). Read as git reads them (final-12 F1, final-12b F1): each .gitattributes in
+  // every folder of the commit about to be checked out, and of the main checkout's working tree, binary or not,
+  // a name ending only at a space, tab, CR or LF (or a NUL, which no config key can hold)
+  const filterNames = (buf, where) => [...buf.toString('latin1').matchAll(/(?:^|[ \t\r\n])filter=([^ \t\r\n\0]+)/g)].map((m) => {
+    try { return new TextDecoder('utf-8', { fatal: true }).decode(Buffer.from(m[1], 'latin1')); } catch { return die(`${where} names a filter that isn't UTF-8: canvas ${sub} can't turn it off; changed nothing`); }
+  });
   const pinTreeFilters = (commit) => {
-    const r = gitRun(['grep', '--no-color', '-h', '-I', '-o', '-E', '-e', '(^|[[:space:]])filter=[^[:space:]]+', commit, '--', ':(glob)**/.gitattributes'], mainRoot);
-    if (r.status > 1) die(`could not read the .gitattributes at ${commit.slice(0, 8)} (${firstLine(r.err) || `exit ${r.status}`}); canvas ${sub} changed nothing`);
-    const names = [...new Set(r.out.split('\n').map((l) => /filter=(\S+)/.exec(l)?.[1]).filter(Boolean))];
-    pin(names.flatMap((n) => [...['clean', 'smudge', 'process'].map((x) => [`filter.${n}.${x}`, '']), [`filter.${n}.required`, 'false']]));
+    const names = [];
+    for (const e of gitOrDie(['ls-tree', '-r', '-z', '--full-tree', commit], mainRoot).split('\0').filter(Boolean)) {
+      const [meta, p] = [e.slice(0, e.indexOf('\t')), e.slice(e.indexOf('\t') + 1)];
+      if (meta.split(' ')[1] !== 'blob' || !(p === '.gitattributes' || p.endsWith('/.gitattributes'))) continue;
+      const blob = spawnSync('git', ['cat-file', 'blob', meta.split(' ')[2]], { cwd: mainRoot, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
+      if (blob.status !== 0) die(`could not read ${p} at ${commit.slice(0, 8)}; canvas ${sub} changed nothing`);
+      names.push(...filterNames(blob.stdout, `${p} at ${commit.slice(0, 8)}`));
+    }
+    for (const p of gitOrDie(['ls-files', '-z', '--cached', '--others', '--', ':(glob)**/.gitattributes'], mainRoot).split('\0').filter(Boolean)) {
+      let buf; try { buf = fs.readFileSync(path.join(mainRoot, p)); } catch { continue; }
+      names.push(...filterNames(buf, p));
+    }
+    pin([...new Set(names)].flatMap((n) => [...['clean', 'smudge', 'process'].map((x) => [`filter.${n}.${x}`, '']), [`filter.${n}.required`, 'false']]));
   };
   // the auxiliary files no setting turns off: refused while they are there
   const aux = [
@@ -16653,32 +16670,47 @@ async function cmdCanvas(ask = null) {
     ['objects/info/alternates', 'another repository\'s objects would count as this one\'s'],
     ['info/attributes', 'it changes how the canvas\'s files are committed'],
   ];
-  for (const [f, why] of aux) if (fs.existsSync(path.join(commonDir, f))) die(`${path.join(commonDir, f)} is there: ${why}; remove it; canvas ${sub} changed nothing`);
   // one origin url, the one read and the one pushed (final-10 F1, final-10b F2): no push url beside it, no url
   // rewriting, no transport program or proxy, and no certificate of its own, any of which could answer the
-  // read from one repository and take the push to another; every scope read, includes followed
-  const urls = (git(['config', '-z', '--get-all', 'remote.origin.url'], mainRoot) ?? '').split('\0').filter(Boolean);
-  if (urls.length !== 1) die(`origin has ${urls.length} urls (git config --get-all remote.origin.url): canvas ${sub} reads and pushes one; keep one; changed nothing`);
-  const url = urls[0];
-  if (/^(ext|fd)::/i.test(url)) die(`origin's url runs a command (${url.split('::')[0]}::): canvas ${sub} reads and pushes a repository's url; changed nothing`);
+  // read from one repository and take the push to another; every scope read, includes followed. Checked first,
+  // and again before each read of origin and before the push (final-12b F1, a-20261205-081425543): a program
+  // that runs meanwhile (a filter, a credential helper) could have written any of it
+  let url = null;
   const setKeys = (re, type = []) => (git(['config', ...type, '-z', '--get-regexp', re], mainRoot) ?? '').split('\0').filter(Boolean).map((e) => e.split('\n'));
-  const bent = [
-    ...setKeys('^remote\\.origin\\.(pushurl|uploadpack|receivepack|vcs|proxy)$'),
-    ...setKeys('^url\\..*\\.(insteadof|pushinsteadof)$'),
-    ...setKeys('^core\\.(sshcommand|gitproxy)$'),
-    ...setKeys('^http\\..*(sslcainfo|sslcapath)$'),
-    ...setKeys('^http\\..*sslverify$', ['--type=bool']).filter(([, v]) => v === 'false'),
-  ].map(([k]) => k);
-  if (bent.length) die(`${[...new Set(bent)].join(', ')} set (git config --show-origin --get-regexp <key>): it can answer canvas ${sub}'s read from one repository and take its push to another; unset it; changed nothing`);
-  // no remote but origin (final-11 F1, final-11b F1): git applies remote.<name>.* to a read or push by url when
-  // the name is that url, so another remote's push url, url or program could take canvas's read or push
-  const others = (git(['config', '-z', '--name-only', '--get-regexp', '^remote\\..*\\.'], mainRoot) ?? '').split('\0').filter(Boolean)
-    .filter((k) => k.slice('remote.'.length, k.lastIndexOf('.')) !== 'origin');
-  if (others.length) die(`${[...new Set(others)].join(', ')} set (git config --show-origin --get-regexp '^remote\\.'): git applies a remote's config to a read or push by url when its name is the url, so it can send canvas ${sub}'s read or push somewhere other than origin; canvas ${sub} allows no remote but origin; remove it; changed nothing`);
-  // and git's own word for it: the url fetched from and the one pushed to are that url as written
-  for (const push of [[], ['--push']]) if (git(['remote', 'get-url', ...push, '--all', 'origin'], mainRoot) !== url) die(`git remote get-url ${push.length ? '--push ' : ''}--all origin is not origin's url as configured: canvas ${sub} reads and pushes one url; changed nothing`);
+  const trusted = (done = 'changed nothing') => {
+    for (const [f, why] of aux) if (fs.existsSync(path.join(commonDir, f))) die(`${path.join(commonDir, f)} is there: ${why}; remove it; canvas ${sub} ${done}`);
+    const urls = (git(['config', '-z', '--get-all', 'remote.origin.url'], mainRoot) ?? '').split('\0').filter(Boolean);
+    if (urls.length !== 1) die(`origin has ${urls.length} urls (git config --get-all remote.origin.url): canvas ${sub} reads and pushes one; keep one; ${done}`);
+    if (url !== null && urls[0] !== url) die(`origin's url changed while canvas ${sub} ran (it read ${url}, it is now ${urls[0]}): ${done}`);
+    url = urls[0];
+    if (/^(ext|fd)::/i.test(url)) die(`origin's url runs a command (${url.split('::')[0]}::): canvas ${sub} reads and pushes a repository's url; ${done}`);
+    const bent = [
+      ...setKeys('^remote\\.origin\\.(pushurl|uploadpack|receivepack|vcs|proxy)$'),
+      ...setKeys('^url\\..*\\.(insteadof|pushinsteadof)$'),
+      ...setKeys('^core\\.(sshcommand|gitproxy)$'),
+      ...setKeys('^http\\..*(sslcainfo|sslcapath)$'),
+      ...setKeys('^http\\..*sslverify$', ['--type=bool']).filter(([, v]) => v === 'false'),
+    ].map(([k]) => k);
+    if (bent.length) die(`${[...new Set(bent)].join(', ')} set (git config --show-origin --get-regexp <key>): it can answer canvas ${sub}'s read from one repository and take its push to another; unset it; ${done}`);
+    // no remote but origin (final-11 F1, final-11b F1): git applies remote.<name>.* to a read or push by url when
+    // the name is that url, so another remote's push url, url or program could take canvas's read or push
+    const others = (git(['config', '-z', '--name-only', '--get-regexp', '^remote\\..*\\.'], mainRoot) ?? '').split('\0').filter(Boolean)
+      .filter((k) => k.slice('remote.'.length, k.lastIndexOf('.')) !== 'origin');
+    if (others.length) die(`${[...new Set(others)].join(', ')} set (git config --show-origin --get-regexp '^remote\\.'): git applies a remote's config to a read or push by url when its name is the url, so it can send canvas ${sub}'s read or push somewhere other than origin; canvas ${sub} allows no remote but origin; remove it; ${done}`);
+    // no credential helper or askpass program from this repository's own config (final-12 F3, final-12b F2): a
+    // session can write it, and it runs on every authenticated read; the user's and the system's stay
+    const own = (git(['config', '--show-scope', '-z', '--get-regexp', '^(credential\\..*helper|core\\.askpass)$'], mainRoot) ?? '').split('\0').filter(Boolean)
+      .reduce((acc, e, i, all) => (i % 2 === 0 && ['local', 'worktree'].includes(e) && (all[i + 1] ?? '').split('\n')[1] ? [...acc, all[i + 1].split('\n')[0]] : acc), []);
+    if (own.length) die(`${[...new Set(own)].join(', ')} set in this repository's config (git config --show-scope --show-origin --get-regexp <key>): a session could have set it, and it runs while canvas ${sub} reads origin; set it in your user config (git config --global) instead; ${done}`);
+    // and git's own word for it: the url fetched from and the one pushed to are that url as written
+    for (const push of [[], ['--push']]) if (git(['remote', 'get-url', ...push, '--all', 'origin'], mainRoot) !== url) die(`git remote get-url ${push.length ? '--push ' : ''}--all origin is not origin's url as configured: canvas ${sub} reads and pushes one url; ${done}`);
+  };
+  trusted();
+  // choreBranch reads origin: the checks again first
+  const branchAt = () => { trusted(); return choreBranch(`canvas-${s}`); };
   // origin read at that url, by sha, after every check: main and the branch must be what they judged
   const atUrl = (at, b) => {
+    trusted();
     const mb = loadSettings().main_branch;
     const r = gitRun(['ls-remote', url, `refs/heads/${mb}`, `refs/heads/${branchOf(s)}`], mainRoot);
     if (r.status !== 0) die(`could not read origin at its url (${redactUrl(firstLine(r.err)) || `exit ${r.status}`}); canvas ${sub} changed nothing`);
@@ -16687,7 +16719,10 @@ async function cmdCanvas(ask = null) {
   };
   // pushed to that url from this checkout, where its config was read (a worktree's includeIf could rewrite it
   // there), by the commit's sha, so no ref moved meanwhile is what goes
-  const pushTo = (head, b) => gitRun(['push', '--quiet', `--force-with-lease=refs/heads/${branchOf(s)}:${b.origin ?? ''}`, url, `${head}:refs/heads/${branchOf(s)}`], mainRoot);
+  const pushTo = (head, b) => {
+    trusted(`pushed nothing (.worktrees/${branchOf(s)} is left as it is)`);
+    return gitRun(['push', '--quiet', `--force-with-lease=refs/heads/${branchOf(s)}:${b.origin ?? ''}`, url, `${head}:refs/heads/${branchOf(s)}`], mainRoot);
+  };
   // origin's main read by sha before anything is judged against main (final-7 F1, final-8 F1):
   // origin/main is any session's to set, and a fetch under a blanked remote.origin.fetch leaves it.
   // fetchLinkMain sets it by sha; every merged and on-main check after reads mainRef(), so that must
@@ -16713,7 +16748,7 @@ async function cmdCanvas(ask = null) {
     if (drawn.length) die(`${s} is being drawn in ${drawn.join(', ')}; pick another slug`);
     // a branch left by an earlier canvas: an unmerged one is that canvas's work; a merged one (or one
     // left at main by a new cut short) starts again from main, -B
-    const b = choreBranch(`canvas-${s}`);
+    const b = branchAt();
     if (b.diverged) die(`${branchOf(s)} differs here (${b.local}) and on origin (${b.origin}): bring them together first; canvas new changed nothing`);
     if (b.tip && !choreTipMerged(`canvas-${s}`, b.tip)) die(`${branchOf(s)} is there already at ${b.tip}, not merged: it is another canvas's work (canvas edit ${s} --reopen opens it, once its PR is closed)`);
     atUrl(at, b);
@@ -16755,7 +16790,7 @@ async function cmdCanvas(ask = null) {
     if (flags.reopen) {
       // merged judged on origin's main, not on what this checkout last fetched (final-9b F2)
       originMain('refusing to reopen a canvas on a stale main');
-      const b = choreBranch(`canvas-${s}`);
+      const b = branchAt();
       if (!b.tip) die(`no ${branchOf(s)} locally or on origin: canvas edit ${s} opens it from main`);
       if (b.diverged) die(`${branchOf(s)} differs here (${b.local}) and on origin (${b.origin}): bring them together first; canvas edit changed nothing`);
       if (choreTipMerged(`canvas-${s}`, b.tip)) die(`${branchOf(s)} is merged at ${b.tip}: canvas edit ${s} (without --reopen) opens it again from main`);
@@ -16782,7 +16817,7 @@ async function cmdCanvas(ask = null) {
       if (landed && wtAt && choreTipMerged(`canvas-${s}`, wtAt)) die(`canvas ${s} is merged at ${wtAt}: canvas edit ${s} opens it again once .worktrees/${branchOf(s)} is gone (the tick's tidy removes it, or git worktree remove .worktrees/${branchOf(s)})`);
       die(`.worktrees/${branchOf(s)} is there: canvas ${s} is ${landed ? `landed and waiting to merge (its PR open or closed: canvas edit --reopen ${s} once it is closed)` : 'open for editing already'}`);
     }
-    const b = choreBranch(`canvas-${s}`);
+    const b = branchAt();
     if (b.diverged) die(`${branchOf(s)} differs here (${b.local}) and on origin (${b.origin}): bring them together first; canvas edit changed nothing`);
     if (b.tip && !choreTipMerged(`canvas-${s}`, b.tip)) die(`${branchOf(s)} at ${b.tip} is not merged: its PR is open or was closed; canvas edit --reopen ${s} reopens it as it stands once its PR is closed`);
     if (!mainHasCanvas()) die(`no canvas ${s} on main: canvas new ${s} makes one`);

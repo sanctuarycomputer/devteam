@@ -333,7 +333,7 @@ test('C6: canvas new starts again over a branch left at main, refuses an unmerge
   } finally { R.done(); }
 });
 
-test('C7: canvas new and canvas edit read origin\'s main by sha before judging anything: a forged origin/main under a blank remote.origin.fetch never reaches origin (final-7 F1) nor passes an unmerged branch as merged, a shadowing origin/main branch is refused (final-8 F1), neither a replace ref nor a grafts file passes it as merged (final-9 F1), and no config, ref or auxiliary file of a session\'s splits the read from the push, judges merged or runs while a canvas is committed (final-10 F1, final-10b F1, F2), another remote\'s config included (final-11 F1, final-11b F1) and a filter only the canvas\'s worktree sees (final-11 F2)', () => {
+test('C7: canvas new and canvas edit read origin\'s main by sha before judging anything: a forged origin/main under a blank remote.origin.fetch never reaches origin (final-7 F1) nor passes an unmerged branch as merged, a shadowing origin/main branch is refused (final-8 F1), neither a replace ref nor a grafts file passes it as merged (final-9 F1), and no config, ref or auxiliary file of a session\'s splits the read from the push, judges merged or runs while a canvas is committed (final-10 F1, final-10b F1, F2), another remote\'s config included (final-11 F1, final-11b F1) and a filter only the canvas\'s worktree sees (final-11 F2), read as git reads it, with the checks run again before each read of origin and the push, and no credential helper of the repository\'s own (final-12 F1, F3, final-12b F1, F2)', () => {
   const P = project('canvas-forged');
   try {
     const realMain = () => P.g(['ls-remote', 'origin', 'refs/heads/main'], P.old).split('\t')[0];
@@ -611,6 +611,81 @@ test('C7: canvas new and canvas edit read origin\'s main by sha before judging a
     assert.equal(edRan.status, 0, `C7t canvas edit under it, once merged\n${edRan.text}`);
     assert.equal(markOf('wt'), '', 'C7t the filter never ran on edit');
     T.g(['config', '--unset', 'includeIf.onbranch:chore-canvas-*.path'], T.old);
+    // every .gitattributes read as git reads it (final-12 F1, final-12b F1): binary to git grep (diff.default.binary,
+    // an uncommitted -diff in the main checkout, a NUL), in a subfolder, a name holding a form feed; each driver
+    // defined only where the canvas's worktree sees it, required
+    const drivers = { nul: 'u-nul', 'f\fx': 'u-ff', br: 'u-br', wt: 'wt' };
+    const uInc = path.join(T.base, 'wt-filters.gitconfig');
+    write(uInc, Object.entries(drivers).map(([n, m]) => `[filter "${n}"]\n\tsmudge = ${script(m, 'cat\n')}\n\tclean = ${script(m, 'cat\n')}\n\trequired = true\n`).join(''));
+    write(path.join(T.old, 'docs/devteam/project/sub/.gitattributes'), 'plain2.txt filter=nul\0 binary\n');
+    write(path.join(T.old, 'docs/devteam/project/sub/plain2.txt'), 'plain\n');
+    write(path.join(T.old, '.gitattributes'), 'docs/devteam/project/plain.txt filter=wt\ndocs/devteam/project/plain3.txt filter=f\fx\n');
+    write(path.join(T.old, 'docs/devteam/project/plain3.txt'), 'plain\n');
+    T.g(['add', '-A', '.gitattributes', 'docs/devteam/project'], T.old);
+    T.g(['commit', '-qm', 'filters git grep -I skips'], T.old);
+    T.g(['push', '-q', 'origin', 'main'], T.old);
+    fs.appendFileSync(path.join(T.old, '.gitattributes'), '* -diff\n');
+    T.g(['config', 'diff.default.binary', 'true'], T.old);
+    T.g(['config', 'includeIf.onbranch:chore-canvas-*.path', uInc], T.old);
+    for (const m of Object.values(drivers)) fs.rmSync(path.join(marks, m), { force: true });
+    const uRan = T.run(['canvas', 'new', 'upin', '--title', 'Upin', '--summary', 'Upin']);
+    assert.equal(uRan.status, 0, `C7u canvas new under filters git grep -I skips\n${uRan.text}`);
+    assert.equal(markOf('u-nul'), '', 'C7u a NUL-bearing .gitattributes in a subfolder: its filter never ran');
+    assert.equal(markOf('u-ff'), '', 'C7u a name holding a form feed: its filter never ran');
+    assert.equal(markOf('wt'), '', 'C7u with diff.default.binary and an uncommitted -diff: the filter never ran');
+    // a session's .gitattributes on the branch alone, with a NUL: --reopen checks that tip out
+    const upWt = path.join(T.old, '.worktrees', 'chore-canvas-upin');
+    write(path.join(upWt, '.gitattributes'), 'docs/devteam/project/plain4.txt filter=br\0\n');
+    write(path.join(upWt, 'docs/devteam/project/plain4.txt'), 'plain\n');
+    const off = Object.keys(drivers).flatMap((n) => ['-c', `filter.${n}.clean=`, '-c', `filter.${n}.smudge=`, '-c', `filter.${n}.required=false`]);
+    T.g([...off, 'add', '.gitattributes', 'docs/devteam/project/plain4.txt'], upWt);
+    T.g([...off, 'commit', '-qm', 'a session\'s attributes'], upWt);
+    T.g([...off, 'push', '-q', 'origin', 'chore-canvas-upin'], upWt);
+    T.g(['worktree', 'remove', '--force', upWt], T.old);
+    fs.rmSync(path.join(marks, 'u-br'), { force: true });
+    const upRe = T.run(['canvas', 'edit', 'upin', '--reopen']);
+    assert.equal(upRe.status, 0, `C7u canvas edit --reopen under a branch's own filter\n${upRe.text}`);
+    assert.equal(markOf('u-br'), '', 'C7u the branch\'s filter never ran on --reopen');
+    T.g(['worktree', 'remove', '--force', upWt], T.old);
+    T.g(['config', '--unset', 'includeIf.onbranch:chore-canvas-*.path'], T.old);
+    T.g(['config', '--unset', 'diff.default.binary'], T.old);
+    T.g(['checkout', '--', '.gitattributes'], T.old);
+    // a program that runs between the checks and the push (a filter, a credential helper, another session)
+    // writes a redirect: the checks run again before each read of origin and before the push (final-12b F1,
+    // a-20261205-081425543). A git on PATH stands in for it, writing the key after its Nth <sub>
+    const realGit = T.g(['--exec-path'], T.old) && (process.env.PATH.split(path.delimiter).map((d) => path.join(d, 'git')).find((f) => fs.existsSync(f)));
+    const wrapBin = path.join(T.base, 'wrap-bin');
+    const gitLog = path.join(T.base, 'git-subs.log');
+    write(path.join(wrapBin, 'git'), `#!/bin/sh\nsub=""; skip=0\nfor a in "$@"; do\n  if [ $skip = 1 ]; then skip=0; continue; fi\n  case "$a" in -c|-C) skip=1;; -*) ;; *) sub="$a"; break;; esac\ndone\n'${realGit}' "$@"; st=$?\necho "$sub" >> '${gitLog}'\nif [ "$sub" = "$TRIG_SUB" ] && [ "$(grep -cx "$sub" '${gitLog}')" = "$TRIG_N" ]; then '${realGit}' -C '${T.old}' config "$TRIG_KEY" "$TRIG_VAL"; echo TRIGGERED >> '${gitLog}'; fi\nexit $st\n`);
+    fs.chmodSync(path.join(wrapBin, 'git'), 0o755);
+    const gone = path.join(T.base, 'nowhere.git');
+    const midway = (label, slug, sub, n, key, val, re, undo = () => T.g(['config', '--unset', key], T.old)) => {
+      fs.rmSync(gitLog, { force: true });
+      const r = T.run(['canvas', 'new', slug, '--title', slug, '--summary', slug], T.old, { ...T.ENV, PATH: `${wrapBin}${path.delimiter}${T.ENV.PATH}`, TRIG_SUB: sub, TRIG_N: String(n), TRIG_KEY: key, TRIG_VAL: val });
+      const subs = fs.existsSync(gitLog) ? fs.readFileSync(gitLog, 'utf8') : '';
+      undo();
+      assert.notEqual(r.status, 0, `${label}: refused\n${r.text}\n${subs}`);
+      assert.match(subs, /TRIGGERED/, `${label}: the key was written midway\n${subs}`);
+      assert.match(r.text, re, `${label}: it names the key\n${r.text}`);
+      assert.doesNotMatch(subs.split('TRIGGERED')[1], /^(ls-remote|fetch|push)$/m, `${label}: no read of origin and no push after it\n${subs}`);
+      assert.equal(realTip(`chore-canvas-${slug}`), null, `${label}: nothing pushed`);
+    };
+    midway('C7v an insteadOf written during the read of main', 'mid1', 'fetch', 1, `url.${gone}.insteadOf`, T.org, /insteadof/);
+    midway('C7v an insteadOf written during the read of the branch', 'mid2', 'ls-remote', 2, `url.${gone}.insteadOf`, T.org, /insteadof/);
+    midway('C7v a pushInsteadOf written while the canvas is committed', 'mid3', 'commit', 1, `url.${fake}.pushInsteadOf`, T.org, /pushinsteadof/);
+    midway('C7v origin\'s url itself changed while the canvas is committed', 'mid4', 'commit', 1, 'remote.origin.url', fake, /origin's url changed while canvas new ran/, () => T.g(['config', 'remote.origin.url', T.org], T.old));
+    assert.equal(heads(), fakeHeads, 'C7v nothing reached the mirror');
+    // a credential helper or askpass program in this repository's own config (final-12 F3, final-12b F2): refused;
+    // the user's own (global) stays
+    for (const k of ['credential.helper', `credential.${T.org}.helper`, 'core.askPass']) {
+      T.g(['config', k, `!${script('cred')}`], T.old);
+      refused(`C7w ${k}`, reOf(k));
+      T.g(['config', '--unset', k], T.old);
+    }
+    const globalCfg = path.join(T.base, 'global.gitconfig');
+    write(globalCfg, `[credential]\n\thelper = !${script('cred')}\n`);
+    const gRan = T.run(['canvas', 'new', 'cred', '--title', 'Cred', '--summary', 'Cred'], T.old, { ...T.ENV, GIT_CONFIG_GLOBAL: globalCfg });
+    assert.equal(gRan.status, 0, `C7w a user's own credential helper stays allowed\n${gRan.text}`);
   } finally { T.done(); }
 });
 
