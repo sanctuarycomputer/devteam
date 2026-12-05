@@ -26526,30 +26526,31 @@ function quietWords(q, project = loadSettings().project ?? path.basename(mainRoo
   const owed = String(q.owed ?? 'a move').slice(0, 120);
   const looks = plural(Number(q.looks) || 0, 'look');
   const cmd = (c) => `node docs/devteam/scripts/devteam.mjs ${c}`;
+  // each detail: writes its clock itself, where ack-budget.inbox's owner-ack probe moves it
   const head = `no wait or tick for ${min} min`;
   const alert = (what) => `supervisor-quiet: the supervisor of ${project} has not run wait for ${min} min while ${owed} is owed${what}: look at its terminal`;
   const machine = (what) => (root) => `machine: supervisor quiet in ${root}: ${head} with a move owed, ${what}`;
   const agent = Object.hasOwn(OTHER_AGENTS, q.pane) ? OTHER_AGENTS[q.pane] : null;
   if (q.pane === 'busy') return {
-    detail: `${head} while ${owed} is owed, and its pane shows a turn still running (${looks}; the watchdog types nothing into a running turn)`,
+    detail: `no wait or tick for ${min} min while ${owed} is owed, and its pane shows a turn still running (${looks}; the watchdog types nothing into a running turn)`,
     suggestion: `look at its pane: a turn running with no wait for ${min} min may be stuck; interrupt it there (Esc), then recover --nudge types the line`,
     alert: alert(', and its pane shows a turn still running'),
     machine: machine(`and its pane shows a turn still running; look at its pane (Esc there if it is stuck), then from there: ${cmd('recover --nudge')}`),
   };
   if (q.pane === 'shell') return {
-    detail: `${head} while ${owed} is owed: its agent has quit, and its pane is at a shell prompt (${looks}; the watchdog types nothing into a shell)`,
+    detail: `no wait or tick for ${min} min while ${owed} is owed: its agent has quit, and its pane is at a shell prompt (${looks}; the watchdog types nothing into a shell)`,
     suggestion: 'recover --force starts it again: with its pane at a shell, plain recover reads it as stopped and leaves it so',
     alert: alert(', and its agent has quit to a shell'),
     machine: machine(`and its agent has quit to a shell; from there: ${cmd('recover --force')}`),
   };
   if (agent) return {
-    detail: `${head} while ${owed} is owed: it runs ${agent}, whose screen the watchdog can't read, so no line was typed (${looks})`,
+    detail: `no wait or tick for ${min} min while ${owed} is owed: it runs ${agent}, whose screen the watchdog can't read, so no line was typed (${looks})`,
     suggestion: 'look at its terminal: recover --nudge and --restart work only for Claude Code',
     alert: alert(`, and it runs ${agent}, which the watchdog can't type into`),
     machine: machine(`and it runs ${agent}, which the watchdog can't type into; look at its terminal`),
   };
   return {
-    detail: `${head} while ${owed} is owed, after ${looks} (${plural(Number(q.nudged) || 0, 'line')} typed into its pane, unanswered)`,
+    detail: `no wait or tick for ${min} min while ${owed} is owed, after ${looks} (${plural(Number(q.nudged) || 0, 'line')} typed into its pane, unanswered)`,
     suggestion: 'recover --nudge types the line once more; recover --nudge --restart relaunches the supervisor on its own conversation, as after a usage limit',
     alert: alert(` (${plural(Number(q.nudged) || 0, 'nudge')} typed)`),
     machine: machine(`and its nudges went unanswered; from there: ${cmd('recover --nudge')} (or recover --nudge --restart)`),
