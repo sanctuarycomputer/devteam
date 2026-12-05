@@ -13100,7 +13100,7 @@ function feedThread(t, nums) {
   const st = asks.length && tState(t) !== 'ready' ? 'you' : tState(t);
   const sup = [...(t.turns || [])].reverse().find((u) => u.by !== 'owner');
   // replying while the typing dot shows: a stopped reply's words or an unfinished mark aren't (kit-718)
-  const typing = tlTyping(t).includes('tl-typing');
+  const typing = tlDot(t);
   const last = typing ? 'Supervisor is replying…' : asks.length ? `Asks you (${all.indexOf(asks[0]) + 1} of ${all.length}): ${asks[0].question}` : sup ? `Supervisor: ${String(sup.text).replace(/\s+/g, ' ').trim()}` : '';
   return { key: `thread:${t.id}`, at: t.activity_at, asking: asks.length > 0, html: thRow(t, nums, { st, line: last, ask: !typing && asks.length > 0 }) };
 }
@@ -13749,10 +13749,15 @@ if (typeof customElements === 'object' && !customElements.get('sj-crop')) custom
 // The html carries no clock words (its age is a data-age span tlCardBody fills), so tlCardBody's redraw sig changes
 // only on a new part, on stopping, or on the mark.
 const TL_STOPPED_MS = 60000;
+// Whether a session is replying now (the dot shows): the card's state line says it is responding. The one test, for the
+// chat and the Inbox feed row (feedThread) alike; never read from tlTyping's html, which holds the replier's words.
+function tlDot(t) {
+  if (!t || t.status === 'resolved') return false;
+  return / is responding…$/.test(tCardState(t, Date.now(), TL.typed?.[t.id], TL.pane) ?? '');
+}
 function tlTyping(t) {
   if (!t || t.status === 'resolved') return '';
-  const said = tCardState(t, Date.now(), TL.typed?.[t.id], TL.pane) ?? '';
-  const dot = / is responding…$/.test(said) ? '<div class="tl-turn supervisor tl-typing" aria-hidden="true"><span class="tl-dots"><i></i><i></i><i></i></span></div>' : '';
+  const dot = tlDot(t) ? '<div class="tl-turn supervisor tl-typing" aria-hidden="true"><span class="tl-dots"><i></i><i></i><i></i></span></div>' : '';
   const working = TL.working;
   const w = working && typeof working === 'object' && Object.hasOwn(working, t.id) ? working[t.id] : null;
   const turns = t.turns ?? [];

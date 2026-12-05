@@ -421,6 +421,8 @@ test('reply streams page checks: markup as text, the dot alone, stopped writing,
       ['streaming', () => live(U, { partial: 'f1', parts: 1, part_at: new Date().toISOString() }), true, `!!${PARTIAL} && !!${DOT}`],
       ['stopped', () => live(U, { partial: 'f1', parts: 1, part_at: ago(61000) }), false, `!!${PARTIAL} && !${DOT}`],
       ['unfinished', () => ({ by: 'supervisor', stage: 'unfinished', turn: U, at: ago(5000), beat: new Date().toISOString(), pid: null }), false, `${UNFIN} !== null`],
+      // final-1 F1: the row never reads the replier's words for the dot
+      ['stopped, its words naming tl-typing', () => live(U, { partial: 'the tl-typing class', parts: 1, part_at: ago(61000) }), false, `${WORDS} === 'the tl-typing class' && !${DOT}`],
     ]) {
       S.setRec(T, r);
       await soon(ready, `the feed row: ${what} drawn`);
