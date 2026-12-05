@@ -41895,10 +41895,71 @@ function recurringJobHealth() {
     }
     return out;
   };
+  // Upkeep's held time between two times (ms): drained or parked, by its hold when made, then each hold
+  // update the fold kept (an ignored hold line is no update)
+  const heldSpans = (() => {
+    const g = upkeepGoal();
+    if (!g) return [];
+    const made = readLog().lines.find((L) => L.type === 'goal' && L.op === 'new' && L.id === g.id);
+    const marks = [{ ms: Date.parse(g.created_at), mode: made?.hold?.mode ?? 'run' }, ...(g.updates ?? []).filter((u) => isObj(u.hold)).map((u) => ({ ms: Date.parse(u.at), mode: u.hold.mode ?? 'run' }))].filter((m) => Number.isFinite(m.ms));
+    return marks.map((m, i) => ({ from: m.ms, to: marks[i + 1]?.ms ?? Infinity, held: m.mode === 'drain' || m.mode === 'park' })).filter((s) => s.held);
+  })();
+  const heldBetween = (a, b) => heldSpans.reduce((t, s) => t + Math.max(0, Math.min(b, s.to) - Math.max(a, s.from)), 0);
+  // a chore's signals, from kit-164's runs that started at or after from
+  const choreSignals = (name, entry, fromMs) => {
+    const out = [];
+    const lines = recurringChores.lines(name);
+    const runs = recurringChores.runs(name).map((r) => ({ ...r, ms: startOf(r.id) })).filter((r) => fromMs === null || r.ms >= fromMs).sort((a, b) => a.ms - b.ms);
+    const m = S.every.exec(String(entry.every ?? ''));
+    // idle: its last 3 finished runs were all nothing
+    {
+      const last3 = runs.filter((r) => r.status !== 'started').slice(-3);
+      if (last3.length === 3 && last3.every((r) => r.status === 'nothing')) {
+        // the counted nothing line that finished each run
+        const ids = last3.map((r) => lines.find((l) => l.run.status === 'nothing' && l.run.ref === r.ref && Date.parse(l.created_at) === Date.parse(r.at))?.id).filter(Boolean);
+        const every = m && Number(m[1]) * 2 <= S.every_max[m[2]] ? `${Number(m[1]) * 2}${m[2]}` : null;
+        if (ids.length === 3) {
+          out.push({
+            kind: 'idle', evidence: ids,
+            text: 'Its last 3 runs found nothing to do.',
+            drafts: [
+              ...(every ? [{ entry: { ...entry, every }, may: `Run it less often: every ${every}.` }] : []),
+              { entry: STOP, may: 'Stop it: there is nothing left for it to do.' },
+            ],
+          });
+        }
+      }
+    }
+    // overdue: each of its last 3 runs abandoned, or started over grace_days of Upkeep running after its slot
+    {
+      const grace = recurringChores.grace(entry);
+      const last3 = runs.slice(-3);
+      const late = (r) => { const slot = Date.parse(r.slot); return r.ms - slot - heldBetween(slot, r.ms) > grace * DAY; };
+      if (last3.length === 3 && last3.every((r) => r.status === 'abandoned' || late(r))) {
+        const latest = new Date(last3.at(-1).ms);
+        const moved = !m ? null
+          : m[2] === 'w' ? { on: S.weekdays[(latest.getUTCDay() + 6) % 7] }
+            : m[2] === 'mo' ? { on: Math.min(latest.getUTCDate(), S.month_day_max) }
+              : m[2] === 'd' ? { at: latest.toISOString().slice(11, 16) } : null;
+        const [k, v] = moved ? Object.entries(moved)[0] : [];
+        const graceTo = Math.min(grace * 2, S.fields.grace_days.max);
+        out.push({
+          kind: 'overdue', evidence: last3.map((r) => r.id),
+          text: `Each of its last 3 runs started more than ${plural(grace, 'day')} after it was due, or was abandoned.`,
+          drafts: [
+            ...(moved && canonical(entry[k]) !== canonical(v) ? [{ entry: { ...entry, [k]: v }, may: `Move it to when it really runs: ${k} ${v}.` }] : []),
+            ...(grace < S.fields.grace_days.max ? [{ entry: { ...entry, grace_days: graceTo }, may: `Give it longer once due: grace_days ${graceTo}.` }] : []),
+            { entry: STOP, may: 'Stop it: it is not getting done.' },
+          ],
+        });
+      }
+    }
+    return out;
+  };
   for (const name of Object.keys(jobs).sort()) {
     const entry = jobs[name];
     const fromMs = fromOf(name, entry);
-    const found = (entry.kind === 'check' ? checkSignals(name, entry, fromMs) : []).sort((a, b) => (a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0));
+    const found = (entry.kind === 'check' ? checkSignals(name, entry, fromMs) : choreSignals(name, entry, fromMs)).sort((a, b) => (a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0));
     const signals = [];
     for (const s of found) {
       const d = s.drafts[0];
