@@ -1,24 +1,28 @@
 // kit-1207: browser-handover.close.test.mjs's checks, moved here whole so its seven parts can run in three
 // files (browser-handover.close, .close.mid, .close.end). The check registrations (onA..onD) and their
-// helpers are the base's, byte for byte; the file's hooks run when a file calls closeFile(); slices() runs
+// helpers are the base's, byte for byte (kit-1251 changed KD11, PC3 and sessionHolds, and added KD11b;
+// kit-1255 added warmReason and closeFile()'s one plain test, which needs no Chrome); the file's hooks run when a file calls closeFile(); slices() runs
 // one part: a slice of each chain at once, each check then its ledger, and on a file's last part each
 // chain's C17.
 // The browser handover's close (kit-67): what happens once the owner hands the browser back, and the
 // repeated-site warning. Each check is the spec's
 // (docs/devteam/project/tickets/kit-67-browser-handover/spec.md, home), named by its id. Every check
-// needs Chrome and skips without canDrive; the mustRun guard fails the file instead on CI's Node 22+.
-import { before, after } from 'node:test';
+// needs Chrome and skips without canDrive (kit-1255's plain test aside); the mustRun guard fails the file
+// instead on CI's Node 22+.
+import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import path from 'node:path';
 import { startSites } from './sites.mjs';
+import { canDrive } from './chrome.mjs';
 import { handoverFile, project, kit, browser, owner, appendLine, site, CHOICES, qidOf, ok, withdraw, sleep, until, readState, askHandover, waitJson, handoverLine, entriesFor, ledgerValid, typeNote, viewSocket, profilePids, alive, killDaemon, readLedger, answerLines, ownerLogIn, scanLoop, codeOnDisk } from './browser-handover-fixture.mjs';
 
 
 // The checks run as four chains at once, one per project (each its own daemon), checks in order within
-// a chain: cA's (C23, C15, C20, W1, C21, RF3, KD2, KD5, KD3, KD4, KD9, KD10, KD11), cB's (C18, C19, PC1, PC4, PC5, RF4, T4-1, T4-3, KD6, PC3, T4-2),
+// a chain: cA's (C23, C15, C20, W1, C21, RF3, KD2, KD5, KD3, KD4, KD9, KD10, KD11, KD11b), cB's (C18, C19, PC1, PC4, PC5, RF4, T4-1, T4-3, KD6, PC3, T4-2),
 // cC's (C24, T6-3, RF2, RL0, RL1, RL2, KD8, KD8b, RL3) and cD's (C12, C13, C14, KD1, KD7, C16, PC6). onA, onB, onC and onD add a check.
 const cAChecks = [], cBChecks = [], cCChecks = [], cDChecks = [];
 const onA = (name, fn) => cAChecks.push([name, fn]);
@@ -424,7 +428,12 @@ const sessionHolds = (P, text) => until(() => {
   let names = [];
   try { names = fs.readdirSync(dir); } catch {}
   return names.some((n) => { try { return fs.readFileSync(path.join(dir, n)).includes(text); } catch { return false; } });
-}, 15000, `${text} in Chrome's session files`);
+}, 15000, `${text} in Chrome's session files`).catch((e) => { e.message += ` (Sessions: ${sessionFiles(P)})`; throw e; });
+// kit-1251: Chrome's session files as name and size, for sessionHolds' failure
+function sessionFiles(P) {
+  const dir = path.join(P.profile, 'Default', 'Sessions');
+  try { return fs.readdirSync(dir).map((n) => { try { return `${n} ${fs.statSync(path.join(dir, n)).size} B`; } catch (e) { return `${n} (${e.code})`; } }).join(', ') || 'none'; } catch (e) { return `not read: ${e.code}`; }
+}
 onA('C21 a decline after a half-typed note: bye comes while the old Chrome is alive, and the value is gone', async () => {
   const P = cA();
   await ok(P, ['stop']);
@@ -563,20 +572,76 @@ onA('KD10 a start whose first three binds are taken still comes up, each try on 
 });
 
 // kit-923: with no port left to retry on but those this start lost, the start fails in words and never
-// tries a lost one again. The pool hook narrows the retries to 4498 and 4499; the first try and both of
+// tries a lost one again. The pool hook narrows the retries to two ports; the first try and both of
 // theirs fail, so none is left.
+// kit-1251: the other chains' daemons retry on random ports of the same range, and a port one of them
+// holds is not free, so the start never tries it (CI 47087238624: 4498 held, the start lost two ports, not
+// three). So the pool is two ports free when the check starts (freeViewPorts), the error must name exactly
+// the ports the marker lists, each once, and a pool port the start didn't try must still be held.
+// Free much as the daemon's portFree reads it (which also connects to 127.0.0.1 first): nothing answers on
+// ::1, and a bind on 127.0.0.1 succeeds, which a listener there would fail.
+const answersV6 = (port) => new Promise((resolve) => {
+  const c = net.connect({ port, host: '::1', timeout: 300 });
+  c.once('connect', () => { c.destroy(); resolve(true); });
+  c.once('timeout', () => { c.destroy(); resolve(false); });
+  c.once('error', () => resolve(false));
+});
+const bindable = async (port) => !(await answersV6(port)) && (await new Promise((resolve) => {
+  const s = net.createServer();
+  s.once('error', () => resolve(false));
+  s.listen(port, '127.0.0.1', () => s.close(() => resolve(true)));
+}));
+// n ports of the view range that bind now, from the top (the first try takes the lowest free one)
+async function freeViewPorts(n) {
+  const got = [];
+  for (let p = 4499; p >= 4400 && got.length < n; p--) if (await bindable(p)) got.push(p);
+  assert.equal(got.length, n, `no ${n} free ports in the view range 4400-4499: ${got.join(', ')}`);
+  return got;
+}
+const noPortLeft = (lost) => new RegExp(`devteam: browser: no free view port left in 4400-4499 to retry on: this start lost ${lost.join(', ')} to other servers' binds; try again once one is free`);
 onA('KD11 a start that has lost every port it could retry on fails in words, never on a lost port again', async () => {
   const P = cA();
   const marker = path.join(P.home, 'kd11-bind-fails');
   fs.rmSync(marker, { force: true });
   await ok(P, ['stop']);
+  const pool = await freeViewPorts(2);
   try {
-    const r = await browser(P, ['start'], { DEVTEAM_TEST_BROWSER_BIND_FAIL: marker, DEVTEAM_TEST_BROWSER_BIND_FAIL_N: '3', DEVTEAM_TEST_BROWSER_RETRY_POOL: '4498,4499' });
+    const r = await browser(P, ['start'], { DEVTEAM_TEST_BROWSER_BIND_FAIL: marker, DEVTEAM_TEST_BROWSER_BIND_FAIL_N: '3', DEVTEAM_TEST_BROWSER_RETRY_POOL: pool.join(',') });
     const lost = lostPorts(marker);
+    assert.equal(new Set(lost).size, lost.length, `KD11: a retry tried a port this start had lost: ${lost.join(', ')}`);
+    assert.ok(lost.length >= 2, `KD11: no retry after the first lost bind: ${lost.join(', ')}`);
+    assert.ok(lost.slice(1).every((p) => pool.includes(p)), `KD11: the retries were not the pool's ports (${pool.join(', ')}): ${lost.join(', ')}`);
+    for (const p of pool.filter((x) => !lost.includes(x))) assert.equal(await bindable(p), false, `KD11: pool port ${p} was never tried, and nothing holds it: ${lost.join(', ')}`);
     assert.notEqual(r.status, 0, `KD11: the start came up after losing ${lost.join(', ')}: ${r.out}`);
-    assert.match(r.err, /devteam: browser: no free view port left in 4400-4499 to retry on: this start lost \d+, 449[89], 449[89]\b/, r.err);
-    assert.deepEqual([...lost.slice(1)].sort(), [4498, 4499], `KD11: the retries were not the pool's two ports: ${lost.join(', ')}`);
+    assert.match(r.err, noPortLeft(lost), r.err);
   } finally { fs.rmSync(marker, { force: true }); }
+  await ok(P, ['start']);
+  await ok(P, ['stop']);
+});
+
+// kit-1251: CI 47087238624's KD11 on purpose. Another server holds one pool port for the whole start, so
+// the start loses its first try and the other pool port, then fails naming those two, never the held one.
+onA('KD11b a pool port another server holds is never tried: the start loses its first port and the other, and says those two', async () => {
+  const P = cA();
+  const marker = path.join(P.home, 'kd11b-bind-fails');
+  fs.rmSync(marker, { force: true });
+  await ok(P, ['stop']);
+  const pool = await freeViewPorts(2);
+  const holder = net.createServer();
+  await new Promise((resolve, reject) => { holder.once('error', reject); holder.listen(pool[0], '127.0.0.1', resolve); });
+  try {
+    const r = await browser(P, ['start'], { DEVTEAM_TEST_BROWSER_BIND_FAIL: marker, DEVTEAM_TEST_BROWSER_BIND_FAIL_N: '3', DEVTEAM_TEST_BROWSER_RETRY_POOL: pool.join(',') });
+    const lost = lostPorts(marker);
+    assert.ok(!lost.includes(pool[0]), `KD11b: the start tried the held port ${pool[0]}: ${lost.join(', ')}`);
+    // the free pool port is its one retry, unless another server took it meanwhile (then it is held now)
+    const retry = lost.slice(1);
+    if (!(retry.length === 0 && !(await bindable(pool[1])))) assert.deepEqual(retry, [pool[1]], `KD11b: the start lost ${lost.join(', ')}, not its first port and ${pool[1]} (${pool[0]} held)`);
+    assert.notEqual(r.status, 0, `KD11b: the start came up after losing ${lost.join(', ')} (${pool[0]} held): ${r.out}`);
+    assert.match(r.err, noPortLeft(lost), r.err);
+  } finally {
+    fs.rmSync(marker, { force: true });
+    await new Promise((resolve) => holder.close(resolve));
+  }
   await ok(P, ['start']);
   await ok(P, ['stop']);
 });
@@ -942,37 +1007,45 @@ onB('KD6 a sign-in kept in localStorage, written 2 s before Done, is still there
 
 onB('PC3 a close that never finishes (the daemon killed inside it): no socket is served meanwhile, and the next start ends it', async () => {
   const P = cB();
-  await ok(P, ['stop']);
-  await ok(P, ['start'], { DEVTEAM_TEST_BROWSER_CLOSE_DELAY_MS: '60000' });
-  await ok(P, ['open', `${site.origin}/record`]);
-  await sessionHolds(P, '/record');
-  const q = await askHandover(P);
-  const v = await viewSocket(P);
-  await v.waitFor((m) => m.t === 'held' && m.qid === q, 5000);
-  await withdraw(P, q);
-  const snap = browser(P, ['snapshot']); // its pre-verb read starts the close, held inside it
-  await v.waitFor((m) => m.t === 'bye', 15000);
-  v.close();
-  await refusedInGap(P, 'pc3-inside-the-close');
-  // a verb that times out on the close says it may still be finishing, never how it ended
-  // wait (its settle call) too, its own bound short so a swallowed timeout ends it with other words (R3-2)
-  for (const args of [['tabs'], ['status'], ['stop'], ['wait']]) {
-    const t = await browser(P, args, { DEVTEAM_TEST_BROWSER_CALL_MS: '800', DEVTEAM_TEST_BROWSER_WAIT_MS: '2000' });
-    assert.equal(t.status, 1, `${args[0]}: ${t.out} ${t.err}`);
-    assert.match(t.err, /the daemon didn't answer in 1 s; a close may still be finishing/, `${args[0]}: ${t.err}`);
-    assert.doesNotMatch(`${t.out} ${t.err}`, /stopped|failed|succeeded|not running/, `${args[0]} said how it ended`);
+  // kit-1251: a PC3 that fails kills its daemon, started with a 60 s close delay, so the next check on cB
+  // starts its own (CI 47244279209: T4-2 reused it and timed out)
+  try {
+    await ok(P, ['stop']);
+    await ok(P, ['start'], { DEVTEAM_TEST_BROWSER_CLOSE_DELAY_MS: '60000' });
+    await ok(P, ['open', `${site.origin}/record`]);
+    await sessionHolds(P, '/record');
+    const q = await askHandover(P);
+    const v = await viewSocket(P);
+    await v.waitFor((m) => m.t === 'held' && m.qid === q, 5000);
+    await withdraw(P, q);
+    const snap = browser(P, ['snapshot']); // its pre-verb read starts the close, held inside it
+    await v.waitFor((m) => m.t === 'bye', 15000);
+    v.close();
+    await refusedInGap(P, 'pc3-inside-the-close');
+    // a verb that times out on the close says it may still be finishing, never how it ended
+    // wait (its settle call) too, its own bound short so a swallowed timeout ends it with other words (R3-2)
+    for (const args of [['tabs'], ['status'], ['stop'], ['wait']]) {
+      const t = await browser(P, args, { DEVTEAM_TEST_BROWSER_CALL_MS: '800', DEVTEAM_TEST_BROWSER_WAIT_MS: '2000' });
+      assert.equal(t.status, 1, `${args[0]}: ${t.out} ${t.err}`);
+      assert.match(t.err, /the daemon didn't answer in 1 s; a close may still be finishing/, `${args[0]}: ${t.err}`);
+      assert.doesNotMatch(`${t.out} ${t.err}`, /stopped|failed|succeeded|not running/, `${args[0]} said how it ended`);
+    }
+    await killDaemon(P);
+    const r = await snap;
+    assert.notEqual(r.status, 0, `the snapshot was served: ${r.out}`);
+    assert.equal(entriesFor(P, q).length, 0, 'a close cut short wrote its entry');
+    await ok(P, ['start']);
+    entryIs(P, q, 'withdrawn');
+    await freshViewer(P);
+    const w = await waitJson(P);
+    assert.deepEqual([w.qid, w.outcome], [q, 'withdrawn']);
+    assert.equal(entriesFor(P, q).length, 1, 'the close was handled twice');
+    assert.match((await ok(P, ['snapshot'])).out, BLANK);
+  } catch (e) {
+    const pid = readState(P)?.daemon_pid;
+    if (Number.isInteger(pid) && alive(pid)) await killDaemon(P).catch(() => {});
+    throw e;
   }
-  await killDaemon(P);
-  const r = await snap;
-  assert.notEqual(r.status, 0, `the snapshot was served: ${r.out}`);
-  assert.equal(entriesFor(P, q).length, 0, 'a close cut short wrote its entry');
-  await ok(P, ['start']);
-  entryIs(P, q, 'withdrawn');
-  await freshViewer(P);
-  const w = await waitJson(P);
-  assert.deepEqual([w.qid, w.outcome], [q, 'withdrawn']);
-  assert.equal(entriesFor(P, q).length, 1, 'the close was handled twice');
-  assert.match((await ok(P, ['snapshot'])).out, BLANK);
 });
 
 // last on cB: its close line's at doesn't parse, and stays the log's last line
@@ -1243,9 +1316,48 @@ onC('RL3 no handover known: an unreadable log changes nothing, frames keep comin
   await ok(P, ['stop']);
 });
 
+// kit-1255 (kit-1251 final-1 F1): the warm start's failure, in one line. A start whose daemon dies prints
+// the header `the daemon stopped before it was up:` and then the daemon's own last lines, where Chrome's
+// refusal is (`Chrome didn't open its DevTools pipe in 30 s`): so the first line naming Chrome or its
+// DevTools pipe, else the first naming Chrome or the daemon (the header alone), else the whole of err.
+export function warmReason(err) {
+  const lines = err.split('\n');
+  return lines.find((l) => /Chrome|DevTools/.test(l)) ?? lines.find((l) => /Chrome|daemon/.test(l)) ?? err;
+}
+
 // The file's hooks, in the base's order: the fixture's, then the sites the checks use.
 export function closeFile() {
   handoverFile();
+  // kit-1255: needs no Chrome, so it runs on every major
+  test('kit-1255 the warm line names Chrome\'s reason, not the daemon\'s header', () => {
+    const head = 'devteam: browser: the daemon stopped before it was up:';
+    const why = "devteam: browser: Chrome didn't open its DevTools pipe in 30 s";
+    assert.equal(warmReason(`${head}\n${why}\n`), why, 'the header won over Chrome\'s reason');
+    const port = 'devteam: browser: listen EADDRINUSE: address already in use 127.0.0.1:4401';
+    assert.equal(warmReason(`${head}\n${port}`), head, 'with no Chrome line, the header did not come back');
+    assert.equal(warmReason(head), head, 'the header alone did not come back');
+  });
+  // kit-1251: the runner's first Chrome starts are slow (CI 47244279209: the four chains' first starts at
+  // once each passed the daemon's 30 s limit for Chrome's DevTools pipe; with the files split, the first
+  // file's first checks still took about 2 to 5 times as long as a warm run). So a project of its own
+  // starts its daemon (Chrome launched as every chain's is) and stops it, alone, before any chain starts.
+  // A start that fails here is tried once more and then left to the checks, which say what they meet;
+  // each try's time is logged.
+  before(async () => {
+    if (!canDrive) return;
+    // root before hooks don't wait for each other: handoverFile()'s sets the fixture site once its servers listen
+    await until(() => site, 60000, "the fixture's site");
+    const W = project('warm');
+    const said = [];
+    for (let i = 1; i <= 2; i++) {
+      const t0 = Date.now();
+      const r = await browser(W, ['start']);
+      said.push(`try ${i} ${r.status === 0 ? 'up' : `exit ${r.status} (${warmReason(r.err).slice(0, 160)})`} in ${Date.now() - t0} ms`);
+      if (r.status === 0) break;
+    }
+    await browser(W, ['stop']);
+    console.log(`# kit-1251 warm: a daemon alone before the chains: ${said.join('; ')}`);
+  });
   before(async () => {
     S2 = await startSites();
     S3 = await startSites();
