@@ -120,7 +120,7 @@ test('groups by rule', () => {
   assert.equal(R.groupOf('test/x.test.mjs', "if (x === '1') await import('./lib/chrome.mjs');\n"), 'rest');
   assert.equal(R.groupOf('test/x.test.mjs', "if (x) {\n  await import('./lib/chrome.mjs');\n}\n"), 'chrome');
   const plan = R.planRun({ files: [], groups: ['chain', 'alone'], shard: null }, root);
-  assert.deepEqual(plan.map((p) => p.file), ['test/bounds.test.mjs', 'test/browser-handover.close.test.mjs', 'test/kit.test.mjs']);
+  assert.deepEqual(plan.map((p) => p.file), ['test/bounds.test.mjs', 'test/browser-handover.close.end.test.mjs', 'test/browser-handover.close.mid.test.mjs', 'test/browser-handover.close.test.mjs', 'test/kit.test.mjs']);
 });
 
 test('shards cover each file once and balance', () => {
@@ -410,8 +410,9 @@ const waitFor = async (f, ms) => { for (let i = 0; i < ms / 100; i++) { if (fs.e
 function runRunner(args, { env, cwd = root, deadline = 60000, umask, script = runMjs } = {}) {
   const argv = umask ? ['sh', ['-c', `umask ${umask}; exec "$0" "$@"`, process.execPath, script, ...args]] : [process.execPath, [script, ...args]];
   // the caller's DEVTEAM_TEST_CONCURRENCY would change what the runner prints, and its CI (GitHub's
-  // CI=true) or DEVTEAM_TEST_CHROME_CONCURRENCY the chrome group's cap; a test sets its own
-  const child = spawn(argv[0], argv[1], { cwd, env: nodeEnv({ DEVTEAM_TEST_CONCURRENCY: undefined, DEVTEAM_TEST_CHROME_CONCURRENCY: undefined, CI: undefined, ...env }), detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  // CI=true) or DEVTEAM_TEST_CHROME_CONCURRENCY the chrome group's cap, and its DEVTEAM_TEST_PROC_STAT
+  // the cpu busy line; a test sets its own
+  const child = spawn(argv[0], argv[1], { cwd, env: nodeEnv({ DEVTEAM_TEST_CONCURRENCY: undefined, DEVTEAM_TEST_CHROME_CONCURRENCY: undefined, DEVTEAM_TEST_PROC_STAT: undefined, CI: undefined, ...env }), detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
   const out = [], err = [];
   child.stdout.on('data', (b) => out.push(b));
   child.stderr.on('data', (b) => err.push(b));
@@ -995,5 +996,74 @@ test('pruneCompileCache trims the shared compile cache, oldest first, once it pa
     assert.match(body, /pruneCompileCache\(shared\)/, 'runAll trims the cache before each run');
   } finally {
     fs.rmSync(S, { recursive: true, force: true });
+  }
+});
+
+// kit-1200: "cpu busy: <n>%", the machine's busy share of CPU time over the run, from /proc/stat
+const STAT = (user, nice, system, idle, iowait, irq = 0, softirq = 0, steal = 0, guest = 0, guestNice = 0) => `cpu  ${user} ${nice} ${system} ${idle} ${iowait} ${irq} ${softirq} ${steal} ${guest} ${guestNice}\ncpu0 1 2 3 4 5 6 7 8 0 0\nintr 1 2 3\n`;
+test('cpuSample reads /proc/stat\'s first cpu line; null off Linux, or unreadable, or unparsed', (t) => {
+  const d = fresh('stat');
+  t.after(() => fs.rmSync(d, { recursive: true, force: true }));
+  const f = path.join(d, 'stat');
+  // steal counts; guest and guest_nice are inside user and nice already: 100+10+50+700+40+5+5+7, not 941 or 910
+  fs.writeFileSync(f, STAT(100, 10, 50, 700, 40, 5, 5, 7, 11, 13));
+  assert.deepEqual(R.cpuSample(f, 'linux'), { total: 917, idle: 740 });
+  assert.equal(R.cpuSample(f, 'darwin'), null, 'off Linux: no sample');
+  assert.equal(R.cpuSample(path.join(d, 'none'), 'linux'), null, 'unreadable: no sample');
+  fs.writeFileSync(f, 'cpu0 1 2 3 4 5\n');
+  assert.equal(R.cpuSample(f, 'linux'), null, 'no aggregate cpu line: no sample');
+});
+
+test('cpuBusyLine: the busy share between two samples, idle and iowait not busy', () => {
+  // 800 ticks pass: 200 user and system, 400 idle, 200 iowait: 25% busy
+  assert.equal(R.cpuBusyLine({ total: 1000, idle: 800 }, { total: 1800, idle: 1400 }), 'cpu busy: 25%');
+  assert.equal(R.cpuBusyLine({ total: 1000, idle: 800 }, { total: 1000, idle: 800 }), null, 'no time passed: no line');
+  assert.equal(R.cpuBusyLine(null, { total: 1800, idle: 1400 }), null, 'no first sample: no line');
+  assert.equal(R.cpuBusyLine({ total: 1000, idle: 800 }, null), null, 'no last sample: no line');
+});
+
+test('the summary ends with "cpu busy: <n>%" on Linux, on a failing run too', { skip: process.platform !== 'linux' && 'not Linux: run.mjs prints no cpu busy line' }, async (t) => {
+  const { env } = fixtureEnv(t);
+  for (const files of [[fx('pass.mjs')], [fx('pass.mjs'), fx('fail.mjs')]]) {
+    const r = await runRunner(files, { env });
+    const lines = r.stdout.trimEnd().split('\n');
+    assert.match(lines.at(-1), /^cpu busy: (?:\d|[1-9]\d|100)%$/, `${files.join(' ')}: ${r.stdout}`);
+    assert.equal(lines.filter((l) => l.startsWith('cpu busy: ')).length, 1, 'once');
+  }
+});
+
+test('no cpu busy line when /proc/stat is unreadable', async (t) => {
+  const { env } = fixtureEnv(t, { DEVTEAM_TEST_PROC_STAT: '/nonexistent/devteam-proc-stat' });
+  const r = await runRunner([fx('pass.mjs')], { env });
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /^summary: 1 file, concurrency 2$/m);
+  assert.doesNotMatch(r.stdout, /cpu busy/);
+});
+
+// kit-1200: test-stress.yml's stress step runs at the halves test.yml runs at: REST_HALVES and
+// CHROME_HALVES are test.yml's rest and chrome values, and its run line takes --concurrency from the
+// larger and --chrome-concurrency from chrome's, never a literal count
+test('the stress step runs at test.yml\'s halves: --concurrency the larger, --chrome-concurrency chrome\'s', { skip: process.platform === 'win32' ? 'bash' : false }, () => {
+  const yml = (f) => fs.readFileSync(path.join(root, '.github', 'workflows', f), 'utf8');
+  const main = /CONCURRENCY_HALVES: \$\{\{ matrix\.groups == 'chrome' && '(\d)' \|\| '(\d)' \}\}/.exec(yml('test.yml'));
+  assert.ok(main, 'test.yml has CONCURRENCY_HALVES with a chrome and a rest value');
+  const stress = yml('test-stress.yml');
+  const step = stress.slice(stress.indexOf('      - name: stress\n'), stress.indexOf('\n      - ', stress.indexOf('      - name: stress\n') + 1));
+  assert.equal(/REST_HALVES: '(\d)'/.exec(step)?.[1], main[2], 'the stress step\'s REST_HALVES is test.yml\'s rest value');
+  assert.equal(/CHROME_HALVES: '(\d)'/.exec(step)?.[1], main[1], 'the stress step\'s CHROME_HALVES is test.yml\'s chrome value');
+  assert.doesNotMatch(step, /--(?:chrome-)?concurrency \d/, 'no literal count');
+  const lines = step.split('\n').map((l) => l.trim());
+  const pick = (re) => { const l = lines.filter((x) => re.test(x)); assert.equal(l.length, 1, `one line for ${re}`); return l[0]; };
+  const run = pick(/^node test\/run\.mjs /).replace(/ 2>&1 .*$/, '');
+  const script = ['set -euo pipefail', 'nproc() { echo 4; }', "node() { printf '%s\\n' \"$@\"; }", "SEL=(--group 'chrome,rest')", 'REPEAT=1', 'LOAD=0', 'NODE=24',
+    pick(/^REST=/), pick(/^CHROME=/), pick(/^ALL=/), pick(/^export STRESS_TITLE=/), 'echo "title: $STRESS_TITLE"', run].join('\n');
+  for (const [rest, chrome, all, cap] of [[2, 2, 4, 4], [4, 2, 8, 4], [2, 4, 8, 8]]) {
+    const r = spawnSync('bash', ['-c', script], { env: { PATH: process.env.PATH, REST_HALVES: String(rest), CHROME_HALVES: String(chrome) }, encoding: 'utf8', timeout: 10000 });
+    assert.equal(r.status, 0, r.stderr);
+    const args = r.stdout.split('\n');
+    assert.equal(args[args.indexOf('--concurrency') + 1], String(all), `halves ${rest}/${chrome}: --concurrency\n${r.stdout}`);
+    assert.equal(args[args.indexOf('--chrome-concurrency') + 1], String(cap), `halves ${rest}/${chrome}: --chrome-concurrency\n${r.stdout}`);
+    assert.ok(args.indexOf('--concurrency') > 0 && args.indexOf('--chrome-concurrency') > 0, r.stdout);
+    assert.match(r.stdout, new RegExp(`^title: .*concurrency ${all}, chrome ${cap}\\b`, 'm'), 'the title names both');
   }
 });

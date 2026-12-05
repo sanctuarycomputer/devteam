@@ -1256,16 +1256,199 @@ export function serveGatewayAsset(req, res, hub, policy) {
   return false;
 }
 
+/* client-metadata start */
+// hub-grant@1 §6 (test/contracts/hub-grant.md), the client-metadata fetch (kit-72), the gateway's
+// first way out of the box. createClientMetadata(opts) is the `clientMetadata` that hub-grant's
+// authorize calls when no test answer is given: async (url) => the client's metadata document, or
+// null for any failure, which hub-grant shows as its one fixed reason. Only a request with a live
+// session reaches it (§4, check 0). Its rules, in order: the URL (clientMetadataUrlProblem), the
+// cache, one fetch of a URL at a time and 4 in all, one lookup whose every address must be public
+// (clientMetadataAddressAllowed), a connection to the first of those addresses with TLS checked for
+// the URL's host, a 200 within 5 s of at most 5120 bytes, and the document (clientMetadataDocProblem).
+// The system's lookup is c-ares (resolve4, resolve6), off libuv's threadpool, cancelled at the end;
+// a fetch's slot is held until its lookup has ended. Test hooks, read from createGateway's opts:
+// clientMetadataResolve (async (host) => [{ address, family }], in place of the system's lookup), clientMetadataDial ((address, port) => { host, port }
+// that the socket really opens to, given the checked address) and clientMetadataCa (a PEM trusted
+// besides the system's roots); its clock is grantNow, as the grant server's is.
+const CLIENT_METADATA = { ms: 5000, tryMs: 2000, bytes: 5120, redirectUris: 10, nameBytes: 200, goodMs: 3600e3, badMs: 60e3, atOnce: 4, kept: 500 };
+const cmV4 = (ip) => ip.split('.').reduce((a, o) => a * 256 + Number(o), 0);
+const CM_V4_REFUSED = [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.88.99.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['198.51.100.0', 24], ['203.0.113.0', 24], ['224.0.0.0', 4], ['240.0.0.0', 4]];
+const cmInV4 = (n, [base, bits]) => Math.floor(n / 2 ** (32 - bits)) === Math.floor(cmV4(base) / 2 ** (32 - bits));
+// an IPv6 address (a dotted IPv4 tail allowed) as a 128-bit BigInt
+function cmV6(ip) {
+  let s = ip;
+  const tail = /(\d+\.\d+\.\d+\.\d+)$/.exec(s);
+  if (tail) { const n = cmV4(tail[1]); s = s.slice(0, -tail[1].length) + `${(n >>> 16).toString(16)}:${(n & 0xffff).toString(16)}`; }
+  const [head, rest] = s.split('::');
+  const a = head ? head.split(':') : [];
+  const b = rest !== undefined && rest !== '' ? rest.split(':') : [];
+  const parts = rest === undefined ? a : [...a, ...Array(8 - a.length - b.length).fill('0'), ...b];
+  return parts.reduce((x, h) => (x << 16n) + BigInt(parseInt(h, 16)), 0n);
+}
+const CM_V6_REFUSED = [['::', 128], ['::1', 128], ['::ffff:0:0', 96], ['64:ff9b::', 96], ['100::', 64], ['2001::', 23], ['2001:db8::', 32], ['3fff::', 20], ['2002::', 16], ['fc00::', 7], ['fe80::', 10], ['fec0::', 10], ['ff00::', 8]];
+const cmInV6 = (n, [base, bits]) => (n >> BigInt(128 - bits)) === (cmV6(base) >> BigInt(128 - bits));
+// §6: may an address the client's host resolved to be fetched? public unicast only
+export function clientMetadataAddressAllowed(ip) {
+  const kind = net.isIP(String(ip ?? ''));
+  if (kind === 4) return ip !== '255.255.255.255' && !CM_V4_REFUSED.some((r) => cmInV4(cmV4(ip), r));
+  if (kind === 6) {
+    const n = cmV6(String(ip).toLowerCase().replace(/%.*$/, ''));
+    return cmInV6(n, ['2000::', 3]) && !CM_V6_REFUSED.some((r) => cmInV6(n, r));
+  }
+  return false;
+}
+// §6: why a client_id can't be fetched, or null: https, printable ASCII, no backslash, query,
+// fragment or user info, the host as URL parsing reads it, and a path other than / that §7's
+// raw-path rule passes (no dot segment, %2e, encoded slash or backslash, or doubled slash)
+export function clientMetadataUrlProblem(url) {
+  if (typeof url !== 'string' || !url.startsWith('https://')) return 'not an https URL';
+  if (/[^\x21-\x7e]/.test(url)) return 'a space, control or non-ASCII character';
+  if (/\\|%5c/i.test(url)) return 'a backslash';
+  if (url.includes('#')) return 'a fragment';
+  if (url.includes('?')) return 'a query';
+  const authority = /^https:\/\/([^/]*)/.exec(url)[1];
+  if (authority.includes('@')) return 'user info';
+  let u;
+  try { u = new URL(url); } catch { return 'not a URL'; }
+  const a = authority.toLowerCase();
+  if (u.protocol !== 'https:' || !u.hostname || (a !== u.host && a !== `${u.host}:443`)) return 'a host written in another form';
+  const raw = url.slice(8 + authority.length);
+  if (raw === '' || raw === '/') return 'no path';
+  if (/(^|\/)\.\.?(\/|$)/.test(raw) || /%2e/i.test(raw)) return 'a dot segment';
+  if (/%2f/i.test(raw)) return 'an encoded slash';
+  if (raw.includes('//')) return 'a doubled slash';
+  return null;
+}
+// §6: why a fetched document (parsed) is refused, or null
+export function clientMetadataDocProblem(url, doc) {
+  if (doc === null || typeof doc !== 'object' || Array.isArray(doc)) return 'not a JSON object';
+  if (doc.client_id !== url) return 'client_id differs from the URL';
+  const r = doc.redirect_uris;
+  if (!Array.isArray(r) || r.length < 1 || r.length > CLIENT_METADATA.redirectUris) return 'redirect_uris is not 1 to 10 URIs';
+  if (!r.every((x) => typeof x === 'string' && (grantHttps(x) || grantListedLoopback(x)))) return 'a redirect URI is neither https nor loopback';
+  if (doc.client_name !== undefined && (typeof doc.client_name !== 'string' || Buffer.byteLength(doc.client_name) > CLIENT_METADATA.nameBytes)) return 'client_name is not a string of at most 200 bytes';
+  return null;
+}
+export function createClientMetadata(opts = {}) {
+  const now = () => (opts.grantNow ?? Date.now)();
+  const dial = opts.clientMetadataDial ?? ((address, port) => ({ host: address, port }));
+  // The system's lookup, without the hook: c-ares (resolve4 and resolve6 at once, 2 s a try, two
+  // tries), off libuv's threadpool, so a nameserver that never answers holds no thread the gateway's
+  // files need. onCancel(f) hands the fetch its cancel and says whether the fetch has already
+  // ended, in which case no query starts; else the fetch's end cancels both.
+  const systemLookup = async (host, onCancel) => {
+    const { default: dns } = await import('node:dns');
+    const r = new dns.promises.Resolver({ timeout: CLIENT_METADATA.tryMs, tries: 2 });
+    if (onCancel(() => r.cancel())) return [];
+    const got = await Promise.allSettled([r.resolve4(host), r.resolve6(host)]);
+    return got.flatMap((x, i) => (x.status === 'fulfilled' ? x.value.map((address) => ({ address, family: i ? 6 : 4 })) : []));
+  };
+  // by URL: { doc, until }, a document for an hour and a failure (null) for 60 s, the oldest dropped past 500
+  const cache = new Map();
+  const inFlight = new Map();
+  let active = 0;
+  // one fetch: { doc, settled }. doc is null on any failure, never what came back; settled is when
+  // its lookup has ended (answered, failed or cancelled), which may be after doc.
+  const fetchOnce = (url) => {
+    let settle;
+    const settled = new Promise((r) => { settle = r; });
+    const doc = new Promise((resolve) => {
+      const u = new URL(url);
+      const host = u.hostname.replace(/^\[|\]$/g, '');
+      const port = Number(u.port || 443);
+      let done = false;
+      let req = null;
+      let cancel = null;
+      // 5 s for the whole fetch, the lookup included, from here
+      const timer = setTimeout(() => finish(null), CLIENT_METADATA.ms);
+      function finish(v) {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        cancel?.();
+        req?.destroy();
+        resolve(v);
+      }
+      (async () => {
+        // the host resolved once (an address in the URL is its own answer); every address public
+        const literal = net.isIP(host);
+        let found;
+        if (literal) {
+          settle();
+          found = [{ address: host, family: literal }];
+        } else {
+          const asked = opts.clientMetadataResolve ? opts.clientMetadataResolve(host) : systemLookup(host, (c) => { cancel = c; return done; });
+          Promise.resolve(asked).then(settle, settle);
+          found = await asked;
+        }
+        if (done) return;
+        if (!Array.isArray(found) || !found.length || !found.every((x) => clientMetadataAddressAllowed(x?.address))) return finish(null);
+        const [{ default: https }, { default: tls }] = await Promise.all([import('node:https'), import('node:tls')]);
+        if (done) return;
+        // the connection goes to the address checked; TLS is the URL's host's, never the address's.
+        // agent: false, a fresh agent: no proxy setting of the global agent applies, no socket is shared.
+        const to = dial(found[0].address, port);
+        req = https.request({
+          host: to.host, port: to.port, method: 'GET', path: u.pathname, agent: false,
+          servername: literal ? undefined : host,
+          checkServerIdentity: (_, cert) => tls.checkServerIdentity(host, cert),
+          ...(opts.clientMetadataCa ? { ca: [...tls.rootCertificates, opts.clientMetadataCa] } : {}),
+          headers: { host: u.host, accept: 'application/json' },
+        }, (res) => {
+          // a 200 only: a 3xx is never followed
+          if (res.statusCode !== 200) return finish(null);
+          const parts = [];
+          let n = 0;
+          res.on('data', (c) => {
+            n += c.length;
+            if (n > CLIENT_METADATA.bytes) return finish(null);
+            parts.push(c);
+          });
+          res.on('end', () => {
+            let d = null;
+            try { d = JSON.parse(Buffer.concat(parts).toString('utf8')); } catch { return finish(null); }
+            finish(clientMetadataDocProblem(url, d) ? null : d);
+          });
+          res.on('error', () => finish(null));
+        });
+        req.on('error', () => finish(null));
+        req.end();
+      })().catch(() => { settle(); finish(null); });
+    });
+    return { doc, settled };
+  };
+  return async function clientMetadata(url) {
+    if (clientMetadataUrlProblem(url)) return null;
+    const hit = cache.get(url);
+    if (hit && hit.until > now()) return hit.doc;
+    if (inFlight.has(url)) return inFlight.get(url);
+    if (active >= CLIENT_METADATA.atOnce) return null;
+    active++;
+    const { doc, settled } = fetchOnce(url);
+    const p = doc.then((d) => {
+      cache.delete(url);
+      cache.set(url, { doc: d, until: now() + (d ? CLIENT_METADATA.goodMs : CLIENT_METADATA.badMs) });
+      while (cache.size > CLIENT_METADATA.kept) cache.delete(cache.keys().next().value);
+      return d;
+    }).finally(() => { inFlight.delete(url); });
+    inFlight.set(url, p);
+    // the slot is given back once the lookup has ended too, so at most 4 lookups (8 c-ares queries) are ever out
+    Promise.all([p, settled]).finally(() => { active--; });
+    return p;
+  };
+}
+/* client-metadata end */
+
 /* hub-grant start */
 // hub-grant@1 (test/contracts/hub-grant.md), the gateway's authorization server (kit-71): its
 // metadata (§3), authorize with the consent page and a fresh passkey (§4), the label (§5), tokens
 // and refresh (§9), the person at each use (§10), revoke and the list, and the grants record in
-// state.json's top-level `grants` (§14). The client-metadata fetch (§6) and the bearer routes, the
-// mark and /mcp (§7, §8, §11, §13) are not here: createHubGrant's `lookup` and `isGrantToken` are
-// what the bearer routes call. Its rules follow the contract's fake (test/lib/hub-grant-fake.mjs).
-// Test hooks, read from createGateway's opts: grantNow (this server's clock) and clientMetadata
-// (async (url) => the client's metadata document or null; with none, every metadata-document
-// client gets the fixed reason).
+// state.json's top-level `grants` (§14). The client-metadata fetch (§6) is the region above; the
+// bearer routes, the mark and /mcp (§7, §8, §11, §13) are not here: createHubGrant's `lookup` and
+// `isGrantToken` are what the bearer routes call. Its rules follow the contract's fake
+// (test/lib/hub-grant-fake.mjs). Test hooks, read from createGateway's opts: grantNow (this
+// server's clock) and clientMetadata (async (url) => the client's metadata document or null, in
+// place of the fetch).
 const GRANT_SCOPES = ['hub:read', 'threads:write', 'mcp', 'bridge', 'owner:act'];
 // §7's first table: the audience each scope belongs to; owner:act to either
 const GRANT_AUDIENCE = { 'hub:read': 'root', 'threads:write': 'root', mcp: 'mcp', bridge: 'root', 'owner:act': 'either' };
@@ -1384,7 +1567,7 @@ export function hubGrantCarry(fromStamp, s) {
 export function createHubGrant(opts, deps) {
   const { PUB, store, sessionOf, asserted, holderOf, loginAt, doc, send, json, redirect, page, log } = deps;
   const now = () => (opts.grantNow ?? Date.now)();
-  const clientMetadata = opts.clientMetadata ?? null;
+  const clientMetadata = opts.clientMetadata ?? createClientMetadata(opts);
   const ROOT = `${PUB}/`;
   const MCP = `${PUB}/mcp`;
   const audienceKey = (r) => (r === ROOT ? 'root' : r === MCP ? 'mcp' : null);
@@ -2634,11 +2817,13 @@ export function createGateway(opts = {}) {
   // --- requests that look local to the kit, and its headers mapped back to the public names ---
   const HOP = new Set(['connection', 'keep-alive', 'proxy-connection', 'proxy-authorization', 'te', 'trailer', 'transfer-encoding', 'upgrade', 'referer', 'forwarded', 'x-real-ip', 'true-client-ip', 'cf-connecting-ip']);
   // Who a request is and what it may see are the gateway's to say (kit-252): the browser's copies of
-  // x-devteam-person and x-devteam-level never pass, on any route.
-  const upstreamHeaders = (req, port, publicOrigin, { loopbackHost = '127.0.0.1' } = {}) => {
+  // x-devteam-person and x-devteam-level never pass, on any route; nor x-devteam-grant (hub-grant@1
+  // §8, §11). Authorization passes only to a preview or the terminal (keepAuth): from the box's host
+  // or a project's, no token reaches anything behind the gateway (§8).
+  const upstreamHeaders = (req, port, publicOrigin, { loopbackHost = '127.0.0.1', keepAuth = false } = {}) => {
     const h = {};
     // a name with a space before its colon is no header of ours, and older Nodes let one in
-    for (const [k, v] of Object.entries(req.headers)) if (k === k.trim() && !HOP.has(k) && !k.startsWith('x-forwarded-') && !k.startsWith('fly-') && !k.startsWith('rndr-') && !k.startsWith('render-') && k !== 'x-devteam-person' && k !== 'x-devteam-level') h[k] = v;
+    for (const [k, v] of Object.entries(req.headers)) if (k === k.trim() && !HOP.has(k) && !k.startsWith('x-forwarded-') && !k.startsWith('fly-') && !k.startsWith('rndr-') && !k.startsWith('render-') && k !== 'x-devteam-person' && k !== 'x-devteam-level' && k !== 'x-devteam-grant' && (keepAuth || k !== 'authorization')) h[k] = v;
     h.host = `${loopbackHost}:${port}`;
     if (req.headers.origin === publicOrigin) h.origin = `http://${loopbackHost}:${port}`;
     const rest = String(req.headers.cookie ?? '').split(';').map((p) => p.trim()).filter((p) => p && p.split('=')[0] !== COOKIE).join('; ');
@@ -2696,8 +2881,9 @@ export function createGateway(opts = {}) {
   // viewer: null, or for the viewer's page whether the wrapper's grant holds (viewerAncestors)
   // person: the session's x-devteam-person (personHeader), on a dashboard's request alone
   // level: the session's, sent beside the person (kit-250), never the browser's
-  const proxy = (req, res, { port, path: p, publicOrigin, cap, extra = null, viewer = null, person = null, level = 'full' }) => {
-    const up = http.request({ host: '127.0.0.1', port, method: req.method, path: p, headers: { ...upstreamHeaders(req, port, publicOrigin), ...(person ? { 'x-devteam-person': person, 'x-devteam-level': level } : {}) } }, (ur) => {
+  // grant: what a grant's request carries (bearerGate): the mark (hub-grant@1 §11)
+  const proxy = (req, res, { port, path: p, publicOrigin, cap, extra = null, viewer = null, person = null, level = 'full', grant = null }) => {
+    const up = http.request({ host: '127.0.0.1', port, method: req.method, path: p, headers: { ...upstreamHeaders(req, port, publicOrigin), ...(person ? { 'x-devteam-person': person, 'x-devteam-level': level } : {}), ...(grant ? grant.headers(port) : {}) } }, (ur) => {
       // Never kept: a page an agent served once on this name must not come back from the browser's
       // cache after a real dashboard has taken its port.
       const head = downstreamHeaders(ur.headers, cap, publicOrigin);
@@ -2784,7 +2970,7 @@ export function createGateway(opts = {}) {
     const attempt = (hosts) => {
       let connected = false;
       // agent: false, a fresh connection each time: a kept-alive one to a server since stopped would read as a 502, not as down
-      const up = http.request({ host: hosts[0], agent: false, port: link.port, method: req.method, path: req.url, headers: upstreamHeaders(req, link.port, own, { loopbackHost: 'localhost' }) }, (ur) => {
+      const up = http.request({ host: hosts[0], agent: false, port: link.port, method: req.method, path: req.url, headers: upstreamHeaders(req, link.port, own, { loopbackHost: 'localhost', keepAuth: true }) }, (ur) => {
         res.writeHead(ur.statusCode, { ...downstreamHeaders(ur.headers, null, own, link.port, req.headers['sec-fetch-dest'] === 'iframe' && req.headers['sec-fetch-site'] === 'same-origin' ? link.instance : null), 'cache-control': 'no-store' });
         pipeline(ur, res, () => {});
       });
@@ -3892,6 +4078,88 @@ export function createGateway(opts = {}) {
 
   // hub-grant@1's authorization server (the region above): its routes on the box's own name, and the lookup the bearer routes call
   const hubGrant = createHubGrant(opts, { PUB, store, sessionOf, asserted, holderOf, loginAt, doc, send, json, redirect, page, log });
+  // hub-grant@1's bearer routes (kit-73): a token opens exactly §7's routes, by exact method and raw
+  // path, on its own audience's host, as its person is now (hubGrant.lookup, §10); everything it
+  // forwards carries the mark (§11) and no Authorization (upstreamHeaders); /mcp answers §13.
+  const PRM = `${PUB}/.well-known/oauth-protected-resource/mcp`;
+  const HELD = ['/api/thread-new', '/api/thread-say'];
+  const BEARER_ROUTES = [['GET', '/box.json', 'box', 'hub:read'], ['GET', '/instances.json', 'box', 'hub:read'], ['GET', '/memory.json', 'box', 'hub:read'], ['GET', '/api/data', 'project', 'hub:read'], ['GET', '/api/threads', 'project', 'hub:read'], ['POST', '/api/thread-new', 'project', 'threads:write'], ['POST', '/api/thread-say', 'project', 'threads:write'], ['POST', '/upload', 'project', 'threads:write']];
+  const MCP_VERSIONS = ['2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25', '2026-07-28'];
+  const MCP_MAX = 1024 * 1024;
+  const TEXT = 'text/plain; charset=utf-8';
+  // every Authorization header as sent: req.headers keeps only the first
+  const authsOf = (req) => { const out = []; for (let i = 0; i + 1 < req.rawHeaders.length; i += 2) if (req.rawHeaders[i].toLowerCase() === 'authorization') out.push(req.rawHeaders[i + 1]); return out; };
+  // one of this gateway's tokens, live or ended, in any Bearer form: never forwarded (§8)
+  const ourToken = (v) => { const m = /^\s*bearer\s+(\S+)\s*$/i.exec(v); return Boolean(m && hubGrant.isGrantToken(m[1])); };
+  const passkeyCookie = (req) => String(req.headers.cookie ?? '').split(';').some((p) => p.split('=')[0].trim() === COOKIE);
+  const challenge = (res, status, params, why) => send(res, status, TEXT, why, { 'www-authenticate': `Bearer ${params}` });
+  const onMcpTo = (onMcp) => (onMcp ? `, resource_metadata="${PRM}", scope="mcp"` : '');
+  // §8's reading of a bearer request: false once answered (400, 401), else what lookup says of its token
+  const readBearer = (req, res, url, onMcp) => {
+    const auths = authsOf(req);
+    if (auths.length > 1 || url.searchParams.has('access_token')) return send(res, 400, TEXT, 'a token comes in one Authorization: Bearer header, never in the query'), false;
+    if (passkeyCookie(req)) return send(res, 400, TEXT, 'a request is a session\'s or a sign-in\'s, never both'), false;
+    const m = /^bearer ([^ ]+)$/i.exec(auths[0]);
+    if (!m) return send(res, 400, TEXT, 'Authorization: Bearer <token>'), false;
+    const t = hubGrant.lookup(m[1]);
+    if (!t) return challenge(res, 401, `error="invalid_token"${onMcpTo(onMcp)}`, 'this sign-in has ended or expired: sign in again'), false;
+    return t;
+  };
+  // §8 and §13: /mcp on the box's host, with a token for its audience holding mcp, and no cookie read
+  const mcpRoute = async (req, res, url) => {
+    if (url.searchParams.has('access_token')) return send(res, 400, TEXT, 'a token comes in one Authorization: Bearer header, never in the query');
+    if (!authsOf(req).length) return challenge(res, 401, `resource_metadata="${PRM}", scope="mcp"`, 'sign in: devteam login');
+    const t = readBearer(req, res, url, true);
+    if (!t) return undefined;
+    if (t.resource !== `${PUB}/mcp` || !t.scopes.includes('mcp')) return challenge(res, 403, 'error="insufficient_scope", scope="mcp"', 'this sign-in is not for the MCP server');
+    if (req.headers.origin !== undefined && req.headers.origin !== PUB) return send(res, 403, TEXT, 'only from this box\'s own pages');
+    if (req.method !== 'POST') return send(res, 405, TEXT, 'POST only', { allow: 'POST' });
+    const raw = await new Promise((done) => { const parts = []; let n = 0; req.on('data', (c) => { n += c.length; if (n <= MCP_MAX) parts.push(c); }); req.on('end', () => done(n > MCP_MAX ? null : Buffer.concat(parts).toString('utf8'))); req.on('error', () => done(null)); });
+    if (raw === null) return send(res, 413, TEXT, 'over 1 MB');
+    let msg;
+    try { msg = JSON.parse(raw); } catch { return json(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'not JSON' } }); }
+    if (!msg || typeof msg !== 'object' || Array.isArray(msg) || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') return json(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'not one JSON-RPC request object' } });
+    if (!Object.hasOwn(msg, 'id')) { res.writeHead(202, { 'cache-control': 'no-store', ...hsts }); return res.end(); }
+    const ok = (result) => json(res, 200, { jsonrpc: '2.0', id: msg.id, result });
+    if (msg.method === 'initialize') return ok({ protocolVersion: MCP_VERSIONS.includes(msg.params?.protocolVersion) ? msg.params.protocolVersion : '2026-07-28', capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'devteam', version: BOX_IMAGE?.release?.replace(/^v/, '') ?? '0.0.0' } });
+    if (msg.method === 'tools/list') return ok({ tools: [] });
+    if (msg.method === 'ping') return ok({});
+    return json(res, 200, { jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'the tools come with the MCP goal' } });
+  };
+  // §7, §8: null to go on as today (no Authorization, or a preview's own on its host or the
+  // terminal's), false once answered, else { found, grant }: the label's class, looked up once, and
+  // for a token's request the person it goes on as and the headers it is forwarded with (§11).
+  const bearerGate = async (req, res, url, { isBox, isTerm, label, own }) => {
+    const auths = authsOf(req);
+    if (!auths.length) return null;
+    const ours = auths.some(ourToken);
+    if (isTerm) return ours ? (send(res, 400, TEXT, 'a devteam token is never sent to a preview'), false) : null;
+    // with a live session the label is looked up first: a preview's own Authorization goes on to it
+    const resolve = async () => { const f = resolveLabel(label); if (f) return f; await refreshWithin(1000); return resolveLabel(label); };
+    if (label && store.load().passkeys.length && sessionOf(req)) {
+      const found = await resolve();
+      if (found?.preview) return ours ? (send(res, 400, TEXT, 'a devteam token is never sent to a preview'), false) : { found, grant: null };
+    }
+    const t = readBearer(req, res, url, false);
+    if (!t) return false;
+    let found = null;
+    if (label) {
+      found = await resolve();
+      if (found?.shared) return previewUnavailable(req, res, () => PAGES.sharedName(label)), false;
+      if (!found?.port) return send(res, 404, TEXT, 'not found'), false;
+    }
+    const rawPath = req.url.split('?')[0];
+    if (rawPath.includes('//') || /%2e|%2f|%5c|\\/i.test(rawPath) || rawPath.split('/').some((x) => x === '.' || x === '..')) return send(res, 400, TEXT, 'that path is not one a sign-in can reach'), false;
+    const route = BEARER_ROUTES.find(([m, p, h]) => m === req.method && p === rawPath && h === (isBox ? 'box' : 'project'));
+    if (!route) return challenge(res, 403, 'error="insufficient_scope"', 'a sign-in can\'t reach this'), false;
+    if (t.resource !== `${PUB}/` || !t.scopes.includes(route[3])) return challenge(res, 403, `error="insufficient_scope", scope="${route[3]}"`, `this needs ${route[3]}`), false;
+    if (req.headers.origin !== undefined && req.headers.origin !== own) return send(res, 403, TEXT, 'only from this box\'s own pages'), false;
+    // Held by ruling d-20261204-010038885: no sign-in writes into a thread until each dashboard records
+    // which computer wrote it (kit-74, §12); a follow-up ticket opens these two after it.
+    if (HELD.includes(route[1])) return send(res, 403, TEXT, 'a sign-in can\'t post to a thread yet: that opens once each dashboard records which computer posted'), false;
+    const mark = `${t.grant.id};owner-act=${t.ownerAct ? 1 : 0};label=${encodeURIComponent(t.grant.label)}`;
+    return { found, grant: { person: t.person, headers: () => ({ 'x-devteam-grant': mark }) } };
+  };
   // Room for a jar a page has stuffed; past it, see clientError below.
   const server = http.createServer({ maxHeaderSize: 64 * 1024 }, async (req, res) => {
     // Node's five minutes for a body, for all but an upload that has passed its checks (REQUEST_MS)
@@ -3905,7 +4173,7 @@ export function createGateway(opts = {}) {
     // an app's own /healthz is reachable through its link; the platform's probe is on the service's name
     // The gateway's own ok on every name, but for a live preview's own /healthz to its signed-in owner:
     // signed out, a real name and a made-up one answer alike.
-    if (url.pathname === '/healthz') {
+    if (url.pathname === '/healthz' && !authsOf(req).length) {
       const l = labelOf(req.headers.host);
       let app = false;
       // the session work first, for every label, so its cost says nothing of which names are live
@@ -3924,7 +4192,14 @@ export function createGateway(opts = {}) {
     // hub-grant@1's routes run their own guards (§3) and catch their own throws, so they come before
     // the Origin rule and the cross-site rule
     if (isBox && hubGrant.owns(req)) return hubGrant.handle(req, res);
-    if (!['GET', 'HEAD'].includes(req.method) && req.headers.origin !== own) return send(res, 403, 'text/plain; charset=utf-8', 'only from this box\'s own pages');
+    // hub-grant@1 §3, §8, §13: the MCP server's metadata, /mcp, and every other bearer request, before the Origin rule
+    if (isBox && req.url.split('?')[0] === '/.well-known/oauth-protected-resource/mcp') return req.method === 'GET' ? json(res, 200, { resource: `${PUB}/mcp`, authorization_servers: [PUB], scopes_supported: ['mcp'], bearer_methods_supported: ['header'] }) : send(res, 405, TEXT, 'GET only', { allow: 'GET' });
+    if (isBox && req.url.split('?')[0] === '/mcp') return mcpRoute(req, res, url).catch((e) => (res.headersSent ? res.destroy() : send(res, e?.unreadable ? 503 : 500, 'text/plain; charset=utf-8', 'this can\'t be answered just now')));
+    let gate;
+    try { gate = await bearerGate(req, res, url, { isBox, isTerm, label, own }); } catch (e) { return res.headersSent ? res.destroy() : send(res, e?.unreadable ? 503 : 500, 'text/plain; charset=utf-8', 'this can\'t be answered just now'); }
+    if (gate === false) return undefined;
+    const grant = gate?.grant ?? null;
+    if (!grant && !['GET', 'HEAD'].includes(req.method) && req.headers.origin !== own) return send(res, 403, 'text/plain; charset=utf-8', 'only from this box\'s own pages');
     // The kit has no service workers. One an agent's page registers on a project's name would
     // outlive its server, and run as that name's real dashboard once one takes the port.
     if (label && (req.headers['service-worker'] || req.headers['sec-fetch-dest'] === 'serviceworker')) return send(res, 403, 'text/plain; charset=utf-8', 'no service workers on this box');
@@ -4023,7 +4298,7 @@ export function createGateway(opts = {}) {
       // refreshes the worker after a session has ended. Nothing here says anything about the box.
       const installed = isBox && req.method === 'GET' ? INSTALL[p] : null;
       if (installed) return send(res, 200, installed.type, installed.body());
-      const who = claimed ? sessionOf(req) : null;
+      const who = grant ? { session: null, person: grant.person } : claimed ? sessionOf(req) : null;
       if (!who) {
         // On a project's name, the same bytes for every name; only its script can read the hash.
         if (label && claimed && navigating(req)) return send(res, 401, 'text/html; charset=utf-8', PAGES.signedOut(PUB), { 'content-security-policy': PAGE_CSP, 'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer' });
@@ -4038,7 +4313,7 @@ export function createGateway(opts = {}) {
       let port = null;
       let pv = null;
       if (label) {
-        let found = resolveLabel(label);
+        let found = gate?.found ?? resolveLabel(label);
         if (!found) { await refreshWithin(1000); found = resolveLabel(label); }
         if (found?.shared) return previewUnavailable(req, res, () => PAGES.sharedName(label));
         if (!found) {
@@ -4072,7 +4347,7 @@ export function createGateway(opts = {}) {
         // the viewer, by its path as the kit resolves it: the box may frame it only under the wrapper's grant
         const viewer = VIEWER.test(p) || VIEWER.test(rawPath) ? { granted: wrapGranted(label, rawPath, url) } : null;
         // what the box serves, on the dashboard's read and on a viewer tab's (/api/view: it reads no /api/data)
-        return proxy(req, res, { port, path: req.url, publicOrigin: own, viewer, person: personH, level: levelOf(person), extra: req.method === 'GET' && (p === '/api/data' || p === '/api/view') ? { 'x-devteam-public': publicMap(port), 'x-devteam-previews': '1' } : null });
+        return proxy(req, res, { port, path: req.url, publicOrigin: own, viewer, person: personH, level: levelOf(person), grant, extra: req.method === 'GET' && (p === '/api/data' || p === '/api/view') ? { 'x-devteam-public': publicMap(port), 'x-devteam-previews': '1' } : null });
       }
       // The terminal: the gateway's copy of ttyd's page. Only its socket reaches ttyd (see upgrade).
       if (isTerm) {
@@ -4429,7 +4704,7 @@ export function createGateway(opts = {}) {
   // answerMs: how long the upstream has to answer (0: no limit). only101: any other answer is told by
   // its status alone and both sides end, and nothing of the browser's goes on before a 101: a server
   // with no such socket (an older kit) would read what came next as requests the gateway never saw.
-  const relayUpgrade = (req, socket, head, { port, host, own, loopbackHost, extra = null, answerMs = 0, only101 = false }) => {
+  const relayUpgrade = (req, socket, head, { port, host, own, loopbackHost, extra = null, answerMs = 0, only101 = false, keepAuth = false }) => {
     // each side's pipe listens to both: more than Node's 10 without any leak
     socket.setMaxListeners(20);
     const up = net.connect(port, host);
@@ -4442,7 +4717,7 @@ export function createGateway(opts = {}) {
     up.once('close', () => socket.destroy());
     up.on('connect', () => {
       if (socket.destroyed) return up.destroy();
-      const h = { ...upstreamHeaders(req, port, own, { loopbackHost }), ...extra };
+      const h = { ...upstreamHeaders(req, port, own, { loopbackHost, keepAuth }), ...extra };
       h.connection = 'Upgrade';
       h.upgrade = req.headers.upgrade;
       const lines = [`GET ${req.url} HTTP/1.1`, ...Object.entries(h).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(', ') : v}`)];
@@ -4502,7 +4777,7 @@ export function createGateway(opts = {}) {
     open.add(socket);
     const drop = () => { open.delete(socket); if (!open.size && previewSockets.get(name) === open) previewSockets.delete(name); };
     socket.once('close', drop);
-    return relayUpgrade(req, socket, head, { port: link.port, host, own, loopbackHost: 'localhost' });
+    return relayUpgrade(req, socket, head, { port: link.port, host, own, loopbackHost: 'localhost', keepAuth: true });
   };
   // A page's presence socket (presence@1 §2), on a project's name or the box's own, or its canvas
   // socket (canvas@1 §3, the same handshake), on a project's name alone: that name's Origin
@@ -4533,6 +4808,13 @@ export function createGateway(opts = {}) {
   server.on('upgrade', (req, socket, head) => {
     const refuse = (code, msg) => endUpgrade(socket, code, msg);
     const label = labelOf(req.headers.host);
+    // hub-grant@1 §8: no socket takes a token in this version, and none of this gateway's is forwarded
+    // anywhere; a preview's own Authorization still reaches it, with a session
+    if (authsOf(req).length) {
+      let no;
+      try { no = authsOf(req).some(ourToken) || req.headers.host === pubUrl.host || (label && !(store.load().passkeys.length && sessionOf(req) && resolveLabel(label)?.preview)); } catch { return refuse(503, 'Service Unavailable'); }
+      if (no) return refuse(400, 'Bad Request');
+    }
     // the path exactly as sent, less a query, as the relay reads it: only /presence is /presence, and
     // only /canvas is /canvas (canvas@1 §3), which a project's dashboard serves and the hub doesn't
     const route = req.method === 'GET' ? req.url.split('?')[0] : null;
@@ -4555,7 +4837,7 @@ export function createGateway(opts = {}) {
     socket.on('close', () => up.destroy());
     up.on('connect', () => {
       if (socket.destroyed) return up.destroy();
-      const h = upstreamHeaders(req, ttydPort, null);
+      const h = upstreamHeaders(req, ttydPort, null, { keepAuth: true });
       delete h.origin;
       h.connection = 'Upgrade';
       h.upgrade = req.headers.upgrade;

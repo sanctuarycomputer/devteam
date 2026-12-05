@@ -16,6 +16,8 @@ test('the frame (part 2 of 2: slide out survives, the viewer over the scrim, the
   await size(1440, 900);
   await load('#board');
   await soon(`!!document.querySelector('#board [data-ticket="${T}"]')`, 'the ticket on Board');
+  // the ticket's peek over Board (kit-268): openPeek's legacy head #ticket/<T>, assigned on Board, is rewritten to it
+  const TK_BOARD = `#board?p=${encodeURIComponent(`ticket/${T}`)}`;
   const openPeek = async (hash) => {
     await p.ev(`location.hash = ${JSON.stringify(hash)}`);
     await soon(atRest, `${hash} open`);
@@ -160,6 +162,7 @@ test('the frame (part 2 of 2: slide out survives, the viewer over the scrim, the
     // see load())
     await load('#board');
     await openPeek(`#ticket/${T}`);
+    await soon(`location.hash === ${JSON.stringify(TK_BOARD)}`, 'the legacy head rewritten over Board');
     // DEVTEAM_TEST_FRAME_LATENCY_MS=n holds the viewer's frame back until after the close is pressed, the order
     // CI's speed gives
     const FL = Number(process.env.DEVTEAM_TEST_FRAME_LATENCY_MS) || 0;
@@ -170,7 +173,7 @@ test('the frame (part 2 of 2: slide out survives, the viewer over the scrim, the
       await p.ev(`location.hash = '#artifact/main/${ids.artifact}'`);
       await soon("!document.getElementById('artifact-view').hidden", 'the viewer over the peek');
       await p.click('#av-close');
-      await soon(`document.getElementById('artifact-view').hidden && location.hash === '#ticket/${T}'`, 'the viewer closed');
+      await soon(`document.getElementById('artifact-view').hidden && location.hash === ${JSON.stringify(TK_BOARD)}`, 'the viewer closed');
       assert.ok(await p.ev(isOpen), 'the peek is still open');
       assert.ok(await p.ev(scrimShown), 'with its scrim');
       await closePeek();
@@ -206,7 +209,7 @@ test('the frame (part 2 of 2: slide out survives, the viewer over the scrim, the
     await soon("!document.getElementById('artifact-view').hidden", 'the viewer over the peek');
     await until(frameLoaded, "the viewer's frame loaded");
     await p.click('#av-close');
-    await soon(`document.getElementById('artifact-view').hidden && location.hash === '#ticket/${T}'`, 'the viewer closed by ×');
+    await soon(`document.getElementById('artifact-view').hidden && location.hash === ${JSON.stringify(TK_BOARD)}`, 'the viewer closed by ×');
     await closePeek();
     // the peek's close lands on the page it was opened over, not on an entry the viewer's frame left
     // (kit-303): a reload then shows the board, with no peek. closePeek waits for the slide out, not for the
@@ -234,7 +237,7 @@ test('the frame (part 2 of 2: slide out survives, the viewer over the scrim, the
     await until(frameLoaded, "the viewer's frame loaded");
     const open = await nav();
     await p.click('#av-close');
-    await soon(`document.getElementById('artifact-view').hidden && location.hash === '#ticket/${T}'`, 'the viewer closed by ×');
+    await soon(`document.getElementById('artifact-view').hidden && location.hash === ${JSON.stringify(TK_BOARD)}`, 'the viewer closed by ×');
     await new Promise((r) => setTimeout(r, 400));
     const shut = await nav();
     assert.equal(shut.entries.length, open.entries.length, 'as many entries');
@@ -344,9 +347,12 @@ test('rows and cards', { skip: SKIP, timeout: 600000 }, async (t) => {
     else if (await p.ev(`location.hash !== ${J(hash)}`)) await p.ev(`location.hash = ${J(hash)}; void 0`);
     await soon(`location.hash === ${J(hash)} && !document.body.classList.contains('peek-open') && document.getElementById('drawer').hidden`, `on ${hash}`);
   };
-  // the peek a data-open value names: its hash (decoded) and its kind's drawer, open
+  // the peek in the address (kit-268): the head's p, the peek's own head (a data-open value, or a link's href without
+  // its #), decoded; null with no peek. The page's head carries it: a legacy head opened on a page is rewritten to it
+  const PEEK_HEAD = "(() => { const v = parseHead(location.hash, SHELL_ROUTES).state?.p; return v === undefined ? null : decodeURIComponent(v); })()";
+  // the peek a data-open value names: its p (decoded) and its kind's drawer, open
   const opened = (open, what) => soon(`(() => { const want = ${J(open)}; const k = want.startsWith('file?') ? 'file' : want.split('/')[0];
-    return decodeURIComponent(location.hash.slice(1)) === decodeURIComponent(want) && DRAWER.kind === k && !document.getElementById('drawer').hidden; })()`, what);
+    return ${PEEK_HEAD} === decodeURIComponent(want) && DRAWER.kind === k && !document.getElementById('drawer').hidden; })()`, what);
   const settle = () => new Promise((r) => setTimeout(r, 200));
   const enter = (expr) => p.ev(`(() => { const el = ${expr}; el.focus(); if (document.activeElement !== el) return 'not focused';
     el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true })); return true; })()`);
@@ -476,9 +482,9 @@ test('rows and cards', { skip: SKIP, timeout: 600000 }, async (t) => {
       assert.equal(await p.ev(`(() => { const a = window.__a; a.focus(); if (document.activeElement !== a) return 'not focused';
         const ev = new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }); a.dispatchEvent(ev); return ev.defaultPrevented ? 'the row took it' : true; })()`), true, `${link.box}: Enter on a link is left to the link`);
       await p.ev('window.__a.click(); void 0');
-      await soon(`decodeURIComponent(location.hash) === ${J(link.href)}`, `${link.box}: the link's own place: ${link.href}`);
+      await soon(`${PEEK_HEAD} === ${J(link.href.slice(1))}`, `${link.box}: the link's own place: ${link.href}`);
       await settle();
-      assert.equal(await p.ev('decodeURIComponent(location.hash)'), link.href, `${link.box}: still the link's, not the row's (${link.own})`);
+      assert.equal(await p.ev(PEEK_HEAD), link.href.slice(1), `${link.box}: still the link's, not the row's (${link.own})`);
     }
   });
 
@@ -521,7 +527,7 @@ test('rows and cards', { skip: SKIP, timeout: 600000 }, async (t) => {
     await soon(`!!document.querySelector('#drawer-body [data-hold-id][data-mode="let-go"]')`, 'the peek\'s Hold');
     await p.ev(`(() => { const b = document.querySelector('#drawer-body [data-hold-id][data-mode="let-go"]'); window.__hb = b; b.click(); })(); void 0`);
     await settle();
-    assert.equal(await p.ev(`decodeURIComponent(location.hash.slice(1)) === decodeURIComponent(${J(gopen)}) && DRAWER.kind === 'goal' && !document.getElementById('drawer').hidden`), true, 'Let go: still the goal\'s peek, nothing else opened');
+    assert.equal(await p.ev(`${PEEK_HEAD} === decodeURIComponent(${J(gopen)}) && DRAWER.kind === 'goal' && !document.getElementById('drawer').hidden`), true, 'Let go: still the goal\'s peek, nothing else opened');
     assert.equal(await p.ev('window.__hb.textContent'), 'Confirm let go', 'the hold button did its own thing');
     // a link to another record inside a card: it goes there, not to the card's own peek
     let found = null;
@@ -536,9 +542,9 @@ test('rows and cards', { skip: SKIP, timeout: 600000 }, async (t) => {
     // kit-96: the Loop's rows, which hold such links now (the cards above hold none)
     if (!found) { found = await loopRowLink(on); if (found) await p.ev('window.__a.click(); void 0'); }
     assert.ok(found, 'a card or row with a link to another record');
-    await soon(`decodeURIComponent(location.hash) === ${J(found.href)}`, `the link's own peek: ${found.href}`);
+    await soon(`${PEEK_HEAD} === ${J(found.href.slice(1))}`, `the link's own peek: ${found.href}`);
     await settle();
-    assert.equal(await p.ev('decodeURIComponent(location.hash)'), found.href, `not the card's own ${found.own}`);
+    assert.equal(await p.ev(PEEK_HEAD), found.href.slice(1), `not the card's own ${found.own}`);
   });
 
   await t.test('a ticket card and an incident card look as they did as buttons', async () => {

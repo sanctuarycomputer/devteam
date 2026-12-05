@@ -450,6 +450,9 @@ test('question threads end to end: every dashboard story of question-threads in 
       h.close();
       await p.send('Page.bringToFront');
     }
+    // Keep it drawn: the kept lesson's row has left the feed. The page holds a data read while it sends, and draws it
+    // at its next read, focus move or press; drawn under the next story's aim, it moves every row below up one.
+    await soon(`!document.querySelector('${ROW(`lesson:${fx.K}`)}')`, 'the kept lesson gone from the feed');
   });
 
   await it('QT-S5 two thread ask questions answered one at a time, each a You picked card', async () => {
