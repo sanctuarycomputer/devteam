@@ -26298,6 +26298,55 @@ function writeDashboardStamp() { try { writeJson(DASHBOARD_TICK_FILE, { at: nowI
 const DASHBOARD_RUN = 'node docs/devteam/scripts/devteam.mjs dashboard';
 const dashboardRespawn = (session) => `tmux respawn-window -k -t "=${session}:dashboard" '${DASHBOARD_RUN}' 2>/dev/null || tmux new-window -d -t "=${session}" -n dashboard '${DASHBOARD_RUN}'`;
 const dashboardDown = (now = Date.now()) => { const d = stampOf(DASHBOARD_TICK_FILE); return d && now - d.t > DASHBOARD_DOWN_MS ? { at: d.at, minutes: Math.round((now - d.t) / 60000) } : null; };
+// The supervisor's side (kit-295) builds on quietSupervisor, the minute tick's nudge: it types only
+// into the supervisor's own pane, one line at a time however many dashboards tick (run/watchdog.json
+// keeps the last line's time, under its lock), and after its third look the metrics, hello, machine
+// status and the hub say so; recover --nudge [--restart] is the operator's.
+const WATCHDOG_FILE = runPath('watchdog.json');
+const tickEveryMs = (s = loadSettings()) => (Number(s.tick_minutes) > 0 ? Number(s.tick_minutes) : 15) * 60000;
+// The one line, quietSupervisor's: a reminder, never a command run for the supervisor.
+const quietLine = (min, owed) => `From the kit: you haven't run wait${min === null ? '' : ` for ${min} min`}${owed ? ` and ${owed} is owed` : ''}. Run your tick (supervisor.md §3), then keep the loop.`;
+// the last line's time (the minute tick's or recover --nudge's), 0 for none; written under the file's lock
+const lastNudgeAt = () => { try { const t = Date.parse(readJson(WATCHDOG_FILE)?.last_at); return Number.isFinite(t) ? t : 0; } catch { return 0; } };
+const saveNudgeAt = () => { try { writeJson(WATCHDOG_FILE, { last_at: nowIso() }); } catch {} };
+// The supervisor's pane, and only it: run/supervisor-pane is a file any session here can write, so
+// the pane it names must run in the main checkout, outside a worktree and the fleet's windows
+// (notSupervisorPane, as an answer from the dashboard does). Its agent need not run as the
+// supervisor: a session adopted in place has the role only on its commands (supervisor.md §1).
+// { target } or { why }.
+function watchdogPane() {
+  const { target, problem } = resolvePane(supervisorTarget());
+  if (problem || !target) return { why: problem ?? 'no supervisor pane is recorded' };
+  const not = notSupervisorPane(target);
+  if (not) return { why: not };
+  return { target };
+}
+// Why a line may not go into that pane now, or null: at work, a half-typed line, a usage limit or a
+// prompt banner (the lost-Enter rescue's PANE_WAITS), not at its input box (a dialog, a menu, a
+// shell), lines held for it (flushAllHeld types those first), or someone at the pane.
+function paneNotIdle(target) {
+  const screen = paneScreen(target);
+  const lines = screen.map((l) => l.trim()).filter(Boolean).slice(-15);
+  if (lines.some((l) => PANE_WORKING.test(l) || PANE_BUSY.test(l))) return 'its pane is at work';
+  if ((paneDraftIn(screen) ?? '') !== '') return 'its pane holds a half-typed line';
+  if (lines.some((l) => !PANE_CODE.test(l) && PANE_WAITS.some(([, re]) => re.test(l)))) return 'its pane shows a usage limit or a prompt';
+  if (!paneReadyIn(screen)) return 'its pane is not at its input box (a dialog, a menu or a shell)';
+  const key = paneKey(target);
+  if (key && heldPending(key)) return 'lines held for its pane go first';
+  if (clientActiveOn(target)) return 'someone is at its pane';
+  return null;
+}
+// The line into that pane, its idleness read again under the pane's typing lock (as machine tell
+// reads it), the owner's floor first: null when typed, else why not.
+function typeQuietLine(target, line) {
+  const held = typeLock.run(target, (outer) => {
+    if (outer && ownerLineOpen(target)) return 'the owner is typing in that terminal';
+    const why = paneNotIdle(target);
+    if (why) return why;
+    return typeNow(target, line) ? null : 'the line did not go in';
+  });
+  return held.busy ? 'another writer holds its pane' : held.value;
+}
 /* watchdog end */
 // ===== recover: the supervisor back after a restart =====
 //
@@ -31130,29 +31179,32 @@ function quietSupervisor(before, now = Date.now()) {
   let cache = null;
   try { cache = readJson(MOVES_CACHE()); } catch {}
   const owed = (Array.isArray(cache?.moves) ? cache.moves : []).filter((m) => isObj(m) && typeof m.since === 'string' && ['owed', 'stalled'].includes(moveFlag(m).flag));
-  if (!owed.length) return null;
+  // a move under way: the supervisor ends its session as a move's last step (kit-295)
+  if (!owed.length || movingFleet()) return null;
   const min = Math.floor((now - Date.parse(at)) / 60000);
   const prev = before?.supervisor_quiet?.since === at ? before.supervisor_quiet : null;
   const last = Date.parse(prev?.at) || 0;
   if (prev && last <= now && now - last < tickMs) return { ...prev, min };
   const words = `${owed[0].subject} ${owed[0].move}${owed.length > 1 ? ` (and ${owed.length - 1} more)` : ''}`;
   const busy = (screen) => screen.filter((l) => l.trim()).slice(-15).some((l) => PANE_WORKING.test(l));
-  const { target } = resolvePane(supervisorTarget());
+  // the supervisor's own pane only (watchdogPane, kit-295): a pane that isn't its gets no line, and the look counts
+  const { target } = watchdogPane();
   let typed = false;
   if (target) {
     const screen = paneScreen(target);
-    // its turn is running, or someone is typing a line: it is not out of its loop, so no look counts
-    if (busy(screen) || (paneDraftIn(screen) ?? '') !== '') return prev ? { ...prev, min } : null;
-    const key = paneKey(target);
-    const line = `From the kit: you haven't run wait for ${min} min and ${words} is owed. Run your tick (supervisor.md §3), then keep the loop.`;
-    if (paneReadyIn(screen) && !(key && heldPending(key))) {
-      const held = typeLock.run(target, (outer) => {
-        if (outer && ownerLineOpen(target)) return false;
-        const again = paneScreen(target);
-        return paneReadyIn(again) && paneDraftIn(again) === '' && !busy(again) && typeNow(target, line);
-      });
-      typed = !held.busy && held.value === true;
-    }
+    // its turn is running, someone is typing a line or is at the pane: it is not out of its loop, so no look counts
+    if (busy(screen) || (paneDraftIn(screen) ?? '') !== '' || clientActiveOn(target)) return prev ? { ...prev, min } : null;
+    // one line at a time, however many dashboards tick this project, and none a tick_minutes after
+    // the last (recover --nudge's too): under a held lock, or that soon, no look counts (kit-295)
+    const r = tryLock(WATCHDOG_FILE, () => {
+      const last = lastNudgeAt();
+      if (last <= now && now - last < tickMs) return 'soon';
+      const ok = typeQuietLine(target, quietLine(min, words)) === null;
+      if (ok) saveNudgeAt();
+      return ok;
+    }, { staleMs: 60000 });
+    if (r === undefined || r === 'soon') return prev ? { ...prev, min } : null;
+    typed = r === true;
   }
   return { since: at, min, owed: words, looks: (prev?.looks ?? 0) + 1, nudged: (prev?.nudged ?? 0) + (typed ? 1 : 0), at: new Date(now).toISOString() };
 }
