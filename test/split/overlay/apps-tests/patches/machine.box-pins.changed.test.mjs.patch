@@ -1,8 +1,8 @@
 diff --git a/test/machine.box-pins.changed.test.mjs b/test/machine.box-pins.changed.test.mjs
-index 95218fd62..1197cf1ec 100644
+index 420dcb4..259b70a 100644
 --- a/test/machine.box-pins.changed.test.mjs
 +++ b/test/machine.box-pins.changed.test.mjs
-@@ -249,7 +249,8 @@ test('IMAGE_RUNS lists every machineWide handler, the guards, and only parts and
+@@ -166,7 +166,8 @@ test('IMAGE_RUNS lists every machineWide handler, the guards, and only parts and
  
  test('IMAGE_RUNS: the three kinds under the rule, with the parts the design names; usage names changed', () => {
    const { list, at } = imageRunsFromSource();

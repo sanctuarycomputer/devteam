@@ -36,8 +36,10 @@ if (dir && process.argv[2] === 'dashboard') {
     cp[name] = function (file, args, ...rest) {
       const c = real.call(this, file, args, ...rest);
       const o = rest.find((x) => x && typeof x === 'object') ?? {};
-      const node = file === process.execPath;
-      const cmd = node && Array.isArray(args) ? args.slice(1).join(' ') : String(file);
+      // a kit child under the gentle prefix (nice -n N ionice -c2 -n7 node …) is still a node child
+      let [f0, a0] = [file, Array.isArray(args) ? args : []]; while (f0 === 'nice' || f0 === 'ionice') { let i = 0; while (i < a0.length && a0[i].startsWith('-')) i += a0[i] === '-n' ? 2 : 1; [f0, a0] = [a0[i], a0.slice(i + 1)]; }
+      const node = f0 === process.execPath;
+      const cmd = node ? a0.slice(1).join(' ') : String(file);
       const id = ++seq;
       live += 1;
       say('kids', { ev: 'start', id, at: fake, node, cmd, timeout: o.timeout ?? null, kill: o.killSignal ?? null });

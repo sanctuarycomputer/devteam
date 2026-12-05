@@ -1,69 +1,15 @@
 diff --git a/test/dashboard-library.viewer.test.mjs b/test/dashboard-library.viewer.test.mjs
-index 7ceddd33ed852d82766fdc2595b58a10ae98afa5..8197e6046d51bc74e71f8010dd8f8aef8b7b79a3 100644
+index 62af90f..6ebd3ee 100644
 --- a/test/dashboard-library.viewer.test.mjs
 +++ b/test/dashboard-library.viewer.test.mjs
-@@ -7,7 +7,7 @@ import path from 'node:path';
- import { execFileSync } from 'node:child_process';
- import { libraryFixture } from './lib/kit.mjs';
- import './lib/chrome.mjs';
--import { itemsOf, soonIn, backTo, FILE, ERRORS, libraryOn, CHROME, idsAre, READS_INIT, libraryAll, sleep, VIEW, libraryOnce, PEEK, LIB_ORDER, LINK_ORDER, PEEK_REQS_INIT, VERS, versFiles, putFiles, libraryMergeInit, START_INIT, versOn, shown, VIEWING, frameIs, OPTS, LIST_OPEN, BAR, tokenColor, polls, cardTitle, VERS_WT, VERS_TITLE, oneChrome } from './lib/dashboard-library-fixture.mjs';
-+import { itemsOf, soonIn, backTo, FILE, ERRORS, libraryOn, CHROME, idsAre, READS_INIT, libraryAll, sleep, VIEW, libraryOnce, PEEK, LIB_ORDER, LINK_ORDER, PEEK_REQS_INIT, VERS, versFiles, putFiles, libraryMergeInit, START_INIT, versOn, shown, VIEWING, frameIs, OPTS, LIST_OPEN, BAR, tokenColor, polls, cardTitle, VERS_WT, VERS_TITLE, oneChrome, liveThumb } from './lib/dashboard-library-fixture.mjs';
- 
- // the file's one Chrome closes when the file ends
- after(() => FILE.chrome?.close());
-@@ -381,7 +381,12 @@ async function moreOpen(p, soon) {
- }
- 
- test('the Public tile (box)', { ...CHROME, timeout: 300000 }, async (t) => {
--  const { p, soon, go, made, port, box: header } = await versOn(t, { box: (m, port) => ({ kit92: { root: m.root, port, artifacts: {} } }) });
-+  // kit-1007 (row B): the box here is the fixture's proxy, which passes the dashboard's headers through as they are,
-+  // where the gateway adds the public name to an artifact's frame-ancestors: so the artifact in the viewer's frame
-+  // (sandboxed, an opaque origin) is refused by its own frame-ancestors, which Audits names by the box page's
-+  // origin. That refusal, by exactly that origin and directive, is spared; any other still fails
-+  const { p, soon, go, made, port, box: header } = await versOn(t, { box: (m, port) => ({ kit92: { root: m.root, port, artifacts: {} } }),
-+    spare: (v, port) => v.directive === 'frame-ancestors' && v.blocked === `http://4321.box.localhost:${port}/` });
-   const [, landed, mid] = made.versions;
-   const publish = `http://box.localhost:${port}/public/publish?port=4321&slug=${VERS}`;
-   const unpublish = `http://box.localhost:${port}/public/unpublish?port=4321&project=kit92&slug=${VERS}`;
-@@ -444,13 +449,17 @@ test('the Public tile (box)', { ...CHROME, timeout: 300000 }, async (t) => {
- // publish: the tile was drawn only in the dashboard. Now /api/view carries the record and the project, the gateway its
- // served map, and ⋯ has Make public; the tile is there too.
- test("a viewer tab's ⋯: Make public, Update, Unpublish (box)", { ...CHROME, timeout: 300000 }, async (t) => {
--  const { p, soon, at, made, port, box: header } = await versOn(t, { box: (m, port) => ({ kit92: { root: m.root, port, artifacts: {} } }) });
-+  // kit-1007 (row B), as the Public tile's: the artifact's own frame-ancestors refusal by the box page's origin, spared
-+  const { p, soon, at, made, port, box: header } = await versOn(t, { box: (m, port) => ({ kit92: { root: m.root, port, artifacts: {} } }),
-+    spare: (v, port) => v.directive === 'frame-ancestors' && v.blocked === `http://4321.box.localhost:${port}/` });
-   const [, landed, mid] = made.versions;
-   const publish = `http://box.localhost:${port}/public/publish?port=4321&slug=${VERS}`;
-   const unpublish = `http://box.localhost:${port}/public/unpublish?port=4321&project=kit92&slug=${VERS}`;
-   const rec = (tree) => ({ tree, at: new Date(Date.now() - 3600e3).toISOString(), channel: 'dashboard' });
-   await p.send('Page.navigate', { url: `${at}/view/artifact/${VERS}` });
--  await soon(`${frameIs(`/artifact/main/${VERS}/`)} && typeof VIEWER !== 'undefined' && !!VIEWER`, 'the viewer tab on main');
-+  // kit-1119: index.html's VIEWER is a page global; the app's is shell state (viewer(), APPS.md "The shell's cycle"), not on
-+  // window. The page's path is the same sign that this is a viewer tab (the app's viewer() reads it), and frameIs says it ran
-+  await soon(`${frameIs(`/artifact/main/${VERS}/`)} && location.pathname === '/view/artifact/${VERS}'`, 'the viewer tab on main');
-   // the server's part: the record and this project and checkout, on /api/view
-   const view = await p.ev(`fetch('/api/view?kind=artifact&slug=${VERS}&at=main').then((r) => r.json()).then((j) => [j.public, 'published' in j, j.main_tree])`);
-   assert.deepEqual(view, [{ project: 'kit92', root: made.root }, true, landed.tree]);
-@@ -487,7 +496,9 @@ test("a viewer tab's ⋯: Make public, Update, Unpublish (box)", { ...CHROME, ti
- 
- // the owner's own case: a viewer tab on the project's host, <project>.<box>, where every link names the project
- test("a viewer tab on the project's host: ⋯'s links name the project", { ...CHROME, timeout: 300000 }, async (t) => {
--  const { p, soon, at, made, port, box: header } = await versOn(t, { n: 'kit92', box: (m, port) => ({ kit92: { root: m.root, port, artifacts: {} } }) });
-+  // kit-1007 (row B), as the Public tile's: the artifact's own frame-ancestors refusal by the project host's origin, spared
-+  const { p, soon, at, made, port, box: header } = await versOn(t, { n: 'kit92', box: (m, port) => ({ kit92: { root: m.root, port, artifacts: {} } }),
-+    spare: (v, port) => v.directive === 'frame-ancestors' && v.blocked === `http://kit92.box.localhost:${port}/` });
-   assert.equal(new URL(at).hostname, 'kit92.box.localhost');
-   const publish = `http://box.localhost:${port}/public/publish?project=kit92&slug=${VERS}`;
-   const unpublish = `http://box.localhost:${port}/public/unpublish?project=kit92&slug=${VERS}`;
-@@ -535,7 +546,9 @@ test("a viewer tab off the box: ⋯'s Make public disabled, saying where publish
- 
- test('a preview\'s Start and Stop', { ...CHROME, timeout: 300000 }, async (t) => {
-   const { patch, ids } = libraryFixture();
--  const { p, soon, go } = await libraryOn(t, { init: `${libraryMergeInit({ previews: patch.library.previews })}\n${READS_INIT}\n${START_INIT}` });
-+  // kit-1007 (row B): the Library behind the viewer frames the live preview's thumbnail, which the page refuses as
-+  // it is built to: that one refusal, by its exact origin (liveThumb), is spared; any other still fails
-+  const { p, soon, go } = await libraryOn(t, { init: `${libraryMergeInit({ previews: patch.library.previews })}\n${READS_INIT}\n${START_INIT}`, spare: liveThumb({ patch, ids }) });
-   const RUN = `(() => { const g = (id) => document.getElementById(id), r = (id) => g(id).getBoundingClientRect();
-     return { run: [...g('av-run').querySelectorAll('button')].map((b) => b.textContent.trim()), pub: ${shown('av-pub')}, ver: g('av-ver').disabled, plain: g('av-ver').classList.contains('plain'),
-       order: r('av-reload').right <= r('av-run').left && r('av-run').right <= r('av-tab').left && r('av-tab').right <= r('av-close').left }; })()`;
+@@ -56,8 +56,8 @@ test('Open in side peek opens the item\'s properties', { ...CHROME, timeout: 300
+   await p.click(`${sel} > summary`);
+   await soon(`document.querySelector('${sel}').open`, 'the ⋯ menu open');
+   await p.click(`${sel} [data-menu-open]`);
+-  // the menu writes it encoded, #lib/artifact%3A<slug>: a legacy head, rewritten to Library's head plus p (kit-268)
+-  await soon(`(() => { const h = parseHead(location.hash, SHELL_ROUTES); return h.page === 'library' && decodeURIComponent(h.state?.p ?? '') === ${JSON.stringify(`lib/${id}`)}; })() && location.hash.startsWith('#library') && !document.getElementById('drawer').hidden`, 'the peek on the item, over Library');
++  // the menu writes it encoded, #lib/artifact%3A<slug>
++  await soon(`decodeURIComponent(location.hash) === ${JSON.stringify(`#lib/${id}`)} && !document.getElementById('drawer').hidden`, 'the peek on the item');
+   await soon(`${PEEK}.rows.length > 3`, 'its properties');
+   const pk = await p.ev(PEEK);
+   assert.equal(pk.shown, true);
