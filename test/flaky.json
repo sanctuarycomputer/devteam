@@ -60,6 +60,16 @@
       "reason": "1 of 77 fresh flaky jobs, 7 older",
       "cause": "'artifact notes on main go to the responder while it can take them' and the drawing case: a wait on the responder session. Not found",
       "until": "2027-01-03"
+    },
+    "test/dashboard-inbox-panel.views.test.mjs": {
+      "reason": "failed and went green on a rerun of the same commit twice on 2026-12-05: run 47464377468 attempt 1, job 'kit (22, chrome 1/5)', a 30 s wait for the Inbox panel timed out (PR #997 head 42347592, no dashboard change); run 47519526820 attempt 1, job 'kit (24, chrome 1/5)', the panel wait at 900px timed out (PR #978 head 456aefba, no dashboard change); main's own run of that shard passed",
+      "cause": "not yet known: the same kind of fixed-time panel wait under a loaded runner as its sibling dashboard-inbox-panel.controls (kit-1214, kit-1130); no ticket owns it yet, devteam-dev is told to file one",
+      "until": "2027-01-04"
+    },
+    "test/gateway-grant.test.mjs": {
+      "reason": "failed and went green on a rerun of the same commit on 2026-12-05: run 47516355250 attempt 1, job 'kit (18, rest 8/8)', the file hit its 120 s watchdog (its timing is 3.4 s) on Node 18 only, passing on Node 20, 22 and 24 in the same run (PR #982 head 6effc7a6, no gateway change)",
+      "cause": "not yet known: a hang seen on Node 18 only, under a loaded runner; no ticket owns it yet, devteam-dev is told to file one (Node 18 may leave CI, which would retire this entry)",
+      "until": "2027-01-04"
     }
   }
 }
