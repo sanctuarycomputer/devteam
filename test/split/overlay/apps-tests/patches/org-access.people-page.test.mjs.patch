@@ -1,8 +1,8 @@
 diff --git a/test/org-access.people-page.test.mjs b/test/org-access.people-page.test.mjs
-index bea75c3ac954c0a5b1073e6e62feaa10ea48b45a..c9bc6cab227ce407adfa6c1d4f340d2a9e744250 100644
+index e2a8f9dbf4cb522c0b69afaee252f2f4d1e70846..f5990b36a2cce3b84e844643fa8e796a9f38edb0 100644
 --- a/test/org-access.people-page.test.mjs
 +++ b/test/org-access.people-page.test.mjs
-@@ -23,7 +23,7 @@ import { cliRead } from './lib/cli-source.mjs';
+@@ -25,7 +25,7 @@ import { cliRead } from './lib/cli-source.mjs';
  
  const here = path.dirname(fileURLToPath(import.meta.url));
  const repo = path.resolve(here, '..');
@@ -10,8 +10,8 @@ index bea75c3ac954c0a5b1073e6e62feaa10ea48b45a..c9bc6cab227ce407adfa6c1d4f340d2a
 +const HUB_APP = path.join(repo, 'docs', 'devteam', 'apps', 'hub');
  delete process.env.DEVTEAM_CLAIM_TOKEN;
  const G = await import(pathToFileURL(path.join(repo, 'cloud', 'gateway.mjs')).href);
- const HUB = PORTS;
-@@ -137,7 +137,7 @@ async function gateway(name) {
+ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-people-'));
+@@ -52,7 +52,7 @@ async function gateway(name) {
    fs.mkdirSync(uploadsDir, { recursive: true, mode: 0o750 });
    const logs = [];
    const dir = path.join(tmp, tag);

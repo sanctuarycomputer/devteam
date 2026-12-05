@@ -357,8 +357,9 @@ test('the page reads only upkeep.recurring and adds no field; text from the data
 
 test('the measure test lists the Jobs page; no label it draws says recurring (done-when 8)', { ...CHROME, timeout: 300000 }, async (t) => {
   // the measure test's JOBS_PAGES has #jobs on the jobs fixture (it runs every entry at 1440x900, 720x800, 390x844)
-  const src = fs.readFileSync(path.join(here, 'dashboard-measure.test.mjs'), 'utf8');
-  const a = src.indexOf('\nconst JOBS_PAGES = ');
+  // kit-1131: the page lists are in test/lib/measure.mjs, exported
+  const src = fs.readFileSync(path.join(here, 'lib', 'measure.mjs'), 'utf8');
+  const a = src.indexOf('\nexport const JOBS_PAGES = ');
   assert.ok(a >= 0, 'a top-level JOBS_PAGES');
   const body = src.slice(a, src.indexOf('\n].map(', a));
   assert.match(body, /\['#jobs', /, 'JOBS_PAGES has #jobs');
