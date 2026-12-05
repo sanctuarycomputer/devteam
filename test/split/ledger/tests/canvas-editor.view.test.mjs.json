@@ -1,0 +1,7 @@
+{
+  "file": "test/canvas-editor.view.test.mjs",
+  "ticket": "kit-1207-browser-gateway-files-split",
+  "sha256": "e1d944271e81b39bfbe6a53e1710cf0d35e3da6cbb38d853d32872fe1d0d8f3b",
+  "source_sha256": "8a1ab93f47ae9f2beaf42a0f9007822cee8d23ff41a592594dedec5889df7421",
+  "note": "kit-1020: the hostile document's C2.1 and C2.2 count the built canvas page's own /_next/ files and elements (read from view/canvas/index.html) as the page's own."
+}
