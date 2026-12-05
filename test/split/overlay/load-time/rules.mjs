@@ -84,6 +84,10 @@ export function exprEnd(c, i) {
 }
 // every function in c: arrows, function expressions or declarations, and methods: [{ start, end, body }]
 export function functions(c) {
+  // the same text gives the same functions: a build asks about each text several times, so each answer is
+  // remembered for this process and handed out as a fresh copy no caller can change (kit-1203)
+  const memo = (functions.memo ??= new Map());
+  if (memo.has(c)) return memo.get(c).map((f) => ({ ...f }));
   const out = [];
   for (let i = c.indexOf('=>'); i >= 0; i = c.indexOf('=>', i + 2)) {
     const p = prevNon(c, i - 1);
@@ -109,6 +113,7 @@ export function functions(c) {
     const b = pc < 0 ? -1 : nextNon(c, pc + 1);
     if (b >= 0 && c[b] === '{') out.push({ start: at, end: match(c, b) + 1, body: b });
   }
+  memo.set(c, out.map((f) => ({ ...f })));
   return out;
 }
 function runsNow(c, f) {

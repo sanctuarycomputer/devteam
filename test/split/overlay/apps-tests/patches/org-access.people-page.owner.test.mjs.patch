@@ -1,0 +1,22 @@
+diff --git a/test/org-access.people-page.owner.test.mjs b/test/org-access.people-page.owner.test.mjs
+index f76cf4c422a3c7e58c3f6ed65369b780af0a7fd4..a21562fbd3f036fe1df2b705071fd5b425879807 100644
+--- a/test/org-access.people-page.owner.test.mjs
++++ b/test/org-access.people-page.owner.test.mjs
+@@ -17,7 +17,7 @@ import { cliRead } from './lib/cli-source.mjs';
+ 
+ const here = path.dirname(fileURLToPath(import.meta.url));
+ const repo = path.resolve(here, '..');
+-const HUB_PAGE = path.join(repo, 'docs', 'devteam', 'dashboard', 'hub.html');
++const HUB_APP = path.join(repo, 'docs', 'devteam', 'apps', 'hub');
+ delete process.env.DEVTEAM_CLAIM_TOKEN;
+ const G = await import(pathToFileURL(path.join(repo, 'cloud', 'gateway.mjs')).href);
+ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-people-'));
+@@ -40,7 +40,7 @@ async function gateway(name) {
+   fs.mkdirSync(uploadsDir, { recursive: true, mode: 0o750 });
+   const logs = [];
+   const dir = path.join(tmp, tag);
+-  const g = G.createGateway({ publicUrl, dir, ttydPort: TTYD, ttydPage, uploadsDir, hubPage: HUB_PAGE, log: (m) => logs.push(m) });
++  const g = G.createGateway({ publicUrl, dir, ttydPort: TTYD, ttydPage, uploadsDir, hubApp: HUB_APP, log: (m) => logs.push(m) });
+   await new Promise((r) => g.server.listen(port, '127.0.0.1', r));
+   const token = /claim#([\w-]+)/.exec(logs.join('\n'))?.[1];
+   const file = path.join(dir, 'state.json');

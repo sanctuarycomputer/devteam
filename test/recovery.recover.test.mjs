@@ -92,7 +92,7 @@ test('recover: a dead machine with no tmux server brings the supervisor back on 
     assert.match(fs.readFileSync(path.join(F.root, 'docs/devteam/run/agent/supervisor-claude.json'), 'utf8'), /"matcher": "Bash"[\s\S]*devteam\.mjs' bash-ok"/, 'and the inline-rm guard, which a subagent of its runs under too');
     assert.ok(F.claudeCalls()[0].replace(/--settings \S+ /, '').startsWith(`supervisor|--resume ${SID} --dangerously-skip-permissions This machine restarted`), F.claudeCalls()[0]);
     assert.match(F.claudeCalls()[0], /Nothing about this restart came from the owner/, 'it carries no owner authority');
-    assert.match(F.claudeCalls()[0], /keep the loop, as before the restart: run the tick \(§3\) now, then wait with devteam\.mjs wait and tick again when it returns, until the owner stops you\. A summary to the owner doesn't end it\.$/, 'and it ends by keeping the loop, never at a summary');
+    assert.match(F.claudeCalls()[0], /keep the loop, as before the restart: run the tick \(§3\) now, and tick again each time devteam\.mjs wait returns; then start wait again, until the owner stops you\. A summary to the owner doesn't end it\.$/, 'and it ends by keeping the loop, never at a summary');
     const again = recover(F, [], server.env);
     assert.equal(again.status, 0, again.stderr);
     assert.match(again.stdout, /already running/);
