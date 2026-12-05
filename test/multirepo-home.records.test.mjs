@@ -120,7 +120,9 @@ test('records in home: merge checks the records at one pinned sha and lands them
     // and the reverse: origin's records broken, the local branch fine: merge refuses
     tryCommit(F, r.rw, { [`${T}/verification.md`]: `${VERIF}| pushed | x | pass |\n` }, () => { g(['push', '-q', 'origin', `ticket/${id}`], r.rw); });
     assert.equal(runIn(old, ['check-ticket', id, '--sha', r.code]).status, 0);
-    assert.match(dry().out, /records verdict .* does not hold/);
+    // merge refuses it before it reads the verdict: origin's tip isn't the local ref the worktree has
+    // now (IT-1: every branch is pushed from its owner's worktree)
+    assert.match(dry().out, new RegExp(`ticket/${id} \\(its records in home\\): origin's tip [0-9a-f]{12} isn't this box's`));
     assert.match(runIn(old, ['check-pr', '--repo', 'console', '--head-ref', `ticket/${id}`, '--sha', r.code]).out, /records verdict .* does not hold/, "check-pr --repo judges origin's records too");
     g(['push', '-q', '--force', 'origin', `ticket/${id}`], r.rw);
     // home's ticket/<id> not on origin: check-pr --repo refuses, never passing with no records read

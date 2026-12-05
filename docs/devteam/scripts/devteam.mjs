@@ -10627,7 +10627,10 @@ function pinRecords(id) {
   if (HS.forge === 'git') {
     if (!tip) return { problems: none };
     git(['fetch', '--quiet', 'origin', HS.main_branch]);
-    return { sha: tip, landed: git(['merge-base', '--is-ancestor', tip, `origin/${HS.main_branch}`]) !== null };
+    const landed = git(['merge-base', '--is-ancestor', tip, `origin/${HS.main_branch}`]) !== null;
+    // IT-1: records not landed yet are home's ticket/<id> as its records worktree pushed it
+    const pushed = landed ? [] : pushedFromOwnerFails(HR, `ticket/${id}`, tip, ' (its records in home)');
+    return pushed.length ? { problems: pushed } : { sha: tip, landed };
   }
   // Both gh reads below are killed at 15 s, as merge's other reads are (kit-793; DEVTEAM_GH_TIMEOUT_MS,
   // a positive whole number of ms, sets it only while DEVTEAM_TEST is set): a killed read is no answer,
@@ -10654,6 +10657,7 @@ function pinRecords(id) {
   if (['BEHIND', 'DIRTY'].includes(p.mergeStateStatus)) problems.push(`home's records PR #${p.number} is ${p.mergeStateStatus.toLowerCase()} relative to home's main; the author merges home's main into ticket/${id} and asks again`);
   if (p.headRefOid !== tip) problems.push(`home's records PR #${p.number} is at ${String(p.headRefOid).slice(0, 12)}, not home's ticket/${id} as fetched (${tip.slice(0, 12)})`);
   problems.push(...forgeCheckFails(p, HS.ignored_checks, tip, "home's records PR checks"));
+  problems.push(...pushedFromOwnerFails(HR, `ticket/${id}`, tip, ' (its records in home)'));
   return problems.length ? { problems } : { sha: tip, landed: false, pr: p.number };
 }
 // Land a records-in-home ticket's pinned records on home's main, with merge's own message (never
@@ -10894,6 +10898,42 @@ function sessionQueueFails(R, mainAt, ghRead, now = Date.now()) {
   return fails;
 }
 /* sessionWall end */
+// IT-1: every branch is pushed from its owner's worktree. A branch with a local ref on this box
+// (worktrees share refs: the worker's .worktrees/<id> and records-<id>, the planner's plan/, the
+// supervisor's chore-<slug>, a session's session/<t>) lands only at that ref as origin has it: a
+// commit pushed to it from anywhere else (a session's own worktree, another clone) is refused. The
+// one exception is the ref brought up to date with main by the forge (gh pr update-branch, the Update
+// branch button): walking first parents from origin's tip reaches the local ref, and every commit on
+// the walk is a merge of exactly two parents whose second is on origin's main, read from the forge
+// just now (git ls-remote, never the tracking ref a fetch can move), and whose tree is exactly what
+// git merge-tree --write-tree makes of its parents, exiting 0 (a clean merge: no edit of its own).
+// A branch with no local ref here (records pushed from another clone) is read as before, and so is
+// one whose local ref is ahead of origin's tip (commits not pushed yet).
+function pushedFromOwnerFails(R, branch, tip, where = '') {
+  const local = R.git(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`]);
+  if (!local || !tip || local === tip) return [];
+  // origin behind the local ref (the worktree's commits not pushed yet): origin's tip is an earlier
+  // state of the owner's own branch, so nothing on it came from elsewhere; what merge reads is still
+  // origin's, as before
+  if (R.git(['merge-base', '--is-ancestor', tip, local]) !== null) return [];
+  const mb = R.settings.main_branch;
+  const refuse = (why) => [`${branch}${where}: origin's tip ${tip.slice(0, 12)} isn't this box's ${branch} (${local.slice(0, 12)}), which only its owner's worktree pushes: ${why}. Push it from that worktree, or bring it up to date with main on the forge (gh pr update-branch), then merge again`];
+  const main = (R.git(['ls-remote', 'origin', `refs/heads/${mb}`]) ?? '').split(/\s+/)[0];
+  if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(main)) return refuse(`origin's ${mb} couldn't be read from the forge to check it`);
+  if (!R.resolveCommit(main)) gitRun(['fetch', '--quiet', 'origin', mb], R.root);
+  const onMain = (c) => R.git(['merge-base', '--is-ancestor', c, main]) !== null;
+  let c = tip;
+  for (let i = 0; i < 200 && c !== local; i++) {
+    const ps = (R.git(['rev-list', '--parents', '-n', '1', c]) ?? '').split(' ').slice(1);
+    if (ps.length !== 2) return refuse(`${c.slice(0, 12)} on it is ${ps.length < 2 ? 'no merge' : `a merge of ${ps.length} parents`}, so origin's tip isn't the ref brought up to date with ${mb}`);
+    if (!onMain(ps[1])) return refuse(`${c.slice(0, 12)} on it merges ${ps[1].slice(0, 12)}, which isn't on origin's ${mb}`);
+    const r = gitRun(['merge-tree', '--write-tree', ps[0], ps[1]], R.root);
+    if (r.status !== 0) return refuse(`${c.slice(0, 12)} on it is no clean merge of its parents (git merge-tree ${r.status === 1 ? 'finds conflicts' : `exits ${r.status}`})`);
+    if (r.out.split('\n')[0].trim() !== R.git(['rev-parse', `${c}^{tree}`])) return refuse(`${c.slice(0, 12)} on it carries changes of its own beside the merge of ${mb}`);
+    c = ps[0];
+  }
+  return c === local ? [] : refuse(`walking first parents from it never reaches ${local.slice(0, 12)}`);
+}
 function cmdMerge() {
   supervisorOnly('merge');
   const [id] = positional;
@@ -10998,6 +11038,8 @@ function cmdMerge() {
   }
   const unpinRecords = recOwn ? recurringRegistry.pinMain(repo('home'), recOwn.onto) : null;
   const fails = checkPr({ headRef: branch, sha, title: pr.title, body: pr.body, repo: R, ...(id && tickets().has(id) ? { inHome } : {}), ...(inHome ? { records: rec.sha ?? null } : {}) });
+  // IT-1: the head is the branch as its owner's worktree pushed it (or the forge brought it up to date)
+  if (!relanded) fails.push(...pushedFromOwnerFails(R, branch, sha, inR));
   if (unpinRecords) unpinRecords();
   if (rec?.problems) fails.push(...rec.problems);
   // A refused footprint is a sign about the line (line-pressure): one observation per head.
