@@ -633,19 +633,19 @@ test('C7: canvas new and canvas edit read origin\'s main by sha before judging a
     assert.equal(markOf('u-nul'), '', 'C7u a NUL-bearing .gitattributes in a subfolder: its filter never ran');
     assert.equal(markOf('u-ff'), '', 'C7u a name holding a form feed: its filter never ran');
     assert.equal(markOf('wt'), '', 'C7u with diff.default.binary and an uncommitted -diff: the filter never ran');
-    // a session's .gitattributes on the branch alone, with a NUL: --reopen checks that tip out
+    // a session's .gitattributes on the branch alone, in a subfolder, with a NUL: --reopen checks that tip out
     const upWt = path.join(T.old, '.worktrees', 'chore-canvas-upin');
-    write(path.join(upWt, '.gitattributes'), 'docs/devteam/project/plain4.txt filter=br\0\n');
-    write(path.join(upWt, 'docs/devteam/project/plain4.txt'), 'plain\n');
+    write(path.join(upWt, 'docs/devteam/project/br/.gitattributes'), 'plain4.txt filter=br\0\n');
+    write(path.join(upWt, 'docs/devteam/project/br/plain4.txt'), 'plain\n');
     const off = Object.keys(drivers).flatMap((n) => ['-c', `filter.${n}.clean=`, '-c', `filter.${n}.smudge=`, '-c', `filter.${n}.required=false`]);
-    T.g([...off, 'add', '.gitattributes', 'docs/devteam/project/plain4.txt'], upWt);
+    T.g([...off, 'add', 'docs/devteam/project/br'], upWt);
     T.g([...off, 'commit', '-qm', 'a session\'s attributes'], upWt);
     T.g([...off, 'push', '-q', 'origin', 'chore-canvas-upin'], upWt);
     T.g(['worktree', 'remove', '--force', upWt], T.old);
     fs.rmSync(path.join(marks, 'u-br'), { force: true });
     const upRe = T.run(['canvas', 'edit', 'upin', '--reopen']);
     assert.equal(upRe.status, 0, `C7u canvas edit --reopen under a branch's own filter\n${upRe.text}`);
-    assert.equal(markOf('u-br'), '', 'C7u the branch\'s filter never ran on --reopen');
+    assert.equal(markOf('u-br'), '', 'C7u the branch\'s filter, in a subfolder only the branch holds, never ran on --reopen');
     T.g(['worktree', 'remove', '--force', upWt], T.old);
     T.g(['config', '--unset', 'includeIf.onbranch:chore-canvas-*.path'], T.old);
     T.g(['config', '--unset', 'diff.default.binary'], T.old);
