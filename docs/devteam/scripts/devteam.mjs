@@ -2328,6 +2328,8 @@ function fold(all) {
   const orderApplied = new Map();
   let orderAppliedRead = false;
   const aliases = new Map();
+  // the owner's long words, kept in parts (wordsLines): put back whole on the line that names them
+  const wordsParts = wordsPartsOf(lines);
   for (const l of lines) {
     if (l.op !== 'new') continue;
     if (objects.has(l.id)) {
@@ -2356,8 +2358,14 @@ function fold(all) {
     // a goal's title as made, for its title at a given time (goalTitleAt); not copied into views or JSON
     if (body.type === 'goal') Object.defineProperty(objects.get(l.id), '__bornTitle', { value: body.title });
   }
-  for (const l of lines) {
+  for (let l of lines) {
     if (l.op !== 'set') continue;
+    // a part of the owner's words changes nothing itself: the line that names it does
+    if (l.words_part !== undefined) continue;
+    if (l.words_whole !== undefined) {
+      const whole = wordsWhole(l, wordsParts);
+      if (whole !== null) l = wordsSet(l, l.words_whole.field, whole);
+    }
     const obj = objects.get(aliases.get(l.id) ?? l.id);
     if (!obj) {
       ignored.push({ line: l, why: 'set on an unknown id' });
@@ -2990,6 +2998,90 @@ const pickLineBytes = (label, cls) => Buffer.byteLength(`${JSON.stringify({
 // the most bytes a label may take, as JSON spells it, for pickLineBytes to fit
 const pickLabelMax = (cls) => Math.floor((LINE_MAX - pickLineBytes('', cls)) / 2);
 
+// The owner's own words are never refused for being long (kit: long owner answers). One log line
+// holds at most LINE_MAX bytes, so words that won't fit go whole into parts first: lines on the same
+// record, each { words_part: { sha256, n, of, text } }, written before the line they belong to.
+// That line holds the words' start, cut with "…", and words_whole { field, sha256, bytes, parts };
+// the fold puts the whole words back in the field (wholeWords) once every part is there and they
+// hash to sha256, so every reader (questions, questionView, the reading's --cite, search, the
+// dashboard, threads) sees them whole. An older kit sets the parts aside and reads the start.
+// Only the owner's lines carry them, and only on these fields: a question's answer and a goal's
+// decision notes.
+const WORDS_FIELDS = { question: ['answer'], goal: ['decision.notes'] };
+const OWNER_WORDS_MAX = 200000; // bytes of one answer or note, whole
+// The dashboard's own limit, in characters as a text box counts them (a JavaScript string's length):
+// any text within it is within OWNER_WORDS_MAX, at most three bytes a character.
+const OWNER_WORDS_CHARS = 50000;
+const WORDS_PART_BYTES = 2400; // a part's text as the line holds it (JSON-escaped)
+const wordsGet = (fields, field) => field.split('.').reduce((o, k) => (isObj(o) ? o[k] : undefined), fields);
+const wordsSet = (fields, field, val) => {
+  const [k, sub] = field.split('.');
+  return sub ? { ...fields, [k]: { ...fields[k], [sub]: val } } : { ...fields, [k]: val };
+};
+// The owner's words as plain advice when even the whole of them can't be kept: how much to cut.
+const wordsTooLong = (bytes) => `That is too long to keep: ${bytes.toLocaleString('en-US')} bytes, and the most one answer or note holds is ${OWNER_WORDS_MAX.toLocaleString('en-US')} (about ${OWNER_WORDS_CHARS.toLocaleString('en-US')} characters). Shorten it by about ${(bytes - OWNER_WORDS_MAX).toLocaleString('en-US')} character${bytes - OWNER_WORDS_MAX === 1 ? '' : 's'}, or put the rest in a file and drop it in.`;
+// The lines that keep fields with the owner's words in field whole: { line, parts }, parts written
+// first. The line as given when it fits; null when even the words cut to nothing leave the line too
+// long (what else is on it, a pick, a rule or files, is the caller's to name).
+function wordsLines(fields, by, field) {
+  if (lineFits(fields, by)) return { line: fields, parts: [] };
+  const whole = wordsGet(fields, field);
+  if (writerClass(by) !== 'owner' || !(WORDS_FIELDS[fields.type] ?? []).includes(field) || typeof whole !== 'string' || !whole) return null;
+  const bytes = Buffer.byteLength(whole);
+  if (bytes > OWNER_WORDS_MAX) die(wordsTooLong(bytes));
+  const sum = sha256(Buffer.from(whole));
+  const texts = [];
+  let cur = '', curBytes = 0;
+  for (const c of whole) {
+    const k = encodedBytes(c);
+    if (curBytes + k > WORDS_PART_BYTES && cur) { texts.push(cur); cur = ''; curBytes = 0; }
+    cur += c;
+    curBytes += k;
+  }
+  if (cur) texts.push(cur);
+  const marker = { field, sha256: sum, bytes, parts: texts.length };
+  // the most of the words' start the line takes beside everything else on it
+  const chars = [...whole];
+  const withHead = (n) => wordsSet({ ...fields, words_whole: marker }, field, `${chars.slice(0, n).join('').trimEnd()}…`);
+  if (!lineFits(withHead(0), by)) return null;
+  let lo = 0, hi = chars.length;
+  while (lo < hi) { const m = (lo + hi + 1) >> 1; if (lineFits(withHead(m), by)) lo = m; else hi = m - 1; }
+  const parts = texts.map((text, i) => ({ type: fields.type, op: 'set', id: fields.id, words_part: { sha256: sum, n: i + 1, of: texts.length, text } }));
+  for (const p of parts) if (!lineFits(p, by)) die(`a part of the words would not fit a log line (${fields.id}); nothing was written`);
+  return { line: withHead(lo), parts };
+}
+// What the owner reads when a line of theirs is over LINE_MAX by over bytes (one wordsLines can't
+// keep in parts: a short field, never their answer or decision notes): what to cut, and that nothing
+// was saved. A byte is a plain letter; others take more.
+const ownerTooLong = (over) => `That is too long to keep in one entry, so nothing was saved. Shorten it by about ${over.toLocaleString('en-US')} characters (fewer if it has accented letters, emoji, quotation marks or line breaks, which take more room), or put the detail in a file and drop it in.`;
+// Write what wordsLines planned: the parts, then the line. The line is appendLog's result.
+function appendWords(plan, by) {
+  for (const p of plan.parts) appendLog(p, by);
+  return appendLog(plan.line, by);
+}
+// The fold's side (fold): every owner's part, by record, writer and sum; and the whole words a line's
+// words_whole names, or null while a part is missing or they don't hash to it.
+function wordsPartsOf(lines) {
+  const parts = new Map();
+  for (const l of lines) {
+    if (l.op !== 'set' || !isObj(l.words_part) || writerClass(l.by) !== 'owner') continue;
+    const p = l.words_part;
+    const k = `${l.id}\0${l.by}\0${p.sha256}`;
+    if (!parts.has(k)) parts.set(k, new Map());
+    if (!parts.get(k).has(p.n)) parts.get(k).set(p.n, p);
+  }
+  return parts;
+}
+function wordsWhole(l, parts) {
+  const w = l.words_whole;
+  if (!isObj(w) || writerClass(l.by) !== 'owner' || !(WORDS_FIELDS[l.type] ?? []).includes(w.field)) return null;
+  const got = parts.get(`${l.id}\0${l.by}\0${w.sha256}`);
+  if (!got || !Number.isSafeInteger(w.parts) || w.parts < 1) return null;
+  let text = '';
+  for (let n = 1; n <= w.parts; n++) { const p = got.get(n); if (!p || p.of !== w.parts || typeof p.text !== 'string') return null; text += p.text; }
+  return Buffer.byteLength(text) === w.bytes && sha256(Buffer.from(text)) === w.sha256 ? text : null;
+}
+
 // A box's claim and invite links carry their token after the fragment (/auth/claim#<token>): one
 // pasted into a turn, an answer or a pane answer would sit in the log, in threads.jsonl and in a
 // pane for anyone on the box to reuse. The token goes, the link's shape stays (/auth/claim#…). The
@@ -3031,7 +3123,8 @@ function appendLog(fields, by = logWriter()) {
     const parsed = JSON.parse(text);
     const errs = checkLine(parsed, file);
     if (errs.length) die(`log line refused: ${errs.join('; ')}`);
-    if (Buffer.byteLength(text) > LINE_MAX) die(`log line is over ${LINE_MAX} bytes; put detail in a file and reference its path`);
+    // the owner reads this one on the dashboard: what to shorten and by how much, in their terms
+    if (Buffer.byteLength(text) > LINE_MAX) die(writerClass(by) === 'owner' ? ownerTooLong(Buffer.byteLength(text) - LINE_MAX) : `log line is over ${LINE_MAX} bytes; put detail in a file and reference its path`);
     return { parsed, text };
   };
   build(nowIso());
@@ -3265,7 +3358,7 @@ function ratingHistory(q) {
 // nobody may set them after (x-authority), so they're left out too: an older kit, which drops them
 // as unknown, then hashes the question as this one does, and the owner's answer stands there. The
 // owner's pick and the supervisor's reading of words (and its void) come after the answer.
-const QUESTION_LATER = ['status', 'reason', ...QUESTION_RATING, 'answer', 'said', 'turn', 'autonomy', 'standing_rule', 'secrets_posted', 'result', 'declined', 'question_hash', 'files', 'about_turn', 'seen', 'owner_said_turn', 'owner_said_at', 'said_at', 'answer_seen', 'choice', 'reading', 'reading_void', 'reading_withdrawn'];
+const QUESTION_LATER = ['status', 'reason', ...QUESTION_RATING, 'answer', 'said', 'turn', 'autonomy', 'standing_rule', 'secrets_posted', 'result', 'declined', 'question_hash', 'files', 'about_turn', 'seen', 'owner_said_turn', 'owner_said_at', 'said_at', 'answer_seen', 'choice', 'reading', 'reading_void', 'reading_withdrawn', 'words_whole', 'words_part'];
 const questionHash = (q) => crypto.createHash('sha256').update(canonical(Object.fromEntries(Object.entries(q).filter(([k]) => !k.startsWith('__') && !['updates', 'created_at', 'created_by', 'channel', ...QUESTION_LATER].includes(k))))).digest('hex').slice(0, 16);
 
 // A one-way-door question: asked --kind one-way-door, or asked in the owner-only class one-way-door
@@ -12610,12 +12703,14 @@ function cmdAnswer() {
   // a goal-met question is answered Yes or No, so a near-yes can't pass for a no
   if (v.class === 'goal-met' && v.met && !GOAL_MET_CHOICES.some((c) => sameAnswer(answer, c.label))) die(`${id} is answered Yes or No (a note may follow " — ")`);
   const setLine = { type: 'question', op: 'set', id, answer, ...(pickFlag ? { choice: picked ?? null } : {}), autonomy, standing_rule: flagStr('rule'), ...reviewFields, ...(fromChat ? { channel: 'chat', said: flagStr('said').trim() } : turn ? { channel: 'thread', said: turn.said, turn: turn.turn, said_at: turn.said_at, answer_seen: turn.answer_seen } : {}), files };
-  if (files && !lineFits(setLine, by)) die(FILES_TOO_LONG);
-  // a pick's label is on the line twice: what is too long beside it is the owner's own words
-  if (picked && !lineFits(setLine, by)) die(`That is too long with the choice it picks (the answer holds the choice as well as your words): shorten the note${flagStr('rule') ? ' or the standing rule' : ''}.`);
+  // the owner's words are kept whole however long (wordsLines): what can still be too long is what
+  // sits beside them on the line, each named in the owner's terms
+  if (Buffer.byteLength(answer) > OWNER_WORDS_MAX) die(wordsTooLong(Buffer.byteLength(answer)));
+  const plan = wordsLines(setLine, by, 'answer');
+  if (!plan) die(files ? 'That has too many files, or files with names too long, to keep with one answer: attach fewer files (your words are kept whatever their length).' : flagStr('rule') ? 'The standing rule is too long to keep beside this answer: shorten the rule (your answer itself is kept whatever its length).' : `${id} could not be answered: the line beside your words is too long to keep (${picked ? 'the choice picked' : 'what else the answer carries'}); nothing was saved.`);
   // a goal-met yes reads a repo or prod check again first: a failed check writes nothing
   const metPlan = v.class === 'goal-met' ? goalMetPlan(v, answer) : null;
-  appendLog(setLine, by);
+  appendWords(plan, by);
   const metNote = metPlan ? goalMetApply(v, metPlan, by, fromChat ? { channel: 'chat' } : turn ? { channel: 'thread' } : {}) : null;
   // an --acks question: the owner's Yes sets its finding aside (ackFromAnswer). The answer stands
   // whatever happens here, so a failure is a warning.
@@ -20278,9 +20373,14 @@ function cmdGoal() {
     }
     const status = { approve: 'ready', refine: undefined, 'let-go': 'abandoned' }[verdict];
     const answerLine = ask?.status === 'open' ? { type: 'question', op: 'set', id: ask.id, answer: `${{ approve: 'Approve', refine: 'Refine', 'let-go': 'Let go' }[verdict]}${notes ? ` — ${notes}` : ''}`, ...chat, ...(said ? { said } : turn ? { said: turn.said, turn: turn.turn } : {}), files } : null;
-    if (files && !lineFits(answerLine, by)) die(FILES_TOO_LONG);
-    appendLog({ type: 'goal', op: 'set', id, status, decision: { verdict, notes, question: ask?.id }, ...chat }, by);
-    if (answerLine) appendLog(answerLine, by);
+    // the owner's notes are kept whole however long, on the goal and on the answer (wordsLines); both
+    // are planned before either is written
+    if (notes && Buffer.byteLength(notes) > OWNER_WORDS_MAX) die(wordsTooLong(Buffer.byteLength(notes)));
+    const goalPlan = wordsLines({ type: 'goal', op: 'set', id, status, decision: { verdict, notes, question: ask?.id }, ...chat }, by, 'decision.notes');
+    const answerPlan = answerLine ? wordsLines(answerLine, by, 'answer') : null;
+    if (!goalPlan || (answerLine && !answerPlan)) die(files ? 'That has too many files, or files with names too long, to keep with one decision: attach fewer files (your notes are kept whatever their length).' : `${id}: the notes are too long to keep from here; nothing was saved. Shorten them, or give them on the dashboard or in your own terminal.`);
+    appendWords(goalPlan, by);
+    if (answerPlan) appendWords(answerPlan, by);
     if (!said && !turn) nudgeSupervisor(`[devteam goal ${verdict} ${id} from owner] read it with: devteam.mjs goal show ${id}${verdict === 'let-go' ? `; its sessions park: goal park-sessions ${id}` : ''}${droppedWords(files)}`, droppedPaths(files));
     out(`${id}: ${verdict}${status ? ` (${status})` : ''}${verdict === 'let-go' ? '; its sessions park and its questions leave the inbox (goal decide restore undoes it)' : ''}`);
     // its answer resolves the question's thread, as answer's does (kit-720)
@@ -24729,6 +24829,13 @@ const HUB_BODY_MAX = 20000;
 // anything is spawned, and by the command again. The owner's words always go after --, so words
 // that start with -- stay words; a title and a subject as --key=value, kept whole whatever they hold.
 const hubTurnOk = (v) => typeof v === 'string' && !!v.trim() && Buffer.byteLength(v.trim()) <= TURN_MAX && encodedBytes(v.trim()) <= TURN_ENCODED_MAX;
+// Why the owner's message is too long for one turn, in their terms, or null.
+const hubTurnTooLong = (v) => {
+  const t = v.trim(), b = Buffer.byteLength(t), e = encodedBytes(t);
+  if (b > TURN_MAX) return `That message is ${b.toLocaleString('en-US')} bytes, and the most it holds is ${TURN_MAX.toLocaleString('en-US')}: shorten it by ${(b - TURN_MAX).toLocaleString('en-US')} bytes. Your text is still in the box; nothing was saved.`;
+  if (e > TURN_ENCODED_MAX) return `That message has too many quotation marks, line breaks or backslashes to keep (each takes two places): shorten it by about ${(e - TURN_ENCODED_MAX).toLocaleString('en-US')} of them or other characters. Your text is still in the box; nothing was saved.`;
+  return null;
+};
 const HUB_ACTIONS = {
   'thread-new': (b) => {
     const title = typeof b.title === 'string' && b.title.trim() ? b.title.trim() : null;
@@ -25178,8 +25285,12 @@ function startHub(log, { kit = null, image = false, standalone = false } = {}) {
       if (person?.bad) return send(400, 'application/json', JSON.stringify({ error: PERSON_MALFORMED }));
       let args = null;
       // a body no check foresaw is a bad request, never a crash: a throw here would end the dashboard
-      try { const parsed = JSON.parse(raw.toString('utf8') || '{}'); args = isObj(parsed) ? act(parsed) : null; } catch { args = null; }
+      let parsed = null;
+      try { parsed = JSON.parse(raw.toString('utf8') || '{}'); args = isObj(parsed) ? act(parsed) : null; } catch { args = null; }
       if (args && args.some((a) => typeof a !== 'string' || a.includes('\0'))) args = null;
+      // the owner's message too long for a turn: what to cut, in their terms (the dashboard's ACTION_LONG)
+      const long = !args && isObj(parsed) && typeof parsed.text === 'string' ? hubTurnTooLong(parsed.text) : null;
+      if (long) return send(400, 'application/json', JSON.stringify({ error: long }));
       if (!args) return send(400, 'application/json', JSON.stringify({ error: 'missing or invalid fields' }));
       // Start writes no line, and the operator's tmux session it opens must carry no person
       const env = personEnv(ownerEnv, args[1] === 'start' ? null : person);
@@ -33188,7 +33299,7 @@ function dashboardActions() {
       const picked = Object.hasOwn(b, 'choice');
       if (!ID.test(b.id ?? '')) return null;
       if (picked && (b.decline !== undefined || (b.choice !== null && !text(b.choice)))) return null;
-      const words = text(b.answer) ? b.answer.trim() : '';
+      const words = text(b.answer, OWNER_WORDS_CHARS) ? b.answer.trim() : '';
       if (!words && !((typeof b.choice === 'string' || hasFiles(b)) && (b.answer === undefined || (typeof b.answer === 'string' && !b.answer.trim())))) return null;
       if (b.decline !== undefined && b.decline !== true) return null;
       const files = filesArgs(b);
@@ -33209,7 +33320,7 @@ function dashboardActions() {
     'goal-met': (b) => (ID.test(b.id ?? '') ? ['goal', 'status', b.id, 'met'] : null),
     // the owner's goal order (kit-234's drag to reorder): the goals named, first to last
     'goal-order': (b) => (Array.isArray(b.ids) && b.ids.length >= 1 && b.ids.length <= 50 && b.ids.every((x) => typeof x === 'string' && ID.test(x)) ? ['goal', 'order', ...b.ids] : null),
-    'goal-decide': (b) => { const files = b.files === undefined ? [] : filesArgs(b); return files && ID.test(b.id ?? '') && ['approve', 'refine', 'let-go', 'restore'].includes(b.verdict) && (b.notes === undefined || text(b.notes, 4000)) ? ['goal', 'decide', b.id, b.verdict, ...(b.notes ? [`--notes=${b.notes.trim()}`] : []), ...files] : null; },
+    'goal-decide': (b) => { const files = b.files === undefined ? [] : filesArgs(b); return files && ID.test(b.id ?? '') && ['approve', 'refine', 'let-go', 'restore'].includes(b.verdict) && (b.notes === undefined || text(b.notes, OWNER_WORDS_CHARS)) ? ['goal', 'decide', b.id, b.verdict, ...(b.notes ? [`--notes=${b.notes.trim()}`] : []), ...files] : null; },
     knowledge: (b) => { const files = b.files === undefined ? [] : filesArgs(b); return files && ID.test(b.id ?? '') && ['accepted', 'retired', 'stale'].includes(b.status) && (b.note === undefined || b.note === '' || (text(b.note, 600) && !/[\r\n]/.test(b.note))) ? ['knowledge', 'set', b.id, '--status', b.status, ...(b.note?.trim() ? [`--note=${b.note.trim()}`] : []), ...files, '--owner'] : null; },
     ack: (b) => (/^[a-z][a-z-]*$/.test(b.kind ?? '') && text(b.subject, 200) && text(b.reason, 600) ? ['ack', b.kind, b.subject, '--reason', b.reason.trim(), '--owner'] : null),
     // Only the cloud gateway calls it, after the owner confirmed on its own page (and the Library's
@@ -33236,11 +33347,26 @@ function dashboardActions() {
     'thread-accept-addressed': (b) => ((typeof b.id === 'string' && THREAD_ID.test(b.id)) && typeof b.at === 'string' && READY_AT.test(b.at) ? ['thread', 'resolve', b.id, '--accept-addressed', `--at=${b.at}`] : null),
     'artifact-handoff': (b) => (typeof b.slug === 'string' && LINK_ID.test(b.slug) && typeof b.at === 'string' && ARTIFACT_AT.test(b.at) ? ['artifact', 'handoff', b.slug, `--at=${b.at}`, '--json'] : null),
   };
+  // Why the owner's words in a body are too long for its action, in the owner's terms (how much to
+  // cut, and that the words are still in the box), or null: asked before the action, so a length is
+  // never refused as "missing or invalid fields". Only what the owner typed is measured here.
+  const n = (x) => x.toLocaleString('en-US');
+  const over = (what, x, max, unit = 'characters', len = (y) => y.length) => (typeof x === 'string' && len(x) > max ? `${what} is ${n(len(x))} ${unit}, and the most it holds is ${n(max)}: shorten it by ${n(len(x) - max)} ${len(x) - max === 1 ? unit.slice(0, -1) : unit}. Your text is still in the box; nothing was saved.` : null);
+  const turnOver = (x) => (typeof x === 'string' ? hubTurnTooLong(x) : null);
+  const ACTION_LONG = {
+    answer: (b) => over('That answer', b.answer, OWNER_WORDS_CHARS) ?? (b.rule != null && b.rule !== '' ? over('A standing rule', b.rule, 600) : null),
+    'goal-decide': (b) => over('The notes', b.notes, OWNER_WORDS_CHARS),
+    correct: (b) => over('The reason', b.reason, 600),
+    knowledge: (b) => over('The note', b.note, 600),
+    'thread-new': (b) => turnOver(b.text),
+    'thread-say': (b) => turnOver(b.text),
+    'thread-reopen': (b) => turnOver(b.text),
+  };
   // An action whose caller has a deadline of its own: the gateway gives the whole answer 15 s.
   const ACTION_MS = { 'artifact-publish': 12000 };
   // An action whose reply is what its command printed, a JSON object, and nothing else.
   const ACTION_JSON = new Set(['artifact-handoff']);
-  return { ID, text, autonomyArgs, turnOk, lineOk, filesArgs, ACTIONS, ACTION_MS, ACTION_JSON };
+  return { ID, text, autonomyArgs, turnOk, lineOk, filesArgs, ACTIONS, ACTION_LONG, ACTION_MS, ACTION_JSON };
 }
 // POST /upload; GET/HEAD /upload/…
 async function dashRoutesUpload(D, req, res, q) {
@@ -33752,7 +33878,7 @@ async function dashRoutesReviewPage(D, req, res, q) {
 // every POST /api/<name> (pane-answer, owner-setting, secret, review-draft and review-answer, fleet-check, the ACTIONS), and the 404 for everything else
 async function dashRoutesOwner(D, req, res, q) {
   const { u } = q;
-  const { log, run, runAction, ID, autonomyArgs, ACTIONS, ACTION_MS, ACTION_JSON, send, refreshHello, paneTokenOk, paneNonces, ownerSettingNonces, paneAnswer } = D;
+  const { log, run, runAction, ID, autonomyArgs, ACTIONS, ACTION_LONG, ACTION_MS, ACTION_JSON, send, refreshHello, paneTokenOk, paneNonces, ownerSettingNonces, paneAnswer } = D;
   const name = req.method === 'POST' && u.pathname.startsWith('/api/') ? u.pathname.slice(5) : null;
   const isSecret = name === 'secret';
   const isReview = name === 'review-draft' || name === 'review-answer';
@@ -33778,7 +33904,10 @@ async function dashRoutesOwner(D, req, res, q) {
   const sameOrigin = strict ? site === 'same-origin' && origin === own : (site === 'same-origin' || origin === own) && (site === undefined || site === 'same-origin') && (origin === undefined || origin === own);
   if (!q.okHost || !sameOrigin || !(req.headers['content-type'] ?? '').startsWith('application/json')) return send(res, 403, 'application/json', JSON.stringify({ error: "owner actions only from this dashboard's own page, in a browser (Sec-Fetch-Site same-origin or this page's Origin)" }));
   // A review's result or draft is up to 4 MB, plus its envelope.
-  const cap = isSecret ? 4 * 1024 * 1024 : isReview ? REVIEW_MAX + 64 * 1024 : isOwnerSetting ? 512 : 20000;
+  // An answer or a goal's notes hold the owner's words whole, up to OWNER_WORDS_CHARS characters: room
+  // for them JSON-escaped (a line break is two bytes, a character outside plain English up to three).
+  const longWords = name === 'answer' || name === 'goal-decide';
+  const cap = isSecret ? 4 * 1024 * 1024 : isReview ? REVIEW_MAX + 64 * 1024 : isOwnerSetting ? 512 : longWords ? 4 * OWNER_WORDS_CHARS + 64 * 1024 : 20000;
   // Bytes first, decoded once: a multibyte character split across chunks stays whole.
   const chunks = [];
   let size = 0;
@@ -33789,8 +33918,9 @@ async function dashRoutesOwner(D, req, res, q) {
     if (size <= cap) return void chunks.push(c);
     over = true;
     chunks.length = 0;
-    // a review or setting body over the cap is drained and refused with a reason; one far over it is cut off
-    if (!(isReview || isOwnerSetting) || size > 4 * cap) req.destroy();
+    // a body over the cap is drained and refused with a reason (an owner action's in the owner's terms,
+    // below); a secret's, or one far over it, is cut off
+    if (isSecret || size > 4 * cap) req.destroy();
   });
   req.on('end', () => { const buf = Buffer.concat(chunks); body = buf.toString('utf8'); buf.fill(0); chunks.length = 0; });
   // A body no check foresaw (a result nested thousands deep, which JSON.stringify can't walk) is
@@ -33811,7 +33941,7 @@ async function dashRoutesOwner(D, req, res, q) {
   // Check now (kit-251): fleet status after a fetch from origin. A POST, as every other request that
   // changes refs is: the body is read to its end (the cap above holds) and nothing in it is used.
   if (isCheck) return req.on('end', async () => {
-    if (over) return;
+    if (over) return send(res, 413, 'application/json', JSON.stringify({ error: 'missing or invalid fields' }));
     // a deadline, as an action under the gateway's 15 s has (kit-339); home's origin unreachable is a
     // failed check (502), never a 200 that reads as checked
     const r = await run(['fleet', 'status', '--json'], { timeout: 12000 });
@@ -33927,8 +34057,13 @@ async function dashRoutesOwner(D, req, res, q) {
     }));
   }
   req.on('end', async () => {
+    if (over) return send(res, 413, 'application/json', JSON.stringify({ error: longWords ? `That is too long to send: the most one answer or note holds is ${OWNER_WORDS_CHARS.toLocaleString('en-US')} characters. Shorten it; your text is still in the box, and nothing was saved.` : 'That is too long to send. Shorten it; your text is still in the box, and nothing was saved.' }));
     let parsed;
     try { parsed = JSON.parse(body || '{}'); } catch { return send(res, 400, 'application/json', JSON.stringify({ error: 'bad json' })); }
+    // the owner's words too long for the action: said so, never "missing or invalid fields"
+    let long = null;
+    try { long = isObj(parsed) && Object.hasOwn(ACTION_LONG, name) ? ACTION_LONG[name](parsed) : null; } catch {}
+    if (long) return send(res, 400, 'application/json', JSON.stringify({ error: long }));
     // a body no check foresaw (one nested thousands deep) is a bad request, never a crash: a throw
     // here is an unhandled rejection, and that ends the dashboard
     let args;
@@ -34012,7 +34147,7 @@ async function cmdDashboard() {
   const versioning = new Map();
   // person: the request's (kit-252), on this child's env alone
   const runAction = (args, { person = null, ...o } = {}) => runOwnerAction(args, { ...o, env: personEnv(ownerEnv, person), log });
-  const { ID, text, autonomyArgs, turnOk, lineOk, filesArgs, ACTIONS, ACTION_MS, ACTION_JSON } = dashboardActions();
+  const { ID, text, autonomyArgs, turnOk, lineOk, filesArgs, ACTIONS, ACTION_LONG, ACTION_MS, ACTION_JSON } = dashboardActions();
   const send = (res, code, type, body, extra = {}) => { res.writeHead(code, { 'content-type': type, 'cache-control': 'no-store', ...extra }); res.end(body); };
   // /api/hello answers at once from the last `hello` run, which the dashboard refreshes every 30 s
   // (kit-595; it was 10 s: each run is a child holding about 140 MB, so the hub's pulse is at most
@@ -34596,7 +34731,7 @@ async function cmdDashboard() {
   // shows it from /api/threads: told the same way, so it shows when it is set, not at the next poll
   const workingWatch = presenceChanged(path.dirname(THREAD_WORKING_FILE), () => presence.changed(), { file: path.basename(THREAD_WORKING_FILE) });
   every(workingWatch.tick, 1000);
-  const D = dashContext({ log, page, pageCsp, run, describing, versioning, remote, runAction, ID, autonomyArgs, ACTIONS, ACTION_MS, ACTION_JSON, send, refreshHello, helloBody, previewStage, stageFrames, dashboardData, threadsRead, publishRead, supervisorPane, supervisorAsks, sessionPrompts, paneToken, paneTokenOk, paneNonces, ownerSettingNonces, paneAnswer, logWatch, get port() { return port; }, get lastData() { return lastData; }, get lastAsOf() { return lastAsOf; }, get lastTook() { return lastTook; }, get building() { return build && build.finished === null ? build.started : null; }, get failedSince() { return failedSince; }, get lastEpoch() { return lastEpoch; }, get actedEpoch() { return actedEpoch; }, set actedEpoch(v) { actedEpoch = v; }, get dataEpoch() { return dataEpoch; }, set dataEpoch(v) { dataEpoch = v; }, get paneAnswering() { return paneAnswering; }, set paneAnswering(v) { paneAnswering = v; } });
+  const D = dashContext({ log, page, pageCsp, run, describing, versioning, remote, runAction, ID, autonomyArgs, ACTIONS, ACTION_LONG, ACTION_MS, ACTION_JSON, send, refreshHello, helloBody, previewStage, stageFrames, dashboardData, threadsRead, publishRead, supervisorPane, supervisorAsks, sessionPrompts, paneToken, paneTokenOk, paneNonces, ownerSettingNonces, paneAnswer, logWatch, get port() { return port; }, get lastData() { return lastData; }, get lastAsOf() { return lastAsOf; }, get lastTook() { return lastTook; }, get building() { return build && build.finished === null ? build.started : null; }, get failedSince() { return failedSince; }, get lastEpoch() { return lastEpoch; }, get actedEpoch() { return actedEpoch; }, set actedEpoch(v) { actedEpoch = v; }, get dataEpoch() { return dataEpoch; }, set dataEpoch(v) { dataEpoch = v; }, get paneAnswering() { return paneAnswering; }, set paneAnswering(v) { paneAnswering = v; } });
   // A throw out of any route is that request's failure (dashRequestFailed), never the dashboard's
   // stop: a rejection out of this async handler would reach processLog, which exits.
   const server = http.createServer(async (req, res) => {
