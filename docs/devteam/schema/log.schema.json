@@ -57,7 +57,7 @@
     },
     "by": {
       "type": "string",
-      "description": "owner, supervisor, a ticket id, plan-<feature>, or (responder-1) responder; must match the file's writer (owner-<yyyy-mm>, supervisor-<yyyy-mm>, <ticket-id>, plan-<feature>, responder)",
+      "description": "owner, supervisor, a ticket id, plan-<feature>, (responder-1) responder, or (IT-1) session-<thread id>, an owner thread's own agent session; must match the file's writer (owner-<yyyy-mm>, supervisor-<yyyy-mm>, <ticket-id>, plan-<feature>, responder, session-<thread id>)",
       "x-tip": "Who wrote the line: you, the supervisor, a ticket's agent, a planner or the responder."
     },
     "channel": {
@@ -2810,6 +2810,11 @@
             "required": ["w", "h", "hash"],
             "additionalProperties": false,
             "x-tip": "The size of the frame you saw."
+          },
+          "proof": {
+            "description": "IT-1. On the owner's new thread line only, on a cloud box only: the same gateway signature its first turn carries (ownerTurnSignature), for the post that started it, whose body names its title and subject.",
+            "type": "object",
+            "x-tip": "The gateway's signature for your new thread."
           }
         },
         "additionalProperties": false,
@@ -2891,6 +2896,16 @@
             "minLength": 1,
             "maxLength": 300,
             "x-tip": "Why it is about something else."
+          },
+          "asks": {
+            "description": "IT-1. On a reply by an owner thread's own session only, and only true: the reply asks the owner something the session needs to go on (what they meant, which option), and it waits for their next turn. Never an Inbox question: a decision about a goal, a rule or a setting is handed to the supervisor.",
+            "const": true,
+            "x-tip": "It asks you something to go on."
+          },
+          "proof": {
+            "description": "IT-1. On the owner's turn only, on a cloud box only: the gateway's signature for the dashboard post that wrote it (gateway.mjs ownerTurnSignature, devteam-owner-turn-v1, signed only when the signed-in person is the owner): the dashboard's port, when, a nonce taken once, the signature, and the signed body (base64), which names the thread, the words and files, and on a thread's first turn its title and subject. thread say and thread new check it as they write the turn; answer --from-turn on an owner's-word question (thread ask --turn --paths) checks it again at the turn's own time. A turn with none is unsigned: it goes the Inbox route on that path.",
+            "type": "object",
+            "x-tip": "The gateway's signature for your message."
           },
           "no_ask": {
             "description": "On a reply by the supervisor or the responder, or the supervisor's first turn in its own thread (never the owner's): why words that read as an ask of the owner ask nothing that needs an answer, as given with --no-ask (supervisor.md §6, Every ask is an Inbox question); one line, at most 300 bytes.",
@@ -3409,7 +3424,8 @@
       "planner": 1,
       "supervisor": 2,
       "owner": 3,
-      "responder": 0
+      "responder": 0,
+      "session": 0
     },
     "new": {
       "owner": [
@@ -3457,6 +3473,11 @@
         "turn"
       ],
       "responder": [
+        "turn",
+        "message",
+        "observation"
+      ],
+      "session": [
         "turn",
         "message",
         "observation"

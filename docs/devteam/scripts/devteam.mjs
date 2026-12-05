@@ -2108,7 +2108,11 @@ function writerOfFile(name) {
   if (/^(owner|supervisor)(-|$)/.test(base)) return null;
   return /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/.test(base) ? base : null;
 }
-const writerClass = (by) => (by === 'owner' || by === 'supervisor' || by === 'responder' ? by : /^plan-[a-z0-9-]+$/.test(by) ? 'planner' : 'ticket');
+// IT-1 (interactive threads): an owner thread's own agent session writes as session-<thread id>, a
+// class of its own with a ticket's rank (x-authority): it replies in its own thread only.
+const SESSION_WRITER = /^session-(t-\d{8}-\d{9}-[a-z0-9]+(?:-[a-z0-9]+)*)$/;
+const sessionThreadOf = (by) => SESSION_WRITER.exec(String(by ?? ''))?.[1] ?? null;
+const writerClass = (by) => (by === 'owner' || by === 'supervisor' || by === 'responder' ? by : SESSION_WRITER.test(by) ? 'session' : /^plan-[a-z0-9-]+$/.test(by) ? 'planner' : 'ticket');
 const planFeature = (by) => (writerClass(by) === 'planner' ? by.slice('plan-'.length) : null);
 
 // The cheap checks every reader runs, so a line never grants more than its file's writer has: the
@@ -2153,6 +2157,22 @@ function integrity(o, file) {
       // a detector line is the kit's own (sensor, findings), which readers act on by detector alone
       if (o.type === 'observation' && o.detector !== undefined && o.detector !== null) return "the responder's observations name no detector";
     }
+    // IT-1: an owner thread's session writes in its own thread only. Its turns ask nothing (a clarifying
+    // question is asks: true on its turn, never an Inbox question); it sends handoff and info messages,
+    // a handoff naming its own thread; and its observations are of no kind readers honour by kind alone.
+    if (cls === 'session') {
+      const own = sessionThreadOf(o.by);
+      if (o.type === 'turn' && o.thread !== own) return `a session writes turns in its own thread (${own}) only`;
+      if (o.type === 'turn' && o.question !== undefined) return "a session's turns ask nothing (a clarifying question is asks: true)";
+      if (o.type === 'message' && !['handoff', 'info'].includes(o.kind)) return 'a session sends handoff and info messages only';
+      if (o.type === 'message' && o.kind === 'handoff' && o.thread !== own) return `a session's handoff names its own thread (${own})`;
+      if (o.type === 'message' && o.re !== undefined && o.re !== null) return 'a session replies to no message (re)';
+      if (o.type === 'observation' && [...SET_ASIDE_KINDS, 'outcome', 'escaped-defect', 'discovery', 'footprint-refusal'].includes(o.kind)) return `a session doesn't write ${o.kind} observations`;
+      if (o.type === 'observation' && o.detector !== undefined && o.detector !== null) return "a session's observations name no detector";
+    }
+    if (o.type === 'turn' && o.asks !== undefined && (cls !== 'session' || o.asks !== true)) return "asks is on a session's turn, true: a clarifying question of the owner";
+    // and no ticket is named as a session would be: its lines would read as that session's
+    if (o.type === 'ticket' && SESSION_WRITER.test(o.id)) return 'a ticket id is never session-<thread id>, which names a thread\'s session';
     // responder-1, from anyone: the fields that decide who owes a reply, so no reader keeps a line that breaks them
     if (o.type === 'message' && o.kind === 'handoff' && typeof o.thread !== 'string') return 'a handoff names its thread';
     if (o.type === 'message' && o.kind === 'handoff' && o.to !== 'supervisor') return 'a handoff goes to the supervisor';
@@ -2168,7 +2188,9 @@ function integrity(o, file) {
     // responder-2: a turn routed to a session names it, and only such a turn does; it names a ticket
     // or a planner, never the supervisor, the responder or the owner (the session owes the reply)
     if (o.type === 'turn' && (o.routed_to === 'session') !== (o.routed_session !== undefined)) return 'routed_session goes with routed_to session';
-    if (o.type === 'turn' && o.routed_session !== undefined && (!['ticket', 'planner'].includes(writerClass(o.routed_session)) || writerOfFile(`${o.routed_session}.jsonl`) !== o.routed_session || !/^[a-z]/.test(o.routed_session))) return 'routed_session is a ticket or planner';
+    if (o.type === 'turn' && o.routed_session !== undefined && (!['ticket', 'planner', 'session'].includes(writerClass(o.routed_session)) || writerOfFile(`${o.routed_session}.jsonl`) !== o.routed_session || !/^[a-z]/.test(o.routed_session))) return 'routed_session is a ticket, a planner or the thread\'s own session';
+    // IT-1: a thread's session is that thread's alone
+    if (o.type === 'turn' && writerClass(o.routed_session) === 'session' && sessionThreadOf(o.routed_session) !== o.thread) return "routed_session names this thread's own session (session-<thread id>)";
     // responder-2: a session's turn (a ticket's or a planner's, in a thread bound to it) answers and
     // asks nothing, and a planner's lives in its monthly file with its other non-graph lines
     if (o.type === 'turn' && (cls === 'ticket' || cls === 'planner') && o.question !== undefined) return "a session's turns ask nothing";
@@ -2182,6 +2204,8 @@ function integrity(o, file) {
     if (o.type === 'act' && (cls === 'owner') !== OWNER_ACTS.includes(o.class)) return cls === 'owner' ? `the owner\'s acts are ${OWNER_ACTS.join(', ')} only` : `${o.class} is the owner\'s`;
     if (o.type === 'act' && cls === 'owner' && o.class === 'pane-answer' && (o.artifact !== undefined || o.tree !== undefined)) return 'a pane-answer act says what was answered and names no artifact';
     if (o.type === 'act' && 'proof' in o && !(cls === 'owner' && ['pane-answer', 'owner-setting'].includes(o.class) && isObj(o.proof))) return 'proof is the gateway\'s signature on the owner\'s pane-answer or owner-setting act, and nothing else carries one';
+    // IT-1: and on the owner's own turn and thread line, the gateway's signature for the post that wrote it
+    if (['turn', 'thread'].includes(o.type) && 'proof' in o && !(cls === 'owner' && isObj(o.proof))) return "proof on a turn or a thread is the gateway's signature on the owner's own, and nothing else carries one";
     // its shape, not today's allowlist: narrowing OWNER_ASKABLE later never breaks an old act
     if (o.type === 'act' && cls === 'owner' && o.class === 'owner-setting' && (typeof o.key !== 'string' || !/^[a-z][a-z0-9_]{0,63}$/.test(o.key) || !askableValue(o.value) || o.artifact !== undefined || o.tree !== undefined)) return 'an owner-setting act names a setting (key) and its value, a whole number from 1 to 20 or null (no limit), and no artifact';
     if (o.type === 'act' && cls === 'owner' && o.class === 'artifact-publish' && (!['publish', 'unpublish'].includes(o.what) || typeof o.artifact !== 'string' || !LINK_ID.test(o.artifact) || (o.what === 'publish' ? !(typeof o.tree === 'string' && TREE_ID.test(o.tree)) : o.tree !== undefined))) return 'an artifact-publish act names its artifact, and is what: publish with its tree or unpublish without one';
@@ -2537,7 +2561,8 @@ function sessionBranch() {
   const r = run(['symbolic-ref', '-q', 'HEAD']);
   const ref = r.status === 0 ? r.stdout.replace(/\n$/, '') : '';
   // ticket first, for a ref set by hand that holds both
-  const [, kind = null, name = null] = ref.match(/^refs\/(?:[^/]+\/)?(ticket)\/(.+)$/s) ?? ref.match(/^refs\/(?:[^/]+\/)?(plan)\/(.+)$/s) ?? [];
+  // IT-1: session/<thread id>, an owner thread's own agent session, after both
+  const [, kind = null, name = null] = ref.match(/^refs\/(?:[^/]+\/)?(ticket)\/(.+)$/s) ?? ref.match(/^refs\/(?:[^/]+\/)?(plan)\/(.+)$/s) ?? ref.match(/^refs\/(?:[^/]+\/)?(session)\/(.+)$/s) ?? [];
   // 1 is git's answer for a detached HEAD
   const failed = ![0, 1].includes(r.status) && (() => {
     try {
@@ -2550,8 +2575,8 @@ function sessionBranch() {
   })();
   return { kind, name, branch: kind && `${kind}/${name}`, failed, own };
 }
-function currentTicketId() {
-  const { kind, name } = process.env.DEVTEAM_TICKET ? { kind: 'ticket', name: process.env.DEVTEAM_TICKET } : sessionBranch();
+function currentTicketId(read = undefined) {
+  const { kind, name } = process.env.DEVTEAM_TICKET ? { kind: 'ticket', name: process.env.DEVTEAM_TICKET } : read ?? sessionBranch();
   if (kind !== 'ticket') return null;
   // a ticket of this name would write as someone it is not
   if (['supervisor', 'owner', 'responder', 'operator'].includes(name)) die(`"${name}" is no ticket: the name is reserved, so nothing is written as it; ${process.env.DEVTEAM_TICKET ? 'unset DEVTEAM_TICKET' : 'rename this checkout\'s branch'}`);
@@ -2561,10 +2586,23 @@ function currentTicketId() {
 // branch), a ticket id, plan-<feature>, or supervisor. Never the owner.
 function logWriter() {
   if (process.env.DEVTEAM_ROLE === 'responder' || inResponderWorktree()) return 'responder';
-  const t = currentTicketId();
+  // IT-1: an owner thread's own session, by its role (DEVTEAM_THREAD names its thread) or its branch
+  // session/<thread id>, whatever else its environment says: never the supervisor's checkout
+  if (process.env.DEVTEAM_ROLE === 'session') {
+    const th = process.env.DEVTEAM_THREAD;
+    if (!SESSION_WRITER.test(`session-${th ?? ''}`)) die(`DEVTEAM_ROLE=session needs DEVTEAM_THREAD, the thread's id (t-…); it is ${th === undefined ? 'unset' : JSON.stringify(th)}`);
+    return `session-${th}`;
+  }
+  // the checkout's branch, read once (currentTicketId reads it the same way)
+  const b = process.env.DEVTEAM_TICKET ? null : sessionBranch();
+  if (b?.kind === 'session') {
+    if (!SESSION_WRITER.test(`session-${b.name}`)) die(`branch session/${b.name} names no thread (session/t-…): nothing is written from it; rename this checkout's branch`);
+    return `session-${b.name}`;
+  }
+  const t = currentTicketId(b ?? undefined);
   if (t) return t;
   if (process.env.DEVTEAM_FEATURE) return `plan-${process.env.DEVTEAM_FEATURE}`;
-  const { kind, name } = sessionBranch();
+  const { kind, name } = b ?? sessionBranch();
   if (kind === 'plan' && ['supervisor', 'owner', 'responder', 'operator'].includes(name)) die(`"${name}" is no feature: the name is reserved, so nothing is written from branch plan/${name}; rename this checkout's branch`);
   // a failed read counts as no branch here: recover and the like run from a damaged checkout
   if (kind === 'plan') return `plan-${name}`;
@@ -2590,7 +2628,7 @@ function ownerWriter(hint, { heard = false } = {}) {
   // that is no checkout of home's. git reads the cwd's own checkout (sessionBranch); where a checkout
   // is there and git can't read it, nothing says it is no session's.
   const session = (() => {
-    for (const k of ['DEVTEAM_TICKET', 'DEVTEAM_FEATURE']) if (process.env[k] !== undefined) return `${k}=${JSON.stringify(process.env[k])}`;
+    for (const k of ['DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_THREAD']) if (process.env[k] !== undefined) return `${k}=${JSON.stringify(process.env[k])}`;
     const { branch: b, failed, own } = sessionBranch();
     if (b) return `this checkout is on ${b}`;
     const cwd = realPath(process.cwd());
@@ -2616,6 +2654,8 @@ const ownerChannel = () => (process.env.DEVTEAM_CHANNEL === 'dashboard' ? 'dashb
 const responderRefusal = (what) => `${what}: the supervisor does this; hand it over: send supervisor "…" --kind handoff --thread <t-id>`;
 const supervisorOnly = (what) => {
   if (process.env.DEVTEAM_ROLE === 'responder' || logWriter() === 'responder') die(responderRefusal(what));
+  // IT-1: an owner thread's session never merges, asks, approves or changes settings
+  if (process.env.DEVTEAM_ROLE === 'session' || writerClass(logWriter()) === 'session') die(`${what}: the supervisor does this; a thread's session tells it: send supervisor "…" --kind handoff --thread <t-id>`);
   if (logWriter() !== 'supervisor' || ['worker', 'planner'].includes(process.env.DEVTEAM_ROLE)) die(`${what}: the supervisor does this`);
   rememberSupervisorPane();
   noteSupervisorSelf();
@@ -13515,15 +13555,20 @@ function cmdThread() {
     return out(r.same ? `part ${r.same} already taken: ${t.id}` : `part ${r.taken} taken: ${t.id} (${r.bytes} of ${TURN_MAX} bytes)`);
   }
   if (sub === 'say' || sub === 'reply') {
-    const sessionWriter = sub === 'reply' && ['ticket', 'planner'].includes(writerClass(logWriter())) ? logWriter() : null;
+    const sessionWriter = sub === 'reply' && ['ticket', 'planner', 'session'].includes(writerClass(logWriter())) ? logWriter() : null;
     const by = sub === 'say' ? threadOwner().by : sub === 'reply' && logWriter() === 'responder' ? 'responder' : sessionWriter ?? (supervisorOnly('thread reply'), replyWriter());
     const session = by === sessionWriter && !!sessionWriter;
+    // IT-1: an owner thread's own session (session-<thread id>), which replies in that thread alone
+    const threadSession = session && writerClass(by) === 'session';
+    // --asks: that session's clarifying question of the owner (what they meant, which option)
+    if (flags.asks !== undefined && !threadSession) die("--asks is a thread's own session's: a clarifying question of the owner it needs to go on; the supervisor asks with thread ask");
     // refused before its value is read: a reply's --files is wrong whatever it holds
     if (flags.files !== undefined && by !== 'owner') die("--files go with the owner's own turn");
+    if (threadSession && id !== sessionThreadOf(by)) die(`you are ${sessionThreadOf(by)}'s session: you reply there only; for anything else, send supervisor "…" --kind handoff --thread ${sessionThreadOf(by)}`);
     const t = threadOpen(id, by);
     // kit-109: a session replies only in a thread its subject binds to it, live or not (a parked
     // session resumed may still answer)
-    if (session && boundWriter(t.subject) !== by) die('this thread isn\'t about your work; send supervisor instead (send supervisor "…")');
+    if (session && !threadSession && boundWriter(t.subject) !== by) die('this thread isn\'t about your work; send supervisor instead (send supervisor "…")');
     // --after-parts: the session's own parts for the newest owner turn, then its last words, if any
     let joined;
     let own = null;
@@ -13541,7 +13586,10 @@ function cmdThread() {
     if (flags.anyway && by !== 'responder' && !session) die("--anyway is the responder's and a session's in a thread about its work: it replies after the supervisor answered only to add something new");
     if (by === 'owner' && (flags.re !== undefined || flags['off-subject'] !== undefined)) die('--re goes with a reply (thread reply), and so does --off-subject: never the owner\'s own turn');
     const early = by === 'owner' ? alone(2) : undefined;
-    const words = turnText(joined ?? filled(2, early));
+    // --asks "<words>": the words are the flag's own (or after the thread id, not both)
+    const asked = threadSession && typeof flags.asks !== 'undefined' && flags.asks !== true ? flagStr('asks').trim() : '';
+    if (asked && wordsFrom(2)) die('--asks "<words>": the words once, after the flag or after the thread id, not both');
+    const words = turnText(joined ?? (asked || filled(2, early)));
     const refs = flags.refs !== undefined ? listFlag('refs') : [];
     if (refs.length && by !== 'supervisor' && by !== 'responder' && !session) die("--refs are on the supervisor's turns, the responder's and a session's in a thread about its work: what it did, as <type>:<id>");
     if (refs.length > 8) die('--refs names at most 8 things');
@@ -13558,7 +13606,7 @@ function cmdThread() {
     // as appendLog will build it, checked here so the refusal says what to do about it
     // the owner's turn is routed before its line is written (kit-104), and the size check sees the route
     const route = by === 'owner' ? responderRoute(t, routeObjects(t.subject)) : null;
-    const line = { type: 'turn', thread: t.id, text: words, refs: refs.length ? refs : undefined, files, pending: by !== 'owner' && flags.pending ? true : undefined, ...(route ? routedFields(route) : {}), re, off_subject: off, no_ask: noAsk };
+    const line = { type: 'turn', thread: t.id, text: words, refs: refs.length ? refs : undefined, files, pending: by !== 'owner' && flags.pending ? true : undefined, ...(route ? routedFields(route) : {}), re, off_subject: off, no_ask: noAsk, asks: threadSession && flags.asks ? true : undefined };
     if ((refs.length || line.pending || re || off || noAsk) && !lineFits(line, by)) die('That reply is too long with its links; shorten it.');
     if (files && !lineFits(line, by)) die(FILES_TOO_LONG);
     // the owner's turn carries their name from a server (kit-252): a turn at the page's cap with a
@@ -13566,7 +13614,7 @@ function cmdThread() {
     if (!files && by === 'owner' && envPerson() && !lineFits(line, by)) die(PERSON_TOO_LONG);
     if (by !== 'owner') {
       const objects = threadLog().objects;
-      if ((by === 'responder' || session) && !flags.anyway && supervisorAnswered(t.id, objects, by)) die(`the supervisor has answered this (thread show ${t.id}): reply only to add something new, with --anyway`);
+      if ((by === 'responder' || (session && !threadSession)) && !flags.anyway && supervisorAnswered(t.id, objects, by)) die(`the supervisor has answered this (thread show ${t.id}): reply only to add something new, with --anyway`);
       // every ask of the owner is an Inbox question, linked to this thread (supervisor.md §6): a reply
       // whose words ask the owner something no question holds is refused, saying what to do.
       // --no-ask "<why>" lets through words that read as an ask and aren't one ("Anything else?")
@@ -13580,7 +13628,8 @@ function cmdThread() {
         if (left.length) die(`this reply asks the owner ${left.length === 1 ? 'something' : `${left.length} things`} no Inbox question holds, and ${UNFILED_ASKS_WHY}:\n${left.slice(0, 8).map((l) => `  - ${l}`).join('\n')}\n${by === 'responder' ? `Hand ${left.length === 1 ? 'it' : 'them'} to the supervisor to ask here (send supervisor "…" --kind handoff --thread ${t.id}): only it asks the owner` : `Ask ${left.length === 1 ? 'it' : 'each'} here with thread ask ${t.id} --question "…" (an Inbox question that links back to this thread), or decide what is your call and say what you decided`}; show one already asked with --refs question:<q-id> or its q-… id in the line; or, when the words ask nothing the owner must answer, --no-ask "<why>"`);
       }
       const implied = {};
-      askedFor(t, by, objects, { refs, re, off, implied });
+      // a thread's own session speaks in its thread whenever it has something to say (IT-1)
+      if (!threadSession) askedFor(t, by, objects, { refs, re, off, implied });
       // written as the follow-up it is, so show marks it and reOf sees the turn followed up (task-3-2 F2-1)
       if (implied.re) { line.re = implied.re; if (!lineFits(line, by)) die('That reply is too long with its links; shorten it.'); }
       // the owner's turns this reply answers, before it is written: on stderr, so the id stays the first line out
@@ -13599,7 +13648,7 @@ function cmdThread() {
     out(u.id);
     if (by === 'owner') out(deliver(t, u, words, files, route));
     // a session's reply leaves the thread's working mark alone: it is the supervisor's or the responder's
-    else if (!own && !session) spoke(t);
+    else if (!own && (!session || threadSession)) spoke(t);
     return;
   }
   // an Inbox question in every respect (ask's flags, checks and refusals), asked in this thread, and
@@ -35271,7 +35320,10 @@ function cmdSend() {
   if (re && from === 'responder') die('the responder replies to no message (re): a reply would close what it names; send info, or hand the thread over with --kind handoff --thread <t-id>');
   // kit-109: a ticket or planner writer hands over a thread bound to it, and only the supervisor's
   // re closes a handoff (handledMessages), so a session's re naming one is refused before it is written
-  const session = ['ticket', 'planner'].includes(writerClass(from));
+  const session = ['ticket', 'planner', 'session'].includes(writerClass(from));
+  // IT-1: an owner thread's own session sends the supervisor info and handoffs, never anything to a worker
+  if (writerClass(from) === 'session' && (to !== 'supervisor' || !['info', 'handoff'].includes(kind))) die(`a thread's session sends the supervisor info and handoffs only (send supervisor "…" --kind handoff --thread ${sessionThreadOf(from)})`);
+  if (writerClass(from) === 'session' && re) die('a thread\'s session replies to no message (re); say it in a new message');
   if (re) re = knownMessageId(re, from);
   if (re && session && logGet(re)?.type === 'message' && logGet(re).kind === 'handoff') die('a handoff stays open until the supervisor answers it in its thread; say more there with thread reply, or send another handoff');
   if (kind === 'handoff') {
@@ -35281,7 +35333,7 @@ function cmdSend() {
     if (t?.type !== 'thread') die(`no thread ${thread} (devteam.mjs thread list)`);
     // a resolved thread takes no supervisor turn, so its handoff could never settle
     if (t.status === 'resolved') die(`${thread} is resolved: the owner closed it, so a handoff on it could never be answered there; ask the owner to reopen it, or send --kind info`);
-    if (session && boundWriter(t.subject) !== from) die("this thread isn't about your work; hand over only in a thread about your ticket or plan");
+    if (writerClass(from) === 'session' ? sessionThreadOf(from) !== thread : session && boundWriter(t.subject) !== from) die(writerClass(from) === 'session' ? `you are ${sessionThreadOf(from)}'s session: hand over only that thread` : "this thread isn't about your work; hand over only in a thread about your ticket or plan");
   }
   out(sendLine({ to, kind, text, re, sha, from, ticket: flagStr('ticket') ?? (from === 'owner' ? null : currentTicketId()), thread }).id);
 }
@@ -43582,7 +43634,7 @@ function cmdWhoami() {
   }
   const id = currentTicketId();
   const s = loadSettings();
-  out([`DEVTEAM_TICKET=${id ?? ''}`, `DEVTEAM_FEATURE=${process.env.DEVTEAM_FEATURE ?? ''}`, `DEVTEAM_ROLE=${process.env.DEVTEAM_ROLE ?? (id ? 'worker' : logWriter().startsWith('plan-') ? 'planner' : 'supervisor')}`, `DEVTEAM_RUN=${runDir}`, `DEVTEAM_SUPERVISOR=${supervisorTarget() ?? ''}`, `# writer=${logWriter()} home=${mainRoot} repo=${repoRoot} main_checkout=${mainRoot} project=${projectDir} tmux_session=${tmuxSession()}`].join('\n'));
+  out([`DEVTEAM_TICKET=${id ?? ''}`, `DEVTEAM_FEATURE=${process.env.DEVTEAM_FEATURE ?? ''}`, `DEVTEAM_ROLE=${process.env.DEVTEAM_ROLE ?? (id ? 'worker' : logWriter().startsWith('plan-') ? 'planner' : writerClass(logWriter()) === 'session' ? 'session' : 'supervisor')}`, `DEVTEAM_RUN=${runDir}`, `DEVTEAM_SUPERVISOR=${supervisorTarget() ?? ''}`, `# writer=${logWriter()} home=${mainRoot} repo=${repoRoot} main_checkout=${mainRoot} project=${projectDir} tmux_session=${tmuxSession()}`].join('\n'));
 }
 /* hubSignIn start */
 // A computer's sign-in to a box's hub (hub-grant@1): devteam login, logout and whoami --hub, and
