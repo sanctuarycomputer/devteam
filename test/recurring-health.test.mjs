@@ -9,6 +9,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { monoFixture, write, kit, line } from './lib/kit.mjs';
@@ -158,6 +159,26 @@ test('flapping: 4 changes in the last 30 days names it with a fail_after 2 draft
   assert.ok(named(out, 'hflap', 'flapping'), 'a huge seconds (1e20) run starts at its line\'s time, inside the window');
 });
 
+test('a draft line run by a shell passes the entry and its why as they are, whatever quotes the entry holds', () => {
+  const title = `x'; touch PWN1; $(touch PWN2) \`touch PWN3\` "q"`;
+  const run = `echo 'a' "$(touch PWN4)" \`touch PWN5\` $HOME`;
+  const T = setup('quote', { hostile: check({ title, run }) });
+  T.results('hostile', FLIPS);
+  const out = T.orient();
+  const b = named(out, 'hostile', 'flapping');
+  assert.ok(b, `orient names hostile flapping:\n${out}`);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'k175-quote-'));
+  try {
+    // devteam.mjs stands in as a function printing its argv, one per NUL
+    const argv = execFileSync('bash', ['-c', `devteam.mjs() { printf '%s\\0' "$@"; }\n${b.draft}`], { cwd: dir, encoding: 'utf8', timeout: 30000 }).split('\0').slice(0, -1);
+    assert.deepEqual(argv.slice(0, 4), ['recurring', 'propose', 'hostile', '--json'], b.draft);
+    assert.deepEqual(JSON.parse(argv[4]), check({ title, run, fail_after: 2 }), 'the entry reads back as it is');
+    assert.equal(argv[5], '--why');
+    assert.equal(argv[6], `${b.text} ${b.may}`, 'the why reads back as it is');
+    assert.deepEqual(fs.readdirSync(dir), [], 'nothing in the entry ran');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('erroring: 3 errors in the last 10 names it (timeout_s doubled when one timed out, else a stop); 2 in the last 10 names nothing', () => {
   const T = setup('err', { err: check({ timeout_s: 60 }), cmd: check(), few: check() });
   const ten = ['pass', 'error', 'pass', 'pass', 'error', 'pass', 'pass', 'pass', 'pass', 'error'];
@@ -200,11 +221,11 @@ test('slow: the median of the last 5 over half of timeout_s names it; at 1800 a 
 });
 
 test('failing-long: a stretch begun over 7 days ago names it with a stop draft; exactly 7 days, a fix ticket (open or merged), an ack or an edit inside the stretch names nothing', () => {
-  const T = setup('long', { long: check(), seven: check(), fixed: check(), merged: check(), acked: check(), edited: check() });
+  const T = setup('long', { long: check(), seven: check(), fixed: check(), merged: check(), acked: check(), edited: check(), oldack: check(), newack: check() });
   const stretch = (job, startAgo) => { const ids = []; for (let t = NOW - startAgo; t < NOW - HOUR; t += DAY) ids.push(T.addRun(job, { slot: t, start: t, status: 'fail', seconds: 0, exact: t === NOW - startAgo })); return ids; };
   const longIds = stretch('long', 7 * DAY + MIN);
   stretch('seven', 7 * DAY);
-  for (const j of ['fixed', 'merged', 'acked']) stretch(j, 9 * DAY);
+  for (const j of ['fixed', 'merged', 'acked', 'oldack', 'newack']) stretch(j, 9 * DAY);
   stretch('edited', 10 * DAY);
   T.landYes({ edited: check({ title: 'An edited check' }) }, NOW - 2 * DAY);
   const first = T.orient();
@@ -225,11 +246,18 @@ test('failing-long: a stretch begun over 7 days ago names it with a stop draft; 
   T.g(['push', '-q', 'origin', 'main']);
   T.g(['fetch', '-q', 'origin']);
   T.ok(['ack', 'recurring-failing', 'recurring:acked', '--reason', 'known; the vendor is down']);
+  // the same ack, written 25 hours ago (past finding_ack_hours, 24) and 23 hours ago (inside it)
+  const ack = T.allLines().find((l) => l.kind === 'finding-ack' && l.subject === 'recurring-failing recurring:acked');
+  const { id: _i, at: _a, by: _b, op: _o, ...fields } = ack;
+  T.hand('supervisor', { ...fields, subject: 'recurring-failing recurring:oldack' }, NOW - 25 * HOUR);
+  T.hand('supervisor', { ...fields, subject: 'recurring-failing recurring:newack' }, NOW - 23 * HOUR);
   const out = T.orient();
   assert.equal(named(out, 'seven', 'failing-long'), null, 'a stretch begun exactly 7 days ago names nothing');
   assert.equal(named(out, 'fixed', 'failing-long'), null, 'an open fix ticket names nothing');
   assert.equal(named(out, 'merged', 'failing-long'), null, 'a merged fix ticket names nothing');
   assert.equal(named(out, 'acked', 'failing-long'), null, 'an ack names nothing');
+  assert.equal(named(out, 'newack', 'failing-long'), null, 'an ack 23 hours old names nothing');
+  assert.ok(named(out, 'oldack', 'failing-long'), `an ack older than finding_ack_hours hides nothing:\n${out}`);
   assert.equal(named(out, 'edited', 'failing-long'), null, 'an edit 2 days ago starts it clean');
 });
 
@@ -264,12 +292,15 @@ test('quiet: a 6h check landed exactly 90 days ago, 100 passes and none failing 
 });
 
 test('idle: the last 3 finished runs nothing drafts every 2w (a 2mo chore a stop); 3 nothing then a done, or 2 nothing, names nothing', () => {
-  const T = setup('idle', { idle: chore(), long: chore({ every: '2mo', on: 1 }), done: chore(), two: chore() });
+  const T = setup('idle', { idle: chore(), long: chore({ every: '2mo', on: 1 }), done: chore(), two: chore(), open: chore() });
   const ids = [3, 2, 1].map((w) => T.choreRun('idle', { slot: wk(w), start: wk(w) + HOUR, finish: 'nothing' }));
   [3, 2, 1].forEach((m) => T.choreRun('long', { slot: NOW - m * 61 * DAY, start: NOW - m * 61 * DAY + HOUR, finish: 'nothing' }));
   [4, 3, 2].forEach((w) => T.choreRun('done', { slot: wk(w), start: wk(w) + HOUR, finish: 'nothing' }));
   T.choreRun('done', { slot: wk(1), start: wk(1) + HOUR, finish: 'done' });
   [2, 1].forEach((w) => T.choreRun('two', { slot: wk(w), start: wk(w) + HOUR, finish: 'nothing' }));
+  // open: 3 nothing, then a run started and not finished: not a finished run, so still idle
+  [4, 3, 2].forEach((w) => T.choreRun('open', { slot: wk(w), start: wk(w) + HOUR, finish: 'nothing' }));
+  T.choreRun('open', { slot: wk(1), start: wk(1) + HOUR });
   const out = T.orient();
   const b = named(out, 'idle', 'idle');
   assert.ok(b, `orient names idle idle:\n${out}`);
@@ -279,6 +310,7 @@ test('idle: the last 3 finished runs nothing drafts every 2w (a 2mo chore a stop
   assert.equal(drafted(named(out, 'long', 'idle')?.draft), 'stop', '2mo doubled is past 3mo: a stop');
   assert.equal(named(out, 'done', 'idle'), null, '3 nothing then a done names nothing');
   assert.equal(named(out, 'two', 'idle'), null, '2 nothing runs names nothing');
+  assert.ok(named(out, 'open', 'idle'), `a run not finished yet is not a finished run:\n${out}`);
 });
 
 test('overdue: 3 runs late or abandoned names it (on moved, else grace_days, else a stop); 3 late then 1 on time, or late only by a parked or drained Upkeep, names nothing', () => {
