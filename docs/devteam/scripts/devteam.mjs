@@ -22749,7 +22749,9 @@ function collectMetrics(since, reviewsSince = 0) {
     const id = SESSION_ID.test(accounts.supervisor_limit.session ?? '') ? accounts.supervisor_limit.session : null;
     add('high', 'supervisor-at-limit', 'supervisor', `the supervisor stopped at a usage limit: "${accounts.supervisor_limit.text}"${accounts.supervisor_limit.refused ? `; not restarted: ${String(accounts.supervisor_limit.refused).slice(0, 200)}` : ''}`, `once an account has room, exit it and resume its session (Claude Code: /exit, then ${id ? supervisorRecovery(id) : 'claude --resume, choosing its conversation'}): a running session keeps the limit even after the login changes`);
   }
-  // the watchdog (kit-295): a dashboard that stopped
+  // the watchdog (kit-295): a supervisor out of its loop past three looks, and a dashboard that stopped
+  const quiet = supervisorQuietNow(accounts);
+  if (quiet) add('high', 'supervisor-quiet', 'supervisor', `no wait or tick for ${quiet.min} min while ${String(quiet.owed ?? 'a move').slice(0, 120)} is owed, after ${plural(Number(quiet.looks) || 0, 'look')} (${plural(Number(quiet.nudged) || 0, 'line')} typed into its pane, unanswered)`, 'recover --nudge types the line once more; recover --nudge --restart relaunches the supervisor on its own conversation, as after a usage limit');
   const dashDown = dashboardDown();
   if (dashDown) add('high', 'dashboard-down', 'dashboard', `the dashboard's minute stamp (run/dashboard-tick.json) is ${dashDown.minutes} min old: it has stopped, so nothing relaunches gone sessions, presses a lost Enter or watches the supervisor (run/dashboard.log says why)`, `restart it from the main checkout (supervisor.md §11): ${dashboardRespawn(tmuxSession())}`);
   if (prodKey && (settings.worktree_files ?? []).includes(prodKey)) add('high', 'production-key-in-worktrees', prodKey, `settings.worktree_files copies ${prodKey}, which decrypts production's credentials, into every worker's worktree`, `the owner's change (settings, gate-change): give agents only development and test keys. ${prodKey === 'config/master.key' ? 'Move production secrets to config/credentials/production.yml.enc with its own production.key, kept only on the platform and in the owner\'s shell, then' : 'Then'} drop ${prodKey} from worktree_files (code-style.md §10)`);
@@ -26346,6 +26348,13 @@ function typeQuietLine(target, line) {
     return typeNow(target, line) ? null : 'the line did not go in';
   });
   return held.busy ? 'another writer holds its pane' : held.value;
+}
+// supervisor-quiet once its looks reach SUPERVISOR_QUIET_LOOKS, while the check it counted from is
+// still the newest: a wait or a tick since clears it at once. { …accounts' record, min } or null.
+function supervisorQuietNow(acc) {
+  const q = acc?.supervisor_quiet;
+  if (!(Number(q?.looks) >= SUPERVISOR_QUIET_LOOKS) || typeof q.since !== 'string' || q.since !== supervisorCheckedAt()) return null;
+  return { ...q, min: Math.floor((Date.now() - Date.parse(q.since)) / 60000) };
 }
 /* watchdog end */
 // ===== recover: the supervisor back after a restart =====
@@ -30993,6 +31002,15 @@ async function machineStatus() {
   // the freshest of each project's record of its accounts (accounts-tick writes it each minute); cswap itself is never run here
   const acc = roots.map((r) => { try { const a = readJson(path.join(r, 'docs', 'devteam', 'run', 'accounts.json')); return a && typeof a.at === 'string' ? a : null; } catch { return null; } }).filter(Boolean).sort((x, y) => y.at.localeCompare(x.at))[0];
   out(acc ? `machine: accounts ${acc.cswap ? 'cswap' : 'no-cswap'} active=${acc.active ?? '?'} exhausted=${acc.exhausted ?? false} no-room=${acc.active_no_room ?? false} needs-login=${(Array.isArray(acc.needs_login) ? acc.needs_login.join(',') : '') || '-'} as of ${acc.at}` : 'machine: accounts ? (no dashboard has recorded any)');
+  // the watchdog's word (kit-295): a supervisor out of its loop past three looks, with the command (operator's surfaces only)
+  for (const r of roots) {
+    let a = null;
+    try { a = readJson(path.join(r, 'docs', 'devteam', 'run', 'accounts.json')); } catch {}
+    const q = a?.supervisor_quiet;
+    const age = Date.now() - Date.parse(a?.at);
+    if (!(age >= 0 && age < ACCOUNTS_FRESH_MS) || !(Number(q?.looks) >= SUPERVISOR_QUIET_LOOKS)) continue;
+    out(`machine: supervisor quiet in ${r}: no wait or tick for ${Number(q.min) || 0} min with a move owed, and its nudges went unanswered; from there: node docs/devteam/scripts/devteam.mjs recover --nudge (or recover --nudge --restart)`);
+  }
   const cap = acc?.capacity;
   if (cap && typeof cap.accounts === 'number') {
     const when = (t) => (t ? t.slice(0, 16).replace('T', ' ') : '-');
@@ -43561,7 +43579,11 @@ function helloPulse() {
   // an approved goal, running, with no ticket yet: planning is owed, so the project is not idle
   const unplanned = goals.filter((g) => goalMode(g) !== 'park' && !goalTs(g).length).length;
   const work = live.length + unplanned;
-  const state = mode === 'park' ? 'parked'
+  // the watchdog's word (kit-295): a supervisor out of its loop past three looks is the hub's
+  // 'stalled' (red, first, counted with the blocked), in plain words; the command is the operator's
+  const quietSup = supervisorQuietNow(accountsState());
+  const state = quietSup ? 'stalled'
+    : mode === 'park' ? 'parked'
     : blocking === 'full' ? 'blocked'
     : !live.length && unplanned && holdingElse ? 'waiting'
     : working.length > silent.length && quietMin !== null && quietMin < 60 ? 'building'
@@ -43573,11 +43595,12 @@ function helloPulse() {
   const answers = (n) => (n === 1 ? 'your answer to 1 question' : `your answers to ${n} questions`);
   const onHold = openTs.length - live.length;
   const attention = [
+    quietSup ? `The supervisor hasn't moved for ${ago(quietSup.min)}.` : null,
     blocking === 'full' ? `Fully blocked: all ${live.length} open ticket${live.length === 1 ? '' : 's'} wait on ${answers(holding)}`
     : blocking === 'partial' ? `Partly blocked: ${held.size} of ${live.length} open tickets wait on ${answers(holding)}; the rest can move`
     : null,
     holdingElse ? `${holdingElse} question${holdingElse === 1 ? '' : 's'} with no default ${holdingElse === 1 ? 'is' : 'are'} holding up work that is not an open ticket` : null,
-    state === 'stalled' ? (quietMin === null ? 'Open work, and the fleet has never written to the log' : `${live.length ? 'Open work' : 'An approved goal with no tickets'}, and nothing has moved in ${ago(quietMin)}`) : null,
+    state === 'stalled' && !quietSup ? (quietMin === null ? 'Open work, and the fleet has never written to the log' : `${live.length ? 'Open work' : 'An approved goal with no tickets'}, and nothing has moved in ${ago(quietMin)}`) : null,
     silent.length ? `${silent.length} worker${silent.length === 1 ? ' has' : 's have'} been silent for over an hour` : null,
     incidents ? `${incidents} open production incident${incidents === 1 ? '' : 's'}` : null,
     unattendedLine(readUnattended()),
