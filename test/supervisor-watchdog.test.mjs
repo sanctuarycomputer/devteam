@@ -407,15 +407,17 @@ const EMPTY_PROMPT = ['• Done', '', '› ', '', '  enter send'];
 // case asks for: 'mcp', a node server on stdio pipes, as Claude Code starts an MCP server (Node's
 // pipes are socket pairs); 'work', a shell running a command, as its Bash tool does; 'agent', an
 // agent of its own on stdio pipes (a reviewer); 'closed', a server whose stdin is closed (its
-// descriptors can't be read); 'shell-on-sockets', a shell on stdio pipes (a hook, or a server behind a
-// wrapper); 'stdin-only', a process whose stdin alone is a socket. Each ends by itself within ten minutes.
+// descriptors can't be read; python3 leaves it closed, where Node, Perl and Rust programs, such as
+// Ubuntu 26.04's uutils sleep, reopen it on /dev/null); 'shell-on-sockets', a shell on stdio pipes
+// (a hook, or a server behind a wrapper); 'stdin-only', a process whose stdin alone is a socket. Each
+// ends by itself within ten minutes.
 function standIn(F, { kids = [], name = 'claude.cjs' } = {}) {
   const prog = path.join(F.base, name);
   const mcp = path.join(F.base, 'mcp-server.cjs');
   const reviewer = path.join(F.base, 'reviewer', 'claude.cjs');
   write(mcp, "process.stdin.on('data', () => {}); setTimeout(() => {}, 600000);\n");
   write(reviewer, "process.stdin.on('data', () => {}); setTimeout(() => {}, 600000);\n");
-  write(prog, `const { spawn } = require('child_process');\nfor (const k of ${JSON.stringify(kids)}) {\n  if (k === 'mcp') spawn(process.execPath, [${JSON.stringify(mcp)}], { stdio: ['pipe', 'pipe', 'ignore'] });\n  if (k === 'work') spawn('/bin/bash', ['-c', 'sleep 300; true'], { stdio: ['ignore', 'ignore', 'ignore'] });\n  if (k === 'agent') spawn(process.execPath, [${JSON.stringify(reviewer)}], { stdio: ['pipe', 'pipe', 'ignore'] });\n  if (k === 'closed') spawn('/bin/sh', ['-c', 'exec sleep 300 <&-'], { stdio: ['pipe', 'pipe', 'ignore'] });\n  if (k === 'shell-on-sockets') spawn('/bin/bash', ['-c', 'sleep 300; true'], { stdio: ['pipe', 'pipe', 'ignore'] });\n  if (k === 'stdin-only') spawn('/bin/sleep', ['300'], { stdio: ['pipe', 'ignore', 'ignore'] });\n}\nsetTimeout(() => {}, 600000);\n`);
+  write(prog, `const { spawn } = require('child_process');\nfor (const k of ${JSON.stringify(kids)}) {\n  if (k === 'mcp') spawn(process.execPath, [${JSON.stringify(mcp)}], { stdio: ['pipe', 'pipe', 'ignore'] });\n  if (k === 'work') spawn('/bin/bash', ['-c', 'sleep 300; true'], { stdio: ['ignore', 'ignore', 'ignore'] });\n  if (k === 'agent') spawn(process.execPath, [${JSON.stringify(reviewer)}], { stdio: ['pipe', 'pipe', 'ignore'] });\n  if (k === 'closed') spawn('/bin/sh', ['-c', "exec python3 -c 'import time; time.sleep(300)' <&-"], { stdio: ['pipe', 'pipe', 'ignore'] });\n  if (k === 'shell-on-sockets') spawn('/bin/bash', ['-c', 'sleep 300; true'], { stdio: ['pipe', 'pipe', 'ignore'] });\n  if (k === 'stdin-only') spawn('/bin/sleep', ['300'], { stdio: ['pipe', 'ignore', 'ignore'] });\n}\nsetTimeout(() => {}, 600000);\n`);
   const p = spawn(process.execPath, [prog], { cwd: F.root, env: { ...process.env, DEVTEAM_ROLE: 'supervisor' }, stdio: 'ignore', detached: true });
   // only its own group, which this file made
   return { pid: p.pid, stop: () => { try { process.kill(-p.pid, 'SIGKILL'); } catch {} } };
