@@ -81,7 +81,10 @@ async function front(target, presence = null) {
     return [['Host', `127.0.0.1:${port}`], ...out];
   };
   const sockets = new Set();
-  // every request, when it came and when the target answered (ms from the front's start), for a setup wait's diagnostic
+  // every request and every WebSocket upgrade (upgrade: true), when it came and when the target answered
+  // (ms from the front's start), for a setup wait's diagnostic. An upgrade's status is 'refused 403' (the
+  // front refused it), 'proxied' (its target took the connection) or '502 <code>' (the target couldn't be reached; an error after
+  // the connect leaves 'proxied').
   const t0 = Date.now();
   const asked = [];
   const server = http.createServer((req, res) => {
@@ -97,11 +100,13 @@ async function front(target, presence = null) {
   server.on('upgrade', (req, socket, head) => {
     socket.on('error', () => {});
     const isPresence = req.url.split('?')[0] === '/presence';
-    if (isPresence && !presence) { server.refused = (server.refused ?? 0) + 1; return socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'); }
+    const row = { url: req.url.slice(0, 60), in: Date.now() - t0, answered: null, status: null, upgrade: true };
+    asked.push(row);
+    if (isPresence && !presence) { Object.assign(row, { answered: row.in, status: 'refused 403' }); server.refused = (server.refused ?? 0) + 1; return socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'); }
     const port = isPresence ? presence : target;
     const lines = [`${req.method} ${req.url} HTTP/1.1`, ...headersFor(req.rawHeaders, port).map(([k, v]) => `${k}: ${v}`), '', ''];
-    const up = net.connect({ host: '127.0.0.1', port }, () => { up.write(lines.join('\r\n')); if (head.length) up.write(head); up.pipe(socket); socket.pipe(up); });
-    up.on('error', () => socket.destroy());
+    const up = net.connect({ host: '127.0.0.1', port }, () => { Object.assign(row, { answered: Date.now() - t0, status: 'proxied' }); up.write(lines.join('\r\n')); if (head.length) up.write(head); up.pipe(socket); socket.pipe(up); });
+    up.on('error', (e) => { if (row.status === null) row.status = `502 ${e.code ?? ''}`.trim(); socket.destroy(); });
     socket.on('close', () => up.destroy());
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -180,6 +185,8 @@ test('the dashboard page: here on open, and a changed reads the threads at once 
   await firstCard(t, p, fr, cardHas('owner', 'is anyone there?'), 'the card with its first turn');
   // here: the page is listed, visible, as the owner (no person header: a laptop)
   await until(() => fake.stats().some((s) => s.here), 'the page to say here');
+  // the front's log has the page's /presence upgrade, proxied to the fake (what a first-card diagnostic prints)
+  assert.ok(fr.asked.some((r) => r.upgrade && r.url.split('?')[0] === '/presence' && r.status === 'proxied'), `the front logged the /presence upgrade as proxied: ${JSON.stringify(fr.asked.filter((r) => r.upgrade))}`);
   await until(() => fake.present().present.length === 1, 'the page listed as present (visible)');
   assert.equal(fake.present().present[0].id, 'owner');
 
@@ -215,6 +222,8 @@ test('the dashboard page: with the socket refused, or closed, the page polls as 
   const p = await page(chrome, `http://127.0.0.1:${fr.port}/#talk/${T}`);
   await firstCard(t, p, fr, cardHas('owner', 'polled?'), 'the card');
   await until(() => fr.server.refused >= 1, 'the page to have asked for /presence');
+  // the front's log has that refused upgrade (what a first-card diagnostic prints)
+  assert.ok(fr.asked.some((r) => r.upgrade && r.url.split('?')[0] === '/presence' && r.status === 'refused 403'), `the front logged the /presence upgrade as refused 403: ${JSON.stringify(fr.asked.filter((r) => r.upgrade))}`);
   reply(F, T, 'brought by the poll');
   await shows(p, cardHas('supervisor', 'brought by the poll'), 'the reply drawn by the poll (2 s with a card open)', 15000);
   await p.close();
