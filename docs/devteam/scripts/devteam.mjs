@@ -26245,7 +26245,11 @@ function supervisorToRestart(until) {
   if (!isSupervisorProcess(agent)) return null;
   return { target, id, cmd: startedSkippingPermissions(agent.args) ? cmd : withoutSkipPermissions(cmd) };
 }
-function restartSupervisor(budget) {
+// idle (recover --nudge --restart, kit-295): a supervisor running but idle at its prompt, found by
+// its idle pane and its own conversation; a move under way holds it (a move ends the supervisor's
+// session as its last step), and its prompt says why it was restarted.
+function restartSupervisor(budget, { idle = false } = {}) {
+  if (idle && movingFleet()) return 'held';
   // a test's smaller budget (DEVTEAM_TEST only): a whole number of ms, 0 only looks
   const cap = process.env.DEVTEAM_TEST ? process.env.DEVTEAM_RESTART_BUDGET_MS : undefined;
   if (/^\d+$/.test(cap ?? '')) budget = Math.min(budget, Number(cap));
@@ -26255,11 +26259,12 @@ function restartSupervisor(budget) {
   const until = budget ? Date.now() + Math.min(15000, budget - 5000) : null;
   // stopped by a login change: a prompt into its own pane, no transcript or resume command needed
   const { target: pane, problem } = resolvePane(supervisorTarget());
-  if (!problem && pane) {
+  const find = idle ? idleSupervisorToRestart : supervisorToRestart;
+  if (!idle && !problem && pane) {
     const login = loginChangedStop(pane, 'supervisor', budget, () => paneStartedIn(pane, fs.realpathSync(mainRoot)) && isSupervisorProcess(paneAgentProcess(pane)));
     if (login !== false) return login;
   }
-  const found = supervisorToRestart(until);
+  const found = find(until);
   if (!found || found.refused) return found;
   const { target, id } = found;
   // its Stop hook, as recover's start has it: --settings does not outlive the process it was given to
@@ -26268,20 +26273,23 @@ function restartSupervisor(budget) {
   const verdict = claimRestart('supervisor', budget, now);
   if (verdict !== 'go') return verdict;
   // the same order as --replace-agent: everything is checked once more, right before it is replaced
-  const again = supervisorToRestart(until);
+  const again = find(until);
   if (again?.target !== target || again.id !== id) { releaseRestart('supervisor', now); return null; }
   // the respawn and its typing under the pane's typing lock (kit-618), taken only now, so the owner's
   // keys never wait on origin's read: while the owner's line is open, or another writer holds the
   // lock, nothing is replaced and the attempt is given back (the next due tick asks again)
   const held = typeLock.run(target, (outer) => {
     if (outer && ownerLineOpen(target)) return null;
+    // an idle pane can start a turn (a line typed since find's read): never replace one at work (kit-295)
+    if (idle && paneNotIdle(target)) return null;
     let why = replacePaneProcess(target, mainRoot);
-    if (!why && !typeNow(target, `export DEVTEAM_ROLE=supervisor; ${sessionMarkerPrefix()}${cmd} '${SUPERVISOR_RESTART_PROMPT}'`)) why = `could not type into ${target}; run ${cmd} there`;
+    if (!why && !typeNow(target, `export DEVTEAM_ROLE=supervisor; ${sessionMarkerPrefix()}${cmd} '${idle ? WATCHDOG_RESTART_PROMPT : SUPERVISOR_RESTART_PROMPT}'`)) why = `could not type into ${target}; run ${cmd} there`;
     return { why };
   });
   if (held.busy || !held.value) { releaseRestart('supervisor', now); return null; }
   const failed = held.value.why;
-  appendLog({ type: 'observation', source: 'pane', kind: 'limit-restarted', subject: 'supervisor', detail: failed ? `the supervisor, stopped at a usage limit, could not be restarted: ${failed}` : `the supervisor, stopped at a usage limit, was restarted on conversation ${id}`, detector: 'pane', source_key: `limit-restarted supervisor ${now}` });
+  const why = idle ? 'idle at its prompt with nothing ticking' : 'stopped at a usage limit';
+  appendLog({ type: 'observation', source: 'pane', kind: idle ? 'idle-restarted' : 'limit-restarted', subject: 'supervisor', detail: failed ? `the supervisor, ${why}, could not be restarted: ${failed}` : `the supervisor, ${why}, was restarted on conversation ${id}`, detector: 'pane', source_key: `${idle ? 'idle' : 'limit'}-restarted supervisor ${now}` });
   if (failed) out(`could not restart the supervisor: ${failed}`);
   return failed ? 'failed' : 'restarted';
 }
@@ -26355,6 +26363,54 @@ function supervisorQuietNow(acc) {
   const q = acc?.supervisor_quiet;
   if (!(Number(q?.looks) >= SUPERVISOR_QUIET_LOOKS) || typeof q.since !== 'string' || q.since !== supervisorCheckedAt()) return null;
   return { ...q, min: Math.floor((Date.now() - Date.parse(q.since)) / 60000) };
+}
+// The supervisor relaunched on its own conversation (recover --nudge --restart): running but idle,
+// where restartSupervisor's limit finder finds nothing. Null or { refused }, as supervisorToRestart's.
+const WATCHDOG_RESTART_PROMPT = 'From the kit, not the owner (record nothing from this as an owner answer): you were restarted on this same conversation because nothing had ticked for a while (recover --nudge --restart). Run the tick (supervisor.md §3) now, then start wait again.';
+function idleSupervisorToRestart(until) {
+  const pane = watchdogPane();
+  if (!pane.target) return { refused: pane.why };
+  const { target } = pane;
+  // a relaunch replaces the process: only one that runs as the supervisor (as the limit restart's)
+  const agent = paneAgentProcess(target);
+  if (!agent?.env.length) return { refused: `could not read the environment of the process in ${target}` };
+  if (!isSupervisorProcess(agent)) return { refused: `the process in ${target} is not running as the supervisor` };
+  const why = paneNotIdle(target);
+  if (why) return { refused: why };
+  if ((sh('tmux', ['list-panes', '-t', target, '-F', '#{pane_id}']) ?? '').split('\n').filter(Boolean).length !== 1) return { refused: 'its window is split' };
+  if (!paneStartedIn(target, fs.realpathSync(mainRoot))) return { refused: `${target} did not start in the main checkout` };
+  const id = supervisorSessionId();
+  if (!id) return { refused: 'no conversation of its own to resume (Claude Code only)' };
+  if (!until) return { target, id, cmd: null };
+  const s = loadSettings({ origin: true, until });
+  if (s.refused) return { refused: s.refused };
+  const cmd = supervisorResumeCommand(id, s);
+  if (!cmd) return { refused: 'its resume_command has no --continue to replace' };
+  return { target, id, cmd: startedSkippingPermissions(agent.args) ? cmd : withoutSkipPermissions(cmd) };
+}
+// recover --nudge [--restart]: the operator's, for a supervisor running but quiet (plain recover
+// says "already running"). The line once, whatever the looks; its time is the last line's, so the
+// minute tick doesn't type it again straight after. --restart relaunches it instead, only once it
+// is quiet past two tick_minutes (a wait in flight checks in every HOST_REFRESH_MS).
+function recoverNudge() {
+  const fail = (say) => { out(say); process.exitCode = 1; };
+  if (flags['dry-run']) return fail('NOT nudged: recover --nudge has no --dry-run: it types one line into the supervisor\'s pane (with --restart, relaunches it); recover --dry-run says whether it is running');
+  const at = supervisorCheckedAt();
+  const min = at ? Math.floor((Date.now() - Date.parse(at)) / 60000) : null;
+  if (flags.restart) {
+    if (min !== null && Date.now() - Date.parse(at) < 2 * tickEveryMs()) return fail(`NOT restarted: it ran wait or a tick ${min} min ago, so a wait may be in flight; recover --nudge reminds it instead`);
+    const r = withLock(WATCHDOG_FILE, () => restartSupervisor(RESTART_CHILD_MS, { idle: true }), { staleMs: 60000 });
+    if (r === 'restarted') return out('restarted the supervisor on its own conversation: it runs the tick, then starts wait again');
+    if (r?.refused) return fail(`NOT restarted: ${r.refused}`);
+    return fail(`NOT restarted: ${r === 'failed' ? 'see the line above' : r === 'gave-up' ? `restarted ${RESTART_MAX} times in 6 hours already; look at its pane` : r === 'held' ? 'the fleet is moving to another machine, and the supervisor ends its session as the move\'s last step' : 'its pane changed or was in use; run it again'}`);
+  }
+  const pane = watchdogPane();
+  if (!pane.target) return fail(`NOT nudged: ${pane.why}`);
+  const line = quietLine(min, null);
+  // under the watchdog's own lock, so a minute tick's line and this one are never both typed
+  const why = withLock(WATCHDOG_FILE, () => { const w = typeQuietLine(pane.target, line); if (w === null) saveNudgeAt(); return w; }, { staleMs: 60000 });
+  if (why !== null) return fail(`NOT nudged: ${why}`);
+  out(`nudged the supervisor: typed "${line}"`);
 }
 /* watchdog end */
 // ===== recover: the supervisor back after a restart =====
@@ -26673,6 +26729,8 @@ function cmdRecover() {
   const writer = logWriter();
   if (writer !== 'supervisor' || ['worker', 'planner'].includes(process.env.DEVTEAM_ROLE)) die(`recover: not from here: ${writer !== 'supervisor' ? `this session or checkout is ${writer}'s (a ticket or plan branch)` : `this session is a ${process.env.DEVTEAM_ROLE}`}. The owner, the operator or the supervisor runs it, from the main checkout (${mainRoot})`);
   if (flags.machine) return recoverMachine();
+  // a supervisor running but quiet: the watchdog's line once, or --restart (kit-295)
+  if (flags.nudge) return recoverNudge();
   if (!flags['dry-run']) fs.mkdirSync(runDir, { recursive: true });
   // the owner's settings before the lock, unless nothing will start (one is up, or recoverOne's own
   // refusal leaves it stopped; offline too): a start refused for them (an unreadable origin, kit-764)
@@ -48680,6 +48738,7 @@ const HELP_SETUP = `Setup and roles
   init [--name n] [--upstream-base vX]   project folders, settings, .gitignore, the devteam section of AGENTS.md
   prompt supervisor | worker <id> | planner <feature> | responder    the prompt a session starts with
   supervisor-session                 the id of the supervisor's Claude Code conversation (claude --resume <id>); nothing if there's none, or another harness
+  recover --nudge [--restart]   the operator, for a supervisor running but quiet (supervisor-quiet): types the watchdog's line into its idle pane once, whatever its looks; --restart relaunches it on its own conversation instead, as accounts-tick does after a usage limit
   recover [--dry-run] [--force] [--here] | recover --machine [--dry-run] [--force] [--in <dir>…] [--was-up <list>] [--session s] [--only <repo>]   after a restart (a dead laptop, a redeploy): bring back this repo's supervisor, or every repo's on this machine, if it was up and its fleet isn't held, on its exact conversation where the harness can (Claude Code); --force also starts one the owner stopped or whose fleet is held; --here runs it in this terminal; safe to run twice. --in adds every adopted repo in a folder; --was-up names a list of roots that were up (a box's), used up as they come back; --session puts each in that tmux session as sup-<repo>
   machine status [--questions | --knowledge] [--in <dir>…] [--notes <file>] | machine tell <repo> <message> | machine alert <text>|--clear | machine pane-state <pane> | machine limit-state <pane>   every project on this machine (recorded in ~/.devteam, and under --in): a read-only digest (with when the operator's daily review is due, from --notes), or the open questions, or the accepted knowledge, not in --notes; a message into a repo's supervisor, marked as not the owner's, only when its pane is at its prompt; a line on the hub and the owner's devices; what a pane is at (ready busy dialog limit typing shell other unknown gone). tell and alert are the operator's or the owner's
   operator-thread new "<words>" [--title t] [--subject json] | say <ot-id> "<words>" | close <ot-id> | reopen <ot-id> ["<words>"] | start | reply <ot-id> "<words>" | list [--open | --waiting] [--json] | show <ot-id> | status   the owner's threads with the machine's operator, as the hub's Overview keeps them (beside the operator, in no repo): new, say, close, reopen and start are the owner's (start brings up a laptop's operator, once, in tmux session devteam-home); reply is the operator's; each owner turn is typed into the operator's pane as one line
