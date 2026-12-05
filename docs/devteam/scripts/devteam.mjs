@@ -18127,8 +18127,9 @@ function cmdAct() {
   if (decision && flagStr('class') && flagStr('class') !== decision.class) die(`${decision.id} is in class ${decision.class}; an act carrying it out takes its class`);
   if (decision && (flagStr('approved') || flagStr('scope'))) die(`an act carrying out ${decision.id} takes its scope and approval from it; pass no --scope or --approved`);
   const cls = decision?.class ?? flagStr('class');
-  if (!cls || !what) die('usage: act --decision d-… -- "<what you did>"   |   act --class c [--scope s] [--approved qid|kid] [--refs ids] [--irreversible] -- "<what you did>"   (without --decision the act is its own decision)');
+  if (!cls || !what) die('usage: act --decision d-… -- "<what you did>"   |   act --class c [--scope s] [--approved qid|kid] [--refs ids] [--irreversible] [--no-selfcheck "<why>" (approve-spec|plan)] -- "<what you did>"   (without --decision the act is its own decision)');
   supervisorOnly('act');
+  if (flags['no-selfcheck'] !== undefined && !['approve-spec', 'approve-plan'].includes(cls)) die('--no-selfcheck goes with approve-spec and approve-plan only');
   // --repo: the repo link the act was about (a release, staging, production), when not home
   const rid = flagStr('repo');
   if (rid && rid !== 'home' && !LINK_KINDS[ownEntry(loadSettings().links, rid)?.kind]?.hostsComponents) die(`--repo ${rid}: not a repo link (devteam.mjs links)`);
@@ -18208,12 +18209,26 @@ function cmdAct() {
       if (!latest.some((r) => r.doors.includes(goalDoor))) die(`${goalDoor} is a goal-level answer; the latest approving plan review (reviews/plan-<n>.md on ticket/${t.id}) must say "- Goal-level door: ${goalDoor} covers this plan" (quality.md §3)`);
     }
   }
+  // A spec or plan is approved as the draft a passing self-check read (worker.md §4); --no-selfcheck
+  // "<why>" approves one no worker checked, and the act says why.
+  let selfcheck;
+  if (['approve-spec', 'approve-plan'].includes(cls)) {
+    const skipped = flags['no-selfcheck'] === undefined ? undefined : flagStr('no-selfcheck') ?? '';
+    if (skipped !== undefined) {
+      if (skipped.trim().length < 20) die('--no-selfcheck "<why>": say in 20 characters or more why this draft is approved with no self-check; the act records it');
+      selfcheck = { skipped: skipped.trim().slice(0, 280) };
+    } else {
+      const gap = selfCheckGap(refs[0], cls.slice('approve-'.length));
+      if (gap.why) die(`${cls} refused: ${gap.why}`);
+      selfcheck = { draft: gap.draft };
+    }
+  }
   if (cls === 'goal-readiness') {
     const g = readinessGoal(refs);
     const why = g.registry_precondition ? registryAttestGap(g.id) : null;
     if (why) die(`${g.id} has precondition ${g.registry_precondition} marked "the registry is complete", and has no owner's yes to a registry-attest question (${why}): ask --class registry-attest --goal ${g.id} --question "Does the registry list every repo, design file and doc this project depends on?" --recommendation yes, and log goal-readiness once the owner answers yes (planning.md §7)`);
   }
-  const line = appendLog({ type: 'act', class: cls, scope: scope ?? undefined, what, rung: auth.rung, refs, reversible: decision ? decision.reversible !== false && !flags.irreversible : !flags.irreversible, approved_by: decision ? undefined : approved ?? undefined, decision: decision?.id, repo: rid && rid !== 'home' ? rid : undefined }, 'supervisor');
+  const line = appendLog({ type: 'act', class: cls, scope: scope ?? undefined, what, rung: auth.rung, refs, reversible: decision ? decision.reversible !== false && !flags.irreversible : !flags.irreversible, approved_by: decision ? undefined : approved ?? undefined, decision: decision?.id, repo: rid && rid !== 'home' ? rid : undefined, selfcheck }, 'supervisor');
   out(line.id);
 }
 // A plan or design opens with '## TL;DR' and a few bullets: the approach, skimmable (quality.md §6).
@@ -18351,17 +18366,18 @@ const ticketDraftRef = (R, id) => [`ticket/${id}`, `origin/ticket/${id}`].find((
 // The stage the ticket's work is at: its last phase that is work, not waiting.
 const WORK_PHASES = ['spec', 'plan', 'contract', 'build', 'verify', 'final-review', 'merging', 'done'];
 const workStageOf = (id) => logObjects('phase').filter((p) => p.created_by === id && WORK_PHASES.includes(p.to)).sort(byTime).pop()?.to ?? null;
-// The stage a review request waits on a self-check for: the first of spec and plan without its approval
-// act, read from the approvals and not the phase, which lags them (a plan asked for at phase spec, a build
-// word asked for at phase plan after approve-plan). Null once both are approved, and null unless the
-// ticket's work is at spec or plan: past plan (contract, build and on) it is never asked again, and a
-// ticket with no work phase yet has no draft to check.
-const selfCheckStageOf = (id) => {
-  if (!['spec', 'plan'].includes(workStageOf(id))) return null;
-  if (!approvalOf(id, 'approve-spec')) return 'spec';
-  if (!approvalOf(id, 'approve-plan')) return 'plan';
-  return null;
-};
+// What keeps a stage's approval: null when a passing self-check read the <stage>.md committed on the
+// ticket's records branch now, else why not, naming the command. A spec rewritten after its approval is
+// another blob, so it is checked again before it is approved again.
+function selfCheckGap(id, stage) {
+  const R = recordsRepo(id);
+  const draft = draftBlob(R, id, stage, ticketDraftRef(R, id));
+  if (!draft) return { draft: null, why: `no ${stage}.md for ${id} on ticket/${id}: a ${stage} is approved once it is committed and the worker's \`devteam.mjs selfcheck ${stage}\` passes on it (worker.md §4)` };
+  const passed = selfChecks(id, stage);
+  if (!passed.length) return { draft, why: `${id}'s ${stage} has no passing self-check: the worker runs \`devteam.mjs selfcheck ${stage}\` on the committed draft, fixes what it finds and ticks its rules (worker.md §4); approve it after that` };
+  if (!passed.some((p) => p.selfcheck.draft === draft)) return { draft, why: `${id}'s ${stage} is not the draft its last passing self-check read (it changed since): the worker runs \`devteam.mjs selfcheck ${stage}\` again on the committed draft; approve it after that` };
+  return { draft, why: null };
+}
 // Was the draft a first pass reviewed self-checked first? A passing check at that commit or an ancestor of it.
 const selfCheckMemo = new Map();
 // A records-in-home ticket's review names the home commit of its records (- Records:) beside the code
@@ -35475,18 +35491,13 @@ function cmdSend() {
   if (from === 'owner' && kind !== 'info') die('the owner sends info messages; answers go through answer <qid>, rulings come from the supervisor');
   if (['ruling', 'answer'].includes(kind) && from !== 'supervisor') die(`only the supervisor sends ${kind} messages`);
   // a worker's spec or plan goes to its review self-checked (worker.md §4, selfcheck)
-  // A backstop at the approval request: worker.md's table asks for it after the stage's review file, so a
-  // skipped check sends the worker back to the draft then. An owner review page (`review ready: <page>`,
-  // worker.md's many-rows flow) is a decision the draft may wait on, not the draft: it is never gated.
-  if (kind === 'review-request' && writerClass(from) === 'ticket' && tickets().has(from) && !/^review ready:/i.test(text)) {
-    const stage = selfCheckStageOf(from);
-    if (SELFCHECK_STAGES.includes(stage)) {
-      const passed = selfChecks(from, stage);
-      if (!passed.length) die(`a review request on a ${stage} follows a passing self-check: run \`devteam.mjs selfcheck ${stage}\` on the committed draft, fix what it finds and tick its rules (worker.md §4), then send this again`);
-      // bound to the draft it checked: the committed <stage>.md must be that same content now
-      const R = recordsRepo(from);
-      const draft = draftBlob(R, from, stage, ticketDraftRef(R, from));
-      if (!passed.some((p) => p.selfcheck.draft && p.selfcheck.draft === draft)) die(`the ${stage} on ticket/${from} is not the draft its last passing self-check read (it changed since, or it isn't committed): run \`devteam.mjs selfcheck ${stage}\` again on the committed draft, then send this again`);
+  // the approval is gated (act --class approve-spec|approve-plan); a review request only hears it early
+  if (kind === 'review-request' && writerClass(from) === 'ticket' && tickets().has(from)) {
+    for (const stage of SELFCHECK_STAGES) {
+      if (approvalOf(from, `approve-${stage}`)) continue;
+      let gap = null;
+      try { gap = selfCheckGap(from, stage); } catch { gap = null; }
+      if (gap?.draft && gap.why) process.stderr.write(`note: approve-${stage} will refuse: ${gap.why}\n`);
     }
   }
   const sha = flagStr('sha') ?? (kind === 'merge-request' ? cwdGit(['rev-parse', 'HEAD']) : null);

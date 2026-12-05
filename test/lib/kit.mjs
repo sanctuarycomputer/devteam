@@ -244,8 +244,8 @@ export function g1Outputs(F) {
   write(bodyFile, '## One-way doors\n\nNone.\n');
   // what merge, metrics, knowledge, orient and questions have to show: approvals, a PR text (forge
   // git), an accepted lesson, a recurring observation from two writers, an open question with links
-  ok(old, ['act', '--class', 'approve-spec', '--refs', 'g1-01-a', '--', 'spec ok'], SUP);
-  ok(old, ['act', '--class', 'approve-plan', '--refs', 'g1-01-a', '--', 'plan ok'], SUP);
+  ok(old, ['act', '--class', 'approve-spec', '--refs', 'g1-01-a', '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'spec ok'], SUP);
+  ok(old, ['act', '--class', 'approve-plan', '--refs', 'g1-01-a', '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'plan ok'], SUP);
   write(path.join(old, 'docs/devteam/run/pr/ticket/g1-01-a.md'), '# g1-01-a: work\n\n## One-way doors\n\nNone.\n');
   ok(old, ['knowledge', 'add', '--kind', 'fact', '--statement', 'g1 builds with make', '--scope', 'component:g1', '--owner']);
   for (const i of [1, 2]) ok(old, ['observe', '--subject', 'g1', '--kind', 'slow-test', '--key', 'slow:g1', '--detail', `slow ${i}`, '--valence', '-1'], SUP);

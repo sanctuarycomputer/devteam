@@ -32,8 +32,8 @@ test('a sibling ticket\'s records are read from its repo at the exact head', () 
     write(path.join(tdir, 'reviews/final-1.md'), review('reviewer-b', h1));
     g(['add', '-A'], w); g(['commit', '-qm', 'review'], w);
     const head = g(['rev-parse', 'HEAD'], w);
-    okIn(old, ['act', '--class', 'approve-spec', '--refs', 'console-01-a', '--', 'ok'], SUP);
-    okIn(old, ['act', '--class', 'approve-plan', '--refs', 'console-01-a', '--', 'ok'], SUP);
+    okIn(old, ['act', '--class', 'approve-spec', '--refs', 'console-01-a', '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'ok'], SUP);
+    okIn(old, ['act', '--class', 'approve-plan', '--refs', 'console-01-a', '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'ok'], SUP);
     const r = runIn(old, ['check-ticket', 'console-01-a', '--sha', head, '--title', 'console-01-a: work', '--body-file', bodyF]);
     assert.equal(r.status, 0, r.out + r.err);
     assert.match(r.out, new RegExp(`meets the definition of done at ${head.slice(0, 12)}`), 'records come from console at the head');
@@ -81,8 +81,8 @@ test('views of a sibling ticket: status, approve-plan, timeline; a missing check
     write(path.join(tdir, 'spec.md'), '# spec\n');
     write(path.join(tdir, 'plan.md'), '# plan\n\n## TL;DR\n\n- one change\n');
     g(['add', '-A'], w); g(['commit', '-qm', 'console-01-a: plan'], w);
-    okIn(old, ['act', '--class', 'approve-spec', '--refs', 'console-01-a', '--', 'ok'], SUP);
-    assert.match(okIn(old, ['act', '--class', 'approve-plan', '--refs', 'console-01-a', '--', 'ok'], SUP), /^a-/, "approve-plan reads the plan from the ticket's repo");
+    okIn(old, ['act', '--class', 'approve-spec', '--refs', 'console-01-a', '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'ok'], SUP);
+    assert.match(okIn(old, ['act', '--class', 'approve-plan', '--refs', 'console-01-a', '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'ok'], SUP), /^a-/, "approve-plan reads the plan from the ticket's repo");
     okIn(w, ['phase', 'build'], { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: 'console-01-a' });
     assert.match(okIn(old, ['status']), /building +console-01-a/);
     const tl = json(okIn(old, ['timeline', 'console-01-a', '--json']));
@@ -100,7 +100,7 @@ test('views of a sibling ticket: status, approve-plan, timeline; a missing check
     assert.ok(json(okIn(old, ['metrics', '--json'])).findings.some((x) => x.kind === 'link-unreachable' && x.subject === 'console'));
     assert.deepEqual(json(okIn(old, ['timeline', 'console-01-a', '--json'])).files, [], 'a view of an unreadable repo shows no files, and still runs');
     okIn(old, ['dashboard-data']);
-    assert.match(runIn(old, ['act', '--class', 'approve-plan', '--refs', 'console-01-a', '--', 'again'], SUP).err, /repo console: no checkout/, 'an act fails fast');
+    assert.match(runIn(old, ['act', '--class', 'approve-plan', '--refs', 'console-01-a', '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'again'], SUP).err, /repo console: no checkout/, 'an act fails fast');
     fs.rmSync(path.join(old, 'docs/devteam/run/links.local.json'));
   } finally { F.done(); }
 });

@@ -1,14 +1,14 @@
 // The pre-review self-check (worker.md §4): `selfcheck <spec|plan>` reads the committed draft,
 // checks what can be read mechanically, lists the rules this fleet's reviewers block on most (the
 // kit-wide ones when it has none), records a pass once every rule is ticked with evidence; a
-// worker's review request at spec or plan waits for a pass; and metrics splits first-pass rejection
+// spec or plan is approved (act --class approve-spec|approve-plan) only as the draft a pass read; and metrics splits first-pass rejection
 // by whether the reviewed draft was self-checked. One assertion per behaviour, each with its mutant
 // named in the PR.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { threadsFixture, write, json } from './lib/kit.mjs';
+import { threadsFixture, write, json, line } from './lib/kit.mjs';
 
 const SPEC = `# Spec
 
@@ -154,53 +154,69 @@ test('A4: a pass needs every rule ticked with evidence, and only a run with tick
   } finally { F.done(); }
 });
 
-test('A5: a worker\'s review request at spec or plan waits for a passing self-check', () => {
-  const { F, add, commit, W, sc } = setup('selfcheck-send');
+test('A5: approve-spec and approve-plan approve only the draft a passing self-check read', () => {
+  const { F, add, commit, W, sc } = setup('selfcheck-approve');
+  const SUP = { DEVTEAM_ROLE: 'supervisor' };
+  const approve = (id, stage, ...extra) => F.run(F.old, ['act', '--class', `approve-${stage}`, '--refs', id, ...extra, '--', `${stage} ok`], SUP);
+  const SPEC_TICK = ['spec', '--tick', '1: ran C1 against main; its red line is in the table'];
+  const PLAN_TICK = ['plan', '--tick', '1: every task has Files, a test first and its command', 'quality.md §6: opened Task 1 and 2 for each bullet; they do it'];
+  const acts = (id) => json(F.sup(['log', '--type', 'act', '--json'])).filter((a) => a.refs?.[0] === id);
   try {
+    // no check: refused, naming the command; after one, approved, and the act names the draft
     add('sc-06-send');
     commit('sc-06-send', { 'spec.md': SPEC });
     F.ok(F.old, ['phase', 'spec'], W('sc-06-send'));
-    const refused = F.run(F.old, ['send', 'supervisor', 'spec reviewed; approve please', '--kind', 'review-request'], W('sc-06-send'));
-    assert.notEqual(refused.status, 0, 'refused before a self-check');
-    assert.match(refused.err, /selfcheck spec/);
-    assert.equal(sc('sc-06-send', ['spec', '--tick', '1: ran C1 against main; its red line is in the table']).status, 0);
-    F.ok(F.old, ['send', 'supervisor', 'spec reviewed; approve please', '--kind', 'review-request'], W('sc-06-send'));
-    // the pass is bound to the draft it read: an edit after it needs a fresh check
+    const none = approve('sc-06-send', 'spec');
+    assert.notEqual(none.status, 0, 'refused before a self-check');
+    assert.match(none.err, /approve-spec refused: sc-06-send's spec has no passing self-check: the worker runs `devteam\.mjs selfcheck spec`/);
+    // the request itself is not refused, only told
+    const ask = F.run(F.old, ['send', 'supervisor', 'spec reviewed; approve please', '--kind', 'review-request'], W('sc-06-send'));
+    assert.equal(ask.status, 0, ask.err);
+    assert.match(ask.err, /note: approve-spec will refuse: .*selfcheck spec/);
+    assert.equal(sc('sc-06-send', SPEC_TICK).status, 0);
+    assert.match(approve('sc-06-send', 'spec').out, /^a-/);
+    const blob = F.g(['rev-parse', 'ticket/sc-06-send:docs/devteam/project/tickets/sc-06-send/spec.md'], F.old);
+    assert.deepEqual(acts('sc-06-send').pop().selfcheck, { draft: blob }, 'the approval names the draft it approved');
+    // a spec re-scoped after its approval is another draft: approving it again waits for a fresh check
     commit('sc-06-send', { 'spec.md': SPEC.replace('it lasts', 'it lasts a restart') });
-    const stale = F.run(F.old, ['send', 'supervisor', 'spec changed; approve please', '--kind', 'review-request'], W('sc-06-send'));
-    assert.notEqual(stale.status, 0, 'refused after the draft changed');
-    assert.match(stale.err, /not the draft its last passing self-check read/);
+    const again = approve('sc-06-send', 'spec');
+    assert.notEqual(again.status, 0, 're-approval of a changed spec refused');
+    assert.match(again.err, /not the draft its last passing self-check read.*selfcheck spec/);
     assert.equal(sc('sc-06-send', ['spec', '--tick', '1: ran C1 against main again; the red line is unchanged']).status, 0);
-    F.ok(F.old, ['send', 'supervisor', 'spec changed; approve please', '--kind', 'review-request'], W('sc-06-send'));
-    // the stage comes from the approvals, not the phase, which lags them (review g, F1)
-    // (a) at phase plan with approve-plan logged: approved, so the build word is not gated
-    add('sc-12-approved');
-    commit('sc-12-approved', { 'spec.md': 'no longer the shape\n', 'plan.md': PLAN }); // approve-plan reads a plan; no self-check is ever run here
-    F.ok(F.old, ['phase', 'plan'], W('sc-12-approved'));
-    F.sup(['act', '--class', 'approve-spec', '--refs', 'sc-12-approved', '--', 'spec ok']);
-    F.sup(['act', '--class', 'approve-plan', '--refs', 'sc-12-approved', '--', 'plan ok']);
-    F.ok(F.old, ['send', 'supervisor', 'spec and plan approved; the build word, please', '--kind', 'review-request'], W('sc-12-approved'));
-    // (b) at phase spec with approve-spec logged: the request is for the plan, gated on the plan's check
-    add('sc-13-plan');
-    commit('sc-13-plan', { 'spec.md': 'no longer the shape\n', 'plan.md': PLAN });
-    F.ok(F.old, ['phase', 'spec'], W('sc-13-plan'));
-    F.sup(['act', '--class', 'approve-spec', '--refs', 'sc-13-plan', '--', 'spec ok']);
-    const planAsk = F.run(F.old, ['send', 'supervisor', 'plan ready for approve-plan', '--kind', 'review-request'], W('sc-13-plan'));
-    assert.notEqual(planAsk.status, 0, 'a plan asked for at phase spec waits for the plan check');
-    assert.match(planAsk.err, /selfcheck plan/);
-    // an owner review page is a decision, not the draft: never gated, even with no plan check yet
-    F.ok(F.old, ['send', 'supervisor', 'review ready: design/rows.html at ticket/sc-13-plan; which rows ship first', '--kind', 'review-request'], W('sc-13-plan'));
-    assert.equal(sc('sc-13-plan', ['plan', '--tick', '1: every task has Files, a test first and its command', 'quality.md §6: opened Task 1 and 2 for each bullet; they do it']).status, 0);
-    F.ok(F.old, ['send', 'supervisor', 'plan ready for approve-plan', '--kind', 'review-request'], W('sc-13-plan'));
-    // a ticket past its spec and plan reviews (contract, build) is never asked: no check, and the request goes through
+    assert.match(approve('sc-06-send', 'spec').out, /^a-/);
+    // a combined spec and plan ask with a broken plan: the spec approves, the plan does not
+    add('sc-12-both');
+    commit('sc-12-both', { 'spec.md': SPEC, 'plan.md': PLAN.replace(/ \(Task 1\)/g, '') });
+    F.ok(F.old, ['phase', 'plan'], W('sc-12-both'));
+    assert.equal(sc('sc-12-both', SPEC_TICK).status, 0);
+    assert.equal(sc('sc-12-both', PLAN_TICK).status, 1, 'the plan fails its own check');
+    F.ok(F.old, ['send', 'supervisor', 'spec and plan ready for approve-spec and approve-plan', '--kind', 'review-request'], W('sc-12-both'));
+    assert.match(approve('sc-12-both', 'spec').out, /^a-/);
+    const plan = approve('sc-12-both', 'plan');
+    assert.notEqual(plan.status, 0, 'the unchecked plan is not approved');
+    assert.match(plan.err, /approve-plan refused: sc-12-both's plan has no passing self-check: the worker runs `devteam\.mjs selfcheck plan`/);
+    // at any phase: a ticket that logged build before its plan's approval is still asked
+    F.ok(F.old, ['phase', 'build'], W('sc-12-both'));
+    assert.notEqual(approve('sc-12-both', 'plan').status, 0, 'the phase is not read');
+    // a draft not committed: refused, saying so
+    add('sc-13-none');
+    assert.match(approve('sc-13-none', 'spec').err, /no spec\.md for sc-13-none on ticket\/sc-13-none/);
+    // no worker draft checked: --no-selfcheck says why, and the act records it; a short or bare reason is refused
+    assert.match(approve('sc-13-none', 'spec', '--no-selfcheck').err, /--no-selfcheck "<why>"/);
+    assert.match(approve('sc-13-none', 'spec', '--no-selfcheck', 'trust me').err, /20 characters or more/);
+    assert.match(approve('sc-13-none', 'spec', '--no-selfcheck', 'the owner wrote this spec in the goal design').out, /^a-/);
+    assert.deepEqual(acts('sc-13-none').pop().selfcheck, { skipped: 'the owner wrote this spec in the goal design' });
+    assert.match(F.run(F.old, ['act', '--class', 'merge-word', '--refs', 'sc-13-none', '--no-selfcheck', 'not an approval of a draft at all', '--', 'x'], SUP).err, /--no-selfcheck goes with approve-spec and approve-plan only/);
+    // a ticket approved before (a line from an older kit, no selfcheck field) is untouched: nothing re-asks it
     add('sc-11-past');
     commit('sc-11-past', { 'spec.md': 'no longer the shape\n' });
-    F.ok(F.old, ['phase', 'contract'], W('sc-11-past'));
+    const at = new Date(Date.now() - 60000);
+    const stamp = `${at.toISOString().slice(0, 10).replace(/-/g, '')}-${at.toISOString().slice(11, 23).replace(/[:.]/g, '')}`;
+    const logFile = path.join(F.old, `docs/devteam/run/log/supervisor-${at.toISOString().slice(0, 7)}.jsonl`);
+    ['approve-spec', 'approve-plan'].forEach((cls, k) => fs.appendFileSync(logFile, line({ id: `a-${stamp.slice(0, -1)}${k}-supervisor`, op: 'new', at: at.toISOString(), by: 'supervisor', type: 'act', class: cls, what: 'ok', refs: ['sc-11-past'], reversible: true })));
+    F.ok(F.old, ['phase', 'build'], W('sc-11-past'));
     F.ok(F.old, ['send', 'supervisor', 'the contract word, please', '--kind', 'review-request'], W('sc-11-past'));
-    // at build, nothing to self-check: a request for a stage word goes through
-    add('sc-07-build');
-    F.ok(F.old, ['phase', 'build'], W('sc-07-build'));
-    F.ok(F.old, ['send', 'supervisor', 'the contract word, please', '--kind', 'review-request'], W('sc-07-build'));
+    assert.equal(F.run(F.old, ['log-check']).status, 0, 'every line passes log-check, the new act field included');
   } finally { F.done(); }
 });
 

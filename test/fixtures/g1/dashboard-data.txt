@@ -1183,6 +1183,9 @@ exit 0
           "g1-01-a"
         ],
         "reversible": true,
+        "selfcheck": {
+          "skipped": "a test fixture: no worker draft to check"
+        },
         "created_by": "supervisor",
         "updates": [],
         "correction": null,
@@ -1203,6 +1206,9 @@ exit 0
           "g1-01-a"
         ],
         "reversible": true,
+        "selfcheck": {
+          "skipped": "a test fixture: no worker draft to check"
+        },
         "created_by": "supervisor",
         "updates": [],
         "correction": null,
