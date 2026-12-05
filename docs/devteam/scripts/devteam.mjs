@@ -5428,7 +5428,7 @@ function flushHeld(key, { release = false } = {}) {
       let pane = typeof rec.target === 'string' ? resolvePane(rec.target) : { problem: 'no pane recorded' };
       if (pane.problem || paneKey(pane.target) !== key) pane = resolvePane(key);
       // a suspended session's pane is gone on purpose, and its held lines are what wake it: kept
-      if (pane.problem) { if (heldAge(n) > HELD_GONE_MS && !suspendedKey(key) && !(rec.suspended === true && !heldSessionEnded(key)) && dropHeld(key, f, `its pane is gone: ${pane.problem}`)) continue; stopped = true; break; }
+      if (pane.problem) { if (heldAge(n) > HELD_GONE_MS && !suspendedKey(key) && !(rec.suspended === true && !heldSessionEnded(key)) && !(rec.session_wait === true && threadLog().objects.get(key.slice(key.indexOf(':') + 'session-'.length + 1))?.status !== 'resolved') && dropHeld(key, f, `its pane is gone: ${pane.problem}`)) continue; stopped = true; break; }
       // a paste only as typeNow takes one, paths as text: anything else in the file is typed as a line alone
       const paste = Array.isArray(rec.paste) && rec.paste.length && rec.paste.every((p) => typeof p === 'string') ? rec.paste : null;
       // under the pane's typing lock (kit-618): the owner's floor first, so it holds the line even past
@@ -5439,8 +5439,10 @@ function flushHeld(key, { release = false } = {}) {
         // IT-1: a turn held for a busy thread session: typed once the session is idle (threadSessionBusy:
         // no busy marker, quiet SESSION_SILENCE_MS) at its input box, after SESSION_HOLD_MAX_MS
         // whatever it shows, or when the owner's next turn releases it
+        // never into a session still starting (its pane a shell): a turn that waited for room is older
+        // than the hold's bound by the time its session starts
         const ready = rec.session_busy === true
-          ? release || heldAge(n) > SESSION_HOLD_MAX_MS || (!paneAskingIn(screen) && !threadSessionBusy(pane.target))
+          ? threadSessionUp(key.slice(key.indexOf(':') + 1), pane.target) !== 'starting' && (release || heldAge(n) > SESSION_HOLD_MAX_MS || (!paneAskingIn(screen) && !threadSessionBusy(pane.target)))
           : paneReadyIn(screen) || (!paneAskingIn(screen) && heldAge(live[0]) > HELD_NO_INPUT_MS);
         return ready && typeNow(pane.target, rec.line, paste);
       });
@@ -13688,11 +13690,22 @@ function cmdThread() {
     if (route.to === 'session' && writerClass(route.session) === 'session') {
       const who = sessionWords(route.session);
       const r = startThreadSession(t.id);
-      if (r.problem) return `not delivered: ${who} couldn't start (${r.problem}); the supervisor gets it if there's no reply in ${SESSION_OVERDUE_MS / 60000} minutes`;
       const key = `${tmuxSession()}:${route.session}`;
       const line = ownerTurnLine(t, words, files);
+      // no room now (the hard ceiling, a drained or parked fleet, memory at its ceiling): the turn is
+      // held for the session's window, said in the thread, and the tick starts the session once there is room
+      if (r.problem && r.wait) {
+        if (!holdLine(key, tmuxTarget(route.session), line, droppedPaths(files), { session_busy: true, session_wait: true })) return `not delivered: ${who} couldn't start (${r.problem}), and the turn couldn't be held; the supervisor gets it if there's no reply in ${SESSION_OVERDUE_MS / 60000} minutes`;
+        threadSessionNotice(t.id, `Your message waits: this thread's agent can't start yet (${r.problem}). It starts and reads your message once there is room.`);
+        return `waits for ${who}: ${r.problem}; it starts once there is room, and the turn is typed then`;
+      }
+      // it couldn't start (its worktree, its setup): said in the thread, and its next start tries again
+      if (r.problem) {
+        threadSessionNotice(t.id, `This thread's agent couldn't start: ${r.problem}. Your next message tries again; the supervisor gets this one if there's no reply in ${SESSION_OVERDUE_MS / 60000} minutes.`);
+        return `not delivered: ${who} couldn't start (${r.problem}); the supervisor gets it if there's no reply in ${SESSION_OVERDUE_MS / 60000} minutes`;
+      }
       const before = heldPending(key);
-      if (!r.made && !before && !threadSessionBusy(r.target)) {
+      if (!r.made && !r.starting && !before && !threadSessionBusy(r.target)) {
         const typed = stamped(u, typeInto(r.target, line, droppedPaths(files)));
         if (typed === true) return `sent to ${who}`;
       }
@@ -13701,7 +13714,7 @@ function cmdThread() {
       else flushHeld(key);
       // the timer: a watcher of its own types it once the session is idle, or at SESSION_HOLD_MAX_MS
       if (heldPending(key)) startSessionWatch(t.id);
-      return heldPending(key) ? `held for ${who}: ${r.made || threadSessionUp(route.session, r.target) === 'starting' ? 'it is starting, and' : 'it is at work, and'} the turn is typed once it is idle (in ${SESSION_HOLD_MAX_MS / 60000} minutes at most)` : `sent to ${who}`;
+      return heldPending(key) ? `held for ${who}: ${r.made || r.starting || threadSessionUp(route.session, r.target) === 'starting' ? 'it is starting, and' : 'it is at work, and'} the turn is typed once it is idle (in ${SESSION_HOLD_MAX_MS / 60000} minutes at most)` : `sent to ${who}`;
     }
     // A turn routed to a session (kit-109): typed into that session's pane alone, never recorded as
     // undelivered (session-overdue reaches the supervisor once it is SESSION_OVERDUE_MS old)
@@ -49047,6 +49060,13 @@ function sessionWords(w, objects = readLog().objects) {
 }
 /* sessionBinding end */
 /* threadSessions start */
+// One line in a thread from the kit about its session (a start that failed, a turn that waits): a
+// notice, never a question. A refusal (die, thrown here) is dropped: it never fails the turn already written.
+function threadSessionNotice(t, text) {
+  const was = dieThrows;
+  dieThrows = true;
+  try { appendLog({ type: 'turn', thread: t, text, no_ask: 'a notice' }, 'supervisor'); return true; } catch { return false; } finally { dieThrows = was; }
+}
 // Interactive threads (IT-1): each owner thread's own agent session, session-<thread id>, in its own
 // tmux window (named so), worktree (.worktrees/session-<t>) and branch (session/<t>), started with the
 // project's agent_command and the orientation prompt (process/thread.md, prompt thread --thread).
@@ -49114,26 +49134,73 @@ const threadSessionLiveCount = () => [...threadSessionWindows()].filter(([n, x])
 function sleepThreadSession(t, why) {
   const name = threadSessionName(t);
   const target = tmuxTarget(name);
-  if (!threadSessionUp(name, target)) return false;
+  if (!threadSessionWindows().has(name)) return false;
+  const up = threadSessionUp(name, target);
+  // the suspend machinery's checks (kit's worker suspend): never one starting, and an agent only at its
+  // prompt with nothing of its own still running; a window whose agent has exited (its pane at a
+  // shell, past the start) closes whatever it shows
+  if (up === 'starting' || (up === true && !threadSessionSleepable(target))) return false;
   const held = typeLock.run(target, () => {
     appendLog({ type: 'act', class: 'worker-slots', what: `slept session ${name}: ${why}`, refs: [t], reversible: true }, 'supervisor');
     return !!tmux(['kill-window', '-t', target]);
   });
   return !held.busy && held.value === true;
 }
+// Whether a live session may be put to sleep with nothing lost, as a worker is suspended: its agent
+// idle at an empty prompt (paneIdleAtPrompt) with no process of its own still running
+// (paneAgentChildren 0; unknown is no).
+const threadSessionSleepable = (target) => paneIdleAtPrompt(target) && paneAgentChildren(target) === 0;
 // Room for one more live session: under the cap, or the longest-idle waiting one put to sleep, or
-// one past the cap while every live one is mid-task (the hard ceiling); else why not.
+// one past the cap while every live one is mid-task (the hard ceiling); else why not. A session is
+// idle here only as the suspend machinery reads one (threadSessionSleepable) and quiet (no busy marker,
+// no output for SESSION_SILENCE_MS): one running a command, however quiet, is mid-task.
 function threadSessionRoom(s = loadSettings(), now = Date.now()) {
   const cap = Number.isInteger(s.session_max_live) ? s.session_max_live : SETTINGS_DEFAULTS.session_max_live;
-  const live = [...threadSessionWindows()].filter(([n, x]) => threadSessionUp(n, x));
-  if (live.length < cap) return null;
-  const idle = live.filter(([, x]) => !threadSessionBusy(x, now)).sort((a, b) => windowActivityMs(a[1]) - windowActivityMs(b[1]));
-  if (idle.length) return sleepThreadSession(idle[0][0].slice('session-'.length), `the live cap (${cap}) was full, and it was the longest idle`) ? null : `the live cap (${cap}) is full and ${idle[0][0]} would not sleep`;
-  if (live.length < cap + SESSION_CEILING_EXTRA) return null;
-  return `${live.length} thread sessions are live and every one is mid-task, the hard ceiling (session_max_live ${cap} plus ${SESSION_CEILING_EXTRA})`;
+  const windows = threadSessionWindows();
+  const live = [...windows].filter(([n, x]) => threadSessionUp(n, x));
+  // a start still setting up (no window yet) holds its place
+  let starting = 0;
+  try { starting = fs.readdirSync(path.join(runDir, 'session-start')).map((f) => f.replace(/\.json$/, '')).filter((n) => !windows.has(n) && sessionStarting(n, now)).length; } catch {}
+  if (live.length + starting < cap) return null;
+  const idle = live.filter(([n, x]) => threadSessionUp(n, x) === true && !threadSessionBusy(x, now) && threadSessionSleepable(x)).sort((a, b) => windowActivityMs(a[1]) - windowActivityMs(b[1]));
+  for (const [n] of idle) if (sleepThreadSession(n.slice('session-'.length), `the live cap (${cap}) was full, and it was the longest idle`)) return null;
+  if (live.length + starting < cap + SESSION_CEILING_EXTRA) return null;
+  return `${live.length + starting} thread sessions are live and every one is mid-task, the hard ceiling (session_max_live ${cap} plus ${SESSION_CEILING_EXTRA})`;
 }
-// Start (or resume, when its worktree is there) thread t's session. Called by session start|resume
-// --thread and by the owner's turn's delivery (routing rule 3). Returns { target, made } or { problem }.
+// A start in progress, outside the launch lock (its worktree, worktree_setup, the agent's trust): a
+// file under run/session-start/ for as long as it runs (SESSION_START_MAX_MS at most, the setup slot's
+// own bound and then some), so a turn meanwhile is held, never a second launch typed into the window.
+// The worktree's first launch is marked under run/session-launched/: only a worktree whose agent ran
+// before is resumed (resume_command); one whose setup failed is set up again at its next start.
+const SESSION_START_MAX_MS = 20 * 60000;
+const sessionStartFile = (name) => path.join(runDir, 'session-start', `${name}.json`);
+const sessionLaunchedFile = (name) => path.join(runDir, 'session-launched', name);
+function sessionStarting(name, now = Date.now()) {
+  try { const at = fs.statSync(sessionStartFile(name)).mtimeMs; return now - at < SESSION_START_MAX_MS && at <= now + 60000; } catch { return false; }
+}
+// Why no session may start now beside the cap: the fleet drained or parked (a fleet op in force, or an
+// old drain), or the machine's memory at its ceiling. null when one may.
+function threadSessionHeld(s = loadSettings()) {
+  const legacy = draining();
+  if (legacy) return `the fleet is drained (${legacy.id})`;
+  const op = fleetOpInForce();
+  if (op?.fleet && op.mode && op.mode !== 'run') return `the fleet is ${holdWords(op.mode)}`;
+  const mem = memoryFull(s);
+  return mem ? mem.words : null;
+}
+// The command a session's agent starts with: agent_command, or resume_command for a worktree whose
+// agent ran before. A resume_command left at the kit's (Claude Code's) default never resumes another
+// harness: a fleet that named its own agent_command starts it afresh, and the agent reads the thread.
+function threadSessionCommand(s, again) {
+  if (!again) return s.agent_command;
+  const claude = (c) => /^(?:\S*\/)?claude(\s|$)/.test(String(c ?? '').trim());
+  if (s.resume_command === SETTINGS_DEFAULTS.resume_command && !claude(s.agent_command)) return s.agent_command;
+  return s.resume_command;
+}
+// Start (or resume, when its worktree's agent ran before) thread t's session. Called by session
+// start|resume --thread, by the owner's turn's delivery (routing rule 3) and by the tick for a turn that
+// waits. Returns { target, made, resumed }, { target, made: false, starting } while another start runs,
+// or { problem, wait } (wait: no room now, the turn waits and the tick tries again; else the start failed).
 function startThreadSession(t, { resume = null } = {}) {
   const s = loadSettings();
   if (s.owner_sessions !== true) return { problem: 'owner_sessions is off' };
@@ -49144,38 +49211,61 @@ function startThreadSession(t, { resume = null } = {}) {
   const name = threadSessionName(t);
   const wt = threadSessionWorktree(t);
   const branch = `session/${t}`;
+  const lock = path.join(runDir, `launch-${name}`);
+  const startFile = sessionStartFile(name);
+  const target = tmuxTarget(name);
   try {
-    return withLock(path.join(runDir, `launch-${name}`), () => {
-      const session = tmuxSession({ save: true });
-      const target = tmuxTarget(name);
+    const first = withLock(lock, () => {
+      tmuxSession({ save: true });
       if (threadSessionWindows().has(name) && threadSessionUp(name, target)) return { target, made: false };
+      if (sessionStarting(name)) return { target, made: false, starting: true };
+      const held = threadSessionHeld(s);
+      if (held) return { problem: held, wait: true };
       const room = threadSessionRoom(s);
-      if (room) return { problem: room };
+      if (room) return { problem: room, wait: true };
+      fs.mkdirSync(path.dirname(startFile), { recursive: true });
+      fs.writeFileSync(startFile, JSON.stringify({ pid: process.pid, at: nowIso() }));
+      return null;
+    });
+    if (first) return first;
+    try {
       const R = repo('home');
       const mb = R.settings.main_branch;
-      let again = resume ?? fs.existsSync(wt);
       if (!fs.existsSync(wt)) {
         fs.mkdirSync(path.dirname(wt), { recursive: true });
+        fs.rmSync(sessionLaunchedFile(name), { force: true });
         const had = resolveCommit(`refs/heads/${branch}`);
         const r = had ? gitRun(['worktree', 'add', '--quiet', wt, branch], R.root) : gitRun(['worktree', 'add', '--quiet', '-b', branch, wt, resolveCommit(`refs/remotes/origin/${mb}`) ? `origin/${mb}` : mb], R.root);
         if (r.status !== 0) return { problem: `could not make its worktree at ${wt}: ${String(r.err ?? r.stderr ?? '').trim().split('\n')[0]}` };
-        seedWorktree(wt, { repo: R, session: true });
-        again = false;
       }
-      fs.mkdirSync(path.join(runDir, 'prompts'), { recursive: true });
-      const promptFile = path.join(runDir, 'prompts', `${name}.txt`);
-      fs.writeFileSync(promptFile, `${sessionPrompt(t)}\n`);
-      let fresh = false;
-      if (!tmux(['has-session', '-t', `=${session}`])) { fresh = sh('tmux', ['new-session', '-d', '-s', session, '-n', name, '-c', wt], { env: tmuxServerEnv() }) !== null; if (!fresh) return { problem: 'could not start tmux' }; }
-      if (!fresh && !threadSessionWindows().has(name)) tmux(['new-window', '-d', '-t', `=${session}`, '-n', name, '-c', wt]);
-      if (!typeNow(target, `export DEVTEAM_HOME=${shq(mainRoot)} DEVTEAM_RUN=${shq(runDir)} DEVTEAM_ROLE='session' DEVTEAM_THREAD='${t}'`)) return { problem: `could not type into ${session}:${name}` };
-      let cmd = again ? s.resume_command : s.agent_command;
-      // Claude Code by its name or its path: its policy (deny rules, the stop hook) travels with the launch
-      if (/^(?:\S*\/)?claude(\s|$)/.test(cmd ?? '')) cmd = cmd.replace(/^((?:\S*\/)?claude)/, `$1 --settings '${claudePolicy(name, { ...s, worker_denied_commands: [...(s.worker_denied_commands ?? []), ...SESSION_DENIED] }, mb, { stopHook: true })}'`);
-      if (!typeNow(target, `${sessionMarkerPrefix()}${cmd} ${shq(promptPointer(promptFile))}`)) return { problem: `could not start the agent in ${session}:${name}` };
-      appendLog({ type: 'act', class: 'worker-slots', what: `${again ? 'resumed' : 'made'} session ${name} in ${session}:${name} at ${wt}`, refs: [t], reversible: true }, 'supervisor');
-      return { target, made: true, resumed: again };
-    });
+      // worktree_setup on every start until it has passed once (its marker): one that failed runs again
+      const was = dieThrows;
+      dieThrows = true;
+      try { seedWorktree(wt, { repo: R, session: true }); } catch (e) { return { problem: `its setup failed: ${String(e?.message ?? e).split('\n')[0]}` }; } finally { dieThrows = was; }
+      trustWorktree(wt, R.settings, R);
+      const again = resume ?? fs.existsSync(sessionLaunchedFile(name));
+      return withLock(lock, () => {
+        const session = tmuxSession({ save: true });
+        if (threadSessionWindows().has(name) && threadSessionUp(name, target)) return { target, made: false };
+        fs.mkdirSync(path.join(runDir, 'prompts'), { recursive: true });
+        const promptFile = path.join(runDir, 'prompts', `${name}.txt`);
+        fs.writeFileSync(promptFile, `${sessionPrompt(t)}\n`);
+        let fresh = false;
+        if (!tmux(['has-session', '-t', `=${session}`])) { fresh = sh('tmux', ['new-session', '-d', '-s', session, '-n', name, '-c', wt], { env: tmuxServerEnv() }) !== null; if (!fresh) return { problem: 'could not start tmux' }; }
+        if (!fresh && !threadSessionWindows().has(name)) tmux(['new-window', '-d', '-t', `=${session}`, '-n', name, '-c', wt]);
+        if (!typeNow(target, `export DEVTEAM_HOME=${shq(mainRoot)} DEVTEAM_RUN=${shq(runDir)} DEVTEAM_ROLE='session' DEVTEAM_THREAD='${t}'`)) return { problem: `could not type into ${session}:${name}` };
+        let cmd = threadSessionCommand(s, again);
+        // Claude Code by its name or its path: its policy (deny rules, the stop hook) travels with the launch
+        if (/^(?:\S*\/)?claude(\s|$)/.test(cmd ?? '')) cmd = cmd.replace(/^((?:\S*\/)?claude)/, `$1 --settings '${claudePolicy(name, { ...s, worker_denied_commands: [...(s.worker_denied_commands ?? []), ...SESSION_DENIED] }, mb, { stopHook: true })}'`);
+        if (!typeNow(target, `${sessionMarkerPrefix()}${cmd} ${shq(promptPointer(promptFile))}`)) return { problem: `could not start the agent in ${session}:${name}` };
+        fs.mkdirSync(path.dirname(sessionLaunchedFile(name)), { recursive: true });
+        fs.writeFileSync(sessionLaunchedFile(name), `${nowIso()}\n`);
+        appendLog({ type: 'act', class: 'worker-slots', what: `${again ? 'resumed' : 'made'} session ${name} in ${session}:${name} at ${wt}`, refs: [t], reversible: true }, 'supervisor');
+        return { target, made: true, resumed: again };
+      });
+    } finally {
+      fs.rmSync(startFile, { force: true });
+    }
   } catch (e) {
     return { problem: String(e?.message ?? e).split('\n')[0] };
   }
@@ -49196,32 +49286,55 @@ function threadSessionsTick(now = Date.now()) {
     const quiet = now - windowActivityMs(target);
     if (quiet >= idleMs && !threadSessionBusy(target, now) && !heldPending(`${tmuxSession()}:${name}`) && now - lastTypedMs(target) >= idleMs && sleepThreadSession(t, `idle for ${Math.round(quiet / 60000)} min; the owner's next turn wakes it`)) done.push(`slept ${name}`);
   }
+  // a turn that waited for room (session_wait): its session starts once there is room, and its watcher types it
+  if (s.owner_sessions === true) {
+    let keys = [];
+    try { keys = fs.readdirSync(heldRoot()).map((k) => { try { return decodeURIComponent(k.replace(/\.claim-\d+(-\d+)?$/, '')); } catch { return ''; } }); } catch {}
+    for (const key of new Set(keys)) {
+      const name = key.slice(key.indexOf(':') + 1);
+      if (!SESSION_WRITER.test(name) || key.slice(0, key.indexOf(':')) !== tmuxSession() || threadSessionWindows().has(name) || !heldPending(key)) continue;
+      const t = name.slice('session-'.length);
+      if (threadLog().objects.get(t)?.status === 'resolved') continue;
+      const r = startThreadSession(t);
+      if (r.made || r.starting) { startSessionWatch(t); done.push(`started ${name} for a turn that waited`); }
+      else if (r.problem && !r.wait) threadSessionNotice(t, `This thread's agent couldn't start for your waiting message: ${r.problem}. Your next message tries again.`);
+    }
+  }
   const live = threadSessionWindows();
-  const slept = new Map(logObjects('act').filter((a) => a.class === 'worker-slots' && /^slept session /.test(String(a.what))).map((a) => [String(a.what).split(' ')[2].replace(/:$/, ''), Date.parse(a.created_at)]));
-  for (const [name, at] of slept) {
+  // an asleep session (no window, whether it was slept or its window died) unused past
+  // SESSION_ASLEEP_MAX_MS, since its last start, sleep or turn, its branch on origin as its worktree has
+  // it, loses its worktree with one line in its thread
+  const lastUse = new Map();
+  for (const a of logObjects('act')) {
+    const m = a.class === 'worker-slots' && /^(?:made|resumed|slept) session (session-\S+?):? /.exec(String(a.what));
+    if (m) lastUse.set(m[1], Math.max(lastUse.get(m[1]) ?? 0, Date.parse(a.created_at) || 0));
+  }
+  const lastTurn = new Map();
+  for (const o of threadLog().objects.values()) if (o.type === 'turn' && typeof o.thread === 'string') lastTurn.set(o.thread, Math.max(lastTurn.get(o.thread) ?? 0, Date.parse(o.created_at) || 0));
+  for (const name of threadSessionWorktrees()) {
     const t = name.slice('session-'.length);
     const wt = threadSessionWorktree(t);
-    if (live.has(name) || !fs.existsSync(wt) || !(now - at >= SESSION_ASLEEP_MAX_MS)) continue;
-    const here = resolveCommit(`refs/heads/session/${t}`);
-    const there = (git(['ls-remote', 'origin', `refs/heads/session/${t}`]) ?? '').split(/\s+/)[0];
-    if (here && there !== here) continue; // not pushed as it is: kept, never lost
-    if (git(['worktree', 'remove', wt]) === null) continue; // anything uncommitted: kept
-    if (threadLog().objects.get(t)?.status !== 'resolved') appendLog({ type: 'turn', thread: t, text: `This thread's agent slept for over ${Math.round(SESSION_ASLEEP_MAX_MS / 86400000)} days, so its working copy was removed; its work is on branch session/${t}${here ? ` at ${here.slice(0, 12)}` : ''}. Your next message starts it afresh from this thread.`, no_ask: 'a notice' }, 'supervisor');
+    if (live.has(name) || !fs.existsSync(wt) || sessionStarting(name, now)) continue;
+    const at = Math.max(lastUse.get(name) ?? 0, lastTurn.get(t) ?? 0);
+    if (!at || !(now - at >= SESSION_ASLEEP_MAX_MS)) continue;
+    const gone = sessionWorktreeGone(t, wt);
+    if (!gone.ok) continue;
+    if (threadLog().objects.get(t)?.status !== 'resolved') threadSessionNotice(t, `This thread's agent slept for over ${Math.round(SESSION_ASLEEP_MAX_MS / 86400000)} days, so its working copy was removed; its work is on branch session/${t}${gone.head ? ` at ${gone.head.slice(0, 12)}` : ''}. Your next message starts it afresh from this thread.`);
+    fs.rmSync(sessionLaunchedFile(name), { force: true });
     appendLog({ type: 'act', class: 'worker-slots', what: `removed worktree .worktrees/${name}: asleep past ${Math.round(SESSION_ASLEEP_MAX_MS / 86400000)} days, its branch pushed`, refs: [t], reversible: true }, 'supervisor');
     done.push(`removed ${name}'s worktree`);
   }
   // a closed thread's worktree goes once its PR is merged or abandoned (threadSessionDone), its window
-  // already closed above; work not on origin as it is here, or anything uncommitted, keeps it
+  // already closed above; work not on origin as the worktree has it, or anything it would lose, keeps it
   for (const name of threadSessionWorktrees()) {
     const t = name.slice('session-'.length);
     const wt = threadSessionWorktree(t);
-    if (live.has(name) || threadSessionWindows().has(name) || threadLog().objects.get(t)?.status !== 'resolved') continue;
+    if (live.has(name) || threadSessionWindows().has(name) || threadLog().objects.get(t)?.status !== 'resolved' || !fs.existsSync(wt)) continue;
     const why = threadSessionDone(t);
     if (!why) continue;
-    const here = resolveCommit(`refs/heads/session/${t}`);
-    const there = here ? (git(['ls-remote', 'origin', `refs/heads/session/${t}`]) ?? '').split(/\s+/)[0] : '';
-    if (here && there && there !== here) continue; // origin has another tip: kept, never lost
-    if (git(['worktree', 'remove', wt]) === null) continue; // anything uncommitted: kept
+    const gone = sessionWorktreeGone(t, wt, { merged: true });
+    if (!gone.ok) continue;
+    fs.rmSync(sessionLaunchedFile(name), { force: true });
     appendLog({ type: 'act', class: 'worker-slots', what: `removed worktree .worktrees/${name}: its thread is closed and ${why}`, refs: [t], reversible: true }, 'supervisor');
     done.push(`removed ${name}'s worktree`);
   }
@@ -49232,6 +49345,33 @@ function threadSessionWorktrees() {
   let names = [];
   try { names = fs.readdirSync(path.join(mainRoot, '.worktrees')); } catch {}
   return names.filter((n) => SESSION_WRITER.test(n));
+}
+// A session's worktree removed only when nothing in it would be lost, judged on the worktree itself:
+// its HEAD on its own branch session/<t> (never detached or on another), that branch's tip on origin
+// as HEAD has it (merged: the thread's PR merged or abandoned, so origin may lack it only once it is on
+// main or origin has no such branch), nothing uncommitted or untracked, and no ignored file outside
+// what the kit puts there (worktree_files, worktree_copy) and common dependency and build folders.
+// { ok, head } once removed, else { ok: false, why }.
+const SESSION_DISPOSABLE = ['node_modules', '.venv', 'venv', '__pycache__', '.pytest_cache', 'target', 'dist', 'build', '.next', '.turbo', '.cache', '.parcel-cache', 'coverage', '.gradle', 'vendor/bundle'];
+function sessionWorktreeGone(t, wt, { merged = false } = {}) {
+  const R = repo('home');
+  const head = gitRun(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], wt);
+  if (head.status !== 0) return { ok: false, why: 'its HEAD cannot be read' };
+  const on = gitRun(['symbolic-ref', '--quiet', '--short', 'HEAD'], wt);
+  if (on.status !== 0 || on.out !== `session/${t}`) return { ok: false, why: on.status !== 0 ? 'its HEAD is detached' : `its HEAD is on ${on.out}` };
+  const there = (git(['ls-remote', 'origin', `refs/heads/session/${t}`]) ?? '').split(/\s+/)[0];
+  if (merged ? there && there !== head.out : there !== head.out) return { ok: false, why: 'its branch is not on origin as its worktree has it' };
+  const dirty = gitRun(['status', '--porcelain', '--untracked-files=all'], wt);
+  if (dirty.status !== 0 || dirty.out.trim()) return { ok: false, why: 'it has uncommitted work' };
+  const kit = [...(R.settings.worktree_files ?? []), ...(Array.isArray(R.settings.worktree_copy) ? R.settings.worktree_copy.map((e) => e?.path) : []), ...SESSION_DISPOSABLE]
+    .filter((x) => typeof x === 'string' && x).map((x) => path.normalize(x).replace(/\/+$/, ''));
+  const ign = gitRun(['status', '--porcelain', '--ignored=matching', '--untracked-files=normal'], wt);
+  if (ign.status !== 0) return { ok: false, why: 'its ignored files cannot be read' };
+  const kept = ign.out.split('\n').filter((l) => l.startsWith('!! ')).map((l) => path.normalize(l.slice(3).replace(/^"|"$/g, '')).replace(/\/+$/, ''))
+    .filter((f) => !kit.some((k) => f === k || f.startsWith(`${k}/`) || f.split('/').includes(k)));
+  if (kept.length) return { ok: false, why: `it has ignored work (${kept.slice(0, 3).join(', ')})` };
+  if (gitRun(['worktree', 'remove', '--force', wt], R.root).status !== 0) return { ok: false, why: 'git would not remove it' };
+  return { ok: true, head: head.out };
 }
 // Why a closed thread's session is done with its worktree, or null: its PR merged (a merge-session act
 // at the branch's tip), nothing on its branch that main lacks, or its PR closed unmerged on the forge
@@ -49305,7 +49445,7 @@ function cmdSession() {
   // role, and never a worktree (a ticket's, a planner's, a session's, the responder's), whatever its env
   const role = process.env.DEVTEAM_ROLE;
   if ((role && role !== 'supervisor') || logWriter() !== 'supervisor' || isWorktreeCheckout()) die(`session ${sub}: the supervisor's, or the owner's in their own terminal, from home's own checkout (${role ? `DEVTEAM_ROLE=${role}` : `this checkout writes as ${logWriter()}`})`);
-  if (sub === 'stop') return out(sleepThreadSession(t, flagStr('reason')?.split('\n')[0].trim() || 'stopped by hand') ? `${threadSessionName(t)} asleep` : `${threadSessionName(t)} is not live`);
+  if (sub === 'stop') return out(sleepThreadSession(t, flagStr('reason')?.split('\n')[0].trim() || 'stopped by hand') ? `${threadSessionName(t)} asleep` : threadSessionWindows().has(threadSessionName(t)) ? `${threadSessionName(t)} is not idle (starting, at work, or running something of its own): kept; stop it once it is idle at its prompt` : `${threadSessionName(t)} is not live`);
   const r = startThreadSession(t, { resume: sub === 'resume' ? true : null });
   if (r.problem) die(`session ${sub} --thread ${t}: ${r.problem}`);
   out(r.made ? `${r.resumed ? 'resumed' : 'made'} ${threadSessionName(t)} in ${r.target.replace(/^=/, '')}` : `${threadSessionName(t)} is live already`);

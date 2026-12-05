@@ -43,7 +43,11 @@ test('IT-1: a thread\'s own session: started by the owner\'s turn, held while it
   // while the busy file is there, the stand-in prints every half second: at work, as the silence rule
   // reads it, however slow the machine
   const busy = path.join(F.base, 'busy');
-  write(path.join(bin, 'stand-in'), `#!/usr/bin/env node\nconst fs = require('node:fs');\nfs.appendFileSync(${JSON.stringify(args)}, JSON.stringify(process.argv.slice(2)) + '\\n');\nprocess.stdout.write('stand-in agent\\n> ');\nsetInterval(() => { if (fs.existsSync(${JSON.stringify(busy)})) process.stdout.write('.'); }, 500);\nprocess.stdin.on('data', (d) => fs.appendFileSync(${JSON.stringify(keys)}, String(d)));\n`);
+  // It draws its input mark ("> ") again after each line it is sent and once its work is done, as an
+  // agent back at its prompt does; a line asking it to "run a quiet child" starts a child process that
+  // prints nothing for 8 s (the child file is there while it runs): at its prompt, yet not idle
+  const child = path.join(F.base, 'child');
+  write(path.join(bin, 'stand-in'), `#!/usr/bin/env node\nconst fs = require('node:fs');\nfs.appendFileSync(${JSON.stringify(args)}, JSON.stringify(process.argv.slice(2)) + '\\n');\nprocess.stdout.write('stand-in agent\\n> ');\nlet was = false;\nsetInterval(() => { if (fs.existsSync(${JSON.stringify(busy)})) { process.stdout.write('.'); was = true; } else if (was) { process.stdout.write('\\n> '); was = false; } }, 500);\nprocess.stdin.on('data', (d) => {\n  fs.appendFileSync(${JSON.stringify(keys)}, String(d));\n  if (/run a quiet child/.test(String(d))) { fs.writeFileSync(${JSON.stringify(child)}, ''); require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 8000)'], { stdio: 'ignore' }).on('exit', () => fs.rmSync(${JSON.stringify(child)}, { force: true })); }\n  process.stdout.write('> ');\n});\n`);
   fs.chmodSync(path.join(bin, 'stand-in'), 0o755);
   // what the session is started with: a shell script that, at its first start, waits (in shell
   // builtins, so the pane shows a shell) until the test makes the go file, as a slow agent's start
@@ -59,6 +63,7 @@ test('IT-1: a thread\'s own session: started by the owner\'s turn, held while it
   const ok = (a, role = {}) => { const r = run(a, role); assert.equal(r.status, 0, `${a.join(' ')}: ${r.err || r.out}`); return r.out; };
   const sup = { DEVTEAM_ROLE: 'supervisor' };
   const acts = () => fs.readdirSync(F.logDir).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.type === 'act' && l.class === 'worker-slots').map((l) => l.what);
+  const turnsOf = (th) => fs.readdirSync(F.logDir).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.type === 'turn' && l.thread === th);
   const typed = () => (fs.existsSync(keys) ? fs.readFileSync(keys, 'utf8') : '');
 
   await t.test('the settings validate: owner_sessions a boolean, session_idle_minutes 1 to 1440, session_max_live 1 to 10', () => {
@@ -128,20 +133,39 @@ test('IT-1: a thread\'s own session: started by the owner\'s turn, held while it
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500);
     const T2 = ok(['thread', 'new', '--title', 'Footer', '--', 'and the footer?']).split('\n')[0];
     assert.equal(ok(['session', 'state', '--thread', T2]), 'live', 'one past the cap while the first is mid-task');
+    // at the hard ceiling the turn waits: held, said in its thread, and on the page as waiting
     const out = ok(['thread', 'new', '--title', 'Header', '--', 'and the header?']).split('\n');
-    assert.match(out.slice(1).join('\n'), /not delivered: this thread's agent couldn't start \(2 thread sessions are live and every one is mid-task, the hard ceiling/);
+    const T3 = out[0];
+    assert.match(out.slice(1).join('\n'), /^waits for this thread's agent: 2 thread sessions are live and every one is mid-task, the hard ceiling/m);
+    assert.ok(turnsOf(T3).some((u) => /^Your message waits: this thread's agent can't start yet \(2 thread sessions are live/.test(u.text)), JSON.stringify(turnsOf(T3)));
+    assert.equal(ok(['session', 'state', '--thread', T3]), 'closed', 'not started');
     // each live one holds a worker slot
     assert.equal(JSON.parse(ok(['ready', '--json'], sup)).thread_sessions, 2);
     assert.match(ok(['ready'], sup), /active workers: 2\/.*\(2 live thread sessions among them\)/);
+    // once one is idle at its prompt, the tick puts it to sleep and starts the session that waited,
+    // whose watcher types the turn
     fs.rmSync(busy, { force: true });
+    assert.ok(until(() => /started session-.* for a turn that waited/.test(run(['accounts-tick'], sup).out), 60000), 'the tick started it');
+    assert.ok(until(() => /and the header\?/.test(typed()), 60000), `typed: ${typed()}`);
+    assert.equal(ok(['session', 'state', '--thread', T3]), 'live');
+    setSettings(F, (j) => { j.session_max_live = 3; });
   });
 
   await t.test('session stop puts it to sleep, its worktree kept; session resume wakes it with resume_command', () => {
-    assert.match(ok(['session', 'stop', '--thread', T], sup), /asleep/);
+    // the tick may have put it to sleep for the turn that waited
+    assert.match(ok(['session', 'stop', '--thread', T], sup), /asleep|is not live/);
     assert.equal(ok(['session', 'state', '--thread', T]), 'asleep');
     assert.ok(acts().some((w) => w.startsWith(`slept session session-${T}: `)));
     assert.match(ok(['session', 'resume', '--thread', T], sup), /^resumed session-/);
     assert.ok(until(() => /--continue/.test(fs.readFileSync(args, 'utf8'))), 'resumed with resume_command');
+  });
+
+  await t.test('a session running something of its own is never put to sleep, though it sits at its prompt', () => {
+    ok(['thread', 'say', T, 'run a quiet child, please']);
+    assert.ok(until(() => fs.existsSync(child), 60000), `the child started; typed: ${typed()}`);
+    assert.match(ok(['session', 'stop', '--thread', T], sup), /is not idle .*: kept/);
+    assert.equal(ok(['session', 'state', '--thread', T]), 'live');
+    assert.ok(until(() => !fs.existsSync(child), 30000), 'the child ended');
   });
 
   await t.test('a worker can\'t run it; with owner_sessions off the tick puts every live one to sleep', () => {
@@ -158,6 +182,16 @@ test('IT-1: a thread\'s own session: started by the owner\'s turn, held while it
     const wt = path.join(F.old, '.worktrees', `session-${T}`);
     assert.ok(fs.existsSync(wt), 'asleep: kept');
     ok(['thread', 'resolve', T]);
+    // judged on the worktree itself: a detached HEAD keeps it, and so does ignored work the kit didn't put there
+    F.g(['-C', wt, 'checkout', '-q', '--detach'], F.old);
+    run(['accounts-tick'], sup);
+    assert.ok(fs.existsSync(wt), 'detached: kept');
+    F.g(['-C', wt, 'checkout', '-q', `session/${T}`], F.old);
+    fs.appendFileSync(path.join(F.old, '.git', 'info', 'exclude'), '\n*.local\n');
+    write(path.join(wt, 'notes.local'), 'the owner\'s notes\n');
+    run(['accounts-tick'], sup);
+    assert.ok(fs.existsSync(path.join(wt, 'notes.local')), 'ignored work: kept');
+    fs.rmSync(path.join(wt, 'notes.local'));
     run(['accounts-tick'], sup);
     assert.ok(!fs.existsSync(wt), 'removed');
     assert.ok(acts().some((w) => w === `removed worktree .worktrees/session-${T}: its thread is closed and everything on its branch is on main`), acts().join('\n'));
