@@ -26403,8 +26403,9 @@ function supervisorPaneNow(rec = supervisorUpRecord(), opts = {}) { return super
 // strict, for typing into it: started at the root whatever the record says, and never a window
 // named shell (the owner's).
 function supervisorPaneIn(repo, noted, rec, { notedOnly = false, strict = false } = {}) {
-  const listed = sh('tmux', ['list-panes', '-a', '-F', '#{pane_id}\t#{window_name}\t#{pane_start_path}\t#{pane_current_command}\t#{@devteam-shell}']);
-  if (listed === null) return undefined; // undefined: tmux did not answer, which is not "no pane"
+  const asked = tmuxAsk(['list-panes', '-a', '-F', '#{pane_id}\t#{window_name}\t#{pane_start_path}\t#{pane_current_command}\t#{@devteam-shell}']);
+  if (!asked.ok) return asked.none ? null : undefined; // undefined: tmux did not answer, which is not "no pane"; null: no server, so no pane
+  const listed = asked.out.trim();
   if (noted && !noted.startsWith('%')) noted = sh('tmux', ['display-message', '-p', '-t', noted, '#{pane_id}']);
   const root = realPath(repo);
   const server = tmuxServerPid();
@@ -34993,16 +34994,14 @@ const tmux = (args) => sh('tmux', args) !== null;
 // is unknown, never absent: under load (iowait, a load of 80) a list that times out read as "no
 // window" raised responder-down for a responder that was running.
 function tmuxHas(session) {
-  const r = spawnSync('tmux', ['has-session', '-t', `=${session}`], { encoding: 'utf8', timeout: TMUX_TIMEOUT_MS, stdio: ['ignore', 'ignore', 'pipe'] });
-  if (r.error || r.signal) return null;
-  if (r.status === 0) return true;
-  return r.status === 1 && /can't find session|no server running|error connecting|no such file|no current/i.test(r.stderr ?? '') ? false : null;
+  const r = tmuxAsk(['has-session', '-t', `=${session}`]);
+  return r.ok ? true : r.none ? false : null;
 }
-// A session's window names, or null when tmux did not answer (empty is a real answer only from a
-// call that succeeded): callers treat null as unknown.
+// A session's window names ([] when tmux says there is no such session or no server), or null when
+// tmux did not answer: callers treat null as unknown.
 function tmuxWindowList(session, format = '#W') {
-  const l = sh('tmux', ['list-windows', '-t', `=${session}`, '-F', format]);
-  return l === null ? null : l.split('\n').filter(Boolean);
+  const r = tmuxAsk(['list-windows', '-t', `=${session}`, '-F', format]);
+  return r.ok ? r.out.split('\n').filter(Boolean) : r.none ? [] : null;
 }
 // Environment variables that mark a process as inside one running agent session (Claude Code's).
 const SESSION_MARKERS = /^(CLAUDECODE|CLAUDE_CODE_[A-Z0-9_]+|CLAUDE_PID)$/;
