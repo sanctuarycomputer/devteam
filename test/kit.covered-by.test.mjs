@@ -39,8 +39,8 @@ function coveredFixture(name) {
     g(['add', '-A'], w); g(['commit', '-qm', `${id}: work`], w);
     write(path.join(tdir, 'reviews/final-1.md'), review('reviewer-b', g(['rev-parse', 'HEAD'], w)));
     g(['add', '-A'], w); g(['commit', '-qm', 'review'], w); g(['push', '-q', 'origin', `ticket/${id}`], w);
-    okIn(old, ['act', '--class', 'approve-spec', '--refs', id, '--', 'ok'], COV_SUP);
-    okIn(old, ['act', '--class', 'approve-plan', '--refs', id, '--', 'ok'], COV_SUP);
+    okIn(old, ['act', '--class', 'approve-spec', '--refs', id, '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'ok'], COV_SUP);
+    okIn(old, ['act', '--class', 'approve-plan', '--refs', id, '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'ok'], COV_SUP);
     write(path.join(old, `docs/devteam/run/pr/ticket/${id}.md`), `# ${id}: work\n\n## One-way doors\n\nNone.\n`);
     return g(['rev-parse', 'HEAD'], w);
   };

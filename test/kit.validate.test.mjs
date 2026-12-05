@@ -98,8 +98,8 @@ test('the plan TL;DR limit counts its own bullets, not header fields', () => {
     const tldr = (bullets) => `# plan\n\n## TL;DR\n\n${bullets.join('\n')}\n\n## T1\n\n- a step\n`;
     const H = ['- **Goal:** g', '- **Architecture:** a', '- **Tech stack:** node', '- **Spec:** spec.md'];
     const body = (n) => Array.from({ length: n }, (_, i) => `- body bullet ${i + 1}`);
-    F.ok(old, ['act', '--class', 'approve-spec', '--refs', id, '--', 'spec ok'], SUP);
-    const approve = () => { const r = F.run(old, ['act', '--class', 'approve-plan', '--refs', id, '--', 'ok'], SUP); return { status: r.status, text: `${r.out}\n${r.err}` }; };
+    F.ok(old, ['act', '--class', 'approve-spec', '--refs', id, '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'spec ok'], SUP);
+    const approve = () => { const r = F.run(old, ['act', '--class', 'approve-plan', '--refs', id, '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'ok'], SUP); return { status: r.status, text: `${r.out}\n${r.err}` }; };
     // A4c: header fields alone are no bullets
     plan(tldr(H));
     const c = approve();
