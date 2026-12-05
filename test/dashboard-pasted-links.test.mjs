@@ -9,6 +9,9 @@
 // one Chrome profile, so a check whose head names no Threads key may get the panel a former tab left open
 // (shell.md §8); each head here names what it needs. Two checks write to the project: the reply check posts a
 // turn into S (after every check that counts S's turns) and the redraw check adds one to G (the last check).
+// The hub fake listens first, on a port the OS picks, and is the hub every command and the dashboard are told
+// of (kit-1253): a dashboard serves its own hub on DEVTEAM_HUB_PORT once it listens, so a fake started after it
+// could lose the port to it and wait for ever. Each setup step is bounded and fails naming itself.
 import { test, before, after } from 'node:test';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -41,19 +44,34 @@ const nth = (n) => `#tl-c-turns .tl-turn:nth-child(${n})`;
 const OPEN_ON = (t) => `TL.open === ${JSON.stringify(t)} && !document.getElementById('tl-card').hidden && document.querySelectorAll('#tl-c-turns .tl-turn').length > 0`;
 const enc = encodeURIComponent;
 const SKIPPED = canDrive ? false : 'needs Chrome and a Node with WebSocket';
+// a step that can't hang: past ms it fails, naming itself (a hang here once printed nothing but 'TAP version 13')
+const step = (what, ms, p) => { let t; return Promise.race([p, new Promise((_, no) => { t = setTimeout(() => no(new Error(`${what}: no end in ${ms / 1000} s`)), ms); })]).finally(() => clearTimeout(t)); };
+const CMD_MS = 60000;
 
 before(async () => {
   if (!canDrive) return;
   W.base = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-thread-links-'));
+  // the hub fake, before anything is told the hub's port (the dashboard lets only itself and the hub frame it). A
+  // dashboard serves its own hub on DEVTEAM_HUB_PORT as soon as it listens; a fake started after it on that port
+  // lost the race now and then and waited for a listen that never called back (kit-1253). This port is the OS's pick
+  // and held before any command or the dashboard learns it, so no block port is needed (test/lib/ports.mjs).
+  const fake = fs.readFileSync(new URL('./fixtures/hub-frame-fake.html', import.meta.url));
+  W.hub = http.createServer((req, res) => { if (req.url.startsWith('/hub-frame-fake.html')) { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end(fake); } else { res.writeHead(404); res.end(); } });
+  W.hubPort = await step('the hub fake listens', 10000, new Promise((ok, no) => { W.hub.once('error', (e) => no(new Error(`the hub fake could not listen: ${e.message}`))); W.hub.listen(0, '127.0.0.1', () => ok(W.hub.address().port)); }));
+  W.hubBase = `http://127.0.0.1:${W.hubPort}/hub-frame-fake.html#proj/`;
   const { root, ids } = peekFixture(W.base, 'links');
-  const env = { ...process.env, HOME: W.base, DEVTEAM_HUB_PORT: String(PORTS + 2), DEVTEAM_PORT_BASE: String(PORTS + 3), CLAUDE_CONFIG_DIR: path.join(W.base, 'claude'), CODEX_HOME: path.join(W.base, 'codex') };
+  const env = { ...process.env, HOME: W.base, DEVTEAM_HUB_PORT: String(W.hubPort), DEVTEAM_PORT_BASE: String(PORTS + 3), CLAUDE_CONFIG_DIR: path.join(W.base, 'claude'), CODEX_HOME: path.join(W.base, 'codex') };
   for (const k of Object.keys(env)) if (k.startsWith('DEVTEAM_') && !['DEVTEAM_HUB_PORT', 'DEVTEAM_PORT_BASE', 'DEVTEAM_BOX'].includes(k)) delete env[k];
   for (const k of ['TMUX', 'TMUX_PANE']) delete env[k];
   const fx = inboxFixture(root, env);
   const dt = (args, role = 'supervisor') => {
-    const r = spawnSync(process.execPath, [path.join(root, 'docs/devteam/scripts/devteam.mjs'), ...args], { cwd: root, env: role ? { ...env, DEVTEAM_ROLE: role } : env, encoding: 'utf8' });
-    assert.equal(r.status, 0, `${args.join(' ')}: ${r.stderr}${r.stdout}`);
+    const r = spawnSync(process.execPath, [path.join(root, 'docs/devteam/scripts/devteam.mjs'), ...args], { cwd: root, env: role ? { ...env, DEVTEAM_ROLE: role } : env, encoding: 'utf8', timeout: CMD_MS });
+    assert.equal(r.status, 0, `devteam ${args.map((a) => (a.length > 60 ? `${a.slice(0, 57)}...` : a)).join(' ')}: ${r.error ? r.error.message : `${r.stderr}${r.stdout}`}`);
     return r.stdout.trim();
+  };
+  const git = (...args) => {
+    const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: root, encoding: 'utf8', timeout: CMD_MS });
+    assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.error ? r.error.message : `${r.stderr}${r.stdout}`}`);
   };
   W.dt = dt;
   // S: five turns, the owner's first; G: three, on the goal's card
@@ -70,12 +88,6 @@ before(async () => {
   const { dash, port } = await dashboardOnFreePort(root, env);
   W.dash = dash;
   W.origin = `http://127.0.0.1:${port}`;
-  // the hub fake, on the hub's port (the dashboard lets only itself and the hub frame it)
-  W.hubPort = PORTS + 2;
-  const fake = fs.readFileSync(new URL('./fixtures/hub-frame-fake.html', import.meta.url));
-  W.hub = http.createServer((req, res) => { if (req.url.startsWith('/hub-frame-fake.html')) { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end(fake); } else { res.writeHead(404); res.end(); } });
-  await new Promise((r) => W.hub.listen(W.hubPort, '127.0.0.1', r));
-  W.hubBase = `http://127.0.0.1:${W.hubPort}/hub-frame-fake.html#proj/`;
   // the links, once the dashboard's address is known: in an owner turn, a message, a goal's TL;DR, a document
   W.own = `${W.origin}/#board?th=open&t=${W.S}&u=${W.uS[2]}`;
   W.ownHead = `#board?th=open&t=${W.S}&u=${W.uS[2]}`;
@@ -91,8 +103,8 @@ before(async () => {
   W.md = `[open the thread](${W.own}) and [the goals](#goals) and [elsewhere](${W.other}) and [in the hub](${W.hubLink})`;
   write(path.join(root, 'docs/devteam/project/designs/launch-checkout.md'), `# Launch checkout\n\n## TL;DR\n\n${W.md}\n`);
   write(path.join(root, 'docs/links.md'), `# Links\n\n${W.md}\n`);
-  spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'add', '-A'], { cwd: root });
-  spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 'the links'], { cwd: root });
+  git('add', '-A');
+  git('commit', '-qm', 'the links');
   W.chrome = await openChrome();
   // a cold tab's history length, for "by replaceState": a tab opened on a head no rewrite touches
   const p0 = await visit('#overview');
@@ -110,7 +122,7 @@ after(async () => {
 // A fresh tab on the dashboard at head (or the hub fake framing it, its first hub-base held with hold), at
 // 1440x900, once its data and threads are in. shut() closes the tab itself, so no tab polls past its check.
 async function visit(head, { framed = false, hold = false } = {}) {
-  const p = await W.chrome.newPage();
+  const p = await step('a new tab', 30000, W.chrome.newPage());
   await p.send('Page.enable');
   await p.send('Runtime.enable');
   await p.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
