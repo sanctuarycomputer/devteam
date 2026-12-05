@@ -394,23 +394,24 @@ test('A10: approval-unchecked spares a draft reviewed before the self-check, fol
     assert.notEqual(now, was, 'the settings carry a forge to set the budget beside');
     fs.writeFileSync(sf, now);
     F.g(['add', '-A', sf], F.old); F.g(['commit', '-qm', 'ack budget 0'], F.old);
-    const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
-    // in flight at release: the spec reviewed yesterday, before the fleet's first self-check line
-    add('sc-30-pre');
-    F.ok(F.old, ['phase', 'spec'], W('sc-30-pre'));
-    commit('sc-30-pre', { 'spec.md': SPEC, 'reviews/spec-1.md': review(yesterday) });
+    const day = (n) => new Date(Date.now() + n * 86400000).toISOString().slice(0, 10);
+    const undated = (t) => t.replace(/- Date: [^\n]*\n/, '');
+    const draft = (id, rec) => { add(id); F.ok(F.old, ['phase', 'spec'], W(id)); commit(id, { 'spec.md': SPEC, 'reviews/spec-1.md': rec }); };
+    // in flight at release: a spec reviewed (Date yesterday) and committed before the fleet's first self-check line
+    draft('sc-30-pre', review(day(-1)));
     assert.match(approve('sc-30-pre').out, /^a-/);
-    // after it: a worker's spec reviewed now, and two more like it
-    const later = new Date(Date.now() + 60000).toISOString().slice(0, 16) + 'Z';
-    for (const id of ['sc-31-post', 'sc-32-merged', 'sc-33-gone']) {
-      add(id);
-      F.ok(F.old, ['phase', 'spec'], W(id));
-      commit(id, { 'spec.md': SPEC, 'reviews/spec-1.md': review(later) });
+    // the release: that act is the fleet's first self-check line; commits from here are a second on
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1100);
+    // after it, reviews committed on the ticket branch after the release: dated today (a day-only Date on
+    // release day), undated, back-dated, and dated in the future (a Date the kit doesn't take)
+    for (const [id, rec] of [['sc-31-post', review(day(0))], ['sc-32-merged', review(day(0))], ['sc-33-gone', review(day(0))], ['sc-34-undated', undated(review(day(0)))], ['sc-35-back', review(day(-3))], ['sc-36-future', review(day(2))]]) {
+      draft(id, rec);
       assert.match(approve(id).out, /^a-/);
     }
     const m = json(F.sup(['metrics', '--json']));
-    assert.equal(m.approvals.by_stage.spec.skipped, 4, 'every skip is counted');
-    assert.deepEqual(subjects(), ['sc-31-post spec', 'sc-32-merged spec', 'sc-33-gone spec'], 'the draft reviewed before the self-check raises nothing');
+    assert.equal(m.approvals.by_stage.spec.skipped, 7, 'every skip is counted');
+    const all = ['sc-31-post spec', 'sc-32-merged spec', 'sc-33-gone spec', 'sc-34-undated spec', 'sc-35-back spec', 'sc-36-future spec'];
+    assert.deepEqual(subjects(), all, 'only the draft reviewed and committed before the self-check raises nothing');
     // the budget as for any finding: the supervisor's ack is refused at 0
     const ack = F.run(F.old, ['ack', 'approval-unchecked', 'sc-31-post', 'spec', '--reason', 'reviewed before'], SUP);
     assert.notEqual(ack.status, 0, 'past the budget the supervisor can\'t set it aside');
@@ -419,7 +420,7 @@ test('A10: approval-unchecked spares a draft reviewed before the self-check, fol
     F.g(['commit', '-q', '--allow-empty', '-m', 'sc-32-merged: landed'], F.old);
     F.g(['push', '-q', 'origin', 'main'], F.old);
     F.sup(['ticket', 'set', 'sc-33-gone', '--json', JSON.stringify({ superseded_by: 'sc-31-post' })]);
-    assert.deepEqual(subjects(), ['sc-31-post spec'], 'merged and superseded tickets raise nothing');
+    assert.deepEqual(subjects(), ['sc-31-post spec', 'sc-34-undated spec', 'sc-35-back spec', 'sc-36-future spec'], 'merged and superseded tickets raise nothing');
   } finally { F.done(); }
 });
 
@@ -436,6 +437,6 @@ test('A7: worker.md §4, quality.md §6 and supervisor.md step 8 name the self-c
   // supervisor.md step 8: the finding's window, and drafts reviewed before the self-check shipped
   const sup = doc('process/supervisor.md');
   assert.match(sup, /`approval-unchecked <ticket> <stage>` when such an approval in the last 7 days skipped the check/);
-  assert.match(sup, /until the ticket merges or is superseded\. A draft whose stage was reviewed before the self-check reached this fleet .* can be approved with `--no-selfcheck "reviewed before the self-check"`: it is counted `skipped` and raises no finding; reshaping it instead means a reshaped draft/);
+  assert.match(sup, /until the ticket merges or is superseded\. A draft whose first review was committed before the self-check reached this fleet .* can be approved with `--no-selfcheck "reviewed before the self-check"`: it is counted `skipped` and raises no finding; reshaping it instead means a reshaped draft/);
   assert.match(sup, /`approve-plan` also refuses while a one-way door on the ticket is unanswered/);
 });

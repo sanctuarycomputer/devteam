@@ -6847,7 +6847,7 @@ function reviewStats(since = 0) {
 // each ticket whose latest approval of a stage, in the last 7 days, skipped the check though the
 // ticket's worker had logged its phase lines by then and no passing check read the draft committed
 // now: a worker's draft, which no check read (metrics' approval-unchecked, per ticket and stage). Not a
-// ticket merged or superseded since, nor a draft whose stage was reviewed before the self-check reached the fleet.
+// ticket merged or superseded since, nor a draft whose stage's first review was committed before the self-check reached the fleet.
 function approvalStats(since = 0, ts = tickets()) {
   const recentFrom = Date.now() - RECENT_DAYS * 86400000;
   const blank = () => ({ checked: 0, skipped: 0, unrecorded: 0 });
@@ -6869,13 +6869,24 @@ function approvalStats(since = 0, ts = tickets()) {
   // a draft committed now that a passing check read is checked, whatever the approval said
   const checkedNow = (x) => { try { return !selfCheckGap(x.id, x.stage).why; } catch { return false; } };
   // The self-check reached this fleet with its first line from a kit that has it (a selfcheck phase
-  // line, or an approve act carrying selfcheck). A draft whose stage was first reviewed before then
-  // (or undated) predates the check: no worker could have run it, so its skip is counted, never raised.
+  // line, or an approve act carrying selfcheck). A draft whose stage's first review was committed
+  // before then was reviewed before the check existed here: its skip is counted, never raised.
+  // The review's time is the later of when its record was first committed on the ticket's records
+  // branch and its - Date: line, so neither a missing, back-dated nor future Date line, nor a
+  // day-only one on release day, moves a review made after the release to before it; a record with
+  // no commit found is after it.
   const releasedAt = Math.min(...[...logObjects('phase').filter((p) => isObj(p.selfcheck)), ...acts.filter((a) => isObj(a.selfcheck))].map((o) => Date.parse(o.created_at)));
   const preCheck = (x) => {
     try {
       const b = ticketBranchRef(x.id);
-      return ticketReviews(x.id, b && !mergeShaFor(x.id) ? { ref: b } : WORKTREE).some((r) => r.stage === x.stage && r.pass === 1 && !r.variant && (r.date === null || r.date < releasedAt));
+      const first = ticketReviews(x.id, b && !mergeShaFor(x.id) ? { ref: b } : WORKTREE).find((r) => r.stage === x.stage && r.pass === 1 && !r.variant);
+      if (!first) return false;
+      const R = recordsRepo(x.id);
+      const ref = ticketDraftRef(R, x.id);
+      const added = ref ? String(R.git(['log', ref, '--diff-filter=A', '--format=%ct', '--', `${R.projectRel}/tickets/${x.id}/reviews/${x.stage}-1.md`]) ?? '').trim().split('\n').filter(Boolean).pop() : null;
+      if (!added) return false;
+      const at = Math.max(Number(added) * 1000, first.date ?? -Infinity);
+      return at < releasedAt;
     } catch { return false; }
   };
   // a merged or superseded ticket's skip is history: nothing is left to check
