@@ -333,7 +333,7 @@ test('C6: canvas new starts again over a branch left at main, refuses an unmerge
   } finally { R.done(); }
 });
 
-test('C7: canvas new and canvas edit read origin\'s main by sha before judging anything: a forged origin/main under a blank remote.origin.fetch never reaches origin (final-7 F1) nor passes an unmerged branch as merged, a shadowing origin/main branch is refused (final-8 F1), neither a replace ref nor a grafts file passes it as merged (final-9 F1), and no config, ref or auxiliary file of a session\'s splits the read from the push, judges merged or runs while a canvas is committed (final-10 F1, final-10b F1, F2), another remote\'s config included (final-11 F1, final-11b F1) and a filter only the canvas\'s worktree sees (final-11 F2), read as git reads it, with the checks run again before each read of origin and the push, and no credential helper of the repository\'s own (final-12 F1, F3, final-12b F1, F2)', () => {
+test('C7: canvas new and canvas edit read origin\'s main by sha before judging anything: a forged origin/main under a blank remote.origin.fetch never reaches origin (final-7 F1) nor passes an unmerged branch as merged, a shadowing origin/main branch is refused (final-8 F1), neither a replace ref nor a grafts file passes it as merged (final-9 F1), and no config, ref or auxiliary file of a session\'s splits the read from the push, judges merged or runs while a canvas is committed (final-10 F1, final-10b F1, F2), another remote\'s config included (final-11 F1, final-11b F1) and a filter only the canvas\'s worktree sees (final-11 F2), read as git reads it, with the checks run again before each read of origin and the push, and no credential helper of the repository\'s own (final-12 F1, F3, final-12b F1, F2), every filter name git honours pinned, no submodule fetched and no attr.tree (final-13 F1, F2, final-13b F1, F2, F4, F5)', () => {
   const P = project('canvas-forged');
   try {
     const realMain = () => P.g(['ls-remote', 'origin', 'refs/heads/main'], P.old).split('\t')[0];
@@ -612,27 +612,49 @@ test('C7: canvas new and canvas edit read origin\'s main by sha before judging a
     assert.equal(markOf('wt'), '', 'C7t the filter never ran on edit');
     T.g(['config', '--unset', 'includeIf.onbranch:chore-canvas-*.path'], T.old);
     // every .gitattributes read as git reads it (final-12 F1, final-12b F1): binary to git grep (diff.default.binary,
-    // an uncommitted -diff in the main checkout, a NUL), in a subfolder, a name holding a form feed; each driver
-    // defined only where the canvas's worktree sees it, required
-    const drivers = { nul: 'u-nul', 'f\fx': 'u-ff', br: 'u-br', wt: 'wt' };
+    // an uncommitted -diff in the main checkout, a NUL), in a subfolder, a name holding a form feed; right after a
+    // quoted pattern, an empty name, a CR on either side (final-13 F1, F2, final-13b F1, F4); one the main checkout
+    // holds untracked and copies in (worktree_files); each driver defined only where the canvas's worktree sees it,
+    // required
+    const drivers = { nul: 'u-nul', 'f\fx': 'u-ff', br: 'u-br', wt: 'wt', q: 'u-q', '': 'u-empty', cr: 'u-cr', cp: 'u-cp' };
     const uInc = path.join(T.base, 'wt-filters.gitconfig');
     write(uInc, Object.entries(drivers).map(([n, m]) => `[filter "${n}"]\n\tsmudge = ${script(m, 'cat\n')}\n\tclean = ${script(m, 'cat\n')}\n\trequired = true\n`).join(''));
     write(path.join(T.old, 'docs/devteam/project/sub/.gitattributes'), 'plain2.txt filter=nul\0 binary\n');
     write(path.join(T.old, 'docs/devteam/project/sub/plain2.txt'), 'plain\n');
-    write(path.join(T.old, '.gitattributes'), 'docs/devteam/project/plain.txt filter=wt\ndocs/devteam/project/plain3.txt filter=f\fx\n');
-    write(path.join(T.old, 'docs/devteam/project/plain3.txt'), 'plain\n');
+    write(path.join(T.old, '.gitattributes'), 'docs/devteam/project/plain.txt filter=wt\ndocs/devteam/project/plain3.txt filter=f\fx\n'
+      + '"docs/devteam/project/plain5.txt"filter=q\ndocs/devteam/project/plain6.txt filter=\ndocs/devteam/project/plain7.txt\rfilter=cr\ry\n');
+    for (const f of ['plain3.txt', 'plain5.txt', 'plain6.txt', 'plain7.txt', 'cp/t.txt']) write(path.join(T.old, 'docs/devteam/project', f), 'plain\n');
+    // worktree_files names the main checkout's own cp/.gitattributes (written untracked below) and the tracked file
+    // beside it: settings are main's committed ones, so this lands with the commit and is put back after
+    const sf = path.join(T.old, 'docs/devteam/project/settings.md');
+    const sfWas = fs.readFileSync(sf, 'utf8');
+    assert.ok(sfWas.includes('"worktree_files": ["config/dev.key"]'), 'C7u the fixture names worktree_files');
+    write(sf, sfWas.replace('"worktree_files": ["config/dev.key"]', '"worktree_files": ["config/dev.key", "docs/devteam/project/cp/.gitattributes", "docs/devteam/project/cp/t.txt"]'));
     T.g(['add', '-A', '.gitattributes', 'docs/devteam/project'], T.old);
     T.g(['commit', '-qm', 'filters git grep -I skips'], T.old);
     T.g(['push', '-q', 'origin', 'main'], T.old);
     fs.appendFileSync(path.join(T.old, '.gitattributes'), '* -diff\n');
     T.g(['config', 'diff.default.binary', 'true'], T.old);
     T.g(['config', 'includeIf.onbranch:chore-canvas-*.path', uInc], T.old);
+    // the main checkout's own .gitattributes, untracked, copied in with a tracked file beside it: the commit's
+    // refresh hashes that file through the filter
+    write(path.join(T.old, 'docs/devteam/project/cp/.gitattributes'), 't.txt filter=cp\n');
     for (const m of Object.values(drivers)) fs.rmSync(path.join(marks, m), { force: true });
     const uRan = T.run(['canvas', 'new', 'upin', '--title', 'Upin', '--summary', 'Upin']);
     assert.equal(uRan.status, 0, `C7u canvas new under filters git grep -I skips\n${uRan.text}`);
     assert.equal(markOf('u-nul'), '', 'C7u a NUL-bearing .gitattributes in a subfolder: its filter never ran');
     assert.equal(markOf('u-ff'), '', 'C7u a name holding a form feed: its filter never ran');
     assert.equal(markOf('wt'), '', 'C7u with diff.default.binary and an uncommitted -diff: the filter never ran');
+    assert.ok(fs.existsSync(path.join(T.old, '.worktrees', 'chore-canvas-upin', 'docs/devteam/project/cp/.gitattributes')), 'C7u the main checkout\'s .gitattributes was copied in');
+    assert.equal(markOf('u-q'), '', 'C7u a filter named right after a quoted pattern never ran');
+    assert.equal(markOf('u-empty'), '', 'C7u a filter with an empty name never ran');
+    assert.equal(markOf('u-cr'), '', 'C7u a filter between CRs never ran');
+    assert.equal(markOf('u-cp'), '', 'C7u a filter the main checkout\'s untracked .gitattributes names, copied in, never ran');
+    fs.rmSync(path.join(T.old, 'docs/devteam/project/cp/.gitattributes'));
+    write(sf, sfWas);
+    T.g(['add', 'docs/devteam/project/settings.md'], T.old);
+    T.g(['commit', '-qm', 'worktree_files as it was'], T.old);
+    T.g(['push', '-q', 'origin', 'main'], T.old);
     // a session's .gitattributes on the branch alone, in a subfolder, with a NUL: --reopen checks that tip out
     const upWt = path.join(T.old, '.worktrees', 'chore-canvas-upin');
     write(path.join(upWt, 'docs/devteam/project/br/.gitattributes'), 'plain4.txt filter=br\0\n');
@@ -682,10 +704,48 @@ test('C7: canvas new and canvas edit read origin\'s main by sha before judging a
       refused(`C7w ${k}`, reOf(k));
       T.g(['config', '--unset', k], T.old);
     }
+    // and at worktree scope: the main checkout's config.worktree (final-13 F2, final-13b F4)
+    T.g(['config', 'core.repositoryformatversion', '1'], T.old);
+    T.g(['config', 'extensions.worktreeConfig', 'true'], T.old);
+    T.g(['config', '--worktree', 'credential.helper', `!${script('cred')}`], T.old);
+    refused('C7w credential.helper at worktree scope', /credential\.helper set in this repository's config/);
+    T.g(['config', '--worktree', '--unset', 'credential.helper'], T.old);
+    T.g(['config', '--unset', 'extensions.worktreeConfig'], T.old);
+    T.g(['config', 'core.repositoryformatversion', '0'], T.old);
     const globalCfg = path.join(T.base, 'global.gitconfig');
     write(globalCfg, `[credential]\n\thelper = !${script('cred')}\n`);
     const gRan = T.run(['canvas', 'new', 'cred', '--title', 'Cred', '--summary', 'Cred'], T.old, { ...T.ENV, GIT_CONFIG_GLOBAL: globalCfg });
     assert.equal(gRan.status, 0, `C7w a user's own credential helper stays allowed\n${gRan.text}`);
+    // a submodule a session's branch adds, whose repository in the common dir runs a program on fetch: canvas's
+    // reads of origin never fetch submodules (final-13b F2, a-20261205-140730484)
+    assert.equal(T.run(['canvas', 'new', 'subm', '--title', 'Subm', '--summary', 'Subm']).status, 0, 'C7x setup: canvas new');
+    T.g(['worktree', 'remove', '--force', path.join(T.old, '.worktrees', 'chore-canvas-subm')], T.old);
+    const kid = path.join(T.base, 'kid');
+    T.g(['init', '-q', '-b', 'main', kid], T.base);
+    T.g(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'kid'], kid);
+    const kidGit = path.join(T.old, '.git', 'modules', 'kid');
+    T.g(['clone', '-q', '--bare', kid, kidGit], T.base);
+    T.g(['config', 'remote.origin.uploadpack', script('u-sub', 'exec git-upload-pack "$@"\n')], kidGit);
+    // a commit the submodule's repository doesn't hold yet: only then does an on-demand fetch fetch it
+    T.g(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'kid 2'], kid);
+    T.g(['config', 'submodule.active', '.'], T.old);
+    const other = path.join(T.base, 'other');
+    T.g(['clone', '-q', '-b', 'chore-canvas-subm', T.org, other], T.base);
+    write(path.join(other, '.gitmodules'), `[submodule "kid"]\n\tpath = kid\n\turl = ${kid}\n`);
+    T.g(['update-index', '--add', '--cacheinfo', `160000,${T.g(['rev-parse', 'HEAD'], kid)},kid`], other);
+    T.g(['add', '.gitmodules'], other);
+    T.g(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'a submodule'], other);
+    T.g(['push', '-q', 'origin', 'chore-canvas-subm'], other);
+    fs.rmSync(path.join(marks, 'u-sub'), { force: true });
+    const subRe = T.run(['canvas', 'edit', 'subm', '--reopen']);
+    assert.equal(subRe.status, 0, `C7x canvas edit --reopen of a branch that adds a submodule\n${subRe.text}`);
+    assert.equal(markOf('u-sub'), '', 'C7x the submodule\'s fetch program never ran');
+    T.g(['worktree', 'remove', '--force', path.join(T.old, '.worktrees', 'chore-canvas-subm')], T.old);
+    T.g(['config', '--unset', 'submodule.active'], T.old);
+    // attr.tree (git 2.43 and later reads attributes from that tree): refused at any scope (final-13b F5)
+    T.g(['config', 'attr.tree', 'HEAD'], T.old);
+    refused('C7y attr.tree', /attr\.tree/);
+    T.g(['config', '--unset', 'attr.tree'], T.old);
   } finally { T.done(); }
 });
 

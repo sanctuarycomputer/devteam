@@ -16629,6 +16629,10 @@ async function cmdCanvas(ask = null) {
     ['core.fsmonitor', 'false'],
     ['core.attributesFile', '/dev/null'],
     ['commit.gpgSign', 'false'],
+    // no submodule fetched along with a read of origin (final-13b F2, a-20261205-140730484): its repository in the
+    // common dir is any session's to write, and its own config (a transport program, a url rewrite) would run
+    ['fetch.recurseSubmodules', 'false'],
+    ['submodule.recurse', 'false'],
     // and every filter driver a config defines runs nothing (an empty command is no filter)
     ...(git(['config', '-z', '--name-only', '--get-regexp', '^filter\\..*\\.(clean|smudge|process)$'], mainRoot) ?? '').split('\0').filter(Boolean).map((k) => [k, '']),
   ];
@@ -16638,15 +16642,14 @@ async function cmdCanvas(ask = null) {
     process.env.GIT_CONFIG_COUNT = String(cfgAt + list.length);
   };
   pin(pinned);
-  // and every filter the .gitattributes of a commit about to be checked out names runs nothing, whichever config
-  // defines it: the canvas's worktree may see config the main checkout doesn't (includeIf onbranch, its own
-  // config.worktree), and its checkout smudges and its add cleans (final-11 F2)
   // and every filter any .gitattributes names runs nothing, whichever config defines it: the canvas's worktree may
   // see config the main checkout doesn't (includeIf onbranch, its own config.worktree), and its checkout smudges
   // and its add cleans (final-11 F2). Read as git reads them (final-12 F1, final-12b F1): each .gitattributes in
   // every folder of the commit about to be checked out, and of the main checkout's working tree, binary or not,
-  // a name ending only at a space, tab, CR or LF (or a NUL, which no config key can hold)
-  const filterNames = (buf, where) => [...buf.toString('latin1').matchAll(/(?:^|[ \t\r\n])filter=([^ \t\r\n\0]+)/g)].map((m) => {
+  // a name ending only at a space, tab, CR or LF (or a NUL, which no config key can hold). Any filter= at all, not
+  // only after a blank (git reads one right after a quoted pattern), and an empty name too, which git honours
+  // (final-13 F1, final-13b F1): pinning more than git applies does no harm
+  const filterNames = (buf, where) => [...buf.toString('latin1').matchAll(/filter=([^ \t\r\n\0]*)/g)].map((m) => {
     try { return new TextDecoder('utf-8', { fatal: true }).decode(Buffer.from(m[1], 'latin1')); } catch { return die(`${where} names a filter that isn't UTF-8: canvas ${sub} can't turn it off; changed nothing`); }
   });
   const pinTreeFilters = (commit) => {
@@ -16696,6 +16699,9 @@ async function cmdCanvas(ask = null) {
     // the name is that url, so another remote's push url, url or program could take canvas's read or push
     const others = (git(['config', '-z', '--name-only', '--get-regexp', '^remote\\..*\\.'], mainRoot) ?? '').split('\0').filter(Boolean)
       .filter((k) => k.slice('remote.'.length, k.lastIndexOf('.')) !== 'origin');
+    // no attr.tree: from git 2.43 it gives the checkout and the add attributes from a tree the pin never read
+    // (final-13b F5)
+    if (setKeys('^attr\\.tree$').length) die(`attr.tree set (git config --show-origin attr.tree): git would take the canvas's attributes from that tree, whose filters canvas ${sub} hasn't turned off; unset it; ${done}`);
     if (others.length) die(`${[...new Set(others)].join(', ')} set (git config --show-origin --get-regexp '^remote\\.'): git applies a remote's config to a read or push by url when its name is the url, so it can send canvas ${sub}'s read or push somewhere other than origin; canvas ${sub} allows no remote but origin; remove it; ${done}`);
     // no credential helper or askpass program from this repository's own config (final-12 F3, final-12b F2): a
     // session can write it, and it runs on every authenticated read; the user's and the system's stay
