@@ -41246,8 +41246,23 @@ function sensorSamples(name, sinceMs = 0) {
 // Nearest-rank quantile: the value at rank ceil(q n).
 const quantile = (xs, q) => { if (!xs.length) return null; const s = [...xs].sort((a, b) => a - b); return s[Math.max(0, Math.ceil(q * s.length) - 1)]; };
 const fmtMs = (ms) => (ms == null ? '-' : ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`);
-// One URL check. Never throws: a failure is a sample like any other.
+// One URL check. Never throws: a failure is a sample like any other. No answer in timeout_s (the
+// abort timer, or the connect's own timeout) is tried once more after HTTP_RETRY_PAUSE_MS before it
+// counts: on a loaded box the timer can fire before an answer that came is handled (daily review
+// 2026-12-05, load 60-130: one fleet's sites 99.6-100% up while two others' read 80-89% from the same
+// box). The sample is the second try's, with retried: { error, ms } of the first, so metrics can tell
+// a confirmed timeout, and an answer on the second try, from a first-try answer. Any other failure (an
+// HTTP status, a refused connection, a bad certificate) is the sample at once, tried once.
+const HTTP_RETRY_PAUSE_MS = 2000;
 async function httpCheck(m) {
+  const first = await httpCheckOnce(m);
+  if (!first.timedOut) { delete first.timedOut; return first; }
+  await new Promise((r) => setTimeout(r, HTTP_RETRY_PAUSE_MS));
+  const second = await httpCheckOnce(m);
+  delete second.timedOut;
+  return { ...second, retried: { error: first.error, ms: first.ms } };
+}
+async function httpCheckOnce(m) {
   const t0 = performance.now();
   try {
     // A redirect is an answer, not up: a health URL that 302s to a login or maintenance page fails
@@ -41272,7 +41287,7 @@ async function httpCheck(m) {
     const words = { ECONNREFUSED: 'connection refused', ENOTFOUND: 'no such host', EAI_AGAIN: 'DNS lookup failed', ECONNRESET: 'connection reset', ETIMEDOUT: 'connection timed out', EHOSTUNREACH: 'host unreachable', CERT_HAS_EXPIRED: 'certificate expired', DEPTH_ZERO_SELF_SIGNED_CERT: 'self-signed certificate', ERR_TLS_CERT_ALTNAME_INVALID: 'certificate does not match the host' };
     // an error's text may quote the URL: never its userinfo or query
     const err = e?.name === 'TimeoutError' ? `no answer in ${m.timeout_s}s` : words[code] ?? sensorShown(String(code ?? e?.cause?.message ?? e?.message ?? e).split(m.url).join(sensorShown(m.url))).slice(0, 160);
-    return { ok: false, status: null, ms: Math.round(performance.now() - t0), error: err };
+    return { ok: false, status: null, ms: Math.round(performance.now() - t0), error: err, timedOut: e?.name === 'TimeoutError' || code === 'UND_ERR_CONNECT_TIMEOUT' };
   }
 }
 // Days until the certificate of an https URL expires (null when it isn't https or can't be read).
@@ -42766,7 +42781,7 @@ async function cmdSensor() {
     if (m.kind === 'http') {
       const r = await httpCheck(m);
       const tls = await tlsDaysLeft(m.url);
-      out(`${m.name}: ${r.ok ? 'ok' : `FAIL ${r.error}`} (HTTP ${r.status ?? '-'}, ${fmtMs(r.ms)})${tls != null ? `, certificate expires in ${tls} days` : ''}`);
+      out(`${m.name}: ${r.ok ? 'ok' : `FAIL ${r.error}`} (HTTP ${r.status ?? '-'}, ${fmtMs(r.ms)})${r.retried ? `, on a second try (the first: ${r.retried.error})` : ''}${tls != null ? `, certificate expires in ${tls} days` : ''}`);
       if (!r.ok) process.exitCode = 1;
       return;
     }
