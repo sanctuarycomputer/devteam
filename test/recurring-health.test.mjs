@@ -66,11 +66,11 @@ function setup(name, jobs, { landedAgo = 200 * DAY } = {}) {
     return id;
   };
   const allLines = () => fs.readdirSync(logDir).flatMap((f) => fs.readFileSync(path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
-  // a run line for a start at `start` (ms): written at start + seconds
-  const addRun = (job, { slot, start, status = 'pass', by = 'supervisor', detector = 'recurring', seconds = 1, excerpt = `${status} output`, ref, exact = false }) => hand(by, {
+  // a run line for a start at `start` (ms): written at start + seconds, or at `at` (a seconds too large for a date)
+  const addRun = (job, { slot, start, status = 'pass', by = 'supervisor', detector = 'recurring', seconds = 1, excerpt = `${status} output`, ref, exact = false, at }) => hand(by, {
     type: 'observation', source: 'recurring', kind: 'recurring-run', subject: `recurring:${job}`, ...(detector ? { detector } : {}), detail: `${job}: ${status}`, severity: 0, valence: 0,
     source_key: `recurring:${job}:${iso(slot)}:hand${n}`, run: { status, slot: iso(slot), seconds, excerpt, ...(ref ? { ref } : {}) },
-  }, start + seconds * 1000, exact);
+  }, at ?? start + seconds * 1000, exact);
   // a check's results, one per status and slot, oldest first, `every` apart, the last starting `endAgo` before NOW
   const results = (job, statuses, { every = DAY, endAgo = HOUR, seconds = 1, ...o } = {}) => statuses.map((status, i) => {
     const slot = NOW - endAgo - (statuses.length - 1 - i) * every;
@@ -167,12 +167,14 @@ test('erroring: 3 errors in the last 10 names it (timeout_s doubled when one tim
 });
 
 test('slow: the median of the last 5 over half of timeout_s names it; at 1800 a stop; exactly half, only 4, or 5 slow then 5 fast names nothing', () => {
-  const T = setup('slow', { slow: check({ timeout_s: 100 }), max: check({ timeout_s: 1800 }), half: check({ timeout_s: 100 }), four: check({ timeout_s: 100 }), fast: check({ timeout_s: 100 }) });
+  const T = setup('slow', { slow: check({ timeout_s: 100 }), max: check({ timeout_s: 1800 }), half: check({ timeout_s: 100 }), four: check({ timeout_s: 100 }), fast: check({ timeout_s: 100 }), huge: check({ timeout_s: 100 }) });
   T.results('slow', FLIPS.map(() => 'pass'), { seconds: [10, 51, 70, 52, 90] });
   T.results('max', FLIPS.map(() => 'pass'), { seconds: [1000, 1000, 1000, 1000, 1000] });
   T.results('half', FLIPS.map(() => 'pass'), { seconds: [10, 50, 70, 50, 90] });
   T.results('four', ['pass', 'pass', 'pass', 'pass'], { seconds: 80 });
   T.results('fast', Array(11).fill('pass'), { seconds: [90, 90, 90, 90, 90, 90, 5, 5, 5, 5, 5] });
+  // kit-781: a huge seconds is a start at the line's own time (runStart), never a throw
+  FLIPS.forEach((_, i) => { const slot = NOW - HOUR - (4 - i) * DAY; T.addRun('huge', { slot, start: slot, seconds: 1e20, at: slot + MIN }); });
   const out = T.orient();
   const b = named(out, 'slow', 'slow');
   assert.ok(b, `orient names slow slow:\n${out}`);
@@ -181,6 +183,9 @@ test('slow: the median of the last 5 over half of timeout_s names it; at 1800 a 
   assert.equal(named(out, 'half', 'slow'), null, 'a median of exactly half names nothing');
   assert.equal(named(out, 'four', 'slow'), null, 'only 4 results names nothing');
   assert.equal(named(out, 'fast', 'slow'), null, 'slow runs before the last 5 count for nothing (the median of all 11 is slow)');
+  const huge = named(out, 'huge', 'slow');
+  assert.ok(huge, `a huge seconds (1e20) yields its signal, no error:\n${out}`);
+  assert.match(huge.since, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/, 'its since is a time');
 });
 
 test('failing-long: a stretch begun over 7 days ago names it with a stop draft; exactly 7 days, a fix ticket (open or merged), an ack or an edit inside the stretch names nothing', () => {
