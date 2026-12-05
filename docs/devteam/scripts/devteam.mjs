@@ -41794,8 +41794,9 @@ function recurringJobHealth() {
     for (const l of r.out.split('\n')) {
       const c = /^C (\S+)$/.exec(l);
       if (c) { cs.push({ ms: Date.parse(c[1]), oid: null }); continue; }
-      const m = /^:\d+ \d+ [0-9a-f]+ ([0-9a-f]+) /.exec(l);
-      if (m && cs.length && cs.at(-1).oid === null) cs.at(-1).oid = /^0+$/.test(m[1]) ? '' : m[1];
+      // the file after the commit: only a plain file (100644) holds jobs, as recurringRegistry.read reads one
+      const m = /^:\d+ (\d+) [0-9a-f]+ ([0-9a-f]+) /.exec(l);
+      if (m && cs.length && cs.at(-1).oid === null) cs.at(-1).oid = m[1] === '100644' && !/^0+$/.test(m[2]) ? m[2] : '';
     }
     return cs.filter((c) => Number.isFinite(c.ms) && c.oid !== null);
   })();
