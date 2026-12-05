@@ -7433,7 +7433,7 @@ function remediationBindingFails(base, sha, approved) {
   if (!changed.length) return [];
   const named = logGet(approved)?.remediation_entries ?? [];
   const words = (n) => `${n}${to[n]?.sha ? ` at ${to[n].sha.slice(0, 12)}` : ' (removed)'}`;
-  if (!named.length) return [`${approved} doesn't name the remediations this changes (${changed.map(words).join(', ')}): ask --class governance-edit --remediations '<the entries>' so the owner sees each one`];
+  if (!named.length) return [`${approved} doesn't name the remediations this changes (${changed.map(words).join(', ')}): ask --class governance-edit --remediations '<the entries>' --recommendation "<the choice you recommend>" so the owner sees each one`];
   const fails = [];
   for (const n of changed) { const row = named.find((x) => x.name === n); if (!row) fails.push(`${approved} doesn't name remediations.${n}: ask again, naming it`); else if (row.entry_hash !== remediationEntryHash(to[n] ?? null)) fails.push(`remediations.${n} isn't what ${approved} showed the owner (${row.sha?.slice(0, 12) ?? 'removed'}): ask again`); }
   for (const r of named) if (!changed.includes(r.name)) fails.push(`${approved} names remediations.${r.name}, which this PR doesn't change: ask again, naming only what it changes`);
@@ -10473,6 +10473,31 @@ function cmdExterior() {
   die('usage: exterior show [--json] | exterior check');
 }
 /* world-model end */
+// Classes that now require a recommendation at ask time: an --approved answer in them approves only as
+// recommended (ownerAnswer, goal set, goal order; so do others, such as ticket and plan merges,
+// recurring-edit, production-remediation, goal-met and registry-attest, whose asks already carry
+// one). ask refuses an owner-decision in one with no --recommendation (askApprovalRecommendation), so
+// the owner's first yes is the one that approves and nothing forces the same question twice.
+const APPROVED_NEEDS_RECOMMENDATION = ['strategy-change', 'self-change', 'exterior-change', 'governance-edit', 'process-edit', 'gate-change', 'goal-change', 'merge-chore'];
+// An older owner-decision in one of those classes, asked with no recommendation: its answer approves
+// nothing at merge (ownerAnswer). It stays the owner's decision, as every answer does: asking it again
+// takes --new-because, and the already-decided refusal points there, never at --approved.
+const approvesNothing = (v) => !!v && v.kind === 'owner-decision' && APPROVED_NEEDS_RECOMMENDATION.includes(v.class) && !String(v.recommendation ?? '').trim() && !isDoorQuestion(v);
+// ask, on an owner-decision in one of those classes: refused with no --recommendation, naming the flag
+// (returned, so ask says it after its check for a decision the owner already made). The kit never
+// picks one itself: which choice approves which text is the supervisor's to say, consistent with the
+// question and its context ("as drafted" doesn't say which draft). { refusal } or { refusal: null }.
+function askApprovalRecommendation({ cls, kind, recommendation }) {
+  if (!APPROVED_NEEDS_RECOMMENDATION.includes(cls) || kind !== 'owner-decision') return { refusal: null };
+  const labels = flags.choices !== undefined ? [].concat(jsonFlag('choices') ?? []).map((c) => String(c?.label ?? '')) : flags.options !== undefined ? listFlag('options').map(String) : [];
+  // given, it is one of the choices when there are any: an answer approves only as recommended, so a
+  // recommendation no choice matches makes every pick approve nothing, and the owner is asked again
+  if (String(recommendation ?? '').trim()) {
+    const norm = (x) => String(x ?? '').trim().toLowerCase();
+    return { refusal: labels.length && !labels.some((l) => norm(l) === norm(recommendation)) ? `--recommendation "${recommendation}" is none of the choices (${labels.map((l) => `"${l}"`).join(', ')}): a ${cls} answer approves only as recommended, so the owner's pick of any of them would approve nothing and they would be asked again; recommend one of them by its label` : null };
+  }
+  return { refusal: `a ${cls} question needs --recommendation: merge --approved (and goal set, goal order) takes the owner's answer to a ${cls} question only when it is the question's recommendation, so a question without one approves nothing and the owner would be asked again. Give --recommendation "<the choice you recommend>", the one whose pick approves what the question and its context say it does${labels.length ? '' : ', or ask it as --kind clarification to gather the owner\'s words'}` };
+}
 function ownerAnswer(qid, what) {
   const q = logGet(qid);
   const v = q?.type === 'question' ? questionView(q) : null;
@@ -11623,7 +11648,7 @@ function answerSpent(v) {
 }
 function reaskWords(v) {
   const door = isDoorQuestion(v);
-  const cite = v.in_words && !v.reading ? `they answered in their own words; read them (answer ${v.id} --read "<label>" --cite "<their words>" --class ${v.class ?? v.kind}) or ask back in its thread` : v.recommendation && v.matched === false && !door ? `they answered other than your recommendation, and that is their decision; act on it, and use it in your recommendations` : `cite the answer instead (--approved ${v.id} on decide or act${door ? `; for a plan under it, act --class approve-plan --approved ${v.id}, and when it was asked for the goal, "- Goal-level door: ${v.id} covers this plan" in the plan review` : ''})`;
+  const cite = approvesNothing(v) ? `that answer approves nothing at merge: it was asked with no recommendation, and a ${v.class} answer approves only as recommended. If you believe the owner meant yes, ask again with --new-because "<why>", quoting their answer (${quoteData(capBytes300(v.answer))}) to the owner; a No or an Edit is theirs and stands` : v.in_words && !v.reading ? `they answered in their own words; read them (answer ${v.id} --read "<label>" --cite "<their words>" --class ${v.class ?? v.kind}) or ask back in its thread` : v.recommendation && v.matched === false && !door ? `they answered other than your recommendation, and that is their decision; act on it, and use it in your recommendations` : `cite the answer instead (--approved ${v.id} on decide or act${door ? `; for a plan under it, act --class approve-plan --approved ${v.id}, and when it was asked for the goal, "- Goal-level door: ${v.id} covers this plan" in the plan review` : ''})`;
   return `the owner already decided this: ${v.id} ${quoteData(capBytes300(v.question))} (answered ${quoteData(capBytes300(v.answer))} on ${String(v.answered_at).slice(0, 10)}). Never ask the owner a decision they have made: ${cite}. If something material changed since, ask again with --new-because "<what changed>", which the owner reads first (supervisor.md §6)`;
 }
 // Returns the --new-because to record: left off when nothing the owner answered is like this.
@@ -11650,6 +11675,8 @@ function askLikeWarnings({ text, question, cls, kind, about, newBecause }) {
   // An answered one-way door covers each plan inside it, whatever kind it was asked as: cited, never asked again.
   for (const c of close.filter((x) => x.d.q).slice(0, 3)) {
     if (isDoorQuestion(c.d.q)) warn(`the owner answered a similar one-way door before: ${c.d.q.id} ${line(c.d.q.question)} (answer: ${line(c.d.q.answer)}). If it covers this decision, withdraw this and cite it, never ask it again (supervisor.md §6): act --class approve-plan --approved ${c.d.q.id}, with "- Goal-level door: ${c.d.q.id} covers this plan" in the plan review when it was asked for the goal`);
+    // one asked with no recommendation approves nothing at merge: never pointed at as one to cite
+    else if (approvesNothing(c.d.q)) warn(`the owner answered a similar question before: ${c.d.q.id} ${line(c.d.q.question)} (answer: ${line(c.d.q.answer)}). It was asked with no recommendation, so it approves nothing at merge (a ${c.d.q.class} answer approves only as recommended); use it in your recommendation`);
     else warn(`the owner answered a similar question before: ${c.d.q.id} ${line(c.d.q.question)} (answer: ${line(c.d.q.answer)}). If it was this very call and that answer is unused, withdraw this and cite it (--approved ${c.d.q.id}); otherwise it approves nothing here, so use it in your recommendation`);
   }
   return newBecause;
@@ -12282,6 +12309,8 @@ function askLine({ thread, about, reask } = {}) {
     l.ref = commit;
     l.blob = blob;
   }
+  // a question whose answer approves only as recommended carries one, so the owner's first yes approves
+  const approvalRec = askApprovalRecommendation({ cls, kind, recommendation });
   // The rating: how much rides on the answer and how soon, and the open questions one answer
   // would settle. The kit orders the Inbox from it (inboxRanks); it is never part of what the
   // owner's answer covers.
@@ -12311,6 +12340,8 @@ function askLine({ thread, about, reask } = {}) {
   const qChange = orderAsked ? { order: orderAsked } : recurringChange ?? goalChangeFlag(cls);
   if (rungC && !from) die("no --from: where this question came from is unknown; name the owner's turn, the relayed-ask record or the record it came from (--from <id>)");
   // a recommendation the card draws as a choice can always be picked, with a note (pickLineBytes)
+  // after the already-decided check, the change a goal-change proposes and --from, so those say their own words first
+  if (approvalRec.refusal) die(approvalRec.refusal);
   if (recommendation && !['goal-approval', 'owner-action', 'review'].includes(kind) && !(secrets ?? []).length && pickLineBytes(recommendation, cls) > LINE_MAX) die(`--recommendation is ${Buffer.byteLength(JSON.stringify(recommendation)) - 2} bytes as the log writes it: the owner picks it as a choice, and their answer line holds it twice beside their note and a standing rule, so keep it to ${pickLabelMax(cls)} bytes or less (the reasons go in --context)`);
   return appendLog({
     type: 'question', kind, class: cls ?? undefined, scope: scope ?? undefined, ticket: flagStr('ticket'), re: flagStr('re'), sensor: flagStr('sensor'), remediation: remediationPin ?? undefined, remediation_entries: remediationEntries, owner_said: ownerSaid ?? undefined, new_because: newBecause?.trim() || undefined, question: q, context: kind === 'goal-approval' ? [ownerText(flagStr('context')), forecastText(logGet(flagStr('goal')), goalForecast(logGet(flagStr('goal')))), registryAttestText(logGet(flagStr('goal')))].filter(Boolean).join('\n\n') : orderAsked ? [context, goalOrderText(orderAsked)].filter(Boolean).join('\n\n') : context,
@@ -20188,7 +20219,7 @@ function cmdGoal() {
     const { by } = writer();
     const approved = flagStr('approved') ?? null;
     if (approved && by !== 'supervisor') die('the owner changes a goal directly; --approved is the supervisor applying an owner answer');
-    if (by === 'supervisor' && (logGet(id).status ?? 'draft') !== 'draft' && !approved) die(`${id} is ${logGet(id).status}; only the owner changes it now (class goal-change): ask a goal-change question with --goal ${id}, then goal set ${id} --approved <qid>`);
+    if (by === 'supervisor' && (logGet(id).status ?? 'draft') !== 'draft' && !approved) die(`${id} is ${logGet(id).status}; only the owner changes it now (class goal-change): ask a goal-change question with --goal ${id} --change '<the change>' --recommendation "<the choice you recommend>", then goal set ${id} --approved <qid>`);
     if (approved) {
       // an earlier answer carried forward with --change is checked as such (its question recorded no change)
       const problem = goalChangeProblem(logGet(approved), id, approved, logGet(approved)?.type === 'question' && !questionView(logGet(approved)).change && flagStr('change') !== undefined ? { carried: true } : null);
@@ -22545,7 +22576,7 @@ function collectMetrics(since, reviewsSince = 0) {
     // Every project has one, an older one too: high (wait keeps raising it, and nothing is held back) until the supervisor has a
     // draft in front of the owner, then medium while the owner reads it.
     const strategyAsked = questions().some((q) => q.status === 'open' && q.class === 'strategy-change');
-    if (live.length && sState !== 'written') add(strategyAsked ? 'medium' : 'high', 'strategy-unwritten', strategyRel, sState === 'missing' ? `${plural(live.length, 'goal')} running and no strategy on ${settings.main_branch}` : `${plural(live.length, 'goal')} running and the strategy is still the template`, `draft it next, while work carries on, in a chore from what you can read, then ask the owner to approve it (ask --class strategy-change --from <id>; supervisor.md §1)${sState === 'missing' ? '; init writes the template' : ''}`);
+    if (live.length && sState !== 'written') add(strategyAsked ? 'medium' : 'high', 'strategy-unwritten', strategyRel, sState === 'missing' ? `${plural(live.length, 'goal')} running and no strategy on ${settings.main_branch}` : `${plural(live.length, 'goal')} running and the strategy is still the template`, `draft it next, while work carries on, in a chore from what you can read, then ask the owner to approve it (ask --class strategy-change --from <id> --links '[{"title":"The strategy","path":"${strategyRel}","ref":"chore-<slug>"}]' --options "Yes, add as drafted" "Edit" --recommendation "Yes, add as drafted"; supervisor.md §1)${sState === 'missing' ? '; init writes the template' : ''}`);
     selfFindings(add);
     exteriorFindings(add);
     const all = questions();
@@ -23770,7 +23801,7 @@ function goalMovesNow() {
     if (no && !sameAnswer(no.answer, GOAL_MET_CHOICES[0].label)) {
       const note = String(no.answer).includes(' — ') ? String(no.answer).split(' — ').slice(1).join(' — ').trim() : '';
       if (!ts.some((t) => t.created_at > no.answered_at)) return at({ move: 're-plan-after-no', words: `Re-plan: you said it isn't met yet${note ? ` (${note})` : ''}`, holder: 'supervisor', since: no.answered_at }); // G18
-      if (read && lastMerge > no.answered_at && last && no.met?.basis === goalMetBasis(g) && no.met?.reading?.value === last.measure.value) return at({ move: 're-plan-or-change-measure', words: "Work merged since your No and the measure hasn't moved: re-plan, or propose a change to the measure", holder: 'supervisor', since: lastMerge, command: `ask --class goal-change --goal ${id} --change '{"measure": …}' --question "…"` }); // G18b
+      if (read && lastMerge > no.answered_at && last && no.met?.basis === goalMetBasis(g) && no.met?.reading?.value === last.measure.value) return at({ move: 're-plan-or-change-measure', words: "Work merged since your No and the measure hasn't moved: re-plan, or propose a change to the measure", holder: 'supervisor', since: lastMerge, command: `ask --class goal-change --goal ${id} --change '{"measure": …}' --question "…" --recommendation "…"` }); // G18b
     }
     if (last && (currentMilestone(g) || !reached(g, m.target, last.measure.value))) return at({ move: 're-plan-measure-short', words: "Re-plan: the work merged but the measure didn't move enough", holder: 'supervisor', since: last.created_at }); // G19
     return at({ move: 'no-next-move', words: 'No next move', holder: 'nobody', since: lastChange }); // G20
@@ -49050,7 +49081,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   browser-guard [--port n]        the browser's egress guard on its own (browser serve starts it; for tests): a loopback forward proxy that refuses this machine's network; prints {"browser":1,"port":n}
   ${BROWSER_USAGE}   supervisor: the supervisor's own Chrome (Node 22+), in a tmux window beside yours, with one private profile per project under ~/.devteam/browser/; profiles lists them as JSON, and forget removes one (every site in it signed out); a password or one-time code goes in on stdin, never as an argument (other local users can read a command line): browser type <ref> --stdin
   preview start <name>            run a kit-started preview again, on its name and port
-  ask --question q [--kind k] [--class c] [--reasons r…] [--recommendation r] [--confidence 0-1] [--default d [--deadline 15m|2h|<time> (incident-fix)] | --no-default "<why silence can't be a yes>"] [--owner-said "<the owner's words, verbatim>"] [--choices '[{"label","detail","effect"}…]' | --options "a" "b"… (each choice its own value, or one JSON array)] [--rule-scope s] [--goal g-… (goal-approval, goal-met: the kit writes a goal-met question)] [--links '[{"title","path","ref"}|{"title","url"}|{"title","link"}…]' (link: a registry id)] [--blocks ids] [--evidence ids] [--ticket id] [--re m-…] [--note path] [--secrets '[{"name","kind":"string|file","sink"[,"from":"repo:<id>:rails-credentials|sops:…"]}…]' (owner-action; from: the owner grants a copy of a text value from another repo's store, quoted in it; secret sinks)]
+  ask --question q [--kind k] [--class c] [--reasons r…] [--recommendation r (an owner-decision in strategy-change, self-change, exterior-change, governance-edit, process-edit, gate-change, goal-change or merge-chore needs one)] [--confidence 0-1] [--default d [--deadline 15m|2h|<time> (incident-fix)] | --no-default "<why silence can't be a yes>"] [--owner-said "<the owner's words, verbatim>"] [--choices '[{"label","detail","effect"}…]' | --options "a" "b"… (each choice its own value, or one JSON array)] [--rule-scope s] [--goal g-… (goal-approval, goal-met: the kit writes a goal-met question)] [--links '[{"title","path","ref"}|{"title","url"}|{"title","link"}…]' (link: a registry id)] [--blocks ids] [--evidence ids] [--ticket id] [--re m-…] [--note path] [--secrets '[{"name","kind":"string|file","sink"[,"from":"repo:<id>:rails-credentials|sops:…"]}…]' (owner-action; from: the owner grants a copy of a text value from another repo's store, quoted in it; secret sinks)]
   secret post <qid> [--file NAME=path] [--json] [--from-sources [--grant <digest>]]   owner: post a question's secrets straight to their sinks; never logged (secret sinks lists them; --from-sources copies those named from another repo's store, after a typed yes or with the dashboard's --grant)
   ask --kind review --page <repo path> --ref <branch|sha> [--data <repo path>] [--result-schema <repo path>] [--allow-partial] --question q [--context c] [--class c] [--reasons r…] [--ticket id] [--blocks ids] [--re m-…]
                                   supervisor: an agent-drawn page for rows the owner decides; pins page, data and result schema to a commit and their sha256s
