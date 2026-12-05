@@ -6895,8 +6895,10 @@ function approvalStats(since = 0, ts = tickets()) {
   // a merged or superseded ticket's approval is history: nothing is left to check
   const over = (x) => !isActive(ts.get(x.id)) || !!mergeShaFor(x.id);
   const unchecked = [];
+  // a ticket whose records are in a repo this machine can't read is skipped: link-unreachable says why
+  const readable = (id) => recordsInHomeId(id) || !!factsRepo(id);
   for (const x of latest.values()) {
-    if (x.how === 'unrecorded' || x.at < Math.max(since, recentFrom) || over(x)) continue;
+    if (x.how === 'unrecorded' || x.at < Math.max(since, recentFrom) || over(x) || !readable(x.id)) continue;
     let gap = null;
     try { gap = selfCheckGap(x.id, x.stage); } catch { gap = null; }
     // a draft committed now that a passing check read is checked, whatever the approval said
