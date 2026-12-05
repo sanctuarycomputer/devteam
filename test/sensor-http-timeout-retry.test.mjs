@@ -143,6 +143,24 @@ test('httpTimedOut: the abort timer and undici\'s connect timeout are timeouts; 
   assert.equal(f(null), false, 'nothing');
 });
 
+test('sensorPollWorstS and the poll limit: a URL check counts both tries, so a long timeout_s still fits', () => {
+  const SRC = fs.readFileSync(new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8');
+  const lines = ['const HTTP_RETRY_PAUSE_MS = ', 'const sensorPollWorstS = ', 'const sensorPollBudgetMs = '].map((p) => SRC.split('\n').find((l) => l.startsWith(p)));
+  assert.ok(lines.every(Boolean), 'devteam.mjs declares each on one line');
+  const { worst, budget } = vm.runInContext(`${lines.join('\n')}\n({ worst: sensorPollWorstS, budget: sensorPollBudgetMs })`, vm.createContext({}));
+  assert.equal(worst({ kind: 'http', timeout_s: 31 }), 64, 'two tries of 31 s and the 2 s pause');
+  assert.equal(worst({ kind: 'probe', probe_timeout_s: 45 }), 45, 'a probe: its own timeout');
+  // at 59 s and up one try's limit (timeout_s + 60) no longer covers two: the doubling is what keeps the poll alive
+  for (const t of [59, 60, 90]) {
+    const b = budget([{ kind: 'http', timeout_s: t }]);
+    assert.ok(b >= (2 * t + 2) * 1000 + 60000, `timeout_s ${t}: ${b} ms covers both tries and the minute`);
+    assert.ok(b > (t + 60) * 1000, `timeout_s ${t}: more than one try's limit`);
+  }
+  assert.equal(budget([{ kind: 'probe', probe_timeout_s: 60 }, { kind: 'http', timeout_s: 10 }]), 120000, 'the slowest, not the sum: they run in parallel');
+  assert.equal(budget([{ kind: 'stream' }]), 60000, 'no probe or URL check: the minute alone');
+  for (const t of [1.2, 1.3, 33.1, 33.4]) assert.ok(Number.isInteger(budget([{ kind: 'http', timeout_s: t }])), `timeout_s ${t}: whole ms, as spawnSync needs`);
+});
+
 test('sensor test says when its answer came on a second try', async () => {
   const S = await server('st');
   const F = fixture('sensor-test', { web: { kind: 'http', url: `http://127.0.0.1:${S.port}/up`, timeout_s: 1 } });

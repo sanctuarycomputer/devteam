@@ -41260,6 +41260,8 @@ const httpTimedOut = (e) => e?.name === 'TimeoutError' || e?.cause?.code === 'UN
 // The longest one poll of a sensor can take, in seconds: a probe's probe_timeout_s; a URL check's two
 // tries of timeout_s and the pause between them.
 const sensorPollWorstS = (m) => (m.kind === 'http' ? 2 * m.timeout_s + HTTP_RETRY_PAUSE_MS / 1000 : m.probe_timeout_s);
+// wait's limit on one poll, in whole ms (spawnSync throws on a fraction): a minute past the slowest sensor's worst case, as they run in parallel
+const sensorPollBudgetMs = (ms) => Math.ceil((Math.max(0, ...ms.filter((m) => m.kind === 'probe' || m.kind === 'http').map(sensorPollWorstS)) + 60) * 1000);
 async function httpCheck(m) {
   const first = await httpCheckOnce(m);
   if (!first.timedOut) { delete first.timedOut; return first; }
@@ -42991,7 +42993,7 @@ function cmdWait() {
     if (!ms.length) return [];
     try { ensureStreams(self); } catch (e) { if (!pollWarned) process.stderr.write(`devteam: a stream collector didn't start: ${e.message}\n`); }
     if (!ms.some((m) => sensorDue(m, sensorState(m.name)))) return [];
-    const budget = (Math.max(0, ...ms.filter((m) => m.kind === 'probe' || m.kind === 'http').map(sensorPollWorstS)) + 60) * 1000;
+    const budget = sensorPollBudgetMs(ms);
     if (trace) started.push(['sensor', 'poll', '--due', '--json']);
     const r = spawnSync(...kitChild([self, 'sensor', 'poll', '--due', '--json']), { cwd: mainRoot, env: { ...process.env, NODE_USE_ENV_PROXY: '1' }, encoding: 'utf8', timeout: budget, maxBuffer: 8 * 1024 * 1024 });
     // a poll killed after it printed still said its alerts
