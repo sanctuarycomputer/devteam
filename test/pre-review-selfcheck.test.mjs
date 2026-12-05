@@ -83,6 +83,9 @@ test('A1: a spec draft fails the check its mutant breaks, and passes whole', () 
     assert.deepEqual(failed(sc('sc-01-spec', ['spec']).out), ['today-sources'], 'no Today (sources) fails today-sources');
     commit('sc-01-spec', { 'spec.md': SPEC.replace('## Refusals and edges', '## Notes') });
     assert.deepEqual(failed(sc('sc-01-spec', ['spec']).out), ['refusals-and-edges'], 'no Refusals and edges fails refusals-and-edges');
+    // an escaped pipe is a pipe inside a cell (GFM, tableCells), not a border: the columns hold
+    commit('sc-01-spec', { 'spec.md': SPEC.replace('| C1 | it works | the call is removed | node test/x.mjs → AssertionError: expected 1 |', '| C1 | it matches `a\\|b` | the regex is dropped | rg -n "file\\|share" src → src/a.mjs:3: no match |') });
+    assert.deepEqual(failed(sc('sc-01-spec', ['spec']).out), [], 'escaped pipes in a check and a red seen cell keep the columns');
   } finally { F.done(); }
 });
 
@@ -102,6 +105,9 @@ test('A2: a plan draft fails the check its mutant breaks, and passes whole', () 
     assert.deepEqual(failed(sc('sc-02-plan', ['plan']).out), ['tasks-buildable'], 'a task with no Model line fails');
     commit('sc-02-plan', { 'plan.md': PLAN.replace('## TL;DR', '## Summary') });
     assert.ok(failed(sc('sc-02-plan', ['plan']).out).includes('tldr-shape'), 'no TL;DR fails its shape');
+    // a bullet nested by a tab is nested (an uncited one is Minor, not this gate's); a no-task reason may hold parentheses
+    commit('sc-02-plan', { 'plan.md': PLAN.replace('- Test it with a fixture (Task 2)\n', '- Test it with a fixture (Task 2)\n\t- one fixture, no network\n').replace('(no task: context)', '(no task: context (what the reader knows))') });
+    assert.deepEqual(failed(sc('sc-02-plan', ['plan']).out), [], 'a tab-nested bullet needs no citation, and a reason with parentheses cites');
   } finally { F.done(); }
 });
 
@@ -142,6 +148,7 @@ test('A4: a pass needs every rule ticked with evidence, and only a run with tick
     assert.equal(got.length, 2, 'both ticked runs are recorded');
     assert.deepEqual([got[0].selfcheck.ok, got[1].selfcheck.ok], [false, true]);
     assert.equal(got[1].sha, sha, 'the line names the commit it checked');
+    assert.equal(got[1].selfcheck.draft, F.g(['rev-parse', `${sha}:docs/devteam/project/tickets/sc-05-ticks/plan.md`], F.old), 'and the draft it read, by its blob');
     assert.deepEqual(got[1].selfcheck.ticks.map((t) => t.rule), ['worker.md §4', 'quality.md §6']);
     assert.equal(F.run(F.old, ['log-check']).status, 0, 'the line passes log-check');
   } finally { F.done(); }
@@ -158,6 +165,18 @@ test('A5: a worker\'s review request at spec or plan waits for a passing self-ch
     assert.match(refused.err, /selfcheck spec/);
     assert.equal(sc('sc-06-send', ['spec', '--tick', '1: ran C1 against main; its red line is in the table']).status, 0);
     F.ok(F.old, ['send', 'supervisor', 'spec reviewed; approve please', '--kind', 'review-request'], W('sc-06-send'));
+    // the pass is bound to the draft it read: an edit after it needs a fresh check
+    commit('sc-06-send', { 'spec.md': SPEC.replace('it lasts', 'it lasts a restart') });
+    const stale = F.run(F.old, ['send', 'supervisor', 'spec changed; approve please', '--kind', 'review-request'], W('sc-06-send'));
+    assert.notEqual(stale.status, 0, 'refused after the draft changed');
+    assert.match(stale.err, /not the draft its last passing self-check read/);
+    assert.equal(sc('sc-06-send', ['spec', '--tick', '1: ran C1 against main again; the red line is unchanged']).status, 0);
+    F.ok(F.old, ['send', 'supervisor', 'spec changed; approve please', '--kind', 'review-request'], W('sc-06-send'));
+    // a ticket past its spec and plan reviews (contract, build) is never asked: no check, and the request goes through
+    add('sc-11-past');
+    commit('sc-11-past', { 'spec.md': 'no longer the shape\n' });
+    F.ok(F.old, ['phase', 'contract'], W('sc-11-past'));
+    F.ok(F.old, ['send', 'supervisor', 'the contract word, please', '--kind', 'review-request'], W('sc-11-past'));
     // at build, nothing to self-check: a request for a stage word goes through
     add('sc-07-build');
     F.ok(F.old, ['phase', 'build'], W('sc-07-build'));
@@ -180,10 +199,16 @@ test('A6: metrics splits first-pass rejection by whether the reviewed draft was 
     add('sc-09-unchecked');
     const plain = commit('sc-09-unchecked', { 'spec.md': SPEC });
     commit('sc-09-unchecked', { 'reviews/spec-1.md': rec('CHANGES', plain) });
+    // a records-in-home review: its Verdict names a code commit this repo doesn't have, and - Records: the
+    // records commit it read; the draft is read there
+    add('sc-10-home');
+    const homeRec = commit('sc-10-home', { 'spec.md': SPEC });
+    assert.equal(sc('sc-10-home', ['spec', '--tick', '1: ran C1 against main; its red line is in the table']).status, 0);
+    commit('sc-10-home', { 'reviews/spec-1.md': rec('APPROVE', 'b'.repeat(40)).replace(`- Date: ${today}`, `- Date: ${today}\n- Records: ${homeRec}`) });
     const st = json(F.sup(['metrics', '--json'])).reviews.by_stage.spec;
-    assert.deepEqual(st.self_checked, { first_passes: 1, rejected: 0, rejection_rate: 0 });
+    assert.deepEqual(st.self_checked, { first_passes: 2, rejected: 0, rejection_rate: 0 });
     assert.deepEqual(st.unchecked, { first_passes: 1, rejected: 1, rejection_rate: 1 });
-    assert.deepEqual(st.last_7d.self_checked, { first_passes: 1, rejected: 0, rejection_rate: 0 });
+    assert.deepEqual(st.last_7d.self_checked, { first_passes: 2, rejected: 0, rejection_rate: 0 });
     assert.deepEqual(st.last_7d.unchecked, { first_passes: 1, rejected: 1, rejection_rate: 1 });
   } finally { F.done(); }
 });

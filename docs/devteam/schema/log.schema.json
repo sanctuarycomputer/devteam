@@ -702,6 +702,7 @@
             "properties": {
               "stage": { "description": "spec or plan.", "enum": ["spec", "plan"] },
               "ok": { "description": "Every check on the draft passed and every rule was ticked with evidence.", "type": "boolean" },
+              "draft": { "description": "Git's blob id of the <stage>.md it read on the ticket's records branch: the pass holds for that content only, so a review request after an edit needs a fresh check.", "type": "string", "pattern": "^[0-9a-f]{40,64}$" },
               "rules": { "description": "The rules it was asked to tick, most cited first.", "type": "array", "items": { "type": "string", "maxLength": 80 }, "maxItems": 10 },
               "failed": { "description": "The checks that failed and the rules left unticked.", "type": "array", "items": { "type": "string", "maxLength": 80 }, "maxItems": 20 },
               "ticks": {

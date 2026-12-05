@@ -6795,7 +6795,7 @@ function reviewStats(since = 0) {
     if (r.date === null) byStage[r.stage].undated++;
     if (since && (r.date === null || r.date < since)) continue;
     // a ticket's first pass at spec or plan, by whether its draft passed selfcheck first (worker.md §4)
-    const split = checkable && r.ticket ? (selfCheckedBefore(r.ticket, r.stage, r.sha) ? 'self_checked' : 'unchecked') : null;
+    const split = checkable && r.ticket ? (selfCheckedBefore(r.ticket, r.stage, r.sha, { records: r.records, at: r.date }) ? 'self_checked' : 'unchecked') : null;
     const tally = (o) => { if (split && o[split]) { o[split].first_passes++; if (r.verdict === 'CHANGES') o[split].rejected++; } };
     tally(byStage[r.stage]);
     if (r.date !== null && r.date >= recentFrom) {
@@ -18260,7 +18260,8 @@ const mdSection = (lines, re) => {
   for (const l of lines.slice(at + 1)) { if (/^#{1,2}\s/.test(l.trim())) break; body.push(l); }
   return body;
 };
-const mdCells = (l) => l.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
+// a row's cells as the kit reads every table (tableCells): an escaped \| is a pipe inside a cell, not a border
+const mdCells = (l) => tableCells(l);
 const mdSeparator = (l) => /^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(l.trim());
 // every table in the text: its header cells and its data rows' cells
 function mdTables(lines) {
@@ -18315,11 +18316,13 @@ function selfCheckDraft(stage, text) {
   });
   const tldr = mdSection(lines, /^##\s+TL;?DR\b/i) ?? [];
   const HEADER_FIELD = /^\s{0,3}[-*+]\s+(?:\*\*|__)?(?:goal|architecture|tech[\s-]?stack|spec)(?:\*\*|__)?\s*:/i;
-  const CITE = /\((tasks?\s+[^()]*|no task:[^()]*)\)[\s.]*$/i;
+  // (Task N…) at the end, or (no task: <why>), whose why may hold parentheses of its own
+  const cite = (l) => l.match(/\((tasks?\s+[^()]*)\)[\s.]*$/i) ?? l.match(/\((no task:.*)\)[\s.]*$/i);
   const uncited = [];
   const missing = new Set();
-  for (const l of tldr.filter((x) => /^\s{0,3}[-*+]\s+\S/.test(x) && !/^\s{2,3}[-*+]/.test(x) && !HEADER_FIELD.test(x))) {
-    const c = l.trim().match(CITE);
+  // top level: at most one space before the marker; a tab or two spaces nests it (worker.md §4: an uncited nested bullet is Minor, not this gate's)
+  for (const l of tldr.filter((x) => /^ ?[-*+]\s+\S/.test(x) && !HEADER_FIELD.test(x))) {
+    const c = cite(l.trim());
     if (!c) { uncited.push(l.trim().replace(/^[-*+]\s+/, '').slice(0, 50)); continue; }
     if (/^tasks?\s/i.test(c[1])) for (const n of c[1].match(/\d+/g) ?? []) if (!tasks.has(n)) missing.add(n);
   }
@@ -18340,19 +18343,34 @@ function selfCheckRules(stage) {
 }
 // A passing self-check line of this ticket at this stage, newest last.
 const selfChecks = (id, stage) => logObjects('phase').filter((p) => p.created_by === id && isObj(p.selfcheck) && p.selfcheck.stage === stage && p.selfcheck.ok === true).sort(byTime);
+// The draft a self-check is bound to: git's id of <stage>.md's content on the ticket's records
+// branch (or at a commit), or null. An edit after the check is another blob, so it needs a fresh check.
+const draftPath = (R, id, stage) => `${R.projectRel}/tickets/${id}/${stage}.md`;
+const draftBlob = (R, id, stage, ref) => (R && ref ? R.git(['rev-parse', '--verify', '-q', `${ref}:${draftPath(R, id, stage)}`]) || null : null);
+const ticketDraftRef = (R, id) => [`ticket/${id}`, `origin/ticket/${id}`].find((r) => R.resolveCommit(r)) ?? null;
 // The stage the ticket's work is at: its last phase that is work, not waiting.
 const WORK_PHASES = ['spec', 'plan', 'contract', 'build', 'verify', 'final-review', 'merging', 'done'];
 const workStageOf = (id) => logObjects('phase').filter((p) => p.created_by === id && WORK_PHASES.includes(p.to)).sort(byTime).pop()?.to ?? null;
 // Was the draft a first pass reviewed self-checked first? A passing check at that commit or an ancestor of it.
 const selfCheckMemo = new Map();
-function selfCheckedBefore(id, stage, sha) {
-  if (!sha || !/^[0-9a-f]{7,40}$/.test(sha)) return false;
-  const k = `${id}\0${stage}\0${sha}`;
+// A records-in-home ticket's review names the home commit of its records (- Records:) beside the code
+// sha of its Verdict: the draft is read at the records commit when there is one. A check is bound to its
+// draft: one that read the same <stage>.md content as the reviewed commit holds counts; a check from
+// before that binding (no draft) counts by its commit being the reviewed one or an ancestor of it.
+// A check logged after the review (re-run after a rejection) never counts for it.
+function selfCheckedBefore(id, stage, sha, { records = null, at = null } = {}) {
+  const at0 = records && /^[0-9a-f]{40}$/.test(records) ? records : sha;
+  if (!at0 || !/^[0-9a-f]{7,40}$/.test(at0)) return false;
+  const k = `${id}\0${stage}\0${at0}\0${at ?? ''}`;
   if (selfCheckMemo.has(k)) return selfCheckMemo.get(k);
   let R = null;
   try { R = recordsInHomeId(id) ? repo('home') : factsRepo(id); } catch { R = null; }
   const cwd = R && R.name !== 'home' ? R.root : undefined;
-  const hit = selfChecks(id, stage).some((p) => p.sha && (sha.startsWith(p.sha) || p.sha.startsWith(sha) || (R && ancestorOf(p.sha, sha, cwd) === true)));
+  let reviewed = null;
+  try { reviewed = draftBlob(R, id, stage, at0); } catch { reviewed = null; }
+  // a review dated to the day only (midnight) can't order a check on that day: not used then
+  const before = (p) => !at || at % 86400000 === 0 || Date.parse(p.created_at) <= at;
+  const hit = selfChecks(id, stage).filter(before).some((p) => (p.selfcheck.draft && reviewed ? p.selfcheck.draft === reviewed : p.sha && (at0.startsWith(p.sha) || p.sha.startsWith(at0) || (R && ancestorOf(p.sha, at0, cwd) === true))));
   selfCheckMemo.set(k, hit);
   return hit;
 }
@@ -18363,9 +18381,10 @@ function cmdSelfcheck() {
   const id = currentTicketId() ?? die('selfcheck is a worker\'s: it needs DEVTEAM_TICKET or a ticket/<id> branch');
   if (!tickets().has(id)) die(`no ticket ${id} in the graph`);
   const R = recordsRepo(id);
-  const ref = [`ticket/${id}`, `origin/ticket/${id}`].find((r) => R.resolveCommit(r));
+  const ref = ticketDraftRef(R, id);
   const sha = ref ? R.git(['rev-parse', ref]) : null;
-  const text = ref ? R.git(['show', `${ref}:${R.projectRel}/tickets/${id}/${stage}.md`]) : null;
+  const text = ref ? R.git(['show', `${ref}:${draftPath(R, id, stage)}`]) : null;
+  const draft = draftBlob(R, id, stage, ref);
   if (text === null) die(`no ${stage}.md for ${id} on ticket/${id}: commit the draft first; the self-check reads what the reviewer will`);
   const checks = selfCheckDraft(stage, text);
   const { from, rules } = selfCheckRules(stage);
@@ -18388,7 +18407,7 @@ function cmdSelfcheck() {
   const record = ticks.length > 0;
   if (record) {
     const prev = logObjects('phase').filter((p) => p.created_by === id).sort(byTime).pop() ?? null;
-    appendLog({ type: 'phase', from: prev?.to ?? null, to: prev?.to && prev.to !== 'starting' ? prev.to : stage, task: prev?.task, sha: sha ?? undefined, selfcheck: { stage, ok, rules: rules.map((r) => r.rule), failed: [...failed.map((c) => c.check), ...unticked.map((r) => `unticked: ${r.rule}`)].slice(0, 20).map((x) => x.slice(0, 80)), ticks: [...ticked].map(([rule, evidence]) => ({ rule, evidence: evidence.slice(0, 200) })) } }, id);
+    appendLog({ type: 'phase', from: prev?.to ?? null, to: prev?.to && prev.to !== 'starting' ? prev.to : stage, task: prev?.task, sha: sha ?? undefined, selfcheck: { stage, ok, ...(draft ? { draft } : {}), rules: rules.map((r) => r.rule), failed: [...failed.map((c) => c.check), ...unticked.map((r) => `unticked: ${r.rule}`)].slice(0, 20).map((x) => x.slice(0, 80)), ticks: [...ticked].map(([rule, evidence]) => ({ rule, evidence: evidence.slice(0, 200) })) } }, id);
   }
   if (flags.json) { json({ stage, ticket: id, sha, ok, recorded: record, checks, rules_from: from, rules: rules.map((r) => ({ ...r, ticked: ticked.get(r.rule) ?? null })), problems: tickProblems }); if (!ok) process.exitCode = 1; return; }
   const said = [`self-check of ${id}'s ${stage} at ${sha ? sha.slice(0, 12) : '?'}${ok ? ': PASS' : ': not yet'}`, '', 'checks on the draft:'];
@@ -35444,7 +35463,15 @@ function cmdSend() {
   // a worker's spec or plan goes to its review self-checked (worker.md §4, selfcheck)
   if (kind === 'review-request' && writerClass(from) === 'ticket' && tickets().has(from)) {
     const stage = workStageOf(from);
-    if (SELFCHECK_STAGES.includes(stage) && !selfChecks(from, stage).length) die(`a review request on a ${stage} follows a passing self-check: run \`devteam.mjs selfcheck ${stage}\` on the committed draft, fix what it finds and tick its rules (worker.md §4), then send this again`);
+    // Only a ticket whose work is at spec or plan: one past its review (contract, build and on) is never asked.
+    if (SELFCHECK_STAGES.includes(stage)) {
+      const passed = selfChecks(from, stage);
+      if (!passed.length) die(`a review request on a ${stage} follows a passing self-check: run \`devteam.mjs selfcheck ${stage}\` on the committed draft, fix what it finds and tick its rules (worker.md §4), then send this again`);
+      // bound to the draft it checked: the committed <stage>.md must be that same content now
+      const R = recordsRepo(from);
+      const draft = draftBlob(R, from, stage, ticketDraftRef(R, from));
+      if (!passed.some((p) => p.selfcheck.draft && p.selfcheck.draft === draft)) die(`the ${stage} on ticket/${from} is not the draft its last passing self-check read (it changed since, or it isn't committed): run \`devteam.mjs selfcheck ${stage}\` again on the committed draft, then send this again`);
+    }
   }
   const sha = flagStr('sha') ?? (kind === 'merge-request' ? cwdGit(['rev-parse', 'HEAD']) : null);
   let re = flagStr('re') ?? null;
