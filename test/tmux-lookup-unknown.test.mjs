@@ -32,7 +32,14 @@ test('U1: a lookup of the responder\'s window that fails or times out is unknown
   assert.equal(down(''), undefined, 'control: the responder is up and nothing fails');
   await t.test('U1a: list-windows fails: unknown, no responder-down', () => assert.equal(down('list-windows=fail'), undefined));
   await t.test('U1b: list-windows times out (killed): unknown, no responder-down', () => assert.equal(down('list-windows=kill'), undefined));
-  await t.test('U1c: has-session times out: unknown, no responder-down', () => assert.equal(down('has-session=kill'), undefined));
+  await t.test('U1c: has-session times out: unknown, no responder-down, and a start refuses rather than read it as no session', () => {
+    assert.equal(down('has-session=kill'), undefined);
+    // read as absent, the start would make a session (and fail on the one there); unknown says so and stops
+    const r = F.run(F.old, ['responder', '--resume'], shim('has-session=kill'));
+    assert.notEqual(r.status, 0);
+    assert.match(r.err, /tmux did not answer about/);
+    assert.equal(F.windows().filter((w) => w === 'responder').length, 1);
+  });
   await t.test('U1d: list-panes fails or times out: unknown, no responder-down', () => {
     assert.equal(down('list-panes=fail'), undefined);
     assert.equal(down('list-panes=kill'), undefined);
@@ -51,6 +58,17 @@ test('U1: a lookup of the responder\'s window that fails or times out is unknown
     assert.notEqual(r.status, 0);
     assert.match(r.err, /tmux did not answer/);
     assert.equal(F.windows().filter((w) => w === 'responder').length, 1);
+  });
+  await t.test('U1i: responder --resume while the pane list fails or times out never kills the live responder', () => {
+    const id = () => F.tmux(['list-windows', '-t', `=${F.session}`, '-F', '#{window_id} #W']).stdout.split('\n').find((l) => l.endsWith(' responder'));
+    const before = id();
+    assert.ok(before, 'the responder window is there');
+    for (const spec of ['list-panes=fail', 'list-panes=kill']) {
+      const r = F.run(F.old, ['responder', '--resume'], shim(spec));
+      assert.notEqual(r.status, 0, `${spec}: ${r.out}`);
+      assert.match(r.err, /tmux did not answer about the pane/, spec);
+      assert.equal(id(), before, `${spec}: the same window, not a new one`);
+    }
   });
   await t.test('U1h: an owner\'s turn while the lookup fails goes to the supervisor, never to a pane nobody could find', () => {
     const owner = { PATH: `${bin}:${process.env.PATH}`, TMUX_SHIM: 'list-windows=fail' };

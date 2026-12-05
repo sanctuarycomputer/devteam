@@ -35031,9 +35031,11 @@ const paneTables = new Map();
 function paneTable(session, { fresh = false } = {}) {
   const hit = paneTables.get(session);
   if (hit && !fresh && Date.now() - hit.at < 5000) return hit.rows;
-  const listed = sh('tmux', ['list-panes', '-s', '-t', session, '-F', '#{window_index}\t#{window_name}\t#{pane_active}\t#{pane_dead}\t#{pane_current_command}']);
+  // null rows: no such session (tmux said so), or unknown (it did not answer), which the cache keeps apart
+  const asked = tmuxAsk(['list-panes', '-s', '-t', session, '-F', '#{window_index}\t#{window_name}\t#{pane_active}\t#{pane_dead}\t#{pane_current_command}']);
+  const listed = asked.ok ? asked.out.trim() : null;
   const rows = listed === null ? null : listed.split('\n').filter(Boolean).map((l) => l.split('\t')).filter((r) => r[2] === '1').map(([index, name, , dead, cmd]) => ({ index, name, dead, cmd: cmd ?? '' }));
-  paneTables.set(session, { at: Date.now(), rows });
+  paneTables.set(session, { at: Date.now(), rows, unknown: !asked.ok && !asked.none });
   return rows;
 }
 function resolvePane(target) {
@@ -35048,14 +35050,16 @@ function resolvePane(target) {
     let rows = paneTable(session);
     let row = find(rows);
     if (!row) { rows = paneTable(session, { fresh: true }); row = find(rows); }
-    // unknown: the list failed or timed out, which says nothing about the window
-    if (rows === null) return { problem: `no tmux session "${session}"`, unknown: true };
+    // unknown only when the list failed or timed out, which says nothing about the window; tmux saying
+    // there is no such session (or no server) is an answer: the session is gone
+    if (rows === null) return { problem: `no tmux session "${session}"`, ...(paneTables.get(session)?.unknown ? { unknown: true } : {}) };
     if (!row) return { problem: `no tmux window "${win}" in session "${session}"` };
     exact = `${session}:${row.index}`;
     ({ dead, cmd } = row);
   } else {
-    const info = sh('tmux', ['display-message', '-p', '-t', exact, '#{pane_dead} #{pane_current_command}']);
-    if (info === null) return { problem: `cannot inspect ${exact}`, unknown: true };
+    const asked = tmuxAsk(['display-message', '-p', '-t', exact, '#{pane_dead} #{pane_current_command}']);
+    if (!asked.ok) return { problem: `cannot inspect ${exact}`, ...(asked.none ? {} : { unknown: true }) };
+    const info = asked.out.trim();
     [dead, cmd = ''] = info.split(' ');
   }
   if (dead === '1') return { problem: `the pane in ${exact} has exited` };
@@ -48038,7 +48042,10 @@ function responderWindowRefusal(w) {
   if (!flags.resume) return `the responder is already running in ${w.shown} (responder --stop first, or --resume to restart it there)`;
   // a fresh look, never the few-seconds pane cache: a start just before this one may have an agent up by now
   paneTable(`=${w.session}`, { fresh: true });
-  if (!resolvePane(w.target).problem) return `${w.shown} has a live agent; responder --stop first`;
+  const pane = resolvePane(w.target);
+  // its pane list failed or timed out: whether an agent runs there is unknown, so nothing is killed
+  if (pane.unknown) return `tmux did not answer about the pane in ${w.shown} (the box may be loaded); try again in a minute`;
+  if (!pane.problem) return `${w.shown} has a live agent; responder --stop first`;
   return null;
 }
 // A thread's turns from the log's own lines (created_by, created_at), never the view, which names
