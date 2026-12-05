@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
+import vm from 'node:vm';
 import { bareProject } from './lib/kit.mjs';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-http-retry-'));
@@ -30,7 +31,7 @@ async function server(name) {
   const file = path.join(tmp, `${name}-server.mjs`);
   fs.writeFileSync(file, `import http from 'node:http'; import fs from 'node:fs';
 let n = 0;
-http.createServer((req, res) => { n++; fs.appendFileSync(${JSON.stringify(hits)}, req.url + '\\n');
+http.createServer((req, res) => { n++; fs.appendFileSync(${JSON.stringify(hits)}, Date.now() + ' ' + req.url + '\\n');
   const m = fs.readFileSync(${JSON.stringify(mode)}, 'utf8').trim();
   if (m === 'fail') { res.writeHead(500); return res.end('boom'); }
   if (m === 'hang' || (m === 'hang-once' && n === 1)) return;
@@ -39,7 +40,10 @@ http.createServer((req, res) => { n++; fs.appendFileSync(${JSON.stringify(hits)}
   servers.push(s);
   for (let i = 0; i < 200 && !fs.existsSync(`${file}.up`); i++) await new Promise((r) => setTimeout(r, 50));
   assert.ok(fs.existsSync(`${file}.up`), 'the test server is listening');
-  return { port, set: (m) => { fs.writeFileSync(mode, m); fs.writeFileSync(hits, ''); }, hits: () => fs.readFileSync(hits, 'utf8').split('\n').filter(Boolean).length };
+  const at = () => fs.readFileSync(hits, 'utf8').split('\n').filter(Boolean).map((l) => Number(l.split(' ')[0]));
+  // hang-once counts from the server's start: set() starts a new one only for the hits, so a test that
+  // needs hang-once again restarts the count by asking a server of its own
+  return { port, set: (m) => { fs.writeFileSync(mode, m); fs.writeFileSync(hits, ''); }, hits: () => at().length, at };
 }
 
 function fixture(name, sensors) {
@@ -87,6 +91,11 @@ test('no answer in time: tried once more after a pause; an answer then is up, a 
   assert.equal(s.retried?.error, 'no answer in 1s', 'the sample records the first try\'s timeout');
   assert.ok(Number.isInteger(s.retried?.ms) && s.retried.ms >= 900, 'and how long the first try waited');
   assert.deepEqual(JSON.parse(r.stdout).alerts, [], 'no outage');
+  // the second try comes after the first's timeout (1 s from the client's start, so a little less from
+  // the server's arrival) and the 2 s pause: at least the pause apart; with no pause, about 1 s
+  const [a, b] = S.at();
+  assert.ok(b - a >= 2000, `the pause: the second try ${b - a} ms after the first, at least the 2 s pause`);
+  assert.ok(b - a < 10000, `and not much more (${b - a} ms)`);
   // both tries hang: a failed check, recorded as retried
   S.set('hang');
   r = F.dt(['sensor', 'poll', '--name', 'web', '--json']);
@@ -120,4 +129,38 @@ test('a real failure is a failed check at once: an HTTP error and a refused conn
   assert.match(t.stdout, /web: ok \(HTTP 200/, `sensor test: ${t.stderr}`);
   assert.equal(S.hits(), 1, 'asked once');
   assert.ok(Date.now() - t0 < 120000, 'no pause on real failures');
+});
+
+test('httpTimedOut: the abort timer and undici\'s connect timeout are timeouts; nothing else is', () => {
+  const SRC = fs.readFileSync(new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8');
+  const line = SRC.split('\n').find((l) => l.startsWith('const httpTimedOut = '));
+  assert.ok(line, 'devteam.mjs declares httpTimedOut on one line');
+  const f = vm.runInContext(`${line}\nhttpTimedOut`, vm.createContext({}));
+  assert.equal(f(Object.assign(new Error('x'), { name: 'TimeoutError' })), true, 'AbortSignal.timeout\'s TimeoutError');
+  assert.equal(f(Object.assign(new TypeError('fetch failed'), { cause: { code: 'UND_ERR_CONNECT_TIMEOUT' } })), true, 'undici\'s connect timeout');
+  for (const code of ['ECONNREFUSED', 'ECONNRESET', 'ENOTFOUND', 'CERT_HAS_EXPIRED', 'UND_ERR_SOCKET']) assert.equal(f(Object.assign(new TypeError('fetch failed'), { cause: { code } })), false, `${code} is a real failure`);
+  assert.equal(f(Object.assign(new Error('x'), { name: 'AbortError' })), false, 'an abort that is not the timer');
+  assert.equal(f(null), false, 'nothing');
+});
+
+test('sensor test says when its answer came on a second try', async () => {
+  const S = await server('st');
+  const F = fixture('sensor-test', { web: { kind: 'http', url: `http://127.0.0.1:${S.port}/up`, timeout_s: 1 } });
+  S.set('hang-once');
+  const t = F.dt(['sensor', 'test', 'web']);
+  assert.equal(t.status, 0, `sensor test: ${t.stderr}`);
+  assert.match(t.stdout, /web: ok \(HTTP 200, [^)]*\), on a second try \(the first: no answer in 1s\)/, 'the line names the second try and the first one\'s timeout');
+});
+
+test('wait\'s poll limit counts a URL check\'s two tries: a hung check with timeout_s 31 still reports its outage', async () => {
+  // 2 x 31 s + 2 s = 64 s, past the old limit (the slowest probe's timeout, 60 s by default, + 60 s
+  // with probes; with URL checks alone, 60 s), which killed the poll: no sample, no alert
+  const S = await server('w');
+  const F = fixture('wait-budget', { web: { kind: 'http', url: `http://127.0.0.1:${S.port}/up`, timeout_s: 31, down_after: 1 } });
+  S.set('hang');
+  const r = F.dt(['wait', '--minutes', '3']);
+  assert.equal(S.hits(), 2, `both tries were made (${r.stdout}${r.stderr})`);
+  assert.doesNotMatch(r.stderr, /sensor poll took over/, 'the poll was not killed');
+  assert.match(`${r.stdout}`, /web is down: no answer in 31s/, `wait reports the outage (${r.stdout.slice(0, 600)}${r.stderr.slice(0, 600)})`);
+  assert.equal(F.samples('web').length, 1, 'its sample was saved');
 });
