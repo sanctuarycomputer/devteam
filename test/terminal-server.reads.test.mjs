@@ -18,7 +18,8 @@ const constSrc = (name) => { const i = DT_SRC.indexOf(`\nconst ${name} = `); ass
 // (its list-panes arguments kept on the function as .asked)
 const paneIn = (listed) => {
   const asked = [];
-  const c = vm.createContext({ path, realPath: (p) => p, tmuxServerPid: () => '1', sh: (cmd, args) => { if (args[0] !== 'list-panes') return null; asked.push([...args]); return listed; } });
+  const c = vm.createContext({ path, realPath: (p) => p, tmuxServerPid: () => '1', sh: (cmd, args) => { if (args[0] !== 'list-panes') return null; asked.push([...args]); return listed; },
+    tmuxAsk: (args) => { if (args[0] !== 'list-panes') return { ok: false, none: false }; asked.push([...args]); return listed === null ? { ok: false, none: false } : { ok: true, out: listed }; } });
   vm.runInContext(`${constSrc('SUPERVISOR_NOT_WINDOW')}${constSrc('AGENT_PANE_CMD')}${constSrc('SHELLS')}${fnSrc('supervisorPaneIn')}\nglobalThis.supervisorPaneIn = supervisorPaneIn;`, c);
   return Object.assign(c.supervisorPaneIn, { asked });
 };
