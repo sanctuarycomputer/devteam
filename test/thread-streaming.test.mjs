@@ -278,7 +278,8 @@ test('reply streams doc: supervisor.md\'s Reply first bullet names --part and --
 // Run: /usr/local/bin/node --test --test-concurrency=1 test/thread-streaming.test.mjs (on Node 18 the page tests skip)
 const J = JSON.stringify;
 const PARTIAL = `document.querySelector('#tl-c-turns [data-tl-partial]')`;
-const PARAS = `[...(${PARTIAL}?.querySelectorAll('.tl-text p') ?? [])].map((x) => x.textContent)`;
+const PARAS = `[...(${PARTIAL}?.firstElementChild?.querySelectorAll('p') ?? [])].map((x) => x.textContent)`;
+const WORDS = `(${PARTIAL}?.firstElementChild?.textContent ?? null)`;
 const DOT = `document.querySelector('#tl-c-turns .tl-typing')`;
 const META = `(${PARTIAL}?.querySelector(':scope > .meta')?.textContent.trim() ?? null)`;
 const UNFIN = `(document.querySelector('#tl-c-turns [data-tl-unfinished]')?.textContent.trim() ?? null)`;
@@ -354,7 +355,7 @@ test('reply streams page checks: markup as text, the dot alone, stopped writing,
     const { T } = S.thread('Markup');
     await go(T);
     S.part(T, 1, '<b>x</b>');
-    await soon(`${J(J(['<b>x</b>']))} === JSON.stringify(${PARAS})`, 'markup shows as text');
+    await soon(`${WORDS} === ${J('<b>x</b>')}`, 'markup shows as text');
     assert.equal(await p.ev(`!!${PARTIAL}.querySelector('b')`), false, 'markup shows as text: no element made');
   });
 
