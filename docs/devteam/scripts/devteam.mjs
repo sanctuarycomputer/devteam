@@ -16679,7 +16679,9 @@ async function cmdCanvas(ask = null) {
   // and again before each read of origin and before the push (final-12b F1, a-20261205-081425543): a program
   // that runs meanwhile (a filter, a credential helper) could have written any of it
   let url = null;
-  const setKeys = (re, type = []) => (git(['config', ...type, '-z', '--get-regexp', re], mainRoot) ?? '').split('\0').filter(Boolean).map((e) => e.split('\n'));
+  // the one url.<scratch>.insteadOf canvas pins itself (design change T18), once the scratch repository is made
+  let isoPin = null;
+  const setKeys =(re, type = []) => (git(['config', ...type, '-z', '--get-regexp', re], mainRoot) ?? '').split('\0').filter(Boolean).map((e) => e.split('\n'));
   const trusted = (done = 'changed nothing') => {
     for (const [f, why] of aux) if (fs.existsSync(path.join(commonDir, f))) die(`${path.join(commonDir, f)} is there: ${why}; remove it; canvas ${sub} ${done}`);
     const urls = (git(['config', '-z', '--get-all', 'remote.origin.url'], mainRoot) ?? '').split('\0').filter(Boolean);
@@ -16689,7 +16691,7 @@ async function cmdCanvas(ask = null) {
     if (/^(ext|fd)::/i.test(url)) die(`origin's url runs a command (${url.split('::')[0]}::): canvas ${sub} reads and pushes a repository's url; ${done}`);
     const bent = [
       ...setKeys('^remote\\.origin\\.(pushurl|uploadpack|receivepack|vcs|proxy)$'),
-      ...setKeys('^url\\..*\\.(insteadof|pushinsteadof)$'),
+      ...setKeys('^url\\..*\\.(insteadof|pushinsteadof)$').filter(([k, v]) => !(isoPin && k === isoPin && v === url)),
       ...setKeys('^core\\.(sshcommand|gitproxy)$'),
       ...setKeys('^http\\..*(sslcainfo|sslcapath)$'),
       ...setKeys('^http\\..*sslverify$', ['--type=bool']).filter(([, v]) => v === 'false'),
@@ -16708,26 +16710,82 @@ async function cmdCanvas(ask = null) {
     const own = (git(['config', '--show-scope', '-z', '--get-regexp', '^(credential\\..*helper|core\\.askpass)$'], mainRoot) ?? '').split('\0').filter(Boolean)
       .reduce((acc, e, i, all) => (i % 2 === 0 && ['local', 'worktree'].includes(e) && (all[i + 1] ?? '').split('\n')[1] ? [...acc, all[i + 1].split('\n')[0]] : acc), []);
     if (own.length) die(`${[...new Set(own)].join(', ')} set in this repository's config (git config --show-scope --show-origin --get-regexp <key>): a session could have set it, and it runs while canvas ${sub} reads origin; set it in your user config (git config --global) instead; ${done}`);
-    // and git's own word for it: the url fetched from and the one pushed to are that url as written
-    for (const push of [[], ['--push']]) if (git(['remote', 'get-url', ...push, '--all', 'origin'], mainRoot) !== url) die(`git remote get-url ${push.length ? '--push ' : ''}--all origin is not origin's url as configured: canvas ${sub} reads and pushes one url; ${done}`);
+    // and git's own word for it: the url fetched from and the one pushed to are that url as written (once the
+    // scratch repository is pinned, that folder: the main checkout reads origin nowhere else)
+    for (const push of [[], ['--push']]) if (git(['remote', 'get-url', ...push, '--all', 'origin'], mainRoot) !== (isoPin ? iso.repoDir : url)) die(`git remote get-url ${push.length ? '--push ' : ''}--all origin is not origin's url as configured: canvas ${sub} reads and pushes one url; ${done}`);
   };
   trusted();
-  // choreBranch reads origin: the checks again first
+  // Design change T18 (a-20261205-155805929, a-20261205-160254069, approved a-20261205-160803647): no git that
+  // reads origin with a credential, or pushes, runs in this repository, whose config, attributes, hooks and
+  // modules any session can write. A scratch bare repository of this run's own does: a fresh 0700 folder,
+  // gone on exit, every GIT_* variable cleared, no system config, a global file holding only the user's
+  // credential helper entries (names and commands, never a credential), and config the kit writes. Objects
+  // come in from here by path; origin is read and fetched there, the new commit made there with plumbing and
+  // the push made there. This repository reads that folder alone, by path, through a url.<folder>.insteadOf
+  // pinned at command scope, so fetchLinkMain, choreBranch and choreWorktree read it unchanged
+  const mb = loadSettings().main_branch;
+  const br = branchOf(s);
+  const iso = (() => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-canvas-'));
+    process.once('exit', () => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} });
+    const repoDir = path.join(dir, 'origin.git');
+    const globalFile = path.join(dir, 'global.gitconfig');
+    fs.mkdirSync(path.join(dir, 'hooks'));
+    fs.writeFileSync(globalFile, '');
+    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_'))), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: globalFile };
+    const run = (args, { cwd = repoDir, input, extra = {} } = {}) => {
+      const r = spawnSync('git', args, { cwd, env: { ...env, ...extra }, input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024, timeout: 130000, killSignal: 'SIGKILL' });
+      return { status: r.status ?? 1, out: String(r.stdout ?? '').trim(), err: String(r.stderr ?? '').trim() || (r.error ? r.error.message : '') };
+    };
+    const must = (args, opts) => { const r = run(args, opts); if (r.status !== 0) die(`git ${args[0]} in canvas ${sub}'s scratch repository failed (${redactUrl(firstLine(r.err)) || `exit ${r.status}`}); canvas ${sub} changed nothing`); return r.out; };
+    return { dir, repoDir, globalFile, hooks: path.join(dir, 'hooks'), run, must };
+  })();
+  // the user's global config, read as git reads it here (GIT_CONFIG_GLOBAL included); entries as [name, value]
+  const userGlobal = (re) => (git(['config', '--global', '-z', '--get-regexp', re], mainRoot) ?? '').split('\0').filter(Boolean)
+    .map((e) => (e.includes('\n') ? [e.slice(0, e.indexOf('\n')), e.slice(e.indexOf('\n') + 1)] : [e, '']));
+  // a read or push that fails names what the scratch repository doesn't carry from the user's global config, a
+  // known limit (a-20261205-160803647)
+  const notCarried = () => {
+    const ks = [...new Set(userGlobal('^(url\\..*\\.(insteadof|pushinsteadof)|http\\..*(proxy|sslcainfo|sslcapath|sslcert|sslkey|sslverify))$').map(([k]) => k))];
+    return ks.length ? `; your global git config sets ${ks.join(', ')}, which canvas's scratch repository doesn't carry (it takes the credential helper alone: a known limit)` : '';
+  };
+  iso.must(['init', '--quiet', '--bare', '--template=', '-b', mb, iso.repoDir], { cwd: iso.dir });
+  for (const [k, v] of userGlobal('^credential\\..*helper$')) iso.must(['config', '--file', iso.globalFile, '--add', k, v], { cwd: iso.dir });
+  // a local path is the main checkout's: git reads a relative one from where it runs
+  const originAt = /^[a-z][a-z0-9+.-]*:\/\//i.test(url) || /^[^/]+:/.test(url) ? url : path.resolve(mainRoot, url);
+  for (const [k, v] of [['remote.origin.url', originAt], ['core.hooksPath', iso.hooks], ['fetch.recurseSubmodules', 'false'], ['submodule.recurse', 'false'], ['uploadpack.allowAnySHA1InWant', 'true']]) iso.must(['config', k, v]);
+  // what this checkout already holds of origin's main, by path, so the fetch from origin brings only what's new
+  // (index-pack hashes every object it takes; a seed that fails costs only time)
+  const seed = git(['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${mb}^{commit}`], mainRoot);
+  if (seed) iso.run(['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', mainRoot, seed]);
+  const isoOrigin = (args, what) => {
+    const r = iso.run(args);
+    if (r.status !== 0) die(`could not ${what} origin from canvas ${sub}'s scratch repository (${redactUrl(firstLine(r.err)) || `exit ${r.status}`})${notCarried()}; canvas ${sub} changed nothing`);
+    return r.out;
+  };
+  const isoHeads = () => Object.fromEntries(isoOrigin(['ls-remote', 'origin', `refs/heads/${mb}`, `refs/heads/${br}`], 'read').split('\n').filter(Boolean).map((l) => l.split('\t').reverse()));
+  const first = isoHeads();
+  if (!first[`refs/heads/${mb}`]) die(`origin has no ${mb}; canvas ${sub} changed nothing`);
+  isoOrigin(['fetch', '--quiet', '--no-tags', 'origin', ...Object.keys(first).map((r) => `+${r}:${r}`)], 'fetch from');
+  // the checks again before this checkout reads it, then the pin: origin, here, is that folder
+  trusted();
+  isoPin = `url.${iso.repoDir}.insteadof`;
+  pin([[`url.${iso.repoDir}.insteadOf`, url]]);
+  // choreBranch reads origin (the scratch repository): the checks again first
   const branchAt = () => { trusted(); return choreBranch(`canvas-${s}`); };
-  // origin read at that url, by sha, after every check: main and the branch must be what they judged
+  // origin itself read again from the scratch repository, after every check: main and the branch must be what
+  // they judged
   const atUrl = (at, b) => {
     trusted();
-    const mb = loadSettings().main_branch;
-    const r = gitRun(['ls-remote', url, `refs/heads/${mb}`, `refs/heads/${branchOf(s)}`], mainRoot);
-    if (r.status !== 0) die(`could not read origin at its url (${redactUrl(firstLine(r.err)) || `exit ${r.status}`}); canvas ${sub} changed nothing`);
-    const got = Object.fromEntries(r.out.split('\n').filter(Boolean).map((l) => l.split('\t').reverse()));
-    if (got[`refs/heads/${mb}`] !== at.main || (got[`refs/heads/${branchOf(s)}`] ?? null) !== (b.origin ?? null)) die(`origin at its url has ${mb} at ${got[`refs/heads/${mb}`]?.slice(0, 8) ?? 'nothing'} and ${branchOf(s)} at ${got[`refs/heads/${branchOf(s)}`]?.slice(0, 8) ?? 'nothing'}, not what was judged (${at.main.slice(0, 8)}, ${b.origin?.slice(0, 8) ?? 'nothing'}): it moved meanwhile; try again; canvas ${sub} changed nothing`);
+    const got = isoHeads();
+    if (got[`refs/heads/${mb}`] !== at.main || (got[`refs/heads/${br}`] ?? null) !== (b.origin ?? null)) die(`origin at its url has ${mb} at ${got[`refs/heads/${mb}`]?.slice(0, 8) ?? 'nothing'} and ${br} at ${got[`refs/heads/${br}`]?.slice(0, 8) ?? 'nothing'}, not what was judged (${at.main.slice(0, 8)}, ${b.origin?.slice(0, 8) ?? 'nothing'}): it moved meanwhile; try again; canvas ${sub} changed nothing`);
   };
-  // pushed to that url from this checkout, where its config was read (a worktree's includeIf could rewrite it
-  // there), by the commit's sha, so no ref moved meanwhile is what goes
+  // pushed from the scratch repository, by the commit's sha (which it holds: it made it, or fetched main), so no
+  // ref moved meanwhile is what goes, leased on origin's tip as read
   const pushTo = (head, b) => {
-    trusted(`pushed nothing (.worktrees/${branchOf(s)} is left as it is)`);
-    return gitRun(['push', '--quiet', `--force-with-lease=refs/heads/${branchOf(s)}:${b.origin ?? ''}`, url, `${head}:refs/heads/${branchOf(s)}`], mainRoot);
+    trusted(`pushed nothing (.worktrees/${br} is left as it is)`);
+    const r = iso.run(['push', '--quiet', `--force-with-lease=refs/heads/${br}:${b.origin ?? ''}`, 'origin', `${head}:refs/heads/${br}`]);
+    return r.status === 0 ? r : { ...r, err: `${redactUrl(firstLine(r.err)) || `exit ${r.status}`}${notCarried()}` };
   };
   // origin's main read by sha before anything is judged against main (final-7 F1, final-8 F1):
   // origin/main is any session's to set, and a fetch under a blanked remote.origin.fetch leaves it.
@@ -16760,32 +16818,44 @@ async function cmdCanvas(ask = null) {
     atUrl(at, b);
     pinTreeFilters(at.main);
     const doc = { canvas: 1, rev: 0, tokens: {}, pages: [{ id: `${crypto.randomBytes(4).readUInt32BE(0).toString(36).padStart(6, '0').slice(-6)}-1`, name: 'Page 1', children: [] }], nodes: {} };
-    const made = choreWorktree(`canvas-${s}`, { start: at.main });
-    const dir = folderIn(made, s);
-    // nothing written through a link on the way to the folder (final-4b F3): the nearest thing there
-    // is its own real path
-    const lexists = (f) => { try { fs.lstatSync(f); return true; } catch { return false; } };
-    let near = dir;
-    while (!lexists(near) && near !== made) near = path.dirname(near);
-    const nearReal = (() => { try { return fs.realpathSync(near); } catch { return null; } })();
-    if (nearReal !== near) die(`canvas new: ${path.relative(made, near) || '.'} in .worktrees/${branchOf(s)} is under a link (or is one): nothing written; remove the worktree (git worktree remove .worktrees/${branchOf(s)})`);
-    if (fs.existsSync(dir)) die(`${ARTIFACTS_REL}/${s} is on main now (it landed meanwhile): nothing written; remove .worktrees/${branchOf(s)} (git worktree remove), then canvas edit ${s}`);
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, 'canvas.json'), `${JSON.stringify(doc, null, 2)}\n`);
-    fs.writeFileSync(path.join(dir, 'artifact.json'), `${JSON.stringify(manifest, null, 2)}\n`);
-    const p = problems(dir, s);
-    if (p.html !== null) fs.writeFileSync(path.join(dir, 'index.html'), p.html);
-    const a = artifactProblems(s, diskEntries(dir));
+    // the folder made in the scratch folder (not in any worktree: nothing is written through a link there) and
+    // checked there; then committed in the scratch repository with plumbing, as written: no attribute, filter,
+    // encoding or hook applies to hash-object --no-filters, mktree or commit-tree
+    const stage = path.join(iso.dir, 'folder');
+    fs.mkdirSync(stage);
+    fs.writeFileSync(path.join(stage, 'canvas.json'), `${JSON.stringify(doc, null, 2)}\n`);
+    fs.writeFileSync(path.join(stage, 'artifact.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+    const p = problems(stage, s);
+    if (p.html !== null) fs.writeFileSync(path.join(stage, 'index.html'), p.html);
+    const a = artifactProblems(s, diskEntries(stage));
     const errs = [...p.errors, ...a.errors];
-    if (errs.length) die(`canvas new: ${errs.join('; ')} (nothing committed; .worktrees/${branchOf(s)} is left as it is)`);
-    // committed as written: no filter or encoding the tree's attributes name, whose program or table a
+    if (errs.length) die(`canvas new: ${errs.join('; ')} (nothing committed or pushed)`);
+    const leaf = iso.must(['mktree', '-z'], { input: `${['canvas.json', 'artifact.json', 'index.html'].map((f) => `100644 blob ${iso.must(['hash-object', '-w', '--no-filters', '--stdin'], { input: fs.readFileSync(path.join(stage, f)) })}\t${f}`).join('\0')}\0` });
+    // main's tree with the folder put in, each folder on the way rebuilt; on main, each must be a folder
+    const put = (tree, parts, done) => {
+      const entries = tree ? iso.must(['ls-tree', '-z', tree]).split('\0').filter(Boolean) : [];
+      const at2 = entries.findIndex((e) => e.slice(e.indexOf('\t') + 1) === parts[0]);
+      const [, type, sha] = at2 < 0 ? [] : entries[at2].slice(0, entries[at2].indexOf('\t')).split(' ');
+      const here = [...done, parts[0]].join('/');
+      if (at2 >= 0 && parts.length === 1) die(`${ARTIFACTS_REL}/${s} is on main now (it landed meanwhile): nothing written`);
+      if (at2 >= 0 && type !== 'tree') die(`canvas new: ${ARTIFACTS_REL}/${s} is under a link, a file or a gitlink on main (${here}): nothing written`);
+      const entry = `040000 tree ${parts.length === 1 ? leaf : put(sha ?? null, parts.slice(1), [...done, parts[0]])}\t${parts[0]}`;
+      return iso.must(['mktree', '-z'], { input: `${(at2 < 0 ? [...entries, entry] : entries.map((e, i) => (i === at2 ? entry : e))).join('\0')}\0` });
+    };
+    const tree = put(`${at.main}^{tree}`, [...ARTIFACTS_REL.split('/'), s], []);
+    const who = Object.fromEntries(['name', 'email'].map((k) => [k, git(['config', `user.${k}`], mainRoot)]));
+    if (!who.name || !who.email) die(`canvas new commits as you: git config user.name and user.email are needed; nothing written`);
+    const head = iso.must(['commit-tree', tree, '-p', at.main, '-m', `canvas ${s}: new`], { extra: { GIT_AUTHOR_NAME: who.name, GIT_AUTHOR_EMAIL: who.email, GIT_COMMITTER_NAME: who.name, GIT_COMMITTER_EMAIL: who.email } });
+    // the checks again before this checkout reads the commit from the scratch repository, by its sha; then the
+    // worktree checks it out (under the filter pin)
+    trusted();
+    gitOrDie(['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', '--refmap=', 'origin', head], mainRoot);
+    const made = choreWorktree(`canvas-${s}`, { start: head });
+    // checked out as committed: no filter or encoding the tree's attributes name, whose program or table a
     // session's config defines (final-10's hunt)
     const files = ['canvas.json', 'artifact.json', 'index.html'].map((f) => path.join(ARTIFACTS_REL, s, f));
     const attrs = gitOrDie(['check-attr', '-z', 'filter', 'working-tree-encoding', '--', ...files], made).split('\0');
-    for (let i = 0; i + 2 < attrs.length; i += 3) if (!['unspecified', 'unset'].includes(attrs[i + 2])) die(`canvas new: ${attrs[i]} has ${attrs[i + 1]}=${attrs[i + 2]} from the tree's .gitattributes: a canvas's files are committed as written; nothing committed; remove .worktrees/${branchOf(s)} (git worktree remove)`);
-    gitOrDie(['add', '--', path.join(ARTIFACTS_REL, s)], made);
-    gitOrDie(['commit', '--quiet', '-m', `canvas ${s}: new`], made);
-    const head = gitOrDie(['rev-parse', 'HEAD'], made);
+    for (let i = 0; i + 2 < attrs.length; i += 3) if (!['unspecified', 'unset'].includes(attrs[i + 2])) die(`canvas new: ${attrs[i]} has ${attrs[i + 1]}=${attrs[i + 2]} from the tree's .gitattributes: a canvas's files are committed as written; nothing pushed; remove .worktrees/${branchOf(s)} (git worktree remove)`);
     const push = pushTo(head, b);
     choreRecord(`canvas-${s}`, `canvas ${s}: ${manifest.title}`, manifest.for.filter((x) => typeof x === 'string'));
     if (push.status !== 0) die(`canvas ${s}: committed at ${head} in .worktrees/${branchOf(s)}, but the push failed (${firstLine(push.err) || `exit ${push.status}`}): push it with git -C .worktrees/${branchOf(s)} push origin ${branchOf(s)}`);

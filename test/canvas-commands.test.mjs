@@ -333,7 +333,7 @@ test('C6: canvas new starts again over a branch left at main, refuses an unmerge
   } finally { R.done(); }
 });
 
-test('C7: canvas new and canvas edit read origin\'s main by sha before judging anything: a forged origin/main under a blank remote.origin.fetch never reaches origin (final-7 F1) nor passes an unmerged branch as merged, a shadowing origin/main branch is refused (final-8 F1), neither a replace ref nor a grafts file passes it as merged (final-9 F1), and no config, ref or auxiliary file of a session\'s splits the read from the push, judges merged or runs while a canvas is committed (final-10 F1, final-10b F1, F2), another remote\'s config included (final-11 F1, final-11b F1) and a filter only the canvas\'s worktree sees (final-11 F2), read as git reads it, with the checks run again before each read of origin and the push, and no credential helper of the repository\'s own (final-12 F1, F3, final-12b F1, F2), every filter name git honours pinned, no submodule fetched and no attr.tree (final-13 F1, F2, final-13b F1, F2, F4, F5)', () => {
+test('C7: canvas new and canvas edit read origin\'s main by sha before judging anything: a forged origin/main under a blank remote.origin.fetch never reaches origin (final-7 F1) nor passes an unmerged branch as merged, a shadowing origin/main branch is refused (final-8 F1), neither a replace ref nor a grafts file passes it as merged (final-9 F1), and no config, ref or auxiliary file of a session\'s splits the read from the push, judges merged or runs while a canvas is committed (final-10 F1, final-10b F1, F2), another remote\'s config included (final-11 F1, final-11b F1) and a filter only the canvas\'s worktree sees (final-11 F2), read as git reads it, with the checks run again before each read of origin and the push, and no credential helper of the repository\'s own (final-12 F1, F3, final-12b F1, F2), every filter name git honours pinned, no submodule fetched and no attr.tree (final-13 F1, F2, final-13b F1, F2, F4, F5), and origin read and pushed to from a scratch repository alone (design change T18)', () => {
   const P = project('canvas-forged');
   try {
     const realMain = () => P.g(['ls-remote', 'origin', 'refs/heads/main'], P.old).split('\t')[0];
@@ -692,10 +692,10 @@ test('C7: canvas new and canvas edit read origin\'s main by sha before judging a
       assert.doesNotMatch(subs.split('TRIGGERED')[1], /^(ls-remote|fetch|push)$/m, `${label}: no read of origin and no push after it\n${subs}`);
       assert.equal(realTip(`chore-canvas-${slug}`), null, `${label}: nothing pushed`);
     };
-    midway('C7v an insteadOf written during the read of main', 'mid1', 'fetch', 1, `url.${gone}.insteadOf`, T.org, /insteadof/);
-    midway('C7v an insteadOf written during the read of the branch', 'mid2', 'ls-remote', 2, `url.${gone}.insteadOf`, T.org, /insteadof/);
-    midway('C7v a pushInsteadOf written while the canvas is committed', 'mid3', 'commit', 1, `url.${fake}.pushInsteadOf`, T.org, /pushinsteadof/);
-    midway('C7v origin\'s url itself changed while the canvas is committed', 'mid4', 'commit', 1, 'remote.origin.url', fake, /origin's url changed while canvas new ran/, () => T.g(['config', 'remote.origin.url', T.org], T.old));
+    midway('C7v an insteadOf written during the read of main', 'mid1', 'fetch', 2, `url.${gone}.insteadOf`, T.org, /insteadof/);
+    midway('C7v an insteadOf written during the read of the branch', 'mid2', 'ls-remote', 3, `url.${gone}.insteadOf`, T.org, /insteadof/);
+    midway('C7v a pushInsteadOf written while the canvas is committed', 'mid3', 'commit-tree', 1, `url.${fake}.pushInsteadOf`, T.org, /pushinsteadof/);
+    midway('C7v origin\'s url itself changed while the canvas is committed', 'mid4', 'commit-tree', 1, 'remote.origin.url', fake, /origin's url changed while canvas new ran/, () => T.g(['config', 'remote.origin.url', T.org], T.old));
     assert.equal(heads(), fakeHeads, 'C7v nothing reached the mirror');
     // a credential helper or askpass program in this repository's own config (final-12 F3, final-12b F2): refused;
     // the user's own (global) stays
@@ -746,6 +746,84 @@ test('C7: canvas new and canvas edit read origin\'s main by sha before judging a
     T.g(['config', 'attr.tree', 'HEAD'], T.old);
     refused('C7y attr.tree', /attr\.tree/);
     T.g(['config', '--unset', 'attr.tree'], T.old);
+    // design change T18 (a-20261205-155805929, a-20261205-160803647): origin is read and pushed to from a scratch
+    // repository of the run's own, and this checkout reads only that folder. A git on PATH logs each call: its
+    // subcommand, where it ran, the url origin names there, its system and global config and any pinned config
+    const zBin = path.join(T.base, 'z-bin');
+    const zLog = path.join(T.base, 'z-git.log');
+    write(path.join(zBin, 'git'), `#!/bin/sh\nsub=""; skip=0\nfor a in "$@"; do\n  if [ $skip = 1 ]; then skip=0; continue; fi\n  case "$a" in -c|-C) skip=1;; -*) ;; *) sub="$a"; break;; esac\ndone\nu=""\ncase "$sub" in fetch|ls-remote|push) u="$('${realGit}' ls-remote --get-url origin 2>/dev/null)";; esac\nprintf '%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' "$sub" "$PWD" "$u" "\${GIT_CONFIG_NOSYSTEM:-}" "\${GIT_CONFIG_GLOBAL:-}" "\${GIT_CONFIG_COUNT:-}" "$*" >> '${zLog}'\nexec '${realGit}' "$@"\n`);
+    fs.chmodSync(path.join(zBin, 'git'), 0o755);
+    // the user's global config: a helper, one for a url, and a proxy, which isn't carried
+    const zGlobal = path.join(T.base, 'z-global.gitconfig');
+    write(zGlobal, `[credential]\n\thelper = !${script('z-cred')}\n[credential "https://example.invalid"]\n\thelper = store\n[http]\n\tproxy = http://127.0.0.1:9\n`);
+    // and hooks planted in this checkout, which a commit or push here would run
+    for (const h of ['pre-commit', 'post-commit', 'pre-push', 'reference-transaction']) { write(path.join(T.old, '.git', 'hooks', h), `#!/bin/sh\necho ran >> '${path.join(marks, 'z-hook')}'\n`); fs.chmodSync(path.join(T.old, '.git', 'hooks', h), 0o755); }
+    const zRun = (args) => { fs.rmSync(zLog, { force: true }); const r = T.run(['canvas', ...args], T.old, { ...T.ENV, PATH: `${zBin}${path.delimiter}${T.ENV.PATH}`, GIT_CONFIG_GLOBAL: zGlobal }); const calls = (fs.existsSync(zLog) ? fs.readFileSync(zLog, 'utf8') : '').split('\n').filter(Boolean).map((l) => { const [sub, cwd, u, nosys, glob, count, all] = l.split('\t'); return { sub, cwd, u, nosys, glob, count, all }; }); return { ...r, calls }; };
+    // the scratch folder is mkdtemp's, straight in the temp folder (the fixture's own folders may share the name)
+    const scratchOf = (c) => (c.cwd.startsWith(T.base) ? null : /^(.*\/devteam-canvas-[A-Za-z0-9]{6})(\/|$)/.exec(c.cwd)?.[1] ?? null);
+    const isOrigin = (u) => [T.org, `file://${T.org}`].includes(u);
+    const zChecks = (label, r) => {
+      const reads = r.calls.filter((c) => ['fetch', 'ls-remote', 'push'].includes(c.sub));
+      for (const c of reads.filter((x) => isOrigin(x.u))) {
+        assert.ok(scratchOf(c), `${label}: origin is read or pushed to only from the scratch repository, not ${c.cwd}: ${c.all}`);
+        assert.equal(c.nosys, '1', `${label}: with no system config: ${c.all}`);
+        assert.equal(c.glob, path.join(scratchOf(c), 'global.gitconfig'), `${label}: with the scratch repository's global config: ${c.all}`);
+      }
+      for (const c of r.calls.filter((x) => scratchOf(x))) assert.equal(c.count, '', `${label}: no pinned config of this process's reaches the scratch repository: ${c.all}`);
+      for (const c of reads.filter((x) => !scratchOf(x))) assert.ok(!c.u.startsWith(T.base) && /\/devteam-canvas-[A-Za-z0-9]{6}\/origin\.git$/.test(c.u), `${label}: this checkout's origin is the scratch repository (${c.u}): ${c.all}`);
+      const dirs = [...new Set(r.calls.map(scratchOf).filter(Boolean))];
+      assert.equal(dirs.length, 1, `${label}: one scratch repository\n${dirs.join('\n')}`);
+      assert.ok(!fs.existsSync(dirs[0]), `${label}: and it is gone after the run`);
+      return reads;
+    };
+    fs.rmSync(path.join(marks, 'z-hook'), { force: true });
+    const zed = zRun(['new', 'zed', '--title', 'Zed', '--summary', 'Zed']);
+    assert.equal(zed.status, 0, `C7z canvas new from the scratch repository\n${zed.text}`);
+    const zReads = zChecks('C7z new', zed);
+    assert.ok(zReads.some((c) => c.sub === 'push' && isOrigin(c.u)), 'C7z the push is the scratch repository\'s');
+    assert.ok(!zed.calls.some((c) => c.sub === 'commit'), `C7z no commit in this checkout or its worktree: the scratch repository makes it\n${zed.calls.map((c) => c.all).join('\n')}`);
+    assert.ok(zed.calls.some((c) => c.sub === 'commit-tree' && scratchOf(c)), 'C7z commit-tree in the scratch repository');
+    const zWt = path.join(T.old, '.worktrees', 'chore-canvas-zed');
+    for (const f of ['canvas.json', 'artifact.json', 'index.html']) assert.equal(T.g(['show', `${realTip('chore-canvas-zed')}:${ART}/zed/${f}`], T.org), fs.readFileSync(path.join(zWt, ART, 'zed', f), 'utf8').replace(/\n$/, ''), `C7z origin holds ${f} as written`);
+    assert.equal(T.g(['log', '-1', '--format=%an <%ae>', realTip('chore-canvas-zed')], T.org), `${T.g(['config', 'user.name'], T.old)} <${T.g(['config', 'user.email'], T.old)}>`, 'C7z committed as this checkout\'s user');
+    // the user's helper entries copied into the scratch global config, and nothing else of it
+    const copied = zed.calls.filter((c) => c.sub === 'config' && / --file \S*global\.gitconfig --add /.test(` ${c.all}`)).map((c) => c.all.split(' ')[4]);
+    assert.deepEqual(copied, ['credential.helper', 'credential.https://example.invalid.helper'], `C7z the user's credential helper entries alone are copied\n${zed.calls.filter((c) => c.sub === 'config').map((c) => c.all).join('\n')}`);
+    assert.equal(markOf('z-hook'), '', 'C7z no hook of this checkout runs');
+    T.g(['worktree', 'remove', '--force', zWt], T.old);
+    // edit from main and --reopen: the same
+    T.g(['fetch', '-q', 'origin'], T.old);
+    T.g(['merge', '-q', '--no-ff', '-m', 'Merge chore-canvas-zed', 'origin/chore-canvas-zed'], T.old);
+    T.g(['push', '-q', 'origin', 'main'], T.old);
+    const zEd = zRun(['edit', 'zed']);
+    assert.equal(zEd.status, 0, `C7z canvas edit from the scratch repository\n${zEd.text}`);
+    assert.ok(zChecks('C7z edit', zEd).some((c) => c.sub === 'push' && isOrigin(c.u)), 'C7z edit pushes from the scratch repository');
+    // a session's unmerged edit on the branch (the test's own git, no hooks), its PR closed: --reopen opens it
+    T.g(['-c', 'core.hooksPath=/dev/null', 'commit', '-q', '--allow-empty', '-m', 'canvas zed: an edit'], zWt);
+    T.g(['-c', 'core.hooksPath=/dev/null', 'push', '-q', 'origin', 'chore-canvas-zed'], zWt);
+    T.g(['worktree', 'remove', '--force', zWt], T.old);
+    const zRe = zRun(['edit', 'zed', '--reopen']);
+    assert.equal(zRe.status, 0, `C7z canvas edit --reopen\n${zRe.text}`);
+    zChecks('C7z --reopen', zRe);
+    T.g(['worktree', 'remove', '--force', zWt], T.old);
+    // origin a path relative to this checkout: the scratch repository reads the same repository
+    T.g(['config', 'remote.origin.url', path.relative(T.old, T.org)], T.old);
+    const zRel = zRun(['new', 'zrel', '--title', 'Zrel', '--summary', 'Zrel']);
+    T.g(['config', 'remote.origin.url', T.org], T.old);
+    assert.equal(zRel.status, 0, `C7z canvas new with a relative origin\n${zRel.text}`);
+    assert.ok(realTip('chore-canvas-zrel'), 'C7z pushed to that origin');
+    T.g(['worktree', 'remove', '--force', path.join(T.old, '.worktrees', 'chore-canvas-zrel')], T.old);
+    // a read that fails: git's words, the limit the global proxy meets named beside them, the folder gone
+    const away = `${T.org}.away`;
+    fs.renameSync(T.org, away);
+    let zNo;
+    try { zNo = zRun(['new', 'zno', '--title', 'Zno', '--summary', 'Zno']); } finally { fs.renameSync(away, T.org); }
+    assert.notEqual(zNo.status, 0, `C7z a failed read is refused\n${zNo.text}`);
+    assert.match(zNo.text, /could not read origin from canvas new's scratch repository/, `C7z it says so\n${zNo.text}`);
+    assert.match(zNo.text, /http\.proxy, which canvas's scratch repository doesn't carry/, `C7z it names the global setting not carried\n${zNo.text}`);
+    assert.ok([...new Set(zNo.calls.map(scratchOf).filter(Boolean))].every((d) => !fs.existsSync(d)), 'C7z the scratch repository is gone after a refusal too');
+    assert.ok(!fs.existsSync(path.join(T.old, '.worktrees', 'chore-canvas-zno')), 'C7z and no worktree is made');
+    for (const h of ['pre-commit', 'post-commit', 'pre-push', 'reference-transaction']) fs.rmSync(path.join(T.old, '.git', 'hooks', h));
   } finally { T.done(); }
 });
 
