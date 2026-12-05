@@ -97,6 +97,18 @@ function append() {
   fs.appendFileSync(path.join(logDir, `za-w-${at.slice(0, 7)}.jsonl`), `${JSON.stringify({ v: 1, id: `h-${at.replace(/\D/g, '').slice(0, 17)}${n}-za-w`, type: 'phase', op: 'new', at, by: 'za-w', to: 'done' })}\n`);
 }
 const generated = (r) => JSON.parse(r.body).generated_at;
+// whether a read has build b's data or a later build's: generated_at is stamped in the build's child,
+// after its start line, so only b or a build after it says a time at or past b's start
+const from = (r, b) => Date.parse(generated(r)) >= b.start;
+// A build says it ended (its child's exit) a moment before its output reaches the dashboard, and on a
+// loaded runner that moment ran past fixed waits of 500 ms and more (CI: "STALE - - -", a first
+// read from the copy kept before it). A read that must have the last build ended waits for that.
+const lastEnded = (n0) => builds().slice(n0).filter((b) => b.end !== null).at(-1);
+async function readLastEnded(url, n0, what) {
+  let r = null;
+  await until(async () => { r = await data(url); const b = lastEnded(n0); return !b || from(r, b); }, what, 30000);
+  return r;
+}
 
 test('a read has the last good build at once while a newer one runs; after an owner action it waits for one', { timeout: 240000 }, async () => {
   const url = await start();
@@ -117,8 +129,7 @@ test('a read has the last good build at once while a newer one runs; after an ow
   // builds from here take 4 s, so the build the next read may start is still running when the log moves
   setSleep(4000);
   await until(allEnded, 'the idle builds to end');
-  await sleep(500); // its output reaches the dashboard a moment after the child says it ended
-  const base = await data(url);
+  const base = await readLastEnded(url, 0, 'a read with the last idle build');
 
   // the log moves and builds take 4 s: the read still answers at once, with the build it had
   await sleep(1100); // past generated_at's second, so a newer build says a newer time
@@ -145,8 +156,23 @@ test('a read has the last good build at once while a newer one runs; after an ow
   const b = builds()[before];
   assert.ok(b, 'the read after the action started a build');
   assert.ok(b.start >= posted - 50, 'after the action was answered');
-  assert.ok(after1.at >= b.end, `and was answered by it (${after1.took} ms)`);
-  assert.equal(after1.stale, null);
+  // The read waits for that build, up to DATA_WAIT_MS (5 s here). Its 2 s sleep and its node start
+  // took 3.7 to 4.7 s on a loaded box, and on a loaded runner it ran past the wait (CI: this read
+  // marked stale), which is the wait doing its job: the read then has the build from before the
+  // action after the whole wait, marked stale, and a read once the build has ended has it. Either
+  // way the read waited, and the action shows in a build that started after it.
+  if (after1.stale === null) {
+    assert.ok(b.end !== null && after1.at >= b.end, `answered by it (${after1.took} ms)`);
+    assert.ok(from(after1, b), 'with its data');
+  } else {
+    assert.equal(after1.stale, 'true');
+    assert.ok(after1.took >= Number(env.DEVTEAM_DATA_WAIT_MS) - 50, `marked stale only after the whole wait (${after1.took} ms)`);
+    assert.ok(!from(after1, b), 'with a build from before the action');
+    await until(() => builds()[before].end !== null, 'the build after the action to end');
+    const shown = await readLastEnded(url, before, 'a read with the build after the action');
+    assert.ok(from(shown, b), 'once it has ended, a read has its data');
+    assert.equal(shown.stale, null, 'not marked stale');
+  }
   await running.stop();
   running = null;
 });
@@ -199,11 +225,13 @@ test('a moving log with builds slower than DATA_WAIT_MS shows no stale note whil
   const url = await start();
   await until(() => builds().length > n0 && allEnded(), 'its own warm build');
   // the warm build has said it ended, but its output reaches the dashboard a moment later: until
-  // then a read has no good build to answer from and waits for a new 7 s one. A fixed 500 ms was
-  // short on a loaded runner (CI: "answered at once (6758 ms)"), so the reads below start once one
-  // is answered at once. Bounded at 30 s (one missed read waits a 7 s build, the next is at once), so
-  // the worst case, 60 + 30 + 40 + 60 s, stays well under the 300 s timeout
-  await until(async () => (await data(url)).took < 1500, 'a read answered at once from the warm build', 30000);
+  // then a read answers at once from the copy the last test kept, rightly marked stale (out of date,
+  // and ended long ago), or with none kept, waits for a new 7 s one. A fixed 500 ms was short on a
+  // loaded runner (CI: "answered at once (6758 ms)"), and a read answered at once was the kept copy's
+  // (CI: "STALE - - -"), so the reads below start once one is answered at once with the warm build's
+  // data. Bounded at 30 s (one missed read waits a 7 s build, the next is at once), so the worst
+  // case, 60 + 30 + 40 + 60 s, stays well under the 300 s timeout
+  await until(async () => { const r = await data(url); return r.took < 1500 && from(r, builds()[n0]); }, 'a read answered at once from the warm build', 30000);
   const appends = setInterval(append, 1000);
   try {
     const seen = [];
