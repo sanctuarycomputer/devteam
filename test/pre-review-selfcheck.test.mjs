@@ -101,6 +101,8 @@ test('A2: a plan draft fails the check its mutant breaks, and passes whole', () 
     const o = sc('sc-02-plan', ['plan']).out;
     assert.deepEqual(failed(o), ['tldr-cites-tasks'], 'a citation of a task the plan lacks fails');
     assert.match(o.checks.find((c) => c.check === 'tldr-cites-tasks').why, /Task 9/);
+    commit('sc-02-plan', { 'plan.md': PLAN.replace('**Files:** src/a.mjs\n', '') });
+    assert.deepEqual(failed(sc('sc-02-plan', ['plan']).out), ['tasks-buildable'], 'a task with no Files line fails');
     commit('sc-02-plan', { 'plan.md': PLAN.replace('Model: fast', '') });
     assert.deepEqual(failed(sc('sc-02-plan', ['plan']).out), ['tasks-buildable'], 'a task with no Model line fails');
     commit('sc-02-plan', { 'plan.md': PLAN.replace('## TL;DR', '## Summary') });
@@ -377,9 +379,19 @@ test('A9: log-check holds the selfcheck fields to their shape', () => {
   } finally { F.done(); }
 });
 
-test('A7: worker.md §4 and the spec and plan rows name the self-check', () => {
+test('A7: worker.md §4, quality.md §6 and supervisor.md step 8 name the self-check', () => {
   const md = fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'docs/devteam/process/worker.md'), 'utf8');
   assert.match(md, /Then run the self-check on the committed draft, before its review starts: `devteam\.mjs selfcheck <spec\|plan>`/);
   assert.match(md, /`selfcheck spec` passes on the committed draft; review `reviews\/spec-1\.md`/);
   assert.match(md, /`selfcheck plan` passes on the committed draft; review `reviews\/plan-1\.md`/);
+  const doc = (rel) => fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'docs/devteam', rel), 'utf8');
+  // quality.md §6: the citation rule's review severity, and the approval's stricter wait beside the TL;DR refusal
+  const q = doc('governance/quality.md');
+  assert.match(q, /`act --class approve-plan` also waits for a passing `selfcheck plan` on the committed plan \(`worker\.md` §4\), which fails a top-level TL;DR bullet with no `\(Task N…\)` or `\(no task: …\)` citation \(so `\(T3\)` fails it\)/);
+  assert.match(q, /at the approval, a plan drafted before the self-check is reshaped until `selfcheck plan` passes, or approved with `act … --no-selfcheck "<why>"`, which the act logs and `metrics` counts/);
+  // supervisor.md step 8: the finding's window, and drafts reviewed before the self-check shipped
+  const sup = doc('process/supervisor.md');
+  assert.match(sup, /`approval-unchecked <ticket> <stage>` when such an approval in the last 7 days skipped the check/);
+  assert.match(sup, /A draft reviewed before the self-check shipped is reshaped until its check passes .*or approved with `--no-selfcheck "reviewed before the self-check"`/);
+  assert.match(sup, /`approve-plan` also refuses while a one-way door on the ticket is unanswered/);
 });

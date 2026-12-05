@@ -18441,9 +18441,6 @@ const selfChecks = (id, stage) => logObjects('phase').filter((p) => p.created_by
 const draftPath = (R, id, stage) => `${R.projectRel}/tickets/${id}/${stage}.md`;
 const draftBlob = (R, id, stage, ref) => (R && ref ? R.git(['rev-parse', '--verify', '-q', `${ref}:${draftPath(R, id, stage)}`]) || null : null);
 const ticketDraftRef = (R, id) => [`ticket/${id}`, `origin/ticket/${id}`].find((r) => R.resolveCommit(r)) ?? null;
-// The stage the ticket's work is at: its last phase that is work, not waiting.
-const WORK_PHASES = ['spec', 'plan', 'contract', 'build', 'verify', 'final-review', 'merging', 'done'];
-const workStageOf = (id) => logObjects('phase').filter((p) => p.created_by === id && WORK_PHASES.includes(p.to)).sort(byTime).pop()?.to ?? null;
 // What keeps a stage's approval: null when a passing self-check read the <stage>.md committed on the
 // ticket's records branch now, else why not, naming the command. A spec rewritten after its approval is
 // another blob, so it is checked again before it is approved again.
