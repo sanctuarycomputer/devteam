@@ -97,7 +97,21 @@ test('IT-1: a thread\'s own session: started by the owner\'s turn, held while it
     assert.match(fs.readFileSync(args, 'utf8'), /--settings/);
   });
 
-  await t.test('the owner\'s next turn releases the held one: both typed, in order', () => {
+  await t.test('the timer: the held turns are typed once the session is idle, with no turn after them', () => {
+    // the stand-in prints once at its start, then is quiet: SESSION_SILENCE_MS later the watcher types
+    assert.ok(until(() => /and the hover colour/.test(typed()), 60000), `typed: ${typed()}`);
+    const k = typed();
+    assert.ok(k.indexOf('make the buy button purple') < k.indexOf('and the hover colour'), k);
+  });
+
+  await t.test('IT-S2: its first reply after a turn that started it is measured cold', () => {
+    ok(['thread', 'reply', T, 'On it: the buy button goes purple.'], { DEVTEAM_ROLE: 'session', DEVTEAM_THREAD: T });
+    const lat = JSON.parse(ok(['metrics', '--json'], sup)).latency;
+    assert.equal(lat.thread_sessions.cold.n, 1, JSON.stringify(lat.thread_sessions));
+    assert.deepEqual(lat.thread_sessions.targets, { warm: { p50: 10, p90: 30 }, cold: { p50: 30, p90: 60 } });
+  });
+
+  await t.test('the owner\'s next turn is typed after them, in order', () => {
     ok(['thread', 'say', T, 'the darker purple, please']);
     assert.ok(until(() => /the darker purple/.test(typed())), `typed: ${typed()}`);
     const k = typed();
@@ -110,6 +124,9 @@ test('IT-1: a thread\'s own session: started by the owner\'s turn, held while it
     assert.equal(ok(['session', 'state', '--thread', T2]), 'live', 'one past the cap while the first is mid-task');
     const out = ok(['thread', 'new', '--title', 'Header', '--', 'and the header?']).split('\n');
     assert.match(out.slice(1).join('\n'), /not delivered: this thread's agent couldn't start \(2 thread sessions are live and every one is mid-task, the hard ceiling/);
+    // each live one holds a worker slot
+    assert.equal(JSON.parse(ok(['ready', '--json'], sup)).thread_sessions, 2);
+    assert.match(ok(['ready'], sup), /active workers: 2\/.*\(2 live thread sessions among them\)/);
   });
 
   await t.test('session stop puts it to sleep, its worktree kept; session resume wakes it with resume_command', () => {
@@ -126,5 +143,14 @@ test('IT-1: a thread\'s own session: started by the owner\'s turn, held while it
     run(['accounts-tick'], sup);
     assert.equal(ok(['session', 'state', '--thread', T]), 'asleep');
     assert.ok(acts().some((w) => w.startsWith(`slept session session-${T}: owner_sessions is off`)));
+  });
+
+  await t.test('closing the thread removes its worktree once nothing on its branch is unmerged', () => {
+    const wt = path.join(F.old, '.worktrees', `session-${T}`);
+    assert.ok(fs.existsSync(wt), 'asleep: kept');
+    ok(['thread', 'resolve', T]);
+    run(['accounts-tick'], sup);
+    assert.ok(!fs.existsSync(wt), 'removed');
+    assert.ok(acts().some((w) => w === `removed worktree .worktrees/session-${T}: its thread is closed and everything on its branch is on main`), acts().join('\n'));
   });
 });

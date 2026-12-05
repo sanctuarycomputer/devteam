@@ -2251,8 +2251,8 @@ exit 0
       "description": "each owner thread gets an agent session of its own, which replies there and works in its own worktree; off routes owner threads as before",
       "shown": "value",
       "value": false,
-      "set": false,
-      "default": false,
+      "set": true,
+      "default": true,
       "owner_only": null
     },
     {

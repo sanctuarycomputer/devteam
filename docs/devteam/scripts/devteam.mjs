@@ -868,9 +868,9 @@ const SETTINGS_DEFAULTS = {
   // Interactive threads (IT-1): each owner thread gets an agent session of its own (session start
   // --thread), its owner turns routed to it (routing rule 3); false routes them as before and puts
   // the live ones to sleep. An idle one sleeps after session_idle_minutes; at most session_max_live
-  // are live per project (one more at the hard ceiling while every live one is mid-task). Off by
-  // default while IT-1 lands dark (the design's default is on: a one-line change once it is proven).
-  owner_sessions: false,
+  // are live per project (one more at the hard ceiling while every live one is mid-task). On by
+  // default, as the design has it; false is the off switch.
+  owner_sessions: true,
   session_idle_minutes: 20,
   session_max_live: 2,
   dashboard_port: null,
@@ -928,6 +928,10 @@ function askableProblem(key, value) {
 const parseAskable = (arg) => (arg === 'none' ? null : /^(?:[1-9]|1\d|20)$/.test(arg ?? '') ? Number(arg) : undefined);
 // The classes whose owner answer approves a chore that changes real kit files (isKitFile).
 const KIT_CLASSES = ['governance-edit', 'process-edit', 'gate-change'];
+// Act classes the kit itself defines, constitutional (the supervisor carries them out and reports),
+// kept out of governance/constitution.md so adding one needs no governance edit (IT-1:
+// merge-session, the supervisor's merge of a thread session's PR behind the wall).
+const KIT_ACT_CLASSES = Object.freeze(['merge-session']);
 // Every setting the kit reads, for the Settings page (dashboardData's settings_all): the defaults'
 // keys, the owner's, and the few read with neither (sensor_scrub: scrubExtra's patterns, checked by
 // merge). A key added to either map shows up with no other edit.
@@ -1975,6 +1979,9 @@ function ladder() {
       die(`constitution.md: the json devteam block is not valid JSON: ${e.message}`);
     }
   }
+  // The kit's own act classes (KIT_ACT_CLASSES): constitutional, the supervisor's to carry out, and
+  // added here rather than in constitution.md, which is governance and the owner's to change.
+  a.constitutional = [...(a.constitutional ?? []), ...KIT_ACT_CLASSES.filter((c) => !(a.constitutional ?? []).includes(c))];
   a.raw_ceilings = Object.fromEntries(Object.entries(a.classes).map(([k, v]) => [k, v.ceiling]));
   for (const [c, v] of Object.entries(loadSettings().autonomy_ceilings ?? {})) {
     if (a.classes[c] && typeof v === 'number' && v < a.classes[c].ceiling) a.classes[c] = { ...a.classes[c], ceiling: v };
@@ -5428,7 +5435,7 @@ function flushHeld(key, { release = false } = {}) {
         // no busy marker, quiet SESSION_SILENCE_MS) at its input box, after SESSION_HOLD_MAX_MS
         // whatever it shows, or when the owner's next turn releases it
         const ready = rec.session_busy === true
-          ? release || heldAge(n) > SESSION_HOLD_MAX_MS || (paneReadyIn(screen) && !threadSessionBusy(pane.target))
+          ? release || heldAge(n) > SESSION_HOLD_MAX_MS || (!paneAskingIn(screen) && !threadSessionBusy(pane.target))
           : paneReadyIn(screen) || (!paneAskingIn(screen) && heldAge(live[0]) > HELD_NO_INPUT_MS);
         return ready && typeNow(pane.target, rec.line, paste);
       });
@@ -6299,15 +6306,15 @@ function readyData({ planAhead = false } = {}) {
     const hits = overlapsActive(ts.get(r.id), active, ts);
     if (hits.length) r.overlaps_active = hits;
   }
-  return { ts, rows: listed, held, waiting, active, starting, perComponent, settings: s };
+  return { ts, rows: listed, held, waiting, active, starting, perComponent, sessions: threadSessionSlots(), settings: s };
 }
 function cmdReady() {
   const ts = tickets();
-  const { rows, held, waiting, active, starting, perComponent, settings: s } = readyData({ planAhead: !!flags['plan-ahead'] });
+  const { rows, held, waiting, active, starting, perComponent, sessions, settings: s } = readyData({ planAhead: !!flags['plan-ahead'] });
   // both caps read the same way: a positive number is a cap, anything else (null, 0) is none
   const capped = (r) => (perComponent[r.component] ?? 0) >= capOf(s.max_active_per_component);
-  if (flags.json) return json({ ready: rows, held, waiting, active, starting, active_per_component: perComponent, caps: { max_active_tickets: s.max_active_tickets, max_active_per_component: s.max_active_per_component, incident_slots: s.incident_slots } });
-  out(`active workers: ${active.length}/${capWords(s.max_active_tickets)}${s.incident_slots && incidentList().some((p) => p.status !== 'resolved') ? ` (+${s.incident_slots} for fix tickets)` : ''}`);
+  if (flags.json) return json({ ready: rows, held, waiting, active, starting, thread_sessions: sessions, active_per_component: perComponent, caps: { max_active_tickets: s.max_active_tickets, max_active_per_component: s.max_active_per_component, incident_slots: s.incident_slots } });
+  out(`active workers: ${active.length + sessions}/${capWords(s.max_active_tickets)}${sessions ? ` (${plural(sessions, 'live thread session')} among them)` : ''}${s.incident_slots && incidentList().some((p) => p.status !== 'resolved') ? ` (+${s.incident_slots} for fix tickets)` : ''}`);
   for (const id of starting) out(`starting   ${id}  (its worker is setting up${startsInFlight().some((f) => f.id === id && f.by === AUTO_START_FOR) ? `, started by the kit's auto-start` : ''}: it counts as running)`);
   for (const r of rows.filter((x) => x.incident)) out(`fix first  ${r.id}  (incident ${r.incident}, severity ${r.severity})`);
   for (const h of held) { const hf = ts.get(h.id).held_for; const hu = ts.get(h.id).held_until; out(`held       ${h.id}  (${h.held}${Array.isArray(hf) && hf.length ? `; for ${hf.join(', ')}` : ''}${hu ? `, until ${hu}` : ''})`); }
@@ -13654,6 +13661,8 @@ function cmdThread() {
       if (!holdLine(key, r.target, line, droppedPaths(files), { session_busy: true })) return `not delivered: ${who}'s terminal didn't take it, and it couldn't be held; the supervisor gets it if there's no reply in ${SESSION_OVERDUE_MS / 60000} minutes`;
       if (before) flushHeld(key, { release: true });
       else flushHeld(key);
+      // the timer: a watcher of its own types it once the session is idle, or at SESSION_HOLD_MAX_MS
+      if (heldPending(key)) startSessionWatch(t.id);
       return heldPending(key) ? `held for ${who}: ${r.made || threadSessionUp(route.session, r.target) === 'starting' ? 'it is starting, and' : 'it is at work, and'} the turn is typed once it is idle (in ${SESSION_HOLD_MAX_MS / 60000} minutes at most)` : `sent to ${who}`;
     }
     // A turn routed to a session (kit-109): typed into that session's pane alone, never recorded as
@@ -22338,6 +22347,25 @@ function replyLatency(objects, lines, now, { budgetS, working = {} }) {
       runs.push({ from: at(u.created_at), ms: first ? at(first) - at(u.created_at) : owed ? now - at(u.created_at) : null, open: !first, budget: budgetS(u) });
     });
   }
+  // IT-S1 and IT-S2 (interactive threads): each owner turn routed to its thread's own session, to that
+  // session's first turn after it; cold when the turn started or woke the session (a made or resumed
+  // session act from the turn up to the reply, or a minute on while none came), warm otherwise
+  const sessionStarts = new Map();
+  for (const l of lines) {
+    if (l.type !== 'act' || l.class !== 'worker-slots') continue;
+    const m = /^(?:made|resumed) session (session-\S+) in /.exec(String(l.what ?? ''));
+    if (m) (sessionStarts.get(m[1]) ?? sessionStarts.set(m[1], []).get(m[1])).push(at(l.at));
+  }
+  const own = [];
+  for (const [id, ts] of turns) {
+    ts.forEach((u, i) => {
+      if (u.created_by !== 'owner' || u.routed_to !== 'session' || u.routed_session !== threadSessionName(id)) return;
+      const reply = ts.slice(i + 1).find((x) => x.created_by === u.routed_session);
+      const from = at(u.created_at);
+      const to = reply ? at(reply.created_at) : null;
+      own.push({ from, ms: to === null ? null : to - from, cold: (sessionStarts.get(u.routed_session) ?? []).some((x) => x >= from && x <= (to ?? from + 60000)) });
+    });
+  }
   const supTurn = new Map();
   for (const ts of turns.values()) for (const u of ts) if (u.created_by === 'supervisor') (supTurn.get(u.thread) ?? supTurn.set(u.thread, []).get(u.thread)).push(u.created_at);
   // a hand-off is settled by the supervisor's re alone (handledMessages, ruling a-20261123-051656528):
@@ -22372,8 +22400,11 @@ function replyLatency(objects, lines, now, { budgetS, working = {} }) {
   }
   const pct = (xs, p) => { if (!xs.length) return null; const a = [...xs].sort((x, y) => x - y); return a[Math.max(0, Math.ceil((p / 100) * a.length) - 1)]; };
   const stats = (xs, from) => { const s = xs.filter(([t]) => t >= from).map(([, ms]) => Math.round(ms / 1000)); return { p50: pct(s, 50), p90: pct(s, 90), n: s.length }; };
-  if (!runs.length && !handoffs.length && !Object.values(samples).some((s) => s.length)) return null;
+  if (!runs.length && !handoffs.length && !own.length && !Object.values(samples).some((s) => s.length)) return null;
   const last50 = (xs) => xs.filter((x) => x.ms !== null).sort((a, b) => b.from - a.from).slice(0, 50);
+  // the design's reading: the last 50 answered owner turns in session-routed threads, whenever they were
+  const own50 = last50(own);
+  const ownStats = (xs) => { const ms = xs.map((x) => Math.round(x.ms / 1000)); return { p50: pct(ms, 50), p90: pct(ms, 90), n: ms.length }; };
   const recent = last50(runs);
   const hand50 = last50(handoffs);
   return {
@@ -22381,8 +22412,11 @@ function replyLatency(objects, lines, now, { budgetS, working = {} }) {
     slow_turns: { slow: recent.filter((x) => x.ms > x.budget * 1000).length, of: recent.length, waiting: recent.filter((x) => x.open).length },
     handoff_p50_s: hand50.length ? Math.round(pct(hand50.map((x) => x.ms), 50) / 1000) : null,
     handoffs_open: hand50.filter((x) => x.open).length,
+    // IT-S1 (warm: p50 <= 10 s, p90 <= 30 s) and IT-S2 (cold start or resume: p50 <= 30 s, p90 <= 60 s)
+    thread_sessions: { warm: ownStats(own50.filter((x) => !x.cold)), cold: ownStats(own50.filter((x) => x.cold)), waiting: own.filter((x) => x.ms === null).length, targets: THREAD_SESSION_TARGETS },
   };
 }
+const THREAD_SESSION_TARGETS = Object.freeze({ warm: { p50: 10, p90: 30 }, cold: { p50: 30, p90: 60 } });
 // log-unsynced (supervisor.md §3 step 12): run/log is gitignored, and log-sync is all that carries
 // it to origin (the chore-log branch, then main), so a supervisor whose ticks stop running it leaves
 // the log on one machine's disk with nothing said (seen for 7 and 9 days on one box). What origin
@@ -22959,7 +22993,8 @@ function collectMetrics(since, reviewsSince = 0) {
       if (left.length) add('medium', 'settled-not-withdrawn', q.id, `the owner answered "${String(q.answer).slice(0, 60)}", which settles ${left.join(', ')}; ${left.length > 1 ? 'they are' : 'it is'} still in the Inbox`, `withdraw ${left.length > 1 ? 'each' : 'it'}: withdraw <qid> --reason "settled by the owner's answer to ${q.id}"`);
     }
   }
-  const active = workers.active.length;
+  // a live thread session holds a worker slot (IT-1)
+  const active = workers.active.length + threadSessionSlots();
   // Goals that need planning with nobody planning them: a fully defined draft goal with no design up
   // for approval, or a ready goal whose current milestone has unplanned preconditions, and no
   // planner in flight for it while planner slots are free.
@@ -23649,6 +23684,7 @@ function cmdMetrics() {
     `owner questions: ${m.owner_questions.open} open of ${m.owner_questions.asked}; median answer ${m.owner_questions.median_answer_hours ?? '-'}h; answer rate (14d) ${m.owner_questions.answer_rate_14d ?? '-'}`,
     `escaped defects: ${m.escaped_defects}`,
     ...(m.latency ? [`reply latency, p50/p90 s (n), 7 days | 24 h: ${['first_reply_s', 'real_reply_s', 'to_pane_s', 'pane_to_first_s', 'handoff_s', 'note_round_s', 'answer_to_act_s'].map((k) => { const w = (x) => (x.n ? `${x.p50}/${x.p90} (${x.n})` : '-'); return `${k.replace(/_s$/, '').replace(/_/g, ' ')} ${w(m.latency[k].d7)} | ${w(m.latency[k].h24)}`; }).join('; ')}; slow first replies ${m.latency.slow_turns.slow} of the last ${m.latency.slow_turns.of} (over ${m.latency.budgets.first_reply_s} s, the supervisor's ${m.latency.budgets.supervisor_first_reply_s} s)`] : []),
+    ...(m.latency?.thread_sessions && (m.latency.thread_sessions.warm.n || m.latency.thread_sessions.cold.n) ? [`thread sessions' first reply, p50/p90 s (n) over the last 50: warm ${(({ p50, p90, n }) => (n ? `${p50}/${p90} (${n})` : '-'))(m.latency.thread_sessions.warm)} (target ${THREAD_SESSION_TARGETS.warm.p50}/${THREAD_SESSION_TARGETS.warm.p90}); cold start or resume ${(({ p50, p90, n }) => (n ? `${p50}/${p90} (${n})` : '-'))(m.latency.thread_sessions.cold)} (target ${THREAD_SESSION_TARGETS.cold.p50}/${THREAD_SESSION_TARGETS.cold.p90})`] : []),
     '',
     m.findings.length ? 'findings:' : 'findings: none',
     ...m.findings.map((x) => `  [${x.severity}] ${x.kind}: ${x.subject} (${x.detail}) -> ${x.ack_spent ? `set aside ${moveSetting('ack_budget')} time(s) already (ack_budget): act on it, hold it, or ask the owner; ` : ''}${x.suggestion}`),
@@ -24332,7 +24368,7 @@ function ticketMoves() {
         if (overlap.length) return at({ move: 'waits-for-slot', words: `Waits for ${overlap[0]}`, holder: 'supervisor', quiet: 'queue', since }); // T12, touches overlap
         const cap = capOf(s.max_active_tickets) + (t.kind === 'fix' ? (s.incident_slots ?? 0) : 0);
         const inComponent = activeIds.filter((x) => ts.get(x)?.component === t.component).length;
-        if (activeIds.length >= cap || inComponent >= capOf(s.max_active_per_component) || (memFull ??= !!memoryFull(s))) return at({ move: 'waits-for-slot', words: 'Waits for a worker slot', holder: 'supervisor', quiet: 'queue', since }); // T12
+        if (activeIds.length + threadSessionSlots() >= cap || inComponent >= capOf(s.max_active_per_component) || (memFull ??= !!memoryFull(s))) return at({ move: 'waits-for-slot', words: 'Waits for a worker slot', holder: 'supervisor', quiet: 'queue', since }); // T12
         return at({ move: 'start-worker', words: 'Start a worker', holder: 'supervisor', since: Math.max(since, slotFreed()), command: `worker ${id}`, covered_by: [{ kind: 'idle-capacity', subject: '*' }, ...stuck] }); // T13
       }
       return at({ move: 'no-next-move', words: 'No next move', holder: 'nobody', since: ticketSince(t) }); // T14
@@ -28417,9 +28453,11 @@ const autoStartEligible = (ready) => (ready ?? []).filter((r) => r && r.mode ===
 // its ceiling and memory margin under its own (an unread reading still never blocks with margin 0).
 function autoStartNoRoom(row, input, margin, hold = false) {
   const caps = input.caps ?? {};
-  const n = (input.active ?? []).length;
+  // a live thread session holds a worker slot (IT-1)
+  const sessions = Number.isInteger(input.sessions) && input.sessions > 0 ? input.sessions : 0;
+  const n = (input.active ?? []).length + sessions;
   const capAll = autoStartCap(caps.max_active_tickets);
-  if (n >= capAll) return `${n}/${capAll} workers, at max_active_tickets`;
+  if (n >= capAll) return `${n}/${capAll} workers${sessions ? ` (${sessions} live thread session${sessions === 1 ? '' : 's'} among them)` : ''}, at max_active_tickets`;
   const inC = (input.perComponent ?? {})[row.component] ?? 0;
   const capC = autoStartCap(caps.max_active_per_component);
   if (inC >= capC) return `${inC}/${capC} workers in ${row.component}, at max_active_per_component`;
@@ -28455,6 +28493,7 @@ function autoStartRefusal(id, input) {
 //   mode          auto_start_ready as written
 //   ready         ready's rows, in its order: { id, component, kind, mode, overlaps_active? }
 //   active        the workers that count (ready's active); perComponent their count by component
+//   sessions      live thread sessions (IT-1), each holding a worker slot toward max_active_tickets
 //   caps          { max_active_tickets, max_active_per_component }
 //   memory        { inUse, max, ceiling } (bytes, and the ceiling as a share), or null where unread
 //   load          { avg5, max }: the 5-minute load average and auto_start_max_load, or null where unread
@@ -28504,7 +28543,7 @@ function autoStartDecide(input) {
       if (t.failed_at !== undefined) continue;
       if (mode === 'when-freed' && !t.waited) continue;
       if (autoStartRefusal(r.id, input)) continue;
-      const n = (input.active ?? []).length;
+      const n = (input.active ?? []).length + (Number.isInteger(input.sessions) && input.sessions > 0 ? input.sessions : 0);
       const m = input.memory;
       const cap = autoStartCap((input.caps ?? {}).max_active_tickets);
       start = { id: r.id, why: `ready ${Math.floor((now - t.first) / 60000)} min${t.waited ? ', after it waited for room' : ''}; ${n + 1}/${Number.isFinite(cap) ? cap : 'no cap'} workers with it; load ${input.load.avg5.toFixed(1)}, under ${+input.load.max.toFixed(1)}; memory at ${autoStartPct(m.inUse / m.max)}%, under its ${autoStartPct(m.ceiling)}% ceiling` };
@@ -31847,7 +31886,7 @@ function autoStartInputs(now = Date.now(), deadline = Infinity) {
   const late = () => { if (Date.now() > deadline) throw new Error(AUTO_START_SLOW); };
   // a start in flight counts as running (readyData: a worker toward the caps, as touching its files,
   // its ticket off the list); the supervisor's (or anyone's but the kit's own) as its move, now
-  const { rows, active, perComponent, settings: s } = readyData();
+  const { rows, active, perComponent, sessions, settings: s } = readyData();
   late();
   const flying = startsInFlight();
   const legacy = draining();
@@ -31876,7 +31915,7 @@ function autoStartInputs(now = Date.now(), deadline = Infinity) {
     else if (supervisorAt === null || now > supervisorAt) supervisorAt = now;
   }
   return {
-    now, mode: s.auto_start_ready, ready: rows, active, perComponent,
+    now, mode: s.auto_start_ready, ready: rows, active, perComponent, sessions,
     caps: { max_active_tickets: s.max_active_tickets, max_active_per_component: s.max_active_per_component },
     memory: m ? { inUse: m.inUse, max: m.max, ceiling } : null,
     load: (() => { const avg5 = machineLoad5(); const cpus = machineCpus(); return avg5 === null ? null : { avg5: autoStartLoad(avg5, cpus, hostCpus()), max: autoStartMaxLoad(s.auto_start_max_load, cpus) }; })(),
@@ -49028,6 +49067,9 @@ function threadSessionBusy(target, now = Date.now()) {
   const at = windowActivityMs(target);
   return !(now - at >= SESSION_SILENCE_MS);
 }
+// The worker slots live thread sessions hold (IT-1: each live one takes a slot toward
+// max_active_tickets, in ready, next-step, metrics and the auto-start; an asleep one none), once a run.
+const threadSessionSlots = () => memo('threadSessionSlots', () => threadSessionLiveCount());
 const threadSessionLiveCount = () => [...threadSessionWindows()].filter(([n, x]) => threadSessionUp(n, x)).length;
 // Put one session to sleep: its window closes under its pane's typing lock (no kit writer types
 // between the look and the close), its worktree and conversation kept. One act. True when it slept.
@@ -49130,15 +49172,97 @@ function threadSessionsTick(now = Date.now()) {
     appendLog({ type: 'act', class: 'worker-slots', what: `removed worktree .worktrees/${name}: asleep past ${Math.round(SESSION_ASLEEP_MAX_MS / 86400000)} days, its branch pushed`, refs: [t], reversible: true }, 'supervisor');
     done.push(`removed ${name}'s worktree`);
   }
+  // a closed thread's worktree goes once its PR is merged or abandoned (threadSessionDone), its window
+  // already closed above; work not on origin as it is here, or anything uncommitted, keeps it
+  for (const name of threadSessionWorktrees()) {
+    const t = name.slice('session-'.length);
+    const wt = threadSessionWorktree(t);
+    if (live.has(name) || threadSessionWindows().has(name) || threadLog().objects.get(t)?.status !== 'resolved') continue;
+    const why = threadSessionDone(t);
+    if (!why) continue;
+    const here = resolveCommit(`refs/heads/session/${t}`);
+    const there = here ? (git(['ls-remote', 'origin', `refs/heads/session/${t}`]) ?? '').split(/\s+/)[0] : '';
+    if (here && there && there !== here) continue; // origin has another tip: kept, never lost
+    if (git(['worktree', 'remove', wt]) === null) continue; // anything uncommitted: kept
+    appendLog({ type: 'act', class: 'worker-slots', what: `removed worktree .worktrees/${name}: its thread is closed and ${why}`, refs: [t], reversible: true }, 'supervisor');
+    done.push(`removed ${name}'s worktree`);
+  }
   return done;
+}
+// The session worktrees on disk (.worktrees/session-<t>), by name.
+function threadSessionWorktrees() {
+  let names = [];
+  try { names = fs.readdirSync(path.join(mainRoot, '.worktrees')); } catch {}
+  return names.filter((n) => SESSION_WRITER.test(n));
+}
+// Why a closed thread's session is done with its worktree, or null: its PR merged (a merge-session act
+// at the branch's tip), nothing on its branch that main lacks, or its PR closed unmerged on the forge
+// with no newer open one (abandoned). With forge git a branch with unmerged work is never "abandoned"
+// here: it waits for the asleep bound.
+function threadSessionDone(t) {
+  const branch = `session/${t}`;
+  const here = resolveCommit(`refs/heads/${branch}`);
+  if (!here) return 'it has no branch';
+  if (logObjects('act').some((a) => a.class === 'merge-session' && String(a.what ?? '').startsWith(`merged ${branch} at ${here}`))) return 'its PR is merged';
+  const R = repo('home');
+  const main = resolveCommit(`refs/remotes/origin/${R.settings.main_branch}`) ?? resolveCommit(`refs/heads/${R.settings.main_branch}`);
+  if (main && git(['merge-base', '--is-ancestor', here, main]) !== null) return 'everything on its branch is on main';
+  if (R.settings.forge === 'git') return null;
+  let prs = null;
+  try { prs = JSON.parse(R.gh(['pr', 'list', '--head', branch, '--state', 'all', '--json', 'number,state,headRefOid', '--limit', '20'], { timeout: 15000 }) ?? 'null'); } catch {}
+  if (!Array.isArray(prs) || !prs.length || prs.some((x) => x?.state === 'OPEN')) return null;
+  const closed = prs.find((x) => x?.state === 'CLOSED' && x.headRefOid === here);
+  return closed ? `its PR #${closed.number} was closed unmerged (abandoned)` : null;
+}
+// The timer behind a turn held for a thread's session: a process of its own (session watch), started
+// detached when a turn is held, looks every SESSION_WATCH_MS and types what is held once the session
+// is idle (threadSessionBusy: no busy marker, quiet SESSION_SILENCE_MS) or SESSION_HOLD_MAX_MS after it
+// was held (flushHeld's rule); it ends once nothing is held there, or a minute past the hold's bound.
+// One per session, by its heartbeat file (run/session-watch/<name>.beat): a fresh one means a watcher
+// is at it. The accounts tick's flush stays the backstop.
+const SESSION_WATCH_MS = 1000;
+const sessionWatchFile = (name) => path.join(runDir, 'session-watch', `${name}.beat`);
+function startSessionWatch(t) {
+  const name = threadSessionName(t);
+  const f = sessionWatchFile(name);
+  try { if (Date.now() - fs.statSync(f).mtimeMs < SESSION_WATCH_MS * 5) return false; } catch {}
+  try {
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.writeFileSync(f, '');
+    const env = { ...process.env };
+    for (const k of ['TMUX_PANE']) delete env[k];
+    const child = spawn(process.execPath, [process.argv[1], 'session', 'watch', '--thread', t], { cwd: mainRoot, env, detached: true, stdio: 'ignore' });
+    child.on('error', () => {});
+    child.unref();
+    return true;
+  } catch { return false; }
+}
+function watchThreadSession(t, now = Date.now) {
+  const name = threadSessionName(t);
+  const key = `${tmuxSession()}:${name}`;
+  const f = sessionWatchFile(name);
+  const end = now() + SESSION_HOLD_MAX_MS + 60000;
+  let typed = 0;
+  for (;;) {
+    while (now() < end && heldPending(key)) {
+      try { fs.writeFileSync(f, ''); } catch {}
+      try { typed += flushHeld(key); } catch {}
+      if (heldPending(key)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, SESSION_WATCH_MS);
+    }
+    try { fs.rmSync(f, { force: true }); } catch {}
+    // a turn held just as this one stopped looking found its beat fresh and started no other
+    if (!(now() < end && heldPending(key))) return typed;
+  }
 }
 // session start|stop|resume --thread <t-id>: the supervisor's (and the owner's terminal's) hand on a
 // thread's session; the owner's turns start and wake it by themselves.
 function cmdSession() {
   const sub = positional[0];
   const t = flagStr('thread');
-  if (!['start', 'stop', 'resume', 'state'].includes(sub) || !OPERATOR_THREAD_ID_OR_THREAD(t)) die('usage: session start|stop|resume|state --thread <t-id>   (an owner thread\'s own agent session)');
+  if (!['start', 'stop', 'resume', 'state', 'watch'].includes(sub) || !OPERATOR_THREAD_ID_OR_THREAD(t)) die('usage: session start|stop|resume|state --thread <t-id>   (an owner thread\'s own agent session)');
   if (sub === 'state') return out(threadSessionState(t));
+  // the kit's own timer for a held turn (startSessionWatch): it types only what is already held there
+  if (sub === 'watch') return out(`typed ${watchThreadSession(t)}`);
   const role = process.env.DEVTEAM_ROLE;
   if (role && !['supervisor'].includes(role)) die(`session ${sub}: the supervisor's, or the owner's in their own terminal (DEVTEAM_ROLE=${role})`);
   if (sub === 'stop') return out(sleepThreadSession(t, flagStr('reason')?.split('\n')[0].trim() || 'stopped by hand') ? `${threadSessionName(t)} asleep` : `${threadSessionName(t)} is not live`);
