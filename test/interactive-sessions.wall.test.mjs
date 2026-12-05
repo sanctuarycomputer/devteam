@@ -153,8 +153,10 @@ test('where the repo has CI (a workflow on main), forge git reports no checks, s
 });
 
 // A gh first on PATH: pr view answers one open PR at this head with these checks; pr list, no open PRs;
-// the commit's check-runs and statuses on main, these counts.
+// the check-runs on main's head, these names (a count: that many, named check-1…), and no statuses.
 function fakeGh(F, T, sha, rollup, mainChecks) {
+  const names = Array.isArray(mainChecks) ? mainChecks : Array.from({ length: mainChecks }, (_, i) => `check-${i + 1}`);
+  const runs = JSON.stringify({ total_count: names.length, check_runs: names.map((name) => ({ name })) });
   const bin = path.join(F.base, `bin-${T}`);
   const prFile = path.join(F.base, `pr-${T}.json`);
   write(prFile, JSON.stringify({ number: 9, headRefOid: sha, title: 'Make the buy button purple', body: 'b', isDraft: false, mergeStateStatus: 'CLEAN', state: 'OPEN', url: 'https://example.test/pr/9', statusCheckRollup: rollup }));
@@ -165,8 +167,8 @@ case "$1 $2" in
   "pr merge") exit 0 ;;
 esac
 case "$2" in
-  */check-runs) echo '{"total_count":${mainChecks}}'; exit 0 ;;
-  */status) echo '{"total_count":0,"statuses":[]}'; exit 0 ;;
+  */check-runs*) echo '${runs}'; exit 0 ;;
+  */status*) echo '{"total_count":0,"statuses":[]}'; exit 0 ;;
 esac
 exit 1
 `);
@@ -186,7 +188,7 @@ test('a repo whose checks come from outside .github/ has CI: a head with none re
     const none = merge(F, T, ['--dry-run'], fakeGh(F, `${T}-a`, sha, [], 1));
     assert.notEqual(none.status, 0);
     assert.match(none.err, /the repo has CI \(the forge reports 1 check on main's head\), and no checks are reported at/);
-    const green = merge(F, T, ['--dry-run'], fakeGh(F, `${T}-b`, sha, [{ name: 'build', status: 'COMPLETED', conclusion: 'SUCCESS', state: 'SUCCESS' }], 1));
+    const green = merge(F, T, ['--dry-run'], fakeGh(F, `${T}-b`, sha, [{ name: 'check-1', status: 'COMPLETED', conclusion: 'SUCCESS', state: 'SUCCESS' }], 1));
     assert.equal(green.status, 0, green.err);
     // and with no checks on main and no CI files, the gates are the whole check
     const noCi = merge(F, T, ['--dry-run'], fakeGh(F, `${T}-c`, sha, [], 0));

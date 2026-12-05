@@ -40,7 +40,10 @@ test('IT-1: a thread\'s own session: started by the owner\'s turn, held while it
   const bin = path.join(F.base, 'bin');
   const keys = path.join(F.base, 'keys.txt');
   const args = path.join(F.base, 'args.txt');
-  write(path.join(bin, 'stand-in'), `#!/usr/bin/env node\nconst fs = require('node:fs');\nfs.appendFileSync(${JSON.stringify(args)}, JSON.stringify(process.argv.slice(2)) + '\\n');\nprocess.stdout.write('stand-in agent\\n> ');\nprocess.stdin.on('data', (d) => fs.appendFileSync(${JSON.stringify(keys)}, String(d)));\n`);
+  // while the busy file is there, the stand-in prints every half second: at work, as the silence rule
+  // reads it, however slow the machine
+  const busy = path.join(F.base, 'busy');
+  write(path.join(bin, 'stand-in'), `#!/usr/bin/env node\nconst fs = require('node:fs');\nfs.appendFileSync(${JSON.stringify(args)}, JSON.stringify(process.argv.slice(2)) + '\\n');\nprocess.stdout.write('stand-in agent\\n> ');\nsetInterval(() => { if (fs.existsSync(${JSON.stringify(busy)})) process.stdout.write('.'); }, 500);\nprocess.stdin.on('data', (d) => fs.appendFileSync(${JSON.stringify(keys)}, String(d)));\n`);
   fs.chmodSync(path.join(bin, 'stand-in'), 0o755);
   // what the session is started with: a shell script that, at its first start, waits (in shell
   // builtins, so the pane shows a shell) until the test makes the go file, as a slow agent's start
@@ -120,6 +123,9 @@ test('IT-1: a thread\'s own session: started by the owner\'s turn, held while it
   });
 
   await t.test('the cap: one live (session_max_live 1), one more while it is at work, then the hard ceiling', () => {
+    // every live session at work, explicitly
+    write(busy, '');
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500);
     const T2 = ok(['thread', 'new', '--title', 'Footer', '--', 'and the footer?']).split('\n')[0];
     assert.equal(ok(['session', 'state', '--thread', T2]), 'live', 'one past the cap while the first is mid-task');
     const out = ok(['thread', 'new', '--title', 'Header', '--', 'and the header?']).split('\n');
@@ -127,6 +133,7 @@ test('IT-1: a thread\'s own session: started by the owner\'s turn, held while it
     // each live one holds a worker slot
     assert.equal(JSON.parse(ok(['ready', '--json'], sup)).thread_sessions, 2);
     assert.match(ok(['ready'], sup), /active workers: 2\/.*\(2 live thread sessions among them\)/);
+    fs.rmSync(busy, { force: true });
   });
 
   await t.test('session stop puts it to sleep, its worktree kept; session resume wakes it with resume_command', () => {
@@ -139,6 +146,8 @@ test('IT-1: a thread\'s own session: started by the owner\'s turn, held while it
 
   await t.test('a worker can\'t run it; with owner_sessions off the tick puts every live one to sleep', () => {
     assert.match(run(['session', 'stop', '--thread', T], { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: 'web-01-x' }).err, /the supervisor's, or the owner's in their own terminal/);
+    // the supervisor's role in a worktree's environment (a thread's, a ticket's) is not enough
+    for (const env of [{ DEVTEAM_THREAD: T }, { DEVTEAM_ROLE: 'supervisor', DEVTEAM_TICKET: 'web-01-x' }]) assert.match(run(['session', 'stop', '--thread', T], env).err, /from home's own checkout/, JSON.stringify(env));
     setSettings(F, (j) => { j.owner_sessions = false; });
     run(['accounts-tick'], sup);
     assert.equal(ok(['session', 'state', '--thread', T]), 'asleep');

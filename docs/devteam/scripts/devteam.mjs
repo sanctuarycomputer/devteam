@@ -1981,7 +1981,8 @@ function ladder() {
   }
   // The kit's own act classes (KIT_ACT_CLASSES): constitutional, the supervisor's to carry out, and
   // added here rather than in constitution.md, which is governance and the owner's to change.
-  a.constitutional = [...(a.constitutional ?? []), ...KIT_ACT_CLASSES.filter((c) => !(a.constitutional ?? []).includes(c))];
+  // The owner's constitution wins: a kit class it places anywhere (owner-only, on the ladder) is left there.
+  a.constitutional = [...(a.constitutional ?? []), ...KIT_ACT_CLASSES.filter((c) => !(a.constitutional ?? []).includes(c) && !(a.owner_only ?? []).includes(c) && !a.classes?.[c])];
   a.raw_ceilings = Object.fromEntries(Object.entries(a.classes).map(([k, v]) => [k, v.ceiling]));
   for (const [c, v] of Object.entries(loadSettings().autonomy_ceilings ?? {})) {
     if (a.classes[c] && typeof v === 'number' && v < a.classes[c].ceiling) a.classes[c] = { ...a.classes[c], ceiling: v };
@@ -2674,6 +2675,10 @@ function ownerWriter(hint, { heard = false } = {}) {
   return { by: 'owner' };
 }
 const ownerChannel = () => (process.env.DEVTEAM_CHANNEL === 'dashboard' ? 'dashboard' : 'cli');
+// Whether this process is in a session's checkout, as ownerWriter reads one (IT-1, session start|stop):
+// a worker's, planner's or thread's variable set at all, a ticket/, plan/ or session/ branch, the
+// responder's worktree, or a folder under a .worktrees folder.
+const isWorktreeCheckout = () => ['DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_THREAD'].some((k) => process.env[k] !== undefined) || inResponderWorktree() || !!sessionBranch().branch || realPath(process.cwd()).split(path.sep).includes('.worktrees');
 // What the responder is told when it runs a supervisor's command: who does it, and how to hand it over.
 const responderRefusal = (what) => `${what}: the supervisor does this; hand it over: send supervisor "…" --kind handoff --thread <t-id>`;
 const supervisorOnly = (what) => {
@@ -10807,8 +10812,9 @@ const SESSION_PROTECTED_NAMES = [
   [/^(package\.json|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|\.yarnrc(\.yml)?|pnpm-lock\.yaml|pnpm-workspace\.yaml|\.npmrc|bun\.lockb?|deno\.jsonc?|deno\.lock|Gemfile(\.lock)?|[^/]*\.gemspec|Cargo\.(toml|lock)|go\.(mod|sum|work)|requirements[^/]*\.txt|pyproject\.toml|poetry\.lock|Pipfile(\.lock)?|uv\.lock|composer\.(json|lock)|mix\.(exs|lock)|pom\.xml|build\.gradle(\.kts)?|settings\.gradle(\.kts)?|gradle\.lockfile|Podfile(\.lock)?|Package\.(swift|resolved)|pubspec\.(yaml|lock))$/, 'a package manifest or lockfile'],
   [/^(jest|vitest|vitest\.workspace|playwright|cypress|karma|mocha)\.(config|conf)\.[^/]+$|^(vitest\.workspace|karma\.conf)\.[^/]+$|^\.mocharc[^/]*$|^[^/]+\.setup\.[^/]+$|^setupTests\.[^/]+$|^(conftest\.py|pytest\.ini|tox\.ini|setup\.cfg|Makefile|GNUmakefile|makefile)$/, 'test-runner config or a test setup file'],
   [/flaky|quarantine/i, 'a flaky or quarantine list'],
-  [/^(CODEOWNERS|renovate\.json5?|\.renovaterc[^/]*|\.?codecov\.ya?ml|Jenkinsfile|[^/]*-pipelines\.ya?ml|cloudbuild\.ya?ml|\.gitlab-ci\.ya?ml)$/, 'forge, bot or CI config'],
+  [/^(CODEOWNERS|renovate\.json5?|\.renovaterc[^/]*|\.?codecov\.ya?ml|Jenkinsfile[^/]*|[^/]*-pipelines\.ya?ml|cloudbuild\.ya?ml|\.gitlab-ci\.ya?ml|\.travis\.ya?ml|\.drone\.ya?ml|appveyor\.ya?ml|\.woodpecker\.ya?ml)$/, 'forge, bot or CI config'],
   [/^(\.?eslint[^/]*|tsconfig[^/]*|jsconfig[^/]*|\.prettier[^/]*|prettier\.config\.[^/]+|biome\.jsonc?)$/, 'lint, type-check or format config'],
+  [/^((vite|webpack|rollup|esbuild|tsup|babel|next|nuxt|svelte)\.config\.[^/]+|\.babelrc[^/]*)$/, 'build-tool config'],
   [/^(Dockerfile[^/]*|render\.yaml|fly\.toml|vercel\.json|netlify\.toml|wrangler\.[^/]+|Procfile|lefthook\.ya?ml)$/, 'deploy config'],
   [/\.enc\.[^/]+$|^\.env[^/]*$/, 'a secret file'],
 ];
@@ -10830,18 +10836,23 @@ function sessionProtectedWhy(file, named = new Set()) {
   for (const n of named) if (file === n || file.startsWith(`${n}/`)) return `named by a gate's command (${n})`;
   return null;
 }
-// The paths the repo's gates' commands name: each word of a command that is a file or folder in the
-// tree at `at` (quotes and a leading ./ dropped, a --flag=value's value read too).
+// The paths the repo's gates' commands name: each word of a command (the program and its arguments:
+// ./gradlew, sh ./run-tests, node tools/check.mjs, python lint) that is a file in the tree at `at`,
+// with or without a leading ./ (quotes dropped, a --flag=value's value read too). A folder counts
+// when the word reads as a path (a / or a ., or ./ before it), so a bare `npm test` doesn't name the
+// test/ folder, while ./test or test/unit does.
 function sessionGateNamed(R, at) {
   const named = new Set();
   for (const spec of Object.values(R.settings.gates ?? {})) {
     const cmd = typeof spec === 'string' ? spec : typeof spec?.cmd === 'string' ? spec.cmd : '';
-    for (let w of cmd.split(/[\s;&|()<>]+/)) {
-      w = w.replace(/^['"]|['"]$/g, '');
-      if (w.startsWith('-')) w = w.includes('=') ? w.slice(w.indexOf('=') + 1) : '';
-      w = w.replace(/^\.\//, '').replace(/\/+$/, '');
-      if (!w || w.startsWith('/') || w.includes('..') || w.includes('$') || !/[./]/.test(w)) continue;
-      if (R.git(['cat-file', '-e', `${at}:${w}`]) !== null) named.add(w);
+    for (let w of cmd.split(/[\s;&|()<>`]+/)) {
+      w = w.replace(/^['"]+|['"]+$/g, '');
+      if (w.startsWith('-')) w = w.includes('=') ? w.slice(w.indexOf('=') + 1).replace(/^['"]+|['"]+$/g, '') : '';
+      const dotted = /^\.\//.test(w);
+      w = w.replace(/^(\.\/)+/, '').replace(/\/+$/, '');
+      if (!w || w.startsWith('/') || w.split('/').includes('..') || w.includes('$')) continue;
+      const kind = R.git(['cat-file', '-t', `${at}:${w}`]);
+      if (kind === 'blob' || (kind === 'tree' && (dotted || /[./]/.test(w)))) named.add(w);
     }
   }
   return named;
@@ -10864,23 +10875,45 @@ function sessionWallFails(R, base, sha) {
   }
   return fails.length ? [`a session's PR may not ${fails.length === 1 ? 'touch this' : 'touch these'}, with or without an answer (they take a ticket, or a chore with the owner's answer):\n  ${fails.slice(0, 50).join('\n  ')}${fails.length > 50 ? `\n  (+${fails.length - 50} more)` : ''}`] : [];
 }
-// Whether the repo has CI: the forge reports any check on main's head, or main has a
-// .github/workflows/ file or a CI file (Jenkinsfile, *-pipelines.y*ml, cloudbuild.y*ml, .gitlab-ci.yml).
-// { ci, why } or { problem } when the forge's answer can't be read.
+// Whether the repo has CI: the forge reports any check on main's head, or main has a CI file
+// (SESSION_CI_FILE). { ci, why, names } with names the checks the forge reports on main's head (each
+// of which a session's PR head must report green), or { problem } when the forge's answer can't be read.
+const SESSION_CI_FILE = (f) => /^\.(github\/workflows|circleci|buildkite|woodpecker)\//.test(f) || /(^|\/)(Jenkinsfile[^/]*|[^/]*-pipelines\.ya?ml|cloudbuild\.ya?ml|\.gitlab-ci\.ya?ml|\.travis\.ya?ml|\.drone\.ya?ml|appveyor\.ya?ml|\.woodpecker\.ya?ml)$/.test(f);
 function sessionRepoCi(R, mainAt, ghRead) {
   const files = (R.git(['ls-tree', '-r', '--name-only', mainAt]) ?? '').split('\n').filter(Boolean);
-  const ciFile = files.find((f) => f.startsWith('.github/workflows/') || /(^|\/)(Jenkinsfile|[^/]*-pipelines\.ya?ml|cloudbuild\.ya?ml|\.gitlab-ci\.ya?ml)$/.test(f));
-  if (ciFile) return { ci: true, why: `main has ${ciFile}` };
-  if (R.settings.forge === 'git') return { ci: false };
-  let n = null;
-  for (const what of ['check-runs', 'status']) {
+  const ciFile = files.find(SESSION_CI_FILE);
+  if (R.settings.forge === 'git') return ciFile ? { ci: true, why: `main has ${ciFile}`, names: [] } : { ci: false, names: [] };
+  const names = new Set();
+  let n = 0;
+  for (const [what, list, key] of [['check-runs?per_page=100', 'check_runs', 'name'], ['status?per_page=100', 'statuses', 'context']]) {
     const j = R.gh(['api', `repos/{owner}/{repo}/commits/${mainAt}/${what}`], ghRead);
     let v = null;
     try { v = j ? JSON.parse(j) : null; } catch {}
-    if (!isObj(v) || !Number.isInteger(v.total_count)) return { problem: `couldn't read the forge's ${what} on ${R.settings.main_branch}'s head ${mainAt.slice(0, 12)} to tell whether the repo has CI` };
-    n = (n ?? 0) + v.total_count;
+    if (!isObj(v) || !Number.isInteger(v.total_count)) return { problem: `couldn't read the forge's ${what.split('?')[0]} on ${R.settings.main_branch}'s head ${mainAt.slice(0, 12)} to tell whether the repo has CI` };
+    n += v.total_count;
+    for (const c of Array.isArray(v[list]) ? v[list] : []) if (typeof c?.[key] === 'string' && c[key]) names.add(c[key]);
   }
-  return n > 0 ? { ci: true, why: `the forge reports ${plural(n, 'check')} on ${R.settings.main_branch}'s head` } : { ci: false };
+  if (ciFile) return { ci: true, why: `main has ${ciFile}`, names: [...names] };
+  return n > 0 ? { ci: true, why: `the forge reports ${plural(n, 'check')} on ${R.settings.main_branch}'s head`, names: [...names] } : { ci: false, names: [] };
+}
+// A marker in a commit message that has the forge skip its CI for that push or PR head.
+const SKIP_CI_MARK = /\[(skip ci|ci skip|no ci|skip actions|actions skip)\]|^skip-checks:\s*true\s*$/im;
+// Each check the forge reports on main's head (less ignored_checks) must report green at the PR's
+// head: one green status from a preview or a bot never stands in for the repo's own CI.
+function sessionChecksMissing(pr, names, ignoredChecks, sha) {
+  const ignored = new Set(ignoredChecks ?? []);
+  const at = new Map();
+  for (const c of pr.statusCheckRollup ?? []) { const { name, state } = rollupState(c); if (name) at.set(name, state); }
+  const missing = [], notGreen = [];
+  for (const name of names) {
+    if (ignored.has(name)) continue;
+    if (!at.has(name)) missing.push(name);
+    else if (!['SUCCESS', 'NEUTRAL'].includes(at.get(name))) notGreen.push(`${name} (${String(at.get(name)).toLowerCase()})`);
+  }
+  return [
+    ...(missing.length ? [`the repo's checks on main's head don't all report at ${sha.slice(0, 12)}: ${missing.join(', ')} ${missing.length === 1 ? 'is' : 'are'} missing; a session's PR lands only once each is green there (a check that never runs on a PR goes in ignored_checks, the owner's)`] : []),
+    ...(notGreen.length ? [`the repo's checks on main's head aren't all green at ${sha.slice(0, 12)}: ${notGreen.join(', ')}`] : []),
+  ];
 }
 // Only between ticket merges: an open home PR from a ticket/ branch whose head contains main and
 // holds a final APPROVE at that head (a records PR: one whose "- Records:" holds at it), or whose
@@ -11110,15 +11143,20 @@ function cmdMerge() {
   // IT-1: a session's PR. The wall (the protected set, no deleted test), the forge's checks reported
   // where the repo has CI, and only between ticket merges, all read from main as fetched just now.
   if (sessionT) {
-    const base = mainRef() ? git(['merge-base', mainRef(), sha]) : null;
-    fails.push(...sessionWallFails(R, base, sha));
     const at = checkedMain ?? mainSha();
+    // against the main read from the forge just now, never the tracking ref a fetch elsewhere can move
+    const base = at ? git(['merge-base', at, sha]) : null;
+    fails.push(...sessionWallFails(R, base, sha));
+    // a marker that has the forge skip CI for the head, on any commit the PR brings
+    const skipped = base ? (R.git(['log', '--format=%H%x00%B%x01', `${base}..${sha}`]) ?? '').split('\x01').map((x) => x.trim()).filter(Boolean).map((x) => x.split('\0')).find(([, b]) => SKIP_CI_MARK.test(b ?? '')) : null;
+    if (skipped) fails.push(`commit ${skipped[0].slice(0, 12)} on it says to skip CI (${(skipped[1].match(SKIP_CI_MARK) ?? [''])[0].trim()}): a session's PR lands only with its CI run; reword the commit and push again`);
     if (!at) fails.push(`no ${S.main_branch} to judge a session's PR against`);
     else {
       const ci = sessionRepoCi(R, at, ghRead);
       if (ci.problem) fails.push(ci.problem);
       else if (ci.ci && viaGit) fails.push(`the repo has CI (${ci.why}), and with forge git no checks are reported for a head: a session's PR lands only with them green`);
       else if (ci.ci && !(pr.statusCheckRollup ?? []).filter((c) => !(S.ignored_checks ?? []).includes(c?.name ?? c?.context)).length) fails.push(`the repo has CI (${ci.why}), and no checks are reported at ${sha.slice(0, 12)} yet: wait for them, then merge`);
+      else if (ci.ci) fails.push(...sessionChecksMissing(pr, ci.names, S.ignored_checks, sha));
       fails.push(...sessionQueueFails(R, at, ghRead));
     }
   }
@@ -49263,8 +49301,10 @@ function cmdSession() {
   if (sub === 'state') return out(threadSessionState(t));
   // the kit's own timer for a held turn (startSessionWatch): it types only what is already held there
   if (sub === 'watch') return out(`typed ${watchThreadSession(t)}`);
+  // the supervisor's (or the owner's in their own terminal) from home's own checkout: never another
+  // role, and never a worktree (a ticket's, a planner's, a session's, the responder's), whatever its env
   const role = process.env.DEVTEAM_ROLE;
-  if (role && !['supervisor'].includes(role)) die(`session ${sub}: the supervisor's, or the owner's in their own terminal (DEVTEAM_ROLE=${role})`);
+  if ((role && role !== 'supervisor') || logWriter() !== 'supervisor' || isWorktreeCheckout()) die(`session ${sub}: the supervisor's, or the owner's in their own terminal, from home's own checkout (${role ? `DEVTEAM_ROLE=${role}` : `this checkout writes as ${logWriter()}`})`);
   if (sub === 'stop') return out(sleepThreadSession(t, flagStr('reason')?.split('\n')[0].trim() || 'stopped by hand') ? `${threadSessionName(t)} asleep` : `${threadSessionName(t)} is not live`);
   const r = startThreadSession(t, { resume: sub === 'resume' ? true : null });
   if (r.problem) die(`session ${sub} --thread ${t}: ${r.problem}`);
