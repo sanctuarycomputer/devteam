@@ -354,11 +354,12 @@ test('only runs since the last landing, one result per slot, and only the superv
   T.results('hand', FLIPS, { detector: null, endAgo: 3 * HOUR });
   // early: a worker's fail for each slot written before the supervisor's pass
   slots.forEach((s, i) => { T.addRun('early', { slot: s, start: s, status: i % 2 ? 'pass' : 'fail', by: 'ops-01-x' }); T.addRun('early', { slot: s, start: s + MIN }); });
-  // idle: nothing lines by a worker, a planner and without the detector
-  [3, 2, 1].forEach((w, i) => {
+  // idle: nothing lines by a planner, two workers and without the detector; the three latest are lines the
+  // log keeps (a plan-x observation is not one), so counting them all would make it idle (M29a)
+  [4, 3, 2, 1].forEach((w, i) => {
     const ref = choreRef('idle', wk(w));
     T.addRun('idle', { slot: wk(w), start: wk(w) + HOUR, status: 'started', seconds: 0, ref });
-    T.addRun('idle', { slot: wk(w), start: wk(w) + 2 * HOUR, status: 'nothing', seconds: 0, ref, ...[{ by: 'ops-01-x' }, { by: 'plan-x' }, { detector: null }][i] });
+    T.addRun('idle', { slot: wk(w), start: wk(w) + 2 * HOUR, status: 'nothing', seconds: 0, ref, ...[{ by: 'plan-x' }, { by: 'ops-01-x' }, { by: 'ops-02-y' }, { detector: null }][i] });
   });
   // late: three late supervisor starts, and a worker's on-time started line for each slot
   [3, 2, 1].forEach((w) => { T.choreRun('late', { slot: wk(w), start: wk(w) + 2 * DAY, finish: 'nothing' }); T.addRun('late', { slot: wk(w), start: wk(w) + HOUR, status: 'started', seconds: 0, ref: `x-${w}`, by: 'ops-01-x' }); });
@@ -378,6 +379,8 @@ test('only runs since the last landing, one result per slot, and only the superv
   const qr = T.qid(T.ok(['ask', '--class', 'recurring-edit', '--question', 'Should I change rraise?', '--recommendation', 'Yes', '--change', JSON.stringify({ recurring: { rraise: check({ fail_after: 2 }) } })]));
   T.asOwner(['answer', qr, '--choice', 'Yes']);
   T.hand('ops-01-x', { type: 'act', class: 'merge-chore', what: 'merged chore-recurring', refs: ['chore-recurring'], approved_by: qr, reversible: true }, NOW - MIN);
+  // and a supervisor act of another class citing it: no landing either (only merge --chore lands a job, M32)
+  T.hand('supervisor', { type: 'act', class: 'merge', what: 'merged ops-09-x', refs: ['ops-09-x'], approved_by: qr, reversible: true }, NOW - MIN + 1);
   const out = T.orient();
   const rr = named(out, 'rraise', 'flapping');
   assert.ok(rr, `rraise is still named:\n${out}`);
