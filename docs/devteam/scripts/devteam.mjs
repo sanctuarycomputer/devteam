@@ -7433,7 +7433,7 @@ function remediationBindingFails(base, sha, approved) {
   if (!changed.length) return [];
   const named = logGet(approved)?.remediation_entries ?? [];
   const words = (n) => `${n}${to[n]?.sha ? ` at ${to[n].sha.slice(0, 12)}` : ' (removed)'}`;
-  if (!named.length) return [`${approved} doesn't name the remediations this changes (${changed.map(words).join(', ')}): ask --class governance-edit --remediations '<the entries>' so the owner sees each one`];
+  if (!named.length) return [`${approved} doesn't name the remediations this changes (${changed.map(words).join(', ')}): ask --class governance-edit --remediations '<the entries>' --recommendation "<the choice you recommend>" so the owner sees each one`];
   const fails = [];
   for (const n of changed) { const row = named.find((x) => x.name === n); if (!row) fails.push(`${approved} doesn't name remediations.${n}: ask again, naming it`); else if (row.entry_hash !== remediationEntryHash(to[n] ?? null)) fails.push(`remediations.${n} isn't what ${approved} showed the owner (${row.sha?.slice(0, 12) ?? 'removed'}): ask again`); }
   for (const r of named) if (!changed.includes(r.name)) fails.push(`${approved} names remediations.${r.name}, which this PR doesn't change: ask again, naming only what it changes`);
@@ -10473,6 +10473,31 @@ function cmdExterior() {
   die('usage: exterior show [--json] | exterior check');
 }
 /* world-model end */
+// Classes that now require a recommendation at ask time: an --approved answer in them approves only as
+// recommended (ownerAnswer, goal set, goal order; so do others, such as ticket and plan merges,
+// recurring-edit, production-remediation, goal-met and registry-attest, whose asks already carry
+// one). ask refuses an owner-decision in one with no --recommendation (askApprovalRecommendation), so
+// the owner's first yes is the one that approves and nothing forces the same question twice.
+const APPROVED_NEEDS_RECOMMENDATION = ['strategy-change', 'self-change', 'exterior-change', 'governance-edit', 'process-edit', 'gate-change', 'goal-change', 'merge-chore'];
+// An older owner-decision in one of those classes, asked with no recommendation: its answer approves
+// nothing at merge (ownerAnswer). It stays the owner's decision, as every answer does: asking it again
+// takes --new-because, and the already-decided refusal points there, never at --approved.
+const approvesNothing = (v) => !!v && v.kind === 'owner-decision' && APPROVED_NEEDS_RECOMMENDATION.includes(v.class) && !String(v.recommendation ?? '').trim() && !isDoorQuestion(v);
+// ask, on an owner-decision in one of those classes: refused with no --recommendation, naming the flag
+// (returned, so ask says it after its check for a decision the owner already made). The kit never
+// picks one itself: which choice approves which text is the supervisor's to say, consistent with the
+// question and its context ("as drafted" doesn't say which draft). { refusal } or { refusal: null }.
+function askApprovalRecommendation({ cls, kind, recommendation }) {
+  if (!APPROVED_NEEDS_RECOMMENDATION.includes(cls) || kind !== 'owner-decision') return { refusal: null };
+  const labels = flags.choices !== undefined ? [].concat(jsonFlag('choices') ?? []).map((c) => String(c?.label ?? '')) : flags.options !== undefined ? listFlag('options').map(String) : [];
+  // given, it is one of the choices when there are any: an answer approves only as recommended, so a
+  // recommendation no choice matches makes every pick approve nothing, and the owner is asked again
+  if (String(recommendation ?? '').trim()) {
+    const norm = (x) => String(x ?? '').trim().toLowerCase();
+    return { refusal: labels.length && !labels.some((l) => norm(l) === norm(recommendation)) ? `--recommendation "${recommendation}" is none of the choices (${labels.map((l) => `"${l}"`).join(', ')}): a ${cls} answer approves only as recommended, so the owner's pick of any of them would approve nothing and they would be asked again; recommend one of them by its label` : null };
+  }
+  return { refusal: `a ${cls} question needs --recommendation: merge --approved (and goal set, goal order) takes the owner's answer to a ${cls} question only when it is the question's recommendation, so a question without one approves nothing and the owner would be asked again. Give --recommendation "<the choice you recommend>", the one whose pick approves what the question and its context say it does${labels.length ? '' : ', or ask it as --kind clarification to gather the owner\'s words'}` };
+}
 function ownerAnswer(qid, what) {
   const q = logGet(qid);
   const v = q?.type === 'question' ? questionView(q) : null;
@@ -11623,7 +11648,7 @@ function answerSpent(v) {
 }
 function reaskWords(v) {
   const door = isDoorQuestion(v);
-  const cite = v.in_words && !v.reading ? `they answered in their own words; read them (answer ${v.id} --read "<label>" --cite "<their words>" --class ${v.class ?? v.kind}) or ask back in its thread` : v.recommendation && v.matched === false && !door ? `they answered other than your recommendation, and that is their decision; act on it, and use it in your recommendations` : `cite the answer instead (--approved ${v.id} on decide or act${door ? `; for a plan under it, act --class approve-plan --approved ${v.id}, and when it was asked for the goal, "- Goal-level door: ${v.id} covers this plan" in the plan review` : ''})`;
+  const cite = approvesNothing(v) ? `that answer approves nothing at merge: it was asked with no recommendation, and a ${v.class} answer approves only as recommended. If you believe the owner meant yes, ask again with --new-because "<why>", quoting their answer (${quoteData(capBytes300(v.answer))}) to the owner; a No or an Edit is theirs and stands` : v.in_words && !v.reading ? `they answered in their own words; read them (answer ${v.id} --read "<label>" --cite "<their words>" --class ${v.class ?? v.kind}) or ask back in its thread` : v.recommendation && v.matched === false && !door ? `they answered other than your recommendation, and that is their decision; act on it, and use it in your recommendations` : `cite the answer instead (--approved ${v.id} on decide or act${door ? `; for a plan under it, act --class approve-plan --approved ${v.id}, and when it was asked for the goal, "- Goal-level door: ${v.id} covers this plan" in the plan review` : ''})`;
   return `the owner already decided this: ${v.id} ${quoteData(capBytes300(v.question))} (answered ${quoteData(capBytes300(v.answer))} on ${String(v.answered_at).slice(0, 10)}). Never ask the owner a decision they have made: ${cite}. If something material changed since, ask again with --new-because "<what changed>", which the owner reads first (supervisor.md §6)`;
 }
 // Returns the --new-because to record: left off when nothing the owner answered is like this.
@@ -11650,6 +11675,8 @@ function askLikeWarnings({ text, question, cls, kind, about, newBecause }) {
   // An answered one-way door covers each plan inside it, whatever kind it was asked as: cited, never asked again.
   for (const c of close.filter((x) => x.d.q).slice(0, 3)) {
     if (isDoorQuestion(c.d.q)) warn(`the owner answered a similar one-way door before: ${c.d.q.id} ${line(c.d.q.question)} (answer: ${line(c.d.q.answer)}). If it covers this decision, withdraw this and cite it, never ask it again (supervisor.md §6): act --class approve-plan --approved ${c.d.q.id}, with "- Goal-level door: ${c.d.q.id} covers this plan" in the plan review when it was asked for the goal`);
+    // one asked with no recommendation approves nothing at merge: never pointed at as one to cite
+    else if (approvesNothing(c.d.q)) warn(`the owner answered a similar question before: ${c.d.q.id} ${line(c.d.q.question)} (answer: ${line(c.d.q.answer)}). It was asked with no recommendation, so it approves nothing at merge (a ${c.d.q.class} answer approves only as recommended); use it in your recommendation`);
     else warn(`the owner answered a similar question before: ${c.d.q.id} ${line(c.d.q.question)} (answer: ${line(c.d.q.answer)}). If it was this very call and that answer is unused, withdraw this and cite it (--approved ${c.d.q.id}); otherwise it approves nothing here, so use it in your recommendation`);
   }
   return newBecause;
@@ -12282,6 +12309,8 @@ function askLine({ thread, about, reask } = {}) {
     l.ref = commit;
     l.blob = blob;
   }
+  // a question whose answer approves only as recommended carries one, so the owner's first yes approves
+  const approvalRec = askApprovalRecommendation({ cls, kind, recommendation });
   // The rating: how much rides on the answer and how soon, and the open questions one answer
   // would settle. The kit orders the Inbox from it (inboxRanks); it is never part of what the
   // owner's answer covers.
@@ -12311,6 +12340,8 @@ function askLine({ thread, about, reask } = {}) {
   const qChange = orderAsked ? { order: orderAsked } : recurringChange ?? goalChangeFlag(cls);
   if (rungC && !from) die("no --from: where this question came from is unknown; name the owner's turn, the relayed-ask record or the record it came from (--from <id>)");
   // a recommendation the card draws as a choice can always be picked, with a note (pickLineBytes)
+  // after the already-decided check, the change a goal-change proposes and --from, so those say their own words first
+  if (approvalRec.refusal) die(approvalRec.refusal);
   if (recommendation && !['goal-approval', 'owner-action', 'review'].includes(kind) && !(secrets ?? []).length && pickLineBytes(recommendation, cls) > LINE_MAX) die(`--recommendation is ${Buffer.byteLength(JSON.stringify(recommendation)) - 2} bytes as the log writes it: the owner picks it as a choice, and their answer line holds it twice beside their note and a standing rule, so keep it to ${pickLabelMax(cls)} bytes or less (the reasons go in --context)`);
   return appendLog({
     type: 'question', kind, class: cls ?? undefined, scope: scope ?? undefined, ticket: flagStr('ticket'), re: flagStr('re'), sensor: flagStr('sensor'), remediation: remediationPin ?? undefined, remediation_entries: remediationEntries, owner_said: ownerSaid ?? undefined, new_because: newBecause?.trim() || undefined, question: q, context: kind === 'goal-approval' ? [ownerText(flagStr('context')), forecastText(logGet(flagStr('goal')), goalForecast(logGet(flagStr('goal')))), registryAttestText(logGet(flagStr('goal')))].filter(Boolean).join('\n\n') : orderAsked ? [context, goalOrderText(orderAsked)].filter(Boolean).join('\n\n') : context,
@@ -20188,7 +20219,7 @@ function cmdGoal() {
     const { by } = writer();
     const approved = flagStr('approved') ?? null;
     if (approved && by !== 'supervisor') die('the owner changes a goal directly; --approved is the supervisor applying an owner answer');
-    if (by === 'supervisor' && (logGet(id).status ?? 'draft') !== 'draft' && !approved) die(`${id} is ${logGet(id).status}; only the owner changes it now (class goal-change): ask a goal-change question with --goal ${id}, then goal set ${id} --approved <qid>`);
+    if (by === 'supervisor' && (logGet(id).status ?? 'draft') !== 'draft' && !approved) die(`${id} is ${logGet(id).status}; only the owner changes it now (class goal-change): ask a goal-change question with --goal ${id} --change '<the change>' --recommendation "<the choice you recommend>", then goal set ${id} --approved <qid>`);
     if (approved) {
       // an earlier answer carried forward with --change is checked as such (its question recorded no change)
       const problem = goalChangeProblem(logGet(approved), id, approved, logGet(approved)?.type === 'question' && !questionView(logGet(approved)).change && flagStr('change') !== undefined ? { carried: true } : null);
@@ -22545,7 +22576,7 @@ function collectMetrics(since, reviewsSince = 0) {
     // Every project has one, an older one too: high (wait keeps raising it, and nothing is held back) until the supervisor has a
     // draft in front of the owner, then medium while the owner reads it.
     const strategyAsked = questions().some((q) => q.status === 'open' && q.class === 'strategy-change');
-    if (live.length && sState !== 'written') add(strategyAsked ? 'medium' : 'high', 'strategy-unwritten', strategyRel, sState === 'missing' ? `${plural(live.length, 'goal')} running and no strategy on ${settings.main_branch}` : `${plural(live.length, 'goal')} running and the strategy is still the template`, `draft it next, while work carries on, in a chore from what you can read, then ask the owner to approve it (ask --class strategy-change --from <id>; supervisor.md §1)${sState === 'missing' ? '; init writes the template' : ''}`);
+    if (live.length && sState !== 'written') add(strategyAsked ? 'medium' : 'high', 'strategy-unwritten', strategyRel, sState === 'missing' ? `${plural(live.length, 'goal')} running and no strategy on ${settings.main_branch}` : `${plural(live.length, 'goal')} running and the strategy is still the template`, `draft it next, while work carries on, in a chore from what you can read, then ask the owner to approve it (ask --class strategy-change --from <id> --links '[{"title":"The strategy","path":"${strategyRel}","ref":"chore-<slug>"}]' --options "Yes, add as drafted" "Edit" --recommendation "Yes, add as drafted"; supervisor.md §1)${sState === 'missing' ? '; init writes the template' : ''}`);
     selfFindings(add);
     exteriorFindings(add);
     const all = questions();
@@ -22785,6 +22816,11 @@ function collectMetrics(since, reviewsSince = 0) {
     const id = SESSION_ID.test(accounts.supervisor_limit.session ?? '') ? accounts.supervisor_limit.session : null;
     add('high', 'supervisor-at-limit', 'supervisor', `the supervisor stopped at a usage limit: "${accounts.supervisor_limit.text}"${accounts.supervisor_limit.refused ? `; not restarted: ${String(accounts.supervisor_limit.refused).slice(0, 200)}` : ''}`, `once an account has room, exit it and resume its session (Claude Code: /exit, then ${id ? supervisorRecovery(id) : 'claude --resume, choosing its conversation'}): a running session keeps the limit even after the login changes`);
   }
+  // the watchdog (kit-295): a supervisor out of its loop past three looks, and a dashboard that stopped
+  const quiet = supervisorQuietNow(accounts);
+  if (quiet) add('high', 'supervisor-quiet', 'supervisor', `no wait or tick for ${quiet.min} min while ${String(quiet.owed ?? 'a move').slice(0, 120)} is owed, after ${plural(Number(quiet.looks) || 0, 'look')} (${plural(Number(quiet.nudged) || 0, 'line')} typed into its pane, unanswered)`, 'recover --nudge types the line once more; recover --nudge --restart relaunches the supervisor on its own conversation, as after a usage limit');
+  const dashDown = dashboardDown();
+  if (dashDown) add('high', 'dashboard-down', 'dashboard', `the dashboard's minute stamp (run/dashboard-tick.json) is ${dashDown.minutes} min old: it has stopped, so nothing relaunches gone sessions, presses a lost Enter or watches the supervisor (run/dashboard.log says why)`, `restart it from the main checkout (supervisor.md §11): ${dashboardRespawn(tmuxSession())}`);
   if (prodKey && (settings.worktree_files ?? []).includes(prodKey)) add('high', 'production-key-in-worktrees', prodKey, `settings.worktree_files copies ${prodKey}, which decrypts production's credentials, into every worker's worktree`, `the owner's change (settings, gate-change): give agents only development and test keys. ${prodKey === 'config/master.key' ? 'Move production secrets to config/credentials/production.yml.enc with its own production.key, kept only on the platform and in the owner\'s shell, then' : 'Then'} drop ${prodKey} from worktree_files (code-style.md §10)`);
   // Spend, for the improvement loop (supervisor.md §9): what costs more than it should.
   if (m.cost.source === 'measured') {
@@ -23770,7 +23806,7 @@ function goalMovesNow() {
     if (no && !sameAnswer(no.answer, GOAL_MET_CHOICES[0].label)) {
       const note = String(no.answer).includes(' — ') ? String(no.answer).split(' — ').slice(1).join(' — ').trim() : '';
       if (!ts.some((t) => t.created_at > no.answered_at)) return at({ move: 're-plan-after-no', words: `Re-plan: you said it isn't met yet${note ? ` (${note})` : ''}`, holder: 'supervisor', since: no.answered_at }); // G18
-      if (read && lastMerge > no.answered_at && last && no.met?.basis === goalMetBasis(g) && no.met?.reading?.value === last.measure.value) return at({ move: 're-plan-or-change-measure', words: "Work merged since your No and the measure hasn't moved: re-plan, or propose a change to the measure", holder: 'supervisor', since: lastMerge, command: `ask --class goal-change --goal ${id} --change '{"measure": …}' --question "…"` }); // G18b
+      if (read && lastMerge > no.answered_at && last && no.met?.basis === goalMetBasis(g) && no.met?.reading?.value === last.measure.value) return at({ move: 're-plan-or-change-measure', words: "Work merged since your No and the measure hasn't moved: re-plan, or propose a change to the measure", holder: 'supervisor', since: lastMerge, command: `ask --class goal-change --goal ${id} --change '{"measure": …}' --question "…" --recommendation "…"` }); // G18b
     }
     if (last && (currentMilestone(g) || !reached(g, m.target, last.measure.value))) return at({ move: 're-plan-measure-short', words: "Re-plan: the work merged but the measure didn't move enough", holder: 'supervisor', since: last.created_at }); // G19
     return at({ move: 'no-next-move', words: 'No next move', holder: 'nobody', since: lastChange }); // G20
@@ -26276,7 +26312,11 @@ function supervisorToRestart(until) {
   if (!isSupervisorProcess(agent)) return null;
   return { target, id, cmd: startedSkippingPermissions(agent.args) ? cmd : withoutSkipPermissions(cmd) };
 }
-function restartSupervisor(budget) {
+// idle (recover --nudge --restart, kit-295): a supervisor running but idle at its prompt, found by
+// its idle pane and its own conversation; a move under way holds it (a move ends the supervisor's
+// session as its last step), and its prompt says why it was restarted.
+function restartSupervisor(budget, { idle = false } = {}) {
+  if (idle && movingFleet()) return 'held';
   // a test's smaller budget (DEVTEAM_TEST only): a whole number of ms, 0 only looks
   const cap = process.env.DEVTEAM_TEST ? process.env.DEVTEAM_RESTART_BUDGET_MS : undefined;
   if (/^\d+$/.test(cap ?? '')) budget = Math.min(budget, Number(cap));
@@ -26286,11 +26326,12 @@ function restartSupervisor(budget) {
   const until = budget ? Date.now() + Math.min(15000, budget - 5000) : null;
   // stopped by a login change: a prompt into its own pane, no transcript or resume command needed
   const { target: pane, problem } = resolvePane(supervisorTarget());
-  if (!problem && pane) {
+  const find = idle ? idleSupervisorToRestart : supervisorToRestart;
+  if (!idle && !problem && pane) {
     const login = loginChangedStop(pane, 'supervisor', budget, () => paneStartedIn(pane, fs.realpathSync(mainRoot)) && isSupervisorProcess(paneAgentProcess(pane)));
     if (login !== false) return login;
   }
-  const found = supervisorToRestart(until);
+  const found = find(until);
   if (!found || found.refused) return found;
   const { target, id } = found;
   // its Stop hook, as recover's start has it: --settings does not outlive the process it was given to
@@ -26299,23 +26340,160 @@ function restartSupervisor(budget) {
   const verdict = claimRestart('supervisor', budget, now);
   if (verdict !== 'go') return verdict;
   // the same order as --replace-agent: everything is checked once more, right before it is replaced
-  const again = supervisorToRestart(until);
+  const again = find(until);
   if (again?.target !== target || again.id !== id) { releaseRestart('supervisor', now); return null; }
   // the respawn and its typing under the pane's typing lock (kit-618), taken only now, so the owner's
   // keys never wait on origin's read: while the owner's line is open, or another writer holds the
   // lock, nothing is replaced and the attempt is given back (the next due tick asks again)
   const held = typeLock.run(target, (outer) => {
     if (outer && ownerLineOpen(target)) return null;
+    // an idle pane can start a turn (a line typed since find's read): never replace one at work (kit-295)
+    if (idle && paneNotIdle(target)) return null;
+    // nor one whose background work started since (final-1 F1)
+    if (idle && agentOwnWork(target)) return null;
     let why = replacePaneProcess(target, mainRoot);
-    if (!why && !typeNow(target, `export DEVTEAM_ROLE=supervisor; ${sessionMarkerPrefix()}${cmd} '${SUPERVISOR_RESTART_PROMPT}'`)) why = `could not type into ${target}; run ${cmd} there`;
+    if (!why && !typeNow(target, `export DEVTEAM_ROLE=supervisor; ${sessionMarkerPrefix()}${cmd} '${idle ? WATCHDOG_RESTART_PROMPT : SUPERVISOR_RESTART_PROMPT}'`)) why = `could not type into ${target}; run ${cmd} there`;
     return { why };
   });
   if (held.busy || !held.value) { releaseRestart('supervisor', now); return null; }
   const failed = held.value.why;
-  appendLog({ type: 'observation', source: 'pane', kind: 'limit-restarted', subject: 'supervisor', detail: failed ? `the supervisor, stopped at a usage limit, could not be restarted: ${failed}` : `the supervisor, stopped at a usage limit, was restarted on conversation ${id}`, detector: 'pane', source_key: `limit-restarted supervisor ${now}` });
+  const why = idle ? 'idle at its prompt with nothing ticking' : 'stopped at a usage limit';
+  appendLog({ type: 'observation', source: 'pane', kind: idle ? 'idle-restarted' : 'limit-restarted', subject: 'supervisor', detail: failed ? `the supervisor, ${why}, could not be restarted: ${failed}` : `the supervisor, ${why}, was restarted on conversation ${id}`, detector: 'pane', source_key: `${idle ? 'idle' : 'limit'}-restarted supervisor ${now}` });
   if (failed) out(`could not restart the supervisor: ${failed}`);
   return failed ? 'failed' : 'restarted';
 }
+/* watchdog start */
+// The watchdog (kit-295), the dashboard's side: the dashboard stamps run/dashboard-tick.json each
+// minute, and the tick's metrics raise dashboard-down when that stops, since nothing else would say
+// so (the dashboard is what relaunches gone sessions, presses a lost Enter and nudges the
+// supervisor). The stamp is a runtime cache: losing it loses one minute's view.
+const DASHBOARD_TICK_FILE = runPath('dashboard-tick.json');
+const DASHBOARD_DOWN_MS = 5 * 60000;
+// a stamp file's time, or null: any other shape, or a time that doesn't parse, reads as no stamp
+const stampOf = (file) => { try { const r = readJson(file); const t = Date.parse(r?.at); return r && typeof r.at === 'string' && Number.isFinite(t) ? { ...r, t } : null; } catch { return null; } };
+// a failed write is swallowed: the stamp is a cache, and never the reason a tick fails
+function writeDashboardStamp() { try { writeJson(DASHBOARD_TICK_FILE, { at: nowIso(), pid: process.pid }); } catch {} }
+// supervisor.md §11's respawn of the dashboard, with this project's session filled in
+const DASHBOARD_RUN = 'node docs/devteam/scripts/devteam.mjs dashboard';
+const dashboardRespawn = (session) => `tmux respawn-window -k -t "=${session}:dashboard" '${DASHBOARD_RUN}' 2>/dev/null || tmux new-window -d -t "=${session}" -n dashboard '${DASHBOARD_RUN}'`;
+const dashboardDown = (now = Date.now()) => { const d = stampOf(DASHBOARD_TICK_FILE); return d && now - d.t > DASHBOARD_DOWN_MS ? { at: d.at, minutes: Math.round((now - d.t) / 60000) } : null; };
+// The supervisor's side (kit-295) builds on quietSupervisor, the minute tick's nudge: it types only
+// into the supervisor's own pane, one line at a time however many dashboards tick (run/watchdog.json
+// keeps the last line's time, under its lock), and after its third look the metrics, hello, machine
+// status and the hub say so; recover --nudge [--restart] is the operator's.
+const WATCHDOG_FILE = runPath('watchdog.json');
+const tickEveryMs = (s = loadSettings()) => (Number(s.tick_minutes) > 0 ? Number(s.tick_minutes) : 15) * 60000;
+// The one line, quietSupervisor's: a reminder, never a command run for the supervisor.
+const quietLine = (min, owed) => `From the kit: you haven't run wait${min === null ? '' : ` for ${min} min`}${owed ? ` and ${owed} is owed` : ''}. Run your tick (supervisor.md §3), then keep the loop.`;
+// the last line's time (the minute tick's or recover --nudge's), 0 for none; written under the file's lock
+const lastNudgeAt = () => { try { const t = Date.parse(readJson(WATCHDOG_FILE)?.last_at); return Number.isFinite(t) ? t : 0; } catch { return 0; } };
+const saveNudgeAt = () => { try { writeJson(WATCHDOG_FILE, { last_at: nowIso() }); } catch {} };
+// The supervisor's pane, and only it: run/supervisor-pane is a file any session here can write, so
+// the pane it names must run in the main checkout, outside a worktree and the fleet's windows
+// (notSupervisorPane, as an answer from the dashboard does). Its agent need not run as the
+// supervisor: a session adopted in place has the role only on its commands (supervisor.md §1).
+// { target } or { why }.
+function watchdogPane() {
+  const { target, problem } = resolvePane(supervisorTarget());
+  if (problem || !target) return { why: problem ?? 'no supervisor pane is recorded' };
+  const not = notSupervisorPane(target);
+  if (not) return { why: not };
+  return { target };
+}
+// Why a line may not go into that pane now, or null: at work, a half-typed line, a usage limit or a
+// prompt banner (the lost-Enter rescue's PANE_WAITS), not at its input box (a dialog, a menu, a
+// shell), lines held for it (flushAllHeld types those first), or someone at the pane.
+function paneNotIdle(target) {
+  const screen = paneScreen(target);
+  const lines = screen.map((l) => l.trim()).filter(Boolean).slice(-15);
+  if (lines.some((l) => PANE_WORKING.test(l) || PANE_BUSY.test(l))) return 'its pane is at work';
+  if ((paneDraftIn(screen) ?? '') !== '') return 'its pane holds a half-typed line';
+  if (lines.some((l) => !PANE_CODE.test(l) && PANE_WAITS.some(([, re]) => re.test(l)))) return 'its pane shows a usage limit or a prompt';
+  if (!paneReadyIn(screen)) return 'its pane is not at its input box (a dialog, a menu or a shell)';
+  const key = paneKey(target);
+  if (key && heldPending(key)) return 'lines held for its pane go first';
+  if (clientActiveOn(target)) return 'someone is at its pane';
+  return null;
+}
+// Why a relaunch would end work the agent still runs with its turn over, or null: a background shell
+// its screen shows, or any process of its own (a shell, a watch, a reviewer, a server; a stdio MCP
+// server is one too, so such a supervisor is only nudged), read as suspend reads them
+// (paneIdleAtPrompt's PANE_SHELL, paneAgentChildren). Not counted for sure is not idle.
+function agentOwnWork(target) {
+  if (paneScreen(target).some((l) => PANE_SHELL.test(l.trim()))) return 'its pane shows a background shell running';
+  const kids = paneAgentChildren(target);
+  if (kids === null) return `could not count the processes its agent runs in ${target}`;
+  return kids ? `its agent still runs ${kids} process${kids === 1 ? '' : 'es'} of its own (a background shell, a watch, a reviewer or a server)` : null;
+}
+// The line into that pane, its idleness read again under the pane's typing lock (as machine tell
+// reads it), the owner's floor first: null when typed, else why not.
+function typeQuietLine(target, line) {
+  const held = typeLock.run(target, (outer) => {
+    if (outer && ownerLineOpen(target)) return 'the owner is typing in that terminal';
+    const why = paneNotIdle(target);
+    if (why) return why;
+    return typeNow(target, line) ? null : 'the line did not go in';
+  });
+  return held.busy ? 'another writer holds its pane' : held.value;
+}
+// supervisor-quiet once its looks reach SUPERVISOR_QUIET_LOOKS, while the check it counted from is
+// still the newest: a wait or a tick since clears it at once. { …accounts' record, min } or null.
+function supervisorQuietNow(acc) {
+  const q = acc?.supervisor_quiet;
+  if (!(Number(q?.looks) >= SUPERVISOR_QUIET_LOOKS) || typeof q.since !== 'string' || q.since !== supervisorCheckedAt()) return null;
+  return { ...q, min: Math.floor((Date.now() - Date.parse(q.since)) / 60000) };
+}
+// The supervisor relaunched on its own conversation (recover --nudge --restart): running but idle,
+// where restartSupervisor's limit finder finds nothing. Null or { refused }, as supervisorToRestart's.
+const WATCHDOG_RESTART_PROMPT = 'From the kit, not the owner (record nothing from this as an owner answer): you were restarted on this same conversation because nothing had ticked for a while (recover --nudge --restart). Run the tick (supervisor.md §3) now, then start wait again.';
+function idleSupervisorToRestart(until) {
+  const pane = watchdogPane();
+  if (!pane.target) return { refused: pane.why };
+  const { target } = pane;
+  // a relaunch replaces the process: only one that runs as the supervisor (as the limit restart's)
+  const agent = paneAgentProcess(target);
+  if (!agent?.env.length) return { refused: `could not read the environment of the process in ${target}` };
+  if (!isSupervisorProcess(agent)) return { refused: `the process in ${target} is not running as the supervisor` };
+  const why = paneNotIdle(target);
+  if (why) return { refused: why };
+  if ((sh('tmux', ['list-panes', '-t', target, '-F', '#{pane_id}']) ?? '').split('\n').filter(Boolean).length !== 1) return { refused: 'its window is split' };
+  if (!paneStartedIn(target, fs.realpathSync(mainRoot))) return { refused: `${target} did not start in the main checkout` };
+  const work = agentOwnWork(target);
+  if (work) return { refused: `${work}; recover --nudge reminds it instead` };
+  const id = supervisorSessionId();
+  if (!id) return { refused: 'no conversation of its own to resume (Claude Code only)' };
+  if (!until) return { target, id, cmd: null };
+  const s = loadSettings({ origin: true, until });
+  if (s.refused) return { refused: s.refused };
+  const cmd = supervisorResumeCommand(id, s);
+  if (!cmd) return { refused: 'its resume_command has no --continue to replace' };
+  return { target, id, cmd: startedSkippingPermissions(agent.args) ? cmd : withoutSkipPermissions(cmd) };
+}
+// recover --nudge [--restart]: the operator's, for a supervisor running but quiet (plain recover
+// says "already running"). The line once, whatever the looks; its time is the last line's, so the
+// minute tick doesn't type it again straight after. --restart relaunches it instead, only once it
+// is quiet past two tick_minutes (a wait in flight checks in every HOST_REFRESH_MS).
+function recoverNudge() {
+  const fail = (say) => { out(say); process.exitCode = 1; };
+  if (flags['dry-run']) return fail('NOT nudged: recover --nudge has no --dry-run: it types one line into the supervisor\'s pane (with --restart, relaunches it); recover --dry-run says whether it is running');
+  const at = supervisorCheckedAt();
+  const min = at ? Math.floor((Date.now() - Date.parse(at)) / 60000) : null;
+  if (flags.restart) {
+    if (min !== null && Date.now() - Date.parse(at) < 2 * tickEveryMs()) return fail(`NOT restarted: it ran wait or a tick ${min} min ago, so a wait may be in flight; recover --nudge reminds it instead`);
+    const r = withLock(WATCHDOG_FILE, () => restartSupervisor(RESTART_CHILD_MS, { idle: true }), { staleMs: 60000 });
+    if (r === 'restarted') return out('restarted the supervisor on its own conversation: it runs the tick, then starts wait again');
+    if (r?.refused) return fail(`NOT restarted: ${r.refused}`);
+    return fail(`NOT restarted: ${r === 'failed' ? 'see the line above' : r === 'gave-up' ? `restarted ${RESTART_MAX} times in 6 hours already; look at its pane` : r === 'held' ? 'the fleet is moving to another machine, and the supervisor ends its session as the move\'s last step' : 'its pane changed or was in use, or the supervisor was restarted in the last 10 minutes; run it again later'}`);
+  }
+  const pane = watchdogPane();
+  if (!pane.target) return fail(`NOT nudged: ${pane.why}`);
+  const line = quietLine(min, null);
+  // under the watchdog's own lock, so a minute tick's line and this one are never both typed
+  const why = withLock(WATCHDOG_FILE, () => { const w = typeQuietLine(pane.target, line); if (w === null) saveNudgeAt(); return w; }, { staleMs: 60000 });
+  if (why !== null) return fail(`NOT nudged: ${why}`);
+  out(`nudged the supervisor: typed "${line}"`);
+}
+/* watchdog end */
 // ===== recover: the supervisor back after a restart =====
 //
 // A dead machine writes nothing at the end, so whether the supervisor was up has to be noted while it
@@ -26542,7 +26720,7 @@ function recoverRefusal(rec) {
   if (rec.machine === machine && !(rec.kind === 'tmux' && rec.server && tmuxServerPid() !== rec.server)) return 'left stopped (this machine did not restart since it was up: it stopped or was closed; --force starts it)';
   return null;
 }
-const RECOVER_MESSAGE = 'This machine restarted, and this is you, resumed on your own conversation; what was in flight did not finish. Follow supervisor.md §11, after your own restart: §1 again. Every worker and planner window went with the restart; accounts-tick relaunches each one the kit launched, one per tick (§11), so give it those first, and start the dashboard first if its address does not answer (§11): the dashboard is what runs it. §1.4 sends to recovery only the tickets still without a window after it has caught up, or all of them on a kit too old to relaunch. Nothing about this restart came from the owner: it answers, approves and decides nothing, so record nothing as theirs from it. Then keep the loop, as before the restart: run the tick (§3) now, then wait with devteam.mjs wait and tick again when it returns, until the owner stops you. A summary to the owner doesn\'t end it.';
+const RECOVER_MESSAGE = 'This machine restarted, and this is you, resumed on your own conversation; what was in flight did not finish. Follow supervisor.md §11, after your own restart: §1 again. Every worker and planner window went with the restart; accounts-tick relaunches each one the kit launched, one per tick (§11), so give it those first, and start the dashboard first if its address does not answer (§11): the dashboard is what runs it. §1.4 sends to recovery only the tickets still without a window after it has caught up, or all of them on a kit too old to relaunch. Nothing about this restart came from the owner: it answers, approves and decides nothing, so record nothing as theirs from it. Then keep the loop, as before the restart: run the tick (§3) now, and tick again each time devteam.mjs wait returns; then start wait again, until the owner stops you. A summary to the owner doesn\'t end it.';
 const NO_EXACT_RESUME = '(only Claude Code can resume a conversation exactly: this one re-orients from the log and the files)';
 const NAME_FOR_TMUX = /^[\w.~-]+$/;
 // One line on what it did: what recover exists to report, and all that goes to stdout.
@@ -26632,6 +26810,8 @@ function cmdRecover() {
   const writer = logWriter();
   if (writer !== 'supervisor' || ['worker', 'planner'].includes(process.env.DEVTEAM_ROLE)) die(`recover: not from here: ${writer !== 'supervisor' ? `this session or checkout is ${writer}'s (a ticket or plan branch)` : `this session is a ${process.env.DEVTEAM_ROLE}`}. The owner, the operator or the supervisor runs it, from the main checkout (${mainRoot})`);
   if (flags.machine) return recoverMachine();
+  // a supervisor running but quiet: the watchdog's line once, or --restart (kit-295)
+  if (flags.nudge) return recoverNudge();
   if (!flags['dry-run']) fs.mkdirSync(runDir, { recursive: true });
   // the owner's settings before the lock, unless nothing will start (one is up, or recoverOne's own
   // refusal leaves it stopped; offline too): a start refused for them (an unreadable origin, kit-764)
@@ -30961,6 +31141,15 @@ async function machineStatus() {
   // the freshest of each project's record of its accounts (accounts-tick writes it each minute); cswap itself is never run here
   const acc = roots.map((r) => { try { const a = readJson(path.join(r, 'docs', 'devteam', 'run', 'accounts.json')); return a && typeof a.at === 'string' ? a : null; } catch { return null; } }).filter(Boolean).sort((x, y) => y.at.localeCompare(x.at))[0];
   out(acc ? `machine: accounts ${acc.cswap ? 'cswap' : 'no-cswap'} active=${acc.active ?? '?'} exhausted=${acc.exhausted ?? false} no-room=${acc.active_no_room ?? false} needs-login=${(Array.isArray(acc.needs_login) ? acc.needs_login.join(',') : '') || '-'} as of ${acc.at}` : 'machine: accounts ? (no dashboard has recorded any)');
+  // the watchdog's word (kit-295): a supervisor out of its loop past three looks, with the command (operator's surfaces only)
+  for (const r of roots) {
+    let a = null;
+    try { a = readJson(path.join(r, 'docs', 'devteam', 'run', 'accounts.json')); } catch {}
+    const q = a?.supervisor_quiet;
+    const age = Date.now() - Date.parse(a?.at);
+    if (!(age >= 0 && age < ACCOUNTS_FRESH_MS) || !(Number(q?.looks) >= SUPERVISOR_QUIET_LOOKS)) continue;
+    out(`machine: supervisor quiet in ${r}: no wait or tick for ${Number(q.min) || 0} min with a move owed, and its nudges went unanswered; from there: node docs/devteam/scripts/devteam.mjs recover --nudge (or recover --nudge --restart)`);
+  }
   const cap = acc?.capacity;
   if (cap && typeof cap.accounts === 'number') {
     const when = (t) => (t ? t.slice(0, 16).replace('T', ' ') : '-');
@@ -31147,29 +31336,32 @@ function quietSupervisor(before, now = Date.now()) {
   let cache = null;
   try { cache = readJson(MOVES_CACHE()); } catch {}
   const owed = (Array.isArray(cache?.moves) ? cache.moves : []).filter((m) => isObj(m) && typeof m.since === 'string' && ['owed', 'stalled'].includes(moveFlag(m).flag));
-  if (!owed.length) return null;
+  // a move under way: the supervisor ends its session as a move's last step (kit-295)
+  if (!owed.length || movingFleet()) return null;
   const min = Math.floor((now - Date.parse(at)) / 60000);
   const prev = before?.supervisor_quiet?.since === at ? before.supervisor_quiet : null;
   const last = Date.parse(prev?.at) || 0;
   if (prev && last <= now && now - last < tickMs) return { ...prev, min };
   const words = `${owed[0].subject} ${owed[0].move}${owed.length > 1 ? ` (and ${owed.length - 1} more)` : ''}`;
   const busy = (screen) => screen.filter((l) => l.trim()).slice(-15).some((l) => PANE_WORKING.test(l));
-  const { target } = resolvePane(supervisorTarget());
+  // the supervisor's own pane only (watchdogPane, kit-295): a pane that isn't its gets no line, and the look counts
+  const { target } = watchdogPane();
   let typed = false;
   if (target) {
     const screen = paneScreen(target);
-    // its turn is running, or someone is typing a line: it is not out of its loop, so no look counts
-    if (busy(screen) || (paneDraftIn(screen) ?? '') !== '') return prev ? { ...prev, min } : null;
-    const key = paneKey(target);
-    const line = `From the kit: you haven't run wait for ${min} min and ${words} is owed. Run your tick (supervisor.md §3), then keep the loop.`;
-    if (paneReadyIn(screen) && !(key && heldPending(key))) {
-      const held = typeLock.run(target, (outer) => {
-        if (outer && ownerLineOpen(target)) return false;
-        const again = paneScreen(target);
-        return paneReadyIn(again) && paneDraftIn(again) === '' && !busy(again) && typeNow(target, line);
-      });
-      typed = !held.busy && held.value === true;
-    }
+    // its turn is running, someone is typing a line or is at the pane: it is not out of its loop, so no look counts
+    if (busy(screen) || (paneDraftIn(screen) ?? '') !== '' || clientActiveOn(target)) return prev ? { ...prev, min } : null;
+    // one line at a time, however many dashboards tick this project, and none a tick_minutes after
+    // the last (recover --nudge's too): under a held lock, or that soon, no look counts (kit-295)
+    const r = tryLock(WATCHDOG_FILE, () => {
+      const last = lastNudgeAt();
+      if (last <= now && now - last < tickMs) return 'soon';
+      const ok = typeQuietLine(target, quietLine(min, words)) === null;
+      if (ok) saveNudgeAt();
+      return ok;
+    }, { staleMs: 60000 });
+    if (r === undefined || r === 'soon') return prev ? { ...prev, min } : null;
+    typed = r === true;
   }
   return { since: at, min, owed: words, looks: (prev?.looks ?? 0) + 1, nudged: (prev?.nudged ?? 0) + (typed ? 1 : 0), at: new Date(now).toISOString() };
 }
@@ -34308,6 +34500,8 @@ async function cmdDashboard() {
   let accountsRunning = false;
   let accountsSaid = '';
   const accountsTick = () => {
+    // the dashboard's own minute stamp, alive or not its tick (kit-295); a session's dashboard isn't the project's
+    if (!sessionRun()) writeDashboardStamp();
     if (accountsRunning) return;
     accountsRunning = true;
     const env = { ...process.env, DEVTEAM_ROLE: 'supervisor' };
@@ -43887,7 +44081,11 @@ function helloPulse() {
   // an approved goal, running, with no ticket yet: planning is owed, so the project is not idle
   const unplanned = goals.filter((g) => goalMode(g) !== 'park' && !goalTs(g).length).length;
   const work = live.length + unplanned;
-  const state = mode === 'park' ? 'parked'
+  // the watchdog's word (kit-295): a supervisor out of its loop past three looks is the hub's
+  // 'stalled' (red, first, counted with the blocked), in plain words; the command is the operator's
+  const quietSup = supervisorQuietNow(accountsState());
+  const state = quietSup ? 'stalled'
+    : mode === 'park' ? 'parked'
     : blocking === 'full' ? 'blocked'
     : !live.length && unplanned && holdingElse ? 'waiting'
     : working.length > silent.length && quietMin !== null && quietMin < 60 ? 'building'
@@ -43899,11 +44097,12 @@ function helloPulse() {
   const answers = (n) => (n === 1 ? 'your answer to 1 question' : `your answers to ${n} questions`);
   const onHold = openTs.length - live.length;
   const attention = [
+    quietSup ? `The supervisor hasn't moved for ${ago(quietSup.min)}.` : null,
     blocking === 'full' ? `Fully blocked: all ${live.length} open ticket${live.length === 1 ? '' : 's'} wait on ${answers(holding)}`
     : blocking === 'partial' ? `Partly blocked: ${held.size} of ${live.length} open tickets wait on ${answers(holding)}; the rest can move`
     : null,
     holdingElse ? `${holdingElse} question${holdingElse === 1 ? '' : 's'} with no default ${holdingElse === 1 ? 'is' : 'are'} holding up work that is not an open ticket` : null,
-    state === 'stalled' ? (quietMin === null ? 'Open work, and the fleet has never written to the log' : `${live.length ? 'Open work' : 'An approved goal with no tickets'}, and nothing has moved in ${ago(quietMin)}`) : null,
+    state === 'stalled' && !quietSup ? (quietMin === null ? 'Open work, and the fleet has never written to the log' : `${live.length ? 'Open work' : 'An approved goal with no tickets'}, and nothing has moved in ${ago(quietMin)}`) : null,
     silent.length ? `${silent.length} worker${silent.length === 1 ? ' has' : 's have'} been silent for over an hour` : null,
     incidents ? `${incidents} open production incident${incidents === 1 ? '' : 's'}` : null,
     unattendedLine(readUnattended()),
@@ -48983,6 +49182,7 @@ const HELP_SETUP = `Setup and roles
   init [--name n] [--upstream-base vX]   project folders, settings, .gitignore, the devteam section of AGENTS.md
   prompt supervisor | worker <id> | planner <feature> | responder    the prompt a session starts with
   supervisor-session                 the id of the supervisor's Claude Code conversation (claude --resume <id>); nothing if there's none, or another harness
+  recover --nudge [--restart]   the operator, for a supervisor running but quiet (supervisor-quiet): types the watchdog's line into its idle pane once, whatever its looks; --restart relaunches it on its own conversation instead, as accounts-tick does after a usage limit
   recover [--dry-run] [--force] [--here] | recover --machine [--dry-run] [--force] [--in <dir>…] [--was-up <list>] [--session s] [--only <repo>]   after a restart (a dead laptop, a redeploy): bring back this repo's supervisor, or every repo's on this machine, if it was up and its fleet isn't held, on its exact conversation where the harness can (Claude Code); --force also starts one the owner stopped or whose fleet is held; --here runs it in this terminal; safe to run twice. --in adds every adopted repo in a folder; --was-up names a list of roots that were up (a box's), used up as they come back; --session puts each in that tmux session as sup-<repo>
   machine status [--questions | --knowledge] [--in <dir>…] [--notes <file>] | machine tell <repo> <message> | machine alert <text>|--clear | machine pane-state <pane> | machine limit-state <pane>   every project on this machine (recorded in ~/.devteam, and under --in): a read-only digest (with when the operator's daily review is due, from --notes), or the open questions, or the accepted knowledge, not in --notes; a message into a repo's supervisor, marked as not the owner's, only when its pane is at its prompt; a line on the hub and the owner's devices; what a pane is at (ready busy dialog limit typing shell other unknown gone). tell and alert are the operator's or the owner's
   operator-thread new "<words>" [--title t] [--subject json] | say <ot-id> "<words>" | close <ot-id> | reopen <ot-id> ["<words>"] | start | reply <ot-id> "<words>" | list [--open | --waiting] [--json] | show <ot-id> | status   the owner's threads with the machine's operator, as the hub's Overview keeps them (beside the operator, in no repo): new, say, close, reopen and start are the owner's (start brings up a laptop's operator, once, in tmux session devteam-home); reply is the operator's; each owner turn is typed into the operator's pane as one line
@@ -49050,7 +49250,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   browser-guard [--port n]        the browser's egress guard on its own (browser serve starts it; for tests): a loopback forward proxy that refuses this machine's network; prints {"browser":1,"port":n}
   ${BROWSER_USAGE}   supervisor: the supervisor's own Chrome (Node 22+), in a tmux window beside yours, with one private profile per project under ~/.devteam/browser/; profiles lists them as JSON, and forget removes one (every site in it signed out); a password or one-time code goes in on stdin, never as an argument (other local users can read a command line): browser type <ref> --stdin
   preview start <name>            run a kit-started preview again, on its name and port
-  ask --question q [--kind k] [--class c] [--reasons r…] [--recommendation r] [--confidence 0-1] [--default d [--deadline 15m|2h|<time> (incident-fix)] | --no-default "<why silence can't be a yes>"] [--owner-said "<the owner's words, verbatim>"] [--choices '[{"label","detail","effect"}…]' | --options "a" "b"… (each choice its own value, or one JSON array)] [--rule-scope s] [--goal g-… (goal-approval, goal-met: the kit writes a goal-met question)] [--links '[{"title","path","ref"}|{"title","url"}|{"title","link"}…]' (link: a registry id)] [--blocks ids] [--evidence ids] [--ticket id] [--re m-…] [--note path] [--secrets '[{"name","kind":"string|file","sink"[,"from":"repo:<id>:rails-credentials|sops:…"]}…]' (owner-action; from: the owner grants a copy of a text value from another repo's store, quoted in it; secret sinks)]
+  ask --question q [--kind k] [--class c] [--reasons r…] [--recommendation r (an owner-decision in strategy-change, self-change, exterior-change, governance-edit, process-edit, gate-change, goal-change or merge-chore needs one)] [--confidence 0-1] [--default d [--deadline 15m|2h|<time> (incident-fix)] | --no-default "<why silence can't be a yes>"] [--owner-said "<the owner's words, verbatim>"] [--choices '[{"label","detail","effect"}…]' | --options "a" "b"… (each choice its own value, or one JSON array)] [--rule-scope s] [--goal g-… (goal-approval, goal-met: the kit writes a goal-met question)] [--links '[{"title","path","ref"}|{"title","url"}|{"title","link"}…]' (link: a registry id)] [--blocks ids] [--evidence ids] [--ticket id] [--re m-…] [--note path] [--secrets '[{"name","kind":"string|file","sink"[,"from":"repo:<id>:rails-credentials|sops:…"]}…]' (owner-action; from: the owner grants a copy of a text value from another repo's store, quoted in it; secret sinks)]
   secret post <qid> [--file NAME=path] [--json] [--from-sources [--grant <digest>]]   owner: post a question's secrets straight to their sinks; never logged (secret sinks lists them; --from-sources copies those named from another repo's store, after a typed yes or with the dashboard's --grant)
   ask --kind review --page <repo path> --ref <branch|sha> [--data <repo path>] [--result-schema <repo path>] [--allow-partial] --question q [--context c] [--class c] [--reasons r…] [--ticket id] [--blocks ids] [--re m-…]
                                   supervisor: an agent-drawn page for rows the owner decides; pins page, data and result schema to a commit and their sha256s
