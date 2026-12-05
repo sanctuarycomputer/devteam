@@ -18363,14 +18363,17 @@ function selfCheckedBefore(id, stage, sha, { records = null, at = null } = {}) {
   if (!at0 || !/^[0-9a-f]{7,40}$/.test(at0)) return false;
   const k = `${id}\0${stage}\0${at0}\0${at ?? ''}`;
   if (selfCheckMemo.has(k)) return selfCheckMemo.get(k);
+  // a review dated to the day only (midnight) can't order a check on that day: not used then
+  const before = (p) => !at || at % 86400000 === 0 || Date.parse(p.created_at) <= at;
+  const passed = selfChecks(id, stage).filter(before);
+  // no passing check: unchecked, and no git run for it (the dashboard reads this for every first pass)
+  if (!passed.length) { selfCheckMemo.set(k, false); return false; }
   let R = null;
   try { R = recordsInHomeId(id) ? repo('home') : factsRepo(id); } catch { R = null; }
   const cwd = R && R.name !== 'home' ? R.root : undefined;
-  let reviewed = null;
-  try { reviewed = draftBlob(R, id, stage, at0); } catch { reviewed = null; }
-  // a review dated to the day only (midnight) can't order a check on that day: not used then
-  const before = (p) => !at || at % 86400000 === 0 || Date.parse(p.created_at) <= at;
-  const hit = selfChecks(id, stage).filter(before).some((p) => (p.selfcheck.draft && reviewed ? p.selfcheck.draft === reviewed : p.sha && (at0.startsWith(p.sha) || p.sha.startsWith(at0) || (R && ancestorOf(p.sha, at0, cwd) === true))));
+  let reviewed;
+  const reviewedDraft = () => { if (reviewed === undefined) { try { reviewed = draftBlob(R, id, stage, at0); } catch { reviewed = null; } } return reviewed; };
+  const hit = passed.some((p) => (p.selfcheck.draft && reviewedDraft() ? p.selfcheck.draft === reviewedDraft() : p.sha && (at0.startsWith(p.sha) || p.sha.startsWith(at0) || (R && ancestorOf(p.sha, at0, cwd) === true))));
   selfCheckMemo.set(k, hit);
   return hit;
 }
