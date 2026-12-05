@@ -5454,7 +5454,11 @@ function plannersNow() {
 }
 
 // The supervisor's approval of a ticket's spec or plan is an act that refers to the ticket.
-const approvalOf = (id, cls) => logObjects('act').filter((a) => a.class === cls && (a.refs ?? []).includes(id)).sort(byTime).pop() ?? null;
+// The tickets an approve act approves: an act this kit logs (it carries selfcheck) approves one, its
+// first ref, which the act checked (one ticket per act, cmdAct); a later ref that becomes a ticket id
+// afterwards is never approved by it. An older line approves every ref it names, as it always did.
+const approvedBy = (a) => (isObj(a.selfcheck) ? (a.refs ?? []).slice(0, 1) : (a.refs ?? []));
+const approvalOf = (id, cls) => logObjects('act').filter((a) => a.class === cls && approvedBy(a).includes(id)).sort(byTime).pop() ?? null;
 
 // Computed stage of every ticket: git says merged and released; approval acts say spec'd and
 // planned; the branch's committed review records say in review; phase lines say what the worker
@@ -6835,8 +6839,7 @@ function reviewStats(since = 0) {
   }
   return { by_stage: byStage, findings, false_positive_rate: findings ? +(wrong / findings).toFixed(2) : null };
 }
-// Approvals of specs and plans since `since`, per stage and per ticket each act names (approvalOf
-// reads every ref): checked (the draft a passing selfcheck read), skipped (act --no-selfcheck) or
+// Approvals of specs and plans since `since`, per stage and per ticket each act approves (approvedBy): checked (the draft a passing selfcheck read), skipped (act --no-selfcheck) or
 // unrecorded (an act from a kit before the check), all time and the last 7 days. unchecked_worker_drafts:
 // each ticket whose latest approval of a stage, in the last 7 days, skipped the check though the
 // ticket's worker had logged its phase lines by then and no passing check read the draft committed
@@ -6851,7 +6854,7 @@ function approvalStats(since = 0, ts = tickets()) {
     const stage = a.class.slice('approve-'.length);
     const at = Date.parse(a.created_at);
     const how = isObj(a.selfcheck) ? (a.selfcheck.skipped ? 'skipped' : 'checked') : 'unrecorded';
-    for (const id of [...new Set((a.refs ?? []).filter((r) => ts.has(r)))]) {
+    for (const id of [...new Set(approvedBy(a).filter((r) => ts.has(r)))]) {
       latest.set(`${id}\0${stage}`, { id, stage, at, how, why: a.selfcheck?.skipped ?? null, created_at: a.created_at });
       if (at < since) continue;
       out[stage][how]++;
@@ -16602,8 +16605,9 @@ const artifactStarter = (title) => `<!doctype html>
 </html>
 `;
 
-// The JSON schema keywords schemaErrors checks; anything else in a result schema would be ignored
-// silently, so review check refuses it.
+// The JSON schema keywords a review's result schema may use, all of which schemaErrors checks; anything
+// else would be ignored silently, so review check refuses it. (schemaErrors also checks oneOf, for the
+// log schema's own use; a result schema doesn't take it.)
 const SCHEMA_CHECKED = ['type', 'enum', 'const', 'pattern', 'minLength', 'maxLength', 'minimum', 'maximum', 'minItems', 'maxItems', 'uniqueItems', 'items', 'properties', 'required', 'additionalProperties'];
 const SCHEMA_NOTES = ['description', 'title', '$schema', '$id', '$comment', 'examples', 'default'];
 function schemaSubsetErrors(s, where) {
@@ -18222,8 +18226,8 @@ function cmdAct() {
   const { approval, doorCited } = auth;
   // Classes that are about one ticket name it first in refs; checkTicket finds approvals by it.
   if (['approve-spec', 'approve-plan'].includes(cls) && !tickets().has(refs[0])) die(`${cls} names the ticket first: --refs <ticket-id> [other ids]`);
-  // one ticket per approval: approvalOf counts an act for every ref, and the checks below (the self-check,
-  // the one-way doors, the TL;DR) read the first; the other refs are shas, messages, acts
+  // one ticket per approval: the checks below (the self-check, the one-way doors, the TL;DR) read the first
+  // ref, and approvalOf reads only the first of an act that carries selfcheck; the other refs are shas, messages, acts
   if (['approve-spec', 'approve-plan'].includes(cls)) {
     const more = [...new Set(refs.slice(1).filter((r) => r !== refs[0] && tickets().has(r)))];
     if (more.length) die(`${cls} approves one ticket per act: ${refs[0]} first, and ${more.join(', ')} ${more.length > 1 ? 'are tickets' : 'is a ticket'} too; ${decision ? `decide again for each ticket (${decision.id} names ${(decision.refs ?? []).filter((r) => tickets().has(r)).join(', ')})` : 'log an act for each'}`);

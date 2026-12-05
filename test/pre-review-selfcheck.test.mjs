@@ -198,6 +198,15 @@ test('A5: approve-spec and approve-plan approve only the draft a passing self-ch
     assert.notEqual(viaD.status, 0, 'a decision naming two tickets is refused at its act');
     assert.match(viaD.err, /approves one ticket per act: .*decide again for each ticket/);
     assert.ok(!json(F.sup(['log', '--type', 'act', '--json'])).some((a) => /^approve-/.test(a.class) && (a.refs ?? []).includes('sc-14-two')), 'nothing approved sc-14-two');
+    // an act approves its first ref only: an id that becomes a ticket after the act was logged isn't approved by it
+    const specCounts = () => json(F.sup(['metrics', '--json'])).approvals.by_stage.spec;
+    assert.match(F.ok(F.old, ['act', '--class', 'approve-spec', '--refs', 'sc-06-send', 'sc-21-later', '--', 'spec ok'], SUP), /^a-/, 'not a ticket yet: the act takes it');
+    const counted = specCounts();
+    add('sc-21-later');
+    commit('sc-21-later', { 'spec.md': 'garbage spec\n' });
+    const later = json(F.sup(['status', '--json'])).tickets.find((t) => t.id === 'sc-21-later');
+    assert.notEqual(later.stage, "spec'd", 'the ticket added later reads as not approved');
+    assert.deepEqual(specCounts(), counted, 'and metrics counts no approval for it');
     // a plan whose ticket has an unanswered one-way door doesn't ride in second behind a plan that may be approved
     add('sc-16-plan');
     commit('sc-16-plan', { 'plan.md': PLAN });
