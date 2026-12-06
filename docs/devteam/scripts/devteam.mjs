@@ -20127,6 +20127,8 @@ async function cmdObserveMetrics() {
   const unfetched = await fetchLinkMains(end);
   const { skipped } = await probeLinks(end);
   const unlisted = await fetchLinkPrs(end);
+  // the chore facts, for the C rows (chore-facts): before the findings, which read them
+  try { readChoreFacts(); } catch (e) { warn(`couldn't read the chore branches: ${firstLine(e.message)}`); }
   const s = observeSpend();
   const learned = writeLearning();
   // the findings are read as metrics reads them (readsAtOneSha): each git question asked once, every
@@ -22282,8 +22284,11 @@ function choreBranch(slugName) {
     else warn(`couldn't ask origin for ${ref} (${firstLine(ls.err) || `exit ${ls.status}`}); reading the refs as they are`);
   }
   const at = (r) => git(['rev-parse', '--verify', '--quiet', `${r}^{commit}`]) || null;
-  const local = at(`refs/heads/${ref}`);
-  const origin = gone ? null : at(remote);
+  return choreTipPick(slugName, at(`refs/heads/${ref}`), gone ? null : at(remote));
+}
+// Which of a branch's two tips is its tip, as { local, origin, tip, diverged } (choreBranch, and the
+// tick's chore facts, which read both tips from one for-each-ref)
+function choreTipPick(slugName, local, origin) {
   if (!local || !origin || local === origin) return { local, origin, tip: origin ?? local, diverged: false };
   if (ancestorOf(origin, local) === true) return { local, origin, tip: local, diverged: false };
   if (ancestorOf(local, origin) === true) return { local, origin, tip: origin, diverged: false };
@@ -22299,8 +22304,8 @@ function choreTipMerged(slugName, tip) {
   const main = mainRef();
   if (!tip || !main) return false;
   if (ancestorOf(tip, main) === true) return true;
-  const ch = gitRun(['cherry', main, tip]);
-  if (ch.status === 0 && !/^\+/m.test(ch.out)) return true;
+  const ch = choreCherry(main, tip);
+  if (ch.status === 0 && !cherryPlus(ch.out)) return true;
   const at = new RegExp(`^merged chore-${escapeRe(slugName)} at ([0-9a-f]{40})\\b`);
   return logObjects('act').some((a) => {
     if (a.class !== 'merge-chore') return false;
@@ -22316,14 +22321,14 @@ function choreTipMerged(slugName, tip) {
 function choreDropHolding(slugName, tip) {
   if (!tip) return null;
   const name = `chore-${slugName}`;
-  const tok = new RegExp(`(?<![A-Za-z0-9.-])${escapeRe(name)}(?=\\.?(?:[^A-Za-z0-9.-]|$))`);
+  const tok = choreToken(name);
   const tipAt = commitDateOf(tip);
   let held = null;
   for (const d of logObjects('decision')) {
     if (d.class !== 'chore-drop' || correctionOf(d)) continue;
     const what = String(d.what ?? '');
     const m = tok.exec(what);
-    if (!m && !(d.refs ?? []).includes(name)) continue;
+    if (!choreDropNames(d, name)) continue;
     const sha = /(?<![0-9A-Za-z])[0-9a-f]{7,40}(?![0-9A-Za-z])/.exec(m ? what.slice(m.index + name.length) : what)?.[0] ?? null;
     // resolved here, never taken on its form: a 40-hex sha this clone lacks reads as no sha
     const full = sha ? git(['rev-parse', '--verify', '--quiet', `${sha}^{commit}`]) || null : null;
@@ -22332,6 +22337,15 @@ function choreDropHolding(slugName, tip) {
   }
   return held && { id: held.id, sha: held.sha };
 }
+// The token chore-<slug> in free text: no letter, digit, - or . on either side, once one
+// sentence-ending . is set aside (a drop's what, a message naming the branch)
+const choreToken = (name) => new RegExp(`(?<![A-Za-z0-9.-])${escapeRe(name)}(?=\\.?(?:[^A-Za-z0-9.-]|$))`);
+// A chore-drop decision names the branch by refs (exactly chore-<slug>) or by the token in what
+const choreDropNames = (d, name) => (d.refs ?? []).includes(name) || choreToken(name).test(String(d.what ?? ''));
+// git cherry <main> <tip>, asked once per tip in a process ({ status, out }), and its + lines: the
+// commits whose patch main lacks (fleet status asks the same of each unpushed branch)
+const choreCherry = (main, tip) => memo(`chore-cherry ${main} ${tip}`, () => gitRun(['cherry', main, tip]));
+const cherryPlus = (out) => String(out ?? '').split('\n').filter((l) => l.startsWith('+')).length;
 const choreDropWords = (slugName, tip, drop, wtThere = false) => `chore-${slugName} at ${tip} is dropped (chore drop ${drop.id}, at ${drop.sha ?? 'no sha'}): ${wtThere ? `remove .worktrees/chore-${slugName} (git worktree remove), then ` : ''}chore start ${slugName} --fresh starts it again from main, or commit to it again to reopen it`;
 // --what: one plain line, the chore's title for the owner; --for: the refs it serves (goal:<id>, a ticket).
 function choreRecordFlags(slugName) {
@@ -22354,6 +22368,78 @@ function choreOpenTip(slugName, b, verb) {
   return b.tip;
 }
 // chore-records end
+// chore-facts start
+// The chore facts (kit-293; the next-moves design's "The chore rows (C)"): observe-metrics alone
+// reads them, once a tick, and writes run/cache/chores.json; the C rows read that file, so metrics,
+// /api/data and the dashboard's poll run no git or forge call for chores. The tick: one fetch --prune
+// of origin's chore refs (a branch the forge deleted drops off), one for-each-ref over the local and
+// origin chore refs, one git cherry per tip not in main (choreTipMerged; its + lines are the commits
+// ahead), and the PRs: gh pr list --state open --limit 1000 and --state closed --limit 200, or the PR
+// texts in run/pr/ with forge git. Kept: each open chore (not chore-log, its tip not merged, no drop
+// holding; choreTipMerged, choreDropHolding) as { slug, tip, tip_at, subject, ahead, drop_undone_at },
+// and the PRs from chore- branches as prs: { at, open: [{ head, number, url, opened_at }], closed:
+// [{ head, closed_at }] } (closed unmerged only). A PR read that fails keeps the last good prs, whose
+// at then ages: the rows read a list more than two ticks old as unknown. Nothing is deleted.
+const CHORES_CACHE = () => path.join(runPath('cache'), 'chores.json');
+// The home repo's PRs in one state from gh (fields as gh's --json), or null when gh can't list them
+function homePrList(state, fields, limit = null) {
+  const raw = repo('home').gh(['pr', 'list', '--state', state, ...(limit ? ['--limit', String(limit)] : []), '--json', fields]);
+  try { const l = raw === null ? null : JSON.parse(raw); return Array.isArray(l) ? l : null; } catch { return null; }
+}
+// The PR texts forge git keeps in run/pr/ (<branch>.md): { headRefName, title, at } (at: the file's mtime)
+function prTexts() {
+  const dir = path.join(runDir, 'pr');
+  const texts = [];
+  const walk = (at) => { for (const e of fs.existsSync(at) ? fs.readdirSync(at, { withFileTypes: true }) : []) { const p = path.join(at, e.name); if (e.isDirectory()) walk(p); else if (e.name.endsWith('.md')) texts.push(p); } };
+  walk(dir);
+  return texts.map((p) => ({ headRefName: path.relative(dir, p).replace(/\.md$/, ''), title: (readText(p) ?? '').split('\n')[0].replace(/^# /, ''), at: fs.statSync(p).mtime.toISOString() }));
+}
+function readChoreFacts() {
+  const main = mainRef();
+  if (!commonDir || !main) return null;
+  let prev = null;
+  try { prev = readJson(CHORES_CACHE()); } catch {}
+  if (git(['config', '--get', 'remote.origin.url'], mainRoot) !== null) {
+    const f = hostNet(['fetch', '--quiet', '--prune', 'origin', '+refs/heads/chore-*:refs/remotes/origin/chore-*']);
+    if (f.status !== 0) warn(`couldn't fetch origin's chore branches (${f.status === null ? 'timed out' : redactUrl(firstLine(f.err)) || `exit ${f.status}`}); reading them as they are`);
+  }
+  const refs = new Map();
+  for (const l of (git(['for-each-ref', '--format=%(refname)%09%(objectname)%09%(committerdate:iso-strict)%09%(subject)', 'refs/heads/chore-*', 'refs/remotes/origin/chore-*'], mainRoot) ?? '').split('\n').filter(Boolean)) {
+    const [ref, sha, at, ...subject] = l.split('\t');
+    const m = /^refs\/(heads|remotes\/origin)\/chore-([a-z0-9][a-z0-9-]*)$/.exec(ref);
+    if (!m) continue;
+    const e = refs.get(m[2]) ?? {};
+    e[m[1] === 'heads' ? 'local' : 'origin'] = { sha, at, subject: subject.join('\t') };
+    refs.set(m[2], e);
+  }
+  const open = [];
+  for (const [slug, e] of [...refs].sort(([a], [b]) => a.localeCompare(b))) {
+    if (slug === 'log') continue; // the tick's own log sync lands it
+    const { tip } = choreTipPick(slug, e.local?.sha ?? null, e.origin?.sha ?? null);
+    if (!tip || choreTipMerged(slug, tip) || choreDropHolding(slug, tip)) continue;
+    const r = e.origin?.sha === tip ? e.origin : e.local;
+    // a drop corrected since: the chore came back then (a commit after a drop shows in tip_at)
+    const undone = logObjects('decision').filter((d) => d.class === 'chore-drop' && correctionOf(d) && choreDropNames(d, `chore-${slug}`)).map((d) => correctionOf(d).at).sort().at(-1) ?? null;
+    open.push({ slug, tip, tip_at: isoOf(Date.parse(r.at)), subject: r.subject, ahead: cherryPlus(choreCherry(main, tip).out), drop_undone_at: undone });
+  }
+  let prs = isObj(prev?.prs) ? prev.prs : null;
+  const chore = (h) => /^chore-[a-z0-9][a-z0-9-]*$/.test(h ?? '');
+  if (loadSettings().forge === 'git') prs = { at: nowIso(), open: prTexts().filter((p) => chore(p.headRefName)).map((p) => ({ head: p.headRefName, number: null, url: null, opened_at: p.at })), closed: [] };
+  else {
+    const o = homePrList('open', 'number,url,headRefName,createdAt,isCrossRepository', 1000);
+    const c = o && homePrList('closed', 'number,headRefName,closedAt,mergedAt,isCrossRepository', 200);
+    const own = (p) => isObj(p) && p.isCrossRepository !== true && chore(p.headRefName);
+    if (o && c) prs = { at: nowIso(), open: o.filter(own).map((p) => ({ head: p.headRefName, number: p.number, url: p.url, opened_at: p.createdAt })), closed: c.filter((p) => own(p) && !p.mergedAt && p.closedAt).map((p) => ({ head: p.headRefName, closed_at: p.closedAt })) };
+  }
+  const facts = { chores: 1, at: nowIso(), prs, open };
+  writeJson(CHORES_CACHE(), facts);
+  return facts;
+}
+// run/cache/chores.json as the last tick wrote it, or null (never ticked, or unreadable)
+const choreFacts = () => memo('chore-facts', () => {
+  try { const j = readJson(CHORES_CACHE()); return isObj(j) && Array.isArray(j.open) ? j : null; } catch { return null; }
+});
+// chore-facts end
 function openPr(wt, branch, title, bodyText) {
   const main = loadSettings().main_branch;
   if (loadSettings().forge === 'git') {
@@ -25246,7 +25332,65 @@ function holdCauseWords(ref) {
 // values wait.state: open | resolved | failed
 function nextMoves() {
   movesReadAt();
-  return memo('next-moves', () => [...goalMovesNow(), ...ticketMoves().values(), ...planners().map(plannerMove), ...dutyMoves()]);
+  return memo('next-moves', () => [...goalMovesNow(), ...ticketMoves().values(), ...planners().map(plannerMove), ...dutyMoves(), ...choreMoves()]);
+}
+// The chore rows (C), from the tick's chore facts (choreFacts; no git or forge call here), first match
+// wins (designs/every-goal-always-has-a-next-move.md, "The chore rows (C)"):
+//   C0 Upkeep parked or let go, and the chore isn't record-keeping (isRecordKeeping, which merge
+//      --chore lands even then): quiet hold, since the hold. A drain quiets no chore.
+//   C1 an open owner question names it: approves or blocks chore-<slug> (a self-change or
+//      exterior-change question approves exactly it, kit-138), a review question whose review.ref is
+//      the branch, or the secrets question chore-secret-<n> posts for, still open: the owner's
+//   C3 an open PR from the branch (forge git: its text in run/pr/): "Merge it", since the later of the
+//      PR's opening and the tip's commit; ref the PR (forge git: the branch, as a chore ref)
+//   C4 otherwise: "Open its PR", or with no PR list or one more than two ticks old "Open or merge its
+//      PR"; since the latest of the tip's commit, its PR last closed unmerged and its drop undone.
+//      Never owed (it may still be being written): it goes straight to stalled after a day.
+// C3 and C4 are covered by the findings that already name the chore's landing: owner-setting-unlanded
+// (chore-settings) and recurring-landing-stalled (chore-recurring) on any subject, review-unlanded on
+// an answered review question pinned to the branch, unanswered-message on an open message naming it.
+// Each carries chore { branch, ahead, pr, for }; title is its chore-start's --what, else its tip's
+// subject less "chore-<slug>: ".
+function choreMoves() {
+  return memo('chore-moves', () => {
+    const c = choreFacts();
+    if (!c) return [];
+    const up = upkeepOrVirtual();
+    const mode = goalMode(up);
+    const hv = mode === 'park' || mode === 'let-go' ? holdView(up) : null;
+    const tick = (Number(loadSettings().tick_minutes) > 0 ? Number(loadSettings().tick_minutes) : 15) * 60000;
+    const prs = isObj(c.prs) && Array.isArray(c.prs.open) && Date.now() - Date.parse(c.prs.at) <= 2 * tick ? c.prs : null;
+    const qs = questions();
+    const open = qs.filter((q) => q.status === 'open').sort((a, b) => a.asked_at.localeCompare(b.asked_at));
+    const replied = handledMessages();
+    const msgs = logObjects('message').filter((m) => !['info', 'ruling', 'answer', 'addressed'].includes(m.kind) && !replied.has(m.id) && !settledByLanding(m));
+    const starts = logObjects('act').filter((a) => a.class === 'chore-start' && !correctionOf(a)).sort((a, b) => a.created_at.localeCompare(b.created_at));
+    const later = (...xs) => xs.filter((x) => typeof x === 'string' && !Number.isNaN(Date.parse(x))).map((x) => isoOf(Date.parse(x))).sort().at(-1);
+    return c.open.filter((x) => isObj(x) && /^[a-z0-9][a-z0-9-]*$/.test(x.slug ?? '') && x.slug !== 'log' && !Number.isNaN(Date.parse(x.tip_at))).map((x) => {
+      const { slug } = x;
+      const branch = `chore-${slug}`;
+      const rec = starts.filter((a) => a.refs?.[0] === branch).at(-1);
+      const what = String(rec?.what ?? '').replace(/; fresh from main; old tip [0-9a-f]{7,40}$/, '').trim();
+      const title = (what && what !== `started ${branch}` ? what : String(x.subject ?? '').replace(new RegExp(`^${escapeRe(branch)}: `), '').trim()) || branch;
+      const pr = prs ? prs.open.find((p) => p?.head === branch) ?? null : null;
+      const chore = { branch, ahead: Number.isInteger(x.ahead) ? x.ahead : 0, pr: Number.isInteger(pr?.number) ? { number: pr.number, url: pr.url } : null, for: (rec?.refs ?? []).slice(1) };
+      const at = (o) => ({ ...newMove(`chore:${slug}`, title, o), chore });
+      if (hv && !isRecordKeeping(slug)) return at({ move: 'held-with-upkeep', words: 'Held with Upkeep', holder: hv.by === 'owner' ? 'owner' : 'supervisor', quiet: 'hold', since: hv.since ?? x.tip_at }); // C0
+      const secret = (q) => (q.secrets ?? []).length > 0 && `secret-${String(q.id).split('-').slice(1, 3).join('-')}` === slug;
+      const q = open.find((v) => (v.approves ?? []).includes(branch) || (v.blocks ?? []).includes(branch) || v.review?.ref === branch || secret(v));
+      if (q) return at(askedMove(q)); // C1
+      const tok = choreToken(branch);
+      const covered_by = [
+        ...(slug === 'settings' ? [{ kind: 'owner-setting-unlanded', subject: '*' }] : []),
+        ...(slug === 'recurring' ? [{ kind: 'recurring-landing-stalled', subject: '*' }] : []),
+        ...qs.filter((v) => v.kind === 'review' && v.status === 'answered' && v.review?.ref === branch).map((v) => ({ kind: 'review-unlanded', subject: v.id })),
+        ...msgs.filter((m) => tok.test(String(m.text ?? ''))).map((m) => ({ kind: 'unanswered-message', subject: m.id })),
+      ];
+      if (pr) return at({ move: 'merge-chore', words: 'Merge it', holder: 'supervisor', ref: chore.pr ? { kind: 'pr', id: pr.number, url: pr.url } : { kind: 'chore', id: branch }, since: later(pr.opened_at, x.tip_at), command: `merge --chore ${slug}`, covered_by }); // C3
+      const closed = prs ? prs.closed.filter((p) => p?.head === branch).map((p) => p.closed_at) : [];
+      return at({ move: prs ? 'open-pr' : 'open-or-merge-pr', words: prs ? 'Open its PR' : 'Open or merge its PR', holder: 'supervisor', since: later(x.tip_at, ...closed, x.drop_undone_at), command: `chore pr ${slug} --title "${title.replace(/(["\\$`])/g, '\\$1')}"`, covered_by, neverOwed: true }); // C4
+    });
+  });
 }
 // The duty rows (D, designs/every-wait-names-its-cause-and-every-put.md): a duty fallen due is the
 // supervisor's move from when it fell due, so the owed and stalled rules press it as they press a
@@ -25454,8 +25598,8 @@ function idlePlanningGoals(ps = planners()) {
   return { waiting, cap, full: cap != null && plannerSlots(ps) >= cap };
 }
 // The goal rows, G1 to G20, first match wins (designs/every-goal-always-has-a-next-move.md). G4b and
-// G4c are kit-298's; a chore started --for a goal (G16) is kit-293's; until kit-289's ticket rows,
-// G16 names the first unmerged ticket, in progress.
+// G4c are kit-298's; G16 takes the lead ticket's move, or with no open ticket the oldest open chore
+// started --for the goal (kit-293's chore rows).
 function goalMovesNow() {
   const qs = questions();
   const ps = planners();
@@ -25537,6 +25681,9 @@ function goalMovesNow() {
     if (bare) return at({ move: 'plan-tickets', words: `Plan the tickets for ${features().get(bare).title ?? bare}`, holder: 'supervisor', since: features().get(bare).created_at, command: `planner ${bare} --goal ${id}` }); // G15
     const lead = leadTicketMove(ts.filter((t) => !mergeShaFor(t.id)));
     if (lead) return copiedMove(`goal:${id}`, title, lead); // G16
+    // with no open ticket, the oldest open chore started --for it (its move has no chore of the goal's)
+    const forIt = choreMoves().filter((c) => c.chore.for.some((r) => r === `goal:${id}` || r === id)).sort((a, b) => a.since.localeCompare(b.since) || a.subject.localeCompare(b.subject))[0];
+    if (forIt) { const { chore, ...src } = forIt; return copiedMove(`goal:${id}`, title, src); } // G16, a chore
     const read = ['repo', 'prod'].includes(m.source);
     const readings = goalReadings(id);
     const last = readings.at(-1) ?? null;
@@ -39320,7 +39467,7 @@ function fleetStatus() {
   if (strays.length) blockers.push(`worktrees holding work that isn't on the remote: ${strays.join('; ')}: push or land it, or remove the worktree`);
   // in every repo this machine can read: home's branches as before, another repo's named <repo>:<branch>
   const unpushedIn = (R) => (R.git(['for-each-ref', '--format=%(refname:short)', 'refs/heads']) ?? '').split('\n').filter(Boolean)
-    .filter((b) => Number(R.git(['rev-list', '--count', b, '--not', '--remotes']) ?? 0) > 0 && R.git(['cherry', R.mainRef() ?? 'HEAD', b])?.split('\n').some((l) => l.startsWith('+')));
+    .filter((b) => Number(R.git(['rev-list', '--count', b, '--not', '--remotes']) ?? 0) > 0 && cherryPlus(R.git(['cherry', R.mainRef() ?? 'HEAD', b])) > 0);
   const unpushedBranches = [...unpushedIn(repo('home')), ...readableLinks.flatMap((R) => unpushedIn(R).map((b) => `${R.name}:${b}`))];
   if (unpushedBranches.length) warnings.push(`local branches with commits on no remote (squash-merged ones show here too): ${unpushedBranches.join(', ')}: push any that still matter`);
   if ((git(['stash', 'list']) ?? '').trim()) warnings.push('git stash has entries; they stay here: commit what matters to a branch and push it');
@@ -39329,16 +39476,11 @@ function fleetStatus() {
   const openQs = questions().filter((q) => q.status === 'open').map((q) => ({ id: q.id, question: q.question }));
   let prs = null;
   if (s.forge !== 'git') {
-    const raw = repo('home').gh(['pr', 'list', '--state', 'open', '--json', 'number,title,headRefName,url']);
-    try { prs = raw === null ? null : JSON.parse(raw); } catch { prs = null; }
+    prs = homePrList('open', 'number,title,headRefName,url');
     if (prs === null) warnings.push('gh could not list the open PRs');
   } else {
-    const dir = path.join(runDir, 'pr');
-    const texts = [];
-    const walk = (at) => { for (const e of fs.existsSync(at) ? fs.readdirSync(at, { withFileTypes: true }) : []) { const p = path.join(at, e.name); if (e.isDirectory()) walk(p); else if (e.name.endsWith('.md')) texts.push(path.relative(dir, p).replace(/\.md$/, '')); } };
-    walk(dir);
-    prs = texts.map((b) => ({ headRefName: b, title: (readText(path.join(dir, `${b}.md`)) ?? '').split('\n')[0].replace(/^# /, '') }));
-    if (texts.length) warnings.push(`forge is git: the PR text for ${texts.join(', ')} is only in run/pr here; copy run/pr/ to the new machine`);
+    prs = prTexts().map(({ headRefName, title }) => ({ headRefName, title }));
+    if (prs.length) warnings.push(`forge is git: the PR text for ${prs.map((p) => p.headRefName).join(', ')} is only in run/pr here; copy run/pr/ to the new machine`);
   }
   // each repo link on GitHub lists its own (forge git PR text is in home's run/pr, above)
   for (const R of readableLinks.filter((x) => x.settings.forge !== 'git')) {
