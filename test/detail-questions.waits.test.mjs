@@ -74,6 +74,9 @@ test('detail questions: no held_by, no planner wait, no owner-absent alert, low 
   const qp = ask(['--ticket', TP, '--question', 'Charge per seat or per team?', '--recommendation', 'Per team']);
   const qpg = ask(['--goal', G, '--ticket', TPL, '--question', 'Which users get the plan page first?', '--recommendation', 'Admins']);
   const qsp = ask(['--ticket', TSP, '--question', 'Stripe or Paddle?', '--recommendation', 'Stripe']);
+  // one answered with other words, never read or followed up: escalates after three days
+  const qe = ask(['--detail', '--ticket', T, '--question', 'Should the cancel button read "Cancel"?', '--recommendation', 'Cancel']);
+  P.owner(['answer', qe, 'Back']);
 
   // the H map: held_by names the plain question, never a detail one
   const D = json(F.ok(F.old, ['dashboard-data']));
@@ -96,16 +99,30 @@ test('detail questions: no held_by, no planner wait, no owner-absent alert, low 
   for (const id of [TP, TH]) { phase(F, id, null, 'starting'); phase(F, id, 'starting', 'blocked'); }
   for (const id of [TS, TSP]) { phase(F, id, null, 'starting'); phase(F, id, 'starting', 'build'); }
 
-  // three days on: past question_default_after_hours, owner_absence_days and stale_after_minutes
-  const later = 3 * 24 * HOUR;
-  const findings = json(at(later, ['metrics', '--json'])).findings;
+  const findingsAt = (ms) => json(at(ms, ['metrics', '--json'])).findings;
+  const fu = (fs) => fs.find((x) => x.kind === 'detail-follow-up' && x.subject === qe);
+  assert.equal(fu(findingsAt(0))?.severity, 'medium', 'a different answer, not yet read: medium');
+  assert.equal(fu(findingsAt(2 * 24 * HOUR))?.severity, 'medium', 'two days on: still medium');
+  // three and a half days on: past question_default_after_hours, owner_absence_days,
+  // stale_after_minutes, and the three days a different answer may go unread
+  const later = 3.5 * 24 * HOUR;
+  const findings = findingsAt(later);
   const f = (kind, subject) => findings.find((x) => x.kind === kind && x.subject === subject);
+  assert.equal(fu(findings)?.severity, 'high', 'unread three days after the answer: high');
+  assert.match(fu(findings).detail, /answered over 3 days ago and still not read or followed up/);
+  // inbox-stalled counts no detail question: only the plain ones, past their grace
+  const all = json(F.ok(F.old, ['questions', '--all', '--json'], SUP));
+  const counted = all.filter((q) => !q.detail && q.class !== 'stuck-work' && q.status !== 'withdrawn');
+  const answeredN = counted.filter((q) => q.status === 'answered').length;
+  const stalled = f('inbox-stalled', 'owner questions');
+  if (counted.length >= 4 && answeredN / counted.length < 0.5) assert.match(stalled?.detail ?? '', new RegExp(`^${answeredN} of ${counted.length} answered`));
+  else assert.equal(stalled, undefined, `${counted.length} plain questions, ${answeredN} answered: the detail ones don't stall the inbox`);
   assert.ok(f('blocked-on-owner', TP), 'a blocked ticket with a plain question: blocked-on-owner');
   assert.equal(f('blocked-on-owner', TH), undefined, 'a hold naming a detail question is no wait on the owner');
   assert.ok(f('stale-worker', TS), 'a silent worker with only a detail question open is stale');
   assert.equal(f('stale-worker', TSP), undefined, 'one waiting on a plain question is not');
   assert.equal(f('owner-question-waiting', qp)?.severity, 'high', 'a plain question past its grace: high');
-  for (const q of detailIds) {
+  for (const q of detailIds.filter((x) => x !== qe)) {
     const w = f('owner-question-waiting', q);
     assert.equal(w?.severity, 'low', `${q}: a detail question past its grace is low`);
     assert.match(w.suggestion, /no reminder needed/);
@@ -130,10 +147,14 @@ test('detail questions: a worker awaiting the word with only a detail question o
   assert.equal(tmux(['new-session', '-d', '-s', s, '-n', W, 'sleep 600']).status, 0);
   try {
     const idle = () => json(at(2 * HOUR, ['metrics', '--json'])).findings.find((x) => x.kind === 'fleet-idle');
-    ok(old, ['ask', ...RATE, '--detail', '--ticket', W, '--question', 'Should the tidy report be one line?', '--recommendation', 'Yes'], SUP);
+    const qd = ok(old, ['ask', ...RATE, '--detail', '--ticket', W, '--question', 'Should the tidy report be one line?', '--recommendation', 'Yes'], SUP).trim().split(/\s/)[0];
     assert.equal(idle(), undefined, 'awaiting the word, with only a detail question open: it waits on the supervisor, alive');
-    ok(old, ['ask', ...RATE, '--ticket', W, '--question', 'Tidy weekly or daily?', '--recommendation', 'Weekly'], SUP);
-    assert.ok(idle(), 'with a plain question open it waits on the owner, and the fleet is idle');
+    const qp = ok(old, ['ask', ...RATE, '--ticket', W, '--question', 'Tidy weekly or daily?', '--recommendation', 'Weekly'], SUP).trim().split(/\s/)[0];
+    const g = idle();
+    assert.ok(g, 'with a plain question open it waits on the owner, and the fleet is idle');
+    // its moves: give an open no-default question a default, the plain one, never the detail one
+    assert.ok(g.suggestion.includes(qp), `the plain question is named: ${g.suggestion}`);
+    assert.ok(!g.suggestion.includes(qd), 'a detail question needs no default');
   } finally { tmux(['kill-session', '-t', `=${s}`]); F.done(); }
 });
 
