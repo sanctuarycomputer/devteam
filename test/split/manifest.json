@@ -55,6 +55,7 @@
     { "name": "chores", "from": { "decl": "recurringNextSlot" } },
     { "name": "sensors", "from": { "banner": "sensors:" } },
     { "name": "remediation", "from": { "banner": "remediation:" } },
+    { "name": "break-glass", "from": { "decl": "BREAK_GLASS_KINDS" } },
     { "name": "lineage", "from": { "decl": "cmdHello" } },
     { "name": "init", "from": { "banner": "12. init, help, dispatch" } },
     { "name": "browser-guard", "from": { "region": "browser-guard" } },

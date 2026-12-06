@@ -766,6 +766,12 @@
             "description": "The commit it ran on.",
             "type": "string"
           },
+          "cmd_sha": {
+            "description": "A short hash of the command the gate ran (sha256, 16 hex). A run counts as the settings' gate only when it ran the settings' command.",
+            "type": "string",
+            "pattern": "^[0-9a-f]{16}$",
+            "x-tip": "Which command ran, as a hash."
+          },
           "dirty": {
             "description": "The run had uncommitted changes, so sha does not name what ran (a TDD red, then green). Not counted for flakiness.",
             "type": "boolean",
@@ -1011,6 +1017,19 @@
             "type": "integer",
             "minimum": -2,
             "maximum": 2
+          },
+          "url_sha": {
+            "description": "An http sensor's down or up: the hash of the URL it polled, so a sensor renamed at the same URL continues its outage chain.",
+            "type": "string"
+          },
+          "up_seen": {
+            "description": "An http sensor's down: whether the poll that wrote it had seen the service up before by the same check (an ok answer to its URL, expected status and text, timeout and redirect rule, or an up line of the sensor since that check began). False means never seen up: no outage. Read from this line, never from today's sensor state; once any down of the sensor says true, its later downs count as seen up too.",
+            "type": "boolean"
+          },
+          "fail_kind": {
+            "description": "An http sensor's down: what its failing checks showed. unavailable: every one was a refused or failed connection, a 5xx, or no answer within a timeout no tighter than the kit's default on both tries with the prober's load at most its CPUs; mismatch: the service answered, not as the check expects (the wrong text, a 4xx, a status it didn't expect), or timed out sooner than the default; unconfirmed: a timeout at the default or longer that came while the prober's own load was above its CPUs (or unread), so it may be the prober's. A mismatch or an unconfirmed timeout is an alert, never an outage break glass can be declared on.",
+            "type": "string",
+            "enum": ["unavailable", "mismatch", "unconfirmed"]
           },
           "source_key": {
             "description": "Groups repeats of the same signal together.",
@@ -1884,6 +1903,10 @@
             "type": "array",
             "description": "The remediation entries a governance-edit question would approve (name, script, sha, entry_hash; ask --remediations). merge lands a change only if it is one of these, exactly."
           },
+          "lifts": { "type": "string", "description": "a break-glass question naming the owner's no it lifts: only their pick of Yes on it lifts that no" },
+          "in_scope": { "const": true, "description": "asked while an outage was open: a plain Yes or No (or neutral); shown to the owner only, the kit reads the scope from the asked time, never from this flag" },
+          "neutral": { "const": true, "description": "an owner-action or factual question asked while an outage was open: the kit's neutral choices (Done / Not done; Answered); it never lifts anything, only its exact neutral pick (Done; Answered) leaves break glass as it was, and any other answer is a no" },
+          "yes_by_pick": { "const": true, "description": "a question about an outage: only the owner's pick of the Yes choice is a yes" },
           "new_because": {
             "type": "string",
             "description": "What materially changed since the owner answered the same decision, when a question asks it again (ask --new-because). The owner reads it first: \"Asked again because: …\"."
@@ -2294,20 +2317,27 @@
             "maximum": 3
           },
           "authority": {
-            "description": "rung: the class's rung let the supervisor act alone; answer: an owner's answer (approved_by) approved it; default: a question's default applied; standing-rule: a knowledge ruling (approved_by k-...) covers it; constitution: a class the ladder doesn't hold, acted on under the constitution's own terms",
+            "description": "rung: the class's rung let the supervisor act alone; answer: an owner's answer (approved_by) approved it; default: a question's default applied; standing-rule: a knowledge ruling (approved_by k-...) covers it; constitution: a class the ladder doesn't hold, acted on under the constitution's own terms; break-glass: an outage under break glass (break_glass a-...) covered it, with no answer asked",
             "enum": [
               "rung",
               "answer",
               "default",
               "standing-rule",
-              "constitution"
+              "constitution",
+              "break-glass"
             ],
-            "x-tip": "What allowed the call: its rung, your answer, a default, a standing rule, or the constitution."
+            "x-tip": "What allowed the call: its rung, your answer, a default, a standing rule, the constitution, or break glass in an outage."
           },
           "approved_by": {
             "description": "Your answer or standing rule it rests on.",
             "type": "string",
             "pattern": "^[qk]-"
+          },
+          "break_glass": {
+            "description": "On a decision with authority break-glass: the declaration (a-...) in force on the outage it names when it was made. It is carried out only while that outage is still under break glass; correcting it drops break-glass to rung 1.",
+            "type": "string",
+            "pattern": "^a-",
+            "x-tip": "The break-glass declaration it was made under."
           },
           "knowledge": {
             "description": "The knowledge or problems this decision rests on (decide --on); never copied into refs, and never its authority (approved_by is).",
@@ -2632,6 +2662,62 @@
             "type": "string",
             "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
             "x-tip": "The version you published."
+          },
+          "until": {
+            "description": "On a break-glass act (sensor break-glass): when the declaration ends, 6 hours after it, unless the outage closes first.",
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$",
+            "x-tip": "When break glass ends."
+          },
+          "because": {
+            "description": "On a break-glass act: the supervisor's reason for taking charge of production in this outage; a declaration again after one ends gives a new one.",
+            "type": "string",
+            "x-tip": "Why it broke glass."
+          },
+          "no_gates": {
+            "description": "On the merge-word act merge writes when it lands a ticket with --no-gates: no gate ran at its head. A fix landed so never ships under break glass.",
+            "type": "boolean",
+            "x-tip": "Merged without its gates."
+          },
+          "landed": {
+            "description": "On the merge-word act merge writes when it lands a ticket: the head it verified (reviews and gates) and merged. A fix ticket counts as merged through merge under break glass only with it; act --class merge-word never sets it.",
+            "type": "string",
+            "pattern": "^[0-9a-f]{7,40}$",
+            "x-tip": "The head merge verified."
+          },
+          "continues": {
+            "description": "On a break-glass act declared while the last counted declaration on the same outage chain was still within its bound (the sensor flapped up and down, or the incident reopened on the same fingerprint): that declaration (a-...). It keeps its bound and doesn't count toward the declarations the owner extends.",
+            "type": "string",
+            "pattern": "^a-",
+            "x-tip": "The declaration a flap continues."
+          },
+          "break_glass": {
+            "description": "On a production-remediation act done in an outage under break glass (act --break-glass, or remediate under a break-glass decision), or a release-production act under a break-glass decision: the declaration (a-...) it rests on. Correcting it drops break-glass to rung 1.",
+            "type": "string",
+            "pattern": "^a-",
+            "x-tip": "The break-glass declaration it was done under."
+          },
+          "action": {
+            "description": "On an act --break-glass: what kind of production action it was.",
+            "enum": ["restart", "scale", "rollback", "health-check", "config", "env", "deploy", "db-write", "other"],
+            "x-tip": "The kind of action."
+          },
+          "backup": {
+            "description": "On a production act under break glass that writes to a database or can't be undone: the backup taken first, where it is, how to restore it, and how it was seen to exist (the kit checks a file on its own machine).",
+            "type": "object",
+            "properties": {
+              "at": { "type": "string" },
+              "restore": { "type": "string" },
+              "checked": { "type": "string" }
+            },
+            "required": ["at", "restore", "checked"],
+            "additionalProperties": false,
+            "x-tip": "The backup taken first."
+          },
+          "no_backup": {
+            "description": "On an act --break-glass that needed a backup and was done without one: why. It is logged all the same, and the owner is alerted at once.",
+            "type": "string",
+            "x-tip": "Done without a backup, and why."
           },
           "selfcheck": {
             "description": "On an approve-spec or approve-plan act: the draft it approved, by git's blob id of the <stage>.md committed on the ticket's records branch, which a passing self-check of that stage had read (worker.md §4); with skipped, the supervisor approved it with no self-check (act --no-selfcheck) and says why.",
