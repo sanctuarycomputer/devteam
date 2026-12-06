@@ -25597,6 +25597,23 @@ function idlePlanningGoals(ps = planners()) {
   const cap = loadSettings().max_active_planners;
   return { waiting, cap, full: cap != null && plannerSlots(ps) >= cap };
 }
+// G4b: the owner's goal-change answers on goal g that goal set --approved would take (answered with
+// its recommendation, carrying a change; goalChangeProblem) and nobody has carried out: no goal
+// update cites it (--approved), and no decision or act does (approved_by), as goal set --approved
+// refuses. Nor replaced: a later such answer on the goal that sets every field it sets, or the
+// owner's own goal update after it that sets any of them (their newer word on it; goal set
+// --approved can only apply a change whole). A later No replaces nothing. First answered, first,
+// so applied in turn a later answer's fields win.
+function goalChangesUnapplied(g, qs = questions()) {
+  const cited = memo('goal-change-cited', () => new Set([...(readLog().byType.get('goal') ?? []).flatMap((x) => x.updates.map((u) => u.approved)), ...calls().map((a) => a.approved_by)].filter((x) => typeof x === 'string')));
+  const taken = qs.filter((q) => q.class === 'goal-change' && q.goal === g.id && isObj(q.change) && Object.keys(q.change).length && !goalChangeProblem(logGet(q.id), g.id, q.id)).sort((a, b) => a.answered_at.localeCompare(b.answered_at));
+  const owners = (g.updates ?? []).filter((u) => writerClass(u.by) === 'owner');
+  const keys = (q) => Object.keys(q.change);
+  const overtaken = (q) => owners.some((u) => u.at > q.answered_at && keys(q).some((k) => k in u));
+  return taken.filter((q) => !cited.has(q.id)
+    && !taken.some((p) => p.answered_at > q.answered_at && keys(q).every((k) => k in p.change))
+    && !overtaken(q));
+}
 // The goal rows, G1 to G20, first match wins (designs/every-goal-always-has-a-next-move.md). G4b and
 // G4c are kit-298's; G16 takes the lead ticket's move, or with no open ticket the oldest open chore
 // started --for the goal (kit-293's chore rows).
@@ -25641,6 +25658,8 @@ function goalMovesNow() {
     // a fleet drain (the drain act, draining()) with nothing of the goal's running
     const fleetDrain = mode === 'run' ? draining() : null;
     if (fleetDrain && !liveSessions().some((x) => sessionGoals(x.name).some((y) => y.id === id))) return at({ move: 'draining', words: 'Draining: nothing new starts', holder: 'supervisor', quiet: 'drain', since: fleetDrain.created_at }); // G3, a fleet drain
+    const carry = goalChangesUnapplied(g, qs)[0];
+    if (carry) return at({ move: 'apply-answer', words: `Apply your answer: ${carry.question}`, holder: 'supervisor', ref: qRef(carry), since: carry.answered_at, command: `goal set ${id} --approved ${carry.id}` }); // G4b
     const open = qs.filter((q) => q.goal === id && q.status === 'open').sort((a, b) => a.asked_at.localeCompare(b.asked_at));
     const met = open.find((q) => q.class === 'goal-met');
     if (met) return at({ ...askedMove(met), move: 'answer-goal-met', words: 'Answer: is it met?' }); // G4
