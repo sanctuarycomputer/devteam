@@ -1,4 +1,4 @@
-// kit-655: canvas new, edit, show and check (land is kit-1240's), in a scratch project with a
+// kit-655: canvas new, edit, show and check; kit-1240: canvas land (C4, C8-C12), in a scratch project with a
 // bare remote (gh stubbed where a PR is looked up). A canvas is an artifact folder holding
 // canvas.json on its own chore branch, chore-canvas-<slug>, in .worktrees/chore-canvas-<slug>
 // (design-canvas, "Where a canvas lives, who commits it"). No test here is a measured canvas test
@@ -30,7 +30,9 @@ function project(name, { forge = 'github' } = {}) {
   const ghLog = path.join(F.base, 'gh.log');
   const openPr = path.join(F.base, 'open-pr');
   write(openPr, '');
-  write(path.join(bin, 'gh'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${ghLog}'\nif [ "$1 $2" = "pr list" ]; then cat '${openPr}'; exit 0; fi\nif [ "$1 $2" = "pr create" ]; then echo https://github.com/acme/demo/pull/7; exit 0; fi\nexit 1\n`);
+  // pr create, as real gh, finds the repository in origin's url as git reads it here (kit-1240 spec-2 F3)
+  const originUrl = g(['config', '--get', 'remote.origin.url'], old);
+  write(path.join(bin, 'gh'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${ghLog}'\nif [ "$1 $2" = "pr list" ]; then cat '${openPr}'; exit 0; fi\nif [ "$1 $2" = "pr create" ]; then if [ "$(git remote get-url origin)" != '${originUrl}' ]; then echo 'none of the git remotes configured for this repository point to a known GitHub host' >&2; exit 1; fi; echo https://github.com/acme/demo/pull/7; exit 0; fi\nexit 1\n`);
   fs.chmodSync(path.join(bin, 'gh'), 0o755);
   const ENV = { ...SUP, PATH: `${bin}${path.delimiter}${process.env.PATH}` };
   const run = (args, cwd = old, role = ENV) => { const r = F.run(cwd, args, role); return { ...r, text: `${r.out}\n${r.err}` }; };
@@ -957,4 +959,453 @@ test('C5: canvas show --json gives the document, its rev and where it is; canvas
     const r = Q.run(['canvas', 'check', 'nosuch']);
     assert.match(r.text, /nosuch: no canvas\.json, so not a canvas/, `C5f canvas loads canvas.mjs from such a path\n${r.text}`);
   } finally { Q.done(); }
+});
+
+// kit-1240: canvas land. The commit it pushes is built in canvas's scratch repository from the canvas
+// folder as it is on disk, on origin's main read by sha, with that main as its one parent: nothing of the
+// branch's history reaches origin, and its tree differs from main's under the folder alone.
+const renamePage = (P, name) => { const d = P.doc(); d.rev += 1; d.pages[0].name = name; fs.writeFileSync(path.join(P.dir, 'canvas.json'), `${JSON.stringify(d, null, 2)}\n`); return d; };
+// origin's branch, read in the bare repository itself (no remote config of the checkout's in the way)
+const orgTip = (P) => { try { return P.g(['rev-parse', '--verify', '-q', `refs/heads/${BR}`], P.org); } catch { return null; } };
+const orgHas = (P, obj) => { try { P.g(['cat-file', '-e', obj], P.org); return true; } catch { return false; } };
+const creates = (P) => (P.ghCalls().match(/^pr create/gm) ?? []).length;
+// a refusal: it said so, and nothing moved (origin's branch, the mark, the PRs, the worktree's head)
+const refusedLand = (P, label, args, re) => {
+  const tip = orgTip(P);
+  const prs = creates(P);
+  const head = P.head();
+  const markWas = fs.existsSync(P.landedMark) ? fs.readFileSync(P.landedMark, 'utf8') : null;
+  const r = P.run(['canvas', 'land', 'demo', ...args]);
+  assert.notEqual(r.status, 0, `${label}: refused\n${r.text}`);
+  assert.match(r.text, re, `${label}: it says why\n${r.text}`);
+  assert.equal(orgTip(P), tip, `${label}: nothing pushed`);
+  assert.equal(fs.existsSync(P.landedMark) ? fs.readFileSync(P.landedMark, 'utf8') : null, markWas, `${label}: the landed mark as it was`);
+  assert.equal(creates(P), prs, `${label}: no PR`);
+  assert.equal(P.head(), head, `${label}: the worktree's head unchanged`);
+  return r;
+};
+// a land that works: the commit on origin's branch, its one parent origin's main
+const landsOn = (P, label, args = []) => {
+  const main = P.g(['rev-parse', 'refs/heads/main'], P.org);
+  const r = P.run(['canvas', 'land', 'demo', ...args]);
+  assert.equal(r.status, 0, `${label}: canvas land\n${r.text}`);
+  const tip = orgTip(P);
+  assert.deepEqual(P.g(['rev-list', '--parents', '-n', '1', tip], P.org).split(' ').slice(1), [main], `${label}: one parent, origin's main`);
+  return { r, tip, main };
+};
+const reopen = (P) => { fs.writeFileSync(P.openPr, ''); const r = P.run(['canvas', 'edit', 'demo', '--reopen']); assert.equal(r.status, 0, `reopen\n${r.text}`); };
+
+test('C4: canvas land makes the last commit, pushes it and opens the PR, and writes the landed mark; edit refuses until the PR is merged, --reopen reopens it once closed; the refusals change nothing', () => {
+  const P = project('canvas-land');
+  try {
+    P.make();
+    // a session's commit, pushed; one carrying the session's Edited-by trailer (design line 208), not pushed;
+    // then an edit on disk only
+    P.sessionEdit(1);
+    renamePage(P, 'Edited');
+    P.g(['-c', 'user.name=devteam canvas', '-c', 'user.email=canvas@example.invalid', 'commit', '-qam', 'canvas demo: rev 2\n\nEdited-by: Ada Lovelace'], P.wt);
+    const d = renamePage(P, 'Landing');
+    const { r, tip } = landsOn(P, 'C4a', ['--title', 'the demo canvas']);
+    assert.match(P.g(['log', '-1', '--format=%B', tip], P.org), /^Edited-by: Ada Lovelace$/m, 'C4a the squash keeps the session\'s Edited-by trailer');
+    assert.equal(JSON.parse(P.g(['show', `${tip}:${ART}/demo/canvas.json`], P.org)).pages[0].name, 'Landing', 'C4a the commit holds the edit on disk');
+    assert.equal(P.g(['cat-file', 'blob', `${tip}:${ART}/demo/index.html`], P.org), staticPage(d).html.replace(/\n$/, ''), 'C4a and its page, made again');
+    assert.deepEqual(P.g(['diff-tree', '-r', '--name-only', '--no-renames', `${tip}^`, tip], P.org).split('\n').sort(), ['artifact.json', 'canvas.json', 'index.html'].map((f) => `${ART}/demo/${f}`), 'C4a the PR\'s diff is the folder alone');
+    assert.equal(P.head(), tip, 'C4a the worktree is at the landed commit');
+    assert.equal(P.g(['status', '--porcelain'], P.wt), '', 'C4a nothing left uncommitted');
+    assert.match(P.ghCalls(), new RegExp(`^pr create --head ${BR} --base main --title ${BR}: the demo canvas`, 'm'), `C4b land opens the PR\n${P.ghCalls()}`);
+    assert.match(r.out, /landed at [0-9a-f]{40}/, `C4b it says so\n${r.text}`);
+    assert.equal(JSON.parse(fs.readFileSync(P.landedMark, 'utf8')).head, tip, 'C4c marked landed at the commit pushed');
+    assert.equal(JSON.parse(P.run(['canvas', 'show', 'demo', '--json']).out).state, 'landed', 'C4c show says landed');
+    // read-only until merged: edit refused, and land again refused
+    const e1 = P.run(['canvas', 'edit', 'demo']);
+    assert.notEqual(e1.status, 0, 'C4d edit is refused after land');
+    assert.match(e1.text, /landed and waiting to merge/, `C4d it says so\n${e1.text}`);
+    renamePage(P, 'After');
+    refusedLand(P, 'C4d land again while landed', [], /landed already/);
+    const markedAt = fs.readFileSync(P.landedMark, 'utf8');
+    fs.writeFileSync(P.landedMark, `${JSON.stringify({ at: new Date().toISOString(), head: null })}\n`);
+    refusedLand(P, 'C4d land while another runs, or stopped before its push', [], /is being landed, or a land stopped before its push: if no canvas land runs, remove docs\/devteam\/run\/canvas\/demo\.landed/);
+    fs.writeFileSync(P.landedMark, markedAt);
+    P.g(['checkout', '-q', '--', `${ART}/demo/canvas.json`], P.wt);
+    // its PR closed: --reopen opens it as it stands, at the landed commit, and land works again
+    fs.writeFileSync(P.openPr, 'https://github.com/acme/demo/pull/7\n');
+    assert.notEqual(P.run(['canvas', 'edit', 'demo', '--reopen']).status, 0, 'C4e --reopen refused while the PR is open');
+    reopen(P);
+    assert.equal(P.head(), tip, 'C4e reopened at the landed commit');
+    assert.ok(!fs.existsSync(P.landedMark), 'C4e no longer marked landed');
+    renamePage(P, 'Again');
+    const second = landsOn(P, 'C4e land after --reopen');
+    // merged: edit waits for the worktree to go, then opens it from main
+    P.mergeIn('merge');
+    const e2 = P.run(['canvas', 'edit', 'demo']);
+    assert.notEqual(e2.status, 0, 'C4f merged, the worktree still there: refused');
+    assert.match(e2.text, new RegExp(`is merged at ${second.tip}`), `C4f it names the landed commit as merged\n${e2.text}`);
+    P.tidy();
+    const e3 = P.run(['canvas', 'edit', 'demo']);
+    assert.equal(e3.status, 0, `C4f edit once merged and tidied\n${e3.text}`);
+    // nothing edited since main: nothing to land
+    refusedLand(P, 'C4g nothing to land', [], /nothing to land/);
+    // the refusals (kit-654's 8 MB note; links; a detached worktree; origin's branch ahead; main changed the folder)
+    fs.writeFileSync(path.join(P.dir, 'canvas.json'), `${JSON.stringify(bigDoc(), null, 2)}\n`);
+    refusedLand(P, 'C4h a page over 8 MB', [], /over the artifact limit of 8 MB/);
+    P.g(['checkout', '-q', '--', `${ART}/demo/canvas.json`], P.wt);
+    renamePage(P, 'Linked');
+    const outside = path.join(P.base, 'outside.txt');
+    fs.writeFileSync(outside, 'not the canvas\n');
+    fs.symlinkSync(outside, path.join(P.dir, 'leak.txt'));
+    refusedLand(P, 'C4i a file in the folder that is a link out of it', [], /leak\.txt is not a plain file/);
+    assert.equal(fs.readFileSync(outside, 'utf8'), 'not the canvas\n', 'C4i nothing written where it points');
+    fs.rmSync(path.join(P.dir, 'leak.txt'));
+    // the folder itself a link (draftDirOk; kit-655 final-2b F1): refused, nothing read or written there
+    const away = path.join(P.base, 'demo-away');
+    fs.renameSync(P.dir, away);
+    fs.symlinkSync(away, P.dir);
+    refusedLand(P, 'C4n the canvas folder a link', [], /is a link or not a folder/);
+    fs.rmSync(P.dir);
+    fs.renameSync(away, P.dir);
+    const detachAt = P.head();
+    P.g(['checkout', '-q', '--detach'], P.wt);
+    refusedLand(P, 'C4j a worktree off its branch', [], /detached HEAD, not chore-canvas-demo/);
+    P.g(['checkout', '-q', BR], P.wt);
+    assert.equal(P.head(), detachAt, 'C4j back on the branch');
+    // origin's branch has a commit this worktree lacks (pushed from elsewhere)
+    const ahead = P.g(['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit-tree', `${orgTip(P)}^{tree}`, '-p', orgTip(P), '-m', 'from elsewhere'], P.org);
+    P.g(['update-ref', `refs/heads/${BR}`, ahead], P.org);
+    refusedLand(P, 'C4k origin\'s branch ahead of the worktree', [], /has commits this head .* lacks/);
+    P.g(['fetch', '-q', 'origin', BR], P.wt);
+    P.g(['merge', '-q', '--ff-only', `origin/${BR}`], P.wt);
+    // a chore-drop decision that holds on the head: refused (task-8 F4); a newer commit reopens it
+    const drop = P.run(['chore', 'drop', 'canvas-demo', '--reason', 'the test drops it']);
+    assert.equal(drop.status, 0, `C4m chore drop\n${drop.text}`);
+    refusedLand(P, 'C4m a dropped branch', [], /is dropped/);
+    spawnSync('sleep', ['1']);
+    P.g(['commit', '-qam', 'canvas demo: after the drop'], P.wt);
+    renamePage(P, 'After the drop');
+    // main changed the folder since the branch left it: never reverted unseen
+    write(path.join(P.old, ART, 'demo', 'from-main.txt'), 'main wrote this\n');
+    P.g(['add', '-A'], P.old);
+    P.g(['commit', '-qm', 'main changes the folder'], P.old);
+    P.g(['push', '-q', 'origin', 'main'], P.old);
+    refusedLand(P, 'C4l main changed the folder', [], /main changed .*demo\/ since chore-canvas-demo left it \(.*from-main\.txt\)/);
+  } finally { P.done(); }
+});
+
+test('C8: canvas land builds on origin\'s main read by sha, never on a local main: a forged origin/main under a blank remote.origin.fetch, a local main with no origin/main, origin\'s main moving meanwhile, and no origin url, a push url alone included', () => {
+  const P = project('canvas-land-main');
+  try {
+    P.make();
+    P.sessionEdit(1);
+    const real = P.g(['rev-parse', 'refs/heads/main'], P.org);
+    // an unpushed commit on main here, holding a file outside any canvas
+    const outsideRel = 'docs/devteam/project/forged-outside.txt';
+    write(path.join(P.old, outsideRel), 'forged\n');
+    P.g(['add', outsideRel], P.old);
+    P.g(['commit', '-qm', 'forged, never pushed'], P.old);
+    const forged = P.g(['rev-parse', 'HEAD'], P.old);
+    const fetchWas = P.g(['config', '--get-all', 'remote.origin.fetch'], P.old);
+    // C8a: origin/main forged to it, remote.origin.fetch blanked (final-6 F1, final-6b F1)
+    P.g(['config', '--unset-all', 'remote.origin.fetch'], P.old);
+    P.g(['update-ref', 'refs/remotes/origin/main', forged], P.old);
+    renamePage(P, 'A');
+    const a = landsOn(P, 'C8a a forged origin/main');
+    assert.equal(a.main, real, 'C8a built on origin\'s real main');
+    assert.ok(!orgHas(P, forged), 'C8a the forged commit never reaches origin');
+    assert.throws(() => P.g(['cat-file', '-e', `${a.tip}:${outsideRel}`], P.org), 'C8a nor its outside file');
+    // C8b: no origin/main at all and a narrow fetch refspec: no fallback to the local main (final-6 F1's Z2)
+    reopen(P);
+    P.g(['config', 'remote.origin.fetch', '+refs/heads/nothing:refs/remotes/origin/nothing'], P.old);
+    P.g(['update-ref', '-d', 'refs/remotes/origin/main'], P.old);
+    renamePage(P, 'B');
+    const b = landsOn(P, 'C8b no origin/main, a local main ahead');
+    assert.equal(b.main, real, 'C8b built on origin\'s real main');
+    assert.ok(!orgHas(P, forged), 'C8b the local main\'s commit never reaches origin');
+    P.g(['config', '--unset-all', 'remote.origin.fetch'], P.old);
+    for (const f of fetchWas.split('\n')) P.g(['config', '--add', 'remote.origin.fetch', f], P.old);
+    P.g(['reset', '-q', '--hard', real], P.old);
+    P.g(['fetch', '-q', 'origin'], P.old);
+    // C8c: origin's main moves while land builds (a git on PATH moves it once the commit is made): the tip it
+    // built on is no longer origin's main, so it refuses
+    reopen(P);
+    renamePage(P, 'C');
+    const moved = P.g(['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit-tree', `${real}^{tree}`, '-p', real, '-m', 'main moved on'], P.org);
+    const realGit = process.env.PATH.split(path.delimiter).map((x) => path.join(x, 'git')).find((f) => fs.existsSync(f));
+    const mBin = path.join(P.base, 'mbin');
+    const mLog = path.join(P.base, 'm.log');
+    write(path.join(mBin, 'git'), `#!/bin/sh\nsub=""; skip=0\nfor a in "$@"; do\n  if [ $skip = 1 ]; then skip=0; continue; fi\n  case "$a" in -c|-C) skip=1;; -*) ;; *) sub="$a"; break;; esac\ndone\n'${realGit}' "$@"; st=$?\nif [ "$sub" = commit-tree ] && [ ! -e '${mLog}' ]; then '${realGit}' -C '${P.org}' update-ref refs/heads/main '${moved}'; echo moved > '${mLog}'; fi\nexit $st\n`);
+    fs.chmodSync(path.join(mBin, 'git'), 0o755);
+    const tipC = orgTip(P);
+    const c = P.run(['canvas', 'land', 'demo'], P.old, { ...P.ENV, PATH: `${mBin}${path.delimiter}${P.ENV.PATH}` });
+    assert.ok(fs.existsSync(mLog), `C8c origin's main was moved during the run\n${c.text}`);
+    assert.notEqual(c.status, 0, `C8c refused once origin's main moved\n${c.text}`);
+    assert.match(c.text, /moved meanwhile/, `C8c it says so\n${c.text}`);
+    assert.equal(orgTip(P), tipC, 'C8c nothing pushed');
+    assert.ok(!fs.existsSync(P.landedMark), 'C8c not marked landed');
+    P.g(['update-ref', 'refs/heads/main', real], P.org);
+    // C8d: no origin url, a push url alone (final-6b F1): refused; then no url at all
+    const url = P.g(['config', 'remote.origin.url'], P.old);
+    P.g(['config', '--unset', 'remote.origin.url'], P.old);
+    P.g(['config', 'remote.origin.pushurl', url], P.old);
+    refusedLand(P, 'C8d a push url alone', [], /origin has 0 urls|remote\.origin\.pushurl/);
+    P.g(['config', '--unset', 'remote.origin.pushurl'], P.old);
+    refusedLand(P, 'C8d no origin url', [], /origin has 0 urls/);
+    P.g(['config', 'remote.origin.url', url], P.old);
+  } finally { P.done(); }
+});
+
+test('C9: only the canvas folder reaches origin: the commit holds the folder as it is on disk (never the index), the branch\'s history is read with --root and refused if it brings anything outside the folder (replace refs, grafts and shallow refused), the tree differs from main\'s under the folder alone, and a file committed in the folder and removed again is squashed out', () => {
+  const P = project('canvas-land-folder');
+  try {
+    P.make();
+    P.sessionEdit(1);
+    const canvasRel = `${ART}/demo/canvas.json`;
+    // C9a: the index holds one edit, the disk another: the disk's lands (final-5 F1)
+    renamePage(P, 'Staged');
+    P.g(['add', canvasRel], P.wt);
+    renamePage(P, 'Disk');
+    const a = landsOn(P, 'C9a index and disk differ');
+    assert.equal(JSON.parse(P.g(['show', `${a.tip}:${canvasRel}`], P.org)).pages[0].name, 'Disk', 'C9a the disk\'s edit landed, not the index\'s');
+    reopen(P);
+    // and a skip-worktree entry hiding the disk's edit from git
+    P.g(['update-index', '--skip-worktree', canvasRel], P.wt);
+    renamePage(P, 'Hidden');
+    const a2 = landsOn(P, 'C9a a skip-worktree entry');
+    assert.equal(JSON.parse(P.g(['show', `${a2.tip}:${canvasRel}`], P.org)).pages[0].name, 'Hidden', 'C9a the disk\'s edit landed past skip-worktree');
+    reopen(P);
+    const base = P.head();
+    const back = () => { P.g(['reset', '-q', '--hard', base], P.wt); P.g(['clean', '-qfd'], P.wt); renamePage(P, `Edit ${crypto.randomBytes(3).toString('hex')}`); };
+    back();
+    // C9b: outside the folder: uncommitted, committed, committed and taken out again (final-1b F1, final-3b F2, task-8 F1)
+    write(path.join(P.wt, 'stray.txt'), 'stray\n');
+    refusedLand(P, 'C9b an uncommitted file outside the folder', [], /changes outside .*stray\.txt/);
+    back();
+    write(path.join(P.wt, 'README-outside.md'), 'outside\n');
+    P.g(['add', 'README-outside.md'], P.wt);
+    P.g(['commit', '-qm', 'outside'], P.wt);
+    refusedLand(P, 'C9b a committed file outside the folder', [], /changes outside .*README-outside\.md/);
+    back();
+    const secretRel = 'docs/devteam/project/secret.txt';
+    write(path.join(P.wt, secretRel), 'a secret\n');
+    P.g(['add', secretRel], P.wt);
+    P.g(['commit', '-qm', 'a secret'], P.wt);
+    P.g(['rm', '-q', secretRel], P.wt);
+    P.g(['commit', '-qm', 'taken out'], P.wt);
+    refusedLand(P, 'C9b an outside file committed and taken out again', [], /changes outside .*secret\.txt/);
+    // hidden by a replace ref (final-9 F1's class), then by a grafts file: still read
+    const hidden = P.head();
+    P.g(['replace', '--graft', hidden, base], P.wt);
+    refusedLand(P, 'C9c an outside file hidden by a replace ref', [], /changes outside .*secret\.txt/);
+    P.g(['replace', '-d', hidden], P.wt);
+    const graftFile = path.join(P.old, '.git', 'info', 'grafts');
+    fs.writeFileSync(graftFile, `${hidden} ${base}\n`);
+    refusedLand(P, 'C9c a grafts file', [], /info\/grafts is there/);
+    fs.rmSync(graftFile);
+    // shallow: history cut short can't be judged; from a clean branch, so nothing else refuses it
+    back();
+    const shallowFile = path.join(P.old, '.git', 'shallow');
+    fs.writeFileSync(shallowFile, `${P.g(['rev-parse', 'refs/heads/main'], P.org)}\n`);
+    refusedLand(P, 'C9c a shallow repository', [], /\.git\/shallow is there/);
+    fs.rmSync(shallowFile);
+    back();
+    // a root commit's files, whatever log.showRoot says (final-5b F1): an orphan commit with an outside file,
+    // merged in with -s ours, so neither the net diff nor --cc shows it
+    P.g(['config', 'log.showRoot', 'false'], P.old);
+    const orphanTree = (() => { const f = path.join(P.base, 'orphan.txt'); fs.writeFileSync(f, 'from a root commit\n'); const bl = P.g(['hash-object', '-w', f], P.wt); return spawnSync('git', ['mktree'], { cwd: P.wt, input: `100644 blob ${bl}\torphan-outside.txt\n`, encoding: 'utf8' }).stdout.trim(); })();
+    const orphan = P.g(['commit-tree', orphanTree, '-m', 'a root commit'], P.wt);
+    P.g(['merge', '-q', '-s', 'ours', '--allow-unrelated-histories', '-m', 'take a root in', orphan], P.wt);
+    renamePage(P, 'Rooted');
+    assert.equal(P.g(['diff', '--name-only', base, 'HEAD'], P.wt), '', 'C9b the net diff of the merge is clean');
+    refusedLand(P, 'C9b an outside file from a root commit, log.showRoot false', [], /changes outside .*orphan-outside\.txt/);
+    P.g(['config', '--unset', 'log.showRoot'], P.old);
+    back();
+    // C9d: a file main holds on the folder's own path: the tree built would take it out, outside the folder (final-5 F2)
+    const mainWas = P.g(['rev-parse', 'refs/heads/main'], P.org);
+    const onPath = P.g(['commit-tree', (() => {
+      const bl = spawnSync('git', ['hash-object', '-w', '--stdin'], { cwd: P.old, input: 'a file where the folder goes\n', encoding: 'utf8' }).stdout.trim();
+      const idx = path.join(P.base, 'idx');
+      const env = { ...process.env, GIT_INDEX_FILE: idx };
+      spawnSync('git', ['read-tree', mainWas], { cwd: P.old, env });
+      spawnSync('git', ['update-index', '--add', '--cacheinfo', `100644,${bl},${ART}/demo`], { cwd: P.old, env });
+      return spawnSync('git', ['write-tree'], { cwd: P.old, env, encoding: 'utf8' }).stdout.trim();
+    })(), '-p', mainWas, '-m', 'a file on the folder\'s path'], P.old);
+    P.g(['push', '-q', 'origin', `${onPath}:refs/heads/main`], P.old);
+    refusedLand(P, 'C9d a file on main at the folder\'s path', [], new RegExp(`would change ${ART}/demo\\b.*outside`));
+    P.g(['push', '-q', '--force', 'origin', `${mainWas}:refs/heads/main`], P.old);
+    P.g(['fetch', '-q', 'origin'], P.old);
+    // C9e: a file committed in the folder and taken out again, never pushed: squashed out (final-6b F3)
+    back();
+    const envRel = `${ART}/demo/.env`;
+    write(path.join(P.wt, envRel), 'TOKEN=in-the-folder-history\n');
+    P.g(['add', '-f', envRel], P.wt);
+    P.g(['commit', '-qm', 'a dotfile in the folder'], P.wt);
+    const envBlob = P.g(['rev-parse', `HEAD:${envRel}`], P.wt);
+    P.g(['rm', '-q', envRel], P.wt);
+    P.g(['commit', '-qm', 'taken out'], P.wt);
+    renamePage(P, 'Squashed');
+    const e = landsOn(P, 'C9e a folder file committed and taken out');
+    assert.ok(!orgHas(P, envBlob), 'C9e the file never reaches origin');
+    assert.equal(P.g(['rev-list', '--count', `${e.main}..${e.tip}`], P.org), '1', 'C9e one commit over main');
+  } finally { P.done(); }
+});
+
+test('C10: the push sends only the canvas branch, whatever the repository\'s config says (a mirror, followTags, a push refspec), and every git call fails closed: nothing half-lands', () => {
+  const P = project('canvas-land-push');
+  try {
+    P.make();
+    P.sessionEdit(1);
+    const refs = () => P.g(['for-each-ref', '--format=%(refname) %(objectname)'], P.org).split('\n').filter((l) => !l.startsWith(`refs/heads/${BR} `)).sort();
+    const before = refs();
+    // C10a: config that would widen a push from this checkout
+    P.g(['config', 'remote.origin.mirror', 'true'], P.old);
+    P.g(['config', 'push.followTags', 'true'], P.old);
+    P.g(['config', '--add', 'remote.origin.push', 'refs/heads/*:refs/heads/*'], P.old);
+    P.g(['config', 'push.recurseSubmodules', 'on-demand'], P.old);
+    P.g(['tag', '-a', '-m', 'a tag land never judged', 'leak-tag', 'HEAD'], P.wt);
+    P.g(['branch', 'side-branch', 'HEAD'], P.wt);
+    renamePage(P, 'Pushed');
+    landsOn(P, 'C10a config that widens a push');
+    assert.deepEqual(refs(), before, 'C10a origin gained nothing but the canvas branch');
+    for (const k of ['remote.origin.mirror', 'push.followTags', 'push.recurseSubmodules']) P.g(['config', '--unset', k], P.old);
+    P.g(['config', '--unset-all', 'remote.origin.push'], P.old);
+    reopen(P);
+    // C10b: a git that fails (status in the worktree, hash-object in the scratch repository): refused, nothing moved
+    const realGit = process.env.PATH.split(path.delimiter).map((x) => path.join(x, 'git')).find((f) => fs.existsSync(f));
+    const fBin = path.join(P.base, 'fbin');
+    write(path.join(fBin, 'git'), `#!/bin/sh\nsub=""; skip=0\nfor a in "$@"; do\n  if [ $skip = 1 ]; then skip=0; continue; fi\n  case "$a" in -c|-C) skip=1;; -*) ;; *) sub="$a"; break;; esac\ndone\nif [ "$sub" = "$FAIL_SUB" ]; then echo "failing $sub for the test" >&2; exit 128; fi\nexec '${realGit}' "$@"\n`);
+    fs.chmodSync(path.join(fBin, 'git'), 0o755);
+    renamePage(P, 'Failing');
+    for (const sub of ['symbolic-ref', 'merge-base', 'status', 'diff', 'log', 'hash-object', 'read-tree', 'update-index', 'write-tree', 'diff-tree', 'commit-tree']) {
+      const tip = orgTip(P);
+      const head = P.head();
+      const r = P.run(['canvas', 'land', 'demo'], P.old, { ...P.ENV, PATH: `${fBin}${path.delimiter}${P.ENV.PATH}`, FAIL_SUB: sub });
+      assert.notEqual(r.status, 0, `C10b land refused when git ${sub} fails\n${r.text}`);
+      assert.match(r.text, new RegExp(`canvas land: git ${sub} failed|git ${sub} in canvas land's scratch repository failed`), `C10b land's own read of git ${sub} refuses\n${r.text}`);
+      assert.equal(orgTip(P), tip, `C10b git ${sub}: nothing pushed`);
+      assert.ok(!fs.existsSync(P.landedMark), `C10b git ${sub}: not marked landed`);
+      assert.equal(P.head(), head, `C10b git ${sub}: the worktree unchanged`);
+    }
+    // C10c: origin refuses the push: the mark is taken away again, the worktree left as it was
+    const hook = path.join(P.org, 'hooks', 'pre-receive');
+    write(hook, '#!/bin/sh\necho refused by the test >&2\nexit 1\n');
+    fs.chmodSync(hook, 0o755);
+    refusedLand(P, 'C10c origin refuses the push', [], /push failed/);
+    fs.rmSync(hook);
+    landsOn(P, 'C10c and lands once origin takes it');
+    reopen(P);
+    // C10d: a filter only the canvas's worktree defines (its config.worktree), named by an untracked .gitattributes
+    // there: it never runs, not even at land's status read (spec-1 F1)
+    const marker = path.join(P.base, 'filter-ran');
+    P.g(['config', 'extensions.worktreeConfig', 'true'], P.old);
+    P.g(['config', '--worktree', 'filter.wtonly.clean', `sh -c 'echo ran >> ${marker}; cat'`], P.wt);
+    P.g(['config', '--worktree', 'filter.wtonly.smudge', `sh -c 'echo ran >> ${marker}; cat'`], P.wt);
+    write(path.join(P.wt, '.gitattributes'), `${ART}/demo/* filter=wtonly\n`);
+    spawnSync('sleep', ['1']);
+    renamePage(P, 'Filtered');
+    refusedLand(P, 'C10d an untracked .gitattributes in the worktree', [], /changes outside .*\.gitattributes/);
+    assert.ok(!fs.existsSync(marker), 'C10d the worktree\'s filter never ran');
+    fs.rmSync(path.join(P.wt, '.gitattributes'));
+    P.g(['config', '--worktree', '--remove-section', 'filter.wtonly'], P.wt);
+    P.g(['config', '--unset', 'extensions.worktreeConfig'], P.old);
+    // C10e: the folder written while land builds (a git on PATH writes canvas.json once the commit is made):
+    // refused, nothing pushed
+    const wBin = path.join(P.base, 'wbin');
+    const wDone = path.join(P.base, 'w.done');
+    write(path.join(wBin, 'git'), `#!/bin/sh\nsub=""; skip=0\nfor a in "$@"; do\n  if [ $skip = 1 ]; then skip=0; continue; fi\n  case "$a" in -c|-C) skip=1;; -*) ;; *) sub="$a"; break;; esac\ndone\n'${realGit}' "$@"; st=$?\nif [ "$sub" = commit-tree ] && [ ! -e '${wDone}' ]; then echo ' ' >> '${path.join(P.dir, 'canvas.json')}'; echo done > '${wDone}'; fi\nexit $st\n`);
+    fs.chmodSync(path.join(wBin, 'git'), 0o755);
+    const tipE = orgTip(P);
+    const e = P.run(['canvas', 'land', 'demo'], P.old, { ...P.ENV, PATH: `${wBin}${path.delimiter}${P.ENV.PATH}` });
+    assert.ok(fs.existsSync(wDone), `C10e the folder was written during the run\n${e.text}`);
+    assert.notEqual(e.status, 0, `C10e refused\n${e.text}`);
+    assert.match(e.text, /changed while land read it/, `C10e it says so\n${e.text}`);
+    assert.equal(orgTip(P), tipE, 'C10e nothing pushed');
+    assert.ok(!fs.existsSync(P.landedMark), 'C10e not marked landed');
+  } finally { P.done(); }
+});
+
+test('C11: with forge "git", canvas land writes the PR text to run/pr/ instead of calling gh', () => {
+  const P = project('canvas-land-git');
+  try {
+    P.make();
+    // the fixture's project is github's; main switched back to forge "git"
+    const sf = path.join(P.old, 'docs/devteam/project/settings.md');
+    fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"forge": "github"', '"forge": "git"'));
+    P.g(['commit', '-qam', 'forge git'], P.old);
+    P.g(['push', '-q', 'origin', 'main'], P.old);
+    renamePage(P, 'No forge');
+    const calls = P.ghCalls();
+    landsOn(P, 'C11a', ['--title', 'the demo canvas']);
+    const f = path.join(P.old, 'docs/devteam/run/pr', `${BR}.md`);
+    assert.match(fs.readFileSync(f, 'utf8'), new RegExp(`^# ${BR}: the demo canvas$`, 'm'), 'C11a the PR text, titled');
+    assert.equal(P.ghCalls(), calls, 'C11a no gh call');
+  } finally { P.done(); }
+});
+
+test('C12: land reads and moves the canvas\'s own worktree alone, and runs nothing a session planted there: a .git file naming another repository, a core.worktree, a commondir elsewhere and remote or attr config only the worktree sees are refused, a signed commit verifies nothing', () => {
+  const P = project('canvas-land-wt');
+  try {
+    P.make();
+    P.sessionEdit(1);
+    renamePage(P, 'Own worktree');
+    // C12a: the worktree's .git names another repository: refused, and that repository's checkout untouched (spec-2 F2)
+    const decoy = path.join(P.base, 'decoy');
+    P.g(['init', '-q', '-b', 'main', decoy], P.base);
+    write(path.join(decoy, 'decoy.txt'), 'decoy\n');
+    P.g(['add', 'decoy.txt'], decoy);
+    P.g(['-c', 'user.name=d', '-c', 'user.email=d@d', 'commit', '-qm', 'decoy'], decoy);
+    const gitFile = fs.readFileSync(path.join(P.wt, '.git'), 'utf8');
+    fs.writeFileSync(path.join(P.wt, '.git'), `gitdir: ${path.join(decoy, '.git')}\n`);
+    refusedLand(P, 'C12a a .git naming another repository', [], /\.git doesn't name the git folder git made/);
+    assert.deepEqual(fs.readdirSync(decoy).sort(), ['.git', 'decoy.txt'], 'C12a the other checkout untouched');
+    assert.equal(P.g(['status', '--porcelain'], decoy), '', 'C12a the other checkout clean');
+    fs.writeFileSync(path.join(P.wt, '.git'), gitFile);
+    // C12b: core.worktree in the worktree's own config sends its checkout elsewhere: refused, nothing written there
+    const away = path.join(P.base, 'elsewhere');
+    fs.mkdirSync(away);
+    P.g(['config', 'extensions.worktreeConfig', 'true'], P.old);
+    P.g(['config', '--worktree', 'core.worktree', away], P.wt);
+    refusedLand(P, 'C12b core.worktree set', [], /sets core\.worktree/);
+    assert.deepEqual(fs.readdirSync(away), [], 'C12b nothing written elsewhere');
+    P.g(['config', '--worktree', '--unset', 'core.worktree'], P.wt);
+    // C12d: the admin folder's commondir names another git folder (a copy of this one, refs and all): refused (spec-3 F1)
+    const adm = P.g(['rev-parse', '--absolute-git-dir'], P.wt);
+    const cdWas = fs.readFileSync(path.join(adm, 'commondir'), 'utf8');
+    const other = path.join(P.base, 'other.git');
+    P.g(['clone', '-q', '--bare', P.old, other], P.base);
+    fs.writeFileSync(path.join(adm, 'commondir'), `${other}\n`);
+    refusedLand(P, 'C12d a commondir naming another git folder', [], /commondir doesn't name this repository's git folder/);
+    fs.writeFileSync(path.join(adm, 'commondir'), cdWas);
+    // C12e: a promisor remote with its own uploadpack, in the worktree's config alone: refused, it never ran (spec-3 F2)
+    const up = path.join(P.base, 'uploadpack-ran');
+    P.g(['config', '--worktree', 'remote.origin.promisor', 'true'], P.wt);
+    P.g(['config', '--worktree', 'remote.origin.uploadpack', `touch ${up}; false`], P.wt);
+    refusedLand(P, 'C12e a promisor remote only the worktree sees', [], /own config sets remote\.origin\./);
+    assert.ok(!fs.existsSync(up), 'C12e its uploadpack never ran');
+    P.g(['config', '--worktree', '--remove-section', 'remote.origin'], P.wt);
+    // C12f: attr.tree in the worktree's config alone (git 2.43 reads attributes from that tree): refused (spec-4 F1)
+    P.g(['config', '--worktree', 'attr.tree', 'HEAD'], P.wt);
+    refusedLand(P, 'C12f attr.tree only the worktree sees', [], /own config sets attr\.tree/);
+    P.g(['config', '--worktree', '--unset', 'attr.tree'], P.wt);
+    // C12g: a key the main checkout has too, set again in the worktree's config (last one wins): refused
+    P.g(['config', '--worktree', 'remote.origin.url', P.g(['config', '--get', 'remote.origin.url'], P.old)], P.wt);
+    refusedLand(P, 'C12g origin\'s url given again in the worktree\'s config', [], /own config sets remote\.origin\.url/);
+    P.g(['config', '--worktree', '--unset', 'remote.origin.url'], P.wt);
+    // C12c: log.showSignature and a gpg.program in the worktree's config, and a branch commit carrying a gpgsig
+    // header: land lands, and the program never ran (spec-2 F1)
+    const marker = path.join(P.base, 'gpg-ran');
+    const gpg = path.join(P.base, 'gpg.sh');
+    write(gpg, `#!/bin/sh\necho ran >> '${marker}'\nexit 1\n`);
+    fs.chmodSync(gpg, 0o755);
+    P.g(['config', '--worktree', 'log.showSignature', 'true'], P.wt);
+    P.g(['config', '--worktree', 'gpg.program', gpg], P.wt);
+    P.g(['-c', 'user.name=s', '-c', 'user.email=s@s', 'commit', '-qam', 'canvas demo: signed'], P.wt);
+    const raw = P.g(['cat-file', 'commit', 'HEAD'], P.wt);
+    const signed = raw.replace(/^(committer .*)$/m, '$1\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n iQEzBAABCAAdFiEE\n -----END PGP SIGNATURE-----');
+    const h = spawnSync('git', ['hash-object', '-t', 'commit', '-w', '--stdin'], { cwd: P.wt, input: `${signed}\n`, encoding: 'utf8' });
+    assert.equal(h.status, 0, `C12c the signed commit made\n${h.stderr}`);
+    P.g(['reset', '-q', '--hard', h.stdout.trim()], P.wt);
+    spawnSync('git', ['log', '-1'], { cwd: P.wt, stdio: 'ignore' });
+    assert.ok(fs.existsSync(marker), 'C12c the plant works: a plain git log runs the program');
+    fs.rmSync(marker);
+    landsOn(P, 'C12c a signed commit and a gpg.program in the worktree\'s config');
+    assert.ok(!fs.existsSync(marker), 'C12c land ran no gpg.program');
+  } finally { P.done(); }
 });
