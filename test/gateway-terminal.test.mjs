@@ -431,3 +431,38 @@ test("terminal A10b: the gateway's View refusal of /api/term/* is 403 applicatio
   await B.quiet('View, every spelling');
   assert.deepEqual(B.rec.map((x) => `${x.method} ${x.url}`), [], 'nothing reached the instance');
 });
+
+// Interactive threads IT-1: the owner's own turn (/api/thread-say, /api/thread-new) is signed under
+// devteam-owner-turn-v1 with the signer's role in the bytes, for the box's owner alone: a full-level
+// person who isn't the owner posts the same, and it reaches the dashboard unsigned, with the
+// signature headers they sent dropped.
+test('gateway IT-1: the owner\'s turns are signed under their own name with the role in the bytes; a full-level non-owner\'s go on unsigned', async (t) => {
+  const B = await box(t, 'it1-turns');
+  const pub = crypto.createPublicKey(B.g.threadPublicKey());
+  const rec = B.on('rec');
+  // a full-level member and a session of theirs, written as the gateway writes them (people@1)
+  const file = path.join(B.dir, 'state.json');
+  const s = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const pid = `p-${'b'.repeat(12)}`;
+  const tok = crypto.randomBytes(32);
+  const next = { ...s, people: [...(s.people ?? []), { id: pid, name: 'Bea', role: 'member', level: 'full', methods: [], pushSubs: [], added_at: new Date().toISOString(), last_seen: null, notices: [], rev: 1 }], peopleSessions: [...(s.peopleSessions ?? []), { hash: u(sha(tok)), person: pid, method: null, at: Date.now(), expires: Date.now() + 3600e3 }] };
+  fs.writeFileSync(`${file}.tmp`, JSON.stringify(next, null, 2), { mode: 0o600 });
+  fs.renameSync(`${file}.tmp`, file);
+  const full = `devteam_session=${u(tok)}`;
+  for (const [route, body] of [['/api/thread-say', JSON.stringify({ id: 't-20261205-000000000-owner', text: 'Change CODEOWNERS, please.' })], ['/api/thread-new', JSON.stringify({ title: 'CI', text: 'Make CI faster.' })]]) {
+    const r = await B.at(rec, 'POST', route, { cookie: B.owner, body, headers: { ...SAME, ...FORGED } });
+    assert.equal(r.status, 200, `${route}: ${r.text}`);
+    const h = B.rec.at(-1).h;
+    const bytes = (role) => Buffer.from(`devteam-owner-turn-v1\n${REC}\n${role}\n${h['x-devteam-gateway-ts']}\n${h['x-devteam-gateway-nonce']}\n${sha(Buffer.from(body)).toString('hex')}`);
+    assert.equal(verifies(pub, bytes('owner'), h), true, `${route}: the owner's, signed under devteam-owner-turn-v1 with the role`);
+    assert.equal(verifies(pub, Buffer.from(`devteam-owner-setting-v1\n${REC}\n${h['x-devteam-gateway-ts']}\n${h['x-devteam-gateway-nonce']}\n${sha(Buffer.from(body)).toString('hex')}`), h), false, `${route}: never good as a Settings Save`);
+    assert.equal(verifies(pub, bytes('member'), h), false, `${route}: the role is in the signed bytes`);
+    B.rec.length = 0;
+    const m = await B.at(rec, 'POST', route, { cookie: full, body, headers: { ...SAME, ...FORGED } });
+    assert.equal(m.status, 200, `${route} by a full-level member: ${m.text}`);
+    const mh = B.rec.at(-1).h;
+    for (const k of ['ts', 'nonce', 'sig']) assert.equal(mh[`x-devteam-gateway-${k}`], undefined, `${route} by a full-level member: no ${k}, theirs dropped`);
+    assert.equal(mh['x-devteam-level'], 'full', `${route}: the member's level`);
+    B.rec.length = 0;
+  }
+});
