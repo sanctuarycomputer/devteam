@@ -12207,7 +12207,8 @@ function cmdDetail() {
   const after = o.answered_at;
   if (agrees) {
     if (o.state === 'lost') die(`--agrees: ${id} is already read as differing (${o.act}); name what applies it now`);
-    const a = appendLog({ type: 'act', class: 'carry-answer', what: `the supervisor ${DETAIL_AGREES} for detail question ${id}, "${o.answer}", as agreeing with the recommendation "${o.recommendation}" ${shipped} ${state === 'apply-in-ticket' ? 'is built with' : 'shipped with'}: nothing to change`, refs: [id, ...(o.ticket ? [o.ticket] : [])], reversible: true }, 'supervisor');
+    const built = state === 'apply-in-ticket' ? 'is built with' : 'shipped with';
+    const a = appendLog({ type: 'act', class: 'carry-answer', what: `the supervisor ${DETAIL_AGREES} for detail question ${id}, "${o.answer}", as agreeing with the recommendation "${o.recommendation}" ${shipped} ${built}: nothing to change`, refs: [id, ...(o.ticket ? [o.ticket] : [])], reversible: true }, 'supervisor');
     return out(a.id);
   }
   let by;
