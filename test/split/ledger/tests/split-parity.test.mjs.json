@@ -1,6 +1,6 @@
 {
   "file": "test/split-parity.test.mjs",
-  "ticket": "kit-1007-dashboard-e2e",
-  "sha256": "e14299d796966f72cafb4821fae521b325a657069f05c50cfd77494234d43514",
-  "source_sha256": "17f0a97093e5aa887db632c8bb5df93238f109f109b651d1d20e2e86d7e1a4e3"
+  "ticket": "kit-1201-older-node-daily",
+  "sha256": "3a42025312db6f75cc8460809a70777408c97976134f9d5311b688f7e0aa8e43",
+  "source_sha256": "f78b7bd53f9be9a606eea76660763d2080c5290cd81ce13d13e99abceacc6afd"
 }
