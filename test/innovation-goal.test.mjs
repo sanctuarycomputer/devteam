@@ -160,6 +160,11 @@ test('innovation-goal: five tests fail closed, the rung decides, a correction dr
     refused(['goal', 'start', GB, '--approved', qB], new RegExp(`${GB} changed after ${qB} asked about it`), 'a yes to the goal before it changed');
     const gB = json(ok(old, ['goal', 'show', GB]));
     assert.equal(gB.status, 'draft');
+    // and GB2, the same, for a hand-written start stamped with the goal as asked
+    const GB2 = add();
+    const qB2 = ask(GB2, ['--default', 'Start it']);
+    ok(old, ['answer', qB2, 'Start it']);
+    ok(old, ['goal', 'set', GB2, '--title', 'Rewrite the billing module'], SUP);
     // for the probes at the end: the owner's yes to starting G10, and to G12, neither used
     const [G10, G11, G12, G13] = [add(), add(), add(), add()];
     const qP2 = ask(G10, ['--default', 'Start it']);
@@ -356,6 +361,8 @@ test('innovation-goal: five tests fail closed, the rung decides, a correction dr
     ready(gA3.id, forge('d-20261206-000000032-supervisor', [gA3.id], iso(1), { authority: 'default', approved_by: qA3, rung: 2, ...stamp(gA3, CRYPTO) }), iso(1));
     // review a's probe B, by hand: a start stamped with GB as it is now, citing the yes to it as it was
     ready(GB, forge('d-20261206-000000033-supervisor', [GB], at, { authority: 'answer', approved_by: qB, rung: 1, ...stamp(gB) }));
+    // and one stamped with the goal as asked (the question's fingerprint), though GB had changed by its start
+    ready(GB2, forge('d-20261206-000000037-supervisor', [GB2], at, { authority: 'answer', approved_by: qB2, rung: 1, innovation_start: { ...stamp(gB).innovation_start, fingerprint: raw(qB2).goal_fingerprint } }));
     // review a's minor: answerUseGap. A hand-written decision uses the owner's yes to G17 first (no
     // ready line); a second one citing it, with a ready line, is refused
     const gU = json(ok(old, ['goal', 'show', G17]));
@@ -388,8 +395,9 @@ test('innovation-goal: five tests fail closed, the rung decides, a correction dr
     assert.match(said, refusal(gA2.id, notMain), "review a's probe A: stamped with a commit off main");
     assert.match(said, refusal(gA3.id, notMain), "review a's probe A on rung 2: a default written by hand");
     assert.match(said, refusal(GB, `${GB} changed after ${qB} asked about it`), "review a's probe B by hand");
+    assert.match(said, refusal(GB2, `d-20261206-000000037-supervisor started another goal than ${GB2} as it stood then`), "review a's probe B by hand, stamped with the goal as asked");
     assert.match(said, refusal(G17, `${qU} already approved a decision \\(d-20261206-000000034-supervisor\\)`), 'an answer a hand-written decision used first');
-    for (const G of [plain, G6, G7, G8, G9, mine, G5, G11, G14, tierC, G12, G15, gA.id, gA2.id, gA3.id, GB, G17, gF.id]) {
+    for (const G of [plain, G6, G7, G8, G9, mine, G5, G11, G14, tierC, G12, G15, gA.id, gA2.id, gA3.id, GB, GB2, G17, gF.id]) {
       const shownG = json(ok(old, ['goal', 'show', G]));
       assert.equal(shownG.status, 'draft', `${G}: the hand-written ready is not read`);
       assert.equal(shownG.started, undefined, `${G}: nor its started`);
