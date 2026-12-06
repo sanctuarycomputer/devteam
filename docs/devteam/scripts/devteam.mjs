@@ -11,6 +11,7 @@
 // definition of done · 7 trust · 8 decide and act · 9 goals, roadmap, retros · 10 metrics and the
 // dashboard · 11 sessions (workers, messages, phases, gates) · 12 init, help, dispatch.
 
+import { constants as bufferConstants } from 'node:buffer';
 import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import os from 'node:os';
@@ -21999,7 +22000,8 @@ function spenderFor(cwd, ts) {
   if (old && ts.has(old[1])) return { who: old[1], role: 'reviewer' };
   return { who: 'supervisor', role: 'supervisor' };
 }
-// Each source returns Map<cwd, records>. Parsed files are cached in run/cache by size and mtime.
+// Each source returns Map<cwd, records>. Parsed files are cached in run/cache by size and mtime, with
+// where each parse stopped, so a file that grew is read only from there (cachedParse).
 function usageCache() {
   const file = path.join(runDir, 'cache', 'usage.json');
   let data = {};
@@ -22008,14 +22010,64 @@ function usageCache() {
   return { data, save: () => { if (process.env.DEVTEAM_ROLE === 'operator') return; try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(data)); } catch {} } };
 }
 // 3: Claude Code records carry the response's speed
-const USAGE_PARSE_V = 3;
+// 4: transcripts read as lines: one over node's longest string (a supervisor's ran to 845 MB) parsed
+//    as empty before, so its cached entry is parsed again
+const USAGE_PARSE_V = 4;
+const STRING_MAX = bufferConstants.MAX_STRING_LENGTH;
+// A file's lines from byte offset `from`, one at a time, to fn (return false to stop): read a chunk at
+// a time and never whole, so memory stays near the longest line and a file bigger than node's longest
+// string (buffer.constants.MAX_STRING_LENGTH, ~512 MB; a supervisor's transcript ran to 845 MB, and
+// reading it whole threw, so it parsed as empty) still reads. "\n" is never inside a UTF-8 sequence,
+// so each line decodes as it did from the whole file. A line longer than maxLine can't be a string:
+// it is skipped. Returns { end, tail }: the offset just past the last newline read (or past the line
+// that stopped it), and whether the file ended in a line with no newline (one may still be written).
+// DEVTEAM_TEST_READ_CHUNK and DEVTEAM_TEST_MAX_LINE set both small, for tests only.
+function eachLine(f, fn, from = 0, chunk = Number(process.env.DEVTEAM_TEST_READ_CHUNK) || 1 << 20, maxLine = Number(process.env.DEVTEAM_TEST_MAX_LINE) || STRING_MAX) {
+  const fd = fs.openSync(f, 'r');
+  try {
+    const buf = Buffer.allocUnsafe(chunk);
+    let carry = [], carryLen = 0, skipping = false, pos = from, end = from, n;
+    while ((n = fs.readSync(fd, buf, 0, chunk, pos)) > 0) {
+      const b = buf.subarray(0, n);
+      let start = 0, nl;
+      while ((nl = b.indexOf(10, start)) !== -1) {
+        const line = skipping || carryLen + nl - start > maxLine ? null : carryLen ? Buffer.concat([...carry, b.subarray(start, nl)]).toString('utf8') : b.toString('utf8', start, nl);
+        carry = []; carryLen = 0; skipping = false; start = nl + 1; end = pos + start;
+        if (line !== null && fn(line) === false) return { end, tail: false };
+      }
+      if (start < n && !skipping) {
+        if (carryLen + n - start > maxLine) { carry = []; carryLen = 0; skipping = true; } else { carry.push(Buffer.from(b.subarray(start))); carryLen += n - start; }
+      }
+      pos += n;
+    }
+    if (carryLen && !skipping) fn(Buffer.concat(carry).toString('utf8'));
+    return { end, tail: pos > end };
+  } finally { fs.closeSync(fd); }
+}
+// The first bytes of a file up to `upTo` (at most 4 KB), hashed: a resumed parse checks it is still
+// the file it read (same start), not another one put in its place.
+function headHash(f, upTo) {
+  const fd = fs.openSync(f, 'r');
+  try { const b = Buffer.alloc(Math.min(upTo, 4096)); const n = fs.readSync(fd, b, 0, b.length, 0); return crypto.createHash('sha1').update(b.subarray(0, n)).digest('hex'); } finally { fs.closeSync(fd); }
+}
+// parse(lines, prior) gets lines: (fn) => each line to fn, as eachLine, and returns { byCwd, state }.
+// A harness only appends to its session log, so a file that grew since its last parse is read only
+// from where that parse stopped: prior is then { byCwd, state } of that parse, which the parser
+// continues (a supervisor's transcript is hundreds of MB and grows every turn). A parse that ended
+// in a line with no newline yet (being written) saves no resume point, so the next is whole again.
 function cachedParse(cache, f, parse) {
   let st;
   try { st = fs.statSync(f); } catch { return null; }
   const hit = cache.data[f];
   if (hit && hit.size === st.size && hit.mtime === st.mtimeMs && hit.v === USAGE_PARSE_V) return hit;
   let v;
-  try { v = parse(fs.readFileSync(f, 'utf8')); } catch { v = { byCwd: {} }; }
+  try {
+    const from = hit?.v === USAGE_PARSE_V && hit.resume && st.size >= hit.resume.off && headHash(f, hit.resume.off) === hit.resume.head ? hit.resume : null;
+    let read = null;
+    const r = parse((fn) => { read = eachLine(f, fn, from?.off ?? 0); }, from && { byCwd: hit.byCwd, state: from.state });
+    const at = read ? (read.tail ? null : read.end) : from?.off ?? null;
+    v = { byCwd: r.byCwd, ...(at !== null && r.state !== undefined ? { resume: { off: at, head: headHash(f, at), state: r.state } } : {}) };
+  } catch { v = { byCwd: {} }; }
   return (cache.data[f] = { size: st.size, mtime: st.mtimeMs, v: USAGE_PARSE_V, ...v });
 }
 const walkJsonl = (dir, out = []) => { let es = []; try { es = fs.readdirSync(dir, { withFileTypes: true }); } catch { return out; } for (const e of es) { const p = path.join(dir, e.name); if (e.isDirectory()) walkJsonl(p, out); else if (e.name.endsWith('.jsonl')) out.push(p); } return out; };
@@ -22031,31 +22083,36 @@ const USAGE_SOURCES = {
     // of the main checkout's session that was given one ticket's work (a reviewer: its task names
     // the ticket) is charged to that ticket, in the phase its task names.
     const ids = [...tickets().keys()];
-    return dirs.flatMap((d) => walkJsonl(path.join(root, d)).map((f) => cachedParse(cache, f, (text) => {
-      const byCwd = {};
+    return dirs.flatMap((d) => walkJsonl(path.join(root, d)).map((f) => cachedParse(cache, f, (lines, prior) => {
       let cwdOf = d === slug ? mainRoot : path.join(mainRoot, '.worktrees', d.slice(`${slug}--worktrees-`.length));
-      if (d === slug && f.includes(`${path.sep}subagents${path.sep}`)) {
-        const task = subagentTask(text);
-        const named = ids.filter((id) => new RegExp(`(^|[^a-z0-9-])${id.replace(/[-]/g, '\\-')}(?![a-z0-9-])`).test(task));
-        const viaTree = /\.worktrees\/review-([a-z0-9]+-\d+)-/.exec(task)?.[1];
-        const tid = named.length === 1 ? named[0] : viaTree ? ids.find((id) => id.startsWith(`${viaTree}-`)) : null;
-        if (tid) cwdOf = `ticket:${tid}:${/final/i.test(task) ? 'final-review' : /\bplan\b/i.test(task) ? 'plan' : /\bspec\b/i.test(task) ? 'spec' : 'review'}`;
-      }
-      const seen = new Set();
-      for (const line of text.split('\n')) {
-        if (!line.includes('"usage"')) continue;
+      const subagent = d === slug && f.includes(`${path.sep}subagents${path.sep}`);
+      // a subagent's task: the text of its first user message, read in the same pass as the usage
+      let task = prior ? prior.state.task : subagent ? null : '';
+      const recs = prior ? Object.values(prior.byCwd ?? {}).flat() : [];
+      // a message's lines are next to each other, so a resumed parse keeps only the last ids it saw
+      const seen = new Set(prior?.state.seen ?? []);
+      lines((line) => {
+        if (task === null) task = userMessageText(line);
+        if (!line.includes('"usage"')) return;
         let o;
-        try { o = JSON.parse(line); } catch { continue; }
+        try { o = JSON.parse(line); } catch { return; }
         const m = o.message, u = m?.usage;
-        if (!u || o.type !== 'assistant' || m.model === '<synthetic>') continue;
+        if (!u || o.type !== 'assistant' || m.model === '<synthetic>') return;
         const key = m.id ?? o.requestId ?? o.uuid;
-        if (seen.has(key)) continue;
+        if (seen.has(key)) return;
         seen.add(key);
         const w1h = u.cache_creation?.ephemeral_1h_input_tokens ?? 0;
         const w = u.cache_creation_input_tokens ?? 0;
-        (byCwd[cwdOf] ??= []).push([Date.parse(o.timestamp), m.model, u.input_tokens ?? 0, u.output_tokens ?? 0, u.cache_read_input_tokens ?? 0, Math.max(0, w - w1h), w1h, null, ...(u.speed === 'fast' ? ['fast'] : [])]);
+        recs.push([Date.parse(o.timestamp), m.model, u.input_tokens ?? 0, u.output_tokens ?? 0, u.cache_read_input_tokens ?? 0, Math.max(0, w - w1h), w1h, null, ...(u.speed === 'fast' ? ['fast'] : [])]);
+      });
+      if (subagent) {
+        const t = task ?? '';
+        const named = ids.filter((id) => new RegExp(`(^|[^a-z0-9-])${id.replace(/[-]/g, '\\-')}(?![a-z0-9-])`).test(t));
+        const viaTree = /\.worktrees\/review-([a-z0-9]+-\d+)-/.exec(t)?.[1];
+        const tid = named.length === 1 ? named[0] : viaTree ? ids.find((id) => id.startsWith(`${viaTree}-`)) : null;
+        if (tid) cwdOf = `ticket:${tid}:${/final/i.test(t) ? 'final-review' : /\bplan\b/i.test(t) ? 'plan' : /\bspec\b/i.test(t) ? 'spec' : 'review'}`;
       }
-      return { byCwd };
+      return { byCwd: recs.length ? { [cwdOf]: recs } : {}, state: { task, seen: [...seen].slice(-20) } };
     })).filter(Boolean));
   },
   // Codex: ~/.codex/sessions/**/rollout-*.jsonl: the session's cwd up front, turn_context lines
@@ -22063,40 +22120,44 @@ const USAGE_SOURCES = {
   codex: (cache) => {
     const root = path.join(process.env.CODEX_HOME ?? path.join(os.homedir(), '.codex'), 'sessions');
     const main = realOrSelf(mainRoot);
-    return walkJsonl(root).map((f) => cachedParse(cache, f, (text) => {
-      const lines = text.split('\n');
-      let cwd = null;
-      try { cwd = JSON.parse(lines[0]).payload?.cwd ?? null; } catch {}
-      if (!cwd || !(realOrSelf(cwd) === main || realOrSelf(cwd).startsWith(main + path.sep))) return { byCwd: {} };
-      const recs = [];
-      let model = null, prev = null;
-      for (const line of lines) {
-        if (!line.includes('turn_context') && !line.includes('token_count')) continue;
+    return walkJsonl(root).map((f) => cachedParse(cache, f, (lines, prior) => {
+      // another checkout's session stays another's: its first line said so
+      if (prior && !prior.state.ours) return { byCwd: {}, state: prior.state };
+      let { cwd = null, ours = false, model = null, prev = null } = prior?.state ?? {};
+      let first = !prior;
+      const recs = prior ? prior.byCwd[cwd] ?? [] : [];
+      lines((line) => {
+        if (first) {
+          first = false;
+          try { cwd = JSON.parse(line).payload?.cwd ?? null; } catch {}
+          // another checkout's session: stop at its first line
+          if (!cwd || !(realOrSelf(cwd) === main || realOrSelf(cwd).startsWith(main + path.sep))) return false;
+          ours = true;
+        }
+        if (!line.includes('turn_context') && !line.includes('token_count')) return;
         let o;
-        try { o = JSON.parse(line); } catch { continue; }
-        if (o.type === 'turn_context') { model = o.payload?.model ?? model; continue; }
+        try { o = JSON.parse(line); } catch { return; }
+        if (o.type === 'turn_context') { model = o.payload?.model ?? model; return; }
         const t = o.payload?.type === 'token_count' ? o.payload.info?.total_token_usage : null;
-        if (!t) continue;
+        if (!t) return;
         const d = (k) => Math.max(0, (t[k] ?? 0) - (prev?.[k] ?? 0));
         const cached = d('cached_input_tokens');
         if (d('input_tokens') || d('output_tokens')) recs.push([Date.parse(o.timestamp), model, Math.max(0, d('input_tokens') - cached), d('output_tokens'), cached, d('cache_write_input_tokens'), 0, null]);
         prev = t;
-      }
-      return { byCwd: { [cwd]: recs } };
+      });
+      // no first line yet (an empty file): nothing to resume from
+      return ours ? { byCwd: { [cwd]: recs }, state: { cwd, ours, model, prev } } : { byCwd: {}, ...(first ? {} : { state: { ours: false } }) };
     })).filter(Boolean);
   },
 };
-// A subagent transcript's task: the text of its first user message.
-function subagentTask(text) {
-  for (const line of text.split('\n')) {
-    if (!line.includes('"user"')) continue;
-    let o;
-    try { o = JSON.parse(line); } catch { continue; }
-    if (o.type !== 'user') continue;
-    const c = o.message?.content;
-    return typeof c === 'string' ? c : Array.isArray(c) ? c.map((x) => x?.text ?? '').join(' ') : '';
-  }
-  return '';
+// A transcript line's user message text, or null when the line isn't a user message.
+function userMessageText(line) {
+  if (!line.includes('"user"')) return null;
+  let o;
+  try { o = JSON.parse(line); } catch { return null; }
+  if (o.type !== 'user') return null;
+  const c = o.message?.content;
+  return typeof c === 'string' ? c : Array.isArray(c) ? c.map((x) => x?.text ?? '').join(' ') : '';
 }
 // usage_command (any other harness: OpenCode, a gateway's export…): runs from the main checkout and
 // prints one JSON object per line: {"at", "cwd", "model", "input_tokens", "output_tokens",
@@ -25001,9 +25062,8 @@ const MOVES_CACHE = () => path.join(runPath('cache'), 'next-moves.json');
 // The running goals' moves as the last metrics run cached them, counted: stalled (stuck behind a
 // root, and those roots' ids) and waiting (a valid wait in line), for hello's pulse, machine status
 // and fleet status. null when there is no cache. Flags as moveFlag works them out again by age.
-function goalMoveCounts() {
-  let c = null;
-  try { c = readJson(MOVES_CACHE()); } catch {}
+// hello passes the cache it read (readMovesCache), so it reads the file once.
+function goalMoveCounts(c = readMovesCache()) {
   if (!Array.isArray(c?.moves)) return null;
   const ms = c.moves.filter((m) => isObj(m) && typeof m.since === 'string');
   const stalled = ms.filter((m) => moveFlag(m).flag === 'stalled');
@@ -45279,6 +45339,40 @@ function unattendedLine(items) {
   const what = typeof o.detail === 'string' && o.detail.trim() ? o.detail.trim() : 'see the project\'s warnings';
   return `${items.length === 1 ? 'A warning' : `${items.length} warnings`} the supervisor hasn't acted on or set aside, ${items.length === 1 ? '' : 'the oldest '}for ${age}: ${what}`;
 }
+/* next-moves-cache start */
+// The hub's read of next-move@1's fourth place (kit-292): one read of the file, or null. hello
+// never works the moves out itself (the metrics run does, and writes this file), so it stays cheap.
+function readMovesCache() {
+  try { return readJson(MOVES_CACHE()); } catch { return null; }
+}
+// The cache while it still counts, else null: well formed, and no line written after its at but
+// the kit's and sessions' observations (not readings, which move a goal), spend lines and liveness
+// pings (a phase line that repeats its writer's phase, from === to, as phase and phase supervisor
+// write one). Any other line, and any line of the owner's (an observation too), means something
+// moved: the hub reads as it did before the cache until the next metrics run writes it again.
+function movesCacheNow(lines, c) {
+  if (!isObj(c) || c.next_move !== 1 || typeof c.at !== 'string' || !Number.isFinite(Date.parse(c.at)) || !Array.isArray(c.moves)) return null;
+  const quiet = (l) => l.by !== 'owner' && ((l.type === 'observation' && l.kind !== 'reading') || l.type === 'spend' || (l.type === 'phase' && l.from === l.to));
+  for (const l of lines) if (typeof l.at === 'string' && l.at > c.at && !quiet(l)) return null;
+  return c;
+}
+// From the cache that counts, the running goals' moves (a goal the log holds as draft or ready and
+// not parked; the cache's flag as it was cached): next, the top flagged (owed, none or stalled)
+// else the top priority's; owed, those flagged owed or none, top first, which stall an otherwise
+// idle fleet and name the move on the hub's attention line.
+const HUB_FLAGGED = ['owed', 'none', 'stalled'];
+function hubGoalMoves(c, goals) {
+  if (!c) return { next: null, owed: [] };
+  const byId = new Map(goals.filter((g) => ['draft', 'ready'].includes(g.status) && goalMode(g) !== 'park').map((g) => [g.id, g]));
+  const rank = (g) => (Number.isFinite(g.priority) ? g.priority : Infinity);
+  const ms = c.moves
+    .filter((m) => isObj(m) && typeof m.subject === 'string' && byId.has(m.subject.replace(/^goal:/, '')) && typeof m.words === 'string' && m.words.trim() && Number.isFinite(Date.parse(m.since)))
+    .map((m) => ({ m, g: byId.get(m.subject.replace(/^goal:/, '')) }))
+    .sort((a, b) => rank(a.g) - rank(b.g) || (a.g.status === 'ready' ? 0 : 1) - (b.g.status === 'ready' ? 0 : 1) || String(a.g.id).localeCompare(String(b.g.id)));
+  const top = ms.find((x) => HUB_FLAGGED.includes(x.m.flag)) ?? ms[0] ?? null;
+  return { next: top ? top.m : null, owed: ms.filter((x) => ['owed', 'none'].includes(x.m.flag)) };
+}
+/* next-moves-cache end */
 function helloPulse() {
   const now = Date.now();
   const lines = readLog().lines;
@@ -45346,25 +45440,34 @@ function helloPulse() {
   // the watchdog's word (kit-295): a supervisor out of its loop past three looks is the hub's
   // 'stalled' (red, first, counted with the blocked), in plain words; the command is the operator's
   const quietSup = supervisorQuietNow(accountsState());
+  // the goals' moves the last metrics run cached, while no line since says something moved
+  // (kit-292): a goal's move the supervisor owes, or one no case fits, is work, so a fleet with
+  // nothing else to do is stalled, not idle
+  const cache = readMovesCache();
+  const hub = hubGoalMoves(movesCacheNow(lines, cache), logObjects('goal'));
+  const owedMove = hub.owed[0] ?? null;
   const state = quietSup ? 'stalled'
     : mode === 'park' ? 'parked'
     : blocking === 'full' ? 'blocked'
     : !live.length && unplanned && holdingElse ? 'waiting'
     : working.length > silent.length && quietMin !== null && quietMin < 60 ? 'building'
     : work && (quietMin === null || quietMin >= 120) ? 'stalled'
-    : !work ? 'idle'
+    : !work ? (owedMove ? 'stalled' : 'idle')
     : 'moving';
   const ago = (m) => (m < 120 ? `${m} min` : m < 2880 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} days`);
   const incidents = (() => { try { return incidentList().filter((p) => p.status !== 'resolved').length; } catch { return 0; } })();
+  const lower1 = (w) => w.charAt(0).toLowerCase() + w.slice(1);
+  const owedLine = owedMove && mode !== 'park' ? `${String(owedMove.g.title ?? owedMove.g.id).slice(0, 120)}: ${lower1(owedMove.m.words.trim())}, owed for ${ago(Math.max(0, Math.round((now - Date.parse(owedMove.m.since)) / 60000)))}` : null;
   const answers = (n) => (n === 1 ? 'your answer to 1 question' : `your answers to ${n} questions`);
   const onHold = openTs.length - live.length;
   const attention = [
     quietSup ? `The supervisor hasn't moved for ${ago(quietSup.min)}.` : null,
+    owedLine,
     blocking === 'full' ? `Fully blocked: all ${live.length} open ticket${live.length === 1 ? '' : 's'} wait on ${answers(holding)}`
     : blocking === 'partial' ? `Partly blocked: ${held.size} of ${live.length} open tickets wait on ${answers(holding)}; the rest can move`
     : null,
     holdingElse ? `${holdingElse} question${holdingElse === 1 ? '' : 's'} with no default ${holdingElse === 1 ? 'is' : 'are'} holding up work that is not an open ticket` : null,
-    state === 'stalled' && !quietSup ? (quietMin === null ? 'Open work, and the fleet has never written to the log' : `${live.length ? 'Open work' : 'An approved goal with no tickets'}, and nothing has moved in ${ago(quietMin)}`) : null,
+    state === 'stalled' && !quietSup && work ? (quietMin === null ? 'Open work, and the fleet has never written to the log' : `${live.length ? 'Open work' : 'An approved goal with no tickets'}, and nothing has moved in ${ago(quietMin)}`) : null,
     silent.length ? `${silent.length} worker${silent.length === 1 ? ' has' : 's have'} been silent for over an hour` : null,
     incidents ? `${incidents} open production incident${incidents === 1 ? '' : 's'}` : null,
     unattendedLine(readUnattended()),
@@ -45376,7 +45479,7 @@ function helloPulse() {
   const top = goals[0] ?? null;
   const topTs = top ? goalTs(top) : [];
   const goal = top ? { title: String(top.title ?? top.id).slice(0, 120), done: topTs.filter((t) => mergeShaFor(t.id)).length, total: topTs.length, mode: goalMode(top) } : null;
-  return { state, blocking, blocked_tickets: held.size, goal, goals_open: goals.length, activity_of: 'commits', last_activity: last ? new Date(last).toISOString() : null, working: working.length, open_tickets: open, done_tickets: done, holding: holdingQs.length, attention, activity, goal_moves: goalMoveCounts() };
+  return { state, blocking, blocked_tickets: held.size, goal, goals_open: goals.length, activity_of: 'commits', last_activity: last ? new Date(last).toISOString() : null, working: working.length, open_tickets: open, done_tickets: done, holding: holdingQs.length, attention, activity, goal_moves: goalMoveCounts(cache), next: hub.next };
 }
 function cmdHello() {
   // read-only, and the pulse asks whether each open ticket has merged: every ref in one git call
