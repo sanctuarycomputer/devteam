@@ -51,7 +51,8 @@ test('C2 package_name is read from main\'s settings, never the working tree\'s',
     for (const f of PAIR) fs.rmSync(path.join(I.kitDir, f));
     r = I.dt(['package', 'pin', 'v0.101.0'], env);
     const views = reg.calls().filter((c) => c.argv[0] === 'view').map((c) => c.argv[1]);
-    assert.equal(views.at(-1), '@acme/devteam@0.101.0', 'C2 npm view asks for main\'s package_name');
+    // the version first (then the package itself, after its E404: C5b)
+    assert.equal(views.filter((v) => v.includes('@0.')).at(-1), '@acme/devteam@0.101.0', 'C2 npm view asks for main\'s package_name');
     assert.equal(r.status, 0, 'C2 an unpublished name is a skip');
     assert.deepEqual(I.pair(), { 'package.json': null, 'package-lock.json': null }, 'C2 nothing written');
   } finally { await reg.close(); }
@@ -161,6 +162,48 @@ test('C5 unreachable, unpublished, no npm, an npm older than 9.5: the pair as it
     const r = I.dt(['package', 'pin', 'v0.101.0'], env);
     assert.equal(r.status, 0, `C5 the pin, reachable again: ${r.stderr}`);
     assert.ok(!I.findings(env).some((x) => x.subject === 'v0.101.0'), 'C5 a written pin clears its tag\'s finding');
+  } finally { await reg.close(); }
+});
+
+test('C5b a package never published on the registry: a skip named never-published, logged, and no finding; one version published and the finding is back', async () => {
+  // the fleets' case (daily review 2026-12-05): package_source unset (npm), and the package itself not on
+  // npm, so every kit sync logged package-pin-skipped (unpublished) as a medium finding nobody can clear
+  const I = instance('c5b');
+  const reg = await startFakeRegistry();
+  try {
+    const env = reg.env(I.clean);
+    I.settle('package_name', '@acme/devteam');
+    I.g(['commit', '-qam', 'package_name']);
+    I.g(['push', '-q', 'origin', 'main']);
+    const r = I.dt(['package', 'pin', 'v0.101.0'], env);
+    assert.equal(r.status, 0, `C5b never published: exit 0 (${r.stderr})`);
+    assert.match(r.stdout, /package pin v0\.101\.0: skipped \(never-published\): no version of @acme\/devteam has ever been published/, 'C5b the line names the cause');
+    assert.deepEqual(I.pair(), { 'package.json': null, 'package-lock.json': null }, 'C5b nothing written');
+    const views = reg.calls().filter((c) => c.argv[0] === 'view').map((c) => c.argv.filter((a) => !a.startsWith('-')).slice(1).join(' '));
+    assert.deepEqual(views, ['@acme/devteam@0.101.0', '@acme/devteam versions'], 'C5b the version is asked, then the package');
+    const o = I.observations().filter((x) => x.kind === 'package-pin-skipped' && x.subject === 'package:v0.101.0').pop();
+    assert.ok(o, 'C5b the skip is still logged');
+    assert.equal(o.source_key, 'package-pin:v0.101.0:never-published', 'C5b under its own cause');
+    assert.equal(o.severity, 1, 'C5b at severity 1');
+    assert.equal(o.valence, 0, 'C5b and neutral');
+    assert.deepEqual(I.findings(env), [], 'C5b no package-pin-skipped finding');
+    // a version of the package published (main's name now the registry's), its tag not: the finding is back
+    I.settle('package_name', NAME);
+    I.g(['commit', '-qam', 'package_name back']);
+    I.g(['push', '-q', 'origin', 'main']);
+    const u = I.dt(['package', 'pin', 'v9.9.9'], env);
+    assert.match(u.stdout, /skipped \(unpublished\)/, `C5b the package published, the version not: unpublished (${u.stderr})`);
+    const f = I.findings(env).find((x) => x.subject === 'v9.9.9');
+    assert.ok(f, 'C5b its finding is raised');
+    assert.equal(f.severity, 'medium', 'C5b a medium finding');
+    // a never-published skip of another tag, later: the older npm unpublished skip (the old kit's word for
+    // a package not on npm) is quieted too
+    I.settle('package_name', '@acme/devteam');
+    I.g(['commit', '-qam', 'package_name again']);
+    I.g(['push', '-q', 'origin', 'main']);
+    const n = I.dt(['package', 'pin', 'v8.8.8'], env);
+    assert.match(n.stdout, /skipped \(never-published\)/, `C5b v8.8.8 never published (${n.stderr})`);
+    assert.deepEqual(I.findings(env), [], 'C5b an older unpublished skip is quieted by a newer never-published one');
   } finally { await reg.close(); }
 });
 
