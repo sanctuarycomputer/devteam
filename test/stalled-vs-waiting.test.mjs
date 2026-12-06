@@ -294,6 +294,11 @@ const S = sessionOf(old, 'stalled-waiting');
 // CPU itself (its own redraws), its children idle
 const CHILD = path.join(F.base, 'child.js');
 fs.writeFileSync(CHILD, "const p = process.ppid; const busy = process.argv[2] === 'busy';\nif (busy) for (;;) { for (let i = 0; i < 5e6; i++); if (process.ppid !== p) process.exit(0); }\nelse setInterval(() => { if (process.ppid !== p) process.exit(0); }, 200);\n");
+// a process that starts one other (node <script> <args>) on the stdio given (pipe: its stdin and
+// stdout sockets, as a Node agent such as Claude Code starts a stdio MCP server; inherit; ignore),
+// says it stands in when its own stdout is the pane, and waits until its parent is gone
+const NEST = path.join(F.base, 'nest.cjs');
+fs.writeFileSync(NEST, "const p = process.ppid; const [how, ...rest] = process.argv.slice(2);\nrequire('child_process').spawn(process.execPath, rest, { stdio: how });\nif (process.stdout.isTTY) { console.log('stand-in agent'); console.log('❯ '); }\nsetInterval(() => { if (process.ppid !== p) process.exit(0); }, 200);\n");
 const AGENT = path.join(F.base, 'agent.js');
 fs.writeFileSync(AGENT, "console.log('stand-in agent'); console.log('❯ ');\nfor (;;) { for (let i = 0; i < 5e6; i++); }\n");
 function pane(id, cmd, fn) {
@@ -351,11 +356,29 @@ test('a process the agent started, at work, reads as working whatever the harnes
   // the agent itself busy (its redraws), its child idle: not background work
   world(line2('ch-01-busy'), H);
   pane('ch-01-busy', `sh -c '${process.execPath} ${CHILD} idle & exec ${process.execPath} ${AGENT}'`, () => reads('ch-01-busy', false, 'the agent busy, its child idle'));
-  // the pane a shell with two children (a busy one among them; job control gives the foreground one the
-  // terminal, as an interactive shell does): no telling which is the agent, so
-  // nothing is claimed (paneAgentChildren's rule) and it is stale as before
+  // the pane a shell with two children (job control gives the foreground one the terminal, as an
+  // interactive shell does), each with a child of its own, the first one's busy: no telling which is
+  // the agent, so nothing is claimed (paneAgentChildren's rule) and it is stale as before. Taking
+  // either child for the agent would read the first one's busy child as its work.
   world(line2('ch-01-busy'), H);
-  pane('ch-01-busy', `bash -m -c 'echo "stand-in agent"; ${process.execPath} ${CHILD} busy & ${process.execPath} ${CHILD} idle; true'`, () => reads('ch-01-busy', false, 'a shell with two children'));
+  pane('ch-01-busy', `bash -m -c 'echo "stand-in agent"; ${process.execPath} ${NEST} inherit ${CHILD} busy & ${process.execPath} ${NEST} inherit ${CHILD} idle; true'`, () => reads('ch-01-busy', false, 'a shell with two children'));
+});
+
+test('a stdio server the agent keeps (an MCP server) is no work, busy or with a busy child; a busy child on the terminal is', { skip: (!hasTmux || process.platform !== 'linux') && 'no tmux or no /proc' }, () => {
+  world(line2('ch-01-mcp'), H);
+  pane('ch-01-mcp', `exec ${process.execPath} ${NEST} pipe ${CHILD} busy`, () => reads('ch-01-mcp', false, 'a stdio server burning CPU'));
+  world(line2('ch-01-mcp'), H);
+  pane('ch-01-mcp', `exec ${process.execPath} ${NEST} pipe ${NEST} ignore ${CHILD} busy`, () => reads('ch-01-mcp', false, 'a stdio server with a busy child'));
+  world(line2('ch-01-mcp'), H);
+  pane('ch-01-mcp', `exec ${process.execPath} ${NEST} inherit ${CHILD} busy`, () => assert.match(reads('ch-01-mcp', true, 'a busy child on the terminal'), /a process of its own at work/));
+});
+
+test('a worker waiting on background work keeps the fleet from reading idle; one whose child only waits does not', { skip: (!hasTmux || process.platform !== 'linux') && 'no tmux or no /proc' }, () => {
+  const idle = () => findings().filter((x) => x.kind === 'fleet-idle');
+  world(line2('ch-01-fleet'), H);
+  pane('ch-01-fleet', PANE({ child: 'busy' }), () => assert.deepEqual(idle(), [], 'a busy child: the fleet is at work'));
+  world(line2('ch-01-fleet'), H);
+  pane('ch-01-fleet', PANE({ child: 'idle' }), () => assert.equal(idle().length, 1, 'an idle child: the fleet is idle'));
 });
 
 test('past background_work_max_hours background work no longer covers it: stale, as a hung command should be', { skip: (!hasTmux || process.platform !== 'linux') && 'no tmux or no /proc' }, () => {
