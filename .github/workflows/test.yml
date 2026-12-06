@@ -14,67 +14,43 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   kit:
-    # named, so a check reads kit (22, rest 1/4): without a name GitHub joins every include key
+    # named, so a check reads kit (24, rest 1/8): without a name GitHub joins every include key
     # (key, groups, shard, alone, gitleaks) into it
     name: kit (${{ matrix.node }}, ${{ matrix.part }})
-    # Projects run the kit on whatever Node they pin, so every supported major is tested. Every job
+    # Every push runs Node 24 alone. Projects run the kit on whatever Node they pin, so Node 18, 20 and
+    # 22 run the whole suite too, in test-stress.yml's release check (its release jobs copy this job),
+    # dispatched before each release; a release ships only when both are green (kit-1201). Every job
     # runs test/run.mjs, which runs each file in a process of its own under a per-file watchdog (300 s,
     # 600 s for the chain and the files it lists as long): a hung file fails in at most its timeout,
     # named with the last test that finished, so no node flag caps a file or a test here.
     # Groups (run.mjs reads them from the files): chain is kit.test.mjs; alone runs before anything
     # else in its job; chrome is every file that imports lib/chrome.mjs; rest is the others. Shards
-    # are dealt by the weights in test/timings.json. Before Node 22 the Chrome-driven tests skip
-    # themselves (no WebSocket), so there the chrome files join the rest shards.
+    # are dealt by the weights in test/timings.json, by kit-227's 225 s rule at the halves below: rest
+    # needs more than 8 shards for it (run.mjs's limit), so it has 8. Before Node 22 the Chrome-driven
+    # tests skip themselves (no WebSocket), so there (the release check) the chrome files join the rest
+    # shards.
     # Every job comes from this include list (no cross product), so none is ever excluded or
     # skipped: scripts that gate on "every job green" count a skipped one as not green.
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { node: 18, part: chain, key: chain, groups: chain, shard: '' }
-          - { node: 18, part: rest 1/8, key: rest-1, groups: 'rest,chrome', shard: 1/8, alone: true, gitleaks: true }
-          - { node: 18, part: rest 2/8, key: rest-2, groups: 'rest,chrome', shard: 2/8, gitleaks: true }
-          - { node: 18, part: rest 3/8, key: rest-3, groups: 'rest,chrome', shard: 3/8, gitleaks: true }
-          - { node: 18, part: rest 4/8, key: rest-4, groups: 'rest,chrome', shard: 4/8, gitleaks: true }
-          - { node: 18, part: rest 5/8, key: rest-5, groups: 'rest,chrome', shard: 5/8, gitleaks: true }
-          - { node: 18, part: rest 6/8, key: rest-6, groups: 'rest,chrome', shard: 6/8, gitleaks: true }
-          - { node: 18, part: rest 7/8, key: rest-7, groups: 'rest,chrome', shard: 7/8, gitleaks: true }
-          - { node: 18, part: rest 8/8, key: rest-8, groups: 'rest,chrome', shard: 8/8, gitleaks: true }
-          - { node: 20, part: chain, key: chain, groups: chain, shard: '' }
-          - { node: 20, part: rest 1/8, key: rest-1, groups: 'rest,chrome', shard: 1/8, alone: true, gitleaks: true }
-          - { node: 20, part: rest 2/8, key: rest-2, groups: 'rest,chrome', shard: 2/8, gitleaks: true }
-          - { node: 20, part: rest 3/8, key: rest-3, groups: 'rest,chrome', shard: 3/8, gitleaks: true }
-          - { node: 20, part: rest 4/8, key: rest-4, groups: 'rest,chrome', shard: 4/8, gitleaks: true }
-          - { node: 20, part: rest 5/8, key: rest-5, groups: 'rest,chrome', shard: 5/8, gitleaks: true }
-          - { node: 20, part: rest 6/8, key: rest-6, groups: 'rest,chrome', shard: 6/8, gitleaks: true }
-          - { node: 20, part: rest 7/8, key: rest-7, groups: 'rest,chrome', shard: 7/8, gitleaks: true }
-          - { node: 20, part: rest 8/8, key: rest-8, groups: 'rest,chrome', shard: 8/8, gitleaks: true }
-          - { node: 22, part: chain, key: chain, groups: chain, shard: '' }
-          - { node: 22, part: rest 1/7, key: rest-1, groups: rest, shard: 1/7, alone: true, gitleaks: true }
-          - { node: 22, part: rest 2/7, key: rest-2, groups: rest, shard: 2/7, gitleaks: true }
-          - { node: 22, part: rest 3/7, key: rest-3, groups: rest, shard: 3/7, gitleaks: true }
-          - { node: 22, part: rest 4/7, key: rest-4, groups: rest, shard: 4/7, gitleaks: true }
-          - { node: 22, part: rest 5/7, key: rest-5, groups: rest, shard: 5/7, gitleaks: true }
-          - { node: 22, part: rest 6/7, key: rest-6, groups: rest, shard: 6/7, gitleaks: true }
-          - { node: 22, part: rest 7/7, key: rest-7, groups: rest, shard: 7/7, gitleaks: true }
-          - { node: 22, part: chrome 1/5, key: chrome-1, groups: chrome, shard: 1/5 }
-          - { node: 22, part: chrome 2/5, key: chrome-2, groups: chrome, shard: 2/5 }
-          - { node: 22, part: chrome 3/5, key: chrome-3, groups: chrome, shard: 3/5 }
-          - { node: 22, part: chrome 4/5, key: chrome-4, groups: chrome, shard: 4/5 }
-          - { node: 22, part: chrome 5/5, key: chrome-5, groups: chrome, shard: 5/5 }
           - { node: 24, part: chain, key: chain, groups: chain, shard: '' }
-          - { node: 24, part: rest 1/7, key: rest-1, groups: rest, shard: 1/7, alone: true, gitleaks: true }
-          - { node: 24, part: rest 2/7, key: rest-2, groups: rest, shard: 2/7, gitleaks: true }
-          - { node: 24, part: rest 3/7, key: rest-3, groups: rest, shard: 3/7, gitleaks: true }
-          - { node: 24, part: rest 4/7, key: rest-4, groups: rest, shard: 4/7, gitleaks: true }
-          - { node: 24, part: rest 5/7, key: rest-5, groups: rest, shard: 5/7, gitleaks: true }
-          - { node: 24, part: rest 6/7, key: rest-6, groups: rest, shard: 6/7, gitleaks: true }
-          - { node: 24, part: rest 7/7, key: rest-7, groups: rest, shard: 7/7, gitleaks: true }
-          - { node: 24, part: chrome 1/5, key: chrome-1, groups: chrome, shard: 1/5 }
-          - { node: 24, part: chrome 2/5, key: chrome-2, groups: chrome, shard: 2/5 }
-          - { node: 24, part: chrome 3/5, key: chrome-3, groups: chrome, shard: 3/5 }
-          - { node: 24, part: chrome 4/5, key: chrome-4, groups: chrome, shard: 4/5 }
-          - { node: 24, part: chrome 5/5, key: chrome-5, groups: chrome, shard: 5/5 }
+          - { node: 24, part: rest 1/8, key: rest-1, groups: rest, shard: 1/8, alone: true, gitleaks: true }
+          - { node: 24, part: rest 2/8, key: rest-2, groups: rest, shard: 2/8, gitleaks: true }
+          - { node: 24, part: rest 3/8, key: rest-3, groups: rest, shard: 3/8, gitleaks: true }
+          - { node: 24, part: rest 4/8, key: rest-4, groups: rest, shard: 4/8, gitleaks: true }
+          - { node: 24, part: rest 5/8, key: rest-5, groups: rest, shard: 5/8, gitleaks: true }
+          - { node: 24, part: rest 6/8, key: rest-6, groups: rest, shard: 6/8, gitleaks: true }
+          - { node: 24, part: rest 7/8, key: rest-7, groups: rest, shard: 7/8, gitleaks: true }
+          - { node: 24, part: rest 8/8, key: rest-8, groups: rest, shard: 8/8, gitleaks: true }
+          - { node: 24, part: chrome 1/7, key: chrome-1, groups: chrome, shard: 1/7 }
+          - { node: 24, part: chrome 2/7, key: chrome-2, groups: chrome, shard: 2/7 }
+          - { node: 24, part: chrome 3/7, key: chrome-3, groups: chrome, shard: 3/7 }
+          - { node: 24, part: chrome 4/7, key: chrome-4, groups: chrome, shard: 4/7 }
+          - { node: 24, part: chrome 5/7, key: chrome-5, groups: chrome, shard: 5/7 }
+          - { node: 24, part: chrome 6/7, key: chrome-6, groups: chrome, shard: 6/7 }
+          - { node: 24, part: chrome 7/7, key: chrome-7, groups: chrome, shard: 7/7 }
     runs-on: ubuntu-latest
     timeout-minutes: 12
     env:
@@ -208,15 +184,15 @@ jobs:
         with:
           pattern: list-*
           path: lists
-      # Per Node major, the files its jobs listed, together, are test/*.test.mjs, each once: a file
-      # in no shard, or in two, makes the diff non-empty.
+      # On Node 24, the one major a push runs, the files its jobs listed, together, are
+      # test/*.test.mjs, each once: a file in no shard, or in two, makes the diff non-empty.
       - name: coverage
         if: always()
         run: |
           set -euo pipefail
           printf '%s\n' test/*.test.mjs | sort > want.txt
           bad=0
-          for n in 18 20 22 24; do
+          for n in 24; do
             set -- lists/list-"$n"-*/list.txt
             if [ ! -f "$1" ]; then echo "Node $n: no lists"; bad=1; continue; fi
             cat "$@" | awk '{print $1}' | sort > "got-$n.txt"
