@@ -3795,8 +3795,11 @@ function notePlannerSeen() {
   };
   const m = plannerSeen();
   const next = stamp(m);
-  if (JSON.stringify(next) === JSON.stringify(m)) return m;
-  return tryLock(plannerSeenFile(), () => { const n = stamp(plannerSeen()); writeJsonAtomic(plannerSeenFile(), n); return n; }) ?? m;
+  // nothing of a planner's to note (no file is begun for none), or nothing new
+  if (!Object.keys(next.q).length && !Object.keys(next.t).length) return m;
+  if (JSON.stringify({ ...next, since: m.since ?? next.since }) === JSON.stringify({ ...m, since: m.since ?? next.since })) return m;
+  // a run directory that can't be written (or a lock dir that can't be made) stamps nothing now: never a reader's failure
+  try { fs.mkdirSync(path.dirname(plannerSeenFile()), { recursive: true }); return tryLock(plannerSeenFile(), () => { const n = stamp(plannerSeen()); writeJsonAtomic(plannerSeenFile(), n); return n; }) ?? m; } catch { return m; }
 }
 // A record's time for ordering and dating: a planner's from first sight (null until a trusted kit
 // has seen it), anyone else's from its line.
