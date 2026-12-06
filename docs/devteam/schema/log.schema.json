@@ -1022,6 +1022,10 @@
             "description": "An http sensor's down or up: the hash of the URL it polled, so a sensor renamed at the same URL continues its outage chain.",
             "type": "string"
           },
+          "up_seen": {
+            "description": "An http sensor's down: whether the poll that wrote it had seen the service up before (an ok check of its URL, or an up line of the sensor or its service). False means never seen up: no outage. Read from this line, never from today's sensor state; once any down of the sensor says true, its later downs count as seen up too.",
+            "type": "boolean"
+          },
           "source_key": {
             "description": "Groups repeats of the same signal together.",
             "type": "string"

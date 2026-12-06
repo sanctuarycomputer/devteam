@@ -44,7 +44,7 @@ test('break glass', async (t) => {
     while (at <= lastAt) at = new Date().toISOString();
     lastAt = at;
     const id = `o-${at.slice(0, 10).replace(/-/g, '')}-${at.slice(11, 23).replace(/[:.]/g, '')}-supervisor`;
-    fs.appendFileSync(path.join(logDir, `supervisor-${at.slice(0, 7)}.jsonl`), `${JSON.stringify({ v: 1, op: 'new', type: 'observation', id, at, by: 'supervisor', source: name, subject: `sensor:${name}`, detector: 'sensor', kind, detail: `${name} is ${kind}`, severity: kind === 'down' ? 4 : 0, valence: kind === 'down' ? -2 : 1, source_key: `sensor:${name}:${kind}:${at}`, ...extra })}\n`);
+    fs.appendFileSync(path.join(logDir, `supervisor-${at.slice(0, 7)}.jsonl`), `${JSON.stringify({ v: 1, op: 'new', type: 'observation', id, at, by: 'supervisor', source: name, subject: `sensor:${name}`, detector: 'sensor', kind, detail: `${name} is ${kind}`, severity: kind === 'down' ? 4 : 0, valence: kind === 'down' ? -2 : 1, source_key: `sensor:${name}:${kind}:${at}`, ...(kind === 'down' ? { up_seen: !neverUp } : {}), ...extra })}\n`);
     pollState(name, polled);
     return id;
   };
@@ -304,8 +304,8 @@ console.log(JSON.stringify({ cursor: 'x' }));
         g(['push', '-q', 'origin', `ticket/${id}`], old);
         // the supervisor approves from main's checkout
         g(['checkout', '-q', 'main'], old);
-        sup(['act', '--class', 'approve-spec', '--refs', id, '--', 'spec ok']);
-        sup(['act', '--class', 'approve-plan', '--refs', id, '--', 'plan ok']);
+        sup(['act', '--class', 'approve-spec', '--refs', id, '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'spec ok']);
+        sup(['act', '--class', 'approve-plan', '--refs', id, '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'plan ok']);
         g(['checkout', '-q', `ticket/${id}`], old);
         const h = g(['rev-parse', 'HEAD'], old);
         write(path.join(tdir, 'reviews/final-1.md'), review('reviewer-b', h));
@@ -1202,7 +1202,7 @@ console.log(JSON.stringify({ cursor: 'x' }));
       // F3a: a default on a question asked while an outage is open doesn't fire while one is
       const qd = ask(['--class', 'incident-fix', '--blocks', low, '--question', 'Fix the old API calls before the region move?', '--recommendation', 'Yes', '--default', 'Yes', '--deadline', '15m', '--new-because', 'it came back']);
       waited(qd);
-      fails(['answer', qd, '--defaulted'], /its default doesn't fire until every outage is over/);
+      fails(['answer', qd, '--defaulted'], /no default fires or approves anything until every outage is over/);
       // their no; the lift asked recommending No, and picked Yes, approves the declaration
       const qn = ask(['--blocks', fd, '--question', 'May I restart flip?', '--recommendation', 'Yes', '--no-default', 'the owner decides']);
       owner(['answer', qn, 'No, hands off']);
@@ -1291,7 +1291,7 @@ test('break glass: the owner\'s no counts by when it was asked, in every window 
     if (kind === 'down' && !neverUp) fs.appendFileSync(path.join(dir, 'samples.jsonl'), `${JSON.stringify({ at: new Date(Date.now() - 40 * 3600000).toISOString(), ok: true, status: 200 })}\n`);
     const at = stamp();
     const id = `o-${at.slice(0, 10).replace(/-/g, '')}-${at.slice(11, 23).replace(/[:.]/g, '')}-supervisor`;
-    fs.appendFileSync(path.join(logDir, `supervisor-${at.slice(0, 7)}.jsonl`), `${JSON.stringify({ v: 1, op: 'new', type: 'observation', id, at, by: 'supervisor', source: name, subject: `sensor:${name}`, detector: 'sensor', kind, detail: `${name} is ${kind}`, severity: kind === 'down' ? 4 : 1, refs: [] })}\n`);
+    fs.appendFileSync(path.join(logDir, `supervisor-${at.slice(0, 7)}.jsonl`), `${JSON.stringify({ v: 1, op: 'new', type: 'observation', id, at, by: 'supervisor', source: name, subject: `sensor:${name}`, detector: 'sensor', kind, detail: `${name} is ${kind}`, severity: kind === 'down' ? 4 : 1, refs: [], ...(kind === 'down' ? { up_seen: !neverUp } : {}) })}\n`);
     write(path.join(dir, 'state.json'), JSON.stringify({ state: 'ok', fails: 0, last_at: polled }));
     return id;
   };
@@ -1547,7 +1547,7 @@ console.log(JSON.stringify({ cursor: 'x' }));
       const qd = ask(['--class', 'incident-fix', '--blocks', low, '--question', 'Fix the old API calls before the move?', '--recommendation', 'Yes', '--default', 'Yes', '--deadline', '15m', '--new-because', 'it came back during the mail outage']);
       waited(qd);
       fs.appendFileSync(path.join(logDir, `supervisor-${new Date().toISOString().slice(0, 7)}.jsonl`), `${JSON.stringify({ v: 1, op: 'set', type: 'question', id: qd, at: stamp(), by: 'supervisor', status: 'defaulted' })}\n`);
-      fails(['decide', '--class', 'incident-fix', '--approved', qd, '--refs', low, 'web-12-old-api', '--', 'fix the old API calls'], new RegExp(`${qd} was asked while an outage was open and defaulted while ${mdown} was: a default approves nothing while one is open`));
+      fails(['decide', '--class', 'incident-fix', '--approved', qd, '--refs', low, 'web-12-old-api', '--', 'fix the old API calls'], new RegExp(`an outage is open now \\(.*\\): no default fires or approves anything`));
       // an owner line in the supervisor's file is no answer of the owner's
       const qn = ask(['--blocks', mdown, '--question', 'Keep the mail fix going?', '--recommendation', 'Yes', '--no-default', 'the owner decides']);
       owner(['answer', qn, '--choice', 'No']);
@@ -1563,10 +1563,9 @@ console.log(JSON.stringify({ cursor: 'x' }));
       const qd3 = ask(['--class', 'incident-fix', '--blocks', low, '--question', 'Fix the old API calls after the mail outage?', '--recommendation', 'Yes', '--default', 'Yes', '--deadline', '15m', '--new-because', 'mail is back']);
       assert.equal(get(qd3).in_scope, true);
       waited(qd3);
-      fails(['answer', qd3, '--defaulted'], /its default doesn't fire until every outage is over/);
+      fails(['answer', qd3, '--defaulted'], /no default fires or approves anything until every outage is over/);
       fs.appendFileSync(path.join(logDir, `supervisor-${new Date().toISOString().slice(0, 7)}.jsonl`), `${JSON.stringify({ v: 1, op: 'set', type: 'question', id: qd3, at: stamp(), by: 'supervisor', status: 'defaulted' })}\n`);
-      fails(['decide', '--class', 'incident-fix', '--approved', qd3, '--refs', low, 'web-15-old-api', '--', 'fix the old API calls'], new RegExp(`${qd3} was asked while an outage was open and defaulted while \\S+ was`));
-      assert.match(`${run(['log-check'], {}).out}`, new RegExp(qd3));
+      fails(['decide', '--class', 'incident-fix', '--approved', qd3, '--refs', low, 'web-15-old-api', '--', 'fix the old API calls'], new RegExp(`an outage is open now \\(.*\\): no default fires or approves anything`));
       // a question line written by hand without the in_scope flag, asked while an outage is open, and
       // a default line by hand: the asked time decides, never the flag (review 28: F3)
       const qline = lines().find((l) => l.id === qd3 && l.op === 'new');
@@ -1575,17 +1574,17 @@ console.log(JSON.stringify({ cursor: 'x' }));
       const { in_scope: _flag, yes_by_pick: _pick, ...bare } = qline;
       fs.appendFileSync(path.join(logDir, `supervisor-${new Date().toISOString().slice(0, 7)}.jsonl`), `${JSON.stringify({ ...bare, id: qh, at: at4, question: 'Fix the old API calls before the weekend?', deadline: new Date(Date.now() - 60000).toISOString() })}\n`);
       assert.equal(get(qh).in_scope, undefined);
-      fails(['answer', qh, '--defaulted'], /its default doesn't fire until every outage is over/);
+      fails(['answer', qh, '--defaulted'], /no default fires or approves anything until every outage is over/);
       fs.appendFileSync(path.join(logDir, `supervisor-${new Date().toISOString().slice(0, 7)}.jsonl`), `${JSON.stringify({ v: 1, op: 'set', type: 'question', id: qh, at: stamp(), by: 'supervisor', status: 'defaulted' })}\n`);
-      fails(['decide', '--class', 'incident-fix', '--approved', qh, '--refs', low, 'web-16-old-api', '--', 'fix the old API calls'], new RegExp(`${qh} was asked while an outage was open and defaulted while \\S+ was`));
+      fails(['decide', '--class', 'incident-fix', '--approved', qh, '--refs', low, 'web-16-old-api', '--', 'fix the old API calls'], new RegExp(`an outage is open now \\(.*\\): no default fires or approves anything`));
       // a question line and a default line by hand, both dated back a month, before any outage (the
-      // default after the deadline): each is read at its place in its file
+      // default after the deadline): while an outage is open now, no default approves, whatever its lines' dates
       const ago = (d) => new Date(Date.now() - d * 86400000).toISOString();
       const at6 = ago(30);
       const qb = `q-${at6.slice(0, 10).replace(/-/g, '')}-${at6.slice(11, 23).replace(/[:.]/g, '')}-supervisor`;
       fs.appendFileSync(path.join(logDir, `supervisor-${new Date().toISOString().slice(0, 7)}.jsonl`), `${JSON.stringify({ ...bare, id: qb, at: at6, question: 'Fix the old API calls in the archive?', deadline: ago(29.5) })}\n`);
       fs.appendFileSync(path.join(logDir, `supervisor-${new Date().toISOString().slice(0, 7)}.jsonl`), `${JSON.stringify({ v: 1, op: 'set', type: 'question', id: qb, at: ago(29), by: 'supervisor', status: 'defaulted' })}\n`);
-      fails(['decide', '--class', 'incident-fix', '--approved', qb, '--refs', low, 'web-20-old-api', '--', 'fix the old API calls'], new RegExp(`${qb} was asked while an outage was open and defaulted while \\S+ was`));
+      fails(['decide', '--class', 'incident-fix', '--approved', qb, '--refs', low, 'web-20-old-api', '--', 'fix the old API calls'], new RegExp(`an outage is open now \\(.*\\): no default fires or approves anything`));
     });
 
     await t.test('a sensor removed from the settings rewrites no past moment, and carries its no to the sensor that replaces it (review 28: F2, review 29: F2)', () => {
@@ -1595,7 +1594,7 @@ console.log(JSON.stringify({ cursor: 'x' }));
       const qc = ask(['--class', 'incident-fix', '--blocks', low, '--question', 'Fix the old API calls while cdn is down?', '--recommendation', 'Yes', '--default', 'Yes', '--deadline', '15m', '--new-because', 'cdn went down']);
       waited(qc);
       back(qc);
-      fails(['decide', '--class', 'incident-fix', '--approved', qc, '--refs', low, 'web-17-old-api', '--', 'fix the old API calls'], new RegExp(`${qc} was asked while an outage was open`));
+      fails(['decide', '--class', 'incident-fix', '--approved', qc, '--refs', low, 'web-17-old-api', '--', 'fix the old API calls'], new RegExp(`an outage is open now \\(.*\\): no default fires or approves anything`));
       // a question naming no outage, answered in the owner's own words during old1's down
       const qo = ask(['--question', 'May I clear the old1 cache if it fails?', '--recommendation', 'Yes', '--no-default', 'the owner decides']);
       sensorLine('down', 'old1');
@@ -1612,7 +1611,7 @@ console.log(JSON.stringify({ cursor: 'x' }));
       fs.writeFileSync(sf, txt.replace(m[1], () => JSON.stringify(j, null, 2)));
       g(['commit', '-qam', 'cdn and old1 gone'], old); g(['push', '-q', 'origin', 'main'], old);
       // the default written during cdn's down still approves nothing, read from cdn's own down
-      fails(['decide', '--class', 'incident-fix', '--approved', qc, '--refs', low, 'web-17-old-api', '--', 'fix the old API calls'], new RegExp(`${qc} was asked while an outage was open and defaulted while ${cdnDown} was`));
+      fails(['decide', '--class', 'incident-fix', '--approved', qc, '--refs', low, 'web-17-old-api', '--', 'fix the old API calls'], new RegExp(`an outage is open now \\([^)]*${cdnDown}[^)]*\\): no default fires or approves anything`));
       // and the no carries to new1
       sensorLine('down', 'new1');
       fails(['sensor', 'break-glass', 'sensor:new1', '--because', 'new1 is down'], new RegExp(`--lifts ${qo}\\)`));
@@ -1631,14 +1630,14 @@ console.log(JSON.stringify({ cursor: 'x' }));
       fails(['decide', '--class', 'incident-fix', '--approved', qf, '--refs', low, 'web-18-old-api', '--', 'fix the old API calls'], new RegExp(`${qf}'s default line is dated \\S+, later than now`));
       assert.match(`${run(['log-check'], {}).out}`, new RegExp(qf));
       // a question line written by hand, with no flag and dated ahead past the week cap, then a default
-      // line by hand: read at its place in its file, it was asked while an outage was open
+      // line by hand: while an outage is open now, no default approves, whatever its lines' dates
       const fl = lines().find((l) => l.id === qf && l.op === 'new');
       const { in_scope: _f2, yes_by_pick: _p2, ...bare2 } = fl;
       const at5 = new Date(Date.now() + 9 * 86400000).toISOString();
       const qa = `q-${at5.slice(0, 10).replace(/-/g, '')}-${at5.slice(11, 23).replace(/[:.]/g, '')}-supervisor`;
       fs.appendFileSync(path.join(logDir, `supervisor-${new Date().toISOString().slice(0, 7)}.jsonl`), `${JSON.stringify({ ...bare2, id: qa, at: at5, question: 'Fix the old API calls next month?', deadline: new Date(Date.now() - 60000).toISOString() })}\n`);
       back(qa);
-      fails(['decide', '--class', 'incident-fix', '--approved', qa, '--refs', low, 'web-19-old-api', '--', 'fix the old API calls'], new RegExp(`${qa} was asked while an outage was open`));
+      fails(['decide', '--class', 'incident-fix', '--approved', qa, '--refs', low, 'web-19-old-api', '--', 'fix the old API calls'], new RegExp(`an outage is open now \\(.*\\): no default fires or approves anything`));
     });
   } finally { F.done(); }
 });
@@ -1662,7 +1661,7 @@ test('break glass: the owner\'s no on a sensor carries to the sensor that replac
     if (kind === 'down') fs.appendFileSync(path.join(dir, 'samples.jsonl'), `${JSON.stringify({ at: new Date(Date.now() - 40 * 3600000).toISOString(), ok: true, status: 200 })}\n`);
     const at = stamp();
     const id = `o-${at.slice(0, 10).replace(/-/g, '')}-${at.slice(11, 23).replace(/[:.]/g, '')}-supervisor`;
-    fs.appendFileSync(path.join(logDir, `supervisor-${at.slice(0, 7)}.jsonl`), `${JSON.stringify({ v: 1, op: 'new', type: 'observation', id, at, by: 'supervisor', source: name, subject: `sensor:${name}`, detector: 'sensor', kind, detail: `${name} is ${kind}`, severity: kind === 'down' ? 4 : 1, refs: [] })}\n`);
+    fs.appendFileSync(path.join(logDir, `supervisor-${at.slice(0, 7)}.jsonl`), `${JSON.stringify({ v: 1, op: 'new', type: 'observation', id, at, by: 'supervisor', source: name, subject: `sensor:${name}`, detector: 'sensor', kind, detail: `${name} is ${kind}`, severity: kind === 'down' ? 4 : 1, refs: [], ...(kind === 'down' ? { up_seen: true } : {}) })}\n`);
     write(path.join(dir, 'state.json'), JSON.stringify({ state: 'ok', fails: 0, last_at: new Date().toISOString() }));
     return id;
   };
@@ -1688,4 +1687,99 @@ test('break glass: the owner\'s no on a sensor carries to the sensor that replac
     owner(['answer', ask(['--class', 'break-glass', '--lifts', qo, '--question', 'You left quay alone: may break glass go on for wharf?', '--recommendation', 'Yes', '--no-default', 'the owner decides']), '--choice', 'Yes']);
     sup(['sensor', 'break-glass', 'sensor:wharf', '--because', 'wharf is down']);
   } finally { F.done(); }
+});
+
+// Reviews 30 and 31, in a fresh fleet with real polls: what decides whether an outage is open, and
+// whether an answer or a default approves in one, is the log's own lines as the kit wrote them and
+// the clock, never today's sensor state, a flag on a question line, or a line's date or file.
+test('break glass: a URL edit, a hand line or another month\'s file never opens a way past an open outage (reviews 30, 31)', async () => {
+  const F = fleetFixture('break-glass-r31');
+  const { old, g } = F;
+  const run = (args, role = SUP) => F.run(old, args, role);
+  const sup = (args) => F.ok(old, args, SUP);
+  const owner = (args) => F.ok(old, args, {});
+  const fails = (args, why) => { const r = run(args); assert.notEqual(r.status, 0, `${args.join(' ')} should fail: ${r.out}`); assert.match(`${r.err}\n${r.out}`, why, args.join(' ')); };
+  const ask = (args) => sup(['ask', ...args, '--stake', '1', '--urgency', '3']).split('\n')[0];
+  const logDir = path.join(old, 'docs/devteam/run/log');
+  const lines = () => fs.readdirSync(logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+  let last = '';
+  const stamp = () => { let at = new Date().toISOString(); while (at <= last) at = new Date().toISOString(); last = at; return at; };
+  const ago = (d) => new Date(Date.now() - d * 86400000).toISOString();
+  const idAt = (p, at) => `${p}-${at.slice(0, 10).replace(/-/g, '')}-${at.slice(11, 23).replace(/[:.]/g, '')}-supervisor`;
+  // a line by hand, in the file for its own date's month (another month's file when dated back)
+  const hand = (o) => fs.appendFileSync(path.join(logDir, `supervisor-${o.at.slice(0, 7)}.jsonl`), `${JSON.stringify(o)}\n`);
+  // a kit question line copied by hand under a new id, without the flags the kit set
+  const copyQ = (qid, at, extra = {}) => { const { in_scope: _s, yes_by_pick: _p, ...bare } = lines().find((l) => l.id === qid && l.op === 'new'); const id = idAt('q', at); hand({ ...bare, id, at, ...extra }); return id; };
+  // a question's wait, run: asked, and its deadline, twenty minutes earlier
+  const waited = (id) => { for (const f of fs.readdirSync(logDir).filter((x) => x.endsWith('.jsonl'))) { const p = path.join(logDir, f); fs.writeFileSync(p, fs.readFileSync(p, 'utf8').split('\n').map((l) => { if (!l.includes(`"id":"${id}"`)) return l; const o = JSON.parse(l); const back = (x) => new Date(Date.parse(x) - 20 * 60000).toISOString(); return JSON.stringify({ ...o, at: back(o.at), ...(o.deadline ? { deadline: back(o.deadline) } : {}) }); }).join('\n')); } };
+  const flipFile = path.join(F.base, 'jet-down');
+  const srv = spawn(process.execPath, ['-e', `const fs = require('fs'); const s = require('http').createServer((q, r) => { r.statusCode = fs.existsSync(${JSON.stringify(flipFile)}) ? 503 : 200; r.end('x'); }).listen(0, '127.0.0.1', () => console.log(s.address().port))`], { stdio: ['ignore', 'pipe', 'inherit'] });
+  try {
+    const port = await new Promise((res) => srv.stdout.once('data', (d) => res(Number(String(d).trim()))));
+    const proj = path.join(old, 'docs/devteam/project');
+    write(path.join(proj, 'sensors/errs.mjs'), "console.log(JSON.stringify({ kind: 'exception', fingerprint: 'W2', class: 'Deprecation', level: 'warning', count: 1 }));\nconsole.log(JSON.stringify({ cursor: 'x' }));\n");
+    const sf = path.join(proj, 'settings.md');
+    const settings = (url, why) => { const txt = fs.readFileSync(sf, 'utf8'); const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/); const j = JSON.parse(m[1]); j.sensors = { errs: { kind: 'probe', probe: 'project/sensors/errs.mjs', triage: { min_level: 'warning' } }, jet: { kind: 'http', url } }; j.gates = { check: 'true' }; fs.writeFileSync(sf, txt.replace(m[1], () => JSON.stringify(j, null, 2))); g(['add', '-A'], old); g(['commit', '-qm', why], old); g(['push', '-q', 'origin', 'main'], old); };
+    settings(`http://127.0.0.1:${port}/health`, 'jet');
+    sup(['sensor', 'poll', '--name', 'errs']);
+    const low = sup(['sensor', 'incident', 'W2', '--title', 'old API calls']).split(':')[0];
+    const poll = () => sup(['sensor', 'poll', '--name', 'jet']);
+    // jet seen up by a real poll, then down: the down line says its poll had seen it up
+    poll();
+    fs.writeFileSync(flipFile, 'down');
+    poll(); poll();
+    const down = lines().filter((l) => l.type === 'observation' && l.kind === 'down' && l.source === 'jet');
+    assert.equal(down.length, 1);
+    assert.equal(down[0].up_seen, true);
+    const jd = down[0].id;
+    // a default asked in the outage doesn't fire, nor a default line written by hand approve
+    const q1 = ask(['--class', 'incident-fix', '--blocks', low, '--question', 'Fix the old API calls while jet is down?', '--recommendation', 'Yes', '--default', 'Yes', '--deadline', '15m']);
+    waited(q1);
+    fails(['answer', q1, '--defaulted'], new RegExp(`an outage is open now \\(${jd}\\): no default fires`));
+    // A F1, B F2: the supervisor edits jet's URL during the down (the same service, ?probe=2); a poll
+    // still fails and writes no up. The down stays open, read from its own line: no default fires,
+    // and a default line written by hand approves nothing
+    settings(`http://127.0.0.1:${port}/health?probe=2`, 'jet at ?probe=2');
+    poll();
+    assert.equal(lines().filter((l) => l.type === 'observation' && l.source === 'jet' && l.kind === 'up').length, 0);
+    fails(['answer', q1, '--defaulted'], new RegExp(`an outage is open now \\(${jd}\\): no default fires`));
+    // a later down line by hand saying it was never seen up takes nothing back: jet was seen up
+    const hat = stamp();
+    hand({ v: 1, op: 'new', type: 'observation', id: idAt('o', hat), at: hat, by: 'supervisor', source: 'jet', subject: 'sensor:jet', detector: 'sensor', kind: 'down', up_seen: false, detail: 'jet is down', severity: 4, valence: -2, source_key: `sensor:jet:down:${hat}` });
+    fails(['answer', q1, '--defaulted'], /an outage is open now \([^)]+\): no default fires/);
+    hand({ v: 1, op: 'set', type: 'question', id: q1, at: stamp(), by: 'supervisor', status: 'defaulted' });
+    fails(['decide', '--class', 'incident-fix', '--approved', q1, '--refs', low, 'web-31-old-api', '--', 'fix the old API calls'], /an outage is open now \([^)]*\): no default fires or approves anything/);
+    // B F1: a hand question and default pair dated 41 and 40 days back, in that month's own file
+    const at41 = ago(41);
+    const qp = copyQ(q1, at41, { question: 'Fix the old API calls in the archive?', deadline: ago(40.5) });
+    hand({ v: 1, op: 'set', type: 'question', id: qp, at: ago(40), by: 'supervisor', status: 'defaulted' });
+    assert.ok(fs.existsSync(path.join(logDir, `supervisor-${at41.slice(0, 7)}.jsonl`)));
+    fails(['decide', '--class', 'incident-fix', '--approved', qp, '--refs', low, 'web-32-old-api', '--', 'fix the old API calls'], /an outage is open now \([^)]*\): no default fires or approves anything/);
+    // and a decision line by hand resting on that default waits too
+    const dat = stamp();
+    const dh = idAt('d', dat);
+    hand({ v: 1, op: 'new', type: 'decision', id: dh, at: dat, by: 'supervisor', class: 'incident-fix', what: 'fix the old API calls', refs: [low, 'web-35-old-api'], authority: 'default', approved_by: qp, rung: 2, reversible: true });
+    fails(['act', '--decision', dh, '--', 'started the old API fix'], new RegExp(`${dh} rests on a default: an outage is open now`));
+    // A F3: a kit question asked in the outage, copied by hand without its flags, answered by the
+    // owner in words during the down: only their pick of Yes is a yes
+    const q2 = ask(['--class', 'priority-change', '--from', low, '--question', 'Move the old API calls ahead of the region work?', '--recommendation', 'Yes', '--no-default', 'the owner decides']);
+    const qw = copyQ(q2, stamp(), { question: 'Move the old API calls ahead of everything?' });
+    owner(['answer', qw, 'Yes, but only once jet is back and I have checked it', '--in-words']);
+    fails(['decide', '--class', 'priority-change', '--approved', qw, '--refs', low, '--', 'the old API calls go first'], new RegExp(`${qw} is about an outage: only the owner's own pick of Yes is a yes`));
+    // A F2: the same copy, picked Yes during the down, then the owner's no to a question naming jet's
+    // down: their later no voids the yes
+    const qy = copyQ(q2, stamp(), { question: 'Move the old API calls ahead of the docs work?' });
+    owner(['answer', qy, '--choice', 'Yes']);
+    const qn = ask(['--blocks', jd, '--question', 'May I restart jet?', '--recommendation', 'Yes', '--no-default', 'the owner decides']);
+    owner(['answer', qn, '--choice', 'No']);
+    fails(['decide', '--class', 'priority-change', '--approved', qy, '--refs', low, '--', 'the old API calls go first'], new RegExp(`${qy} approves nothing now: the owner said no on o-\\S+ after it \\(${qn}`));
+    // jet comes up: with no outage open, a default asked during it fires, as on main
+    const q3 = ask(['--class', 'incident-fix', '--blocks', low, '--question', 'Fix the old API calls once jet is up?', '--recommendation', 'Yes', '--default', 'Yes', '--deadline', '15m']);
+    waited(q3);
+    fails(['answer', q3, '--defaulted'], /an outage is open now/);
+    fs.rmSync(flipFile, { force: true });
+    poll();
+    assert.equal(lines().filter((l) => l.type === 'observation' && l.source === 'jet' && l.kind === 'up').length, 1);
+    sup(['answer', q3, '--defaulted']);
+  } finally { srv.kill(); F.done(); }
 });
