@@ -253,14 +253,18 @@ test('four section cards in order, each the shell\'s sortable record table whose
   assert.equal(fails[fails.length - 1], 25);
   // every row opens its peek: a job, a job a signal is about, a built-in, a proposed job's question
   const rowOf = (jp, text) => p.ev(`[...${PAGE.card(jp)}.querySelectorAll('tbody tr[data-row]')].findIndex((tr) => tr.cells[0].textContent.trim() === ${J(text)})`);
+  // the head a row's peek opens to from the head at (kit-268): at's page and state with the peek's own head as p
+  const over = (at, peek) => p.ev(`(() => { const h = parseHead(${J(at)}, SHELL_ROUTES); return headFor({ page: h.page, state: { ...h.state, p: ${J(peek)} } }); })()`);
+  let at = null;
   const openRow = async (jp, text) => {
+    at = await p.ev('location.hash');
     const k = await rowOf(jp, text);
     assert.ok(k >= 0, `${jp}: a row ${text}`);
     await click(`#jobs .card[data-jp="${jp}"] tbody tr:nth-child(${k + 1}) td:nth-child(2)`);
   };
   await openRow('jobs', 'Main builds and its tests pass');
   await soon(peekOpen('recurring', 'ci-main'), 'ci-main\'s peek from its Jobs row');
-  assert.equal(await p.ev('location.hash'), '#recurring/ci-main');
+  assert.equal(await p.ev('location.hash'), await over(at, 'recurring/ci-main'));
   assert.equal(await p.ev(PAGE.on), true, 'over the Jobs page');
   await p.ev('history.back(); void 0');
   await soon(`location.hash.startsWith('#jobs') && ${peekClosed} && ${PAGE.on}`, 'Back to the Jobs page');
@@ -272,7 +276,7 @@ test('four section cards in order, each the shell\'s sortable record table whose
   await soon(`${peekClosed} && ${PAGE.on} && ${withRows('builtin')}`, 'Back to the Jobs page');
   await openRow('builtin', 'Retro');
   await soon(peekOpen('builtin', 'retro'), 'the retro\'s peek from its Built in row');
-  assert.equal(await p.ev('location.hash'), '#builtin/retro');
+  assert.equal(await p.ev('location.hash'), await over(at, 'builtin/retro'));
   await p.ev('history.back(); void 0');
   await soon(`${peekClosed} && ${PAGE.on} && ${withRows('proposals')}`, 'Back to the Jobs page');
   // an open question's row: the question's side peek, with its card, as every open question's link does
@@ -283,15 +287,16 @@ test('four section cards in order, each the shell\'s sortable record table whose
   await soon(jobsReady(withRows('proposals')), 'the Jobs page');
   await openRow('proposals', 'Stale issues are closed');
   await soon(`DRAWER.kind === 'q' && DRAWER.id === ${J(fx.ids.registering)} && !document.getElementById('drawer').hidden`, 'the answered question\'s peek');
-  assert.equal(await p.ev('location.hash'), `#q/${encodeURIComponent(fx.ids.registering)}`);
+  assert.equal(await p.ev('location.hash'), await over(at, `q/${fx.ids.registering}`));
   assert.deepEqual(await p.ev('window.__errors'), []);
 });
 
 test('Upkeep\'s peek: its Jobs section\'s head has an All jobs link that opens #jobs (done-when 5)', { ...CHROME, timeout: 300000 }, async (t) => {
   const { p, soon, go, click } = await openOn(t, { rec: 'fixture' });
+  // a legacy head, cold: Upkeep's peek over its home, Goals (kit-268)
   await go('#goal/upkeep');
   const LINK = '#drawer-body [data-gp="jobs"] > .card-head a[href="#jobs"]';
-  await soon(`DRAWER.kind === 'goal' && !document.getElementById('drawer').hidden && ${AT_REST} && !!document.querySelector(${J(LINK)})`, 'Upkeep\'s peek with All jobs');
+  await soon(`location.hash === '#goals?p=goal%2Fupkeep' && DRAWER.kind === 'goal' && !document.getElementById('drawer').hidden && ${AT_REST} && !!document.querySelector(${J(LINK)})`, 'Upkeep\'s peek with All jobs');
   assert.equal(await p.ev(`document.querySelector(${J(LINK)}).textContent.trim()`), 'All jobs');
   // the section is still kit-166's: its head says Jobs and its table is there
   assert.equal(await p.ev("[...document.querySelector('#drawer-body [data-gp=\"jobs\"] > .card-head').childNodes].filter((n) => n.nodeType === 3 || n.classList?.contains('grow')).map((n) => n.textContent).join('').replace('All jobs', '').trim()"), 'Jobs');
@@ -352,8 +357,9 @@ test('the page reads only upkeep.recurring and adds no field; text from the data
 
 test('the measure test lists the Jobs page; no label it draws says recurring (done-when 8)', { ...CHROME, timeout: 300000 }, async (t) => {
   // the measure test's JOBS_PAGES has #jobs on the jobs fixture (it runs every entry at 1440x900, 720x800, 390x844)
-  const src = fs.readFileSync(path.join(here, 'dashboard-measure.test.mjs'), 'utf8');
-  const a = src.indexOf('\nconst JOBS_PAGES = ');
+  // kit-1131: the page lists are in test/lib/measure.mjs, exported
+  const src = fs.readFileSync(path.join(here, 'lib', 'measure.mjs'), 'utf8');
+  const a = src.indexOf('\nexport const JOBS_PAGES = ');
   assert.ok(a >= 0, 'a top-level JOBS_PAGES');
   const body = src.slice(a, src.indexOf('\n].map(', a));
   assert.match(body, /\['#jobs', /, 'JOBS_PAGES has #jobs');

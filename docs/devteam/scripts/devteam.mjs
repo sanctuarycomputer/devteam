@@ -328,8 +328,18 @@ const DAY = 864e5;
 /* git reads start */
 // A read-only command (dashboard-data, timeline) caches identical git reads for the rest of the
 // process: one refresh asked git the same questions hundreds of times. Commands that write never
-// turn this on, so they always read live.
+// turn this on, so they always read live, except in a read phase readsAtOneSha brackets.
 let gitReadCache = null;
+// The read phase of a command that also writes (ack's finding lookup, goal's list and show forms):
+// its git reads asked once each, at one sha, and every review folder read once (reviewMemo), as a
+// read-only command reads. Both are dropped before the command writes, so nothing it writes is
+// decided on a read from before. Already on (a read-only command): left as it is.
+// DEVTEAM_TEST_LIVE_READS=1 reads live instead, for a test comparing the two answers.
+function readsAtOneSha(fn) {
+  if (gitReadCache || process.env.DEVTEAM_TEST_LIVE_READS === '1') return fn();
+  gitReadCache = new Map(); reviewMemo = new Map();
+  try { return fn(); } finally { gitReadCache = null; reviewMemo = null; }
+}
 // Where a git call with no cwd runs: home's main checkout when this command runs outside home (a
 // worker in another repo's worktree), else undefined, the cwd, as always (set in section 2).
 let HOME_CWD;
@@ -645,7 +655,9 @@ const homeAt = (() => {
     const proj = root && path.join(root, 'docs', 'devteam', 'project');
     // the machine's commands look after every project from anywhere, a folder that is no project included
     const machineWide = ['machine', 'operator-thread', 'hub'].includes(command) || (command === 'recover' && flags.machine) || (command === 'box-pins' && positional[0] === 'installed');
-    if (proj && command && !machineWide && !['help', '--help', 'init'].includes(command) && !process.env.DEVTEAM_PROJECT && !flagStr('project') && !fs.existsSync(path.join(proj, 'settings.md')) && !(KIT_VIEWS.includes(command) && kitsOwnRepoAt(root))) die(`no ${path.relative(root, proj).split(path.sep).join('/')}/settings.md here (${root}): run init to adopt devteam in this repo, or run home's kit with DEVTEAM_HOME=<home>`);
+    // a person's sign-in verbs run from any folder too: they are not the box image's, so not in IMAGE_RUNS
+    const anywhere = ['login', 'logout'].includes(command) || (command === 'whoami' && flags.hub !== undefined);
+    if (proj && command && !machineWide && !anywhere && !['help', '--help', 'init'].includes(command) && !process.env.DEVTEAM_PROJECT && !flagStr('project') && !fs.existsSync(path.join(proj, 'settings.md')) && !(KIT_VIEWS.includes(command) && kitsOwnRepoAt(root))) die(`no ${path.relative(root, proj).split(path.sep).join('/')}/settings.md here (${root}): run init to adopt devteam in this repo, or run home's kit with DEVTEAM_HOME=<home>`);
     return { common, proj: null };
   }
   const notHome = `DEVTEAM_HOME=${env} is not a devteam home (a checkout whose project folder has settings.md); unset it, or point it at home's main checkout`;
@@ -749,6 +761,14 @@ const SETTINGS_DEFAULTS = {
   // shared with other fleets, so this is the supervisor's, like the caps above: 0.5 to 0.95, and
   // an invalid value counts as the default.
   machine_memory_ceiling: 0.8,
+  // Whether the kit starts ready work by itself when there is room (supervisor.md §5, Auto-start):
+  // 'off' never; 'when-freed' only a ticket that waited for room while it was ready; 'always' any
+  // ticket ready and stable. The supervisor's own, like the caps; off by default, as a start is the
+  // supervisor's call until a project turns this on. Anything else counts as off.
+  auto_start_ready: 'off',
+  // The 5-minute load average at or above which auto-start starts nothing and room doesn't count as
+  // freed: null (the default) is 1.5 times the machine's CPUs (cgroup cpu.max, else nproc).
+  auto_start_max_load: null,
   // Minutes without a browser command before the supervisor's browser (devteam.mjs browser) stops
   // its Chrome; a whole number from 1 to 1440, and anything else counts as the default.
   browser_idle_minutes: 30,
@@ -758,6 +778,10 @@ const SETTINGS_DEFAULTS = {
   // so is anything else: every idle session keeps its agent, and its memory, for as long as it waits.
   suspend_idle_minutes: null,
   stale_after_minutes: 30,
+  // Hours of silence a session idle at its prompt may still read as working while background work
+  // of its own runs (a background shell its pane counts, or a process it started using CPU): a long
+  // test or mutation run. Past it the session is stale as any silent one. 0 turns it off.
+  background_work_max_hours: 3,
   // A goal parked this long (not by a fleet op) is worth asking the owner about again.
   hold_review_days: 14,
   // How long `ack` sets a finding aside; it comes back sooner if its subject changes.
@@ -864,6 +888,12 @@ const SETTINGS_DEFAULTS = {
   retro_every_days: 7,
   research_every_days: 7,
   slow_gate_minutes: 10,
+  // Every gate the kit runs goes at low priority and starts fewer processes (gentlePlan): niceness
+  // added (0 to 19; 0 is normal priority), the IO class ("low", "idle" or "off"), and how many
+  // processes one run may start (null: from the cores and the load; 0 passes nothing).
+  review_build_nice: 10,
+  review_build_ionice: 'low',
+  review_build_jobs: null,
 };
 // Settings that are the owner's to change (constitution.md, owner_only): a PR of any kind that
 // changes one merges only with --approved naming an answered question of that class. Gate
@@ -909,10 +939,13 @@ const SETTINGS_WORDS = Object.freeze({
   max_active_per_component: ['Fleet and capacity', 'Workers at once, per component', 'the most workers at the same time within one component', 'value'],
   max_active_planners: ['Fleet and capacity', 'Planners at once', 'the most planners running together; none means no cap', 'value'],
   machine_memory_ceiling: ['Fleet and capacity', 'Memory ceiling', "share of the machine's memory at or above which a new worker or planner waits", 'value'],
+  auto_start_max_load: ['Fleet and capacity', 'Load ceiling for starting by itself', "5-minute load average at or above which the kit starts nothing by itself and room doesn't count as freed; none is 1.5 a CPU", 'value'],
+  auto_start_ready: ['Fleet and capacity', 'Start ready work by itself', 'off; when-freed: the kit starts a ticket that waited for room once there is room; always: any ticket ready a few minutes with room', 'value'],
   browser_idle_minutes: ['Fleet and capacity', 'Browser idle stop', "minutes without a browser command before the supervisor's browser stops", 'value'],
   suspend_idle_minutes: ['Fleet and capacity', 'Suspend idle sessions', 'minutes a waiting worker or planner sits at its prompt before its agent is ended to free memory (a message resumes it); none means never', 'value'],
   tick_minutes: ['Fleet and capacity', 'Supervisor tick', 'how often the supervisor looks over everything when nothing wakes it', 'value'],
   stale_after_minutes: ['Fleet and capacity', 'Silent session after', 'minutes without a sign of life before a worker counts as stuck', 'value'],
+  background_work_max_hours: ['Fleet and capacity', 'Background work counts as working for', 'hours a silent session whose own background run is using CPU still reads as working; 0 means never', 'value'],
   tmux_session: ['Fleet and capacity', 'Terminal session name', 'the tmux session the windows live in; none means one named after the project', 'value'],
   dashboard_port: ['Fleet and capacity', 'Dashboard port', "where this dashboard listens; none means a free port in the hub's range", 'value'],
   agent_command: ['Agents and sessions', 'Agent command', 'what starts each worker, planner and the supervisor', 'hidden'],
@@ -934,6 +967,9 @@ const SETTINGS_WORDS = Object.freeze({
   ignored_checks: ['Merging and checks', 'Ignored forge checks', "forge checks merge doesn't wait for", 'value'],
   split_files: ['Merging and checks', 'Shared big files', 'files many tickets change: validate warns when a whole-file claim on one orders two tickets (any file may be named by part)', 'value'],
   slow_gate_minutes: ['Merging and checks', 'Slow check after', "minutes a check may take before it's flagged slow", 'value'],
+  review_build_nice: ['Merging and checks', 'Check priority', 'niceness added to every check the kit runs and to its background work, 0 to 19; 0 runs them at normal priority', 'value'],
+  review_build_ionice: ['Merging and checks', 'Check disk priority', 'the disk priority checks and background work run at: low, idle (only an otherwise idle disk), or off', 'value'],
+  review_build_jobs: ['Merging and checks', 'Processes per check', "processes a node --test check may start (no other runner is told); none works it out from cores and load, 0 passes nothing", 'value'],
   main_branch: ['Merging and checks', 'Main branch', 'the branch work merges into', 'value'],
   merge_method: ['Merging and checks', 'Merge method', 'how PRs land: a merge commit, squash or rebase', 'value'],
   merge_admin: ['Merging and checks', 'Merge past branch protection', "whether merge uses admin rights where the forge requires a review the author can't give", 'value'],
@@ -977,7 +1013,11 @@ const settingNum = (v) => v === null || Number.isFinite(v);
 const settingName = (v) => v === null || (typeof v === 'string' && /^[A-Za-z0-9._/-]{1,100}$/.test(v));
 const settingLines = (v) => Array.isArray(v) && v.every((s) => typeof s === 'string' && s.length <= 100 && !UNSAFE_TEXT.test(s));
 const SETTING_SHAPES = Object.freeze({
-  ...Object.fromEntries(['max_active_tickets', 'max_active_per_component', 'max_active_planners', 'machine_memory_ceiling', 'browser_idle_minutes', 'suspend_idle_minutes', 'tick_minutes', 'stale_after_minutes', 'dashboard_port', 'slow_gate_minutes', 'hold_review_days', 'question_default_after_hours', 'owner_absence_days', 'finding_ack_hours', 'ack_budget', 'next_move_owed_minutes', 'next_move_stall_hours', 'reply_slow_seconds', 'supervisor_reply_slow_seconds', 'reply_slow_turns', 'handoff_slow_minutes', 'standing_high_hours', 'owed_message_minutes', 'upstream_check_hours', 'incident_slots', 'retro_every_days', 'research_every_days'].map((k) => [k, settingNum])),
+  ...Object.fromEntries(['max_active_tickets', 'max_active_per_component', 'max_active_planners', 'machine_memory_ceiling', 'auto_start_max_load', 'browser_idle_minutes', 'suspend_idle_minutes', 'tick_minutes', 'stale_after_minutes', 'dashboard_port', 'slow_gate_minutes', 'hold_review_days', 'question_default_after_hours', 'owner_absence_days', 'finding_ack_hours', 'ack_budget', 'next_move_owed_minutes', 'next_move_stall_hours', 'reply_slow_seconds', 'supervisor_reply_slow_seconds', 'reply_slow_turns', 'handoff_slow_minutes', 'standing_high_hours', 'owed_message_minutes', 'upstream_check_hours', 'incident_slots', 'retro_every_days', 'research_every_days'].map((k) => [k, settingNum])),
+  background_work_max_hours: (v) => Number.isFinite(v) && v >= 0,
+  review_build_ionice: (v) => ['low', 'idle', 'off'].includes(v),
+  review_build_nice: (v) => Number.isInteger(v) && v >= 0 && v <= 19,
+  review_build_jobs: (v) => v === null || (Number.isInteger(v) && v >= 0 && v <= 256),
   merge_admin: (v) => typeof v === 'boolean',
   responder: (v) => typeof v === 'boolean',
   session_threads: (v) => typeof v === 'boolean',
@@ -985,6 +1025,7 @@ const SETTING_SHAPES = Object.freeze({
   forge: (v) => ['github', 'git'].includes(v),
   merge_method: (v) => ['merge', 'squash', 'rebase'].includes(v),
   upstream_sync: (v) => ['adopt', 'ask'].includes(v),
+  auto_start_ready: (v) => AUTO_START_MODES.includes(v),
   release: (v) => v !== undefined && releaseProblem(v) === null,
   alpha: (v) => typeof v === 'boolean',
   // a scoped npm name, by a stricter rule than npm's own: @scope/name, each part lower-case letters,
@@ -2443,7 +2484,8 @@ function fold(all) {
     delete o.__rank;
     if (o.__holdBy !== undefined) { o.hold_by = o.__holdBy; delete o.__holdBy; }
   }
-  return { objects, ignored };
+  // the log's first and newest line, from the sort above: when it began and when it last moved
+  return { objects, ignored, span: { first: lines[0]?.at ?? null, last: lines.at(-1)?.at ?? null } };
 }
 // Why the fold ignores a hold line, or null when it counts. cur is the hold in force (run when
 // none), curBy who set it. A supervisor never parks a single goal or releases the owner's hold.
@@ -3067,6 +3109,8 @@ function redactClaimLinks(v, depth = 0) {
 function appendLog(fields, by = logWriter()) {
   fields = redactClaimLinks(fields);
   const type = fields.type;
+  // tests only: whether this write came while a read phase's caches were still on (readsAtOneSha)
+  if (process.env.DEVTEAM_TEST_READ_CACHE_TRACE) process.stderr.write(`log write ${type}: read cache ${gitReadCache || reviewMemo ? 'on' : 'off'}\n`);
   // the supervisor's first line on a machine with no owner cursor would move the no-cursor floor past
   // what the owner wrote before it: pin the floor first (seedOwnerCursor)
   if (by === 'supervisor') seedOwnerCursor();
@@ -3248,20 +3292,24 @@ function foldLog(skip = null) {
   const lines = [];
   const errors = [];
   const unknown = [];
+  // each file's first and last line's at: a writer appends in time order, so when it began and last
+  // moved (log-unsynced reads these, not every line)
+  const tails = new Map();
   const kept = skip ? threadParsed(names, skip) : null;
   // main's copy of every file in one git call, not one each
   if (!kept && projectInRepo && mainRef()) prefetchAt(mainSha(), [...names].map((f) => `${projectRel}/log/${f}`));
   for (const f of [...names].sort()) {
     const r = kept ? kept[f] : parseLines(logFileText(f), f, { validate: false, skip });
+    if (r.lines.length) tails.set(f, { first: r.lines[0].at, last: r.lines.at(-1).at });
     lines.push(...r.lines);
     errors.push(...r.errors);
     unknown.push(...r.unknown);
   }
-  const { objects, ignored } = fold(lines);
+  const { objects, ignored, span } = fold(lines);
   // each type's objects in the fold's order, so a lookup by type doesn't scan every object
   const byType = new Map();
   for (const o of objects.values()) { if (!byType.has(o.type)) byType.set(o.type, []); byType.get(o.type).push(o); }
-  return { lines, objects, errors, ignored, unknown, byType };
+  return { lines, objects, errors, ignored, unknown, byType, tails, span };
 }
 // What readLog folds, as one string: main's sha (the durable log is read at it, so a merge or a fetch
 // that moves main changes it with no file in the checkout changed) and each log file's name, size and
@@ -4279,6 +4327,8 @@ function warnLeftInRepo(t, R) {
 }
 // The repo that holds a ticket's records: home for records in home, else the ticket's own (an act).
 const recordsRepo = (id) => (recordsInHomeId(id) ? repo('home') : repoOfTicketId(id));
+// Can this machine read a ticket's records? recordsRepo dies (process.exit, past any try) when not.
+const recordsReadable = (id) => recordsInHomeId(id) || !!factsRepo(id);
 // Home's ticket/<id>, where a records-in-home ticket's records are: the local branch (the worker's
 // committed state), else origin's.
 const homeRecordsRef = (id) => homeTicketBranchRef(id);
@@ -4813,8 +4863,11 @@ function touchesOverlap(a, b, repoName) {
 }
 
 // Live state of a ticket's worker: its last phase line, and its last line of any kind.
+// each writer's lines, grouped once per read of the log: workerState is asked for every ticket, and
+// filtering the whole log each time was minutes of a big fleet's tick (its profile)
+const linesOfWriter = (by) => memo('lines-of-writer', () => { const m = new Map(); for (const l of readLog().lines) (m.get(l.by) ?? m.set(l.by, []).get(l.by)).push(l); return m; }).get(by) ?? [];
 function workerState(id) {
-  const mine = readLog().lines.filter((l) => l.by === id);
+  const mine = linesOfWriter(id);
   if (!mine.length) return null;
   const phases = mine.filter((l) => l.type === 'phase').sort((a, b) => a.at.localeCompare(b.at));
   const last = phases[phases.length - 1];
@@ -4882,6 +4935,125 @@ const idleOnApiError = (window) => { const l = paneTails.get(window) ?? []; cons
 // An agent at work: its pane shows the agent CLI's interrupt hint (read by paneWaitingIn).
 const paneBusy = (window) => (paneTails.get(window) ?? []).some((x) => PANE_BUSY.test(x));
 const idleWithShell = (window) => { const l = paneTails.get(window) ?? []; return l.some((x) => PANE_SHELL.test(x)) && !l.some((x) => PANE_BUSY.test(x)); };
+// Background work a silent session waits on: a long test or mutation run its agent started in a
+// background shell, its turn over until the run ends. Where /proc can be read, CPU decides: a process
+// the agent started (a descendant of the pane's agent, never the agent itself, whose own redraws cost
+// CPU, nor a stdio MCP server it keeps, or anything under one) used CPU between two reads (paneWorkCpu). An idle background shell (a tail -f, a dev server at
+// rest, a watcher, a command hung on a socket) uses none, so it is no sign of work, whatever the
+// footer says; the footer only names it (PANE_SHELL: Claude Code's "1 shell still running", "· 1
+// shell"). Where /proc can't be read (not Linux), the footer alone decides. Either way it reads the
+// session as working, not stale (status, stale-worker, the goal moves, fleet-idle), for at most
+// background_work_max_hours of silence (3 by default; 0 turns it off): past that it is stale as
+// before, so a hung command, or a result the agent lost across a compaction, still surfaces. Null when
+// nothing is at work, the agent can't be told apart, or past the cap; else what was seen. Read once
+// per window per process.
+const bgWorkSeen = new Map();
+function backgroundWorkHours(s = loadSettings()) { return backgroundWorkProblem(s.background_work_max_hours) ? SETTINGS_DEFAULTS.background_work_max_hours : s.background_work_max_hours; }
+// past the cap, or the cap is 0 (off): background work no longer counts
+function pastBackgroundCap(minutesSilent, s = loadSettings()) { const h = backgroundWorkHours(s); return !(h > 0 && minutesSilent <= h * 60); }
+function backgroundWork(window, minutesSilent, s = loadSettings()) {
+  if (pastBackgroundCap(minutesSilent, s)) return null;
+  if (bgWorkSeen.has(window)) return bgWorkSeen.get(window);
+  if (!paneTails.has(window)) paneWaitingIn(window);
+  const shell = (paneTails.get(window) ?? []).some((x) => PANE_SHELL.test(x));
+  const cpu = paneWorkCpu(window);
+  const found = cpu === null ? (shell ? 'a background shell still running' : null) : cpu ? (shell ? 'a background shell still running, at work' : 'a process of its own at work') : null;
+  bgWorkSeen.set(window, found);
+  return found;
+}
+// The process table: pid -> { comm, ppid, ticks, start }, ticks utime+stime and cutime+cstime (a test
+// runner's reaped children count); null when /proc can't be read (not Linux).
+function readProcTable() {
+  const proc = process.env.DEVTEAM_PROC ?? '/proc';
+  let names;
+  try { names = fs.readdirSync(proc).filter((d) => /^\d+$/.test(d)); } catch { return null; }
+  const all = new Map();
+  for (const n of names) {
+    let t;
+    try { t = fs.readFileSync(path.join(proc, n, 'stat'), 'utf8'); } catch { continue; }
+    const close = t.lastIndexOf(')');
+    const f = t.slice(close + 2).split(' ');
+    all.set(Number(n), { comm: t.slice(t.indexOf('(') + 1, close), ppid: Number(f[1]), ticks: Number(f[11]) + Number(f[12]) + Number(f[13]) + Number(f[14]), start: f[19] });
+  }
+  return all;
+}
+// The CPU ticks of every process under a pane's agent, the agent left out, keyed pid:starttime so a
+// reused pid is a new process; null when the agent can't be told apart (the pane's process gone, or
+// a shell without exactly one child, as paneAgentChildren reads it). The agent is the pane's own
+// process, or the one child of its shell. A child of the agent that server(pid) calls a stdio server
+// (stdioServer: an MCP server it keeps for its whole session, kit-1261) is left out with everything
+// under it: a server answering its agent's calls is no work the agent waits on.
+function procTreeTicks(all, panePid, server = () => false) {
+  if (!all.has(panePid)) return null;
+  const kids = new Map();
+  for (const [p, x] of all) (kids.get(x.ppid) ?? kids.set(x.ppid, []).get(x.ppid)).push(p);
+  let agent = panePid;
+  if (SHELLS.has(all.get(panePid).comm.replace(/^-/, ''))) {
+    if (kids.get(panePid)?.length !== 1) return null;
+    [agent] = kids.get(panePid);
+  }
+  const out = {};
+  const stack = (kids.get(agent) ?? []).filter((p) => server(p, all.get(p).start) !== true);
+  while (stack.length) { const p = stack.pop(); const x = all.get(p); out[`${p}:${x.start}`] = x.ticks; stack.push(...(kids.get(p) ?? [])); }
+  return out;
+}
+// One /proc read per process for every window it looks at, and at most one second read a second
+// after it, shared: however many silent workers a status or metrics run looks at cold, it waits one
+// second and reads /proc twice, never a second per worker.
+const BG_SECOND_READ_MS = 1000;
+let procReads = null;
+function procReadsNow(second = false) {
+  if (!procReads) procReads = { first: { at: Date.now(), all: readProcTable() }, second: null };
+  if (second && !procReads.second && procReads.first.all) {
+    const wait = procReads.first.at + BG_SECOND_READ_MS - Date.now();
+    if (wait > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, wait);
+    procReads.second = { at: Date.now(), all: readProcTable() };
+  }
+  return procReads;
+}
+// Whether the processes under a pane's agent used at least 1% of a CPU (100 ticks a second) between
+// two reads: this window's last read (run/bg-work, kept 5 s to 15 min old), or the process's shared
+// first and second reads when there is none. A read under 5 s old gives its own answer. Null when
+// /proc can't be read (the footer decides then); false when nothing runs under the agent or the agent
+// can't be told apart (nothing claimed: stale as before).
+const BG_READ_MIN_MS = 5000;
+const BG_READ_MAX_MS = 15 * 60000;
+function paneWorkCpu(window) {
+  if (!procReadsNow().first.all) return null;
+  const { target } = resolvePane(tmuxTarget(window));
+  if (!target) return false;
+  const pid = Number(sh('tmux', ['display-message', '-p', '-t', target, '#{pane_pid}']));
+  if (!Number.isInteger(pid) || pid <= 1) return false;
+  const file = path.join(runDir, 'bg-work', `${encodeURIComponent(window)}.json`);
+  let prev = null;
+  try { prev = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { prev = null; }
+  const age = prev?.pid === pid ? Date.now() - prev.at : NaN;
+  if (age < BG_READ_MIN_MS && typeof prev.busy === 'boolean') return prev.busy;
+  // the agent's stdio servers, asked once per process (pid:starttime) for both reads; one that can't
+  // be read (gone) counts as work, as before
+  const servers = new Map();
+  const server = (p, start) => { const k = `${p}:${start}`; if (!servers.has(k)) servers.set(k, stdioServer(p)); return servers.get(k); };
+  const reads = procReadsNow();
+  const first = procTreeTicks(reads.first.all, pid, server);
+  // nothing under the agent, or no telling which process is the agent: nothing to wait for
+  if (!first || !Object.keys(first).length) return false;
+  let now = { at: reads.first.at, cpu: first };
+  if (!(age <= BG_READ_MAX_MS)) {
+    prev = now;
+    const second = procReadsNow(true).second;
+    const cpu = second.all && procTreeTicks(second.all, pid, server);
+    if (!cpu) return false;
+    now = { at: second.at, cpu };
+  } else if (reads.second?.all) {
+    const cpu = procTreeTicks(reads.second.all, pid, server);
+    if (cpu) now = { at: reads.second.at, cpu };
+  }
+  let used = 0;
+  for (const [k, t] of Object.entries(now.cpu)) used += Math.max(0, t - (prev.cpu?.[k] ?? 0));
+  const busy = used >= Math.max(2, (now.at - prev.at) / 1000);
+  try { fs.mkdirSync(path.dirname(file), { recursive: true }); const tmp = `${file}.${process.pid}`; fs.writeFileSync(tmp, JSON.stringify({ pid, at: now.at, cpu: now.cpu, busy })); fs.renameSync(tmp, file); } catch {}
+  return busy;
+}
 function paneWaitingIn(window) {
   if (paneWaits.has(window)) return paneWaits.get(window);
   let found = null;
@@ -5500,7 +5672,11 @@ function plannersNow() {
 }
 
 // The supervisor's approval of a ticket's spec or plan is an act that refers to the ticket.
-const approvalOf = (id, cls) => logObjects('act').filter((a) => a.class === cls && (a.refs ?? []).includes(id)).sort(byTime).pop() ?? null;
+// The tickets an approve act approves: an act this kit logs (it carries selfcheck) approves one, its
+// first ref, which the act checked (one ticket per act, cmdAct); a later ref that becomes a ticket id
+// afterwards is never approved by it. An older line approves every ref it names, as it always did.
+const approvedBy = (a) => (isObj(a.selfcheck) ? (a.refs ?? []).slice(0, 1) : (a.refs ?? []));
+const approvalOf = (id, cls) => logObjects('act').filter((a) => a.class === cls && approvedBy(a).includes(id)).sort(byTime).pop() ?? null;
 
 // Computed stage of every ticket: git says merged and released; approval acts say spec'd and
 // planned; the branch's committed review records say in review; phase lines say what the worker
@@ -5828,7 +6004,10 @@ function cmdValidate() {
       }
     }
     { const p = memoryCeilingProblem(s.machine_memory_ceiling); if (p) errors.push(p); }
+    { const p = autoStartProblem(s.auto_start_ready); if (p) errors.push(p); }
+    { const p = autoStartLoadProblem(s.auto_start_max_load); if (p) errors.push(p); }
     { const p = suspendIdleProblem(s.suspend_idle_minutes); if (p) errors.push(p); }
+    { const p = backgroundWorkProblem(s.background_work_max_hours); if (p) errors.push(p); }
     warnings.push(...reg.warnings);
     // With lines, check-pr and merge judge the tree a PR would land, which takes git 2.38; say so
     // here, in the words merge refuses with, before the first PR meets it.
@@ -6230,7 +6409,20 @@ function overlapsActive(t, activeIds, ts) {
   const mine = t.touches ?? [];
   return activeIds.filter((id) => { const a = ts.get(id); return a && a.id !== t.id && repoOfTicketLink(a) === repo && (a.touches ?? []).some((ga) => mine.some((gb) => touchesOverlap(ga, gb, repo))); });
 }
-function cmdReady() {
+// What ready reads: the ready rows (in ready's order, each build row with overlaps_active when its
+// touches overlap a running ticket's), the held and waiting lists, and the workers that count. Shared
+// by ready and auto-start, so both read one list. planAhead: ready --plan-ahead's rows too.
+// A worker start in flight (run/starting, a worker <id> still in git or worktree_setup, the kit's
+// auto-start's or the supervisor's) counts as running: in active and the caps, as touching its files,
+// and off the rows; starting names those not yet running by their phase line.
+// The workers that count, as ready, metrics' idle-capacity and the ticket moves all read them:
+// running (countsAsWorker) and worker starts in flight (run/starting) not yet running; active is both.
+function workersActive(ts = tickets()) {
+  const running = [...ts.values()].filter(countsAsWorker).map((t) => t.id);
+  const starting = [...new Set(startsInFlight().filter((f) => f.role === 'worker' && ts.has(f.id)).map((f) => f.id))].filter((id) => !running.includes(id));
+  return { running, starting, active: [...running, ...starting] };
+}
+function readyData({ planAhead = false } = {}) {
   const ts = tickets();
   const prio = effectivePriorities(ts);
   const rows = [];
@@ -6244,8 +6436,8 @@ function cmdReady() {
     const depsMerged = (t.depends_on ?? []).every((d) => mergeShaFor(d));
     const gm = ticketMode(t);
     if (gm !== 'run') { waiting.push({ id: t.id, why: `goal ${holdWords(gm)}` }); continue; }
-    if (isHeld(t)) { if (depsMerged || flags['plan-ahead']) held.push({ id: t.id, held: t.held }); continue; }
-    if (depsMerged || flags['plan-ahead']) {
+    if (isHeld(t)) { if (depsMerged || planAhead) held.push({ id: t.id, held: t.held }); continue; }
+    if (depsMerged || planAhead) {
       const inc = t.kind === 'fix' ? incidentOfTicket(t.id) : null;
       const e = prio.get(t.id);
       const blocks = inheritedPriority(e);
@@ -6255,20 +6447,27 @@ function cmdReady() {
   // a ticket a higher-priority goal waits on takes that goal's place
   rows.sort(readyOrder);
   const s = loadSettings();
-  const active = [...ts.values()].filter(countsAsWorker).map((t) => t.id);
+  const { starting, active } = workersActive(ts);
   const perComponent = {};
   for (const id of active) perComponent[ts.get(id).component] = (perComponent[ts.get(id).component] ?? 0) + 1;
+  const listed = rows.filter((r) => !starting.includes(r.id));
   // what keeps parallel workers apart: a ready ticket whose touches overlap a running one's waits for
   // it to merge. Only build rows: a plan-ahead ticket specs and plans beside its running dependency.
-  for (const r of rows) {
+  for (const r of listed) {
     if (r.mode !== 'build') continue;
     const hits = overlapsActive(ts.get(r.id), active, ts);
     if (hits.length) r.overlaps_active = hits;
   }
+  return { ts, rows: listed, held, waiting, active, starting, perComponent, settings: s };
+}
+function cmdReady() {
+  const ts = tickets();
+  const { rows, held, waiting, active, starting, perComponent, settings: s } = readyData({ planAhead: !!flags['plan-ahead'] });
   // both caps read the same way: a positive number is a cap, anything else (null, 0) is none
   const capped = (r) => (perComponent[r.component] ?? 0) >= capOf(s.max_active_per_component);
-  if (flags.json) return json({ ready: rows, held, waiting, active, active_per_component: perComponent, caps: { max_active_tickets: s.max_active_tickets, max_active_per_component: s.max_active_per_component, incident_slots: s.incident_slots } });
+  if (flags.json) return json({ ready: rows, held, waiting, active, starting, active_per_component: perComponent, caps: { max_active_tickets: s.max_active_tickets, max_active_per_component: s.max_active_per_component, incident_slots: s.incident_slots } });
   out(`active workers: ${active.length}/${capWords(s.max_active_tickets)}${s.incident_slots && incidentList().some((p) => p.status !== 'resolved') ? ` (+${s.incident_slots} for fix tickets)` : ''}`);
+  for (const id of starting) out(`starting   ${id}  (its worker is setting up${startsInFlight().some((f) => f.id === id && f.by === AUTO_START_FOR) ? `, started by the kit's auto-start` : ''}: it counts as running)`);
   for (const r of rows.filter((x) => x.incident)) out(`fix first  ${r.id}  (incident ${r.incident}, severity ${r.severity})`);
   for (const h of held) { const hf = ts.get(h.id).held_for; const hu = ts.get(h.id).held_until; out(`held       ${h.id}  (${h.held}${Array.isArray(hf) && hf.length ? `; for ${hf.join(', ')}` : ''}${hu ? `, until ${hu}` : ''})`); }
   for (const w of waiting) out(`${w.why.padEnd(10)} ${w.id}  (no new worker: ${w.why === 'parked' ? 'resume it with `worker <id> --resume` when its ruling and its goal allow' : w.why.startsWith('goal ') ? 'its goal is on hold (goal hold)' : w.why === 'unowned files' ? 'main has files no component line owns; a chore PR that extends a line clears it (components check)' : w.why === 'repo unreachable' ? 'its repo has no checkout here, or the wrong one (links; link-unreachable)' : 'merge or answer its review'})`);
@@ -6276,6 +6475,188 @@ function cmdReady() {
   for (const r of rows) out(`${r.mode.padEnd(10)} ${r.id}  (${r.kind}, ${r.size}, ${r.risk})${r.blocks ? `  (blocks p${r.blocks.priority})` : ''}${r.overlaps_active ? `  (touches overlap ${r.overlaps_active.join(', ')}: start it once that merges)` : ''}${capped(r) ? '  (component at cap)' : ''}`);
 }
 
+/* graph-shape start */
+// The graph's shape (graph --shape): why the fleet can or can't run more at once, from the open
+// tickets alone. Pure: nodes are [{ id, deps: [open ids it waits on], ready, in_flight, held }],
+// why(from, to) classes an edge { class: real | collision | hand | unknown, files }. Edges inside a
+// dependency cycle are left out of the numbers (cycles counts them; T9c names each). Counts tickets:
+//   depth         the critical path's length, the longest line of unmerged dependencies
+//   critical_path its ids, the first to merge first
+//   width         the most tickets that could run at once with unlimited capacity (the largest set
+//                 no two of which depend on each other, however far down: Dilworth, n - a matching)
+//   frontier      how many could run in each round if each took one round and all ran at once
+//   path_edges    the critical path's edges, each with its class
+//   best_cuts     up to 3 edges whose removal shortens the critical path most, with what it falls to
+//   collision_files the files that order the most open edges by collision
+function graphShape(nodes, why = () => ({ class: 'unknown', files: [] })) {
+  const ids = nodes.map((n) => n.id).sort();
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const raw = new Map(ids.map((id) => [id, [...new Set(byId.get(id).deps)].filter((d) => byId.has(d)).sort()]));
+  const cyc = depCycles(raw);
+  const deps = new Map(ids.map((id) => [id, raw.get(id).filter((d) => !(cyc.has(id) && cyc.has(d) && cyc.get(id).key === cyc.get(d).key))]));
+  const longest = (g) => {
+    const best = new Map();
+    const order = [];
+    const seen = new Set();
+    for (const s0 of ids) {
+      const st = [[s0, false]];
+      while (st.length) {
+        const [v, done] = st.pop();
+        if (done) { order.push(v); continue; }
+        if (seen.has(v)) continue;
+        seen.add(v);
+        st.push([v, true]);
+        for (const d of g.get(v)) if (!seen.has(d)) st.push([d, false]);
+      }
+    }
+    for (const v of order) {
+      let top = null;
+      for (const d of g.get(v)) if (!top || best.get(d).len > top.len || (best.get(d).len === top.len && d < top.id)) top = { len: best.get(d).len, id: d };
+      best.set(v, { len: (top?.len ?? 0) + 1, prev: top?.id ?? null });
+    }
+    let end = null;
+    for (const v of ids) if (!end || best.get(v).len > best.get(end).len) end = v;
+    const path = [];
+    for (let x = end; x; x = best.get(x).prev) path.unshift(x);
+    return { len: end ? best.get(end).len : 0, path, best };
+  };
+  const L = longest(deps);
+  const edges = [];
+  for (const a of ids) for (const b of deps.get(a)) edges.push([a, b]);
+  const classed = new Map(edges.map(([a, b]) => [`${a}>${b}`, why(a, b) ?? { class: 'unknown', files: [] }]));
+  const edgeOf = (a, b) => ({ from: a, to: b, ...classed.get(`${a}>${b}`) });
+  // the critical path's edges: each ticket on it waits on the one before it
+  const pathEdges = L.path.slice(1).map((a, i) => edgeOf(a, L.path[i]));
+  const cuts = pathEdges.map((e) => {
+    const g = new Map(deps);
+    g.set(e.from, deps.get(e.from).filter((d) => d !== e.to));
+    const after = longest(g).len;
+    return { ...e, depth_after: after, gain: L.len - after };
+  }).filter((c) => c.gain > 0).sort((x, y) => y.gain - x.gain || (y.class === 'collision') - (x.class === 'collision') || x.from.localeCompare(y.from)).slice(0, 3);
+  // reach: what each ticket waits on, however far down
+  const reach = new Map();
+  for (const v of [...ids].sort((x, y) => L.best.get(x).len - L.best.get(y).len)) {
+    const r = new Set();
+    for (const d of deps.get(v)) { r.add(d); for (const x of reach.get(d)) r.add(x); }
+    reach.set(v, r);
+  }
+  // the largest antichain: n less a maximum matching of u -> v (v reached from u)
+  const match = new Map();
+  const tryKuhn = (u, seen) => {
+    for (const v of reach.get(u)) {
+      if (seen.has(v)) continue;
+      seen.add(v);
+      if (!match.has(v) || tryKuhn(match.get(v), seen)) { match.set(v, u); return true; }
+    }
+    return false;
+  };
+  let matched = 0;
+  for (const u of ids) if (tryKuhn(u, new Set())) matched++;
+  const frontier = [];
+  for (const v of ids) { const k = L.best.get(v).len - 1; frontier[k] = (frontier[k] ?? 0) + 1; }
+  const files = new Map();
+  for (const [k, c] of classed) if (c.class === 'collision') for (const f of c.files ?? []) files.set(f, (files.get(f) ?? 0) + 1);
+  return {
+    open: ids.length, ready: nodes.filter((n) => n.ready).length, in_flight: nodes.filter((n) => n.in_flight).length, held: nodes.filter((n) => n.held).length,
+    depth: L.len, critical_path: L.path, width: ids.length - matched, frontier: [...frontier].map((x) => x ?? 0),
+    cycles: new Set([...cyc.values()].map((c) => c.key)).size,
+    path_edges: pathEdges, best_cuts: cuts,
+    collision_files: [...files].sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0])).slice(0, 5).map(([file, n]) => ({ file, edges: n })),
+  };
+}
+// parallelism-low: the graph, not capacity, is what keeps the fleet from running more. Open work is
+// at least PARALLEL_RATIO times what is in flight and ready together, nothing ready waits for a slot
+// (a cap or memory would be the limit then), and the critical path is PARALLEL_DEPTH or more deep.
+const PARALLEL_RATIO = 3, PARALLEL_DEPTH = 4;
+function parallelismFinding(sh, capFull) {
+  const running = sh.in_flight + sh.ready;
+  if (capFull || sh.open < PARALLEL_RATIO * Math.max(1, running) || sh.depth < PARALLEL_DEPTH) return null;
+  const cuts = sh.best_cuts.map((c) => `${c.from} on ${c.to} (${c.class}${c.files?.length ? `: ${c.files.slice(0, 2).join(', ')}` : ''}; depth ${sh.depth} to ${c.depth_after})`);
+  const files = sh.collision_files.map((f) => `${f.file} (${f.edges})`);
+  return { severity: 'medium', kind: 'parallelism-low', subject: 'graph', detail: `${sh.open} open tickets, ${sh.in_flight} in flight and ${sh.ready} ready: the critical path is ${sh.depth} deep and at most ${sh.width} could run at once${cuts.length ? `; best cuts: ${cuts.join('; ')}` : ''}${files.length ? `; collision files: ${files.join(', ')}` : ''}`, suggestion: 'make the best cut: name the parts each ticket changes (path#name) where whole-file touches order them, split the file, drop a collision edge after a review, or re-plan; or record why not (supervisor.md §5; graph --shape)' };
+}
+/* graph-shape end */
+// An open edge's class (graphShape's why): real when the plan says it uses the dependency's output
+// (the dependency is a contract ticket, provides a contract this one consumes, or adds a part,
+// path#+name, this one names), collision when their touches overlap in one repo (D4; files: the
+// paths they share), hand when a line not a planner's added it (ticket set), else unknown.
+function edgeWhy(ts) {
+  const adder = memo('edge-adders', () => {
+    const m = new Map();
+    const lines = readLog().lines.filter((l) => l.type === 'ticket' && Array.isArray(l.depends_on)).sort((a, b) => String(a.at).localeCompare(String(b.at)));
+    const prev = new Map();
+    for (const l of lines) {
+      const was = prev.get(l.id) ?? new Set();
+      for (const d of l.depends_on) if (!was.has(d)) m.set(`${l.id}>${d}`, l);
+      prev.set(l.id, new Set(l.depends_on));
+    }
+    return m;
+  });
+  return (from, to) => {
+    const a = ts.get(from), b = ts.get(to);
+    if (!a || !b) return { class: 'unknown', files: [] };
+    const provides = new Set(b.contracts?.provides ?? []);
+    const adds = new Set((b.touches ?? []).filter((g) => touchPart(g)?.added).map((g) => `${trimSlash(touchPath(g))}#${touchPart(g).name}`));
+    const names = (a.touches ?? []).some((g) => touchPart(g) && adds.has(`${trimSlash(touchPath(g))}#${touchPart(g).name}`));
+    if (b.kind === 'contract' || (a.contracts?.consumes ?? []).some((c) => provides.has(c)) || names) return { class: 'real', files: [] };
+    const repo = repoOfTicketLink(a);
+    if (repo === repoOfTicketLink(b)) {
+      const files = new Set();
+      for (const ga of a.touches ?? []) for (const gb of b.touches ?? []) if (touchesOverlap(ga, gb, repo)) files.add(trimSlash(touchPath(hasWild(touchPath(ga)) ? gb : ga)));
+      if (files.size) return { class: 'collision', files: [...files].sort() };
+    }
+    const l = adder.get(`${from}>${to}`);
+    if (l && l.op === 'set' && !String(l.by).startsWith('plan-')) return { class: 'hand', files: [] };
+    return { class: 'unknown', files: [] };
+  };
+}
+// The open graph's shape now, for graph --shape, metrics and the dashboard.
+function graphShapeNow() {
+  return memo('graph-shape', () => {
+    const ts = tickets();
+    // a parked or let-go goal's tickets are held by the park, not by the graph: left out
+    const open = [...ts.values()].filter((t) => isActive(t) && !mergeShaFor(t.id) && !['park', 'let-go'].includes(ticketMode(t)));
+    const ids = new Set(open.map((t) => t.id));
+    const moves = ticketMoves();
+    const nodes = open.map((t) => {
+      const m = moves.get(t.id);
+      return { id: t.id, deps: (t.depends_on ?? []).filter((d) => ids.has(d)), ready: !!m && ['start-worker', 'waits-for-slot'].includes(m.move), in_flight: countsAsWorker(t) || m?.move === 'starting', held: isHeld(t) };
+    });
+    const sh = graphShape(nodes, edgeWhy(ts));
+    const s = loadSettings();
+    // a cap or memory is the limit when a ready ticket waits for a slot, not for the graph
+    const slotWait = [...moves.values()].some((m) => m.move === 'waits-for-slot' && /worker slot/.test(m.words));
+    return { ...sh, cap: Number.isFinite(capOf(s.max_active_tickets)) ? s.max_active_tickets : null, slot_wait: slotWait };
+  });
+}
+// The dashboard's copy of the shape's three numbers, kept GRAPH_SHAPE_KEEP_MS per project, so a page
+// polling /api/data doesn't work the graph out again on each read. null when it can't be read.
+const GRAPH_SHAPE_KEEP_MS = 60000;
+const graphShapeSeen = new Map();
+function graphShapeKept(now = Date.now()) {
+  const key = `${process.env.DEVTEAM_HOME ?? ''}|${process.cwd()}`;
+  const k = graphShapeSeen.get(key);
+  if (k && now - k.at < GRAPH_SHAPE_KEEP_MS) return k.v;
+  let v = null;
+  try { const g = graphShapeNow(); v = { open: g.open, depth: g.depth, width: g.width }; } catch {}
+  graphShapeSeen.set(key, { at: now, v });
+  return v;
+}
+// graph --shape [--json]: the open graph's shape (graphShapeNow). It only reads.
+function cmdGraph() {
+  if (!flags.shape) die('graph takes --shape [--json]');
+  const sh = graphShapeNow();
+  if (flags.json) return json(sh);
+  const e = (c) => `${c.from} on ${c.to} (${c.class}${c.files?.length ? `: ${c.files.slice(0, 3).join(', ')}` : ''})`;
+  out(`open ${sh.open}  ready ${sh.ready}  in flight ${sh.in_flight}  held ${sh.held}  cap ${sh.cap ?? 'none'}${sh.slot_wait ? '  (ready work waits for a slot: capacity is the limit)' : ''}`);
+  out(`critical path: ${sh.depth} deep: ${sh.critical_path.join(' -> ') || '-'}`);
+  out(`width: ${sh.width} at most at once; by round: ${sh.frontier.join(' ') || '-'}${sh.cycles ? `; ${sh.cycles} dependency cycle(s) left out (moves names them)` : ''}`);
+  const by = {};
+  for (const x of sh.path_edges) by[x.class] = (by[x.class] ?? 0) + 1;
+  out(`its edges: ${Object.entries(by).map(([k, n]) => `${n} ${k}`).join(', ') || 'none'}`);
+  out(`best cuts: ${sh.best_cuts.map((c) => `${e(c)}: ${sh.depth} to ${c.depth_after}`).join('; ') || 'none shortens it alone'}`);
+  out(`collision files: ${sh.collision_files.map((f) => `${f.file} (${f.edges})`).join(', ') || 'none'}`);
+}
 function cmdWaves() {
   const f = flagStr('feature');
   const sub = new Map([...activeTickets()].filter(([, t]) => !f || t.feature === f));
@@ -6305,13 +6686,15 @@ function cmdStatus() {
     const waiting = ['awaiting-word', 'blocked'].includes(r.phase) && !r.merge_sha;
     // held on purpose or stopped before it ran: never stale (a held one shows its hold, which wins)
     const held = r.held && r.phase !== 'done' && !r.merge_sha ? r.held : null;
-    const isStale = r.minutes_silent > stale && !waiting && !['done', 'parked'].includes(r.phase) && !r.merge_sha && !held && !r.not_started;
+    // waiting on background work of its own (a long test run in a background shell) is working, up to
+    // background_work_max_hours of silence (backgroundWork)
+    const isStale = r.minutes_silent > stale && !waiting && !['done', 'parked'].includes(r.phase) && !r.merge_sha && !held && !r.not_started && !backgroundWork(r.id, r.minutes_silent);
     // a blocked ticket whose dependencies haven't merged, and that asked the supervisor nothing still
     // unanswered, waits on them, not on the supervisor: say which. awaiting-word is always the
     // supervisor's word to give (a plan-ahead ticket's approval too); so is an unanswered message.
     const deps = r.phase === 'blocked' && !asking.has(r.id) ? (r.depends_on ?? []).filter((d) => !mergeShaFor(d)) : [];
     const waitsOn = deps.length ? ` WAITING ON ${deps.join(', ')} TO MERGE` : ' WAITING ON SUPERVISOR';
-    const flag = r.waiting ? ` WAITING ON A ${r.waiting.kind === 'limit' ? 'USAGE LIMIT' : 'PROMPT'}: ${r.waiting.line}` : held ? ` HELD: ${held}` : isStale ? ' STALE' : waiting && r.minutes_silent > stale ? waitsOn : '';
+    const flag = r.waiting ? ` WAITING ON A ${r.waiting.kind === 'limit' ? 'USAGE LIMIT' : 'PROMPT'}: ${r.waiting.line}` : held ? ` HELD: ${held}` : isStale ? ' STALE' : waiting && r.minutes_silent > stale ? waitsOn : r.minutes_silent > stale && !['done', 'parked'].includes(r.phase) && !r.merge_sha && !r.not_started && backgroundWork(r.id, r.minutes_silent) ? ` WORKING IN THE BACKGROUND: ${backgroundWork(r.id, r.minutes_silent)}` : '';
     const shown = r.not_started && !held && !r.waiting ? '  [not started: no window or worktree]' : `  [${r.phase}${r.task ? ` ${r.task}` : ''}, ${r.minutes_silent}m${flag}]`;
     // suspended while it waits (suspend_idle_minutes): its agent is down on purpose
     const asleep = r.phase && !r.merge_sha && !r.not_started && sessionSuspended(r.id) ? '  [suspended: a line sent to it resumes it]' : '';
@@ -6554,6 +6937,10 @@ function parseReview(file, text) {
   const doors = [...text.matchAll(/^-[ \t]*Goal-level door:[ \t]*(q-\S+)[ \t]+covers this plan\.?[ \t]*$/gm)].map((d) => d[1]);
   // and one built on the owner's pick of a door's marked alternative names it, as the plan does: "- One-way door <qid>: <choice>"
   const doorPicks = [...text.matchAll(DOOR_PICK_LINE)].map((d) => ({ id: d[1], pick: d[2].trim() }));
+  // A final review that cites a test proof instead of rerunning the suite names it by file and the
+  // sha256 of its bytes (quality.md §3): "- Test proof: <stamp>-<sha12>.json sha256:<hex> …".
+  const citeLines = [...text.matchAll(/^-[ \t]*Test proof:(.*)$/gm)].map((c) => c[1]);
+  const proofCites = citeLines.map((c) => c.match(/^[ \t]*(\d{8}T\d{9}Z-[0-9a-f]{12}\.json)[ \t]+sha256:([0-9a-f]{64})(?![0-9a-f])/)).filter(Boolean).map((c) => ({ file: c[1], sha256: c[2] }));
   const findings = [];
   let dispIdx = -1;
   let sevIdx = 1;
@@ -6578,6 +6965,7 @@ function parseReview(file, text) {
     verdict: verdict ? verdict[1] : null, sha: verdict ? verdict[2] : null, shaValid: verdict ? /^[0-9a-f]{40}$/.test(verdict[2]) : false,
     reviewer: reviewerRaw && !reviewerRaw.startsWith('<') ? reviewerRaw : null, findings, doors, doorPicks,
     records: recordsRaw && /^[0-9a-f]{40}$/.test(recordsRaw) ? recordsRaw : null,
+    proofCites, proofCitesBad: citeLines.length - proofCites.length,
     // a date after now is author-asserted and would sit in last_7d forever: undated
     date: Number.isFinite(dateMs) && dateMs <= Date.now() + 5 * 60000 ? dateMs : null,
     // a fast task that had to be redone on strong (worker.md §3): "- Model miss: fast"
@@ -6631,17 +7019,24 @@ function reviewStats(since = 0) {
   let findings = 0;
   let wrong = 0;
   const all = [];
-  for (const id of tickets().keys()) { const b = ticketBranchRef(id); all.push(...ticketReviews(id, b && !mergeShaFor(id) ? { ref: b } : WORKTREE)); }
+  for (const id of tickets().keys()) { const b = ticketBranchRef(id); all.push(...ticketReviews(id, b && !mergeShaFor(id) ? { ref: b } : WORKTREE).map((r) => ({ ...r, ticket: id }))); }
   for (const fid of features().keys()) all.push(...featureReviews(fid));
   for (const r of all) {
     for (const f of r.findings) { findings++; if (/^wrong/i.test(f.disposition)) wrong++; }
     if (r.pass !== 1 || r.variant || !r.verdict) continue;
-    byStage[r.stage] ??= { first_passes: 0, rejected: 0, undated: 0, last_7d: { first_passes: 0, rejected: 0, rules: {} }, rules: {}, categories: {} };
+    const checkable = SELFCHECK_STAGES.includes(r.stage);
+    const splitOf = () => ({ self_checked: { first_passes: 0, rejected: 0 }, unchecked: { first_passes: 0, rejected: 0 } });
+    byStage[r.stage] ??= { first_passes: 0, rejected: 0, undated: 0, last_7d: { first_passes: 0, rejected: 0, rules: {}, ...(checkable ? splitOf() : {}) }, rules: {}, categories: {}, ...(checkable ? splitOf() : {}) };
     if (r.date === null) byStage[r.stage].undated++;
     if (since && (r.date === null || r.date < since)) continue;
+    // a ticket's first pass at spec or plan, by whether its draft passed selfcheck first (worker.md §4)
+    const split = checkable && r.ticket ? (selfCheckedBefore(r.ticket, r.stage, r.sha, { records: r.records, at: r.date }) ? 'self_checked' : 'unchecked') : null;
+    const tally = (o) => { if (split && o[split]) { o[split].first_passes++; if (r.verdict === 'CHANGES') o[split].rejected++; } };
+    tally(byStage[r.stage]);
     if (r.date !== null && r.date >= recentFrom) {
       const l = byStage[r.stage].last_7d;
       l.first_passes++; if (r.verdict === 'CHANGES') l.rejected++;
+      tally(l);
       for (const f of r.findings) if (blocking(f.severity) && f.rule) { const k = ruleKey(f.rule); l.rules[k] = (l.rules[k] ?? 0) + 1; }
     }
     byStage[r.stage].first_passes++;
@@ -6655,6 +7050,7 @@ function reviewStats(since = 0) {
   for (const s of Object.values(byStage)) {
     s.rejection_rate = s.first_passes ? +(s.rejected / s.first_passes).toFixed(2) : null;
     s.last_7d.rejection_rate = s.last_7d.first_passes ? +(s.last_7d.rejected / s.last_7d.first_passes).toFixed(2) : null;
+    for (const o of [s, s.last_7d]) for (const k of ['self_checked', 'unchecked']) if (o[k]) o[k].rejection_rate = o[k].first_passes ? +(o[k].rejected / o[k].first_passes).toFixed(2) : null;
     s.last_7d.top_blocking_rules = Object.entries(s.last_7d.rules).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 5).map(([rule, count]) => ({ rule, count }));
     delete s.last_7d.rules;
     s.top_blocking_rules = Object.entries(s.rules).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 5).map(([rule, count]) => ({ rule, count }));
@@ -6663,6 +7059,82 @@ function reviewStats(since = 0) {
     delete s.categories;
   }
   return { by_stage: byStage, findings, false_positive_rate: findings ? +(wrong / findings).toFixed(2) : null };
+}
+// Approvals of specs and plans since `since`, per stage and per ticket each act approves (approvedBy):
+// checked (the draft a passing selfcheck read), skipped (act --no-selfcheck) or unrecorded (an act from
+// a kit before the check), all time and the last 7 days. unchecked_worker_drafts (metrics'
+// approval-unchecked, per ticket and stage): each ticket whose latest approval of a stage, in the last
+// 7 days, left a draft no passing check read that is committed now, either
+//  - changed: the draft committed now is not the one the approval recorded (written or rewritten
+//    after it, checked or skipped), or
+//  - skipped: the approval skipped the check though the ticket's worker had logged phase lines by
+//    then, and the review it approved on was committed after the self-check reached the fleet.
+// Never a ticket merged or superseded since.
+function approvalStats(since = 0, ts = tickets()) {
+  const recentFrom = Date.now() - RECENT_DAYS * 86400000;
+  const blank = () => ({ checked: 0, skipped: 0, unrecorded: 0 });
+  const out = Object.fromEntries(SELFCHECK_STAGES.map((s) => [s, { ...blank(), last_7d: blank() }]));
+  const latest = new Map();
+  const acts = logObjects('act').filter((a) => SELFCHECK_STAGES.some((s) => a.class === `approve-${s}`)).sort(byTime);
+  for (const a of acts) {
+    const stage = a.class.slice('approve-'.length);
+    const at = Date.parse(a.created_at);
+    const how = isObj(a.selfcheck) ? (a.selfcheck.skipped ? 'skipped' : 'checked') : 'unrecorded';
+    for (const id of [...new Set(approvedBy(a).filter((r) => ts.has(r)))]) {
+      latest.set(`${id}\0${stage}`, { id, stage, at, how, why: a.selfcheck?.skipped ?? null, draft: a.selfcheck?.draft ?? null, created_at: a.created_at });
+      if (at < since) continue;
+      out[stage][how]++;
+      if (at >= recentFrom) out[stage].last_7d[how]++;
+    }
+  }
+  const workerBy = (id, iso) => logObjects('phase').some((p) => p.created_by === id && p.created_at <= iso);
+  // The self-check reached this fleet with its first line from a kit that has it (a selfcheck phase
+  // line, or an approve act carrying selfcheck). A skip approving a draft on a review committed before
+  // then is counted and not raised: that round was reviewed before the check existed here (a worker
+  // may still have rewritten the draft since; then it is changed, and raised).
+  // The review is the round the approval was given on: the newest <stage>-N.md whose record was added
+  // on the ticket's records branch by the approval. Its time is the later of its newest add commit (a
+  // delete and re-add after the release reads as after) and its - Date: line, so neither a missing,
+  // back-dated nor future Date line, nor a day-only one on release day, moves a review made after the
+  // release to before it; a record with no add commit found is after it. The round must have reviewed
+  // the draft approved (less its Rulings section): a draft rewritten after its review isn't exempt. A rewritten history (a rebase
+  // or squash) can move a review made before the release past it: that raise is a false one, which
+  // the supervisor sets aside (supervisor.md step 8), never an exemption.
+  const releasedAt = Math.min(...[...logObjects('phase').filter((p) => isObj(p.selfcheck)), ...acts.filter((a) => isObj(a.selfcheck))].map((o) => Date.parse(o.created_at)));
+  const preCheck = (x) => {
+    try {
+      const b = ticketBranchRef(x.id);
+      const R = recordsRepo(x.id);
+      const ref = ticketDraftRef(R, x.id);
+      const rounds = ticketReviews(x.id, b && !mergeShaFor(x.id) ? { ref: b } : WORKTREE).filter((r) => r.stage === x.stage && !r.variant).sort((p, q) => q.pass - p.pass);
+      for (const r of rounds) {
+        const added = ref ? String(R.git(['log', ref, '--diff-filter=A', '--format=%ct', '--', `${R.projectRel}/tickets/${x.id}/reviews/${r.file}`]) ?? '').trim().split('\n').filter(Boolean)[0] : null;
+        if (!added) return false;
+        if (Number(added) * 1000 > x.at) continue;
+        if (Math.max(Number(added) * 1000, r.date ?? -Infinity) >= releasedAt) return false;
+        // and that round reviewed the draft approved: the draft at its reviewed commit (its - Records:
+        // commit, else its Verdict sha), or it plus rulings under its Rulings section; no such commit here, not exempt
+        const at0 = r.records ?? (r.shaValid ? r.sha : null);
+        return !!at0 && sameDraft(R, draftBlob(R, x.id, x.stage, at0), x.draft);
+      }
+      return false;
+    } catch { return false; }
+  };
+  // a merged or superseded ticket's approval is history: nothing is left to check
+  const over = (x) => !isActive(ts.get(x.id)) || !!mergeShaFor(x.id);
+  const unchecked = [];
+  // a ticket whose records are in a repo this machine can't read is skipped: link-unreachable says why
+  for (const x of latest.values()) {
+    if (x.how === 'unrecorded' || x.at < Math.max(since, recentFrom) || over(x) || !recordsReadable(x.id)) continue;
+    let gap = null;
+    try { gap = selfCheckGap(x.id, x.stage); } catch { gap = null; }
+    // a draft committed now that a passing check read is checked, whatever the approval said
+    if (!gap || !gap.why) continue;
+    // rulings inserted under the ## Rulings section are no change (sameDraft)
+    const changed = !!(x.draft && gap.draft && !sameDraft(recordsRepo(x.id), x.draft, gap.draft));
+    if (changed || (x.how === 'skipped' && workerBy(x.id, x.created_at) && !preCheck(x))) unchecked.push({ ticket: x.id, stage: x.stage, why: x.why, ...(changed ? { changed: true } : {}) });
+  }
+  return { by_stage: out, unchecked_worker_drafts: unchecked };
 }
 // Did every final review at the ticket's highest pass approve (one only waiting to merge)?
 function lastFinalApproved(id) {
@@ -6730,7 +7202,8 @@ function fillInOnly(before, after, records = false) {
   }
   return true;
 }
-function verdictHolds(v, head, dir, R = repo('home')) {
+// forge: check-pr on a forge's CI, which reads only the landed log (proofProblem's landedOnly)
+function verdictHolds(v, head, dir, R = repo('home'), { forge = false } = {}) {
   if (!head || !v || !/^[0-9a-f]{40}$/.test(v)) return false;
   if (v === head) return true;
   if (!dir || R.git(['merge-base', '--is-ancestor', v, head]) === null) return false;
@@ -6741,8 +7214,14 @@ function verdictHolds(v, head, dir, R = repo('home')) {
   // after V. Nothing else in a record may change, except by a commit its exact revert undoes.
   let commit = null;
   const range = [`${v}..${head}`, ...(main ? [`^${main}`] : [])];
-  // <stage>-<pass>[<track>].md, or a task's later pass, task-<n>-<pass>[<track>].md
-  const isRecord = (file) => file?.startsWith(dir) && /^(?:[a-z0-9-]+\/)?[a-z]+-\d+(?:-\d+)?[a-z]?\.md$/.test(file.slice(dir.length));
+  // <stage>-<pass>[<track>].md, or a task's later pass, task-<n>-<pass>[<track>].md, or a ticket's
+  // test proof and its kept output (proofs/<stamp>-<sha12>.json|.tap, test-proof)
+  const proofOf = dir?.match(/(?:^|\/)tickets\/([a-z0-9][a-z0-9-]*)\/reviews\/$/)?.[1] ?? null;
+  const isProof = (file) => !!proofOf && !!file?.startsWith(dir) && /^proofs\/\d{8}T\d{9}Z-[0-9a-f]{12}\.(?:json|tap)$/.test(file.slice(dir.length));
+  const isRecord = (file) => file?.startsWith(dir) && (/^(?:[a-z0-9-]+\/)?[a-z]+-\d+(?:-\d+)?[a-z]?\.md$/.test(file.slice(dir.length)) || isProof(file));
+  // A proof added after V keeps it only when it is well formed at head (test-proof verify would not
+  // call it broken); the .tap by its record beside it. A proof is never filled in: any edit voids.
+  const proofOk = (file) => { const json = path.basename(file).replace(/\.tap$/, '.json'); return !proofProblem(proofOf, json, (f) => showBytes(R, head, `${dir}proofs/${f}`), { landedOnly: forge }).why; };
   // A commit and a later one whose diff is its exact inverse change nothing together: both are left
   // out. Each pairs once, with the oldest later match, so an edit reverted and redone is still judged;
   // a commit adding or deleting a record never pairs, so a dissent added and reverted still voids.
@@ -6769,8 +7248,8 @@ function verdictHolds(v, head, dir, R = repo('home')) {
     const [st, file] = l.split('\t');
     // a drained session's handoff note is prose about the session, not the work (supervisor.md, Moving the fleet)
     if (isHandoffFile(file) && (st === 'A' || st === 'M')) return true;
-    if (isRecord(file) && st === 'A') return true;
-    if (isRecord(file) && st === 'M' && !!commit && fillInOnly(R.git(['show', `${commit}^:${file}`]), R.git(['show', `${commit}:${file}`]), R.git(['cat-file', '-e', `${v}:${file}`]) === null)) return true;
+    if (isRecord(file) && st === 'A') return !isProof(file) || proofOk(file);
+    if (isRecord(file) && !isProof(file) && st === 'M' && !!commit && fillInOnly(R.git(['show', `${commit}^:${file}`]), R.git(['show', `${commit}:${file}`]), R.git(['cat-file', '-e', `${v}:${file}`]) === null)) return true;
     return undone(commit);
   });
   if (!onlyRecords) return false;
@@ -6959,7 +7438,7 @@ function recordsBranchFails(id, recSha) {
 }
 // Definition of done at an exact head, reading the files committed at that head. The forge's
 // check-pr passes approvals: false, because the supervisor's approval acts live in its log.
-function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: recordsArg, inHome }) {
+function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: recordsArg, inHome, forge = false }) {
   const t = tickets().get(id);
   if (!t) return [`no ticket ${id}`];
   const fails = [];
@@ -7014,11 +7493,11 @@ function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: 
   }
   // The latest record in every final track must say APPROVE at a commit that holds at this head.
   const reviewsDir = R.projectInRepo ? `${R.projectRel}/tickets/${id}/reviews/` : null;
-  const codeHolds = (v) => (sha ? verdictHolds(v, sha, reviewsDir, R) : false);
+  const codeHolds = (v) => (sha ? verdictHolds(v, sha, reviewsDir, R, { forge }) : false);
   // records in home: the verdict also names the records it reviewed (- Records: <sha>), which must
   // hold at the records head by the same rule, in home
   const homeReviewsDir = `${projectRel}/tickets/${id}/reviews/`;
-  const recordsHold = (r) => !H || (!!r.records && verdictHolds(r.records, recSha, homeReviewsDir, repo('home')));
+  const recordsHold = (r) => !H || (!!r.records && verdictHolds(r.records, recSha, homeReviewsDir, repo('home'), { forge }));
   const holdsAt = (r) => codeHolds(r.sha) && recordsHold(r);
   const latest = latestPerTrack(reviews, 'final');
   if (!latest.length) fails.push('no final review record (reviews/final-<n>.md)');
@@ -7028,6 +7507,24 @@ function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: 
     else if (!codeHolds(r.sha)) fails.push(`${r.file}: its verdict is at ${(r.sha ?? '').slice(0, 12)}, which does not hold at ${sha?.slice(0, 12)}: a verdict holds at its own commit, or at a later head whose only changes are newly added review records`);
     else if (H && !r.records) fails.push(`${r.file}: no "- Records: <full sha>" line; a review of a ticket whose records are in home names the home commit of the records it reviewed`);
     else if (!recordsHold(r)) fails.push(`${r.file}: its records verdict is at ${r.records.slice(0, 12)}, which does not hold at home's ${recSha.slice(0, 12)}: the records changed since the review in more than newly added review records`);
+  }
+  // A cited test proof (quality.md §3) is evidence for the verdict only as test-proof verify would
+  // cite it at the commit reviewed: committed at this head with the bytes the record names, current
+  // at the verdict's commit, full, passed, and not superseded by a newer run of its command that
+  // disagrees. On a forge's CI (forge), a proof whose run is not in the landed log yet can't be
+  // checked against it: a warning there, never a failure; merge, on the box, checks it.
+  const citeCtx = sha ? { id, dir: `${H ? projectRel : R.projectRel}/tickets/${id}/reviews/proofs`, recR: H ? repo('home') : R, recHead: H ? recSha : sha, codeR: R, inHome: H, codeExclude: H ? null : `${R.projectRel}/tickets/${id}/reviews`, forge } : null;
+  for (const r of latest.filter((x) => x.verdict === 'APPROVE' && holdsAt(x) && (x.proofCites.length || x.proofCitesBad))) {
+    if (r.proofCitesBad) fails.push(`${r.file}: a "- Test proof:" line doesn't name a proof by file and sha256 (- Test proof: <stamp>-<sha12>.json sha256:<hex> …, as test-proof verify prints it)`);
+    if (!r.proofCites.length || !citeCtx?.recHead) continue;
+    const { proofs } = proofVerdict({ ...citeCtx, codeHead: r.sha });
+    for (const c of r.proofCites) {
+      const p = proofs.find((x) => x.file === c.file);
+      if (!p) fails.push(`${r.file}: its test proof ${c.file} is not committed at this head`);
+      else if (p.json_sha256 !== c.sha256) fails.push(`${r.file}: its test proof ${c.file} isn't the one it names: its sha256 is ${String(p.json_sha256).slice(0, 12)}, not ${c.sha256.slice(0, 12)}`);
+      else if (p.citable && p.unverified) warn(`${r.file}: its test proof ${c.file}: ${p.unverified}`);
+      else if (!p.citable) fails.push(`${r.file}: its test proof ${c.file} is no evidence at ${r.sha.slice(0, 12)}: ${p.status !== 'current' ? `${p.status}${p.why ? ` (${p.why})` : ''}` : p.superseded_by ? `superseded by the newer ${p.superseded_by}` : p.result !== 'passed' ? p.result : `partial${p.scope_why ? ` (${p.scope_why})` : ''}, not the full suite`}`);
+    }
   }
   const approvers = new Set(latest.filter((r) => r.verdict === 'APPROVE' && holdsAt(r) && r.reviewer).map((r) => r.reviewer));
   const need = t.risk === 'high' ? 2 : 1;
@@ -7247,7 +7744,7 @@ function remediationBindingFails(base, sha, approved) {
   if (!changed.length) return [];
   const named = logGet(approved)?.remediation_entries ?? [];
   const words = (n) => `${n}${to[n]?.sha ? ` at ${to[n].sha.slice(0, 12)}` : ' (removed)'}`;
-  if (!named.length) return [`${approved} doesn't name the remediations this changes (${changed.map(words).join(', ')}): ask --class governance-edit --remediations '<the entries>' so the owner sees each one`];
+  if (!named.length) return [`${approved} doesn't name the remediations this changes (${changed.map(words).join(', ')}): ask --class governance-edit --remediations '<the entries>' --recommendation "<the choice you recommend>" so the owner sees each one`];
   const fails = [];
   for (const n of changed) { const row = named.find((x) => x.name === n); if (!row) fails.push(`${approved} doesn't name remediations.${n}: ask again, naming it`); else if (row.entry_hash !== remediationEntryHash(to[n] ?? null)) fails.push(`remediations.${n} isn't what ${approved} showed the owner (${row.sha?.slice(0, 12) ?? 'removed'}): ask again`); }
   for (const r of named) if (!changed.includes(r.name)) fails.push(`${approved} names remediations.${r.name}, which this PR doesn't change: ask again, naming only what it changes`);
@@ -7350,7 +7847,7 @@ function checkPr({ headRef, sha, title, body, forge = false, repo: R = repo('hom
     fails.push(...held.fails);
     for (const w of held.warns) out(`warn: ${w}`);
   }
-  if (branch.startsWith('ticket/')) return [...fails, ...checkTicket(branch.slice('ticket/'.length), { sha, title, body, approvals: !forge, records, inHome }), ...depsFails(branch.slice('ticket/'.length), R)];
+  if (branch.startsWith('ticket/')) return [...fails, ...checkTicket(branch.slice('ticket/'.length), { sha, title, body, approvals: !forge, records, inHome, forge }), ...depsFails(branch.slice('ticket/'.length), R)];
   if (branch.startsWith('plan/')) {
     const feature = branch.slice('plan/'.length);
     if (title !== undefined && !title.startsWith(`plan-${feature}: `)) fails.push(`PR title must start with "plan-${feature}: "`);
@@ -7413,6 +7910,117 @@ function depsFails(id, R) {
 // A gate run for a ticket's merge knows which ticket it checks (DEVTEAM_GATE_TICKET), so validate
 // can fail it only for what is its own (D4 below).
 const gateEnv = (ticket, R = repo('home')) => { const cache = path.join(runDir, 'cache'); fs.mkdirSync(cache, { recursive: true }); return { ...process.env, DEVTEAM_MAIN: R.root, DEVTEAM_HOME: mainRoot, DEVTEAM_CACHE: cache, ...(ticket ? { DEVTEAM_GATE_TICKET: ticket } : {}) }; };
+// ===== review builds run gently (owner, 2026-12-03) =====
+// A box runs many fleets' gates at once, each a whole build or test suite, beside the agent sessions
+// the owner talks to. Every gate the kit runs (gate, gate --all, merge's gates and its ratchet rerun
+// at the base, a gate a PR adds) runs at low CPU and IO priority, and node's own test runner is told
+// to start fewer processes (gentleFlags); the agent sessions themselves keep normal priority.
+// Nothing here edits a project's files: priority is a prefix on the command, parallelism a flag.
+//   review_build_nice   niceness added, a whole number 0 to 19 (default 10); 0 runs at normal priority
+//   review_build_ionice "low" (best-effort class, level 7; the default), "idle" (only when the disk is
+//                       otherwise idle: can starve a gate on a busy box) or "off"
+//   review_build_jobs   null (the default): max(1, floor(cores / 4)), halved (rounded up) while the
+//                       load is high (gentleHigh); a whole number 1 to 256 for that many; 0 passes
+//                       nothing. Never passed when it is not fewer than the cores; passed to node
+//                       --test only (gentleFlags).
+// Where nice or ionice is missing or refuses (macOS has no ionice), the run goes without it.
+const REVIEW_IONICE = { low: ['-c2', '-n7'], idle: ['-c3'] };
+// The cores this cgroup may use (cpu.max's quota over its period, floored, never above the host's), else
+// the host's.
+function gentleCores() {
+  const host = typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length || 1;
+  let text = null;
+  try { text = fs.readFileSync(path.join(process.env.DEVTEAM_CGROUP ?? '/sys/fs/cgroup', 'cpu.max'), 'utf8'); } catch { text = null; }
+  const [quota, period] = (text ?? '').trim().split(/\s+/).map(Number);
+  return quota > 0 && period > 0 ? Math.max(1, Math.min(host, Math.floor(quota / period))) : Math.max(1, host);
+}
+// The 1-minute load average and the CPUs it is spread over: { load, cpus }, load null where none can
+// be read. /proc/loadavg is the host's even inside a container (a box's cgroup of 12 cores on a host
+// of 32 CPUs counts every tenant's tasks), so it is set against the host's CPUs (/proc/cpuinfo, which a
+// container shows whole), never the cgroup's cores.
+function gentleLoad() {
+  const proc = process.env.DEVTEAM_PROC ?? '/proc';
+  let v = NaN;
+  try { v = Number(fs.readFileSync(path.join(proc, 'loadavg'), 'utf8').trim().split(/\s+/)[0]); } catch { v = os.loadavg()[0]; }
+  let cpus = 0;
+  try { cpus = (fs.readFileSync(path.join(proc, 'cpuinfo'), 'utf8').match(/^processor\s*:/gm) ?? []).length; } catch { cpus = 0; }
+  return { load: Number.isFinite(v) && v >= 0 ? +v.toFixed(2) : null, cpus: cpus || os.cpus().length || 1 };
+}
+// High load: the host's load above twice its CPUs.
+const gentleHigh = (load, cpus) => load !== null && load > 2 * cpus;
+// The settings read as they are meant, anything off its shape as the default.
+function gentleSettings(s = loadSettings()) {
+  const nice = Number.isInteger(s.review_build_nice) && s.review_build_nice >= 0 && s.review_build_nice <= 19 ? s.review_build_nice : SETTINGS_DEFAULTS.review_build_nice;
+  const ionice = Object.hasOwn(REVIEW_IONICE, s.review_build_ionice) || s.review_build_ionice === 'off' ? s.review_build_ionice : SETTINGS_DEFAULTS.review_build_ionice;
+  const jobs = Number.isInteger(s.review_build_jobs) && s.review_build_jobs >= 0 && s.review_build_jobs <= 256 ? s.review_build_jobs : null;
+  return { nice, ionice, jobs };
+}
+// How many processes one run may start: the setting's number, or from cores and load; null when it
+// would not be fewer than the cores (a runner's own default is about the cores, so more is no cap).
+function gentleJobs(setting, cores, load, cpus) {
+  if (setting === 0) return null;
+  const base = Math.max(1, Math.floor(cores / 4));
+  const n = setting || (gentleHigh(load, cpus) ? Math.max(1, Math.ceil(base / 2)) : base);
+  return n < cores ? n : null;
+}
+// Whether a prefix works here. A yes is kept for the process; a no is probed again after ten minutes
+// (a probe that timed out on a loaded box once must not leave a long-lived dashboard plain for good).
+const gentleProbed = new Map();
+const gentleWorks = (argv) => {
+  const k = argv.join(' ');
+  const was = gentleProbed.get(k);
+  if (was === true || (was && Date.now() - was < 600000)) return was === true;
+  const ok = spawnSync(argv[0], [...argv.slice(1), 'true'], { stdio: 'ignore', timeout: 10000 }).status === 0;
+  gentleProbed.set(k, ok || Date.now());
+  return ok;
+};
+// The priority prefix alone, from the settings: { prefix, nice, ionice }.
+function gentlePriority(set = gentleSettings()) {
+  const prefix = [];
+  let nice;
+  if (set.nice > 0 && gentleWorks(['nice', '-n', String(set.nice)])) { prefix.push('nice', '-n', String(set.nice)); nice = set.nice; }
+  if (set.ionice !== 'off' && gentleWorks(['ionice', ...REVIEW_IONICE[set.ionice]])) prefix.push('ionice', ...REVIEW_IONICE[set.ionice]);
+  return { prefix, nice, ionice: prefix.includes('ionice') ? set.ionice : undefined };
+}
+// One gate run's plan, taken as it starts: { prefix, jobs, nice, cores, load, cpus } (load at the start).
+function gentlePlan(s) {
+  const set = gentleSettings(s);
+  const cores = gentleCores();
+  const { load, cpus } = gentleLoad();
+  return { ...gentlePriority(set), cores, load, cpus, jobs: gentleJobs(set.jobs, cores, load, cpus) };
+}
+// The kit's own background work runs gently too, under the same two settings (review_build_nice,
+// review_build_ionice): the wait loop's children (metrics, messages, the sensor poll and stream
+// collectors), and the dashboard's periodic children (hello, a dashboard-data build no page waits on).
+// What the owner waits on keeps normal priority: a command the owner or the supervisor types, an owner
+// action from the dashboard, a dashboard-data build a page read waits on, and the accounts tick, which
+// can relaunch sessions: a tmux server it starts would hold every later window at its priority, and
+// a process can't lower its niceness again. [file, args] for a kit child: node under the prefix (nice
+// and ionice exec, so the pid is node's), or plain node when owner is true.
+const kitChild = (args, { owner = false } = {}) => (owner ? [process.execPath, args] : gentleArgv(gentlePriority(), process.execPath, args));
+// [file, args] with the plan's priority prefix.
+const gentleArgv = (plan, file, args) => (plan.prefix.length ? [plan.prefix[0], [...plan.prefix.slice(1), file, ...args]] : [file, args]);
+// Parallelism is passed only to a runner whose worker count the kit fully decides: node's own test
+// runner given as `gate -- node --test ...`, which gets --test-concurrency (its default is the cores
+// less one) where that node takes it, when --test is node's own option (before the script) and no
+// config file is named. Nothing else is told a number, in env or flags: a project's own choice can
+// live where the kit can't see it (jest and vitest read a pin from a spread base config, mergeConfig,
+// extends or a preset; Rails skips its 50-test threshold when PARALLEL_WORKERS is set; make and
+// node-gyp are serial by default, so MAKEFLAGS or JOBS raises them), and a flag or env beats it. For
+// those, the gentle part is the priority alone.
+function gentleFlags(plan, argv) {
+  if (!plan.jobs || !argv.length || !/^node(\.exe)?$/.test(path.basename(argv[0]))) return argv;
+  const script = argv.findIndex((a, i) => i > 0 && !a.startsWith('-'));
+  const i = argv.indexOf('--test');
+  if (i < 0 || (script >= 0 && i > script) || argv.some((a) => /^--(test-concurrency|experimental-(default-)?config-file)\b/.test(a))) return argv;
+  if (!gentleWorks([argv[0], '--test-concurrency=1', '-e'])) return argv; // the probe runs `-e true`
+  return [...argv.slice(0, i + 1), `--test-concurrency=${plan.jobs}`, ...argv.slice(i + 1)];
+}
+// What a gate line records of its run: the cores, the 1-minute load at the start and at the end and
+// the host CPUs it is set against, and the priority and parallelism it ran with (metrics'
+// gates.load_vs_failure reads them). nice is the niceness added, not the niceness reached.
+// jobs only where it was passed (told: gentleFlags changed the command).
+const gentleFields = (plan, told = false) => ({ cores: plan.cores, ...(plan.load !== null ? { load: [plan.load, gentleLoad().load ?? plan.load], load_cpus: plan.cpus } : {}), ...(told && plan.jobs ? { jobs: plan.jobs } : {}), ...(plan.nice ? { nice: plan.nice } : {}) });
 // The tools .tool-versions pins that this machine's asdf or mise hasn't installed. On a new machine
 // worktree_setup otherwise fails under whatever runtime the system has, which reads as a project bug.
 // Empty when there is no .tool-versions or neither manager is here (there is nothing to ask).
@@ -9392,7 +10000,67 @@ function selfDoc(text) {
 // check-pr make. A version 1 block is refused, alone; else the title, then the parts, each part link
 // resolved from selfRoot() and looked for with has(path) (the disk, or a commit's tree).
 function selfDraftErrors(text, has) {
-  return selfPlainCheck(text, { root: selfRoot(), has }).errors;
+  const errors = selfPlainCheck(text, { root: selfRoot(), has }).errors;
+  return errors.length ? errors : selfWorldErrors(text);
+}
+// A draft self.md situates the project in its world before its code (supervisor.md, Drafting the
+// Self): its world is its first section, nothing but the title before it, under a ## heading holding
+// the word "world" (# marks or a setext --- underline), and in it a line "Enterprise: …" and a line
+// "Scale: micro|mid|macro …", each label in a paragraph, a list item, a quote or a table row's first
+// cell, its value on the same line or the next. A value holding a <placeholder>, or a scale line
+// naming more than one scale, names nothing. Only a draft is held to it (self check, chore pr,
+// check-pr): a Self on main written before the rule still validates, and is re-proposed at its next
+// pass. Lines are read outside code and comments, list, quote and emphasis marks dropped, case ignored.
+const SELF_SCALES = ['micro', 'mid', 'macro'];
+const SELF_WORLD_FIX = 'situate the project in its world before its code (supervisor.md, Drafting the Self)';
+const SELF_NOT_WORLD = `its first ## section is not its world: open with a ## section naming the world, ${SELF_WORLD_FIX}; a Self written before this rule gains its world in its next draft, even a small fix`;
+function selfWorldErrors(text) {
+  const pl = selfPlain.plain(text).split('\n');
+  const atx = new Map(selfPlain.headings(text).map((h) => [h.line - 1, h]));
+  // the headings, line by line: # ones as the names hold reads them, and a setext one, a lone
+  // paragraph line (no list item, quote or table row) under a line of = or - alone
+  const heads = [];
+  for (let i = 0; i < pl.length; i += 1) {
+    const h = atx.get(i);
+    if (h) { heads.push({ i, end: i, level: h.level, text: h.text }); continue; }
+    const l = pl[i];
+    const u = pl[i + 1];
+    if (u !== undefined && l.trim() && (i === 0 || !pl[i - 1].trim() || atx.has(i - 1))
+      && !/^ {0,3}(?:#|[-*+](?:[ \t]|$)|\d{1,9}[.)](?:[ \t]|$)|>|\|)/.test(l) && /^ {0,3}(?:=+|-+)[ \t]*$/.test(u)) {
+      heads.push({ i, end: i + 1, level: u.trim()[0] === '=' ? 1 : 2, text: l.trim() });
+      i += 1;
+    }
+  }
+  const title = heads.find((h) => h.level === 1);
+  const first = heads.find((h) => h.level === 2);
+  if (!first || !/\bworld\b/i.test(first.text)) return [SELF_NOT_WORLD];
+  const said = pl.findIndex((l, i) => i < first.i && l.trim() && !(title && i >= title.i && i <= title.end));
+  if (said >= 0) return [`its world is not its first section: line ${said + 1} says something before it; move it under the world or after it, ${SELF_WORLD_FIX}`];
+  const next = heads.find((h) => h.i > first.i && h.level <= 2);
+  const body = pl.slice(first.end + 1, next ? next.i : pl.length).map((l) => {
+    let x = l;
+    if (/\|/.test(x)) { // a table row: its first cell the label, the rest its value
+      const cells = x.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
+      if (cells.length > 1) x = `${cells[0].replace(/:?$/, ':')} ${cells.slice(1).join(' ')}`;
+    }
+    return x.replace(/^[ \t>]*(?:[-*+]|\d{1,9}[.)])?[ \t]*/, '').replace(/[*_]/g, '').trim();
+  });
+  // a label's value: the rest of its line, or the next line when the label ends it
+  const value = (label) => {
+    const k = body.findIndex((l) => new RegExp(`^${label}[ \\t]*:`, 'i').test(l));
+    if (k < 0) return null;
+    const rest = body[k].replace(/^[^:]*:/, '').trim();
+    return rest || (body[k + 1] ?? '').trim();
+  };
+  const placeholder = (v) => /<[^<>]*>/.test(v);
+  const errors = [];
+  const enterprise = value('enterprise');
+  if (!enterprise || placeholder(enterprise)) errors.push(`its world names no enterprise: add a line "Enterprise: " naming the company, product line, community, ecosystem or movement it exists for, and the code's place in it, in your words, ${SELF_WORLD_FIX}`);
+  const scale = value('scale');
+  const words = scale && !placeholder(scale) ? scale.toLowerCase().match(/[a-z]+/g) ?? [] : [];
+  const named = new Set(words.filter((w) => SELF_SCALES.includes(w)));
+  if (!SELF_SCALES.includes(words[0]) || named.size !== 1) errors.push(`its world names no scale: add a line "Scale: micro, mid or macro, then where it sits", naming one (micro: a library or tool inside an ecosystem; mid: a product, company or community; macro: a movement, a field or a think tank), ${SELF_WORLD_FIX}`);
+  return errors;
 }
 // A part's code path as the disk and git checks both read it: split on /, empty and . segments
 // dropped, joined. '' is the repo root. (The schema refuses a leading / and any .. segment.)
@@ -10116,6 +10784,31 @@ function cmdExterior() {
   die('usage: exterior show [--json] | exterior check');
 }
 /* world-model end */
+// Classes that now require a recommendation at ask time: an --approved answer in them approves only as
+// recommended (ownerAnswer, goal set, goal order; so do others, such as ticket and plan merges,
+// recurring-edit, production-remediation, goal-met and registry-attest, whose asks already carry
+// one). ask refuses an owner-decision in one with no --recommendation (askApprovalRecommendation), so
+// the owner's first yes is the one that approves and nothing forces the same question twice.
+const APPROVED_NEEDS_RECOMMENDATION = ['strategy-change', 'self-change', 'exterior-change', 'governance-edit', 'process-edit', 'gate-change', 'goal-change', 'merge-chore'];
+// An older owner-decision in one of those classes, asked with no recommendation: its answer approves
+// nothing at merge (ownerAnswer). It stays the owner's decision, as every answer does: asking it again
+// takes --new-because, and the already-decided refusal points there, never at --approved.
+const approvesNothing = (v) => !!v && v.kind === 'owner-decision' && APPROVED_NEEDS_RECOMMENDATION.includes(v.class) && !String(v.recommendation ?? '').trim() && !isDoorQuestion(v);
+// ask, on an owner-decision in one of those classes: refused with no --recommendation, naming the flag
+// (returned, so ask says it after its check for a decision the owner already made). The kit never
+// picks one itself: which choice approves which text is the supervisor's to say, consistent with the
+// question and its context ("as drafted" doesn't say which draft). { refusal } or { refusal: null }.
+function askApprovalRecommendation({ cls, kind, recommendation }) {
+  if (!APPROVED_NEEDS_RECOMMENDATION.includes(cls) || kind !== 'owner-decision') return { refusal: null };
+  const labels = flags.choices !== undefined ? [].concat(jsonFlag('choices') ?? []).map((c) => String(c?.label ?? '')) : flags.options !== undefined ? listFlag('options').map(String) : [];
+  // given, it is one of the choices when there are any: an answer approves only as recommended, so a
+  // recommendation no choice matches makes every pick approve nothing, and the owner is asked again
+  if (String(recommendation ?? '').trim()) {
+    const norm = (x) => String(x ?? '').trim().toLowerCase();
+    return { refusal: labels.length && !labels.some((l) => norm(l) === norm(recommendation)) ? `--recommendation "${recommendation}" is none of the choices (${labels.map((l) => `"${l}"`).join(', ')}): a ${cls} answer approves only as recommended, so the owner's pick of any of them would approve nothing and they would be asked again; recommend one of them by its label` : null };
+  }
+  return { refusal: `a ${cls} question needs --recommendation: merge --approved (and goal set, goal order) takes the owner's answer to a ${cls} question only when it is the question's recommendation, so a question without one approves nothing and the owner would be asked again. Give --recommendation "<the choice you recommend>", the one whose pick approves what the question and its context say it does${labels.length ? '' : ', or ask it as --kind clarification to gather the owner\'s words'}` };
+}
 function ownerAnswer(qid, what) {
   const q = logGet(qid);
   const v = q?.type === 'question' ? questionView(q) : null;
@@ -10753,12 +11446,14 @@ function cmdMerge() {
       for (const [name, spec] of gates.filter(applies).filter(([n]) => !coveredNow.has(n))) {
         const cmd = typeof spec === 'string' ? spec : spec.cmd;
         const started = Date.now();
+        const gp = gentlePlan();
         let ok = true;
         try {
-          execFileSync('sh', ['-c', cmd], { cwd: wt, stdio: 'inherit', env: gateEnv(!plan && !chore ? id : null, R) });
+          execFileSync(...gentleArgv(gp, 'sh', ['-c', cmd]), { cwd: wt, stdio: 'inherit', env: gateEnv(!plan && !chore ? id : null, R) });
         } catch {
           ok = false;
         }
+        const ran = gentleFields(gp);
         const tests = typeof spec === 'object' && spec.junit ? readJunit(path.join(wt, spec.junit)) : [];
         const ms = Date.now() - started;
         // A ratchet gate that fails here and also fails at the merge base is pre-existing debt, not
@@ -10768,11 +11463,12 @@ function cmdMerge() {
         if (!ok && spec.mode === 'ratchet' && base) {
           const bwt = detachedWorktree(base, `base-${slug(branch)}`, R);
           let baseOk = true;
-          try { execFileSync('sh', ['-c', cmd], { cwd: bwt, stdio: 'ignore', env: gateEnv(!plan && !chore ? id : null, R) }); } catch { baseOk = false; } finally { R.git(['worktree', 'remove', '--force', bwt], R.root); }
+          const bp = gentlePlan();
+          try { execFileSync(...gentleArgv(bp, 'sh', ['-c', cmd]), { cwd: bwt, stdio: 'ignore', env: gateEnv(!plan && !chore ? id : null, R) }); } catch { baseOk = false; } finally { R.git(['worktree', 'remove', '--force', bwt], R.root); }
           preexisting = !baseOk;
         }
         // the gate line lands in home's live log, naming the repo it ran in when not home
-        appendLog({ type: 'gate', gate: name, ok, ms, sha, tests_total: tests.length, tests: keepTests(tests), preexisting: preexisting || undefined, ...onR }, 'supervisor');
+        appendLog({ type: 'gate', gate: name, ok, ms, sha, tests_total: tests.length, tests: keepTests(tests), preexisting: preexisting || undefined, ...ran, ...onR }, 'supervisor');
         if (preexisting) { warn(`gate ${name} fails at the merge base ${base.slice(0, 12)} too: pre-existing, allowed by ratchet mode`); continue; }
         if (!ok) fails.push(`gate ${name} failed at ${sha.slice(0, 12)}`);
       }
@@ -10788,9 +11484,10 @@ function cmdMerge() {
     try {
       for (const [name, spec] of gateAdds) {
         const started = Date.now();
+        const gp = gentlePlan();
         let ok = true;
-        try { execFileSync('sh', ['-c', typeof spec === 'string' ? spec : spec.cmd], { cwd: wt, stdio: 'inherit', env: gateEnv(null, R) }); } catch { ok = false; }
-        appendLog({ type: 'gate', gate: name, ok, ms: Date.now() - started, sha, tests_total: 0, tests: [], preexisting: !ok && spec.mode === 'ratchet' ? true : undefined }, 'supervisor');
+        try { execFileSync(...gentleArgv(gp, 'sh', ['-c', typeof spec === 'string' ? spec : spec.cmd]), { cwd: wt, stdio: 'inherit', env: gateEnv(null, R) }); } catch { ok = false; }
+        appendLog({ type: 'gate', gate: name, ok, ms: Date.now() - started, sha, tests_total: 0, tests: [], preexisting: !ok && spec.mode === 'ratchet' ? true : undefined, ...gentleFields(gp) }, 'supervisor');
         if (!ok && spec.mode !== 'ratchet') fails.push(`the gate ${name} this PR adds fails at ${sha.slice(0, 12)}: fix it, or add it with "mode": "ratchet", since a failing gate would refuse every merge after it`);
       }
     } finally {
@@ -11162,7 +11859,7 @@ function ratingWarnings({ stake, urgency, blocks, def }) {
   if (urgency === 3 && !def && !(blocks ?? []).some((b) => activeTickets().has(b) && !mergeShaFor(b)) && !blocksOpenIncident(blocks)) warn('urgency 3 says work is stopped on it now: it counts as 3 only while --blocks names a ticket that is waiting or an open incident, or the question has a default; this one counts as 2');
   if (stake === 3 && def) warn('a question the work turns on (stake 3) shouldn\'t go ahead by default');
 }
-function cmdAsk() { out(askLine().id); }
+function cmdAsk() { const q = askLine(); if (!q.dry) out(q.id); }
 // Every check and refusal ask makes, and the line it writes. thread ask calls it with the thread the
 // question is asked in; nothing else about the question differs.
 // Before a question goes to the owner: standing rules and earlier answers that look like it, on
@@ -11221,7 +11918,13 @@ const REASK_EXEMPT = (cls, kind) => KIT_WORDED(cls, kind) || !['owner-decision',
 // An answer settles a question in its own class (an answer in another class can't be cited for this
 // one: the kit refuses it, so asking in the right class is no re-ask), or a one-way door's answer
 // settles a door asked again in any shape: what the owner was re-asked here.
-const settlesClass = (v, cls, kind) => (v.class ?? null) === (cls ?? null) || (isDoorQuestion(v) && (isDoorQuestion({ kind, class: cls }) || !cls || cls === 'approve-plan'));
+// Every class ask accepts: the constitution's ladder, constitutional and owner-only classes, and the kit's own words.
+const knownClasses = () => new Set([...Object.keys(ladder().classes ?? {}), ...(ladder().constitutional ?? []), ...(ladder().owner_only ?? []), ...Object.keys(CLASS_WORDS)]);
+// An answer's class as the re-ask guard reads it: a class ask now refuses (a supervisor's own word from
+// before, such as licence or product) is none. Such a decision is asked again with no class, and its
+// earlier answer must still settle it (supervisor.md §6: never ask the owner a decision they made).
+const settledClassOf = (c) => (c != null && knownClasses().has(c) ? c : null);
+const settlesClass = (v, cls, kind) => settledClassOf(v.class) === (cls ?? null) || (isDoorQuestion(v) && (isDoorQuestion({ kind, class: cls }) || !cls || cls === 'approve-plan'));
 function sameWork(a, b) {
   // a request for secrets is about what it asks for: the same secret to the same place, or not the same
   const sinks = (x) => (x.secrets ?? []).map((y) => `${y.name}\n${y.sink}`);
@@ -11262,7 +11965,7 @@ function answerSpent(v) {
 }
 function reaskWords(v) {
   const door = isDoorQuestion(v);
-  const cite = v.in_words && !v.reading ? `they answered in their own words; read them (answer ${v.id} --read "<label>" --cite "<their words>" --class ${v.class ?? v.kind}) or ask back in its thread` : v.recommendation && v.matched === false && !door ? `they answered other than your recommendation, and that is their decision; act on it, and use it in your recommendations` : `cite the answer instead (--approved ${v.id} on decide or act${door ? `; for a plan under it, act --class approve-plan --approved ${v.id}, and when it was asked for the goal, "- Goal-level door: ${v.id} covers this plan" in the plan review` : ''})`;
+  const cite = approvesNothing(v) ? `that answer approves nothing at merge: it was asked with no recommendation, and a ${v.class} answer approves only as recommended. If you believe the owner meant yes, ask again with --new-because "<why>", quoting their answer (${quoteData(capBytes300(v.answer))}) to the owner; a No or an Edit is theirs and stands` : v.in_words && !v.reading ? `they answered in their own words; read them (answer ${v.id} --read "<label>" --cite "<their words>" --class ${v.class ?? v.kind}) or ask back in its thread` : v.recommendation && v.matched === false && !door ? `they answered other than your recommendation, and that is their decision; act on it, and use it in your recommendations` : `cite the answer instead (--approved ${v.id} on decide or act${door ? `; for a plan under it, act --class approve-plan --approved ${v.id}, and when it was asked for the goal, "- Goal-level door: ${v.id} covers this plan" in the plan review` : ''})`;
   return `the owner already decided this: ${v.id} ${quoteData(capBytes300(v.question))} (answered ${quoteData(capBytes300(v.answer))} on ${String(v.answered_at).slice(0, 10)}). Never ask the owner a decision they have made: ${cite}. If something material changed since, ask again with --new-because "<what changed>", which the owner reads first (supervisor.md §6)`;
 }
 // Returns the --new-because to record: left off when nothing the owner answered is like this.
@@ -11289,6 +11992,8 @@ function askLikeWarnings({ text, question, cls, kind, about, newBecause }) {
   // An answered one-way door covers each plan inside it, whatever kind it was asked as: cited, never asked again.
   for (const c of close.filter((x) => x.d.q).slice(0, 3)) {
     if (isDoorQuestion(c.d.q)) warn(`the owner answered a similar one-way door before: ${c.d.q.id} ${line(c.d.q.question)} (answer: ${line(c.d.q.answer)}). If it covers this decision, withdraw this and cite it, never ask it again (supervisor.md §6): act --class approve-plan --approved ${c.d.q.id}, with "- Goal-level door: ${c.d.q.id} covers this plan" in the plan review when it was asked for the goal`);
+    // one asked with no recommendation approves nothing at merge: never pointed at as one to cite
+    else if (approvesNothing(c.d.q)) warn(`the owner answered a similar question before: ${c.d.q.id} ${line(c.d.q.question)} (answer: ${line(c.d.q.answer)}). It was asked with no recommendation, so it approves nothing at merge (a ${c.d.q.class} answer approves only as recommended); use it in your recommendation`);
     else warn(`the owner answered a similar question before: ${c.d.q.id} ${line(c.d.q.question)} (answer: ${line(c.d.q.answer)}). If it was this very call and that answer is unused, withdraw this and cite it (--approved ${c.d.q.id}); otherwise it approves nothing here, so use it in your recommendation`);
   }
   return newBecause;
@@ -11371,7 +12076,8 @@ function asksGoalApproval({ goal, kind, question, choices, options, recommendati
 // (--class owner-decision) approves nothing a gate checks, so the owner would be asked again in the
 // right class: refused, with --kind <it>. one-way-door is both a kind and an owner_only class, so it
 // passes. Any other class no one knows (not the constitution's, not the kit's own: CLASS_WORDS lists
-// every class the kit writes) is the supervisor's word for its own records: warned, not refused.
+// every class the kit writes) is refused, with the valid classes; one known in another case is refused
+// with its lower-case spelling.
 const QUESTION_KINDS = SCHEMA.$defs.types.question.properties.kind.enum;
 function askClassCheck(cls) {
   if (cls == null) return;
@@ -11379,8 +12085,10 @@ function askClassCheck(cls) {
   const ownerOnly = (L.owner_only ?? []).join(', ');
   const k = String(cls).toLowerCase();
   if (k !== 'one-way-door' && QUESTION_KINDS.includes(k)) die(`--class ${cls} is a question kind, not a class: ask it with --kind ${k} instead. --class names the change the owner's answer approves, and the kit checks answers by it: give one only when the question asks an owner-only change (${ownerOnly}) or a call on the trust ladder (${Object.keys(L.classes ?? {}).join(', ')}); otherwise no --class (supervisor.md §6)`);
-  const known = [...Object.keys(L.classes ?? {}), ...(L.constitutional ?? []), ...(L.owner_only ?? []), ...Object.keys(CLASS_WORDS)];
-  if (!known.includes(cls)) warn(`--class ${cls} is no class the constitution or the kit knows: the owner's answer approves no ladder or owner-only act. If it must approve an owner-only change, use its class (${ownerOnly}); otherwise drop --class (supervisor.md §6)`);
+  const known = [...knownClasses()];
+  const cased = known.find((c) => c.toLowerCase() === k);
+  if (!known.includes(cls) && cased) die(`ask: the class is ${cased}, in lower case (to test a call without asking the owner, add --dry-run)`);
+  if (!known.includes(cls)) die(`--class ${cls} is no class the constitution or the kit knows. Valid: ${known.join(', ')}. Leave --class off when none fits (supervisor.md §6); an earlier answer under a class of your own still settles the same decision asked with none. To test a call without asking the owner, add --dry-run`);
 }
 // about (thread ask --turn): the owner's turn it asks about, the newest owner turn read, and a hold's
 // lift from a clause of that turn (owner_said as the raw slice), all checked by cmdThread first.
@@ -11413,9 +12121,7 @@ function askLine({ thread, about, reask } = {}) {
   // owner's Done hands it back, so it has no default; it is one owner-action about one instance's
   // browser (browser:<instance key>, BROWSER_KEY: initialised at load, long before this runs), and
   // that browser has one handover open at a time. Checked in this order, before anything else.
-  // Another case (Browser-Handover) is refused first: className would name it a handover while
-  // these checks, and the hold, skipped it.
-  if (cls !== 'browser-handover' && cls?.toLowerCase() === 'browser-handover') die('ask: the class is browser-handover, in lower case');
+  // Another case (Browser-Handover) never gets here: askClassCheck refuses any known class in another case.
   if (cls === 'browser-handover') {
     if (flags.default !== undefined) die('a browser-handover question has no --default: only the owner hands the browser back');
     if (kind !== 'owner-action') die(`a browser-handover question is an owner-action (the owner logs in, then answers Done): ask it --kind owner-action, not --kind ${kind}`);
@@ -11434,6 +12140,13 @@ function askLine({ thread, about, reask } = {}) {
     if (own) die(`--acks is a plain yes or no, and the kit writes its choices (Yes, No): not with ${own.startsWith('--') ? own : `--${own}`}`);
     if (!/^(yes|no)$/i.test(String(flagStr('recommendation') ?? '').trim())) die('--acks needs --recommendation Yes or No: Yes to set the finding aside, No to keep it up and act on it');
     if (flagStr('default') !== undefined && /^yes\b/i.test(flagStr('default').trim())) die('--acks: no --default Yes: only the owner\'s own Yes sets a finding aside, never their silence');
+  }
+  // A choice that reads "Set aside" on a question without --acks: the owner's pick of it acks nothing
+  // (no question but an --acks one names its finding), so the finding stays up as if never answered.
+  if (flags.acks === undefined) {
+    const picks = [...(flags.options === undefined ? [] : listFlag('options').map(String)), ...[].concat(flags.choices === undefined ? [] : jsonFlag('choices') ?? []).map((c) => String(c?.label ?? ''))];
+    const setAside = picks.find(isSetAsideLabel);
+    if (setAside !== undefined) die(`a choice "${setAside.trim()}" sets nothing aside: the owner's answer to a question asked without --acks acks no finding, so the finding would stay up. To have the owner set a finding aside, ask it with ask --acks "<kind> <subject>" --question "…" --recommendation Yes|No (the kit writes Yes and No; their own Yes sets it aside); to ask something else, name the choice for what it does`);
   }
   // --options takes each choice as its own value (or one JSON array of strings). One value holding
   // several choices joined by | ("yes|no", "Merge it | Let it go") would show the owner a single choice
@@ -11914,6 +12627,8 @@ function askLine({ thread, about, reask } = {}) {
     l.ref = commit;
     l.blob = blob;
   }
+  // a question whose answer approves only as recommended carries one, so the owner's first yes approves
+  const approvalRec = askApprovalRecommendation({ cls, kind, recommendation });
   // The rating: how much rides on the answer and how soon, and the open questions one answer
   // would settle. The kit orders the Inbox from it (inboxRanks); it is never part of what the
   // owner's answer covers.
@@ -11938,12 +12653,20 @@ function askLine({ thread, about, reask } = {}) {
   // and "main already has exactly this" (above) say when it may be asked again
   if (cls !== 'recurring-edit') try { newBecause = askLikeWarnings({ text: textOf(q, flagStr('context'), flagStr('recommendation'), [].concat(jsonFlag('choices') ?? []).map((c) => c?.label)), question: q, cls, kind, about: { goal: flagStr('goal'), ticket: flagStr('ticket'), blocks, secrets, links, sensor: flagStr('sensor') }, newBecause: newBecause?.trim() }); } catch (e) { warn(`the check for earlier answers failed (${e.message}); the question is asked anyway`); }
   // rung (c), the decisions about objectives and strategy: these say where they came from (kit-1084)
-  const rungC = ['strategy', 'strategy-change', 'self-change', 'exterior-change', 'priority-change'].includes(cls) || !!orderAsked;
+  const rungC = ['strategy-change', 'self-change', 'exterior-change', 'priority-change'].includes(cls) || !!orderAsked;
   // read before the no-from refusal, so a bad --change is refused for itself (kit-1088)
   const qChange = orderAsked ? { order: orderAsked } : recurringChange ?? goalChangeFlag(cls);
   if (rungC && !from) die("no --from: where this question came from is unknown; name the owner's turn, the relayed-ask record or the record it came from (--from <id>)");
   // a recommendation the card draws as a choice can always be picked, with a note (pickLineBytes)
+  // after the already-decided check, the change a goal-change proposes and --from, so those say their own words first
+  if (approvalRec.refusal) die(approvalRec.refusal);
   if (recommendation && !['goal-approval', 'owner-action', 'review'].includes(kind) && !(secrets ?? []).length && pickLineBytes(recommendation, cls) > LINE_MAX) die(`--recommendation is ${Buffer.byteLength(JSON.stringify(recommendation)) - 2} bytes as the log writes it: the owner picks it as a choice, and their answer line holds it twice beside their note and a standing rule, so keep it to ${pickLabelMax(cls)} bytes or less (the reasons go in --context)`);
+  // --dry-run: every check above has run (a refusal died, a warning went to stderr); say what would be asked, write nothing
+  if (flags['dry-run']) {
+    if (thread) die('--dry-run is for ask on the log, not a thread ask');
+    out(`dry run: nothing asked or written. It would ask:\n  kind: ${kind}\n  class: ${cls ?? '(none)'}\n  rung: ${rungNow ?? '(none: not on the ladder)'}\n  default: ${def !== null ? `"${def}"` : noDefault ? `none (${noDefault})` : wantsDefault ? 'none' : 'not needed'}\n  question: ${q}`);
+    return { dry: true };
+  }
   return appendLog({
     type: 'question', kind, class: cls ?? undefined, scope: scope ?? undefined, ticket: flagStr('ticket'), re: flagStr('re'), sensor: flagStr('sensor'), remediation: remediationPin ?? undefined, remediation_entries: remediationEntries, owner_said: ownerSaid ?? undefined, new_because: newBecause?.trim() || undefined, question: q, context: kind === 'goal-approval' ? [ownerText(flagStr('context')), forecastText(logGet(flagStr('goal')), goalForecast(logGet(flagStr('goal')))), registryAttestText(logGet(flagStr('goal')))].filter(Boolean).join('\n\n') : orderAsked ? [context, goalOrderText(orderAsked)].filter(Boolean).join('\n\n') : context,
     rule_scope: flagStr('rule-scope'), goal: flagStr('goal'), change: qChange, options: flags.options === undefined ? [] : listFlag('options'), choices: goalMet ? GOAL_MET_CHOICES : cls === 'recurring-edit' ? [{ label: 'Yes' }, { label: 'No' }] : acksAsked ? [{ label: 'Yes', detail: `Set the reminder aside for ${plural(acksAsked.days, 'day')}, or until what it says changes.` }, { label: 'No', detail: 'Keep it up: the fleet acts on it.' }] : jsonFlag('choices'), met: goalMet ? { basis: goalMet.basis, reading: goalMet.reading } : undefined, links, recommendation: recommendation || undefined, confidence: flagNum('confidence'), default: def ?? undefined, no_default: noDefault,
@@ -17609,7 +18332,7 @@ function authorise(cls, scope, approved, refs, verb) {
       if (approval.status === 'defaulted' && rung < 2) die(`${cls} is on rung ${rung} (${RUNG[rung]}); a defaulted answer is not approval there`);
       authority = approval.status === 'defaulted' ? 'default' : 'answer';
     } else if (rung < 3) {
-      process.stderr.write(`devteam: ${cls}${scope ? ` (${scope})` : ''} is on rung ${rung} (${RUNG[rung]}); ask first:\n  devteam.mjs ask --class ${cls} --question "…" --recommendation "…"${['strategy', 'strategy-change', 'self-change', 'exterior-change', 'priority-change'].includes(cls) ? ' --from <id>' : ''}${rung === 2 ? ' --default "…"' : ''} --reasons below-rung\nthen ${verb} with --approved <qid>.\n`);
+      process.stderr.write(`devteam: ${cls}${scope ? ` (${scope})` : ''} is on rung ${rung} (${RUNG[rung]}); ask first:\n  devteam.mjs ask --class ${cls} --question "…" --recommendation "…"${['strategy-change', 'self-change', 'exterior-change', 'priority-change'].includes(cls) ? ' --from <id>' : ''}${rung === 2 ? ' --default "…"' : ''} --reasons below-rung\nthen ${verb} with --approved <qid>.\n`);
       process.exit(3);
     } else authority = 'rung';
   } else {
@@ -17786,8 +18509,9 @@ function cmdAct() {
   if (decision && flagStr('class') && flagStr('class') !== decision.class) die(`${decision.id} is in class ${decision.class}; an act carrying it out takes its class`);
   if (decision && (flagStr('approved') || flagStr('scope'))) die(`an act carrying out ${decision.id} takes its scope and approval from it; pass no --scope or --approved`);
   const cls = decision?.class ?? flagStr('class');
-  if (!cls || !what) die('usage: act --decision d-… -- "<what you did>"   |   act --class c [--scope s] [--approved qid|kid] [--refs ids] [--irreversible] -- "<what you did>"   (without --decision the act is its own decision)');
+  if (!cls || !what) die('usage: act --decision d-… -- "<what you did>"   |   act --class c [--scope s] [--approved qid|kid] [--refs ids] [--irreversible] [--no-selfcheck "<why>" (approve-spec|plan)] -- "<what you did>"   (without --decision the act is its own decision)');
   supervisorOnly('act');
+  if (flags['no-selfcheck'] !== undefined && !['approve-spec', 'approve-plan'].includes(cls)) die('--no-selfcheck goes with approve-spec and approve-plan only');
   // --repo: the repo link the act was about (a release, staging, production), when not home
   const rid = flagStr('repo');
   if (rid && rid !== 'home' && !LINK_KINDS[ownEntry(loadSettings().links, rid)?.kind]?.hostsComponents) die(`--repo ${rid}: not a repo link (devteam.mjs links)`);
@@ -17816,6 +18540,12 @@ function cmdAct() {
   const { approval, doorCited } = auth;
   // Classes that are about one ticket name it first in refs; checkTicket finds approvals by it.
   if (['approve-spec', 'approve-plan'].includes(cls) && !tickets().has(refs[0])) die(`${cls} names the ticket first: --refs <ticket-id> [other ids]`);
+  // one ticket per approval: the checks below (the self-check, the one-way doors, the TL;DR) read the first
+  // ref, and approvalOf reads only the first of an act that carries selfcheck; the other refs are shas, messages, acts
+  if (['approve-spec', 'approve-plan'].includes(cls)) {
+    const more = [...new Set(refs.slice(1).filter((r) => r !== refs[0] && tickets().has(r)))];
+    if (more.length) die(`${cls} approves one ticket per act: ${refs[0]} first, and ${more.join(', ')} ${more.length > 1 ? 'are tickets' : 'is a ticket'} too; ${decision ? `decide again for each ticket (${decision.id} names ${(decision.refs ?? []).filter((r) => tickets().has(r)).join(', ')})` : 'log an act for each'}`);
+  }
   if (cls === 'approve-plan') {
     const t = tickets().get(refs[0]);
     const doors = t.one_way_doors ?? [];
@@ -17867,12 +18597,32 @@ function cmdAct() {
       if (!latest.some((r) => r.doors.includes(goalDoor))) die(`${goalDoor} is a goal-level answer; the latest approving plan review (reviews/plan-<n>.md on ticket/${t.id}) must say "- Goal-level door: ${goalDoor} covers this plan" (quality.md §3)`);
     }
   }
+  // A spec or plan is approved as the draft a passing self-check read (worker.md §4); --no-selfcheck
+  // "<why>" approves one no worker checked, and the act says why.
+  let selfcheck;
+  if (['approve-spec', 'approve-plan'].includes(cls)) {
+    const skipped = flags['no-selfcheck'] === undefined ? undefined : flagStr('no-selfcheck') ?? '';
+    if (skipped !== undefined) {
+      if (skipped.trim().length < 20) die('--no-selfcheck "<why>": say in 20 characters or more why this draft is approved with no self-check; the act records it');
+      // the skip approves the draft committed now, by its blob, as a checked approval does: a draft
+      // written or rewritten after it is another blob, which metrics raises (approval-unchecked)
+      const stage = cls.slice('approve-'.length);
+      const R = recordsRepo(refs[0]);
+      const draft = draftBlob(R, refs[0], stage, ticketDraftRef(R, refs[0]));
+      if (!draft) die(`${cls} refused: no ${stage}.md for ${refs[0]} on ticket/${refs[0]}: --no-selfcheck approves a committed draft, and the act records which; commit it first`);
+      selfcheck = { skipped: skipped.trim().slice(0, 280), draft };
+    } else {
+      const gap = selfCheckGap(refs[0], cls.slice('approve-'.length));
+      if (gap.why) die(`${cls} refused: ${gap.why}`);
+      selfcheck = { draft: gap.draft };
+    }
+  }
   if (cls === 'goal-readiness') {
     const g = readinessGoal(refs);
     const why = g.registry_precondition ? registryAttestGap(g.id) : null;
     if (why) die(`${g.id} has precondition ${g.registry_precondition} marked "the registry is complete", and has no owner's yes to a registry-attest question (${why}): ask --class registry-attest --goal ${g.id} --question "Does the registry list every repo, design file and doc this project depends on?" --recommendation yes, and log goal-readiness once the owner answers yes (planning.md §7)`);
   }
-  const line = appendLog({ type: 'act', class: cls, scope: scope ?? undefined, what, rung: auth.rung, refs, reversible: decision ? decision.reversible !== false && !flags.irreversible : !flags.irreversible, approved_by: decision ? undefined : approved ?? undefined, decision: decision?.id, repo: rid && rid !== 'home' ? rid : undefined }, 'supervisor');
+  const line = appendLog({ type: 'act', class: cls, scope: scope ?? undefined, what, rung: auth.rung, refs, reversible: decision ? decision.reversible !== false && !flags.irreversible : !flags.irreversible, approved_by: decision ? undefined : approved ?? undefined, decision: decision?.id, repo: rid && rid !== 'home' ? rid : undefined, selfcheck }, 'supervisor');
   out(line.id);
 }
 // A plan or design opens with '## TL;DR' and a few bullets: the approach, skimmable (quality.md §6).
@@ -17890,6 +18640,290 @@ function tldrGap(text) {
   if (!bullets) return 'has a TL;DR with no bullets';
   if (bullets > 7) return `has a TL;DR of ${bullets} bullets; seven at most, the rest belongs in the plan`;
   return null;
+}
+
+// --- the pre-review self-check (worker.md §4) ---
+//
+// Most first spec and plan reviews come back CHANGES, and they cite the same few rules in every
+// fleet (worker.md §4: buildable as written, each check red against its mutant; quality.md §6: the
+// TL;DR). Lessons about them did not move the rate. So before a spec or plan goes to its review,
+// `selfcheck <spec|plan>` reads the committed draft and checks what a reader can check mechanically,
+// then lists the rules this fleet's reviewers cite most at that stage, which the worker ticks with
+// evidence. No model runs here: checks, and the worker's own reading. A passing run is a phase line
+// carrying selfcheck; the supervisor's approve-spec and approve-plan refuse a draft no pass read
+// (cmdAct; a review request only hears so, cmdSend), and metrics splits first-pass rejection by
+// whether the reviewed draft was self-checked.
+const SELFCHECK_STAGES = ['spec', 'plan'];
+// the kit-wide most-cited blocking rules at each stage, for a fleet with no reviews of its own yet
+const SELFCHECK_KIT_RULES = { spec: ['worker.md §4'], plan: ['worker.md §4', 'quality.md §6'] };
+// what to read the draft for, per rule; a rule not here is "re-read it and check the draft against it"
+const SELFCHECK_RULE_HINTS = {
+  'worker.md §4': { spec: 'every done-when has a check; each check was run against broken code and its red seen cell is the line it failed with; every code claim is in Today (sources)', plan: 'every task names its files (inside touches), its test first and the command that shows it passing; the check table covers every spec check' },
+  'quality.md §6': { spec: 'the spec says the approach in plain words, and nothing the done-whens do not ask for', plan: 'open the task each TL;DR bullet cites and confirm it does exactly what the bullet says; no claimed step without a task (final review, the PR, cleanup, the mutation runs)' },
+  'quality.md §3': { spec: 'the acceptance table is the scoped shape the spec reviewer re-runs', plan: 'each spec check maps to a task and the command that proves it' },
+};
+const SELFCHECK_MIN_EVIDENCE = 20;
+const mdSection = (lines, re) => {
+  const at = lines.findIndex((l) => re.test(l.trim()));
+  if (at < 0) return null;
+  const body = [];
+  for (const l of lines.slice(at + 1)) { if (/^#{1,2}\s/.test(l.trim())) break; body.push(l); }
+  return body;
+};
+// a row's cells as the kit reads every table (tableCells): an escaped \| is a pipe inside a cell, not a border
+const mdCells = (l) => tableCells(l);
+const mdSeparator = (l) => /^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(l.trim());
+// every table in the text: its header cells and its data rows' cells
+function mdTables(lines) {
+  const tables = [];
+  for (let i = 0; i + 1 < lines.length; i++) {
+    if (!lines[i].trim().startsWith('|') || !mdSeparator(lines[i + 1])) continue;
+    const t = { header: mdCells(lines[i]).map((c) => c.toLowerCase()), rows: [] };
+    let j = i + 2;
+    for (; j < lines.length && lines[j].trim().startsWith('|'); j++) t.rows.push(mdCells(lines[j]));
+    tables.push(t);
+    i = j - 1;
+  }
+  return tables;
+}
+// The mechanical checks on a draft: [{ check, ok, why }]. Pure, so a test can hold each to its mutant.
+function selfCheckDraft(stage, text) {
+  const lines = String(text ?? '').split('\n');
+  const res = [];
+  const add = (check, why) => res.push({ check, ok: !why, ...(why ? { why } : {}) });
+  if (stage === 'spec') {
+    const today = mdSection(lines, /^##\s+Today\b/i);
+    add('today-sources', !today ? 'no "## Today (sources)" section' : !mdTables(today).some((t) => t.rows.some((r) => r.some(Boolean))) ? 'its Today (sources) section has no table row' : null);
+    const acc = mdTables(lines).find((t) => t.header.some((h) => /red seen/.test(h)));
+    if (!acc) add('red-seen', 'no acceptance table with a `red seen` column (`check | done-when | fails when | red seen`)');
+    else {
+      const red = acc.header.findIndex((h) => /red seen/.test(h));
+      const fails = acc.header.findIndex((h) => /fails when/.test(h));
+      const rows = acc.rows.filter((r) => r.some(Boolean));
+      const bad = rows.map((r, n) => {
+        const cell = r[red] ?? '';
+        if (fails >= 0 && !(r[fails] ?? '')) return `row ${n + 1} (${r[0] || '?'}) says nothing in fails when`;
+        if (/^deferred:\s*plan task\s*\d+/i.test(cell)) return null;
+        if (!/(→|->)\s*\S/.test(cell)) return `row ${n + 1} (${r[0] || '?'}) has no red run in red seen (\`command → the failing line\`, or \`deferred: plan task N\`)`;
+        return null;
+      }).filter(Boolean);
+      add('red-seen', !rows.length ? 'the acceptance table has no rows' : bad.length ? bad.slice(0, 3).join('; ') + (bad.length > 3 ? `; and ${bad.length - 3} more` : '') : null);
+    }
+    const edges = mdSection(lines, /^##\s+Refusals and edges\b/i);
+    add('refusals-and-edges', !edges ? 'no "## Refusals and edges" section' : !edges.some((l) => l.trim()) ? 'its Refusals and edges section is empty' : null);
+    return res;
+  }
+  add('tldr-shape', tldrGap(text));
+  // tasks: ### Task N (any heading depth from 2), each to the next heading of that depth or higher
+  const tasks = new Map();
+  lines.forEach((l, i) => {
+    const m = l.trim().match(/^(#{2,4})\s+Task\s+(\d+)\b/i);
+    if (!m) return;
+    const depth = m[1].length;
+    const body = [];
+    for (const x of lines.slice(i + 1)) { const h = x.trim().match(/^(#{1,6})\s/); if (h && h[1].length <= depth) break; body.push(x); }
+    tasks.set(m[2], body.join('\n'));
+  });
+  const tldr = mdSection(lines, /^##\s+TL;?DR\b/i) ?? [];
+  const HEADER_FIELD = /^\s{0,3}[-*+]\s+(?:\*\*|__)?(?:goal|architecture|tech[\s-]?stack|spec)(?:\*\*|__)?\s*:/i;
+  // (Task N…) at the end, or (no task: <why>), whose why may hold parentheses of its own
+  const cite = (l) => l.match(/\((tasks?\s+[^()]*)\)[\s.]*$/i) ?? l.match(/\((no task:.*)\)[\s.]*$/i);
+  const uncited = [];
+  const missing = new Set();
+  // top level: at most one space before the marker; a tab or two spaces nests it (worker.md §4: an uncited nested bullet is Minor, not this gate's)
+  for (const l of tldr.filter((x) => /^ ?[-*+]\s+\S/.test(x) && !HEADER_FIELD.test(x))) {
+    const c = cite(l.trim());
+    if (!c) { uncited.push(l.trim().replace(/^[-*+]\s+/, '').slice(0, 50)); continue; }
+    if (/^tasks?\s/i.test(c[1])) for (const n of c[1].match(/\d+/g) ?? []) if (!tasks.has(n)) missing.add(n);
+  }
+  add('tldr-cites-tasks', uncited.length ? `${uncited.length} TL;DR bullet(s) end with no (Task N) or (no task: <why>): "${uncited[0]}…"` : missing.size ? `the TL;DR cites Task ${[...missing].join(', ')}, which the plan doesn't have` : !tasks.size ? 'the plan has no "### Task N" headings' : null);
+  const noFiles = [...tasks].filter(([, b]) => !/\bFiles\b[*_]*\s*:/i.test(b)).map(([n]) => n);
+  const noModel = [...tasks].filter(([, b]) => !/\bModel\b[*_]*\s*:\s*[*_`]*\s*(fast|strong)\b/i.test(b)).map(([n]) => n);
+  add('tasks-buildable', noFiles.length ? `Task ${noFiles.join(', ')} name(s) no files (a Files: line)` : noModel.length ? `Task ${noModel.join(', ')} carry no Model: fast or strong line` : null);
+  return res;
+}
+// The rules to tick at a stage: this fleet's most cited in the last 7 days, else of all time, else the kit's.
+function selfCheckRules(stage) {
+  let st = null;
+  try { st = reviewStats().by_stage[stage] ?? null; } catch { st = null; }
+  const recent = st?.last_7d?.top_blocking_rules ?? [];
+  const all = st?.top_blocking_rules ?? [];
+  const pick = recent.length ? { from: 'this fleet, last 7 days', list: recent } : all.length ? { from: 'this fleet, all time', list: all } : { from: 'kit-wide', list: SELFCHECK_KIT_RULES[stage].map((rule) => ({ rule, count: null })) };
+  return { from: pick.from, rules: pick.list.slice(0, 3).map((r) => ({ rule: r.rule, count: r.count, hint: SELFCHECK_RULE_HINTS[r.rule]?.[stage] ?? `re-read ${r.rule} and check the draft against it` })) };
+}
+// A passing self-check line of this ticket at this stage, newest last.
+const selfChecks = (id, stage) => logObjects('phase').filter((p) => p.created_by === id && isObj(p.selfcheck) && p.selfcheck.stage === stage && p.selfcheck.ok === true).sort(byTime);
+// The draft a self-check is bound to: git's id of <stage>.md's content on the ticket's records
+// branch (or at a commit), or null. An edit after the check is another blob, so it needs a fresh check.
+const draftPath = (R, id, stage) => `${R.projectRel}/tickets/${id}/${stage}.md`;
+const draftBlob = (R, id, stage, ref) => (R && ref ? R.git(['rev-parse', '--verify', '-q', `${ref}:${draftPath(R, id, stage)}`]) || null : null);
+// The ticket's records branch, the local one else origin's, by its full ref name: a read-only command
+// answers that from one for-each-ref listing per repo (resolveCommit), not a rev-parse per ticket.
+const ticketDraftRef = (R, id) => [`refs/heads/ticket/${id}`, `refs/remotes/origin/ticket/${id}`].find((r) => R.resolveCommit(r)) ?? null;
+// A ruling the worker copies into an approved draft (worker.md, quality.md §1 point 7) goes under the
+// draft's "## Rulings" section, wherever it sits, and changes nothing approved. Nothing else does: the
+// later draft is the earlier one (each line's trailing whitespace, the final newlines and CRLF aside)
+// with lines inserted, deleted or changed only inside a Rulings region, in the earlier text for a line
+// taken out and in the later text for a line put in, and no line put in or taken out heading-like. A
+// region runs from a column-0 "## Rulings" line to the next heading-like line, so its bounds stay
+// fixed; a block at the very end may open one ("## Rulings" after blank lines). Heading-like is wider
+// than markdown's own (any indent or ">" quoting before #s, a fullwidth ＃, an HTML <hN>, a setext
+// underline under text), so no task heading selfcheck would count is let in or out. No markdown is
+// parsed beyond that line test: anything else reads as a change, a false raise the ack path clears,
+// never a missed one.
+const RULINGS_LINE = /^## +rulings$/i;
+const headingLike = (l, prev) => /^\s*(>\s*)*(#{1,6}(\s|$)|＃)/.test(l) || /<h[1-6]\b/i.test(l) || (/^\s*(=+|-+)\s*$/.test(l) && !!prev.trim());
+// which lines of a draft are inside a Rulings region (a setext underline doesn't bound one)
+const rulingsRegion = (ls) => { let on = false; return ls.map((l) => { if (headingLike(l, '')) { on = RULINGS_LINE.test(l); return false; } return on; }); };
+function rulingsInsertedOnly(before, after) {
+  const lines = (t) => String(t ?? '').replace(/\r\n?/g, '\n').replace(/\s+$/, '').split('\n').map((l) => l.replace(/\s+$/, ''));
+  const a = lines(before);
+  const b = lines(after);
+  // the lines taken out and put in: a line diff of what lies between the common head and tail
+  let lo = 0;
+  while (lo < a.length && lo < b.length && a[lo] === b[lo]) lo++;
+  let ea = a.length;
+  let eb = b.length;
+  while (ea > lo && eb > lo && a[ea - 1] === b[eb - 1]) { ea--; eb--; }
+  const n = ea - lo;
+  const m = eb - lo;
+  const L = Array.from({ length: n + 1 }, () => new Int32Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = a[lo + i] === b[lo + j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  const out = [];
+  const put = [];
+  for (let i = 0, j = 0; i < n || j < m;) {
+    if (i < n && j < m && a[lo + i] === b[lo + j]) { i++; j++; } else if (j >= m || (i < n && L[i + 1][j] >= L[i][j + 1])) out.push(lo + i++); else put.push(lo + j++);
+  }
+  const ra = rulingsRegion(a);
+  const rb = rulingsRegion(b);
+  if (out.some((i) => !ra[i] || headingLike(a[i], i ? a[i - 1] : ''))) return false;
+  const putSet = new Set(put);
+  let lastKept = b.length - 1;
+  while (lastKept >= 0 && putSet.has(lastKept)) lastKept--;
+  let opened = false;
+  for (const j of put) {
+    const l = b[j];
+    // the block at the very end may open a region: blank lines, then "## Rulings"
+    if (j > lastKept && !opened) {
+      if (!l.trim()) continue;
+      if (RULINGS_LINE.test(l)) { opened = true; continue; }
+    }
+    if (!rb[j] || headingLike(l, j ? b[j - 1] : '')) return false;
+  }
+  return true;
+}
+// Is a later draft (git blob id) the earlier one, or it plus rulings under its Rulings section (rulingsInsertedOnly)?
+// A blob's content never changes, so the answer is kept for the process, per repo.
+const sameDraftMemo = new Map();
+function sameDraft(R, before, after) {
+  if (!before || !after) return false;
+  if (before === after) return true;
+  const k = `${R?.name ?? ''}\0${before}\0${after}`;
+  if (!sameDraftMemo.has(k)) {
+    const text = (blob) => { try { return R ? R.git(['cat-file', 'blob', blob]) : null; } catch { return null; } };
+    const tb = text(before);
+    const ta = tb === null ? null : text(after);
+    sameDraftMemo.set(k, tb !== null && ta !== null && rulingsInsertedOnly(tb, ta));
+  }
+  return sameDraftMemo.get(k);
+}
+// What keeps a stage's approval: null when a passing self-check read the <stage>.md committed on the
+// ticket's records branch now, else why not, naming the command. A spec rewritten after its approval is
+// another blob, so it is checked again before it is approved again; one changed only in its Rulings
+// section (sameDraft) is the draft the check read.
+// recordsRepo dies (process.exit) for a repo this machine can't read, and a try/catch doesn't catch
+// that: a view calls this only for a ticket whose records it can read (recordsReadable).
+// A read-only command keeps each answer for the run (its git reads are one sha's).
+let selfCheckGapMemo = null;
+function selfCheckGap(id, stage) {
+  if (gitReadCache) {
+    if (selfCheckGapMemo?.cache !== gitReadCache) selfCheckGapMemo = { cache: gitReadCache, m: new Map() };
+    const k = `${id}\0${stage}`;
+    if (!selfCheckGapMemo.m.has(k)) selfCheckGapMemo.m.set(k, selfCheckGapRead(id, stage));
+    return selfCheckGapMemo.m.get(k);
+  }
+  return selfCheckGapRead(id, stage);
+}
+function selfCheckGapRead(id, stage) {
+  const R = recordsRepo(id);
+  const draft = draftBlob(R, id, stage, ticketDraftRef(R, id));
+  if (!draft) return { draft: null, why: `no ${stage}.md for ${id} on ticket/${id}: a ${stage} is approved once it is committed and the worker's \`devteam.mjs selfcheck ${stage}\` passes on it (worker.md §4)` };
+  const passed = selfChecks(id, stage);
+  if (!passed.length) return { draft, why: `${id}'s ${stage} has no passing self-check: the worker runs \`devteam.mjs selfcheck ${stage}\` on the committed draft, fixes what it finds and ticks its rules (worker.md §4); approve it after that` };
+  if (!passed.some((p) => p.selfcheck.draft === draft) && !passed.some((p) => sameDraft(R, p.selfcheck.draft, draft))) return { draft, why: `${id}'s ${stage} is not the draft its last passing self-check read (it changed since): the worker runs \`devteam.mjs selfcheck ${stage}\` again on the committed draft; approve it after that` };
+  return { draft, why: null };
+}
+// Was the draft a first pass reviewed self-checked first? A passing check at that commit or an ancestor of it.
+const selfCheckMemo = new Map();
+// A records-in-home ticket's review names the home commit of its records (- Records:) beside the code
+// sha of its Verdict: the draft is read at the records commit when there is one. A check is bound to its
+// draft: one that read the same <stage>.md content as the reviewed commit holds counts; a check from
+// before that binding (no draft) counts by its commit being the reviewed one or an ancestor of it.
+// A check logged after the review (re-run after a rejection) never counts for it.
+function selfCheckedBefore(id, stage, sha, { records = null, at = null } = {}) {
+  const at0 = records && /^[0-9a-f]{40}$/.test(records) ? records : sha;
+  if (!at0 || !/^[0-9a-f]{7,40}$/.test(at0)) return false;
+  const k = `${id}\0${stage}\0${at0}\0${at ?? ''}`;
+  if (selfCheckMemo.has(k)) return selfCheckMemo.get(k);
+  // a review dated to the day only (midnight) can't order a check on that day: not used then
+  const before = (p) => !at || at % 86400000 === 0 || Date.parse(p.created_at) <= at;
+  const passed = selfChecks(id, stage).filter(before);
+  // no passing check: unchecked, and no git run for it (the dashboard reads this for every first pass)
+  if (!passed.length) { selfCheckMemo.set(k, false); return false; }
+  let R = null;
+  try { R = recordsInHomeId(id) ? repo('home') : factsRepo(id); } catch { R = null; }
+  const cwd = R && R.name !== 'home' ? R.root : undefined;
+  let reviewed;
+  const reviewedDraft = () => { if (reviewed === undefined) { try { reviewed = draftBlob(R, id, stage, at0); } catch { reviewed = null; } } return reviewed; };
+  const hit = passed.some((p) => (p.selfcheck.draft && reviewedDraft() ? p.selfcheck.draft === reviewedDraft() : p.sha && (at0.startsWith(p.sha) || p.sha.startsWith(at0) || (R && ancestorOf(p.sha, at0, cwd) === true))));
+  selfCheckMemo.set(k, hit);
+  return hit;
+}
+// selfcheck <spec|plan> [--tick "<n or rule>: <evidence>" …] [--json]
+function cmdSelfcheck() {
+  const stage = positional[0];
+  if (!SELFCHECK_STAGES.includes(stage)) die('usage: selfcheck <spec|plan> [--tick "<n or rule>: <evidence>" …] [--json]   (worker.md §4: before a spec or plan review)');
+  const id = currentTicketId() ?? die('selfcheck is a worker\'s: it needs DEVTEAM_TICKET or a ticket/<id> branch');
+  if (!tickets().has(id)) die(`no ticket ${id} in the graph`);
+  const R = recordsRepo(id);
+  const ref = ticketDraftRef(R, id);
+  const sha = ref ? R.git(['rev-parse', ref]) : null;
+  const text = ref ? R.git(['show', `${ref}:${draftPath(R, id, stage)}`]) : null;
+  const draft = draftBlob(R, id, stage, ref);
+  if (text === null) die(`no ${stage}.md for ${id} on ticket/${id}: commit the draft first; the self-check reads what the reviewer will`);
+  const checks = selfCheckDraft(stage, text);
+  const { from, rules } = selfCheckRules(stage);
+  // ticks: "<n>: evidence" (n from the list printed) or "<rule>: evidence"
+  const ticks = listFlag('tick');
+  const ticked = new Map();
+  const tickProblems = [];
+  for (const t of ticks) {
+    const m = String(t).match(/^\s*([^:]+?)\s*:\s*([\s\S]*)$/);
+    const key = m ? m[1] : '';
+    const r = /^\d+$/.test(key) ? rules[Number(key) - 1] : rules.find((x) => x.rule.toLowerCase() === key.toLowerCase());
+    if (!r) { tickProblems.push(`"${String(t).slice(0, 40)}" names no rule on the list (give its number or its name, then a colon)`); continue; }
+    const ev = m[2].replace(/\s+/g, ' ').trim();
+    if (ev.length < SELFCHECK_MIN_EVIDENCE) { tickProblems.push(`${r.rule}: say what you checked and where (a row, a task, a line), at least ${SELFCHECK_MIN_EVIDENCE} characters`); continue; }
+    ticked.set(r.rule, ev);
+  }
+  const unticked = rules.filter((r) => !ticked.has(r.rule));
+  const failed = checks.filter((c) => !c.ok);
+  const ok = !failed.length && !unticked.length && !tickProblems.length;
+  const record = ticks.length > 0;
+  if (record) {
+    const prev = logObjects('phase').filter((p) => p.created_by === id).sort(byTime).pop() ?? null;
+    appendLog({ type: 'phase', from: prev?.to ?? null, to: prev?.to && prev.to !== 'starting' ? prev.to : stage, task: prev?.task, sha: sha ?? undefined, selfcheck: { stage, ok, ...(draft ? { draft } : {}), rules: rules.map((r) => r.rule), failed: [...failed.map((c) => c.check), ...unticked.map((r) => `unticked: ${r.rule}`)].slice(0, 20).map((x) => x.slice(0, 80)), ticks: [...ticked].map(([rule, evidence]) => ({ rule, evidence: evidence.slice(0, 200) })) } }, id);
+  }
+  if (flags.json) { json({ stage, ticket: id, sha, ok, recorded: record, checks, rules_from: from, rules: rules.map((r) => ({ ...r, ticked: ticked.get(r.rule) ?? null })), problems: tickProblems }); if (!ok) process.exitCode = 1; return; }
+  const said = [`self-check of ${id}'s ${stage} at ${sha ? sha.slice(0, 12) : '?'}${ok ? ': PASS' : ': not yet'}`, '', 'checks on the draft:'];
+  for (const c of checks) said.push(`  ${c.ok ? 'ok  ' : 'FAIL'} ${c.check}${c.ok ? '' : `: ${c.why}`}`);
+  said.push('', `the rules ${stage} reviews here block on most (${from}); tick each with what you checked:`);
+  rules.forEach((r, i) => said.push(`  ${i + 1}. [${ticked.has(r.rule) ? 'x' : ' '}] ${r.rule}${r.count ? ` ×${r.count}` : ''}: ${r.hint}`));
+  for (const p of tickProblems) said.push(`  ! ${p}`);
+  if (!ok) said.push('', failed.length ? `fix the draft, commit, and run it again: selfcheck ${stage} --tick "1: <what you checked>" …` : `tick each rule: selfcheck ${stage} --tick ${rules.map((_, i) => `"${i + 1}: <what you checked, where>"`).join(' ')}`);
+  else said.push('', `recorded. Now the ${stage} review (reviews/${stage}-1.md), then the review request.`);
+  out(said.join('\n'));
+  if (!ok) process.exitCode = 1;
 }
 // A correction lands on the call that was wrong: a decision, or an act that was its own decision.
 // An act that carried out a decision sends you to the decision; if the decision was sound and the
@@ -18094,7 +19128,30 @@ const SET_ASIDE_REFS = 40;
 // A set-aside's refs, the newest kept, trimmed so its line (with the envelope's ~250 bytes) fits LINE_MAX:
 // a long reason costs refs, never the line.
 const fitRefs = (fields, refs) => { const r = [...refs]; while (r.length && JSON.stringify({ ...fields, refs: r }).length + 250 > LINE_MAX) r.shift(); return r; };
-// Each metrics finding becomes an observation, once a day per finding (deduped on source_key).
+// An observation whose line would pass LINE_MAX (a detail that grows with the fleet: the goals
+// waiting on one root, titles nothing caps) keeps as much of its detail as fits, and the whole text
+// goes to a file in run/observations/ that the detail names: one per source_key, rewritten each time.
+const OBSERVATION_FILES = runPath('observations');
+function fitObservation(fields, by) {
+  if (lineFits(fields, by)) return fields;
+  const file = path.join(OBSERVATION_FILES, `${crypto.createHash('sha256').update(String(fields.source_key ?? fields.detail)).digest('hex').slice(0, 16)}.txt`);
+  writeText(file, `${fields.kind} ${fields.subject}\n\n${fields.detail ?? ''}\n${fields.fix_hint ? `\nfix: ${fields.fix_hint}\n` : ''}`);
+  const rel = path.relative(mainRoot, file);
+  const tail = `… (whole text: ${rel.startsWith('..') || path.isAbsolute(rel) ? file : rel})`;
+  const cut = (s, n) => { const c = String(s ?? '').slice(0, n); return /[\ud800-\udbff]$/.test(c) ? c.slice(0, -1) : c; };
+  // the longest cut of fields[k] whose line fits, or null when even an empty one doesn't
+  const longest = (base, k, end) => {
+    const at = (n) => ({ ...base, [k]: `${cut(fields[k], n)}${end}` });
+    if (!lineFits(at(0), by)) return null;
+    let lo = 0, hi = String(fields[k] ?? '').length;
+    while (lo < hi) { const mid = Math.ceil((lo + hi) / 2); if (lineFits(at(mid), by)) lo = mid; else hi = mid - 1; }
+    return at(lo);
+  };
+  // the fix hint gives way only when the detail's own room is gone
+  return longest(fields, 'detail', tail) ?? (fields.fix_hint ? longest({ ...fields, detail: tail }, 'fix_hint', '…') : null) ?? fields;
+}
+// Each metrics finding becomes an observation, once a day per finding (deduped on source_key). One
+// line the log still refuses costs that finding alone (a warning), never the run's other writes.
 function observeFindings(m) {
   const recent = new Map();
   for (const o of logObjects('observation')) if (o.source_key && o.created_by === 'supervisor' && o.detector === 'metrics') recent.set(o.source_key, Math.max(recent.get(o.source_key) ?? 0, Date.parse(o.created_at)));
@@ -18102,8 +19159,11 @@ function observeFindings(m) {
   for (const f of m.findings) {
     const key = `metrics:${f.kind}:${f.subject}${f.key ? `:${f.key}` : ''}`;
     if (Date.now() - (recent.get(key) ?? 0) < DAY) continue;
-    appendLog({ type: 'observation', source: 'metrics', subject: String(f.subject), kind: f.kind, detector: 'metrics', detail: f.detail, severity: f.sev ?? SEV[f.severity] ?? 1, valence: -1, source_key: key, fix_hint: f.suggestion }, 'supervisor');
-    n++;
+    dieThrows = true;
+    try {
+      appendLog(fitObservation({ type: 'observation', source: 'metrics', subject: String(f.subject), kind: f.kind, detector: 'metrics', detail: f.detail, severity: f.sev ?? SEV[f.severity] ?? 1, valence: -1, source_key: key, fix_hint: f.suggestion }, 'supervisor'), 'supervisor');
+      n++;
+    } catch (e) { warn(`the ${f.kind} observation on ${String(f.subject).slice(0, 200)} was not written: ${e?.message ?? e}`); } finally { dieThrows = false; }
   }
   return n;
 }
@@ -18119,16 +19179,19 @@ async function cmdObserveMetrics() {
   const unlisted = await fetchLinkPrs(end);
   const s = observeSpend();
   const learned = writeLearning();
-  const found = observeFindings(collectMetrics(0));
+  // the findings are read as metrics reads them (readsAtOneSha): each git question asked once, every
+  // ticket branch resolved from one ref listing; asked live, a fleet of hundreds of tickets spent
+  // thousands of git processes on it, tens of minutes. Written after, with the caches dropped.
+  const found = observeFindings(readsAtOneSha(() => collectMetrics(0)));
   out(`recorded ${s} spend line(s) and ${found} new observation(s)${learned ? `; ${learned} weekly learning record(s)` : ''}${unfetched.length ? `; ${unfetched.length} repo link(s) not fetched this tick (time budget): ${unfetched.join(', ')}` : ''}${unlisted.length ? `; ${unlisted.length} repo link(s) whose open PRs weren't read this tick (time budget): ${unlisted.join(', ')}` : ''}${skipped.length ? `; ${skipped.length} link(s) not probed this tick (time budget): ${skipped.join(', ')}` : ''}`);
-  // after the tick's line: the digest never costs it (writeStuckDigest)
-  writeStuckDigest(nextMoves());
+  // after the tick's line: the digest never costs it (writeStuckDigest); its moves read at one sha too
+  writeStuckDigest(readsAtOneSha(() => nextMoves()));
   // finished worktrees go, at most every 30 minutes (one line when any did)
   tidyFinishedWorktrees();
   // the hub's cache, again after everything the tick wrote, from the log read afresh, so nothing
   // the tick wrote is newer than it (next-moves)
   dropLogCache();
-  writeMovesCache();
+  writeMovesCache(readsAtOneSha(() => nextMoves()));
 }
 // The tick's fetch of each repo link's main (home's is the tick's own git fetch), four at a time
 // inside the tick's budget, so status, metrics and the dashboard read every repo's main as its
@@ -19336,11 +20399,17 @@ function cmdOrient() {
   const theirs = logObjects('knowledge').filter(forOwner).length;
   // what a job could do (kit-165): printed only when there is one, so an orient with none reads as before
   const cands = recurringCandidates();
-  if (!cl.length && !cands.length && !inc.length && !lk.length && !mine.length) return out(`nothing recurring that is unexplained${theirs ? `; ${theirs} lesson${theirs > 1 ? 's wait' : ' waits'} for the owner` : ''}`);
+  // what each job's own runs say (kit-175): printed only when a job has a signal
+  const health = [...recurringJobHealth()].flatMap(([name, ss]) => ss.map((s) => ({ name, ...s })).sort((a, b) => (a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0)));
+  if (!cl.length && !cands.length && !health.length && !inc.length && !lk.length && !mine.length) return out(`nothing recurring that is unexplained${theirs ? `; ${theirs} lesson${theirs > 1 ? 's wait' : ' waits'} for the owner` : ''}`);
   for (const c of cl) out(`${c.key}  x${c.count}  valence ${c.valence}\n  latest: ${c.latest}\n  evidence: ${c.ids.join(' ')}`);
   if (cands.length) {
     out('recurring candidates (a job could do this; judge it, edit the entry, then ask):');
     for (const c of cands) out(`  ${c.name}: ${c.seen}\n    ${recurringDraftLine(c)}`);
+  }
+  if (health.length) {
+    out('Job health:');
+    for (const s of health) out(`  ${s.name} ${s.kind}: ${s.text} (since ${s.since}; evidence ${s.evidence.join(' ')})\n    may: ${s.may}\n    ${s.draft ?? s.pending}`);
   }
   for (const x of inc) out(`${x.id} was fixed and verified (${x.title}): what did it teach? ${x.explain[0]} or ${x.explain[1]}`);
   if (inc.length) out('  (once a lesson is accepted, a decision it informs cites it: decide … --on <k-…>)');
@@ -19819,7 +20888,7 @@ function cmdGoal() {
     const { by } = writer();
     const approved = flagStr('approved') ?? null;
     if (approved && by !== 'supervisor') die('the owner changes a goal directly; --approved is the supervisor applying an owner answer');
-    if (by === 'supervisor' && (logGet(id).status ?? 'draft') !== 'draft' && !approved) die(`${id} is ${logGet(id).status}; only the owner changes it now (class goal-change): ask a goal-change question with --goal ${id}, then goal set ${id} --approved <qid>`);
+    if (by === 'supervisor' && (logGet(id).status ?? 'draft') !== 'draft' && !approved) die(`${id} is ${logGet(id).status}; only the owner changes it now (class goal-change): ask a goal-change question with --goal ${id} --change '<the change>' --recommendation "<the choice you recommend>", then goal set ${id} --approved <qid>`);
     if (approved) {
       // an earlier answer carried forward with --change is checked as such (its question recorded no change)
       const problem = goalChangeProblem(logGet(approved), id, approved, logGet(approved)?.type === 'question' && !questionView(logGet(approved)).change && flagStr('change') !== undefined ? { carried: true } : null);
@@ -20006,7 +21075,8 @@ function cmdGoal() {
     if (flags.json) return json(f);
     return out(f ? forecastText(g, f) : `${id} has no milestones yet`);
   }
-  if (sub === 'show') { const g = goalArg(id) ?? die(`no goal ${id}`); return json(isUpkeep(g) ? { ...g, hold_view: holdView(g) } : goalView(g)); }
+  // the read forms (show, and the list below) read at one sha; every form above writes, and reads live
+  if (sub === 'show') return readsAtOneSha(() => { const g = goalArg(id) ?? die(`no goal ${id}`); return json(isUpkeep(g) ? { ...g, hold_view: holdView(g) } : goalView(g)); });
   // goal impact: the supervisor's judgment of how much a goal matters to the project, against
   // project/strategy.md. A constitutional decision (no rung, no --approved): the owner sees it on
   // the goal and corrects it with the value they give (correct <d-id> --impact n), which stands.
@@ -20072,6 +21142,10 @@ function cmdGoal() {
     if (gaps && flags.strict) process.exit(1);
     return;
   }
+  return readsAtOneSha(goalList);
+}
+// goal [list] [--json]: every goal, in priority order (a read form: cmdGoal runs it at one sha)
+function goalList() {
   const gs = logObjects('goal').map(goalView).sort((a, b) => (a.priority ?? 99) - (b.priority ?? 99));
   if (flags.json) return json(gs);
   const u = holdView(upkeepOrVirtual());
@@ -20526,6 +21600,8 @@ function cmdChore() {
 
 // --- retros ---
 
+// how far back the escaped-defects finding looks when the last retro is older, or there is none
+const ESCAPED_WINDOW_DAYS = 14;
 const lastRetro = () => logObjects('observation').filter((o) => o.kind === 'retro' && o.created_by === 'supervisor').sort(byTime).pop() ?? null;
 function finishedFeatures() {
   const res = [];
@@ -20749,13 +21825,17 @@ function cmdRetro() {
 
 // ===== 10. metrics, progress, the dashboard =====
 
+const JUNIT_TIMEOUT = /\btimed? ?out\b|\btimeout of \d+|exceeded timeout|\bETIMEDOUT\b|\bTimeout::Error\b|\bTimeoutError\b/i;
 function readJunit(file) {
   if (!file || !fs.existsSync(file)) return [];
   const xml = fs.readFileSync(file, 'utf8');
   const res = [];
   for (const m of xml.matchAll(/<testcase\b([^>]*?)(\/>|>([\s\S]*?)<\/testcase>)/g)) {
     const attr = (k) => m[1].match(new RegExp(`\\b${k}="([^"]*)"`))?.[1] ?? '';
-    res.push({ name: [attr('classname'), attr('name')].filter(Boolean).join(' › ').slice(0, 120), ms: Math.round(Number(attr('time') || 0) * 1000), failed: /<(failure|error)\b/.test(m[3] ?? '') });
+    const failed = /<(failure|error)\b/.test(m[3] ?? '');
+    // a failure that says it ran out of time (mocha's, jest's, node --test's, pytest-timeout's, rspec's words)
+    const timeout = failed && JUNIT_TIMEOUT.test(m[3]);
+    res.push({ name: [attr('classname'), attr('name')].filter(Boolean).join(' › ').slice(0, 120), ms: Math.round(Number(attr('time') || 0) * 1000), failed, ...(timeout ? { timeout } : {}) });
   }
   return res;
 }
@@ -20763,6 +21843,34 @@ function readJunit(file) {
 const keepTests = (tests) => [...tests.filter((t) => t.failed).slice(0, 30), ...tests.filter((t) => !t.failed).sort((a, b) => b.ms - a.ms).slice(0, 10)];
 
 const GATE_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
+const LOAD_FAIL_MIN_RUNS = 10;
+// and at least this many high-load failures (one red in ten against none is chance, not load)
+const LOAD_FAIL_MIN_FAILED = 3;
+// Gate runs by the load they ran under (owner, 2026-12-03): high when the mean of the 1-minute load at
+// the run's start and end was above 2x the CPUs that load is spread over (load_cpus: the host's, since
+// /proc/loadavg is the host's inside a container; a line without it, its cores), else low. Each side:
+// its runs, the failed ones (pre-existing debt left out, as in fail_rate), the share, and the failed
+// runs with a test that said it ran out of time. Only runs that recorded their load count (a kit from
+// before keeps none), and never a run on uncommitted code (dirty: a worker's TDD red fails on
+// purpose). ratio is high's rate over low's (null when low's is 0 or a side has no runs). The
+// operator's daily spend study reads metrics --json's gates.load_vs_failure.
+function loadVsFailure(runs) {
+  const side = () => ({ runs: 0, failed: 0, fail_rate: null, timeout_failed: 0 });
+  const o = { threshold: 'mean 1-minute load above 2x the host CPUs', high: side(), low: side(), ratio: null };
+  for (const r of runs) {
+    const cpus = r.load_cpus > 0 ? r.load_cpus : r.cores;
+    if (r.dirty || !Array.isArray(r.load) || r.load.length !== 2 || !r.load.every((n) => Number.isFinite(n) && n >= 0) || !(cpus > 0)) continue;
+    const s = (r.load[0] + r.load[1]) / 2 > 2 * cpus ? o.high : o.low;
+    s.runs++;
+    if (!r.ok && !r.preexisting) {
+      s.failed++;
+      if ((r.tests ?? []).some((x) => x.failed && x.timeout)) s.timeout_failed++;
+    }
+  }
+  for (const s of [o.high, o.low]) if (s.runs) s.fail_rate = +(s.failed / s.runs).toFixed(2);
+  if (o.high.runs && o.low.runs && o.low.failed) o.ratio = +((o.high.failed / o.high.runs) / (o.low.failed / o.low.runs)).toFixed(2);
+  return o;
+}
 function gateStats(runs) {
   runs = runs.filter((r) => GATE_NAME.test(r.gate ?? ''));
   const byGate = new Map();
@@ -20786,7 +21894,7 @@ function gateStats(runs) {
     }
   }
   return {
-    gates: gates.sort((a, b) => b.median_seconds - a.median_seconds), flaky_gates: flakyGates,
+    gates: gates.sort((a, b) => b.median_seconds - a.median_seconds), flaky_gates: flakyGates, load_vs_failure: loadVsFailure(runs),
     flaky_tests: [...flakyTests.entries()].sort((a, b) => b[1].times - a[1].times).map(([name, x]) => ({ name, times: x.times, last_flip: x.last || null })),
     slowest_tests: [...testMs.entries()].map(([name, xs]) => ({ name, median_seconds: +(median(xs) / 1000).toFixed(1) })).sort((a, b) => b.median_seconds - a.median_seconds).slice(0, 10),
   };
@@ -21606,6 +22714,60 @@ function replyLatency(objects, lines, now, { budgetS, working = {} }) {
     handoffs_open: hand50.filter((x) => x.open).length,
   };
 }
+// log-unsynced (supervisor.md §3 step 12): run/log is gitignored, and log-sync is all that carries
+// it to origin (the chore-log branch, then main), so a supervisor whose ticks stop running it leaves
+// the log on one machine's disk with nothing said (seen for 7 and 9 days on one box). What origin
+// holds runs through the stamp of origin/chore-log's tip ("chore-log: log through <at>", else its
+// commit time), as the tick's fetch or log-sync's own push left that ref (no network here); with no
+// such ref (never synced, or pruned after a merge), the newest "merged chore-log" act; with neither,
+// the log's first line, so a repo that never synced gets LOG_UNSYNCED_HOURS of logging first. What
+// log-sync would carry is run/log's newest line: each live file's last line, from the fold's tails,
+// not a pass over the lines. Raised when that line is over LOG_UNSYNCED_HOURS newer; null otherwise.
+const LOG_UNSYNCED_HOURS = 24;
+function logUnsynced() {
+  if (!commonDir || !projectInRepo) return null;
+  const { tails, byType } = readLog();
+  if (!tails) return null;
+  let live = [];
+  try { live = fs.readdirSync(liveLogDir()).filter((f) => f.endsWith('.jsonl') && !isPlanFile(f)); } catch { return null; }
+  const newest = Math.max(0, ...live.map((f) => Date.parse(tails.get(f)?.last) || 0));
+  if (!newest) return null;
+  let held = null;
+  let from = null;
+  const tip = git(['log', '-1', '--format=%ct%x00%s', `refs/remotes/origin/${LOG_BRANCH}`]);
+  if (tip) {
+    const [ct, subject] = tip.split('\0');
+    held = Date.parse(/^chore-log: log through (\S+)$/.exec(subject ?? '')?.[1] ?? '') || Number(ct) * 1000 || null;
+    if (held) from = `origin's ${LOG_BRANCH} (log through ${new Date(held).toISOString()})`;
+  }
+  if (!held) {
+    const acts = byType.get('act') ?? [];
+    for (let i = acts.length - 1; i >= 0 && !held; i--) if (acts[i].class === 'merge-chore' && String(acts[i].what ?? '').startsWith(`merged ${LOG_BRANCH} at `)) held = Date.parse(acts[i].created_at) || null;
+    if (held) from = `the last merged ${LOG_BRANCH} (merged ${new Date(held).toISOString()})`;
+  }
+  if (!held) {
+    held = Math.min(...[...tails.values()].map((t) => Date.parse(t.first) || Infinity));
+    if (!Number.isFinite(held)) return null;
+  }
+  if (!(newest - held > LOG_UNSYNCED_HOURS * 3600000)) return null;
+  return { from, held: new Date(held).toISOString(), hours: Math.floor((newest - held) / 3600000) };
+}
+// When the supervisor last ran observe-metrics, as the log shows it: its newest spend line or
+// metrics observation (findings, learning records); none ever, the log's first line. Overdue past
+// OBSERVE_METRICS_DUE_HOURS while the log has a line in the last OBSERVE_METRICS_BUSY_HOURS (the
+// fleet is at work, so a tick should have recorded something). From the fold's index (byType in
+// the log's order, newest last, and its span): no pass over the lines. null when not overdue.
+const OBSERVE_METRICS_DUE_HOURS = 36;
+const OBSERVE_METRICS_BUSY_HOURS = 6;
+function observeMetricsOverdue(now = Date.now()) {
+  const { byType, span } = readLog();
+  if (!span?.last || !(now - Date.parse(span.last) <= OBSERVE_METRICS_BUSY_HOURS * 3600000)) return null;
+  const newest = (type, ok) => { const xs = byType.get(type) ?? []; for (let i = xs.length - 1; i >= 0; i--) if (ok(xs[i])) return Date.parse(xs[i].created_at) || 0; return 0; };
+  const last = Math.max(newest('spend', (o) => o.created_by === 'supervisor'), newest('observation', (o) => o.created_by === 'supervisor' && o.detector === 'metrics'));
+  const from = last || Date.parse(span.first);
+  if (!(now - from > OBSERVE_METRICS_DUE_HOURS * 3600000)) return null;
+  return { last: last ? new Date(last).toISOString() : null, hours: Math.floor((now - from) / 3600000) };
+}
 function collectMetrics(since, reviewsSince = 0) {
   const settings = loadSettings();
   const now = Date.now();
@@ -21696,6 +22858,7 @@ function collectMetrics(since, reviewsSince = 0) {
   const answeredRecent = recentQs.filter((q) => q.status === 'answered').length;
 
   const reviews = reviewStats(reviewsSince);
+  const approvals = approvalStats(since, ts);
   const gates = gateStats(logObjects('gate').filter((g) => Date.parse(g.created_at) >= since));
   const round = (o) => Object.fromEntries(Object.entries(o).sort((a, b) => b[1] - a[1]).map(([k, v]) => [k, +v.toFixed(2)]));
   const m = {
@@ -21705,7 +22868,7 @@ function collectMetrics(since, reviewsSince = 0) {
     phase_hours: Object.fromEntries(Object.entries(round(phaseMs)).map(([k, v]) => [k, hours(v)])),
     phase_usd: round(phaseUsd),
     cost: { source: costSource, usd_all: +Object.values(phaseUsd).reduce((a, b) => a + b, 0).toFixed(2), tokens, by_model: Object.fromEntries(Object.entries(byModel).map(([k, v]) => [k, { usd: +v.usd.toFixed(2), output_tokens: v.output_tokens }])), unpriced_models: unpricedModels, per_point: perPoint(0, now + 1), per_point_this_week: perPoint(now - 7 * DAY, now + 1), per_point_last_week: perPoint(now - 14 * DAY, now - 7 * DAY), usd_total: +Object.values(ticketUsd).reduce((a, b) => a + b, 0).toFixed(2), usd_per_merged_ticket: mergedCosts.length ? +(mergedCosts.reduce((a, b) => a + b, 0) / mergedCosts.length).toFixed(2) : null, by_ticket: round(ticketUsd) },
-    reviews, gates,
+    reviews, approvals, gates,
     messages: { expecting_reply: expecting.length, still_open: openMsgs.length, median_reply_minutes: msgWaits.length ? +(median(msgWaits) / 60000).toFixed(1) : null },
     owner_questions: { asked: qs.length, open: openQs.length, median_answer_hours: hours(median(qWaits)), oldest_open_hours: openQs.length ? hours(now - Math.min(...openQs.map((q) => Date.parse(q.asked_at)))) : null, answer_rate_14d: recentQs.length ? +(answeredRecent / recentQs.length).toFixed(2) : null },
     escaped_defects: logObjects('observation').filter((o) => o.kind === 'escaped-defect' && Date.parse(o.created_at) >= since).length,
@@ -21822,7 +22985,8 @@ function collectMetrics(since, reviewsSince = 0) {
   }
   if (sensorList().length || logObjects('observation').some((o) => o.kind === 'discovery')) {
     const last = logObjects('observation').filter((o) => o.kind === 'discovery' && o.subject === 'sensors').sort(byTime).pop();
-    const changed = last?.source_ref && last.source_ref !== discoveryKey();
+    // a key of the old form (before k2-, the files' whole text) reads no change: only its week counts
+    const changed = String(last?.source_ref ?? '').startsWith('k2-') && last.source_ref !== discoveryKey();
     if (!last || changed || Date.now() - Date.parse(last.created_at) > 7 * 86400000) add('low', 'sensor-discovery-due', 'sensors', changed ? `the project has changed since production was last looked over (${dateOnly(last.created_at)}): its host, dependencies or deploy config` : last ? `production was last looked over on ${dateOnly(last.created_at)}` : 'production has not been looked over yet', 'sensor discover --record, then start a sensor for what it found (supervisor.md, Monitoring)');
   }
   // a credential posted for a sensor that isn't running yet: start it (no further question)
@@ -21898,6 +23062,12 @@ function collectMetrics(since, reviewsSince = 0) {
   // explained, and its history stays in gates.flaky_gates without raising it again every day.
   const flakyRecent = (at) => !!at && now - Date.parse(at) < 7 * 24 * 3600000;
   for (const g of gates.flaky_gates.filter((x) => flakyRecent(x.last_flip))) add('high', 'flaky-gate', g.gate, `failed then passed at the same commit ${g.commits} time(s), last ${g.last_flip.slice(0, 10)}`, 'find the flaky tests (run with --junit) and fix or quarantine them');
+  // Gates that fail more under load (owner, 2026-12-03): enough runs on both sides, and the high-load
+  // rate at least twice the low one and ten points above it.
+  // Compared in whole numbers from the counts (0.15 - 0.05 is under 0.1 in floating point).
+  { const lf = gates.load_vs_failure, h = lf.high, l = lf.low;
+    if (h.runs >= LOAD_FAIL_MIN_RUNS && l.runs >= LOAD_FAIL_MIN_RUNS && h.failed >= LOAD_FAIL_MIN_FAILED && h.failed * l.runs >= 2 * l.failed * h.runs && 10 * (h.failed * l.runs - l.failed * h.runs) >= h.runs * l.runs)
+      add('medium', 'load-failures', 'gates', `gates fail ${Math.round(100 * h.fail_rate)}% of ${h.runs} run(s) at high load (${lf.threshold}) against ${Math.round(100 * l.fail_rate)}% of ${l.runs} at low load; ${h.timeout_failed} high-load failure(s) had a test that timed out`, 'checks already run gently (review_build_nice, review_build_jobs): lower review_build_jobs, raise the timeouts of the tests that time out, or bring the measure to the owner'); }
   for (const t of gates.flaky_tests.filter((x) => flakyRecent(x.last_flip)).slice(0, 10)) add('high', 'flaky-test', t.name, `failed then passed at the same commit ${t.times} time(s)`, 'make it deterministic (time, order, shared state, network) or quarantine it with a ticket');
   for (const g of gates.gates.filter((x) => x.median_seconds >= settings.slow_gate_minutes * 60)) add('medium', 'slow-gate', g.gate, `median ${(g.median_seconds / 60).toFixed(1)} min over ${g.runs} run(s)`, 'shard it, cache dependencies, or split fast checks from slow ones');
   for (const t of gates.slowest_tests.slice(0, 5).filter((x) => x.median_seconds >= 10)) add('low', 'slow-test', t.name, `median ${t.median_seconds}s`, 'mock the slow dependency or move it to an integration suite');
@@ -21917,16 +23087,20 @@ function collectMetrics(since, reviewsSince = 0) {
     const h = (now - p.sinceMs) / 3600000;
     // Blocked on an open owner question (asked for it, or naming it in blocks): the next move is the
     // owner's, already in their inbox, so say which question rather than tell the supervisor to act.
-    const ownerQs = ['blocked', 'awaiting-word'].includes(p.phase) ? openQs.filter((q) => q.ticket === id || (q.blocks ?? []).includes(id)) : [];
+    // A ticket hold for an open question (ticket hold --for q-…) waits on the owner the same way.
+    const t = ts.get(id), heldFor = t && isHeld(t) ? t.held_for ?? [] : [];
+    const ownerQs = ['blocked', 'awaiting-word'].includes(p.phase) ? openQs.filter((q) => q.ticket === id || (q.blocks ?? []).includes(id) || heldFor.includes(q.id)) : [];
     if (p.phase === 'blocked' && h >= 1 && ownerQs.length) add('medium', 'blocked-on-owner', id, `blocked for ${h.toFixed(1)}h on the owner's answer to ${ownerQs.map((q) => q.id).join(', ')}`, 'nothing for the supervisor until it is answered; remind the owner what it blocks if it sits');
     // blocked with nothing in the owner's Inbox about it: if it waits on the owner, the question was
     // never asked (one put only in the supervisor's chat never reaches the Inbox or the dashboard)
     // blocked only on dependencies that haven't merged, with nothing asked of the supervisor: it
     // waits as planned (status says WAITING ON <ids> TO MERGE), and isn't a stuck session
     else if (p.phase === 'blocked' && (ts.get(id)?.depends_on ?? []).some((d) => !mergeShaFor(d)) && !openMsgs.some((m) => m.created_by === id || m.ticket === id)) {}
-    else if (p.phase === 'blocked' && h >= 1) add('high', 'blocked', id, `blocked for ${h.toFixed(1)}h, and no open owner question names it`, `if it waits on the owner, ask (ask --blocks ${id}): a question put only in your chat never reaches the Inbox; otherwise answer its message, re-plan, or park it`);
+    // held (an owner question naming it, or ticket hold) or no longer live (superseded, merged, its
+    // goal parked or let go): the supervisor already acted, as this finding asks
+    else if (p.phase === 'blocked' && h >= 1 && !H.has(id) && !(t && isHeld(t)) && live(id)) add('high', 'blocked', id, `blocked for ${h.toFixed(1)}h, and no open owner question names it`, `if it waits on the owner, ask (ask --blocks ${id}): a question put only in your chat never reaches the Inbox; otherwise answer its message, re-plan, or park it`);
     // the first hour of the same: blocked with nothing holding it, raised at once
-    else if (p.phase === 'blocked' && h < 1 && !H.has(id) && live(id)) add('medium', 'blocked-without-question', id, `blocked for ${Math.round(h * 60)} min with no open owner question naming it`, `if it waits on the owner, ask (ask --blocks ${id}); otherwise answer its blocked message so it can move`);
+    else if (p.phase === 'blocked' && h < 1 && !H.has(id) && !(t && isHeld(t)) && live(id)) add('medium', 'blocked-without-question', id, `blocked for ${Math.round(h * 60)} min with no open owner question naming it`, `if it waits on the owner, ask (ask --blocks ${id}); otherwise answer its blocked message so it can move`);
     // awaiting the word while an open owner question blocks it: the word waits on the owner
     if (p.phase === 'awaiting-word' && h >= 1 && ownerQs.length) add('medium', 'blocked-on-owner', id, `waiting for the word for ${h.toFixed(1)}h on the owner's answer to ${ownerQs.map((q) => q.id).join(', ')}`, 'nothing for the supervisor until it is answered; remind the owner what it blocks if it sits');
     else if (p.phase === 'awaiting-word' && h >= 1) add('medium', 'waiting-on-supervisor', id, `waiting for the stage or merge word for ${h.toFixed(1)}h`, 'answer its review-request: give the word, run merge, or say what is missing');
@@ -21951,7 +23125,7 @@ function collectMetrics(since, reviewsSince = 0) {
     const waitingOnSupervisor = openMsgs.some((m) => m.created_by === id);
     const exited = w && w.phase && !['done', 'parked'].includes(w.phase) && !mergeShaFor(id) ? agentExited(id) : null;
     if (exited) add('high', 'agent-exited', id, exited.replace(/; resume it first$/, ''), `resume it: worker ${id} --resume (supervisor.md, recovery)`);
-    else if (w && w.phase && !['done', 'parked', 'awaiting-word', 'blocked'].includes(w.phase) && !mergeShaFor(id) && !waitingOnOwner && !waitingOnSupervisor && w.minutes_silent > settings.stale_after_minutes && !isHeld(ts.get(id)) && !stoppedLaunch(id) && !(sessionSuspended(id) && heldPending(suspendedHeldKey(id)))) add('high', 'stale-worker', id, ...(windowGone(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}) and ${sessionSuspended(id) ? 'it is suspended with no line held to wake it' : 'its tmux window is gone'}`, `resume it: worker ${id} --resume (supervisor.md, recovery)`] : [...(idleOnApiError(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}), stopped on an API or network error`, `nudge it: send ${id} "the network dropped; carry on from where you were"`] : idleWithShell(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}), idle at its prompt with a background shell still running`, `nudge it: send ${id} "check your background shell's result and carry on" (an agent can lose the result across a compaction)`] : [`silent for ${w.minutes_silent} min (phase ${w.phase})`, 'check its pane; resume it (supervisor.md, recovery)'])]));
+    else if (w && w.phase && !['done', 'parked', 'awaiting-word', 'blocked'].includes(w.phase) && !mergeShaFor(id) && !waitingOnOwner && !waitingOnSupervisor && w.minutes_silent > settings.stale_after_minutes && !isHeld(ts.get(id)) && !stoppedLaunch(id) && !(sessionSuspended(id) && heldPending(suspendedHeldKey(id))) && !backgroundWork(id, w.minutes_silent, settings)) add('high', 'stale-worker', id, ...(windowGone(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}) and ${sessionSuspended(id) ? 'it is suspended with no line held to wake it' : 'its tmux window is gone'}`, `resume it: worker ${id} --resume (supervisor.md, recovery)`] : [...(idleOnApiError(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}), stopped on an API or network error`, `nudge it: send ${id} "the network dropped; carry on from where you were"`] : idleWithShell(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}), idle at its prompt with a background shell still running${pastBackgroundCap(w.minutes_silent, settings) ? ` past background_work_max_hours (${backgroundWorkHours(settings)} h): a hung command, or a result it lost` : ' and nothing under it using CPU'}`, `nudge it: send ${id} "check your background shell's result and carry on" (an agent can lose the result across a compaction)`] : [`silent for ${w.minutes_silent} min (phase ${w.phase})`, 'check its pane; resume it (supervisor.md, recovery)'])]));
   }
   for (const p of planners()) {
     const who = `plan-${p.feature}`;
@@ -21987,6 +23161,16 @@ function collectMetrics(since, reviewsSince = 0) {
       add('low', 'worktree-orphaned', name, `.worktrees/${name}: its ticket is ${isActive(t) ? 'merged' : `superseded by ${t.superseded_by}`}, no window, untouched for ${hours(now - touched)}h`, `look in it (git status, git log @{u}..), then worker ${id} --remove${mergeShaFor(id) && lastPhaseOf(id)?.to === 'done' ? '' : ' --force (it is not merged, or its worker never logged done; --force loses what is uncommitted)'}`);
     }
   }
+  // log-unsynced: run/log's lines past what origin holds by over a day, kept on this disk alone
+  const lu = logUnsynced();
+  if (lu) add('medium', 'log-unsynced', 'log-sync', `run/log's newest line is ${lu.hours} h past ${lu.from ? lu.from : `the log's first line (${lu.held}), and it has never been synced`}: those lines are on this machine's disk alone`, `run devteam.mjs log-sync now, and in every tick after (supervisor.md §3 step 12); it clears once the push lands`);
+  // observe-metrics-overdue: only observe-metrics writes spend lines and metrics observations
+  // (findings, weekly learning records), so a supervisor whose ticks stopped running it leaves spend
+  // trends and the Loop stale while the fleet logs on (seen for days on three fleets). Said by wait
+  // on every wake too, since a tick it starts may skip step 2.
+  // A parked fleet is held on purpose: wait's sensor lines keep its log busy, but no tick owes spend.
+  const omo = fleetMode() === 'park' ? null : observeMetricsOverdue(now);
+  if (omo) add('medium', 'observe-metrics-overdue', 'observe-metrics', `no spend line and no metrics observation ${omo.last ? `for ${omo.hours} h (the last at ${omo.last})` : `in the ${omo.hours} h since the log began`}, while the log has lines from the last ${OBSERVE_METRICS_BUSY_HOURS} h: observe-metrics hasn't run`, 'run devteam.mjs observe-metrics now, and in every tick after (supervisor.md §3 step 2): it records the spend and the findings this one waits on');
   for (const msg of openMsgs.filter((x) => now - Date.parse(x.created_at) > 30 * 60000)) add('medium', 'unanswered-message', msg.id, `${msg.kind} from ${msg.created_by}, ${Math.round((now - Date.parse(msg.created_at)) / 60000)} min old`, `reply with --re ${msg.id}`);
   // A review's page lives on the branch that asked it until its PR lands it on main; once no branch
   // or tag holds that commit and its files are not on main either (a squash merge leaves them
@@ -22018,7 +23202,9 @@ function collectMetrics(since, reviewsSince = 0) {
   // over the machine's memory ceiling, no finding suggests starting a session; memory-full says why
   const memFull = memoryFull(settings);
   let idlePlanning = 0;
-  const ready = [...ts.values()].filter((t) => isActive(t) && !isHeld(t) && !mergeShaFor(t.id) && !(activeWorker(t.id) && !stoppedLaunch(t.id)) && (t.depends_on ?? []).every((d) => mergeShaFor(d)) && !notSchedulable(t) && ticketMode(t) === 'run');
+  // a worker start in flight counts as running, as ready counts it (workersActive), and its ticket isn't ready
+  const workers = workersActive(ts);
+  const ready = [...ts.values()].filter((t) => isActive(t) && !isHeld(t) && !mergeShaFor(t.id) && !(activeWorker(t.id) && !stoppedLaunch(t.id)) && !workers.starting.includes(t.id) && (t.depends_on ?? []).every((d) => mergeShaFor(d)) && !notSchedulable(t) && ticketMode(t) === 'run');
   holdFindings(add, settings);
   packagePinFindings(add);
   // A goal's live ticket that waits, directly or through others, on work of a goal
@@ -22070,7 +23256,7 @@ function collectMetrics(since, reviewsSince = 0) {
     // Every project has one, an older one too: high (wait keeps raising it, and nothing is held back) until the supervisor has a
     // draft in front of the owner, then medium while the owner reads it.
     const strategyAsked = questions().some((q) => q.status === 'open' && q.class === 'strategy-change');
-    if (live.length && sState !== 'written') add(strategyAsked ? 'medium' : 'high', 'strategy-unwritten', strategyRel, sState === 'missing' ? `${plural(live.length, 'goal')} running and no strategy on ${settings.main_branch}` : `${plural(live.length, 'goal')} running and the strategy is still the template`, `draft it next, while work carries on, in a chore from what you can read, then ask the owner to approve it (ask --class strategy-change --from <id>; supervisor.md §1)${sState === 'missing' ? '; init writes the template' : ''}`);
+    if (live.length && sState !== 'written') add(strategyAsked ? 'medium' : 'high', 'strategy-unwritten', strategyRel, sState === 'missing' ? `${plural(live.length, 'goal')} running and no strategy on ${settings.main_branch}` : `${plural(live.length, 'goal')} running and the strategy is still the template`, `draft it next, while work carries on, in a chore from what you can read, then ask the owner to approve it (ask --class strategy-change --from <id> --links '[{"title":"The strategy","path":"${strategyRel}","ref":"chore-<slug>"}]' --options "Yes, add as drafted" "Edit" --recommendation "Yes, add as drafted"; supervisor.md §1)${sState === 'missing' ? '; init writes the template' : ''}`);
     selfFindings(add);
     exteriorFindings(add);
     const all = questions();
@@ -22110,7 +23296,7 @@ function collectMetrics(since, reviewsSince = 0) {
       if (left.length) add('medium', 'settled-not-withdrawn', q.id, `the owner answered "${String(q.answer).slice(0, 60)}", which settles ${left.join(', ')}; ${left.length > 1 ? 'they are' : 'it is'} still in the Inbox`, `withdraw ${left.length > 1 ? 'each' : 'it'}: withdraw <qid> --reason "settled by the owner's answer to ${q.id}"`);
     }
   }
-  const active = [...ts.values()].filter(countsAsWorker).length;
+  const active = workers.active.length;
   // Goals that need planning with nobody planning them: a fully defined draft goal with no design up
   // for approval, or a ready goal whose current milestone has unplanned preconditions, and no
   // planner in flight for it while planner slots are free.
@@ -22125,7 +23311,7 @@ function collectMetrics(since, reviewsSince = 0) {
     if (idlePlanning && !memFull) add('medium', 'idle-planning', `${waiting.length} goal${waiting.length > 1 ? 's' : ''}`, `${n}${cap == null ? '' : `/${cap}`} planner${n === 1 ? '' : 's'} active; nobody is planning ${waiting.map((g) => `"${g.title}"`).join(', ')}`, `start a planner for each (goals plan in parallel), or record why one waits on another's design (goal set <id> --plan-after <g-id> --reason "…"): ${waiting.slice(0, cap == null ? waiting.length : Math.max(1, cap - n)).map((g) => g.id).join(', ')}`);
   }
   // what idle capacity offers: ready tickets that don't overlap a running one's touches (ready marks those)
-  const activeIds = [...ts.values()].filter(countsAsWorker).map((t) => t.id);
+  const activeIds = workers.active;
   // in ready's order, so the workers it names first are fixes, then what a higher-priority goal waits on
   const prio = effectivePriorities(ts);
   const sevOf = (t) => { const inc = t.kind === 'fix' ? incidentOfTicket(t.id) : null; return inc ? incidentSeverity(inc) : 0; };
@@ -22169,7 +23355,7 @@ function collectMetrics(since, reviewsSince = 0) {
   // a worker's window asked of tmux itself: windowGone reads a missing session as unknown, not gone.
   // A suspended one (suspend_idle_minutes) is there too: its window closed only to free memory while
   // it waits, and the line sent to it brings it back, so the fleet waiting on you is not idle
-  const aliveWorker = (t) => countsAsWorker(t) && (freshly(workerState(t.id)?.minutes_silent) || onSupervisor(t.id)) && (!!resolvePane(tmuxTarget(t.id)).target || sessionSuspended(t.id));
+  const aliveWorker = (t) => countsAsWorker(t) && (freshly(workerState(t.id)?.minutes_silent) || onSupervisor(t.id) || !!backgroundWork(t.id, workerState(t.id)?.minutes_silent ?? Infinity, settings)) && (!!resolvePane(tmuxTarget(t.id)).target || sessionSuspended(t.id));
   // a planner: plannerDown's alive (a window, and a sign of life within stale_after_minutes, a wait
   // on the supervisor, its pane at work, or a prompt in it), less one waiting on the owner; a
   // suspended one waiting on the supervisor as well (plannerDown reads it as down on purpose)
@@ -22310,6 +23496,11 @@ function collectMetrics(since, reviewsSince = 0) {
     const id = SESSION_ID.test(accounts.supervisor_limit.session ?? '') ? accounts.supervisor_limit.session : null;
     add('high', 'supervisor-at-limit', 'supervisor', `the supervisor stopped at a usage limit: "${accounts.supervisor_limit.text}"${accounts.supervisor_limit.refused ? `; not restarted: ${String(accounts.supervisor_limit.refused).slice(0, 200)}` : ''}`, `once an account has room, exit it and resume its session (Claude Code: /exit, then ${id ? supervisorRecovery(id) : 'claude --resume, choosing its conversation'}): a running session keeps the limit even after the login changes`);
   }
+  // the watchdog (kit-295): a supervisor out of its loop past three looks, and a dashboard that stopped
+  const quiet = supervisorQuietNow(accounts);
+  if (quiet) { const w = quietWords(quiet); add('high', 'supervisor-quiet', 'supervisor', w.detail, w.suggestion); }
+  const dashDown = dashboardDown();
+  if (dashDown) add('high', 'dashboard-down', 'dashboard', `the dashboard's minute stamp (run/dashboard-tick.json) is ${dashDown.minutes} min old: it has stopped, so nothing relaunches gone sessions, presses a lost Enter or watches the supervisor (run/dashboard.log says why)`, `restart it from the main checkout (supervisor.md §11): ${dashboardRespawn(tmuxSession())}`);
   if (prodKey && (settings.worktree_files ?? []).includes(prodKey)) add('high', 'production-key-in-worktrees', prodKey, `settings.worktree_files copies ${prodKey}, which decrypts production's credentials, into every worker's worktree`, `the owner's change (settings, gate-change): give agents only development and test keys. ${prodKey === 'config/master.key' ? 'Move production secrets to config/credentials/production.yml.enc with its own production.key, kept only on the platform and in the owner\'s shell, then' : 'Then'} drop ${prodKey} from worktree_files (code-style.md §10)`);
   // Spend, for the improvement loop (supervisor.md §9): what costs more than it should.
   if (m.cost.source === 'measured') {
@@ -22343,11 +23534,30 @@ function collectMetrics(since, reviewsSince = 0) {
     const st = recent ? all.last_7d : all;
     if (st && st.first_passes >= EFF_MIN_PASSES() && st.rejection_rate > 0.6) add('medium', 'review-churn', `${stage} review`, `${Math.round(100 * st.rejection_rate)}% of ${stage} first passes${recent ? ` in the last ${RECENT_DAYS} days` : ''} were rejected (${st.rejected} of ${st.first_passes})${st.top_blocking_rules?.length ? `; most cited: ${st.top_blocking_rules.slice(0, 3).map((x) => `${x.rule} ×${x.count}`).join(', ')}` : ''}`, `turn what first passes keep citing into what new sessions are told from the start: a lesson scoped to who writes the ${stage} (it reaches every new prompt), or a fix to the ${stage} template; or, if reviewers block on what isn't Critical or Important, fix the review prompt`);
   }
+  // a worker's spec or plan approved with --no-selfcheck: the flag is for a draft no worker wrote (worker.md §4)
+  // one per ticket and stage, so an ack of one stage's never sets the other's aside
+  for (const x of m.approvals.unchecked_worker_drafts) add('medium', 'approval-unchecked', `${x.ticket} ${x.stage}`, x.changed ? `its ${x.stage} changed after its approval${x.why ? ` (with --no-selfcheck, "${String(x.why).slice(0, 80)}")` : ''}, and no passing self-check read the draft committed now` : `its ${x.stage} approved with --no-selfcheck ("${String(x.why ?? '').slice(0, 80)}"), though its worker logged work on it first`, `if the worker wrote the draft, have it run selfcheck ${x.stage} and approve the checked draft again; if no worker did (the owner wrote it), ack it with that reason`);
   const mt = m.model_tiers;
   if (mt && mt.unrouted.length >= TIER_MIN_TICKETS()) add('medium', 'fast-tasks-unrouted', 'build', `${mt.unrouted.length} of ${mt.tickets} recent tickets planned fast tasks (${mt.unrouted.reduce((a, x) => a + x.fast_tasks, 0)} of ${mt.unrouted.reduce((a, x) => a + x.tasks, 0)}) but spent under 5% of their build on a cheaper model (a floor: a worker's own cheap subagents count toward it too): ${mt.unrouted.slice(0, 4).map((x) => x.id).join(', ')}${mt.unrouted.length > 4 ? ', …' : ''}`, `have workers hand each \`Model: fast\` task to a subagent on settings.model_tiers.fast (worker.md §3); building it in the worker's own session is the exception, with its reason in the plan. Model misses so far: ${mt.misses} of ${mt.fast_tasks} fast tasks`);
   const unpriced = Object.entries(m.cost.unpriced_models ?? {});
   if (unpriced.length) add('low', 'unpriced-model', unpriced.map(([k]) => k).join(', '), `${unpriced.map(([k, n]) => `${k}: ${(n / 1e6).toFixed(1)}M tokens`).join('; ')} with no price, so spend undercounts`, 'the owner adds them to settings.model_prices ($ per million tokens: input, output, cache_read, cache_write; a "(fast)" one needs fast_multiple, its fast-mode multiple of those)');
-  if (m.escaped_defects) add('high', 'escaped-defects', `${m.escaped_defects}`, 'defects found after merge', 'retro: which review or gate should have caught each one');
+  // The escaped-defects finding counts a window, not all time: defects since the last retro (where
+  // each is worked through), or in the last ESCAPED_WINDOW_DAYS when that is shorter or there is no
+  // retro. Counted all time, one old defect kept it firing every day, acked every day for nothing.
+  // m.escaped_defects, the metric, is not windowed: it counts metrics' own --since (all time by default).
+  {
+    const retro = lastRetro();
+    const retroAt = retro ? Date.parse(retro.created_at) : null;
+    const byRetro = retroAt !== null && retroAt > now - ESCAPED_WINDOW_DAYS * DAY;
+    const from = byRetro ? retroAt : now - ESCAPED_WINDOW_DAYS * DAY;
+    const all = logObjects('observation').filter((o) => o.kind === 'escaped-defect');
+    const n = all.filter((o) => Date.parse(o.created_at) > from).length;
+    const window = byRetro ? `since the last retro (${dateOnly(retro.created_at)})` : `in the last ${ESCAPED_WINDOW_DAYS} days${retro ? '' : ' (no retro yet)'}`;
+    // The subject is the all-time total, not n: n goes down (a retro, or defects ageing out), so a new
+    // defect could repeat a subject already acked and stay hidden for finding_ack_hours. The total only
+    // goes up, so each new defect is a new subject; it is also the subject acks before the window used.
+    if (n) add('high', 'escaped-defects', `${all.length}`, `${plural(n, 'defect')} found after merge ${window}; ${m.escaped_defects} ${m.since ? `since ${dateOnly(m.since)}` : 'all time'}`, 'retro: which review or gate should have caught each one');
+  }
   // Component lines on main: a gap is a severity-4 observation.
   // One per repo: home, then each repo link this machine can read (link-unreachable covers the rest).
   for (const name of ['home', ...Object.entries(settings.links ?? {}).filter(([, l]) => LINK_KINDS[l?.kind]?.hostsComponents).map(([id]) => id)]) {
@@ -22455,6 +23665,33 @@ function collectMetrics(since, reviewsSince = 0) {
   // not by a finding set aside: that ack is on the cover, never on the move.
   const moves = nextMoves();
   for (const x of moveFindings(moves, f.filter((x) => !ackOf(x)), now)) add(x.severity, x.kind, x.subject, x.detail, x.suggestion);
+  // a silent worker that is a stuck root: its stale-worker finding is the one that names the goals
+  // behind it (its own move is unflagged, so moveFindings has none to name them on)
+  { const gs = staleGoals(moves); for (const x of f) if (x.kind === 'stale-worker' && gs.has(String(x.subject))) x.detail += `; ${gs.get(String(x.subject)).length === 1 ? 'a goal waits' : `${gs.get(String(x.subject)).length} goals wait`} on it: ${gs.get(String(x.subject)).map((t) => `"${t}"`).join(', ')}`; }
+  // the queue's shape: a long line names what makes it long, and a graph that can't use the fleet's
+  // capacity says so (parallelism-low), with its best cuts
+  const why = edgeWhy(ts);
+  const openTs = new Map([...ts.values()].filter((t) => isActive(t) && !mergeShaFor(t.id)).map((t) => [t.id, t]));
+  const lineWhy = (m) => {
+    if (m.ref?.kind !== 'ticket' || !openTs.has(m.ref.id)) return null;
+    const seen = new Set(), files = new Map(), st = [m.ref.id];
+    let edges = 0, hits = 0;
+    while (st.length) {
+      const a = st.pop();
+      if (seen.has(a)) continue;
+      seen.add(a);
+      for (const d of (openTs.get(a).depends_on ?? []).filter((x) => openTs.has(x))) {
+        edges++;
+        const c = why(a, d);
+        if (c.class === 'collision') { hits++; for (const f of c.files) files.set(f, (files.get(f) ?? 0) + 1); }
+        st.push(d);
+      }
+    }
+    const top = [...files].sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0])).slice(0, 3).map(([f, n]) => `${f} (${n})`);
+    return hits ? `${hits} of the ${edges} edges in its line only keep touches apart (D4), most over ${top.join(', ')}` : null;
+  };
+  for (const x of longChainFindings(moves, now, lineWhy)) add(x.severity, x.kind, x.subject, x.detail, x.suggestion);
+  { const sh = graphShapeNow(); const x = parallelismFinding(sh, sh.slot_wait || !!memoryFull(settings)); if (x) add(x.severity, x.kind, x.subject, x.detail, x.suggestion); }
   writeMovesCache(moves);
   // The ack budget (next-move@1's rung 2 from acks): an ack renewed every day would set a finding aside
   // for good. One set aside ack_budget times in its current run is spent: high, marked ack_spent, and
@@ -22537,6 +23774,10 @@ const findingObsRefs = (key) => logObjects('observation').filter((o) => o.source
 // within its days, and while the finding reads as it did when asked (rulingHolds: its detail, but
 // for an age, and its severity no higher). The supervisor's own acks and the
 // budget are untouched: the owner's line counts in ackCount as every finding-ack does.
+// A choice label that offers to set something aside, as a whole: "Set aside", "Set it aside",
+// "set-aside" (any case, spacing or hyphens, a closing . or !). A longer label ("Set aside the old
+// design", "Set aside for now") is left alone: it says what it sets aside or when, and is the asker's.
+const isSetAsideLabel = (s) => /^set[\s-]+(?:it[\s-]+)?aside[.!]?$/i.test(String(s ?? '').trim());
 const OWNER_ACK_DAYS = 30;
 const OWNER_ACK_DAYS_MAX = 90;
 // The facts: the detail as it reads, but for its clock: every number with a time unit ("5 min", "3 h",
@@ -22550,7 +23791,11 @@ const OWNER_ACK_DAYS_MAX = 90;
 // test/ack-budget.test.mjs probes every finding template the kit writes, clock against measurement.
 const MEASURED_DURATION = new Set(['slow-gate', 'slow-test', 'reply-slow', 'probe-costly']);
 const COUNTDOWN = new Set(['cert-expiring']);
-const ackFacts = (d, kind, severity) => { const t = String(d ?? '').replace(/\s+/g, ' ').trim(); return MEASURED_DURATION.has(kind) || (COUNTDOWN.has(kind) && severity === 'high') ? t : t.replace(/\b\d+(?:\.\d+)?\s?(?:ms|s|m|h|d|w|[Ss]ecs?|[Ss]econds?|[Mm]ins?|[Mm]inutes?|[Hh]rs?|[Hh]ours?|[Dd]ays?|[Ww]eeks?|[Mm]onths?)(?:\(s\))?(?![\w%])/g, '#t'); };
+// escaped-defects reads the same whatever its detail says: its subject, the all-time total, changes
+// with each new defect, while the detail's window count and retro date change with time alone (a
+// defect ageing out, a retro), which must not end the owner's Yes; a Yes given on the older detail
+// ("defects found after merge") holds too.
+const ackFacts = (d, kind, severity) => { if (kind === 'escaped-defects') return 'defects found after merge'; const t = String(d ?? '').replace(/\s+/g, ' ').trim(); return MEASURED_DURATION.has(kind) || (COUNTDOWN.has(kind) && severity === 'high') ? t : t.replace(/\b\d+(?:\.\d+)?\s?(?:ms|s|m|h|d|w|[Ss]ecs?|[Ss]econds?|[Mm]ins?|[Mm]inutes?|[Hh]rs?|[Hh]ours?|[Dd]ays?|[Ww]eeks?|[Mm]onths?)(?:\(s\))?(?![\w%])/g, '#t'); };
 const SEV_RANK = { low: 0, medium: 1, high: 2 };
 // A finding as the owner's ruling still covers it: what it says reads the same (ackFacts), and its
 // severity (as raised, before the ack budget's raise: x.base) is no higher than when asked.
@@ -22633,7 +23878,8 @@ function cmdAck() {
   // ack would be recorded as the owner's, and one of a merge commit would never lapse
   const session = ['DEVTEAM_TICKET', 'DEVTEAM_FEATURE'].find((k) => process.env[k]);
   if (flags.owner && session) die(`ack --owner is the owner's: it doesn't run in a worker's or planner's session (${session}=${process.env[session]}); send the supervisor what can wait`);
-  const live = collectMetrics(0).findings.find((x) => x.kind === kind && x.subject === subject);
+  // the finding looked up at one sha, in a few git calls; the caches go before anything is written
+  const live = readsAtOneSha(() => collectMetrics(0).findings.find((x) => x.kind === kind && x.subject === subject));
   if (!live) die(`no current finding ${kind} "${subject}" (devteam.mjs metrics lists them)`);
   const by = flags.owner ? ownerWriter().by : (supervisorOnly('ack'), 'supervisor');
   // the ack budget (collectMetrics): past it, the supervisor acts, holds or asks the owner. Counted
@@ -22731,6 +23977,7 @@ function cmdMetrics() {
     `cost by phase: ${kv(m.phase_usd, '$')}; total $${m.cost.usd_total}; per merged ticket ${m.cost.usd_per_merged_ticket === null ? '-' : `$${m.cost.usd_per_merged_ticket}`}`,
     `gates (median): ${m.gates.gates.map((g) => `${g.gate} ${g.median_seconds}s (fail ${Math.round(g.fail_rate * 100)}%)`).join(', ') || '-'}`,
     `first-pass rejection: ${Object.entries(m.reviews.by_stage).map(([k, v]) => `${k} ${v.rejected}/${v.first_passes}${v.last_7d?.first_passes ? ` (last ${RECENT_DAYS} days ${v.last_7d.rejected}/${v.last_7d.first_passes})` : ''}${m.since && v.undated ? ` (${v.undated} undated left out)` : ''}`).join(', ') || '-'}; false positives ${m.reviews.false_positive_rate ?? '-'}`,
+    `approvals (checked / --no-selfcheck / before the check): ${Object.entries(m.approvals.by_stage).map(([k, v]) => `${k} ${v.checked}/${v.skipped}/${v.unrecorded}${v.last_7d.checked + v.last_7d.skipped ? ` (last ${RECENT_DAYS} days ${v.last_7d.checked}/${v.last_7d.skipped})` : ''}`).join(', ')}`,
     `blocking categories (first passes): ${categoryStages.map(([k, v]) => `${k} ${v.top_blocking_categories.slice(0, 3).map((c) => `${c.category} ${c.count}`).join(', ')}`).join('; ') || '-'}`,
     `messages: ${m.messages.still_open} of ${m.messages.expecting_reply} awaiting reply; median reply ${m.messages.median_reply_minutes ?? '-'} min`,
     `owner questions: ${m.owner_questions.open} open of ${m.owner_questions.asked}; median answer ${m.owner_questions.median_answer_hours ?? '-'}h; answer rate (14d) ${m.owner_questions.answer_rate_14d ?? '-'}`,
@@ -22888,18 +24135,26 @@ function holdCauseWords(ref) {
 //               queue for a slot or memory); shown, never raises a finding
 //   via         null, or "ticket:<id>" | "planner:<feature>" | "goal:<g-id>" | "chore:<slug>": a copied
 //               move (a goal's lead ticket's, planner's, chore's or plan_after goal's; a ticket's
-//               dependency's); it shows its source's flag, and findings are raised only on the source
-//   flag        null | owed | stalled | none, set by age and holder alone (a covering finding never
+//               dependency's); it shows its source's flag (a wait on tickets shows its line's: chain),
+//               and findings are raised only on the source
+//   flag        null | owed | stalled | none | waiting, set by age and holder (a covering finding never
 //               clears it): owed when the supervisor holds it past next_move_owed_minutes; a chore with
 //               no PR yet (C4) is never owed, it goes straight to stalled; a hold whose causes are all
 //               done or whose date has gone by (T2b's release and review-hold, G3's) is owed at once;
 //               stalled when unchanged past
 //               next_move_stall_hours, whatever the holder; none for the rows with no next move (G20,
-//               T14), held by nobody; null otherwise, and always null when quiet
+//               T14), held by nobody; null otherwise, and always null when quiet. Waiting is a valid
+//               wait, never aged into stalled: a ticket hold (T2b's held), and a wait on tickets (T9,
+//               and the goals that copy it) whose roots are all healthy (rootStuck); such a wait is
+//               stalled, at once, only when a root is stuck, and a broken graph (T9b, T9c) is too
 //   rung        0 | 1 | 2 on the age ladder: 0 fresh, 1 owed, 2 stuck (stalled, or its finding or a
 //               covering finding on a subject of its own acked ack_budget times (default 3) on one
 //               subject since `since`, moveAcked()); so an owed move is at
 //               rung 1 or 2, a stalled one at 2, a quiet one stays 0
+//   chain       on a wait on tickets only (T9's waits-for-ticket, and a goal's copy of it), absent on
+//               every other: { "ahead": the tickets in line before it, "depth": its longest line,
+//               "roots": [ { "id", "move", "words", "holder", "stuck" } ] }: the tickets at the line's
+//               end that wait on no other, each its own move, stuck by rootStuck()
 //   chore       on a chore: move only (absent on every other): { branch: "chore-<slug>", ahead: the
 //               commits main lacks, pr: null | { number, url }, for: [ the refs from chore start --for ] }
 //   wait        on a ticket move whose hold names its causes (held_for) only, absent on every other:
@@ -22907,7 +24162,7 @@ function holdCauseWords(ref) {
 //               as held_for gives it (ref), in words, and its state open | resolved | failed
 //               (waitCause()); until the hold's held_until. A page shows what the hold waits on from it
 //               without a second read
-// Every field but chore and wait is always present; ref, command, quiet, via and flag carry null,
+// Every field but chore, wait and chain is always present; ref, command, quiet, via and flag carry null,
 // never go missing.
 //
 // Its five places:
@@ -22922,13 +24177,13 @@ function holdCauseWords(ref) {
 // test/fixtures/next-moves/, and for the waits goal's additions (its subjects, ref kinds o, t and a, and
 // wait) test/fixtures/waits/. via gains no values: the new rows copy moves from tickets and chores.
 // The closed lists, one per line (test/next-moves.test.mjs reads them):
-// values fields: subject | move | words | holder | ref | title | since | command | covered_by | quiet | via | flag | rung | chore | wait
+// values fields: subject | move | words | holder | ref | title | since | command | covered_by | quiet | via | flag | rung | chore | wait | chain
 // values subject: goal: | ticket: | planner: | chore: | follow-up: | thread: | answer: | duty: | record:
 // values holder: owner | supervisor | planner | worker | nobody
 // values ref.kind: q | m | ticket | goal | chore | pr | o | t | a
 // values quiet: null | hold | drain | queue
 // values via: null | ticket: | planner: | goal: | chore:
-// values flag: null | owed | stalled | none
+// values flag: null | owed | stalled | none | waiting
 // values rung: 0 | 1 | 2
 // values chore: branch | ahead | pr | for
 // values wait.state: open | resolved | failed
@@ -22987,6 +24242,10 @@ const isoOf = (t) => new Date(t).toISOString();
 // supervisor does. Rung 2 from acks (moveAcked) is newMove's.
 function moveFlag(m) {
   if (m.quiet) return { flag: null, rung: 0 };
+  // a valid wait (a hold, a place in line behind healthy roots) is never aged into stalled
+  if (m.flag === 'waiting') return { flag: 'waiting', rung: 0 };
+  // stalled at once (T9b, T9c, a line behind a stuck root) stays stalled when read back from the cache
+  if (m.flag === 'stalled') return { flag: 'stalled', rung: 2 };
   if (m.holder === 'nobody') return { flag: 'none', rung: 0 };
   const age = Date.now() - Date.parse(m.since);
   if (age > moveSetting('next_move_stall_hours') * 3600000) return { flag: 'stalled', rung: 2 };
@@ -23000,6 +24259,9 @@ function newMove(subject, title, o) {
   // causes done or its date gone by) is owed at once, not after next_move_owed_minutes
   if (o.owedNow && m.holder === 'supervisor' && !f.flag) Object.assign(m, { flag: 'owed', rung: 1 });
   else Object.assign(m, o.neverOwed && f.flag === 'owed' ? { flag: null, rung: 0 } : f);
+  // a valid wait is waiting however old (T2b's hold); a broken graph (T9b, T9c) is stuck at once
+  if (!m.quiet && o.waiting) Object.assign(m, { flag: 'waiting', rung: 0 });
+  if (!m.quiet && o.stalledNow) Object.assign(m, { flag: 'stalled', rung: 2 });
   // an owed move whose finding has been acked through the budget is stuck, as a stalled one is
   if (m.rung === 1 && moveAcked(m)) m.rung = 2;
   return m;
@@ -23016,8 +24278,89 @@ function moveAcked(m) {
 // A copied move: its source's holder, since, flag and rung (and what it is, unless the row says),
 // on this subject, via the source. Never its wait: that is the held ticket's own (next-move@1).
 const copiedMove = (subject, title, src, o = {}) => { const { wait, ...rest } = src; return { ...rest, ...o, subject, title, via: src.subject }; };
+// Waiting or stalled (one rule, wherever a wait shows). A move that waits on tickets is resolved down
+// to its roots: the tickets in its line that wait on no other (in flight, held, asking the owner,
+// ready, or stuck). It is waiting while every root is healthy, and stalled only when one is stuck:
+// its own move stalled or with no next move, or owed where the move says it is broken (a worker
+// exited, gone or parked to resume, a hold past its date or whose causes ended, a broken edge, T9b,
+// or a cycle, T9c), or a worker in flight silent past stale_after_minutes. A root only owed (a start
+// with a free slot, a word, a merge) keeps its line waiting until it stalls; its own finding names it. A root waiting on the owner (T3, P1) is a known
+// wait, never stuck: the question names it.
+function rootStuck(m, stale = false) {
+  if (stale) return true;
+  if (!m || m.quiet || m.holder === 'owner') return !m;
+  if (m.flag === 'stalled' || m.flag === 'none') return true;
+  // owed only (a start, a word, a merge not yet given) keeps the line waiting until it stalls; a
+  // move that says the root is broken is stuck at once: a worker to resume, a hold that has ended
+  return m.flag === 'owed' && ['resume', 'resume-worker', 'release', 'review-hold', 'fix-dependency', 'break-cycle'].includes(m.move);
+}
+// A wait's move from its line ({ ahead: Set of ids, depth, roots: Map id -> { id, m, stuck } }):
+// a copy of its lead root's move (a stuck one first, then the oldest), waiting at rung 0 or stalled
+// at rung 2, never quiet (waiting is the calm state), with chain: { ahead: how many tickets are in
+// line before it, depth: the longest line, roots: [ { id, move, words, holder, stuck } ] }.
+function waitMove(subject, title, ch, o) {
+  const roots = [...ch.roots.values()].sort((a, b) => b.stuck - a.stuck || a.m.since.localeCompare(b.m.since) || a.id.localeCompare(b.id));
+  if (!roots.length) return newMove(subject, title, { move: 'no-next-move', words: 'No next move: what it waits on has none', holder: 'nobody', since: o.since });
+  const stuck = roots.filter((r) => r.stuck);
+  const n = ch.ahead.size;
+  const lower = (w) => `${w.charAt(0).toLowerCase()}${w.slice(1)}`;
+  const one = (r) => `${r.id} (${lower(r.m.words)})`;
+  const ahead = `${n} ticket${n === 1 ? '' : 's'} ahead`;
+  const words = stuck.length ? `Stalled behind ${one(stuck[0])}${stuck.length > 1 ? ` and ${stuck.length - 1} more stuck` : ''}: ${ahead}`
+    : `Waiting in line: ${ahead}, root ${one(roots[0])}${roots.length > 1 ? ` and ${roots.length - 1} more` : ''}`;
+  const chain = { ahead: n, depth: ch.depth, roots: roots.map((r) => ({ id: r.id, move: r.m.move, words: r.m.words, holder: r.m.holder, stuck: r.stuck })) };
+  return { ...copiedMove(subject, title, roots[0].m, { move: 'waits-for-ticket', words, ...o, chain }), quiet: null, flag: stuck.length ? 'stalled' : 'waiting', rung: stuck.length ? 2 : 0 };
+}
+// The cycles in a dependency graph (Map id -> [ids it depends on]): every id in a strongly connected
+// component with a cycle (two or more ids, or one on itself) maps to { key: the component's least id,
+// cycle: one cycle through the key, the key first and last }. Tarjan's, without recursion.
+function depCycles(g) {
+  const index = new Map(), low = new Map(), on = new Set(), stack = [], out = new Map();
+  let n = 0;
+  for (const start of g.keys()) {
+    if (index.has(start)) continue;
+    const work = [[start, 0]];
+    index.set(start, n); low.set(start, n); n++; stack.push(start); on.add(start);
+    while (work.length) {
+      const top = work.at(-1);
+      const [v, i] = top;
+      const ds = (g.get(v) ?? []).filter((d) => g.has(d));
+      if (i < ds.length) {
+        top[1]++;
+        const d = ds[i];
+        if (!index.has(d)) { index.set(d, n); low.set(d, n); n++; stack.push(d); on.add(d); work.push([d, 0]); }
+        else if (on.has(d)) low.set(v, Math.min(low.get(v), index.get(d)));
+        continue;
+      }
+      work.pop();
+      if (work.length) { const u = work.at(-1)[0]; low.set(u, Math.min(low.get(u), low.get(v))); }
+      if (low.get(v) !== index.get(v)) continue;
+      const comp = [];
+      for (let x; x !== v;) { x = stack.pop(); on.delete(x); comp.push(x); }
+      if (comp.length === 1 && !(g.get(v) ?? []).includes(v)) continue;
+      const inC = new Set(comp);
+      const key = [...comp].sort()[0];
+      // the shortest way round from the key back to it, inside the component
+      const prev = new Map();
+      const q = [key];
+      let end = null;
+      for (let k = 0; k < q.length && !end; k++) for (const d of g.get(q[k]) ?? []) {
+        if (!inC.has(d)) continue;
+        if (d === key) { end = q[k]; break; }
+        if (!prev.has(d)) { prev.set(d, q[k]); q.push(d); }
+      }
+      const path = [key];
+      for (let x = end; x !== key; x = prev.get(x)) path.splice(1, 0, x);
+      path.push(key);
+      for (const x of comp) out.set(x, { key, cycle: path });
+    }
+  }
+  return out;
+}
 const qRef = (q) => ({ kind: 'q', id: q.id });
-const askedMove = (q) => ({ move: 'answer-question', words: `Answer: ${q.question}`, holder: 'owner', ref: qRef(q), since: q.asked_at, covered_by: [{ kind: 'owner-question-waiting', subject: q.id }] });
+// an open owner question is a known wait that names it: waiting, never stalled (owner-question-waiting
+// is its reminder)
+const askedMove = (q) => ({ move: 'answer-question', words: `Answer: ${q.question}`, holder: 'owner', ref: qRef(q), since: q.asked_at, covered_by: [{ kind: 'owner-question-waiting', subject: q.id }], waiting: true });
 const PLANNING_COVER = [{ kind: 'idle-planning', subject: '*' }, { kind: 'memory-full', subject: '*' }];
 // goal-at-target's quiet rule: a goal-met question about the goal open, or one answered after this
 // reading, or a No about the same value and basis, which stands until the value moves or the goal
@@ -23147,7 +24490,7 @@ function goalMovesNow() {
     if (no && !sameAnswer(no.answer, GOAL_MET_CHOICES[0].label)) {
       const note = String(no.answer).includes(' — ') ? String(no.answer).split(' — ').slice(1).join(' — ').trim() : '';
       if (!ts.some((t) => t.created_at > no.answered_at)) return at({ move: 're-plan-after-no', words: `Re-plan: you said it isn't met yet${note ? ` (${note})` : ''}`, holder: 'supervisor', since: no.answered_at }); // G18
-      if (read && lastMerge > no.answered_at && last && no.met?.basis === goalMetBasis(g) && no.met?.reading?.value === last.measure.value) return at({ move: 're-plan-or-change-measure', words: "Work merged since your No and the measure hasn't moved: re-plan, or propose a change to the measure", holder: 'supervisor', since: lastMerge, command: `ask --class goal-change --goal ${id} --change '{"measure": …}' --question "…"` }); // G18b
+      if (read && lastMerge > no.answered_at && last && no.met?.basis === goalMetBasis(g) && no.met?.reading?.value === last.measure.value) return at({ move: 're-plan-or-change-measure', words: "Work merged since your No and the measure hasn't moved: re-plan, or propose a change to the measure", holder: 'supervisor', since: lastMerge, command: `ask --class goal-change --goal ${id} --change '{"measure": …}' --question "…" --recommendation "…"` }); // G18b
     }
     if (last && (currentMilestone(g) || !reached(g, m.target, last.measure.value))) return at({ move: 're-plan-measure-short', words: "Re-plan: the work merged but the measure didn't move enough", holder: 'supervisor', since: last.created_at }); // G19
     return at({ move: 'no-next-move', words: 'No next move', holder: 'nobody', since: lastChange }); // G20
@@ -23191,9 +24534,11 @@ function openAsksBy() {
     return by;
   });
 }
-// The ticket rows, T1 to T14 (T2b after T3), first match wins: one move per active, unmerged
-// ticket, by id (designs/every-goal-always-has-a-next-move.md). A ticket waiting on a dependency
-// copies that dependency's move (T9, via).
+// The ticket rows, T1 to T14 (T9c after T2, T2b after T3, T9b before T9), first match wins: one move
+// per active, unmerged ticket, by id (designs/every-goal-always-has-a-next-move.md). A ticket waiting
+// on dependencies copies its line's lead root's move (T9, via; waitMove), waiting or stalled; one
+// with a dependency that doesn't exist or was closed unmerged has its own move to fix it (T9b), and
+// the least id of a dependency cycle one to break it (T9c), both stalled at once.
 function ticketMoves() {
   return memo('ticket-moves', () => {
     const ts = tickets();
@@ -23201,7 +24546,8 @@ function ticketMoves() {
     const openQs = questions().filter((q) => q.status === 'open').sort((a, b) => a.asked_at.localeCompare(b.asked_at));
     const asks = openAsksBy();
     const fleetDrain = draining();
-    const activeIds = [...ts.values()].filter(countsAsWorker).map((t) => t.id);
+    // a worker start in flight counts as running, as ready counts it
+    const { active: activeIds, starting: startingIds } = workersActive(ts);
     let memFull;
     // when a slot last freed: the latest merge of any ticket, or the latest park
     let freed;
@@ -23214,11 +24560,21 @@ function ticketMoves() {
       if (!done.has(t.id)) { visiting.add(t.id); done.set(t.id, ticketRow(t)); visiting.delete(t.id); }
       return done.get(t.id);
     };
+    // the open graph: each active, unmerged ticket's unmerged dependencies that are themselves open
+    // (a missing or closed one is T9b's), and its cycles (depCycles)
+    const openDeps = (t) => (t.depends_on ?? []).filter((d) => !mergeShaFor(d));
+    const cyc = depCycles(new Map([...ts.values()].filter((t) => isActive(t) && !mergeShaFor(t.id)).map((t) => [t.id, openDeps(t).filter((d) => ts.get(d) && isActive(ts.get(d)))])));
+    // a waiting ticket's line (T9): { ahead, depth, roots }; and the workers in flight gone silent
+    const chains = new Map();
+    const stale = new Set();
     function ticketRow(t) {
       const id = t.id;
       const title = t.title ?? id;
       const at = (o) => newMove(`ticket:${id}`, title, o);
       if (!isActive(t) || mergeShaFor(id)) return null; // T1
+      // a dependency cycle never moves, whatever its goals' park (unparking can't free it): its least id holds the one move that names it, stuck at once
+      const loop = cyc.get(id);
+      if (loop?.key === id) return at({ move: 'break-cycle', words: `Break the dependency cycle: ${loop.cycle.join(' → ')}`, holder: 'supervisor', ref: { kind: 'ticket', id: loop.cycle[1] }, since: loop.cycle.map((x) => (ts.get(x).updates ?? []).at(-1)?.at ?? ts.get(x).created_at).sort().at(-1), command: `ticket set ${id} --json '{"depends_on": […]}'`, stalledNow: true }); // T9c
       const mode = ticketMode(t);
       if (mode === 'park' || mode === 'let-go') {
         const g = ticketGoals(t).find((x) => ['park', 'let-go'].includes(goalMode(x)));
@@ -23236,7 +24592,7 @@ function ticketMoves() {
         // a hold ends when what it waits on does, or when its date goes by: then it is owed at once
         const e = holdEnd(t.held_for, t.held_until, heldAt);
         const m = e ? at({ move: e.move, words: holdEndWords(e), holder: 'supervisor', since: e.since, command: `ticket release ${id}`, owedNow: true }) // T2b, its causes ended or its date gone by
-          : at({ move: 'held', words: `Held: ${t.held.trim()}. Release it, or ask`, holder: 'supervisor', since: heldAt, command: `ticket release ${id} --reason "…"`, neverOwed: true }); // T2b
+          : at({ move: 'held', words: `Held: ${t.held.trim()}. Release it, or ask`, holder: 'supervisor', since: heldAt, command: `ticket release ${id} --reason "…"`, waiting: true }); // T2b, a valid wait: waiting, never stalled
         if (wait) m.wait = wait;
         return m;
       }
@@ -23255,6 +24611,8 @@ function ticketMoves() {
       if (phase === 'awaiting-word') return at({ move: 'give-word', words: `Give the word, or merge${resumeFirst}`, holder: 'supervisor', since: run, command: `send ${id} "…" --kind ruling${msg ? ` --re ${msg.id}` : ''}`, covered_by: [{ kind: 'waiting-on-supervisor', subject: id }] }); // T5
       const depOpen = (t.depends_on ?? []).find((d) => !mergeShaFor(d));
       if (msg || (phase === 'blocked' && !depOpen)) return at({ move: 'answer-message', words: `Answer its message${resumeFirst}`, holder: 'supervisor', ref: msg ? { kind: 'm', id: msg.id } : null, since: msg ? msg.created_at : run, command: `send ${id} "…" --kind ruling${msg ? ` --re ${msg.id}` : ''}`, covered_by: [{ kind: 'blocked', subject: id }, { kind: 'blocked-without-question', subject: id }, ...(msg ? [{ kind: 'unanswered-message', subject: msg.id }] : [])] }); // T6
+      // parked under a running goal: owed a resume, a dependency open or not (plan-ahead specs and
+      // plans beside it), so a stuck root, never a place in line
       if (phase === 'parked' && ['run', 'drain'].includes(mode) && !fleetDrain) return at({ move: 'resume', words: 'Resume it', holder: 'supervisor', since: run, command: `worker ${id} --resume`, covered_by: [{ kind: 'parked-under-run', subject: id }] }); // T7
       // an Upkeep chore ticket runs a recurring job: recurring-stuck on that job covers its move too
       const job = t.feature === CHORES ? recurringChores.refJob(id) : null;
@@ -23263,13 +24621,34 @@ function ticketMoves() {
       // suspended in a working phase and owed nothing now (its owner question answered): a line resumes it
       if (phase in PHASE_WORDS && !notStarted && asleep && !heldPending(suspendedHeldKey(id))) return at({ move: 'send-next-step', words: 'Send it its next step (suspended: the line you send resumes it)', holder: 'supervisor', since: w.last_seen, command: `send ${id} "…"` }); // T8b, suspended
       if (phase in PHASE_WORDS && !notStarted && down && !asleep) return at({ move: 'resume-worker', words: `Resume the worker (${down})`, holder: 'supervisor', since: w.last_seen, command: `worker ${id} --resume` }); // T8b, uncovered: move-owed and move-stalled reach it
+      // silent past stale_after_minutes (stale-worker's rule): a root that is stuck, not one in line
+      // (background work of its own, up to background_work_max_hours, is working: backgroundWork)
+      if (phase in PHASE_WORDS && !notStarted && w.minutes_silent > (s.stale_after_minutes ?? SETTINGS_DEFAULTS.stale_after_minutes) && !(sessionSuspended(id) && heldPending(suspendedHeldKey(id))) && !backgroundWork(id, w.minutes_silent, s)) stale.add(id);
       if (phase in PHASE_WORDS && !notStarted) return at({ move: phase === 'final-review' ? 'final-review' : phase, words: PHASE_WORDS[phase], holder: 'worker', since: run, covered_by: [...['stale-worker', 'agent-exited', 'blocked-prompt'].map((kind) => ({ kind, subject: id })), ...stuck] }); // T8
       if ((notStarted || phase === 'blocked') && depOpen) {
-        const d = ts.get(depOpen);
-        const src = d && !visiting.has(depOpen) ? moveOf(d) : null;
         const since = isoOf(readySince(t));
-        if (src) return copiedMove(`ticket:${id}`, title, src, { move: 'waits-for-ticket', words: `Waits for ${depOpen} to merge`, ref: { kind: 'ticket', id: depOpen }, since }); // T9
-        return at({ move: 'no-next-move', words: `No next move: it waits for ${depOpen}, which has none`, holder: 'nobody', since: readySince(t) }); // T14, a dependency with no move
+        const open = openDeps(t);
+        const bad = open.filter((d) => !ts.get(d) || !isActive(ts.get(d)));
+        if (bad.length) return at({ move: 'fix-dependency', words: `Fix its dependency: ${bad.map((d) => (ts.get(d) ? `${d} was closed unmerged (superseded by ${ts.get(d).superseded_by})` : `${d} doesn't exist`)).join('; ')}`, holder: 'supervisor', ref: { kind: 'ticket', id: bad[0] }, since, command: `ticket set ${id} --json '{"depends_on": […]}'`, stalledNow: true }); // T9b
+        // the line: every open dependency down to its roots, the tickets that don't wait on one (a
+        // dependency in a cycle stands for its cycle's least id, whose move names the cycle)
+        const ch = { ahead: new Set(), depth: 0, roots: new Map() };
+        for (const d0 of open) {
+          const d = cyc.get(d0) && cyc.get(d0).key !== id ? cyc.get(d0).key : d0;
+          const m = visiting.has(d) ? null : moveOf(ts.get(d));
+          ch.ahead.add(d);
+          const sub = chains.get(d);
+          if (sub) {
+            for (const x of sub.ahead) ch.ahead.add(x);
+            for (const [k, r] of sub.roots) ch.roots.set(k, r);
+            ch.depth = Math.max(ch.depth, sub.depth + 1);
+          } else if (m) {
+            ch.roots.set(d, { id: d, m, stuck: rootStuck(m, stale.has(d)) });
+            ch.depth = Math.max(ch.depth, 1);
+          }
+        }
+        chains.set(id, ch);
+        return waitMove(`ticket:${id}`, title, ch, { ref: { kind: 'ticket', id: depOpen }, since }); // T9
       }
       if (notStarted) {
         const why = notSchedulable(t);
@@ -23280,6 +24659,8 @@ function ticketMoves() {
         const hv = goalDrain && !fleetDrain ? holdView(goalDrain) : null;
         return at({ move: 'draining', words: 'Draining: it starts after', holder: hv?.by === 'owner' ? 'owner' : 'supervisor', quiet: 'drain', since: hv?.since ?? fleetDrain?.created_at ?? readySince(t) }); // T11
       }
+      // its worker is setting up (run/starting): running, as ready counts it, never "Start a worker"
+      if (notStarted && startingIds.includes(id)) return at({ move: 'starting', words: `${PHASE_WORDS.starting}: its worker is setting up`, holder: 'worker', since: Math.min(Date.now(), ...startsInFlight().filter((f) => f.id === id).map((f) => f.at)) }); // T12a
       if (notStarted && mode === 'run') {
         const since = readySince(t);
         const overlap = overlapsActive(t, activeIds, ts);
@@ -23304,12 +24685,16 @@ function leadTicketMove(open) {
   const all = ticketMoves();
   const ms = open.map((t) => all.get(t.id)).filter(Boolean);
   const oldest = (xs) => xs.sort((a, b) => a.since.localeCompare(b.since))[0];
-  const loud = ms.filter((m) => !m.quiet);
+  // a valid wait (waiting) holds nothing up, as a quiet move doesn't; a stalled line leads after the
+  // moves the owner or supervisor hold
+  const loud = ms.filter((m) => !m.quiet && m.flag !== 'waiting');
   const idOf = (m) => m.subject.slice('ticket:'.length);
   return oldest(loud.filter((m) => m.holder === 'supervisor'))
     ?? oldest(loud.filter((m) => m.holder === 'owner'))
+    ?? oldest(loud.filter((m) => m.via && m.flag === 'stalled'))
     ?? loud.filter((m) => !m.via && m.holder === 'worker').sort((a, b) => PHASE_RANK.indexOf(b.move) - PHASE_RANK.indexOf(a.move) || a.since.localeCompare(b.since))[0]
     ?? ((prio) => ms.filter((m) => ['start-worker', 'waits-for-slot'].includes(m.move)).map((m) => ({ m, kind: tickets().get(idOf(m))?.kind, severity: 0, priority: prio.get(idOf(m))?.priority })).sort(readyOrder)[0]?.m)(effectivePriorities(tickets()))
+    ?? oldest(ms.filter((m) => m.flag === 'waiting'))
     ?? ms[0] ?? null;
 }
 // One move on a line: who holds it, what, how long, and owed, stalled or quiet.
@@ -23395,11 +24780,13 @@ function cmdMoves() {
 // cover while the move is owed (rung 1) and never once it is stalled (rung 2), so it reaches wait
 // then. raised holds no acked finding (collectMetrics): an ack is on the cover, not on the move. By
 // the move's flag: none (no row knew the state: G20, T14) raises no-next-move, owed (rung 1)
-// move-owed, stalled (rung 2) move-stalled. Each is high, so wait wakes on it, but for a stalled
-// held ticket (T2b) still inside its --until date (wait.until): a known wait, medium; with no date,
-// or past it, high, since nothing else says a hold has lapsed or its causes are done. The finding's
-// subject is "<subject> <move>:<ref id>", so an ack sets aside one move with one ref, and a new move
-// or a new ref is a new finding.
+// move-owed, stalled (rung 2) move-stalled; waiting (a valid wait: a hold in its window, a place in
+// line behind healthy roots) raises none. Each is high, so wait wakes on it. A hold whose date has
+// gone by or whose causes ended is owed at once (review-hold, release), so it still wakes wait. The
+// finding's subject is "<subject> <move>:<ref id>", so an ack sets aside one move with one ref, and a
+// new move or a new ref is a new finding. A stuck root's finding names the goals stalled behind it
+// (their chain's stuck roots, or a goal copying the root's own move): one finding for them all,
+// keyed on the root, since the goals' copies (via) raise none.
 function moveFindings(moves, raised, now = Date.now()) {
   const covers = (m, c, f) => f.kind === c.kind && (c.subject === '*' ? m.flag !== 'stalled' : f.severity === 'high' && String(f.subject) === c.subject);
   const covered = (m) => (m.covered_by ?? []).some((c) => raised.some((f) => covers(m, c, f)));
@@ -23408,21 +24795,54 @@ function moveFindings(moves, raised, now = Date.now()) {
   const stalledHint = (m) => (m.holder === 'owner' ? 'remind the owner what it holds up; a question that needn\'t be the owner\'s is withdrawn and decided (W1)'
     : m.holder === 'supervisor' ? `${m.command ? `${m.command}: ` : ''}do it, or record why it waits (ack with a reason)`
       : 'look at its pane (capture it), and unstick it or record why it waits');
+  const behind = new Map();
+  for (const g of moves) {
+    if (!g.subject.startsWith('goal:') || g.flag !== 'stalled' || !g.via) continue;
+    const roots = g.chain ? g.chain.roots.filter((r) => r.stuck).map((r) => `ticket:${r.id}`) : [g.via];
+    for (const r of roots) behind.set(r, [...(behind.get(r) ?? []), g.title]);
+  }
   const out = [];
   for (const m of moves) {
     const kind = KIND[m.flag];
     if (!kind || m.quiet || m.via || covered(m)) continue;
     const subject = `${m.subject} ${m.move}:${m.ref?.id ?? ''}`;
-    const detail = `${m.title}: ${m.words} (${m.holder === 'nobody' ? 'no row knows this state' : `held by the ${m.holder}`}, ${ageOf(m.since)})`;
+    const goals = behind.get(m.subject) ?? [];
+    const detail = `${m.title}: ${m.words} (${m.holder === 'nobody' ? 'no row knows this state' : `held by the ${m.holder}`}, ${ageOf(m.since)})${goals.length ? `; ${goals.length === 1 ? 'a goal waits' : `${goals.length} goals wait`} on it: ${goals.map((x) => `"${x}"`).join(', ')}` : ''}`;
     const suggestion = kind === 'no-next-move' ? 'work out the move by hand, and file the missing row as a kit lesson (knowledge add --kit)'
       : kind === 'move-owed' ? (m.command ?? 'do it, or record why it waits (ack with a reason)') : stalledHint(m);
-    // a hold with a review date (ticket hold --until, T2b's wait.until) is a known wait: stalled, it is
-    // medium until that day is over (UTC), so high stays for what wants acting on now (the unattended
-    // check reads high findings only). A hold with no date, or past it, stays high: nothing else
-    // wakes the supervisor for a hold whose causes are done or whose date has lapsed
-    const until = m.wait?.until;
-    const inWindow = typeof until === 'string' && until >= new Date(now).toISOString().slice(0, 10);
-    out.push({ severity: kind === 'move-stalled' && m.move === 'held' && inWindow ? 'medium' : 'high', kind, subject, detail, suggestion });
+    out.push({ severity: 'high', kind, subject, detail, suggestion });
+  }
+  return out;
+}
+// The goals stalled behind each stuck root: ticket id -> goal titles, for a silent worker's
+// stale-worker finding (its own move is unflagged, or covered by that finding once it ages).
+function staleGoals(moves) {
+  const out = new Map();
+  for (const g of moves) {
+    if (!g.subject.startsWith('goal:') || g.flag !== 'stalled' || !g.chain) continue;
+    for (const r of g.chain.roots) if (r.stuck) out.set(r.id, [...(out.get(r.id) ?? []), g.title]);
+  }
+  return out;
+}
+// A long wait still shows, apart from stuck work: a goal waiting (every root healthy) for more than
+// LONG_WAIT_DAYS, or behind a line LONG_CHAIN_DEPTH or more deep, is a planning finding, medium
+// (long-chain, on the goal): a healthy but slow queue, which wait doesn't wake on. Pure, as
+// moveFindings is; why(goal move) may add what makes the line long (the edges whole-file touches
+// cause), else the suggestion names supervisor.md §5's parts.
+const LONG_WAIT_DAYS = 7, LONG_CHAIN_DEPTH = 8;
+function longChainFindings(moves, now = Date.now(), why = () => null) {
+  const out = [];
+  for (const m of moves) {
+    if (!m.subject.startsWith('goal:') || m.flag !== 'waiting') continue;
+    // waiting on the owner (its own move, or a root's): the question names it, no cut can help
+    if (m.holder === 'owner' || (m.chain?.roots ?? []).some((r) => r.holder === 'owner')) continue;
+    const days = (now - Date.parse(m.since)) / 86400000;
+    const depth = m.chain?.depth ?? 0;
+    if (!(days > LONG_WAIT_DAYS) && depth < LONG_CHAIN_DEPTH) continue;
+    const age = days >= 2 ? `${Math.floor(days)} d` : `${Math.floor(days * 24)} h`;
+    const line = m.chain ? `, ${m.chain.ahead} ticket${m.chain.ahead === 1 ? '' : 's'} ahead in a line ${depth} deep` : '';
+    const w = why(m);
+    out.push({ severity: 'medium', kind: 'long-chain', subject: m.subject.slice('goal:'.length), detail: `${m.title}: waiting ${age}${line} (${m.words})${w ? `; ${w}` : ''}`, suggestion: 'shorten the line: read graph --shape for its best cuts; name the parts each ticket changes (path#name) where whole-file touches order them, split the file, or re-plan (supervisor.md §5)' });
   }
   return out;
 }
@@ -23437,8 +24857,9 @@ function moveFindings(moves, raised, now = Date.now()) {
 // the dashboard's writes it, never the operator's, which only reads; the supervisor can't ask or
 // withdraw it (though the thresholds, next_move_stall_hours and standing_high_hours, are settings).
 // Left out: copied and quiet moves, as in moveFindings, the owner's own moves (their Inbox already
-// holds those questions), and holds still inside their --until date. A list that only shrinks isn't
-// asked again: the owner has seen every item in it.
+// holds those questions), and every valid wait (waiting: a hold, a place in line behind healthy
+// roots), so only a stuck root reaches it. A list that only shrinks isn't asked again: the owner has
+// seen every item in it.
 const STUCK_CLASS = 'stuck-work';
 // the items the digest names one by one; the rest are counted
 const STUCK_SHOWN = 10;
@@ -23447,22 +24868,33 @@ const STUCK_SHOWN = 10;
 const moveAgeWords = (since, now = Date.now()) => { const t = Date.parse(since); if (Number.isNaN(t)) return 'since ?'; const min = Math.max(0, Math.floor((now - t) / 60000)); return min < 120 ? `${min} min` : min < 2880 ? `${Math.floor(min / 60)} h` : `${Math.floor(min / 1440)} d`; };
 function stuckItems(moves, now = Date.now()) {
   const over = 2 * moveSetting('next_move_stall_hours') * 3600000;
-  // a hold whose --until day isn't over (UTC) is a known wait, medium in moveFindings: not stuck yet
-  const known = (m) => m.move === 'held' && typeof m.wait?.until === 'string' && m.wait.until >= new Date(now).toISOString().slice(0, 10);
-  return moves.filter((m) => m.flag === 'stalled' && !m.quiet && !m.via && m.holder !== 'owner' && !known(m) && now - Date.parse(m.since) > over)
+  return moves.filter((m) => m.flag === 'stalled' && !m.quiet && !m.via && m.holder !== 'owner' && now - Date.parse(m.since) > over)
     .sort((a, b) => a.since.localeCompare(b.since) || a.subject.localeCompare(b.subject));
 }
 const stuckLine = (m, at) => `- ${m.title}: ${m.words} (held by the ${m.holder}, unchanged for ${moveAgeWords(m.since, at)})`;
 // The digest's words, its ages as at `at`, so the one asked can be compared with the list now by
 // rebuilding it at its own asked_at. Each item by its title and its move's words, never its id.
+// It names as many of the first STUCK_SHOWN as its line has room for (a title is uncapped), counting
+// the rest, so a long list never costs the question (LINE_MAX).
+const stuckDigestFields = (text) => ({
+  type: 'question', kind: 'owner-action',
+  class: STUCK_CLASS, ...text,
+  stake: 2, urgency: 2, why_asked: { reasons: ['owner-only'] },
+});
 function stuckDigestText(items, at) {
+  for (let shown = Math.min(STUCK_SHOWN, items.length); ; shown--) {
+    const t = stuckDigestWords(items, at, shown);
+    if (shown <= 0 || lineFits(stuckDigestFields(t), 'supervisor')) return t;
+  }
+}
+function stuckDigestWords(items, at, shown) {
   const h = 2 * moveSetting('next_move_stall_hours');
   const n = items.length;
-  const more = n - STUCK_SHOWN;
+  const more = n - shown;
   return {
     question: `Stuck work in ${previewProject()}: ${n} item${n === 1 ? '' : 's'} waiting more than ${Number.isInteger(h) ? h : +h.toFixed(3)} h`,
     context: [
-      [...items.slice(0, STUCK_SHOWN).map((m) => stuckLine(m, at)), ...(more > 0 ? [`- +${more} more`] : [])].join('\n'),
+      [...items.slice(0, shown).map((m) => stuckLine(m, at)), ...(more > 0 ? [`- +${more} more`] : [])].join('\n'),
       `Each of these has stayed the same for more than twice the ${moveSetting('next_move_stall_hours')} h after which a move counts as stalled, and the supervisor has been told about each since then. The kit lists them for you itself.`,
       'Answering only says you have seen this list: it approves nothing and changes nothing. The question goes away by itself once nothing is stuck, and comes back with the new list if that changes.',
     ].join('\n\n'),
@@ -23510,12 +24942,8 @@ function keepStuckDigest(moves) {
     const { drop, ask } = plan();
     for (const q of drop) appendLog({ type: 'question', op: 'set', id: q.id, status: 'withdrawn', reason: items.length ? 'the stuck work changed: asked again with the new list' : 'nothing is stuck any more' }, 'supervisor');
     if (ask) {
-      appendLog({
-        type: 'question', kind: 'owner-action',
-        // its ages at the clock appendLog dates the line by, as its asked_at will read
-        class: STUCK_CLASS, ...stuckDigestText(items, Date.now()),
-        stake: 2, urgency: 2, why_asked: { reasons: ['owner-only'] },
-      }, 'supervisor');
+      // its ages at the clock appendLog dates the line by, as its asked_at will read
+      appendLog(stuckDigestFields(stuckDigestText(items, Date.now())), 'supervisor');
     }
   });
 }
@@ -23533,6 +24961,18 @@ const movesReadAt = () => memo('next-moves-at', () => {
   return newest > now ? newest : now;
 });
 const MOVES_CACHE = () => path.join(runPath('cache'), 'next-moves.json');
+// The running goals' moves as the last metrics run cached them, counted: stalled (stuck behind a
+// root, and those roots' ids) and waiting (a valid wait in line), for hello's pulse, machine status
+// and fleet status. null when there is no cache. Flags as moveFlag works them out again by age.
+function goalMoveCounts() {
+  let c = null;
+  try { c = readJson(MOVES_CACHE()); } catch {}
+  if (!Array.isArray(c?.moves)) return null;
+  const ms = c.moves.filter((m) => isObj(m) && typeof m.since === 'string');
+  const stalled = ms.filter((m) => moveFlag(m).flag === 'stalled');
+  const roots = [...new Set(stalled.flatMap((m) => (Array.isArray(m.chain?.roots) ? m.chain.roots.filter((r) => r?.stuck).map((r) => String(r.id)) : typeof m.via === 'string' ? [m.via.replace(/^ticket:/, '')] : [])))].sort();
+  return { stalled: stalled.length, waiting: ms.filter((m) => moveFlag(m).flag === 'waiting').length, roots };
+}
 // High findings nobody has acted on: open (not acked) for longer than two ticks (tick_minutes, so 30
 // minutes by default). A finding that is acted on goes away (a nudged planner shows life, a fixed
 // gate passes); one that can wait is acked with its reason. Either way it leaves this list. When each
@@ -23726,6 +25166,8 @@ function dashboardDataRead() {
     planners: planners().map((p) => ({ ...p, held_by: H.get(`plan-${p.feature}`) ?? null })),
     // next-move@1: every move the table names (the comment above nextMoves())
     next_moves: nextMoves(),
+    // the open graph's shape (graph --shape), its two numbers: the critical path's depth and the width
+    graph_shape: graphShapeKept(),
     ooda: collectOoda(),
     self: selfDashboard(),
     exterior: (() => { const m = exteriorOnMain(); const d = m && exteriorDoc(m.text); return d?.block ? exteriorDashboard(d.block) : null; })(),
@@ -25041,7 +26483,10 @@ function sessionsToRelaunch(launchOf, held) {
   const session = tmuxSession();
   const age = tmuxSessionAge(session);
   if (!age) return [];
-  const windows = new Set(age.missing ? [] : (sh('tmux', ['list-windows', '-t', `=${session}`, '-F', '#W']) ?? '').split('\n'));
+  // a list that failed leaves nothing to relaunch: every window would read as gone
+  const listed = age.missing ? [] : tmuxWindowList(session);
+  if (listed === null) return [];
+  const windows = new Set(listed);
   const found = [];
   for (const [name, { role, at }] of lastLaunches()) {
     if (sessionEndedAt(name) >= at) continue; // ended since its last launch: it stays down until started again (kit-1081)
@@ -25190,8 +26635,9 @@ function sessionWaitsOn(name, role) {
 }
 // How many processes the agent in a pane has started that still run (a background shell, a test
 // run, a watcher, a server of its own): the agent is the pane's own process, or the one child of
-// its shell. Null when that can't be said for sure, and nothing is decided on it.
-function paneAgentChildren(target) {
+// its shell. Null when that can't be said for sure, and nothing is decided on it. With pids, their
+// pids instead of how many (agentOwnWork tells its stdio servers from its work, kit-1261).
+function paneAgentChildren(target, { pids = false } = {}) {
   const pid = Number(sh('tmux', ['display-message', '-p', '-t', target, '#{pane_pid}']));
   if (!Number.isInteger(pid) || pid <= 1) return null;
   // pgrep exits 1 for none, which is an answer; anything else is not
@@ -25204,7 +26650,8 @@ function paneAgentChildren(target) {
     if (kids?.length !== 1) return null;
     [agent] = kids;
   }
-  return kidsOf(agent)?.length ?? null;
+  const kids = kidsOf(agent);
+  return pids ? kids : kids?.length ?? null;
 }
 // What the pane itself says of an idle agent that can be ended and resumed with nothing lost: its
 // input box is up and empty (nothing half-typed, nothing asked), nothing on it says the agent is at
@@ -25575,7 +27022,11 @@ function supervisorToRestart(until) {
   if (!isSupervisorProcess(agent)) return null;
   return { target, id, cmd: startedSkippingPermissions(agent.args) ? cmd : withoutSkipPermissions(cmd) };
 }
-function restartSupervisor(budget) {
+// idle (recover --nudge --restart, kit-295): a supervisor running but idle at its prompt, found by
+// its idle pane and its own conversation; a move under way holds it (a move ends the supervisor's
+// session as its last step), and its prompt says why it was restarted.
+function restartSupervisor(budget, { idle = false } = {}) {
+  if (idle && movingFleet()) return 'held';
   // a test's smaller budget (DEVTEAM_TEST only): a whole number of ms, 0 only looks
   const cap = process.env.DEVTEAM_TEST ? process.env.DEVTEAM_RESTART_BUDGET_MS : undefined;
   if (/^\d+$/.test(cap ?? '')) budget = Math.min(budget, Number(cap));
@@ -25585,11 +27036,12 @@ function restartSupervisor(budget) {
   const until = budget ? Date.now() + Math.min(15000, budget - 5000) : null;
   // stopped by a login change: a prompt into its own pane, no transcript or resume command needed
   const { target: pane, problem } = resolvePane(supervisorTarget());
-  if (!problem && pane) {
+  const find = idle ? idleSupervisorToRestart : supervisorToRestart;
+  if (!idle && !problem && pane) {
     const login = loginChangedStop(pane, 'supervisor', budget, () => paneStartedIn(pane, fs.realpathSync(mainRoot)) && isSupervisorProcess(paneAgentProcess(pane)));
     if (login !== false) return login;
   }
-  const found = supervisorToRestart(until);
+  const found = find(until);
   if (!found || found.refused) return found;
   const { target, id } = found;
   // its Stop hook, as recover's start has it: --settings does not outlive the process it was given to
@@ -25598,23 +27050,233 @@ function restartSupervisor(budget) {
   const verdict = claimRestart('supervisor', budget, now);
   if (verdict !== 'go') return verdict;
   // the same order as --replace-agent: everything is checked once more, right before it is replaced
-  const again = supervisorToRestart(until);
+  const again = find(until);
   if (again?.target !== target || again.id !== id) { releaseRestart('supervisor', now); return null; }
   // the respawn and its typing under the pane's typing lock (kit-618), taken only now, so the owner's
   // keys never wait on origin's read: while the owner's line is open, or another writer holds the
   // lock, nothing is replaced and the attempt is given back (the next due tick asks again)
   const held = typeLock.run(target, (outer) => {
     if (outer && ownerLineOpen(target)) return null;
+    // an idle pane can start a turn (a line typed since find's read): never replace one at work (kit-295)
+    if (idle && paneNotIdle(target)) return null;
+    // nor one whose background work started since (final-1 F1)
+    if (idle && agentOwnWork(target)) return null;
     let why = replacePaneProcess(target, mainRoot);
-    if (!why && !typeNow(target, `export DEVTEAM_ROLE=supervisor; ${sessionMarkerPrefix()}${cmd} '${SUPERVISOR_RESTART_PROMPT}'`)) why = `could not type into ${target}; run ${cmd} there`;
+    if (!why && !typeNow(target, `export DEVTEAM_ROLE=supervisor; ${sessionMarkerPrefix()}${cmd} '${idle ? WATCHDOG_RESTART_PROMPT : SUPERVISOR_RESTART_PROMPT}'`)) why = `could not type into ${target}; run ${cmd} there`;
     return { why };
   });
   if (held.busy || !held.value) { releaseRestart('supervisor', now); return null; }
   const failed = held.value.why;
-  appendLog({ type: 'observation', source: 'pane', kind: 'limit-restarted', subject: 'supervisor', detail: failed ? `the supervisor, stopped at a usage limit, could not be restarted: ${failed}` : `the supervisor, stopped at a usage limit, was restarted on conversation ${id}`, detector: 'pane', source_key: `limit-restarted supervisor ${now}` });
+  const why = idle ? 'idle at its prompt with nothing ticking' : 'stopped at a usage limit';
+  appendLog({ type: 'observation', source: 'pane', kind: idle ? 'idle-restarted' : 'limit-restarted', subject: 'supervisor', detail: failed ? `the supervisor, ${why}, could not be restarted: ${failed}` : `the supervisor, ${why}, was restarted on conversation ${id}`, detector: 'pane', source_key: `${idle ? 'idle' : 'limit'}-restarted supervisor ${now}` });
   if (failed) out(`could not restart the supervisor: ${failed}`);
   return failed ? 'failed' : 'restarted';
 }
+/* watchdog start */
+// The watchdog (kit-295), the dashboard's side: the dashboard stamps run/dashboard-tick.json each
+// minute, and the tick's metrics raise dashboard-down when that stops, since nothing else would say
+// so (the dashboard is what relaunches gone sessions, presses a lost Enter and nudges the
+// supervisor). The stamp is a runtime cache: losing it loses one minute's view.
+const DASHBOARD_TICK_FILE = runPath('dashboard-tick.json');
+const DASHBOARD_DOWN_MS = 5 * 60000;
+// a stamp file's time, or null: any other shape, or a time that doesn't parse, reads as no stamp
+const stampOf = (file) => { try { const r = readJson(file); const t = Date.parse(r?.at); return r && typeof r.at === 'string' && Number.isFinite(t) ? { ...r, t } : null; } catch { return null; } };
+// a failed write is swallowed: the stamp is a cache, and never the reason a tick fails
+function writeDashboardStamp() { try { writeJson(DASHBOARD_TICK_FILE, { at: nowIso(), pid: process.pid }); } catch {} }
+// supervisor.md §11's respawn of the dashboard, with this project's session filled in
+const DASHBOARD_RUN = 'node docs/devteam/scripts/devteam.mjs dashboard';
+const dashboardRespawn = (session) => `tmux respawn-window -k -t "=${session}:dashboard" '${DASHBOARD_RUN}' 2>/dev/null || tmux new-window -d -t "=${session}" -n dashboard '${DASHBOARD_RUN}'`;
+const dashboardDown = (now = Date.now()) => { const d = stampOf(DASHBOARD_TICK_FILE); return d && now - d.t > DASHBOARD_DOWN_MS ? { at: d.at, minutes: Math.round((now - d.t) / 60000) } : null; };
+// The supervisor's side (kit-295) builds on quietSupervisor, the minute tick's nudge: it types only
+// into the supervisor's own pane, one line at a time however many dashboards tick (run/watchdog.json
+// keeps the last line's time, under its lock), and after its third look the metrics, hello, machine
+// status and the hub say so; recover --nudge [--restart] is the operator's.
+const WATCHDOG_FILE = runPath('watchdog.json');
+const tickEveryMs = (s = loadSettings()) => (Number(s.tick_minutes) > 0 ? Number(s.tick_minutes) : 15) * 60000;
+// The one line, quietSupervisor's: a reminder, never a command run for the supervisor.
+const quietLine = (min, owed) => `From the kit: you haven't run wait${min === null ? '' : ` for ${min} min`}${owed ? ` and ${owed} is owed` : ''}. Run your tick (supervisor.md §3), then keep the loop.`;
+// the last line's time (the minute tick's or recover --nudge's), 0 for none; written under the file's lock
+const lastNudgeAt = () => { try { const t = Date.parse(readJson(WATCHDOG_FILE)?.last_at); return Number.isFinite(t) ? t : 0; } catch { return 0; } };
+const saveNudgeAt = () => { try { writeJson(WATCHDOG_FILE, { last_at: nowIso() }); } catch {} };
+// The supervisor's pane, and only it: run/supervisor-pane is a file any session here can write, so
+// the pane it names must run in the main checkout, outside a worktree and the fleet's windows
+// (notSupervisorPane, as an answer from the dashboard does). Its agent need not run as the
+// supervisor: a session adopted in place has the role only on its commands (supervisor.md §1).
+// { target } or { why }, with shell: true when that pane is the supervisor's own and its agent has
+// quit to a shell there (kit-1261: the look says so).
+function watchdogPane() {
+  const raw = supervisorTarget();
+  const { target, problem } = resolvePane(raw);
+  if (problem || !target) {
+    const [cmd = '', tag = '', win = '', dead = '', pid = ''] = (raw ? sh('tmux', ['display-message', '-p', '-t', raw, '#{pane_current_command}\t#{@devteam-shell}\t#{window_name}\t#{pane_dead}\t#{pane_pid}']) ?? '' : '').split('\t');
+    // quit, for sure: a live pane, its shell with no process under it (an agent stopped with Ctrl-Z
+    // is still there, and recover --force would start a second one), where supervisorPaneIn looks
+    const alone = () => spawnSync('pgrep', ['-P', pid], { timeout: 10000, stdio: 'ignore' }).status === 1;
+    const shell = SHELLS.has(cmd.replace(/^-/, '')) && dead !== '1' && /^\d+$/.test(pid) && !tag && !SUPERVISOR_NOT_WINDOW.test(win) && !notSupervisorPane(raw) && alone();
+    return { why: problem ?? 'no supervisor pane is recorded', ...(shell ? { shell } : {}) };
+  }
+  const not = notSupervisorPane(target);
+  if (not) return { why: not };
+  return { target };
+}
+// Why a line may not go into that pane now, or null: at work, a half-typed line, a usage limit or a
+// prompt banner (the lost-Enter rescue's PANE_WAITS), not at its input box (a dialog, a menu, a
+// shell), lines held for it (flushAllHeld types those first), or someone at the pane.
+function paneNotIdle(target) {
+  const screen = paneScreen(target);
+  const lines = screen.map((l) => l.trim()).filter(Boolean).slice(-15);
+  if (lines.some((l) => PANE_WORKING.test(l) || PANE_BUSY.test(l))) return 'its pane is at work';
+  if ((paneDraftIn(screen) ?? '') !== '') return 'its pane holds a half-typed line';
+  if (lines.some((l) => !PANE_CODE.test(l) && PANE_WAITS.some(([, re]) => re.test(l)))) return 'its pane shows a usage limit or a prompt';
+  if (!paneReadyIn(screen)) return 'its pane is not at its input box (a dialog, a menu or a shell)';
+  const key = paneKey(target);
+  if (key && heldPending(key)) return 'lines held for its pane go first';
+  if (clientActiveOn(target)) return 'someone is at its pane';
+  return null;
+}
+// A child of the agent that is a stdio server it started and keeps for its whole session (an MCP
+// server, as Claude Code starts one): not a shell, its stdin and its stdout both a socket.
+// Work rarely looks so: the agent runs its commands, a watch, a reviewer, through a shell, and an
+// agent it started on pipes (claude, codex, opencode: isAgentArgs) is work too. A hook whose sh -c
+// exec'd one program does look so; it lasts seconds and ends with the turn (kit-1261's accepted
+// edge). A server ends with the agent, and a relaunch starts its own. Linux only (elsewhere false: every child is work, as
+// before); null when the process or its descriptors can't be read.
+function stdioServer(pid) {
+  if (process.platform !== 'linux') return false;
+  const p = processInfo(pid);
+  if (!p) return null;
+  if (SHELLS.has(path.basename(p.args[0] ?? '').replace(/^-/, '')) || isAgentArgs(p.args)) return false;
+  try { return [0, 1].every((fd) => /^socket:/.test(fs.readlinkSync(`/proc/${pid}/fd/${fd}`))); } catch { return null; }
+}
+// Why a relaunch would end work the agent still runs with its turn over, or null: a background shell
+// its screen shows, or any process of its own but its stdio servers (a shell, a watch, a reviewer;
+// kit-1261), read as suspend reads them (paneIdleAtPrompt's PANE_SHELL, paneAgentChildren). Not
+// counted for sure is not idle.
+function agentOwnWork(target) {
+  if (paneScreen(target).some((l) => PANE_SHELL.test(l.trim()))) return 'its pane shows a background shell running';
+  const kids = paneAgentChildren(target, { pids: true });
+  if (kids === null) return `could not count the processes its agent runs in ${target}`;
+  const servers = kids.map(stdioServer);
+  if (servers.includes(null)) return `could not count the processes its agent runs in ${target}`;
+  const work = servers.filter((s) => !s).length;
+  return work ? `its agent still runs ${work} process${work === 1 ? '' : 'es'} of its own (a background shell, a watch, a reviewer or a server)` : null;
+}
+// The line into that pane, its idleness read again under the pane's typing lock (as machine tell
+// reads it), the owner's floor first: null when typed, else why not.
+function typeQuietLine(target, line) {
+  const held = typeLock.run(target, (outer) => {
+    if (outer && ownerLineOpen(target)) return 'the owner is typing in that terminal';
+    const why = paneNotIdle(target);
+    if (why) return why;
+    return typeNow(target, line) ? null : 'the line did not go in';
+  });
+  return held.busy ? 'another writer holds its pane' : held.value;
+}
+// supervisor-quiet once its looks reach SUPERVISOR_QUIET_LOOKS, while the check it counted from is
+// still the newest: a wait or a tick since clears it at once. { …accounts' record, min } or null.
+function supervisorQuietNow(acc) {
+  const q = acc?.supervisor_quiet;
+  if (!(Number(q?.looks) >= SUPERVISOR_QUIET_LOOKS) || typeof q.since !== 'string' || q.since !== supervisorCheckedAt()) return null;
+  return { ...q, min: Math.floor((Date.now() - Date.parse(q.since)) / 60000) };
+}
+// What a look found when it couldn't type (kit-1261), kept as supervisor_quiet's pane: a turn still
+// running four tick_minutes after the last check, an agent that quit to a shell, or one the watchdog
+// can't read or type into (Codex, OpenCode).
+const STUCK_TICKS = 4;
+const OTHER_AGENTS = { codex: 'Codex', opencode: 'OpenCode' };
+function paneOtherAgent(target) {
+  const args = paneAgentProcess(target)?.args.slice(0, 2) ?? [];
+  return args.map((a) => /(?:^|\/)(codex|opencode)(?:\.[cm]?js)?$/.exec(a)?.[1]).find(Boolean) ?? null;
+}
+// The words each surface says for supervisor_quiet, only what is true of the pane (kit-1261): an
+// idle Claude Code pane's as they were; the others name what the look found and what works there.
+// The record is a file any agent can write: an unknown pane reads as none. hello's alert names no command.
+function quietWords(q, project = loadSettings().project ?? path.basename(mainRoot)) {
+  const min = Number(q.min) || 0;
+  const owed = String(q.owed ?? 'a move').slice(0, 120);
+  const looks = plural(Number(q.looks) || 0, 'look');
+  const cmd = (c) => `node docs/devteam/scripts/devteam.mjs ${c}`;
+  const head = `no wait or tick for ${min} min`;
+  const alert = (what) => `supervisor-quiet: the supervisor of ${project} has not run wait for ${min} min while ${owed} is owed${what}: look at its terminal`;
+  const machine = (what) => (root) => `machine: supervisor quiet in ${root}: ${head} with a move owed, ${what}`;
+  const agent = Object.hasOwn(OTHER_AGENTS, q.pane) ? OTHER_AGENTS[q.pane] : null;
+  // each detail: below writes its clock itself, not through head: ack-budget.inbox's owner-ack probe moves it there
+  if (q.pane === 'busy') return {
+    detail: `no wait or tick for ${min} min while ${owed} is owed, and its pane shows a turn still running (${looks}; the watchdog types nothing into a running turn)`,
+    suggestion: `look at its pane: a turn running with no wait for ${min} min may be stuck; interrupt it there (Esc), then recover --nudge types the line`,
+    alert: alert(', and its pane shows a turn still running'),
+    machine: machine(`and its pane shows a turn still running; look at its pane (Esc there if it is stuck), then from there: ${cmd('recover --nudge')}`),
+  };
+  if (q.pane === 'shell') return {
+    detail: `no wait or tick for ${min} min while ${owed} is owed: its agent has quit, and its pane is at a shell prompt (${looks}; the watchdog types nothing into a shell)`,
+    suggestion: 'recover --force starts it again: with its pane at a shell, plain recover reads it as stopped and leaves it so',
+    alert: alert(', and its agent has quit to a shell'),
+    machine: machine(`and its agent has quit to a shell; from there: ${cmd('recover --force')}`),
+  };
+  if (agent) return {
+    detail: `no wait or tick for ${min} min while ${owed} is owed: it runs ${agent}, whose input the watchdog can't read or type into, so no line was typed (${looks})`,
+    suggestion: 'look at its terminal: recover --nudge and --restart work only for Claude Code',
+    alert: alert(`, and it runs ${agent}, which the watchdog can't type into`),
+    machine: machine(`and it runs ${agent}, which the watchdog can't type into; look at its terminal`),
+  };
+  return {
+    detail: `no wait or tick for ${min} min while ${owed} is owed, after ${looks} (${plural(Number(q.nudged) || 0, 'line')} typed into its pane, unanswered)`,
+    suggestion: 'recover --nudge types the line once more; recover --nudge --restart relaunches the supervisor on its own conversation, as after a usage limit',
+    alert: alert(` (${plural(Number(q.nudged) || 0, 'nudge')} typed)`),
+    machine: machine(`and its nudges went unanswered; from there: ${cmd('recover --nudge')} (or recover --nudge --restart)`),
+  };
+}
+// The supervisor relaunched on its own conversation (recover --nudge --restart): running but idle,
+// where restartSupervisor's limit finder finds nothing. Null or { refused }, as supervisorToRestart's.
+const WATCHDOG_RESTART_PROMPT = 'From the kit, not the owner (record nothing from this as an owner answer): you were restarted on this same conversation because nothing had ticked for a while (recover --nudge --restart). Run the tick (supervisor.md §3) now, then start wait again.';
+function idleSupervisorToRestart(until) {
+  const pane = watchdogPane();
+  if (!pane.target) return { refused: pane.why };
+  const { target } = pane;
+  // a relaunch replaces the process: only one that runs as the supervisor (as the limit restart's)
+  const agent = paneAgentProcess(target);
+  if (!agent?.env.length) return { refused: `could not read the environment of the process in ${target}` };
+  if (!isSupervisorProcess(agent)) return { refused: `the process in ${target} is not running as the supervisor` };
+  const why = paneNotIdle(target);
+  if (why) return { refused: why };
+  if ((sh('tmux', ['list-panes', '-t', target, '-F', '#{pane_id}']) ?? '').split('\n').filter(Boolean).length !== 1) return { refused: 'its window is split' };
+  if (!paneStartedIn(target, fs.realpathSync(mainRoot))) return { refused: `${target} did not start in the main checkout` };
+  const work = agentOwnWork(target);
+  if (work) return { refused: `${work}; recover --nudge reminds it instead` };
+  const id = supervisorSessionId();
+  if (!id) return { refused: 'no conversation of its own to resume (Claude Code only)' };
+  if (!until) return { target, id, cmd: null };
+  const s = loadSettings({ origin: true, until });
+  if (s.refused) return { refused: s.refused };
+  const cmd = supervisorResumeCommand(id, s);
+  if (!cmd) return { refused: 'its resume_command has no --continue to replace' };
+  return { target, id, cmd: startedSkippingPermissions(agent.args) ? cmd : withoutSkipPermissions(cmd) };
+}
+// recover --nudge [--restart]: the operator's, for a supervisor running but quiet (plain recover
+// says "already running"). The line once, whatever the looks; its time is the last line's, so the
+// minute tick doesn't type it again straight after. --restart relaunches it instead, only once it
+// is quiet past two tick_minutes (a wait in flight checks in every HOST_REFRESH_MS).
+function recoverNudge() {
+  const fail = (say) => { out(say); process.exitCode = 1; };
+  if (flags['dry-run']) return fail('NOT nudged: recover --nudge has no --dry-run: it types one line into the supervisor\'s pane (with --restart, relaunches it); recover --dry-run says whether it is running');
+  const at = supervisorCheckedAt();
+  const min = at ? Math.floor((Date.now() - Date.parse(at)) / 60000) : null;
+  if (flags.restart) {
+    if (min !== null && Date.now() - Date.parse(at) < 2 * tickEveryMs()) return fail(`NOT restarted: it ran wait or a tick ${min} min ago, so a wait may be in flight; recover --nudge reminds it instead`);
+    const r = withLock(WATCHDOG_FILE, () => restartSupervisor(RESTART_CHILD_MS, { idle: true }), { staleMs: 60000 });
+    if (r === 'restarted') return out('restarted the supervisor on its own conversation: it runs the tick, then starts wait again');
+    if (r?.refused) return fail(`NOT restarted: ${r.refused}`);
+    return fail(`NOT restarted: ${r === 'failed' ? 'see the line above' : r === 'gave-up' ? `restarted ${RESTART_MAX} times in 6 hours already; look at its pane` : r === 'held' ? 'the fleet is moving to another machine, and the supervisor ends its session as the move\'s last step' : 'its pane changed or was in use, or the supervisor was restarted in the last 10 minutes; run it again later'}`);
+  }
+  const pane = watchdogPane();
+  if (!pane.target) return fail(`NOT nudged: ${pane.why}`);
+  const line = quietLine(min, null);
+  // under the watchdog's own lock, so a minute tick's line and this one are never both typed
+  const why = withLock(WATCHDOG_FILE, () => { const w = typeQuietLine(pane.target, line); if (w === null) saveNudgeAt(); return w; }, { staleMs: 60000 });
+  if (why !== null) return fail(`NOT nudged: ${why}`);
+  out(`nudged the supervisor: typed "${line}"`);
+}
+/* watchdog end */
 // ===== recover: the supervisor back after a restart =====
 //
 // A dead machine writes nothing at the end, so whether the supervisor was up has to be noted while it
@@ -25735,8 +27397,9 @@ function supervisorPaneNow(rec = supervisorUpRecord(), opts = {}) { return super
 // strict, for typing into it: started at the root whatever the record says, and never a window
 // named shell (the owner's).
 function supervisorPaneIn(repo, noted, rec, { notedOnly = false, strict = false } = {}) {
-  const listed = sh('tmux', ['list-panes', '-a', '-F', '#{pane_id}\t#{window_name}\t#{pane_start_path}\t#{pane_current_command}\t#{@devteam-shell}']);
-  if (listed === null) return null;
+  const asked = tmuxAsk(['list-panes', '-a', '-F', '#{pane_id}\t#{window_name}\t#{pane_start_path}\t#{pane_current_command}\t#{@devteam-shell}']);
+  if (!asked.ok) return asked.none ? null : undefined; // undefined: tmux did not answer, which is not "no pane"; null: no server, so no pane
+  const listed = asked.out.trim();
   if (noted && !noted.startsWith('%')) noted = sh('tmux', ['display-message', '-p', '-t', noted, '#{pane_id}']);
   const root = realPath(repo);
   const server = tmuxServerPid();
@@ -25758,8 +27421,10 @@ function supervisorPaneIn(repo, noted, rec, { notedOnly = false, strict = false 
 }
 // Is the supervisor running right now? Its pane, or a recorded foreground process still alive.
 function supervisorRunningNow(rec) {
-  if (supervisorPaneNow(rec)) return true;
-  return rec?.kind === 'foreground' && !!rec.pid && !!rec.start && processStart(rec.pid) === rec.start;
+  const pane = supervisorPaneNow(rec);
+  if (pane) return true;
+  if (rec?.kind === 'foreground' && !!rec.pid && !!rec.start && processStart(rec.pid) === rec.start) return true;
+  return pane === undefined ? null : false; // null: unknown, tmux did not answer
 }
 // Just after an upgrade, a running supervisor's pane is still recorded bare, as its older kit wrote it,
 // until its next command with the role. Read as no pane, the tick would write it stopped, and a
@@ -25841,7 +27506,7 @@ function recoverRefusal(rec) {
   if (rec.machine === machine && !(rec.kind === 'tmux' && rec.server && tmuxServerPid() !== rec.server)) return 'left stopped (this machine did not restart since it was up: it stopped or was closed; --force starts it)';
   return null;
 }
-const RECOVER_MESSAGE = 'This machine restarted, and this is you, resumed on your own conversation; what was in flight did not finish. Follow supervisor.md §11, after your own restart: §1 again. Every worker and planner window went with the restart; accounts-tick relaunches each one the kit launched, one per tick (§11), so give it those first, and start the dashboard first if its address does not answer (§11): the dashboard is what runs it. §1.4 sends to recovery only the tickets still without a window after it has caught up, or all of them on a kit too old to relaunch. Nothing about this restart came from the owner: it answers, approves and decides nothing, so record nothing as theirs from it. Then keep the loop, as before the restart: run the tick (§3) now, then wait with devteam.mjs wait and tick again when it returns, until the owner stops you. A summary to the owner doesn\'t end it.';
+const RECOVER_MESSAGE = 'This machine restarted, and this is you, resumed on your own conversation; what was in flight did not finish. Follow supervisor.md §11, after your own restart: §1 again. Every worker and planner window went with the restart; accounts-tick relaunches each one the kit launched, one per tick (§11), so give it those first, and start the dashboard first if its address does not answer (§11): the dashboard is what runs it. §1.4 sends to recovery only the tickets still without a window after it has caught up, or all of them on a kit too old to relaunch. Nothing about this restart came from the owner: it answers, approves and decides nothing, so record nothing as theirs from it. Then keep the loop, as before the restart: run the tick (§3) now, and tick again each time devteam.mjs wait returns; then start wait again, until the owner stops you. A summary to the owner doesn\'t end it.';
 const NO_EXACT_RESUME = '(only Claude Code can resume a conversation exactly: this one re-orients from the log and the files)';
 const NAME_FOR_TMUX = /^[\w.~-]+$/;
 // One line on what it did: what recover exists to report, and all that goes to stdout.
@@ -25855,7 +27520,10 @@ function recoverOne() {
   if ((sessionFlag && !NAME_FOR_TMUX.test(sessionFlag)) || (windowFlag && !NAME_FOR_TMUX.test(windowFlag))) die('--session and --window are tmux names');
   const rec = supervisorUpRecord();
   // never two: first, under any flag
-  if (supervisorRunningNow(rec)) return { say: 'already running' };
+  const running = supervisorRunningNow(rec);
+  if (running) return { say: 'already running' };
+  // tmux did not answer: a second supervisor must not start beside one that may be running
+  if (running === null) return { say: 'tmux did not answer, so whether it is running is unknown; not starting a second one' };
   if (recoverStarting(rec)) return { say: 'already running (brought back moments ago)' };
   // A supervisor is never down by accident: a parked or drained fleet's comes back like any other.
   // Under a pause it answers threads and questions and keeps the Inbox and log current; under a move
@@ -25931,6 +27599,8 @@ function cmdRecover() {
   const writer = logWriter();
   if (writer !== 'supervisor' || ['worker', 'planner'].includes(process.env.DEVTEAM_ROLE)) die(`recover: not from here: ${writer !== 'supervisor' ? `this session or checkout is ${writer}'s (a ticket or plan branch)` : `this session is a ${process.env.DEVTEAM_ROLE}`}. The owner, the operator or the supervisor runs it, from the main checkout (${mainRoot})`);
   if (flags.machine) return recoverMachine();
+  // a supervisor running but quiet: the watchdog's line once, or --restart (kit-295)
+  if (flags.nudge) return recoverNudge();
   if (!flags['dry-run']) fs.mkdirSync(runDir, { recursive: true });
   // the owner's settings before the lock, unless nothing will start (one is up, or recoverOne's own
   // refusal leaves it stopped; offline too): a start refused for them (an unreadable origin, kit-764)
@@ -27189,15 +28859,16 @@ function versionBefore(a, b) {
   }
   return false;
 }
-const portAnswers = async (port) => { try { await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(3000) }); return 'up'; } catch { return 'DOWN'; } };
+// 'up', 'DOWN' (the connection was refused or reset), or 'slow' (no answer in 3 s: unknown, a loaded box)
+const portAnswers = async (port) => { try { await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(3000) }); return 'up'; } catch (e) { return e?.name === 'TimeoutError' || e?.name === 'AbortError' ? 'slow' : 'DOWN'; } };
 // What serves the hub, from its list as the hub's own page asks for it: the release serving it (the
-// image's, marked), `kit ?` from a hub too old to say, `not a hub`, or DOWN. 3 s in all, however slowly
+// image's, marked), `kit ?` from a hub too old to say, `not a hub`, DOWN (refused), or slow (no answer: unknown). 3 s in all, however slowly
 // the holder sends: something that answered and never finished isn't a hub. The release comes off the
 // network and goes to a terminal, so it is printed only in a release's own characters.
 const hubLine = (port) => new Promise((resolve) => {
   let answered = false;
   const done = (v) => { clearTimeout(timer); r.destroy(); resolve(v); };
-  const timer = setTimeout(() => done(answered ? 'up, not a hub' : 'DOWN'), 3000);
+  const timer = setTimeout(() => done(answered ? 'up, not a hub' : 'slow'), 3000);
   const r = http.get({ host: '127.0.0.1', port, path: '/instances.json', headers: { host: `127.0.0.1:${port}`, 'sec-fetch-site': 'same-origin' } }, (res) => {
     answered = true;
     const chunks = [];
@@ -27274,6 +28945,8 @@ const memoryCeilingProblem = (v) => (typeof v === 'number' && v >= 0.5 && v <= 0
 // agent's own timer (a wake-up it set for itself; Claude Code's is an hour at most) leaves nothing
 // on its pane and no process, so only a pane silent for longer is surely waiting on someone else.
 const SUSPEND_IDLE_MIN = 60, SUSPEND_IDLE_MAX = 1440;
+// background_work_max_hours: a number of hours, 0 or more (0 is off); null or a negative is refused
+const backgroundWorkProblem = (v) => (Number.isFinite(v) && v >= 0 ? null : `settings.background_work_max_hours is ${JSON.stringify(v) ?? String(v)}: it is the hours a silent session waiting on its own background work still reads as working, a number 0 or more (0 is off; default ${SETTINGS_DEFAULTS.background_work_max_hours})`);
 const suspendIdleProblem = (v) => (v === null || (Number.isInteger(v) && v >= SUSPEND_IDLE_MIN && v <= SUSPEND_IDLE_MAX) ? null : `settings.suspend_idle_minutes is ${JSON.stringify(v) ?? String(v)}: it is the minutes a waiting worker or planner sits at its prompt before it is suspended, a whole number from ${SUSPEND_IDLE_MIN} to ${SUSPEND_IDLE_MAX}, or null for never (the default); until it is, nothing is suspended`);
 // , 11.0 GB of it page cache: said wherever the kit counts the cache, so a number over the ceiling
 // on a quiet box reads as the cache it is
@@ -27287,6 +28960,149 @@ function memoryFull(s = loadSettings()) {
   if (!m || m.inUse < ceiling * m.max) return null;
   return { ...m, ceiling, words: `the machine's memory is at ${GiB(m.inUse)} of ${GiB(m.max)} GB (${Math.round((m.inUse * 100) / m.max)}%${cacheWords(m)}), at or over its ${Math.round(ceiling * 100)}% ceiling` };
 }
+/* auto-start start */
+// auto_start_ready (supervisor.md §5, Auto-start): whether the kit starts a ready ticket by itself
+// when there is room for it, on the dashboard's minute tick (accounts-tick's last step), as worker <id> would.
+// 'off' (the default) starts nothing; 'when-freed' starts only a ticket that waited for room (the
+// machine's memory at its ceiling, or a cap at its limit) while it was ready; 'always' any ticket
+// ready and stable. Anything else counts as off, and off reads nothing at all: no tick, no wake. On,
+// the tick also wakes the supervisor's wait when room frees while ready work waits. Pure here, so a
+// test runs it by itself.
+const AUTO_START_MODES = ['off', 'when-freed', 'always'];
+// what an auto-start's worker-slots act carries as its for
+const AUTO_START_FOR = 'auto-start';
+const AUTO_START_DEFAULT = 'off';
+const autoStartMode = (v) => (AUTO_START_MODES.includes(v) ? v : AUTO_START_DEFAULT);
+const autoStartProblem = (v) => (v === undefined || v === null || AUTO_START_MODES.includes(v) ? null : `settings.auto_start_ready is ${JSON.stringify(v) ?? String(v)}: it is "off", "when-freed" or "always"; until it is, off applies`);
+// The rules' numbers. stable: a ticket ready this long, seen by every tick in between (a tick
+// further than gap from the last one that saw it starts the count again), may start. quiet: nothing
+// starts within this long of the supervisor's own start, end, hold or release, so the kit never races
+// a supervisor mid-decision. per_hour: starts an hour, and spacing between two (one a tick). margin:
+// the machine's memory must be this far under the ceiling (a share of the machine). retry: a start
+// that failed is not tried again for this long. load_margin: once ready work waits for room, room is
+// freed only with the load this share under auto_start_max_load and memory margin under its ceiling
+// (hysteresis: a reading hovering at a ceiling never wakes the supervisor every other tick).
+const AUTO_START = Object.freeze({ stable_ms: 3 * 60000, gap_ms: 150000, quiet_ms: 5 * 60000, per_hour: 4, spacing_ms: 55000, margin: 0.05, load_margin: 0.1, retry_ms: 30 * 60000, wakes_kept: 20 });
+// auto_start_max_load: null (the default) is 1.5 times the machine's CPUs (the cgroup's cpu.max, else
+// every CPU the process may use); a positive number sets it. Anything else counts as the default.
+const AUTO_START_LOAD_PER_CPU = 1.5;
+const autoStartMaxLoad = (v, cpus) => (typeof v === 'number' && v > 0 && Number.isFinite(v) ? v : AUTO_START_LOAD_PER_CPU * cpus);
+const autoStartLoadProblem = (v) => (v === undefined || v === null || (typeof v === 'number' && v > 0 && Number.isFinite(v)) ? null : `settings.auto_start_max_load is ${JSON.stringify(v) ?? String(v)}: it is a load average above 0, or null for ${AUTO_START_LOAD_PER_CPU} times the machine's CPUs (the default); until it is, the default applies`);
+// The load figure the ceiling is held to: the host's 5-minute load average (/proc/loadavg counts every
+// task on the host) as this machine's share of it, the host's load a CPU times the CPUs its cgroup
+// allows; a cgroup with as many CPUs as the host, or more, takes the host's load as it is.
+const autoStartLoad = (hostLoad, cpus, hostCpus) => (hostCpus > 0 && cpus > 0 && cpus < hostCpus ? (hostLoad * cpus) / hostCpus : hostLoad);
+const autoStartCap = (v) => (typeof v === 'number' && v > 0 ? v : Infinity);
+const autoStartPct = (x) => Math.round(x * 100);
+// The rows that could start but for room: build rows with no running ticket overlapping their touches.
+const autoStartEligible = (ready) => (ready ?? []).filter((r) => r && r.mode === 'build' && !(r.overlaps_active ?? []).length);
+// Why a ready row has no room now, or null: max_active_tickets, max_active_per_component, the
+// machine's CPU load (auto_start_max_load), and the machine's memory, at the ceiling less margin (margin 0 is the kit's own rule, which an unread
+// reading never blocks; with a margin an unread reading is no room: auto-start never starts blind).
+// hold: ready work already waits for room, so it stays waiting until the load is load_margin under
+// its ceiling and memory margin under its own (an unread reading still never blocks with margin 0).
+function autoStartNoRoom(row, input, margin, hold = false) {
+  const caps = input.caps ?? {};
+  const n = (input.active ?? []).length;
+  const capAll = autoStartCap(caps.max_active_tickets);
+  if (n >= capAll) return `${n}/${capAll} workers, at max_active_tickets`;
+  const inC = (input.perComponent ?? {})[row.component] ?? 0;
+  const capC = autoStartCap(caps.max_active_per_component);
+  if (inC >= capC) return `${inC}/${capC} workers in ${row.component}, at max_active_per_component`;
+  // CPU: the 5-minute load average under auto_start_max_load (by default 1.5 a CPU), for a start and
+  // for room freed alike; an unread load blocks a start, as unread memory does, and never the wake
+  const l = input.load;
+  if (!l || !Number.isFinite(l.avg5) || !(l.max > 0)) { if (margin > 0) return "the machine's load can't be read"; }
+  else if (l.avg5 >= l.max * (hold ? 1 - AUTO_START.load_margin : 1)) return `load ${l.avg5.toFixed(1)} (5-minute average), ${hold ? `not ${autoStartPct(AUTO_START.load_margin)}% under` : 'at or over'} auto_start_max_load ${+l.max.toFixed(1)}`;
+  const m = input.memory;
+  if (!m || !(m.max > 0) || !Number.isFinite(m.inUse)) return margin > 0 ? "the machine's memory can't be read" : null;
+  const under = hold ? Math.max(margin, AUTO_START.margin) : margin;
+  const at = m.ceiling - under;
+  if (m.inUse >= at * m.max) return `memory at ${autoStartPct(m.inUse / m.max)}%, ${under > 0 ? `not ${autoStartPct(under)} points under` : 'at or over'} its ${autoStartPct(m.ceiling)}% ceiling`;
+  return null;
+}
+// Whether the kit may start this ticket now, by every rule but the clocks (stable, quiet, the rate):
+// null, or why not. The tick picks with it and worker --for auto-start checks it again just before
+// it starts, from what it reads then.
+function autoStartRefusal(id, input) {
+  const mode = autoStartMode(input.mode);
+  if (mode === 'off') return 'auto_start_ready is off';
+  if (input.fleet) return `${input.fleet}: nothing starts`;
+  const row = (input.ready ?? []).find((r) => r && r.id === id);
+  if (!row) return `${id} is not on ready's list (held, parked, waiting on a dependency, or its goal held)`;
+  if (row.mode !== 'build') return `${id} is not ready to build`;
+  if ((row.overlaps_active ?? []).length) return `${id}'s touches overlap ${row.overlaps_active.join(', ')}, still running`;
+  if ((input.launched ?? []).includes(id)) return `${id} was started before: only the supervisor starts it again`;
+  return autoStartNoRoom(row, input, AUTO_START.margin);
+}
+// One tick: what it starts (one at most), what it wakes the supervisor with (once at most), and
+// the state the next tick reads. input, as auto-start-tick reads it:
+//   now           ms
+//   mode          auto_start_ready as written
+//   ready         ready's rows, in its order: { id, component, kind, mode, overlaps_active? }
+//   active        the workers that count (ready's active); perComponent their count by component
+//   caps          { max_active_tickets, max_active_per_component }
+//   memory        { inUse, max, ceiling } (bytes, and the ceiling as a share), or null where unread
+//   load          { avg5, max }: the 5-minute load average and auto_start_max_load, or null where unread
+//   fleet         words when the fleet is parked, drained or under an old drain, else null
+//   launched      ticket ids ever launched (a worker-slots act, or a phase line)
+//   supervisorAt  ms of the newest start, end, hold or release not the kit's own, or null
+//   startsAt      ms of each auto-start in the log
+//   state         the last tick's state, or null
+// returns { state, start: { id, why } | null, wake: { at, ready, freed, why } | null (room freed), idle: words | null }
+function autoStartDecide(input) {
+  const now = input.now;
+  const before = input.state && typeof input.state === 'object' ? input.state : {};
+  const seen = before.tickets && typeof before.tickets === 'object' ? before.tickets : {};
+  const eligible = autoStartEligible(input.ready);
+  const tickets = {};
+  // waiting for room, as the last tick saw it: only a tick within gap of this one (a state left from
+  // before the setting was off, or a clock step, says nothing about now)
+  const wasBlocked = !!before.blocked && Number.isFinite(before.at) && now - before.at <= AUTO_START.gap_ms && before.at <= now;
+  // room by the kit's own rule (no margin): what the supervisor's worker <id> would do; once work
+  // waits, with the hysteresis margins
+  const roomNow = eligible.filter((r) => !autoStartNoRoom(r, input, 0, wasBlocked));
+  for (const r of eligible) {
+    const p = seen[r.id];
+    const fresh = !p || !(now - p.last <= AUTO_START.gap_ms) || !(p.first <= now);
+    tickets[r.id] = { first: fresh ? now : p.first, last: now, waited: (!fresh && !!p.waited) || !roomNow.includes(r), ...(p && Number.isFinite(p.failed_at) && now - p.failed_at < AUTO_START.retry_ms ? { failed_at: p.failed_at } : {}) };
+  }
+  // a failed start isn't tried again for retry_ms, even when its ticket was off the list for a while
+  for (const [id, p] of Object.entries(seen)) if (!tickets[id] && p && Number.isFinite(p.failed_at) && now - p.failed_at < AUTO_START.retry_ms && p.failed_at <= now) tickets[id] = { failed_at: p.failed_at };
+  const blocked = eligible.length > 0 && roomNow.length === 0;
+  const blockedWhy = blocked ? autoStartNoRoom(eligible[0], input, 0, wasBlocked) : null;
+  const freed = wasBlocked && !blocked && eligible.length > 0;
+  const state = { at: now, blocked, ...(blocked ? { blocked_why: blockedWhy } : {}), tickets };
+  const mode = autoStartMode(input.mode);
+  let start = null;
+  let idle = null;
+  const hour = (input.startsAt ?? []).filter((t) => now - t < 3600000 && t <= now);
+  const lastStart = Math.max(-Infinity, ...(input.startsAt ?? []).filter((t) => t <= now));
+  if (mode === 'off') idle = 'auto_start_ready is off';
+  else if (input.fleet) idle = `${input.fleet}: nothing starts`;
+  else if (Number.isFinite(input.supervisorAt) && now - input.supervisorAt < AUTO_START.quiet_ms) idle = `the supervisor started, ended, held or released something ${Math.max(0, Math.round((now - input.supervisorAt) / 60000))} min ago: it is deciding`;
+  else if (hour.length >= AUTO_START.per_hour) idle = `${hour.length} auto-starts in the last hour, its limit`;
+  else if (now - lastStart < AUTO_START.spacing_ms) idle = 'an auto-start this tick already';
+  else {
+    for (const r of eligible) {
+      const t = tickets[r.id];
+      if (now - t.first < AUTO_START.stable_ms) continue;
+      if (t.failed_at !== undefined) continue;
+      if (mode === 'when-freed' && !t.waited) continue;
+      if (autoStartRefusal(r.id, input)) continue;
+      const n = (input.active ?? []).length;
+      const m = input.memory;
+      const cap = autoStartCap((input.caps ?? {}).max_active_tickets);
+      start = { id: r.id, why: `ready ${Math.floor((now - t.first) / 60000)} min${t.waited ? ', after it waited for room' : ''}; ${n + 1}/${Number.isFinite(cap) ? cap : 'no cap'} workers with it; load ${input.load.avg5.toFixed(1)}, under ${+input.load.max.toFixed(1)}; memory at ${autoStartPct(m.inUse / m.max)}%, under its ${autoStartPct(m.ceiling)}% ceiling` };
+      break;
+    }
+    if (!start) idle = eligible.length ? 'no ready ticket has been ready and stable with room' : 'nothing ready';
+  }
+  // a wake only for room freed: a start is said once it has started or failed (the tick's own wake)
+  const wake = freed ? { at: now, ready: eligible.length, freed, why: `room freed${before.blocked_why ? ` (it was: ${before.blocked_why})` : ''}` } : null;
+  return { state, start, wake, idle };
+}
+/* auto-start end */
 /* box-memory start */
 // The memory reading's names, here so its check reads nothing outside this region (a test runs it
 // alone). The ceiling's bounds are memoryCeilingProblem's; the test holds the two equal.
@@ -30117,6 +31933,15 @@ async function machineStatus() {
   // the freshest of each project's record of its accounts (accounts-tick writes it each minute); cswap itself is never run here
   const acc = roots.map((r) => { try { const a = readJson(path.join(r, 'docs', 'devteam', 'run', 'accounts.json')); return a && typeof a.at === 'string' ? a : null; } catch { return null; } }).filter(Boolean).sort((x, y) => y.at.localeCompare(x.at))[0];
   out(acc ? `machine: accounts ${acc.cswap ? 'cswap' : 'no-cswap'} active=${acc.active ?? '?'} exhausted=${acc.exhausted ?? false} no-room=${acc.active_no_room ?? false} needs-login=${(Array.isArray(acc.needs_login) ? acc.needs_login.join(',') : '') || '-'} as of ${acc.at}` : 'machine: accounts ? (no dashboard has recorded any)');
+  // the watchdog's word (kit-295): a supervisor out of its loop past three looks, with the command (operator's surfaces only)
+  for (const r of roots) {
+    let a = null;
+    try { a = readJson(path.join(r, 'docs', 'devteam', 'run', 'accounts.json')); } catch {}
+    const q = a?.supervisor_quiet;
+    const age = Date.now() - Date.parse(a?.at);
+    if (!(age >= 0 && age < ACCOUNTS_FRESH_MS) || !(Number(q?.looks) >= SUPERVISOR_QUIET_LOOKS)) continue;
+    out(quietWords(q, null).machine(r));
+  }
   const cap = acc?.capacity;
   if (cap && typeof cap.accounts === 'number') {
     const when = (t) => (t ? t.slice(0, 16).replace('T', ' ') : '-');
@@ -30137,7 +31962,7 @@ async function machineStatus() {
   // the operator's own PRs on the kit (operator.md, Pull requests upstream): one gh call, ? when it can't.
   // The search keeps the reply to PRs whose body has the operator's line (no fleet or owner PRs and
   // their comments); operatorPrsLine checks the line exactly, since search matches words, not lines
-  if (flagStr('notes')) out(`machine: ${operatorPrsLine(sh('gh', ['pr', 'list', '-R', KIT_UPSTREAM, '--author', '@me', '--state', 'open', '--search', `"${OPERATOR_PR_MARK}" in:body`, '--limit', '100', '--json', 'number,headRefName,body,isDraft,headRefOid,createdAt,latestReviews,comments,statusCheckRollup'], { timeout: 15000, maxBuffer: 16 * 1024 * 1024 }))}`); // gh-direct: the kit's own repo, which no project here speaks for
+  if (flagStr('notes')) out(`machine: ${operatorPrsLine(sh('gh', ['pr', 'list', '-R', KIT_UPSTREAM, '--author', '@me', '--state', 'open', '--search', `"${OPERATOR_PR_MARK}" in:body`, '--limit', '100', '--json', 'number,headRefName,body,isDraft,headRefOid,createdAt,latestReviews,comments,statusCheckRollup'], { timeout: 15000, maxBuffer: 16 * 1024 * 1024 }), Date.now(), sh('gh', ['api', 'user', '--jq', '.login'], { timeout: 15000 }))}`); // gh-direct: the kit's own repo and this machine's own login, which no project here speaks for
   const flagged = [];
   const latest = new Map();
   for (const root of roots) {
@@ -30152,7 +31977,8 @@ async function machineStatus() {
     try { rec = readJson(runAt('supervisor-up.json')); } catch {}
     if (!rec || typeof rec !== 'object') rec = null;
     const noted = notedPaneOf(root);
-    const sup = supervisorPaneIn(root, noted, rec) ? 'up' : 'down';
+    const supPane = supervisorPaneIn(root, noted, rec);
+    const sup = supPane ? 'up' : supPane === undefined ? 'unknown' : 'down';
     const p = supervisorPaneIn(root, noted, rec, { strict: true });
     const kit = typeof hello.kit === 'string' ? hello.kit : '?';
     // the newest release of the project's own upstream, asked once per upstream
@@ -30186,7 +32012,7 @@ async function machineStatus() {
     const sib = siblingOf(root, roots);
     // its overdue built-in duties (hello's duties): retro:7d,research:12d, - for none, ? from a kit too old to say
     const duties = Array.isArray(hello.duties) ? hello.duties.map((d) => `${/^[\w.-]{1,32}$/.test(String(d?.name)) ? d.name : '?'}:${Number.isSafeInteger(d?.overdue_days) ? d.overdue_days : '?'}d`).join(',') || '-' : '?';
-    out(`${n} sup=${sup} fleet=${hello.fleet?.mode ?? '?'}${partlyHeld(hello.fleet)} kit=${kit} inbox=${hello.inbox ?? '?'} missing=${missing.join(',') || '-'} tools=${tools}${behind}${p ? ` pane=${p} state=${state}` : ''} dash=${dash} wt=${wt} new-questions=${q} new-knowledge=${ks ? ks.length : '?'} duties=${duties}${sib ? ` sibling-of=${path.basename(sib)}` : ''}`);
+    out(`${n} sup=${sup} fleet=${hello.fleet?.mode ?? '?'}${partlyHeld(hello.fleet)} kit=${kit} inbox=${hello.inbox ?? '?'} missing=${missing.join(',') || '-'} tools=${tools}${behind}${p ? ` pane=${p} state=${state}` : ''} goals=${Number.isSafeInteger(hello.pulse?.goal_moves?.stalled) ? `${hello.pulse.goal_moves.stalled}stalled/${Number(hello.pulse.goal_moves.waiting) || 0}waiting` : '?'} dash=${dash} wt=${wt} new-questions=${q} new-knowledge=${ks ? ks.length : '?'} duties=${duties}${sib ? ` sibling-of=${path.basename(sib)}` : ''}`);
   }
   // every agent's pane (never the owner's shell, never read): those stuck, and those that moved since the last reading
   const panes = (sh('tmux', ['list-panes', '-a', '-F', '#{pane_id}\t#{window_name}\t#{pane_current_command}\t#{session_name}']) ?? '').split('\n').filter(Boolean).map((l) => l.split('\t'));
@@ -30221,9 +32047,15 @@ async function machineStatus() {
 // it on the PR. Branches the fleets and the kit's own releases push (ticket/, plan/, chore-,
 // release-prep-) aren't the operator's even so. gh gives a PR's first 100 comments: a longer
 // thread's latest verdict is unread.
+// Whose word counts: the kit's repo is public, so anyone can comment "Verdict: APPROVE <sha>" on an
+// operator PR. Only reviews and comments by this machine's own gh login (me: gh api user, asked once
+// a run) are verdicts, or restart the wait; with no login known (gh missing, logged out or offline,
+// or an answer that isn't a login), none is: fail closed, the line says so, and a PR waits as one
+// with no review.
 const OPERATOR_PR_MARK = 'Opened by the box operator.';
 const OPERATOR_PR_WAIT_MS = 15 * 60000;
-function operatorPrsLine(text, now = Date.now()) {
+function operatorPrsLine(text, now = Date.now(), login = null) {
+  const me = typeof login === 'string' && /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(login.trim()) ? login.trim() : null;
   let prs;
   try { prs = JSON.parse(text); } catch { return 'operator PRs: ?'; }
   if (!Array.isArray(prs)) return 'operator PRs: ?';
@@ -30237,17 +32069,20 @@ function operatorPrsLine(text, now = Date.now()) {
     const v = [...String(body ?? '').matchAll(/^Verdict:[ \t]*(APPROVE|CHANGES)[ \t]+([0-9a-fA-F]{7,40})(?![0-9a-zA-Z])[^\n]*$/gm)].pop();
     return v ? { v: v[1], sha: v[2], at: String(at ?? '') } : null;
   };
+  // GitHub logins ignore case; no login known, no one's word counts
+  const own = (x) => me !== null && typeof x?.author?.login === 'string' && x.author.login.toLowerCase() === me.toLowerCase();
   const need = [];
   for (const p of mine) {
     const verdicts = [];
-    for (const r of Array.isArray(p.latestReviews) ? p.latestReviews : []) {
-      if (!r) continue;
+    const reviews = (Array.isArray(p.latestReviews) ? p.latestReviews : []).filter(own);
+    const comments = (Array.isArray(p.comments) ? p.comments : []).filter(own);
+    for (const r of reviews) {
       const v = verdictIn(r.body, r.submittedAt);
       if (v) verdicts.push(v);
       else if (r.state === 'CHANGES_REQUESTED' || r.state === 'APPROVED') verdicts.push({ v: r.state === 'APPROVED' ? 'APPROVE' : 'CHANGES', sha: r.commit?.oid, at: String(r.submittedAt ?? '') });
     }
-    for (const c of Array.isArray(p.comments) ? p.comments : []) {
-      const v = c && verdictIn(c.body, c.createdAt);
+    for (const c of comments) {
+      const v = verdictIn(c.body, c.createdAt);
       if (v) verdicts.push(v);
     }
     const last = verdicts.sort((x, y) => x.at.localeCompare(y.at)).pop();
@@ -30257,15 +32092,15 @@ function operatorPrsLine(text, now = Date.now()) {
     if (checks.some((c) => c && (RED.has(c.conclusion) || RED.has(c.state)))) why.push('CI red');
     if (!last || !atHead(last.sha, p.headRefOid)) {
       // from its newest word: the operator comments what it changed when it pushes (operator.md); any
-      // comment restarts the wait, so a thread kept busy without a verdict waits longer to be flagged
-      const said = [p.createdAt, ...(Array.isArray(p.comments) ? p.comments.map((c) => c?.createdAt) : []), ...(Array.isArray(p.latestReviews) ? p.latestReviews.map((r) => r?.submittedAt) : [])];
+      // comment of the box login's restarts the wait, so a thread kept busy without a verdict waits longer to be flagged
+      const said = [p.createdAt, ...comments.map((c) => c.createdAt), ...reviews.map((r) => r.submittedAt)];
       const since = Math.max(0, ...said.map((t) => Date.parse(t) || 0));
       const waited = since ? now - since : 0;
       if (waited > OPERATOR_PR_WAIT_MS) why.push(`${last ? 'no review of its head' : 'no review'} ${waited < 3600000 ? `${Math.floor(waited / 60000)}min` : `${Math.floor(waited / 3600000)}h`}`);
     }
     if (why.length) need.push(`#${p.number} ${why.join(' and ')}`);
   }
-  return `operator PRs: ${mine.length} open, ${need.length ? `${need.length} need you (${need.join(', ')})` : 'none need you'}`;
+  return `operator PRs: ${mine.length} open, ${need.length ? `${need.length} need you (${need.join(', ')})` : 'none need you'}${me ? '' : '; verdicts unread: the gh login is unknown'}`;
 }
 function accountsState() {
   try {
@@ -30282,9 +32117,12 @@ function accountsState() {
 // by age, as moveFlag does, since a quiet supervisor runs no metrics) hold one owed or stalled, it
 // types one line into the supervisor's pane, at most once a tick_minutes, and only when the pane is
 // idle at an empty input box: never into a running turn, a half-typed line or a dialog. Each such
-// look counts, typed or not (a shell or a dialog can't take the line); at SUPERVISOR_QUIET_LOOKS
-// hello's alert names it for the hub. A newer check starts it over; no owed move ends it.
-// { since: the check it is quiet from, min, owed: words, looks, nudged, at: the last look } or null.
+// look counts, typed or not (a shell or a dialog can't take the line); so does a turn still running
+// STUCK_TICKS tick_minutes after the check, and a pane running Codex or OpenCode, both untyped
+// (kit-1261). At SUPERVISOR_QUIET_LOOKS hello's alert names it for the hub. A newer check starts it
+// over; no owed move ends it. { since: the check it is quiet from, min, owed: words, looks, nudged,
+// at: the last look, pane?: what that look found when it couldn't type (busy, shell, codex,
+// opencode; quietWords says it) } or null.
 const SUPERVISOR_QUIET_LOOKS = 3;
 function quietSupervisor(before, now = Date.now()) {
   const tickMs = (Number(loadSettings().tick_minutes) > 0 ? Number(loadSettings().tick_minutes) : 15) * 60000;
@@ -30294,31 +32132,49 @@ function quietSupervisor(before, now = Date.now()) {
   let cache = null;
   try { cache = readJson(MOVES_CACHE()); } catch {}
   const owed = (Array.isArray(cache?.moves) ? cache.moves : []).filter((m) => isObj(m) && typeof m.since === 'string' && ['owed', 'stalled'].includes(moveFlag(m).flag));
-  if (!owed.length) return null;
+  // a move under way: the supervisor ends its session as a move's last step (kit-295)
+  if (!owed.length || movingFleet()) return null;
   const min = Math.floor((now - Date.parse(at)) / 60000);
   const prev = before?.supervisor_quiet?.since === at ? before.supervisor_quiet : null;
   const last = Date.parse(prev?.at) || 0;
   if (prev && last <= now && now - last < tickMs) return { ...prev, min };
   const words = `${owed[0].subject} ${owed[0].move}${owed.length > 1 ? ` (and ${owed.length - 1} more)` : ''}`;
   const busy = (screen) => screen.filter((l) => l.trim()).slice(-15).some((l) => PANE_WORKING.test(l));
-  const { target } = resolvePane(supervisorTarget());
+  // the supervisor's own pane only (watchdogPane, kit-295): a pane that isn't its gets no line, and the look counts
+  // a look that can't count keeps the record but not what an earlier look found: the pane has moved on
+  const unseen = () => { if (!prev) return null; const { pane: _, ...rest } = prev; return { ...rest, min }; };
+  const pane = watchdogPane();
+  const { target } = pane;
   let typed = false;
+  // what the look found when it can't type, for the words (kit-1261)
+  let found = pane.shell ? 'shell' : null;
   if (target) {
     const screen = paneScreen(target);
-    // its turn is running, or someone is typing a line: it is not out of its loop, so no look counts
-    if (busy(screen) || (paneDraftIn(screen) ?? '') !== '') return prev ? { ...prev, min } : null;
-    const key = paneKey(target);
-    const line = `From the kit: you haven't run wait for ${min} min and ${words} is owed. Run your tick (supervisor.md §3), then keep the loop.`;
-    if (paneReadyIn(screen) && !(key && heldPending(key))) {
-      const held = typeLock.run(target, (outer) => {
-        if (outer && ownerLineOpen(target)) return false;
-        const again = paneScreen(target);
-        return paneReadyIn(again) && paneDraftIn(again) === '' && !busy(again) && typeNow(target, line);
-      });
-      typed = !held.busy && held.value === true;
-    }
+    // a turn running four tick_minutes after the last check is stuck, as far as anyone can tell: its
+    // look counts, untyped (kit-1261)
+    const stuck = busy(screen) && now - Date.parse(at) >= STUCK_TICKS * tickMs;
+    // Codex or OpenCode: their prompt isn't Claude Code's input box (a placeholder in it would read as
+    // a half-typed line), so nothing is typed there and the look counts (kit-1261)
+    const other = paneOtherAgent(target);
+    // its turn is running, someone is typing a line or is at the pane: it is not out of its loop, so no look counts
+    if ((busy(screen) && !stuck) || (!other && (paneDraftIn(screen) ?? '') !== '') || clientActiveOn(target)) return unseen();
+    // Codex or OpenCode is named whenever its look counts: Esc and recover --nudge are Claude Code's
+    found = other ?? (stuck ? 'busy' : null);
   }
-  return { since: at, min, owed: words, looks: (prev?.looks ?? 0) + 1, nudged: (prev?.nudged ?? 0) + (typed ? 1 : 0), at: new Date(now).toISOString() };
+  if (target && !found) {
+    // one line at a time, however many dashboards tick this project, and none a tick_minutes after
+    // the last (recover --nudge's too): under a held lock, or that soon, no look counts (kit-295)
+    const r = tryLock(WATCHDOG_FILE, () => {
+      const last = lastNudgeAt();
+      if (last <= now && now - last < tickMs) return 'soon';
+      const ok = typeQuietLine(target, quietLine(min, words)) === null;
+      if (ok) saveNudgeAt();
+      return ok;
+    }, { staleMs: 60000 });
+    if (r === undefined || r === 'soon') return unseen();
+    typed = r === true;
+  }
+  return { since: at, min, owed: words, looks: (prev?.looks ?? 0) + 1, nudged: (prev?.nudged ?? 0) + (typed ? 1 : 0), at: new Date(now).toISOString(), ...(found ? { pane: found } : {}) };
 }
 // Not supervisorOnly: that records this process's pane as the supervisor's, and this runs under the dashboard.
 function cmdAccountsTick() {
@@ -30512,6 +32368,291 @@ function cmdAccountsTick() {
   const tmp = `${ACCOUNTS_FILE}.${process.pid}`;
   fs.writeFileSync(tmp, JSON.stringify(state));
   fs.renameSync(tmp, ACCOUNTS_FILE);
+  // auto-start (auto_start_ready, and the room-freed wake), after the tick's own record is written, so
+  // a slow one never costs it; its start runs detached, so the tick never waits on a setup. Not on a
+  // session's own dashboard (its tick runs with the hub record off), nor on a machine that doesn't
+  // hold the fleet: only the project's own supervisor machine starts work.
+  if (!hubRecordOff() && !hostState().refused) try { autoStartTick(began + RESTART_TICK_MS); } catch (e) { warn(`auto-start: ${e?.message ?? e}`); }
+}
+
+// --- auto-start (auto_start_ready; the auto-start region holds the rules) ---
+// run/auto-start.json: the last tick's state (autoStartDecide's), and the wakes it wrote for wait,
+// each { seq, at, ready, freed, why, started: [{ id, why }], failed: [{ id, why }] }, the newest last.
+const AUTO_START_FILE = runPath('auto-start.json');
+// wait's own mark: the newest wake seq it has reported
+const WAIT_AUTO_START_FILE = runPath('wait-auto-start');
+// one tick at a time (autoStartTick)
+const AUTO_START_LOCK = runPath('auto-start.lock');
+function autoStartState() {
+  try { const j = JSON.parse(readText(AUTO_START_FILE) ?? 'null'); return j && typeof j === 'object' && !Array.isArray(j) ? j : null; } catch { return null; }
+}
+// The machine's CPUs as its cgroup allows (cpu.max's quota over its period), else every CPU this
+// process may use; and its 5-minute load average (/proc/loadavg, else os.loadavg), or null.
+function machineCpus() {
+  try {
+    const [quota, period] = (readText(path.join(process.env.DEVTEAM_CGROUP ?? '/sys/fs/cgroup', 'cpu.max')) ?? '').trim().split(/\s+/);
+    const q = Number(quota), p = Number(period);
+    if (quota !== 'max' && q > 0 && p > 0) return q / p;
+  } catch {}
+  return typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length || 1;
+}
+// The host's CPUs, which /proc/loadavg's load is over (DEVTEAM_HOST_CPUS for a test).
+function hostCpus() {
+  const e = Number(process.env.DEVTEAM_HOST_CPUS);
+  return e > 0 ? e : os.cpus().length || 1;
+}
+function machineLoad5() {
+  const t = readText(process.env.DEVTEAM_LOADAVG ?? '/proc/loadavg');
+  const v = Number((t ?? '').trim().split(/\s+/)[1]);
+  if (t !== null && Number.isFinite(v) && v >= 0) return v;
+  if (process.env.DEVTEAM_LOADAVG) return null;
+  const o = os.loadavg()[1];
+  return Number.isFinite(o) && os.platform() !== 'win32' ? o : null;
+}
+// A process's start time (/proc/<pid>/stat's starttime, in clock ticks since boot), or null where it
+// can't be read (no /proc): with the pid, it names one process, so a pid reused later is another.
+function pidStartTicks(pid) {
+  const t = readText(`/proc/${pid}/stat`);
+  if (!t) return null;
+  const v = t.slice(t.lastIndexOf(')') + 2).split(' ')[19];
+  return /^\d+$/.test(v ?? '') ? v : null;
+}
+// That process, still alive: its pid, and its start time where both are known.
+const pidLive = (pid, ticks) => { if (!Number.isInteger(pid) || !pidAlive(pid)) return false; if (!ticks) return true; const now = pidStartTicks(pid); return now === null || now === String(ticks); };
+// What autoStartDecide and autoStartRefusal read, from the log, ready, the settings and the machine.
+// Starts in flight: a worker or planner start (makeSession) writes run/starting/<name>.<pid>.json at
+// its first step, before its own refusals (so a start and a tick at the same moment see each other; a
+// refused one is gone again as it exits), and removes it as its process exits, so the time it spends
+// in git and in worktree_setup, before its phase line and act exist, is seen. One file a process: a
+// second start of the same ticket (the supervisor's worker <id> during the kit's) never takes over or
+// removes another's. Each { name, role, id, by, at, pid, start }, only while that process lives (its
+// pid and start time; not this one's own) and for at most a day; a marker whose process is gone (one
+// killed by a signal, which runs no exit handler) is removed as it is read.
+const STARTING_DIR = runPath('starting');
+function startsInFlight() {
+  let names = [];
+  try { names = fs.readdirSync(STARTING_DIR).filter((n) => n.endsWith('.json')); } catch { return []; }
+  const out = [];
+  for (const n of names) {
+    const file = path.join(STARTING_DIR, n);
+    try {
+      const j = JSON.parse(readText(file) ?? 'null');
+      const at = Date.parse(j?.at);
+      if (j && j.pid === process.pid) continue;
+      if (!j || !Number.isInteger(j.pid) || !Number.isFinite(at) || Date.now() - at > 86400000 || !pidLive(j.pid, j.start)) { if (j || Date.now() - (fs.statSync(file).mtimeMs) > 60000) fs.rmSync(file, { force: true }); continue; }
+      out.push({ ...j, at });
+    } catch {}
+  }
+  return out;
+}
+// Mark this process's start in flight, in a file of its own (removed as it exits, however it exits
+// short of a signal; startsInFlight removes one whose process is gone).
+function markStartInFlight(role, id, name, by) {
+  try {
+    fs.mkdirSync(STARTING_DIR, { recursive: true });
+    const file = path.join(STARTING_DIR, `${name}.${process.pid}.json`);
+    fs.writeFileSync(file, `${JSON.stringify({ name, role, id, by, at: nowIso(), pid: process.pid, start: pidStartTicks(process.pid) })}\n`);
+    process.on('exit', () => { try { fs.rmSync(file, { force: true }); } catch {} });
+  } catch {}
+}
+// deadline: ms past which the read stops (a tick's, so a slow repo never holds accounts-tick past the
+// dashboard's kill); it throws AUTO_START_SLOW, and the tick does nothing.
+const AUTO_START_SLOW = 'auto-start: the read ran past its time';
+function autoStartInputs(now = Date.now(), deadline = Infinity) {
+  const late = () => { if (Date.now() > deadline) throw new Error(AUTO_START_SLOW); };
+  // a start in flight counts as running (readyData: a worker toward the caps, as touching its files,
+  // its ticket off the list); the supervisor's (or anyone's but the kit's own) as its move, now
+  const { rows, active, perComponent, settings: s } = readyData();
+  late();
+  const flying = startsInFlight();
+  const legacy = draining();
+  const fm = legacy ? 'park' : fleetMode();
+  const m = machineMemory();
+  const ceiling = memoryCeilingProblem(s.machine_memory_ceiling) ? MEMORY_CEILING_DEFAULT : s.machine_memory_ceiling;
+  // ever launched: a worker-slots act names it, or it has a phase line (a start the kit didn't log)
+  const launched = new Set(sessionMarks().keys());
+  for (const r of rows) { late(); if (lastPhaseOf(r.id)) launched.add(r.id); }
+  late();
+  // the supervisor's own moves: a start, end or suspend of a session (not the kit's auto-start), and any
+  // hold or release of a ticket or goal, whoever wrote it (an owner's hold is a decision being made too)
+  let supervisorAt = null;
+  const startsAt = [];
+  for (const l of readLog().lines) {
+    const at = Date.parse(l.at);
+    if (!Number.isFinite(at)) continue;
+    const auto = l.type === 'act' && l.class === 'worker-slots' && l.for === 'auto-start';
+    if (auto) { startsAt.push(at); continue; }
+    const own = (l.type === 'act' && l.class === 'worker-slots' && l.by === 'supervisor') || (l.type === 'ticket' && ('held' in l)) || (l.type === 'goal' && ('hold' in l));
+    if (own && (supervisorAt === null || at > supervisorAt)) supervisorAt = at;
+  }
+  late();
+  for (const f of flying) {
+    if (f.by === AUTO_START_FOR) startsAt.push(f.at);
+    else if (supervisorAt === null || now > supervisorAt) supervisorAt = now;
+  }
+  return {
+    now, mode: s.auto_start_ready, ready: rows, active, perComponent,
+    caps: { max_active_tickets: s.max_active_tickets, max_active_per_component: s.max_active_per_component },
+    memory: m ? { inUse: m.inUse, max: m.max, ceiling } : null,
+    load: (() => { const avg5 = machineLoad5(); const cpus = machineCpus(); return avg5 === null ? null : { avg5: autoStartLoad(avg5, cpus, hostCpus()), max: autoStartMaxLoad(s.auto_start_max_load, cpus) }; })(),
+    fleet: legacy ? `the fleet is drained by an old drain (${legacy.id})` : fm ? `the fleet is ${holdWords(fm)}` : null,
+    launched: [...launched], supervisorAt, startsAt,
+  };
+}
+// auto-start-tick: one tick by hand; the dashboard runs it each minute as accounts-tick's last step,
+// as the supervisor. It decides (autoStartDecide), starts at most one ticket as worker <id> --for
+// auto-start would, and leaves at most one wake for wait. What it says goes to the dashboard's log
+// once, however many ticks repeat it.
+function cmdAutoStartTick() {
+  if (logWriter() !== 'supervisor' || ['worker', 'planner'].includes(process.env.DEVTEAM_ROLE)) die('auto-start-tick: the supervisor does this');
+  autoStartTick(Date.now() + RESTART_CHILD_MS);
+}
+// One auto-start tick: accounts-tick's last step each minute (in its child, so a quiet minute starts
+// no other node process), or auto-start-tick by hand. until: ms by which it is done (accounts-tick's
+// own end, well before the dashboard kills it). With auto_start_ready off it reads nothing; with less
+// than AUTO_START_MIN_MS left it waits for the next tick; its read stops at AUTO_START_READ_MS, or
+// short of until; a start is launched only with time still left after the read. Its lines start
+// "auto-start:" in the dashboard's log.
+const AUTO_START_MIN_MS = 20000;
+const AUTO_START_READ_MS = 30000;
+function autoStartTick(until) {
+  if (autoStartMode(loadSettings().auto_start_ready) === 'off') return;
+  if (until - Date.now() < AUTO_START_MIN_MS) return;
+  const say = (l) => out(`auto-start: ${l}`);
+  // one tick at a time across a project's dashboards: a lock file, taken over once its holder is gone
+  // or it is older than a tick can run
+  const lock = AUTO_START_LOCK;
+  fs.mkdirSync(runDir, { recursive: true });
+  const take = () => { try { fs.writeFileSync(lock, `${process.pid}\n`, { flag: 'wx' }); return true; } catch { return false; } };
+  if (!take()) {
+    let stale = true;
+    let was = null;
+    try { was = Number(readText(lock)); stale = !pidAlive(was) || Date.now() - fs.statSync(lock).mtimeMs > 3 * 60000; } catch {}
+    if (!stale) return;
+    // a stale lock is moved aside (a rename is atomic, so one taker gets it); one that turns out to be
+    // another taker's new lock, not the stale one, is put back (a link never overwrites), and this tick waits
+    const aside = `${lock}.${process.pid}`;
+    try { fs.renameSync(lock, aside); } catch { return; }
+    if (Number(readText(aside)) !== was) { try { fs.linkSync(aside, lock); } catch {} fs.rmSync(aside, { force: true }); return; }
+    fs.rmSync(aside, { force: true });
+    if (!take()) return;
+  }
+  try {
+    try { autoStartTickHeld(until, say); } catch (e) { if (e?.message === AUTO_START_SLOW) say(`its read ran past ${Math.round(AUTO_START_READ_MS / 1000)} s or the tick's time; nothing this tick`); else throw e; }
+  } finally { try { if (Number(readText(lock)) === process.pid) fs.rmSync(lock, { force: true }); } catch {} }
+}
+// How long an auto-start's worktree_setup may take (DEVTEAM_SETUP_DEADLINE, as a relaunch has its
+// own): past it the setup is stopped and the start fails, said in run/auto-start/<id>.log and the wake.
+const AUTO_START_SETUP_MS = 15 * 60000;
+const AUTO_START_LOGS = runPath('auto-start');
+// the line each attempt's words in run/auto-start/<id>.log start under
+const AUTO_START_LOG_HEAD = '--- auto-start of';
+function autoStartTickHeld(until, say) {
+  const now = Date.now();
+  let before = autoStartState();
+  const wakes = Array.isArray(before?.wakes) ? before.wakes.filter((w) => w && Number.isFinite(w.seq)) : [];
+  let seq = Number.isFinite(before?.seq) ? before.seq : 0;
+  const started = [];
+  const failed = [];
+  // the start the last ticks left running, settled before this tick decides (a failed one is never
+  // picked again the tick that finds it failed): done once its act is in the log, failed once its
+  // process is gone without one (its own words, from its log), still running while its marker lives
+  let pending = before?.pending && typeof before.pending === 'object' && typeof before.pending.id === 'string' ? before.pending : null;
+  if (pending) {
+    const since = Date.parse(pending.at);
+    const act = logObjects('act').find((a) => a.class === 'worker-slots' && a.for === AUTO_START_FOR && (a.refs ?? []).includes(pending.id) && Date.parse(a.created_at) >= since - 1000);
+    // its own process (the pid the tick spawned, by its start time), or a marker of the kit's for it
+    const flying = Number.isInteger(pending.pid) ? pidLive(pending.pid, pending.pid_start) : startsInFlight().some((f) => f.name === pending.id && f.by === AUTO_START_FOR);
+    if (act) { started.push({ id: pending.id, why: pending.why }); say(`started ${pending.id}: ${pending.why}`); pending = null; }
+    // the supervisor started it meanwhile (its own made-worker act): not the kit's failure, nothing to report
+    else if (!flying && logObjects('act').some((a) => a.class === 'worker-slots' && a.for !== AUTO_START_FOR && (a.refs ?? []).includes(pending.id) && /^made worker /.test(String(a.what ?? '')) && Date.parse(a.created_at) >= since - 1000)) { say(`${pending.id} was started by the supervisor meanwhile, not by auto-start`); pending = null; }
+    else if (!flying && now - since > 45000) {
+      const tail = (readText(path.join(AUTO_START_LOGS, `${pending.id}.log`)) ?? '').trim().split('\n').pop() ?? '';
+      const err = (tail.startsWith(AUTO_START_LOG_HEAD) ? '' : tail.replace(/^devteam: /, '').slice(0, 200)) || `its start stopped without a word (run/auto-start/${pending.id}.log)`;
+      failed.push({ id: pending.id, why: err });
+      const ts = before?.tickets && typeof before.tickets === 'object' ? before.tickets : {};
+      before = { ...before, tickets: { ...ts, [pending.id]: { ...(ts[pending.id] ?? {}), failed_at: now } } };
+      say(`could not start ${pending.id}: ${err}`);
+      pending = null;
+    }
+  }
+  const input = autoStartInputs(now, Math.min(now + AUTO_START_READ_MS, until - 5000));
+  const d = autoStartDecide({ ...input, state: before });
+  // one start in flight at a time
+  if (d.start && pending) { d.start = null; d.idle = `auto-start's start of ${pending.id} is still running`; }
+  // the time left now, after the read: a launch takes a moment, never a start past the tick's end
+  if (d.start && until - Date.now() < 5000) { d.start = null; d.idle = "accounts-tick's minute had no time left for a start: the next tick"; }
+  let launched = null;
+  if (d.start) {
+    const { id, why } = d.start;
+    // detached, with a setup deadline of its own: never killed with the tick, and the tick never waits on it
+    const env = { ...process.env, DEVTEAM_ROLE: 'supervisor', DEVTEAM_SETUP_DEADLINE: String(now + AUTO_START_SETUP_MS) };
+    for (const k of ['TMUX_PANE', 'DEVTEAM_TICKET', 'DEVTEAM_FEATURE']) delete env[k];
+    let ok = false;
+    let pid = null;
+    try {
+      fs.mkdirSync(AUTO_START_LOGS, { recursive: true });
+      // appended, each attempt under its own heading: an earlier attempt's words are kept
+      const fd = fs.openSync(path.join(AUTO_START_LOGS, `${id}.log`), 'a');
+      try {
+        fs.writeSync(fd, `${AUTO_START_LOG_HEAD} ${id} at ${new Date(now).toISOString()}: ${why}\n`);
+        const child = spawn(process.execPath, [process.argv[1], 'worker', id, '--for', 'auto-start', '--why', why], { cwd: mainRoot, env, detached: true, stdio: ['ignore', fd, fd] });
+        child.on('error', () => {});
+        child.unref();
+        ok = Number.isInteger(child.pid);
+        pid = child.pid;
+      } finally { fs.closeSync(fd); }
+    } catch {}
+    if (ok) { pending = { id, why, at: new Date(now).toISOString(), pid, pid_start: pidStartTicks(pid) }; launched = { id, why }; say(`starting ${id}: ${why}`); }
+    else { failed.push({ id, why: 'its start could not be launched' }); if (d.state.tickets[id]) d.state.tickets[id].failed_at = now; say(`could not launch the start of ${id}`); }
+  }
+  // a wake for room freed (naming a start this tick launched, which it leaves out of the ready count:
+  // it counts as running), and for a start that started or failed; never for a bare launch
+  // (room freed with nothing ready besides that start is no wake: its started or failed wake follows)
+  const readyLeft = Math.max(0, (d.wake?.ready ?? 0) - (launched ? 1 : 0));
+  const freedWake = !!d.wake?.freed && !(launched && readyLeft === 0);
+  if (d.wake?.freed && !freedWake) say(`room freed; starting ${launched.id}, the one ready ticket`);
+  if (freedWake || started.length || failed.length) {
+    const ready = readyLeft;
+    const w = { seq: ++seq, at: new Date(now).toISOString(), ready, freed: freedWake, why: d.wake?.why ?? 'auto-start', starting: freedWake && launched ? [launched] : [], started, failed };
+    wakes.push(w);
+    if (w.freed) say(`room freed: ${w.ready} ready${launched ? ` besides ${launched.id}, starting` : ''}`);
+  }
+  const state = { ...d.state, mode: autoStartMode(input.mode), idle: d.idle, seq, ...(pending ? { pending } : {}), wakes: wakes.slice(-AUTO_START.wakes_kept) };
+  const tmp = `${AUTO_START_FILE}.${process.pid}`;
+  fs.writeFileSync(tmp, `${JSON.stringify(state)}\n`);
+  fs.renameSync(tmp, AUTO_START_FILE);
+}
+// The wakes wait hasn't reported yet, oldest first: newer than its mark (the time of the newest one
+// it reported), or with no mark, from the last tick_minutes. autoStartWakesSeen marks them.
+function autoStartWakes(tickMs) {
+  const st = autoStartState();
+  const wakes = Array.isArray(st?.wakes) ? st.wakes.filter((w) => w && Number.isFinite(Date.parse(w.at)) && (w.freed || (w.started ?? []).length || (w.failed ?? []).length)) : [];
+  const mark = Date.parse(readText(WAIT_AUTO_START_FILE)?.trim() ?? '');
+  return wakes.filter((w) => (Number.isFinite(mark) ? Date.parse(w.at) > mark : Date.now() - Date.parse(w.at) < tickMs));
+}
+const autoStartWakesSeen = (ws) => { if (!ws.length) return; try { fs.mkdirSync(runDir, { recursive: true }); fs.writeFileSync(WAIT_AUTO_START_FILE, `${ws[ws.length - 1].at}\n`); } catch {} };
+// The starts the kit launched on a room-freed tick and that haven't since started or failed (those wakes say so)
+const autoStartWakeStarting = (ws) => { const done = new Set(ws.flatMap((w) => [...(w.started ?? []), ...(w.failed ?? [])].map((x) => x.id))); return ws.flatMap((w) => w.starting ?? []).filter((x) => !done.has(x.id)); };
+// wait's reason for them: room freed, with how many wait besides a start under way, then what the kit
+// is starting, started, or couldn't start
+const autoStartWakeWhy = (ws) => {
+  const f = ws.filter((w) => w.freed).pop();
+  const ids = (xs) => xs.map((x) => x.id).join(', ');
+  const sg = autoStartWakeStarting(ws), st = ws.flatMap((w) => w.started ?? []), fl = ws.flatMap((w) => w.failed ?? []);
+  return [f ? `room freed: ${f.ready} ready` : null, sg.length ? `auto-start starting ${ids(sg)}` : null, st.length ? `auto-start started ${ids(st)}` : null, fl.length ? `auto-start could not start ${ids(fl)}` : null].filter(Boolean).join('; ') || 'auto-start';
+};
+// A wake's lines for wait: room freed with how many wait, then what the kit is starting, started, or couldn't.
+function autoStartWakeLines(ws) {
+  const lines = [];
+  const sg = new Set(autoStartWakeStarting(ws).map((x) => x.id));
+  for (const w of ws) {
+    if (w.freed) lines.push(`room freed: ${w.ready} ready${(w.starting ?? []).length ? ` besides ${w.starting.map((x) => x.id).join(', ')}, which auto-start is starting` : ''} (${String(w.why).slice(0, 160)}); start what should run (ready), or leave it`);
+    for (const x of (w.starting ?? []).filter((y) => sg.has(y.id))) lines.push(`auto-start is starting ${x.id}: ${String(x.why).slice(0, 200)}; it counts as running in ready (a slot, its touches) while it sets up; park it if it shouldn't run (supervisor.md §5, Auto-start)`);
+    for (const x of w.started ?? []) lines.push(`auto-start started ${x.id}: ${String(x.why).slice(0, 200)}; park it if it shouldn't run (supervisor.md §5, Auto-start)`);
+    for (const x of w.failed ?? []) lines.push(`auto-start could not start ${x.id}: ${String(x.why).slice(0, 200)}`);
+  }
+  return lines;
 }
 
 // Why a server stopped, in its own log: a crash with its stack, or the signal that ended it.
@@ -32187,7 +34328,7 @@ async function dashRoutesPage(D, req, res, q) {
     // the run goes on and the next read has it, but no page waits minutes on a stuck child.
     let waited;
     const slow = new Promise((resolve) => { waited = setTimeout(() => resolve({ ok: false, stderr: '' }), DATA_WAIT_MS); });
-    const r = await (D.lastData ? Promise.race([dashboardData(), slow]) : dashboardData());
+    const r = await (D.lastData ? Promise.race([dashboardData({ owner: true }), slow]) : dashboardData({ owner: true }));
     clearTimeout(waited);
     if (!r.ok && !D.lastData) return send(res, 500, 'application/json', JSON.stringify({ error: r.stderr.trim() }));
     // The page in use says which version of itself it is: an open tab keeps the code it loaded,
@@ -32920,7 +35061,7 @@ async function cmdDashboard() {
     execFile('git', ['rev-parse', '--verify', '--quiet', mainRef() ?? 'HEAD'], { cwd: mainRoot, encoding: 'utf8', timeout: 10000 }, (gerr, gout) => {
       const main = mainRef() && !gerr ? gout.trim() || null : null;
       const fresh = !kit || main !== kitAt.main || Date.now() - kitAt.at > 600000;
-      execFile(process.execPath, [self, 'hello', '--json', '--pane', ...(fresh ? [] : ['--no-kit'])], { cwd: mainRoot, env: ownerEnv, timeout: 20000, maxBuffer: 1024 * 1024 }, (err, stdout) => {
+      execFile(...kitChild([self, 'hello', '--json', '--pane', ...(fresh ? [] : ['--no-kit'])]), { cwd: mainRoot, env: ownerEnv, timeout: 20000, maxBuffer: 1024 * 1024 }, (err, stdout) => {
         helloRunning = false;
         if (err) return;
         try { hello = JSON.parse(stdout); if (fresh && hello.kit) { kit = hello.kit; kitAt = { main, at: Date.now() }; startKit ??= hello.kit; } } catch {}
@@ -33194,13 +35335,15 @@ async function cmdDashboard() {
   let accountsRunning = false;
   let accountsSaid = '';
   const accountsTick = () => {
+    // the dashboard's own minute stamp, alive or not its tick (kit-295); a session's dashboard isn't the project's
+    if (!sessionRun()) writeDashboardStamp();
     if (accountsRunning) return;
     accountsRunning = true;
     const env = { ...process.env, DEVTEAM_ROLE: 'supervisor' };
     for (const k of ['DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_CHANNEL']) delete env[k];
     // its tick runs as the supervisor, so a session's dashboard says here that it isn't the project's own
     if (sessionRun() || hubRecordOff()) env.DEVTEAM_HUB_RECORD = 'off';
-    trackChild(execFile(process.execPath, [self, 'accounts-tick', '--rotate'], { cwd: mainRoot, env, timeout: 120000, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024 }, (err, stdout, stderr) => {
+    trackChild(execFile(...kitChild([self, 'accounts-tick', '--rotate'], { owner: true }), { cwd: mainRoot, env, timeout: 120000, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024 }, (err, stdout, stderr) => {
       accountsRunning = false;
       const said = `${stdout}${err ? ` ${stderr || err.message}` : ''}`.trim();
       if (said && said !== accountsSaid) log(`accounts: ${said}`);
@@ -33264,10 +35407,14 @@ async function cmdDashboard() {
     const tmp = `${keptFile}.${process.pid}.${++keeps}.tmp`;
     fs.promises.mkdir(path.dirname(keptFile), { recursive: true }).then(() => fs.promises.writeFile(tmp, `${keptKit} ${asOf} ${took}\n${stdout}`)).then(() => fs.promises.rename(tmp, keptFile)).catch(() => { fs.promises.rm(tmp, { force: true }).catch(() => {}); });
   };
+  let ownerAsked = false; // a page read asked for the next build (dashboardData's owner)
   const startBuild = () => {
     lastStart = Date.now();
     const b = { epoch: dataEpoch, started: lastStart, finished: null, r: null, limit: buildLimit() };
-    b.done = new Promise((resolve) => b.child = execFile(process.execPath, [self, 'dashboard-data'], { cwd: mainRoot, maxBuffer: 64 * 1024 * 1024, env: { ...ownerEnv, DEVTEAM_PREVIEW_UP: JSON.stringify(Object.fromEntries(previewUp)) }, timeout: b.limit, killSignal: 'SIGKILL' }, (err, stdout, stderr) => {
+    // the owner waits on it: no page yet, or an owner action the last good build doesn't show
+    b.owner = ownerAsked || lastData === null || actedEpoch > lastEpoch;
+    ownerAsked = false;
+    b.done = new Promise((resolve) => b.child = execFile(...kitChild([self, 'dashboard-data'], { owner: b.owner }), { cwd: mainRoot, maxBuffer: 64 * 1024 * 1024, env: { ...ownerEnv, DEVTEAM_PREVIEW_UP: JSON.stringify(Object.fromEntries(previewUp)) }, timeout: b.limit, killSignal: 'SIGKILL' }, (err, stdout, stderr) => {
       if (!err && stdout) { lastData = stdout; lastAsOf = b.started; lastTook = Date.now() - b.started; lastEpoch = b.epoch; failedSince = null; keep(stdout, lastAsOf, lastTook); } else failedSince ??= Date.now();
       lastStopped = err?.killed && b.limit ? b.limit : 0;
       b.r = { ok: !err, stdout, stderr: err?.killed ? `dashboard-data took over ${b.limit < 120000 ? `${Math.round(b.limit / 1000)} s` : `${Math.round(b.limit / 60000)} minutes`} and was stopped (the next build gets twice as long; DEVTEAM_DASHBOARD_DATA_TIMEOUT_MS sets a fixed limit)` : String(stderr ?? '') };
@@ -33285,8 +35432,11 @@ async function cmdDashboard() {
   const remote = artifactRemoteRefs({ root: mainRoot, main: loadSettings().main_branch, onMoved: () => { dataEpoch += 1; } });
   process.on('exit', () => remote.stop());
   const usable = (b) => !!b && b.epoch === dataEpoch && (b.finished === null || (b.r.ok && Date.now() - b.finished < DATA_REUSE_MS));
-  const dashboardData = () => {
+  // owner: a page read waits on this build, so it runs at normal priority (a read that finds a
+  // background build already running waits for that one, as before; DATA_WAIT_MS bounds it)
+  const dashboardData = ({ owner = false } = {}) => {
     if (usable(build)) return build.done;
+    if (owner) ownerAsked = true;
     nextBuild ??= (async () => {
       if (build && build.finished === null) await build.done;
       await new Promise((w) => setTimeout(w, Math.max(0, lastStart + DATA_EVERY_MS - Date.now())));
@@ -33893,6 +36043,20 @@ function cmdPrompt() {
 }
 
 const tmux = (args) => sh('tmux', args) !== null;
+// Whether tmux has the session: true, false (tmux answered "no such session" or "no server"), or
+// null when it did not answer (timed out, was killed, or failed some other way). A lookup that fails
+// is unknown, never absent: under load (iowait, a load of 80) a list that times out read as "no
+// window" raised responder-down for a responder that was running.
+function tmuxHas(session) {
+  const r = tmuxAsk(['has-session', '-t', `=${session}`]);
+  return r.ok ? true : r.none ? false : null;
+}
+// A session's window names ([] when tmux says there is no such session or no server), or null when
+// tmux did not answer: callers treat null as unknown.
+function tmuxWindowList(session, format = '#W') {
+  const r = tmuxAsk(['list-windows', '-t', `=${session}`, '-F', format]);
+  return r.ok ? r.out.split('\n').filter(Boolean) : r.none ? [] : null;
+}
 // Environment variables that mark a process as inside one running agent session (Claude Code's).
 const SESSION_MARKERS = /^(CLAUDECODE|CLAUDE_CODE_[A-Z0-9_]+|CLAUDE_PID)$/;
 // `env -u` for the session markers this process or the tmux server carries; empty when there are none.
@@ -33921,9 +36085,11 @@ const paneTables = new Map();
 function paneTable(session, { fresh = false } = {}) {
   const hit = paneTables.get(session);
   if (hit && !fresh && Date.now() - hit.at < 5000) return hit.rows;
-  const listed = sh('tmux', ['list-panes', '-s', '-t', session, '-F', '#{window_index}\t#{window_name}\t#{pane_active}\t#{pane_dead}\t#{pane_current_command}']);
+  // null rows: no such session (tmux said so), or unknown (it did not answer), which the cache keeps apart
+  const asked = tmuxAsk(['list-panes', '-s', '-t', session, '-F', '#{window_index}\t#{window_name}\t#{pane_active}\t#{pane_dead}\t#{pane_current_command}']);
+  const listed = asked.ok ? asked.out.trim() : null;
   const rows = listed === null ? null : listed.split('\n').filter(Boolean).map((l) => l.split('\t')).filter((r) => r[2] === '1').map(([index, name, , dead, cmd]) => ({ index, name, dead, cmd: cmd ?? '' }));
-  paneTables.set(session, { at: Date.now(), rows });
+  paneTables.set(session, { at: Date.now(), rows, unknown: !asked.ok && !asked.none });
   return rows;
 }
 function resolvePane(target) {
@@ -33938,13 +36104,16 @@ function resolvePane(target) {
     let rows = paneTable(session);
     let row = find(rows);
     if (!row) { rows = paneTable(session, { fresh: true }); row = find(rows); }
-    if (rows === null) return { problem: `no tmux session "${session}"` };
+    // unknown only when the list failed or timed out, which says nothing about the window; tmux saying
+    // there is no such session (or no server) is an answer: the session is gone
+    if (rows === null) return { problem: `no tmux session "${session}"`, ...(paneTables.get(session)?.unknown ? { unknown: true } : {}) };
     if (!row) return { problem: `no tmux window "${win}" in session "${session}"` };
     exact = `${session}:${row.index}`;
     ({ dead, cmd } = row);
   } else {
-    const info = sh('tmux', ['display-message', '-p', '-t', exact, '#{pane_dead} #{pane_current_command}']);
-    if (info === null) return { problem: `cannot inspect ${exact}` };
+    const asked = tmuxAsk(['display-message', '-p', '-t', exact, '#{pane_dead} #{pane_current_command}']);
+    if (!asked.ok) return { problem: `cannot inspect ${exact}`, ...(asked.none ? {} : { unknown: true }) };
+    const info = asked.out.trim();
     [dead, cmd = ''] = info.split(' ');
   }
   if (dead === '1') return { problem: `the pane in ${exact} has exited` };
@@ -34179,6 +36348,16 @@ function cmdSend() {
   const from = flags.owner ? ownerWriter().by : myAddress();
   if (from === 'owner' && kind !== 'info') die('the owner sends info messages; answers go through answer <qid>, rulings come from the supervisor');
   if (['ruling', 'answer'].includes(kind) && from !== 'supervisor') die(`only the supervisor sends ${kind} messages`);
+  // a worker's spec or plan goes to its review self-checked (worker.md §4, selfcheck)
+  // the approval is gated (act --class approve-spec|approve-plan); a review request only hears it early
+  if (kind === 'review-request' && writerClass(from) === 'ticket' && tickets().has(from)) {
+    for (const stage of SELFCHECK_STAGES) {
+      if (approvalOf(from, `approve-${stage}`) || !recordsReadable(from)) continue;
+      let gap = null;
+      try { gap = selfCheckGap(from, stage); } catch { gap = null; }
+      if (gap?.draft && gap.why) process.stderr.write(`note: approve-${stage} will refuse: ${gap.why}\n`);
+    }
+  }
   const sha = flagStr('sha') ?? (kind === 'merge-request' ? cwdGit(['rev-parse', 'HEAD']) : null);
   let re = flagStr('re') ?? null;
   // responder-1: a reply's re closes what it names in every reader of open messages, so the
@@ -34337,18 +36516,384 @@ function cmdGate() {
   // node's help text as hundreds of "gates".
   if (!GATE_NAME.test(name)) die(`gate name "${name.slice(0, 60)}" must be a short lowercase word or words joined by hyphens (test, lint, model-size)`);
   const started = Date.now();
+  const gp = gentlePlan();
+  const argv = gentleFlags(gp, rest);
   let ok = true;
   try {
-    execFileSync(rest[0], rest.slice(1), { stdio: 'inherit' });
+    execFileSync(...gentleArgv(gp, argv[0], argv.slice(1)), { stdio: 'inherit', env: process.env });
   } catch {
     ok = false;
   }
+  const ran = gentleFields(gp, argv !== rest);
   const tests = readJunit(flagStr('junit'));
-  appendLog({ type: 'gate', gate: name, ok, ms: Date.now() - started, ...repoField(cwdRepo()), sha: cwdGit(['rev-parse', 'HEAD']) ?? undefined, dirty: cwdGit(['status', '--porcelain']) ? true : undefined, tests_total: tests.length, tests: keepTests(tests) });
+  appendLog({ type: 'gate', gate: name, ok, ms: Date.now() - started, ...repoField(cwdRepo()), sha: cwdGit(['rev-parse', 'HEAD']) ?? undefined, dirty: cwdGit(['status', '--porcelain']) ? true : undefined, tests_total: tests.length, tests: keepTests(tests), ...ran });
   process.stderr.write(`devteam: gate ${name} ${ok ? 'passed' : 'FAILED'} in ${((Date.now() - started) / 1000).toFixed(1)}s\n`);
   process.exit(ok ? 0 : 1);
 }
 
+// test-proof [--ticket <id>] [--gate <name>] [-- <command…>]: run the tests as `gate` does, and keep
+// evidence a reviewer can cite instead of rerunning them (worker.md §6, Test proofs). With no command
+// it runs the settings' gate (test by default; main's committed settings, home's or the link's) as
+// merge does: `sh -c <its command>` at the checkout's root, with gateEnv for the ticket. Only the test
+// gate's run is a full proof; another gate's, or a command named here (run in the caller's folder),
+// is partial, of that command only. It keeps the command's stdout whole beside a record of the gate, the command as run,
+// the commit and tree it ran at (or, on a dirty tree, a hash of the uncommitted change), Node's
+// version, when it started and ended, its exit code, the counts read from its TAP and the output's
+// sha256, and logs the run as a gate line whose proof field is the sha256 of that whole record, so
+// an edit to any field of it is caught. HEAD and the tree are read again after the run: a change
+// while it ran makes the proof dirty. A records-in-home ticket's proof runs in its repo's checkout,
+// records that repo's commit, and is kept in home's checkout of ticket/<id> (records-<id>, or a
+// reviewer's <review worktree>-records). Evidence, not a gate: CI and merge's gates still run.
+// test-proof verify [<id>] [--sha <code head>] [--records <home sha>] [--json]: each proof committed
+// at the records head, judged against the code head: current (tested its code), stale, dirty or
+// broken; passed, failed or inconclusive; full or partial. A current proof
+// is superseded by a newer run of its command at the same code that disagrees (the log's runs
+// counted, committed or not). Exit 0 only when a current, full proof passed, is not superseded, and
+// none is broken; it prints the line a review record cites it by.
+const PROOF_FILE = /^(\d{8}T\d{9}Z)-([0-9a-f]{12})\.json$/;
+const proofStamp = (iso) => String(iso ?? '').replace(/[-:]/g, '').replace('.', '');
+const TAP_COUNTS = ['tests', 'pass', 'fail', 'skip', 'todo', 'cancelled', 'from'];
+// pass, fail and skip from a TAP stream: node's summary blocks (# tests n, # pass n, …; summed over
+// every block a runner printed), else the test points at the top level; from says which (none: no
+// TAP at all). A summary block is a run of "# <word> <number>" lines holding both a tests and a pass
+// line, so a test that prints "pass 5" (the TAP reporter shows it as a lone "# pass 5") adds nothing;
+// one that prints a whole block of its own still can, and only adds (a fail is never hidden).
+function tapCounts(text) {
+  const c = { tests: 0, pass: 0, fail: 0, skip: 0, todo: 0, cancelled: 0 };
+  let from = 'none';
+  const blocks = [];
+  let block = null;
+  for (const line of text.split(/\r?\n/)) {
+    const m = line.match(/^# ([a-z_]+) (\d+(?:\.\d+)?)[ \t]*$/);
+    if (!m) { block = null; continue; }
+    if (!block) blocks.push((block = new Map()));
+    if (!block.has(m[1])) block.set(m[1], Number(m[2]));
+  }
+  for (const b of blocks.filter((x) => x.has('tests') && x.has('pass'))) {
+    from = 'summary';
+    for (const k of ['tests', 'pass', 'fail', 'skipped', 'todo', 'cancelled']) if (Number.isInteger(b.get(k))) c[k === 'skipped' ? 'skip' : k] += b.get(k);
+  }
+  if (from === 'none') {
+    for (const m of text.matchAll(/^(not ok|ok)\b.*$/gm)) {
+      from = 'points';
+      c.tests++;
+      if (/#\s*skip\b/i.test(m[0])) c.skip++;
+      else if (/#\s*todo\b/i.test(m[0])) c.todo++;
+      else c[m[1] === 'ok' ? 'pass' : 'fail']++;
+    }
+  }
+  return { ...c, from };
+}
+// JSON with its keys sorted at every depth: the bytes a proof record's hash is taken over.
+const canonJson = (v) => (Array.isArray(v) ? `[${v.map(canonJson).join(',')}]` : isObj(v) ? `{${Object.keys(v).sort().filter((k) => v[k] !== undefined).map((k) => `${JSON.stringify(k)}:${canonJson(v[k])}`).join(',')}}` : JSON.stringify(v ?? null));
+// What the gate line's proof field binds: every field of the record (the output's sha256 among
+// them) but log, the id of that line itself.
+const proofHash = (p) => sha256(canonJson(Object.fromEntries(Object.entries(p).filter(([k]) => k !== 'log'))));
+// What makes two runs "the same command": the argv as run and the folder it ran in (relative to the
+// checkout's root). A proof's gate line carries it as proof_cmd, so a run whose record was never
+// committed (or was deleted) still counts against a pass of the same command at the same code.
+const proofRunKey = (command, cwd) => sha256(canonJson({ command, cwd }));
+// passed: exit 0, TAP, no failed or cancelled test, at least one pass; failed; inconclusive: exit 0
+// with no TAP or nothing passing
+const proofResult = (exit, counts) => (exit !== 0 || counts.fail > 0 || counts.cancelled > 0 ? 'failed' : counts.from === 'none' || counts.pass === 0 ? 'inconclusive' : 'passed');
+// The one gate merge runs as the full suite: a proof of any other gate is partial
+const FULL_GATE = 'test';
+// The gates a full proof is held to: main's committed settings (a ticket can't change them), home's
+// gates or the link's.
+function proofGates(R) {
+  const s = committedComponents();
+  if (R.name === 'home') return s.gates ?? {};
+  const l = ownEntry(s.links, R.name);
+  return LINK_KINDS[l?.kind]?.effectiveSettings(l, s)?.gates ?? {};
+}
+const gateCmd = (spec) => (typeof spec === 'string' ? spec : isObj(spec) && typeof spec.cmd === 'string' ? spec.cmd : null);
+// A file at a commit of R, as bytes (an output's hash is over its bytes); null when it isn't there.
+const showBytes = (R, rev, file) => { const r = spawnSync('git', ['show', `${rev}:${file}`], { cwd: R.root, maxBuffer: 1 << 30 }); return r.status === 0 ? r.stdout : null; };
+// Where a ticket's proofs are: the repo of its code (codeR), the repo and folder its records are in
+// (recR, dir: home's for records in home), and the folder left out of "the code" (its reviews/,
+// under records in repo). run: also where to write them (writeRoot), refusing a checkout that isn't
+// the code's, since the proof records this checkout's commit. Else the heads verify judges: the code
+// head (--sha; this checkout's HEAD when it is the code's; else the code repo's ticket/<id>) and the
+// records head (the same, under records in repo; else --records, a reviewer's records checkout
+// beside this one, or home's ticket/<id>).
+function proofPlace(id, { run = false } = {}) {
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(id ?? '')) die('test-proof: name the ticket (--ticket <id>, or run it in the ticket\'s worktree)');
+  if (!tickets().has(id)) die(`test-proof: no ticket ${id} (devteam.mjs ticket show ${id})`);
+  const codeR = repoOfTicketId(id);
+  const here = cwdRepo();
+  const inHome = recordsInHomeId(id);
+  const recR = inHome ? repo('home') : codeR;
+  const dir = `${recR.projectRel}/tickets/${id}/reviews/proofs`;
+  const ctx = { id, codeR, recR, inHome, dir, codeExclude: inHome ? null : dir.replace(/\/proofs$/, '') };
+  const paired = `${repoRoot}-records`;
+  const isHomeCheckout = (p) => fs.existsSync(p) && realPath(commonOf(p) ?? '') === realPath(commonDir ?? '');
+  if (run) {
+    if (here?.name !== codeR.name) {
+      die(inHome && here?.name === 'home'
+        ? `test-proof: ${id}'s code is in ${codeR.name} and its records in home: run it in ${codeR.name}'s checkout of ticket/${id}, and the proof is kept in home's checkout of its records (${recordsWorktreePath(id)}); run here, it would prove home's commit, not the code`
+        : `test-proof: ${id}'s code is in ${codeR.name}: run it in ${codeR.name}'s checkout of ticket/${id}, not in ${here ? `${here.name}'s` : 'this folder'}`);
+    }
+    if (!inHome) return { ...ctx, writeRoot: repoRoot };
+    // a reviewer's records checkout beside its review worktree, else the worker's records-<id>
+    const own = recordsWorktreePath(id);
+    const writeRoot = isHomeCheckout(paired) ? paired : !path.basename(repoRoot).startsWith('review-') && isHomeCheckout(own) ? own : null;
+    if (!writeRoot) die(`test-proof: ${id} keeps its records in home and there is no checkout of home's ticket/${id} to keep the proof in (${own}, or a review worktree's -records checkout)`);
+    return { ...ctx, writeRoot };
+  }
+  const shaArg = flagStr('sha');
+  const branchHead = (R) => { const ref = R.ticketBranchRef(id); return ref ? R.resolveCommit(ref) : null; };
+  const codeHead = shaArg ? codeR.resolveCommit(shaArg) : here?.name === codeR.name ? cwdGit(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']) : branchHead(codeR);
+  if (!codeHead) die(`test-proof verify: ${shaArg ? `commit ${shaArg} not found` : `no head for ${id}`}${codeR.name === 'home' ? '' : ` in ${codeR.name}`}`);
+  if (!inHome) return { ...ctx, codeHead, recHead: codeHead };
+  const recArg = flagStr('records');
+  const recHead = recArg ? resolveCommit(recArg)
+    : here?.name === codeR.name && isHomeCheckout(paired) ? git(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], paired)
+      : (homeRecordsRef(id) ? resolveCommit(homeRecordsRef(id)) : null);
+  if (!recHead) die(`test-proof verify: ${recArg ? `records commit ${recArg} not found in home` : `no records for ${id} in home (home's ticket/${id})`}`);
+  return { ...ctx, codeHead, recHead };
+}
+// What the tree held beyond its commit, the excluded folder aside: null when clean, else the sha256
+// of the uncommitted diff and the untracked files' names and bytes.
+function dirtyHash(exclude) {
+  const run = (args) => spawnSync('git', args, { cwd: repoRoot, maxBuffer: 1 << 30 });
+  const spec = ['--', '.', ...(exclude ? [`:(exclude)${exclude}`] : [])];
+  const status = run(['status', '--porcelain', '--untracked-files=all', ...spec]).stdout?.toString() ?? '';
+  // a tracked file marked skip-worktree (S) or assume-unchanged (lowercase) is hidden from status and
+  // diff alike: whether it changed can't be seen, so its being marked makes the tree dirty
+  const hidden = (run(['ls-files', '-v', '-z', ...spec]).stdout?.toString() ?? '').split('\0').filter((l) => /^(?:[a-z]|S) /.test(l)).map((l) => l.slice(2));
+  if (!status.trim() && !hidden.length) return null;
+  const h = crypto.createHash('sha256').update(run(['diff', '--binary', 'HEAD', ...spec]).stdout ?? '');
+  for (const f of run(['ls-files', '-z', '--others', '--exclude-standard', ...spec]).stdout.toString().split('\0').filter(Boolean)) {
+    h.update(`\0${f}\0`);
+    try { h.update(fs.readFileSync(path.join(repoRoot, f))); } catch { /* gone, or a folder: its name is counted */ }
+  }
+  for (const f of hidden) {
+    h.update(`\0hidden\0${f}\0`);
+    try { h.update(fs.readFileSync(path.join(repoRoot, f))); } catch { /* gone: its name is counted */ }
+  }
+  return h.digest('hex');
+}
+function cmdTestProof() {
+  if (positional[0] === 'verify') return testProofVerify();
+  const usage = 'usage: test-proof [--ticket <id>] [--gate <name>] [-- <test command…>]   |   test-proof verify [<id>] [--sha s] [--records s] [--json]';
+  if (positional.length) die(usage);
+  const id = flagStr('ticket') ?? currentTicketId();
+  const ctx = proofPlace(id, { run: true });
+  const gateName = flagStr('gate') ?? 'test';
+  if (!GATE_NAME.test(gateName)) die(`gate name "${gateName.slice(0, 60)}" must be a short lowercase word or words joined by hyphens (test, lint, model-size)`);
+  const configured = gateCmd(proofGates(ctx.codeR)[gateName]);
+  const gp = gentlePlan();
+  // A gate's own command runs as merge runs it: sh -c, at the checkout's root, with the env merge
+  // gives a ticket's gates. Only the test gate's is the full suite; any other gate's, or a command
+  // named here, is partial.
+  const asGate = !rest?.length;
+  const scope = asGate && gateName === FULL_GATE ? 'full' : 'partial';
+  if (asGate && !configured) die(`test-proof: no ${gateName} gate in ${ctx.codeR.name === 'home' ? 'settings' : `links.${ctx.codeR.name}.gates`} on main to run${gateName === FULL_GATE ? ' as the full suite' : ''}; name a command (test-proof -- <cmd>) for a partial proof, or another gate with --gate`);
+  const argv = asGate ? ['sh', '-c', configured] : gentleFlags(gp, rest);
+  const runIn = asGate ? repoRoot : process.cwd();
+  const cwd = path.relative(realPath(repoRoot), realPath(runIn)).split(path.sep).join('/') || '.';
+  const sha = cwdGit(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']);
+  if (!sha) die('test-proof: this checkout has no commit to prove');
+  const tree = cwdGit(['rev-parse', 'HEAD^{tree}']);
+  const diff = dirtyHash(ctx.codeExclude);
+  const by = logWriter();
+  const started = new Date();
+  const chunks = [];
+  return new Promise((resolve) => {
+    const child = spawn(...gentleArgv(gp, argv[0], argv.slice(1)), { cwd: runIn, stdio: ['inherit', 'pipe', 'inherit'], env: asGate ? gateEnv(id, ctx.codeR) : process.env });
+    child.stdout.on('data', (d) => { chunks.push(d); process.stdout.write(d); });
+    let failed = null;
+    child.on('error', (e) => { failed = e; });
+    child.on('close', (code, signal) => {
+      const ended = new Date();
+      const output = Buffer.concat(chunks);
+      const exit = failed ? 127 : (code ?? 128);
+      const counts = tapCounts(output.toString('utf8'));
+      // the tree and HEAD again: a run that moved HEAD or left the tree changed tested no commit
+      const changed = cwdGit(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']) !== sha || dirtyHash(ctx.codeExclude) !== diff;
+      const dirty = !!diff || changed;
+      const base = `${proofStamp(started.toISOString())}-${sha.slice(0, 12)}`;
+      const record = {
+        v: 1, ticket: id, ...repoField(ctx.codeR), gate: gateName, scope, command: argv, cwd, sha, tree, dirty, ...(diff ? { diff_sha256: diff } : {}), ...(changed ? { changed_during_run: true } : {}),
+        node: process.version, started: started.toISOString(), ended: ended.toISOString(), exit_code: exit, ...(signal ? { signal } : {}),
+        counts, output: `${base}.tap`, output_sha256: sha256(output), output_bytes: output.length, by,
+      };
+      const line = appendLog({ type: 'gate', gate: gateName, ok: exit === 0, ms: ended - started, ...repoField(ctx.codeR), sha, dirty: dirty || undefined, tests_total: counts.tests, tests: [], proof: proofHash(record), proof_cmd: proofRunKey(argv, cwd), proof_passed: proofResult(exit, counts) === 'passed', ...gentleFields(gp, !asGate && argv !== rest) }, by);
+      record.log = line.id;
+      const abs = path.join(ctx.writeRoot, ctx.dir);
+      fs.mkdirSync(abs, { recursive: true });
+      fs.writeFileSync(path.join(abs, `${base}.tap`), output);
+      fs.writeFileSync(path.join(abs, `${base}.json`), `${JSON.stringify(record, null, 2)}\n`);
+      const where = ctx.writeRoot === repoRoot ? `${ctx.dir}/${base}.json` : path.join(abs, `${base}.json`);
+      process.stderr.write(`devteam: ${scope} test proof ${where}: exit ${exit}, ${counts.pass} pass, ${counts.fail} fail, ${counts.skip} skip${counts.from === 'none' ? ' (no TAP in its output: inconclusive)' : ''} at ${sha.slice(0, 12)}${changed ? '; HEAD or the tree changed while it ran (a dirty proof is never current)' : diff ? ' with uncommitted changes (a dirty proof is never current)' : ''}; commit both files${ctx.inHome ? ` in ${ctx.writeRoot}` : ''} to cite it\n`);
+      process.exitCode = exit === 0 ? 0 : 1;
+      resolve();
+    });
+  });
+}
+// A proof record's own consistency, as read by read(file) → bytes: { why } when it is broken (its
+// name, output, counts or log line don't match what it says; the record edited since the run),
+// else { p, counts }. verdictHolds asks it of a proof added after a verdict too. landedOnly: the log
+// read is only what has landed on main (check-pr on a forge's CI, supervisor.md), so a run missing
+// from it is not yet checkable there, not broken: { p, counts, unlanded } (merge, on the box, reads
+// the live log and still holds it to its line).
+function proofProblem(id, file, read, { landedOnly = false } = {}) {
+  const name = file.match(PROOF_FILE);
+  if (!name) return { why: 'not a proof file name' };
+  let p = null;
+  try { p = JSON.parse(read(file)?.toString('utf8') ?? 'null'); } catch { /* broken below */ }
+  if (!isObj(p)) return { why: 'not a JSON proof record' };
+  const bad = (why) => ({ why, p });
+  if (p.ticket !== id) return bad(`it is ${p.ticket}'s proof, not ${id}'s`);
+  if (!FULL_SHA.test(p.sha ?? '') || p.sha.slice(0, 12) !== name[2]) return bad('its sha does not match its file name');
+  if (proofStamp(p.started) !== name[1]) return bad('its start time does not match its file name');
+  if (p.output !== file.replace(/\.json$/, '.tap')) return bad('its output file is not the .tap beside it');
+  const output = read(p.output);
+  if (output === null) return bad(`${p.output} is not committed beside it`);
+  if (sha256(output) !== p.output_sha256) return bad(`${p.output} was changed after the run (its sha256 differs from the record's)`);
+  const counts = tapCounts(output.toString('utf8'));
+  if (TAP_COUNTS.some((k) => counts[k] !== p.counts?.[k])) return bad(`its counts don't match its output (the output says ${counts.pass} pass, ${counts.fail} fail, ${counts.skip} skip)`);
+  if (!Number.isInteger(p.exit_code)) return bad('no exit code');
+  if (!Array.isArray(p.command) || !p.command.length || p.command.some((a) => typeof a !== 'string')) return bad('no command');
+  const g = (readLog().byType.get('gate') ?? []).find((l) => l.id === p.log);
+  if (!g && landedOnly && typeof p.log === 'string') return { p, counts, unlanded: true };
+  if (!g) return bad(`its run (${p.log ?? 'none named'}) is not in the log this checkout reads: the kit did not record it here (where only the landed log is read, a forge's CI, it may not have landed yet)`);
+  if (g.proof !== proofHash(p) || (g.proof_cmd !== undefined && g.proof_cmd !== proofRunKey(p.command, p.cwd)) || g.sha !== p.sha || g.ok !== (p.exit_code === 0) || g.created_by !== p.by || g.gate !== p.gate || (g.repo ?? null) !== (p.repo ?? null)) return bad(`its log line ${p.log} records a different run: the record was written or edited by hand (its log line binds every field)`);
+  return { p, counts };
+}
+// Whether a commit holds the same code as the head: 'same' when nothing differs between them but this
+// ticket's review records and proofs, 'changed', or 'missing' (not in this clone). Kept per process
+// for each head and commit, so a check-ticket judging many cites asks git once a commit.
+const codeSinceMemo = new Map();
+const codeSinceKey = (ctx, sha) => `${ctx.codeR.name}\0${ctx.codeHead}\0${ctx.codeExclude ?? ''}\0${sha}`;
+const codeSinceSpec = (ctx) => ['--', '.', ...(ctx.codeExclude ? [`:(exclude)${ctx.codeExclude}`] : [])];
+// tests only: each commit git is asked about, and each git call that asks
+const proofTrace = (l) => { if (process.env.DEVTEAM_TEST_PROOF_TRACE) process.stderr.write(`${l}\n`); };
+function codeSince(ctx, sha) {
+  if (sha === ctx.codeHead) return 'same';
+  if (!FULL_SHA.test(sha ?? '')) return 'missing';
+  const k = codeSinceKey(ctx, sha);
+  if (!codeSinceMemo.has(k)) {
+    proofTrace(`proof code probe ${sha}`);
+    proofTrace('proof code git one');
+    codeSinceMemo.set(k, ctx.codeR.git(['cat-file', '-e', `${sha}^{commit}`]) === null ? 'missing'
+      : ctx.codeR.git(['diff', '--quiet', sha, ctx.codeHead, ...codeSinceSpec(ctx)]) !== null ? 'same' : 'changed');
+  }
+  return codeSinceMemo.get(k);
+}
+// codeSince for many commits at once, in two git calls whatever their number (the log's runs of
+// other tickets at their own commits can be hundreds): which are in this clone (cat-file
+// --batch-check, a line per commit in order), then which of those differ from the head under the
+// same pathspec (diff-tree --stdin prints a pair's first commit only when something differs). A
+// call that fails leaves its commits unknown, for codeSince to ask one by one.
+function codeSinceAll(ctx, shas) {
+  const ask = [...new Set(shas)].filter((s) => s !== ctx.codeHead && FULL_SHA.test(s ?? '') && !codeSinceMemo.has(codeSinceKey(ctx, s)));
+  if (!ask.length || !FULL_SHA.test(ctx.codeHead ?? '')) return;
+  for (const s of ask) proofTrace(`proof code probe ${s}`);
+  const run = (args, input) => { proofTrace(`proof code git ${args[0]} ${input.split('\n').length - 1}`); return spawnSync('git', args, { cwd: ctx.codeR.root, input, encoding: 'utf8', maxBuffer: 1 << 30, stdio: ['pipe', 'pipe', 'ignore'] }); };
+  const have = run(['cat-file', '--batch-check=%(objecttype)'], ask.map((s) => `${s}^{commit}\n`).join(''));
+  const types = have.status === 0 ? (have.stdout ?? '').split('\n') : [];
+  if (types.length < ask.length) return;
+  const here = ask.filter((s, i) => types[i] === 'commit');
+  for (const [i, s] of ask.entries()) if (types[i] !== 'commit') codeSinceMemo.set(codeSinceKey(ctx, s), 'missing');
+  if (!here.length) return;
+  const d = run(['diff-tree', '--stdin', '-r', '--name-only', ...codeSinceSpec(ctx)], here.map((s) => `${s} ${ctx.codeHead}\n`).join(''));
+  if (d.status !== 0) return;
+  const changed = new Set((d.stdout ?? '').split('\n'));
+  for (const s of here) codeSinceMemo.set(codeSinceKey(ctx, s), changed.has(s) ? 'changed' : 'same');
+}
+// One proof judged: its own consistency first, then whether the code head is the code it tested,
+// what it showed (passed: exit 0, TAP, no failure or cancellation, at least one pass; failed;
+// inconclusive: exit 0 with no TAP or nothing passing), and whether it is of the full suite (the
+// gate's command on main now, run by test-proof itself) or partial.
+function judgeProof(ctx, file) {
+  const read = (f) => showBytes(ctx.recR, ctx.recHead, `${ctx.dir}/${f}`);
+  const raw = read(file);
+  const json_sha256 = raw ? sha256(raw) : null;
+  const c = proofProblem(ctx.id, file, read, { landedOnly: !!ctx.forge });
+  if (c.why) return { file, json_sha256, status: 'broken', why: c.why, ...(c.p ? { sha: c.p.sha, exit_code: c.p.exit_code, counts: c.p.counts } : {}) };
+  const { p, counts } = c;
+  const result = proofResult(p.exit_code, counts);
+  // full: the test gate's command on main now, run by test-proof itself at the checkout's root
+  const configured = gateCmd(proofGates(ctx.codeR)[FULL_GATE]);
+  const full = p.scope === 'full' && p.gate === FULL_GATE && p.cwd === '.' && !!configured && p.command.length === 3 && p.command[0] === 'sh' && p.command[1] === '-c' && p.command[2] === configured;
+  const scopeWhy = p.scope !== 'full' || full ? null
+    : p.gate !== FULL_GATE ? `the ${p.gate} gate is not the full suite: merge runs the ${FULL_GATE} gate as that`
+      : p.cwd !== '.' ? `run in ${p.cwd ?? 'an unrecorded folder'}, not at the checkout's root as merge runs it`
+        : configured ? `the ${FULL_GATE} gate's command on main is now \`${configured}\`` : `there is no ${FULL_GATE} gate on main now`;
+  const view = {
+    file, json_sha256, sha: p.sha, ...(p.repo ? { repo: p.repo } : {}), gate: p.gate, scope: full ? 'full' : 'partial', result, exit_code: p.exit_code, counts, command: p.command, cwd: p.cwd, node: p.node, started: p.started, ended: p.ended, by: p.by, log: p.log,
+    ...(scopeWhy ? { scope_why: scopeWhy } : {}),
+    ...(c.unlanded ? { unverified: `its run (${p.log}) is not in the landed log, which is all a forge's CI reads: unverifiable there until the log lands (log-sync, then merge --chore log); check-ticket and merge, on the box, read the live log and fail it if it is missing there` } : {}),
+  };
+  if ((p.repo ?? 'home') !== ctx.codeR.name) return { ...view, status: 'broken', why: `it proves ${p.repo ?? 'home'}'s code, and ${ctx.id}'s is in ${ctx.codeR.name}` };
+  if (p.dirty) return { ...view, status: 'dirty', why: p.changed_during_run ? 'HEAD or the tree changed while it ran: no commit names what it tested' : `run with uncommitted changes (diff ${String(p.diff_sha256).slice(0, 12)}): no commit names what it tested` };
+  if (p.sha === ctx.codeHead) return { ...view, status: 'current' };
+  const code = codeSince(ctx, p.sha);
+  if (code === 'missing') return { ...view, status: 'stale', why: `${p.sha.slice(0, 12)} is not in this clone` };
+  return code === 'same' ? { ...view, status: 'current', why: `tested ${p.sha.slice(0, 12)}; only review records changed since` } : { ...view, status: 'stale', why: `tested ${p.sha.slice(0, 12)}; the code changed since` };
+}
+// Every proof committed at the records head, judged. A current proof is superseded by a newer run
+// of the same command (proofRunKey: argv and folder) at the same code that did not agree with it: a
+// pass by a newer run that did not pass (failed or inconclusive), a failure by a newer pass. A newer
+// run that agrees supersedes nothing (a second reviewer's pass, a worker's rerun). The runs are the
+// committed proofs and every proof-bearing gate line in the log for this repo and command, committed
+// or not and whoever wrote it, so a failing run whose files were thrown away or deleted still counts
+// (a dirty run tested no commit, and counts for nothing). A committed proof is ordered by its ended,
+// a log-only run by its line's created_at (written after the run), so a run that ended just before a
+// pass can count as newer when only its line is left: that fails closed. Citable: current, not
+// superseded, passed and full. ok: one is citable and none is broken.
+function proofVerdict(ctx) {
+  const files = (ctx.recR.git(['ls-tree', '--name-only', `${ctx.recHead}:${ctx.dir}`]) ?? '').split('\n').filter((f) => PROOF_FILE.test(f)).sort();
+  const proofs = files.map((f) => judgeProof(ctx, f));
+  const runs = proofs.filter((p) => p.status === 'current').map((p) => ({ key: proofRunKey(p.command, p.cwd), at: p.ended, passed: p.result === 'passed', name: p.file, log: p.log }));
+  // per command, the oldest current proof's end: a log run of another command, or no newer than
+  // that, can supersede nothing, so git is asked only about recent runs of a proven command
+  const since = new Map();
+  for (const r of runs) if (typeof r.at === 'string' && !(since.get(r.key) <= r.at)) since.set(r.key, r.at);
+  const seen = new Set(proofs.map((p) => p.log).filter(Boolean));
+  const recent = (readLog().byType.get('gate') ?? []).filter((l) => l.proof && l.proof_cmd && !seen.has(l.id) && !l.dirty && (l.repo ?? 'home') === ctx.codeR.name
+    && since.has(l.proof_cmd) && typeof l.created_at === 'string' && l.created_at > since.get(l.proof_cmd));
+  // every ticket's full proof runs the same command, so other tickets' recent runs pass the filter
+  // above: their commits are asked about together, not one git call each
+  codeSinceAll(ctx, recent.map((l) => l.sha));
+  for (const l of recent) {
+    if (codeSince(ctx, l.sha) !== 'same') continue;
+    runs.push({ key: l.proof_cmd, at: l.created_at, passed: l.proof_passed === true, name: `run ${l.id} (in the log; its proof is not committed here)`, log: l.id });
+  }
+  for (const p of proofs) {
+    if (p.status !== 'current') { p.citable = false; continue; }
+    const key = proofRunKey(p.command, p.cwd);
+    const passed = p.result === 'passed';
+    const n = runs.filter((r) => r.key === key && r.log !== p.log && typeof r.at === 'string' && r.at > String(p.ended) && r.passed !== passed).sort((a, b) => String(a.at).localeCompare(String(b.at))).pop();
+    if (n) p.superseded_by = n.name;
+    p.citable = !p.superseded_by && passed && p.scope === 'full';
+  }
+  return { proofs, ok: proofs.some((p) => p.citable) && !proofs.some((p) => p.status === 'broken') };
+}
+// The line a review record cites a proof by: its file and the sha256 of its bytes, the gate and
+// command it ran, and the code head it is current at (quality.md §3).
+const proofCiteLine = (p, head) => `- Test proof: ${p.file} sha256:${p.json_sha256} (gate ${p.gate}: \`${p.command.join(' ')}\`) current at ${head}`;
+function testProofVerify() {
+  const id = positional[1] ?? flagStr('ticket') ?? currentTicketId();
+  const ctx = proofPlace(id);
+  const { proofs, ok } = proofVerdict(ctx);
+  const head = ctx.codeHead;
+  if (flags.json) out(JSON.stringify({ ticket: id, head, ...(ctx.inHome ? { records: ctx.recHead } : {}), ok, proofs, ...(ok ? { cite: proofs.filter((p) => p.citable).map((p) => proofCiteLine(p, head)) } : {}) }, null, 2));
+  else {
+    if (!proofs.length) out(`no test proof for ${id} committed at ${ctx.recHead.slice(0, 12)}${ctx.inHome ? ' (home)' : ''} (${ctx.dir}/)`);
+    for (const p of proofs) {
+      const what = p.status === 'broken' ? '' : `${p.result === 'passed' ? 'passed' : p.result === 'failed' ? `FAILED (exit ${p.exit_code})` : 'inconclusive'} ${p.scope} ${p.counts.pass} pass ${p.counts.fail} fail ${p.counts.skip} skip  `;
+      const why = [p.why, p.scope_why, p.superseded_by ? `superseded by the newer ${p.superseded_by}` : null, p.result === 'inconclusive' ? 'exit 0 with no TAP or nothing passing proves no test ran' : null].filter(Boolean).join('; ');
+      out(`${p.status.padEnd(7)} ${what}${p.file}${p.command ? `  gate ${p.gate}: \`${p.command.join(' ')}\` on node ${p.node}, ${p.started}` : ''}${why ? `\n        ${why}` : ''}`);
+    }
+    if (ok) {
+      out(`a current, full proof passed at ${head.slice(0, 12)}; a final reviewer cites it in its record with this line, and still runs at least one test command itself (quality.md §3); CI still runs at merge:`);
+      for (const p of proofs.filter((x) => x.citable)) out(`  ${proofCiteLine(p, head)}`);
+    } else out(`no citable proof at ${head.slice(0, 12)}${proofs.some((p) => p.status === 'broken') ? ', and a broken one is committed' : ''}: run the full suite (devteam.mjs test-proof, no command) and commit its proof`);
+  }
+  if (!ok) process.exitCode = 1;
+}
 // A gate line run in a repo link's checkout names that repo; home's carry no field, as before.
 const repoField = (R) => (R && R.name !== 'home' ? { repo: R.name } : {});
 // Run every gate in the settings here, as merge would, and print which pass. Run once at adoption
@@ -34363,10 +36908,11 @@ function gateAll() {
   for (const [name, spec] of gates) {
     const cmd = typeof spec === 'string' ? spec : spec.cmd;
     const started = Date.now();
+    const gp = gentlePlan();
     let ok = true;
-    try { execFileSync('sh', ['-c', cmd], { stdio: ['ignore', 'ignore', 'inherit'], env: gateEnv(null, R) }); } catch { ok = false; }
+    try { execFileSync(...gentleArgv(gp, 'sh', ['-c', cmd]), { stdio: ['ignore', 'ignore', 'inherit'], env: gateEnv(null, R) }); } catch { ok = false; }
     const ms = Date.now() - started;
-    appendLog({ type: 'gate', gate: name, ok, ms, ...repoField(R), sha: cwdGit(['rev-parse', 'HEAD']) ?? undefined, tests_total: 0, tests: [] });
+    appendLog({ type: 'gate', gate: name, ok, ms, ...repoField(R), sha: cwdGit(['rev-parse', 'HEAD']) ?? undefined, tests_total: 0, tests: [], ...gentleFields(gp) });
     rows.push({ name, ok, ms, mode: spec.mode ?? 'enforced' });
     out(`${ok ? 'pass' : 'FAIL'}  ${name.padEnd(20)} ${(ms / 1000).toFixed(1)}s  ${spec.mode ?? 'enforced'}`);
   }
@@ -34792,7 +37338,8 @@ function tidyFinishedWorktrees() {
   let busy;
   const within = (dirs, wt) => !dirs || [...dirs].some((d) => d === wt || d.startsWith(`${wt}${path.sep}`));
   const inUse = (wt) => { if (busy === undefined) busy = busyDirs(); return within(busy, wt); };
-  const windowNames = () => new Set((sh('tmux', ['list-windows', '-t', `=${tmuxSession()}`, '-F', '#W']) ?? '').split('\n').filter(Boolean));
+  // null (tmux did not answer) keeps the worktree: an unread window list is not an empty one
+  const windowNames = () => { const l = tmuxWindowList(tmuxSession()); return l === null ? null : new Set(l); };
   const launches = lastLaunches();
   const records = new Map();
   const removed = [];
@@ -34829,7 +37376,7 @@ function tidyFinishedWorktrees() {
     const away = path.join(root, `tmp-tidy-${name}-${process.pid}`);
     const moved = withLock(path.join(runDir, `launch-${name}`), () => {
       // tmux again, as it is now (a process scan is the slow part, so that one is the tick's)
-      if (windowNames().has(name) || within(busyDirs({ processes: false }), wt)) return false;
+      if (windowNames()?.has(name) !== false || within(busyDirs({ processes: false }), wt)) return false;
       return R.git(['worktree', 'move', wt, away], R.root) !== null;
     });
     if (!moved) continue;
@@ -34868,6 +37415,26 @@ function makeSession(role) {
     return;
   }
   if (role === 'worker' && flags.remove) return removeWorkerWorktree(id);
+  // --for auto-start: the kit's own start (auto-start-tick), with --why in its act. Only a new
+  // worker, and only while every auto-start rule holds as read now (autoStartRefusal, the supervisor's
+  // quiet time and the rate), so a start the tick decided a while ago is never one the fleet has since ruled out.
+  const autoWhy = flags.for !== undefined ? flagStr('why')?.split('\n')[0].trim().slice(0, 300) : null;
+  // the act's for (not a class: kept off the act's own line)
+  const autoFor = autoWhy ? AUTO_START_FOR : undefined;
+  // in flight from here (removed as this process exits, a refusal's included), so a start the tick
+  // reads at the same moment sees this one: the supervisor's or the kit's
+  markStartInFlight(role, id, role === 'worker' ? id : `plan-${id}`, autoWhy ? AUTO_START_FOR : 'supervisor');
+  if (flags.for !== undefined) {
+    if (flagStr('for') !== 'auto-start') die('--for takes auto-start: the kit\'s own start of a ready ticket (auto-start-tick)');
+    if (role !== 'worker' || flags.resume || flags.force) die('--for auto-start starts a new worker: no --resume or --force, and no planner');
+    if (!autoWhy) die('--for auto-start needs --why "<why it starts now>"');
+    const input = autoStartInputs();
+    const no = autoStartRefusal(id, input)
+      ?? (Number.isFinite(input.supervisorAt) && input.now - input.supervisorAt < AUTO_START.quiet_ms ? 'the supervisor started, ended, held or released something in the last few minutes' : null)
+      ?? (input.startsAt.filter((t) => input.now - t < 3600000).length >= AUTO_START.per_hour ? `${AUTO_START.per_hour} auto-starts in the last hour already` : null)
+      ?? (input.startsAt.some((t) => input.now - t >= 0 && input.now - t < AUTO_START.spacing_ms) ? 'another auto-start this minute' : null);
+    if (no) die(`auto-start: ${no}; nothing was started`);
+  }
   // A repo with files no line owns starts no new ticket; a ticket already started carries on.
   // A launch stopped before it ran (stoppedLaunch) never ran: starting it again is a new start.
   const ranBefore = role === 'worker' && !!lastPhaseOf(id) && !stoppedLaunch(id);
@@ -35170,9 +37737,12 @@ function makeSession(role) {
     // Workers live in detached tmux windows the owner can attach to; the supervisor is not one of them.
     let fresh = false;
     const session = tmuxSession({ save: true });
-    if (replaceAgent && !(sh('tmux', ['list-windows', '-t', `=${session}`, '-F', '#W']) ?? '').split('\n').includes(name)) refuse(`--replace-agent: no window ${session}:${name} to restart in`);
+    if (replaceAgent && !tmuxWindowList(session)?.includes(name)) refuse(`--replace-agent: no window ${session}:${name} to restart in`);
     if (!tmux(['has-session', '-t', `=${session}`])) { fresh = sh('tmux', ['new-session', '-d', '-s', session, '-n', name, '-c', wt], { env: tmuxServerEnv() }) !== null; if (!fresh) refuse('could not start tmux'); }
-    const windows = (sh('tmux', ['list-windows', '-t', `=${session}`, '-F', '#W']) ?? '').split('\n');
+    // a list that failed is not an empty one: a new window beside a live one would be a second agent
+    const windowsListed = fresh ? [] : tmuxWindowList(session);
+    if (windowsListed === null) refuse(`tmux did not answer about the windows of ${session} (the box may be loaded); try again in a minute`, IF_GONE_LEFT);
+    const windows = windowsListed;
     if (!fresh && windows.includes(name)) {
       if (ifGone) refuse(`--if-gone: window ${session}:${name} exists; left as it is`, IF_GONE_LEFT);
       if (!flags.resume) refuse(`window ${session}:${name} exists (use --resume to relaunch in it)`);
@@ -35211,7 +37781,7 @@ function makeSession(role) {
     if (role === 'worker' && !resume) appendLog({ type: 'phase', from: null, to: 'starting', note: `started in ${shown}` }, id);
     // a planner parked by a park is running again
     if (role === 'planner' && lastPhaseOf(name)?.to === 'parked') appendLog({ type: 'phase', from: 'parked', to: 'starting', note: `started in ${shown}` }, name);
-    appendLog({ type: 'act', decision: citing(), class: 'worker-slots', what: `${resume ? 'resumed' : 'made'} ${role} ${name} in ${shown}${block ? `, ticket numbers ${padNN(block.from)}-${padNN(block.to)}` : ''}${refused || memFull ? ` while ${[refused && `its goal is ${holdWords(mode)}`, memFull?.words].filter(Boolean).join(' and ')}, with --force` : memNow && !resume ? `, a resume that started fresh while ${memNow.words}` : ''}${keptWords}`, refs: role === 'worker' ? [id] : goalIds, reversible: true, id_block: block ?? undefined, knowledge: given.length ? given : undefined }, 'supervisor');
+    appendLog({ type: 'act', decision: citing(), class: 'worker-slots', what: `${resume ? 'resumed' : 'made'} ${role} ${name} in ${shown}${block ? `, ticket numbers ${padNN(block.from)}-${padNN(block.to)}` : ''}${refused || memFull ? ` while ${[refused && `its goal is ${holdWords(mode)}`, memFull?.words].filter(Boolean).join(' and ')}, with --force` : memNow && !resume ? `, a resume that started fresh while ${memNow.words}` : ''}${keptWords}${autoWhy ? `, by the kit's auto-start: ${autoWhy}` : ''}`, refs: role === 'worker' ? [id] : goalIds, reversible: true, id_block: block ?? undefined, knowledge: given.length ? given : undefined, for: autoFor }, 'supervisor');
     out(`${resume ? 'resumed' : 'made'} ${role} ${name} in ${shown} at ${wt}${block ? `; ticket numbers ${padNN(block.from)}-${padNN(block.to)} reserved` : ''}`);
     });
   } catch (e) {
@@ -35699,11 +38269,20 @@ function fleetStatus() {
   // which machine supervises this repo (origin's claim): the one a move hands over
   const host = hostHolder({ fetch: !flags['no-fetch'] });
   if (fm && host.holder?.mine && !host.holder.fleet) warnings.push(`the claim on origin doesn't say this fleet is ${fm === 'park' ? 'parked' : 'drained'} yet (it couldn't be written), so the new machine waits until it lapses, 45 minutes after this one was last seen: run fleet ${fm} again once origin answers`);
-  const r = { parity, ...(host.holder ? { host: host.holder } : {}), supervisor_handoff: sh0 ? { at: sh0.at, current: handoffOk } : null, fleet: fm ? { mode: fm, op: op?.fleet ?? legacy?.id ?? null, at: since, host: legacy ? drainHost(legacy) : op?.host ?? null, reason: legacy ? drainReason(legacy) : op?.reason ?? null } : null, sessions, log: { landed: !unlanded.length, unlanded, left_behind: leftBehind }, spend: { unobserved: spendOthers, supervisor_usd: supUsd }, reviews: { uncommitted, drafts }, open_prs: prs ?? [], open_questions: openQs, ...(repoLinks.length ? { repos } : {}), blockers, warnings, ready, checklist, ...(recovery ? { recovery } : {}), ...(fetchError ? { fetch_error: fetchError } : {}) };
+  // whether the kit starts ready work by itself here (auto_start_ready), and what its last tick said
+  const auto = autoStartState();
+  const autoStart = { mode: autoStartMode(s.auto_start_ready), ...(autoStartProblem(s.auto_start_ready) ? { problem: autoStartProblem(s.auto_start_ready) } : {}), last_tick: Number.isFinite(auto?.at) ? new Date(auto.at).toISOString() : null, idle: typeof auto?.idle === 'string' ? auto.idle : null };
+  // in the JSON only when set, so a project that never set it reads as before (G1)
+  const r = { parity, ...(s.auto_start_ready !== undefined && s.auto_start_ready !== AUTO_START_DEFAULT ? { auto_start: autoStart } : {}), ...(host.holder ? { host: host.holder } : {}), supervisor_handoff: sh0 ? { at: sh0.at, current: handoffOk } : null, fleet: fm ? { mode: fm, op: op?.fleet ?? legacy?.id ?? null, at: since, host: legacy ? drainHost(legacy) : op?.host ?? null, reason: legacy ? drainReason(legacy) : op?.reason ?? null } : null, sessions, log: { landed: !unlanded.length, unlanded, left_behind: leftBehind }, spend: { unobserved: spendOthers, supervisor_usd: supUsd }, reviews: { uncommitted, drafts }, open_prs: prs ?? [], open_questions: openQs, ...(repoLinks.length ? { repos } : {}), blockers, warnings, ready, checklist, ...(recovery ? { recovery } : {}), ...(fetchError ? { fetch_error: fetchError } : {}) };
+  // only when a goal waits or is stuck: a fleet with neither prints what it printed before (G1)
+  const gm = goalMoveCounts();
+  if (gm && (gm.stalled || gm.waiting)) r.goal_moves = gm;
   if (flags.json) return json(r);
   if (r.recovery) out(`recovery (to bring the supervisor back, from the main checkout): ${r.recovery}`);
+  if (r.goal_moves) out(`goals: ${r.goal_moves.stalled} stalled${r.goal_moves.roots.length ? ` (stuck roots: ${r.goal_moves.roots.slice(0, 5).join(', ')}${r.goal_moves.roots.length > 5 ? ', …' : ''})` : ''}, ${r.goal_moves.waiting} waiting in line`);
   out(fm ? `${fm === 'park' ? 'parked' : 'draining'}${since ? ` since ${since}` : ''} (${r.fleet.op ?? 'every goal held one by one'}${r.fleet.host ? `, on ${r.fleet.host}` : ''})${r.fleet.reason ? `: ${r.fleet.reason}` : ''}` : 'neither parked nor drained');
   out(host.words);
+  out(`auto-start: ${autoStart.mode === 'off' ? 'off (the supervisor starts every ticket)' : `on, ${autoStart.mode} (the kit starts ready work when there is room)`}${autoStart.problem ? `; ${autoStart.problem}` : ''}${autoStart.mode !== 'off' && autoStart.idle ? `; last tick: ${autoStart.idle}` : ''}`);
   out(`\nsessions:${sessions.length ? '' : ' none'}`);
   for (const x of sessions) out(x.readable === false ? `  ${x.name.padEnd(28)} ${x.parked ? 'parked' : `NOT PARKED (${x.phase ?? '-'})`}  ${x.repo}: NO CHECKOUT HERE` : `  ${x.name.padEnd(28)} ${x.parked ? 'parked' : fm === 'drain' ? `STILL RUNNING (${x.phase ?? '-'}${x.suspended ? ', suspended' : ''})` : `NOT PARKED (${x.phase ?? '-'}${x.suspended ? ', suspended' : ''})`}  ${x.pushed ? 'pushed' : 'NOT PUSHED'}  ${x.clean ? 'clean' : 'UNCOMMITTED'}  ${x.handoff ? 'handoff' : 'NO HANDOFF'}${x.repo ? `  (${x.repo})` : ''}`);
   if (repoLinks.length) { out('\nrepos:'); for (const x of repos) out(`  ${x.id.padEnd(28)} ${x.remote} at ${x.path}  ${x.readable ? 'found' : x.found ? 'WRONG CHECKOUT' : 'MISSING'}`); }
@@ -37283,7 +39862,8 @@ function cmdRecurringPropose(name) {
     positional.splice(0, positional.length, 'ask', tid);
     return cmdThread();
   }
-  out(askLine().id);
+  const q = askLine();
+  if (!q.dry) out(q.id);
 }
 // Orient's recurring candidates (spec §1): what a job could do, for the supervisor to judge, edit and
 // ask. Signals on 3 or more UTC days that nothing covers, and chores done 3 or more times in 60 days
@@ -37815,7 +40395,7 @@ function npmRun(args, { cwd, timeout = 120000 } = {}) {
 // package-lock.json into kitDir, packagePinPair's output for the registry's manifest of
 // <package_name from main's settings>@<tag without its v>, layout from the manifest's devteam.layout.
 // It returns { exit, line } and throws nothing; only the kit's own log write can still die (a refused
-// line, the log's lock past its wait), which is why chore start runs it as a command of its own. Best effort before layout 2: no npm on PATH, an npm older than 9.5, a registry that can't be reached and a version not published leave both files
+// line, the log's lock past its wait), which is why chore start runs it as a command of its own. Best effort before layout 2: no npm on PATH, an npm older than 9.5, a registry that can't be reached and a version not published (never-published when npm has no version of the package at all) leave both files
 // as they were, exit 0, and log a package-pin-skipped observation naming the cause, which
 // packagePinFindings turns into a finding; a pin written logs package-pinned, which clears it. A tag that
 // isn't vX.Y.Z, a bad DEVTEAM_NPM_REGISTRY, a temp folder it can't make, an unreadable main, a
@@ -37864,7 +40444,9 @@ function packagePin(kitDir, tag, { sync = null } = {}) {
   const note = (kind, detail, cause) => {
     try {
       const good = kind === 'package-pinned' || kind === 'package-source-npm-ready';
-      appendLog({ type: 'observation', source: { ticket: 'worker', planner: 'planner', responder: 'responder' }[writerClass(by)] ?? 'supervisor', subject: `package:${tag}`, kind, detail, severity: good ? 1 : kind === 'package-source-differs' ? 3 : 2, valence: good ? 1 : -1, source_key: `package-pin:${tag}:${cause}` }, by);
+      // a package never published is a record, not a fault: severity 1, neutral
+      const quiet = cause === 'never-published';
+      appendLog({ type: 'observation', source: { ticket: 'worker', planner: 'planner', responder: 'responder' }[writerClass(by)] ?? 'supervisor', subject: `package:${tag}`, kind, detail, severity: good || quiet ? 1 : kind === 'package-source-differs' ? 3 : 2, valence: good ? 1 : quiet ? 0 : -1, source_key: `package-pin:${tag}:${cause}` }, by);
     } catch {}
   };
   const skip = (cause, why, exit = 0) => {
@@ -37964,7 +40546,20 @@ function packagePin(kitDir, tag, { sync = null } = {}) {
       if (!code) { try { code = JSON.parse(r.stdout)?.error?.code ?? null; } catch {} }
       if (r.error === 'ETIMEDOUT') code = 'ETIMEDOUT';
       if (typeof code === 'string' && /^(ECONN[A-Z]*|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|ENETUNREACH|EHOSTUNREACH|E5[0-9][0-9]|E429)$/.test(code)) return skip('unreachable', `the registry ${r.registry} can't be reached (${code})`);
-      if (code === 'E404') return skip('unpublished', `${name}@${version} is not published on ${r.registry} (E404)`);
+      if (code === 'E404') {
+        // the package itself asked (30 s): its own E404 is a package never published, which no supervisor
+        // can fix, so it is a skip of its own (never-published) that packagePinFindings raises nothing for;
+        // any other answer (a version list, no answer, another failure) is the version's unpublished
+        let any = null;
+        try { any = npm(['view', name, 'versions', '--json'], 30000); } catch {}
+        let anyCode = null;
+        if (any && (any.status !== 0 || any.error)) {
+          anyCode = /^npm (?:error|ERR!) code (\S+)/m.exec(any.stderr)?.[1] ?? null;
+          if (!anyCode) { try { anyCode = JSON.parse(any.stdout)?.error?.code ?? null; } catch {} }
+        }
+        if (anyCode === 'E404') return skip('never-published', `no version of ${name} has ever been published on ${r.registry} (E404), so there is nothing to pin from it yet`);
+        return skip('unpublished', `${name}@${version} is not published on ${r.registry} (E404)`);
+      }
       return skip('npm-failed', `npm view ${name}@${version} failed (${code ?? r.error ?? `exit ${r.status}`})`, 1);
     }
     let man = null;
@@ -37980,7 +40575,9 @@ function packagePin(kitDir, tag, { sync = null } = {}) {
   } finally { fs.rmSync(view, { recursive: true, force: true }); }
 }
 // Each tag whose latest package pin in the last 14 days was skipped is a medium finding naming the
-// cause, until a pin of that tag is written (package-pinned) or the supervisor acks it.
+// cause, until a pin of that tag is written (package-pinned) or the supervisor acks it; a skip whose
+// cause is never-published (no version of the package on the registry at all) is none, and neither is
+// an npm unpublished one (E404) older than the newest never-published.
 // kit-1057: the switch-back checks (package pin's npm view, logged as package-source-npm-ready or
 // package-source-differs). A check stands until package pin writes its tag again (a re-pin, whose own
 // check, if any, is the newer one); merge's install of that tag doesn't count.
@@ -38020,8 +40617,15 @@ function packagePinFindings(add, now = Date.now(), settings = (() => { const m =
     const tag = subject.slice('package:'.length);
     add('medium', 'package-source-differs', tag, String(o.detail ?? '').slice(0, 300), `don't switch back yet: npm's ${settings.package_name}@${tag.slice(1)} and its GitHub release differ, a tampering signal; compare the two packs and tell the owner`);
   }
+  // a package never published on the registry (package pin's never-published skip) raises nothing: no
+  // supervisor can fix it, and the next pin once a version exists logs another cause, or pins. Nor does
+  // an npm unpublished skip (E404) from before the newest never-published one: no version then either
+  // (the old kit's word for it)
+  const never = (o) => String(o.source_key ?? '').endsWith(':never-published');
+  const lastNever = [...latest.values()].filter((o) => o.kind === 'package-pin-skipped' && never(o)).map((o) => o.created_at).sort().at(-1) ?? null;
   for (const [subject, o] of latest) {
     if (o.kind !== 'package-pin-skipped') continue;
+    if (never(o) || (lastNever && String(o.source_key ?? '').endsWith(':unpublished') && String(o.detail ?? '').includes('(E404)') && o.created_at <= lastNever)) continue;
     const tag = subject.slice('package:'.length);
     add('medium', 'package-pin-skipped', tag, String(o.detail ?? '').slice(0, 300), `the sync's pin was left as it was: fix the cause, then devteam.mjs package pin ${tag} in .worktrees/chore-devteam-sync-${tag} and chore pr it; before layout 2 the sync may merge without it`);
   }
@@ -39985,9 +42589,11 @@ function cmdDuties() {
 
 // The dashboard's upkeep.recurring (kit-168), in test/fixtures/recurring/dashboard.json's shape: main's
 // checks with their state, then main's chores (kit-164), and the built-in schedules. Proposals come with
-// kit-165, signals with kit-175. Every time is ISO to the second.
+// kit-165, signals with kit-175 (recurringJobHealth, as orient lists them, without the draft). Every time is ISO to the second.
 function recurringDashboard() {
   const RF = recurringFailures;
+  const health = recurringJobHealth();
+  const signalsOf = (name) => (health.get(name) ?? []).map(({ kind, since, text, may, evidence }) => ({ kind, since, text, may, evidence }));
   const sec = (t) => (t === null || t === undefined || t === '' ? null : RF.isoSec(t));
   const rc = projectInRepo && mainRef() ? recurringRunDue.checks() : { checks: [], problem: null };
   const entries = rc.checks.map(({ name, entry, next }) => {
@@ -39999,7 +42605,7 @@ function recurringDashboard() {
       state: !last ? 'never' : last.status === 'pass' ? 'passing' : 'failing',
       fails_in_a_row: st.stretch.length,
       last: last ? { status: last.status, at: last.at, seconds: last.seconds, excerpt: typeof last.excerpt === 'string' ? last.excerpt.slice(-200) : null } : null,
-      next_at: sec(next), ticket: st.fixTicket, registered: reg ? { qid: reg.qid, at: sec(reg.at) } : null, signals: [],
+      next_at: sec(next), ticket: st.fixTicket, registered: reg ? { qid: reg.qid, at: sec(reg.at) } : null, signals: signalsOf(name),
     };
   });
   const builtin = builtinDuties();
@@ -40014,7 +42620,7 @@ function recurringDashboard() {
       name, title: entry.title, what: entry.what, kind: 'chore', by: entry.by, every: entry.every, on: entry.on ?? null, at: entry.at ?? null,
       state: st.state, fails_in_a_row: 0,
       last: lr ? { status: lr.status, at: sec(lr.status === 'started' ? lr.start : lr.at), seconds: null, excerpt: null } : null,
-      next_at: sec(st.next), ticket: null, registered: reg ? { qid: reg.qid, at: sec(reg.at) } : null, signals: [],
+      next_at: sec(st.next), ticket: null, registered: reg ? { qid: reg.qid, at: sec(reg.at) } : null, signals: signalsOf(name),
     });
   }
   // proposals (kit-165): one row per name of each pending recurring-edit question, as the owner was
@@ -40031,6 +42637,276 @@ function recurringDashboard() {
     status: p.status === 'open' ? 'open' : e === null ? 'stopping' : 'registering',
   }))).sort((a, b) => cmp(String(a.asked_at), String(b.asked_at)) || cmp(a.qid, b.qid) || cmp(a.name, b.name));
   return { entries, builtin, proposals };
+}
+
+// ===== recurring: job health (kit-175) =====
+// Job health (design recurring-checks-and-chores-under-upkeep, "Jobs improving themselves", C2, C4,
+// C5, P5): each of main's jobs' own runs, read as signals. A Map of name to [{ kind, since, text, may,
+// evidence, draft, pending }], orient's "Job health" and the dashboard's entries[].signals alike; empty
+// when main's file has a problem. Only the supervisor's detector recurring lines count (counts), only
+// runs that started at or after the entry's last landing (from: the supervisor's merge-chore act on
+// the owner's Yes, else main's last commit to the file), and only their status, slot, start, seconds and
+// counts are read: never what a run printed. Every start is runStart's (kit-781). text and may are the
+// kit's own sentences, filled with numbers and the entry's fields. The draft is the first change in the
+// signal's order (a stop last).
+function recurringJobHealth() {
+  const R = recurringRegistry;
+  const RF = recurringFailures;
+  const S = RECURRING_ENTRY_SHAPE;
+  const res = new Map();
+  // now: a test may set it, only while DEVTEAM_TEST is set (ruling a-20261122-230041773-supervisor)
+  const testNow = process.env.DEVTEAM_TEST ? Date.parse(process.env.DEVTEAM_TEST_HEALTH_NOW ?? '') : NaN;
+  const now = Number.isFinite(testNow) ? testNow : Date.now();
+  const lc = recurringChores.list();
+  if (!lc.ref || lc.problem) return res;
+  const read = R.read(lc.ref);
+  if (read.failed || read.problem || !isObj(read.jobs)) return res;
+  const jobs = read.jobs;
+  const views = new Map(R.questions().map((v) => [v.id, v]));
+  // the owner's own Yes, as recurringRegistry.live reads one (landed or not)
+  const ownYes = (v) => v?.class === 'recurring-edit' && v.status === 'answered' && v.matched === true && v.agreed_by_owner === true && !v.reading && !R.notOwnYes(v);
+  const acts = logObjects('act').filter((a) => a.class === 'merge-chore' && a.created_by === 'supervisor' && typeof a.approved_by === 'string').sort(byTime);
+  // the name's landings, oldest first: { at, qid, entry }
+  const landings = (name) => acts.flatMap((a) => {
+    const v = views.get(a.approved_by);
+    const shown = R.shown(v);
+    return ownYes(v) && shown && Object.hasOwn(shown, name) ? [{ at: a.created_at, qid: v.id, entry: shown[name] }] : [];
+  });
+  // main's own commits to the jobs file (its first-parent line, so a merge is dated when it merged), newest
+  // first, at most 200: each { ms, oid } with the file's blob after it ('' when the commit removed it)
+  const history = (() => {
+    const r = R.git(['log', '-n', '200', '--first-parent', '--diff-merges=first-parent', '--no-abbrev', '--raw', '--format=C %cI', lc.ref, '--', R.path()]);
+    if (!r.ok) return [];
+    const cs = [];
+    for (const l of r.out.split('\n')) {
+      const c = /^C (\S+)$/.exec(l);
+      if (c) { cs.push({ ms: Date.parse(c[1]), oid: null }); continue; }
+      // the file after the commit: only a plain file (100644) holds jobs, as recurringRegistry.read reads one
+      const m = /^:\d+ (\d+) [0-9a-f]+ ([0-9a-f]+) /.exec(l);
+      if (m && cs.length && cs.at(-1).oid === null) cs.at(-1).oid = m[1] === '100644' && !/^0+$/.test(m[2]) ? m[2] : '';
+    }
+    return cs.filter((c) => Number.isFinite(c.ms) && c.oid !== null);
+  })();
+  // a blob's jobs, read once per blob (within the kit's size bound), else null
+  const blobs = new Map();
+  const jobsIn = (oid) => {
+    if (!oid) return null;
+    if (!blobs.has(oid)) {
+      const z = R.git(['cat-file', '-s', oid]);
+      const b = z.ok && Number(z.out.trim()) <= (Number(process.env.DEVTEAM_RECURRING_MAX_BYTES) || R.MAX_BYTES) ? R.git(['cat-file', 'blob', oid]) : null;
+      const p = b?.ok ? R.parse(b.out, `at ${oid.slice(0, 12)}`) : null;
+      blobs.set(oid, p && !p.problem && isObj(p.jobs) ? p.jobs : null);
+    }
+    return blobs.get(oid);
+  };
+  // when main took this entry's value: the oldest commit of the newest run of commits that hold it as it is,
+  // so an edit to another job moves nothing
+  const tookAt = (name, entry) => {
+    let at = null;
+    for (const c of history) { const js = jobsIn(c.oid); if (!js || !Object.hasOwn(js, name) || canonical(js[name]) !== canonical(entry)) break; at = c.ms; }
+    return at;
+  };
+  // from: the last landing, when it shows main's entry; else when main took the entry, not before the last landing
+  const fromOf = (name, entry) => {
+    const last = landings(name).at(-1);
+    if (last && canonical(last.entry) === canonical(entry)) return Date.parse(last.at);
+    const took = tookAt(name, entry);
+    if (took === null) return last ? Date.parse(last.at) : null;
+    return Math.max(took, last ? Date.parse(last.at) : 0);
+  };
+  const lineAt = (id) => logGet(id)?.created_at;
+  const startOf = (id) => { const o = logGet(id); return RF.runStart(o?.created_at, o?.run?.seconds); };
+  const since = (ids) => RF.isoSec(Math.min(...ids.map((id) => Date.parse(lineAt(id)))));
+  const notPassing = (r) => r.status !== 'pass';
+  const median = (xs) => { const s = [...xs].sort((a, b) => a - b); const m = Math.floor(s.length / 2); return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+  const STOP = null;
+  // C4 (kit-165): a change is drafted only while the owner would still be asked it (recurringBlocks:
+  // declined and not reopened is not); a name with a question pending (open, or the owner's Yes not yet
+  // landed as landings reads a landing, not superseded) shows that question instead of a draft
+  const declines = recurringDeclines();
+  const askable = (name, e) => !recurringBlocks({ [name]: e }, jobs, declines).length;
+  const landedBy = new Set(acts.map((a) => a.approved_by));
+  const pendingOf = (name) => R.questions().filter((v) => { const sh = R.shown(v); return sh && Object.hasOwn(sh, name) && (v.status === 'open' || (ownYes(v) && !landedBy.has(v.id) && !R.superseded(v))); }).at(-1)?.id ?? null;
+  // a landed raise of fail_after: a landing whose kit-written approval line (ask writes it, and refuses
+  // it from anyone else) reads "recurring.<name>: main has <a>; would be <b>" with b's fail_after above a's;
+  // over all the name's landings. The question's first line holds what the kit wrote.
+  const asked = new Map();
+  for (const L of readLog().lines) if (L.type === 'question' && L.op === 'new' && L.class === 'recurring-edit' && !asked.has(L.id)) asked.set(L.id, L);
+  const raised = (name) => landings(name).some(({ qid }) => {
+    const ctx = String(asked.get(qid)?.context ?? '').split(/\r\n|\r|\n/);
+    const h = ctx.indexOf(R.HEADER);
+    const pre = `recurring.${name}: main has `;
+    return h >= 0 && ctx.slice(h + 1).some((l) => {
+      if (!l.startsWith(pre)) return false;
+      const body = l.slice(pre.length);
+      for (let i = body.indexOf('; would be '); i >= 0; i = body.indexOf('; would be ', i + 1)) {
+        try { const a = JSON.parse(body.slice(0, i)); const b = JSON.parse(body.slice(i + '; would be '.length)); return isObj(a) && isObj(b) && RF.failAfter(b) > RF.failAfter(a); } catch {}
+      }
+      return false;
+    });
+  });
+  // a check's signals
+  const checkSignals = (name, entry, fromMs) => {
+    const out = [];
+    const results = RF.results(name, fromMs === null ? null : new Date(fromMs).toISOString()).map((r) => ({ ...r, ms: startOf(r.id) })).sort((a, b) => a.ms - b.ms);
+    const timeout = Number.isInteger(entry.timeout_s) ? entry.timeout_s : S.fields.timeout_s.default;
+    const fa = RF.failAfter(entry);
+    const doubled = Math.min(timeout * 2, S.fields.timeout_s.max);
+    // flapping: 4 or more changes between passing and not passing in the last 30 days
+    {
+      const recent = results.filter((r) => r.ms >= now - 30 * DAY);
+      const after = recent.filter((r, i) => i > 0 && notPassing(r) !== notPassing(recent[i - 1]));
+      if (after.length >= 4) {
+        out.push({
+          kind: 'flapping', evidence: after.map((r) => r.id),
+          text: `It changed between passing and not passing ${after.length} times in the last 30 days.`,
+          drafts: [
+            ...(fa < S.fields.fail_after.max && !raised(name) ? [{ entry: { ...entry, fail_after: fa + 1 }, may: `Raise fail_after to ${fa + 1}, so one stray result raises nothing.` }] : []),
+            { entry: STOP, may: 'Stop it: its command needs fixing before its results mean anything.' },
+          ],
+        });
+      }
+    }
+    // erroring: 3 or more errors among the last 10 results
+    {
+      const errors = results.slice(-10).filter((r) => r.status === 'error');
+      if (errors.length >= 3) {
+        const timedOut = errors.some((r) => Number.isFinite(r.seconds) && r.seconds >= timeout);
+        out.push({
+          kind: 'erroring', evidence: errors.map((r) => r.id),
+          text: `${errors.length} of its last ${Math.min(10, results.length)} runs could not finish (error).`,
+          drafts: [
+            ...(timedOut && timeout < S.fields.timeout_s.max ? [{ entry: { ...entry, timeout_s: doubled }, may: `Give it longer: timeout_s ${doubled}, since a run took all of its ${timeout} seconds.` }] : []),
+            { entry: STOP, may: 'Stop it: its command needs fixing, since it errors rather than passing or failing.' },
+          ],
+        });
+      }
+    }
+    // slow: the median seconds of the last 5 results over half of timeout_s
+    {
+      const last5 = results.slice(-5);
+      if (last5.length === 5 && last5.every((r) => Number.isFinite(r.seconds)) && median(last5.map((r) => r.seconds)) > timeout / 2) {
+        out.push({
+          kind: 'slow', evidence: last5.map((r) => r.id),
+          text: `Its last 5 runs took a median of ${median(last5.map((r) => r.seconds))} seconds, over half of its ${timeout}-second limit.`,
+          drafts: [
+            ...(timeout < S.fields.timeout_s.max ? [{ entry: { ...entry, timeout_s: doubled }, may: `Give it longer: timeout_s ${doubled}.` }] : []),
+            { entry: STOP, may: 'Stop it, then narrow its command so it runs well inside its limit.' },
+          ],
+        });
+      }
+    }
+    // failing-long: recurring-failing raised (no fix ticket), no live ack, and the stretch since from began over 7 days ago
+    {
+      const st = RF.state(name, entry);
+      const ackMs = loadSettings().finding_ack_hours * 3600000;
+      const acked = logObjects('observation').some((o) => o.kind === 'finding-ack' && o.source === 'ack' && o.subject === `recurring-failing recurring:${name}` && ['supervisor', 'owner'].includes(writerClass(o.created_by)) && now - Date.parse(o.created_at) < ackMs);
+      const stretch = RF.stretch(results);
+      if (st.alerting && !st.fixTicket && !acked && stretch.length >= fa && now - stretch[0].ms > 7 * DAY) {
+        const days = Math.floor((now - stretch[0].ms) / DAY);
+        out.push({
+          kind: 'failing-long', evidence: [...new Set([stretch[0].id, stretch.at(-1).id])],
+          text: `It has not passed for ${plural(days, 'day')} (${plural(stretch.length, 'run')} in a row), and no ticket is fixing it.`,
+          drafts: [{ entry: STOP, may: 'Stop it, or fix what it checks: a job that only fails tells nobody anything.' }],
+        });
+      }
+    }
+    // quiet: every 6h or less, landed 90 or more days ago, 100 or more passes and nothing else in the last 90 days
+    {
+      const m = S.every.exec(String(entry.every ?? ''));
+      const win = results.filter((r) => r.ms >= now - 90 * DAY);
+      const passes = win.filter((r) => r.status === 'pass');
+      if (m && m[2] === 'h' && Number(m[1]) <= 6 && fromMs !== null && now - fromMs >= 90 * DAY && passes.length >= 100 && !win.some(notPassing)) {
+        const every = `${Number(m[1]) * 2}h`;
+        out.push({
+          kind: 'quiet', evidence: [...new Set([passes[0].id, passes.at(-1).id])],
+          text: `It passed all ${passes.length} of its runs in the last 90 days.`,
+          drafts: [{ entry: { ...entry, every }, may: `Run it less often: every ${every}.` }],
+        });
+      }
+    }
+    return out;
+  };
+  // Upkeep's held time between two times (ms): drained or parked, by its hold when made, then each hold
+  // update the fold kept (an ignored hold line is no update)
+  const heldSpans = (() => {
+    const g = upkeepGoal();
+    if (!g) return [];
+    const made = readLog().lines.find((L) => L.type === 'goal' && L.op === 'new' && L.id === g.id);
+    const marks = [{ ms: Date.parse(g.created_at), mode: made?.hold?.mode ?? 'run' }, ...(g.updates ?? []).filter((u) => isObj(u.hold)).map((u) => ({ ms: Date.parse(u.at), mode: u.hold.mode ?? 'run' }))].filter((m) => Number.isFinite(m.ms));
+    return marks.map((m, i) => ({ from: m.ms, to: marks[i + 1]?.ms ?? Infinity, held: m.mode === 'drain' || m.mode === 'park' })).filter((s) => s.held);
+  })();
+  const heldBetween = (a, b) => heldSpans.reduce((t, s) => t + Math.max(0, Math.min(b, s.to) - Math.max(a, s.from)), 0);
+  // a chore's signals, from kit-164's runs that started at or after from
+  const choreSignals = (name, entry, fromMs) => {
+    const out = [];
+    const lines = recurringChores.lines(name);
+    const runs = recurringChores.runs(name).map((r) => ({ ...r, ms: startOf(r.id) })).filter((r) => fromMs === null || r.ms >= fromMs).sort((a, b) => a.ms - b.ms);
+    const m = S.every.exec(String(entry.every ?? ''));
+    // idle: its last 3 finished runs were all nothing
+    {
+      const last3 = runs.filter((r) => r.status !== 'started').slice(-3);
+      if (last3.length === 3 && last3.every((r) => r.status === 'nothing')) {
+        // the counted nothing line that finished each run
+        const ids = last3.map((r) => lines.find((l) => l.run.status === 'nothing' && l.run.ref === r.ref && Date.parse(l.created_at) === Date.parse(r.at))?.id).filter(Boolean);
+        const every = m && Number(m[1]) * 2 <= S.every_max[m[2]] ? `${Number(m[1]) * 2}${m[2]}` : null;
+        if (ids.length === 3) {
+          out.push({
+            kind: 'idle', evidence: ids,
+            text: 'Its last 3 runs found nothing to do.',
+            drafts: [
+              ...(every ? [{ entry: { ...entry, every }, may: `Run it less often: every ${every}.` }] : []),
+              { entry: STOP, may: 'Stop it: there is nothing left for it to do.' },
+            ],
+          });
+        }
+      }
+    }
+    // overdue: each of its last 3 runs abandoned, or started over grace_days of Upkeep running after its slot
+    {
+      const grace = recurringChores.grace(entry);
+      const last3 = runs.slice(-3);
+      const late = (r) => { const slot = Date.parse(r.slot); return r.ms - slot - heldBetween(slot, r.ms) > grace * DAY; };
+      if (last3.length === 3 && last3.every((r) => r.status === 'abandoned' || late(r))) {
+        const latest = new Date(last3.at(-1).ms);
+        const moved = !m ? null
+          : m[2] === 'w' ? { on: S.weekdays[(latest.getUTCDay() + 6) % 7] }
+            : m[2] === 'mo' ? { on: Math.min(latest.getUTCDate(), S.month_day_max) }
+              : m[2] === 'd' ? { at: latest.toISOString().slice(11, 16) } : null;
+        const [k, v] = moved ? Object.entries(moved)[0] : [];
+        const graceTo = Math.min(grace * 2, S.fields.grace_days.max);
+        out.push({
+          kind: 'overdue', evidence: last3.map((r) => r.id),
+          text: `Each of its last 3 runs started more than ${plural(grace, 'day')} after it was due, or was abandoned.`,
+          drafts: [
+            ...(moved && canonical(entry[k]) !== canonical(v) ? [{ entry: { ...entry, [k]: v }, may: `Move it to when it really runs: ${k} ${v}.` }] : []),
+            ...(grace < S.fields.grace_days.max ? [{ entry: { ...entry, grace_days: graceTo }, may: `Give it longer once due: grace_days ${graceTo}.` }] : []),
+            { entry: STOP, may: 'Stop it: it is not getting done.' },
+          ],
+        });
+      }
+    }
+    return out;
+  };
+  for (const name of Object.keys(jobs).sort()) {
+    const entry = jobs[name];
+    const fromMs = fromOf(name, entry);
+    const found = (entry.kind === 'check' ? checkSignals(name, entry, fromMs) : choreSignals(name, entry, fromMs)).sort((a, b) => (a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0));
+    const signals = [];
+    const pend = found.length ? pendingOf(name) : null;
+    for (const s of found) {
+      // the first change C4 would still ask; with every one declined, the signal is not listed
+      const d = s.drafts.find((x) => askable(name, x.entry)) ?? (pend ? s.drafts[0] : null);
+      if (!d) continue;
+      const ev = s.evidence.join(' ');
+      const draft = pend ? null : d.entry === STOP
+        ? `devteam.mjs recurring propose ${name} --stop --why ${shq(`${s.text} ${d.may}`)} --evidence ${ev}`
+        : `devteam.mjs recurring propose ${name} --json ${shq(JSON.stringify(d.entry))} --why ${shq(`${s.text} ${d.may}`)} --evidence ${ev}`;
+      signals.push({ kind: s.kind, since: since(s.evidence), text: s.text, may: d.may, evidence: s.evidence, draft, pending: pend ? `(a question for ${name} is pending: ${pend})` : null });
+    }
+    res.set(name, signals);
+  }
+  return res;
 }
 
 // ===== sensors: production signals into the loop =====
@@ -40128,8 +43004,31 @@ function sensorSamples(name, sinceMs = 0) {
 // Nearest-rank quantile: the value at rank ceil(q n).
 const quantile = (xs, q) => { if (!xs.length) return null; const s = [...xs].sort((a, b) => a - b); return s[Math.max(0, Math.ceil(q * s.length) - 1)]; };
 const fmtMs = (ms) => (ms == null ? '-' : ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`);
-// One URL check. Never throws: a failure is a sample like any other.
+// One URL check. Never throws: a failure is a sample like any other. No answer in timeout_s (the
+// abort timer, or the connect's own timeout) is tried once more after HTTP_RETRY_PAUSE_MS before it
+// counts: on a loaded box the timer can fire before an answer that came is handled (daily review
+// 2026-12-05, load 60-130: one fleet's sites 99.6-100% up while two others' read 80-89% from the same
+// box). The sample is the second try's (its ms the second try's alone), with retried: { error, ms } of
+// the first, so metrics can tell a confirmed timeout, and an answer on the second try, from a
+// first-try answer. Any other failure (an HTTP status, a refused connection, a bad certificate) is the
+// sample at once, tried once. So a check can take sensorPollWorstS: wait's poll limit counts it.
+const HTTP_RETRY_PAUSE_MS = 2000;
+// No answer in time: the abort timer (TimeoutError) or undici's own connect timeout.
+const httpTimedOut = (e) => e?.name === 'TimeoutError' || e?.cause?.code === 'UND_ERR_CONNECT_TIMEOUT';
+// The longest one poll of a sensor can take, in seconds: a probe's probe_timeout_s; a URL check's two
+// tries of timeout_s and the pause between them.
+const sensorPollWorstS = (m) => (m.kind === 'http' ? 2 * m.timeout_s + HTTP_RETRY_PAUSE_MS / 1000 : m.probe_timeout_s);
+// wait's limit on one poll, in whole ms (spawnSync throws on a fraction): a minute past the slowest sensor's worst case, as they run in parallel
+const sensorPollBudgetMs = (ms) => Math.ceil((Math.max(0, ...ms.filter((m) => m.kind === 'probe' || m.kind === 'http').map(sensorPollWorstS)) + 60) * 1000);
 async function httpCheck(m) {
+  const first = await httpCheckOnce(m);
+  if (!first.timedOut) { delete first.timedOut; return first; }
+  await new Promise((r) => setTimeout(r, HTTP_RETRY_PAUSE_MS));
+  const second = await httpCheckOnce(m);
+  delete second.timedOut;
+  return { ...second, retried: { error: first.error, ms: first.ms } };
+}
+async function httpCheckOnce(m) {
   const t0 = performance.now();
   try {
     // A redirect is an answer, not up: a health URL that 302s to a login or maintenance page fails
@@ -40154,7 +43053,7 @@ async function httpCheck(m) {
     const words = { ECONNREFUSED: 'connection refused', ENOTFOUND: 'no such host', EAI_AGAIN: 'DNS lookup failed', ECONNRESET: 'connection reset', ETIMEDOUT: 'connection timed out', EHOSTUNREACH: 'host unreachable', CERT_HAS_EXPIRED: 'certificate expired', DEPTH_ZERO_SELF_SIGNED_CERT: 'self-signed certificate', ERR_TLS_CERT_ALTNAME_INVALID: 'certificate does not match the host' };
     // an error's text may quote the URL: never its userinfo or query
     const err = e?.name === 'TimeoutError' ? `no answer in ${m.timeout_s}s` : words[code] ?? sensorShown(String(code ?? e?.cause?.message ?? e?.message ?? e).split(m.url).join(sensorShown(m.url))).slice(0, 160);
-    return { ok: false, status: null, ms: Math.round(performance.now() - t0), error: err };
+    return { ok: false, status: null, ms: Math.round(performance.now() - t0), error: err, timedOut: httpTimedOut(e) };
   }
 }
 // Days until the certificate of an https URL expires (null when it isn't https or can't be read).
@@ -40217,7 +43116,7 @@ async function pollSensor(m, opts = {}) {
     // a lock whose poll is gone (wait kills one at a minute) is stale at once; a live one after 2 min
     let alive = false;
     try { const pid = Number(fs.readFileSync(lock, 'utf8')); alive = pid > 0 && (process.kill(pid, 0), true); } catch (e) { alive = e?.code === 'EPERM'; }
-    if (alive && age < Math.max(120, m.probe_timeout_s + 60) * 1000) return { skipped: 'another poll of it is running' };
+    if (alive && age < Math.max(120, sensorPollWorstS(m) + 60) * 1000) return { skipped: 'another poll of it is running' };
     fs.writeFileSync(lock, `${process.pid}\n`);
   }
   try { return await pollSensorLocked(m, opts); } finally { fs.rmSync(lock, { force: true }); }
@@ -40800,7 +43699,7 @@ function ensureStreams(self) {
     if (pidAlive(old) && isCollector(old, m.name)) try { process.kill(old, 'SIGTERM'); } catch {}
     fs.rmSync(path.join(sensorDir(m.name), 'stream.pid'), { force: true });
     const errFd = fs.openSync(path.join(sensorDir(m.name), 'stream.err'), 'a');
-    const ch = spawn(process.execPath, [self, 'sensor', 'stream', m.name], { cwd: mainRoot, env: { ...process.env, NODE_USE_ENV_PROXY: '1' }, detached: true, stdio: ['ignore', 'ignore', errFd] });
+    const ch = spawn(...kitChild([self, 'sensor', 'stream', m.name]), { cwd: mainRoot, env: { ...process.env, NODE_USE_ENV_PROXY: '1' }, detached: true, stdio: ['ignore', 'ignore', errFd] });
     ch.unref();
     fs.closeSync(errFd);
     // the pid now, so the poll right after doesn't count a collector still reading its credentials
@@ -41030,13 +43929,34 @@ function askSensorCredentials(missing) {
 // a source has no way in. Run at boot, and when what it reads changes or a week passes
 // (sensor-discovery-due).
 const DISCOVERY_FILES = ['app.json', 'Procfile', 'fly.toml', 'render.yaml', 'vercel.json', 'netlify.toml', 'railway.json', 'Gemfile', 'package.json', 'requirements.txt', 'pyproject.toml', 'composer.json', 'go.mod'];
-// A hash of what discovery reads, so a new host, tracker or deploy workflow says to look again.
+// The error trackers and APM discovery looks for in the dependency files, and the deploy hosts it
+// looks for in a workflow: discoverProduction and discoveryKey read the same tables.
+const DISCOVERY_TRACKERS = [['sentry', /sentry-ruby|sentry-rails|sentry-raven|@sentry\/|sentry-sdk|sentry-go|sentry\/sentry/], ['honeybadger', /honeybadger/], ['bugsnag', /bugsnag/], ['rollbar', /rollbar/], ['airbrake', /airbrake/], ['appsignal', /appsignal/], ['newrelic', /newrelic/], ['datadog', /dd-trace|ddtrace|datadog/], ['scout', /scout_apm/], ['skylight', /skylight/]];
+const DISCOVERY_DEPLOY = /heroku|fly(ctl)?\s+deploy|vercel|render\.com|netlify|railway|kamal|cap(istrano)?\s+production/i;
+const discoveryDeps = (read) => `${read('Gemfile')}\n${read('package.json')}\n${read('requirements.txt')}\n${read('pyproject.toml')}\n${read('composer.json')}\n${read('go.mod')}`;
+// A hash of the files' facts discovery reads, so a new host, tracker or deploy workflow says to look
+// again, and a dependency's version bump or a workflow edit that deploys nowhere new doesn't: the git
+// remotes, which of DISCOVERY_FILES exist, app.json's name and website, fly.toml's app, the trackers
+// the dependency files name, and each workflow file's name and deploy hosts (the words
+// DISCOVERY_DEPLOY finds in it, when it says deploy; a workflow added or removed changes it, whatever
+// it does). Not in it, as before: health routes, and tracker keys found by searching the code. Prefixed k2-: a key of the old form (the files' whole text, 16 hex digits)
+// is no reading of a change (metrics), so the switch re-raises nothing by itself.
 function discoveryKey() {
-  const h = crypto.createHash('sha256').update(git(['remote', '-v'], mainRoot) ?? '');
+  const read = (f) => readText(path.join(mainRoot, f)) ?? '';
+  const facts = [`remotes\0${git(['remote', '-v'], mainRoot) ?? ''}`];
+  for (const f of DISCOVERY_FILES) facts.push(`${f}\0${fs.existsSync(path.join(mainRoot, f)) ? 1 : 0}`);
+  const a = jsonOr(path.join(mainRoot, 'app.json'), {});
+  facts.push(`app.json\0${isStr(a?.name) ? a.name : ''}\0${isStr(a?.website) ? a.website : ''}`);
+  facts.push(`fly.toml\0${/^app\s*=\s*["']([^"']+)["']/m.exec(read('fly.toml'))?.[1] ?? ''}`);
+  const deps = discoveryDeps(read);
+  facts.push(`trackers\0${DISCOVERY_TRACKERS.filter(([, re]) => re.test(deps)).map(([n]) => n).join(',')}`);
   const wfDir = path.join(mainRoot, '.github/workflows');
-  const wfs = fs.existsSync(wfDir) ? fs.readdirSync(wfDir).filter((x) => /\.ya?ml$/.test(x)).sort().map((x) => `.github/workflows/${x}`) : [];
-  for (const f of [...DISCOVERY_FILES, ...wfs]) h.update(`\0${f}\0${readText(path.join(mainRoot, f)) ?? ''}`);
-  return h.digest('hex').slice(0, 16);
+  for (const f of fs.existsSync(wfDir) ? fs.readdirSync(wfDir).filter((x) => /\.ya?ml$/.test(x)).sort() : []) {
+    const t = read(`.github/workflows/${f}`);
+    const hosts = /deploy/i.test(t) ? [...new Set([...t.matchAll(new RegExp(DISCOVERY_DEPLOY.source, 'gi'))].map((m) => m[0].toLowerCase().replace(/\s+/g, ' ')))].sort() : [];
+    facts.push(`.github/workflows/${f}\0${hosts.join(',')}`);
+  }
+  return `k2-${crypto.createHash('sha256').update(facts.join('\n')).digest('hex').slice(0, 16)}`;
 }
 function discoverProduction() {
   const at = (f) => path.join(mainRoot, f);
@@ -41052,12 +43972,12 @@ function discoverProduction() {
   const wfDir = at('.github/workflows');
   for (const f of fs.existsSync(wfDir) ? fs.readdirSync(wfDir).filter((x) => /\.ya?ml$/.test(x)) : []) {
     const t = read(`.github/workflows/${f}`);
-    const h = /heroku|fly(ctl)?\s+deploy|vercel|render\.com|netlify|railway|kamal|cap(istrano)?\s+production/i.exec(t)?.[0];
+    const h = DISCOVERY_DEPLOY.exec(t)?.[0];
     if (h && /deploy/i.test(t)) notes.push(`a deploy workflow, .github/workflows/${f} (${h})`);
   }
   // error trackers and APM, in the dependencies
-  const deps = `${read('Gemfile')}\n${read('package.json')}\n${read('requirements.txt')}\n${read('pyproject.toml')}\n${read('composer.json')}\n${read('go.mod')}`;
-  for (const [name, re] of [['sentry', /sentry-ruby|sentry-rails|sentry-raven|@sentry\/|sentry-sdk|sentry-go|sentry\/sentry/], ['honeybadger', /honeybadger/], ['bugsnag', /bugsnag/], ['rollbar', /rollbar/], ['airbrake', /airbrake/], ['appsignal', /appsignal/], ['newrelic', /newrelic/], ['datadog', /dd-trace|ddtrace|datadog/], ['scout', /scout_apm/], ['skylight', /skylight/]]) {
+  const deps = discoveryDeps(read);
+  for (const [name, re] of DISCOVERY_TRACKERS) {
     const env = { sentry: 'SENTRY_DSN', honeybadger: 'HONEYBADGER_API_KEY', bugsnag: 'BUGSNAG_API_KEY', rollbar: 'ROLLBAR_ACCESS_TOKEN', airbrake: 'AIRBRAKE_PROJECT_KEY', appsignal: 'APPSIGNAL_PUSH_API_KEY' }[name];
     const cfg = env ? (git(['grep', '-l', '-I', env, '--', 'config', 'app', 'src', 'lib', '.env.example', 'sentry.*'], mainRoot) ?? '').split('\n').filter(Boolean).slice(0, 3) : [];
     // a DSN or API key in the code says it is in use even with no dependency to see
@@ -41648,7 +44568,7 @@ async function cmdSensor() {
     if (m.kind === 'http') {
       const r = await httpCheck(m);
       const tls = await tlsDaysLeft(m.url);
-      out(`${m.name}: ${r.ok ? 'ok' : `FAIL ${r.error}`} (HTTP ${r.status ?? '-'}, ${fmtMs(r.ms)})${tls != null ? `, certificate expires in ${tls} days` : ''}`);
+      out(`${m.name}: ${r.ok ? 'ok' : `FAIL ${r.error}`} (HTTP ${r.status ?? '-'}, ${fmtMs(r.ms)})${r.retried ? `, on a second try (the first: ${r.retried.error})` : ''}${tls != null ? `, certificate expires in ${tls} days` : ''}`);
       if (!r.ok) process.exitCode = 1;
       return;
     }
@@ -41754,7 +44674,8 @@ async function cmdSensor() {
 // wait [--minutes n]: block between ticks until something needs the supervisor, then say what.
 // It wakes on a new open message to the supervisor, any new line from the owner (an answer, a goal
 // decision, an ack, a message), a new high finding (a worker that stopped on an API error sends no
-// message), or the tick coming due. A high finding open when it starts returns at once if no wait
+// message), room freed while ready work waits for it or a ticket the kit's auto-start started (the
+// auto-start tick's wake, once each), or the tick coming due. A high finding open when it starts returns at once if no wait
 // has woken on it in standing_high_hours: act on it, or ack it (supervisor.md §3). A message or handoff
 // still open wakes it again every owed_message_minutes, said as "still owed", until it is settled.
 // Harness-agnostic: a blocking command, run in the
@@ -41767,6 +44688,9 @@ const WAIT_CHILD_TIMEOUT_MS = 10 * 60000;
 // 20 s and up on a long log, and a cycle sleeps up to 45 s): a turn no pane took reaches the
 // supervisor within about a second of being written, not a cycle and a metrics run later.
 const WAIT_PEEK_MS = 1000;
+// Findings wait says on every report while open and not acked: each names a tick step that, skipped,
+// leaves nothing else to say so (one the report already names, as high past its ack budget, is said once).
+const EVERY_REPORT_FINDINGS = ['log-unsynced', 'observe-metrics-overdue'];
 function cmdWait() {
   supervisorOnly('wait');
   const minutes = Number(flagStr('minutes') ?? loadSettings().tick_minutes ?? 15);
@@ -41793,7 +44717,7 @@ function cmdWait() {
   const sub = (args) => {
     if (trace) started.push(args);
     const env = args[0] === 'metrics' && failsNow(metricsRuns++) ? { ...process.env, DEVTEAM_TEST_METRICS_FAIL: failHow || 'exit' } : process.env;
-    const r = spawnSync(process.execPath, [self, ...args], { cwd: mainRoot, env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: childMs, killSignal: 'SIGKILL' });
+    const r = spawnSync(...kitChild([self, ...args]), { cwd: mainRoot, env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: childMs, killSignal: 'SIGKILL' });
     if (args[0] === 'messages' && failMessages > 0) { failMessages--; return null; }
     const errLine = (r.stderr || '').trim().split('\n').pop().replace(/\s+/g, ' ').slice(0, 200).trim();
     subFailKind = r.error?.code === 'ETIMEDOUT' ? 'timeout' : r.error ? `spawn ${r.error.code ?? 'error'}` : r.status !== 0 ? `exit ${r.status ?? r.signal}` : null;
@@ -41841,16 +44765,16 @@ function cmdWait() {
   // Sensors are polled on every cycle when one is due (checked here, before spawning anything); a
   // new outage or a severity-4 event wakes the supervisor once. A poll that fails says so once.
   let pollWarned = false;
-  // Streams' collectors are kept running alongside. A poll gets a minute past the slowest probe's
-  // timeout (probes run in parallel).
+  // Streams' collectors are kept running alongside. A poll gets a minute past its slowest sensor's
+  // worst case (sensorPollWorstS: a probe's timeout, a URL check's two tries; they run in parallel).
   const poll = () => {
     const ms = sensorList();
     if (!ms.length) return [];
     try { ensureStreams(self); } catch (e) { if (!pollWarned) process.stderr.write(`devteam: a stream collector didn't start: ${e.message}\n`); }
     if (!ms.some((m) => sensorDue(m, sensorState(m.name)))) return [];
-    const budget = (Math.max(0, ...ms.filter((m) => m.kind === 'probe').map((m) => m.probe_timeout_s)) + 60) * 1000;
+    const budget = sensorPollBudgetMs(ms);
     if (trace) started.push(['sensor', 'poll', '--due', '--json']);
-    const r = spawnSync(process.execPath, [self, 'sensor', 'poll', '--due', '--json'], { cwd: mainRoot, env: { ...process.env, NODE_USE_ENV_PROXY: '1' }, encoding: 'utf8', timeout: budget, maxBuffer: 8 * 1024 * 1024 });
+    const r = spawnSync(...kitChild([self, 'sensor', 'poll', '--due', '--json']), { cwd: mainRoot, env: { ...process.env, NODE_USE_ENV_PROXY: '1' }, encoding: 'utf8', timeout: budget, maxBuffer: 8 * 1024 * 1024 });
     // a poll killed after it printed still said its alerts
     try { const j = (r.stdout ?? '').trim() ? JSON.parse(r.stdout) : null; if (r.status === 0 && j) return j.alerts ?? []; if (j?.alerts?.length) { if (!pollWarned) process.stderr.write('devteam: sensor poll ran out of time after it polled; its alerts are below\n'); pollWarned = true; return j.alerts; } } catch {}
     if (!pollWarned) process.stderr.write(`devteam: sensor poll ${r.error?.code === 'ETIMEDOUT' ? `took over ${Math.round(budget / 1000)}s` : `failed: ${(r.stderr || '').trim().split('\n').pop()}`}; monitoring didn't run this cycle (sensor status)\n`);
@@ -41863,6 +44787,7 @@ function cmdWait() {
   // A messages child that failed is not kept: the next cycle runs it again. Findings come from
   // panes, time, accounts and git too, so metrics runs every cycle.
   let last = null;
+  let everyReport = []; // the last metrics run's findings said on every report (EVERY_REPORT_FINDINGS), each with its key
   let lastObjects = null; // the last fold's objects, for the threads peek() reads turns of
   let cycle = 0;
   let reads = 0; // the trace's folds since its last line; cycle 0's from just before its snapshot
@@ -41912,6 +44837,9 @@ function cmdWait() {
     now.high = hs.map((f) => `${f.kind} ${f.subject}: ${f.detail}`);
     // each line's key in run/wait-high: its kind and whole subject (a subject may hold ": ")
     now.highKey = new Map(hs.map((f) => [`${f.kind} ${f.subject}: ${f.detail}`, `${f.kind} ${f.subject}`]));
+    // a finding a tick that skips its step never reads in metrics rides on every report, whatever
+    // woke this wait; medium, it wakes nothing by itself (a failed run keeps the last)
+    if (m) everyReport = (m.findings ?? []).filter((f) => EVERY_REPORT_FINDINGS.includes(f.kind)).map((f) => ({ key: `${f.kind} ${f.subject}: `, line: `finding ${f.kind} ${f.subject}: ${f.detail}; ${f.suggestion}` }));
     // the open messages whose unanswered-message finding is set aside (ack): not owed while the ack holds
     now.setAside = new Set((m?.acknowledged ?? []).filter((f) => f.kind === 'unanswered-message').map((f) => f.subject));
     if (trace) {
@@ -42045,7 +44973,8 @@ function cmdWait() {
     fs.writeFileSync(sinceFile, `${sinceAt}\n`);
     try { if (ids.length) fs.writeFileSync(saidFile, `${JSON.stringify({ since: sinceAt, ids })}\n`); else fs.rmSync(saidFile, { force: true }); } catch {}
     out(why);
-    for (const l of lines) out(`  ${l}`);
+    // a report that already names one (past its ack budget it is high, said in the high lines' form) says it once
+    for (const l of [...lines, ...everyReport.filter((e) => !lines.some((x) => x.includes(e.key))).map((e) => e.line)]) out(`  ${l}`);
     out('then: the tick (supervisor.md §3), and wait again');
   };
   // a new kind of failure, or one not reported this tick, is reported with what else the snapshot has
@@ -42066,6 +44995,13 @@ function cmdWait() {
   // the new messages and the owed ones go with the findings: this report moves wait-since past them
   if (base.high.length) { markSpent(first, base.high); return report('high findings are open; act on each, or ack it with a reason (ack <kind> <subject> --reason "…"):', [...base.high, ...lateMsgs, ...firstOwed]); }
   if (lateMsgs.length || lateOwner.length || firstOwed.length) return report('something needs you:', [...lateMsgs, ...(lateOwner.length ? [ownerSaid(lateOwner)] : []), ...firstOwed]);
+  // room freed while ready work waits, or the kit's auto-start started one (auto-start-tick): once
+  // each, said when the tick writes it, looked for on every peek (a stat while the file is unchanged)
+  const roomWoke = () => { const ws = autoStartWakes(tickMs); if (!ws.length) return false; autoStartWakesSeen(ws); report(`${autoStartWakeWhy(ws)}:`, autoStartWakeLines(ws)); return true; };
+  if (roomWoke()) return;
+  let autoSeen = null;
+  const roomPeek = () => { let k = null; try { const st = fs.statSync(AUTO_START_FILE); k = `${st.size} ${st.mtimeMs}`; } catch {} if (k === autoSeen) return false; autoSeen = k; return k !== null && roomWoke(); };
+  roomPeek();
   // Between snapshots, every WAIT_PEEK_MS: a stat of the owner's and the supervisor's run/log files
   // (where the owner's lines, and the threads the supervisor starts, are written), and only the
   // bytes past what the last snapshot's key (taken before its read) or the last look saw, parsed as
@@ -42141,6 +45077,7 @@ function cmdWait() {
       // wait-since is the last snapshot's time: a message or a line a look can't place that came
       // since is named by the next wait, which reads the log whole
       if (ks.length) return report('something needs you:', [ownerSaid(ks)], lastSnapAt, ks);
+      if (roomPeek()) return;
     }
     hostBeat();
     const alerts = poll();
@@ -42201,7 +45138,7 @@ const helloAlert = (() => {
   const quiet = () => {
     const q = accountsState()?.supervisor_quiet;
     if (!(q?.looks >= SUPERVISOR_QUIET_LOOKS)) return null;
-    return `supervisor-quiet: the supervisor of ${loadSettings().project ?? path.basename(mainRoot)} has not run wait for ${Number(q.min) || 0} min while ${String(q.owed ?? 'a move').slice(0, 120)} is owed (${plural(Number(q.nudged) || 0, 'nudge')} typed): look at its terminal`;
+    return quietWords(q).alert;
   };
   return () => (memo !== undefined ? memo : (memo = [accountsState()?.supervisor_limit ? 'The supervisor stopped at a usage limit: type "continue" in its terminal' : null, quiet(), undelivered(), ownerAbsent(), stuck(), boxAlert()].filter(Boolean).join(' · ') || null));
 })();
@@ -42353,7 +45290,11 @@ function helloPulse() {
   // an approved goal, running, with no ticket yet: planning is owed, so the project is not idle
   const unplanned = goals.filter((g) => goalMode(g) !== 'park' && !goalTs(g).length).length;
   const work = live.length + unplanned;
-  const state = mode === 'park' ? 'parked'
+  // the watchdog's word (kit-295): a supervisor out of its loop past three looks is the hub's
+  // 'stalled' (red, first, counted with the blocked), in plain words; the command is the operator's
+  const quietSup = supervisorQuietNow(accountsState());
+  const state = quietSup ? 'stalled'
+    : mode === 'park' ? 'parked'
     : blocking === 'full' ? 'blocked'
     : !live.length && unplanned && holdingElse ? 'waiting'
     : working.length > silent.length && quietMin !== null && quietMin < 60 ? 'building'
@@ -42365,11 +45306,12 @@ function helloPulse() {
   const answers = (n) => (n === 1 ? 'your answer to 1 question' : `your answers to ${n} questions`);
   const onHold = openTs.length - live.length;
   const attention = [
+    quietSup ? `The supervisor hasn't moved for ${ago(quietSup.min)}.` : null,
     blocking === 'full' ? `Fully blocked: all ${live.length} open ticket${live.length === 1 ? '' : 's'} wait on ${answers(holding)}`
     : blocking === 'partial' ? `Partly blocked: ${held.size} of ${live.length} open tickets wait on ${answers(holding)}; the rest can move`
     : null,
     holdingElse ? `${holdingElse} question${holdingElse === 1 ? '' : 's'} with no default ${holdingElse === 1 ? 'is' : 'are'} holding up work that is not an open ticket` : null,
-    state === 'stalled' ? (quietMin === null ? 'Open work, and the fleet has never written to the log' : `${live.length ? 'Open work' : 'An approved goal with no tickets'}, and nothing has moved in ${ago(quietMin)}`) : null,
+    state === 'stalled' && !quietSup ? (quietMin === null ? 'Open work, and the fleet has never written to the log' : `${live.length ? 'Open work' : 'An approved goal with no tickets'}, and nothing has moved in ${ago(quietMin)}`) : null,
     silent.length ? `${silent.length} worker${silent.length === 1 ? ' has' : 's have'} been silent for over an hour` : null,
     incidents ? `${incidents} open production incident${incidents === 1 ? '' : 's'}` : null,
     unattendedLine(readUnattended()),
@@ -42381,7 +45323,7 @@ function helloPulse() {
   const top = goals[0] ?? null;
   const topTs = top ? goalTs(top) : [];
   const goal = top ? { title: String(top.title ?? top.id).slice(0, 120), done: topTs.filter((t) => mergeShaFor(t.id)).length, total: topTs.length, mode: goalMode(top) } : null;
-  return { state, blocking, blocked_tickets: held.size, goal, goals_open: goals.length, activity_of: 'commits', last_activity: last ? new Date(last).toISOString() : null, working: working.length, open_tickets: open, done_tickets: done, holding: holdingQs.length, attention, activity };
+  return { state, blocking, blocked_tickets: held.size, goal, goals_open: goals.length, activity_of: 'commits', last_activity: last ? new Date(last).toISOString() : null, working: working.length, open_tickets: open, done_tickets: done, holding: holdingQs.length, attention, activity, goal_moves: goalMoveCounts() };
 }
 function cmdHello() {
   // read-only, and the pulse asks whether each open ticket has merged: every ref in one git call
@@ -42431,9 +45373,392 @@ function kitVersion() {
   return tag;
 }
 function cmdWhoami() {
+  // --hub [<host>]: this computer's sign-ins to hubs (devteam login), each renewed first if it must be
+  if (flags.hub !== undefined) {
+    return (async () => {
+      const named = flags.hub === true ? positional[0] : flags.hub;
+      const hosts = named === undefined ? hubHosts() : [hubNamed('whoami --hub', named)];
+      if (!hosts.length) { out('not signed in to any hub: devteam login <host> signs this computer in'); process.exitCode = 1; return; }
+      for (const host of hosts) {
+        let s;
+        try { s = await hubSignedIn(host); } catch (e) { out(`${host}: ${e.message}`); process.exitCode = 1; continue; }
+        if (!s) { out(`not signed in to ${host}: devteam login ${host} signs this computer in`); process.exitCode = 1; continue; }
+        out(`${host}: signed in as ${hubShow(s.person.name)} (${hubShow(s.person.id)}), labelled "${hubShow(s.label)}"\n  it can ${hubCan(s.scopes)}`);
+      }
+    })();
+  }
   const id = currentTicketId();
   const s = loadSettings();
   out([`DEVTEAM_TICKET=${id ?? ''}`, `DEVTEAM_FEATURE=${process.env.DEVTEAM_FEATURE ?? ''}`, `DEVTEAM_ROLE=${process.env.DEVTEAM_ROLE ?? (id ? 'worker' : logWriter().startsWith('plan-') ? 'planner' : 'supervisor')}`, `DEVTEAM_RUN=${runDir}`, `DEVTEAM_SUPERVISOR=${supervisorTarget() ?? ''}`, `# writer=${logWriter()} home=${mainRoot} repo=${repoRoot} main_checkout=${mainRoot} project=${projectDir} tmux_session=${tmuxSession()}`].join('\n'));
+}
+/* hubSignIn start */
+// A computer's sign-in to a box's hub (hub-grant@1): devteam login, logout and whoami --hub, and
+// what the MCP goal's devteam mcp reuses. The sign-in is kept in ~/.devteam/hubs/<host>.json, mode
+// 600, in a folder of mode 700 (hub-grant@1 §17: a program running as this user can read it, as it
+// can the browser's cookies). No token, code or verifier is printed, logged, put in an error or
+// passed on a command line: every word from the hub goes through hubScrub, and the only program
+// started is the browser opener, with the authorize link (its challenge, never the verifier).
+const HUB_DEFAULT_SCOPES = ['hub:read', 'threads:write', 'mcp'];
+const HUB_SCOPE_ORDER = ['hub:read', 'threads:write', 'mcp', 'bridge', 'owner:act'];
+const HUB_SCOPE_WORDS = { 'hub:read': 'read your hub', 'threads:write': 'post to your threads as you, marked with this computer', mcp: "reach your hub's MCP server", bridge: "hold the bridge's connection", 'owner:act': 'have its turns count as your own words' };
+const HUB_LABEL_RULE = 'a label is 1 to 40 bytes of UTF-8, with no control, format or separator character, no [ ] ; or %, and no space at either end';
+const HUB_WAIT_MS = 5 * 60 * 1000;
+const HUB_FETCH_MS = 15000;
+const HUB_EARLY_MS = 60 * 1000;
+const hubB64u = (b) => Buffer.from(b).toString('base64url');
+// The hub's host as typed: a host name, a port allowed; an https:// before it, one / after it and
+// https's own :443 are dropped.
+function hubHost(arg) {
+  if (typeof arg !== 'string') return null;
+  const s = arg.trim().replace(/^https:\/\//i, '').replace(/\/$/, '').toLowerCase().replace(/:443$/, '');
+  const m = /^((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*)(?::([1-9][0-9]{0,4}))?$/.exec(s);
+  return m && s.length <= 260 && Number(m[2] ?? 1) <= 65535 ? s : null;
+}
+// https://<host>; a test points it at the fake on loopback (only with DEVTEAM_TEST set).
+const hubOrigin = (host) => (process.env.DEVTEAM_TEST && process.env.DEVTEAM_TEST_HUB_ORIGIN) || `https://${host}`;
+const hubDir = () => path.join(os.homedir(), '.devteam', 'hubs');
+// <host>.json, a port's ':' written '_' (a file name can't hold ':' on Windows; a host never holds '_')
+const hubFile = (host) => path.join(hubDir(), `${host.replace(':', '_')}.json`);
+// hub-grant@1 §5's rule, in words, or null when the label is good.
+function hubLabelProblem(label) {
+  if (label === '') return 'it is empty';
+  if (/\p{Cs}/u.test(label)) return 'it is not valid UTF-8';
+  const n = Buffer.byteLength(label);
+  if (n > 40) return `it is ${n} bytes, over 40`;
+  if (/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(label)) return 'it holds a control, format or separator character';
+  if (/[[\];%]/.test(label)) return 'it holds [, ], ; or %';
+  if (/^\p{Zs}|\p{Zs}$/u.test(label)) return 'it starts or ends with a space';
+  return null;
+}
+// Text for the terminal: every control, format or separator character shown as \u{…}.
+const hubShow = (s) => String(s).replace(/[\p{C}\p{Zl}\p{Zp}]/gu, (c) => `\\u{${c.codePointAt(0).toString(16)}}`);
+// Words from the hub (or an error), with each secret this run holds, and anything shaped like a
+// token, taken out; shown safely and cut short.
+function hubScrub(text, secrets = []) {
+  let t = String(text ?? '');
+  for (const s of secrets) if (typeof s === 'string' && s) t = t.split(s).join('[secret]');
+  return hubShow(t.replace(/[A-Za-z0-9_-]{32,}/g, '[secret]')).slice(0, 300);
+}
+const hubCan = (scopes) => scopes.map((s) => HUB_SCOPE_WORDS[s] ?? s).join('; ');
+const hubUnion = (scopeStrings) => HUB_SCOPE_ORDER.filter((s) => scopeStrings.some((x) => String(x ?? '').split(' ').includes(s)));
+// One request to the hub: a form POST or a GET, no redirect followed, a deadline. { status, body }
+// with body the JSON or null; unreachable throws, in words.
+async function hubCall(origin, p, { form = null, secrets = [] } = {}) {
+  let res;
+  try {
+    res = await fetch(`${origin}${p}`, { method: form ? 'POST' : 'GET', redirect: 'manual', signal: AbortSignal.timeout(HUB_FETCH_MS), ...(form ? { headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(form).toString() } : {}) });
+  } catch (e) {
+    throw new Error(`couldn't reach ${new URL(origin).host}: ${hubScrub(e?.cause?.code ?? e?.name ?? 'no answer', secrets)}`);
+  }
+  const text = await res.text().catch(() => '');
+  let body = null;
+  try { body = JSON.parse(text); } catch {}
+  return { status: res.status, body };
+}
+// A token answer (hub-grant@1 §9) checked, or an Error saying what the hub said, scrubbed.
+function hubAnswer(r, what, secrets) {
+  const b = r.body;
+  const tok = (x) => typeof x === 'string' && /^[\x21-\x7e]{16,512}$/.test(x);
+  if (r.status === 200 && isObj(b) && tok(b.access_token) && tok(b.refresh_token) && /^bearer$/i.test(b.token_type ?? '') && Number.isFinite(b.expires_in) && b.expires_in > 0 && typeof b.scope === 'string' && isObj(b.person) && typeof b.person.id === 'string' && typeof b.person.name === 'string') return b;
+  const said = isObj(b) && typeof b.error === 'string' ? `${b.error}${typeof b.error_description === 'string' ? `: ${b.error_description}` : ''}` : `it answered ${r.status}`;
+  // a 200 refused for its shape may still have made a grant: its access token, to revoke it with
+  return Object.assign(new Error(`${what} (${hubScrub(said, [...secrets, b?.access_token, b?.refresh_token])})`), { oauth: isObj(b) ? b.error : undefined, access: r.status === 200 && isObj(b) && tok(b.access_token) ? b.access_token : undefined });
+}
+const hubToken = (b, now) => ({ access_token: b.access_token, expires_at: now + b.expires_in * 1000, scope: b.scope });
+// The stored sign-in for host, or null when there is none.
+function hubRead(host) {
+  const f = hubFile(host);
+  let text;
+  try { text = fs.readFileSync(f, 'utf8'); } catch (e) { if (e.code === 'ENOENT') return null; throw new Error(`couldn't read ${f}: ${e.code}`); }
+  let s = null;
+  try { s = JSON.parse(text); } catch {}
+  if (isObj(s) && s.v !== undefined && s.v !== 1) throw new Error(`${f} was written by another devteam (v${hubShow(s.v)}), so this one leaves it as it is: use that repo's kit, or devteam login ${host} again with this one`);
+  // every field whoami --hub, a renewal and logout read, so a damaged file gets these words, not a TypeError
+  const token = (t) => isObj(t) && typeof t.access_token === 'string' && Number.isFinite(t.expires_at) && typeof t.scope === 'string';
+  if (!isObj(s) || s.v !== 1 || s.host !== host || typeof s.label !== 'string' || !isObj(s.tokens) || !Object.values(s.tokens).every(token) || typeof s.refresh_token !== 'string' || !isObj(s.person) || typeof s.person.id !== 'string' || typeof s.person.name !== 'string' || !Array.isArray(s.scopes) || !s.scopes.every((x) => typeof x === 'string')) throw new Error(`${f} isn't a sign-in this kit wrote: run devteam login ${host} again`);
+  return s;
+}
+// The folder, mode 700 (made, or narrowed if it was wider); refused if it is a link or not a folder.
+function hubEnsureDir() {
+  const dir = hubDir();
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const st = fs.lstatSync(dir);
+  if (!st.isDirectory()) throw new Error(`${dir} isn't a folder (a link?): move it aside and sign in again`);
+  if ((st.mode & 0o777) !== 0o700) fs.chmodSync(dir, 0o700);
+  return dir;
+}
+// Written whole or not at all: a new file of mode 600 renamed over the old, in a folder of mode 700.
+// A temporary file a stopped write left (it may hold a live token) goes at the next write.
+function hubWrite(host, s) {
+  const dir = hubEnsureDir();
+  for (const f of fs.readdirSync(dir)) {
+    if (!f.endsWith('.tmp')) continue;
+    const st = fs.lstatSync(path.join(dir, f), { throwIfNoEntry: false });
+    if (st && Date.now() - st.mtimeMs > 60000) fs.rmSync(path.join(dir, f), { force: true });
+  }
+  const f = hubFile(host);
+  const tmp = `${f}.${process.pid}.${hubB64u(crypto.randomBytes(6))}.tmp`;
+  try {
+    const fd = fs.openSync(tmp, 'wx', 0o600);
+    try { fs.writeSync(fd, `${JSON.stringify(s, null, 2)}\n`); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    fs.chmodSync(tmp, 0o600);
+    fs.renameSync(tmp, f);
+  } finally { fs.rmSync(tmp, { force: true }); }
+}
+// fn under the host's exclusive lock (hub-grant@1 §9: a refresh rotates the one refresh token, so
+// two processes never refresh with it at once). The lock is a folder holding its owner (pid, host
+// name, a random token). It is broken only when its owner is a process of this machine that is gone,
+// or it is 10 minutes old (another machine's, on a shared home: a hold is bounded far below that by
+// the 15 s request deadline), or it has no owner after 10 s (a stop between the folder and its
+// owner). Breaking it is done under a second, brief lock, after reading again that it is the one
+// judged stale, so two waiters don't both take it (a breaker killed inside it is the one case left: spec, Not defended). It is let go only while it is still this
+// process's own, at the end, at exit, and on Ctrl-C or SIGTERM.
+const hubLockWait = () => Number((process.env.DEVTEAM_TEST && process.env.DEVTEAM_TEST_HUB_LOCK_WAIT_MS) || 60000);
+const hubLockOwner = (lock) => { try { return JSON.parse(fs.readFileSync(path.join(lock, 'owner'), 'utf8')); } catch { return null; } };
+const hubPidGone = (pid) => { try { process.kill(pid, 0); return false; } catch (e) { return e.code === 'ESRCH'; } };
+// the stale owner's token ('' for no owner), or null while the lock is held
+function hubLockStale(lock) {
+  const st = fs.statSync(lock, { throwIfNoEntry: false });
+  if (!st) return null;
+  const o = hubLockOwner(lock);
+  if (!isObj(o)) return Math.abs(Date.now() - st.mtimeMs) > 10000 ? '' : null;
+  // this machine's owner by its pid alone (a laptop asleep mid-renewal wakes still holding it)
+  if (o.host === os.hostname()) return Number.isInteger(o.pid) && o.pid > 0 && hubPidGone(o.pid) ? String(o.token) : null;
+  return Math.abs(Date.now() - Number(o.at)) > 10 * 60000 ? String(o.token) : null;
+}
+// true only when it removed the lock (another breaker at work, or the lock no longer the one judged, is false)
+function hubBreak(lock, judged) {
+  const brk = `${lock}.break`;
+  try { fs.mkdirSync(brk); } catch (e) {
+    if (e.code !== 'EEXIST') throw e;
+    // a breaker that stopped inside these few lines
+    if (Date.now() - (fs.statSync(brk, { throwIfNoEntry: false })?.mtimeMs ?? Date.now()) > 10000) fs.rmSync(brk, { recursive: true, force: true });
+    return false;
+  }
+  try {
+    if (hubLockStale(lock) !== judged) return false;
+    fs.rmSync(lock, { recursive: true, force: true });
+    return true;
+  } finally { fs.rmSync(brk, { recursive: true, force: true }); }
+}
+async function hubLock(host, fn) {
+  hubEnsureDir();
+  const lock = `${hubFile(host)}.lock`;
+  const token = hubB64u(crypto.randomBytes(12));
+  const start = Date.now();
+  for (;;) {
+    try {
+      fs.mkdirSync(lock);
+      fs.writeFileSync(path.join(lock, 'owner'), JSON.stringify({ pid: process.pid, host: os.hostname(), token, at: Date.now() }));
+      break;
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      const stale = hubLockStale(lock);
+      if (stale !== null && hubBreak(lock, stale)) continue;
+      if (Date.now() - start > hubLockWait()) throw new Error(`another devteam is using the sign-in to ${host} (${lock}); try again in a minute, or remove that folder if no devteam is running`);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  }
+  // best-effort, as it runs in a finally after the save and on exit: a lock it fails to remove is
+  // broken by the next waiter once this process is gone (its pid is gone)
+  const drop = () => { try { if (hubLockOwner(lock)?.token === token) fs.rmSync(lock, { recursive: true, force: true }); } catch {} };
+  const onSignal = (sig) => { drop(); process.exit(sig === 'SIGINT' ? 130 : 143); };
+  process.once('exit', drop);
+  process.once('SIGINT', onSignal);
+  process.once('SIGTERM', onSignal);
+  try { return await fn(); } finally {
+    drop();
+    process.removeListener('exit', drop);
+    process.removeListener('SIGINT', onSignal);
+    process.removeListener('SIGTERM', onSignal);
+  }
+}
+// One audience's token renewed: the rotated refresh token is written before anything else happens.
+async function hubRefresh(host, s, aud) {
+  const origin = hubOrigin(host);
+  const secrets = [s.refresh_token, ...Object.values(s.tokens).map((t) => t?.access_token)];
+  const b = hubAnswer(await hubCall(origin, '/auth/grant/token', { form: { grant_type: 'refresh_token', refresh_token: s.refresh_token, client_id: 'devteam', resource: `${origin}${aud}` }, secrets }), `${host} didn't renew this computer's sign-in`, secrets);
+  if (b instanceof Error) throw Object.assign(b, { message: b.oauth === 'invalid_grant' ? `${b.message}: it has ended; run devteam login ${host} to sign in again` : b.message });
+  s.refresh_token = b.refresh_token;
+  s.tokens[aud] = hubToken(b, Date.now());
+  s.person = { id: b.person.id, name: b.person.name };
+  s.scopes = hubUnion(Object.values(s.tokens).map((t) => t.scope));
+  hubWrite(host, s);
+}
+// The sign-in for host with every token live for another minute at least, renewing any that isn't
+// first; null when there is none. What a call to the hub uses (whoami --hub; the MCP goal's proxy).
+async function hubSignedIn(host) {
+  return hubLock(host, async () => {
+    const s = hubRead(host);
+    if (!s) return null;
+    for (const aud of Object.keys(s.tokens)) if (!(s.tokens[aud]?.expires_at > Date.now() + HUB_EARLY_MS)) await hubRefresh(host, s, aud);
+    return s;
+  });
+}
+// The hosts this computer has a sign-in for.
+const hubHosts = () => { try { return fs.readdirSync(hubDir()).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5).replace('_', ':')).filter((h) => hubHost(h) === h).sort(); } catch { return []; } };
+// The host a verb names, or the one sign-in there is.
+function hubNamed(verb, named) {
+  if (named !== undefined && named !== true) return hubHost(String(named)) ?? die(`${verb}: give the hub's host, as box.example.dev ("${hubShow(named)}" isn't one)`);
+  const all = hubHosts();
+  if (all.length > 1) die(`${verb}: this computer is signed in to ${all.join(', ')}: name one`);
+  return all[0] ?? null;
+}
+// The browser, at link: open on macOS, xdg-open elsewhere, the link one argument and no shell. Never
+// fails the sign-in: the link is printed too.
+function hubOpen(link) {
+  const [cmd, args] = process.platform === 'darwin' ? ['open', [link]] : ['xdg-open', [link]];
+  const miss = () => out(`(couldn't start ${cmd}: open the link above yourself)`);
+  try { const c = spawn(cmd, args, { stdio: 'ignore', detached: true }); c.on('error', miss); c.unref(); } catch { miss(); }
+}
+// The first GET of /callback on the server: its query. Anything else is 404 and changes nothing.
+const hubCallback = (server, ms) => new Promise((resolve, reject) => {
+  const timer = setTimeout(() => { server.close(); reject(new Error(`no answer came back from the browser in ${ms / 60000} minutes, so nothing was saved: run it again, or with --paste`)); }, ms);
+  let answered = false;
+  server.on('request', (req, res) => {
+    // a request-target no URL parser takes is one more request that isn't the callback
+    let u = null;
+    try { u = new URL(req.url, 'http://127.0.0.1'); } catch {}
+    // once: after the answer nothing more is taken, even over a connection still open
+    if (answered || req.method !== 'GET' || u?.pathname !== '/callback') { res.writeHead(404, { 'content-type': 'text/plain', connection: 'close' }); res.end('not found'); return; }
+    answered = true;
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', connection: 'close' });
+    res.end('<!doctype html><meta charset="utf-8"><title>devteam</title><p>devteam has your hub\'s answer. Close this tab and go back to your terminal.</p>');
+    clearTimeout(timer);
+    server.close();
+    res.on('finish', () => server.closeAllConnections?.());
+    resolve(u.searchParams);
+  });
+});
+// One line from stdin (the pasted address).
+const hubReadLine = () => new Promise((resolve) => {
+  let buf = '';
+  const done = () => { process.stdin.destroy(); resolve(buf.split(/\r?\n/)[0]); };
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (c) => { buf += c; if (buf.includes('\n') || buf.length > 16384) done(); });
+  process.stdin.on('end', done);
+});
+// The hub ends the grant a token belongs to (RFC 7009's form; it answers 200 whether or not it knew
+// the token). true when it said so.
+async function hubRevoke(origin, token) {
+  const r = await hubCall(origin, '/auth/grant/revoke', { form: { token }, secrets: [token] }).catch(() => null);
+  return r?.status === 200;
+}
+// logout's work: the hub ends the sign-in, then its file goes. Kept when the hub didn't say so.
+async function hubSignOut(host) {
+  return hubLock(host, async () => {
+    const s = hubRead(host);
+    if (!s) return false;
+    if (!(await hubRevoke(hubOrigin(host), s.refresh_token))) throw new Error(`${host} didn't end the sign-in (unreachable, or it refused); ${hubFile(host)} is kept: run devteam logout ${host} again`);
+    fs.rmSync(hubFile(host), { force: true });
+    return true;
+  });
+}
+/* hubSignIn end */
+// devteam login <host>: this computer signs in to a box's hub (hub-grant@1), with the browser
+// where the person allows it with their passkey, and keeps the sign-in in ~/.devteam/hubs/<host>.json.
+async function cmdLogin() {
+  const usage = 'login <host> [--label <name>] [--bridge] [--owner-act] [--paste] [--port <n>]';
+  const host = hubHost(positional[0]) ?? die(`${usage}: give the hub's host, as box.example.dev${positional[0] === undefined ? '' : ` ("${hubShow(positional[0])}" isn't one)`}`);
+  if (flags.label === true) die('--label needs the name this computer goes by on the hub');
+  const fromName = flagStr('label') === undefined;
+  const label = fromName ? ((process.env.DEVTEAM_TEST ? process.env.DEVTEAM_TEST_HOSTNAME : undefined) ?? os.hostname()) : flagStr('label');
+  const bad = hubLabelProblem(label);
+  if (bad) die(fromName ? `this computer's name, "${hubShow(label)}", can't be its label on the hub: ${bad} (${HUB_LABEL_RULE}). Pass --label <name> to choose one` : `--label "${hubShow(label)}" can't be used: ${bad} (${HUB_LABEL_RULE}). Pass --label <name> with another`);
+  const portArg = flagStr('port');
+  if (flags.port === true || (portArg !== undefined && (!/^[1-9][0-9]{0,4}$/.test(portArg) || Number(portArg) > 65535))) die('--port takes a port from 1 to 65535');
+  const scopes = [...HUB_DEFAULT_SCOPES, ...(flags.bridge ? ['bridge'] : []), ...(flags['owner-act'] ? ['owner:act'] : [])];
+  const origin = hubOrigin(host);
+  // the hub says it is one (RFC 8414), before a browser is opened at it
+  const meta = await hubCall(origin, '/.well-known/oauth-authorization-server');
+  const want = { issuer: origin, authorization_endpoint: `${origin}/auth/grant/authorize`, token_endpoint: `${origin}/auth/grant/token`, revocation_endpoint: `${origin}/auth/grant/revoke`, authorization_response_iss_parameter_supported: true };
+  if (meta.status !== 200 || !isObj(meta.body) || Object.entries(want).some(([k, v]) => meta.body[k] !== v) || !(Array.isArray(meta.body.code_challenge_methods_supported) && meta.body.code_challenge_methods_supported.includes('S256'))) die(`${host} doesn't offer a devteam sign-in (its /.well-known/oauth-authorization-server ${meta.status === 200 ? "isn't hub-grant@1's" : `answered ${meta.status}`}): is it your box's host?`);
+  const verifier = hubB64u(crypto.randomBytes(32));
+  const challenge = hubB64u(crypto.createHash('sha256').update(verifier).digest());
+  const state = hubB64u(crypto.randomBytes(24));
+  const secrets = [verifier];
+  let port = Number(portArg ?? 0);
+  let server = null;
+  if (!flags.paste || !port) {
+    server = http.createServer();
+    await new Promise((resolve) => {
+      // the listen step's error only: once listening, a later server error isn't reported as one
+      const failed = (e) => die(e.code === 'EADDRINUSE' ? `port ${port} on 127.0.0.1 is in use, so the hub's answer can't come back there: pass another --port, or leave --port out to take a free one. Nothing was saved` : `couldn't listen on 127.0.0.1${port ? `:${port}` : ''} (${e.code ?? 'an error'}); nothing was saved`);
+      server.once('error', failed);
+      server.listen(port, '127.0.0.1', () => { server.off('error', failed); resolve(); });
+    });
+    port = server.address().port;
+    // --paste with no --port: only a free port to name; nothing listens
+    if (flags.paste) { server.close(); server = null; }
+  }
+  const redirect = `http://127.0.0.1:${port}/callback`;
+  const link = `${origin}/auth/grant/authorize?${new URLSearchParams([['response_type', 'code'], ['client_id', 'devteam'], ['redirect_uri', redirect], ['code_challenge', challenge], ['code_challenge_method', 'S256'], ['state', state], ['resource', `${origin}/`], ['resource', `${origin}/mcp`], ['scope', scopes.join(' ')], ['label', label]])}`;
+  let answer;
+  if (flags.paste) {
+    out(`Open this link in a browser where you can sign in to ${host}, and allow this computer, labelled "${label}":\n\n  ${link}\n\nThe browser then can't load ${redirect}…: copy that whole address from its address bar, paste it here and press Enter.`);
+    const line = (await hubReadLine()).trim();
+    let u = null;
+    try { u = new URL(line); } catch {}
+    if (!u || `${u.origin}${u.pathname}` !== redirect) die(`that isn't the address the hub sends your browser to (it starts ${redirect}); nothing was saved`);
+    answer = u.searchParams;
+  } else {
+    out(`Opening ${host} in your browser, to allow this computer, labelled "${label}". If it doesn't open, go to:\n\n  ${link}\n`);
+    hubOpen(link);
+    answer = await hubCallback(server, HUB_WAIT_MS);
+  }
+  const one = (k) => (answer.getAll(k).length === 1 ? answer.get(k) : null);
+  if (one('state') !== state) die(`the answer's state isn't this sign-in's (it came from another attempt or another page), so it was refused; nothing was saved. Run devteam login ${host} again`);
+  if (one('iss') !== origin) die(`the answer ${one('iss') === null ? 'names no issuer' : 'names another issuer'}, not ${origin}, so it was refused; nothing was saved`);
+  if (answer.has('error')) die(`${host} didn't allow the sign-in (${hubScrub(`${answer.get('error')}${answer.get('error_description') ? `: ${answer.get('error_description')}` : ''}`, secrets)}); nothing was saved`);
+  const code = one('code') ?? die('the answer carries no code; nothing was saved');
+  secrets.push(code);
+  // the code for the hub's token, then a refresh for the MCP server's (hub-grant@1 §9: one resource each)
+  const first = hubAnswer(await hubCall(origin, '/auth/grant/token', { form: [['grant_type', 'authorization_code'], ['code', code], ['redirect_uri', redirect], ['client_id', 'devteam'], ['code_verifier', verifier], ['resource', `${origin}/`]], secrets }).catch((e) => die(`${e.message}. ${host} may have made the sign-in before its answer was lost (the code is spent either way): if your People page has one labelled "${label}", revoke it there; nothing was saved`)), `${host} didn't finish the sign-in`, secrets);
+  // a grant made but not kept is ended at the hub with its access token (never spent); "ended" only on a 200
+  const endMade = async (why, access) => {
+    const ended = await hubRevoke(origin, access);
+    die(`${why}; ${ended ? 'the sign-in it made was ended at the hub' : `the hub didn't confirm it ended the sign-in it made: revoke "${label}" on your People page`}. Nothing was saved`);
+  };
+  if (first instanceof Error) {
+    if (first.access) { secrets.push(first.access); await endMade(first.message, first.access); }
+    die(`${first.message}; nothing was saved`);
+  }
+  secrets.push(first.access_token, first.refresh_token);
+  const at = Date.now();
+  const second = hubAnswer(await hubCall(origin, '/auth/grant/token', { form: { grant_type: 'refresh_token', refresh_token: first.refresh_token, client_id: 'devteam', resource: `${origin}/mcp` }, secrets }).catch((e) => ({ status: 0, body: { error: e.message } })), `${host} didn't give the MCP server's token`, secrets);
+  if (second instanceof Error) {
+    // the access token is the grant's and was never spent, whatever happened to the refresh token
+    await endMade(second.message, first.access_token);
+  }
+  const s = { v: 1, host, client_id: 'devteam', label, person: { id: second.person.id, name: second.person.name }, scopes: hubUnion([first.scope, second.scope]), refresh_token: second.refresh_token, tokens: { '/': hubToken(first, at), '/mcp': hubToken(second, Date.now()) }, created_at: new Date(at).toISOString() };
+  // a sign-in this computer had before is ended at the hub once the new one is kept
+  let unread = false;
+  let old;
+  let saved = false;
+  try {
+    old = await hubLock(host, async () => {
+      let was = null;
+      try { was = hubRead(host); } catch { unread = true; }
+      hubWrite(host, s);
+      saved = true;
+      return was;
+    });
+  } catch (e) {
+    // saved, then the lock's release failed: the file holds the grant, so it stays live
+    if (saved) die(`signed in to ${host} and saved to ${hubFile(host)}, but ${hubScrub(e.message, secrets)}`);
+    // a grant made but not saved is ended like one not kept
+    await endMade(`couldn't save ${hubFile(host)}: ${hubScrub(e.message, secrets)}`, s.tokens['/'].access_token);
+  }
+  const oldLeft = old && !(await hubRevoke(origin, old.refresh_token));
+  const left = scopes.filter((x) => !s.scopes.includes(x));
+  out(`Signed in to ${host} as ${hubShow(s.person.name)}, labelled "${label}". This computer can ${hubCan(s.scopes)}.${left.length ? `\nNot included (not yours to allow): ${left.join(', ')}.` : ''}\nKept in ${hubFile(host)} (mode 600); devteam logout ${host} ends it.${oldLeft ? `\nThis computer's earlier sign-in, labelled "${hubShow(old.label)}", wasn't confirmed ended at the hub: revoke it on your People page.` : ''}${unread ? `\nThe file this replaced was one this devteam couldn't read (another version's, or damaged): the sign-in it named may still be live, so revoke it on your People page.` : ''}`);
+}
+// devteam logout [<host>]: the hub ends this computer's sign-in (RFC 7009), then its file is deleted.
+async function cmdLogout() {
+  const host = hubNamed('logout', positional[0]);
+  if (!host) return out('not signed in to any hub: nothing to end');
+  if (!(await hubSignOut(host))) return out(`not signed in to ${host}: nothing to end`);
+  out(`Signed out of ${host}: the hub ended this computer's sign-in, and ${hubFile(host)} is deleted.`);
 }
 // One top-level key of a settings.md's json devteam block set to value, as a text edit: the rest of
 // the block (gate order, every other key) stays byte for byte. Refused, writing nothing, when the
@@ -43359,7 +46684,11 @@ Why this project exists and how it wins. The supervisor drafts it; only the owne
 Goals are judged against it (planning.md §1). Keep it to one page.
 
 ## Why it exists
-<two or three sentences: the problem, and what is true in the world if this works>
+<two or three sentences: the enterprise or endeavour this project exists for (a company, a product line, a community, an ecosystem, a movement), the problem, and what is true in the world if this works>
+
+## North stars
+<the owner writes these; the supervisor leaves this placeholder and asks. Each is an outcome for the enterprise, not for the code (e.g. "the club grows its membership exponentially", "the studio grows 20% a year"), at the project's scale, with a horizon in years and a sign of progress (a number to watch is a sign, not the star). The code is the enterprise's operating platform: the How it wins lines and every goal serve these>
+- **N1** <outcome for the enterprise>. Horizon: <when>. Sign of progress: <what shows it moving>
 
 ## Who it serves
 <the people who use it and the people who pay, and the job each hires it for>
@@ -43370,7 +46699,7 @@ Goals are judged against it (planning.md §1). Keep it to one page.
 - **W2** <e.g. It earns money> : <how, and the number>
 
 ## Values
-<at most seven; each a rule and a yes/no check a reviewer can answer from a design or a spec>
+<what the project won't trade for its north stars, in any goal: the supervisor drafts them from the owner's words, the owner confirms or rewrites each; at most seven; each a rule and a yes/no check a reviewer can answer from a design or a spec>
 - **V1** <rule>. Check: <question>
 
 ## Refusals
@@ -44386,11 +47715,12 @@ async function cdpBrowser(chrome) {
   writer.on('error', close);
   chrome.once('exit', close);
   const cdp = {
-    send(method, params = {}, sessionId) {
+    // ms: how long Chrome has to answer; 30 s, or DEVTEAM_TEST_BROWSER_CDP_MS under DEVTEAM_TEST (kit-1207)
+    send(method, params = {}, sessionId, ms = browserHook('DEVTEAM_TEST_BROWSER_CDP_MS', 30000)) {
       if (closed) return Promise.reject(new Error(`${method}: Chrome's DevTools closed`));
       const i = ++id;
       return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => { pending.delete(i); reject(new Error(`${method}: Chrome didn't answer in 30 s`)); }, 30000);
+        const timer = setTimeout(() => { pending.delete(i); reject(new Error(`${method}: Chrome didn't answer in ${ms / 1000} s`)); }, ms);
         pending.set(i, { resolve, reject, timer, method });
         try { writer.write(`${JSON.stringify({ id: i, method, params, ...(sessionId ? { sessionId } : {}) })}\0`); } catch { close(); }
       });
@@ -44398,7 +47728,8 @@ async function cdpBrowser(chrome) {
     on(method, fn) { if (method === 'close') closers.push(fn); else handlers.set(method, [...(handlers.get(method) ?? []), fn]); },
     close() { try { writer.end(); } catch {} },
   };
-  await cdp.send('Browser.getVersion');
+  // Chrome's start: always 30 s, whatever the test hook says
+  await cdp.send('Browser.getVersion', {}, undefined, 30000);
   return cdp;
 }
 // The tabs: page targets in the order they appeared, each attached flat with Page and Network enabled
@@ -44585,14 +47916,15 @@ function browserMask(u, opening) {
   return BROWSER_MASKED.test(m) ? m : 'about:blank';
 }
 // Navigate with fn, then wait for the tab's load event, a navigation error (and its error page's load,
-// up to 3 s), or a same-document navigation (no loaderId), within 30 s: { errorText? }.
+// up to 3 s), or a same-document navigation (no loaderId), within 30 s (DEVTEAM_TEST_BROWSER_LOAD_MS under
+// DEVTEAM_TEST, kit-1207): { errorText? }.
 function browserLoad(tab, fn) {
   return new Promise((resolve) => {
     let nav = null, loaded = false, timer = null;
     const done = (r) => { clearTimeout(timer); tab.loaded = null; resolve(r); };
     const settle = () => { if (nav && (loaded || !nav.loaderId)) done({ errorText: nav.errorText }); };
     tab.loaded = () => { loaded = true; settle(); };
-    timer = setTimeout(() => done({ errorText: nav?.errorText }), 30000);
+    timer = setTimeout(() => done({ errorText: nav?.errorText }), browserHook('DEVTEAM_TEST_BROWSER_LOAD_MS', 30000));
     Promise.resolve().then(fn).then((r) => {
       nav = r ?? {};
       settle();
@@ -46464,8 +49796,10 @@ function trustWorktree(wt, s, R) {
 }
 // The responder's window in the fleet's session: whether the session and the window are there.
 function responderWindow(session = tmuxSession()) {
-  const has = tmux(['has-session', '-t', `=${session}`]);
-  const there = has && (sh('tmux', ['list-windows', '-t', `=${session}`, '-F', '#W']) ?? '').split('\n').includes(RESPONDER_NAME);
+  // has and there are true, false, or null: tmux did not answer (unknown, never "gone")
+  const has = tmuxHas(session);
+  const names = has === true ? tmuxWindowList(session) : null;
+  const there = has === false ? false : names === null ? null : names.includes(RESPONDER_NAME);
   return { session, has, there, target: `=${session}:${RESPONDER_NAME}`, shown: `${session}:${RESPONDER_NAME}` };
 }
 // Kill the responder's window if it is there; what was stopped (session:window), or null.
@@ -46476,11 +49810,15 @@ function stopResponder() {
 // Why the responder can't be started into its window now, or null: one there needs --resume, and
 // --resume never types into a live agent (a shell or dead pane is relaunched in).
 function responderWindowRefusal(w) {
+  if (w.has === null || w.there === null) return `tmux did not answer about ${w.shown} (the box may be loaded); try again in a minute`;
   if (!w.there) return null;
   if (!flags.resume) return `the responder is already running in ${w.shown} (responder --stop first, or --resume to restart it there)`;
   // a fresh look, never the few-seconds pane cache: a start just before this one may have an agent up by now
   paneTable(`=${w.session}`, { fresh: true });
-  if (!resolvePane(w.target).problem) return `${w.shown} has a live agent; responder --stop first`;
+  const pane = resolvePane(w.target);
+  // its pane list failed or timed out: whether an agent runs there is unknown, so nothing is killed
+  if (pane.unknown) return `tmux did not answer about the pane in ${w.shown} (the box may be loaded); try again in a minute`;
+  if (!pane.problem) return `${w.shown} has a live agent; responder --stop first`;
   return null;
 }
 // A thread's turns from the log's own lines (created_by, created_at), never the view, which names
@@ -46582,9 +49920,12 @@ function turnsByThread(objects) {
 // hold a typed line), or { target } (an agent, asking nothing).
 function responderHealth() {
   const w = responderWindow();
+  // a lookup that failed is unknown: no problem, so no responder-down and no relaunch
+  if (w.has === null || w.there === null) return { unknown: `tmux did not answer about ${w.shown}`, session: true };
   if (!w.has) return { problem: `no tmux session "${w.session}"`, session: false };
   if (!w.there) return { problem: `no window ${w.shown}`, session: true };
-  const { target, problem } = resolvePane(w.target);
+  const { target, problem, unknown } = resolvePane(w.target);
+  if (unknown) return { unknown: problem, session: true };
   if (problem) return { problem, session: true };
   const waits = paneWaitingIn(RESPONDER_NAME);
   if (waits) return { stuck: waits.line, target, session: true };
@@ -46897,7 +50238,7 @@ function cmdResponder() {
       // a window left there (a shell, or a pane that has exited) is opened anew, so the agent always
       // starts in the worktree, never in whatever folder that shell was in (final-1b F1)
       const again = w.there;
-      if (w.there) { tmux(['kill-window', '-t', w.target]); w = responderWindow(session); if (w.there) refuse(`could not close ${w.shown}; close it, then responder`); }
+      if (w.there) { tmux(['kill-window', '-t', w.target]); w = responderWindow(session); if (w.there !== false && w.has !== false) refuse(`could not close ${w.shown}; close it, then responder`); }
       if (!w.has) { if (sh('tmux', ['new-session', '-d', '-s', session, '-n', RESPONDER_NAME, '-c', wt], { env: tmuxServerEnv() }) === null) refuse('could not start tmux'); }
       else if (!w.there && !tmux(['new-window', '-d', '-t', `=${session}`, '-n', RESPONDER_NAME, '-c', wt])) refuse(`could not open ${w.shown}`);
       const type = (line) => { if (!typeNow(w.target, line)) refuse(`could not type into ${w.shown}; responder --resume starts it`); };
@@ -47048,6 +50389,8 @@ function responderReady(objects = readLog().objects, s = loadSettings(), now = D
   if (s.responder === false) return { why: 'the responder is off' };
   const h = responderHealth();
   if (h.problem) return { why: h.problem };
+  // unknown (tmux did not answer): not down, so no responder-down, but no pane to hand a turn to either
+  if (h.unknown) return { why: h.unknown };
   if (h.stuck) return { why: `the responder is stuck: ${h.stuck}` };
   if (responderOverdue(objects, now, byThread).length) return { why: 'a responder turn is overdue' };
   return { target: h.target };
@@ -47059,12 +50402,16 @@ const HELP_SETUP = `Setup and roles
   init [--name n] [--upstream-base vX]   project folders, settings, .gitignore, the devteam section of AGENTS.md
   prompt supervisor | worker <id> | planner <feature> | responder    the prompt a session starts with
   supervisor-session                 the id of the supervisor's Claude Code conversation (claude --resume <id>); nothing if there's none, or another harness
+  recover --nudge [--restart]   the operator, for a supervisor running but quiet (supervisor-quiet): types the watchdog's line into its idle pane once, whatever its looks; --restart relaunches it on its own conversation instead, as accounts-tick does after a usage limit
   recover [--dry-run] [--force] [--here] | recover --machine [--dry-run] [--force] [--in <dir>…] [--was-up <list>] [--session s] [--only <repo>]   after a restart (a dead laptop, a redeploy): bring back this repo's supervisor, or every repo's on this machine, if it was up and its fleet isn't held, on its exact conversation where the harness can (Claude Code); --force also starts one the owner stopped or whose fleet is held; --here runs it in this terminal; safe to run twice. --in adds every adopted repo in a folder; --was-up names a list of roots that were up (a box's), used up as they come back; --session puts each in that tmux session as sup-<repo>
   machine status [--questions | --knowledge] [--in <dir>…] [--notes <file>] | machine tell <repo> <message> | machine alert <text>|--clear | machine pane-state <pane> | machine limit-state <pane>   every project on this machine (recorded in ~/.devteam, and under --in): a read-only digest (with when the operator's daily review is due, from --notes), or the open questions, or the accepted knowledge, not in --notes; a message into a repo's supervisor, marked as not the owner's, only when its pane is at its prompt; a line on the hub and the owner's devices; what a pane is at (ready busy dialog limit typing shell other unknown gone). tell and alert are the operator's or the owner's
   operator-thread new "<words>" [--title t] [--subject json] | say <ot-id> "<words>" | close <ot-id> | reopen <ot-id> ["<words>"] | start | reply <ot-id> "<words>" | list [--open | --waiting] [--json] | show <ot-id> | status   the owner's threads with the machine's operator, as the hub's Overview keeps them (beside the operator, in no repo): new, say, close, reopen and start are the owner's (start brings up a laptop's operator, once, in tmux session devteam-home); reply is the operator's; each owner turn is typed into the operator's pane as one line
-  worker <ticket-id> [--resume [--if-gone]] [--force] | worker <ticket-id> --remove [--force] | worker <ticket-id> --end [--reason r] | planner <feature> --end [--reason r] | planner <feature> [--goal <g-id>] [--resume] [--force] [--id-block <n>]   supervisor: a worktree, a tmux window and an agent for a ticket or a feature plan (a new planner names its goal and reserves n ticket numbers, default 20); refused while its goal is parked or let go, or draining for a session that hasn't run, or (a resume of one that ran aside) while the machine's memory is at its machine_memory_ceiling, unless --force (logged); --resume where no session exists starts fresh with the handoff note; worker --remove, once the ticket is merged and its worker logged phase done (--force before that), removes its worktree through the repo it belongs to and prunes that repo's worktree list (the branch stays), and ends the session as --end does; --end ends a session and keeps its worktree: it writes one worker-slots act "ended worker <id>[: r]" (refs the ticket; a planner's "ended planner plan-<feature>[: r]", refs plan/<feature>), then closes that session's window; refused for a session never launched, or with commits not on origin unless --reason says why; nothing for one already ended; accounts-tick won't relaunch an ended session until it is started again
+  worker <ticket-id> [--resume [--if-gone]] [--force] | worker <ticket-id> --for auto-start --why w | worker <ticket-id> --remove [--force] | worker <ticket-id> --end [--reason r] | planner <feature> --end [--reason r] | planner <feature> [--goal <g-id>] [--resume] [--force] [--id-block <n>]   supervisor: a worktree, a tmux window and an agent for a ticket or a feature plan (a new planner names its goal and reserves n ticket numbers, default 20); refused while its goal is parked or let go, or draining for a session that hasn't run, or (a resume of one that ran aside) while the machine's memory is at its machine_memory_ceiling, unless --force (logged); --resume where no session exists starts fresh with the handoff note; worker --remove, once the ticket is merged and its worker logged phase done (--force before that), removes its worktree through the repo it belongs to and prunes that repo's worktree list (the branch stays), and ends the session as --end does; --end ends a session and keeps its worktree: it writes one worker-slots act "ended worker <id>[: r]" (refs the ticket; a planner's "ended planner plan-<feature>[: r]", refs plan/<feature>), then closes that session's window; refused for a session never launched, or with commits not on origin unless --reason says why; nothing for one already ended; accounts-tick won't relaunch an ended session until it is started again; --for auto-start is the kit's own start of a ready ticket (auto-start-tick, under auto_start_ready): refused unless every auto-start rule holds as read then, and its act carries for auto-start and --why
 ${RESPONDER_HELP}
   whoami | settings [--get key]
+  login <host> [--label <name>] [--bridge] [--owner-act] [--paste] [--port <n>]   sign this computer in to a box's hub (hub-grant@1): the browser opens the hub, where you allow it with your passkey; it can then read your hub, post to your threads as you (marked with this computer, never taken as your answer) and reach its MCP server. --label names the computer (default: its hostname), --bridge and --owner-act ask for those too, --paste prints the link and reads back the address the browser ends on (over SSH), --port picks the loopback port the answer comes back to. Kept in ~/.devteam/hubs/<host>.json, mode 600
+  logout [<host>]                  the hub ends this computer's sign-in, then its file is deleted
+  whoami --hub [<host>]            each hub this computer is signed in to: as whom, its label, and what it can do (renewing its tokens first when they have expired)
   hello [--json]                   who this instance is (root, name, kit, open questions, fleet): what the hub lists`;
 const HELP_HOLDS = `Holds and the fleet (planning.md §1, holds; supervisor.md §12)
   goal hold <g-id|upkeep> run|drain|park [--reason r] [--for <cause>…] [--until <date>] [--owner]   a goal's toggle: drain starts nothing new and lets in-flight work finish; park stops its sessions (WIP commit, push, handoff). The supervisor drains a running goal (with --reason and --for, the cause it waits on; its drain needs --for; the date is optional, except that a pr:, run: or external: cause needs --until, at most 30 days ahead) and releases only its own drain
@@ -47083,6 +50430,7 @@ const HELP_GRAPH = `The graph (planning.md)
   ticket release <id> [--reason r]       supervisor or planner: lift a ticket's hold
   validate [--strict] [--plan <feature>]  graph rules D1-D11, reviews, goals, log health (--plan: the feature a detached plan head plans)
   waves [--feature f] | ready [--plan-ahead] | status [--json] | roadmap [--json]   status also prints each running goal with its next move under it
+  graph --shape [--json]   the open graph's shape: critical path, width, its edges by why they exist, the best cuts, collision files
   moves [--json] [--holder owner|supervisor|planner|worker|nobody]   every running goal's, active ticket's, planner's and open chore's next move: what, who holds it, since when, owed or stalled marked (next-move@1)
   components check [--ref r] [--repo <link> [--path <checkout>]] [--count] [--json]   coverage: every tracked path at r (default main) owned by exactly one component line; exit 1 on any gap (--count: the Baseline's number); --repo checks another repo's tree under home's lines`;
 const HELP_CHECKS = `Checks and merging (quality.md)
@@ -47093,6 +50441,8 @@ const HELP_CHECKS = `Checks and merging (quality.md)
 const HELP_SESSIONS = `Sessions (worker.md)
   phase <to> [--task t] [--note n] [--usd x --in n --out n]   phase change or liveness ping; phase supervisor --usd x
   gate <name> [--junit f] -- <cmd…>   run a gate and record it   |   gate --all: every settings gate here
+  selfcheck <spec|plan> [--tick "<n>: <evidence>" …] [--json]   worker, before a spec or plan review: checks the committed draft, lists the rules reviews here block on most to tick; a pass is recorded, and approve-spec and approve-plan refuse a draft no pass read
+  test-proof [--ticket id] [--gate name] [-- <test cmd…>]   run the settings' test gate at the checkout's root as merge does (full; another gate or a named command: partial) and keep a proof a reviewer can cite (reviews/proofs/: gate, command, sha, Node, times, exit, TAP counts, output hash; log-bound)   |   test-proof verify [<id>] [--sha s] [--records s] [--json]: each committed proof current, stale, dirty or broken; passed, failed or inconclusive; full or partial; prints the cite line
   send <to> "<text>" [--kind k] [--re m-…] [--sha s] [--owner] | send supervisor "<text>" --kind handoff --thread <t-id> (the responder's) | messages [--open] [--to x] [--json]
   stop-ok                         for a stop hook: refuses while the last commit is newer than the last phase line
   prune-scratch [--dry-run]       supervisor: remove Claude Code's session scratch (<tmp>/claude-<uid>/…) of worktrees under .worktrees/ that are gone and nothing is in; --dry-run lists them`;
@@ -47121,7 +50471,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   browser-guard [--port n]        the browser's egress guard on its own (browser serve starts it; for tests): a loopback forward proxy that refuses this machine's network; prints {"browser":1,"port":n}
   ${BROWSER_USAGE}   supervisor: the supervisor's own Chrome (Node 22+), in a tmux window beside yours, with one private profile per project under ~/.devteam/browser/; profiles lists them as JSON, and forget removes one (every site in it signed out); a password or one-time code goes in on stdin, never as an argument (other local users can read a command line): browser type <ref> --stdin
   preview start <name>            run a kit-started preview again, on its name and port
-  ask --question q [--kind k] [--class c] [--reasons r…] [--recommendation r] [--confidence 0-1] [--default d [--deadline 15m|2h|<time> (incident-fix)] | --no-default "<why silence can't be a yes>"] [--owner-said "<the owner's words, verbatim>"] [--choices '[{"label","detail","effect"}…]' | --options "a" "b"… (each choice its own value, or one JSON array)] [--rule-scope s] [--goal g-… (goal-approval, goal-met: the kit writes a goal-met question)] [--links '[{"title","path","ref"}|{"title","url"}|{"title","link"}…]' (link: a registry id)] [--blocks ids] [--evidence ids] [--ticket id] [--re m-…] [--note path] [--secrets '[{"name","kind":"string|file","sink"[,"from":"repo:<id>:rails-credentials|sops:…"]}…]' (owner-action; from: the owner grants a copy of a text value from another repo's store, quoted in it; secret sinks)]
+  ask --question q [--kind k] [--class c] [--reasons r…] [--recommendation r (an owner-decision in strategy-change, self-change, exterior-change, governance-edit, process-edit, gate-change, goal-change or merge-chore needs one)] [--confidence 0-1] [--default d [--deadline 15m|2h|<time> (incident-fix)] | --no-default "<why silence can't be a yes>"] [--owner-said "<the owner's words, verbatim>"] [--choices '[{"label","detail","effect"}…]' | --options "a" "b"… (each choice its own value, or one JSON array)] [--rule-scope s] [--goal g-… (goal-approval, goal-met: the kit writes a goal-met question)] [--links '[{"title","path","ref"}|{"title","url"}|{"title","link"}…]' (link: a registry id)] [--blocks ids] [--evidence ids] [--ticket id] [--re m-…] [--note path] [--secrets '[{"name","kind":"string|file","sink"[,"from":"repo:<id>:rails-credentials|sops:…"]}…]' (owner-action; from: the owner grants a copy of a text value from another repo's store, quoted in it; secret sinks)]
   secret post <qid> [--file NAME=path] [--json] [--from-sources [--grant <digest>]]   owner: post a question's secrets straight to their sinks; never logged (secret sinks lists them; --from-sources copies those named from another repo's store, after a typed yes or with the dashboard's --grant)
   ask --kind review --page <repo path> --ref <branch|sha> [--data <repo path>] [--result-schema <repo path>] [--allow-partial] --question q [--context c] [--class c] [--reasons r…] [--ticket id] [--blocks ids] [--re m-…]
                                   supervisor: an agent-drawn page for rows the owner decides; pins page, data and result schema to a commit and their sha256s
@@ -47155,14 +50505,14 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
 const HELP_OBSERVE = `Observe and orient
   observe --subject s --kind k --detail d [--source owner-chat|owner-answer|owner-thread|retro|…] [--severity 0-4] [--valence -2..2] [--key k] [--refs ids] [--fix f] [--value n --unit u]
   observe-link --url u | --path p --title t [--for scope…] [--notes n] [--owner]   a resource the work uses; orient proposes it for the registry
-  wait [--minutes n]   supervisor, between ticks: blocks until a new message to you, a new owner line, a new high finding, or the tick is due (tick_minutes, default 15); an open high finding returns at once until acted on or acked
+  wait [--minutes n]   supervisor, between ticks: blocks until a new message to you, a new owner line, a new high finding, or the tick is due (tick_minutes, default 15); an open high finding returns at once until acted on or acked; every report ends with log-unsynced and observe-metrics-overdue while open and not acked
   observe-metrics | observe-spend | orient [--json] | metrics [--since date] [--json]   (observe-metrics records spend lines too, and each ended week's learning record)
   ack <finding-kind> <subject> --reason r [--owner]   set a finding aside for finding_ack_hours (a merge commit: for good)
   ask --acks "<finding-kind> <subject>" [--for-days 1-90] --question q --recommendation Yes|No   ask the owner to set a live finding aside: the kit writes Yes and No; only the owner's own Yes (their pick, or their own terminal; never chat or a thread) sets it aside, for those days (default 30), ending early if its severity rises, its detail changes beyond its clock, or it is asked about again
   timeline <ticket-id> [--json]   the ticket and every log line, review and file that bears on it
   governance [--json]   the kit's governance and process files and the project's strategy, Self and exterior: title, last change, changed here
   self show [--json]   main's project/self.md, what the project is, printed as it is; --json is the dashboard's self block, null when not drafted or plain (self@2)
-  self check   the working tree's self.md against self@2 (a plain document; a fenced self block is refused), each part link on disk, and the names rule; errors exit 1, warnings don't
+  self check   the working tree's self.md against self@2 (a plain document; a fenced self block is refused), each part link on disk, its world first (its first ## section the world, with an Enterprise: line and a Scale: micro, mid or macro line), and the names rule; errors exit 1, warnings don't
   exterior show [--json] | exterior check   show: main's project/exterior.md, what the project relates to, printed as it is (--json a version 1 block's dashboard data, else null); check: the working tree's draft against exterior@2 (a version 1 block refused), its dated sources, and on a repo not known to be private the names rule (a heading of any form refused: one of level 3 to 6 not named whole, or a # or ## one holding a capitalised word but Exterior, or a link host, not named whole, in origin main's strategy or dependency names, or a # or ## or HTML one holding raw HTML, a character reference, an invisible or control character, a lone mark, ~~, [ or ], since a top-level heading must be plain text; each other capitalised word and link host held until named on the chore); errors exit 1
   knowledge [--status s] [--kind k] [--kit] | knowledge --for <ticket|feature|class> | knowledge add|set … [--kit [on|off]] (--kit: the supervisor's tag on its own entry, "this would hold for any project", for the box's operator; it grants nothing) [--for-owner --plain "<words>"] (a lesson that would change something the owner set waits for them, its plain line first; any other the supervisor keeps itself)
   search "<words>" [--type <log type>|doc]… [--since <date>] [--limit n] [--json]   what the project already wrote about it, best first, quoted as data (supervisor.md §6)
@@ -47215,24 +50565,24 @@ ${[HELP_SETUP, HELP_HOLDS, HELP_GRAPH, HELP_CHECKS, HELP_SESSIONS, HELP_DECIDE, 
 // recover, machine and operator-thread write, and are allowed by name below: bringing a supervisor
 // back, the machine's digest, word to a supervisor and alert, and its own replies to the owner are
 // what the operator's for (operator-thread holds each of its verbs to the owner or the operator).
-const OPERATOR_READS = new Set(['search', 'status', 'moves', 'ready', 'metrics', 'hello', 'settings', 'supervisor-session', 'prompt', 'validate', 'questions', 'next', 'unread', 'log', 'messages', 'knowledge', 'goal', 'goal list', 'goal show', 'fleet status', 'fleet host', 'trust', 'problem', 'sensor status', 'sensor series', 'peek', 'recurring list', 'recurring show', 'duties']);
+const OPERATOR_READS = new Set(['search', 'status', 'moves', 'graph', 'ready', 'metrics', 'hello', 'settings', 'supervisor-session', 'prompt', 'validate', 'questions', 'next', 'unread', 'log', 'messages', 'knowledge', 'goal', 'goal list', 'goal show', 'fleet status', 'fleet host', 'trust', 'problem', 'sensor status', 'sensor series', 'peek', 'recurring list', 'recurring show', 'duties']);
 const OPERATOR_SUBCOMMANDED = new Set(['fleet', 'goal', 'knowledge', 'problem', 'sensor', 'settings', 'unread', 'recurring']);
 /* commandGroups start */
 // The commands that read the whole project and change nothing: one answer per git question, and each
 // ticket's reviews read once, as a dashboard refresh has it (a status on a big project was thousands
 // of git processes). A command that writes never runs this way.
-const GIT_READ_ONLY = new Set(['status', 'ready', 'metrics']);
+const GIT_READ_ONLY = new Set(['status', 'ready', 'metrics', 'graph']);
 const COMMANDS_SETUP = {
-  init: cmdInit, prompt: cmdPrompt, worker: () => makeSession('worker'), planner: () => makeSession('planner'), responder: cmdResponder, whoami: cmdWhoami, hello: cmdHello, settings: cmdSettings,
+  init: cmdInit, prompt: cmdPrompt, worker: () => makeSession('worker'), planner: () => makeSession('planner'), responder: cmdResponder, whoami: cmdWhoami, login: cmdLogin, logout: cmdLogout, hello: cmdHello, settings: cmdSettings,
 };
 const COMMANDS_GRAPH = {
-  feature: cmdFeature, ticket: cmdTicket, components: cmdComponents, link: cmdLink, links: cmdLinks, artifact: cmdArtifact, artifacts: cmdArtifacts, preview: cmdPreview, validate: cmdValidate, waves: cmdWaves, ready: cmdReady, status: cmdStatus, moves: cmdMoves, roadmap: cmdRoadmap,
+  feature: cmdFeature, ticket: cmdTicket, components: cmdComponents, link: cmdLink, links: cmdLinks, artifact: cmdArtifact, artifacts: cmdArtifacts, preview: cmdPreview, validate: cmdValidate, waves: cmdWaves, graph: cmdGraph, ready: cmdReady, status: cmdStatus, moves: cmdMoves, roadmap: cmdRoadmap,
 };
 const COMMANDS_CHECKS = {
   'check-ticket': cmdCheckTicket, 'check-pr': cmdCheckPr, merge: cmdMerge, 'review-worktree': cmdReviewWorktree, package: cmdPackage,
 };
 const COMMANDS_SESSIONS = {
-  phase: cmdPhase, gate: cmdGate, send: cmdSend, messages: cmdMessages, 'stop-ok': cmdStopOk, 'prune-scratch': cmdPruneScratch,
+  phase: cmdPhase, gate: cmdGate, selfcheck: cmdSelfcheck, 'test-proof': cmdTestProof, send: cmdSend, messages: cmdMessages, 'stop-ok': cmdStopOk, 'prune-scratch': cmdPruneScratch,
 };
 const COMMANDS_DECIDE = {
   ask: cmdAsk, answer: cmdAnswer, unread: cmdUnread, thread: cmdThread, pane: cmdPane, 'owner-setting': cmdOwnerSetting, review: cmdReview, secret: cmdSecret, withdraw: cmdWithdraw, rate: cmdRate, next: cmdNext, questions: cmdQuestions, decide: cmdDecide, decisions: cmdDecisions, act: cmdAct, correct: cmdCorrect, repair: cmdRepair, trust: cmdTrust,
@@ -47244,7 +50594,7 @@ const COMMANDS_GOALS = {
   goal: cmdGoal, retro: cmdRetro, chore: cmdChore, duties: cmdDuties,
 };
 const COMMANDS_LOG = {
-  log: cmdLog, record: cmdRecord, peek: cmdPeek, sensor: cmdSensor, 'log-check': cmdLogCheck, remediate: cmdRemediate, 'accounts-tick': cmdAccountsTick, 'supervisor-session': cmdSupervisorSession, recover: cmdRecover, machine: cmdMachine, 'operator-thread': cmdOperatorThread, dispose: cmdDispose, 'log-sync': cmdLogSync, history: cmdHistory,
+  log: cmdLog, record: cmdRecord, peek: cmdPeek, sensor: cmdSensor, 'log-check': cmdLogCheck, remediate: cmdRemediate, 'accounts-tick': cmdAccountsTick, 'auto-start-tick': cmdAutoStartTick, 'supervisor-session': cmdSupervisorSession, recover: cmdRecover, machine: cmdMachine, 'operator-thread': cmdOperatorThread, dispose: cmdDispose, 'log-sync': cmdLogSync, history: cmdHistory,
 };
 const COMMANDS_HOLDS = {
   drain: cmdDrain, undrain: cmdUndrain, fleet: cmdFleet, handoff: cmdHandoff, wait: cmdWait,

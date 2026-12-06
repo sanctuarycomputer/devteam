@@ -346,15 +346,16 @@ test("index.html's regions (kit-315): each is one region, in its form and its pl
 // kit-315: the measure test's pages, one top-level list per page ticket, spread into PAGES, so
 // kit-92/93/96/97/99/171 each edit only their own; its fixtures come through one namespace import, so
 // adding one leaves the import alone. What each list holds is its ticket's, so only this shape is held.
+// (kit-1131: the lists are in test/lib/measure.mjs, which both halves of the page loop import)
 test("dashboard-measure's per-ticket page lists (kit-315)", () => {
   const { fileParts } = partsFns();
-  const src = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'dashboard-measure.test.mjs'), 'utf8');
-  const P = fileParts(src, 'dashboard-measure.test.mjs');
+  const src = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'lib', 'measure.mjs'), 'utf8');
+  const P = fileParts(src, 'test/lib/measure.mjs');
   const LISTS = ['LIBRARY_PAGES', 'AUTONOMY_PAGES', 'LOOP_PAGES', 'THREAD_PAGES', 'TRUST_SUGG_PAGES', 'ATTACH_PAGES'];
   for (const name of LISTS) assert.ok(P.places.has(name), `${name} is a part of its own`);
   const pages = src.slice(src.indexOf('const PAGES = ['), src.indexOf('\n];', src.indexOf('const PAGES = [')));
   for (const name of LISTS) assert.match(pages, new RegExp(`\\.\\.\\.${name}\\b`), `PAGES spreads ${name}`);
   assert.ok(!src.includes("['library', 'trust', 'sensors', 'health', 'retros', 'loop']"), 'no shared frame row');
-  assert.ok(src.includes("import * as lib from './lib/kit.mjs';"), 'test/lib/kit.mjs comes in as a namespace');
-  assert.doesNotMatch(src, /import\s*\{[^}]*\}\s*from\s*'\.\/lib\/kit\.mjs'/, 'and by no named import');
+  assert.ok(src.includes("import * as lib from './kit.mjs';"), 'test/lib/kit.mjs comes in as a namespace');
+  assert.doesNotMatch(src, /import\s*\{[^}]*\}\s*from\s*'\.\/kit\.mjs'/, 'and by no named import');
 });

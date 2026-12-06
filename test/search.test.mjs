@@ -146,7 +146,7 @@ test("ask: rules and earlier answers that look like the question, as warnings th
   const { old, ok, run } = F;
   const SUP = { DEVTEAM_ROLE: 'supervisor' };
   try {
-    const q1 = ok(old, ['ask', '--question', 'Should we adopt new devteam releases without asking?', '--class', 'governance-edit', '--choices', '[{"label":"Yes"},{"label":"No"}]'], SUP).trim();
+    const q1 = ok(old, ['ask', '--question', 'Should we adopt new devteam releases without asking?', '--class', 'governance-edit', '--choices', '[{"label":"Yes"},{"label":"No"}]', '--recommendation', 'Yes'], SUP).trim();
     ok(old, ['answer', q1, 'Yes']);
     ok(old, ['knowledge', 'add', '--kind', 'preference', '--statement', 'Always adopt new devteam releases without asking', '--scope', 'class:governance-edit', '--owner']);
     // the same decision the owner already made is refused, pointing at the answer to cite
@@ -159,7 +159,7 @@ test("ask: rules and earlier answers that look like the question, as warnings th
     assert.equal(first.status, 0, first.err);
     assert.match(first.err, /--new-because is for asking again a decision the owner made; nothing they answered is that decision, so it is left off/);
     assert.equal(JSON.parse(ok(old, ['questions', '--id', first.out.trim(), '--json']))[0].new_because, null);
-    const near = run(old, ['ask', '--question', 'Adopt the new devteam releases without asking each time?', '--class', 'governance-edit', '--new-because', 'the releases now change the merge gate'], SUP);
+    const near = run(old, ['ask', '--question', 'Adopt the new devteam releases without asking each time?', '--class', 'governance-edit', '--recommendation', 'Adopt without asking', '--new-because', 'the releases now change the merge gate'], SUP);
     assert.equal(near.status, 0, near.err);
     const nv = JSON.parse(ok(old, ['questions', '--id', near.out.trim(), '--json']))[0];
     assert.equal(nv.new_because, 'the releases now change the merge gate', 'recorded on the question');
@@ -170,7 +170,7 @@ test("ask: rules and earlier answers that look like the question, as warnings th
     const far = run(old, ['ask', '--question', 'Which colour should the login button be?'], SUP);
     assert.doesNotMatch(far.err, /standing rule|answered a similar|may bear/, far.err);
     // asked in another class, the earlier answer can't be cited for it (the kit refuses it), so it is asked
-    const other = run(old, ['ask', '--question', 'Adopt the new devteam releases without asking each time?', '--class', 'design'], SUP);
+    const other = run(old, ['ask', '--question', 'Adopt the new devteam releases without asking each time?', '--class', 'new-dependency'], SUP);
     assert.equal(other.status, 0, other.err);
     assert.doesNotMatch(other.err, /already decided/);
     assert.match(other.err, /an accepted rule may bear on this: k-\S+ .*It approves nothing here/, 'a rule for another class only bears on it');
@@ -207,6 +207,32 @@ test('ask refuses only a decision the owner answered: not a defaulted or open on
     const r2 = run(old, [...same, '--goal', g2], SUP);
     assert.equal(r2.status, 0, r2.err);
     assert.match(r2.err, new RegExp(`answered a similar question before: ${qa}`), 'another goal: asked, with the earlier answer for the recommendation');
+  } finally { F.done(); }
+});
+
+test('an answer under a class ask now refuses (a supervisor\'s own word, as licence was) still settles the same decision asked with no class', () => {
+  const F = fleetFixture('search-legacy-class');
+  const { old, ok, run } = F;
+  const SUP = { DEVTEAM_ROLE: 'supervisor' };
+  try {
+    const q = ok(old, ['ask', '--question', 'Should we publish the kit under the MIT licence?', '--recommendation', 'yes'], SUP).trim();
+    // as an older kit wrote it, when ask took any word as a class
+    const log = path.join(old, 'docs/devteam/run/log');
+    const sf = path.join(log, fs.readdirSync(log).find((f) => f.startsWith('supervisor-')));
+    fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').split('\n').map((l) => { if (!l.trim()) return l; const o = JSON.parse(l); return o.id === q && o.type === 'question' && o.op !== 'set' ? JSON.stringify({ ...o, class: 'licence' }) : l; }).join('\n'));
+    ok(old, ['answer', q, 'yes']);
+    assert.equal(JSON.parse(ok(old, ['questions', '--id', q, '--json']))[0].class, 'licence', 'the answer is under the old class');
+    const again = ['ask', '--question', 'Should we publish the kit under the MIT licence now?', '--recommendation', 'yes'];
+    const refused = run(old, [...again, '--class', 'licence'], SUP);
+    assert.equal(refused.status, 1, 'the old class itself is refused now');
+    assert.match(refused.err, /is no class the constitution or the kit knows/);
+    // asked with no class, as the refusal says: the owner's answer settles it, so it is not asked again
+    const r = run(old, again, SUP);
+    assert.equal(r.status, 1, `asked the owner again: ${r.out}${r.err}`);
+    assert.match(r.err, new RegExp(`already decided this: ${q} `));
+    // and in a class that exists, it is another call, as before
+    const other = run(old, [...again, '--class', 'new-dependency', '--dry-run'], SUP);
+    assert.doesNotMatch(other.err, /already decided/);
   } finally { F.done(); }
 });
 

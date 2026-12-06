@@ -657,7 +657,7 @@ test('the Board on the shell: planners strip, columns, card heads and pills, hel
     await soon(`history.length === ${before + 1}`, 'one entry');
     await new Promise((r) => setTimeout(r, 300));
     assert.equal(await p.ev('history.length'), before + 1, 'still one entry');
-    assert.equal(await p.ev("location.hash.includes('planner/')"), false, 'no planner peek');
+    assert.equal(await p.ev("(parseHead(location.hash, SHELL_ROUTES).state?.p ?? '').startsWith('planner/')"), false, 'no planner peek');
   });
 
   await t.test('the status pills keep their order when a card has several: usage limit, held, high risk, then the component', async () => {
@@ -674,21 +674,25 @@ test('the Board on the shell: planners strip, columns, card heads and pills, hel
     const card = `document.querySelector('#planners [data-planner="${ids.planNoWindow}"]')`;
     assert.deepEqual(await p.ev(`[${card}.tagName, ${card}.getAttribute('role'), ${card}.getAttribute('tabindex')]`), ['DIV', 'button', '0']);
     assert.equal(await p.ev(`(() => { const c = ${card}; c.focus(); if (document.activeElement !== c) return 'not focused'; c.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true })); return true; })()`), true);
-    await soon(`decodeURIComponent(location.hash) === ${J(`#planner/${ids.planNoWindow}`)} && !document.getElementById('drawer').hidden`, 'Enter: the planner peek');
+    // the peek over Board: the page's head plus p (kit-268)
+    const plannerAt = `#board?p=${encodeURIComponent(`planner/${ids.planNoWindow}`)}`;
+    await soon(`location.hash === ${J(plannerAt)} && !document.getElementById('drawer').hidden`, 'Enter: the planner peek');
     // Space, as on a <button>; a ticket card too
     for (const sel of [`#planners [data-planner="${ids.planNoWindow}"]`, `#board-cols [data-ticket="${ids.tPlain}"]`]) {
       await board();
       assert.equal(await p.ev(`(() => { const c = document.querySelector(${J(sel)}); c.focus(); if (document.activeElement !== c) return 'not focused'; return c.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true, cancelable: true })); })()`), false, 'Space is taken (no page scroll)');
-      await soon(`!document.getElementById('drawer').hidden && /^#(planner|ticket)[/]/.test(location.hash)`, `Space on ${sel}: its peek`);
+      await soon(`!document.getElementById('drawer').hidden && /^#board[?]p=(planner|ticket)%2F/.test(location.hash)`, `Space on ${sel}: its peek`);
     }
     await board();
     await p.click(`#planners [data-planner="${ids.planNoWindow}"] .pl-head`);
-    await soon(`decodeURIComponent(location.hash) === ${J(`#planner/${ids.planNoWindow}`)} && !document.getElementById('drawer').hidden`, 'a click: the planner peek');
+    await soon(`location.hash === ${J(plannerAt)} && !document.getElementById('drawer').hidden`, 'a click: the planner peek');
   });
 
   await t.test("a feature peek's board: the same cards, the critical-path pill, the held card's outline and question link", async () => {
     await board();
+    // a legacy head assigned on Board: rewritten to Board's head plus p (kit-268)
     await p.ev(`location.hash = ${J(`#feature/${ids.featPay}`)}`);
+    await soon(`location.hash === ${J(`#board?p=${encodeURIComponent(`feature/${ids.featPay}`)}`)}`, 'the feature peek over Board');
     const B = '#drawer-body .board-peek';
     await soon(`document.querySelectorAll(${J(`${B} .tcard[data-ticket]`)}).length === ${patch.progress.tickets.filter((x) => x.feature === ids.featPay).length}`, "the feature's cards in its peek");
     const want = Object.fromEntries(Object.entries(expectedPills(ids)).filter(([id]) => patch.progress.tickets.find((x) => x.id === id).feature === ids.featPay));
@@ -867,9 +871,9 @@ test('Progress on the shell: goal and Narrow scope every card, Show filters the 
     await progress();
     const m = await p.ev(`(() => { const n = document.querySelector('#progress .card:has(#w-features) .nogoal'); return n && { text: n.textContent.replace(/\\s+/g, ' ').trim(), links: [...n.querySelectorAll('a')].map((a) => [a.getAttribute('href'), a.textContent]), after: !!(document.getElementById('w-features').compareDocumentPosition(n) & Node.DOCUMENT_POSITION_FOLLOWING) }; })()`);
     assert.deepEqual(m, { text: "No goal: The kit's docs 0 of 1 points · 1.4 points a day", links: [[`#feature/${ids.featNoGoal}`, "The kit's docs"]], after: true });
-    // no feature without a goal: the rate alone
-    await p.ev('DATA.ooda.roadmap.unassigned = []; renderProgress(); void 0');
-    assert.equal(await p.ev("document.querySelector('#progress .nogoal').textContent.replace(/\\s+/g, ' ').trim()"), '1.4 points a day');
+    // no feature without a goal: the rate alone (changed, drawn and read in one evaluate: the page's own
+    // /api/data reads, every 300 ms here, draw the fixture again between two, kit-1254)
+    assert.equal(await p.ev("(() => { DATA.ooda.roadmap.unassigned = []; renderProgress(); return document.querySelector('#progress .nogoal').textContent.replace(/\\s+/g, ' ').trim(); })()"), '1.4 points a day');
   });
 
   await t.test("a release's tagged or ready to tag, and a story's done, are about the whole release or story, never the scope", async () => {

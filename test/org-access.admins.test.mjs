@@ -99,14 +99,18 @@ function seedPeople(state, people) {
 // --- a gateway on a localhost URL, new or older (extra.module), and a browser's requests ---------
 const freePort = () => new Promise((resolve, reject) => { const v = net.createServer(); v.on('error', reject); v.listen(0, '127.0.0.1', () => { const { port } = v.address(); v.close(() => resolve(port)); }); });
 // kit-887: every wait on a gateway ends within STEP_MS, failing with the step's name, long before the
-// runner's 300 s watchdog (which names only the last test that finished). A step takes milliseconds
+// runner's watchdog (which names only the last test that finished). A step takes milliseconds
 // (tests 12-112 ms on CI, at most 5 s each on this box at load 25-73); nothing is retried.
-const STEP_MS = 60e3;
+// kit-1267: 30 s, so a failed step and the close after it (two bounds) end inside CI's fitted 120 s.
+const STEP_MS = 30e3;
 const within = (what, p) => {
   let t;
   const late = new Promise((_, reject) => { t = setTimeout(() => reject(new Error(`${what}: not done after ${STEP_MS / 1000} s`)), STEP_MS); });
   return Promise.race([p, late]).finally(() => clearTimeout(t));
 };
+// kit-1267: a request's bound is a timer of its own. Node 18 arms r.setTimeout only once the socket
+// has connected, so a connect that never completed was never bounded.
+const bound = (r, what) => { const t = setTimeout(() => r.destroy(new Error(`${what} had no answer after ${STEP_MS / 1000} s`)), STEP_MS); r.once('close', () => clearTimeout(t)); };
 const modules = new Map();
 const load = async (file) => { if (!modules.has(file)) modules.set(file, await import(pathToFileURL(file).href)); return modules.get(file); };
 async function gateway(name, extra = {}) {
@@ -149,7 +153,7 @@ async function gateway(name, extra = {}) {
       });
     });
     r.on('error', reject);
-    r.setTimeout(STEP_MS, () => r.destroy(new Error(`gateway ${name}: ${method} ${route} had no answer after ${STEP_MS / 1000} s`)));
+    bound(r, `gateway ${name}: ${method} ${route}`);
     r.end(body === undefined ? undefined : JSON.stringify(body));
   });
   // Every request of the test has had its answer by the time it closes the gateway. A connection still
@@ -186,12 +190,18 @@ let oldFile = null;
 // from origin into a private repo under tmp when the checkout lacks it, never skipped.
 const oldGateway = () => {
   if (oldFile) return oldFile;
-  const git = (cwd, args, o = {}) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...o });
+  // kit-1267: each git call is bounded by STEP_MS (the fetch was 120 s, CI's whole watchdog) and names itself
+  const git = (cwd, args, o = {}) => {
+    try { return execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: STEP_MS, ...o }); } catch (e) {
+      if (e.code === 'ETIMEDOUT') throw new Error(`the older gateway: git ${args[0]} not done after ${STEP_MS / 1000} s`);
+      throw e;
+    }
+  };
   let from = repo;
   try { git(repo, ['cat-file', '-e', `${OLD_SHA}^{commit}`]); } catch {
     from = path.join(tmp, 'old-repo');
-    execFileSync('git', ['init', '-q', from], { stdio: 'ignore' });
-    git(from, ['fetch', '--depth=1', '--no-tags', git(repo, ['remote', 'get-url', 'origin']).trim(), OLD_SHA], { timeout: 120e3 });
+    execFileSync('git', ['init', '-q', from], { stdio: 'ignore', timeout: STEP_MS });
+    git(from, ['fetch', '--depth=1', '--no-tags', git(repo, ['remote', 'get-url', 'origin']).trim(), OLD_SHA]);
   }
   const file = path.join(tmp, 'old', 'gateway.mjs');
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -226,24 +236,29 @@ const sub = (n) => ({ endpoint: `https://push.example.com/${n}`, keys: { p256dh:
 
 // The owner (Robin's passkey, claimed), Sam and Kai admins, Ana a Full member, Vic a View member,
 // Bea joined with a new link out, Lee invited and never joined. Each joined row holds a passkey.
+// kit-1267: a setup step that fails (a bound firing in the claim) closes the gateway before it throws,
+// as the test's own finally would have: a gateway left listening kept the file alive to the watchdog.
+const closing = async (gw, setup) => { try { return await setup(); } catch (e) { await gw.close().catch(() => {}); throw e; } };
 async function box(name) {
   const gw = await gateway(name);
-  const keys = { owner: authenticator(), sam: authenticator(), kai: authenticator(), ana: authenticator(), vic: authenticator(), bea: authenticator() };
-  const c = await gw.claim(keys.owner);
-  assert.equal(c.status, 200, c.body);
-  const [sam, kai, ana, vic, bea, lee] = gw.seed([
-    { name: 'Sam Rivera', role: 'admin', methods: [keys.sam.method()] },
-    { name: 'Kai Moss', role: 'admin', methods: [keys.kai.method()] },
-    { name: 'Ana Costa', methods: [keys.ana.method()] },
-    { name: 'Vic Lund', level: 'view', methods: [keys.vic.method()] },
-    { name: 'Bea Ford', methods: [keys.bea.method()] },
-    { name: 'Lee Park', methods: [] },
-  ]);
-  invite(gw, bea.id);
-  invite(gw, lee.id);
-  const owner = ownerOf(gw.state())[0];
-  const C = { owner: mint(gw, owner), sam: mint(gw, sam), kai: mint(gw, kai), ana: mint(gw, ana), vic: mint(gw, vic) };
-  return { gw, keys, C, owner, sam, kai, ana, vic, bea, lee };
+  return closing(gw, async () => {
+    const keys = { owner: authenticator(), sam: authenticator(), kai: authenticator(), ana: authenticator(), vic: authenticator(), bea: authenticator() };
+    const c = await gw.claim(keys.owner);
+    assert.equal(c.status, 200, c.body);
+    const [sam, kai, ana, vic, bea, lee] = gw.seed([
+      { name: 'Sam Rivera', role: 'admin', methods: [keys.sam.method()] },
+      { name: 'Kai Moss', role: 'admin', methods: [keys.kai.method()] },
+      { name: 'Ana Costa', methods: [keys.ana.method()] },
+      { name: 'Vic Lund', level: 'view', methods: [keys.vic.method()] },
+      { name: 'Bea Ford', methods: [keys.bea.method()] },
+      { name: 'Lee Park', methods: [] },
+    ]);
+    invite(gw, bea.id);
+    invite(gw, lee.id);
+    const owner = ownerOf(gw.state())[0];
+    const C = { owner: mint(gw, owner), sam: mint(gw, sam), kai: mint(gw, kai), ana: mint(gw, ana), vic: mint(gw, vic) };
+    return { gw, keys, C, owner, sam, kai, ana, vic, bea, lee };
+  });
 }
 // refused with this status and code, and nothing durable written
 const refuses = async (gw, cookie, action, body, status, code, what) => {
@@ -285,7 +300,7 @@ const heldPost = (gw, cookie, action, body) => {
     });
     r.on('error', reject);
     r.on('socket', (s) => (s.connecting ? s.once('connect', connected) : connected()));
-    r.setTimeout(STEP_MS, () => r.destroy(new Error(`a held POST /auth/people/${action} had no answer after ${STEP_MS / 1000} s`)));
+    bound(r, `a held POST /auth/people/${action}`);
     r.flushHeaders();
     release = () => r.end(data);
   });
@@ -561,20 +576,22 @@ test('kit-253: the owner\'s People list offers Make admin and Make owner only wh
 async function handover(name) {
   const b = await box(name);
   const { gw, owner, vic } = b;
-  let s = gw.state();
-  const second = authenticator();
-  const m = second.method('owner phone');
-  const top = { id: m.key, userId: m.data.userId, jwk: m.data.jwk, alg: -7, signCount: 7, name: 'owner phone', rp: 'box.localhost', createdAt: m.added_at, usedAt: '2026-11-21T09:00:00.000Z' };
-  const stub = { id: rid('m-'), type: 'stub', key: 'vic-stub', label: 'stub', added_at: new Date().toISOString(), last_used: null, data: {} };
-  const passkeys = [...s.passkeys, top];
-  // two older top-level sessions: one from before sessions named a method, one naming a passkey gone since
-  const legacy = [{ hash: u(sha(crypto.randomBytes(32))), at: Date.now(), expires: Date.now() + 86400e3 },
-    { hash: u(sha(crypto.randomBytes(32))), method: u(crypto.randomBytes(16)), at: Date.now(), expires: Date.now() + 86400e3 }];
-  gw.write({ ...s, passkeys, sessions: [...s.sessions, ...legacy], peopleStamp: stampOf(passkeys.map((p) => p.id)), pushSubs: [sub('o1'), sub('o2')],
-    people: s.people.map((p) => (p.id === vic.id ? { ...p, methods: [{ ...p.methods[0], last_used: '2026-11-20T10:00:00.000Z' }, stub], pushSubs: [sub('v1')] } : p)) });
-  invite(gw, owner.id); // only state can make one: relink refuses the owner's row
-  s = gw.state();
-  return { ...b, second, stub, before: s, vicRow: rowOf(s, vic.id) };
+  return closing(gw, async () => {
+    let s = gw.state();
+    const second = authenticator();
+    const m = second.method('owner phone');
+    const top = { id: m.key, userId: m.data.userId, jwk: m.data.jwk, alg: -7, signCount: 7, name: 'owner phone', rp: 'box.localhost', createdAt: m.added_at, usedAt: '2026-11-21T09:00:00.000Z' };
+    const stub = { id: rid('m-'), type: 'stub', key: 'vic-stub', label: 'stub', added_at: new Date().toISOString(), last_used: null, data: {} };
+    const passkeys = [...s.passkeys, top];
+    // two older top-level sessions: one from before sessions named a method, one naming a passkey gone since
+    const legacy = [{ hash: u(sha(crypto.randomBytes(32))), at: Date.now(), expires: Date.now() + 86400e3 },
+      { hash: u(sha(crypto.randomBytes(32))), method: u(crypto.randomBytes(16)), at: Date.now(), expires: Date.now() + 86400e3 }];
+    gw.write({ ...s, passkeys, sessions: [...s.sessions, ...legacy], peopleStamp: stampOf(passkeys.map((p) => p.id)), pushSubs: [sub('o1'), sub('o2')],
+      people: s.people.map((p) => (p.id === vic.id ? { ...p, methods: [{ ...p.methods[0], last_used: '2026-11-20T10:00:00.000Z' }, stub], pushSubs: [sub('v1')] } : p)) });
+    invite(gw, owner.id); // only state can make one: relink refuses the owner's row
+    s = gw.state();
+    return { ...b, second, stub, before: s, vicRow: rowOf(s, vic.id) };
+  });
 }
 
 test('org-access A16: a transfer makes them a Full owner and the old owner a Full admin in one write, deleting invites naming either', async () => {
