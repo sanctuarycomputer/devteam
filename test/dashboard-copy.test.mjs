@@ -74,7 +74,6 @@ const KEPT_INDEX = [
 ];
 const KEPT_HUB = [
   'Workers finish what they have; nothing new starts', 'Every session stops where it is',
-  'This has too many quotation marks, backslashes or control characters to keep; shorten it.',
   'An operator needs tmux, and there is none on this machine.',
 ];
 // Text that starts as an empty state does (No…, Nothing…, None…, Not…) must read exactly None, or be one of
