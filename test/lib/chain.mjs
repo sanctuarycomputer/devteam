@@ -350,13 +350,21 @@ const step = (name, fn) => { steps.push({ name, fn }); };
         assert.match(staleF().suggestion, /worker bill-01-card --resume/);
       } finally { spawnSync('tmux', ['kill-session', '-t', `=${S()}`]); }
     }
-    // idle at its prompt with its own background shell still running: say so, and suggest the nudge
+    // idle at its prompt with its own background shell still running: working until background_work_max_hours,
+    // then stale: say so, and suggest the nudge
     if (hasTmux) {
       spawnSync('tmux', ['new-session', '-d', '-s', S(), '-n', 'bill-01-card', 'sh -c \'printf "done 11:07 AM\\n> \\n  bypass permissions on \\302\\267 1 shell \\302\\267 to manage\\n"; exec sleep 600\'']);
       try {
         for (let i = 0; i < 300 && !/1 shell/.test(spawnSync('tmux', ['capture-pane', '-p', '-t', `=${S()}:bill-01-card`], { encoding: 'utf8' }).stdout ?? ''); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
-        assert.match(staleF().detail, /idle at its prompt with a background shell still running/);
-        assert.match(staleF().suggestion, /send bill-01-card "check your background shell's result/);
+        // waiting on its own background work is working, up to background_work_max_hours
+        assert.ok(!staleW(), 'a background shell still running: working, not stale');
+        // past that cap: stale again, the shell named, and the nudge
+        const scap = fs.readFileSync(sfile, 'utf8');
+        fs.writeFileSync(sfile, scap.replace('"gates": {', '"background_work_max_hours": 0, "gates": {'));
+        try {
+          assert.match(staleF().detail, /idle at its prompt with a background shell still running past background_work_max_hours \(0 h\)/);
+          assert.match(staleF().suggestion, /send bill-01-card "check your background shell's result/);
+        } finally { fs.writeFileSync(sfile, scap); }
       } finally { spawnSync('tmux', ['kill-session', '-t', `=${S()}`]); }
     }
     // stopped on an API or network error: say so, and suggest the nudge
