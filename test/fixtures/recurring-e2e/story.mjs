@@ -6,6 +6,7 @@
 // DEVTEAM_ROLE=supervisor).
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { json, write } from '../../lib/kit.mjs';
@@ -13,10 +14,10 @@ import { SUP, QID, setup } from '../recurring-registry/shared.mjs';
 
 export const HOUR = 3600000;
 export const DAY = 86400000;
-export const LOG = 'docs/devteam/run/log';
+const LOG = 'docs/devteam/run/log';
 export const PROJ = 'docs/devteam/project';
-export const OWNER = {};
-export const iso = (ms) => new Date(ms).toISOString();
+const OWNER = {};
+const iso = (ms) => new Date(ms).toISOString();
 
 // The jobs the story registers (RECURRING_ENTRY_SHAPE@1). The check passes while the file its
 // environment names exists: the test makes it fail or pass by removing or writing that file, and the
@@ -27,14 +28,28 @@ export const SUP_CHORE = { kind: 'chore', title: 'Tidy branches', what: 'merged 
 // a job a recurring signal suggests (kit-165's helpers draw it the same way)
 export const DISK = { kind: 'check', title: 'The disk has room', what: 'the box disk stays under 90 percent', every: '6h', run: 'make check-disk' };
 
+// Every kit call the story makes is a process of its own with a time limit, unlike the shared warm
+// runner (test/lib/cli.mjs runNode), which waits for its answer without one: a stuck command fails its
+// step inside the file's timeout rather than holding the file until CI's watchdog (final-1 F2). The
+// environment is runNode's: the fixture's, with no machine to read.
+const KIT_LIMIT = 60000;
+const NOWHERE = path.join(os.tmpdir(), 'dt-no-such-machine');
+
 export function story() {
   const T = setup('e2e');
   const pass = path.join(T.base, 'check-passes');
   // the supervisor's environment, with the check's file named in it (wait, and the runner it starts, inherit it)
   const SUPE = { ...SUP, RECUR_E2E_PASS: pass };
-  const sup = (args) => T.run(args, SUPE);
+  const kit = (args, role) => {
+    const r = spawnSync(process.execPath, [path.join(T.old, 'docs/devteam/scripts/devteam.mjs'), ...args], { cwd: T.old, env: { DEVTEAM_CGROUP: NOWHERE, DEVTEAM_MEMINFO: NOWHERE, ...T.env(role) }, encoding: 'utf8', timeout: KIT_LIMIT, killSignal: 'SIGKILL' });
+    if (r.error) assert.fail(`devteam.mjs ${args.join(' ')}: ${r.error.code ?? r.error.message} (limit ${KIT_LIMIT / 1000} s)`);
+    const out = r.stdout.trim();
+    const err = r.stderr.trim();
+    return { status: r.status, out, err, text: `${out}\n${err}` };
+  };
+  const sup = (args) => kit(args, SUPE);
   const supOk = (args) => { const r = sup(args); assert.equal(r.status, 0, `${args.join(' ')}: ${r.text}`); return r.out; };
-  const owner = (args) => T.run(args, OWNER);
+  const owner = (args) => kit(args, OWNER);
   const ownerOk = (args) => { const r = owner(args); assert.equal(r.status, 0, `${args.join(' ')}: ${r.text}`); return r.out; };
   const qidOf = (r) => (QID.exec(r.out) ?? [null])[0];
   const setPass = (on) => { if (on) write(pass, 'yes\n'); else fs.rmSync(pass, { force: true }); };
@@ -47,7 +62,6 @@ export function story() {
   const metrics = () => json(supOk(['metrics', '--json'])).findings;
   const finding = (kind, name) => metrics().filter((f) => f.kind === kind && f.subject === `recurring:${name}`);
   const data = () => json(supOk(['dashboard-data']));
-  const entry = (name) => data().upkeep.recurring.entries.find((e) => e.name === name);
   const peek = (name) => json(supOk(['peek', 'recurring', name, '--json']));
   const list = () => json(supOk(['recurring', 'list', '--json']));
 
@@ -93,9 +107,8 @@ export function story() {
     if (fs.existsSync(wt)) g(['worktree', 'remove', '--force', wt]);
     try { g(['branch', '-D', `chore-${slug}`]); } catch {}
   };
-  const node = (args, env) => spawnSync(process.execPath, args, { cwd: T.old, env, encoding: 'utf8', timeout: 120000 });
 
-  return { T, pass, SUPE, sup, supOk, owner, ownerOk, qidOf, setPass, lines, observations, runs, metrics, finding, data, entry, peek, list, age, register, removeChoreWorktree, node, g };
+  return { T, pass, SUPE, sup, supOk, owner, ownerOk, qidOf, setPass, lines, observations, runs, metrics, finding, data, peek, list, age, register, removeChoreWorktree, g };
 }
 
 // ===== The dashboard on the story's project, in headless Chrome =====

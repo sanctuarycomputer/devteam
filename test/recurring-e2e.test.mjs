@@ -176,14 +176,14 @@ test('recurring jobs end to end in a throwaway project', { timeout: 280000 }, as
     await step('RECUR-S4', 'three days of one signal list a candidate, recurring propose asks once, the owner declines, and it is neither listed nor askable again', () => {
       const now = Math.floor((Date.now() - DAY / 2) / DAY) * DAY + DAY / 2;
       const ids = [3, 2, 1].map((k) => raw(T, 'supervisor', obs('disk-full', 'box'), now - k * DAY));
-      const c = candidates(T);
+      const c = candidates({ ok: S.supOk });
       assert.match(c, /recurring propose disk-full-box --json /, c);
       const r = S.sup(['recurring', 'propose', 'disk-full-box', '--json', J(DISK), '--why', 'The disk keeps filling up', '--evidence', ...ids]);
       passes(r);
       const q = S.qidOf(r);
       refused(S.sup(['recurring', 'propose', 'disk-full-box', '--json', J(DISK), '--why', 'The disk keeps filling up', '--evidence', ...ids]), new RegExp(`${q}[^\\n]*open`));
       S.ownerOk(['answer', q, 'No']);
-      assert.doesNotMatch(candidates(T), /disk-full/);
+      assert.doesNotMatch(candidates({ ok: S.supOk }), /disk-full/);
       refused(S.sup(['recurring', 'propose', 'disk-full-box', '--json', J(DISK), '--why', 'The disk keeps filling up', '--evidence', ...ids]), new RegExp(`${q}[^\\n]*declined`));
       refused(S.sup(['ask', '--class', 'recurring-edit', '--question', 'Should I add a disk job?', '--recommendation', 'Yes', '--change', J({ recurring: { 'disk-full-box': DISK } })]), /declined/);
     });
