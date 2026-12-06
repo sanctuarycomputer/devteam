@@ -159,8 +159,14 @@ test('next-moves A15: hello reads the cache with one file read and never calls n
   const hub = [fn('helloPulse'), region('next-moves-cache'), fn('goalMoveCounts')].join('\n');
   for (const call of [/\bnextMoves\(/, /\bgoalMovesNow\(/, /\bticketMoves\(/, /\bplannerMove\b/, /\bwriteMovesCache\(/]) assert.doesNotMatch(hub, call, `hello's path never works the moves out: ${call}`);
   assert.equal((hub.match(/MOVES_CACHE\(\)/g) ?? []).length, 1, 'one read of the cache');
-  // and hello's own path calls goalMoveCounts with what it read
-  assert.match(fn('helloPulse'), /goalMoveCounts\(\w+/);
+  // hello reads the cache once, through readMovesCache, and hands goalMoveCounts what it read
+  const hp = fn('helloPulse');
+  assert.equal((hp.match(/\breadMovesCache\(/g) ?? []).length, 1, 'helloPulse calls readMovesCache once');
+  const bound = /\bconst (\w+) = readMovesCache\(\);/.exec(hp);
+  assert.ok(bound, 'helloPulse binds what it read');
+  assert.match(hp, new RegExp(`\\bgoalMoveCounts\\(${bound[1]}\\)`), 'goalMoveCounts gets what hello read');
+  const gm = fn('goalMoveCounts');
+  assert.doesNotMatch(gm.slice(gm.indexOf(') {\n') + 4), /\breadMovesCache\(|\breadJson\(|\bMOVES_CACHE\(/, 'goalMoveCounts reads nothing itself; only its default argument does');
 });
 
 // ----- the hub's card, on hellos the test writes ---------------------------------------------------
@@ -206,15 +212,17 @@ const CHROME = { skip: canDrive ? false : 'needs Chrome and a Node with WebSocke
 
 test('next-moves A15: the hub row shows pulse.next, who holds it, its goal when it isn\'t the card\'s, and for how long, and the owed line in red; a stalled fleet reads Stalled', CHROME, async (t) => {
   const later = cleanup(t);
-  const F = await fixtureHub(later, 2);
+  const F = await fixtureHub(later, 3);
   const owed = 'Owner reads it: ask you whether it is met, owed for 2 h';
+  const long = `Owner reads it, ${'and a long title '.repeat(9)}to the end`; // past the 120 characters pulse.goal.title keeps
   const next = goalMove('g-1', 'Owner reads it');
   F.list = [
     hello('proposals', F.ports[0], { state: 'stalled', attention: [owed], next, open_tickets: 0, working: 0, goal: { title: 'Owner reads it', done: 1, total: 1 } }),
     hello('invoices', F.ports[1], { state: 'building', next: goalMove('g-2', 'Invoices', { words: 'ch-9 is building', holder: 'worker', flag: null, rung: 0, since: ago(30) }) }),
+    hello('longgoal', F.ports[2], { state: 'stalled', attention: [], next: goalMove('g-3', long), open_tickets: 0, working: 0, goal: { title: long.slice(0, 120), done: 1, total: 1 } }),
   ];
   const p = await hubPage(later, F.url);
-  await p.until('two cards', "document.querySelectorAll('.ov-card').length === 2");
+  await p.until('two cards', "document.querySelectorAll('.ov-card').length === 3");
   const read = (name) => p.ev(`(() => { const c = ${cardOf(name)}; const pill = c.querySelector('.card-head .pill:not(.shrink)'); const nx = c.querySelector('.hub-next'); const t = nx?.querySelector('.t'); return { pill: pill?.textContent, tone: pill?.className, next: nx?.textContent ?? null, red: t ? t.style.color.includes('--red-fg') : null, lis: [...c.querySelectorAll('.ov-att li')].map((l) => ({ t: l.textContent, red: l.classList.contains('red') })) }; })()`);
   const a = await read('proposals');
   assert.equal(a.pill, 'Stalled');
@@ -226,4 +234,6 @@ test('next-moves A15: the hub row shows pulse.next, who holds it, its goal when 
   assert.equal(b.pill, 'Building');
   assert.equal(b.next, 'NextWorkerInvoices: ch-9 is buildingfor 30 min', 'another goal\'s move names it');
   assert.equal(b.red, false, 'an unflagged move is not red');
+  const c = await read('longgoal');
+  assert.equal(c.next, 'NextSupervisorAsk you whether it is metowed for 2 h', 'its own goal past 120 characters: no title');
 });

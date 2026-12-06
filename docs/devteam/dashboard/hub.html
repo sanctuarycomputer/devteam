@@ -1660,7 +1660,7 @@ function overviewCard(it, newest) {
     const age = m === null ? '' : `${nx.flag === 'owed' ? 'owed ' : nx.flag === 'stalled' ? 'stalled ' : ''}for ${m < 120 ? `${m} min` : m < 2880 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} days`}`;
     const row = pinOn(el('div', 'hub-goal hub-next'), 'next', `Next: ${nx.words}`);
     const gt = el('span', 'gt');
-    const elsewhere = typeof nx.title === 'string' && nx.title.trim() && nx.title.trim() !== String(p.goal?.title ?? '').trim();
+    const elsewhere = typeof nx.title === 'string' && nx.title.trim() && nx.title.slice(0, 120).trim() !== String(p.goal?.title ?? '').trim();
     const t = el('span', 't', `${elsewhere ? `${nx.title.trim()}: ` : ''}${nx.words.trim()}`);
     if (flagged) t.style.color = 'var(--red-fg)';
     gt.append(el('span', 'dim', 'Next'), el('span', 'dim', Object.hasOwn(WHO, nx.holder) ? WHO[nx.holder] : 'Nobody'), t);
