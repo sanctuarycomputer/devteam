@@ -19512,6 +19512,8 @@ async function cmdObserveMetrics() {
   const unfetched = await fetchLinkMains(end);
   const { skipped } = await probeLinks(end);
   const unlisted = await fetchLinkPrs(end);
+  // the chore facts, for the C rows (chore-facts): before the findings, which read them
+  try { readChoreFacts(); } catch (e) { warn(`couldn't read the chore branches: ${firstLine(e.message)}`); }
   const s = observeSpend();
   const learned = writeLearning();
   // the findings are read as metrics reads them (readsAtOneSha): each git question asked once, every
@@ -21738,6 +21740,78 @@ function choreOpenTip(slugName, b, verb) {
   return b.tip;
 }
 // chore-records end
+// chore-facts start
+// The chore facts (kit-293; the next-moves design's "The chore rows (C)"): observe-metrics alone
+// reads them, once a tick, and writes run/cache/chores.json; the C rows read that file, so metrics,
+// /api/data and the dashboard's poll run no git or forge call for chores. The tick: one fetch --prune
+// of origin's chore refs (a branch the forge deleted drops off), one for-each-ref over the local and
+// origin chore refs, one git cherry per tip not in main (choreTipMerged; its + lines are the commits
+// ahead), and the PRs: gh pr list --state open --limit 1000 and --state closed --limit 200, or the PR
+// texts in run/pr/ with forge git. Kept: each open chore (not chore-log, its tip not merged, no drop
+// holding; choreTipMerged, choreDropHolding) as { slug, tip, tip_at, subject, ahead, drop_undone_at },
+// and the PRs from chore- branches as prs: { at, open: [{ head, number, url, opened_at }], closed:
+// [{ head, closed_at }] } (closed unmerged only). A PR read that fails keeps the last good prs, whose
+// at then ages: the rows read a list more than two ticks old as unknown. Nothing is deleted.
+const CHORES_CACHE = () => path.join(runPath('cache'), 'chores.json');
+// The home repo's PRs in one state from gh (fields as gh's --json), or null when gh can't list them
+function homePrList(state, fields, limit = null) {
+  const raw = repo('home').gh(['pr', 'list', '--state', state, ...(limit ? ['--limit', String(limit)] : []), '--json', fields]);
+  try { const l = raw === null ? null : JSON.parse(raw); return Array.isArray(l) ? l : null; } catch { return null; }
+}
+// The PR texts forge git keeps in run/pr/ (<branch>.md): { headRefName, title, at } (at: the file's mtime)
+function prTexts() {
+  const dir = path.join(runDir, 'pr');
+  const texts = [];
+  const walk = (at) => { for (const e of fs.existsSync(at) ? fs.readdirSync(at, { withFileTypes: true }) : []) { const p = path.join(at, e.name); if (e.isDirectory()) walk(p); else if (e.name.endsWith('.md')) texts.push(p); } };
+  walk(dir);
+  return texts.map((p) => ({ headRefName: path.relative(dir, p).replace(/\.md$/, ''), title: (readText(p) ?? '').split('\n')[0].replace(/^# /, ''), at: fs.statSync(p).mtime.toISOString() }));
+}
+function readChoreFacts() {
+  const main = mainRef();
+  if (!commonDir || !main) return null;
+  let prev = null;
+  try { prev = readJson(CHORES_CACHE()); } catch {}
+  if (git(['config', '--get', 'remote.origin.url'], mainRoot) !== null) {
+    const f = hostNet(['fetch', '--quiet', '--prune', 'origin', '+refs/heads/chore-*:refs/remotes/origin/chore-*']);
+    if (f.status !== 0) warn(`couldn't fetch origin's chore branches (${f.status === null ? 'timed out' : redactUrl(firstLine(f.err)) || `exit ${f.status}`}); reading them as they are`);
+  }
+  const refs = new Map();
+  for (const l of (git(['for-each-ref', '--format=%(refname)%09%(objectname)%09%(committerdate:iso-strict)%09%(subject)', 'refs/heads/chore-*', 'refs/remotes/origin/chore-*'], mainRoot) ?? '').split('\n').filter(Boolean)) {
+    const [ref, sha, at, ...subject] = l.split('\t');
+    const m = /^refs\/(heads|remotes\/origin)\/chore-([a-z0-9][a-z0-9-]*)$/.exec(ref);
+    if (!m) continue;
+    const e = refs.get(m[2]) ?? {};
+    e[m[1] === 'heads' ? 'local' : 'origin'] = { sha, at, subject: subject.join('\t') };
+    refs.set(m[2], e);
+  }
+  const open = [];
+  for (const [slug, e] of [...refs].sort(([a], [b]) => a.localeCompare(b))) {
+    if (slug === 'log') continue; // the tick's own log sync lands it
+    const { tip } = choreTipPick(slug, e.local?.sha ?? null, e.origin?.sha ?? null);
+    if (!tip || choreTipMerged(slug, tip) || choreDropHolding(slug, tip)) continue;
+    const r = e.origin?.sha === tip ? e.origin : e.local;
+    // a drop corrected since: the chore came back then (a commit after a drop shows in tip_at)
+    const undone = logObjects('decision').filter((d) => d.class === 'chore-drop' && correctionOf(d) && choreDropNames(d, `chore-${slug}`)).map((d) => correctionOf(d).at).sort().at(-1) ?? null;
+    open.push({ slug, tip, tip_at: isoOf(Date.parse(r.at)), subject: r.subject, ahead: cherryPlus(choreCherry(main, tip).out), drop_undone_at: undone });
+  }
+  let prs = isObj(prev?.prs) ? prev.prs : null;
+  const chore = (h) => /^chore-[a-z0-9][a-z0-9-]*$/.test(h ?? '');
+  if (loadSettings().forge === 'git') prs = { at: nowIso(), open: prTexts().filter((p) => chore(p.headRefName)).map((p) => ({ head: p.headRefName, number: null, url: null, opened_at: p.at })), closed: [] };
+  else {
+    const o = homePrList('open', 'number,url,headRefName,createdAt,isCrossRepository', 1000);
+    const c = o && homePrList('closed', 'number,headRefName,closedAt,mergedAt,isCrossRepository', 200);
+    const own = (p) => isObj(p) && p.isCrossRepository !== true && chore(p.headRefName);
+    if (o && c) prs = { at: nowIso(), open: o.filter(own).map((p) => ({ head: p.headRefName, number: p.number, url: p.url, opened_at: p.createdAt })), closed: c.filter((p) => own(p) && !p.mergedAt && p.closedAt).map((p) => ({ head: p.headRefName, closed_at: p.closedAt })) };
+  }
+  const facts = { chores: 1, at: nowIso(), prs, open };
+  writeJson(CHORES_CACHE(), facts);
+  return facts;
+}
+// run/cache/chores.json as the last tick wrote it, or null (never ticked, or unreadable)
+const choreFacts = () => memo('chore-facts', () => {
+  try { const j = readJson(CHORES_CACHE()); return isObj(j) && Array.isArray(j.open) ? j : null; } catch { return null; }
+});
+// chore-facts end
 function openPr(wt, branch, title, bodyText) {
   const main = loadSettings().main_branch;
   if (loadSettings().forge === 'git') {
@@ -38592,7 +38666,7 @@ function fleetStatus() {
   if (strays.length) blockers.push(`worktrees holding work that isn't on the remote: ${strays.join('; ')}: push or land it, or remove the worktree`);
   // in every repo this machine can read: home's branches as before, another repo's named <repo>:<branch>
   const unpushedIn = (R) => (R.git(['for-each-ref', '--format=%(refname:short)', 'refs/heads']) ?? '').split('\n').filter(Boolean)
-    .filter((b) => Number(R.git(['rev-list', '--count', b, '--not', '--remotes']) ?? 0) > 0 && R.git(['cherry', R.mainRef() ?? 'HEAD', b])?.split('\n').some((l) => l.startsWith('+')));
+    .filter((b) => Number(R.git(['rev-list', '--count', b, '--not', '--remotes']) ?? 0) > 0 && cherryPlus(R.git(['cherry', R.mainRef() ?? 'HEAD', b])) > 0);
   const unpushedBranches = [...unpushedIn(repo('home')), ...readableLinks.flatMap((R) => unpushedIn(R).map((b) => `${R.name}:${b}`))];
   if (unpushedBranches.length) warnings.push(`local branches with commits on no remote (squash-merged ones show here too): ${unpushedBranches.join(', ')}: push any that still matter`);
   if ((git(['stash', 'list']) ?? '').trim()) warnings.push('git stash has entries; they stay here: commit what matters to a branch and push it');
@@ -38601,16 +38675,11 @@ function fleetStatus() {
   const openQs = questions().filter((q) => q.status === 'open').map((q) => ({ id: q.id, question: q.question }));
   let prs = null;
   if (s.forge !== 'git') {
-    const raw = repo('home').gh(['pr', 'list', '--state', 'open', '--json', 'number,title,headRefName,url']);
-    try { prs = raw === null ? null : JSON.parse(raw); } catch { prs = null; }
+    prs = homePrList('open', 'number,title,headRefName,url');
     if (prs === null) warnings.push('gh could not list the open PRs');
   } else {
-    const dir = path.join(runDir, 'pr');
-    const texts = [];
-    const walk = (at) => { for (const e of fs.existsSync(at) ? fs.readdirSync(at, { withFileTypes: true }) : []) { const p = path.join(at, e.name); if (e.isDirectory()) walk(p); else if (e.name.endsWith('.md')) texts.push(path.relative(dir, p).replace(/\.md$/, '')); } };
-    walk(dir);
-    prs = texts.map((b) => ({ headRefName: b, title: (readText(path.join(dir, `${b}.md`)) ?? '').split('\n')[0].replace(/^# /, '') }));
-    if (texts.length) warnings.push(`forge is git: the PR text for ${texts.join(', ')} is only in run/pr here; copy run/pr/ to the new machine`);
+    prs = prTexts().map(({ headRefName, title }) => ({ headRefName, title }));
+    if (prs.length) warnings.push(`forge is git: the PR text for ${prs.map((p) => p.headRefName).join(', ')} is only in run/pr here; copy run/pr/ to the new machine`);
   }
   // each repo link on GitHub lists its own (forge git PR text is in home's run/pr, above)
   for (const R of readableLinks.filter((x) => x.settings.forge !== 'git')) {
