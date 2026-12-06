@@ -32,6 +32,8 @@ const CHORES = {
   'fleet-handoff': { 'src/handoff.js': 10 },
   'secret-20261206-1': { 'src/secret.js': 10 },
   landed: { 'src/landed.js': 10 },
+  // a folder beside the project folder whose name starts with it is a product folder
+  sibling: { 'docs/devteam/project-x/notes.md': 10 },
   'ci-fix-x': { '.github/workflows/x.yml': 10 },
   'devteam-workflow-y': { '.github/workflows/y.yml': 10 },
   'gitleaks-z': { '.gitleaksignore': 10 },
@@ -102,6 +104,7 @@ test('product: a 10-line change outside project/ raises alone, tests included; a
   assert.equal(code.length, 1, `a 10-line product-file change raises chore-outgrown: ${JSON.stringify(all)}`);
   assert.match(code[0].detail, /src\/app\.js/);
   assert.equal(on('tests', all).length, 1, 'a change under test/ is a product change');
+  assert.equal(on('sibling', all).length, 1, 'a folder beside the project folder sharing its name\'s start is a product folder');
   assert.deepEqual(on('notes', all), [], 'a small change under project/ does not raise');
   assert.deepEqual(on('devteam-sync-next', all), [], 'a kit sync is left out by name');
   assert.deepEqual(on('fleet-handoff', all), [], 'a record-keeping chore is left out');
@@ -151,6 +154,8 @@ test('chore_max_lines is a setting', () => {
 test('a chore_max_lines off its shape reads as 400; a cache without changes raises nothing', () => {
   setting('chore_max_lines', 'lots');
   assert.equal(on('big', outgrown()).length, 1, '"lots" reads as 400, so 500 lines raises');
+  setting('chore_max_lines', -5);
+  assert.deepEqual(on('notes', outgrown()), [], 'a negative value reads as 400, so 10 lines under project/ does not raise');
   // a cache an older kit wrote: no changes on its entries
   const f = path.join(F.old, 'docs/devteam/run/cache/chores.json');
   const facts = JSON.parse(fs.readFileSync(f, 'utf8'));
