@@ -302,11 +302,20 @@ test('V9 preview start on it is browser start: a worker is refused', opts, async
 
 test('the label browser is the browser\'s own', opts, async () => {
   const s = await running();
-  for (const args of [['preview', '45999', '--label', 'browser'], ['preview', '--run', 'true', '--label', 'browser']]) {
-    const r = await kitCli(a, args);
-    assert.equal(r.status, 1, r.out);
-    assert.match(r.err, /the label browser is the supervisor's browser's/);
-  }
+  // preview <port> asks the port for a dashboard's hello before it reads the label. A fixed port
+  // (45999 was) sits in the OS's ephemeral range, where other files' dashboards listen on ports the
+  // OS picked for them, so one could answer there (kit-1268). The OS picks this one, and this file
+  // holds it until the CLI is done: nothing else can listen on it, and it answers no hello.
+  const held = net.createServer((c) => c.destroy());
+  await new Promise((r, j) => { held.once('error', j); held.listen(0, '127.0.0.1', r); });
+  const port = held.address().port;
+  try {
+    for (const args of [['preview', String(port), '--label', 'browser'], ['preview', '--run', 'true', '--label', 'browser']]) {
+      const r = await kitCli(a, args);
+      assert.equal(r.status, 1, `port ${port}: ${r.out}`);
+      assert.match(r.err, /the label browser is the supervisor's browser's/, `port ${port}: ${r.err}`);
+    }
+  } finally { await new Promise((r) => held.close(r)); }
   assert.ok(alive(s.daemon_pid), 'the browser untouched');
   assert.equal(readRec(a, view.name).run.window, devWindows(a).find((x) => x.name === `dev~${view.name}`)?.id);
 });
