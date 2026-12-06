@@ -22,19 +22,31 @@ const { sleep, within, L1, L2, F2, instance, verifiedInstall, switchCurrent, cur
 test('W6 kit files and main\'s pin moving together to layout 2 hold the restart even with a pin read in flight', { timeout: 240000 }, async () => {
   const t = await instance('w6', { pin: L1 });
   switchCurrent(t, verifiedInstall(t, L1));
-  // a git whose ls-tree takes 1.5 s: the read the watcher has in flight when the two move is of the old pin
+  // a git whose read of main's pin (the watcher's ls-tree of the pair) reads main first, notes the read
+  // in `reads`, and answers only once `hold` is gone (at most 8 s: the watcher gives a read 10): what a
+  // held read answers is main as it was when the read began
   const real = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
   const bin = path.join(t.base, 'slowgit');
   fs.mkdirSync(bin);
-  // it reads first and answers 1.5 s later, so what it answers is main as it was when the read began
-  fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\nif [ "$1" = ls-tree ]; then o=$('${real}' "$@"); r=$?; sleep 1.5; [ -n "$o" ] && printf '%s\\n' "$o"; exit $r; fi\nexec '${real}' "$@"\n`, { mode: 0o755 });
+  const reads = path.join(bin, 'reads'), hold = path.join(bin, 'hold');
+  fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\nif [ "$1" = ls-tree ] && [ "$4" = docs/devteam/package.json ]; then o=$('${real}' "$@"); r=$?; echo >> '${reads}'; i=0; while [ -e '${hold}' ] && [ $i -lt 80 ]; do sleep 0.1; i=$((i+1)); done; [ -n "$o" ] && printf '%s\\n' "$o"; exit $r; fi\nexec '${real}' "$@"\n`, { mode: 0o755 });
+  const readsSeen = () => { try { return fs.readFileSync(reads, 'utf8').length; } catch { return 0; } };
   const d = await dashboard(t, { PATH: `${bin}${path.delimiter}${t.env.PATH}` });
-  // past its first pin read (1.5 s), so main's L1 pin is what it started on
-  await sleep(4000);
+  // past its first pin read (a second has begun), so main's L1 pin is what it started on
+  await within(() => readsSeen() >= 2, 'W6 the watcher\'s first pin read answered', 30000);
   // the install the pin change starts waits on .kit/.lock until the test lets it go
   fs.mkdirSync(path.join(t.kitTree, '.lock'));
-  kitAs(t, 'B');
+  // a pin read of main as it is now (L1), held in flight across the move
+  fs.writeFileSync(hold, '');
+  const before = readsSeen();
+  await within(() => readsSeen() > before, 'W6 a pin read begun before the move, held', 30000);
+  // the move, as every path the kit has makes it: main's ref first (merge pushes, then fetches; a pull
+  // fetches, then merges), then the kit files in the checkout
   t.pinTo(L2);
+  kitAs(t, 'B');
+  // the watcher sees the files change (two polls of 200 ms) while that read is still held
+  await sleep(2000);
+  fs.rmSync(hold);
   // its outcome, whichever comes: the hold said, or a restart
   await within(() => /waiting for docs\/devteam\/\.kit\/current to name main's pin|restarting: /.test(d.log()), 'W6 the move judged', 30000);
   await sleep(1000);
