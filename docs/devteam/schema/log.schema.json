@@ -1425,7 +1425,7 @@
         ]
       },
       "question": {
-        "description": "The supervisor asking the owner. why_asked says the class, its rung and ceiling, and the reasons. The owner's answer (a set) may carry an autonomy direction and a standing rule; an answer equal to the recommendation counts as agreement. stake, urgency, settles and settles_if are the supervisor's rating: it may set them again while the question is open, and they are left out of the hash the owner's answer records, so a new rating never reopens an answered question.",
+        "description": "The supervisor asking the owner, or (planner-asks-1) a planner asking a clarification about its own feature or its goal's design: kind clarification, no class, no secrets, nothing it approves; its answer is typed into the planner's pane, and a thread about it is the supervisor's while it is open, which records the owner's answer there. why_asked says the class, its rung and ceiling, and the reasons. The owner's answer (a set) may carry an autonomy direction and a standing rule; an answer equal to the recommendation counts as agreement. stake, urgency, settles and settles_if are the supervisor's rating (a planner gives its own question's first stake and urgency when it asks): it may set them again while the question is open, and they are left out of the hash the owner's answer records, so a new rating never reopens an answered question.",
         "type": "object",
         "properties": {
           "from": {
@@ -2934,6 +2934,17 @@
             "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
             "x-tip": "The session it went to."
           },
+          "planner_open": {
+            "description": "planner-asks-1. On the owner's turn in a thread about a planner's plan or one of its questions: that planner's open questions when the kit wrote the turn, each as <qid>@<its question hash then>. What the turn can answer, and whether the question's words are still the ones the owner had, is judged from it, never from a time the planner wrote.",
+            "type": "array",
+            "maxItems": 50,
+            "items": { "type": "string", "pattern": "^q-" }
+          },
+          "planner_named": {
+            "description": "planner-asks-1. With planner_open: the open question (anyone's) the newest turn there named when the kit wrote the owner's turn, in the order the owner reads the thread (a planner's turn at when the supervisor's kit first saw it, once it has); empty when that turn named several, so the owner's words bind to none.",
+            "type": "string",
+            "pattern": "^(q-.*)?$"
+          },
           "delivered": {
             "description": "responder-1. On the owner's turn routed to the responder only: typed into the responder's pane, or queued in the log while it was busy.",
             "enum": ["typed", "queued"],
@@ -3520,6 +3531,7 @@
       "planner": [
         "feature",
         "ticket",
+        "question",
         "observation",
         "message",
         "phase",
