@@ -744,6 +744,12 @@ const rowsOf = (j) => [...(j ?? '').matchAll(/^\s*- \{ node: (\d+), part: ([^,]+
 const includeItems = (j) => { const m = /^(\s*)include:\n((?:\1 .*\n|\s*\n)*)/m.exec(j ?? ''); if (!m) return 0; const first = /^(\s*)- /m.exec(m[2]); return first ? m[2].split('\n').filter((l) => l.startsWith(`${first[1]}- `)).length : 0; };
 // a job's rows, each one read: every include item is a one-line row of the known shape, and a chain row has no shard
 const readRows = (j, what) => {
+  // the matrix is its include list alone: another key (node: [22]) would add jobs no row names (task-2-2 F1)
+  const mx = /^(\s*)matrix:\n((?:\1 .*\n|\s*\n)*)/m.exec(j ?? '');
+  assert.ok(mx, `${what}: has a matrix`);
+  const keyIndent = /^(\s*)\S/m.exec(mx[2])?.[1] ?? '';
+  const keys = mx[2].split('\n').filter((l) => l.startsWith(keyIndent) && /^\S/.test(l.slice(keyIndent.length)) && !/^[#-]/.test(l.slice(keyIndent.length))).map((l) => l.slice(keyIndent.length).split(':')[0]);
+  assert.deepEqual(keys, ['include'], `${what}: the matrix has no key but include`);
   const rows = rowsOf(j);
   assert.equal(rows.length, includeItems(j), `${what}: every include item is a row of the known shape`);
   for (const r of rows.filter((x) => x.groups === 'chain')) assert.equal(r.shard, '', `${what}: Node ${r.node}'s chain row has no shard`);
@@ -817,10 +823,12 @@ test('C47: the release jobs are Node 18, 20 and 22, each group whole in at most 
     assert.ok(runOf(kit, step), `test.yml's kit job has a ${step} step`);
     assert.equal(runOf(rel, step), runOf(kit, step), `the ${step} step's commands are test.yml's`);
   }
-  // the checkout and the tmux install, as test.yml's kit job has them
-  const tools = kit.split('\n').filter((l) => /^      - (uses: actions\/checkout@|run: command -v tmux )/.test(l));
-  assert.equal(tools.length, 2, 'test.yml\'s kit job checks out and installs tmux');
-  for (const l of tools) assert.ok(rel.split('\n').includes(l), `the release job has test.yml's ${l.trim()}`);
+  // the checkout and the tmux install steps whole (their if, with, env), as test.yml's kit job has them, comments aside
+  const stepAt = (j, re) => { const ls = j.split('\n'); const i = ls.findIndex((l) => re.test(l)); if (i < 0) return null; const out = [ls[i]]; for (const l of ls.slice(i + 1)) { if (/^ {6}- /.test(l) || !/^ {7,}\S|^\s*$/.test(l)) break; out.push(l); } return out.filter((l) => !/^\s*#/.test(l) && l.trim()).join('\n'); };
+  for (const re of [/^ {6}- uses: actions\/checkout@/, /^ {6}- run: command -v tmux /]) {
+    assert.ok(stepAt(kit, re), `test.yml's kit job has ${re}`);
+    assert.equal(stepAt(rel, re), stepAt(kit, re), `the release job's ${re} step is test.yml's`);
+  }
   // the alone and test steps whole (their if, their env: DEVTEAM_TEST_GITLEAKS and _SOPS, their command), timeouts aside
   const stepOf = (j, head) => { const at = j.indexOf(head); if (at < 0) return null; const end = j.indexOf('\n      - ', at + 1); return j.slice(at, end < 0 ? undefined : end).split('\n').filter((l) => !/^\s*timeout-minutes:/.test(l)).join('\n'); };
   for (const head of ['      - if: matrix.alone\n', '      - name: test\n']) {
