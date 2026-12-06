@@ -42666,8 +42666,19 @@ function recurringJobHealth() {
       const st = RF.state(name, entry);
       const ackMs = loadSettings().finding_ack_hours * 3600000;
       const acked = logObjects('observation').some((o) => o.kind === 'finding-ack' && o.source === 'ack' && o.subject === `recurring-failing recurring:${name}` && ['supervisor', 'owner'].includes(writerClass(o.created_by)) && now - Date.parse(o.created_at) < ackMs);
+      // the owner's Yes from the Inbox (ask --acks), read as metrics reads it (kit-1295): live at now
+      // (ownerRuling) and still covering recurring-failing as metrics raises it now (rulingHolds: what it
+      // says, its severity). Only the words before what the last run printed are compared (its count and
+      // since, metrics' own), so what a run printed is never read here.
+      const said = `${st.stretch.length} failing runs in a row since ${st.since}`;
+      const ownerSetAside = logObjects('observation').some((o) => {
+        if (o.kind !== 'finding-ack' || o.source !== 'question' || o.subject !== `recurring-failing recurring:${name}`) return false;
+        const r = ownerRuling(o, now);
+        const head = r ? ackFacts(said, 'recurring-failing', r.severity) : null;
+        return !!r && r.facts.startsWith(`${head}; the last printed `) && rulingHolds({ ...r, facts: head }, { kind: 'recurring-failing', severity: entry.severity === 3 ? 'high' : 'medium', detail: said });
+      });
       const stretch = RF.stretch(results);
-      if (st.alerting && !st.fixTicket && !acked && stretch.length >= fa && now - stretch[0].ms > 7 * DAY) {
+      if (st.alerting && !st.fixTicket && !acked && !ownerSetAside && stretch.length >= fa && now - stretch[0].ms > 7 * DAY) {
         const days = Math.floor((now - stretch[0].ms) / DAY);
         out.push({
           kind: 'failing-long', evidence: [...new Set([stretch[0].id, stretch.at(-1).id])],
