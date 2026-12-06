@@ -115,6 +115,13 @@ test('detail questions: the reader holds every carry-answer act to the answer it
     assert.equal(fu(qp)?.severity, 'medium', 'free text saying it agrees is no --agrees');
     assert.match(sup(['detail', qp, '--agrees']), /^a-/, 'detail still takes the reading');
     assert.equal(fu(qp), undefined);
+    // nor does one from before an exact pick: the log line is still owed
+    const qq = detailQ('Should the badge be round?', 'Round');
+    handAct([qq, M], 'carried the answer');
+    owner(['answer', qq, 'Round']);
+    assert.equal(matched(qq)?.severity, 'low', 'an act from before the pick does not log it');
+    sup(['detail', qq]);
+    assert.equal(matched(qq), undefined, 'logged after the answer');
 
     // B: a new answer needs a new reading (the act is bound to the answer it read)
     const qr = detailQ('Should the footer say "Thanks"?', 'Thanks');
