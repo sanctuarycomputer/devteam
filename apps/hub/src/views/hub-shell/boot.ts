@@ -2,7 +2,9 @@
 // draw, the late listeners, the drop hint, View only, findBox, and bootHub(), which runs hub.html's top
 // level once, after the markup exists, in hub.html's order (spec, Server and client, steps 1-9).
 import { hubShellState as hs } from './state';
-import { _boxAlertNow, _countsEl, _el, _memoryStart, _oaToast, _openAt, _ownAlert, _paintOverview, _paintSettings, _stateOf, _tlActive, _tlOpen, _tlRefresh } from './others';
+import { countsEl, el, memoryStart, openAt, paintOverview, stateOf } from '../hub-overview';
+import { oaToast, paintSettings } from '../hub-settings';
+import { boxAlertNow, ownAlert, tlActive, tlOpen, tlRefresh } from '../hub-threads';
 import { $, TERM, byRoot, dom, frameFor, getTerm, hexOf, installPanes, keyOf, lookUp, select, selectOverview, selectSettings, selectTerminal, setTerm, showOnly } from './panes';
 import { installFleet } from './fleet';
 import { hubFind, hubTab, hubTabId, installRoute, nav } from './route';
@@ -29,21 +31,21 @@ const wanted = () => hubHead(location.hash).key;
 
 export function paintOvTab() {
   if (!hs.ovTab) return;
-  const box = _boxAlertNow();
+  const box = boxAlertNow();
   hs.ovTab.replaceChildren('Overview');
-  if (box) { const a = _el('span', 'badge', '!'); a.setAttribute('aria-label', box); hs.ovTab.append(a); }
+  if (box) { const a = el('span', 'badge', '!'); a.setAttribute('aria-label', box); hs.ovTab.append(a); }
 }
 export function paintTab(it: Loose) {
   const { x, tab } = it;
-  const S = PULSE_STATES[_stateOf(it)];
+  const S = PULSE_STATES[stateOf(it)];
   tab.replaceChildren();
   // its state's dot (red pulses, except under reduced motion), its name, the Inbox button's counts for it
-  tab.append(_el('span', `dot${S.tone ? ` ${S.tone}` : ''}${S.tone === 'red' ? ' pulse' : ''}`), _el('span', '', x.name));
-  const c = _countsEl(x);
+  tab.append(el('span', `dot${S.tone ? ` ${S.tone}` : ''}${S.tone === 'red' ? ' pulse' : ''}`), el('span', '', x.name));
+  const c = countsEl(x);
   if (c) tab.append(c);
-  const own = _ownAlert(x);
+  const own = ownAlert(x);
   if (own) {
-    const a = _el('span', 'badge', '!');
+    const a = el('span', 'badge', '!');
     a.setAttribute('aria-label', own);
     tab.append(a);
   }
@@ -77,7 +79,7 @@ async function pushControl() {
       await pushSave(sub).catch(() => {});
       hubSettingsState.pushSub = sub;
       say('Notifying you of new Inbox items');
-      return void _paintSettings();
+      return void paintSettings();
     }
     hubSettingsState.pushSub = null;
     const b = document.createElement('button');
@@ -93,7 +95,7 @@ async function pushControl() {
       } catch (e) { say(`Couldn't turn on notifications: ${(e as Error).message}`); }
     };
     el.replaceChildren(b);
-    _paintSettings();
+    paintSettings();
   };
   await paint().catch(() => say('Notifications are unavailable here'));
 }
@@ -101,7 +103,7 @@ function notifyControl() {
   if (hs.box?.push) return void pushControl();
   const el = $('notify');
   el.replaceChildren();
-  if (!notifyOk()) { el.textContent = "This browser can't notify from this page"; return void _paintSettings(); }
+  if (!notifyOk()) { el.textContent = "This browser can't notify from this page"; return void paintSettings(); }
   const p = Notification.permission;
   if (p === 'granted') el.textContent = 'Notifying you of new Inbox items';
   else if (p === 'denied') el.textContent = 'Notifications are blocked for this page';
@@ -111,14 +113,14 @@ function notifyControl() {
     b.onclick = async () => { try { await Notification.requestPermission(); } catch {} notifyControl(); };
     el.append(b);
   }
-  _paintSettings();
+  paintSettings();
 }
 
 export async function draw() {
   const { items, OVERVIEW, SETTINGS } = hs;
   const { tabsEl, empty } = dom;
   // the memory line asks on its own one-minute timer, never on this 10 s one
-  _memoryStart();
+  memoryStart();
   let data: Loose;
   try {
     const r = await fetch('/instances.json', { cache: 'no-store' });
@@ -127,7 +129,7 @@ export async function draw() {
     data = await r.json();
     if (!data || typeof data !== 'object') throw new Error('not a list');
     hs.hubSeen = data;
-  } catch { hs.hubSeen = null; _paintOverview(); _paintSettings(); return; }
+  } catch { hs.hubSeen = null; paintOverview(); paintSettings(); return; }
   const now = Date.now();
   const seen = new Set<string>();
   // One tab per root: if two answers claim one root (a second dashboard of one repo, or something
@@ -191,16 +193,16 @@ export async function draw() {
     // the address picks a tab, at the head it names; with none, the Overview (the terminal when the
     // address says so), at the operator thread it names
     const pick = hubFind(want);
-    if (pick && head) _openAt(pick.x.root, head);
+    if (pick && head) openAt(pick.x.root, head);
     else if (pick) select(pick.x.root);
     else if (term && want === 'terminal') selectTerminal();
     else if (want === 'settings') selectSettings();
-    else { selectOverview(); if (want === 'overview' && ot) _tlOpen(ot); }
+    else { selectOverview(); if (want === 'overview' && ot) tlOpen(ot); }
   }
-  _paintOverview();
-  _paintSettings();
+  paintOverview();
+  paintSettings();
   // the threads with the operator, on the same 10 s, and only while the Overview is what shows
-  if (_tlActive() && !firstDraw) _tlRefresh();
+  if (tlActive() && !firstDraw) tlRefresh();
   firstDraw = false;
 }
 /* viewOnly start */
@@ -208,7 +210,7 @@ export async function draw() {
 // bar, after the tabs (the hub shows no person's name), the mock's line sits under it on every tab, and a capturing
 // listener stops a press on the hub's writes with the toast (oaToast's node). The gateway refuses those
 // writes anyway; this is so nobody presses and waits. Anything else is left alone.
-const HUB_WRITES = ".fleet-switch [data-fleet], [data-tl-send], #tl-c-text, [data-tl-start], [data-tl-end], [data-tl-reopen], #view-notify";
+const HUB_WRITES = ".fleet-switch [data-fleet], [data-tl-send], #tl-c-text, [data-cb-clip], [data-tl-start], [data-tl-end], [data-tl-reopen], #view-notify";
 let viewToastAt = 0;
 function viewStop(e: Event) {
   if (!document.body.classList.contains('view-only')) return;
@@ -224,7 +226,7 @@ function viewStop(e: Event) {
   e.stopImmediatePropagation();
   if (Date.now() - viewToastAt < 2000) return;
   viewToastAt = Date.now();
-  _oaToast('View only: you can look, but not change anything');
+  oaToast('View only: you can look, but not change anything');
 }
 let viewListening = false;
 // the Terminal tab at View: there, disabled, and kept first by draw() as term's is (term stays null)
@@ -234,10 +236,10 @@ export function viewOnly() {
   document.body.classList.toggle('view-only', view);
   let badge = $('view-only'), line = $('view-line');
   if (view && !badge) {
-    badge = _el('span', '', 'View only');
+    badge = el('span', '', 'View only');
     badge.id = 'view-only';
     badge.title = 'View only: you can look at everything on this box. Buttons that would change something are greyed out.';
-    line = _el('div', 'view-line', 'View only: you can look at everything on this box. Buttons that would change something are greyed out.');
+    line = el('div', 'view-line', 'View only: you can look at everything on this box. Buttons that would change something are greyed out.');
     line.id = 'view-line';
     // the badge ends the header's bar, after the tabs' strip (which scrolls); the line sits under the header
     dom.tabsEl.after(badge);
@@ -270,7 +272,7 @@ export async function findBox() {
       tab.tabIndex = -1;
       viewTermTab = tab;
       tab.title = 'View only: no terminal';
-      tab.onclick = () => _oaToast('View only: no terminal');
+      tab.onclick = () => oaToast('View only: no terminal');
     } else {
       tab.title = 'The box\'s tmux sessions: supervisors, workers, logins';
       setTerm({ tab, frame: null });
@@ -325,8 +327,10 @@ export function bootHub() {
       clearTimeout(hide);
       hide = setTimeout(() => { hint.hidden = true; }, 1500);
     };
-    window.addEventListener('dragover', (e) => { e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = 'none'; say(); });
-    window.addEventListener('drop', (e) => { e.preventDefault(); say(); });
+    // the thread card's box takes files (hub-compound-box): its own listeners have them
+    const dropOnBox = (e: Loose) => !!e.target?.closest?.('#tl-card .cbox[data-drop]');
+    window.addEventListener('dragover', (e) => { if (dropOnBox(e)) return; e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = 'none'; say(); });
+    window.addEventListener('drop', (e) => { if (dropOnBox(e)) return; e.preventDefault(); say(); });
   }
   // 7. The Overview's tab: after the box's Terminal, before the projects.
   const ovTab = document.createElement('button');

@@ -93,10 +93,10 @@ test('a door answered in words approves its plan only once read; a pick approves
       g(['add', '-A'], w);
       g(['commit', '-qm', `${id}: plan`], w);
       g(['push', '-q', 'origin', `ticket/${id}`], w);
-      F.ok(old, ['act', '--class', 'approve-spec', '--refs', id, '--', 'spec ok'], SUP);
+      F.ok(old, ['act', '--class', 'approve-spec', '--refs', id, '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'spec ok'], SUP);
       return firstId(F.ok(old, ['ask', '--kind', 'one-way-door', '--ticket', id, '--question', question, '--choices', YN, '--recommendation', 'Yes', ...RATE], SUP));
     };
-    const plan = (id, q) => F.run(old, ['act', '--class', 'approve-plan', '--approved', q, '--refs', id, '--', 'plan ok'], SUP);
+    const plan = (id, q) => F.run(old, ['act', '--class', 'approve-plan', '--approved', q, '--refs', id, '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'plan ok'], SUP);
     const A = 'api-01-words';
     const QA = door(A, 'Move the order data to the new database in one cutover?');
     F.ok(old, ['answer', QA, 'yes, go ahead with it', '--in-words']);
@@ -184,7 +184,7 @@ test("trust counts the owner's own agreement: a pick counts, words read or unrea
 test('asking again what the owner answered in their own words says to read them', () => {
   const F = threadsFixture('answer-words-reask');
   try {
-    const args = ['ask', '--class', 'owner-decision', '--question', TEXTS[3], '--recommendation', 'Yes', '--choices', YN, ...RATE];
+    const args = ['ask', '--question', TEXTS[3], '--recommendation', 'Yes', '--choices', YN, ...RATE];
     const Q16 = firstId(F.sup(args));
     F.owner(['answer', Q16, 'sure, fine', '--in-words']);
     const r = F.run(F.old, args, SUP);

@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { hasTmux, json, until, write } from './lib/kit.mjs';
-import { findings, fixture, memory, OFF, sleepMs, STUB_SHELL, UNDER } from './lib/recovery-fixture.mjs';
+import { findings, fixture, memory, OFF, sleepMs, STUB_SHELL, tmuxShim, UNDER } from './lib/recovery-fixture.mjs';
 
 const FULL = (F) => memory(F, 0.5);
 test('a machine that died: the tmux session gone, a worker and a planner come back once there is room, with or without cswap', { skip: !hasTmux }, async () => {
@@ -218,5 +218,27 @@ test('what a crash leaves behind: a stale lock and a mangled record neither stop
     assert.equal(F.tick({ ...OFF, PATH: `${noTmux}${path.delimiter}${process.env.PATH}` }), '', 'tmux unknown: nothing is relaunched on a guess');
     assert.ok(!F.relaunched().includes('demo-52-n'));
     fs.rmSync(noTmux, { recursive: true, force: true });
+  } finally { F.done(); }
+});
+
+test('a window list that fails relaunches nothing and starts no second window; read again, the gone worker comes back', { skip: !hasTmux }, async () => {
+  const F = fixture('unknown');
+  try {
+    const now = new Date().toISOString();
+    F.worker('demo-09-u', { at: now });
+    // a session made after the launch: what a reboot leaves, so a gone window is relaunched
+    await until(() => Math.floor(Date.now() / 1000) > Math.floor(Date.parse(now) / 1000), 'the second after the launch');
+    F.ensureSession();
+    const failing = { ...UNDER(F), ...tmuxShim(F, 'if [ "$1" = list-windows ]; then echo "server busy" >&2; exit 1; fi') };
+    assert.doesNotMatch(F.tick(failing), /relaunched/, 'an unread list is not an empty one');
+    sleepMs(300);
+    assert.deepEqual(F.relaunched(), []);
+    assert.match(F.tick(UNDER(F)), /relaunched demo-09-u/, 'once the list answers, the window is gone and it comes back');
+    await until(() => F.relaunched().length === 1, 'resumed');
+    // a worker start beside its live window, with the list failing: refused, never a second window
+    const r = F.run(['worker', 'demo-09-u', '--resume'], failing);
+    assert.notEqual(r.status, 0, r.stdout);
+    assert.match(r.stderr, /tmux did not answer about the windows of/);
+    assert.equal(F.windows().filter((w) => w === 'demo-09-u').length, 1, 'one window');
   } finally { F.done(); }
 });

@@ -1,6 +1,7 @@
 // kit-995: the Jobs page (index.html's settings lines): renderJobs.
+import { cardHtml } from '../../shared/ui/card';
 import { bindPageTables, pageTable } from '../autonomy';
-import { recEvery, recKind, recLast, recList, recNext, recProposals, recWord } from '../peek-kinds';
+import { recBuiltinNext, recEvery, recKind, recLast, recList, recNext, recProposals, recWord } from '../peek-kinds';
 import { peekKindsState } from '../peek-kinds/state';
 import { esc } from '../shell';
 import { $ } from '../shell/page';
@@ -11,7 +12,6 @@ import { cardHead, when } from '../words';
 type Loose = any;
 
 
-// ui-candidate: card
 export function renderJobs() {
   // kit-169: the Jobs page under Autonomy (#jobs): every job, what the loop noticed (a row per signal), the kit's
   // built-ins and the proposed jobs, four section cards whose record tables' rows open their peek. It reads only
@@ -27,7 +27,7 @@ export function renderJobs() {
   const sigs = (e: Loose) => (Array.isArray(e.signals) ? e.signals.filter((s: Loose) => s && typeof s === 'object') : []);
   const sigBadge = (s: Loose) => `<span class="badge medium">${esc(recWord(peekKindsState.REC_SIGNAL_WORDS, s.kind) ?? String(s.kind ?? ''))}</span>`;
   const jobOpen = (e: Loose) => `recurring/${encodeURIComponent(e.name)}`;
-  const card = (jp: Loose, icon: Loose, label: Loose, body: Loose, extra: Loose = '') => `<div class="card flush c12" data-jp="${jp}">${cardHead(icon, label, { extra })}${body}</div>`;
+  const card = (jp: Loose, icon: Loose, label: Loose, body: Loose, extra: Loose = '') => cardHtml({ flush: true, className: 'c12', data: { jp }, html: `${cardHead(icon, label, { extra })}${body}` });
   const jobsBody = pageTable('jobs:jobs', ['Job', 'Kind', 'Every', 'Last run', 'Next', 'Fails in a row', 'Noticed'], (es as Loose).map((e: Loose) => ({
     cells: [esc(e.title || e.name), esc(recKind(e)), esc(recEvery(e, true)), recLast(e.last), esc(recNext(e)), esc(Number.isFinite(e.fails_in_a_row) ? e.fails_in_a_row : ''), sigs(e).length ? sigs(e).map(sigBadge).join(' ') : '—'],
     sort: [undefined, undefined, undefined, e.last?.at ?? null, e.kind === 'chore' && e.state === 'held' ? null : e.next_at ?? null, undefined, undefined],
@@ -39,8 +39,8 @@ export function renderJobs() {
     open: jobOpen(e),
   })));
   const builtinBody = pageTable('jobs:builtin', ['Job', 'Every', 'Last', 'Next'], (bs as Loose).map((b: Loose) => ({
-    cells: [esc(recWord(peekKindsState.REC_BUILTIN, b.name) ?? b.name), esc(recEvery({ every: b.every }, true)), esc(b.last_at ? when(b.last_at) : ''), esc(b.next_at ? when(b.next_at) : '')],
-    sort: [undefined, undefined, b.last_at ?? null, b.next_at ?? null],
+    cells: [esc(recWord(peekKindsState.REC_BUILTIN, b.name) ?? b.name), esc(recEvery({ every: b.every }, true)), esc(b.last_at ? when(b.last_at) : ''), recBuiltinNext(b)],
+    sort: [undefined, undefined, b.last_at ?? null, b.next_due ?? b.next_at ?? null],
     open: `builtin/${encodeURIComponent(b.name)}`,
   })));
   const proposalsBody = pageTable('jobs:proposals', ['Proposed job', 'Status', 'Asked'], (ps as Loose).map((x: Loose) => ({

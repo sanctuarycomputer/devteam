@@ -3,6 +3,9 @@ on:
   pull_request:
   push:
     branches: [main]
+# the token reads the repo and nothing else: no job here writes to GitHub
+permissions:
+  contents: read
 # A newer push to a pull request cancels its older run, so the org's runners aren't spent on a
 # stale head. A push to main is in a group of its own (its run id): never cancelled, never queued
 # behind another. Keyed on the PR's number, not its branch name, which forks can share.
@@ -29,41 +32,49 @@ jobs:
       matrix:
         include:
           - { node: 18, part: chain, key: chain, groups: chain, shard: '' }
-          - { node: 18, part: rest 1/7, key: rest-1, groups: 'rest,chrome', shard: 1/7, alone: true, gitleaks: true }
-          - { node: 18, part: rest 2/7, key: rest-2, groups: 'rest,chrome', shard: 2/7, gitleaks: true }
-          - { node: 18, part: rest 3/7, key: rest-3, groups: 'rest,chrome', shard: 3/7, gitleaks: true }
-          - { node: 18, part: rest 4/7, key: rest-4, groups: 'rest,chrome', shard: 4/7, gitleaks: true }
-          - { node: 18, part: rest 5/7, key: rest-5, groups: 'rest,chrome', shard: 5/7, gitleaks: true }
-          - { node: 18, part: rest 6/7, key: rest-6, groups: 'rest,chrome', shard: 6/7, gitleaks: true }
-          - { node: 18, part: rest 7/7, key: rest-7, groups: 'rest,chrome', shard: 7/7, gitleaks: true }
+          - { node: 18, part: rest 1/8, key: rest-1, groups: 'rest,chrome', shard: 1/8, alone: true, gitleaks: true }
+          - { node: 18, part: rest 2/8, key: rest-2, groups: 'rest,chrome', shard: 2/8, gitleaks: true }
+          - { node: 18, part: rest 3/8, key: rest-3, groups: 'rest,chrome', shard: 3/8, gitleaks: true }
+          - { node: 18, part: rest 4/8, key: rest-4, groups: 'rest,chrome', shard: 4/8, gitleaks: true }
+          - { node: 18, part: rest 5/8, key: rest-5, groups: 'rest,chrome', shard: 5/8, gitleaks: true }
+          - { node: 18, part: rest 6/8, key: rest-6, groups: 'rest,chrome', shard: 6/8, gitleaks: true }
+          - { node: 18, part: rest 7/8, key: rest-7, groups: 'rest,chrome', shard: 7/8, gitleaks: true }
+          - { node: 18, part: rest 8/8, key: rest-8, groups: 'rest,chrome', shard: 8/8, gitleaks: true }
           - { node: 20, part: chain, key: chain, groups: chain, shard: '' }
-          - { node: 20, part: rest 1/7, key: rest-1, groups: 'rest,chrome', shard: 1/7, alone: true, gitleaks: true }
-          - { node: 20, part: rest 2/7, key: rest-2, groups: 'rest,chrome', shard: 2/7, gitleaks: true }
-          - { node: 20, part: rest 3/7, key: rest-3, groups: 'rest,chrome', shard: 3/7, gitleaks: true }
-          - { node: 20, part: rest 4/7, key: rest-4, groups: 'rest,chrome', shard: 4/7, gitleaks: true }
-          - { node: 20, part: rest 5/7, key: rest-5, groups: 'rest,chrome', shard: 5/7, gitleaks: true }
-          - { node: 20, part: rest 6/7, key: rest-6, groups: 'rest,chrome', shard: 6/7, gitleaks: true }
-          - { node: 20, part: rest 7/7, key: rest-7, groups: 'rest,chrome', shard: 7/7, gitleaks: true }
+          - { node: 20, part: rest 1/8, key: rest-1, groups: 'rest,chrome', shard: 1/8, alone: true, gitleaks: true }
+          - { node: 20, part: rest 2/8, key: rest-2, groups: 'rest,chrome', shard: 2/8, gitleaks: true }
+          - { node: 20, part: rest 3/8, key: rest-3, groups: 'rest,chrome', shard: 3/8, gitleaks: true }
+          - { node: 20, part: rest 4/8, key: rest-4, groups: 'rest,chrome', shard: 4/8, gitleaks: true }
+          - { node: 20, part: rest 5/8, key: rest-5, groups: 'rest,chrome', shard: 5/8, gitleaks: true }
+          - { node: 20, part: rest 6/8, key: rest-6, groups: 'rest,chrome', shard: 6/8, gitleaks: true }
+          - { node: 20, part: rest 7/8, key: rest-7, groups: 'rest,chrome', shard: 7/8, gitleaks: true }
+          - { node: 20, part: rest 8/8, key: rest-8, groups: 'rest,chrome', shard: 8/8, gitleaks: true }
           - { node: 22, part: chain, key: chain, groups: chain, shard: '' }
-          - { node: 22, part: rest 1/5, key: rest-1, groups: rest, shard: 1/5, alone: true, gitleaks: true }
-          - { node: 22, part: rest 2/5, key: rest-2, groups: rest, shard: 2/5, gitleaks: true }
-          - { node: 22, part: rest 3/5, key: rest-3, groups: rest, shard: 3/5, gitleaks: true }
-          - { node: 22, part: rest 4/5, key: rest-4, groups: rest, shard: 4/5, gitleaks: true }
-          - { node: 22, part: rest 5/5, key: rest-5, groups: rest, shard: 5/5, gitleaks: true }
-          - { node: 22, part: chrome 1/4, key: chrome-1, groups: chrome, shard: 1/4 }
-          - { node: 22, part: chrome 2/4, key: chrome-2, groups: chrome, shard: 2/4 }
-          - { node: 22, part: chrome 3/4, key: chrome-3, groups: chrome, shard: 3/4 }
-          - { node: 22, part: chrome 4/4, key: chrome-4, groups: chrome, shard: 4/4 }
+          - { node: 22, part: rest 1/7, key: rest-1, groups: rest, shard: 1/7, alone: true, gitleaks: true }
+          - { node: 22, part: rest 2/7, key: rest-2, groups: rest, shard: 2/7, gitleaks: true }
+          - { node: 22, part: rest 3/7, key: rest-3, groups: rest, shard: 3/7, gitleaks: true }
+          - { node: 22, part: rest 4/7, key: rest-4, groups: rest, shard: 4/7, gitleaks: true }
+          - { node: 22, part: rest 5/7, key: rest-5, groups: rest, shard: 5/7, gitleaks: true }
+          - { node: 22, part: rest 6/7, key: rest-6, groups: rest, shard: 6/7, gitleaks: true }
+          - { node: 22, part: rest 7/7, key: rest-7, groups: rest, shard: 7/7, gitleaks: true }
+          - { node: 22, part: chrome 1/5, key: chrome-1, groups: chrome, shard: 1/5 }
+          - { node: 22, part: chrome 2/5, key: chrome-2, groups: chrome, shard: 2/5 }
+          - { node: 22, part: chrome 3/5, key: chrome-3, groups: chrome, shard: 3/5 }
+          - { node: 22, part: chrome 4/5, key: chrome-4, groups: chrome, shard: 4/5 }
+          - { node: 22, part: chrome 5/5, key: chrome-5, groups: chrome, shard: 5/5 }
           - { node: 24, part: chain, key: chain, groups: chain, shard: '' }
-          - { node: 24, part: rest 1/5, key: rest-1, groups: rest, shard: 1/5, alone: true, gitleaks: true }
-          - { node: 24, part: rest 2/5, key: rest-2, groups: rest, shard: 2/5, gitleaks: true }
-          - { node: 24, part: rest 3/5, key: rest-3, groups: rest, shard: 3/5, gitleaks: true }
-          - { node: 24, part: rest 4/5, key: rest-4, groups: rest, shard: 4/5, gitleaks: true }
-          - { node: 24, part: rest 5/5, key: rest-5, groups: rest, shard: 5/5, gitleaks: true }
-          - { node: 24, part: chrome 1/4, key: chrome-1, groups: chrome, shard: 1/4 }
-          - { node: 24, part: chrome 2/4, key: chrome-2, groups: chrome, shard: 2/4 }
-          - { node: 24, part: chrome 3/4, key: chrome-3, groups: chrome, shard: 3/4 }
-          - { node: 24, part: chrome 4/4, key: chrome-4, groups: chrome, shard: 4/4 }
+          - { node: 24, part: rest 1/7, key: rest-1, groups: rest, shard: 1/7, alone: true, gitleaks: true }
+          - { node: 24, part: rest 2/7, key: rest-2, groups: rest, shard: 2/7, gitleaks: true }
+          - { node: 24, part: rest 3/7, key: rest-3, groups: rest, shard: 3/7, gitleaks: true }
+          - { node: 24, part: rest 4/7, key: rest-4, groups: rest, shard: 4/7, gitleaks: true }
+          - { node: 24, part: rest 5/7, key: rest-5, groups: rest, shard: 5/7, gitleaks: true }
+          - { node: 24, part: rest 6/7, key: rest-6, groups: rest, shard: 6/7, gitleaks: true }
+          - { node: 24, part: rest 7/7, key: rest-7, groups: rest, shard: 7/7, gitleaks: true }
+          - { node: 24, part: chrome 1/5, key: chrome-1, groups: chrome, shard: 1/5 }
+          - { node: 24, part: chrome 2/5, key: chrome-2, groups: chrome, shard: 2/5 }
+          - { node: 24, part: chrome 3/5, key: chrome-3, groups: chrome, shard: 3/5 }
+          - { node: 24, part: chrome 4/5, key: chrome-4, groups: chrome, shard: 4/5 }
+          - { node: 24, part: chrome 5/5, key: chrome-5, groups: chrome, shard: 5/5 }
     runs-on: ubuntu-latest
     timeout-minutes: 12
     env:
@@ -71,8 +82,29 @@ jobs:
       # machine of their own (or none), never the runner's
       DEVTEAM_CGROUP: /nonexistent/devteam-cgroup
       DEVTEAM_MEMINFO: /nonexistent/devteam-meminfo
+      # each file's watchdog 3 times its time in test/timings.json, 120 s to 300 s; the chain and the
+      # LONG files keep their 600: a hung file of a few seconds is stopped in 2 min, not 5 (run.mjs)
+      DEVTEAM_TEST_FIT_TIMEOUTS: '1'
       # this job's files, for both its --list and its run, so what the tests job checks is what ran
       RUN_ARGS: --group ${{ matrix.groups }}${{ matrix.shard && format(' --shard {0}', matrix.shard) || '' }}
+      # files at once in the test step, per group, in halves of the runner's CPU count: 2 is nproc, 3 is
+      # 1.5 x nproc, 4 is 2 x nproc, rounded down (chrome for the chrome shards, rest for every other job;
+      # the chain is one file). kit-1200 ran each setting twice in full on one main (29e25d84), and took
+      # per group the fewest median summed job-minutes among the settings with no test failure (bar main's
+      # known flakes), base timeout or step limit, the lowest setting within 5% of it:
+      #   rest    2: 191.6 min (slowest job 9.2 min, cpu busy 64-91%)   chosen
+      #           3: 177.85 min (9.7, cpu 86-100%): out, base timeouts in world-approval,
+      #              session-start-from-origin and split-gateway
+      #           4: 181.35 min (9.7, cpu 85-100%): out, base timeouts in 11 files, test failures in
+      #              package-source-switch and box-health-pool
+      #   chrome  2: 59.45 min (8.9 min, cpu 60-88%)
+      #           3: 55.35 min (9.4 min, cpu 82-99%)   chosen
+      #           4: 50 min (8 min, cpu 80-99%): least, but out: in its two runs at the chosen settings
+      #              (the weights run) chrome hit a base timeout and a test failure no main run had shown;
+      #              an earlier series' run on another main had that test failure too; 5 of its 6 runs on
+      #              any main had a red chrome job, 2 with a failure the rule above does not excuse
+      # choice: rest 2, chrome 3 (kit-1200's verification.md has every run's table, and the ruling)
+      CONCURRENCY_HALVES: ${{ matrix.groups == 'chrome' && '3' || '2' }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -137,14 +169,15 @@ jobs:
           DEVTEAM_TEST_SOPS: ${{ matrix.gitleaks && '1' || '' }}
         run: node test/run.mjs --concurrency "$(nproc)" --group alone
       # runs after a red alone step too, so one job shows every failure
-      - if: ${{ !cancelled() }}
+      - name: test
+        if: ${{ !cancelled() }}
         timeout-minutes: 11
         env:
           DEVTEAM_TEST_GITLEAKS: ${{ matrix.gitleaks && '1' || '' }}
           DEVTEAM_TEST_SOPS: ${{ matrix.gitleaks && '1' || '' }}
         run: |
           # shellcheck disable=SC2086 # RUN_ARGS is several words
-          node test/run.mjs --concurrency "$(nproc)" $RUN_ARGS
+          node test/run.mjs --concurrency "$(( $(nproc) * CONCURRENCY_HALVES / 2 ))" $RUN_ARGS
       # run.mjs names a hung file itself. This lists what is still running when a step's or the
       # job's limit ends it instead (the runner itself hung): a step timeout signals only its shell.
       - if: failure() || cancelled()

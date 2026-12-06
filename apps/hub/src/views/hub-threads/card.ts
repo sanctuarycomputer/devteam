@@ -2,10 +2,13 @@
 // statement for statement from hub.html at 91c788ae by checks/gen.mjs (the ticket's records), in H's order and words.
 // Nothing runs at the module's top level but its declarations.
 import { OP_PART_WORDS, tCardState, tKey, TL_ICON, TL_SEEN, tOpWords, tPins, tUnread, tWhere, when } from '../../lib/hub-threads-rules';
-import { el } from '../hub-overview';
+import { escHtml } from '@shared/shell/shell';
+import { buttonHtml } from '@shared/ui/button';
+import { el, htmlEl } from '../hub-overview';
 import { $ } from '../hub-shell/panes';
 import { lsGet, lsSet, tlActive, tlBytes, tlDraftGet, tlPlaceCard, tlTarget } from './layer';
 import { presHere } from './presence';
+import { cbGrow, compoundBox } from './compound-box';
 import { tlRefresh } from './send';
 import { hubShellState as hs } from '../hub-shell/state';
 import { hubThreadsState } from './state';
@@ -23,12 +26,7 @@ export function tlCardFrame(card: Loose) {
   title.id = 'tl-c-title';
   const acts = el('span');
   acts.id = 'tl-c-acts';
-  // ui-candidate: button
-  const x = el('button', 'btn ghost x', '×');
-  x.type = 'button';
-  x.dataset.tlClose = '';
-  x.title = 'Put this card away';
-  x.setAttribute('aria-label', 'Put this card away');
+  const x = htmlEl(buttonHtml({ type: 'button', className: 'btn ghost x', data: { 'tl-close': '' }, title: 'Put this card away', label: 'Put this card away', html: '×' }));
   head.append(title, el('span', 'grow'), acts, x);
   const ctx = el('div');
   ctx.id = 'tl-c-ctx';
@@ -41,19 +39,16 @@ export function tlCardFrame(card: Loose) {
   const compose = el('div', 'tl-compose');
   const ta = el('textarea');
   ta.id = 'tl-c-text';
-  ta.rows = 2;
+  ta.rows = 1;
   ta.placeholder = 'Message';
+  const send = htmlEl(buttonHtml({ type: 'button', className: 'btn', data: { 'tl-send': '' }, html: 'Send' }));
   const row = el('div', 'row-inline');
   const bytes = el('span', 'small');
   bytes.id = 'tl-c-bytes';
   const err = el('span', 'err');
   err.id = 'e-tl';
-  // ui-candidate: button
-  const send = el('button', 'btn', 'Send');
-  send.type = 'button';
-  send.dataset.tlSend = '';
-  row.append(bytes, err, el('span', 'grow'), send);
-  compose.append(ta, row);
+  row.append(bytes, err);
+  compose.append(compoundBox(card.dataset.key, ta, send), row);
   card.replaceChildren(head, ctx, turns, state, note, compose);
 }
 // What the thread is about, as the page named it then: the project, the part, what it showed.
@@ -80,8 +75,7 @@ export function tlCardBody(t: Loose) {
   if (actsEl.dataset.is !== acts) {
     actsEl.dataset.is = acts;
     actsEl.replaceChildren();
-    // ui-candidate: button
-    if (acts) { const b = el('button', 'btn ghost', acts); b.type = 'button'; b.dataset[acts === 'Reopen' ? 'tlReopen' : 'tlEnd'] = ''; b.title = acts === 'Reopen' ? 'Open this thread again' : 'This thread is done: the operator is told nothing more in it'; actsEl.append(b); }
+    if (acts) actsEl.append(htmlEl(buttonHtml({ type: 'button', className: 'btn ghost', data: { [acts === 'Reopen' ? 'tl-reopen' : 'tl-end']: '' }, title: acts === 'Reopen' ? 'Open this thread again' : 'This thread is done: the operator is told nothing more in it', html: escHtml(acts) })));
   }
   const s = t ? t.subject : TL.draft.subject;
   const ctxEl = $('tl-c-ctx');
@@ -111,17 +105,22 @@ export function tlCard() {
   if (!t && !TL.draft) { card.hidden = true; card.dataset.key = ''; return; }
   // an unsent draft is kept per subject, so words left on one card don't appear on another
   const key = t ? t.id : `new:${tKey(TL.draft.subject) ?? 'none'}`;
+  // a box made or shown now takes the height of its words once it is laid out
+  let grow = card.hidden;
   if (card.dataset.key !== key) {
     // the first words make the draft a thread, and the card its own: the composer keeps the focus
     const writing = document.activeElement?.id === 'tl-c-text';
+    // its pills stay with their key: tlSend moves a pending card's when its send resolves (resolveAttach)
     card.dataset.key = key;
     tlCardFrame(card);
     $('tl-c-text').value = tlDraftGet(key);
     tlBytes();
     TL.turnsSig = '\u0000';
     if (writing) $('tl-c-text').focus();
+    grow = true;
   }
   card.hidden = false;
+  if (grow) cbGrow($('tl-c-text'));
   tlCardBody(t);
   tlPlaceCard();
   // one card poll at a time, and only while the Overview is what the owner is looking at
@@ -152,8 +151,7 @@ export function tlPins() {
   for (const [id, b] of have) if (!pins.some((x: Loose) => x.id === id) && !tlHeld(b)) b.remove();
   for (const x of pins) {
     let b = have.get(x.id);
-    // ui-candidate: button
-    if (!b) { b = document.createElement('button'); b.type = 'button'; b.dataset.tlPin = x.id; box.append(b); }
+    if (!b) { b = htmlEl(buttonHtml({ type: 'button', data: { 'tl-pin': x.id } })); box.append(b); }
     if (b.className !== x.cls) b.className = x.cls;
     if (b.style.left !== x.left) b.style.left = x.left;
     if (b.style.top !== x.top) b.style.top = x.top;
@@ -168,7 +166,6 @@ export function tlDock() {
   const open = TL.threads.filter((t: Loose) => t.status === 'open');
   const nums = new Map([...open].sort((a: Loose, b: Loose) => a.created_at.localeCompare(b.created_at)).map((t: Loose, i: Loose) => [t.id, i + 1]));
   const unread = open.some((t: Loose) => tUnread(t, tlSeenAt(t.id)));
-  // ui-candidate: pill
   const pill = $('tl-pill');
   // set only when it changed: a pill rewritten on every poll would drop a press on it
   const pillSig = `${open.length}|${unread}`;
@@ -193,14 +190,10 @@ export function tlDock() {
     opEl.hidden = !note;
     opEl.className = `tl-op${w.ok && !TL.opNote ? '' : ' warn'}`;
     opEl.replaceChildren(el('span', '', note));
-    // ui-candidate: button
-    if (starts) { const b = el('button', 'btn ghost', 'Start the operator'); b.type = 'button'; b.dataset.tlStart = ''; b.title = 'Starts the operator in a tmux session of its own, with its own conversation if it has one. Never a second one.'; opEl.append(b); }
+    if (starts) opEl.append(htmlEl(buttonHtml({ type: 'button', className: 'btn ghost', data: { 'tl-start': '' }, title: 'Starts the operator in a tmux session of its own, with its own conversation if it has one. Never a second one.', html: 'Start the operator' })));
   }
   const row = (t: Loose) => {
-    // ui-candidate: list-row
-    const b = el('button', 'tl-row');
-    b.type = 'button';
-    b.dataset.tlOpen = t.id;
+    const b = htmlEl(buttonHtml({ type: 'button', className: 'tl-row', data: { 'tl-open': t.id } }));
     if (t.status === 'open') b.append(el('span', 'tl-n', nums.get(t.id)));
     const r = el('span', 'tl-r');
     r.append(el('b', '', t.title), el('span', 'small muted', `${tWhere(t.subject)}${t.subject?.root && !tlTarget(t.subject) ? ' · not on the Overview now' : ''}`));

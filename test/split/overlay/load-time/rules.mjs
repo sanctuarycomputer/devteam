@@ -19,6 +19,7 @@
 //   shared-state  refuses every write left, in any form, to another module's let, in every lib module
 //                 and the entry (a write through a renamed import included): an import can't be assigned
 import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import { items } from '../../lib/js.mjs';
 import { readModule } from '../../lib/verify.mjs';
 
@@ -83,6 +84,10 @@ export function exprEnd(c, i) {
 }
 // every function in c: arrows, function expressions or declarations, and methods: [{ start, end, body }]
 export function functions(c) {
+  // the same text gives the same functions: a build asks about each text several times, so each answer is
+  // remembered for this process and handed out as a fresh copy no caller can change (kit-1203)
+  const memo = (functions.memo ??= new Map());
+  if (memo.has(c)) return memo.get(c).map((f) => ({ ...f }));
   const out = [];
   for (let i = c.indexOf('=>'); i >= 0; i = c.indexOf('=>', i + 2)) {
     const p = prevNon(c, i - 1);
@@ -108,6 +113,7 @@ export function functions(c) {
     const b = pc < 0 ? -1 : nextNon(c, pc + 1);
     if (b >= 0 && c[b] === '{') out.push({ start: at, end: match(c, b) + 1, body: b });
   }
+  memo.set(c, out.map((f) => ({ ...f })));
   return out;
 }
 function runsNow(c, f) {
@@ -303,6 +309,16 @@ function ruleEntry(t) {
   return { changed, refused };
 }
 
+// Declarations a running kit reads as text, never runs: kit-978's reader (ownerSettingsChanged) reads
+// SETTINGS_DEFAULTS as `const` or `export const` literal data in exactly one scripts/**/*.mjs. One that
+// would move (it reads another module's const while it loads) goes to state instead, as the same
+// `export const`, where its `export let` would have stood (its rank: the source's order); it is no let
+// and init never assigns it. It may read only state's own consts declared above that place: no binding of
+// another module (a function declaration's name included), no name only init assigns.
+export const KEPT = ['SETTINGS_DEFAULTS'];
+// what the init rule declares in state after all its entries
+const APPENDED = ['ENTRY', 'init'];
+
 // init: move load-time work into init() in state. The names it makes init-assigned lets, for setters
 // to leave alone (only init assigns them, in their own module).
 let initNames = new Set(), initLets = new Set();
@@ -344,9 +360,39 @@ function ruleInit(t) {
   const lets = new Map(); // module file -> [{ idx, line }] export let lines to place in state, by rank
   const drop = new Map(); // module file -> Set of body line numbers taken out
   const take = (m, from, to) => { if (!drop.has(m.file)) drop.set(m.file, new Set()); for (let k = from; k <= to; k++) drop.get(m.file).add(k); };
+  // KEPT declarations that move: [{ rank, lines }], placed in state at their rank, as the lets are
+  const kept = [];
+  const placed = new Map(owner);
+  for (const n of late) placed.set(n, STATE);
   for (const u of moved) {
     const m = u.mod;
     const lines = linesOf(m, u.from, u.to);
+    if (u.kind === 'init' && u.names.some((n) => KEPT.includes(n))) {
+      const at = u.it.line - u.from;
+      const own = lines[at].replace(/^export\s+/, '');
+      const site = `${m.file} ${u.name}`;
+      if (u.names.length !== 1 || !/^const\s+[A-Za-z_$][\w$]*\s*=/.test(own)) { refused.push({ site, why: `${u.name} is read as literal data, as \`export const\` (kit-978), and this declaration is no const of one name` }); continue; }
+      // in state at its rank: it may read state's own consts above it, never a late name or another module's binding
+      const rank = [order.get(m.file), u.idx];
+      const why = unitProblems({ ...u, mod: { file: STATE } }, placed, (n) => decl.get(n), new Set([...late].filter((n) => n !== u.names[0])));
+      // literal data does nothing while it loads: work only init may do (the load-time check's own test) is refused
+      const work = unitWork(u, (n) => decl.get(n));
+      if (work) why.push(`does what only init may: ${work}`);
+      for (const { name, call } of mentions(executed(u.code))) {
+        // ENTRY and init are appended after every entry of state's, so after any kept const
+        if (APPENDED.includes(name)) { why.push(`reads ${name}, which state declares after it`); continue; }
+        const d = decl.get(name);
+        // a reference to another module's function declaration: unitProblems lets it pass (the COMMANDS tables), literal data has none
+        if (name !== u.names[0] && !call && d?.kind === 'function' && placed.get(name) !== STATE) { why.push(`reads ${name}, a binding of ${placed.get(name)}`); continue; }
+        if (name === u.names[0] || placed.get(name) !== STATE || late.has(name) || !d || d.mod.file !== STATE) continue;
+        if (order.get(STATE) > rank[0] || (order.get(STATE) === rank[0] && d.idx > rank[1])) why.push(`reads ${name}, which state declares after it`);
+      }
+      if (why.length) { refused.push({ site, why: `${u.name} is read as literal data, as \`export const\` (kit-978), and kept in state it ${[...new Set(why)].join('; ')}` }); continue; }
+      kept.push({ rank, lines: [...lines.slice(0, at), `export ${own}`, ...lines.slice(at + 1)] });
+      take(m, u.from, u.to);
+      changed.push({ file: STATE, decl: u.names[0], site: `from ${m.file}: export const ${u.names[0]}, kept as declared (literal data kit-978's reader reads)` });
+      continue;
+    }
     if (u.kind === 'statements') {
       initLines.push(...lines);
       take(m, u.from, u.to);
@@ -393,7 +439,7 @@ function ruleInit(t) {
     const entries = [];
     m.T.items.forEach((it, idx) => { const ls = linesOf(m, it.from, it.to).filter((_, k) => !gone.has(it.from + k)); if (ls.length) entries.push({ rank: [order.get(m.file), idx], lines: ls }); });
     for (const [, ls] of lets) for (const l of ls) entries.push({ rank: l.rank, lines: [l.line] });
-    entries.push(...carried);
+    entries.push(...carried, ...kept);
     entries.sort((a, b) => a.rank[0] - b.rank[0] || a.rank[1] - b.rank[1]);
     const body = entries.flatMap((e) => e.lines);
     body.push(
@@ -409,7 +455,7 @@ function ruleInit(t) {
     );
     t.write(m.file, bodyText(m, body));
   }
-  changed.push({ file: STATE, decl: 'ENTRY', site: 'the CLI\'s entry file' }, { file: STATE, decl: 'init', site: `${moved.length} load-time units, ${initLines.length} lines` });
+  changed.push({ file: STATE, decl: 'ENTRY', site: 'the CLI\'s entry file' }, { file: STATE, decl: 'init', site: `${moved.length - kept.length} load-time units, ${initLines.length} lines` });
   return { changed, refused };
 }
 
@@ -679,11 +725,92 @@ export function sharedWrites(list) {
   });
 }
 
+// guard (kit-892): the source's Node check and re-exec guard, each with the comment lines above it, leave the
+// modules; the entry (files/cli.mjs) holds them, rewritten to see every module. It runs after entry (whose
+// count of fileURLToPath(import.meta.url) uses then still holds the guard's). Pinned: the two texts as entry
+// leaves them, joined by a newline, hash to GUARD_PIN, or the rule refuses and changes nothing: a guard
+// changed on main makes the tree stale (the split reports it; every check needing stale: [] fails) instead of
+// shipping a tree whose two guards would re-run each other.
+export const GUARD_PIN = 'ea248e78e9490f0a4e85d2dd0e3bdc4ddbe7195164f4678c1784353211c94d0a';
+export const GUARD_HEADS = ["if (Number(process.versions.node.split('.')[0]) < 18) {", '{\n  const self = ENTRY;'];
+// each statement: its first line(s) at column 0 through the next line that is '}' alone, with the comment
+// lines directly above it; [{ file, m, from, to, it }] (body line numbers, 1-based)
+export function guardStatements(t) {
+  const found = GUARD_HEADS.map(() => []);
+  for (const { file, text } of libModules(t)) {
+    const m = readModules([{ file, text }])[0];
+    GUARD_HEADS.forEach((head, h) => {
+      const first = head.split('\n');
+      for (let i = 0; i < m.body.length; i++) {
+        if (!first.every((l, k) => m.body[i + k] === l)) continue;
+        let end = i + first.length;
+        while (end < m.body.length && m.body[end] !== '}') end++;
+        let from = i;
+        while (from > 0 && /^\/\//.test(m.body[from - 1])) from--;
+        const it = m.T.items.find((x) => x.from <= i + 1 && i + 1 <= x.to);
+        found[h].push({ file, m, from: from + 1, to: end + 1, it });
+      }
+    });
+  }
+  return found;
+}
+export const guardText = (s) => s.m.body.slice(s.from - 1, s.to).join('\n');
+function ruleGuard(t) {
+  const found = guardStatements(t);
+  const names = ['the Node check', 'the re-exec guard'];
+  const refused = found.flatMap((f, h) => (f.length === 1 ? [] : [{ site: names[h], why: `the tool can't place it: it is in the split ${f.length} times` }]));
+  if (refused.length) return { changed: [], refused };
+  const [node, guard] = found.map((f) => f[0]);
+  const now = crypto.createHash('sha256').update(`${guardText(node)}\n${guardText(guard)}`).digest('hex');
+  if (now !== GUARD_PIN) return { changed: [], refused: [{ site: 'the Node check and the re-exec guard', why: `the original changed: it is now sha256:${now}, files/cli.mjs was written against sha256:${GUARD_PIN}` }] };
+  const changed = [];
+  for (const file of new Set([node.file, guard.file])) {
+    const mine = [node, guard].filter((s) => s.file === file);
+    const m = mine[0].m;
+    const gone = new Set(mine.flatMap((s) => Array.from({ length: s.to - s.from + 1 }, (_, k) => s.from + k)));
+    t.write(file, bodyText(m, m.body.filter((_, i) => !gone.has(i + 1))));
+    for (const s of mine) changed.push(s.it.kind === 'decl' ? { file, decl: s.it.names[0], site: `${names[[node, guard].indexOf(s)]} -> the entry (files/cli.mjs)` } : { file, item: s.it.kind === 'head' ? '(head)' : `marker ${s.it.names[0]}`, site: `${names[[node, guard].indexOf(s)]} -> the entry (files/cli.mjs)` });
+  }
+  return { changed, refused: [] };
+}
+
+// restart-check (kit-892): the kit watch's check before a restart loads every module in a child process, in
+// place of `node --check` of the entry alone, which passes a tree whose lib module can't load.
+export const RESTART_CHECK = { file: `${LIB}/dashboard/server.mjs`, decl: 'cmdDashboard', from: "execFile(process.execPath, ['--check', self], ", said: 'kit files changed but scripts/devteam.mjs does not parse: ' };
+// the child: node --check of each .mjs beside the entry, then an import of every lib/**/*.mjs, sorted;
+// the first failure is its stderr's first line, naming the file
+export const LOAD_CHECK = [
+  "import { spawnSync } from 'node:child_process'; import fs from 'node:fs'; import path from 'node:path'; import { pathToFileURL } from 'node:url';",
+  'const dir = path.dirname(process.argv[1]);',
+  "const top = fs.readdirSync(dir, { withFileTypes: true }).filter((e) => !e.isDirectory() && e.name.endsWith('.mjs')).map((e) => e.name).sort();",
+  "for (const f of top) { const r = spawnSync(process.execPath, ['--check', path.join(dir, f)], { encoding: 'utf8' }); if (r.status !== 0) { process.stderr.write(`scripts/${f} does not parse: ${String(r.stderr).split('\\n').find((l) => /Error/.test(l)) ?? `exit ${r.status}`}\\n`); process.exit(1); } }",
+  "const lib = []; const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) { if (!e.name.startsWith('.') && e.name !== 'node_modules') walk(p); } else if (e.name.endsWith('.mjs')) lib.push(p); } };",
+  "walk(path.join(dir, 'lib')); lib.sort();",
+  // a link error (a missing export) is thrown importing the first module whose graph holds the bad one; its stack
+  // names the bad one's file, so that is the file said
+  "const rel = (f) => path.relative(dir, f).split(path.sep).join('/');",
+  "for (const f of lib) { try { await import(pathToFileURL(f).href); } catch (e) { const at = /^file:\\/\\/(\\/[^\\n]*?):\\d+$/m.exec(String(e?.stack ?? ''))?.[1]; process.stderr.write(`the kit does not load: scripts/${rel(at ? decodeURIComponent(at) : f)}: ${String(e?.message ?? e).split('\\n')[0]}\\n`); process.exit(1); } }",
+].join('\n');
+function ruleRestartCheck(t) {
+  const { file, decl, from, said } = RESTART_CHECK;
+  const text = t.read(file);
+  const d = text && t.decl(decl);
+  if (!d || d.file !== file) return { changed: [], refused: [{ site: `${file} ${decl}`, why: 'not in the split' }] };
+  const count = (s) => d.text.split(s).length - 1;
+  const bad = [[from, 'the restart check'], [said, 'its message']].filter(([s]) => count(s) !== 1).map(([s, what]) => ({ site: `${file} ${decl}`, why: `${what} (${JSON.stringify(s)}) is there ${count(s)} times, not once` }));
+  if (bad.length) return { changed: [], refused: bad };
+  // function replacers: the child's source holds `$`, which a replacement string would expand
+  t.replace(decl, d.text.replace(from, () => `execFile(process.execPath, ['--input-type=module', '-e', ${JSON.stringify(LOAD_CHECK)}, self], `).replace(said, () => 'kit files changed but '));
+  return { changed: [{ file, decl, site: 'the restart check loads every module in a child process (node --check of the entry alone before)' }], refused: [] };
+}
+
 export const rules = [
   { name: 'entry', apply: ruleEntry },
+  { name: 'guard', apply: ruleGuard },
   { name: 'init', apply: ruleInit },
   { name: 'dispatch', apply: ruleDispatch },
   { name: 'setters', apply: ruleSetters },
+  { name: 'restart-check', apply: ruleRestartCheck },
 ];
 export const checks = [
   { name: 'load-time', run: (t) => ({ changed: [], refused: loadTimeProblems(libModules(t)).map((p) => ({ site: `${p.file} ${p.unit}`, why: p.why.join('; ') })) }) },

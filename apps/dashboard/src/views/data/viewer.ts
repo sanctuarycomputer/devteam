@@ -4,6 +4,7 @@ import { ttPeekPlace } from '../shell';
 import { $ } from '../shell/page';
 import { viewer } from '../shell/state';
 import { thButton, tlOpen, tlRefresh } from '../threads-panel';
+import { viewerPublicFrom } from '../library';
 import { avFpSeen, previewInfo, showArtifact, showPreview, tsBar } from '../viewer';
 import { viewerState } from '../viewer/state';
 // `Loose` is `any`: index.html's values have no declared types. A cast `(x as Loose)` or a `!` is a type only (SWC
@@ -15,7 +16,7 @@ type Loose = any;
 // An artifact's viewer: what /api/view said: the artifact there, or its status (404: nothing there;
 // else 0 for no answer)
 export async function viewerArtifact() {
-  const info = async (slug: Loose, at: Loose) => { try { const r = await fetch(`/api/view?${new URLSearchParams({ kind: 'artifact', slug, at })}`); return { status: r.status, d: r.ok ? await r.json() : null }; } catch { return { status: 0, d: null }; } };
+  const info = async (slug: Loose, at: Loose) => { try { const r = await fetch(`/api/view?${new URLSearchParams({ kind: 'artifact', slug, at })}`); const d = r.ok ? await r.json() : null; viewerPublicFrom(r, d); return { status: r.status, d }; } catch { return { status: 0, d: null }; } };
   let at = viewer()!.at;
   let got = await info(viewer()!.name, at);
   let note: Loose = null;
@@ -40,7 +41,8 @@ export async function viewerArtifact() {
 
 // The viewer's own start: the stage, the layer's threads every 5 s while the tab is seen, the
 // instance's hello (its name) every 30 s, and for an artifact on main its fingerprint every 10 s while
-// seen (/api/view: one artifact describe per ask, for the reload button's hint). A draft's is asked
+// seen (/api/view: one artifact describe per ask, for the reload button's hint, and with it the publish record,
+// the project and the gateway's served map, for the Public tile and ⋯: viewerPublicFrom). A draft's is asked
 // every 2 s by the stage's own poll (avLiveReload: /api/artifact-fp, stat-only), and a tree never changes.
 // Nothing else.
 export async function viewerBoot() {
@@ -82,7 +84,7 @@ export async function viewerBoot() {
     const late = setTimeout(() => stop.abort(), 15000);
     try {
       const r = await fetch(`/api/view?${new URLSearchParams({ kind: 'artifact', slug, at })}`, { signal: stop.signal });
-      if (r.ok) { const j = await r.json(); avFpSeen(j.fp ?? null, j.main_fp ?? null, slug, at); }
+      if (r.ok) { const j = await r.json(); avFpSeen(j.fp ?? null, j.main_fp ?? null, slug, at); viewerPublicFrom(r, j); }
     } catch {} finally { clearTimeout(late); asking = false; }
   }, 10000);
 }

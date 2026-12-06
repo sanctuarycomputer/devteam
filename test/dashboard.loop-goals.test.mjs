@@ -56,12 +56,15 @@ test('the Loop: a card opens its sidepeek; an observation says where it came fro
   // kit-96: the Observe feed is a table, one row per observation, its first cell's [data-subject] naming the record; the
   // card's place line and the young instance's tiles are gone (the place is the peek's Where it sits, checked below)
   const card = (sel) => `#observations tr[data-row]:has([data-subject="observation:${sel}"])`;
+  // a peek in the address (kit-268): the Loop's head with p, the peek's own head (its id decoded once more, as a key
+  // holding a / is written encoded)
+  const peekOnLoop = (head) => `(() => { const h = parseHead(location.hash, SHELL_ROUTES); return h.page === 'loop' && decodeURIComponent(h.state?.p ?? '') === ${JSON.stringify(head)}; })()`;
   await soon(`!!document.querySelector('${card(O1)}')`, 'the observation row');
   // an o- id in text links to its sidepeek
   assert.equal(await p.ev(`document.querySelector('${card(O2)}').querySelector('a[href="#observation/${O1}"]') !== null`), true, 'an o- id in text is a link');
   // a click anywhere on the row (here its first cell, no link in it) opens it
   await click(`${card(O1)} td`);
-  await soon(`location.hash === '#observation/${O1}' && !document.getElementById('drawer').hidden`, 'the observation sidepeek');
+  await soon(`${peekOnLoop(`observation/${O1}`)} && !document.getElementById('drawer').hidden`, 'the observation sidepeek');
   // where it came from, under its properties (kit-88: every peek opens with its properties)
   await soon(`/From the supervisor/.test(document.querySelector('#drawer-body section.attrs + [data-from]')?.textContent ?? '')`, 'where it came from, under the properties');
   // an attribute's value, by its label (its tooltip is the key's title)
@@ -79,14 +82,15 @@ test('the Loop: a card opens its sidepeek; an observation says where it came fro
   await soon(`!!(${sigAt})`, 'the signal row');
   const sig = `#knowledge tr[data-row="${await p.ev(`${sigAt}.dataset.row`)}"]`;
   await click(`${sig} td`);
-  await soon(`decodeURIComponent(location.hash) === '#signal/metrics:flaky-gate:web/e2e' && !document.getElementById('drawer').hidden`, 'the signal sidepeek');
+  await soon(`${peekOnLoop('signal/metrics:flaky-gate:web/e2e')} && !document.getElementById('drawer').hidden`, 'the signal sidepeek');
   await soon(`document.querySelectorAll('#drawer-body .psect-body > ul a[href^="#observation/"]').length === 3`, 'its three observations');
   assert.match(await p.ev(`document.getElementById('drawer-bar-title').textContent`), /Recurring signal/);
   assert.equal(await attr('Unexplained for'), '30 hours');
   // the lineage: Mermaid blocked, the list stands in, every record in it a link
   await p.ev(`document.getElementById('drawer-close').click(); void (MERMAID = Promise.reject(new Error('blocked')))`);
+  // a legacy head assigned on the Loop: rewritten to the Loop's head plus p
   await p.ev(`location.hash = '#observation/${O3}'`);
-  await soon(`document.querySelectorAll('#drawer-body .lineage-list a[href]').length === 2`, 'the lineage as a list');
+  await soon(`location.hash === ${JSON.stringify(`#loop?lt=orient&p=${encodeURIComponent(`observation/${O3}`)}`)} && document.querySelectorAll('#drawer-body .lineage-list a[href]').length === 2`, 'the lineage as a list, over the Loop');
   assert.deepEqual(await p.ev(`[...document.querySelectorAll('#drawer-body .lineage-list a[href]')].map((a) => a.getAttribute('href'))`), [`#observation/${O3}`, `#lesson/${K}`]);
   assert.equal(await p.ev(`document.querySelector('#drawer-body .lineage-list [aria-current]').getAttribute('href')`), `#observation/${O3}`);
   assert.equal(await p.ev(`/flowchart/.test(document.getElementById('drawer-body').textContent)`), false, 'never the Mermaid source');
@@ -102,7 +106,7 @@ test('the Loop: a card opens its sidepeek; an observation says where it came fro
   // the peek at rest (kit-88: it reopened as the last one slid out), so the click lands where the node is
   await soon(`getComputedStyle(document.getElementById('drawer')).transform === 'none'`, 'the peek at rest');
   await click('#drawer-body .lineage svg a.lineage-node:not([aria-current])');
-  await soon(`location.hash === '#lesson/${K}'`, 'a node opens its sidepeek');
+  await soon(peekOnLoop(`lesson/${K}`), 'a node opens its sidepeek');
 });
 
 // kit-287: a goal's approval from the phone, the way the owner presses it (390 px wide, the Inbox's
@@ -155,6 +159,22 @@ test('a goal approval from the phone', { skip: canDrive ? false : 'needs Chrome 
   // setTimeout draws what the press held back), as the presses test has it: a redraw can't replace
   // what is clicked between its press and its release
   const still = async (f) => { await p.ev('window.__still()'); try { await f(); await soon('PRESSED === 0', 'the release handled'); } finally { await p.ev('window.__stir()'); } };
+  // a card is hidden until its row is pressed, and a row is pressed once it is at rest (after a Back
+  // the feed redraws and puts its scroll back)
+  const showCard = async (q) => {
+    const shown = `(() => { const c = document.getElementById('q-${q}'); return !!c && !c.hidden && c.getClientRects().length > 0; })()`;
+    if (await p.ev(shown)) return;
+    for (let i = 0; i < 3 && await p.ev("!!document.querySelector('#th-pane [data-tl-back]')"); i++) {
+      await p.click('#th-pane [data-tl-back]');
+      await p.ev('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))');
+    }
+    const row = `#tl-list [data-feed="q:${q}"]`;
+    await soon(`!document.getElementById('tl-list').hidden && !!document.querySelector('${row}')`, `the row of ${q}`);
+    await p.ev(`document.querySelector('${row}').scrollIntoView({ block: 'center' }); void 0`);
+    await soon(`(() => { const e = document.querySelector('${row}'); if (!e) return false; const r = e.getBoundingClientRect(), k = [r.left, r.top, r.width, r.height].join(); const was = window.__rowAt; window.__rowAt = k; return was === k; })()`, `the row of ${q} at rest`);
+    await p.click(row);
+    await soon(shown, `${q}: its card shown`);
+  };
   await soon(`!!${card(GY.q)} && !!${card(GR.q)} && innerWidth === 390`, 'both approvals, on a phone');
   // kit-300: the cards are the Threads panel's Inbox tab (#th-inbox #questions), which slides in over
   // --dur. A click aims at where its target is, then presses there: aimed while the panel still moves
@@ -180,11 +200,11 @@ test('a goal approval from the phone', { skip: canDrive ? false : 'needs Chrome 
 
   await t.test('a stale pick is refused on the page, and nothing is posted', async () => {
     let said = null;
-    // the click and the read in one still step: no read redraws the card's error line between them
-    await still(async () => { said = await p.ev(`(() => { picks['${GR.q}'] = 'Yes'; window.__posts = []; ${card(GR.q)}.querySelector('[data-answer]').click(); return document.getElementById('e-${GR.q}').textContent; })()`); });
+    // the click and the read in one still step: no read redraws the card's error line between them. kit-715: the press
+    // sends the card's checked radio, not picks, so the stale pick is a checked radio with the old value (put back after)
+    await still(async () => { said = await p.ev(`(() => { const r = ${card(GR.q)}.querySelector('input[data-pick]'), was = [r.value, r.checked]; r.value = 'Yes'; r.checked = true; window.__posts = []; ${card(GR.q)}.querySelector('[data-answer]').click(); [r.value, r.checked] = was; return document.getElementById('e-${GR.q}').textContent; })()`); });
     assert.equal(said, 'Choose Approve, Refine or Let go.');
     assert.deepEqual(JSON.parse(await p.ev('JSON.stringify(window.__posts)')), [], 'nothing posted');
-    await p.ev(`delete picks['${GR.q}']; void 0`);
   });
 
   await t.test('refused, said plainly, and pressed again: recorded once', async () => {
@@ -194,6 +214,7 @@ test('a goal approval from the phone', { skip: canDrive ? false : 'needs Chrome 
     // the pick pressed, and the note written as an input event (a focus from a phone's emulated tap
     // isn't certain on a loaded runner, and typing isn't what this checks), in one still step: no
     // read redraws the card between them
+    await showCard(GR.q);
     await still(async () => {
       await p.click(`#q-${GR.q} input[data-pick][value="Refine"]`);
       await p.ev(`(() => { const ta = ${card(GR.q)}.querySelector('textarea[data-q]'); ta.value = 'a smaller measure'; ta.dispatchEvent(new Event('input', { bubbles: true })); })()`);
@@ -225,6 +246,7 @@ test('a goal approval from the phone', { skip: canDrive ? false : 'needs Chrome 
   });
 
   await t.test('the recommended press is recorded once', async () => {
+    await showCard(GY.q);
     await still(() => p.click(`#q-${GY.q} .choice.rec input[data-pick]`));
     await soon(`${card(GY.q)}.querySelector('.choice.rec input[data-pick]').checked`, 'the recommended choice picked');
     // pressed as the owner presses it, whatever the recommended choice is called: before #337 it was

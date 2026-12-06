@@ -1,6 +1,7 @@
 {
   "file": "test/dashboard-copy.test.mjs",
-  "ticket": "kit-987-text-tests",
-  "sha256": "ace613026035c9b82c99cc943c17a93f80e60c347ef4c8f9615fc9e953f01089",
-  "source_sha256": "10328dbc2e2c105df57444dd26ba413051f96c90e31ad8c5c1a85d0cc90d2a08"
+  "ticket": "kit-1012-hub-e2e",
+  "sha256": "319b680c91bf2da58ad65f51f2b57eac282221f6cda9836a65cba3e1bb4c00a5",
+  "source_sha256": "17cc74212fea0df7ef2f6450482ddaff0fc027109c29363a4b8d9017a299e188",
+  "note": "kit-1012: C3b's hub text is apps/hub/src plus the hub's built index.html and _next/static/chunks/*.js (FLEET_MODES ships from @shared/shell). Before: kit-1113: no copy edit: the source gained kit-714's placeholder (7aa5681a), and the patch applies unchanged."
 }

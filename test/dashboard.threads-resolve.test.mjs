@@ -9,6 +9,12 @@ import { FRAMES, soonIn, POLL_FAST } from './lib/dashboard-page.mjs';
 // The threads page's setup, the one test's own before it was cut in parts (base :3177-3238: a fixture,
 // a dashboard, a Chrome page under POLL_FAST at #goals, and the steps its subtests share), for each
 // part; a part then builds the rest of the state its subtests read, through the kit's commands.
+// a thread that asks (kit-716): the question shows in the bar, with no Resolve, until Ask about this swaps to the chat
+const askChat = async (soon, click, q) => {
+  await soon(`(DATA.questions || []).some((x) => x.id === '${q}') && !!document.querySelector('#tl-c-bar #t-qa-${q}')`, 'the question in the bar');
+  await click('#tl-c-bar [data-qa-chat]');
+};
+
 async function openThreadsPage(t, name) {
   // stopped last-in first-out, each whatever the one before did: the fixture's files go only once the
   // dashboard writing into them has stopped, and one cleanup that throws leaves no Chrome running
@@ -47,7 +53,7 @@ async function openThreadsPage(t, name) {
     if (await p.ev(`!document.querySelector('${tab}')`)) await click('#th-tabs [role="tab"][data-tab="inbox"]');
     await soon(`!!document.querySelector('${tab}')`, 'the Inbox filter');
     if (await p.ev(`document.querySelector('${tab}')?.getAttribute('aria-pressed') !== 'true'`)) await click(tab);
-    await soon(`document.querySelector('${tab}')?.getAttribute('aria-pressed') === 'true' && !!document.getElementById('th-inbox').hidden`, 'the panel on Threads');
+    await soon(`document.querySelector('${tab}')?.getAttribute('aria-pressed') === 'true'`, 'the panel on Threads');
   };
   const goalSel = `#goals-list [data-subject="goal:${F.goal}"]`;
   const shown = (id) => `!document.getElementById('${id}').hidden`;
@@ -112,6 +118,7 @@ test("threads on the dashboard page: Shift and point, the card, the pins and the
     F.sup(['thread', 'ready', T, '--outcome', 'Goal narrowed to EU orders']);
     // the proposal arriving with the card open doesn't swap its sides (kit-714): the reply side's head says so, and Resolve opens the resolve side
     await soon(`document.getElementById('tl-c-prop') && !document.getElementById('tl-c-prop').hidden`, 'an outcome is proposed');
+    await askChat(soon, click, Q2);
     await click('[data-tl-resolve]');
     await soon(`document.querySelector('#tl-c-ready .tl-ready')?.textContent.includes('Goal narrowed to EU orders')`, 'the resolve side');
     assert.match(await p.ev(`document.querySelector('#tl-c-ready .tl-ready').textContent`), /1 question asked here is still open; it stays in the Inbox/);
@@ -157,7 +164,7 @@ test("threads on the dashboard page: Shift and point, the card, the pins and the
   F.sup(['thread', 'reply', T, 'That drops the measure to EU orders; want me to propose the change?', '--no-ask', 'a test of the page, not of asks']);
   // subtest 26's question, left open, and its resolve: the proposal accepted (:3745, :3759, and the
   // owner's accept, :3761's click, by the kit's command), resolved as :3762 waits for
-  F.sup(['thread', 'ask', T, '--question', 'Tell the US team?', '--goal', F.goal, '--stake', '1', '--urgency', '1']);
+  const QU = F.sup(['thread', 'ask', T, '--question', 'Tell the US team?', '--goal', F.goal, '--stake', '1', '--urgency', '1']);
   F.sup(['thread', 'ready', T, '--outcome', 'EU only']);
   F.owner(['thread', 'resolve', T, '--accept']);
   assert.equal(threads().find((x) => x.id === T).status, 'resolved');
@@ -184,6 +191,7 @@ test("threads on the dashboard page: Shift and point, the card, the pins and the
 
   await t.test('a press on Resolve across a read still opens the form', async () => {
     await soon(`!!document.querySelector('[data-tl-resolve]')`, 'Resolve in its header');
+    await askChat(soon, click, QU);
     // held still from finding the button to pressing it, so the press lands on it; a read then lands
     // under the press (the button itself isn't redrawn by it, so this shows the press survives a read,
     // not that a redraw of the header is held)
@@ -230,6 +238,7 @@ test("threads on the dashboard page: Shift and point, the card, the pins and the
 
   await t.test("Resolve in the card's header: a line for how it ended, the open question's warning, Cancel keeps it open", async () => {
     await soon(`!!document.querySelector('[data-tl-resolve]')`, 'Resolve in its header');
+    await askChat(soon, click, QU);
     await click('[data-tl-resolve]');
     await soon(`!!document.getElementById('tl-outcome')`, 'the form');
     assert.match(await p.ev(`document.querySelector('#tl-c-ready .tl-ready').textContent`), /1 question asked here is still open; it stays in the Inbox/);
@@ -278,6 +287,7 @@ test("threads on the dashboard page: Shift and point, the card, the pins and the
     await soon(`document.getElementById('tl-card').dataset.key === '${R}' && !!document.querySelector('[data-tl-resolve]')`, 'its card');
     // no subject: its card is in the Threads panel, which the link opened; pressed once it has slid in
     await soon(`!!document.querySelector('#th-card-slot #tl-card.in-panel') && getComputedStyle(document.getElementById('threads')).transform === 'none'`, 'the panel at rest');
+    await askChat(soon, click, Q);
     await click('[data-tl-resolve]');
     await soon(`!!document.getElementById('tl-outcome')`, 'the form');
     await p.ev(`document.getElementById('tl-outcome').focus()`);

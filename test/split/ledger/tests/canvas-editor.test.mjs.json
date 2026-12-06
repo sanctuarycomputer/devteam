@@ -1,6 +1,6 @@
 {
   "file": "test/canvas-editor.test.mjs",
-  "ticket": "kit-1013-canvas-page",
-  "sha256": "f6d6cd4bd206639722e3cac9c5cb5081e2999fa1dcafa23ee564a6b54c2cb71c",
-  "source_sha256": "ffa0855cc1788b133698bc221785f58a10b617c0493bacf83d7201e361cf78c6"
+  "ticket": "kit-1020-canvas-browser-e2e",
+  "sha256": "96fa2ca71c48f5027f82d05e6a827af93a4f77f45d48d9f038c7b182be807215",
+  "source_sha256": "f949009eb2dcf06a421e2c548ddd022cd6fbcf45d4aef62ff04cde544124bb32"
 }

@@ -1256,6 +1256,753 @@ export function serveGatewayAsset(req, res, hub, policy) {
   return false;
 }
 
+/* client-metadata start */
+// hub-grant@1 §6 (test/contracts/hub-grant.md), the client-metadata fetch (kit-72), the gateway's
+// first way out of the box. createClientMetadata(opts) is the `clientMetadata` that hub-grant's
+// authorize calls when no test answer is given: async (url) => the client's metadata document, or
+// null for any failure, which hub-grant shows as its one fixed reason. Only a request with a live
+// session reaches it (§4, check 0). Its rules, in order: the URL (clientMetadataUrlProblem), the
+// cache, one fetch of a URL at a time and 4 in all, one lookup whose every address must be public
+// (clientMetadataAddressAllowed), a connection to the first of those addresses with TLS checked for
+// the URL's host, a 200 within 5 s of at most 5120 bytes, and the document (clientMetadataDocProblem).
+// The system's lookup is c-ares (resolve4, resolve6), off libuv's threadpool, cancelled at the end;
+// a fetch's slot is held until its lookup has ended. Test hooks, read from createGateway's opts:
+// clientMetadataResolve (async (host) => [{ address, family }], in place of the system's lookup), clientMetadataDial ((address, port) => { host, port }
+// that the socket really opens to, given the checked address) and clientMetadataCa (a PEM trusted
+// besides the system's roots); its clock is grantNow, as the grant server's is.
+const CLIENT_METADATA = { ms: 5000, tryMs: 2000, bytes: 5120, redirectUris: 10, nameBytes: 200, goodMs: 3600e3, badMs: 60e3, atOnce: 4, kept: 500 };
+const cmV4 = (ip) => ip.split('.').reduce((a, o) => a * 256 + Number(o), 0);
+const CM_V4_REFUSED = [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.88.99.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['198.51.100.0', 24], ['203.0.113.0', 24], ['224.0.0.0', 4], ['240.0.0.0', 4]];
+const cmInV4 = (n, [base, bits]) => Math.floor(n / 2 ** (32 - bits)) === Math.floor(cmV4(base) / 2 ** (32 - bits));
+// an IPv6 address (a dotted IPv4 tail allowed) as a 128-bit BigInt
+function cmV6(ip) {
+  let s = ip;
+  const tail = /(\d+\.\d+\.\d+\.\d+)$/.exec(s);
+  if (tail) { const n = cmV4(tail[1]); s = s.slice(0, -tail[1].length) + `${(n >>> 16).toString(16)}:${(n & 0xffff).toString(16)}`; }
+  const [head, rest] = s.split('::');
+  const a = head ? head.split(':') : [];
+  const b = rest !== undefined && rest !== '' ? rest.split(':') : [];
+  const parts = rest === undefined ? a : [...a, ...Array(8 - a.length - b.length).fill('0'), ...b];
+  return parts.reduce((x, h) => (x << 16n) + BigInt(parseInt(h, 16)), 0n);
+}
+const CM_V6_REFUSED = [['::', 128], ['::1', 128], ['::ffff:0:0', 96], ['64:ff9b::', 96], ['100::', 64], ['2001::', 23], ['2001:db8::', 32], ['3fff::', 20], ['2002::', 16], ['fc00::', 7], ['fe80::', 10], ['fec0::', 10], ['ff00::', 8]];
+const cmInV6 = (n, [base, bits]) => (n >> BigInt(128 - bits)) === (cmV6(base) >> BigInt(128 - bits));
+// §6: may an address the client's host resolved to be fetched? public unicast only
+export function clientMetadataAddressAllowed(ip) {
+  const kind = net.isIP(String(ip ?? ''));
+  if (kind === 4) return ip !== '255.255.255.255' && !CM_V4_REFUSED.some((r) => cmInV4(cmV4(ip), r));
+  if (kind === 6) {
+    const n = cmV6(String(ip).toLowerCase().replace(/%.*$/, ''));
+    return cmInV6(n, ['2000::', 3]) && !CM_V6_REFUSED.some((r) => cmInV6(n, r));
+  }
+  return false;
+}
+// §6: why a client_id can't be fetched, or null: https, printable ASCII, no backslash, query,
+// fragment or user info, the host as URL parsing reads it, and a path other than / that §7's
+// raw-path rule passes (no dot segment, %2e, encoded slash or backslash, or doubled slash)
+export function clientMetadataUrlProblem(url) {
+  if (typeof url !== 'string' || !url.startsWith('https://')) return 'not an https URL';
+  if (/[^\x21-\x7e]/.test(url)) return 'a space, control or non-ASCII character';
+  if (/\\|%5c/i.test(url)) return 'a backslash';
+  if (url.includes('#')) return 'a fragment';
+  if (url.includes('?')) return 'a query';
+  const authority = /^https:\/\/([^/]*)/.exec(url)[1];
+  if (authority.includes('@')) return 'user info';
+  let u;
+  try { u = new URL(url); } catch { return 'not a URL'; }
+  const a = authority.toLowerCase();
+  if (u.protocol !== 'https:' || !u.hostname || (a !== u.host && a !== `${u.host}:443`)) return 'a host written in another form';
+  const raw = url.slice(8 + authority.length);
+  if (raw === '' || raw === '/') return 'no path';
+  if (/(^|\/)\.\.?(\/|$)/.test(raw) || /%2e/i.test(raw)) return 'a dot segment';
+  if (/%2f/i.test(raw)) return 'an encoded slash';
+  if (raw.includes('//')) return 'a doubled slash';
+  return null;
+}
+// §6: why a fetched document (parsed) is refused, or null
+export function clientMetadataDocProblem(url, doc) {
+  if (doc === null || typeof doc !== 'object' || Array.isArray(doc)) return 'not a JSON object';
+  if (doc.client_id !== url) return 'client_id differs from the URL';
+  const r = doc.redirect_uris;
+  if (!Array.isArray(r) || r.length < 1 || r.length > CLIENT_METADATA.redirectUris) return 'redirect_uris is not 1 to 10 URIs';
+  if (!r.every((x) => typeof x === 'string' && (grantHttps(x) || grantListedLoopback(x)))) return 'a redirect URI is neither https nor loopback';
+  if (doc.client_name !== undefined && (typeof doc.client_name !== 'string' || Buffer.byteLength(doc.client_name) > CLIENT_METADATA.nameBytes)) return 'client_name is not a string of at most 200 bytes';
+  return null;
+}
+export function createClientMetadata(opts = {}) {
+  const now = () => (opts.grantNow ?? Date.now)();
+  const dial = opts.clientMetadataDial ?? ((address, port) => ({ host: address, port }));
+  // The system's lookup, without the hook: c-ares (resolve4 and resolve6 at once, 2 s a try, two
+  // tries), off libuv's threadpool, so a nameserver that never answers holds no thread the gateway's
+  // files need. onCancel(f) hands the fetch its cancel and says whether the fetch has already
+  // ended, in which case no query starts; else the fetch's end cancels both.
+  const systemLookup = async (host, onCancel) => {
+    const { default: dns } = await import('node:dns');
+    const r = new dns.promises.Resolver({ timeout: CLIENT_METADATA.tryMs, tries: 2 });
+    if (onCancel(() => r.cancel())) return [];
+    const got = await Promise.allSettled([r.resolve4(host), r.resolve6(host)]);
+    return got.flatMap((x, i) => (x.status === 'fulfilled' ? x.value.map((address) => ({ address, family: i ? 6 : 4 })) : []));
+  };
+  // by URL: { doc, until }, a document for an hour and a failure (null) for 60 s, the oldest dropped past 500
+  const cache = new Map();
+  const inFlight = new Map();
+  let active = 0;
+  // one fetch: { doc, settled }. doc is null on any failure, never what came back; settled is when
+  // its lookup has ended (answered, failed or cancelled), which may be after doc.
+  const fetchOnce = (url) => {
+    let settle;
+    const settled = new Promise((r) => { settle = r; });
+    const doc = new Promise((resolve) => {
+      const u = new URL(url);
+      const host = u.hostname.replace(/^\[|\]$/g, '');
+      const port = Number(u.port || 443);
+      let done = false;
+      let req = null;
+      let cancel = null;
+      // 5 s for the whole fetch, the lookup included, from here
+      const timer = setTimeout(() => finish(null), CLIENT_METADATA.ms);
+      function finish(v) {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        cancel?.();
+        req?.destroy();
+        resolve(v);
+      }
+      (async () => {
+        // the host resolved once (an address in the URL is its own answer); every address public
+        const literal = net.isIP(host);
+        let found;
+        if (literal) {
+          settle();
+          found = [{ address: host, family: literal }];
+        } else {
+          const asked = opts.clientMetadataResolve ? opts.clientMetadataResolve(host) : systemLookup(host, (c) => { cancel = c; return done; });
+          Promise.resolve(asked).then(settle, settle);
+          found = await asked;
+        }
+        if (done) return;
+        if (!Array.isArray(found) || !found.length || !found.every((x) => clientMetadataAddressAllowed(x?.address))) return finish(null);
+        const [{ default: https }, { default: tls }] = await Promise.all([import('node:https'), import('node:tls')]);
+        if (done) return;
+        // the connection goes to the address checked; TLS is the URL's host's, never the address's.
+        // agent: false, a fresh agent: no proxy setting of the global agent applies, no socket is shared.
+        const to = dial(found[0].address, port);
+        req = https.request({
+          host: to.host, port: to.port, method: 'GET', path: u.pathname, agent: false,
+          servername: literal ? undefined : host,
+          checkServerIdentity: (_, cert) => tls.checkServerIdentity(host, cert),
+          ...(opts.clientMetadataCa ? { ca: [...tls.rootCertificates, opts.clientMetadataCa] } : {}),
+          headers: { host: u.host, accept: 'application/json' },
+        }, (res) => {
+          // a 200 only: a 3xx is never followed
+          if (res.statusCode !== 200) return finish(null);
+          const parts = [];
+          let n = 0;
+          res.on('data', (c) => {
+            n += c.length;
+            if (n > CLIENT_METADATA.bytes) return finish(null);
+            parts.push(c);
+          });
+          res.on('end', () => {
+            let d = null;
+            try { d = JSON.parse(Buffer.concat(parts).toString('utf8')); } catch { return finish(null); }
+            finish(clientMetadataDocProblem(url, d) ? null : d);
+          });
+          res.on('error', () => finish(null));
+        });
+        req.on('error', () => finish(null));
+        req.end();
+      })().catch(() => { settle(); finish(null); });
+    });
+    return { doc, settled };
+  };
+  return async function clientMetadata(url) {
+    if (clientMetadataUrlProblem(url)) return null;
+    const hit = cache.get(url);
+    if (hit && hit.until > now()) return hit.doc;
+    if (inFlight.has(url)) return inFlight.get(url);
+    if (active >= CLIENT_METADATA.atOnce) return null;
+    active++;
+    const { doc, settled } = fetchOnce(url);
+    const p = doc.then((d) => {
+      cache.delete(url);
+      cache.set(url, { doc: d, until: now() + (d ? CLIENT_METADATA.goodMs : CLIENT_METADATA.badMs) });
+      while (cache.size > CLIENT_METADATA.kept) cache.delete(cache.keys().next().value);
+      return d;
+    }).finally(() => { inFlight.delete(url); });
+    inFlight.set(url, p);
+    // the slot is given back once the lookup has ended too, so at most 4 lookups (8 c-ares queries) are ever out
+    Promise.all([p, settled]).finally(() => { active--; });
+    return p;
+  };
+}
+/* client-metadata end */
+
+/* hub-grant start */
+// hub-grant@1 (test/contracts/hub-grant.md), the gateway's authorization server (kit-71): its
+// metadata (§3), authorize with the consent page and a fresh passkey (§4), the label (§5), tokens
+// and refresh (§9), the person at each use (§10), revoke and the list, and the grants record in
+// state.json's top-level `grants` (§14). The client-metadata fetch (§6) is the region above; the
+// bearer routes, the mark and /mcp (§7, §8, §11, §13) are not here: createHubGrant's `lookup` and
+// `isGrantToken` are what the bearer routes call. Its rules follow the contract's fake
+// (test/lib/hub-grant-fake.mjs). Test hooks, read from createGateway's opts: grantNow (this
+// server's clock) and clientMetadata (async (url) => the client's metadata document or null, in
+// place of the fetch).
+const GRANT_SCOPES = ['hub:read', 'threads:write', 'mcp', 'bridge', 'owner:act'];
+// §7's first table: the audience each scope belongs to; owner:act to either
+const GRANT_AUDIENCE = { 'hub:read': 'root', 'threads:write': 'root', mcp: 'mcp', bridge: 'root', 'owner:act': 'either' };
+const GRANT = {
+  labelBytes: 40, codeMs: 60e3, accessMs: 3600e3, refreshIdleMs: 30 * 86400e3, refreshMaxMs: 90 * 86400e3, consentMs: 10 * 60e3,
+  assertionMs: 2 * 60e3, liveGrants: 20, spentKept: 100, stateChars: 512, lastUsedMs: 60e3, queryBytes: 8 * 1024, formBytes: 16 * 1024,
+  jsonBytes: 4096, inMemory: 100, endedKeptMs: 90 * 86400e3,
+};
+const GRANT_NO_DETAILS = "couldn't read this app's details";
+const GRANT_TOO_MANY = 'revoke one on your People page';
+const GRANT_AUTHORIZE_PARAMS = new Set(['response_type', 'client_id', 'redirect_uri', 'code_challenge', 'code_challenge_method', 'state', 'scope', 'resource', 'label']);
+const GRANT_TOKEN_PARAMS = new Set(['grant_type', 'code', 'redirect_uri', 'client_id', 'code_verifier', 'resource', 'refresh_token', 'scope']);
+const GRANT_PATHS = new Set(['/.well-known/oauth-authorization-server', '/auth/grant/authorize', '/auth/grant/consent/options', '/auth/grant/consent', '/auth/grant/token', '/auth/grant/revoke', '/auth/grant/list']);
+const grantHash = (s) => b64u(sha256(String(s)));
+const grantToken = () => b64u(crypto.randomBytes(32));
+const grantIsObj = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
+const grantEsc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+// §5: why a label (decoded) is bad, or null
+export function grantLabelProblem(label) {
+  if (typeof label !== 'string') return 'no label';
+  if (label === '') return 'the label is empty';
+  if (/\p{Cs}/u.test(label)) return 'the label is not valid UTF-8';
+  if (Buffer.byteLength(label) > GRANT.labelBytes) return `the label is over ${GRANT.labelBytes} bytes`;
+  if (/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(label)) return 'the label holds a control, format or separator character';
+  if (/[[\];%]/.test(label)) return 'the label holds [, ], ; or %';
+  if (/^\p{Zs}|\p{Zs}$/u.test(label)) return 'the label starts or ends with a space';
+  return null;
+}
+// §5: a metadata-document client's label from its client_name: forbidden characters removed, cut
+// on a character boundary to 40 bytes, spaces trimmed; else "an app"
+export function grantLabelFromClientName(name) {
+  if (typeof name !== 'string') return 'an app';
+  let out = '';
+  for (const ch of name.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}[\];%]/gu, '')) {
+    if (Buffer.byteLength(out + ch) > GRANT.labelBytes) break;
+    out += ch;
+  }
+  out = out.replace(/^\p{Zs}+|\p{Zs}+$/gu, '');
+  return out === '' ? 'an app' : out;
+}
+// A query or form as [name, value] pairs in order ('+' a space); a part that won't decode is null.
+const grantDecode = (raw) => { try { return decodeURIComponent(raw.replace(/\+/g, ' ')); } catch { return null; } };
+export function grantPairs(s) {
+  if (!s) return [];
+  return s.split('&').filter((x) => x !== '').map((part) => {
+    const i = part.indexOf('=');
+    return [grantDecode(i < 0 ? part : part.slice(0, i)), i < 0 ? '' : grantDecode(part.slice(i + 1))];
+  });
+}
+const grantGroup = (pairs) => {
+  const m = new Map();
+  for (const [k, v] of pairs) m.set(k, [...(m.get(k) ?? []), v]);
+  return m;
+};
+// §10: may a person hold a scope now?
+export function grantMayHold(person, scope) {
+  if (!person) return false;
+  if (scope === 'hub:read' || scope === 'mcp') return true;
+  if (scope === 'threads:write') return person.level !== 'view';
+  return person.role === 'owner';
+}
+// §4: the kit's own client's redirects: http, 127.0.0.1 or localhost, a port 1 to 65535 written out,
+// then a path or a query; no fragment, no user info
+const GRANT_LOOPBACK = /^http:\/\/(127\.0\.0\.1|localhost):([1-9][0-9]{0,4})([/?][^#]*)?$/;
+const grantKitRedirect = (uri) => { const m = GRANT_LOOPBACK.exec(uri); return Boolean(m && Number(m[2]) <= 65535); };
+const grantHttps = (uri) => {
+  if (typeof uri !== 'string' || uri.includes('#') || !/^https:\/\//.test(uri)) return false;
+  try { const u = new URL(uri); return u.protocol === 'https:' && !u.username && !u.password; } catch { return false; }
+};
+// §6: a listed loopback redirect (127.0.0.1, localhost or [::1], a port or none, then a path),
+// matched with the port left out (RFC 8252 §7.3)
+const GRANT_LISTED_LOOPBACK = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::([1-9][0-9]{0,4}))?(\/[^#]*)$/;
+const grantListedLoopback = (uri) => {
+  const m = typeof uri === 'string' ? GRANT_LISTED_LOOPBACK.exec(uri) : null;
+  return m && (m[2] === undefined || Number(m[2]) <= 65535) ? { host: m[1], rest: m[3] } : null;
+};
+// client: 'devteam', or a metadata document ({ redirect_uris })
+export function grantRedirectAllowed(client, uri) {
+  if (typeof uri !== 'string' || uri.includes('#')) return false;
+  if (client === 'devteam') return grantKitRedirect(uri);
+  if (!grantIsObj(client) || !Array.isArray(client.redirect_uris)) return false;
+  if (client.redirect_uris.includes(uri) && (grantHttps(uri) || grantListedLoopback(uri))) return true;
+  const asked = grantListedLoopback(uri);
+  return Boolean(asked && client.redirect_uris.some((l) => { const x = grantListedLoopback(l); return x && x.host === asked.host && x.rest === asked.rest; }));
+}
+// a client_id that names a metadata document: https, printable ASCII, no space or control (§6)
+const grantClientUrl = (id) => typeof id === 'string' && /^https:\/\/[\x21-\x7e]+$/.test(id) && !/\\|%5c/i.test(id);
+// Each gateway's codes and consent records, in memory, by the opts object it was made with, so the
+// save below (which runs before the server exists, at start) can drop them too.
+const GRANT_MEMORY = new WeakMap();
+// Every save in createGateway goes through this. In that very write: a grant not yet ended whose stamp
+// is not the state's ends `passkeys changed` (the claim, the owner's passkey add and remove, the
+// start-up reset: §14), else one whose person has no row ends `person removed` (a removal: §10); and
+// the codes and consent records of either kind are dropped, so re-adding no one revives them.
+export function hubGrantSave(opts, s) {
+  const mem = GRANT_MEMORY.get(opts);
+  const people = Array.isArray(s?.people) ? new Set(s.people.map((p) => p.id)) : null;
+  const why = (x) => (x.stamp !== s.peopleStamp ? 'passkeys changed' : people && !people.has(x.person) ? 'person removed' : null);
+  if (mem) for (const m of [mem.codes, mem.consents]) for (const [k, x] of m) if (why(x)) m.delete(k);
+  if (!Array.isArray(s?.grants) || !s.grants.some((g) => !g.ended && why(g))) return s;
+  const at = (opts?.grantNow ?? Date.now)();
+  return { ...s, grants: s.grants.map((g) => (!g.ended && why(g) ? { ...g, ended: { at, reason: why(g) } } : g)) };
+}
+// An owner transfer re-stamps (transferTo), but it is this gateway's own write by the signed-in
+// owner, not a reset: the live grants of the old stamp move to the new one in the same write
+// (kit-71 spec D1), and each person's standing is read at its next use (§10).
+// Only a grant whose person still has a row is carried; its scopes are never copied or widened, and
+// each use reads them against the person's standing then (ruling d-20261203-185414579-supervisor).
+export function hubGrantCarry(fromStamp, s) {
+  if (!Array.isArray(s?.grants)) return s;
+  const people = new Set((s.people ?? []).map((p) => p.id));
+  return { ...s, grants: s.grants.map((g) => (!g.ended && g.stamp === fromStamp && people.has(g.person) ? { ...g, stamp: s.peopleStamp } : g)) };
+}
+
+export function createHubGrant(opts, deps) {
+  const { PUB, store, sessionOf, asserted, holderOf, loginAt, doc, send, json, redirect, page, log } = deps;
+  const now = () => (opts.grantNow ?? Date.now)();
+  const clientMetadata = opts.clientMetadata ?? createClientMetadata(opts);
+  const ROOT = `${PUB}/`;
+  const MCP = `${PUB}/mcp`;
+  const audienceKey = (r) => (r === ROOT ? 'root' : r === MCP ? 'mcp' : null);
+  // consent records by id, codes by hash: memory only, each at most 100, the oldest dropped; a
+  // person's consent records at most 10, their oldest dropped, so no page that sends a person's
+  // browser to authorize again and again can push out anyone else's
+  const consents = new Map();
+  const codes = new Map();
+  GRANT_MEMORY.set(opts, { consents, codes });
+  const keep = (m, k, v) => {
+    if (m === consents) { const mine = [...m.values()].filter((x) => x.person === v.person); for (const x of mine.slice(0, Math.max(0, mine.length - 9))) m.delete(x.id); }
+    m.set(k, v);
+    while (m.size > GRANT.inMemory) m.delete(m.keys().next().value);
+  };
+
+  const personOf = (s, id) => (s.people ?? []).find((p) => p.id === id) ?? null;
+  const end = (g, reason) => (g.ended ? g : { ...g, ended: { at: now(), reason } });
+  // why a grant is dead now, or null: ended, another stamp, its person gone, its refresh expired
+  const deadWhy = (s, g) => {
+    if (g.ended) return g.ended.reason;
+    if (g.stamp !== s.peopleStamp) return 'passkeys changed';
+    if (!personOf(s, g.person)) return 'person removed';
+    if (g.refresh_expires <= now()) return 'expired';
+    return null;
+  };
+  const liveCount = (s, pid) => (s.grants ?? []).filter((g) => g.person === pid && !deadWhy(s, g)).length;
+  // the scopes a token opens now: its own (as issued or narrowed), of its audience, that its person may hold now
+  const scopesNow = (s, g, resource, own) => {
+    const k = audienceKey(resource);
+    const p = personOf(s, g.person);
+    return GRANT_SCOPES.filter((x) => g.scopes.includes(x) && (!own || own.includes(x)) && (GRANT_AUDIENCE[x] === k || GRANT_AUDIENCE[x] === 'either') && grantMayHold(p, x));
+  };
+  // one write of the grants: dead ones ended with their reason (stamp-dead ones are hubGrantSave's),
+  // expired access entries dropped, ended grants past 90 days dropped
+  const saveGrants = (s, grants) => {
+    const t = now();
+    const tidy = grants.filter((g) => !g.ended || g.ended.at + GRANT.endedKeptMs > t).map((g) => {
+      const why = !g.ended && g.stamp === s.peopleStamp ? deadWhy(s, g) : null;
+      const x = why ? end(g, why) : g;
+      return x.access.some((a) => a.expires <= t) ? { ...x, access: x.access.filter((a) => a.expires > t) } : x;
+    });
+    store.save({ ...s, grants: tidy });
+  };
+  const withGrant = (s, g) => (s.grants ?? []).map((x) => (x.id === g.id ? g : x));
+
+  const words = (res, status, title, text) => send(res, status, 'text/html; charset=utf-8', doc(grantEsc(title), `<h1>${grantEsc(title)}</h1><p>${grantEsc(text)}</p>`), { 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'", 'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer' });
+  const errorPage = (res, text) => words(res, 400, 'Can\'t sign in', text);
+  const oauthError = (res, error, description, status = 400) => json(res, status, { error, error_description: description });
+  // a body, or null once over max bytes (read to its end, so 413 can be answered)
+  const readBody = (req, max) => new Promise((resolve) => {
+    const parts = [];
+    let n = 0;
+    req.on('data', (c) => { n += c.length; if (n <= max) parts.push(c); });
+    req.on('end', () => resolve(n > max ? null : Buffer.concat(parts).toString('utf8')));
+    req.on('error', () => resolve(null));
+  });
+  const readJsonBody = async (req) => { const t = await readBody(req, GRANT.jsonBytes); if (t === null) return null; try { const v = JSON.parse(t); return grantIsObj(v) ? v : null; } catch { return null; } };
+  // §3: Origin absent or the box's own
+  const originOk = (req, required) => (req.headers.origin === undefined ? !required : req.headers.origin === PUB);
+
+  async function clientOf(id) {
+    if (id === 'devteam') return { id: 'devteam', name: 'devteam', doc: 'devteam', kit: true };
+    if (!grantClientUrl(id) || !clientMetadata) return null;
+    let d = null;
+    try { d = await clientMetadata(id); } catch { d = null; }
+    if (!grantIsObj(d) || d.client_id !== id || !Array.isArray(d.redirect_uris)) return null;
+    return { id, name: typeof d.client_name === 'string' ? d.client_name : null, doc: d, kit: false };
+  }
+
+  // --- authorize (§4) -------------------------------------------------------------------------
+  async function authorize(req, res, rawQuery) {
+    const s = store.load();
+    const who = s.passkeys.length ? sessionOf(req) : null;
+    // 0. no live session: sign in, and back only to this path on the box; nothing else read first
+    if (!who) return redirect(res, s.passkeys.length ? loginAt(`${PUB}/auth/grant/authorize${rawQuery === null ? '' : `?${rawQuery}`}`) : loginAt());
+    const query = rawQuery ?? '';
+    if (Buffer.byteLength(query) > GRANT.queryBytes) return errorPage(res, 'This sign-in request is too long.');
+    const person = who.person;
+    if (person.id === null) return errorPage(res, 'Restart the box first, then sign in again.');
+    const q = grantGroup(grantPairs(query));
+    const one = (k) => (q.get(k)?.length === 1 ? q.get(k)[0] : undefined);
+    // 1. to 4. never redirected
+    const clientId = one('client_id');
+    if (typeof clientId !== 'string') return errorPage(res, 'This sign-in names no app, or more than one.');
+    const client = await clientOf(clientId);
+    if (!client) return errorPage(res, `This app can't sign in: ${GRANT_NO_DETAILS}.`);
+    const redirectUri = one('redirect_uri');
+    if (typeof redirectUri !== 'string' || !grantRedirectAllowed(client.doc, redirectUri)) return errorPage(res, 'This app may not send you back to that address.');
+    let label;
+    if (q.has('label')) {
+      if (q.get('label').length !== 1) return errorPage(res, 'The computer\'s label is given more than once.');
+      label = one('label');
+      const bad = label === null ? 'the label is not valid UTF-8' : grantLabelProblem(label);
+      if (bad) return errorPage(res, `The computer's label can't be used: ${bad}.`);
+    } else if (client.kit) return errorPage(res, 'devteam login sends the computer\'s label; this sign-in has none.');
+    else label = grantLabelFromClientName(client.name);
+    const s2 = store.load();
+    if (liveCount(s2, person.id) >= GRANT.liveGrants) return errorPage(res, `You have ${GRANT.liveGrants} computers and apps signed in: ${GRANT_TOO_MANY}.`);
+    // from here every error goes back to the redirect, with iss
+    const state = one('state');
+    const goodState = typeof state === 'string' && state.length >= 1 && state.length <= GRANT.stateChars ? state : undefined;
+    const back = (params) => {
+      const u = new URL(redirectUri);
+      for (const [k, v] of Object.entries(params)) if (v !== undefined) u.searchParams.append(k, v);
+      return u.toString();
+    };
+    const fail = (error, description) => redirect(res, back({ error, error_description: description, state: goodState, iss: PUB }));
+    for (const [k, v] of q) if (k === null || v.includes(null)) return fail('invalid_request', 'a parameter is not valid UTF-8');
+    for (const [k, v] of q) if (k !== 'resource' && GRANT_AUTHORIZE_PARAMS.has(k) && v.length > 1) return fail('invalid_request', `${k} is given more than once`);
+    if (one('response_type') !== 'code') return fail('unsupported_response_type', 'only response_type=code');
+    if (one('code_challenge_method') !== 'S256') return fail('invalid_request', 'code_challenge_method must be S256');
+    if (!/^[A-Za-z0-9_-]{43}$/.test(one('code_challenge') ?? '')) return fail('invalid_request', 'code_challenge must be a base64url SHA-256');
+    if (state !== undefined && !goodState) return fail('invalid_request', 'state must be 1 to 512 characters');
+    const resources = q.get('resource') ?? [];
+    if (!resources.length) return fail('invalid_request', 'at least one resource is required');
+    if (new Set(resources).size !== resources.length || !resources.every(audienceKey)) return fail('invalid_target', 'an unknown or repeated resource');
+    if (!client.kit && resources.some((r) => audienceKey(r) !== 'mcp')) return fail('invalid_target', 'an app signs in for the MCP server alone');
+    const keys = resources.map(audienceKey);
+    let scopes;
+    const asked = one('scope');
+    if (asked === undefined) scopes = [...(keys.includes('root') ? ['hub:read'] : []), ...(keys.includes('mcp') ? ['mcp'] : [])];
+    else {
+      scopes = asked.split(' ');
+      if (scopes.some((x) => !GRANT_SCOPES.includes(x)) || new Set(scopes).size !== scopes.length) return fail('invalid_scope', 'an unknown or repeated scope');
+      if (scopes.some((x) => GRANT_AUDIENCE[x] !== 'either' && !keys.includes(GRANT_AUDIENCE[x]))) return fail('invalid_scope', 'a scope whose audience was not asked for');
+      if (!client.kit && scopes.some((x) => x !== 'mcp')) return fail('invalid_scope', 'an app may ask only for mcp');
+    }
+    if (scopes.some((x) => (x === 'bridge' || x === 'owner:act') && !grantMayHold(person, x))) return fail('access_denied', 'only the owner may allow bridge or owner:act');
+    // threads:write for a View person is left out, never refused
+    const granted = scopes.filter((x) => grantMayHold(person, x));
+    if (!granted.length) return fail('access_denied', 'nothing you asked for is yours to allow');
+    const id = grantToken();
+    keep(consents, id, {
+      id, session: who.session.hash, person: person.id, stamp: s2.peopleStamp, client: { id: client.id, name: client.name, kit: client.kit },
+      redirect: redirectUri, resources, scopes: granted, left: scopes.filter((x) => !granted.includes(x)), label, challenge: one('code_challenge'),
+      state: goodState, expires: now() + GRANT.consentMs, challengeAt: null, assertionChallenge: null,
+      loopbackOnly: client.kit || client.doc.redirect_uris.every((u) => grantListedLoopback(u)),
+    });
+    return page(res, consentPage(consents.get(id), person));
+  }
+
+  // --- the consent page (§4, "The consent"); the words follow the hub-login mock's scene B ------
+  const CAN = {
+    'hub:read': 'Read everything you can read on this hub',
+    'threads:write': 'Post to threads as you, with files, marked with this computer',
+    mcp: 'Connect MCP clients as you, at your level',
+    bridge: 'Hold the bridge\'s connection to your browser. Only you can allow this, and only because the app asked by name.',
+    'owner:act': 'Answer your questions and press owner buttons, as you. Only you can allow this, and only because the app asked by name.',
+  };
+  function consentPage(rec, person) {
+    const host = (u) => { try { return new URL(u).host; } catch { return u; } };
+    const app = rec.client.kit
+      ? `<p>App: <b>devteam</b>, devteam's own app, built in to this hub.</p>`
+      : `<p>App: <b>${grantEsc(rec.client.name ?? 'an app')}</b>, from <b>${grantEsc(new URL(rec.client.id).hostname)}</b>, which is all that vouches for the name.</p>`;
+    const warn = rec.loopbackOnly ? `<p class="warn">Only a program on this computer will get the key. Any program on ${grantEsc(rec.label)} can call itself "${grantEsc(rec.client.kit ? 'devteam' : rec.client.name ?? 'an app')}". Allow it only if you started it yourself, just now.</p>` : '';
+    const left = rec.left.includes('threads:write') ? '<p>Posting to threads isn\'t included: you can read this hub, not post.</p>' : '';
+    const body = `<h1>Let ${grantEsc(rec.client.kit ? 'devteam' : rec.client.name ?? 'an app')} sign in to your hub as you?</h1>
+<p>Signed in here as <b>${grantEsc(person.name ?? 'Owner')}</b>${person.role === 'owner' ? ', the owner' : ''}.</p>${warn}${app}
+<p>Sends you back to: <b>${grantEsc(host(rec.redirect))}</b></p>
+<p>Computer: <b>${grantEsc(rec.label)}</b> (the name it gave)</p>
+<p>It will be able to:</p><ul>${rec.scopes.map((x) => `<li>${grantEsc(CAN[x])}</li>`).join('')}</ul>${left}
+<p><button id="allow">Allow with passkey</button> <button id="deny">Deny</button></p><p id="err"></p>
+<p>You can take it back any time, on the People page under Your computers and apps.</p>`;
+    return `${doc('Allow sign-in', body)}<script>
+  const consent = ${JSON.stringify(rec.id)};
+  const go = async (decision) => {
+  let assertion;
+  if (decision === 'allow') {
+    const o = await post('/auth/grant/consent/options', { consent });
+    o.challenge = b(o.challenge); o.allowCredentials = o.allowCredentials.map((c) => ({ ...c, id: b(c.id) }));
+    const c = await navigator.credentials.get({ publicKey: o });
+    assertion = { rawId: s(c.rawId), clientDataJSON: s(c.response.clientDataJSON), authenticatorData: s(c.response.authenticatorData), signature: s(c.response.signature), userHandle: c.response.userHandle ? s(c.response.userHandle) : null };
+  }
+  const r = await post('/auth/grant/consent', { consent, decision, assertion });
+  location.assign(r.redirect);
+  };
+  document.getElementById('allow').onclick = run(() => go('allow'));
+  document.getElementById('deny').onclick = run(() => go('deny'));
+</script></body></html>`;
+  }
+
+  // the person's own passkeys, as asserted() looks them up: the owner's top-level ones, else their row's
+  const ownPasskey = (s, personId, key) => {
+    const h = holderOf(s, 'passkey', key);
+    if (!h || h.person.id !== personId) return null;
+    return { userId: h.method.data.userId, jwk: h.method.data.jwk, alg: h.method.data.alg, signCount: h.method.data.signCount, top: h.top, methodId: h.method.id };
+  };
+  const ownKeys = (s, personId) => [...(personOf(s, personId)?.role === 'owner' ? s.passkeys.map((p) => p.id) : []), ...((personOf(s, personId)?.methods ?? []).filter((m) => m.type === 'passkey').map((m) => m.key))];
+
+  // the consent record this session may use now, or the words why not
+  const consentFor = (s, who, id) => {
+    const rec = typeof id === 'string' ? consents.get(id) : null;
+    if (!rec || rec.expires <= now()) return { why: 'This sign-in request has expired or was already used. Start it again from the app.' };
+    if (rec.session !== who.session.hash || rec.person !== who.person.id) return { why: 'This sign-in request belongs to another session.' };
+    if (rec.stamp !== s.peopleStamp) return { why: 'The passkeys on this hub changed since this sign-in started. Start it again from the app.' };
+    return { rec };
+  };
+  async function consentRoute(req, res, step) {
+    if (req.method !== 'POST') return send(res, 405, 'text/plain', 'POST only');
+    if (!originOk(req, true)) return send(res, 403, 'text/plain; charset=utf-8', 'only from this box\'s own pages');
+    const s = store.load();
+    const who = s.passkeys.length ? sessionOf(req) : null;
+    if (!who) return json(res, 401, { error: 'sign in with your passkey' });
+    const body = await readJsonBody(req);
+    if (!body) return json(res, 400, { error: 'This request can\'t be read.' });
+    const s2 = store.load();
+    const got = consentFor(s2, who, body.consent);
+    if (step === 'options') {
+      if (!got.rec) return json(res, 400, { error: got.why });
+      got.rec.assertionChallenge = grantToken();
+      got.rec.challengeAt = now();
+      return json(res, 200, { challenge: got.rec.assertionChallenge, rpId: new URL(PUB).hostname, userVerification: 'required', timeout: GRANT.assertionMs, allowCredentials: ownKeys(s2, who.person.id).map((id) => ({ type: 'public-key', id })) });
+    }
+    // the record ends here, whatever happens
+    if (got.rec) consents.delete(got.rec.id);
+    if (!got.rec) return json(res, 400, { error: got.why });
+    const rec = got.rec;
+    if (body.decision === 'deny') return json(res, 200, { redirect: backTo(rec, { error: 'access_denied', error_description: 'the person said no', state: rec.state, iss: PUB }) });
+    if (body.decision !== 'allow') return json(res, 400, { error: 'Allow or Deny.' });
+    if (!rec.assertionChallenge || now() - rec.challengeAt > GRANT.assertionMs) return json(res, 400, { error: 'Allowing needs your passkey, just now. Press Allow again.' });
+    let used;
+    try {
+      used = asserted(body.assertion, rec.assertionChallenge, (key) => ownPasskey(s2, rec.person, key));
+    } catch (e) {
+      return json(res, 400, { error: `Your passkey wasn't accepted: ${e.message}.` });
+    }
+    // the counter back, as a sign-in writes it
+    const pk = ownPasskey(s2, rec.person, used.key);
+    const iso = new Date().toISOString();
+    const next = pk.top
+      ? { ...s2, passkeys: s2.passkeys.map((x) => (x.id === used.key ? { ...x, signCount: used.data.signCount, usedAt: iso } : x)) }
+      : { ...s2, people: s2.people.map((p) => (p.id !== rec.person ? p : { ...p, methods: p.methods.map((m) => (m.id === pk.methodId ? { ...m, data: { ...m.data, signCount: used.data.signCount }, last_used: iso } : m)) })) };
+    store.save(next);
+    const code = grantToken();
+    keep(codes, grantHash(code), { ...rec, expires: now() + GRANT.codeMs, used: false, grant: null });
+    return json(res, 200, { redirect: backTo(rec, { code, state: rec.state, iss: PUB }) });
+  }
+  const backTo = (rec, params) => {
+    const u = new URL(rec.redirect);
+    for (const [k, v] of Object.entries(params)) if (v !== undefined) u.searchParams.append(k, v);
+    return u.toString();
+  };
+
+  // --- token (§9) -------------------------------------------------------------------------------
+  function issue(res, s, g, resource, narrow) {
+    const t = now();
+    const a = grantToken();
+    const r = grantToken();
+    const own = narrow ?? g.scopes;
+    const next = {
+      ...g,
+      access: [...g.access.filter((x) => x.expires > t), { hash: grantHash(a), resource, scopes: own, expires: t + GRANT.accessMs }],
+      refresh_hash: grantHash(r),
+      refresh_expires: Math.min(t + GRANT.refreshIdleMs, g.created_at + GRANT.refreshMaxMs),
+      last_used: g.last_used !== null && t - g.last_used < GRANT.lastUsedMs ? g.last_used : t,
+    };
+    const exists = (s.grants ?? []).some((x) => x.id === g.id);
+    saveGrants(s, exists ? withGrant(s, next) : [...(s.grants ?? []), next]);
+    const p = personOf(s, g.person);
+    return json(res, 200, { access_token: a, token_type: 'Bearer', expires_in: GRANT.accessMs / 1000, refresh_token: r, scope: scopesNow(s, next, resource, own).join(' '), person: { id: p.id, name: p.name } });
+  }
+  async function tokenRoute(req, res) {
+    if (req.method !== 'POST') return send(res, 405, 'text/plain', 'POST only');
+    if (!originOk(req, false)) return send(res, 403, 'text/plain; charset=utf-8', 'not from another site\'s page');
+    const body = await readBody(req, GRANT.formBytes);
+    if (body === null) return oauthError(res, 'invalid_request', 'the request is over 16 KB', 413);
+    const f = grantGroup(grantPairs(body));
+    for (const [k, v] of f) if (k === null || v.includes(null) || (GRANT_TOKEN_PARAMS.has(k) && v.length > 1)) return oauthError(res, 'invalid_request', 'a parameter is repeated or not valid UTF-8');
+    const one = (k) => f.get(k)?.[0];
+    const s = store.load();
+    const pick = (resources) => {
+      const r = one('resource');
+      if (r === undefined) return resources.length === 1 ? { r: resources[0] } : { error: ['invalid_request', 'name the resource: this sign-in has two'] };
+      return resources.includes(r) ? { r } : { error: ['invalid_target', 'not a resource of this sign-in'] };
+    };
+    if (one('grant_type') === 'authorization_code') {
+      const c = codes.get(grantHash(one('code') ?? ''));
+      if (!c) return oauthError(res, 'invalid_grant', 'that code is unknown');
+      // spent by the first request that names it, whatever its answer
+      const used = c.used;
+      c.used = true;
+      if (used) {
+        const made = c.grant && (s.grants ?? []).find((x) => x.id === c.grant);
+        if (made && !made.ended) saveGrants(s, withGrant(s, end(made, 'code reused')));
+        return oauthError(res, 'invalid_grant', 'that code was used before');
+      }
+      if (c.expires <= now()) return oauthError(res, 'invalid_grant', 'that code has expired');
+      if (c.stamp !== s.peopleStamp) return oauthError(res, 'invalid_grant', 'the passkeys changed since this code was made: sign in again');
+      if (!personOf(s, c.person)) return oauthError(res, 'invalid_grant', 'this person is no longer on the hub');
+      const verifier = one('code_verifier');
+      if (verifier === undefined || !/^[A-Za-z0-9\-._~]{43,128}$/.test(verifier)) return oauthError(res, 'invalid_request', 'code_verifier is missing or malformed');
+      if (one('client_id') !== c.client.id || one('redirect_uri') !== c.redirect) return oauthError(res, 'invalid_grant', 'the client or redirect differs from the authorize request');
+      if (b64u(sha256(verifier)) !== c.challenge) return oauthError(res, 'invalid_grant', 'the verifier does not match');
+      if (liveCount(s, c.person) >= GRANT.liveGrants) return oauthError(res, 'invalid_grant', `${GRANT_TOO_MANY}: this person has ${GRANT.liveGrants} computers and apps signed in`);
+      const r = pick(c.resources);
+      if (r.error) return oauthError(res, ...r.error);
+      const g = { id: `g-${b64u(crypto.randomBytes(12))}`, person: c.person, client_id: c.client.id, client_name: c.client.name, label: c.label, scopes: c.scopes, resources: c.resources, stamp: s.peopleStamp, refresh_hash: null, refresh_expires: 0, refresh_spent: [], access: [], created_at: now(), last_used: null, ended: null };
+      c.grant = g.id;
+      return issue(res, s, g, r.r, null);
+    }
+    if (one('grant_type') === 'refresh_token') {
+      const h = grantHash(one('refresh_token') ?? '');
+      const g = (s.grants ?? []).find((x) => x.refresh_hash === h);
+      if (!g) {
+        const reused = (s.grants ?? []).find((x) => x.refresh_spent.includes(h));
+        if (reused && !reused.ended) saveGrants(s, withGrant(s, end(reused, 'refresh reused')));
+        return oauthError(res, 'invalid_grant', reused ? 'that refresh token was used before: the sign-in has ended' : 'that refresh token is unknown');
+      }
+      const why = deadWhy(s, g);
+      if (why) {
+        if (!g.ended && g.stamp === s.peopleStamp) saveGrants(s, withGrant(s, end(g, why)));
+        return oauthError(res, 'invalid_grant', 'this sign-in has ended or expired');
+      }
+      if (one('client_id') !== g.client_id) return oauthError(res, 'invalid_grant', 'another app\'s refresh token');
+      const r = pick(g.resources);
+      if (r.error) return oauthError(res, ...r.error);
+      let narrow = null;
+      if (one('scope') !== undefined) {
+        narrow = one('scope').split(' ');
+        if (narrow.some((x) => !g.scopes.includes(x))) return oauthError(res, 'invalid_scope', 'a refresh never widens the sign-in');
+        if (!scopesNow(s, g, r.r, narrow).length) return oauthError(res, 'invalid_scope', 'nothing in that scope is for the resource named');
+      }
+      return issue(res, s, { ...g, refresh_spent: [...g.refresh_spent, g.refresh_hash].slice(-GRANT.spentKept) }, r.r, narrow);
+    }
+    return oauthError(res, 'unsupported_grant_type', 'authorization_code or refresh_token');
+  }
+
+  // --- revoke and the list (§9, §14) --------------------------------------------------------------
+  async function revokeRoute(req, res) {
+    if (req.method !== 'POST') return send(res, 405, 'text/plain', 'POST only');
+    const type = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
+    if (type !== 'application/json' && type !== 'application/x-www-form-urlencoded') return send(res, 415, 'text/plain', 'a form (RFC 7009) or JSON (the hub)');
+    if (type === 'application/json') {
+      if (!originOk(req, true)) return send(res, 403, 'text/plain; charset=utf-8', 'only from this box\'s own pages');
+      const s0 = store.load();
+      const who = s0.passkeys.length ? sessionOf(req) : null;
+      if (!who) return json(res, 401, { error: 'sign in with your passkey' });
+      const body = await readBody(req, GRANT.formBytes);
+      if (body === null) return oauthError(res, 'invalid_request', 'the request is over 16 KB', 413);
+      let id;
+      try { id = JSON.parse(body)?.id; } catch {}
+      const s = store.load();
+      const viewer = s.passkeys.length ? sessionOf(req) : null;
+      if (!viewer) return json(res, 401, { error: 'sign in with your passkey' });
+      const g = typeof id === 'string' ? (s.grants ?? []).find((x) => x.id === id && (viewer.person.role === 'owner' || x.person === viewer.person.id)) : null;
+      if (!g) return json(res, 404, { error: 'no such sign-in' });
+      if (!g.ended) saveGrants(s, withGrant(s, end(g, 'revoked')));
+      return json(res, 200, { ok: true });
+    }
+    if (!originOk(req, false)) return send(res, 403, 'text/plain; charset=utf-8', 'not from another site\'s page');
+    const body = await readBody(req, GRANT.formBytes);
+    if (body === null) return oauthError(res, 'invalid_request', 'the request is over 16 KB', 413);
+    const f = grantGroup(grantPairs(body));
+    const tok = f.get('token')?.[0];
+    if (typeof tok !== 'string') return oauthError(res, 'invalid_request', 'token is required');
+    const s = store.load();
+    const h = grantHash(tok);
+    const g = (s.grants ?? []).find((x) => x.refresh_hash === h || x.refresh_spent.includes(h) || x.access.some((a) => a.hash === h));
+    if (g && !g.ended) saveGrants(s, withGrant(s, end(g, 'revoked')));
+    return send(res, 200, 'text/plain', '');
+  }
+  function listRoute(req, res) {
+    if (req.method !== 'GET') return send(res, 405, 'text/plain', 'GET only');
+    const s = store.load();
+    const who = s.passkeys.length ? sessionOf(req) : null;
+    if (!who) return json(res, 401, { error: 'sign in with your passkey' });
+    const rows = (s.grants ?? []).filter((g) => who.person.role === 'owner' || g.person === who.person.id).map((g) => {
+      const why = deadWhy(s, g);
+      const p = personOf(s, g.person);
+      return { id: g.id, person: { id: g.person, name: p?.name ?? null }, client_id: g.client_id, client_name: g.client_name, label: g.label, scopes: g.scopes, resources: g.resources, created_at: g.created_at, last_used: g.last_used, ended: g.ended ?? (why ? { at: now(), reason: why } : null) };
+    }).reverse();
+    return json(res, 200, { grants: rows });
+  }
+
+  // --- the lookup, for the bearer routes (kit-73) -------------------------------------------------
+  // null when the token opens nothing: malformed, unknown, expired, or its grant not live (ended
+  // here, with its reason, when its person is gone or its refresh has expired). Otherwise who it is
+  // and what it may do now. last_used is written when a minute or more old.
+  function lookup(tokenValue) {
+    if (typeof tokenValue !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(tokenValue)) return null;
+    const s = store.load();
+    const h = grantHash(tokenValue);
+    const g = (s.grants ?? []).find((x) => x.access.some((a) => a.hash === h));
+    if (!g) return null;
+    const a = g.access.find((x) => x.hash === h);
+    const t = now();
+    if (a.expires <= t) return null;
+    const why = deadWhy(s, g);
+    if (why) {
+      if (!g.ended && g.stamp === s.peopleStamp) saveGrants(s, withGrant(s, end(g, why)));
+      return null;
+    }
+    if (g.last_used === null || t - g.last_used >= GRANT.lastUsedMs) saveGrants(s, withGrant(s, { ...g, last_used: t }));
+    const p = personOf(s, g.person);
+    const scopes = scopesNow(s, g, a.resource, a.scopes);
+    return { grant: { id: g.id, label: g.label, client_id: g.client_id }, person: { id: p.id, name: p.name, role: p.role, level: p.level }, resource: a.resource, scopes, ownerAct: scopes.includes('owner:act') };
+  }
+  // whether a token is one of this gateway's, live or ended (§8: never forwarded to a preview)
+  function isGrantToken(tokenValue) {
+    if (typeof tokenValue !== 'string') return false;
+    const h = grantHash(tokenValue);
+    return (store.load().grants ?? []).some((g) => g.refresh_hash === h || g.refresh_spent.includes(h) || g.access.some((a) => a.hash === h));
+  }
+
+  const metadata = () => ({
+    issuer: PUB, authorization_endpoint: `${PUB}/auth/grant/authorize`, token_endpoint: `${PUB}/auth/grant/token`, revocation_endpoint: `${PUB}/auth/grant/revoke`,
+    response_types_supported: ['code'], grant_types_supported: ['authorization_code', 'refresh_token'], code_challenge_methods_supported: ['S256'],
+    token_endpoint_auth_methods_supported: ['none'], revocation_endpoint_auth_methods_supported: ['none'], scopes_supported: [...GRANT_SCOPES],
+    authorization_response_iss_parameter_supported: true, client_id_metadata_document_supported: true,
+  });
+  const rawPathOf = (req) => req.url.split('?')[0];
+  const owns = (req) => { const p = rawPathOf(req); return GRANT_PATHS.has(p) || p.startsWith('/auth/grant/'); };
+  async function handle(req, res) {
+    const p = rawPathOf(req);
+    const i = req.url.indexOf('?');
+    const rawQuery = i < 0 ? null : req.url.slice(i + 1);
+    try {
+      if (p === '/.well-known/oauth-authorization-server') return req.method === 'GET' ? json(res, 200, metadata()) : send(res, 405, 'text/plain', 'GET only');
+      if (p === '/auth/grant/authorize') return req.method === 'GET' ? await authorize(req, res, rawQuery) : send(res, 405, 'text/plain', 'GET only');
+      if (p === '/auth/grant/consent/options') return await consentRoute(req, res, 'options');
+      if (p === '/auth/grant/consent') return await consentRoute(req, res, 'decide');
+      if (p === '/auth/grant/token') return await tokenRoute(req, res);
+      if (p === '/auth/grant/revoke') return await revokeRoute(req, res);
+      if (p === '/auth/grant/list') return listRoute(req, res);
+      return send(res, 404, 'text/plain', 'not found');
+    } catch (e) {
+      if (!e?.unreadable) log(`hub-grant: ${e?.message ?? e}`);
+      if (!res.headersSent) return send(res, e?.unreadable ? 503 : 500, 'text/plain; charset=utf-8', 'sign-in can\'t be answered just now');
+      res.destroy();
+    }
+  }
+  return { owns, handle, lookup, isGrantToken };
+}
+/* hub-grant end */
+
 // --- the server ---------------------------------------------------------------------------------
 export function createGateway(opts = {}) {
   const PUB = publicUrl(opts.publicUrl);
@@ -1309,7 +2056,7 @@ export function createGateway(opts = {}) {
   const stored = stateStore(dir);
   // every write is followed by a look at the open presence and canvas sockets (endPresence), in the same turn
   let afterSave = () => {};
-  const store = { load: stored.load, save: (s) => { stored.save(s); afterSave(); } };
+  const store = { load: stored.load, save: (s) => { stored.save(hubGrantSave(opts, s)); afterSave(); } };
   const hubPage = gatewayHubPage(opts);
   const ttydPage = () => fs.readFileSync(opts.ttydPage ?? env.DEVTEAM_TTYD_PAGE ?? path.join(here, 'ttyd.html'));
   const log = opts.log ?? ((m) => process.stdout.write(`gateway: ${m}\n`));
@@ -1909,7 +2656,7 @@ export function createGateway(opts = {}) {
     if (!joined(s, row)) return refuse(res, 409, 'not-joined', 'They haven\'t joined yet');
     if (linkOut(s, row.id)) return refuse(res, 409, 'link-outstanding', 'Revoke their link first');
     if (!hasPasskey(s, row)) return refuse(res, 409, 'no-passkey', 'They need a passkey first: the box\'s owner always has one');
-    store.save(transferTo(s, person, row));
+    store.save(hubGrantCarry(s.peopleStamp, transferTo(s, person, row)));
     log('the box was handed to another person; the old owner is an admin');
     return json(res, 200, { ok: true });
   };
@@ -2070,11 +2817,13 @@ export function createGateway(opts = {}) {
   // --- requests that look local to the kit, and its headers mapped back to the public names ---
   const HOP = new Set(['connection', 'keep-alive', 'proxy-connection', 'proxy-authorization', 'te', 'trailer', 'transfer-encoding', 'upgrade', 'referer', 'forwarded', 'x-real-ip', 'true-client-ip', 'cf-connecting-ip']);
   // Who a request is and what it may see are the gateway's to say (kit-252): the browser's copies of
-  // x-devteam-person and x-devteam-level never pass, on any route.
-  const upstreamHeaders = (req, port, publicOrigin, { loopbackHost = '127.0.0.1' } = {}) => {
+  // x-devteam-person and x-devteam-level never pass, on any route; nor x-devteam-grant (hub-grant@1
+  // §8, §11). Authorization passes only to a preview or the terminal (keepAuth): from the box's host
+  // or a project's, no token reaches anything behind the gateway (§8).
+  const upstreamHeaders = (req, port, publicOrigin, { loopbackHost = '127.0.0.1', keepAuth = false } = {}) => {
     const h = {};
     // a name with a space before its colon is no header of ours, and older Nodes let one in
-    for (const [k, v] of Object.entries(req.headers)) if (k === k.trim() && !HOP.has(k) && !k.startsWith('x-forwarded-') && !k.startsWith('fly-') && !k.startsWith('rndr-') && !k.startsWith('render-') && k !== 'x-devteam-person' && k !== 'x-devteam-level') h[k] = v;
+    for (const [k, v] of Object.entries(req.headers)) if (k === k.trim() && !HOP.has(k) && !k.startsWith('x-forwarded-') && !k.startsWith('fly-') && !k.startsWith('rndr-') && !k.startsWith('render-') && k !== 'x-devteam-person' && k !== 'x-devteam-level' && k !== 'x-devteam-grant' && (keepAuth || k !== 'authorization')) h[k] = v;
     h.host = `${loopbackHost}:${port}`;
     if (req.headers.origin === publicOrigin) h.origin = `http://${loopbackHost}:${port}`;
     const rest = String(req.headers.cookie ?? '').split(';').map((p) => p.trim()).filter((p) => p && p.split('=')[0] !== COOKIE).join('; ');
@@ -2132,8 +2881,9 @@ export function createGateway(opts = {}) {
   // viewer: null, or for the viewer's page whether the wrapper's grant holds (viewerAncestors)
   // person: the session's x-devteam-person (personHeader), on a dashboard's request alone
   // level: the session's, sent beside the person (kit-250), never the browser's
-  const proxy = (req, res, { port, path: p, publicOrigin, cap, extra = null, viewer = null, person = null, level = 'full' }) => {
-    const up = http.request({ host: '127.0.0.1', port, method: req.method, path: p, headers: { ...upstreamHeaders(req, port, publicOrigin), ...(person ? { 'x-devteam-person': person, 'x-devteam-level': level } : {}) } }, (ur) => {
+  // grant: what a grant's request carries (bearerGate): the mark (hub-grant@1 §11)
+  const proxy = (req, res, { port, path: p, publicOrigin, cap, extra = null, viewer = null, person = null, level = 'full', grant = null }) => {
+    const up = http.request({ host: '127.0.0.1', port, method: req.method, path: p, headers: { ...upstreamHeaders(req, port, publicOrigin), ...(person ? { 'x-devteam-person': person, 'x-devteam-level': level } : {}), ...(grant ? grant.headers(port) : {}) } }, (ur) => {
       // Never kept: a page an agent served once on this name must not come back from the browser's
       // cache after a real dashboard has taken its port.
       const head = downstreamHeaders(ur.headers, cap, publicOrigin);
@@ -2220,7 +2970,7 @@ export function createGateway(opts = {}) {
     const attempt = (hosts) => {
       let connected = false;
       // agent: false, a fresh connection each time: a kept-alive one to a server since stopped would read as a 502, not as down
-      const up = http.request({ host: hosts[0], agent: false, port: link.port, method: req.method, path: req.url, headers: upstreamHeaders(req, link.port, own, { loopbackHost: 'localhost' }) }, (ur) => {
+      const up = http.request({ host: hosts[0], agent: false, port: link.port, method: req.method, path: req.url, headers: upstreamHeaders(req, link.port, own, { loopbackHost: 'localhost', keepAuth: true }) }, (ur) => {
         res.writeHead(ur.statusCode, { ...downstreamHeaders(ur.headers, null, own, link.port, req.headers['sec-fetch-dest'] === 'iframe' && req.headers['sec-fetch-site'] === 'same-origin' ? link.instance : null), 'cache-control': 'no-store' });
         pipeline(ur, res, () => {});
       });
@@ -3326,6 +4076,90 @@ export function createGateway(opts = {}) {
     }
   };
 
+  // hub-grant@1's authorization server (the region above): its routes on the box's own name, and the lookup the bearer routes call
+  const hubGrant = createHubGrant(opts, { PUB, store, sessionOf, asserted, holderOf, loginAt, doc, send, json, redirect, page, log });
+  // hub-grant@1's bearer routes (kit-73): a token opens exactly §7's routes, by exact method and raw
+  // path, on its own audience's host, as its person is now (hubGrant.lookup, §10); everything it
+  // forwards carries the mark (§11) and no Authorization (upstreamHeaders); /mcp answers §13.
+  const PRM = `${PUB}/.well-known/oauth-protected-resource/mcp`;
+  const HELD = ['/api/thread-new', '/api/thread-say'];
+  const BEARER_ROUTES = [['GET', '/box.json', 'box', 'hub:read'], ['GET', '/instances.json', 'box', 'hub:read'], ['GET', '/memory.json', 'box', 'hub:read'], ['GET', '/api/data', 'project', 'hub:read'], ['GET', '/api/threads', 'project', 'hub:read'], ['POST', '/api/thread-new', 'project', 'threads:write'], ['POST', '/api/thread-say', 'project', 'threads:write'], ['POST', '/upload', 'project', 'threads:write']];
+  const MCP_VERSIONS = ['2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25', '2026-07-28'];
+  const MCP_MAX = 1024 * 1024;
+  const TEXT = 'text/plain; charset=utf-8';
+  // every Authorization header as sent: req.headers keeps only the first
+  const authsOf = (req) => { const out = []; for (let i = 0; i + 1 < req.rawHeaders.length; i += 2) if (req.rawHeaders[i].toLowerCase() === 'authorization') out.push(req.rawHeaders[i + 1]); return out; };
+  // one of this gateway's tokens, live or ended, in any Bearer form: never forwarded (§8)
+  const ourToken = (v) => { const m = /^\s*bearer\s+(\S+)\s*$/i.exec(v); return Boolean(m && hubGrant.isGrantToken(m[1])); };
+  const passkeyCookie = (req) => String(req.headers.cookie ?? '').split(';').some((p) => p.split('=')[0].trim() === COOKIE);
+  const challenge = (res, status, params, why) => send(res, status, TEXT, why, { 'www-authenticate': `Bearer ${params}` });
+  const onMcpTo = (onMcp) => (onMcp ? `, resource_metadata="${PRM}", scope="mcp"` : '');
+  // §8's reading of a bearer request: false once answered (400, 401), else what lookup says of its token
+  const readBearer = (req, res, url, onMcp) => {
+    const auths = authsOf(req);
+    if (auths.length > 1 || url.searchParams.has('access_token')) return send(res, 400, TEXT, 'a token comes in one Authorization: Bearer header, never in the query'), false;
+    if (passkeyCookie(req)) return send(res, 400, TEXT, 'a request is a session\'s or a sign-in\'s, never both'), false;
+    const m = /^bearer ([^ ]+)$/i.exec(auths[0]);
+    if (!m) return send(res, 400, TEXT, 'Authorization: Bearer <token>'), false;
+    const t = hubGrant.lookup(m[1]);
+    if (!t) return challenge(res, 401, `error="invalid_token"${onMcpTo(onMcp)}`, 'this sign-in has ended or expired: sign in again'), false;
+    return t;
+  };
+  // §8 and §13: /mcp on the box's host, with a token for its audience holding mcp, and no cookie read
+  const mcpRoute = async (req, res, url) => {
+    if (url.searchParams.has('access_token')) return send(res, 400, TEXT, 'a token comes in one Authorization: Bearer header, never in the query');
+    if (!authsOf(req).length) return challenge(res, 401, `resource_metadata="${PRM}", scope="mcp"`, 'sign in: devteam login');
+    const t = readBearer(req, res, url, true);
+    if (!t) return undefined;
+    if (t.resource !== `${PUB}/mcp` || !t.scopes.includes('mcp')) return challenge(res, 403, 'error="insufficient_scope", scope="mcp"', 'this sign-in is not for the MCP server');
+    if (req.headers.origin !== undefined && req.headers.origin !== PUB) return send(res, 403, TEXT, 'only from this box\'s own pages');
+    if (req.method !== 'POST') return send(res, 405, TEXT, 'POST only', { allow: 'POST' });
+    const raw = await new Promise((done) => { const parts = []; let n = 0; req.on('data', (c) => { n += c.length; if (n <= MCP_MAX) parts.push(c); }); req.on('end', () => done(n > MCP_MAX ? null : Buffer.concat(parts).toString('utf8'))); req.on('error', () => done(null)); });
+    if (raw === null) return send(res, 413, TEXT, 'over 1 MB');
+    let msg;
+    try { msg = JSON.parse(raw); } catch { return json(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'not JSON' } }); }
+    if (!msg || typeof msg !== 'object' || Array.isArray(msg) || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') return json(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'not one JSON-RPC request object' } });
+    if (!Object.hasOwn(msg, 'id')) { res.writeHead(202, { 'cache-control': 'no-store', ...hsts }); return res.end(); }
+    const ok = (result) => json(res, 200, { jsonrpc: '2.0', id: msg.id, result });
+    if (msg.method === 'initialize') return ok({ protocolVersion: MCP_VERSIONS.includes(msg.params?.protocolVersion) ? msg.params.protocolVersion : '2026-07-28', capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'devteam', version: BOX_IMAGE?.release?.replace(/^v/, '') ?? '0.0.0' } });
+    if (msg.method === 'tools/list') return ok({ tools: [] });
+    if (msg.method === 'ping') return ok({});
+    return json(res, 200, { jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'the tools come with the MCP goal' } });
+  };
+  // §7, §8: null to go on as today (no Authorization, or a preview's own on its host or the
+  // terminal's), false once answered, else { found, grant }: the label's class, looked up once, and
+  // for a token's request the person it goes on as and the headers it is forwarded with (§11).
+  const bearerGate = async (req, res, url, { isBox, isTerm, label, own }) => {
+    const auths = authsOf(req);
+    if (!auths.length) return null;
+    const ours = auths.some(ourToken);
+    if (isTerm) return ours ? (send(res, 400, TEXT, 'a devteam token is never sent to a preview'), false) : null;
+    // with a live session the label is looked up first: a preview's own Authorization goes on to it
+    const resolve = async () => { const f = resolveLabel(label); if (f) return f; await refreshWithin(1000); return resolveLabel(label); };
+    if (label && store.load().passkeys.length && sessionOf(req)) {
+      const found = await resolve();
+      if (found?.preview) return ours ? (send(res, 400, TEXT, 'a devteam token is never sent to a preview'), false) : { found, grant: null };
+    }
+    const t = readBearer(req, res, url, false);
+    if (!t) return false;
+    let found = null;
+    if (label) {
+      found = await resolve();
+      if (found?.shared) return previewUnavailable(req, res, () => PAGES.sharedName(label)), false;
+      if (!found?.port) return send(res, 404, TEXT, 'not found'), false;
+    }
+    const rawPath = req.url.split('?')[0];
+    if (rawPath.includes('//') || /%2e|%2f|%5c|\\/i.test(rawPath) || rawPath.split('/').some((x) => x === '.' || x === '..')) return send(res, 400, TEXT, 'that path is not one a sign-in can reach'), false;
+    const route = BEARER_ROUTES.find(([m, p, h]) => m === req.method && p === rawPath && h === (isBox ? 'box' : 'project'));
+    if (!route) return challenge(res, 403, 'error="insufficient_scope"', 'a sign-in can\'t reach this'), false;
+    if (t.resource !== `${PUB}/` || !t.scopes.includes(route[3])) return challenge(res, 403, `error="insufficient_scope", scope="${route[3]}"`, `this needs ${route[3]}`), false;
+    if (req.headers.origin !== undefined && req.headers.origin !== own) return send(res, 403, TEXT, 'only from this box\'s own pages'), false;
+    // Held by ruling d-20261204-010038885: no sign-in writes into a thread until each dashboard records
+    // which computer wrote it (kit-74, §12); a follow-up ticket opens these two after it.
+    if (HELD.includes(route[1])) return send(res, 403, TEXT, 'a sign-in can\'t post to a thread yet: that opens once each dashboard records which computer posted'), false;
+    const mark = `${t.grant.id};owner-act=${t.ownerAct ? 1 : 0};label=${encodeURIComponent(t.grant.label)}`;
+    return { found, grant: { person: t.person, headers: () => ({ 'x-devteam-grant': mark }) } };
+  };
   // Room for a jar a page has stuffed; past it, see clientError below.
   const server = http.createServer({ maxHeaderSize: 64 * 1024 }, async (req, res) => {
     // Node's five minutes for a body, for all but an upload that has passed its checks (REQUEST_MS)
@@ -3339,7 +4173,7 @@ export function createGateway(opts = {}) {
     // an app's own /healthz is reachable through its link; the platform's probe is on the service's name
     // The gateway's own ok on every name, but for a live preview's own /healthz to its signed-in owner:
     // signed out, a real name and a made-up one answer alike.
-    if (url.pathname === '/healthz') {
+    if (url.pathname === '/healthz' && !authsOf(req).length) {
       const l = labelOf(req.headers.host);
       let app = false;
       // the session work first, for every label, so its cost says nothing of which names are live
@@ -3355,7 +4189,17 @@ export function createGateway(opts = {}) {
     const label = isBox || isTerm ? null : labelOf(req.headers.host);
     if (!isBox && !isTerm && !label) return send(res, 421, 'text/plain; charset=utf-8', `this box answers only on its own names: open ${PUB}/`);
     const own = isBox ? PUB : isTerm ? TERM : projectOrigin(label);
-    if (!['GET', 'HEAD'].includes(req.method) && req.headers.origin !== own) return send(res, 403, 'text/plain; charset=utf-8', 'only from this box\'s own pages');
+    // hub-grant@1's routes run their own guards (§3) and catch their own throws, so they come before
+    // the Origin rule and the cross-site rule
+    if (isBox && hubGrant.owns(req)) return hubGrant.handle(req, res);
+    // hub-grant@1 §3, §8, §13: the MCP server's metadata, /mcp, and every other bearer request, before the Origin rule
+    if (isBox && req.url.split('?')[0] === '/.well-known/oauth-protected-resource/mcp') return req.method === 'GET' ? json(res, 200, { resource: `${PUB}/mcp`, authorization_servers: [PUB], scopes_supported: ['mcp'], bearer_methods_supported: ['header'] }) : send(res, 405, TEXT, 'GET only', { allow: 'GET' });
+    if (isBox && req.url.split('?')[0] === '/mcp') return mcpRoute(req, res, url).catch((e) => (res.headersSent ? res.destroy() : send(res, e?.unreadable ? 503 : 500, 'text/plain; charset=utf-8', 'this can\'t be answered just now')));
+    let gate;
+    try { gate = await bearerGate(req, res, url, { isBox, isTerm, label, own }); } catch (e) { return res.headersSent ? res.destroy() : send(res, e?.unreadable ? 503 : 500, 'text/plain; charset=utf-8', 'this can\'t be answered just now'); }
+    if (gate === false) return undefined;
+    const grant = gate?.grant ?? null;
+    if (!grant && !['GET', 'HEAD'].includes(req.method) && req.headers.origin !== own) return send(res, 403, 'text/plain; charset=utf-8', 'only from this box\'s own pages');
     // The kit has no service workers. One an agent's page registers on a project's name would
     // outlive its server, and run as that name's real dashboard once one takes the port.
     if (label && (req.headers['service-worker'] || req.headers['sec-fetch-dest'] === 'serviceworker')) return send(res, 403, 'text/plain; charset=utf-8', 'no service workers on this box');
@@ -3454,7 +4298,7 @@ export function createGateway(opts = {}) {
       // refreshes the worker after a session has ended. Nothing here says anything about the box.
       const installed = isBox && req.method === 'GET' ? INSTALL[p] : null;
       if (installed) return send(res, 200, installed.type, installed.body());
-      const who = claimed ? sessionOf(req) : null;
+      const who = grant ? { session: null, person: grant.person } : claimed ? sessionOf(req) : null;
       if (!who) {
         // On a project's name, the same bytes for every name; only its script can read the hash.
         if (label && claimed && navigating(req)) return send(res, 401, 'text/html; charset=utf-8', PAGES.signedOut(PUB), { 'content-security-policy': PAGE_CSP, 'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer' });
@@ -3469,7 +4313,7 @@ export function createGateway(opts = {}) {
       let port = null;
       let pv = null;
       if (label) {
-        let found = resolveLabel(label);
+        let found = gate?.found ?? resolveLabel(label);
         if (!found) { await refreshWithin(1000); found = resolveLabel(label); }
         if (found?.shared) return previewUnavailable(req, res, () => PAGES.sharedName(label));
         if (!found) {
@@ -3502,7 +4346,8 @@ export function createGateway(opts = {}) {
         if (termSigner) return signedPost(req, res, port, own, p, termSigner, personH, levelOf(person), termCap(res));
         // the viewer, by its path as the kit resolves it: the box may frame it only under the wrapper's grant
         const viewer = VIEWER.test(p) || VIEWER.test(rawPath) ? { granted: wrapGranted(label, rawPath, url) } : null;
-        return proxy(req, res, { port, path: req.url, publicOrigin: own, viewer, person: personH, level: levelOf(person), extra: req.method === 'GET' && p === '/api/data' ? { 'x-devteam-public': publicMap(port), 'x-devteam-previews': '1' } : null });
+        // what the box serves, on the dashboard's read and on a viewer tab's (/api/view: it reads no /api/data)
+        return proxy(req, res, { port, path: req.url, publicOrigin: own, viewer, person: personH, level: levelOf(person), grant, extra: req.method === 'GET' && (p === '/api/data' || p === '/api/view') ? { 'x-devteam-public': publicMap(port), 'x-devteam-previews': '1' } : null });
       }
       // The terminal: the gateway's copy of ttyd's page. Only its socket reaches ttyd (see upgrade).
       if (isTerm) {
@@ -3859,7 +4704,7 @@ export function createGateway(opts = {}) {
   // answerMs: how long the upstream has to answer (0: no limit). only101: any other answer is told by
   // its status alone and both sides end, and nothing of the browser's goes on before a 101: a server
   // with no such socket (an older kit) would read what came next as requests the gateway never saw.
-  const relayUpgrade = (req, socket, head, { port, host, own, loopbackHost, extra = null, answerMs = 0, only101 = false }) => {
+  const relayUpgrade = (req, socket, head, { port, host, own, loopbackHost, extra = null, answerMs = 0, only101 = false, keepAuth = false }) => {
     // each side's pipe listens to both: more than Node's 10 without any leak
     socket.setMaxListeners(20);
     const up = net.connect(port, host);
@@ -3872,7 +4717,7 @@ export function createGateway(opts = {}) {
     up.once('close', () => socket.destroy());
     up.on('connect', () => {
       if (socket.destroyed) return up.destroy();
-      const h = { ...upstreamHeaders(req, port, own, { loopbackHost }), ...extra };
+      const h = { ...upstreamHeaders(req, port, own, { loopbackHost, keepAuth }), ...extra };
       h.connection = 'Upgrade';
       h.upgrade = req.headers.upgrade;
       const lines = [`GET ${req.url} HTTP/1.1`, ...Object.entries(h).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(', ') : v}`)];
@@ -3932,7 +4777,7 @@ export function createGateway(opts = {}) {
     open.add(socket);
     const drop = () => { open.delete(socket); if (!open.size && previewSockets.get(name) === open) previewSockets.delete(name); };
     socket.once('close', drop);
-    return relayUpgrade(req, socket, head, { port: link.port, host, own, loopbackHost: 'localhost' });
+    return relayUpgrade(req, socket, head, { port: link.port, host, own, loopbackHost: 'localhost', keepAuth: true });
   };
   // A page's presence socket (presence@1 §2), on a project's name or the box's own, or its canvas
   // socket (canvas@1 §3, the same handshake), on a project's name alone: that name's Origin
@@ -3963,6 +4808,13 @@ export function createGateway(opts = {}) {
   server.on('upgrade', (req, socket, head) => {
     const refuse = (code, msg) => endUpgrade(socket, code, msg);
     const label = labelOf(req.headers.host);
+    // hub-grant@1 §8: no socket takes a token in this version, and none of this gateway's is forwarded
+    // anywhere; a preview's own Authorization still reaches it, with a session
+    if (authsOf(req).length) {
+      let no;
+      try { no = authsOf(req).some(ourToken) || req.headers.host === pubUrl.host || (label && !(store.load().passkeys.length && sessionOf(req) && resolveLabel(label)?.preview)); } catch { return refuse(503, 'Service Unavailable'); }
+      if (no) return refuse(400, 'Bad Request');
+    }
     // the path exactly as sent, less a query, as the relay reads it: only /presence is /presence, and
     // only /canvas is /canvas (canvas@1 §3), which a project's dashboard serves and the hub doesn't
     const route = req.method === 'GET' ? req.url.split('?')[0] : null;
@@ -3985,7 +4837,7 @@ export function createGateway(opts = {}) {
     socket.on('close', () => up.destroy());
     up.on('connect', () => {
       if (socket.destroyed) return up.destroy();
-      const h = upstreamHeaders(req, ttydPort, null);
+      const h = upstreamHeaders(req, ttydPort, null, { keepAuth: true });
       delete h.origin;
       h.connection = 'Upgrade';
       h.upgrade = req.headers.upgrade;
@@ -3999,7 +4851,7 @@ export function createGateway(opts = {}) {
   server.keepAliveTimeout = 65000;
   server.headersTimeout = 66000;
   server.requestTimeout = REQUEST_MS;
-  return { server, publicUrl: PUB, pollPush, sweepUploads, previewOf, safeNext, wrapGrant, threadPublicKey: () => threadKey(store).publicKey };
+  return { server, publicUrl: PUB, hubGrant, pollPush, sweepUploads, previewOf, safeNext, wrapGrant, threadPublicKey: () => threadKey(store).publicKey };
 }
 
 // --- the gateway's own pages -------------------------------------------------------------------

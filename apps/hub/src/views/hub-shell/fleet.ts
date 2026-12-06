@@ -3,7 +3,7 @@
 // (index.html, "The hub's Overview"). The answer comes back by message from that frame alone, and
 // whether a message is that answer is the lib's (C1-C4); nothing else is listened to.
 import { hubShellState as hs } from './state';
-import { _paintOverview } from './others';
+import { paintOverview } from '../hub-overview';
 import { frameFor, frameRefused } from './panes';
 import { draw } from './boot';
 import { nonceOf } from '../../lib/hub-shell-box';
@@ -65,12 +65,12 @@ export async function fleetAsk(it: Loose, mode: string, all = false): Promise<Fl
 export async function setFleet(roots: string[], mode: string) {
   const words: Record<string, string> = { park: 'Parking…', drain: 'Draining…', run: 'Resuming…' };
   for (const r of roots) hs.fleetBusy.set(r, { asking: words[mode] });
-  _paintOverview();
+  paintOverview();
   await Promise.all(roots.map(async (r) => {
     const it = hs.items.get(r);
     const res = it ? await fleetAsk(it, mode, roots.length > 1) : { ok: false, error: 'gone' };
     if (res.ok) { hs.fleetBusy.delete(r); hs.fleetSet.set(r, { mode, until: Date.now() + 30000 }); } else hs.fleetBusy.set(r, { error: res.error ?? 'it didn\'t work' });
   }));
   await draw();
-  _paintOverview();
+  paintOverview();
 }

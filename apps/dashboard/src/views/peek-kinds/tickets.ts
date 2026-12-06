@@ -1,4 +1,5 @@
 // kit-998: a ticket's peek (index.html's peek-kinds lines 5892-5931): openTicket and its impact block.
+import { badgeHtml } from '../../shared/ui/badge';
 import { compoundBox } from '../attachments';
 import { PEEK_ART_CTX, peekArtSection, peekArtifacts } from '../library';
 import { attrs, depGraph, drawerFor, gateTable, historySection, list, notFound, peekOf, phaseStrip, psect, reviewList, showDrawer, spendChart } from '../peeks';
@@ -14,7 +15,6 @@ type Loose = any;
 
 
 // ---- the openers ----
-// ui-candidate: badge (apps-src@2: openTicket writes HTML strings and src/shared/ui/'s components are React, so no component renders it)
 export async function openTicket(id: Loose) {
   drawerFor('ticket', id);
   const p = peekOf('ticket', id);
@@ -25,7 +25,7 @@ export async function openTicket(id: Loose) {
   const near = [t, ...all.filter((x: Loose) => (p.deps.waits_on || []).includes(x.id) || (p.deps.blocks || []).includes(x.id))];
   showDrawer(`<h2 id="drawer-title">${esc(t.title)}</h2>
     ${attrs({ id, peek: p, type: 'ticket', computed: [
-      ['Status', `${esc(cap((peeksState.STAGE_WORDS as Loose)[t.stage] || t.stage))}${t.phase && !peeksState.DONE_STAGES.includes(t.stage) ? ` · agent ${esc((wordsState.PHASE_WORDS as Loose)[t.phase] || t.phase)}` : ''}${t.waiting ? ` · <span class="badge high">${t.waiting.kind === 'limit' ? 'usage limit' : 'waiting on a prompt'}</span> ${esc(t.waiting.line)}` : ''}`, 'Where it is now, from its approvals, its agent\'s last phase and its merge.'],
+      ['Status', `${esc(cap((peeksState.STAGE_WORDS as Loose)[t.stage] || t.stage))}${t.phase && !peeksState.DONE_STAGES.includes(t.stage) ? ` · agent ${esc((wordsState.PHASE_WORDS as Loose)[t.phase] || t.phase)}` : ''}${t.waiting ? ` · ${badgeHtml({ tone: 'high', html: t.waiting.kind === 'limit' ? 'usage limit' : 'waiting on a prompt' })} ${esc(t.waiting.line)}` : ''}`, 'Where it is now, from its approvals, its agent\'s last phase and its merge.'],
       ['Documents', p.files.length ? `<div class="links">${p.files.map(linkOf).join('')}</div>` : '', 'Its spec, plan and verification, from its branch until it merges, then from main.'],
       ['Reviews', reviewList(p.reviews), 'Each review of its spec, plan and code, and its verdict.'],
       ['Blocks', list(p.deps.blocks, tlink), 'Tickets that wait on this one.'],

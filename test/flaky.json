@@ -1,0 +1,70 @@
+{
+  "about": "Known flaky test files: test/run.mjs retries each once when it fails, prints FLAKY when the retry passes; an unlisted file that fails is retried too, but fails the run either way and prints the entry it would need (NOT LISTED FLAKY). At most 20. Each entry: reason (the evidence it is a flake: the same commit went green on a rerun, by run id), cause (what is known, what is not, and the ticket or PR that owns the fix), until (the last day it counts, at most 31 days ahead; past it the file is not retried, so fix it or renew it with fresh evidence), and optionally tests (the tests known to flake, each by its path: its parents' names and its own joined by ' > '; only a failure of those is retried). A reason or cause starting with TODO is refused. Counts are flaky CI jobs: 'fresh' is 77 jobs that failed and went green on a rerun of the same commit in 200 test.yml runs, 2026-12-01 to 12-03; 'older' is 800 runs before that (research/devteam-speed-ideation raw/ci/all.tsv).",
+  "files": {
+    "test/dashboard-inbox-panel.controls.test.mjs": {
+      "reason": "kit-1214's two waits in 'every control from the panel': 3 failures in 5 bounded loops of this file on one loaded machine (kit-1130), each started under load 20 with the load rising to 31-61 mid-run: test:1255 'closed: the page, the panel on Inbox' twice, test:1249 'the review's close' once; CI shows this file's older shapes as 25 of 77 fresh flaky jobs, 23 older failures",
+      "cause": "fixed by kit-1130: 'a thread on a question' (L1's draft card placed 2 px off after a data redraw replaced its Inbox card: tlPlaceCard now finds the card again among #questions' and #answered's own), the 900px peek (it failed only after that one, its Escape taken by the draft left open) and the focus waits of 'every control from the panel' (kit-1125). Left: after the review opens and closes, the panel's state isn't reached within 30 s under load (test:1249, test:1255); no draft is open there, and the cause is not found. kit-1214 removes this entry",
+      "until": "2027-01-03"
+    },
+    "test/artifact-notes-viewer.test.mjs": {
+      "reason": "6 of 77 fresh flaky jobs, 6 older",
+      "cause": "A7 every time: 'setup: the page's #field has the focus' times out (Chrome under load; focus in a headless tab with others running). Not found",
+      "until": "2027-01-03"
+    },
+    "test/question-thread.test.mjs": {
+      "reason": "3 of 77 fresh flaky jobs",
+      "cause": "layout read before it settles: A5 'Answer right of the box' (Answer's left 1340.8 against the box's right 1344.9) and A1 the context's box. Not found",
+      "until": "2027-01-03"
+    },
+    "test/gateway.test.mjs": {
+      "reason": "5 of 77 fresh flaky jobs (3 failed, 2 timed out), 7 older",
+      "cause": "the gateway's own port lost to another listener (EADDRINUSE, fixed in this change), then a cascade: a failed test leaves its hub on the file's hub port and later ones fail EADDRINUSE until the watchdog. Other shapes seen once each (/dev/ lists '/srv/beta', the lens test 74). Listed until the fix shows in CI",
+      "until": "2027-01-03"
+    },
+    "test/artifact-note-shots-page.test.mjs": {
+      "reason": "3 of 77 fresh flaky jobs, 6 older, all K1",
+      "cause": "K1 (WebRTC): Chrome's setLocalDescription fails to apply the answer sdp now and then; seen on Node 18, 20 and 24. Not found",
+      "until": "2027-01-03"
+    },
+    "test/secret-from-repo.test.mjs": {
+      "reason": "3 of 77 fresh flaky jobs (2 of them 300 s timeouts)",
+      "cause": "removing the fixture fails ENOTEMPTY after its dashboards stopped: something outside the dashboard's process group (devteam.mjs starts several children detached) still writes into docs/devteam/run, and the file then hangs to its watchdog. Its dashboards' port race is fixed in this change; the writer is not found",
+      "until": "2027-01-03"
+    },
+    "test/owner-setting.test.mjs": {
+      "reason": "3 of 77 fresh flaky jobs (2 of them 300 s timeouts), 6 older timeouts",
+      "cause": "as secret-from-repo: ENOTEMPTY removing the fixture, then a hang after the last test. Its dashboards' port race is fixed in this change; the writer is not found",
+      "until": "2027-01-03"
+    },
+    "test/gateway-alpha.test.mjs": {
+      "reason": "3 of 77 fresh flaky jobs, all 300 s timeouts; the file takes about 1 s",
+      "cause": "hangs after A5 (the last test) on Node 20 and 22: the process does not exit, a handle left open. Not found; the fitted watchdog now stops it at 120 s",
+      "until": "2027-01-03"
+    },
+    "test/dashboard.threads-resolve.test.mjs": {
+      "reason": "2 of 77 fresh flaky jobs, 3 older",
+      "cause": "part 8, 'a half-typed resolution stays when a question in the thread is answered meanwhile': a read of the card's draft races the answer's re-render. Not found",
+      "until": "2027-01-03"
+    },
+    "test/split-switch-e2e.test.mjs": {
+      "reason": "1 of 77 fresh flaky jobs; older notes call it ECONNRESET",
+      "cause": "S5: the dashboard is seen restarted (a second start) before its log has the 'restarting:' line the test asserts at once. The ECONNRESET in its log is the registry the test makes unreachable, as meant. Not fixed here",
+      "until": "2027-01-03"
+    },
+    "test/split-hub-pointer.test.mjs": {
+      "reason": "1 of 77 fresh flaky jobs (hub P3), 1 in 165 older flipped runs",
+      "cause": "P3 waits a fixed 30 s for a child hub and takes ports freePort let go of; on a loaded runner the hub isn't running from A in time. Not confirmed",
+      "until": "2027-01-03"
+    },
+    "test/artifact-notes-responder.test.mjs": {
+      "reason": "1 of 77 fresh flaky jobs, 7 older",
+      "cause": "'artifact notes on main go to the responder while it can take them' and the drawing case: a wait on the responder session. Not found",
+      "until": "2027-01-03"
+    },
+    "test/gateway-grant.test.mjs": {
+      "reason": "failed and went green on a rerun of the same commit on 2026-12-05: run 47516355250 attempt 1, job 'kit (18, rest 8/8)', the file hit its 120 s watchdog (its timing is 3.4 s) on Node 18 only, passing on Node 20, 22 and 24 in the same run (PR #982 head 6effc7a6, no gateway change)",
+      "cause": "not found: C18 never settled, on Node 18 only, once; 62 local runs under load did not repeat it (kit-1260's investigation). kit-1260 bounds every wait in the file at 20 s, so a recurrence names the stalled step (gateway, step, request) in the failure instead of reaching the 120 s watchdog; that step is the next ticket's start. Node 18 leaving CI retires this entry.",
+      "until": "2027-01-04"
+    }
+  }
+}

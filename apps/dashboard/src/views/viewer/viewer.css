@@ -29,6 +29,10 @@
   /* the version list and the tile's menu: a pop under their pill */
   .av-pop { position: absolute; top: calc(100% + 6px); left: 0; z-index: 5; min-width: 240px; max-height: 60vh; overflow: auto; display: flex; flex-direction: column; padding: 4px; background: var(--surface); border: 1px solid var(--line-2); border-radius: 8px; box-shadow: 0 8px 28px rgba(0,0,0,.18); }
   #av-pub-menu { left: auto; right: 0; min-width: 200px; }
+  /* ⋯'s menu opens leftward from the bar's right end; a disabled item's reason wraps under it */
+  #av-more-menu { left: auto; right: 0; min-width: 220px; }
+  .av-bar .av-pop > button:disabled { color: var(--muted); cursor: default; background: transparent; }
+  .av-pop > .av-pop-msg.av-more-why { max-width: 280px; padding-top: 0; font-size: 12px; white-space: normal; }
   .av-bar .av-pop > button, .av-bar .av-pop > a { display: block; height: auto; margin: 0; padding: 6px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--fg); font-size: 12.5px; font-weight: 400; text-align: left; white-space: nowrap; text-decoration: none; cursor: pointer; }
   .av-bar .av-pop > button:hover, .av-bar .av-pop > a:hover, .av-bar .av-pop > [aria-selected="true"] { background: var(--hover); opacity: 1; }
   .av-bar .av-pop > [aria-selected="true"] { font-weight: 600; }
@@ -42,12 +46,14 @@
   .av-bar .av-pill.amber { color: var(--amber-fg); border-color: color-mix(in srgb, var(--amber-fg) 35%, transparent); }
   .av-pub-wrap { position: relative; display: inline-flex; flex: none; }
   .av-pub-wrap:empty, #av-run:empty, .av-run-err:empty { display: none; }
+  .av-more-wrap { position: relative; display: inline-flex; flex: none; }
+  .av-more-wrap[hidden] { display: none; }
   #av-run { display: inline-flex; align-items: center; gap: 6px; flex: none; }
   .av-bar .av-run-err { flex: 0 1 auto; min-width: 0; max-width: 30%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
-  /* open in a tab and close: icon pills, one hover rule */
-  .av-bar #av-tab, .av-bar #av-close { height: 20px; width: 24px; padding: 0; justify-content: center; border: 0; border-radius: 6px; background: transparent; color: var(--fg-2); font-size: 14px; }
+  /* open in a tab, ⋯ and close: icon pills, one hover rule */
+  .av-bar #av-tab, .av-bar #av-more, .av-bar #av-close { height: 20px; width: 24px; padding: 0; justify-content: center; border: 0; border-radius: 6px; background: transparent; color: var(--fg-2); font-size: 14px; }
   .av-bar #av-tab .av-label { display: none; }
-  .av-bar #av-tab:hover, .av-bar #av-close:hover { background: var(--hover); color: var(--fg); opacity: 1; }
+  .av-bar #av-tab:hover, .av-bar #av-more:hover, .av-bar #av-close:hover { background: var(--hover); color: var(--fg); opacity: 1; }
   /* the artifact changed since the frame loaded it (kit-206): an outline at the pill's border width, over its border; a
      keyboard's focus ring still shows over it */
   #av-reload.stale:not(:focus-visible) { outline: 1px solid var(--amber); outline-offset: -1px; }
@@ -70,7 +76,8 @@
     #av-notes:not([hidden]) { order: 1; display: flex; flex: 1 0 100%; max-width: 100%; box-sizing: border-box; flex-wrap: wrap; padding-bottom: 8px; row-gap: 6px; }
     .av-bar span.av-pill:not([hidden]), #e-avn { max-width: 100%; }
   }
-  @container av (max-width: 400px) { .av-bar .av-pub-wrap > .av-pill { display: block; max-width: 84px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } }
+  /* at phone width the tile gives ⋯ its room (⋯ says the same in words) */
+  @container av (max-width: 400px) { .av-bar .av-pub-wrap > .av-pill { display: block; max-width: 52px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } }
   @media (max-width: 600px) { .av-bar .av-label { display: none; } .av-bar .av-pill { padding: 0 6px; } }
 /* css-viewer-bar end */
   #av-frame, #pv-frame { flex: 1 1 auto; min-height: 0; width: 100%; border: 0; background: #fff; display: block; }
@@ -116,7 +123,3 @@
   #e-ava:empty { display: none; }
   body.view-only #av-ask-hand { opacity: .45; cursor: not-allowed; }
 /* css-av-ask end */
-/* kit-1000 (ruling m-20261129-052028847): the stage's imports load peeks', words' and review's CSS before loop's,
-   so css-loop's .qcard.done now loads after css-review's .qcard.review, the reverse of index.html. An answered review
-   card (card qcard review done) keeps index.html's blue left border. */
-.qcard.review.done { border-left-color: var(--blue); }

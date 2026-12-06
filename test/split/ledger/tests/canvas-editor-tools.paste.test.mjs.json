@@ -1,0 +1,7 @@
+{
+  "file": "test/canvas-editor-tools.paste.test.mjs",
+  "ticket": "kit-1020-canvas-browser-e2e",
+  "sha256": "394fb4834f69661771ce7520db96c34edaa001a1c5a991016118aa4cb929848b",
+  "source_sha256": "136a28df104158b58880c6742a50f0a7f55aa70307b1a08649715b8eb0b44214",
+  "note": "kit-1020: C1.4's allowed requests and census count the built canvas page's own /_next/ files and elements (read from view/canvas/index.html) as the page's own."
+}

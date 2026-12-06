@@ -87,8 +87,17 @@ const freePort = () => new Promise((resolve, reject) => { const v = net.createSe
 // the image's variables gets them only where a test means it to.
 const BOX_VARS = ['DEVTEAM_IMAGE_HUB', 'DEVTEAM_KIT_RELEASE', 'DEVTEAM_BOX_TOOLS'];
 const cleared = (extra = {}) => { const e = { ...process.env }; for (const k of BOX_VARS) delete e[k]; return Object.assign(e, extra); };
+// A port freePort found is anyone's until the gateway binds it (another file's listen(0), a
+// connection's own end): a gateway that lost it (EADDRINUSE) is made again, afresh, on another.
 async function gateway(name, extra = {}) {
-  const port = await freePort();
+  for (let i = 0; ; i++) {
+    try { return await gatewayOn(await freePort(), name, extra); } catch (e) {
+      if (e.code !== 'EADDRINUSE' || i >= 4) throw e;
+      for (const d of [name, `${name}-uploads`]) fs.rmSync(path.join(tmp, d), { recursive: true, force: true });
+    }
+  }
+}
+async function gatewayOn(port, name, extra) {
   const publicUrl = `http://box.localhost:${port}`;
   const inst = (p) => `http://${p}.box.localhost:${port}`;
   const auth = publicUrl;
@@ -102,7 +111,7 @@ async function gateway(name, extra = {}) {
   const uploadsDir = path.join(tmp, `${name}-uploads`);
   fs.mkdirSync(uploadsDir, { recursive: true, mode: 0o750 });
   const g = G.createGateway({ publicUrl, dir, ttydPort, ttydPage, uploadsDir, log: (m) => logs.push(m), ...extra });
-  await new Promise((r) => g.server.listen(port, '127.0.0.1', r));
+  await new Promise((resolve, reject) => { g.server.once('error', reject); g.server.listen(port, '127.0.0.1', () => { g.server.off('error', reject); resolve(); }); });
   const token = /claim#([A-Za-z0-9_-]+)/.exec(logs.join('\n'))?.[1];
   let jar = '';
   let flowJar = ''; // the flow cookie of a passkey ceremony, sent to the box's own name beside the session
@@ -590,7 +599,7 @@ test('on https: the cookie is Secure and SameSite=None for every name, and HSTS 
   const dir = path.join(tmp, 'https');
   const logs = [];
   const g = G.createGateway({ publicUrl: 'https://box.localhost', dir, ttydPort: await freePort(), log: (m) => logs.push(m) });
-  await new Promise((r) => g.server.listen(port, '127.0.0.1', r));
+  await new Promise((resolve, reject) => { g.server.once('error', reject); g.server.listen(port, '127.0.0.1', () => { g.server.off('error', reject); resolve(); }); });
   const token = /claim#([\w-]+)/.exec(logs.join(' '))[1];
   let flowJar = '';
   const call = (host, method, route, body, headers = {}) => new Promise((resolve, reject) => {
@@ -1815,6 +1824,8 @@ test('x-devteam-public: a dashboard learns what the box serves, from the gateway
     assert.equal(r.status, 200);
     assert.match(r.headers['x-devteam-public'], /^[\x20-\x7e]+$/, 'ASCII, whatever a root holds');
     assert.deepEqual(JSON.parse(r.headers['x-devteam-public']), { alpha: { port: P + 17, root: '/srv/alpha', artifacts: { hello: 'a'.repeat(40) } }, zeta: { port: P + 3, root: '/srv/zéta', artifacts: { z: 'a'.repeat(40) } } });
+    // a viewer tab reads no /api/data: its /api/view answer carries the same map, for its ⋯ menu's Make public
+    assert.deepEqual(JSON.parse((await gw.req('GET', '/api/view?kind=artifact&slug=hello&at=main', { on: 'alpha' })).headers['x-devteam-public']), JSON.parse(r.headers['x-devteam-public']), 'on /api/view too');
     assert.equal((await gw.req('GET', '/api/fleet', { on: 'alpha' })).headers['x-devteam-public'], undefined, 'an upstream\'s own copy is dropped');
     assert.equal((await gw.req('GET', '/api/data', { on: 'alpha', cookie: '' })).status, 401, 'signed in only');
     // past 32 KB, only the asking instance's own projects
@@ -3030,14 +3041,18 @@ test('/.devteam/lens on a preview\'s name: the gateway\'s own page, for the owne
   const S = await previewSetup('preview-lens');
   const { gw, hub, instance, req } = S;
   const seen = [];
-  const devPort = await freePort();
+  // Both preview ports are listening servers' own, from devServer: freePort's port is closed when it
+  // returns, so the OS may hand it to the next free-port ask, the gateway's terminal port among them,
+  // and previewLinks drops a preview on that port (kit-1120: "Nothing is named cool-tiger", 503).
   const dev = http.createServer((q, s) => { seen.push(`${q.method} ${q.url}`); s.end('app'); });
-  await new Promise((r) => dev.listen(devPort, '127.0.0.1', r));
+  const devPort = await devServer(dev, S);
+  const otter = http.createServer((q, s) => s.end('otter'));
+  const otterPort = await devServer(otter, S);
   // who may hold the lens: the hub, and the project host of the instance that lists that preview
   const ancestors = `${gw.publicUrl} ${S.origin('alpha')}`;
   const framed = { 'sec-fetch-dest': 'iframe', 'sec-fetch-site': 'same-site', 'sec-fetch-mode': 'navigate' };
   try {
-    hub.list = [instance('/srv/alpha', P, [previewRow('cool-tiger', devPort)]), instance('/srv/beta', P + 1, [previewRow('calm-otter', await freePort())])];
+    hub.list = [instance('/srv/alpha', P, [previewRow('cool-tiger', devPort)]), instance('/srv/beta', P + 1, [previewRow('calm-otter', otterPort)])];
     await gw.g.pollPush();
     let r = await req('cool-tiger', 'GET', '/.devteam/lens', { cookie: '', headers: NAV });
     assert.equal(r.status, 401, 'no session: the signed-out page, the same on every name');
@@ -3060,7 +3075,7 @@ test('/.devteam/lens on a preview\'s name: the gateway\'s own page, for the owne
     await req('cool-tiger', 'GET', '/.devteam/lensx');
     await req('cool-tiger', 'HEAD', '/.devteam/lens');
     assert.deepEqual(seen, ['POST /.devteam/lens', 'GET /.devteam/lens/x', 'GET /.devteam/lensx', 'HEAD /.devteam/lens']);
-  } finally { await S.close(); dev.close(); }
+  } finally { await S.close(); dev.close(); otter.close(); }
 });
 
 test('<project>.<box>: the signed-in owner\'s own visit gets the viewer at the published version; anyone else, and any doubt, the plain bytes', async () => {

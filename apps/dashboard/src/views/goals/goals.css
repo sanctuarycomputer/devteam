@@ -1,20 +1,4 @@
-/* kit-992: goals's CSS from index.html, byte for byte: the css-goals-old region, then the css-goals region. */
-/* css-goals-old start */
-  /* goals */
-  .goal h4 { font-size: 15px; font-weight: 600; margin: 6px 0 2px; }
-  .goal-top { display: flex; gap: 8px; align-items: center; }
-  /* the step bar (.steps) is the shell's (goalSteps, styled in the layout block); the page keeps no copy (kit-90) */
-  .gate-row { padding: 3px 0; }
-  .goal-next { margin: 8px 0 4px; }
-  .goal .meta a, .qcard .meta a { color: var(--blue-fg); text-decoration: underline; text-underline-offset: 2px; }
-  .goal-let-go, .goal-met { opacity: .75; }
-  fieldset.next { border: 0; padding: 0; margin: 10px 0 0; }
-  fieldset.next legend { font-size: 12px; color: var(--fg-2); padding: 0; margin-bottom: 4px; }
-  :where(.no-shell) .seg { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; margin: 0 14px 4px 0; }
-  .rulebox { display: flex; gap: 8px; font-size: 12.5px; color: var(--fg-2); margin: 6px 0 0; align-items: flex-start; }
-  .rulebox input { margin-top: 3px; }
-
-/* css-goals-old end */
+/* kit-992: goals's CSS from index.html, byte for byte: the css-goals and next-move-css regions; css-goals-old is in goals-old.css (kit-1075). */
 /* css-goals start */
   /* Goals (kit-90): the tabs, then the cards two across on the shell's grid; a card spans its columns, its
      running text keeps the measure */
@@ -35,3 +19,14 @@
   #goals .goal-next { max-width: var(--measure); }
   #goals > #unassigned { margin-top: 12px; }
 /* css-goals end */
+/* next-move-css start */
+  /* a goal's next move (nextMoveLine): its own line in the well, red when the kit flagged it, muted when it waits on purpose */
+  .next-move { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; margin-top: 2px; padding: 8px 10px; border-radius: 6px; background: var(--well); }
+  .next-move .k { font-weight: 600; }
+  .next-move .who { color: var(--fg-2); }
+  .next-move .age { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .next-move.flag { background: color-mix(in srgb, var(--red) 8%, transparent); box-shadow: inset 2px 0 0 var(--red); }
+  .next-move.flag .age { color: var(--red-fg); font-weight: 500; }
+  .next-move.quiet { opacity: .75; }
+  .next-move.waiting { box-shadow: inset 2px 0 0 var(--muted); }
+/* next-move-css end */

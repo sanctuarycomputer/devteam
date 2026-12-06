@@ -1,0 +1,7 @@
+{
+  "file": "test/next-moves-card.test.mjs",
+  "ticket": "kit-1110-apps-port-three-commits",
+  "sha256": "4b3e8446c934ad9aa6c935f3bf032e90d63fc4d760fc368e9455bbe42032aaac",
+  "source_sha256": "e064ed091944729ce7aa39c8603d4e7c20659242e4486f2f6777cb5716716765",
+  "note": "kit-1110: kit-291's test (12b812c1) on the app: nextMoveLine from lib-dist, goalState, goalStateOf, goalCardHtml and the Steps section from the views' stripped sources. kit-1042: the string forms in the sandbox."
+}

@@ -1,6 +1,7 @@
 {
   "file": "test/dashboard-peek.test.mjs",
-  "ticket": "kit-1007-dashboard-e2e",
-  "sha256": "8c831c967968fdb65c140832d017f920b67d03a547ea4b41c3118deaf355b827",
-  "source_sha256": "0ecec3ff9ce2647cd6f880a997db56a3c0c318842b77123c832a9c53f9601c8f"
+  "ticket": "kit-1116-apps-port-kit-713",
+  "sha256": "1a0194b18c19bed431f94a62e2117ba95209dfe07cc5430c683a28f327d631b2",
+  "source_sha256": "cecd2a78ca3223c6e814eb69f72cf56dac27a13fa2e586029c37d0e9369405ae",
+  "note": "kit-1116: d-20261202-161035065: main's split source (kit-226) with only kit-997/kit-1007's app rewrites (the shell fixture from layout.css and lib-dist, KEY_TIPS from the app's sources); kit-713's hunk (3f3d465a) lives in dashboard-peek.actions, run from source. Before: kit-1103: kit-711's hunk for this file (e20693e7): the defaulted question's Overrule is a textarea (textarea[data-overrule]); since kit-226's split that line is in dashboard-peek.actions, run from source."
 }

@@ -6,6 +6,29 @@ import { dashboardOnFreePort, until, threadsFixture } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 import { soonIn, POLL_FAST } from './lib/dashboard-page.mjs';
 
+// kit-713: a card is hidden until its row is pressed. Open it from the feed (Back from another card first, the Resolved
+// filter first for an answered one), pressing the row once it is at rest.
+async function showCard(p, soon, key, el, filter) {
+  const shown = `(() => { const c = document.getElementById('${el}'); return !!c && !c.hidden && c.getClientRects().length > 0; })()`;
+  if (await p.ev(shown)) return;
+  for (let i = 0; i < 3 && await p.ev("!!document.querySelector('#th-pane [data-tl-back]')"); i++) {
+    await p.click('#th-pane [data-tl-back]');
+    await p.ev('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))');
+  }
+  if (filter) {
+    const f = `#th-pane .seg [data-thf="${filter}"]`;
+    await soon(`!!document.querySelector('${f}')`, `the filter's ${filter}`);
+    if (await p.ev(`document.querySelector('${f}').getAttribute('aria-pressed') !== 'true'`)) await p.click(f);
+    await soon(`document.querySelector('${f}').getAttribute('aria-pressed') === 'true'`, `the filter on ${filter}`);
+  }
+  const row = `#tl-list [data-feed="${key}"]`;
+  await soon(`!document.getElementById('tl-list').hidden && !!document.querySelector('${row}')`, `the row ${key}`);
+  await p.ev(`document.querySelector('${row}').scrollIntoView({ block: 'center' }); void 0`);
+  await soon(`(() => { const e = document.querySelector('${row}'); if (!e) return false; const r = e.getBoundingClientRect(), k = [r.left, r.top, r.width, r.height].join(); const was = window.__rowAt; window.__rowAt = k; return was === k; })()`, `the row ${key} at rest`);
+  await p.click(row);
+  await soon(shown, `${key}: its card shown`);
+}
+
 // The threads page's setup, the one test's own before it was cut in parts (base :3177-3238: a fixture,
 // a dashboard, a Chrome page under POLL_FAST at #goals, and the steps its subtests share), for each
 // part; a part then builds the rest of the state its subtests read, through the kit's commands.
@@ -91,17 +114,17 @@ test("threads on the dashboard page: Shift and point, the card, the pins and the
     await click(`[data-tl-pin="${T}"]`);
     await soon(`document.getElementById('tl-card').dataset.key === '${T}'`, 'its card');
     const Q = F.sup(['thread', 'ask', T, '--question', 'Narrow the goal to EU orders?', '--choices', '[{"label":"Yes"},{"label":"Not yet"}]', '--recommendation', 'Yes', '--goal', F.goal, '--stake', '2', '--urgency', '1']);
-    await soon(`!!document.getElementById('t-q-${Q}') && !!document.getElementById('q-${Q}')`, 'both copies');
-    assert.equal(await p.ev(`document.getElementById('t-q-${Q}').querySelector('input[data-pick]').name`), `t-pick-${Q}`, 'its own radio group');
+    await soon(`!!document.querySelector('#tl-c-bar #t-qa-${Q}') && !!document.getElementById('q-${Q}')`, 'both copies');
+    assert.equal(await p.ev(`document.querySelector('#tl-c-bar #t-qa-${Q}').querySelector('input[data-pick]').name`), `t-pick-${Q}`, 'its own radio group');
     // the Inbox is another section: its copy is clicked as a script would
     await p.ev(`document.querySelector('#q-${Q} input[data-pick="${Q}"][value="Not yet"]').click()`);
-    assert.ok(await p.ev(`document.querySelector('#t-q-${Q} input[value="Not yet"]').checked && document.querySelector('#t-q-${Q} input[value="Not yet"]').closest('.choice').classList.contains('picked')`), "the Inbox's pick shows in the thread's");
-    await click(`#t-q-${Q} input[data-pick="${Q}"][value="Yes"]`);
+    assert.ok(await p.ev(`document.querySelector('#tl-c-bar #t-qa-${Q} input[value="Not yet"]').checked && document.querySelector('#tl-c-bar #t-qa-${Q} input[value="Not yet"]').closest('.choice').classList.contains('picked')`), "the Inbox's pick shows in the thread's");
+    await click(`#tl-c-bar #t-qa-${Q} input[data-pick="${Q}"][value="Yes"]`);
     assert.deepEqual(await p.ev(`[document.querySelector('#q-${Q} input[value="Yes"]').checked, document.querySelector('#q-${Q} input[value="Not yet"]').checked, document.querySelectorAll('#q-${Q} .choice.picked').length]`), [true, false, 1], "the thread's pick shows in the Inbox's");
     // held still from the press until both copies say so: answered at once, before any read lands
     await still(async () => {
-      await p.click(`#t-q-${Q} button[data-answer="${Q}"]`);
-      await soon(`document.getElementById('t-q-${Q}')?.classList.contains('done') && document.getElementById('t-q-${Q}').textContent.includes('Yes')`, 'the thread copy marked answered at once');
+      await p.click(`#tl-c-bar #t-qa-${Q} button[data-answer="${Q}"]`);
+      await soon(`[...document.querySelectorAll('#tl-c-turns .tl-turn.qa')].some((c) => /You picked: Yes/.test(c.textContent))`, 'the thread copy marked answered at once');
       await soon(`document.getElementById('q-${Q}')?.classList.contains('done') && document.getElementById('q-${Q}').textContent.includes('Yes')`, 'the Inbox copy marked answered at once');
     });
     const q = await until(() => { const x = JSON.parse(F.owner(['questions', '--id', Q, '--json']))[0]; return x.status === 'answered' && x; }, 'the answer');
@@ -110,9 +133,9 @@ test("threads on the dashboard page: Shift and point, the card, the pins and the
     // answered at once in the card (its copy marked done) and, once the threads are read again, as the
     // log has it (the question, its answer, where from): either way no form and no Inbox link left
     await soon(`(() => {
-      const turns = document.getElementById('tl-c-turns'), live = document.getElementById('t-q-${Q}');
+      const turns = document.getElementById('tl-c-turns'), live = document.querySelector('#tl-c-bar #t-qa-${Q}');
       if ((live && !live.classList.contains('done')) || turns.querySelector('[data-answer="${Q}"], a[href="#q/${Q}"]')) return false;
-      return [...turns.querySelectorAll('.tl-q, .qcard.done')].some((c) => /answered/i.test(c.textContent) && /\\bYes\\b/.test(c.textContent));
+      return [...turns.querySelectorAll('.tl-turn.qa, .tl-q, .qcard.done')].some((c) => /answered/i.test(c.textContent) && /\\bYes\\b/.test(c.innerText));
     })()`, 'the thread copy answered');
   });
 });
@@ -144,18 +167,21 @@ test("threads on the dashboard page: Shift and point, the card, the pins and the
     const Qb = F.sup(['ask', '--question', 'Ship on Monday?', '--choices', '[{"label":"Yes"},{"label":"No"}]', '--recommendation', 'Yes', '--goal', F.goal, '--stake', '1', '--urgency', '1']);
     await p.ev(`location.hash = '#inbox'`);
     await soon(`!!document.querySelector('#q-${Qa} textarea[data-q]') && !!document.querySelector('#q-${Qb} textarea[data-q]')`, 'their cards in the Inbox');
+    await showCard(p, soon, `q:${Qa}`, `q-${Qa}`);
     const sent = await posts();
     await p.ev(`document.querySelector('#q-${Qa} textarea[data-q]').focus()`);
     await p.type('after the demo');
-    // words and no pick: posted at once as the words alone, with no step; held down, the key posts once
+    // words and no other pick: posted at once, with no step; held down, the key posts once (kit-715, its Call 5: the
+    // recommended Yes is preselected, so the words go with it)
     await enter({ ctrl: true });
     await enter({ ctrl: true, repeat: true });
     const qa = await until(() => { const x = qOf(Qa); return x.status === 'answered' && x; }, 'the words\' answer');
-    assert.deepEqual([qa.answer, qa.choice, qa.matched, qa.channel], ['after the demo', null, false, 'dashboard']);
+    assert.deepEqual([qa.answer, qa.choice, qa.matched, qa.channel], ['Yes — after the demo', 'Yes', true, 'dashboard']);
     assert.equal(await asks(), 0, 'no which-choice step');
     await ticks();
     assert.equal(await posts(), sent + 1, 'posted once');
     // a picked card: a Ctrl+Enter would post, so each key that must not post is tried on this one
+    await showCard(p, soon, `q:${Qb}`, `q-${Qb}`);
     await p.ev(`document.querySelector('#q-${Qb} input[data-pick][value="Yes"]').click()`);
     await p.ev(`document.querySelector('#q-${Qb} textarea[data-q]').focus()`);
     await p.type('after the demo');
@@ -196,9 +222,9 @@ test("threads on the dashboard page: Shift and point, the card, the pins and the
     await click(`[data-tl-pin="${T}"]`);
     await soon(`document.getElementById('tl-card').dataset.key === '${T}'`, 'its card');
     const Qt = F.sup(['thread', 'ask', T, '--question', 'Tell the team?', '--choices', '[{"label":"Yes"},{"label":"No"}]', '--goal', F.goal, '--stake', '1', '--urgency', '1']);
-    await soon(`!!document.querySelector('#t-q-${Qt} textarea[data-q]')`, 'the thread copy');
-    await click(`#t-q-${Qt} input[data-pick="${Qt}"][value="No"]`);
-    await p.ev(`document.querySelector('#t-q-${Qt} textarea[data-q]').focus()`);
+    await soon(`!!document.querySelector('#tl-c-bar #t-qa-${Qt} textarea[data-q]')`, 'the thread copy');
+    await click(`#tl-c-bar #t-qa-${Qt} input[data-pick="${Qt}"][value="No"]`);
+    await p.ev(`document.querySelector('#tl-c-bar #t-qa-${Qt} textarea[data-q]').focus()`);
     await p.type('next week');
     await enter({ ctrl: true });
     const qt = await until(() => { const x = qOf(Qt); return x.status === 'answered' && x; }, 'the thread copy\'s answer');

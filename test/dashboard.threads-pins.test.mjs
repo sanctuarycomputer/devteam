@@ -47,7 +47,7 @@ async function openThreadsPage(t, name) {
     if (await p.ev(`!document.querySelector('${tab}')`)) await click('#th-tabs [role="tab"][data-tab="inbox"]');
     await soon(`!!document.querySelector('${tab}')`, 'the Inbox filter');
     if (await p.ev(`document.querySelector('${tab}')?.getAttribute('aria-pressed') !== 'true'`)) await click(tab);
-    await soon(`document.querySelector('${tab}')?.getAttribute('aria-pressed') === 'true' && !!document.getElementById('th-inbox').hidden`, 'the panel on Threads');
+    await soon(`document.querySelector('${tab}')?.getAttribute('aria-pressed') === 'true'`, 'the panel on Threads');
   };
   const goalSel = `#goals-list [data-subject="goal:${F.goal}"]`;
   const shown = (id) => `!document.getElementById('${id}').hidden`;

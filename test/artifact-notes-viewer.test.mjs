@@ -14,7 +14,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { kit } from './lib/kit.mjs';
 import { canDrive } from './lib/chrome.mjs';
-import { J, FRAMES, VIEWER_UP, CLOSED } from './fixtures/artifact-viewer/harness.mjs';
+import { J, FRAMES, VIEWER_UP, CLOSED, AIM } from './fixtures/artifact-viewer/harness.mjs';
 import { notes, HTML, AT, SHOT, ADDR, ROW, READY_AT, withFrame, V_C11, V_C12, NEWER } from './fixtures/artifact-notes-viewer/kit.mjs';
 
 const SRC = fs.readFileSync(path.join(kit, 'scripts/devteam.mjs'), 'utf8');
@@ -276,9 +276,40 @@ test('the viewer: Hand over, the stepper, the cards, the picture and Show me', {
     assert.deepEqual(await V.p.ev(`[window.__tsPosts.slice(${k}).filter((m) => m.type === 'go').length, window.__loads.length - ${loads}, TS.hash]`), [0, 0, '#annual'], 'no go, no load, the hash kept for a note with no frame');
   });
 
-  await sub('A7: the arrow keys step with the viewer focused, not from the composer', async () => {
+  await sub('A7: the arrow keys step with the viewer focused, not from the composer', async (t) => {
     const V = await tabOf({ [N.trial]: withFrame(ROW.C12(), ''), [N.plans]: withFrame(ROW.C12(), '') });
     await openAt(V, AV_WT, 'plan-pricing');
+    // the page's own field and radio keep their arrows (a real click focuses each, in the frame), checked first, before
+    // any note's card has opened (kit-1132)
+    for (const id of ['field', 'plan-annual']) {
+      // no card over the stage, and none has opened yet; the element pressed is the frame's, and the page says it has the focus
+      assert.deepEqual(await V.p.ev("[TL.open, document.querySelectorAll('sj-crop').length]"), [null, 0], 'setup: no card has opened yet');
+      // aimed as V.frameClick aims: the stage's frame at rest, then where #id is by the stage's own drawn word (kit-928, kit-948)
+      await V.soon("(() => { const r = tsFrame().getBoundingClientRect(), k = [r.left, r.top, r.width, r.height].join(); const was = window.__a7Steady; window.__a7Steady = k; return was === k; })()", "setup: the stage's frame at rest");
+      await V.soon(`${AIM(id)} !== null`, `setup: the page on the stage said where #${id} is`);
+      const at = await V.p.ev(AIM(id));
+      assert.ok(at.hit, `setup: #${id} is not covered`);
+      // pressed as V.press presses: drawn first and the mouse moved there. Chrome can drop a press in a fresh document
+      // onto the frame's own element, so the dashboard's document gets it (window.__clicks) and the page never does:
+      // then, and only then, it is pressed once more, and said so (kit-1132, ruling d-20261202-172242311)
+      const focused = `window.__own.filter((m) => m.own === 'focus' && window.__ownFrom.get(m) === tsFrame()).pop()?.id === ${J(id)}`;
+      for (let i = 0; i < 2; i++) {
+        const n = await V.p.ev('window.__clicks.length');
+        await V.p.ev(FRAMES);
+        await V.p.move(at.x, at.y);
+        await V.p.ev(FRAMES);
+        await V.p.clickAt(at.x, at.y);
+        await V.soon(`${focused} || window.__clicks.slice(${n}).includes('av-frame')`, `setup: the page's #${id} has the focus`);
+        if (await V.p.ev(focused)) break;
+        t.diagnostic(`the press on #${id} reached the dashboard's frame element, not the page: ${i ? 'twice' : 'pressed again'}`);
+      }
+      await V.soon(focused, `setup: the page's #${id} has the focus`);
+      const now = await V.p.ev('TL.open');
+      assert.equal(now, null, 'setup: no card open');
+      await V.p.key('ArrowRight');
+      await new Promise((r) => setTimeout(r, 400));
+      assert.equal(await V.p.ev('TL.open'), now, `nothing with the page's #${id} focused`);
+    }
     await V.focusBody();
     await V.p.key('ArrowRight');
     assert.ok(await V.settle(`TL.open !== null`, 3000), 'ArrowRight stepped');
@@ -294,20 +325,6 @@ test('the viewer: Hand over, the stepper, the cards, the picture and Show me', {
     await V.focusFrame();
     await V.p.key('ArrowRight');
     assert.ok(await V.settle(`TL.open !== ${J(first)}`, 3000), 'ArrowRight from the frame stepped');
-    // the page's own field and radio keep their arrows (a real click focuses each, in the frame)
-    for (const id of ['field', 'plan-annual']) {
-      // no card over the stage; the element pressed is the frame's, and the page says it has the focus
-      await V.p.ev('tlClose(); void 0');
-      const at = await V.p.ev(`(() => { const m = window.__own.filter((m) => m.own === 'at' && m.rects && m.rects[${J(id)}]).pop(), f = tsFrame(), r = f.getBoundingClientRect(), e = m.rects[${J(id)}]; const x = r.left + f.clientLeft + e.x + e.w / 2, y = r.top + f.clientTop + e.y + e.h / 2; return { x, y, hit: document.elementFromPoint(x, y) === f }; })()`);
-      assert.ok(at.hit, `setup: #${id} is not covered`);
-      await V.p.clickAt(at.x, at.y);
-      await V.soon(`window.__own.filter((m) => m.own === 'focus').pop()?.id === ${J(id)}`, `setup: the page's #${id} has the focus`);
-      const now = await V.p.ev('TL.open');
-      assert.equal(now, null, 'setup: no card open');
-      await V.p.key('ArrowRight');
-      await new Promise((r) => setTimeout(r, 400));
-      assert.equal(await V.p.ev('TL.open'), now, `nothing with the page's #${id} focused`);
-    }
   });
 
   await sub('A7: a page that takes the arrow keys keeps them', async () => {
@@ -877,9 +894,6 @@ test('the viewer: the to-check card in a short window (kit-882)', { skip: canDri
         await V.p.ev(`(() => {
           avStep.unseen = () => ${corner}; avStep.off = ${corner ? '{ id: TL.open, av: AV, gone: true }' : 'null'};
           tlDraw();
-          const d = document.querySelector('#tl-c-ctx details'); if (d) d.open = ${!!o.ctx};
-          document.getElementById('zz-ctx')?.remove();
-          if (d && ${!!o.ctx}) d.insertAdjacentHTML('beforeend', '<div id="zz-ctx" style="height:220px">long</div>');
           const i = document.querySelector('#tl-card .tl-shot img');
           if (i) i.src = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="390" height="700"><rect width="390" height="700" fill="red"/></svg>');
           return true; })()`);
@@ -913,7 +927,7 @@ test('the viewer: the to-check card in a short window (kit-882)', { skip: canDri
       bad.push(...await each(w, h, (corner, o) => `(() => {
         const card = document.getElementById('tl-card'), out = [], $ = (s) => card.querySelector(s);
         if (card.querySelectorAll('[data-ask-option]').length !== ${o.ask ? 3 : 0}) out.push('setup: the ask');
-        if (!!$('#tl-c-ctx details')?.open !== ${!!o.ctx}) out.push('setup: the context');
+        if (!!$('#tl-c-ctx .sj-card') !== true) out.push('setup: the card');
         // (a held Resolve is see-through: asked as it is once settled)
         $('[data-tl-accept]')?.classList.remove('waiting');
         for (const s of ['.tl-addr [data-tl-show]', '.tl-addr [data-tl-accept]', '#tl-c-text', '[data-tl-send]']) {

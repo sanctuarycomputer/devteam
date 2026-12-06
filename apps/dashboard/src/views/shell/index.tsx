@@ -1,8 +1,7 @@
 // The shell, the root view of the dashboard's / route (kit-988), ported from index.html. A server module:
 // its markup is rendered once into the export and never redrawn. Below it, typed, is every function another
 // view of the page calls from it (APPS.md, The view stubs).
-import '../../shared/layout/layout.css';
-import './shell.css';
+import './regions.css';
 import * as ShellJs from '../../shared/shell/shell';
 import '../../lib/shell-routes';
 import * as Page from '../../lib/shell-page';

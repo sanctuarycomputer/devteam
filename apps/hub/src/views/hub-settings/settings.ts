@@ -1,11 +1,12 @@
 // kit-1010: the hub's Settings, from hub.html 1977-2076, in its order and words: This machine, Your sign-in and
 // People (access.ts), Notifications with Send a test, and Serving. The shell's state is hubShellState's, this
-// view's own cross-view state hubSettingsState's (kit-1008 ruling 2); calls into unported views go through
-// others.ts. Nothing runs at the module's top level.
+// view's own cross-view state hubSettingsState's (kit-1008 ruling 2); calls into other hub views import them
+// (kit-1012 removed kit-1008's guard). Nothing runs at the module's top level.
 import { pushTestInit } from '../../lib/hub-settings-passkey';
 import { hubShellState as hs } from '../hub-shell/state';
 import { OA, SEC, oaBusy, oaDrawPeople, oaDrawSignIn, oaFreshNote, oaGroups, oaLoad, oaToast } from './access';
-import { _boxLine, _el, _tLine } from './others';
+import { boxLine, el } from '../hub-overview';
+import { tLine } from '../hub-threads';
 import { hubSettingsState } from './state';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- nodes with attached fields, and the box's JSON
@@ -17,14 +18,14 @@ const $ = (id: string): Loose => document.getElementById(id);
 // a row: its name and key, its value at the right (with "yours to change" where only the owner
 // changes it), and under it what it does
 export function setRow(name: string, key: string, value: Node | string, desc: string, yours = false): HTMLElement[] {
-  const row = _el('div', 'rowline set-row');
-  const t = _el('span', 't', name);
-  t.append(_el('code', 'set-key', key));
-  const r = _el('span', 'r');
+  const row = el('div', 'rowline set-row');
+  const t = el('span', 't', name);
+  t.append(el('code', 'set-key', key));
+  const r = el('span', 'r');
   r.append(value);
-  if (yours) r.append(_el('span', 'badge amber', 'yours to change'));
+  if (yours) r.append(el('span', 'badge amber', 'yours to change'));
   row.append(t, r);
-  return [row, _el('div', 'set-desc', desc)];
+  return [row, el('div', 'set-desc', desc)];
 }
 let testBtn: Loose = null; // the Test row's button, made once
 // this device's push subscription, on a box, once notifications are on: hubSettingsState.pushSub (the shell writes it)
@@ -34,14 +35,14 @@ export function paintSettings(): void {
   const page = $('hub-settings');
   // read before anything moves: building the rows moves the Notify control out of its old one
   const had: Loose = page.contains(document.activeElement) ? document.activeElement : null;
-  const head = _el('div', 'ov-head');
-  head.append(_el('h2', '', 'Settings'));
+  const head = el('div', 'ov-head');
+  head.append(el('h2', '', 'Settings'));
   const view = hs.box?.level === 'view';
-  const sec = (name: string, rows: Loose[]) => { const d = _el('div', 'sec'); const r = _el('div', 'rows'); for (const x of rows) r.append(...x); d.append(_el('div', 'lbl', name), r); return d; };
-  const text = (t: string, cls = '') => _el('span', cls, t);
+  const sec = (name: string, rows: Loose[]) => { const d = el('div', 'sec'); const r = el('div', 'rows'); for (const x of rows) r.append(...x); d.append(el('div', 'lbl', name), r); return d; };
+  const text = (t: string, cls = '') => el('span', cls, t);
   const link = (href: string, words: string) => { const a = document.createElement('a'); a.href = href; a.textContent = words; a.dataset.k = `settings:${words}`; return a; };
   // This machine: on a box, the box line's parts; on a laptop, which kit serves this hub
-  const parts = _boxLine(hs.box?.image ?? null, hs.hubSeen) as Loose;
+  const parts = boxLine(hs.box?.image ?? null, hs.hubSeen) as Loose;
   const machine: Loose[] = [];
   if (hs.box && parts) {
     const [rel, hub, ...tools] = parts;
@@ -49,7 +50,7 @@ export function paintSettings(): void {
     machine.push(setRow('Hub', 'hub', text(hub.text, hub.amber ? 'amber' : ''), 'the kit whose hub you are reading; each project keeps its own kit'));
     for (const x of tools) { const i = x.text.lastIndexOf(' '); machine.push(setRow(x.text.slice(0, i), 'DEVTEAM_BOX_TOOLS', text(x.text.slice(i + 1)), 'the version on this box')); }
   } else {
-    const kit = hs.hubSeen && typeof hs.hubSeen.kit === 'string' && hs.hubSeen.kit ? _tLine(hs.hubSeen.kit, 64) : 'a kit outside its project';
+    const kit = hs.hubSeen && typeof hs.hubSeen.kit === 'string' && hs.hubSeen.kit ? tLine(hs.hubSeen.kit, 64) : 'a kit outside its project';
     machine.push(setRow('Hub served by kit', 'hub', text(kit), 'the kit whose hub you are reading; each project keeps its own kit'));
   }
   const groups = [sec('This machine', machine)];
@@ -67,7 +68,7 @@ export function paintSettings(): void {
   let notifyNode = $('notify');
   if (view) {
     $('hub-later').append(notifyNode);
-    notifyNode = _el('button', 'ghost mini', 'Off');
+    notifyNode = el('button', 'ghost mini', 'Off');
     notifyNode.type = 'button';
     notifyNode.id = 'view-notify';
     notifyNode.setAttribute('aria-disabled', 'true');
@@ -80,7 +81,7 @@ export function paintSettings(): void {
   if (notifyOn() && !view) {
     // one button, kept: its answer ("Test sent") and its focus outlive the 10 s repaint
     if (!testBtn) {
-      const b: Loose = testBtn = _el('button', '', 'Send a test');
+      const b: Loose = testBtn = el('button', '', 'Send a test');
       b.type = 'button';
       b.dataset.k = 'settings:test';
       b.onclick = async () => {
@@ -110,6 +111,6 @@ export function paintSettings(): void {
   }
   // whatever had the keyboard keeps it: the same element when it is kept (the Notify control, the
   // Test button), else the new one with its data-k
-  page.replaceChildren(head, ...(view ? [_el('div', 'view-line', 'View only: you can change your own sign-in methods here; the rest is read-only.')] : []), ...(oa && OA.askFresh ? [oaFreshNote()] : []), ...groups);
+  page.replaceChildren(head, ...(view ? [el('div', 'view-line', 'View only: you can change your own sign-in methods here; the rest is read-only.')] : []), ...(oa && OA.askFresh ? [oaFreshNote()] : []), ...groups);
   if (had && had !== document.activeElement) (had.isConnected ? had : had.dataset.k ? page.querySelector(`[data-k="${CSS.escape(had.dataset.k)}"]`) : null)?.focus({ preventScroll: true });
 }

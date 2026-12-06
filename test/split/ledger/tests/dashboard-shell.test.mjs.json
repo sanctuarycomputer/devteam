@@ -1,6 +1,7 @@
 {
   "file": "test/dashboard-shell.test.mjs",
-  "ticket": "kit-1007-dashboard-e2e",
-  "sha256": "5215bb5d538a0f0b01f41439f7ad9ab12133319494f5298755885adca6afe24c",
-  "source_sha256": "641dbcb84b6fc230de7255c26030a1b234849817722cca60eb8bfbb54f54f7f8"
+  "ticket": "kit-715-question-as-thread",
+  "sha256": "d1aac345279cd848068e33f4c3a1e776e3a718a98634fe064aa2486741f1785a",
+  "source_sha256": "c1e08aa5748f4db235fc4a931414470a6834ac8cb08b3329c4e871e83b4111d6",
+  "note": "kit-715: dashboard-shell@5 (its @5 test, the @4 header asserts to @5). Before: kit-1012: statusPill's regex allows the port's `export ` before `const STATES = PULSE_STATES;`. Before: kit-1110: kit-712's two @4 cases and its edit of '@2 i is kept only with th=inbox' (d5597321)."
 }

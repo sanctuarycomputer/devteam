@@ -225,6 +225,7 @@ exit 0
       "answer_seen": null,
       "about_turn": null,
       "seen": null,
+      "owner_said": null,
       "owner_said_turn": null,
       "review": null,
       "result": null,
@@ -311,9 +312,50 @@ exit 0
       "findings": 0,
       "false_positive_rate": null
     },
+    "approvals": {
+      "by_stage": {
+        "spec": {
+          "checked": 0,
+          "skipped": 1,
+          "unrecorded": 0,
+          "last_7d": {
+            "checked": 0,
+            "skipped": 1,
+            "unrecorded": 0
+          }
+        },
+        "plan": {
+          "checked": 0,
+          "skipped": 1,
+          "unrecorded": 0,
+          "last_7d": {
+            "checked": 0,
+            "skipped": 1,
+            "unrecorded": 0
+          }
+        }
+      },
+      "unchecked_worker_drafts": []
+    },
     "gates": {
       "gates": [],
       "flaky_gates": [],
+      "load_vs_failure": {
+        "threshold": "mean 1-minute load above 2x the host CPUs",
+        "high": {
+          "runs": 0,
+          "failed": 0,
+          "fail_rate": null,
+          "timeout_failed": 0
+        },
+        "low": {
+          "runs": 0,
+          "failed": 0,
+          "fail_rate": null,
+          "timeout_failed": 0
+        },
+        "ratio": null
+      },
       "flaky_tests": [],
       "slowest_tests": []
     },
@@ -979,10 +1021,15 @@ exit 0
       ],
       "quiet": null,
       "via": null,
-      "flag": null,
+      "flag": "waiting",
       "rung": 0
     }
   ],
+  "graph_shape": {
+    "open": 1,
+    "depth": 1,
+    "width": 1
+  },
   "ooda": {
     "goals": [],
     "roadmap": {
@@ -1161,6 +1208,10 @@ exit 0
           "g1-01-a"
         ],
         "reversible": true,
+        "selfcheck": {
+          "skipped": "a test fixture: no worker draft to check",
+          "draft": "<sha>"
+        },
         "created_by": "supervisor",
         "updates": [],
         "correction": null,
@@ -1181,6 +1232,10 @@ exit 0
           "g1-01-a"
         ],
         "reversible": true,
+        "selfcheck": {
+          "skipped": "a test fixture: no worker draft to check",
+          "draft": "<sha>"
+        },
         "created_by": "supervisor",
         "updates": [],
         "correction": null,
@@ -1607,7 +1662,7 @@ exit 0
       },
       {
         "id": "low-confidence",
-        "means": "the supervisor could decide but isn't sure enough of its recommendation (under 0.7)"
+        "means": "on a call that isn't the supervisor's own (a ladder class below rung 3, an owner_only class, a call in no class), it isn't sure enough of its recommendation (under 0.7); on its own call it decides and says how sure it is"
       },
       {
         "id": "goals-conflict",
@@ -1624,6 +1679,10 @@ exit 0
       {
         "id": "escalated",
         "means": "a worker asked, and it is the owner's call"
+      },
+      {
+        "id": "serves-no-goal",
+        "means": "the work serves no goal or How-it-wins line, or its point is in doubt: a question, not a default (§3)"
       },
       {
         "id": "trust-evidence",
@@ -2092,6 +2151,28 @@ exit 0
       "owner_only": null
     },
     {
+      "key": "auto_start_max_load",
+      "group": "Fleet and capacity",
+      "name": "Load ceiling for starting by itself",
+      "description": "5-minute load average at or above which the kit starts nothing by itself and room doesn't count as freed; none is 1.5 a CPU",
+      "shown": "value",
+      "value": null,
+      "set": false,
+      "default": null,
+      "owner_only": null
+    },
+    {
+      "key": "auto_start_ready",
+      "group": "Fleet and capacity",
+      "name": "Start ready work by itself",
+      "description": "off; when-freed: the kit starts a ticket that waited for room once there is room; always: any ticket ready a few minutes with room",
+      "shown": "value",
+      "value": "off",
+      "set": false,
+      "default": "off",
+      "owner_only": null
+    },
+    {
       "key": "browser_idle_minutes",
       "group": "Fleet and capacity",
       "name": "Browser idle stop",
@@ -2133,6 +2214,17 @@ exit 0
       "value": 30,
       "set": false,
       "default": 30,
+      "owner_only": null
+    },
+    {
+      "key": "background_work_max_hours",
+      "group": "Fleet and capacity",
+      "name": "Background work counts as working for",
+      "description": "hours a silent session whose own background run is using CPU still reads as working; 0 means never",
+      "shown": "value",
+      "value": 3,
+      "set": false,
+      "default": 3,
       "owner_only": null
     },
     {
@@ -2392,6 +2484,39 @@ exit 0
       "value": 10,
       "set": false,
       "default": 10,
+      "owner_only": null
+    },
+    {
+      "key": "review_build_nice",
+      "group": "Merging and checks",
+      "name": "Check priority",
+      "description": "niceness added to every check the kit runs and to its background work, 0 to 19; 0 runs them at normal priority",
+      "shown": "value",
+      "value": 10,
+      "set": false,
+      "default": 10,
+      "owner_only": null
+    },
+    {
+      "key": "review_build_ionice",
+      "group": "Merging and checks",
+      "name": "Check disk priority",
+      "description": "the disk priority checks and background work run at: low, idle (only an otherwise idle disk), or off",
+      "shown": "value",
+      "value": "low",
+      "set": false,
+      "default": "low",
+      "owner_only": null
+    },
+    {
+      "key": "review_build_jobs",
+      "group": "Merging and checks",
+      "name": "Processes per check",
+      "description": "processes a node --test check may start (no other runner is told); none works it out from cores and load, 0 passes nothing",
+      "shown": "value",
+      "value": null,
+      "set": false,
+      "default": null,
       "owner_only": null
     },
     {

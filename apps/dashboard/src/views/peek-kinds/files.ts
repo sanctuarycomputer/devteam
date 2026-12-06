@@ -1,9 +1,13 @@
 // kit-998: a file's peek and its Mermaid diagrams (index.html's peek-kinds lines 6757-6884).
+import { loadingHtml } from '../../shared/ui/loading';
 import { autonomyState } from '../autonomy/state';
+import { goHead } from '../data';
 import { attrs, drawerFor, historySection, peekOf, redraw, showDrawer } from '../peeks';
 import { peeksState } from '../peeks/state';
-import { esc } from '../shell';
+import { bindTabBar, esc, tabBar } from '../shell';
+import { tabPanel } from '../../shared/shell/shell';
 import { $ } from '../shell/page';
+import { replaceEntry } from '../shell/pop';
 // `Loose` is `any`: index.html's values have no declared types. A cast `(x as Loose)` or a `!` is a type only (SWC
 // strips it; spec A4). Many are there because another view's stub returns `never`: the compiler reads the code
 // after a call into one as unreachable and types its names `never`. That view's port makes them unneeded.
@@ -29,8 +33,52 @@ export function refetchFile(url: Loose) {
   FILE_FLIGHT.set(url, pr);
   return pr;
 }
-// ui-candidate: loading (apps-src@2: openFile writes HTML strings and src/shared/ui/'s components are React, so no component renders it)
+// A file peek's view (dashboard-shell@3 §6): the head's view when raw or rendered (the first one), else the remembered
+// devteam.mdview, else Rendered. FILE_SHOWN: the view drawn in the open file peek (null: no bar); FILE_FOCUS: the tab
+// a choice moved the focus to, put on its new copy once the peek is drawn again.
+let FILE_SHOWN: Loose = null, FILE_FOCUS: Loose = null;
+const FILE_VIEWS = ['rendered', 'raw'];
+function fileView(params: Loose) {
+  const v = params.get('view');
+  if (FILE_VIEWS.includes(v)) return v;
+  try { const m: Loose = localStorage.getItem('devteam.mdview'); if (FILE_VIEWS.includes(m)) return m; } catch {}
+  return 'rendered';
+}
+// the file head on screen with its view set to v, written last (any other view dropped)
+function fileHead(v: Loose) {
+  const q = new URLSearchParams(location.hash.slice(6));
+  q.delete('view');
+  q.append('view', v);
+  return `#file?${q}`;
+}
+// A choice of view in a file peek (dashboard-shell@3 §7): the entry it leaves names the view it showed (so Back shows
+// it again whatever devteam.mdview says), the choice is remembered, then the file head with view=<choice> is a new
+// entry over the peek, drawn from the file cache by the route; the focus follows to the new tab.
+// A file opened over another head (a review page's link: the address stays the review's) switches in place, as
+// before. A choice the address already names (made again before its draw) makes no second entry.
+export function bootFilePeek() {
+  bindTabBar($('drawer-body') as Loose, { onSelect: (id: Loose) => {
+    if ((peeksState.DRAWER as Loose).kind !== 'file' || !FILE_VIEWS.includes(id) || id === FILE_SHOWN || FILE_SHOWN === null) return;
+    if (!location.hash.startsWith('#file?')) {
+      try { localStorage.setItem('devteam.mdview', id); } catch {}
+      const q = new URLSearchParams((peeksState.DRAWER as Loose).arg || '');
+      q.delete('view');
+      q.append('view', id);
+      FILE_FOCUS = id;
+      return void openFile(q);
+    }
+    // the address already names this choice (its entry is made, its draw on the way), or names another file (a link
+    // followed from the peek, not routed yet): nothing to choose on this bar
+    const at = new URLSearchParams(location.hash.slice(6));
+    if (at.get('view') === id || at.get('path') !== (peeksState.DRAWER as Loose).id) return;
+    replaceEntry(history.state, '', fileHead(FILE_SHOWN));
+    try { localStorage.setItem('devteam.mdview', id); } catch {}
+    FILE_FOCUS = id;
+    goHead(fileHead(id));
+  } });
+}
 export function openFile(params: Loose) {
+  FILE_SHOWN = null;
   const path = params.get('path'), title = params.get('title') || path, ref = params.get('ref'), repo = params.get('repo');
   drawerFor('file', path, params);
   const url = `/api/file?${new URLSearchParams({ path, ...(ref ? { ref } : {}), ...(repo ? { repo } : {}) })}`;
@@ -49,7 +97,7 @@ export function openFile(params: Loose) {
     ? autonomyState.GOV.files.some((f: Loose) => f?.group === 'project' && f.path === path) && (path === `${k}.md` || path.endsWith(`/${k}.md`))
     : path === `docs/devteam/project/${k}.md`));
   const txt = FILES.get(url);
-  if (txt === undefined) { refetchFile(url); return showDrawer(`${head}<p class="loading">Loading…</p>${tail}`); }
+  if (txt === undefined) { refetchFile(url); return showDrawer(`${head}${loadingHtml({ html: 'Loading…' })}${tail}`); }
   if (typeof txt !== 'string') {
     // The server answers `not found:` both for a file main lacks and for one over its read cap (kit-909). For the
     // project's Self or Exterior, main's listing of the file's folder (git show of a tree lists its names) tells
@@ -61,7 +109,7 @@ export function openFile(params: Loose) {
       line = `The ${name} is not drafted yet: main has no ${wk}.md.`;
       const durl = dir && `/api/file?${new URLSearchParams({ path: dir })}`;
       const ls = durl ? FILES.get(durl) : '';
-      if (ls === undefined) { refetchFile(durl); return showDrawer(`${head}<p class="loading">Loading…</p>${tail}`); }
+      if (ls === undefined) { refetchFile(durl); return showDrawer(`${head}${loadingHtml({ html: 'Loading…' })}${tail}`); }
       if (typeof ls === 'string' && ls.split('\n').includes(`${wk}.md`)) line = `The ${name} is too big to show here: main's ${wk}.md is larger than the dashboard reads.`;
       else if (typeof ls !== 'string' && !/^not found: /.test(String(ls.error))) line = null;
     }
@@ -70,7 +118,7 @@ export function openFile(params: Loose) {
   const where = `<code>${esc(path)}</code>${ref ? ` at <code>${esc(ref)}</code>` : ''}`;
   // Markdown renders (sanitized: agents write these files) with a toggle back to the raw text.
   const isMd = ['md', 'markdown'].includes(ext) && (window as Loose).marked && (window as Loose).DOMPurify;
-  const mode = (() => { try { return localStorage.getItem('devteam.mdview') || 'rendered'; } catch { return 'rendered'; } })();
+  const mode = fileView(params);
   let rendered = isMd ? DOMPurify.sanitize(marked.parse(txt, { gfm: true }), { FORBID_TAGS: ['style', 'form', 'input'], FORBID_ATTR: ['style'] }) : '';
   if (isMd && wk) {
     // After the sanitizer. A version 1 file's fenced self or exterior block is left out (Raw shows the file as it
@@ -99,10 +147,15 @@ export function openFile(params: Loose) {
     rendered = doc.innerHTML;
   }
   if (isMd) peeksState.AFTER.push(() => renderMermaid($('drawer-body')!.querySelector('.md')));
+  // Rendered and Raw: a sub tab bar (each tab keeping its data-mdview hook) whose one panel, peek-pane, holds both views
+  const viewTabs = [{ id: 'rendered', label: 'Rendered' }, { id: 'raw', label: 'Raw' }];
+  const viewer = `<div class="viewer">${isMd ? `<div class="md" data-md="rendered" ${mode === 'raw' ? 'hidden' : ''}>${rendered}</div>` : ''}<pre data-md="raw" ${isMd && mode !== 'raw' ? 'hidden' : ''}>${esc(txt)}</pre></div>`;
+  if (isMd) FILE_SHOWN = mode;
   showDrawer(`${head}
-    <div class="viewbar"><span class="grow">${where}</span>${isMd ? `<span class="seg2" role="group" aria-label="View"><button type="button" data-mdview="rendered" aria-pressed="${mode === 'rendered'}">Rendered</button><button type="button" data-mdview="raw" aria-pressed="${mode === 'raw'}">Raw</button></span>` : ''}</div>
-    <div class="viewer">${isMd ? `<div class="md" data-md="rendered" ${mode === 'raw' ? 'hidden' : ''}>${rendered}</div>` : ''}<pre data-md="raw" ${isMd && mode !== 'raw' ? 'hidden' : ''}>${esc(txt)}</pre></div>
+    <div class="viewbar"><span class="grow">${where}</span>${isMd ? tabBar({ tabs: viewTabs, selected: mode, panel: 'peek-pane', size: 'sub' }).replace(/ data-tab="(rendered|raw)"/g, ' data-tab="$1" data-mdview="$1"') : ''}</div>
+    ${isMd ? tabPanel({ panel: 'peek-pane', tabs: viewTabs, selected: mode }, viewer) : viewer}
     ${tail}`);
+  if (FILE_FOCUS) { const to = FILE_FOCUS; FILE_FOCUS = null; ($('drawer-body') as Loose).querySelector(`[data-mdview="${to}"]`)?.focus(); }
 }
 // Mermaid fenced blocks in markdown render as diagrams. The library loads from the CDN only when a
 // document has one; offline, or on a diagram with an error, the source stays as a code block.
