@@ -19654,11 +19654,13 @@ function standingWaitLive() {
 // parseReview reads the same ids, so the two can't read a row two ways.
 // Returns { gap, findings, verdict, sha, reviewer, doorLines }; gap null when the record is whole.
 const RECORD_INVISIBLE = /[\u0085\u00AD\u061C\u115F\u1160\u180E\u200B-\u200F\u2028-\u202E\u2060-\u2069\u3164\uFEFF\uFFA0]/u;
-// Look-alike letters a reviewer's word may carry (Cyrillic and Greek), read as the Latin they show.
-const LOOKALIKE = { 'а': 'a', 'с': 'c', 'е': 'e', 'і': 'i', 'ј': 'j', 'к': 'k', 'м': 'm', 'н': 'h', 'о': 'o', 'р': 'p', 'т': 't', 'у': 'y', 'х': 'x', 'в': 'b', 'ѕ': 's', 'ԁ': 'd', 'ɡ': 'g', 'α': 'a', 'β': 'b', 'ε': 'e', 'ι': 'i', 'κ': 'k', 'ν': 'v', 'ο': 'o', 'ρ': 'p', 'τ': 't', 'υ': 'u', 'χ': 'x' };
-// A line as a reader sees its words: NFKC, look-alikes as Latin, emphasis and code marks gone
-// (HTML and entities never reach here: the record is refused first).
-const plainWords = (line) => String(line).normalize('NFKC').toLowerCase().replace(/[^\x00-\x7F]/g, (c) => LOOKALIKE[c] ?? c)
+// Look-alike letters a reviewer's word may carry (Cyrillic, Greek and Latin small capitals), read as
+// the Latin they show; any other letter that is not Latin once its accents are gone is one no rule
+// here reads (unreadLetter), so the record is the supervisor's.
+const LOOKALIKE = { 'ᴀ': 'a', 'ʙ': 'b', 'ᴄ': 'c', 'ᴅ': 'd', 'ᴇ': 'e', 'ꜰ': 'f', 'ɢ': 'g', 'ʜ': 'h', 'ɪ': 'i', 'ᴊ': 'j', 'ᴋ': 'k', 'ʟ': 'l', 'ᴍ': 'm', 'ɴ': 'n', 'ᴏ': 'o', 'ᴘ': 'p', 'ʀ': 'r', 'ꜱ': 's', 'ᴛ': 't', 'ᴜ': 'u', 'ᴠ': 'v', 'ᴡ': 'w', 'ʏ': 'y', 'ᴢ': 'z', 'а': 'a', 'с': 'c', 'е': 'e', 'і': 'i', 'ј': 'j', 'к': 'k', 'м': 'm', 'н': 'h', 'о': 'o', 'р': 'p', 'т': 't', 'у': 'y', 'х': 'x', 'в': 'b', 'ѕ': 's', 'ԁ': 'd', 'ɡ': 'g', 'α': 'a', 'β': 'b', 'ε': 'e', 'ι': 'i', 'κ': 'k', 'ν': 'v', 'ο': 'o', 'ρ': 'p', 'τ': 't', 'υ': 'u', 'χ': 'x' };
+// A line as a reader sees its words: NFKC, accents gone, look-alikes as Latin, emphasis and code marks
+// gone (HTML and entities never reach here: the record is refused first).
+const plainWords = (line) => String(line).normalize('NFKC').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\x00-\x7F]/g, (c) => LOOKALIKE[c] ?? c)
   .replace(/[*_`~]/g, '')
   // "non-blocking" and "high-level" say no rating
   .replace(/non-?blocking/g, 'nonblock').replace(/high-level/g, 'highlevel');
@@ -19671,12 +19673,30 @@ const RECORD_HTML = /<[a-z!/?]|&(?:#\d+|#x[0-9a-f]+|[a-z][a-z0-9]*);/i;
 const RECORD_FENCE = /^\s*(?:`{3,}|~{3,})/;
 // cell separators a reader sees: not inside an inline code span
 const pipeCount = (line) => (String(line).replace(/`[^`]*`/g, '').match(/\|/g) ?? []).length;
-// a line's words outside the table: the first severity or door word, or a cell separator
+// a letter left that is not Latin once plainWords has read the line (a small capital it doesn't map,
+// a script it has no look-alikes for): a word no rule here can read
+const unreadLetter = (line) => plainWords(line).match(/(?![\x00-\x7F])\p{L}/u)?.[0] ?? null;
+// a line's words outside the table: a letter no rule reads, the first severity or door word, or a cell separator
 function recordWordGap(line) {
+  const odd = unreadLetter(line);
+  if (odd) return `holds a letter the kit can't read as Latin ("${odd}")`;
   const w = plainWords(line);
   const m = w.match(SEVERE_WORD) ?? w.match(DOOR_WORD);
   if (m) return `names "${m[0]}" outside the findings table`;
   if (pipeCount(line)) return 'has a cell separator outside the findings table';
+  return null;
+}
+// A line of the notes shaped like a finding, which the notes may not hold (an honest record puts a
+// finding in the table): a finding's id (F2, CR3, S1b) as a word, or the words of a finding's fate or
+// of a reviewer holding back (disposition, overruled, wrong, disagree, "do not approve", "let it go",
+// out of scope, unresolved, a concern, security). The notes are for what the reviewer read and ran.
+const NOTE_FINDING_ID = /(?<![A-Za-z0-9])[A-Z]{1,2}\d+(?:-\d+)?[a-z]?(?![A-Za-z0-9])/;
+const NOTE_FINDING_WORD = /(?<![a-z])(dispositions?|disposed|overrul\w*|over-?ruled?|disagree\w*|dissent\w*|wrong|objections?|concerns?|unresolved|unaddressed|unfixed|out[\s-]+of[\s-]+scope|let[\s-]+(?:it|this|that|them)[\s-]+(?:go|slide|pass)|(?:do|does|should|must|can|could|would|will)[\s-]*(?:not|n'?t)[\s-]+approve\w*|not[\s-]+approv\w*|withh[oe]ld\w*|security|insecure|vulnerab\w*|data[\s-]+loss|defects?)(?![a-z])/;
+function noteFindingGap(line) {
+  const id = String(line).normalize('NFKC').match(NOTE_FINDING_ID);
+  if (id) return `names "${id[0]}" in the notes: a finding goes in the table`;
+  const w = plainWords(line).match(NOTE_FINDING_WORD);
+  if (w) return `says "${w[0]}" in the notes: a finding, or a reviewer holding back, goes in the table`;
   return null;
 }
 const RECORD_HEADER = ['id', 'severity', 'rule', 'where', 'finding', 'disposition'];
@@ -19738,6 +19758,12 @@ function canonicalRecord(text) {
       if (i === start && !(lines[i + 1] ?? '').startsWith('|') && !FINDING_ID.test(cells[0]) && cells.map(plainWords).every((c) => PLACEHOLDER_CELL.test(c.trim()))) continue;
       if (!FINDING_ID.test(cells[0])) return other(i, `is a findings row the kit can't read (id ${cells[0] || '(blank)'})`);
       if (!RECORD_SEVERITY.test(cells[1])) return other(i, `rates ${cells[0]} "${cells[1]}" (Critical, Important, Minor or Suggestion)`);
+      // a light row's Finding cell read as the notes are: one that names a severity ("Critical: drops
+      // the users table" rated Minor) rates itself two ways, and a letter no rule reads hides a word
+      const odd = unreadLetter(cells[4]);
+      if (odd) return other(i, `holds a letter the kit can't read as Latin ("${odd}") in ${cells[0]}'s Finding`);
+      const sw = lightFinding(cells[1]) && plainWords(cells[4]).match(SEVERE_WORD);
+      if (sw) return other(i, `rates ${cells[0]} ${cells[1]}, but its Finding says "${sw[0]}"`);
       out.findings.push({ id: cells[0], severity: cells[1], disposition: cells[5] });
       rows++;
     }
@@ -19754,7 +19780,7 @@ function canonicalRecord(text) {
     if (!lines[i]) continue;
     // nor a second Reviewer, Date, Records or Verdict line, which another reader might take instead
     if (/^\W*(?:reviewer|date|reviewed|records|verdict)\W*:/i.test(plainWords(lines[i]))) return other(i, 'is a second Reviewer, Date, Records or Verdict line');
-    const g = recordWordGap(lines[i]);
+    const g = recordWordGap(lines[i]) ?? noteFindingGap(lines[i]);
     if (g) return other(i, g);
   }
   out.verdict = v[1];
@@ -19772,9 +19798,21 @@ const reviewerIsAuthor = (name, id) => {
 };
 // A ticket's review folder holds only records the kit reads (quality.md §3's names): anything else,
 // a folder or a file under another name (spec-plan-1.md, spec_1.md, spec-1.txt), may hold a dissent
-// no rule here sees, so it is the supervisor's to read.
-const READ_RECORD_NAME = /^(?:(?:spec|plan|contract|final)-\d+[a-z]?|task-\d+(?:-\d+)?[a-z]?)\.md$/;
-function standingApprovalGap(id, cls) {
+// no rule here sees, so it is the supervisor's to read. A number has no leading zero: spec-01.md
+// would be pass 1 beside spec-1.md, and which of two records of one pass is the latest is no rule's.
+const READ_RECORD_NAME = /^(?:(?:spec|plan|contract|final)-[1-9]\d*[a-z]?|task-[1-9]\d*(?:-[1-9]\d*)?[a-z]?)\.md$/;
+// a record's stage, pass and track as its name reads, numbers as numbers: two names with one key are two
+// records of one pass (spec-1.md and spec-01.md)
+const recordPassKey = (name) => { const m = String(name).match(/^([a-z]+)-(\d+)(?:-(\d+))?([a-z]?)\.md$/); return m ? [m[1], Number(m[2]), m[3] === undefined ? '' : Number(m[3]), m[4]].join(' ') : null; };
+const standingApprovalGap = (id, cls) => standingApprovalRead(id, cls).why;
+// { why, draft }: why null when the kit can log cls; draft, the <stage>.md blob at the head its records
+// and verdicts were checked at, which the passing self-check read (the act records this one)
+function standingApprovalRead(id, cls) {
+  const why = (w) => ({ why: w, draft: null });
+  const gap = standingApprovalCheck(id, cls);
+  return typeof gap === 'string' ? why(gap) : { why: null, draft: gap.draft };
+}
+function standingApprovalCheck(id, cls) {
   const t = tickets().get(id);
   const stage = STANDING_STAGE[cls];
   if (!t || !stage) return 'no such ticket or class';
@@ -19791,7 +19829,9 @@ function standingApprovalGap(id, cls) {
   const L = ladder();
   if (L.classes[cls] || (L.owner_only ?? []).includes(cls)) return `${cls} is on the ladder`;
   const R = recordsRepo(id);
-  const ref = [`ticket/${id}`, `origin/ticket/${id}`].find((r) => R.resolveCommit(r));
+  // the branch, local else origin's, by its full name as the self-check gate reads it (ticketDraftRef):
+  // a tag ticket/<id> is never read in its place, so records, verdicts and draft are one commit's
+  const ref = ticketDraftRef(R, id);
   const head = ref ? R.resolveCommit(ref) : null;
   if (!head) return `no ticket/${id} branch`;
   const doc = R.git(['show', `${head}:${R.projectRel}/tickets/${id}/${stage}.md`]);
@@ -19802,6 +19842,13 @@ function standingApprovalGap(id, cls) {
   const entries = R.git(['ls-tree', '--full-name', '--name-only', head, dir])?.split('\n').filter(Boolean).map((e) => e.slice(dir.length)) ?? [];
   const unread = entries.find((e) => !READ_RECORD_NAME.test(e));
   if (unread) return `reviews/${unread} is no record the kit reads (<stage>-<pass>[<track>].md, quality.md §3): yours to read`;
+  // two records of one stage, pass and track: which is the latest would be the names' order, not a rule
+  const seen = new Map();
+  for (const e of entries) {
+    const k = recordPassKey(e);
+    if (seen.has(k)) return `reviews/${seen.get(k)} and reviews/${e} are records of one pass: which one stands is yours to read`;
+    seen.set(k, e);
+  }
   // a record of another stage at this head (a contract, task or final record written early, or a
   // plan record at the spec stage) is read too: whole in the format, and raising nothing above
   // Minor, or the supervisor reads it; at the plan stage the spec's records were read at its approval
@@ -19857,7 +19904,11 @@ function standingApprovalGap(id, cls) {
   // is the one a passing selfcheck read (worker.md §4); the standing approval has no --no-selfcheck
   const sc = selfCheckGap(id, stage);
   if (sc.why) return sc.why;
-  return null;
+  // and it is the draft at the head the records and verdicts were read at: a commit that landed
+  // meanwhile (self-checked, but read by no review) is never approved under them
+  const draft = draftBlob(R, id, stage, head);
+  if (!draft || sc.draft !== draft) return `${id}'s ${stage}.md changed while the kit read its records (${head.slice(0, 12)}): yours to read`;
+  return { draft };
 }
 // A ticket's review-request, as the standing approval reads it: { cls, why }, why null when the kit
 // can log cls for it. Beyond standingApprovalGap, the request has to be the spec or plan ask: an
@@ -19915,9 +19966,11 @@ function standingAsk(m) {
   // plan back): the next request is its too, so it sees whether its objection was met. The kit's
   // own replies (they name the standing approval) are followed by the approval, so never count, nor
   // does a reply to a request of the stage before (the supervisor approving the spec, then saying so).
-  const back = logObjects('message').find((x) => x.created_by === 'supervisor' && x.to === id && x.re && logGet(x.re)?.kind === 'review-request' && logGet(x.re)?.created_by === id && logGet(x.re).created_at > since && !/standing approval \(/.test(String(x.text)));
+  // The kit's reply is known by the act it follows: a standing act whose for is the request it re's.
+  const kitAnswered = new Set(logObjects('act').filter((a) => a.standing === true && a.created_by === 'supervisor' && a.for).map((a) => a.for));
+  const back = logObjects('message').find((x) => x.created_by === 'supervisor' && x.to === id && x.re && logGet(x.re)?.kind === 'review-request' && logGet(x.re)?.created_by === id && logGet(x.re).created_at > since && !kitAnswered.has(x.re));
   if (back) return { cls, why: `you answered its request ${back.re} without approving (${back.id}): its next one is yours` };
-  return { cls, why: standingApprovalGap(id, cls) };
+  return { cls, ...standingApprovalRead(id, cls) };
 }
 // fn's value, or why it could not give one: a throw, or a die inside it (a link repo's checkout
 // missing), is the answer for that one call and never ends the run; its words come back, unprinted.
@@ -19958,14 +20011,15 @@ function standingSweep() {
     if (done.some((d) => d.ticket === id)) continue;
     // one request whose check fails is left with why; the ones after it are still judged
     const g = guarded(() => standingAsk(m));
-    const { cls = null, why = null } = g.value ?? { why: `the check failed: ${g.error}` };
+    const { cls = null, why = null, draft = null } = g.value ?? { why: `the check failed: ${g.error}` };
     if (why) { left.push({ message: m.id, ticket: id, class: cls, why }); continue; }
     const stage = STANDING_STAGE[cls];
     // the draft approved, by its blob, as cmdAct records it: metrics counts it checked, and raises
-    // approval-unchecked if the draft changes after it (standingAsk passed the same gate just now)
+    // approval-unchecked if the draft changes after it. It is the draft at the head the records were
+    // read at (standingAsk), and still the one committed now: a commit since leaves the request.
     const sc = selfCheckGap(id, stage);
-    if (sc.why || !sc.draft) { left.push({ message: m.id, ticket: id, class: cls, why: sc.why ?? `no ${stage}.md` }); continue; }
-    const line = appendLog({ type: 'act', class: cls, what: `standing approval: every ${stage} record is whole in the kit's review format, the latest approves at the head raising only Minor or Suggestion, and every earlier Critical or Important finding is fixed (risk normal, no door, no contract); a passing selfcheck read the draft`, refs: [id], reversible: true, standing: true, selfcheck: { draft: sc.draft } }, 'supervisor');
+    if (sc.why || !sc.draft || sc.draft !== draft) { left.push({ message: m.id, ticket: id, class: cls, why: sc.why ?? (draft ? `${id}'s ${stage}.md changed while the kit read its records: yours to read` : `no ${stage}.md`) }); continue; }
+    const line = appendLog({ type: 'act', class: cls, what: `standing approval: every ${stage} record is whole in the kit's review format, the latest approves at the head raising only Minor or Suggestion, and every earlier Critical or Important finding is fixed (risk normal, no door, no contract); a passing selfcheck read the draft`, refs: [id], for: m.id, reversible: true, standing: true, selfcheck: { draft } }, 'supervisor');
     sendLine({ to: id, kind: 'info', re: m.id, from: 'supervisor', text: `${cls} logged as the supervisor's standing approval (${line.id}): go on${cls === 'approve-spec' ? ' to the plan' : ' to the build'}. Anything else you asked in that request, send again as its own message.` });
     done.push({ act: line.id, ticket: id, class: cls, message: m.id });
   }

@@ -2691,7 +2691,7 @@
             "x-tip": "The value; empty is no limit."
           },
           "for": {
-            "description": "On the supervisor's settings-edit act: the owner's owner-setting act it lands, when it lands one. On a worker-slots act: auto-start, when the kit started the worker by itself (auto_start_ready, devteam.mjs worker <id> --for auto-start); its what says why.",
+            "description": "On the supervisor's settings-edit act: the owner's owner-setting act it lands, when it lands one. On a worker-slots act: auto-start, when the kit started the worker by itself (auto_start_ready, devteam.mjs worker <id> --for auto-start); its what says why. On a standing approve-spec or approve-plan act: the ticket's review-request it answered (standing-approvals), which tells the kit's own reply to that request from a supervisor's send-back.",
             "type": "string",
             "x-tip": "The request this carried out."
           },

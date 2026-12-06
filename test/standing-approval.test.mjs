@@ -259,6 +259,15 @@ test("a request the supervisor holds stays its: typed, sent back, or under the o
     S.record(c, wtC, 'spec', fixc, { pass: 2, reviewer: 'reviewer-b' });
     assert.match(S.send(c, `${c}: fixed, please approve`).why ?? '', new RegExp(`you answered its request ${first} without approving`));
     assert.deepEqual(S.sweep(), { approved: [], left: [] });
+    // a send-back that quotes the kit's words is still one: the kit's own reply is known by its act's
+    // for (the request it answered), never by its text
+    const q = 'web-55-quoted';
+    S.add(q);
+    S.reviewed(q, S.branch(q), 'spec');
+    const firstQ = S.send(q, `${q}: reviewed, please approve`, 'review-request', NO_PANE, { wait: false }).id;
+    S.F.sup(['send', q, 'no standing approval (yet): name the edge in §2 and ask again', '--kind', 'ruling', '--re', firstQ], { DEVTEAM_SUPERVISOR: NO_PANE });
+    assert.match(S.send(q, `${q}: reviewed, please approve`).why ?? '', new RegExp(`you answered its request ${firstQ} without approving`));
+    assert.deepEqual(S.sweep(), { approved: [], left: [] });
     // (D) an owner's standing rule scoped to the class: the supervisor's to apply
     S.F.ok(S.F.old, ['knowledge', 'add', '--kind', 'preference', '--statement', 'Read every spec yourself', '--scope', 'class:approve-spec', '--owner']);
     const d = 'web-54-rule';
