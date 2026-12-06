@@ -19762,11 +19762,17 @@ function cmdOrient() {
   const theirs = logObjects('knowledge').filter(forOwner).length;
   // what a job could do (kit-165): printed only when there is one, so an orient with none reads as before
   const cands = recurringCandidates();
-  if (!cl.length && !cands.length && !inc.length && !lk.length && !mine.length) return out(`nothing recurring that is unexplained${theirs ? `; ${theirs} lesson${theirs > 1 ? 's wait' : ' waits'} for the owner` : ''}`);
+  // what each job's own runs say (kit-175): printed only when a job has a signal
+  const health = [...recurringJobHealth()].flatMap(([name, ss]) => ss.map((s) => ({ name, ...s })).sort((a, b) => (a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0)));
+  if (!cl.length && !cands.length && !health.length && !inc.length && !lk.length && !mine.length) return out(`nothing recurring that is unexplained${theirs ? `; ${theirs} lesson${theirs > 1 ? 's wait' : ' waits'} for the owner` : ''}`);
   for (const c of cl) out(`${c.key}  x${c.count}  valence ${c.valence}\n  latest: ${c.latest}\n  evidence: ${c.ids.join(' ')}`);
   if (cands.length) {
     out('recurring candidates (a job could do this; judge it, edit the entry, then ask):');
     for (const c of cands) out(`  ${c.name}: ${c.seen}\n    ${recurringDraftLine(c)}`);
+  }
+  if (health.length) {
+    out('Job health:');
+    for (const s of health) out(`  ${s.name} ${s.kind}: ${s.text} (since ${s.since}; evidence ${s.evidence.join(' ')})\n    may: ${s.may}\n    ${s.draft ?? s.pending}`);
   }
   for (const x of inc) out(`${x.id} was fixed and verified (${x.title}): what did it teach? ${x.explain[0]} or ${x.explain[1]}`);
   if (inc.length) out('  (once a lesson is accepted, a decision it informs cites it: decide … --on <k-…>)');
@@ -41789,9 +41795,11 @@ function cmdDuties() {
 
 // The dashboard's upkeep.recurring (kit-168), in test/fixtures/recurring/dashboard.json's shape: main's
 // checks with their state, then main's chores (kit-164), and the built-in schedules. Proposals come with
-// kit-165, signals with kit-175. Every time is ISO to the second.
+// kit-165, signals with kit-175 (recurringJobHealth, as orient lists them, without the draft). Every time is ISO to the second.
 function recurringDashboard() {
   const RF = recurringFailures;
+  const health = recurringJobHealth();
+  const signalsOf = (name) => (health.get(name) ?? []).map(({ kind, since, text, may, evidence }) => ({ kind, since, text, may, evidence }));
   const sec = (t) => (t === null || t === undefined || t === '' ? null : RF.isoSec(t));
   const rc = projectInRepo && mainRef() ? recurringRunDue.checks() : { checks: [], problem: null };
   const entries = rc.checks.map(({ name, entry, next }) => {
@@ -41803,7 +41811,7 @@ function recurringDashboard() {
       state: !last ? 'never' : last.status === 'pass' ? 'passing' : 'failing',
       fails_in_a_row: st.stretch.length,
       last: last ? { status: last.status, at: last.at, seconds: last.seconds, excerpt: typeof last.excerpt === 'string' ? last.excerpt.slice(-200) : null } : null,
-      next_at: sec(next), ticket: st.fixTicket, registered: reg ? { qid: reg.qid, at: sec(reg.at) } : null, signals: [],
+      next_at: sec(next), ticket: st.fixTicket, registered: reg ? { qid: reg.qid, at: sec(reg.at) } : null, signals: signalsOf(name),
     };
   });
   const builtin = builtinDuties();
@@ -41818,7 +41826,7 @@ function recurringDashboard() {
       name, title: entry.title, what: entry.what, kind: 'chore', by: entry.by, every: entry.every, on: entry.on ?? null, at: entry.at ?? null,
       state: st.state, fails_in_a_row: 0,
       last: lr ? { status: lr.status, at: sec(lr.status === 'started' ? lr.start : lr.at), seconds: null, excerpt: null } : null,
-      next_at: sec(st.next), ticket: null, registered: reg ? { qid: reg.qid, at: sec(reg.at) } : null, signals: [],
+      next_at: sec(st.next), ticket: null, registered: reg ? { qid: reg.qid, at: sec(reg.at) } : null, signals: signalsOf(name),
     });
   }
   // proposals (kit-165): one row per name of each pending recurring-edit question, as the owner was
@@ -41835,6 +41843,276 @@ function recurringDashboard() {
     status: p.status === 'open' ? 'open' : e === null ? 'stopping' : 'registering',
   }))).sort((a, b) => cmp(String(a.asked_at), String(b.asked_at)) || cmp(a.qid, b.qid) || cmp(a.name, b.name));
   return { entries, builtin, proposals };
+}
+
+// ===== recurring: job health (kit-175) =====
+// Job health (design recurring-checks-and-chores-under-upkeep, "Jobs improving themselves", C2, C4,
+// C5, P5): each of main's jobs' own runs, read as signals. A Map of name to [{ kind, since, text, may,
+// evidence, draft, pending }], orient's "Job health" and the dashboard's entries[].signals alike; empty
+// when main's file has a problem. Only the supervisor's detector recurring lines count (counts), only
+// runs that started at or after the entry's last landing (from: the supervisor's merge-chore act on
+// the owner's Yes, else main's last commit to the file), and only their status, slot, start, seconds and
+// counts are read: never what a run printed. Every start is runStart's (kit-781). text and may are the
+// kit's own sentences, filled with numbers and the entry's fields. The draft is the first change in the
+// signal's order (a stop last).
+function recurringJobHealth() {
+  const R = recurringRegistry;
+  const RF = recurringFailures;
+  const S = RECURRING_ENTRY_SHAPE;
+  const res = new Map();
+  // now: a test may set it, only while DEVTEAM_TEST is set (ruling a-20261122-230041773-supervisor)
+  const testNow = process.env.DEVTEAM_TEST ? Date.parse(process.env.DEVTEAM_TEST_HEALTH_NOW ?? '') : NaN;
+  const now = Number.isFinite(testNow) ? testNow : Date.now();
+  const lc = recurringChores.list();
+  if (!lc.ref || lc.problem) return res;
+  const read = R.read(lc.ref);
+  if (read.failed || read.problem || !isObj(read.jobs)) return res;
+  const jobs = read.jobs;
+  const views = new Map(R.questions().map((v) => [v.id, v]));
+  // the owner's own Yes, as recurringRegistry.live reads one (landed or not)
+  const ownYes = (v) => v?.class === 'recurring-edit' && v.status === 'answered' && v.matched === true && v.agreed_by_owner === true && !v.reading && !R.notOwnYes(v);
+  const acts = logObjects('act').filter((a) => a.class === 'merge-chore' && a.created_by === 'supervisor' && typeof a.approved_by === 'string').sort(byTime);
+  // the name's landings, oldest first: { at, qid, entry }
+  const landings = (name) => acts.flatMap((a) => {
+    const v = views.get(a.approved_by);
+    const shown = R.shown(v);
+    return ownYes(v) && shown && Object.hasOwn(shown, name) ? [{ at: a.created_at, qid: v.id, entry: shown[name] }] : [];
+  });
+  // main's own commits to the jobs file (its first-parent line, so a merge is dated when it merged), newest
+  // first, at most 200: each { ms, oid } with the file's blob after it ('' when the commit removed it)
+  const history = (() => {
+    const r = R.git(['log', '-n', '200', '--first-parent', '--diff-merges=first-parent', '--no-abbrev', '--raw', '--format=C %cI', lc.ref, '--', R.path()]);
+    if (!r.ok) return [];
+    const cs = [];
+    for (const l of r.out.split('\n')) {
+      const c = /^C (\S+)$/.exec(l);
+      if (c) { cs.push({ ms: Date.parse(c[1]), oid: null }); continue; }
+      // the file after the commit: only a plain file (100644) holds jobs, as recurringRegistry.read reads one
+      const m = /^:\d+ (\d+) [0-9a-f]+ ([0-9a-f]+) /.exec(l);
+      if (m && cs.length && cs.at(-1).oid === null) cs.at(-1).oid = m[1] === '100644' && !/^0+$/.test(m[2]) ? m[2] : '';
+    }
+    return cs.filter((c) => Number.isFinite(c.ms) && c.oid !== null);
+  })();
+  // a blob's jobs, read once per blob (within the kit's size bound), else null
+  const blobs = new Map();
+  const jobsIn = (oid) => {
+    if (!oid) return null;
+    if (!blobs.has(oid)) {
+      const z = R.git(['cat-file', '-s', oid]);
+      const b = z.ok && Number(z.out.trim()) <= (Number(process.env.DEVTEAM_RECURRING_MAX_BYTES) || R.MAX_BYTES) ? R.git(['cat-file', 'blob', oid]) : null;
+      const p = b?.ok ? R.parse(b.out, `at ${oid.slice(0, 12)}`) : null;
+      blobs.set(oid, p && !p.problem && isObj(p.jobs) ? p.jobs : null);
+    }
+    return blobs.get(oid);
+  };
+  // when main took this entry's value: the oldest commit of the newest run of commits that hold it as it is,
+  // so an edit to another job moves nothing
+  const tookAt = (name, entry) => {
+    let at = null;
+    for (const c of history) { const js = jobsIn(c.oid); if (!js || !Object.hasOwn(js, name) || canonical(js[name]) !== canonical(entry)) break; at = c.ms; }
+    return at;
+  };
+  // from: the last landing, when it shows main's entry; else when main took the entry, not before the last landing
+  const fromOf = (name, entry) => {
+    const last = landings(name).at(-1);
+    if (last && canonical(last.entry) === canonical(entry)) return Date.parse(last.at);
+    const took = tookAt(name, entry);
+    if (took === null) return last ? Date.parse(last.at) : null;
+    return Math.max(took, last ? Date.parse(last.at) : 0);
+  };
+  const lineAt = (id) => logGet(id)?.created_at;
+  const startOf = (id) => { const o = logGet(id); return RF.runStart(o?.created_at, o?.run?.seconds); };
+  const since = (ids) => RF.isoSec(Math.min(...ids.map((id) => Date.parse(lineAt(id)))));
+  const notPassing = (r) => r.status !== 'pass';
+  const median = (xs) => { const s = [...xs].sort((a, b) => a - b); const m = Math.floor(s.length / 2); return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+  const STOP = null;
+  // C4 (kit-165): a change is drafted only while the owner would still be asked it (recurringBlocks:
+  // declined and not reopened is not); a name with a question pending (open, or the owner's Yes not yet
+  // landed as landings reads a landing, not superseded) shows that question instead of a draft
+  const declines = recurringDeclines();
+  const askable = (name, e) => !recurringBlocks({ [name]: e }, jobs, declines).length;
+  const landedBy = new Set(acts.map((a) => a.approved_by));
+  const pendingOf = (name) => R.questions().filter((v) => { const sh = R.shown(v); return sh && Object.hasOwn(sh, name) && (v.status === 'open' || (ownYes(v) && !landedBy.has(v.id) && !R.superseded(v))); }).at(-1)?.id ?? null;
+  // a landed raise of fail_after: a landing whose kit-written approval line (ask writes it, and refuses
+  // it from anyone else) reads "recurring.<name>: main has <a>; would be <b>" with b's fail_after above a's;
+  // over all the name's landings. The question's first line holds what the kit wrote.
+  const asked = new Map();
+  for (const L of readLog().lines) if (L.type === 'question' && L.op === 'new' && L.class === 'recurring-edit' && !asked.has(L.id)) asked.set(L.id, L);
+  const raised = (name) => landings(name).some(({ qid }) => {
+    const ctx = String(asked.get(qid)?.context ?? '').split(/\r\n|\r|\n/);
+    const h = ctx.indexOf(R.HEADER);
+    const pre = `recurring.${name}: main has `;
+    return h >= 0 && ctx.slice(h + 1).some((l) => {
+      if (!l.startsWith(pre)) return false;
+      const body = l.slice(pre.length);
+      for (let i = body.indexOf('; would be '); i >= 0; i = body.indexOf('; would be ', i + 1)) {
+        try { const a = JSON.parse(body.slice(0, i)); const b = JSON.parse(body.slice(i + '; would be '.length)); return isObj(a) && isObj(b) && RF.failAfter(b) > RF.failAfter(a); } catch {}
+      }
+      return false;
+    });
+  });
+  // a check's signals
+  const checkSignals = (name, entry, fromMs) => {
+    const out = [];
+    const results = RF.results(name, fromMs === null ? null : new Date(fromMs).toISOString()).map((r) => ({ ...r, ms: startOf(r.id) })).sort((a, b) => a.ms - b.ms);
+    const timeout = Number.isInteger(entry.timeout_s) ? entry.timeout_s : S.fields.timeout_s.default;
+    const fa = RF.failAfter(entry);
+    const doubled = Math.min(timeout * 2, S.fields.timeout_s.max);
+    // flapping: 4 or more changes between passing and not passing in the last 30 days
+    {
+      const recent = results.filter((r) => r.ms >= now - 30 * DAY);
+      const after = recent.filter((r, i) => i > 0 && notPassing(r) !== notPassing(recent[i - 1]));
+      if (after.length >= 4) {
+        out.push({
+          kind: 'flapping', evidence: after.map((r) => r.id),
+          text: `It changed between passing and not passing ${after.length} times in the last 30 days.`,
+          drafts: [
+            ...(fa < S.fields.fail_after.max && !raised(name) ? [{ entry: { ...entry, fail_after: fa + 1 }, may: `Raise fail_after to ${fa + 1}, so one stray result raises nothing.` }] : []),
+            { entry: STOP, may: 'Stop it: its command needs fixing before its results mean anything.' },
+          ],
+        });
+      }
+    }
+    // erroring: 3 or more errors among the last 10 results
+    {
+      const errors = results.slice(-10).filter((r) => r.status === 'error');
+      if (errors.length >= 3) {
+        const timedOut = errors.some((r) => Number.isFinite(r.seconds) && r.seconds >= timeout);
+        out.push({
+          kind: 'erroring', evidence: errors.map((r) => r.id),
+          text: `${errors.length} of its last ${Math.min(10, results.length)} runs could not finish (error).`,
+          drafts: [
+            ...(timedOut && timeout < S.fields.timeout_s.max ? [{ entry: { ...entry, timeout_s: doubled }, may: `Give it longer: timeout_s ${doubled}, since a run took all of its ${timeout} seconds.` }] : []),
+            { entry: STOP, may: 'Stop it: its command needs fixing, since it errors rather than passing or failing.' },
+          ],
+        });
+      }
+    }
+    // slow: the median seconds of the last 5 results over half of timeout_s
+    {
+      const last5 = results.slice(-5);
+      if (last5.length === 5 && last5.every((r) => Number.isFinite(r.seconds)) && median(last5.map((r) => r.seconds)) > timeout / 2) {
+        out.push({
+          kind: 'slow', evidence: last5.map((r) => r.id),
+          text: `Its last 5 runs took a median of ${median(last5.map((r) => r.seconds))} seconds, over half of its ${timeout}-second limit.`,
+          drafts: [
+            ...(timeout < S.fields.timeout_s.max ? [{ entry: { ...entry, timeout_s: doubled }, may: `Give it longer: timeout_s ${doubled}.` }] : []),
+            { entry: STOP, may: 'Stop it, then narrow its command so it runs well inside its limit.' },
+          ],
+        });
+      }
+    }
+    // failing-long: recurring-failing raised (no fix ticket), no live ack, and the stretch since from began over 7 days ago
+    {
+      const st = RF.state(name, entry);
+      const ackMs = loadSettings().finding_ack_hours * 3600000;
+      const acked = logObjects('observation').some((o) => o.kind === 'finding-ack' && o.source === 'ack' && o.subject === `recurring-failing recurring:${name}` && ['supervisor', 'owner'].includes(writerClass(o.created_by)) && now - Date.parse(o.created_at) < ackMs);
+      const stretch = RF.stretch(results);
+      if (st.alerting && !st.fixTicket && !acked && stretch.length >= fa && now - stretch[0].ms > 7 * DAY) {
+        const days = Math.floor((now - stretch[0].ms) / DAY);
+        out.push({
+          kind: 'failing-long', evidence: [...new Set([stretch[0].id, stretch.at(-1).id])],
+          text: `It has not passed for ${plural(days, 'day')} (${plural(stretch.length, 'run')} in a row), and no ticket is fixing it.`,
+          drafts: [{ entry: STOP, may: 'Stop it, or fix what it checks: a job that only fails tells nobody anything.' }],
+        });
+      }
+    }
+    // quiet: every 6h or less, landed 90 or more days ago, 100 or more passes and nothing else in the last 90 days
+    {
+      const m = S.every.exec(String(entry.every ?? ''));
+      const win = results.filter((r) => r.ms >= now - 90 * DAY);
+      const passes = win.filter((r) => r.status === 'pass');
+      if (m && m[2] === 'h' && Number(m[1]) <= 6 && fromMs !== null && now - fromMs >= 90 * DAY && passes.length >= 100 && !win.some(notPassing)) {
+        const every = `${Number(m[1]) * 2}h`;
+        out.push({
+          kind: 'quiet', evidence: [...new Set([passes[0].id, passes.at(-1).id])],
+          text: `It passed all ${passes.length} of its runs in the last 90 days.`,
+          drafts: [{ entry: { ...entry, every }, may: `Run it less often: every ${every}.` }],
+        });
+      }
+    }
+    return out;
+  };
+  // Upkeep's held time between two times (ms): drained or parked, by its hold when made, then each hold
+  // update the fold kept (an ignored hold line is no update)
+  const heldSpans = (() => {
+    const g = upkeepGoal();
+    if (!g) return [];
+    const made = readLog().lines.find((L) => L.type === 'goal' && L.op === 'new' && L.id === g.id);
+    const marks = [{ ms: Date.parse(g.created_at), mode: made?.hold?.mode ?? 'run' }, ...(g.updates ?? []).filter((u) => isObj(u.hold)).map((u) => ({ ms: Date.parse(u.at), mode: u.hold.mode ?? 'run' }))].filter((m) => Number.isFinite(m.ms));
+    return marks.map((m, i) => ({ from: m.ms, to: marks[i + 1]?.ms ?? Infinity, held: m.mode === 'drain' || m.mode === 'park' })).filter((s) => s.held);
+  })();
+  const heldBetween = (a, b) => heldSpans.reduce((t, s) => t + Math.max(0, Math.min(b, s.to) - Math.max(a, s.from)), 0);
+  // a chore's signals, from kit-164's runs that started at or after from
+  const choreSignals = (name, entry, fromMs) => {
+    const out = [];
+    const lines = recurringChores.lines(name);
+    const runs = recurringChores.runs(name).map((r) => ({ ...r, ms: startOf(r.id) })).filter((r) => fromMs === null || r.ms >= fromMs).sort((a, b) => a.ms - b.ms);
+    const m = S.every.exec(String(entry.every ?? ''));
+    // idle: its last 3 finished runs were all nothing
+    {
+      const last3 = runs.filter((r) => r.status !== 'started').slice(-3);
+      if (last3.length === 3 && last3.every((r) => r.status === 'nothing')) {
+        // the counted nothing line that finished each run
+        const ids = last3.map((r) => lines.find((l) => l.run.status === 'nothing' && l.run.ref === r.ref && Date.parse(l.created_at) === Date.parse(r.at))?.id).filter(Boolean);
+        const every = m && Number(m[1]) * 2 <= S.every_max[m[2]] ? `${Number(m[1]) * 2}${m[2]}` : null;
+        if (ids.length === 3) {
+          out.push({
+            kind: 'idle', evidence: ids,
+            text: 'Its last 3 runs found nothing to do.',
+            drafts: [
+              ...(every ? [{ entry: { ...entry, every }, may: `Run it less often: every ${every}.` }] : []),
+              { entry: STOP, may: 'Stop it: there is nothing left for it to do.' },
+            ],
+          });
+        }
+      }
+    }
+    // overdue: each of its last 3 runs abandoned, or started over grace_days of Upkeep running after its slot
+    {
+      const grace = recurringChores.grace(entry);
+      const last3 = runs.slice(-3);
+      const late = (r) => { const slot = Date.parse(r.slot); return r.ms - slot - heldBetween(slot, r.ms) > grace * DAY; };
+      if (last3.length === 3 && last3.every((r) => r.status === 'abandoned' || late(r))) {
+        const latest = new Date(last3.at(-1).ms);
+        const moved = !m ? null
+          : m[2] === 'w' ? { on: S.weekdays[(latest.getUTCDay() + 6) % 7] }
+            : m[2] === 'mo' ? { on: Math.min(latest.getUTCDate(), S.month_day_max) }
+              : m[2] === 'd' ? { at: latest.toISOString().slice(11, 16) } : null;
+        const [k, v] = moved ? Object.entries(moved)[0] : [];
+        const graceTo = Math.min(grace * 2, S.fields.grace_days.max);
+        out.push({
+          kind: 'overdue', evidence: last3.map((r) => r.id),
+          text: `Each of its last 3 runs started more than ${plural(grace, 'day')} after it was due, or was abandoned.`,
+          drafts: [
+            ...(moved && canonical(entry[k]) !== canonical(v) ? [{ entry: { ...entry, [k]: v }, may: `Move it to when it really runs: ${k} ${v}.` }] : []),
+            ...(grace < S.fields.grace_days.max ? [{ entry: { ...entry, grace_days: graceTo }, may: `Give it longer once due: grace_days ${graceTo}.` }] : []),
+            { entry: STOP, may: 'Stop it: it is not getting done.' },
+          ],
+        });
+      }
+    }
+    return out;
+  };
+  for (const name of Object.keys(jobs).sort()) {
+    const entry = jobs[name];
+    const fromMs = fromOf(name, entry);
+    const found = (entry.kind === 'check' ? checkSignals(name, entry, fromMs) : choreSignals(name, entry, fromMs)).sort((a, b) => (a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0));
+    const signals = [];
+    const pend = found.length ? pendingOf(name) : null;
+    for (const s of found) {
+      // the first change C4 would still ask; with every one declined, the signal is not listed
+      const d = s.drafts.find((x) => askable(name, x.entry)) ?? (pend ? s.drafts[0] : null);
+      if (!d) continue;
+      const ev = s.evidence.join(' ');
+      const draft = pend ? null : d.entry === STOP
+        ? `devteam.mjs recurring propose ${name} --stop --why ${shq(`${s.text} ${d.may}`)} --evidence ${ev}`
+        : `devteam.mjs recurring propose ${name} --json ${shq(JSON.stringify(d.entry))} --why ${shq(`${s.text} ${d.may}`)} --evidence ${ev}`;
+      signals.push({ kind: s.kind, since: since(s.evidence), text: s.text, may: d.may, evidence: s.evidence, draft, pending: pend ? `(a question for ${name} is pending: ${pend})` : null });
+    }
+    res.set(name, signals);
+  }
+  return res;
 }
 
 // ===== sensors: production signals into the loop =====
