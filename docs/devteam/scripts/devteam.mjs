@@ -18491,7 +18491,30 @@ const SET_ASIDE_REFS = 40;
 // A set-aside's refs, the newest kept, trimmed so its line (with the envelope's ~250 bytes) fits LINE_MAX:
 // a long reason costs refs, never the line.
 const fitRefs = (fields, refs) => { const r = [...refs]; while (r.length && JSON.stringify({ ...fields, refs: r }).length + 250 > LINE_MAX) r.shift(); return r; };
-// Each metrics finding becomes an observation, once a day per finding (deduped on source_key).
+// An observation whose line would pass LINE_MAX (a detail that grows with the fleet: the goals
+// waiting on one root, titles nothing caps) keeps as much of its detail as fits, and the whole text
+// goes to a file in run/observations/ that the detail names: one per source_key, rewritten each time.
+const OBSERVATION_FILES = runPath('observations');
+function fitObservation(fields, by) {
+  if (lineFits(fields, by)) return fields;
+  const file = path.join(OBSERVATION_FILES, `${crypto.createHash('sha256').update(String(fields.source_key ?? fields.detail)).digest('hex').slice(0, 16)}.txt`);
+  writeText(file, `${fields.kind} ${fields.subject}\n\n${fields.detail ?? ''}\n${fields.fix_hint ? `\nfix: ${fields.fix_hint}\n` : ''}`);
+  const rel = path.relative(mainRoot, file);
+  const tail = `… (whole text: ${rel.startsWith('..') || path.isAbsolute(rel) ? file : rel})`;
+  const cut = (s, n) => { const c = String(s ?? '').slice(0, n); return /[\ud800-\udbff]$/.test(c) ? c.slice(0, -1) : c; };
+  // the longest cut of fields[k] whose line fits, or null when even an empty one doesn't
+  const longest = (base, k, end) => {
+    const at = (n) => ({ ...base, [k]: `${cut(fields[k], n)}${end}` });
+    if (!lineFits(at(0), by)) return null;
+    let lo = 0, hi = String(fields[k] ?? '').length;
+    while (lo < hi) { const mid = Math.ceil((lo + hi) / 2); if (lineFits(at(mid), by)) lo = mid; else hi = mid - 1; }
+    return at(lo);
+  };
+  // the fix hint gives way only when the detail's own room is gone
+  return longest(fields, 'detail', tail) ?? (fields.fix_hint ? longest({ ...fields, detail: tail }, 'fix_hint', '…') : null) ?? fields;
+}
+// Each metrics finding becomes an observation, once a day per finding (deduped on source_key). One
+// line the log still refuses costs that finding alone (a warning), never the run's other writes.
 function observeFindings(m) {
   const recent = new Map();
   for (const o of logObjects('observation')) if (o.source_key && o.created_by === 'supervisor' && o.detector === 'metrics') recent.set(o.source_key, Math.max(recent.get(o.source_key) ?? 0, Date.parse(o.created_at)));
@@ -18499,8 +18522,11 @@ function observeFindings(m) {
   for (const f of m.findings) {
     const key = `metrics:${f.kind}:${f.subject}${f.key ? `:${f.key}` : ''}`;
     if (Date.now() - (recent.get(key) ?? 0) < DAY) continue;
-    appendLog({ type: 'observation', source: 'metrics', subject: String(f.subject), kind: f.kind, detector: 'metrics', detail: f.detail, severity: f.sev ?? SEV[f.severity] ?? 1, valence: -1, source_key: key, fix_hint: f.suggestion }, 'supervisor');
-    n++;
+    dieThrows = true;
+    try {
+      appendLog(fitObservation({ type: 'observation', source: 'metrics', subject: String(f.subject), kind: f.kind, detector: 'metrics', detail: f.detail, severity: f.sev ?? SEV[f.severity] ?? 1, valence: -1, source_key: key, fix_hint: f.suggestion }, 'supervisor'), 'supervisor');
+      n++;
+    } catch (e) { warn(`the ${f.kind} observation on ${String(f.subject).slice(0, 200)} was not written: ${e?.message ?? e}`); } finally { dieThrows = false; }
   }
   return n;
 }
@@ -24195,14 +24221,27 @@ function stuckItems(moves, now = Date.now()) {
 const stuckLine = (m, at) => `- ${m.title}: ${m.words} (held by the ${m.holder}, unchanged for ${moveAgeWords(m.since, at)})`;
 // The digest's words, its ages as at `at`, so the one asked can be compared with the list now by
 // rebuilding it at its own asked_at. Each item by its title and its move's words, never its id.
+// It names as many of the first STUCK_SHOWN as its line has room for (a title is uncapped), counting
+// the rest, so a long list never costs the question (LINE_MAX).
+const stuckDigestFields = (text) => ({
+  type: 'question', kind: 'owner-action',
+  class: STUCK_CLASS, ...text,
+  stake: 2, urgency: 2, why_asked: { reasons: ['owner-only'] },
+});
 function stuckDigestText(items, at) {
+  for (let shown = Math.min(STUCK_SHOWN, items.length); ; shown--) {
+    const t = stuckDigestWords(items, at, shown);
+    if (shown <= 0 || lineFits(stuckDigestFields(t), 'supervisor')) return t;
+  }
+}
+function stuckDigestWords(items, at, shown) {
   const h = 2 * moveSetting('next_move_stall_hours');
   const n = items.length;
-  const more = n - STUCK_SHOWN;
+  const more = n - shown;
   return {
     question: `Stuck work in ${previewProject()}: ${n} item${n === 1 ? '' : 's'} waiting more than ${Number.isInteger(h) ? h : +h.toFixed(3)} h`,
     context: [
-      [...items.slice(0, STUCK_SHOWN).map((m) => stuckLine(m, at)), ...(more > 0 ? [`- +${more} more`] : [])].join('\n'),
+      [...items.slice(0, shown).map((m) => stuckLine(m, at)), ...(more > 0 ? [`- +${more} more`] : [])].join('\n'),
       `Each of these has stayed the same for more than twice the ${moveSetting('next_move_stall_hours')} h after which a move counts as stalled, and the supervisor has been told about each since then. The kit lists them for you itself.`,
       'Answering only says you have seen this list: it approves nothing and changes nothing. The question goes away by itself once nothing is stuck, and comes back with the new list if that changes.',
     ].join('\n\n'),
@@ -24250,12 +24289,8 @@ function keepStuckDigest(moves) {
     const { drop, ask } = plan();
     for (const q of drop) appendLog({ type: 'question', op: 'set', id: q.id, status: 'withdrawn', reason: items.length ? 'the stuck work changed: asked again with the new list' : 'nothing is stuck any more' }, 'supervisor');
     if (ask) {
-      appendLog({
-        type: 'question', kind: 'owner-action',
-        // its ages at the clock appendLog dates the line by, as its asked_at will read
-        class: STUCK_CLASS, ...stuckDigestText(items, Date.now()),
-        stake: 2, urgency: 2, why_asked: { reasons: ['owner-only'] },
-      }, 'supervisor');
+      // its ages at the clock appendLog dates the line by, as its asked_at will read
+      appendLog(stuckDigestFields(stuckDigestText(items, Date.now())), 'supervisor');
     }
   });
 }
@@ -25784,7 +25819,10 @@ function sessionsToRelaunch(launchOf, held) {
   const session = tmuxSession();
   const age = tmuxSessionAge(session);
   if (!age) return [];
-  const windows = new Set(age.missing ? [] : (sh('tmux', ['list-windows', '-t', `=${session}`, '-F', '#W']) ?? '').split('\n'));
+  // a list that failed leaves nothing to relaunch: every window would read as gone
+  const listed = age.missing ? [] : tmuxWindowList(session);
+  if (listed === null) return [];
+  const windows = new Set(listed);
   const found = [];
   for (const [name, { role, at }] of lastLaunches()) {
     if (sessionEndedAt(name) >= at) continue; // ended since its last launch: it stays down until started again (kit-1081)
@@ -26620,8 +26658,9 @@ function supervisorPaneNow(rec = supervisorUpRecord(), opts = {}) { return super
 // strict, for typing into it: started at the root whatever the record says, and never a window
 // named shell (the owner's).
 function supervisorPaneIn(repo, noted, rec, { notedOnly = false, strict = false } = {}) {
-  const listed = sh('tmux', ['list-panes', '-a', '-F', '#{pane_id}\t#{window_name}\t#{pane_start_path}\t#{pane_current_command}\t#{@devteam-shell}']);
-  if (listed === null) return null;
+  const asked = tmuxAsk(['list-panes', '-a', '-F', '#{pane_id}\t#{window_name}\t#{pane_start_path}\t#{pane_current_command}\t#{@devteam-shell}']);
+  if (!asked.ok) return asked.none ? null : undefined; // undefined: tmux did not answer, which is not "no pane"; null: no server, so no pane
+  const listed = asked.out.trim();
   if (noted && !noted.startsWith('%')) noted = sh('tmux', ['display-message', '-p', '-t', noted, '#{pane_id}']);
   const root = realPath(repo);
   const server = tmuxServerPid();
@@ -26643,8 +26682,10 @@ function supervisorPaneIn(repo, noted, rec, { notedOnly = false, strict = false 
 }
 // Is the supervisor running right now? Its pane, or a recorded foreground process still alive.
 function supervisorRunningNow(rec) {
-  if (supervisorPaneNow(rec)) return true;
-  return rec?.kind === 'foreground' && !!rec.pid && !!rec.start && processStart(rec.pid) === rec.start;
+  const pane = supervisorPaneNow(rec);
+  if (pane) return true;
+  if (rec?.kind === 'foreground' && !!rec.pid && !!rec.start && processStart(rec.pid) === rec.start) return true;
+  return pane === undefined ? null : false; // null: unknown, tmux did not answer
 }
 // Just after an upgrade, a running supervisor's pane is still recorded bare, as its older kit wrote it,
 // until its next command with the role. Read as no pane, the tick would write it stopped, and a
@@ -26740,7 +26781,10 @@ function recoverOne() {
   if ((sessionFlag && !NAME_FOR_TMUX.test(sessionFlag)) || (windowFlag && !NAME_FOR_TMUX.test(windowFlag))) die('--session and --window are tmux names');
   const rec = supervisorUpRecord();
   // never two: first, under any flag
-  if (supervisorRunningNow(rec)) return { say: 'already running' };
+  const running = supervisorRunningNow(rec);
+  if (running) return { say: 'already running' };
+  // tmux did not answer: a second supervisor must not start beside one that may be running
+  if (running === null) return { say: 'tmux did not answer, so whether it is running is unknown; not starting a second one' };
   if (recoverStarting(rec)) return { say: 'already running (brought back moments ago)' };
   // A supervisor is never down by accident: a parked or drained fleet's comes back like any other.
   // Under a pause it answers threads and questions and keeps the Inbox and log current; under a move
@@ -28076,15 +28120,16 @@ function versionBefore(a, b) {
   }
   return false;
 }
-const portAnswers = async (port) => { try { await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(3000) }); return 'up'; } catch { return 'DOWN'; } };
+// 'up', 'DOWN' (the connection was refused or reset), or 'slow' (no answer in 3 s: unknown, a loaded box)
+const portAnswers = async (port) => { try { await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(3000) }); return 'up'; } catch (e) { return e?.name === 'TimeoutError' || e?.name === 'AbortError' ? 'slow' : 'DOWN'; } };
 // What serves the hub, from its list as the hub's own page asks for it: the release serving it (the
-// image's, marked), `kit ?` from a hub too old to say, `not a hub`, or DOWN. 3 s in all, however slowly
+// image's, marked), `kit ?` from a hub too old to say, `not a hub`, DOWN (refused), or slow (no answer: unknown). 3 s in all, however slowly
 // the holder sends: something that answered and never finished isn't a hub. The release comes off the
 // network and goes to a terminal, so it is printed only in a release's own characters.
 const hubLine = (port) => new Promise((resolve) => {
   let answered = false;
   const done = (v) => { clearTimeout(timer); r.destroy(); resolve(v); };
-  const timer = setTimeout(() => done(answered ? 'up, not a hub' : 'DOWN'), 3000);
+  const timer = setTimeout(() => done(answered ? 'up, not a hub' : 'slow'), 3000);
   const r = http.get({ host: '127.0.0.1', port, path: '/instances.json', headers: { host: `127.0.0.1:${port}`, 'sec-fetch-site': 'same-origin' } }, (res) => {
     answered = true;
     const chunks = [];
@@ -31191,7 +31236,8 @@ async function machineStatus() {
     try { rec = readJson(runAt('supervisor-up.json')); } catch {}
     if (!rec || typeof rec !== 'object') rec = null;
     const noted = notedPaneOf(root);
-    const sup = supervisorPaneIn(root, noted, rec) ? 'up' : 'down';
+    const supPane = supervisorPaneIn(root, noted, rec);
+    const sup = supPane ? 'up' : supPane === undefined ? 'unknown' : 'down';
     const p = supervisorPaneIn(root, noted, rec, { strict: true });
     const kit = typeof hello.kit === 'string' ? hello.kit : '?';
     // the newest release of the project's own upstream, asked once per upstream
@@ -35214,6 +35260,20 @@ function cmdPrompt() {
 }
 
 const tmux = (args) => sh('tmux', args) !== null;
+// Whether tmux has the session: true, false (tmux answered "no such session" or "no server"), or
+// null when it did not answer (timed out, was killed, or failed some other way). A lookup that fails
+// is unknown, never absent: under load (iowait, a load of 80) a list that times out read as "no
+// window" raised responder-down for a responder that was running.
+function tmuxHas(session) {
+  const r = tmuxAsk(['has-session', '-t', `=${session}`]);
+  return r.ok ? true : r.none ? false : null;
+}
+// A session's window names ([] when tmux says there is no such session or no server), or null when
+// tmux did not answer: callers treat null as unknown.
+function tmuxWindowList(session, format = '#W') {
+  const r = tmuxAsk(['list-windows', '-t', `=${session}`, '-F', format]);
+  return r.ok ? r.out.split('\n').filter(Boolean) : r.none ? [] : null;
+}
 // Environment variables that mark a process as inside one running agent session (Claude Code's).
 const SESSION_MARKERS = /^(CLAUDECODE|CLAUDE_CODE_[A-Z0-9_]+|CLAUDE_PID)$/;
 // `env -u` for the session markers this process or the tmux server carries; empty when there are none.
@@ -35242,9 +35302,11 @@ const paneTables = new Map();
 function paneTable(session, { fresh = false } = {}) {
   const hit = paneTables.get(session);
   if (hit && !fresh && Date.now() - hit.at < 5000) return hit.rows;
-  const listed = sh('tmux', ['list-panes', '-s', '-t', session, '-F', '#{window_index}\t#{window_name}\t#{pane_active}\t#{pane_dead}\t#{pane_current_command}']);
+  // null rows: no such session (tmux said so), or unknown (it did not answer), which the cache keeps apart
+  const asked = tmuxAsk(['list-panes', '-s', '-t', session, '-F', '#{window_index}\t#{window_name}\t#{pane_active}\t#{pane_dead}\t#{pane_current_command}']);
+  const listed = asked.ok ? asked.out.trim() : null;
   const rows = listed === null ? null : listed.split('\n').filter(Boolean).map((l) => l.split('\t')).filter((r) => r[2] === '1').map(([index, name, , dead, cmd]) => ({ index, name, dead, cmd: cmd ?? '' }));
-  paneTables.set(session, { at: Date.now(), rows });
+  paneTables.set(session, { at: Date.now(), rows, unknown: !asked.ok && !asked.none });
   return rows;
 }
 function resolvePane(target) {
@@ -35259,13 +35321,16 @@ function resolvePane(target) {
     let rows = paneTable(session);
     let row = find(rows);
     if (!row) { rows = paneTable(session, { fresh: true }); row = find(rows); }
-    if (rows === null) return { problem: `no tmux session "${session}"` };
+    // unknown only when the list failed or timed out, which says nothing about the window; tmux saying
+    // there is no such session (or no server) is an answer: the session is gone
+    if (rows === null) return { problem: `no tmux session "${session}"`, ...(paneTables.get(session)?.unknown ? { unknown: true } : {}) };
     if (!row) return { problem: `no tmux window "${win}" in session "${session}"` };
     exact = `${session}:${row.index}`;
     ({ dead, cmd } = row);
   } else {
-    const info = sh('tmux', ['display-message', '-p', '-t', exact, '#{pane_dead} #{pane_current_command}']);
-    if (info === null) return { problem: `cannot inspect ${exact}` };
+    const asked = tmuxAsk(['display-message', '-p', '-t', exact, '#{pane_dead} #{pane_current_command}']);
+    if (!asked.ok) return { problem: `cannot inspect ${exact}`, ...(asked.none ? {} : { unknown: true }) };
+    const info = asked.out.trim();
     [dead, cmd = ''] = info.split(' ');
   }
   if (dead === '1') return { problem: `the pane in ${exact} has exited` };
@@ -36480,7 +36545,8 @@ function tidyFinishedWorktrees() {
   let busy;
   const within = (dirs, wt) => !dirs || [...dirs].some((d) => d === wt || d.startsWith(`${wt}${path.sep}`));
   const inUse = (wt) => { if (busy === undefined) busy = busyDirs(); return within(busy, wt); };
-  const windowNames = () => new Set((sh('tmux', ['list-windows', '-t', `=${tmuxSession()}`, '-F', '#W']) ?? '').split('\n').filter(Boolean));
+  // null (tmux did not answer) keeps the worktree: an unread window list is not an empty one
+  const windowNames = () => { const l = tmuxWindowList(tmuxSession()); return l === null ? null : new Set(l); };
   const launches = lastLaunches();
   const records = new Map();
   const removed = [];
@@ -36517,7 +36583,7 @@ function tidyFinishedWorktrees() {
     const away = path.join(root, `tmp-tidy-${name}-${process.pid}`);
     const moved = withLock(path.join(runDir, `launch-${name}`), () => {
       // tmux again, as it is now (a process scan is the slow part, so that one is the tick's)
-      if (windowNames().has(name) || within(busyDirs({ processes: false }), wt)) return false;
+      if (windowNames()?.has(name) !== false || within(busyDirs({ processes: false }), wt)) return false;
       return R.git(['worktree', 'move', wt, away], R.root) !== null;
     });
     if (!moved) continue;
@@ -36878,9 +36944,12 @@ function makeSession(role) {
     // Workers live in detached tmux windows the owner can attach to; the supervisor is not one of them.
     let fresh = false;
     const session = tmuxSession({ save: true });
-    if (replaceAgent && !(sh('tmux', ['list-windows', '-t', `=${session}`, '-F', '#W']) ?? '').split('\n').includes(name)) refuse(`--replace-agent: no window ${session}:${name} to restart in`);
+    if (replaceAgent && !tmuxWindowList(session)?.includes(name)) refuse(`--replace-agent: no window ${session}:${name} to restart in`);
     if (!tmux(['has-session', '-t', `=${session}`])) { fresh = sh('tmux', ['new-session', '-d', '-s', session, '-n', name, '-c', wt], { env: tmuxServerEnv() }) !== null; if (!fresh) refuse('could not start tmux'); }
-    const windows = (sh('tmux', ['list-windows', '-t', `=${session}`, '-F', '#W']) ?? '').split('\n');
+    // a list that failed is not an empty one: a new window beside a live one would be a second agent
+    const windowsListed = fresh ? [] : tmuxWindowList(session);
+    if (windowsListed === null) refuse(`tmux did not answer about the windows of ${session} (the box may be loaded); try again in a minute`, IF_GONE_LEFT);
+    const windows = windowsListed;
     if (!fresh && windows.includes(name)) {
       if (ifGone) refuse(`--if-gone: window ${session}:${name} exists; left as it is`, IF_GONE_LEFT);
       if (!flags.resume) refuse(`window ${session}:${name} exists (use --resume to relaunch in it)`);
@@ -39532,7 +39601,7 @@ function npmRun(args, { cwd, timeout = 120000 } = {}) {
 // package-lock.json into kitDir, packagePinPair's output for the registry's manifest of
 // <package_name from main's settings>@<tag without its v>, layout from the manifest's devteam.layout.
 // It returns { exit, line } and throws nothing; only the kit's own log write can still die (a refused
-// line, the log's lock past its wait), which is why chore start runs it as a command of its own. Best effort before layout 2: no npm on PATH, an npm older than 9.5, a registry that can't be reached and a version not published leave both files
+// line, the log's lock past its wait), which is why chore start runs it as a command of its own. Best effort before layout 2: no npm on PATH, an npm older than 9.5, a registry that can't be reached and a version not published (never-published when npm has no version of the package at all) leave both files
 // as they were, exit 0, and log a package-pin-skipped observation naming the cause, which
 // packagePinFindings turns into a finding; a pin written logs package-pinned, which clears it. A tag that
 // isn't vX.Y.Z, a bad DEVTEAM_NPM_REGISTRY, a temp folder it can't make, an unreadable main, a
@@ -39581,7 +39650,9 @@ function packagePin(kitDir, tag, { sync = null } = {}) {
   const note = (kind, detail, cause) => {
     try {
       const good = kind === 'package-pinned' || kind === 'package-source-npm-ready';
-      appendLog({ type: 'observation', source: { ticket: 'worker', planner: 'planner', responder: 'responder' }[writerClass(by)] ?? 'supervisor', subject: `package:${tag}`, kind, detail, severity: good ? 1 : kind === 'package-source-differs' ? 3 : 2, valence: good ? 1 : -1, source_key: `package-pin:${tag}:${cause}` }, by);
+      // a package never published is a record, not a fault: severity 1, neutral
+      const quiet = cause === 'never-published';
+      appendLog({ type: 'observation', source: { ticket: 'worker', planner: 'planner', responder: 'responder' }[writerClass(by)] ?? 'supervisor', subject: `package:${tag}`, kind, detail, severity: good || quiet ? 1 : kind === 'package-source-differs' ? 3 : 2, valence: good ? 1 : quiet ? 0 : -1, source_key: `package-pin:${tag}:${cause}` }, by);
     } catch {}
   };
   const skip = (cause, why, exit = 0) => {
@@ -39681,7 +39752,20 @@ function packagePin(kitDir, tag, { sync = null } = {}) {
       if (!code) { try { code = JSON.parse(r.stdout)?.error?.code ?? null; } catch {} }
       if (r.error === 'ETIMEDOUT') code = 'ETIMEDOUT';
       if (typeof code === 'string' && /^(ECONN[A-Z]*|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|ENETUNREACH|EHOSTUNREACH|E5[0-9][0-9]|E429)$/.test(code)) return skip('unreachable', `the registry ${r.registry} can't be reached (${code})`);
-      if (code === 'E404') return skip('unpublished', `${name}@${version} is not published on ${r.registry} (E404)`);
+      if (code === 'E404') {
+        // the package itself asked (30 s): its own E404 is a package never published, which no supervisor
+        // can fix, so it is a skip of its own (never-published) that packagePinFindings raises nothing for;
+        // any other answer (a version list, no answer, another failure) is the version's unpublished
+        let any = null;
+        try { any = npm(['view', name, 'versions', '--json'], 30000); } catch {}
+        let anyCode = null;
+        if (any && (any.status !== 0 || any.error)) {
+          anyCode = /^npm (?:error|ERR!) code (\S+)/m.exec(any.stderr)?.[1] ?? null;
+          if (!anyCode) { try { anyCode = JSON.parse(any.stdout)?.error?.code ?? null; } catch {} }
+        }
+        if (anyCode === 'E404') return skip('never-published', `no version of ${name} has ever been published on ${r.registry} (E404), so there is nothing to pin from it yet`);
+        return skip('unpublished', `${name}@${version} is not published on ${r.registry} (E404)`);
+      }
       return skip('npm-failed', `npm view ${name}@${version} failed (${code ?? r.error ?? `exit ${r.status}`})`, 1);
     }
     let man = null;
@@ -39697,7 +39781,9 @@ function packagePin(kitDir, tag, { sync = null } = {}) {
   } finally { fs.rmSync(view, { recursive: true, force: true }); }
 }
 // Each tag whose latest package pin in the last 14 days was skipped is a medium finding naming the
-// cause, until a pin of that tag is written (package-pinned) or the supervisor acks it.
+// cause, until a pin of that tag is written (package-pinned) or the supervisor acks it; a skip whose
+// cause is never-published (no version of the package on the registry at all) is none, and neither is
+// an npm unpublished one (E404) older than the newest never-published.
 // kit-1057: the switch-back checks (package pin's npm view, logged as package-source-npm-ready or
 // package-source-differs). A check stands until package pin writes its tag again (a re-pin, whose own
 // check, if any, is the newer one); merge's install of that tag doesn't count.
@@ -39737,8 +39823,15 @@ function packagePinFindings(add, now = Date.now(), settings = (() => { const m =
     const tag = subject.slice('package:'.length);
     add('medium', 'package-source-differs', tag, String(o.detail ?? '').slice(0, 300), `don't switch back yet: npm's ${settings.package_name}@${tag.slice(1)} and its GitHub release differ, a tampering signal; compare the two packs and tell the owner`);
   }
+  // a package never published on the registry (package pin's never-published skip) raises nothing: no
+  // supervisor can fix it, and the next pin once a version exists logs another cause, or pins. Nor does
+  // an npm unpublished skip (E404) from before the newest never-published one: no version then either
+  // (the old kit's word for it)
+  const never = (o) => String(o.source_key ?? '').endsWith(':never-published');
+  const lastNever = [...latest.values()].filter((o) => o.kind === 'package-pin-skipped' && never(o)).map((o) => o.created_at).sort().at(-1) ?? null;
   for (const [subject, o] of latest) {
     if (o.kind !== 'package-pin-skipped') continue;
+    if (never(o) || (lastNever && String(o.source_key ?? '').endsWith(':unpublished') && String(o.detail ?? '').includes('(E404)') && o.created_at <= lastNever)) continue;
     const tag = subject.slice('package:'.length);
     add('medium', 'package-pin-skipped', tag, String(o.detail ?? '').slice(0, 300), `the sync's pin was left as it was: fix the cause, then devteam.mjs package pin ${tag} in .worktrees/chore-devteam-sync-${tag} and chore pr it; before layout 2 the sync may merge without it`);
   }
@@ -42117,8 +42210,31 @@ function sensorSamples(name, sinceMs = 0) {
 // Nearest-rank quantile: the value at rank ceil(q n).
 const quantile = (xs, q) => { if (!xs.length) return null; const s = [...xs].sort((a, b) => a - b); return s[Math.max(0, Math.ceil(q * s.length) - 1)]; };
 const fmtMs = (ms) => (ms == null ? '-' : ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`);
-// One URL check. Never throws: a failure is a sample like any other.
+// One URL check. Never throws: a failure is a sample like any other. No answer in timeout_s (the
+// abort timer, or the connect's own timeout) is tried once more after HTTP_RETRY_PAUSE_MS before it
+// counts: on a loaded box the timer can fire before an answer that came is handled (daily review
+// 2026-12-05, load 60-130: one fleet's sites 99.6-100% up while two others' read 80-89% from the same
+// box). The sample is the second try's (its ms the second try's alone), with retried: { error, ms } of
+// the first, so metrics can tell a confirmed timeout, and an answer on the second try, from a
+// first-try answer. Any other failure (an HTTP status, a refused connection, a bad certificate) is the
+// sample at once, tried once. So a check can take sensorPollWorstS: wait's poll limit counts it.
+const HTTP_RETRY_PAUSE_MS = 2000;
+// No answer in time: the abort timer (TimeoutError) or undici's own connect timeout.
+const httpTimedOut = (e) => e?.name === 'TimeoutError' || e?.cause?.code === 'UND_ERR_CONNECT_TIMEOUT';
+// The longest one poll of a sensor can take, in seconds: a probe's probe_timeout_s; a URL check's two
+// tries of timeout_s and the pause between them.
+const sensorPollWorstS = (m) => (m.kind === 'http' ? 2 * m.timeout_s + HTTP_RETRY_PAUSE_MS / 1000 : m.probe_timeout_s);
+// wait's limit on one poll, in whole ms (spawnSync throws on a fraction): a minute past the slowest sensor's worst case, as they run in parallel
+const sensorPollBudgetMs = (ms) => Math.ceil((Math.max(0, ...ms.filter((m) => m.kind === 'probe' || m.kind === 'http').map(sensorPollWorstS)) + 60) * 1000);
 async function httpCheck(m) {
+  const first = await httpCheckOnce(m);
+  if (!first.timedOut) { delete first.timedOut; return first; }
+  await new Promise((r) => setTimeout(r, HTTP_RETRY_PAUSE_MS));
+  const second = await httpCheckOnce(m);
+  delete second.timedOut;
+  return { ...second, retried: { error: first.error, ms: first.ms } };
+}
+async function httpCheckOnce(m) {
   const t0 = performance.now();
   try {
     // A redirect is an answer, not up: a health URL that 302s to a login or maintenance page fails
@@ -42143,7 +42259,7 @@ async function httpCheck(m) {
     const words = { ECONNREFUSED: 'connection refused', ENOTFOUND: 'no such host', EAI_AGAIN: 'DNS lookup failed', ECONNRESET: 'connection reset', ETIMEDOUT: 'connection timed out', EHOSTUNREACH: 'host unreachable', CERT_HAS_EXPIRED: 'certificate expired', DEPTH_ZERO_SELF_SIGNED_CERT: 'self-signed certificate', ERR_TLS_CERT_ALTNAME_INVALID: 'certificate does not match the host' };
     // an error's text may quote the URL: never its userinfo or query
     const err = e?.name === 'TimeoutError' ? `no answer in ${m.timeout_s}s` : words[code] ?? sensorShown(String(code ?? e?.cause?.message ?? e?.message ?? e).split(m.url).join(sensorShown(m.url))).slice(0, 160);
-    return { ok: false, status: null, ms: Math.round(performance.now() - t0), error: err };
+    return { ok: false, status: null, ms: Math.round(performance.now() - t0), error: err, timedOut: httpTimedOut(e) };
   }
 }
 // Days until the certificate of an https URL expires (null when it isn't https or can't be read).
@@ -42206,7 +42322,7 @@ async function pollSensor(m, opts = {}) {
     // a lock whose poll is gone (wait kills one at a minute) is stale at once; a live one after 2 min
     let alive = false;
     try { const pid = Number(fs.readFileSync(lock, 'utf8')); alive = pid > 0 && (process.kill(pid, 0), true); } catch (e) { alive = e?.code === 'EPERM'; }
-    if (alive && age < Math.max(120, m.probe_timeout_s + 60) * 1000) return { skipped: 'another poll of it is running' };
+    if (alive && age < Math.max(120, sensorPollWorstS(m) + 60) * 1000) return { skipped: 'another poll of it is running' };
     fs.writeFileSync(lock, `${process.pid}\n`);
   }
   try { return await pollSensorLocked(m, opts); } finally { fs.rmSync(lock, { force: true }); }
@@ -43637,7 +43753,7 @@ async function cmdSensor() {
     if (m.kind === 'http') {
       const r = await httpCheck(m);
       const tls = await tlsDaysLeft(m.url);
-      out(`${m.name}: ${r.ok ? 'ok' : `FAIL ${r.error}`} (HTTP ${r.status ?? '-'}, ${fmtMs(r.ms)})${tls != null ? `, certificate expires in ${tls} days` : ''}`);
+      out(`${m.name}: ${r.ok ? 'ok' : `FAIL ${r.error}`} (HTTP ${r.status ?? '-'}, ${fmtMs(r.ms)})${r.retried ? `, on a second try (the first: ${r.retried.error})` : ''}${tls != null ? `, certificate expires in ${tls} days` : ''}`);
       if (!r.ok) process.exitCode = 1;
       return;
     }
@@ -43834,14 +43950,14 @@ function cmdWait() {
   // Sensors are polled on every cycle when one is due (checked here, before spawning anything); a
   // new outage or a severity-4 event wakes the supervisor once. A poll that fails says so once.
   let pollWarned = false;
-  // Streams' collectors are kept running alongside. A poll gets a minute past the slowest probe's
-  // timeout (probes run in parallel).
+  // Streams' collectors are kept running alongside. A poll gets a minute past its slowest sensor's
+  // worst case (sensorPollWorstS: a probe's timeout, a URL check's two tries; they run in parallel).
   const poll = () => {
     const ms = sensorList();
     if (!ms.length) return [];
     try { ensureStreams(self); } catch (e) { if (!pollWarned) process.stderr.write(`devteam: a stream collector didn't start: ${e.message}\n`); }
     if (!ms.some((m) => sensorDue(m, sensorState(m.name)))) return [];
-    const budget = (Math.max(0, ...ms.filter((m) => m.kind === 'probe').map((m) => m.probe_timeout_s)) + 60) * 1000;
+    const budget = sensorPollBudgetMs(ms);
     if (trace) started.push(['sensor', 'poll', '--due', '--json']);
     const r = spawnSync(...kitChild([self, 'sensor', 'poll', '--due', '--json']), { cwd: mainRoot, env: { ...process.env, NODE_USE_ENV_PROXY: '1' }, encoding: 'utf8', timeout: budget, maxBuffer: 8 * 1024 * 1024 });
     // a poll killed after it printed still said its alerts
@@ -48865,8 +48981,10 @@ function trustWorktree(wt, s, R) {
 }
 // The responder's window in the fleet's session: whether the session and the window are there.
 function responderWindow(session = tmuxSession()) {
-  const has = tmux(['has-session', '-t', `=${session}`]);
-  const there = has && (sh('tmux', ['list-windows', '-t', `=${session}`, '-F', '#W']) ?? '').split('\n').includes(RESPONDER_NAME);
+  // has and there are true, false, or null: tmux did not answer (unknown, never "gone")
+  const has = tmuxHas(session);
+  const names = has === true ? tmuxWindowList(session) : null;
+  const there = has === false ? false : names === null ? null : names.includes(RESPONDER_NAME);
   return { session, has, there, target: `=${session}:${RESPONDER_NAME}`, shown: `${session}:${RESPONDER_NAME}` };
 }
 // Kill the responder's window if it is there; what was stopped (session:window), or null.
@@ -48877,11 +48995,15 @@ function stopResponder() {
 // Why the responder can't be started into its window now, or null: one there needs --resume, and
 // --resume never types into a live agent (a shell or dead pane is relaunched in).
 function responderWindowRefusal(w) {
+  if (w.has === null || w.there === null) return `tmux did not answer about ${w.shown} (the box may be loaded); try again in a minute`;
   if (!w.there) return null;
   if (!flags.resume) return `the responder is already running in ${w.shown} (responder --stop first, or --resume to restart it there)`;
   // a fresh look, never the few-seconds pane cache: a start just before this one may have an agent up by now
   paneTable(`=${w.session}`, { fresh: true });
-  if (!resolvePane(w.target).problem) return `${w.shown} has a live agent; responder --stop first`;
+  const pane = resolvePane(w.target);
+  // its pane list failed or timed out: whether an agent runs there is unknown, so nothing is killed
+  if (pane.unknown) return `tmux did not answer about the pane in ${w.shown} (the box may be loaded); try again in a minute`;
+  if (!pane.problem) return `${w.shown} has a live agent; responder --stop first`;
   return null;
 }
 // A thread's turns from the log's own lines (created_by, created_at), never the view, which names
@@ -48983,9 +49105,12 @@ function turnsByThread(objects) {
 // hold a typed line), or { target } (an agent, asking nothing).
 function responderHealth() {
   const w = responderWindow();
+  // a lookup that failed is unknown: no problem, so no responder-down and no relaunch
+  if (w.has === null || w.there === null) return { unknown: `tmux did not answer about ${w.shown}`, session: true };
   if (!w.has) return { problem: `no tmux session "${w.session}"`, session: false };
   if (!w.there) return { problem: `no window ${w.shown}`, session: true };
-  const { target, problem } = resolvePane(w.target);
+  const { target, problem, unknown } = resolvePane(w.target);
+  if (unknown) return { unknown: problem, session: true };
   if (problem) return { problem, session: true };
   const waits = paneWaitingIn(RESPONDER_NAME);
   if (waits) return { stuck: waits.line, target, session: true };
@@ -49298,7 +49423,7 @@ function cmdResponder() {
       // a window left there (a shell, or a pane that has exited) is opened anew, so the agent always
       // starts in the worktree, never in whatever folder that shell was in (final-1b F1)
       const again = w.there;
-      if (w.there) { tmux(['kill-window', '-t', w.target]); w = responderWindow(session); if (w.there) refuse(`could not close ${w.shown}; close it, then responder`); }
+      if (w.there) { tmux(['kill-window', '-t', w.target]); w = responderWindow(session); if (w.there !== false && w.has !== false) refuse(`could not close ${w.shown}; close it, then responder`); }
       if (!w.has) { if (sh('tmux', ['new-session', '-d', '-s', session, '-n', RESPONDER_NAME, '-c', wt], { env: tmuxServerEnv() }) === null) refuse('could not start tmux'); }
       else if (!w.there && !tmux(['new-window', '-d', '-t', `=${session}`, '-n', RESPONDER_NAME, '-c', wt])) refuse(`could not open ${w.shown}`);
       const type = (line) => { if (!typeNow(w.target, line)) refuse(`could not type into ${w.shown}; responder --resume starts it`); };
@@ -49449,6 +49574,8 @@ function responderReady(objects = readLog().objects, s = loadSettings(), now = D
   if (s.responder === false) return { why: 'the responder is off' };
   const h = responderHealth();
   if (h.problem) return { why: h.problem };
+  // unknown (tmux did not answer): not down, so no responder-down, but no pane to hand a turn to either
+  if (h.unknown) return { why: h.unknown };
   if (h.stuck) return { why: `the responder is stuck: ${h.stuck}` };
   if (responderOverdue(objects, now, byThread).length) return { why: 'a responder turn is overdue' };
   return { target: h.target };
