@@ -13398,7 +13398,8 @@ function cmdAnswer() {
   const saidOn = typeof setLine.said === 'string' && setLine.said ? Buffer.byteLength(setLine.said) : 0;
   if (!plan && !files && saidOn > LINE_MAX / 2) die(`${id} could not be answered from ${fromChat ? 'chat' : 'a thread'}: the owner's words as said (${saidOn.toLocaleString('en-US')} bytes) go on the answer's line whole, and one line holds at most ${LINE_MAX.toLocaleString('en-US')} bytes; nothing was saved. Ask the owner to answer on the dashboard or in their own terminal, where an answer of any length is kept whole.`);
   if (!plan) die(files ? 'That has too many files, or files with names too long, to keep with one answer: attach fewer files (your words are kept whatever their length).' : flagStr('rule') ? 'The standing rule is too long to keep beside this answer: shorten the rule (your answer itself is kept whatever its length).' : `${id} could not be answered: the line beside your words is too long to keep (${picked ? 'the choice picked' : 'what else the answer carries'}); nothing was saved.`);
-  // a goal-met yes reads a repo or prod check again first: a failed check writes nothing
+  // a goal-met yes reads a repo or prod check again first: a failed check writes only its
+  // owner-action-failed observation (runMeasureCheck), and the question stays open
   const metPlan = v.class === 'goal-met' ? goalMetPlan(v, answer) : null;
   appendWords(plan, by);
   const metNote = metPlan ? goalMetApply(v, metPlan, by, fromChat ? { channel: 'chat' } : turn ? { channel: 'thread' } : {}) : null;
@@ -21444,7 +21445,7 @@ function goalMetPlan(v, answer) {
   const ours = String(v.recommendation).trim().toLowerCase() === 'yes' && canonical(v.choices) === canonical(GOAL_MET_CHOICES) && (m.source === 'owner' ? !v.met.reading : !!v.met.reading) && v.question === goalMetWording(g, v.met.reading);
   if (!ours) return { why: `${v.id} is not the kit's goal-met question for ${g.id}, so it sets nothing` };
   if (m.source === 'owner') return { g, m, r: null };
-  const r = runMeasureCheck(g);
+  const r = runMeasureCheck(g, { question: v.id });
   // the check can take minutes: the goal and the question must still be as they were when it started
   dropLogCache();
   const now = logGet(g.id);
@@ -21608,8 +21609,15 @@ const goalFeatures = (gid) => [...features().values()].filter((f) => (f.goals ??
 // with its sha), prod from the main checkout (it reads production, read-only by the owner's word).
 // The number is the last line of stdout.
 // A repo measure runs on the main of the repo its link names (measure.link, default home).
-function runMeasureCheck(g) {
+// question: the open goal-met question an owner's yes is answering (answer, goal status met); when
+// the check fails then, an owner-action-failed observation names it and the error's last lines,
+// written before the error ends the command, so the supervisor's move (G4c) shows it.
+function runMeasureCheck(g, { question = null } = {}) {
   const m = measureOf(g);
+  const fail = (msg) => {
+    if (question) appendLog({ type: 'observation', source: 'supervisor', subject: g.id, kind: 'owner-action-failed', detail: `the owner's yes to ${question} didn't mark ${g.id} met: its measure's check failed, and ${question} stays open. The error's last lines, as data: ${quoteData(msg.split('\n').slice(-5).join('\n').slice(-500))}`, severity: 2, refs: [g.id, question] }, 'supervisor');
+    die(msg);
+  };
   let cwd = mainRoot;
   let sha = null;
   const R = repo(m.source === 'repo' ? m.link ?? 'home' : 'home'); // an act: fails fast on a missing checkout
@@ -21624,10 +21632,10 @@ function runMeasureCheck(g) {
   const env = { ...gateEnv(null, R), DEVTEAM_ROLE: 'supervisor' };
   for (const k of ['DEVTEAM_CHANNEL', 'DEVTEAM_TICKET', 'DEVTEAM_FEATURE']) delete env[k];
   const r = spawnSync('sh', ['-c', m.check], { cwd, env, encoding: 'utf8', timeout: 900000, maxBuffer: 16 * 1024 * 1024 });
-  if (r.status !== 0) die(`${g.id}'s check failed (${r.error?.message ?? `exit ${r.status}`}): ${(r.stderr ?? '').trim().slice(-400)}`);
+  if (r.status !== 0) fail(`${g.id}'s check failed (${r.error?.message ?? `exit ${r.status}`}): ${(r.stderr ?? '').trim().slice(-400)}`);
   const last = (r.stdout ?? '').trim().split('\n').pop().trim();
   const value = Number(last);
-  if (last === '' || !Number.isFinite(value)) die(`${g.id}'s check printed "${last.slice(0, 80)}" last, not a number`);
+  if (last === '' || !Number.isFinite(value)) fail(`${g.id}'s check printed "${last.slice(0, 80)}" last, not a number`);
   return { value, sha, out: (r.stdout ?? '').trim(), on: R.name === 'home' ? 'main' : `${R.name}'s main` };
 }
 
@@ -22015,7 +22023,7 @@ function cmdGoal() {
     // production; an owner goal's is the owner's yes. --force sets it anyway (the owner's call).
     const m = measureOf(g);
     if (to === 'met' && !flags.force && ['repo', 'prod'].includes(m.source) && m.check) {
-      const r = runMeasureCheck(g);
+      const r = runMeasureCheck(g, { question: questions().find((q) => q.class === 'goal-met' && q.goal === id && q.status === 'open')?.id ?? null });
       if (!reached(g, m.target, r.value)) die(`${id}'s check reads ${r.value}${r.sha ? ` on ${r.on} (${r.sha.slice(0, 12)})` : ' from production'}, not its target ${m.target}${ownerChannel() === 'dashboard' ? '; the goal keeps running' : '; --force to set it met anyway'}`);
     }
     if (to === 'met' && !flags.force && m.source === 'owner' && !goalReadings(id).some((x) => x.measure.value >= 1)) die(`${id} is met when the owner says so: answer its goal-met question, or record it with goal reading ${id} --value 1 --owner; --force to set it met anyway`);
@@ -25614,8 +25622,14 @@ function goalChangesUnapplied(g, qs = questions()) {
     && !taken.some((p) => p.answered_at > q.answered_at && keys(q).every((k) => k in p.change))
     && !overtaken(q));
 }
-// The goal rows, G1 to G20, first match wins (designs/every-goal-always-has-a-next-move.md). G4b and
-// G4c are kit-298's; G16 takes the lead ticket's move, or with no open ticket the oldest open chore
+// G4c: the latest owner-action-failed observation (runMeasureCheck's, the supervisor's line) naming
+// the goal's open goal-met question met, while no reading by the goal's check has been taken since.
+function failedOwnerYes(g, met) {
+  const o = logObjects('observation').filter((x) => x.kind === 'owner-action-failed' && x.created_by === 'supervisor' && x.subject === g.id && (x.refs ?? []).includes(met.id)).sort(byTime).at(-1);
+  return o && !goalReadings(g.id).some((r) => r.created_at > o.created_at) ? o : null;
+}
+// The goal rows, G1 to G20, first match wins (designs/every-goal-always-has-a-next-move.md). G16
+// takes the lead ticket's move, or with no open ticket the oldest open chore
 // started --for the goal (kit-293's chore rows).
 function goalMovesNow() {
   const qs = questions();
@@ -25662,6 +25676,8 @@ function goalMovesNow() {
     if (carry) return at({ move: 'apply-answer', words: `Apply your answer: ${carry.question}`, holder: 'supervisor', ref: qRef(carry), since: carry.answered_at, command: `goal set ${id} --approved ${carry.id}` }); // G4b
     const open = qs.filter((q) => q.goal === id && q.status === 'open').sort((a, b) => a.asked_at.localeCompare(b.asked_at));
     const met = open.find((q) => q.class === 'goal-met');
+    const failed = met ? failedOwnerYes(g, met) : null;
+    if (failed) return at({ move: 'fix-measure-check', words: "Fix the measure's check", holder: 'supervisor', ref: qRef(met), since: failed.created_at, command: `goal reading ${id} --run` }); // G4c
     if (met) return at({ ...askedMove(met), move: 'answer-goal-met', words: 'Answer: is it met?' }); // G4
     const draft = status === 'draft';
     if (draft && open.length) return at(askedMove(open[0])); // G5
