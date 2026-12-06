@@ -21654,8 +21654,11 @@ function choreBranch(slugName) {
     else warn(`couldn't ask origin for ${ref} (${firstLine(ls.err) || `exit ${ls.status}`}); reading the refs as they are`);
   }
   const at = (r) => git(['rev-parse', '--verify', '--quiet', `${r}^{commit}`]) || null;
-  const local = at(`refs/heads/${ref}`);
-  const origin = gone ? null : at(remote);
+  return choreTipPick(slugName, at(`refs/heads/${ref}`), gone ? null : at(remote));
+}
+// Which of a branch's two tips is its tip, as { local, origin, tip, diverged } (choreBranch, and the
+// tick's chore facts, which read both tips from one for-each-ref)
+function choreTipPick(slugName, local, origin) {
   if (!local || !origin || local === origin) return { local, origin, tip: origin ?? local, diverged: false };
   if (ancestorOf(origin, local) === true) return { local, origin, tip: local, diverged: false };
   if (ancestorOf(local, origin) === true) return { local, origin, tip: origin, diverged: false };
@@ -21671,8 +21674,8 @@ function choreTipMerged(slugName, tip) {
   const main = mainRef();
   if (!tip || !main) return false;
   if (ancestorOf(tip, main) === true) return true;
-  const ch = gitRun(['cherry', main, tip]);
-  if (ch.status === 0 && !/^\+/m.test(ch.out)) return true;
+  const ch = choreCherry(main, tip);
+  if (ch.status === 0 && !cherryPlus(ch.out)) return true;
   const at = new RegExp(`^merged chore-${escapeRe(slugName)} at ([0-9a-f]{40})\\b`);
   return logObjects('act').some((a) => {
     if (a.class !== 'merge-chore') return false;
@@ -21688,14 +21691,14 @@ function choreTipMerged(slugName, tip) {
 function choreDropHolding(slugName, tip) {
   if (!tip) return null;
   const name = `chore-${slugName}`;
-  const tok = new RegExp(`(?<![A-Za-z0-9.-])${escapeRe(name)}(?=\\.?(?:[^A-Za-z0-9.-]|$))`);
+  const tok = choreToken(name);
   const tipAt = commitDateOf(tip);
   let held = null;
   for (const d of logObjects('decision')) {
     if (d.class !== 'chore-drop' || correctionOf(d)) continue;
     const what = String(d.what ?? '');
     const m = tok.exec(what);
-    if (!m && !(d.refs ?? []).includes(name)) continue;
+    if (!choreDropNames(d, name)) continue;
     const sha = /(?<![0-9A-Za-z])[0-9a-f]{7,40}(?![0-9A-Za-z])/.exec(m ? what.slice(m.index + name.length) : what)?.[0] ?? null;
     // resolved here, never taken on its form: a 40-hex sha this clone lacks reads as no sha
     const full = sha ? git(['rev-parse', '--verify', '--quiet', `${sha}^{commit}`]) || null : null;
@@ -21704,6 +21707,15 @@ function choreDropHolding(slugName, tip) {
   }
   return held && { id: held.id, sha: held.sha };
 }
+// The token chore-<slug> in free text: no letter, digit, - or . on either side, once one
+// sentence-ending . is set aside (a drop's what, a message naming the branch)
+const choreToken = (name) => new RegExp(`(?<![A-Za-z0-9.-])${escapeRe(name)}(?=\\.?(?:[^A-Za-z0-9.-]|$))`);
+// A chore-drop decision names the branch by refs (exactly chore-<slug>) or by the token in what
+const choreDropNames = (d, name) => (d.refs ?? []).includes(name) || choreToken(name).test(String(d.what ?? ''));
+// git cherry <main> <tip>, asked once per tip in a process ({ status, out }), and its + lines: the
+// commits whose patch main lacks (fleet status asks the same of each unpushed branch)
+const choreCherry = (main, tip) => memo(`chore-cherry ${main} ${tip}`, () => gitRun(['cherry', main, tip]));
+const cherryPlus = (out) => String(out ?? '').split('\n').filter((l) => l.startsWith('+')).length;
 const choreDropWords = (slugName, tip, drop, wtThere = false) => `chore-${slugName} at ${tip} is dropped (chore drop ${drop.id}, at ${drop.sha ?? 'no sha'}): ${wtThere ? `remove .worktrees/chore-${slugName} (git worktree remove), then ` : ''}chore start ${slugName} --fresh starts it again from main, or commit to it again to reopen it`;
 // --what: one plain line, the chore's title for the owner; --for: the refs it serves (goal:<id>, a ticket).
 function choreRecordFlags(slugName) {
