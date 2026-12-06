@@ -3042,16 +3042,17 @@ const wordsTooLong = (bytes) => `That is too long to keep: ${bytes.toLocaleStrin
 // The lines that keep fields with the owner's words in field whole: { line, parts }, parts written
 // first. The line as given when it fits; null when even the words cut to nothing leave the line too
 // long (what else is on it, a pick, a rule or files, is the caller's to name).
-// The words' claim links go before anything is hashed or cut (redactClaimLinks, to its fixed point:
-// one pass can leave a link a second pass still matches, as in ?x%23y#<token>). appendLog redacts
-// each line again, and a cut can only end a link, never make one, so no part and no start changes
-// there: a link across a part boundary is never written, and the joined parts hash to sha256.
+// The line's claim links go before anything is hashed, cut or sized (settledClaimLinks): in the words
+// and in every other field on the line (said, a standing rule), so the size checked here is the size
+// appendLog writes, and a line it would refuse is refused before any part is written. appendLog
+// redacts each line again, and a cut can only end a link, never make one, so no part and no start
+// changes there: a link across a part boundary is never written, and the joined parts hash to sha256.
 function wordsLines(fields, by, field) {
   if (lineFits(fields, by)) return { line: fields, parts: [] };
-  let whole = wordsGet(fields, field);
-  if (writerClass(by) !== 'owner' || !(WORDS_FIELDS[fields.type] ?? []).includes(field) || typeof whole !== 'string' || !whole) return null;
-  for (let r = redactClaimLinks(whole); r !== whole; r = redactClaimLinks(whole)) whole = r;
-  fields = wordsSet(fields, field, whole);
+  if (writerClass(by) !== 'owner' || !(WORDS_FIELDS[fields.type] ?? []).includes(field) || typeof wordsGet(fields, field) !== 'string' || !wordsGet(fields, field)) return null;
+  fields = settledClaimLinks(fields);
+  if (fields === null) die(CLAIM_UNSETTLED);
+  const whole = wordsGet(fields, field);
   if (lineFits(fields, by)) return { line: fields, parts: [] };
   const bytes = Buffer.byteLength(whole);
   if (bytes > OWNER_WORDS_MAX) die(wordsTooLong(bytes));
@@ -3078,6 +3079,22 @@ function wordsLines(fields, by, field) {
   for (const p of parts) if (redactClaimLinks(p.words_part.text) !== p.words_part.text) die(`a part of the words would change as it is written (${fields.id}); nothing was written`);
   return { line: withHead(lo), parts };
 }
+// Claim links redacted to the rule's fixed point, in every string of fields: one pass can leave a
+// link a second pass still matches (?x%23y#<token> takes two, each "%23" in the query one more), and
+// each pass rescans the whole text, so the rounds are bounded as resolveQuestionThreads' are. null
+// when the text still changes after CLAIM_ROUNDS passes: the caller refuses it, nothing written.
+const CLAIM_ROUNDS = 8;
+function settledClaimLinks(fields) {
+  let x = fields, was = JSON.stringify(x);
+  for (let i = 0; i < CLAIM_ROUNDS; i++) {
+    const y = redactClaimLinks(x), now = JSON.stringify(y);
+    if (now === was) return x;
+    x = y;
+    was = now;
+  }
+  return null;
+}
+const CLAIM_UNSETTLED = `That has a box claim link (/auth/claim) with more encoded # signs ("%23") before its end than the kit can safely hide, so nothing was saved. Remove the link, or everything after "/auth/claim" in it, and send it again.`;
 // What the owner reads when a line of theirs is over LINE_MAX by over bytes (one wordsLines can't
 // keep in parts: a short field, never their answer or decision notes): what to cut, and that nothing
 // was saved. A byte is a plain letter; others take more.

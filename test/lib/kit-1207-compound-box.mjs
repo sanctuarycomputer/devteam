@@ -275,7 +275,8 @@ export async function measureBoxes(dark, sizes) {
       for (const state of ['empty', files === true ? 'grown with two pills' : 'grown', 'near its limit']) {
         if (state === 'near its limit') {
           if (!(await P.p.ev(counted(field)))) continue;
-          assert.match(await P.p.ev(nearLimit(field)), /^45,003 \/ 50,000 characters$/, `${name}: the count near the limit`);
+          // a secrets card's count is its longest answer, Can't right now's "Can’t right now: <note>" (17 more)
+          assert.match(await P.p.ev(nearLimit(field)), name === "the secrets card's note" ? /^45,020 \/ 50,000 characters$/ : /^45,003 \/ 50,000 characters$/, `${name}: the count near the limit`);
         } else if (state !== 'empty') { if (files === true) await P.p.ev(two(field)); await P.p.ev(grow(field)); }
         await P.p.ev(FRAMES);
         assert.equal(await P.p.ev(expose(field)), true, `${name}: a compound box to measure`);

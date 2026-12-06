@@ -312,3 +312,104 @@ test("runOwnerAction: a child that can't start is the action's failure, nothing 
     assert.equal(r.stderr, `devteam: answer q-1 could not start (${code}); nothing was saved`, what);
   }
 });
+
+// A claim link with "%23" nested in its query takes one more pass of the rule for each one (?a%23b#<token> takes two),
+// and each pass rescans the whole text: crafted text could run for minutes in a dashboard child with no timeout. The
+// passes are bounded at eight, as resolveQuestionThreads' are; text still changing after them is refused at once, in
+// the owner's terms, and nothing is saved. One within the bound is kept whole.
+test('long words whose claim link needs more than eight passes are refused at once and save nothing; fewer are kept', (t) => {
+  const { F, askOpen, view, lines } = setup(t, 'long-answers-claim-cap');
+  const nested = (k) => `https://box.example/auth/claim?${Array.from({ length: k }, (_, i) => `s${i}`).join('%23')}#${FAKE}`;
+  const Q = askOpen();
+  const t0 = Date.now();
+  const r = F.run(F.old, ['answer', Q, '--words-stdin'], {}, `${nested(12)} ${wordsOf(9000, 'snipebrook')}`);
+  const took = Date.now() - t0;
+  assert.notEqual(r.status, 0, 'refused');
+  assert.match(r.err, /claim link .*more encoded # signs.*nothing was saved/);
+  for (const p of FAKE_PIECES) assert.ok(!r.err.includes(p), `the refusal holds the token's "${p}"`);
+  assert.ok(took < 60000, `refused in ${took} ms`);
+  assert.equal(view(Q).status, 'open', 'nothing was saved');
+  assert.ok(!lines().map((l) => JSON.parse(l)).some((l) => l.id === Q && l.by === 'owner'), 'no part and no answer line was written');
+  // five segments: five passes, within the bound
+  const K = askOpen();
+  const ok = F.run(F.old, ['answer', K, '--words-stdin'], {}, `${nested(5)} ${wordsOf(9000, 'ruffpool')}`);
+  assert.equal(ok.status, 0, ok.err);
+  assert.ok(view(K).answer.includes('ruffpool') && !view(K).answer.includes(FAKE_PIECES[0]), 'kept whole, the token gone');
+});
+
+// Everything on the line is redacted before it is sized, not the words alone: a standing rule's claim links
+// (/auth/claim#a, two bytes longer as /auth/claim#…) once made appendLog refuse the answer line after its parts were
+// written, while the owner read that nothing was saved.
+test("a standing rule with claim links beside long words is sized as it is written, and the answer is kept whole", (t) => {
+  const { F, askOpen, view, lines } = setup(t, 'long-answers-rule-links');
+  const Q = askOpen();
+  const rule = Array.from({ length: 40 }, () => '/auth/claim#a').join(' ');
+  const words = wordsOf(9000, 'sanderlingbay');
+  const r = F.run(F.old, ['answer', Q, '--rule', rule, '--words-stdin'], {}, words);
+  assert.equal(r.status, 0, r.err);
+  assert.equal(view(Q).answer, words.trim(), 'the answer reads whole');
+  const raw = lines();
+  for (const l of raw) assert.ok(Buffer.byteLength(l) + 1 <= 4096, `a line of ${Buffer.byteLength(l)} bytes`);
+  const ans = raw.map((l) => JSON.parse(l)).find((l) => l.id === Q && l.by === 'owner' && l.answer !== undefined);
+  assert.equal(ans.standing_rule, rule.replaceAll('#a', '#…'), 'the rule as written, redacted');
+});
+
+// The fold's two guards on parts: a part whose text no longer hashes to what the line names is never shown as the
+// answer (the start is), and parts change nothing on the record themselves.
+test('a tampered part shows the start, never its text; part lines never appear on the folded record', (t) => {
+  const { F, askOpen, view, lines } = setup(t, 'long-answers-tamper');
+  const Q = askOpen();
+  const words = wordsOf(9000, 'dunlinreach');
+  const r = F.run(F.old, ['answer', Q, '--words-stdin'], {}, words);
+  assert.equal(r.status, 0, r.err);
+  assert.equal(view(Q).answer, words.trim());
+  assert.equal(view(Q).words_part, undefined, 'questions --json carries no words_part');
+  const { goal } = F.approval();
+  const g = F.run(F.old, ['goal', 'decide', goal, 'refine', '--words-stdin'], {}, wordsOf(9000, 'tattlerspit'));
+  assert.equal(g.status, 0, g.err);
+  const shown = (({ goal: x, ...o }) => x ?? o)(JSON.parse(F.owner(['goal', 'show', goal, '--json'])));
+  assert.ok(shown.decision.notes.includes('tattlerspit'));
+  assert.equal(shown.words_part, undefined, 'goal show carries no words_part');
+  assert.ok(lines().some((l) => l.includes(`"id":"${Q}"`) && l.includes('"words_part"')), 'the parts are in the log');
+  // one letter of the second part changed, the same bytes: its text no longer hashes to the line's sha256
+  const file = fs.readdirSync(F.logDir).find((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').includes(`"id":"${Q}"`));
+  const text = fs.readFileSync(path.join(F.logDir, file), 'utf8').split('\n');
+  const at = text.findIndex((l) => l.includes(`"id":"${Q}"`) && l.includes('"n":2,'));
+  assert.ok(at >= 0 && text[at].includes('craft'), 'the second part holds "craft"');
+  text[at] = text[at].replace('craft', 'grift');
+  fs.writeFileSync(path.join(F.logDir, file), text.join('\n'));
+  const v = view(Q);
+  assert.equal(v.status, 'answered');
+  assert.ok(v.answer.endsWith('…') && !v.answer.includes('grift') && !v.answer.includes('dunlinreach') && words.startsWith(v.answer.slice(0, -1).trimEnd()), 'the start of the words, never the changed part');
+});
+
+// The card's count counts what its press's length check counts (qSentWords, shared by both): on an owner-action,
+// "<pick> — <note>", so it can't read under the limit while Send is refused. Taken from the page's source and run
+// with a stand-in page.
+test("the answer box's count counts what the press checks: an owner-action's pick and note together", () => {
+  const SRC = fs.readFileSync(new URL('../docs/devteam/dashboard/index.html', import.meta.url), 'utf8');
+  const take = (start) => { const a = SRC.indexOf(start); assert.ok(a > 0, start); const b = SRC.indexOf(start.startsWith('const') ? ';\n' : '\n}\n', a); return SRC.slice(a, b + 2); };
+  const code = ['const qApart', 'function qSentWords(', 'function qPicked(', 'function qCount('].map(take).join('\n');
+  assert.match(SRC, /const sentWords = qSentWords\(qv, note, picked, goalId\);/, "Answer's check counts with qSentWords");
+  const radios = [];
+  const ctx = {
+    drafts: {}, picks: {}, DATA: { questions: [] }, Q_WORDS_MAX: 50000, Q_RULE_MAX: 600,
+    qNum: (n) => n.toLocaleString('en-US'), CSS: { escape: (s) => s },
+    choicesOf: (q) => (q.kind === 'owner-action' ? [{ label: 'Done' }, { label: 'Can’t right now' }] : q.choices ?? []),
+    document: { querySelectorAll: (sel) => (sel.startsWith('input[data-pick=') ? radios : []) },
+  };
+  const { qCount, qSentWords } = vm.runInNewContext(`${code}\n({ qCount, qSentWords })`, ctx);
+  ctx.DATA.questions.push({ id: 'q-oa', kind: 'owner-action' }, { id: 'q-yn', kind: 'clarification', choices: [{ label: 'Yes' }, { label: 'No' }] }, { id: 'q-g', kind: 'goal-approval', goal: 'g-1' });
+  const note = 'n'.repeat(49995);
+  for (const id of ['q-oa', 'q-yn', 'q-g']) ctx.drafts[id] = note;
+  radios.push({ value: 'Done', checked: true });
+  // Done — <49,995>: 50,002 characters, past the limit, as Send's check counts
+  assert.equal(qSentWords(ctx.DATA.questions[0], note, 'Done', '').length, 50002);
+  assert.deepEqual({ ...qCount('q-oa') }, { text: '50,002 / 50,000 characters', over: true }, "an owner-action counts its pick and note");
+  // words apart from their pick, and a goal's notes: the note alone
+  assert.equal(qCount('q-yn').over, false);
+  assert.equal(qCount('q-g').over, false);
+  // "Something else" is no pick
+  radios[0].value = '__other';
+  assert.equal(qCount('q-oa').over, false);
+});

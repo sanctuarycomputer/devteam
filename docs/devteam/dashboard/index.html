@@ -9101,9 +9101,30 @@ function compoundBox({ key = '', field, button = '', files = true, secret = null
 // in the same words if a longer one reaches it.
 const Q_WORDS_MAX = 50000, Q_RULE_MAX = 600;
 const qNum = (n) => n.toLocaleString('en-US');
+// A card with choices sends the owner's words and their pick apart (the pick null for words alone), so the kit never
+// reads words as a choice; a goal approval, an owner-action, a review and a secrets card keep their own answers.
+const qApart = (qv) => !!qv && choicesOf(qv).length > 0 && !['goal-approval', 'owner-action', 'review'].includes(qv.kind) && !(qv.secrets || []).length;
+// The words a card's press sends, as its length check counts them (note: the box's words, trimmed; picked: the pick,
+// '' for none): a secrets card's Can't right now, its longest ("Can’t right now: <note>"); a review's reason, a goal's
+// notes and words apart from their pick, the note alone; else "<pick> — <note>", as Answer and Send post it.
+function qSentWords(qv, note, picked, goalId) {
+  if ((qv?.secrets || []).length) return note ? `Can’t right now: ${note}` : '';
+  if (qv?.kind === 'review' || goalId || qApart(qv)) return note;
+  return picked ? (note ? `${picked} — ${note}` : picked) : note;
+}
+// The pick a card's press would send for question id: its checked radio (every copy shows the same), none when none
+// is checked; a card with no radios, the page's memory of the pick. "Something else" is no pick.
+function qPicked(id) {
+  const radios = [...document.querySelectorAll(`input[data-pick="${CSS.escape(id)}"]`)];
+  const shown = radios.length ? (radios.find((r) => r.checked)?.value ?? '') : (picks[id] ?? '');
+  return shown && shown !== '__other' ? shown : '';
+}
 function qCount(id) {
-  const n = String(drafts[id] ?? '').trim().length;
+  const note = String(drafts[id] ?? '').trim();
   const ruled = [...document.querySelectorAll(`input[data-rulebox="${CSS.escape(id)}"]`)].some((x) => x.checked);
+  const qv = DATA?.questions?.find((x) => x.id === id);
+  // a standing rule is the note alone; an answer, what the press sends (a goal approval's Send carries its goal)
+  const n = ruled ? note.length : qSentWords(qv, note, qPicked(id), qv?.kind === 'goal-approval' ? qv.goal : '').length;
   const max = ruled ? Q_RULE_MAX : Q_WORDS_MAX;
   return { text: n > max * 0.8 ? `${qNum(n)} / ${qNum(max)} characters${ruled ? ' (a standing rule)' : ''}` : '', over: n > max };
 }
@@ -14496,6 +14517,8 @@ document.addEventListener('click', async (ev) => {
     picks[pick.dataset.pick] = pick.value;
     // one pick per question, made in whichever copy: the Inbox's card and the thread's show it alike
     for (const el of document.querySelectorAll(`input[data-pick="${CSS.escape(pick.dataset.pick)}"]`)) { el.checked = el.value === pick.value; el.closest('.choice')?.classList.toggle('picked', el.checked); }
+    // the pick is part of what an owner-action's Send counts
+    qCountPaint(pick.dataset.pick);
     if (pick.value === '__other') pick.closest('[data-qcard]')?.querySelector('textarea[data-q]')?.focus();
     // another answer than Done: the not-done marks go, on every copy
     if (pick.value !== 'Done' && NOT_DONE.delete(pick.dataset.pick)) oaPaint();
@@ -14594,6 +14617,7 @@ document.addEventListener('click', async (ev) => {
     const note = (card?.querySelector('textarea[data-q]')?.value ?? '').trim();
     if (cant.dataset.reply !== undefined && !note) { const e = $(`e-${errId}`); if (e) e.textContent = 'Write the note first.'; return; }
     const answer = cant.dataset.dontuse !== undefined ? "Don't use this sensor" : cant.dataset.reply !== undefined ? note : note ? `Can’t right now: ${note}` : 'Can’t right now';
+    if (answer.length > Q_WORDS_MAX) { const e = $(`e-${errId}`); if (e) e.textContent = qTooLong('That answer', answer.length, Q_WORDS_MAX); return; }
     const seen = seenHash(id);
     answerPress(id, card, errId, answer, () => ({ action: 'answer', body: { id, answer, seen } }));
     return;
@@ -14661,9 +14685,8 @@ document.addEventListener('click', async (ev) => {
     if (err) err.textContent = '';
     const goalId = btn.dataset.goalAsk;
     const qv = DATA.questions.find((x) => x.id === id);
-    // a card with choices sends the owner's words and their pick apart, the pick null for words alone, so
-    // the kit never reads words as a choice; a goal approval and an owner-action keep their own answers
-    const apart = !!qv && choicesOf(qv).length > 0 && !['goal-approval', 'owner-action', 'review'].includes(qv.kind) && !(qv.secrets || []).length;
+    // a card with choices sends the owner's words and their pick apart (qApart)
+    const apart = qApart(qv);
     // Done on an owner-action whose named records aren't all done: never an answer, however often it is
     // pressed. Each unchanged record says so, and the line above Send says what to do instead.
     if (isOa(qv) && picked === 'Done') {
@@ -14680,7 +14703,8 @@ document.addEventListener('click', async (ev) => {
     // A rule is at most 600 characters, and the kit keeps 600 bytes for it beside a long pick: one built
     // past that names the question and cuts the pick and the question, so the rule is never lost
     if (asRule && note && note.length > Q_RULE_MAX) { if (err) err.textContent = `${qTooLong('A standing rule', note.length, Q_RULE_MAX)} Or untick the rule: the answer itself holds up to ${qNum(Q_WORDS_MAX)}.`; return; }
-    const sentWords = goalId || apart ? note : answer;
+    // what the press sends, counted as the card's count counts it (qSentWords)
+    const sentWords = qSentWords(qv, note, picked, goalId);
     if (sentWords.length > Q_WORDS_MAX) { if (err) err.textContent = qTooLong(goalId ? 'The notes' : 'That answer', sentWords.length, Q_WORDS_MAX); return; }
     const qText = qv?.question || '';
     const utf8 = (x) => new TextEncoder().encode(x).length;
