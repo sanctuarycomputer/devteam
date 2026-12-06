@@ -6,6 +6,19 @@ import path from 'node:path';
 import { chore, DAY, group, HOUR, NOW, PROJ, setup, wchore, ymd } from './lib/kit-1202-recurring-chores.mjs';
 import { write } from './lib/kit.mjs';
 
+// The kit names a supervisor chore's run by its own clock's UTC day when recurring start runs. A UTC midnight
+// can fall between that command and a read of the clock here (kit-1258, as kit-1252 found for its file), so
+// take the ref the kit logged, and check its day is the day just before or just after the command.
+const startRef = (T, name) => {
+  const before = Date.now();
+  const out = T.ok(['recurring', 'start', name]);
+  const after = Date.now();
+  const ref = T.runLines(name).at(-1)?.run.ref;
+  const want = [...new Set([before, after].map((t) => `chore-recurring-${name}-${ymd(t)}`))];
+  assert.ok(want.includes(ref), `${name}: ref ${ref}, expected one of ${want.join(', ')}`);
+  return { out, ref };
+};
+
 // ===== DW6, DW8 (merge --chore, --nothing): a supervisor chore start to finish =====
 const start = group(() => {
   const jobs = { sweep: chore({ every: '1d' }), noop: chore({ every: '1d' }), land: chore({ every: '1d' }), 'deps-02-bump': chore({ every: '1d' }) };
@@ -22,8 +35,7 @@ const wstart = group(() => {
 });
 test('C12: recurring start on a by: supervisor chore opens .worktrees/chore-recurring-<name>-<yyyymmdd>, prints the prompt headed with the approving qid, and logs started with that ref', () => {
   const T = start();
-  const o = T.ok(['recurring', 'start', 'sweep']);
-  const ref = `chore-recurring-sweep-${ymd(Date.now())}`;
+  const { out: o, ref } = startRef(T, 'sweep');
   assert.ok(fs.existsSync(path.join(T.old, '.worktrees', ref, '.git')), 'the chore worktree');
   assert.match(o.split('\n')[0], new RegExp(T.q.sweep), 'headed with the approving qid');
   assert.ok(o.indexOf('Tidy the branches.\nSay what you removed.') > o.indexOf(T.q.sweep), 'then the prompt');
@@ -34,8 +46,7 @@ test('C12: recurring start on a by: supervisor chore opens .worktrees/chore-recu
 
 test('C14: the run reads as done once merge --chore of that slug lands', () => {
   const T = start();
-  T.ok(['recurring', 'start', 'land']);
-  const ref = `chore-recurring-land-${ymd(Date.now())}`;
+  const { ref } = startRef(T, 'land');
   const wt = path.join(T.old, '.worktrees', ref);
   write(path.join(wt, PROJ, 'notes', 'tidy.md'), 'tidied\n');
   T.ok(['chore', 'pr', ref.replace(/^chore-/, ''), '--title', 'tidied']);
@@ -46,8 +57,7 @@ test('C14: the run reads as done once merge --chore of that slug lands', () => {
 
 test('C16: recurring done <name> --nothing "<why>" logs status nothing and removes an empty worktree', () => {
   const T = start();
-  T.ok(['recurring', 'start', 'noop']);
-  const ref = `chore-recurring-noop-${ymd(Date.now())}`;
+  const { ref } = startRef(T, 'noop');
   assert.ok(fs.existsSync(path.join(T.old, '.worktrees', ref)));
   T.ok(['recurring', 'done', 'noop', '--nothing', 'no branch to tidy']);
   const l = T.runLines('noop').at(-1);
@@ -58,9 +68,7 @@ test('C16: recurring done <name> --nothing "<why>" logs status nothing and remov
 
 test('C23: a chore whose name has a digit word (deps-02-bump) still finishes by its merge: its branch is never read as a ticket', () => {
   const T = start();
-  T.ok(['recurring', 'start', 'deps-02-bump']);
-  const ref = `chore-recurring-deps-02-bump-${ymd(Date.now())}`;
-  assert.equal(T.runLines('deps-02-bump').at(-1)?.run.ref, ref);
+  const { ref } = startRef(T, 'deps-02-bump');
   T.mergeChore(ref, Date.now() + 1000);
   assert.equal(T.peek('deps-02-bump').runs[0].status, 'done');
 });

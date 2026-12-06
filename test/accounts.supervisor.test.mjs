@@ -362,7 +362,8 @@ test('a supervisor out of its wait loop with a move owed is nudged once a tick, 
     const move = { subject: 'goal:g-1', move: 'merge-it', words: 'merge it', holder: 'supervisor', ref: null, title: 'g-1', since: new Date(Date.now() - 2 * 3600000).toISOString(), command: null, covered_by: [], quiet: null, via: null, flag: null, rung: 0 };
     const cache = (moves) => write(path.join(run, 'cache/next-moves.json'), JSON.stringify({ next_move: 1, at: new Date().toISOString(), moves }));
     // a look a tick_minutes ago, as the next due one finds it
-    const age = () => { const f = path.join(run, 'accounts.json'); const s = json(fs.readFileSync(f, 'utf8')); s.supervisor_quiet.at = new Date(Date.now() - 16 * 60000).toISOString(); write(f, JSON.stringify(s)); };
+    // and the last line's time (run/watchdog.json, kit-295), as the next due look finds it
+    const age = () => { const f = path.join(run, 'accounts.json'); const s = json(fs.readFileSync(f, 'utf8')); s.supervisor_quiet.at = new Date(Date.now() - 16 * 60000).toISOString(); write(f, JSON.stringify(s)); if (fs.existsSync(path.join(run, 'watchdog.json'))) write(path.join(run, 'watchdog.json'), JSON.stringify({ last_at: s.supervisor_quiet.at })); };
     const nudges = (keys) => (keys.match(/From the kit: you haven't run wait/g) ?? []).length;
     const alert = () => json(F.run(['hello', '--json'], { DEVTEAM_ROLE: '' }).stdout).alert ?? '';
     const s = supPane(F, 'sup', ['⏺ Done for now.', RULE, '❯ ', RULE]);

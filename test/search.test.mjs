@@ -146,7 +146,7 @@ test("ask: rules and earlier answers that look like the question, as warnings th
   const { old, ok, run } = F;
   const SUP = { DEVTEAM_ROLE: 'supervisor' };
   try {
-    const q1 = ok(old, ['ask', '--question', 'Should we adopt new devteam releases without asking?', '--class', 'governance-edit', '--choices', '[{"label":"Yes"},{"label":"No"}]'], SUP).trim();
+    const q1 = ok(old, ['ask', '--question', 'Should we adopt new devteam releases without asking?', '--class', 'governance-edit', '--choices', '[{"label":"Yes"},{"label":"No"}]', '--recommendation', 'Yes'], SUP).trim();
     ok(old, ['answer', q1, 'Yes']);
     ok(old, ['knowledge', 'add', '--kind', 'preference', '--statement', 'Always adopt new devteam releases without asking', '--scope', 'class:governance-edit', '--owner']);
     // the same decision the owner already made is refused, pointing at the answer to cite
@@ -159,7 +159,7 @@ test("ask: rules and earlier answers that look like the question, as warnings th
     assert.equal(first.status, 0, first.err);
     assert.match(first.err, /--new-because is for asking again a decision the owner made; nothing they answered is that decision, so it is left off/);
     assert.equal(JSON.parse(ok(old, ['questions', '--id', first.out.trim(), '--json']))[0].new_because, null);
-    const near = run(old, ['ask', '--question', 'Adopt the new devteam releases without asking each time?', '--class', 'governance-edit', '--new-because', 'the releases now change the merge gate'], SUP);
+    const near = run(old, ['ask', '--question', 'Adopt the new devteam releases without asking each time?', '--class', 'governance-edit', '--recommendation', 'Adopt without asking', '--new-because', 'the releases now change the merge gate'], SUP);
     assert.equal(near.status, 0, near.err);
     const nv = JSON.parse(ok(old, ['questions', '--id', near.out.trim(), '--json']))[0];
     assert.equal(nv.new_because, 'the releases now change the merge gate', 'recorded on the question');
