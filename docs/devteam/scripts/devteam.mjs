@@ -25765,8 +25765,8 @@ function nextMoves() {
 }
 // The chore rows (C), from the tick's chore facts (choreFacts; no git or forge call here), first match
 // wins (designs/every-goal-always-has-a-next-move.md, "The chore rows (C)"):
-//   C0 Upkeep parked or let go, and the chore isn't record-keeping (isRecordKeeping, which merge
-//      --chore lands even then): quiet hold, since the hold. A drain quiets no chore.
+//   C0 Upkeep held by a fleet move (park), and the chore isn't record-keeping (isRecordKeeping, which
+//      merge --chore lands even then): quiet hold, since the hold. A drain move quiets no chore.
 //   C1 an open owner question names it: approves or blocks chore-<slug> (a self-change or
 //      exterior-change question approves exactly it, kit-138), a review question whose review.ref is
 //      the branch, or the secrets question chore-secret-<n> posts for, still open: the owner's
