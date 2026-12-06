@@ -2929,7 +2929,7 @@
             "items": { "type": "string", "pattern": "^q-" }
           },
           "planner_named": {
-            "description": "planner-asks-1. With planner_open: the open question (anyone's) the newest turn there named when the kit wrote the owner's turn, ordered by when the kit first saw a planner's turn; empty when that turn named several, so the owner's words bind to none.",
+            "description": "planner-asks-1. With planner_open: the open question (anyone's) the newest turn there named when the kit wrote the owner's turn, in the order the owner reads the thread (a planner's turn at when the supervisor's kit first saw it, once it has); empty when that turn named several, so the owner's words bind to none.",
             "type": "string",
             "pattern": "^(q-.*)?$"
           },
