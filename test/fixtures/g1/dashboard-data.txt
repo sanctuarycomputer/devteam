@@ -87,6 +87,7 @@ exit 0
     "production-migration": "Changing production data",
     "incident-fix": "Fixing a production incident",
     "production-remediation": "Restarting, scaling or rolling back production",
+    "innovation-goal": "Starting a goal the innovation work proposed",
     "merge-word": "Merging a ticket",
     "approve-feature-plan": "Approving a feature's plan",
     "merge-chore": "Merging a chore",
@@ -1598,6 +1599,24 @@ exit 0
         "can_ask": false,
         "history": [],
         "class_name": "Restarting, scaling or rolling back production"
+      },
+      {
+        "class": "innovation-goal",
+        "about": "start a goal the innovation pipeline proposed that passes the five tests",
+        "rung": 2,
+        "rung_name": "ask with a default",
+        "ceiling": 3,
+        "start": 2,
+        "acts_since_drop": 0,
+        "uncorrected_acts": [],
+        "corrections": 0,
+        "agreement": null,
+        "agreement_questions": [],
+        "meets_agreement": false,
+        "can_ask": false,
+        "history": [],
+        "outcomes": [],
+        "class_name": "Starting a goal the innovation work proposed"
       }
     ],
     "classes": {
@@ -1656,6 +1675,13 @@ exit 0
         "about": "restart, scale or roll back production with a reviewed remediation script",
         "rung": 1,
         "class_name": "Restarting, scaling or rolling back production"
+      },
+      "innovation-goal": {
+        "ceiling": 3,
+        "start": 2,
+        "about": "start a goal the innovation pipeline proposed that passes the five tests",
+        "rung": 2,
+        "class_name": "Starting a goal the innovation work proposed"
       }
     },
     "impact_words": {
@@ -1990,7 +2016,7 @@ exit 0
     },
     "trust": {
       "own": 0,
-      "kinds": 8,
+      "kinds": 9,
       "raised": 0,
       "dropped": 0,
       "changes": []
@@ -2622,6 +2648,17 @@ exit 0
       "value": {},
       "set": false,
       "default": {},
+      "owner_only": "governance-edit"
+    },
+    {
+      "key": "innovation_spend_ceiling",
+      "group": "Merging and checks",
+      "name": "Innovation spend ceiling",
+      "description": "the most, in dollars, one goal the innovation work proposed may spend; unset, none starts without asking you",
+      "shown": "value",
+      "value": null,
+      "set": false,
+      "default": null,
       "owner_only": "governance-edit"
     },
     {
