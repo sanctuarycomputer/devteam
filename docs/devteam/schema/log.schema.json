@@ -1026,6 +1026,11 @@
             "description": "An http sensor's down: whether the poll that wrote it had seen the service up before by the same check (an ok answer to its URL, expected status and text, timeout and redirect rule, or an up line of the sensor since that check began). False means never seen up: no outage. Read from this line, never from today's sensor state; once any down of the sensor says true, its later downs count as seen up too.",
             "type": "boolean"
           },
+          "fail_kind": {
+            "description": "An http sensor's down: what its failing checks showed. unavailable: every one was a refused or failed connection, a 5xx, or no answer within a timeout no tighter than the kit's default; mismatch: the service answered, not as the check expects (the wrong text, a 4xx, a status it didn't expect), or timed out sooner than the default. A mismatch is an alert, never an outage break glass can be declared on.",
+            "type": "string",
+            "enum": ["unavailable", "mismatch"]
+          },
           "source_key": {
             "description": "Groups repeats of the same signal together.",
             "type": "string"

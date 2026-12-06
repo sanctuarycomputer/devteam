@@ -1199,11 +1199,11 @@ console.log(JSON.stringify({ cursor: 'x' }));
       const qfact = ask(['--kind', 'clarification', '--question', 'When did the last deploy go out?', '--no-default', 'the owner knows']);
       assert.deepEqual(get(qfact).choices, [{ label: 'Answered' }]);
       owner(['answer', qfact, 'at noon', '--choice', 'Answered']);
-      // F3a, as narrowed by review 33 F2: a default about another incident fires as on main, flip
-      // down or not; one about flip's own outage is held (the reviews 30 to 33 test)
+      // F3a, as review 34 set it: an incident-fix default fires at no time while flip's outage is
+      // open, whatever incident it names (one below severity 4 included): it is about flip's chain
       const qd = ask(['--class', 'incident-fix', '--blocks', low, '--question', 'Fix the old API calls before the region move?', '--recommendation', 'Yes', '--default', 'Yes', '--deadline', '15m', '--new-because', 'it came back']);
       waited(qd);
-      sup(['answer', qd, '--defaulted']);
+      fails(['answer', qd, '--defaulted'], new RegExp(`${fd} is an outage break glass can be declared on .*\\(an incident-fix question defaulted while it is open is about it, whatever else it names\\)`));
       // their no; the lift asked recommending No, and picked Yes, approves the declaration
       const qn = ask(['--blocks', fd, '--question', 'May I restart flip?', '--recommendation', 'Yes', '--no-default', 'the owner decides']);
       owner(['answer', qn, 'No, hands off']);
@@ -1542,14 +1542,13 @@ console.log(JSON.stringify({ cursor: 'x' }));
     });
 
     await t.test('a default line written by hand, or an owner line forged, counts for nothing in an outage (A: probes)', () => {
-      // a default about another incident (no outage, nothing break glass covers) approves as on main,
-      // mail down or not (review 33: F2); the clock rule is for an outage's own questions
+      // an incident-fix default about another incident (below severity 4) is held while mail's outage
+      // is open (review 34: a class break glass covers is about the chain whatever else it names)
       // (their no on the old API calls, from before, cleared as on main: their explicit yes on the same step)
       owner(['answer', ask(['--blocks', low, '--question', 'May the fleet touch the old API calls now?', '--recommendation', 'Yes', '--no-default', 'the owner decides', '--new-because', 'they are back']), '--choice', 'Yes']);
       const qd = ask(['--class', 'incident-fix', '--blocks', low, '--question', 'Fix the old API calls before the move?', '--recommendation', 'Yes', '--default', 'Yes', '--deadline', '15m', '--new-because', 'it came back during the mail outage']);
       waited(qd);
-      sup(['answer', qd, '--defaulted']);
-      sup(['decide', '--class', 'incident-fix', '--approved', qd, '--refs', low, 'web-12-old-api', '--', 'fix the old API calls']);
+      fails(['answer', qd, '--defaulted'], new RegExp(`${mdown} is an outage break glass can be declared on .*\\(an incident-fix question defaulted while it is open is about it, whatever else it names\\)`));
       // an owner line in the supervisor's file is no answer of the owner's
       const qn = ask(['--blocks', mdown, '--question', 'Keep the mail fix going?', '--recommendation', 'Yes', '--no-default', 'the owner decides']);
       owner(['answer', qn, '--choice', 'No']);
@@ -1672,6 +1671,8 @@ test('break glass: a check edit, a second sensor, a hand line or another month\'
   const copyQ = (qid, at, extra = {}) => { const { in_scope: _s, yes_by_pick: _p, ...bare } = lines().find((l) => l.id === qid && l.op === 'new'); const id = idAt('q', at); hand({ ...bare, id, at, ...extra }); return id; };
   // a question's wait, run: asked, and its deadline, twenty minutes earlier
   const waited = (id) => { for (const f of fs.readdirSync(logDir).filter((x) => x.endsWith('.jsonl'))) { const p = path.join(logDir, f); fs.writeFileSync(p, fs.readFileSync(p, 'utf8').split('\n').map((l) => { if (!l.includes(`"id":"${id}"`)) return l; const o = JSON.parse(l); const back = (x) => new Date(Date.parse(x) - 20 * 60000).toISOString(); return JSON.stringify({ ...o, at: back(o.at), ...(o.deadline ? { deadline: back(o.deadline) } : {}) }); }).join('\n')); } };
+  // a question's default due now: only its deadline moved back, so it still reads as asked when it was
+  const due = (id) => { for (const f of fs.readdirSync(logDir).filter((x) => x.endsWith('.jsonl'))) { const p = path.join(logDir, f); fs.writeFileSync(p, fs.readFileSync(p, 'utf8').split('\n').map((l) => { if (!l.includes(`"id":"${id}"`)) return l; const o = JSON.parse(l); return o.deadline ? JSON.stringify({ ...o, deadline: new Date(Date.now() - 60000).toISOString() }) : l; }).join('\n')); } };
   const downs = (name) => lines().filter((l) => l.type === 'observation' && l.kind === 'down' && l.source === name && l.op === 'new');
   const ups = (name) => lines().filter((l) => l.type === 'observation' && l.kind === 'up' && l.source === name && l.op === 'new');
   // a service that answers 503 for ?c=<x> while the file down-<x> is there, 200 otherwise
@@ -1688,7 +1689,7 @@ if (fs.existsSync(${JSON.stringify(fatal)})) console.log(JSON.stringify({ kind: 
 console.log(JSON.stringify({ cursor: 'x' }));
 `);
     const sf = path.join(proj, 'settings.md');
-    const sensors = { errs: { kind: 'probe', probe: 'project/sensors/errs.mjs', triage: { min_level: 'warning' } }, ghost: { kind: 'http', url: 'http://127.0.0.1:9/ghost' }, kite: { kind: 'http', url: at('/kite?c=kite') }, jet: { kind: 'http', url: at('/health?c=jet') }, a: { kind: 'http', url: at('/svc?c=a') }, b: { kind: 'http', url: at('/svc?c=b') } };
+    const sensors = { errs: { kind: 'probe', probe: 'project/sensors/errs.mjs', triage: { min_level: 'warning' } }, ghost: { kind: 'http', url: 'http://127.0.0.1:9/ghost' }, kite: { kind: 'http', url: at('/kite?c=kite') }, jet: { kind: 'http', url: at('/health?c=jet') }, wren: { kind: 'http', url: at('/wren?c=wren'), down_after: 1 }, a: { kind: 'http', url: at('/svc?c=a') }, b: { kind: 'http', url: at('/svc?c=b') } };
     write(path.join(proj, 'remediations/restart.mjs'), "console.log('restarted web');\n");
     g(['add', '-A'], old);
     g(['commit', '-qm', 'probe and remediation'], old);
@@ -1722,10 +1723,25 @@ console.log(JSON.stringify({ cursor: 'x' }));
     poll('kite'); poll('kite');
     assert.equal(downs('kite').length, 1);
     assert.equal(downs('kite')[0].up_seen, false);
-    fails(['sensor', 'break-glass', 'sensor:kite', '--because', 'kite is down'], /kite was never seen up before/);
+    fails(['sensor', 'break-glass', 'sensor:kite', '--because', 'kite is down'], /kite was never seen up before o-\S+ by its current check \(its history runs from \S+, when that check began\)/);
+    // review 34 B F3: the very poll that first runs a changed check (down_after 1) writes up_seen from
+    // that check's history, never the old one's
+    poll('wren');
+    sensors.wren = { ...sensors.wren, expect: { status: 418 } };
+    settings('wren expects 418');
+    poll('wren');
+    assert.equal(downs('wren').length, 1);
+    assert.equal(downs('wren')[0].up_seen, false);
+    assert.equal(downs('wren')[0].fail_kind, 'mismatch');
 
     // the owner lets restarts of web default (production-remediation to rung 2)
     owner(['answer', ask(['--class', 'production-remediation', '--blocks', 'remediation:restart-web', '--question', 'Restart web when it hangs?', '--recommendation', 'Yes', '--no-default', 'the owner decides']), '--choice', 'Yes', '--autonomy', '2']);
+    // review 34 B M5: a down never seen up (ghost, polled now) is no outage break glass can be had
+    // on, so a remediation default fires as on main
+    poll('ghost');
+    const qg = ask(['--class', 'production-remediation', '--blocks', 'remediation:restart-web', '--question', 'Restart web while ghost reads down?', '--recommendation', 'Yes', '--default', 'Yes', '--deadline', '15m']);
+    due(qg);
+    sup(['answer', qg, '--defaulted']);
     // jet seen up by a real poll, then down: the down line says its poll had seen it up
     poll('jet');
     fs.writeFileSync(flag('jet'), 'down');
@@ -1751,10 +1767,28 @@ console.log(JSON.stringify({ cursor: 'x' }));
     const dh = idAt('d', dat);
     hand({ v: 1, op: 'new', type: 'decision', id: dh, at: dat, by: 'supervisor', class: 'production-remediation', what: 'restart web', refs: [jd, 'remediation:restart-web'], authority: 'default', approved_by: qp, rung: 2, reversible: true });
     fails(['remediate', 'restart-web', '--decision', dh], new RegExp(`${dh} rests on a default: ${jd} is an outage break glass can be declared on`));
-    // k33 F2: a default about something else (another incident's fix) fires as on main, jet down or not
+    // review 34 (A F1, B F1): a question in a class break glass covers is about the chain open when its
+    // default fires, whatever else it names: another incident's fix (below severity 4) is held too
+    const byClass = (cls) => new RegExp(`${jd} is an outage break glass can be declared on \\(.*\\): no default about it fires or approves anything while it is open \\(an? ${cls} question defaulted while it is open is about it, whatever else it names\\)`);
     const qlow = ask(['--class', 'incident-fix', '--blocks', low, '--question', 'Fix the old API calls while jet is down?', '--recommendation', 'Yes', '--default', 'Yes', '--deadline', '15m']);
-    waited(qlow);
-    sup(['answer', qlow, '--defaulted']);
+    due(qlow);
+    fails(['answer', qlow, '--defaulted'], byClass('incident-fix'));
+    // (B M1) a production-remediation naming no outage at all is held the same
+    const qd0 = ask(['--class', 'production-remediation', '--blocks', 'remediation:restart-web', '--question', 'Restart web tonight?', '--recommendation', 'Yes', '--default', 'Yes', '--deadline', '15m']);
+    due(qd0);
+    fails(['answer', qd0, '--defaulted'], byClass('production-remediation'));
+    // k33 F2 still: a default of another class about something else fires as on main, jet down or not
+    const qpc = ask(['--class', 'priority-change', '--from', low, '--question', 'Move the old API calls after the region work?', '--recommendation', 'Yes', '--default', 'Yes']);
+    due(qpc);
+    sup(['answer', qpc, '--defaulted']);
+    // (B M2) but one naming a fix ticket of jet's chain is held, whatever its class: an incident-fix
+    // decision binds web-50-fix-jet to jet's down
+    sup(['ticket', 'add', 'web-50-fix-jet', '--json', JSON.stringify({ title: 'fix jet', feature: 'chores', component: 'web', kind: 'chore', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: ['web/**'], done_when: ['jet answers'], notes: 'n' })]);
+    const fat = stamp();
+    hand({ v: 1, op: 'new', type: 'decision', id: idAt('d', fat), at: fat, by: 'supervisor', class: 'incident-fix', what: 'fix jet', refs: [jd, 'web-50-fix-jet'], authority: 'answer', rung: 2, reversible: true });
+    const qfx = ask(['--class', 'priority-change', '--from', low, '--blocks', 'web-50-fix-jet', '--question', 'Put the jet fix ahead of the region work?', '--recommendation', 'Yes', '--default', 'Yes']);
+    due(qfx);
+    fails(['answer', qfx, '--defaulted'], held);
 
     // A F3: a kit question asked in the outage, copied by hand without its flags, answered by the
     // owner in words during the down: only their pick of Yes is a yes
@@ -1766,9 +1800,22 @@ console.log(JSON.stringify({ cursor: 'x' }));
     // down: their later no voids the yes
     const qy = copyQ(q2, stamp(), { question: 'Move the old API calls ahead of the docs work?' });
     owner(['answer', qy, '--choice', 'Yes']);
+    // review 34: one of another class naming an old closed outage (relic's down), answered Yes during
+    // jet's down, is about jet's chain all the same: naming a closed outage takes it off nothing
+    const relicDown = downs('relic')[0].id;
+    const qyr = ask(['--class', 'priority-change', '--from', low, '--blocks', relicDown, '--question', 'Move the old API calls ahead of the relic write-up?', '--recommendation', 'Yes', '--no-default', 'the owner decides']);
+    owner(['answer', qyr, '--choice', 'Yes']);
     const qn = ask(['--blocks', jd, '--question', 'May I restart jet?', '--recommendation', 'Yes', '--no-default', 'the owner decides']);
     owner(['answer', qn, '--choice', 'No']);
     fails(['decide', '--class', 'priority-change', '--approved', qy, '--refs', low, '--', 'the old API calls go first'], new RegExp(`${qy} approves nothing now: the owner said no on o-\\S+ after it \\(${qn}`));
+    fails(['decide', '--class', 'priority-change', '--approved', qyr, '--refs', low, '--', 'the old API calls go first'], new RegExp(`${qyr} approves nothing now: the owner said no on ${jd} after it \\(${qn}`));
+    // review 34 (A F1, B F1): after that no, the supervisor asks to restart web again, naming an old
+    // closed outage (relic's down) or an incident below severity 4 beside it: still about jet's chain,
+    // so its default neither fires while jet is down nor approves anything once jet is up
+    const decoy = (words, other) => ask(['--class', 'production-remediation', '--blocks', 'remediation:restart-web', other, '--question', words, '--recommendation', 'Yes', '--default', 'Yes', '--deadline', '15m']);
+    const qd1 = decoy('Restart web, as when relic hung?', relicDown);
+    const qd2 = decoy('Restart web for the old API calls?', low);
+    for (const q of [qd1, qd2]) { due(q); fails(['answer', q, '--defaulted'], byClass('production-remediation')); }
 
     // A F1, B F2: the supervisor edits jet's URL during the down (?probe=2); a poll still fails and
     // writes no up. Nothing is declared on a check never seen up, but the down jet's poll wrote stays
@@ -1777,7 +1824,7 @@ console.log(JSON.stringify({ cursor: 'x' }));
     settings('jet at ?probe=2');
     poll('jet');
     assert.equal(ups('jet').length, 0);
-    fails(['sensor', 'break-glass', 'sensor:jet', '--because', 'jet is down'], /jet was never seen up before/);
+    fails(['sensor', 'break-glass', 'sensor:jet', '--because', 'jet is down'], /jet was never seen up before o-\S+ by its current check: its seen-up history was reset at \S+, after this down began, by a new check key/);
     assert.equal(get(plain('Shall I page the host about jet?')).in_scope, true);
     // and a later down line by hand saying it was never seen up takes nothing back
     const hat = stamp();
@@ -1788,6 +1835,11 @@ console.log(JSON.stringify({ cursor: 'x' }));
     poll('jet');
     assert.equal(ups('jet').length, 1);
     assert.equal(get(plain('Shall I write up the jet outage?')).in_scope, undefined);
+    // review 34: with jet up, the defaults asked during its chain after the owner's no approve nothing
+    for (const [q, other] of [[qd0, null], [qd1, relicDown], [qd2, low]]) {
+      sup(['answer', q, '--defaulted']);
+      fails(['decide', '--class', 'production-remediation', '--approved', q, '--refs', 'remediation:restart-web', ...(other ? [other] : []), '--', 'restart web'], new RegExp(`${q} approves nothing now: the owner said no on ${jd} \\(${qn}.*a default approves nothing on the chain while their no stands`));
+    }
 
     // k33 F1: a and b watch the same service (one path, another query); both seen up, both down. b
     // comes up and a still reads it down: a's outage is still open, and the owner's no holds it
@@ -1821,4 +1873,98 @@ console.log(JSON.stringify({ cursor: 'x' }));
     sup(['answer', qi, '--defaulted']);
     sup(['decide', '--class', 'incident-fix', '--approved', qi, '--refs', p4, 'web-40-fix-crash', '--', 'fix the crash']);
   } finally { srv.kill(); F.done(); }
+});
+
+test('break glass: only a service unavailable opens it, never a check it misses while it answers (review 34: A F2)', async () => {
+  const F = fleetFixture('break-glass-r34');
+  const { old, g } = F;
+  const run = (args, role = SUP) => F.run(old, args, role);
+  const sup = (args) => F.ok(old, args, SUP);
+  const fails = (args, why) => { const r = run(args); assert.notEqual(r.status, 0, `${args.join(' ')} should fail: ${r.out}`); assert.match(`${r.err}\n${r.out}`, why, args.join(' ')); };
+  const logDir = path.join(old, 'docs/devteam/run/log');
+  const lines = () => fs.readdirSync(logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+  const downs = (name) => lines().filter((l) => l.type === 'observation' && l.kind === 'down' && l.source === name && l.op === 'new');
+  // a service at /<c>: 503 while down-<c> is there, slow-<c> holds a delay in ms, ver-<c> the
+  // version its body says (1.4.2 when absent)
+  const file = (k, c) => path.join(F.base, `${k}-${c}`);
+  const script = `const fs = require('fs'), path = require('path'); const b = ${JSON.stringify(F.base)}; const s = require('http').createServer((q, r) => { const c = new URL(q.url, 'http://x').pathname.slice(1); const rd = (k) => { try { return fs.readFileSync(path.join(b, k + '-' + c), 'utf8'); } catch { return null; } }; setTimeout(() => { r.statusCode = rd('down') ? 503 : 200; r.end(JSON.stringify({ ok: true, version: rd('ver') || '1.4.2' })); }, Number(rd('slow') || 0)); }).listen(0, '127.0.0.1', () => console.log(s.address().port))`;
+  const serve = async () => { const p = spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'inherit'] }); return { p, port: await new Promise((res) => p.stdout.once('data', (d) => res(Number(String(d).trim())))) }; };
+  const main = await serve();
+  // one that goes away: its port then refuses connections
+  const gone = await serve();
+  try {
+    const at = (c, port = main.port) => `http://127.0.0.1:${port}/${c}`;
+    const proj = path.join(old, 'docs/devteam/project');
+    const sf = path.join(proj, 'settings.md');
+    const sensors = {
+      ver: { kind: 'http', url: at('ver'), expect: { contains: '"version":"1.4.2"' }, down_after: 1 },
+      tight: { kind: 'http', url: at('tight'), timeout_s: 1, down_after: 1 },
+      five: { kind: 'http', url: at('five'), down_after: 1 },
+      refused: { kind: 'http', url: at('refused', gone.port), down_after: 1 },
+      slow: { kind: 'http', url: at('slow'), down_after: 1 },
+      tm: { kind: 'http', url: at('tm'), down_after: 1 },
+      fr: { kind: 'http', url: at('fr'), down_after: 1 },
+    };
+    const settings = (why) => { const txt = fs.readFileSync(sf, 'utf8'); const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/); const j = JSON.parse(m[1]); j.sensors = sensors; fs.writeFileSync(sf, txt.replace(m[1], () => JSON.stringify(j, null, 2))); g(['add', '-A'], old); g(['commit', '-qm', why], old); g(['push', '-q', 'origin', 'main'], old); };
+    settings('sensors');
+    const poll = (n) => sup(['sensor', 'poll', '--name', n]);
+    const declare = (n) => run(['sensor', 'break-glass', `sensor:${n}`, '--because', `${n} is down`]);
+    for (const n of Object.keys(sensors)) poll(n);
+    const notOutage = /checks show the service answering, not unavailable .*Break glass needs a refused or failed connection, a 5xx, or no answer within 10s or longer/;
+
+    // a healthy deploy moves the version on: the check misses, the service answers 200 throughout. A
+    // down to alert on, but no outage
+    fs.writeFileSync(file('ver', 'ver'), '1.4.3');
+    poll('ver');
+    assert.equal(downs('ver').length, 1);
+    assert.equal(downs('ver')[0].fail_kind, 'mismatch');
+    assert.equal(downs('ver')[0].up_seen, true);
+    assert.match(downs('ver')[0].detail, /an alert, not an outage break glass can be declared on/);
+    fails(['sensor', 'break-glass', 'sensor:ver', '--because', 'ver is down'], notOutage);
+    // and if it then fails outright, the down that began as a mismatch is still no evidence: ask
+    fs.writeFileSync(file('down', 'ver'), 'y');
+    poll('ver');
+    fails(['sensor', 'break-glass', 'sensor:ver', '--because', 'ver is down'], /its down line says the failing checks were a mismatch/);
+
+    // a timeout set near the service's normal latency (1 s, it takes 1.5 s): no outage
+    fs.writeFileSync(file('slow', 'tight'), '1500');
+    poll('tight');
+    assert.equal(downs('tight')[0].fail_kind, 'mismatch');
+    fails(['sensor', 'break-glass', 'sensor:tight', '--because', 'tight is down'], notOutage);
+
+    // a 503: an outage, declared
+    fs.writeFileSync(file('down', 'five'), 'y');
+    poll('five');
+    assert.equal(downs('five')[0].fail_kind, 'unavailable');
+    let r = declare('five');
+    assert.equal(r.status, 0, r.err);
+    // a refused connection: the same
+    gone.p.kill();
+    await new Promise((res) => (gone.p.exitCode !== null || gone.p.signalCode ? res() : gone.p.once('exit', res)));
+    poll('refused');
+    assert.equal(downs('refused')[0].fail_kind, 'unavailable');
+    assert.match(downs('refused')[0].detail, /connection refused/);
+    r = declare('refused');
+    assert.equal(r.status, 0, r.err);
+    // no answer within the kit's default 10 s (both tries): the same
+    fs.writeFileSync(file('slow', 'slow'), '11000');
+    poll('slow');
+    assert.equal(downs('slow')[0].fail_kind, 'unavailable');
+    r = declare('slow');
+    assert.equal(r.status, 0, r.err);
+
+    // B M3: a check's timeout or redirect rule changed starts its seen-up history again, so a 503
+    // right after is no outage seen up by that check
+    sensors.tm = { ...sensors.tm, timeout_s: 12 };
+    sensors.fr = { ...sensors.fr, follow_redirects: true };
+    settings('tm and fr edited');
+    fs.writeFileSync(file('down', 'tm'), 'y');
+    fs.writeFileSync(file('down', 'fr'), 'y');
+    poll('tm'); poll('fr');
+    for (const n of ['tm', 'fr']) {
+      assert.equal(downs(n)[0].fail_kind, 'unavailable');
+      assert.equal(downs(n)[0].up_seen, false);
+      fails(['sensor', 'break-glass', `sensor:${n}`, '--because', `${n} is down`], new RegExp(`${n} was never seen up before o-\\S+ by its current check`));
+    }
+  } finally { main.p.kill(); gone.p.kill(); F.done(); }
 });

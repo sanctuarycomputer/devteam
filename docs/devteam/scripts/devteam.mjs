@@ -18378,8 +18378,11 @@ function defaultGap(v, now = null) {
 // Only where break glass is to be had: an outage open now with the evidence break glass needs
 // (outageOf open, outageEvidence: a sensor down, fresh and seen up by its check; an incident whose
 // fatal error the sensors kept seeing), and only for a question in its scope: one naming an outage
-// of its chain or a fix of one, or a production-remediation naming no outage. Anywhere else (an
-// incident seen once, a stale or never-up down, another incident's fix) defaults are as on main.
+// of its chain or a fix of one, or one of the classes break glass covers (production-remediation,
+// incident-fix, release-production), whatever else it names: a default fires now, while the chain
+// is open, so such a question is about the chain even when it names an old closed outage or an
+// incident below severity 4. Anywhere else (another class about something else, an incident seen
+// once, a stale, never-up or mismatch down) defaults are as on main.
 const breakGlassableNow = () => openOutagesNow().map(outageOf).filter((o) => o?.open && outageEvidence(o));
 const outageDefaultGap = (id) => {
   const q = logGet(id);
@@ -18388,7 +18391,8 @@ const outageDefaultGap = (id) => {
   for (const o of breakGlassableNow()) {
     const ids = outageChainIds(o);
     const fixes = new Set(logObjects('decision').filter((d) => d.class === 'incident-fix' && (d.refs ?? []).some((r) => ids.has(r))).flatMap((d) => d.refs ?? []));
-    if (names.some((x) => ids.has(x) || fixes.has(x)) || (q.class === 'production-remediation' && !names.some(isOutageLine))) return `${o.id} is an outage break glass can be declared on (${outageEvidence(o)}): no default about it fires or approves anything while it is open; ${id} is the owner's to answer`;
+    const glass = BREAK_GLASS_CLASSES.includes(q.class);
+    if (glass || names.some((x) => ids.has(x) || fixes.has(x))) return `${o.id} is an outage break glass can be declared on (${outageEvidence(o)}): no default about it fires or approves anything while it is open${glass && !names.some((x) => ids.has(x) || fixes.has(x)) ? ` (${/^[aeiou]/.test(q.class) ? 'an' : 'a'} ${q.class} question defaulted while it is open is about it, whatever else it names)` : ''}; ${id} is the owner's to answer`;
   }
   return null;
 };
@@ -43131,15 +43135,28 @@ async function httpCheckOnce(m) {
     // up is a 2xx (a 3xx is a redirect, not up, unless expected or followed to a 2xx)
     const statusOk = want ? r.status === want : r.status >= 200 && r.status < 300;
     const bodyOk = !m.expect?.contains || body.includes(m.expect.contains);
-    return { ok: statusOk && bodyOk, status: r.status, ms, error: statusOk ? (bodyOk ? null : `the body has no "${m.expect.contains}"`) : `HTTP ${r.status}` };
+    // what a failure shows (sampleUnavailable): a 5xx is the service failing; any other miss (the
+    // wrong text, a 4xx, a 2xx or 3xx it didn't expect) is the service answering, not as expected
+    const fail = statusOk && bodyOk ? null : !statusOk && r.status >= 500 ? '5xx' : 'mismatch';
+    return { ok: statusOk && bodyOk, status: r.status, ms, error: statusOk ? (bodyOk ? null : `the body has no "${m.expect.contains}"`) : `HTTP ${r.status}`, ...(fail ? { fail } : {}) };
   } catch (e) {
     const code = e?.cause?.code;
     const words = { ECONNREFUSED: 'connection refused', ENOTFOUND: 'no such host', EAI_AGAIN: 'DNS lookup failed', ECONNRESET: 'connection reset', ETIMEDOUT: 'connection timed out', EHOSTUNREACH: 'host unreachable', CERT_HAS_EXPIRED: 'certificate expired', DEPTH_ZERO_SELF_SIGNED_CERT: 'self-signed certificate', ERR_TLS_CERT_ALTNAME_INVALID: 'certificate does not match the host' };
     // an error's text may quote the URL: never its userinfo or query
     const err = e?.name === 'TimeoutError' ? `no answer in ${m.timeout_s}s` : words[code] ?? sensorShown(String(code ?? e?.cause?.message ?? e?.message ?? e).split(m.url).join(sensorShown(m.url))).slice(0, 160);
-    return { ok: false, status: null, ms: Math.round(performance.now() - t0), error: err, timedOut: httpTimedOut(e) };
+    // no answer in time (with the timeout it had), or no connection at all (refused, reset, no such
+    // host, a certificate that fails)
+    const timedOut = httpTimedOut(e);
+    return { ok: false, status: null, ms: Math.round(performance.now() - t0), error: err, fail: timedOut ? 'timeout' : 'unreachable', ...(timedOut ? { timeout_s: m.timeout_s } : {}), timedOut };
   }
 }
+// Whether a failed check shows the service unavailable, which is what break glass needs: no
+// connection (refused, reset, no such host, a failing certificate), a 5xx, or no answer within a
+// timeout no tighter than the kit's default (SENSOR_DEFAULTS.timeout_s). A check whose expectation
+// the service misses while answering (the wrong text, a version string that moved on, a 4xx, a 2xx
+// or 3xx it didn't expect), or that times out sooner than the default, still makes a down for
+// alerting, but no outage break glass can be declared on: a healthy service can fail such a check.
+const sampleUnavailable = (s) => !!s && s.ok === false && (s.fail === 'unreachable' || s.fail === '5xx' || (s.fail === 'timeout' && Number(s.timeout_s) >= SENSOR_DEFAULTS.timeout_s));
 // Days until the certificate of an https URL expires (null when it isn't https or can't be read).
 async function tlsDaysLeft(url) {
   let u;
@@ -43296,12 +43313,16 @@ async function pollHttp(m, st) {
   if (!sample.ok) {
     st.fails = (st.fails ?? 0) + 1;
     st.failing_since ??= sample.at;
+    if (!sampleUnavailable(sample)) st.streak_mismatch = true;
     if (st.fails >= m.down_after && st.state !== 'down') {
       // whether this poll had seen the service up before, by this very check (an ok answer to it, or
       // an up line of this sensor since its check last changed): written on the down line, so the
       // past is read from the log, never from today's state (a check edited since, samples pruned since)
-      const upSeen = sensorUpBefore(m.name, sample.at);
-      const o = sensorObserve(m, { kind: 'down', url_sha: chainSha, up_seen: upSeen, detail: `${m.name} is down: ${sample.error} (${st.fails} failed check${st.fails === 1 ? '' : 's'} in a row)`, severity: 4, valence: -2, measure: { value: st.fails, unit: 'checks' }, source_key: `sensor:${m.name}:down:${st.failing_since}` });
+      const upSeen = sensorUpBefore(m.name, sample.at, st.url_since);
+      // what its failing checks showed: unavailable only when every one of them did (sampleUnavailable);
+      // a mismatch is an alert, and the reader of the line sees which it was
+      const failKind = st.streak_mismatch || !sampleUnavailable(sample) ? 'mismatch' : 'unavailable';
+      const o = sensorObserve(m, { kind: 'down', url_sha: chainSha, up_seen: upSeen, fail_kind: failKind, detail: `${m.name} is down: ${sample.error} (${st.fails} failed check${st.fails === 1 ? '' : 's'} in a row)${failKind === 'mismatch' ? '; the service answered, not as the check expects (or timed out sooner than the default): an alert, not an outage break glass can be declared on' : ''}`, severity: 4, valence: -2, measure: { value: st.fails, unit: 'checks' }, source_key: `sensor:${m.name}:down:${st.failing_since}` });
       Object.assign(st, { state: 'down', since: st.failing_since, down_id: o.id });
       alerts.push(`${m.name} is down: ${sample.error} (${sensorShown(m.url)}; ${o.id})`);
     }
@@ -43315,7 +43336,7 @@ async function pollHttp(m, st) {
       sensorObserve(m, { kind: 'up', url_sha: chainSha, detail: `${m.name} is up again after ${mins} min down`, severity: 0, valence: 1, measure: { value: mins, unit: 'min' }, refs: st.down_id ? [st.down_id] : [], source_key: `sensor:${m.name}:up:${st.since}` });
     }
     if (st.state !== 'up') st.since = sample.at;
-    Object.assign(st, { state: 'up', fails: 0, failing_since: null, down_id: null });
+    Object.assign(st, { state: 'up', fails: 0, failing_since: null, down_id: null, streak_mismatch: false });
     // slow: the p95 of the last hour's good checks (at least 20 of them) over the target for
     // slow_after checks in a row, once per breach; one slow answer among fast ones is not slow
     if (m.slo?.p95_ms) {
@@ -44548,7 +44569,7 @@ function remediationHoldAny() {
     const ref = remediationRef(name);
     const rels = [null, ...new Set(remediationAnswersAny(ref).map((a) => a.blocks.find((b) => String(b).startsWith('release:'))).filter(Boolean))];
     const m = Number(r?.valid_minutes) > 0 ? Number(r.valid_minutes) : 60;
-    for (const rel of rels) { const hold = remediationHold(ref, rel, m); if (hold && !hold.incident && !(logGet(hold.question.id)?.blocks ?? []).some(isOutageLine)) return { name, rel, hold, m }; }
+    for (const rel of rels) { const hold = remediationHold(ref, rel, m); if (hold && !hold.incident && !(logGet(hold.question.id)?.blocks ?? []).some(namesLiveOutage)) return { name, rel, hold, m }; }
   }
   return null;
 }
@@ -44852,10 +44873,11 @@ const sensorFresh = (name) => {
 };
 // whether a sensor was seen up before a moment: an ok sample of its own, or an up line. A sensor
 // that never once saw production up (a wrong URL, a service not yet deployed) shows no outage.
-const sensorUpBefore = (name, at) => {
+const sensorUpBefore = (name, at, sinceIso = sensorState(name).url_since) => {
   const t = Date.parse(at);
-  // (since its URL last changed: the evidence of up is the new URL's)
-  const since = Date.parse(sensorState(name).url_since ?? '') || -Infinity;
+  // (since its check last changed: the evidence of up is the current check's; a poll passes the
+  // since it has just set, which its state on disk doesn't hold yet)
+  const since = Date.parse(sinceIso ?? '') || -Infinity;
   if (logObjects('observation').some((o) => o.kind === 'up' && fromSensor(o) && o.source === name && Date.parse(o.created_at) < t && Date.parse(o.created_at) >= since)) return true;
   let text = '';
   try { text = fs.readFileSync(path.join(sensorDir(name), 'samples.jsonl'), 'utf8'); } catch { return false; }
@@ -44875,7 +44897,14 @@ function outageOf(id) {
     const down = here && st.state === 'down' && st.down_id === x.id;
     const stale = down && !sensorFresh(x.source);
     const neverUp = down && !sensorUpBefore(x.source, x.created_at);
-    return { id: x.id, kind: 'down', title: `${x.source} down`, since: x.created_at, severity: x.severity ?? 4, open: down && !stale && !neverUp, closed: !down, stale, never_up: neverUp, sensor: x.source };
+    // and only while its checks show the service unavailable: its down line's own word (fail_kind,
+    // from the poll that wrote it) and the latest check now. A down whose checks only missed what
+    // they expect (the service answering) is an alert, not an outage. A line or a sample from before
+    // polls wrote the kind says nothing either way
+    const last = sensorState(x.source).last;
+    const lastNo = !!last && (last.ok === true || (last.fail !== undefined && !sampleUnavailable(last)));
+    const mismatch = down && (newLineOf(x.id)?.fail_kind === 'mismatch' || lastNo);
+    return { id: x.id, kind: 'down', title: `${x.source} down`, since: x.created_at, severity: x.severity ?? 4, open: down && !stale && !neverUp && !mismatch, closed: !down, stale, never_up: neverUp, mismatch, history_since: sensorState(x.source).url_since ?? null, sensor: x.source };
   }
   return null;
 }
@@ -45021,6 +45050,17 @@ const newLineOf = (id) => { const all = readLog().lines; if (!newLineMemo.has(al
 const openOutagesNow = () => outagesOpenAt();
 const outageOpenAt = (at) => (at ? outagesOpenAt(at)[0] ?? null : null);
 const isOutageLine = (x) => { const y = logGet(x); return isIncident(y) || (y?.type === 'observation' && y.kind === 'down' && fromSensor(y)); };
+// Whether a line names an outage live now, for what a question is about: an outage line of the chain
+// of an outage open now, never an incident below severity 4 (no outage) nor a down or incident of a
+// chain long closed. isOutageLine stays the shape test (a lift question names what its no named,
+// and a break-glass question naming no outage line is general, both fixed when asked); this one
+// decides whether naming something takes a question off the outages open now, and it never does.
+const namesLiveOutage = (x) => {
+  if (!isOutageLine(x)) return false;
+  const y = logGet(x);
+  if (isIncident(y) && !(incidentSeverity(y) >= 4)) return false;
+  return openOutagesNow().some((i) => { const o = outageOf(i); return !!o && (o.kind === 'down' || o.severity >= 4) && outageChainIds(o).has(x); });
+};
 // A yes about an outage is the owner's own pick of Yes, never read from words: ask gives such a
 // question the choices Yes and No, and anything else (No, words of their own, the recommendation's
 // text typed, a decline, a line with no pick) is a no.
@@ -45140,12 +45180,20 @@ function laterNoVoids(qid) {
     if (isOutageLine(x)) add(x);
     else for (const d of logObjects('decision')) if (d.class === 'incident-fix' && (d.refs ?? []).includes(x)) for (const r of d.refs ?? []) if (isIncident(logGet(r))) add(r);
   }
-  // a remediation naming no outage is about every outage open now; a question naming none that the
+  // A question in a class break glass covers (production-remediation, incident-fix,
+  // release-production) is about every chain open when it was asked, answered or defaulted, and now,
+  // whatever else it names: naming an old closed outage or an incident below severity 4 never takes
+  // it off a live chain. A question of another class naming no live outage (namesLiveOutage) that the
   // owner answered while an outage was open (their own answer line's time, never a flag on the
   // question) is about every outage open then and now: a later no on any of them voids its yes
-  if (!questionNames(q).some(isOutageLine)) {
+  const glass = BREAK_GLASS_CLASSES.includes(q.class);
+  if (glass) {
+    const dl = defaulted ? readLog().lines.filter((l) => l.id === qid && l.op === 'set' && l.status === 'defaulted').pop() : null;
+    for (const t of [q.created_at, mine?.l.at, dl?.at].filter(Boolean)) for (const x of outagesOpenAt(t)) add(x);
+    for (const x of openOutagesNow()) add(x);
+  } else if (!questionNames(q).some(namesLiveOutage)) {
     const then = mine ? outagesOpenAt(mine.l.at) : [];
-    if (q.class === 'production-remediation' || then.length) for (const x of [...then, ...openOutagesNow()]) add(x);
+    if (then.length) for (const x of [...then, ...openOutagesNow()]) add(x);
   }
   for (const o of outs.values()) {
     const ans = outageAnswers(o);
@@ -45322,7 +45370,10 @@ function cmdSensorBreakGlass() {
   if (!ladder().classes['break-glass']) die('this project\'s constitution has no break-glass class (governance/constitution.md §2): sync the kit\'s governance first, or ask');
   const id = outageId(arg);
   const o = outageOf(id) ?? die(`${arg} is neither an incident nor a sensor's down observation: break glass is for a production outage the kit's own sensors show (an incident at severity 4, or an http sensor down)`);
-  if (o.never_up) die(`${o.sensor} was never seen up before ${id}: a sensor that never once read production up (a wrong URL, a service not deployed yet) shows no outage. Fix the sensor, or ask`);
+  if (o.never_up) die(o.history_since && String(o.history_since) > String(o.since)
+    ? `${o.sensor} was never seen up before ${id} by its current check: its seen-up history was reset at ${o.history_since}, after this down began, by a new check key (its URL, what it expects, its timeout or redirect rule changed, or the kit recorded its check for the first time on upgrading), so no ok answer to the check it runs now precedes the down. Break glass on it waits until that check sees the service up and it goes down again; ask the owner meanwhile`
+    : `${o.sensor} was never seen up before ${id} by its current check${o.history_since ? ` (its history runs from ${o.history_since}, when that check began)` : ''}: a sensor that never once read production up (a wrong URL, a service not deployed yet) shows no outage. Fix the sensor, or ask`);
+  if (o.mismatch && !o.stale) { const ln = newLineOf(id); const last = sensorState(o.sensor).last; die(`${o.sensor}'s checks show the service answering, not unavailable (${ln?.fail_kind === 'mismatch' ? 'its down line says the failing checks were a mismatch' : `its latest check: ${last?.ok ? 'ok' : `${last?.error ?? '?'}${last?.fail === 'timeout' ? `, at timeout_s ${last?.timeout_s}` : ''}`}`}): the wrong text, a 4xx or a status it didn't expect is an alert, not an outage. Break glass needs a refused or failed connection, a 5xx, or no answer within ${SENSOR_DEFAULTS.timeout_s}s or longer. Fix the check, or ask`); }
   if (o.stale) die(`${o.sensor} was last polled ${sensorState(o.sensor).last_at ?? 'never'}, longer ago than it is due: a down it no longer reads is no evidence. Poll it first (sensor poll --name ${o.sensor})`);
   if (!o.open) die(o.kind === 'down' ? `${o.sensor} is up again since ${id}, or no longer an http sensor in settings: no outage to break glass on` : o.closed ? `${id} is ${logGet(id).status}: no outage to break glass on` : `${id} is severity ${o.severity}: break glass is for an outage (severity 4, a fatal error or crash the sensors keep seeing, or an http sensor down); fix this one as usual`);
   const because = (flagStr('because') ?? '').trim() || die('sensor break-glass needs --because "<what is down and what you will do>"');
