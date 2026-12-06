@@ -1,7 +1,7 @@
 {
   "file": "test/dashboard-library.viewer.test.mjs",
-  "ticket": "kit-1119-apps-port-898-viewer",
-  "sha256": "cf47e480d057b9467bb368ff809a28ce57ff894d9af6b5e8a9aa9d7e2ab25fdb",
-  "source_sha256": "0e91b14f32178710d5c6cdd87b7f3e352bbe3288799140a8a2876117bc75dc80",
-  "note": "kit-1119: the viewer-tab case's first wait reads the page's path, where the source reads index.html's VIEWER global (the app keeps it as shell state, viewer()). Before: kit-1007-dashboard-e2e, whose patch spares the artifact frame's own frame-ancestors refusal and the live preview thumbnail's (liveThumb)."
+  "ticket": "kit-1131-dashboard-files-split-rest",
+  "sha256": "d2ae97c6f6325ce327ce23e7f86a4cf352b861df7a1a17e37a0cab473f20873c",
+  "source_sha256": "92ebed7455c02c67023eb19d07f841d6f19d84f23ab06b5565cb77918757e0dd",
+  "note": "kit-1131-dashboard-files-split-rest: the tests left in dashboard-library.viewer.test.mjs after its split, cut from the tree's copy by the kit's own layout; no line of a test changed. Before: kit-1119-apps-port-898-viewer: kit-1119: the viewer-tab case's first wait reads the page's path, where the source reads index.html's VIEWER global (the app keeps it as shell state, viewer()). Before: kit-1007-dashboard-e2e, whose patch spares the artifact frame's own frame-ancestors refusal and the live preview thumbnail's (liveThumb)."
 }

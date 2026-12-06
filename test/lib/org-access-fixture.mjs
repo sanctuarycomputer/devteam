@@ -87,6 +87,8 @@ const GIT_READS = new Set(['rev-parse', 'show', 'cat-file', 'ls-tree', 'log', 'f
 const TMUX_READS = new Set(['list-sessions', 'ls', 'list-windows', 'list-panes', 'list-clients', 'capture-pane', 'display-message', 'display', 'has-session', 'has', 'show-options', 'show', 'show-environment', 'showenv', 'show-window-options', '-V']);
 // why a command is not a read, or null
 function notRead(c) {
+  // a kit child under the gentle prefix (nice -n N ionice -c2 -n7 node …) is judged as the node it runs
+  while (['nice', 'ionice'].includes(path.basename(c.file ?? ''))) { let i = 0; while (i < c.args.length && c.args[i].startsWith('-')) i += c.args[i] === '-n' ? 2 : 1; c = { ...c, file: c.args[i], args: c.args.slice(i + 1) }; }
   const base = path.basename(c.file);
   const args = c.args;
   if (c.file === process.execPath || base === 'node') {

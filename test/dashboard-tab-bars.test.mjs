@@ -16,6 +16,10 @@ const INDEX = path.join(here, '..', 'docs', 'devteam', 'dashboard', 'index.html'
 const J = JSON.stringify;
 const FILE = 'docs/devteam/governance/quality.md';
 const FILE_HEAD = `#file?path=${encodeURIComponent(FILE)}`;
+// a page head with a peek (kit-268, dashboard-shell@2 §6): the page's canonical head plus p, written last
+const withP = (head, p) => `${head}${head.includes('?') ? '&' : '?'}p=${encodeURIComponent(p)}`;
+// a file's peek over Governance (its home, by its path), with its view when given
+const fileP = (file, view) => withP('#governance', `file?path=${encodeURIComponent(file)}${view ? `&view=${view}` : ''}`);
 
 // One project, its dashboard and a Chrome tab, for every test in the file.
 let X = null;
@@ -198,7 +202,7 @@ for (const s of Object.values(SETS)) {
     await X.load(s.page);
     await X.soon(`${chosen(s)} === ${J(s.a[0])}`, `on ${s.a[0]}`);
     const goal = await X.p.ev('DATA.ooda.goals[0].id');
-    const peek = `#goal/${goal}`;
+    const peek = withP(s.a[1], `goal/${goal}`);
     await X.p.ev(`location.hash = ${J(peek)}; void 0`);
     await X.soon(`location.hash === ${J(peek)} && peekIsOpen()`, 'the goal peek open');
     const n = await len();
@@ -206,7 +210,7 @@ for (const s of Object.values(SETS)) {
     else await X.p.ev(`document.querySelector(${J(tabIn(s, s.b[0]))}).click(); void 0`);
     await X.soon(`${chosen(s)} === ${J(s.b[0])}`, `${s.b[0]} chosen`);
     assert.equal(await len(), n, 'replaced: history.length unchanged');
-    assert.deepEqual(await X.p.ev('[location.hash, peekIsOpen(), history.state?.page]'), [peek, true, s.b[1]], 'the peek still open, over the new choice');
+    assert.deepEqual(await X.p.ev('[location.hash, peekIsOpen(), history.state?.page]'), [withP(s.b[1], `goal/${goal}`), true, s.b[1]], 'the peek still open, p kept, over the new choice');
     assert.equal(await X.p.ev('HERE === history.state'), true, 'HERE is the entry on screen');
     // Orient's own controls under the peek at once: the page bar's Kind select, drawn from the new head
     if (s === SETS.lt) assert.equal(await X.p.ev(`!!document.querySelector('.pagebar .extra select[data-f="kind"]')`), true, "Orient's Kind select drawn under the peek");
@@ -218,27 +222,32 @@ for (const s of Object.values(SETS)) {
 // ---- A17: a file peek's Rendered and Raw ----
 const FILE_SET = { root: '#drawer-body', hook: 'data-mdview' };
 const VIEW = "(() => { const b = document.getElementById('drawer-body'); const raw = b?.querySelector('pre[data-md=\"raw\"]'), md = b?.querySelector('.md[data-md=\"rendered\"]'); return raw && md ? (raw.hidden ? '' : 'raw') + (md.hidden ? '' : 'rendered') : 'not drawn'; })()";
-const viewParam = "new URLSearchParams(location.hash.slice(location.hash.indexOf('?') + 1)).get('view')";
-const FILE_OPEN = `location.hash.startsWith('#file?') && peekIsOpen() && ${VIEW} !== 'not drawn'`;
+// the file peek in the address is its p (kit-268): the page's head carries it, a legacy #file? head is rewritten to it
+const FILE_P = "(() => { const p = parseHead(location.hash, SHELL_ROUTES).state?.p ?? ''; return p.startsWith('file?') ? new URLSearchParams(p.slice(5)) : null; })()";
+const viewParam = `(${FILE_P}?.get('view') ?? null)`;
+const FILE_OPEN = `${FILE_P} !== null && peekIsOpen() && ${VIEW} !== 'not drawn'`;
 
+// a legacy head: a cold #file? head is rewritten to the file's peek over Governance
 test("terminal A17: a file peek's Rendered/Raw is a sub tab bar with its tab panel", SKIP(), async () => {
   await X.load(FILE_HEAD);
-  await X.soon(FILE_OPEN, 'the file peek drawn');
+  await X.soon(`${FILE_OPEN} && location.hash === ${J(fileP(FILE))}`, 'the file peek drawn, at its p head');
   assert.equal(await X.p.ev(BAR('#drawer-body', 'peek-pane', true)), 'ok');
 });
 
 test('terminal A16: choosing Raw in a file peek adds a history entry; Back returns to Rendered, then closes the peek', SKIP(), async () => {
-  await X.load('#governance');
-  await X.p.ev(`location.hash = ${J(FILE_HEAD)}; void 0`);
-  await X.soon(`${FILE_OPEN} && ${VIEW} === 'rendered'`, 'the peek on Rendered');
+  await X.load('#governance', { 'devteam.mdview': 'rendered' });
+  await X.p.ev(`location.hash = ${J(fileP(FILE))}; void 0`);
+  await X.soon(`location.hash === ${J(fileP(FILE))} && ${FILE_OPEN} && ${VIEW} === 'rendered'`, 'the peek on Rendered');
   const n = await len();
   // the tab's own click: the peek may still be drawing its history, and a pointer press across a redraw lands on
   // what replaced the tab (final-1 #1, final-2 F1)
   await X.p.ev(`document.querySelector(${J(tabIn(FILE_SET, 'raw'))}).click(); void 0`);
   await X.soon(`${VIEW} === 'raw' && ${chosen(FILE_SET)} === 'raw'`, 'Raw shown');
   assert.equal(await len(), n + 1, 'a new entry');
+  assert.deepEqual(await X.p.ev('[location.hash, history.state?.page, history.state?.depth]'), [fileP(FILE, 'raw'), '#governance', 2], 'a new p over the same page, a peek over a peek');
   await X.p.ev('history.back()');
   await X.soon(`${VIEW} === 'rendered' && ${chosen(FILE_SET)} === 'rendered' && peekIsOpen()`, 'Back: Rendered, the peek still open');
+  assert.equal(await X.p.ev('location.hash'), fileP(FILE, 'rendered'), 'the entry left names the view it showed');
   await X.p.ev('history.back()');
   await X.soon("location.hash === '#governance' && !peekIsOpen()", 'Back again: the peek closed');
 });
@@ -260,8 +269,8 @@ test('terminal A17: a file peek opened over another head still switches Rendered
 // Two choices before the first one's entry is routed: one entry, and Back still returns to Rendered (task-4-2 F4b-2)
 test('terminal A16: two quick choices in a file peek make one entry', SKIP(), async () => {
   await X.load('#governance', { 'devteam.mdview': 'rendered' });
-  await X.p.ev(`location.hash = ${J(FILE_HEAD)}; void 0`);
-  await X.soon(`${FILE_OPEN} && ${VIEW} === 'rendered'`, 'the peek on Rendered');
+  await X.p.ev(`location.hash = ${J(fileP(FILE))}; void 0`);
+  await X.soon(`location.hash === ${J(fileP(FILE))} && ${FILE_OPEN} && ${VIEW} === 'rendered'`, 'the peek on Rendered');
   const n = await len();
   await X.p.ev(`(() => { const r = document.querySelector(${J(tabIn(FILE_SET, 'raw'))}); r.click(); r.click(); })(); void 0`);
   await X.soon(`${VIEW} === 'raw' && ${viewParam} === 'raw'`, 'Raw shown');
@@ -271,15 +280,16 @@ test('terminal A16: two quick choices in a file peek make one entry', SKIP(), as
 });
 
 // A link to another file followed from inside a file peek, and a choice on the old bar before that link routes:
-// no entry for the old file's choice; the new file opens in its own view (final-1 #3)
+// no entry for the old file's choice; the new file opens in its own view (final-1 #3). The link is a legacy head
+// (#file?path=…, as a file's own links are written), rewritten to the page under the peek plus its p
 test("terminal A16: a choice on a file peek's bar after a link to another file is followed makes no entry", SKIP(), async () => {
   const OTHER = 'docs/devteam/governance/constitution.md';
   await X.load('#governance', { 'devteam.mdview': 'rendered' });
-  await X.p.ev(`location.hash = ${J(FILE_HEAD)}; void 0`);
-  await X.soon(`${FILE_OPEN} && ${VIEW} === 'rendered'`, 'the peek on Rendered');
+  await X.p.ev(`location.hash = ${J(fileP(FILE))}; void 0`);
+  await X.soon(`location.hash === ${J(fileP(FILE))} && ${FILE_OPEN} && ${VIEW} === 'rendered'`, 'the peek on Rendered');
   const n = await len();
   await X.p.ev(`(() => { location.hash = ${J(`#file?path=${encodeURIComponent(OTHER)}`)}; document.querySelector(${J(tabIn(FILE_SET, 'raw'))}).click(); })(); void 0`);
-  await X.soon(`DRAWER.id === ${J(OTHER)} && ${VIEW} !== 'not drawn'`, 'the other file drawn');
+  await X.soon(`DRAWER.id === ${J(OTHER)} && ${VIEW} !== 'not drawn' && location.hash === ${J(fileP(OTHER))}`, 'the other file drawn, at its p head');
   assert.deepEqual(await X.p.ev(`[history.length, ${VIEW}, ${viewParam}]`), [n + 1, 'rendered', null], 'one entry, the link\'s; the other file in its own view');
 });
 
@@ -291,8 +301,9 @@ test("terminal A17: Raw writes view=raw into the peek's p head", SKIP(), async (
   await X.p.ev(`document.querySelector(${J(tabIn(FILE_SET, 'raw'))}).click(); void 0`);
   await X.soon(`${VIEW} === 'raw'`, 'Raw shown');
   assert.equal(await X.p.ev(viewParam), 'raw', 'view=raw in the head');
-  assert.equal(await X.p.ev("new URLSearchParams(location.hash.slice(location.hash.indexOf('?') + 1)).get('path')"), FILE, 'the same file');
-  // the peek's p, as dashboard-shell@2 reads the legacy head: the view written last
+  assert.equal(await X.p.ev(`${FILE_P}?.get('path') ?? null`), FILE, 'the same file');
+  assert.equal(await X.p.ev('location.hash'), fileP(FILE, 'raw'), 'the peek over Governance');
+  // the peek's p: the view written last
   assert.match(await X.p.ev('parseHead(location.hash, SHELL_ROUTES).state?.p ?? ""'), /^file\?.*&view=raw$/, "view=raw last in the peek's p");
 });
 

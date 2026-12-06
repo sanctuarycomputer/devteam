@@ -3,6 +3,11 @@ import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { canDrive } from './lib/chrome.mjs';
 import { peekPage, peekHashes, peekDrawn, peekFixtureBuild, peekFixtureCopy, half } from './lib/dashboard-peek-fixture.mjs';
+// the head a legacy peek head opens to from the head on screen (kit-268): its page and state, with the legacy head's
+// p, by the page's own parseHead and headFor
+// the peek in the address (kit-268): the head's p, the peek's own head (a data-open value), decoded; '' with no peek
+const PEEK_HEAD = "decodeURIComponent(parseHead(location.hash, SHELL_ROUTES).state?.p ?? '')";
+const OVER_HERE = (legacy) => `headFor((() => { const h = parseHead(location.hash, SHELL_ROUTES), l = parseHead(${JSON.stringify(legacy)}, SHELL_ROUTES); return { page: h.page, state: { ...h.state, p: l.state.p } }; })())`;
 
 const SKIP = canDrive ? false : 'needs Chrome and a Node with WebSocket';
 // peekFixture's project, built once for this file's parts before the first starts (lib/dashboard-peek-fixture.mjs)
@@ -41,10 +46,13 @@ test('the peeks (part 7 of 10: no permanent action, its even-numbered peeks)', {
     // a hash that doesn't take is set again, but at most twice: more is the throttle back (or the app
     // moving the hash), told with the count and the hashes read in between ('#board' alone: dropped)
     const h = JSON.stringify(hash);
+    // the hash is a legacy head ('#ticket/<id>', '#file?path=…', peekHashes'): the router rewrites it to Board's head plus its p
+    // (kit-268), w, read from the page's own parseHead and headFor. Only a hash that is neither is set again
+    const w = JSON.stringify(await p.ev(OVER_HERE(hash)));
     const told = async () => `set again ${await p.ev('window.__resets')} times; read in between: ${JSON.stringify(await p.ev('[...window.__seen]'))}; ${await p.ev('window.__navn')} navigations on this visit`;
     await p.ev(`window.__resets = 0; window.__seen = new Set(); location.hash = ${h}; void 0`);
-    await soon(`location.hash === ${h} || (window.__resets < 3 && (window.__resets++, window.__seen.add(location.hash), location.hash = ${h}), false) || window.__resets > 2`, `${key}: its hash`);
-    if (await p.ev(`location.hash !== ${h}`)) assert.fail(`${key}: ${hash} did not take: ${await told()}`);
+    await soon(`location.hash === ${w} || (location.hash !== ${h} && window.__resets < 3 && (window.__resets++, window.__seen.add(location.hash), location.hash = ${h}), false) || window.__resets > 2`, `${key}: its hash`);
+    if (await p.ev(`location.hash !== ${w}`)) assert.fail(`${key}: ${hash} (${w}) did not take: ${await told()}`);
     if (await p.ev('window.__resets') > 0) t.diagnostic(`${key}: ${hash} ${await told()}`);
     return kind;
   };
@@ -103,10 +111,10 @@ test('the peeks (part 7 of 10: no permanent action, its even-numbered peeks)', {
         await p.ev('tlClose(); void 0');
       }
       // a card that opens its record: the peek moves to that record, and nothing is written
-      const nav = await p.ev(`(() => { const el = [...document.querySelectorAll('#drawer-body :is(${NAV})')].find((x) => x.dataset.open && decodeURIComponent(x.dataset.open) !== decodeURIComponent(location.hash.slice(1))); if (!el) return null; const what = el.outerHTML.slice(0, 120); const open = el.dataset.open; el.click(); return { what, open }; })()`);
+      const nav = await p.ev(`(() => { const el = [...document.querySelectorAll('#drawer-body :is(${NAV})')].find((x) => x.dataset.open && decodeURIComponent(x.dataset.open) !== ${PEEK_HEAD}); if (!el) return null; const what = el.outerHTML.slice(0, 120); const open = el.dataset.open; el.click(); return { what, open }; })()`);
       if (nav !== null) {
         const want = decodeURIComponent(nav.open), k = want.startsWith('file?') ? 'file' : want.split('/')[0];
-        await soon(`decodeURIComponent(location.hash.slice(1)) === ${JSON.stringify(want)} && DRAWER.kind === ${JSON.stringify(k)} && !document.getElementById('drawer').hidden`, `${key}: ${nav.what} opens its record ${want}`);
+        await soon(`${PEEK_HEAD} === ${JSON.stringify(want)} && DRAWER.kind === ${JSON.stringify(k)} && !document.getElementById('drawer').hidden`, `${key}: ${nav.what} opens its record ${want}`);
         await settle();
         assert.notDeepEqual(await p.ev('[DRAWER.kind, DRAWER.id]'), at, `${key}: the peek moved off its record`);
         assert.deepEqual(await writes(), [], `${key}: a click on ${nav.what} writes nothing`);
@@ -156,10 +164,13 @@ test('the peeks (part 8 of 10: no permanent action, its odd-numbered peeks; the 
     // a hash that doesn't take is set again, but at most twice: more is the throttle back (or the app
     // moving the hash), told with the count and the hashes read in between ('#board' alone: dropped)
     const h = JSON.stringify(hash);
+    // the hash is a legacy head ('#ticket/<id>', '#file?path=…', peekHashes'): the router rewrites it to Board's head plus its p
+    // (kit-268), w, read from the page's own parseHead and headFor. Only a hash that is neither is set again
+    const w = JSON.stringify(await p.ev(OVER_HERE(hash)));
     const told = async () => `set again ${await p.ev('window.__resets')} times; read in between: ${JSON.stringify(await p.ev('[...window.__seen]'))}; ${await p.ev('window.__navn')} navigations on this visit`;
     await p.ev(`window.__resets = 0; window.__seen = new Set(); location.hash = ${h}; void 0`);
-    await soon(`location.hash === ${h} || (window.__resets < 3 && (window.__resets++, window.__seen.add(location.hash), location.hash = ${h}), false) || window.__resets > 2`, `${key}: its hash`);
-    if (await p.ev(`location.hash !== ${h}`)) assert.fail(`${key}: ${hash} did not take: ${await told()}`);
+    await soon(`location.hash === ${w} || (location.hash !== ${h} && window.__resets < 3 && (window.__resets++, window.__seen.add(location.hash), location.hash = ${h}), false) || window.__resets > 2`, `${key}: its hash`);
+    if (await p.ev(`location.hash !== ${w}`)) assert.fail(`${key}: ${hash} (${w}) did not take: ${await told()}`);
     if (await p.ev('window.__resets') > 0) t.diagnostic(`${key}: ${hash} ${await told()}`);
     return kind;
   };
@@ -218,10 +229,10 @@ test('the peeks (part 8 of 10: no permanent action, its odd-numbered peeks; the 
         await p.ev('tlClose(); void 0');
       }
       // a card that opens its record: the peek moves to that record, and nothing is written
-      const nav = await p.ev(`(() => { const el = [...document.querySelectorAll('#drawer-body :is(${NAV})')].find((x) => x.dataset.open && decodeURIComponent(x.dataset.open) !== decodeURIComponent(location.hash.slice(1))); if (!el) return null; const what = el.outerHTML.slice(0, 120); const open = el.dataset.open; el.click(); return { what, open }; })()`);
+      const nav = await p.ev(`(() => { const el = [...document.querySelectorAll('#drawer-body :is(${NAV})')].find((x) => x.dataset.open && decodeURIComponent(x.dataset.open) !== ${PEEK_HEAD}); if (!el) return null; const what = el.outerHTML.slice(0, 120); const open = el.dataset.open; el.click(); return { what, open }; })()`);
       if (nav !== null) {
         const want = decodeURIComponent(nav.open), k = want.startsWith('file?') ? 'file' : want.split('/')[0];
-        await soon(`decodeURIComponent(location.hash.slice(1)) === ${JSON.stringify(want)} && DRAWER.kind === ${JSON.stringify(k)} && !document.getElementById('drawer').hidden`, `${key}: ${nav.what} opens its record ${want}`);
+        await soon(`${PEEK_HEAD} === ${JSON.stringify(want)} && DRAWER.kind === ${JSON.stringify(k)} && !document.getElementById('drawer').hidden`, `${key}: ${nav.what} opens its record ${want}`);
         await settle();
         assert.notDeepEqual(await p.ev('[DRAWER.kind, DRAWER.id]'), at, `${key}: the peek moved off its record`);
         assert.deepEqual(await writes(), [], `${key}: a click on ${nav.what} writes nothing`);
@@ -269,11 +280,12 @@ test('the peeks (part 8 of 10: no permanent action, its odd-numbered peeks; the 
     await p.ev("document.getElementById('th-close').click(); void 0");
     await soon("!document.body.classList.contains('threads-open')", 'the panel closed');
 
-    // an open question's link: the question's side peek, with its card; the panel stays closed
+    // an open question's link: the question's side peek, with its card; the panel stays closed. A legacy head
+    // assigned on Board: the address is Board's head plus p (kit-268)
     await p.ev("location.hash = '#board'");
     await soon("location.hash === '#board' && !document.body.classList.contains('peek-open')", 'back on Board');
     await p.ev(`location.hash = ${JSON.stringify(`#q/${encodeURIComponent(ids.qOpen)}`)}`);
-    await soon(`location.hash === ${JSON.stringify(`#q/${encodeURIComponent(ids.qOpen)}`)} && DRAWER.kind === 'q' && !document.getElementById('drawer').hidden && !!document.querySelector(${JSON.stringify(`#drawer-body [id="p-q-${ids.qOpen}"]`)})`, 'the peek with its card');
+    await soon(`location.hash === ${JSON.stringify(`#board?p=${encodeURIComponent(`q/${ids.qOpen}`)}`)} && DRAWER.kind === 'q' && !document.getElementById('drawer').hidden && !!document.querySelector(${JSON.stringify(`#drawer-body [id="p-q-${ids.qOpen}"]`)})`, 'the peek with its card');
     await p.ev("document.getElementById('drawer-close').click(); void 0");
     await soon("document.getElementById('drawer').hidden", 'the peek closed');
   });

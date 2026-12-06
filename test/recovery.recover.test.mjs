@@ -92,7 +92,7 @@ test('recover: a dead machine with no tmux server brings the supervisor back on 
     assert.match(fs.readFileSync(path.join(F.root, 'docs/devteam/run/agent/supervisor-claude.json'), 'utf8'), /"matcher": "Bash"[\s\S]*devteam\.mjs' bash-ok"/, 'and the inline-rm guard, which a subagent of its runs under too');
     assert.ok(F.claudeCalls()[0].replace(/--settings \S+ /, '').startsWith(`supervisor|--resume ${SID} --dangerously-skip-permissions This machine restarted`), F.claudeCalls()[0]);
     assert.match(F.claudeCalls()[0], /Nothing about this restart came from the owner/, 'it carries no owner authority');
-    assert.match(F.claudeCalls()[0], /keep the loop, as before the restart: run the tick \(§3\) now, then wait with devteam\.mjs wait and tick again when it returns, until the owner stops you\. A summary to the owner doesn't end it\.$/, 'and it ends by keeping the loop, never at a summary');
+    assert.match(F.claudeCalls()[0], /keep the loop, as before the restart: run the tick \(§3\) now, and tick again each time devteam\.mjs wait returns; then start wait again, until the owner stops you\. A summary to the owner doesn't end it\.$/, 'and it ends by keeping the loop, never at a summary');
     const again = recover(F, [], server.env);
     assert.equal(again.status, 0, again.stderr);
     assert.match(again.stdout, /already running/);
@@ -505,5 +505,22 @@ test('on Linux a boot is named by the kernel\'s boot id and init\'s start, so ne
     assert.match(upRecord(F).machine ?? '', /^boot1$/, 'the stand-in wins');
     F.tick(OFF);
     assert.match(upRecord(F).machine, /^[0-9a-f-]{36}:\d+$/);
+  } finally { F.done(); }
+});
+
+test('recover: a pane list that fails is no sign the supervisor is down: nothing starts beside it', { skip: !hasTmux }, async () => {
+  const F = fixture('recunknown', { resume: CLAUDE_RESUME });
+  try {
+    sessionTranscript(F);
+    await seenUp(F);
+    assert.match(recover(F, ['--dry-run']).stdout, /already running/, 'read, it is running');
+    const failing = tmuxShim(F, 'if [ "$1" = list-panes ]; then echo "server busy" >&2; exit 1; fi');
+    for (const args of [['--dry-run'], []]) {
+      const r = recover(F, args, failing);
+      assert.equal(r.status, 0, r.stderr);
+      assert.match(r.stdout, /tmux did not answer, so whether it is running is unknown; not starting a second one/, args.join(' '));
+    }
+    sleepMs(300);
+    assert.equal(F.claudeCalls().length, 0, 'no second supervisor');
   } finally { F.done(); }
 });
